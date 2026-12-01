@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { Drawer, Layout, LayoutSider, theme } from 'ant-design-vue'
 import { t } from '../shared/i18n'
 import { loadLocalType } from './api'
@@ -17,21 +17,28 @@ const localTypeError = ref(false)
 const { token } = theme.useToken()
 let leftTrigger: HTMLElement | null = null
 let rightTrigger: HTMLElement | null = null
-let activeDrawer: 'left' | 'right' | null = null
+const activeDrawer = computed(() => leftDrawerOpen.value ? 'left' : rightDrawerOpen.value ? 'right' : null)
 const activePath = window.location.pathname
+function triggerFor(label: string): HTMLElement | null {
+  return Array.from(document.querySelectorAll<HTMLElement>('#adminShellApp header button')).find(button => button.getAttribute('aria-label') === label) ?? null
+}
 function openLeft(): void {
-  if (isMobile.value && !leftDrawerOpen.value) { leftTrigger = document.activeElement as HTMLElement | null; activeDrawer = 'left' }
+  if (isMobile.value && leftDrawerOpen.value) { closeLeft(); return }
+  if (isMobile.value && !leftDrawerOpen.value) leftTrigger = rightDrawerOpen.value ? triggerFor(t('shellStr.toggleLeft')) : document.activeElement as HTMLElement | null
   toggleLeft()
 }
 function openRight(): void {
-  if (isNarrow.value && !rightDrawerOpen.value) { rightTrigger = document.activeElement as HTMLElement | null; activeDrawer = 'right' }
+  if (isNarrow.value && rightDrawerOpen.value) { closeRight(); return }
+  if (isNarrow.value && !rightDrawerOpen.value) rightTrigger = leftDrawerOpen.value ? triggerFor(t('shellStr.toggleRight')) : document.activeElement as HTMLElement | null
   toggleRight()
 }
-function closeLeft(): void { leftDrawerOpen.value = false; activeDrawer = null; void nextTick(() => leftTrigger?.focus()) }
-function closeRight(): void { rightDrawerOpen.value = false; activeDrawer = null; void nextTick(() => rightTrigger?.focus()) }
+function closeLeft(): void { if (!leftDrawerOpen.value) return; leftDrawerOpen.value = false; void nextTick(() => leftTrigger?.focus()) }
+function closeRight(): void { if (!rightDrawerOpen.value) return; rightDrawerOpen.value = false; void nextTick(() => rightTrigger?.focus()) }
+watch(isMobile, mobile => { if (!mobile && leftDrawerOpen.value) closeLeft() }, { flush: 'sync' })
+watch(isNarrow, narrow => { if (!narrow && rightDrawerOpen.value) closeRight() }, { flush: 'sync' })
 function trapFocus(event: KeyboardEvent): void {
-  if (event.key !== 'Tab' || !activeDrawer || !(activeDrawer === 'left' ? leftDrawerOpen.value : rightDrawerOpen.value)) return
-  const drawer = document.querySelector<HTMLElement>(`#adminShellApp .ant-drawer-${activeDrawer}.ant-drawer-open`)
+  if (event.key !== 'Tab' || !activeDrawer.value) return
+  const drawer = document.querySelector<HTMLElement>(`#adminShellApp .ant-drawer-${activeDrawer.value}.ant-drawer-open`)
   if (!drawer) return
   const focusable = Array.from(drawer.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]')).filter(el => {
     if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false

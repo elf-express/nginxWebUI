@@ -87,6 +87,88 @@ describe('admin shell', () => {
     }
     wrapper.unmount()
   })
+  it.each([['Toggle menu', 'Toggle AI panel', 'right'], ['Toggle AI panel', 'Toggle menu', 'left']] as const)(
+    'replaces %s with %s without leaving a second modal active', async (firstLabel, secondLabel, side) => {
+      width(360)
+      document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
+      const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+      const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
+      const first = wrapper.get(`[aria-label="${firstLabel}"]`).element as HTMLButtonElement
+      const second = wrapper.get(`[aria-label="${secondLabel}"]`).element as HTMLButtonElement
+      first.focus(); first.click(); await new Promise(resolve => setTimeout(resolve, 100))
+      second.click(); await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(1)
+      const active = document.querySelector(`.ant-drawer-${side}.ant-drawer-open`) as HTMLElement
+      expect(active).not.toBeNull()
+      document.querySelector<HTMLButtonElement>('#outside')!.focus()
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      document.querySelector<HTMLButtonElement>('#outside')!.focus()
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      active.focus()
+      active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(0)
+      expect(document.activeElement).toBe(second)
+      expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBeNull()
+      expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBeNull()
+      wrapper.unmount()
+    },
+  )
+  it('returns focus when resizing closes an open drawer and keeps desktop preferences', async () => {
+    localStorage.setItem('nwu.shell.leftCollapsed', 'true')
+    localStorage.setItem('nwu.shell.rightCollapsed', 'true')
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    width(768); await nextTick()
+    expect(document.querySelector('.ant-drawer-left.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBe('true')
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBe('true')
+    wrapper.unmount()
+  })
+  it('keeps the right drawer active across 768 and restores focus at 1280', async () => {
+    localStorage.setItem('nwu.shell.leftCollapsed', 'true')
+    localStorage.setItem('nwu.shell.rightCollapsed', 'true')
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    width(768); await nextTick()
+    const drawer = document.querySelector('.ant-drawer-right.ant-drawer-open') as HTMLElement
+    expect(drawer).not.toBeNull()
+    const close = drawer.querySelector('button') as HTMLButtonElement
+    close.focus()
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(drawer.contains(document.activeElement)).toBe(true)
+    width(1280); await nextTick()
+    expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBe('true')
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBe('true')
+    wrapper.unmount()
+  })
+  it.each(['Toggle menu', 'Toggle AI panel'])('restores focus when %s toggles its own drawer closed', async label => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+    drawer.focus(); trigger.click(); await nextTick()
+    expect(document.querySelector('.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+  })
   it('provides a retry if local or remote status fails to load', async () => {
     width(1440)
     vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')

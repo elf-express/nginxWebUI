@@ -35,11 +35,11 @@ export function useShellState() {
   const layout = computed(() => computeLayout(width.value, { leftCollapsed: leftCollapsed.value, rightCollapsed: rightCollapsed.value }))
   function persist(): void { writePreferences(storage, { leftCollapsed: leftCollapsed.value, rightCollapsed: rightCollapsed.value }) }
   function toggleLeft(): void {
-    if (isMobile.value) leftDrawerOpen.value = !leftDrawerOpen.value
+    if (isMobile.value) { leftDrawerOpen.value = !leftDrawerOpen.value; if (leftDrawerOpen.value) rightDrawerOpen.value = false }
     else { leftCollapsed.value = !leftCollapsed.value; persist() }
   }
   function toggleRight(): void {
-    if (isNarrow.value) rightDrawerOpen.value = !rightDrawerOpen.value
+    if (isNarrow.value) { rightDrawerOpen.value = !rightDrawerOpen.value; if (rightDrawerOpen.value) leftDrawerOpen.value = false }
     else { rightCollapsed.value = !rightCollapsed.value; persist() }
   }
   function resize(): void {
