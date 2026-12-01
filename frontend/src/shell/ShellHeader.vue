@@ -47,11 +47,11 @@ onMounted(() => { void reload() })
         <Menu>
           <MenuItem key="account"><span>{{ t('commonStr.currentUser') }}: {{ data.adminName }}</span></MenuItem>
           <MenuItem key="geo"><span>{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name">{{ badge.name }} {{ badge.version || (badge.exists ? 'OK' : t('geoipStr.notDownloaded')) }} </span></span></MenuItem>
-          <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')"><button type="button">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
-          <MenuItem key="help" @click="selectMore('help')"><button type="button">{{ t('commonStr.userTutorial') }}</button></MenuItem>
-          <MenuItem key="logout" @click="selectMore('logout')"><button type="button">{{ t('commonStr.exit') }}</button></MenuItem>
-          <MenuItem v-if="data.update" key="update" @click="selectMore('update')"><button type="button">{{ t('commonStr.newVersion') }} {{ data.update.version }}</button></MenuItem>
-          <MenuItem v-if="error" key="error" @click="selectMore('retry')"><span role="alert">{{ t('shellStr.loadError') }} <button type="button" :aria-label="t('shellStr.retry')">{{ t('shellStr.retry') }}</button></span></MenuItem>
+          <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')"><button type="button" @keydown.enter.stop>Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
+          <MenuItem key="help" @click="selectMore('help')"><button type="button" @keydown.enter.stop>{{ t('commonStr.userTutorial') }}</button></MenuItem>
+          <MenuItem key="logout" @click="selectMore('logout')"><button type="button" @keydown.enter.stop>{{ t('commonStr.exit') }}</button></MenuItem>
+          <MenuItem v-if="data.update" key="update" @click="selectMore('update')"><button type="button" @keydown.enter.stop>{{ t('commonStr.newVersion') }} {{ data.update.version }}</button></MenuItem>
+          <MenuItem v-if="error" key="error" @click="selectMore('retry')"><span role="alert">{{ t('shellStr.loadError') }} <button type="button" :aria-label="t('shellStr.retry')" @keydown.enter.stop>{{ t('shellStr.retry') }}</button></span></MenuItem>
         </Menu>
       </template>
     </Dropdown>

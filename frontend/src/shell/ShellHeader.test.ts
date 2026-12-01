@@ -107,6 +107,27 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
+  it.each(['Enter', ' '])('activates a compact action once on the native %s keyboard event sequence', async key => {
+    const wrapper = mount(ShellHeader, { props: { data, compact: true }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('button[aria-label="More options"]').trigger('click')
+    await flushPromises()
+    const button = Array.from(document.querySelectorAll('.ant-dropdown button')).find(element => element.textContent?.includes('Tutorial')) as HTMLButtonElement
+    expect(button).toBeDefined()
+    button.focus()
+    const number = key === 'Enter' ? 13 : 32
+    const down = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode: number, which: number })
+    if (button.dispatchEvent(down)) {
+      if (key === 'Enter') button.click()
+      button.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key, keyCode: number, which: number }))
+      if (key === ' ') button.click()
+    }
+    await flushPromises()
+    expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help'])
+    expect(wrapper.getComponent(Dropdown).props('open')).toBe(false)
+    wrapper.unmount()
+  })
+
   it.each([['zh', 'Simplified Chinese'], ['zh_TW', 'Traditional Chinese'], ['en_US', 'English']] as const)('exposes the current %s language in compact accessible name', async (lang, language) => {
     const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true } })
     expect(wrapper.get('button[aria-label]').attributes('aria-label')).toBeTruthy()
