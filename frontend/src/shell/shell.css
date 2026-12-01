@@ -1,0 +1,7 @@
+#adminShellApp .shell-layout { position: fixed; inset: 0; z-index: 1000; pointer-events: none; background: transparent; }
+#adminShellApp .shell-header { position: fixed; top: 0; left: 0; right: 0; z-index: 1; pointer-events: auto; }
+#adminShellApp .shell-left { position: fixed; top: 60px; left: 0; bottom: 0; overflow: auto; }
+#adminShellApp .shell-right { position: fixed; top: 60px; right: 0; bottom: 0; overflow: auto; }
+#adminShellApp .shell-left, #adminShellApp .shell-right, #adminShellApp .ant-drawer { pointer-events: auto; }
+#adminShellApp .shell-ai { padding: 1rem; min-width: 0; }
+body[data-admin-shell=active] .layui-body { top: var(--admin-shell-top); left: var(--admin-shell-left); right: var(--admin-shell-right); }

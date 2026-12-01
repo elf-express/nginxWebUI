@@ -1,0 +1,85 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import AdminShell from './AdminShell.vue'
+import { setMessages } from '../shared/i18n'
+import type { ShellBootData } from './types'
+import { loadLocalType } from './api'
+
+vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadLocalType: vi.fn().mockResolvedValue('Local') }))
+const data: ShellBootData = { ctx: '', projectName: 'Test', currentVersion: '1', lang: 'en_US', adminName: 'Admin', geoip: [], groups: [] }
+const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
+
+describe('admin shell', () => {
+  it('keeps the original form and renders a disabled placeholder at desktop widths', async () => {
+    width(1440)
+    document.body.innerHTML = '<main class="layui-body"><input value="initial"></main><div id="adminShellApp"></div>'
+    const input = document.querySelector('input')!
+    input.value = 'unsaved'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    await nextTick()
+    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(input.value).toBe('unsaved')
+    expect(wrapper.text()).toContain('AI chat is not enabled')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).disabled).toBe(true)
+    expect(document.body.style.getPropertyValue('--admin-shell-left')).toBe('200px')
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('300px')
+    await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('0px')
+    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(input.value).toBe('unsaved')
+    wrapper.unmount()
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('')
+  })
+  it('uses drawers on narrow screens without changing desktop preferences', async () => {
+    width(360)
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
+    await nextTick()
+    expect(document.querySelector('.ant-drawer')).not.toBeNull()
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBeNull()
+    wrapper.unmount()
+  })
+  it('opens each drawer by keyboard and returns focus after Escape', async () => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    for (const label of ['Toggle AI panel', 'Toggle menu']) {
+      const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
+      trigger.focus()
+      trigger.click()
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+      expect(drawer).not.toBeNull()
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelector('.ant-drawer-open')).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    }
+    wrapper.unmount()
+  })
+  it('provides a retry if local or remote status fails to load', async () => {
+    width(1440)
+    vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')
+    const wrapper = mount(AdminShell, { props: { data } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const retry = wrapper.get('[role="alert"] button')
+    await retry.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(vi.mocked(loadLocalType)).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('provides the placeholder text in all supported languages', async () => {
+    const fsModule = 'node:fs'
+    const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (file: string, encoding: string) => string }
+    for (const file of ['messages.properties', 'messages_zh_TW.properties', 'messages_en_US.properties']) {
+      const source = readFileSync(`../src/main/resources/${file}`, 'utf8')
+      expect(source).toMatch(/^shellStr\.aiUnavailable\s*=\s*\S.+$/m)
+    }
+  })
+})
