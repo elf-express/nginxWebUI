@@ -28,6 +28,9 @@ describe('shell preferences', () => {
     expect(computeLayout(1440, { leftCollapsed: true, rightCollapsed: true })).toEqual({ top: 60, left: 64, right: 0 })
     expect(computeLayout(900, defaults)).toEqual({ top: 60, left: 200, right: 0 })
     expect(computeLayout(360, defaults)).toEqual({ top: 60, left: 0, right: 0 })
+    expect(computeLayout(767, defaults)).toEqual({ top: 60, left: 0, right: 0 })
+    expect(computeLayout(768, defaults)).toEqual({ top: 60, left: 200, right: 0 })
+    expect(computeLayout(1279, defaults)).toEqual({ top: 60, left: 200, right: 0 })
   })
   it('keeps desktop choices across drawer toggles and resize', async () => {
     width(1440)

@@ -17,28 +17,51 @@ const localTypeError = ref(false)
 const { token } = theme.useToken()
 let leftTrigger: HTMLElement | null = null
 let rightTrigger: HTMLElement | null = null
+let activeDrawer: 'left' | 'right' | null = null
 const activePath = window.location.pathname
 function openLeft(): void {
-  if (isMobile.value && !leftDrawerOpen.value) leftTrigger = document.activeElement as HTMLElement | null
+  if (isMobile.value && !leftDrawerOpen.value) { leftTrigger = document.activeElement as HTMLElement | null; activeDrawer = 'left' }
   toggleLeft()
 }
 function openRight(): void {
-  if (isNarrow.value && !rightDrawerOpen.value) rightTrigger = document.activeElement as HTMLElement | null
+  if (isNarrow.value && !rightDrawerOpen.value) { rightTrigger = document.activeElement as HTMLElement | null; activeDrawer = 'right' }
   toggleRight()
 }
-function closeLeft(): void { leftDrawerOpen.value = false; void nextTick(() => leftTrigger?.focus()) }
-function closeRight(): void { rightDrawerOpen.value = false; void nextTick(() => rightTrigger?.focus()) }
+function closeLeft(): void { leftDrawerOpen.value = false; activeDrawer = null; void nextTick(() => leftTrigger?.focus()) }
+function closeRight(): void { rightDrawerOpen.value = false; activeDrawer = null; void nextTick(() => rightTrigger?.focus()) }
+function trapFocus(event: KeyboardEvent): void {
+  if (event.key !== 'Tab' || !activeDrawer || !(activeDrawer === 'left' ? leftDrawerOpen.value : rightDrawerOpen.value)) return
+  const drawer = document.querySelector<HTMLElement>(`#adminShellApp .ant-drawer-${activeDrawer}.ant-drawer-open`)
+  if (!drawer) return
+  const focusable = Array.from(drawer.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]')).filter(el => {
+    if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+    for (let current: HTMLElement | null = el; current && current !== drawer; current = current.parentElement) {
+      const style = getComputedStyle(current)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+    }
+    return true
+  })
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  if (!first || !last) { event.preventDefault(); drawer.focus(); return }
+  if (event.shiftKey && (document.activeElement === drawer || document.activeElement === first || !drawer.contains(document.activeElement))) {
+    event.preventDefault(); last.focus()
+  } else if (!event.shiftKey && (document.activeElement === drawer || document.activeElement === last || !drawer.contains(document.activeElement))) {
+    event.preventDefault(); first.focus()
+  }
+}
 async function reloadLocalType(): Promise<void> {
   localTypeError.value = false
   try { localType.value = await loadLocalType() } catch { localTypeError.value = true }
 }
-onMounted(() => { void reloadLocalType() })
+onMounted(() => { document.addEventListener('keydown', trapFocus, true); void reloadLocalType() })
 watchEffect(() => {
   document.body.style.setProperty('--admin-shell-top', `${layout.value.top}px`)
   document.body.style.setProperty('--admin-shell-left', `${layout.value.left}px`)
   document.body.style.setProperty('--admin-shell-right', `${layout.value.right}px`)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', trapFocus, true)
   for (const key of ['--admin-shell-top', '--admin-shell-left', '--admin-shell-right']) document.body.style.removeProperty(key)
 })
 </script>
@@ -53,7 +76,7 @@ onBeforeUnmount(() => {
       <ShellMenu :groups="data.groups" :active-path="activePath" :collapsed="false" :local-type="localType" />
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </Drawer>
-    <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :width="300" :trigger="null"><AiPlaceholder /></LayoutSider>
+    <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPlaceholder /></LayoutSider>
     <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.toggleRight')" :get-container="false" :keyboard="true" @close="closeRight"><AiPlaceholder /></Drawer>
   </Layout>
 </template>

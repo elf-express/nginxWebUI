@@ -62,6 +62,31 @@ describe('admin shell', () => {
     }
     wrapper.unmount()
   })
+  it('keeps Tab and Shift+Tab inside both open drawers', async () => {
+    width(360)
+    document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
+    const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
+    for (const label of ['Toggle menu', 'Toggle AI panel']) {
+      ;(wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement).click()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+      const focusable = [...drawer.querySelectorAll<HTMLElement>('button, a[href], input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.tabIndex >= 0)
+      const first = focusable[0]!
+      const last = focusable[focusable.length - 1]!
+      drawer.focus()
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(last)
+      first.focus()
+      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(last)
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(first)
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    wrapper.unmount()
+  })
   it('provides a retry if local or remote status fails to load', async () => {
     width(1440)
     vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')
