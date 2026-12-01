@@ -26,6 +26,12 @@ function action(name: 'help' | 'language' | 'logout' | 'update'): void {
   failedAction.value = null
   try { runHeaderAction(name, props.data.update) } catch { failedAction.value = name }
 }
+function selectMore(name: 'help' | 'logout' | 'update' | 'nginx' | 'retry'): void {
+  moreOpen.value = false
+  if (name === 'nginx') moduleOpen.value = true
+  else if (name === 'retry') void reload()
+  else action(name)
+}
 onMounted(() => { void reload() })
 </script>
 
@@ -34,18 +40,18 @@ onMounted(() => { void reload() })
     <Button type="text" :aria-label="t('shellStr.toggleLeft')" @click="emit('toggleLeft')"><MenuFoldOutlined aria-hidden="true" /></Button>
     <span class="shell-brand"><img v-if="data.brandLogoUrl && !logoFailed" :src="data.brandLogoUrl" :alt="t('shellStr.logo')" @error="logoFailed = true" /><span v-else>{{ data.projectName }} {{ data.currentVersion }}</span></span>
     <Button type="text" :aria-label="t('shellStr.toggleRight')" @click="emit('toggleRight')"><CommentOutlined aria-hidden="true" /></Button>
-    <Button v-if="compact" type="text" :aria-label="t('commonStr.changeLang')" @click="action('language')"><img :src="`${data.ctx}/img/${flag}.svg`" alt="" aria-hidden="true" /></Button>
+    <Button v-if="compact" type="text" data-shell-language :aria-label="`${t('commonStr.changeLang')}: ${t(`shellStr.lang${data.lang}`)}`" @click="action('language')"><img :src="`${data.ctx}/img/${flag}.svg`" alt="" aria-hidden="true" /></Button>
     <Dropdown v-if="compact" v-model:open="moreOpen" :trigger="['click']">
       <Button type="text" :aria-label="t('shellStr.more')"><MoreOutlined aria-hidden="true" /></Button>
       <template #overlay>
         <Menu>
           <MenuItem key="account"><span>{{ t('commonStr.currentUser') }}: {{ data.adminName }}</span></MenuItem>
           <MenuItem key="geo"><span>{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name">{{ badge.name }} {{ badge.version || (badge.exists ? 'OK' : t('geoipStr.notDownloaded')) }} </span></span></MenuItem>
-          <MenuItem v-if="nginx?.version" key="nginx"><button type="button" @click="moduleOpen = true">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
-          <MenuItem key="help"><button type="button" @click="action('help')">{{ t('commonStr.userTutorial') }}</button></MenuItem>
-          <MenuItem key="logout"><button type="button" @click="action('logout')">{{ t('commonStr.exit') }}</button></MenuItem>
-          <MenuItem v-if="data.update" key="update"><button type="button" @click="action('update')">{{ t('commonStr.newVersion') }} {{ data.update.version }}</button></MenuItem>
-          <MenuItem v-if="error" key="error"><span role="alert">{{ t('shellStr.loadError') }} <button type="button" :aria-label="t('shellStr.retry')" @click="reload">{{ t('shellStr.retry') }}</button></span></MenuItem>
+          <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')"><button type="button">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
+          <MenuItem key="help" @click="selectMore('help')"><button type="button">{{ t('commonStr.userTutorial') }}</button></MenuItem>
+          <MenuItem key="logout" @click="selectMore('logout')"><button type="button">{{ t('commonStr.exit') }}</button></MenuItem>
+          <MenuItem v-if="data.update" key="update" @click="selectMore('update')"><button type="button">{{ t('commonStr.newVersion') }} {{ data.update.version }}</button></MenuItem>
+          <MenuItem v-if="error" key="error" @click="selectMore('retry')"><span role="alert">{{ t('shellStr.loadError') }} <button type="button" :aria-label="t('shellStr.retry')">{{ t('shellStr.retry') }}</button></span></MenuItem>
         </Menu>
       </template>
     </Dropdown>

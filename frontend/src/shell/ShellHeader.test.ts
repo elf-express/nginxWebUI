@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setMessages } from '../shared/i18n'
+import { Dropdown } from 'ant-design-vue'
 import ShellHeader from './ShellHeader.vue'
 import type { ShellBootData } from './types'
 
@@ -88,6 +89,51 @@ describe('ShellHeader', () => {
       button!.click()
     }
     expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help', 'logout', 'update'])
+    wrapper.unmount()
+  })
+
+  it.each([['help', 'Tutorial'], ['logout', 'Log out'], ['update', 'New version 2.0'], ['nginx', 'Nginx 1.2']] as const)('activates compact %s from its whole menu row and closes once', async (kind, label) => {
+    const wrapper = mount(ShellHeader, { props: { data, compact: true }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('button[aria-label="More options"]').trigger('click')
+    await flushPromises()
+    const row = Array.from(document.querySelectorAll('.ant-dropdown li')).find(element => element.textContent?.includes(label)) as HTMLElement | undefined
+    expect(row).toBeDefined()
+    row!.click()
+    await flushPromises()
+    expect(wrapper.getComponent(Dropdown).props('open')).toBe(false)
+    if (kind === 'nginx') expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    else expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual([kind])
+    wrapper.unmount()
+  })
+
+  it.each([['zh', 'Simplified Chinese'], ['zh_TW', 'Traditional Chinese'], ['en_US', 'English']] as const)('exposes the current %s language in compact accessible name', async (lang, language) => {
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true } })
+    expect(wrapper.get('button[aria-label]').attributes('aria-label')).toBeTruthy()
+    const button = wrapper.get('button[data-shell-language]')
+    expect(button.attributes('aria-label')).toContain(language)
+    expect(button.attributes('aria-label')).toContain('Language')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['zh', 'messages.properties', '\u5207\u6362\u8bed\u8a00', '\u7b80\u4f53\u4e2d\u6587'],
+    ['zh_TW', 'messages_zh_TW.properties', '\u5207\u63db\u8a9e\u8a00', '\u7e41\u9ad4\u4e2d\u6587'],
+    ['en_US', 'messages_en_US.properties', 'Change language', 'English'],
+  ] as const)('uses real %s properties for compact accessible names', async (lang, filename, changeLanguage, currentLanguage) => {
+    const fsModule = 'node:fs'
+    const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (file: string, encoding: string) => string }
+    const source = readFileSync(`../src/main/resources/${filename}`, 'utf8')
+    const dict: Record<string, string> = {}
+    for (const line of source.split(/\r?\n/)) {
+      const match = line.match(/^\s*([^#!\s=]+)\s*=\s*(.*)$/)
+      if (match) dict[match[1]!] = match[2]!.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    }
+    setMessages(dict)
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true } })
+    expect(wrapper.get('button[data-shell-language]').attributes('aria-label')).toBe(`${changeLanguage}: ${currentLanguage}`)
+    for (const name of ['shellStr.toggleLeft', 'shellStr.toggleRight', 'shellStr.more']) expect(dict[name]).toBeTruthy()
+    expect(wrapper.text()).not.toContain('shellStr.')
     wrapper.unmount()
   })
 

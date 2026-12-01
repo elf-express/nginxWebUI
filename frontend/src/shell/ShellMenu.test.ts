@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { setMessages } from '../shared/i18n'
 import ShellMenu from './ShellMenu.vue'
@@ -31,5 +31,38 @@ describe('ShellMenu', () => {
     expect(wrapper.findAll('a[href^="javascript:"]')).toHaveLength(0)
     await wrapper.setProps({ collapsed: true })
     expect(wrapper.get('.ant-menu').classes()).toContain('ant-menu-inline-collapsed')
+  })
+
+  it.each([false, true])('supports keyboard opening and closing groups with collapsed=%s', async collapsed => {
+    const wrapper = mount(ShellMenu, { props: { groups, activePath: '/prefix/adminPage/basic', collapsed, localType: 'Local' }, attachTo: document.body })
+    await flushPromises()
+    const group = wrapper.get('button[aria-label="Local"]')
+    expect(group.attributes('aria-expanded')).toBe(collapsed ? 'false' : 'true')
+    await group.trigger('keydown.enter')
+    await flushPromises()
+    if (collapsed) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    expect(group.attributes('aria-expanded')).toBe(collapsed ? 'true' : 'false')
+    expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded')).toBe(collapsed ? 'true' : 'false')
+    if (collapsed) expect(document.querySelector('a[href="/prefix/adminPage/basic?tab=1"]')).not.toBeNull()
+    await group.trigger('keydown.space')
+    await flushPromises()
+    expect(group.attributes('aria-expanded')).toBe(collapsed ? 'false' : 'true')
+    expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded')).toBe(collapsed ? 'false' : 'true')
+    wrapper.unmount()
+  })
+
+  it('preserves every legacy menu link for both administrator and restricted users', () => {
+    const main = ['monitor', 'basic', 'http', 'server', 'stream', 'upstream', 'conf', 'template', 'siteResource', 'protectionCert', 'crowdsecGuard', 'log', 'operateLog', 'export']
+    const allGroups: MenuGroup[] = [
+      { key: '0', label: 'Local', items: main.map(path => ({ key: path, label: path, href: `/prefix/adminPage/${path}` })) },
+      { key: '1', label: 'Remote', items: [{ key: 'remote', label: 'remote', href: '/prefix/adminPage/remote' }, { key: 'admin', label: 'admin', href: '/prefix/adminPage/admin' }, { key: 'sso', label: 'sso', href: '/prefix/adminPage/sso' }, { key: 'doc', label: 'doc', href: '/prefix/doc/api.html', target: '_blank' }] },
+    ]
+    for (const isAdmin of [false, true]) {
+      const visible = allGroups.map(group => ({ ...group, items: group.items.filter(item => isAdmin || !['admin', 'sso'].includes(item.key)) }))
+      const wrapper = mount(ShellMenu, { props: { groups: visible, activePath: '/prefix/adminPage/monitor', collapsed: false, localType: 'Local' } })
+      expect(wrapper.findAll('a').map(anchor => anchor.attributes('href'))).toEqual(visible.flatMap(group => group.items.map(item => item.href)))
+      expect(wrapper.findAll('a')).toHaveLength(isAdmin ? 18 : 16)
+      wrapper.unmount()
+    }
   })
 })
