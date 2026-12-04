@@ -1,0 +1,38 @@
+<#-- Vue 後台外框（E-379）：白名單欄位逐一以 data-* 輸出並 HTML escape，不在 script 內拼 JSON。
+     外框入口載入或掛載失敗時，舊版 .layui-header／.layui-side 原樣保留。 -->
+<div id="adminShellSeed" hidden
+	data-ctx="${(ctx!'')?html}"
+	data-project-name="${(projectName!'')?html}"
+	data-current-version="${(currentVersion!'')?html}"
+	<#if brandLogoUrl??>data-brand-logo-url="${brandLogoUrl?html}"</#if>
+	data-lang="${(lang!'')?html}"
+	data-admin-name="${((admin.name)!'')?html}">
+	<#if geoipDbInfos??>
+		<#list geoipDbInfos as g>
+		<span data-shell-geoip
+			data-name="${(g.displayName!'')?html}"
+			data-cloudflare="<#if g.cloudflare?? && g.cloudflare>true<#else>false</#if>"
+			<#if g.version??>data-version="${g.version?html}"</#if>
+			data-exists="<#if g.exists?? && g.exists>true<#else>false</#if>"></span>
+		</#list>
+	</#if>
+	<#if hasNewVersion == 1 && newVersion != null>
+		<span data-shell-update
+			data-version="${(newVersion.version!'')?html}"
+			data-url="${(newVersion.url!'')?html}"
+			data-docker="${(newVersion.docker!'')?html}"
+			data-update="${(newVersion.update!'')?html}"></span>
+	</#if>
+</div>
+<div id="adminShellApp" hidden data-css="${ctx}/js/spa/adminShell.css?v=${jsrandom}"></div>
+<script type="module">
+	// 先判斷頁面範圍再下載外框入口；import 失敗只記錄，舊版外框不變
+	const shellRoot = document.getElementById('adminShellApp');
+	const shellLogin = new URL('${ctx?js_string}/adminPage/login', location.href).pathname;
+	const shellPath = location.pathname;
+	if (shellRoot && shellPath !== shellLogin && shellPath.indexOf(shellLogin + '/') !== 0) {
+		import('${ctx?js_string}/js/spa/adminShell.js?v=${jsrandom?js_string}').catch(function (error) {
+			console.error(error);
+		});
+	}
+</script>

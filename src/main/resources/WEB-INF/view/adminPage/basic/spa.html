@@ -18,13 +18,19 @@
 
 	<#include '/adminPage/script.html'/>
 	<script>
-		// bundle 解析或執行丟錯時 onerror 不會觸發；Vue 掛載完成會設 window.__spaBooted，之前的 /js/spa/ 腳本錯誤就改開舊版頁
-		window.addEventListener('error', function (e) {
-			if (!window.__spaBooted && e.filename && e.filename.indexOf('/js/spa/') !== -1) {
-				location.replace(location.pathname + '?legacy=1');
-			}
+		// 只在 basic 入口本身載入失敗時改開舊版頁，保留原有 query 再加 legacy=1；同頁的外框入口失敗不影響這裡
+		function basicLegacy() {
+			var params = new URLSearchParams(location.search);
+			params.set('legacy', '1');
+			location.replace(location.pathname + '?' + params.toString());
+		}
+	</script>
+	<script type="module">
+		// 與下方 script 同一個網址，模組只執行一次；basic.js 或它的相依模組解析、執行丟錯時這個 import 會 reject
+		import('${ctx?js_string}/js/spa/basic.js?v=${jsrandom?js_string}').catch(function () {
+			if (!window.__spaBooted) basicLegacy();
 		});
 	</script>
-	<script type="module" src="${ctx}/js/spa/basic.js?v=${jsrandom}" onerror="location.replace(location.pathname + '?legacy=1')"></script>
+	<script type="module" src="${ctx}/js/spa/basic.js?v=${jsrandom}" onerror="basicLegacy()"></script>
 </body>
 </html>

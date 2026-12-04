@@ -61,7 +61,7 @@
 		<li class="layui-nav-item" style="line-height:normal;">
 			<#if hasNewVersion == 1 && newVersion != null>
 				<div style="display:flex;align-items:center;height:60px;">
-					<button type="button" class="header-link-btn" onclick="showUpdate('${newVersion.version}','${newVersion.url}','${newVersion.docker}','${newVersion.update}')" style="font-weight: bold;color: red;">${commonStr.newVersion} ${newVersion.version}</button>
+					<button type="button" class="header-link-btn" data-version="${(newVersion.version!'')?html}" data-url="${(newVersion.url!'')?html}" data-docker="${(newVersion.docker!'')?html}" data-update="${(newVersion.update!'')?html}" onclick="showUpdate(this.dataset.version, this.dataset.url, this.dataset.docker, this.dataset.update)" style="font-weight: bold;color: red;">${commonStr.newVersion} ${(newVersion.version!'')?html}</button>
 				</div>
 			</#if>
 		</li>
@@ -104,3 +104,5 @@ function showModuleList() {
     });
 }
 </script>
+
+<#include '/adminPage/shell.html'/>
