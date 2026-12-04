@@ -21,6 +21,7 @@ import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ConfValueUtils;
 import com.cym.utils.SnowFlakeUtils;
 import com.github.odiszapc.nginxparser.NgxBlock;
 import com.github.odiszapc.nginxparser.NgxConfig;
@@ -77,6 +78,9 @@ public class ServerService {
 //			clearDef();
 //		}
 
+		if (server.getServerName() != null) {
+			server.setServerName(ConfValueUtils.normalizeServerName(server.getServerName()));
+		}
 		sqlHelper.insertOrUpdate(server);
 
 		List<Param> paramList = new ArrayList<Param>();

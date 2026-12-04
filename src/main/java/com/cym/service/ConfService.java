@@ -48,6 +48,7 @@ import com.cym.utils.TelnetUtils;
 import com.cym.utils.ToolUtils;
 import com.cym.utils.RawBlockRenderer;
 import com.cym.utils.NginxBlockCodec;
+import com.cym.utils.ConfValueUtils;
 import com.github.odiszapc.nginxparser.NgxBlock;
 import com.github.odiszapc.nginxparser.NgxConfig;
 import com.github.odiszapc.nginxparser.NgxDumper;
@@ -323,8 +324,9 @@ public class ConfService {
 				if (decompose) {
 					String name = "all";
 
-					if (StrUtil.isNotEmpty(server.getServerName())) {
-						name = server.getServerName();
+					String serverName = ConfValueUtils.normalizeServerName(server.getServerName());
+					if (StrUtil.isNotEmpty(serverName)) {
+						name = serverName;
 					}
 
 					String filename = addConfFile(confExt, name + ".conf", ngxBlockServer);
@@ -1247,9 +1249,10 @@ public class ConfService {
 			}
 
 			// 监听域名
-			if (StrUtil.isNotEmpty(server.getServerName())) {
+			String serverName = ConfValueUtils.normalizeServerName(server.getServerName());
+			if (StrUtil.isNotEmpty(serverName)) {
 				ngxParam = new NgxParam();
-				ngxParam.addValue("server_name " + server.getServerName());
+				ngxParam.addValue("server_name " + serverName);
 				ngxBlockServer.addEntry(ngxParam);
 			}
 
@@ -1614,14 +1617,14 @@ public class ConfService {
 		if (StrUtil.isEmpty(param.getTemplateValue())) {
 			NgxParam ngxParam = new NgxParam();
 			String name = param.getName() == null ? "" : param.getName().trim();
-			ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + param.getValue().trim());
+			ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + ConfValueUtils.stripTrailingSemicolons(param.getValue()));
 			ngxBlock.addEntry(ngxParam);
 		} else {
 			List<Param> params = templateService.getParamList(param.getTemplateValue());
 			for (Param paramSub : params) {
 				NgxParam ngxParam = new NgxParam();
 				String name = paramSub.getName() == null ? "" : paramSub.getName().trim();
-				ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + paramSub.getValue().trim());
+				ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + ConfValueUtils.stripTrailingSemicolons(paramSub.getValue()));
 				ngxBlock.addEntry(ngxParam);
 			}
 		}
