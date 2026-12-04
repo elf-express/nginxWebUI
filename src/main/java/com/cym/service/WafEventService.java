@@ -2,6 +2,7 @@ package com.cym.service;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -45,6 +46,8 @@ public class WafEventService {
 	static final int MAX_LIMIT = 200;
 	static final int MAX_DAYS = 3650;
 	static final int MAX_PAGE = 100_000;
+	/** 首頁儀表板一次最多取的事件數 */
+	static final int DASHBOARD_LIMIT = 50_000;
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -58,6 +61,7 @@ public class WafEventService {
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
 	Function<Long, List<String>> distinctHosts;
+	int dashboardLimit = DASHBOARD_LIMIT;
 
 	@Init
 	public void init() {
@@ -291,6 +295,27 @@ public class WafEventService {
 		page.setLimit(Math.max(1, Math.min(limit, MAX_LIMIT)));
 		page = sqlHelper.findPage(new ConditionAndWrapper().eq("ipKey", key), newestFirst(), page, WafEvent.class);
 		return withRules((List<WafEvent>) page.getRecords());
+	}
+
+	/** 首頁儀表板用的事件；truncated 表示超過上限、只留了最新的 */
+	public record DashboardEvents(List<WafEvent> events, boolean truncated) {
+	}
+
+	/** [from, to)（epoch 毫秒）內被 WAF 擋下的事件，由舊到新；超過上限時只留最新的 */
+	@SuppressWarnings("unchecked")
+	public DashboardEvents dashboardEvents(long from, long to) {
+		Page<WafEvent> page = new Page<>();
+		page.setCurr(1);
+		page.setLimit(dashboardLimit + 1);
+		page = sqlHelper.findPage(new ConditionAndWrapper().gte("eventTime", from).lt("eventTime", to).eq("action", ACTION_BLOCK),
+				newestFirst(), page, WafEvent.class);
+		List<WafEvent> rows = new ArrayList<>((List<WafEvent>) page.getRecords());
+		boolean truncated = rows.size() > dashboardLimit;
+		if (truncated) {
+			rows = new ArrayList<>(rows.subList(0, dashboardLimit));
+		}
+		Collections.reverse(rows);
+		return new DashboardEvents(rows, truncated);
 	}
 
 	/** 刪掉 cutoff（epoch 毫秒）之前的事件與規則，回刪掉的事件數 */
