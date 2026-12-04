@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -29,6 +30,7 @@ const tr = (key: string, ...args: (string | number)[]) => (args.length ? `${key}
 
 /** 讀 ISO-8859-1 的 properties 檔，只取 key（續行與註解略過） */
 function keysOf(name: string): Set<string> {
+  // 假設工作目錄是 frontend（npm test 與 Maven 的 npm-test 都在 frontend 執行）
   const path = resolve(process.cwd(), '../src/main/resources', name)
   const keys = new Set<string>()
   let continued = false
@@ -84,7 +86,8 @@ describe('reason codes', () => {
     for (const keys of files) {
       expect(needed.filter((k) => !keys.has(k))).toEqual([])
     }
-    // 與 DashboardService／DashboardTrafficReader 實際會出現的代碼一致
+    // 與 Java 實際會出現的代碼一致：com.cym.service.DashboardService 的 reasons／section(...)，
+    // 以及 com.cym.service.DashboardTrafficReader 的 ERROR_MISSING、ERROR_READ
     expect([...REASON_CODES].sort()).toEqual([
       'ambiguous_host', 'bounded', 'error', 'geo_unavailable', 'invalid_lines', 'limit', 'missing', 'never_synced',
       'not_configured', 'read_error', 'retention', 'sync_behind', 'sync_error', 'sync_gap', 'truncated',

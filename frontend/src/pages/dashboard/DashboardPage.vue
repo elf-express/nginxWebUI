@@ -19,6 +19,7 @@ import {
   countryText,
   errorKey,
   formatCount,
+  isAbortError,
   makeLatest,
   sectionText,
   shareOf,
@@ -81,10 +82,10 @@ function observedText(section: Section<unknown> | undefined): string {
   return t('dashboardStr.observed', formatTime(section.observedFrom), formatTime(section.observedTo))
 }
 
-/** 攻擊分類名稱：有字典用字典，沒有時保留分類代碼可辨識 */
+/** 攻擊分類名稱：有字典用字典，沒有時顯示原始分類代碼 */
 function categoryLabel(key: string): string {
   const dictKey = wafCategoryKey(key)
-  return te(dictKey) ? t(dictKey) : t(`crowdsecGuardStr.wafCat_${key}`)
+  return te(dictKey) ? t(dictKey) : key
 }
 
 const formatNumber = (n: number) => n.toLocaleString('en-US')
@@ -102,25 +103,42 @@ function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[]
   chart.setOption(trendOption(buckets, label, color), true)
 }
 
-async function load(): Promise<void> {
-  const id = latest.next()
-  loading.value = true
+/** 畫兩張趨勢圖；圖表出錯只記錄，不影響數字與區段內容 */
+function plotAll(): void {
   try {
-    const result = await fetchDashboard(serverId.value, span.value)
-    if (!alive || !latest.isCurrent(id)) return
-    snapshot.value = result
-    errorText.value = ''
-    loading.value = false
-    await nextTick()
     plot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR)
     plot('waf', wafEl.value, wafData.value?.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR)
   } catch (error) {
+    console.error(error)
+  }
+}
+
+async function load(): Promise<void> {
+  const id = latest.next()
+  loading.value = true
+  let result: DashboardSnapshot
+  try {
+    result = await fetchDashboard(serverId.value, span.value)
+  } catch (error) {
     if (!alive || !latest.isCurrent(id)) return
     loading.value = false
+    if (isAbortError(error)) return
     snapshot.value = null
     if (error instanceof SessionExpiredError) return
     errorText.value = t(errorKey(error instanceof Error ? error.message : ''))
+    return
   }
+  if (!alive || !latest.isCurrent(id)) return
+  snapshot.value = result
+  errorText.value = ''
+  loading.value = false
+  await nextTick()
+  plotAll()
+}
+
+/** 輪詢：頁面在背景時略過這一次 */
+function poll(): void {
+  if (!document.hidden) void load()
 }
 
 async function loadServers(): Promise<void> {
@@ -136,12 +154,17 @@ function onResize(): void {
   charts.waf?.resize()
 }
 
-watch([serverId, span], () => void load())
+// 換篩選時先清掉舊資料，回應回來前不把舊篩選的數字掛在新篩選下；輪詢與重新整理不清，避免閃爍
+watch([serverId, span], () => {
+  snapshot.value = null
+  errorText.value = ''
+  void load()
+})
 
 onMounted(() => {
   void loadServers()
   void load()
-  timer = setInterval(() => void load(), POLL_MS)
+  timer = setInterval(poll, POLL_MS)
   window.addEventListener('resize', onResize)
 })
 
@@ -168,13 +191,10 @@ onBeforeUnmount(() => {
           </p>
         </div>
         <div class="dash-filters">
-          <Select
-            v-model:value="serverId"
-            class="dash-site"
-            :options="siteOptions"
-            :aria-label="t('dashboardStr.site')"
-          />
-          <RadioGroup v-model:value="span" class="dash-span" :aria-label="t('dashboardStr.span')">
+          <!-- Select 的 aria-label 不會落到 combobox input 上；id 會，所以用 label for 命名 -->
+          <label for="dashboard-site" class="visually-hidden">{{ t('dashboardStr.site') }}</label>
+          <Select id="dashboard-site" v-model:value="serverId" class="dash-site" :options="siteOptions" />
+          <RadioGroup v-model:value="span" class="dash-span" role="radiogroup" :aria-label="t('dashboardStr.span')">
             <RadioButton v-for="s in SPANS" :key="s" :value="s">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
           </RadioGroup>
           <Button data-testid="refresh" :loading="loading" @click="load">{{ t('dashboardStr.refresh') }}</Button>
@@ -324,6 +344,17 @@ onBeforeUnmount(() => {
 }
 .dash-site {
   min-width: 200px;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .dash-error {
   margin-bottom: 12px;

@@ -77,7 +77,7 @@ public class CrowdSecGuardController extends BaseController {
 	}
 
 	/** serverName 為空時用說明（descr） */
-	private static String serverLabel(Server s) {
+	static String serverLabel(Server s) {
 		return StrUtil.isNotBlank(s.getServerName()) ? s.getServerName() : StrUtil.nullToEmpty(s.getDescr());
 	}
 

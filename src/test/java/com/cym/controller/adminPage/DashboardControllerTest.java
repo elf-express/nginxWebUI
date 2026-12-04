@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.LongFunction;
@@ -61,6 +62,29 @@ class DashboardControllerTest {
 		assertFalse(DashboardService.isSelectable(servers, "s-off"));
 		assertFalse(DashboardService.isSelectable(servers, "s-missing"));
 		assertFalse(DashboardService.isSelectable(List.of(), "s-on"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void serversListsOnlySelectableHttpServers() {
+		Server unnamed = server("s-descr", true);
+		unnamed.setServerName("");
+		unnamed.setDescr("described");
+		// httpServers 是 snapshot 驗證 serverId 用的同一份清單（只含 HTTP 站台）
+		List<Server> servers = List.of(server("s-on", true), server("s-off", false), unnamed);
+		DashboardService service = new DashboardService();
+		ReflectUtil.setFieldValue(service, "httpServers", (Supplier<List<Server>>) () -> servers);
+		DashboardController controller = new DashboardController();
+		controller.dashboardService = service;
+
+		JsonResult result = controller.servers();
+
+		assertTrue(result.isSuccess());
+		List<Map<String, String>> rows = (List<Map<String, String>>) result.getObj();
+		assertEquals(List.of(Map.of("id", "s-on", "name", "s-on.example.test"), Map.of("id", "s-descr", "name", "described")), rows);
+		for (Map<String, String> row : rows) {
+			assertTrue(DashboardService.isSelectable(servers, row.get("id")));
+		}
 	}
 
 	@Test

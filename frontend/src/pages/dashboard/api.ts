@@ -1,8 +1,17 @@
 import { get } from '../../shared/http'
 import type { DashboardSnapshot, Span } from './model'
 
-export const fetchDashboard = (serverId: string, seconds: Span) =>
-  get<DashboardSnapshot>('/adminPage/dashboard/snapshot', { serverId, seconds })
+let inFlight: AbortController | null = null
 
-/** 與 CrowdSec 防護頁共用的站台清單（全部站台）；不可選的站台由 snapshot 回 invalid_server */
-export const fetchServers = () => get<{ id: string; name: string }[]>('/adminPage/crowdsecGuard/servers')
+/** 一次只留一個 snapshot 請求：發新請求時中止尚未回來的上一個（輪詢、切換篩選、重新整理都適用） */
+export function fetchDashboard(serverId: string, seconds: Span): Promise<DashboardSnapshot> {
+  inFlight?.abort()
+  const controller = new AbortController()
+  inFlight = controller
+  return get<DashboardSnapshot>('/adminPage/dashboard/snapshot', { serverId, seconds }, { signal: controller.signal }).finally(() => {
+    if (inFlight === controller) inFlight = null
+  })
+}
+
+/** 儀表板可選的站台：與 snapshot 驗證 serverId 相同的本機啟用 HTTP 站台 */
+export const fetchServers = () => get<{ id: string; name: string }[]>('/adminPage/dashboard/servers')

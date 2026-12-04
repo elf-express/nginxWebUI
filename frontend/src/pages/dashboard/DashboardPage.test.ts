@@ -217,6 +217,9 @@ describe('DashboardPage', () => {
   })
 
   it('renders trends, categories and at most ten recent events', async () => {
+    setMessages({ ...labels, 'crowdsecGuardStr.wafCat_crs_sqli': 'SQL injection' })
+    const categorized: Waf = { ...wafData(), categories: [{ key: 'crs-sqli', count: 5 }, { key: 'brand-new', count: 4 }] }
+    fetchDashboard.mockResolvedValue(snapshot(okTraffic(), { ...okWaf(), data: categorized }))
     await render()
 
     expect(init).toHaveBeenCalledTimes(2)
@@ -229,8 +232,9 @@ describe('DashboardPage', () => {
     expect(rows[1].text()).toContain('—')
     expect(rows[2].text()).toContain('TW')
     const categories = section('waf').findAll('[data-testid="category-list"] li')
-    expect(categories[0].text()).toContain('crowdsecGuardStr.wafCat_sqli')
+    expect(categories[0].text()).toContain('SQL injection')
     expect(categories[1].text()).toContain('brand-new')
+    expect(section('waf').get('[data-testid="category-list"]').text()).not.toContain('crowdsecGuardStr.')
 
     window.dispatchEvent(new Event('resize'))
     expect(resize).toHaveBeenCalledTimes(2)
@@ -287,6 +291,82 @@ describe('DashboardPage', () => {
 
     expect(fetchDashboard).toHaveBeenCalledWith('', 86400)
     expect(stat('requests')).toBe('120')
+  })
+
+  it('switching filters clears the old numbers until the new snapshot arrives', async () => {
+    await render()
+    expect(stat('requests')).toBe('120')
+    const pending = deferred<DashboardSnapshot>()
+    fetchDashboard.mockReturnValueOnce(pending.promise)
+
+    await choose('ASelect', 's2')
+
+    expect(stat('requests')).toBe('—')
+    expect(stat('wafBlocks')).toBe('—')
+    expect(wrapper.find('[data-testid="section-traffic"] [data-testid="badge"]').exists()).toBe(false)
+
+    pending.resolve(snapshot(okTraffic(333), okWaf(33), 's2'))
+    await flushPromises()
+    expect(stat('requests')).toBe('333')
+  })
+
+  it('polling and refresh keep the current numbers while the request is pending', async () => {
+    await render()
+    const pending = deferred<DashboardSnapshot>()
+    fetchDashboard.mockReturnValueOnce(pending.promise)
+
+    await wrapper.get('[data-testid="refresh"]').trigger('click')
+    await flushPromises()
+
+    expect(stat('requests')).toBe('120')
+    pending.resolve(snapshot(okTraffic(140), okWaf()))
+    await flushPromises()
+    expect(stat('requests')).toBe('140')
+  })
+
+  it('a chart failure keeps the numbers and shows no load error', async () => {
+    setOption.mockImplementationOnce(() => {
+      throw new Error('canvas failed')
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render()
+
+    expect(stat('requests')).toBe('120')
+    expect(stat('wafBlocks')).toBe('9')
+    expect(section('traffic').get('[data-testid="badge"]').text()).toBe('Partial')
+    expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
+    expect(logged).toHaveBeenCalled()
+  })
+
+  it('an aborted request is not reported as a load error', async () => {
+    fetchDashboard.mockRejectedValue(new DOMException('aborted', 'AbortError'))
+    await render()
+
+    expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
+  })
+
+  it('skips polling while the page is hidden', async () => {
+    await render()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(fetchDashboard).toHaveBeenCalledTimes(1)
+
+    hidden.mockReturnValue(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(fetchDashboard).toHaveBeenCalledTimes(2)
+    hidden.mockRestore()
+  })
+
+  it('filters are labelled for assistive technology', async () => {
+    await render()
+
+    const input = wrapper.get('.dash-site input')
+    expect(input.attributes('role')).toBe('combobox')
+    expect(wrapper.get(`label[for="${input.attributes('id')}"]`).text()).toBe('dashboardStr.site')
+    const group = wrapper.get('.dash-span')
+    expect(group.attributes('role')).toBe('radiogroup')
+    expect(group.attributes('aria-label')).toBe('dashboardStr.span')
   })
 
   it('pollsEvery30sAndClearsOnUnmount: polls every 30 seconds and stops after unmount', async () => {

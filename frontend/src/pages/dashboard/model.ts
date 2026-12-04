@@ -114,6 +114,11 @@ export function formatCount<T>(section: Section<T> | null | undefined, pick: (da
   return value == null ? DASH : value.toLocaleString('en-US')
 }
 
+/** 被中止的請求丟出的錯誤（fetch 的 AbortError），不是載入失敗 */
+export function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
 /** 錯誤訊息只對應固定代碼，其他（含例外文字）一律用通用文案 */
 export function errorKey(code: string | null | undefined): string {
   return (ERROR_CODES as readonly string[]).includes(code ?? '') ? `dashboardStr.error_${code}` : 'dashboardStr.error_load'
