@@ -71,7 +71,7 @@
 <#include '/adminPage/select_lang.html'/>
 
 <script>
-// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行）；Vue 外框載入中時改由外框回退後呼叫，只取一次
+// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行，只取一次）；Vue 外框載入中時不在 load 時取得，由外框回退時呼叫
 var legacyNginxInfoLoaded = false;
 function loadLegacyNginxInfo() {
     if (legacyNginxInfoLoaded || typeof $ === 'undefined') return;

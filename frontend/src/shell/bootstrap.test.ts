@@ -212,9 +212,18 @@ describe('admin shell bootstrap', () => {
     page()
     window.history.replaceState(null, '', '/adminPage/login/noServer')
     const d = deps()
-    await expect(startAdminShell(d)).resolves.toBe(false)
-    expect(d.loadMessages).not.toHaveBeenCalled()
-    expect(visible(legacyHeader())).toBe(true)
+    const legacy = vi.fn()
+    ;(window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo = legacy
+    try {
+      await expect(startAdminShell(d)).resolves.toBe(false)
+      expect(d.loadMessages).not.toHaveBeenCalled()
+      expect(visible(legacyHeader())).toBe(true)
+      expect(legacy).toHaveBeenCalledTimes(1)
+      expect((window as ShellWindow & { __adminShellPending?: boolean }).__adminShellPending).toBe(false)
+    } finally {
+      delete (window as ShellWindow & { __adminShellPending?: boolean }).__adminShellPending
+      delete (window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo
+    }
   })
 
   it('limits the shell to admin pages outside the login family', () => {

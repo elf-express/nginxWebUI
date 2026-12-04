@@ -6,7 +6,7 @@ import AdminShell from './AdminShell.vue'
 import { readShellData } from './seed'
 import type { ShellBootData } from './types'
 
-type ShellWindow = Window & { __adminShellBooted?: boolean; loadLegacyNginxInfo?: () => void }
+type ShellWindow = Window & { __adminShellBooted?: boolean; __adminShellPending?: boolean; loadLegacyNginxInfo?: () => void }
 
 const ROOT_ID = 'adminShellApp'
 const SEED_ID = 'adminShellSeed'
@@ -95,7 +95,8 @@ export function rollbackAdminShell(): void {
   delete document.body.dataset.adminShell
   for (const name of CSS_VARIABLES) document.body.style.removeProperty(name)
   delete (window as ShellWindow).__adminShellBooted
-  // 舊版 header 的 Nginx 版本改由回退後補載
+  ;(window as ShellWindow).__adminShellPending = false
+  // 載入舊版 header 的 Nginx 版本；jQuery 尚未載入時由 header 的 load 事件補取
   const legacy = (window as ShellWindow).loadLegacyNginxInfo
   if (typeof legacy === 'function') legacy()
 }
@@ -137,7 +138,10 @@ export async function startAdminShell(
     const seed = document.getElementById(SEED_ID)
     const menu = document.querySelector<HTMLElement>('.layui-side')
     if (!root || !seed || !menu) throw new Error('Admin shell seed, container or menu is missing')
-    if (!isShellPage(window.location.pathname, seed.dataset.ctx ?? '')) return false
+    if (!isShellPage(window.location.pathname, seed.dataset.ctx ?? '')) {
+      rollbackAdminShell()
+      return false
+    }
     const css = root.dataset.css
     if (css && new URL(css, window.location.href).origin !== window.location.origin) throw new Error('Admin shell stylesheet must be same-origin')
     await Promise.all([deps.loadMessages(), css ? deps.loadStylesheet(css) : Promise.resolve()])
