@@ -90,10 +90,15 @@ public class DashboardService {
 		};
 	}
 
-	/** serverId 是啟用中的 HTTP 站台 */
+	/** 單一站台可選：有 id 且啟用中（傳入的必須是 {@link #servers()} 的 HTTP 站台） */
+	public static boolean isSelectable(Server s) {
+		return s != null && s.getId() != null && Boolean.TRUE.equals(s.getEnable());
+	}
+
+	/** serverId 是啟用中的 HTTP 站台；判定與 {@link #isSelectable(Server)} 相同 */
 	public static boolean isSelectable(List<Server> httpServers, String serverId) {
 		for (Server s : httpServers) {
-			if (s != null && serverId.equals(s.getId()) && s.getEnable() != null && s.getEnable()) {
+			if (isSelectable(s) && serverId.equals(s.getId())) {
 				return true;
 			}
 		}

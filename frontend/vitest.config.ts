@@ -10,6 +10,8 @@ export default defineConfig({
       enabled: true,
       provider: 'v8',
       include: ['src/**'],
+      // 素材說明文件不是程式碼（v8 會嘗試解析並印出警告）
+      exclude: ['**/*.md'],
       reporter: ['text-summary'],
       thresholds: {
         statements: 91,
