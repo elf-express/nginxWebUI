@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setMessages } from '../../shared/i18n'
-import GlobePanel from './GlobePanel.vue'
+
+// GlobePanel 在模組層快取 WebGL 探測與國界資料，每個測試重新載入模組（i18n 也要跟著重新取得同一份）
+let GlobePanel: typeof import('./GlobePanel.vue').default
+let setMessages: typeof import('../../shared/i18n').setMessages
 
 const { init, use, setOption, dispose, resize } = vi.hoisted(() => {
   const setOption = vi.fn()
@@ -50,6 +52,9 @@ const ctx = {
   fill: vi.fn(),
 }
 
+const loseContext = vi.fn()
+const webgl = { getExtension: vi.fn(() => ({ loseContext })) }
+
 let wrapper: VueWrapper
 
 async function settle() {
@@ -58,20 +63,23 @@ async function settle() {
   await flushPromises()
 }
 
-async function render(countries: Country[], status: Status = 'complete') {
-  wrapper = mount(GlobePanel, { props: { countries, status }, attachTo: document.body })
+async function render(countries: Country[], status: Status = 'complete', loading?: boolean) {
+  wrapper = mount(GlobePanel, { props: { countries, status, loading }, attachTo: document.body })
   await settle()
 }
 
 const rankItems = () => wrapper.findAll('[data-testid="country-rank"] li')
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
+  vi.resetModules()
+  ;({ default: GlobePanel } = await import('./GlobePanel.vue'))
+  ;({ setMessages } = await import('../../shared/i18n'))
   setMessages({})
   vi.stubGlobal('WebGLRenderingContext', function WebGLRenderingContext() {})
   fetchGeo.mockResolvedValue({ ok: true, status: 200, json: async () => geo })
   vi.stubGlobal('fetch', fetchGeo)
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? ctx : {})) as never)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? ctx : webgl)) as never)
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -145,17 +153,21 @@ describe('GlobePanel', () => {
     expect(resize).toHaveBeenCalledTimes(1)
   })
 
-  it('listIsKeyboardReachable: the ranking is an ordered list whose items take focus, the chart has a text label', async () => {
+  it('listIsKeyboardReachable: the scrollable ordered list takes focus once, its items are plain list items, the chart has a text label', async () => {
     setMessages({ 'dashboardStr.globeLabel': 'Requests by country: {0}' })
     await render([{ code: 'TW', count: 3 }, { code: 'US', count: 1 }])
 
     const list = wrapper.get('[data-testid="country-rank"]')
     expect(list.element.tagName).toBe('OL')
+    expect(list.attributes('tabindex')).toBe('0')
+    expect(list.attributes('aria-labelledby')).toBe('dash-country-rank')
+    expect(wrapper.get('#dash-country-rank').text()).toBe('dashboardStr.countryRank')
+    ;(list.element as HTMLElement).focus()
+    expect(document.activeElement).toBe(list.element)
     for (const li of rankItems()) {
-      expect(li.attributes('tabindex')).toBe('0')
+      expect(li.element.tagName).toBe('LI')
+      expect(li.attributes('tabindex')).toBeUndefined()
     }
-    ;(rankItems()[1].element as HTMLElement).focus()
-    expect(document.activeElement).toBe(rankItems()[1].element)
     const chart = wrapper.get('[data-testid="globe-chart"]')
     expect(chart.attributes('role')).toBe('img')
     expect(chart.attributes('aria-label')).toContain('TW')
@@ -222,7 +234,7 @@ describe('GlobePanel', () => {
   })
 
   it('falls back when no 2d canvas is available for the data layer', async () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? null : {})) as never)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((type: string) => (type === '2d' ? null : webgl)) as never)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await render([{ code: 'TW', count: 3 }])
 
@@ -290,9 +302,143 @@ describe('GlobePanel', () => {
     await settle()
     expect(init).toHaveBeenCalledTimes(1)
   })
+
+  it('later updates merge only the data layer, keeping the dragged view', async () => {
+    await render([{ code: 'TW', count: 3 }])
+    expect(setOption.mock.calls[0][1]).toBe(true)
+    const firstLayer = (setOption.mock.calls[0][0] as { globe: { layers: { id: string; texture: HTMLCanvasElement }[] } }).globe.layers[0]
+
+    await wrapper.setProps({ countries: [{ code: 'TW', count: 4 }] })
+    await settle()
+
+    expect(setOption).toHaveBeenCalledTimes(2)
+    expect(setOption.mock.calls[1]).toHaveLength(1)
+    expect(setOption.mock.calls[1][0]).toEqual({ globe: { layers: [{ id: firstLayer.id, texture: firstLayer.texture }] } })
+  })
+
+  it('reuses one half-size data canvas and drops the echarts-gl texture id so the new content is uploaded', async () => {
+    const created = vi.spyOn(document, 'createElement')
+    await render([{ code: 'TW', count: 3 }])
+    const canvasCount = () => created.mock.calls.filter(([tag]) => tag === 'canvas').length
+    // 一張探測 WebGL、一張資料層
+    expect(canvasCount()).toBe(2)
+    const layer = (setOption.mock.calls[0][0] as { globe: { layers: { texture: HTMLCanvasElement }[] } }).globe.layers[0].texture
+    expect([layer.width, layer.height]).toEqual([1024, 512])
+    ;(layer as HTMLCanvasElement & { __textureid__?: string }).__textureid__ = '__ecgl_image__1'
+
+    await wrapper.setProps({ countries: [{ code: 'TW', count: 9 }] })
+    await settle()
+
+    expect(canvasCount()).toBe(2)
+    expect((setOption.mock.calls[1][0] as { globe: { layers: { texture: HTMLCanvasElement }[] } }).globe.layers[0].texture).toBe(layer)
+    expect('__textureid__' in layer).toBe(false)
+    expect(ctx.clearRect).toHaveBeenCalledTimes(2)
+  })
+
+  it('polling with the same data does not repaint or touch the chart', async () => {
+    await render([{ code: 'US', count: 2 }, { code: 'TW', count: 3 }])
+    const fills = ctx.fill.mock.calls.length
+
+    await wrapper.setProps({ countries: [{ code: 'TW', count: 3 }, { code: 'US', count: 2 }], status: 'partial' })
+    await settle()
+
+    expect(setOption).toHaveBeenCalledTimes(1)
+    expect(ctx.fill.mock.calls.length).toBe(fills)
+  })
+
+  it('probes WebGL once per page and releases the probe context', async () => {
+    await render([{ code: 'TW', count: 3 }])
+    wrapper.unmount()
+    await render([{ code: 'TW', count: 4 }])
+
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext)
+    expect(getContext.mock.calls.filter(([type]) => type === 'webgl')).toHaveLength(1)
+    expect(webgl.getExtension).toHaveBeenCalledWith('WEBGL_lose_context')
+    expect(loseContext).toHaveBeenCalledTimes(1)
+    expect(init).toHaveBeenCalledTimes(2)
+  })
+
+  it('a lost WebGL context falls back to the ranking', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render([{ code: 'TW', count: 3 }])
+    const host = wrapper.get('[data-testid="globe-chart"]').element
+    const glCanvas = document.createElement('canvas')
+    host.appendChild(glCanvas)
+
+    // context 事件不冒泡
+    glCanvas.dispatchEvent(new Event('webglcontextlost', { bubbles: false }))
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="globe-fallback"]').exists()).toBe(true)
+    expect(rankItems()).toHaveLength(1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(logged).not.toHaveBeenCalled()
+  })
+
+  it('fetches the boundaries once, and retries on the next mount after a failure', async () => {
+    fetchGeo.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render([{ code: 'TW', count: 3 }])
+    expect(wrapper.find('[data-testid="globe-fallback"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    await render([{ code: 'TW', count: 3 }])
+    expect(wrapper.find('[data-testid="globe-chart"]').exists()).toBe(true)
+    wrapper.unmount()
+    await render([{ code: 'TW', count: 3 }])
+
+    expect(fetchGeo).toHaveBeenCalledTimes(2)
+    expect(init).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows loading, not unavailable, before the first snapshot', async () => {
+    await render([], 'unavailable', true)
+
+    expect(wrapper.get('[data-testid="globe-loading"]').text()).toBe('dashboardStr.loading')
+    expect(wrapper.find('[data-testid="globe-unavailable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="country-rank"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/\d/)
+    expect(init).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ loading: false })
+    expect(wrapper.find('[data-testid="globe-unavailable"]').exists()).toBe(true)
+  })
+
+  it('still falls back when disposing the broken chart throws as well', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    init.mockImplementationOnce(() => ({
+      setOption: vi.fn(() => {
+        throw new Error('render failed')
+      }),
+      dispose: vi.fn(() => {
+        throw new Error('dispose failed')
+      }),
+      resize,
+    }))
+    await render([{ code: 'TW', count: 3 }])
+
+    expect(wrapper.find('[data-testid="globe-fallback"]').exists()).toBe(true)
+    expect(logged).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows <0.1% for a share that rounds to zero', async () => {
+    await render([{ code: 'TW', count: 9999 }, { code: 'US', count: 1 }])
+
+    expect(rankItems().map((li) => li.get('.rank-share').text())).toEqual(['100.0%', '<0.1%'])
+  })
+
+  it('stops resizing after unmount', async () => {
+    await render([{ code: 'TW', count: 3 }])
+    wrapper.unmount()
+
+    window.dispatchEvent(new Event('resize'))
+
+    expect(resize).not.toHaveBeenCalled()
+  })
 })
 
 describe('globe assets', () => {
+  // 假設工作目錄是 frontend（npm test 與 Maven 的 npm-test 都在 frontend 執行）
   const asset = (name: string) => resolve(process.cwd(), 'src/pages/dashboard/assets', name)
 
   it('the boundary file keeps only ISO_A2 codes on WGS84 polygons', () => {

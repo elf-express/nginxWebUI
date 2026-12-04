@@ -430,6 +430,30 @@ describe('DashboardPage', () => {
     expect(fetchDashboard).toHaveBeenCalledTimes(1)
   })
 
+  it('the globe shows loading while waiting for a snapshot and unavailable only after a failure', async () => {
+    const first = deferred<DashboardSnapshot>()
+    fetchDashboard.mockReturnValueOnce(first.promise)
+    await render()
+    const globe = wrapper.findComponent({ name: 'GlobePanel' })
+    expect(globe.props('loading')).toBe(true)
+    expect(globe.find('[data-testid="globe-loading"]').exists()).toBe(true)
+    expect(globe.find('[data-testid="globe-unavailable"]').exists()).toBe(false)
+
+    first.resolve(snapshot(okTraffic(), okWaf()))
+    await flushPromises()
+    expect(globe.props('loading')).toBe(false)
+
+    const next = deferred<DashboardSnapshot>()
+    fetchDashboard.mockReturnValueOnce(next.promise)
+    await choose('ASelect', 's2')
+    expect(globe.props('loading')).toBe(true)
+
+    fetchDashboard.mockRejectedValueOnce(new ApiError('invalid_server'))
+    await choose('ASelect', 's1')
+    expect(globe.props('loading')).toBe(false)
+    expect(globe.find('[data-testid="globe-unavailable"]').exists()).toBe(true)
+  })
+
   it('passes traffic countries and status to the globe panel, unavailable without a snapshot', async () => {
     await render()
 

@@ -9,7 +9,8 @@
 | `countries-110m.geo.json` | 各國邊界，執行時把有請求的國家塗色後疊在地球上 | `c3fbafffa7b819702746706cf3cce024fc2e2736bb16eff00422532e56111627` |
 | `world-equirect.png` | 地球底圖貼圖（2048x1024，等距柱狀投影） | `28e4a212c61fbbc8a1328f9504e2329315fa0d67c34c93d1915e0f62ed8a5e2e` |
 
-本檔（`SOURCES.md`）不列自身雜湊。
+本檔（`SOURCES.md`）不列自身雜湊。上表是原始碼中的檔名與雜湊；打包後的檔名會加上內容 hash
+（例如 `world-equirect-<hash>.png`），檔案內容不變。
 
 ## 來源
 

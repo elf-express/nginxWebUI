@@ -1,11 +1,33 @@
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
+/**
+ * 非入口 chunk 不可 import 入口檔：頁面以 <入口>.js?v=版本 載入，chunk 內的 ../<入口>.js 不帶 query，
+ * 瀏覽器會當成另一個模組再下載、再執行一次。違反時讓 build 失敗。
+ */
+function noEntryImports(): Plugin {
+  return {
+    name: 'no-entry-imports',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const chunks = Object.values(bundle).filter((item) => item.type === 'chunk')
+      const entries = new Set(chunks.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName))
+      for (const chunk of chunks) {
+        if (chunk.isEntry) continue
+        const bad = [...chunk.imports, ...chunk.dynamicImports].filter((file) => entries.has(file))
+        if (bad.length) {
+          this.error(`${chunk.fileName} imports entry ${bad.join(', ')}`)
+        }
+      }
+    },
+  }
+}
+
 // 產物直接寫進 Maven 的 target/classes，jar 以 /js/spa/* 提供。
-// 入口檔名固定（Freemarker 以 ?v=版本 做快取失效），共用 chunk 帶 hash。
+// 入口與 CSS 檔名固定（Freemarker 以 ?v=版本 做快取失效），共用 chunk 與其他資產帶 hash。
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), noEntryImports()],
   base: './',
   build: {
     outDir: fileURLToPath(new URL('../target/classes/static/js/spa', import.meta.url)),
@@ -20,7 +42,12 @@ export default defineConfig({
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: 'chunks/[name]-[hash].js',
-        assetFileNames: (asset) => asset.names.includes('LogTailPage.css') ? 'logTail[extname]' : '[name][extname]',
+        assetFileNames: (asset) => {
+          if (asset.names.includes('LogTailPage.css')) return 'logTail[extname]'
+          return asset.names.some((name) => name.endsWith('.css')) ? '[name][extname]' : '[name]-[hash][extname]'
+        },
+        // echarts／zrender 拆成獨立 chunk：入口與延遲載入的 echarts-gl 共用它，echarts-gl 才不會回頭 import 入口
+        manualChunks: (id) => (/[\\/]node_modules[\\/](echarts|zrender)[\\/]/.test(id) ? 'echarts' : undefined),
       },
     },
   },

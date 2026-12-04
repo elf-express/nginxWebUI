@@ -66,8 +66,9 @@ const traffic = computed<Section<Traffic> | undefined>(() => snapshot.value?.tra
 const waf = computed<Section<Waf> | undefined>(() => snapshot.value?.waf)
 const trafficData = computed(() => (traffic.value?.status === 'unavailable' ? null : traffic.value?.data ?? null))
 const wafData = computed(() => (waf.value?.status === 'unavailable' ? null : waf.value?.data ?? null))
-// 請求失敗或還沒有 snapshot 時地球區塊當作不可用，不顯示 0
+// 還沒有 snapshot 時地球區塊當作不可用，不顯示 0；尚未失敗（首次載入或切換篩選等待中）時顯示載入中
 const globeStatus = computed(() => traffic.value?.status ?? 'unavailable')
+const globeLoading = computed(() => !snapshot.value && !errorText.value)
 
 const cards = computed(() => [
   { name: 'requests', label: t('dashboardStr.requests'), value: formatCount(traffic.value, (d) => d.requests) },
@@ -235,7 +236,7 @@ onBeforeUnmount(() => {
         </li>
       </ul>
 
-      <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" />
+      <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
 
       <div class="dash-sections">
         <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">
