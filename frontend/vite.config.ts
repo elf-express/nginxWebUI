@@ -14,6 +14,7 @@ export default defineConfig({
       input: {
         basic: fileURLToPath(new URL('./src/pages/basic/main.ts', import.meta.url)),
         crowdsecGuard: fileURLToPath(new URL('./src/pages/crowdsecGuard/main.ts', import.meta.url)),
+        dashboard: fileURLToPath(new URL('./src/pages/dashboard/main.ts', import.meta.url)),
         logTail: fileURLToPath(new URL('./src/pages/logTail/main.ts', import.meta.url)),
       },
       output: {
