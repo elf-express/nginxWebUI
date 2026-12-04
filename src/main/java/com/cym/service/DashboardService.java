@@ -106,7 +106,7 @@ public class DashboardService {
 	}
 
 	public Map<String, Object> snapshot(String serverId, int seconds, Instant now) {
-		return snapshot(serverId, seconds, now, httpServers.get());
+		return snapshot(serverId, seconds, now, StrUtil.isBlank(serverId) ? List.of() : httpServers.get());
 	}
 
 	/**
@@ -284,6 +284,10 @@ public class DashboardService {
 		Map<String, Long> categories = new LinkedHashMap<>();
 		List<WafEvent> counted = new ArrayList<>();
 		for (WafEvent e : events.events()) {
+			// 觀測範圍外的事件不計入，總數與桶一致
+			if (e.getEventTime() < observedFrom || e.getEventTime() >= observedTo) {
+				continue;
+			}
 			int m = match(selector, serverId, e.getHost());
 			if (m == 0) {
 				reasons.add("ambiguous_host");

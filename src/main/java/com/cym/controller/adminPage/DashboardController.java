@@ -32,8 +32,8 @@ public class DashboardController extends BaseController {
 			return renderError(INVALID_SECONDS);
 		}
 		String id = StrUtil.trimToEmpty(serverId);
-		// 站台清單只取一次，驗證與快照篩選共用
-		List<Server> servers = dashboardService.servers();
+		// 指定站台時才取站台清單，且只取一次，驗證與快照篩選共用
+		List<Server> servers = id.isEmpty() ? List.of() : dashboardService.servers();
 		if (!id.isEmpty() && !DashboardService.isSelectable(servers, id)) {
 			return renderError(INVALID_SERVER);
 		}

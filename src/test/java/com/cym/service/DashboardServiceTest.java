@@ -388,6 +388,25 @@ class DashboardServiceTest {
 	}
 
 	@Test
+	void wafTotalsMatchBucketsOutsideObservedRange() {
+		// 保留 1 天、同步到 09:00：保留期前與同步點後的事件都不計入
+		long synced = Instant.parse("2026-12-04T09:00:00Z").toEpochMilli();
+		status = new WafEventSyncService.Status(true, 1, NOW_MS - 30_000, synced, null, null, null, null);
+		event("198.51.100.1", "2026-12-02T12:00:00Z", "a.example.test", ",vpatch,");
+		event("198.51.100.2", "2026-12-04T08:00:00Z", "a.example.test", ",vpatch,");
+		event("198.51.100.3", "2026-12-04T09:30:00Z", "a.example.test", ",vpatch,");
+		Map<String, Object> waf = section("", 604800, "waf");
+		long sum = 0;
+		for (Map<String, Object> b : list(data(waf), "buckets")) {
+			sum += ((Number) b.get("count")).longValue();
+		}
+		assertEquals(1L, data(waf).get("blocks"));
+		assertEquals(1L, sum);
+		assertEquals(1, data(waf).get("attackIps"));
+		assertEquals(1, list(data(waf), "recent").size());
+	}
+
+	@Test
 	void wafUnavailableWhenSyncedBeforeFrom() {
 		long from = NOW_MS - 3_600_000L;
 		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, from - 1, null, null, null, null);
