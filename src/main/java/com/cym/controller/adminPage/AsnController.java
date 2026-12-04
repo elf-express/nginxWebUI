@@ -51,6 +51,7 @@ public class AsnController extends BaseController {
 	/**
 	 * @deprecated Prefer {@link #addIntent}; AsnRule map is not the product primary path.
 	 */
+	@Deprecated
 	@Mapping("addOver")
 	public JsonResult addOver(AsnRule asnRule) {
 		if (StrUtil.isBlank(asnRule.getAsn()) || !asnRule.getAsn().trim().matches("\\d+")) {
@@ -85,6 +86,7 @@ public class AsnController extends BaseController {
 	/**
 	 * @deprecated Prefer intent revoke/push; map path is opt-in via asn.nginxMapEnabled.
 	 */
+	@Deprecated
 	@Mapping("setEnable")
 	public JsonResult setEnable(String id, Boolean enable) {
 		AsnRule rule = sqlHelper.findById(id, AsnRule.class);
