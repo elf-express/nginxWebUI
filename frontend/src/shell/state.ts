@@ -14,7 +14,7 @@ export function writePreferences(storage: Storage | null, prefs: ShellPreference
   try {
     storage?.setItem(leftKey, String(prefs.leftCollapsed))
     storage?.setItem(rightKey, String(prefs.rightCollapsed))
-  } catch { /* Storage can be blocked by browser policy. */ }
+  } catch { /* 寫入失敗時略過 */ }
 }
 export function computeLayout(width: number, prefs: ShellPreferences): { top: number; left: number; right: number } {
   return { top: 60, left: width < 768 ? 0 : prefs.leftCollapsed ? 64 : 200, right: width < 1280 || prefs.rightCollapsed ? 0 : 300 }

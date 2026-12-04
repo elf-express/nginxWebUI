@@ -23,6 +23,14 @@ describe('ShellMenu', () => {
     expect(wrapper.find('a[href="/prefix/adminPage/admin"]').exists()).toBe(false)
   })
 
+  it('names every group button even when the local type and group label are missing', () => {
+    const unnamed: MenuGroup[] = [{ ...groups[0]!, label: '' }, groups[1]!]
+    const wrapper = mount(ShellMenu, { props: { groups: unnamed, activePath: '/', collapsed: false, localType: '' } })
+    const toggles = wrapper.findAll('button.shell-group-toggle')
+    expect(toggles.map(button => button.attributes('aria-label'))).toEqual(['main navigation', 'Remote'])
+    expect(toggles[0]!.text()).toBe('main navigation')
+  })
+
   it('renders conditional admin and sso only when present and supports collapsed navigation', async () => {
     const allowed = [...groups, { key: '2', label: 'Admin', items: [{ key: 'admin', label: 'Admin', href: '/prefix/adminPage/admin' }, { key: 'sso', label: 'SSO', href: '/prefix/adminPage/sso' }] }]
     const wrapper = mount(ShellMenu, { props: { groups: allowed, activePath: '/prefix/adminPage/sso', collapsed: false, localType: 'Local' } })

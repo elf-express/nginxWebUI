@@ -24,12 +24,12 @@ function triggerFor(label: string): HTMLElement | null {
 }
 function openLeft(): void {
   if (isMobile.value && leftDrawerOpen.value) { closeLeft(); return }
-  if (isMobile.value && !leftDrawerOpen.value) leftTrigger = rightDrawerOpen.value ? triggerFor(t('shellStr.toggleLeft')) : document.activeElement as HTMLElement | null
+  if (isMobile.value && !leftDrawerOpen.value) leftTrigger = triggerFor(t('shellStr.toggleLeft'))
   toggleLeft()
 }
 function openRight(): void {
   if (isNarrow.value && rightDrawerOpen.value) { closeRight(); return }
-  if (isNarrow.value && !rightDrawerOpen.value) rightTrigger = leftDrawerOpen.value ? triggerFor(t('shellStr.toggleRight')) : document.activeElement as HTMLElement | null
+  if (isNarrow.value && !rightDrawerOpen.value) rightTrigger = triggerFor(t('shellStr.toggleRight'))
   toggleRight()
 }
 function closeLeft(): void { if (!leftDrawerOpen.value) return; leftDrawerOpen.value = false; void nextTick(() => leftTrigger?.focus()) }
@@ -84,6 +84,6 @@ onBeforeUnmount(() => {
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </Drawer>
     <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPlaceholder /></LayoutSider>
-    <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.toggleRight')" :get-container="false" :keyboard="true" @close="closeRight"><AiPlaceholder /></Drawer>
+    <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.aiPanel')" :get-container="false" :keyboard="true" @close="closeRight"><AiPlaceholder /></Drawer>
   </Layout>
 </template>

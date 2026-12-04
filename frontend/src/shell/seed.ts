@@ -1,4 +1,3 @@
-import { t } from '../shared/i18n'
 import type { GeoipBadge, MenuGroup, MenuItem, ShellBootData, UpdateInfo } from './types'
 
 function parseGroup(element: HTMLElement, index: number): MenuGroup {
@@ -42,8 +41,7 @@ function readUpdate(seed: HTMLElement): UpdateInfo | undefined {
 
 export function readShellData(seed: HTMLElement, legacyMenu: HTMLElement): ShellBootData {
   const lang = seed.dataset.lang
-  const nav = legacyMenu.matches('nav') ? legacyMenu : Array.from(legacyMenu.querySelectorAll<HTMLElement>('nav'))
-    .find(element => element.getAttribute('aria-label') === t('commonStr.mainNav'))
+  const nav = legacyMenu.matches('nav') ? legacyMenu : legacyMenu.querySelector<HTMLElement>('nav')
   const groups = Array.from(nav?.querySelectorAll<HTMLElement>('[data-shell-group]') ?? [], parseGroup)
   const result: ShellBootData = {
     ctx: seed.dataset.ctx ?? '', projectName: seed.dataset.projectName ?? '',

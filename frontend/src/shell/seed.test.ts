@@ -60,7 +60,10 @@ describe('readShellData', () => {
     expect(data.groups.flatMap(group => group.items)).toHaveLength(2)
     expect(data.brandLogoUrl).toBe('/logo.png')
     expect(data.lang).toBe('zh_TW')
+    // 導覽以結構選取，不依賴翻譯後的 aria-label
     menu.setAttribute('aria-label', 'other')
+    expect(readShellData(seed, container).groups.flatMap(group => group.items)).toHaveLength(2)
+    container.replaceChildren()
     expect(readShellData(seed, container).groups).toEqual([])
   })
 

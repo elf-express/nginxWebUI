@@ -6,7 +6,7 @@ import AdminShell from './AdminShell.vue'
 import { readShellData } from './seed'
 import type { ShellBootData } from './types'
 
-type ShellWindow = Window & { __adminShellBooted?: boolean }
+type ShellWindow = Window & { __adminShellBooted?: boolean; loadLegacyNginxInfo?: () => void }
 
 const ROOT_ID = 'adminShellApp'
 const SEED_ID = 'adminShellSeed'
@@ -95,6 +95,9 @@ export function rollbackAdminShell(): void {
   delete document.body.dataset.adminShell
   for (const name of CSS_VARIABLES) document.body.style.removeProperty(name)
   delete (window as ShellWindow).__adminShellBooted
+  // 舊版 header 的 Nginx 版本改由回退後補載
+  const legacy = (window as ShellWindow).loadLegacyNginxInfo
+  if (typeof legacy === 'function') legacy()
 }
 
 /** 掛載外框；首次掛載完成前的任何錯誤都 reject，成功才啟用並隱藏舊版外框。 */
@@ -115,7 +118,7 @@ export async function mountAdminShell(root: HTMLElement, data: ShellBootData, sh
     failure ??= error
   }
   if (failure !== null) {
-    try { instance.unmount() } catch { /* 已在掛載途中失敗 */ }
+    try { instance.unmount() } catch { /* 卸載錯誤時略過 */ }
     root.replaceChildren()
     throw failure
   }
@@ -136,8 +139,11 @@ export async function startAdminShell(
     if (!root || !seed || !menu) throw new Error('Admin shell seed, container or menu is missing')
     if (!isShellPage(window.location.pathname, seed.dataset.ctx ?? '')) return false
     const css = root.dataset.css
+    if (css && new URL(css, window.location.href).origin !== window.location.origin) throw new Error('Admin shell stylesheet must be same-origin')
     await Promise.all([deps.loadMessages(), css ? deps.loadStylesheet(css) : Promise.resolve()])
-    await mountAdminShell(root, readShellData(seed, menu))
+    const data = readShellData(seed, menu)
+    if (!data.groups.some(group => group.items.length > 0)) throw new Error('Admin shell navigation has no usable links')
+    await mountAdminShell(root, data)
     return true
   } catch (error) {
     console.error(error)

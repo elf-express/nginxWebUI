@@ -158,6 +158,37 @@ describe('admin shell bootstrap', () => {
     expect(legacyHeader().hidden).toBe(false)
   })
 
+  it('rolls back when the legacy menu yields no usable navigation links', async () => {
+    page()
+    document.querySelectorAll('.layui-side a[href^="/"]').forEach(anchor => anchor.setAttribute('href', 'https://elsewhere.example/adminPage/basic'))
+    await expect(startAdminShell(deps())).resolves.toBe(false)
+    expect(visible(legacyMenu())).toBe(true)
+    expect(document.body.dataset.adminShell).toBeUndefined()
+  })
+
+  it('rolls back without loading a cross-origin stylesheet', async () => {
+    page()
+    document.getElementById('adminShellApp')!.dataset.css = '//elsewhere.example/js/spa/adminShell.css'
+    const d = deps()
+    await expect(startAdminShell(d)).resolves.toBe(false)
+    expect(d.loadStylesheet).not.toHaveBeenCalled()
+    expect(visible(legacyHeader())).toBe(true)
+  })
+
+  it('lets the legacy header load its Nginx data after a rollback', async () => {
+    page()
+    const legacy = vi.fn()
+    ;(window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo = legacy
+    try {
+      const d = deps()
+      d.loadMessages.mockRejectedValue(new Error('i18n'))
+      await startAdminShell(d)
+      expect(legacy).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo
+    }
+  })
+
   it('ignores a second direct mount while a shell is active', async () => {
     page()
     const root = document.getElementById('adminShellApp')!

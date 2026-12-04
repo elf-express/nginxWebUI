@@ -71,9 +71,11 @@
 <#include '/adminPage/select_lang.html'/>
 
 <script>
-// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行）
-window.addEventListener('load', function() {
-    if (typeof $ === 'undefined') return;
+// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行）；Vue 外框載入中時改由外框回退後呼叫，只取一次
+var legacyNginxInfoLoaded = false;
+function loadLegacyNginxInfo() {
+    if (legacyNginxInfoLoaded || typeof $ === 'undefined') return;
+    legacyNginxInfoLoaded = true;
     $.get(ctx + '/adminPage/monitor/nginxInfo', function(data) {
         if (data.success && data.obj) {
             var version = data.obj.version;
@@ -86,6 +88,9 @@ window.addEventListener('load', function() {
             }
         }
     });
+}
+window.addEventListener('load', function() {
+    if (!window.__adminShellPending) loadLegacyNginxInfo();
 });
 
 function showModuleList() {

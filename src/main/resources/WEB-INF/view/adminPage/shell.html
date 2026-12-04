@@ -26,13 +26,17 @@
 </div>
 <div id="adminShellApp" hidden data-css="${(ctx!'')?html}/js/spa/adminShell.css?v=${(jsrandom!'')?html}"></div>
 <script type="module">
-	// 先判斷頁面範圍再下載外框入口；import 失敗只記錄，舊版外框不變
+	// 先判斷頁面範圍與同源再下載外框入口；import 失敗只記錄並補載舊版 header 資料，舊版外框不變
 	const shellRoot = document.getElementById('adminShellApp');
 	const shellLogin = new URL('${ctx?js_string}/adminPage/login', location.href).pathname;
+	const shellEntry = new URL('${ctx?js_string}/js/spa/adminShell.js?v=${jsrandom?js_string}', location.href);
 	const shellPath = location.pathname;
-	if (shellRoot && shellPath !== shellLogin && shellPath.indexOf(shellLogin + '/') !== 0) {
-		import('${ctx?js_string}/js/spa/adminShell.js?v=${jsrandom?js_string}').catch(function (error) {
+	if (shellRoot && shellEntry.origin === location.origin && shellPath !== shellLogin && shellPath.indexOf(shellLogin + '/') !== 0) {
+		window.__adminShellPending = true;
+		import(shellEntry.href).catch(function (error) {
 			console.error(error);
+			window.__adminShellPending = false;
+			if (typeof loadLegacyNginxInfo === 'function') loadLegacyNginxInfo();
 		});
 	}
 </script>
