@@ -12,10 +12,11 @@ test.describe('GeoIP 版本顯示與手動下載', () => {
 
   test('header 應顯示 GeoIP 版本下拉項目', async ({ page }) => {
     await login(page);
-    // 登入後落在 /adminPage/monitor，header 應含 GeoIP 項目
-    const item = page.locator('#geoipVersionItem');
-    await expect(item).toHaveCount(1);
-    await expect(item).toContainText('GeoIP');
+    // 登入後落在 /adminPage/monitor，目前可見的 header（Vue 外框或回退時的舊版 header）應含 GeoIP 項目與版本／缺檔資訊
+    const header = page.locator('#adminShellApp header, .layui-header').filter({ visible: true });
+    await expect(header).toHaveCount(1);
+    await expect(header).toContainText('GeoIP');
+    await expect(header).toContainText(/尚未下載|尚未下载|Not downloaded|OK|\d{4}-\d{2}-\d{2}/);
   });
 
   test('防護與憑證頁 Tab1 應有 GeoIP 資訊表格（3 庫 + 排程 + 下載鈕）', async ({ page }) => {

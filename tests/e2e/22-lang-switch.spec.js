@@ -1,6 +1,9 @@
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
 
+// header 目前可見的語言按鈕（Vue 外框或回退時的舊版 header），名稱以三語的「切換語言」開頭
+const langButton = (page) => page.getByRole('button', { name: /^(切换语言|切換語言|Change language)/ });
+
 test.describe('語言切換 UI（國旗 icon）', () => {
 
   test.beforeEach(async ({ page }) => {
@@ -17,7 +20,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
   });
 
   test('header 的 Language 連結顯示目前語系國旗', async ({ page }) => {
-    const langLink = page.locator('button[onclick*="changeLang"]').first();
+    const langLink = langButton(page);
     await expect(langLink).toBeVisible();
 
     const flagImg = langLink.locator('img');
@@ -28,7 +31,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
   });
 
   test('點 Language 開啟彈窗，三個語系卡片各帶國旗', async ({ page }) => {
-    await page.locator('button[onclick*="changeLang"]').first().click();
+    await langButton(page).click();
     await page.waitForSelector('#changeLangDiv', { state: 'visible' });
 
     const zhCard = page.locator('.lang-option[data-lang="zh"]');
@@ -45,7 +48,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
   });
 
   test('點卡片觸發 selected 樣式（pickLang）', async ({ page }) => {
-    await page.locator('button[onclick*="changeLang"]').first().click();
+    await langButton(page).click();
     await page.waitForSelector('#changeLangDiv', { state: 'visible' });
 
     await page.locator('.lang-option[data-lang="en_US"]').click();
@@ -57,7 +60,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
   });
 
   test('切換到繁體中文後 reload，header 顯示 tw.svg', async ({ page }) => {
-    await page.locator('button[onclick*="changeLang"]').first().click();
+    await langButton(page).click();
     await page.waitForSelector('#changeLangDiv', { state: 'visible' });
     await page.locator('.lang-option[data-lang="zh_TW"]').click();
     await expect(page.locator('#lang')).toHaveValue('zh_TW');
@@ -65,7 +68,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
     await page.getByRole('button', { name: /^OK$/ }).click();
 
     // 不用 networkidle（後台有 polling 永遠不 idle），直接 poll header img src
-    const flagImg = page.locator('button[onclick*="changeLang"]').first().locator('img');
+    const flagImg = langButton(page).locator('img');
     await expect(flagImg).toHaveAttribute('src', /\/tw\.svg$/, { timeout: 15000 });
 
     // 切回简体中文避免影響其他測試（cleanup）
@@ -76,7 +79,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
     });
     await page.locator('.layui-layer-shade').first()
       .waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
-    await page.locator('button[onclick*="changeLang"]').first().click();
+    await langButton(page).click();
     await page.waitForSelector('#changeLangDiv', { state: 'visible' });
     await page.locator('.lang-option[data-lang="zh"]').click();
     await page.getByRole('button', { name: /^OK$/ }).click();

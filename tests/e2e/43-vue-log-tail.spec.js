@@ -70,7 +70,14 @@ const test = base.extend({
         // The isolated Windows server has no nginx binary; dismiss its existing
         // monitor warning using the repository's supported Layui test driver.
         await target.evaluate(() => window.layer?.closeAll());
-        await target.getByRole('link', { name: /Nginx.*(日誌|日志)|Nginx log/i }).click({ timeout: 5000 });
+        // Vue 後台外框（E-379）掛載完成、舊版選單已隱藏後，從目前可見的導覽進入
+        await expect(target.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+        const logLink = target.getByRole('link', { name: /Nginx.*(日誌|日志)|Nginx log/i });
+        // 窄於 768px 時左側選單收在 Drawer，先用 header 的選單按鈕打開
+        if (!(await logLink.isVisible())) {
+          await target.locator('#adminShellApp header').getByRole('button', { name: /^(切換選單|切换菜单|Toggle menu)$/ }).click();
+        }
+        await logLink.click({ timeout: 5000 });
         await expect(target).toHaveURL(/\/adminPage\/log(?:\?|$)/);
         const row = target.getByRole('row').filter({ has: target.getByRole('cell', { name: record.file, exact: true }) });
         await row.getByRole('button', { name: /^(追蹤|追踪|Tail)$/ }).click({ timeout: 5000 });

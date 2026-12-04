@@ -20,9 +20,18 @@ const SPA_PAGES = ['/adminPage/basic'];
 async function gotoSettled(page, path) {
   await page.goto(path);
   await page.waitForLoadState('domcontentloaded');
+  // Vue 後台外框（E-379）掛載完成、舊版 header／選單已隱藏後才檢查
+  await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   if (SPA_PAGES.includes(path)) {
     await expect(page.locator('#app h1')).toBeVisible();
   }
+}
+
+// 外框啟用時只排除被隱藏的舊版 header／選單；外框回退時沿用舊版側欄 nav-tree 群組標題的例外
+function countJavascriptLinks() {
+  const shellActive = document.body.dataset.adminShell === 'active';
+  return Array.from(document.querySelectorAll('a[href^="javascript:"]'))
+    .filter((a) => !a.closest('[data-admin-shell-hidden]') && (shellActive || !a.closest('.layui-nav-tree'))).length;
 }
 
 test.beforeEach(async ({ page }) => {
@@ -30,13 +39,12 @@ test.beforeEach(async ({ page }) => {
 });
 
 for (const path of LISTING_PAGES) {
-  test(`${path}: no <a href="javascript:"> outside layui nav-tree`, async ({ page }) => {
+  test(`${path}: no <a href="javascript:"> in main content or visible navigation`, async ({ page }) => {
     await gotoSettled(page, path);
-    const bad = await page.evaluate(() => {
-      const all = Array.from(document.querySelectorAll('a[href^="javascript:"]'));
-      return all.filter(a => !a.closest('.layui-nav-tree')).length;
-    });
-    expect(bad, `${path} has <a href="javascript:"> outside layui nav-tree`).toBe(0);
+    const bad = await page.evaluate(countJavascriptLinks);
+    expect(bad, `${path} has <a href="javascript:"> in main content or visible navigation`).toBe(0);
+    // 可見的 Vue 導覽本身也不得有 javascript: 動作連結
+    expect(await page.locator('#adminShellApp nav a[href^="javascript:"]').count()).toBe(0);
   });
 
   test(`${path}: every visible <button> has accessible name`, async ({ page }) => {

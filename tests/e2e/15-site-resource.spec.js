@@ -55,10 +55,18 @@ test.describe('站點資源（合併頁面）', () => {
 
   test('選單中有站點資源連結', async ({ page }) => {
     await page.goto('/adminPage/siteResource');
-    await page.waitForSelector('.layui-nav');
+    // Vue 外框掛載完成、舊版選單已隱藏後再取導覽
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+    // 目前可見的主導覽；隱藏的舊版選單不在無障礙樹內
+    const nav = page.getByRole('navigation');
+    await expect(nav).toBeVisible();
 
-    const menuLink = page.locator('a[href*="/adminPage/siteResource"]');
+    const menuLink = nav.locator('a[href*="/adminPage/siteResource"]');
     await expect(menuLink).toBeVisible();
+    await expect(menuLink).toHaveAttribute('href', /\/adminPage\/siteResource$/);
+    await menuLink.click();
+    await expect(page).toHaveURL(/\/adminPage\/siteResource$/);
+    await page.waitForSelector('.layui-tab');
   });
 
   test('原 WWW 頁面仍可訪問（向後相容）', async ({ page }) => {
