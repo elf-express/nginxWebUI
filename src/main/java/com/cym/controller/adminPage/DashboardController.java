@@ -1,7 +1,10 @@
 package com.cym.controller.adminPage;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -38,6 +41,27 @@ public class DashboardController extends BaseController {
 			return renderError(INVALID_SERVER);
 		}
 		return renderSuccess(dashboardService.snapshot(id, span, Instant.now(), servers));
+	}
+
+	/** 可選站台：與 snapshot 驗證 serverId 用同一份清單與 {@link DashboardService#isSelectable(Server)} 判定 */
+	@Mapping("servers")
+	public JsonResult servers() {
+		List<Map<String, String>> list = new ArrayList<>();
+		for (Server s : dashboardService.servers()) {
+			if (DashboardService.isSelectable(s)) {
+				Map<String, String> row = new LinkedHashMap<>();
+				row.put("id", s.getId());
+				row.put("name", label(s));
+				list.add(row);
+			}
+		}
+		return renderSuccess(list);
+	}
+
+	/** 站名；serverName 與 descr 都空白時用 id */
+	static String label(Server s) {
+		String name = CrowdSecGuardController.serverLabel(s);
+		return StrUtil.isBlank(name) ? s.getId() : name;
 	}
 
 	/** 期間（秒）；null 為預設值，不在允許清單內回 null */

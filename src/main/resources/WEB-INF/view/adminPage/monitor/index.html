@@ -2,6 +2,7 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
+<link href="${ctx}/js/spa/dashboard.css?v=${jsrandom}" rel="stylesheet" />
 <style type="text/css">
 
 .long{
@@ -36,6 +37,9 @@
 				</span>
 
 				<input type="hidden" id="isInit" value="${isInit}"> 
+
+				<!-- 首頁儀表板由 Vue 掛載（frontend/src/pages/dashboard/）；載入失敗時顯示 data-load-failed，不影響下方監控 -->
+				<div id="dashboardApp" data-load-failed="${spaStr.loadFailed}"></div>
 
 				<div style="padding: 20px; background-color: #F2F2F2;">
 					<div class="layui-row layui-col-space15">
@@ -144,6 +148,7 @@
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_root.html'/>
 	<script src="${ctx}/js/adminPage/monitor/index.js?v=${jsrandom}" type="text/javascript"></script>
+	<script type="module" src="${ctx}/js/spa/dashboard.js?v=${jsrandom}" onerror="var el=document.getElementById('dashboardApp');el.textContent=el.getAttribute('data-load-failed');"></script>
 </body>
 
 

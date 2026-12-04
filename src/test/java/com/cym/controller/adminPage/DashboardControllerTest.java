@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.LongFunction;
@@ -61,6 +62,65 @@ class DashboardControllerTest {
 		assertFalse(DashboardService.isSelectable(servers, "s-off"));
 		assertFalse(DashboardService.isSelectable(servers, "s-missing"));
 		assertFalse(DashboardService.isSelectable(List.of(), "s-on"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void serversListsOnlySelectableHttpServers() {
+		Server unnamed = server("s-descr", true);
+		unnamed.setServerName("");
+		unnamed.setDescr("described");
+		// httpServers 是 snapshot 驗證 serverId 用的同一份清單（只含 HTTP 站台）
+		List<Server> servers = List.of(server("s-on", true), server("s-off", false), unnamed);
+		DashboardService service = new DashboardService();
+		ReflectUtil.setFieldValue(service, "httpServers", (Supplier<List<Server>>) () -> servers);
+		DashboardController controller = new DashboardController();
+		controller.dashboardService = service;
+
+		JsonResult result = controller.servers();
+
+		assertTrue(result.isSuccess());
+		List<Map<String, String>> rows = (List<Map<String, String>>) result.getObj();
+		assertEquals(List.of(Map.of("id", "s-on", "name", "s-on.example.test"), Map.of("id", "s-descr", "name", "described")), rows);
+		for (Map<String, String> row : rows) {
+			assertTrue(DashboardService.isSelectable(servers, row.get("id")));
+		}
+	}
+
+	@Test
+	void singleServerRuleMatchesListRule() {
+		Server nullEnable = server("s-null", true);
+		nullEnable.setEnable(null);
+		Server noId = server("s-x", true);
+		noId.setId(null);
+		assertTrue(DashboardService.isSelectable(server("s-on", true)));
+		assertFalse(DashboardService.isSelectable(server("s-off", false)));
+		assertFalse(DashboardService.isSelectable(nullEnable));
+		assertFalse(DashboardService.isSelectable(noId));
+		assertFalse(DashboardService.isSelectable((Server) null));
+		assertFalse(DashboardService.isSelectable(List.of(nullEnable), "s-null"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void serversFallsBackToIdWhenNameAndDescrAreBlank() {
+		Server blank = server("s-blank", true);
+		blank.setServerName("");
+		blank.setDescr("");
+		Server noId = server("s-x", true);
+		noId.setId(null);
+		List<Server> servers = new ArrayList<>();
+		servers.add(blank);
+		servers.add(null);
+		servers.add(noId);
+		DashboardService service = new DashboardService();
+		ReflectUtil.setFieldValue(service, "httpServers", (Supplier<List<Server>>) () -> servers);
+		DashboardController controller = new DashboardController();
+		controller.dashboardService = service;
+
+		List<Map<String, String>> rows = (List<Map<String, String>>) controller.servers().getObj();
+
+		assertEquals(List.of(Map.of("id", "s-blank", "name", "s-blank")), rows);
 	}
 
 	@Test
