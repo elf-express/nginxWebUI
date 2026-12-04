@@ -152,6 +152,44 @@ class DashboardTrafficReaderTest {
 	@Test
 	void crlfLinesParse() throws IOException {
 		Path file = log(line("198.51.100.1", FROM, 200, "a.test").replace("\n", "\r\n"));
-		assertEquals(1, read(file).lines().size());
+		DashboardTrafficReader.Scan scan = read(file);
+		assertEquals(1, scan.lines().size());
+		assertEquals("198.51.100.1", scan.lines().get(0).ip());
+		assertEquals(200, scan.lines().get(0).status());
+		assertEquals("a.test", scan.lines().get(0).host());
+		assertEquals(0, scan.invalidLines());
+	}
+
+	@Test
+	void readErrorWhenShrunkDuringRead() throws IOException {
+		Path file = log(line("198.51.100.1", FROM, 200, "a.test"), line("198.51.100.2", FROM, 200, "a.test"));
+		DashboardTrafficReader.Scan scan = DashboardTrafficReader.read(file, FROM, TO, DashboardTrafficReader.MAX_BYTES, () -> {
+			try {
+				Files.write(file, new byte[0], StandardOpenOption.TRUNCATE_EXISTING);
+			} catch (IOException e) {
+				throw new IllegalStateException(e);
+			}
+		});
+		assertEquals(DashboardTrafficReader.ERROR_READ, scan.error());
+		assertTrue(scan.lines().isEmpty());
+	}
+
+	@Test
+	void maxBytesClampedToLimit() throws IOException {
+		// 第二行從 MAX_BYTES 的切點開始；上限超過 MAX_BYTES 時仍只讀尾端 MAX_BYTES
+		Path file = dir.resolve("access.log");
+		Files.writeString(file, "x".repeat(200) + "\n" + "#".repeat(DashboardTrafficReader.MAX_BYTES - 1) + "\n", StandardCharsets.UTF_8);
+		DashboardTrafficReader.Scan scan = DashboardTrafficReader.read(file, FROM, TO, Integer.MAX_VALUE);
+		assertNull(scan.error());
+		assertTrue(scan.truncated());
+		assertTrue(scan.lines().isEmpty());
+		assertEquals(0, scan.invalidLines());
+	}
+
+	@Test
+	void nullTimeRejected() {
+		Path missing = dir.resolve("nope.log");
+		assertThrows(NullPointerException.class, () -> DashboardTrafficReader.read(missing, null, TO, 1024));
+		assertThrows(NullPointerException.class, () -> DashboardTrafficReader.read(missing, FROM, null, 1024));
 	}
 }

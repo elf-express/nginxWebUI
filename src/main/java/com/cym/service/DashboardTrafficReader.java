@@ -8,9 +8,10 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
- * 首頁儀表板用：讀 access.log 尾端最多 maxBytes，回時間落在 [from, to) 的行。
+ * 首頁儀表板用：讀 access.log 尾端最多 maxBytes（不超過 MAX_BYTES），回時間落在 [from, to) 的行。
  * 只讀開檔當下的長度以內（之後追加的留給下次）；截斷時丟掉第一段半行，沒寫完的最後一行不算。
  * 缺檔與讀取錯誤以 error 回報，不當成空的成功結果。
  */
@@ -37,6 +38,10 @@ public final class DashboardTrafficReader {
 
 	/** afterOpen 在取得檔案長度之後、讀取之前執行（測試用來模擬讀取中追加） */
 	static Scan read(Path path, Instant from, Instant to, int maxBytes, Runnable afterOpen) {
+		Objects.requireNonNull(from, "from");
+		Objects.requireNonNull(to, "to");
+		// 讀取量夾在 [0, MAX_BYTES]
+		int limit = Math.min(Math.max(0, maxBytes), MAX_BYTES);
 		if (path == null || !Files.isRegularFile(path)) {
 			return new Scan(List.of(), false, 0, ERROR_MISSING);
 		}
@@ -47,7 +52,7 @@ public final class DashboardTrafficReader {
 			if (afterOpen != null) {
 				afterOpen.run();
 			}
-			long start = Math.max(0, len - Math.max(0, maxBytes));
+			long start = Math.max(0, len - limit);
 			truncated = start > 0;
 			buf = new byte[(int) (len - start)];
 			raf.seek(start);

@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import com.cym.config.HomeConfig;
 import com.cym.model.Server;
 import com.cym.model.WafEvent;
+import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -99,15 +100,21 @@ public class DashboardService {
 		return false;
 	}
 
-	public boolean isSelectable(String serverId) {
-		return isSelectable(httpServers.get(), serverId);
+	/** HTTP 站台清單；驗證 serverId 與快照篩選共用同一份 */
+	public List<Server> servers() {
+		return httpServers.get();
+	}
+
+	public Map<String, Object> snapshot(String serverId, int seconds, Instant now) {
+		return snapshot(serverId, seconds, now, StrUtil.isBlank(serverId) ? List.of() : httpServers.get());
 	}
 
 	/**
 	 * @param serverId 空白表示全部站台；否則必須是 {@link #isSelectable} 的站台
 	 * @param seconds  {@link #SPANS} 之一
+	 * @param servers  {@link #servers()} 取得的站台清單
 	 */
-	public Map<String, Object> snapshot(String serverId, int seconds, Instant now) {
+	public Map<String, Object> snapshot(String serverId, int seconds, Instant now, List<Server> servers) {
 		long width = bucketMs(seconds);
 		String id = StrUtil.trimToEmpty(serverId);
 		long to = now.toEpochMilli();
@@ -117,8 +124,8 @@ public class DashboardService {
 		obj.put("from", from);
 		obj.put("to", to);
 		obj.put("serverId", id);
-		obj.put("traffic", guarded("traffic", () -> traffic(id, from, to, width)));
-		obj.put("waf", guarded("waf", () -> waf(id, from, to, width)));
+		obj.put("traffic", guarded("traffic", () -> traffic(id, from, to, width, servers)));
+		obj.put("waf", guarded("waf", () -> waf(id, from, to, width, servers)));
 		return obj;
 	}
 
@@ -163,7 +170,7 @@ public class DashboardService {
 		return ids.size() == 1 ? 1 : 0;
 	}
 
-	private Map<String, Object> traffic(String serverId, long from, long to, long width) {
+	private Map<String, Object> traffic(String serverId, long from, long to, long width, List<Server> servers) {
 		DashboardTrafficReader.Scan s = scan.apply(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to));
 		if (s.error() != null) {
 			return section(UNAVAILABLE, List.of(s.error()), null, null, null);
@@ -176,7 +183,7 @@ public class DashboardService {
 		if (s.invalidLines() > 0) {
 			reasons.add("invalid_lines");
 		}
-		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(httpServers.get());
+		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(servers);
 		Long observedFrom = null;
 		Long observedTo = null;
 		long requests = 0;
@@ -207,12 +214,19 @@ public class DashboardService {
 			byIp.merge(line.ip(), 1L, Long::sum);
 		}
 		Map<String, Long> countries = new LinkedHashMap<>();
+		boolean geoDown = false;
 		for (Map.Entry<String, Long> e : byIp.entrySet()) {
-			GeoLookup.Country c = countryOf.apply(e.getKey());
-			if (c == null || !c.available()) {
-				reasons.add("geo_unavailable");
+			String code = UNKNOWN_COUNTRY;
+			// 只查單一 IP；資料庫不可用後其餘 IP 不再查、歸 unknown
+			if (!geoDown && IpMatch.isSingleIp(e.getKey())) {
+				GeoLookup.Country c = countryOf.apply(e.getKey());
+				if (c == null || !c.available()) {
+					geoDown = true;
+					reasons.add("geo_unavailable");
+				} else if (StrUtil.isNotBlank(c.code())) {
+					code = c.code().toUpperCase(Locale.ROOT);
+				}
 			}
-			String code = c == null || StrUtil.isBlank(c.code()) ? UNKNOWN_COUNTRY : c.code().toUpperCase(Locale.ROOT);
 			countries.merge(code, e.getValue(), Long::sum);
 		}
 		Map<String, Object> data = new LinkedHashMap<>();
@@ -228,7 +242,7 @@ public class DashboardService {
 		return section(PARTIAL, reasons, observedFrom, observedTo, data);
 	}
 
-	private Map<String, Object> waf(String serverId, long from, long to, long width) {
+	private Map<String, Object> waf(String serverId, long from, long to, long width, List<Server> servers) {
 		WafEventSyncService.Status st = wafStatus.apply(to);
 		if (!st.configured()) {
 			return section(UNAVAILABLE, List.of("not_configured"), null, null, null);
@@ -237,6 +251,16 @@ public class DashboardService {
 			return section(UNAVAILABLE, List.of("never_synced"), null, null, null);
 		}
 		WafEventService.DashboardEvents events = wafEvents.apply(from, to);
+		long retentionStart = to - st.retentionDays() * DAY_MS;
+		long observedFrom = Math.max(from, retentionStart);
+		// 截斷時只留最新的事件，觀測範圍從保留下來最舊的事件起算
+		if (events.truncated() && !events.events().isEmpty()) {
+			observedFrom = Math.max(observedFrom, events.events().get(0).getEventTime());
+		}
+		long observedTo = st.syncedUntil() == null ? to : Math.min(to, st.syncedUntil());
+		if (observedTo <= observedFrom) {
+			return section(UNAVAILABLE, List.of("sync_behind"), null, null, null);
+		}
 		Set<String> reasons = new LinkedHashSet<>();
 		if (events.truncated()) {
 			reasons.add("limit");
@@ -250,17 +274,20 @@ public class DashboardService {
 		if (st.gapFrom() != null && st.gapTo() != null && st.gapFrom() < to && st.gapTo() > from) {
 			reasons.add("sync_gap");
 		}
-		long retentionStart = to - st.retentionDays() * DAY_MS;
 		if (retentionStart > from) {
 			reasons.add("retention");
 		}
-		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(httpServers.get());
+		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(servers);
 		long blocks = 0;
 		Set<String> ips = new LinkedHashSet<>();
 		Map<Long, Long> buckets = new TreeMap<>();
 		Map<String, Long> categories = new LinkedHashMap<>();
 		List<WafEvent> counted = new ArrayList<>();
 		for (WafEvent e : events.events()) {
+			// 觀測範圍外的事件不計入，總數與桶一致
+			if (e.getEventTime() < observedFrom || e.getEventTime() >= observedTo) {
+				continue;
+			}
 			int m = match(selector, serverId, e.getHost());
 			if (m == 0) {
 				reasons.add("ambiguous_host");
@@ -292,7 +319,8 @@ public class DashboardService {
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("blocks", blocks);
 		data.put("attackIps", ips.size());
-		data.put("buckets", bucketList(buckets, Math.floorDiv(from, width) * width, to, width));
+		// 只輸出觀測範圍內的桶，範圍外不補 0
+		data.put("buckets", bucketList(buckets, Math.floorDiv(observedFrom, width) * width, observedTo, width));
 		data.put("categories", ranked(categories, "key"));
 		data.put("recent", recent);
 		putIfPresent(data, "lastSyncAt", st.lastSyncAt());
@@ -300,8 +328,7 @@ public class DashboardService {
 		data.put("retentionDays", st.retentionDays());
 		putIfPresent(data, "gapFrom", st.gapFrom());
 		putIfPresent(data, "gapTo", st.gapTo());
-		long observedTo = st.syncedUntil() == null ? to : Math.min(to, st.syncedUntil());
-		return section(reasons.isEmpty() ? COMPLETE : PARTIAL, reasons, Math.max(from, retentionStart), observedTo, data);
+		return section(reasons.isEmpty() ? COMPLETE : PARTIAL, reasons, observedFrom, observedTo, data);
 	}
 
 	/** 從 start 起每 width 一桶、到 end（不含）為止；沒有事件的桶 count 為 0 */

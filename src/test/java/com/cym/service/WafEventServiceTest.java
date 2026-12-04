@@ -11,13 +11,23 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 
+import com.cym.config.SQLConstants;
 import com.cym.model.Server;
 import com.cym.model.WafEvent;
 import com.cym.model.WafEventRule;
+import com.cym.sqlhelper.bean.Page;
+import com.cym.sqlhelper.config.DataSourceEmbed;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
+import com.cym.sqlhelper.utils.JdbcTemplate;
+import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.SqlUtils;
+import com.cym.sqlhelper.utils.TableUtils;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 
 /** WAF 事件存入（合併、去重、結果）、查詢（站台、類別、結果、IP、期間、分頁）、最近事件與清理 */
 class WafEventServiceTest {
@@ -39,6 +49,14 @@ class WafEventServiceTest {
 		service.distinctHosts = from -> sql.findPropertiesByQuery(
 				from == null ? new ConditionAndWrapper().isNotNull("host") : new ConditionAndWrapper().isNotNull("host").gte("eventTime", from),
 				WafEvent.class, "host");
+		service.limitedEvents = (c, sort, limit) -> {
+			Page<WafEvent> page = new Page<>();
+			page.setCurr(1);
+			page.setLimit(limit);
+			@SuppressWarnings("unchecked")
+			List<WafEvent> rows = sql.findPage(c, sort, page, WafEvent.class).getRecords();
+			return rows;
+		};
 		servers.clear();
 		server("s-shop", "shop.example.test");
 		server("s-blog", "blog.example.test");
@@ -324,6 +342,83 @@ class WafEventServiceTest {
 		assertEquals(List.of("198.51.100.2", "198.51.100.3"), r.events().stream().map(WafEvent::getIp).toList());
 		service.dashboardLimit = 3;
 		assertFalse(service.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), NOW).truncated());
+	}
+
+	/** 實際 SQL（SQLite）：不跑 COUNT、只取 limit+1 筆、只選需要的欄位，截斷時留最新、回傳由舊到新 */
+	@Test
+	void dashboardEventsOnSqliteSkipsCount() throws Exception {
+		String oldSuffix = SQLConstants.SUFFIX;
+		String oldOrderType = SQLConstants.ORDER_TYPE_INT;
+		String oldLimitScript = SQLConstants.LIMIT_SCRIPT;
+		HikariConfig config = new HikariConfig();
+		config.setJdbcUrl("jdbc:sqlite::memory:");
+		config.setDriverClassName("org.sqlite.JDBC");
+		config.setMaximumPoolSize(1);
+		try (HikariDataSource dataSource = new HikariDataSource(config)) {
+			SQLConstants.SUFFIX = "`";
+			SQLConstants.ORDER_TYPE_INT = "SIGNED";
+			SQLConstants.LIMIT_SCRIPT = " LIMIT {offset},{limit}";
+			DataSourceEmbed embed = new DataSourceEmbed();
+			embed.setDataSource(dataSource);
+			List<String> queries = new ArrayList<>();
+			JdbcTemplate jdbc = new JdbcTemplate() {
+				@Override
+				public List<Map<String, Object>> queryForList(String formatSql, Object... array) {
+					queries.add(formatSql);
+					return super.queryForList(formatSql, array);
+				}
+			};
+			ReflectUtil.setFieldValue(jdbc, "dataSourceEmbed", embed);
+			SqlUtils sqlUtils = new SqlUtils();
+			ReflectUtil.setFieldValue(sqlUtils, "jdbcTemplate", jdbc);
+			ReflectUtil.setFieldValue(sqlUtils, "print", false);
+			TableUtils tableUtils = new TableUtils();
+			ReflectUtil.setFieldValue(tableUtils, "jdbcTemplate", jdbc);
+			ReflectUtil.setFieldValue(tableUtils, "sqlUtils", sqlUtils);
+			SqlHelper real = new SqlHelper();
+			ReflectUtil.setFieldValue(real, "jdbcTemplate", jdbc);
+			ReflectUtil.setFieldValue(real, "tableUtils", tableUtils);
+			ReflectUtil.setFieldValue(real, "print", false);
+			tableUtils.initTable(WafEvent.class);
+			tableUtils.initTable(WafEventRule.class);
+
+			WafEventService db = new WafEventService();
+			db.sqlHelper = real;
+			db.jdbcTemplate = jdbc;
+			db.init();
+			db.countryOf = ip -> "TW";
+			db.store(hits(array(vpatch(1, "198.51.100.1", AT.minusSeconds(20), SHOP), vpatch(2, "198.51.100.2", AT.minusSeconds(10), SHOP),
+					vpatch(3, "198.51.100.3", AT, SHOP), crsSqli(4, "198.51.100.4", AT.minusSeconds(5), BLOG))));
+			db.dashboardLimit = 2;
+			queries.clear();
+			WafEventService.DashboardEvents r = db.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), NOW);
+			assertTrue(r.truncated());
+			assertEquals(List.of("198.51.100.2", "198.51.100.3"), r.events().stream().map(WafEvent::getIp).toList());
+			assertEquals(1, queries.size());
+			String q = queries.get(0);
+			assertFalse(q.toUpperCase().contains("COUNT("), q);
+			assertFalse(q.contains("*"), q);
+			assertTrue(q.contains("LIMIT 0,3"), q);
+			WafEvent e = r.events().get(1);
+			assertEquals(AT.toEpochMilli(), e.getEventTime());
+			assertEquals("198.51.100.3", e.getIpKey());
+			assertEquals("TW", e.getCountry());
+			assertEquals("shop.example.test", e.getHost());
+			assertEquals(",vpatch,", e.getCategories());
+			assertNotNull(e.getId());
+
+			db.dashboardLimit = 3;
+			WafEventService.DashboardEvents all = db.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), NOW);
+			assertFalse(all.truncated());
+			assertEquals(List.of("198.51.100.1", "198.51.100.2", "198.51.100.3"), all.events().stream().map(WafEvent::getIp).toList());
+			// 區間右開
+			assertEquals(List.of("198.51.100.1", "198.51.100.2"),
+					db.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), AT.toEpochMilli()).events().stream().map(WafEvent::getIp).toList());
+		} finally {
+			SQLConstants.SUFFIX = oldSuffix;
+			SQLConstants.ORDER_TYPE_INT = oldOrderType;
+			SQLConstants.LIMIT_SCRIPT = oldLimitScript;
+		}
 	}
 
 	private static List<String> ips(WafEventService.Result r) {

@@ -1,11 +1,13 @@
 package com.cym.controller.adminPage;
 
 import java.time.Instant;
+import java.util.List;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 
+import com.cym.model.Server;
 import com.cym.service.DashboardService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
@@ -30,10 +32,12 @@ public class DashboardController extends BaseController {
 			return renderError(INVALID_SECONDS);
 		}
 		String id = StrUtil.trimToEmpty(serverId);
-		if (!id.isEmpty() && !dashboardService.isSelectable(id)) {
+		// 指定站台時才取站台清單，且只取一次，驗證與快照篩選共用
+		List<Server> servers = id.isEmpty() ? List.of() : dashboardService.servers();
+		if (!id.isEmpty() && !DashboardService.isSelectable(servers, id)) {
 			return renderError(INVALID_SERVER);
 		}
-		return renderSuccess(dashboardService.snapshot(id, span, Instant.now()));
+		return renderSuccess(dashboardService.snapshot(id, span, Instant.now(), servers));
 	}
 
 	/** 期間（秒）；null 為預設值，不在允許清單內回 null */
