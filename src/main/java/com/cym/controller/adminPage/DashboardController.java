@@ -43,20 +43,25 @@ public class DashboardController extends BaseController {
 		return renderSuccess(dashboardService.snapshot(id, span, Instant.now(), servers));
 	}
 
-	/** 可選站台：與 snapshot 驗證 serverId 用同一份清單與 {@link DashboardService#isSelectable} 判定 */
+	/** 可選站台：與 snapshot 驗證 serverId 用同一份清單與 {@link DashboardService#isSelectable(Server)} 判定 */
 	@Mapping("servers")
 	public JsonResult servers() {
-		List<Server> servers = dashboardService.servers();
 		List<Map<String, String>> list = new ArrayList<>();
-		for (Server s : servers) {
-			if (s != null && s.getId() != null && DashboardService.isSelectable(servers, s.getId())) {
+		for (Server s : dashboardService.servers()) {
+			if (DashboardService.isSelectable(s)) {
 				Map<String, String> row = new LinkedHashMap<>();
 				row.put("id", s.getId());
-				row.put("name", CrowdSecGuardController.serverLabel(s));
+				row.put("name", label(s));
 				list.add(row);
 			}
 		}
 		return renderSuccess(list);
+	}
+
+	/** 站名；serverName 與 descr 都空白時用 id */
+	static String label(Server s) {
+		String name = CrowdSecGuardController.serverLabel(s);
+		return StrUtil.isBlank(name) ? s.getId() : name;
 	}
 
 	/** 期間（秒）；null 為預設值，不在允許清單內回 null */

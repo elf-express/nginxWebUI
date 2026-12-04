@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { get } = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('../../shared/http', () => ({ get }))
 
-import { fetchDashboard, fetchServers } from './api'
+import { abortDashboard, fetchDashboard, fetchServers } from './api'
 import { isAbortError } from './model'
 
 type Options = { signal: AbortSignal }
@@ -44,6 +44,32 @@ describe('fetchDashboard', () => {
     await fetchDashboard('', 86400)
     await fetchDashboard('', 86400)
 
+    expect((get.mock.calls[0][2] as Options).signal.aborted).toBe(false)
+  })
+})
+
+describe('abortDashboard', () => {
+  it('aborts the pending snapshot request and is a no-op afterwards', async () => {
+    let resolvePending!: (v: unknown) => void
+    get.mockReturnValueOnce(new Promise((r) => (resolvePending = r))).mockResolvedValueOnce({ generatedAt: 2 })
+
+    const pending = fetchDashboard('', 86400)
+    abortDashboard()
+    abortDashboard()
+
+    expect((get.mock.calls[0][2] as Options).signal.aborted).toBe(true)
+    resolvePending({ generatedAt: 1 })
+    await pending
+
+    await fetchDashboard('', 86400)
+    expect((get.mock.calls[1][2] as Options).signal.aborted).toBe(false)
+  })
+
+  it('does nothing when no request is in flight', async () => {
+    get.mockResolvedValue({ generatedAt: 1 })
+    await fetchDashboard('', 86400)
+
+    expect(() => abortDashboard()).not.toThrow()
     expect((get.mock.calls[0][2] as Options).signal.aborted).toBe(false)
   })
 })

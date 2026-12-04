@@ -9,7 +9,7 @@ import { antLocaleOf } from '../../shared/antLocale'
 import { SessionExpiredError } from '../../shared/http'
 import { getLang, t, te } from '../../shared/i18n'
 import { formatTime, wafCategoryKey } from '../crowdsecGuard/view'
-import { fetchDashboard, fetchServers } from './api'
+import { abortDashboard, fetchDashboard, fetchServers } from './api'
 import GlobePanel from './GlobePanel.vue'
 import {
   DASH,
@@ -55,6 +55,8 @@ const charts: { traffic: EChartsType | null; waf: EChartsType | null } = { traff
 const latest = makeLatest()
 let timer: ReturnType<typeof setInterval> | undefined
 let alive = true
+/** 最近一次發出 snapshot 請求的時間（毫秒） */
+let lastLoadAt = 0
 
 const siteOptions = computed(() => [
   { value: '', label: t('dashboardStr.allSites') },
@@ -106,18 +108,23 @@ function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[]
   chart.setOption(trendOption(buckets, label, color), true)
 }
 
-/** 畫兩張趨勢圖；圖表出錯只記錄，不影響數字與區段內容 */
-function plotAll(): void {
+/** 畫一張趨勢圖；出錯只記錄，不影響另一張圖、數字與區段內容 */
+function safePlot(...args: Parameters<typeof plot>): void {
   try {
-    plot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR)
-    plot('waf', wafEl.value, wafData.value?.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR)
+    plot(...args)
   } catch (error) {
     console.error(error)
   }
 }
 
+function plotAll(): void {
+  safePlot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR)
+  safePlot('waf', wafEl.value, wafData.value?.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR)
+}
+
 async function load(): Promise<void> {
   const id = latest.next()
+  lastLoadAt = Date.now()
   loading.value = true
   let result: DashboardSnapshot
   try {
@@ -142,6 +149,11 @@ async function load(): Promise<void> {
 /** 輪詢：頁面在背景時略過這一次 */
 function poll(): void {
   if (!document.hidden) void load()
+}
+
+/** 分頁回到可見時，距上次載入已達一個輪詢週期就立刻更新，不等下一次輪詢 */
+function onVisibilityChange(): void {
+  if (!document.hidden && Date.now() - lastLoadAt >= POLL_MS) void load()
 }
 
 async function loadServers(): Promise<void> {
@@ -169,12 +181,15 @@ onMounted(() => {
   void load()
   timer = setInterval(poll, POLL_MS)
   window.addEventListener('resize', onResize)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   alive = false
   clearInterval(timer)
+  abortDashboard()
   window.removeEventListener('resize', onResize)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   charts.traffic?.dispose()
   charts.waf?.dispose()
   charts.traffic = null

@@ -6,6 +6,7 @@ import DashboardPage from './DashboardPage.vue'
 import { mountDashboard } from './main'
 import type { DashboardSnapshot, Section, Traffic, Waf } from './model'
 
+const { abortDashboard } = vi.hoisted(() => ({ abortDashboard: vi.fn() }))
 const { fetchDashboard, fetchServers, loadMessages, init, setOption, dispose, resize } = vi.hoisted(() => {
   const setOption = vi.fn()
   const dispose = vi.fn()
@@ -20,7 +21,7 @@ const { fetchDashboard, fetchServers, loadMessages, init, setOption, dispose, re
     init: vi.fn(() => ({ setOption, dispose, resize })),
   }
 })
-vi.mock('./api', () => ({ fetchDashboard, fetchServers }))
+vi.mock('./api', () => ({ fetchDashboard, fetchServers, abortDashboard }))
 vi.mock('echarts/core', () => ({ use: vi.fn(), init }))
 vi.mock('echarts/charts', () => ({ LineChart: {} }))
 vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {} }))
@@ -367,6 +368,66 @@ describe('DashboardPage', () => {
     const group = wrapper.get('.dash-span')
     expect(group.attributes('role')).toBe('radiogroup')
     expect(group.attributes('aria-label')).toBe('dashboardStr.span')
+  })
+
+  it('a failing traffic chart does not stop the WAF chart from being drawn', async () => {
+    setOption.mockImplementationOnce(() => {
+      throw new Error('canvas failed')
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render()
+
+    expect(setOption).toHaveBeenCalledTimes(2)
+    const waf = setOption.mock.calls[1][0] as { series: { data: [number, number][] }[] }
+    expect(waf.series[0].data).toEqual([[1000, 4], [2000, 5]])
+    expect(logged).toHaveBeenCalledTimes(1)
+  })
+
+  it('unmounting aborts the pending snapshot request', async () => {
+    await render()
+    expect(abortDashboard).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+
+    expect(abortDashboard).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads at once when the tab becomes visible after a full poll interval', async () => {
+    await render()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+
+    // 隱藏時輪詢略過；回到可見前不載入
+    await vi.advanceTimersByTimeAsync(30_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDashboard).toHaveBeenCalledTimes(1)
+
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDashboard).toHaveBeenCalledTimes(2)
+
+    // 剛載入過，再次切回可見不重複載入
+    await vi.advanceTimersByTimeAsync(10_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDashboard).toHaveBeenCalledTimes(2)
+    hidden.mockRestore()
+  })
+
+  it('becoming visible within the poll interval does not reload, and unmount removes the listener', async () => {
+    await render()
+    await vi.advanceTimersByTimeAsync(29_999)
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDashboard).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    vi.setSystemTime(Date.now() + 120_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchDashboard).toHaveBeenCalledTimes(1)
   })
 
   it('passes traffic countries and status to the globe panel, unavailable without a snapshot', async () => {

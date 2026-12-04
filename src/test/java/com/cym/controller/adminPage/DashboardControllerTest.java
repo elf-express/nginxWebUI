@@ -88,6 +88,42 @@ class DashboardControllerTest {
 	}
 
 	@Test
+	void singleServerRuleMatchesListRule() {
+		Server nullEnable = server("s-null", true);
+		nullEnable.setEnable(null);
+		Server noId = server("s-x", true);
+		noId.setId(null);
+		assertTrue(DashboardService.isSelectable(server("s-on", true)));
+		assertFalse(DashboardService.isSelectable(server("s-off", false)));
+		assertFalse(DashboardService.isSelectable(nullEnable));
+		assertFalse(DashboardService.isSelectable(noId));
+		assertFalse(DashboardService.isSelectable((Server) null));
+		assertFalse(DashboardService.isSelectable(List.of(nullEnable), "s-null"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void serversFallsBackToIdWhenNameAndDescrAreBlank() {
+		Server blank = server("s-blank", true);
+		blank.setServerName("");
+		blank.setDescr("");
+		Server noId = server("s-x", true);
+		noId.setId(null);
+		List<Server> servers = new ArrayList<>();
+		servers.add(blank);
+		servers.add(null);
+		servers.add(noId);
+		DashboardService service = new DashboardService();
+		ReflectUtil.setFieldValue(service, "httpServers", (Supplier<List<Server>>) () -> servers);
+		DashboardController controller = new DashboardController();
+		controller.dashboardService = service;
+
+		List<Map<String, String>> rows = (List<Map<String, String>>) controller.servers().getObj();
+
+		assertEquals(List.of(Map.of("id", "s-blank", "name", "s-blank")), rows);
+	}
+
+	@Test
 	void snapshotReadsServerListOnce() {
 		List<Server> servers = List.of(server("s-on", true), server("s-off", false));
 		int[] calls = { 0 };

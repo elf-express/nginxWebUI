@@ -13,5 +13,11 @@ export function fetchDashboard(serverId: string, seconds: Span): Promise<Dashboa
   })
 }
 
+/** 中止尚未回來的 snapshot 請求（頁面卸載時用）；沒有進行中的請求時不做事 */
+export function abortDashboard(): void {
+  inFlight?.abort()
+  inFlight = null
+}
+
 /** 儀表板可選的站台：與 snapshot 驗證 serverId 相同的本機啟用 HTTP 站台 */
 export const fetchServers = () => get<{ id: string; name: string }[]>('/adminPage/dashboard/servers')
