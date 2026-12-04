@@ -134,11 +134,11 @@ class DashboardServiceTest {
 		assertEquals(Instant.parse("2026-12-04T06:00:00Z").toEpochMilli(), week.get(0).get("at"));
 		assertEquals(3L, week.get(0).get("count"));
 
-		// WAF 的桶涵蓋整個區間
+		// WAF 的桶只涵蓋觀測範圍 [floor(observedFrom), observedTo)：同步到 10:00:00，最後一桶是 09:59
 		List<Map<String, Object>> waf = list(data(section("", 3600, "waf")), "buckets");
-		assertEquals(61, waf.size());
+		assertEquals(60, waf.size());
 		assertEquals(Instant.parse("2026-12-04T09:00:00Z").toEpochMilli(), waf.get(0).get("at"));
-		assertEquals(Instant.parse("2026-12-04T10:00:00Z").toEpochMilli(), waf.get(60).get("at"));
+		assertEquals(Instant.parse("2026-12-04T09:59:00Z").toEpochMilli(), waf.get(59).get("at"));
 		assertEquals(29, list(data(section("", 604800, "waf")), "buckets").size());
 	}
 
@@ -360,5 +360,138 @@ class DashboardServiceTest {
 		snap = service.snapshot("", 3600, NOW);
 		assertEquals("error", ((Map<String, Object>) snap.get("waf")).get("reason"));
 		assertEquals(1L, data((Map<String, Object>) snap.get("traffic")).get("requests"));
+	}
+
+	@Test
+	void wafTruncatedObservedFromIsOldestKept() {
+		event("198.51.100.9", "2026-12-04T09:30:10Z", "shop.example.test", ",vpatch,");
+		event("198.51.100.9", "2026-12-04T09:40:00Z", "shop.example.test", ",vpatch,");
+		wafTruncated = true;
+		Map<String, Object> waf = section("", 3600, "waf");
+		assertEquals(Instant.parse("2026-12-04T09:30:10Z").toEpochMilli(), waf.get("observedFrom"));
+		List<Map<String, Object>> buckets = list(data(waf), "buckets");
+		// 被截掉的較舊區段不輸出桶
+		assertEquals(30, buckets.size());
+		assertEquals(Instant.parse("2026-12-04T09:30:00Z").toEpochMilli(), buckets.get(0).get("at"));
+		assertEquals(1L, buckets.get(0).get("count"));
+	}
+
+	@Test
+	void wafBucketsStartAtRetention() {
+		status = new WafEventSyncService.Status(true, 1, NOW_MS - 30_000, NOW_MS - 30_000, null, null, null, null);
+		Map<String, Object> waf = section("", 604800, "waf");
+		assertEquals(NOW_MS - DashboardService.DAY_MS, waf.get("observedFrom"));
+		List<Map<String, Object>> buckets = list(data(waf), "buckets");
+		assertEquals(5, buckets.size());
+		assertEquals(Instant.parse("2026-12-03T06:00:00Z").toEpochMilli(), buckets.get(0).get("at"));
+		assertEquals(Instant.parse("2026-12-04T06:00:00Z").toEpochMilli(), buckets.get(4).get("at"));
+	}
+
+	@Test
+	void wafUnavailableWhenSyncedBeforeFrom() {
+		long from = NOW_MS - 3_600_000L;
+		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, from - 1, null, null, null, null);
+		Map<String, Object> waf = section("", 3600, "waf");
+		assertEquals(DashboardService.UNAVAILABLE, waf.get("status"));
+		assertEquals("sync_behind", waf.get("reason"));
+		assertFalse(waf.containsKey("data"));
+
+		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, from, null, null, null, null);
+		assertEquals(DashboardService.UNAVAILABLE, section("", 3600, "waf").get("status"));
+
+		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, from + 1, null, null, null, null);
+		assertEquals(DashboardService.PARTIAL, section("", 3600, "waf").get("status"));
+	}
+
+	@Test
+	void wafAmbiguousHostIsFlagged() {
+		event("198.51.100.9", "2026-12-04T09:10:00Z", "dup.example.test", ",vpatch,");
+		Map<String, Object> dup = section("s-dup1", 3600, "waf");
+		assertEquals(0L, data(dup).get("blocks"));
+		assertTrue(reasons(dup).contains("ambiguous_host"));
+
+		events.clear();
+		event("198.51.100.9", "2026-12-04T09:10:00Z", null, ",vpatch,");
+		event("198.51.100.8", "2026-12-04T09:11:00Z", "blog.example.test", ",vpatch,");
+		Map<String, Object> blog = section("s-blog", 3600, "waf");
+		assertEquals(1L, data(blog).get("blocks"));
+		assertTrue(reasons(blog).contains("ambiguous_host"));
+		assertEquals(DashboardService.PARTIAL, blog.get("status"));
+	}
+
+	@Test
+	void attackIpsCountedByIpKey() {
+		event("2001:db8::5", "2026-12-04T09:10:00Z", "shop.example.test", ",vpatch,");
+		event("2001:0db8:0:0:0:0:0:5", "2026-12-04T09:11:00Z", "shop.example.test", ",vpatch,");
+		events.get(1).setIpKey("2001:db8::5");
+		Map<String, Object> data = data(section("", 3600, "waf"));
+		assertEquals(2L, data.get("blocks"));
+		assertEquals(1, data.get("attackIps"));
+	}
+
+	@Test
+	void syncLagBoundary() {
+		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 120_000, null, null, null, null);
+		Map<String, Object> onTime = section("", 3600, "waf");
+		assertEquals(DashboardService.COMPLETE, onTime.get("status"));
+		assertFalse(reasons(onTime).contains("sync_behind"));
+
+		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 120_001, null, null, null, null);
+		Map<String, Object> behind = section("", 3600, "waf");
+		assertEquals(DashboardService.PARTIAL, behind.get("status"));
+		assertEquals(Set.of("sync_behind"), reasons(behind));
+	}
+
+	@Test
+	void geoLookupStopsWhenUnavailable() {
+		List<String> asked = new ArrayList<>();
+		service.countryOf = ip -> {
+			asked.add(ip);
+			return GeoLookup.Country.unavailable();
+		};
+		line("198.51.100.1", "2026-12-04T09:30:00Z", 200, "shop.example.test");
+		line("198.51.100.2", "2026-12-04T09:30:01Z", 200, "shop.example.test");
+		line("203.0.113.5", "2026-12-04T09:30:02Z", 200, "shop.example.test");
+		Map<String, Object> traffic = section("", 3600, "traffic");
+		assertEquals(1, asked.size());
+		assertTrue(reasons(traffic).contains("geo_unavailable"));
+		List<Map<String, Object>> countries = list(data(traffic), "countries");
+		assertEquals(List.of("unknown"), countries.stream().map(m -> m.get("code")).toList());
+		assertEquals(List.of(3L), countries.stream().map(m -> m.get("count")).toList());
+	}
+
+	@Test
+	void nonIpSkipsGeoLookup() {
+		List<String> asked = new ArrayList<>();
+		service.countryOf = ip -> {
+			asked.add(ip);
+			return GeoLookup.Country.unavailable();
+		};
+		line("not-an-ip", "2026-12-04T09:30:00Z", 200, "shop.example.test");
+		line("198.51.100.0/24", "2026-12-04T09:30:01Z", 200, "shop.example.test");
+		Map<String, Object> traffic = section("", 3600, "traffic");
+		assertTrue(asked.isEmpty());
+		assertFalse(reasons(traffic).contains("geo_unavailable"));
+		assertEquals(List.of("unknown"), list(data(traffic), "countries").stream().map(m -> m.get("code")).toList());
+
+		line("198.51.100.1", "2026-12-04T09:30:02Z", 200, "shop.example.test");
+		assertTrue(reasons(section("", 3600, "traffic")).contains("geo_unavailable"));
+		assertEquals(List.of("198.51.100.1"), asked);
+	}
+
+	@Test
+	void serverListReadOnce() {
+		int[] calls = { 0 };
+		service.httpServers = () -> {
+			calls[0]++;
+			return servers;
+		};
+		service.snapshot("s-blog", 3600, NOW);
+		assertEquals(1, calls[0]);
+
+		calls[0] = 0;
+		Map<String, Object> snap = service.snapshot("s-blog", 3600, NOW, servers);
+		assertEquals(0, calls[0]);
+		assertEquals("s-blog", snap.get("serverId"));
 	}
 }

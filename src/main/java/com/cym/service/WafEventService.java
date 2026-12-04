@@ -48,6 +48,8 @@ public class WafEventService {
 	static final int MAX_PAGE = 100_000;
 	/** 首頁儀表板一次最多取的事件數 */
 	static final int DASHBOARD_LIMIT = 50_000;
+	/** 首頁儀表板用到的欄位 */
+	private static final List<String> DASHBOARD_COLUMNS = List.of("id", "eventTime", "ip", "ipKey", "country", "host", "categories");
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -63,10 +65,28 @@ public class WafEventService {
 	Function<Long, List<String>> distinctHosts;
 	int dashboardLimit = DASHBOARD_LIMIT;
 
+	/** 依條件與排序取前 limit 筆事件，不計總數 */
+	interface LimitedQuery {
+		List<WafEvent> find(ConditionAndWrapper conditions, Sort sort, int limit);
+	}
+
+	LimitedQuery limitedEvents;
+
 	@Init
 	public void init() {
 		countryOf = ip -> geoLookup.country(ip).code();
 		distinctHosts = this::queryDistinctHosts;
+		limitedEvents = this::queryDashboardColumns;
+	}
+
+	/** 只選儀表板用到的欄位，依條件與排序取前 limit 筆，不跑 COUNT */
+	private List<WafEvent> queryDashboardColumns(ConditionAndWrapper conditions, Sort sort, int limit) {
+		String q = SQLConstants.SUFFIX;
+		List<String> values = new ArrayList<>();
+		List<String> columns = DASHBOARD_COLUMNS.stream().map(c -> q + StrUtil.toUnderlineCase(c) + q).toList();
+		String sql = "SELECT " + String.join(",", columns) + " FROM " + q + "waf_event" + q + " WHERE " + conditions.build(values)
+				+ sort + SQLConstants.cutPage(1, limit);
+		return sqlHelper.buildObjects(jdbcTemplate.queryForList(sql, values.toArray()), WafEvent.class);
 	}
 
 	/** SELECT DISTINCT host 直接查資料表，起算時間以參數綁定 */
@@ -301,15 +321,11 @@ public class WafEventService {
 	public record DashboardEvents(List<WafEvent> events, boolean truncated) {
 	}
 
-	/** [from, to)（epoch 毫秒）內被 WAF 擋下的事件，由舊到新；超過上限時只留最新的 */
-	@SuppressWarnings("unchecked")
+	/** [from, to)（epoch 毫秒）內被 WAF 擋下的事件，由舊到新；超過上限時只留最新的。事件只帶 DASHBOARD_COLUMNS 的欄位 */
 	public DashboardEvents dashboardEvents(long from, long to) {
-		Page<WafEvent> page = new Page<>();
-		page.setCurr(1);
-		page.setLimit(dashboardLimit + 1);
-		page = sqlHelper.findPage(new ConditionAndWrapper().gte("eventTime", from).lt("eventTime", to).eq("action", ACTION_BLOCK),
-				newestFirst(), page, WafEvent.class);
-		List<WafEvent> rows = new ArrayList<>((List<WafEvent>) page.getRecords());
+		List<WafEvent> rows = new ArrayList<>(limitedEvents.find(
+				new ConditionAndWrapper().gte("eventTime", from).lt("eventTime", to).eq("action", ACTION_BLOCK), newestFirst(),
+				dashboardLimit + 1));
 		boolean truncated = rows.size() > dashboardLimit;
 		if (truncated) {
 			rows = new ArrayList<>(rows.subList(0, dashboardLimit));
