@@ -131,6 +131,14 @@ export function countryText(code: string | null | undefined, t: Translate): stri
   return code === 'unknown' ? t('dashboardStr.countryUnknown') : code.toUpperCase()
 }
 
+/** 國家排行：count 降序、同數依代碼升序，unknown 一律排最後；不改動傳入的陣列 */
+export function rankCountries(countries: { code: string; count: number }[]): { code: string; count: number }[] {
+  const unknownLast = (c: { code: string }) => (c.code === 'unknown' ? 1 : 0)
+  return [...countries].sort(
+    (a, b) => unknownLast(a) - unknownLast(b) || b.count - a.count || a.code.localeCompare(b.code, 'en'),
+  )
+}
+
 /** count 佔 total 的百分比，限制在 0～100 */
 export function shareOf(count: number, total: number): number {
   return total > 0 ? Math.min(100, (count / total) * 100) : 0

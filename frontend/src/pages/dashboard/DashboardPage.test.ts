@@ -369,6 +369,22 @@ describe('DashboardPage', () => {
     expect(group.attributes('aria-label')).toBe('dashboardStr.span')
   })
 
+  it('passes traffic countries and status to the globe panel, unavailable without a snapshot', async () => {
+    await render()
+
+    const globe = wrapper.findComponent({ name: 'GlobePanel' })
+    expect(globe.props('countries')).toEqual([{ code: 'TW', count: 100 }])
+    expect(globe.props('status')).toBe('partial')
+    expect(globe.findAll('[data-testid="country-rank"] li')).toHaveLength(1)
+
+    fetchDashboard.mockRejectedValueOnce(new ApiError('invalid_server'))
+    await choose('ASelect', 's1')
+
+    expect(globe.props('countries')).toEqual([])
+    expect(globe.props('status')).toBe('unavailable')
+    expect(globe.find('[data-testid="country-rank"]').exists()).toBe(false)
+  })
+
   it('pollsEvery30sAndClearsOnUnmount: polls every 30 seconds and stops after unmount', async () => {
     await render()
     expect(fetchDashboard).toHaveBeenCalledTimes(1)

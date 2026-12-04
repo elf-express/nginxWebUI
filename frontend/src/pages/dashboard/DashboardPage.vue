@@ -10,6 +10,7 @@ import { SessionExpiredError } from '../../shared/http'
 import { getLang, t, te } from '../../shared/i18n'
 import { formatTime, wafCategoryKey } from '../crowdsecGuard/view'
 import { fetchDashboard, fetchServers } from './api'
+import GlobePanel from './GlobePanel.vue'
 import {
   DASH,
   DEFAULT_SPAN,
@@ -63,6 +64,8 @@ const traffic = computed<Section<Traffic> | undefined>(() => snapshot.value?.tra
 const waf = computed<Section<Waf> | undefined>(() => snapshot.value?.waf)
 const trafficData = computed(() => (traffic.value?.status === 'unavailable' ? null : traffic.value?.data ?? null))
 const wafData = computed(() => (waf.value?.status === 'unavailable' ? null : waf.value?.data ?? null))
+// 請求失敗或還沒有 snapshot 時地球區塊當作不可用，不顯示 0
+const globeStatus = computed(() => traffic.value?.status ?? 'unavailable')
 
 const cards = computed(() => [
   { name: 'requests', label: t('dashboardStr.requests'), value: formatCount(traffic.value, (d) => d.requests) },
@@ -216,6 +219,8 @@ onBeforeUnmount(() => {
           <span class="stat-note">{{ t('dashboardStr.qpsUnavailable') }}</span>
         </li>
       </ul>
+
+      <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" />
 
       <div class="dash-sections">
         <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">

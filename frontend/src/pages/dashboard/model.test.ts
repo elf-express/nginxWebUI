@@ -9,6 +9,7 @@ import {
   errorKey,
   formatCount,
   makeLatest,
+  rankCountries,
   reasonCodes,
   reasonKey,
   sectionText,
@@ -135,6 +136,21 @@ describe('presentation helpers', () => {
     expect(shareOf(5, 20)).toBe(25)
     expect(shareOf(5, 0)).toBe(0)
     expect(shareOf(30, 20)).toBe(100)
+  })
+
+  it('rankCountries orders by count descending, ties by code, unknown last, without mutating the input', () => {
+    const input = [
+      { code: 'unknown', count: 50 },
+      { code: 'US', count: 5 },
+      { code: 'TW', count: 20 },
+      { code: 'JP', count: 5 },
+    ]
+    const copy = input.map((c) => ({ ...c }))
+
+    expect(rankCountries(input).map((c) => c.code)).toEqual(['TW', 'JP', 'US', 'unknown'])
+    expect(input).toEqual(copy)
+    expect(rankCountries([])).toEqual([])
+    expect(rankCountries([{ code: 'unknown', count: 1 }])).toEqual([{ code: 'unknown', count: 1 }])
   })
 
   it('trendOption plots the buckets as a time series', () => {
