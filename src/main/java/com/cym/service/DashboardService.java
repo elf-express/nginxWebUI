@@ -1,0 +1,338 @@
+package com.cym.service;
+
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
+
+import org.noear.solon.annotation.Component;
+import org.noear.solon.annotation.Init;
+import org.noear.solon.annotation.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.cym.config.HomeConfig;
+import com.cym.model.Server;
+import com.cym.model.WafEvent;
+
+import cn.hutool.core.util.StrUtil;
+
+/**
+ * 首頁儀表板的快照（E-381）：access.log 尾端的流量統計與 WAF 擋下事件，兩個區段各自標示完整度。
+ * 流量來自單一檔案的有界掃描，沒有完整覆蓋的證據，status 最高只到 partial。
+ * 區段失敗時回 unavailable 與固定的原因代碼，不帶數值，也不回例外訊息或路徑。
+ */
+@Component
+public class DashboardService {
+	private static final Logger logger = LoggerFactory.getLogger(DashboardService.class);
+
+	public static final Set<Integer> SPANS = Set.of(3600, 86400, 604800);
+	public static final int DEFAULT_SPAN = 86400;
+	public static final String COMPLETE = "complete";
+	public static final String PARTIAL = "partial";
+	public static final String UNAVAILABLE = "unavailable";
+	public static final String UNKNOWN_COUNTRY = "unknown";
+	static final int RECENT = 10;
+	/** WAF 事件每分鐘同步一次；同步進度落後超過這個時間才算落後 */
+	static final long SYNC_LAG_MS = 120_000L;
+	static final long DAY_MS = 86_400_000L;
+
+	@Inject
+	HomeConfig homeConfig;
+	@Inject
+	ServerService serverService;
+	@Inject
+	GeoLookup geoLookup;
+	@Inject
+	WafEventService wafEventService;
+	@Inject
+	WafEventSyncService wafEventSyncService;
+
+	/** 讀 [from, to) 的 access.log 行 */
+	BiFunction<Instant, Instant, DashboardTrafficReader.Scan> scan;
+	Function<String, GeoLookup.Country> countryOf;
+	/** HTTP 站台，順序與產生設定時相同 */
+	Supplier<List<Server>> httpServers;
+	/** [from, to)（epoch 毫秒）內被擋下的 WAF 事件 */
+	BiFunction<Long, Long, WafEventService.DashboardEvents> wafEvents;
+	LongFunction<WafEventSyncService.Status> wafStatus;
+
+	@Init
+	public void init() {
+		scan = (from, to) -> DashboardTrafficReader.read(Path.of(homeConfig.home, "log", "access.log"), from, to,
+				DashboardTrafficReader.MAX_BYTES);
+		countryOf = geoLookup::country;
+		httpServers = () -> serverService.getListByProxyType(new String[] { "0" });
+		wafEvents = wafEventService::dashboardEvents;
+		wafStatus = wafEventSyncService::status;
+	}
+
+	/** 時間桶寬度（毫秒）：1 小時 → 1 分鐘、24 小時 → 1 小時、7 天 → 6 小時 */
+	static long bucketMs(int seconds) {
+		return switch (seconds) {
+		case 3600 -> 60_000L;
+		case 86400 -> 3_600_000L;
+		case 604800 -> 21_600_000L;
+		default -> throw new IllegalArgumentException("seconds");
+		};
+	}
+
+	/** serverId 是啟用中的 HTTP 站台 */
+	public static boolean isSelectable(List<Server> httpServers, String serverId) {
+		for (Server s : httpServers) {
+			if (s != null && serverId.equals(s.getId()) && s.getEnable() != null && s.getEnable()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public boolean isSelectable(String serverId) {
+		return isSelectable(httpServers.get(), serverId);
+	}
+
+	/**
+	 * @param serverId 空白表示全部站台；否則必須是 {@link #isSelectable} 的站台
+	 * @param seconds  {@link #SPANS} 之一
+	 */
+	public Map<String, Object> snapshot(String serverId, int seconds, Instant now) {
+		long width = bucketMs(seconds);
+		String id = StrUtil.trimToEmpty(serverId);
+		long to = now.toEpochMilli();
+		long from = to - seconds * 1000L;
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("generatedAt", to);
+		obj.put("from", from);
+		obj.put("to", to);
+		obj.put("serverId", id);
+		obj.put("traffic", guarded("traffic", () -> traffic(id, from, to, width)));
+		obj.put("waf", guarded("waf", () -> waf(id, from, to, width)));
+		return obj;
+	}
+
+	private static Map<String, Object> guarded(String name, Supplier<Map<String, Object>> section) {
+		try {
+			return section.get();
+		} catch (RuntimeException e) {
+			logger.warn("dashboard {} failed: {}", name, e.getClass().getSimpleName());
+			return section(UNAVAILABLE, List.of("error"), null, null, null);
+		}
+	}
+
+	static Map<String, Object> section(String status, Collection<String> reasons, Long observedFrom, Long observedTo,
+			Map<String, Object> data) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("status", status);
+		map.put("reason", String.join(",", reasons));
+		putIfPresent(map, "observedFrom", observedFrom);
+		putIfPresent(map, "observedTo", observedTo);
+		putIfPresent(map, "data", data);
+		return map;
+	}
+
+	private static void putIfPresent(Map<String, Object> map, String key, Object value) {
+		if (value != null) {
+			map.put(key, value);
+		}
+	}
+
+	/** 1 計入、0 分不出站台（不計入並標示）、-1 不屬於這個站台 */
+	private static int match(HttpServerSelector selector, String serverId, String host) {
+		if (selector == null) {
+			return 1;
+		}
+		if (host == null) {
+			return 0;
+		}
+		List<String> ids = selector.candidates(host);
+		if (!ids.contains(serverId)) {
+			return -1;
+		}
+		return ids.size() == 1 ? 1 : 0;
+	}
+
+	private Map<String, Object> traffic(String serverId, long from, long to, long width) {
+		DashboardTrafficReader.Scan s = scan.apply(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to));
+		if (s.error() != null) {
+			return section(UNAVAILABLE, List.of(s.error()), null, null, null);
+		}
+		Set<String> reasons = new LinkedHashSet<>();
+		reasons.add("bounded");
+		if (s.truncated()) {
+			reasons.add("truncated");
+		}
+		if (s.invalidLines() > 0) {
+			reasons.add("invalid_lines");
+		}
+		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(httpServers.get());
+		Long observedFrom = null;
+		Long observedTo = null;
+		long requests = 0;
+		long status4xx = 0;
+		long status5xx = 0;
+		Map<Integer, Long> statuses = new TreeMap<>();
+		Map<Long, Long> buckets = new TreeMap<>();
+		Map<String, Long> byIp = new LinkedHashMap<>();
+		for (BlockedRequestLogReader.Line line : s.lines()) {
+			long t = line.time().toEpochMilli();
+			observedFrom = observedFrom == null || t < observedFrom ? t : observedFrom;
+			observedTo = observedTo == null || t > observedTo ? t : observedTo;
+			int m = match(selector, serverId, line.host());
+			if (m == 0) {
+				reasons.add("ambiguous_host");
+			}
+			if (m != 1) {
+				continue;
+			}
+			requests++;
+			if (line.status() >= 400 && line.status() < 500) {
+				status4xx++;
+			} else if (line.status() >= 500 && line.status() < 600) {
+				status5xx++;
+			}
+			statuses.merge(line.status(), 1L, Long::sum);
+			buckets.merge(Math.floorDiv(t, width) * width, 1L, Long::sum);
+			byIp.merge(line.ip(), 1L, Long::sum);
+		}
+		Map<String, Long> countries = new LinkedHashMap<>();
+		for (Map.Entry<String, Long> e : byIp.entrySet()) {
+			GeoLookup.Country c = countryOf.apply(e.getKey());
+			if (c == null || !c.available()) {
+				reasons.add("geo_unavailable");
+			}
+			String code = c == null || StrUtil.isBlank(c.code()) ? UNKNOWN_COUNTRY : c.code().toUpperCase(Locale.ROOT);
+			countries.merge(code, e.getValue(), Long::sum);
+		}
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("requests", requests);
+		data.put("uniqueIps", byIp.size());
+		data.put("status4xx", status4xx);
+		data.put("status5xx", status5xx);
+		data.put("statuses", pairs(statuses, "code"));
+		// 只畫看得到資料的範圍，範圍外不補 0
+		data.put("buckets", observedFrom == null ? List.of()
+				: bucketList(buckets, Math.floorDiv(observedFrom, width) * width, observedTo + 1, width));
+		data.put("countries", ranked(countries, "code"));
+		return section(PARTIAL, reasons, observedFrom, observedTo, data);
+	}
+
+	private Map<String, Object> waf(String serverId, long from, long to, long width) {
+		WafEventSyncService.Status st = wafStatus.apply(to);
+		if (!st.configured()) {
+			return section(UNAVAILABLE, List.of("not_configured"), null, null, null);
+		}
+		if (st.lastSyncAt() == null) {
+			return section(UNAVAILABLE, List.of("never_synced"), null, null, null);
+		}
+		WafEventService.DashboardEvents events = wafEvents.apply(from, to);
+		Set<String> reasons = new LinkedHashSet<>();
+		if (events.truncated()) {
+			reasons.add("limit");
+		}
+		if (StrUtil.isNotBlank(st.lastError())) {
+			reasons.add("sync_error");
+		}
+		if (st.syncedUntil() == null || st.syncedUntil() < to - SYNC_LAG_MS) {
+			reasons.add("sync_behind");
+		}
+		if (st.gapFrom() != null && st.gapTo() != null && st.gapFrom() < to && st.gapTo() > from) {
+			reasons.add("sync_gap");
+		}
+		long retentionStart = to - st.retentionDays() * DAY_MS;
+		if (retentionStart > from) {
+			reasons.add("retention");
+		}
+		HttpServerSelector selector = serverId.isEmpty() ? null : new HttpServerSelector(httpServers.get());
+		long blocks = 0;
+		Set<String> ips = new LinkedHashSet<>();
+		Map<Long, Long> buckets = new TreeMap<>();
+		Map<String, Long> categories = new LinkedHashMap<>();
+		List<WafEvent> counted = new ArrayList<>();
+		for (WafEvent e : events.events()) {
+			int m = match(selector, serverId, e.getHost());
+			if (m == 0) {
+				reasons.add("ambiguous_host");
+			}
+			if (m != 1) {
+				continue;
+			}
+			blocks++;
+			ips.add(e.getIpKey() != null ? e.getIpKey() : e.getIp());
+			buckets.merge(Math.floorDiv(e.getEventTime(), width) * width, 1L, Long::sum);
+			if (e.getCategories() != null) {
+				for (String key : e.getCategories().split(",")) {
+					if (!key.isBlank()) {
+						categories.merge(key.trim(), 1L, Long::sum);
+					}
+				}
+			}
+			counted.add(e);
+		}
+		List<Map<String, Object>> recent = new ArrayList<>();
+		for (int i = counted.size() - 1; i >= 0 && recent.size() < RECENT; i--) {
+			WafEvent e = counted.get(i);
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("time", e.getEventTime());
+			row.put("ip", e.getIp());
+			putIfPresent(row, "country", StrUtil.isBlank(e.getCountry()) ? null : e.getCountry());
+			recent.add(row);
+		}
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("blocks", blocks);
+		data.put("attackIps", ips.size());
+		data.put("buckets", bucketList(buckets, Math.floorDiv(from, width) * width, to, width));
+		data.put("categories", ranked(categories, "key"));
+		data.put("recent", recent);
+		putIfPresent(data, "lastSyncAt", st.lastSyncAt());
+		putIfPresent(data, "syncedUntil", st.syncedUntil());
+		data.put("retentionDays", st.retentionDays());
+		putIfPresent(data, "gapFrom", st.gapFrom());
+		putIfPresent(data, "gapTo", st.gapTo());
+		long observedTo = st.syncedUntil() == null ? to : Math.min(to, st.syncedUntil());
+		return section(reasons.isEmpty() ? COMPLETE : PARTIAL, reasons, Math.max(from, retentionStart), observedTo, data);
+	}
+
+	/** 從 start 起每 width 一桶、到 end（不含）為止；沒有事件的桶 count 為 0 */
+	private static List<Map<String, Object>> bucketList(Map<Long, Long> counts, long start, long end, long width) {
+		List<Map<String, Object>> list = new ArrayList<>();
+		for (long at = start; at < end; at += width) {
+			Map<String, Object> b = new LinkedHashMap<>();
+			b.put("at", at);
+			b.put("count", counts.getOrDefault(at, 0L));
+			list.add(b);
+		}
+		return list;
+	}
+
+	private static <K> List<Map<String, Object>> pairs(Map<K, Long> counts, String keyName) {
+		List<Map<String, Object>> list = new ArrayList<>();
+		for (Map.Entry<K, Long> e : counts.entrySet()) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put(keyName, e.getKey());
+			row.put("count", e.getValue());
+			list.add(row);
+		}
+		return list;
+	}
+
+	/** count 大到小，相同時依名稱 */
+	private static List<Map<String, Object>> ranked(Map<String, Long> counts, String keyName) {
+		Map<String, Long> sorted = new LinkedHashMap<>();
+		counts.entrySet().stream()
+				.sorted(Map.Entry.<String, Long>comparingByValue(Comparator.reverseOrder()).thenComparing(Map.Entry.comparingByKey()))
+				.forEach(e -> sorted.put(e.getKey(), e.getValue()));
+		return pairs(sorted, keyName);
+	}
+}

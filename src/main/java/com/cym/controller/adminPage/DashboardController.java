@@ -1,0 +1,46 @@
+package com.cym.controller.adminPage;
+
+import java.time.Instant;
+
+import org.noear.solon.annotation.Controller;
+import org.noear.solon.annotation.Inject;
+import org.noear.solon.annotation.Mapping;
+
+import com.cym.service.DashboardService;
+import com.cym.utils.BaseController;
+import com.cym.utils.JsonResult;
+
+import cn.hutool.core.util.StrUtil;
+
+/** 首頁儀表板（E-381）：流量與 WAF 事件的快照 */
+@Controller
+@Mapping("/adminPage/dashboard")
+public class DashboardController extends BaseController {
+	static final String INVALID_SECONDS = "invalid_seconds";
+	static final String INVALID_SERVER = "invalid_server";
+
+	@Inject
+	DashboardService dashboardService;
+
+	/** serverId 空白表示全部站台；seconds 只接受 3600、86400、604800，空白為 86400 */
+	@Mapping("snapshot")
+	public JsonResult snapshot(String serverId, Integer seconds) {
+		Integer span = span(seconds);
+		if (span == null) {
+			return renderError(INVALID_SECONDS);
+		}
+		String id = StrUtil.trimToEmpty(serverId);
+		if (!id.isEmpty() && !dashboardService.isSelectable(id)) {
+			return renderError(INVALID_SERVER);
+		}
+		return renderSuccess(dashboardService.snapshot(id, span, Instant.now()));
+	}
+
+	/** 期間（秒）；null 為預設值，不在允許清單內回 null */
+	static Integer span(Integer seconds) {
+		if (seconds == null) {
+			return DashboardService.DEFAULT_SPAN;
+		}
+		return DashboardService.SPANS.contains(seconds) ? seconds : null;
+	}
+}

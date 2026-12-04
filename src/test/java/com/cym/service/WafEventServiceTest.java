@@ -301,6 +301,31 @@ class WafEventServiceTest {
 		assertEquals(0, r.rows().size());
 	}
 
+	@Test
+	void dashboardEventsBlockOnlyInRange() {
+		seed();
+		// 同一個請求的 vpatch 與 CRS 只算一個事件；只記錄的事件不回
+		WafEventService.DashboardEvents all = service.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), AT.toEpochMilli() + 1);
+		assertEquals(List.of("198.51.100.9"), all.events().stream().map(WafEvent::getIp).toList());
+		assertFalse(all.truncated());
+		// 區間右開：事件時間等於 to 不算
+		assertTrue(service.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), AT.toEpochMilli()).events().isEmpty());
+		assertTrue(service.dashboardEvents(AT.toEpochMilli() + 1, NOW).events().isEmpty());
+	}
+
+	@Test
+	void dashboardEventsTruncates() {
+		service.store(hits(array(vpatch(1, "198.51.100.1", AT.minusSeconds(20), SHOP), vpatch(2, "198.51.100.2", AT.minusSeconds(10), SHOP),
+				vpatch(3, "198.51.100.3", AT, SHOP))));
+		service.dashboardLimit = 2;
+		WafEventService.DashboardEvents r = service.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), NOW);
+		assertTrue(r.truncated());
+		// 超過上限時留最新的，回傳依時間由舊到新
+		assertEquals(List.of("198.51.100.2", "198.51.100.3"), r.events().stream().map(WafEvent::getIp).toList());
+		service.dashboardLimit = 3;
+		assertFalse(service.dashboardEvents(AT.minusSeconds(60).toEpochMilli(), NOW).truncated());
+	}
+
 	private static List<String> ips(WafEventService.Result r) {
 		return r.rows().stream().map(x -> x.event().getIp()).toList();
 	}
