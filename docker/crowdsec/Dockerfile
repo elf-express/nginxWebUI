@@ -52,7 +52,11 @@ COPY nwu-custom.yaml /nwu/nwu-custom.default.yaml
 # Alpine installs GNU cp at /bin/cp (replacing the busybox applet), not /usr/bin/cp.
 RUN apk add --no-cache coreutils     && /bin/cp --version | grep -q coreutils     && /usr/bin/timeout --version | grep -q coreutils
 COPY nwu-waf-catalog.sh nwu-waf-watch.sh /nwu/
+# CRS version the WAF catalog is built from (hub files in /staging/var/lib/crowdsec/data/crs/<version>/).
+# The build stops when the hub installs a different version; update this value after reviewing the new rules.
+ARG CRS_VERSION=4.0.0-rc1
 RUN set -eux; \
+    export CRS_VERSION; \
     chmod 755 /nwu/nwu-waf-catalog.sh /nwu/nwu-waf-watch.sh; \
     cp /nwu/nwu-custom.default.yaml /etc/crowdsec/appsec-configs/nwu-custom.yaml; \
     sh /nwu/nwu-waf-catalog.sh /nwu/catalog; \
