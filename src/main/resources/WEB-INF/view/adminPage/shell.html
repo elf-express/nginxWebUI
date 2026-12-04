@@ -1,4 +1,4 @@
-<#-- Vue 後台外框（E-379）：白名單欄位逐一以 data-* 輸出並 HTML escape，不在 script 內拼 JSON。
+<#-- Vue 後台外框（E-379）：白名單欄位逐一以 data-* 輸出並 HTML escape；
      外框入口載入或掛載失敗時，舊版 .layui-header／.layui-side 原樣保留。 -->
 <div id="adminShellSeed" hidden
 	data-ctx="${(ctx!'')?html}"
@@ -24,7 +24,7 @@
 			data-update="${(newVersion.update!'')?html}"></span>
 	</#if>
 </div>
-<div id="adminShellApp" hidden data-css="${ctx}/js/spa/adminShell.css?v=${jsrandom}"></div>
+<div id="adminShellApp" hidden data-css="${(ctx!'')?html}/js/spa/adminShell.css?v=${(jsrandom!'')?html}"></div>
 <script type="module">
 	// 先判斷頁面範圍再下載外框入口；import 失敗只記錄，舊版外框不變
 	const shellRoot = document.getElementById('adminShellApp');

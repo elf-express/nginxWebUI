@@ -158,6 +158,16 @@ describe('admin shell bootstrap', () => {
     expect(legacyHeader().hidden).toBe(false)
   })
 
+  it('ignores a second direct mount while a shell is active', async () => {
+    page()
+    const root = document.getElementById('adminShellApp')!
+    await mountAdminShell(root, data)
+    const first = root.firstElementChild
+    await mountAdminShell(root, data)
+    expect(root.firstElementChild).toBe(first)
+    expect(root.querySelectorAll('nav')).toHaveLength(1)
+  })
+
   it('mounts once even when started twice', async () => {
     page()
     const d = deps()

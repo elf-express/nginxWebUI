@@ -99,6 +99,7 @@ export function rollbackAdminShell(): void {
 
 /** 掛載外框；首次掛載完成前的任何錯誤都 reject，成功才啟用並隱藏舊版外框。 */
 export async function mountAdminShell(root: HTMLElement, data: ShellBootData, shell: Component = AdminShell): Promise<void> {
+  if (app) return
   let active = false
   let failure: unknown = null
   const instance = createApp({
