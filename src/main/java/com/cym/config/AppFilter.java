@@ -271,6 +271,8 @@ public class AppFilter implements Filter {
 				&& !ctx.path().toLowerCase().contains("adminPage/remote".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/admin".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/about".toLowerCase()) //
+				// 首頁儀表板只呈現本機節點，不轉發
+				&& !ctx.path().toLowerCase().contains("adminPage/dashboard".toLowerCase()) //
 		) {
 			// 转发到远程服务器
 			Remote remote = (Remote) ctx.session("remote");

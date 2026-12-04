@@ -192,6 +192,20 @@ class AppFilterTest {
 	}
 
 	@Test
+	void dashboardSnapshotStaysLocalWhenViewingRemoteNode() throws Throwable {
+		com.cym.model.Remote remote = new com.cym.model.Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(1);
+		remote.setCreditKey("k");
+		FakeContext ctx = new FakeContext("/adminPage/dashboard/snapshot").session("isLogin", true)
+				.session("localType", "remote").session("remote", remote);
+
+		assertEquals(1, run(ctx));
+		assertNull(ctx.redirectUrl());
+	}
+
+	@Test
 	void loginPageIsReachableWithoutLogin() throws Throwable {
 		FakeContext ctx = new FakeContext("/adminPage/login");
 
