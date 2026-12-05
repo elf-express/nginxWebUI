@@ -751,6 +751,9 @@ function requestAiFix() {
 
 /** 把 text 中起始於 line 行最近的那一處 original 換成 replacement；找不到 original 就原樣回傳 */
 function replaceAtLine(text, original, replacement, line) {
+	if (!original) {
+		return text;
+	}
 	var index = -1;
 	var best = -1;
 	for (var i = text.indexOf(original); i >= 0; i = text.indexOf(original, i + 1)) {
