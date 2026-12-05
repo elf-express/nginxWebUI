@@ -1,0 +1,3 @@
+#!/bin/sh
+# E2E 用的假 nginx：轉給 fake-nginx.js 處理
+exec node "$(dirname "$0")/fake-nginx.js" "$@"

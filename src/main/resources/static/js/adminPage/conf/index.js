@@ -131,7 +131,7 @@ function replace() {
 }
 
 
-function loadConf() {
+function loadConf(done) {
 	$.ajax({
 		type: 'POST',
 		url: ctx + '/adminPage/conf/loadConf',
@@ -158,6 +158,9 @@ function loadConf() {
 				$(".sub").each(function() {
 					$(this).parent().hide();
 				});
+				if (typeof done === 'function') {
+					done();
+				}
 			} else {
 				layer.alert(data.msg);
 			}
@@ -235,6 +238,48 @@ function check() {
 	var json = buildJson();
 
 	showLoad();
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/conf/checkDetail',
+		data: {
+			nginxPath: $("#nginxPath").val(),
+			nginxExe: $("#nginxExe").val(),
+			nginxDir: $("#nginxDir").val(),
+			json: JSON.stringify(json)
+		},
+		dataType: 'json',
+		success: function(data) {
+			if (!data.success || !data.obj || typeof data.obj.passed !== 'boolean') {
+				// 舊版遠端節點沒有 checkDetail：退回舊的 check
+				checkLegacy(json);
+				return;
+			}
+			closeLoad();
+			var showAi = !data.obj.passed && aiFixAvailable();
+			var content = parseNginxErrors(data.obj.html);
+			if (showAi) {
+				content += '<div style="margin-top:10px;"><button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="aiFixBtn">' + aiStr.fixButton + '</button></div>';
+			}
+			layer.open({
+				type: 0,
+				area: ['810px', '500px'],
+				content: content,
+				success: function(layero, index) {
+					$(layero).find('#aiFixBtn').on('click', function() {
+						layer.close(index);
+						requestAiFix();
+					});
+				}
+			});
+		},
+		error: function() {
+			checkLegacy(json);
+		}
+	});
+}
+
+/** 原本的 check 流程（回應只有 HTML），給舊版遠端節點用 */
+function checkLegacy(json) {
 	$.ajax({
 		type: 'POST',
 		url: ctx + '/adminPage/conf/check',
@@ -689,3 +734,91 @@ function escapeHtml(str) {
 		.replace(/>/g, '&gt;')
 		.replace(/"/g, '&quot;');
 }
+
+// ── AI 修正（E-383）：右側面板可用且已設定 AI 時，檢查失敗的彈窗多一個按鈕 ──
+var AI_FIX_EVENT = 'nwu:ai-conf-fix';
+var AI_APPLY_EVENT = 'nwu:ai-conf-apply';
+
+function aiFixAvailable() {
+	return window.__nwuAiFixReady === true;
+}
+
+function requestAiFix() {
+	window.dispatchEvent(new CustomEvent(AI_FIX_EVENT, {
+		detail: { json: JSON.stringify(buildJson()), editMode: isEditMode }
+	}));
+}
+
+/** 把 text 中起始於 line 行最近的那一處 original 換成 replacement；找不到 original 就原樣回傳 */
+function replaceAtLine(text, original, replacement, line) {
+	if (!original) {
+		return text;
+	}
+	var index = -1;
+	var best = -1;
+	for (var i = text.indexOf(original); i >= 0; i = text.indexOf(original, i + 1)) {
+		var distance = Math.abs(text.substring(0, i).split('\n').length - line);
+		if (best < 0 || distance < best) {
+			best = distance;
+			index = i;
+		}
+	}
+	if (index < 0) {
+		return text;
+	}
+	return text.substring(0, index) + replacement + text.substring(index + original.length);
+}
+
+/** 改編輯器（或子檔）裡最接近該行的那一處；有改到回傳 true */
+function replaceInPage(detail) {
+	var changed = false;
+	if (detail.main) {
+		var before = cmLeft.getValue();
+		var after = replaceAtLine(before, detail.original, detail.replacement, detail.line);
+		if (after !== before) {
+			cmLeft.setValue(after);
+			changed = true;
+		}
+	} else {
+		$("input[name='subName']").each(function(i) {
+			if ($(this).val() === detail.file) {
+				var area = $("textarea[name='subContent']").eq(i);
+				var oldText = area.val();
+				var newText = replaceAtLine(oldText, detail.original, detail.replacement, detail.line);
+				if (newText !== oldText) {
+					area.val(newText);
+					changed = true;
+				}
+			}
+		});
+	}
+	return changed;
+}
+
+/** 套用 AI 修正並重新檢查；找不到要改的內容時回傳 false（不改任何東西、不重新檢查） */
+function applyAiFix(detail) {
+	if (!detail || typeof detail.original !== 'string' || typeof detail.replacement !== 'string') {
+		return false;
+	}
+	if (replaceInPage(detail)) {
+		check();
+		return true;
+	}
+	if (detail.writtenBack) {
+		// 已寫回資料庫但頁面上找不到原文：重新產生設定再檢查
+		loadConf(function() {
+			check();
+		});
+		return true;
+	}
+	layer.alert(aiStr.applyNotFound);
+	return false;
+}
+
+window.addEventListener(AI_APPLY_EVENT, function(event) {
+	// 右側面板同步讀取 handled，決定顯示「已套用」或錯誤與重試
+	var handled = applyAiFix(event.detail);
+	if (event.detail && typeof event.detail === 'object') {
+		event.detail.handled = handled;
+	}
+});
