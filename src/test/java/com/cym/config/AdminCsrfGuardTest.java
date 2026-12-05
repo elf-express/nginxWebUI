@@ -49,6 +49,16 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToDashboardSnapshotIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/dashboard/snapshot", false, TOKEN, null));
+	}
+
+	@Test
+	void getToDashboardServersIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/dashboard/servers", false, TOKEN, null));
+	}
+
+	@Test
 	void postWithoutTokenIsRejected() {
 		assertEquals(Verdict.TOKEN_REJECTED, AdminCsrfGuard.check("POST", "/adminPage/bak/delAll", false, TOKEN, null));
 		assertEquals(Verdict.TOKEN_REJECTED, AdminCsrfGuard.check("POST", "/adminPage/bak/delAll", false, TOKEN, ""));

@@ -2,6 +2,7 @@ package com.cym.service;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -45,6 +46,10 @@ public class WafEventService {
 	static final int MAX_LIMIT = 200;
 	static final int MAX_DAYS = 3650;
 	static final int MAX_PAGE = 100_000;
+	/** 首頁儀表板一次最多取的事件數 */
+	static final int DASHBOARD_LIMIT = 50_000;
+	/** 首頁儀表板用到的欄位 */
+	private static final List<String> DASHBOARD_COLUMNS = List.of("id", "eventTime", "ip", "ipKey", "country", "host", "categories");
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -58,11 +63,30 @@ public class WafEventService {
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
 	Function<Long, List<String>> distinctHosts;
+	int dashboardLimit = DASHBOARD_LIMIT;
+
+	/** 依條件與排序取前 limit 筆事件，不計總數 */
+	interface LimitedQuery {
+		List<WafEvent> find(ConditionAndWrapper conditions, Sort sort, int limit);
+	}
+
+	LimitedQuery limitedEvents;
 
 	@Init
 	public void init() {
 		countryOf = ip -> geoLookup.country(ip).code();
 		distinctHosts = this::queryDistinctHosts;
+		limitedEvents = this::queryDashboardColumns;
+	}
+
+	/** 只選儀表板用到的欄位，依條件與排序取前 limit 筆，不跑 COUNT */
+	private List<WafEvent> queryDashboardColumns(ConditionAndWrapper conditions, Sort sort, int limit) {
+		String q = SQLConstants.SUFFIX;
+		List<String> values = new ArrayList<>();
+		List<String> columns = DASHBOARD_COLUMNS.stream().map(c -> q + StrUtil.toUnderlineCase(c) + q).toList();
+		String sql = "SELECT " + String.join(",", columns) + " FROM " + q + "waf_event" + q + " WHERE " + conditions.build(values)
+				+ sort + SQLConstants.cutPage(1, limit);
+		return sqlHelper.buildObjects(jdbcTemplate.queryForList(sql, values.toArray()), WafEvent.class);
 	}
 
 	/** SELECT DISTINCT host 直接查資料表，起算時間以參數綁定 */
@@ -291,6 +315,23 @@ public class WafEventService {
 		page.setLimit(Math.max(1, Math.min(limit, MAX_LIMIT)));
 		page = sqlHelper.findPage(new ConditionAndWrapper().eq("ipKey", key), newestFirst(), page, WafEvent.class);
 		return withRules((List<WafEvent>) page.getRecords());
+	}
+
+	/** 首頁儀表板用的事件；truncated 表示超過上限、只留了最新的 */
+	public record DashboardEvents(List<WafEvent> events, boolean truncated) {
+	}
+
+	/** [from, to)（epoch 毫秒）內被 WAF 擋下的事件，由舊到新；超過上限時只留最新的。事件只帶 DASHBOARD_COLUMNS 的欄位 */
+	public DashboardEvents dashboardEvents(long from, long to) {
+		List<WafEvent> rows = new ArrayList<>(limitedEvents.find(
+				new ConditionAndWrapper().gte("eventTime", from).lt("eventTime", to).eq("action", ACTION_BLOCK), newestFirst(),
+				dashboardLimit + 1));
+		boolean truncated = rows.size() > dashboardLimit;
+		if (truncated) {
+			rows = new ArrayList<>(rows.subList(0, dashboardLimit));
+		}
+		Collections.reverse(rows);
+		return new DashboardEvents(rows, truncated);
 	}
 
 	/** 刪掉 cutoff（epoch 毫秒）之前的事件與規則，回刪掉的事件數 */

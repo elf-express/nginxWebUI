@@ -1,0 +1,523 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Alert, Button, ConfigProvider, RadioButton, RadioGroup, Select, Tag } from 'ant-design-vue'
+import { LineChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { init, use, type EChartsType } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { antLocaleOf } from '../../shared/antLocale'
+import { SessionExpiredError } from '../../shared/http'
+import { getLang, t, te } from '../../shared/i18n'
+import { formatTime, wafCategoryKey } from '../crowdsecGuard/view'
+import { abortDashboard, fetchDashboard, fetchServers } from './api'
+import GlobePanel from './GlobePanel.vue'
+import {
+  DASH,
+  DEFAULT_SPAN,
+  POLL_MS,
+  RECENT_LIMIT,
+  SPANS,
+  countryText,
+  errorKey,
+  formatCount,
+  isAbortError,
+  makeLatest,
+  sectionText,
+  shareOf,
+  statusColor,
+  statusKey,
+  trendOption,
+  type Bucket,
+  type DashboardSnapshot,
+  type Section,
+  type Span,
+  type Traffic,
+  type Waf,
+} from './model'
+
+use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
+
+// 主色對齊舊版 Layui 的 layui-btn-normal
+const theme = { token: { colorPrimary: '#1e9fff' } }
+const TRAFFIC_COLOR = '#1e9fff'
+const WAF_COLOR = '#ff5722'
+const locale = antLocaleOf(getLang())
+
+const servers = ref<{ id: string; name: string }[]>([])
+const serverId = ref('')
+const span = ref<Span>(DEFAULT_SPAN)
+const snapshot = ref<DashboardSnapshot | null>(null)
+const errorText = ref('')
+const loading = ref(false)
+const trafficEl = ref<HTMLElement | null>(null)
+const wafEl = ref<HTMLElement | null>(null)
+const charts: { traffic: EChartsType | null; waf: EChartsType | null } = { traffic: null, waf: null }
+const latest = makeLatest()
+let timer: ReturnType<typeof setInterval> | undefined
+let alive = true
+/** 最近一次發出 snapshot 請求的時間（毫秒） */
+let lastLoadAt = 0
+
+const siteOptions = computed(() => [
+  { value: '', label: t('dashboardStr.allSites') },
+  ...servers.value.map((s) => ({ value: s.id, label: s.name })),
+])
+const traffic = computed<Section<Traffic> | undefined>(() => snapshot.value?.traffic)
+const waf = computed<Section<Waf> | undefined>(() => snapshot.value?.waf)
+const trafficData = computed(() => (traffic.value?.status === 'unavailable' ? null : traffic.value?.data ?? null))
+const wafData = computed(() => (waf.value?.status === 'unavailable' ? null : waf.value?.data ?? null))
+// 還沒有 snapshot 時地球區塊當作不可用，不顯示 0；尚未失敗（首次載入或切換篩選等待中）時顯示載入中
+const globeStatus = computed(() => traffic.value?.status ?? 'unavailable')
+const globeLoading = computed(() => !snapshot.value && !errorText.value)
+
+const cards = computed(() => [
+  { name: 'requests', label: t('dashboardStr.requests'), value: formatCount(traffic.value, (d) => d.requests) },
+  { name: 'uniqueIps', label: t('dashboardStr.uniqueIps'), value: formatCount(traffic.value, (d) => d.uniqueIps) },
+  { name: 'status4xx', label: t('dashboardStr.status4xx'), value: formatCount(traffic.value, (d) => d.status4xx) },
+  { name: 'status5xx', label: t('dashboardStr.status5xx'), value: formatCount(traffic.value, (d) => d.status5xx) },
+  { name: 'wafBlocks', label: t('dashboardStr.wafBlocks'), value: formatCount(waf.value, (d) => d.blocks) },
+])
+
+const recent = computed(() => (wafData.value?.recent ?? []).slice(0, RECENT_LIMIT))
+
+/** 觀測區間；不可用或後端沒給時不顯示 */
+function observedText(section: Section<unknown> | undefined): string {
+  if (!section || section.status === 'unavailable' || section.observedFrom == null || section.observedTo == null) {
+    return ''
+  }
+  return t('dashboardStr.observed', formatTime(section.observedFrom), formatTime(section.observedTo))
+}
+
+/** 攻擊分類名稱：有字典用字典，沒有時顯示原始分類代碼 */
+function categoryLabel(key: string): string {
+  const dictKey = wafCategoryKey(key)
+  return te(dictKey) ? t(dictKey) : key
+}
+
+const formatNumber = (n: number) => n.toLocaleString('en-US')
+
+/** 有資料就畫；圖表在第一次有資料時才建立，避免在隱藏的容器上初始化 */
+function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[] | undefined, label: string, color: string): void {
+  if (!el || !buckets?.length) return
+  let chart = charts[name]
+  if (chart) {
+    chart.resize()
+  } else {
+    chart = init(el)
+    charts[name] = chart
+  }
+  chart.setOption(trendOption(buckets, label, color), true)
+}
+
+/** 畫一張趨勢圖；出錯只記錄，不影響另一張圖、數字與區段內容 */
+function safePlot(...args: Parameters<typeof plot>): void {
+  try {
+    plot(...args)
+  } catch (error) {
+    console.error(error)
+  }
+}
+
+function plotAll(): void {
+  safePlot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR)
+  safePlot('waf', wafEl.value, wafData.value?.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR)
+}
+
+async function load(): Promise<void> {
+  const id = latest.next()
+  lastLoadAt = Date.now()
+  loading.value = true
+  let result: DashboardSnapshot
+  try {
+    result = await fetchDashboard(serverId.value, span.value)
+  } catch (error) {
+    if (!alive || !latest.isCurrent(id)) return
+    loading.value = false
+    if (isAbortError(error)) return
+    snapshot.value = null
+    if (error instanceof SessionExpiredError) return
+    errorText.value = t(errorKey(error instanceof Error ? error.message : ''))
+    return
+  }
+  if (!alive || !latest.isCurrent(id)) return
+  snapshot.value = result
+  errorText.value = ''
+  loading.value = false
+  await nextTick()
+  plotAll()
+}
+
+/** 輪詢：頁面在背景時略過這一次 */
+function poll(): void {
+  if (!document.hidden) void load()
+}
+
+/** 分頁回到可見時，距上次載入已達一個輪詢週期就立刻更新，不等下一次輪詢 */
+function onVisibilityChange(): void {
+  if (!document.hidden && Date.now() - lastLoadAt >= POLL_MS) void load()
+}
+
+async function loadServers(): Promise<void> {
+  try {
+    servers.value = await fetchServers()
+  } catch {
+    // 站台清單失敗時仍可用「全部站台」
+  }
+}
+
+function onResize(): void {
+  charts.traffic?.resize()
+  charts.waf?.resize()
+}
+
+// 換篩選時先清掉舊資料，回應回來前不把舊篩選的數字掛在新篩選下；輪詢與重新整理不清，避免閃爍
+watch([serverId, span], () => {
+  snapshot.value = null
+  errorText.value = ''
+  void load()
+})
+
+onMounted(() => {
+  void loadServers()
+  void load()
+  timer = setInterval(poll, POLL_MS)
+  window.addEventListener('resize', onResize)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  clearInterval(timer)
+  abortDashboard()
+  window.removeEventListener('resize', onResize)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  charts.traffic?.dispose()
+  charts.waf?.dispose()
+  charts.traffic = null
+  charts.waf = null
+})
+</script>
+
+<template>
+  <ConfigProvider :theme="theme" :locale="locale">
+    <section class="dashboard" aria-labelledby="dashboard-title">
+      <header class="dash-header">
+        <div class="dash-heading">
+          <h1 id="dashboard-title" class="dash-title">{{ t('dashboardStr.title') }}</h1>
+          <p class="dash-meta">
+            <span class="dash-local">{{ t('dashboardStr.localNode') }}</span>
+            <span v-if="snapshot" class="dash-updated">{{ t('dashboardStr.updatedAt', formatTime(snapshot.generatedAt)) }}</span>
+          </p>
+        </div>
+        <div class="dash-filters">
+          <!-- Select 的 aria-label 不會落到 combobox input 上；id 會，所以用 label for 命名 -->
+          <label for="dashboard-site" class="visually-hidden">{{ t('dashboardStr.site') }}</label>
+          <Select id="dashboard-site" v-model:value="serverId" class="dash-site" :options="siteOptions" />
+          <RadioGroup v-model:value="span" class="dash-span" role="radiogroup" :aria-label="t('dashboardStr.span')">
+            <RadioButton v-for="s in SPANS" :key="s" :value="s">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
+          </RadioGroup>
+          <Button data-testid="refresh" :loading="loading" @click="load">{{ t('dashboardStr.refresh') }}</Button>
+        </div>
+      </header>
+
+      <div v-if="errorText" data-testid="load-error" class="dash-error">
+        <Alert type="error" show-icon role="alert" :message="errorText" />
+      </div>
+
+      <ul class="dash-stats">
+        <li v-for="c in cards" :key="c.name" class="stat" :data-testid="`stat-${c.name}`">
+          <span class="stat-label">{{ c.label }}</span>
+          <strong class="stat-value">{{ c.value }}</strong>
+        </li>
+        <li class="stat" data-testid="stat-qps">
+          <span class="stat-label">{{ t('dashboardStr.qps') }}</span>
+          <strong class="stat-value">{{ DASH }}</strong>
+          <span class="stat-note">{{ t('dashboardStr.qpsUnavailable') }}</span>
+        </li>
+      </ul>
+
+      <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
+
+      <div class="dash-sections">
+        <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">
+          <header class="section-header">
+            <h2 id="dash-traffic-title" class="section-title">{{ t('dashboardStr.trafficTitle') }}</h2>
+            <Tag v-if="traffic" data-testid="badge" :color="statusColor(traffic.status)">{{ t(statusKey(traffic.status)) }}</Tag>
+          </header>
+          <p v-if="sectionText(traffic, t)" data-testid="reason" class="section-reason">{{ sectionText(traffic, t) }}</p>
+          <p data-testid="source" class="section-meta">{{ t('dashboardStr.trafficSource') }}</p>
+          <p v-if="observedText(traffic)" data-testid="observed" class="section-meta">{{ observedText(traffic) }}</p>
+
+          <h3 class="block-title">{{ t('dashboardStr.trafficTrend') }}</h3>
+          <div
+            v-show="!!trafficData?.buckets.length"
+            ref="trafficEl"
+            data-testid="trend-traffic"
+            class="trend"
+            role="img"
+            :aria-label="t('dashboardStr.trafficTrend')"
+          />
+          <p v-if="trafficData && !trafficData.buckets.length" class="empty">{{ t('dashboardStr.noData') }}</p>
+
+          <template v-if="trafficData">
+            <h3 class="block-title">{{ t('dashboardStr.statusCodes') }}</h3>
+            <ul v-if="trafficData.statuses.length" data-testid="status-list" class="bar-list">
+              <li v-for="s in trafficData.statuses" :key="s.code">
+                <span class="bar-name">{{ s.code }}</span>
+                <span class="bar-track"><span class="bar-fill" :style="{ width: `${shareOf(s.count, trafficData.requests)}%` }" /></span>
+                <span class="bar-count">{{ formatNumber(s.count) }}</span>
+              </li>
+            </ul>
+            <p v-else class="empty">{{ t('dashboardStr.noData') }}</p>
+          </template>
+        </section>
+
+        <section class="dash-section" data-testid="section-waf" aria-labelledby="dash-waf-title">
+          <header class="section-header">
+            <h2 id="dash-waf-title" class="section-title">{{ t('dashboardStr.wafTitle') }}</h2>
+            <Tag v-if="waf" data-testid="badge" :color="statusColor(waf.status)">{{ t(statusKey(waf.status)) }}</Tag>
+          </header>
+          <p v-if="sectionText(waf, t)" data-testid="reason" class="section-reason">{{ sectionText(waf, t) }}</p>
+          <p data-testid="source" class="section-meta">{{ t('dashboardStr.wafSource') }}</p>
+          <p v-if="observedText(waf)" data-testid="observed" class="section-meta">{{ observedText(waf) }}</p>
+          <p v-if="wafData?.lastSyncAt" class="section-meta">{{ t('dashboardStr.lastSync', formatTime(wafData.lastSyncAt)) }}</p>
+          <p class="section-note">{{ t('dashboardStr.wafNote') }}</p>
+          <p v-if="wafData" class="section-meta">{{ t('dashboardStr.attackIps', formatNumber(wafData.attackIps)) }}</p>
+
+          <h3 class="block-title">{{ t('dashboardStr.wafTrend') }}</h3>
+          <div
+            v-show="!!wafData?.buckets.length"
+            ref="wafEl"
+            data-testid="trend-waf"
+            class="trend"
+            role="img"
+            :aria-label="t('dashboardStr.wafTrend')"
+          />
+          <p v-if="wafData && !wafData.buckets.length" class="empty">{{ t('dashboardStr.noData') }}</p>
+
+          <template v-if="wafData">
+            <h3 class="block-title">{{ t('dashboardStr.categories') }}</h3>
+            <ul v-if="wafData.categories.length" data-testid="category-list" class="bar-list">
+              <li v-for="c in wafData.categories" :key="c.key">
+                <span class="bar-name">{{ categoryLabel(c.key) }}</span>
+                <span class="bar-track"><span class="bar-fill waf" :style="{ width: `${shareOf(c.count, wafData.blocks)}%` }" /></span>
+                <span class="bar-count">{{ formatNumber(c.count) }}</span>
+              </li>
+            </ul>
+            <p v-else class="empty">{{ t('dashboardStr.noData') }}</p>
+
+            <h3 class="block-title">{{ t('dashboardStr.recent') }}</h3>
+            <table v-if="recent.length" data-testid="recent" class="recent">
+              <thead>
+                <tr>
+                  <th scope="col">{{ t('dashboardStr.colTime') }}</th>
+                  <th scope="col">{{ t('dashboardStr.colIp') }}</th>
+                  <th scope="col">{{ t('dashboardStr.colCountry') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in recent" :key="i">
+                  <td>{{ formatTime(r.time) }}</td>
+                  <td class="recent-ip">{{ r.ip }}</td>
+                  <td>{{ countryText(r.country, t) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="empty">{{ t('dashboardStr.noRecent') }}</p>
+          </template>
+        </section>
+      </div>
+    </section>
+  </ConfigProvider>
+</template>
+
+<style scoped>
+.dashboard {
+  margin-bottom: 15px;
+  color: rgba(0, 0, 0, 0.88);
+}
+.dash-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.dash-title {
+  margin: 0 0 4px;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.dash-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  color: #666;
+}
+.dash-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dash-site {
+  min-width: 200px;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.dash-error {
+  margin-bottom: 12px;
+}
+.dash-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.stat-label {
+  color: #666;
+}
+.stat-value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.stat-note {
+  color: #999;
+  font-size: 12px;
+}
+.dash-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 12px;
+}
+.dash-section {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+.section-reason {
+  margin: 8px 0 0;
+  color: #d46b08;
+}
+.section-meta,
+.section-note {
+  margin: 4px 0 0;
+  color: #666;
+  overflow-wrap: anywhere;
+}
+.section-note {
+  font-size: 12px;
+}
+.block-title {
+  margin: 12px 0 4px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.trend {
+  width: 100%;
+  height: 220px;
+}
+.empty {
+  margin: 4px 0;
+  color: #999;
+}
+.bar-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bar-list li {
+  display: grid;
+  grid-template-columns: minmax(64px, 40%) 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.bar-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: #f0f0f0;
+  overflow: hidden;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: #1e9fff;
+}
+.bar-fill.waf {
+  background: #ff5722;
+}
+.bar-count {
+  font-variant-numeric: tabular-nums;
+}
+.recent {
+  width: 100%;
+  border-collapse: collapse;
+}
+.recent th,
+.recent td {
+  padding: 4px 8px;
+  border-bottom: 1px solid #f0f0f0;
+  text-align: left;
+}
+.recent th {
+  color: #666;
+  font-weight: 500;
+}
+.recent-ip {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .dash-site {
+    min-width: 0;
+    width: 100%;
+  }
+  .stat,
+  .dash-section {
+    padding: 8px 12px;
+  }
+}
+</style>
