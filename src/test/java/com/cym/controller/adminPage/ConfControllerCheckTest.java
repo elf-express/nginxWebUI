@@ -81,6 +81,16 @@ class ConfControllerCheckTest {
 	}
 
 	@Test
+	void legacyCheckHtmlFormatIsPinned() {
+		stub.next = new NginxTestResult(false, "nginx -t -c /h/temp/nginx.conf", "line1\nline2\n");
+		assertEquals("<span class='blue'>nginx -t -c /h/temp/nginx.conf</span><br>" + m.get("confStr.verifyFail") + "<br>line1<br>line2<br>",
+				controller.check(null, "nginx", "", json("x")).getObj());
+		stub.next = new NginxTestResult(true, "nginx -t", "ok\n");
+		assertEquals("<span class='blue'>nginx -t</span><br>" + m.get("confStr.verifySuccess") + "<br>ok<br>",
+				controller.check(null, "nginx", "", json("x")).getObj());
+	}
+
+	@Test
 	void legacyCheckStillAnswersSuccessTrueOnFailure() {
 		stub.next = new NginxTestResult(false, "nginx -t", "boom");
 		assertTrue(controller.check(null, "nginx", "", json("x")).isSuccess());
