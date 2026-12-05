@@ -11,6 +11,7 @@ public final class NginxErrorLocator {
 	public record ErrorLocation(boolean main, String file, int line, String message) {
 	}
 
+	private static final Pattern LEVEL = Pattern.compile("\\[(?:emerg|alert|crit|error)\\]");
 	private static final Pattern LOCATED = Pattern.compile("\\[(?:emerg|alert|crit|error)\\]\\s*(.*?)\\s+in\\s+(\\S+?):(\\d{1,9})\\s*$", Pattern.MULTILINE);
 
 	private NginxErrorLocator() {
@@ -20,8 +21,15 @@ public final class NginxErrorLocator {
 		if (output == null) {
 			return null;
 		}
-		Matcher m = LOCATED.matcher(output.replace("\r", ""));
-		while (m.find()) {
+		// 只看第一個錯誤等級的行；它定位不到（例如 mime.types）就回 null，不改去指後面的行
+		for (String text : output.replace("\r", "").split("\n")) {
+			if (!LEVEL.matcher(text).find()) {
+				continue;
+			}
+			Matcher m = LOCATED.matcher(text);
+			if (!m.find()) {
+				return null;
+			}
 			String path = m.group(2).replace('\\', '/');
 			int slash = path.lastIndexOf('/');
 			String name = path.substring(slash + 1);
@@ -36,6 +44,7 @@ public final class NginxErrorLocator {
 			} else if (dir.endsWith("/temp") && MAIN_FILE.equals(name)) {
 				return new ErrorLocation(true, MAIN_FILE, line, m.group(1));
 			}
+			return null;
 		}
 		return null;
 	}

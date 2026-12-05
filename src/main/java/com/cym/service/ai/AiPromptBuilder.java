@@ -37,7 +37,7 @@ public final class AiPromptBuilder {
 		}
 		user.append("Configuration excerpt (").append(fileName).append(", lines ").append(from).append("-").append(to).append("):\n").append(excerpt)
 				.append("\n\n");
-		user.append("Official definitions of directives in the excerpt:\n").append(docSection(directiveNames(excerpt), docs)).append("\n\n");
+		user.append("Official definitions of directives in the excerpt:\n").append(docSection(directiveNames(excerpt, line > 0 ? lines[line - 1] : null), docs)).append("\n\n");
 		user.append("Static check results:\n");
 		user.append(problems == null || problems.isEmpty() ? "none" : String.join("\n", problems.subList(0, Math.min(10, problems.size()))));
 		return List.of(new ChatMessage("system", systemPrompt(lang)), new ChatMessage("user", user.toString()));
@@ -66,27 +66,40 @@ public final class AiPromptBuilder {
 		return "Simplified Chinese";
 	}
 
-	/** 每行第一個字（去掉註解與行首的 }），長得像指令名才收，最多 MAX_DIRECTIVES 個 */
-	static List<String> directiveNames(String text) {
+	/** 出錯行的指令排最前面，其餘依檔案順序補到 MAX_DIRECTIVES 個，出錯行的指令不會被上限擠掉 */
+	static List<String> directiveNames(String text, String errorLine) {
 		Set<String> names = new LinkedHashSet<>();
+		String errorName = directiveName(errorLine);
+		if (errorName != null) {
+			names.add(errorName);
+		}
 		for (String raw : text.split("\n")) {
-			String line = raw.trim();
-			int hash = line.indexOf('#');
-			if (hash >= 0) {
-				line = line.substring(0, hash).trim();
-			}
-			while (line.startsWith("}")) {
-				line = line.substring(1).trim();
-			}
-			String first = line.split("[\\s{;]", 2)[0];
-			if (NAME.matcher(first).matches()) {
-				names.add(first);
-			}
 			if (names.size() >= MAX_DIRECTIVES) {
 				break;
 			}
+			String name = directiveName(raw);
+			if (name != null) {
+				names.add(name);
+			}
 		}
 		return List.copyOf(names);
+	}
+
+	/** 一行的第一個字（去掉註解與行首的 }），長得像指令名才回傳，否則 null */
+	private static String directiveName(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String line = raw.trim();
+		int hash = line.indexOf('#');
+		if (hash >= 0) {
+			line = line.substring(0, hash).trim();
+		}
+		while (line.startsWith("}")) {
+			line = line.substring(1).trim();
+		}
+		String first = line.split("[\\s{;]", 2)[0];
+		return NAME.matcher(first).matches() ? first : null;
 	}
 
 	static String docSection(List<String> names, NginxDocService docs) {

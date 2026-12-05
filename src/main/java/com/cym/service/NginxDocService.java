@@ -62,7 +62,8 @@ public class NginxDocService {
 		if (byName.isEmpty()) {
 			logger.error("nginx 文件索引是空的！語料沒有被載入 —— 若這是從 jar 啟動,八成是 pom 的 <resources> 掉了 nginxdocumentation");
 		}
-		loaded = true;
+		// 空索引不算載入完成，下次 ensureLoaded 可以重試
+		loaded = !byName.isEmpty();
 	}
 
 	/** AI 修正第一次用到時才載入（MCP 啟用時 InitConfig 已在啟動載入）；同時呼叫只載一次 */

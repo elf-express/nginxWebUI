@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -19,19 +20,52 @@ class NginxDocServiceLazyLoadTest {
 			@Override
 			public void loadFromClasspath() {
 				loads.incrementAndGet();
-				load(List.of());
+				try {
+					Thread.sleep(100);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+				super.loadFromClasspath();
 			}
 		};
+		CountDownLatch start = new CountDownLatch(1);
 		ExecutorService pool = Executors.newFixedThreadPool(8);
 		List<Future<?>> futures = new ArrayList<>();
 		for (int i = 0; i < 8; i++) {
-			futures.add(pool.submit(svc::ensureLoaded));
+			futures.add(pool.submit(() -> {
+				start.await();
+				svc.ensureLoaded();
+				return null;
+			}));
 		}
+		start.countDown();
 		for (Future<?> f : futures) {
 			f.get();
 		}
 		pool.shutdown();
 		assertEquals(1, loads.get());
+	}
+
+	@Test
+	void anEmptyLoadCanBeRetried() {
+		AtomicInteger loads = new AtomicInteger();
+		NginxDocService svc = new NginxDocService() {
+			@Override
+			public void loadFromClasspath() {
+				if (loads.incrementAndGet() == 1) {
+					load(List.of());
+				} else {
+					super.loadFromClasspath();
+				}
+			}
+		};
+		svc.ensureLoaded();
+		assertEquals(0, svc.size());
+		svc.ensureLoaded();
+		assertEquals(2, loads.get());
+		assertTrue(svc.size() > 900);
+		svc.ensureLoaded();
+		assertEquals(2, loads.get());
 	}
 
 	@Test

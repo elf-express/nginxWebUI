@@ -45,6 +45,12 @@ class NginxErrorLocatorTest {
 	}
 
 	@Test
+	void stopsAtTheFirstErrorEvenIfItIsNotLocatable() {
+		assertNull(NginxErrorLocator.locate("nginx: [emerg] invalid number of arguments in /etc/nginx/mime.types:5\n"
+				+ "nginx: [emerg] unknown directive \"x\" in /h/temp/nginx.conf:9\n", SUBS));
+	}
+
+	@Test
 	void unknownFilesAreNotLocated() {
 		assertNull(NginxErrorLocator.locate("nginx: [emerg] invalid number of arguments in /etc/nginx/mime.types:5", SUBS));
 		assertNull(NginxErrorLocator.locate("nginx: [emerg] unknown directive \"x\" in /h/temp/conf.d/other.conf:2", SUBS));

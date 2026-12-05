@@ -87,5 +87,21 @@ class AiPromptBuilderTest {
 	void longOutputIsTruncated() {
 		String user = user(AiPromptBuilder.build("en_US", "x".repeat(10000), "f", "y;", 1, docs, List.of()));
 		assertFalse(user.contains("x".repeat(4001)));
+		assertTrue(user.contains("x".repeat(3900)));
+	}
+
+	@Test
+	void errorLineDirectiveSurvivesTheDirectiveCap() {
+		StringBuilder conf = new StringBuilder("http {\n");
+		String[] names = { "gzip", "listen", "server_name", "root", "index", "charset", "sendfile", "tcp_nopush", "tcp_nodelay", "keepalive_timeout",
+				"proxy_pass", "client_max_body_size", "access_log", "error_log" };
+		for (String n : names) {
+			conf.append("    ").append(n).append(" x;\n");
+		}
+		conf.append("    gzp on;\n}\n");
+		int errorLine = names.length + 2;
+		String user = user(AiPromptBuilder.build("en_US", "o", "nginx.conf", conf.toString(), errorLine, docs, List.of()));
+		assertTrue(user.contains("- gzp: not found in the official documentation; similar:"), user);
+		assertTrue(user.contains("similar: geo, gzip"), user);
 	}
 }
