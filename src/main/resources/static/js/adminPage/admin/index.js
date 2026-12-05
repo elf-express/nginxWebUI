@@ -428,7 +428,7 @@ function loadAiSetting() {
 	});
 }
 
-// 載入失敗時表單是空的，存檔會把真正的設定清掉，所以停用存檔與測試直到成功載入
+// 載入失敗：停用存檔與測試並顯示錯誤
 function aiLoadFailed(msg) {
 	$("#aiSettingBox button").prop('disabled', true);
 	layer.alert(msg ? aiText(msg) : commonStr.errorInfo);

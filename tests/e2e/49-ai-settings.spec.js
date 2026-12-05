@@ -110,4 +110,16 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
     await expect(dialog).toContainText(m['aiStr.errUnreachable']);
     await expect(dialog).not.toContainText(SECRET);
   });
+
+  test('載入設定失敗時停用存檔與測試並顯示錯誤', async ({ page }) => {
+    await page.route('**/adminPage/admin/getAiSetting', (r) => r.fulfill({ json: { success: false, msg: 'boom' } }));
+    try {
+      await page.goto('/adminPage/admin');
+      await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content')).toContainText('boom');
+      await expect(box(page).getByRole('button', { name: m['aiStr.save'] })).toBeDisabled();
+      await expect(box(page).getByRole('button', { name: m['aiStr.test'] })).toBeDisabled();
+    } finally {
+      await page.unroute('**/adminPage/admin/getAiSetting');
+    }
+  });
 });
