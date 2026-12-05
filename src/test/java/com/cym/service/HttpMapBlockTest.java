@@ -153,12 +153,16 @@ class HttpMapBlockTest {
 		timeout.setName("keepalive_timeout");
 		timeout.setValue("75");
 		timeout.setUnit("s");
+		timeout.setConfigMode("block");
+		timeout.setRawContent("injected;");
 		https.setAll(new ArrayList<>(List.of(map, timeout)));
 
 		assertEquals("$host $site_tier {\n    default low;\n}\n", sql.findById(custom.getId(), Http.class).getValue());
 		assertNotEquals(custom.getId(), map.getId());
 		assertEquals(keepalive.getId(), timeout.getId());
 		assertEquals("75s", sql.findById(keepalive.getId(), Http.class).getValue());
+		assertFalse(sql.findById(keepalive.getId(), Http.class).isBlockMode());
+		assertNull(sql.findById(keepalive.getId(), Http.class).getRawContent());
 	}
 
 	@Test

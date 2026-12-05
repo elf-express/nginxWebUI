@@ -62,6 +62,9 @@ public class HttpService {
 				http.setId(httpOrg.getId());
 			}
 
+			// 精靈只寫單行參數；區塊模式欄位一律清除
+			http.setConfigMode(null);
+			http.setRawContent(null);
 			http.setSeq(SnowFlakeUtils.getId());
 			http.setValue(http.getValue() + http.getUnit());
 
