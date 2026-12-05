@@ -205,7 +205,16 @@ public class HttpController extends BaseController {
 			String value = http.getValue() == null ? "" : http.getValue();
 			int open = value.indexOf('{');
 			int close = value.lastIndexOf('}');
-			if (open >= 0 && close > open) {
+			com.cym.ext.NginxBlockDraft parsed = null;
+			try {
+				parsed = NginxBlockCodec.parseSingleBlock("map " + value, "http-map");
+			} catch (NginxBlockCodec.BlockException ex) {
+				// 無法解析時退回以大括號切分，讓使用者在編輯器中修正
+			}
+			if (parsed != null) {
+				detail.put("header", parsed.getHeader());
+				detail.put("body", parsed.getBody());
+			} else if (open >= 0 && close > open) {
 				detail.put("header", ("map " + value.substring(0, open)).trim());
 				detail.put("body", value.substring(open + 1, close));
 			} else {
