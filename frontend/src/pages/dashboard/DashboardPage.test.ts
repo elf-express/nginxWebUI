@@ -6,7 +6,13 @@ import DashboardPage from './DashboardPage.vue'
 import { mountDashboard } from './main'
 import type { DashboardSnapshot, Section, Traffic, Waf } from './model'
 
-const { abortDashboard } = vi.hoisted(() => ({ abortDashboard: vi.fn() }))
+const { abortDashboard, fetchQps, retryQps, disableQps, abortQps } = vi.hoisted(() => ({
+  abortDashboard: vi.fn(),
+  fetchQps: vi.fn(),
+  retryQps: vi.fn(),
+  disableQps: vi.fn(),
+  abortQps: vi.fn(),
+}))
 const { fetchDashboard, fetchServers, loadMessages, init, setOption, dispose, resize } = vi.hoisted(() => {
   const setOption = vi.fn()
   const dispose = vi.fn()
@@ -21,7 +27,7 @@ const { fetchDashboard, fetchServers, loadMessages, init, setOption, dispose, re
     init: vi.fn(() => ({ setOption, dispose, resize })),
   }
 })
-vi.mock('./api', () => ({ fetchDashboard, fetchServers, abortDashboard }))
+vi.mock('./api', () => ({ fetchDashboard, fetchServers, abortDashboard, fetchQps, retryQps, disableQps, abortQps }))
 vi.mock('echarts/core', () => ({ use: vi.fn(), init }))
 vi.mock('echarts/charts', () => ({ LineChart: {} }))
 vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {} }))
@@ -40,7 +46,7 @@ const labels: Record<string, string> = {
   'dashboardStr.reason_truncated': 'Scan limit reached',
   'dashboardStr.reason_missing': 'Log file not found',
   'dashboardStr.reason_not_configured': 'WAF not configured',
-  'dashboardStr.qpsUnavailable': 'Data source not available yet',
+  'dashboardStr.qpsScope': 'All sites (this instance)',
   'dashboardStr.error_invalid_server': 'This site cannot be selected',
   'dashboardStr.error_load': 'Failed to load',
   'dashboardStr.wafNote': 'WAF de-duplicated events, not exact request counts',
@@ -97,6 +103,7 @@ beforeEach(() => {
   setMessages(labels)
   fetchServers.mockResolvedValue([{ id: 's1', name: 'a.example' }, { id: 's2', name: 'b.example' }])
   fetchDashboard.mockResolvedValue(snapshot(okTraffic(), okWaf()))
+  fetchQps.mockResolvedValue({ status: 'unavailable', reason: 'warmingUp' })
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -210,11 +217,19 @@ describe('DashboardPage', () => {
     expect(section('traffic').findAll('[data-testid="status-list"] li')).toHaveLength(3)
   })
 
-  it('qpsAlwaysDash: the QPS card always shows a dash and the missing-source note', async () => {
+  it('qpsStaysSiteWide: the QPS panel keeps the all-sites label and request when a single site is selected', async () => {
     await render()
+    expect(fetchQps).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="stat-qps"]').exists()).toBe(false)
 
-    expect(stat('qps')).toBe('—')
-    expect(wrapper.get('[data-testid="stat-qps"]').text()).toContain('Data source not available yet')
+    await choose('ASelect', 's1')
+
+    expect(fetchDashboard).toHaveBeenLastCalledWith('s1', 86400)
+    expect(wrapper.get('[data-testid="qps-scope"]').text()).toBe('All sites (this instance)')
+    expect(wrapper.get('[data-testid="qps-value"]').text()).toBe('—')
+    // QPS 不帶站台參數，也不因切換站台重新請求
+    expect(fetchQps).toHaveBeenCalledTimes(1)
+    expect(fetchQps.mock.calls.every((call) => call.length === 0)).toBe(true)
   })
 
   it('renders trends, categories and at most ten recent events', async () => {
