@@ -114,7 +114,10 @@ public class StatusEndpointApplier {
 	/** 寫好主檔的暫存檔之後、比對磁碟之前呼叫；預設不做事 */
 	Runnable beforeWrite = () -> {
 	};
-	/** 寫入主檔時把暫存檔寫到儲存裝置 */
+	/** 還原時寫好主檔的暫存檔之後、比對磁碟之前呼叫；預設不做事 */
+	Runnable beforeRestore = () -> {
+	};
+	/** 寫入或還原主檔時把暫存檔寫到儲存裝置 */
 	Syncer syncer = channel -> channel.force(true);
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
@@ -211,6 +214,9 @@ public class StatusEndpointApplier {
 		QpsMonitorConf.Endpoint endpoint = QpsMonitorConf.read(settingService).endpoint();
 		if (endpoint == null) {
 			pendingReason = null;
+			if (enable) {
+				logger.warn("qps monitor port or token setting is invalid; state set to failed:{}", INVALID_SETTINGS);
+			}
 			setState(enable ? QpsMonitorConf.failed(INVALID_SETTINGS) : QpsMonitorConf.DISABLED);
 			return;
 		}
@@ -317,9 +323,6 @@ public class StatusEndpointApplier {
 		} catch (RuntimeException e) {
 			logger.warn("qps monitor write or reload stopped unexpectedly: {}", e.getClass().getSimpleName());
 			failure = UNEXPECTED_ERROR;
-			if (!progress.written) {
-				progress.written = writtenSha256.equals(currentSha256(main));
-			}
 		}
 		if (CHANGED_ON_DISK.equals(failure)) {
 			logger.warn("qps monitor {} stopped before writing: {} changed during the transaction; backup kept at {}", action, main,
@@ -440,34 +443,25 @@ public class StatusEndpointApplier {
 	}
 
 	/**
-	 * 先寫好同目錄暫存檔並寫到儲存裝置，再比對主檔，相符才立刻搬移覆蓋主檔；
-	 * 主檔與備份時不同就回 CHANGED_ON_DISK、刪掉暫存檔且不搬移；其餘失敗回原因，成功回 null。
-	 * 主檔改寫後把 progress.written 設為 true；寫入失敗時依主檔目前內容判斷是否已改寫
+	 * 以 swapIn 寫入主檔：先寫好同目錄暫存檔並寫到儲存裝置，再比對主檔，相符才立刻搬移覆蓋主檔。
+	 * 主檔的位元組與備份時不同、或內容（只正規化換行）與目前產生結果（current）不同時回 CHANGED_ON_DISK，不搬移；
+	 * 其餘失敗回原因，成功回 null。搬移成功後把 progress.written 設為 true；搬移之前的失敗一律視為未改寫，
+	 * 搬移本身失敗時依主檔目前內容是否等於 content 判斷是否已改寫
 	 */
 	private String writeAndReload(Target target, Path main, Backup backup, ConfExt current, byte[] content,
 			QpsMonitorConf.Endpoint endpoint, boolean enable, Progress progress) {
-		Path tmp = null;
-		try {
-			Path file;
-			try {
-				file = realFile(main);
-				tmp = tempFile(file);
-				writeTemp(file, tmp, content, syncer);
-			} catch (IOException | RuntimeException e) {
-				return writeFailed(main, content, progress, e);
-			}
-			beforeWrite.run();
-			if (!unchangedSinceBackup(main, backup, current)) {
-				return CHANGED_ON_DISK;
-			}
-			try {
-				moveOver(tmp, file);
-				progress.written = true;
-			} catch (IOException | RuntimeException e) {
-				return writeFailed(main, content, progress, e);
-			}
-		} finally {
-			deleteTemp(tmp);
+		Swap swap = swapIn(main, content, beforeWrite, () -> unchangedSinceBackup(main, backup, current));
+		switch (swap) {
+		case CHANGED:
+			return CHANGED_ON_DISK;
+		case TEMP_FAILED:
+			return WRITE_FAILED;
+		case MOVE_FAILED:
+			progress.written = sha256(content).equals(currentSha256(main));
+			return WRITE_FAILED;
+		default:
+			progress.written = true;
+			break;
 		}
 		if (!nginxOk(target, endpoint.token(), "-t", "-c", target.nginxPath())) {
 			return TEST_FAILED;
@@ -481,11 +475,41 @@ public class StatusEndpointApplier {
 		return null;
 	}
 
-	/** 記下寫入失敗，依主檔目前內容設定 progress.written，回 WRITE_FAILED */
-	private static String writeFailed(Path main, byte[] content, Progress progress, Exception e) {
-		logger.warn("qps monitor could not write {}: {}", main, e.getClass().getSimpleName());
-		progress.written = sha256(content).equals(currentSha256(main));
-		return WRITE_FAILED;
+	/** swapIn 的結果：MOVED 已搬移覆蓋，CHANGED 比對不符、未搬移，TEMP_FAILED 寫暫存檔失敗，MOVE_FAILED 搬移失敗 */
+	private enum Swap {
+		MOVED, CHANGED, TEMP_FAILED, MOVE_FAILED
+	}
+
+	/**
+	 * 寫好主檔實體檔同目錄的暫存檔並以 syncer 寫到儲存裝置，呼叫 hook 後以 unchanged 比對主檔，相符才立刻搬移覆蓋實體檔；
+	 * 寫暫存檔或搬移失敗時記 warn。hook 丟出的例外照樣往外丟。不論結果如何都刪掉暫存檔
+	 */
+	private Swap swapIn(Path main, byte[] content, Runnable hook, BooleanSupplier unchanged) {
+		Path tmp = null;
+		try {
+			Path file;
+			try {
+				file = realFile(main);
+				tmp = tempFile(file);
+				writeTemp(file, tmp, content, syncer);
+			} catch (IOException | RuntimeException e) {
+				logger.warn("qps monitor could not write the temp file for {}: {}", main, e.getClass().getSimpleName());
+				return Swap.TEMP_FAILED;
+			}
+			hook.run();
+			if (!unchanged.getAsBoolean()) {
+				return Swap.CHANGED;
+			}
+			try {
+				moveOver(tmp, file);
+				return Swap.MOVED;
+			} catch (IOException | RuntimeException e) {
+				logger.warn("qps monitor could not move the temp file over {}: {}", main, e.getClass().getSimpleName());
+				return Swap.MOVE_FAILED;
+			}
+		} finally {
+			deleteTemp(tmp);
+		}
 	}
 
 	/** 刪掉暫存檔；tmp 為 null 或已不存在時不做事，刪除失敗只記 warn */
@@ -513,8 +537,9 @@ public class StatusEndpointApplier {
 
 	/**
 	 * 本交易改寫過主檔後呼叫；只還原主檔，不動 conf.d。先清掉中斷旗標並記在 interruptedDuringTransaction。
-	 * 主檔是本交易寫入的內容時寫回備份，已與備份相同時不寫，
-	 * 兩者皆非（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；主檔是備份內容時接著 -t 與 reload。
+	 * 主檔是本交易寫入的內容時以 swapIn 寫回備份：寫好暫存檔後再比對主檔仍是本交易寫入的內容，相符才搬移覆蓋；
+	 * 已與備份相同時不寫。兩者皆非、或搬移前比對不符（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；
+	 * 主檔是備份內容時接著 -t 與 reload。
 	 */
 	private Restore restore(Target target, Path main, Backup backup, String writtenSha256, String token) {
 		if (Thread.interrupted()) {
@@ -531,7 +556,14 @@ public class StatusEndpointApplier {
 				if (!writtenSha256.equals(disk)) {
 					return Restore.SKIPPED;
 				}
-				writeAtomically(main, saved);
+				Swap swap = swapIn(main, saved, beforeRestore, () -> writtenSha256.equals(currentSha256(main)));
+				if (swap == Swap.CHANGED) {
+					return Restore.SKIPPED;
+				}
+				if (swap != Swap.MOVED) {
+					logger.error("qps monitor could not write the backup back to {}: {}", main, swap);
+					return Restore.WRITE_BACK_FAILED;
+				}
 				if (!backup.sha256().equals(currentSha256(main))) {
 					logger.error("qps monitor restored {} does not match the backup checksum", main);
 					return Restore.WRITE_BACK_FAILED;

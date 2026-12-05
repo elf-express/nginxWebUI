@@ -642,6 +642,117 @@ class StatusEndpointApplierTest {
 	}
 
 	@Test
+	void replaceAfterRestoreTempFileIsWrittenIsNotOverwritten() throws Exception {
+		testExits.add(1);
+		Path temp = main.resolveSibling("nginx.conf" + StatusEndpointApplier.TMP_SUFFIX);
+		List<String> steps = new ArrayList<>();
+		applier.syncer = channel -> steps.add("sync");
+		applier.beforeRestore = () -> {
+			try {
+				steps.add("compare:" + (Files.exists(temp) ? Files.readString(temp) : "no temp file"));
+			} catch (IOException e) {
+				throw new java.io.UncheckedIOException(e);
+			}
+			write(main, USER);
+		};
+
+		applier.checkPending();
+
+		assertEquals(List.of("sync", "sync", "compare:" + WITHOUT), steps);
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.TEST_FAILED), state());
+		assertEquals(List.of("version", "stageTest", "test"), kinds());
+		assertUserFileKept(1);
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
+		assertEquals(WITHOUT, Files.readString(backups().get(0).resolve("nginx.conf")));
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void tempWriteFailureWithMainEqualToCandidateIsNotRestored() throws Exception {
+		applier.syncer = channel -> {
+			write(main, WITH);
+			throw new IllegalStateException("temp write failed");
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.WRITE_FAILED), state());
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
+	}
+
+	@Test
+	void tempWriteFailureLeavesNoTempFile() throws Exception {
+		applier.syncer = channel -> {
+			throw new java.io.UncheckedIOException(new IOException("disk full"));
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.WRITE_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
+	}
+
+	@Test
+	void renameFailureLeavesNoTempFile() throws Exception {
+		Path temp = main.resolveSibling("nginx.conf" + StatusEndpointApplier.TMP_SUFFIX);
+		java.nio.channels.FileChannel[] held = { null };
+		// 比對仍相符，但搬移覆蓋主檔必定失敗：Windows 以不共用刪除權限開著主檔；其他系統把暫存檔換成空目錄
+		applier.beforeWrite = () -> {
+			try {
+				if (System.getProperty("os.name", "").startsWith("Windows")) {
+					held[0] = java.nio.channels.FileChannel.open(main, java.nio.file.StandardOpenOption.READ,
+							com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE);
+				} else {
+					Files.delete(temp);
+					Files.createDirectory(temp);
+				}
+			} catch (IOException e) {
+				throw new java.io.UncheckedIOException(e);
+			}
+		};
+
+		try {
+			applier.checkPending();
+		} finally {
+			if (held[0] != null) {
+				held[0].close();
+			}
+		}
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.WRITE_FAILED), state());
+		assertTrue(Files.isRegularFile(main));
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
+	}
+
+	@Test
+	void invalidSettingsIsLoggedWithoutToken() {
+		store.put(QpsMonitorConf.PORT_KEY, "80");
+		ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory
+				.getLogger(StatusEndpointApplier.class);
+		ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.read.ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try {
+			applier.checkPending();
+		} finally {
+			logger.detachAppender(appender);
+		}
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.INVALID_SETTINGS), state());
+		List<String> warnings = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+				.map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+		assertEquals(1, warnings.size(), warnings.toString());
+		assertTrue(warnings.get(0).contains(StatusEndpointApplier.INVALID_SETTINGS), warnings.get(0));
+		assertFalse(warnings.get(0).contains(TOKEN), warnings.get(0));
+	}
+
+	@Test
 	void replaceDuringRemovalIsNotOverwritten() throws Exception {
 		Files.writeString(main, WITH);
 		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.DISABLED);
