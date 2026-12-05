@@ -1,4 +1,3 @@
-// src/test/java/com/cym/service/ai/OpenAiCompatClientTest.java
 package com.cym.service.ai;
 
 import static org.junit.jupiter.api.Assertions.*;
