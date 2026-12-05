@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
@@ -46,12 +49,13 @@ import cn.hutool.core.util.StrUtil;
 
 /**
  * 首頁 QPS 監控端點的套用交易（E-485）。持有 ConfController 物件的鎖，與「重新載入」互斥。
- * 預檢（nginx 執行中、stub_status 模組、埠可用、磁碟與產生結果一致）→ 暫存區 -t（用完即刪）→
- * 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫入前再比對主檔 → 只寫主檔 → -t 與 reload → 驗證端點；寫入後任一步失敗就還原主檔再 -t 與 reload。
- * 寫入前主檔與備份或產生結果不同時不寫入，開啟時留在 pending（pendingChanges）；還原前主檔已不是本交易寫入的內容時不覆蓋。
- * ConfController.replace 不經過這把鎖，上述兩次比對用來縮小與它的時間差。
+ * 預檢（nginx 執行中、stub_status 模組、埠可用、磁碟與產生結果一致）→ 比對含與不含監控區塊的兩份產生結果只差該區塊 →
+ * 暫存區 -t（用完即刪）→ 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫入前再比對主檔 → 只寫主檔 → -t 與 reload → 驗證端點；
+ * 主檔寫入後任一步失敗就還原主檔再 -t 與 reload，主檔沒寫入時不還原、不執行指令。
+ * 兩份產生結果另有差異、或寫入前主檔與備份或產生結果不同時不寫入，開啟時留在 pending（pendingChanges）；
+ * 還原前主檔已不是本交易寫入的內容時不覆蓋。ConfController.replace 不經過這把鎖。
  * 開啟時若主檔已是含監控區塊的產生結果（上次套用中斷），不寫檔、不 reload，只探測端點一次。
- * 外部指令一律以參數清單執行並看 exit code；備份目錄不會自動刪除。
+ * 外部指令一律以參數清單執行並看 exit code，nginx 指令失敗時把遮掉 token 的輸出記進 log；備份目錄不會自動刪除。
  */
 @Component
 public class StatusEndpointApplier {
@@ -64,6 +68,9 @@ public class StatusEndpointApplier {
 	static final long COMMAND_TIMEOUT_MS = 30_000L;
 	static final String STUB_STATUS_FLAG = "--with-http_stub_status_module";
 	static final String TMP_SUFFIX = ".nwu-qps.tmp";
+	/** 記進 log 的指令輸出上限（字元） */
+	static final int MAX_LOGGED_OUTPUT = 2000;
+	static final String MASK = "***";
 
 	static final String INVALID_SETTINGS = "invalidSettings";
 	static final String BUILD_FAILED = "buildFailed";
@@ -91,7 +98,7 @@ public class StatusEndpointApplier {
 	SqlHelper sqlHelper;
 	@Inject
 	OperateLogService operateLogService;
-	/** 鎖物件：ConfController.reload 是 synchronized 方法，鎖的正是這個 controller */
+	/** 鎖物件：與 ConfController 的 synchronized 方法（reload 等）用同一把鎖 */
 	@Inject
 	ConfController confController;
 
@@ -107,6 +114,8 @@ public class StatusEndpointApplier {
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
 	private volatile String pendingReason;
+	/** 本次交易驗證端點時執行緒被中斷；交易結束後重新設定中斷旗標。只在 lock() 內存取 */
+	private boolean interruptedDuringVerify;
 
 	record Target(String nginxPath, String nginxExe, String nginxDir) {
 	}
@@ -114,9 +123,22 @@ public class StatusEndpointApplier {
 	record Backup(Path file, byte[] bytes, String sha256) {
 	}
 
-	/** 還原結果：DONE 已還原或不必還原，SKIPPED 主檔期間被替換過而未覆蓋，FAILED 還原失敗 */
+	/** 把暫存檔內容寫到儲存裝置 */
+	interface Syncer {
+		void sync(FileChannel channel) throws IOException;
+	}
+
+	/** 本次交易是否已改寫主檔 */
+	private static final class Progress {
+		boolean written;
+	}
+
+	/**
+	 * 還原結果：DONE 已還原並 reload，SKIPPED 主檔期間被替換過而未覆蓋，
+	 * WRITE_BACK_FAILED 主檔沒能寫回備份內容，RELOAD_FAILED 主檔已是備份內容但 -t 或 reload 失敗
+	 */
 	private enum Restore {
-		DONE, SKIPPED, FAILED
+		DONE, SKIPPED, WRITE_BACK_FAILED, RELOAD_FAILED
 	}
 
 	public String state() {
@@ -152,16 +174,13 @@ public class StatusEndpointApplier {
 		}
 	}
 
-	/** 使用者按停用：applied 時移除區塊並 reload；其餘狀態只改成 disabled */
+	/**
+	 * 使用者按停用：已是 disabled 時不做事；其餘狀態一律走移除交易，
+	 * 主檔是含監控區塊的產生結果時移除區塊並 reload，否則只改成 disabled
+	 */
 	public void disable() {
 		synchronized (lock()) {
-			String state = state();
-			if (QpsMonitorConf.DISABLED.equals(state)) {
-				return;
-			}
-			if (!QpsMonitorConf.APPLIED.equals(state)) {
-				pendingReason = null;
-				setState(QpsMonitorConf.DISABLED);
+			if (QpsMonitorConf.DISABLED.equals(state())) {
 				return;
 			}
 			transition(false);
@@ -170,6 +189,18 @@ public class StatusEndpointApplier {
 
 	/** enable 為 true 時加上監控區塊，false 時移除；必須在 lock() 內呼叫 */
 	void transition(boolean enable) {
+		interruptedDuringVerify = false;
+		try {
+			transitionLocked(enable);
+		} finally {
+			if (interruptedDuringVerify) {
+				interruptedDuringVerify = false;
+				Thread.currentThread().interrupt();
+			}
+		}
+	}
+
+	private void transitionLocked(boolean enable) {
 		QpsMonitorConf.Endpoint endpoint = QpsMonitorConf.read(settingService).endpoint();
 		if (endpoint == null) {
 			pendingReason = null;
@@ -242,7 +273,13 @@ public class StatusEndpointApplier {
 		if (current == null || current.getConf() == null) {
 			return abort(enable, BUILD_FAILED);
 		}
-		String staged = stage(target, candidate);
+		String action = enable ? "apply" : "removal";
+		if (!onlyMonitorBlockDiffers(enable ? candidate : current, enable ? current : candidate, endpoint)) {
+			logger.warn("qps monitor {} stopped before staging: the configurations built with and without the monitor block "
+					+ "differ outside the block", action);
+			return changedOnDisk(enable);
+		}
+		String staged = stage(target, candidate, endpoint.token());
 		if (staged != null) {
 			return abort(enable, staged);
 		}
@@ -255,32 +292,48 @@ public class StatusEndpointApplier {
 			return abort(enable, BACKUP_FAILED);
 		}
 		byte[] written = candidate.getConf().getBytes(StandardCharsets.UTF_8);
+		String writtenSha256 = sha256(written);
+		Progress progress = new Progress();
 		String failure;
 		try {
-			failure = writeAndReload(target, main, backup, current, written, endpoint, enable);
+			failure = writeAndReload(target, main, backup, current, written, endpoint, enable, progress);
 		} catch (RuntimeException e) {
 			logger.warn("qps monitor write or reload stopped unexpectedly: {}", e.getClass().getSimpleName());
 			failure = UNEXPECTED_ERROR;
+			if (!progress.written) {
+				progress.written = writtenSha256.equals(currentSha256(main));
+			}
 		}
 		if (CHANGED_ON_DISK.equals(failure)) {
-			logger.warn("qps monitor {} stopped before writing: {} changed during the transaction; backup kept at {}",
-					enable ? "apply" : "removal", main, backup.file());
+			logger.warn("qps monitor {} stopped before writing: {} changed during the transaction; backup kept at {}", action, main,
+					backup.file());
 			return changedOnDisk(enable);
 		}
 		if (failure == null) {
 			record(new String(backup.bytes(), StandardCharsets.UTF_8), candidate);
 			return enable ? QpsMonitorConf.APPLIED : QpsMonitorConf.DISABLED;
 		}
-		logger.warn("qps monitor {} failed at {}; restoring {} from {}", enable ? "apply" : "removal", failure, main, backup.file());
-		Restore restored = restore(target, main, backup, sha256(written));
-		if (restored == Restore.FAILED) {
-			logger.error("qps monitor restore failed; restore {} by hand from {} (sha256 {}) and reload nginx", main, backup.file(),
-					backup.sha256());
-			return QpsMonitorConf.failed(RESTORE_FAILED);
+		if (!progress.written) {
+			logger.warn("qps monitor {} failed at {}; {} was not changed; backup kept at {}", action, failure, main, backup.file());
+			return abort(enable, failure);
 		}
-		if (restored == Restore.SKIPPED) {
+		logger.warn("qps monitor {} failed at {}; restoring {} from {}", action, failure, main, backup.file());
+		Restore restored = restore(target, main, backup, writtenSha256, endpoint.token());
+		switch (restored) {
+		case WRITE_BACK_FAILED:
+			logger.error("qps monitor could not write the backup back; restore {} by hand from {} (sha256 {}) and reload nginx", main,
+					backup.file(), backup.sha256());
+			return QpsMonitorConf.failed(RESTORE_FAILED);
+		case RELOAD_FAILED:
+			logger.error("qps monitor wrote the backup back to {} (sha256 {}) but nginx -t or reload failed; the file needs no restore, "
+					+ "reload nginx by hand", main, backup.sha256());
+			return QpsMonitorConf.failed(RESTORE_FAILED);
+		case SKIPPED:
 			logger.warn("qps monitor left {} as is because it changed during the transaction; backup kept at {} (sha256 {})", main,
 					backup.file(), backup.sha256());
+			break;
+		default:
+			break;
 		}
 		return abort(enable, failure);
 	}
@@ -290,7 +343,10 @@ public class StatusEndpointApplier {
 		return enable ? QpsMonitorConf.failed(reason) : QpsMonitorConf.DISABLED;
 	}
 
-	/** 寫入前發現主檔被改過：與預檢「磁碟與產生結果不同」相同，開啟時留在 pending，關閉時記 disabled */
+	/**
+	 * 主檔被改過、或含與不含監控區塊的產生結果另有差異時，不寫入就結束：
+	 * 與預檢「磁碟與產生結果不同」相同，開啟時留在 pending（pendingChanges），關閉時記 disabled
+	 */
 	private String changedOnDisk(boolean enable) {
 		if (!enable) {
 			return QpsMonitorConf.DISABLED;
@@ -300,7 +356,7 @@ public class StatusEndpointApplier {
 	}
 
 	/** 在暫存區產生完整設定並 -t；不論結果如何都刪掉暫存區 */
-	private String stage(Target target, ConfExt candidate) {
+	private String stage(Target target, ConfExt candidate, String token) {
 		String dir = homeConfig.home + STAGE_DIR + "/";
 		String stageMain = dir + "nginx.conf";
 		try {
@@ -318,7 +374,7 @@ public class StatusEndpointApplier {
 				logger.warn("qps monitor staging failed: {}", e.getClass().getSimpleName());
 				return STAGING_FAILED;
 			}
-			return ok(nginx(target, "-t", "-c", stageMain)) ? null : STAGING_TEST_FAILED;
+			return nginxOk(target, token, "-t", "-c", stageMain) ? null : STAGING_TEST_FAILED;
 		} finally {
 			try {
 				FileUtil.del(dir);
@@ -366,23 +422,28 @@ public class StatusEndpointApplier {
 		return sha;
 	}
 
-	/** 主檔與備份時不同就回 CHANGED_ON_DISK 且不寫入；其餘失敗回原因，成功回 null */
+	/**
+	 * 主檔與備份時不同就回 CHANGED_ON_DISK 且不寫入；其餘失敗回原因，成功回 null。
+	 * 主檔改寫後把 progress.written 設為 true；寫入失敗時依主檔目前內容判斷是否已改寫
+	 */
 	private String writeAndReload(Target target, Path main, Backup backup, ConfExt current, byte[] content,
-			QpsMonitorConf.Endpoint endpoint, boolean enable) {
+			QpsMonitorConf.Endpoint endpoint, boolean enable, Progress progress) {
 		beforeWrite.run();
 		if (!unchangedSinceBackup(main, backup, current)) {
 			return CHANGED_ON_DISK;
 		}
 		try {
 			writeAtomically(main, content);
+			progress.written = true;
 		} catch (IOException | RuntimeException e) {
 			logger.warn("qps monitor could not write {}: {}", main, e.getClass().getSimpleName());
+			progress.written = sha256(content).equals(currentSha256(main));
 			return WRITE_FAILED;
 		}
-		if (!ok(nginx(target, "-t", "-c", target.nginxPath()))) {
+		if (!nginxOk(target, endpoint.token(), "-t", "-c", target.nginxPath())) {
 			return TEST_FAILED;
 		}
-		if (!ok(nginx(target, "-s", "reload", "-c", target.nginxPath()))) {
+		if (!nginxOk(target, endpoint.token(), "-s", "reload", "-c", target.nginxPath())) {
 			return RELOAD_FAILED;
 		}
 		if (enable && !verify(endpoint)) {
@@ -403,15 +464,15 @@ public class StatusEndpointApplier {
 	}
 
 	/**
-	 * 只還原主檔，不動 conf.d。主檔與備份相同時不寫（寫入失敗時主檔沒變），是本交易寫入的內容時寫回備份，
-	 * 兩者皆非（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；有還原或不必寫時接著 -t 與 reload。
+	 * 本交易改寫過主檔後呼叫；只還原主檔，不動 conf.d。主檔是本交易寫入的內容時寫回備份，已與備份相同時不寫，
+	 * 兩者皆非（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；主檔是備份內容時接著 -t 與 reload。
 	 */
-	private Restore restore(Target target, Path main, Backup backup, String writtenSha256) {
+	private Restore restore(Target target, Path main, Backup backup, String writtenSha256, String token) {
 		try {
 			byte[] saved = Files.readAllBytes(backup.file());
 			if (!backup.sha256().equals(sha256(saved))) {
 				logger.error("qps monitor backup {} no longer matches its checksum", backup.file());
-				return Restore.FAILED;
+				return Restore.WRITE_BACK_FAILED;
 			}
 			String disk = currentSha256(main);
 			if (!backup.sha256().equals(disk)) {
@@ -421,20 +482,16 @@ public class StatusEndpointApplier {
 				writeAtomically(main, saved);
 				if (!backup.sha256().equals(currentSha256(main))) {
 					logger.error("qps monitor restored {} does not match the backup checksum", main);
-					return Restore.FAILED;
+					return Restore.WRITE_BACK_FAILED;
 				}
 			}
 		} catch (IOException | RuntimeException e) {
 			logger.error("qps monitor could not write the backup back to {}: {}", main, e.getClass().getSimpleName());
-			return Restore.FAILED;
+			return Restore.WRITE_BACK_FAILED;
 		}
-		if (!ok(nginx(target, "-t", "-c", target.nginxPath()))) {
-			logger.error("qps monitor restored {} but nginx -t failed", main);
-			return Restore.FAILED;
-		}
-		if (!ok(nginx(target, "-s", "reload", "-c", target.nginxPath()))) {
-			logger.error("qps monitor restored {} but nginx reload failed", main);
-			return Restore.FAILED;
+		if (!nginxOk(target, token, "-t", "-c", target.nginxPath())
+				|| !nginxOk(target, token, "-s", "reload", "-c", target.nginxPath())) {
+			return Restore.RELOAD_FAILED;
 		}
 		return Restore.DONE;
 	}
@@ -448,7 +505,10 @@ public class StatusEndpointApplier {
 		}
 	}
 
-	/** 在 verifyWindowMs 內輪詢：200、token 相符且能解析才算成功 */
+	/**
+	 * 在 verifyWindowMs 內每 verifyIntervalMs 輪詢一次：200、token 相符且能解析才算成功。
+	 * 等待時被中斷就回 false，並記下中斷，交易結束後再設回中斷旗標
+	 */
 	private boolean verify(QpsMonitorConf.Endpoint endpoint) {
 		long deadline = System.nanoTime() + verifyWindowMs * 1_000_000L;
 		while (true) {
@@ -461,7 +521,7 @@ public class StatusEndpointApplier {
 			try {
 				Thread.sleep(verifyIntervalMs);
 			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
+				interruptedDuringVerify = true;
 				return false;
 			}
 		}
@@ -561,6 +621,83 @@ public class StatusEndpointApplier {
 		return run(cmd);
 	}
 
+	/** 執行 nginx 指令；exit code 不是 0 時把遮掉 token 並截斷的輸出記成 warn */
+	private boolean nginxOk(Target target, String token, String... args) {
+		CommandRunner.Result result = nginx(target, args);
+		if (ok(result)) {
+			return true;
+		}
+		if (result != null) {
+			logger.warn("qps monitor command nginx {} exited with {}: {}", String.join(" ", args), result.exitCode(),
+					maskOutput(result.output(), token));
+		}
+		return false;
+	}
+
+	/** 把輸出裡的 token 換成 ***，再截斷到 MAX_LOGGED_OUTPUT 字元；null 回空字串 */
+	static String maskOutput(String output, String token) {
+		if (output == null) {
+			return "";
+		}
+		String masked = StrUtil.isEmpty(token) ? output : output.replace(token, MASK);
+		return masked.length() <= MAX_LOGGED_OUTPUT ? masked : masked.substring(0, MAX_LOGGED_OUTPUT) + "...(truncated)";
+	}
+
+	/**
+	 * 含監控區塊的產生結果（with）與不含的（without）是否只差 QpsMonitorConf.render 產生的那一段：
+	 * 分檔的名稱與內容逐一相同；with 主檔（正規化換行）裡該段只出現一次，首行前與結尾 } 前是同一段 http 層縮排、
+	 * 自成數行，去掉這幾行後與 without 主檔完全相同。區塊有無 CrowdSec 略過設定的兩種寫法都接受。
+	 */
+	static boolean onlyMonitorBlockDiffers(ConfExt with, ConfExt without, QpsMonitorConf.Endpoint endpoint) {
+		if (with == null || without == null || with.getConf() == null || without.getConf() == null || endpoint == null) {
+			return false;
+		}
+		if (!sameFiles(with.getFileList(), without.getFileList())) {
+			return false;
+		}
+		String withConf = normalize(with.getConf());
+		String withoutConf = normalize(without.getConf());
+		for (boolean crowdSec : new boolean[] { false, true }) {
+			String rendered = QpsMonitorConf.render(endpoint.port(), endpoint.token(), crowdSec);
+			String body = rendered.substring(0, rendered.length() - 1);
+			int at = withConf.indexOf(body);
+			if (at < 0 || withConf.indexOf(body, at + 1) >= 0) {
+				continue;
+			}
+			int lineStart = withConf.lastIndexOf('\n', at) + 1;
+			String indent = withConf.substring(lineStart, at);
+			if (indent.chars().anyMatch(ch -> ch != ' ' && ch != '\t')) {
+				continue;
+			}
+			String closing = indent + "}\n";
+			int end = at + body.length();
+			if (!withConf.startsWith(closing, end)) {
+				continue;
+			}
+			if ((withConf.substring(0, lineStart) + withConf.substring(end + closing.length())).equals(withoutConf)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 兩份分檔清單的筆數、順序、名稱與內容都相同；null 視為空清單 */
+	private static boolean sameFiles(List<ConfFile> a, List<ConfFile> b) {
+		List<ConfFile> left = a == null ? List.of() : a;
+		List<ConfFile> right = b == null ? List.of() : b;
+		if (left.size() != right.size()) {
+			return false;
+		}
+		for (int i = 0; i < left.size(); i++) {
+			ConfFile x = left.get(i);
+			ConfFile y = right.get(i);
+			if (x == null || y == null || !Objects.equals(x.getName(), y.getName()) || !Objects.equals(x.getConf(), y.getConf())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private CommandRunner.Result run(List<String> cmd) {
 		try {
 			return runner.run(cmd, COMMAND_TIMEOUT_MS);
@@ -582,15 +719,30 @@ public class StatusEndpointApplier {
 		return text.replace("\r\n", "\n").replace('\r', '\n');
 	}
 
-	/**
-	 * 先寫同目錄暫存檔、套上目標檔的 POSIX 權限，再搬移覆蓋；檔案系統不支援原子搬移時改用一般搬移。
-	 * 目標是符號連結時寫到連結指向的實體檔，連結本身保留。擁有者不複製。
-	 */
 	static void writeAtomically(Path target, byte[] bytes) throws IOException {
+		writeAtomically(target, bytes, channel -> channel.force(true));
+	}
+
+	/**
+	 * 先寫同目錄暫存檔並以 syncer 寫到儲存裝置（失敗時只記 debug、繼續）、套上目標檔的 POSIX 權限，再搬移覆蓋；
+	 * 檔案系統不支援原子搬移時改用一般搬移。目標是符號連結時寫到連結指向的實體檔，連結本身保留。擁有者不複製。
+	 */
+	static void writeAtomically(Path target, byte[] bytes, Syncer syncer) throws IOException {
 		Path file = Files.isSymbolicLink(target) ? target.toRealPath() : target;
 		Path tmp = file.resolveSibling(file.getFileName() + TMP_SUFFIX);
 		try {
-			Files.write(tmp, bytes);
+			try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+					StandardOpenOption.WRITE)) {
+				ByteBuffer buffer = ByteBuffer.wrap(bytes);
+				while (buffer.hasRemaining()) {
+					channel.write(buffer);
+				}
+				try {
+					syncer.sync(channel);
+				} catch (IOException | UnsupportedOperationException e) {
+					logger.debug("qps monitor could not sync {}: {}", tmp, e.getClass().getSimpleName());
+				}
+			}
 			copyPosixPermissions(file, tmp);
 			try {
 				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

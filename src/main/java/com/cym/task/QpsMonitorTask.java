@@ -1,6 +1,5 @@
 package com.cym.task;
 
-import java.lang.management.ManagementFactory;
 import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Component;
@@ -16,7 +15,7 @@ import com.cym.service.StatusEndpointApplier;
 @Component
 public class QpsMonitorTask {
 	private static final Logger logger = LoggerFactory.getLogger(QpsMonitorTask.class);
-	/** 啟動時 InitConfig 會非同步重啟 nginx，這段期間不套用 */
+	/** 從第一次排程觸發起算，這段時間內不處理 pending */
 	static final long STARTUP_GRACE_MS = 60_000L;
 
 	@Inject
@@ -24,11 +23,14 @@ public class QpsMonitorTask {
 	@Inject
 	DashboardQpsCollector dashboardQpsCollector;
 
-	LongSupplier uptimeMs = () -> ManagementFactory.getRuntimeMXBean().getUptime();
+	/** 單調遞增的毫秒時鐘 */
+	LongSupplier nowMs = () -> System.nanoTime() / 1_000_000L;
+	/** 第一次觸發 applyPending 的時間；尚未觸發為 null */
+	private Long firstTriggerMs;
 
 	@Scheduled(cron = "15 * * * * ?")
 	public void applyPending() {
-		if (uptimeMs.getAsLong() < STARTUP_GRACE_MS) {
+		if (!graceOver()) {
 			return;
 		}
 		try {
@@ -36,6 +38,15 @@ public class QpsMonitorTask {
 		} catch (RuntimeException e) {
 			logger.warn("qps monitor apply check failed: {}", e.getClass().getSimpleName());
 		}
+	}
+
+	/** 第一次呼叫時記下時間；距第一次呼叫滿 STARTUP_GRACE_MS 才回 true */
+	private synchronized boolean graceOver() {
+		long now = nowMs.getAsLong();
+		if (firstTriggerMs == null) {
+			firstTriggerMs = now;
+		}
+		return now - firstTriggerMs >= STARTUP_GRACE_MS;
 	}
 
 	@Scheduled(cron = "0/5 * * * * ?")

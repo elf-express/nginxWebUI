@@ -15,6 +15,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,8 +27,12 @@ import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
+import com.cym.model.Location;
 import com.cym.model.OperateLog;
+import com.cym.model.Param;
+import com.cym.model.Server;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.utils.CrowdSecCredentials;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -35,8 +40,11 @@ import cn.hutool.core.util.ReflectUtil;
 class StatusEndpointApplierTest {
 	static final String TOKEN = QpsMonitorConfTest.TOKEN;
 	static final String WITHOUT = "http {\n    server {\n        listen 80;\n    }\n}";
-	static final String WITH = "http {\n    server {\n        listen 80;\n    }\n    server {\n        listen 127.0.0.1:18081;\n        location = "
-			+ QpsMonitorConf.PATH + " {\n            stub_status;\n        }\n    }\n}";
+	static final QpsMonitorConf.Endpoint ENDPOINT = new QpsMonitorConf.Endpoint(18081, TOKEN);
+	static final String LISTEN = "        listen 80;\n";
+	static final String BLOCK = QpsMonitorConf.render(18081, TOKEN, false);
+	/** 與 ConfService 的輸出同形：監控區塊接在 http 區塊最後，首行與結尾的 } 帶 http 層縮排 */
+	static final String WITH = "http {\n    server {\n" + LISTEN + "    }\n    " + BLOCK.substring(0, BLOCK.length() - 1) + "    }\n}";
 	static final String SUB = "server {\n    listen 81;\n}";
 
 	@TempDir
@@ -328,7 +336,7 @@ class StatusEndpointApplierTest {
 
 		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.WRITE_FAILED), state());
 		assertEquals(WITHOUT, Files.readString(main));
-		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertEquals(List.of("version", "stageTest"), kinds());
 	}
 
 	@Test
@@ -658,7 +666,7 @@ class StatusEndpointApplierTest {
 
 		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.UNEXPECTED_ERROR), state());
 		assertEquals(WITHOUT, Files.readString(main));
-		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertEquals(List.of("version", "stageTest"), kinds());
 		assertEquals(1, backups().size());
 	}
 
@@ -716,6 +724,8 @@ class StatusEndpointApplierTest {
 		assertEquals(QpsMonitorConf.DISABLED, state());
 		assertEquals(WITHOUT, Files.readString(main));
 		assertEquals(List.of("stageTest", "test", "reload"), kinds());
+		assertFalse(lockHeld.isEmpty());
+		assertTrue(lockHeld.stream().allMatch(Boolean::booleanValue), lockHeld.toString());
 		assertEquals(WITHOUT, sql.findAll(Bak.class).get(0).getContent());
 		assertEquals(WITH, sql.findAll(OperateLog.class).get(0).getBeforeConf());
 	}
@@ -772,12 +782,420 @@ class StatusEndpointApplierTest {
 		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RESTORE_FAILED), state());
 	}
 
+	/** 以真正的 ConfService 產生設定；env 放 CrowdSec 環境變數，settings 是 ConfService 讀到的設定 */
+	ConfService realConfService(Map<String, String> env, Map<String, String> settings) throws Exception {
+		Path dir = Files.createDirectories(tmp.resolve("real"));
+		Path marker = dir.resolve("nwu_crowdsec.lua");
+		Files.writeString(marker, "-- marker");
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = Files.createDirectories(dir.resolve("home")).toString().replace('\\', '/') + "/";
+		InMemorySqlHelper db = new InMemorySqlHelper();
+		SettingService settingService = new SettingService() {
+			@Override
+			public String get(String key) {
+				return settings.get(key);
+			}
+		};
+		NginxService nginxService = new NginxService() {
+			@Override
+			public boolean hasModule(String keyword) {
+				return Set.of("ndk_http_module", "ngx_http_lua_module").contains(keyword);
+			}
+
+			@Override
+			public List<String> getEnabledModulePaths() {
+				return List.of();
+			}
+		};
+		CrowdSecNginxConf crowdsec = new CrowdSecNginxConf();
+		ReflectUtil.setFieldValue(crowdsec, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(crowdsec, "settingService", settingService);
+		ReflectUtil.setFieldValue(crowdsec, "nginxService", nginxService);
+		ReflectUtil.setFieldValue(crowdsec, "credentials", new CrowdSecCredentials(env::get, dir.resolve("no-secrets")));
+		ReflectUtil.setFieldValue(crowdsec, "markerPath", marker.toString());
+
+		Server server = new Server();
+		server.setProxyType(0);
+		server.setListen("80");
+		server.setServerName("example.test");
+		server.setEnable(true);
+		server.setIpv6(0);
+		server.setSsl(0);
+		server.setDef(0);
+		server.setProxyProtocol(0);
+		db.insertOrUpdate(server);
+		List<Server> servers = List.of(server);
+
+		ConfService real = new ConfService();
+		ReflectUtil.setFieldValue(real, "sqlHelper", db);
+		UpstreamService upstreams = new UpstreamService();
+		ReflectUtil.setFieldValue(upstreams, "sqlHelper", db);
+		ReflectUtil.setFieldValue(real, "upstreamService", upstreams);
+		ReflectUtil.setFieldValue(real, "settingService", settingService);
+		ReflectUtil.setFieldValue(real, "nginxService", nginxService);
+		ReflectUtil.setFieldValue(real, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(real, "crowdSecNginxConf", crowdsec);
+		ReflectUtil.setFieldValue(real, "serverService", new ServerService() {
+			@Override
+			public List<Server> getListByProxyType(String[] types) {
+				return servers.stream().filter(s -> List.of(types).contains(String.valueOf(s.getProxyType()))).toList();
+			}
+
+			@Override
+			public List<Location> getLocationByServerId(String serverId) {
+				return List.of();
+			}
+		});
+		ReflectUtil.setFieldValue(real, "paramService", new ParamService() {
+			@Override
+			public List<Param> getListByTypeId(String id, String type) {
+				return List.of();
+			}
+		});
+		TemplateService templates = new TemplateService();
+		ReflectUtil.setFieldValue(templates, "sqlHelper", db);
+		ReflectUtil.setFieldValue(real, "templateService", templates);
+		DenyAllowService denyAllow = new DenyAllowService();
+		ReflectUtil.setFieldValue(denyAllow, "sqlHelper", db);
+		ReflectUtil.setFieldValue(real, "denyAllowService", denyAllow);
+		return real;
+	}
+
+	static void crowdSecOn(Map<String, String> env) {
+		env.put("CROWDSEC_BOUNCER_KEY", "s3cr3t-bouncer-key-123456");
+		env.put("CROWDSEC_LAPI_URL", "http://crowdsec:8080/");
+	}
+
+	@Test
+	void realBuildsDifferOnlyByMonitorBlock() throws Exception {
+		Map<String, String> env = new HashMap<>();
+		Map<String, String> settings = new HashMap<>();
+		settings.put(QpsMonitorConf.TOKEN_KEY, TOKEN);
+		settings.put(QpsMonitorConf.PORT_KEY, "18081");
+		ConfService real = realConfService(env, settings);
+
+		for (boolean crowdSec : new boolean[] { false, true }) {
+			env.clear();
+			if (crowdSec) {
+				crowdSecOn(env);
+			}
+			for (boolean decompose : new boolean[] { false, true }) {
+				ConfExt with = real.buildConf(decompose, false, true);
+				ConfExt without = real.buildConf(decompose, false, false);
+				String label = "crowdSec " + crowdSec + ", decompose " + decompose;
+				assertEquals(crowdSec, with.getConf().contains("include conf.d/crowdsec_http.conf;"), label);
+				assertTrue(StatusEndpointApplier.onlyMonitorBlockDiffers(with, without, ENDPOINT), label);
+				assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(without, with, ENDPOINT), label);
+				assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(with, with, ENDPOINT), label);
+				assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(with, without, new QpsMonitorConf.Endpoint(18082, TOKEN)),
+						label);
+			}
+		}
+	}
+
+	@Test
+	void crowdSecReadyInOnlyOneBuildIsNotOnlyMonitorBlock() throws Exception {
+		Map<String, String> env = new HashMap<>();
+		Map<String, String> settings = new HashMap<>();
+		settings.put(QpsMonitorConf.TOKEN_KEY, TOKEN);
+		settings.put(QpsMonitorConf.PORT_KEY, "18081");
+		ConfService real = realConfService(env, settings);
+
+		crowdSecOn(env);
+		ConfExt withCrowdSec = real.buildConf(false, false, true);
+		ConfExt withoutBlockWithCrowdSec = real.buildConf(false, false, false);
+		env.clear();
+		ConfExt withNoCrowdSec = real.buildConf(false, false, true);
+		ConfExt withoutBlockNoCrowdSec = real.buildConf(false, false, false);
+
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(withNoCrowdSec, withoutBlockWithCrowdSec, ENDPOINT));
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(withCrowdSec, withoutBlockNoCrowdSec, ENDPOINT));
+	}
+
+	@Test
+	void onlyMonitorBlockDiffersIsStrict() {
+		assertTrue(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH), ext(WITHOUT), ENDPOINT));
+		assertTrue(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace("\n", "\r\n")), ext(WITHOUT), ENDPOINT));
+		// 主檔另有差異
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace(LISTEN, "")), ext(WITHOUT), ENDPOINT));
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH), ext(WITHOUT.replace(LISTEN, "")), ENDPOINT));
+		// 區塊前後多出空行、區塊縮排不同、區塊重複
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace("    }\n    server {\n        listen 127", "    }\n\n    server {\n        listen 127")),
+				ext(WITHOUT), ENDPOINT));
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace("    }\n}", "\n    }\n}")), ext(WITHOUT), ENDPOINT));
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace("    server {\n        listen 127", "  server {\n        listen 127")),
+				ext(WITHOUT), ENDPOINT));
+		String twice = WITH.substring(0, WITH.length() - 1) + "    " + BLOCK.substring(0, BLOCK.length() - 1) + "    }\n}";
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(twice), ext(WITH), ENDPOINT));
+		// 區塊內容不是 QpsMonitorConf.render 的結果
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH.replace("return 404;", "return 403;")), ext(WITHOUT), ENDPOINT));
+		// 分檔不同
+		ConfExt otherSub = ext(WITH);
+		otherSub.getFileList().get(0).setConf("server {\n    listen 82;\n}");
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(otherSub, ext(WITHOUT), ENDPOINT));
+		ConfExt renamed = ext(WITH);
+		renamed.getFileList().get(0).setName("b.conf");
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(renamed, ext(WITHOUT), ENDPOINT));
+		ConfExt extra = ext(WITH);
+		ConfFile more = new ConfFile();
+		more.setName("crowdsec_http.conf");
+		more.setConf("# crowdsec");
+		extra.getFileList().add(more);
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(extra, ext(WITHOUT), ENDPOINT));
+		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH), extra, ENDPOINT));
+	}
+
+	/** 依 qpsMonitor 回傳不同的產生結果 */
+	void builds(ConfExt with, ConfExt without) {
+		applier.confService = new ConfService() {
+			@Override
+			public ConfExt buildConf(Boolean decompose, Boolean check, boolean qpsMonitor) {
+				return qpsMonitor ? with : without;
+			}
+		};
+	}
+
+	@Test
+	void candidateMissingOtherContentIsNotWritten() throws Exception {
+		builds(ext(WITH.replace(LISTEN, "")), ext(WITHOUT));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version"), kinds());
+		assertTrue(backups().isEmpty());
+		assertFalse(Files.exists(stageDir()));
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void candidateWithDifferentSubFileIsNotWritten() throws Exception {
+		ConfExt candidate = ext(WITH);
+		candidate.getFileList().get(0).setConf("server {\n    listen 82;\n}");
+		builds(candidate, ext(WITHOUT));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(SUB, Files.readString(sub));
+		assertEquals(List.of("version"), kinds());
+		assertFalse(Files.exists(stageDir()));
+	}
+
+	@Test
+	void removalCandidateMissingOtherContentIsNotWritten() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		builds(ext(WITH), ext(WITHOUT.replace(LISTEN, "")));
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertTrue(commands.isEmpty(), commands.toString());
+		assertFalse(Files.exists(stageDir()));
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void verifyRetriesUntilEndpointAnswers() throws Exception {
+		applier.verifyWindowMs = 1_000L;
+		applier.verifyIntervalMs = 1L;
+		java.util.function.BiFunction<Integer, String, DashboardStatusClient.Probe> base = applier.probe;
+		applier.probe = (port, token) -> {
+			probeOk = probeCalls >= 3;
+			return base.apply(port, token);
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(4, probeCalls);
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+	}
+
+	@Test
+	void verifyFailingForWholeWindowRestores() throws Exception {
+		probeOk = false;
+		applier.verifyWindowMs = 50L;
+		applier.verifyIntervalMs = 1L;
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertTrue(probeCalls > 1, "probe calls " + probeCalls);
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+	}
+
+	@Test
+	void interruptWhileWaitingIsVerifyFailureAndKeepsFlag() throws Exception {
+		probeOk = false;
+		applier.verifyWindowMs = 5_000L;
+		applier.verifyIntervalMs = 1_000L;
+		java.util.function.BiFunction<Integer, String, DashboardStatusClient.Probe> base = applier.probe;
+		applier.probe = (port, token) -> {
+			Thread.currentThread().interrupt();
+			return base.apply(port, token);
+		};
+
+		boolean interrupted;
+		try {
+			applier.checkPending();
+		} finally {
+			interrupted = Thread.interrupted();
+		}
+
+		assertTrue(interrupted, "interrupt flag must be kept");
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertEquals(1, probeCalls);
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+	}
+
+	@Test
+	void maskOutputHidesTokenAndTruncates() {
+		String masked = StatusEndpointApplier.maskOutput("nginx: [emerg] add_header X-NWU-Status-Token " + TOKEN + " always", TOKEN);
+		assertFalse(masked.contains(TOKEN), masked);
+		assertTrue(masked.contains("X-NWU-Status-Token ***"), masked);
+
+		String longOutput = "x".repeat(5_000) + TOKEN;
+		String truncated = StatusEndpointApplier.maskOutput(longOutput, TOKEN);
+		assertTrue(truncated.length() <= StatusEndpointApplier.MAX_LOGGED_OUTPUT + 20, String.valueOf(truncated.length()));
+		assertFalse(truncated.contains(TOKEN));
+		String cut = StatusEndpointApplier.maskOutput("y".repeat(StatusEndpointApplier.MAX_LOGGED_OUTPUT - 5) + TOKEN, TOKEN);
+		assertFalse(cut.contains(TOKEN.substring(0, 10)), cut);
+
+		assertEquals("", StatusEndpointApplier.maskOutput(null, TOKEN));
+		assertEquals("plain", StatusEndpointApplier.maskOutput("plain", null));
+	}
+
+	@Test
+	void writeAtomicallySyncsBeforeMoving() throws Exception {
+		List<String> seen = new ArrayList<>();
+
+		StatusEndpointApplier.writeAtomically(main, WITH.getBytes(StandardCharsets.UTF_8), channel -> {
+			seen.add(channel.size() + ":" + Files.readString(main));
+		});
+
+		assertEquals(List.of(WITH.getBytes(StandardCharsets.UTF_8).length + ":" + WITHOUT), seen);
+		assertEquals(WITH, Files.readString(main));
+	}
+
+	@Test
+	void writeAtomicallyIgnoresSyncFailure() throws Exception {
+		StatusEndpointApplier.writeAtomically(main, WITH.getBytes(StandardCharsets.UTF_8), channel -> {
+			throw new IOException("sync not supported");
+		});
+
+		assertEquals(WITH, Files.readString(main));
+		assertFalse(Files.exists(main.resolveSibling("nginx.conf.nwu-qps.tmp")));
+	}
+
+	@Test
+	void disableFromPendingRemovesBlockOnDisk() throws Exception {
+		Files.writeString(main, WITH);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("stageTest", "test", "reload"), kinds());
+	}
+
+	@Test
+	void disableFromRestoreFailedRemovesBlockOnDisk() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.failed(StatusEndpointApplier.RESTORE_FAILED));
+		Files.writeString(main, WITH);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("stageTest", "test", "reload"), kinds());
+	}
+
+	@Test
+	void disableWhenNginxNotRunningLeavesFile() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		running = false;
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertTrue(commands.isEmpty(), commands.toString());
+	}
+
+	@Test
+	void disableStagingFailureLeavesFile() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		stageExit = 1;
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(List.of("stageTest"), kinds());
+		assertTrue(backups().isEmpty());
+		assertFalse(Files.exists(stageDir()));
+	}
+
+	@Test
+	void disableReloadFailureRestoresBlock() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		reloadExits.add(1);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(List.of("stageTest", "test", "reload", "test", "reload"), kinds());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void disableWithMainReplacedBeforeWriteLeavesFile() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		applier.beforeWrite = () -> write(main, USER);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(List.of("stageTest"), kinds());
+		assertUserFileKept(1);
+	}
+
+	@Test
+	void disableSkippedRestoreLeavesReplacedFile() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		testExits.add(1);
+		beforeCommand("test", () -> write(main, USER));
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(List.of("stageTest", "test"), kinds());
+		assertUserFileKept(1);
+	}
+
 	@Test
 	void retryReenablesAfterDisable() throws Exception {
 		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.DISABLED);
 
 		applier.checkPending();
 		assertTrue(commands.isEmpty());
+		assertEquals(QpsMonitorConf.DISABLED, state());
 
 		applier.retry();
 		assertEquals(QpsMonitorConf.APPLIED, state());
