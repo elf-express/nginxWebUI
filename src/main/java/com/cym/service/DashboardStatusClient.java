@@ -30,7 +30,8 @@ public final class DashboardStatusClient {
 	public static final String FETCH_FAILED = "fetchFailed";
 
 	private static final Pattern COUNTERS = Pattern.compile("server accepts handled requests\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)");
-	private static final Pattern STATUS_LINE = Pattern.compile("HTTP/1\\.[01] (\\d{3})(?: .*)?");
+	private static final Pattern CONTENT_LENGTH = Pattern.compile("[0-9]{1,10}");
+	private static final Pattern STATUS_LINE =Pattern.compile("HTTP/1\\.[01] (\\d{3})(?: .*)?");
 	private static final byte[] HEADER_END = { '\r', '\n', '\r', '\n' };
 	private static final InetAddress LOOPBACK_V4 = loopbackV4();
 
@@ -167,14 +168,11 @@ public final class DashboardStatusClient {
 			if (name.equals("transfer-encoding")) {
 				chunked = true;
 			} else if (name.equals("content-length")) {
-				try {
-					contentLength = Long.parseLong(value);
-				} catch (NumberFormatException e) {
+				// 只接受出現一次、1–10 位純數字
+				if (contentLength >= 0 || !CONTENT_LENGTH.matcher(value).matches()) {
 					return null;
 				}
-				if (contentLength < 0) {
-					return null;
-				}
+				contentLength = Long.parseLong(value);
 			} else if (name.equals(QpsMonitorConf.TOKEN_HEADER.toLowerCase(Locale.ROOT))) {
 				token = value;
 				tokenCount++;
