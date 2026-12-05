@@ -4,7 +4,9 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -26,6 +28,7 @@ import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.utils.BaseController;
 import com.cym.utils.JarUtil;
 import com.cym.utils.JsonResult;
+import com.cym.utils.RawBlockRenderer;
 import com.cym.utils.ToolUtils;
 import com.cym.utils.UpdateUtils;
 import com.github.odiszapc.nginxparser.NgxBlock;
@@ -92,6 +95,7 @@ public class MainController extends BaseController {
 		confExt.setFileList(new ArrayList<>());
 
 		NgxBlock ngxBlock = null;
+		Map<String, String> rawMaps = new LinkedHashMap<>();
 		if (type.equals("server")) {
 			Server server = sqlHelper.findById(id, Server.class);
 			ngxBlock = confService.bulidBlockServer(server, confExt);
@@ -108,7 +112,13 @@ public class MainController extends BaseController {
 				}
 
 				NgxParam ngxParam = new NgxParam();
-				ngxParam.addValue(http.getName().trim() + " " + http.getValue().trim());
+				if (http.isBlockMode()) {
+					String marker = "__NWU_HTTP_MAP_" + rawMaps.size() + "__";
+					rawMaps.put(marker, RawBlockRenderer.render(http.getName(), http.getRawContent(), "http-map"));
+					ngxParam.addValue(marker);
+				} else {
+					ngxParam.addValue(http.getName().trim() + " " + http.getValue().trim());
+				}
 				ngxBlock.addEntry(ngxParam);
 			}
 
@@ -120,6 +130,16 @@ public class MainController extends BaseController {
 		ngxConfig.addEntry(ngxBlock);
 
 		String conf = ToolUtils.formatConf(ToolUtils.handleConf(new NgxDumper(ngxConfig).dump()));
+		for (Map.Entry<String, String> raw : rawMaps.entrySet()) {
+			int at = conf.indexOf(raw.getKey() + ";");
+			if (at < 0) {
+				continue;
+			}
+			int lineStart = conf.lastIndexOf('\n', at) + 1;
+			String indent = conf.substring(lineStart, at);
+			String block = indent + raw.getValue().replace("\n", "\n" + indent);
+			conf = conf.substring(0, lineStart) + block + conf.substring(at + raw.getKey().length() + 1);
+		}
 
 		return renderSuccess(conf);
 	}

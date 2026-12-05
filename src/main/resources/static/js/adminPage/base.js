@@ -401,9 +401,17 @@ function getMainArea() {
 		return { w: '84%', h: 'calc(100% - 60px)', offset: ['60px', '200px'] };
 	}
 	var r = bodyEl.getBoundingClientRect();
+	// 頁面整體捲動時 .layui-body 的 top 會變成負值；彈窗是 fixed，需夾在可視範圍內（header 下方）
+	var headerEl = document.querySelector('.layui-header');
+	var minTop = headerEl ? headerEl.getBoundingClientRect().bottom : 0;
+	var top = Math.max(r.top, minTop);
+	var height = Math.min(r.bottom, window.innerHeight) - top;
+	if (height <= 0) {
+		height = window.innerHeight - top;
+	}
 	return {
 		w: r.width + 'px',
-		h: r.height + 'px',
-		offset: [r.top + 'px', r.left + 'px']
+		h: height + 'px',
+		offset: [top + 'px', r.left + 'px']
 	};
 }

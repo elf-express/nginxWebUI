@@ -1,5 +1,6 @@
 package com.cym.controller.adminPage;
 
+import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,6 +25,7 @@ import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxBlockCodec;
 import com.cym.utils.SnowFlakeUtils;
 
 import cn.hutool.core.util.StrUtil;
@@ -74,7 +76,18 @@ public class HttpController extends BaseController {
 		String customKey = "_custom";
 		groupMap.put(customKey, new ArrayList<>());
 
+		// map 區的列另外顯示，不放進參數分組與啟用面板
+		List<Http> mapList = new ArrayList<>();
+		List<Http> paramList = new ArrayList<>();
 		for (Http http : httpList) {
+			if (http.isMapEntry()) {
+				mapList.add(http);
+			} else {
+				paramList.add(http);
+			}
+		}
+
+		for (Http http : paramList) {
 			String gn = http.getGroupName();
 			if (StrUtil.isBlank(gn)) {
 				groupMap.get(customKey).add(http);
@@ -123,8 +136,9 @@ public class HttpController extends BaseController {
 			groupList.add(ext);
 		}
 
-		modelAndView.put("httpList", httpList);
+		modelAndView.put("httpList", paramList);
 		modelAndView.put("groupList", groupList);
+		modelAndView.put("mapList", mapList);
 
 		// 參數啟用面板(自 server 編輯視窗移入:全域設定歸全域頁,精靈只留逐站步驟)
 		modelAndView.put("lockedGroups", new ArrayList<>(LOCKED_GROUPS));
@@ -151,6 +165,14 @@ public class HttpController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(Http http) {
+		if (StrUtil.isNotEmpty(http.getId())) {
+			Http existing = sqlHelper.findById(http.getId(), Http.class);
+			if (existing != null && existing.isBlockMode()) {
+				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
+			}
+		}
+		http.setConfigMode(null);
+		http.setRawContent(null);
 		if (StrUtil.isEmpty(http.getId())) {
 			http.setSeq(SnowFlakeUtils.getId());
 		}
@@ -164,6 +186,58 @@ public class HttpController extends BaseController {
 		httpService.addTemplate(templateId);
 
 		return renderSuccess();
+	}
+
+	/** map 區編輯用：區塊模式直接回傳標題與內文；舊的 name=map 列從值切出標題與大括號內文。 */
+	@Mapping("mapDetail")
+	public JsonResult mapDetail(String id) {
+		Http http = sqlHelper.findById(id, Http.class);
+		if (http == null || !http.isMapEntry()) {
+			return renderError(m.get("blockEditorStr.saveInvalid"));
+		}
+		Map<String, Object> detail = new HashMap<>();
+		detail.put("id", http.getId());
+		if (http.isBlockMode()) {
+			detail.put("header", http.getName());
+			detail.put("body", http.getRawContent() == null ? "" : http.getRawContent());
+			detail.put("legacy", false);
+		} else {
+			String value = http.getValue() == null ? "" : http.getValue();
+			int open = value.indexOf('{');
+			int close = value.lastIndexOf('}');
+			if (open >= 0 && close > open) {
+				detail.put("header", ("map " + value.substring(0, open)).trim());
+				detail.put("body", value.substring(open + 1, close));
+			} else {
+				detail.put("header", ("map " + value).trim());
+				detail.put("body", "");
+			}
+			detail.put("legacy", true);
+		}
+		return renderSuccess(detail);
+	}
+
+	@Mapping("parseBlock")
+	public JsonResult parseBlock(String text, String context) {
+		try {
+			return renderSuccess(NginxBlockCodec.parseSingleBlock(text, "http-map"));
+		} catch (NginxBlockCodec.BlockException ex) {
+			return renderError(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+		}
+	}
+
+	@Mapping("saveBlock")
+	public JsonResult saveBlock(String id, String header, String rawContent) {
+		try {
+			return renderSuccess(httpService.saveMap(id, header, rawContent));
+		} catch (NginxBlockCodec.BlockException ex) {
+			return renderError(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+		} catch (HttpService.MapConflictException ex) {
+			String key = "reserved".equals(ex.getKind()) ? "httpMapStr.reservedVariable" : "httpMapStr.duplicateVariable";
+			return renderError(MessageFormat.format(m.get(key), "$" + ex.getVariable()));
+		} catch (IllegalArgumentException ex) {
+			return renderError(m.get("blockEditorStr.saveInvalid"));
+		}
 	}
 
 	@Mapping("detail")
@@ -211,17 +285,12 @@ public class HttpController extends BaseController {
 			https.add(http);
 		}
 
-		if (webSocket) {
-			Http http = new Http();
-			http.setName("map");
-			http.setValue("$http_upgrade $connection_upgrade {\r\n" //
-					+ "    default upgrade;\r\n" //
-					+ "    '' close;\r\n" + "}\r\n");//
-			http.setUnit("");
-			https.add(http);
-		}
-
 		httpService.setAll(https);
+
+		// WebSocket：已有 $connection_upgrade 的 map 就不動，否則另外新增一筆，不覆蓋使用者的 map
+		if (Boolean.TRUE.equals(webSocket)) {
+			httpService.ensureConnectionUpgradeMap();
+		}
 
 		return renderSuccess();
 	}
@@ -258,6 +327,9 @@ public class HttpController extends BaseController {
 		for (Http http : httpList) {
 			oldEnable.put(http.getId(), http.getEnable());
 		}
+
+		// map 區的列不在面板中，維持原狀
+		httpList.removeIf(Http::isMapEntry);
 
 		// 套用新 enable（只更新有變動的）；locked group 強制 enable=true（後端 enforce，防繞過）
 		for (Http http : httpList) {

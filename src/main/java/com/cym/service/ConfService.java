@@ -151,6 +151,14 @@ public class ConfService {
 					continue;
 				}
 
+				// 區塊模式 map：原文輸出，不經 legacy formatter
+				if (http.isBlockMode()) {
+					addRawBlockEntry(ngxBlockHttp, rawBlocks,
+							RawBlockRenderer.render(http.getName(), http.getRawContent(), "http-map"));
+					hasHttp = true;
+					continue;
+				}
+
 				// 跳過靜態 ASN map 條目（改由 AsnRule 表動態產生）
 				if ("map".equals(http.getName()) && http.getValue() != null && http.getValue().contains("geoip2_data_asn")) {
 					continue;
