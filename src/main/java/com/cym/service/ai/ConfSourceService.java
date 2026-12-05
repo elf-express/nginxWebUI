@@ -10,6 +10,9 @@ import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Basic;
 import com.cym.model.Http;
+import com.cym.model.Location;
+import com.cym.model.Server;
+import com.cym.model.Upstream;
 import com.cym.model.Param;
 import com.cym.service.OperateLogService;
 import com.cym.service.ai.AiException.Code;
@@ -85,25 +88,60 @@ public class ConfSourceService {
 		return "server".equals(scope) || "location".equals(scope) || "upstream".equals(scope);
 	}
 
+	/** 與 ConfService.buildConf 一致：停用的 Http 與靜態 ASN map 不會輸出 */
+	static boolean httpEmitted(Http h) {
+		if (h.getEnable() == null || !h.getEnable() || h.getName() == null) {
+			return false;
+		}
+		return !("map".equals(h.getName()) && h.getValue() != null && h.getValue().contains("geoip2_data_asn"));
+	}
+
+	static boolean basicEmitted(Basic b) {
+		return b.getName() != null && !"load_module".equals(b.getName().trim());
+	}
+
+	/** 與 ConfService.buildConf 一致：Param 的擁有者（server／location／upstream）必須存在且會被輸出 */
+	private boolean paramEmitted(Param p) {
+		if (StrUtil.isNotEmpty(p.getTemplateId())) {
+			return true;
+		}
+		if (StrUtil.isNotEmpty(p.getLocationId())) {
+			Location l = sqlHelper.findById(p.getLocationId(), Location.class);
+			return l != null && Integer.valueOf(1).equals(l.getEnable()) && serverEnabled(l.getServerId());
+		}
+		if (StrUtil.isNotEmpty(p.getServerId())) {
+			return serverEnabled(p.getServerId());
+		}
+		if (StrUtil.isNotEmpty(p.getUpstreamId())) {
+			return sqlHelper.findById(p.getUpstreamId(), Upstream.class) != null;
+		}
+		return false;
+	}
+
+	private boolean serverEnabled(String serverId) {
+		if (StrUtil.isEmpty(serverId)) {
+			return false;
+		}
+		Server s = sqlHelper.findById(serverId, Server.class);
+		return s != null && s.getEnable() != null && s.getEnable();
+	}
+
 	public List<Candidate> candidates() {
 		List<Candidate> list = new ArrayList<>();
 		for (Basic b : sqlHelper.findAll(Basic.class)) {
-			if (b.getName() == null || "load_module".equals(b.getName().trim())) {
+			if (!basicEmitted(b)) {
 				continue;
 			}
 			list.add(new Candidate(TYPE_BASIC, b.getId(), line(b.getName(), b.getValue()), "basic", "/adminPage/basic", true));
 		}
 		for (Http h : sqlHelper.findAll(Http.class)) {
-			if (h.getEnable() == null || !h.getEnable() || h.getName() == null) {
-				continue;
-			}
-			if ("map".equals(h.getName()) && h.getValue() != null && h.getValue().contains("geoip2_data_asn")) {
+			if (!httpEmitted(h)) {
 				continue;
 			}
 			list.add(new Candidate(TYPE_HTTP, h.getId(), line(h.getName(), h.getValue()), "http", "/adminPage/http", StrUtil.isEmpty(h.getUnit())));
 		}
 		for (Param p : sqlHelper.findAll(Param.class)) {
-			if (StrUtil.isNotEmpty(p.getTemplateValue())) {
+			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !paramEmitted(p)) {
 				continue;
 			}
 			String scope = paramScope(p);
@@ -139,8 +177,11 @@ public class ConfSourceService {
 		switch (StrUtil.nullToEmpty(type)) {
 		case TYPE_BASIC -> {
 			Basic b = sqlHelper.findById(id, Basic.class);
-			if (b == null || b.getName() == null || "load_module".equals(b.getName().trim())) {
+			if (b == null) {
 				throw new AiException(Code.SOURCE_CHANGED);
+			}
+			if (!basicEmitted(b)) {
+				throw new AiException(Code.NOT_WRITABLE);
 			}
 			before = line(b.getName(), b.getValue());
 			requireSame(before, original);
@@ -153,7 +194,7 @@ public class ConfSourceService {
 			if (h == null || h.getName() == null) {
 				throw new AiException(Code.SOURCE_CHANGED);
 			}
-			if (StrUtil.isNotEmpty(h.getUnit())) {
+			if (!httpEmitted(h) || StrUtil.isNotEmpty(h.getUnit())) {
 				throw new AiException(Code.NOT_WRITABLE);
 			}
 			before = line(h.getName(), h.getValue());
@@ -167,7 +208,7 @@ public class ConfSourceService {
 			if (p == null) {
 				throw new AiException(Code.SOURCE_CHANGED);
 			}
-			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !writableScope(paramScope(p))) {
+			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !writableScope(paramScope(p)) || !paramEmitted(p)) {
 				throw new AiException(Code.NOT_WRITABLE);
 			}
 			before = line(p.getName(), p.getValue());
