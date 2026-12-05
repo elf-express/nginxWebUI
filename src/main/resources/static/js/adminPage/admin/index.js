@@ -410,8 +410,10 @@ function loadAiSetting() {
 		dataType: 'json',
 		success: function(data) {
 			if (!data.success) {
+				aiLoadFailed(data.msg);
 				return;
 			}
+			$("#aiSettingBox button").prop('disabled', false);
 			var s = data.obj;
 			$("#aiBaseUrl").val(s.baseUrl || '');
 			$("#aiModel").val(s.model || '');
@@ -419,8 +421,17 @@ function loadAiSetting() {
 			$("#aiApiKey").val('');
 			$("#aiClearKey").prop('checked', false);
 			$("#aiApiKeyState").text(s.hasApiKey ? aiStr.apiKeySet : aiStr.apiKeyUnset);
+		},
+		error: function() {
+			aiLoadFailed();
 		}
 	});
+}
+
+// 載入失敗時表單是空的，存檔會把真正的設定清掉，所以停用存檔與測試直到成功載入
+function aiLoadFailed(msg) {
+	$("#aiSettingBox button").prop('disabled', true);
+	layer.alert(msg ? aiText(msg) : commonStr.errorInfo);
 }
 
 function saveAiSetting() {
@@ -457,7 +468,7 @@ function testAi() {
 		dataType: 'json',
 		success: function(data) {
 			closeLoad();
-			layer.alert(data.success ? aiStr.testOk.replace('{0}', aiText(data.obj)) : aiText(data.msg));
+			layer.alert(data.success ? aiStr.testOk.replace('{0}', function() { return aiText(data.obj); }) : aiText(data.msg));
 		},
 		error: function() {
 			closeLoad();

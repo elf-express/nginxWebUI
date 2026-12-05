@@ -76,8 +76,14 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
   });
 
   test('金鑰留空不變，勾選清除才清掉', async ({ page }) => {
-    // 存檔成功後頁面會重新載入設定並重設表單，等它回來再勾選，避免勾選被重設掉
-    const reloaded = page.waitForResponse((r) => r.url().includes('/adminPage/admin/getAiSetting'));
+    // 存檔成功後頁面會重新載入設定並重設表單：只認 updateAiSetting 之後的那一次 getAiSetting
+    let savedYet = false;
+    let resolveReloaded;
+    const reloaded = new Promise((resolve) => { resolveReloaded = resolve; });
+    page.on('response', (r) => {
+      if (r.url().includes('/adminPage/admin/updateAiSetting')) savedYet = true;
+      else if (savedYet && r.url().includes('/adminPage/admin/getAiSetting')) resolveReloaded();
+    });
     await box(page).getByRole('button', { name: m['aiStr.save'] }).click();
     await reloaded;
     await expect(page.locator('#aiApiKeyState')).toHaveText(m['aiStr.apiKeySet']);
