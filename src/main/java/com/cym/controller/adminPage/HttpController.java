@@ -322,7 +322,7 @@ public class HttpController extends BaseController {
 			}
 		}
 
-		List<Http> httpList = sqlHelper.findAll(Http.class);
+		List<Http> httpList = new ArrayList<>(sqlHelper.findAll(Http.class));
 		Map<String, Boolean> oldEnable = new HashMap<>();
 		for (Http http : httpList) {
 			oldEnable.put(http.getId(), http.getEnable());
