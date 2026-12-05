@@ -37,13 +37,14 @@ services:
       # 自動化部署需跳過精靈時，在 .env 設 INIT_ADMIN/INIT_PASS 並把
       #   --init.admin=${INIT_ADMIN} --init.pass=${INIT_PASS}
       # 加回 BOOT_OPTIONS 後重啟。詳見 InitConfig.java:660 addAdmin() 行為。
+      # PostgreSQL 密碼取自 .env 的 POSTGRES_PASSWORD（必填，與下方 postgres 服務共用）。
       # nginx 文件 MCP：在 .env 設 MCP_TOKEN 即啟用 /mcp；留空則不啟用（/mcp 回 404）。
       # >- 會把下列各行以空白接成一行，一個參數一行。
       BOOT_OPTIONS: >-
         --spring.database.type=postgresql
         --spring.datasource.url=jdbc:postgresql://postgres:5432/nginxwebui
         --spring.datasource.username=nginxwebui
-        --spring.datasource.password=nginxwebui123
+        --spring.datasource.password=${POSTGRES_PASSWORD:?請在 .env 設定 POSTGRES_PASSWORD（見 .env.example）}
         --mcp.token=${MCP_TOKEN:-}
     depends_on:
       postgres:
@@ -66,7 +67,7 @@ services:
     environment:
       - POSTGRES_DB=nginxwebui
       - POSTGRES_USER=nginxwebui
-      - POSTGRES_PASSWORD=nginxwebui123
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?請在 .env 設定 POSTGRES_PASSWORD（見 .env.example）}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nginxwebui"]
       interval: 10s

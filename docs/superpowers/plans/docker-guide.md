@@ -279,7 +279,7 @@ docker exec nginx-webui-5.0.3-postgres psql -U nginxwebui -c "SELECT count(*) FR
 | --------------------- | ----------------- | -------------------------- |
 | `POSTGRES_DB`       | `nginxwebui`    | 資料庫名                   |
 | `POSTGRES_USER`     | `nginxwebui`    | 用戶名                     |
-| `POSTGRES_PASSWORD` | `nginxwebui123` | 密碼（正式環境請改強密碼） |
+| `POSTGRES_PASSWORD` | 取自 `.env`（必填） | 密碼，沒填 compose 不會啟動 |
 
 ### grafana
 

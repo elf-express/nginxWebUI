@@ -91,6 +91,7 @@ CROWDSEC_BOUNCER_KEY=$KEY
 CROWDSEC_MACHINE_PASSWORD=$MACHINE_PASS
 ABUSEIPDB_API_KEY=
 MCP_TOKEN=
+POSTGRES_PASSWORD=$PG_PASS
 EOF
 
 # Test-only override: local images, own names, own volumes and subnet, no published ports, a preset admin and a

@@ -131,6 +131,7 @@ CROWDSEC_BOUNCER_KEY=$KEY
 NWU_CHALLENGE_TICKET_SECRET=$TICKET
 ABUSEIPDB_API_KEY=
 MCP_TOKEN=
+POSTGRES_PASSWORD=$PG_PASS
 EOF
 
 # Test-only override: local images, own names, volumes and subnet, an internal network (no internet), no published
