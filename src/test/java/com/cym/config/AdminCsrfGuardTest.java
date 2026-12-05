@@ -136,6 +136,15 @@ class AdminCsrfGuardTest {
 		assertFalse(AdminCsrfGuard.isSafeGetPath("/adminPage/admin/del"));
 	}
 
+	@Test
+	void dashboardQpsIsReadOnlyButRetryAndDisableNeedPostWithToken() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/dashboard/qps", false, TOKEN, null));
+		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/dashboard/qpsRetry", false, TOKEN, null));
+		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/dashboard/qpsDisable", false, TOKEN, null));
+		assertEquals(Verdict.TOKEN_REJECTED, AdminCsrfGuard.check("POST", "/adminPage/dashboard/qpsRetry", false, TOKEN, null));
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("POST", "/adminPage/dashboard/qpsDisable", false, TOKEN, TOKEN));
+	}
+
 	/** 以反射列出 adminPage 控制器的全部路由（小寫、無結尾斜線） */
 	static Set<String> adminRoutes() {
 		Set<String> routes = new TreeSet<>();
