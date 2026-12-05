@@ -141,4 +141,21 @@ class AiFixControllerTest {
 		fix.configured = false;
 		assertEquals(m.get("aiStr.errNotConfigured"), controller.applyFix("http", "7", "a b;", "a c;").getMsg());
 	}
+
+	@Test
+	void fixConfRejectsUnparsableJson() {
+		JsonResult r = controller.fixConf("not json", false);
+		assertFalse(r.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), r.getMsg());
+	}
+
+	@Test
+	void fixConfEditModeHasNoSource() {
+		fix.outcome = new FixOutcome(false, "why", true, "nginx.conf", 3, "a b;", "a c;", null, List.of());
+		JsonResult r = controller.fixConf(JSON, true);
+		assertTrue(r.isSuccess());
+		assertEquals("fix", obj(r).get("status"));
+		assertNull(obj(r).get("source"));
+		assertTrue(((List<?>) obj(r).get("candidates")).isEmpty());
+	}
 }

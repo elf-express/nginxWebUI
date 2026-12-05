@@ -125,6 +125,9 @@ class AiFixServiceTest {
 	void missingNginxExecutable() {
 		settings.set("nginxExe", "");
 		assertEquals(AiException.Code.NGINX_NOT_SET, assertThrows(AiException.class, () -> service.fix(main("x"), false)).code());
+		assertEquals(0, nginx.calls);
+		assertEquals(0, docs.ensureCalls);
+		assertTrue(client.calls.isEmpty());
 	}
 
 	@Test

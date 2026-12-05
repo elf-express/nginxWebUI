@@ -43,7 +43,7 @@ public class AiFixController extends BaseController {
 		try {
 			payload = ConfPayload.parse(json);
 		} catch (RuntimeException e) {
-			logger.warn("fixConf 收到無法解析的設定內容: {}", e.getMessage());
+			logger.warn("fixConf 收到無法解析的設定內容");
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 		Map<String, Object> map = new LinkedHashMap<>();
