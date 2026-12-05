@@ -89,4 +89,75 @@ describe('AI panel', () => {
     expect(requestFix).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-testid="ai-before"]').exists()).toBe(true)
   })
+
+  it('shows the success alert when the check passes', async () => {
+    await configured()
+    setMessages({ 'aiStr.passed': 'nginx -t found no errors.' })
+    vi.mocked(requestFix).mockResolvedValueOnce({ status: 'passed' })
+    await startFix(request)
+    const wrapper = mount(AiPanel, { props: { ctx: '' } })
+    expect(wrapper.text()).toContain('nginx -t found no errors.')
+  })
+
+  it('shows the deleted marker when the replacement is empty', async () => {
+    await configured()
+    vi.mocked(requestFix).mockResolvedValueOnce({ ...fix, replacement: '' })
+    await startFix(request)
+    const wrapper = mount(AiPanel, { props: { ctx: '' } })
+    expect(wrapper.get('[data-testid="ai-after"]').text()).toBe('(delete this text)')
+  })
+
+  it('shows the error detail block and the empty candidates note', async () => {
+    await configured()
+    vi.mocked(requestFix).mockResolvedValueOnce({ status: 'error', code: 'HTTP', message: 'Bad reply.', detail: 'raw detail text' })
+    await startFix(request)
+    const wrapper = mount(AiPanel, { props: { ctx: '' } })
+    expect(wrapper.get('pre.ai-panel-code').text()).toBe('raw detail text')
+    vi.mocked(requestFix).mockResolvedValueOnce({ ...fix, source: null, candidates: [] })
+    await startFix(request)
+    await flushPromises()
+    expect(wrapper.text()).toContain('None found.')
+  })
+
+  describe('applied phase', () => {
+    beforeEach(() => {
+      setMessages({ 'aiStr.apply': 'Apply', 'aiStr.dismiss': 'Dismiss', 'aiStr.panelTitle': 'AI config fix', 'aiStr.candidateItem': '{0}: {1}', 'aiStr.scopeHttp': 'HTTP parameter', 'aiStr.applied': 'Applied.', 'aiStr.overwriteWarn': 'Only the editor changed.', 'aiStr.editModeNote': 'Edit mode note.' })
+    })
+
+    it('shows only the confirmation after a write-back', async () => {
+      await configured()
+      vi.mocked(requestFix).mockResolvedValueOnce(fix)
+      vi.mocked(applyFixToSource).mockResolvedValueOnce(undefined)
+      await startFix(request)
+      const wrapper = mount(AiPanel, { props: { ctx: '' } })
+      await wrapper.findAll('button').find((b) => b.text().replace(/\s/g, '') === 'Apply')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Applied.')
+      expect(wrapper.text()).not.toContain('Only the editor changed.')
+      expect(wrapper.text()).not.toContain('Edit mode note.')
+    })
+
+    it('warns and lists candidates when nothing was written back', async () => {
+      await configured()
+      vi.mocked(requestFix).mockResolvedValueOnce({ ...fix, source: null, candidates: [source] })
+      await startFix(request)
+      const wrapper = mount(AiPanel, { props: { ctx: '/nginx' } })
+      await wrapper.findAll('button').find((b) => b.text().replace(/\s/g, '') === 'Apply')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Only the editor changed.')
+      expect(wrapper.get('a').attributes('href')).toBe('/nginx/adminPage/http')
+    })
+
+    it('shows the edit-mode note in edit mode', async () => {
+      await configured()
+      vi.mocked(requestFix).mockResolvedValueOnce(fix)
+      await startFix({ json: '{}', editMode: true })
+      const wrapper = mount(AiPanel, { props: { ctx: '' } })
+      await wrapper.findAll('button').find((b) => b.text().replace(/\s/g, '') === 'Apply')!.trigger('click')
+      await flushPromises()
+      expect(applyFixToSource).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('Applied.')
+      expect(wrapper.text()).toContain('Edit mode note.')
+    })
+  })
 })
