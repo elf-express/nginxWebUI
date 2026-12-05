@@ -1,0 +1,519 @@
+package com.cym.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.cym.config.HomeConfig;
+import com.cym.controller.adminPage.ConfController;
+import com.cym.ext.ConfExt;
+import com.cym.ext.ConfFile;
+import com.cym.model.Bak;
+import com.cym.model.BakSub;
+import com.cym.model.OperateLog;
+import com.cym.testsupport.InMemorySqlHelper;
+
+import cn.hutool.core.util.ReflectUtil;
+
+/** 監控端點的套用交易（E-485）：預檢、暫存區檢查、備份、只寫主檔、reload、驗證、失敗還原 */
+class StatusEndpointApplierTest {
+	static final String TOKEN = QpsMonitorConfTest.TOKEN;
+	static final String WITHOUT = "http {\n    server {\n        listen 80;\n    }\n}";
+	static final String WITH = "http {\n    server {\n        listen 80;\n    }\n    server {\n        listen 127.0.0.1:18081;\n        location = "
+			+ QpsMonitorConf.PATH + " {\n            stub_status;\n        }\n    }\n}";
+	static final String SUB = "server {\n    listen 81;\n}";
+
+	@TempDir
+	Path tmp;
+
+	final Map<String, String> store = new HashMap<>();
+	final List<List<String>> commands = new ArrayList<>();
+	final List<Boolean> lockHeld = new ArrayList<>();
+	final Deque<Integer> testExits = new ArrayDeque<>();
+	final Deque<Integer> reloadExits = new ArrayDeque<>();
+	boolean moduleOk = true;
+	int stageExit = 0;
+	boolean running = true;
+	boolean portFree = true;
+	boolean probeOk = true;
+	boolean probeThrows;
+	int probeCalls;
+	String stagedConf;
+
+	InMemorySqlHelper sql;
+	ConfController controller;
+	StatusEndpointApplier applier;
+	Path main;
+	Path sub;
+	String home;
+
+	@BeforeEach
+	void setUp() throws Exception {
+		home = tmp.resolve("home").toString().replace('\\', '/') + "/";
+		Files.createDirectories(tmp.resolve("home"));
+		Path nginx = tmp.resolve("nginx");
+		Files.createDirectories(nginx.resolve("conf.d"));
+		main = nginx.resolve("nginx.conf");
+		sub = nginx.resolve("conf.d").resolve("a.conf");
+		Files.writeString(main, WITHOUT);
+		Files.writeString(sub, SUB);
+
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.PENDING);
+		store.put(QpsMonitorConf.TOKEN_KEY, TOKEN);
+		store.put(QpsMonitorConf.PORT_KEY, "18081");
+		store.put("nginxPath", main.toString().replace('\\', '/'));
+		store.put("nginxExe", "nginx");
+		store.put("decompose", "false");
+
+		SettingService settings = new SettingService() {
+			@Override
+			public void set(String key, String value) {
+				store.put(key, value);
+			}
+
+			@Override
+			public String get(String key) {
+				return store.get(key);
+			}
+
+			@Override
+			public void remove(String key) {
+				store.remove(key);
+			}
+		};
+		ConfService conf = new ConfService() {
+			@Override
+			public ConfExt buildConf(Boolean decompose, Boolean check, boolean qpsMonitor) {
+				return ext(qpsMonitor ? WITH : WITHOUT);
+			}
+		};
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home;
+		sql = new InMemorySqlHelper();
+		OperateLogService logs = new OperateLogService();
+		ReflectUtil.setFieldValue(logs, "sqlHelper", sql);
+		controller = new ConfController();
+
+		applier = new StatusEndpointApplier();
+		applier.settingService = settings;
+		applier.confService = conf;
+		applier.homeConfig = homeConfig;
+		applier.sqlHelper = sql;
+		applier.operateLogService = logs;
+		applier.confController = controller;
+		applier.nginxRunning = () -> running;
+		applier.portFree = port -> portFree;
+		applier.probe = (port, token) -> {
+			probeCalls++;
+			lockHeld.add(Thread.holdsLock(controller));
+			if (probeThrows) {
+				throw new IllegalStateException("probe exploded");
+			}
+			return probeOk
+					? new DashboardStatusClient.Probe(new DashboardStatusClient.Counters(1, 1, 1), null)
+					: new DashboardStatusClient.Probe(null, DashboardStatusClient.FETCH_FAILED);
+		};
+		applier.verifyWindowMs = 0L;
+		applier.verifyIntervalMs = 1L;
+		applier.runner = (cmd, timeoutMs) -> {
+			commands.add(List.copyOf(cmd));
+			lockHeld.add(Thread.holdsLock(controller));
+			return switch (kind(cmd)) {
+			case "version" -> new CommandRunner.Result(0, moduleOk
+					? "configure arguments: --with-http_ssl_module --with-http_stub_status_module"
+					: "configure arguments: --with-http_ssl_module");
+			case "stageTest" -> {
+				stagedConf = Files.readString(Path.of(cmd.get(cmd.indexOf("-c") + 1)));
+				yield new CommandRunner.Result(stageExit, "");
+			}
+			case "test" -> new CommandRunner.Result(testExits.isEmpty() ? 0 : testExits.removeFirst(), "");
+			case "reload" -> new CommandRunner.Result(reloadExits.isEmpty() ? 0 : reloadExits.removeFirst(), "");
+			default -> throw new IllegalStateException("unexpected command " + cmd);
+			};
+		};
+	}
+
+	static ConfExt ext(String content) {
+		ConfExt ext = new ConfExt();
+		ext.setConf(content);
+		ConfFile file = new ConfFile();
+		file.setName("a.conf");
+		file.setConf(SUB);
+		List<ConfFile> files = new ArrayList<>();
+		files.add(file);
+		ext.setFileList(files);
+		return ext;
+	}
+
+	static String kind(List<String> cmd) {
+		if (cmd.contains("-V")) {
+			return "version";
+		}
+		if (cmd.contains("-s")) {
+			return "reload";
+		}
+		if (cmd.contains("-t")) {
+			return cmd.get(cmd.indexOf("-c") + 1).contains(StatusEndpointApplier.STAGE_DIR) ? "stageTest" : "test";
+		}
+		return "other";
+	}
+
+	List<String> kinds() {
+		return commands.stream().map(StatusEndpointApplierTest::kind).toList();
+	}
+
+	String state() {
+		return store.get(QpsMonitorConf.STATE_KEY);
+	}
+
+	List<Path> backups() throws Exception {
+		Path dir = Path.of(home, StatusEndpointApplier.BACKUP_DIR);
+		if (!Files.isDirectory(dir)) {
+			return List.of();
+		}
+		try (java.util.stream.Stream<Path> list = Files.list(dir)) {
+			return list.toList();
+		}
+	}
+
+	Path stageDir() {
+		return Path.of(home, StatusEndpointApplier.STAGE_DIR);
+	}
+
+	@Test
+	void appliesWhenPendingAndEverythingChecksOut() throws Exception {
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(SUB, Files.readString(sub));
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertTrue(lockHeld.stream().allMatch(Boolean::booleanValue), lockHeld.toString());
+		assertEquals(WITH, stagedConf);
+		assertFalse(Files.exists(stageDir()), "staging directory must be removed after use");
+		assertFalse(Files.exists(main.resolveSibling("nginx.conf.nwu-qps.tmp")));
+
+		List<Path> backups = backups();
+		assertEquals(1, backups.size());
+		assertEquals(WITHOUT, Files.readString(backups.get(0).resolve("nginx.conf")));
+
+		List<Bak> baks = sql.findAll(Bak.class);
+		assertEquals(1, baks.size());
+		assertEquals(WITH, baks.get(0).getContent());
+		List<BakSub> subs = sql.findAll(BakSub.class);
+		assertEquals(1, subs.size());
+		assertEquals(baks.get(0).getId(), subs.get(0).getBakId());
+		assertEquals("a.conf", subs.get(0).getName());
+		List<OperateLog> logs = sql.findAll(OperateLog.class);
+		assertEquals(1, logs.size());
+		assertEquals(StatusEndpointApplier.OPERATOR, logs.get(0).getAdminName());
+		assertEquals(WITHOUT, logs.get(0).getBeforeConf());
+		assertEquals(WITH, logs.get(0).getAfterConf());
+		assertNull(applier.pendingReason());
+	}
+
+	@Test
+	void commandsAreArgumentListsWithConfigAndPrefix() {
+		store.put("nginxDir", "/opt/nginx");
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		String stageMain = home + StatusEndpointApplier.STAGE_DIR + "/nginx.conf";
+		String live = store.get("nginxPath");
+		assertEquals(List.of("nginx", "-V"), commands.get(0));
+		assertEquals(List.of("nginx", "-t", "-c", stageMain, "-p", "/opt/nginx"), commands.get(1));
+		assertEquals(List.of("nginx", "-t", "-c", live, "-p", "/opt/nginx"), commands.get(2));
+		assertEquals(List.of("nginx", "-s", "reload", "-c", live, "-p", "/opt/nginx"), commands.get(3));
+	}
+
+	@Test
+	void crlfOnDiskStillMatches() throws Exception {
+		Files.writeString(main, WITHOUT.replace("\n", "\r\n"));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+	}
+
+	@Test
+	void stagingFailureLeavesDiskUntouched() throws Exception {
+		stageExit = 1;
+		byte[] before = Files.readAllBytes(main);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.STAGING_TEST_FAILED), state());
+		assertArrayEquals(before, Files.readAllBytes(main));
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertTrue(backups().isEmpty());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+		assertFalse(Files.exists(stageDir()), "staging directory must be removed after use");
+	}
+
+	@Test
+	void liveTestFailureRestores() throws Exception {
+		testExits.add(1);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.TEST_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "test", "reload"), kinds());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void verifyFailureRestores() throws Exception {
+		probeOk = false;
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+		assertTrue(sql.findAll(OperateLog.class).isEmpty());
+	}
+
+	@Test
+	void probeExceptionIsVerifyFailureAndNeverStaysApplying() throws Exception {
+		probeThrows = true;
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(1, backups().size(), "backup must be kept");
+	}
+
+	@Test
+	void restoreReloadFailureIsRestoreFailed() throws Exception {
+		probeOk = false;
+		reloadExits.add(0);
+		reloadExits.add(1);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RESTORE_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		List<Path> backups = backups();
+		assertEquals(1, backups.size(), "backup must be kept for manual restore");
+		assertEquals(WITHOUT, Files.readString(backups.get(0).resolve("nginx.conf")));
+	}
+
+	@Test
+	void writeFailureKeepsOriginalAndIsNotRestoreFailed() throws Exception {
+		// 暫存檔路徑被非空目錄佔住，寫入必定失敗
+		Path blocker = main.resolveSibling("nginx.conf.nwu-qps.tmp");
+		Files.createDirectories(blocker);
+		Files.writeString(blocker.resolve("keep"), "x");
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.WRITE_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+	}
+
+	@Test
+	void diskMismatchKeepsPending() throws Exception {
+		Files.writeString(main, WITHOUT + "\n# edited by hand\n");
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(List.of("version"), kinds());
+	}
+
+	@Test
+	void confdMismatchKeepsPending() throws Exception {
+		Files.delete(sub);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+	}
+
+	@Test
+	void prechecksKeepPendingWithReason() throws Exception {
+		running = false;
+		applier.checkPending();
+		assertEquals(QpsMonitorConf.NGINX_NOT_RUNNING, applier.pendingReason());
+		assertTrue(commands.isEmpty());
+
+		running = true;
+		moduleOk = false;
+		applier.checkPending();
+		assertEquals(QpsMonitorConf.MODULE_MISSING, applier.pendingReason());
+
+		moduleOk = true;
+		portFree = false;
+		applier.checkPending();
+		assertEquals(QpsMonitorConf.PORT_IN_USE, applier.pendingReason());
+
+		portFree = true;
+		store.put("nginxPath", tmp.resolve("missing.conf").toString().replace('\\', '/'));
+		applier.checkPending();
+		assertEquals(QpsMonitorConf.NGINX_NOT_RUNNING, applier.pendingReason());
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertFalse(kinds().contains("stageTest"));
+	}
+
+	@Test
+	void runningCheckErrorCountsAsNotRunning() {
+		applier.nginxRunning = () -> {
+			throw new IllegalStateException("ps failed");
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.NGINX_NOT_RUNNING, applier.pendingReason());
+		assertTrue(commands.isEmpty());
+	}
+
+	@Test
+	void invalidTokenFails() {
+		store.put(QpsMonitorConf.TOKEN_KEY, "bad");
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.INVALID_SETTINGS), state());
+		assertTrue(commands.isEmpty());
+	}
+
+	@Test
+	void rerunIsIdempotent() throws Exception {
+		applier.checkPending();
+		int after = commands.size();
+
+		applier.checkPending();
+		applier.retry();
+
+		assertEquals(after, commands.size());
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(1, sql.findAll(Bak.class).size());
+	}
+
+	@Test
+	void failedIsNotRetriedAutomaticallyButRetryWorks() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED));
+
+		applier.checkPending();
+		assertTrue(commands.isEmpty());
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+
+		applier.retry();
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(WITH, Files.readString(main));
+	}
+
+	@Test
+	void interruptedApplyWithLiveBlockRecoversWithoutWriting() throws Exception {
+		Files.writeString(main, WITH);
+		byte[] before = Files.readAllBytes(main);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertNull(applier.pendingReason());
+		assertEquals(1, probeCalls);
+		assertTrue(lockHeld.stream().allMatch(Boolean::booleanValue), lockHeld.toString());
+		assertTrue(commands.isEmpty(), commands.toString());
+		assertArrayEquals(before, Files.readAllBytes(main));
+		assertTrue(backups().isEmpty());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void interruptedApplyWithDeadEndpointStaysPending() throws Exception {
+		Files.writeString(main, WITH);
+		probeOk = false;
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(1, probeCalls);
+		assertTrue(commands.isEmpty(), commands.toString());
+		assertEquals(WITH, Files.readString(main));
+	}
+
+	@Test
+	void backupIncludesEveryConfdFile() throws Exception {
+		Files.writeString(sub.resolveSibling("extra.conf"), "# not generated\n");
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		List<Path> backups = backups();
+		assertEquals(1, backups.size());
+		Path confd = backups.get(0).resolve("conf.d");
+		assertEquals(SUB, Files.readString(confd.resolve("a.conf")));
+		assertEquals("# not generated\n", Files.readString(confd.resolve("extra.conf")));
+		assertEquals(WITHOUT, Files.readString(backups.get(0).resolve("nginx.conf")));
+	}
+
+	@Test
+	void writeAtomicallyKeepsPosixPermissions() throws Exception {
+		assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+		Files.setPosixFilePermissions(main, PosixFilePermissions.fromString("rw-r-----"));
+
+		StatusEndpointApplier.writeAtomically(main, WITH.getBytes(StandardCharsets.UTF_8));
+
+		assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(main)));
+		assertEquals(WITH, Files.readString(main));
+		assertFalse(Files.exists(main.resolveSibling("nginx.conf.nwu-qps.tmp")));
+	}
+
+	@Test
+	void writeAtomicallyWorksWithoutPosixAttributes() throws Exception {
+		StatusEndpointApplier.writeAtomically(main, WITH.getBytes(StandardCharsets.UTF_8));
+
+		assertEquals(WITH, Files.readString(main));
+		assertFalse(Files.exists(main.resolveSibling("nginx.conf.nwu-qps.tmp")));
+	}
+
+	@Test
+	void writeAtomicallyKeepsSymlink() throws Exception {
+		Path real = tmp.resolve("real.conf");
+		Files.writeString(real, WITHOUT);
+		Path link = tmp.resolve("link.conf");
+		try {
+			Files.createSymbolicLink(link, real);
+		} catch (IOException | UnsupportedOperationException e) {
+			assumeTrue(false, "symbolic links are not available here");
+		}
+
+		StatusEndpointApplier.writeAtomically(link, WITH.getBytes(StandardCharsets.UTF_8));
+
+		assertTrue(Files.isSymbolicLink(link));
+		assertEquals(WITH, Files.readString(real));
+	}
+
+	@Test
+	void canBindReportsPortInUse() throws Exception {
+		try (java.net.ServerSocket taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+			assertFalse(StatusEndpointApplier.canBind(taken.getLocalPort()));
+		}
+	}
+}
