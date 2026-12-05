@@ -152,6 +152,22 @@ public class StatusEndpointApplier {
 		}
 	}
 
+	/** 使用者按停用：applied 時移除區塊並 reload；其餘狀態只改成 disabled */
+	public void disable() {
+		synchronized (lock()) {
+			String state = state();
+			if (QpsMonitorConf.DISABLED.equals(state)) {
+				return;
+			}
+			if (!QpsMonitorConf.APPLIED.equals(state)) {
+				pendingReason = null;
+				setState(QpsMonitorConf.DISABLED);
+				return;
+			}
+			transition(false);
+		}
+	}
+
 	/** enable 為 true 時加上監控區塊，false 時移除；必須在 lock() 內呼叫 */
 	void transition(boolean enable) {
 		QpsMonitorConf.Endpoint endpoint = QpsMonitorConf.read(settingService).endpoint();

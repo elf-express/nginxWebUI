@@ -705,4 +705,82 @@ class StatusEndpointApplierTest {
 			assertFalse(StatusEndpointApplier.canBind(taken.getLocalPort()));
 		}
 	}
+
+	@Test
+	void disableRemovesBlock() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("stageTest", "test", "reload"), kinds());
+		assertEquals(WITHOUT, sql.findAll(Bak.class).get(0).getContent());
+		assertEquals(WITH, sql.findAll(OperateLog.class).get(0).getBeforeConf());
+	}
+
+	@Test
+	void disableFromPendingOrFailedOnlySetsState() {
+		applier.disable();
+		assertEquals(QpsMonitorConf.DISABLED, state());
+
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED));
+		applier.disable();
+		assertEquals(QpsMonitorConf.DISABLED, state());
+
+		applier.disable();
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertTrue(commands.isEmpty());
+	}
+
+	@Test
+	void disableWithDiskMismatchLeavesFileAlone() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITHOUT);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertTrue(commands.isEmpty());
+	}
+
+	@Test
+	void disableTestFailureRestoresBlock() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		testExits.add(1);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(WITH, Files.readString(main));
+		assertEquals(List.of("stageTest", "test", "test", "reload"), kinds());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void disableRestoreFailureIsRestoreFailed() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+		Files.writeString(main, WITH);
+		testExits.add(1);
+		testExits.add(1);
+
+		applier.disable();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RESTORE_FAILED), state());
+	}
+
+	@Test
+	void retryReenablesAfterDisable() throws Exception {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.DISABLED);
+
+		applier.checkPending();
+		assertTrue(commands.isEmpty());
+
+		applier.retry();
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(WITH, Files.readString(main));
+	}
 }
