@@ -20,7 +20,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
@@ -114,8 +116,10 @@ public class StatusEndpointApplier {
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
 	private volatile String pendingReason;
-	/** 本次交易驗證端點時執行緒被中斷；交易結束後重新設定中斷旗標。只在 lock() 內存取 */
-	private boolean interruptedDuringVerify;
+	/** 本次交易中執行緒被中斷過；交易結束、狀態寫入後重新設定中斷旗標。只在 lock() 內存取 */
+	private boolean interruptedDuringTransaction;
+	/** 上一次候選比對不符的 key（動作、種類與說明）；比對相符時清掉。只在 lock() 內存取 */
+	private String lastMismatch;
 
 	record Target(String nginxPath, String nginxExe, String nginxDir) {
 	}
@@ -189,12 +193,12 @@ public class StatusEndpointApplier {
 
 	/** enable 為 true 時加上監控區塊，false 時移除；必須在 lock() 內呼叫 */
 	void transition(boolean enable) {
-		interruptedDuringVerify = false;
+		interruptedDuringTransaction = false;
 		try {
 			transitionLocked(enable);
 		} finally {
-			if (interruptedDuringVerify) {
-				interruptedDuringVerify = false;
+			if (interruptedDuringTransaction) {
+				interruptedDuringTransaction = false;
 				Thread.currentThread().interrupt();
 			}
 		}
@@ -274,11 +278,18 @@ public class StatusEndpointApplier {
 			return abort(enable, BUILD_FAILED);
 		}
 		String action = enable ? "apply" : "removal";
-		if (!onlyMonitorBlockDiffers(enable ? candidate : current, enable ? current : candidate, endpoint)) {
-			logger.warn("qps monitor {} stopped before staging: the configurations built with and without the monitor block "
-					+ "differ outside the block", action);
+		Mismatch mismatch = compareBuilds(enable ? candidate : current, enable ? current : candidate, endpoint);
+		if (mismatch.kind() != MismatchKind.NONE) {
+			String message = "qps monitor {} stopped before staging: the configurations built with and without the monitor block "
+					+ "differ ({}: {})";
+			if (shouldWarnMismatch(action + " " + mismatch.kind() + " " + mismatch.detail())) {
+				logger.warn(message, action, mismatch.kind(), mismatch.detail());
+			} else {
+				logger.debug(message, action, mismatch.kind(), mismatch.detail());
+			}
 			return changedOnDisk(enable);
 		}
+		shouldWarnMismatch(null);
 		String staged = stage(target, candidate, endpoint.token());
 		if (staged != null) {
 			return abort(enable, staged);
@@ -464,10 +475,14 @@ public class StatusEndpointApplier {
 	}
 
 	/**
-	 * 本交易改寫過主檔後呼叫；只還原主檔，不動 conf.d。主檔是本交易寫入的內容時寫回備份，已與備份相同時不寫，
+	 * 本交易改寫過主檔後呼叫；只還原主檔，不動 conf.d。先清掉中斷旗標並記在 interruptedDuringTransaction。
+	 * 主檔是本交易寫入的內容時寫回備份，已與備份相同時不寫，
 	 * 兩者皆非（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；主檔是備份內容時接著 -t 與 reload。
 	 */
 	private Restore restore(Target target, Path main, Backup backup, String writtenSha256, String token) {
+		if (Thread.interrupted()) {
+			interruptedDuringTransaction = true;
+		}
 		try {
 			byte[] saved = Files.readAllBytes(backup.file());
 			if (!backup.sha256().equals(sha256(saved))) {
@@ -507,7 +522,7 @@ public class StatusEndpointApplier {
 
 	/**
 	 * 在 verifyWindowMs 內每 verifyIntervalMs 輪詢一次：200、token 相符且能解析才算成功。
-	 * 等待時被中斷就回 false，並記下中斷，交易結束後再設回中斷旗標
+	 * 等待時被中斷就回 false，並記在 interruptedDuringTransaction
 	 */
 	private boolean verify(QpsMonitorConf.Endpoint endpoint) {
 		long deadline = System.nanoTime() + verifyWindowMs * 1_000_000L;
@@ -521,7 +536,7 @@ public class StatusEndpointApplier {
 			try {
 				Thread.sleep(verifyIntervalMs);
 			} catch (InterruptedException e) {
-				interruptedDuringVerify = true;
+				interruptedDuringTransaction = true;
 				return false;
 			}
 		}
@@ -644,19 +659,39 @@ public class StatusEndpointApplier {
 	}
 
 	/**
-	 * 含監控區塊的產生結果（with）與不含的（without）是否只差 QpsMonitorConf.render 產生的那一段：
-	 * 分檔的名稱與內容逐一相同；with 主檔（正規化換行）裡該段只出現一次，首行前與結尾 } 前是同一段 http 層縮排、
-	 * 自成數行，去掉這幾行後與 without 主檔完全相同。區塊有無 CrowdSec 略過設定的兩種寫法都接受。
+	 * 含監控區塊的產生結果（with）與不含的（without）是否只差 QpsMonitorConf.render 產生的那一段；
+	 * 規則見 compareBuilds
 	 */
 	static boolean onlyMonitorBlockDiffers(ConfExt with, ConfExt without, QpsMonitorConf.Endpoint endpoint) {
+		return compareBuilds(with, without, endpoint).kind() == MismatchKind.NONE;
+	}
+
+	/** 候選比對的不符種類：NONE 只差監控區塊，INCOMPLETE 產生結果或端點缺漏，FILES 分檔清單不同，MAIN 主檔在監控區塊以外有差異 */
+	enum MismatchKind {
+		NONE, INCOMPLETE, FILES, MAIN
+	}
+
+	/** 候選比對結果；detail 只含分檔名稱或行號，line 是 MAIN 時第一個差異的行號（從 1 起），其餘為 0 */
+	record Mismatch(MismatchKind kind, String detail, int line) {
+	}
+
+	/**
+	 * 比對 with 與 without：分檔的筆數、順序、名稱與內容要逐一相同；with 主檔（正規化換行）裡 QpsMonitorConf.render 的那一段
+	 * 只出現一次，首行前與結尾 } 前是同一段 http 層縮排、自成數行，去掉這幾行後與 without 主檔完全相同。
+	 * 區塊有無 CrowdSec 略過設定的兩種寫法都接受。主檔不符時，找得到區塊就比對去掉區塊後的內容，
+	 * 找不到就比對整份主檔，回傳第一個不同的行號。
+	 */
+	static Mismatch compareBuilds(ConfExt with, ConfExt without, QpsMonitorConf.Endpoint endpoint) {
 		if (with == null || without == null || with.getConf() == null || without.getConf() == null || endpoint == null) {
-			return false;
+			return new Mismatch(MismatchKind.INCOMPLETE, "a build or the endpoint is missing", 0);
 		}
-		if (!sameFiles(with.getFileList(), without.getFileList())) {
-			return false;
+		String files = fileDifference(with.getFileList(), without.getFileList());
+		if (files != null) {
+			return new Mismatch(MismatchKind.FILES, files, 0);
 		}
 		String withConf = normalize(with.getConf());
 		String withoutConf = normalize(without.getConf());
+		Mismatch outside = null;
 		for (boolean crowdSec : new boolean[] { false, true }) {
 			String rendered = QpsMonitorConf.render(endpoint.port(), endpoint.token(), crowdSec);
 			String body = rendered.substring(0, rendered.length() - 1);
@@ -674,17 +709,65 @@ public class StatusEndpointApplier {
 			if (!withConf.startsWith(closing, end)) {
 				continue;
 			}
-			if ((withConf.substring(0, lineStart) + withConf.substring(end + closing.length())).equals(withoutConf)) {
-				return true;
+			String stripped = withConf.substring(0, lineStart) + withConf.substring(end + closing.length());
+			if (stripped.equals(withoutConf)) {
+				return new Mismatch(MismatchKind.NONE, "", 0);
+			}
+			if (outside == null) {
+				int line = firstDifferentLine(stripped, withoutConf);
+				outside = new Mismatch(MismatchKind.MAIN, "outside the monitor block, first difference at line " + line, line);
 			}
 		}
-		return false;
+		if (outside != null) {
+			return outside;
+		}
+		int line = firstDifferentLine(withConf, withoutConf);
+		return new Mismatch(MismatchKind.MAIN, "monitor block not found as a single http-level block, first difference at line " + line,
+				line);
 	}
 
-	/** 兩份分檔清單的筆數、順序、名稱與內容都相同；null 視為空清單 */
-	private static boolean sameFiles(List<ConfFile> a, List<ConfFile> b) {
-		List<ConfFile> left = a == null ? List.of() : a;
-		List<ConfFile> right = b == null ? List.of() : b;
+	/**
+	 * 兩份分檔清單相同（筆數、順序、名稱與內容）時回 null；不同時回只含檔名的說明：
+	 * 只在 with 或只在 without 的檔名、同名但內容不同的檔名，三者皆無時表示順序或重複項不同。null 清單視為空清單
+	 */
+	private static String fileDifference(List<ConfFile> with, List<ConfFile> without) {
+		List<ConfFile> left = with == null ? List.of() : with;
+		List<ConfFile> right = without == null ? List.of() : without;
+		if (sameFiles(left, right)) {
+			return null;
+		}
+		Map<String, String> leftFiles = byName(left);
+		Map<String, String> rightFiles = byName(right);
+		List<String> onlyWith = new ArrayList<>();
+		List<String> changed = new ArrayList<>();
+		for (Map.Entry<String, String> entry : leftFiles.entrySet()) {
+			if (!rightFiles.containsKey(entry.getKey())) {
+				onlyWith.add(entry.getKey());
+			} else if (!Objects.equals(entry.getValue(), rightFiles.get(entry.getKey()))) {
+				changed.add(entry.getKey());
+			}
+		}
+		List<String> onlyWithout = new ArrayList<>();
+		for (String name : rightFiles.keySet()) {
+			if (!leftFiles.containsKey(name)) {
+				onlyWithout.add(name);
+			}
+		}
+		List<String> parts = new ArrayList<>();
+		if (!onlyWith.isEmpty()) {
+			parts.add("only with block: " + onlyWith);
+		}
+		if (!onlyWithout.isEmpty()) {
+			parts.add("only without block: " + onlyWithout);
+		}
+		if (!changed.isEmpty()) {
+			parts.add("content differs: " + changed);
+		}
+		return parts.isEmpty() ? "file order or duplicate names differ" : String.join("; ", parts);
+	}
+
+	/** 兩份分檔清單的筆數、順序、名稱與內容都相同 */
+	private static boolean sameFiles(List<ConfFile> left, List<ConfFile> right) {
 		if (left.size() != right.size()) {
 			return false;
 		}
@@ -695,6 +778,45 @@ public class StatusEndpointApplier {
 				return false;
 			}
 		}
+		return true;
+	}
+
+	/** 檔名對內容；同名只取第一筆，null 項目與 null 檔名記成 "(unnamed)" */
+	private static Map<String, String> byName(List<ConfFile> files) {
+		Map<String, String> map = new LinkedHashMap<>();
+		for (ConfFile file : files) {
+			String name = file == null || file.getName() == null ? "(unnamed)" : file.getName();
+			map.putIfAbsent(name, file == null ? null : file.getConf());
+		}
+		return map;
+	}
+
+	/** 第一個不同的行號（從 1 起）；兩者相同時回 0 */
+	static int firstDifferentLine(String a, String b) {
+		String[] left = a.split("\n", -1);
+		String[] right = b.split("\n", -1);
+		int common = Math.min(left.length, right.length);
+		for (int i = 0; i < common; i++) {
+			if (!left[i].equals(right[i])) {
+				return i + 1;
+			}
+		}
+		return left.length == right.length ? 0 : common + 1;
+	}
+
+	/**
+	 * 候選比對不符的 key 與上一次記下的不同時回 true 並記下，相同時回 false；
+	 * key 為 null 時清掉記錄並回 false。只在 lock() 內呼叫
+	 */
+	boolean shouldWarnMismatch(String key) {
+		if (key == null) {
+			lastMismatch = null;
+			return false;
+		}
+		if (key.equals(lastMismatch)) {
+			return false;
+		}
+		lastMismatch = key;
 		return true;
 	}
 

@@ -657,7 +657,7 @@ class StatusEndpointApplierTest {
 	}
 
 	@Test
-	void unexpectedErrorDuringWriteRestores() throws Exception {
+	void unexpectedErrorBeforeMainWriteKeepsFileAndSkipsRestore() throws Exception {
 		applier.beforeWrite = () -> {
 			throw new IllegalStateException("boom");
 		};
@@ -731,7 +731,7 @@ class StatusEndpointApplierTest {
 	}
 
 	@Test
-	void disableFromPendingOrFailedOnlySetsState() {
+	void disableWithoutBlockOnDiskOnlySetsState() {
 		applier.disable();
 		assertEquals(QpsMonitorConf.DISABLED, state());
 
@@ -945,6 +945,60 @@ class StatusEndpointApplierTest {
 		assertFalse(StatusEndpointApplier.onlyMonitorBlockDiffers(ext(WITH), extra, ENDPOINT));
 	}
 
+	@Test
+	void compareBuildsClassifiesMismatch() {
+		StatusEndpointApplier.Mismatch same = StatusEndpointApplier.compareBuilds(ext(WITH), ext(WITHOUT), ENDPOINT);
+		assertEquals(StatusEndpointApplier.MismatchKind.NONE, same.kind());
+
+		assertEquals(StatusEndpointApplier.MismatchKind.INCOMPLETE,
+				StatusEndpointApplier.compareBuilds(null, ext(WITHOUT), ENDPOINT).kind());
+
+		ConfExt otherSub = ext(WITH);
+		otherSub.getFileList().get(0).setConf("server {\n    listen 82;\n}");
+		StatusEndpointApplier.Mismatch changed = StatusEndpointApplier.compareBuilds(otherSub, ext(WITHOUT), ENDPOINT);
+		assertEquals(StatusEndpointApplier.MismatchKind.FILES, changed.kind());
+		assertTrue(changed.detail().contains("content differs: [a.conf]"), changed.detail());
+		assertFalse(changed.detail().contains("listen"), changed.detail());
+
+		ConfExt renamed = ext(WITH);
+		renamed.getFileList().get(0).setName("b.conf");
+		StatusEndpointApplier.Mismatch names = StatusEndpointApplier.compareBuilds(renamed, ext(WITHOUT), ENDPOINT);
+		assertEquals(StatusEndpointApplier.MismatchKind.FILES, names.kind());
+		assertTrue(names.detail().contains("only with block: [b.conf]"), names.detail());
+		assertTrue(names.detail().contains("only without block: [a.conf]"), names.detail());
+
+		ConfExt extra = ext(WITH);
+		ConfFile more = new ConfFile();
+		more.setName("crowdsec_http.conf");
+		more.setConf("# crowdsec");
+		extra.getFileList().add(more);
+		StatusEndpointApplier.Mismatch missing = StatusEndpointApplier.compareBuilds(ext(WITH), extra, ENDPOINT);
+		assertEquals(StatusEndpointApplier.MismatchKind.FILES, missing.kind());
+		assertTrue(missing.detail().contains("only without block: [crowdsec_http.conf]"), missing.detail());
+
+		StatusEndpointApplier.Mismatch outside = StatusEndpointApplier.compareBuilds(ext(WITH.replace(LISTEN, "")), ext(WITHOUT), ENDPOINT);
+		assertEquals(StatusEndpointApplier.MismatchKind.MAIN, outside.kind());
+		assertEquals(3, outside.line());
+		assertFalse(outside.detail().contains(TOKEN), outside.detail());
+		assertFalse(outside.detail().contains("listen"), outside.detail());
+
+		StatusEndpointApplier.Mismatch noBlock = StatusEndpointApplier.compareBuilds(ext(WITH), ext(WITHOUT),
+				new QpsMonitorConf.Endpoint(18082, TOKEN));
+		assertEquals(StatusEndpointApplier.MismatchKind.MAIN, noBlock.kind());
+		assertEquals(5, noBlock.line());
+		assertFalse(noBlock.detail().contains(TOKEN), noBlock.detail());
+	}
+
+	@Test
+	void sameMismatchInARowWarnsOnce() {
+		assertTrue(applier.shouldWarnMismatch("apply FILES a.conf"));
+		assertFalse(applier.shouldWarnMismatch("apply FILES a.conf"));
+		assertTrue(applier.shouldWarnMismatch("apply MAIN line 3"));
+		assertFalse(applier.shouldWarnMismatch("apply MAIN line 3"));
+		assertFalse(applier.shouldWarnMismatch(null));
+		assertTrue(applier.shouldWarnMismatch("apply MAIN line 3"));
+	}
+
 	/** 依 qpsMonitor 回傳不同的產生結果 */
 	void builds(ConfExt with, ConfExt without) {
 		applier.confService = new ConfService() {
@@ -1054,6 +1108,74 @@ class StatusEndpointApplierTest {
 		assertTrue(interrupted, "interrupt flag must be kept");
 		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
 		assertEquals(1, probeCalls);
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+	}
+
+	/** 執行交易並回傳交易結束時執行緒是否帶著中斷旗標；同時清掉旗標 */
+	boolean checkPendingAndClearInterrupt() {
+		boolean interrupted;
+		try {
+			applier.checkPending();
+		} finally {
+			interrupted = Thread.interrupted();
+		}
+		return interrupted;
+	}
+
+	@Test
+	void interruptDuringProbeStillRestoresAndKeepsFlag() throws Exception {
+		probeOk = false;
+		java.util.function.BiFunction<Integer, String, DashboardStatusClient.Probe> base = applier.probe;
+		applier.probe = (port, token) -> {
+			DashboardStatusClient.Probe result = base.apply(port, token);
+			Thread.currentThread().interrupt();
+			return result;
+		};
+
+		boolean interrupted = checkPendingAndClearInterrupt();
+
+		assertTrue(interrupted, "interrupt flag must be kept");
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+	}
+
+	/** 第一次執行指定種類的指令時中斷目前執行緒並回傳失敗，之後照常執行 */
+	void interruptOnFirst(String kind) {
+		CommandRunner base = applier.runner;
+		boolean[] done = { false };
+		applier.runner = (cmd, timeoutMs) -> {
+			if (!done[0] && kind.equals(kind(cmd))) {
+				done[0] = true;
+				commands.add(List.copyOf(cmd));
+				Thread.currentThread().interrupt();
+				return new CommandRunner.Result(-1, "interrupted");
+			}
+			return base.run(cmd, timeoutMs);
+		};
+	}
+
+	@Test
+	void interruptDuringLiveTestStillRestoresAndKeepsFlag() throws Exception {
+		interruptOnFirst("test");
+
+		boolean interrupted = checkPendingAndClearInterrupt();
+
+		assertTrue(interrupted, "interrupt flag must be kept");
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.TEST_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "test", "reload"), kinds());
+	}
+
+	@Test
+	void interruptDuringReloadStillRestoresAndKeepsFlag() throws Exception {
+		interruptOnFirst("reload");
+
+		boolean interrupted = checkPendingAndClearInterrupt();
+
+		assertTrue(interrupted, "interrupt flag must be kept");
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RELOAD_FAILED), state());
 		assertEquals(WITHOUT, Files.readString(main));
 		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
 	}

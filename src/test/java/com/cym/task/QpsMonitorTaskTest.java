@@ -20,21 +20,19 @@ import com.cym.service.StatusEndpointApplier;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** QPS 監控排程（E-485）：第一次觸發起 60 秒後才處理 pending，例外不往外丟 */
+/** QPS 監控排程（E-485）：第一次觸發不處理 pending，之後每次都處理；例外不往外丟 */
 class QpsMonitorTaskTest {
 	private static final String TOKEN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456";
 
-	/** 讓 task 越過啟動延遲：先在時間 0 觸發一次，再把時鐘撥到延遲結束 */
-	private static void pastGrace(QpsMonitorTask task) {
-		long[] now = { 0L };
-		task.nowMs = () -> now[0];
+	/** 讓 task 越過第一次觸發 */
+	private static void pastFirstTrigger(QpsMonitorTask task) {
 		task.applyPending();
-		now[0] = QpsMonitorTask.STARTUP_GRACE_MS;
 	}
 
 	@Test
-	void applyPendingWaitsForGraceFromFirstTrigger() {
+	void applyPendingSkipsOnlyFirstTrigger() {
 		int[] calls = { 0 };
+		int[] ticks = { 0 };
 		QpsMonitorTask task = new QpsMonitorTask();
 		task.statusEndpointApplier = new StatusEndpointApplier() {
 			@Override
@@ -42,23 +40,27 @@ class QpsMonitorTaskTest {
 				calls[0]++;
 			}
 		};
-		long[] now = { 3_600_000L };
-		task.nowMs = () -> now[0];
+		task.dashboardQpsCollector = new DashboardQpsCollector() {
+			@Override
+			public void tick() {
+				ticks[0]++;
+			}
+		};
+
+		task.sample();
+		assertEquals(1, ticks[0], "sample runs before the first applyPending trigger");
 
 		task.applyPending();
-		assertEquals(0, calls[0], "first trigger never applies, however long the JVM has been up");
+		assertEquals(0, calls[0], "first trigger never applies");
 
-		now[0] += QpsMonitorTask.STARTUP_GRACE_MS - 1;
 		task.applyPending();
-		assertEquals(0, calls[0]);
+		assertEquals(1, calls[0], "second trigger applies right away");
 
-		now[0] += 1;
-		task.applyPending();
-		assertEquals(1, calls[0]);
-
-		now[0] += 60_000L;
 		task.applyPending();
 		assertEquals(2, calls[0]);
+
+		task.sample();
+		assertEquals(2, ticks[0]);
 	}
 
 	@Test
@@ -76,7 +78,7 @@ class QpsMonitorTaskTest {
 				throw new IllegalStateException("boom");
 			}
 		};
-		pastGrace(task);
+		pastFirstTrigger(task);
 
 		assertDoesNotThrow(task::applyPending);
 		assertDoesNotThrow(task::sample);
@@ -139,7 +141,7 @@ class QpsMonitorTaskTest {
 		QpsMonitorTask task = new QpsMonitorTask();
 		task.statusEndpointApplier = applier;
 		task.dashboardQpsCollector = collector;
-		pastGrace(task);
+		pastFirstTrigger(task);
 		Thread apply = new Thread(task::applyPending);
 		apply.start();
 		try {
