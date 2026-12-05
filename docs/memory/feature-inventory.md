@@ -50,7 +50,7 @@ Stream 連線數限制模板用 zone 名 `s_conn_perip`（不可與 HTTP 的 `co
 
 **首頁全站 QPS（E-485）：** 本機 nginx `stub_status` 每 5 秒取樣，顯示近 60 秒速率與 15 分鐘趨勢（看遠端節點時只顯示提示）。
 主設定檔 http 區塊尾端多一個只綁 `127.0.0.1` 的監控 server（預設埠 18081，`StatusEndpointApplier` 套用／移除）；
-升級後每分鐘檢查一次，「磁碟主檔等於產生結果」時自動套用並 reload，否則留在 pending，等使用者替換後再自動套用；
+升級後每分鐘檢查一次，「磁碟主檔等於產生結果」時自動套用並 reload，否則留在 pending；使用者按「替換文件」後即使沒按「重新裝載」，約一分鐘內也會自動套用並 reload，尚未 reload 的變更會一起生效；
 首頁可停用／重試。設定鍵 `qpsMonitorState`（`pending`／`applying`／`applied`／`failed:<原因>`／`disabled`）·
 `qpsMonitorToken` · `qpsMonitorPort`（目前沒有改埠的 UI）；套用前的主檔與 conf.d 備份在 home 目錄的 `bak-qps/`，不會自動刪除。
 已知限制：套用後該埠是 nginx 啟動時要 bind 的埠，非 Docker 環境若被其他程式占用，nginx 會起不來，可改 `qpsMonitorPort`。
