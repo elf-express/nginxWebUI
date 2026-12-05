@@ -7,7 +7,7 @@
 **模板自動套用多選標籤**（`Template.def` 經 `TemplateDefUtils`：`http`/`server`/`server1`/`server2`/`stream`/`location`/`upstream`）·
 IP/DenyAllow 標籤化 · 編輯模式 · conf 錯誤診斷 · 語言切換（國旗 SVG）· 品牌 logo 上傳 + header 200×60 對齊 ·
 HTTP 參數面板 phase 2/3：三態啟用模式 + nginx 模組可用性過濾（specs 28–31；5.2.7 起面板移至 http 參數配置頁 ——
-全域設定歸全域頁，server 精靈只留逐站步驟①Location ②server 參數）。
+全域設定歸全域頁，server 精靈只留逐站步驟①Location ②server 參數）。 **AI 協助修正 nginx 設定（E-383）**：生成 conf 頁 `nginx -t` 失敗時交給內網 OpenAI 相容服務，右側面板顯示改前／改後並可寫回；見 [docs/ai-conf-fix.md](../ai-conf-fix.md)。
 
 **Accessibility（Wave 1/2 稽核，持續中）：** 全站偽連結 `<a href="javascript:">` → `<button>` 遷移
 （header、sidebar、表格操作、modal、captcha）· 語意地標（`<nav>` sidebar、關鍵頁 `<h1>`）· icon 按鈕 `aria-label`。
