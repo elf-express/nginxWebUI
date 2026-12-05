@@ -56,6 +56,8 @@ $(function() {
 		}
 	});
 
+	loadAiSetting();
+
 })
 
 
@@ -394,3 +396,72 @@ function permission(id) {
 
 }
 */
+
+
+// ── AI 設定（E-383）：金鑰只回有沒有設定，留空存檔代表不變 ──
+function aiText(value) {
+	return $('<div>').text(value == null ? '' : String(value)).html();
+}
+
+function loadAiSetting() {
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/admin/getAiSetting',
+		dataType: 'json',
+		success: function(data) {
+			if (!data.success) {
+				return;
+			}
+			var s = data.obj;
+			$("#aiBaseUrl").val(s.baseUrl || '');
+			$("#aiModel").val(s.model || '');
+			$("#aiTimeout").val(s.timeoutSeconds);
+			$("#aiApiKey").val('');
+			$("#aiClearKey").prop('checked', false);
+			$("#aiApiKeyState").text(s.hasApiKey ? aiStr.apiKeySet : aiStr.apiKeyUnset);
+		}
+	});
+}
+
+function saveAiSetting() {
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/admin/updateAiSetting',
+		data: {
+			baseUrl: $("#aiBaseUrl").val(),
+			model: $("#aiModel").val(),
+			apiKey: $("#aiApiKey").val(),
+			timeoutSeconds: $("#aiTimeout").val(),
+			clearApiKey: $("#aiClearKey").prop('checked')
+		},
+		dataType: 'json',
+		success: function(data) {
+			if (data.success) {
+				layer.msg(aiStr.saved);
+				loadAiSetting();
+			} else {
+				layer.alert(aiText(data.msg));
+			}
+		},
+		error: function() {
+			layer.alert(commonStr.errorInfo);
+		}
+	});
+}
+
+function testAi() {
+	showLoad();
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/admin/testAi',
+		dataType: 'json',
+		success: function(data) {
+			closeLoad();
+			layer.alert(data.success ? aiStr.testOk.replace('{0}', aiText(data.obj)) : aiText(data.msg));
+		},
+		error: function() {
+			closeLoad();
+			layer.alert(commonStr.errorInfo);
+		}
+	});
+}
