@@ -6,4 +6,5 @@
 #adminShellApp .shell-ai { padding: 1rem; min-width: 0; }
 body[data-admin-shell=active] .layui-body { top: var(--admin-shell-top); left: var(--admin-shell-left); right: var(--admin-shell-right); padding-bottom: 0; overflow-x: hidden; overflow-x: clip; }
 body[data-admin-shell=active] .layui-body > * { overflow-x: auto; }
+body[data-admin-shell=active] #specsnap-fab { top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; }
 body[data-admin-shell=active] .layui-body > :only-child { min-height: 100%; box-sizing: border-box; }

@@ -68,6 +68,30 @@ async function bodyBox(page) {
   });
 }
 
+/** header 內可見項目與浮動量測按鈕之間互相重疊、或超出視窗右緣的項目 */
+async function headerCollisions(page) {
+  await page.locator('#specsnap-fab').waitFor({ state: 'attached' });
+  return page.evaluate(() => {
+    const header = document.querySelector('#adminShellApp header');
+    const items = [...header.children].flatMap((el) => (el.classList.contains('shell-header-details') ? [...el.children] : [el]));
+    items.push(document.getElementById('specsnap-fab'));
+    const boxes = items.filter((el) => el.getClientRects().length > 0).map((el) => ({
+      name: el.id || el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName,
+      r: el.getBoundingClientRect(),
+    }));
+    const hits = [];
+    for (let i = 0; i < boxes.length; i++) {
+      const a = boxes[i];
+      if (a.r.right > window.innerWidth + 1) hits.push(`${a.name} overflows`);
+      for (let j = i + 1; j < boxes.length; j++) {
+        const b = boxes[j];
+        if (a.r.left < b.r.right - 1 && b.r.left < a.r.right - 1 && a.r.top < b.r.bottom - 1 && b.r.top < a.r.bottom - 1) hits.push(`${a.name} x ${b.name}`);
+      }
+    }
+    return hits;
+  });
+}
+
 /** 外框自身（header、側欄、Drawer）最右緣，不含頁面內容 */
 async function shellRight(page) {
   return page.locator('#adminShellApp').evaluate((root) => Math.max(0, ...Array.from(root.querySelectorAll('*'))
@@ -150,6 +174,7 @@ test.describe('Vue 後台外框', () => {
             expect(box.pageWidth, label).toBeLessThanOrEqual(width);
             const header = page.locator('#adminShellApp header');
             expect(Math.round((await header.boundingBox()).height), label).toBe(60);
+            expect(await headerCollisions(page), label).toEqual([]);
             await expect(header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }), label).toBeVisible();
             await expect(header.getByRole('button', { name: m['shellStr.toggleRight'], exact: true }), label).toBeVisible();
             await expect(header.getByRole('button', { name: startsWith(m['commonStr.changeLang']) }), label).toBeVisible();
