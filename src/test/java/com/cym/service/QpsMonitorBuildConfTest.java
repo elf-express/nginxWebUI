@@ -20,6 +20,7 @@ import com.cym.ext.ConfExt;
 import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Server;
+import com.cym.model.Stream;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.utils.CrowdSecCredentials;
 
@@ -45,6 +46,7 @@ class QpsMonitorBuildConfTest {
 	Path tmp;
 
 	private ConfService conf;
+	private InMemorySqlHelper sql;
 	private final Map<String, String> env = new HashMap<>();
 	private final Map<String, String> settings = new HashMap<>();
 	private final Set<String> modules = new HashSet<>(Set.of("ndk_http_module", "ngx_http_lua_module"));
@@ -60,7 +62,7 @@ class QpsMonitorBuildConfTest {
 		HomeConfig homeConfig = new HomeConfig();
 		homeConfig.home = home;
 
-		InMemorySqlHelper sql = new InMemorySqlHelper();
+		sql = new InMemorySqlHelper();
 		SettingService settingService = new SettingService() {
 			@Override
 			public String get(String key) {
@@ -202,6 +204,48 @@ class QpsMonitorBuildConfTest {
 
 		assertTrue(main.contains("include conf.d/crowdsec_http.conf;"), main);
 		assertTrue(main.contains("            access_by_lua_block {\n                return\n            }\n"), main);
+	}
+
+	@Test
+	void missingStateHasNoBlock() {
+		assertNull(settings.get(QpsMonitorConf.STATE_KEY));
+
+		assertFalse(conf.buildConf(false, false).getConf().contains("__nginxwebui_status"));
+		assertFalse(conf.buildConf(true, false).getConf().contains("__nginxwebui_status"));
+	}
+
+	@Test
+	void repeatedBuildsAreIdentical() {
+		settings.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+
+		for (boolean decompose : new boolean[] { false, true }) {
+			String first = conf.buildConf(decompose, false).getConf();
+			String second = conf.buildConf(decompose, false).getConf();
+
+			assertTrue(first.contains(BLOCK), first);
+			assertEquals(first, second, "decompose " + decompose);
+		}
+	}
+
+	@Test
+	void streamConfigKeepsBlockAtEndOfHttpOnly() {
+		Stream stream = new Stream();
+		stream.setName("proxy_timeout");
+		stream.setValue("30s");
+		stream.setSeq(1L);
+		sql.insertOrUpdate(stream);
+		settings.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLIED);
+
+		String main = conf.buildConf(false, false).getConf();
+
+		int block = main.indexOf(BLOCK);
+		int streamStart = main.indexOf("stream {");
+		assertTrue(block >= 0, main);
+		assertTrue(streamStart >= 0, main);
+		assertTrue(main.contains("proxy_timeout 30s;"), main);
+		assertTrue(block + BLOCK.length() <= streamStart, main);
+		assertFalse(main.substring(streamStart).contains(QpsMonitorConf.PATH), main);
+		assertEquals(main.indexOf(QpsMonitorConf.PATH), main.lastIndexOf(QpsMonitorConf.PATH), main);
 	}
 
 	@Test

@@ -55,19 +55,25 @@ public final class QpsMonitorConf {
 
 	/** 埠須在 1024–65535，token 只能是 32–128 個 URL-safe 字元；不合法回 null */
 	public static Endpoint endpoint(String port, String token) {
-		if (port == null || token == null || !TOKEN.matcher(token).matches()) {
+		if (token == null || !TOKEN.matcher(token).matches()) {
 			return null;
+		}
+		int value = parsePort(port);
+		return value < 0 ? null : new Endpoint(value, token);
+	}
+
+	/** 解析埠，須為 1024–65535 的整數；不合法回 -1 */
+	private static int parsePort(String port) {
+		if (port == null) {
+			return -1;
 		}
 		int value;
 		try {
 			value = Integer.parseInt(port.trim());
 		} catch (NumberFormatException e) {
-			return null;
+			return -1;
 		}
-		if (value < 1024 || value > 65535) {
-			return null;
-		}
-		return new Endpoint(value, token);
+		return value < 1024 || value > 65535 ? -1 : value;
 	}
 
 	/** 產生設定時是否帶監控區塊 */
@@ -127,7 +133,7 @@ public final class QpsMonitorConf {
 	}
 
 	/**
-	 * 啟動時呼叫。qpsMonitorState 沒有值時補 token 與埠，最後寫 pending；
+	 * 啟動時呼叫。qpsMonitorState 沒有值時補上缺少或不合法的 token 與埠，最後寫 pending；
 	 * 已有值就不再初始化，只把上次中斷的 applying 退回 pending。
 	 * 中斷時區塊若已寫進主檔，由 StatusEndpointApplier 的 enable 預檢驗證端點後直接記 applied。
 	 */
@@ -138,7 +144,7 @@ public final class QpsMonitorConf {
 			if (token == null || !TOKEN.matcher(token).matches()) {
 				settingService.set(TOKEN_KEY, AdminCsrfGuard.newToken());
 			}
-			if (settingService.get(PORT_KEY) == null) {
+			if (parsePort(settingService.get(PORT_KEY)) < 0) {
 				settingService.set(PORT_KEY, String.valueOf(DEFAULT_PORT));
 			}
 			settingService.set(STATE_KEY, PENDING);

@@ -69,6 +69,45 @@ class QpsMonitorConfTest {
 	}
 
 	@Test
+	void migrateReplacesInvalidPort() {
+		for (String bad : new String[] { "80", "1023", "65536", "abc", " " }) {
+			store.clear();
+			store.put(QpsMonitorConf.PORT_KEY, bad);
+
+			QpsMonitorConf.migrate(settings);
+
+			assertEquals("18081", store.get(QpsMonitorConf.PORT_KEY), "port " + bad);
+		}
+	}
+
+	@Test
+	void migrateLeavesPendingStateUntouched() {
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.PENDING);
+		store.put(QpsMonitorConf.TOKEN_KEY, TOKEN);
+		store.put(QpsMonitorConf.PORT_KEY, "19000");
+
+		QpsMonitorConf.migrate(settings);
+
+		assertEquals(QpsMonitorConf.PENDING, store.get(QpsMonitorConf.STATE_KEY));
+		assertEquals(TOKEN, store.get(QpsMonitorConf.TOKEN_KEY));
+		assertEquals("19000", store.get(QpsMonitorConf.PORT_KEY));
+	}
+
+	@Test
+	void endpointBoundaries() {
+		assertEquals(1024, QpsMonitorConf.endpoint("1024", TOKEN).port());
+		assertEquals(65535, QpsMonitorConf.endpoint("65535", TOKEN).port());
+		assertNull(QpsMonitorConf.endpoint("1023", TOKEN));
+		assertNull(QpsMonitorConf.endpoint("65536", TOKEN));
+
+		assertNotNull(QpsMonitorConf.endpoint("18081", "a".repeat(32)));
+		assertNotNull(QpsMonitorConf.endpoint("18081", "a".repeat(128)));
+		assertNull(QpsMonitorConf.endpoint("18081", "a".repeat(31)));
+		assertNull(QpsMonitorConf.endpoint("18081", "a".repeat(129)));
+		assertNull(QpsMonitorConf.endpoint("18081", TOKEN + "\n"));
+	}
+
+	@Test
 	void interruptedApplyGoesBackToPending() {
 		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.APPLYING);
 		QpsMonitorConf.migrate(settings);
