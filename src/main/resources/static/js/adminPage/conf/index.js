@@ -131,7 +131,7 @@ function replace() {
 }
 
 
-function loadConf() {
+function loadConf(done) {
 	$.ajax({
 		type: 'POST',
 		url: ctx + '/adminPage/conf/loadConf',
@@ -158,6 +158,9 @@ function loadConf() {
 				$(".sub").each(function() {
 					$(this).parent().hide();
 				});
+				if (typeof done === 'function') {
+					done();
+				}
 			} else {
 				layer.alert(data.msg);
 			}
@@ -235,6 +238,48 @@ function check() {
 	var json = buildJson();
 
 	showLoad();
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/conf/checkDetail',
+		data: {
+			nginxPath: $("#nginxPath").val(),
+			nginxExe: $("#nginxExe").val(),
+			nginxDir: $("#nginxDir").val(),
+			json: JSON.stringify(json)
+		},
+		dataType: 'json',
+		success: function(data) {
+			if (!data.success || !data.obj || typeof data.obj.passed !== 'boolean') {
+				// 舊版遠端節點沒有 checkDetail：退回舊的 check
+				checkLegacy(json);
+				return;
+			}
+			closeLoad();
+			var showAi = !data.obj.passed && aiFixAvailable();
+			var content = parseNginxErrors(data.obj.html);
+			if (showAi) {
+				content += '<div style="margin-top:10px;"><button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="aiFixBtn">' + aiStr.fixButton + '</button></div>';
+			}
+			layer.open({
+				type: 0,
+				area: ['810px', '500px'],
+				content: content,
+				success: function(layero, index) {
+					$(layero).find('#aiFixBtn').on('click', function() {
+						layer.close(index);
+						requestAiFix();
+					});
+				}
+			});
+		},
+		error: function() {
+			checkLegacy(json);
+		}
+	});
+}
+
+/** 原本的 check 流程（回應只有 HTML），給舊版遠端節點用 */
+function checkLegacy(json) {
 	$.ajax({
 		type: 'POST',
 		url: ctx + '/adminPage/conf/check',
@@ -689,3 +734,61 @@ function escapeHtml(str) {
 		.replace(/>/g, '&gt;')
 		.replace(/"/g, '&quot;');
 }
+
+// ── AI 修正（E-383）：右側面板可用且已設定 AI 時，檢查失敗的彈窗多一個按鈕 ──
+var AI_FIX_EVENT = 'nwu:ai-conf-fix';
+var AI_APPLY_EVENT = 'nwu:ai-conf-apply';
+
+function aiFixAvailable() {
+	return window.__nwuAiFixReady === true;
+}
+
+function requestAiFix() {
+	window.dispatchEvent(new CustomEvent(AI_FIX_EVENT, {
+		detail: { json: JSON.stringify(buildJson()), editMode: isEditMode }
+	}));
+}
+
+/** 把 text 中起始於第 line 行的那一處 original 換成 replacement；該行沒有就換第一處 */
+function replaceAtLine(text, original, replacement, line) {
+	var first = text.indexOf(original);
+	var index = first;
+	for (var i = first; i >= 0; i = text.indexOf(original, i + 1)) {
+		if (text.substring(0, i).split('\n').length === line) {
+			index = i;
+			break;
+		}
+	}
+	if (index < 0) {
+		return text;
+	}
+	return text.substring(0, index) + replacement + text.substring(index + original.length);
+}
+
+function applyAiFix(detail) {
+	if (!detail || typeof detail.original !== 'string' || typeof detail.replacement !== 'string') {
+		return;
+	}
+	if (detail.writtenBack) {
+		// 已寫回資料庫：重新產生設定再檢查
+		loadConf(function() {
+			check();
+		});
+		return;
+	}
+	if (detail.main) {
+		cmLeft.setValue(replaceAtLine(cmLeft.getValue(), detail.original, detail.replacement, detail.line));
+	} else {
+		$("input[name='subName']").each(function(i) {
+			if ($(this).val() === detail.file) {
+				var area = $("textarea[name='subContent']").eq(i);
+				area.val(replaceAtLine(area.val(), detail.original, detail.replacement, detail.line));
+			}
+		});
+	}
+	check();
+}
+
+window.addEventListener(AI_APPLY_EVENT, function(event) {
+	applyAiFix(event.detail);
+});
