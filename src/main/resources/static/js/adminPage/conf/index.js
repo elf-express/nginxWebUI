@@ -749,14 +749,15 @@ function requestAiFix() {
 	}));
 }
 
-/** 把 text 中起始於第 line 行的那一處 original 換成 replacement；該行沒有就換第一處 */
+/** 把 text 中起始於 line 行最近的那一處 original 換成 replacement；找不到 original 就原樣回傳 */
 function replaceAtLine(text, original, replacement, line) {
-	var first = text.indexOf(original);
-	var index = first;
-	for (var i = first; i >= 0; i = text.indexOf(original, i + 1)) {
-		if (text.substring(0, i).split('\n').length === line) {
+	var index = -1;
+	var best = -1;
+	for (var i = text.indexOf(original); i >= 0; i = text.indexOf(original, i + 1)) {
+		var distance = Math.abs(text.substring(0, i).split('\n').length - line);
+		if (best < 0 || distance < best) {
+			best = distance;
 			index = i;
-			break;
 		}
 	}
 	if (index < 0) {
@@ -776,15 +777,30 @@ function applyAiFix(detail) {
 		});
 		return;
 	}
+	var changed = false;
 	if (detail.main) {
-		cmLeft.setValue(replaceAtLine(cmLeft.getValue(), detail.original, detail.replacement, detail.line));
+		var before = cmLeft.getValue();
+		var after = replaceAtLine(before, detail.original, detail.replacement, detail.line);
+		if (after !== before) {
+			cmLeft.setValue(after);
+			changed = true;
+		}
 	} else {
 		$("input[name='subName']").each(function(i) {
 			if ($(this).val() === detail.file) {
 				var area = $("textarea[name='subContent']").eq(i);
-				area.val(replaceAtLine(area.val(), detail.original, detail.replacement, detail.line));
+				var oldText = area.val();
+				var newText = replaceAtLine(oldText, detail.original, detail.replacement, detail.line);
+				if (newText !== oldText) {
+					area.val(newText);
+					changed = true;
+				}
 			}
 		});
+	}
+	if (!changed) {
+		layer.alert(aiStr.applyNotFound);
+		return;
 	}
 	check();
 }

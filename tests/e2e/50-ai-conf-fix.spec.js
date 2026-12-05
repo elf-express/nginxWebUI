@@ -57,7 +57,7 @@ function watchRequests(page) {
   page.on('request', (r) => {
     const p = new URL(r.url()).pathname;
     if (p.startsWith('/adminPage/ai/') && !p.endsWith('/status')) seen.ai.push(p);
-    if (/\/reload$/.test(p)) seen.reload.push(p);
+    if (/\/(reload|runCmd)$/.test(p)) seen.reload.push(p);
   });
   return seen;
 }
@@ -119,12 +119,12 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     reloads = [];
-    page.on('request', (r) => { if (/\/reload$/.test(new URL(r.url()).pathname)) reloads.push(r.url()); });
+    page.on('request', (r) => { if (/\/(reload|runCmd)$/.test(new URL(r.url()).pathname)) reloads.push(r.url()); });
     await login(page);
   });
 
   test.afterEach(async () => {
-    expect(reloads, '任何情況都不得呼叫 reload').toEqual([]);
+    expect(reloads, '任何情況都不得呼叫 reload 或 runCmd').toEqual([]);
   });
 
   test('一般模式：顯示改前改後，套用前編輯器與資料庫不變，套用後寫回並自動重新檢查', async ({ page }) => {
@@ -178,6 +178,32 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     expect(await page.evaluate(() => replaceAtLine('a;\nlisten 80;\nb;\nlisten 80;\n', 'listen 80;', 'listen 81;', 4))).toBe('a;\nlisten 80;\nb;\nlisten 81;\n');
     expect(await page.evaluate(() => replaceAtLine('listen 80;\n', 'listen 80;', 'listen 81;', 9))).toBe('listen 81;\n');
     expect(await page.evaluate(() => replaceAtLine('nothing\n', 'listen 80;', 'listen 81;', 1))).toBe('nothing\n');
+    // 該行沒有時，改最接近那一行的那一處（不是第一處）
+    const far = 'listen 80;\nx;\ny;\nz;\nw;\nlisten 80;\n';
+    expect(await page.evaluate((t) => replaceAtLine(t, 'listen 80;', 'listen 81;', 7), far)).toBe('listen 80;\nx;\ny;\nz;\nw;\nlisten 81;\n');
+    expect(await page.evaluate((t) => replaceAtLine(t, 'listen 80;', 'listen 81;', 2), far)).toBe('listen 81;\nx;\ny;\nz;\nw;\nlisten 80;\n');
+  });
+
+  test('套用時找不到要改的內容：顯示提示，不改編輯器，也不重新檢查', async ({ page }) => {
+    const m = await messages(page);
+    let checks = 0;
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/conf/checkDetail') checks++; });
+    await openConf(page);
+    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
+    const editorBefore = await page.evaluate(() => cmLeft.getValue());
+    const apply = (detail) => page.evaluate((d) => window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail: d })), detail);
+    const alertBox = page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content').last();
+
+    await apply({ main: true, file: 'nginx.conf', line: 1, original: 'no_such_text_383;', replacement: 'x;', writtenBack: false });
+    await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
+    await page.evaluate(() => layer.closeAll());
+    await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg)')).toHaveCount(0);
+
+    await apply({ main: false, file: 'no-such-file.conf', line: 1, original: BROKEN, replacement: FIXED, writtenBack: false });
+    await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
+
+    expect(await page.evaluate(() => cmLeft.getValue())).toBe(editorBefore);
+    expect(checks).toBe(0);
   });
 
   test('舊版遠端沒有 checkDetail 與 ai/status：退回舊 check，面板維持尚未啟用', async ({ page }) => {
