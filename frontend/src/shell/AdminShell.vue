@@ -6,17 +6,20 @@ import { loadLocalType } from './api'
 import { useShellState } from './state'
 import ShellHeader from './ShellHeader.vue'
 import ShellMenu from './ShellMenu.vue'
-import AiPlaceholder from './AiPlaceholder.vue'
+import AiPanel from './AiPanel.vue'
+import { installAiBridge, setReady } from './ai/bridge'
+import { loadStatus, startFix } from './ai/store'
 import type { ShellBootData } from './types'
 import './shell.css'
 
 defineProps<{ data: ShellBootData }>()
-const { leftCollapsed, rightCollapsed, leftDrawerOpen, rightDrawerOpen, isMobile, isNarrow, layout, toggleLeft, toggleRight } = useShellState()
+const { leftCollapsed, rightCollapsed, leftDrawerOpen, rightDrawerOpen, isMobile, isNarrow, layout, toggleLeft, toggleRight, showRight } = useShellState()
 const localType = ref('')
 const localTypeError = ref(false)
 const { token } = theme.useToken()
 let leftTrigger: HTMLElement | null = null
 let rightTrigger: HTMLElement | null = null
+let uninstallAi: (() => void) | null = null
 const activeDrawer = computed(() => leftDrawerOpen.value ? 'left' : rightDrawerOpen.value ? 'right' : null)
 const activePath = window.location.pathname
 function triggerFor(label: string): HTMLElement | null {
@@ -31,6 +34,11 @@ function openRight(): void {
   if (isNarrow.value && rightDrawerOpen.value) { closeRight(); return }
   if (isNarrow.value && !rightDrawerOpen.value) rightTrigger = triggerFor(t('shellStr.toggleRight'))
   toggleRight()
+}
+function showAiPanel(): void {
+  const active = document.activeElement
+  if (isNarrow.value && !rightDrawerOpen.value && active instanceof HTMLElement && active !== document.body) rightTrigger = active
+  showRight()
 }
 function closeLeft(): void { if (!leftDrawerOpen.value) return; leftDrawerOpen.value = false; void nextTick(() => leftTrigger?.focus()) }
 function closeRight(): void { if (!rightDrawerOpen.value) return; rightDrawerOpen.value = false; void nextTick(() => rightTrigger?.focus()) }
@@ -61,7 +69,12 @@ async function reloadLocalType(): Promise<void> {
   localTypeError.value = false
   try { localType.value = await loadLocalType() } catch { localTypeError.value = true }
 }
-onMounted(() => { document.addEventListener('keydown', trapFocus, true); void reloadLocalType() })
+onMounted(() => {
+  document.addEventListener('keydown', trapFocus, true)
+  void reloadLocalType()
+  uninstallAi = installAiBridge((request) => { showAiPanel(); void startFix(request) })
+  void loadStatus().then((configured) => { if (uninstallAi) setReady(configured) })
+})
 watchEffect(() => {
   document.body.style.setProperty('--admin-shell-top', `${layout.value.top}px`)
   document.body.style.setProperty('--admin-shell-left', `${layout.value.left}px`)
@@ -69,6 +82,8 @@ watchEffect(() => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', trapFocus, true)
+  uninstallAi?.()
+  uninstallAi = null
   for (const key of ['--admin-shell-top', '--admin-shell-left', '--admin-shell-right']) document.body.style.removeProperty(key)
 })
 </script>
@@ -83,7 +98,7 @@ onBeforeUnmount(() => {
       <ShellMenu :groups="data.groups" :active-path="activePath" :collapsed="false" :local-type="localType" />
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </Drawer>
-    <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPlaceholder /></LayoutSider>
-    <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.aiPanel')" :get-container="false" :keyboard="true" @close="closeRight"><AiPlaceholder /></Drawer>
+    <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPanel :ctx="data.ctx" /></LayoutSider>
+    <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.aiPanel')" :get-container="false" :keyboard="true" @close="closeRight"><AiPanel :ctx="data.ctx" /></Drawer>
   </Layout>
 </template>

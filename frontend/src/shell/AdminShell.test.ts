@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminShell from './AdminShell.vue'
 import { setMessages } from '../shared/i18n'
 import type { ShellBootData } from './types'
 import { loadLocalType } from './api'
+import { loadAiStatus, requestFix } from './ai/api'
+import { FIX_EVENT } from './ai/bridge'
+import { resetAiFix } from './ai/store'
 
 vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadLocalType: vi.fn().mockResolvedValue('Local') }))
+vi.mock('./ai/api', () => ({ loadAiStatus: vi.fn().mockResolvedValue({ configured: false }), requestFix: vi.fn().mockResolvedValue({ status: 'passed' }), applyFixToSource: vi.fn() }))
 const data: ShellBootData = { ctx: '', projectName: 'Test', currentVersion: '1', lang: 'en_US', adminName: 'Admin', geoip: [], groups: [] }
 const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
-beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
 afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
 
 describe('admin shell', () => {
@@ -179,6 +183,58 @@ describe('admin shell', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(vi.mocked(loadLocalType)).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('expands a collapsed AI panel and starts a fix when the conf page asks', async () => {
+    width(1440)
+    localStorage.setItem('nwu.shell.rightCollapsed', 'true')
+    vi.mocked(loadAiStatus).mockResolvedValueOnce({ configured: true })
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    expect((window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady).toBe(true)
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('0px')
+    window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: { json: '{}', editMode: false } }))
+    await flushPromises()
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('300px')
+    expect(requestFix).toHaveBeenCalledWith({ json: '{}', editMode: false }, expect.any(AbortSignal))
+    wrapper.unmount()
+    expect('__nwuAiFixReady' in window).toBe(false)
+  })
+  it('opens the AI drawer on narrow screens when the conf page asks', async () => {
+    width(900)
+    vi.mocked(loadAiStatus).mockResolvedValueOnce({ configured: true })
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: { json: '{}', editMode: true } }))
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).not.toBeNull()
+    wrapper.unmount()
+  })
+  it('returns focus to the element that asked for the fix when the drawer closes', async () => {
+    width(900)
+    document.body.innerHTML = '<button id="fixBtn">Fix</button><div id="adminShellApp"></div>'
+    vi.mocked(loadAiStatus).mockResolvedValueOnce({ configured: true })
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    await flushPromises()
+    const origin = document.querySelector<HTMLButtonElement>('#fixBtn')!
+    origin.focus()
+    window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: { json: '{}', editMode: false } }))
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const drawer = document.querySelector('.ant-drawer-right.ant-drawer-open') as HTMLElement
+    expect(drawer).not.toBeNull()
+    drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(origin)
+    wrapper.unmount()
+  })
+  it('does not raise the ready flag when AI is not configured', async () => {
+    width(1440)
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    expect('__nwuAiFixReady' in window).toBe(false)
     wrapper.unmount()
   })
   it('provides the placeholder text in all supported languages', async () => {

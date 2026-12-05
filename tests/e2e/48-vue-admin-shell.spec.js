@@ -517,7 +517,11 @@ test.describe('Vue 後台外框', () => {
   test('外框不發出任何 AI 請求或 WebSocket', async ({ page }) => {
     const aiRequests = [];
     const sockets = [];
-    page.on('request', (r) => { if (AI_REQUEST.test(new URL(r.url()).pathname)) aiRequests.push(r.url()); });
+    page.on('request', (r) => {
+      const p = new URL(r.url()).pathname;
+      // /adminPage/ai/status 只讀本機 AI 設定、不連 AI 服務（E-383）
+      if (AI_REQUEST.test(p) && !p.endsWith('/adminPage/ai/status')) aiRequests.push(r.url());
+    });
     page.on('websocket', (ws) => sockets.push(ws.url()));
     for (const width of [1440, 900]) {
       await page.setViewportSize({ width, height: 800 });
