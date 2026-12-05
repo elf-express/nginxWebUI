@@ -347,7 +347,26 @@ class StatusEndpointApplierTest {
 
 		assertEquals(QpsMonitorConf.PENDING, state());
 		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
-		assertEquals(List.of("version"), kinds());
+		assertTrue(commands.isEmpty(), commands.toString());
+	}
+
+	@Test
+	void diskMismatchSkipsModuleAndPortChecks() throws Exception {
+		Files.writeString(main, WITHOUT + "\n# edited by hand\n");
+		moduleOk = false;
+		int[] portChecks = { 0 };
+		applier.portFree = port -> {
+			portChecks[0]++;
+			return false;
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertFalse(commands.stream().anyMatch(cmd -> cmd.contains("-V")), commands.toString());
+		assertEquals(0, portChecks[0]);
+		assertEquals(0, probeCalls);
 	}
 
 	@Test
@@ -571,6 +590,54 @@ class StatusEndpointApplierTest {
 		assertEquals(List.of("version", "stageTest"), kinds());
 		assertUserFileKept(1);
 		assertEquals(WITHOUT, Files.readString(backups().get(0).resolve("nginx.conf")));
+		assertTrue(sql.findAll(OperateLog.class).isEmpty());
+	}
+
+	/** 主檔目錄下以 TMP_SUFFIX 結尾的檔案 */
+	List<Path> leftoverTemps() throws Exception {
+		try (java.util.stream.Stream<Path> list = Files.list(main.getParent())) {
+			return list.filter(p -> p.getFileName().toString().endsWith(StatusEndpointApplier.TMP_SUFFIX)).toList();
+		}
+	}
+
+	@Test
+	void mainIsComparedAfterTempFileIsWrittenAndSynced() throws Exception {
+		List<String> steps = new ArrayList<>();
+		Path temp = main.resolveSibling("nginx.conf" + StatusEndpointApplier.TMP_SUFFIX);
+		applier.syncer = channel -> steps.add("sync");
+		applier.beforeWrite = () -> {
+			try {
+				steps.add("compare:" + (Files.exists(temp) ? Files.readString(temp) : "no temp file"));
+			} catch (IOException e) {
+				throw new java.io.UncheckedIOException(e);
+			}
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.APPLIED, state());
+		assertEquals(List.of("sync", "compare:" + WITH), steps);
+		assertEquals(WITH, Files.readString(main));
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
+	}
+
+	@Test
+	void replaceAfterTempFileIsWrittenLeavesNoTempFile() throws Exception {
+		Path temp = main.resolveSibling("nginx.conf" + StatusEndpointApplier.TMP_SUFFIX);
+		boolean[] tempExisted = { false };
+		applier.beforeWrite = () -> {
+			tempExisted[0] = Files.exists(temp);
+			write(main, USER);
+		};
+
+		applier.checkPending();
+
+		assertTrue(tempExisted[0], "temp file must be written before the comparison");
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertUserFileKept(1);
+		assertTrue(leftoverTemps().isEmpty(), leftoverTemps().toString());
 		assertTrue(sql.findAll(OperateLog.class).isEmpty());
 	}
 

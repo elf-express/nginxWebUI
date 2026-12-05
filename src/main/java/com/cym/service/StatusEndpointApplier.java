@@ -51,8 +51,9 @@ import cn.hutool.core.util.StrUtil;
 
 /**
  * 首頁 QPS 監控端點的套用交易（E-485）。持有 ConfController 物件的鎖，與「重新載入」互斥。
- * 預檢（nginx 執行中、stub_status 模組、埠可用、磁碟與產生結果一致）→ 比對含與不含監控區塊的兩份產生結果只差該區塊 →
- * 暫存區 -t（用完即刪）→ 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫入前再比對主檔 → 只寫主檔 → -t 與 reload → 驗證端點；
+ * 預檢（nginx 執行中、磁碟與產生結果一致、stub_status 模組、埠可用）→ 比對含與不含監控區塊的兩份產生結果只差該區塊 →
+ * 暫存區 -t（用完即刪）→ 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫好同目錄暫存檔並寫到儲存裝置 → 再比對主檔 →
+ * 搬移覆蓋主檔（只寫主檔）→ -t 與 reload → 驗證端點；
  * 主檔寫入後任一步失敗就還原主檔再 -t 與 reload，主檔沒寫入時不還原、不執行指令。
  * 兩份產生結果另有差異、或寫入前主檔與備份或產生結果不同時不寫入，開啟時留在 pending（pendingChanges）；
  * 還原前主檔已不是本交易寫入的內容時不覆蓋。ConfController.replace 不經過這把鎖。
@@ -110,9 +111,11 @@ public class StatusEndpointApplier {
 	BiFunction<Integer, String, DashboardStatusClient.Probe> probe = DashboardStatusClient::fetch;
 	long verifyWindowMs = 10_000L;
 	long verifyIntervalMs = 500L;
-	/** 寫入主檔前、比對磁碟之前呼叫；預設不做事 */
+	/** 寫好主檔的暫存檔之後、比對磁碟之前呼叫；預設不做事 */
 	Runnable beforeWrite = () -> {
 	};
+	/** 寫入主檔時把暫存檔寫到儲存裝置 */
+	Syncer syncer = channel -> channel.force(true);
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
 	private volatile String pendingReason;
@@ -252,6 +255,13 @@ public class StatusEndpointApplier {
 			if (live != null && diskMatches(target, live)) {
 				return probeOnce(endpoint) ? ALREADY_LIVE : QpsMonitorConf.PENDING_CHANGES;
 			}
+		}
+		// 磁碟與產生結果不同時直接回 pendingChanges，不執行 nginx -V 與埠測試
+		ConfExt current = confService.buildConf(decompose(), false, !enable);
+		if (current == null || !diskMatches(target, current)) {
+			return QpsMonitorConf.PENDING_CHANGES;
+		}
+		if (enable) {
 			CommandRunner.Result version = run(List.of(target.nginxExe(), "-V"));
 			if (!ok(version) || version.output() == null || !version.output().contains(STUB_STATUS_FLAG)) {
 				return QpsMonitorConf.MODULE_MISSING;
@@ -259,10 +269,6 @@ public class StatusEndpointApplier {
 			if (!portFree.test(endpoint.port())) {
 				return QpsMonitorConf.PORT_IN_USE;
 			}
-		}
-		ConfExt current = confService.buildConf(decompose(), false, !enable);
-		if (current == null || !diskMatches(target, current)) {
-			return QpsMonitorConf.PENDING_CHANGES;
 		}
 		return null;
 	}
@@ -434,22 +440,34 @@ public class StatusEndpointApplier {
 	}
 
 	/**
-	 * 主檔與備份時不同就回 CHANGED_ON_DISK 且不寫入；其餘失敗回原因，成功回 null。
+	 * 先寫好同目錄暫存檔並寫到儲存裝置，再比對主檔，相符才立刻搬移覆蓋主檔；
+	 * 主檔與備份時不同就回 CHANGED_ON_DISK、刪掉暫存檔且不搬移；其餘失敗回原因，成功回 null。
 	 * 主檔改寫後把 progress.written 設為 true；寫入失敗時依主檔目前內容判斷是否已改寫
 	 */
 	private String writeAndReload(Target target, Path main, Backup backup, ConfExt current, byte[] content,
 			QpsMonitorConf.Endpoint endpoint, boolean enable, Progress progress) {
-		beforeWrite.run();
-		if (!unchangedSinceBackup(main, backup, current)) {
-			return CHANGED_ON_DISK;
-		}
+		Path tmp = null;
 		try {
-			writeAtomically(main, content);
-			progress.written = true;
-		} catch (IOException | RuntimeException e) {
-			logger.warn("qps monitor could not write {}: {}", main, e.getClass().getSimpleName());
-			progress.written = sha256(content).equals(currentSha256(main));
-			return WRITE_FAILED;
+			Path file;
+			try {
+				file = realFile(main);
+				tmp = tempFile(file);
+				writeTemp(file, tmp, content, syncer);
+			} catch (IOException | RuntimeException e) {
+				return writeFailed(main, content, progress, e);
+			}
+			beforeWrite.run();
+			if (!unchangedSinceBackup(main, backup, current)) {
+				return CHANGED_ON_DISK;
+			}
+			try {
+				moveOver(tmp, file);
+				progress.written = true;
+			} catch (IOException | RuntimeException e) {
+				return writeFailed(main, content, progress, e);
+			}
+		} finally {
+			deleteTemp(tmp);
 		}
 		if (!nginxOk(target, endpoint.token(), "-t", "-c", target.nginxPath())) {
 			return TEST_FAILED;
@@ -461,6 +479,25 @@ public class StatusEndpointApplier {
 			return VERIFY_FAILED;
 		}
 		return null;
+	}
+
+	/** 記下寫入失敗，依主檔目前內容設定 progress.written，回 WRITE_FAILED */
+	private static String writeFailed(Path main, byte[] content, Progress progress, Exception e) {
+		logger.warn("qps monitor could not write {}: {}", main, e.getClass().getSimpleName());
+		progress.written = sha256(content).equals(currentSha256(main));
+		return WRITE_FAILED;
+	}
+
+	/** 刪掉暫存檔；tmp 為 null 或已不存在時不做事，刪除失敗只記 warn */
+	private static void deleteTemp(Path tmp) {
+		if (tmp == null) {
+			return;
+		}
+		try {
+			Files.deleteIfExists(tmp);
+		} catch (IOException | RuntimeException e) {
+			logger.warn("qps monitor could not remove {}: {}", tmp, e.getClass().getSimpleName());
+		}
 	}
 
 	/** 寫入前的最後比對：主檔仍是備份時的位元組，且與目前產生結果相同（只正規化換行） */
@@ -848,31 +885,52 @@ public class StatusEndpointApplier {
 	/**
 	 * 先寫同目錄暫存檔並以 syncer 寫到儲存裝置（失敗時只記 debug、繼續）、套上目標檔的 POSIX 權限，再搬移覆蓋；
 	 * 檔案系統不支援原子搬移時改用一般搬移。目標是符號連結時寫到連結指向的實體檔，連結本身保留。擁有者不複製。
+	 * 不論結果如何都刪掉暫存檔。
 	 */
 	static void writeAtomically(Path target, byte[] bytes, Syncer syncer) throws IOException {
-		Path file = Files.isSymbolicLink(target) ? target.toRealPath() : target;
-		Path tmp = file.resolveSibling(file.getFileName() + TMP_SUFFIX);
+		Path file = realFile(target);
+		Path tmp = tempFile(file);
 		try {
-			try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-					StandardOpenOption.WRITE)) {
-				ByteBuffer buffer = ByteBuffer.wrap(bytes);
-				while (buffer.hasRemaining()) {
-					channel.write(buffer);
-				}
-				try {
-					syncer.sync(channel);
-				} catch (IOException | UnsupportedOperationException e) {
-					logger.debug("qps monitor could not sync {}: {}", tmp, e.getClass().getSimpleName());
-				}
-			}
-			copyPosixPermissions(file, tmp);
-			try {
-				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-			}
+			writeTemp(file, tmp, bytes, syncer);
+			moveOver(tmp, file);
 		} finally {
 			Files.deleteIfExists(tmp);
+		}
+	}
+
+	/** 目標是符號連結時回連結指向的實體檔，否則回目標本身 */
+	private static Path realFile(Path target) throws IOException {
+		return Files.isSymbolicLink(target) ? target.toRealPath() : target;
+	}
+
+	/** 實體檔同目錄的暫存檔路徑 */
+	private static Path tempFile(Path file) {
+		return file.resolveSibling(file.getFileName() + TMP_SUFFIX);
+	}
+
+	/** 寫入暫存檔並以 syncer 寫到儲存裝置（失敗時只記 debug、繼續），再套上實體檔的 POSIX 權限 */
+	private static void writeTemp(Path file, Path tmp, byte[] bytes, Syncer syncer) throws IOException {
+		try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+				StandardOpenOption.WRITE)) {
+			ByteBuffer buffer = ByteBuffer.wrap(bytes);
+			while (buffer.hasRemaining()) {
+				channel.write(buffer);
+			}
+			try {
+				syncer.sync(channel);
+			} catch (IOException | UnsupportedOperationException e) {
+				logger.debug("qps monitor could not sync {}: {}", tmp, e.getClass().getSimpleName());
+			}
+		}
+		copyPosixPermissions(file, tmp);
+	}
+
+	/** 把暫存檔搬移覆蓋實體檔；檔案系統不支援原子搬移時改用一般搬移 */
+	private static void moveOver(Path tmp, Path file) throws IOException {
+		try {
+			Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException e) {
+			Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
 		}
 	}
 

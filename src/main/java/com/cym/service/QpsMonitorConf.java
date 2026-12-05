@@ -106,7 +106,7 @@ public final class QpsMonitorConf {
 	/**
 	 * 監控端點的 server 區塊。內層各行帶絕對縮排（server 內 8 格、location 內 12 格），
 	 * 結尾的 } 由 ConfService.restoreRawBlocks 補上 http 層縮排。
-	 * CrowdSec 啟用時 http 層有 access_by_lua_block，這裡用空的 lua 區塊蓋掉，讓監控請求不經 bouncer。
+	 * crowdSec 為 true 時在監控 location 內加一個空的 access_by_lua_block，取代 http 層的 access_by_lua_block。
 	 */
 	public static String render(int port, String token, boolean crowdSec) {
 		if (endpoint(String.valueOf(port), token) == null) {

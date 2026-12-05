@@ -40,10 +40,11 @@ import cn.hutool.core.util.StrUtil;
 public class DashboardQpsCollector {
 	static final int MAX_SAMPLES = 180;
 	static final long NANOS = 1_000_000_000L;
-	/** 兩筆樣本之間的最大間隔：略過一輪（10 秒）再加 2.5 秒抖動仍視為連續 */
+	/** 兩筆樣本視為連續的最大間隔（12.5 秒）；也是最新樣本距今的上限 */
 	static final long MAX_INTERVAL = 12 * NANOS + NANOS / 2;
+	/** S0 與最新樣本相隔的下限（60 秒） */
 	static final long WINDOW_MIN = 60 * NANOS;
-	/** S0 的最大年齡：60 秒加一輪（5 秒）再加 2.5 秒抖動，略過 T−60 那筆時仍找得到 S0 */
+	/** S0 與最新樣本相隔的上限（67.5 秒） */
 	static final long WINDOW_MAX = 67 * NANOS + NANOS / 2;
 	/** pid 檔最多讀的位元組數 */
 	static final int PID_READ_LIMIT = 64;
@@ -165,7 +166,7 @@ public class DashboardQpsCollector {
 		if (last == null) {
 			return Result.unavailable(QpsMonitorConf.WARMING_UP, series);
 		}
-		// 最新樣本超過 MAX_INTERVAL 沒有更新（tick 停止或卡住）時不回舊的 QPS
+		// 最新樣本距今超過 MAX_INTERVAL 時回 sampleGap，不計算 QPS
 		if (monotonic.getAsLong() - last.mono() > MAX_INTERVAL) {
 			return Result.unavailable(QpsMonitorConf.SAMPLE_GAP, series);
 		}
