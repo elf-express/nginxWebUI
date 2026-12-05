@@ -27,6 +27,7 @@ import com.cym.model.Admin;
 import com.cym.model.Group;
 import com.cym.service.AdminService;
 import com.cym.service.GroupService;
+import com.cym.service.ai.AiSettingService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.AuthUtils;
@@ -60,6 +61,8 @@ public class AdminController extends BaseController {
 	RemoteController remoteController;
 	@Inject
 	HomeConfig homeConfig;
+	@Inject
+	AiSettingService aiSettingService;
 
 	@Mapping("")
 	public ModelAndView index(ModelAndView modelAndView, Page page) {
@@ -154,6 +157,18 @@ public class AdminController extends BaseController {
 		settingService.set("mail_interval", mail_interval);
 
 		return renderSuccess();
+	}
+
+	/** AI 設定（E-383）：金鑰只回 hasApiKey，不沿用 getMailSetting 回傳明文的寫法 */
+	@Mapping("getAiSetting")
+	public JsonResult getAiSetting() {
+		return renderSuccess(aiSettingService.publicView());
+	}
+
+	@Mapping("updateAiSetting")
+	public JsonResult updateAiSetting(String baseUrl, String model, String apiKey, String timeoutSeconds, Boolean clearApiKey) {
+		String error = aiSettingService.save(baseUrl, model, apiKey, timeoutSeconds, Boolean.TRUE.equals(clearApiKey));
+		return error == null ? renderSuccess() : renderError(m.get(error));
 	}
 
 	@Mapping("testMail")
