@@ -277,3 +277,28 @@ describe('qps', () => {
     expect(hasQpsTrend(null)).toBe(false)
   })
 })
+
+describe('qps strings', () => {
+  it('qpsKeysInAllLanguages: every QPS string has a key in all three properties files', () => {
+    const files = ['messages.properties', 'messages_en_US.properties', 'messages_zh_TW.properties'].map(keysOf)
+    const needed = [
+      ...QPS_REASON_CODES.map(qpsReasonKey),
+      'dashboardStr.qps',
+      'dashboardStr.qpsScope',
+      'dashboardStr.qpsScopeNote',
+      'dashboardStr.qpsNote',
+      'dashboardStr.qpsTrend',
+      'dashboardStr.qpsTrendLabel',
+      'dashboardStr.qpsRetry',
+      'dashboardStr.qpsDisable',
+      'dashboardStr.qpsDisableConfirm',
+      'dashboardStr.qpsActionFailed',
+      'dashboardStr.loading',
+      'dashboardStr.noData',
+      'commonStr.close',
+    ]
+    for (const keys of files) {
+      expect(needed.filter((k) => !keys.has(k))).toEqual([])
+    }
+  })
+})
