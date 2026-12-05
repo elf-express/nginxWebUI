@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
@@ -20,6 +21,7 @@ import java.util.function.Supplier;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
 import org.noear.solon.annotation.Inject;
+import org.noear.solon.core.handle.Context;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +71,14 @@ public class DashboardService {
 	/** [from, to)（epoch 毫秒）內被擋下的 WAF 事件 */
 	BiFunction<Long, Long, WafEventService.DashboardEvents> wafEvents;
 	LongFunction<WafEventSyncService.Status> wafStatus;
+	@Inject
+	StatusEndpointApplier statusEndpointApplier;
+	@Inject
+	DashboardQpsCollector dashboardQpsCollector;
+	/** 首頁 QPS 區段（E-485）的來源；@Init 之前一律回 disabled */
+	Supplier<Map<String, Object>> qpsSource = () -> unavailable(QpsMonitorConf.REASON_DISABLED);
+	/** 目前的後台 session 是否正在看遠端節點 */
+	BooleanSupplier remoteView = DashboardService::viewingRemoteNode;
 
 	@Init
 	public void init() {
@@ -78,6 +88,8 @@ public class DashboardService {
 		httpServers = () -> serverService.getListByProxyType(new String[] { "0" });
 		wafEvents = wafEventService::dashboardEvents;
 		wafStatus = wafEventSyncService::status;
+		qpsSource = () -> qpsSection(statusEndpointApplier.state(), statusEndpointApplier.pendingReason(),
+				dashboardQpsCollector.current());
 	}
 
 	/** 時間桶寬度（毫秒）：1 小時 → 1 分鐘、24 小時 → 1 小時、7 天 → 6 小時 */
@@ -131,6 +143,7 @@ public class DashboardService {
 		obj.put("serverId", id);
 		obj.put("traffic", guarded("traffic", () -> traffic(id, from, to, width, servers)));
 		obj.put("waf", guarded("waf", () -> waf(id, from, to, width, servers)));
+		obj.put("qps", qpsSection());
 		return obj;
 	}
 
@@ -152,6 +165,42 @@ public class DashboardService {
 		putIfPresent(map, "observedTo", observedTo);
 		putIfPresent(map, "data", data);
 		return map;
+	}
+
+	/** 首頁 QPS 區段（E-485）；看遠端節點時只回 remoteNode，不讀本機數字 */
+	public Map<String, Object> qpsSection() {
+		return guarded("qps", () -> remoteView.getAsBoolean() ? unavailable(QpsMonitorConf.REMOTE_NODE) : qpsSource.get());
+	}
+
+	public boolean viewingRemote() {
+		return remoteView.getAsBoolean();
+	}
+
+	static boolean viewingRemoteNode() {
+		Context ctx = Context.current();
+		return ctx != null && "remote".equals(ctx.session("localType"));
+	}
+
+	public static Map<String, Object> unavailable(String reason) {
+		return section(UNAVAILABLE, List.of(reason), null, null, null);
+	}
+
+	/** 監控狀態不是 applied 時回狀態對應的原因；applied 時看採樣結果 */
+	static Map<String, Object> qpsSection(String state, String pendingReason, DashboardQpsCollector.Result result) {
+		String reason = QpsMonitorConf.unavailableReason(state, pendingReason);
+		if (reason != null) {
+			return unavailable(reason);
+		}
+		if (result == null || !result.available()) {
+			return unavailable(result == null ? QpsMonitorConf.WARMING_UP : result.reason());
+		}
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("scope", "instance");
+		data.put("includesMonitorRequests", true);
+		data.put("windowSeconds", result.windowSeconds());
+		data.put("rate", result.rate());
+		data.put("series", result.series());
+		return section(COMPLETE, List.of(), result.observedFrom(), result.observedTo(), data);
 	}
 
 	private static void putIfPresent(Map<String, Object> map, String key, Object value) {

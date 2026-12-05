@@ -11,8 +11,8 @@ import { getLang, t, te } from '../../shared/i18n'
 import { formatTime, wafCategoryKey } from '../crowdsecGuard/view'
 import { abortDashboard, fetchDashboard, fetchServers } from './api'
 import GlobePanel from './GlobePanel.vue'
+import QpsPanel from './QpsPanel.vue'
 import {
-  DASH,
   DEFAULT_SPAN,
   POLL_MS,
   RECENT_LIMIT,
@@ -229,12 +229,9 @@ onBeforeUnmount(() => {
           <span class="stat-label">{{ c.label }}</span>
           <strong class="stat-value">{{ c.value }}</strong>
         </li>
-        <li class="stat" data-testid="stat-qps">
-          <span class="stat-label">{{ t('dashboardStr.qps') }}</span>
-          <strong class="stat-value">{{ DASH }}</strong>
-          <span class="stat-note">{{ t('dashboardStr.qpsUnavailable') }}</span>
-        </li>
       </ul>
+
+      <QpsPanel />
 
       <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
 
@@ -406,10 +403,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
   line-height: 1.3;
   overflow-wrap: anywhere;
-}
-.stat-note {
-  color: #999;
-  font-size: 12px;
 }
 .dash-sections {
   display: grid;
