@@ -36,7 +36,40 @@ public class Http extends BaseModel {
 	 */
 	@InitValue("true")
 	Boolean enable;
-	
+
+	/** Configuration storage mode; null rows from older databases are legacy. */
+	String configMode;
+	/** Verbatim contents inside the map block braces when configMode is block. */
+	String rawContent;
+
+	public String getConfigMode() {
+		return configMode == null ? "legacy" : configMode;
+	}
+
+	public void setConfigMode(String configMode) {
+		this.configMode = configMode;
+	}
+
+	public boolean isBlockMode() {
+		return "block".equals(configMode);
+	}
+
+	public String getRawContent() {
+		return rawContent;
+	}
+
+	public void setRawContent(String rawContent) {
+		this.rawContent = rawContent;
+	}
+
+	/** True for rows managed by the http map section: block maps and ungrouped legacy name=map rows. */
+	public boolean isMapEntry() {
+		if (isBlockMode()) {
+			return true;
+		}
+		return name != null && "map".equals(name.trim()) && (groupName == null || groupName.isBlank());
+	}
+
 	public Http() {
 
 	}

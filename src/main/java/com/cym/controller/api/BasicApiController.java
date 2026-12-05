@@ -53,6 +53,15 @@ public class BasicApiController extends BaseController {
 			return renderError(m.get("apiStr.noContent"));
 		}
 
+		if (StrUtil.isNotEmpty(http.getId())) {
+			Http existing = sqlHelper.findById(http.getId(), Http.class);
+			if (existing != null && existing.isBlockMode()) {
+				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
+			}
+		}
+		// API 只寫單行參數；區塊模式 map 須經 http 頁的驗證流程
+		http.setConfigMode(null);
+		http.setRawContent(null);
 		if (StrUtil.isEmpty(http.getId())) {
 			http.setSeq(SnowFlakeUtils.getId());
 		}

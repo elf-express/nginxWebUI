@@ -125,6 +125,53 @@ input[name='param']{
 				</div>
 				</#list>
 			</div>
+
+				<section id="httpMapSection" aria-labelledby="httpMapTitle" style="margin-top:20px;">
+					<h2 id="httpMapTitle" style="font-size:16px;margin:0 0 4px 0;">${httpMapStr.title}
+						<span class="layui-badge layui-bg-gray" style="margin-left:8px;">${mapList?size}</span>
+					</h2>
+					<p style="font-size:12px;color:#999;margin:0 0 10px 0;">${httpMapStr.desc}</p>
+					<button type="button" id="httpMapAdd" class="layui-btn layui-btn-sm layui-btn-normal" onclick="addMap()"><i class="layui-icon layui-icon-add-circle-fine" aria-hidden="true"></i> ${httpMapStr.add}</button>
+					<table id="httpMapTable" class="layui-table layui-form" lay-size="sm" style="table-layout:fixed; WORD-BREAK:break-all;">
+						<thead>
+							<tr>
+								<th style="width:30%;">${commonStr.name}</th>
+								<th>${commonStr.value}</th>
+								<th style="width:70px;text-align:center;">${serverStr.status}</th>
+								<th style="width:190px;">${commonStr.operation}</th>
+							</tr>
+						</thead>
+						<tbody>
+							<#list mapList as mp>
+							<tr data-map-id="${mp.id}">
+								<td>
+									<code class="http-map-header">${(mapHeaders[mp.id]!'')?html}</code>
+									<#if !mp.blockMode><span class="layui-badge layui-bg-orange" title="${httpMapStr.legacyTip?html}" style="margin-left:6px;">${httpMapStr.legacy}</span></#if>
+								</td>
+								<td><pre class="http-map-body" style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;"><#if mp.blockMode>${(mp.rawContent!'')?html}<#else>${(mp.value!'')?html}</#if></pre></td>
+								<td>
+									<input type="checkbox" name="enable" lay-filter="enable" value="${mp.id}" lay-text="ON|OFF" lay-skin="switch" ${(mp.enable!true)?string('checked','')}>
+								</td>
+								<td>
+									<div class="layui-inline">
+										<button type="button" class="layui-btn layui-btn-sm" onclick="editMap('${mp.id}')"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
+									</div>
+									<div class="layui-inline">
+										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm" onclick="del('${mp.id}')"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
+									</div>
+								</td>
+							</tr>
+							</#list>
+							<#if mapList?size == 0>
+							<tr>
+								<td colspan="99" class="empty-state">
+									<p>${commonStr.noData}</p>
+								</td>
+							</tr>
+							</#if>
+						</tbody>
+					</table>
+				</section>
 			</div>
 		</div>
 	</div>
@@ -350,6 +397,7 @@ input[name='param']{
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_preview.html'/>
 	<#include '/adminPage/select_template.html'/>
+	<script src="${ctx}/js/adminPage/common/blockEditor.js?v=${jsrandom}" type="text/javascript"></script>
 	<script src="${ctx}/js/adminPage/http/index.js?v=${jsrandom}" type="text/javascript"></script>
 </body>
 

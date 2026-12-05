@@ -26,7 +26,7 @@
         var context = field('blockContext', blockEditorStr.context, 'select');
         context.className = '';
         context.style.cssText = 'display:block;width:100%;height:36px';
-        [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream']].forEach(function(item) {
+        [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream'], ['http-map', blockEditorStr.contextHttpMap || 'HTTP map']].forEach(function(item) {
             context.appendChild(el('option', {value: item[0]}, item[1]));
         });
         context.addEventListener('change', function() { state.context = context.value; });
@@ -47,6 +47,7 @@
         root.appendChild(el('div', {}, '}'));
         root.appendChild(el('p', {id:'blockHelp'}, blockEditorStr.pasteHelp));
         root.appendChild(el('p', {id:'blockStreamHelp'}, blockEditorStr.streamHelp));
+        root.appendChild(el('p', {id:'blockHttpMapHelp'}, typeof httpMapStr !== 'undefined' ? httpMapStr.help : ''));
         root.appendChild(el('p', {id:'blockSnapshot'}, blockEditorStr.snapshot));
         root.appendChild(el('p', {id:'blockMonitorNote'}, blockEditorStr.monitor));
         root.appendChild(el('p', {id:'blockError', role:'alert', style:'color:#b42318;white-space:pre-wrap'}));
@@ -130,12 +131,14 @@
     function open(options) {
         init(); state = options; generation++;
         $('#blockError').text(''); $('#blockOutput').hide();
-        $('#blockContext').prop('disabled', options.kind === 'stream');
-        $('#blockContext option').each(function() { this.hidden = options.kind === 'stream' ? this.value !== 'stream-child' : this.value === 'stream-child'; });
+        var allowed = {stream: ['stream-child'], http: ['http-map']}[options.kind] || ['http-upstream', 'stream-upstream'];
+        $('#blockContext').prop('disabled', options.kind !== 'upstream');
+        $('#blockContext option').each(function() { this.hidden = allowed.indexOf(this.value) < 0; });
         $('#blockPrefix').toggle(options.kind === 'upstream');
         $('#blockSnapshot').toggle(!!options.convertLegacy);
         $('#blockMonitorNote').toggle(options.kind === 'upstream');
         $('#blockStreamHelp').toggle(options.kind === 'stream');
+        $('#blockHttpMapHelp').toggle(options.kind === 'http');
         setDraft({header:options.header || '', body:options.body || '', context:options.context});
         var area = getMainArea();
         var openedGeneration = generation;

@@ -88,6 +88,30 @@ class BlockEditorConfTest {
 	}
 
 	@Test
+	void httpMapBlocksRenderVerbatimInsideHttpAlongsideLegacyMaps() {
+		HttpService https = new HttpService();
+		ReflectUtil.setFieldValue(https, "sqlHelper", sql);
+		com.cym.model.Http legacy = new com.cym.model.Http("map", "$host $site_tier {\n    default low;\n}\n", 1L);
+		legacy.setEnable(true);
+		sql.insertOrUpdate(legacy);
+		String rawBody = "\n    default 0; # keep {comment}\n    ~*bot 1;\n";
+		https.saveMap(null, "map $http_user_agent $is_bot", rawBody);
+		com.cym.model.Http disabled = https.saveMap(null, "map $uri $off_map", "default 0;");
+		disabled.setEnable(false);
+		https.ensureConnectionUpgradeMap();
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertEquals(1, count(output, "http {"));
+		assertTrue(output.contains("map $http_user_agent $is_bot {" + rawBody));
+		assertTrue(output.contains("map $host $site_tier"));
+		assertEquals(1, count(output, "$connection_upgrade {"));
+		assertFalse(output.contains("$off_map"));
+		assertFalse(output.contains("__NGX_RAW_BLOCK_"));
+		assertTrue(output.indexOf("http {") < output.indexOf("$is_bot"));
+	}
+
+	@Test
 	void blockStreamChildLivesInsideOneStreamWrapperAfterLegacyRecords() {
 		Stream legacy = new Stream();
 		legacy.setName("log_format");

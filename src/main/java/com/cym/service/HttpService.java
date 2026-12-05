@@ -1,6 +1,8 @@
 package com.cym.service;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -12,6 +14,7 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.NginxBlockCodec;
 import com.cym.utils.SnowFlakeUtils;
 
 @Component
@@ -44,12 +47,24 @@ public class HttpService {
 		}
 
 		for (Http http : https) {
-			Http httpOrg = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("name", http.getName()), Http.class);
+			// map 區的列（區塊模式與未分組的 name=map）不依名稱配對，避免覆蓋使用者自訂的 map
+			Http httpOrg = null;
+			if (!"map".equals(http.getName() == null ? null : http.getName().trim())) {
+				for (Http candidate : findAll()) {
+					if (!candidate.isBlockMode() && Objects.equals(candidate.getName(), http.getName())) {
+						httpOrg = candidate;
+						break;
+					}
+				}
+			}
 
 			if (httpOrg != null) {
 				http.setId(httpOrg.getId());
 			}
 
+			// 精靈只寫單行參數；區塊模式欄位一律清除
+			http.setConfigMode(null);
+			http.setRawContent(null);
 			http.setSeq(SnowFlakeUtils.getId());
 			http.setValue(http.getValue() + http.getUnit());
 
@@ -57,6 +72,124 @@ public class HttpService {
 
 		}
 
+	}
+
+	/** 系統自己產生的 map／geo 輸出變數（白名單、國家存取控制、ASN 封鎖），使用者 map 不可使用。 */
+	public static boolean isReservedMapVariable(String variable) {
+		if (variable == null) {
+			return false;
+		}
+		return "nwu_allowlist".equals(variable) || "blocked_asn".equals(variable)
+				|| variable.startsWith("geo_block_") || variable.startsWith("geo_deny_");
+	}
+
+	/** map 區的所有列（區塊模式與未分組的 name=map 舊列），依 seq 排序。 */
+	public List<Http> findMaps() {
+		List<Http> maps = new ArrayList<>();
+		for (Http http : findAll()) {
+			if (http.isMapEntry()) {
+				maps.add(http);
+			}
+		}
+		return maps;
+	}
+
+	/** 取得 map 列的輸出變數名（不含 $）；無法辨識時回傳 null。 */
+	public static String mapOutputVariable(Http http) {
+		if (http == null) {
+			return null;
+		}
+		if (http.isBlockMode()) {
+			return NginxBlockCodec.mapOutputVariable(http.getName());
+		}
+		if (http.getName() == null || !"map".equals(http.getName().trim()) || http.getValue() == null) {
+			return null;
+		}
+		return NginxBlockCodec.mapOutputVariable(legacyMapHeader(http.getValue()));
+	}
+
+	/** 舊的 name=map 列：以 codec 解析出標題（map $來源 $輸出）；無法解析時以第一個 { 前的文字代替。 */
+	public static String legacyMapHeader(String value) {
+		value = value == null ? "" : value;
+		try {
+			return NginxBlockCodec.parseSingleBlock("map " + value, "http-map").getHeader();
+		} catch (NginxBlockCodec.BlockException ex) {
+			int brace = value.indexOf('{');
+			return ("map " + (brace >= 0 ? value.substring(0, brace) : value)).trim();
+		}
+	}
+
+	/**
+	 * 儲存區塊模式 map。header 為完整標題（map $來源 $輸出）。
+	 * 輸出變數不可與系統保留變數或其他 map 重複。
+	 */
+	public synchronized Http saveMap(String id, String header, String rawContent) {
+		Http http = id == null || id.isBlank() ? null : sqlHelper.findById(id, Http.class);
+		if (id != null && !id.isBlank() && (http == null || !http.isMapEntry())) {
+			throw new IllegalArgumentException("map_not_found");
+		}
+		header = header == null ? "" : header.trim();
+		NginxBlockCodec.validate(header, rawContent, "http-map");
+		String variable = NginxBlockCodec.mapOutputVariable(header);
+		if (isReservedMapVariable(variable)) {
+			throw new MapConflictException("reserved", variable);
+		}
+		for (Http other : findAll()) {
+			if (http != null && Objects.equals(other.getId(), http.getId())) {
+				continue;
+			}
+			if (Objects.equals(variable, mapOutputVariable(other))) {
+				throw new MapConflictException("duplicate", variable);
+			}
+		}
+		if (http == null) {
+			http = new Http();
+			http.setSeq(SnowFlakeUtils.getId());
+			http.setEnable(true);
+		}
+		http.setName(header);
+		http.setValue(null);
+		http.setUnit(null);
+		http.setGroupName(null);
+		http.setConfigMode("block");
+		http.setRawContent(rawContent == null ? "" : rawContent);
+		sqlHelper.insertOrUpdate(http);
+		return http;
+	}
+
+	/**
+	 * WebSocket 精靈：已有任何 map 定義 $connection_upgrade 就不動；否則新增一筆區塊模式 map。
+	 *
+	 * @return 是否有新增
+	 */
+	public synchronized boolean ensureConnectionUpgradeMap() {
+		for (Http http : findAll()) {
+			if ("connection_upgrade".equals(mapOutputVariable(http))) {
+				return false;
+			}
+		}
+		saveMap(null, "map $http_upgrade $connection_upgrade", "\n    default upgrade;\n    '' close;\n");
+		return true;
+	}
+
+	/** map 輸出變數衝突；kind 為 reserved 或 duplicate。 */
+	public static class MapConflictException extends IllegalArgumentException {
+		private final String kind;
+		private final String variable;
+
+		public MapConflictException(String kind, String variable) {
+			super(kind + ":" + variable);
+			this.kind = kind;
+			this.variable = variable;
+		}
+
+		public String getKind() {
+			return kind;
+		}
+
+		public String getVariable() {
+			return variable;
+		}
 	}
 
 	public void setSeq(String httpId, Integer seqAdd) {

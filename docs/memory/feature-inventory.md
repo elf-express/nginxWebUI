@@ -55,6 +55,11 @@ Stream 連線數限制模板用 zone 名 `s_conn_perip`（不可與 HTTP 的 `co
 `qpsMonitorToken` · `qpsMonitorPort`（目前沒有改埠的 UI）；套用前的主檔與 conf.d 備份在 home 目錄的 `bak-qps/`，不會自動刪除。
 已知限制：套用後該埠是 nginx 啟動時要 bind 的埠，非 Docker 環境若被其他程式占用，nginx 會起不來，可改 `qpsMonitorPort`。
 
+**http map 區（E-494）：** http 參數頁底部的 map 區，`Http.configMode=block` 的列以 `RawBlockRenderer`（context `http-map`）原文輸出到 http{}。
+未分組的舊 `name=map` 列照舊產生，也列在 map 區，編輯儲存後轉成區塊模式；有 groupName 的（如 geoip 群組的 ASN map）仍留在參數分組。
+輸出變數不可用系統保留的 `$nwu_allowlist`、`$blocked_asn`、`$geo_block_*`、`$geo_deny_*`，也不可與其他 map 重複。
+WebSocket 精靈只在沒有任何 map 定義 `$connection_upgrade` 時新增一筆，`HttpService.setAll` 不再依名稱配對 map。
+
 **nginx docs MCP：** 見 [mcp.md](mcp.md)。
 
 **Deploy/Test：** 測試用驗證碼 · Compose stack（PG18 + CrowdSec）·

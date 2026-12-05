@@ -411,3 +411,28 @@ function doSaveHttpParam() {
   });
 }
 
+
+// ── http map 區（區塊模式，共用 blockEditor）──
+function addMap() {
+	blockEditor.open({kind: 'http', context: 'http-map', header: 'map '});
+}
+
+function editMap(id) {
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/http/mapDetail',
+		data: { id: id },
+		dataType: 'json',
+		success: function(data) {
+			if (!data.success) {
+				layer.msg(data.msg);
+				return;
+			}
+			var detail = data.obj;
+			blockEditor.open({kind: 'http', context: 'http-map', id: detail.id, header: detail.header, body: detail.body, convertLegacy: !!detail.legacy});
+		},
+		error: function() {
+			layer.alert(commonStr.errorInfo);
+		}
+	});
+}

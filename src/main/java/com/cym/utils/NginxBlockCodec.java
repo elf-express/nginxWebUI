@@ -7,7 +7,7 @@ import java.util.Set;
 
 /** Structural validation only. Module availability and directive semantics require nginx -t. */
 public final class NginxBlockCodec {
-    private static final Set<String> CONTEXTS = Set.of("http-upstream", "stream-upstream", "stream-child");
+    private static final Set<String> CONTEXTS = Set.of("http-upstream", "stream-upstream", "stream-child", "http-map");
     private static final Set<String> CONTAINERS = Set.of("http", "stream", "events", "upstream", "location", "if");
 
     private NginxBlockCodec() { }
@@ -80,6 +80,14 @@ public final class NginxBlockCodec {
     private static void checkContext(List<Token> words, String context, int depth, String text) {
         String directive = words.get(0).value;
         int position = words.get(0).start;
+        if ("http-map".equals(context)) {
+            if (depth > 0) throw error("WRONG_CONTEXT", text, position);
+            if (!"map".equals(directive)) throw error("WRONG_CONTEXT", text, position);
+            if (words.size() != 3) throw error("INVALID_NAME", text, position);
+            Token output = words.get(2);
+            if (!isVariableName(output.raw)) throw error("INVALID_NAME", text, output.start);
+            return;
+        }
         if (depth == 0 && !"stream-child".equals(context)) {
             if (!"upstream".equals(directive)) throw error("WRONG_CONTEXT", text, position);
             if (words.size() != 2) throw error("INVALID_NAME", text, position);
@@ -90,6 +98,30 @@ public final class NginxBlockCodec {
         } else if (CONTAINERS.contains(directive) || (depth > 0 && "server".equals(directive))) {
             throw error("WRONG_CONTEXT", text, position);
         }
+    }
+
+    /** The map result must be a plain variable such as $connection_upgrade. */
+    private static boolean isVariableName(String raw) {
+        if (raw.length() < 2 || raw.charAt(0) != '$') return false;
+        for (int i = 1; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '_')) return false;
+        }
+        return true;
+    }
+
+    /** Returns the map result variable name without the leading dollar sign, or null when the header is not a map header. */
+    public static String mapOutputVariable(String header) {
+        if (header == null) return null;
+        Scan scan;
+        try {
+            scan = scan(header.trim());
+        } catch (BlockException ex) {
+            return null;
+        }
+        if (scan.tokens.size() != 3 || !"map".equals(scan.tokens.get(0).value)) return null;
+        String raw = scan.tokens.get(2).raw;
+        return isVariableName(raw) ? raw.substring(1) : null;
     }
 
     private static Scan scan(String text) {
