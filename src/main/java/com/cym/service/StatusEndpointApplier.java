@@ -47,7 +47,9 @@ import cn.hutool.core.util.StrUtil;
 /**
  * 首頁 QPS 監控端點的套用交易（E-485）。持有 ConfController 物件的鎖，與「重新載入」互斥。
  * 預檢（nginx 執行中、stub_status 模組、埠可用、磁碟與產生結果一致）→ 暫存區 -t（用完即刪）→
- * 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 只寫主檔 → -t 與 reload → 驗證端點；寫入後任一步失敗就還原主檔再 -t 與 reload。
+ * 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫入前再比對主檔 → 只寫主檔 → -t 與 reload → 驗證端點；寫入後任一步失敗就還原主檔再 -t 與 reload。
+ * 寫入前主檔與備份或產生結果不同時不寫入，開啟時留在 pending（pendingChanges）；還原前主檔已不是本交易寫入的內容時不覆蓋。
+ * ConfController.replace 不經過這把鎖，上述兩次比對用來縮小與它的時間差。
  * 開啟時若主檔已是含監控區塊的產生結果（上次套用中斷），不寫檔、不 reload，只探測端點一次。
  * 外部指令一律以參數清單執行並看 exit code；備份目錄不會自動刪除。
  */
@@ -76,6 +78,8 @@ public class StatusEndpointApplier {
 	static final String UNEXPECTED_ERROR = "unexpectedError";
 	/** precheck 的內部結果：監控區塊已在磁碟上且端點探測通過，不是失敗原因 */
 	private static final String ALREADY_LIVE = "alreadyLive";
+	/** writeAndReload 的內部結果：寫入前主檔已被改過，沒有寫入，不是失敗原因 */
+	private static final String CHANGED_ON_DISK = "changedOnDisk";
 
 	@Inject
 	SettingService settingService;
@@ -97,6 +101,9 @@ public class StatusEndpointApplier {
 	BiFunction<Integer, String, DashboardStatusClient.Probe> probe = DashboardStatusClient::fetch;
 	long verifyWindowMs = 10_000L;
 	long verifyIntervalMs = 500L;
+	/** 寫入主檔前、比對磁碟之前呼叫；預設不做事 */
+	Runnable beforeWrite = () -> {
+	};
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
 	private volatile String pendingReason;
@@ -105,6 +112,11 @@ public class StatusEndpointApplier {
 	}
 
 	record Backup(Path file, byte[] bytes, String sha256) {
+	}
+
+	/** 還原結果：DONE 已還原或不必還原，SKIPPED 主檔期間被替換過而未覆蓋，FAILED 還原失敗 */
+	private enum Restore {
+		DONE, SKIPPED, FAILED
 	}
 
 	public String state() {
@@ -210,6 +222,10 @@ public class StatusEndpointApplier {
 		if (candidate == null || candidate.getConf() == null || candidate.getConf().contains(QpsMonitorConf.PATH) != enable) {
 			return abort(enable, BUILD_FAILED);
 		}
+		ConfExt current = confService.buildConf(decompose(), false, !enable);
+		if (current == null || current.getConf() == null) {
+			return abort(enable, BUILD_FAILED);
+		}
 		String staged = stage(target, candidate);
 		if (staged != null) {
 			return abort(enable, staged);
@@ -222,22 +238,33 @@ public class StatusEndpointApplier {
 			logger.warn("qps monitor backup failed: {}", e.getClass().getSimpleName());
 			return abort(enable, BACKUP_FAILED);
 		}
+		byte[] written = candidate.getConf().getBytes(StandardCharsets.UTF_8);
 		String failure;
 		try {
-			failure = writeAndReload(target, main, candidate.getConf(), endpoint, enable);
+			failure = writeAndReload(target, main, backup, current, written, endpoint, enable);
 		} catch (RuntimeException e) {
 			logger.warn("qps monitor write or reload stopped unexpectedly: {}", e.getClass().getSimpleName());
 			failure = UNEXPECTED_ERROR;
+		}
+		if (CHANGED_ON_DISK.equals(failure)) {
+			logger.warn("qps monitor {} stopped before writing: {} changed during the transaction; backup kept at {}",
+					enable ? "apply" : "removal", main, backup.file());
+			return changedOnDisk(enable);
 		}
 		if (failure == null) {
 			record(new String(backup.bytes(), StandardCharsets.UTF_8), candidate);
 			return enable ? QpsMonitorConf.APPLIED : QpsMonitorConf.DISABLED;
 		}
 		logger.warn("qps monitor {} failed at {}; restoring {} from {}", enable ? "apply" : "removal", failure, main, backup.file());
-		if (!restore(target, main, backup)) {
+		Restore restored = restore(target, main, backup, sha256(written));
+		if (restored == Restore.FAILED) {
 			logger.error("qps monitor restore failed; restore {} by hand from {} (sha256 {}) and reload nginx", main, backup.file(),
 					backup.sha256());
 			return QpsMonitorConf.failed(RESTORE_FAILED);
+		}
+		if (restored == Restore.SKIPPED) {
+			logger.warn("qps monitor left {} as is because it changed during the transaction; backup kept at {} (sha256 {})", main,
+					backup.file(), backup.sha256());
 		}
 		return abort(enable, failure);
 	}
@@ -245,6 +272,15 @@ public class StatusEndpointApplier {
 	/** 寫入前中止：開啟時記 failed，關閉時仍記 disabled（區塊留到下次產生設定時移除） */
 	private static String abort(boolean enable, String reason) {
 		return enable ? QpsMonitorConf.failed(reason) : QpsMonitorConf.DISABLED;
+	}
+
+	/** 寫入前發現主檔被改過：與預檢「磁碟與產生結果不同」相同，開啟時留在 pending，關閉時記 disabled */
+	private String changedOnDisk(boolean enable) {
+		if (!enable) {
+			return QpsMonitorConf.DISABLED;
+		}
+		pendingReason = QpsMonitorConf.PENDING_CHANGES;
+		return QpsMonitorConf.PENDING;
 	}
 
 	/** 在暫存區產生完整設定並 -t；不論結果如何都刪掉暫存區 */
@@ -314,9 +350,15 @@ public class StatusEndpointApplier {
 		return sha;
 	}
 
-	private String writeAndReload(Target target, Path main, String content, QpsMonitorConf.Endpoint endpoint, boolean enable) {
+	/** 主檔與備份時不同就回 CHANGED_ON_DISK 且不寫入；其餘失敗回原因，成功回 null */
+	private String writeAndReload(Target target, Path main, Backup backup, ConfExt current, byte[] content,
+			QpsMonitorConf.Endpoint endpoint, boolean enable) {
+		beforeWrite.run();
+		if (!unchangedSinceBackup(main, backup, current)) {
+			return CHANGED_ON_DISK;
+		}
 		try {
-			writeAtomically(main, content.getBytes(StandardCharsets.UTF_8));
+			writeAtomically(main, content);
 		} catch (IOException | RuntimeException e) {
 			logger.warn("qps monitor could not write {}: {}", main, e.getClass().getSimpleName());
 			return WRITE_FAILED;
@@ -333,34 +375,52 @@ public class StatusEndpointApplier {
 		return null;
 	}
 
-	/** 主檔與備份不同時才寫回（寫入失敗時主檔沒變，不必再寫），之後 -t 與 reload */
-	private boolean restore(Target target, Path main, Backup backup) {
+	/** 寫入前的最後比對：主檔仍是備份時的位元組，且與目前產生結果相同（只正規化換行） */
+	private static boolean unchangedSinceBackup(Path main, Backup backup, ConfExt current) {
+		try {
+			byte[] bytes = Files.readAllBytes(main);
+			return backup.sha256().equals(sha256(bytes))
+					&& normalize(new String(bytes, StandardCharsets.UTF_8)).equals(normalize(current.getConf()));
+		} catch (IOException | RuntimeException e) {
+			return false;
+		}
+	}
+
+	/**
+	 * 只還原主檔，不動 conf.d。主檔與備份相同時不寫（寫入失敗時主檔沒變），是本交易寫入的內容時寫回備份，
+	 * 兩者皆非（期間被替換過）時不覆蓋、不 -t 也不 reload，回 SKIPPED；有還原或不必寫時接著 -t 與 reload。
+	 */
+	private Restore restore(Target target, Path main, Backup backup, String writtenSha256) {
 		try {
 			byte[] saved = Files.readAllBytes(backup.file());
 			if (!backup.sha256().equals(sha256(saved))) {
 				logger.error("qps monitor backup {} no longer matches its checksum", backup.file());
-				return false;
+				return Restore.FAILED;
 			}
-			if (!backup.sha256().equals(currentSha256(main))) {
+			String disk = currentSha256(main);
+			if (!backup.sha256().equals(disk)) {
+				if (!writtenSha256.equals(disk)) {
+					return Restore.SKIPPED;
+				}
 				writeAtomically(main, saved);
 				if (!backup.sha256().equals(currentSha256(main))) {
 					logger.error("qps monitor restored {} does not match the backup checksum", main);
-					return false;
+					return Restore.FAILED;
 				}
 			}
 		} catch (IOException | RuntimeException e) {
 			logger.error("qps monitor could not write the backup back to {}: {}", main, e.getClass().getSimpleName());
-			return false;
+			return Restore.FAILED;
 		}
 		if (!ok(nginx(target, "-t", "-c", target.nginxPath()))) {
 			logger.error("qps monitor restored {} but nginx -t failed", main);
-			return false;
+			return Restore.FAILED;
 		}
 		if (!ok(nginx(target, "-s", "reload", "-c", target.nginxPath()))) {
 			logger.error("qps monitor restored {} but nginx reload failed", main);
-			return false;
+			return Restore.FAILED;
 		}
-		return true;
+		return Restore.DONE;
 	}
 
 	/** 讀不到時回 null */

@@ -510,6 +510,195 @@ class StatusEndpointApplierTest {
 		assertEquals(WITH, Files.readString(real));
 	}
 
+	static final String USER = WITHOUT + "\n# replaced by user\n";
+
+	static void write(Path file, String content) {
+		try {
+			Files.writeString(file, content);
+		} catch (IOException e) {
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
+	/** 執行指定種類的指令前先跑 action，模擬使用者在那個時間點替換主檔 */
+	void beforeCommand(String kind, Runnable action) {
+		CommandRunner base = applier.runner;
+		applier.runner = (cmd, timeoutMs) -> {
+			if (kind.equals(kind(cmd))) {
+				action.run();
+			}
+			return base.run(cmd, timeoutMs);
+		};
+	}
+
+	void assertUserFileKept(int backupCount) throws Exception {
+		assertEquals(USER, Files.readString(main));
+		List<Path> backups = backups();
+		assertEquals(backupCount, backups.size(), "backup must be kept");
+		assertFalse(Files.exists(stageDir()), "staging directory must be removed after use");
+		assertFalse(Files.exists(main.resolveSibling("nginx.conf.nwu-qps.tmp")));
+	}
+
+	@Test
+	void replaceBeforeBackupIsNotOverwritten() throws Exception {
+		beforeCommand("stageTest", () -> write(main, USER));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertUserFileKept(1);
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void replaceAfterBackupIsNotOverwritten() throws Exception {
+		applier.beforeWrite = () -> write(main, USER);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.PENDING, state());
+		assertEquals(QpsMonitorConf.PENDING_CHANGES, applier.pendingReason());
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertUserFileKept(1);
+		assertEquals(WITHOUT, Files.readString(backups().get(0).resolve("nginx.conf")));
+		assertTrue(sql.findAll(OperateLog.class).isEmpty());
+	}
+
+	@Test
+	void replaceDuringRemovalIsNotOverwritten() throws Exception {
+		Files.writeString(main, WITH);
+		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.DISABLED);
+		applier.beforeWrite = () -> write(main, USER);
+
+		synchronized (controller) {
+			applier.transition(false);
+		}
+
+		assertEquals(QpsMonitorConf.DISABLED, state());
+		assertEquals(List.of("stageTest"), kinds());
+		assertUserFileKept(1);
+	}
+
+	@Test
+	void replaceDuringFailedTestIsNotRestoredOver() throws Exception {
+		testExits.add(1);
+		beforeCommand("test", () -> write(main, USER));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.TEST_FAILED), state());
+		assertEquals(List.of("version", "stageTest", "test"), kinds());
+		assertUserFileKept(1);
+		assertEquals(WITHOUT, Files.readString(backups().get(0).resolve("nginx.conf")));
+	}
+
+	@Test
+	void replaceDuringFailedReloadIsNotRestoredOver() throws Exception {
+		reloadExits.add(1);
+		beforeCommand("reload", () -> write(main, USER));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RELOAD_FAILED), state());
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertUserFileKept(1);
+	}
+
+	@Test
+	void replaceDuringFailedVerifyIsNotRestoredOver() throws Exception {
+		probeOk = false;
+		java.util.function.BiFunction<Integer, String, DashboardStatusClient.Probe> base = applier.probe;
+		applier.probe = (port, token) -> {
+			write(main, USER);
+			return base.apply(port, token);
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), state());
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertUserFileKept(1);
+	}
+
+	@Test
+	void restoreLeavesConfdAlone() throws Exception {
+		testExits.add(1);
+		beforeCommand("test", () -> write(sub, "# edited during the transaction\n"));
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.TEST_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals("# edited during the transaction\n", Files.readString(sub));
+		assertEquals(SUB, Files.readString(backups().get(0).resolve("conf.d").resolve("a.conf")));
+	}
+
+	@Test
+	void reloadFailureRestores() throws Exception {
+		reloadExits.add(1);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.RELOAD_FAILED), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload", "test", "reload"), kinds());
+		assertEquals(1, backups().size());
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
+	@Test
+	void unexpectedErrorDuringWriteRestores() throws Exception {
+		applier.beforeWrite = () -> {
+			throw new IllegalStateException("boom");
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.UNEXPECTED_ERROR), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version", "stageTest", "test", "reload"), kinds());
+		assertEquals(1, backups().size());
+	}
+
+	@Test
+	void unexpectedErrorBeforeWriteNeverStaysApplying() throws Exception {
+		int[] calls = { 0 };
+		applier.confService = new ConfService() {
+			@Override
+			public ConfExt buildConf(Boolean decompose, Boolean check, boolean qpsMonitor) {
+				// 預檢會呼叫兩次，第三次（交易內）丟出例外
+				if (++calls[0] > 2) {
+					throw new IllegalStateException("build exploded");
+				}
+				return ext(qpsMonitor ? WITH : WITHOUT);
+			}
+		};
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.UNEXPECTED_ERROR), state());
+		assertEquals(WITHOUT, Files.readString(main));
+		assertEquals(List.of("version"), kinds());
+		assertTrue(backups().isEmpty());
+	}
+
+	@Test
+	void backupFailureLeavesDiskUntouched() throws Exception {
+		// 備份根目錄的位置被一般檔案佔住，建立備份目錄必定失敗
+		Files.writeString(Path.of(home, StatusEndpointApplier.BACKUP_DIR), "x");
+		byte[] before = Files.readAllBytes(main);
+
+		applier.checkPending();
+
+		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.BACKUP_FAILED), state());
+		assertArrayEquals(before, Files.readAllBytes(main));
+		assertEquals(List.of("version", "stageTest"), kinds());
+		assertFalse(Files.exists(stageDir()), "staging directory must be removed after use");
+		assertTrue(sql.findAll(Bak.class).isEmpty());
+	}
+
 	@Test
 	void canBindReportsPortInUse() throws Exception {
 		try (java.net.ServerSocket taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
