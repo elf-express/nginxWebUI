@@ -81,6 +81,7 @@ export async function apply(): Promise<void> {
   const result = state.result
   const request = state.request
   if (!result || !request || state.applying) return
+  const mine = seq
   let writtenBack = false
   if (!request.editMode && result.source) {
     state.applying = true
@@ -88,12 +89,14 @@ export async function apply(): Promise<void> {
       await applyFixToSource(result.source, result.original, result.replacement)
       writtenBack = true
     } catch (error) {
-      Object.assign(state, { applying: false, error: message(error), detail: '', phase: 'error' })
+      // 期間若已有新請求或略過，不蓋掉較新的狀態
+      if (mine === seq) Object.assign(state, { applying: false, error: message(error), detail: '', phase: 'error' })
       return
     }
-    state.applying = false
+    if (mine === seq) state.applying = false
   }
   emitApply({ main: result.main, file: result.file, line: result.line, original: result.original, replacement: result.replacement, writtenBack })
+  if (mine !== seq) return
   state.notice = request.editMode ? 'editMode' : writtenBack ? 'none' : 'overwrite'
   state.phase = 'applied'
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
 import { applyFixToSource, loadAiStatus, requestFix } from './api'
@@ -15,15 +15,24 @@ const { state } = useAiFix()
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => { resolve = r })
-  return { promise, resolve }
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
 }
+
+const listeners: ((e: Event) => void)[] = []
 
 function captureApply(): unknown[] {
   const seen: unknown[] = []
-  window.addEventListener(APPLY_EVENT, (e) => seen.push((e as CustomEvent).detail), { once: true })
+  const listener = (e: Event) => seen.push((e as CustomEvent).detail)
+  listeners.push(listener)
+  window.addEventListener(APPLY_EVENT, listener)
   return seen
 }
+
+afterEach(() => {
+  while (listeners.length) window.removeEventListener(APPLY_EVENT, listeners.pop()!)
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -135,5 +144,62 @@ describe('ai fix store', () => {
     await startFix(request)
     expect(requestFix).not.toHaveBeenCalled()
     expect(state.phase).toBe('unconfigured')
+  })
+
+  it('does not overwrite a newer request when a write-back finishes late', async () => {
+    const write = deferred<void>()
+    const next = deferred<FixResponse>()
+    vi.mocked(requestFix).mockResolvedValueOnce(fix).mockReturnValueOnce(next.promise)
+    vi.mocked(applyFixToSource).mockReturnValueOnce(write.promise)
+    await startFix(request)
+    const seen = captureApply()
+    const applying = apply()
+    const newer = startFix(request)
+    write.resolve()
+    await applying
+    expect(state.phase).toBe('loading')
+    expect(seen).toHaveLength(1)
+    next.resolve({ status: 'passed' })
+    await newer
+    expect(state.phase).toBe('passed')
+  })
+
+  it('ignores a failed write-back after dismiss', async () => {
+    const write = deferred<void>()
+    vi.mocked(requestFix).mockResolvedValueOnce(fix)
+    vi.mocked(applyFixToSource).mockReturnValueOnce(write.promise)
+    await startFix(request)
+    const seen = captureApply()
+    const applying = apply()
+    dismiss()
+    write.reject(new ApiError('boom'))
+    await applying
+    expect(state.phase).toBe('idle')
+    expect(seen).toHaveLength(0)
+  })
+
+  it('sends one write-back for a double apply', async () => {
+    const write = deferred<void>()
+    vi.mocked(requestFix).mockResolvedValueOnce(fix)
+    vi.mocked(applyFixToSource).mockReturnValueOnce(write.promise)
+    await startFix(request)
+    const first = apply()
+    const second = apply()
+    write.resolve()
+    await Promise.all([first, second])
+    expect(applyFixToSource).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores an AbortError from a superseded request', async () => {
+    const aborted = deferred<FixResponse>()
+    vi.mocked(requestFix).mockImplementationOnce(() => new Promise<FixResponse>((_, reject) => {
+      setTimeout(() => reject(new DOMException('aborted', 'AbortError')), 0)
+    })).mockReturnValueOnce(aborted.promise)
+    const a = startFix(request)
+    const b = startFix(request)
+    aborted.resolve({ status: 'passed' })
+    await Promise.all([a, b])
+    expect(state.phase).toBe('passed')
+    expect(state.error).toBe('')
   })
 })
