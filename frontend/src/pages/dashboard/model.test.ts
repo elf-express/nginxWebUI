@@ -58,6 +58,31 @@ function keysOf(name: string): Set<string> {
   return keys
 }
 
+/** 讀 ISO-8859-1 的 properties 檔，回傳 key → 原始值（續行接起來、註解略過，\uXXXX 不解碼） */
+function entriesOf(name: string): Map<string, string> {
+  const path = resolve(process.cwd(), '../src/main/resources', name)
+  const entries = new Map<string, string>()
+  let pending: { key: string; value: string } | null = null
+  for (const raw of readFileSync(path, 'latin1').split(/\r?\n/)) {
+    const line: string = pending ? raw.trimStart() : raw.trim()
+    if (!pending && (line === '' || line.startsWith('#') || line.startsWith('!'))) continue
+    const continues = /(^|[^\\])(\\\\)*\\$/.test(line)
+    const text: string = continues ? line.slice(0, -1) : line
+    if (pending) {
+      pending.value += text
+    } else {
+      const m: RegExpMatchArray | null = text.match(/^([^=:\s]+)\s*[=:]?\s*(.*)$/)
+      if (!m) continue
+      pending = { key: m[1], value: m[2] }
+    }
+    if (!continues) {
+      entries.set(pending.key, pending.value)
+      pending = null
+    }
+  }
+  return entries
+}
+
 describe('makeLatest', () => {
   it('latestWins: an earlier request is no longer current once a newer one starts', () => {
     const latest = makeLatest()
@@ -276,11 +301,43 @@ describe('qps', () => {
     expect(hasQpsTrend(qps(null, 'unavailable', 'warmingUp'))).toBe(false)
     expect(hasQpsTrend(null)).toBe(false)
   })
+
+  it('a malformed complete section counts as unavailable without throwing', () => {
+    const noSeries = { status: 'complete', reason: '', data: { rate: 1 } } as unknown as QpsSection
+    expect(qpsAvailable(noSeries)).toBe(false)
+    expect(qpsValue(noSeries)).toBe('—')
+    expect(hasQpsTrend(noSeries)).toBe(false)
+    expect(qpsReasonText(noSeries, tr)).toBe('T:dashboardStr.qpsReason_error')
+    expect(() => qpsActions(noSeries)).not.toThrow()
+
+    const noWindow = { ...qps(1), data: { ...qps(1).data!, windowSeconds: undefined } } as unknown as QpsSection
+    expect(qpsAvailable(noWindow)).toBe(false)
+    const badWindow: QpsSection = { ...qps(1), data: { ...qps(1).data!, windowSeconds: Number.NaN } }
+    expect(qpsAvailable(badWindow)).toBe(false)
+  })
+
+  it('qpsAvailable rejects a partial section even with a finite rate', () => {
+    expect(qpsAvailable(qps(1, 'partial'))).toBe(false)
+    expect(qpsValue(qps(1, 'partial'))).toBe('—')
+  })
+
+  it('qpsActions for the remaining reasons, unknown codes and an invalid complete rate (current behaviour)', () => {
+    const cases: [QpsSection, boolean, boolean][] = [
+      [qps(null, 'unavailable', 'moduleMissing'), false, true],
+      [qps(null, 'unavailable', 'portInUse'), false, true],
+      [qps(null, 'unavailable', 'error'), false, true],
+      [qps(null, 'unavailable', 'surprise'), false, true],
+      [qps(null), false, true],
+      [qps(1, 'partial'), false, true],
+    ]
+    for (const [section, retry, disable] of cases) {
+      expect(qpsActions(section), JSON.stringify(section)).toEqual({ retry, disable })
+    }
+  })
 })
 
 describe('qps strings', () => {
-  it('qpsKeysInAllLanguages: every QPS string has a key in all three properties files', () => {
-    const files = ['messages.properties', 'messages_en_US.properties', 'messages_zh_TW.properties'].map(keysOf)
+  it('qpsKeysInAllLanguages: every QPS string has a non-empty value with the same placeholders in all three properties files', () => {
     const needed = [
       ...QPS_REASON_CODES.map(qpsReasonKey),
       'dashboardStr.qps',
@@ -297,8 +354,17 @@ describe('qps strings', () => {
       'dashboardStr.noData',
       'commonStr.close',
     ]
-    for (const keys of files) {
-      expect(needed.filter((k) => !keys.has(k))).toEqual([])
+    const names = ['messages.properties', 'messages_en_US.properties', 'messages_zh_TW.properties']
+    const files = names.map(entriesOf)
+    const placeholders = (value: string) => [...new Set(value.match(/\{\d+\}/g) ?? [])].sort()
+    files.forEach((entries, i) => {
+      expect(needed.filter((k) => !entries.has(k)), names[i]).toEqual([])
+      expect(needed.filter((k) => entries.has(k) && entries.get(k)!.trim() === ''), names[i]).toEqual([])
+    })
+    for (const key of needed) {
+      const sets = files.map((entries) => placeholders(entries.get(key) ?? ''))
+      expect(sets[1], `${key} (en_US)`).toEqual(sets[0])
+      expect(sets[2], `${key} (zh_TW)`).toEqual(sets[0])
     }
   })
 })

@@ -110,6 +110,15 @@ describe('qps', () => {
     await first
   })
 
+  it('fetchQps does not abort a request that already finished', async () => {
+    get.mockResolvedValue({ status: 'unavailable', reason: 'warmingUp' })
+
+    await fetchQps()
+    await fetchQps()
+
+    expect((get.mock.calls[0][2] as Options).signal.aborted).toBe(false)
+  })
+
   it('abortQps cancels only the pending qps poll, not the snapshot request', async () => {
     let resolveSnapshot!: (v: unknown) => void
     let resolveQps!: (v: unknown) => void

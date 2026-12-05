@@ -203,13 +203,16 @@ function rateOf(point: QpsPoint | undefined): number | null {
   return point && typeof point.rate === 'number' && Number.isFinite(point.rate) ? point.rate : null
 }
 
-/** 區段 complete 且 rate 是有限數字才算有數值 */
+/** 區段 complete、rate 與 windowSeconds 是有限數字且 series 是陣列才算有數值；畸形回應當作不可用 */
 export function qpsAvailable(section: QpsSection | null | undefined): section is QpsSection & { data: Qps } {
   return (
     section?.status === 'complete' &&
     section.data != null &&
     typeof section.data.rate === 'number' &&
-    Number.isFinite(section.data.rate)
+    Number.isFinite(section.data.rate) &&
+    typeof section.data.windowSeconds === 'number' &&
+    Number.isFinite(section.data.windowSeconds) &&
+    Array.isArray(section.data.series)
   )
 }
 
