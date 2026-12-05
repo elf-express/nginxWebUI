@@ -126,6 +126,7 @@ mkdir nginxwebui && cd nginxwebui
 curl -O https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/docker-compose.yml
 curl -o .env https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/.env.example
 # 編輯 .env：image 預設 :latest，要釘版本就設 NGINX_WEBUI_VERSION=x.y.z
+openssl rand -hex 24                       # 必填：把輸出貼到 .env 的 POSTGRES_PASSWORD=
 docker compose up -d                      # 只起 nginxwebui + postgres
 ```
 
@@ -134,6 +135,7 @@ docker compose up -d                      # 只起 nginxwebui + postgres
 ```bash
 git clone --branch release https://github.com/elf-express/nginxWebUI.git && cd nginxWebUI/docker
 cp .env.example .env
+openssl rand -hex 24                       # 必填：把輸出貼到 .env 的 POSTGRES_PASSWORD=
 openssl rand -hex 32                       # 把輸出貼到 .env 的 CROWDSEC_BOUNCER_KEY=
 openssl rand -hex 32                       # 第二組輸出貼到 .env 的 CROWDSEC_MACHINE_PASSWORD=
 docker compose --profile security up -d
@@ -372,6 +374,12 @@ docker compose up -d
 
 > **CrowdSec Lua bouncer（取代 traefik bouncer）**：原本有跑 `security` profile 的部署，請先看
 > [從 traefik bouncer 架構升級](#crowdsec-防護)（沿用 bouncer 金鑰、移除舊的 `nginxwebui-bouncer` 容器）。
+
+> **PostgreSQL 密碼改由 `.env` 設定（破壞性變更）**：`docker-compose.yml` 不再寫死資料庫密碼，`.env` 的
+> `POSTGRES_PASSWORD` 改為必填，沒填 `docker compose` 會直接報錯。既有的資料卷是用舊的預設密碼初始化的，
+> 從 5.6.0（含）以前升級時要在 `.env` 加上 `POSTGRES_PASSWORD=nginxwebui123`。要換新密碼：先執行
+> `docker exec nginxwebui-postgres psql -U nginxwebui -c "ALTER USER nginxwebui PASSWORD '新密碼';"`，再把新密碼填進
+> `.env` 後 `docker compose up -d`。只改 `.env` 不會改到資料庫裡的密碼。
 
 PostgreSQL schema 由 SqlHelper（自製 ORM）**CodeFirst 自動 ALTER TABLE** 加新欄位，**不需手動 migration**。
 
