@@ -19,6 +19,8 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Maven Central 回 429／503 時最多重試 6 次（間隔 5、10、15…30 秒）
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6
 
 # 所有 tag 與手動發布共用一把鎖，避免版本映像、latest 與 GitHub Release 競態。
 # branch／PR CI 各自分組；只有 PR 設 cancel-in-progress，發布不取消進行中的 run。
@@ -102,7 +104,14 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: maven
+
+      # 只有這個 job 跑完整 package（含測試），由它寫入 Maven 快取；其他 job 只讀
+      - name: Cache Maven repository
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-build-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-build-${{ runner.os }}-
 
       - name: Build + JUnit
         run: mvn -B clean package
@@ -167,7 +176,13 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: maven
+
+      - name: Restore Maven repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-build-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-build-${{ runner.os }}-
 
       - name: Build JAR
         run: mvn -B clean package -DskipTests
@@ -271,7 +286,14 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: maven
+
+      - name: Restore Maven repository
+        if: steps.exists.outputs.PUBLISHED == 'false' && matrix.image.needs_mvn
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-build-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-build-${{ runner.os }}-
 
       - name: Build JAR
         if: steps.exists.outputs.PUBLISHED == 'false' && matrix.image.needs_mvn
