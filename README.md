@@ -126,6 +126,7 @@ mkdir nginxwebui && cd nginxwebui
 curl -O https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/docker-compose.yml
 curl -o .env https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/.env.example
 # Edit .env: image defaults to :latest, pin via NGINX_WEBUI_VERSION=x.y.z
+openssl rand -hex 24                       # required: paste the output into POSTGRES_PASSWORD= in .env
 docker compose up -d                      # starts only nginxwebui + postgres
 ```
 
@@ -134,6 +135,7 @@ docker compose up -d                      # starts only nginxwebui + postgres
 ```bash
 git clone --branch release https://github.com/elf-express/nginxWebUI.git && cd nginxWebUI/docker
 cp .env.example .env
+openssl rand -hex 24                       # required: paste the output into POSTGRES_PASSWORD= in .env
 openssl rand -hex 32                       # paste the output into CROWDSEC_BOUNCER_KEY= in .env
 openssl rand -hex 32                       # paste this second output into CROWDSEC_MACHINE_PASSWORD= in .env
 docker compose --profile security up -d
@@ -395,6 +397,13 @@ docker compose up -d
 > **CrowdSec Lua bouncer (replaces the traefik bouncer):** if you ran the `security` profile before, read
 > [Upgrading from the traefik bouncer setup](#crowdsec-protection) first (bouncer key reuse, removing the old
 > `nginxwebui-bouncer` container).
+
+> **PostgreSQL password moved to `.env` (breaking):** `docker-compose.yml` no longer hardcodes the database password.
+> `POSTGRES_PASSWORD` in `.env` is now required and `docker compose` refuses to start without it. The existing
+> database volume was initialized with the old default, so when upgrading from 5.6.0 or earlier add
+> `POSTGRES_PASSWORD=nginxwebui123` to `.env`. To switch to a new password, first run
+> `docker exec nginxwebui-postgres psql -U nginxwebui -c "ALTER USER nginxwebui PASSWORD 'new-password';"`, then put
+> the new value in `.env` and `docker compose up -d`. Changing `.env` alone does not change the password stored in the database.
 
 PostgreSQL schema is **CodeFirst auto-ALTER TABLE** by SqlHelper (custom ORM) — **no manual migration required**.
 
