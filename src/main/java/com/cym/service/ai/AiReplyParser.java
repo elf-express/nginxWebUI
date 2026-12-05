@@ -36,18 +36,28 @@ public final class AiReplyParser {
 		return new FixSuggestion(explanation, original, replacement);
 	}
 
-	/** 從夾雜說明文字或 ```json 圍欄的回覆中取出第一個能解析的 JSON 物件 */
+	/** 從夾雜說明文字或 ```json 圍欄的回覆中取出含 original／replacement 的 JSON 物件；都沒有時退而求其次回傳第一個能解析的物件 */
 	private static JSONObject extractJson(String text) {
-		int end = text.lastIndexOf('}');
+		JSONObject firstParsed = null;
 		int tries = 0;
-		for (int start = text.indexOf('{'); start >= 0 && start < end && tries < MAX_START_TRIES; start = text.indexOf('{', start + 1), tries++) {
-			try {
-				return JSONUtil.parseObj(text.substring(start, end + 1));
-			} catch (RuntimeException e) {
-				// 這個 '{' 不是 JSON 起點（可能是說明文字裡的括號），試下一個
+		for (int start = text.indexOf('{'); start >= 0 && tries < MAX_START_TRIES; start = text.indexOf('{', start + 1), tries++) {
+			int endTries = 0;
+			for (int end = text.lastIndexOf('}'); end > start && endTries < MAX_START_TRIES; end = text.lastIndexOf('}', end - 1), endTries++) {
+				JSONObject o;
+				try {
+					o = JSONUtil.parseObj(text.substring(start, end + 1));
+				} catch (RuntimeException e) {
+					continue;
+				}
+				if (o.containsKey("original") && o.containsKey("replacement")) {
+					return o;
+				}
+				if (firstParsed == null) {
+					firstParsed = o;
+				}
 			}
 		}
-		return null;
+		return firstParsed;
 	}
 
 	public static Placement place(FixSuggestion s, String content, int errorLine) throws AiException {
@@ -58,7 +68,7 @@ public final class AiReplyParser {
 		if (p == null) {
 			p = findIgnoringIndent(s.original().strip(), s.replacement().strip(), content, errorLine);
 		}
-		if (p == null) {
+		if (p == null || p.original().strip().equals(p.replacement().strip())) {
 			throw new AiException(Code.BAD_REPLY, 0, s.explanation());
 		}
 		return p;

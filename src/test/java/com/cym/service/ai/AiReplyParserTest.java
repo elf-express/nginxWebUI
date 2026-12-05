@@ -75,7 +75,7 @@ class AiReplyParserTest {
 	}
 
 	@Test
-	void parsesJsonWhoseStringsContainBraces() throws Exception {
+	void parsesJsonAfterProseThatContainsBraces() throws Exception {
 		FixSuggestion s = AiReplyParser.parse("Sure {see below}:\n```json\n{\"explanation\":\"x\",\"original\":\"location / { }\",\"replacement\":\"location / { return 200; }\"}\n```\n");
 		assertEquals("location / { }", s.original());
 	}
@@ -86,7 +86,38 @@ class AiReplyParserTest {
 		String conf = "server {\n    location / {\n        proxy_pas http://a;\n    }\n}\n";
 		Placement p = AiReplyParser.place(s, conf, 3);
 		assertEquals(2, p.line());
-		assertTrue(conf.contains(p.original()));
+		assertEquals("location / {\n        proxy_pas http://a;\n    }", p.original());
 		assertTrue(p.replacement().contains("proxy_pass"));
+	}
+
+	@Test
+	void placesMultiLineTextInCrlfFile() throws Exception {
+		FixSuggestion s = new FixSuggestion("e", "location / {\n  proxy_pas http://a;\n}", "location / {\n  proxy_pass http://a;\n}");
+		String conf = "server {\r\n    location / {\r\n        proxy_pas http://a;\r\n    }\r\n}\r\n";
+		Placement p = AiReplyParser.place(s, conf, 3);
+		assertEquals(2, p.line());
+		assertEquals("location / {\r\n        proxy_pas http://a;\r\n    }", p.original());
+		assertTrue(conf.contains(p.original()));
+	}
+
+	@Test
+	void skipsEarlierBraceObjectsWithoutRequiredFields() throws Exception {
+		FixSuggestion s = AiReplyParser.parse("Use {name} or {\"note\":\"x\"} then:\n" + JSON);
+		assertEquals("gzip on;", s.replacement());
+	}
+
+	@Test
+	void parsesJsonFollowedByProseWithClosingBrace() throws Exception {
+		FixSuggestion s = AiReplyParser.parse(JSON + "\nNote: block ends with }");
+		assertEquals("gzp on;", s.original());
+		s = AiReplyParser.parse("```json\n" + JSON + "\n```\nAlso see {upstream} docs");
+		assertEquals("gzip on;", s.replacement());
+	}
+
+	@Test
+	void rejectsPlacementThatChangesNothing() {
+		AiException e = assertThrows(AiException.class, () -> AiReplyParser.place(new FixSuggestion("same", "a;", " a;"), "http {\n a;\n}", 2));
+		assertEquals(AiException.Code.BAD_REPLY, e.code());
+		assertEquals("same", e.detail());
 	}
 }
