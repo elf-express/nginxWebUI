@@ -4,11 +4,22 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   ERROR_CODES,
+  QPS_REASON_CODES,
   REASON_CODES,
   countryText,
   errorKey,
   formatCount,
+  formatRate,
+  formatSeconds,
+  hasQpsTrend,
   makeLatest,
+  qpsActions,
+  qpsAvailable,
+  qpsLatest,
+  qpsReasonKey,
+  qpsReasonText,
+  qpsTrendOption,
+  qpsValue,
   rankCountries,
   reasonCodes,
   reasonKey,
@@ -17,6 +28,7 @@ import {
   statusColor,
   statusKey,
   trendOption,
+  type QpsSection,
   type Section,
   type Traffic,
 } from './model'
@@ -160,5 +172,108 @@ describe('presentation helpers', () => {
     expect(series.data).toEqual([[1000, 2], [2000, 0]])
     expect(series.lineStyle.color).toBe('#1e9fff')
     expect((option.xAxis as { type: string }).type).toBe('time')
+  })
+})
+
+const qps = (rate: number | null = 2.5, status: QpsSection['status'] = 'complete', reason = ''): QpsSection => ({
+  status,
+  reason,
+  ...(status === 'unavailable'
+    ? {}
+    : {
+        data: {
+          scope: 'instance' as const,
+          includesMonitorRequests: true,
+          windowSeconds: 60,
+          rate: rate as number,
+          series: [{ at: 1000, rate: 1 }, { at: 6000 }],
+        },
+      }),
+})
+
+describe('qps', () => {
+  it('formatRate keeps two decimals, groups thousands and never turns a missing value into 0', () => {
+    expect(formatRate(2)).toBe('2.00')
+    expect(formatRate(0)).toBe('0.00')
+    expect(formatRate(1234.5)).toBe('1,234.50')
+    expect(formatRate(null)).toBe('—')
+    expect(formatRate(undefined)).toBe('—')
+    expect(formatRate(Number.NaN)).toBe('—')
+    expect(formatRate(Number.POSITIVE_INFINITY)).toBe('—')
+  })
+
+  it('qpsValue shows a number only for a complete section with a finite rate', () => {
+    expect(qpsValue(qps(12.3))).toBe('12.30')
+    expect(qpsValue(qps(0))).toBe('0.00')
+    expect(qpsValue(qps(null))).toBe('—')
+    expect(qpsValue(qps(5, 'unavailable', 'warmingUp'))).toBe('—')
+    // 不可用時就算帶了 data 也不顯示
+    expect(qpsValue({ status: 'unavailable', reason: 'warmingUp', data: qps(9).data })).toBe('—')
+    expect(qpsValue(null)).toBe('—')
+    expect(qpsValue(undefined)).toBe('—')
+    expect(qpsAvailable(qps(1))).toBe(true)
+    expect(qpsAvailable(qps(null))).toBe(false)
+  })
+
+  it('formatSeconds shows the actual window without trailing zeros', () => {
+    expect(formatSeconds(60)).toBe('60')
+    expect(formatSeconds(61.25)).toBe('61.25')
+    expect(formatSeconds(60.004)).toBe('60')
+  })
+
+  it('qpsReasonText maps every backend code and falls back for unknown ones', () => {
+    for (const code of QPS_REASON_CODES) {
+      expect(qpsReasonText(qps(null, 'unavailable', code), tr)).toBe(`T:dashboardStr.qpsReason_${code}`)
+    }
+    expect(qpsReasonKey('surprise')).toBe('dashboardStr.qpsReason_error')
+    expect(qpsReasonKey(undefined)).toBe('dashboardStr.qpsReason_error')
+    // complete 但數值不合法時當作讀取失敗
+    expect(qpsReasonText(qps(null), tr)).toBe('T:dashboardStr.qpsReason_error')
+    expect(qpsReasonText(qps(3), tr)).toBe('')
+    expect(qpsReasonText(null, tr)).toBe('')
+    // 與 Java 一致：com.cym.service.QpsMonitorConf 的 10 個原因代碼，加上 DashboardService.guarded 的 error
+    expect([...QPS_REASON_CODES].sort()).toEqual([
+      'applyFailed', 'disabled', 'error', 'moduleMissing', 'nginxNotRunning', 'pendingChanges', 'portInUse',
+      'remoteNode', 'sampleGap', 'tokenMismatch', 'warmingUp',
+    ])
+  })
+
+  it('qpsActions offers retry after a failed apply or when disabled, disable until disabled, nothing for a remote node', () => {
+    const cases: [QpsSection | null, boolean, boolean][] = [
+      [qps(3), false, true],
+      [qps(null, 'unavailable', 'warmingUp'), false, true],
+      [qps(null, 'unavailable', 'sampleGap'), false, true],
+      [qps(null, 'unavailable', 'tokenMismatch'), false, true],
+      [qps(null, 'unavailable', 'pendingChanges'), false, true],
+      [qps(null, 'unavailable', 'nginxNotRunning'), false, true],
+      [qps(null, 'unavailable', 'applyFailed'), true, true],
+      [qps(null, 'unavailable', 'disabled'), true, false],
+      [qps(null, 'unavailable', 'remoteNode'), false, false],
+      [null, false, false],
+    ]
+    for (const [section, retry, disable] of cases) {
+      expect(qpsActions(section), JSON.stringify(section)).toEqual({ retry, disable })
+    }
+  })
+
+  it('qpsTrendOption leaves gaps empty instead of drawing zero', () => {
+    const option = qpsTrendOption([{ at: 1000, rate: 0 }, { at: 6000 }, { at: 11000, rate: null }, { at: 16000, rate: 2.5 }], 'QPS', '#16b777')
+    const series = (option.series as { name: string; data: [number, number | string][]; connectNulls: boolean; lineStyle: { color: string } }[])[0]
+    expect(series.name).toBe('QPS')
+    expect(series.data).toEqual([[1000, 0], [6000, '-'], [11000, '-'], [16000, 2.5]])
+    expect(series.connectNulls).toBe(false)
+    expect(series.lineStyle.color).toBe('#16b777')
+    expect((option.xAxis as { type: string }).type).toBe('time')
+  })
+
+  it('qpsLatest and hasQpsTrend only count points that carry a rate', () => {
+    expect(qpsLatest([{ at: 1, rate: 1 }, { at: 2, rate: 2.5 }])).toBe(2.5)
+    expect(qpsLatest([{ at: 1, rate: 1 }, { at: 2 }])).toBeNull()
+    expect(qpsLatest([])).toBeNull()
+    expect(hasQpsTrend(qps(1))).toBe(true)
+    const gapsOnly: QpsSection = { ...qps(1), data: { ...qps(1).data!, series: [{ at: 1 }, { at: 2 }] } }
+    expect(hasQpsTrend(gapsOnly)).toBe(false)
+    expect(hasQpsTrend(qps(null, 'unavailable', 'warmingUp'))).toBe(false)
+    expect(hasQpsTrend(null)).toBe(false)
   })
 })

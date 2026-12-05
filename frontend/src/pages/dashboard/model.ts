@@ -165,3 +165,118 @@ export function trendOption(buckets: Bucket[], name: string, color: string): Rec
     ],
   }
 }
+
+// 首頁全站 QPS（E-485）；後端見 DashboardService.qpsSection、DashboardQpsCollector
+
+/** 一個採樣點；與前一點不連續（斷段）時沒有 rate */
+export interface QpsPoint {
+  at: number
+  rate?: number | null
+}
+
+/** scope 固定為 instance：本機 nginx 實例所有站台合計，含監控請求本身 */
+export interface Qps {
+  scope: 'instance'
+  includesMonitorRequests: boolean
+  windowSeconds: number
+  rate: number
+  series: QpsPoint[]
+}
+
+export type QpsSection = Section<Qps>
+
+export const QPS_POLL_MS = 5_000
+
+/** DashboardService.qpsSection 會回的原因代碼：QpsMonitorConf 的 10 個，加上 guarded 的 error */
+export const QPS_REASON_CODES = [
+  'pendingChanges', 'moduleMissing', 'portInUse', 'nginxNotRunning', 'applyFailed',
+  'tokenMismatch', 'warmingUp', 'sampleGap', 'remoteNode', 'disabled', 'error',
+] as const
+
+/** 未知代碼用 error 的文案，不顯示內部代碼 */
+export function qpsReasonKey(code: string | null | undefined): string {
+  return (QPS_REASON_CODES as readonly string[]).includes(code ?? '') ? `dashboardStr.qpsReason_${code}` : 'dashboardStr.qpsReason_error'
+}
+
+/** 有限數字才算有值 */
+function rateOf(point: QpsPoint | undefined): number | null {
+  return point && typeof point.rate === 'number' && Number.isFinite(point.rate) ? point.rate : null
+}
+
+/** 區段 complete 且 rate 是有限數字才算有數值 */
+export function qpsAvailable(section: QpsSection | null | undefined): section is QpsSection & { data: Qps } {
+  return (
+    section?.status === 'complete' &&
+    section.data != null &&
+    typeof section.data.rate === 'number' &&
+    Number.isFinite(section.data.rate)
+  )
+}
+
+/** 小數兩位、千分位；缺值（null、undefined、非有限數字）一律「—」，不顯示成 0 */
+export function formatRate(value: number | null | undefined): string {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : DASH
+}
+
+/** 平均區間的實際秒數，最多兩位小數（60 → 60、61.25 → 61.25） */
+export function formatSeconds(seconds: number): string {
+  return String(Math.round(seconds * 100) / 100)
+}
+
+/** 大字的數值；不可用時「—」 */
+export function qpsValue(section: QpsSection | null | undefined): string {
+  return qpsAvailable(section) ? formatRate(section.data.rate) : DASH
+}
+
+/** 不可用時的原因文案；可用或還沒有回應時為空字串 */
+export function qpsReasonText(section: QpsSection | null | undefined, t: Translate): string {
+  const available = qpsAvailable(section)
+  if (!section || available) {
+    return ''
+  }
+  return t(qpsReasonKey(section.reason))
+}
+
+/** 最後一個點的 rate；最後一點是斷段時為 null */
+export function qpsLatest(series: QpsPoint[]): number | null {
+  return rateOf(series[series.length - 1])
+}
+
+/** 至少一個點帶 rate 才畫曲線 */
+export function hasQpsTrend(section: QpsSection | null | undefined): boolean {
+  return qpsAvailable(section) && section.data.series.some((point) => rateOf(point) !== null)
+}
+
+/** 重試：套用失敗或已停用時；停用：尚未停用時。看遠端節點時兩個都不提供 */
+export function qpsActions(section: QpsSection | null | undefined): { retry: boolean; disable: boolean } {
+  if (!section || section.reason === 'remoteNode') {
+    return { retry: false, disable: false }
+  }
+  const available = qpsAvailable(section)
+  const reason = available ? '' : section.reason
+  return { retry: reason === 'applyFailed' || reason === 'disabled', disable: reason !== 'disabled' }
+}
+
+/** 近 15 分鐘曲線；斷段點的值用 '-'（ECharts 的空值），線在該處斷開，不補 0 */
+export function qpsTrendOption(series: QpsPoint[], name: string, color: string): Record<string, unknown> {
+  return {
+    animation: false,
+    grid: { left: 48, right: 16, top: 16, bottom: 32 },
+    tooltip: { trigger: 'axis', renderMode: 'richText' },
+    xAxis: { type: 'time' },
+    yAxis: { type: 'value', min: 0 },
+    series: [
+      {
+        name,
+        type: 'line',
+        showSymbol: false,
+        connectNulls: false,
+        data: series.map((point) => [point.at, rateOf(point) ?? '-']),
+        lineStyle: { color },
+        itemStyle: { color },
+      },
+    ],
+  }
+}
