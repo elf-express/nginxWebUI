@@ -61,7 +61,7 @@
 		<li class="layui-nav-item" style="line-height:normal;">
 			<#if hasNewVersion == 1 && newVersion != null>
 				<div style="display:flex;align-items:center;height:60px;">
-					<button type="button" class="header-link-btn" onclick="showUpdate('${newVersion.version}','${newVersion.url}','${newVersion.docker}','${newVersion.update}')" style="font-weight: bold;color: red;">${commonStr.newVersion} ${newVersion.version}</button>
+					<button type="button" class="header-link-btn" data-version="${(newVersion.version!'')?html}" data-url="${(newVersion.url!'')?html}" data-docker="${(newVersion.docker!'')?html}" data-update="${(newVersion.update!'')?html}" onclick="showUpdate(this.dataset.version, this.dataset.url, this.dataset.docker, this.dataset.update)" style="font-weight: bold;color: red;">${commonStr.newVersion} ${(newVersion.version!'')?html}</button>
 				</div>
 			</#if>
 		</li>
@@ -71,9 +71,11 @@
 <#include '/adminPage/select_lang.html'/>
 
 <script>
-// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行）
-window.addEventListener('load', function() {
-    if (typeof $ === 'undefined') return;
+// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行，只取一次）；Vue 外框載入中時不在 load 時取得，由外框回退時呼叫
+var legacyNginxInfoLoaded = false;
+function loadLegacyNginxInfo() {
+    if (legacyNginxInfoLoaded || typeof $ === 'undefined') return;
+    legacyNginxInfoLoaded = true;
     $.get(ctx + '/adminPage/monitor/nginxInfo', function(data) {
         if (data.success && data.obj) {
             var version = data.obj.version;
@@ -86,6 +88,9 @@ window.addEventListener('load', function() {
             }
         }
     });
+}
+window.addEventListener('load', function() {
+    if (!window.__adminShellPending) loadLegacyNginxInfo();
 });
 
 function showModuleList() {
@@ -104,3 +109,5 @@ function showModuleList() {
     });
 }
 </script>
+
+<#include '/adminPage/shell.html'/>

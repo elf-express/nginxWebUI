@@ -41,7 +41,9 @@ test.describe('CrowdSec 防護頁', () => {
     page.on('request', (r) => { if (CDN.test(r.url())) cdn.push(r.url()); });
     // 從「防護與憑證」頁進入：monitor 頁在沒裝 nginx 的環境會自動彈出安裝方式視窗，遮罩會擋住選單
     await page.goto('/adminPage/protectionCert');
-    await page.locator('a[href$="/adminPage/crowdsecGuard"]').click();
+    // Vue 外框掛載完成、舊版選單已隱藏後，從目前可見的主導覽進入
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+    await page.getByRole('navigation').locator('a[href$="/adminPage/crowdsecGuard"]').click();
     await expect(page.locator('h1')).toHaveText(/CrowdSec/);
     // 預設就在 IP 查詢，所以先切到其他四個，最後切回來
     const tabs = [
@@ -63,10 +65,15 @@ test.describe('CrowdSec 防護頁', () => {
   test('動作控制項都是 button', async ({ page }) => {
     await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
     await expect(page.locator('.ip-layer')).toHaveCount(4);
-    // 側邊欄 layui nav-tree 的群組標題是既有的 javascript:; 連結，與 27-a11y-buttons 一樣排除
-    const bad = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('a[href^="javascript:"]')).filter((a) => !a.closest('.layui-nav-tree')).length);
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+    // 與 27-a11y-buttons 相同：外框啟用時只排除被隱藏的舊版選單，回退時沿用舊版 nav-tree 群組標題的例外
+    const bad = await page.evaluate(() => {
+      const shellActive = document.body.dataset.adminShell === 'active';
+      return Array.from(document.querySelectorAll('a[href^="javascript:"]'))
+        .filter((a) => !a.closest('[data-admin-shell-hidden]') && (shellActive || !a.closest('.layui-nav-tree'))).length;
+    });
     expect(bad).toBe(0);
+    expect(await page.locator('#adminShellApp nav a[href^="javascript:"]').count()).toBe(0);
   });
 
   test('白名單 IP：白名單層命中，其他層略過', async ({ page }) => {
