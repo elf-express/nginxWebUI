@@ -19,8 +19,11 @@ import org.slf4j.LoggerFactory;
 import com.cym.config.VersionConfig;
 import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
+import com.cym.ext.ConfPayload;
+import com.cym.ext.NginxTestResult;
 import com.cym.model.Admin;
 import com.cym.service.ConfService;
+import com.cym.service.NginxTestService;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
@@ -33,7 +36,6 @@ import com.cym.utils.ToolUtils;
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.file.PathUtil;
-import cn.hutool.core.util.CharsetUtil;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
@@ -56,6 +58,8 @@ public class ConfController extends BaseController {
 	MainController mainController;
 	@Inject
 	VersionConfig versionConfig;
+	@Inject
+	NginxTestService nginxTestService;
 
 	String aesKey = "aes";
 
@@ -211,6 +215,20 @@ public class ConfController extends BaseController {
 	 */
 	@Mapping(value = "check")
 	public JsonResult check(String nginxPath, String nginxExe, String nginxDir, String json) {
+		return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
+	}
+
+	/** 與 check 相同，另回 passed 讓前端判斷成敗（E-383） */
+	@Mapping(value = "checkDetail")
+	public JsonResult checkDetail(String nginxPath, String nginxExe, String nginxDir, String json) {
+		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
+		Map<String, Object> map = new HashMap<>();
+		map.put("passed", result.passed());
+		map.put("html", checkHtml(result));
+		return renderSuccess(map);
+	}
+
+	private NginxTestResult runCheck(String nginxExe, String nginxDir, String json) {
 		if (nginxExe == null) {
 			nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
 			settingService.set("nginxExe", nginxExe);
@@ -219,43 +237,13 @@ public class ConfController extends BaseController {
 			nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
 			settingService.set("nginxDir", nginxDir);
 		}
+		return nginxTestService.test(nginxExe, nginxDir, ConfPayload.parse(json));
+	}
 
-		JSONObject jsonObject = JSONUtil.parseObj(json);
-		String nginxContent = Base64.decodeStr(jsonObject.getStr("nginxContent"), CharsetUtil.CHARSET_UTF_8);
-		List<String> subContent = jsonObject.getJSONArray("subContent").toList(String.class);
-		List<String> subName = jsonObject.getJSONArray("subName").toList(String.class);
-
-		for (int i = 0; i < subContent.size(); i++) { // 解码
-			String content = Base64.decodeStr(subContent.get(i), CharsetUtil.CHARSET_UTF_8);
-			subContent.set(i, content);
-		}
-
-		FileUtil.del(homeConfig.home + "temp");
-		String fileTemp = homeConfig.home + "temp/nginx.conf";
-
-		confService.replace(fileTemp, nginxContent, subContent, subName, false, null);
-
-		String rs = null;
-		String cmd = null;
-
-		try {
-			cmd = nginxExe + " -t -c " + fileTemp;
-			if (StrUtil.isNotEmpty(nginxDir)) {
-				cmd += " -p " + nginxDir;
-			}
-			rs = RuntimeUtil.execForStr(cmd);
-		} catch (Exception e) {
-			logger.error(e.getMessage(), e);
-			rs = e.getMessage().replace("\n", "<br>");
-		}
-
-		cmd = "<span class='blue'>" + cmd + "</span>";
-		if (rs.contains("test is successful")) {
-			return renderSuccess(cmd + "<br>" + m.get("confStr.verifySuccess") + "<br>" + rs.replace("\n", "<br>"));
-		} else {
-			return renderSuccess(cmd + "<br>" + m.get("confStr.verifyFail") + "<br>" + rs.replace("\n", "<br>"));
-		}
-
+	String checkHtml(NginxTestResult result) {
+		String cmd = "<span class='blue'>" + result.cmd() + "</span>";
+		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : "confStr.verifyFail");
+		return cmd + "<br>" + verdict + "<br>" + result.output().replace("\n", "<br>");
 	}
 
 	@Mapping(value = "saveCmd")

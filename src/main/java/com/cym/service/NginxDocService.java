@@ -36,9 +36,10 @@ public class NginxDocService {
 	private final Map<String, List<NginxDirective>> byContext = new LinkedHashMap<>();
 	private final Map<String, List<NginxDirective>> byModule = new LinkedHashMap<>();
 	private final List<String> pages = new ArrayList<>();
+	private volatile boolean loaded;
 
 	/** 從頁面內容建索引。與載入來源解耦,測試可直接餵字串。 */
-	public void load(List<String> pageContents) {
+	public synchronized void load(List<String> pageContents) {
 		byName.clear();
 		byContext.clear();
 		byModule.clear();
@@ -60,6 +61,15 @@ public class NginxDocService {
 				size(), byName.size(), byModule.size(), byContext.size());
 		if (byName.isEmpty()) {
 			logger.error("nginx 文件索引是空的！語料沒有被載入 —— 若這是從 jar 啟動,八成是 pom 的 <resources> 掉了 nginxdocumentation");
+		}
+		// 空索引不算載入完成，下次 ensureLoaded 可以重試
+		loaded = !byName.isEmpty();
+	}
+
+	/** AI 修正第一次用到時才載入（MCP 啟用時 InitConfig 已在啟動載入）；同時呼叫只載一次 */
+	public synchronized void ensureLoaded() {
+		if (!loaded) {
+			loadFromClasspath();
 		}
 	}
 

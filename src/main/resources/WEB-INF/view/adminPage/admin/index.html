@@ -139,6 +139,26 @@
 							<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="resetLogo()">${adminStr.brandLogoReset}</button>
 						</div>
 					</fieldset>
+					<fieldset class="layui-elem-field" id="aiSettingBox">
+						<legend>${aiStr.settingTitle}</legend>
+						<div style="padding:15px;">
+							<div style="margin-bottom:10px;color:#666;font-size:12px;line-height:1.6;">${aiStr.settingTip}</div>
+							<label for="aiBaseUrl">${aiStr.baseUrl}</label>
+							<input type="text" id="aiBaseUrl" class="layui-input" placeholder="http://ollama:11434/v1" autocomplete="off">
+							<label for="aiModel">${aiStr.model}</label>
+							<input type="text" id="aiModel" class="layui-input" placeholder="qwen2.5-coder:7b" autocomplete="off">
+							<label for="aiApiKey">${aiStr.apiKey}</label>
+							<input type="password" id="aiApiKey" class="layui-input" autocomplete="new-password">
+							<div id="aiApiKeyState" style="color:#666;font-size:12px;margin:4px 0;"></div>
+							<input type="checkbox" id="aiClearKey" lay-ignore> <label for="aiClearKey">${aiStr.clearKey}</label>
+							<div style="margin-top:8px;"><label for="aiTimeout">${aiStr.timeout}</label></div>
+							<input type="number" id="aiTimeout" class="layui-input" min="10" max="600">
+							<div style="margin-top:10px;">
+								<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" disabled onclick="saveAiSetting()">${aiStr.save}</button>
+								<button type="button" class="layui-btn layui-btn-sm" disabled onclick="testAi()">${aiStr.test}</button>
+							</div>
+						</div>
+					</fieldset>
 				</div>
 
 				</div>  <!-- /flex container -->

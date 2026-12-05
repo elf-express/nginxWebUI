@@ -42,6 +42,10 @@ export function useShellState() {
     if (isNarrow.value) { rightDrawerOpen.value = !rightDrawerOpen.value; if (rightDrawerOpen.value) leftDrawerOpen.value = false }
     else { rightCollapsed.value = !rightCollapsed.value; persist() }
   }
+  function showRight(): void {
+    if (isNarrow.value) { rightDrawerOpen.value = true; leftDrawerOpen.value = false }
+    else if (rightCollapsed.value) { rightCollapsed.value = false; persist() }
+  }
   function resize(): void {
     width.value = window.innerWidth
     if (!isMobile.value) leftDrawerOpen.value = false
@@ -49,5 +53,5 @@ export function useShellState() {
   }
   onMounted(() => window.addEventListener('resize', resize))
   onBeforeUnmount(() => window.removeEventListener('resize', resize))
-  return { leftCollapsed, rightCollapsed, leftDrawerOpen, rightDrawerOpen, isMobile, isNarrow, layout, toggleLeft, toggleRight }
+  return { leftCollapsed, rightCollapsed, leftDrawerOpen, rightDrawerOpen, isMobile, isNarrow, layout, toggleLeft, toggleRight, showRight }
 }

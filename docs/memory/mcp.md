@@ -38,6 +38,8 @@ markdown 建索引（`NginxDocService.loadFromClasspath`，由 `NginxDocParser` 
 
 client 設定在 `.mcp.json`（token 與 URL 都走環境變數）。
 
+文件索引除了設定 `mcp.token` 時於啟動載入，AI 修正第一次產生建議時也會呼叫 `NginxDocService.ensureLoaded()` 載入（只載一次）；MCP 的開關條件不變。
+
 ## 兩個只有手測會踩到的坑
 
 > `mcp.token` 含 `.`，不是合法 POSIX shell 識別字 —— `export mcp.token=x` 在 sh/bash 是**語法錯誤**。
