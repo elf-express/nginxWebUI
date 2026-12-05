@@ -7,7 +7,7 @@ const net = require('net');
 const { login, csrfPost } = require('./helpers');
 const { startFakeOpenAi } = require('./fixtures/fake-openai');
 
-const SECRET = 'sk-e2e-secret-383';
+const SECRET = 'fake-e2e-key-383';
 
 async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
