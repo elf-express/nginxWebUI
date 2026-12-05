@@ -37,4 +37,17 @@ describe('ai bridge', () => {
     window.removeEventListener(APPLY_EVENT, listener)
     expect(seen).toEqual([detail])
   })
+
+  it('reports whether the conf page could apply the fix', () => {
+    const detail = { main: true, file: 'nginx.conf', line: 1, original: 'a;', replacement: 'b;', writtenBack: false }
+    const ok = (_e: Event) => undefined
+    window.addEventListener(APPLY_EVENT, ok)
+    expect(emitApply(detail)).toBe(true)
+    window.removeEventListener(APPLY_EVENT, ok)
+    const notFound = (e: Event) => { (e as CustomEvent<{ handled?: boolean }>).detail.handled = false }
+    window.addEventListener(APPLY_EVENT, notFound)
+    expect(emitApply(detail)).toBe(false)
+    window.removeEventListener(APPLY_EVENT, notFound)
+    expect('handled' in detail).toBe(false)
+  })
 })

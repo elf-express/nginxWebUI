@@ -8,11 +8,12 @@ import java.util.regex.Pattern;
 public final class NginxErrorLocator {
 	public static final String MAIN_FILE = "nginx.conf";
 
-	public record ErrorLocation(boolean main, String file, int line, String message) {
+	public record ErrorLocation(boolean main, String file, int line) {
 	}
 
 	private static final Pattern LEVEL = Pattern.compile("\\[(?:emerg|alert|crit|error)\\]");
-	private static final Pattern LOCATED = Pattern.compile("\\[(?:emerg|alert|crit|error)\\]\\s*(.*?)\\s+in\\s+(\\S+?):(\\d{1,9})\\s*$", Pattern.MULTILINE);
+	// 路徑取第一個「 in 」之後到行尾「:行號」之前，容許路徑含空白；之後只看路徑結尾的目錄與檔名
+	private static final Pattern LOCATED = Pattern.compile("\\[(?:emerg|alert|crit|error)\\].*?\\s+in\\s+(.+):(\\d{1,9})\\s*$");
 
 	private NginxErrorLocator() {
 	}
@@ -30,19 +31,19 @@ public final class NginxErrorLocator {
 			if (!m.find()) {
 				return null;
 			}
-			String path = m.group(2).replace('\\', '/');
+			String path = m.group(1).replace('\\', '/');
 			int slash = path.lastIndexOf('/');
 			String name = path.substring(slash + 1);
 			String dir = slash < 0 ? "" : path.substring(0, slash);
-			int line = Integer.parseInt(m.group(3));
+			int line = Integer.parseInt(m.group(2));
 			if (dir.endsWith("/temp/conf.d")) {
 				for (String sub : subNames) {
 					if (sub != null && sub.replace(" ", "_").equals(name)) {
-						return new ErrorLocation(false, sub, line, m.group(1));
+						return new ErrorLocation(false, sub, line);
 					}
 				}
 			} else if (dir.endsWith("/temp") && MAIN_FILE.equals(name)) {
-				return new ErrorLocation(true, MAIN_FILE, line, m.group(1));
+				return new ErrorLocation(true, MAIN_FILE, line);
 			}
 			return null;
 		}

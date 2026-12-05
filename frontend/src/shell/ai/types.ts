@@ -28,6 +28,8 @@ export interface ApplyDetail {
   original: string
   replacement: string
   writtenBack: boolean
+  /** conf 頁找不到要改的內容時設為 false */
+  handled?: boolean
 }
 
 export const SCOPE_KEYS: Record<AiScope, string> = {

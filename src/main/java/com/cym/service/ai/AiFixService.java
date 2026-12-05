@@ -1,5 +1,6 @@
 package com.cym.service.ai;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.noear.solon.annotation.Component;
@@ -69,9 +70,30 @@ public class AiFixService {
 
 		// 沒有可定位的位置時提示詞只含主檔，所以只在主檔內找 original
 		Placement placement = AiReplyParser.place(suggestion, content, line);
-		Located located = editMode ? new Located(null, List.of()) : confSourceService.locate(placement.original(), placement.replacement());
+		Located located = editMode ? new Located(null, List.of()) : confSourceService.locate(placement.original(), placement.replacement(),
+				occurrences(payload, placement.original()));
 		return new FixOutcome(false, suggestion.explanation(), main, file, placement.line(), placement.original(), placement.replacement(), located.source(),
 				located.candidates());
+	}
+
+	/** original 正規化後在主檔與所有子檔中整行出現的次數；超過一次就不能確定錯誤那一行對應哪筆資料 */
+	static int occurrences(ConfPayload p, String original) {
+		String target = ConfSourceService.normalize(original);
+		if (target.isEmpty()) {
+			return 0;
+		}
+		List<String> files = new ArrayList<>();
+		files.add(p.nginxContent());
+		files.addAll(p.subContent());
+		int count = 0;
+		for (String text : files) {
+			for (String l : StrUtil.nullToEmpty(text).split("\n", -1)) {
+				if (ConfSourceService.normalize(l).equals(target)) {
+					count++;
+				}
+			}
+		}
+		return count;
 	}
 
 	static String contentOf(ConfPayload p, boolean main, String file) {

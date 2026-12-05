@@ -1,7 +1,10 @@
 package com.cym.service.ai;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -100,30 +103,48 @@ public class ConfSourceService {
 		return b.getName() != null && !"load_module".equals(b.getName().trim());
 	}
 
+	/** Param 擁有者的查詢方式：candidates() 一次載入全部，apply() 只查那一筆 */
+	private record Owners(Function<String, Location> location, Function<String, Server> server, Function<String, Upstream> upstream) {
+	}
+
+	private Owners ownersById() {
+		return new Owners(id -> sqlHelper.findById(id, Location.class), id -> sqlHelper.findById(id, Server.class), id -> sqlHelper.findById(id, Upstream.class));
+	}
+
+	private Owners allOwners() {
+		Map<String, Location> locations = new HashMap<>();
+		sqlHelper.findAll(Location.class).forEach(l -> locations.put(l.getId(), l));
+		Map<String, Server> servers = new HashMap<>();
+		sqlHelper.findAll(Server.class).forEach(s -> servers.put(s.getId(), s));
+		Map<String, Upstream> upstreams = new HashMap<>();
+		sqlHelper.findAll(Upstream.class).forEach(u -> upstreams.put(u.getId(), u));
+		return new Owners(locations::get, servers::get, upstreams::get);
+	}
+
 	/** 與 ConfService.buildConf 一致：Param 的擁有者（server／location／upstream）必須存在且會被輸出 */
-	private boolean paramEmitted(Param p) {
+	private static boolean paramEmitted(Param p, Owners owners) {
 		if (StrUtil.isNotEmpty(p.getTemplateId())) {
 			return true;
 		}
 		if (StrUtil.isNotEmpty(p.getLocationId())) {
-			Location l = sqlHelper.findById(p.getLocationId(), Location.class);
-			return l != null && Integer.valueOf(1).equals(l.getEnable()) && serverEnabled(l.getServerId());
+			Location l = owners.location().apply(p.getLocationId());
+			return l != null && Integer.valueOf(1).equals(l.getEnable()) && serverEnabled(l.getServerId(), owners);
 		}
 		if (StrUtil.isNotEmpty(p.getServerId())) {
-			return serverEnabled(p.getServerId());
+			return serverEnabled(p.getServerId(), owners);
 		}
 		if (StrUtil.isNotEmpty(p.getUpstreamId())) {
-			Upstream u = sqlHelper.findById(p.getUpstreamId(), Upstream.class);
+			Upstream u = owners.upstream().apply(p.getUpstreamId());
 			return u != null && !u.isBlockMode();
 		}
 		return false;
 	}
 
-	private boolean serverEnabled(String serverId) {
+	private static boolean serverEnabled(String serverId, Owners owners) {
 		if (StrUtil.isEmpty(serverId)) {
 			return false;
 		}
-		Server s = sqlHelper.findById(serverId, Server.class);
+		Server s = owners.server().apply(serverId);
 		return s != null && s.getEnable() != null && s.getEnable();
 	}
 
@@ -141,8 +162,9 @@ public class ConfSourceService {
 			}
 			list.add(new Candidate(TYPE_HTTP, h.getId(), line(h.getName(), h.getValue()), "http", "/adminPage/http", StrUtil.isEmpty(h.getUnit())));
 		}
+		Owners owners = allOwners();
 		for (Param p : sqlHelper.findAll(Param.class)) {
-			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !paramEmitted(p)) {
+			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !paramEmitted(p, owners)) {
 				continue;
 			}
 			String scope = paramScope(p);
@@ -151,7 +173,16 @@ public class ConfSourceService {
 		return list;
 	}
 
-	public Located locate(String original, String replacement) {
+	/** 測試用：假設這一行在送來的設定中只出現一次 */
+	Located locate(String original, String replacement) {
+		return locate(original, replacement, 1);
+	}
+
+	/**
+	 * occurrences 是 original 正規化後在送來的設定（主檔與所有子檔）中整行出現的次數。
+	 * 只有出現恰好一次、且恰好對到一筆會輸出的資料庫資料時才回傳可寫回的 source；其餘只列候選
+	 */
+	public Located locate(String original, String replacement, int occurrences) {
 		String target = normalize(original);
 		List<Candidate> matched = new ArrayList<>();
 		if (!target.isEmpty()) {
@@ -162,7 +193,7 @@ public class ConfSourceService {
 			}
 		}
 		Candidate source = null;
-		if (matched.size() == 1 && matched.get(0).writable() && !StrUtil.nullToEmpty(original).strip().contains("\n")
+		if (occurrences == 1 && matched.size() == 1 && matched.get(0).writable() && !StrUtil.nullToEmpty(original).strip().contains("\n")
 				&& splitDirective(original) != null && splitDirective(replacement) != null) {
 			source = matched.get(0);
 		}
@@ -209,7 +240,7 @@ public class ConfSourceService {
 			if (p == null) {
 				throw new AiException(Code.SOURCE_CHANGED);
 			}
-			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !writableScope(paramScope(p)) || !paramEmitted(p)) {
+			if (StrUtil.isNotEmpty(p.getTemplateValue()) || !writableScope(paramScope(p)) || !paramEmitted(p, ownersById())) {
 				throw new AiException(Code.NOT_WRITABLE);
 			}
 			before = line(p.getName(), p.getValue());

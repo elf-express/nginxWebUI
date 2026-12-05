@@ -173,6 +173,38 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     expect((await httpRow(page, id)).name).toBe('ai_e2e_broken');
   });
 
+  test('一般模式寫回後：只替換編輯器那一行，編輯器裡其他手動修改保留', async ({ page }) => {
+    const m = await messages(page);
+    const seen = watchRequests(page);
+    const MANUAL = '# manual_edit_383';
+    const [id] = await httpIds(page, ['ai_e2e_broken']);
+    await openConf(page);
+    await aiReady(page);
+    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
+    await page.evaluate((line) => cmLeft.setValue(cmLeft.getValue() + '\n' + line + '\n'), MANUAL);
+
+    const dialog = await checkAndOpenDialog(page);
+    await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+    const panel = page.getByTestId('ai-panel');
+    await expect(panel.getByTestId('ai-source')).toBeVisible();
+    let loadConfCalls = 0;
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/conf/loadConf') loadConfCalls++; });
+
+    await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
+    await expect(page.locator('.layui-layer-dialog').last()).toContainText(m['confStr.verifySuccess']);
+    const editor = await page.evaluate(() => cmLeft.getValue());
+    expect(editor).toContain(FIXED);
+    expect(editor).not.toContain(BROKEN);
+    expect(editor).toContain(MANUAL);
+    expect(loadConfCalls).toBe(0);
+    await expect(panel).toContainText(m['aiStr.applied']);
+    expect((await httpRow(page, id)).name).toBe('ai_e2e_fixed');
+    expect(seen.ai).toEqual(['/adminPage/ai/fixConf', '/adminPage/ai/applyFix']);
+
+    await csrfPost(page, '/adminPage/http/addOver', { form: { id, name: 'ai_e2e_broken', value: 'on', unit: '', enable: 'true' } });
+    expect((await httpRow(page, id)).name).toBe('ai_e2e_broken');
+  });
+
   test('replaceAtLine 改的是指定行那一處', async ({ page }) => {
     await openConf(page);
     expect(await page.evaluate(() => replaceAtLine('a;\nlisten 80;\nb;\nlisten 80;\n', 'listen 80;', 'listen 81;', 4))).toBe('a;\nlisten 80;\nb;\nlisten 81;\n');
@@ -191,19 +223,38 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     await openConf(page);
     await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
     const editorBefore = await page.evaluate(() => cmLeft.getValue());
-    const apply = (detail) => page.evaluate((d) => window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail: d })), detail);
+    // 回傳 conf 頁寫回 detail 的 handled，面板靠它決定顯示「已套用」或錯誤
+    const apply = (detail) => page.evaluate((d) => { window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail: d })); return d.handled; }, detail);
     const alertBox = page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content').last();
 
-    await apply({ main: true, file: 'nginx.conf', line: 1, original: 'no_such_text_383;', replacement: 'x;', writtenBack: false });
+    expect(await apply({ main: true, file: 'nginx.conf', line: 1, original: 'no_such_text_383;', replacement: 'x;', writtenBack: false })).toBe(false);
     await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
     await page.evaluate(() => layer.closeAll());
     await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg)')).toHaveCount(0);
 
-    await apply({ main: false, file: 'no-such-file.conf', line: 1, original: BROKEN, replacement: FIXED, writtenBack: false });
+    expect(await apply({ main: false, file: 'no-such-file.conf', line: 1, original: BROKEN, replacement: FIXED, writtenBack: false })).toBe(false);
     await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
+    await page.evaluate(() => layer.closeAll());
 
     expect(await page.evaluate(() => cmLeft.getValue())).toBe(editorBefore);
     expect(checks).toBe(0);
+
+    // 從面板套用：分析後編輯器那一行被改掉，面板顯示錯誤與重試，不顯示「已套用」
+    await aiReady(page);
+    await enterEditModeWith(page, EDIT_CONF);
+    const dialog = await checkAndOpenDialog(page);
+    await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+    const panel = page.getByTestId('ai-panel');
+    await expect(panel.getByTestId('ai-after')).toHaveText(FIXED);
+    const changedByHand = EDIT_CONF.replace(BROKEN, 'manual_383 on;');
+    await page.evaluate((t) => cmLeft.setValue(t), changedByHand);
+    const checksBeforeApply = checks;
+    await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
+    await expect(panel).toContainText(m['aiStr.applyNotFound']);
+    await expect(panel).not.toContainText(m['aiStr.applied']);
+    await expect(panel.getByRole('button', { name: cjk(m['aiStr.retry']) })).toBeVisible();
+    expect(await page.evaluate(() => cmLeft.getValue())).toBe(changedByHand);
+    expect(checks).toBe(checksBeforeApply);
   });
 
   test('舊版遠端沒有 checkDetail 與 ai/status：退回舊 check，面板維持尚未啟用', async ({ page }) => {

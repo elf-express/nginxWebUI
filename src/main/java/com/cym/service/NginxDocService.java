@@ -39,7 +39,7 @@ public class NginxDocService {
 	private volatile boolean loaded;
 
 	/** 從頁面內容建索引。與載入來源解耦,測試可直接餵字串。 */
-	public void load(List<String> pageContents) {
+	public synchronized void load(List<String> pageContents) {
 		byName.clear();
 		byContext.clear();
 		byModule.clear();

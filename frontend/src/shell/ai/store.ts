@@ -95,8 +95,13 @@ export async function apply(): Promise<void> {
     }
     if (mine === seq) state.applying = false
   }
-  emitApply({ main: result.main, file: result.file, line: result.line, original: result.original, replacement: result.replacement, writtenBack })
+  const handled = emitApply({ main: result.main, file: result.file, line: result.line, original: result.original, replacement: result.replacement, writtenBack })
   if (mine !== seq) return
+  if (!handled) {
+    // 保留 request，面板顯示「重試」重新分析
+    Object.assign(state, { error: t('aiStr.applyNotFound'), detail: '', phase: 'error' })
+    return
+  }
   state.notice = request.editMode ? 'editMode' : writtenBack ? 'none' : 'overwrite'
   state.phase = 'applied'
 }

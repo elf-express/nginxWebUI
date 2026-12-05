@@ -769,17 +769,8 @@ function replaceAtLine(text, original, replacement, line) {
 	return text.substring(0, index) + replacement + text.substring(index + original.length);
 }
 
-function applyAiFix(detail) {
-	if (!detail || typeof detail.original !== 'string' || typeof detail.replacement !== 'string') {
-		return;
-	}
-	if (detail.writtenBack) {
-		// 已寫回資料庫：重新產生設定再檢查
-		loadConf(function() {
-			check();
-		});
-		return;
-	}
+/** 改編輯器（或子檔）裡最接近該行的那一處；有改到回傳 true */
+function replaceInPage(detail) {
 	var changed = false;
 	if (detail.main) {
 		var before = cmLeft.getValue();
@@ -801,13 +792,33 @@ function applyAiFix(detail) {
 			}
 		});
 	}
-	if (!changed) {
-		layer.alert(aiStr.applyNotFound);
-		return;
+	return changed;
+}
+
+/** 套用 AI 修正並重新檢查；找不到要改的內容時回傳 false（不改任何東西、不重新檢查） */
+function applyAiFix(detail) {
+	if (!detail || typeof detail.original !== 'string' || typeof detail.replacement !== 'string') {
+		return false;
 	}
-	check();
+	if (replaceInPage(detail)) {
+		check();
+		return true;
+	}
+	if (detail.writtenBack) {
+		// 已寫回資料庫但頁面上找不到原文：重新產生設定再檢查
+		loadConf(function() {
+			check();
+		});
+		return true;
+	}
+	layer.alert(aiStr.applyNotFound);
+	return false;
 }
 
 window.addEventListener(AI_APPLY_EVENT, function(event) {
-	applyAiFix(event.detail);
+	// 右側面板同步讀取 handled，決定顯示「已套用」或錯誤與重試
+	var handled = applyAiFix(event.detail);
+	if (event.detail && typeof event.detail === 'object') {
+		event.detail.handled = handled;
+	}
 });

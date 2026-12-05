@@ -127,6 +127,23 @@ describe('ai fix store', () => {
     expect(state.phase).toBe('result')
   })
 
+  it('shows an error with retry when the conf page cannot find the text to change', async () => {
+    setMessages({ 'aiStr.applyNotFound': 'Could not find the text to change; please analyze again.' })
+    vi.mocked(requestFix).mockResolvedValue({ ...fix, source: null })
+    await startFix(request)
+    const notFound = (e: Event) => { (e as CustomEvent<{ handled?: boolean }>).detail.handled = false }
+    listeners.push(notFound)
+    window.addEventListener(APPLY_EVENT, notFound)
+    await apply()
+    expect(state.phase).toBe('error')
+    expect(state.error).toBe('Could not find the text to change; please analyze again.')
+    expect(state.detail).toBe('')
+    expect(state.request).toEqual(request)
+    await retry()
+    expect(requestFix).toHaveBeenCalledTimes(2)
+    expect(state.phase).toBe('result')
+  })
+
   it('dismiss returns to idle and drops a pending answer', async () => {
     const pending = deferred<FixResponse>()
     vi.mocked(requestFix).mockReturnValueOnce(pending.promise)

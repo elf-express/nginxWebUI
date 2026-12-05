@@ -47,6 +47,12 @@ class NginxDocServiceLazyLoadTest {
 	}
 
 	@Test
+	void loadSharesTheLockWithEnsureLoaded() throws Exception {
+		// 啟動時的 loadFromClasspath 與第一次 AI 修正的 ensureLoaded 重疊時，不能同時改同一組索引
+		assertTrue(java.lang.reflect.Modifier.isSynchronized(NginxDocService.class.getMethod("load", List.class).getModifiers()));
+	}
+
+	@Test
 	void anEmptyLoadCanBeRetried() {
 		AtomicInteger loads = new AtomicInteger();
 		NginxDocService svc = new NginxDocService() {

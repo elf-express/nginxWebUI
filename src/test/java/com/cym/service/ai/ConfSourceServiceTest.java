@@ -97,6 +97,46 @@ class ConfSourceServiceTest {
 	}
 
 	@Test
+	void uniqueRowIsNotWritableUnlessTheLineOccursExactlyOnce() {
+		Http h = http("ai_e2e_broken", "on", "", true);
+		Located twice = service.locate("ai_e2e_broken on;", "ai_e2e_fixed on;", 2);
+		assertNull(twice.source());
+		assertEquals(1, twice.candidates().size());
+		assertNull(service.locate("ai_e2e_broken on;", "ai_e2e_fixed on;", 0).source());
+		assertEquals(h.getId(), service.locate("ai_e2e_broken on;", "ai_e2e_fixed on;", 1).source().id());
+	}
+
+	@Test
+	void candidatesLoadOwnersOnceInsteadOfPerParam() {
+		int[] byId = { 0 };
+		InMemorySqlHelper counting = new InMemorySqlHelper() {
+			@Override
+			public <T> T findById(String id, Class<T> type) {
+				byId[0]++;
+				return super.findById(id, type);
+			}
+		};
+		ReflectUtil.setFieldValue(service, "sqlHelper", counting);
+		sql = counting;
+		Server on = server(true);
+		Location loc = location(on.getId(), 1);
+		for (int i = 0; i < 5; i++) {
+			param("p" + i, "on", on.getId(), null);
+			Param lp = param("l" + i, "on", null, null);
+			lp.setLocationId(loc.getId());
+			sql.updateById(lp);
+		}
+		Upstream u = new Upstream();
+		sql.insert(u);
+		Param up = param("keepalive", "8", null, null);
+		up.setUpstreamId(u.getId());
+		sql.updateById(up);
+		byId[0] = 0;
+		assertEquals(11, service.candidates().size());
+		assertEquals(0, byId[0]);
+	}
+
+	@Test
 	void httpWithUnitIsNotWritable() {
 		http("client_max_body_size", "10m", "m", true);
 		Located l = service.locate("client_max_body_size 10m;", "client_max_body_size 20m;");

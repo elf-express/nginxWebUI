@@ -159,5 +159,24 @@ describe('AI panel', () => {
       expect(wrapper.text()).toContain('Applied.')
       expect(wrapper.text()).toContain('Edit mode note.')
     })
+
+    it('shows the not-found error with Retry instead of Applied when the conf page cannot apply', async () => {
+      setMessages({ 'aiStr.apply': 'Apply', 'aiStr.dismiss': 'Dismiss', 'aiStr.applied': 'Applied.', 'aiStr.applyNotFound': 'Could not find the text to change.', 'aiStr.retry': 'Retry' })
+      await configured()
+      vi.mocked(requestFix).mockResolvedValueOnce({ ...fix, source: null })
+      await startFix({ json: '{}', editMode: true })
+      const notFound = (e: Event) => { (e as CustomEvent<{ handled?: boolean }>).detail.handled = false }
+      window.addEventListener('nwu:ai-conf-apply', notFound)
+      try {
+        const wrapper = mount(AiPanel, { props: { ctx: '' } })
+        await wrapper.findAll('button').find((b) => b.text().replace(/\s/g, '') === 'Apply')!.trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain('Could not find the text to change.')
+        expect(wrapper.text()).not.toContain('Applied.')
+        expect(wrapper.findAll('button').some((b) => b.text().replace(/\s/g, '') === 'Retry')).toBe(true)
+      } finally {
+        window.removeEventListener('nwu:ai-conf-apply', notFound)
+      }
+    })
   })
 })

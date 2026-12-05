@@ -30,6 +30,9 @@ export function installAiBridge(onFix: (request: FixRequest) => void): () => voi
   }
 }
 
-export function emitApply(detail: ApplyDetail): void {
-  window.dispatchEvent(new CustomEvent(APPLY_EVENT, { detail }))
+/** 同步通知 conf 頁套用；conf 頁找不到要改的內容時把 detail.handled 設為 false，此時回傳 false */
+export function emitApply(detail: ApplyDetail): boolean {
+  const payload: ApplyDetail = { ...detail }
+  window.dispatchEvent(new CustomEvent(APPLY_EVENT, { detail: payload }))
+  return payload.handled !== false
 }

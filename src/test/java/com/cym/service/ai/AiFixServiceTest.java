@@ -157,6 +157,42 @@ class AiFixServiceTest {
 	}
 
 	@Test
+	void lineThatAlsoOccursInASubFileIsNotWrittenBack() throws Exception {
+		Http h = new Http("ai_e2e_broken", "on", 1L);
+		h.setEnable(true);
+		h.setUnit("");
+		sql.insert(h);
+		failsAt("/h/temp/nginx.conf", 2);
+		// 同一行在子檔又出現一次（例如程式產生的那一行），無法確定錯誤那一行就是這筆資料
+		FixOutcome o = service.fix(new ConfPayload("http {\n    ai_e2e_broken on;\n    include conf.d/a.conf;\n}\n",
+				List.of("server {\n  ai_e2e_broken   on;\n}\n"), List.of("a.conf")), false);
+		assertNull(o.source());
+		assertEquals(1, o.candidates().size());
+		assertEquals(h.getId(), o.candidates().get(0).id());
+	}
+
+	@Test
+	void lineRepeatedInTheMainFileIsNotWrittenBack() throws Exception {
+		Http h = new Http("ai_e2e_broken", "on", 1L);
+		h.setEnable(true);
+		h.setUnit("");
+		sql.insert(h);
+		failsAt("/h/temp/nginx.conf", 2);
+		FixOutcome o = service.fix(main("http {\n    ai_e2e_broken on;\n    server {\n        ai_e2e_broken on;\n    }\n}\n"), false);
+		assertNull(o.source());
+		assertEquals(1, o.candidates().size());
+	}
+
+	@Test
+	void countsOccurrencesAcrossMainAndSubFiles() {
+		ConfPayload p = new ConfPayload("a on;\n  b  x;\nb x;;\n", List.of("b x;\nb xy;\n", "c;\n"), List.of("1.conf", "2.conf"));
+		assertEquals(3, AiFixService.occurrences(p, "b x;"));
+		assertEquals(1, AiFixService.occurrences(p, "  a on;"));
+		assertEquals(0, AiFixService.occurrences(p, "b"));
+		assertEquals(0, AiFixService.occurrences(p, ""));
+	}
+
+	@Test
 	void subFileErrorUsesTheSubFile() throws Exception {
 		failsAt("/h/temp/conf.d/a.conf", 1);
 		FixOutcome o = service.fix(new ConfPayload("include conf.d/a.conf;", List.of("ai_e2e_broken on;"), List.of("a.conf")), false);
