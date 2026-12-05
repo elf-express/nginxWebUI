@@ -42,16 +42,16 @@
 | 項目 | 版本 | 授權 | 依據 |
 |---|---|---|---|
 | Natural Earth 向量資料 | 5.1.2 | Public domain | Natural Earth 使用條款（naturalearthdata.com/about/terms-of-use） |
-| Apache ECharts（`echarts`） | 5.6.0 | Apache-2.0 | 套件 `LICENSE`；套件附 `NOTICE`，內容見下 |
-| ECharts GL（`echarts-gl`） | 2.0.9 | BSD-3-Clause | 套件內 `LICENSE`（Copyright (c) 2017, Baidu Inc.）；`package.json` 未填 license 欄位 |
-| ZRender（`zrender`） | 5.6.1 | BSD-3-Clause | 套件 `package.json` 與 `LICENSE`（Copyright (c) 2017, Baidu Inc.） |
+| Apache ECharts（`echarts`） | 6.1.0 | Apache-2.0 | 套件 `LICENSE`；套件附 `NOTICE`，內容見下 |
+| ECharts GL（`echarts-gl`） | 2.1.0 | BSD-3-Clause | 套件內 `LICENSE`（Copyright (c) 2017, Baidu Inc.）；`package.json` 的 license 欄位寫 `MIT`，與 `LICENSE` 不一致，以 `LICENSE` 為準 |
+| ZRender（`zrender`） | 6.1.0 | BSD-3-Clause | 套件 `package.json` 與 `LICENSE`（Copyright (c) 2017, Baidu Inc.） |
 | ClayGL（`claygl`，echarts-gl 的相依套件） | 1.3.0 | BSD 2-Clause | 套件內 `LICENSE`（Copyright (c) 2014, Yi Shen），只有兩條再散布條件；`package.json` 未填 license 欄位 |
 
-`echarts` 5.6.0 的 `NOTICE` 原文：
+`echarts` 6.1.0 的 `NOTICE` 原文：
 
 ```text
 Apache ECharts
-Copyright 2017-2024 The Apache Software Foundation
+Copyright 2017-2026 The Apache Software Foundation
 
 This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
