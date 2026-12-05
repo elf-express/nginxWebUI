@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -30,17 +31,22 @@ import cn.hutool.core.util.StrUtil;
 
 /**
  * 首頁全站 QPS 的採樣（E-485）。只在 qpsMonitorState 為 applied 時每 5 秒讀一次 stub_status，
- * 記憶體最多保留 180 筆。QPS 以最新樣本 S1 與 60–65 秒前最接近 60 秒的 S0 計算，兩者之間不得斷段。
- * 斷段條件：抓取失敗、token 不符、間隔超過 10 秒、任一計數器倒退、pid 檔內容改變、單調時鐘不前進。
+ * 記憶體最多保留 180 筆。QPS 以最新樣本 S1 與 60–67.5 秒前最接近 60 秒的 S0 計算，兩者之間不得斷段。
+ * 斷段條件：抓取失敗、token 不符、間隔超過 12.5 秒、任一計數器倒退、pid 檔內容改變、單調時鐘不前進。
+ * 最新樣本距今超過 12.5 秒時視為斷段。
  * 抓取與讀 pid 檔在樣本鎖之外進行，讀取端只在存取樣本時與採樣端互斥；同一時間只有一個 tick 執行。
  */
 @Component
 public class DashboardQpsCollector {
 	static final int MAX_SAMPLES = 180;
 	static final long NANOS = 1_000_000_000L;
-	static final long MAX_INTERVAL = 10 * NANOS;
+	/** 兩筆樣本之間的最大間隔：略過一輪（10 秒）再加 2.5 秒抖動仍視為連續 */
+	static final long MAX_INTERVAL = 12 * NANOS + NANOS / 2;
 	static final long WINDOW_MIN = 60 * NANOS;
-	static final long WINDOW_MAX = 65 * NANOS;
+	/** S0 的最大年齡：60 秒加一輪（5 秒）再加 2.5 秒抖動，略過 T−60 那筆時仍找得到 S0 */
+	static final long WINDOW_MAX = 67 * NANOS + NANOS / 2;
+	/** pid 檔最多讀的位元組數 */
+	static final int PID_READ_LIMIT = 64;
 	private static final Pattern PID_PATH = Pattern.compile("--pid-path=(\\S+)");
 
 	/** gap 為 true 表示這筆與前一筆之間不連續 */
@@ -159,6 +165,10 @@ public class DashboardQpsCollector {
 		if (last == null) {
 			return Result.unavailable(QpsMonitorConf.WARMING_UP, series);
 		}
+		// 最新樣本超過 MAX_INTERVAL 沒有更新（tick 停止或卡住）時不回舊的 QPS
+		if (monotonic.getAsLong() - last.mono() > MAX_INTERVAL) {
+			return Result.unavailable(QpsMonitorConf.SAMPLE_GAP, series);
+		}
 		if (last.counters() == null) {
 			return Result.unavailable(
 					QpsMonitorConf.TOKEN_MISMATCH.equals(last.error()) ? QpsMonitorConf.TOKEN_MISMATCH : QpsMonitorConf.SAMPLE_GAP, series);
@@ -230,7 +240,16 @@ public class DashboardQpsCollector {
 			return null;
 		}
 		try {
-			return Files.readString(Path.of(pidPath), StandardCharsets.US_ASCII).trim();
+			return readPidFile(Path.of(pidPath));
+		} catch (RuntimeException e) {
+			return null;
+		}
+	}
+
+	/** 只讀 pid 檔前 PID_READ_LIMIT 個位元組並去掉前後空白；檔案不存在或讀取失敗回 null */
+	static String readPidFile(Path file) {
+		try (InputStream in = Files.newInputStream(file)) {
+			return new String(in.readNBytes(PID_READ_LIMIT), StandardCharsets.US_ASCII).trim();
 		} catch (IOException | RuntimeException e) {
 			return null;
 		}

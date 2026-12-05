@@ -2,6 +2,8 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** QPS 採樣（E-485）：S1 為最新樣本、S0 取 60–65 秒前最接近 60 秒且中間不斷段的樣本 */
 class DashboardQpsCollectorTest {
@@ -112,16 +115,143 @@ class DashboardQpsCollectorTest {
 	}
 
 	@Test
-	void intervalOverTenSecondsBreaks() {
+	void intervalOverTwelveAndAHalfSecondsBreaks() {
 		steady(0, 30, 2);
-		tick(41, 82);
-		for (int t = 46; t <= 96; t += 5) {
-			tick(t, t * 2L);
+		tick(42.6, 85);
+		for (double t = 47.6; t < 98; t += 5) {
+			tick(t, Math.round(t * 2));
 		}
 		assertEquals(QpsMonitorConf.WARMING_UP, collector.current().reason());
 
-		tick(101, 202);
+		tick(102.6, 205);
 		assertNull(collector.current().reason());
+	}
+
+	@Test
+	void intervalsOfTenAndTwelveAndAHalfSecondsAreContinuous() {
+		for (double t : new double[] { 0, 10, 22.5, 32.5, 42.5, 52.5, 62.5 }) {
+			tick(t, Math.round(t * 2));
+		}
+
+		DashboardQpsCollector.Result r = collector.current();
+
+		assertNull(r.reason());
+		assertEquals(Double.valueOf(62.5), r.windowSeconds());
+		assertEquals(Double.valueOf(2.0), r.rate());
+		assertEquals(2.0, r.series().get(2).get("rate"));
+	}
+
+	@Test
+	void skippedRoundWithJitterStillFindsWindow() {
+		// 原本約在 T−60 的那筆被略過：前後間隔 12.5 秒，往前一筆的年齡 67.5 秒
+		tick(0, 0);
+		for (double t = 12.5; t < 68; t += 5) {
+			tick(t, Math.round(t * 4));
+		}
+
+		DashboardQpsCollector.Result r = collector.current();
+
+		assertNull(r.reason());
+		assertEquals(Double.valueOf(67.5), r.windowSeconds());
+		assertEquals(Double.valueOf(4.0), r.rate());
+	}
+
+	@Test
+	void windowUpperBoundIsSixtySevenAndAHalfSeconds() {
+		for (double t : new double[] { 0, 8, 18, 28, 38, 48, 58, 67.5 }) {
+			tick(t, Math.round(t * 2));
+		}
+		DashboardQpsCollector.Result r = collector.current();
+		assertNull(r.reason());
+		assertEquals(Double.valueOf(67.5), r.windowSeconds());
+	}
+
+	@Test
+	void windowOverSixtySevenAndAHalfSecondsIsGap() {
+		for (double t : new double[] { 0, 8, 18, 28, 38, 48, 58, 67.6 }) {
+			tick(t, Math.round(t * 2));
+		}
+		DashboardQpsCollector.Result r = collector.current();
+		assertEquals(QpsMonitorConf.SAMPLE_GAP, r.reason());
+		assertNull(r.rate());
+	}
+
+	@Test
+	void windowLowerBoundIsSixtySeconds() {
+		for (double t : new double[] { 0, 10, 20, 30, 40, 50, 59.9 }) {
+			tick(t, Math.round(t * 2));
+		}
+		assertEquals(QpsMonitorConf.WARMING_UP, collector.current().reason());
+
+		tick(60, 120);
+		DashboardQpsCollector.Result r = collector.current();
+		assertNull(r.reason());
+		assertEquals(Double.valueOf(60.0), r.windowSeconds());
+	}
+
+	@Test
+	void staleLatestSampleIsGapUntilTicksResume() {
+		steady(0, 60, 2);
+
+		at(72.5);
+		assertNull(collector.current().reason());
+
+		at(72.6);
+		DashboardQpsCollector.Result stale = collector.current();
+		assertEquals(QpsMonitorConf.SAMPLE_GAP, stale.reason());
+		assertNull(stale.rate());
+		assertEquals(13, stale.series().size());
+
+		tick(75, 150);
+		assertEquals(QpsMonitorConf.WARMING_UP, collector.current().reason());
+		for (int t = 80; t <= 135; t += 5) {
+			tick(t, t * 2L);
+		}
+		DashboardQpsCollector.Result r = collector.current();
+		assertNull(r.reason());
+		assertEquals(Double.valueOf(2.0), r.rate());
+		assertEquals(Double.valueOf(60.0), r.windowSeconds());
+	}
+
+	@Test
+	void staleTokenMismatchIsGap() {
+		steady(0, 60, 2);
+		fail(65, DashboardStatusClient.TOKEN_MISMATCH);
+		at(77.6);
+
+		assertEquals(QpsMonitorConf.SAMPLE_GAP, collector.current().reason());
+	}
+
+	@Test
+	void unavailableResultsNeverCarryRate() {
+		assertUnavailable(QpsMonitorConf.WARMING_UP, collector.current());
+
+		steady(0, 55, 2);
+		assertUnavailable(QpsMonitorConf.WARMING_UP, collector.current());
+
+		tick(60, 120);
+		fail(65, DashboardStatusClient.FETCH_FAILED);
+		assertUnavailable(QpsMonitorConf.SAMPLE_GAP, collector.current());
+
+		fail(70, DashboardStatusClient.TOKEN_MISMATCH);
+		assertUnavailable(QpsMonitorConf.TOKEN_MISMATCH, collector.current());
+	}
+
+	@Test
+	void windowGapCarriesNoRate() {
+		for (int t : new int[] { 0, 2, 12, 22, 32, 42, 52, 62, 70 }) {
+			tick(t, t * 3L);
+		}
+		assertUnavailable(QpsMonitorConf.SAMPLE_GAP, collector.current());
+	}
+
+	private static void assertUnavailable(String reason, DashboardQpsCollector.Result r) {
+		assertEquals(reason, r.reason());
+		assertFalse(r.available());
+		assertNull(r.rate());
+		assertNull(r.windowSeconds());
+		assertNull(r.observedFrom());
+		assertNull(r.observedTo());
 	}
 
 	@Test
@@ -222,7 +352,7 @@ class DashboardQpsCollectorTest {
 
 	@Test
 	void noSampleInsideWindowIsGap() {
-		for (int t : new int[] { 0, 4, 14, 24, 34, 44, 54, 64, 70 }) {
+		for (int t : new int[] { 0, 2, 12, 22, 32, 42, 52, 62, 70 }) {
 			tick(t, t * 3L);
 		}
 
@@ -363,5 +493,33 @@ class DashboardQpsCollectorTest {
 				DashboardQpsCollector.pidPath(null, "configure arguments: --prefix=/etc/nginx --pid-path=/var/run/nginx.pid --with-http_stub_status_module"));
 		assertNull(DashboardQpsCollector.pidPath(null, "configure arguments: --prefix=/etc/nginx"));
 		assertNull(DashboardQpsCollector.pidPath(null, null));
+	}
+
+	@Test
+	void readPidFileTrimsContent(@TempDir Path dir) throws Exception {
+		Path plain = dir.resolve("plain.pid");
+		Files.writeString(plain, "12345");
+		Path newline = dir.resolve("newline.pid");
+		Files.writeString(newline, "12345\n");
+		Path text = dir.resolve("text.pid");
+		Files.writeString(text, "abc\n");
+
+		assertEquals("12345", DashboardQpsCollector.readPidFile(plain));
+		assertEquals("12345", DashboardQpsCollector.readPidFile(newline));
+		assertEquals("abc", DashboardQpsCollector.readPidFile(text));
+	}
+
+	@Test
+	void readPidFileMissingOrUnreadableIsNull(@TempDir Path dir) {
+		assertNull(DashboardQpsCollector.readPidFile(dir.resolve("missing.pid")));
+		assertNull(DashboardQpsCollector.readPidFile(dir));
+	}
+
+	@Test
+	void readPidFileReadsOnlyTheFirst64Bytes(@TempDir Path dir) throws Exception {
+		Path big = dir.resolve("big.pid");
+		Files.writeString(big, "7".repeat(100_000) + "\n");
+
+		assertEquals("7".repeat(DashboardQpsCollector.PID_READ_LIMIT), DashboardQpsCollector.readPidFile(big));
 	}
 }
