@@ -38,6 +38,7 @@ export default defineConfig({
         crowdsecGuard: fileURLToPath(new URL('./src/pages/crowdsecGuard/main.ts', import.meta.url)),
         dashboard: fileURLToPath(new URL('./src/pages/dashboard/main.ts', import.meta.url)),
         logTail: fileURLToPath(new URL('./src/pages/logTail/main.ts', import.meta.url)),
+        adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),
       },
       output: {
         entryFileNames: '[name].js',

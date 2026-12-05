@@ -78,7 +78,7 @@ $(function() {
 		dataType: 'json',
 		success: function(data) {
 			if (data.success) {
-				$("#localType").html(data.obj);
+				$("#localType").text(data.obj);
 			}
 		},
 		error: function() {
@@ -226,17 +226,19 @@ function downloadFile(url, name) {
 		+ encodeURIComponent(name));
 }
 
+// 四個欄位以文字填入彈窗，自動更新按鈕以事件綁定傳入 url
 function showUpdate(version, url, docker, update) {
 	var str = `
-		<div style="font-size: 16px; font-weight: bolder;">${commonStr.newVersion} ${version}</div>
-		<div>${baseStr.updateContent}: ${update}</div>
-		<div>${baseStr.jar}: <span class='green'>${url}</span></div>
-		<div>${baseStr.docker}: <span class='green'>${docker}</span></div>
+		<div style="font-size: 16px; font-weight: bolder;">${commonStr.newVersion} <span data-update-field="version"></span></div>
+		<div>${baseStr.updateContent}: <span data-update-field="update"></span></div>
+		<div>${baseStr.jar}: <span class='green' data-update-field="url"></span></div>
+		<div>${baseStr.docker}: <span class='green' data-update-field="docker"></span></div>
 		<div>&nbsp;</div>
 		<div>
-			<button type="button" class="layui-btn layui-btn-sm" onclick="autoUpdate('${url}')">${baseStr.click}</button>
+			<button type="button" class="layui-btn layui-btn-sm" data-update-action="auto">${baseStr.click}</button>
 		</div>
 	`;
+	var fields = { version: version, update: update, url: url, docker: docker };
 
 	layer.open({
 		type: 0,
@@ -246,7 +248,16 @@ function showUpdate(version, url, docker, update) {
 			layer.closeAll();
 		},
 		area: ['600px', '400px'],
-		content: str
+		content: str,
+		success: function(layero) {
+			$(layero).find('[data-update-field]').each(function() {
+				var value = fields[$(this).attr('data-update-field')];
+				$(this).text(value == null ? '' : String(value));
+			});
+			$(layero).find('[data-update-action="auto"]').on('click', function() {
+				autoUpdate(url);
+			});
+		}
 	});
 
 }

@@ -24,6 +24,11 @@
 	bottom: 0px;
 }
 
+/* Vue 外框啟用後隱藏的舊版 header／左選單（E-379） */
+[data-admin-shell-hidden][hidden] {
+	display: none !important;
+}
+
 .root {
 	height: 38px;
 	width: 50px;

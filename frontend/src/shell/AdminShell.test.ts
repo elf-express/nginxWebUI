@@ -1,0 +1,192 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import AdminShell from './AdminShell.vue'
+import { setMessages } from '../shared/i18n'
+import type { ShellBootData } from './types'
+import { loadLocalType } from './api'
+
+vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadLocalType: vi.fn().mockResolvedValue('Local') }))
+const data: ShellBootData = { ctx: '', projectName: 'Test', currentVersion: '1', lang: 'en_US', adminName: 'Admin', geoip: [], groups: [] }
+const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
+
+describe('admin shell', () => {
+  it('keeps the original form and renders a disabled placeholder at desktop widths', async () => {
+    width(1440)
+    document.body.innerHTML = '<main class="layui-body"><input value="initial"></main><div id="adminShellApp"></div>'
+    const input = document.querySelector('input')!
+    input.value = 'unsaved'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    await nextTick()
+    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(input.value).toBe('unsaved')
+    expect(wrapper.text()).toContain('AI chat is not enabled')
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).disabled).toBe(true)
+    expect(document.body.style.getPropertyValue('--admin-shell-left')).toBe('200px')
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('300px')
+    await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('0px')
+    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(input.value).toBe('unsaved')
+    wrapper.unmount()
+    expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('')
+  })
+  it('uses drawers on narrow screens without changing desktop preferences', async () => {
+    width(360)
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
+    await nextTick()
+    expect(document.querySelector('.ant-drawer')).not.toBeNull()
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBeNull()
+    wrapper.unmount()
+  })
+  it('opens each drawer by keyboard and returns focus after Escape', async () => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    for (const label of ['Toggle AI panel', 'Toggle menu']) {
+      const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
+      trigger.focus()
+      trigger.click()
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+      expect(drawer).not.toBeNull()
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelector('.ant-drawer-open')).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    }
+    wrapper.unmount()
+  })
+  it('keeps Tab and Shift+Tab inside both open drawers', async () => {
+    width(360)
+    document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
+    const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
+    for (const label of ['Toggle menu', 'Toggle AI panel']) {
+      ;(wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement).click()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+      const focusable = [...drawer.querySelectorAll<HTMLElement>('button, a[href], input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.tabIndex >= 0)
+      const first = focusable[0]!
+      const last = focusable[focusable.length - 1]!
+      drawer.focus()
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(last)
+      first.focus()
+      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(last)
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(first)
+      drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    wrapper.unmount()
+  })
+  it.each([['Toggle menu', 'Toggle AI panel', 'right'], ['Toggle AI panel', 'Toggle menu', 'left']] as const)(
+    'replaces %s with %s without leaving a second modal active', async (firstLabel, secondLabel, side) => {
+      width(360)
+      document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
+      const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+      const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
+      const first = wrapper.get(`[aria-label="${firstLabel}"]`).element as HTMLButtonElement
+      const second = wrapper.get(`[aria-label="${secondLabel}"]`).element as HTMLButtonElement
+      first.focus(); first.click(); await new Promise(resolve => setTimeout(resolve, 100))
+      second.click(); await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(1)
+      const active = document.querySelector(`.ant-drawer-${side}.ant-drawer-open`) as HTMLElement
+      expect(active).not.toBeNull()
+      document.querySelector<HTMLButtonElement>('#outside')!.focus()
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      document.querySelector<HTMLButtonElement>('#outside')!.focus()
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      active.focus()
+      active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      expect(active.contains(document.activeElement)).toBe(true)
+      active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(0)
+      expect(document.activeElement).toBe(second)
+      expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBeNull()
+      expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBeNull()
+      wrapper.unmount()
+    },
+  )
+  it('returns focus when resizing closes an open drawer and keeps desktop preferences', async () => {
+    localStorage.setItem('nwu.shell.leftCollapsed', 'true')
+    localStorage.setItem('nwu.shell.rightCollapsed', 'true')
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    width(768); await nextTick()
+    expect(document.querySelector('.ant-drawer-left.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBe('true')
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBe('true')
+    wrapper.unmount()
+  })
+  it('keeps the right drawer active across 768 and restores focus at 1280', async () => {
+    localStorage.setItem('nwu.shell.leftCollapsed', 'true')
+    localStorage.setItem('nwu.shell.rightCollapsed', 'true')
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    width(768); await nextTick()
+    const drawer = document.querySelector('.ant-drawer-right.ant-drawer-open') as HTMLElement
+    expect(drawer).not.toBeNull()
+    const close = drawer.querySelector('button') as HTMLButtonElement
+    close.focus()
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(drawer.contains(document.activeElement)).toBe(true)
+    width(1280); await nextTick()
+    expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBe('true')
+    expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBe('true')
+    wrapper.unmount()
+  })
+  it.each(['Toggle menu', 'Toggle AI panel'])('restores focus when %s toggles its own drawer closed', async label => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
+    const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
+    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
+    drawer.focus(); trigger.click(); await nextTick()
+    expect(document.querySelector('.ant-drawer-open')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+  })
+  it('provides a retry if local or remote status fails to load', async () => {
+    width(1440)
+    vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')
+    const wrapper = mount(AdminShell, { props: { data } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const retry = wrapper.get('[role="alert"] button')
+    await retry.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(vi.mocked(loadLocalType)).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('provides the placeholder text in all supported languages', async () => {
+    const fsModule = 'node:fs'
+    const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (file: string, encoding: string) => string }
+    for (const file of ['messages.properties', 'messages_zh_TW.properties', 'messages_en_US.properties']) {
+      const source = readFileSync(`../src/main/resources/${file}`, 'utf8')
+      expect(source).toMatch(/^shellStr\.aiUnavailable\s*=\s*\S.+$/m)
+    }
+  })
+})

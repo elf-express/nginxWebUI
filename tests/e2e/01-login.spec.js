@@ -7,7 +7,7 @@ test.describe('登入功能', () => {
     await login(page);
 
     // 驗證已登入 — 頁面應顯示「當前用戶: admin」
-    const userLink = page.locator('text=admin').first();
+    const userLink = page.locator('text=admin').filter({ visible: true }).first();
     await expect(userLink).toBeVisible();
   });
 
