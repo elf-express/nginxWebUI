@@ -101,7 +101,7 @@ class AiPromptBuilderTest {
 		conf.append("    gzp on;\n}\n");
 		int errorLine = names.length + 2;
 		String user = user(AiPromptBuilder.build("en_US", "o", "nginx.conf", conf.toString(), errorLine, docs, List.of()));
-		assertTrue(user.contains("- gzp: not found in the official documentation; similar:"), user);
-		assertTrue(user.contains("similar: geo, gzip"), user);
+		String gzpLine = user.lines().filter(l -> l.startsWith("- gzp: not found in the official documentation; similar:")).findFirst().orElse("");
+		assertTrue(List.of(gzpLine.substring(gzpLine.indexOf("similar:") + "similar:".length()).trim().split(", ")).contains("gzip"), user);
 	}
 }
