@@ -367,6 +367,8 @@ test.describe('Vue log viewer through the real list iframe', () => {
   });
 
   test('transport errors retain the last snapshot and retry recovers without legacy fallback', async ({ logApp }) => {
+    // 接管瀏覽器計時器，之後可暫停每秒一次的自動輪詢
+    await logApp.page.clock.install();
     let fail = false;
     await logApp.page.route('**/adminPage/log/tailData', (route) => fail ? route.fulfill({ status: 503, body: '' }) : route.continue());
     const record = await logApp.create('before-error\n');
@@ -376,8 +378,12 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await expect(viewer.getByRole('alert')).toBeVisible();
     await expect(textOf(viewer)).toHaveText('before-error');
     fs.appendFileSync(record.file, 'after-recovery\n');
+    // 暫停自動輪詢，恢復只能來自「重試」按鈕
+    await logApp.page.clock.pauseAt(Date.now() + 2000);
     fail = false;
     await viewer.getByRole('button', { name: '重試', exact: true }).click({ timeout: 5000 });
+    await expect(viewer.getByRole('alert')).toHaveCount(0);
+    await logApp.page.clock.resume();
     await expect(textOf(viewer)).toHaveText('before-error\nafter-recovery');
     await expect(viewer.getByRole('alert')).toHaveCount(0);
   });
