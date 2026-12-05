@@ -260,4 +260,18 @@ class ConfSourceServiceTest {
 		assertEquals("[AI] param " + p.getId() + ": gzp on", logs.get(1).getBeforeConf());
 		assertEquals("[AI] param " + p.getId() + ": gzip on", logs.get(1).getAfterConf());
 	}
+
+	@Test
+	void paramUnderBlockModeUpstreamIsNotEmitted() {
+		Upstream u = new Upstream();
+		u.setConfigMode("block");
+		sql.insert(u);
+		Param p = param("keepalive", "8", null, null);
+		p.setUpstreamId(u.getId());
+		sql.updateById(p);
+		assertTrue(service.locate("keepalive 8;", "keepalive 9;").candidates().isEmpty());
+		assertEquals(AiException.Code.NOT_WRITABLE, assertThrows(AiException.class, () -> service.apply("param", p.getId(), "keepalive 8;", "keepalive 9;", "a")).code());
+		assertEquals("8", sql.findById(p.getId(), Param.class).getValue());
+		assertTrue(sql.findAll(OperateLog.class).isEmpty());
+	}
 }

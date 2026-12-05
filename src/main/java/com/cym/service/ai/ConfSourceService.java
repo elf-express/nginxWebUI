@@ -113,7 +113,8 @@ public class ConfSourceService {
 			return serverEnabled(p.getServerId());
 		}
 		if (StrUtil.isNotEmpty(p.getUpstreamId())) {
-			return sqlHelper.findById(p.getUpstreamId(), Upstream.class) != null;
+			Upstream u = sqlHelper.findById(p.getUpstreamId(), Upstream.class);
+			return u != null && !u.isBlockMode();
 		}
 		return false;
 	}
