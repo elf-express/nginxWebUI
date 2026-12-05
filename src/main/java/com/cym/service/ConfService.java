@@ -97,7 +97,17 @@ public class ConfService {
 		return buildConf(decompose, check, null);
 	}
 
+	/** E-485：明確指定帶或不帶 QPS 監控區塊，不看 qpsMonitorState；供 StatusEndpointApplier 產生套用前後的設定 */
+	public synchronized ConfExt buildConf(Boolean decompose, Boolean check, boolean qpsMonitor) {
+		return buildConf(decompose, check, null, qpsMonitor);
+	}
+
 	private ConfExt buildConf(Boolean decompose, Boolean check, Stream previewDraft) {
+		return buildConf(decompose, check, previewDraft, null);
+	}
+
+	/** @param qpsMonitor null 表示依 qpsMonitorState 決定是否帶 QPS 監控區塊 */
+	private ConfExt buildConf(Boolean decompose, Boolean check, Stream previewDraft, Boolean qpsMonitor) {
 		ConfExt confExt = new ConfExt();
 		confExt.setFileList(new ArrayList<>());
 
@@ -342,6 +352,18 @@ public class ConfService {
 					ngxBlockHttp.addEntry(ngxBlockServer);
 				}
 
+			}
+			// E-485：首頁 QPS 監控端點固定放在主設定檔 http 區塊最後，拆分模式也一樣
+			QpsMonitorConf.Settings qpsSettings = QpsMonitorConf.read(settingService);
+			boolean qps = qpsMonitor != null ? qpsMonitor : QpsMonitorConf.emitsBlock(qpsSettings.state());
+			if (qps) {
+				if (qpsSettings.endpoint() == null) {
+					logger.warn("qps monitor port or token is invalid; the status endpoint block is skipped");
+				} else {
+					addRawBlockEntry(ngxBlockHttp, rawBlocks,
+							QpsMonitorConf.render(qpsSettings.endpoint().port(), qpsSettings.endpoint().token(), crowdSecReady));
+					hasHttp = true;
+				}
 			}
 			if (hasHttp) {
 				ngxConfig.addEntry(ngxBlockHttp);

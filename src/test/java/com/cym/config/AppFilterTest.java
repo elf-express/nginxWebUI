@@ -206,6 +206,44 @@ class AppFilterTest {
 	}
 
 	@Test
+	void dashboardQpsStaysLocalWhenViewingRemoteNode() throws Throwable {
+		com.cym.model.Remote remote = new com.cym.model.Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(1);
+		remote.setCreditKey("k");
+		FakeContext ctx = new FakeContext("/adminPage/dashboard/qps").session("isLogin", true)
+				.session("localType", "remote").session("remote", remote);
+
+		assertEquals(1, run(ctx));
+		assertNull(ctx.redirectUrl());
+	}
+
+	@Test
+	void dashboardQpsActionsStayLocalWhenViewingRemoteNode() throws Throwable {
+		com.cym.model.Remote remote = new com.cym.model.Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(1);
+		remote.setCreditKey("k");
+		for (String action : List.of("qpsRetry", "qpsDisable")) {
+			FakeContext ctx = new FakeContext("/adminPage/dashboard/" + action).method("POST").session("isLogin", true)
+					.session("csrfToken", "tok-1").header("X-CSRF-Token", "tok-1").session("localType", "remote")
+					.session("remote", remote);
+
+			assertEquals(1, run(ctx), action);
+			assertNull(ctx.redirectUrl(), action);
+		}
+	}
+
+	@Test
+	void dashboardQpsEndpointsRequireLogin() throws Throwable {
+		assertRedirectedToLogin(new FakeContext("/adminPage/dashboard/qps"));
+		assertRedirectedToLogin(new FakeContext("/adminPage/dashboard/qpsRetry").method("POST"));
+		assertRedirectedToLogin(new FakeContext("/adminPage/dashboard/qpsDisable").method("POST"));
+	}
+
+	@Test
 	void loginPageIsReachableWithoutLogin() throws Throwable {
 		FakeContext ctx = new FakeContext("/adminPage/login");
 

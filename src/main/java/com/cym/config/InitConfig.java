@@ -37,6 +37,7 @@ import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
 import com.cym.service.NginxDocService;
 import com.cym.service.NginxService;
+import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
 import com.cym.sqlhelper.config.DataSourceEmbed;
@@ -463,6 +464,9 @@ public class InitConfig {
 			// 升級型安裝(已有規則)也補設 flag:日後刪光全部規則時不重播種子
 			settingService.set("denyAllowSeeded", "1");
 		}
+
+		// E-485：首頁 QPS 監控端點的 token、埠與狀態；qpsMonitorState 有值就不再初始化，中斷的 applying 退回 pending
+		QpsMonitorConf.migrate(settingService);
 
 		if (SystemTool.isLinux()) {
 			// realip.conf 保底:locked include 缺檔會讓 nginx -t 永遠失敗 → 存檔死鎖

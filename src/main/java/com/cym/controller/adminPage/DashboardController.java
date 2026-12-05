@@ -9,9 +9,12 @@ import java.util.Map;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.model.Server;
 import com.cym.service.DashboardService;
+import com.cym.service.StatusEndpointApplier;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -21,11 +24,14 @@ import cn.hutool.core.util.StrUtil;
 @Controller
 @Mapping("/adminPage/dashboard")
 public class DashboardController extends BaseController {
+	private static final Logger logger = LoggerFactory.getLogger(DashboardController.class);
 	static final String INVALID_SECONDS = "invalid_seconds";
 	static final String INVALID_SERVER = "invalid_server";
 
 	@Inject
 	DashboardService dashboardService;
+	@Inject
+	StatusEndpointApplier statusEndpointApplier;
 
 	/** serverId 空白表示全部站台；seconds 只接受 3600、86400、604800，空白為 86400 */
 	@Mapping("snapshot")
@@ -70,5 +76,38 @@ public class DashboardController extends BaseController {
 			return DashboardService.DEFAULT_SPAN;
 		}
 		return DashboardService.SPANS.contains(seconds) ? seconds : null;
+	}
+
+	/** 首頁全站 QPS（E-485）：唯讀，前端每 5 秒輪詢 */
+	@Mapping("qps")
+	public JsonResult qps() {
+		return renderSuccess(dashboardService.qpsSection());
+	}
+
+	/** 重新套用監控端點，等交易結束後回傳最新區段；看遠端節點時不動本機 nginx */
+	@Mapping("qpsRetry")
+	public JsonResult qpsRetry() {
+		if (!dashboardService.viewingRemote()) {
+			runQuietly("retry", statusEndpointApplier::retry);
+		}
+		return renderSuccess(dashboardService.qpsSection());
+	}
+
+	/** 停用監控端點，等交易結束後回傳最新區段；看遠端節點時不動本機 nginx */
+	@Mapping("qpsDisable")
+	public JsonResult qpsDisable() {
+		if (!dashboardService.viewingRemote()) {
+			runQuietly("disable", statusEndpointApplier::disable);
+		}
+		return renderSuccess(dashboardService.qpsSection());
+	}
+
+	/** 執行監控端點動作；例外只記類別名稱，結果由回傳的區段呈現 */
+	private static void runQuietly(String action, Runnable task) {
+		try {
+			task.run();
+		} catch (RuntimeException e) {
+			logger.warn("qps monitor {} failed: {}", action, e.getClass().getSimpleName());
+		}
 	}
 }
