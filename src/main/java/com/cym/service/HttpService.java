@@ -111,7 +111,7 @@ public class HttpService {
 	 * 儲存區塊模式 map。header 為完整標題（map $來源 $輸出）。
 	 * 輸出變數不可與系統保留變數或其他 map 重複。
 	 */
-	public Http saveMap(String id, String header, String rawContent) {
+	public synchronized Http saveMap(String id, String header, String rawContent) {
 		Http http = id == null || id.isBlank() ? null : sqlHelper.findById(id, Http.class);
 		if (id != null && !id.isBlank() && (http == null || !http.isMapEntry())) {
 			throw new IllegalArgumentException("map_not_found");
@@ -122,7 +122,7 @@ public class HttpService {
 		if (isReservedMapVariable(variable)) {
 			throw new MapConflictException("reserved", variable);
 		}
-		for (Http other : findMaps()) {
+		for (Http other : findAll()) {
 			if (http != null && Objects.equals(other.getId(), http.getId())) {
 				continue;
 			}
@@ -150,8 +150,8 @@ public class HttpService {
 	 *
 	 * @return 是否有新增
 	 */
-	public boolean ensureConnectionUpgradeMap() {
-		for (Http http : findMaps()) {
+	public synchronized boolean ensureConnectionUpgradeMap() {
+		for (Http http : findAll()) {
 			if ("connection_upgrade".equals(mapOutputVariable(http))) {
 				return false;
 			}

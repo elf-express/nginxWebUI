@@ -129,6 +129,17 @@ class HttpMapBlockTest {
 	}
 
 	@Test
+	void groupedLegacyMapsStillCountForConflictsAndTheWizard() {
+		Http grouped = new Http("map", "$http_upgrade $connection_upgrade {\n    default upgrade;\n}\n", 4L, "headers");
+		sql.insertOrUpdate(grouped);
+
+		assertFalse(https.ensureConnectionUpgradeMap());
+		assertThrows(HttpService.MapConflictException.class,
+				() -> https.saveMap(null, "map $http_upgrade $connection_upgrade", "default close;"));
+		assertEquals(1, sql.findAll(Http.class).size());
+	}
+
+	@Test
 	void setAllNoLongerOverwritesMapsByName() {
 		Http custom = legacyMap("$host $site_tier {\n    default low;\n}\n");
 		Http keepalive = new Http("keepalive_timeout", "60s", 1L);

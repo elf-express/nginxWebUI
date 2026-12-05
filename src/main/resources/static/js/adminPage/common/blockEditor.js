@@ -26,7 +26,7 @@
         var context = field('blockContext', blockEditorStr.context, 'select');
         context.className = '';
         context.style.cssText = 'display:block;width:100%;height:36px';
-        [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream'], ['http-map', 'HTTP map']].forEach(function(item) {
+        [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream'], ['http-map', blockEditorStr.contextHttpMap || 'HTTP map']].forEach(function(item) {
             context.appendChild(el('option', {value: item[0]}, item[1]));
         });
         context.addEventListener('change', function() { state.context = context.value; });

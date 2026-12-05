@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -113,8 +114,17 @@ public class MainController extends BaseController {
 
 				NgxParam ngxParam = new NgxParam();
 				if (http.isBlockMode()) {
-					String marker = "__NWU_HTTP_MAP_" + rawMaps.size() + "__";
-					rawMaps.put(marker, RawBlockRenderer.render(http.getName(), http.getRawContent(), "http-map"));
+					String rendered = RawBlockRenderer.render(http.getName(), http.getRawContent(), "http-map");
+					String marker;
+					boolean collision;
+					do {
+						marker = "__NWU_HTTP_MAP_" + UUID.randomUUID().toString().replace("-", "") + "__";
+						collision = rendered.contains(marker) || rawMaps.containsKey(marker);
+						for (String raw : rawMaps.values()) {
+							collision |= raw.contains(marker);
+						}
+					} while (collision);
+					rawMaps.put(marker, rendered);
 					ngxParam.addValue(marker);
 				} else {
 					ngxParam.addValue(http.getName().trim() + " " + http.getValue().trim());

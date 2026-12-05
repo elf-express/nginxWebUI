@@ -218,7 +218,7 @@ public class HttpController extends BaseController {
 	}
 
 	@Mapping("parseBlock")
-	public JsonResult parseBlock(String text, String context) {
+	public JsonResult parseBlock(String text) {
 		try {
 			return renderSuccess(NginxBlockCodec.parseSingleBlock(text, "http-map"));
 		} catch (NginxBlockCodec.BlockException ex) {
