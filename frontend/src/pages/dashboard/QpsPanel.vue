@@ -31,7 +31,7 @@ const QPS_COLOR = '#16b777'
 
 /**
  * 首頁全站 QPS（E-485）：本機 nginx 實例所有站台合計，不受儀表板的站台篩選影響。
- * 自己每 5 秒輪詢 GET qps，頁面在背景時略過；重試與停用期間暫停輪詢，進行中的輪詢回應作廢。
+ * 自己每 5 秒輪詢 GET qps，頁面在背景或上一個請求還沒回來時略過；重試與停用期間暫停輪詢，進行中的輪詢回應作廢。
  */
 const section = ref<QpsSection | null>(null)
 const busy = ref<'retry' | 'disable' | null>(null)
@@ -43,6 +43,15 @@ let timer: ReturnType<typeof setInterval> | undefined
 let alive = true
 /** 最近一次取得 QPS 的時間（毫秒） */
 let lastLoadAt = 0
+/** 尚未回來的輪詢請求編號；0 表示沒有 */
+let pendingId = 0
+/** 動作失敗當時的 QPS 狀態；之後成功取得的狀態與它不同時清掉失敗提示 */
+let failedState: string | null = null
+
+/** 可用時為 available，不可用時為 reason，用來判斷狀態是否改變 */
+function stateKey(s: QpsSection | null): string {
+  return qpsAvailable(s) ? 'available' : `reason:${s?.reason ?? ''}`
+}
 
 const value = computed(() => qpsValue(section.value))
 const available = computed(() => qpsAvailable(section.value))
@@ -89,29 +98,38 @@ function plot(): void {
 
 async function load(): Promise<void> {
   const id = latest.next()
+  pendingId = id
   lastLoadAt = Date.now()
   let result: QpsSection
+  let fetched = true
   try {
     result = await fetchQps()
   } catch (error) {
     if (!alive || !latest.isCurrent(id) || isAbortError(error) || error instanceof SessionExpiredError) return
     // 讀取失敗時不留舊數字
     result = { status: 'unavailable', reason: 'error' }
+    fetched = false
+  } finally {
+    if (pendingId === id) pendingId = 0
   }
   if (!alive || !latest.isCurrent(id)) return
   section.value = result
+  if (fetched && failedState !== null && stateKey(result) !== failedState) {
+    actionError.value = ''
+    failedState = null
+  }
   await nextTick()
   plot()
 }
 
-/** 輪詢：頁面在背景或動作進行中時略過這一次 */
+/** 輪詢：頁面在背景、動作進行中或上一個請求還沒回來時略過這一次 */
 function poll(): void {
-  if (!document.hidden && !busy.value) void load()
+  if (!document.hidden && !busy.value && !pendingId) void load()
 }
 
-/** 分頁回到可見時，距上次載入已達一個輪詢週期就立刻更新 */
+/** 分頁回到可見時，距上次載入已達一個輪詢週期且沒有進行中的請求就立刻更新 */
 function onVisibilityChange(): void {
-  if (!document.hidden && !busy.value && Date.now() - lastLoadAt >= QPS_POLL_MS) void load()
+  if (!document.hidden && !busy.value && !pendingId && Date.now() - lastLoadAt >= QPS_POLL_MS) void load()
 }
 
 /** 重試或停用；進行中再按不會重送，回應是更新後的區段 */
@@ -119,9 +137,11 @@ async function act(kind: 'retry' | 'disable'): Promise<void> {
   if (busy.value) return
   busy.value = kind
   actionError.value = ''
-  // 進行中的輪詢作廢，回應不覆蓋動作的結果
+  failedState = null
+  // 進行中的輪詢作廢，回應不覆蓋動作的結果；作廢的請求不再擋下一次輪詢
   latest.next()
   abortQps()
+  pendingId = 0
   try {
     const result = await (kind === 'retry' ? retryQps() : disableQps())
     if (!alive) return
@@ -131,6 +151,7 @@ async function act(kind: 'retry' | 'disable'): Promise<void> {
     if (!alive || error instanceof SessionExpiredError) return
     console.error(error)
     actionError.value = t('dashboardStr.qpsActionFailed')
+    failedState = stateKey(section.value)
     return
   } finally {
     busy.value = null

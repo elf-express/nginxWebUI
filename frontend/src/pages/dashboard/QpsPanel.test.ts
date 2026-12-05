@@ -331,6 +331,140 @@ describe('QpsPanel', () => {
     expect(fetchQps).toHaveBeenCalledTimes(2)
   })
 
+  it('the action failure message clears once a poll shows QPS available', async () => {
+    fetchQps.mockResolvedValue(unavailable('applyFailed'))
+    retryQps.mockRejectedValueOnce(new ApiError('x'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render()
+
+    await wrapper.get('[data-testid="qps-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="qps-action-error"]').exists()).toBe(true)
+
+    fetchQps.mockResolvedValue(complete())
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(value()).toBe('12.30')
+    expect(wrapper.find('[data-testid="qps-action-error"]').exists()).toBe(false)
+  })
+
+  it('the action failure message clears when a poll returns a different reason', async () => {
+    fetchQps.mockResolvedValue(unavailable('applyFailed'))
+    retryQps.mockRejectedValueOnce(new ApiError('x'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render()
+
+    await wrapper.get('[data-testid="qps-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="qps-action-error"]').exists()).toBe(true)
+
+    fetchQps.mockResolvedValue(unavailable('disabled'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(wrapper.find('[data-testid="qps-action-error"]').exists()).toBe(false)
+  })
+
+  it('the action failure message stays while polls return the same reason or fail', async () => {
+    fetchQps.mockResolvedValue(unavailable('applyFailed'))
+    retryQps.mockRejectedValueOnce(new ApiError('x'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render()
+
+    await wrapper.get('[data-testid="qps-retry"]').trigger('click')
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="qps-action-error"]').text()).toBe('The action failed')
+
+    // 讀取失敗不算成功取得資料，提示保留
+    fetchQps.mockRejectedValueOnce(new Error('boom'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-testid="qps-reason"]').text()).toBe('QPS could not be read')
+    expect(wrapper.get('[data-testid="qps-action-error"]').text()).toBe('The action failed')
+  })
+
+  it('a poll is skipped while the previous request is still in flight, without aborting it', async () => {
+    await render()
+    const slow = deferred<QpsSection>()
+    fetchQps.mockReturnValueOnce(slow.promise)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchQps).toHaveBeenCalledTimes(2)
+    expect(abortQps).not.toHaveBeenCalled()
+
+    slow.resolve(complete(4))
+    await flushPromises()
+    expect(value()).toBe('4.00')
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(3)
+  })
+
+  it('polling resumes after an action even if the poll it invalidated never settles', async () => {
+    fetchQps.mockResolvedValue(unavailable('applyFailed'))
+    await render()
+    const stale = deferred<QpsSection>()
+    fetchQps.mockReturnValueOnce(stale.promise)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(2)
+
+    retryQps.mockResolvedValueOnce(unavailable('applyFailed'))
+    await wrapper.get('[data-testid="qps-retry"]').trigger('click')
+    await flushPromises()
+    expect(abortQps).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchQps).toHaveBeenCalledTimes(3)
+  })
+
+  it('the component itself ignores a second action started in the same tick', async () => {
+    fetchQps.mockResolvedValue(unavailable('applyFailed'))
+    const pending = deferred<QpsSection>()
+    retryQps.mockReturnValueOnce(pending.promise)
+    await render()
+
+    // 同一個 tick 連按兩次：按鈕還沒重繪成 loading，只能靠元件自己的進行中判斷
+    const retry = wrapper.get('[data-testid="qps-retry"]').element as HTMLButtonElement
+    retry.click()
+    retry.click()
+    expect(retryQps).toHaveBeenCalledTimes(1)
+
+    pending.resolve(complete())
+    await flushPromises()
+  })
+
+  it('confirming disable twice in the same tick posts once', async () => {
+    let confirmProps: Parameters<typeof Modal.confirm>[0] | undefined
+    vi.spyOn(Modal, 'confirm').mockImplementation((props) => {
+      confirmProps = props
+      return { destroy: vi.fn(), update: vi.fn() } as unknown as ReturnType<typeof Modal.confirm>
+    })
+    const pending = deferred<QpsSection>()
+    disableQps.mockReturnValueOnce(pending.promise)
+    await render()
+
+    await wrapper.get('[data-testid="qps-disable"]').trigger('click')
+    void confirmProps?.onOk?.()
+    void confirmProps?.onOk?.()
+    expect(disableQps).toHaveBeenCalledTimes(1)
+
+    pending.resolve(unavailable('disabled'))
+    await flushPromises()
+  })
+
+  it('removes its resize listener on unmount', async () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    await render()
+
+    const added = add.mock.calls.filter(([type]) => type === 'resize').map(([, listener]) => listener)
+    expect(added).toHaveLength(1)
+    wrapper.unmount()
+    expect(remove.mock.calls.some(([type, listener]) => type === 'resize' && listener === added[0])).toBe(true)
+  })
+
   it('session expiry during an action stays quiet (http.ts redirects)', async () => {
     fetchQps.mockResolvedValue(unavailable('disabled'))
     retryQps.mockRejectedValueOnce(new SessionExpiredError('x'))
