@@ -131,3 +131,28 @@ test('WebSocket guide keeps a legacy user map and adds connection_upgrade only o
     if (ids) await csrfPost(page, '/adminPage/http/del', { form: { id: ids } });
   }
 });
+
+test('map switch toggles output and setEnable only changes enable', async ({ page }) => {
+  await login(page);
+  const created = await (await csrfPost(page, '/adminPage/http/saveBlock', {
+    form: { header: 'map $uri $e494_switch', rawContent: 'default 0;' },
+  })).json();
+  expect(created.success).toBe(true);
+  const id = created.obj.id;
+  try {
+    await page.goto('/adminPage/http');
+    await page.locator(`#httpMapTable tr[data-map-id="${id}"] .layui-form-switch`).click();
+    await expect.poll(async () => (await loadConf(page)).includes('$e494_switch')).toBe(false);
+
+    const injected = await (await csrfPost(page, '/adminPage/http/setEnable', {
+      form: { id, enable: '1', name: 'map $uri $e494_hijack', rawContent: 'evil;', configMode: 'block' },
+    })).json();
+    expect(injected.success).toBe(true);
+    const detail = (await (await csrfPost(page, '/adminPage/http/detail', { form: { id } })).json()).obj;
+    expect(detail.enable).toBe(true);
+    expect(detail.name).toBe('map $uri $e494_switch');
+    expect(detail.rawContent).toBe('default 0;');
+  } finally {
+    await csrfPost(page, '/adminPage/http/del', { form: { id } });
+  }
+});

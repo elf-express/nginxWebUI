@@ -129,6 +129,14 @@ class HttpMapBlockTest {
 	}
 
 	@Test
+	void legacyHeaderWithBracedVariableIsParsedBraceAware() {
+		Http legacy = legacyMap("${http_host}_x $e494_host {\n    default 0;\n}\n");
+		assertEquals("map ${http_host}_x $e494_host", HttpService.legacyMapHeader(legacy.getValue()));
+		assertEquals("e494_host", HttpService.mapOutputVariable(legacy));
+		assertThrows(HttpService.MapConflictException.class, () -> https.saveMap(null, "map $uri $e494_host", "default 1;"));
+	}
+
+	@Test
 	void groupedLegacyMapsStillCountForConflictsAndTheWizard() {
 		Http grouped = new Http("map", "$http_upgrade $connection_upgrade {\n    default upgrade;\n}\n", 4L, "headers");
 		sql.insertOrUpdate(grouped);

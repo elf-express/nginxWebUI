@@ -105,9 +105,18 @@ public class HttpService {
 		if (http.getName() == null || !"map".equals(http.getName().trim()) || http.getValue() == null) {
 			return null;
 		}
-		String value = http.getValue();
-		int brace = value.indexOf('{');
-		return NginxBlockCodec.mapOutputVariable("map " + (brace >= 0 ? value.substring(0, brace) : value));
+		return NginxBlockCodec.mapOutputVariable(legacyMapHeader(http.getValue()));
+	}
+
+	/** 舊的 name=map 列：以 codec 解析出標題（map $來源 $輸出）；無法解析時以第一個 { 前的文字代替。 */
+	public static String legacyMapHeader(String value) {
+		value = value == null ? "" : value;
+		try {
+			return NginxBlockCodec.parseSingleBlock("map " + value, "http-map").getHeader();
+		} catch (NginxBlockCodec.BlockException ex) {
+			int brace = value.indexOf('{');
+			return ("map " + (brace >= 0 ? value.substring(0, brace) : value)).trim();
+		}
 	}
 
 	/**

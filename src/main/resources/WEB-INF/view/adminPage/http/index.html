@@ -145,7 +145,7 @@ input[name='param']{
 							<#list mapList as mp>
 							<tr data-map-id="${mp.id}">
 								<td>
-									<code class="http-map-header"><#if mp.blockMode>${mp.name?html}<#else>map ${((mp.value!'')?keep_before('{'))?trim?html}</#if></code>
+									<code class="http-map-header">${(mapHeaders[mp.id]!'')?html}</code>
 									<#if !mp.blockMode><span class="layui-badge layui-bg-orange" title="${httpMapStr.legacyTip?html}" style="margin-left:6px;">${httpMapStr.legacy}</span></#if>
 								</td>
 								<td><pre class="http-map-body" style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;"><#if mp.blockMode>${(mp.rawContent!'')?html}<#else>${(mp.value!'')?html}</#if></pre></td>

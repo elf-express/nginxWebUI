@@ -139,6 +139,11 @@ public class HttpController extends BaseController {
 		modelAndView.put("httpList", paramList);
 		modelAndView.put("groupList", groupList);
 		modelAndView.put("mapList", mapList);
+		Map<String, String> mapHeaders = new HashMap<>();
+		for (Http http : mapList) {
+			mapHeaders.put(http.getId(), http.isBlockMode() ? http.getName() : HttpService.legacyMapHeader(http.getValue()));
+		}
+		modelAndView.put("mapHeaders", mapHeaders);
 
 		// 參數啟用面板(自 server 編輯視窗移入:全域設定歸全域頁,精靈只留逐站步驟)
 		modelAndView.put("lockedGroups", new ArrayList<>(LOCKED_GROUPS));
@@ -311,7 +316,12 @@ public class HttpController extends BaseController {
 	}
 
 	@Mapping("setEnable")
-	public JsonResult setEnable(Http http) {
+	public JsonResult setEnable(String id, String enable) {
+		Http http = sqlHelper.findById(id, Http.class);
+		if (http == null) {
+			return renderError(m.get("blockEditorStr.saveInvalid"));
+		}
+		http.setEnable("1".equals(enable) || "true".equalsIgnoreCase(enable));
 		sqlHelper.updateById(http);
 		return renderSuccess();
 	}
