@@ -91,6 +91,21 @@ public class CrowdSecClient {
 		}
 	}
 
+	/** 逐筆刪除 decision 途中失敗：deleted 是失敗前已刪除的筆數，cause 是那一次失敗的例外 */
+	public static class PartialDeleteException extends IllegalStateException {
+		private static final long serialVersionUID = 1L;
+		private final int deleted;
+
+		public PartialDeleteException(int deleted, RuntimeException cause) {
+			super("crowdsec delete stopped after " + deleted + " decision(s)", cause);
+			this.deleted = deleted;
+		}
+
+		public int deleted() {
+			return deleted;
+		}
+	}
+
 	/** 端點需要的憑證沒設定；訊息是固定錯誤碼，指出缺的是哪一種 */
 	public static class NotConfiguredException extends IllegalStateException {
 		private static final long serialVersionUID = 1L;
@@ -361,21 +376,30 @@ public class CrowdSecClient {
 		}
 	}
 
-	/** 帶 JWT 送出；回 401 時重新登入並重送一次，仍 401 就丟 MachineAuthException */
+	/** 帶 JWT 送出；回 401 時重新登入並重送一次，仍 401 就丟 MachineAuthException；連不上或逾時丟 LapiUnavailableException */
 	private HttpResponse sendWithJwt(Function<String, HttpRequest> request) {
-		HttpResponse resp = request.apply(token()).execute();
+		HttpResponse resp = execute(request.apply(token()));
 		if (resp.getStatus() != 401) {
 			return resp;
 		}
 		resp.close();
 		invalidateToken();
-		resp = request.apply(token()).execute();
+		resp = execute(request.apply(token()));
 		if (resp.getStatus() == 401) {
 			resp.close();
 			invalidateToken();
 			throw new MachineAuthException();
 		}
 		return resp;
+	}
+
+	/** 送出請求；連線失敗（連不上、逾時）包成 LapiUnavailableException，訊息不含金鑰與網址 */
+	private static HttpResponse execute(HttpRequest request) {
+		try {
+			return request.execute();
+		} catch (RuntimeException e) {
+			throw new LapiUnavailableException("crowdsec lapi unreachable", e);
+		}
 	}
 
 	// ── ban / whitelist ────────────────────────────────────────────────
@@ -500,11 +524,10 @@ public class CrowdSecClient {
 		if (StrUtil.isNotBlank(scenariosContaining)) {
 			url += "&scenarios_containing=" + URLEncoder.encode(scenariosContaining, StandardCharsets.UTF_8);
 		}
-		try (HttpResponse resp = HttpRequest.get(url)
+		try (HttpResponse resp = execute(HttpRequest.get(url)
 				.header("User-Agent", USER_AGENT)
 				.header("X-Api-Key", credentials.bouncerKey().value())
-				.timeout(DEFAULT_TIMEOUT_MS)
-				.execute()) {
+				.timeout(DEFAULT_TIMEOUT_MS))) {
 			if (!resp.isOk()) {
 				throw new IllegalStateException("crowdsec listDecisions HTTP " + resp.getStatus() + " " + resp.body());
 			}
@@ -594,7 +617,10 @@ public class CrowdSecClient {
 	public record DeleteResult(int deleted, int rangesKept) {
 	}
 
-	/** 刪除 scope=Ip 且 value 是同一個位址（依位元組比對）的所有 decisions；涵蓋它的網段 decision 保留並計數 */
+	/**
+	 * 刪除 scope=Ip 且 value 是同一個位址（依位元組比對）的所有 decisions；涵蓋它的網段 decision 保留並計數。
+	 * 已刪除至少一筆之後才失敗時丟 PartialDeleteException（帶已刪除筆數）。
+	 */
 	public DeleteResult deleteIpDecisions(String ip) {
 		ensureConfigured();
 		String target = ip == null ? "" : ip.trim();
@@ -610,7 +636,14 @@ public class CrowdSecClient {
 				ranges++;
 				continue;
 			}
-			deleteDecision(String.valueOf(o.get("id")));
+			try {
+				deleteDecision(String.valueOf(o.get("id")));
+			} catch (RuntimeException e) {
+				if (deleted == 0) {
+					throw e;
+				}
+				throw new PartialDeleteException(deleted, e);
+			}
 			deleted++;
 		}
 		return new DeleteResult(deleted, ranges);

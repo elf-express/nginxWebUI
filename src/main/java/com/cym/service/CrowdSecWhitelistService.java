@@ -48,11 +48,13 @@ public class CrowdSecWhitelistService {
 	}
 
 	/**
-	 * denyAllow：added／exists；crowdsec：ok／notConfigured／failed（error 為錯誤碼）；
-	 * denyConflicts：有一行剛好是這個 IP 的黑名單名稱（白名單優先生效，但之後編輯那份黑名單會因黑白衝突被擋，要先移除此 IP）。
+	 * denyAllow：added／exists；crowdsec：ok／notConfigured／failed（error 為錯誤碼，deleted 為失敗前已刪除的筆數）；
+	 * denyConflicts：有一行剛好是這個 IP 的黑名單名稱（白名單優先生效）；
+	 * allowExact：白名單有一行剛好是這個 IP。為 true 時之後編輯 denyConflicts 的黑名單會因黑白衝突被擋，要先移除此 IP；
+	 * 為 false（只被白名單網段涵蓋）時不會被擋。
 	 */
 	public record Outcome(String denyAllow, String crowdsec, int deleted, int rangesKept, String error,
-			List<String> denyConflicts) {
+			List<String> denyConflicts, boolean allowExact) {
 	}
 
 	public Outcome whitelist(String ip, String adminName) {
@@ -72,22 +74,28 @@ public class CrowdSecWhitelistService {
 				crowdsec = "ok";
 			} catch (RuntimeException e) {
 				crowdsec = "failed";
-				error = e instanceof CrowdSecClient.MachineAuthException ? CrowdSecClient.MachineAuthException.CODE
-						: e instanceof CrowdSecClient.LapiUnavailableException ? CrowdSecClient.LapiUnavailableException.CODE
+				Throwable cause = e;
+				if (e instanceof CrowdSecClient.PartialDeleteException partial) {
+					deleted = partial.deleted();
+					cause = partial.getCause();
+				}
+				error = cause instanceof CrowdSecClient.MachineAuthException ? CrowdSecClient.MachineAuthException.CODE
+						: cause instanceof CrowdSecClient.LapiUnavailableException ? CrowdSecClient.LapiUnavailableException.CODE
 						: "crowdsec_error";
-				logger.warn("whitelist {}: crowdsec delete failed: {}", target, e.getMessage());
+				logger.warn("whitelist {}: crowdsec delete failed after {} deleted: {}", target, deleted, cause.getMessage());
 			}
 		}
 		String denyAllow = alreadyAllowed(target) ? "exists" : addAllow(target);
 		operateLogService.addLog("", "[CrowdSec] whitelist " + target + " (decisions deleted: " + deleted
 				+ ", ranges kept: " + ranges + ", allowlist: " + denyAllow + ", crowdsec: " + crowdsec + ")", adminName);
-		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, denyConflictsOf(target));
+		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, exactListsOf("deny", target),
+				!exactListsOf("allow", target).isEmpty());
 	}
 
-	/** 黑名單中有一行（去掉前後空白後）等於這個 IP 的名單名稱；只讀，不改使用者的黑名單 */
-	private List<String> denyConflictsOf(String ip) {
+	/** 這個類型的名單中，有一行（去掉前後空白後）等於這個 IP 的名單名稱；只讀，不改使用者的名單 */
+	private List<String> exactListsOf(String type, String ip) {
 		List<String> names = new ArrayList<>();
-		for (DenyAllow d : denyAllowService.listByType("deny")) {
+		for (DenyAllow d : denyAllowService.listByType(type)) {
 			if (d.getIp() == null) {
 				continue;
 			}

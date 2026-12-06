@@ -302,6 +302,7 @@ test.describe('CrowdSec 分頁（帶金鑰與管理憑證的 server）', () => {
       `--init.pass=${TEST_PASS}`,
       `--project.testCaptcha=${TEST_CAPTCHA}`,
       '--project.skipSeedFetch=true',
+      '--project.skipGeoipFetch=true',
       // 共用的 18080 server 還在跑；不帶這個，啟動時會把它當舊版本殺掉
       '--project.skipKillSelf=true',
     ], {

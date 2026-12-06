@@ -123,7 +123,10 @@ export function crowdsecErrorKey(error: string | null | undefined): string {
 
 export type Translate = (key: string, ...args: (string | number)[]) => string
 
-/** 「加入白名單」成功後的訊息：IP 查詢與封鎖名單兩個分頁共用 */
+/**
+ * 「加入白名單」成功後的訊息：IP 查詢與封鎖名單兩個分頁共用。
+ * CrowdSec 刪除失敗時一律以「刪除失敗」開頭，已知原因接在後面；失敗前已刪除的筆數另列一句。
+ */
 export function whitelistMessage(o: WhitelistOutcome, tr: Translate): { type: 'success' | 'warning'; text: string } {
   const parts = [tr(o.denyAllow === 'added' ? 'crowdsecGuardStr.wlAdded' : 'crowdsecGuardStr.wlExists')]
   if (o.crowdsec === 'ok') {
@@ -132,13 +135,19 @@ export function whitelistMessage(o: WhitelistOutcome, tr: Translate): { type: 's
       parts.push(tr('crowdsecGuardStr.wlRangesKept', o.rangesKept))
     }
   } else if (o.crowdsec === 'failed') {
-    parts.push(tr(crowdsecErrorKey(o.error)))
+    const key = crowdsecErrorKey(o.error)
+    parts.push(key === 'crowdsecGuardStr.wlCrowdsecFailed' ? tr(key) : tr('crowdsecGuardStr.wlCrowdsecFailedReason', tr(key)))
+    if (o.deleted > 0) {
+      parts.push(tr('crowdsecGuardStr.wlPartialDeleted', o.deleted))
+    }
   } else {
     parts.push(tr('crowdsecGuardStr.wlCrowdsecNotConfigured'))
   }
   const conflicts = o.denyConflicts ?? []
   if (conflicts.length > 0) {
-    parts.push(tr('crowdsecGuardStr.wlDenyConflict', conflicts.join('、')))
+    // 白名單只有網段涵蓋這個 IP 時，黑白衝突檢查（逐行比對）不會擋住之後編輯黑名單
+    const key = o.allowExact === false ? 'crowdsecGuardStr.wlDenyOverlap' : 'crowdsecGuardStr.wlDenyConflict'
+    parts.push(tr(key, conflicts.join(tr('crowdsecGuardStr.listSeparator'))))
   }
   parts.push(tr('crowdsecGuardStr.wlNeedApply'))
   return { type: o.crowdsec === 'failed' || conflicts.length > 0 ? 'warning' : 'success', text: parts.join(' ') }

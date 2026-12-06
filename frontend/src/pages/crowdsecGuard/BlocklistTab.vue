@@ -61,7 +61,7 @@ function onPage(p: number) {
 
 async function doUnban(d: Decision) {
   try {
-    await unban(d.id, d.value)
+    await unban(d.id)
     message.success(t('crowdsecGuardStr.unbanned'))
     await load()
   } catch (err) {
@@ -161,11 +161,6 @@ onMounted(load)
 </template>
 
 <style scoped>
-.sub-title {
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0 0 8px;
-}
 .bans-bar,
 .bans-error,
 .bans-note {

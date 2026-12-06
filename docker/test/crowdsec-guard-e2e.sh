@@ -13,7 +13,7 @@
 #   6. after applying the config the whitelisted client is served again (200)
 #   7. ban / unban from the page API: scenario starts with nginxwebui:manual, gone after unban
 #   8. two restarts on the same database: the log_format "$host" migration and the legacy whitelist decision cleanup
-#      run at most once, and "$host" is in the log_format only once
+#      run exactly once, and "$host" is in the log_format only once
 # Nothing of an existing deployment is touched: project nwu-e385-e2e, own container names, own volumes, own network,
 # no published ports. Everything is removed on exit (also on failure). Takes about 4 minutes.
 # Usage: sh docker/test/crowdsec-guard-e2e.sh <nginxwebui image> <nginxwebui-crowdsec image>
@@ -373,7 +373,7 @@ fi
 
 # ---------- 8. startup migrations run once ----------
 # Two restarts on the same database: the log_format "$host" migration and the legacy whitelist decision cleanup
-# are gated by setting flags, so each logs at most once over all three starts and "$host" is appended only once.
+# are gated by setting flags, so each logs exactly once over all three starts and "$host" is appended only once.
 docker restart "$NWU" >/dev/null && wait_nwu && login || fail 8 "nginxwebui not ready after the first restart"
 docker restart "$NWU" >/dev/null && wait_nwu && login || fail 8 "nginxwebui not ready after the second restart"
 nwu_log="$(docker logs "$NWU" 2>&1)"
@@ -381,7 +381,7 @@ n_host="$(echo "$nwu_log" | grep -c 'Migration: appended \$host')"
 n_legacy="$(echo "$nwu_log" | grep -c 'Migration: deleted .* legacy nginxwebui whitelist')"
 apply >/dev/null 2>&1
 n_fmt="$(docker exec "$NWU" sh -c "sed -n '/log_format/,/;/p' $HOME_DIR/nginx.conf | grep -o '\"\\\$host\"' | wc -l" | tr -d ' \r')"
-if [ "$n_host" -le 1 ] && [ "$n_legacy" -le 1 ] && [ "$n_fmt" = "1" ]; then
+if [ "$n_host" -eq 1 ] && [ "$n_legacy" -eq 1 ] && [ "$n_fmt" = "1" ]; then
   pass 8 "after 2 restarts: host migration logged $n_host time(s), legacy cleanup $n_legacy time(s), log_format has \"\$host\" $n_fmt time(s)"
 else
   fail 8 "host migration logged $n_host, legacy cleanup logged $n_legacy, \"\$host\" in log_format $n_fmt"

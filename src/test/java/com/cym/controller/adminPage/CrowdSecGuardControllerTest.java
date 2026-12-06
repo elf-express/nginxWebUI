@@ -3,6 +3,7 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -20,6 +21,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.model.Server;
 import com.cym.service.BlockedRequestLogReader;
+
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONUtil;
 
 /**
  * 「最近被擋下的 IP」依站台篩選：每一行的 $host 依 nginx 選 server 的規則落到某個站台，只回落到被選站台的行。
@@ -177,6 +181,124 @@ class CrowdSecGuardControllerTest {
 		Map<String, Object> b = row(rows(null), "203.0.113.6");
 		assertEquals(true, b.get("ambiguous"));
 		assertEquals(List.of("a.example.com (8080)", "b.example.com (80)"), b.get("candidates"));
+	}
+
+	@Test
+	void sameNameOnTheSameListenIsNotAmbiguous() {
+		// 同名同埠：nginx 只用第一個站台，後面那個接不到這個 host
+		server("first", "a.example.com", null).setListen("80");
+		server("second", "a.example.com", null).setListen("80");
+		Map<String, Object> a = row(rows(null), "203.0.113.5");
+		assertEquals(false, a.get("ambiguous"));
+		assertFalse(a.containsKey("candidates"));
+		// b.example.com 沒有站台認領，落到這個埠的預設站台（第一個）
+		assertEquals(List.of("203.0.113.5", "203.0.113.6"), ips("first"));
+		assertEquals(List.of(), ips("second"));
+	}
+
+	@Test
+	void candidateWithoutNameOrDescriptionIsLabelledByItsId() {
+		// 兩個埠各自的預設站台都沒有名稱與說明：候選名稱用站台 id，不是只剩「 (80)」
+		server("id-80", null, " ").setListen("80");
+		server("id-8080", "", null).setListen("8080");
+		Map<String, Object> a = row(rows(null), "203.0.113.5");
+		assertEquals(true, a.get("ambiguous"));
+		assertEquals(List.of("id-80 (80)", "id-8080 (8080)"), a.get("candidates"));
+	}
+
+	@Test
+	void activeHttpServersDropsDisabledOnes() {
+		server("on", "on.example.com", null);
+		server("off", "off.example.com", null).setEnable(false);
+		server("unset", "unset.example.com", null).setEnable(null);
+		servers.add(null);
+		assertEquals(List.of("on"), CrowdSecGuardController.activeHttpServers(servers).stream().map(Server::getId).toList());
+	}
+
+	private static JSONArray bans() {
+		return JSONUtil.parseArray("[{\"id\":7,\"scope\":\"Ip\",\"value\":\"203.0.113.5\"},"
+				+ "{\"id\":8,\"scope\":\"Range\",\"value\":\"203.0.113.0/24\"},"
+				+ "{\"id\":9,\"scope\":\"Range\",\"value\":\"198.51.100.0/24\"},"
+				+ "{\"id\":10,\"scope\":\"Ip\",\"value\":\"2001:db8::1\"},"
+				+ "{\"id\":11,\"scope\":\"Range\",\"value\":\"2001:db8::/32\"}]");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Object> values(Map<String, Object> page) {
+		return ((List<Map<String, Object>>) page.get("records")).stream().map(r -> r.get("value")).toList();
+	}
+
+	@Test
+	void bansPageMergesCreatedAtFromAlerts() {
+		JSONArray alerts = JSONUtil.parseArray("[{\"created_at\":\"2026-10-23T10:00:00Z\",\"decisions\":[{\"id\":7},{\"id\":8}]},"
+				+ "{\"created_at\":\"2026-10-23T11:00:00Z\",\"decisions\":[{\"id\":9}]},"
+				+ "{\"created_at\":\"2026-10-23T12:00:00Z\"},"
+				+ "{\"created_at\":\"not a time\",\"decisions\":[{\"id\":10}]}]");
+		Map<String, Long> created = CrowdSecGuardController.createdTimesOf(alerts);
+		assertEquals(Map.of("7", Instant.parse("2026-10-23T10:00:00Z").toEpochMilli(), "8",
+				Instant.parse("2026-10-23T10:00:00Z").toEpochMilli(), "9", Instant.parse("2026-10-23T11:00:00Z").toEpochMilli()), created);
+
+		Map<String, Object> page = CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, false);
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> records = (List<Map<String, Object>>) page.get("records");
+		assertEquals(5, page.get("count"));
+		assertEquals(true, page.get("createdAvailable"));
+		assertEquals(Instant.parse("2026-10-23T10:00:00Z").toEpochMilli(), records.get(0).get("createdAt"));
+		assertEquals(Instant.parse("2026-10-23T11:00:00Z").toEpochMilli(), records.get(2).get("createdAt"));
+		// alert 查不到的 decision：createdAt 是 null，畫面顯示「—」
+		assertTrue(records.get(3).containsKey("createdAt"));
+		assertEquals(null, records.get(3).get("createdAt"));
+
+		assertEquals(false, CrowdSecGuardController.bansPage(bans(), Map.of(), null, 1, 20, false).get("createdAvailable"));
+		assertEquals(false, CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, true).get("createdAvailable"));
+	}
+
+	@Test
+	void bansSearchForSingleIpAlsoFindsCoveringRanges() {
+		Map<String, Long> none = Map.of();
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, " 203.0.113.5 ", 1, 20, false)));
+		// 網段內、但名單裡沒有這個 IP 的精確行
+		assertEquals(List.of("203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113.77", 1, 20, false)));
+		assertEquals(List.of("2001:db8::1", "2001:db8::/32"), values(CrowdSecGuardController.bansPage(bans(), none, "2001:DB8:0::1", 1, 20, false)));
+		// 不是完整 IP 時照舊是子字串比對
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113", 1, 20, false)));
+		assertEquals(List.of(), values(CrowdSecGuardController.bansPage(bans(), none, "192.0.2.1", 1, 20, false)));
+	}
+
+	@Test
+	void bansPageBeyondTheEndIsEmptyEvenForHugePageNumbers() {
+		Map<String, Long> none = Map.of();
+		assertEquals(List.of("198.51.100.0/24", "2001:db8::1"), values(CrowdSecGuardController.bansPage(bans(), none, null, 2, 2, false)));
+		for (int page : new int[] { 4, Integer.MAX_VALUE, Integer.MAX_VALUE / 200 + 2 }) {
+			Map<String, Object> out = CrowdSecGuardController.bansPage(bans(), none, null, page, 200, false);
+			assertEquals(List.of(), values(out), "page " + page);
+			assertEquals(5, out.get("count"));
+		}
+	}
+
+	@Test
+	void parseBansTreatsNullAsEmptyAndRejectsNonArrays() {
+		assertEquals(0, CrowdSecGuardController.parseBans("null").size());
+		assertEquals(0, CrowdSecGuardController.parseBans(" ").size());
+		assertEquals(0, CrowdSecGuardController.parseBans(null).size());
+		assertEquals(1, CrowdSecGuardController.parseBans("[{\"id\":1}]").size());
+		assertThrows(IllegalStateException.class, () -> CrowdSecGuardController.parseBans("{\"message\":\"access forbidden\"}"));
+		assertThrows(IllegalStateException.class, () -> CrowdSecGuardController.parseBans("<html>502</html>"));
+	}
+
+	@Test
+	void unbanLogUsesTheValueLapiHasForThatDecision() {
+		assertEquals("203.0.113.0/24", CrowdSecGuardController.valueOfDecision(bans(), " 8 "));
+		assertEquals("", CrowdSecGuardController.valueOfDecision(bans(), "999"));
+		assertEquals("", CrowdSecGuardController.valueOfDecision(bans(), null));
+	}
+
+	@Test
+	void logTextStripsControlCharactersAndLimitsLength() {
+		assertEquals("line one line two", CrowdSecGuardController.logText(" line one\r\n\tline two\u0000 ", 200));
+		assertEquals("", CrowdSecGuardController.logText(null, 10));
+		assertEquals("abcde…", CrowdSecGuardController.logText("abcdefgh", 5));
+		assertEquals("abcde", CrowdSecGuardController.logText("abcde", 5));
 	}
 
 	@Test

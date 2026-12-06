@@ -155,6 +155,60 @@ class CrowdSecClientGuardTest {
 	}
 
 	@Test
+	void deleteIpDecisionsReportsHowManyWereDeletedBeforeAFailure() {
+		lapi.decisionsJson = "[{\"id\":7,\"type\":\"ban\",\"scope\":\"Ip\",\"value\":\"203.0.113.5\"},"
+				+ "{\"id\":8,\"type\":\"ban\",\"scope\":\"Ip\",\"value\":\"203.0.113.5\"},"
+				+ "{\"id\":9,\"type\":\"ban\",\"scope\":\"Ip\",\"value\":\"203.0.113.5\"}]";
+		CrowdSecClient failsOnSecond = new CrowdSecClient() {
+			private int calls;
+
+			@Override
+			public void deleteDecision(String decisionId) {
+				if (++calls == 2) {
+					throw new LapiUnavailableException("down");
+				}
+				super.deleteDecision(decisionId);
+			}
+		};
+		failsOnSecond.credentials = new CrowdSecCredentials(env::get, tmp.resolve("no-secrets"));
+
+		CrowdSecClient.PartialDeleteException e = assertThrows(CrowdSecClient.PartialDeleteException.class,
+				() -> failsOnSecond.deleteIpDecisions("203.0.113.5"));
+
+		assertEquals(1, e.deleted());
+		assertTrue(e.getCause() instanceof CrowdSecClient.LapiUnavailableException);
+		assertEquals(java.util.List.of("/v1/decisions/7"), lapi.deletes);
+	}
+
+	@Test
+	void deleteIpDecisionsFailingOnTheFirstOneKeepsTheOriginalException() {
+		lapi.decisionsJson = "[{\"id\":7,\"type\":\"ban\",\"scope\":\"Ip\",\"value\":\"203.0.113.5\"}]";
+		lapi.rejectAllJwt = true;
+		assertThrows(CrowdSecClient.MachineAuthException.class, () -> client().deleteIpDecisions("203.0.113.5"));
+	}
+
+	@Test
+	void listDecisionsWrapsConnectionFailureAsLapiUnavailable() {
+		lapi.close();
+		CrowdSecClient.LapiUnavailableException e = assertThrows(CrowdSecClient.LapiUnavailableException.class,
+				() -> client().listDecisionsRaw(10, 0));
+		assertTrue(e.getMessage() != null && !e.getMessage().contains(KEY));
+	}
+
+	@Test
+	void jwtRequestsWrapConnectionFailureAsLapiUnavailable() {
+		CrowdSecClient c = client();
+		// 先登入一次把 token 快取起來，之後 LAPI 停掉：失敗的是帶 JWT 的請求本身，不是登入
+		c.activeDecisionAlertsRaw();
+		lapi.close();
+		assertThrows(CrowdSecClient.LapiUnavailableException.class, () -> c.deleteDecision("7"));
+		assertThrows(CrowdSecClient.LapiUnavailableException.class, () -> c.banIp("203.0.113.5", "4h", "test"));
+		CrowdSecClient.LapiUnavailableException e = assertThrows(CrowdSecClient.LapiUnavailableException.class,
+				c::activeDecisionAlertsRaw);
+		assertTrue(e.getMessage() != null && !e.getMessage().contains(PASSWORD));
+	}
+
+	@Test
 	void deleteIpDecisionsNeedsMachine() {
 		env.remove("CROWDSEC_MACHINE_PASSWORD");
 		assertThrows(CrowdSecClient.NotConfiguredException.class, () -> client().deleteIpDecisions("203.0.113.5"));

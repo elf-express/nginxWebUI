@@ -120,7 +120,10 @@ test.describe('CrowdSec 防護頁', () => {
     await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.30');
     await expect(page.locator('.ip-layer[data-layer="crowdsec"]')).toHaveAttribute('data-state', 'unavailable');
     // 原因文字要查得到翻譯（訊息 key 不能多一個點，否則整批 JS 文案都會變 undefined）
-    await expect(page.locator('.ip-layer[data-layer="crowdsec"] .ip-reason')).toContainText(/bouncer/i);
+    const reason = page.locator('.ip-layer[data-layer="crowdsec"] .ip-reason');
+    await expect(reason).toContainText(/bouncer/i);
+    // 翻譯缺失時畫面會直接顯示 key（裡面也有 bouncer 字樣），要另外擋
+    await expect(reason).not.toContainText('crowdsecGuardStr');
   });
 
   test('CrowdSec 有封鎖紀錄但 nginx 沒載入 bouncer：顯示不會擋，標籤是警告色', async ({ page }) => {
@@ -173,11 +176,94 @@ test.describe('CrowdSec 防護頁', () => {
     }
   });
 
-  test('最近被擋下的 IP：讀不到日誌時顯示空表，不報錯', async ({ page }) => {
+  test('最近被擋下的 IP：讀不到日誌時顯示空表與「讀不到日誌」提示，不報錯', async ({ page }) => {
     await page.goto('/adminPage/crowdsecGuard');
     await expect(page.locator('.blocked .ant-table')).toBeVisible();
     // 站台下拉預設選「全部站台」，要看得到文字
     await expect(page.locator('.blocked-site')).toContainText(/全部站台|全部站点|All sites/);
+    // E2E server 沒有 access.log：提示讀不到日誌，不是「日誌沒有站台欄位」
+    await expect(page.locator('.blocked-unreadable')).toContainText(/讀不到存取日誌|读不到访问日志|access log cannot be read/);
+    await expect(page.locator('.blocked')).not.toContainText(/沒有站台欄位|没有站点字段|no site column/);
+    await expect(page.locator('.ant-message-error')).toHaveCount(0);
+  });
+
+  test('最近被擋下的 IP：站台下拉只列啟用的 HTTP 站台', async ({ page }) => {
+    const add = (server) => api(page, '/adminPage/server/addOver', { serverJson: JSON.stringify(server), serverParamJson: '[]', locationJson: '[]' });
+    await add({ proxyType: 0, serverName: 'e406-on.test', listen: '18991', enable: true, def: 0 });
+    await add({ proxyType: 0, serverName: 'e406-off.test', listen: '18992', enable: false, def: 0 });
+    await add({ proxyType: 1, serverName: 'e406-tcp.test', listen: '18993', enable: true, def: 0 });
+    const all = await api(page, '/adminPage/crowdsecGuard/servers');
+    const mine = all.filter((s) => s.name.startsWith('e406-'));
+    try {
+      expect(mine.map((s) => s.name).sort()).toEqual(['e406-off.test', 'e406-on.test', 'e406-tcp.test']);
+      const active = await api(page, '/adminPage/crowdsecGuard/servers?activeHttp=true');
+      expect(active.filter((s) => s.name.startsWith('e406-')).map((s) => s.name)).toEqual(['e406-on.test']);
+
+      await page.goto('/adminPage/crowdsecGuard');
+      await page.locator('.blocked-site').click();
+      const options = page.locator('.ant-select-dropdown:visible .ant-select-item-option');
+      await expect(options.filter({ hasText: 'e406-on.test' })).toHaveCount(1);
+      await expect(options.filter({ hasText: 'e406-off.test' })).toHaveCount(0);
+      await expect(options.filter({ hasText: 'e406-tcp.test' })).toHaveCount(0);
+    } finally {
+      for (const s of mine) {
+        await api(page, '/adminPage/server/del', { id: s.id });
+      }
+    }
+  });
+
+  test('最近被擋下的 IP：站台清單載入失敗只報一次錯，不接著查被擋下的請求', async ({ page }) => {
+    let blockedRequests = 0;
+    await page.route('**/adminPage/crowdsecGuard/blocked**', (route) => {
+      blockedRequests += 1;
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg: 'blocked failed' }) });
+    });
+    await page.route('**/adminPage/crowdsecGuard/servers**', (route) => route.fulfill({
+      contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg: 'servers failed' }),
+    }));
+    const servers = page.waitForResponse((r) => r.url().includes('/crowdsecGuard/servers'));
+    await page.goto('/adminPage/crowdsecGuard');
+    await servers;
+    await expect(page.locator('.ant-message-notice')).toHaveCount(1);
+    await expect(page.locator('.ant-message-notice')).toContainText('servers failed');
+    expect(blockedRequests).toBe(0);
+    // 「重新整理」仍可以手動再查
+    await page.locator('.blocked-filters button').click();
+    await expect.poll(() => blockedRequests).toBe(1);
+  });
+
+  test('最近被擋下的 IP：結果超過上限時標示只顯示前幾筆', async ({ page }) => {
+    await page.route('**/adminPage/crowdsecGuard/blocked**', (route) => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, status: '200', obj: {
+        rows: [{ ip: '198.51.100.90', host: 'many.example.com', count: 3, lastTime: Date.now(), statuses: { 444: 3 }, ambiguous: false }],
+        hostSupported: true, truncated: false, readable: true, rowsTruncated: true, maxRows: 200,
+      } }),
+    }));
+    await page.goto('/adminPage/crowdsecGuard');
+    await expect(page.locator('.blocked-rows-truncated')).toContainText('200');
+    await expect(page.locator('.blocked-rows-truncated')).not.toContainText('crowdsecGuardStr');
+    await expect(page.locator('.blocked-unreadable')).toHaveCount(0);
+  });
+
+  test('加入白名單：CrowdSec 刪到一半失敗時訊息保留「刪除失敗」並列出已刪筆數；只被白名單網段涵蓋時不說編輯黑名單會被擋', async ({ page }) => {
+    await page.route('**/adminPage/crowdsecGuard/whitelist**', (route) => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, status: '200', obj: {
+        denyAllow: 'exists', crowdsec: 'failed', deleted: 2, rangesKept: 0, error: 'crowdsec_lapi_unavailable',
+        denyConflicts: ['e406-deny-a', 'e406-deny-b'], allowExact: false,
+      } }),
+    }));
+    await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.91');
+    await page.locator('.ip-whitelist').click();
+    await page.locator('.ant-popconfirm .ant-btn-primary').click();
+    const notice = page.locator('.ant-message-warning');
+    await expect(notice).toContainText(/刪除失敗|删除失败|Could not delete/);
+    await expect(notice).toContainText(/連不到 CrowdSec|连不上 CrowdSec|连不到 CrowdSec|Cannot reach CrowdSec/);
+    await expect(notice).toContainText(/失敗前已刪除 2 筆|失败前已删除 2 条|2 CrowdSec ban\(s\) were deleted before/);
+    await expect(notice).toContainText(/e406-deny-a(、|, )e406-deny-b/);
+    await expect(notice).not.toContainText(/需先移除|需先移除此 IP|before editing it/);
+    await expect(notice).not.toContainText('crowdsecGuardStr');
   });
 
   test('最近被擋下的 IP：標題、工具列、下一個元素依序排列，互不重疊', async ({ page }) => {
@@ -313,10 +399,11 @@ test.describe('CrowdSec 防護頁', () => {
     await posted;
     await page.getByRole('tab', { name: /連線設定|连接设置|Connection/ }).click();
     await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('#conn');
-    const relookup = page.waitForRequest((r) => r.url().includes('/ipLookup') && r.url().includes(ip));
+    const relookup = page.waitForResponse((r) => r.url().includes('/ipLookup') && r.url().includes(ip));
     release();
-    await relookup;
-    await page.waitForTimeout(300);
+    // 背景重查的回應整個收完，畫面也跑過一輪更新之後，網址仍停在目前分頁
+    await (await relookup).finished();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     expect(await page.evaluate(() => window.location.hash)).toBe('#conn');
   });
 

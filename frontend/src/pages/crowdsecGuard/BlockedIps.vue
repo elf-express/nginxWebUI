@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { Alert, Button, Select, Space, Table, Tag } from 'ant-design-vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { fetchBlocked, fetchServers, type BlockedResult, type BlockedRow } from './api'
+import { fetchActiveHttpServers, fetchBlocked, type BlockedResult, type BlockedRow } from './api'
 import { ambiguousSiteText, createLatest, formatTime, reasonKeysOf } from './view'
 
 const emit = defineEmits<{ lookup: [ip: string] }>()
@@ -43,9 +43,11 @@ async function load() {
 
 onMounted(async () => {
   try {
-    servers.value = await fetchServers()
+    servers.value = await fetchActiveHttpServers()
   } catch (err) {
+    // 站台清單都拿不到時不再接著查，免得同一個原因連跳兩個錯誤；「重新整理」可以再查
     notifyError(err)
+    return
   }
   await load()
 })
@@ -64,10 +66,12 @@ onMounted(async () => {
       </Select>
       <Button :loading="loading" @click="load">{{ t('crowdsecGuardStr.refresh') }}</Button>
     </Space>
-    <Alert v-if="data && !data.hostSupported" type="info" show-icon class="blocked-note" :message="t('crowdsecGuardStr.noHostColumn')" />
+    <Alert v-if="data && data.readable === false" type="warning" show-icon class="blocked-note blocked-unreadable" :message="t('crowdsecGuardStr.logUnreadable')" />
+    <Alert v-else-if="data && !data.hostSupported" type="info" show-icon class="blocked-note" :message="t('crowdsecGuardStr.noHostColumn')" />
     <p v-if="data && data.coverFrom != null" class="blocked-cover">
       {{ t('crowdsecGuardStr.coverage', formatTime(data.coverFrom), formatTime(data.coverTo)) }}
     </p>
+    <p v-if="data?.rowsTruncated" class="blocked-cover blocked-rows-truncated">{{ t('crowdsecGuardStr.rowsTruncated', data.maxRows) }}</p>
     <Table
       :columns="columns"
       :data-source="data?.rows ?? []"
@@ -97,21 +101,17 @@ onMounted(async () => {
 .blocked {
   margin-top: 24px;
 }
-.sub-title {
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0 0 8px;
-}
 .blocked-filters,
 .blocked-note {
   margin-bottom: 8px;
 }
+/* 白底上的對比：#666 為 5.7:1、#874d00 為 6.8:1（WCAG AA 要 4.5:1） */
 .blocked-cover {
-  color: #888;
+  color: #666;
   font-size: 12px;
 }
 .blocked-ambiguous {
-  color: #d48806;
+  color: #874d00;
   font-size: 12px;
 }
 </style>

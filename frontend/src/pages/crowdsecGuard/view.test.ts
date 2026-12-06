@@ -32,7 +32,7 @@ import type { WafStatus, WhitelistOutcome } from './api'
 const tr = (key: string, ...args: (string | number)[]) => (args.length ? `${key}(${args.join(',')})` : key)
 
 function outcome(patch: Partial<WhitelistOutcome> = {}): WhitelistOutcome {
-  return { denyAllow: 'added', crowdsec: 'ok', deleted: 2, rangesKept: 0, ...patch }
+  return { denyAllow: 'added', crowdsec: 'ok', deleted: 2, rangesKept: 0, allowExact: true, ...patch }
 }
 
 describe('parseHash', () => {
@@ -44,6 +44,11 @@ describe('parseHash', () => {
     expect(parseHash('')).toEqual({ tab: 'ip', ip: '', rule: '' })
     expect(parseHash('#unknown')).toEqual({ tab: 'ip', ip: '', rule: '' })
     expect(parseHash('#ip=2001%3Adb8%3A%3A1')).toEqual({ tab: 'ip', ip: '2001:db8::1', rule: '' })
+  })
+  it('壞掉的百分比編碼當作沒有值，不丟例外', () => {
+    expect(parseHash('#ip=%')).toEqual({ tab: 'ip', ip: '', rule: '' })
+    expect(parseHash('#ip=203.0.113.5%E0%A4%A')).toEqual({ tab: 'ip', ip: '', rule: '' })
+    expect(parseHash('#rules=%zz')).toEqual({ tab: 'rules', ip: '', rule: '' })
   })
   it('WAF 規則分頁與規則編號', () => {
     expect(TABS).toEqual(['ip', 'bans', 'waf', 'rules', 'conn'])
@@ -152,18 +157,38 @@ describe('加入白名單的結果訊息', () => {
     expect(m.type).toBe('success')
     expect(m.text).toBe('crowdsecGuardStr.wlAdded crowdsecGuardStr.wlCrowdsecNotConfigured crowdsecGuardStr.wlNeedApply')
   })
-  it('CrowdSec 刪除失敗依錯誤碼選文案，樣式是警告', () => {
-    const m = whitelistMessage(outcome({ crowdsec: 'failed', error: 'crowdsec_machine_unauthorized' }), tr)
+  it('CrowdSec 刪除失敗：一律帶「刪除失敗」的句子，已知原因放進句子裡，樣式是警告', () => {
+    const m = whitelistMessage(outcome({ crowdsec: 'failed', deleted: 0, error: 'crowdsec_machine_unauthorized' }), tr)
     expect(m.type).toBe('warning')
-    expect(m.text).toBe('crowdsecGuardStr.wlAdded crowdsecStr.machineInvalid crowdsecGuardStr.wlNeedApply')
-    expect(whitelistMessage(outcome({ crowdsec: 'failed', error: 'crowdsec_lapi_unavailable' }), tr).text).toContain('crowdsecStr.statusUnreachable')
-    expect(whitelistMessage(outcome({ crowdsec: 'failed', error: 'crowdsec_error' }), tr).text).toContain('crowdsecGuardStr.wlCrowdsecFailed')
-    expect(whitelistMessage(outcome({ crowdsec: 'failed' }), tr).text).toContain('crowdsecGuardStr.wlCrowdsecFailed')
+    expect(m.text).toBe('crowdsecGuardStr.wlAdded crowdsecGuardStr.wlCrowdsecFailedReason(crowdsecStr.machineInvalid) crowdsecGuardStr.wlNeedApply')
+    expect(whitelistMessage(outcome({ crowdsec: 'failed', deleted: 0, error: 'crowdsec_lapi_unavailable' }), tr).text).toContain(
+      'crowdsecGuardStr.wlCrowdsecFailedReason(crowdsecStr.statusUnreachable)',
+    )
+    const generic = 'crowdsecGuardStr.wlAdded crowdsecGuardStr.wlCrowdsecFailed crowdsecGuardStr.wlNeedApply'
+    expect(whitelistMessage(outcome({ crowdsec: 'failed', deleted: 0, error: 'crowdsec_error' }), tr).text).toBe(generic)
+    expect(whitelistMessage(outcome({ crowdsec: 'failed', deleted: 0 }), tr).text).toBe(generic)
   })
-  it('黑名單有這個 IP 的精確行：警告樣式並列出名單名稱', () => {
+  it('CrowdSec 刪到一半失敗：另外列出失敗前已刪除的筆數', () => {
+    const m = whitelistMessage(outcome({ crowdsec: 'failed', deleted: 3, error: 'crowdsec_lapi_unavailable' }), tr)
+    expect(m.type).toBe('warning')
+    expect(m.text).toBe(
+      'crowdsecGuardStr.wlAdded crowdsecGuardStr.wlCrowdsecFailedReason(crowdsecStr.statusUnreachable) crowdsecGuardStr.wlPartialDeleted(3) crowdsecGuardStr.wlNeedApply',
+    )
+  })
+  it('黑名單有這個 IP 的精確行：警告樣式並列出名單名稱，名稱之間用語系的分隔符號', () => {
     const m = whitelistMessage(outcome({ denyConflicts: ['bad ips', 'other'] }), tr)
     expect(m.type).toBe('warning')
-    expect(m.text).toBe('crowdsecGuardStr.wlAdded crowdsecGuardStr.wlDeleted(2) crowdsecGuardStr.wlDenyConflict(bad ips、other) crowdsecGuardStr.wlNeedApply')
+    expect(m.text).toBe(
+      'crowdsecGuardStr.wlAdded crowdsecGuardStr.wlDeleted(2) crowdsecGuardStr.wlDenyConflict(bad ipscrowdsecGuardStr.listSeparatorother) crowdsecGuardStr.wlNeedApply',
+    )
+    const en = (key: string, ...args: (string | number)[]) => (key === 'crowdsecGuardStr.listSeparator' ? ', ' : tr(key, ...args))
+    expect(whitelistMessage(outcome({ denyConflicts: ['bad ips', 'other'] }), en).text).toContain('wlDenyConflict(bad ips, other)')
+  })
+  it('IP 只被白名單網段涵蓋：提示黑名單也有這個 IP，但不說之後編輯黑名單會被擋', () => {
+    const m = whitelistMessage(outcome({ denyAllow: 'exists', deleted: 0, denyConflicts: ['bad ips'], allowExact: false }), tr)
+    expect(m.type).toBe('warning')
+    expect(m.text).toContain('crowdsecGuardStr.wlDenyOverlap(bad ips)')
+    expect(m.text).not.toContain('wlDenyConflict')
   })
   it('沒有 denyConflicts 欄位（後端省略空值）當作沒有衝突', () => {
     expect(whitelistMessage(outcome({ denyConflicts: null }), tr).type).toBe('success')
