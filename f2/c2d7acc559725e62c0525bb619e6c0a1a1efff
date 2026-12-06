@@ -1,0 +1,22 @@
+frontend/src/pages/dashboard/GlobePanel.test.ts
+  s_d297e64578cf3b::t_2725da09f9e312 10-11,68-72,199-201,203-204,221-270
+  s_d297e64578cf3b::t_9bcf09bbc77cfa 37,202,209-220
+frontend/src/pages/dashboard/GlobePanel.vue
+  s_d297e64578cf3b::t_8d94ef58b06879 20-21,127-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f2c2d7acc559725e62c0525bb619e6c0a1a1efff",
+  "prompts": {},
+  "sessions": {
+    "s_d297e64578cf3b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "27019e34-89e3-4c2e-8d83-4d7c892ab7b2",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
