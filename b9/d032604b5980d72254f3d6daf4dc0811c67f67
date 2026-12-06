@@ -1,0 +1,29 @@
+src/main/java/com/cym/service/WafEventService.java
+  s_e90bfc1b0c15c0::t_d048f693745586 15-17,191,193-215,222-232
+  s_e90bfc1b0c15c0::t_b1591b37c035c4 192
+  s_d297e64578cf3b::t_596c6ad8d0d224 233-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b9d032604b5980d72254f3d6daf4dc0811c67f67",
+  "prompts": {},
+  "sessions": {
+    "s_d297e64578cf3b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "27019e34-89e3-4c2e-8d83-4d7c892ab7b2",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    },
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "auto"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
