@@ -3,13 +3,16 @@ package com.cym.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -115,8 +118,94 @@ class BlockedRequestLogReaderTest {
 	}
 
 	@Test
-	void missingFileReturnsEmpty() {
+	void missingFileReturnsEmptyAndIsNotReadable() {
 		BlockedRequestLogReader.Result r = BlockedRequestLogReader.read(tmp.resolve("nope.log"), 1 << 20, null, null);
 		assertTrue(r.rows().isEmpty());
+		assertFalse(r.readable());
+		assertFalse(r.hostSupported());
+		// 目錄也不是讀得到的日誌檔
+		assertFalse(BlockedRequestLogReader.read(tmp, 1 << 20, null, null).readable());
+	}
+
+	@Test
+	void existingFileIsReadableEvenWhenEmpty() throws Exception {
+		BlockedRequestLogReader.Result r = BlockedRequestLogReader.read(write(), 1 << 20, null, null);
+		assertTrue(r.readable());
+		assertTrue(r.rows().isEmpty());
+		assertFalse(r.rowsTruncated());
+	}
+
+	@Test
+	void moreThanMaxRowsKeepsTheBusiestAndReportsTruncation() throws Exception {
+		List<String> lines = new ArrayList<>();
+		for (int i = 0; i <= BlockedRequestLogReader.MAX_ROWS; i++) {
+			lines.add(line("198.51.100." + i, "23/Oct/2026:10:00:00 +0000", 444, "h" + i + ".example.com"));
+		}
+		// 第一個 IP 多一行：次數最多，截斷後仍在最前面
+		lines.add(line("198.51.100.0", "23/Oct/2026:10:01:00 +0000", 403, "h0.example.com"));
+		Path f = tmp.resolve("many.log");
+		Files.write(f, lines, StandardCharsets.UTF_8);
+
+		BlockedRequestLogReader.Result r = BlockedRequestLogReader.read(f, 1 << 20, null, null);
+
+		assertTrue(r.rowsTruncated());
+		assertEquals(BlockedRequestLogReader.MAX_ROWS, r.rows().size());
+		assertEquals("198.51.100.0", r.rows().get(0).ip());
+		assertEquals(2, r.rows().get(0).count());
+
+		Files.write(f, lines.subList(0, BlockedRequestLogReader.MAX_ROWS), StandardCharsets.UTF_8);
+		BlockedRequestLogReader.Result exact = BlockedRequestLogReader.read(f, 1 << 20, null, null);
+		assertFalse(exact.rowsTruncated());
+		assertEquals(BlockedRequestLogReader.MAX_ROWS, exact.rows().size());
+	}
+
+	@Test
+	void hostFilterNeverMatchesLinesWithoutHost() throws Exception {
+		Path f = write(
+				line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, null),
+				line("203.0.113.6", "23/Oct/2026:10:01:00 +0000", 444, "-"),
+				line("203.0.113.7", "23/Oct/2026:10:02:00 +0000", 444, "a.example.com"));
+
+		// 篩選器對任何 host 都回 true，沒有 host 的行仍然不算，也不會把 null 傳進篩選器
+		BlockedRequestLogReader.Result r = BlockedRequestLogReader.readMatching(f, 1 << 20, h -> !h.isEmpty(), null);
+
+		assertEquals(1, r.rows().size());
+		assertEquals("203.0.113.7", r.rows().get(0).ip());
+		assertTrue(r.hostSupported());
+		// 涵蓋時間仍依整份日誌
+		assertEquals(Instant.parse("2026-10-23T10:00:00Z"), r.coverFrom());
+	}
+
+	@Test
+	void maxBytesBoundaries() throws Exception {
+		String first = line("192.0.2.1", "23/Oct/2026:09:00:00 +0000", 444, "a.example.com");
+		String second = line("203.0.113.9", "23/Oct/2026:10:00:00 +0000", 444, "a.example.com");
+		Path f = write(first, second);
+		long size = Files.size(f);
+
+		// 剛好等於檔案大小：整份讀完，不算截斷
+		BlockedRequestLogReader.Result whole = BlockedRequestLogReader.read(f, size, null, null);
+		assertFalse(whole.truncated());
+		assertEquals(2, whole.rows().size());
+
+		// 少一個位元組：第一行不完整，略過
+		BlockedRequestLogReader.Result minusOne = BlockedRequestLogReader.read(f, size - 1, null, null);
+		assertTrue(minusOne.truncated());
+		assertEquals(1, minusOne.rows().size());
+
+		// 0、負數用預設值；超過上限（含會讓 int 溢位的值）以上限為準，都不丟例外
+		for (long max : new long[] { 0, -1, Long.MIN_VALUE, BlockedRequestLogReader.MAX_READ_BYTES + 1, Long.MAX_VALUE }) {
+			BlockedRequestLogReader.Result r = BlockedRequestLogReader.read(f, max, null, null);
+			assertTrue(r.readable(), "maxBytes " + max);
+			assertEquals(2, r.rows().size(), "maxBytes " + max);
+		}
+	}
+
+	@Test
+	void rowStatusesCannotBeModified() throws Exception {
+		Path f = write(line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, "a.example.com"));
+		BlockedRequestLogReader.Row row = BlockedRequestLogReader.read(f, 1 << 20, null, null).rows().get(0);
+		assertEquals(Map.of(444, 1), row.statuses());
+		assertThrows(UnsupportedOperationException.class, () -> row.statuses().put(403, 1));
 	}
 }

@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -33,6 +34,7 @@ import com.cym.utils.JsonResult;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 
 /** 「CrowdSec 防護」頁：IP 查詢、最近被擋下的 IP、封鎖名單、手動封鎖／解除、加入白名單 */
 @Controller
@@ -42,6 +44,17 @@ public class CrowdSecGuardController extends BaseController {
 	static final int MAX_MINUTES = 7 * 24 * 60;
 	/** IP 查詢一併列出這個 IP 最近的 WAF 事件，最多幾筆 */
 	static final int RECENT_WAF_EVENTS = 10;
+	/** 社群名單整份抓回後快取多久；本機封鎖不快取 */
+	static final long COMMUNITY_CACHE_MS = 60_000;
+	/** 寫進操作日誌的 IP／網段、封鎖時長、原因最多幾個字元 */
+	static final int LOG_VALUE_MAX = 64;
+	static final int LOG_REASON_MAX = 200;
+
+	private record CachedBans(long at, JSONArray list) {
+	}
+
+	LongSupplier clock = System::currentTimeMillis;
+	private volatile CachedBans communityBans;
 
 	@Inject
 	IpLookupService ipLookupService;
@@ -64,16 +77,23 @@ public class CrowdSecGuardController extends BaseController {
 		return modelAndView;
 	}
 
+	/** activeHttp 為 true 時只列啟用的 HTTP 站台（「最近被擋下的 IP」的站台篩選：停用與 TCP／UDP 站台不會有紀錄） */
 	@Mapping("servers")
-	public JsonResult servers() {
+	public JsonResult servers(Boolean activeHttp) {
+		List<Server> servers = Boolean.TRUE.equals(activeHttp) ? activeHttpServers(serverService.getListByProxyType(new String[] { "0" }))
+				: sqlHelper.findAll(Server.class);
 		List<Map<String, String>> list = new ArrayList<>();
-		for (Server s : sqlHelper.findAll(Server.class)) {
+		for (Server s : servers) {
 			Map<String, String> row = new LinkedHashMap<>();
 			row.put("id", s.getId());
 			row.put("name", serverLabel(s));
 			list.add(row);
 		}
 		return renderSuccess(list);
+	}
+
+	static List<Server> activeHttpServers(List<Server> httpServers) {
+		return httpServers.stream().filter(s -> s != null && Boolean.TRUE.equals(s.getEnable())).toList();
 	}
 
 	/** serverName 為空時用說明（descr） */
@@ -123,6 +143,9 @@ public class CrowdSecGuardController extends BaseController {
 		obj.put("coverFrom", r.coverFrom() == null ? null : r.coverFrom().toEpochMilli());
 		obj.put("coverTo", r.coverTo() == null ? null : r.coverTo().toEpochMilli());
 		obj.put("truncated", r.truncated());
+		obj.put("readable", r.readable());
+		obj.put("rowsTruncated", r.rowsTruncated());
+		obj.put("maxRows", BlockedRequestLogReader.MAX_ROWS);
 		return renderSuccess(obj);
 	}
 
@@ -138,14 +161,15 @@ public class CrowdSecGuardController extends BaseController {
 
 	/**
 	 * 回傳給畫面的行。host 在同一優先層級有多個候選站台時（{@link HttpServerSelector#candidates}），
-	 * ambiguous 為 true，candidates 列出候選站台名稱（名稱後附 listen，區分同名站台）；其他行 ambiguous 為 false、不帶 candidates。
+	 * ambiguous 為 true，candidates 列出候選站台名稱（名稱後附 listen，區分同名站台；名稱與說明都空白時用站台 id）；
+	 * 其他行 ambiguous 為 false、不帶 candidates。
 	 */
 	static List<Map<String, Object>> blockedRows(List<BlockedRequestLogReader.Row> rows, List<Server> httpServers) {
 		HttpServerSelector selector = new HttpServerSelector(httpServers);
 		Map<String, String> labels = new HashMap<>();
 		for (Server s : httpServers) {
 			if (s != null) {
-				String label = serverLabel(s);
+				String label = StrUtil.blankToDefault(serverLabel(s), s.getId());
 				labels.put(s.getId(), StrUtil.isBlank(s.getListen()) ? label : label + " (" + s.getListen().trim() + ")");
 			}
 		}
@@ -184,51 +208,110 @@ public class CrowdSecGuardController extends BaseController {
 		int size = limit == null || limit <= 0 ? 20 : Math.min(limit, 200);
 		int curr = page == null || page <= 0 ? 1 : page;
 		try {
-			JSONArray all = CrowdSecClient.parseArray(crowdSecClient.listBansRaw(community));
+			JSONArray all = bansOf(community);
 			Map<String, Long> created = community ? Map.of() : createdTimes();
-			List<Map<String, Object>> filtered = new ArrayList<>();
-			for (int i = 0; i < all.size(); i++) {
-				JSONObject o = all.getJSONObject(i);
-				if (o == null || (StrUtil.isNotBlank(q) && !o.getStr("value", "").contains(q.trim()))) {
-					continue;
-				}
-				Map<String, Object> row = new LinkedHashMap<>(o);
-				row.put("createdAt", created.get(String.valueOf(o.get("id"))));
-				filtered.add(row);
-			}
-			int from = Math.min((curr - 1) * size, filtered.size());
-			Map<String, Object> obj = new LinkedHashMap<>();
-			obj.put("records", filtered.subList(from, Math.min(from + size, filtered.size())));
-			obj.put("count", filtered.size());
-			obj.put("createdAvailable", !community && !created.isEmpty());
-			return renderSuccess(obj);
+			return renderSuccess(bansPage(all, created, q, curr, size, community));
+		} catch (CrowdSecClient.LapiUnavailableException e) {
+			logger.warn("crowdsec bans unreachable: {}", e.getMessage());
+			return renderError(m.get("crowdsecStr.statusUnreachable"));
+		} catch (CrowdSecClient.NotConfiguredException e) {
+			return renderError(m.get("crowdsecStr.bouncerKeyNotConfigured"));
 		} catch (Exception e) {
 			logger.warn("crowdsec bans failed: {}", e.getMessage());
-			return renderError(m.get("crowdsecStr.statusUnreachable"));
+			return renderError(m.get("crowdsecStr.error"));
 		}
+	}
+
+	/** 封鎖名單；社群名單在 COMMUNITY_CACHE_MS 內沿用上次抓回的結果 */
+	private JSONArray bansOf(boolean community) {
+		if (!community) {
+			return parseBans(crowdSecClient.listBansRaw(false));
+		}
+		long now = clock.getAsLong();
+		CachedBans cached = communityBans;
+		if (cached != null && now >= cached.at() && now - cached.at() < COMMUNITY_CACHE_MS) {
+			return cached.list();
+		}
+		JSONArray list = parseBans(crowdSecClient.listBansRaw(true));
+		communityBans = new CachedBans(now, list);
+		return list;
+	}
+
+	/** LAPI 的 decisions 回應轉陣列：空白或 null（沒有任何 decision）為空陣列；不是 JSON 陣列丟 IllegalStateException */
+	static JSONArray parseBans(String body) {
+		if (StrUtil.isBlank(body) || "null".equalsIgnoreCase(body.trim())) {
+			return new JSONArray();
+		}
+		if (!JSONUtil.isTypeJSONArray(body)) {
+			throw new IllegalStateException("crowdsec decisions: response is not a JSON array");
+		}
+		return JSONUtil.parseArray(body);
+	}
+
+	/**
+	 * 篩選並分頁。q 是 value 的子字串；q 是單一 IP 時，涵蓋它的網段也算符合。
+	 * 每筆補上 createdAt（created 沒有該 decision id 時為 null）。
+	 */
+	static Map<String, Object> bansPage(JSONArray all, Map<String, Long> created, String q, int curr, int size,
+			boolean community) {
+		String needle = StrUtil.trimToEmpty(q);
+		boolean singleIp = IpMatch.isSingleIp(needle);
+		List<Map<String, Object>> filtered = new ArrayList<>();
+		for (int i = 0; i < all.size(); i++) {
+			JSONObject o = all.getJSONObject(i);
+			if (o == null) {
+				continue;
+			}
+			String value = o.getStr("value", "");
+			if (!needle.isEmpty() && !value.contains(needle) && !(singleIp && IpMatch.contains(value, needle))) {
+				continue;
+			}
+			Map<String, Object> row = new LinkedHashMap<>(o);
+			row.put("createdAt", created.get(String.valueOf(o.get("id"))));
+			filtered.add(row);
+		}
+		int from = (int) Math.min((long) (Math.max(curr, 1) - 1) * size, filtered.size());
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("records", filtered.subList(from, Math.min(from + size, filtered.size())));
+		obj.put("count", filtered.size());
+		obj.put("createdAvailable", !community && !created.isEmpty());
+		return obj;
 	}
 
 	/** decision id → alert created_at（毫秒）；沒有 machine 憑證或失敗回空 Map，畫面顯示「—」 */
 	private Map<String, Long> createdTimes() {
-		Map<String, Long> map = new HashMap<>();
 		if (!crowdSecClient.isConfigured()) {
-			return map;
+			return new HashMap<>();
 		}
 		try {
-			JSONArray alerts = CrowdSecClient.parseArray(crowdSecClient.activeDecisionAlertsRaw());
-			for (int i = 0; i < alerts.size(); i++) {
-				JSONObject a = alerts.getJSONObject(i);
-				JSONArray ds = a == null ? null : a.getJSONArray("decisions");
-				if (ds == null) {
-					continue;
-				}
-				long at = Instant.parse(a.getStr("created_at")).toEpochMilli();
-				for (int j = 0; j < ds.size(); j++) {
-					map.put(String.valueOf(ds.getJSONObject(j).get("id")), at);
-				}
-			}
+			return createdTimesOf(CrowdSecClient.parseArray(crowdSecClient.activeDecisionAlertsRaw()));
 		} catch (Exception e) {
 			logger.debug("crowdsec created times unavailable: {}", e.getMessage());
+			return new HashMap<>();
+		}
+	}
+
+	/** alerts 的 decisions[].id → 該 alert 的 created_at（毫秒）；沒有 decisions 或 created_at 無法解析的 alert 略過 */
+	static Map<String, Long> createdTimesOf(JSONArray alerts) {
+		Map<String, Long> map = new HashMap<>();
+		for (int i = 0; i < alerts.size(); i++) {
+			JSONObject a = alerts.getJSONObject(i);
+			JSONArray ds = a == null ? null : a.getJSONArray("decisions");
+			if (ds == null) {
+				continue;
+			}
+			long at;
+			try {
+				at = Instant.parse(a.getStr("created_at")).toEpochMilli();
+			} catch (RuntimeException e) {
+				continue;
+			}
+			for (int j = 0; j < ds.size(); j++) {
+				JSONObject d = ds.getJSONObject(j);
+				if (d != null && d.get("id") != null) {
+					map.put(String.valueOf(d.get("id")), at);
+				}
+			}
 		}
 		return map;
 	}
@@ -238,20 +321,54 @@ public class CrowdSecGuardController extends BaseController {
 	public JsonResult ban(String ip, String duration, String reason) {
 		JsonResult r = crowdSecController.addDecision(ip, duration, reason);
 		if (r.isSuccess()) {
-			operateLogService.addLog("", "[CrowdSec] ban " + ip + " " + StrUtil.blankToDefault(duration, "4h")
-					+ (StrUtil.isBlank(reason) ? "" : " (" + reason + ")"), getAdmin().getName());
+			String why = logText(reason, LOG_REASON_MAX);
+			operateLogService.addLog("", "[CrowdSec] ban " + logText(ip, LOG_VALUE_MAX) + " "
+					+ logText(StrUtil.blankToDefault(duration, "4h"), LOG_VALUE_MAX) + (why.isEmpty() ? "" : " (" + why + ")"),
+					getAdmin().getName());
 		}
 		return r;
 	}
 
+	/** 解除封鎖；操作日誌的 IP／網段是刪除前依 decision id 從 LAPI 查到的值，查不到時留空 */
 	@Mapping("unban")
-	public JsonResult unban(String decisionId, String value) {
+	public JsonResult unban(String decisionId) {
+		String value = banValue(decisionId);
 		JsonResult r = crowdSecController.deleteDecision(decisionId);
 		if (r.isSuccess()) {
-			operateLogService.addLog("", "[CrowdSec] unban " + StrUtil.nullToEmpty(value) + " (decision " + decisionId + ")",
-					getAdmin().getName());
+			operateLogService.addLog("", "[CrowdSec] unban " + logText(value, LOG_VALUE_MAX) + " (decision "
+					+ logText(decisionId, LOG_VALUE_MAX) + ")", getAdmin().getName());
 		}
 		return r;
+	}
+
+	/** 本機封鎖名單中這個 decision id 的 value；沒設定、查詢失敗或找不到回空字串 */
+	private String banValue(String decisionId) {
+		if (StrUtil.isBlank(decisionId) || !crowdSecClient.canRead()) {
+			return "";
+		}
+		try {
+			return valueOfDecision(CrowdSecClient.parseArray(crowdSecClient.listBansRaw(false)), decisionId);
+		} catch (RuntimeException e) {
+			logger.debug("crowdsec decision value unavailable: {}", e.getMessage());
+			return "";
+		}
+	}
+
+	static String valueOfDecision(JSONArray decisions, String decisionId) {
+		String id = StrUtil.trimToEmpty(decisionId);
+		for (int i = 0; i < decisions.size(); i++) {
+			JSONObject o = decisions.getJSONObject(i);
+			if (o != null && id.equals(String.valueOf(o.get("id")))) {
+				return o.getStr("value", "");
+			}
+		}
+		return "";
+	}
+
+	/** 寫進操作日誌的文字：換行與其他控制字元換成空白，去頭尾空白，超過 max 個字元截斷並加「…」 */
+	static String logText(String text, int max) {
+		String clean = StrUtil.nullToEmpty(text).replaceAll("\\p{Cntrl}+", " ").trim();
+		return clean.length() <= max ? clean : clean.substring(0, max) + "…";
 	}
 
 	@Mapping("whitelist")

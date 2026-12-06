@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,12 +21,18 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * 讀 nginx access log（log_format main）尾端，挑出 444（CrowdSec 封鎖）、403（WAF／黑名單／國家）、
  * 503（防護服務暫停）的請求，依 IP＋站台彙總。只讀最後 maxBytes，避免大檔吃記憶體。
  */
 public final class BlockedRequestLogReader {
+	private static final Logger logger = LoggerFactory.getLogger(BlockedRequestLogReader.class);
 	public static final long DEFAULT_MAX_BYTES = 8L * 1024 * 1024;
+	/** maxBytes 的上限；傳入更大的值以此為準 */
+	public static final long MAX_READ_BYTES = 64L * 1024 * 1024;
 	public static final int MAX_ROWS = 200;
 	public static final Set<Integer> BLOCKED = Set.of(444, 403, 503);
 
@@ -40,10 +47,16 @@ public final class BlockedRequestLogReader {
 	public record Line(String ip, Instant time, int status, String request, String userAgent, String host) {
 	}
 
+	/** statuses：狀態碼 → 次數，依狀態碼排序，不可修改 */
 	public record Row(String ip, String host, int count, Instant lastTime, Map<Integer, Integer> statuses) {
 	}
 
-	public record Result(List<Row> rows, boolean hostSupported, Instant coverFrom, Instant coverTo, boolean truncated) {
+	/**
+	 * truncated：檔案比 maxBytes 大，只讀了尾端；readable：檔案存在且讀得到（false 時其他欄位都是空的）；
+	 * rowsTruncated：彙總結果超過 MAX_ROWS，rows 只留次數最多的 MAX_ROWS 列。
+	 */
+	public record Result(List<Row> rows, boolean hostSupported, Instant coverFrom, Instant coverTo, boolean truncated,
+			boolean readable, boolean rowsTruncated) {
 	}
 
 	/** 解析一行；格式不符回 null。host 欄位不存在或為 "-" 時 host 為 null */
@@ -84,16 +97,19 @@ public final class BlockedRequestLogReader {
 	}
 
 	/**
+	 * @param maxBytes   最多讀檔案尾端幾個位元組；0 或負數用 DEFAULT_MAX_BYTES，超過 MAX_READ_BYTES 以 MAX_READ_BYTES 為準
 	 * @param hostFilter 只算 host 符合的行（傳入原始 host，不為 null）；null 表示不篩，非 null 時沒有 host 的行一律不算
 	 * @param since      只算這個時間之後；null 表示不篩
 	 */
 	public static Result readMatching(Path file, long maxBytes, Predicate<String> hostFilter, Instant since) {
 		List<String> lines = new ArrayList<>();
 		boolean truncated = false;
+		boolean readable = false;
+		long limit = maxBytes <= 0 ? DEFAULT_MAX_BYTES : Math.min(maxBytes, MAX_READ_BYTES);
 		if (file != null && Files.isRegularFile(file)) {
 			try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
 				long len = raf.length();
-				long start = Math.max(0, len - maxBytes);
+				long start = Math.max(0, len - limit);
 				truncated = start > 0;
 				byte[] buf = new byte[(int) (len - start)];
 				raf.seek(start);
@@ -102,8 +118,11 @@ public final class BlockedRequestLogReader {
 				for (int i = truncated ? 1 : 0; i < split.length; i++) {
 					lines.add(split[i]);
 				}
+				readable = true;
 			} catch (IOException e) {
+				logger.warn("access log {} cannot be read: {}", file, e.getMessage());
 				lines.clear();
+				truncated = false;
 			}
 		}
 		boolean hostSupported = false;
@@ -131,13 +150,14 @@ public final class BlockedRequestLogReader {
 		}
 		List<Row> rows = new ArrayList<>();
 		for (Agg a : agg.values()) {
-			rows.add(new Row(a.ip, a.host, a.count, a.last, a.statuses));
+			rows.add(new Row(a.ip, a.host, a.count, a.last, Collections.unmodifiableMap(a.statuses)));
 		}
 		rows.sort(Comparator.comparingInt(Row::count).reversed().thenComparing(Row::lastTime, Comparator.reverseOrder()));
-		if (rows.size() > MAX_ROWS) {
+		boolean rowsTruncated = rows.size() > MAX_ROWS;
+		if (rowsTruncated) {
 			rows = new ArrayList<>(rows.subList(0, MAX_ROWS));
 		}
-		return new Result(rows, hostSupported, from, to, truncated);
+		return new Result(rows, hostSupported, from, to, truncated, readable, rowsTruncated);
 	}
 
 	private static final class Agg {

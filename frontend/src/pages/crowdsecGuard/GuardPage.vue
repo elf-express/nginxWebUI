@@ -112,6 +112,12 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', syncFromHash))
 </style>
 
 <style>
+/* 各分頁的小標題 */
+.guard-page .sub-title {
+  font-size: 16px;
+  font-weight: 500;
+  margin: 0 0 8px;
+}
 /* Space 一律允許換行 */
 .ant-space-horizontal {
   flex-wrap: wrap;

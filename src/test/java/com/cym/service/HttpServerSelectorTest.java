@@ -214,12 +214,27 @@ class HttpServerSelectorTest {
 	}
 
 	@Test
-	void sameLengthWildcardsAreAmbiguous() {
+	void sameNameOnTheSameListenUsesOnlyTheFirstServer() {
+		// nginx 對同一個 listen 上重複的名稱警告 conflicting server name 並忽略後面的站台
+		add("first", "example.com");
+		add("second", "Example.com other.example.com");
+		assertEquals(List.of("first"), candidates("example.com"));
+		assertEquals(List.of("second"), candidates("other.example.com"));
+
+		servers.clear();
+		add("a80", "example.com").setListen("80");
+		add("b80", "example.com").setListen("80");
+		add("c8080", "example.com").setListen("8080");
+		assertEquals(List.of("a80", "c8080"), candidates("example.com"));
+	}
+
+	@Test
+	void sameWildcardOnTheSameListenUsesOnlyTheFirstServer() {
 		add("first", "first.example.com");
 		add("w1", "*.example.com");
 		add("w2", ".example.com");
 		add("long", "*.shop.example.com");
-		assertEquals(List.of("w1", "w2"), candidates("www.example.com"));
+		assertEquals(List.of("w1"), candidates("www.example.com"));
 		// 較長的萬用字元仍勝出
 		assertEquals(List.of("long"), candidates("a.shop.example.com"));
 		// .example.com 另外涵蓋 example.com 本身，*.example.com 不涵蓋
@@ -228,21 +243,58 @@ class HttpServerSelectorTest {
 		servers.clear();
 		add("t1", "www.example.*");
 		add("t2", "www.example.*");
-		assertEquals(List.of("t1", "t2"), candidates("www.example.net"));
+		assertEquals(List.of("t1"), candidates("www.example.net"));
 	}
 
 	@Test
-	void sameRegexOnTwoServersIsAmbiguousButDifferentRegexesAreNot() {
+	void firstMatchingRegexIsTheOnlyCandidate() {
 		add("r1", "~^shop\\.");
 		add("r2", "~^shop\\.");
 		add("r3", "~\\.example\\.com$");
-		assertEquals(List.of("r1", "r2"), candidates("shop.example.com"));
+		assertEquals(List.of("r1"), candidates("shop.example.com"));
 		assertEquals(List.of("r3"), candidates("blog.example.com"));
-		// 不分大小寫的同一個式子是不同的正規式
 		servers.clear();
 		add("cs", "~^api\\.");
 		add("ci", "~*^api\\.");
 		assertEquals(List.of("cs"), candidates("api.example.com"));
+	}
+
+	@Test
+	void regexWithUppercaseLetterIsCaseInsensitiveLikeNginx() {
+		add("first", "first.example.com");
+		// host 一律轉小寫後比對；nginx 看到式子裡有大寫字母就改成不分大小寫，否則這個式子永遠比不中
+		add("upper", "~^Shop\\.example\\.net$");
+		assertEquals("upper", select("shop.example.net"));
+		assertEquals("upper", select("SHOP.Example.NET"));
+	}
+
+	@Test
+	void pcreNamedGroupsWithUnderscoresAreAccepted() {
+		add("first", "first.example.com");
+		add("p", "~^(?P<sub_domain>[a-z]+)\\.example\\.org$");
+		add("angle", "~^(?<site_id>\\d+)\\.example\\.net$");
+		add("quote", "~^(?'tenant_1'[a-z]+)-(?P=tenant_1)\\.example\\.io$");
+		add("back", "~^(?<part_a>[a-z]+)\\.\\k<part_a>\\.example\\.dev$");
+		assertEquals("p", select("shop.example.org"));
+		assertEquals("angle", select("42.example.net"));
+		assertEquals("quote", select("acme-acme.example.io"));
+		assertEquals("first", select("acme-other.example.io"));
+		assertEquals("back", select("aa.aa.example.dev"));
+		assertEquals("first", select("aa.bb.example.dev"));
+		// 往回看（lookbehind）不是具名群組，不能被改寫
+		assertEquals("(?<=a)b(?<!c)", HttpServerSelector.javaGroupNames("(?<=a)b(?<!c)"));
+	}
+
+	@Test
+	void overlongHostSkipsRegexMatching() {
+		add("first", "first.example.com");
+		add("any", "~example");
+		String label = "a".repeat(60);
+		String ok = String.join(".", label, label, label, "example.com");
+		assertEquals("any", select(ok));
+		String tooLong = String.join(".", label, label, label, label, "example.com");
+		assertEquals(true, tooLong.length() > HttpServerSelector.MAX_HOST_LENGTH);
+		assertEquals("first", select(tooLong));
 	}
 
 	@Test

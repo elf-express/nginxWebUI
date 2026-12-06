@@ -48,11 +48,12 @@ class DashboardServiceTest {
 		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 30_000, null, null, null, null);
 		server("s-shop", "shop.example.test");
 		server("s-blog", "blog.example.test");
-		server("s-dup1", "dup.example.test");
-		server("s-dup2", "dup.example.test");
+		// 同一個 listen 上同名的站台 nginx 只用第一個，不算分不出站台；分不出的是沒有站台認領、落到兩個預設站台的 host
+		server("s-dup1", "_").setDef(1);
+		server("s-dup2", "_").setDef(1);
 	}
 
-	private void server(String id, String name) {
+	private Server server(String id, String name) {
 		Server s = new Server();
 		s.setId(id);
 		s.setServerName(name);
@@ -61,6 +62,7 @@ class DashboardServiceTest {
 		s.setDef(0);
 		s.setListen("80");
 		servers.add(s);
+		return s;
 	}
 
 	private void line(String ip, String at, int status, String host) {

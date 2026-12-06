@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { fetchBans, fetchWafEvents, lookupIp, saveWafRetention, syncWaf, whitelistIp } from './api'
+import { fetchActiveHttpServers, fetchBans, fetchWafEvents, lookupIp, saveWafRetention, syncWaf, unban, whitelistIp } from './api'
 
 function ok(obj: unknown): Response {
   return { ok: true, status: 200, redirected: false, url: 'http://localhost/x', json: async () => ({ success: true, status: '200', obj }) } as Response
@@ -25,8 +25,25 @@ it('封鎖名單帶 scope 與分頁', async () => {
 it('加入白名單用 POST', async () => {
   const fetchMock = vi.fn().mockResolvedValue(ok({ denyAllow: 'added', crowdsec: 'ok', deleted: 1, rangesKept: 0 }))
   vi.stubGlobal('fetch', fetchMock)
-  await whitelistIp('203.0.113.5')
+  await whitelistIp('2001:db8::1')
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/whitelist')
   expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  expect(String(fetchMock.mock.calls[0][1].body)).toBe('ip=2001%3Adb8%3A%3A1')
+})
+
+it('解除封鎖只送 decision id', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(ok(null))
+  vi.stubGlobal('fetch', fetchMock)
+  await unban(42)
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/unban')
+  expect(String(fetchMock.mock.calls[0][1].body)).toBe('decisionId=42')
+})
+
+it('最近被擋下的 IP 的站台清單只要啟用的 HTTP 站台', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(ok([]))
+  vi.stubGlobal('fetch', fetchMock)
+  await fetchActiveHttpServers()
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/servers?activeHttp=true')
 })
 
 it('WAF 事件帶篩選與分頁', async () => {

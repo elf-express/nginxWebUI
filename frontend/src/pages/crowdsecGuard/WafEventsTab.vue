@@ -240,11 +240,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.sub-title {
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0 0 8px;
-}
 .waf-status,
 .waf-filters,
 .waf-notice,

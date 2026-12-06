@@ -10,6 +10,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -147,6 +149,69 @@ class GeoLookupTest {
 		} finally {
 			geo.close();
 		}
+	}
+
+	@Test
+	void unreadableReplacementDoesNotLeaveTheOldReaderBehind() throws Exception {
+		writeCountry("TW");
+		Path path = tmp.resolve("GeoLite2-Country.mmdb");
+		File file = path.toFile();
+		long mtime = file.lastModified();
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		try {
+			assertEquals("TW", geo.country("203.0.113.5").code());
+			// 換成壞檔：讀不了，回報資料庫不可用
+			Files.write(path, new byte[] { 1, 2, 3 });
+			assertTrue(file.setLastModified(mtime + 10_000));
+			assertFalse(geo.country("203.0.113.5").available());
+			// 壞檔的修改時間改回原本那個：快取裡不能還留著舊 Reader 被拿來查
+			assertTrue(file.setLastModified(mtime));
+			assertFalse(geo.country("203.0.113.5").available());
+			// 換回好檔後恢復
+			writeCountry("JP");
+			assertTrue(file.setLastModified(mtime + 20_000));
+			assertEquals("JP", geo.country("203.0.113.5").code());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void lookupsKeepWorkingWhileTheDatabaseIsSwapped() throws Exception {
+		writeCountry("TW");
+		File file = tmp.resolve("GeoLite2-Country.mmdb").toFile();
+		long mtime = file.lastModified();
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		java.util.concurrent.atomic.AtomicInteger unavailable = new java.util.concurrent.atomic.AtomicInteger();
+		java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+		List<Thread> readers = new ArrayList<>();
+		for (int i = 0; i < 4; i++) {
+			Thread t = new Thread(() -> {
+				while (!stop.get()) {
+					if (!geo.country("203.0.113.5").available()) {
+						unavailable.incrementAndGet();
+					}
+				}
+			});
+			t.start();
+			readers.add(t);
+		}
+		try {
+			// 只改修改時間（內容相同）：每次都換 Reader，查詢中的執行緒不能因此查不到
+			for (int i = 1; i <= 200; i++) {
+				assertTrue(file.setLastModified(mtime + i * 2_000L));
+				geo.country("203.0.113.5");
+			}
+		} finally {
+			stop.set(true);
+			for (Thread t : readers) {
+				t.join(5_000);
+			}
+			geo.close();
+		}
+		assertEquals(0, unavailable.get());
 	}
 
 	private void write(String name, byte[] data) throws Exception {

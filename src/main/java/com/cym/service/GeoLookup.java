@@ -17,7 +17,8 @@ import com.maxmind.db.Reader;
  * 查 IP 的國家與 ASN（GeoLite2 Country／ASN mmdb，與 nginx geoip2 同一份）。
  * Reader 用 FileMode.MEMORY 把整個檔案讀進 heap（與 GeoipService.readBuildDate() 相同），讀完即關檔，
  * 不會鎖住 mmdb，GeoipService 下載後可以直接換檔；Country＋ASN 兩檔約 20 MB 常駐 heap。
- * Reader 依（檔名, 修改時間）快取，修改時間變了才重讀，換掉的舊 Reader 會關閉；
+ * Reader 依（檔名, 修改時間）快取，修改時間變了才重讀；新檔讀不了時不留快取。
+ * 換掉的舊 Reader 不主動關閉：FileMode.MEMORY 沒有佔用檔案，正在用它的查詢結束後由 GC 回收。
  * 國家查詢分三種結果：資料庫不可用、沒有國家記錄、國家代碼（見 {@link Country}）。
  */
 @Component
@@ -87,22 +88,31 @@ public class GeoLookup {
 			return UNAVAILABLE;
 		}
 		try {
-			Cached c = readers.compute(file, (k, old) -> {
-				if (old != null && old.mtime == f.lastModified()) {
-					return old;
-				}
-				closeQuietly(old);
-				try {
-					return new Cached(f.lastModified(), new Reader(f, Reader.FileMode.MEMORY));
-				} catch (Exception e) {
-					throw new IllegalStateException(e);
-				}
-			});
-			return new Found(true, c.reader.get(InetAddress.getByName(ip.trim()), Map.class));
+			return new Found(true, readerFor(file, f).get(InetAddress.getByName(ip.trim()), Map.class));
 		} catch (Exception e) {
 			logger.warn("geo lookup failed for {} in {}: {}", ip, file, e.getMessage());
 			return UNAVAILABLE;
 		}
+	}
+
+	/** 快取中修改時間相同的 Reader，否則重讀；重讀失敗時移除舊的，丟 IllegalStateException */
+	private Reader readerFor(String file, File f) {
+		Cached c = readers.compute(file, (k, old) -> {
+			long mtime = f.lastModified();
+			if (old != null && old.mtime == mtime) {
+				return old;
+			}
+			try {
+				return new Cached(mtime, new Reader(f, Reader.FileMode.MEMORY));
+			} catch (Exception e) {
+				logger.warn("geo database {} cannot be loaded: {}", file, e.getMessage());
+				return null;
+			}
+		});
+		if (c == null) {
+			throw new IllegalStateException("geo database unreadable");
+		}
+		return c.reader;
 	}
 
 	/** 關閉並清掉所有快取的 Reader */

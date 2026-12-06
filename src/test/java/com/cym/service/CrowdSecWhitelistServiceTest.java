@@ -161,6 +161,35 @@ class CrowdSecWhitelistServiceTest {
 	}
 
 	@Test
+	void partialDeleteFailureReportsDeletedCountAndTheUnderlyingErrorCode() {
+		failure = new CrowdSecClient.PartialDeleteException(2, new CrowdSecClient.LapiUnavailableException("down"));
+		CrowdSecWhitelistService.Outcome o = svc.whitelist("203.0.113.5", "admin");
+		assertEquals("failed", o.crowdsec());
+		assertEquals(2, o.deleted());
+		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, o.error());
+		assertEquals("added", o.denyAllow());
+		assertTrue(sql.findAll(OperateLog.class).get(0).getAfterConf().contains("decisions deleted: 2"));
+	}
+
+	@Test
+	void allowExactTellsWhetherAnAllowlistHoldsTheIpItself() {
+		deny("bad ips", "203.0.113.5");
+		// 新增的白名單就是這個 IP 的精確行：之後編輯那份黑名單會被黑白衝突檢查擋下
+		CrowdSecWhitelistService.Outcome added = svc.whitelist("203.0.113.5", "admin");
+		assertEquals("added", added.denyAllow());
+		assertTrue(added.allowExact());
+		assertEquals(List.of("bad ips"), added.denyConflicts());
+
+		// 只被白名單網段涵蓋：沒有精確行，衝突檢查（逐行比對）不會擋
+		deny("more bad ips", "198.51.100.7");
+		allow("office", "198.51.100.0/24");
+		CrowdSecWhitelistService.Outcome covered = svc.whitelist("198.51.100.7", "admin");
+		assertEquals("exists", covered.denyAllow());
+		assertFalse(covered.allowExact());
+		assertEquals(List.of("more bad ips"), covered.denyConflicts());
+	}
+
+	@Test
 	void noDenyConflictsWhenNoListHasTheExactIp() {
 		deny("bad range", "203.0.113.0/24");
 		assertTrue(svc.whitelist("203.0.113.5", "admin").denyConflicts().isEmpty());

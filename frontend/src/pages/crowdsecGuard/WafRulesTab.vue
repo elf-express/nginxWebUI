@@ -289,11 +289,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.sub-title {
-  font-size: 16px;
-  font-weight: 500;
-  margin: 0 0 8px;
-}
 .waf-section-title {
   font-size: 14px;
   font-weight: 500;

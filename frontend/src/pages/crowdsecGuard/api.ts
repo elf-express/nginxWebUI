@@ -65,6 +65,11 @@ export interface BlockedResult {
   coverFrom?: number | null
   coverTo?: number | null
   truncated: boolean
+  /** access log 存在且讀得到；false 時 rows 為空 */
+  readable: boolean
+  /** 彙總結果超過 maxRows，rows 只有次數最多的 maxRows 列 */
+  rowsTruncated: boolean
+  maxRows: number
 }
 
 export interface BansPage {
@@ -81,15 +86,19 @@ export interface WhitelistOutcome {
   error?: string | null
   /** 有一行剛好是這個 IP 的黑名單名稱；沒有時後端省略 */
   denyConflicts?: string[] | null
+  /** 白名單有一行剛好是這個 IP；false 表示只被白名單網段涵蓋，之後編輯 denyConflicts 的黑名單不會被擋 */
+  allowExact: boolean
 }
 
 export const lookupIp = (ip: string) => get<LookupResult>(`${BASE}/ipLookup`, { ip })
 export const fetchServers = () => get<{ id: string; name: string }[]>(`${BASE}/servers`)
+/** 只列啟用的 HTTP 站台（「最近被擋下的 IP」的站台篩選） */
+export const fetchActiveHttpServers = () => get<{ id: string; name: string }[]>(`${BASE}/servers`, { activeHttp: 'true' })
 export const fetchBlocked = (serverId: string, minutes: number) => get<BlockedResult>(`${BASE}/blocked`, { serverId, minutes })
 export const fetchBans = (scope: 'local' | 'community', q: string, page: number, limit: number) =>
   get<BansPage>(`${BASE}/bans`, { scope, q, page, limit })
 export const banIp = (ip: string, duration: string, reason: string) => post(`${BASE}/ban`, { ip, duration, reason })
-export const unban = (decisionId: number, value: string) => post(`${BASE}/unban`, { decisionId, value })
+export const unban = (decisionId: number) => post(`${BASE}/unban`, { decisionId })
 export const whitelistIp = (ip: string) => post<WhitelistOutcome>(`${BASE}/whitelist`, { ip })
 
 export interface WafEventRule {

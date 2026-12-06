@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -25,6 +26,8 @@ import cn.hutool.core.util.StrUtil;
  * → 最長的後置萬用字元（{@code www.example.*}）→ 依站台順序第一個符合的正規式（{@code ~}，{@code ~*} 不分大小寫）
  * → 預設站台（{@code def == 1} 的站台，沒有就用第一個站台）。
  * 只看啟用的站台；無效的正規式與萬用字元、{@code _}、空字串、變數不參與比對。
+ * 同一個 listen 端點上重複的名稱只算第一個站台（nginx 會警告 conflicting server name 並忽略後面的）。
+ * 正規式含大寫字母時不分大小寫（與 nginx 相同）；host 超過 253 個字元時不做正規式比對。
  * <p>
  * access log 只有 $host，分不出 listen 端點：{@link #candidates} 合併各 listen 端點的可能站台，
  * {@link #select} 依站台順序回傳第一個。
@@ -36,11 +39,16 @@ public final class HttpServerSelector {
 	private record Wildcard(String part, String serverId, boolean coversBare) {
 	}
 
-	/** key：不分大小寫旗標加式子，同一個 key 視為同一個正規式 */
-	private record Regex(Pattern pattern, String key, String serverId) {
+	private record Regex(Pattern pattern, String serverId) {
 	}
 
-	private final Map<String, Set<String>> exact = new HashMap<>();
+	/** DNS 名稱長度上限；更長的 host 不做正規式比對 */
+	static final int MAX_HOST_LENGTH = 253;
+	/** PCRE 的具名群組與具名反向參照：(?P<n>、(?<n>、(?'n'、(?P=n)、\k<n>、\k{n}、\k'n' */
+	private static final Pattern GROUP_NAME = Pattern.compile("\\(\\?P?<([A-Za-z_][A-Za-z0-9_]*)>|\\(\\?'([A-Za-z_][A-Za-z0-9_]*)'"
+			+ "|\\(\\?P=([A-Za-z_][A-Za-z0-9_]*)\\)|\\\\k[<{']([A-Za-z_][A-Za-z0-9_]*)[>}']");
+
+	private final Map<String, String> exact = new HashMap<>();
 	private final List<Wildcard> heads = new ArrayList<>();
 	private final List<Wildcard> tails = new ArrayList<>();
 	private final List<Regex> regexes = new ArrayList<>();
@@ -153,7 +161,7 @@ public final class HttpServerSelector {
 					heads.add(new Wildcard(name, serverId, true));
 				}
 			} else if (!name.isEmpty()) {
-				exact.computeIfAbsent(name, k -> new LinkedHashSet<>()).add(serverId);
+				exact.putIfAbsent(name, serverId);
 			}
 			return;
 		}
@@ -169,16 +177,28 @@ public final class HttpServerSelector {
 
 	private void addRegex(String raw, String serverId) {
 		boolean insensitive = raw.startsWith("~*");
-		String expr = raw.substring(insensitive ? 2 : 1).replace("(?P<", "(?<");
-		if (expr.isEmpty()) {
+		String source = raw.substring(insensitive ? 2 : 1);
+		if (source.isEmpty()) {
 			return;
 		}
+		// nginx：式子裡有大寫字母就不分大小寫
+		boolean caseless = insensitive || source.chars().anyMatch(c -> c >= 'A' && c <= 'Z');
 		try {
-			Pattern pattern = Pattern.compile(expr, insensitive ? Pattern.CASE_INSENSITIVE : 0);
-			regexes.add(new Regex(pattern, (insensitive ? "~*" : "~") + expr, serverId));
+			Pattern pattern = Pattern.compile(javaGroupNames(source), caseless ? Pattern.CASE_INSENSITIVE : 0);
+			regexes.add(new Regex(pattern, serverId));
 		} catch (PatternSyntaxException e) {
 			logger.warn("server_name regex skipped (server {}): {}", serverId, e.getDescription());
 		}
+	}
+
+	/** PCRE 具名群組寫法轉成 Java 的 (?<n> 與 \k<n>；Java 的群組名稱不收底線，底線改成 U5F */
+	static String javaGroupNames(String expr) {
+		return GROUP_NAME.matcher(expr).replaceAll(m -> {
+			String defined = m.group(1) != null ? m.group(1) : m.group(2);
+			String referenced = m.group(3) != null ? m.group(3) : m.group(4);
+			String name = (defined != null ? defined : referenced).replace("_", "U5F");
+			return Matcher.quoteReplacement((defined != null ? "(?<" : "\\k<") + name + ">");
+		});
 	}
 
 	private static String normalize(String host) {
@@ -195,7 +215,7 @@ public final class HttpServerSelector {
 		return ids.isEmpty() ? null : ids.get(0);
 	}
 
-	/** 同一優先層級接得到這個 Host 的站台 id，依站台順序；沒有任何啟用站台或 host 為 null 時回空清單 */
+	/** 各 listen 端點上接得到這個 Host 的站台 id（每個端點一個），依站台順序；沒有任何啟用站台或 host 為 null 時回空清單 */
 	public List<String> candidates(String host) {
 		if (host == null || listenGroups.isEmpty() && defaultIds.isEmpty()) {
 			return List.of();
@@ -211,9 +231,9 @@ public final class HttpServerSelector {
 			}
 			return serverOrder.stream().filter(possible::contains).toList();
 		}
-		Set<String> ids = exact.get(host);
-		if (ids != null) {
-			return List.copyOf(ids);
+		String id = exact.get(host);
+		if (id != null) {
+			return List.of(id);
 		}
 		List<String> wild = longest(heads, host, true);
 		if (!wild.isEmpty()) {
@@ -223,38 +243,30 @@ public final class HttpServerSelector {
 		if (!wild.isEmpty()) {
 			return wild;
 		}
-		for (Regex r : regexes) {
-			if (r.pattern().matcher(host).find()) {
-				Set<String> same = new LinkedHashSet<>();
-				for (Regex o : regexes) {
-					if (o.key().equals(r.key())) {
-						same.add(o.serverId());
-					}
+		if (host.length() <= MAX_HOST_LENGTH) {
+			for (Regex r : regexes) {
+				if (r.pattern().matcher(host).find()) {
+					return List.of(r.serverId());
 				}
-				return List.copyOf(same);
 			}
 		}
 		return defaultIds;
 	}
 
-	/** 前置萬用字元 part 為 ".example.com"，後置萬用字元 part 為 "www.example."；最長的 part 勝出，同長度的全部列為候選 */
+	/** 前置萬用字元 part 為 ".example.com"，後置萬用字元 part 為 "www.example."；最長的 part 勝出，同長度（同一個名稱）取第一個站台 */
 	private static List<String> longest(List<Wildcard> list, String host, boolean head) {
 		int best = -1;
-		Set<String> ids = new LinkedHashSet<>();
+		String id = null;
 		for (Wildcard w : list) {
 			String p = w.part();
 			boolean match = head
 					? host.endsWith(p) && host.length() > p.length() || w.coversBare() && host.equals(p.substring(1))
 					: host.startsWith(p) && host.length() > p.length();
-			if (!match || p.length() < best) {
-				continue;
-			}
-			if (p.length() > best) {
+			if (match && p.length() > best) {
 				best = p.length();
-				ids.clear();
+				id = w.serverId();
 			}
-			ids.add(w.serverId());
 		}
-		return List.copyOf(ids);
+		return id == null ? List.of() : List.of(id);
 	}
 }
