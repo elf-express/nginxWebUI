@@ -1,0 +1,41 @@
+frontend/src/pages/dashboard/DashboardPage.vue
+  s_e90bfc1b0c15c0::t_37c0e14d6b6595 236-237
+frontend/src/pages/dashboard/GlobePanel.test.ts
+  s_1c7f60b2bee94a::t_34b9261370ef7a 7,11,20-21,24,43,69,113,115,163,165,169-174,176,180-182,186-188,190,204-205,208-214,216-222,226-228,231,235-238,287,289,295-297
+frontend/src/pages/dashboard/GlobePanel.vue
+  s_e90bfc1b0c15c0::t_8f6e08699febce 2-5,8-9,11,13-25,28,30,32,43,96-97,108-112,116-118,120-136,166,212,218-220,227-235,252-257,283
+frontend/src/pages/dashboard/assets/SOURCES.md
+  s_1c7f60b2bee94a::t_a3dea9449997ac 1,9,12
+frontend/vite.config.ts
+  s_1c7f60b2bee94a::t_c3f8a81f7f8391 50
+src/main/resources/messages.properties
+  s_1c7f60b2bee94a::t_63d690c73fa303 1433-1435
+src/main/resources/messages_en_US.properties
+  s_1c7f60b2bee94a::t_0d3adf486cd90d 1433-1435
+src/main/resources/messages_zh_TW.properties
+  s_1c7f60b2bee94a::t_e591fba6ce467e 1433-1435
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "224a0a4f8a35d1ff183d9eb4df01de591f61b7dc",
+  "prompts": {},
+  "sessions": {
+    "s_1c7f60b2bee94a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24999-7b52-7e32-aa75-c3c40f846e56",
+        "model": "unknown"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    },
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "unknown"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
