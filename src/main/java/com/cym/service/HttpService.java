@@ -178,23 +178,31 @@ public class HttpService {
 	 * 遠端同步匯入：區塊模式 map 必須通過與 saveMap 相同的結構、保留變數與重複檢查，不合格的列略過不匯入。
 	 */
 	public static List<Http> filterImportedMaps(List<Http> imported) {
-		List<Http> accepted = new ArrayList<>();
+		// 先收集舊格式 map 的輸出變數，區塊 map 不論出現順序都不可與其重複
 		java.util.Set<String> variables = new java.util.HashSet<>();
 		for (Http http : imported) {
-			if (http.isBlockMode()) {
-				try {
-					NginxBlockCodec.validate(http.getName(), http.getRawContent(), "http-map");
-				} catch (IllegalArgumentException ex) {
-					continue;
+			if (!http.isBlockMode()) {
+				String variable = mapOutputVariable(http);
+				if (variable != null) {
+					variables.add(variable);
 				}
-			} else if (http.getConfigMode() != null && !"legacy".equals(http.getConfigMode())) {
+			}
+		}
+		List<Http> accepted = new ArrayList<>();
+		for (Http http : imported) {
+			if (!http.isBlockMode()) {
+				if (http.getConfigMode() == null || "legacy".equals(http.getConfigMode())) {
+					accepted.add(http);
+				}
+				continue;
+			}
+			try {
+				NginxBlockCodec.validate(http.getName(), http.getRawContent(), "http-map");
+			} catch (IllegalArgumentException ex) {
 				continue;
 			}
 			String variable = mapOutputVariable(http);
-			if (http.isBlockMode() && (variable == null || isReservedMapVariable(variable))) {
-				continue;
-			}
-			if (variable != null && !variables.add(variable) && http.isBlockMode()) {
+			if (variable == null || isReservedMapVariable(variable) || !variables.add(variable)) {
 				continue;
 			}
 			accepted.add(http);

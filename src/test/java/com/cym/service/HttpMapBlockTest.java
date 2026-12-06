@@ -164,6 +164,14 @@ class HttpMapBlockTest {
 		assertEquals(List.of(good, legacy), accepted);
 	}
 
+	@Test
+	void importedBlockMapLosesToALaterLegacyMapWithTheSameVariable() {
+		Http block = blockRow("map $uri $e494_same", "default 0;");
+		Http legacy = new Http("map", "$host $e494_same {\n    default 1;\n}\n", 2L);
+
+		assertEquals(List.of(legacy), HttpService.filterImportedMaps(List.of(block, legacy)));
+	}
+
 	private static Http blockRow(String header, String body) {
 		Http http = new Http();
 		http.setName(header);
