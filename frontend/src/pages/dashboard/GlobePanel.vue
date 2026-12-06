@@ -17,8 +17,8 @@ async function registerBoundaries(): Promise<Set<string>> {
   }
   const codes = new Set<string>()
   for (const feature of geo.features) {
-    const code = feature.properties.ISO_A2
-    if (code !== 'unknown') codes.add(code)
+    const code = feature?.properties?.ISO_A2
+    if (typeof code === 'string' && code !== 'unknown') codes.add(code)
   }
   use([MapChart, VisualMapContinuousComponent, CanvasRenderer])
   registerMap(MAP_NAME, geo)
@@ -124,7 +124,8 @@ async function draw(): Promise<void> {
         sizeObserver.observe(el)
       }
     }
-    const data = ranked.value.filter(c => codes.has(c.code)).map(c => ({ name: c.code, value: c.count }))
+    // 色階用對數：流量集中在少數國家時，次要國家仍分得出深淺（地圖不顯示數值，清單才是原始請求量）
+    const data = ranked.value.filter(c => codes.has(c.code)).map(c => ({ name: c.code, value: Math.log1p(c.count) }))
     chart.setOption({
       animation: false,
       visualMap: {
