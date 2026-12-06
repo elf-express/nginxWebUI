@@ -6,7 +6,7 @@ import { t } from '../shared/i18n'
 import { loadNginxInfo } from './api'
 import { runHeaderAction } from './actions'
 import NginxModulesModal from './NginxModulesModal.vue'
-import type { ShellBootData } from './types'
+import type { GeoipBadge, ShellBootData } from './types'
 
 const props = defineProps<{ data: ShellBootData; compact: boolean }>()
 const emit = defineEmits<{ toggleLeft: []; toggleRight: [] }>()
@@ -18,6 +18,9 @@ const moreOpen = ref(false)
 const logoFailed = ref(false)
 watch(() => props.data.brandLogoUrl, () => { logoFailed.value = false })
 const flag = computed(() => ({ zh: 'cn', zh_TW: 'tw', en_US: 'gb' })[props.data.lang])
+function badgeText(badge: GeoipBadge): string {
+  return badge.version || (badge.exists ? 'OK' : t('geoipStr.notDownloaded'))
+}
 async function reload(): Promise<void> {
   error.value = false
   try { nginx.value = await loadNginxInfo() } catch { error.value = true }
@@ -46,7 +49,7 @@ onMounted(() => { void reload() })
       <template #overlay>
         <Menu>
           <MenuItem key="account"><span>{{ t('commonStr.currentUser') }}: {{ data.adminName }}</span></MenuItem>
-          <MenuItem key="geo"><span>{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name">{{ badge.name }} {{ badge.version || (badge.exists ? 'OK' : t('geoipStr.notDownloaded')) }} </span></span></MenuItem>
+          <MenuItem key="geo"><span class="shell-geoip">{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name" class="shell-geoip-badge">{{ badge.name }} {{ badgeText(badge) }}</span></span></MenuItem>
           <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')"><button type="button" @keydown.enter.stop>Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
           <MenuItem key="help" @click="selectMore('help')"><button type="button" @keydown.enter.stop>{{ t('commonStr.userTutorial') }}</button></MenuItem>
           <MenuItem key="logout" @click="selectMore('logout')"><button type="button" @keydown.enter.stop>{{ t('commonStr.exit') }}</button></MenuItem>
@@ -58,7 +61,7 @@ onMounted(() => { void reload() })
     <div v-else class="shell-header-details">
       <Button v-if="nginx?.version" type="text" :aria-label="t('nginxStr.moduleList')" @click="moduleOpen = true">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</Button>
       <span v-if="error" role="alert">{{ t('shellStr.loadError') }} <Button type="text" :aria-label="t('shellStr.retry')" @click="reload">{{ t('shellStr.retry') }}</Button></span>
-      <span>{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name">{{ badge.name }} {{ badge.version || (badge.exists ? 'OK' : t('geoipStr.notDownloaded')) }} </span></span>
+      <span class="shell-geoip" data-testid="shell-geoip">{{ t('geoipStr.headerLabel') }}: <span v-for="badge in data.geoip" :key="badge.name" class="shell-geoip-badge">{{ badge.name }} {{ badgeText(badge) }}</span></span>
       <span>{{ t('commonStr.currentUser') }}: {{ data.adminName }}</span>
       <Button type="text" @click="action('help')">{{ t('commonStr.userTutorial') }}</Button>
       <Button type="text" :aria-label="t('commonStr.changeLang')" @click="action('language')"><img :src="`${data.ctx}/img/${flag}.svg`" alt="" aria-hidden="true" /> {{ t(`shellStr.lang${data.lang}`) }}</Button>
@@ -75,5 +78,7 @@ onMounted(() => { void reload() })
 .shell-brand { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shell-brand img { max-width: 160px; max-height: 40px; object-fit: contain; }
 .shell-header img:not(.shell-brand img) { width: 16px; }
+.shell-geoip { display: inline-flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
+.shell-geoip-badge { white-space: nowrap; }
 .shell-header-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; min-width: 0; }
 </style>

@@ -90,7 +90,7 @@ onBeforeUnmount(() => {
 <template>
   <Layout class="shell-layout">
     <ShellHeader :data="data" :compact="isNarrow" :style="{ background: token.colorBgContainer }" @toggle-left="openLeft" @toggle-right="openRight" />
-    <LayoutSider v-if="!isMobile" class="shell-left" :width="200" :collapsed-width="64" :collapsed="leftCollapsed" :trigger="null">
+    <LayoutSider v-if="!isMobile" class="shell-left" theme="light" :width="200" :collapsed-width="64" :collapsed="leftCollapsed" :trigger="null">
       <ShellMenu :groups="data.groups" :active-path="activePath" :collapsed="leftCollapsed" :local-type="localType" />
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </LayoutSider>

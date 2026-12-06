@@ -41,6 +41,20 @@ describe('ShellMenu', () => {
     expect(wrapper.get('.ant-menu').classes()).toContain('ant-menu-inline-collapsed')
   })
 
+  it('shows a group icon and keeps the full name accessible when collapsed', async () => {
+    const wrapper = mount(ShellMenu, { props: { groups, activePath: '/', collapsed: false, localType: 'Local' } })
+    const toggles = () => wrapper.findAll('button.shell-group-toggle')
+    expect(toggles().every(button => button.find('svg').exists())).toBe(true)
+    expect(toggles()[0]!.find('.shell-group-label').text()).toBe('Local')
+    await wrapper.setProps({ collapsed: true })
+    for (const button of toggles()) {
+      expect(button.find('svg').attributes('aria-hidden')).toBe('true')
+      expect(button.find('.shell-group-label').exists()).toBe(false)
+      expect(button.find('.shell-visually-hidden').text()).toBe(button.attributes('aria-label'))
+    }
+    expect(toggles().map(button => button.attributes('aria-label'))).toEqual(['Local', 'Remote'])
+  })
+
   it.each([false, true])('supports keyboard opening and closing groups with collapsed=%s', async collapsed => {
     const wrapper = mount(ShellMenu, { props: { groups, activePath: '/prefix/adminPage/basic', collapsed, localType: 'Local' }, attachTo: document.body })
     await flushPromises()

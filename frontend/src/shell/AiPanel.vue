@@ -13,7 +13,7 @@ const configured = computed(() => state.phase !== 'unknown' && state.phase !== '
 <template>
   <section v-if="!configured" class="shell-ai" :aria-label="t('shellStr.aiPanel')">
     <Empty :description="t('shellStr.aiUnavailable')" />
-    <Input.TextArea disabled :aria-label="t('shellStr.aiUnavailable')" :placeholder="t('shellStr.aiUnavailable')" />
+    <Input.TextArea disabled :aria-label="t('shellStr.aiUnavailable')" />
   </section>
   <section v-else class="shell-ai ai-panel" :aria-label="t('shellStr.aiPanel')" data-testid="ai-panel">
     <h2 class="ai-panel-title">{{ t('aiStr.panelTitle') }}</h2>

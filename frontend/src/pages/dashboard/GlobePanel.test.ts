@@ -195,6 +195,13 @@ describe('GlobePanel', () => {
     )
   })
 
+  it('starts with the top-ranked country facing the viewer, ignoring unknown', async () => {
+    await render([{ code: 'unknown', count: 90 }, { code: 'US', count: 10 }, { code: 'TW', count: 30 }])
+
+    const option = setOption.mock.calls[0][0] as { globe: { viewControl: { targetCoord?: [number, number] } } }
+    expect(option.globe.viewControl.targetCoord).toEqual([121, 23.5])
+  })
+
   it('stops rotating when the user prefers reduced motion', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
     await render([{ code: 'TW', count: 3 }])

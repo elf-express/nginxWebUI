@@ -139,6 +139,24 @@ export function rankCountries(countries: { code: string; count: number }[]): { c
   )
 }
 
+/** 國家多邊形中外框範圍最大的一塊的中心點 [經度, 緯度]；沒有座標時回傳 null */
+export function polygonsCenter(polygons: [number, number][][][]): [number, number] | null {
+  let best: [number, number] | null = null
+  let bestArea = -1
+  for (const outer of polygons.map((rings) => rings[0] ?? [])) {
+    if (!outer.length) continue
+    const lons = outer.map(([lon]) => lon)
+    const lats = outer.map(([, lat]) => lat)
+    const [minLon, maxLon, minLat, maxLat] = [Math.min(...lons), Math.max(...lons), Math.min(...lats), Math.max(...lats)]
+    const area = (maxLon - minLon) * (maxLat - minLat)
+    if (area > bestArea) {
+      bestArea = area
+      best = [(minLon + maxLon) / 2, (minLat + maxLat) / 2]
+    }
+  }
+  return best
+}
+
 /** count 佔 total 的百分比，限制在 0～100 */
 export function shareOf(count: number, total: number): number {
   return total > 0 ? Math.min(100, (count / total) * 100) : 0
