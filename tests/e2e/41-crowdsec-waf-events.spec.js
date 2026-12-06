@@ -313,6 +313,16 @@ test.describe('WAF 事件分頁（假 LAPI）', () => {
     await expect(app.locator('.waf-last-sync')).toContainText(/上次同步|Last sync/);
   });
 
+  test('跨頁保留精確總數且兩頁不重複', async () => {
+    const first = await api(page, '/adminPage/crowdsecGuard/waf/events?page=1&limit=1');
+    const second = await api(page, '/adminPage/crowdsecGuard/waf/events?page=2&limit=1');
+    expect(first.count).toBe(2);
+    expect(second.count).toBe(2);
+    expect(first.records).toHaveLength(1);
+    expect(second.records).toHaveLength(1);
+    expect(first.records[0].id).not.toBe(second.records[0].id);
+  });
+
   test('依類別、結果、IP、站台篩選', async () => {
     const app = await openWafTab(page);
     const rows = app.locator('.waf-table tbody tr.ant-table-row');
