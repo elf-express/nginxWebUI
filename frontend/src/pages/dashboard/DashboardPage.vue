@@ -231,9 +231,9 @@ onBeforeUnmount(() => {
         </li>
       </ul>
 
-      <QpsPanel />
-
       <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
+
+      <QpsPanel />
 
       <div class="dash-sections">
         <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">

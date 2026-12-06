@@ -47,7 +47,7 @@ export default defineConfig({
           if (asset.names.includes('LogTailPage.css')) return 'logTail[extname]'
           return asset.names.some((name) => name.endsWith('.css')) ? '[name][extname]' : '[name]-[hash][extname]'
         },
-        // echarts／zrender 拆成獨立 chunk：入口與延遲載入的 echarts-gl 共用它，echarts-gl 才不會回頭 import 入口
+        // echarts／zrender 拆成獨立 chunk：各頁共用圖表函式庫，避免 chunk 回頭 import 入口
         manualChunks: (id) => (/[\\/]node_modules[\\/](echarts|zrender)[\\/]/.test(id) ? 'echarts' : undefined),
       },
     },

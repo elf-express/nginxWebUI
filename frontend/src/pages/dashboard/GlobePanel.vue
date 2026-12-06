@@ -1,60 +1,38 @@
 <script lang="ts">
-import { use } from 'echarts/core'
+import { registerMap, use } from 'echarts/core'
+import { MapChart } from 'echarts/charts'
+import { VisualMapContinuousComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import geoUrl from './assets/countries-110m.geo.json?url'
 
-type Ring = [number, number][]
-interface CountryFeature {
-  properties: { ISO_A2: string }
-  geometry: { type: 'Polygon'; coordinates: Ring[] } | { type: 'MultiPolygon'; coordinates: Ring[][] }
-}
+const MAP_NAME = 'dashboard-countries'
+let boundaries: Promise<Set<string>> | null = null
 
-// 以下為模組層快取，所有 GlobePanel 實例共用
-
-let webglProbe: boolean | undefined
-let boundaries: Promise<CountryFeature[]> | null = null
-
-/** 瀏覽器能否建立 WebGL；只探測一次，探測用的 context 立即釋放 */
-function webglSupported(): boolean {
-  if (webglProbe === undefined) {
-    webglProbe = false
-    if (typeof WebGLRenderingContext !== 'undefined') {
-      const gl = document.createElement('canvas').getContext('webgl')
-      webglProbe = !!gl
-      gl?.getExtension('WEBGL_lose_context')?.loseContext()
-    }
-  }
-  return webglProbe
-}
-
-async function fetchBoundaries(): Promise<CountryFeature[]> {
+async function registerBoundaries(): Promise<Set<string>> {
   const response = await fetch(geoUrl)
-  if (!response.ok) throw new Error(`geo ${response.status}`)
-  return ((await response.json()) as { features: CountryFeature[] }).features
+  if (!response.ok) throw new Error('Boundary asset unavailable')
+  const geo = await response.json()
+  if (geo?.type !== 'FeatureCollection' || !Array.isArray(geo.features) || !geo.features.length) {
+    throw new Error('Invalid boundary asset')
+  }
+  const codes = new Set<string>()
+  for (const feature of geo.features) {
+    const code = feature?.properties?.ISO_A2
+    if (typeof code === 'string' && code !== 'unknown') codes.add(code)
+  }
+  use([MapChart, VisualMapContinuousComponent, CanvasRenderer])
+  registerMap(MAP_NAME, geo)
+  return codes
 }
 
-/** 國界資料只抓一次；失敗時清掉快取，下次掛載可重試 */
-function loadBoundaries(): Promise<CountryFeature[]> {
+function loadBoundaries(): Promise<Set<string>> {
   if (!boundaries) {
-    boundaries = fetchBoundaries()
-    boundaries.catch(() => {
+    boundaries = registerBoundaries().catch(error => {
       boundaries = null
+      throw error
     })
   }
   return boundaries
-}
-
-/**
- * 地球元件與國界資料都在需要時才載入，主儀表板不帶 echarts-gl。
- * 只引入 globe 的 install（等同 echarts-gl/components 的 GlobeComponent），不帶 mapbox3D／maptalks3D 等元件。
- */
-async function loadGlobe(): Promise<CountryFeature[]> {
-  const [gl, features] = await Promise.all([
-    // @ts-expect-error echarts-gl 未附型別宣告
-    import('echarts-gl/lib/component/globe/install') as Promise<{ install: Parameters<typeof use>[0] }>,
-    loadBoundaries(),
-  ])
-  use(gl.install)
-  return features
 }
 </script>
 
@@ -62,8 +40,7 @@ async function loadGlobe(): Promise<CountryFeature[]> {
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { init, type EChartsType } from 'echarts/core'
 import { t } from '../../shared/i18n'
-import { countryText, polygonsCenter, rankCountries, shareOf, type SectionStatus } from './model'
-import textureUrl from './assets/world-equirect.png'
+import { countryText, rankCountries, shareOf, type SectionStatus } from './model'
 
 interface Country {
   code: string
@@ -73,19 +50,13 @@ interface Country {
 /** loading：還沒有第一份 snapshot（首次載入或切換篩選等待中），此時不當作不可用 */
 const props = withDefaults(defineProps<{ countries: Country[]; status: SectionStatus; loading?: boolean }>(), { loading: false })
 
-// 資料層與 world-equirect.png 同為 2:1 等距柱狀投影；資料層只需塗國家，用一半解析度
-const LAYER_W = 1024
-const LAYER_H = 512
-const LAYER_ID = 'requests'
-const DATA_RGB = '255, 87, 34'
 const LABEL_TOP = 5
 
 const chartEl = ref<HTMLElement | null>(null)
 // 退回排行後不再重試（同一個元件實例內）；重新掛載時才會再試
 const fallback = ref(false)
 let chart: EChartsType | null = null
-let chartHost: HTMLElement | null = null
-let layerCanvas: HTMLCanvasElement | null = null
+let sizeObserver: ResizeObserver | null = null
 let alive = true
 let drawSeq = 0
 
@@ -113,123 +84,64 @@ const summary = computed(() =>
   ),
 )
 
-function reduceMotion(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
-/**
- * 依各國請求量在透明畫布上塗色（對數比例），疊在底圖上。畫布在同一個實例內重複使用。
- * echarts-gl 以 canvas 上的 __textureid__ 快取貼圖，快取命中時不會重新上傳內容；
- * 重畫後刪掉這個標記，讓它為新內容建立一份新的貼圖。
- */
-function paintCountries(features: CountryFeature[], countries: Country[]): HTMLCanvasElement {
-  let canvas = layerCanvas
-  if (!canvas) {
-    canvas = document.createElement('canvas')
-    canvas.width = LAYER_W
-    canvas.height = LAYER_H
-  }
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('2d canvas unavailable')
-  layerCanvas = canvas
-  delete (canvas as HTMLCanvasElement & { __textureid__?: string }).__textureid__
-  ctx.clearRect(0, 0, LAYER_W, LAYER_H)
-  const counts = new Map(countries.filter((c) => c.code !== 'unknown').map((c) => [c.code, c.count]))
-  const max = Math.max(1, ...counts.values())
-  for (const feature of features) {
-    const count = counts.get(feature.properties.ISO_A2)
-    if (!count) continue
-    const polygons = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates
-    ctx.beginPath()
-    for (const ring of polygons.flat()) {
-      ring.forEach(([lon, lat], i) => {
-        const x = ((lon + 180) / 360) * LAYER_W
-        const y = ((90 - lat) / 180) * LAYER_H
-        if (i === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
-      })
-      ctx.closePath()
-    }
-    ctx.fillStyle = `rgba(${DATA_RGB}, ${(0.35 + (0.6 * Math.log1p(count)) / Math.log1p(max)).toFixed(3)})`
-    ctx.fill('evenodd')
-  }
-  return canvas
-}
-
-/** 請求量第一名（排除 unknown）國家的中心點，地球初始視角對準它 */
-function topCountryCenter(features: CountryFeature[]): [number, number] | null {
-  const top = ranked.value.find((c) => c.code !== 'unknown')
-  const feature = top && features.find((f) => f.properties.ISO_A2 === top.code)
-  if (!feature) return null
-  return polygonsCenter(feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates)
-}
-
-/** 第一次建立地球用的完整設定 */
-function globeOption(layer: HTMLCanvasElement, target: [number, number] | null): Record<string, unknown> {
-  return {
-    globe: {
-      baseTexture: textureUrl,
-      shading: 'color',
-      environment: 'none',
-      viewControl: { autoRotate: !reduceMotion(), autoRotateSpeed: 6, ...(target ? { targetCoord: target } : {}) },
-      layers: [{ id: LAYER_ID, type: 'blend', blendTo: 'albedo', texture: layer }],
-    },
-  }
-}
-
 function disposeChart(): void {
+  sizeObserver?.disconnect()
+  sizeObserver = null
   const current = chart
   chart = null
-  chartHost?.removeEventListener('webglcontextlost', onContextLost, true)
-  chartHost = null
   current?.dispose()
 }
 
-/** 只留文字排行並顯示退回說明；釋放圖表時再出錯也不影響退回 */
 function toFallback(): void {
   fallback.value = true
   try {
     disposeChart()
-  } catch (error) {
-    console.error(error)
+  } catch {
+    console.error('Dashboard map disposal failed')
   }
 }
 
-function onContextLost(): void {
-  toFallback()
-}
-
-/** 畫地球；任何一步失敗只留文字排行並顯示退回說明 */
 async function draw(): Promise<void> {
   const seq = ++drawSeq
   if (!ranked.value.length || fallback.value) {
     disposeChart()
     return
   }
-  if (!webglSupported()) {
-    fallback.value = true
-    return
-  }
   try {
-    const features = await loadGlobe()
+    const codes = await loadBoundaries().catch(() => null)
+    if (!codes) {
+      if (alive && seq === drawSeq) toFallback()
+      return
+    }
     await nextTick()
     const el = chartEl.value
     if (!alive || seq !== drawSeq || !el) return
-    const layer = paintCountries(features, ranked.value)
-    if (chart) {
-      // 合併模式只換資料層（以 id 對應），保留使用者拖曳後的視角
-      chart.setOption({ globe: { layers: [{ id: LAYER_ID, texture: layer }] } })
-    } else {
-      chart = init(el)
-      chartHost = el
-      // context 遺失事件不冒泡，在容器上用捕獲階段接住
-      el.addEventListener('webglcontextlost', onContextLost, true)
-      chart.setOption(globeOption(layer, topCountryCenter(features)), true)
+    if (!chart) {
+      if (!document.createElement('canvas').getContext('2d')) throw new Error('Canvas unavailable')
+      chart = init(el, undefined, { renderer: 'canvas' })
+      if (typeof ResizeObserver !== 'undefined') {
+        sizeObserver = new ResizeObserver(onResize)
+        sizeObserver.observe(el)
+      }
     }
-    // echarts-gl 建不起 WebGL 時不丟例外，只放一個提示元素
-    if (el.querySelector('.ecgl-nowebgl')) throw new Error('WebGL renderer unavailable')
-  } catch (error) {
-    console.error(error)
+    // 色階用對數：流量集中在少數國家時，次要國家仍分得出深淺（地圖不顯示數值，清單才是原始請求量）
+    const data = ranked.value.filter(c => codes.has(c.code)).map(c => ({ name: c.code, value: Math.log1p(c.count) }))
+    chart.setOption({
+      animation: false,
+      visualMap: {
+        show: false, min: 0, max: Math.max(1, ...data.map(c => c.value)),
+        inRange: { color: ['#a8dedb', '#075456'] }, outOfRange: { color: '#d5dfe1' },
+      },
+      series: [{
+        type: 'map', map: MAP_NAME, nameProperty: 'ISO_A2', data,
+        left: '2%', right: '2%', top: 'center', aspectScale: 1,
+        silent: true, selectedMode: false, emphasis: { disabled: true },
+        itemStyle: { areaColor: '#d5dfe1', borderColor: '#fff', borderWidth: 0.6 },
+      }],
+    })
+  } catch {
+    if (!alive || seq !== drawSeq) return
+    console.error('Dashboard map loading or rendering failed')
     toFallback()
   }
 }
@@ -259,7 +171,7 @@ onBeforeUnmount(() => {
     <p v-if="loading" data-testid="globe-loading" class="globe-empty" role="status">{{ t('dashboardStr.loading') }}</p>
     <p v-else-if="status === 'unavailable'" data-testid="globe-unavailable" class="globe-empty">{{ t('dashboardStr.globeUnavailable') }}</p>
     <p v-else-if="!ranked.length" data-testid="globe-empty" class="globe-empty">{{ t('dashboardStr.noData') }}</p>
-    <div v-else class="globe-body">
+    <div v-else class="globe-body" :class="{ fallback }">
       <div class="globe-visual">
         <div v-if="!fallback" ref="chartEl" data-testid="globe-chart" class="globe-chart" role="img" :aria-label="summary" />
         <p v-if="!fallback" class="globe-note">{{ t('dashboardStr.globeLegend') }}</p>
@@ -305,17 +217,29 @@ onBeforeUnmount(() => {
   gap: 12px;
   margin-top: 8px;
 }
+.globe-body.fallback { grid-template-columns: 1fr; }
 .globe-visual {
   min-width: 0;
 }
 .globe-chart {
   width: 100%;
-  height: 320px;
+  aspect-ratio: 2 / 1;
+  background: #f4f8f8;
+  border-radius: 4px;
 }
 .globe-note {
   margin: 4px 0 0;
   color: #666;
   font-size: 12px;
+}
+.globe-note:not([role])::before {
+  content: '';
+  display: inline-block;
+  width: 42px;
+  height: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #a8dedb, #075456);
 }
 .globe-rank {
   min-width: 0;
@@ -332,6 +256,10 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   list-style: none;
   border-radius: 4px;
+}
+/* The shell inspector occupies the last 48px of the viewport when scrolled. */
+:global(body[data-admin-shell=active] .globe-panel .rank-list) {
+  padding-inline-end: max(0px, calc(48px - var(--admin-shell-right, 0px)));
 }
 .rank-list:focus-visible {
   outline: 2px solid #1e9fff;
@@ -358,7 +286,7 @@ onBeforeUnmount(() => {
 .rank-fill {
   display: block;
   height: 100%;
-  background: rgb(255, 87, 34);
+  background: #18807f;
 }
 .rank-count,
 .rank-share {
@@ -371,9 +299,6 @@ onBeforeUnmount(() => {
 @media (max-width: 480px) {
   .globe-panel {
     padding: 8px 12px;
-  }
-  .globe-chart {
-    height: 240px;
   }
 }
 </style>
