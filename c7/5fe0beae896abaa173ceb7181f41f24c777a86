@@ -1,0 +1,19 @@
+docs/superpowers/state/E-380.yaml
+  s_e90bfc1b0c15c0::t_259c5d17aecfea 1-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c75fe0beae896abaa173ceb7181f41f24c777a86",
+  "prompts": {},
+  "sessions": {
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "unknown"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
