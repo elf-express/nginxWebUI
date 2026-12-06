@@ -29,6 +29,7 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.WafSiteQuery;
 import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
@@ -59,6 +60,8 @@ public class WafEventService {
 	JdbcTemplate jdbcTemplate;
 	@Inject
 	WafTuningService wafTuningService;
+	@Inject
+	WafSiteQuery wafSiteQuery;
 
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
@@ -281,15 +284,24 @@ public class WafEventService {
 			if (hosts.isEmpty()) {
 				return new Result(List.of(), 0);
 			}
-			if (hosts.size() <= ID_CHUNK) {
-				c.in("host", hosts);
+			Page<WafEvent> page = new Page<>();
+			page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
+			page.setLimit(Math.max(1, Math.min(q.limit(), MAX_LIMIT)));
+			if (wafSiteQuery != null) {
+				page = wafSiteQuery.findPage(c, newestFirst(), page, hosts);
 			} else {
-				ConditionOrWrapper any = new ConditionOrWrapper();
-				for (int i = 0; i < hosts.size(); i += ID_CHUNK) {
-					any.or(new ConditionAndWrapper().in("host", hosts.subList(i, Math.min(i + ID_CHUNK, hosts.size()))));
+				if (hosts.size() <= ID_CHUNK) {
+					c.in("host", hosts);
+				} else {
+					ConditionOrWrapper any = new ConditionOrWrapper();
+					for (int i = 0; i < hosts.size(); i += ID_CHUNK) {
+						any.or(new ConditionAndWrapper().in("host", hosts.subList(i, Math.min(i + ID_CHUNK, hosts.size()))));
+					}
+					c.and(any);
 				}
-				c.and(any);
+				page = sqlHelper.findPage(c, newestFirst(), page, WafEvent.class);
 			}
+			return new Result(withRules((List<WafEvent>) page.getRecords()), page.getCount());
 		}
 		Page<WafEvent> page = new Page<>();
 		page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
