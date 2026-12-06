@@ -1,6 +1,8 @@
 package com.cym.sqlhelper.utils;
 
 import java.io.Reader;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -157,6 +159,33 @@ public class JdbcTemplate {
 		} catch (SQLException e) {
 			logger.error(e.getMessage(), e);
 		}
+	}
+
+	public String databaseProductName() {
+		try (Connection connection = dataSourceEmbed.getDataSource().getConnection()) {
+			return connection.getMetaData().getDatabaseProductName();
+		} catch (SQLException e) {
+			logger.warn("Unable to read database product name", e);
+			return null;
+		}
+	}
+
+	public int mysqlTextIndexPrefix(String table, String column) {
+		List<Map<String, Object>> rows = queryForList(
+				"SELECT CHARACTER_MAXIMUM_LENGTH, CHARACTER_SET_NAME FROM information_schema.columns "
+						+ "WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+				table, column);
+		int bytes = 3072;
+		if (!rows.isEmpty()) {
+			Object maxLength = rows.get(0).get("CHARACTER_MAXIMUM_LENGTH");
+			if (maxLength instanceof Number) {
+				bytes = ((Number) maxLength).intValue();
+			}
+		}
+		if (bytes <= 0) {
+			bytes = 3072;
+		}
+		return Math.min(768, bytes);
 	}
 
 }
