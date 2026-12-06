@@ -1,0 +1,26 @@
+src/main/java/com/cym/sqlhelper/utils/WafSiteQuery.java
+  s_e90bfc1b0c15c0::t_885c4420b90307 1-14,16-35
+  s_e90bfc1b0c15c0::t_908ed659747912 15
+src/test/java/com/cym/service/WafSiteQueryIntegrationTest.java
+  s_e90bfc1b0c15c0::t_adf8c31e2ab817 1-38
+src/main/java/com/cym/service/WafEventService.java
+  s_e90bfc1b0c15c0::t_5f9c016e502f49 32
+  s_e90bfc1b0c15c0::t_4e21d28f047415 293-300
+  s_e90bfc1b0c15c0::t_885c4420b90307 63-64,287-291,302,304
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2967ed1e7e06a68320b791c6ad06917bd7104edf",
+  "prompts": {},
+  "sessions": {
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "auto"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
