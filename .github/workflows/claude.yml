@@ -1,18 +1,14 @@
 name: Claude Code
 
-# Claude Code GitHub Action — 回應 Issue / PR 中的 @claude 提及。
+# Claude Code GitHub Action — 回應 Issue 與 PR 一般留言中的 @claude 提及。
+# PR 審查留言（逐行留言、送出審查）不觸發；要叫 Claude 請在 PR 下方的一般留言區寫 @claude。
 # 認證:Claude Max 20x 訂閱的「一年期」OAuth token(由 `claude setup-token` 產生),
 #       存為 repo secret CLAUDE_CODE_OAUTH_TOKEN。不需付費 API key。
-# 教學:docs/claude-code-action-setup.md
 # 官方文件:https://code.claude.com/docs/en/github-actions
 
 on:
   issue_comment:
     types: [created]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
   issues:
     types: [opened, assigned]
 
@@ -21,8 +17,6 @@ jobs:
     # 只有留言含 "@claude" 才啟動 job —— 避免在無關留言上白燒 Agent SDK 額度與 Actions 分鐘。
     if: |
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
       (github.event_name == 'issues' && contains(github.event.issue.body, '@claude'))
     runs-on: ubuntu-latest
     permissions:
