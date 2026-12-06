@@ -1,0 +1,51 @@
+frontend/src/shell/AdminShell.vue
+  s_e90bfc1b0c15c0::t_bd3b69ee7ee588 92-94,97-98
+frontend/src/shell/ShellHeader.test.ts
+  s_c1f559aef8e651::t_4e5262f2e91fce 30,53,61,76,86,103,118,139,161,170,182
+frontend/src/shell/ShellHeader.vue
+  s_e90bfc1b0c15c0::t_cac839dd9bbc85 11,43,47,84
+frontend/src/shell/ShellMenu.test.ts
+  s_d297e64578cf3b::t_2d1f71140a711d 16,28,34,36,42-45,47,49,52-53,56,59-60,63-64,76
+frontend/src/shell/ShellMenu.vue
+  s_e90bfc1b0c15c0::t_fa978f406dade9 2,8-9,29,32
+frontend/src/shell/state.test.ts
+  s_e90bfc1b0c15c0::t_9e3ea4376a8354 28
+frontend/src/shell/state.ts
+  s_e90bfc1b0c15c0::t_d2896491b0f666 20
+tests/e2e/48-vue-admin-shell.spec.js
+  s_e90bfc1b0c15c0::t_243357e6ae546a 59,182-187,222
+tests/e2e/53-shell-collapse-display.spec.js
+  s_e90bfc1b0c15c0::t_6536aae3b4b09e 33,38-39,41-42,45-48,51-56,58-59,63-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "aa6800f4727a3fae4b58ca5273543686f104fcd3",
+  "prompts": {},
+  "sessions": {
+    "s_c1f559aef8e651": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24a07-3845-7b81-b97d-978f74342261",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    },
+    "s_d297e64578cf3b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "27019e34-89e3-4c2e-8d83-4d7c892ab7b2",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    },
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "auto"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
