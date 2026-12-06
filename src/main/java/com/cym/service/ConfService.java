@@ -1913,7 +1913,7 @@ public class ConfService {
 
 			if (asycPack.getHttpList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Http.class);
-				sqlHelper.insertAll(asycPack.getHttpList());
+				sqlHelper.insertAll(HttpService.filterImportedMaps(asycPack.getHttpList()));
 			}
 
 			if (asycPack.getServerList() != null) {

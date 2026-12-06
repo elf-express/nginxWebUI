@@ -137,6 +137,50 @@ class HttpMapBlockTest {
 	}
 
 	@Test
+	void wizardCannotTargetAnExistingMapById() {
+		Http block = https.saveMap(null, "map $uri $e494_keep", "default 0;");
+		Http forged = new Http();
+		forged.setId(block.getId());
+		forged.setName("map");
+		forged.setValue("$x $y { default 1; }");
+		forged.setUnit("");
+		https.setAll(new ArrayList<>(List.of(forged)));
+
+		Http kept = sql.findById(block.getId(), Http.class);
+		assertTrue(kept.isBlockMode());
+		assertEquals("default 0;", kept.getRawContent());
+		assertNotEquals(block.getId(), forged.getId());
+	}
+
+	@Test
+	void importedBlockMapsAreFilteredLikeSaves() {
+		Http good = blockRow("map $uri $e494_ok", "default 0;");
+		Http invalid = blockRow("server", "listen 80;");
+		Http reserved = blockRow("map $remote_addr $nwu_allowlist", "default 0;");
+		Http duplicate = blockRow("map $args $e494_ok", "default 1;");
+		Http legacy = new Http("gzip", "on", 1L);
+
+		List<Http> accepted = HttpService.filterImportedMaps(List.of(good, invalid, reserved, duplicate, legacy));
+		assertEquals(List.of(good, legacy), accepted);
+	}
+
+	@Test
+	void importedBlockMapLosesToALaterLegacyMapWithTheSameVariable() {
+		Http block = blockRow("map $uri $e494_same", "default 0;");
+		Http legacy = new Http("map", "$host $e494_same {\n    default 1;\n}\n", 2L);
+
+		assertEquals(List.of(legacy), HttpService.filterImportedMaps(List.of(block, legacy)));
+	}
+
+	private static Http blockRow(String header, String body) {
+		Http http = new Http();
+		http.setName(header);
+		http.setRawContent(body);
+		http.setConfigMode("block");
+		return http;
+	}
+
+	@Test
 	void groupedLegacyMapsStillCountForConflictsAndTheWizard() {
 		Http grouped = new Http("map", "$http_upgrade $connection_upgrade {\n    default upgrade;\n}\n", 4L, "headers");
 		sql.insertOrUpdate(grouped);

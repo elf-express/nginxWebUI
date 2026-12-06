@@ -47,6 +47,8 @@ public class HttpService {
 		}
 
 		for (Http http : https) {
+			// 精靈傳入的 id 一律忽略，只依名稱配對既有單行參數
+			http.setId(null);
 			// map 區的列（區塊模式與未分組的 name=map）不依名稱配對，避免覆蓋使用者自訂的 map
 			Http httpOrg = null;
 			if (!"map".equals(http.getName() == null ? null : http.getName().trim())) {
@@ -170,6 +172,42 @@ public class HttpService {
 		}
 		saveMap(null, "map $http_upgrade $connection_upgrade", "\n    default upgrade;\n    '' close;\n");
 		return true;
+	}
+
+	/**
+	 * 遠端同步匯入：區塊模式 map 必須通過與 saveMap 相同的結構、保留變數與重複檢查，不合格的列略過不匯入。
+	 */
+	public static List<Http> filterImportedMaps(List<Http> imported) {
+		// 先收集舊格式 map 的輸出變數，區塊 map 不論出現順序都不可與其重複
+		java.util.Set<String> variables = new java.util.HashSet<>();
+		for (Http http : imported) {
+			if (!http.isBlockMode()) {
+				String variable = mapOutputVariable(http);
+				if (variable != null) {
+					variables.add(variable);
+				}
+			}
+		}
+		List<Http> accepted = new ArrayList<>();
+		for (Http http : imported) {
+			if (!http.isBlockMode()) {
+				if (http.getConfigMode() == null || "legacy".equals(http.getConfigMode())) {
+					accepted.add(http);
+				}
+				continue;
+			}
+			try {
+				NginxBlockCodec.validate(http.getName(), http.getRawContent(), "http-map");
+			} catch (IllegalArgumentException ex) {
+				continue;
+			}
+			String variable = mapOutputVariable(http);
+			if (variable == null || isReservedMapVariable(variable) || !variables.add(variable)) {
+				continue;
+			}
+			accepted.add(http);
+		}
+		return accepted;
 	}
 
 	/** map 輸出變數衝突；kind 為 reserved 或 duplicate。 */
