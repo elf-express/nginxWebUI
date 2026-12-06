@@ -12,6 +12,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
@@ -185,11 +188,48 @@ public class WafEventService {
 		Map<String, WafEvent> byKey = new LinkedHashMap<>();
 		for (int i = 0; i < keys.size(); i += ID_CHUNK) {
 			List<String> chunk = keys.subList(i, Math.min(i + ID_CHUNK, keys.size()));
-			for (WafEvent e : sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", chunk), WafEvent.class)) {
+			List<WafEvent> found;
+			if (jdbcTemplate != null && "PostgreSQL".equalsIgnoreCase(jdbcTemplate.databaseProductName())) {
+				found = new ArrayList<>();
+				String q = "\"";
+				List<String> placeholders = new ArrayList<>();
+				List<String> hashPlaceholders = new ArrayList<>();
+				List<Object> values = new ArrayList<>();
+				for (int n = 0; n < chunk.size(); n++) {
+					hashPlaceholders.add("?");
+				}
+				for (int n = 0; n < chunk.size(); n++) {
+					placeholders.add("?");
+				}
+				for (String key : chunk) {
+					values.add(md5Hex(key));
+				}
+				values.addAll(chunk);
+				String sql = "SELECT * FROM " + q + "waf_event" + q
+						+ " WHERE md5(" + q + "event_key" + q + ") IN (" + String.join(",", hashPlaceholders) + ")"
+						+ " AND " + q + "event_key" + q + " IN (" + String.join(",", placeholders) + ")";
+				found = sqlHelper.buildObjects(jdbcTemplate.queryForList(sql, values.toArray()), WafEvent.class);
+			} else {
+				found = sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", chunk), WafEvent.class);
+			}
+			for (WafEvent e : found) {
 				byKey.putIfAbsent(e.getEventKey(), e);
 			}
 		}
 		return byKey;
+	}
+
+	private static String md5Hex(String value) {
+		try {
+			byte[] digest = MessageDigest.getInstance("MD5").digest(value.getBytes(StandardCharsets.UTF_8));
+			StringBuilder hex = new StringBuilder(digest.length * 2);
+			for (byte b : digest) {
+				hex.append(String.format("%02x", b & 0xff));
+			}
+			return hex.toString();
+		} catch (NoSuchAlgorithmException ex) {
+			throw new IllegalStateException("MD5 is unavailable", ex);
+		}
 	}
 
 	private WafEvent newEvent(WafAlertParser.Hit h, String key) {
