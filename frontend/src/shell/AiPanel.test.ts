@@ -35,7 +35,11 @@ describe('AI panel', () => {
   it('keeps the E-379 placeholder until AI is configured', () => {
     const wrapper = mount(AiPanel, { props: { ctx: '' } })
     expect(wrapper.text()).toContain('AI chat is not enabled')
-    expect((wrapper.get('textarea').element as HTMLTextAreaElement).disabled).toBe(true)
+    const textarea = wrapper.get('textarea').element as HTMLTextAreaElement
+    expect(textarea.disabled).toBe(true)
+    // 說明文字只出現一次，停用的輸入框不再重複同一句
+    expect(textarea.placeholder).toBe('')
+    expect(textarea.getAttribute('aria-label')).toBe('AI chat is not enabled')
     expect(wrapper.find('[data-testid="ai-panel"]').exists()).toBe(false)
   })
 

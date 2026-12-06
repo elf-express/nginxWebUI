@@ -49,6 +49,13 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
+  it('renders each GeoIP database as its own badge so names and dates never run together', () => {
+    const wrapper = mount(ShellHeader, { props: { data, compact: false } })
+    const badges = wrapper.get('[data-testid="shell-geoip"]').findAll('.shell-geoip-badge')
+    expect(badges.map(badge => badge.text())).toEqual(['Country Not downloaded', 'Cloudflare 2026'])
+    wrapper.unmount()
+  })
+
   it('renders logo, opens module list, and makes failed dynamic data retryable', async () => {
     mocks.loadNginxInfo.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ version: '1.3', modules: ['<script>module</script>'] })
     const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/logo.png' }, compact: false }, attachTo: document.body })

@@ -12,6 +12,7 @@ import {
   formatRate,
   formatSeconds,
   hasQpsTrend,
+  polygonsCenter,
   makeLatest,
   qpsActions,
   qpsAvailable,
@@ -366,5 +367,18 @@ describe('qps strings', () => {
       expect(sets[1], `${key} (en_US)`).toEqual(sets[0])
       expect(sets[2], `${key} (zh_TW)`).toEqual(sets[0])
     }
+  })
+})
+
+describe('polygonsCenter', () => {
+  it('returns the centre of the largest outer ring', () => {
+    const mainland: [number, number][][] = [[[-120, 30], [-100, 30], [-100, 45], [-120, 30]]]
+    const island: [number, number][][] = [[[-160, 20], [-155, 20], [-155, 22], [-160, 20]]]
+    expect(polygonsCenter([island, mainland])).toEqual([-110, 37.5])
+  })
+
+  it('returns null without coordinates', () => {
+    expect(polygonsCenter([])).toBeNull()
+    expect(polygonsCenter([[]])).toBeNull()
   })
 })

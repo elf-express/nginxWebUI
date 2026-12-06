@@ -62,7 +62,7 @@ async function loadGlobe(): Promise<CountryFeature[]> {
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { init, type EChartsType } from 'echarts/core'
 import { t } from '../../shared/i18n'
-import { countryText, rankCountries, shareOf, type SectionStatus } from './model'
+import { countryText, polygonsCenter, rankCountries, shareOf, type SectionStatus } from './model'
 import textureUrl from './assets/world-equirect.png'
 
 interface Country {
@@ -156,14 +156,22 @@ function paintCountries(features: CountryFeature[], countries: Country[]): HTMLC
   return canvas
 }
 
+/** 請求量第一名（排除 unknown）國家的中心點，地球初始視角對準它 */
+function topCountryCenter(features: CountryFeature[]): [number, number] | null {
+  const top = ranked.value.find((c) => c.code !== 'unknown')
+  const feature = top && features.find((f) => f.properties.ISO_A2 === top.code)
+  if (!feature) return null
+  return polygonsCenter(feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates)
+}
+
 /** 第一次建立地球用的完整設定 */
-function globeOption(layer: HTMLCanvasElement): Record<string, unknown> {
+function globeOption(layer: HTMLCanvasElement, target: [number, number] | null): Record<string, unknown> {
   return {
     globe: {
       baseTexture: textureUrl,
       shading: 'color',
       environment: 'none',
-      viewControl: { autoRotate: !reduceMotion(), autoRotateSpeed: 6 },
+      viewControl: { autoRotate: !reduceMotion(), autoRotateSpeed: 6, ...(target ? { targetCoord: target } : {}) },
       layers: [{ id: LAYER_ID, type: 'blend', blendTo: 'albedo', texture: layer }],
     },
   }
@@ -216,7 +224,7 @@ async function draw(): Promise<void> {
       chartHost = el
       // context 遺失事件不冒泡，在容器上用捕獲階段接住
       el.addEventListener('webglcontextlost', onContextLost, true)
-      chart.setOption(globeOption(layer), true)
+      chart.setOption(globeOption(layer, topCountryCenter(features)), true)
     }
     // echarts-gl 建不起 WebGL 時不丟例外，只放一個提示元素
     if (el.querySelector('.ecgl-nowebgl')) throw new Error('WebGL renderer unavailable')

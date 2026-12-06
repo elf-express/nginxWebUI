@@ -28,6 +28,8 @@ describe('admin shell', () => {
     expect(input.value).toBe('unsaved')
     expect(wrapper.text()).toContain('AI chat is not enabled')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).disabled).toBe(true)
+    // 側欄底色與選單一致（淺色），收合後選單變短也不會露出深色底
+    expect(wrapper.get('.shell-left').classes()).toContain('ant-layout-sider-light')
     expect(document.body.style.getPropertyValue('--admin-shell-left')).toBe('200px')
     expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('300px')
     await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
