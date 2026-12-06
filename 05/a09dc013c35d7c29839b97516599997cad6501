@@ -1,0 +1,19 @@
+pom.xml
+  s_c1f559aef8e651::t_0a7b9a3bd1d7b5 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "05a09dc013c35d7c29839b97516599997cad6501",
+  "prompts": {},
+  "sessions": {
+    "s_c1f559aef8e651": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24a07-3845-7b81-b97d-978f74342261",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
