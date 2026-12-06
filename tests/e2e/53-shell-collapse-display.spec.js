@@ -30,41 +30,59 @@ test.describe('E-497 外框顯示', () => {
     });
   });
 
-  test('收合側邊欄：底色一致、群組改以圖示呈現、頂部列不位移', async ({ page }) => {
+  test('桌面側欄收合後完全隱藏，內容區貼齊左緣，頂部列不位移', async ({ page }) => {
     await openMonitor(page);
     const m = await messages(page);
     const header = page.locator('#adminShellApp header');
     const sider = page.locator('#adminShellApp .shell-left');
+    const toggle = header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true });
+    const body = page.locator('.layui-body');
     const headerTop = async () => header.evaluate((el) => el.getBoundingClientRect().top);
+    await expect(sider).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(await headerTop()).toBe(0);
 
-    await header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }).click();
-    await expect(sider).toHaveJSProperty('offsetWidth', 64);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sider).toHaveCount(0);
+    await expect(body).toHaveCSS('left', '0px');
     expect(await headerTop()).toBe(0);
 
-    // 側欄底色與選單底色相同，選單下方不會露出另一種底色
-    const colors = await sider.evaluate((el) => ({
-      sider: getComputedStyle(el).backgroundColor,
-      menu: getComputedStyle(el.querySelector('.ant-menu')).backgroundColor,
-    }));
-    expect(colors.sider).toBe(colors.menu);
-
-    // 每個群組都有完整落在側欄內的可見圖示，名稱保留為可及名稱
-    const toggles = sider.locator('button.shell-group-toggle');
-    expect(await toggles.count()).toBeGreaterThan(0);
-    for (const toggle of await toggles.all()) {
-      const icon = toggle.locator('svg');
-      await expect(icon).toBeVisible();
-      const box = await icon.boundingBox();
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(64);
-      expect(await toggle.getAttribute('aria-label')).toBeTruthy();
-      await expect(toggle.locator('.shell-group-label')).toHaveCount(0);
-    }
-
-    await header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }).click();
+    await page.reload();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sider).toHaveCount(0);
+    await expect(body).toHaveCSS('left', '0px');
+    await toggle.press('Enter');
+    await expect(toggle).toBeFocused();
     await expect(sider).toHaveJSProperty('offsetWidth', 200);
+    await expect(body).toHaveCSS('left', '200px');
+    await expect(sider.locator('a[aria-current="page"]')).toBeVisible();
     expect(await headerTop()).toBe(0);
+  });
+
+  test('桌面側欄群組點擊後展開完整導覽，頂部更多選單沒有黑色投影', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await openMonitor(page);
+    const m = await messages(page);
+    const nav = page.locator('#adminShellApp .shell-left nav');
+    const group = nav.locator('button.shell-group-toggle').first();
+    const current = nav.locator('a[aria-current="page"]');
+    await expect(current).toBeVisible();
+    await group.click();
+    await expect(group).toHaveAttribute('aria-expanded', 'false');
+    await expect(current).toBeHidden();
+    await group.click();
+    await expect(current).toBeVisible();
+    await expect(group).toHaveCSS('box-shadow', 'none');
+    await expect(nav.getByRole('menu').first()).toHaveCSS('box-shadow', 'none');
+    await expect(page.locator('.ant-menu-submenu-popup')).toHaveCount(0);
+
+    const more = page.locator('#adminShellApp header').getByRole('button', { name: m['shellStr.more'], exact: true });
+    await more.click();
+    const menu = page.getByRole('menu').filter({ hasText: m['commonStr.currentUser'] });
+    await expect(menu).toBeVisible();
+    await expect(menu).toHaveCSS('box-shadow', 'none');
+    await expect(menu.getByRole('button', { name: m['commonStr.exit'] })).toBeVisible();
   });
 
   test('GeoIP 各資料庫版本分開顯示，AI 未啟用說明只出現一次', async ({ page }) => {
