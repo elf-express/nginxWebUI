@@ -26,10 +26,7 @@ jobs:
       (github.event_name == 'issues' && contains(github.event.issue.body, '@claude'))
     runs-on: ubuntu-latest
     permissions:
-      contents: write # 讀寫檔案、推送分支
-      pull-requests: write # 建立/更新 PR、留言
-      issues: write # 回應 Issue
-      id-token: write # OIDC — claude-code-action 用來交換 GitHub token(缺這行會 "Could not fetch an OIDC token")
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
