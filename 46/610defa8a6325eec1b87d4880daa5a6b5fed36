@@ -1,0 +1,19 @@
+tests/e2e/41-crowdsec-waf-events.spec.js
+  s_e90bfc1b0c15c0::t_0826c5887a57af 316-325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "46610defa8a6325eec1b87d4880daa5a6b5fed36",
+  "prompts": {},
+  "sessions": {
+    "s_e90bfc1b0c15c0": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "fcc8dcd2-1984-407e-9ed7-734b9e3f05eb",
+        "model": "auto"
+      },
+      "human_author": "楊清雲 <41539966+TW199501@users.noreply.github.com>"
+    }
+  }
+}
