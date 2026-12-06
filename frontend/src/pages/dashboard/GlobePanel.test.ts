@@ -140,6 +140,26 @@ describe('GlobePanel', () => {
     expect(resize).toHaveBeenCalledTimes(1)
   })
 
+  it('resizes when the shell changes the chart container width and disconnects on unmount', async () => {
+    let notify!: () => void
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { notify = callback }
+      observe = observe
+      disconnect = disconnect
+    })
+    await render([{ code: 'TW', count: 3 }])
+    expect(observe).toHaveBeenCalledWith(wrapper.get('[data-testid="globe-chart"]').element)
+
+    notify()
+    expect(resize).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    notify()
+    expect(resize).toHaveBeenCalledTimes(1)
+  })
+
   it('listIsKeyboardReachable: the scrollable ordered list takes focus once, its items are plain list items, the chart has a text label', async () => {
     setMessages({ 'dashboardStr.globeLabel': 'Requests by country: {0}' })
     await render([{ code: 'TW', count: 3 }, { code: 'US', count: 1 }])

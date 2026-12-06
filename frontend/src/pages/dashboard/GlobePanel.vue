@@ -56,6 +56,7 @@ const chartEl = ref<HTMLElement | null>(null)
 // 退回排行後不再重試（同一個元件實例內）；重新掛載時才會再試
 const fallback = ref(false)
 let chart: EChartsType | null = null
+let sizeObserver: ResizeObserver | null = null
 let alive = true
 let drawSeq = 0
 
@@ -84,6 +85,8 @@ const summary = computed(() =>
 )
 
 function disposeChart(): void {
+  sizeObserver?.disconnect()
+  sizeObserver = null
   const current = chart
   chart = null
   current?.dispose()
@@ -116,6 +119,10 @@ async function draw(): Promise<void> {
     if (!chart) {
       if (!document.createElement('canvas').getContext('2d')) throw new Error('Canvas unavailable')
       chart = init(el, undefined, { renderer: 'canvas' })
+      if (typeof ResizeObserver !== 'undefined') {
+        sizeObserver = new ResizeObserver(onResize)
+        sizeObserver.observe(el)
+      }
     }
     const data = ranked.value.filter(c => codes.has(c.code)).map(c => ({ name: c.code, value: c.count }))
     chart.setOption({
@@ -250,10 +257,8 @@ onBeforeUnmount(() => {
   border-radius: 4px;
 }
 /* The shell inspector occupies the last 48px of the viewport when scrolled. */
-@media (max-width: 900px) {
-  :global(body[data-admin-shell=active] .globe-panel .rank-list) {
-    padding-inline-end: 48px;
-  }
+:global(body[data-admin-shell=active] .globe-panel .rank-list) {
+  padding-inline-end: max(0px, calc(48px - var(--admin-shell-right, 0px)));
 }
 .rank-list:focus-visible {
   outline: 2px solid #1e9fff;
