@@ -89,13 +89,13 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Layout class="shell-layout">
-    <ShellHeader :data="data" :compact="isNarrow" :style="{ background: token.colorBgContainer }" @toggle-left="openLeft" @toggle-right="openRight" />
-    <LayoutSider v-if="!isMobile" class="shell-left" theme="light" :width="200" :collapsed-width="64" :collapsed="leftCollapsed" :trigger="null">
-      <ShellMenu :groups="data.groups" :active-path="activePath" :collapsed="leftCollapsed" :local-type="localType" />
+    <ShellHeader :data="data" :compact="isNarrow" :left-open="isMobile ? leftDrawerOpen : !leftCollapsed" :style="{ background: token.colorBgContainer }" @toggle-left="openLeft" @toggle-right="openRight" />
+    <LayoutSider v-if="!isMobile && !leftCollapsed" class="shell-left" theme="light" :width="200" :trigger="null">
+      <ShellMenu :groups="data.groups" :active-path="activePath" :local-type="localType" />
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </LayoutSider>
-    <Drawer v-else :open="leftDrawerOpen" placement="left" :width="'min(300px, 100vw)'" :title="t('commonStr.mainNav')" :get-container="false" :keyboard="true" @close="closeLeft">
-      <ShellMenu :groups="data.groups" :active-path="activePath" :collapsed="false" :local-type="localType" />
+    <Drawer v-if="isMobile" :open="leftDrawerOpen" placement="left" :width="'min(300px, 100vw)'" :title="t('commonStr.mainNav')" :get-container="false" :keyboard="true" @close="closeLeft">
+      <ShellMenu :groups="data.groups" :active-path="activePath" :local-type="localType" />
       <span v-if="localTypeError" role="alert">{{ t('shellStr.loadError') }} <button type="button" @click="reloadLocalType">{{ t('shellStr.retry') }}</button></span>
     </Drawer>
     <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPanel :ctx="data.ctx" /></LayoutSider>
