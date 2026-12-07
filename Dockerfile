@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.25
 ENV LANG=zh_TW.UTF-8 \
     TZ=Asia/Taipei \
     JVM_XMX=256m \
