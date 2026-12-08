@@ -100,6 +100,15 @@ class GeoLookupTest {
 		}
 	}
 
+	/**
+	 * 把修改時間設成整秒並回傳實際存下的值（E-508）。有些檔案系統設定修改時間只保留到秒
+	 * （例如 Docker Desktop 從 macOS 掛載的目錄），用毫秒的原值設回去會變成另一個時間，快取就判定檔案換了。
+	 */
+	private static long wholeSecondMtime(File file) {
+		assertTrue(file.setLastModified(file.lastModified() / 1000 * 1000 - 60_000));
+		return file.lastModified();
+	}
+
 	private void writeCountry(String code) throws Exception {
 		ByteArrayOutputStream country = new ByteArrayOutputStream();
 		map(country, 1);
@@ -134,7 +143,7 @@ class GeoLookupTest {
 	void readerIsReusedUntilModifiedTimeChanges() throws Exception {
 		writeCountry("TW");
 		File file = tmp.resolve("GeoLite2-Country.mmdb").toFile();
-		long mtime = file.lastModified();
+		long mtime = wholeSecondMtime(file);
 		GeoLookup geo = new GeoLookup();
 		geo.dir = tmp.toString();
 		try {
