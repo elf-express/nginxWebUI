@@ -52,5 +52,5 @@ jobs:
           # Read/Glob/Grep 讓審查能讀 checkout 下來的檔案;被擋的工具呼叫也會耗掉回合數
           claude_args: >-
             --max-turns 30
-            --model claude-sonnet-4-6
+            --model claude-sonnet-5-5
             --allowedTools "Read,Glob,Grep,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
