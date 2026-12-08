@@ -1,5 +1,8 @@
 package com.cym.service;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -10,7 +13,11 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
+import javax.sql.DataSource;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,6 +31,7 @@ import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.sqlhelper.utils.SqlUtils;
 import com.cym.sqlhelper.utils.TableUtils;
+import com.zaxxer.hikari.util.DriverDataSource;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -50,6 +58,8 @@ public final class WafDatabaseFixture implements AutoCloseable {
 	private final String adminUrl;
 	private final String username;
 	private final String password;
+	private CountingPool restricted;
+	private final DataSourceEmbed embed = new DataSourceEmbed();
 	private final String oldSuffix;
 	private final String oldOrderType;
 	private final String oldLimitScript;
@@ -66,7 +76,6 @@ public final class WafDatabaseFixture implements AutoCloseable {
 		this.oldSuffix = oldSuffix;
 		this.oldOrderType = oldOrderType;
 		this.oldLimitScript = oldLimitScript;
-		DataSourceEmbed embed = new DataSourceEmbed();
 		embed.setDataSource(dataSource);
 		jdbcTemplate = new JdbcTemplate();
 		ReflectUtil.setFieldValue(jdbcTemplate, "dataSourceEmbed", embed);
@@ -132,6 +141,7 @@ public final class WafDatabaseFixture implements AutoCloseable {
 					SQLConstants.ORDER_TYPE_INT = "BIGINT";
 					SQLConstants.LIMIT_SCRIPT = " LIMIT {limit} offset {offset}";
 				} else {
+					config.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
 					config.setDriverClassName("com.mysql.cj.jdbc.Driver");
 					config.setCatalog(namespace);
 					SQLConstants.SUFFIX = "`";
@@ -141,7 +151,7 @@ public final class WafDatabaseFixture implements AutoCloseable {
 			}
 			default -> throw new IllegalArgumentException("Unsupported WAF_TEST_DATABASE_TYPE: " + type);
 			}
-			dataSource = new HikariDataSource(config);
+			dataSource = new CountingPool(config);
 			return new WafDatabaseFixture(type, dataSource, sqliteFile, namespace, adminUrl, username, password, oldSuffix,
 					oldOrderType, oldLimitScript);
 		} catch (Exception | Error ex) {
@@ -157,6 +167,139 @@ public final class WafDatabaseFixture implements AutoCloseable {
 			SQLConstants.LIMIT_SCRIPT = oldLimitScript;
 			throw ex;
 		}
+	}
+
+	/** Trace beneath Hikari: connections observed here are real physical sessions, including after eviction. */
+	interface Observer {
+		void before(Connection physical, String operation, String sql, int hostBinds) throws SQLException;
+	}
+
+	private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
+		try {
+			return method.invoke(target, args);
+		} catch (InvocationTargetException e) {
+			throw e.getCause();
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {
+		return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler);
+	}
+
+	private static final class CountingPool extends HikariDataSource {
+		final AtomicLong borrows = new AtomicLong();
+		volatile Observer observer;
+		volatile long borrowedAt;
+
+		CountingPool(HikariConfig config) {
+			DriverDataSource driver = new DriverDataSource(config.getJdbcUrl(), config.getDriverClassName(),
+					new Properties(), config.getUsername(), config.getPassword());
+			setDataSource(proxy(DataSource.class, (p, m, args) -> {
+				Object value = invoke(driver, m, args);
+				return value instanceof Connection c ? observed(c) : value;
+			}));
+			setMaximumPoolSize(1);
+			setConnectionTimeout(config.getConnectionTimeout());
+			setSchema(config.getSchema());
+			setCatalog(config.getCatalog());
+			if (config.getTransactionIsolation() != null) setTransactionIsolation(config.getTransactionIsolation());
+		}
+
+		private Connection observed(Connection c) {
+			return proxy(Connection.class, (p, method, args) -> {
+				Observer current = observer;
+				if (current != null) current.before(c, method.getName(), "", 0);
+				Object value = invoke(c, method, args);
+				if (current == null || !(value instanceof Statement s)) return value;
+				String prepared = args != null && args.length > 0 && args[0] instanceof String q ? q : "";
+				Map<Integer, Integer> hostParams = new HashMap<>();
+				Class<?> statementType = s instanceof PreparedStatement ? PreparedStatement.class : Statement.class;
+				return proxy(statementType,
+						(unused, called, arguments) -> {
+					String name = called.getName();
+					if (name.equals("cancel")) current.before(c, name, "", 0);
+					if (name.startsWith("set") && arguments != null && arguments.length >= 2 && arguments[0] instanceof Integer i) {
+						int hosts = arguments[1] instanceof String str && str.endsWith(".example.test") ? 1 : 0;
+						if (arguments[1] instanceof java.sql.Array array) hosts = ((Object[]) array.getArray()).length;
+						hostParams.put(i, hosts);
+					}
+					if (name.startsWith("execute")) {
+						String sql = arguments != null && arguments.length > 0 && arguments[0] instanceof String q ? q : prepared;
+						current.before(c, name, sql.toLowerCase(Locale.ROOT),
+								hostParams.values().stream().mapToInt(Integer::intValue).sum());
+					}
+					return invoke(s, called, arguments);
+				});
+			});
+		}
+
+		@Override
+		public Connection getConnection() throws SQLException {
+			Connection connection = super.getConnection();
+			borrowedAt = System.nanoTime();
+			borrows.incrementAndGet();
+			return connection;
+		}
+	}
+
+	private CountingPool activePool() {
+		return restricted == null ? (CountingPool) dataSource : restricted;
+	}
+
+	void awaitWaiters(int count) throws InterruptedException {
+		long start = System.nanoTime();
+		while (activePool().getHikariPoolMXBean().getThreadsAwaitingConnection() < count) {
+			if (System.nanoTime() - start > 2_000_000_000L) throw new AssertionError("Expected queued borrowers: " + count);
+			Thread.sleep(10);
+		}
+	}
+
+	long borrowedAt() {
+		return activePool().borrowedAt;
+	}
+
+	long borrows() {
+		return activePool().borrows.get();
+	}
+
+	void observe(Observer observer) {
+		activePool().observer = observer;
+	}
+
+	void useRestrictedAccount() throws SQLException {
+		String user = require("WAF_TEST_NOTMP_USERNAME");
+		if (!user.matches("[a-z][a-z0-9_]{0,30}")) throw new IllegalArgumentException("Invalid test role");
+		HikariConfig cfg = new HikariConfig();
+		cfg.setJdbcUrl(adminUrl);
+		cfg.setUsername(user);
+		cfg.setPassword(require("WAF_TEST_NOTMP_PASSWORD"));
+		cfg.setConnectionTimeout(30_000);
+		if (type.equals("postgresql")) {
+			execute("GRANT USAGE ON SCHEMA " + namespace + " TO " + user);
+			execute("GRANT SELECT ON ALL TABLES IN SCHEMA " + namespace + " TO " + user);
+			cfg.setDriverClassName("org.postgresql.Driver");
+			cfg.setSchema(namespace);
+		} else {
+			execute("GRANT SELECT ON `" + namespace + "`.* TO '" + user + "'@'%'");
+			// Connect to the isolated catalog at handshake. The restricted account cannot open the admin URL's mysql database.
+			java.net.URI uri = java.net.URI.create(adminUrl.substring("jdbc:".length()));
+			cfg.setJdbcUrl("jdbc:mysql://" + uri.getRawAuthority() + "/" + namespace
+					+ (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+			cfg.setDriverClassName("com.mysql.cj.jdbc.Driver");
+			cfg.setCatalog(namespace);
+			cfg.setTransactionIsolation("TRANSACTION_READ_COMMITTED");
+		}
+		restricted = new CountingPool(cfg);
+		embed.setDataSource(restricted);
+	}
+
+	Connection writer() throws SQLException {
+		Connection c = sqliteFile != null ? DriverManager.getConnection("jdbc:sqlite:" + sqliteFile.toAbsolutePath())
+				: DriverManager.getConnection(adminUrl, username, password);
+		if (type.equals("postgresql")) c.setSchema(namespace);
+		if (type.equals("mysql")) c.setCatalog(namespace);
+		return c;
 	}
 
 	private static String require(String name) {
@@ -281,6 +424,7 @@ public final class WafDatabaseFixture implements AutoCloseable {
 	@Override
 	public void close() {
 		try {
+			if (restricted != null) restricted.close();
 			dataSource.close();
 			dropNamespace(type, namespace, adminUrl, username, password);
 			if (sqliteFile != null) {

@@ -46,9 +46,7 @@ class WafEventServiceTest {
 		service = new WafEventService();
 		service.sqlHelper = sql;
 		service.countryOf = ip -> "TW";
-		service.distinctHosts = from -> sql.findPropertiesByQuery(
-				from == null ? new ConditionAndWrapper().isNotNull("host") : new ConditionAndWrapper().isNotNull("host").gte("eventTime", from),
-				WafEvent.class, "host");
+
 		service.limitedEvents = (c, sort, limit) -> {
 			Page<WafEvent> page = new Page<>();
 			page.setCurr(1);
@@ -246,11 +244,16 @@ class WafEventServiceTest {
 	}
 
 	@Test
-	void filtersBySiteWithNginxServerSelection() {
-		seed();
-		assertEquals(List.of("198.51.100.9"), ips(list("s-shop", null, null, null, null)));
-		assertEquals(List.of("198.51.100.10"), ips(list("s-blog", null, null, null, null)));
-		assertEquals(0, list("missing", null, null, null, null).count());
+	void filtersBySiteWithNginxServerSelection() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", "shop.example.test");
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", BLOG);
+			assertEquals(List.of("198.51.100.9"), ips(list("s-shop", null, null, null, null)));
+			assertEquals(List.of("198.51.100.10"), ips(list("s-blog", null, null, null, null)));
+			assertEquals(0, list("missing", null, null, null, null).count());
+		}
 	}
 
 	@Test
@@ -325,26 +328,30 @@ class WafEventServiceTest {
 		assertEquals(1200, sql.findAll(WafEventRule.class).size());
 	}
 
-	/** 站台的 host 超過一個分塊時以 OR 串起各塊的 IN */
 	@Test
-	void siteFilterWorksWithMoreHostsThanOneChunk() {
-		server("s-wild", "*.wild.test");
-		JSONObject[] alerts = new JSONObject[600];
-		for (int i = 0; i < alerts.length; i++) {
-			alerts[i] = vpatch(1000 + i, "198.51.100.9", AT.minusSeconds(i), "h" + i + ".wild.test");
+	void siteFilterWorksWithMoreHostsThanOneChunk() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			WafSiteQueryIntegrationTest.seed(f, 1, 600);
+			f.insertEvent("601", "blog", String.valueOf(NOW), "127.0.0.1", "h.other.test");
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			servers.clear();
+			servers.addAll(WafSiteQueryIntegrationTest.SITES);
+			assertEquals(600, list("target", null, null, null, null).count());
+			assertEquals(1, list("default", null, null, null, null).count());
 		}
-		service.store(hits(array(alerts)));
-		seed();
-		assertEquals(600, list("s-wild", null, null, null, null).count());
-		assertEquals(1, list("s-blog", null, null, null, null).count());
 	}
 
 	@Test
-	void siteHostsOnlyComeFromTheRequestedPeriod() {
-		service.store(hits(array(vpatch(1, "198.51.100.9", AT.minusSeconds(5 * 86400), "old.wild.test"))));
-		server("s-wild", "*.wild.test");
-		assertEquals(1, list("s-wild", null, null, null, 30).count());
-		assertEquals(0, list("s-wild", null, null, null, 1).count());
+	void siteHostsOnlyComeFromTheRequestedPeriod() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			f.insertEvent("1", "old", String.valueOf(NOW - 5 * WafEventService.DAY_MS), "127.0.0.1", "old.wild.test");
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			server("s-wild", "*.wild.test");
+			assertEquals(1, list("s-wild", null, null, null, 30).count());
+			assertEquals(0, list("s-wild", null, null, null, 1).count());
+		}
 	}
 
 	@Test

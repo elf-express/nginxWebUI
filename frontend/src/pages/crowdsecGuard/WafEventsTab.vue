@@ -185,6 +185,7 @@ onMounted(async () => {
     </div>
     <Alert v-if="error" type="error" show-icon :message="error" class="waf-error" />
     <Table
+      v-else
       class="waf-table"
       :columns="columns"
       :data-source="data?.records ?? []"

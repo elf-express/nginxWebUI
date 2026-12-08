@@ -1,5 +1,7 @@
 package com.cym.sqlhelper.config;
 
+import java.sql.Connection;
+
 import com.cym.config.SQLConstants;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -74,6 +76,11 @@ public class DataSourceEmbed {
 			dbConfig.setDriverClassName("org.postgresql.Driver");
 			dataSource = new HikariDataSource(dbConfig);
 		}
+	}
+
+	/** Discard a session whose temporary table or transaction could not be cleaned up. */
+	public void evict(Connection connection) {
+		dataSource.evictConnection(connection);
 	}
 
 	public HikariDataSource getDataSource() {
