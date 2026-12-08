@@ -285,6 +285,10 @@ class HttpServerSelectorTest {
 		add("both", "~^(?<sub_domain>[a-z]+)-(?<subU5Fdomain>[0-9]+)\\.example\\.biz$");
 		assertEquals("both", select("ab-12.example.biz"));
 		assertEquals("(?<subUU5Fdomain>x)\\k<subU5Fdomain>", HttpServerSelector.javaGroupNames("(?<subU5Fdomain>x)\\k<sub_domain>"));
+		// E-504：PCRE (?P< 寫法同樣不撞名，反向參考各自對到自己的群組
+		add("pboth", "~^(?P<sub_domain>[a-z]+)-(?P<subU5Fdomain>[0-9]+)-(?P=sub_domain)-(?P=subU5Fdomain)\\.example\\.app$");
+		assertEquals("pboth", select("ab-12-ab-12.example.app"));
+		assertEquals("first", select("ab-12-12-ab.example.app"));
 		// 往回看（lookbehind）不是具名群組，不能被改寫
 		assertEquals("(?<=a)b(?<!c)", HttpServerSelector.javaGroupNames("(?<=a)b(?<!c)"));
 	}
