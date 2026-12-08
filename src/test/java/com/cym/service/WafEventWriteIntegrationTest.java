@@ -230,8 +230,8 @@ class WafEventWriteIntegrationTest {
 			assertEquals(10, rig.lapi.alertQueries.size());
 			// 前九頁：每頁 500 筆，最舊那一秒還沒封閉；已封閉的請求都在、兩筆 alert 都併進同一個事件
 			long committed = count(rig.fixture, "SELECT COUNT(*) FROM waf_event");
-			System.out.println("[E-501] page-10 failure: committed events=" + committed);
-			assertTrue(committed >= 2_150 && committed < 2_250, String.valueOf(committed));
+			// 這組資料固定：前九頁（每頁從上一頁最舊那一秒重拉）封閉到第 216 秒為止，每秒 10 個請求
+			assertEquals(2_160, committed);
 			assertEquals(committed * 2, count(rig.fixture, "SELECT COUNT(*) FROM waf_event_rule"));
 			assertNull(rig.settings.get(WafEventSyncService.KEY_SYNCED_UNTIL));
 			assertEquals("crowdsec_error", rig.settings.get(WafEventSyncService.KEY_LAST_ERROR));
@@ -370,5 +370,205 @@ class WafEventWriteIntegrationTest {
 			assertEquals(rounds * 2L, count(fixture, "SELECT COUNT(*) FROM waf_event_rule"));
 			assertTrue(settingReads.get() > 0);
 		}
+	}
+
+	// ---- 驗收：完整同步的吞吐、DML、交易提交與 heap 峰值 ----
+
+	/** JDBC 計數：DML 筆數（batch 依列數）、提交次數（明確 commit 加上 autocommit 下的每個 DML 敘述）、rollback 次數 */
+	static final class JdbcCounters {
+		final AtomicInteger dml = new AtomicInteger();
+		final AtomicInteger commits = new AtomicInteger();
+		final AtomicInteger rollbacks = new AtomicInteger();
+
+		@Override
+		public String toString() {
+			return "dml=" + dml + " commits=" + commits + " rollbacks=" + rollbacks;
+		}
+	}
+
+	private static boolean isDml(String sql) {
+		String head = sql.stripLeading().toUpperCase(java.util.Locale.ROOT);
+		return head.startsWith("INSERT") || head.startsWith("UPDATE") || head.startsWith("DELETE");
+	}
+
+	/** 只換掉連線，計數後原樣交給真正的連線 */
+	static JdbcTemplate countingJdbcTemplate(HikariDataSource real, JdbcCounters counters) {
+		DataSourceEmbed embed = new DataSourceEmbed();
+		embed.setDataSource(new HikariDataSource() {
+			@Override
+			public Connection getConnection() throws SQLException {
+				Connection c = real.getConnection();
+				return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (p, m, a) -> {
+					switch (m.getName()) {
+					case "commit" -> counters.commits.incrementAndGet();
+					case "rollback" -> counters.rollbacks.incrementAndGet();
+					default -> {
+					}
+					}
+					Object result = invoke(c, m, a);
+					if (m.getName().equals("prepareStatement") && a != null && a[0] instanceof String sql && isDml(sql)) {
+						java.sql.PreparedStatement ps = (java.sql.PreparedStatement) result;
+						int[] pending = { 0 };
+						return Proxy.newProxyInstance(java.sql.PreparedStatement.class.getClassLoader(),
+								new Class<?>[] { java.sql.PreparedStatement.class }, (sp, sm, sa) -> {
+									switch (sm.getName()) {
+									case "addBatch" -> pending[0]++;
+									case "executeBatch" -> {
+										counters.dml.addAndGet(pending[0]);
+										pending[0] = 0;
+										if (c.getAutoCommit()) {
+											counters.commits.incrementAndGet();
+										}
+									}
+									case "executeUpdate", "execute", "executeLargeUpdate" -> {
+										counters.dml.incrementAndGet();
+										if (c.getAutoCommit()) {
+											counters.commits.incrementAndGet();
+										}
+									}
+									default -> {
+									}
+									}
+									return invoke(ps, sm, sa);
+								});
+					}
+					return result;
+				});
+			}
+		});
+		JdbcTemplate jdbc = new JdbcTemplate();
+		ReflectUtil.setFieldValue(jdbc, "dataSourceEmbed", embed);
+		return jdbc;
+	}
+
+	/** 這個 rig 所有的資料庫存取都經過計數 */
+	static JdbcCounters count(SyncRig rig) {
+		JdbcCounters counters = new JdbcCounters();
+		JdbcTemplate counting = countingJdbcTemplate(rig.fixture.dataSource, counters);
+		ReflectUtil.setFieldValue(rig.fixture.sqlHelper, "jdbcTemplate", counting);
+		rig.events.jdbcTemplate = counting;
+		ReflectUtil.setFieldValue(rig.settings, "jdbcTemplate", counting);
+		return counters;
+	}
+
+	static void resetHeapPeak() {
+		System.gc();
+		for (java.lang.management.MemoryPoolMXBean pool : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
+			if (pool.getType() == java.lang.management.MemoryType.HEAP) {
+				pool.resetPeakUsage();
+			}
+		}
+	}
+
+	static long heapPeakMb() {
+		long bytes = 0;
+		for (java.lang.management.MemoryPoolMXBean pool : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
+			if (pool.getType() == java.lang.management.MemoryType.HEAP) {
+				bytes += pool.getPeakUsage().getUsed();
+			}
+		}
+		return bytes / (1024 * 1024);
+	}
+
+	/** 同機基線（毫秒）：WAF_TEST_BASELINE_MS 優先，沒有時用 E-409 的參考值 */
+	static long baselineMs(long reference) {
+		String v = System.getenv("WAF_TEST_BASELINE_MS");
+		return v == null || v.isBlank() ? reference : Long.parseLong(v.trim());
+	}
+
+	static void report(String line) {
+		System.out.println("[E-501] " + line);
+	}
+
+	/** 三輪中位數 */
+	static long median(List<Long> samples) {
+		List<Long> sorted = new ArrayList<>(samples);
+		sorted.sort(null);
+		return sorted.get(sorted.size() / 2);
+	}
+
+	/**
+	 * 驗收：50,000 筆 alert（25,000 個請求、約 105 頁）完整同步三輪，每輪一個新的隔離庫。
+	 * 中位數 ≤ 同機基線 60%；WAF 交易提交 ≤ 200 次；事件與規則筆數正確。記錄 DML、提交、rollback 與 heap 峰值。
+	 */
+	@Test
+	@EnabledIfEnvironmentVariable(named = "WAF_TEST_ACCEPTANCE", matches = "1")
+	void fiftyThousandAlertSyncMeetsThroughputThreshold() throws Exception {
+		long now = Instant.parse("2026-10-24T03:00:00Z").toEpochMilli();
+		List<Long> samples = new ArrayList<>();
+		String type = null;
+		for (int run = 1; run <= 3; run++) {
+			try (SyncRig rig = new SyncRig(tmp, now)) {
+				type = rig.fixture.type;
+				rig.seed(25_000, 10, now - 60_000);
+				JdbcCounters counters = count(rig);
+				resetHeapPeak();
+				long t0 = System.nanoTime();
+				WafEventSyncService.SyncResult r = rig.sync.sync(now);
+				long ms = (System.nanoTime() - t0) / 1_000_000;
+				samples.add(ms);
+				long events = count(rig.fixture, "SELECT COUNT(*) FROM waf_event");
+				long rules = count(rig.fixture, "SELECT COUNT(*) FROM waf_event_rule");
+				report(type + " 50k run " + run + ": " + ms + " ms, outcome=" + r.outcome() + " added=" + r.added() + " pages=" + rig.pages
+						+ " " + counters + " heapPeak=" + heapPeakMb() + "MB events=" + events + " rules=" + rules);
+				assertEquals(WafEventSyncService.OK, r.outcome());
+				assertEquals(25_000, r.added());
+				assertEquals(25_000, events);
+				assertEquals(50_000, rules);
+				assertTrue(counters.commits.get() <= 200, counters.toString());
+			}
+		}
+		long reference = switch (type) {
+		case "postgresql" -> 46_410;
+		case "mysql" -> 132_820;
+		default -> 17_290;
+		};
+		long baseline = baselineMs(reference);
+		long median = median(samples);
+		report(type + " 50k median " + median + " ms of " + samples + ", baseline " + baseline + " ms, ratio "
+				+ String.format("%.3f", median / (double) baseline));
+		assertTrue(median <= baseline * 0.6, median + " ms > 60% of " + baseline + " ms");
+	}
+
+	/**
+	 * 驗收（E-409 的 Windows SQLite 1,000 筆口徑）：1,000 筆 alert（500 個請求）同步，第二頁故障後重試完成；
+	 * 計時含失敗與重試兩次同步。三輪中位數 ≤ 基線 60%（WAF_TEST_BASELINE_MS，沒有時用 E-409 Windows 參考 10.90 秒）。
+	 * Windows 磁碟與 Docker tmpfs 的數字各自比較，不混用。
+	 */
+	@Test
+	@EnabledIfEnvironmentVariable(named = "WAF_TEST_ACCEPTANCE", matches = "1")
+	void windowsSqliteThousandAlertResyncMeetsThreshold() throws Exception {
+		long now = Instant.parse("2026-10-24T03:00:00Z").toEpochMilli();
+		List<Long> samples = new ArrayList<>();
+		String type = null;
+		for (int run = 1; run <= 3; run++) {
+			try (SyncRig rig = new SyncRig(tmp, now)) {
+				type = rig.fixture.type;
+				rig.seed(500, 10, now - 60_000);
+				JdbcCounters counters = count(rig);
+				resetHeapPeak();
+				long t0 = System.nanoTime();
+				rig.failPage = 2;
+				WafEventSyncService.SyncResult failed = rig.sync.sync(now);
+				rig.failPage = 0;
+				rig.lapi.alertsStatus = 0;
+				rig.now += 60_000;
+				WafEventSyncService.SyncResult r = rig.sync.sync(rig.now);
+				long ms = (System.nanoTime() - t0) / 1_000_000;
+				samples.add(ms);
+				long events = count(rig.fixture, "SELECT COUNT(*) FROM waf_event");
+				report(type + " 1k resync run " + run + " (" + System.getProperty("os.name") + "): " + ms + " ms, first=" + failed.outcome()
+						+ " retry=" + r.outcome() + " " + counters + " heapPeak=" + heapPeakMb() + "MB events=" + events);
+				assertEquals(WafEventSyncService.FAILED, failed.outcome());
+				assertEquals(WafEventSyncService.OK, r.outcome());
+				assertEquals(500, events);
+				assertEquals(1_000, count(rig.fixture, "SELECT COUNT(*) FROM waf_event_rule"));
+			}
+		}
+		long baseline = baselineMs(10_900);
+		long median = median(samples);
+		report(type + " 1k resync median " + median + " ms of " + samples + ", baseline " + baseline + " ms, ratio "
+				+ String.format("%.3f", median / (double) baseline));
+		assertTrue(median <= baseline * 0.6, median + " ms > 60% of " + baseline + " ms");
 	}
 }

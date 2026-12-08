@@ -371,3 +371,197 @@ test.describe('WAF 事件分頁（假 LAPI）', () => {
     expect(cdn).toEqual([]);
   });
 });
+
+// ---------- 後面的頁失敗時保留已提交的事件（E-501） ----------
+
+const RETRY_PORT = 18087;
+const RETRY_BASE = `http://localhost:${RETRY_PORT}`;
+const RETRY_DATA_DIR = path.join(__dirname, 'test-data', 'waf-retry').replace(/\\/g, '/');
+const RETRY_REQUESTS = 600;
+const SYNC_FAILED = /同步失敗|同步失败|sync failed/;
+
+// 600 個請求、各一筆 vpatch 加一筆同一秒的 CRS 930130（共 1,200 筆 alert，每個請求一秒），新到舊
+function pagedAlerts() {
+  const newest = Date.now() - 2 * 60 * 1000;
+  const alerts = [];
+  for (let r = 0; r < RETRY_REQUESTS; r++) {
+    const ip = `198.18.${Math.floor(r / 250)}.${(r % 250) + 1}`;
+    const at = newest - r * 1000;
+    alerts.push(alert(10000 + r, 'waf', `WAF block: crowdsecurity/vpatch-env-access from ${ip} (127.0.0.1)`, ip, at,
+      meta('msg', list('Detect access to .env files'), 'method', list('GET'), 'target_uri', list('/.env'),
+        'name', list('crowdsecurity/vpatch-env-access'), 'user_agent', list(UA)),
+      [event('crowdsecurity/vpatch-env-access', 'Detect access to .env files', '/.env', 'retry.e2e.test')]));
+    alerts.push(alert(20000 + r, 'waf', `WAF out-of-band match: anomaly score out-of-band: lfi: 5, anomaly: 5,  from ${ip} (127.0.0.1)`, ip, at,
+      meta('method', list('GET'), 'target_uri', list('/.env'), 'name', list('native_rule:930130'), 'user_agent', list(UA)),
+      [event('native_rule:930130', 'Restricted File Access Attempt', '/.env', 'retry.e2e.test')]));
+  }
+  return alerts;
+}
+
+// 依 until（秒）分頁、每頁最多 limit 筆；failing 時帶 until 的請求（第二頁起）回 500
+function startPagingLapi(alerts) {
+  const state = { failing: true, server: null };
+  const tokens = new Set();
+  state.server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const send = (code, body) => {
+        res.writeHead(code, { 'Content-Type': 'application/json' });
+        res.end(typeof body === 'string' ? body : JSON.stringify(body));
+      };
+      if (url.pathname === '/v1/watchers/login') {
+        const token = crypto.randomBytes(8).toString('hex');
+        tokens.add(token);
+        return send(200, { code: 200, expire: '2099-01-01T00:00:00Z', token });
+      }
+      if (url.pathname === '/v1/alerts') {
+        if (!tokens.has(String(req.headers.authorization || '').replace(/^Bearer /, ''))) {
+          return send(401, { message: 'Token is expired' });
+        }
+        const limit = Number(url.searchParams.get('limit') || 500);
+        if (limit === 1) {
+          return send(200, '[]');
+        }
+        const until = url.searchParams.get('until');
+        if (until && state.failing) {
+          return send(500, { message: 'error' });
+        }
+        const cutoff = until ? Date.now() - parseInt(until, 10) * 1000 : Infinity;
+        return send(200, alerts.filter((a) => Date.parse(a.created_at) <= cutoff).slice(0, limit));
+      }
+      if (url.pathname === '/v1/decisions') {
+        return send(200, 'null');
+      }
+      return send(404, { message: 'not found' });
+    });
+  });
+  return new Promise((resolve) => state.server.listen(0, '127.0.0.1', () => resolve(state)));
+}
+
+const SYNC_BUSY = /同步進行中|同步进行中|already running/;
+
+// 按「立即同步」直到看到預期的訊息；背景排程正在同步時畫面回「進行中」，稍後再按
+async function syncFromPage(page, app, expected) {
+  await expect(async () => {
+    const notices = page.locator('.ant-message-notice');
+    const before = await notices.count();
+    await app.getByRole('button', { name: SYNC_NOW }).click();
+    await expect(notices).toHaveCount(before + 1, { timeout: 15000 });
+    const text = await notices.last().innerText();
+    expect(text).not.toMatch(SYNC_BUSY);
+    expect(text).toMatch(expected);
+  }).toPass({ timeout: 60000, intervals: [2000] });
+}
+
+// 事件總數與規則總數（每頁 200 筆翻完）
+async function wafTotals(page) {
+  let events = 0;
+  let rules = 0;
+  for (let p = 1; ; p++) {
+    const obj = await api(page, `/adminPage/crowdsecGuard/waf/events?page=${p}&limit=200`);
+    events += obj.records.length;
+    rules += obj.records.reduce((n, r) => n + r.rules.length, 0);
+    if (obj.records.length < 200) {
+      return { count: obj.count, events, rules };
+    }
+  }
+}
+
+test.describe('WAF 事件分頁（後面的頁失敗與重試）', () => {
+  let lapi = null;
+  let proc = null;
+  let context = null;
+  let page = null;
+
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(180000);
+    lapi = await startPagingLapi(pagedAlerts());
+    fs.rmSync(RETRY_DATA_DIR, { recursive: true, force: true });
+    fs.mkdirSync(RETRY_DATA_DIR, { recursive: true });
+    const javaBin = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
+    proc = spawn(javaBin, [
+      '-jar',
+      '-Dfile.encoding=UTF-8',
+      JAR_PATH,
+      `--server.port=${RETRY_PORT}`,
+      `--project.home=${RETRY_DATA_DIR}/`,
+      `--init.admin=${TEST_ADMIN}`,
+      `--init.pass=${TEST_PASS}`,
+      `--project.testCaptcha=${TEST_CAPTCHA}`,
+      '--project.skipSeedFetch=true',
+      '--project.skipGeoipFetch=true',
+      '--project.skipKillSelf=true',
+    ], {
+      cwd: PROJECT_ROOT,
+      stdio: 'pipe',
+      env: {
+        ...process.env,
+        CROWDSEC_LAPI_URL: `http://127.0.0.1:${lapi.server.address().port}`,
+        CROWDSEC_MACHINE_PASSWORD: MACHINE_PASSWORD,
+        CROWDSEC_BOUNCER_KEY: BOUNCER_KEY,
+      },
+    });
+    proc.stdout.on('data', () => {});
+    proc.stderr.on('data', () => {});
+    await waitForReady(RETRY_BASE);
+    context = await browser.newContext({ baseURL: RETRY_BASE });
+    page = await context.newPage();
+    await login(page);
+  });
+
+  test.afterAll(async () => {
+    if (context) {
+      await context.close();
+    }
+    if (proc) {
+      if (process.platform === 'win32') {
+        try {
+          execFileSync('taskkill', ['/F', '/PID', String(proc.pid), '/T'], { stdio: 'ignore' });
+        } catch (e) {
+          // 已經自己結束了
+        }
+      } else {
+        proc.kill('SIGTERM');
+      }
+      proc = null;
+    }
+    if (lapi) {
+      lapi.server.close();
+    }
+    try {
+      fs.rmSync(RETRY_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (e) {
+      console.warn(`清除 ${RETRY_DATA_DIR} 失敗（不影響測試結果）：${e.message}`);
+    }
+  });
+
+  test('第二頁失敗時畫面列出已提交的事件；恢復後重試補齊，事件與規則數量正確', async () => {
+    test.setTimeout(120000);
+    // 背景排程（每分鐘第 30 秒）也可能先同步一次；不論誰先跑，結果都相同
+    const app = await openWafTab(page);
+    await syncFromPage(page, app, SYNC_FAILED);
+    // 第一頁 500 筆 alert = 250 個請求；最舊那一秒等下一頁才封閉，已提交 249 個事件、每個兩條規則
+    const rows = app.locator('.waf-table tbody tr.ant-table-row');
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first()).toContainText('198.18.0.1');
+    const partial = await wafTotals(page);
+    expect(partial).toEqual({ count: 249, events: 249, rules: 498 });
+    const failedStatus = await api(page, '/adminPage/crowdsecGuard/waf/status');
+    expect(failedStatus.syncedUntil ?? null).toBeNull();
+    expect(failedStatus.lastError).toBe('crowdsec_error');
+
+    lapi.failing = false;
+    await syncFromPage(page, app, /同步完成|Sync done/);
+    await expect.poll(async () => (await wafTotals(page)).count, { timeout: 30000 }).toBe(RETRY_REQUESTS);
+    expect(await wafTotals(page)).toEqual({ count: RETRY_REQUESTS, events: RETRY_REQUESTS, rules: 2 * RETRY_REQUESTS });
+    const okStatus = await api(page, '/adminPage/crowdsecGuard/waf/status');
+    expect(okStatus.syncedUntil).not.toBeNull();
+    expect(okStatus.lastError ?? null).toBeNull();
+    // 跨頁封閉的那個請求（第 250 個）：vpatch 與 CRS 併成一列、規則依原順序
+    const tail = await api(page, '/adminPage/crowdsecGuard/ipLookup?ip=198.18.0.250');
+    expect(tail.wafEvents).toHaveLength(1);
+    expect(tail.wafEvents[0].rules.map((x) => x.ruleName)).toEqual(['crowdsecurity/vpatch-env-access', '930130']);
+    expect(tail.wafEvents[0].action).toBe('block');
+  });
+});
