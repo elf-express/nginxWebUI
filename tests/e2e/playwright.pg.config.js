@@ -17,6 +17,10 @@ module.exports = {
   use: {
     ...base.use,
     headless: true,
+    // 只在 CI／headless 跑：成功的測試不留證據，失敗才保留（E-505，同 playwright.fast.config.js）
+    screenshot: 'only-on-failure',
+    trace: 'retain-on-failure',
+    video: 'retain-on-failure',
     launchOptions: { ...(base.use && base.use.launchOptions ? base.use.launchOptions : {}), slowMo: 0 },
   },
 };
