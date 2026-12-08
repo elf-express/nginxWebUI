@@ -256,6 +256,18 @@ describe('DashboardPage', () => {
     expect(resize).toHaveBeenCalledTimes(2)
   })
 
+  it('singleBucketVisible: a lone 24-hour bucket is drawn with a point on an axis one hour either side (E-502)', async () => {
+    const at = 7_200_000
+    const lone: Traffic = { ...trafficData(20), buckets: [{ at, count: 20 }] }
+    fetchDashboard.mockResolvedValue({ ...snapshot({ ...okTraffic(), data: lone }, okWaf()), from: 0, to: 86_400_000 })
+    await render()
+
+    const option = setOption.mock.calls[0][0] as { xAxis: unknown; series: { showSymbol: boolean; data: [number, number][] }[] }
+    expect(option.xAxis).toEqual({ type: 'time', min: at - 3_600_000, max: at + 3_600_000 })
+    expect(option.series[0].showSymbol).toBe(true)
+    expect(option.series[0].data).toEqual([[at, 20]])
+  })
+
   it('shows empty-state text when a section has data but nothing to list', async () => {
     const empty: Waf = { ...wafData(0), buckets: [], categories: [], recent: [] }
     const quiet: Traffic = { ...trafficData(0), statuses: [], buckets: [] }
