@@ -349,6 +349,31 @@ test.describe('首頁防護儀表板（E-381）', () => {
     await expect(waf).not.toContainText(msg('dashboardStr.attackIps', '5'));
   });
 
+  // E-502：所有請求都落在同一個小時桶時，趨勢圖仍要畫出資料點（原本 showSymbol=false，單點折線看不到）
+  test('single bucket trend is visible', async ({ page }) => {
+    const now = Date.now();
+    const base = trafficSection(now);
+    await mockDashboard(page, {
+      snapshot: snapshotOf({ now, traffic: { ...base, data: { ...base.data, buckets: hourlyBuckets(now, [20]) } } }),
+    });
+    await openDashboard(page);
+
+    const trend = section(page, 'traffic').getByTestId('trend-traffic');
+    await expect(trend.locator('canvas').first()).toBeVisible();
+    await settleFrames(page);
+    // 趨勢圖主色 #1e9fff 的像素：有畫出資料點才會出現（座標軸與格線是灰色）
+    const blue = await trend.evaluate((el) => {
+      const canvas = el.querySelector('canvas');
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 200 && Math.abs(data[i] - 0x1e) <= 24 && Math.abs(data[i + 1] - 0x9f) <= 24 && Math.abs(data[i + 2] - 0xff) <= 24) n++;
+      }
+      return n;
+    });
+    expect(blue).toBeGreaterThan(0);
+  });
+
   test('filter switch ignores stale response', async ({ page }) => {
     const now = Date.now();
     const requestsOnly = (serverId, requests) => snapshotOf({
