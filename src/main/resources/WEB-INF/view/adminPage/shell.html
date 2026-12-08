@@ -35,6 +35,7 @@
 		window.__adminShellPending = true;
 		import(shellEntry.href).catch(function (error) {
 			console.error(error);
+			document.documentElement.removeAttribute('data-shell-loading');
 			window.__adminShellPending = false;
 			if (typeof loadLegacyNginxInfo === 'function') loadLegacyNginxInfo();
 		});

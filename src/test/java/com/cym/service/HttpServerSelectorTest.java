@@ -281,6 +281,10 @@ class HttpServerSelectorTest {
 		assertEquals("first", select("acme-other.example.io"));
 		assertEquals("back", select("aa.aa.example.dev"));
 		assertEquals("first", select("aa.bb.example.dev"));
+		// 轉名稱不能撞名：sub_domain 與 subU5Fdomain 同時出現仍要能編譯
+		add("both", "~^(?<sub_domain>[a-z]+)-(?<subU5Fdomain>[0-9]+)\\.example\\.biz$");
+		assertEquals("both", select("ab-12.example.biz"));
+		assertEquals("(?<subUU5Fdomain>x)\\k<subU5Fdomain>", HttpServerSelector.javaGroupNames("(?<subU5Fdomain>x)\\k<sub_domain>"));
 		// 往回看（lookbehind）不是具名群組，不能被改寫
 		assertEquals("(?<=a)b(?<!c)", HttpServerSelector.javaGroupNames("(?<=a)b(?<!c)"));
 	}
