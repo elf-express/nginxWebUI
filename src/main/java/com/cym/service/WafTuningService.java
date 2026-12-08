@@ -18,6 +18,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -25,12 +32,13 @@ import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.config.HomeConfig;
+import com.cym.config.SQLConstants;
 import com.cym.model.Server;
-import com.cym.model.WafEventRule;
 import com.cym.model.WafRuleSetting;
 import com.cym.service.WafRuleCatalog.Catalog;
 import com.cym.service.WafRuleCatalog.Rule;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
+import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
 
 import cn.hutool.core.util.StrUtil;
@@ -58,6 +66,8 @@ public class WafTuningService {
 	HomeConfig homeConfig;
 	@Inject
 	OperateLogService operateLogService;
+	@Inject
+	JdbcTemplate jdbcTemplate;
 
 	/** 共用目錄不存在或沒有規則目錄 */
 	public static class NoCatalogException extends RuntimeException {
@@ -276,15 +286,27 @@ public class WafTuningService {
 		return any ? "log" : "block";
 	}
 
-	/** 目前每條規則的有效處理方式；沒有規則目錄時只看單條設定 */
+	/** 目前每條規則的有效處理方式 */
 	public Map<String, String> effectiveActions() {
-		List<WafRuleSetting> settings = sqlHelper.findAll(WafRuleSetting.class);
+		return effectiveActions(catalog(), sqlHelper.findAll(WafRuleSetting.class));
+	}
+
+	/**
+	 * 有規則目錄時每條規則依單條、分類、來源預設決定。沒有規則目錄時（crowdsec 共用目錄不在）：
+	 * vpatch 的分類取自規則目錄的 label，無從得知規則屬於哪個分類，只列出單條設定裡該來源允許的處理方式；
+	 * inherit 與不合法的值不列，查不到的規則由呼叫端以來源預設處理。
+	 */
+	static Map<String, String> effectiveActions(Catalog cat, List<WafRuleSetting> settings) {
 		Map<String, WafRuleSetting> rules = byKey(settings, SCOPE_RULE);
 		Map<String, WafRuleSetting> categories = byKey(settings, SCOPE_CATEGORY);
 		Map<String, String> map = new HashMap<>();
-		Catalog cat = catalog();
 		if (cat == null) {
-			rules.forEach((k, s) -> map.put(k, s.getAction()));
+			rules.forEach((k, s) -> {
+				String source = WafCategories.sourceOf(k);
+				if (allowed(source, s.getAction())) {
+					map.put(k, s.getAction());
+				}
+			});
 			return map;
 		}
 		for (Rule r : cat.rules()) {
@@ -358,16 +380,50 @@ public class WafTuningService {
 		}
 	}
 
-	/** 共用目錄裡的檔案可能被另一個容器換成 symlink：只讀一般檔案，symlink、不存在或讀不到都回 null */
+	/** 共用目錄裡的檔案可能被另一個容器換成 symlink：只讀一般檔案，symlink、不存在、讀不到或逾時都回 null */
 	static String readRegular(Path file) {
+		if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+			return null;
+		}
+		return readBounded(file, READ_TIMEOUT_MS);
+	}
+
+	/** 檢查完到開檔之間，檔案可能被換成 FIFO，開檔會一直等寫入端：讀取放到背景執行緒並限時 */
+	static final long READ_TIMEOUT_MS = 2000;
+	/** 同時卡住的讀取最多這麼多個；用完時直接回 null，不再開新執行緒 */
+	static final int MAX_READERS = 4;
+	private static final Semaphore READERS = new Semaphore(MAX_READERS);
+	private static final ExecutorService READ_POOL = Executors.newCachedThreadPool(r -> {
+		Thread t = new Thread(r, "waf-shared-read");
+		t.setDaemon(true);
+		return t;
+	});
+
+	static String readBounded(Path file, long timeoutMs) {
+		if (!READERS.tryAcquire()) {
+			return null;
+		}
+		Future<String> f;
 		try {
-			if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-				return null;
-			}
-			try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-				return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-			}
-		} catch (IOException e) {
+			f = READ_POOL.submit(() -> {
+				try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+					return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+				} finally {
+					READERS.release();
+				}
+			});
+		} catch (RuntimeException e) {
+			READERS.release();
+			return null;
+		}
+		try {
+			return f.get(timeoutMs, TimeUnit.MILLISECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return null;
+		} catch (ExecutionException | TimeoutException e) {
+			// 卡在 FIFO 的執行緒等到有寫入端或程序結束才會釋放名額
+			f.cancel(true);
 			return null;
 		}
 	}
@@ -380,7 +436,23 @@ public class WafTuningService {
 		return map;
 	}
 
-	/** 存設定、產生並寫入自訂 appsec-config、留操作日誌；回套用編號 */
+	/** 存進資料庫後的設定：同範圍同 key 的舊設定換成這次的變更，等於預設的變更只移除舊設定 */
+	static List<WafRuleSetting> merged(List<WafRuleSetting> stored, List<WafRuleSetting> changes) {
+		Map<String, WafRuleSetting> map = new LinkedHashMap<>();
+		for (WafRuleSetting s : stored) {
+			map.put(s.getScope() + "\n" + s.getRuleKey(), s);
+		}
+		for (WafRuleSetting c : changes) {
+			String key = c.getScope() + "\n" + c.getRuleKey();
+			map.remove(key);
+			if (!isDefault(c)) {
+				map.put(key, c);
+			}
+		}
+		return new ArrayList<>(map.values());
+	}
+
+	/** 產生並寫入自訂 appsec-config，成功後存設定、留操作日誌；回套用編號 */
 	public synchronized String apply(List<WafRuleSetting> changes, String adminName) throws IOException {
 		Catalog cat = catalog();
 		if (cat == null) {
@@ -391,6 +463,12 @@ public class WafTuningService {
 			c.setExcludedServerIds(String.join(",", splitIds(c.getExcludedServerIds())));
 			validate(c, cat, hosts.keySet());
 		}
+		// 先用「資料庫現有設定 + 這次變更」產生設定並寫檔，寫檔成功才存進資料庫：寫檔失敗時資料庫不變，不會存了卻沒生效
+		String yaml = render(cat, merged(sqlHelper.findAll(WafRuleSetting.class), changes), hosts);
+		Path custom = dir().resolve("custom.yaml");
+		String before = StrUtil.nullToEmpty(readRegular(custom));
+		String id = String.valueOf(nextRequestId(System.currentTimeMillis(), readRequest()));
+		writeApply(dir(), yaml, id);
 		for (WafRuleSetting c : changes) {
 			WafRuleSetting old = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("scope", c.getScope()).eq("ruleKey", c.getRuleKey()), WafRuleSetting.class);
 			if (isDefault(c)) {
@@ -404,11 +482,6 @@ public class WafTuningService {
 			}
 			sqlHelper.insertOrUpdate(c);
 		}
-		String yaml = render(cat, sqlHelper.findAll(WafRuleSetting.class), hosts);
-		Path custom = dir().resolve("custom.yaml");
-		String before = StrUtil.nullToEmpty(readRegular(custom));
-		String id = String.valueOf(nextRequestId(System.currentTimeMillis(), readRequest()));
-		writeApply(dir(), yaml, id);
 		StringBuilder summary = new StringBuilder("[CrowdSec WAF] apply " + id + ":");
 		for (WafRuleSetting c : changes) {
 			summary.append(' ').append(c.getScope()).append(' ').append(c.getRuleKey()).append('=').append(c.getAction());
@@ -490,12 +563,25 @@ public class WafTuningService {
 		return map;
 	}
 
-	/** since 之後各規則的命中數（WafEventRule.ruleName → 次數） */
+	/** since 之後各規則的命中數（WafEventRule.ruleName → 次數）；由資料庫 GROUP BY 計數，不把命中列讀進記憶體 */
 	public Map<String, Integer> hitsSince(long sinceMillis) {
+		String q = SQLConstants.SUFFIX;
+		String sql = "SELECT " + q + "rule_name" + q + ", COUNT(*) FROM " + q + "waf_event_rule" + q + " WHERE " + q + "event_time" + q
+				+ " >= ? AND " + q + "rule_name" + q + " IS NOT NULL GROUP BY " + q + "rule_name" + q;
 		Map<String, Integer> hits = new HashMap<>();
-		for (WafEventRule rule : sqlHelper.findListByQuery(new ConditionAndWrapper().gte("eventTime", sinceMillis), WafEventRule.class)) {
-			if (rule.getRuleName() != null) {
-				hits.merge(rule.getRuleName(), 1, Integer::sum);
+		for (Map<String, Object> row : jdbcTemplate.queryForList(sql, sinceMillis)) {
+			String name = null;
+			int count = 0;
+			// 欄位名稱大小寫依資料庫而異：數字是計數，其餘是規則名稱
+			for (Object v : row.values()) {
+				if (v instanceof Number n) {
+					count = n.intValue();
+				} else if (v != null) {
+					name = v.toString();
+				}
+			}
+			if (name != null) {
+				hits.merge(name, count, Integer::sum);
 			}
 		}
 		return hits;

@@ -398,15 +398,90 @@ class WafTuningServiceTest {
 	}
 
 	@Test
-	void hitsSinceCountsEveryEventFromTheGivenTime(@TempDir Path home) {
-		Env env = new Env(home);
-		for (long t : new long[] { 100, 200, 300 }) {
-			env.db.insert(hit(t, ENV));
+	void hitsSinceCountsEveryEventFromTheGivenTimeInTheDatabase() throws Exception {
+		try (WafDatabaseFixture db = WafDatabaseFixture.open()) {
+			db.createBaselineTables();
+			for (long t : new long[] { 1_700_000_000_100L, 1_700_000_000_200L, 1_700_000_000_300L }) {
+				db.sqlHelper.insert(hit(t, ENV));
+			}
+			db.sqlHelper.insert(hit(1_700_000_000_300L, "942100"));
+			db.sqlHelper.insert(hit(1_700_000_000_050L, "942100"));
+			db.sqlHelper.insert(hit(1_700_000_000_400L, null));
+			WafTuningService service = new WafTuningService();
+			service.jdbcTemplate = db.jdbcTemplate;
+			assertEquals(Map.of(ENV, 2, "942100", 1), service.hitsSince(1_700_000_000_200L));
+			assertEquals(Map.of(), service.hitsSince(1_700_000_001_000L));
 		}
-		env.db.insert(hit(300, "942100"));
-		env.db.insert(hit(50, "942100"));
-		Map<String, Integer> hits = env.service.hitsSince(200);
-		assertEquals(Map.of(ENV, 2, "942100", 1), hits);
+	}
+
+	@Test
+	void withoutACatalogOnlyValidRuleActionsAreListed() {
+		Map<String, String> map = WafTuningService.effectiveActions(null, List.of(s("rule", ENV, "log", ""), s("rule", GIT, "inherit", "s1"),
+				s("rule", PHP, "count", ""), s("rule", "942100", "log", ""), s("category", "vpatch:_other", "log", "")));
+		assertEquals(Map.of(ENV, "log", "942100", "log"), map);
+		// 沒列到的 vpatch 規則以 block 判斷
+		assertEquals("block", WafTuningService.vpatchActionOf(List.of(GIT), map));
+		assertEquals("log", WafTuningService.vpatchActionOf(List.of(ENV), map));
+	}
+
+	@Test
+	void withACatalogCategorySettingsApply() {
+		Map<String, String> map = WafTuningService.effectiveActions(CAT, List.of(s("category", "vpatch:_other", "log", ""), s("rule", GIT, "inherit", "")));
+		assertEquals("log", map.get(ENV));
+		assertEquals("log", map.get(GIT));
+		assertEquals("block", map.get(PHP));
+		assertEquals("count", map.get("942100"));
+	}
+
+	@Test
+	void aFailedWriteLeavesTheDatabaseUntouched(@TempDir Path home) throws Exception {
+		Env env = new Env(home);
+		env.writeCatalog();
+		env.service.apply(List.of(s("rule", ENV, "log", "")), "admin");
+		// request 變成非空目錄：rename 失敗
+		Files.delete(env.wafDir.resolve("request"));
+		Files.createDirectories(env.wafDir.resolve("request").resolve("x"));
+		assertThrows(IOException.class, () -> env.service.apply(List.of(s("rule", ENV, "inherit", ""), s("rule", GIT, "off", "")), "admin"));
+		assertEquals(1, env.settings().size());
+		assertEquals(ENV, env.settings().get(0).getRuleKey());
+		assertEquals("log", env.settings().get(0).getAction());
+		assertEquals(1, env.db.findAll(OperateLog.class).size());
+	}
+
+	@Test
+	void theConfigIsRenderedFromTheStoredSettingsPlusTheChanges(@TempDir Path home) throws Exception {
+		Env env = new Env(home);
+		env.writeCatalog();
+		env.service.apply(List.of(s("rule", ENV, "log", ""), s("rule", "942100", "off", "")), "admin");
+		env.service.apply(List.of(s("rule", ENV, "inherit", "")), "admin");
+		String yaml = Files.readString(env.wafDir.resolve("custom.yaml"));
+		assertEquals(1, env.settings().size());
+		assertTrue(yaml.contains("RemoveOutBandRuleByID(942100)"), yaml);
+		assertFalse(yaml.contains("SetRemediation"), yaml);
+	}
+
+	@Test
+	void aFifoSwappedInAfterTheCheckDoesNotBlockTheReader(@TempDir Path dir) throws Exception {
+		Path fifo = dir.resolve("request");
+		try {
+			Process p = new ProcessBuilder("mkfifo", fifo.toString()).start();
+			Assumptions.assumeTrue(p.waitFor() == 0, "mkfifo failed");
+		} catch (IOException e) {
+			Assumptions.assumeTrue(false, "no mkfifo here: " + e);
+		}
+		assertNull(WafTuningService.readRegular(fifo));
+		long start = System.nanoTime();
+		assertNull(WafTuningService.readBounded(fifo, 200));
+		assertTrue(System.nanoTime() - start < 2_000_000_000L);
+		// 卡住的讀取放掉：開寫入端讓它讀到 EOF，名額還回去
+		try (var out = Files.newOutputStream(fifo)) {
+			out.flush();
+		}
+		Path regular = dir.resolve("ok");
+		Files.writeString(regular, "1\n");
+		for (int i = 0; i < WafTuningService.MAX_READERS + 1; i++) {
+			assertEquals("1\n", WafTuningService.readRegular(regular));
+		}
 	}
 
 	static WafEventRule hit(long time, String ruleName) {
