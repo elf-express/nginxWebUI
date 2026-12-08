@@ -2,6 +2,9 @@ package com.cym.sqlhelper.utils;
 
 import java.io.Reader;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -55,6 +58,49 @@ public class JdbcTemplate {
 			out[i] = normalize(array[i]);
 		}
 		return out;
+	}
+
+	@FunctionalInterface
+	public interface ConnectionWork<T> {
+		T apply(Connection connection) throws SQLException;
+	}
+
+	public <T> T withConnection(ConnectionWork<T> work) {
+		try (Connection connection = dataSourceEmbed.getDataSource().getConnection()) {
+			return work.apply(connection);
+		} catch (SQLException e) {
+			throw new IllegalStateException("WAF database query failed", e);
+		}
+	}
+
+	void evict(Connection connection) {
+		dataSourceEmbed.evict(connection);
+	}
+
+	/** Read using the caller's transaction and connection. */
+	public List<Map<String, Object>> queryForList(Connection connection, String sql, List<String> values) throws SQLException {
+		return queryForList(connection, sql, values, WafSiteQuery.ReadBudget.UNLIMITED);
+	}
+
+	public List<Map<String, Object>> queryForList(Connection connection, String sql, List<String> values,
+			WafSiteQuery.ReadBudget budget) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement(sql); var watch = budget.watch(statement)) {
+			for (int i = 0; i < values.size(); i++) {
+				statement.setString(i + 1, values.get(i));
+			}
+			try (ResultSet result = statement.executeQuery()) {
+				ResultSetMetaData meta = result.getMetaData();
+				List<Map<String, Object>> rows = new ArrayList<>();
+				while (result.next()) {
+					Map<String, Object> row = new HashMap<>();
+					for (int i = 1; i <= meta.getColumnCount(); i++) {
+						row.put(meta.getColumnLabel(i), result.getObject(i));
+					}
+					rows.add(row);
+				}
+				return rows;
+			}
+		}
 	}
 
 	public List<Map<String, Object>> queryForList(String formatSql, Object... array) {

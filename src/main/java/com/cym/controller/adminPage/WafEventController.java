@@ -5,6 +5,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.noear.snack4.Feature;
+import org.noear.snack4.ONode;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
@@ -16,6 +19,7 @@ import com.cym.service.ServerService;
 import com.cym.service.WafCategories;
 import com.cym.service.WafEventService;
 import com.cym.service.WafEventSyncService;
+import com.cym.sqlhelper.utils.WafSiteQuery.QueryLimit;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -45,11 +49,26 @@ public class WafEventController extends BaseController {
 		int curr = page == null || page <= 0 ? 1 : page;
 		WafEventService.Query q = new WafEventService.Query(StrUtil.trimToNull(serverId), knownCategory(category),
 				knownAction(action), StrUtil.trimToNull(ip), days, curr, size);
-		WafEventService.Result r = wafEventService.list(q, System.currentTimeMillis(),
-				serverService.getListByProxyType(new String[] { "0" }));
 		Map<String, Object> obj = new LinkedHashMap<>();
-		obj.put("records", rows(r.rows()));
-		obj.put("count", r.count());
+		try {
+			WafEventService.Result r = wafEventService.list(q, System.currentTimeMillis(),
+					serverService.getListByProxyType(new String[] { "0" }));
+			obj.put("records", rows(r.rows()));
+			obj.put("count", r.count());
+		} catch (QueryLimit limitReached) {
+			JsonResult result = renderError(m.get("crowdsecGuardStr.wafSiteQueryLimit"));
+			result.setStatus("WAF_SITE_QUERY_LIMIT");
+			obj.put("records", List.of());
+			obj.put("count", limitReached.count());
+			result.setObj(obj);
+			// Solon's default JSON renderer omits null map entries. Preserve the API's explicit unknown count.
+			Context ctx = Context.current();
+			if (limitReached.count() == null && ctx != null) {
+				ctx.outputAsJson(ONode.serialize(result, Feature.Write_Nulls));
+				ctx.setRendered(true);
+			}
+			return result;
+		}
 		return renderSuccess(obj);
 	}
 

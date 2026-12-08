@@ -158,6 +158,32 @@ test.describe('WAF 事件分頁（共用 server，沒有 CrowdSec 變數）', ()
     await csrfPost(page, '/adminPage/crowdsecGuard/waf/retention', { form: { days: '30' } });
   });
 
+  test('站台查詢超限會顯示提示並清掉舊列，縮小範圍後恢復', async ({ page }) => {
+    const warning = '站台查詢範圍過大，請縮短日期或縮小篩選範圍後重試。';
+    const record = { id: '9', ip: '198.51.100.77', host: 'fixture.test', action: 'block', rules: [] };
+    await page.route('**/crowdsecGuard/waf/events*', async route => {
+      const ip = new URL(route.request().url()).searchParams.get('ip');
+      const payload = ip === '198' ? {
+        success: false, status: 'WAF_SITE_QUERY_LIMIT', msg: warning, obj: { count: null, records: [] }
+      } : { success: true, status: '200', obj: { count: 1, records: [record] } };
+      await route.fulfill({ json: payload });
+    });
+    const app = await openWafTab(page);
+    const rows = app.locator('.waf-table tbody tr.ant-table-row');
+    await expect(rows).toHaveCount(1);
+    const input = app.locator('.waf-ip input');
+    await input.fill('198');
+    await input.press('Enter');
+    await expect(app.locator('.waf-error')).toContainText(warning);
+    await expect(rows).toHaveCount(0);
+    await expect(input).toHaveValue('198');
+    await input.fill(record.ip);
+    await input.press('Enter');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(record.host);
+    await expect(app.locator('.waf-error')).toHaveCount(0);
+  });
+
   test('沒有 machine 憑證時顯示提示，立即同步也回同一個提示', async ({ page }) => {
     const app = await openWafTab(page);
     await expect(app.locator('.waf-notice-notConfigured')).toBeVisible();

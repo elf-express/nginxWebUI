@@ -1,5 +1,9 @@
 package com.cym.service;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,10 +30,10 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
-import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.sqlhelper.utils.WafSiteQuery;
+import com.cym.sqlhelper.utils.WafSiteQuery.ReadBudget;
 import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
@@ -79,7 +83,6 @@ public class WafEventService {
 	@Init
 	public void init() {
 		countryOf = ip -> geoLookup.country(ip).code();
-		distinctHosts = this::queryDistinctHosts;
 		limitedEvents = this::queryDashboardColumns;
 	}
 
@@ -94,19 +97,21 @@ public class WafEventService {
 	}
 
 	/** SELECT DISTINCT host 直接查資料表，起算時間以參數綁定 */
-	private List<String> queryDistinctHosts(Long from) {
-		String q = SQLConstants.SUFFIX;
-		String sql = "SELECT DISTINCT " + q + "host" + q + " FROM " + q + "waf_event" + q + " WHERE " + q + "host" + q
-				+ " IS NOT NULL" + (from == null ? "" : " AND " + q + "event_time" + q + " >= ?");
-		List<Map<String, Object>> rows = from == null ? jdbcTemplate.queryForList(sql) : jdbcTemplate.queryForList(sql, from);
-		List<String> hosts = new ArrayList<>();
-		for (Map<String, Object> row : rows) {
-			Object value = row.values().iterator().next();
-			if (value != null) {
-				hosts.add(value.toString());
+	private List<String> queryDistinctHosts(Connection conn, Long from, ReadBudget budget) throws SQLException {
+		String sql = "SELECT DISTINCT host FROM waf_event WHERE host IS NOT NULL"
+				+ (from == null ? "" : " AND event_time >= ?");
+		try (PreparedStatement stmt = conn.prepareStatement(sql); var watch = budget.watch(stmt)) {
+			if (from != null) {
+				stmt.setString(1, from.toString());
+			}
+			try (ResultSet rows = stmt.executeQuery()) {
+				List<String> hosts = new ArrayList<>();
+				while (rows.next()) {
+					hosts.add(rows.getString(1));
+				}
+				return hosts;
 			}
 		}
-		return hosts;
 	}
 
 	/** 查詢條件：serverId／category／action／ip 空白表示不篩；days 為 null 或 0 表示不限期間（保留期內全部） */
@@ -310,35 +315,18 @@ public class WafEventService {
 				c.like("ip", q.ip().trim());
 			}
 		}
-		if (StrUtil.isNotBlank(q.serverId())) {
-			List<String> hosts = hostsOf(q.serverId().trim(), httpServers, from);
-			if (hosts.isEmpty()) {
-				return new Result(List.of(), 0);
-			}
-			Page<WafEvent> page = new Page<>();
-			page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
-			page.setLimit(Math.max(1, Math.min(q.limit(), MAX_LIMIT)));
-			if (wafSiteQuery != null) {
-				page = wafSiteQuery.findPage(c, newestFirst(), page, hosts);
-			} else {
-				if (hosts.size() <= ID_CHUNK) {
-					c.in("host", hosts);
-				} else {
-					ConditionOrWrapper any = new ConditionOrWrapper();
-					for (int i = 0; i < hosts.size(); i += ID_CHUNK) {
-						any.or(new ConditionAndWrapper().in("host", hosts.subList(i, Math.min(i + ID_CHUNK, hosts.size()))));
-					}
-					c.and(any);
-				}
-				page = sqlHelper.findPage(c, newestFirst(), page, WafEvent.class);
-			}
-			return new Result(withRules((List<WafEvent>) page.getRecords()), page.getCount());
-		}
 		Page<WafEvent> page = new Page<>();
 		page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
 		page.setLimit(Math.max(1, Math.min(q.limit(), MAX_LIMIT)));
-		page = sqlHelper.findPage(c, newestFirst(), page, WafEvent.class);
-		return new Result(withRules((List<WafEvent>) page.getRecords()), page.getCount());
+		if (StrUtil.isNotBlank(q.serverId())) {
+			return jdbcTemplate.withConnection(conn -> wafSiteQuery.withSnapshot(conn, (temporary, budget) -> {
+				List<String> hosts = hostsOf(conn, q.serverId().trim(), httpServers, from, budget);
+				Page<WafEvent> selected = wafSiteQuery.findPage(conn, c, newestFirst(), page, hosts, temporary, budget);
+				return new Result(withRules(conn, selected.getRecords(), budget), selected.getCount());
+			}));
+		}
+		Page<WafEvent> selected = sqlHelper.findPage(c, newestFirst(), page, WafEvent.class);
+		return new Result(withRules((List<WafEvent>) selected.getRecords()), selected.getCount());
 	}
 
 	/** 期間下限（epoch 毫秒）；days 為 null 或 0 以下表示不限，最多回溯 MAX_DAYS 天 */
@@ -390,15 +378,25 @@ public class WafEventService {
 	}
 
 	/** 資料表裡出現過（from 不為 null 時只看該時間之後）、會落到這個站台的 host */
-	List<String> hostsOf(String serverId, List<Server> httpServers, Long from) {
+	List<String> hostsOf(Connection conn, String serverId, List<Server> httpServers, Long from, ReadBudget budget) throws SQLException {
 		HttpServerSelector selector = new HttpServerSelector(httpServers);
-		Set<String> hosts = new TreeSet<>();
-		for (String h : distinctHosts.apply(from)) {
-			if (StrUtil.isNotBlank(h)) {
-				hosts.add(h);
-			}
+		List<String> hosts = distinctHosts == null ? queryDistinctHosts(conn, from, budget) : distinctHosts.apply(from);
+		return hosts.stream().filter(StrUtil::isNotBlank).filter(h -> selector.candidates(h).contains(serverId)).toList();
+	}
+
+	private List<Row> withRules(Connection conn, List<WafEvent> events, ReadBudget budget) throws SQLException {
+		if (events.isEmpty()) {
+			return List.of();
 		}
-		return hosts.stream().filter(h -> selector.candidates(h).contains(serverId)).toList();
+		List<String> ids = events.stream().map(WafEvent::getId).toList();
+		String marks = String.join(",", Collections.nCopies(ids.size(), "?"));
+		String sql = "SELECT * FROM waf_event_rule WHERE event_id IN (" + marks + ")" + new Sort("id", Direction.ASC);
+		List<WafEventRule> rules = sqlHelper.buildObjects(jdbcTemplate.queryForList(conn, sql, ids, budget), WafEventRule.class);
+		Map<String, List<WafEventRule>> byEvent = new LinkedHashMap<>();
+		for (WafEventRule rule : rules) {
+			byEvent.computeIfAbsent(rule.getEventId(), k -> new ArrayList<>()).add(rule);
+		}
+		return rowsWithRules(events, byEvent);
 	}
 
 	private List<Row> withRules(List<WafEvent> events) {
@@ -412,6 +410,10 @@ public class WafEventService {
 				byEvent.computeIfAbsent(r.getEventId(), k -> new ArrayList<>()).add(r);
 			}
 		}
+		return rowsWithRules(events, byEvent);
+	}
+
+	private static List<Row> rowsWithRules(List<WafEvent> events, Map<String, List<WafEventRule>> byEvent) {
 		List<Row> rows = new ArrayList<>();
 		for (WafEvent e : events) {
 			rows.add(new Row(e, byEvent.getOrDefault(e.getId(), List.of())));
