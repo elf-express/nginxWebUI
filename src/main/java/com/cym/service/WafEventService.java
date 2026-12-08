@@ -62,6 +62,7 @@ public class WafEventService {
 	WafTuningService wafTuningService;
 	@Inject
 	WafSiteQuery wafSiteQuery;
+	private volatile Boolean postgresql;
 
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
@@ -179,11 +180,24 @@ public class WafEventService {
 		return added;
 	}
 
+	/** 資料庫是否為 PostgreSQL；第一次查詢時讀一次並快取 */
+	private boolean isPostgresql() {
+		Boolean pg = postgresql;
+		if (pg == null && jdbcTemplate != null) {
+			String product = jdbcTemplate.databaseProductName();
+			if (product != null) {
+				pg = "PostgreSQL".equalsIgnoreCase(product);
+				postgresql = pg;
+			}
+		}
+		return Boolean.TRUE.equals(pg);
+	}
+
 	/** 這批命中對應的、已存在的事件（eventKey → 事件），分塊一次查出 */
 	private Map<String, WafEvent> loadEvents(List<WafAlertParser.Hit> hits) {
 		List<String> keys = hits.stream().map(WafEventService::eventKey).distinct().toList();
 		Map<String, WafEvent> byKey = new LinkedHashMap<>();
-		boolean postgresql = !keys.isEmpty() && jdbcTemplate != null && "PostgreSQL".equalsIgnoreCase(jdbcTemplate.databaseProductName());
+		boolean postgresql = !keys.isEmpty() && isPostgresql();
 		for (int i = 0; i < keys.size(); i += ID_CHUNK) {
 			List<String> chunk = keys.subList(i, Math.min(i + ID_CHUNK, keys.size()));
 			List<WafEvent> found;

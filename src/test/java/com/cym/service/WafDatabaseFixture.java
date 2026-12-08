@@ -119,8 +119,8 @@ public final class WafDatabaseFixture implements AutoCloseable {
 				password = require("WAF_TEST_DATABASE_PASSWORD");
 				namespace = "waftest_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
 				boolean pg = "postgresql".equals(type);
-				try (Connection c = DriverManager.getConnection(adminUrl, username, password); Statement s = c.createStatement()) {
-					s.execute(pg ? "CREATE SCHEMA " + namespace : "CREATE DATABASE " + namespace + " CHARACTER SET utf8mb4");
+				try (Connection c = DriverManager.getConnection(adminUrl, username, password)) {
+					namespaceDdl(c, type, true, namespace);
 				}
 				config.setJdbcUrl(adminUrl);
 				config.setUsername(username);
@@ -240,12 +240,39 @@ public final class WafDatabaseFixture implements AutoCloseable {
 		}
 	}
 
+	private static final java.util.regex.Pattern NAMESPACE = java.util.regex.Pattern.compile("^[a-z0-9_]+$");
+
+	/** 建立或刪除測試命名空間；名稱先檢查格式，DDL 由資料庫以綁定參數組出（PostgreSQL 用 format %I） */
+	private static void namespaceDdl(Connection c, String type, boolean create, String namespace) throws SQLException {
+		if (!NAMESPACE.matcher(namespace).matches()) {
+			throw new IllegalArgumentException("Invalid test namespace: " + namespace);
+		}
+		String template;
+		if ("postgresql".equals(type)) {
+			template = create ? "SELECT format('CREATE SCHEMA %I', ?)" : "SELECT format('DROP SCHEMA IF EXISTS %I CASCADE', ?)";
+		} else {
+			template = create ? "SELECT CONCAT('CREATE DATABASE `', ?, '` CHARACTER SET utf8mb4')"
+					: "SELECT CONCAT('DROP DATABASE IF EXISTS `', ?, '`')";
+		}
+		String ddl;
+		try (PreparedStatement ps = c.prepareStatement(template)) {
+			ps.setString(1, namespace);
+			try (ResultSet rs = ps.executeQuery()) {
+				rs.next();
+				ddl = rs.getString(1);
+			}
+		}
+		try (Statement s = c.createStatement()) {
+			s.execute(ddl);
+		}
+	}
+
 	private static void dropNamespace(String type, String namespace, String adminUrl, String username, String password) {
 		if (namespace == null) {
 			return;
 		}
-		try (Connection c = DriverManager.getConnection(adminUrl, username, password); Statement s = c.createStatement()) {
-			s.execute("postgresql".equals(type) ? "DROP SCHEMA IF EXISTS " + namespace + " CASCADE" : "DROP DATABASE IF EXISTS " + namespace);
+		try (Connection c = DriverManager.getConnection(adminUrl, username, password)) {
+			namespaceDdl(c, type, false, namespace);
 		} catch (SQLException ignored) {
 			// 隔離的測試命名空間；刪不掉不影響結果
 		}

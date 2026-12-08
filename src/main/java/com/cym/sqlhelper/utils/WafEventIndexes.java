@@ -2,6 +2,7 @@ package com.cym.sqlhelper.utils;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -69,7 +70,7 @@ public final class WafEventIndexes {
 				create(jdbcTemplate, dialect, index);
 			} else if (!matches(dialect, index, found)) {
 				logger.warn("WAF index {} on {} exists with a different definition ({}); expected {}; left unchanged", index.name(),
-						index.table(), found, dialect == Dialect.MYSQL ? index.mysqlSignature() : index.table());
+						index.table(), found, columns(dialect, index));
 			}
 		}
 		Map<String, String> installed = catalog(jdbcTemplate, dialect);
@@ -122,43 +123,58 @@ public final class WafEventIndexes {
 
 	private static String createSql(Dialect dialect, Index index) {
 		return switch (dialect) {
-		case SQLITE -> "CREATE INDEX IF NOT EXISTS " + index.name() + " ON " + index.table() + "(" + plainColumns(index) + ")";
-		case POSTGRESQL -> "CREATE INDEX IF NOT EXISTS " + index.name() + " ON " + index.table() + "("
-				+ ("idx_waf_event_event_key".equals(index.name()) ? "md5(event_key)" : plainColumns(index)) + ")";
-		case MYSQL -> "CREATE INDEX " + index.name() + " ON " + index.table() + "(" + index.mysqlSignature() + ")";
+		case SQLITE, POSTGRESQL -> "CREATE INDEX IF NOT EXISTS " + index.name() + " ON " + index.table() + "(" + columns(dialect, index) + ")";
+		case MYSQL -> "CREATE INDEX " + index.name() + " ON " + index.table() + "(" + columns(dialect, index) + ")";
 		};
 	}
 
-	private static String plainColumns(Index index) {
+	/** 各庫的索引鍵：PostgreSQL 的 event key 用 md5 表達式，MySQL 帶前綴，其餘為完整欄位 */
+	private static String columns(Dialect dialect, Index index) {
+		if (dialect == Dialect.MYSQL) {
+			return index.mysqlSignature();
+		}
+		if (dialect == Dialect.POSTGRESQL && "idx_waf_event_event_key".equals(index.name())) {
+			return "md5(event_key)";
+		}
 		return index.columns().stream().map(Column::name).collect(Collectors.joining(","));
 	}
 
-	/** 同名索引是否就是預期的索引：表相同；MySQL 另比對欄位順序與前綴 */
+	/** 同名索引是否就是預期的索引：表、欄位順序（MySQL 含前綴；PostgreSQL 為 btree 與鍵表達式）都相同 */
 	private static boolean matches(Dialect dialect, Index index, String found) {
-		String expected = index.table() + ":" + (dialect == Dialect.MYSQL ? index.mysqlSignature() : "");
-		return dialect == Dialect.MYSQL ? expected.equals(found) : found.startsWith(index.table() + ":");
+		String keys = columns(dialect, index);
+		return found.equals(index.table() + ":" + (dialect == Dialect.POSTGRESQL ? "btree(" + keys + ")" : keys));
 	}
 
-	/** 索引目錄：索引名 → 「表:」（MySQL 為「表:欄位(前綴),…」）；查不到目錄時回空，等同全部缺少 */
+	/** 索引目錄：索引名 → 「表:鍵」；查不到目錄時回空，等同全部缺少 */
 	private static Map<String, String> catalog(JdbcTemplate jdbcTemplate, Dialect dialect) {
 		Set<String> tables = new LinkedHashSet<>();
 		for (Index index : INDEXES) {
 			tables.add(index.table());
 		}
-		String in = tables.stream().map(t -> "'" + t + "'").collect(Collectors.joining(","));
+		Object[] params = tables.toArray();
+		String marks = String.join(",", Collections.nCopies(params.length, "?"));
 		Map<String, String> out = new LinkedHashMap<>();
 		try {
 			switch (dialect) {
 			case SQLITE -> {
-				for (Map<String, Object> r : jdbcTemplate.queryForList(
-						"SELECT name AS idx, tbl_name AS tbl FROM sqlite_master WHERE type = 'index' AND tbl_name IN (" + in + ")")) {
-					out.put(str(r, "idx"), str(r, "tbl") + ":");
+				Map<String, List<String>> columns = new LinkedHashMap<>();
+				Map<String, String> tableOf = new LinkedHashMap<>();
+				for (Map<String, Object> r : jdbcTemplate.queryForList("SELECT m.name AS idx, m.tbl_name AS tbl, i.name AS col "
+						+ "FROM sqlite_master m JOIN pragma_index_info(m.name) i WHERE m.type = 'index' AND m.tbl_name IN (" + marks + ") "
+						+ "ORDER BY m.name, i.seqno", params)) {
+					String name = str(r, "idx");
+					tableOf.put(name, str(r, "tbl"));
+					columns.computeIfAbsent(name, k -> new ArrayList<>()).add(str(r, "col"));
 				}
+				columns.forEach((name, cols) -> out.put(name, tableOf.get(name) + ":" + String.join(",", cols)));
 			}
 			case POSTGRESQL -> {
-				for (Map<String, Object> r : jdbcTemplate.queryForList("SELECT indexname AS idx, tablename AS tbl FROM pg_indexes "
-						+ "WHERE schemaname = current_schema() AND tablename IN (" + in + ")")) {
-					out.put(str(r, "idx"), str(r, "tbl") + ":");
+				for (Map<String, Object> r : jdbcTemplate.queryForList("SELECT indexname AS idx, tablename AS tbl, indexdef AS def FROM pg_indexes "
+						+ "WHERE schemaname = current_schema() AND tablename IN (" + marks + ")", params)) {
+					String def = str(r, "def");
+					int using = def == null ? -1 : def.indexOf(" USING ");
+					String keys = using < 0 ? String.valueOf(def) : def.substring(using + " USING ".length()).replaceAll("\\s+", "");
+					out.put(str(r, "idx"), str(r, "tbl") + ":" + keys);
 				}
 			}
 			case MYSQL -> {
@@ -166,7 +182,8 @@ public final class WafEventIndexes {
 				Map<String, String> tableOf = new LinkedHashMap<>();
 				for (Map<String, Object> r : jdbcTemplate.queryForList(
 						"SELECT index_name AS idx, table_name AS tbl, column_name AS col, sub_part AS sub FROM information_schema.statistics "
-								+ "WHERE table_schema = DATABASE() AND table_name IN (" + in + ") ORDER BY table_name, index_name, seq_in_index")) {
+								+ "WHERE table_schema = DATABASE() AND table_name IN (" + marks + ") ORDER BY table_name, index_name, seq_in_index",
+						params)) {
 					String name = str(r, "idx");
 					tableOf.put(name, str(r, "tbl"));
 					String sub = str(r, "sub");

@@ -116,8 +116,16 @@ class WafEventIndexIntegrationTest {
 					assertEquals(TABLES.get(name) + ":" + MYSQL_COLUMNS.get(name), catalog.get(name));
 				}
 			}
-			if ("postgresql".equals(fixture.type)) {
-				assertTrue(catalog.get("idx_waf_event_event_key").contains("md5(event_key)"), catalog.get("idx_waf_event_event_key"));
+			for (String name : TABLES.keySet()) {
+				String def = catalog.get(name);
+				String cols = MYSQL_COLUMNS.get(name).replaceAll("\\(\\d+\\)", "");
+				if ("sqlite".equals(fixture.type)) {
+					assertTrue(def.endsWith(" ON " + TABLES.get(name) + "(" + cols + ")"), def);
+				}
+				if ("postgresql".equals(fixture.type)) {
+					String keys = "idx_waf_event_event_key".equals(name) ? "md5(event_key)" : cols.replace(",", ", ");
+					assertTrue(def.endsWith(" USING btree (" + keys + ")"), def);
+				}
 			}
 		}
 	}
@@ -148,15 +156,36 @@ class WafEventIndexIntegrationTest {
 	}
 
 	@Test
-	void mysqlKeepsMismatchedIndexAndReportsIt() throws Exception {
+	void mismatchedIndexIsKeptAndReported() throws Exception {
 		try (WafDatabaseFixture fixture = WafDatabaseFixture.open()) {
-			assumeTrue("mysql".equals(fixture.type), "MySQL only");
 			fixture.createBaselineTables();
-			fixture.execute("CREATE INDEX idx_waf_event_time_id ON waf_event(event_time(10))");
+			fixture.execute("mysql".equals(fixture.type) ? "CREATE INDEX idx_waf_event_time_id ON waf_event(event_time(10))"
+					: "CREATE INDEX idx_waf_event_time_id ON waf_event(event_time)");
+			String before = catalog(fixture).get("idx_waf_event_time_id");
 			assertEquals(List.of("idx_waf_event_time_id"), WafEventIndexes.ensureIndexes(fixture.jdbcTemplate));
 			Map<String, String> catalog = catalog(fixture);
-			assertEquals("waf_event:event_time(10)", catalog.get("idx_waf_event_time_id"));
+			assertEquals(before, catalog.get("idx_waf_event_time_id"));
 			assertEquals(TABLES.keySet(), catalog.keySet());
+		}
+	}
+
+	@Test
+	void moreThanOneChunkOfKeysIsStoredOnce() throws Exception {
+		try (WafDatabaseFixture fixture = WafDatabaseFixture.open()) {
+			fixture.createBaselineTables();
+			assertEquals(List.of(), WafEventIndexes.ensureIndexes(fixture.jdbcTemplate));
+			WafEventService service = fixture.service();
+			Instant at = Instant.parse("2026-10-24T02:50:17Z");
+			List<WafAlertParser.Hit> first = new ArrayList<>();
+			List<WafAlertParser.Hit> second = new ArrayList<>();
+			for (int i = 0; i < 501; i++) {
+				first.add(hit("a" + i, at, "/p/" + i));
+				second.add(hit("b" + i, at, "/p/" + i));
+			}
+			assertEquals(501, service.store(first));
+			assertEquals(0, service.store(second));
+			assertEquals(501L, fixture.rows("SELECT COUNT(*) AS n FROM waf_event").get(0).get("n"));
+			assertEquals(1002L, fixture.rows("SELECT COUNT(*) AS n FROM waf_event_rule").get(0).get("n"));
 		}
 	}
 
