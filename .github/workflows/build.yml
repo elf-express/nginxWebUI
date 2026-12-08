@@ -173,12 +173,18 @@ jobs:
           node-version: '24'
           cache: npm
 
-      # --with-deps 會跑 apt-get;Ubuntu 鏡像卡住時讓它在 15 分內失敗,而不是佔住 concurrency group 6 小時
+      # runner 映像已預裝 Chrome，系統函式庫通常齊全；先不跑 apt，Chromium 起不來才補 install-deps。
+      # E-505：Ubuntu apt 鏡像常只有 40–80 kB/s，--with-deps 每片要吃 2–12 分鐘。
+      # 補裝時仍走 apt，15 分內失敗，而不是佔住 concurrency group 6 小時。
       - name: Install Node deps + Chromium
         timeout-minutes: 15
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
+          if ! node -e "require('playwright').chromium.launch().then(b => b.close())"; then
+            echo "::warning::Chromium failed to launch; installing system deps via apt"
+            npx playwright install-deps chromium
+          fi
 
       # runner 預裝 nginx;E2E 以「沒有 nginx」為前提(InitConfig 偵測到會自動設 nginxExe 並跑 nginx -t 預檢)
       - name: Remove preinstalled nginx
