@@ -144,6 +144,10 @@ public class WafEventService {
 				fresh.add(h);
 			}
 		}
+		if (fresh.isEmpty()) {
+			// 每分鐘的同步大多沒有新命中：不必讀規則設定與規則目錄
+			return 0;
+		}
 		fresh.sort(Comparator.comparing(WafAlertParser.Hit::time));
 		Map<String, WafEvent> byKey = loadEvents(fresh);
 		Set<String> dirty = new LinkedHashSet<>();

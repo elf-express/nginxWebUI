@@ -254,6 +254,9 @@ onBeforeUnmount(() => {
               <Select class="waf-cat-exclude" size="small" mode="multiple" style="width: 240px" :options="serverOptions"
                 :value="current('category', record).excludedServerIds" :aria-label="t('crowdsecWafStr.excludeOf', rowName(record, 'category'))"
                 @change="(v: unknown) => update('category', record, { excludedServerIds: v as string[] })" />
+              <div v-if="skippedOf(current('category', record).excludedServerIds).length > 0" class="waf-skipped">
+                {{ t('crowdsecWafStr.skippedNames', skippedOf(current('category', record).excludedServerIds).join(' ')) }}
+              </div>
             </template>
           </template>
           <template #expandedRowRender="{ record: catRow }">

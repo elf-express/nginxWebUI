@@ -18,6 +18,10 @@ dir=/nwu-waf
 active=/etc/crowdsec/appsec-configs/nwu-custom.yaml
 cfg=/etc/crowdsec/config.yaml
 poll="${NWU_WAF_POLL:-3}"
+# after a HUP: wait at least reload_min seconds, then up to reload_max seconds for LAPI and the AppSec port to answer again
+reload_min="${NWU_WAF_RELOAD_MIN:-3}"
+reload_max="${NWU_WAF_RELOAD_MAX:-60}"
+appsec_acquis=/etc/crowdsec/acquis.d/appsec.yaml
 
 log() { echo "nwu-waf: $*" >&2; }
 
@@ -64,10 +68,17 @@ snap() {
 # put <dest> : stdin -> new temp file next to <dest> -> mv -f onto <dest>. The temp file is created by GNU dd with
 # conv=excl (O_CREAT|O_EXCL: never an existing file or symlink) and oflag=nofollow, with umask 022 so it is born 644 and
 # needs no chmod (chmod would follow a symlink swapped in after the file was created).
+# The temp name can still be swapped for a symlink between the check and mv -f; mv then renames that link onto <dest>
+# (nothing is written through it). The check after mv removes such a link, so <dest> is never left as a symlink.
 put() {
   local t
   t="$(mktemp -u "$(dirname "$1")/.nwu.XXXXXX")" || return 1
   if ( umask 022; "$TIMEOUT" 10 "$DD" of="$t" conv=excl oflag=nofollow status=none ) && [ -f "$t" ] && [ ! -L "$t" ] && mv -f "$t" "$1"; then
+    if [ -L "$1" ] || [ ! -f "$1" ]; then
+      rm -f "$1"
+      log "$1 was swapped while being written, removed"
+      return 1
+    fi
     return 0
   fi
   rm -f "$t"
@@ -98,6 +109,33 @@ fail_reason() {
   printf '%s' "$r" | cut -c1-500
 }
 
+# appsec_up : the AppSec listener (listen_addr in acquis.d/appsec.yaml, default port 7422) accepts a TCP connection
+appsec_up() {
+  local port
+  port="$(yq '.listen_addr // ""' "$appsec_acquis" 2>/dev/null)"
+  port="${port##*:}"
+  case "$port" in ''|*[!0-9]*) port=7422 ;; esac
+  "$TIMEOUT" 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null
+}
+
+# reloaded <pid> : after a HUP, 0 once crowdsec <pid> is still running and LAPI plus AppSec answer again; 1 when it exits
+# or does not come back within reload_max seconds. A failed reload usually exits at once, but can take longer than a
+# fixed wait, so success is only reported after crowdsec is serving again.
+reloaded() {
+  local i=0
+  sleep "$reload_min"
+  while [ "$i" -lt "$reload_max" ]; do
+    kill -0 "$1" 2>/dev/null || return 1
+    if cscli lapi status >/dev/null 2>&1 && appsec_up; then
+      kill -0 "$1" 2>/dev/null && return 0
+      return 1
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  return 1
+}
+
 # apply <file> <id> : makes <file> the active config. Empty id = start-up reapply of last-good.yaml (no result.json).
 apply() {
   src="$1"
@@ -119,12 +157,20 @@ apply() {
   fi
   if [ -n "$id" ]; then printf '%s\n' "$id" | put "$dir/applying"; else : | put "$dir/startup-applying"; fi
   kill -HUP "$pid"
-  sleep 5
-  rm -f "$dir/applying" "$dir/startup-applying"
-  if ! kill -0 "$pid" 2>/dev/null; then
+  if ! reloaded "$pid"; then
+    if kill -0 "$pid" 2>/dev/null; then
+      # still running but not serving: keep the previous file for the next start, the result says what happened
+      rm -f "$dir/applying" "$dir/startup-applying"
+      cp -f /tmp/nwu-prev.yaml "$active"
+      log "crowdsec did not answer within ${reload_max}s after reload"
+      [ -n "$id" ] && write_result "$id" failed "crowdsec did not come back within ${reload_max}s after reloading this config"
+      return 1
+    fi
+    rm -f "$dir/applying" "$dir/startup-applying"
     [ -n "$id" ] && write_result "$id" failed "crowdsec exited during reload"
     return 1
   fi
+  rm -f "$dir/applying" "$dir/startup-applying"
   put "$dir/last-good.yaml" < "$active"
   [ -n "$id" ] && write_result "$id" ok ""
   log "applied ${id:-last-good.yaml}"

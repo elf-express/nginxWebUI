@@ -87,6 +87,26 @@ class WafEventServiceTest {
 	}
 
 	@Test
+	void storeReadsTheRuleSettingsOnlyWhenThereAreNewAlerts() {
+		int[] reads = { 0 };
+		service.wafTuningService = new WafTuningService() {
+			@Override
+			public Map<String, String> effectiveActions() {
+				reads[0]++;
+				return Map.of();
+			}
+		};
+		assertEquals(0, service.store(List.of()));
+		assertEquals(0, reads[0]);
+		seed();
+		assertEquals(1, reads[0]);
+		// 同一批 alert 再同步一次：全部已存過，不再讀設定
+		service.store(hits(array(vpatch(1, "198.51.100.9", AT, SHOP), crsLfi(2, "198.51.100.9", AT, SHOP),
+				crsSqli(3, "198.51.100.10", AT.minusSeconds(30), BLOG))));
+		assertEquals(1, reads[0]);
+	}
+
+	@Test
 	void vpatchAndCrsAlertsOfOneRequestBecomeOneBlockedEvent() {
 		int added = service.store(hits(array(vpatch(1, "198.51.100.9", AT, SHOP), crsLfi(2, "198.51.100.9", AT, SHOP))));
 		assertEquals(1, added);
