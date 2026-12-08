@@ -150,6 +150,26 @@ public class JdbcTemplate {
 		}
 	}
 
+	/**
+	 * 多筆 DML 包在同一個交易內執行（一次 commit）。大量寫入用：逐筆 autocommit 在 SQLite 上每筆都要落盤。
+	 * 任一筆失敗整批 rollback 並拋出。連線池只有 1 條，交易期間其他查詢會等待，呼叫端要自己控制每批筆數。
+	 */
+	public void executeInTx(List<String> sqls, List<Object[]> params) {
+		if (sqls == null || sqls.isEmpty()) {
+			return;
+		}
+		try {
+			Db.use(dataSourceEmbed.getDataSource()).tx(db -> {
+				for (int i = 0; i < sqls.size(); i++) {
+					db.execute(sqls.get(i), normalizeAll(params.get(i)));
+				}
+			});
+		} catch (SQLException e) {
+			logger.error(e.getMessage(), e);
+			throw new RuntimeException(e);
+		}
+	}
+
 	/** best-effort 執行(僅供存在性守衛後的 DDL:建表/建索引/加欄位),失敗只記 log 不拋出。 */
 	public void executeQuietly(String formatSql, Object... array) {
 		try {

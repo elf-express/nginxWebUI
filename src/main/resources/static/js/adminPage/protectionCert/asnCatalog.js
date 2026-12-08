@@ -1,6 +1,6 @@
 /**
  * ASN catalog + protection profile + block intents (protectionCert ASN tab).
- * APIs: /adminPage/asn/{profile,setProfile,catalog,syncMeta,intents,addIntent,pushIntent,revokeIntent,suggestCandidates}
+ * APIs: /adminPage/asn/{profile,setProfile,catalog,syncMeta,syncStatus,intents,addIntent,pushIntent,revokeIntent,suggestCandidates}
  */
 var asnCatalogNS = (function () {
 	var profile = 'light';
@@ -10,6 +10,10 @@ var asnCatalogNS = (function () {
 	var catalogCount = 0;
 	var profileForm = null;
 	var applyingProfile = false;
+	// 名錄同步狀態（/adminPage/asn/syncStatus）
+	var syncState = null;
+	var syncPollTimer = null;
+	var SYNC_POLL_MS = 2000;
 
 	var PROFILE_TIPS = {
 		light: function () { return asnStr.profileLightTip || ''; },
@@ -117,6 +121,7 @@ var asnCatalogNS = (function () {
 			applyUiGates();
 			loadCatalog();
 			loadIntents();
+			loadSyncStatus();
 		});
 	}
 
@@ -218,7 +223,9 @@ var asnCatalogNS = (function () {
 
 			var html = '';
 			if (!list.length) {
-				html = '<tr><td colspan="6" style="text-align:center;color:#999;">--</td></tr>';
+				// 名錄整個是空的（還沒同步過）就直接說明，不要只顯示 "--"
+				var emptyText = (syncState && !syncState.total && !syncState.syncing) ? (asnStr.neverSynced || '--') : '--';
+				html = '<tr><td colspan="6" style="text-align:center;color:#999;">' + esc(emptyText) + '</td></tr>';
 			} else {
 				for (var i = 0; i < list.length; i++) {
 					var item = list[i];
@@ -283,6 +290,61 @@ var asnCatalogNS = (function () {
 		});
 	}
 
+	function fmt(tpl, a, b) {
+		return String(tpl || '').replace('{0}', a).replace('{1}', b);
+	}
+
+	function renderSyncStatus() {
+		var st = syncState;
+		var $el = $('#asnSyncStatus');
+		if (!st) {
+			$el.text('');
+			return;
+		}
+		var text;
+		var failed = false;
+		if (st.syncing) {
+			text = fmt(asnStr.syncing || 'Syncing… {0} rows', st.processed || 0);
+		} else if (st.lastSyncError) {
+			failed = true;
+			text = fmt(asnStr.syncFailed || 'Sync failed: {0}', st.lastSyncError);
+		} else if (st.lastSyncAt) {
+			text = fmt(asnStr.lastSync || 'Last sync: {0} ({1} rows)', fmtTime(st.lastSyncAt), st.total || 0);
+		} else {
+			text = asnStr.neverSynced || '';
+		}
+		$el.text(text).css('color', failed ? '#FF5722' : '');
+		$('#btnAsnSyncMeta').prop('disabled', !!st.syncing).toggleClass('layui-btn-disabled', !!st.syncing);
+	}
+
+	/**
+	 * 讀同步狀態並更新畫面；同步中就持續輪詢，結束時重新載入名錄。
+	 */
+	function loadSyncStatus() {
+		if (syncPollTimer) {
+			clearTimeout(syncPollTimer);
+			syncPollTimer = null;
+		}
+		$.post(ctx + '/adminPage/asn/syncStatus', function (res) {
+			if (!res.success || !res.obj) return;
+			var wasSyncing = !!(syncState && syncState.syncing);
+			var hadRows = !!(syncState && syncState.total);
+			var first = !syncState;
+			syncState = res.obj;
+			renderSyncStatus();
+			// 名錄比狀態先載入：第一次拿到狀態且名錄是空的，重畫空表格的說明
+			if (first && !syncState.total && !syncState.syncing) loadCatalog();
+			if (syncState.syncing) {
+				syncPollTimer = setTimeout(loadSyncStatus, SYNC_POLL_MS);
+				// 同步是分批寫入的：第一次同步時讓已寫入的資料先出現
+				if (!hadRows && syncState.total) loadCatalog();
+			} else if (wasSyncing) {
+				if (!syncState.lastSyncError) layer.msg(asnStr.syncDone || 'ok');
+				loadCatalog();
+			}
+		});
+	}
+
 	function syncMeta() {
 		$.post(ctx + '/adminPage/asn/syncMeta', function (res) {
 			if (res.success) {
@@ -290,6 +352,9 @@ var asnCatalogNS = (function () {
 			} else {
 				layer.msg(res.msg || asnStr.syncInProgress || 'error');
 			}
+			// 不論是剛啟動還是已在進行，都開始追蹤進度
+			if (syncState) syncState.syncing = true;
+			loadSyncStatus();
 		});
 	}
 

@@ -35,6 +35,13 @@ public class InMemorySqlHelper extends SqlHelper {
 	}
 
 	@Override
+	public <T> void saveAllInTx(List<T> list) {
+		for (Object object : list) {
+			insertOrUpdate(object);
+		}
+	}
+
+	@Override
 	public String insert(Object object) {
 		return insertOrUpdate(object);
 	}
