@@ -66,10 +66,6 @@ public class AdminService {
 		return sqlHelper.findCountByQuery(new ConditionAndWrapper().eq(Admin::getName, name).ne(Admin::getId, id), Admin.class);
 	}
 
-	public Admin getOneByName(String name) {
-		return sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getName, name), Admin.class);
-	}
-
 	public Admin makeToken(String id) {
 		String token = UUID.randomUUID().toString();
 		Admin admin = new Admin();

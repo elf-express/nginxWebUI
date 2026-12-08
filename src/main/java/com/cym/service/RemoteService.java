@@ -53,10 +53,6 @@ public class RemoteService {
 
 	}
 
-	public List<Remote> getBySystem(String system) {
-		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq("system", system), Remote.class);
-	}
-
 	public List<Remote> getListByParent(String parentId) {
 		ConditionAndWrapper conditionAndWrapper = new ConditionAndWrapper();
 		if (StrUtil.isEmpty(parentId)) {

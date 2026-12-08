@@ -20,14 +20,12 @@ import com.cym.model.Log;
 import com.cym.service.LogService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
-import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BLogFileTailer;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SystemTool;
 
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.util.URLUtil;
 import cn.hutool.core.util.StrUtil;
 
 @Controller

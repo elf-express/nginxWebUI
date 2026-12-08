@@ -1,6 +1,5 @@
 package com.cym.sqlhelper.utils;
 
-import java.io.Reader;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;

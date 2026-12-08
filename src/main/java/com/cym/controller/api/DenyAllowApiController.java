@@ -1,6 +1,5 @@
 package com.cym.controller.api;
 
-import java.io.IOException;
 import java.util.List;
 
 import org.noear.solon.annotation.Controller;
@@ -12,8 +11,6 @@ import com.cym.model.DenyAllow;
 import com.cym.service.DenyAllowService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
-
-import cn.hutool.core.io.FileUtil;
 
 /**
  * IP黑白名单接口

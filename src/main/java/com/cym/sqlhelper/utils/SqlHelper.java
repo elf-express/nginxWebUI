@@ -821,16 +821,6 @@ public class SqlHelper extends SqlUtils {
 	}
 
 	/**
-	 * 查找全部的id
-	 * 
-	 * @param clazz 类
-	 * @return List 列表
-	 */
-	public List<String> findAllIds(Class<?> clazz) {
-		return findIdsByQuery(null, clazz);
-	}
-
-	/**
 	 * 查找数量
 	 * 
 	 * @param condition 查询

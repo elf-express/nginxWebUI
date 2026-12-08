@@ -48,14 +48,6 @@ public class DenyAllowService {
 		return false;
 	}
 
-	/** 依 type 過濾分頁(type 空 → 全部)。 */
-	public Page searchByType(Page page, String type) {
-		if (StrUtil.isBlank(type)) {
-			return sqlHelper.findPage(page, DenyAllow.class);
-		}
-		return sqlHelper.findPage(new ConditionAndWrapper().eq("type", type), page, DenyAllow.class);
-	}
-
 	/**
 	 * 預設惡意 IP 黑名單(seed-on-empty:InitConfig 首次啟動播種,使用者可自行刪改)。
 	 * ip 先空,播種後由 InitConfig 非同步首抓 + ScheduleTask 每日排程更新;

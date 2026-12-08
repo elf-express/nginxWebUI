@@ -49,8 +49,6 @@ import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TemplateDefUtils;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.resource.ClassPathResource;
@@ -544,34 +542,6 @@ public class InitConfig {
 
 		logger.info(stringBuilder.toString());
 
-	}
-
-	@Deprecated
-	private void transferSql() {
-		// 关闭sqlite连接
-		dataSourceEmbed.getDataSource().close();
-		// 建立h2连接
-		HikariConfig dbConfig = new HikariConfig();
-		dbConfig.setJdbcUrl("jdbc:h2:" + homeConfig.home + "h2");
-		dbConfig.setUsername("sa");
-		dbConfig.setPassword("");
-		dbConfig.setMaximumPoolSize(1);
-		HikariDataSource dataSourceH2 = new HikariDataSource(dbConfig);
-		dataSourceEmbed.setDataSource(dataSourceH2);
-		// 读取全部数据
-		Map<String, List<?>> map = readAll();
-
-		// 关闭h2连接
-		dataSourceH2.close();
-
-		// 重新建立sqlite连接
-		dataSourceEmbed.init();
-
-		// 导入数据
-		insertAll(map);
-
-		// 重命名h2文件
-		FileUtil.rename(new File(homeConfig.home + "h2.mv.db"), homeConfig.home + "h2.mv.db.bak", true);
 	}
 
 	private Map<String, List<?>> readAll() {

@@ -32,13 +32,6 @@ public class BaseController {
 		return result;
 	}
 
-	protected JsonResult renderAuthError() {
-		JsonResult result = new JsonResult();
-		result.setSuccess(false);
-		result.setStatus("401");
-		return result;
-	}
-
 	protected JsonResult renderError(String msg) {
 		JsonResult result = renderError();
 		result.setMsg(msg);

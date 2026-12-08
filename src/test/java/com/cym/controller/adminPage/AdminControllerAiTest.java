@@ -13,7 +13,6 @@ import com.cym.service.ai.AiException;
 import com.cym.service.ai.AiSettingService;
 import com.cym.service.ai.AiSettings;
 import com.cym.service.ai.OpenAiCompatClient;
-import com.cym.service.ai.OpenAiCompatClient.ChatMessage;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;

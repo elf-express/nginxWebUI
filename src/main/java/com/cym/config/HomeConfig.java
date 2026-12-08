@@ -9,12 +9,8 @@ import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.model.Admin;
-import com.cym.sqlhelper.utils.SqlHelper;
-import com.cym.utils.EncodePassUtils;
 import com.cym.utils.FilePermissionUtil;
 import com.cym.utils.JarUtil;
-import com.cym.utils.PwdCheckUtil;
 import com.cym.utils.SystemTool;
 import com.cym.utils.ToolUtils;
 

@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.*;
 
 import cn.hutool.json.JSONArray;
-//import com.alibaba.fastjson.JSONObject;
 import cn.hutool.json.JSONObject;
 import com.beust.jcommander.internal.Lists;
 import org.noear.solon.annotation.Component;
@@ -385,40 +384,6 @@ public class ServerService {
 
 				sqlHelper.updateById(tagert);
 				sqlHelper.updateById(server);
-			}
-		}
-	}
-
-	public void moveLocation(String locationId, Integer seqAdd) {
-		Location location = sqlHelper.findById(locationId, Location.class);
-
-		List<Location> locationList = sqlHelper.findListByQuery(new ConditionAndWrapper().eq(Location::getServerId, location.getServerId()), new Sort("id", Direction.DESC), Location.class);
-		if (locationList.size() > 0) {
-			Location tagert = null;
-			if (seqAdd > 0) {
-				// 上移
-				for (int i = 0; i < locationList.size(); i++) {
-					if (Long.parseLong(locationList.get(i).getId()) < Long.parseLong(location.getId())) {
-						tagert = locationList.get(i);
-					}
-				}
-			} else {
-				// 下移
-				for (int i = locationList.size() - 1; i >= 0; i--) {
-					if (Long.parseLong(locationList.get(i).getId()) > Long.parseLong(location.getId())) {
-						tagert = locationList.get(i);
-					}
-				}
-			}
-
-			if (tagert != null) {
-				// 交换seq
-				String id = tagert.getId();
-				tagert.setId(location.getId());
-				location.setId(id);
-
-				sqlHelper.updateById(tagert);
-				sqlHelper.updateById(location);
 			}
 		}
 	}

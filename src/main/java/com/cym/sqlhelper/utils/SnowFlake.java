@@ -1,7 +1,5 @@
 package com.cym.sqlhelper.utils;
 
-import cn.hutool.core.util.IdUtil;
-
 public class SnowFlake {
     //起始的时间戳
     private final static long START_STAMP = 1480166465631L;
