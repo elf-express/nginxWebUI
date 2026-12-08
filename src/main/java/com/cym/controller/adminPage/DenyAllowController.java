@@ -11,11 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.ext.DenyAllowExt;
-import com.cym.ext.ServerExt;
-import com.cym.model.Admin;
 import com.cym.model.DenyAllow;
-import com.cym.model.Log;
-import com.cym.model.Upstream;
 import com.cym.service.DenyAllowService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;

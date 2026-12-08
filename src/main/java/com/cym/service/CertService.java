@@ -3,7 +3,6 @@ package com.cym.service;
 import java.io.File;
 import java.util.List;
 
-import com.cym.model.Stream;
 import com.cym.sqlhelper.bean.Sort;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -81,19 +80,6 @@ public class CertService {
 		}
 
 		return sqlHelper.findPage(conditionAndWrapper, page, Cert.class);
-	}
-
-	public void saveCertCode(String certId, List<CertCode> mapList) {
-		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq(CertCode::getCertId, certId), CertCode.class);
-		for (CertCode certCode : mapList) {
-			certCode.setCertId(certId);
-			sqlHelper.insert(certCode);
-		}
-
-	}
-
-	public boolean hasCode(String certId) {
-		return sqlHelper.findCountByQuery(new ConditionAndWrapper().eq(CertCode::getCertId, certId), CertCode.class) > 0;
 	}
 
 	public String getAcmeZipBase64() {

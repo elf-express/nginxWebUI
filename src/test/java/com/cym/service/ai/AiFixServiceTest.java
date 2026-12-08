@@ -18,7 +18,6 @@ import com.cym.service.NginxDocService;
 import com.cym.service.NginxTestService;
 import com.cym.service.OperateLogService;
 import com.cym.service.SettingService;
-import com.cym.service.ai.OpenAiCompatClient.ChatMessage;
 import com.cym.testsupport.InMemorySqlHelper;
 
 import cn.hutool.core.util.ReflectUtil;

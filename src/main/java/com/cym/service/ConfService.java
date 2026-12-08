@@ -1995,11 +1995,6 @@ public class ConfService {
 
 	}
 
-	public List<Cert> getApplyCerts() {
-		List<Cert> certs = sqlHelper.findListByQuery(new ConditionAndWrapper().ne(Cert::getType, 1), Cert.class);
-		return certs;
-	}
-
 	/**
 	 * 測試所有代理目標的 TCP 連通性
 	 */

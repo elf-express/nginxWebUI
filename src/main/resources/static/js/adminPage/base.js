@@ -143,11 +143,6 @@ $(function() {
 });
 
 
-function gohref(url) {
-	location.href = url;
-
-}
-
 // 退出登录
 function loginOut() {
 	if (confirm(baseStr.exit)) {
@@ -181,19 +176,6 @@ Date.prototype.format = function(format) {
 	return format;
 }
 
-function formatDate(now) {
-	if (now == null || now == '') {
-		return "";
-	}
-
-	return new Date(now).format("yyyy-MM-dd HH:mm:ss");
-}
-
-// 查看图片
-function seePic(url) {
-	window.open(url);
-}
-
 // 生成uuid
 function S4() {
 	return (((1 + Math.random()) * 0x10000) | 0).toString(16).substring(1);
@@ -201,23 +183,6 @@ function S4() {
 function guid() {
 	return (S4() + S4() + "-" + S4() + "-" + S4() + "-" + S4() + "-" + S4()
 		+ S4() + S4());
-}
-
-// 时间字符串转时间戳
-function strToTime(str) {
-	var str = str.replace(/-/g, '/');
-	var timestamp = new Date(str).getTime();
-
-	return timestamp
-}
-
-// 获取url参数
-function getQueryString(name) {
-	var reg = new RegExp("(^|&)" + name + "=([^&]*)(&|$)", "i");
-	var r = window.location.search.substr(1).match(reg);
-	if (r != null)
-		return unescape(r[2]);
-	return null;
 }
 
 // 下载文件
@@ -259,18 +224,6 @@ function showUpdate(version, url, docker, update) {
 			});
 		}
 	});
-
-}
-
-// form转json
-function form2JsonString(formId) {
-	var paramArray = $('#' + formId).serializeArray();
-	/* 请求参数转json对象 */
-	var jsonObj = {};
-	$(paramArray).each(function() {
-		jsonObj[this.name] = this.value;
-	});
-	return JSON.stringify(jsonObj);
 
 }
 

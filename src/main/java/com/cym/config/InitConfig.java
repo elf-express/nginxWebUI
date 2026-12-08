@@ -6,10 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -40,23 +37,17 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
-import com.cym.sqlhelper.config.DataSourceEmbed;
-import com.cym.sqlhelper.config.Table;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
-import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TemplateDefUtils;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.resource.ClassPathResource;
 import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.CharsetUtil;
-import cn.hutool.core.util.ClassUtil;
 import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
@@ -81,8 +72,6 @@ public class InitConfig {
 	@Inject
 	SqlHelper sqlHelper;
 	@Inject
-	JdbcTemplate jdbcTemplate;
-	@Inject
 	ConfService confService;
 	@Inject
 	TemplateService templateService;
@@ -96,10 +85,6 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
-	@Inject
-	DataSourceEmbed dataSourceEmbed;
-	@Inject("${project.beanPackage}")
-	String packageName;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
@@ -544,66 +529,6 @@ public class InitConfig {
 
 		logger.info(stringBuilder.toString());
 
-	}
-
-	@Deprecated
-	private void transferSql() {
-		// 关闭sqlite连接
-		dataSourceEmbed.getDataSource().close();
-		// 建立h2连接
-		HikariConfig dbConfig = new HikariConfig();
-		dbConfig.setJdbcUrl("jdbc:h2:" + homeConfig.home + "h2");
-		dbConfig.setUsername("sa");
-		dbConfig.setPassword("");
-		dbConfig.setMaximumPoolSize(1);
-		HikariDataSource dataSourceH2 = new HikariDataSource(dbConfig);
-		dataSourceEmbed.setDataSource(dataSourceH2);
-		// 读取全部数据
-		Map<String, List<?>> map = readAll();
-
-		// 关闭h2连接
-		dataSourceH2.close();
-
-		// 重新建立sqlite连接
-		dataSourceEmbed.init();
-
-		// 导入数据
-		insertAll(map);
-
-		// 重命名h2文件
-		FileUtil.rename(new File(homeConfig.home + "h2.mv.db"), homeConfig.home + "h2.mv.db.bak", true);
-	}
-
-	private Map<String, List<?>> readAll() {
-		Map<String, List<?>> map = new HashMap<>();
-
-		Set<Class<?>> set = ClassUtil.scanPackage(packageName);
-		for (Class<?> clazz : set) {
-			Table table = clazz.getAnnotation(Table.class);
-			if (table != null) {
-				try {
-					List<Map<String, Object>> list = jdbcTemplate.queryForList("SELECT * FROM " + SQLConstants.SUFFIX + StrUtil.toUnderlineCase(clazz.getSimpleName()) + SQLConstants.SUFFIX);
-
-					map.put(clazz.getName(), sqlHelper.buildObjects(list, clazz));
-				} catch (Exception e) {
-					logger.info(e.getMessage(), e);
-				}
-			}
-		}
-
-		return map;
-	}
-
-	private void insertAll(Map<String, List<?>> map) {
-		try {
-			for (String key : map.keySet()) {
-				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Class.forName(key));
-
-				sqlHelper.insertAll(map.get(key));
-			}
-		} catch (Exception e) {
-			logger.error(e.getMessage(), e);
-		}
 	}
 
 	private void initDefaultTemplates() {

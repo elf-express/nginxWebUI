@@ -20,7 +20,6 @@ import com.cym.model.WafEvent;
 import com.cym.model.WafEventRule;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.config.DataSourceEmbed;
-import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.sqlhelper.utils.SqlUtils;

@@ -172,14 +172,6 @@ public final class TemplateDefUtils {
 		return String.join(",", list);
 	}
 
-	/** 從 checkbox 多值陣列正規化 */
-	public static String normalizeFromList(List<String> values) {
-		if (values == null || values.isEmpty()) {
-			return "";
-		}
-		return normalize(String.join(",", values));
-	}
-
 	/** rewrite if / try_files 等：官網 Context 僅 server|location（非 http 頂層、非 upstream） */
 	private static final Set<String> SERVER_LOCATION_ONLY = setOf(
 			"if", "try_files", "internal", "alias");
@@ -333,13 +325,6 @@ public final class TemplateDefUtils {
 			return "";
 		}
 		return String.join(",", kept);
-	}
-
-	public static boolean isContextAllowed(String context, Iterable<Param> params) {
-		if (StrUtil.isEmpty(context)) {
-			return false;
-		}
-		return allowedContexts(params).contains(context.trim().toLowerCase(Locale.ROOT));
 	}
 
 	/**

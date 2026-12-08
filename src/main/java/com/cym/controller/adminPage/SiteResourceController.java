@@ -8,7 +8,6 @@ import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.model.Www;
-import com.cym.model.Password;
 import com.cym.service.PasswordService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.bean.Sort;

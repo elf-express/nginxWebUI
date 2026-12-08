@@ -190,14 +190,6 @@ function selectTemplateAsParam(id) {
 	});
 }
 
-function selectTemplateAsHttp() {
-	isHttp = true;
-	window.openTemplatePicker(function(templateId) {
-		$("#selectTemplateId").val(templateId);
-		selectTemplateOver();
-	});
-}
-
 function selectTemplateAsStream() {
 	isStream = true;
 	window.openTemplatePicker(function(templateId) {

@@ -1,7 +1,6 @@
 package com.cym.model;
 
 import com.cym.sqlhelper.bean.BaseModel;
-import com.cym.sqlhelper.config.InitValue;
 import com.cym.sqlhelper.config.Table;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
