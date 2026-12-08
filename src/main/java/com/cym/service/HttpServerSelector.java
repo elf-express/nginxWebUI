@@ -191,12 +191,15 @@ public final class HttpServerSelector {
 		}
 	}
 
-	/** PCRE 具名群組寫法轉成 Java 的 (?<n> 與 \k<n>；Java 的群組名稱不收底線，底線改成 U5F */
+	/**
+	 * PCRE 具名群組寫法轉成 Java 的 (?<n> 與 \k<n>。Java 的群組名稱不收底線：以 U 當跳脫字元，
+	 * U 改成 UU、底線改成 U5F，不同名稱轉完不會撞名（sub_domain 與 subU5Fdomain 分開）。
+	 */
 	static String javaGroupNames(String expr) {
 		return GROUP_NAME.matcher(expr).replaceAll(m -> {
 			String defined = m.group(1) != null ? m.group(1) : m.group(2);
 			String referenced = m.group(3) != null ? m.group(3) : m.group(4);
-			String name = (defined != null ? defined : referenced).replace("_", "U5F");
+			String name = (defined != null ? defined : referenced).replace("U", "UU").replace("_", "U5F");
 			return Matcher.quoteReplacement((defined != null ? "(?<" : "\\k<") + name + ">");
 		});
 	}
