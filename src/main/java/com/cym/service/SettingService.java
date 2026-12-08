@@ -1,17 +1,27 @@
 package com.cym.service;
 
+import java.sql.PreparedStatement;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import com.cym.config.SQLConstants;
 import com.cym.config.ViewConfig;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Setting;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
+import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.WafEventWriter;
 
 @Component
 public class SettingService {
 	@Inject
 	SqlHelper sqlHelper;
+	@Inject
+	JdbcTemplate jdbcTemplate;
 
 	public void set(String key, String value) {
 		Setting setting = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);
@@ -39,6 +49,52 @@ public class SettingService {
 			}
 			return setting.getValue();
 		}
+	}
+
+	/**
+	 * 在同一個交易內寫入 set、刪除 remove 的設定（E-501：同步成功的 metadata 一起發布，不會只寫一半）。
+	 * 沒有 JdbcTemplate（單元測試）時逐筆以 set／remove 寫入。
+	 */
+	public void applyChanges(Map<String, String> set, Set<String> remove) {
+		if (jdbcTemplate == null) {
+			set.forEach(this::set);
+			remove.forEach(this::remove);
+			return;
+		}
+		String q = SQLConstants.SUFFIX;
+		String table = q + "setting" + q;
+		Supplier<String> ids = WafEventWriter.idsOf(sqlHelper);
+		jdbcTemplate.inTransaction(c -> {
+			String now = String.valueOf(System.currentTimeMillis());
+			for (Map.Entry<String, String> e : set.entrySet()) {
+				int updated;
+				try (PreparedStatement ps = c.prepareStatement(
+						"UPDATE " + table + " SET " + q + "value" + q + "=?," + q + "update_time" + q + "=? WHERE " + q + "key" + q + "=?")) {
+					ps.setString(1, e.getValue());
+					ps.setString(2, now);
+					ps.setString(3, e.getKey());
+					updated = ps.executeUpdate();
+				}
+				if (updated == 0) {
+					try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + table + " (id," + q + "key" + q + "," + q + "value" + q + ","
+							+ q + "create_time" + q + "," + q + "update_time" + q + ") VALUES (?,?,?,?,?)")) {
+						ps.setString(1, ids.get());
+						ps.setString(2, e.getKey());
+						ps.setString(3, e.getValue());
+						ps.setString(4, now);
+						ps.setString(5, now);
+						ps.executeUpdate();
+					}
+				}
+			}
+			for (String key : remove) {
+				try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + table + " WHERE " + q + "key" + q + "=?")) {
+					ps.setString(1, key);
+					ps.executeUpdate();
+				}
+			}
+			return null;
+		});
 	}
 
 	public void remove(String key) {

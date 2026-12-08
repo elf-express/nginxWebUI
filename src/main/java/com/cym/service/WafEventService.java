@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -32,6 +33,7 @@ import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.WafEventWriter;
 import com.cym.sqlhelper.utils.WafSiteQuery;
 import com.cym.sqlhelper.utils.WafSiteQuery.ReadBudget;
 import com.cym.utils.IpMatch;
@@ -66,7 +68,6 @@ public class WafEventService {
 	WafTuningService wafTuningService;
 	@Inject
 	WafSiteQuery wafSiteQuery;
-	private volatile Boolean postgresql;
 
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
@@ -138,11 +139,176 @@ public class WafEventService {
 	}
 
 	/**
+	 * 一輪同步共用的有效規則設定（E-501）：第一次真的有新 alert 要合併時才讀，之後各批拿到同一份 Map。
+	 * 每分鐘的同步大多沒有新命中，不必讀規則設定與規則目錄。
+	 */
+	public static final class RuleSnapshot {
+		private final Supplier<Map<String, String>> loader;
+		private Map<String, String> value;
+
+		private RuleSnapshot(Supplier<Map<String, String>> loader, Map<String, String> value) {
+			this.loader = loader;
+			this.value = value;
+		}
+
+		public static RuleSnapshot of(Map<String, String> effective) {
+			return new RuleSnapshot(null, Objects.requireNonNull(effective));
+		}
+
+		public static RuleSnapshot lazy(Supplier<Map<String, String>> loader) {
+			return new RuleSnapshot(Objects.requireNonNull(loader), null);
+		}
+
+		public synchronized boolean loaded() {
+			return value != null;
+		}
+
+		public synchronized Map<String, String> get() {
+			if (value == null) {
+				value = Objects.requireNonNull(loader.get());
+			}
+			return value;
+		}
+	}
+
+	/** 讀目前有效的規則設定，留到第一次需要時 */
+	public RuleSnapshot ruleSnapshot() {
+		return RuleSnapshot.lazy(() -> wafTuningService == null ? Map.of() : wafTuningService.effectiveActions());
+	}
+
+	/**
 	 * 存入一批命中，回新增的事件數。已存過的 alert（alertKey）跳過（重疊拉取、翻頁重複都會遇到）；
 	 * 同一個請求的 vpatch 與 CRS alert 併成一個事件（也併進先前已存的同一個請求）。
+	 * 結果依存入當下的規則設定判斷；整批在一個交易內寫入（{@link #storeBatch(List, RuleSnapshot)}）。
 	 */
 	public synchronized int store(List<WafAlertParser.Hit> hits) {
-		Set<String> seen = existingAlertIds(hits);
+		return storeBatch(hits, ruleSnapshot());
+	}
+
+	/** 以已擷取的規則設定存入一批（同步器交付一批用） */
+	public synchronized int storeBatch(List<WafAlertParser.Hit> hits, Map<String, String> effective) {
+		return storeBatch(hits, RuleSnapshot.of(effective));
+	}
+
+	/**
+	 * 存入一批（E-501）：已存 alert 查重、事件查找、事件新增／更新與規則新增在同一個交易、同一條連線內完成，
+	 * 任一步失敗整批 rollback、拋出例外，不回成功筆數；同一批重播會補齊。
+	 * 規則設定還沒讀過且有新 alert 時，先結束（rollback，只做過查詢）這個交易、在交易外讀設定，再重做一次，
+	 * 交易進行中不向連線池借第二條連線。
+	 */
+	public synchronized int storeBatch(List<WafAlertParser.Hit> hits, RuleSnapshot rules) {
+		if (hits.isEmpty()) {
+			return 0;
+		}
+		if (jdbcTemplate == null) {
+			try {
+				return write(new SqlHelperStore(), hits, rules, false);
+			} catch (RuntimeException e) {
+				throw e;
+			} catch (Exception e) {
+				throw new RuntimeException(e);
+			}
+		}
+		while (true) {
+			try {
+				return jdbcTemplate.inTransaction(c -> write(new JdbcStore(new WafEventWriter(c, sqlHelper, ids)), hits, rules, true));
+			} catch (RuleSettingsNeeded e) {
+				rules.get();
+			}
+		}
+	}
+
+	/** 測試可換成固定的 id 來源；null 時用 SqlHelper 的 SnowFlake */
+	Supplier<String> ids;
+
+	/** 交易中需要還沒讀過的規則設定：先 rollback，在交易外讀完再重做 */
+	private static final class RuleSettingsNeeded extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		RuleSettingsNeeded() {
+			super(null, null, false, false);
+		}
+	}
+
+	/** 一批的資料存取：正式環境走同一條 Connection（JdbcStore），沒有 JdbcTemplate 的單元測試走 SqlHelper */
+	private interface BatchStore {
+		Set<String> existingAlertIds(List<String> alertIds) throws Exception;
+
+		Map<String, WafEvent> findEvents(List<String> keys) throws Exception;
+
+		void insertEvents(List<WafEvent> events) throws Exception;
+
+		void insertRules(List<WafEventRule> rules) throws Exception;
+
+		void updateEvents(List<WafEvent> events) throws Exception;
+	}
+
+	private record JdbcStore(WafEventWriter writer) implements BatchStore {
+		public Set<String> existingAlertIds(List<String> alertIds) throws Exception {
+			return writer.existingAlertIds(alertIds);
+		}
+
+		public Map<String, WafEvent> findEvents(List<String> keys) throws Exception {
+			return writer.findEvents(keys);
+		}
+
+		public void insertEvents(List<WafEvent> events) throws Exception {
+			// 先分配 id：規則要引用
+			for (WafEvent e : events) {
+				e.setId(writer.newId());
+			}
+			writer.insertEvents(events);
+		}
+
+		public void insertRules(List<WafEventRule> rules) throws Exception {
+			writer.insertRules(rules);
+		}
+
+		public void updateEvents(List<WafEvent> events) throws Exception {
+			writer.updateEvents(events);
+		}
+	}
+
+	private final class SqlHelperStore implements BatchStore {
+		public Set<String> existingAlertIds(List<String> ids) {
+			Set<String> found = new HashSet<>();
+			for (int i = 0; i < ids.size(); i += ID_CHUNK) {
+				List<String> chunk = ids.subList(i, Math.min(i + ID_CHUNK, ids.size()));
+				found.addAll(sqlHelper.findPropertiesByQuery(new ConditionAndWrapper().in("alertId", chunk), WafEventRule.class, "alertId"));
+			}
+			return found;
+		}
+
+		public Map<String, WafEvent> findEvents(List<String> keys) {
+			Map<String, WafEvent> byKey = new LinkedHashMap<>();
+			for (int i = 0; i < keys.size(); i += ID_CHUNK) {
+				for (WafEvent e : sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", keys.subList(i, Math.min(i + ID_CHUNK, keys.size()))),
+						WafEvent.class)) {
+					byKey.putIfAbsent(e.getEventKey(), e);
+				}
+			}
+			return byKey;
+		}
+
+		public void insertEvents(List<WafEvent> events) {
+			events.forEach(sqlHelper::insert);
+		}
+
+		public void insertRules(List<WafEventRule> rules) {
+			rules.forEach(sqlHelper::insert);
+		}
+
+		public void updateEvents(List<WafEvent> events) {
+			events.forEach(sqlHelper::updateById);
+		}
+	}
+
+	/**
+	 * 一批的合併：先查出已存的 alert 與事件，在記憶體依時間（同時間依輸入先後）合併完，
+	 * 再依序新增事件、新增規則（規則 id 依命中與規則的順序遞增）、更新既有事件。
+	 */
+	private int write(BatchStore store, List<WafAlertParser.Hit> hits, RuleSnapshot rules, boolean inTransaction) throws Exception {
+		Set<String> seen = store.existingAlertIds(hits.stream().map(WafEventService::alertKey).distinct().toList());
 		List<WafAlertParser.Hit> fresh = new ArrayList<>();
 		for (WafAlertParser.Hit h : hits) {
 			if (seen.add(alertKey(h))) {
@@ -150,82 +316,48 @@ public class WafEventService {
 			}
 		}
 		if (fresh.isEmpty()) {
-			// 每分鐘的同步大多沒有新命中：不必讀規則設定與規則目錄
 			return 0;
 		}
+		if (inTransaction && !rules.loaded()) {
+			throw new RuleSettingsNeeded();
+		}
+		Map<String, String> effective = rules.get();
 		fresh.sort(Comparator.comparing(WafAlertParser.Hit::time));
-		Map<String, WafEvent> byKey = loadEvents(fresh);
-		Set<String> dirty = new LinkedHashSet<>();
-		Map<String, String> effective = wafTuningService == null ? Map.of() : wafTuningService.effectiveActions();
-		int added = 0;
+		Map<String, WafEvent> byKey = store.findEvents(fresh.stream().map(WafEventService::eventKey).distinct().toList());
+		Map<String, WafEvent> created = new LinkedHashMap<>();
+		Set<WafEvent> dirty = new LinkedHashSet<>();
+		List<WafEventRule> ruleRows = new ArrayList<>();
+		List<WafEvent> ruleOwners = new ArrayList<>();
 		for (WafAlertParser.Hit h : fresh) {
 			String key = eventKey(h);
 			WafEvent e = byKey.get(key);
 			if (e == null) {
 				e = newEvent(h, key);
-				merge(e, h, effective);
-				sqlHelper.insert(e);
-				added++;
-			} else {
-				merge(e, h, effective);
-				dirty.add(key);
+				byKey.put(key, e);
+				created.put(key, e);
+			} else if (!created.containsKey(key)) {
+				dirty.add(e);
 			}
-			byKey.put(key, e);
+			merge(e, h, effective);
 			for (WafAlertParser.Rule r : h.rules()) {
 				WafEventRule row = new WafEventRule();
-				row.setEventId(e.getId());
 				row.setAlertId(alertKey(h));
 				row.setEventTime(e.getEventTime());
 				row.setRuleName(r.name());
 				row.setRuleSource(r.source());
 				row.setCategory(r.category());
 				row.setMessage(r.message());
-				sqlHelper.insert(row);
+				ruleRows.add(row);
+				ruleOwners.add(e);
 			}
 		}
-		for (String key : dirty) {
-			sqlHelper.updateById(byKey.get(key));
+		store.insertEvents(new ArrayList<>(created.values()));
+		for (int i = 0; i < ruleRows.size(); i++) {
+			ruleRows.get(i).setEventId(ruleOwners.get(i).getId());
 		}
-		return added;
-	}
-
-	/** 資料庫是否為 PostgreSQL；第一次查詢時讀一次並快取 */
-	private boolean isPostgresql() {
-		Boolean pg = postgresql;
-		if (pg == null && jdbcTemplate != null) {
-			String product = jdbcTemplate.databaseProductName();
-			if (product != null) {
-				pg = "PostgreSQL".equalsIgnoreCase(product);
-				postgresql = pg;
-			}
-		}
-		return Boolean.TRUE.equals(pg);
-	}
-
-	/** 這批命中對應的、已存在的事件（eventKey → 事件），分塊一次查出 */
-	private Map<String, WafEvent> loadEvents(List<WafAlertParser.Hit> hits) {
-		List<String> keys = hits.stream().map(WafEventService::eventKey).distinct().toList();
-		Map<String, WafEvent> byKey = new LinkedHashMap<>();
-		boolean postgresql = !keys.isEmpty() && isPostgresql();
-		for (int i = 0; i < keys.size(); i += ID_CHUNK) {
-			List<String> chunk = keys.subList(i, Math.min(i + ID_CHUNK, keys.size()));
-			List<WafEvent> found;
-			if (postgresql) {
-				// md5 表達式索引找候選，完整鍵再由資料庫等值複核；鍵值各綁定一次給兩個條件
-				String marks = String.join(",", Collections.nCopies(chunk.size(), "?"));
-				String hashMarks = String.join(",", Collections.nCopies(chunk.size(), "md5(?)"));
-				List<Object> values = new ArrayList<>(chunk);
-				values.addAll(chunk);
-				String sql = "SELECT * FROM \"waf_event\" WHERE md5(\"event_key\") IN (" + hashMarks + ") AND \"event_key\" IN (" + marks + ")";
-				found = sqlHelper.buildObjects(jdbcTemplate.queryForList(sql, values.toArray()), WafEvent.class);
-			} else {
-				found = sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", chunk), WafEvent.class);
-			}
-			for (WafEvent e : found) {
-				byKey.putIfAbsent(e.getEventKey(), e);
-			}
-		}
-		return byKey;
+		store.insertRules(ruleRows);
+		store.updateEvents(new ArrayList<>(dirty));
+		return created.size();
 	}
 
 	private WafEvent newEvent(WafAlertParser.Hit h, String key) {
@@ -278,16 +410,6 @@ public class WafEventService {
 
 	private static List<String> split(String csv) {
 		return csv == null ? List.of() : Arrays.stream(csv.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
-	}
-
-	private Set<String> existingAlertIds(List<WafAlertParser.Hit> hits) {
-		List<String> ids = hits.stream().map(WafEventService::alertKey).distinct().toList();
-		Set<String> found = new HashSet<>();
-		for (int i = 0; i < ids.size(); i += ID_CHUNK) {
-			List<String> chunk = ids.subList(i, Math.min(i + ID_CHUNK, ids.size()));
-			found.addAll(sqlHelper.findPropertiesByQuery(new ConditionAndWrapper().in("alertId", chunk), WafEventRule.class, "alertId"));
-		}
-		return found;
 	}
 
 	/**
@@ -365,12 +487,36 @@ public class WafEventService {
 		return new DashboardEvents(rows, truncated);
 	}
 
-	/** 刪掉 cutoff（epoch 毫秒）之前的事件與規則，回刪掉的事件數 */
-	public long cleanup(long cutoff) {
-		long n = sqlHelper.findCountByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEvent.class);
-		sqlHelper.deleteByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEventRule.class);
-		sqlHelper.deleteByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEvent.class);
-		return n;
+	/**
+	 * 刪掉 cutoff（epoch 毫秒）之前的事件與規則，回刪掉的事件數。與存入互斥（同一個 monitor）；
+	 * 計數與兩次刪除在同一個交易內，規則與事件一起刪除或一起保留（E-501）。
+	 */
+	public synchronized long cleanup(long cutoff) {
+		if (jdbcTemplate == null) {
+			long n = sqlHelper.findCountByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEvent.class);
+			sqlHelper.deleteByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEventRule.class);
+			sqlHelper.deleteByQuery(new ConditionAndWrapper().lt("eventTime", cutoff), WafEvent.class);
+			return n;
+		}
+		String q = SQLConstants.SUFFIX;
+		String time = String.valueOf(cutoff);
+		return jdbcTemplate.inTransaction(c -> {
+			long n;
+			try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM " + q + "waf_event" + q + " WHERE " + q + "event_time" + q + " < ?")) {
+				ps.setString(1, time);
+				try (ResultSet rs = ps.executeQuery()) {
+					rs.next();
+					n = rs.getLong(1);
+				}
+			}
+			for (String table : List.of("waf_event_rule", "waf_event")) {
+				try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + q + table + q + " WHERE " + q + "event_time" + q + " < ?")) {
+					ps.setString(1, time);
+					ps.executeUpdate();
+				}
+			}
+			return n;
+		});
 	}
 
 	private static Sort newestFirst() {
