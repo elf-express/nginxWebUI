@@ -10,6 +10,10 @@ module.exports = {
   use: {
     ...base.use,
     headless: true,
+    // CI 用：成功的測試不留證據，失敗才保留（E-505：全程錄影＋trace 拖慢整套）
+    screenshot: 'only-on-failure',
+    trace: 'retain-on-failure',
+    video: 'retain-on-failure',
     launchOptions: { ...(base.use && base.use.launchOptions ? base.use.launchOptions : {}), slowMo: 0 },
   },
 };
