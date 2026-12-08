@@ -270,6 +270,31 @@ class CrowdSecGuardControllerTest {
 	}
 
 	@Test
+	void bansSearchForSingleIpRejectsAddressPrefixesInHostRanges() {
+		JSONArray decisions = JSONUtil.parseArray("["
+				+ "{\"value\":\"192.0.2.1\"},{\"value\":\"192.0.2.1/32\"},{\"value\":\"192.0.2.0/24\"},"
+				+ "{\"value\":\"192.0.2.10\"},{\"value\":\"192.0.2.10/32\"},"
+				+ "{\"value\":\"2001:db8::1\"},{\"value\":\"2001:db8::1/128\"},{\"value\":\"2001:db8::/64\"},"
+				+ "{\"value\":\"2001:db8::10\"},{\"value\":\"2001:db8::10/128\"}]");
+		// Local and community lists share the same IP-aware filtering, count and pagination.
+		for (boolean community : new boolean[] { false, true }) {
+			for (String ip : List.of("192.0.2.1", " 192.0.2.1 ")) {
+				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 20, community);
+				assertEquals(List.of("192.0.2.1", "192.0.2.1/32", "192.0.2.0/24"), values(page));
+				assertEquals(3, page.get("count"));
+			}
+			for (String ip : List.of("2001:db8::1", "2001:DB8:0:0:0:0:0:1")) {
+				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 2, community);
+				assertEquals(List.of("2001:db8::1", "2001:db8::1/128"), values(page));
+				assertEquals(3, page.get("count"));
+				assertEquals(List.of("2001:db8::/64"), values(CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 2, 2, community)));
+			}
+			assertEquals(List.of("192.0.2.1", "192.0.2.1/32", "192.0.2.0/24", "192.0.2.10", "192.0.2.10/32"),
+					values(CrowdSecGuardController.bansPage(decisions, Map.of(), "192.0.2", 1, 20, community)));
+		}
+	}
+
+	@Test
 	void bansPageBeyondTheEndIsEmptyEvenForHugePageNumbers() {
 		Map<String, Long> none = Map.of();
 		assertEquals(List.of("198.51.100.0/24", "2001:db8::1"), values(CrowdSecGuardController.bansPage(bans(), none, null, 2, 2, false)));
