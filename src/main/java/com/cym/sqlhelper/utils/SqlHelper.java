@@ -51,6 +51,7 @@ public class SqlHelper extends SqlUtils {
 		for (Class<?> clazz : set) {
 			tableUtils.initTable(clazz);
 		}
+		WafEventIndexes.ensureIndexes(jdbcTemplate);
 	}
 
 	/**

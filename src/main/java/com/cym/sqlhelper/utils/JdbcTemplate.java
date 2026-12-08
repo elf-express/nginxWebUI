@@ -1,6 +1,7 @@
 package com.cym.sqlhelper.utils;
 
 import java.io.Reader;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -177,6 +178,20 @@ public class JdbcTemplate {
 		} catch (SQLException e) {
 			logger.error(e.getMessage(), e);
 		}
+	}
+
+	public String databaseProductName() {
+		try (Connection connection = dataSourceEmbed.getDataSource().getConnection()) {
+			return connection.getMetaData().getDatabaseProductName();
+		} catch (SQLException e) {
+			logger.warn("Unable to read database product name", e);
+			return null;
+		}
+	}
+
+	/** 執行 DDL，失敗時拋出 SQLException、不記 log，由呼叫端決定如何處理 */
+	public void executeDdl(String sql) throws SQLException {
+		Db.use(dataSourceEmbed.getDataSource()).execute(sql);
 	}
 
 }

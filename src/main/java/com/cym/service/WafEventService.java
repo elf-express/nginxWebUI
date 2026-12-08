@@ -29,6 +29,7 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.WafSiteQuery;
 import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
@@ -59,6 +60,9 @@ public class WafEventService {
 	JdbcTemplate jdbcTemplate;
 	@Inject
 	WafTuningService wafTuningService;
+	@Inject
+	WafSiteQuery wafSiteQuery;
+	private volatile Boolean postgresql;
 
 	Function<String, String> countryOf;
 	/** 資料表裡出現過的不重複 host；參數是起算時間（epoch 毫秒），null 表示不限 */
@@ -176,13 +180,39 @@ public class WafEventService {
 		return added;
 	}
 
+	/** 資料庫是否為 PostgreSQL；第一次查詢時讀一次並快取 */
+	private boolean isPostgresql() {
+		Boolean pg = postgresql;
+		if (pg == null && jdbcTemplate != null) {
+			String product = jdbcTemplate.databaseProductName();
+			if (product != null) {
+				pg = "PostgreSQL".equalsIgnoreCase(product);
+				postgresql = pg;
+			}
+		}
+		return Boolean.TRUE.equals(pg);
+	}
+
 	/** 這批命中對應的、已存在的事件（eventKey → 事件），分塊一次查出 */
 	private Map<String, WafEvent> loadEvents(List<WafAlertParser.Hit> hits) {
 		List<String> keys = hits.stream().map(WafEventService::eventKey).distinct().toList();
 		Map<String, WafEvent> byKey = new LinkedHashMap<>();
+		boolean postgresql = !keys.isEmpty() && isPostgresql();
 		for (int i = 0; i < keys.size(); i += ID_CHUNK) {
 			List<String> chunk = keys.subList(i, Math.min(i + ID_CHUNK, keys.size()));
-			for (WafEvent e : sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", chunk), WafEvent.class)) {
+			List<WafEvent> found;
+			if (postgresql) {
+				// md5 表達式索引找候選，完整鍵再由資料庫等值複核；鍵值各綁定一次給兩個條件
+				String marks = String.join(",", Collections.nCopies(chunk.size(), "?"));
+				String hashMarks = String.join(",", Collections.nCopies(chunk.size(), "md5(?)"));
+				List<Object> values = new ArrayList<>(chunk);
+				values.addAll(chunk);
+				String sql = "SELECT * FROM \"waf_event\" WHERE md5(\"event_key\") IN (" + hashMarks + ") AND \"event_key\" IN (" + marks + ")";
+				found = sqlHelper.buildObjects(jdbcTemplate.queryForList(sql, values.toArray()), WafEvent.class);
+			} else {
+				found = sqlHelper.findListByQuery(new ConditionAndWrapper().in("eventKey", chunk), WafEvent.class);
+			}
+			for (WafEvent e : found) {
 				byKey.putIfAbsent(e.getEventKey(), e);
 			}
 		}
@@ -281,15 +311,24 @@ public class WafEventService {
 			if (hosts.isEmpty()) {
 				return new Result(List.of(), 0);
 			}
-			if (hosts.size() <= ID_CHUNK) {
-				c.in("host", hosts);
+			Page<WafEvent> page = new Page<>();
+			page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
+			page.setLimit(Math.max(1, Math.min(q.limit(), MAX_LIMIT)));
+			if (wafSiteQuery != null) {
+				page = wafSiteQuery.findPage(c, newestFirst(), page, hosts);
 			} else {
-				ConditionOrWrapper any = new ConditionOrWrapper();
-				for (int i = 0; i < hosts.size(); i += ID_CHUNK) {
-					any.or(new ConditionAndWrapper().in("host", hosts.subList(i, Math.min(i + ID_CHUNK, hosts.size()))));
+				if (hosts.size() <= ID_CHUNK) {
+					c.in("host", hosts);
+				} else {
+					ConditionOrWrapper any = new ConditionOrWrapper();
+					for (int i = 0; i < hosts.size(); i += ID_CHUNK) {
+						any.or(new ConditionAndWrapper().in("host", hosts.subList(i, Math.min(i + ID_CHUNK, hosts.size()))));
+					}
+					c.and(any);
 				}
-				c.and(any);
+				page = sqlHelper.findPage(c, newestFirst(), page, WafEvent.class);
 			}
+			return new Result(withRules((List<WafEvent>) page.getRecords()), page.getCount());
 		}
 		Page<WafEvent> page = new Page<>();
 		page.setCurr(Math.max(1, Math.min(q.page(), MAX_PAGE)));
