@@ -69,11 +69,13 @@ function activate(root: HTMLElement): void {
   }
   root.hidden = false
   document.body.dataset.adminShell = 'active'
+  document.documentElement.removeAttribute('data-shell-loading')
   ;(window as ShellWindow).__adminShellBooted = true
 }
 
 /** 還原舊版 header／選單與內容區定位；可重複呼叫。 */
 export function rollbackAdminShell(): void {
+  document.documentElement.removeAttribute('data-shell-loading')
   const mounted = app
   app = null
   try {
