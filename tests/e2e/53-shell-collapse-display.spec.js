@@ -85,6 +85,27 @@ test.describe('E-497 外框顯示', () => {
     await expect(menu.getByRole('button', { name: m['commonStr.exit'] })).toBeVisible();
   });
 
+  test('切換頁面等待外框載入時不顯示深色舊側欄', async ({ page }) => {
+    await openMonitor(page);
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let requested;
+    const requestStarted = new Promise(resolve => { requested = resolve; });
+    await page.route('**/js/spa/adminShell.js*', async route => {
+      requested();
+      await gate;
+      await route.continue();
+    });
+    await page.locator('#adminShellApp nav a[href$="/adminPage/http"]').click({ noWaitAfter: true });
+    await requestStarted;
+    await expect(page.locator('html')).toHaveAttribute('data-shell-loading', '');
+    await expect(page.locator('.layui-side')).toBeHidden();
+    release();
+    await expect(page.locator('#adminShellApp .shell-left')).toBeVisible();
+    await expect(page.locator('.layui-side')).toBeHidden();
+    await expect(page.locator('html')).not.toHaveAttribute('data-shell-loading');
+  });
+
   test('GeoIP 各資料庫版本分開顯示，AI 未啟用說明只出現一次', async ({ page }) => {
     await openMonitor(page);
     const m = await messages(page);
