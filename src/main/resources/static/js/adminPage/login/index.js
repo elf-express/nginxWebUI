@@ -208,25 +208,3 @@ function getKeyCode() {
 function refreshCode(id) {
 	$("#" + id).attr("src", ctx + "/adminPage/login/getCode?t=" + (new Date()).getTime());
 }
-
-
-/*
-function changeLangLogin() {
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/login/changeLang',
-		data: $("#adminForm").serialize(),
-		dataType: 'json',
-		success: function(data) {
-			if (data.success) {
-				location.reload();
-			} else {
-				layer.msg(data.msg);
-			}
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
-		}
-	});
-}
-*/

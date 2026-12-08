@@ -339,10 +339,6 @@ function testOver() {
 	});
 }
 
-function apiPage() {
-	window.open(ctx + "/doc.html")
-}
-
 // ────── 品牌 Logo 上傳 ──────
 function uploadLogo() {
 	var input = document.getElementById('logoFile');
