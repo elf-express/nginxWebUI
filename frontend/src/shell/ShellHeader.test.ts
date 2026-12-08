@@ -27,7 +27,7 @@ afterEach(() => setMessages({}))
 
 describe('ShellHeader', () => {
   it('renders brand, literal server text, GeoIP status, flags, update, controls and actions', async () => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: false }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true }, attachTo: document.body })
     await flushPromises()
     expect(wrapper.text()).toContain('Product 1.0')
     expect(wrapper.text()).toContain('<script>admin</script>')
@@ -50,7 +50,7 @@ describe('ShellHeader', () => {
   })
 
   it('renders each GeoIP database as its own badge so names and dates never run together', () => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: false } })
+    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true } })
     const badges = wrapper.get('[data-testid="shell-geoip"]').findAll('.shell-geoip-badge')
     expect(badges.map(badge => badge.text())).toEqual(['Country Not downloaded', 'Cloudflare 2026'])
     wrapper.unmount()
@@ -58,7 +58,7 @@ describe('ShellHeader', () => {
 
   it('renders logo, opens module list, and makes failed dynamic data retryable', async () => {
     mocks.loadNginxInfo.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ version: '1.3', modules: ['<script>module</script>'] })
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/logo.png' }, compact: false }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/logo.png' }, compact: false, leftOpen: true }, attachTo: document.body })
     await flushPromises()
     expect(wrapper.get('img[alt="Brand logo"]').attributes('src')).toBe('/logo.png')
     expect(wrapper.get('[role="alert"]').text()).toContain('Unable to load information')
@@ -73,7 +73,7 @@ describe('ShellHeader', () => {
   })
 
   it('falls back to the project name if the brand image cannot load', async () => {
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/missing.png' }, compact: false } })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/missing.png' }, compact: false, leftOpen: true } })
     await wrapper.get('img[alt="Brand logo"]').trigger('error')
     expect(wrapper.text()).toContain('Product 1.0')
     expect(wrapper.find('img[alt="Brand logo"]').exists()).toBe(false)
@@ -83,7 +83,7 @@ describe('ShellHeader', () => {
   })
 
   it('keeps compact details and actions available in the dropdown', async () => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: true }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('button[aria-label="More options"]').trigger('click')
     await flushPromises()
@@ -100,7 +100,7 @@ describe('ShellHeader', () => {
   })
 
   it.each([['help', 'Tutorial'], ['logout', 'Log out'], ['update', 'New version 2.0'], ['nginx', 'Nginx 1.2']] as const)('activates compact %s from its whole menu row and closes once', async (kind, label) => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: true }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('button[aria-label="More options"]').trigger('click')
     await flushPromises()
@@ -115,7 +115,7 @@ describe('ShellHeader', () => {
   })
 
   it.each(['Enter', ' '])('activates a compact action once on the native %s keyboard event sequence', async key => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: true }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('button[aria-label="More options"]').trigger('click')
     await flushPromises()
@@ -136,7 +136,7 @@ describe('ShellHeader', () => {
   })
 
   it.each([['zh', 'Simplified Chinese'], ['zh_TW', 'Traditional Chinese'], ['en_US', 'English']] as const)('exposes the current %s language in compact accessible name', async (lang, language) => {
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true } })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false } })
     expect(wrapper.get('button[aria-label]').attributes('aria-label')).toBeTruthy()
     const button = wrapper.get('button[data-shell-language]')
     expect(button.attributes('aria-label')).toContain(language)
@@ -158,7 +158,7 @@ describe('ShellHeader', () => {
       if (match) dict[match[1]!] = match[2]!.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
     }
     setMessages(dict)
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true } })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false } })
     expect(wrapper.get('button[data-shell-language]').attributes('aria-label')).toBe(`${changeLanguage}: ${currentLanguage}`)
     for (const name of ['shellStr.toggleLeft', 'shellStr.toggleRight', 'shellStr.more']) expect(dict[name]).toBeTruthy()
     expect(wrapper.text()).not.toContain('shellStr.')
@@ -167,7 +167,7 @@ describe('ShellHeader', () => {
 
   it('allows retry after a legacy action becomes available', async () => {
     mocks.runHeaderAction.mockImplementationOnce(() => { throw new Error('unavailable') })
-    const wrapper = mount(ShellHeader, { props: { data, compact: false }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true }, attachTo: document.body })
     await flushPromises()
     const help = wrapper.findAll('button').find(button => button.text() === 'Tutorial')!
     await help.trigger('click')
@@ -179,7 +179,7 @@ describe('ShellHeader', () => {
   })
 
   it.each([['zh', 'cn'], ['zh_TW', 'tw'], ['en_US', 'gb']] as const)('retains controls and a language flag in compact mode for %s', async (lang, flag) => {
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
     expect(wrapper.find(`img[src="/prefix/img/${flag}.svg"]`).exists()).toBe(true)
     expect(wrapper.find('button[aria-label="Toggle menu"]').exists()).toBe(true)

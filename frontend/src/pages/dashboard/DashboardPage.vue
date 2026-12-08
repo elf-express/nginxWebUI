@@ -17,6 +17,7 @@ import {
   POLL_MS,
   RECENT_LIMIT,
   SPANS,
+  bucketWidthOf,
   countryText,
   errorKey,
   formatCount,
@@ -106,7 +107,9 @@ function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[]
     chart = init(el)
     charts[name] = chart
   }
-  chart.setOption(trendOption(buckets, label, color), true)
+  const snap = snapshot.value
+  const width = bucketWidthOf(snap ? snap.to - snap.from : span.value * 1000)
+  chart.setOption(trendOption(buckets, label, color, width), true)
 }
 
 /** 畫一張趨勢圖；出錯只記錄，不影響另一張圖、數字與區段內容 */
@@ -231,9 +234,9 @@ onBeforeUnmount(() => {
         </li>
       </ul>
 
-      <QpsPanel />
-
       <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
+
+      <QpsPanel />
 
       <div class="dash-sections">
         <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">

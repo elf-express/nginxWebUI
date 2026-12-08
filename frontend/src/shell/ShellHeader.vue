@@ -8,7 +8,7 @@ import { runHeaderAction } from './actions'
 import NginxModulesModal from './NginxModulesModal.vue'
 import type { GeoipBadge, ShellBootData } from './types'
 
-const props = defineProps<{ data: ShellBootData; compact: boolean }>()
+const props = defineProps<{ data: ShellBootData; compact: boolean; leftOpen: boolean }>()
 const emit = defineEmits<{ toggleLeft: []; toggleRight: [] }>()
 const nginx = ref<{ version: string; modules: string[] } | null>(null)
 const error = ref(false)
@@ -40,11 +40,11 @@ onMounted(() => { void reload() })
 
 <template>
   <header class="shell-header">
-    <Button type="text" :aria-label="t('shellStr.toggleLeft')" @click="emit('toggleLeft')"><MenuFoldOutlined aria-hidden="true" /></Button>
+    <Button type="text" :aria-label="t('shellStr.toggleLeft')" :aria-expanded="leftOpen" @click="emit('toggleLeft')"><MenuFoldOutlined aria-hidden="true" /></Button>
     <span class="shell-brand"><img v-if="data.brandLogoUrl && !logoFailed" :src="data.brandLogoUrl" :alt="t('shellStr.logo')" @error="logoFailed = true" /><span v-else>{{ data.projectName }} {{ data.currentVersion }}</span></span>
     <Button type="text" :aria-label="t('shellStr.toggleRight')" @click="emit('toggleRight')"><CommentOutlined aria-hidden="true" /></Button>
     <Button v-if="compact" type="text" data-shell-language :aria-label="`${t('commonStr.changeLang')}: ${t(`shellStr.lang${data.lang}`)}`" @click="action('language')"><img :src="`${data.ctx}/img/${flag}.svg`" alt="" aria-hidden="true" /></Button>
-    <Dropdown v-if="compact" v-model:open="moreOpen" :trigger="['click']">
+    <Dropdown v-if="compact" v-model:open="moreOpen" :trigger="['click']" overlay-class-name="shell-more-dropdown">
       <Button type="text" :aria-label="t('shellStr.more')"><MoreOutlined aria-hidden="true" /></Button>
       <template #overlay>
         <Menu>
@@ -81,4 +81,5 @@ onMounted(() => { void reload() })
 .shell-geoip { display: inline-flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
 .shell-geoip-badge { white-space: nowrap; }
 .shell-header-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; min-width: 0; }
+:global(.shell-more-dropdown .ant-dropdown-menu) { border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: none; }
 </style>

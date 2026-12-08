@@ -56,7 +56,7 @@ async function setLang(page, lang) {
 
 function expectedLayout(width, collapsed) {
   return {
-    left: width < 768 ? 0 : collapsed ? 64 : 200,
+    left: width < 768 || collapsed ? 0 : 200,
     right: width < 1280 || collapsed ? 0 : 300,
   };
 }
@@ -179,7 +179,12 @@ test.describe('Vue 後台外框', () => {
             await expect(header.getByRole('button', { name: m['shellStr.toggleRight'], exact: true }), label).toBeVisible();
             await expect(header.getByRole('button', { name: startsWith(m['commonStr.changeLang']) }), label).toBeVisible();
             if (width < 1280) await expect(header.getByRole('button', { name: m['shellStr.more'], exact: true }), label).toBeVisible();
-            if (width >= 768) await expect(page.locator('#adminShellApp nav'), label).toHaveAttribute('aria-label', m['commonStr.mainNav']);
+            const nav = page.locator('#adminShellApp nav');
+            if (width >= 768 && !collapsed) {
+              await expect(nav, label).toHaveAttribute('aria-label', m['commonStr.mainNav']);
+            } else {
+              await expect(nav, label).toBeHidden();
+            }
             const panel = page.locator('#adminShellApp .shell-ai');
             if (width >= 1280 && !collapsed) {
               await expect(panel, label).toContainText(m['shellStr.aiUnavailable']);
@@ -214,7 +219,7 @@ test.describe('Vue 後台外框', () => {
     const header = page.locator('#adminShellApp header');
     await header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }).click();
     await header.getByRole('button', { name: m['shellStr.toggleRight'], exact: true }).click();
-    expect(await bodyBox(page)).toMatchObject({ left: 64, right: 1440 });
+    expect(await bodyBox(page)).toMatchObject({ left: 0, right: 1440 });
     expect(await handle.evaluate((el) => el.isConnected && el.value)).toBe('unsaved-e379');
     expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
     await header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }).click();

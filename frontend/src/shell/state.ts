@@ -17,7 +17,7 @@ export function writePreferences(storage: Storage | null, prefs: ShellPreference
   } catch { /* 寫入失敗時略過 */ }
 }
 export function computeLayout(width: number, prefs: ShellPreferences): { top: number; left: number; right: number } {
-  return { top: 60, left: width < 768 ? 0 : prefs.leftCollapsed ? 64 : 200, right: width < 1280 || prefs.rightCollapsed ? 0 : 300 }
+  return { top: 60, left: width < 768 || prefs.leftCollapsed ? 0 : 200, right: width < 1280 || prefs.rightCollapsed ? 0 : 300 }
 }
 function storageOrNull(): Storage | null {
   try { return window.localStorage } catch { return null }
