@@ -1,87 +1,192 @@
 package com.cym.sqlhelper.utils;
 
-import java.sql.Connection;
-import java.sql.DatabaseMetaData;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Installs portable secondary indexes for WAF event and rule tables.
- * Failures are logged and left retryable at the next application start.
+ * WAF 事件表與規則表的查詢索引（E-500）。啟動時由 SqlHelper.start() 在建表欄位之後呼叫。
+ * 單一索引建不起來只記 WARN、不中斷啟動，下次啟動重試；回傳安裝後仍缺少的索引名稱。
+ * MySQL 的 TEXT 欄位用固定字元數前綴（utf8mb4），同名但欄位或前綴不同的索引不刪不改，列為缺少。
  */
 public final class WafEventIndexes {
 	private static final Logger logger = LoggerFactory.getLogger(WafEventIndexes.class);
 
+	/** 欄位；mysqlPrefix 為 MySQL 前綴字元數，null 表示完整值（id 是 VARCHAR(32)） */
+	record Column(String name, Integer mysqlPrefix) {
+		String mysql() {
+			return mysqlPrefix == null ? name : name + "(" + mysqlPrefix + ")";
+		}
+	}
+
+	record Index(String name, String table, List<Column> columns) {
+		String mysqlSignature() {
+			return columns.stream().map(Column::mysql).collect(Collectors.joining(","));
+		}
+	}
+
+	static final List<Index> INDEXES = List.of(
+			new Index("idx_waf_event_event_key", "waf_event", List.of(col("event_key", 255))),
+			new Index("idx_waf_event_ip_time_id", "waf_event", List.of(col("ip_key", 64), col("event_time", 20), col("id", null))),
+			new Index("idx_waf_event_time_id", "waf_event", List.of(col("event_time", 20), col("id", null))),
+			new Index("idx_waf_event_host_time", "waf_event", List.of(col("host", 191), col("event_time", 20))),
+			new Index("idx_waf_event_rule_alert_id", "waf_event_rule", List.of(col("alert_id", 64))),
+			new Index("idx_waf_event_rule_event_id", "waf_event_rule", List.of(col("event_id", 32), col("id", null))),
+			new Index("idx_waf_event_rule_time", "waf_event_rule", List.of(col("event_time", 20))));
+
+	private enum Dialect {
+		SQLITE, POSTGRESQL, MYSQL
+	}
+
 	private WafEventIndexes() {
 	}
 
-	public static void ensureIndexes(JdbcTemplate jdbcTemplate) {
+	private static Column col(String name, Integer mysqlPrefix) {
+		return new Column(name, mysqlPrefix);
+	}
+
+	/** 建立缺少的 WAF 索引，回傳安裝後仍缺少（或 MySQL 上定義不符）的索引名稱；全部存在時為空清單 */
+	public static List<String> ensureIndexes(JdbcTemplate jdbcTemplate) {
 		String product = jdbcTemplate.databaseProductName();
-		if ("SQLite".equalsIgnoreCase(product)) {
-			ensureSqlite(jdbcTemplate);
-		} else if ("PostgreSQL".equalsIgnoreCase(product)) {
-			ensurePostgresql(jdbcTemplate);
-		} else if (product != null && product.toLowerCase().contains("mysql")) {
-			ensureMysql(jdbcTemplate);
-		} else {
+		Dialect dialect = dialect(product);
+		if (dialect == null) {
 			logger.warn("WAF index installation skipped for unsupported database product: {}", product);
+			return names(INDEXES);
 		}
+		Map<String, String> existing = catalog(jdbcTemplate, dialect);
+		for (Index index : INDEXES) {
+			String found = existing.get(index.name());
+			if (found == null) {
+				create(jdbcTemplate, dialect, index);
+			} else if (!matches(dialect, index, found)) {
+				logger.warn("WAF index {} on {} exists with a different definition ({}); expected {}; left unchanged", index.name(),
+						index.table(), found, dialect == Dialect.MYSQL ? index.mysqlSignature() : index.table());
+			}
+		}
+		Map<String, String> installed = catalog(jdbcTemplate, dialect);
+		List<Index> missing = new ArrayList<>();
+		for (Index index : INDEXES) {
+			String found = installed.get(index.name());
+			if (found == null || !matches(dialect, index, found)) {
+				missing.add(index);
+			}
+		}
+		if (!missing.isEmpty()) {
+			Map<String, List<String>> byTable = new LinkedHashMap<>();
+			for (Index index : missing) {
+				byTable.computeIfAbsent(index.table(), k -> new ArrayList<>()).add(index.name());
+			}
+			logger.warn("WAF indexes missing on {}: {}; retried at next start", dialect, byTable);
+		}
+		return names(missing);
 	}
 
-	private static void ensureSqlite(JdbcTemplate jdbcTemplate) {
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_event_key ON waf_event(event_key)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_ip_time_id ON waf_event(ip_key,event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_time_id ON waf_event(event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_host_time ON waf_event(host,event_time)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_alert_id ON waf_event_rule(alert_id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_event_id ON waf_event_rule(event_id,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_time ON waf_event_rule(event_time)");
+	private static List<String> names(List<Index> indexes) {
+		return indexes.stream().map(Index::name).toList();
 	}
 
-	private static void ensurePostgresql(JdbcTemplate jdbcTemplate) {
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_event_key ON waf_event (md5(event_key))");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_ip_time_id ON waf_event(ip_key,event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_time_id ON waf_event(event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_host_time ON waf_event(host,event_time)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_alert_id ON waf_event_rule(alert_id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_event_id ON waf_event_rule(event_id,id)");
-		execute(jdbcTemplate, "CREATE INDEX IF NOT EXISTS idx_waf_event_rule_time ON waf_event_rule(event_time)");
+	private static Dialect dialect(String product) {
+		if (product == null) {
+			return null;
+		}
+		String p = product.toLowerCase(Locale.ROOT);
+		if (p.equals("sqlite")) {
+			return Dialect.SQLITE;
+		}
+		if (p.equals("postgresql")) {
+			return Dialect.POSTGRESQL;
+		}
+		if (p.contains("mysql")) {
+			return Dialect.MYSQL;
+		}
+		return null;
 	}
 
-	private static void ensureMysql(JdbcTemplate jdbcTemplate) {
-		int eventKeyPrefix = jdbcTemplate.mysqlTextIndexPrefix("waf_event", "event_key");
-		int ipKeyPrefix = jdbcTemplate.mysqlTextIndexPrefix("waf_event", "ip_key");
-		int hostPrefix = jdbcTemplate.mysqlTextIndexPrefix("waf_event", "host");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_event_key ON waf_event(event_key(" + eventKeyPrefix + "))");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_ip_time_id ON waf_event(ip_key(" + ipKeyPrefix + "),event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_time_id ON waf_event(event_time,id)");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_host_time ON waf_event(host(" + hostPrefix + "),event_time)");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_rule_alert_id ON waf_event_rule(alert_id(" + jdbcTemplate.mysqlTextIndexPrefix("waf_event_rule", "alert_id") + "))");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_rule_event_id ON waf_event_rule(event_id(" + jdbcTemplate.mysqlTextIndexPrefix("waf_event_rule", "event_id") + "),id)");
-		execute(jdbcTemplate, "CREATE INDEX idx_waf_event_rule_time ON waf_event_rule(event_time)");
-	}
-
-	private static void execute(JdbcTemplate jdbcTemplate, String sql) {
+	private static void create(JdbcTemplate jdbcTemplate, Dialect dialect, Index index) {
+		String sql = createSql(dialect, index);
 		try {
-			jdbcTemplate.executeQuietly(sql);
-		} catch (RuntimeException ex) {
-			logger.warn("Unable to create WAF index with SQL: {}", sql, ex);
+			jdbcTemplate.executeDdl(sql);
+		} catch (SQLException | RuntimeException ex) {
+			logger.warn("Unable to create WAF index {} on {} ({}): {}", index.name(), index.table(), dialect, ex.getMessage());
 		}
 	}
 
-	public static List<String> indexSql(String product) {
-		if ("PostgreSQL".equalsIgnoreCase(product)) {
-			return List.of("idx_waf_event_event_key", "idx_waf_event_ip_time_id", "idx_waf_event_time_id",
-					"idx_waf_event_host_time", "idx_waf_event_rule_alert_id", "idx_waf_event_rule_event_id",
-					"idx_waf_event_rule_time");
+	private static String createSql(Dialect dialect, Index index) {
+		return switch (dialect) {
+		case SQLITE -> "CREATE INDEX IF NOT EXISTS " + index.name() + " ON " + index.table() + "(" + plainColumns(index) + ")";
+		case POSTGRESQL -> "CREATE INDEX IF NOT EXISTS " + index.name() + " ON " + index.table() + "("
+				+ ("idx_waf_event_event_key".equals(index.name()) ? "md5(event_key)" : plainColumns(index)) + ")";
+		case MYSQL -> "CREATE INDEX " + index.name() + " ON " + index.table() + "(" + index.mysqlSignature() + ")";
+		};
+	}
+
+	private static String plainColumns(Index index) {
+		return index.columns().stream().map(Column::name).collect(Collectors.joining(","));
+	}
+
+	/** 同名索引是否就是預期的索引：表相同；MySQL 另比對欄位順序與前綴 */
+	private static boolean matches(Dialect dialect, Index index, String found) {
+		String expected = index.table() + ":" + (dialect == Dialect.MYSQL ? index.mysqlSignature() : "");
+		return dialect == Dialect.MYSQL ? expected.equals(found) : found.startsWith(index.table() + ":");
+	}
+
+	/** 索引目錄：索引名 → 「表:」（MySQL 為「表:欄位(前綴),…」）；查不到目錄時回空，等同全部缺少 */
+	private static Map<String, String> catalog(JdbcTemplate jdbcTemplate, Dialect dialect) {
+		Set<String> tables = new LinkedHashSet<>();
+		for (Index index : INDEXES) {
+			tables.add(index.table());
 		}
-		if ("SQLite".equalsIgnoreCase(product) || (product != null && product.toLowerCase().contains("mysql"))) {
-			return List.of("idx_waf_event_event_key", "idx_waf_event_ip_time_id", "idx_waf_event_time_id",
-					"idx_waf_event_host_time", "idx_waf_event_rule_alert_id", "idx_waf_event_rule_event_id",
-					"idx_waf_event_rule_time");
+		String in = tables.stream().map(t -> "'" + t + "'").collect(Collectors.joining(","));
+		Map<String, String> out = new LinkedHashMap<>();
+		try {
+			switch (dialect) {
+			case SQLITE -> {
+				for (Map<String, Object> r : jdbcTemplate.queryForList(
+						"SELECT name AS idx, tbl_name AS tbl FROM sqlite_master WHERE type = 'index' AND tbl_name IN (" + in + ")")) {
+					out.put(str(r, "idx"), str(r, "tbl") + ":");
+				}
+			}
+			case POSTGRESQL -> {
+				for (Map<String, Object> r : jdbcTemplate.queryForList("SELECT indexname AS idx, tablename AS tbl FROM pg_indexes "
+						+ "WHERE schemaname = current_schema() AND tablename IN (" + in + ")")) {
+					out.put(str(r, "idx"), str(r, "tbl") + ":");
+				}
+			}
+			case MYSQL -> {
+				Map<String, List<String>> columns = new LinkedHashMap<>();
+				Map<String, String> tableOf = new LinkedHashMap<>();
+				for (Map<String, Object> r : jdbcTemplate.queryForList(
+						"SELECT index_name AS idx, table_name AS tbl, column_name AS col, sub_part AS sub FROM information_schema.statistics "
+								+ "WHERE table_schema = DATABASE() AND table_name IN (" + in + ") ORDER BY table_name, index_name, seq_in_index")) {
+					String name = str(r, "idx");
+					tableOf.put(name, str(r, "tbl"));
+					String sub = str(r, "sub");
+					columns.computeIfAbsent(name, k -> new ArrayList<>()).add(str(r, "col") + (sub == null ? "" : "(" + sub + ")"));
+				}
+				columns.forEach((name, cols) -> out.put(name, tableOf.get(name) + ":" + String.join(",", cols)));
+			}
+			}
+		} catch (RuntimeException ex) {
+			logger.warn("Unable to read WAF index catalog ({}): {}", dialect, ex.getMessage());
 		}
-		return List.of();
+		return out;
+	}
+
+	private static String str(Map<String, Object> row, String key) {
+		for (Map.Entry<String, Object> e : row.entrySet()) {
+			if (e.getKey().equalsIgnoreCase(key)) {
+				return e.getValue() == null ? null : String.valueOf(e.getValue());
+			}
+		}
+		return null;
 	}
 }
