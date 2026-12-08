@@ -6,6 +6,7 @@ import {
   ERROR_CODES,
   QPS_REASON_CODES,
   REASON_CODES,
+  bucketWidthOf,
   countryText,
   errorKey,
   formatCount,
@@ -192,12 +193,37 @@ describe('presentation helpers', () => {
   })
 
   it('trendOption plots the buckets as a time series', () => {
-    const option = trendOption([{ at: 1000, count: 2 }, { at: 2000, count: 0 }], 'Requests', '#1e9fff')
+    const option = trendOption([{ at: 1000, count: 2 }, { at: 2000, count: 0 }], 'Requests', '#1e9fff', 1000)
     const series = (option.series as { name: string; data: [number, number][]; lineStyle: { color: string } }[])[0]
     expect(series.name).toBe('Requests')
     expect(series.data).toEqual([[1000, 2], [2000, 0]])
     expect(series.lineStyle.color).toBe('#1e9fff')
     expect((option.xAxis as { type: string }).type).toBe('time')
+  })
+
+  it('trendOption pins the x axis to the buckets and hides symbols when there are several', () => {
+    const option = trendOption([{ at: 60_000, count: 1 }, { at: 120_000, count: 0 }, { at: 180_000, count: 3 }], 'Requests', '#1e9fff', 60_000)
+    expect(option.xAxis).toEqual({ type: 'time', min: 60_000, max: 180_000 })
+    expect((option.series as { showSymbol: boolean }[])[0].showSymbol).toBe(false)
+  })
+
+  it('singleBucketVisible: one bucket shows its point, centred one bucket width from each edge (E-502)', () => {
+    const at = 1_765_191_600_000
+    const option = trendOption([{ at, count: 20 }], 'Requests', '#1e9fff', 3_600_000)
+    expect(option.xAxis).toEqual({ type: 'time', min: at - 3_600_000, max: at + 3_600_000 })
+    const series = (option.series as { showSymbol: boolean; data: [number, number][] }[])[0]
+    expect(series.showSymbol).toBe(true)
+    expect(series.data).toEqual([[at, 20]])
+  })
+
+  it('trendOption leaves the axis to ECharts when there are no buckets', () => {
+    expect(trendOption([], 'Requests', '#1e9fff', 60_000).xAxis).toEqual({ type: 'time' })
+  })
+
+  it('bucketWidthOf matches the backend bucket widths for each span', () => {
+    expect(bucketWidthOf(3600 * 1000)).toBe(60_000)
+    expect(bucketWidthOf(86400 * 1000)).toBe(3_600_000)
+    expect(bucketWidthOf(604800 * 1000)).toBe(21_600_000)
   })
 })
 

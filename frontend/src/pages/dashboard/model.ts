@@ -162,19 +162,38 @@ export function shareOf(count: number, total: number): number {
   return total > 0 ? Math.min(100, (count / total) * 100) : 0
 }
 
-/** 趨勢曲線的 ECharts 設定；tooltip 用 richText 畫在 canvas，不插入 HTML */
-export function trendOption(buckets: Bucket[], name: string, color: string): Record<string, unknown> {
+/** 時間桶寬度（毫秒），與後端 DashboardService.bucketMs 相同：1 小時 → 1 分鐘、24 小時 → 1 小時、7 天 → 6 小時 */
+export function bucketWidthOf(spanMs: number): number {
+  if (spanMs <= 3_600_000) return 60_000
+  if (spanMs <= 86_400_000) return 3_600_000
+  return 21_600_000
+}
+
+/**
+ * 趨勢曲線的 ECharts 設定；tooltip 用 richText 畫在 canvas，不插入 HTML。
+ * x 軸固定在第一個到最後一個桶，不讓 ECharts 自動延伸；只有一個桶時畫出資料點，
+ * 並在兩側各留一個桶寬，否則單點折線看不到、座標軸也會被擴張到查詢區間之外（E-502）。
+ */
+export function trendOption(buckets: Bucket[], name: string, color: string, widthMs: number): Record<string, unknown> {
+  const single = buckets.length === 1
+  const first = buckets[0]?.at
+  const last = buckets[buckets.length - 1]?.at
+  const xAxis: Record<string, unknown> = { type: 'time' }
+  if (first !== undefined && last !== undefined) {
+    xAxis.min = single ? first - widthMs : first
+    xAxis.max = single ? last + widthMs : last
+  }
   return {
     animation: false,
     grid: { left: 48, right: 16, top: 16, bottom: 32 },
     tooltip: { trigger: 'axis', renderMode: 'richText' },
-    xAxis: { type: 'time' },
+    xAxis,
     yAxis: { type: 'value', minInterval: 1 },
     series: [
       {
         name,
         type: 'line',
-        showSymbol: false,
+        showSymbol: single,
         data: buckets.map((b) => [b.at, b.count]),
         lineStyle: { color },
         itemStyle: { color },
