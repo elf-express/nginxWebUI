@@ -207,6 +207,28 @@ test.describe.serial('WAF 規則分頁（共用 server，規則目錄與結果�
     }
   });
 
+  test('分類列排除的站台有無法比對的網域時顯示提示（E-419）', async ({ page }) => {
+    writeCatalog();
+    const serverJson = JSON.stringify({ proxyType: 0, serverName: 'waf-skip.test ~^waf\\d+\\.test$', listen: '18993', enable: true, def: 0 });
+    await csrfPost(page, '/adminPage/server/addOver', { form: { serverJson, serverParamJson: '[]', locationJson: '[]' } });
+    const servers = (await (await page.request.get('/adminPage/crowdsecGuard/servers')).json()).obj;
+    const site = servers.find((s) => String(s.name).startsWith('waf-skip.test'));
+    expect(site, 'waf-skip.test 站台建立失敗').toBeTruthy();
+    try {
+      await page.goto('/adminPage/crowdsecGuard#rules');
+      await page.locator('.waf-show-all-switch').click();
+      const sqli = page.locator('.waf-section[data-source="crs"] .ant-table-row').filter({ hasText: /SQL/ }).first();
+      await expect(sqli.locator('.waf-skipped')).toHaveCount(0);
+      await sqli.locator('.waf-cat-exclude').click();
+      await pickOption(page, 'waf-skip.test');
+      await page.keyboard.press('Escape');
+      await expect(sqli.locator('.waf-skipped')).toBeVisible();
+      await expect(sqli.locator('.waf-skipped')).toContainText('~^waf');
+    } finally {
+      await csrfPost(page, '/adminPage/server/del', { form: { id: site.id } });
+    }
+  });
+
   test('後端拒絕不合法的設定', async ({ page }) => {
     writeCatalog();
     const res = await csrfPost(page, '/adminPage/crowdsecGuard/wafRules/apply', {
