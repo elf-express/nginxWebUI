@@ -370,7 +370,15 @@ test.describe('Vue log viewer through the real list iframe', () => {
     // 接管瀏覽器計時器，之後可暫停每秒一次的自動輪詢
     await logApp.page.clock.install();
     let fail = false;
-    await logApp.page.route('**/adminPage/log/tailData', (route) => fail ? route.fulfill({ status: 503, body: '' }) : route.continue());
+    let holdNext = null;
+    await logApp.page.route('**/adminPage/log/tailData', (route) => {
+      if (holdNext) {
+        const hold = holdNext;
+        holdNext = null;
+        return hold(route);
+      }
+      return fail ? route.fulfill({ status: 503, body: '' }) : route.continue();
+    });
     const record = await logApp.create('before-error\n');
     const { viewer } = await logApp.open(record);
     await expect(textOf(viewer)).toHaveText('before-error');
@@ -378,10 +386,16 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await expect(viewer.getByRole('alert')).toBeVisible();
     await expect(textOf(viewer)).toHaveText('before-error');
     fs.appendFileSync(record.file, 'after-recovery\n');
-    // 暫停自動輪詢，恢復只能來自「重試」按鈕
+    // E-507：pauseAt 會快轉時鐘並觸發已排程的 1 秒輪詢（E-492 的修法因此仍會偶發被自動輪詢搶先恢復）。
+    // 改成先攔住下一次自動輪詢：請求在途時 useLogTail 不排計時器，此時暫停時鐘不會觸發任何輪詢；
+    // 放行失敗回應後，下一個計時器排在已暫停的時鐘上，恢復只能來自「重試」按鈕。
+    const heldRoute = await new Promise((resolve) => { holdNext = resolve; });
     await logApp.page.clock.pauseAt(Date.now() + 2000);
+    await heldRoute.fulfill({ status: 503, body: '' });
+    const retryButton = viewer.getByRole('button', { name: '重試', exact: true });
+    await expect(retryButton).toBeEnabled();
     fail = false;
-    await viewer.getByRole('button', { name: '重試', exact: true }).click({ timeout: 5000 });
+    await retryButton.click({ timeout: 5000 });
     await expect(viewer.getByRole('alert')).toHaveCount(0);
     await logApp.page.clock.resume();
     await expect(textOf(viewer)).toHaveText('before-error\nafter-recovery');

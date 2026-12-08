@@ -58,11 +58,22 @@ test('three upstream drafts persist independently; full paste confirms title and
   await expect(page.locator('#blockBody')).toHaveValue('');
   await page.locator('#blockHeader').fill('original');
   await page.locator('#blockBody').fill('upstream pasted {\nserver 127.0.0.1:9010;\n}');
-  const [rejectedTitle] = await Promise.all([page.waitForEvent('dialog'), page.locator('#blockParse').click()]);
-  await rejectedTitle.dismiss();
+  // E-507：PG 組曾卡在原生 confirm 的 dialog.dismiss() 直到測試逾時。這裡驗的是標題衝突邏輯，
+  // 不是瀏覽器對話框，所以在頁面內替換 confirm，記錄訊息並回傳預設答案，不再經過 CDP 對話框交握。
+  await page.evaluate(() => {
+    window.e507Confirms = [];
+    window.e507ConfirmAnswer = false;
+    window.confirm = (message) => { window.e507Confirms.push(String(message)); return window.e507ConfirmAnswer; };
+  });
+  const confirms = () => page.evaluate(() => window.e507Confirms);
+  const titleConflict = await page.evaluate(() => blockEditorStr.titleConflict);
+  await page.locator('#blockParse').click();
+  await expect.poll(confirms).toEqual([titleConflict]);
   await expect(page.locator('#blockHeader')).toHaveValue('original');
-  const [acceptedTitle] = await Promise.all([page.waitForEvent('dialog'), page.locator('#blockParse').click()]);
-  await acceptedTitle.accept();
+  await expect(page.locator('#blockBody')).toHaveValue('upstream pasted {\nserver 127.0.0.1:9010;\n}');
+  await page.evaluate(() => { window.e507ConfirmAnswer = true; });
+  await page.locator('#blockParse').click();
+  await expect.poll(confirms).toEqual([titleConflict, titleConflict]);
   await expect(page.locator('#blockHeader')).toHaveValue('pasted');
   await expect(page.locator('#blockBody')).toHaveValue('\nserver 127.0.0.1:9010;\n');
   const invalid = 'upstream a {} upstream b {}';
