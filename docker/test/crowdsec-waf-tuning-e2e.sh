@@ -158,11 +158,13 @@ EOF
 
 # ---------- helpers ----------
 
-# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar)
+# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar).
+# Admin POSTs need the session's CSRF token (E-161): it comes in the NWUI_CSRF cookie and is sent back as X-CSRF-Token.
 api() {
   p="$1"
   shift
-  docker exec "$NWU" curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie "$@" "http://127.0.0.1:8080$p"
+  docker exec "$NWU" sh -c 't="$(awk '"'"'$6 == "NWUI_CSRF" { v = $7 } END { print v }'"'"' /tmp/e2e.cookie 2>/dev/null)"
+    exec curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie -H "X-CSRF-Token: $t" "$@"' api "$@" "http://127.0.0.1:8080$p"
 }
 
 b64twice() { printf '%s' "$1" | base64 | tr -d '\n' | base64 | tr -d '\n'; }
@@ -221,7 +223,7 @@ ok() { case "$1" in *'"success":true'*) return 0 ;; esac; return 1; }
 # each entry through its detail endpoint)
 oplog_has() {
   for oid in $(api /adminPage/operateLog -d curr=1 -d limit=100 | grep -o "detail('[0-9]*')" | grep -o '[0-9][0-9]*'); do
-    api "/adminPage/operateLog/detail?id=$oid" | grep -qF "$1" && return 0
+    api /adminPage/operateLog/detail -d "id=$oid" | grep -qF "$1" && return 0
   done
   return 1
 }
