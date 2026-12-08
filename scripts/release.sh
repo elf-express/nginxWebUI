@@ -25,7 +25,7 @@ case "$CURRENT_BRANCH" in
   feat/*|fix/*|docs/*|chore/*|test/*|hotfix/*)
     : ;;
   *)
-    echo "錯誤：請在開發分支執行（feat/fix/docs/chore/test/hotfix）（目前在 $CURRENT_BRANCH）" >&2
+    echo "錯誤：請在開發分支執行（feat/fix/docs/chore/test/hotfix）（目前在 ${CURRENT_BRANCH}）" >&2
     exit 1
     ;;
 esac
@@ -42,11 +42,11 @@ fi
 # === 2. 改 pom.xml 版本（分支由呼叫者預先從最新 origin/dev 開出）===
 # pom.xml 第一個 <version> 是 <parent>solon-parent 的版本，不能改！
 # 要改的是 <artifactId>nginxWebUI</artifactId> 之後的那個 <version>
-CURRENT_VER=$(grep -A1 'artifactId>nginxWebUI' pom.xml | grep version | grep -oP '\d+\.\d+\.\d+')
+CURRENT_VER=$(grep -A1 'artifactId>nginxWebUI' pom.xml | grep version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
 echo "從 nginxWebUI $CURRENT_VER 升級到 $VERSION"
 
 if [ "$CURRENT_VER" = "$VERSION" ]; then
-  echo "錯誤：pom.xml 已經是 $VERSION，無需升版" >&2
+  echo "錯誤：pom.xml 已經是 ${VERSION}，無需升版" >&2
   exit 1
 fi
 
@@ -61,17 +61,17 @@ awk -v new="$VERSION" '
 ' pom.xml > pom.xml.tmp && mv pom.xml.tmp pom.xml
 
 # === 3. 驗證改寫成功且沒誤改 parent ===
-NEW_VER=$(grep -A1 'artifactId>nginxWebUI' pom.xml | grep version | grep -oP '\d+\.\d+\.\d+')
+NEW_VER=$(grep -A1 'artifactId>nginxWebUI' pom.xml | grep version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
 if [ "$NEW_VER" != "$VERSION" ]; then
-  echo "錯誤：pom.xml 改寫失敗（預期 $VERSION、實際 $NEW_VER）" >&2
+  echo "錯誤：pom.xml 改寫失敗（預期 ${VERSION}、實際 ${NEW_VER}）" >&2
   git checkout -- pom.xml
   exit 1
 fi
 
 # parent 版本必須維持 3.10.7（當下的 Solon 版本；升 Solon 時同步改這裡）
-PARENT_VER=$(awk '/<parent>/,/<\/parent>/' pom.xml | grep -oP '<version>\K[0-9.]+' | head -1)
+PARENT_VER=$(awk '/<parent>/,/<\/parent>/' pom.xml | grep -oE '<version>[0-9.]+' | head -1 | sed 's/<version>//')
 if [ "$PARENT_VER" != "3.10.7" ]; then
-  echo "錯誤：誤改了 parent (solon-parent) 版本（現在是 $PARENT_VER、應是 3.10.7）" >&2
+  echo "錯誤：誤改了 parent (solon-parent) 版本（現在是 ${PARENT_VER}、應是 3.10.7）" >&2
   git checkout -- pom.xml
   exit 1
 fi
