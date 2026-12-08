@@ -49,6 +49,9 @@ class WafEventSyncServiceTest {
 	private InMemorySqlHelper sql;
 	private SettingService settings;
 	private WafEventService events;
+	/** 每次 storeBatch 收到的命中筆數與規則設定（E-501） */
+	private final List<Integer> batches = new ArrayList<>();
+	private final List<Map<String, String>> batchRules = new ArrayList<>();
 	private long now = BASE.toEpochMilli();
 
 	@BeforeEach
@@ -61,7 +64,16 @@ class WafEventSyncServiceTest {
 		sql = new InMemorySqlHelper();
 		settings = new SettingService();
 		settings.sqlHelper = sql;
-		events = new WafEventService();
+		batches.clear();
+		batchRules.clear();
+		events = new WafEventService() {
+			@Override
+			public synchronized int storeBatch(List<WafAlertParser.Hit> hits, RuleSnapshot rules) {
+				batches.add(hits.size());
+				batchRules.add(rules.get());
+				return super.storeBatch(hits, rules);
+			}
+		};
 		events.sqlHelper = sql;
 		events.countryOf = ip -> "TW";
 		events.distinctHosts = from -> new ArrayList<>();
@@ -146,6 +158,8 @@ class WafEventSyncServiceTest {
 		assertEquals(2, sync().sync(now).added());
 		assertEquals(List.of("include_capi=false&since=2592000s&limit=500", "include_capi=false&since=2592000s&until=120s&limit=500"),
 				lapi.alertQueries);
+		// 第一頁唯一的命中在最舊的那一秒，留到下一頁一起交付
+		assertEquals(List.of(2), batches);
 	}
 
 	@Test
@@ -160,6 +174,8 @@ class WafEventSyncServiceTest {
 		// 同一秒超過一頁的部分抓不到，記成缺口
 		assertEquals(now - 30 * DAY, setting(WafEventSyncService.KEY_GAP_FROM));
 		assertEquals(now - MIN, setting(WafEventSyncService.KEY_GAP_TO));
+		// 全非 WAF 的頁不交付
+		assertEquals(List.of(), batches);
 	}
 
 	@Test
@@ -383,6 +399,7 @@ class WafEventSyncServiceTest {
 		};
 		assertEquals(1, sync().sync(t0).added());
 		assertNull(setting(WafEventSyncService.KEY_GAP_FROM));
+		assertEquals(List.of(1), batches);
 	}
 
 	@Test
@@ -401,6 +418,8 @@ class WafEventSyncServiceTest {
 		assertEquals(WafEventSyncService.MAX_PAGES, lapi.alertQueries.size());
 		assertEquals(t0 - 30 * DAY, s.status(t0).gapFrom());
 		assertEquals(t0 - (10 + WafEventSyncService.MAX_PAGES) * 1000L, s.status(t0).gapTo());
+		assertEquals(List.of(), batches);
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
 	}
 
 	@Test
@@ -413,6 +432,7 @@ class WafEventSyncServiceTest {
 		};
 		assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
 		assertEquals(WafEventSyncService.BUSY, inner.get().outcome());
+		assertEquals(List.of(), batches);
 		lapi.alertsResponder = null;
 		lapi.alertsStatus = 500;
 		assertEquals(WafEventSyncService.FAILED, s.sync(now).outcome());
@@ -436,5 +456,210 @@ class WafEventSyncServiceTest {
 		assertEquals("crowdsec alerts HTTP 500", WafEventSyncService.loggable(new IllegalStateException("crowdsec alerts HTTP 500")));
 		assertEquals("IllegalStateException", WafEventSyncService.loggable(new IllegalStateException("secret body")));
 		assertEquals("RuntimeException", WafEventSyncService.loggable(new RuntimeException("crowdsec alerts HTTP 500")));
+	}
+
+	// ---- E-501：逐頁提交、同秒分組、成功水位 ----
+
+	/** desc 排好的 alert 依 until（以測試時鐘換算）回一頁，最多 500 筆；serve 前可插手 */
+	private java.util.function.Function<String, String> pager(List<JSONObject> alerts, List<Long> times,
+			java.util.function.IntConsumer beforePage) {
+		Pattern untilParam = Pattern.compile("until=(\\d+)s");
+		int[] pages = { 0 };
+		return q -> {
+			if (q.endsWith("limit=1")) {
+				return "[]";
+			}
+			beforePage.accept(++pages[0]);
+			Matcher m = untilParam.matcher(q);
+			long cutoff = m.find() ? now - Long.parseLong(m.group(1)) * 1000 : Long.MAX_VALUE;
+			List<JSONObject> page = new ArrayList<>();
+			for (int i = 0; i < alerts.size() && page.size() < 500; i++) {
+				if (times.get(i) <= cutoff) {
+					page.add(alerts.get(i));
+				}
+			}
+			return array(page.toArray(new JSONObject[0]));
+		};
+	}
+
+	/** fixture 的時間取整到秒；這裡改成帶毫秒的建立時間 */
+	private static JSONObject atMillis(JSONObject alert, long epochMilli) {
+		String iso = java.time.format.DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(epochMilli));
+		return alert.set("created_at", iso).set("start_at", iso).set("stop_at", iso);
+	}
+
+	/** 欄位與規則順序的摘要，比對用 */
+	private static List<String> snapshot(InMemorySqlHelper db) {
+		List<String> out = new ArrayList<>();
+		List<com.cym.model.WafEventRule> rules = db.findAll(com.cym.model.WafEventRule.class);
+		for (WafEvent e : db.findAll(WafEvent.class)) {
+			out.add(e.getEventKey() + " t=" + e.getEventTime() + " host=" + e.getHost() + " ua=" + e.getUserAgent() + " msg=" + e.getMessage()
+					+ " cat=" + e.getCategories() + " src=" + e.getRuleSource() + " action=" + e.getAction() + " rules="
+					+ rules.stream().filter(r -> e.getId().equals(r.getEventId())).map(r -> r.getAlertId() + ":" + r.getRuleName()).toList());
+		}
+		out.sort(null);
+		return out;
+	}
+
+	/**
+	 * 同一個請求的 alert 跨頁（同一秒、不同毫秒）：第一頁的 CRS alert 在最舊那一秒，留到下一頁和較早的 vpatch 一起合併；
+	 * 下一頁重複拉到的 alert 略過。結果與整輪一次存入（基線）相同。
+	 */
+	@Test
+	void crossPageSecondKeepsOriginalMergeAndRuleOrder() {
+		long sec = (now / 1000 - 30) * 1000;
+		long crsAt = sec + 800;
+		long vpatchAt = sec + 200;
+		List<JSONObject> page1 = new ArrayList<>();
+		for (int i = 0; i < 497; i++) {
+			page1.add(scenario(5000 + i, "198.51.100.20", ago(5_000)));
+		}
+		page1.add(atMillis(crsSqli(7, "198.51.100.10", BASE, SHOP), sec + 900));
+		page1.add(atMillis(crsLfi(2, "198.51.100.9", BASE, SHOP), crsAt));
+		page1.add(atMillis(scenario(9, "198.51.100.20", BASE), sec + 100));
+		// 下一頁從最舊那一秒重拉：重複的 alert、同一個請求較早的 vpatch、同毫秒的另一個 CRS alert、更舊的另一個請求
+		List<JSONObject> page2 = List.of(atMillis(crsLfi(2, "198.51.100.9", BASE, SHOP), crsAt),
+				atMillis(crsSqli(7, "198.51.100.10", BASE, SHOP), sec + 900), atMillis(vpatch(1, "198.51.100.9", BASE, SHOP), vpatchAt),
+				atMillis(crsLfi(3, "198.51.100.9", BASE, SHOP), vpatchAt), atMillis(scenario(9, "198.51.100.20", BASE), sec + 100),
+				vpatch(4, "198.51.100.11", ago(40 * MIN), SHOP));
+		String first = array(page1.toArray(new JSONObject[0]));
+		String second = array(page2.toArray(new JSONObject[0]));
+		lapi.alertsResponder = q -> q.contains("until=") ? second : first;
+		WafEventSyncService.SyncResult r = sync().sync(now);
+		assertEquals(WafEventSyncService.OK, r.outcome());
+		assertEquals(3, r.added());
+		// 尾秒的命中沒有在第一頁交付
+		assertEquals(List.of(7), batches);
+
+		InMemorySqlHelper baseline = new InMemorySqlHelper();
+		WafEventService reference = new WafEventService();
+		reference.sqlHelper = baseline;
+		reference.countryOf = ip -> "TW";
+		List<WafAlertParser.Hit> all = new ArrayList<>(WafAlertParser.parseBatch(first).hits());
+		all.addAll(WafAlertParser.parseBatch(second).hits());
+		assertEquals(3, reference.store(all));
+		assertEquals(snapshot(baseline), snapshot(sql));
+		WafEvent env = sql.findAll(WafEvent.class).stream().filter(e -> "198.51.100.9".equals(e.getIp())).findFirst().orElseThrow();
+		assertEquals(",vpatch,crs-lfi,", env.getCategories());
+		assertEquals("Detect access to .env files", env.getMessage());
+	}
+
+	/** 缺口探測或設定發布失敗：已提交的批次可讀，成功水位不前移；恢復後重試完成且不重複 */
+	@Test
+	void probeOrPublishFailureDoesNotAdvanceWatermark() {
+		long t0 = now - 120 * MIN;
+		settings.set(WafEventSyncService.KEY_SYNCED_UNTIL, String.valueOf(t0));
+		settings.set(WafEventSyncService.KEY_LAST_ALERT_AT, String.valueOf(t0 - MIN));
+		String body = array(vpatch(1, "198.51.100.9", ago(30 * MIN), SHOP));
+		lapi.alertsResponder = q -> {
+			if (!q.endsWith("limit=1")) {
+				lapi.alertsStatus = 500; // 下一個請求（缺口探測）失敗
+			}
+			return body;
+		};
+		WafEventSyncService s = sync();
+		WafEventSyncService.SyncResult probeFailed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, probeFailed.outcome());
+		assertEquals(0, probeFailed.added());
+		assertEquals(1, sql.findAll(WafEvent.class).size());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertNull(setting(WafEventSyncService.KEY_LAST_SYNC));
+		assertEquals(t0 - MIN, setting(WafEventSyncService.KEY_LAST_ALERT_AT));
+
+		// 設定發布失敗
+		lapi.alertsStatus = 0;
+		lapi.alertsResponder = q -> q.endsWith("limit=1") ? array(scenario(5, "198.51.100.20", ago(180 * MIN))) : body;
+		boolean[] publishFails = { true };
+		SettingService failingSettings = new SettingService() {
+			@Override
+			public void applyChanges(Map<String, String> set, java.util.Set<String> remove) {
+				if (publishFails[0]) {
+					throw new IllegalStateException("publish failed");
+				}
+				super.applyChanges(set, remove);
+			}
+		};
+		failingSettings.sqlHelper = sql;
+		s.settingService = failingSettings;
+		WafEventSyncService.SyncResult publishFailed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, publishFailed.outcome());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertEquals("crowdsec_error", s.status(now).lastError());
+
+		publishFails[0] = false;
+		WafEventSyncService.SyncResult ok = s.sync(now);
+		assertEquals(WafEventSyncService.OK, ok.outcome());
+		assertEquals(0, ok.added());
+		assertEquals(now, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertEquals(now - 30 * MIN, setting(WafEventSyncService.KEY_LAST_ALERT_AT));
+		assertNull(s.status(now).lastError());
+		assertEquals(1, sql.findAll(WafEvent.class).size());
+		assertEquals(1, sql.findAll(com.cym.model.WafEventRule.class).size());
+	}
+
+	/** 每批與同步器的緩衝都不超過一頁加待封閉的尾秒（2 × PAGE_SIZE）；同一秒 300 筆跨頁也一筆不漏 */
+	@Test
+	void batchesNeverExceedPagePlusTailSecond() {
+		List<JSONObject> alerts = new ArrayList<>();
+		List<Long> times = new ArrayList<>();
+		int n = 2_700;
+		long base = (now / 1000 - 10) * 1000;
+		for (int i = 0; i < n; i++) {
+			long at = base - (i / 300) * 1000L + 999 - (i % 300) * 3;
+			times.add(at);
+			alerts.add(atMillis(vpatch(10_000 + i, "10.0." + (i / 250) + "." + (i % 250), BASE, SHOP), at));
+		}
+		lapi.alertsResponder = pager(alerts, times, page -> {
+		});
+		WafEventSyncService s = sync();
+		WafEventSyncService.SyncResult r = s.sync(now);
+		assertEquals(WafEventSyncService.OK, r.outcome());
+		assertEquals(n, r.added());
+		assertEquals(n, sql.findAll(WafEvent.class).size());
+		assertTrue(batches.size() > 1, batches.toString());
+		assertTrue(batches.stream().allMatch(b -> b <= 2 * WafEventSyncService.PAGE_SIZE), batches.toString());
+		assertTrue(s.peakBuffered <= 2 * WafEventSyncService.PAGE_SIZE, String.valueOf(s.peakBuffered));
+		assertTrue(s.peakBuffered > WafEventSyncService.PAGE_SIZE, String.valueOf(s.peakBuffered));
+		assertNull(setting(WafEventSyncService.KEY_GAP_FROM));
+	}
+
+	/** 同步途中改規則設定：整輪只讀一次，各批拿到同一份 */
+	@Test
+	void ruleSettingsSnapshotIsSharedAcrossBatches() {
+		Map<String, String>[] current = new Map[] { Map.of("crowdsecurity/vpatch-env-access", "log") };
+		int[] reads = { 0 };
+		events.wafTuningService = new WafTuningService() {
+			@Override
+			public Map<String, String> effectiveActions() {
+				reads[0]++;
+				return current[0];
+			}
+		};
+		List<JSONObject> alerts = new ArrayList<>();
+		List<Long> times = new ArrayList<>();
+		for (int i = 0; i < 1_200; i++) {
+			long at = (now / 1000 - 10 - i / 100) * 1000L + 500;
+			times.add(at);
+			alerts.add(atMillis(vpatch(20_000 + i, "10.1." + (i / 250) + "." + (i % 250), BASE, SHOP), at));
+		}
+		lapi.alertsResponder = pager(alerts, times, page -> {
+			if (page == 2) {
+				current[0] = Map.of("crowdsecurity/vpatch-env-access", "block");
+			}
+		});
+		assertEquals(1_200, sync().sync(now).added());
+		assertTrue(batchRules.size() > 1, batches.toString());
+		assertTrue(batchRules.stream().allMatch(m -> m == batchRules.get(0)));
+		assertEquals(1, reads[0]);
+		assertTrue(sql.findAll(WafEvent.class).stream().allMatch(e -> WafEventService.ACTION_LOG.equals(e.getAction())));
+		// 下一輪才用新設定
+		assertEquals(WafEventService.ACTION_BLOCK,
+				mergeAction(events.ruleSnapshot().get()));
+	}
+
+	private static String mergeAction(Map<String, String> effective) {
+		WafEvent e = new WafEvent();
+		WafEventService.merge(e, WafAlertParser.parseBatch(array(vpatch(1, "198.51.100.9", BASE, SHOP))).hits().get(0), effective);
+		return e.getAction();
 	}
 }

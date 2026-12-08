@@ -160,6 +160,36 @@ class WafEventServiceTest {
 		assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
 	}
 
+	/** E-501：直接呼叫 store 的回傳值、合併結果與規則順序不變，結果依呼叫當下的規則設定 */
+	@Test
+	void storeKeepsOrderAndUsesCurrentRuleSettings() {
+		Map<String, String>[] current = new Map[] { Map.of("crowdsecurity/vpatch-env-access", "log") };
+		service.wafTuningService = new WafTuningService() {
+			@Override
+			public Map<String, String> effectiveActions() {
+				return current[0];
+			}
+		};
+		// 輸入不依時間排序：先依時間、同時間依輸入先後合併
+		assertEquals(2, service.store(hits(array(crsSqli(3, "198.51.100.10", AT.plusSeconds(5), BLOG), crsLfi(2, "198.51.100.9", AT, SHOP),
+				vpatch(1, "198.51.100.9", AT, SHOP)))));
+		List<WafEvent> events = sql.findAll(WafEvent.class);
+		assertEquals(List.of("198.51.100.9", "198.51.100.10"), events.stream().map(WafEvent::getIp).toList());
+		WafEvent env = events.get(0);
+		assertEquals(WafEventService.ACTION_LOG, env.getAction());
+		assertEquals("crs,vpatch", env.getRuleSource());
+		assertEquals(",crs-lfi,vpatch,", env.getCategories());
+		assertEquals("Restricted File Access Attempt", env.getMessage());
+		assertEquals(List.of("930130", "crowdsecurity/vpatch-env-access", "942100", "942190"),
+				sql.findAll(WafEventRule.class).stream().map(WafEventRule::getRuleName).toList());
+
+		// 設定改成擋下後，下一次 store 用新的設定
+		current[0] = Map.of("crowdsecurity/vpatch-env-access", "block");
+		assertEquals(1, service.store(hits(array(vpatch(4, "198.51.100.11", AT, SHOP)))));
+		assertEquals(WafEventService.ACTION_BLOCK, sql.findAll(WafEvent.class).get(2).getAction());
+		assertEquals(0, service.store(hits(array(vpatch(4, "198.51.100.11", AT, SHOP)))));
+	}
+
 	@Test
 	void crsOnlyEventIsLogged() {
 		service.store(hits(array(crsSqli(3, "198.51.100.10", AT, BLOG))));
