@@ -39,8 +39,13 @@ public final class WafEventWriter {
 	public WafEventWriter(Connection connection, SqlHelper sqlHelper, Supplier<String> ids) throws SQLException {
 		this.connection = connection;
 		this.sqlHelper = sqlHelper;
-		this.ids = ids != null ? ids : sqlHelper.snowFlake::nextId;
+		this.ids = ids != null ? ids : idsOf(sqlHelper);
 		this.postgresql = "PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName());
+	}
+
+	/** SqlHelper 用的 id 來源（同一個 SnowFlake，與其他寫入不會撞號） */
+	public static Supplier<String> idsOf(SqlHelper sqlHelper) {
+		return sqlHelper.snowFlake::nextId;
 	}
 
 	public String newId() {

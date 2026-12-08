@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -14,13 +15,18 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.sqlhelper.config.DataSourceEmbed;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.WafEventIndexes;
+import com.cym.testsupport.FakeLapi;
+import com.cym.utils.CrowdSecCredentials;
 
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -98,6 +104,149 @@ class WafEventWriteIntegrationTest {
 			return method.invoke(target, args);
 		} catch (InvocationTargetException e) {
 			throw e.getCause();
+		}
+	}
+
+	/** 真實資料庫上的同步：假 LAPI 依 until 分頁回 desc 排好的 alert，設定與 WAF 表都在同一個隔離庫 */
+	static final class SyncRig implements AutoCloseable {
+		static final String MACHINE = "nginxwebui";
+		static final String PASSWORD = "machine-pass-0123456789";
+		static final String KEY = "bouncer-key-0123456789";
+
+		final WafDatabaseFixture fixture;
+		final FakeLapi lapi;
+		final WafEventService events;
+		final SettingService settings;
+		final WafEventSyncService sync;
+		final List<String> bodies = new ArrayList<>();
+		final List<Long> times = new ArrayList<>();
+		long now;
+		int pages;
+		/** 第幾頁回 HTTP 500；0 表示不故障 */
+		int failPage;
+
+		SyncRig(Path tmp, long now) throws Exception {
+			this.now = now;
+			fixture = openWithTables();
+			fixture.tableUtils.initTable(com.cym.model.Setting.class);
+			lapi = new FakeLapi(MACHINE, PASSWORD, KEY);
+			Map<String, String> env = Map.of("CROWDSEC_LAPI_URL", lapi.url(), "CROWDSEC_MACHINE_PASSWORD", PASSWORD, "CROWDSEC_BOUNCER_KEY", KEY);
+			CrowdSecClient client = new CrowdSecClient();
+			client.credentials = new CrowdSecCredentials(env::get, tmp.resolve("no-secrets"));
+			client.clock = () -> this.now;
+			events = fixture.service();
+			settings = new SettingService();
+			settings.sqlHelper = fixture.sqlHelper;
+			settings.jdbcTemplate = fixture.jdbcTemplate;
+			sync = new WafEventSyncService();
+			sync.clock = () -> this.now;
+			sync.settingService = settings;
+			sync.crowdSecClient = client;
+			sync.wafEventService = events;
+			Pattern untilParam = Pattern.compile("until=(\\d+)s");
+			lapi.alertsResponder = q -> {
+				pages++;
+				lapi.alertsStatus = failPage != 0 && pages + 1 == failPage ? 500 : 0;
+				Matcher m = untilParam.matcher(q);
+				long cutoff = m.find() ? this.now - Long.parseLong(m.group(1)) * 1000 : Long.MAX_VALUE;
+				StringBuilder page = new StringBuilder("[");
+				int n = 0;
+				for (int i = 0; i < times.size() && n < WafEventSyncService.PAGE_SIZE; i++) {
+					if (times.get(i) <= cutoff) {
+						page.append(n++ == 0 ? "" : ",").append(bodies.get(i));
+					}
+				}
+				return page.append("]").toString();
+			};
+		}
+
+		/** requests 個請求，每個一筆 vpatch 加一筆較舊幾毫秒的 CRS alert，同一秒 perSecond 個請求，新到舊 */
+		void seed(int requests, int perSecond, long newestSecondMs) {
+			for (int r = 0; r < requests; r++) {
+				String ip = "10.2." + (r / 250) + "." + (r % 250);
+				long sec = newestSecondMs - (r / perSecond) * 1000L;
+				long vpatchAt = sec + 999 - (r % perSecond) * (990 / perSecond);
+				add(vpatch(100_000 + r, ip, AT, SHOP), vpatchAt);
+				add(crsLfi(500_000 + r, ip, AT, SHOP), vpatchAt - 3);
+			}
+		}
+
+		private void add(cn.hutool.json.JSONObject alert, long at) {
+			String iso = java.time.format.DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(at));
+			bodies.add(alert.set("created_at", iso).set("start_at", iso).set("stop_at", iso).toString());
+			times.add(at);
+		}
+
+		@Override
+		public void close() {
+			lapi.close();
+			fixture.close();
+		}
+	}
+
+	/** 事件欄位與規則順序（依事件鍵排序），比對無故障與重試後的結果用 */
+	static List<String> outcome(WafDatabaseFixture fixture) throws SQLException {
+		Map<Object, List<String>> rulesByEvent = new java.util.HashMap<>();
+		for (Map<String, Object> r : fixture.rows("SELECT event_id, alert_id, rule_name FROM waf_event_rule ORDER BY id")) {
+			rulesByEvent.computeIfAbsent(String.valueOf(r.get("event_id")), k -> new ArrayList<>()).add(r.get("alert_id") + ":" + r.get("rule_name"));
+		}
+		List<String> out = new ArrayList<>();
+		for (Map<String, Object> e : events(fixture)) {
+			out.add(e.get("event_key") + " t=" + e.get("event_time") + " host=" + e.get("host") + " ua=" + e.get("user_agent") + " msg="
+					+ e.get("message") + " cat=" + e.get("categories") + " src=" + e.get("rule_source") + " action=" + e.get("action")
+					+ " rules=" + rulesByEvent.get(String.valueOf(e.get("id"))));
+		}
+		out.sort(null);
+		return out;
+	}
+
+	@TempDir
+	Path tmp;
+
+	/**
+	 * 5,250 筆 alert（11 頁），第 10 頁 LAPI 回 500：前九頁已封閉的批次已提交可讀、成功水位不動；
+	 * 連線重建後重試，事件、欄位與規則順序和無故障的完整同步相同。
+	 */
+	@Test
+	void pageTenFailureKeepsCommittedPagesAndRetryFinishes() throws Exception {
+		long now = Instant.parse("2026-10-24T03:00:00Z").toEpochMilli();
+		List<String> expected;
+		try (SyncRig clean = new SyncRig(tmp, now)) {
+			clean.seed(2_625, 10, now - 60_000);
+			WafEventSyncService.SyncResult r = clean.sync.sync(now);
+			assertEquals(WafEventSyncService.OK, r.outcome());
+			assertEquals(11, clean.pages);
+			assertEquals(2_625, r.added());
+			expected = outcome(clean.fixture);
+		}
+		assertEquals(2_625, expected.size());
+
+		try (SyncRig rig = new SyncRig(tmp, now)) {
+			rig.seed(2_625, 10, now - 60_000);
+			rig.failPage = 10;
+			WafEventSyncService.SyncResult failed = rig.sync.sync(now);
+			assertEquals(WafEventSyncService.FAILED, failed.outcome());
+			assertEquals(0, failed.added());
+			assertEquals(10, rig.lapi.alertQueries.size());
+			// 前九頁：每頁 500 筆，最舊那一秒還沒封閉；已封閉的請求都在、兩筆 alert 都併進同一個事件
+			long committed = count(rig.fixture, "SELECT COUNT(*) FROM waf_event");
+			System.out.println("[E-501] page-10 failure: committed events=" + committed);
+			assertTrue(committed >= 2_150 && committed < 2_250, String.valueOf(committed));
+			assertEquals(committed * 2, count(rig.fixture, "SELECT COUNT(*) FROM waf_event_rule"));
+			assertNull(rig.settings.get(WafEventSyncService.KEY_SYNCED_UNTIL));
+			assertEquals("crowdsec_error", rig.settings.get(WafEventSyncService.KEY_LAST_ERROR));
+
+			rig.fixture.dataSource.getHikariPoolMXBean().softEvictConnections();
+			rig.failPage = 0;
+			rig.lapi.alertsStatus = 0;
+			rig.pages = 0;
+			rig.now += 60_000;
+			WafEventSyncService.SyncResult retried = rig.sync.sync(rig.now);
+			assertEquals(WafEventSyncService.OK, retried.outcome());
+			assertEquals(2_625 - committed, retried.added());
+			assertEquals(String.valueOf(rig.now), rig.settings.get(WafEventSyncService.KEY_SYNCED_UNTIL));
+			assertNull(rig.settings.get(WafEventSyncService.KEY_LAST_ERROR));
+			assertEquals(expected, outcome(rig.fixture));
 		}
 	}
 
