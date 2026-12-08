@@ -302,6 +302,7 @@
 						<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
 							<strong style="font-size:14px;">${asnStr.catalog}</strong>
 							<button type="button" class="layui-btn layui-btn-sm" id="btnAsnSyncMeta" onclick="asnCatalogNS.syncMeta()"><i class="layui-icon layui-icon-refresh"></i> ${asnStr.syncMeta}</button>
+							<span id="asnSyncStatus" class="layui-word-aux" role="status" aria-live="polite" style="margin-left:4px;"></span>
 							<button type="button" class="layui-btn layui-btn-sm layui-btn-warm" id="btnAsnSuggestHosting" style="display:none;" onclick="asnCatalogNS.suggestHosting()"><i class="layui-icon layui-icon-engine"></i> ${asnStr.suggestHosting}</button>
 						</div>
 						<div class="layui-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">

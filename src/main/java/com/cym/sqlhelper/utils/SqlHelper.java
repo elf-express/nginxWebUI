@@ -129,6 +129,57 @@ public class SqlHelper extends SqlUtils {
 	}
 
 	/**
+	 * 整批寫入，包在同一個交易（一次 commit）。id 為空的新增（自動產生 id），有 id 的依 id 更新非 null 欄位；
+	 * 與 {@link #insertOrUpdate} 不同的是不逐筆回查 id 是否存在，呼叫端要確定有 id 的資料列已在資料庫中。
+	 * 大量匯入用，每批筆數由呼叫端控制。
+	 */
+	public <T> void saveAllInTx(List<T> list) {
+		if (list == null || list.isEmpty()) {
+			return;
+		}
+		Long time = System.currentTimeMillis();
+		List<String> sqls = new ArrayList<String>();
+		List<Object[]> params = new ArrayList<Object[]>();
+		for (Object object : list) {
+			String table = SQLConstants.SUFFIX + StrUtil.toUnderlineCase(object.getClass().getSimpleName()) + SQLConstants.SUFFIX;
+			Field[] fields = ReflectUtil.getFields(object.getClass());
+			String id = (String) ReflectUtil.getFieldValue(object, "id");
+			List<String> fieldsPart = new ArrayList<String>();
+			List<Object> paramValues = new ArrayList<Object>();
+
+			if (ReflectUtil.getField(object.getClass(), "updateTime") != null) {
+				ReflectUtil.setFieldValue(object, "updateTime", time);
+			}
+			if (StrUtil.isEmpty(id)) {
+				if (ReflectUtil.getField(object.getClass(), "createTime") != null) {
+					ReflectUtil.setFieldValue(object, "createTime", time);
+				}
+				setDefaultVaule(object);
+				ReflectUtil.setFieldValue(object, "id", snowFlake.nextId());
+
+				List<String> placeHolder = new ArrayList<String>();
+				for (Field field : fields) {
+					fieldsPart.add(SQLConstants.SUFFIX + StrUtil.toUnderlineCase(field.getName()) + SQLConstants.SUFFIX);
+					placeHolder.add("?");
+					paramValues.add(ReflectUtil.getFieldValue(object, field));
+				}
+				sqls.add(formatSql("INSERT INTO " + table + " (" + StrUtil.join(",", fieldsPart) + ") VALUES (" + StrUtil.join(",", placeHolder) + ")"));
+			} else {
+				for (Field field : fields) {
+					if (!field.getName().equals("id") && ReflectUtil.getFieldValue(object, field) != null) {
+						fieldsPart.add(SQLConstants.SUFFIX + StrUtil.toUnderlineCase(field.getName()) + SQLConstants.SUFFIX + "=?");
+						paramValues.add(ReflectUtil.getFieldValue(object, field));
+					}
+				}
+				paramValues.add(id);
+				sqls.add(formatSql("UPDATE " + table + " SET " + StrUtil.join(",", fieldsPart) + " WHERE id = ?"));
+			}
+			params.add(paramValues.toArray());
+		}
+		jdbcTemplate.executeInTx(sqls, params);
+	}
+
+	/**
 	 * 插入
 	 * 
 	 * @param object 对象

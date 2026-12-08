@@ -122,13 +122,22 @@ public class AsnController extends BaseController {
 		new Thread(() -> {
 			try {
 				asnMetaService.syncFromRemote();
-			} catch (Exception e) {
+			} catch (Throwable e) {
 				logger.error("AsMeta manual sync failed", e);
 			} finally {
 				asnMetaService.endSync();
 			}
 		}, "as-meta-sync-manual").start();
 		return renderSuccess();
+	}
+
+	/**
+	 * 名錄同步狀態（syncing / processed / total / lastSyncAt / lastSyncError），前端在同步期間輪詢。
+	 * 只收 POST（未列入 GET 白名單）。
+	 */
+	@Mapping("syncStatus")
+	public JsonResult syncStatus() {
+		return renderSuccess(asnMetaService.status());
 	}
 
 	// ── protection profile ─────────────────────────────────────────────

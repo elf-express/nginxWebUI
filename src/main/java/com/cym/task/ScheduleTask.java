@@ -218,7 +218,7 @@ public class ScheduleTask {
 		new Thread(() -> {
 			try {
 				asnMetaService.syncFromRemote();
-			} catch (Exception e) {
+			} catch (Throwable e) {
 				logger.error("AsMeta sync failed", e);
 			} finally {
 				asnMetaService.endSync();
