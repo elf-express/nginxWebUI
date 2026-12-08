@@ -1,5 +1,9 @@
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost } = require('./helpers');
+const { spawn } = require('child_process');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
 
 // 「CrowdSec 防護」頁（E-385，Vue）。共用測試 server（18080）沒有 CROWDSEC_* 環境變數。
 const CDN = /esm\.sh|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/;
@@ -505,5 +509,87 @@ test.describe('CrowdSec 防護頁', () => {
         await api(page, '/adminPage/asn/del', { id: rest.map((r) => r.id).join(',') });
       }
     }
+  });
+});
+
+// 真實 bans 端點負責篩選；只以假 LAPI 提供決策，避免攔截前端 API 掩蓋 E-503 回歸。
+test.describe('封鎖名單 IP 篩選（假 LAPI）', () => {
+  let lapi;
+  let proc;
+  let context;
+  const port = 18086;
+  const home = path.join(__dirname, 'test-data', 'bans-search');
+  const values = [
+    '192.0.2.1', '192.0.2.1/32', '192.0.2.0/24', '192.0.2.10', '192.0.2.10/32',
+    '2001:db8::1', '2001:db8::1/128', '2001:db8::/64', '2001:db8::10', '2001:db8::10/128',
+  ];
+
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(120000);
+    const decisions = values.map((value, i) => ({
+      id: i + 1, type: 'ban', scope: value.includes('/') ? 'Range' : 'Ip',
+      value, origin: 'cscli', scenario: 'e503', duration: '4h',
+    }));
+    lapi = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(new URL(req.url, 'http://localhost').pathname === '/v1/decisions' ? decisions : []));
+    });
+    await new Promise((resolve) => lapi.listen(0, '127.0.0.1', resolve));
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.mkdirSync(home, { recursive: true });
+    const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
+    proc = spawn(java, ['-jar', '-Dfile.encoding=UTF-8', JAR_PATH,
+      `--server.port=${port}`, `--project.home=${home}/`, `--init.admin=${TEST_ADMIN}`,
+      `--init.pass=${TEST_PASS}`, `--project.testCaptcha=${TEST_CAPTCHA}`,
+      '--project.skipKillSelf=true', '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true',
+    ], {
+      cwd: PROJECT_ROOT, stdio: 'ignore',
+      env: { ...process.env, CROWDSEC_LAPI_URL: `http://127.0.0.1:${lapi.address().port}`,
+        CROWDSEC_BOUNCER_KEY: 'e503-test-bouncer', CROWDSEC_MACHINE_PASSWORD: '' },
+    });
+    context = await browser.newContext({ baseURL: `http://localhost:${port}` });
+    await expect.poll(async () => {
+      try { return (await context.request.get('/adminPage/login')).status(); } catch { return 0; }
+    }, { timeout: 90000 }).toBe(200);
+  });
+
+  test.afterAll(async () => {
+    if (context) await context.close();
+    if (proc && proc.exitCode === null) {
+      const exited = new Promise((resolve) => proc.once('exit', resolve));
+      proc.kill('SIGTERM');
+      await exited;
+    }
+    if (lapi) await new Promise((resolve) => lapi.close(resolve));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  test('單一 IPv4／IPv6 只列同位址與涵蓋網段，部分搜尋仍列字串命中', async () => {
+    const page = await context.newPage();
+    await login(page);
+    await page.goto('/adminPage/crowdsecGuard#bans');
+    const rows = page.locator('.bans .ant-table-tbody .ant-table-row');
+    await expect(rows).toHaveCount(values.length);
+    const query = page.locator('.bans-search input');
+    for (const [input, expected] of [
+      [' 192.0.2.1 ', values.slice(0, 3)],
+      ['2001:db8::1', values.slice(5, 8)],
+      ['2001:DB8:0:0:0:0:0:1', values.slice(5, 8)],
+      ['192.0.2', values.slice(0, 5)],
+    ]) {
+      const response = page.waitForResponse((r) => r.url().includes('/crowdsecGuard/bans?')
+        && new URL(r.url()).searchParams.get('q') === input);
+      await query.fill(input);
+      await query.press('Enter');
+      const result = await (await response).json();
+      expect(result.success).toBe(true);
+      expect(result.obj.count).toBe(expected.length);
+      expect(result.obj.records.map((row) => row.value)).toEqual(expected);
+      await expect(rows).toHaveCount(expected.length);
+      for (let i = 0; i < expected.length; i += 1) {
+        await expect(rows.nth(i).locator('td').first()).toHaveText(expected[i]);
+      }
+    }
+    await page.close();
   });
 });
