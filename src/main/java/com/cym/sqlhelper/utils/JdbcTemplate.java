@@ -171,6 +171,61 @@ public class JdbcTemplate {
 		}
 	}
 
+	/** 交易內的工作：所有查寫都用傳入的 Connection，不得再向連線池借連線（連線池上限 1 時會卡住自己） */
+	@FunctionalInterface
+	public interface TransactionWork<T> {
+		T run(Connection connection) throws Exception;
+	}
+
+	/**
+	 * 借一條連線、關掉 autocommit，把它交給 work；正常結束 commit，任何例外 rollback 後拋出
+	 * （RuntimeException／Error 原樣拋出，其他包成 RuntimeException）。結束時還原 autocommit 並歸還連線。
+	 */
+	public <T> T inTransaction(TransactionWork<T> work) {
+		Connection connection;
+		try {
+			connection = dataSourceEmbed.getDataSource().getConnection();
+		} catch (SQLException e) {
+			throw new RuntimeException(e);
+		}
+		try {
+			boolean autoCommit = connection.getAutoCommit();
+			connection.setAutoCommit(false);
+			try {
+				T result = work.run(connection);
+				connection.commit();
+				return result;
+			} catch (Throwable t) {
+				try {
+					connection.rollback();
+				} catch (SQLException rollback) {
+					t.addSuppressed(rollback);
+				}
+				if (t instanceof RuntimeException r) {
+					throw r;
+				}
+				if (t instanceof Error err) {
+					throw err;
+				}
+				throw new RuntimeException(t);
+			} finally {
+				try {
+					connection.setAutoCommit(autoCommit);
+				} catch (SQLException restore) {
+					logger.warn("Unable to restore autocommit", restore);
+				}
+			}
+		} catch (SQLException e) {
+			throw new RuntimeException(e);
+		} finally {
+			try {
+				connection.close();
+			} catch (SQLException close) {
+				logger.warn("Unable to return connection", close);
+			}
+		}
+	}
+
 	/** best-effort 執行(僅供存在性守衛後的 DDL:建表/建索引/加欄位),失敗只記 log 不拋出。 */
 	public void executeQuietly(String formatSql, Object... array) {
 		try {
