@@ -249,7 +249,8 @@ public class CrowdSecGuardController extends BaseController {
 	}
 
 	/**
-	 * 篩選並分頁。q 是 value 的子字串；q 是單一 IP 時，涵蓋它的網段也算符合。
+	 * 篩選並分頁。q 是單一 IP 時只認 IP 相同或網段涵蓋（不做子字串，免得 192.0.2.1 帶出 192.0.2.10）；
+	 * 其他 q 是 value 的子字串。
 	 * 每筆補上 createdAt（created 沒有該 decision id 時為 null）。
 	 */
 	static Map<String, Object> bansPage(JSONArray all, Map<String, Long> created, String q, int curr, int size,
@@ -263,7 +264,8 @@ public class CrowdSecGuardController extends BaseController {
 				continue;
 			}
 			String value = o.getStr("value", "");
-			if (!needle.isEmpty() && !value.contains(needle) && !(singleIp && IpMatch.contains(value, needle))) {
+			boolean match = needle.isEmpty() || (singleIp ? IpMatch.contains(value, needle) : value.contains(needle));
+			if (!match) {
 				continue;
 			}
 			Map<String, Object> row = new LinkedHashMap<>(o);

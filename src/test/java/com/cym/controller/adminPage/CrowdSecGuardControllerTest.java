@@ -263,6 +263,10 @@ class CrowdSecGuardControllerTest {
 		// 不是完整 IP 時照舊是子字串比對
 		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113", 1, 20, false)));
 		assertEquals(List.of(), values(CrowdSecGuardController.bansPage(bans(), none, "192.0.2.1", 1, 20, false)));
+		// 單一 IP 不做子字串比對：203.0.113.5 不該帶出 203.0.113.50
+		JSONArray prefixed = bans();
+		prefixed.add(JSONUtil.createObj().set("id", 99).set("value", "203.0.113.50"));
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(prefixed, none, "203.0.113.5", 1, 20, false)));
 	}
 
 	@Test
