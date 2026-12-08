@@ -37,7 +37,6 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
-import com.cym.sqlhelper.config.DataSourceEmbed;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.EncodePassUtils;
@@ -86,8 +85,6 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
-	@Inject
-	DataSourceEmbed dataSourceEmbed;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
