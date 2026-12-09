@@ -63,6 +63,15 @@ public class UpstreamApiController extends BaseController {
 		if (StrUtil.isEmpty(upstream.getName())) {
 			return renderError("name" + m.get("apiStr.notFill"));
 		}
+		// E-529：proxyType 只接受 0（HTTP）、1（TCP/UDP）；沒帶（null）視為不變，sqlHelper.insertOrUpdate 不會寫入 null 欄位
+		if (!upstreamService.isValidProxyType(upstream.getProxyType())) {
+			return renderError(m.get("upstreamStr.invalidProxyType"));
+		}
+		// E-529：仍被 TCP/UDP 反向代理引用時不可改成 HTTP 類型；沒帶 proxyType 不擋
+		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
+		if (!inUse.isEmpty()) {
+			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", inUse));
+		}
 
 		if (StrUtil.isEmpty(upstream.getId())) {
 			Long count = upstreamService.getCountByName(upstream.getName());

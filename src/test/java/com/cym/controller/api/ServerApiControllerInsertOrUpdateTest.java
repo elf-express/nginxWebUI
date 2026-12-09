@@ -13,12 +13,11 @@ import com.cym.model.Upstream;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.PartialUpdateSqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.util.ReflectUtil;
 
 /** E-528：對外 API 存反向代理時，TCP/UDP 必須指向存在且類型為 TCP/UDP 的負載均衡（以合併後的結果判斷）。 */
@@ -26,20 +25,6 @@ class ServerApiControllerInsertOrUpdateTest {
 	private InMemorySqlHelper sql;
 	private ServerApiController controller;
 	private MessageUtils m;
-
-	/** 與正式 SqlHelper 相同：id 已存在時 insertOrUpdate 只寫入非 null 欄位。 */
-	static class PartialUpdateSqlHelper extends InMemorySqlHelper {
-		@Override
-		public String insertOrUpdate(Object object) {
-			String id = (String) ReflectUtil.getFieldValue(object, "id");
-			Object existing = id == null ? null : findById(id, object.getClass());
-			if (existing == null) {
-				return super.insertOrUpdate(object);
-			}
-			BeanUtil.copyProperties(object, existing, CopyOptions.create().ignoreNullValue());
-			return id;
-		}
-	}
 
 	@BeforeEach
 	void setUp() {
@@ -173,6 +158,40 @@ class ServerApiControllerInsertOrUpdateTest {
 
 		assertFalse(result.isSuccess());
 		assertEquals("80", sql.findById(id, Server.class).getListen());
+	}
+
+	@Test
+	void newServerWithAnInvalidProxyTypeIsRejectedEvenWithAStreamUpstream() {
+		// E-529：ConfService 只產生 proxyType 0、1、2；3 或負數存進去會被靜默略過
+		String streamUpstream = upstream("ssh", 1);
+
+		for (int proxyType : new int[] { 3, -1, 99 }) {
+			JsonResult<?> result = controller.insertOrUpdate(request(null, "2222", proxyType, streamUpstream));
+
+			assertInvalidProxyType(result);
+		}
+		assertEquals(0L, sql.findAllCount(Server.class));
+	}
+
+	@Test
+	void changingAnExistingServerToAnInvalidProxyTypeIsRejected() {
+		String streamUpstream = upstream("ssh", 1);
+		String id = sql.insertOrUpdate(request(null, "2222", 1, streamUpstream));
+
+		assertInvalidProxyType(controller.insertOrUpdate(request(id, null, 3, null)));
+		assertEquals(1, sql.findById(id, Server.class).getProxyType());
+	}
+
+	@Test
+	void udpPointingAtStreamUpstreamIsInserted() {
+		JsonResult<?> result = controller.insertOrUpdate(request(null, "5353", 2, upstream("dns", 1)));
+
+		assertTrue(result.isSuccess(), result.getMsg());
+	}
+
+	private void assertInvalidProxyType(JsonResult<?> result) {
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("serverStr.invalidProxyType"), result.getMsg());
 	}
 
 	private void assertRejectedInsert(Server request) {

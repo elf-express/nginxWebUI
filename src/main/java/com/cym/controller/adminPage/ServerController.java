@@ -164,6 +164,11 @@ public class ServerController extends BaseController {
 		Server server = JSONUtil.toBean(serverJson, Server.class);
 		List<Location> locations = JSONUtil.toList(JSONUtil.parseArray(locationJson), Location.class);
 
+		// E-529：後台表單一定會帶 proxyType，只接受 0（HTTP）、1（TCP）、2（UDP）
+		if (server.getProxyType() == null || !serverService.isValidProxyType(server.getProxyType())) {
+			return renderError(m.get("serverStr.invalidProxyType"));
+		}
+
 		// E-527：TCP/UDP 必須指向存在且類型為 TCP/UDP 的負載均衡，否則會產生沒有 proxy_pass 的 stream server
 		if (serverService.lacksStreamUpstream(server.getProxyType(), server.getProxyUpstreamId())) {
 			return renderError(m.get("serverStr.noTcpUpstream"));

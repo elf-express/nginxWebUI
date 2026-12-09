@@ -146,11 +146,21 @@ public class ServerService {
 //	}
 
 	/**
+	 * E-529：反向代理的 proxyType 只有 0（HTTP）、1（TCP）、2（UDP），ConfService 也只產生這三種；
+	 * 其他值存進去後會在產生設定時被靜默略過。null 代表請求沒帶，由呼叫端決定是否允許。
+	 */
+	public boolean isValidProxyType(Integer proxyType) {
+		return proxyType == null || proxyType == 0 || proxyType == 1 || proxyType == 2;
+	}
+
+	/**
 	 * E-527／E-528：TCP/UDP 反向代理（proxyType 不為 0）必須指向存在且類型為 TCP/UDP 的負載均衡，
 	 * 否則會產生沒有 proxy_pass 的 stream server。HTTP（proxyType 為 0 或未指定）不檢查。
 	 * 後台存檔與對外 API 共用；部分欄位更新時由呼叫端先補上既有值再傳進來。
 	 */
 	public boolean lacksStreamUpstream(Integer proxyType, String proxyUpstreamId) {
+		// 呼叫端已先用 isValidProxyType 擋掉 0、1、2 以外的值
+
 		if (proxyType == null || proxyType == 0) {
 			return false;
 		}
