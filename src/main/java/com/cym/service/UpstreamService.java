@@ -66,6 +66,15 @@ public class UpstreamService {
 		return result;
 	}
 
+	/** E-527／E-528：把 {@link #findStreamServersUsing} 的結果轉成「TCP 2222」這種給錯誤訊息用的標示；沒有引用時回傳空清單。 */
+	public List<String> describeStreamServersUsing(String id) {
+		List<String> names = new ArrayList<String>();
+		for (Server server : findStreamServersUsing(id)) {
+			names.add((server.getProxyType() == 2 ? "UDP " : "TCP ") + server.getListen());
+		}
+		return names;
+	}
+
 	public void addOver(Upstream upstream, List<UpstreamServer> upstreamServers, String upstreamParamJson) {
 		if (upstream.getName() != null) upstream.setName(upstream.getName().trim());
 		upstream.setConfigMode("legacy");

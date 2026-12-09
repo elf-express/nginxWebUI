@@ -40,10 +40,12 @@ class ServerControllerAddOverTest {
 		controller = new ServerController();
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "m", m);
-		ReflectUtil.setFieldValue(controller, "serverService", new ServerService() {
+		ServerService servers = new ServerService() {
 			@Override public void addOver(Server server, String serverParamJson, List<Location> locations) { httpSaves++; }
 			@Override public void addOverTcp(Server server, String serverParamJson) { tcpSaves++; }
-		});
+		};
+		ReflectUtil.setFieldValue(servers, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(controller, "serverService", servers);
 	}
 
 	@Test

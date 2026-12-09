@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Server;
+import com.cym.model.Upstream;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
@@ -143,6 +144,19 @@ public class ServerService {
 //			sqlHelper.updateById(server);
 //		}
 //	}
+
+	/**
+	 * E-527／E-528：TCP/UDP 反向代理（proxyType 不為 0）必須指向存在且類型為 TCP/UDP 的負載均衡，
+	 * 否則會產生沒有 proxy_pass 的 stream server。HTTP（proxyType 為 0 或未指定）不檢查。
+	 * 後台存檔與對外 API 共用；部分欄位更新時由呼叫端先補上既有值再傳進來。
+	 */
+	public boolean lacksStreamUpstream(Integer proxyType, String proxyUpstreamId) {
+		if (proxyType == null || proxyType == 0) {
+			return false;
+		}
+		Upstream upstream = StrUtil.isEmpty(proxyUpstreamId) ? null : sqlHelper.findById(proxyUpstreamId, Upstream.class);
+		return upstream == null || upstream.getProxyType() == null || upstream.getProxyType() != 1;
+	}
 
 	public void addOverTcp(Server server, String serverParamJson) {
 		sqlHelper.insertOrUpdate(server);

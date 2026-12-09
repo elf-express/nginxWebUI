@@ -186,13 +186,6 @@ public class HttpController extends BaseController {
 		return renderSuccess();
 	}
 
-	@Mapping("addTemplate")
-	public JsonResult addTemplate(String templateId) {
-		httpService.addTemplate(templateId);
-
-		return renderSuccess();
-	}
-
 	/** map 區編輯用：區塊模式直接回傳標題與內文；舊的 name=map 列從值切出標題與大括號內文。 */
 	@Mapping("mapDetail")
 	public JsonResult mapDetail(String id) {

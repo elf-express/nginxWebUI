@@ -1,0 +1,133 @@
+/**
+ * E-528：對外 token API 補上 E-527 的檢查 —— TCP/UDP 反向代理必須指向 TCP/UDP 負載均衡（以合併後的結果判斷），
+ * 被 TCP/UDP 反向代理引用的負載均衡不可刪除；並確認已無呼叫點的 HTTP 參數頁 addTemplate 路由已移除。
+ */
+const { test, expect, request } = require('@playwright/test');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost } = require('./helpers');
+
+const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
+
+const API_ADMIN = { name: 'e528-api', pass: 'E528-api-pass' };
+const HINT = /TCP\/UDP/;
+
+test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
+  let root; // 超管 session：建立 API 帳號、打後台路由
+  let api; // 帶 token header 的對外 API context
+  let apiAdminId;
+  const serverIds = [];
+  const upstreamIds = [];
+
+  const call = async (path, form) => (await api.post(path, { form })).json();
+
+  test.beforeAll(async () => {
+    root = await request.newContext({ baseURL: BASE_URL });
+    await root.get('/adminPage/login/getCode');
+    const loggedIn = await (await root.post('/adminPage/login/login', {
+      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), authCode: b64('') },
+    })).json();
+    expect(loggedIn.success).toBe(true);
+
+    const added = await (await apiPost(root, '/adminPage/admin/addOver', { form: { name: API_ADMIN.name, api: 'true', type: '0' } })).json();
+    expect(added.success).toBe(true);
+    const html = await (await root.get('/adminPage/admin?limit=1000')).text();
+    const match = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${API_ADMIN.name}</td>`));
+    expect(match).toBeTruthy();
+    apiAdminId = match[1];
+    const changed = await (await apiPost(root, '/adminPage/admin/changePassOver', { form: { id: apiAdminId, pass: API_ADMIN.pass, auth: 'false' } })).json();
+    expect(changed.success).toBe(true);
+
+    const anonymous = await request.newContext({ baseURL: BASE_URL });
+    const token = await (await anonymous.post('/token/getToken', { form: { name: API_ADMIN.name, pass: API_ADMIN.pass } })).json();
+    await anonymous.dispose();
+    expect(token.success, JSON.stringify(token)).toBe(true);
+    api = await request.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { token: token.obj.token } });
+  });
+
+  test.afterAll(async () => {
+    for (const id of serverIds) await call('/api/server/delete', { id });
+    for (const id of upstreamIds) await call('/api/upstream/delete', { id });
+    if (apiAdminId) await apiPost(root, '/adminPage/admin/del', { form: { id: apiAdminId } });
+    await api?.dispose();
+    await root.dispose();
+  });
+
+  async function newUpstream(name, proxyType) {
+    const res = await call('/api/upstream/insertOrUpdate', { name, proxyType });
+    expect(res.success, JSON.stringify(res)).toBe(true);
+    upstreamIds.push(res.obj.id);
+    return res.obj.id;
+  }
+
+  async function listens() {
+    const page = await call('/api/server/getPage', { current: 1, limit: 1000 });
+    return page.obj.records.map((s) => s.listen);
+  }
+
+  test('TCP 反向代理的負載均衡是空的、不存在、或 HTTP 類型時，API 拒絕且不寫入', async () => {
+    const httpUpstream = await newUpstream('e528_http_up', 0);
+
+    for (const proxyUpstreamId of ['', 'e528-no-such-upstream', httpUpstream]) {
+      const res = await call('/api/server/insertOrUpdate', { listen: '15281', proxyType: 1, proxyUpstreamId });
+      expect(res.success, `proxyUpstreamId=${proxyUpstreamId}`).toBe(false);
+      expect(res.msg).toMatch(HINT);
+    }
+    // 完全不帶 proxyUpstreamId 也一樣
+    const missing = await call('/api/server/insertOrUpdate', { listen: '15281', proxyType: 2 });
+    expect(missing.success).toBe(false);
+    expect(await listens()).not.toContain('15281');
+  });
+
+  test('部分欄位更新以合併後的結果檢查：只帶 id+proxyType 被擋，只帶 id+descr 成功', async () => {
+    // HTTP 反向代理照常新增，不檢查負載均衡
+    const http = await call('/api/server/insertOrUpdate', { listen: '15282', proxyType: 0 });
+    expect(http.success, JSON.stringify(http)).toBe(true);
+    serverIds.push(http.obj.id);
+
+    const switched = await call('/api/server/insertOrUpdate', { id: http.obj.id, proxyType: 1 });
+    expect(switched.success).toBe(false);
+    expect(switched.msg).toMatch(HINT);
+
+    const streamUpstream = await newUpstream('e528_stream_up', 1);
+    const tcp = await call('/api/server/insertOrUpdate', { listen: '15283', proxyType: 1, proxyUpstreamId: streamUpstream });
+    expect(tcp.success, JSON.stringify(tcp)).toBe(true);
+    serverIds.push(tcp.obj.id);
+
+    const described = await call('/api/server/insertOrUpdate', { id: tcp.obj.id, descr: 'e528 descr only' });
+    expect(described.success, JSON.stringify(described)).toBe(true);
+
+    const records = (await call('/api/server/getPage', { current: 1, limit: 1000 })).obj.records;
+    const savedHttp = records.find((s) => s.id === http.obj.id);
+    expect(savedHttp.proxyType).toBe(0);
+    const savedTcp = records.find((s) => s.id === tcp.obj.id);
+    expect(savedTcp).toMatchObject({ listen: '15283', proxyType: 1, proxyUpstreamId: streamUpstream, descr: 'e528 descr only' });
+  });
+
+  test('被 TCP 反向代理引用的負載均衡，API 拒絕刪除並列出引用者；解除引用後可刪', async () => {
+    const used = await newUpstream('e528_used_up', 1);
+    const tcp = await call('/api/server/insertOrUpdate', { listen: '15284', proxyType: 1, proxyUpstreamId: used });
+    expect(tcp.success, JSON.stringify(tcp)).toBe(true);
+
+    const refused = await call('/api/upstream/delete', { id: used });
+    expect(refused.success).toBe(false);
+    expect(refused.msg).toContain('TCP 15284');
+    const names = (await call('/api/upstream/getPage', { current: 1, limit: 1000 })).obj.records.map((u) => u.name);
+    expect(names).toContain('e528_used_up');
+
+    expect((await call('/api/server/delete', { id: tcp.obj.id })).success).toBe(true);
+    const removed = await call('/api/upstream/delete', { id: used });
+    expect(removed.success).toBe(true);
+    upstreamIds.splice(upstreamIds.indexOf(used), 1);
+    const after = (await call('/api/upstream/getPage', { current: 1, limit: 1000 })).obj.records.map((u) => u.name);
+    expect(after).not.toContain('e528_used_up');
+  });
+
+  test('HTTP 參數頁的 addTemplate 路由已移除，Stream 的 addTemplate 仍可用', async () => {
+    const post = (section) => apiPost(root, `/adminPage/${section}/addTemplate`, { form: { templateId: 'e528-no-such-template' } });
+
+    expect((await post('http')).status()).toBe(404);
+
+    const stream = await post('stream');
+    expect(stream.status()).toBe(200);
+    expect((await stream.json()).success).toBe(true);
+  });
+});

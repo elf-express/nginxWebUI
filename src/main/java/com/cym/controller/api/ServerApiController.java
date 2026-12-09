@@ -57,8 +57,23 @@ public class ServerApiController extends BaseController {
 	 */
 	@Mapping("insertOrUpdate")
 	public JsonResult<?> insertOrUpdate(Server server) {
-		if (StrUtil.isEmpty(server.getListen())) {
+		// E-528：sqlHelper.insertOrUpdate 只更新非 null 欄位，所以用「合併後的結果」檢查：
+		// 請求沒帶（null）的欄位以既有資料補上，只改 descr 不會被誤擋，只把 proxyType 改成 1 也繞不過
+		Server existing = StrUtil.isEmpty(server.getId()) ? null : sqlHelper.findById(server.getId(), Server.class);
+		String listen = server.getListen();
+		Integer proxyType = server.getProxyType();
+		String proxyUpstreamId = server.getProxyUpstreamId();
+		if (existing != null) {
+			listen = listen != null ? listen : existing.getListen();
+			proxyType = proxyType != null ? proxyType : existing.getProxyType();
+			proxyUpstreamId = proxyUpstreamId != null ? proxyUpstreamId : existing.getProxyUpstreamId();
+		}
+
+		if (StrUtil.isEmpty(listen)) {
 			return renderError("listen" + m.get("apiStr.notFill"));
+		}
+		if (serverService.lacksStreamUpstream(proxyType, proxyUpstreamId)) {
+			return renderError(m.get("serverStr.noTcpUpstream"));
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {
