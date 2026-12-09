@@ -131,6 +131,36 @@ export function countryText(code: string | null | undefined, t: Translate): stri
   return code === 'unknown' ? t('dashboardStr.countryUnknown') : code.toUpperCase()
 }
 
+/** 國家排行用介面語系解析名稱，保留其他國家欄的現行格式。 */
+export function createCountryRankLabel(lang: string): (code: string | null | undefined) => string {
+  let locale = 'zh-CN'
+  if (lang === 'zh_TW') {
+    locale = 'zh-TW'
+  } else if (lang === 'en_US') {
+    locale = 'en-US'
+  }
+
+  let displayNames: Intl.DisplayNames
+  try {
+    displayNames = new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' })
+  } catch {
+    return () => DASH
+  }
+
+  return (code) => {
+    if (!code || !/^[a-z]{2}$/i.test(code)) return DASH
+    const region = code.toUpperCase()
+    if (region === 'ZZ') return DASH
+
+    try {
+      const name = displayNames.of(region)
+      return name ? `${region} ${name}` : DASH
+    } catch {
+      return DASH
+    }
+  }
+}
+
 /** 國家排行：count 降序、同數依代碼升序，unknown 一律排最後；不改動傳入的陣列 */
 export function rankCountries(countries: { code: string; count: number }[]): { code: string; count: number }[] {
   const unknownLast = (c: { code: string }) => (c.code === 'unknown' ? 1 : 0)

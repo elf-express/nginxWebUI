@@ -39,8 +39,8 @@ function loadBoundaries(): Promise<Set<string>> {
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { init, type EChartsType } from 'echarts/core'
-import { t } from '../../shared/i18n'
-import { countryText, rankCountries, shareOf, type SectionStatus } from './model'
+import { getLang, t } from '../../shared/i18n'
+import { countryText, createCountryRankLabel, rankCountries, shareOf, type SectionStatus } from './model'
 
 interface Country {
   code: string
@@ -51,6 +51,7 @@ interface Country {
 const props = withDefaults(defineProps<{ countries: Country[]; status: SectionStatus; loading?: boolean }>(), { loading: false })
 
 const LABEL_TOP = 5
+const countryRankLabel = createCountryRankLabel(getLang())
 
 const chartEl = ref<HTMLElement | null>(null)
 // 退回排行後不再重試（同一個元件實例內）；重新掛載時才會再試
@@ -182,7 +183,7 @@ onBeforeUnmount(() => {
         <!-- 清單可捲動，整份清單一個 Tab 停駐點，用方向鍵捲動 -->
         <ol data-testid="country-rank" class="rank-list" tabindex="0" aria-labelledby="dash-country-rank">
           <li v-for="c in ranked" :key="c.code">
-            <span class="rank-name">{{ countryText(c.code, t) }}</span>
+            <span class="rank-name">{{ countryRankLabel(c.code) }}</span>
             <span class="rank-track"><span class="rank-fill" :style="{ width: `${shareOf(c.count, total)}%` }" /></span>
             <span class="rank-count">{{ formatNumber(c.count) }}</span>
             <span class="rank-share">{{ shareText(c.count) }}</span>
@@ -273,9 +274,8 @@ onBeforeUnmount(() => {
   padding: 2px 4px;
 }
 .rank-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .rank-track {
   height: 8px;

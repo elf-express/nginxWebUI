@@ -1,13 +1,14 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ERROR_CODES,
   QPS_REASON_CODES,
   REASON_CODES,
   bucketWidthOf,
   countryText,
+  createCountryRankLabel,
   errorKey,
   formatCount,
   formatRate,
@@ -169,6 +170,45 @@ describe('presentation helpers', () => {
     expect(countryText('unknown', tr)).toBe('T:dashboardStr.countryUnknown')
     expect(countryText(undefined, tr)).toBe('—')
     expect(countryText(null, tr)).toBe('—')
+  })
+
+  it('formatsCountryRankLabelsInUiLocales', () => {
+    expect(createCountryRankLabel('zh_TW')('tw')).toBe('TW 台灣')
+    expect(createCountryRankLabel('zh')('TW')).toBe('TW 台湾')
+    expect(createCountryRankLabel('zh_CN')('TW')).toBe('TW 台湾')
+    expect(createCountryRankLabel('en_US')('TW')).toBe('TW Taiwan')
+  })
+
+  it('showsDashForUnresolvableCountryRankLabels', () => {
+    const label = createCountryRankLabel('en_US')
+    for (const code of [null, undefined, '', '  ', 'unknown', 'ZZ', 'AA', 'T1', 'USA']) {
+      expect(label(code)).toBe('—')
+    }
+
+    vi.stubGlobal('Intl', Object.create(Intl, { DisplayNames: { value: undefined } }))
+    try {
+      expect(createCountryRankLabel('en_US')('TW')).toBe('—')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    const ctor = vi.spyOn(Intl, 'DisplayNames').mockImplementation(function () {
+      throw new RangeError('Locale data is unavailable')
+    })
+    try {
+      expect(createCountryRankLabel('en_US')('TW')).toBe('—')
+    } finally {
+      ctor.mockRestore()
+    }
+
+    const name = vi.spyOn(Intl.DisplayNames.prototype, 'of').mockImplementation(() => {
+      throw new RangeError('Region data is unavailable')
+    })
+    try {
+      expect(createCountryRankLabel('en_US')('TW')).toBe('—')
+    } finally {
+      name.mockRestore()
+    }
   })
 
   it('shareOf returns a bounded percentage', () => {
