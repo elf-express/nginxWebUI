@@ -117,8 +117,8 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
     await expect(table.locator('tbody tr.ant-table-row')).toHaveCount(2);
     const first = table.locator('tbody tr.ant-table-row').nth(0);
     await expect(first.locator('td').nth(2)).toContainText('198.51.100.1');
-    await expect(first.locator('.waf-ip-country')).toHaveText('TW 台灣');
-    await expect(table.locator('tbody tr.ant-table-row').nth(1).locator('.waf-ip-country')).toHaveText('—');
+    await expect(first.locator('td').nth(2).locator('.waf-ip-country')).toHaveText('TW 台灣');
+    await expect(table.locator('tbody tr.ant-table-row').nth(1).locator('td').nth(2).locator('.waf-ip-country')).toHaveText('—');
     await first.locator('.ant-table-row-expand-icon').click();
     await expect(table.locator('.waf-detail-country')).toHaveText('TW 台灣');
   });
@@ -133,8 +133,8 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
   test('country labels follow the UI language', async ({ page }) => {
     await mockAll(page);
     const cases = [
-      { lang: 'zh', title: '国家', tw: 'TW 台湾' },
-      { lang: 'en_US', title: 'Country', tw: 'TW Taiwan' },
+      { lang: 'zh', title: '国家', tw: 'TW 台湾', sg: 'SG 新加坡' },
+      { lang: 'en_US', title: 'Country', tw: 'TW Taiwan', sg: 'SG Singapore' },
     ];
     for (const c of cases) {
       await setLang(page, c.lang);
@@ -159,7 +159,7 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
 
       await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
       await expect(page.locator('.ip-meta tr').first()).toContainText(c.title);
-      await expect(page.locator('.ip-meta tr').first()).toContainText(/SG (新加坡|Singapore)/);
+      await expect(page.locator('.ip-meta tr').first()).toContainText(c.sg);
     }
   });
 

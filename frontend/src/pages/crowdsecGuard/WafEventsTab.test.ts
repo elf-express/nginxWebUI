@@ -45,8 +45,8 @@ describe('WafEventsTab country', () => {
     const w = mount(WafEventsTab, { attachTo: document.body })
     await flushPromises()
     const rows = w.findAll('tbody tr.ant-table-row')
-    expect(rows[0].find('.waf-ip-country').text()).toBe('TW 台灣')
-    expect(rows[1].find('.waf-ip-country').text()).toBe('—')
+    expect(rows[0].findAll('td')[2].find('.waf-ip-country').text()).toBe('TW 台灣')
+    expect(rows[1].findAll('td')[2].find('.waf-ip-country').text()).toBe('—')
 
     const expanders = w.findAll('.ant-table-row-expand-icon')
     await expanders[0].trigger('click')
