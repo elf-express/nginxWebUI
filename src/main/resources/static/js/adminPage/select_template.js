@@ -43,7 +43,6 @@ $(function() {
 var selectTemplateTagertId;
 var templateIndex;
 var templateType;
-var isHttp = false;
 var isStream = false;
 
 function selectTemplate(id) {
@@ -63,10 +62,6 @@ function selectTemplateOver() {
 	}
 
 
-	if (isHttp) {
-		addHttpParam(templateId);
-		return;
-	}
 	if (isStream) {
 		addStreamParam(templateId);
 		return;
@@ -235,30 +230,6 @@ function buildTemplateParam(uuid, param, includePosition) {
 			</tr>
 			`;
 }
-
-function addHttpParam(templateId) {
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/http/addTemplate',
-		data: {
-			templateId: templateId
-		},
-		dataType: 'json',
-		success: function(data) {
-			if (data.success) {
-				location.reload();
-
-			} else {
-				layer.msg(data.msg);
-			}
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
-		}
-	});
-
-}
-
 
 function addStreamParam(templateId) {
 	$.ajax({
