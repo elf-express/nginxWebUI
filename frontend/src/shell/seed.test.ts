@@ -30,6 +30,13 @@ describe('readShellData', () => {
     expect('icon' in items[1]!).toBe(false)
   })
 
+  it('readsLayuiIconNameFromMenuItemWithExtraClasses', () => {
+    const menu = document.createElement('nav')
+    menu.innerHTML = `<ul><li data-shell-group><a href="javascript:;">G</a><dl><dd><a href="/prefix/adminPage/set"><i class="foo layui-icon layui-icon-set bar"></i>設定</a></dd></dl></li></ul>`
+    const items = readShellData(document.createElement('div'), menu).groups[0]!.items
+    expect(items[0]).toMatchObject({ label: '設定', icon: 'set' })
+  })
+
   it('reads only whitelisted data and rendered navigation as literal text', () => {
     const { seed, menu } = fixture()
     const data = readShellData(seed, menu)

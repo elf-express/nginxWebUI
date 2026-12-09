@@ -32,7 +32,7 @@ export interface Decision {
   scenario: string
   duration: string
   createdAt?: number | null
-  /** 位置推算出的國家（大寫代碼）；Range／AS 或查不到時省略 */
+  /** 位置推算出的國家（大寫代碼）；Range／AS 或查不到時為 `null`（鍵一定存在） */
   country?: string | null
 }
 
