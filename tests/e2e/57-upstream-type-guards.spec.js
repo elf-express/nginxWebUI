@@ -1,6 +1,7 @@
 /**
  * E-529：仍被 TCP/UDP 反向代理引用的 TCP/UDP 負載均衡不可改成 HTTP 類型（API insertOrUpdate、後台 addOver、後台 saveBlock），
  * API 不帶 proxyType 的部分欄位更新不擋；反向代理 proxyType 只接受 0、1、2，負載均衡只接受 0、1。
+ * E-530：改類型被擋時用專用訊息（不是刪除的那一則）；後台 setEnable 只更新 enable，夾帶的其他欄位忽略。
  */
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost } = require('./helpers');
@@ -91,6 +92,32 @@ test.describe('負載均衡類型降級檢查與 proxyType 合法值（E-529）'
       expect(res.msg, entry).toContain('TCP 15291');
     }
     expect(await upstreamById(used)).toMatchObject({ name: 'e529_used_up', proxyType: 1 });
+
+    // E-530：三個入口同一則「無法改成 HTTP 類型」訊息，和刪除被擋的訊息不同
+    expect(viaAddOver.msg).toBe(viaApi.msg);
+    expect(viaBlock.msg).toBe(viaApi.msg);
+    expect(viaApi.msg).toContain('HTTP');
+    const refusedDelete = await call('/api/upstream/delete', { id: used });
+    expect(refusedDelete.success).toBe(false);
+    expect(refusedDelete.msg).toContain('TCP 15291');
+    expect(refusedDelete.msg).not.toBe(viaApi.msg);
+    expect(refusedDelete.msg).not.toContain('HTTP');
+  });
+
+  test('後台 setEnable 只更新 enable，夾帶的 proxyType 等欄位被忽略（E-530）', async () => {
+    const streamUpstream = await newUpstream('e530_enable_up', 1);
+    const tcp = await newTcpServer('15301', streamUpstream);
+    const serverById = async () => (await call('/api/server/getPage', { current: 1, limit: 1000 })).obj.records.find((s) => s.id === tcp);
+    expect((await serverById()).enable).toBe(true);
+
+    const res = await admin('/adminPage/server/setEnable', { id: tcp, enable: 0, proxyType: 3, proxyUpstreamId: 'e530-no-such', listen: '15302' });
+
+    expect(res.success).toBe(true);
+    expect(await serverById()).toMatchObject({ enable: false, proxyType: 1, proxyUpstreamId: streamUpstream, listen: '15301' });
+
+    // 前端開關實際送的參數（只有 id 與 enable）照常運作
+    expect((await admin('/adminPage/server/setEnable', { id: tcp, enable: 1 })).success).toBe(true);
+    expect((await serverById()).enable).toBe(true);
   });
 
   test('API 不帶 proxyType 的部分欄位更新成功，類型不變', async () => {

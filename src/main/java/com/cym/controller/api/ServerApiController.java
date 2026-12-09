@@ -15,6 +15,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
+import com.cym.utils.StreamUpstreamLock;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -57,6 +58,13 @@ public class ServerApiController extends BaseController {
 	 */
 	@Mapping("insertOrUpdate")
 	public JsonResult<?> insertOrUpdate(Server server) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveServer(server);
+		}
+	}
+
+	private JsonResult<?> saveServer(Server server) {
 		// E-528：sqlHelper.insertOrUpdate 只更新非 null 欄位，所以用「合併後的結果」檢查：
 		// 請求沒帶（null）的欄位以既有資料補上，只改 descr 不會被誤擋，只把 proxyType 改成 1 也繞不過
 		Server existing = StrUtil.isEmpty(server.getId()) ? null : sqlHelper.findById(server.getId(), Server.class);

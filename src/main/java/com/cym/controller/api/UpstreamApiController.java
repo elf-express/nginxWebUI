@@ -14,6 +14,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
+import com.cym.utils.StreamUpstreamLock;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -54,6 +55,13 @@ public class UpstreamApiController extends BaseController {
 	 */
 	@Mapping("insertOrUpdate")
 	public JsonResult<?> insertOrUpdate(Upstream upstream) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveUpstream(upstream);
+		}
+	}
+
+	private JsonResult<?> saveUpstream(Upstream upstream) {
 		if (StrUtil.isNotEmpty(upstream.getId())) {
 			Upstream existing = sqlHelper.findById(upstream.getId(), Upstream.class);
 			if (existing != null && existing.isBlockMode()) {
@@ -70,7 +78,7 @@ public class UpstreamApiController extends BaseController {
 		// E-529：仍被 TCP/UDP 反向代理引用時不可改成 HTTP 類型；沒帶 proxyType 不擋
 		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
 		if (!inUse.isEmpty()) {
-			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", inUse));
+			return renderError(m.get("upstreamStr.inUseTypeChange") + " " + StrUtil.join(", ", inUse));
 		}
 
 		if (StrUtil.isEmpty(upstream.getId())) {
@@ -100,6 +108,13 @@ public class UpstreamApiController extends BaseController {
 	 */
 	@Mapping("delete")
 	public JsonResult<?> delete(String id) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return deleteUpstream(id);
+		}
+	}
+
+	private JsonResult<?> deleteUpstream(String id) {
 		// E-528：與後台相同，仍被 TCP/UDP 反向代理引用時拒絕刪除（E-527）
 		List<String> names = upstreamService.describeStreamServersUsing(id);
 		if (!names.isEmpty()) {
