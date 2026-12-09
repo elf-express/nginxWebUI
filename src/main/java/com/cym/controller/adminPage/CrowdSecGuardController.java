@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -22,6 +23,7 @@ import com.cym.model.Server;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
 import com.cym.service.CrowdSecWhitelistService;
+import com.cym.service.GeoLookup;
 import com.cym.service.HttpServerSelector;
 import com.cym.service.IpLookupService;
 import com.cym.service.OperateLogService;
@@ -70,6 +72,8 @@ public class CrowdSecGuardController extends BaseController {
 	ServerService serverService;
 	@Inject
 	WafEventService wafEventService;
+	@Inject
+	GeoLookup geoLookup;
 
 	@Mapping("")
 	public ModelAndView index(ModelAndView modelAndView) {
@@ -138,7 +142,7 @@ public class CrowdSecGuardController extends BaseController {
 		Path log = Path.of(homeConfig.home, "log", "access.log");
 		BlockedRequestLogReader.Result r = readBlocked(log, filter, Instant.now().minusSeconds(span * 60L));
 		Map<String, Object> obj = new LinkedHashMap<>();
-		obj.put("rows", blockedRows(r.rows(), httpServers));
+		obj.put("rows", blockedRows(r.rows(), httpServers, ip -> geoLookup.country(ip).code()));
 		obj.put("hostSupported", r.hostSupported());
 		obj.put("coverFrom", r.coverFrom() == null ? null : r.coverFrom().toEpochMilli());
 		obj.put("coverTo", r.coverTo() == null ? null : r.coverTo().toEpochMilli());
@@ -163,8 +167,10 @@ public class CrowdSecGuardController extends BaseController {
 	 * 回傳給畫面的行。host 在同一優先層級有多個候選站台時（{@link HttpServerSelector#candidates}），
 	 * ambiguous 為 true，candidates 列出候選站台名稱（名稱後附 listen，區分同名站台；名稱與說明都空白時用站台 id）；
 	 * 其他行 ambiguous 為 false、不帶 candidates。
+	 * 每行另帶 country（大寫國家代碼，查不到或查詢丟例外時為 null，不影響其他欄位）。
 	 */
-	static List<Map<String, Object>> blockedRows(List<BlockedRequestLogReader.Row> rows, List<Server> httpServers) {
+	static List<Map<String, Object>> blockedRows(List<BlockedRequestLogReader.Row> rows, List<Server> httpServers,
+			Function<String, String> ipCountry) {
 		HttpServerSelector selector = new HttpServerSelector(httpServers);
 		Map<String, String> labels = new HashMap<>();
 		for (Server s : httpServers) {
@@ -177,6 +183,7 @@ public class CrowdSecGuardController extends BaseController {
 		for (BlockedRequestLogReader.Row row : rows) {
 			Map<String, Object> item = new LinkedHashMap<>();
 			item.put("ip", row.ip());
+			item.put("country", decisionCountry("Ip", row.ip(), ipCountry));
 			item.put("host", row.host());
 			item.put("count", row.count());
 			item.put("lastTime", row.lastTime().toEpochMilli());
@@ -210,7 +217,7 @@ public class CrowdSecGuardController extends BaseController {
 		try {
 			JSONArray all = bansOf(community);
 			Map<String, Long> created = community ? Map.of() : createdTimes();
-			return renderSuccess(bansPage(all, created, q, curr, size, community));
+			return renderSuccess(bansPage(all, created, q, curr, size, community, ip -> geoLookup.country(ip).code()));
 		} catch (CrowdSecClient.LapiUnavailableException e) {
 			logger.warn("crowdsec bans unreachable: {}", e.getMessage());
 			return renderError(m.get("crowdsecStr.statusUnreachable"));
@@ -251,10 +258,10 @@ public class CrowdSecGuardController extends BaseController {
 	/**
 	 * 篩選並分頁。q 是單一 IP 時只認 IP 相同或網段涵蓋（不做子字串，免得 192.0.2.1 帶出 192.0.2.10）；
 	 * 其他 q 是 value 的子字串。
-	 * 每筆補上 createdAt（created 沒有該 decision id 時為 null）。
+	 * 每筆補上 createdAt（created 沒有該 decision id 時為 null）；只對回傳的當頁每筆補上 country。
 	 */
 	static Map<String, Object> bansPage(JSONArray all, Map<String, Long> created, String q, int curr, int size,
-			boolean community) {
+			boolean community, Function<String, String> ipCountry) {
 		String needle = StrUtil.trimToEmpty(q);
 		boolean singleIp = IpMatch.isSingleIp(needle);
 		List<Map<String, Object>> filtered = new ArrayList<>();
@@ -274,10 +281,32 @@ public class CrowdSecGuardController extends BaseController {
 		}
 		int from = (int) Math.min((long) (Math.max(curr, 1) - 1) * size, filtered.size());
 		Map<String, Object> obj = new LinkedHashMap<>();
-		obj.put("records", filtered.subList(from, Math.min(from + size, filtered.size())));
+		List<Map<String, Object>> records = new ArrayList<>(filtered.subList(from, Math.min(from + size, filtered.size())));
+		for (Map<String, Object> row : records) {
+			row.put("country", decisionCountry(String.valueOf(row.get("scope")), String.valueOf(row.get("value")), ipCountry));
+		}
+		obj.put("records", records);
 		obj.put("count", filtered.size());
 		obj.put("createdAvailable", !community && !created.isEmpty());
 		return obj;
+	}
+
+	/**
+	 * decision 的國家代碼（大寫）：Ip 用 ipCountry 查；Country 值為兩碼字母時取該值；其他 scope 或查不到、查詢丟例外為 null。
+	 */
+	static String decisionCountry(String scope, String value, Function<String, String> ipCountry) {
+		try {
+			if ("ip".equalsIgnoreCase(scope)) {
+				String code = ipCountry.apply(value);
+				return StrUtil.isBlank(code) ? null : code.trim().toUpperCase(java.util.Locale.ROOT);
+			}
+			if ("country".equalsIgnoreCase(scope) && value != null && value.trim().matches("[A-Za-z]{2}")) {
+				return value.trim().toUpperCase(java.util.Locale.ROOT);
+			}
+		} catch (RuntimeException e) {
+			logger.debug("crowdsec country lookup failed: {}", e.getClass().getSimpleName());
+		}
+		return null;
 	}
 
 	/** decision id → alert created_at（毫秒）；沒有 machine 憑證或失敗回空 Map，畫面顯示「—」 */

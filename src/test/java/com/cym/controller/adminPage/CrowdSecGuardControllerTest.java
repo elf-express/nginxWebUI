@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,7 +22,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.model.Server;
 import com.cym.service.BlockedRequestLogReader;
+import com.cym.service.CrowdSecClient;
+import com.cym.service.GeoLookup;
 
+import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONUtil;
 
@@ -155,7 +159,7 @@ class CrowdSecGuardControllerTest {
 	private List<Map<String, Object>> rows(String serverId) {
 		List<BlockedRequestLogReader.Row> raw = serverId == null ? CrowdSecGuardController.readBlocked(log, null, SINCE).rows()
 				: read(serverId).rows();
-		return CrowdSecGuardController.blockedRows(raw, servers);
+		return CrowdSecGuardController.blockedRows(raw, servers, ip -> null);
 	}
 
 	private Map<String, Object> row(List<Map<String, Object>> rows, String ip) {
@@ -238,7 +242,7 @@ class CrowdSecGuardControllerTest {
 		assertEquals(Map.of("7", Instant.parse("2026-10-23T10:00:00Z").toEpochMilli(), "8",
 				Instant.parse("2026-10-23T10:00:00Z").toEpochMilli(), "9", Instant.parse("2026-10-23T11:00:00Z").toEpochMilli()), created);
 
-		Map<String, Object> page = CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, false);
+		Map<String, Object> page = CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, false, ip -> null);
 		@SuppressWarnings("unchecked")
 		List<Map<String, Object>> records = (List<Map<String, Object>>) page.get("records");
 		assertEquals(5, page.get("count"));
@@ -249,24 +253,24 @@ class CrowdSecGuardControllerTest {
 		assertTrue(records.get(3).containsKey("createdAt"));
 		assertEquals(null, records.get(3).get("createdAt"));
 
-		assertEquals(false, CrowdSecGuardController.bansPage(bans(), Map.of(), null, 1, 20, false).get("createdAvailable"));
-		assertEquals(false, CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, true).get("createdAvailable"));
+		assertEquals(false, CrowdSecGuardController.bansPage(bans(), Map.of(), null, 1, 20, false, ip -> null).get("createdAvailable"));
+		assertEquals(false, CrowdSecGuardController.bansPage(bans(), created, null, 1, 20, true, ip -> null).get("createdAvailable"));
 	}
 
 	@Test
 	void bansSearchForSingleIpAlsoFindsCoveringRanges() {
 		Map<String, Long> none = Map.of();
-		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, " 203.0.113.5 ", 1, 20, false)));
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, " 203.0.113.5 ", 1, 20, false, ip -> null)));
 		// 網段內、但名單裡沒有這個 IP 的精確行
-		assertEquals(List.of("203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113.77", 1, 20, false)));
-		assertEquals(List.of("2001:db8::1", "2001:db8::/32"), values(CrowdSecGuardController.bansPage(bans(), none, "2001:DB8:0::1", 1, 20, false)));
+		assertEquals(List.of("203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113.77", 1, 20, false, ip -> null)));
+		assertEquals(List.of("2001:db8::1", "2001:db8::/32"), values(CrowdSecGuardController.bansPage(bans(), none, "2001:DB8:0::1", 1, 20, false, ip -> null)));
 		// 不是完整 IP 時照舊是子字串比對
-		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113", 1, 20, false)));
-		assertEquals(List.of(), values(CrowdSecGuardController.bansPage(bans(), none, "192.0.2.1", 1, 20, false)));
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(bans(), none, "203.0.113", 1, 20, false, ip -> null)));
+		assertEquals(List.of(), values(CrowdSecGuardController.bansPage(bans(), none, "192.0.2.1", 1, 20, false, ip -> null)));
 		// 單一 IP 不做子字串比對：203.0.113.5 不該帶出 203.0.113.50
 		JSONArray prefixed = bans();
 		prefixed.add(JSONUtil.createObj().set("id", 99).set("value", "203.0.113.50"));
-		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(prefixed, none, "203.0.113.5", 1, 20, false)));
+		assertEquals(List.of("203.0.113.5", "203.0.113.0/24"), values(CrowdSecGuardController.bansPage(prefixed, none, "203.0.113.5", 1, 20, false, ip -> null)));
 	}
 
 	@Test
@@ -279,27 +283,27 @@ class CrowdSecGuardControllerTest {
 		// Local and community lists share the same IP-aware filtering, count and pagination.
 		for (boolean community : new boolean[] { false, true }) {
 			for (String ip : List.of("192.0.2.1", " 192.0.2.1 ")) {
-				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 20, community);
+				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 20, community, x -> null);
 				assertEquals(List.of("192.0.2.1", "192.0.2.1/32", "192.0.2.0/24"), values(page));
 				assertEquals(3, page.get("count"));
 			}
 			for (String ip : List.of("2001:db8::1", "2001:DB8:0:0:0:0:0:1")) {
-				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 2, community);
+				Map<String, Object> page = CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 1, 2, community, x -> null);
 				assertEquals(List.of("2001:db8::1", "2001:db8::1/128"), values(page));
 				assertEquals(3, page.get("count"));
-				assertEquals(List.of("2001:db8::/64"), values(CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 2, 2, community)));
+				assertEquals(List.of("2001:db8::/64"), values(CrowdSecGuardController.bansPage(decisions, Map.of(), ip, 2, 2, community, x -> null)));
 			}
 			assertEquals(List.of("192.0.2.1", "192.0.2.1/32", "192.0.2.0/24", "192.0.2.10", "192.0.2.10/32"),
-					values(CrowdSecGuardController.bansPage(decisions, Map.of(), "192.0.2", 1, 20, community)));
+					values(CrowdSecGuardController.bansPage(decisions, Map.of(), "192.0.2", 1, 20, community, x -> null)));
 		}
 	}
 
 	@Test
 	void bansPageBeyondTheEndIsEmptyEvenForHugePageNumbers() {
 		Map<String, Long> none = Map.of();
-		assertEquals(List.of("198.51.100.0/24", "2001:db8::1"), values(CrowdSecGuardController.bansPage(bans(), none, null, 2, 2, false)));
+		assertEquals(List.of("198.51.100.0/24", "2001:db8::1"), values(CrowdSecGuardController.bansPage(bans(), none, null, 2, 2, false, ip -> null)));
 		for (int page : new int[] { 4, Integer.MAX_VALUE, Integer.MAX_VALUE / 200 + 2 }) {
-			Map<String, Object> out = CrowdSecGuardController.bansPage(bans(), none, null, page, 200, false);
+			Map<String, Object> out = CrowdSecGuardController.bansPage(bans(), none, null, page, 200, false, ip -> null);
 			assertEquals(List.of(), values(out), "page " + page);
 			assertEquals(5, out.get("count"));
 		}
@@ -345,5 +349,109 @@ class CrowdSecGuardControllerTest {
 			throw new IllegalStateException("db down");
 		}).isEmpty());
 		assertTrue(CrowdSecGuardController.recentWafEvents(List::of).isEmpty());
+	}
+
+	@Test
+	void blockedRowsIncludeCountryCode() {
+		List<BlockedRequestLogReader.Row> raw = CrowdSecGuardController.readBlocked(log, null, SINCE).rows();
+		List<Map<String, Object>> out = CrowdSecGuardController.blockedRows(raw, servers, ip -> "tw");
+		assertEquals(2, out.size());
+		assertEquals("TW", out.get(0).get("country"));
+	}
+
+	@Test
+	void blockedRowsKeepRowWhenCountryLookupFails() {
+		List<BlockedRequestLogReader.Row> raw = CrowdSecGuardController.readBlocked(log, null, SINCE).rows();
+		List<Map<String, Object>> out = CrowdSecGuardController.blockedRows(raw, servers, ip -> {
+			throw new IllegalStateException("boom");
+		});
+		assertEquals(2, out.size());
+		for (Map<String, Object> row : out) {
+			assertTrue(row.containsKey("country"));
+			assertEquals(null, row.get("country"));
+			assertNotNull(row.get("ip"));
+		}
+	}
+
+	@Test
+	void decisionCountryByScope() {
+		java.util.function.Function<String, String> geo = ip -> "tw";
+		assertEquals("TW", CrowdSecGuardController.decisionCountry("Ip", "1.2.3.4", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("Range", "1.2.3.0/24", geo));
+		assertEquals("CN", CrowdSecGuardController.decisionCountry("Country", "CN", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("AS", "13335", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("Ip", "1.2.3.4", ip -> {
+			throw new IllegalStateException("boom");
+		}));
+	}
+
+	@Test
+	void decisionCountryIgnoresScopeCase() {
+		java.util.function.Function<String, String> geo = ip -> "TW";
+		assertEquals("TW", CrowdSecGuardController.decisionCountry("ip", "1.2.3.4", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("range", "1.2.3.0/24", geo));
+		assertEquals("CN", CrowdSecGuardController.decisionCountry("COUNTRY", "CN", geo));
+	}
+
+	@Test
+	void decisionCountryNormalizesCountryScopeValue() {
+		java.util.function.Function<String, String> geo = ip -> null;
+		assertEquals("CN", CrowdSecGuardController.decisionCountry("Country", "cn", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("Country", "XYZ", geo));
+		assertEquals(null, CrowdSecGuardController.decisionCountry("Country", "", geo));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void bansPageLooksUpCountryOnlyForReturnedPage() {
+		JSONArray all = new JSONArray();
+		for (int i = 0; i < 45; i++) {
+			all.add(JSONUtil.parseObj("{\"id\":" + i + ",\"scope\":\"Ip\",\"value\":\"203.0.113." + i + "\"}"));
+		}
+		AtomicInteger calls = new AtomicInteger();
+		Map<String, Object> page = CrowdSecGuardController.bansPage(all, Map.of(), null, 2, 20, false, ip -> {
+			calls.incrementAndGet();
+			return "TW";
+		});
+		List<Map<String, Object>> records = (List<Map<String, Object>>) page.get("records");
+		assertEquals(20, records.size());
+		assertEquals(20, calls.get());
+		for (Map<String, Object> r : records) {
+			assertTrue(r.containsKey("country"));
+			assertEquals("TW", r.get("country"));
+		}
+		assertEquals(45, page.get("count"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void bansUsesGeoLookupForIpDecisions() {
+		CrowdSecGuardController controller = new CrowdSecGuardController();
+		ReflectUtil.setFieldValue(controller, "crowdSecClient", new CrowdSecClient() {
+			@Override
+			public boolean canRead() {
+				return true;
+			}
+
+			@Override
+			public boolean isConfigured() {
+				return false;
+			}
+
+			@Override
+			public String listBansRaw(boolean community) {
+				return "[{\"id\":1,\"scope\":\"Ip\",\"value\":\"1.2.3.4\"}]";
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "geoLookup", new GeoLookup() {
+			@Override
+			public Country country(String ip) {
+				return Country.of("TW");
+			}
+		});
+		Map<String, Object> obj = (Map<String, Object>) controller.bans("local", "", 1, 20).getObj();
+		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
+		assertEquals(1, records.size());
+		assertEquals("TW", records.get(0).get("country"));
 	}
 }
