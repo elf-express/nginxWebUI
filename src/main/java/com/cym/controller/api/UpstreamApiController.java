@@ -91,6 +91,11 @@ public class UpstreamApiController extends BaseController {
 	 */
 	@Mapping("delete")
 	public JsonResult<?> delete(String id) {
+		// E-528：與後台相同，仍被 TCP/UDP 反向代理引用時拒絕刪除（E-527）
+		List<String> names = upstreamService.describeStreamServersUsing(id);
+		if (!names.isEmpty()) {
+			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", names));
+		}
 		upstreamService.deleteById(id);
 
 		return renderSuccess();
