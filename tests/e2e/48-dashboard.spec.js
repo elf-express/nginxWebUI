@@ -13,6 +13,11 @@ const SNAPSHOT = '/adminPage/dashboard/snapshot';
 const SERVERS = '/adminPage/dashboard/servers';
 const QPS = '/adminPage/dashboard/qps';
 const DASH = '—';
+const RANK_LABELS = {
+  zh: { US: 'US 美国', BR: 'BR 巴西', HU: 'HU 匈牙利' },
+  zh_TW: { US: 'US 美國', BR: 'BR 巴西', HU: 'HU 匈牙利' },
+  en_US: { US: 'US United States', BR: 'BR Brazil', HU: 'HU Hungary' },
+};
 const GEO_ASSET = /\/countries-110m\.geo-[^/]*\.json$/;
 const MESSAGE_FILES = { zh: 'messages.properties', zh_TW: 'messages_zh_TW.properties', en_US: 'messages_en_US.properties' };
 // 本機看截圖用的複本目錄（環境變數指定）；沒設就只留在 Playwright 的 outputPath
@@ -432,7 +437,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
       delete window.WebGLRenderingContext;
       delete window.WebGL2RenderingContext;
     });
-    const { msg } = await loadMessages(page);
+    const { lang, msg } = await loadMessages(page);
     const now = Date.now();
     const withCountries = (countries) => snapshotOf({ now, traffic: trafficSection(now, { countries }) });
     const state = await mockDashboard(page, {
@@ -459,7 +464,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
 
     // 排行：量大者在前，未知排最後，數量與佔比正確
     const rank = page.getByTestId('country-rank');
-    await expect(rank.locator('.rank-name')).toHaveText(['US', 'BR', msg('dashboardStr.countryUnknown')]);
+    await expect(rank.locator('.rank-name')).toHaveText([RANK_LABELS[lang].US, RANK_LABELS[lang].BR, DASH]);
     await expect(rank.locator('.rank-count')).toHaveText(['9,000', '1,000', '500']);
     await expect(rank.locator('.rank-share')).toHaveText(['85.7%', '9.5%', '4.8%']);
 
@@ -477,7 +482,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
     // 對調請求量後顏色跟著值走：美國的形狀由深色變淺色，巴西由淺色變深色（兩國面積相近，用前後像素數比對）
     state.snapshot = withCountries([{ code: 'US', count: 1000 }, { code: 'BR', count: 9000 }, { code: 'unknown', count: 500 }]);
     await page.getByTestId('refresh').click();
-    await expect(rank.locator('.rank-name')).toHaveText(['BR', 'US', msg('dashboardStr.countryUnknown')]);
+    await expect(rank.locator('.rank-name')).toHaveText([RANK_LABELS[lang].BR, RANK_LABELS[lang].US, DASH]);
     let swapped;
     await expect.poll(async () => {
       swapped = await mapPixels(page, [dark, light]);
@@ -490,7 +495,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
   });
 
   test('falls back to ranking when map assets fail', async ({ page }) => {
-    const { msg } = await loadMessages(page);
+    const { lang, msg } = await loadMessages(page);
     const geoRequests = [];
     await page.route((url) => GEO_ASSET.test(url.pathname), (route) => {
       geoRequests.push(route.request().url());
@@ -514,9 +519,9 @@ test.describe('首頁防護儀表板（E-381）', () => {
     // 排行仍在，順序與數值正確
     const rank = page.getByTestId('country-rank');
     await expect(rank.locator('li')).toHaveCount(codes.length);
-    await expect(rank.locator('.rank-name').first()).toHaveText('US');
+    await expect(rank.locator('.rank-name').first()).toHaveText(RANK_LABELS[lang].US);
     await expect(rank.locator('.rank-count').first()).toHaveText('3,000');
-    await expect(rank.locator('.rank-name').last()).toHaveText('HU');
+    await expect(rank.locator('.rank-name').last()).toHaveText(RANK_LABELS[lang].HU);
 
     // 鍵盤：從重新整理按鈕按一次 Tab 就落在排行清單，方向鍵可捲動
     await page.getByTestId('refresh').focus();
@@ -534,8 +539,15 @@ test.describe('首頁防護儀表板（E-381）', () => {
     test.slow();
     const initial = (await loadMessages(page)).lang;
     const now = Date.now();
+    const countries = [
+      { code: 'US', count: 9000 },
+      { code: 'BR', count: 1000 },
+      { code: 'TW', count: 20 },
+      { code: 'unknown', count: 500 },
+    ];
+    const twLabel = { zh: 'TW 台湾', zh_TW: 'TW 台灣', en_US: 'TW Taiwan' };
     await mockDashboard(page, {
-      snapshot: snapshotOf({ now, traffic: trafficSection(now, { countries: [{ code: 'US', count: 9000 }, { code: 'BR', count: 1000 }, { code: 'unknown', count: 500 }] }) }),
+      snapshot: snapshotOf({ now, traffic: trafficSection(now, { countries }) }),
     });
     const titles = new Set();
     try {
@@ -560,9 +572,11 @@ test.describe('首頁防護儀表板（E-381）', () => {
         // 地圖載入完成後的圖例與排行標題（不是退回說明）
         await expect(root.getByTestId('globe-chart')).toBeVisible();
         await expect(root.locator('.globe-note')).toHaveText(msg('dashboardStr.globeLegend'));
-        await expect(root.getByTestId('globe-chart')).toHaveAttribute('aria-label', msg('dashboardStr.globeLabel', 'US 9,000 (85.7%), BR 1,000 (9.5%), ' + msg('dashboardStr.countryUnknown') + ' 500 (4.8%)'));
+        await expect(root.getByTestId('globe-chart')).toHaveAttribute('aria-label', msg('dashboardStr.globeLabel', 'US 9,000 (85.6%), BR 1,000 (9.5%), TW 20 (0.2%), ' + msg('dashboardStr.countryUnknown') + ' 500 (4.8%)'));
         await expect(root.locator('#dash-country-rank')).toHaveText(msg('dashboardStr.countryRank'));
-        await expect(root.getByTestId('country-rank').locator('.rank-name').last()).toHaveText(msg('dashboardStr.countryUnknown'));
+        const labels = root.getByTestId('country-rank').locator('.rank-name');
+        await expect(labels.nth(2)).toHaveText(twLabel[lang]);
+        await expect(labels.last()).toHaveText('—');
         await expect(section(page, 'traffic').locator('h2')).toHaveText(msg('dashboardStr.trafficTitle'));
         await expect(section(page, 'traffic').getByTestId('badge')).toHaveText(msg('dashboardStr.status_partial'));
         await expect(section(page, 'traffic').getByTestId('reason')).toHaveText(msg('dashboardStr.reason_bounded'));
@@ -571,6 +585,36 @@ test.describe('首頁防護儀表板（E-381）', () => {
         expect(await root.innerText()).not.toMatch(/dashboardStr\.|NaN|undefined/);
       }
       expect(titles.size, `三種語言的標題應各不相同：${[...titles]}`).toBe(3);
+    } finally {
+      await setLang(page, initial);
+    }
+  });
+
+  test('wraps long country rank labels at 360px', async ({ page }) => {
+    const initial = (await loadMessages(page)).lang;
+    const now = Date.now();
+    await page.setViewportSize({ width: 360, height: 900 });
+    await mockDashboard(page, {
+      snapshot: snapshotOf({ now, traffic: trafficSection(now, {
+        countries: [{ code: 'GB', count: 20 }, { code: 'TW', count: 10 }],
+      }) }),
+    });
+    try {
+      await setLang(page, 'en_US');
+      await openDashboard(page);
+      const label = page.getByTestId('country-rank').locator('.rank-name').first();
+      await expect(label).toHaveText('GB United Kingdom');
+      expect(await label.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(element);
+        const lines = Array.from(text.getClientRects());
+        return {
+          whiteSpace: getComputedStyle(element).whiteSpace,
+          overflow: element.scrollWidth - element.clientWidth,
+          textFitsVertically: lines.every((line) => line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1),
+        };
+      })).toEqual({ whiteSpace: 'normal', overflow: 0, textFitsVertically: true });
     } finally {
       await setLang(page, initial);
     }

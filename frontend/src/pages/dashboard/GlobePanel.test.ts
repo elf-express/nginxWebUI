@@ -84,11 +84,24 @@ afterEach(() => {
 })
 
 describe('GlobePanel', () => {
+  it('rendersLocalizedCountryRankAndPreservesMetrics', async () => {
+    const i18n = await import('../../shared/i18n')
+    vi.spyOn(i18n, 'getLang').mockReturnValue('zh_TW')
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-US')
+
+    await render([{ code: 'US', count: 5 }, { code: 'TW', count: 20 }, { code: 'JP', count: 5 }])
+
+    const items = rankItems()
+    expect(items.map((li) => li.get('.rank-name').text())).toEqual(['TW 台灣', 'JP 日本', 'US 美國'])
+    expect(items.map((li) => li.get('.rank-count').text())).toEqual(['20', '5', '5'])
+    expect(items.map((li) => li.get('.rank-share').text())).toEqual(['66.7%', '16.7%', '16.7%'])
+  })
+
   it('ranksByCountDesc: the list is ordered by count, ties by country code', async () => {
     await render([{ code: 'US', count: 5 }, { code: 'TW', count: 20 }, { code: 'JP', count: 5 }])
 
     const items = rankItems()
-    expect(items.map((li) => li.get('.rank-name').text())).toEqual(['TW', 'JP', 'US'])
+    expect(items.map((li) => li.get('.rank-name').text())).toEqual(['TW 台湾', 'JP 日本', 'US 美国'])
     expect(items[0].get('.rank-count').text()).toBe('20')
     expect(items[0].get('.rank-share').text()).toBe('66.7%')
   })
@@ -97,7 +110,7 @@ describe('GlobePanel', () => {
     await render([{ code: 'unknown', count: 100 }, { code: 'TW', count: 1 }])
 
     const names = rankItems().map((li) => li.get('.rank-name').text())
-    expect(names).toEqual(['TW', 'dashboardStr.countryUnknown'])
+    expect(names).toEqual(['TW 台湾', '—'])
   })
 
   it('emptyShowsEmptyState: no countries shows the empty text and builds no chart', async () => {
