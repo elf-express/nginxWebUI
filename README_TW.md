@@ -43,7 +43,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | 主應用 | ✅ |
 | postgres | 5432 | 資料庫 | ✅ |
-| crowdsec | —（僅內部網路）| 入侵偵測 + AppSec WAF（v1.8.1）；封鎖由 nginx 內的 Lua bouncer 執行 | profile `security` |
+| crowdsec | —（僅內部網路）| 入侵偵測 + AppSec WAF（v1.8.2）；封鎖由 nginx 內的 Lua bouncer 執行 | profile `security` |
 
 ### Stack 架構
 
@@ -75,6 +75,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 - **GeoIP2 國家封鎖** — 預設白名單 17 國（CN/JP/HK/KR/SG/TH/MY/TW/VN/GB/FR/DE/GR/CA/US/MO/LA），用戶可自訂
 - **ASN 封鎖** — 按 Autonomous System Number 封整段網路
 - **CrowdSec 整合** — 官方 nginx Lua bouncer 直接在 nginx 裡執行：被封鎖的 IP 直接斷線（444）、被 AppSec WAF 擋下的請求回 403、白名單 IP 跳過所有防護層（見 [CrowdSec 防護](#crowdsec-防護)）
+- **自架驗證頁** — 被判可疑的 IP（爬蟲、惡意 UA、掃描）不直接封鎖，先過 ALTCHA 工作量證明驗證；內建離線模式或外部驗證站（Cloudflare Worker）兩種，cookie 綁 IP、通過後有效 60 分鐘（見 [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md)）
 - **CrowdSec 防護頁** — 一頁查出某個 IP 被哪一層擋下（白名單、國家封鎖、黑名單、CrowdSec 封鎖）、列出最近被擋下的 IP、管理 CrowdSec 封鎖名單（手動封鎖、解除、加入白名單）、列出 WAF 事件（存在 nginxWebUI 資料庫保留 30 天，可依站台、類別、結果篩選）、調整 WAF 規則（依分類或逐條設定擋下、只記錄或停用，可排除站台，按「套用」就生效；設定被 CrowdSec 拒絕時自動回復上一份），並放 CrowdSec 連線設定
 - **防爬蟲憑證** — 「防護與憑證」頁面集中管理
 
@@ -91,6 +92,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 - nginx 內建 access log / error log（在 `nginxwebui_log` volume，jar 模式則在 `--project.home` 下 `log/`）
 - 系統指標頁面（CPU / Mem / Disk / Net，OSHI 採集）
 - CrowdSec cscli / decisions API 可查封鎖列表
+- **Vue Dashboard** — 站點總覽與趨勢、全站 QPS（stub_status 採集）、2D 世界地圖流量分佈，另有即時 log tail 頁面
 
 > 此 fork 曾整合 Loki + Promtail + Grafana 完整 log pipeline，2026-06-30 移除；nginx 本身的 access/error log 已足夠日常排查。
 
@@ -102,6 +104,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 
 ### AI 助理整合
 
+- **AI 協助修正 nginx 設定** — 「生成 conf」頁 `nginx -t` 檢查失敗時，可交給 OpenAI 相容服務（例如本機 Ollama）提出修正建議；確認後才套用，含寫回規則（見 [docs/ai-conf-fix.md](docs/ai-conf-fix.md)）
 - **nginx 文件 MCP 服務** — 969 條官方指令定義以 MCP 提供：精準查詢、全文搜尋、context 反查、拿設定草稿裡的指令與區塊位置對照文件檢查 context。預設關閉，以 `--mcp.token` opt-in 啟用（見 [nginx 文件 MCP 服務](#nginx-文件-mcp-服務)）
 
 ### 🚀 開發流程
@@ -142,7 +145,7 @@ docker compose --profile security up -d
 # 或在 .env 設 COMPOSE_PROFILES=security 後直接 docker compose up -d
 ```
 
-接著在網頁介面套用一次設定，nginx 才會載入 bouncer。金鑰、503 行為與升級注意事項見 [CrowdSec 防護](#crowdsec-防護)。
+接著在網頁介面套用一次設定，nginx 才會載入 bouncer。金鑰、503 行為與升級注意事項見 [CrowdSec 防護](#crowdsec-防護)。驗證頁預設為內建模式、離線可用；只有改用外部驗證站時才需要填 `NWU_CHALLENGE_TICKET_SECRET`（見 [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md)）。
 
 > 從原始碼自建 nginxwebui image：clone 後在 `docker/` 跑（先 `mvn clean package -DskipTests`）：
 > `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`
@@ -198,7 +201,8 @@ bouncer 容器。`nginxwebui-crowdsec` image 已烤入日誌解析器與 AppSec 
 2. **CrowdSec 連得到嗎？** CrowdSec 沒回應超過寬限秒數（預設 120 秒，從 nginx 啟動起算）時，請求會收到 503
    「防護暫停」頁，附 `Retry-After: 30`。防護失效時網站維持關閉，不會變成不設防（fail-closed）。nginx 每 5 秒探測
    一次 CrowdSec，結果寫在 `<home>/crowdsec/state/crowdsec_state.json`。
-3. **IP 封鎖。** 有 ban decision 的 IP 直接斷線、不回應（nginx 444）。
+3. **IP 封鎖。** 有 ban decision 的 IP 直接斷線、不回應（nginx 444）。有驗證（captcha）decision 的 IP 則不直接封鎖：
+   先導向自架驗證頁，通過後發綁 IP 的 cookie（見 [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md)）。
 4. **AppSec WAF。** 符合 virtual patching 規則的請求回 403（例如 `GET /.env`）。OWASP CRS 規則以 out-of-band 執行：
    只產生告警，同一個 IP 一再觸發才會被加上 ban decision。
 
@@ -251,6 +255,8 @@ bouncer 容器。`nginxwebui-crowdsec` image 已烤入日誌解析器與 AppSec 
   規則）。請沿用 image 內的 `/etc/crowdsec`，或自行安裝同樣的 collection。
 - 在 http 參數或模板自訂 `resolver` 會取代內建的 `127.0.0.11`，所以它必須能解析 compose 服務名 `crowdsec`；
   否則請把 `CROWDSEC_LAPI_URL`／`CROWDSEC_APPSEC_URL` 改成 IP 位址。
+- 可在 `docker/.env` 選填 `ABUSEIPDB_API_KEY`，讓 CrowdSec 把封鎖回報給 AbuseIPDB（到 abuseipdb.com 註冊，
+  Account → API Keys → Create Key）。
 
 **從 traefik bouncer 架構升級**（舊版：有 `crowdsec-bouncer` service 與 `auth_request` 模板）
 
@@ -389,7 +395,7 @@ PostgreSQL schema 由 SqlHelper（自製 ORM）**CodeFirst 自動 ALTER TABLE** 
 
 - [`CLAUDE.md`](./CLAUDE.md) — 完整開發環境設置、技術棧、目錄結構、SqlHelper 速查、Solon DI 註解規範、release 流程
 - [`docs/superpowers/plans/`](./docs/superpowers/plans/) — 所有 design 文件 + 實作報告
-- [`tests/e2e/`](./tests/e2e/) — Playwright E2E 測試（31 個 spec）
+- [`tests/e2e/`](./tests/e2e/) — Playwright E2E 測試（64 個 spec）
 
 ```bash
 # 開發環境
@@ -405,7 +411,12 @@ npm run test:fast             # 跑 E2E（headless / CI）
 
 | Tag | 主軸 |
 |---|---|
-| **[v5.2.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.8)** | nginx 官方文件在地化＋程式碼安全工具：822 個程式碼範例從引用塊轉為 code fence，以字元級內容指紋把關；另修 138 處機器翻譯損壞 |
+| **[v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3)** | WAF 規則調整與 WAF 事件後續修正＋E2E 穩定化 |
+| [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | 依賴升級（alpine 3.25、CI actions）|
+| [v5.8.1](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.1) | Dashboard 2D 世界地圖＋側邊欄／狀態頁顯示修正 |
+| [v5.8.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.0) | AI 協助修正 nginx 設定語法＋http map 區塊設定區 |
+| [v5.7.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.7.0) | Dashboard 站點 QPS（stub_status）＋PostgreSQL 密碼改由 `.env`（破壞性）|
+| [v5.2.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.8) | nginx 官方文件在地化＋程式碼安全工具：822 個程式碼範例從引用塊轉為 code fence，以字元級內容指紋把關；另修 138 處機器翻譯損壞 |
 | [v5.2.7](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.7) | 全域 http 參數面板移至 http 參數配置頁；header GeoIP 狀態改為 2x2 grid |
 | [v5.2.6](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.6) | 修復全站儲存死鎖（`nginx -t` 前置檢查逾時）＋ DenyAllow 改為全站自動生效，取消逐站綁定 |
 | [v5.2.5](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.5) | 安全修復（CodeQL：zip-slip path traversal / DOM XSS / 敏感資訊入 log）+ 依賴升級收齊 |
