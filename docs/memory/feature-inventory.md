@@ -67,7 +67,6 @@ WebSocket 精靈只在沒有任何 map 定義 `$connection_upgrade` 時新增一
 **人工 v* tag 觸發發版：verify＋測試通過後，CI 版本閘控建 2 個 image（nginxwebui + nginxwebui-crowdsec，amd64）+ GitHub Release；版號經 PR、tag 由人在 release 建立**
 （細節見 [release-flow.md](release-flow.md)）· **geoip MMDB 在建置期烤進 image（離線可用）** ·
 `.gitattributes` LF · Playwright E2E 套件（離線 CDN 守衛 + a11y crawler）·
-`@claude` mention 回應器（[.github/workflows/claude.yml](../../.github/workflows/claude.yml)）·
 **存檔路徑強化（5.2.6）：** `nginx -t` precheck 15 秒逾時 + 無法執行／逾時→SKIPPED 不回滾（修死鎖）·
 realip.conf 啟動 placeholder · ORM 綁定正規化（Boolean→'1'/'0' + 啟動 migration）+ DML SQLException 不再靜默 ·
 geoip2+map 變數多時自動補 http 的 `variables_hash_max_size`/`variables_hash_bucket_size` 預設。
