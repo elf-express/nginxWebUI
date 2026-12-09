@@ -142,6 +142,7 @@ export function createCountryRankLabel(lang: string): (code: string | null | und
 
   let displayNames: Intl.DisplayNames
   try {
+    if (Intl.DisplayNames.supportedLocalesOf(locale).length === 0) return () => DASH
     displayNames = new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' })
   } catch {
     return () => DASH

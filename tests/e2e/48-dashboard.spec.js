@@ -604,10 +604,17 @@ test.describe('首頁防護儀表板（E-381）', () => {
       await openDashboard(page);
       const label = page.getByTestId('country-rank').locator('.rank-name').first();
       await expect(label).toHaveText('GB United Kingdom');
-      expect(await label.evaluate((element) => ({
-        whiteSpace: getComputedStyle(element).whiteSpace,
-        overflow: element.scrollWidth - element.clientWidth,
-      }))).toEqual({ whiteSpace: 'normal', overflow: 0 });
+      expect(await label.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(element);
+        const lines = Array.from(text.getClientRects());
+        return {
+          whiteSpace: getComputedStyle(element).whiteSpace,
+          overflow: element.scrollWidth - element.clientWidth,
+          textFitsVertically: lines.every((line) => line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1),
+        };
+      })).toEqual({ whiteSpace: 'normal', overflow: 0, textFitsVertically: true });
     } finally {
       await setLang(page, initial);
     }

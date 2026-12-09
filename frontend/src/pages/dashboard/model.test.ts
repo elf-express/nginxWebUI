@@ -179,6 +179,16 @@ describe('presentation helpers', () => {
     expect(createCountryRankLabel('en_US')('TW')).toBe('TW Taiwan')
   })
 
+  it('showsDashWhenTheUiLocaleIsUnsupported', () => {
+    const supported = vi.spyOn(Intl.DisplayNames, 'supportedLocalesOf').mockReturnValue([])
+    try {
+      expect(createCountryRankLabel('zh_TW')('TW')).toBe('—')
+      expect(supported).toHaveBeenCalledWith('zh-TW')
+    } finally {
+      supported.mockRestore()
+    }
+  })
+
   it('showsDashForUnresolvableCountryRankLabels', () => {
     const label = createCountryRankLabel('en_US')
     for (const code of [null, undefined, '', '  ', 'unknown', 'ZZ', 'AA', 'T1', 'USA']) {
