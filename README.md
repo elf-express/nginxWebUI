@@ -43,7 +43,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | Main app | ✅ |
 | postgres | 5432 | Database | ✅ |
-| crowdsec | — (internal only) | Intrusion detection + AppSec WAF (v1.8.1); blocking is done by the Lua bouncer inside nginx | profile `security` |
+| crowdsec | — (internal only) | Intrusion detection + AppSec WAF (v1.8.2); blocking is done by the Lua bouncer inside nginx | profile `security` |
 
 ### Stack architecture
 
@@ -75,6 +75,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 - **GeoIP2 country blocking** — default whitelist of 17 countries (CN/JP/HK/KR/SG/TH/MY/TW/VN/GB/FR/DE/GR/CA/US/MO/LA), user-customizable
 - **ASN blocking** — block whole network segments by Autonomous System Number
 - **CrowdSec integration** — the official nginx Lua bouncer runs inside nginx: banned IPs are dropped (444), requests stopped by the AppSec WAF get 403, allowlisted IPs bypass every layer (see [CrowdSec protection](#crowdsec-protection))
+- **Self-hosted challenge page** — suspicious IPs (crawlers, bad user-agents, probes) get an ALTCHA proof-of-work challenge instead of an immediate ban; built-in offline mode or an external verifier (Cloudflare Worker), cookie-bound, pass lasts 60 minutes (see [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md))
 - **CrowdSec Guard page** — one page that shows which layer (allowlist, country block, denylist, CrowdSec ban) stops a given IP, lists recently blocked IPs, manages the CrowdSec ban list (manual ban, unban, allowlist), lists WAF events (kept 30 days in nginxWebUI's database, filterable by site, category and result), tunes the WAF rules (per category or per rule: block, log only or disable; exclude sites; applied to CrowdSec from the page, with the last good config restored if it is rejected), and holds the CrowdSec connection settings
 - **Anti-bot certificate** — centrally managed in the "Protection" page
 
@@ -91,6 +92,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 - nginx built-in access log / error log (in the `nginxwebui_log` volume, or under `--project.home`/`log/` in jar mode)
 - System metrics page (CPU / Mem / Disk / Net, via OSHI)
 - CrowdSec cscli / decisions API for the blocked list
+- **Vue Dashboard** — site overview and trends, site-wide QPS (stub_status sampling), a 2D world map of traffic, and a live log-tail page
 
 > This fork previously shipped a full Loki + Promtail + Grafana pipeline; it was removed 2026-06-30 — nginx's built-in logs are sufficient for day-to-day inspection.
 
@@ -102,6 +104,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 
 ### AI assistant integration
 
+- **AI-assisted config syntax fix** — when `nginx -t` fails on the Generate-conf page, an OpenAI-compatible service (e.g. local Ollama) proposes a corrected line; applied only after confirmation, with write-back rules (see [docs/ai-conf-fix.md](docs/ai-conf-fix.md))
 - **nginx docs MCP server** — 969 official directive definitions served over MCP: exact lookup, full-text search, context reverse-lookup, and checking the directives inside a config draft against their documented contexts. Off by default; opt in with `--mcp.token` (see [nginx docs MCP server](#nginx-docs-mcp-server))
 
 ### 🚀 Development
@@ -142,7 +145,7 @@ docker compose --profile security up -d
 # or set COMPOSE_PROFILES=security in .env, then docker compose up -d
 ```
 
-Then apply the configuration once in the web UI so nginx picks up the bouncer. Key handling, the 503 behaviour and upgrade notes: [CrowdSec protection](#crowdsec-protection).
+Then apply the configuration once in the web UI so nginx picks up the bouncer. Key handling, the 503 behaviour and upgrade notes: [CrowdSec protection](#crowdsec-protection). The challenge page works offline out of the box — `NWU_CHALLENGE_TICKET_SECRET` is only needed for the external-verifier mode (see [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md)).
 
 > To build the nginxwebui image from source: after clone, inside `docker/` (run `mvn clean package -DskipTests` first):
 > `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`
@@ -197,7 +200,7 @@ Each request is checked in this order:
    counted from nginx start), the request gets a 503 "protection paused" page with `Retry-After: 30`. The site
    stays closed rather than open while protection is down (fail-closed). nginx probes CrowdSec every 5 seconds and
    writes the result to `<home>/crowdsec/state/crowdsec_state.json`.
-3. **IP decision.** An IP with a ban decision is dropped without a response (nginx 444).
+3. **IP decision.** An IP with a ban decision is dropped without a response (nginx 444). An IP with a *challenge* decision (crawler / bad user-agent / probe) is not banned outright: it is redirected to the self-hosted challenge page, and passing issues a cookie-bound pass (see [docs/crowdsec-challenge.md](docs/crowdsec-challenge.md)).
 4. **AppSec WAF.** Requests matching a virtual patching rule get 403 (for example `GET /.env`). OWASP CRS rules
    run out-of-band: they only raise alerts, and an IP that keeps triggering them gets a ban decision.
 
@@ -261,6 +264,8 @@ Only HTTP sites are protected; stream (TCP / UDP) servers are not.
   (log parsers, scenarios, AppSec rules). Keep the image's `/etc/crowdsec`, or install the same collections yourself.
 - A custom `resolver` set in the http params or templates replaces the built-in `127.0.0.11`, so it must be able to
   resolve the compose service name `crowdsec`; otherwise set `CROWDSEC_LAPI_URL` / `CROWDSEC_APPSEC_URL` to IP addresses.
+- Optionally set `ABUSEIPDB_API_KEY` in `docker/.env` so CrowdSec reports bans to AbuseIPDB (sign up at abuseipdb.com,
+  Account → API Keys → Create Key).
 
 **Upgrading from the traefik bouncer setup** (earlier releases: a `crowdsec-bouncer` service and an
 `auth_request` template)
@@ -413,7 +418,7 @@ PostgreSQL schema is **CodeFirst auto-ALTER TABLE** by SqlHelper (custom ORM) �
 
 - [`CLAUDE.md`](./CLAUDE.md) — Complete dev environment setup, tech stack, directory structure, SqlHelper cheatsheet, Solon DI annotations, release flow
 - [`docs/superpowers/plans/`](./docs/superpowers/plans/) — All design docs + implementation reports
-- [`tests/e2e/`](./tests/e2e/) — Playwright E2E tests (31 specs)
+- [`tests/e2e/`](./tests/e2e/) — Playwright E2E tests (64 specs)
 
 ```bash
 npm install && npx playwright install --with-deps chromium
@@ -428,7 +433,12 @@ npm run test:fast             # E2E (headless / CI)
 
 | Tag | Highlight |
 |---|---|
-| **[v5.2.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.8)** | nginx documentation localised with code-safe tooling: 822 code samples converted from quote blocks to fenced blocks, guarded by a character-level content fingerprint; 138 machine-translation defects fixed |
+| **[v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3)** | WAF rule-tuning and WAF-event follow-up fixes + E2E stabilization |
+| [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | Dependency upgrades (alpine 3.25, CI actions) |
+| [v5.8.1](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.1) | 2D dashboard world map + sidebar/status display fixes |
+| [v5.8.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.0) | AI-assisted nginx config syntax fix + http map block config area |
+| [v5.7.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.7.0) | Dashboard QPS (stub_status) + PostgreSQL password moved to `.env` (breaking) |
+| [v5.2.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.8) | nginx documentation localised with code-safe tooling: 822 code samples converted from quote blocks to fenced blocks, guarded by a character-level content fingerprint; 138 machine-translation defects fixed |
 | [v5.2.7](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.7) | Global http-param panel moved to the http config page; header GeoIP status laid out as a 2x2 grid |
 | [v5.2.6](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.6) | Site-wide save deadlock resolved (`nginx -t` precheck timeout) + DenyAllow redesigned to apply globally, no per-server binding |
 | [v5.2.5](https://github.com/elf-express/nginxWebUI/releases/tag/v5.2.5) | Security fixes (CodeQL: zip-slip path traversal / DOM XSS / sensitive-log) + dependency upgrades |
