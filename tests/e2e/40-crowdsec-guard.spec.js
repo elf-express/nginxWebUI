@@ -195,7 +195,9 @@ test.describe('CrowdSec 防護頁', () => {
     const add = (server) => api(page, '/adminPage/server/addOver', { serverJson: JSON.stringify(server), serverParamJson: '[]', locationJson: '[]' });
     await add({ proxyType: 0, serverName: 'e406-on.test', listen: '18991', enable: true, def: 0 });
     await add({ proxyType: 0, serverName: 'e406-off.test', listen: '18992', enable: false, def: 0 });
-    await add({ proxyType: 1, serverName: 'e406-tcp.test', listen: '18993', enable: true, def: 0 });
+    // E-527：TCP 反向代理必須指向 TCP/UDP 類型的負載均衡才存得進去
+    const tcpUpstream = await api(page, '/adminPage/upstream/saveBlock', { id: '', name: 'e406_tcp_up', proxyType: 1, rawContent: 'server 127.0.0.1:18994;', convertLegacy: false });
+    await add({ proxyType: 1, proxyUpstreamId: tcpUpstream.id, serverName: 'e406-tcp.test', listen: '18993', enable: true, def: 0 });
     const all = await api(page, '/adminPage/crowdsecGuard/servers');
     const mine = all.filter((s) => s.name.startsWith('e406-'));
     try {
@@ -213,6 +215,7 @@ test.describe('CrowdSec 防護頁', () => {
       for (const s of mine) {
         await api(page, '/adminPage/server/del', { id: s.id });
       }
+      await api(page, '/adminPage/upstream/del', { id: tcpUpstream.id });
     }
   });
 

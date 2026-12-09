@@ -11,6 +11,7 @@ import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.ext.UpstreamExt;
+import com.cym.model.Server;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.service.ParamService;
@@ -217,6 +218,15 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
+		// E-527：仍被 TCP/UDP 反向代理引用時拒絕刪除，否則該 stream server 會沒有 proxy_pass
+		List<Server> users = upstreamService.findStreamServersUsing(id);
+		if (!users.isEmpty()) {
+			List<String> names = new ArrayList<String>();
+			for (Server server : users) {
+				names.add((server.getProxyType() == 2 ? "UDP " : "TCP ") + server.getListen());
+			}
+			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", names));
+		}
 
 		upstreamService.deleteById(id);
 

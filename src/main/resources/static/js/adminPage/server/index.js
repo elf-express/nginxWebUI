@@ -231,6 +231,14 @@ function addOver() {
 		return;
 	}
 
+	// E-527：TCP/UDP 必須指向一個 TCP/UDP 類型的負載均衡，否則 stream server 沒有 proxy_pass
+	var proxyTypeVal = $("#proxyType").val();
+	var proxyUpstreamVal = $("#proxyUpstreamId").val();
+	if ((proxyTypeVal == 1 || proxyTypeVal == 2) && (proxyUpstreamVal == '' || proxyUpstreamVal == null)) {
+		layer.msg(serverStr.noTcpUpstream);
+		return;
+	}
+
 	var over = true;
 	$("input[name='path']").each(function() {
 		if ($(this).val().trim() == '') {
@@ -252,13 +260,6 @@ function addOver() {
 			over = false;
 		}
 	})
-	/*
-	$("select[name='proxyUpstreamId']").each(function() {
-		if ($("#proxyType").val() == 1 && ($(this).val() == '' || $(this).val() == null)) {
-			over = false;
-		}
-	})
-	*/
 	if (!over) {
 		layer.msg(serverStr.noFill);
 		return;

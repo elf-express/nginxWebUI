@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -8,6 +9,7 @@ import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Param;
+import com.cym.model.Server;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.sqlhelper.bean.Page;
@@ -49,6 +51,21 @@ public class UpstreamService {
 	}
 
 	
+	/** E-527：列出仍指向這些負載均衡的 TCP/UDP 反向代理（HTTP server 的 proxyUpstreamId 是表單殘值，不算引用）。 */
+	public List<Server> findStreamServersUsing(String id) {
+		List<Server> result = new ArrayList<Server>();
+		if (StrUtil.isEmpty(id)) {
+			return result;
+		}
+		List<Server> servers = sqlHelper.findListByQuery(new ConditionAndWrapper().in("proxyUpstreamId", Arrays.asList(id.split(","))), Server.class);
+		for (Server server : servers) {
+			if (server.getProxyType() != null && server.getProxyType() != 0) {
+				result.add(server);
+			}
+		}
+		return result;
+	}
+
 	public void addOver(Upstream upstream, List<UpstreamServer> upstreamServers, String upstreamParamJson) {
 		if (upstream.getName() != null) upstream.setName(upstream.getName().trim());
 		upstream.setConfigMode("legacy");

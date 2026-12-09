@@ -1,7 +1,7 @@
 /* Shared raw editor. Text is always assigned through value/textContent, never HTML. */
 (function(global) {
     'use strict';
-    var state = {}, modal, root, originalBody = '', normalizedBody = '', generation = 0;
+    var state = {}, modal, root, originalBody = '', normalizedBody = '', generation = 0, contextOptions = [];
     function el(tag, attrs, text) {
         var node = document.createElement(tag);
         Object.keys(attrs || {}).forEach(function(key) { node.setAttribute(key, attrs[key]); });
@@ -26,9 +26,7 @@
         var context = field('blockContext', blockEditorStr.context, 'select');
         context.className = '';
         context.style.cssText = 'display:block;width:100%;height:36px';
-        [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream'], ['http-map', blockEditorStr.contextHttpMap || 'HTTP map']].forEach(function(item) {
-            context.appendChild(el('option', {value: item[0]}, item[1]));
-        });
+        contextOptions = [['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP'], ['stream-child', 'Stream'], ['http-map', blockEditorStr.contextHttpMap || 'HTTP map']];
         context.addEventListener('change', function() { state.context = context.value; });
         var header = field('blockHeader', blockEditorStr.header);
         header.addEventListener('input', refresh);
@@ -133,7 +131,11 @@
         $('#blockError').text(''); $('#blockOutput').hide();
         var allowed = {stream: ['stream-child'], http: ['http-map']}[options.kind] || ['http-upstream', 'stream-upstream'];
         $('#blockContext').prop('disabled', options.kind !== 'upstream');
-        $('#blockContext option').each(function() { this.hidden = allowed.indexOf(this.value) < 0; });
+        // E-527：只留下這個 kind 可用的類型，不能只靠 hidden（選得到就會被當成 TCP/UDP 存檔）
+        $('#blockContext').empty();
+        contextOptions.forEach(function(item) {
+            if (allowed.indexOf(item[0]) >= 0) $('#blockContext').append(el('option', {value: item[0]}, item[1]));
+        });
         $('#blockPrefix').toggle(options.kind === 'upstream');
         $('#blockSnapshot').toggle(!!options.convertLegacy);
         $('#blockMonitorNote').toggle(options.kind === 'upstream');

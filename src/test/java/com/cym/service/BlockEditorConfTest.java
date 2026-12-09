@@ -229,6 +229,8 @@ class BlockEditorConfTest {
 		Server tcp = new Server();
 		tcp.setProxyType(1);
 		tcp.setListen("9200");
+		// E-527：沒有指向 TCP/UDP 負載均衡的 stream server 會被略過
+		tcp.setProxyUpstreamId(upstream.getId());
 		tcp.setEnable(true);
 		tcp.setIpv6(0);
 		tcp.setSsl(0);
