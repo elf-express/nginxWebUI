@@ -463,8 +463,18 @@ class WafTuningServiceTest {
 	@Test
 	void aFifoSwappedInAfterTheCheckDoesNotBlockTheReader(@TempDir Path dir) throws Exception {
 		Path fifo = dir.resolve("request");
+		// 用絕對路徑執行，不靠 PATH 找（CodeQL java/relative-path-command）
+		Path mkfifo = null;
+		for (String candidate : List.of("/usr/bin/mkfifo", "/bin/mkfifo")) {
+			Path c = Path.of(candidate);
+			if (Files.isExecutable(c)) {
+				mkfifo = c;
+				break;
+			}
+		}
+		Assumptions.assumeTrue(mkfifo != null, "no mkfifo here");
 		try {
-			Process p = new ProcessBuilder("mkfifo", fifo.toString()).start();
+			Process p = new ProcessBuilder(mkfifo.toString(), fifo.toString()).start();
 			Assumptions.assumeTrue(p.waitFor() == 0, "mkfifo failed");
 		} catch (IOException e) {
 			Assumptions.assumeTrue(false, "no mkfifo here: " + e);
