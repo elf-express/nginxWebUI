@@ -485,6 +485,15 @@ public class ConfService {
 					continue;
 				}
 
+				// E-527：找不到 TCP/UDP 負載均衡就整個略過，不產生沒有 proxy_pass 的 stream server
+				if (findStreamUpstream(server) == null) {
+					logger.warn("skip stream server (listen {}, id {}): TCP/UDP upstream {} not found", server.getListen(), server.getId(), server.getProxyUpstreamId());
+					ngxParam = new NgxParam();
+					ngxParam.addValue(skippedStreamServerComment(server));
+					ngxConfig.addEntry(ngxParam);
+					continue;
+				}
+
 				NgxBlock ngxBlockServer = bulidBlockServer(server, confExt);
 
 				if (decompose) {
@@ -1262,6 +1271,23 @@ public class ConfService {
 
 	}
 
+	/** E-527：TCP/UDP server 指向的負載均衡；不存在或不是 TCP/UDP 類型時回傳 null。 */
+	Upstream findStreamUpstream(Server server) {
+		if (StrUtil.isEmpty(server.getProxyUpstreamId())) {
+			return null;
+		}
+		Upstream upstream = sqlHelper.findById(server.getProxyUpstreamId(), Upstream.class);
+		if (upstream == null || upstream.getProxyType() == null || upstream.getProxyType() != 1) {
+			return null;
+		}
+		return upstream;
+	}
+
+	static String skippedStreamServerComment(Server server) {
+		String type = server.getProxyType() != null && server.getProxyType() == 2 ? "UDP" : "TCP";
+		return "# nginxWebUI: skipped " + type + " server listen " + server.getListen() + " - TCP/UDP upstream not found, edit this reverse proxy and select one";
+	}
+
 	public NgxBlock bulidBlockServer(Server server, ConfExt confExt) {
 		NgxParam ngxParam = null;
 
@@ -1502,10 +1528,15 @@ public class ConfService {
 			}
 
 			// 指向负载均衡
-			Upstream upstream = sqlHelper.findById(server.getProxyUpstreamId(), Upstream.class);
+			Upstream upstream = findStreamUpstream(server);
 			if (upstream != null) {
 				ngxParam = new NgxParam();
 				ngxParam.addValue("proxy_pass " + upstream.getName());
+				ngxBlockServer.addEntry(ngxParam);
+			} else {
+				// 單筆預覽也看得到原因；buildConf 會直接略過這種 server
+				ngxParam = new NgxParam();
+				ngxParam.addValue(skippedStreamServerComment(server));
 				ngxBlockServer.addEntry(ngxParam);
 			}
 

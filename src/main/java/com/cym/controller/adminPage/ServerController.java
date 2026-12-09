@@ -164,6 +164,14 @@ public class ServerController extends BaseController {
 		Server server = JSONUtil.toBean(serverJson, Server.class);
 		List<Location> locations = JSONUtil.toList(JSONUtil.parseArray(locationJson), Location.class);
 
+		// E-527：TCP/UDP 必須指向存在且類型為 TCP/UDP 的負載均衡，否則會產生沒有 proxy_pass 的 stream server
+		if (server.getProxyType() != 0) {
+			Upstream upstream = StrUtil.isEmpty(server.getProxyUpstreamId()) ? null : sqlHelper.findById(server.getProxyUpstreamId(), Upstream.class);
+			if (upstream == null || upstream.getProxyType() == null || upstream.getProxyType() != 1) {
+				return renderError(m.get("serverStr.noTcpUpstream"));
+			}
+		}
+
 		if (StrUtil.isEmpty(server.getId())) {
 			server.setSeq(SnowFlakeUtils.getId());
 		}
