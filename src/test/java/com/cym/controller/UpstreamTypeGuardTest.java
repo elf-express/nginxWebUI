@@ -201,7 +201,9 @@ class UpstreamTypeGuardTest {
 
 	private void assertInUse(JsonResult<?> result, String... names) {
 		assertFalse(result.isSuccess());
-		assertTrue(result.getMsg().startsWith(m.get("upstreamStr.inUse")), result.getMsg());
+		// E-530：改類型用專用訊息，不再沿用刪除的「無法刪除」
+		assertTrue(result.getMsg().startsWith(m.get("upstreamStr.inUseTypeChange") + " "), result.getMsg());
+		assertFalse(result.getMsg().startsWith(m.get("upstreamStr.inUse") + " "), result.getMsg());
 		for (String name : names) {
 			assertTrue(result.getMsg().contains(name), result.getMsg());
 		}

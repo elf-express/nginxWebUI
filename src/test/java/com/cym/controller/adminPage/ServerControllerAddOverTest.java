@@ -110,6 +110,34 @@ class ServerControllerAddOverTest {
 		assertEquals(0, httpSaves);
 	}
 
+	@Test
+	void setEnableOnlyUpdatesTheEnableFlag() {
+		// E-530：請求夾帶的 proxyType／proxyUpstreamId／listen 一律忽略
+		sql = new com.cym.testsupport.PartialUpdateSqlHelper();
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		Server stored = new Server();
+		stored.setProxyType(1);
+		stored.setProxyUpstreamId(upstream("ssh", 1));
+		stored.setListen("2222");
+		stored.setEnable(true);
+		String id = sql.insertOrUpdate(stored);
+		Server request = new Server();
+		request.setId(id);
+		request.setEnable(false);
+		request.setProxyType(3);
+		request.setProxyUpstreamId("no-such-id");
+		request.setListen("9999");
+
+		JsonResult result = controller.setEnable(request);
+
+		assertTrue(result.isSuccess());
+		Server saved = sql.findById(id, Server.class);
+		assertEquals(false, saved.getEnable());
+		assertEquals(1, saved.getProxyType());
+		assertEquals(stored.getProxyUpstreamId(), saved.getProxyUpstreamId());
+		assertEquals("2222", saved.getListen());
+	}
+
 	private void assertRejected(JsonResult result) {
 		assertFalse(result.isSuccess());
 		assertEquals(m.get("serverStr.noTcpUpstream"), result.getMsg());

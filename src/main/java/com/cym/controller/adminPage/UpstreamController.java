@@ -21,6 +21,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
+import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.NginxBlockCodec;
 import com.cym.ext.NginxBlockDraft;
 
@@ -126,6 +127,13 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(String upstreamJson, String upstreamParamJson, String upstreamServerJson) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveUpstream(upstreamJson, upstreamParamJson, upstreamServerJson);
+		}
+	}
+
+	private JsonResult saveUpstream(String upstreamJson, String upstreamParamJson, String upstreamServerJson) {
 		Upstream upstream = JSONUtil.toBean(upstreamJson, Upstream.class);
 		if (upstream.getName() != null) upstream.setName(upstream.getName().trim());
 		if (StrUtil.isNotEmpty(upstream.getId())) {
@@ -141,7 +149,7 @@ public class UpstreamController extends BaseController {
 		// E-529：仍被 TCP/UDP 反向代理引用時不可改成 HTTP 類型
 		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
 		if (!inUse.isEmpty()) {
-			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", inUse));
+			return renderError(m.get("upstreamStr.inUseTypeChange") + " " + StrUtil.join(", ", inUse));
 		}
 		List<UpstreamServer> upstreamServers = JSONUtil.toList(JSONUtil.parseArray(upstreamServerJson), UpstreamServer.class);
 
@@ -178,13 +186,20 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("saveBlock")
 	public JsonResult saveBlock(String id, String name, Integer proxyType, String rawContent, Boolean convertLegacy) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveUpstreamBlock(id, name, proxyType, rawContent, convertLegacy);
+		}
+	}
+
+	private JsonResult saveUpstreamBlock(String id, String name, Integer proxyType, String rawContent, Boolean convertLegacy) {
 		try {
 			Upstream upstream = upstreamService.saveBlock(id, name, proxyType, rawContent, Boolean.TRUE.equals(convertLegacy));
 			return renderSuccess(upstream);
 		} catch (NginxBlockCodec.BlockException ex) {
 			return renderError(invalidBlockMessage(ex));
 		} catch (UpstreamService.UpstreamInUseException ex) {
-			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", ex.getNames()));
+			return renderError(m.get("upstreamStr.inUseTypeChange") + " " + StrUtil.join(", ", ex.getNames()));
 		} catch (IllegalStateException ex) {
 			return renderError(m.get("blockEditorStr.conversionRequired"));
 		} catch (IllegalArgumentException ex) {
@@ -228,6 +243,13 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return deleteUpstream(id);
+		}
+	}
+
+	private JsonResult deleteUpstream(String id) {
 		// E-527：仍被 TCP/UDP 反向代理引用時拒絕刪除，否則該 stream server 會沒有 proxy_pass
 		List<String> names = upstreamService.describeStreamServersUsing(id);
 		if (!names.isEmpty()) {

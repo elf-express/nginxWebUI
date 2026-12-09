@@ -33,6 +33,7 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
+import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.TelnetUtils;
 
 import cn.hutool.core.io.FileUtil;
@@ -161,6 +162,13 @@ public class ServerController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(String serverJson, String serverParamJson, String locationJson) {
+		// E-530：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock）
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveServer(serverJson, serverParamJson, locationJson);
+		}
+	}
+
+	private JsonResult saveServer(String serverJson, String serverParamJson, String locationJson) {
 		Server server = JSONUtil.toBean(serverJson, Server.class);
 		List<Location> locations = JSONUtil.toList(JSONUtil.parseArray(locationJson), Location.class);
 
@@ -189,7 +197,11 @@ public class ServerController extends BaseController {
 
 	@Mapping("setEnable")
 	public JsonResult setEnable(Server server) {
-		sqlHelper.updateById(server);
+		// E-530：只更新 enable；請求夾帶的其他欄位（proxyType、proxyUpstreamId…）一律忽略，避免繞過 addOver 的檢查
+		Server update = new Server();
+		update.setId(server.getId());
+		update.setEnable(server.getEnable());
+		sqlHelper.updateById(update);
 		return renderSuccess();
 	}
 
