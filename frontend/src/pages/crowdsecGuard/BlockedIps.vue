@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { Alert, Button, Select, Space, Table, Tag } from 'ant-design-vue'
-import { t } from '../../shared/i18n'
+import { createCountryLabel } from '../../shared/country'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { fetchActiveHttpServers, fetchBlocked, type BlockedResult, type BlockedRow } from './api'
 import { ambiguousSiteText, createLatest, formatTime, reasonKeysOf } from './view'
@@ -12,10 +13,12 @@ const serverId = ref('')
 const minutes = ref(60)
 const loading = ref(false)
 const data = ref<BlockedResult | null>(null)
+const countryLabel = createCountryLabel(getLang())
 const SPANS = [60, 360, 1440, 10080]
 
 const columns = [
   { title: 'IP', dataIndex: 'ip', key: 'ip' },
+  { title: t('crowdsecGuardStr.country'), key: 'country' },
   { title: t('crowdsecGuardStr.site'), dataIndex: 'host', key: 'host' },
   { title: t('crowdsecGuardStr.count'), dataIndex: 'count', key: 'count' },
   { title: t('crowdsecGuardStr.reason'), key: 'reason' },
@@ -85,6 +88,7 @@ onMounted(async () => {
           {{ record.host ?? '—' }}
           <div v-if="ambiguousSiteText(record as BlockedRow, t)" class="blocked-ambiguous">{{ ambiguousSiteText(record as BlockedRow, t) }}</div>
         </template>
+        <template v-else-if="column.key === 'country'">{{ countryLabel(record.country) }}</template>
         <template v-else-if="column.key === 'reason'">
           <Tag v-for="k in reasonKeysOf(record.statuses)" :key="k">{{ t(k) }}</Tag>
         </template>

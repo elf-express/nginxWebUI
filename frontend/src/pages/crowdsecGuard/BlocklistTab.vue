@@ -2,12 +2,14 @@
 import { inject, onMounted, ref } from 'vue'
 import { Alert, Button, Form, FormItem, Input, InputSearch, Modal, Popconfirm, RadioButton, RadioGroup, Space, Table, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
-import { t } from '../../shared/i18n'
+import { createCountryLabel } from '../../shared/country'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { banIp, fetchBans, unban, whitelistIp, type BansPage, type Decision } from './api'
 import { createLatest, formatTime, sourceKeyOf, whitelistMessage } from './view'
 
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
+const countryLabel = createCountryLabel(getLang())
 const scope = ref<'local' | 'community'>('local')
 const q = ref('')
 const page = ref(1)
@@ -20,6 +22,7 @@ const banning = ref(false)
 
 const columns = [
   { title: t('crowdsecGuardStr.ipOrRange'), dataIndex: 'value', key: 'value' },
+  { title: t('crowdsecGuardStr.country'), key: 'country' },
   { title: t('crowdsecGuardStr.source'), key: 'source' },
   { title: t('crowdsecGuardStr.reason'), dataIndex: 'scenario', key: 'scenario' },
   { title: t('crowdsecGuardStr.bannedAt'), key: 'createdAt' },
@@ -127,6 +130,7 @@ onMounted(load)
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'source'">{{ t(sourceKeyOf(record)) }}</template>
+        <template v-else-if="column.key === 'country'">{{ countryLabel(record.country) }}</template>
         <template v-else-if="column.key === 'createdAt'">{{ formatTime(record.createdAt) }}</template>
         <template v-else-if="column.key === 'action'">
           <Space>
