@@ -90,6 +90,26 @@ class ServerControllerAddOverTest {
 		assertEquals(1, httpSaves);
 	}
 
+	@Test
+	void invalidOrMissingProxyTypeIsRejectedEvenWithAStreamUpstream() {
+		// E-529：只接受 0、1、2
+		String streamUpstream = upstream("ssh", 1);
+
+		for (Integer proxyType : new Integer[] { 3, -1, null }) {
+			Server server = new Server();
+			server.setProxyType(proxyType);
+			server.setProxyUpstreamId(streamUpstream);
+			server.setListen("2222");
+
+			JsonResult result = controller.addOver(JSONUtil.toJsonStr(server), "[]", "[]");
+
+			assertFalse(result.isSuccess());
+			assertEquals(m.get("serverStr.invalidProxyType"), result.getMsg());
+		}
+		assertEquals(0, tcpSaves);
+		assertEquals(0, httpSaves);
+	}
+
 	private void assertRejected(JsonResult result) {
 		assertFalse(result.isSuccess());
 		assertEquals(m.get("serverStr.noTcpUpstream"), result.getMsg());

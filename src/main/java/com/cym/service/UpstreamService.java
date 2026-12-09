@@ -75,6 +75,43 @@ public class UpstreamService {
 		return names;
 	}
 
+	/** E-529：負載均衡的 proxyType 只有 0（HTTP）與 1（TCP/UDP）；null 代表請求沒帶，由呼叫端決定是否允許。 */
+	public boolean isValidProxyType(Integer proxyType) {
+		return proxyType == null || proxyType == 0 || proxyType == 1;
+	}
+
+	/**
+	 * E-529：既有的 TCP/UDP 負載均衡（proxyType 為 1）仍被 TCP/UDP 反向代理引用時，不可改成其他類型，
+	 * 否則 ConfService.findStreamUpstream 不再認得它，引用它的 stream server 會在產生設定時被靜默略過。
+	 * 回傳擋下這次變更的引用者標示（同 {@link #describeStreamServersUsing}）；可以存檔時回傳空清單。
+	 * newProxyType 為 null 代表部分欄位更新沒帶 proxyType，類型不變，不擋。
+	 */
+	public List<String> describeStreamServersBlockingTypeChange(String id, Integer newProxyType) {
+		if (StrUtil.isEmpty(id) || newProxyType == null || newProxyType == 1) {
+			return new ArrayList<String>();
+		}
+		Upstream existing = sqlHelper.findById(id, Upstream.class);
+		if (existing == null || existing.getProxyType() == null || existing.getProxyType() != 1) {
+			return new ArrayList<String>();
+		}
+		return describeStreamServersUsing(id);
+	}
+
+	/** E-529：{@link #saveBlock} 因負載均衡仍被 TCP/UDP 反向代理引用而拒絕變更類型。 */
+	public static class UpstreamInUseException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+		private final List<String> names;
+
+		public UpstreamInUseException(List<String> names) {
+			super("upstream_in_use");
+			this.names = names;
+		}
+
+		public List<String> getNames() {
+			return names;
+		}
+	}
+
 	public void addOver(Upstream upstream, List<UpstreamServer> upstreamServers, String upstreamParamJson) {
 		if (upstream.getName() != null) upstream.setName(upstream.getName().trim());
 		upstream.setConfigMode("legacy");
@@ -130,6 +167,11 @@ public class UpstreamService {
 		int effectiveProxyType = proxyType == null ? 0 : proxyType;
 		if (effectiveProxyType != 0 && effectiveProxyType != 1) {
 			throw new IllegalArgumentException("invalid_proxy_type");
+		}
+		// E-529：區塊編輯沒帶 proxyType 等同 HTTP，所以用實際要存的值檢查
+		List<String> inUse = describeStreamServersBlockingTypeChange(id, effectiveProxyType);
+		if (!inUse.isEmpty()) {
+			throw new UpstreamInUseException(inUse);
 		}
 		String context = effectiveProxyType == 0 ? "http-upstream" : "stream-upstream";
 		NginxBlockCodec.validate("upstream " + name, rawContent, context);

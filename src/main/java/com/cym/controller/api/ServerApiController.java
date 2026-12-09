@@ -72,6 +72,10 @@ public class ServerApiController extends BaseController {
 		if (StrUtil.isEmpty(listen)) {
 			return renderError("listen" + m.get("apiStr.notFill"));
 		}
+		// E-529：合併後的 proxyType 只接受 0、1、2；新增時沒帶（null）由 @InitValue 補成 0，照舊放行
+		if (!serverService.isValidProxyType(proxyType)) {
+			return renderError(m.get("serverStr.invalidProxyType"));
+		}
 		if (serverService.lacksStreamUpstream(proxyType, proxyUpstreamId)) {
 			return renderError(m.get("serverStr.noTcpUpstream"));
 		}

@@ -2,8 +2,7 @@ name: Claude Code Review
 
 # Claude Code PR Review — 需人工同意:有人在 PR 加上 `claude-review` label 才會審查並留言。
 # PR 開啟或 push 不會自動觸發;要重審最新一版,移除 label 再加回去。
-# 與 claude.yml(@claude 互動)互補。
-# 認證:沿用同一 repo secret CLAUDE_CODE_OAUTH_TOKEN(Claude Max OAuth token,`claude setup-token` 產生)。
+# 認證:使用 repo secret CLAUDE_CODE_OAUTH_TOKEN(Claude Max OAuth token,`claude setup-token` 產生)。
 # 官方文件:https://code.claude.com/docs/en/github-actions
 
 on:

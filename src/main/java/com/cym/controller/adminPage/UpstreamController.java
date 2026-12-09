@@ -134,6 +134,15 @@ public class UpstreamController extends BaseController {
 				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
 			}
 		}
+		// E-529：後台表單一定會帶 proxyType，只接受 0（HTTP）、1（TCP/UDP）
+		if (upstream.getProxyType() == null || !upstreamService.isValidProxyType(upstream.getProxyType())) {
+			return renderError(m.get("upstreamStr.invalidProxyType"));
+		}
+		// E-529：仍被 TCP/UDP 反向代理引用時不可改成 HTTP 類型
+		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
+		if (!inUse.isEmpty()) {
+			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", inUse));
+		}
 		List<UpstreamServer> upstreamServers = JSONUtil.toList(JSONUtil.parseArray(upstreamServerJson), UpstreamServer.class);
 
 		if (StrUtil.isEmpty(upstream.getId())) {
@@ -174,6 +183,8 @@ public class UpstreamController extends BaseController {
 			return renderSuccess(upstream);
 		} catch (NginxBlockCodec.BlockException ex) {
 			return renderError(invalidBlockMessage(ex));
+		} catch (UpstreamService.UpstreamInUseException ex) {
+			return renderError(m.get("upstreamStr.inUse") + " " + StrUtil.join(", ", ex.getNames()));
 		} catch (IllegalStateException ex) {
 			return renderError(m.get("blockEditorStr.conversionRequired"));
 		} catch (IllegalArgumentException ex) {
