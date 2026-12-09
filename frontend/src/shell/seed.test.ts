@@ -21,6 +21,15 @@ describe('readShellData', () => {
     return { seed, menu }
   }
 
+  it('readsLayuiIconNameFromMenuItem', () => {
+    const menu = document.createElement('nav')
+    menu.innerHTML = `<ul><li data-shell-group><a href="javascript:;">G</a><dl><dd><a href="/prefix/adminPage/monitor"><i class="layui-icon layui-icon-chart-screen"></i>監控</a></dd><dd><a href="/prefix/adminPage/plain">Plain</a></dd></dl></li></ul>`
+    const items = readShellData(document.createElement('div'), menu).groups[0]!.items
+    expect(items[0]).toMatchObject({ label: '監控', icon: 'chart-screen' })
+    expect(items[1]).toEqual({ key: '0-1', label: 'Plain', href: '/prefix/adminPage/plain' })
+    expect('icon' in items[1]!).toBe(false)
+  })
+
   it('reads only whitelisted data and rendered navigation as literal text', () => {
     const { seed, menu } = fixture()
     const data = readShellData(seed, menu)

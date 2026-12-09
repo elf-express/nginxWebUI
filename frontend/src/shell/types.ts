@@ -3,6 +3,8 @@ export interface MenuItem {
   label: string
   href: string
   target?: '_blank'
+  /** menu.html 的 layui 圖示名稱（layui-icon- 之後的部分） */
+  icon?: string
 }
 
 export interface MenuGroup {

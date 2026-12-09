@@ -13,6 +13,8 @@ function parseGroup(element: HTMLElement, index: number): MenuGroup {
       return
     }
     const item: MenuItem = { key: `${index}-${items.length}`, label: anchor.textContent?.trim() ?? '', href }
+    const iconName = /(?:^|\s)layui-icon-([\w-]+)/.exec(anchor.querySelector('i.layui-icon')?.getAttribute('class') ?? '')?.[1]
+    if (iconName) item.icon = iconName
     if (anchor.getAttribute('target') === '_blank') item.target = '_blank'
     items.push(item)
   })
