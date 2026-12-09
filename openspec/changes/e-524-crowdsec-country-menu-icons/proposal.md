@@ -1,0 +1,2 @@
+- [Linear Spec E-524](https://linear.app/elf-express/issue/E-524)
+- [Linear Plan E-525](https://linear.app/elf-express/issue/E-525)
