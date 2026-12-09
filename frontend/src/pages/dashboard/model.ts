@@ -1,5 +1,7 @@
 // 首頁儀表板（E-381）的資料型別與純函式；後端見 DashboardController／DashboardService
 
+import { createCountryLabel } from '../../shared/country'
+
 export type SectionStatus = 'complete' | 'partial' | 'unavailable'
 
 /** 一個區段：status 是完整度，reason 是逗號分隔的固定代碼；unavailable 時不帶 data */
@@ -131,36 +133,8 @@ export function countryText(code: string | null | undefined, t: Translate): stri
   return code === 'unknown' ? t('dashboardStr.countryUnknown') : code.toUpperCase()
 }
 
-/** 國家排行用介面語系解析名稱，保留其他國家欄的現行格式。 */
-export function createCountryRankLabel(lang: string): (code: string | null | undefined) => string {
-  let locale = 'zh-CN'
-  if (lang === 'zh_TW') {
-    locale = 'zh-TW'
-  } else if (lang === 'en_US') {
-    locale = 'en-US'
-  }
-
-  let displayNames: Intl.DisplayNames
-  try {
-    if (Intl.DisplayNames.supportedLocalesOf(locale).length === 0) return () => DASH
-    displayNames = new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' })
-  } catch {
-    return () => DASH
-  }
-
-  return (code) => {
-    if (!code || !/^[a-z]{2}$/i.test(code)) return DASH
-    const region = code.toUpperCase()
-    if (region === 'ZZ') return DASH
-
-    try {
-      const name = displayNames.of(region)
-      return name ? `${region} ${name}` : DASH
-    } catch {
-      return DASH
-    }
-  }
-}
+/** 國家排行沿用共用的國家標籤函式。 */
+export const createCountryRankLabel = createCountryLabel
 
 /** 國家排行：count 降序、同數依代碼升序，unknown 一律排最後；不改動傳入的陣列 */
 export function rankCountries(countries: { code: string; count: number }[]): { code: string; count: number }[] {

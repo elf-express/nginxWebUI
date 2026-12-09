@@ -2,7 +2,8 @@
 import { computed, inject, onMounted, ref } from 'vue'
 import { Alert, Button, InputNumber, InputSearch, Select, Space, Table, Tag, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
-import { t } from '../../shared/i18n'
+import { createCountryLabel } from '../../shared/country'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type WafPage, type WafStatus } from './api'
 import {
@@ -18,6 +19,7 @@ import {
   wafSyncMessage,
 } from './view'
 
+const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
 const tuneRule = inject<(rule: string) => void>('tuneRule', () => {})
 const PAGE_SIZE = 20
@@ -196,6 +198,10 @@ onMounted(async () => {
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'eventTime'">{{ formatTime(record.eventTime) }}</template>
+        <template v-else-if="column.key === 'ip'">
+          <div>{{ record.ip }}</div>
+          <div class="waf-ip-country">{{ countryLabel(record.country) }}</div>
+        </template>
         <template v-else-if="column.key === 'host'">{{ record.host || '—' }}</template>
         <template v-else-if="column.key === 'uri'">
           <span class="waf-uri" :title="record.uri">{{ record.uri || '—' }}</span>
@@ -223,7 +229,7 @@ onMounted(async () => {
           <dt>User-Agent</dt>
           <dd class="waf-detail-ua">{{ record.userAgent || '—' }}</dd>
           <dt>{{ t('crowdsecGuardStr.country') }}</dt>
-          <dd>{{ record.country || '—' }}</dd>
+          <dd class="waf-detail-country">{{ countryLabel(record.country) }}</dd>
           <dt>{{ t('crowdsecGuardStr.wafRules') }}</dt>
           <dd>
             <ul class="waf-detail-rules">
@@ -249,6 +255,10 @@ onMounted(async () => {
 }
 .waf-ip {
   width: 220px;
+}
+.waf-ip-country {
+  color: #666;
+  font-size: 12px;
 }
 .waf-uri {
   display: inline-block;

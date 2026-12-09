@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { Menu, MenuItem, SubMenu } from 'ant-design-vue'
 import { AppstoreOutlined, CloudServerOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import { t } from '../shared/i18n'
+import { menuIcon } from './menuIcons'
 import type { MenuGroup } from './types'
 
 const props = defineProps<{ groups: MenuGroup[]; activePath: string; localType: string }>()
@@ -32,6 +33,7 @@ function groupTitle(group: MenuGroup, index: number): string {
           <button type="button" class="shell-group-toggle" :aria-label="groupTitle(group, index)" :aria-expanded="openKeys.includes(group.key)" @click.stop="toggleGroup(group.key)" @keydown.enter.prevent.stop="toggleGroup(group.key)" @keydown.space.prevent.stop="toggleGroup(group.key)"><component :is="groupIcon(index)" class="shell-group-icon" aria-hidden="true" /><span class="shell-group-label">{{ groupTitle(group, index) }}</span></button>
         </template>
         <MenuItem v-for="item in group.items" :key="item.key">
+          <template #icon><component :is="menuIcon(item.icon)" aria-hidden="true" /></template>
           <a :href="item.href" :target="item.target" :rel="item.target === '_blank' ? 'noopener noreferrer' : undefined" :aria-current="selectedKeys.includes(item.key) ? 'page' : undefined">{{ item.label }}</a>
         </MenuItem>
       </SubMenu>

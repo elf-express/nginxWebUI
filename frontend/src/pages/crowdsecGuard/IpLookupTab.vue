@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Alert, Button, Descriptions, DescriptionsItem, InputSearch, Popconfirm, Space, Tag, message } from 'ant-design-vue'
-import { t } from '../../shared/i18n'
+import { createCountryLabel } from '../../shared/country'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { lookupIp, whitelistIp, type LookupResult } from './api'
 import BlockedIps from './BlockedIps.vue'
@@ -22,6 +23,7 @@ import {
   whitelistMessage,
 } from './view'
 
+const countryLabel = createCountryLabel(getLang())
 const ip = defineModel<string>('ip', { default: '' })
 // refresh 每變一次就重查目前的 ip（其他分頁的「查這個 IP」，即使是同一個 IP）
 const props = withDefaults(defineProps<{ refresh?: number }>(), { refresh: 0 })
@@ -134,7 +136,7 @@ watch(
       </Alert>
 
       <Descriptions bordered size="small" :column="1" class="ip-meta">
-        <DescriptionsItem :label="t('crowdsecGuardStr.country')">{{ data.result.country ?? '—' }}</DescriptionsItem>
+        <DescriptionsItem :label="t('crowdsecGuardStr.country')">{{ countryLabel(data.result.country) }}</DescriptionsItem>
         <DescriptionsItem label="ASN">
           {{ data.result.asn ? `AS${data.result.asn.number} ${data.result.asn.org}` : '—' }}
         </DescriptionsItem>

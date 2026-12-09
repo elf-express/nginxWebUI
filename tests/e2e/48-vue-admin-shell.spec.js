@@ -153,6 +153,53 @@ test.describe('Vue 後台外框', () => {
     });
   }
 
+  test('every menu item has an icon', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/adminPage/monitor');
+    await shellReady(page);
+    const rows = await page.locator('#adminShellApp nav li.ant-menu-item').evaluateAll((items) => items.map((li) => ({
+      text: li.textContent.trim(), icons: li.querySelectorAll('svg').length,
+      hidden: li.querySelector('.anticon')?.getAttribute('aria-hidden'),
+    })));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row, row.text).toMatchObject({ icons: 1, hidden: 'true' });
+  });
+
+  test('menu icons persist after collapse and navigation', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/adminPage/monitor');
+    await shellReady(page);
+    await closeLayers(page);
+    const count = await page.locator('#adminShellApp nav li.ant-menu-item').count();
+    const iconCount = () => page.locator('#adminShellApp nav li.ant-menu-item svg').count();
+    expect(await iconCount()).toBe(count);
+    const toggle = page.locator('#adminShellApp header button[aria-expanded]').first();
+    await toggle.click();
+    await expect(page.locator('#adminShellApp nav')).toHaveCount(0);
+    await toggle.click();
+    await expect(page.locator('#adminShellApp nav li.ant-menu-item')).toHaveCount(count);
+    expect(await iconCount()).toBe(count);
+    await page.goto('/adminPage/crowdsecGuard');
+    await shellReady(page);
+    expect(await iconCount()).toBe(count);
+    await expect(page.locator('#adminShellApp nav a[aria-current="page"]')).toHaveCount(1);
+  });
+
+  test('menu item accessible name is only its label', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/adminPage/monitor');
+    await shellReady(page);
+    const links = page.locator('#adminShellApp nav li.ant-menu-item a');
+    const n = await links.count();
+    expect(n).toBeGreaterThan(0);
+    for (let i = 0; i < n; i++) {
+      const link = links.nth(i);
+      const text = (await link.textContent()).trim();
+      await expect(link).toHaveAccessibleName(text);
+      await expect(link.locator('svg')).toHaveCount(0);
+    }
+  });
+
   for (const lang of ['zh', 'zh_TW', 'en_US']) {
     test(`${lang}：四種寬度 × 左右展開／收合的版面與文字`, async ({ page }) => {
       await setLang(page, lang);

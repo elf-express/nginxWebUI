@@ -2,6 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { setMessages } from '../shared/i18n'
 import ShellMenu from './ShellMenu.vue'
+import { MENU_ICONS } from './menuIcons'
+import { AppstoreOutlined, DashboardOutlined } from '@ant-design/icons-vue'
 import type { MenuGroup } from './types'
 
 const groups: MenuGroup[] = [
@@ -78,5 +80,38 @@ describe('ShellMenu', () => {
       expect(wrapper.findAll('a')).toHaveLength(isAdmin ? 18 : 16)
       wrapper.unmount()
     }
+  })
+
+  const iconGroups: MenuGroup[] = [{ key: '0', label: 'G', items: [
+    { key: 'a', label: 'Monitor', href: '/adminPage/monitor', icon: 'chart-screen' },
+    { key: 'b', label: 'Unknown', href: '/adminPage/b', icon: 'no-such' },
+    { key: 'c', label: 'None', href: '/adminPage/c' },
+  ] }]
+  const mountIcons = () => mount(ShellMenu, { props: { groups: iconGroups, activePath: '/', localType: 'L' } })
+
+  it('rendersMappedIconForEveryMenuItem', () => {
+    const wrapper = mountIcons()
+    const anchors = wrapper.findAll('li.ant-menu-item')
+    expect(anchors).toHaveLength(3)
+    anchors.forEach(li => expect(li.findAll('.ant-menu-item-icon, [aria-hidden="true"]').length).toBeGreaterThan(0))
+    expect(wrapper.findAllComponents(DashboardOutlined)).toHaveLength(1)
+    expect(Object.keys(MENU_ICONS)).toHaveLength(18)
+  })
+
+  it('fallsBackToAppstoreIconForUnknownOrMissingIcon', () => {
+    const wrapper = mountIcons()
+    const items = wrapper.findAll('li.ant-menu-item')
+    expect(items[1]!.findComponent(AppstoreOutlined).exists()).toBe(true)
+    expect(items[2]!.findComponent(AppstoreOutlined).exists()).toBe(true)
+    expect(items[0]!.findComponent(DashboardOutlined).exists()).toBe(true)
+  })
+
+  it('hidesMenuItemIconsFromAssistiveTech', () => {
+    const wrapper = mountIcons()
+    wrapper.findAll('li.ant-menu-item').forEach(li => {
+      const icon = li.get('.anticon')
+      expect(icon.attributes('aria-hidden')).toBe('true')
+      expect(li.get('a').text()).toBe(li.text())
+    })
   })
 })
