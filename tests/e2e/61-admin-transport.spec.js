@@ -1,9 +1,10 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
+const { withAdminHttps } = require('./fixtures/admin-transport');
 
 // 同一組斷言可對直連 TLS、TLS 終止代理和預設的 HTTP 測試站執行。避免將 Cookie 值寫進錯誤訊息。
-test('管理端依實際傳輸保護登入前後的 Cookie 與 HSTS', async ({ page, baseURL }) => {
-  const https = new URL(baseURL).protocol === 'https:';
+async function checkTransport(page, baseURL, https) {
+  expect(new URL(baseURL).protocol).toBe(https ? 'https:' : 'http:');
   const expected = https ? ['max-age=31536000'] : [];
   // HTTP 不可因客戶端聲稱使用 HTTPS 而升級，HTTPS 也不可被降級。
   await page.setExtraHTTPHeaders({
@@ -35,4 +36,21 @@ test('管理端依實際傳輸保護登入前後的 Cookie 與 HSTS', async ({ p
   expect((await page.request.post(url, { form })).status()).toBe(403);
   const result = await csrfPost(page, url, { form });
   expect((await result.json()).success).toBe(true);
+}
+
+test('HTTP 不採信偽造的轉發標頭', async ({ page, baseURL }) => {
+  await checkTransport(page, baseURL, false);
 });
+
+for (const [name, proxied] of [['直連 HTTPS', false], ['可信代理終止 TLS', true]]) {
+  test.describe(name, () => {
+    test.describe.configure({ timeout: 90000 });
+    test.use({
+      ignoreHTTPSErrors: true,
+      baseURL: async ({}, use) => withAdminHttps(proxied, use),
+    });
+    test('保護登入前後的 Cookie 與 HSTS', async ({ page, baseURL }) => {
+      await checkTransport(page, baseURL, true);
+    });
+  });
+}
