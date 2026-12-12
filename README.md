@@ -185,13 +185,104 @@ Platform: linux/amd64 (single-arch, not multi-platform)
 
 ### Management HTTPS and TLS proxies
 
-Use a dedicated management hostname. Direct TLS on Undertow adds `Secure` to the session and readable CSRF cookies, keeps `SameSite=Strict` and session `HttpOnly`, and sends `Strict-Transport-Security: max-age=31536000`. HSTS applies to every port on this hostname for one year. Use a different hostname for HTTP development. For staged rollout, start with `--project.hstsMaxAge=300` (seconds). Set it to `0` over valid HTTPS to clear a cached policy or `-1` to omit the application header.
+**Before rollout**, use a dedicated hostname such as `admin.example.com`, a valid certificate and a build containing E-540. Keep a recovery channel and back up the working configuration. **Set the 300-second trial before the first HTTPS request. The default is one year.** [HSTS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security) affects every port on that hostname. Use another hostname for HTTP development. Keep unrelated virtual hosts unchanged.
 
-When terminating TLS at a reverse proxy with an HTTP backend, pass e.g. `--project.trustedTlsProxies=192.0.2.10,192.0.2.11` to the jar. The default trusts no proxy. Use only dedicated immediate peer addresses as Undertow sees them (comma-separated IPv4 or IPv6 literals, no DNS, zone IDs or CIDR; invalid entries prevent startup). Restrict backend access to those proxies. Never trust a shared NAT or Docker gateway that direct clients also use.
+#### 1. Choose the TLS endpoint
 
-On the management virtual host only, redirect HTTP to HTTPS and **overwrite** the incoming header with `proxy_set_header X-Forwarded-Proto $scheme;`. Only a single `https` value from a listed peer enables this policy over HTTP. Pass the application's HSTS header through once. If the proxy manages HSTS, hide the upstream header with `proxy_hide_header Strict-Transport-Security;` before setting its own. Leave other sites unchanged.
+**Direct TLS.** If Undertow already serves HTTPS with a valid certificate, leave `project.trustedTlsProxies` unset. Add `--project.hstsMaxAge=300` to the existing jar arguments for the trial. This flag does not enable TLS. The bundled Compose health check expects HTTP on port 8080, so the example below keeps that backend on HTTP.
 
-In a multi-hop chain, the TLS terminator must overwrite the header and subsequent proxies must accept it only from authenticated or network-isolated upstreams. Using the final HTTP hop's `$scheme` loses the original protocol. After migration, clear old management cookies and sign in again. Only newly issued cookies get the new flags.
+**TLS at nginx.** Redirect public HTTP to HTTPS. On a separate, isolated backend network, allow only the proxy to reach the management port. Check the source IP of an established connection at the backend (for example, `ss -tn 'sport = :8080'` in its network namespace during a request). Compare it with the proxy's dedicated, stable IP after any address translation. Never infer it from `X-Forwarded-For`, or trust a shared NAT or Docker gateway also used by direct clients.
+
+The default trusts no proxy. Only an allowed immediate peer sending a single `X-Forwarded-Proto: https` qualifies over HTTP. Use comma-separated IPv4 or IPv6 literals without spaces. Invalid entries (including DNS names, CIDR and zone IDs) prevent startup. In a multi-hop chain, the TLS terminator must overwrite the client header. Each subsequent hop must accept it only from an authenticated or isolated upstream and preserve the verified value. The last HTTP hop's `$scheme` would report `http`.
+
+#### 2. Configure the HTTP backend
+
+Replace the example proxy IP `192.0.2.10` with the verified peer. For a standalone jar, append both flags to your current command, keeping the same data directory, database and other options. For example, with a jar named `nginxWebUI.jar` and the default data directory:
+
+```bash
+java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
+  --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
+```
+
+For Compose, append the last two lines **inside the existing** `services.nginxwebui.environment.BOOT_OPTIONS` block in `docker-compose.yml`. Preserve custom arguments too. A second block or an override replaces the whole string. The stock file does not read `BOOT_OPTIONS` from `.env`. This is the environment fragment:
+
+```yaml
+BOOT_OPTIONS: >-
+  --spring.database.type=postgresql
+  --spring.datasource.url=jdbc:postgresql://postgres:5432/nginxwebui
+  --spring.datasource.username=nginxwebui
+  --spring.datasource.password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  --mcp.token=${MCP_TOKEN:-}
+  --project.trustedTlsProxies=192.0.2.10
+  --project.hstsMaxAge=300
+```
+
+In the deployment directory, keep your usual profiles and Compose files. Validate with `docker compose config --quiet` to avoid printing secrets. Once PostgreSQL is healthy and backend access is restricted, apply with `docker compose up -d --no-deps nginxwebui`. A restart alone does not reload environment changes.
+
+#### 3. Configure the management virtual host
+
+The following goes inside `http` on a **separate nginx proxy** sharing a private Docker network with the `nginxwebui` service. Replace the hostname and certificate paths. Use the service port `8080` and remove the public `12300:8080` mapping if unnecessary. Reserve a fixed address for the proxy (Compose `ipv4_address` on a dedicated network with a matching IPAM subnet). A dynamically reassigned address may give another container the proxy’s trust. After recreating the backend, recheck the peer IP. Reload nginx if the service address changes.
+
+Point management DNS to the proxy on public ports 80/443. The stock Compose bindings already occupy those ports on all host addresses. Use a separate proxy host or explicitly bind the two nginx instances to different host IPs before starting them. For a proxy on another host, use the restricted backend host address and published port (for example `http://192.0.2.20:12300`), or port 8080 for a standalone jar.
+
+```nginx
+server {
+    listen 80;
+    server_name admin.example.com;
+    return 301 https://admin.example.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name admin.example.com;
+    ssl_certificate     /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+
+    location / {
+        proxy_pass http://nginxwebui:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+#### 4. Choose one HSTS owner
+
+By default, pass the application's single header through unchanged. If nginx owns HSTS, set `--project.hstsMaxAge=-1` and add these lines **only in the HTTPS location above**. Keep trusted proxy settings for Secure cookies. Check inherited `add_header` rules so other security headers remain in effect. Validate the complete configuration with `nginx -t -c /etc/nginx/nginx.conf` on the proxy before reloading it.
+
+```nginx
+proxy_hide_header Strict-Transport-Security;
+add_header Strict-Transport-Security "max-age=300" always;
+```
+
+| Application `project.hstsMaxAge` | Effect over HTTPS |
+|---|---|
+| `300` | Trial for five minutes. |
+| `31536000` (default) | One year. Switch after verifying TLS and certificate renewal. |
+| `0` | Send `max-age=0` to clear the host policy when a browser receives it over valid HTTPS. |
+| `-1` | Omit the application header. Cached policies remain until expiry. |
+
+If nginx owns the header, change its `max-age` there. Omit `includeSubDomains` and `preload`.
+
+#### 5. Verify and recover
+
+Run these checks against the public endpoint with certificate validation enabled. The filter prints only status, redirect, HSTS and cookie attributes.
+
+```bash
+host=admin.example.com
+curl -sS -D - -o /dev/null "http://$host/adminPage/login" |
+  awk '/^HTTP\// || tolower($1) == "location:"'
+curl -sS -D - -o /dev/null "https://$host/adminPage/login" |
+  awk '/^HTTP\// || tolower($1) == "strict-transport-security:"
+       tolower($1) == "set-cookie:" {
+         sub(/=[^;]*/, "=<redacted>")
+         print
+       }'
+```
+
+Expect HTTP 301 to the same path on HTTPS, then 200 and exactly one HSTS header with the chosen age. Clear old cookies and sign in again because only reissued cookies gain the flags. In browser storage, check `SOLONID` before and after login and `NWUI_CSRF` after login. Both need `Secure` and `SameSite=Strict`. Only the session needs `HttpOnly` so JavaScript can read the CSRF cookie. Confirm an authorized form submission succeeds. Never share cookie values.
+
+If verification fails, keep HTTPS available, restrict access and restore the known-good proxy and application settings. To retire HSTS, first serve `max-age=0` from the active owner over valid HTTPS. Keep TLS working for clients that have not revisited until the previous policy expires. Do not fall back to public HTTP.
 
 ---
 

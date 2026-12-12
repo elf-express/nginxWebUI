@@ -188,13 +188,104 @@ Platform: linux/amd64（單一平台，非多架構）
 
 ### 管理端 HTTPS 與 TLS 終止代理
 
-請使用獨立管理網域。直連 Undertow TLS 時，Session 和前端可讀的 CSRF Cookie 都會加上 `Secure`，保留 `SameSite=Strict` 和 Session 的 `HttpOnly`，並送出 `Strict-Transport-Security: max-age=31536000`。HSTS 對該主機名稱的所有連接埠生效一年，HTTP 開發環境請用另一個主機名稱。分階段上線可先用 `--project.hstsMaxAge=300`（秒），透過有效 HTTPS 設為 `0` 可清除瀏覽器快取的政策，設為 `-1` 則由應用程式省略此標頭。
+**部署前**，請準備管理專用主機名稱（例如 `admin.example.com`）、有效憑證及包含 E-540 的版本。保留備援管理管道，備份可用設定。**首次 HTTPS 請求前就要設好 300 秒試行值，預設為一年。**[HSTS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security) 會影響該主機名稱的所有連接埠。HTTP 開發環境請用不同主機名稱，其他虛擬主機維持原設定。
 
-若代理終止 TLS 後以 HTTP 連回管理端，可在 jar 啟動參數加入 `--project.trustedTlsProxies=192.0.2.10,192.0.2.11`。預設不信任任何代理。只列出 Undertow 實際看到的直連代理專用 IP（IPv4 或 IPv6，以逗號分隔，不支援 DNS、介面範圍識別碼或 CIDR，無效項目會阻止啟動）。後端僅允許這些代理存取，勿信任直連用戶也會共用的 NAT 或 Docker 閘道。
+#### 1. 選擇 TLS 終止位置
 
-只在管理端虛擬主機將 HTTP 重新導向 HTTPS，並用 `proxy_set_header X-Forwarded-Proto $scheme;` **覆寫**外來標頭。HTTP 回源時，只有清單內的來源送來單一 `https` 值才啟用上述保護。請讓應用程式的 HSTS 原樣傳出一次。若由代理管理 HSTS，先用 `proxy_hide_header Strict-Transport-Security;` 隱藏上游標頭再自行設定。其他站點維持原設定。
+**直連 TLS。** 若 Undertow 已使用有效憑證提供 HTTPS，請留空 `project.trustedTlsProxies`，在原有 jar 參數後加上 `--project.hstsMaxAge=300` 試行。這個參數不會啟用 TLS。專案 Compose 的健康檢查使用 HTTP 8080，下方範例保留這個 HTTP 後端。
 
-多層代理須由 TLS 終止層覆寫標頭，後續代理只接受經驗證或網路隔離的上游傳入的值。最後一層若走 HTTP，使用該層的 `$scheme` 會遺失原始協定。新屬性只套用於重新簽發的 Cookie，切換後請清除舊管理端 Cookie 並重新登入。
+**由 nginx 終止 TLS。** 對外 HTTP 要轉址到 HTTPS。後端使用隔離網路，只允許代理連入管理埠。發出請求時，從後端檢查已建立連線的來源 IP（例如在後端的網路命名空間執行 `ss -tn 'sport = :8080'`），核對位址轉換後看到的 IP 是否為代理專用的固定位址。勿依 `X-Forwarded-For` 判斷，也勿信任直連用戶共用的 NAT 或 Docker 閘道。
+
+預設不信任任何代理。HTTP 回源時，只有清單內的直連來源送出單一 `X-Forwarded-Proto: https` 才會視為 HTTPS。填入 IPv4 或 IPv6 位址，多筆以逗號分隔、不加空格。無效項目（含 DNS 名稱、CIDR 和介面範圍識別碼）會阻止啟動。多層代理須由 TLS 終止層覆寫用戶端標頭，後續每一層只接受經驗證或隔離的上游，並保留已核實的值。最後一層 HTTP 代理的 `$scheme` 會是 `http`。
+
+#### 2. 設定 HTTP 後端
+
+將範例代理 IP `192.0.2.10` 換成核實過的直連來源。若單獨執行 jar，請在原啟動命令尾端加上兩個參數，保留原資料目錄、資料庫與其他選項。下例假設檔名為 `nginxWebUI.jar`，使用預設資料目錄。
+
+```bash
+java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
+  --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
+```
+
+若用 Compose，請把最後兩行加在 `docker-compose.yml` 的 `services.nginxwebui.environment.BOOT_OPTIONS` **原有區塊內**，自訂參數也要保留。另寫區塊或用覆寫檔會取代整串參數。原版 Compose 不會從 `.env` 讀取 `BOOT_OPTIONS`。以下為環境變數片段。
+
+```yaml
+BOOT_OPTIONS: >-
+  --spring.database.type=postgresql
+  --spring.datasource.url=jdbc:postgresql://postgres:5432/nginxwebui
+  --spring.datasource.username=nginxwebui
+  --spring.datasource.password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  --mcp.token=${MCP_TOKEN:-}
+  --project.trustedTlsProxies=192.0.2.10
+  --project.hstsMaxAge=300
+```
+
+在部署目錄沿用原有的 profiles 和 Compose 檔。執行 `docker compose config --quiet` 驗證，避免印出機密。確認 PostgreSQL 健康且已限制後端存取後，用 `docker compose up -d --no-deps nginxwebui` 套用。只重啟容器不會更新環境變數。
+
+#### 3. 設定管理端虛擬主機
+
+下例放在**獨立 nginx 代理**的 `http` 區塊內。代理和 `nginxwebui` 服務共用私有 Docker 網路。請替換主機名稱與憑證路徑，使用服務埠 `8080`，不需要對外映射時移除 `12300:8080`。請為代理保留固定位址（在專用網路設定對應的 IPAM 子網與 Compose 的 `ipv4_address`）。動態位址若被重新分配，其他容器可能取得代理的信任。重建後端後要重新確認直連來源，若服務位址改變，請重新載入 nginx。
+
+管理網域的 DNS 應指向對外使用 80/443 的代理。原版 Compose 已在所有主機位址占用這兩個埠，請使用另一台代理主機，或在啟動前明確將兩個 nginx 分別綁定到不同的主機 IP。若代理位於另一台主機，改用受限的後端主機位址和發布埠（例如 `http://192.0.2.20:12300`），獨立 jar 則用 8080。
+
+```nginx
+server {
+    listen 80;
+    server_name admin.example.com;
+    return 301 https://admin.example.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name admin.example.com;
+    ssl_certificate     /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+
+    location / {
+        proxy_pass http://nginxwebui:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+#### 4. 只由一層送出 HSTS
+
+預設讓應用程式的單一標頭原樣通過。若由 nginx 管理，設定 `--project.hstsMaxAge=-1`，並且**只在上方 HTTPS 的 location 內**加入以下兩行。保留可信代理設定，才能正確加上 Secure Cookie。檢查 `add_header` 繼承規則，確保其他安全標頭仍然生效。重新載入前，在代理端用 `nginx -t -c /etc/nginx/nginx.conf` 驗證完整設定。
+
+```nginx
+proxy_hide_header Strict-Transport-Security;
+add_header Strict-Transport-Security "max-age=300" always;
+```
+
+| 應用程式 `project.hstsMaxAge` | HTTPS 回應效果 |
+|---|---|
+| `300` | 試行五分鐘。 |
+| `31536000`（預設） | 一年。確認 TLS 與憑證續期正常後再切換。 |
+| `0` | 送出 `max-age=0`，瀏覽器透過有效 HTTPS 收到後才會清除此主機的政策。 |
+| `-1` | 應用程式省略標頭，已快取的政策會保留至到期。 |
+
+若由 nginx 送出標頭，請在 nginx 調整 `max-age`。勿加 `includeSubDomains` 或 `preload`。
+
+#### 5. 驗證與安全回復
+
+對外部入口執行以下檢查，保持憑證驗證開啟。輸出只顯示狀態、轉址、HSTS 和 Cookie 屬性。
+
+```bash
+host=admin.example.com
+curl -sS -D - -o /dev/null "http://$host/adminPage/login" |
+  awk '/^HTTP\// || tolower($1) == "location:"'
+curl -sS -D - -o /dev/null "https://$host/adminPage/login" |
+  awk '/^HTTP\// || tolower($1) == "strict-transport-security:"
+       tolower($1) == "set-cookie:" {
+         sub(/=[^;]*/, "=<redacted>")
+         print
+       }'
+```
+
+預期 HTTP 回傳 301，轉往相同路徑的 HTTPS，接著應為 200，且只有一個符合設定秒數的 HSTS 標頭。只有新簽發的 Cookie 會取得新屬性，請清除舊 Cookie 再登入。用瀏覽器儲存空間面板檢查登入前後的 `SOLONID` 與登入後的 `NWUI_CSRF`。兩者都要有 `Secure` 和 `SameSite=Strict`，只有 Session 要有 `HttpOnly`，讓前端可讀取 CSRF Cookie。確認已授權的表單能成功提交。勿分享 Cookie 值。
+
+若驗證失敗，請保持 HTTPS 可用、限制存取，並還原已知可用的代理與應用程式設定。若要撤銷 HSTS，先由目前負責的那一層透過有效 HTTPS 送出 `max-age=0`。未再次連線的用戶仍可能保有舊政策，請維持 TLS 直到原政策到期。勿改回公開 HTTP。
 
 ---
 
