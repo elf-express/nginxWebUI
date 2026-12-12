@@ -34,4 +34,27 @@ class ConfValueUtilsTest {
 		assertEquals("", ConfValueUtils.normalizeServerName("   "));
 		assertEquals("", ConfValueUtils.normalizeServerName(null));
 	}
+
+	@Test
+	void buildParamLineOmitsTrailingSpaceWhenValueIsEmpty() {
+		// E-535: 逐行批量輸入的 "}" 值為空，過去會組成 "} " 再補分號變 "} ;"
+		assertEquals("}", ConfValueUtils.buildParamLine("}", ""));
+		assertEquals("}", ConfValueUtils.buildParamLine(" } ", null));
+		assertEquals("}", ConfValueUtils.buildParamLine("}", " ; "));
+	}
+
+	@Test
+	void buildParamLineJoinsNameAndValue() {
+		assertEquals("if ($a = 1) {", ConfValueUtils.buildParamLine("if", "($a = 1) {"));
+		assertEquals("proxy_set_header X-Real-IP $remote_addr",
+				ConfValueUtils.buildParamLine(" proxy_set_header ", "X-Real-IP $remote_addr;"));
+		assertEquals("return 401", ConfValueUtils.buildParamLine("return", "401;;"));
+	}
+
+	@Test
+	void buildParamLineWithEmptyNameReturnsValueOnly() {
+		assertEquals("gzip on", ConfValueUtils.buildParamLine("", "gzip on;"));
+		assertEquals("gzip on", ConfValueUtils.buildParamLine(null, "gzip on"));
+		assertEquals("", ConfValueUtils.buildParamLine(null, null));
+	}
 }

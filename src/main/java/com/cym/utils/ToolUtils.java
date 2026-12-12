@@ -14,7 +14,8 @@ public class ToolUtils {
 		if (StrUtil.isEmpty(path)) {
 			return path;
 		}
-		return path.replace("};", "  }");
+		// E-535：區塊開頭被當成參數輸出時會變成行尾 "{;"，只處理行尾，引號中的 "{;" 不動
+		return path.replace("};", "  }").replaceAll("(?m)\\{;[ \\t]*$", "{");
 	}
 
 	/**

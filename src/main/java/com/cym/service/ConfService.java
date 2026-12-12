@@ -165,7 +165,7 @@ public class ConfService {
 				}
 
 				NgxParam ngxParam = new NgxParam();
-				ngxParam.addValue(http.getName().trim() + " " + http.getValue().trim());
+				ngxParam.addValue(ConfValueUtils.buildParamLine(http.getName(), http.getValue()));
 				ngxBlockHttp.addEntry(ngxParam);
 
 				hasHttp = true;
@@ -1140,17 +1140,13 @@ public class ConfService {
 	/** Add a Param's rendered values without mutating the ORM objects used by later generation. */
 	private void addPreviewParam(Param param, NgxBlock block) {
 		if (StrUtil.isEmpty(param.getTemplateValue())) {
-			String name = param.getName();
-			if (StrUtil.isNotEmpty(name.trim())) name = name.trim() + " ";
 			NgxParam value = new NgxParam();
-			value.addValue(name + param.getValue().trim());
+			value.addValue(ConfValueUtils.buildParamLine(param.getName(), param.getValue()));
 			block.addEntry(value);
 		} else {
 			for (Param templateParam : templateService.getParamList(param.getTemplateValue())) {
-				String name = templateParam.getName();
-				if (StrUtil.isNotEmpty(name.trim())) name = name.trim() + " ";
 				NgxParam value = new NgxParam();
-				value.addValue(name + templateParam.getValue().trim());
+				value.addValue(ConfValueUtils.buildParamLine(templateParam.getName(), templateParam.getValue()));
 				block.addEntry(value);
 			}
 		}
@@ -1677,15 +1673,13 @@ public class ConfService {
 	private void setSameParam(Param param, NgxBlock ngxBlock) {
 		if (StrUtil.isEmpty(param.getTemplateValue())) {
 			NgxParam ngxParam = new NgxParam();
-			String name = param.getName() == null ? "" : param.getName().trim();
-			ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + ConfValueUtils.stripTrailingSemicolons(param.getValue()));
+			ngxParam.addValue(ConfValueUtils.buildParamLine(param.getName(), param.getValue()));
 			ngxBlock.addEntry(ngxParam);
 		} else {
 			List<Param> params = templateService.getParamList(param.getTemplateValue());
 			for (Param paramSub : params) {
 				NgxParam ngxParam = new NgxParam();
-				String name = paramSub.getName() == null ? "" : paramSub.getName().trim();
-				ngxParam.addValue(name + (StrUtil.isNotEmpty(name) ? " " : "") + ConfValueUtils.stripTrailingSemicolons(paramSub.getValue()));
+				ngxParam.addValue(ConfValueUtils.buildParamLine(paramSub.getName(), paramSub.getValue()));
 				ngxBlock.addEntry(ngxParam);
 			}
 		}
