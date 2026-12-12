@@ -4,7 +4,7 @@
  * 一般行：去行尾分號，第一個空格切成名稱／值（沿用舊規則）。
  * 區塊：某行出現未閉合的 "{" 時，從該行到對應的 "}" 合併成一筆參數，
  *       名稱是第一個詞，值是其餘文字（保留換行與內部分號），結尾 "}" 不加分號。
- * 引號內、${var}、# 註解裡的大括號不計入深度。
+ * 引號內、${var}、# 註解裡的大括號不計入深度；# 在詞首（行首、空白或 ; { } 之後）才算註解。
  * 大括號不成對時整段照舊規則逐行處理，並回傳 unbalanced: true 讓頁面提示。
  */
 (function(global) {
@@ -12,7 +12,7 @@
 
 	/** 計算一行裡未被引號、${...}、# 註解包住的大括號淨深度變化；minDepth 是掃描途中的最低值 */
 	function braceDelta(line) {
-		var delta = 0, minDepth = 0, quote = null;
+		var delta = 0, minDepth = 0, quote = null, varEnd = -1;
 		for (var i = 0; i < line.length; i++) {
 			var ch = line.charAt(i);
 			if (quote) {
@@ -21,10 +21,11 @@
 				continue;
 			}
 			if (ch === '"' || ch === "'") { quote = ch; continue; }
-			if (ch === '#' && (i === 0 || /\s/.test(line.charAt(i - 1)))) break;
+			// E-542：比照 nginx，# 在詞首才是註解（行首、空白後，或緊接 ; { } 之後）；夾在詞中間是一般字元
+			if (ch === '#' && (i === 0 || (i - 1 !== varEnd && /[\s;{}]/.test(line.charAt(i - 1))))) break;
 			if (ch === '$' && line.charAt(i + 1) === '{') {
 				var close = line.indexOf('}', i + 2);
-				if (close > 0) { i = close; continue; }
+				if (close > 0) { i = close; varEnd = close; continue; }
 			}
 			if (ch === '{') delta++;
 			else if (ch === '}') {

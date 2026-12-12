@@ -138,6 +138,19 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     await expect(page.locator('#paramList tr[name="param"]')).toHaveCount(2);
   });
 
+  test('分號後緊接的 # 註解裡有大括號時不提示不成對（E-542）', async () => {
+    await page.goto('/adminPage/server');
+    await page.waitForSelector('table');
+    await page.getByRole('button', { name: /添加反向代理/ }).click();
+    await page.evaluate(() => serverParam());
+    await page.evaluate(() => showBatchInput());
+    await page.locator('#batchInputText').fill('add_header X-E542 y;#{\nif ($a) {#}\nreturn 401;\n}');
+    await page.evaluate(() => parseBatchInput());
+    const rows = await page.locator('#paramList tr[name="param"]').evaluateAll((trs) => trs.map((tr) => tr.querySelector('[name="name"]').value));
+    expect(rows).toEqual(['add_header', 'if']);
+    await expect(page.locator('.layui-layer-msg')).toHaveCount(0);
+  });
+
   test('http 參數批量輸入同樣把 map 區塊合併成一筆', async () => {
     await page.goto('/adminPage/http');
     await page.waitForSelector('table');
