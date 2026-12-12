@@ -130,6 +130,13 @@ class AiFixServiceTest {
 	}
 
 	@Test
+	void nginxTimeoutIsReportedWithoutCallingAi() {
+		nginx.next = new NginxTestResult(false, "nginx -t", "", true);
+		assertEquals(AiException.Code.NGINX_TIMEOUT, assertThrows(AiException.class, () -> service.fix(main("x"), false)).code());
+		assertTrue(client.calls.isEmpty());
+	}
+
+	@Test
 	void passedCheckDoesNotCallAi() throws Exception {
 		nginx.next = new NginxTestResult(true, "nginx -t", "test is successful");
 		assertTrue(service.fix(main("x"), false).passed());

@@ -51,6 +51,39 @@ class ConfControllerCheckBaseLockTest {
 
 	@Test
 	@DisabledOnOs(OS.WINDOWS)
+	void checkBaseStopsAHangingNginxAndReportsTimeout() throws Exception {
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		SettingService settings = new SettingService();
+		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
+		settings.set("nginxExe", NginxTestLockTest.fakeNginx(home, 5));
+		MessageUtils m = TestMessages.load();
+		ReflectUtil.setFieldValue(m, "settingService", settings);
+		ConfService confService = new ConfService() {
+			@Override
+			public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
+				ConfExt ext = new ConfExt();
+				ext.setConf("events {}");
+				ext.setFileList(new ArrayList<>());
+				return ext;
+			}
+		};
+		ConfController controller = new ConfController();
+		ReflectUtil.setFieldValue(controller, "m", m);
+		ReflectUtil.setFieldValue(controller, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "confService", confService);
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
+		controller.checkTimeoutSeconds = 1;
+
+		long start = System.currentTimeMillis();
+		JsonResult r = controller.checkBase();
+		assertTrue(System.currentTimeMillis() - start < 4000, "逾時後要停掉 nginx，不等它跑完");
+		assertFalse(r.isSuccess());
+		assertTrue(r.getMsg().contains(m.get("confStr.verifyTimeout")), r.getMsg());
+	}
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
 	void checkBaseWaitsForTheRunningCheck() throws Exception {
 		HomeConfig homeConfig = new HomeConfig();
 		homeConfig.home = home.toString().replace('\\', '/') + "/";

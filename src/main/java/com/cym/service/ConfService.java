@@ -661,7 +661,7 @@ public class ConfService {
 	}
 
 	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
-	long precheckTimeoutSeconds = 15;
+	long precheckTimeoutSeconds = NginxTestService.DEFAULT_TIMEOUT_SECONDS;
 
 	/**
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
@@ -707,26 +707,13 @@ public class ConfService {
 		}
 		// 「無法驗證」≠「驗證失敗」:nginx 跑不起來(binary 不存在/無權限)或逾時一律 SKIPPED,
 		// 不能因此 rollback 使用者設定 — 否則 nginx 異常環境下所有儲存永久被駁回(死鎖)。
-		// 輸出用背景執行緒邊跑邊讀:waitFor 後才讀在輸出超過 pipe buffer 時會互相卡死。
+		// 執行與逾時共用 NginxTestService.execWithTimeout（E-538）。
 		String rs;
 		try {
-			Process process = RuntimeUtil.exec(cmd);
-			StringBuilder out = new StringBuilder();
-			Thread reader = new Thread(() -> {
-				try {
-					out.append(cn.hutool.core.io.IoUtil.readUtf8(process.getInputStream()));
-				} catch (Exception ignored) {
-				}
-			});
-			reader.setDaemon(true);
-			reader.start();
-			if (!process.waitFor(precheckTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
-				process.destroyForcibly();
-				logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
-				return "SKIPPED";
-			}
-			reader.join(2000);
-			rs = out.toString();
+			rs = NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+		} catch (NginxTestService.NginxTimeoutException e) {
+			logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
+			return "SKIPPED";
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			logger.warn("nginx 預檢被中斷,略過語法預檢");

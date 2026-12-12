@@ -160,6 +160,9 @@ public class ConfController extends BaseController {
 	 * @param nginxDir
 	 * @return
 	 */
+	/** checkBase 的 nginx -t 時限（秒）；測試可調短 */
+	long checkTimeoutSeconds = NginxTestService.DEFAULT_TIMEOUT_SECONDS;
+
 	@Mapping(value = "checkBase")
 	public JsonResult checkBase() {
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
@@ -188,10 +191,16 @@ public class ConfController extends BaseController {
 			if (StrUtil.isNotEmpty(nginxDir)) {
 				cmd += " -p " + nginxDir;
 			}
-			rs = RuntimeUtil.execForStr(cmd);
+			rs = NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+		} catch (NginxTestService.NginxTimeoutException e) {
+			logger.warn(e.getMessage());
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			rs = String.valueOf(e.getMessage());
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = e.getMessage().replace("\n", "<br>");
+			rs = String.valueOf(e.getMessage()).replace("\n", "<br>");
 		}
 
 		cmd = "<span class='blue'>" + cmd + "</span>";
@@ -223,6 +232,7 @@ public class ConfController extends BaseController {
 		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
 		Map<String, Object> map = new HashMap<>();
 		map.put("passed", result.passed());
+		map.put("timedOut", result.timedOut());
 		map.put("html", checkHtml(result));
 		return renderSuccess(map);
 	}
@@ -241,7 +251,7 @@ public class ConfController extends BaseController {
 
 	String checkHtml(NginxTestResult result) {
 		String cmd = "<span class='blue'>" + result.cmd() + "</span>";
-		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : "confStr.verifyFail");
+		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : result.timedOut() ? "confStr.verifyTimeout" : "confStr.verifyFail");
 		return cmd + "<br>" + verdict + "<br>" + result.output().replace("\n", "<br>");
 	}
 

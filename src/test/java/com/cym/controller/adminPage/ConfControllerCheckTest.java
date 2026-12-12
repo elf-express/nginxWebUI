@@ -73,6 +73,16 @@ class ConfControllerCheckTest {
 	}
 
 	@Test
+	void checkDetailReportsTimeoutInsteadOfSyntaxFailure() {
+		stub.next = new NginxTestResult(false, "nginx -t -c /h/temp/nginx.conf", "", true);
+		Map<?, ?> obj = (Map<?, ?>) controller.checkDetail(null, "nginx", "", json("http {}")).getObj();
+		assertEquals(Boolean.FALSE, obj.get("passed"));
+		assertEquals(Boolean.TRUE, obj.get("timedOut"));
+		assertTrue(((String) obj.get("html")).contains(m.get("confStr.verifyTimeout")));
+		assertFalse(((String) obj.get("html")).contains(m.get("confStr.verifyFail")));
+	}
+
+	@Test
 	void checkDetailReportsSuccess() {
 		stub.next = new NginxTestResult(true, "nginx -t", "nginx: configuration file x test is successful");
 		Map<?, ?> obj = (Map<?, ?>) controller.checkDetail(null, "nginx", "", json("http {}")).getObj();

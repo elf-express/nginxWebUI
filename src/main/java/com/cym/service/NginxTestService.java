@@ -14,6 +14,7 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.ConfPayload;
 import com.cym.ext.NginxTestResult;
 
+import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 
@@ -61,8 +62,51 @@ public class NginxTestService {
 		}
 	}
 
+	/** nginx -t 的預設時限（秒）；三個校驗入口一致 */
+	public static final long DEFAULT_TIMEOUT_SECONDS = 15;
+
+	/** nginx -t 超過時限被停掉 */
+	public static class NginxTimeoutException extends RuntimeException {
+		public NginxTimeoutException(String cmd, long timeoutSeconds) {
+			super("nginx -t timed out after " + timeoutSeconds + "s: " + cmd);
+		}
+	}
+
+	/**
+	 * 執行命令，回傳 stdout 與 stderr 合併的輸出；超過 timeoutSeconds 就強制停掉並丟 {@link NginxTimeoutException}。
+	 * 輸出用背景執行緒邊跑邊讀：waitFor 後才讀，輸出超過 pipe buffer 時會互相卡死。
+	 */
+	public static String execWithTimeout(String cmd, long timeoutSeconds) throws InterruptedException {
+		Process process = RuntimeUtil.exec(cmd);
+		StringBuilder out = new StringBuilder();
+		Thread reader = new Thread(() -> {
+			try {
+				out.append(IoUtil.readUtf8(process.getInputStream()));
+			} catch (Exception ignored) {
+			}
+		});
+		reader.setDaemon(true);
+		reader.start();
+		if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+			process.destroyForcibly();
+			throw new NginxTimeoutException(cmd, timeoutSeconds);
+		}
+		reader.join(2000);
+		return out.toString();
+	}
+
+	/** nginx -t 的時限（秒）；測試可調短 */
+	long timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
+
 	/** 執行命令並回傳輸出；測試可替換 */
-	Function<String, String> exec = cmd -> RuntimeUtil.execForStr(cmd);
+	Function<String, String> exec = cmd -> {
+		try {
+			return execWithTimeout(cmd, timeoutSeconds);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("nginx -t interrupted", e);
+		}
+	};
 
 	public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload payload) {
 		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload));
@@ -78,6 +122,9 @@ public class NginxTestService {
 		String output;
 		try {
 			output = exec.apply(cmd);
+		} catch (NginxTimeoutException e) {
+			logger.warn(e.getMessage());
+			return new NginxTestResult(false, cmd, "", true);
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			output = String.valueOf(e.getMessage());

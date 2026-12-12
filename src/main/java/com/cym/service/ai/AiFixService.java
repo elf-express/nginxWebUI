@@ -56,6 +56,10 @@ public class AiFixService {
 		if (result.passed()) {
 			return FixOutcome.passedOutcome();
 		}
+		if (result.timedOut()) {
+			// 沒跑完就沒有錯誤可修，不送給 AI（E-538）
+			throw new AiException(Code.NGINX_TIMEOUT);
+		}
 
 		ErrorLocation loc = NginxErrorLocator.locate(result.output(), payload.subName());
 		boolean main = loc == null || loc.main();

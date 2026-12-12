@@ -11,6 +11,7 @@ public final class AiMessages {
 		return switch (code) {
 		case NOT_CONFIGURED -> "aiStr.errNotConfigured";
 		case NGINX_NOT_SET -> "aiStr.errNginxNotSet";
+		case NGINX_TIMEOUT -> "aiStr.errNginxTimeout";
 		case UNREACHABLE -> "aiStr.errUnreachable";
 		case TIMEOUT -> "aiStr.errTimeout";
 		case HTTP_STATUS -> "aiStr.errHttp";
