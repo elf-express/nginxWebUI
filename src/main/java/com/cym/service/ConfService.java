@@ -660,14 +660,16 @@ public class ConfService {
 		return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$' || ch == '-';
 	}
 
-	/**
-	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
-	 * @return null=預檢通過；"SKIPPED"=nginxExe 未設定，略過；其他字串=nginx -t 錯誤訊息。
-	 */
-	/** precheckConf 等 nginx -t 的秒數，逾時算 SKIPPED；測試可調短 */
+	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
 	long precheckTimeoutSeconds = 15;
 
-	public synchronized String precheckConf() {
+	/**
+	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
+	 * @return null=預檢通過；"SKIPPED"=nginxExe 未設定、無法執行、逾時或等不到校驗鎖，略過；其他字串=nginx -t 錯誤訊息。
+	 * E-538：不 synchronized。呼叫端 HttpController.saveEnable 已是 synchronized，buildConf 也自己取鎖；
+	 * 等校驗鎖時若握著 ConfService 的鎖，會讓所有 buildConf 跟著卡住。
+	 */
+	public String precheckConf() {
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
 		if (StrUtil.isEmpty(nginxExe)) {
 			return "SKIPPED";
@@ -682,7 +684,11 @@ public class ConfService {
 		}
 
 		// E-538：寫 temp 與 nginx -t 要和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
-		return NginxTestService.withTempLock(() -> precheckTempLocked(nginxExe, nginxDir, confExt));
+		// 等鎖最多 precheckTimeoutSeconds 秒；等不到視同「無法驗證」→ SKIPPED，不回滾使用者設定
+		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(nginxExe, nginxDir, confExt), () -> {
+			logger.warn("其他校驗正在執行，等待逾時({}s),略過語法預檢", precheckTimeoutSeconds);
+			return "SKIPPED";
+		});
 	}
 
 	private String precheckTempLocked(String nginxExe, String nginxDir, ConfExt confExt) {

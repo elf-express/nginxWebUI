@@ -4,7 +4,8 @@ const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 
 // E-538：三個校驗入口（checkDetail／checkBase／http 參數存檔預檢）共用一把鎖。
-// E2E 環境不一定有 nginx，這裡只確認同時送出時不會卡死、回應格式不變，
+// 這裡同時打 checkDetail 與 checkBase（E2E 環境沒設 nginxExe，存檔預檢會直接 SKIPPED，所以不打）。
+// E2E 環境不一定有 nginx，只確認同時送出時不會卡死、回應格式不變，
 // temp/nginx.conf 最後是其中一份完整內容，不會混雜。互斥順序由 JUnit 的 NginxTestLockTest 驗證。
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 const payload = (tag) => JSON.stringify({ nginxContent: b64(`events {}\nhttp { # ${tag}\n}\n`), subContent: [], subName: [] });

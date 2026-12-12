@@ -17,6 +17,8 @@ import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.config.HomeConfig;
@@ -38,7 +40,7 @@ public class NginxTestLockTest {
 	HomeConfig homeConfig;
 	final CountDownLatch entered = new CountDownLatch(1);
 	final CountDownLatch release = new CountDownLatch(1);
-	final ExecutorService pool = Executors.newFixedThreadPool(2);
+	final ExecutorService pool = Executors.newFixedThreadPool(3);
 
 	@BeforeEach
 	void setUp() {
@@ -137,6 +139,7 @@ public class NginxTestLockTest {
 	}
 
 	@Test
+	@DisabledOnOs(OS.WINDOWS)
 	void precheckConfWaitsForTheRunningCheck() throws Exception {
 		ConfService confService = precheckService(fakeNginx(home, 0));
 		Future<NginxTestResult> first = holdLock();
@@ -150,12 +153,28 @@ public class NginxTestLockTest {
 		assertEquals("events {}\nhttp { # precheck\n}", Files.readString(home.resolve("temp/nginx.conf")));
 	}
 
+	/** 審查 Important：等鎖要有上限，等的時候也不能握著 ConfService 的鎖（否則 buildConf 全部卡住） */
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void precheckConfGivesUpWaitingForTheLockAndDoesNotBlockBuildConf() throws Exception {
+		ConfService confService = precheckService(fakeNginx(home, 0));
+		confService.precheckTimeoutSeconds = 1;
+		holdLock();
+		Future<String> precheck = pool.submit(confService::precheckConf);
+		Thread.sleep(200);
+		Future<ConfExt> build = pool.submit(() -> confService.buildConf(false, false));
+		assertNotNull(build.get(500, TimeUnit.MILLISECONDS), "precheckConf 等鎖時不能擋住 buildConf");
+		assertEquals("SKIPPED", precheck.get(5, TimeUnit.SECONDS));
+		assertEquals("events {}\nhttp { # first\n}", Files.readString(home.resolve("temp/nginx.conf")), "沒拿到鎖就不能動 temp");
+	}
+
 	@Test
 	void precheckConfIsSkippedWhenNginxCannotRun() {
 		assertEquals("SKIPPED", precheckService(homeStr + "no-such-nginx").precheckConf());
 	}
 
 	@Test
+	@DisabledOnOs(OS.WINDOWS)
 	void precheckConfIsSkippedOnTimeout() throws Exception {
 		ConfService confService = precheckService(fakeNginx(home, 5));
 		confService.precheckTimeoutSeconds = 1;

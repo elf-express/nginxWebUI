@@ -1,5 +1,7 @@
 package com.cym.service;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -30,12 +32,32 @@ public class NginxTestService {
 	@Inject
 	HomeConfig homeConfig;
 
-	private static final Object TEMP_LOCK = new Object();
+	private static final ReentrantLock TEMP_LOCK = new ReentrantLock();
 
 	/** 在共用的 temp 鎖內執行：寫 temp/ 與執行 nginx -t 要一起放進來 */
 	public static <T> T withTempLock(Supplier<T> action) {
-		synchronized (TEMP_LOCK) {
+		TEMP_LOCK.lock();
+		try {
 			return action.get();
+		} finally {
+			TEMP_LOCK.unlock();
+		}
+	}
+
+	/** 同 {@link #withTempLock}，但最多等 timeoutSeconds 秒；等不到就回 onTimeout 的結果，不動 temp */
+	public static <T> T tryWithTempLock(long timeoutSeconds, Supplier<T> action, Supplier<T> onTimeout) {
+		try {
+			if (!TEMP_LOCK.tryLock(timeoutSeconds, TimeUnit.SECONDS)) {
+				return onTimeout.get();
+			}
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return onTimeout.get();
+		}
+		try {
+			return action.get();
+		} finally {
+			TEMP_LOCK.unlock();
 		}
 	}
 

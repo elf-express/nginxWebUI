@@ -30,7 +30,7 @@ class AiFixServiceTest {
 		int calls;
 
 		@Override
-		public synchronized NginxTestResult test(String exe, String dir, ConfPayload p) {
+		public NginxTestResult test(String exe, String dir, ConfPayload p) {
 			calls++;
 			return next;
 		}

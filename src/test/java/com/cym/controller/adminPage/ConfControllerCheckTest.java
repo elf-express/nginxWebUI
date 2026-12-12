@@ -27,7 +27,7 @@ class ConfControllerCheckTest {
 		ConfPayload payload;
 
 		@Override
-		public synchronized NginxTestResult test(String nginxExe, String nginxDir, ConfPayload p) {
+		public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload p) {
 			exe = nginxExe;
 			dir = nginxDir;
 			payload = p;
