@@ -60,6 +60,13 @@
 			<artifactId>solon-boot-undertow</artifactId>
 		</dependency>
 
+		<!-- SameSiteCookies 直接使用 Inet 解析可信代理 IP，版本與 Undertow 現有相依一致。 -->
+		<dependency>
+			<groupId>org.wildfly.common</groupId>
+			<artifactId>wildfly-common</artifactId>
+			<version>1.5.4.Final</version>
+		</dependency>
+
 		<dependency>
 			<groupId>org.noear</groupId>
 			<artifactId>solon-logging-logback</artifactId>
