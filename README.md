@@ -85,6 +85,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 - TLS 1.2 / 1.3 support, Let's Encrypt auto-renewal (acme.sh DNS mode)
 - Upstream load balancing with weight / backup / down settings
 - **Nginx block editor** for HTTP/TCP/UDP upstreams and Stream child blocks: paste validated raw directives, preview the generated configuration, and keep comments, formatting, and nginx variables intact. Existing form-based records remain compatible until explicitly converted.
+- **Batch input for extra parameters** — paste one directive per line; blocks such as `if (...) { ... }` or `map ... { ... }` are kept as one parameter, so the generated config passes `nginx -t`
 - **20 built-in parameter templates** (with Chinese annotations): WebSocket Proxy / Proxy Headers / Large File Upload / CORS / Rate Limit / Security Headers / GeoIP / ASN
 
 ### 📊 Observability
@@ -433,7 +434,8 @@ npm run test:fast             # E2E (headless / CI)
 
 | Tag | Highlight |
 |---|---|
-| **[v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3)** | WAF rule-tuning and WAF-event follow-up fixes + E2E stabilization |
+| **[v5.8.7](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.7)** | Batch input keeps `if { ... }` / `map { ... }` blocks as one parameter, and generated configs no longer contain stray `{;` / `} ;` (old line-by-line data fixed too); config check now creates `temp/logs/`, so `nginx -t -p temp/` passes |
+| [v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3) | WAF rule-tuning and WAF-event follow-up fixes + E2E stabilization |
 | [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | Dependency upgrades (alpine 3.25, CI actions) |
 | [v5.8.1](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.1) | 2D dashboard world map + sidebar/status display fixes |
 | [v5.8.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.0) | AI-assisted nginx config syntax fix + http map block config area |
