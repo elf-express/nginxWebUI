@@ -64,3 +64,26 @@ test('空字串與 CRLF', () => {
   const r = parseBatchParams('if ($a) {\r\nreturn 401;\r\n}\r\n');
   assert.equal(r.items[0].value, '($a) {\n    return 401;\n}');
 });
+
+// E-542：nginx 在詞首遇到 # 就是註解（行首、空白後，或緊接 ; { } 之後）；夾在詞中間的 # 是一般字元
+test('分號後緊接的 # 註解裡的大括號不計入（E-542）', () => {
+  const r = parseBatchParams('add_header X y;#{\nproxy_read_timeout 600s;');
+  assert.equal(r.unbalanced, false);
+  assert.deepEqual(r.items.map(i => i.name), ['add_header', 'proxy_read_timeout']);
+});
+
+test('{ 或 } 後緊接的 # 註解不影響區塊合併（E-542）', () => {
+  const r = parseBatchParams('if ($a) {#}\nreturn 401;\n}#{');
+  assert.equal(r.unbalanced, false);
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].name, 'if');
+});
+
+test('夾在詞中間的 # 是一般字元（E-542）', () => {
+  const r = parseBatchParams('return 200 a#b;\nif ($a) {\nset $x a#{;\n}');
+  // a#{ 的 # 在詞中間，{ 照樣計入：區塊不成對
+  assert.equal(r.unbalanced, true);
+  assert.deepEqual(parseBatchParams('return 200 a#b;').items, [{ name: 'return', value: '200 a#b' }]);
+  // ${host} 後面的 # 也在詞中間
+  assert.equal(parseBatchParams('if ($a) {\nreturn 200 ${host}#{;\n}').unbalanced, true);
+});
