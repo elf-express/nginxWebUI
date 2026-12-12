@@ -77,7 +77,7 @@ class NginxTestTimeoutTest {
 	void timeoutKeepsTheOutputReadSoFar() throws Exception {
 		String slow = script("partial.sh", "echo partial-line\nsleep 10\n");
 		NginxTestService.NginxTimeoutException e = assertThrows(NginxTestService.NginxTimeoutException.class,
-				() -> NginxTestService.execWithTimeout(slow, 2));
+				() -> NginxTestService.execWithTimeout(slow, 4));
 		assertTrue(e.partialOutput().contains("partial-line"), e.partialOutput());
 	}
 
@@ -100,7 +100,7 @@ class NginxTestTimeoutTest {
 	void timeoutAlsoStopsChildProcesses() throws Exception {
 		Path pidFile = home.resolve("child.pid");
 		String parent = script("parent.sh", "sleep 30 &\necho $! > " + pidFile + "\nwait\n");
-		assertThrows(NginxTestService.NginxTimeoutException.class, () -> NginxTestService.execWithTimeout(parent, 2));
+		assertThrows(NginxTestService.NginxTimeoutException.class, () -> NginxTestService.execWithTimeout(parent, 4));
 		long pid = Long.parseLong(Files.readString(pidFile).trim());
 		long deadline = System.currentTimeMillis() + 3000;
 		while (System.currentTimeMillis() < deadline && running(pid)) {

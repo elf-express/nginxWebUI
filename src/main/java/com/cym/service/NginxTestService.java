@@ -114,7 +114,8 @@ public class NginxTestService {
 	/**
 	 * 執行命令，回傳 stdout 與 stderr 合併的輸出；超過 timeoutSeconds 就停掉程序與子程序，丟 {@link NginxTimeoutException}。
 	 * 輸出用背景執行緒邊跑邊讀：waitFor 後才讀，輸出超過 pipe buffer 時會互相卡死。
-	 * 程序結束後最多再等剩下的時限（至少 2 秒）讀完輸出；還讀不完（子程序握著 pipe）也算逾時，讀取出錯就丟例外。
+	 * 程序結束後最多再等剩下的時限（至少 2 秒）讀完輸出；還讀不完（子程序握著 pipe）或讀取出錯也算未驗證。
+	 * 限制：主程序已結束時，留下的孤兒子程序不在 descendants() 裡，殺不到；真實 nginx -t 不會留背景程序。
 	 */
 	public static String execWithTimeout(String cmd, long timeoutSeconds) throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -146,7 +147,8 @@ public class NginxTestService {
 				throw new NginxTimeoutException(cmd, timeoutSeconds, out.toString());
 			}
 			if (readError.get() != null) {
-				throw new IllegalStateException("read nginx -t output failed: " + readError.get().getMessage(), readError.get());
+				// 讀不到輸出＝沒驗證完，和逾時一樣回「未驗證」，不當成語法錯誤
+				throw new NginxTimeoutException("nginx -t output read failed: " + readError.get().getMessage() + ": " + cmd, out.toString());
 			}
 			return out.toString();
 		} finally {
