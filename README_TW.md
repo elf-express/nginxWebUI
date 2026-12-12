@@ -207,18 +207,16 @@ java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
   --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
 ```
 
-若用 Compose，請把最後兩行加在 `docker-compose.yml` 的 `services.nginxwebui.environment.BOOT_OPTIONS` **原有區塊內**，自訂參數也要保留。另寫區塊或用覆寫檔會取代整串參數。原版 Compose 不會從 `.env` 讀取 `BOOT_OPTIONS`。以下為環境變數片段。
+**Docker Compose。** 請使用已包含 E-540 且互相匹配的 Compose 檔和映像。舊版檔案或映像可能略過設定而不報錯。請編輯部署目錄中與 `docker-compose.yml` 同層的 `.env`，重建容器後依步驟 5 驗證回應標頭和 Cookie。以下以兩台專用代理試行五分鐘，請換成實際直連來源，只有一台時只填一個 IP。
 
-```yaml
-BOOT_OPTIONS: >-
-  --spring.database.type=postgresql
-  --spring.datasource.url=jdbc:postgresql://postgres:5432/nginxwebui
-  --spring.datasource.username=nginxwebui
-  --spring.datasource.password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-  --mcp.token=${MCP_TOKEN:-}
-  --project.trustedTlsProxies=192.0.2.10
-  --project.hstsMaxAge=300
+```dotenv
+TRUSTED_TLS_PROXIES=192.0.2.10,192.0.2.11
+HSTS_MAX_AGE=300
 ```
+
+`TRUSTED_TLS_PROXIES` 未設或留空時不信任任何代理，直連 TLS 或 HTTP 開發請留空。`HSTS_MAX_AGE` 未設或留空時預設為 **31536000** 秒，請在首次 HTTPS 請求前設好試行值。填入整數秒數，`0` 清除政策，`-1` 省略標頭。
+
+Compose 直接將兩個值傳入容器環境變數 `project.trustedTlsProxies` 和 `project.hstsMaxAge`。請保留 `BOOT_OPTIONS` 原有的 PostgreSQL、MCP 和其他自訂參數。升級時，若先前設定過 `--project.trustedTlsProxies` 或 `--project.hstsMaxAge`，請先將原值移至上述兩個 `.env` 欄位，再從啟動命令和覆寫檔移除這兩個參數。環境變數可能優先於舊參數生效。即使 Compose 驗證通過，無效 IP、結尾多餘的逗號或非整數秒數仍可能阻止啟動。
 
 在部署目錄沿用原有的 profiles 和 Compose 檔。執行 `docker compose config --quiet` 驗證，避免印出機密。確認 PostgreSQL 健康且已限制後端存取後，用 `docker compose up -d --no-deps nginxwebui` 套用。只重啟容器不會更新環境變數。
 
@@ -251,7 +249,7 @@ server {
 
 #### 4. 只由一層送出 HSTS
 
-預設讓應用程式的單一標頭原樣通過。若由 nginx 管理，設定 `--project.hstsMaxAge=-1`，並且**只在上方 HTTPS 的 location 內**加入以下兩行。保留可信代理設定，才能正確加上 Secure Cookie。檢查 `add_header` 繼承規則，確保其他安全標頭仍然生效。重新載入前，在代理端用 `nginx -t -c /etc/nginx/nginx.conf` 驗證完整設定。
+預設讓應用程式的單一標頭原樣通過。若由 nginx 管理，Compose 設定 `HSTS_MAX_AGE=-1`，獨立 jar 則設定 `--project.hstsMaxAge=-1`，並且**只在上方 HTTPS 的 location 內**加入以下兩行。保留可信代理設定，才能正確加上 Secure Cookie。檢查 `add_header` 繼承規則，確保其他安全標頭仍然生效。重新載入前，在代理端用 `nginx -t -c /etc/nginx/nginx.conf` 驗證完整設定。
 
 ```nginx
 proxy_hide_header Strict-Transport-Security;

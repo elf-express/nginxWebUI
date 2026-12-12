@@ -17,6 +17,10 @@ services:
       - nginxwebui_waf:/home/nginxWebUI/crowdsec-waf  # WAF 規則調整：與 crowdsec 共用（規則目錄、自訂 appsec-config、套用結果）
     environment:
       JVM_XMX: 256m
+      # 直接傳給 Solon，避免由 entrypoint.sh 展開 BOOT_OPTIONS 時把值拆成多個參數。
+      # 管理端 TLS 代理預設不信任任何來源。HSTS 只在 HTTPS 生效，0 清除，-1 省略。
+      project.trustedTlsProxies: "${TRUSTED_TLS_PROXIES:-}"
+      project.hstsMaxAge: "${HSTS_MAX_AGE:-31536000}"
       # CrowdSec（profile security）：nginx 內的 Lua bouncer 直接問 crowdsec 容器，不經第三方 bouncer。
       # CROWDSEC_BOUNCER_KEY 留空 = 不載入 bouncer；有值時務必同時啟用 security profile（見 .env.example）。
       # 金鑰也可改走 secrets 檔（docker-compose.secrets.yml），nginxWebUI 優先讀 /run/secrets/crowdsec_bouncer_key。

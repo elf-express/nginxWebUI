@@ -204,18 +204,16 @@ java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
   --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
 ```
 
-For Compose, append the last two lines **inside the existing** `services.nginxwebui.environment.BOOT_OPTIONS` block in `docker-compose.yml`. Preserve custom arguments too. A second block or an override replaces the whole string. The stock file does not read `BOOT_OPTIONS` from `.env`. This is the environment fragment:
+**Docker Compose.** Use a matching Compose file and image containing E-540. An older file or image may silently ignore these settings. Edit the deployment `.env` next to `docker-compose.yml`, then verify the response headers and cookies in step 5 after recreating the container. For a five-minute trial behind two dedicated proxies, replace both example addresses with the actual peers (use just one for a single proxy):
 
-```yaml
-BOOT_OPTIONS: >-
-  --spring.database.type=postgresql
-  --spring.datasource.url=jdbc:postgresql://postgres:5432/nginxwebui
-  --spring.datasource.username=nginxwebui
-  --spring.datasource.password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-  --mcp.token=${MCP_TOKEN:-}
-  --project.trustedTlsProxies=192.0.2.10
-  --project.hstsMaxAge=300
+```dotenv
+TRUSTED_TLS_PROXIES=192.0.2.10,192.0.2.11
+HSTS_MAX_AGE=300
 ```
+
+An unset or empty `TRUSTED_TLS_PROXIES` trusts no proxy. Leave it empty for direct TLS or HTTP development. An unset or empty `HSTS_MAX_AGE` selects **31536000** seconds, so set the trial value before the first HTTPS request. Use integer seconds, `0` to clear or `-1` to omit.
+
+Compose passes these values directly as `project.trustedTlsProxies` and `project.hstsMaxAge` in the container environment. Preserve the existing PostgreSQL, MCP and custom `BOOT_OPTIONS` arguments. When upgrading, move any existing `--project.trustedTlsProxies` and `--project.hstsMaxAge` values to the two `.env` entries above and remove those flags from the command and overrides. The environment settings can take precedence over old flags. Invalid IPs, a trailing comma or a non-integer age can prevent startup even if Compose validation passes.
 
 In the deployment directory, keep your usual profiles and Compose files. Validate with `docker compose config --quiet` to avoid printing secrets. Once PostgreSQL is healthy and backend access is restricted, apply with `docker compose up -d --no-deps nginxwebui`. A restart alone does not reload environment changes.
 
@@ -248,7 +246,7 @@ server {
 
 #### 4. Choose one HSTS owner
 
-By default, pass the application's single header through unchanged. If nginx owns HSTS, set `--project.hstsMaxAge=-1` and add these lines **only in the HTTPS location above**. Keep trusted proxy settings for Secure cookies. Check inherited `add_header` rules so other security headers remain in effect. Validate the complete configuration with `nginx -t -c /etc/nginx/nginx.conf` on the proxy before reloading it.
+By default, pass the application's single header through unchanged. If nginx owns HSTS, set `HSTS_MAX_AGE=-1` in Compose or `--project.hstsMaxAge=-1` for the jar and add these lines **only in the HTTPS location above**. Keep trusted proxy settings for Secure cookies. Check inherited `add_header` rules so other security headers remain in effect. Validate the complete configuration with `nginx -t -c /etc/nginx/nginx.conf` on the proxy before reloading it.
 
 ```nginx
 proxy_hide_header Strict-Transport-Security;
