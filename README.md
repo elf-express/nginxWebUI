@@ -183,6 +183,16 @@ docker pull ghcr.io/elf-express/nginxwebui:latest
 
 Platform: linux/amd64 (single-arch, not multi-platform)
 
+### Management HTTPS and TLS proxies
+
+Use a dedicated management hostname. Direct TLS on Undertow adds `Secure` to the session and readable CSRF cookies, keeps `SameSite=Strict` and session `HttpOnly`, and sends `Strict-Transport-Security: max-age=31536000`. HSTS applies to every port on this hostname for one year. Use a different hostname for HTTP development. For staged rollout, start with `--project.hstsMaxAge=300` (seconds). Set it to `0` over valid HTTPS to clear a cached policy or `-1` to omit the application header.
+
+When terminating TLS at a reverse proxy with an HTTP backend, pass e.g. `--project.trustedTlsProxies=192.0.2.10,192.0.2.11` to the jar. The default trusts no proxy. Use only dedicated immediate peer addresses as Undertow sees them (comma-separated IPv4 or IPv6 literals, no DNS, zone IDs or CIDR; invalid entries prevent startup). Restrict backend access to those proxies. Never trust a shared NAT or Docker gateway that direct clients also use.
+
+On the management virtual host only, redirect HTTP to HTTPS and **overwrite** the incoming header with `proxy_set_header X-Forwarded-Proto $scheme;`. Only a single `https` value from a listed peer enables this policy over HTTP. Pass the application's HSTS header through once. If the proxy manages HSTS, hide the upstream header with `proxy_hide_header Strict-Transport-Security;` before setting its own. Leave other sites unchanged.
+
+In a multi-hop chain, the TLS terminator must overwrite the header and subsequent proxies must accept it only from authenticated or network-isolated upstreams. Using the final HTTP hop's `$scheme` loses the original protocol. After migration, clear old management cookies and sign in again. Only newly issued cookies get the new flags.
+
 ---
 
 ## CrowdSec protection

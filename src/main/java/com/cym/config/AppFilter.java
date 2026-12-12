@@ -2,6 +2,7 @@ package com.cym.config;
 
 import java.io.File;
 import java.io.UnsupportedEncodingException;
+import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -15,6 +16,7 @@ import java.util.Set;
 
 import org.noear.solon.Solon;
 import org.noear.solon.annotation.Component;
+import org.noear.solon.annotation.Init;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.core.exception.StatusException;
 import org.noear.solon.core.handle.Context;
@@ -69,6 +71,19 @@ public class AppFilter implements Filter {
 	@Inject("${solon.app.name}")
 	String projectName;
 
+	@Inject("${project.trustedTlsProxies:}")
+	String trustedTlsProxies;
+
+	@Inject("${project.hstsMaxAge:31536000}")
+	int hstsMaxAge;
+
+	private Set<InetAddress> tlsPeers = Set.of();
+
+	@Init
+	void initTransport() {
+		tlsPeers = SameSiteCookies.parseProxies(trustedTlsProxies);
+	}
+
 	@Inject
 	VersionConfig versionConfig;
 
@@ -102,7 +117,7 @@ public class AppFilter implements Filter {
 		String path = ctx.path().toLowerCase();
 
 		// session cookie 與 CSRF token cookie 一律 SameSite=Strict（E-161）
-		SameSiteCookies.install(ctx);
+		SameSiteCookies.install(ctx, tlsPeers, hstsMaxAge);
 
 		// MCP 端點:未設定 mcp.token 一律 404(opt-in,既有部署升級後行為不變);
 		// 設定了則檢查 Authorization: Bearer <token>。

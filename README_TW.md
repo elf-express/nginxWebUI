@@ -186,6 +186,16 @@ docker pull ghcr.io/elf-express/nginxwebui:latest
 
 Platform: linux/amd64（單一平台，非多架構）
 
+### 管理端 HTTPS 與 TLS 終止代理
+
+請使用獨立管理網域。直連 Undertow TLS 時，Session 和前端可讀的 CSRF Cookie 都會加上 `Secure`，保留 `SameSite=Strict` 和 Session 的 `HttpOnly`，並送出 `Strict-Transport-Security: max-age=31536000`。HSTS 對該主機名稱的所有連接埠生效一年，HTTP 開發環境請用另一個主機名稱。分階段上線可先用 `--project.hstsMaxAge=300`（秒），透過有效 HTTPS 設為 `0` 可清除瀏覽器快取的政策，設為 `-1` 則由應用程式省略此標頭。
+
+若代理終止 TLS 後以 HTTP 連回管理端，可在 jar 啟動參數加入 `--project.trustedTlsProxies=192.0.2.10,192.0.2.11`。預設不信任任何代理。只列出 Undertow 實際看到的直連代理專用 IP（IPv4 或 IPv6，以逗號分隔，不支援 DNS、介面範圍識別碼或 CIDR，無效項目會阻止啟動）。後端僅允許這些代理存取，勿信任直連用戶也會共用的 NAT 或 Docker 閘道。
+
+只在管理端虛擬主機將 HTTP 重新導向 HTTPS，並用 `proxy_set_header X-Forwarded-Proto $scheme;` **覆寫**外來標頭。HTTP 回源時，只有清單內的來源送來單一 `https` 值才啟用上述保護。請讓應用程式的 HSTS 原樣傳出一次。若由代理管理 HSTS，先用 `proxy_hide_header Strict-Transport-Security;` 隱藏上游標頭再自行設定。其他站點維持原設定。
+
+多層代理須由 TLS 終止層覆寫標頭，後續代理只接受經驗證或網路隔離的上游傳入的值。最後一層若走 HTTP，使用該層的 `$scheme` 會遺失原始協定。新屬性只套用於重新簽發的 Cookie，切換後請清除舊管理端 Cookie 並重新登入。
+
 ---
 
 ## CrowdSec 防護
