@@ -156,4 +156,27 @@ class NginxTestTimeoutTest {
 			}
 		}
 	}
+
+	@Test
+	void timeoutReturnsOnlyAfterTheProcessHasExited() throws Exception {
+		// 回來後呼叫端就放鎖；nginx 若還活著，下一次校驗會在它讀 temp/ 時改檔（PR #232 審查）
+		Path pidFile = home.resolve("main.pid");
+		String slow = script("main.sh", "echo $$ > " + pidFile + "\nexec sleep 30\n");
+		assertThrows(NginxTestService.NginxTimeoutException.class, () -> NginxTestService.execWithTimeout(slow, 4));
+		long pid = Long.parseLong(Files.readString(pidFile).trim());
+		assertFalse(running(pid), "逾時丟例外時程序必須已經結束");
+	}
+
+	@Test
+	void interruptedDestroyStillWaitsAndKeepsTheFlag() throws Exception {
+		Process p = new ProcessBuilder("sleep", "30").start();
+		Thread.currentThread().interrupt();
+		try {
+			NginxTestService.destroyTree(p);
+			assertTrue(Thread.currentThread().isInterrupted(), "中斷旗標要補回");
+		} finally {
+			Thread.interrupted();
+		}
+		assertFalse(p.isAlive(), "被中斷時也要等程序結束");
+	}
 }

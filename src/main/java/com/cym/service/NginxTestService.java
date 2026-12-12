@@ -4,11 +4,13 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -158,13 +160,57 @@ public class NginxTestService {
 		}
 	}
 
-	/** 先停子程序再停本身；程序已結束時什麼都不做 */
-	private static void destroyTree(Process process) {
+	/** 停掉程序後最多等它結束的時間；放鎖前要確定 nginx 不再讀 temp/ */
+	static final long DESTROY_WAIT_MS = 5000;
+	/** 子程序已送 SIGKILL，只短暫等它們結束（容器裡沒被回收的 zombie 會一直顯示 alive） */
+	static final long DESCENDANT_WAIT_MS = 1000;
+
+	/**
+	 * 先停子程序再停本身，並等它們真的結束才回來：呼叫端接著會放校驗鎖，
+	 * 若 nginx 還活著，下一次校驗就可能在它讀 temp/ 時刪改檔案（E-538 審查）。
+	 * 執行緒已被中斷時也照樣等，等完再補回中斷旗標。程序已結束時什麼都不做。
+	 */
+	static void destroyTree(Process process) {
+		List<ProcessHandle> descendants;
 		try {
-			process.descendants().forEach(ProcessHandle::destroyForcibly);
-		} catch (Exception ignored) {
+			descendants = process.descendants().collect(Collectors.toList());
+		} catch (Exception e) {
+			descendants = List.of();
 		}
+		descendants.forEach(ProcessHandle::destroyForcibly);
 		process.destroyForcibly();
+
+		boolean interrupted = Thread.interrupted();
+		try {
+			long deadline = System.currentTimeMillis() + DESTROY_WAIT_MS;
+			while (true) {
+				try {
+					if (!process.waitFor(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+						logger.warn("nginx -t 停不掉（{}ms 內未結束）", DESTROY_WAIT_MS);
+					}
+					break;
+				} catch (InterruptedException e) {
+					interrupted = true;
+				}
+			}
+			long kidsDeadline = System.currentTimeMillis() + DESCENDANT_WAIT_MS;
+			for (ProcessHandle kid : descendants) {
+				long left = kidsDeadline - System.currentTimeMillis();
+				if (left <= 0) {
+					break;
+				}
+				try {
+					kid.onExit().get(left, TimeUnit.MILLISECONDS);
+				} catch (InterruptedException e) {
+					interrupted = true;
+				} catch (Exception ignored) {
+				}
+			}
+		} finally {
+			if (interrupted) {
+				Thread.currentThread().interrupt();
+			}
+		}
 	}
 
 	/** nginx -t 的時限（秒）；測試可調短 */
