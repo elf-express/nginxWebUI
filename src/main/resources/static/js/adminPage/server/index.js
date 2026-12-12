@@ -877,29 +877,13 @@ function parseBatchInput() {
 		return;
 	}
 
-	var lines = text.split("\n");
-	for (var i = 0; i < lines.length; i++) {
-		var line = lines[i].trim();
-		if (line === "") continue;
-
-		// 去除行末分号
-		if (line.endsWith(";")) {
-			line = line.substring(0, line.length - 1).trim();
-		}
-
-		// 按第一个空格拆分 name 和 value
-		var name = "";
-		var value = "";
-		var spaceIndex = line.indexOf(" ");
-		if (spaceIndex > 0) {
-			name = line.substring(0, spaceIndex);
-			value = line.substring(spaceIndex + 1).trim();
-		} else {
-			name = line;
-			value = "";
-		}
-
-		addParamWithValue(name, value);
+	// E-535：大括號區塊（if { ... }）合併成一筆參數，解析規則見 common/batchParamParser.js
+	var parsed = parseBatchParams(text);
+	if (parsed.unbalanced) {
+		layer.msg(serverStr.batchInputUnbalanced);
+	}
+	for (var i = 0; i < parsed.items.length; i++) {
+		addParamWithValue(parsed.items[i].name, parsed.items[i].value);
 	}
 
 	closeBatchInput();

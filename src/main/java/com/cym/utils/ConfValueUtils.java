@@ -25,6 +25,22 @@ public class ConfValueUtils {
 		return value.substring(0, end).trim();
 	}
 
+	/**
+	 * 組出一行參數：「名稱 值」。值先去掉結尾分號；值為空時只回名稱，不留尾端空白。
+	 * E-535：逐行存的 "}"（值為空）過去組成 "} " 再補分號變 "} ;"，躲過 handleConf 的 "};" 處理。
+	 */
+	public static String buildParamLine(String name, String value) {
+		String n = name == null ? "" : name.trim();
+		String v = stripTrailingSemicolons(value);
+		if (n.isEmpty()) {
+			return v;
+		}
+		if (v.isEmpty()) {
+			return n;
+		}
+		return n + " " + v;
+	}
+
 	/** server_name 去頭尾空白，中間連續空白壓成單一空格；null 回空字串 */
 	public static String normalizeServerName(String serverName) {
 		if (serverName == null) {

@@ -26,6 +26,7 @@ import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.utils.BaseController;
+import com.cym.utils.ConfValueUtils;
 import com.cym.utils.JarUtil;
 import com.cym.utils.JsonResult;
 import com.cym.utils.RawBlockRenderer;
@@ -126,7 +127,7 @@ public class MainController extends BaseController {
 					rawMaps.put(marker, rendered);
 					ngxParam.addValue(marker);
 				} else {
-					ngxParam.addValue(http.getName().trim() + " " + http.getValue().trim());
+					ngxParam.addValue(ConfValueUtils.buildParamLine(http.getName(), http.getValue()));
 				}
 				ngxBlock.addEntry(ngxParam);
 			}
