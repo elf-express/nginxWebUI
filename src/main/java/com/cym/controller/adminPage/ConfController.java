@@ -167,14 +167,19 @@ public class ConfController extends BaseController {
 		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
 		settingService.set("nginxDir", nginxDir);
 
-		String rs = null;
-		String cmd = null;
-
 		ConfExt confExt = confService.buildConf(false, true);
 
 		String nginxContent = confExt.getConf();
 		List<String> subContent = confExt.getFileList().stream().map(ConfFile::getConf).collect(Collectors.toList());
 		List<String> subName = confExt.getFileList().stream().map(ConfFile::getName).collect(Collectors.toList());
+
+		// E-538：寫 temp 與 nginx -t 和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
+		return NginxTestService.withTempLock(() -> checkBaseLocked(nginxExe, nginxDir, nginxContent, subContent, subName));
+	}
+
+	private JsonResult checkBaseLocked(String nginxExe, String nginxDir, String nginxContent, List<String> subContent, List<String> subName) {
+		String rs = null;
+		String cmd = null;
 
 		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
 

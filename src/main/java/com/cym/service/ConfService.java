@@ -664,6 +664,9 @@ public class ConfService {
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
 	 * @return null=預檢通過；"SKIPPED"=nginxExe 未設定，略過；其他字串=nginx -t 錯誤訊息。
 	 */
+	/** precheckConf 等 nginx -t 的秒數，逾時算 SKIPPED；測試可調短 */
+	long precheckTimeoutSeconds = 15;
+
 	public synchronized String precheckConf() {
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
 		if (StrUtil.isEmpty(nginxExe)) {
@@ -678,6 +681,11 @@ public class ConfService {
 			return "buildConf failed";
 		}
 
+		// E-538：寫 temp 與 nginx -t 要和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
+		return NginxTestService.withTempLock(() -> precheckTempLocked(nginxExe, nginxDir, confExt));
+	}
+
+	private String precheckTempLocked(String nginxExe, String nginxDir, ConfExt confExt) {
 		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
@@ -706,9 +714,9 @@ public class ConfService {
 			});
 			reader.setDaemon(true);
 			reader.start();
-			if (!process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
+			if (!process.waitFor(precheckTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
 				process.destroyForcibly();
-				logger.warn("nginx -t 逾時(15s),略過語法預檢: {}", cmd);
+				logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
 				return "SKIPPED";
 			}
 			reader.join(2000);

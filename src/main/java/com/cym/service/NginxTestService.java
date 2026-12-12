@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -14,7 +15,12 @@ import com.cym.ext.NginxTestResult;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 
-/** 把設定寫到 {home}temp/ 再執行 nginx -t；temp 目錄共用，所以同一時間只跑一個 */
+/**
+ * 把設定寫到 {home}temp/ 再執行 nginx -t；temp 目錄共用，所以同一時間只跑一個。
+ * E-538：所有寫 temp 再跑 nginx -t 的入口（本類別、ConfService.precheckConf、ConfController.checkBase）
+ * 都要包在 {@link #withTempLock}，鎖住「寫入＋執行」整段。
+ * 鎖的順序：先做完 buildConf（ConfService 的 synchronized），才取這把鎖；鎖內不得呼叫 buildConf。
+ */
 @Component
 public class NginxTestService {
 	private static final Logger logger = LoggerFactory.getLogger(NginxTestService.class);
@@ -24,10 +30,23 @@ public class NginxTestService {
 	@Inject
 	HomeConfig homeConfig;
 
+	private static final Object TEMP_LOCK = new Object();
+
+	/** 在共用的 temp 鎖內執行：寫 temp/ 與執行 nginx -t 要一起放進來 */
+	public static <T> T withTempLock(Supplier<T> action) {
+		synchronized (TEMP_LOCK) {
+			return action.get();
+		}
+	}
+
 	/** 執行命令並回傳輸出；測試可替換 */
 	Function<String, String> exec = cmd -> RuntimeUtil.execForStr(cmd);
 
-	public synchronized NginxTestResult test(String nginxExe, String nginxDir, ConfPayload payload) {
+	public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload payload) {
+		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload));
+	}
+
+	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
 		String fileTemp = confService.writeTempConf(homeConfig.home, payload.nginxContent(), payload.subContent(), payload.subName());
 
 		String cmd = nginxExe + " -t -c " + fileTemp;
