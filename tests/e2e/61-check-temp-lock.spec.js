@@ -39,7 +39,7 @@ test('同時送出多個校驗請求都會回應，temp 內容完整（E-538）'
   expect(fs.statSync(path.join(TEST_DATA_DIR, 'temp', 'logs')).isDirectory()).toBe(true);
 });
 
-// E-538：nginx -t 卡住時，15 秒後停掉並回報「逾時」，不當成語法錯誤，也不提供 AI 修正；鎖要放開。
+// E-538：nginx -t 卡住時，到時限（E2E 用系統屬性縮成 10 秒）停掉並回報「逾時」，不當成語法錯誤，也不提供 AI 修正；鎖要放開。
 test('nginx -t 卡住時逾時並回報，下一次校驗不受影響（E-538）', async ({ page }) => {
   test.skip(process.platform === 'win32', '假 nginx 用 sh 腳本');
   test.setTimeout(60000);
@@ -59,8 +59,8 @@ test('nginx -t 卡住時逾時並回報，下一次校驗不受影響（E-538）
   expect(json.obj.passed).toBe(false);
   expect(json.obj.timedOut).toBe(true);
   expect(json.obj.html).toMatch(/nginx -t (執行逾時|执行超时|timed out)/);
-  expect(elapsed).toBeGreaterThan(10000);
-  expect(elapsed).toBeLessThan(30000);
+  expect(elapsed).toBeGreaterThan(8000);
+  expect(elapsed).toBeLessThan(25000);
 
   const next = await (await csrfPost(page, '/adminPage/conf/checkDetail', { form: { nginxExe: fast, nginxDir: '', json: payload('e538-fast') } })).json();
   expect(next.obj.passed).toBe(true);

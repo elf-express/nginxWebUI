@@ -161,7 +161,7 @@ public class ConfController extends BaseController {
 	 * @return
 	 */
 	/** checkBase 的 nginx -t 時限（秒）；測試可調短 */
-	long checkTimeoutSeconds = NginxTestService.DEFAULT_TIMEOUT_SECONDS;
+	long checkTimeoutSeconds = NginxTestService.checkTimeoutSeconds();
 
 	@Mapping(value = "checkBase")
 	public JsonResult checkBase() {
@@ -196,8 +196,9 @@ public class ConfController extends BaseController {
 			logger.warn(e.getMessage());
 			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
 		} catch (InterruptedException e) {
+			// 中斷代表沒驗證完，和逾時一樣回「未驗證」，不當成語法錯誤
 			Thread.currentThread().interrupt();
-			rs = String.valueOf(e.getMessage());
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			rs = String.valueOf(e.getMessage()).replace("\n", "<br>");

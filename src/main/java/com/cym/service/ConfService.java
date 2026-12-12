@@ -661,7 +661,7 @@ public class ConfService {
 	}
 
 	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
-	long precheckTimeoutSeconds = NginxTestService.DEFAULT_TIMEOUT_SECONDS;
+	long precheckTimeoutSeconds = NginxTestService.precheckTimeoutSeconds();
 
 	/**
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
