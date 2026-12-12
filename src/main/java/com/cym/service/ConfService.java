@@ -137,7 +137,7 @@ public class ConfService {
 					continue; // 跳過，由自動偵測處理
 				}
 				NgxParam ngxParam = new NgxParam();
-				ngxParam.addValue(basic.getName().trim() + " " + basic.getValue().trim());
+				ngxParam.addValue(ConfValueUtils.buildParamLine(basic.getName(), basic.getValue()));
 				ngxConfig.addEntry(ngxParam);
 			}
 
@@ -408,7 +408,7 @@ public class ConfService {
 					continue;
 				}
 				ngxParam = new NgxParam();
-				ngxParam.addValue(stream.getName() + " " + stream.getValue());
+				ngxParam.addValue(ConfValueUtils.buildParamLine(stream.getName(), stream.getValue()));
 				ngxBlockStream.addEntry(ngxParam);
 
 				hasStream = true;

@@ -19,7 +19,7 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   let page;
   let baseURL;
   const serverIds = [];
-  let httpId = null;
+  const httpIds = [];
   let originalDecompose = null;
 
   async function post(path, form) {
@@ -69,8 +69,8 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
       for (const id of serverIds) {
         await csrfPost(page, baseURL + '/adminPage/server/del', { form: { id } });
       }
-      if (httpId) {
-        await csrfPost(page, baseURL + '/adminPage/http/del', { form: { id: httpId } });
+      for (const id of httpIds) {
+        await csrfPost(page, baseURL + '/adminPage/http/del', { form: { id } });
       }
       if (originalDecompose !== null) {
         await csrfPost(page, baseURL + '/adminPage/conf/decompose', { form: { decompose: originalDecompose } });
@@ -150,12 +150,58 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     const html = await page.content();
     const idMatch = /<tr[^>]*>(?:(?!<\/tr>)[\s\S])*\$e535_conn(?:(?!<\/tr>)[\s\S])*?del\('([^']+)'\)/.exec(html);
     expect(idMatch, 'http map row').toBeTruthy();
-    httpId = idMatch[1];
+    httpIds.push(idMatch[1]);
 
     const loaded = await post('/adminPage/conf/loadConf');
     expect(loaded.success).toBe(true);
     expectCleanConf(loaded.obj.conf);
     expect(loaded.obj.conf).toContain('map $http_upgrade $e535_conn {');
     expect(loaded.obj.conf).toMatch(/map \$http_upgrade \$e535_conn \{\n\s+default upgrade;\n\s+'' close;\n\s+\}/);
+  });
+
+  test('http 預覽同樣不含多餘分號', async () => {
+    const preview = await post('/adminPage/main/preview', { type: 'http' });
+    expect(preview.success).toBe(true);
+    expectCleanConf(preview.obj);
+    expect(preview.obj).toMatch(/map \$http_upgrade \$e535_conn \{\n\s+default upgrade;/);
+  });
+
+  test('http 批量輸入大括號不成對時不送出、提示並保留對話框', async () => {
+    await page.goto('/adminPage/http');
+    await page.waitForSelector('table');
+    let posted = 0;
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/http/addOver') posted++; });
+    await page.evaluate(() => showBatchInput());
+    await page.locator('#batchInputText').fill('map $a $e535_bad {\ndefault 0;');
+    await page.evaluate(() => parseBatchInput());
+    await expect(page.locator('.layui-layer-msg')).toContainText(/大括號不成對|大括号不成对|Unbalanced braces/);
+    await expect(page.locator('#batchInputText')).toBeVisible();
+    expect(posted).toBe(0);
+  });
+
+  test('http 已逐行存成多筆的舊資料，產生設定與預覽都正確', async () => {
+    const rows = [
+      { name: 'map', value: '$http_x_e535 $e535_legacy {' },
+      { name: 'default', value: '0' },
+      { name: '}', value: '' },
+    ];
+    const httpRowIds = async () => {
+      const html = await (await page.request.get(baseURL + '/adminPage/http')).text();
+      return new Set([...html.matchAll(/del\('([^']+)'\)/g)].map((m) => m[1]));
+    };
+    const before = await httpRowIds();
+    for (const row of rows) {
+      expect((await post('/adminPage/http/addOver', { ...row, enable: 'true' })).success).toBe(true);
+    }
+    for (const id of await httpRowIds()) {
+      if (!before.has(id)) httpIds.push(id);
+    }
+    expect(httpIds.length).toBeGreaterThanOrEqual(4);
+    const loaded = await post('/adminPage/conf/loadConf');
+    expectCleanConf(loaded.obj.conf);
+    expect(loaded.obj.conf).toMatch(/map \$http_x_e535 \$e535_legacy \{\n\s+default 0;\n\s+\}/);
+    const preview = await post('/adminPage/main/preview', { type: 'http' });
+    expectCleanConf(preview.obj);
+    expect(preview.obj).toMatch(/map \$http_x_e535 \$e535_legacy \{\n\s+default 0;\n\s+\}/);
   });
 });

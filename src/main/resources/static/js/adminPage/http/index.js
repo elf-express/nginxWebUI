@@ -103,7 +103,9 @@ function parseBatchInput() {
 	// E-535：大括號區塊（map { ... }）合併成一筆參數，解析規則見 common/batchParamParser.js
 	var parsed = parseBatchParams(text);
 	if (parsed.unbalanced) {
+		// http 頁會直接存檔並重新載入，不成對時不送出，留在對話框讓使用者修正
 		layer.msg(serverStr.batchInputUnbalanced);
+		return;
 	}
 	var items = parsed.items;
 
