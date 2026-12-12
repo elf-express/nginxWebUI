@@ -170,16 +170,13 @@ public class ConfController extends BaseController {
 		String rs = null;
 		String cmd = null;
 
-		FileUtil.del(homeConfig.home + "temp");
-		String fileTemp = homeConfig.home + "temp/nginx.conf";
-
 		ConfExt confExt = confService.buildConf(false, true);
 
 		String nginxContent = confExt.getConf();
 		List<String> subContent = confExt.getFileList().stream().map(ConfFile::getConf).collect(Collectors.toList());
 		List<String> subName = confExt.getFileList().stream().map(ConfFile::getName).collect(Collectors.toList());
 
-		confService.replace(fileTemp, nginxContent, subContent, subName, false, null);
+		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
 
 		try {
 			cmd = nginxExe + " -t -c " + fileTemp;

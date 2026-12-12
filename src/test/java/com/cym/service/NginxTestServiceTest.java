@@ -67,6 +67,17 @@ class NginxTestServiceTest {
 		assertEquals("server { listen 80; }", Files.readString(home.resolve("temp/conf.d/a.conf")));
 	}
 
+	/** E-537：temp 每次重建；建 logs/，帶 -p temp/ 時 nginx 才開得了預設的 logs/error.log */
+	@Test
+	void createsLogsDirInTempForPrefixRelativeErrorLog() throws Exception {
+		reply("test is successful");
+		Files.createDirectories(home.resolve("temp/logs"));
+		Files.writeString(home.resolve("temp/logs/stale.log"), "old");
+		service.test("nginx", homeStr + "temp/", new ConfPayload("http {}", List.of(), List.of()));
+		assertTrue(Files.isDirectory(home.resolve("temp/logs")));
+		assertFalse(Files.exists(home.resolve("temp/logs/stale.log")), "temp 仍要整個重建");
+	}
+
 	@Test
 	void execFailureBecomesAFailedResult() {
 		service.exec = cmd -> {

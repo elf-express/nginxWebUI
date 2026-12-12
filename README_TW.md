@@ -85,6 +85,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 - TLS 1.2 / 1.3 支援、Let's Encrypt 自動續簽（acme.sh DNS 模式）
 - 上游負載均衡（upstream）含 weight / backup / down 設定
 - **nginx 區塊編輯器**支援 HTTP/TCP/UDP upstream 與 Stream 子區塊：貼上並驗證原始指令、預覽產生的設定，保留註解、排版與 nginx 變數；既有表單資料仍可照常使用，需明確轉換後才會改用區塊模式。
+- **額外參數批量輸入** — 每行貼一條指令；`if (...) { ... }`、`map ... { ... }` 這類區塊會合併成一筆參數，產生的設定可通過 `nginx -t`
 - **20 個內建參數模板**（含中文註解）：WebSocket Proxy / Proxy Headers / Large File Upload / CORS / Rate Limit / Security Headers / GeoIP / ASN
 
 ### 📊 觀測性
@@ -411,7 +412,8 @@ npm run test:fast             # 跑 E2E（headless / CI）
 
 | Tag | 主軸 |
 |---|---|
-| **[v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3)** | WAF 規則調整與 WAF 事件後續修正＋E2E 穩定化 |
+| **[v5.8.7](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.7)** | 批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，產生的設定不再多出 `{;`、`} ;`（舊的逐行資料也一併修正）；校驗時建立 `temp/logs/`，`nginx -t -p temp/` 可通過 |
+| [v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3) | WAF 規則調整與 WAF 事件後續修正＋E2E 穩定化 |
 | [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | 依賴升級（alpine 3.25、CI actions）|
 | [v5.8.1](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.1) | Dashboard 2D 世界地圖＋側邊欄／狀態頁顯示修正 |
 | [v5.8.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.0) | AI 協助修正 nginx 設定語法＋http map 區塊設定區 |

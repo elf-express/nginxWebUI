@@ -678,16 +678,14 @@ public class ConfService {
 			return "buildConf failed";
 		}
 
-		// 寫臨時檔（與 ConfController.check 同路徑/同 replace 流程，isReplace=false 不備份）
-		FileUtil.del(homeConfig.home + "temp");
-		String fileTemp = homeConfig.home + "temp/nginx.conf";
+		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
 		for (ConfFile cf : confExt.getFileList()) {
 			subContent.add(cf.getConf());
 			subName.add(cf.getName());
 		}
-		replace(fileTemp, confExt.getConf(), subContent, subName, false, null);
+		String fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
 
 		String cmd = nginxExe + " -t -c " + fileTemp;
 		if (StrUtil.isNotEmpty(nginxDir)) {
@@ -1800,6 +1798,18 @@ public class ConfService {
 	private String buildStr(List<String> strs) {
 
 		return StrUtil.join("\n", strs);
+	}
+
+	/**
+	 * 把設定寫到 {home}temp/ 供 nginx -t 驗證，回傳主檔路徑。temp 每次整個重建。
+	 * E-537：一併建立 temp/logs/，帶 -p temp/ 驗證時 nginx 才開得了預設的 logs/error.log。
+	 */
+	public String writeTempConf(String home, String nginxContent, List<String> subContent, List<String> subName) {
+		FileUtil.del(home + "temp");
+		String fileTemp = home + "temp/nginx.conf";
+		replace(fileTemp, nginxContent, subContent, subName, false, null);
+		FileUtil.mkdir(home + "temp/logs");
+		return fileTemp;
 	}
 
 	public void replace(String nginxPath, String nginxContent, List<String> subContent, List<String> subName, Boolean isReplace, String adminName) {
