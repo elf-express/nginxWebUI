@@ -121,6 +121,7 @@ public class NginxTestService {
 	 */
 	public static String execWithTimeout(String cmd, long timeoutSeconds) throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+		// hutool RuntimeUtil.exec 以 redirectErrorStream(true) 啟動：stderr（nginx -t 的結果都寫在這裡）已併入 getInputStream
 		Process process = RuntimeUtil.exec(cmd);
 		StringBuffer out = new StringBuffer();
 		AtomicReference<IOException> readError = new AtomicReference<>();
@@ -186,6 +187,8 @@ public class NginxTestService {
 			while (true) {
 				try {
 					if (!process.waitFor(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+						// 已送 SIGKILL 仍未結束，代表卡在核心 I/O；它醒來就會被殺掉，不會再執行使用者程式碼去讀 temp/。
+						// 不無限期握鎖：那樣所有校驗又會一起卡住，正是時限要解決的問題。
 						logger.warn("nginx -t 停不掉（{}ms 內未結束）", DESTROY_WAIT_MS);
 					}
 					break;

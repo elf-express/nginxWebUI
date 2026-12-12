@@ -169,7 +169,7 @@ class NginxTestTimeoutTest {
 
 	@Test
 	void interruptedDestroyStillWaitsAndKeepsTheFlag() throws Exception {
-		Process p = new ProcessBuilder("sleep", "30").start();
+		Process p = new ProcessBuilder("/bin/sleep", "30").start();
 		Thread.currentThread().interrupt();
 		try {
 			NginxTestService.destroyTree(p);
