@@ -11,7 +11,6 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.ConfPayload;
 import com.cym.ext.NginxTestResult;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 
@@ -29,9 +28,7 @@ public class NginxTestService {
 	Function<String, String> exec = cmd -> RuntimeUtil.execForStr(cmd);
 
 	public synchronized NginxTestResult test(String nginxExe, String nginxDir, ConfPayload payload) {
-		FileUtil.del(homeConfig.home + "temp");
-		String fileTemp = homeConfig.home + "temp/nginx.conf";
-		confService.replace(fileTemp, payload.nginxContent(), payload.subContent(), payload.subName(), false, null);
+		String fileTemp = confService.writeTempConf(homeConfig.home, payload.nginxContent(), payload.subContent(), payload.subName());
 
 		String cmd = nginxExe + " -t -c " + fileTemp;
 		if (StrUtil.isNotEmpty(nginxDir)) {
