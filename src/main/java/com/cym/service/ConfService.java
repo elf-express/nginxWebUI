@@ -678,7 +678,7 @@ public class ConfService {
 			return "buildConf failed";
 		}
 
-		// 寫臨時檔（與 ConfController.check 同路徑/同 replace 流程，isReplace=false 不備份）
+		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
 		for (ConfFile cf : confExt.getFileList()) {
