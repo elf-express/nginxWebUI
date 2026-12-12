@@ -27,7 +27,7 @@ class ConfControllerCheckTest {
 		ConfPayload payload;
 
 		@Override
-		public synchronized NginxTestResult test(String nginxExe, String nginxDir, ConfPayload p) {
+		public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload p) {
 			exe = nginxExe;
 			dir = nginxDir;
 			payload = p;
@@ -70,6 +70,16 @@ class ConfControllerCheckTest {
 		assertEquals("gzp on;", stub.payload.nginxContent());
 		assertEquals("nginx", stub.exe);
 		assertEquals("/etc/nginx", stub.dir);
+	}
+
+	@Test
+	void checkDetailReportsTimeoutInsteadOfSyntaxFailure() {
+		stub.next = new NginxTestResult(false, "nginx -t -c /h/temp/nginx.conf", "", true);
+		Map<?, ?> obj = (Map<?, ?>) controller.checkDetail(null, "nginx", "", json("http {}")).getObj();
+		assertEquals(Boolean.FALSE, obj.get("passed"));
+		assertEquals(Boolean.TRUE, obj.get("timedOut"));
+		assertTrue(((String) obj.get("html")).contains(m.get("confStr.verifyTimeout")));
+		assertFalse(((String) obj.get("html")).contains(m.get("confStr.verifyFail")));
 	}
 
 	@Test

@@ -160,6 +160,9 @@ public class ConfController extends BaseController {
 	 * @param nginxDir
 	 * @return
 	 */
+	/** checkBase 的 nginx -t 時限（秒）；測試可調短 */
+	long checkTimeoutSeconds = NginxTestService.checkTimeoutSeconds();
+
 	@Mapping(value = "checkBase")
 	public JsonResult checkBase() {
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
@@ -167,14 +170,19 @@ public class ConfController extends BaseController {
 		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
 		settingService.set("nginxDir", nginxDir);
 
-		String rs = null;
-		String cmd = null;
-
 		ConfExt confExt = confService.buildConf(false, true);
 
 		String nginxContent = confExt.getConf();
 		List<String> subContent = confExt.getFileList().stream().map(ConfFile::getConf).collect(Collectors.toList());
 		List<String> subName = confExt.getFileList().stream().map(ConfFile::getName).collect(Collectors.toList());
+
+		// E-538：寫 temp 與 nginx -t 和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
+		return NginxTestService.withTempLock(() -> checkBaseLocked(nginxExe, nginxDir, nginxContent, subContent, subName));
+	}
+
+	private JsonResult checkBaseLocked(String nginxExe, String nginxDir, String nginxContent, List<String> subContent, List<String> subName) {
+		String rs = null;
+		String cmd = null;
 
 		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
 
@@ -183,10 +191,17 @@ public class ConfController extends BaseController {
 			if (StrUtil.isNotEmpty(nginxDir)) {
 				cmd += " -p " + nginxDir;
 			}
-			rs = RuntimeUtil.execForStr(cmd);
+			rs = NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+		} catch (NginxTestService.NginxTimeoutException e) {
+			logger.warn(e.getMessage());
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
+		} catch (InterruptedException e) {
+			// 中斷代表沒驗證完，和逾時一樣回「未驗證」，不當成語法錯誤
+			Thread.currentThread().interrupt();
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = e.getMessage().replace("\n", "<br>");
+			rs = String.valueOf(e.getMessage()).replace("\n", "<br>");
 		}
 
 		cmd = "<span class='blue'>" + cmd + "</span>";
@@ -218,6 +233,7 @@ public class ConfController extends BaseController {
 		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
 		Map<String, Object> map = new HashMap<>();
 		map.put("passed", result.passed());
+		map.put("timedOut", result.timedOut());
 		map.put("html", checkHtml(result));
 		return renderSuccess(map);
 	}
@@ -236,7 +252,7 @@ public class ConfController extends BaseController {
 
 	String checkHtml(NginxTestResult result) {
 		String cmd = "<span class='blue'>" + result.cmd() + "</span>";
-		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : "confStr.verifyFail");
+		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : result.timedOut() ? "confStr.verifyTimeout" : "confStr.verifyFail");
 		return cmd + "<br>" + verdict + "<br>" + result.output().replace("\n", "<br>");
 	}
 

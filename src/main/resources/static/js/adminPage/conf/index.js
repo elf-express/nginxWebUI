@@ -255,7 +255,8 @@ function check() {
 				return;
 			}
 			closeLoad();
-			var showAi = !data.obj.passed && aiFixAvailable();
+			// 逾時表示沒驗證完，不是語法錯誤，不提供 AI 修正（E-538）
+			var showAi = !data.obj.passed && !data.obj.timedOut && aiFixAvailable();
 			var content = parseNginxErrors(data.obj.html);
 			if (showAi) {
 				content += '<div style="margin-top:10px;"><button type="button" class="layui-btn layui-btn-sm layui-btn-normal" id="aiFixBtn">' + aiStr.fixButton + '</button></div>';

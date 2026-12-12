@@ -660,11 +660,16 @@ public class ConfService {
 		return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$' || ch == '-';
 	}
 
+	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
+	long precheckTimeoutSeconds = NginxTestService.precheckTimeoutSeconds();
+
 	/**
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
-	 * @return null=預檢通過；"SKIPPED"=nginxExe 未設定，略過；其他字串=nginx -t 錯誤訊息。
+	 * @return null=預檢通過；"SKIPPED"=nginxExe 未設定、無法執行、逾時或等不到校驗鎖，略過；其他字串=nginx -t 錯誤訊息。
+	 * E-538：不 synchronized。呼叫端 HttpController.saveEnable 已是 synchronized，buildConf 也自己取鎖；
+	 * 等校驗鎖時若握著 ConfService 的鎖，會讓所有 buildConf 跟著卡住。
 	 */
-	public synchronized String precheckConf() {
+	public String precheckConf() {
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
 		if (StrUtil.isEmpty(nginxExe)) {
 			return "SKIPPED";
@@ -678,6 +683,15 @@ public class ConfService {
 			return "buildConf failed";
 		}
 
+		// E-538：寫 temp 與 nginx -t 要和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
+		// 等鎖最多 precheckTimeoutSeconds 秒；等不到視同「無法驗證」→ SKIPPED，不回滾使用者設定
+		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(nginxExe, nginxDir, confExt), () -> {
+			logger.warn("其他校驗正在執行，等待逾時({}s),略過語法預檢", precheckTimeoutSeconds);
+			return "SKIPPED";
+		});
+	}
+
+	private String precheckTempLocked(String nginxExe, String nginxDir, ConfExt confExt) {
 		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
@@ -693,26 +707,13 @@ public class ConfService {
 		}
 		// 「無法驗證」≠「驗證失敗」:nginx 跑不起來(binary 不存在/無權限)或逾時一律 SKIPPED,
 		// 不能因此 rollback 使用者設定 — 否則 nginx 異常環境下所有儲存永久被駁回(死鎖)。
-		// 輸出用背景執行緒邊跑邊讀:waitFor 後才讀在輸出超過 pipe buffer 時會互相卡死。
+		// 執行與逾時共用 NginxTestService.execWithTimeout（E-538）。
 		String rs;
 		try {
-			Process process = RuntimeUtil.exec(cmd);
-			StringBuilder out = new StringBuilder();
-			Thread reader = new Thread(() -> {
-				try {
-					out.append(cn.hutool.core.io.IoUtil.readUtf8(process.getInputStream()));
-				} catch (Exception ignored) {
-				}
-			});
-			reader.setDaemon(true);
-			reader.start();
-			if (!process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) {
-				process.destroyForcibly();
-				logger.warn("nginx -t 逾時(15s),略過語法預檢: {}", cmd);
-				return "SKIPPED";
-			}
-			reader.join(2000);
-			rs = out.toString();
+			rs = NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+		} catch (NginxTestService.NginxTimeoutException e) {
+			logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
+			return "SKIPPED";
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			logger.warn("nginx 預檢被中斷,略過語法預檢");

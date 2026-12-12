@@ -92,6 +92,8 @@ async function startApp() {
     '-Dfile.encoding=UTF-8',
     // GeoIP 資料庫目錄指到測試資料夾：不讀也不寫本機 /etc/nginx/geoip，E2E 一律在「沒有 mmdb」的環境跑
     `-Dgeoip.dir=${TEST_DATA_DIR}/geoip/`,
+    // E-538：nginx -t 時限預設 60 秒，E2E 縮成 10 秒，逾時測試才不用等一分鐘
+    '-Dnginxwebui.nginxTestTimeoutSeconds=10',
     JAR_PATH,
     `--server.port=${TEST_PORT}`,
     `--project.home=${TEST_DATA_DIR}/`,

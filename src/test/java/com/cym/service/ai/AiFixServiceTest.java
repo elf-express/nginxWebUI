@@ -30,7 +30,7 @@ class AiFixServiceTest {
 		int calls;
 
 		@Override
-		public synchronized NginxTestResult test(String exe, String dir, ConfPayload p) {
+		public NginxTestResult test(String exe, String dir, ConfPayload p) {
 			calls++;
 			return next;
 		}
@@ -126,6 +126,13 @@ class AiFixServiceTest {
 		assertEquals(AiException.Code.NGINX_NOT_SET, assertThrows(AiException.class, () -> service.fix(main("x"), false)).code());
 		assertEquals(0, nginx.calls);
 		assertEquals(0, docs.ensureCalls);
+		assertTrue(client.calls.isEmpty());
+	}
+
+	@Test
+	void nginxTimeoutIsReportedWithoutCallingAi() {
+		nginx.next = new NginxTestResult(false, "nginx -t", "", true);
+		assertEquals(AiException.Code.NGINX_TIMEOUT, assertThrows(AiException.class, () -> service.fix(main("x"), false)).code());
 		assertTrue(client.calls.isEmpty());
 	}
 

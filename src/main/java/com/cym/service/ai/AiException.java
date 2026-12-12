@@ -3,7 +3,7 @@ package com.cym.service.ai;
 /** AI 修正流程的錯誤。message 只含錯誤碼與 HTTP 狀態，不含金鑰與設定內容 */
 public class AiException extends Exception {
 	public enum Code {
-		NOT_CONFIGURED, NGINX_NOT_SET, UNREACHABLE, TIMEOUT, HTTP_STATUS, BAD_RESPONSE, BAD_REPLY, SOURCE_CHANGED, NOT_WRITABLE
+		NOT_CONFIGURED, NGINX_NOT_SET, NGINX_TIMEOUT, UNREACHABLE, TIMEOUT, HTTP_STATUS, BAD_RESPONSE, BAD_REPLY, SOURCE_CHANGED, NOT_WRITABLE
 	}
 
 	private final Code code;
