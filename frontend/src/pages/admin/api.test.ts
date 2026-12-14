@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { fetchAi, fetchPage, resetLogo, saveAi, testAi, uploadLogo } from './api'
+import {
+  changePass, fetchAi, fetchDetail, fetchGroupTree, fetchPage, removeAdmins,
+  resetLogo, saveAdmin, saveAi, testAi, testAuth, uploadLogo,
+} from './api'
 
 const request = vi.fn()
 
@@ -38,4 +41,35 @@ it('uses POST for reset and the AI endpoints', async () => {
   expect(Object.fromEntries(request.mock.calls[2][1].body)).toEqual({
     baseUrl: 'http://localhost/v1', model: 'model', apiKey: '', timeoutSeconds: '', clearApiKey: 'false',
   })
+})
+
+it('uses GET for account details and remote permissions', async () => {
+  await fetchDetail('a')
+  await fetchGroupTree()
+  expect(request).toHaveBeenNthCalledWith(1, '/adminPage/admin/detail?id=a', expect.objectContaining({ method: 'GET' }))
+  expect(request).toHaveBeenNthCalledWith(2, '/adminPage/admin/getGroupTree', expect.objectContaining({ method: 'GET' }))
+})
+
+it('uses POST for account writes and only sends selected groups for limited admins', async () => {
+  const form = { id: 'a', name: 'name', api: false, parentId: ['one', 'two'] }
+  await saveAdmin({ ...form, type: 1 })
+  await saveAdmin({ ...form, type: 0 })
+  await changePass('a', '', true)
+  await removeAdmins(['a', 'b'])
+  const actual = request.mock.calls.map(([url, init]) => [url, init.method, Object.fromEntries(init.body)])
+  expect(actual).toEqual([
+    ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '1', parentId: 'one,two' }],
+    ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '0', parentId: '' }],
+    ['/adminPage/admin/changePassOver', 'POST', { id: 'a', pass: '', auth: 'true' }],
+    ['/adminPage/admin/del', 'POST', { id: 'a,b' }],
+  ])
+})
+
+it('sends the TOTP code as text and returns the backend boolean', async () => {
+  request.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, obj: false }) })
+  expect(await testAuth('ABC', '001234')).toBe(false)
+  const [url, init] = request.mock.calls[0]
+  expect(url).toBe('/adminPage/admin/testAuth')
+  expect(init.method).toBe('POST')
+  expect(Object.fromEntries(init.body)).toEqual({ key: 'ABC', code: '001234' })
 })

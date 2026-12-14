@@ -1,8 +1,10 @@
+const { createHmac } = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
+  adminIdByName, pageRecords,
 } = require('./helpers');
 
 const url = '/adminPage/admin';
@@ -129,6 +131,7 @@ test('offline remote session can load and save local admin settings', async ({ p
     expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;
+    await page.goto('about:blank');
     await change(id);
     await new Promise(resolve => remote.close(resolve));
     const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });
@@ -252,4 +255,385 @@ test('ai timeout out of range is rejected and blank falls back to default', asyn
     form.timeoutSeconds = String(original.timeoutSeconds);
     await update();
   }
+});
+
+function totpNow(base32Key, step = 0) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...base32Key.toUpperCase().replace(/=+$/, '')]
+    .map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from((bits.match(/.{8}/g) || []).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + step));
+  const hash = createHmac('sha1', key).update(counter).digest();
+  const offset = hash[hash.length - 1] & 15;
+  return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+test.describe('administrator accounts', () => {
+  const panel = page => page.locator('#account-panel');
+  const accountRow = (page, name) => panel(page).getByRole('row').filter({
+    has: page.getByRole('cell', { name, exact: true }),
+  });
+  const modal = page => page.getByRole('dialog');
+  const notice = (page, type) => page.locator('.ant-message-' + type);
+  const accountNames = new Set();
+  const groups = new Set();
+  const pass = 'e559-initial-pass';
+  let root;
+
+  test.beforeAll(async () => { root = await loginAs(TEST_ADMIN, TEST_PASS); });
+
+  async function post(endpoint, form) {
+    const result = await (await apiPost(root, endpoint, { form })).json();
+    expect(result.success, result.msg).toBe(true);
+    return result.obj;
+  }
+
+  async function cleanupAccounts() {
+    if (!accountNames.size) return;
+    const ids = (await pageRecords(root, url, 1000))
+      .filter(({ name }) => accountNames.has(name)).map(({ id }) => id);
+    if (ids.length) await post(url + '/del', { id: ids.join(',') });
+    accountNames.clear();
+  }
+
+  test.afterEach(cleanupAccounts);
+
+  test.afterAll(async () => {
+    if (!root) return;
+    try {
+      await cleanupAccounts();
+      for (const id of [...groups].reverse()) await post('/adminPage/remote/delGroup', { id });
+    } finally {
+      await root.dispose();
+    }
+  });
+
+  async function create(name, { auth = false } = {}) {
+    accountNames.add(name);
+    const id = await createLimitedAdmin(root, { name, pass });
+    if (auth) await post(url + '/changePassOver', { id, pass: '', auth: 'true' });
+    return (await (await root.get(url + '/detail', { params: { id } })).json()).obj.admin;
+  }
+
+  async function addDialog(page) {
+    await button(panel(page), 'adminStr.add').click({ timeout: 3000 });
+    await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages['adminStr.add']);
+    return modal(page);
+  }
+
+  async function select(page, key, optionKey) {
+    await modal(page).getByLabel(messages[key], { exact: true }).press('ArrowDown', { timeout: 5000 });
+    await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+      .getByText(messages[optionKey], { exact: true }).click({ timeout: 5000 });
+  }
+
+  async function confirm(page) {
+    await expect(modal(page)).toContainText(messages['commonStr.confirmDel']);
+    await button(modal(page), 'commonStr.submit').click();
+  }
+
+  async function check(page, name) {
+    await accountRow(page, name).getByRole('checkbox').check();
+  }
+
+  test('list shows columns and TOTP only when auth is enabled', async ({ page }) => {
+    const enabled = await create('e559-auth-enabled', { auth: true });
+    const disabled = await create('e559-auth-disabled');
+    await open(page);
+    for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
+      await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible({ timeout: 3000 });
+    }
+    const keyHeader = panel(page).getByRole('columnheader').filter({ hasText: messages['adminStr.privateKey'] });
+    await expect(keyHeader).toContainText(messages['adminStr.remember']);
+    const enabledRow = accountRow(page, enabled.name);
+    const disabledRow = accountRow(page, disabled.name);
+    await expect(enabledRow.getByRole('cell', { name: enabled.key, exact: false })).toBeVisible();
+    await expect(button(enabledRow, 'adminStr.qr')).toBeVisible();
+    await expect(button(enabledRow, 'commonStr.test')).toBeVisible();
+    await expect(disabledRow).not.toContainText(enabled.key);
+    await expect(button(disabledRow, 'adminStr.qr')).toHaveCount(0);
+    await expect(button(disabledRow, 'commonStr.test')).toHaveCount(0);
+    await expect(disabledRow.getByRole('cell', { name: messages['adminStr.limitUser'], exact: true })).toBeVisible();
+  });
+
+  test('blank name shows error1', async ({ page }) => {
+    await open(page);
+    const dialog = await addDialog(page);
+    await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill('  ');
+    await button(dialog, 'commonStr.submit').click();
+    await expect(notice(page, 'warning')).toHaveText(messages['loginStr.error1']);
+  });
+
+  test('duplicate name shows nameRepetition', async ({ page }) => {
+    await open(page);
+    const dialog = await addDialog(page);
+    await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(TEST_ADMIN);
+    await button(dialog, 'commonStr.submit').click();
+    await expect(notice(page, 'error')).toHaveText(messages['adminStr.nameRepetition']);
+    await expect(dialog).toBeVisible();
+  });
+
+  test('add limited admin with two groups and edit shows them', async ({ page }) => {
+    const name = 'e559-with-groups';
+    accountNames.add(name);
+    const groupNames = ['E559 parent group', 'E559 child group'];
+    let parentId = '';
+    for (const name of groupNames) {
+      await post('/adminPage/remote/addGroupOver', { name, parentId });
+      const result = await (await root.get('/adminPage/remote/allTable')).json();
+      parentId = result.data.find(row => row.type === 1 && row.descr === name).id;
+      groups.add(parentId);
+    }
+    await open(page);
+    const dialog = await addDialog(page);
+    await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(name);
+    await select(page, 'adminStr.api', 'commonStr.yes');
+    await select(page, 'adminStr.userType', 'adminStr.limitUser');
+    await dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true }).press('ArrowDown', { timeout: 5000 });
+    for (const name of groupNames) {
+      const node = page.locator('.ant-select-tree-treenode').filter({ hasText: name });
+      await node.locator('.ant-select-tree-checkbox').click();
+    }
+    await dialog.getByLabel(messages['adminStr.name'], { exact: true }).click();
+    await button(dialog, 'commonStr.submit').click();
+    await expect(dialog).toBeHidden();
+    const row = accountRow(page, name);
+    await expect(row.getByRole('cell', { name: messages['commonStr.yes'], exact: true })).toBeVisible();
+    const id = await adminIdByName(root, name);
+    const detail = (await (await root.get(url + '/detail', { params: { id } })).json()).obj;
+    expect(detail.groupIds.sort()).toEqual([...groups].sort());
+    await button(row, 'commonStr.edit').click();
+    for (const name of groupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+    await select(page, 'adminStr.userType', 'adminStr.adminUser');
+    await expect(dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true })).toHaveCount(0);
+  });
+
+  test('blank password keeps the old password and enables 2FA', async ({ page }) => {
+    const { name, id } = await create('e559-blank-password');
+    await open(page);
+    await button(accountRow(page, name), 'commonStr.editPass').click({ timeout: 3000 });
+    const dialog = modal(page);
+    await expect(dialog.getByLabel(messages['adminStr.name'], { exact: true })).toHaveValue(name);
+    const password = dialog.getByLabel(messages['adminStr.pass'], { exact: true });
+    await expect(password).toHaveValue('');
+    await expect(password).toHaveAttribute('placeholder', messages['adminStr.passHint']);
+    await select(page, 'adminStr.twoStep', 'commonStr.yes');
+    await button(dialog, 'commonStr.submit').click();
+    await expect(dialog).toBeHidden();
+    const { admin: { key } } = (await (await root.get(url + '/detail', { params: { id } })).json()).obj;
+    expect(key).toBeTruthy();
+    await expect(accountRow(page, name)).toContainText(key);
+    const session = await loginAs(name, pass, totpNow(key));
+    expect(session).not.toBeNull();
+    await session?.dispose();
+  });
+
+  test('QR shows the otpauth image and round-trips the account label and key', async ({ page }) => {
+    const { name, key } = await create('e559 <b>&#?', { auth: true });
+    await open(page);
+    await button(accountRow(page, name), 'adminStr.qr').click({ timeout: 3000 });
+    const image = modal(page).getByRole('img', { name: messages['adminStr.qr'] });
+    await expect(image).toHaveJSProperty('naturalWidth', 300);
+    const qr = new URL(await image.getAttribute('src'), page.url());
+    const target = qr.searchParams.get('url');
+    expect(target).toMatch(/^otpauth:\/\/totp\//);
+    const auth = new URL(target);
+    expect(decodeURIComponent(auth.pathname.slice(1))).toBe(name);
+    expect(auth.searchParams.get('secret')).toBe(key);
+    expect(auth.searchParams.get('issuer')).toBe('nginxWebUI');
+    expect(auth.hash).toBe('');
+  });
+
+  test('test code shows success and failure', async ({ page }) => {
+    const { name, key } = await create('e559-test-totp', { auth: true });
+    await open(page);
+    const trigger = button(accountRow(page, name), 'commonStr.test');
+    await trigger.click({ timeout: 3000 });
+    const dialog = modal(page);
+    await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(totpNow(key));
+    await button(dialog, 'commonStr.submit').click();
+    await expect(notice(page, 'success')).toHaveText(messages['adminStr.testSuccess']);
+    await expect(dialog).toBeVisible();
+    const nearby = [-3, -2, -1, 0, 1, 2, 3].map(step => totpNow(key, step));
+    const wrong = ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888']
+      .find(code => !nearby.includes(code));
+    await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(wrong);
+    await button(dialog, 'commonStr.submit').click();
+    await expect(notice(page, 'warning')).toHaveText(messages['adminStr.testFail']);
+  });
+
+  test('download App shows Android and iOS QR codes', async ({ page }) => {
+    await open(page);
+    await button(panel(page), 'adminStr.downApk').click({ timeout: 3000 });
+    const dialog = modal(page);
+    await expect(dialog.locator('img[src*="/adminPage/admin/qr?url="]')).toHaveCount(2);
+    for (const [key, host] of [['adminStr.android', 'www.wandoujia.com'], ['adminStr.ios', 'apps.apple.com']]) {
+      const image = dialog.getByRole('img', { name: messages[key] });
+      await expect(image).toHaveJSProperty('naturalWidth', 300);
+      const src = new URL(await image.getAttribute('src'), page.url());
+      expect(new URL(src.searchParams.get('url')).hostname).toBe(host);
+      await expect(dialog.getByText(messages[key], { exact: true })).toBeVisible();
+    }
+  });
+
+  test('readme opens the PDF in a popup', async ({ page, context }) => {
+    await context.route('**/img/readme.pdf', async route => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      expect(response.headers()['content-type']).toContain('application/pdf');
+      expect((await response.body()).subarray(0, 5).toString()).toBe('%PDF-');
+      // Headless Chromium cancels PDF navigation in favor of a download.
+      await route.fulfill({ contentType: 'text/plain', body: 'PDF' });
+    });
+    await open(page);
+    const [popup] = await Promise.all([
+      page.waitForEvent('popup', { timeout: 5000 }),
+      button(panel(page), 'adminStr.readme').click({ timeout: 3000 }),
+    ]);
+    await expect(popup).toHaveURL(/\/img\/readme\.pdf$/);
+    await popup.close();
+  });
+
+  test('single delete and batch delete wait for confirmation', async ({ page }) => {
+    const names = ['e559-delete-single', 'e559-delete-batch-a', 'e559-delete-batch-b'];
+    for (const name of names) await create(name);
+    const [single, ...batch] = names;
+    await open(page);
+    await button(accountRow(page, single), 'commonStr.del').click({ timeout: 3000 });
+    await expect(accountRow(page, single)).toBeVisible();
+    await button(modal(page), 'commonStr.close').click();
+    await expect(accountRow(page, single)).toBeVisible();
+    await button(accountRow(page, single), 'commonStr.del').click();
+    await confirm(page);
+    await expect(accountRow(page, single)).toHaveCount(0);
+    for (const name of batch) await check(page, name);
+    await button(panel(page), 'commonStr.delAll').click();
+    for (const name of batch) await expect(accountRow(page, name)).toBeVisible();
+    await confirm(page);
+    for (const name of batch) await expect(accountRow(page, name)).toHaveCount(0);
+  });
+
+  test('batch delete without selection shows unselected', async ({ page }) => {
+    await open(page);
+    await button(panel(page), 'commonStr.delAll').click({ timeout: 3000 });
+    await expect(notice(page, 'warning')).toHaveText(messages['commonStr.unselected']);
+    await expect(modal(page)).toHaveCount(0);
+  });
+
+  test('deleting self shows cannotDelSelf and keeps both selected rows', async ({ page }) => {
+    const { name } = await create('e559-delete-with-self');
+    await open(page);
+    await expect(accountRow(page, TEST_ADMIN)).toBeVisible({ timeout: 3000 });
+    await check(page, TEST_ADMIN);
+    await check(page, name);
+    await button(panel(page), 'commonStr.delAll').click();
+    await confirm(page);
+    await expect(notice(page, 'error')).toHaveText(messages['adminStr.cannotDelSelf']);
+    await page.reload();
+    await expect(accountRow(page, TEST_ADMIN)).toBeVisible();
+    await expect(accountRow(page, name)).toBeVisible();
+  });
+
+  test('stays on page 2 after edit and password change and goes back after deleting the last row', async ({ page }) => {
+    const current = await pageRecords(root, url);
+    expect(current.length).toBeLessThan(11);
+    for (let i = current.length; i < 11; i++) {
+      const name = 'e559-page-' + i;
+      accountNames.add(name);
+      await post(url + '/addOver', { name, api: 'false', type: '1' });
+    }
+    await pageRecords(page, url, 10);
+    // The seeded super admin is the oldest record. Put it first in this fixture
+    // so that page 2 contains a disposable account while all mutations use the real API.
+    await page.route('**/adminPage/admin/pageData?*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const rows = await pageRecords(root, url);
+      const first = rows.findIndex(({ name }) => name === TEST_ADMIN);
+      expect(first).toBeGreaterThanOrEqual(0);
+      rows.unshift(...rows.splice(first, 1));
+      const { curr, limit } = json.obj;
+      const reordered = rows.slice((curr - 1) * limit, curr * limit);
+      expect(json.obj.count).toBe(rows.length);
+      expect(json.obj.records).toHaveLength(reordered.length);
+      json.obj.records = reordered;
+      await route.fulfill({ response, json });
+    });
+    await open(page);
+    const table = panel(page);
+    const bodies = table.locator('tbody tr[data-row-key]');
+    await expect(bodies).toHaveCount(10, { timeout: 3000 });
+    await check(page, TEST_ADMIN);
+    await table.locator('.ant-pagination-item-2').click();
+    await expect(bodies).toHaveCount(1);
+    await button(table, 'commonStr.delAll').click();
+    await expect(notice(page, 'warning')).toHaveText(messages['commonStr.unselected']);
+    await expect(modal(page)).toHaveCount(0);
+    const name = await bodies.first().getByRole('cell').nth(1).textContent();
+    expect(accountNames.has(name)).toBe(true);
+    const renamed = name + '-edited';
+    accountNames.add(renamed);
+    await button(accountRow(page, name), 'commonStr.edit').click();
+    await modal(page).getByLabel(messages['adminStr.name'], { exact: true }).fill(renamed);
+    await button(modal(page), 'commonStr.submit').click();
+    await expect(accountRow(page, renamed)).toBeVisible();
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
+    const pageTwoReload = page.waitForResponse(response =>
+      new URL(response.url()).pathname === url + '/pageData' && new URL(response.url()).searchParams.get('curr') === '2');
+    await button(accountRow(page, renamed), 'commonStr.editPass').click();
+    await button(modal(page), 'commonStr.submit').click();
+    await pageTwoReload;
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
+    await button(accountRow(page, renamed), 'commonStr.del').click();
+    await confirm(page);
+    await expect(bodies).toHaveCount(10);
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('1');
+  });
+
+  test('special name renders as text', async ({ page }) => {
+    const { name } = await create('e559 <b>&#?');
+    await open(page);
+    await expect(accountRow(page, name)).toBeVisible({ timeout: 3000 });
+    await expect(page.locator('#app b')).toHaveCount(0);
+  });
+
+  test('English labels cover the page and all five dialogs', async ({ page }) => {
+    const { name } = await create('e559-english', { auth: true });
+    const changeLang = async lang => {
+      expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+      messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    };
+    try {
+      await changeLang('en_US');
+      await open(page);
+      for (const key of ['adminStr.add', 'commonStr.delAll', 'adminStr.downApk', 'adminStr.readme']) {
+        await expect(button(panel(page), key)).toBeVisible({ timeout: 3000 });
+      }
+      for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
+        await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible();
+      }
+      for (const key of ['adminStr.brandLogo', 'aiStr.settingTitle']) {
+        await expect(page.locator('#app').getByText(messages[key], { exact: true })).toBeVisible();
+      }
+      await expect(page.locator('#app')).not.toContainText(/[一-鿿]/);
+      const row = accountRow(page, name);
+      for (const [scope, trigger, title] of [
+        [panel(page), 'adminStr.add', 'adminStr.add'],
+        [row, 'commonStr.edit', 'commonStr.edit'],
+        [row, 'commonStr.editPass', 'commonStr.editPass'],
+        [row, 'adminStr.qr', 'adminStr.qr'],
+        [row, 'commonStr.test', 'loginStr.googleAuth'],
+        [panel(page), 'adminStr.downApk', 'adminStr.downApk'],
+      ]) {
+        await button(scope, trigger).click();
+        await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages[title]);
+        await expect(modal(page)).not.toContainText(/[一-鿿]/);
+        await modal(page).press('Escape');
+        await expect(modal(page)).toBeHidden();
+      }
+    } finally {
+      await changeLang('zh');
+    }
+  });
 });

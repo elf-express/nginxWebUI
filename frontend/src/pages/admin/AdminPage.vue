@@ -3,16 +3,18 @@ import { onMounted, ref } from 'vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import { usePagedList } from '../../shared/list/usePagedList'
 import { fetchPage, type AdminPageData } from './api'
+import AccountPanel from './AccountPanel.vue'
 import AiSettingCard from './AiSettingCard.vue'
 import BrandLogoCard from './BrandLogoCard.vue'
 
 const brand = ref<Pick<AdminPageData, 'brandLogoSet' | 'projectName'> | null>(null)
-const { loadError, reload } = usePagedList(async query => {
+const list = usePagedList(async query => {
   const result = await fetchPage(query)
   const { brandLogoSet, projectName } = result
   brand.value = { brandLogoSet, projectName }
   return result
 })
+const { loadError, reload } = list
 
 onMounted(reload)
 </script>
@@ -20,7 +22,7 @@ onMounted(reload)
 <template>
   <PageFrame title-key="menuStr.admin" :load-error="loadError" @reload="reload">
     <div class="admin-layout">
-      <div id="account-panel"></div>
+      <AccountPanel :list="list" />
       <div class="settings-cards">
         <BrandLogoCard :brand="brand" />
         <AiSettingCard />

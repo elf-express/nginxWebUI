@@ -1,5 +1,6 @@
 import { fileForm, get, post, upload } from '../../shared/http'
 import type { PageResult } from '../../shared/list/pagination'
+import type { GroupTreeNode } from './form'
 
 const base = '/adminPage/admin'
 
@@ -15,6 +16,14 @@ export interface AdminRow {
 export interface AdminPageData extends PageResult<AdminRow> {
   brandLogoSet: boolean
   projectName: string
+}
+
+export interface AdminForm {
+  id: string
+  name: string
+  api: boolean
+  type: 0 | 1
+  parentId: string[]
 }
 
 export interface AiSetting {
@@ -34,6 +43,30 @@ export interface AiSettingForm {
 
 export function fetchPage({ curr, limit }: { curr: number; limit?: number }): Promise<AdminPageData> {
   return get(`${base}/pageData`, limit === undefined ? { curr } : { curr, limit })
+}
+
+export function fetchDetail(id: string): Promise<{ admin: AdminRow; groupIds: string[] }> {
+  return get(base + '/detail', { id })
+}
+
+export function saveAdmin({ id, name, api, type, parentId }: AdminForm): Promise<void> {
+  return post(base + '/addOver', { id, name, api: String(api), type, parentId: type === 0 ? '' : parentId.join(',') })
+}
+
+export function changePass(id: string, pass: string, auth: boolean): Promise<void> {
+  return post(base + '/changePassOver', { id, pass, auth: String(auth) })
+}
+
+export function removeAdmins(ids: string[]): Promise<void> {
+  return post(base + '/del', { id: ids.join(',') })
+}
+
+export function fetchGroupTree(): Promise<GroupTreeNode[]> {
+  return get(base + '/getGroupTree')
+}
+
+export function testAuth(key: string, code: string): Promise<boolean> {
+  return post(base + '/testAuth', { key, code })
 }
 
 export function uploadLogo(file: File): Promise<void> {

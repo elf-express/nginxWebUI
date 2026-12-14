@@ -1,0 +1,128 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { message, Modal, Select, TreeSelect } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import FormModal from '../../shared/components/FormModal.vue'
+import { ApiError } from '../../shared/http'
+import { changePass, saveAdmin, testAuth, type AdminForm, type AdminRow } from './api'
+import AdminFormModal from './AdminFormModal.vue'
+import DownloadAppModal from './DownloadAppModal.vue'
+import PassModal from './PassModal.vue'
+import QrModal from './QrModal.vue'
+import TotpTestModal from './TotpTestModal.vue'
+
+vi.mock('./api', () => ({ changePass: vi.fn(), saveAdmin: vi.fn(), testAuth: vi.fn() }))
+
+enableAutoUnmount(afterEach)
+
+const global = { stubs: { AModal: { template: '<div><slot /></div>' } } }
+const initial: AdminForm = { id: '', name: '', api: false, type: 0, parentId: [] }
+const admin: AdminRow = { id: 'a', name: 'name', api: false, type: 1, auth: true, key: 'ABC' }
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  const getStyle = window.getComputedStyle.bind(window)
+  vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  for (const kind of ['error', 'success', 'warning'] as const) {
+    vi.spyOn(message, kind).mockImplementation(vi.fn())
+  }
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('checks the name and submits independent group selections for limited admins', async () => {
+  const tree = [{ title: 'Parent', value: 'a', key: 'a', children: [{ title: 'Child', value: 'b', key: 'b' }] }]
+  const wrapper = mount(AdminFormModal, { props: { initial, tree }, global })
+  const dialog = wrapper.getComponent(FormModal)
+  dialog.vm.$emit('submit')
+  expect(message.warning).toHaveBeenCalledWith('loginStr.error1')
+  expect(saveAdmin).not.toHaveBeenCalled()
+  expect(wrapper.findComponent(TreeSelect).exists()).toBe(false)
+  await wrapper.get('#admin-account-name').setValue('limited')
+  const [api, type] = wrapper.findAllComponents(Select)
+  api.vm.$emit('update:value', 'true')
+  type.vm.$emit('update:value', 1)
+  await flushPromises()
+  const groups = wrapper.getComponent(TreeSelect)
+  expect(groups.props('treeCheckStrictly')).toBe(true)
+  expect(groups.props('showCheckedStrategy')).toBe(TreeSelect.SHOW_ALL)
+  groups.vm.$emit('update:value', [{ value: 'a' }, { value: 'b' }])
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(saveAdmin).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'limited', api: true, type: 1, parentId: ['a', 'b'] })
+  expect(wrapper.emitted('saved')).toHaveLength(1)
+})
+
+it('opens an existing account with checked group IDs and reports a save failure', async () => {
+  const tree = [{ title: 'Group', value: 'a', key: 'a' }]
+  vi.mocked(saveAdmin).mockRejectedValueOnce(new ApiError('adminStr.nameRepetition'))
+  const wrapper = mount(AdminFormModal, {
+    props: { initial: { ...initial, id: 'a', name: 'existing', type: 1, parentId: ['a'] }, tree },
+    global,
+  })
+  const dialog = wrapper.getComponent(FormModal)
+  expect(dialog.props('title')).toBe('commonStr.edit')
+  expect(wrapper.getComponent(TreeSelect).props('value')).toEqual([{ value: 'a' }])
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('adminStr.nameRepetition')
+  expect(wrapper.emitted('saved')).toBeUndefined()
+  dialog.vm.$emit('cancel')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+})
+
+it('keeps a blank password, starts with the saved auth state and handles a failed write', async () => {
+  vi.mocked(changePass).mockRejectedValueOnce(new Error('offline'))
+  const wrapper = mount(PassModal, { props: { admin }, global })
+  const dialog = wrapper.getComponent(FormModal)
+  expect(wrapper.get('#admin-pass-name').attributes('readonly')).toBeDefined()
+  expect(wrapper.getComponent(Select).props('value')).toBe('true')
+  dialog.vm.$emit('submit')
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(changePass).toHaveBeenCalledExactlyOnceWith('a', '', true)
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+  wrapper.getComponent(Select).vm.$emit('update:value', 'false')
+  await wrapper.get('#admin-pass').setValue('different')
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(changePass).toHaveBeenLastCalledWith('a', 'different', false)
+  expect(wrapper.emitted('saved')).toHaveLength(1)
+})
+
+it('submits TOTP attempts as text and reports success, invalid codes and request failure', async () => {
+  vi.mocked(testAuth).mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('offline'))
+  const wrapper = mount(TotpTestModal, { props: { secret: 'ABC' }, global })
+  const dialog = wrapper.getComponent(FormModal)
+  await wrapper.get('#admin-totp-code').setValue('001234')
+  dialog.vm.$emit('submit')
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(testAuth).toHaveBeenCalledExactlyOnceWith('ABC', '001234')
+  expect(message.success).toHaveBeenCalledWith('adminStr.testSuccess')
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(message.warning).toHaveBeenCalledWith('adminStr.testFail')
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+  dialog.vm.$emit('cancel')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+})
+
+it('shows the two app download QR codes and the account QR code as local images', () => {
+  const download = mount(DownloadAppModal, { global })
+  const qr = mount(QrModal, { props: { name: 'name', secret: 'ABC' }, global })
+  expect(download.findAll('img').map(image => image.attributes('alt'))).toEqual(['adminStr.android', 'adminStr.ios'])
+  for (const image of [...download.findAll('img'), qr.get('img')]) {
+    expect(image.attributes('src')).toMatch(/^\/adminPage\/admin\/qr\?url=/)
+  }
+  download.getComponent(Modal).vm.$emit('cancel')
+  qr.getComponent(Modal).vm.$emit('cancel')
+  expect(download.emitted('close')).toHaveLength(1)
+  expect(qr.emitted('close')).toHaveLength(1)
+})

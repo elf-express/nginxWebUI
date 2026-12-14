@@ -223,11 +223,11 @@ async function pageRecords(ctx, path, limit = 100) {
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
 /** 以 API 登入，回傳帶 session 的 request context；登入失敗回傳 null */
-async function loginAs(name, pass) {
+async function loginAs(name, pass, authCode = '') {
   const api = await request.newContext({ baseURL: BASE_URL });
   await api.get('/adminPage/login/getCode');
   const res = await api.post('/adminPage/login/login', {
-    form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64('') },
+    form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64(authCode) },
   });
   const body = await res.json();
   if (!body.success) {
