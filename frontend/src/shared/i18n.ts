@@ -4,6 +4,8 @@ export type Messages = Record<string, string>
 
 let messages: Messages = {}
 let lang = ''
+/** 同一個文件內多個入口（外框、頁面）同時啟動時共用一次字典請求 */
+let loading: Promise<string> | null = null
 
 export function setMessages(next: Messages): void {
   messages = next
@@ -30,9 +32,17 @@ export function getLang(): string {
   return lang
 }
 
-export async function loadMessages(): Promise<string> {
-  const data = await get<{ lang: string; messages: Messages }>('/adminPage/i18n')
-  setMessages(data.messages)
-  lang = data.lang
-  return data.lang
+export function loadMessages(): Promise<string> {
+  if (!loading) {
+    loading = get<{ lang: string; messages: Messages }>('/adminPage/i18n')
+      .then((data) => {
+        setMessages(data.messages)
+        lang = data.lang
+        return data.lang
+      })
+      .finally(() => {
+        loading = null
+      })
+  }
+  return loading
 }

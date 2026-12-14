@@ -63,10 +63,21 @@ async function cells(table, rowIndex) {
   return (await table.locator('tbody tr.ant-table-row').nth(rowIndex).locator('td').allInnerTexts()).map((s) => s.trim());
 }
 
+/** 等 Vue 外框掛載完成（字典已載入）；字典請求還在飛就離開頁面會中斷 fetch，console 留下 TypeError */
+async function waitForShell(page) {
+  await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+}
+
+async function gotoShell(page, url) {
+  await page.goto(url);
+  await waitForShell(page);
+}
+
 test.describe('CrowdSec 防護頁：國家顯示', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
     await setLang(page, 'zh_TW');
+    await waitForShell(page);
   });
   test.afterEach(async ({ page }) => {
     await setLang(page, 'zh_TW');
@@ -74,7 +85,7 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
 
   test('blocked IPs show a country column', async ({ page }) => {
     await mockAll(page);
-    await page.goto('/adminPage/crowdsecGuard');
+    await gotoShell(page, '/adminPage/crowdsecGuard');
     const table = page.locator('.blocked .ant-table');
     await expect(table.locator('tbody tr.ant-table-row')).toHaveCount(2);
     const heads = await headers(table);
@@ -93,7 +104,7 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
 
   test('local and community bans show country by scope', async ({ page }) => {
     await mockAll(page);
-    await page.goto('/adminPage/crowdsecGuard#bans');
+    await gotoShell(page, '/adminPage/crowdsecGuard#bans');
     const table = page.locator('.bans .ant-table');
     await expect(table.locator('tbody tr.ant-table-row')).toHaveCount(4);
     for (const scope of ['local', 'community']) {
@@ -112,7 +123,7 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
 
   test('waf rows show country under the IP and in the expanded row', async ({ page }) => {
     await mockAll(page);
-    await page.goto('/adminPage/crowdsecGuard#waf');
+    await gotoShell(page, '/adminPage/crowdsecGuard#waf');
     const table = page.locator('.waf-table');
     await expect(table.locator('tbody tr.ant-table-row')).toHaveCount(2);
     const first = table.locator('tbody tr.ant-table-row').nth(0);
@@ -125,7 +136,7 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
 
   test('ip lookup result shows country name', async ({ page }) => {
     await mockAll(page);
-    await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
+    await gotoShell(page, '/adminPage/crowdsecGuard#ip=203.0.113.5');
     const row = page.locator('.ip-meta tr').first();
     await expect(row).toContainText('SG 新加坡');
   });
@@ -138,26 +149,26 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
     ];
     for (const c of cases) {
       await setLang(page, c.lang);
-      await page.goto('/adminPage/crowdsecGuard');
+      await gotoShell(page, '/adminPage/crowdsecGuard');
       const blocked = page.locator('.blocked .ant-table');
       await expect(blocked.locator('tbody tr.ant-table-row')).toHaveCount(2);
       expect((await headers(blocked))[1], c.lang).toBe(c.title);
       expect((await cells(blocked, 0))[1], c.lang).toBe(c.tw);
 
-      await page.goto('/adminPage/crowdsecGuard#bans');
+      await gotoShell(page, '/adminPage/crowdsecGuard#bans');
       const bans = page.locator('.bans .ant-table');
       await expect(bans.locator('tbody tr.ant-table-row')).toHaveCount(4);
       expect((await headers(bans))[1], c.lang).toBe(c.title);
       expect((await cells(bans, 0))[1], c.lang).toBe(c.tw);
 
-      await page.goto('/adminPage/crowdsecGuard#waf');
+      await gotoShell(page, '/adminPage/crowdsecGuard#waf');
       const waf = page.locator('.waf-table');
       await expect(waf.locator('tbody tr.ant-table-row')).toHaveCount(2);
       await expect(waf.locator('.waf-ip-country').first()).toHaveText(c.tw);
       await waf.locator('tbody tr.ant-table-row').first().locator('.ant-table-row-expand-icon').click();
       await expect(waf.locator('.waf-detail-country')).toHaveText(c.tw);
 
-      await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
+      await gotoShell(page, '/adminPage/crowdsecGuard#ip=203.0.113.5');
       await expect(page.locator('.ip-meta tr').first()).toContainText(c.title);
       await expect(page.locator('.ip-meta tr').first()).toContainText(c.sg);
     }
@@ -169,25 +180,25 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
     page.on('pageerror', (e) => errors.push(String(e)));
     await mockAll(page, { country: null, other: null });
 
-    await page.goto('/adminPage/crowdsecGuard');
+    await gotoShell(page, '/adminPage/crowdsecGuard');
     const blocked = page.locator('.blocked .ant-table');
     await expect(blocked.locator('tbody tr.ant-table-row')).toHaveCount(2);
     expect((await cells(blocked, 0))[1]).toBe('—');
 
-    await page.goto('/adminPage/crowdsecGuard#bans');
+    await gotoShell(page, '/adminPage/crowdsecGuard#bans');
     const bans = page.locator('.bans .ant-table');
     await expect(bans.locator('tbody tr.ant-table-row')).toHaveCount(4);
     expect((await cells(bans, 0))[1]).toBe('—');
     expect((await cells(bans, 1))[1]).toBe('—');
 
-    await page.goto('/adminPage/crowdsecGuard#waf');
+    await gotoShell(page, '/adminPage/crowdsecGuard#waf');
     const waf = page.locator('.waf-table');
     await expect(waf.locator('tbody tr.ant-table-row')).toHaveCount(2);
     await expect(waf.locator('.waf-ip-country').first()).toHaveText('—');
     await waf.locator('tbody tr.ant-table-row').first().locator('.ant-table-row-expand-icon').click();
     await expect(waf.locator('.waf-detail-country')).toHaveText('—');
 
-    await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
+    await gotoShell(page, '/adminPage/crowdsecGuard#ip=203.0.113.5');
     await expect(page.locator('.ip-meta tr').first()).toContainText('—');
     expect(errors).toEqual([]);
   });
