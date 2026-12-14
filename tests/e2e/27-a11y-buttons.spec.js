@@ -1,7 +1,8 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso'];
+const ADMIN_PAGE = '/adminPage/admin';
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
@@ -12,7 +13,6 @@ const LISTING_PAGES = [
   '/adminPage/cert',
   '/adminPage/denyAllow',
   '/adminPage/protectionCert',
-  '/adminPage/admin',
   '/adminPage/remote',
   ...SPA_PAGES,
 ];
@@ -34,23 +34,66 @@ function countJavascriptLinks() {
     .filter((a) => !a.closest('[data-admin-shell-hidden]') && (shellActive || !a.closest('.layui-nav-tree'))).length;
 }
 
+async function expectLabeledIconButtons(buttons, path) {
+  const missing = await buttons.evaluateAll(buttons =>
+    buttons.filter(b => !b.textContent.trim() && !b.getAttribute('aria-label')?.trim())
+      .map(b => b.outerHTML.slice(0, 200))
+  );
+  expect(missing, `icon-only buttons missing aria-label on ${path}`).toEqual([]);
+}
+
+async function checkAdminDialogs(page) {
+  const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  const name = 'e559-a11y-admin';
+  const id = await createLimitedAdmin(page.request, { name, pass: TEST_PASS });
+  try {
+    const enabled = await apiPost(page.request, ADMIN_PAGE + '/changePassOver', { form: { id, pass: '', auth: 'true' } });
+    expect((await enabled.json()).success).toBe(true);
+    await gotoSettled(page, ADMIN_PAGE);
+    const panel = page.locator('#account-panel');
+    const row = panel.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });
+    await expect(row).toBeVisible();
+    await expectLabeledIconButtons(page.locator('#app button'), ADMIN_PAGE);
+    const dialog = page.getByRole('dialog');
+    for (const [scope, key] of [
+      [panel, 'adminStr.add'],
+      [row, 'commonStr.editPass'],
+      [row, 'adminStr.qr'],
+      [panel, 'adminStr.downApk'],
+    ]) {
+      const title = messages[key];
+      const buttonName = /^\p{Script=Han}{2}$/u.test(title) ? new RegExp(title.split('').join('\\s*')) : title;
+      await scope.getByRole('button', { name: buttonName, exact: true }).click();
+      await expect(dialog.getByText(title, { exact: true })).toBeVisible();
+      const buttons = dialog.getByRole('button');
+      await expect(buttons.first()).toBeVisible();
+      await expectLabeledIconButtons(buttons, `${ADMIN_PAGE} (${key})`);
+      await dialog.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  } finally {
+    const removed = await apiPost(page.request, ADMIN_PAGE + '/del', { form: { id } });
+    expect((await removed.json()).success).toBe(true);
+  }
+}
+
 test.beforeEach(async ({ page }) => {
   await login(page);
 });
 
 test('icon-only buttons on migrated pages have aria-label', async ({ page }) => {
   for (const path of MIGRATED_PAGES) {
+    if (path === ADMIN_PAGE) {
+      await checkAdminDialogs(page);
+      continue;
+    }
     await gotoSettled(page, path);
     if (path === '/adminPage/log') {
       await page.locator('#app button.ant-btn-primary').click();
       // 對話框由 Teleport 掛到 #app 外，先確認選檔按鈕存在。
       await expect(page.getByRole('dialog').locator('#log-path + button')).toBeVisible();
     }
-    const missing = await page.locator('#app button, [role="dialog"] button').evaluateAll(buttons =>
-      buttons.filter(b => !b.textContent.trim() && !b.getAttribute('aria-label')?.trim())
-        .map(b => b.outerHTML.slice(0, 200))
-    );
-    expect(missing, `icon-only buttons missing aria-label on ${path}`).toEqual([]);
+    await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), path);
   }
 });
 
