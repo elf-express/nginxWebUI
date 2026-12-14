@@ -407,7 +407,7 @@ test('english labels', async ({ page }) => {
     // seed 模板名稱是資料（含中文說明），不屬於介面字串，比對前先移除名稱欄
     const chrome = await page.locator('#app').evaluate(el => {
       const copy = el.cloneNode(true);
-      copy.querySelectorAll('tbody td span[title]').forEach(span => span.remove());
+      copy.querySelectorAll('tbody td span.template-name').forEach(span => span.remove());
       return copy.textContent;
     });
     expect(chrome).not.toMatch(/[\u4e00-\u9fff]/);

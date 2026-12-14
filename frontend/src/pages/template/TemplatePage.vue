@@ -107,7 +107,7 @@ onMounted(load)
           </template>
           <PlainTable v-model:selected="selected[group.groupName]" selectable :columns="columns" :records="group.templates">
             <template #bodyCell="{ column, record }">
-              <span v-if="column.key === 'name'" :title="record.name">{{ record.name }}</span>
+              <span v-if="column.key === 'name'" class="template-name" :title="record.name">{{ record.name }}</span>
               <template v-else-if="column.key === 'def'">
                 <template v-if="parseDefs(record.def).length">
                   <Tag v-for="(value, i) in parseDefs(record.def)" :key="i" color="cyan" :title="value">{{ defLabel(value) }}</Tag>
