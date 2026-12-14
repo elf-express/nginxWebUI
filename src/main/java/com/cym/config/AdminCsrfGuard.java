@@ -45,7 +45,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/upstream", "/adminpage/www",
 			// 查詢
 			"/adminpage/i18n",
-			"/adminpage/admin/detail", "/adminpage/admin/getgrouptree",
+			"/adminpage/admin/detail", "/adminpage/admin/getgrouptree", "/adminpage/admin/pagedata",
 			"/adminpage/asn/list", "/adminpage/asn/catalog", "/adminpage/asn/profile", "/adminpage/asn/intents",
 			"/adminpage/bak/getcompare", "/adminpage/bak/content",
 			"/adminpage/basic/pagedata", "/adminpage/basic/detail",

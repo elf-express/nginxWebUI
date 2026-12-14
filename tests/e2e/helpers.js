@@ -213,8 +213,9 @@ async function apiPost(api, url, options = {}) {
   return api.post(url, { ...options, headers });
 }
 
-async function pageRecords(page, path, limit = 100) {
-  const result = await (await page.request.get(`${path}/pageData?curr=1&limit=${limit}`)).json();
+async function pageRecords(ctx, path, limit = 100) {
+  const api = ctx.request ?? ctx;
+  const result = await (await api.get(`${path}/pageData?curr=1&limit=${limit}`)).json();
   if (result.success !== true) throw new Error(result.msg || path + '/pageData failed');
   return result.obj.records;
 }
@@ -236,18 +237,30 @@ async function loginAs(name, pass) {
   return api;
 }
 
-/** 從管理員列表頁找出帳號 id */
-async function adminId(api, name) {
-  const html = await (await api.get('/adminPage/admin?limit=1000')).text();
-  const match = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${name}</td>`));
-  return match ? match[1] : null;
+/** 以 API 登入後，建立使用同一個 session 的瀏覽器 context */
+async function newSessionAs(browser, name, pass) {
+  const api = await loginAs(name, pass);
+  if (!api) throw new Error(`Unable to log in as ${name}`);
+  let storageState;
+  try {
+    storageState = await api.storageState();
+  } finally {
+    await api.dispose();
+  }
+  return browser.newContext({ baseURL: BASE_URL, storageState });
+}
+
+/** 從管理員列表找出名稱完全相符的帳號 id */
+async function adminIdByName(ctx, name) {
+  const records = await pageRecords(ctx, '/adminPage/admin', 1000);
+  return records.find(record => record.name === name)?.id ?? null;
 }
 
 /** 由超管建立受限帳號並設定密碼，回傳 id */
 async function createLimitedAdmin(root, { name, pass }) {
   const added = await (await apiPost(root, '/adminPage/admin/addOver', { form: { name, api: 'false', type: '1' } })).json();
   expect(added.success).toBe(true);
-  const id = await adminId(root, name);
+  const id = await adminIdByName(root, name);
   expect(id).toBeTruthy();
   const changed = await (await apiPost(root, '/adminPage/admin/changePassOver', { form: { id, pass, auth: 'false' } })).json();
   expect(changed.success).toBe(true);
@@ -256,6 +269,8 @@ async function createLimitedAdmin(root, { name, pass }) {
 
 module.exports = {
   loginAs,
+  newSessionAs,
+  adminIdByName,
   createLimitedAdmin,
   pageRecords,
   PROJECT_ROOT,

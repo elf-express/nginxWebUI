@@ -4,7 +4,7 @@
  * E-530：改類型被擋時用專用訊息（不是刪除的那一則）；後台 setEnable 只更新 enable，夾帶的其他欄位忽略。
  */
 const { test, expect, request } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName } = require('./helpers');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
@@ -30,10 +30,8 @@ test.describe('負載均衡類型降級檢查與 proxyType 合法值（E-529）'
 
     const added = await admin('/adminPage/admin/addOver', { name: API_ADMIN.name, api: 'true', type: '0' });
     expect(added.success).toBe(true);
-    const html = await (await root.get('/adminPage/admin?limit=1000')).text();
-    const match = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${API_ADMIN.name}</td>`));
-    expect(match).toBeTruthy();
-    apiAdminId = match[1];
+    apiAdminId = await adminIdByName(root, API_ADMIN.name);
+    expect(apiAdminId).toBeTruthy();
     const changed = await admin('/adminPage/admin/changePassOver', { id: apiAdminId, pass: API_ADMIN.pass, auth: 'false' });
     expect(changed.success).toBe(true);
 

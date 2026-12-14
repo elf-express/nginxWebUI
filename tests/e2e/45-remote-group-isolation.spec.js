@@ -3,7 +3,7 @@
  * 任何遠端節點回應都不含連線密碼與 creditKey，超級管理員行為不變。
  */
 const { test, expect, request } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost, adminIdByName } = require('./helpers');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const PORT = new URL(BASE_URL).port;
@@ -67,8 +67,7 @@ test.describe('遠端節點群組隔離（E-66）', () => {
     expect((await (await apiPost(admin, '/adminPage/admin/addOver', {
       form: { name: LIMITED, api: 'false', type: '1', parentId: ids.groupA },
     })).json()).success).toBe(true);
-    await page.goto('/adminPage/admin');
-    ids.limited = await page.locator('tr', { hasText: LIMITED }).locator('input[name="ids"]').getAttribute('value');
+    ids.limited = await adminIdByName(page, LIMITED);
     expect((await (await apiPost(admin, '/adminPage/admin/changePassOver', {
       form: { id: ids.limited, pass: LIMITED_PASS, auth: 'false' },
     })).json()).success).toBe(true);
