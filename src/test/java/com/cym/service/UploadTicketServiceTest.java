@@ -1,0 +1,119 @@
+package com.cym.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** E-546 D-S5：www zip 暫存路徑只接受伺服器發出的上傳代號。 */
+class UploadTicketServiceTest {
+	@TempDir
+	Path dir;
+
+	private UploadTicketService service;
+	private final AtomicLong now = new AtomicLong(1_000_000L);
+
+	@BeforeEach
+	void setUp() {
+		service = new UploadTicketService();
+		service.setClock(now::get);
+	}
+
+	private String file(String name) throws IOException {
+		Path p = dir.resolve(name);
+		Files.writeString(p, "x");
+		return p.toString().replace("\\", "/");
+	}
+
+	@Test
+	void issuedExistingFileIsValid() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		assertTrue(service.isValid(p));
+	}
+
+	@Test
+	void unissuedPathIsRejected() throws IOException {
+		String p = file("a.zip");
+		assertFalse(service.isValid(p));
+		assertFalse(service.isValid(null));
+		assertFalse(service.isValid(""));
+	}
+
+	@Test
+	void differentSpellingIsRejected() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		String parent = p.substring(0, p.lastIndexOf('/'));
+		assertFalse(service.isValid(parent + "/./a.zip"));
+		assertFalse(service.isValid(parent + "/../" + new File(parent).getName() + "/a.zip"));
+		assertFalse(service.isValid(p + " "));
+		assertFalse(service.isValid(p.toUpperCase()));
+		assertFalse(service.isValid(parent + "/A.ZIP"));
+		assertTrue(service.isValid(p));
+	}
+
+	@Test
+	void missingFileIsRejected() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		Files.delete(Path.of(p));
+		assertFalse(service.isValid(p));
+	}
+
+	@Test
+	void consumeRemovesTicket() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		service.consume(p);
+		assertFalse(service.isValid(p));
+		assertTrue(new File(p).isFile());
+	}
+
+	@Test
+	void expiredZipTicketIsPurgedWithFile() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+		assertFalse(service.isValid(p));
+		assertFalse(new File(p).exists());
+	}
+
+	@Test
+	void expiredUpperCaseZipTicketIsPurgedWithFile() throws IOException {
+		String p = file("b.ZIP");
+		service.issue(p);
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+		service.purgeExpired();
+		assertFalse(new File(p).exists());
+	}
+
+	@Test
+	void expiredNonZipTicketKeepsFile() throws IOException {
+		String p = file("a.pem");
+		service.issue(p);
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+		assertFalse(service.isValid(p));
+		assertTrue(new File(p).isFile());
+		// 紀錄已移除：時間倒回也不會再被接受
+		now.addAndGet(-(UploadTicketService.TTL_MILLIS + 1));
+		assertFalse(service.isValid(p));
+	}
+
+	@Test
+	void reissueRefreshesExpiry() throws IOException {
+		String p = file("a.zip");
+		service.issue(p);
+		now.addAndGet(UploadTicketService.TTL_MILLIS - 10);
+		service.issue(p);
+		now.addAndGet(20);
+		assertTrue(service.isValid(p));
+	}
+}

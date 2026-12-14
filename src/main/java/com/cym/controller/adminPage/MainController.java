@@ -23,6 +23,7 @@ import com.cym.model.Server;
 import com.cym.model.Upstream;
 import com.cym.service.ConfService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.utils.BaseController;
@@ -50,6 +51,8 @@ public class MainController extends BaseController {
 	SettingService settingService;
 	@Inject
 	ConfService confService;
+	@Inject
+	UploadTicketService uploadTicketService;
 
 	private static final Logger LOG = LoggerFactory.getLogger(MainController.class);
 
@@ -70,7 +73,10 @@ public class MainController extends BaseController {
 			File temp = new File(FileUtil.getTmpDir() + File.separator + file.getName().replace("..", ""));
 			file.transferTo(temp);
 
-			return renderSuccess(temp.getPath().replace("\\", "/"));
+			String p = temp.getPath().replace("\\", "/");
+			// E-546 D-S5：www/addOver 只接受這裡發出的路徑
+			uploadTicketService.issue(p);
+			return renderSuccess(p);
 		} catch (IllegalStateException | IOException e) {
 			logger.error(e.getMessage(), e);
 		}
