@@ -43,6 +43,11 @@ public class SettingService {
 		return key != null && "mail_pass".equalsIgnoreCase(key.trim());
 	}
 
+	/** 以和 get 相同的條件取回命中的資料列（依欄位 collation 比對，命中列的 key 可能與輸入不同寫法）。 */
+	public Setting findSetting(String key) {
+		return sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);
+	}
+
 	public String get(String key) {
 		if ("lang".equals(key) && ViewConfig.lang != null) {
 			return ViewConfig.lang;

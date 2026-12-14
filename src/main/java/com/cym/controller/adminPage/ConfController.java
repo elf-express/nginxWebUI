@@ -20,6 +20,7 @@ import com.cym.ext.ConfFile;
 import com.cym.ext.ConfPayload;
 import com.cym.ext.NginxTestResult;
 import com.cym.model.Admin;
+import com.cym.model.Setting;
 import com.cym.service.ConfService;
 import com.cym.service.NginxTestService;
 import com.cym.service.ServerService;
@@ -466,9 +467,18 @@ public class ConfController extends BaseController {
 //		return false;
 //	}
 
+	/** 輸入的 key 或資料庫實際命中那一列的 key 是機密（DB collation 可能把重音、全形寫法比對到同一列） */
+	private boolean isSecretSetting(String key) {
+		if (SettingService.isSecretKey(key)) {
+			return true;
+		}
+		Setting row = settingService.findSetting(key);
+		return row != null && SettingService.isSecretKey(row.getKey());
+	}
+
 	@Mapping(value = "getLastCmd")
 	public JsonResult getLastCmd(String type) {
-		if (SettingService.isSecretKey(type)) {
+		if (isSecretSetting(type)) {
 			return renderSuccess(null);
 		}
 		return renderSuccess(settingService.get(type));
@@ -530,7 +540,7 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "getKey")
 	public JsonResult getKey(String key) {
-		if (SettingService.isSecretKey(key)) {
+		if (isSecretSetting(key)) {
 			return renderSuccess(null);
 		}
 		return renderSuccess(settingService.get(key));
