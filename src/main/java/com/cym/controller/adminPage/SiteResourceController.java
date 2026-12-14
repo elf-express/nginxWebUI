@@ -26,7 +26,13 @@ public class SiteResourceController extends BaseController {
 	PasswordService passwordService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
+		// E-546：預設回 Vue 殼，資料由 pageData 提供；legacy=1 才回舊頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/siteResource/spa.html");
+			return modelAndView;
+		}
+
 		// WWW data
 		List<Www> wwwList = sqlHelper.findAll(new Sort("dir", Direction.ASC), Www.class);
 		modelAndView.put("wwwList", wwwList);
@@ -49,7 +55,7 @@ public class SiteResourceController extends BaseController {
 		setPage(page);
 		Map<String, Object> obj = new LinkedHashMap<>();
 		obj.put("www", sqlHelper.findAll(new Sort("dir", Direction.ASC), Www.class));
-		obj.put("password", toPasswordPage(passwordService.search(page)));
+		obj.put("authFiles", toPasswordPage(passwordService.search(page)));
 		return renderSuccess(obj);
 	}
 

@@ -65,7 +65,7 @@ class SiteResourceControllerTest {
 		assertTrue(r.isSuccess());
 		Map<String, Object> obj = (Map<String, Object>) r.getObj();
 		assertEquals(3, ((List<?>) obj.get("www")).size());
-		Map<String, Object> pwd = (Map<String, Object>) obj.get("password");
+		Map<String, Object> pwd = (Map<String, Object>) obj.get("authFiles");
 		assertEquals(12L, ((Number) pwd.get("count")).longValue());
 		assertEquals(1, ((Number) pwd.get("curr")).intValue());
 		assertEquals(10, ((Number) pwd.get("limit")).intValue());
