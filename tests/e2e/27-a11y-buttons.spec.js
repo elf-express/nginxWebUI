@@ -2,12 +2,12 @@ const { test, expect } = require('@playwright/test');
 const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 
 const ADMIN_PAGE = '/adminPage/admin';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource'];
+const UPSTREAM_PAGE = '/adminPage/upstream';
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
   '/adminPage/server',
-  '/adminPage/upstream',
   '/adminPage/http',
   '/adminPage/stream',
   '/adminPage/cert',
@@ -81,6 +81,34 @@ test.beforeEach(async ({ page }) => {
   await login(page);
 });
 
+async function checkUpstreamDialogs(page) {
+  const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  const dialog = page.getByRole('dialog');
+  const toolbar = page.locator('#app .spa-toolbar');
+  const buttonOf = (scope, key) => {
+    const title = messages[key];
+    const name = /^\p{Script=Han}{2}$/u.test(title) ? new RegExp(title.split('').join('\\s*')) : title;
+    return scope.getByRole('button', { name, exact: true });
+  };
+  await expectLabeledIconButtons(page.locator('#app button'), UPSTREAM_PAGE);
+  // 新增（區塊）、舊表單（含擴充參數）、監控設定
+  for (const key of ['upstreamStr.addBlock', 'upstreamStr.add', 'upstreamStr.upstreamMonitor']) {
+    await buttonOf(toolbar, key).click();
+    await expect(dialog.first()).toBeVisible();
+    await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), `${UPSTREAM_PAGE} (${key})`);
+    if (key === 'upstreamStr.add') {
+      await buttonOf(dialog, 'upstreamStr.addServer').click();
+      await buttonOf(dialog, 'upstreamStr.extParam').click();
+      await expect(dialog).toHaveCount(2);
+      await expectLabeledIconButtons(page.locator('[role="dialog"] button'), `${UPSTREAM_PAGE} (extParam)`);
+      await dialog.last().locator('.ant-modal-close').click();
+      await expect(dialog).toHaveCount(1);
+    }
+    await dialog.last().locator('.ant-modal-close').click();
+    await expect(dialog).toHaveCount(0);
+  }
+}
+
 test('icon-only buttons on migrated pages have aria-label', async ({ page }) => {
   for (const path of MIGRATED_PAGES) {
     if (path === ADMIN_PAGE) {
@@ -88,6 +116,10 @@ test('icon-only buttons on migrated pages have aria-label', async ({ page }) => 
       continue;
     }
     await gotoSettled(page, path);
+    if (path === UPSTREAM_PAGE) {
+      await checkUpstreamDialogs(page);
+      continue;
+    }
     if (path === '/adminPage/log') {
       await page.locator('#app button.ant-btn-primary').click();
       // 對話框由 Teleport 掛到 #app 外，先確認選檔按鈕存在。
