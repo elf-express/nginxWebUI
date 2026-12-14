@@ -31,7 +31,12 @@ public class StreamController extends BaseController {
 	SettingService settingService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		// E-562：預設回 Vue 殼（資料由 pageData 取），legacy=1 才回舊頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/stream/spa.html");
+			return modelAndView;
+		}
 		List<Stream> streamList = streamService.findAll();
 
 		modelAndView.put("streamList", streamList);
