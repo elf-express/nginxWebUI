@@ -3,13 +3,13 @@ const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 
 const ADMIN_PAGE = '/adminPage/admin';
 const UPSTREAM_PAGE = '/adminPage/upstream';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE];
+const STREAM_PAGE = '/adminPage/stream';
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
   '/adminPage/server',
   '/adminPage/http',
-  '/adminPage/stream',
   '/adminPage/cert',
   '/adminPage/denyAllow',
   '/adminPage/protectionCert',
@@ -109,6 +109,26 @@ async function checkUpstreamDialogs(page) {
   }
 }
 
+async function checkStreamDialogs(page) {
+  const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  const dialog = page.getByRole('dialog');
+  const toolbar = page.locator('#app .spa-toolbar');
+  const buttonOf = (scope, key) => {
+    const title = messages[key];
+    const name = /^\p{Script=Han}{2}$/u.test(title) ? new RegExp(title.split('').join('\\s*')) : title;
+    return scope.getByRole('button', { name, exact: true });
+  };
+  await expectLabeledIconButtons(page.locator('#app button'), STREAM_PAGE);
+  // 新增（區塊）、單行指令、精靈
+  for (const key of ['stream.add', 'blockEditorStr.addDirective', 'httpStr.guide']) {
+    await buttonOf(toolbar, key).click();
+    await expect(dialog.first()).toBeVisible();
+    await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), `${STREAM_PAGE} (${key})`);
+    await dialog.last().locator('.ant-modal-close').click();
+    await expect(dialog).toHaveCount(0);
+  }
+}
+
 test('icon-only buttons on migrated pages have aria-label', async ({ page }) => {
   for (const path of MIGRATED_PAGES) {
     if (path === ADMIN_PAGE) {
@@ -118,6 +138,10 @@ test('icon-only buttons on migrated pages have aria-label', async ({ page }) => 
     await gotoSettled(page, path);
     if (path === UPSTREAM_PAGE) {
       await checkUpstreamDialogs(page);
+      continue;
+    }
+    if (path === STREAM_PAGE) {
+      await checkStreamDialogs(page);
       continue;
     }
     if (path === '/adminPage/log') {
