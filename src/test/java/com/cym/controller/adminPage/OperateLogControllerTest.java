@@ -10,6 +10,7 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
+import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.model.OperateLog;
 import com.cym.service.OperateLogService;
@@ -33,6 +34,14 @@ class OperateLogControllerTest {
 		log.setBeforeConf("before");
 		log.setAfterConf("after");
 		return log;
+	}
+
+	@Test
+	void explicitLegacyZeroOverridesLegacyPagingForm() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/operateLog").method("POST")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
+		ModelAndView view = new OperateLogController().index(new ModelAndView(), new Page<>(), "0");
+		assertEquals("/adminPage/operatelog/spa.html", view.view());
 	}
 
 	@Test
