@@ -1,0 +1,19 @@
+<#-- 放在 .layui-body 內，由各頁先指定 spaEntry。 -->
+<div id="app"></div>
+<script>
+	// 入口或其相依模組載入失敗時保留原有 query，僅回落一次。
+	var spaLegacyStarted = false;
+	function spaLegacy() {
+		if (spaLegacyStarted) return;
+		spaLegacyStarted = true;
+		var params = new URLSearchParams(location.search);
+		params.set('legacy', '1');
+		location.replace(location.pathname + '?' + params.toString());
+	}
+</script>
+<script type="module">
+	import('${ctx?js_string}/js/spa/${spaEntry?js_string}.js?v=${jsrandom?js_string}').catch(function () {
+		if (!window.__spaBooted) spaLegacy();
+	});
+</script>
+<script type="module" src="${ctx}/js/spa/${spaEntry}.js?v=${jsrandom}" onerror="spaLegacy()"></script>

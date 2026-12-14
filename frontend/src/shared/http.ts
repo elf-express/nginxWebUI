@@ -36,12 +36,17 @@ function csrfToken(): string {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
-async function request<T>(method: 'GET' | 'POST', url: string, params: Params = {}, options?: RequestOptions): Promise<T> {
-  const form = new URLSearchParams()
-  for (const [key, value] of Object.entries(params)) {
-    form.append(key, String(value))
-  }
+export function fileForm(file: File, fields: Record<string, string> = {}): FormData {
+  const form = new FormData()
+  form.append('file', file)
+  for (const [key, value] of Object.entries(fields)) form.append(key, value)
+  return form
+}
 
+function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {}, options?: RequestOptions): Promise<Response> {
+  const form = params instanceof FormData ? params : new URLSearchParams(
+    Object.entries(params).map(([key, value]) => [key, String(value)]),
+  )
   const headers: Record<string, string> = { Accept: 'application/json' }
   const init: RequestInit = { method, credentials: 'same-origin', headers }
   if (options?.signal) init.signal = options.signal
@@ -56,8 +61,10 @@ async function request<T>(method: 'GET' | 'POST', url: string, params: Params = 
     init.body = form
   }
 
-  const res = await fetch(target, init)
+  return fetch(target, init)
+}
 
+async function readJson<T>(res: Response): Promise<T> {
   // 未登入時 AppFilter 回 302 到登入頁，fetch 會跟著轉址
   // 遠端節點連不上時 AppFilter 轉到 /adminPage/login/noServer，原樣跳過去而不是回登入頁
   const finalPath = res.redirected ? new URL(res.url, window.location.href).pathname : ''
@@ -69,17 +76,32 @@ async function request<T>(method: 'GET' | 'POST', url: string, params: Params = 
     throw new ApiError('', res.status)
   }
 
-  let data: JsonResult<T>
   try {
-    data = (await res.json()) as JsonResult<T>
+    return (await res.json()) as T
   } catch (err) {
     if (typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError') throw err
     throw new ApiError('')
   }
+}
+
+async function handleResponse<T>(res: Response): Promise<T> {
+  const data = await readJson<JsonResult<T>>(res)
   if (!data.success) {
     throw new ApiError(data.msg ?? '')
   }
   return data.obj as T
+}
+
+async function request<T>(method: 'GET' | 'POST', url: string, params?: Params | FormData, options?: RequestOptions): Promise<T> {
+  return handleResponse<T>(await send(method, url, params, options))
+}
+
+export function upload<T = void>(url: string, form: FormData, options?: RequestOptions): Promise<T> {
+  return request<T>('POST', url, form, options)
+}
+
+export async function postRaw<T>(url: string, params?: Params, options?: RequestOptions): Promise<T> {
+  return readJson<T>(await send('POST', url, params, options))
 }
 
 export function get<T>(url: string, params?: Params, options?: RequestOptions): Promise<T> {
