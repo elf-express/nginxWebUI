@@ -511,7 +511,8 @@ npm run test:fast             # 跑 E2E（headless / CI）
 
 | Tag | 主軸 |
 |---|---|
-| **[v5.8.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.8)** | 批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，產生的設定不再多出 `{;`、`} ;`（舊的逐行資料也一併修正），且 `;`、`{`、`}` 後緊接的 `#` 現在算註解、字中間的 `#` 仍為字面值；校驗時建立 `temp/logs/`，`nginx -t -p temp/` 可通過，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，卡住的校驗會釋放鎖而不拖住儲存；管理端 Cookie 加上 `Secure`，只在確認的 HTTPS（直連 TLS 或明確列出的可信代理）送出 HSTS，文件說明先以 300 秒試行再套用一年預設值；v5.8.7 因其不可變更的 Release 未附上 assets 而跳過，v5.8.8 重新發布相同修正 |
+| **[v5.8.9](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.9)** | 重新發布 E-535／E-537／E-538／E-540／E-542 修正並附上 Release assets：發布流程會把建置好的 JAR 掛到 GitHub Release，CrowdSec 國家 E2E 不再與頁面啟動競態（i18n 字典每個文件只載入一次），批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，校驗時建立 `temp/logs/`，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，管理端 Cookie 加上 `Secure`，只在確認的 HTTPS 送出 HSTS（先以 300 秒試行再套用一年預設值）。v5.8.8 已含相同修正，但其不可變更的 Release 發布時沒有 assets |
+| [v5.8.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.8) | 批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，產生的設定不再多出 `{;`、`} ;`（舊的逐行資料也一併修正），且 `;`、`{`、`}` 後緊接的 `#` 現在算註解、字中間的 `#` 仍為字面值；校驗時建立 `temp/logs/`，`nginx -t -p temp/` 可通過，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，卡住的校驗會釋放鎖而不拖住儲存；管理端 Cookie 加上 `Secure`，只在確認的 HTTPS（直連 TLS 或明確列出的可信代理）送出 HSTS，文件說明先以 300 秒試行再套用一年預設值；v5.8.7 因其不可變更的 Release 未附上 assets 而跳過，v5.8.8 重新發布相同修正 |
 | [v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3) | WAF 規則調整與 WAF 事件後續修正＋E2E 穩定化 |
 | [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | 依賴升級（alpine 3.25、CI actions）|
 | [v5.8.1](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.1) | Dashboard 2D 世界地圖＋側邊欄／狀態頁顯示修正 |
