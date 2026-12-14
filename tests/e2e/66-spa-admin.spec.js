@@ -535,6 +535,27 @@ test.describe('administrator accounts', () => {
     await expect(accountRow(page, name)).toBeVisible();
   });
 
+  test('legacy pagination stays on the old page', async ({ page }) => {
+    const current = await pageRecords(root, url, 1000);
+    for (let i = current.length; i < 11; i++) {
+      const name = 'e559-legacy-page-' + i;
+      accountNames.add(name);
+      await post(url + '/addOver', { name, api: 'false', type: '1' });
+    }
+    const accounts = await pageRecords(root, url, 1000);
+    await page.goto(url + '?legacy=1&limit=10');
+    await legacy(page);
+    const names = page.locator('.layui-body .layui-table tbody tr > td:nth-child(2)');
+    await expect(names).toHaveText(accounts.slice(0, 10).map(({ name }) => name));
+
+    const navigated = nextReload(page);
+    await page.locator('#pageInfo .layui-laypage-next').click();
+    await navigated;
+    await expect(page.locator('#searchForm input[name=curr]')).toHaveValue('2');
+    await expect(page.locator('#app')).toHaveCount(0);
+    await expect(names).toHaveText(accounts.slice(10, 20).map(({ name }) => name));
+  });
+
   test('stays on page 2 after edit and password change and goes back after deleting the last row', async ({ page }) => {
     const current = await pageRecords(root, url);
     expect(current.length).toBeLessThan(11);

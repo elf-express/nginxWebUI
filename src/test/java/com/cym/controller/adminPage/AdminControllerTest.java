@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.ContextHolder;
+import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.core.handle.UploadedFile;
 
 import com.cym.config.HomeConfig;
@@ -82,6 +83,45 @@ class AdminControllerTest {
 		var row = AdminController.toRows(List.of(account("B", false))).get(0);
 		assertTrue(row.containsKey("key"));
 		assertNull(row.get("key"));
+	}
+
+	@Test
+	void pagingFormPostRendersLegacyPage() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
+		Page<Admin> page = new Page<>();
+		page.setCurr(2);
+		List<Admin> accounts = List.of(account("B", false));
+		controller.adminService = new AdminService() {
+			@Override
+			public Page search(Page page) {
+				assertEquals(2, page.getCurr());
+				page.setRecords(accounts);
+				return page;
+			}
+		};
+
+		ModelAndView view = controller.index(new ModelAndView(), page, null);
+
+		assertEquals("/adminPage/admin/index.html", view.view());
+		assertSame(page, view.model().get("page"));
+		assertEquals(accounts, page.getRecords());
+	}
+
+	@Test
+	void explicitVueOverridesLegacyPagingForm() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
+		ModelAndView view = controller.index(new ModelAndView(), new Page<>(), "0");
+		assertEquals("/adminPage/admin/spa.html", view.view());
+	}
+
+	@Test
+	void getWithPagingParametersRendersVuePage() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
+		ModelAndView view = controller.index(new ModelAndView(), new Page<>(), null);
+		assertEquals("/adminPage/admin/spa.html", view.view());
 	}
 
 	@Test
