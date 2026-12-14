@@ -13,6 +13,7 @@ function fakeResponse(body: unknown, init: Partial<Response> = {}): Response {
 }
 
 afterEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.unstubAllGlobals()
 })
 
@@ -164,4 +165,32 @@ it('postRaw returns whole body even without success field', async () => {
   expect(init.body).toBeInstanceOf(URLSearchParams)
   expect(init.body.toString()).toBe('id=%2Fa')
   document.cookie = 'NWUI_CSRF=; path=/; max-age=0'
+})
+
+it('只有 SSO 設定頁讀取字典時才指定本機', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(fakeResponse({ success: true }))
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', '/adminPage/sso/')
+  await get('/adminPage/i18n')
+  await get('/adminPage/monitor/nginxInfo')
+  window.history.replaceState(null, '', '/adminPage/basic')
+  await get('/adminPage/i18n')
+  expect(fetchMock.mock.calls.map(([, init]) => init.headers['X-SSO-Local'])).toEqual(['1', undefined, undefined])
+})
+
+it('SSO 頁只有外框遠端狀態請求遇到 noServer 不跳轉，登入失效仍跳轉', async () => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  const offline = fakeResponse(null, { redirected: true, url: '/adminPage/login/noServer' })
+  const fetchMock = vi.fn().mockResolvedValue(offline)
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', '/adminPage/sso?legacy=1')
+  await expect(get('/adminPage/monitor/nginxInfo')).rejects.toBeInstanceOf(ApiError)
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(ApiError)
+  expect(redirect).not.toHaveBeenCalled()
+  await expect(post('/adminPage/sso/save')).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
+  fetchMock.mockResolvedValueOnce(fakeResponse(null, { redirected: true, url: '/adminPage/login' }))
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenLastCalledWith('/adminPage/login')
 })

@@ -63,6 +63,7 @@ onMounted(load)
       <div>
         <InputPassword
           id="clientSecret"
+          :visibility-toggle="false"
           v-model:value="clientSecret"
           :disabled="saving"
           autocomplete="new-password"

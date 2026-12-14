@@ -263,6 +263,13 @@ public class AppFilter implements Filter {
 
 	}
 
+	// SSO 設定與其字典屬於本機，外框的節點狀態仍須轉發。
+	static boolean isLocalSsoDictionary(Context ctx) {
+		return "/adminPage/i18n".equals(ctx.path()) && "GET".equals(ctx.method())
+				&& "1".equals(ctx.header("X-SSO-Local")) && Boolean.TRUE.equals(ctx.session("isLogin"))
+				&& ctx.session("admin") instanceof Admin admin && Integer.valueOf(0).equals(admin.getType());
+	}
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
@@ -293,6 +300,7 @@ public class AppFilter implements Filter {
 		String localType = (String) ctx.session("localType");
 		if (localType != null //
 				&& localType.equals("remote") //
+				&& !isLocalSsoDictionary(ctx) //
 				&& !ctx.path().toLowerCase().contains("adminPage/remote".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/admin".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/sso".toLowerCase()) //

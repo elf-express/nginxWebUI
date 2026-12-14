@@ -27,6 +27,7 @@ it('secret field empty and shows set state', async () => {
   const wrapper = mount(SsoPage)
   await flushPromises()
   expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+  expect(wrapper.find('.ant-input-password-icon').exists()).toBe(false)
   expect(wrapper.text()).toContain('ssoStr.clientSecretSet')
   wrapper.unmount()
 })

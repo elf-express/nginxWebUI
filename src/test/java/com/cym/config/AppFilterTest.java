@@ -600,4 +600,21 @@ class AppFilterTest {
 	void restrictedAdminIsRejectedOnSsoInRemoteMode() throws Throwable {
 		checkSsoSettings(1, true);
 	}
+
+	@Test
+	void onlySuperAdminSsoDictionaryGetsLocalRouting() throws Throwable {
+		Admin root = storedAdmin("root", 0);
+		Admin limited = storedAdmin("limited", 1);
+		String path = "/adminPage/i18n";
+		String header = "X-SSO-Local";
+		FakeContext dictionary = loggedIn(path, root).method("GET").header(header, "1").session("localType", "remote");
+		assertEquals(1, run(dictionary));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, root).method("GET")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, limited).method("GET").header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path).header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, root).header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn("/adminPage/log", root).method("GET").header(header, "1")));
+		assertRedirectedToLogin(new FakeContext(path).header(header, "1"));
+		assertCsrfRejected(loggedIn("/adminPage/log/del", root).header(header, "1").header("X-CSRF-Token", "bad"));
+	}
 }

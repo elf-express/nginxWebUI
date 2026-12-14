@@ -245,3 +245,40 @@ test('sso redirect still public', async ({ page, request }) => {
   expect(res.status()).toBe(302);
   expect(res.headers().location.startsWith(fields.codeUrl + '?')).toBe(true);
 });
+
+test('offline remote session can load and save local SSO settings', async ({ page }) => {
+  await seed(page);
+  const remote = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
+  });
+  await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const port = remote.address().port;
+  const descr = 'sso-offline-' + port;
+  const change = async id => {
+    expect((await (await csrfPost(page, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
+  };
+  let id;
+  try {
+    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: 'stub', code: '1234', monitor: '0' };
+    expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
+    const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
+    id = rows.find(row => row.descr === descr).id;
+    await change(id);
+    await new Promise(resolve => remote.close(resolve));
+    const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });
+    expect(info.headers().location).toContain('/adminPage/login/noServer');
+
+    await open(page);
+    const token = page.locator('#app #tokenUrl');
+    await expect(token).toHaveValue(fields.tokenUrl);
+    await token.fill(fields.tokenUrl + '-local');
+    await save(page);
+    await change('local');
+    const local = await (await page.request.get(url + '/pageData')).json();
+    expect(local.obj.tokenUrl).toBe(fields.tokenUrl + '-local');
+  } finally {
+    if (remote.listening) await new Promise(resolve => remote.close(resolve));
+    if (id) await csrfPost(page, '/adminPage/remote/del', { form: { id } });
+  }
+});

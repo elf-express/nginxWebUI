@@ -43,7 +43,11 @@ export function fileForm(file: File, fields: Record<string, string> = {}): FormD
   return form
 }
 
-function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {}, options?: RequestOptions): Promise<Response> {
+function isSsoPage(): boolean {
+  return /^\/adminPage\/sso\/?$/i.test(window.location.pathname)
+}
+
+async function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {}, options?: RequestOptions): Promise<Response> {
   const form = params instanceof FormData ? params : new URLSearchParams(
     Object.entries(params).map(([key, value]) => [key, String(value)]),
   )
@@ -52,6 +56,7 @@ function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {
   if (options?.signal) init.signal = options.signal
   let target = url
   if (method === 'GET') {
+    if (url === '/adminPage/i18n' && isSsoPage()) headers['X-SSO-Local'] = '1'
     const query = form.toString()
     if (query) {
       target += `?${query}`
@@ -61,17 +66,23 @@ function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {
     init.body = form
   }
 
-  return fetch(target, init)
-}
-
-async function readJson<T>(res: Response): Promise<T> {
+  const res = await fetch(target, init)
   // 未登入時 AppFilter 回 302 到登入頁，fetch 會跟著轉址
   // 遠端節點連不上時 AppFilter 轉到 /adminPage/login/noServer，原樣跳過去而不是回登入頁
   const finalPath = res.redirected ? new URL(res.url, window.location.href).pathname : ''
   if (finalPath.startsWith(LOGIN_PATH)) {
+    // 本機 SSO 設定不依賴遠端節點。外框查不到狀態時只回報該請求失敗。
+    if (finalPath === LOGIN_PATH + '/noServer' && isSsoPage()
+      && (url === '/adminPage/monitor/nginxInfo' || url === '/adminPage/ai/status')) {
+      throw new ApiError('')
+    }
     redirect(finalPath)
     throw new SessionExpiredError(res.url)
   }
+  return res
+}
+
+async function readJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     throw new ApiError('', res.status)
   }
