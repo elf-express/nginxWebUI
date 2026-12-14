@@ -3,17 +3,17 @@ import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import { fetchDetail, fetchStreams, removeStreams, type StreamRow } from './api'
+import { addFromTemplate, fetchDetail, fetchStreams, removeStreams, type StreamRow } from './api'
 import StreamPage from './StreamPage.vue'
 
-vi.mock('./api', () => ({ fetchStreams: vi.fn(), fetchDetail: vi.fn(), removeStreams: vi.fn() }))
+vi.mock('./api', () => ({ fetchStreams: vi.fn(), fetchDetail: vi.fn(), removeStreams: vi.fn(), addFromTemplate: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 function row(id: string, extra: Partial<StreamRow> = {}): StreamRow {
   return { id, name: `name-${id}`, value: `value-${id}`, configMode: 'legacy', rawContent: null, ...extra }
 }
 
-const stubs = { BlockEditorModal: true, DirectiveModal: true }
+const stubs = { BlockEditorModal: true, DirectiveModal: true, GuideModal: true, TemplatePicker: true, PreviewModal: true }
 
 async function mountPage() {
   const page = mount(StreamPage, { global: { stubs } })
@@ -168,4 +168,48 @@ it('add buttons open editors', async () => {
   const modal = page.findComponent({ name: 'DirectiveModal' })
   expect(modal.props('open')).toBe(true)
   expect(modal.props('row')).toBeUndefined()
+})
+
+it('toolbar opens guide, picker and whole-stream preview', async () => {
+  const page = await mountPage()
+  expect(page.findComponent({ name: 'GuideModal' }).props('open')).toBe(false)
+  expect(page.findComponent({ name: 'PreviewModal' }).exists()).toBe(false)
+  await button(page, 'httpStr.guide').trigger('click')
+  expect(page.findComponent({ name: 'GuideModal' }).props('open')).toBe(true)
+  await button(page, 'upstreamStr.selectTemplateAsParam').trigger('click')
+  expect(page.findComponent({ name: 'TemplatePicker' }).props('open')).toBe(true)
+  await button(page, 'commonStr.preview').trigger('click')
+  const preview = page.findComponent({ name: 'PreviewModal' })
+  expect(preview.props()).toMatchObject({ open: true, type: 'stream' })
+  expect(preview.props('id')).toBeUndefined()
+})
+
+it('guide saved reloads list', async () => {
+  const page = await mountPage()
+  await button(page, 'httpStr.guide').trigger('click')
+  page.findComponent({ name: 'GuideModal' }).vm.$emit('saved')
+  await flushPromises()
+  expect(fetchStreams).toHaveBeenCalledTimes(2)
+  expect(page.findComponent({ name: 'GuideModal' }).props('open')).toBe(false)
+})
+
+it('picker select adds from template and reloads; failure notifies', async () => {
+  vi.mocked(addFromTemplate).mockResolvedValue()
+  const page = await mountPage()
+  const picker = page.findComponent({ name: 'TemplatePicker' })
+  picker.vm.$emit('select', { id: 't1', name: 'T' })
+  await flushPromises()
+  expect(addFromTemplate).toHaveBeenCalledWith('t1')
+  expect(fetchStreams).toHaveBeenCalledTimes(2)
+
+  vi.mocked(addFromTemplate).mockRejectedValue(new ApiError('boom'))
+  picker.vm.$emit('select', { id: 't2', name: 'T2' })
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('boom')
+  expect(fetchStreams).toHaveBeenCalledTimes(2)
+
+  vi.mocked(addFromTemplate).mockClear()
+  picker.vm.$emit('close')
+  await flushPromises()
+  expect(addFromTemplate).not.toHaveBeenCalled()
 })

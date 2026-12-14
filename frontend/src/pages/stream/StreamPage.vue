@@ -4,12 +4,16 @@ import { Button, type TableColumnsType } from 'ant-design-vue'
 import BlockEditorModal, { type BlockEditorOptions } from '../../shared/components/BlockEditorModal.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
+import TemplatePicker from '../../shared/components/TemplatePicker.vue'
 import { confirmBatchDelete, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { fetchDetail, fetchStreams, removeStreams, type StreamRow } from './api'
+import type { TemplateOption } from '../../shared/templates'
+import { addFromTemplate, fetchDetail, fetchStreams, removeStreams, type StreamRow } from './api'
 import DirectiveModal from './DirectiveModal.vue'
+import GuideModal from './GuideModal.vue'
 
 const columns: TableColumnsType = [
   { title: t('commonStr.name'), key: 'name' },
@@ -31,6 +35,9 @@ const blockOptions = ref<BlockEditorOptions>({ kind: 'stream', context: 'stream-
 const blockOpen = ref(false)
 const directiveRow = ref<StreamRow>()
 const directiveOpen = ref(false)
+const guideOpen = ref(false)
+const pickerOpen = ref(false)
+const previewOpen = ref(false)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -94,6 +101,20 @@ function directiveSaved() {
   void load()
 }
 
+function guideSaved() {
+  guideOpen.value = false
+  void load()
+}
+
+async function addTemplate(template: TemplateOption) {
+  try {
+    await addFromTemplate(template.id)
+    await load()
+  } catch (error) {
+    notifyError(error)
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -102,9 +123,9 @@ onMounted(load)
     <template #toolbar>
       <Button type="primary" :disabled="busy" @click="openBlock({ kind: 'stream', context: 'stream-child' })">{{ t('stream.add') }}</Button>
       <Button :disabled="busy" @click="openDirective()">{{ t('blockEditorStr.addDirective') }}</Button>
-      <Button>{{ t('httpStr.guide') }}</Button>
-      <Button>{{ t('upstreamStr.selectTemplateAsParam') }}</Button>
-      <Button type="primary">{{ t('commonStr.preview') }}</Button>
+      <Button :disabled="busy" @click="guideOpen = true">{{ t('httpStr.guide') }}</Button>
+      <Button :disabled="busy" @click="pickerOpen = true">{{ t('upstreamStr.selectTemplateAsParam') }}</Button>
+      <Button type="primary" :disabled="busy" @click="previewOpen = true">{{ t('commonStr.preview') }}</Button>
       <Button danger :disabled="busy || loading" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
     </template>
     <!-- fixed：欄寬不隨內容撐開，區塊長行改在 pre 內橫向捲動 -->
@@ -124,6 +145,9 @@ onMounted(load)
     </PlainTable>
     <BlockEditorModal :open="blockOpen" :options="blockOptions" @saved="load" @close="blockOpen = false" />
     <DirectiveModal :open="directiveOpen" :row="directiveRow" @saved="directiveSaved" @close="directiveOpen = false" />
+    <GuideModal :open="guideOpen" @saved="guideSaved" @close="guideOpen = false" />
+    <TemplatePicker :open="pickerOpen" @select="addTemplate" @close="pickerOpen = false" />
+    <PreviewModal v-if="previewOpen" open type="stream" @close="previewOpen = false" />
   </PageFrame>
 </template>
 

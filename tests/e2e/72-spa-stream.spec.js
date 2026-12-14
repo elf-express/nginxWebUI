@@ -22,6 +22,11 @@ const rowWith = (page, text) => rows(page).filter({ hasText: text });
 const names = async page => (await rows(page).locator('.stream-name').allTextContents()).map(text => text.trim());
 const dialog = (page, key) => page.locator('.ant-modal-wrap:visible .ant-modal')
   .filter({ has: page.locator('.ant-modal-title', { hasText: new RegExp('^' + escapeRe(messages[key]) + '$') }) });
+/** 舊頁「確定」按鈕文字（英文字典含 &nbsp;） */
+const okName = () => spaced(messages['commonStr.ok'].replaceAll('&nbsp;', '').trim());
+const okButton = scope => scope.getByRole('button', { name: okName(), exact: true });
+const footer = modal => modal.locator('.ant-modal-footer');
+const CJK = /\p{Script=Han}/u;
 const confirmBox = page => page.locator('.ant-modal-confirm:visible');
 const toast = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();
 
@@ -374,4 +379,200 @@ test('delete and batch delete', async ({ page }) => {
   await confirmBox(page).locator('.ant-btn-primary').click();
   await expect(rowOf(page, PREFIX + 'del-3')).toHaveCount(0);
   expect((await pageData(page)).filter(row => (row.name || '').startsWith(PREFIX + 'del-'))).toHaveLength(0);
+});
+
+// ---------- 設定精靈、模板、預覽 ----------
+
+const GUIDE_NAMES = ['log_format basic', 'access_log', 'open_log_file_cache'];
+
+test('guide confirms and replaces legacy entries only', async ({ page }) => {
+  const known = new Set((await pageData(page)).map(row => row.id));
+  try {
+    await addDirective(page, 'access_log', '/tmp/' + PREFIX + 'old.log');
+    const oldAccess = (await pageData(page)).find(row => !known.has(row.id) && row.name === 'access_log');
+    const block = await addBlock(page, '# ' + PREFIX + 'guard\nlisten 19574;\nproxy_pass 127.0.0.1:9000;');
+    await open(page);
+
+    // 勾選 → 確認框 → 確定
+    await button(toolbar(page), 'httpStr.guide').click();
+    let guide = dialog(page, 'httpStr.guide');
+    await expect(guide).toBeVisible();
+    await expect(guide.locator('#logStatus')).not.toBeChecked();
+    await expect(guide).toContainText(messages['httpStr.logStatusTips']);
+    await guide.locator('#logStatus').check();
+    await button(footer(guide), 'commonStr.submit').click();
+    await expect(confirmBox(page)).toBeVisible();
+    for (const word of ['log_format', 'access_log', 'open_log_file_cache']) await expect(confirmBox(page)).toContainText(word);
+    await expect(confirmBox(page)).toContainText(messages['stream.guideConfirm']);
+    const reload = listed(page);
+    await confirmBox(page).locator('.ant-btn-primary').click();
+    await reload;
+    await expect(guide).toBeHidden();
+
+    const after = await pageData(page);
+    for (const name of GUIDE_NAMES) expect(after.filter(row => row.name === name && row.configMode !== 'block').length, name).toBeGreaterThanOrEqual(1);
+    expect(after.some(row => row.id === oldAccess.id)).toBe(false);
+    expect(after.find(row => row.id === block.id)).toMatchObject({ configMode: 'block' });
+    await expect(rowOf(page, 'log_format basic')).toHaveCount(1);
+    await expect(rowOf(page, 'access_log')).toHaveCount(1);
+    await expect(rowOf(page, 'open_log_file_cache')).toHaveCount(1);
+
+    // 勾選 → 取消：沒有請求，列表不變
+    const snapshot = await pageData(page);
+    let sent = 0;
+    await page.route('**/adminPage/stream/addGiudeOver*', route => { sent++; return route.continue(); });
+    await button(toolbar(page), 'httpStr.guide').click();
+    guide = dialog(page, 'httpStr.guide');
+    await guide.locator('#logStatus').check();
+    await button(footer(guide), 'commonStr.submit').click();
+    await expect(confirmBox(page)).toBeVisible();
+    await button(confirmBox(page), 'commonStr.close').click();
+    await expect(confirmBox(page)).toHaveCount(0);
+    await expect(guide).toBeVisible();
+    expect(sent).toBe(0);
+    expect(await pageData(page)).toEqual(snapshot);
+    await button(footer(guide), 'commonStr.close').click();
+    await expect(guide).toBeHidden();
+
+    // 不勾送出：沒有確認框，列表不變（舊行為）
+    await button(toolbar(page), 'httpStr.guide').click();
+    guide = dialog(page, 'httpStr.guide');
+    await expect(guide.locator('#logStatus')).not.toBeChecked();
+    await button(footer(guide), 'commonStr.submit').click();
+    await expect(guide).toBeHidden();
+    await expect(confirmBox(page)).toHaveCount(0);
+    expect(sent).toBe(1);
+    expect(await pageData(page)).toEqual(snapshot);
+  } finally {
+    // 精靈建立的三筆（連同其他可能新建的列）都不留給其他 spec
+    extraIds.push(...(await pageData(page)).filter(row => !known.has(row.id)).map(row => row.id));
+  }
+});
+
+async function createTemplate(page, name, params) {
+  await json(await csrfPost(page, '/adminPage/template/addOver', { form: { id: '', name, groupName: 'upstream_ext', def: '', paramJson: JSON.stringify(params) } }));
+  const data = await json(await page.request.get('/adminPage/template/pageData'));
+  return data.groups.flatMap(group => group.templates).find(row => row.name === name);
+}
+
+async function pickTemplate(page, name) {
+  await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
+  const picker = dialog(page, 'templatePickerStr.title');
+  await expect(picker).toBeVisible();
+  await picker.getByRole('option', { name, exact: true }).click();
+  await okButton(footer(picker)).click();
+  await expect(picker).toBeHidden();
+}
+
+test('add from template copies params', async ({ page }) => {
+  const tpl = await createTemplate(page, PREFIX + 'tpl', [{ name: PREFIX + 'p1', value: 'v1' }, { name: PREFIX + 'p2', value: 'v2' }]);
+  const empty = await createTemplate(page, PREFIX + 'tpl-empty', []);
+  try {
+    expect(tpl).toBeTruthy();
+    expect(empty).toBeTruthy();
+    await open(page);
+    const count = (await pageData(page)).length;
+
+    let reload = listed(page);
+    await pickTemplate(page, tpl.name);
+    await reload;
+    await expect(rows(page)).toHaveCount(count + 2);
+    await expect(rowOf(page, PREFIX + 'p1')).toContainText('v1');
+    await expect(rowOf(page, PREFIX + 'p2')).toContainText('v2');
+    const created = (await pageData(page)).filter(row => (row.name || '').startsWith(PREFIX + 'p'));
+    expect(created.map(row => [row.name, row.value, row.configMode ?? 'legacy'])).toEqual([[PREFIX + 'p1', 'v1', 'legacy'], [PREFIX + 'p2', 'v2', 'legacy']]);
+
+    // Esc 關閉：不新增
+    await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
+    const picker = dialog(page, 'templatePickerStr.title');
+    await expect(picker).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeHidden();
+    await expect(rows(page)).toHaveCount(count + 2);
+
+    // 沒有參數的模板：成功、列數不變、沒有錯誤訊息
+    reload = listed(page);
+    await pickTemplate(page, empty.name);
+    await reload;
+    await expect(rows(page)).toHaveCount(count + 2);
+    await expect(page.locator('.ant-message-error')).toHaveCount(0);
+  } finally {
+    const ids = [tpl, empty].filter(Boolean).map(row => row.id);
+    if (ids.length) await json(await csrfPost(page, '/adminPage/template/del', { form: { id: ids.join(',') } }));
+  }
+});
+
+test('whole stream preview', async ({ page }) => {
+  await addDirective(page, PREFIX + 'prev', 'on');
+  await open(page);
+  const expected = await json(await csrfPost(page, '/adminPage/main/preview', { form: { type: 'stream' } }));
+  expect(expected).toContain(PREFIX + 'prev');
+  await button(toolbar(page), 'commonStr.preview').click();
+  const modal = dialog(page, 'commonStr.preview');
+  await expect(modal).toBeVisible();
+  const text = modal.locator('textarea');
+  await expect(text).toHaveValue(expected);
+  expect(await text.getAttribute('readonly')).not.toBeNull();
+  await button(footer(modal), 'commonStr.close').click();
+  await expect(modal).toBeHidden();
+});
+
+test('english labels', async ({ page }) => {
+  try {
+    await json(await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'en_US' } }));
+    messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    // 其他 spec 的資料可能含中文，列表固定回空，只看頁面自己的文字
+    await page.route('**/adminPage/stream/pageData*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, status: '200', obj: [] }) }));
+    await open(page);
+    expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+
+    await button(toolbar(page), 'stream.add').click();
+    const editor = dialog(page, 'blockEditorStr.title');
+    await expect(editor).toBeVisible();
+    expect(await editor.textContent()).not.toMatch(CJK);
+    await page.locator('#blockClose').click();
+    await expect(editor).toBeHidden();
+
+    await button(toolbar(page), 'blockEditorStr.addDirective').click();
+    const add = dialog(page, 'stream.add');
+    await expect(add).toBeVisible();
+    expect(await add.textContent()).not.toMatch(CJK);
+    await button(footer(add), 'commonStr.close').click();
+    await expect(add).toBeHidden();
+
+    await button(toolbar(page), 'httpStr.guide').click();
+    const guide = dialog(page, 'httpStr.guide');
+    await expect(guide).toBeVisible();
+    expect(await guide.textContent()).not.toMatch(CJK);
+    await guide.locator('#logStatus').check();
+    await button(footer(guide), 'commonStr.submit').click();
+    await expect(confirmBox(page)).toBeVisible();
+    expect(await confirmBox(page).textContent()).not.toMatch(CJK);
+    await button(confirmBox(page), 'commonStr.close').click();
+    await button(footer(guide), 'commonStr.close').click();
+    await expect(guide).toBeHidden();
+
+    // 內建模板名稱含中文括號，只檢查選擇器的框架文字
+    await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
+    const picker = dialog(page, 'templatePickerStr.title');
+    await expect(picker).toBeVisible();
+    expect(await picker.locator('.ant-modal-title').textContent()).not.toMatch(CJK);
+    expect(await footer(picker).textContent()).not.toMatch(CJK);
+    expect(await picker.locator('input').getAttribute('placeholder')).not.toMatch(CJK);
+    await page.keyboard.press('Escape');
+    await expect(picker).toBeHidden();
+
+    await page.route('**/adminPage/stream/del*', route => route.abort());
+    await page.unroute('**/adminPage/stream/pageData*');
+    await page.route('**/adminPage/stream/pageData*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, status: '200', obj: [{ id: 'e562-fake', name: PREFIX + 'en', value: 'x', configMode: 'legacy' }] }) }));
+    await page.reload();
+    await rows(page).first().locator('input[type=checkbox]').check();
+    await button(toolbar(page), 'commonStr.delAll').click();
+    expect(await confirmBox(page).textContent()).not.toMatch(CJK);
+    await confirmBox(page).locator('.ant-btn-primary').click();
+    await expect(toast(page, messages['commonStr.requestFailed'])).toBeVisible();
+    expect(messages['commonStr.requestFailed']).not.toMatch(CJK);
+  } finally {
+    await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  }
 });
