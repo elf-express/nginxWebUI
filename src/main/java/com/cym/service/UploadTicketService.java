@@ -22,8 +22,17 @@ import cn.hutool.core.util.StrUtil;
 public class UploadTicketService {
 	static final long TTL_MILLIS = 24 * 60 * 60 * 1000L;
 
-	private final Map<String, Long> tickets = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<String, Long> tickets;
 	private LongSupplier clock = System::currentTimeMillis;
+
+	public UploadTicketService() {
+		this(new ConcurrentHashMap<>());
+	}
+
+	/** 測試用：可換成會在走訪時模擬並行重發的 map */
+	UploadTicketService(ConcurrentHashMap<String, Long> tickets) {
+		this.tickets = tickets;
+	}
 
 	void setClock(LongSupplier clock) {
 		this.clock = clock;
@@ -63,8 +72,8 @@ public class UploadTicketService {
 		Iterator<Map.Entry<String, Long>> it = tickets.entrySet().iterator();
 		while (it.hasNext()) {
 			Map.Entry<String, Long> e = it.next();
-			if (e.getValue() < now) {
-				it.remove();
+			// 只移除讀到的那一版：走訪期間同名重傳刷新的紀錄（與剛上傳的 zip）不能被誤刪
+			if (e.getValue() < now && tickets.remove(e.getKey(), e.getValue())) {
 				String path = e.getKey();
 				File file = new File(path);
 				if (path.toLowerCase().endsWith(".zip") && file.isFile()) {

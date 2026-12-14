@@ -6,6 +6,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -115,5 +119,59 @@ class UploadTicketServiceTest {
 		service.issue(p);
 		now.addAndGet(20);
 		assertTrue(service.isValid(p));
+	}
+
+	/**
+	 * purge 讀到過期紀錄後、移除前，同名檔被重傳並刷新紀錄：新紀錄與檔案都要保留。
+	 * 以包裝 entrySet 的 map 在走訪交出該筆之後立刻重發，穩定重現這個時序。
+	 */
+	@Test
+	void reissueDuringPurgeKeepsNewTicketAndFile() throws IOException {
+		String p = file("a.zip");
+		ConcurrentHashMap<String, Long> map = new ConcurrentHashMap<>() {
+			@Override
+			public Set<Map.Entry<String, Long>> entrySet() {
+				Set<Map.Entry<String, Long>> real = super.entrySet();
+				return new java.util.AbstractSet<>() {
+					@Override
+					public Iterator<Map.Entry<String, Long>> iterator() {
+						Iterator<Map.Entry<String, Long>> it = real.iterator();
+						return new Iterator<>() {
+							@Override
+							public boolean hasNext() {
+								return it.hasNext();
+							}
+
+							@Override
+							public Map.Entry<String, Long> next() {
+								Map.Entry<String, Long> e = it.next();
+								// 模擬另一條執行緒的 issue：同名重傳，期限刷新
+								put(e.getKey(), now.get() + UploadTicketService.TTL_MILLIS);
+								return e;
+							}
+
+							@Override
+							public void remove() {
+								it.remove();
+							}
+						};
+					}
+
+					@Override
+					public int size() {
+						return real.size();
+					}
+				};
+			}
+		};
+		service = new UploadTicketService(map);
+		service.setClock(now::get);
+		service.issue(p);
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertTrue(map.containsKey(p), "重發的新紀錄被誤刪");
+		assertTrue(new File(p).isFile(), "剛重傳的 zip 被誤刪");
 	}
 }
