@@ -466,6 +466,12 @@ async function createTemplate(page, name, params) {
   return data.groups.flatMap(group => group.templates).find(row => row.name === name);
 }
 
+/** picker 開啟動畫結束、搜尋框拿到焦點後才按鍵（動畫中按 Esc 可能不會關） */
+async function waitPickerReady(picker) {
+  await expect(picker).not.toHaveClass(/ant-zoom-enter/);
+  await expect(picker.locator('input')).toBeFocused();
+}
+
 async function pickTemplate(page, name) {
   await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
   const picker = dialog(page, 'templatePickerStr.title');
@@ -497,6 +503,7 @@ test('add from template copies params', async ({ page }) => {
     await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
     const picker = dialog(page, 'templatePickerStr.title');
     await expect(picker).toBeVisible();
+    await waitPickerReady(picker);
     await page.keyboard.press('Escape');
     await expect(picker).toBeHidden();
     await expect(rows(page)).toHaveCount(count + 2);
@@ -570,6 +577,7 @@ test('english labels', async ({ page }) => {
     expect(await picker.locator('.ant-modal-title').textContent()).not.toMatch(CJK);
     expect(await footer(picker).textContent()).not.toMatch(CJK);
     expect(await picker.locator('input').getAttribute('placeholder')).not.toMatch(CJK);
+    await waitPickerReady(picker);
     await page.keyboard.press('Escape');
     await expect(picker).toBeHidden();
 
