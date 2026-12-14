@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { Button, Input, Switch, type TableColumnsType } from 'ant-design-vue'
+import BlockEditorModal, { type BlockEditorOptions } from '../../shared/components/BlockEditorModal.vue'
+import DescrModal from '../../shared/components/DescrModal.vue'
+import OrderButtons from '../../shared/components/OrderButtons.vue'
+import PageFrame from '../../shared/components/PageFrame.vue'
+import PagedTable from '../../shared/components/PagedTable.vue'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
+import { confirmAction, confirmBatchDelete, confirmDelete } from '../../shared/confirm'
+import { t } from '../../shared/i18n'
+import { usePagedList } from '../../shared/list/usePagedList'
+import { notifyError } from '../../shared/notify'
+import { fetchDetail, fetchPage, removeUpstreams, setMonitor, type UpstreamRow } from './api'
+import MonitorModal from './MonitorModal.vue'
+import { formatServerAddress, formatServerParams, monitorLabelKey, proxyTypeLabel, tacticsLabelKey } from './servers'
+import UpstreamFormModal from './UpstreamFormModal.vue'
+
+const keywords = ref('')
+// 只有按搜尋鈕才套用（照舊頁：搜尋框按 Enter 無作用）
+let appliedKeywords = ''
+const upstreamMonitor = ref(false)
+const list = usePagedList<UpstreamRow>(async (q) => {
+  const data = await fetchPage(q, appliedKeywords)
+  upstreamMonitor.value = data.upstreamMonitor === true
+  return data
+})
+
+const columns = computed<TableColumnsType>(() => [
+  { title: t('upstreamStr.proxyType'), key: 'proxyType', width: 100 },
+  { title: t('commonStr.name'), key: 'name' },
+  { title: t('commonStr.descr'), key: 'descr', width: 160 },
+  { title: t('upstreamStr.strategy'), key: 'tactics', width: 110 },
+  { title: t('upstreamStr.server'), key: 'servers' },
+  ...(upstreamMonitor.value ? [{ title: t('upstreamStr.mailNotice'), key: 'monitor', width: 90 }] : []),
+  { title: t('commonStr.operation'), key: 'operation', width: 300 },
+])
+
+const selected = ref<string[]>([])
+watch(() => list.records.value, () => { selected.value = [] })
+const busy = ref(false)
+const descrId = ref<string>()
+const previewId = ref<string>()
+const monitorOpen = ref(false)
+const form = ref<{ mode: 'add' | 'edit' | 'clone'; id?: string }>({ mode: 'add' })
+const formOpen = ref(false)
+const blockOptions = ref<BlockEditorOptions>({ kind: 'upstream', context: 'http-upstream' })
+const blockOpen = ref(false)
+
+function search() {
+  appliedKeywords = keywords.value
+  void list.goto(1)
+}
+
+function patchRow(id: string, patch: Partial<UpstreamRow>) {
+  list.records.value = list.records.value.map(row => (row.id === id ? { ...row, ...patch } : row))
+}
+
+// 先改畫面再送出，失敗只把那一列改回原值（不重載整頁）
+async function toggleMonitor(row: UpstreamRow, checked: boolean) {
+  const previous = row.monitor
+  const next = checked ? 1 : 0
+  patchRow(row.id, { monitor: next })
+  try {
+    await setMonitor(row.id, next)
+  } catch (error) {
+    patchRow(row.id, { monitor: previous })
+    notifyError(error)
+  }
+}
+
+function openBlock(options: BlockEditorOptions) {
+  // BlockEditorModal 只在 open 由 false 變 true 時重設草稿
+  blockOpen.value = false
+  blockOptions.value = options
+  blockOpen.value = true
+}
+
+function openForm(mode: 'add' | 'edit' | 'clone', id?: string) {
+  form.value = { mode, id }
+  formOpen.value = true
+}
+
+async function openEditor(id: string, clone: boolean) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const { upstream } = await fetchDetail(id)
+    if (upstream.configMode === 'block') {
+      openBlock({
+        kind: 'upstream',
+        id: clone ? '' : upstream.id,
+        header: clone ? '' : 'upstream ' + upstream.name,
+        body: upstream.rawContent ?? '',
+        context: upstream.proxyType === 1 ? 'stream-upstream' : 'http-upstream',
+      })
+    } else {
+      openForm(clone ? 'clone' : 'edit', upstream.id)
+    }
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+function clone(id: string) {
+  confirmAction('serverStr.confirmClone', async () => {
+    await openEditor(id, true)
+  })
+}
+
+function removeOne(id: string) {
+  confirmDelete(async () => {
+    try {
+      await removeUpstreams([id])
+      await list.afterRemove(1)
+    } catch (error) {
+      // 被 TCP/UDP 反向代理引用時，後端訊息（upstreamStr.inUse + 名稱）直接顯示
+      notifyError(error)
+    }
+  })
+}
+
+function removeMany() {
+  confirmBatchDelete(selected.value, async (ids) => {
+    try {
+      await removeUpstreams(ids)
+      await list.afterRemove(ids.length)
+    } catch (error) {
+      notifyError(error, 'commonStr.requestFailed')
+    }
+  })
+}
+
+function onSaved() {
+  void list.reload()
+}
+
+function onConvert(options: BlockEditorOptions) {
+  openBlock(options)
+}
+
+function descrSaved(id: string, descr: string) {
+  patchRow(id, { descr })
+}
+
+const monitorClass = (status: number) => monitorLabelKey(status).split('.')[1]
+
+onMounted(list.reload)
+</script>
+
+<template>
+  <PageFrame title-key="menuStr.upstream" :load-error="list.loadError.value" @reload="list.reload">
+    <template #toolbar>
+      <Button type="primary" :disabled="busy" @click="openBlock({ kind: 'upstream', context: 'http-upstream' })">{{ t('upstreamStr.addBlock') }}</Button>
+      <Button :disabled="busy" @click="openForm('add')">{{ t('upstreamStr.add') }}</Button>
+      <Button type="primary" @click="monitorOpen = true">{{ t('upstreamStr.upstreamMonitor') }}</Button>
+      <Button danger :disabled="busy || list.loading.value" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
+      <Input id="upstream-keywords" v-model:value="keywords" class="keywords" :aria-label="t('commonStr.search')" autocomplete="off" />
+      <Button @click="search">{{ t('commonStr.search') }}</Button>
+    </template>
+    <PagedTable v-model:selected="selected" selectable :columns="columns" :list="list">
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'proxyType'">{{ proxyTypeLabel(record.proxyType) }}</template>
+        <span v-else-if="column.key === 'name'" class="upstream-name">{{ record.name }}</span>
+        <Button v-else-if="column.key === 'descr'" type="link" class="descr-button" @click="descrId = record.id">
+          <span v-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
+          <template v-else>{{ t('commonStr.edit') }}</template>
+        </Button>
+        <template v-else-if="column.key === 'tactics'">{{ t(tacticsLabelKey(record.tactics)) }}</template>
+        <template v-else-if="column.key === 'servers'">
+          <span v-if="record.configMode === 'block'" class="block-note">{{ t('blockEditorStr.monitor') }}</span>
+          <template v-else>
+            <div v-for="(server, i) in record.servers" :key="i" class="upstream-server">
+              <span class="server-text">{{ [formatServerAddress(server), formatServerParams(server)].filter(Boolean).join(' ') }}</span>
+              <span v-if="upstreamMonitor" class="server-status" :class="monitorClass(server.monitorStatus)">{{ t(monitorLabelKey(server.monitorStatus)) }}</span>
+            </div>
+          </template>
+        </template>
+        <Switch
+          v-else-if="column.key === 'monitor'"
+          :checked="record.monitor === 1"
+          :disabled="record.configMode === 'block'"
+          checked-children="ON"
+          un-checked-children="OFF"
+          :aria-label="t('upstreamStr.mailNotice')"
+          @update:checked="(value: unknown) => toggleMonitor(record as UpstreamRow, value === true)"
+        />
+        <div v-else-if="column.key === 'operation'" class="actions">
+          <Button size="small" @click="previewId = record.id">{{ t('commonStr.preview') }}</Button>
+          <Button size="small" :disabled="busy" @click="openEditor(record.id, false)">{{ t('commonStr.edit') }}</Button>
+          <Button size="small" :disabled="busy" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
+          <Button size="small" danger @click="removeOne(record.id)">{{ t('commonStr.del') }}</Button>
+          <OrderButtons endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
+        </div>
+      </template>
+    </PagedTable>
+    <UpstreamFormModal
+      :open="formOpen"
+      :mode="form.mode"
+      :id="form.id"
+      @saved="formOpen = false; onSaved()"
+      @close="formOpen = false"
+      @convert="onConvert"
+    />
+    <BlockEditorModal :open="blockOpen" :options="blockOptions" @saved="onSaved" @close="blockOpen = false" />
+    <MonitorModal :open="monitorOpen" @saved="onSaved" @close="monitorOpen = false" />
+    <PreviewModal v-if="previewId" open type="upstream" :id="previewId" @close="previewId = undefined" />
+    <DescrModal
+      v-if="descrId"
+      open
+      endpoint="/adminPage/upstream"
+      :id="descrId"
+      title-key="upstreamStr.descr"
+      @saved="descrSaved(descrId!, $event)"
+      @close="descrId = undefined"
+    />
+  </PageFrame>
+</template>
+
+<style scoped>
+.keywords { width: 200px; }
+.upstream-name { overflow-wrap: anywhere; }
+.descr-button { height: auto; padding: 0; text-align: left; white-space: normal; }
+.upstream-descr { white-space: pre-line; overflow-wrap: anywhere; }
+.upstream-server { white-space: nowrap; }
+.server-text { margin-right: 8px; }
+.gray { color: #8c8c8c; }
+.green { color: #389e0d; }
+.red { color: #cf1322; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+</style>

@@ -43,7 +43,12 @@ public class UpstreamController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
+		// E-561：預設回 Vue 殼（資料由 pageData 取），legacy=1 才回舊頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/upstream/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = upstreamService.search(page, keywords);
 

@@ -3,6 +3,14 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
 
+async function i18n(page) {
+  return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+}
+/** ant-design-vue 會在兩個中文字的按鈕中間插空白 */
+function spaced(text) {
+  return /^\p{Script=Han}{2}$/u.test(text) ? new RegExp('^' + text.split('').join('\\s*') + '$') : text;
+}
+
 const HINT = /TCP\/UDP/;
 const UPSTREAM_WORD = /负载均衡|負載均衡|load balancer/i;
 
@@ -103,13 +111,15 @@ test('被 TCP 反向代理引用的負載均衡不可刪除，提示列出引用
     expect(refused.success).toBeFalsy();
     expect(refused.msg).toContain('TCP 15529');
 
-    // 頁面上按刪除也看得到同一個提示，資料列仍在
+    // 頁面上按刪除也看得到同一個提示，資料列仍在（E-561：Vue 頁，確認改走 ant Modal.confirm）
+    const messages = await i18n(page);
     await page.goto('/adminPage/upstream');
-    page.once('dialog', (dialog) => dialog.accept());
-    await page.locator('tr', { hasText: 'e527_stream_up' }).locator("button[onclick^=\"del(\"]").click();
-    await expect(page.locator('.layui-layer-msg')).toContainText('TCP 15529');
+    await page.locator('#app tr', { hasText: 'e527_stream_up' }).locator('.actions')
+      .getByRole('button', { name: spaced(messages['commonStr.del']), exact: true }).click();
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(page.locator('.ant-message')).toContainText('TCP 15529');
     await page.goto('/adminPage/upstream');
-    await expect(page.locator('tr', { hasText: 'e527_stream_up' })).toHaveCount(1);
+    await expect(page.locator('#app tr', { hasText: 'e527_stream_up' })).toHaveCount(1);
   } finally {
     if (serverId) await csrfPost(page, '/adminPage/server/del', { form: { id: serverId } });
     const removed = await (await csrfPost(page, '/adminPage/upstream/del', { form: { id: upstreamId } })).json();
@@ -119,11 +129,14 @@ test('被 TCP 反向代理引用的負載均衡不可刪除，提示列出引用
 
 test('負載均衡的區塊編輯器類型只有 HTTP 與 TCP/UDP', async ({ page }) => {
   await login(page);
+  const messages = await i18n(page);
   await page.goto('/adminPage/upstream');
-  await page.locator('button[onclick="add()"]').click();
+  await page.locator('#app .spa-toolbar').getByRole('button', { name: spaced(messages['upstreamStr.addBlock']), exact: true }).click();
   await expect(page.locator('#blockHeader')).toBeVisible();
 
-  const options = await page.locator('#blockContext option').evaluateAll((nodes) => nodes.map((n) => [n.value, n.textContent]));
-  expect(options).toEqual([['http-upstream', 'HTTP'], ['stream-upstream', 'TCP/UDP']]);
-  await expect(page.locator('#blockContext')).toBeEnabled();
+  // E-561：ant Select 沒有原生 option，value 不再可驗；展開下拉後比對選項文字
+  const select = page.locator('.ant-select').filter({ has: page.locator('#blockContext') });
+  await select.locator('.ant-select-selector').click();
+  await expect(page.locator('.ant-select-dropdown:visible .ant-select-item-option')).toHaveText(['HTTP', 'TCP/UDP']);
+  await expect(select).not.toHaveClass(/ant-select-disabled/);
 });

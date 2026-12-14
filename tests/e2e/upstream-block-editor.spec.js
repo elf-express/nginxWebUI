@@ -1,5 +1,25 @@
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { login, csrfPost, pageRecords } = require('./helpers');
+
+// E-561：upstream 預設為 Vue 頁；列表、編輯鈕、確認框改走 Vue／ant-design-vue
+async function i18n(page) {
+  return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+}
+/** ant-design-vue 會在兩個中文字的按鈕中間插空白 */
+function spaced(text) {
+  return /^\p{Script=Han}{2}$/u.test(text) ? new RegExp('^' + text.split('').join('\\s*') + '$') : text;
+}
+// 描述欄沒有描述時也是「編輯」連結，所以限定在操作欄
+const editButton = (page, messages, name) => page.locator('#app tr', { hasText: name }).locator('.actions')
+  .getByRole('button', { name: spaced(messages['commonStr.edit']), exact: true });
+const addBlockButton = (page, messages) => page.locator('#app .spa-toolbar')
+  .getByRole('button', { name: spaced(messages['upstreamStr.addBlock']), exact: true });
+async function saveAndList(page) {
+  const listed = page.waitForResponse(r => r.url().includes('/adminPage/upstream/pageData') && r.ok());
+  await page.locator('#blockSave').click();
+  await listed;
+  await expect(page.locator('#blockSave')).toBeHidden();
+}
 
 test('legacy upstream conversion requires a reviewed snapshot and preserves text on failed save', async ({ page }) => {
   await login(page);
@@ -9,23 +29,29 @@ test('legacy upstream conversion requires a reviewed snapshot and preserves text
     upstreamServerJson: JSON.stringify([{ server: '127.0.0.1', port: 8089, enable: 1, status: 'none' }])
   } });
   expect((await seeded.json()).success).toBeTruthy();
+  const messages = await i18n(page);
   await page.goto('/adminPage/upstream');
-  const row = page.locator('tr', { hasText: 'e287_legacy_ui' });
-  const id = await row.locator('input[name="ids"]').inputValue();
-  await row.locator('button[onclick^="edit("]').click();
+  const row = page.locator('#app tr', { hasText: 'e287_legacy_ui' });
+  await expect(row).toHaveCount(1);
+  const id = (await pageRecords(page, '/adminPage/upstream')).find(r => r.name === 'e287_legacy_ui').id;
+  await editButton(page, messages, 'e287_legacy_ui').click();
   await expect(page.locator('#name')).toBeVisible();
   await page.locator('#convertBlock').click();
   await expect(page.locator('#blockSnapshot')).toBeVisible();
   expect(await page.locator('#blockBody').inputValue()).toContain('127.0.0.1:8089');
   await page.locator('#blockBody').fill('server 127.0.0.1:8089;\n}');
-  page.once('dialog', dialog => dialog.accept());
   await page.locator('#blockSave').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await expect(page.locator('#blockError')).not.toBeEmpty();
   await expect(page.locator('#blockBody')).toHaveValue('server 127.0.0.1:8089;\n}');
   await page.locator('#blockBody').fill('server 127.0.0.1:8089;');
-  page.once('dialog', dialog => dialog.accept());
-  await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
-  await page.evaluate(id => edit(id), id);
+  const listed = page.waitForResponse(r => r.url().includes('/adminPage/upstream/pageData') && r.ok());
+  await page.locator('#blockSave').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await listed;
+  await expect(page.locator('#blockSave')).toBeHidden();
+  await expect(page.locator('#app tr', { hasText: 'e287_legacy_ui' })).toHaveCount(1);
+  await editButton(page, messages, 'e287_legacy_ui').click();
   await expect(page.locator('#blockBody')).toHaveValue('server 127.0.0.1:8089;');
   await expect(page.locator('#blockMonitorNote')).toBeVisible();
   await csrfPost(page, '/adminPage/upstream/del', { form: { id } });
@@ -34,46 +60,44 @@ test('legacy upstream conversion requires a reviewed snapshot and preserves text
 test('three upstream drafts persist independently; full paste confirms title and rejects multiple roots', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
+  const messages = await i18n(page);
   await page.goto('/adminPage/upstream');
   for (let i = 0; i < 3; i++) {
-    await page.locator('button[onclick="add()"]').click();
+    await addBlockButton(page, messages).click();
     await expect(page.locator('#blockHeader')).toBeVisible();
     await page.locator('#blockHeader').fill('e287_ui_' + i);
     await page.locator('#blockBody').fill('# independent ' + i + '\nserver 127.0.0.1:' + (9100 + i) + ';');
-    await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
+    await saveAndList(page);
+    await expect(page.locator('#app tr', { hasText: 'e287_ui_' + i })).toHaveCount(1);
   }
   for (let i = 0; i < 3; i++) {
-    await page.locator('tr', { hasText: 'e287_ui_' + i }).locator('button[onclick^="edit("]').click();
+    await editButton(page, messages, 'e287_ui_' + i).click();
     await expect(page.locator('#blockBody')).toHaveValue('# independent ' + i + '\nserver 127.0.0.1:' + (9100 + i) + ';');
     if (i === 1) {
       await page.locator('#blockBody').fill('server 127.0.0.1:9992;');
-      await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
+      await saveAndList(page);
     } else await page.locator('#blockClose').click();
   }
-  await page.locator('tr', { hasText: 'e287_ui_1' }).locator('button[onclick^="edit("]').click();
+  await editButton(page, messages, 'e287_ui_1').click();
   await expect(page.locator('#blockBody')).toHaveValue('server 127.0.0.1:9992;');
   await page.locator('#blockClose').click();
-  await page.locator('button[onclick="add()"]').click();
+  await addBlockButton(page, messages).click();
   await expect(page.locator('#blockHeader')).toHaveValue('');
   await expect(page.locator('#blockBody')).toHaveValue('');
   await page.locator('#blockHeader').fill('original');
   await page.locator('#blockBody').fill('upstream pasted {\nserver 127.0.0.1:9010;\n}');
-  // E-507：PG 組曾卡在原生 confirm 的 dialog.dismiss() 直到測試逾時。這裡驗的是標題衝突邏輯，
-  // 不是瀏覽器對話框，所以在頁面內替換 confirm，記錄訊息並回傳預設答案，不再經過 CDP 對話框交握。
-  await page.evaluate(() => {
-    window.e507Confirms = [];
-    window.e507ConfirmAnswer = false;
-    window.confirm = (message) => { window.e507Confirms.push(String(message)); return window.e507ConfirmAnswer; };
-  });
-  const confirms = () => page.evaluate(() => window.e507Confirms);
-  const titleConflict = await page.evaluate(() => blockEditorStr.titleConflict);
+  // E-561：確認改走 ant Modal.confirm（不再是原生 confirm）。兩次解析各出現一次確認框，內容皆為 titleConflict：
+  // 第一次按取消（標題與內容不變），第二次按確定（套用貼上的標題與內容）。
+  const titleConflict = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages['blockEditorStr.titleConflict'];
   await page.locator('#blockParse').click();
-  await expect.poll(confirms).toEqual([titleConflict]);
+  await expect(page.locator('.ant-modal-confirm .ant-modal-confirm-content')).toHaveText(titleConflict);
+  await page.locator('.ant-modal-confirm .ant-btn:not(.ant-btn-primary)').click();
+  await expect(page.locator('.ant-modal-confirm')).toHaveCount(0);
   await expect(page.locator('#blockHeader')).toHaveValue('original');
   await expect(page.locator('#blockBody')).toHaveValue('upstream pasted {\nserver 127.0.0.1:9010;\n}');
-  await page.evaluate(() => { window.e507ConfirmAnswer = true; });
   await page.locator('#blockParse').click();
-  await expect.poll(confirms).toEqual([titleConflict, titleConflict]);
+  await expect(page.locator('.ant-modal-confirm .ant-modal-confirm-content')).toHaveText(titleConflict);
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await expect(page.locator('#blockHeader')).toHaveValue('pasted');
   await expect(page.locator('#blockBody')).toHaveValue('\nserver 127.0.0.1:9010;\n');
   const invalid = 'upstream a {} upstream b {}';
@@ -92,8 +116,8 @@ test('three upstream drafts persist independently; full paste confirms title and
   expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(800);
   await page.locator('#blockClose').click();
   for (let i = 0; i < 3; i++) {
-    const row = page.locator('tr', { hasText: 'e287_ui_' + i });
-    const id = await row.locator('input[name="ids"]').inputValue();
+    await expect(page.locator('#app tr', { hasText: 'e287_ui_' + i })).toHaveCount(1);
+    const id = (await pageRecords(page, '/adminPage/upstream')).find(r => r.name === 'e287_ui_' + i).id;
     await csrfPost(page, '/adminPage/upstream/del', { form: { id } });
   }
 });
