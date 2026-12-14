@@ -198,6 +198,8 @@ Platform: linux/amd64（單一平台，非多架構）
 
 預設不信任任何代理。HTTP 回源時，只有清單內的直連來源送出單一 `X-Forwarded-Proto: https` 才會視為 HTTPS。填入 IPv4 或 IPv6 位址，多筆以逗號分隔、不加空格。無效項目（含 DNS 名稱、CIDR 和介面範圍識別碼）會阻止啟動。多層代理須由 TLS 終止層覆寫用戶端標頭，後續每一層只接受經驗證或隔離的上游，並保留已核實的值。最後一層 HTTP 代理的 `$scheme` 會是 `http`。
 
+**Cloudflare → nginx → nginxWebUI。** 在邊緣將訪客 HTTP 轉到 HTTPS，並限制來源站只接受已驗證的邊緣流量。邊緣到 nginx 的 TLS 只代表回源連線。若仍容許訪客 HTTP 回源，請先修正轉址，再使用下方 `$scheme` 範例。若回源是 HTTP，請改用經驗證的上游協定值，拒絕缺漏、重複或不符預期的值。後端只信任最後一跳 nginx 的專用 IP，勿填 Cloudflare 網段。確認邊緣沒有額外加入 HSTS。
+
 #### 2. 設定 HTTP 後端
 
 將範例代理 IP `192.0.2.10` 換成核實過的直連來源。若單獨執行 jar，請在原啟動命令尾端加上兩個參數，保留原資料目錄、資料庫與其他選項。下例假設檔名為 `nginxWebUI.jar`，使用預設資料目錄。
@@ -207,10 +209,20 @@ java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
   --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
 ```
 
-**Docker Compose。** 請使用已包含 E-540 且互相匹配的 Compose 檔和映像。舊版檔案或映像可能略過設定而不報錯。請編輯部署目錄中與 `docker-compose.yml` 同層的 `.env`，重建容器後依步驟 5 驗證回應標頭和 Cookie。以下以兩台專用代理試行五分鐘，請換成實際直連來源，只有一台時只填一個 IP。
+**Docker Compose。** 請使用包含 E-540 的配套範本與映像（例如 v5.8.9）。舊版可能略過設定。下例假設單一 nginx 終止 TLS，透過私有網路連到 `nginxwebui:8080`。先移除 `docker-compose.yml` 中的 `12300:8080`，保留其他網站需要的連接埠，並限制管理埠只允許代理連入。核對既有 `services.nginxwebui.environment` 內的兩行，缺少才補上。
+
+```yaml
+services:
+  nginxwebui:
+    environment:
+      project.trustedTlsProxies: "${TRUSTED_TLS_PROXIES:-}"
+      project.hstsMaxAge: "${HSTS_MAX_AGE:-31536000}"
+```
+
+編輯同目錄 `.env` 的既有欄位。先將文件示意位址換成步驟 1 核實的專用 IP。只有多台代理各自直連後端時才列多個 IP。
 
 ```dotenv
-TRUSTED_TLS_PROXIES=192.0.2.10,192.0.2.11
+TRUSTED_TLS_PROXIES=192.0.2.10
 HSTS_MAX_AGE=300
 ```
 
@@ -218,7 +230,13 @@ HSTS_MAX_AGE=300
 
 Compose 直接將兩個值傳入容器環境變數 `project.trustedTlsProxies` 和 `project.hstsMaxAge`。請保留 `BOOT_OPTIONS` 原有的 PostgreSQL、MCP 和其他自訂參數。升級時，若先前設定過 `--project.trustedTlsProxies` 或 `--project.hstsMaxAge`，請先將原值移至上述兩個 `.env` 欄位，再從啟動命令和覆寫檔移除這兩個參數。環境變數可能優先於舊參數生效。即使 Compose 驗證通過，無效 IP、結尾多餘的逗號或非整數秒數仍可能阻止啟動。
 
-在部署目錄沿用原有的 profiles 和 Compose 檔。執行 `docker compose config --quiet` 驗證，避免印出機密。確認 PostgreSQL 健康且已限制後端存取後，用 `docker compose up -d --no-deps nginxwebui` 套用。只重啟容器不會更新環境變數。
+在部署目錄沿用原有 profiles 和 Compose 檔。確認 PostgreSQL 健康且已限制後端存取後，逐行執行，失敗即停。只重啟不會更新環境變數。最後一行只顯示這兩個值，應與預期 IP 和 `300` 相符。若不符，先檢查 shell 和覆寫檔。勿分享完整設定或環境變數。
+
+```bash
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate nginxwebui
+docker compose exec -T nginxwebui printenv project.trustedTlsProxies project.hstsMaxAge
+```
 
 #### 3. 設定管理端虛擬主機
 
@@ -241,7 +259,11 @@ server {
 
     location / {
         proxy_pass http://nginxwebui:8080;
-        proxy_set_header Host $host;
+        proxy_set_header Host admin.example.com;
+        proxy_set_header X-Forwarded-Host admin.example.com;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
@@ -281,9 +303,11 @@ curl -sS -D - -o /dev/null "https://$host/adminPage/login" |
        }'
 ```
 
+在 v5.8.9 隔離環境以未登入 GET 驗證，預設空清單經 HTTP 回源時，`SOLONID` 沒有 `Secure`，應用程式也沒送 HSTS。設定可信代理與 300 秒後，應看到 `SOLONID=<redacted>` 帶有 `Secure`、`HttpOnly`、`SameSite=Strict`，且只有一行 `Strict-Transport-Security: max-age=300`。轉址由代理負責。
+
 預期 HTTP 回傳 301，轉往相同路徑的 HTTPS，接著應為 200，且只有一個符合設定秒數的 HSTS 標頭。只有新簽發的 Cookie 會取得新屬性，請清除舊 Cookie 再登入。用瀏覽器儲存空間面板檢查登入前後的 `SOLONID` 與登入後的 `NWUI_CSRF`。兩者都要有 `Secure` 和 `SameSite=Strict`，只有 Session 要有 `HttpOnly`，讓前端可讀取 CSRF Cookie。確認已授權的表單能成功提交。勿分享 Cookie 值。
 
-若驗證失敗，請保持 HTTPS 可用、限制存取，並還原已知可用的代理與應用程式設定。若要撤銷 HSTS，先由目前負責的那一層透過有效 HTTPS 送出 `max-age=0`。未再次連線的用戶仍可能保有舊政策，請維持 TLS 直到原政策到期。勿改回公開 HTTP。
+若驗證失敗，請保持 HTTPS 可用、限制存取，並還原已知可用的代理與應用程式設定。依步驟 2 重建容器，檢查並重新載入代理設定，再重跑上述 GET。若要撤銷 HSTS，先由目前負責的那一層透過有效 HTTPS 送出 `max-age=0`。未再次連線的用戶仍可能保有舊政策，請維持 TLS 直到原政策到期。勿改回公開 HTTP。
 
 ---
 

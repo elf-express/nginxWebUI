@@ -195,6 +195,8 @@ Platform: linux/amd64 (single-arch, not multi-platform)
 
 The default trusts no proxy. Only an allowed immediate peer sending a single `X-Forwarded-Proto: https` qualifies over HTTP. Use comma-separated IPv4 or IPv6 literals without spaces. Invalid entries (including DNS names, CIDR and zone IDs) prevent startup. In a multi-hop chain, the TLS terminator must overwrite the client header. Each subsequent hop must accept it only from an authenticated or isolated upstream and preserve the verified value. The last HTTP hop's `$scheme` would report `http`.
 
+**Cloudflare → nginx → nginxWebUI.** Redirect visitor HTTP to HTTPS at the edge and restrict the origin to authenticated edge traffic. TLS from the edge to nginx describes only the origin connection. Before using the `$scheme` example below, ensure visitor HTTP never reaches the origin. For an HTTP origin link, forward the verified upstream scheme instead and reject missing, duplicate or unexpected values. Trust only the dedicated IP of the final nginx hop at the backend. Do not list Cloudflare ranges. Check that the edge adds no extra HSTS header.
+
 #### 2. Configure the HTTP backend
 
 Replace the example proxy IP `192.0.2.10` with the verified peer. For a standalone jar, append both flags to your current command, keeping the same data directory, database and other options. For example, with a jar named `nginxWebUI.jar` and the default data directory:
@@ -204,10 +206,20 @@ java -Dfile.encoding=UTF-8 -jar nginxWebUI.jar --server.port=8080 \
   --project.trustedTlsProxies=192.0.2.10 --project.hstsMaxAge=300
 ```
 
-**Docker Compose.** Use a matching Compose file and image containing E-540. An older file or image may silently ignore these settings. Edit the deployment `.env` next to `docker-compose.yml`, then verify the response headers and cookies in step 5 after recreating the container. For a five-minute trial behind two dedicated proxies, replace both example addresses with the actual peers (use just one for a single proxy):
+**Docker Compose.** Use a matching template and image containing E-540 (for example v5.8.9). Older versions may ignore these settings. This example uses one nginx TLS terminator reaching `nginxwebui:8080` on a private network. Remove `12300:8080` from `docker-compose.yml`, keep ports needed by other sites and restrict management access to the proxy. Check these two entries under `services.nginxwebui.environment` and add only missing entries.
+
+```yaml
+services:
+  nginxwebui:
+    environment:
+      project.trustedTlsProxies: "${TRUSTED_TLS_PROXIES:-}"
+      project.hstsMaxAge: "${HSTS_MAX_AGE:-31536000}"
+```
+
+Edit the existing keys in the adjacent `.env`. Replace the documentation address with the dedicated IP verified in step 1. List multiple addresses only for proxies that each connect directly to the backend.
 
 ```dotenv
-TRUSTED_TLS_PROXIES=192.0.2.10,192.0.2.11
+TRUSTED_TLS_PROXIES=192.0.2.10
 HSTS_MAX_AGE=300
 ```
 
@@ -215,7 +227,13 @@ An unset or empty `TRUSTED_TLS_PROXIES` trusts no proxy. Leave it empty for dire
 
 Compose passes these values directly as `project.trustedTlsProxies` and `project.hstsMaxAge` in the container environment. Preserve the existing PostgreSQL, MCP and custom `BOOT_OPTIONS` arguments. When upgrading, move any existing `--project.trustedTlsProxies` and `--project.hstsMaxAge` values to the two `.env` entries above and remove those flags from the command and overrides. The environment settings can take precedence over old flags. Invalid IPs, a trailing comma or a non-integer age can prevent startup even if Compose validation passes.
 
-In the deployment directory, keep your usual profiles and Compose files. Validate with `docker compose config --quiet` to avoid printing secrets. Once PostgreSQL is healthy and backend access is restricted, apply with `docker compose up -d --no-deps nginxwebui`. A restart alone does not reload environment changes.
+In the deployment directory, keep your usual profiles and Compose files. Once PostgreSQL is healthy and backend access is restricted, run one line at a time and stop on error. A restart alone does not reload the environment. The last command shows only these two values. Expect your verified IP and `300`. Check shell variables and overrides if they differ. Never share the full configuration or environment.
+
+```bash
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate nginxwebui
+docker compose exec -T nginxwebui printenv project.trustedTlsProxies project.hstsMaxAge
+```
 
 #### 3. Configure the management virtual host
 
@@ -238,7 +256,11 @@ server {
 
     location / {
         proxy_pass http://nginxwebui:8080;
-        proxy_set_header Host $host;
+        proxy_set_header Host admin.example.com;
+        proxy_set_header X-Forwarded-Host admin.example.com;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
@@ -278,9 +300,11 @@ curl -sS -D - -o /dev/null "https://$host/adminPage/login" |
        }'
 ```
 
+In an isolated v5.8.9 test, an unauthenticated GET over an HTTP backend with the default empty trust list returned `SOLONID` without `Secure` and no application HSTS. With the verified proxy and the 300-second trial, expect `SOLONID=<redacted>` with `Secure`, `HttpOnly`, `SameSite=Strict` and exactly one `Strict-Transport-Security: max-age=300` line. The proxy handles redirects.
+
 Expect HTTP 301 to the same path on HTTPS, then 200 and exactly one HSTS header with the chosen age. Clear old cookies and sign in again because only reissued cookies gain the flags. In browser storage, check `SOLONID` before and after login and `NWUI_CSRF` after login. Both need `Secure` and `SameSite=Strict`. Only the session needs `HttpOnly` so JavaScript can read the CSRF cookie. Confirm an authorized form submission succeeds. Never share cookie values.
 
-If verification fails, keep HTTPS available, restrict access and restore the known-good proxy and application settings. To retire HSTS, first serve `max-age=0` from the active owner over valid HTTPS. Keep TLS working for clients that have not revisited until the previous policy expires. Do not fall back to public HTTP.
+If verification fails, keep HTTPS available, restrict access and restore the known-good proxy and application settings. Recreate the container as in step 2, validate and reload the proxy, then repeat the GET checks. To retire HSTS, first serve `max-age=0` from the active owner over valid HTTPS. Keep TLS working for clients that have not revisited until the previous policy expires. Do not fall back to public HTTP.
 
 ---
 

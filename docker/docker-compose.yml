@@ -7,6 +7,8 @@ services:
     container_name: nginxwebui
     restart: unless-stopped
     ports:
+      # 私網代理直連 nginxwebui:8080 時移除下一行，並限制管理埠只允許代理連入。
+      # 不同主機時只綁定受限的私網位址。80/443 若由獨立代理使用，請先排除綁定衝突。
       - "12300:8080"
       - "80:80"
       - "443:443"
@@ -19,6 +21,11 @@ services:
       JVM_XMX: 256m
       # 直接傳給 Solon，避免由 entrypoint.sh 展開 BOOT_OPTIONS 時把值拆成多個參數。
       # 管理端 TLS 代理預設不信任任何來源。HSTS 只在 HTTPS 生效，0 清除，-1 省略。
+      # 單一 nginx 終止 TLS 時，在 .env 編輯以下兩項（先換成後端核實的直連代理專用 IP）：
+      # TRUSTED_TLS_PROXIES=192.0.2.10
+      # HSTS_MAX_AGE=300
+      # 代理負責 HTTP 轉址，HTTPS 覆寫單一 X-Forwarded-Proto，僅讓應用程式送 HSTS。
+      # 多層回源、重建與驗收步驟見 README_TW.md「管理端 HTTPS 與 TLS 終止代理」。
       project.trustedTlsProxies: "${TRUSTED_TLS_PROXIES:-}"
       project.hstsMaxAge: "${HSTS_MAX_AGE:-31536000}"
       # CrowdSec（profile security）：nginx 內的 Lua bouncer 直接問 crowdsec 容器，不經第三方 bouncer。
