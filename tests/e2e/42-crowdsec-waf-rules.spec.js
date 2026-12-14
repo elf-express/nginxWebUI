@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
-const { PROJECT_ROOT, JAR_PATH, TEST_DATA_DIR, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, JAR_PATH, TEST_DATA_DIR, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, pageRecords } = require('./helpers');
 
 // 「CrowdSec 防護 → WAF 規則」分頁（E-395，Vue）：
 //   1) 共用測試 server（18080）沒有 crowdsec 容器：規則目錄直接寫進 <home>/crowdsec-waf/catalog/，
@@ -43,9 +43,7 @@ async function pickOption(page, name) {
 
 // 操作日誌列表只有按鈕，內容要逐筆讀 detail
 async function operateLogHas(page, text) {
-  const list = await (await csrfPost(page, '/adminPage/operateLog', { form: { curr: '1', limit: '100' } })).text();
-  const ids = [...list.matchAll(/detail\('(\d+)'\)/g)].map((m) => m[1]);
-  for (const id of ids) {
+  for (const { id } of await pageRecords(page, '/adminPage/operateLog')) {
     const detail = await (await csrfPost(page, `/adminPage/operateLog/detail`, { form: { id } })).text();
     if (detail.includes(text)) {
       return true;

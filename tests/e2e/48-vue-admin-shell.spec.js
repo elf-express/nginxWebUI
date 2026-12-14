@@ -531,6 +531,7 @@ test.describe('Vue 後台外框', () => {
     await expect(page.locator('h1')).toHaveText(/CrowdSec/);
     await expect(page.locator('#adminShellApp nav a[aria-current="page"]')).toHaveAttribute('href', /\/adminPage\/crowdsecGuard$/);
     await page.goto('/adminPage/log');
+    await expect(page.locator('#app h1')).toBeVisible();
     await shellReady(page);
     await expect(page.locator('#adminShellApp nav a[aria-current="page"]')).toHaveAttribute('href', /\/adminPage\/log$/);
   });

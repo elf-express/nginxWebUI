@@ -10,12 +10,10 @@ import java.util.Date;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
-import org.noear.solon.annotation.Produces;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.DownloadedFile;
 import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.core.handle.UploadedFile;
-import org.noear.solon.core.util.MimeType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +21,10 @@ import com.cym.ext.AsycPack;
 import com.cym.service.CertService;
 import com.cym.service.ConfService;
 import com.cym.utils.BaseController;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
@@ -38,9 +40,8 @@ public class ExportController extends BaseController {
 	CertService certService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
-
-		modelAndView.view("/adminPage/export/index.html");
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		modelAndView.view("1".equals(legacy) ? "/adminPage/export/index.html" : "/adminPage/export/spa.html");
 		return modelAndView;
 	}
 
@@ -55,21 +56,57 @@ public class ExportController extends BaseController {
 		return downloadedFile;
 	}
 	
-	@Produces(MimeType.TEXT_HTML_VALUE)
-	@Mapping(value = "dataImport")
-	public String dataImport(UploadedFile file, Context context) throws IOException {
-		if (file != null) {
-			File tempFile = new File(homeConfig.home + "temp" + File.separator + file.getName().replace("..", ""));
-			FileUtil.mkdir(tempFile.getParentFile());
-			file.transferTo(tempFile);
-			String json = FileUtil.readString(tempFile, StandardCharsets.UTF_8);
-			tempFile.delete();
-
-			AsycPack asycPack = JSONUtil.toBean(json, AsycPack.class);
-			confService.setAsycPack(asycPack);
-			
+	@Mapping("dataImport")
+	public Object dataImport(UploadedFile file, String format, Context context) throws IOException {
+		boolean jsonResponse = "json".equals(format);
+		if (!jsonResponse) {
+			context.contentType("text/html;charset=utf-8");
 		}
-		return "<script>window.parent.finisheUpload();</script> ";
+		if (file == null && jsonResponse) {
+			return renderError(m.get("exportStr.selectFile"));
+		}
+		if (file != null) {
+			File tempDir = FileUtil.mkdir(new File(homeConfig.home, "temp"));
+			File tempFile = File.createTempFile("import-", ".json", tempDir);
+			try {
+				file.transferTo(tempFile);
+				String json = FileUtil.readString(tempFile, StandardCharsets.UTF_8);
+				AsycPack pack;
+				if (jsonResponse) {
+					try {
+						pack = parseImport(json);
+					} catch (IllegalArgumentException e) {
+						return renderError(m.get("commonStr.errorInfo"));
+					}
+				} else {
+					pack = JSONUtil.toBean(json, AsycPack.class);
+				}
+				confService.setAsycPack(pack);
+			} finally {
+				FileUtil.del(tempFile);
+			}
+		}
+		return jsonResponse ? renderSuccess() : "<script>window.parent.finisheUpload();</script> ";
+	}
+
+	static AsycPack parseImport(String json) {
+		if (json == null || json.isBlank()) {
+			throw new IllegalArgumentException();
+		}
+		String content = json.startsWith("\uFEFF") ? json.substring(1) : json;
+		// Hutool 容許非標準 JSON，先確認整份檔案只有一個合法物件，再沿用舊頁的欄位轉換。
+		try (JsonParser parser = new JsonFactory().createParser(content)) {
+			if (parser.nextToken() != JsonToken.START_OBJECT || parser.skipChildren().nextToken() != null) {
+				throw new IllegalArgumentException();
+			}
+			AsycPack pack = JSONUtil.toBean(content, AsycPack.class);
+			if (pack == null) {
+				throw new IllegalArgumentException();
+			}
+			return pack;
+		} catch (IOException | RuntimeException e) {
+			throw new IllegalArgumentException(e);
+		}
 	}
 
 	@Mapping("logExport")

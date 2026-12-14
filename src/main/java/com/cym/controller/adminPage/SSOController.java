@@ -1,6 +1,9 @@
 package com.cym.controller.adminPage;
 
+import java.util.Map;
+
 import cn.hutool.core.lang.UUID;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
@@ -37,7 +40,11 @@ public class SSOController extends BaseController {
 	RemoteController remoteController;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/sso/spa.html");
+			return modelAndView;
+		}
 
 		modelAndView.put("codeUrl", settingService.get("sso_codeUrl"));
 		modelAndView.put("tokenUrl", settingService.get("sso_tokenUrl"));
@@ -49,6 +56,17 @@ public class SSOController extends BaseController {
 		return modelAndView;
 	}
 
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		return renderSuccess(Map.of(
+				"codeUrl", StrUtil.nullToEmpty(settingService.get("sso_codeUrl")),
+				"tokenUrl", StrUtil.nullToEmpty(settingService.get("sso_tokenUrl")),
+				"userinfoUrl", StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")),
+				"jsonpath", StrUtil.nullToEmpty(settingService.get("sso_jsonpath")),
+				"clientID", StrUtil.nullToEmpty(settingService.get("sso_clientID")),
+				"clientSecretSet", StrUtil.isNotEmpty(settingService.get("sso_clientSecret"))));
+	}
+
 	@Mapping("save")
 	public JsonResult save(String codeUrl, String tokenUrl, String userinfoUrl, String jsonpath, String clientID, String clientSecret, String callbackUrl) {
 
@@ -57,7 +75,9 @@ public class SSOController extends BaseController {
 		settingService.set("sso_userinfoUrl", userinfoUrl);
 		settingService.set("sso_jsonpath", jsonpath);
 		settingService.set("sso_clientID", clientID);
-		settingService.set("sso_clientSecret", clientSecret);
+		if (StrUtil.isNotEmpty(clientSecret)) {
+			settingService.set("sso_clientSecret", clientSecret);
+		}
 		settingService.set("sso_callbackUrl", callbackUrl);
 
 		return renderSuccess();

@@ -1,3 +1,4 @@
+const { expect, request } = require('@playwright/test');
 const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -212,7 +213,51 @@ async function apiPost(api, url, options = {}) {
   return api.post(url, { ...options, headers });
 }
 
+async function pageRecords(page, path, limit = 100) {
+  const result = await (await page.request.get(`${path}/pageData?curr=1&limit=${limit}`)).json();
+  if (result.success !== true) throw new Error(result.msg || path + '/pageData failed');
+  return result.obj.records;
+}
+
+const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
+
+/** 以 API 登入，回傳帶 session 的 request context；登入失敗回傳 null */
+async function loginAs(name, pass) {
+  const api = await request.newContext({ baseURL: BASE_URL });
+  await api.get('/adminPage/login/getCode');
+  const res = await api.post('/adminPage/login/login', {
+    form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64('') },
+  });
+  const body = await res.json();
+  if (!body.success) {
+    await api.dispose();
+    return null;
+  }
+  return api;
+}
+
+/** 從管理員列表頁找出帳號 id */
+async function adminId(api, name) {
+  const html = await (await api.get('/adminPage/admin?limit=1000')).text();
+  const match = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${name}</td>`));
+  return match ? match[1] : null;
+}
+
+/** 由超管建立受限帳號並設定密碼，回傳 id */
+async function createLimitedAdmin(root, { name, pass }) {
+  const added = await (await apiPost(root, '/adminPage/admin/addOver', { form: { name, api: 'false', type: '1' } })).json();
+  expect(added.success).toBe(true);
+  const id = await adminId(root, name);
+  expect(id).toBeTruthy();
+  const changed = await (await apiPost(root, '/adminPage/admin/changePassOver', { form: { id, pass, auth: 'false' } })).json();
+  expect(changed.success).toBe(true);
+  return id;
+}
+
 module.exports = {
+  loginAs,
+  createLimitedAdmin,
+  pageRecords,
   PROJECT_ROOT,
   JAR_PATH,
   TEST_DATA_DIR,

@@ -27,6 +27,16 @@ class AdminCsrfGuardTest {
 	private static final String TOKEN = "session-token";
 
 	@Test
+	void getToLogPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/log/pageData", false, TOKEN, null));
+	}
+
+	@Test
+	void getToOperateLogPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/operateLog/pageData", false, TOKEN, null));
+	}
+
+	@Test
 	void getToMutatingEndpointIsMethodNotAllowed() {
 		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/bak/delAll", false, TOKEN, null));
 		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/admin/changePassOver", false, TOKEN, TOKEN));
@@ -172,5 +182,10 @@ class AdminCsrfGuardTest {
 			}
 		}
 		return routes;
+	}
+
+	@Test
+	void getToSsoPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/sso/pageData", false, TOKEN, null));
 	}
 }

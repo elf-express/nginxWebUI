@@ -534,4 +534,87 @@ class AppFilterTest {
 		run(ctx);
 		assertEquals("true", ctx.attr("showAdmin"));
 	}
+
+	@Test
+	void requiresSuperAdminCoversSsoSettings() {
+		for (String suffix : List.of("", "/", "/pagedata", "/pagedata/", "/save", "/code/", "/redirect/")) {
+			assertTrue(AppFilter.requiresSuperAdmin("/adminpage/sso" + suffix), suffix);
+		}
+	}
+
+	@Test
+	void requiresSuperAdminExemptsSsoLogin() {
+		assertFalse(AppFilter.requiresSuperAdmin("/adminpage/sso/redirect"));
+		assertFalse(AppFilter.requiresSuperAdmin("/adminpage/sso/code"));
+	}
+
+	private void checkSsoSettings(int type, boolean remoteMode) throws Throwable {
+		Admin admin = storedAdmin("tester", type);
+		for (String path : List.of("/adminPage/sso", "/adminPage/sso/", "/adminPage/sso/pageData",
+				"/adminPage/sso/pageData/", "/adminPage/SSO/save", "/adminPage/sso/save")) {
+			FakeContext ctx = loggedIn(path, admin).param("showAdmin", "true");
+			if (!path.endsWith("/save")) {
+				ctx.method("GET");
+			}
+			if (remoteMode) {
+				com.cym.model.Remote remote = new com.cym.model.Remote();
+				remote.setProtocol("http");
+				remote.setIp("127.0.0.1");
+				remote.setPort(1);
+				remote.setCreditKey("k");
+				ctx.session("localType", "remote").session("remote", remote);
+			}
+			assertEquals(type == 0 ? 1 : 0, run(ctx), path);
+			assertNull(ctx.redirectUrl(), path);
+			if (type != 0) {
+				assertNotPermission(ctx);
+			}
+		}
+	}
+
+	@Test
+	void restrictedAdminCannotUseSsoSettings() throws Throwable {
+		checkSsoSettings(1, false);
+	}
+
+	@Test
+	void superAdminCanUseSsoSettings() throws Throwable {
+		checkSsoSettings(0, false);
+	}
+
+	@Test
+	void restrictedAdminReachesSsoCode() throws Throwable {
+		Admin admin = storedAdmin("tester", 1);
+		for (String path : List.of("/adminPage/sso/code", "/adminPage/sso/redirect")) {
+			assertEquals(1, run(loggedIn(path, admin).method("GET")));
+			assertEquals(1, run(new FakeContext(path)));
+		}
+	}
+
+	@Test
+	void ssoStaysLocalWhenViewingRemoteNode() throws Throwable {
+		checkSsoSettings(0, true);
+	}
+
+	@Test
+	void restrictedAdminIsRejectedOnSsoInRemoteMode() throws Throwable {
+		checkSsoSettings(1, true);
+	}
+
+	@Test
+	void onlySuperAdminSsoDictionaryGetsLocalRouting() throws Throwable {
+		Admin root = storedAdmin("root", 0);
+		Admin limited = storedAdmin("limited", 1);
+		String path = "/adminPage/i18n";
+		String header = "X-SSO-Local";
+		FakeContext dictionary = loggedIn(path, root).method("GET").header(header, "1").session("localType", "remote");
+		assertEquals(1, run(dictionary));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, root).method("GET")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, limited).method("GET").header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path).header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn(path, root).header(header, "1")));
+		assertFalse(AppFilter.isLocalSsoDictionary(loggedIn("/adminPage/log", root).method("GET").header(header, "1")));
+		assertRedirectedToLogin(new FakeContext(path).header(header, "1"));
+		assertCsrfRejected(loggedIn("/adminPage/log/del", root).header(header, "1").header("X-CSRF-Token", "bad"));
+	}
 }

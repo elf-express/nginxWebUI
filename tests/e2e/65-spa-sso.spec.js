@@ -1,0 +1,284 @@
+const http = require('node:http');
+const { test, expect } = require('@playwright/test');
+const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin } = require('./helpers');
+
+const url = '/adminPage/sso';
+const fields = {
+  codeUrl: 'https://id.example.org/auth', tokenUrl: 'https://id.example.org/token',
+  userinfoUrl: 'https://id.example.org/user', jsonpath: '$.user', clientID: 'e544-client',
+};
+const submit = page => page.locator('#app button').filter({ hasText: /提\s*交/ });
+
+async function seed(page) {
+  const form = { ...fields, clientSecret: 'e544-secret', callbackUrl: 'https://old.example.org/callback' };
+  expect((await (await csrfPost(page, url + '/save', { form })).json()).success).toBe(true);
+}
+
+async function open(page) {
+  await page.goto(url);
+  await expect(page.locator('#app h1')).toHaveText(/SSO登[錄录]配置/);
+}
+
+async function legacy(page) {
+  await expect(page).toHaveURL(/legacy=1/);
+  await expect(page.locator('#app')).toHaveCount(0);
+  await expect(page.locator('.layui-body #addForm')).toBeVisible();
+}
+
+async function save(page) {
+  await expect(page.locator('.ant-message-success')).toHaveCount(0);
+  const refreshed = page.waitForResponse('**/adminPage/sso/pageData');
+  await submit(page).click();
+  await expect(page.locator('.ant-message-success')).toHaveText('保存成功');
+  expect((await refreshed).ok()).toBe(true);
+}
+
+test.beforeEach(async ({ page }) => {
+  await login(page);
+});
+
+test('loads Vue version by default', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('script[src*="/js/spa/sso.js"]')).toHaveCount(1);
+  await expect(page.locator('#app .layui-table')).toHaveCount(0);
+  await expect(submit(page)).toBeVisible();
+});
+
+test('legacy=1 shows old page', async ({ page }) => {
+  await page.goto(url + '?legacy=1');
+  await legacy(page);
+});
+
+for (const [name, pattern, response] of [
+  ['bundle 404', '**/js/spa/sso.js*', { status: 404, body: '' }],
+  ['bundle runtime error', '**/js/spa/sso.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+]) {
+  test('falls back on ' + name, async ({ page }) => {
+    await page.route(pattern, route => route.fulfill(response));
+    await page.goto(url);
+    await legacy(page);
+  });
+}
+
+test('pageData 500 shows error and reload recovers', async ({ page }) => {
+  const pattern = '**/adminPage/sso/pageData*';
+  await page.route(pattern, route => route.fulfill({ status: 500 }));
+  await open(page);
+  await expect(page.locator('#app .ant-alert-error')).toBeVisible();
+  await page.unroute(pattern);
+  await page.getByRole('button', { name: /重新載入|重新加载/ }).click();
+  await expect(submit(page)).toBeVisible();
+});
+
+test('english labels and error', async ({ page }) => {
+  const change = async lang => {
+    const res = await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } });
+    expect((await res.json()).success).toBe(true);
+  };
+  try {
+    await change('en_US');
+    await page.goto(url);
+    await expect(page.locator('#app h1')).toHaveText('SSO Configuration');
+    await expect(page.locator('#app label')).toHaveText([
+      'Code request address', 'Token acquisition address', 'Userinfo acquisition address',
+      'User attribute key', 'clientID', 'clientSecret', 'Callback address',
+    ]);
+    await expect(page.locator('#app')).not.toContainText(/[\u4e00-\u9fff]/);
+    await page.route('**/adminPage/sso/save', route => route.abort());
+    await page.getByRole('button', { name: 'Submit' }).click();
+    await expect(page.locator('.ant-message-error')).toHaveText('There is an error. Please contact the developer.');
+  } finally {
+    await change('zh');
+  }
+});
+
+test('session expired', async ({ page, context }) => {
+  await open(page);
+  await expect(submit(page)).toBeVisible();
+  await context.clearCookies();
+  await submit(page).click();
+  await expect(page).toHaveURL(/adminPage\/login/);
+});
+
+test('loads saved values and fixed callback', async ({ page }) => {
+  await seed(page);
+  await open(page);
+  for (const [key, value] of Object.entries(fields)) {
+    await expect(page.locator('#app #' + key)).toHaveValue(value);
+  }
+  await expect(page.locator('#app #clientSecret')).toHaveValue('');
+  await expect(page.locator('#app #callbackUrl')).toHaveValue(new URL(BASE_URL).origin + url + '/code');
+  await expect(page.locator('#app #callbackUrl')).not.toBeEditable();
+});
+
+test('save tokenUrl persists', async ({ page }) => {
+  await seed(page);
+  await open(page);
+  const token = page.locator('#app #tokenUrl');
+  await token.fill(fields.tokenUrl + '-new');
+  await save(page);
+  await page.reload();
+  await expect(token).toHaveValue(fields.tokenUrl + '-new');
+});
+
+test('failed save shows server message and keeps edits', async ({ page }) => {
+  await open(page);
+  const token = page.locator('#app #tokenUrl');
+  await token.fill('edited');
+  await page.route('**/adminPage/sso/save', route => route.fulfill({ json: { success: false, msg: 'Save failed' } }));
+  await submit(page).click();
+  await expect(page.locator('.ant-message-error')).toHaveText('Save failed');
+  await expect(token).toHaveValue('edited');
+  await expect(submit(page)).toBeEnabled();
+});
+
+test('network error shows errorInfo', async ({ page }) => {
+  await open(page);
+  await page.route('**/adminPage/sso/save', route => route.abort());
+  await submit(page).click();
+  await expect(page.locator('.ant-message-error')).toHaveText(/出错了，请联系开发者|出錯了，請聯繫開發者/);
+});
+
+test('clientSecret masked, retained and replaced', async ({ page }) => {
+  await seed(page);
+  const data = page.waitForResponse('**/adminPage/sso/pageData');
+  await open(page);
+  const secret = page.locator('#app #clientSecret');
+  await expect(secret).toHaveAttribute('type', 'password');
+  await expect(secret).toHaveAttribute('autocomplete', 'new-password');
+  await expect(secret).toHaveValue('');
+  await expect(page.locator('#app')).toContainText(/已设定，留空表示不变|已設定，留空表示不變/);
+  expect(await page.content()).not.toContain('e544-secret');
+  expect(await (await data).text()).not.toContain('e544-secret');
+  expect((await (await data).json()).obj).toEqual({ ...fields, clientSecretSet: true });
+  await save(page);
+  const redirect = await page.request.get(url + '/redirect', { maxRedirects: 0 });
+  expect(new URL(redirect.headers().location).searchParams.get('client_id')).toBe(fields.clientID);
+  await secret.fill('replacement');
+  await save(page);
+  await expect(secret).toHaveValue('');
+  await page.goto(url + '?legacy=1');
+  await expect(page.locator('#clientSecret')).toHaveValue('replacement');
+  await page.locator('#clientSecret').fill('');
+  const saved = page.waitForResponse('**/adminPage/sso/save');
+  await page.locator('#addForm button').click();
+  expect((await (await saved).json()).success).toBe(true);
+  expect((await (await page.request.get(url + '/pageData')).json()).obj.clientSecretSet).toBe(true);
+  await page.reload();
+  await expect(page.locator('#clientSecret')).toHaveValue('replacement');
+});
+
+test('blank secret still allows a public SSO callback to establish a session', async ({ page, request }) => {
+  let tokenRequest;
+  const idp = http.createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'POST' && pathname === '/token') {
+      tokenRequest = searchParams;
+      if (searchParams.get('client_secret') === 'e544-secret' && searchParams.get('code') === 'test-code') {
+        res.end(JSON.stringify({ access_token: 'test-token' }));
+        return;
+      }
+    }
+    if (req.method === 'GET' && pathname === '/user' && searchParams.get('access_token') === 'test-token') {
+      res.end(JSON.stringify({ user: TEST_ADMIN }));
+      return;
+    }
+    res.writeHead(400);
+    res.end('{}');
+  });
+  await new Promise((resolve, reject) => idp.once('error', reject).listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = 'http://127.0.0.1:' + idp.address().port;
+    const form = {
+      ...fields, codeUrl: origin + '/auth', tokenUrl: origin + '/token', userinfoUrl: origin + '/user',
+      clientSecret: 'e544-secret', callbackUrl: BASE_URL + url + '/code',
+    };
+    expect((await (await csrfPost(page, url + '/save', { form })).json()).success).toBe(true);
+    await open(page);
+    await expect(page.locator('#clientSecret')).toHaveValue('');
+    await save(page);
+    const before = await request.get(url + '/pageData', { maxRedirects: 0 });
+    expect(before.status()).toBe(302);
+    expect(before.headers().location).toContain('/adminPage/login');
+    const redirect = await request.get(url + '/redirect', { maxRedirects: 0 });
+    expect(redirect.status()).toBe(302);
+    const loginUrl = new URL(redirect.headers().location);
+    expect(loginUrl.searchParams.get('client_id')).toBe(fields.clientID);
+    expect(loginUrl.searchParams.get('redirect_uri')).toBe(form.callbackUrl);
+    const callback = await request.get(form.callbackUrl + '?code=test-code', { maxRedirects: 0 });
+    expect(tokenRequest.get('client_secret')).toBe(form.clientSecret);
+    expect(await callback.text()).toContain('/adminPage/monitor');
+    const after = await request.get(url + '/pageData', { maxRedirects: 0 });
+    expect((await after.json()).success).toBe(true);
+  } finally {
+    await new Promise(resolve => idp.close(resolve));
+  }
+});
+
+test('restricted admin gets 401', async ({ page }) => {
+  await seed(page);
+  const user = { name: 'e544-limited', pass: 'E544-limited-pass' };
+  const id = await createLimitedAdmin(page.request, user);
+  let api;
+  try {
+    api = await loginAs(user.name, user.pass);
+    expect(api).not.toBeNull();
+    for (const path of [url, url + '?legacy=1', url + '/pageData']) {
+      expect(await (await api.get(path)).json()).toMatchObject({ success: false, status: '401' });
+    }
+    const save = await apiPost(api, url + '/save', { form: { ...fields, clientID: 'changed' } });
+    expect(await save.json()).toMatchObject({ success: false, status: '401' });
+    const data = await (await page.request.get(url + '/pageData')).json();
+    expect(data.success).toBe(true);
+    expect(data.obj).toEqual({ ...fields, clientSecretSet: true });
+  } finally {
+    await api?.dispose();
+    await csrfPost(page, '/adminPage/admin/del', { form: { id } });
+  }
+});
+
+test('sso redirect still public', async ({ page, request }) => {
+  await seed(page);
+  const res = await request.get(url + '/redirect', { maxRedirects: 0 });
+  expect(res.status()).toBe(302);
+  expect(res.headers().location.startsWith(fields.codeUrl + '?')).toBe(true);
+});
+
+test('offline remote session can load and save local SSO settings', async ({ page }) => {
+  await seed(page);
+  const remote = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
+  });
+  await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const port = remote.address().port;
+  const descr = 'sso-offline-' + port;
+  const change = async id => {
+    expect((await (await csrfPost(page, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
+  };
+  let id;
+  try {
+    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: 'stub', code: '1234', monitor: '0' };
+    expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
+    const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
+    id = rows.find(row => row.descr === descr).id;
+    await change(id);
+    await new Promise(resolve => remote.close(resolve));
+    const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });
+    expect(info.headers().location).toContain('/adminPage/login/noServer');
+
+    await open(page);
+    const token = page.locator('#app #tokenUrl');
+    await expect(token).toHaveValue(fields.tokenUrl);
+    await token.fill(fields.tokenUrl + '-local');
+    await save(page);
+    await change('local');
+    const local = await (await page.request.get(url + '/pageData')).json();
+    expect(local.obj.tokenUrl).toBe(fields.tokenUrl + '-local');
+  } finally {
+    if (remote.listening) await new Promise(resolve => remote.close(resolve));
+    if (id) await csrfPost(page, '/adminPage/remote/del', { form: { id } });
+  }
+});

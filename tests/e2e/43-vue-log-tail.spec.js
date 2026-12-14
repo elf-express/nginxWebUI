@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { randomUUID } = require('crypto');
-const { TEST_DATA_DIR, BASE_URL, login, csrfPost } = require('./helpers');
+const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords } = require('./helpers');
 
 const labels = {
   zh_TW: { title: '日誌檢視器', copy: '複製顯示內容', pause: '暫停顯示', resume: '恢復顯示', follow: '跟隨最新內容', wrap: '自動換行', region: '日誌內容', toolbar: '日誌操作', manual: '手動複製' },
@@ -57,9 +57,9 @@ const test = base.extend({
         const result = await (await csrfPost(page, '/adminPage/log/addOver', { form: { path: file } })).json();
         expect(result.success, 'register own server-side log fixture').toBe(true);
         await page.goto('/adminPage/log?limit=100');
-        const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: file, exact: true }) });
+        const row = page.locator('#app').getByRole('row').filter({ has: page.getByRole('cell', { name: file, exact: true }) });
         await expect(row).toBeVisible();
-        const id = await row.locator('input[name="ids"]').getAttribute('value');
+        const id = (await pageRecords(page, '/adminPage/log')).find(row => row.path === file)?.id;
         expect(id).toBeTruthy();
         const record = { file, id };
         records.push(record);
@@ -79,12 +79,24 @@ const test = base.extend({
         }
         await logLink.click({ timeout: 5000 });
         await expect(target).toHaveURL(/\/adminPage\/log(?:\?|$)/);
-        const row = target.getByRole('row').filter({ has: target.getByRole('cell', { name: record.file, exact: true }) });
-        await row.getByRole('button', { name: /^(追蹤|追踪|Tail)$/ }).click({ timeout: 5000 });
-        const iframe = target.locator('iframe[src*="/adminPage/log/tail?"]');
+        const row = target.locator('#app').getByRole('row').filter({ has: target.getByRole('cell', { name: record.file, exact: true }) });
+        await row.getByRole('button', { name: /^(追\s*[蹤踪]|Tail)$/ }).click({ timeout: 5000 });
+        const iframe = target.locator('.ant-modal iframe[src*="/adminPage/log/tail?"]');
         await expect(iframe).toHaveCount(1);
-        // Layui opens the layer with a 0.3s scale animation; geometry is final only after it ends.
-        await iframe.evaluate((el) => Promise.all((el.closest('.layui-layer')?.getAnimations({ subtree: true }) ?? []).map((a) => a.finished)));
+        // Ant Modal opens with a scale animation; geometry is final only after it ends.
+        // Ant may cancel and replace an animation. Require two stable frames without active animations.
+        await expect.poll(() => iframe.evaluate(async el => {
+          const modal = el.closest('.ant-modal');
+          const frame = async () => {
+            await new Promise(requestAnimationFrame);
+            const { x, y, width, height } = el.getBoundingClientRect();
+            if (!width || !height || modal.getAnimations({ subtree: true }).some(a => a.pending || a.playState === 'running')) return null;
+            return [x, y, width, height];
+          };
+          const first = await frame();
+          const second = await frame();
+          return !!first && !!second && first.every((value, index) => value === second[index]);
+        })).toBe(true);
         // FrameLocator is retained so navigation/fallback still targets this iframe.
         const viewer = target.frameLocator('iframe[src*="/adminPage/log/tail?"]');
         if (requireVue) await expect(viewer.getByRole('heading', { name: labels[lang].title })).toBeVisible({ timeout: 5000 });
@@ -175,7 +187,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     const { viewer, iframe } = await logApp.open(record);
     const region = regionOf(viewer);
     await expect(textOf(viewer)).toContainText('selection-50');
-    // Child visibility does not wait for the outer Layui iframe to stop scaling.
+    // Child visibility does not wait for the outer Modal iframe to stop scaling.
     // Hover waits for that pointer target to be stable before sampling drag coordinates.
     await iframe.hover();
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'true');
@@ -556,8 +568,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
         await csrfPost(logApp.page, '/adminPage/login/changeLang', { form: { lang } });
         const requests = [];
         logApp.page.on('request', (req) => { if (/https?:\/\/(?!localhost:18080(?:\/|$)|127\.0\.0\.1:18080(?:\/|$))/.test(req.url())) requests.push(req.url()); });
-        // Resize before opening the percentage-sized legacy layer, whose live
-        // resize handler would otherwise overwrite our fixed iframe height.
+        // Resize before opening the percentage-sized modal.
         await logApp.page.setViewportSize({ width: width + 80, height: height + 100 });
         const { viewer, iframe } = await logApp.open(record, logApp.page, lang);
         // Size the actual list iframe to the acceptance dimensions after entering through its button.

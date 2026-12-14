@@ -1,6 +1,9 @@
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
 
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso'];
+// Vue 版頁面要等內容掛載完才檢查
+const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
   '/adminPage/server',
   '/adminPage/upstream',
@@ -11,11 +14,8 @@ const LISTING_PAGES = [
   '/adminPage/protectionCert',
   '/adminPage/admin',
   '/adminPage/remote',
-  '/adminPage/basic',
+  ...SPA_PAGES,
 ];
-
-// Vue 版頁面要等內容掛載完才檢查，新遷移的頁面加進這裡
-const SPA_PAGES = ['/adminPage/basic'];
 
 async function gotoSettled(page, path) {
   await page.goto(path);
@@ -36,6 +36,22 @@ function countJavascriptLinks() {
 
 test.beforeEach(async ({ page }) => {
   await login(page);
+});
+
+test('icon-only buttons on migrated pages have aria-label', async ({ page }) => {
+  for (const path of MIGRATED_PAGES) {
+    await gotoSettled(page, path);
+    if (path === '/adminPage/log') {
+      await page.locator('#app button.ant-btn-primary').click();
+      // 對話框由 Teleport 掛到 #app 外，先確認選檔按鈕存在。
+      await expect(page.getByRole('dialog').locator('#log-path + button')).toBeVisible();
+    }
+    const missing = await page.locator('#app button, [role="dialog"] button').evaluateAll(buttons =>
+      buttons.filter(b => !b.textContent.trim() && !b.getAttribute('aria-label')?.trim())
+        .map(b => b.outerHTML.slice(0, 200))
+    );
+    expect(missing, `icon-only buttons missing aria-label on ${path}`).toEqual([]);
+  }
 });
 
 for (const path of LISTING_PAGES) {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ApiError, SessionExpiredError, get, post, setRedirect } from './http'
+import { ApiError, SessionExpiredError, get, post, setRedirect, fileForm, upload, postRaw } from './http'
 
 function fakeResponse(body: unknown, init: Partial<Response> = {}): Response {
   return {
@@ -13,6 +13,7 @@ function fakeResponse(body: unknown, init: Partial<Response> = {}): Response {
 }
 
 afterEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.unstubAllGlobals()
 })
 
@@ -114,4 +115,82 @@ it('遠端節點連不上被導向 noServer 時跳轉到該頁', async () => {
 
   await expect(get('/adminPage/basic/pageData')).rejects.toBeInstanceOf(SessionExpiredError)
   expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
+})
+
+it('fileForm includes the file and optional fields', () => {
+  const file = new File(['{}'], 'export.json')
+  expect([...fileForm(file)]).toEqual([['file', file]])
+  const form = fileForm(file, { format: 'json' })
+  expect(form.get('file')).toBe(file)
+  expect(form.get('format')).toBe('json')
+})
+
+it('upload sends multipart with csrf header and no content-type', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(fakeResponse({ success: true, obj: 'saved' }))
+  vi.stubGlobal('fetch', fetchMock)
+  document.cookie = 'NWUI_CSRF=tok%2D1; path=/'
+  const form = new FormData()
+  const { signal } = new AbortController()
+  await expect(upload('/upload', form, { signal })).resolves.toBe('saved')
+  const init = fetchMock.mock.calls[0][1]
+  expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', signal })
+  expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'tok-1', Accept: 'application/json' })
+  expect(new Headers(init.headers).has('Content-Type')).toBe(false)
+  expect(init.body).toBe(form)
+  document.cookie = 'NWUI_CSRF=; path=/; max-age=0'
+})
+
+it('upload throws SessionExpiredError when redirected to login', async () => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(null, { redirected: true, url: 'http://localhost/adminPage/login' })))
+  await expect(upload('/upload', new FormData())).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenCalledWith('/adminPage/login')
+})
+
+it('upload throws ApiError with backend msg', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse({ success: false, msg: 'bad file' })))
+  await expect(upload('/upload', new FormData())).rejects.toEqual(new ApiError('bad file'))
+})
+
+it('postRaw returns whole body even without success field', async () => {
+  const body = [{ id: '/a' }]
+  const fetchMock = vi.fn().mockResolvedValue(fakeResponse(body))
+  vi.stubGlobal('fetch', fetchMock)
+  document.cookie = 'NWUI_CSRF=token; path=/'
+  await expect(postRaw('/files', { id: '/a' })).resolves.toEqual(body)
+  const init = fetchMock.mock.calls[0][1]
+  expect(init.method).toBe('POST')
+  expect(init.headers['X-CSRF-Token']).toBe('token')
+  expect(init.body).toBeInstanceOf(URLSearchParams)
+  expect(init.body.toString()).toBe('id=%2Fa')
+  document.cookie = 'NWUI_CSRF=; path=/; max-age=0'
+})
+
+it('只有 SSO 設定頁讀取字典時才指定本機', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(fakeResponse({ success: true }))
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', '/adminPage/sso/')
+  await get('/adminPage/i18n')
+  await get('/adminPage/monitor/nginxInfo')
+  window.history.replaceState(null, '', '/adminPage/basic')
+  await get('/adminPage/i18n')
+  expect(fetchMock.mock.calls.map(([, init]) => init.headers['X-SSO-Local'])).toEqual(['1', undefined, undefined])
+})
+
+it('SSO 頁只有外框遠端狀態請求遇到 noServer 不跳轉，登入失效仍跳轉', async () => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  const offline = fakeResponse(null, { redirected: true, url: '/adminPage/login/noServer' })
+  const fetchMock = vi.fn().mockResolvedValue(offline)
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', '/adminPage/sso?legacy=1')
+  await expect(get('/adminPage/monitor/nginxInfo')).rejects.toBeInstanceOf(ApiError)
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(ApiError)
+  expect(redirect).not.toHaveBeenCalled()
+  await expect(post('/adminPage/sso/save')).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
+  fetchMock.mockResolvedValueOnce(fakeResponse(null, { redirected: true, url: '/adminPage/login' }))
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenLastCalledWith('/adminPage/login')
 })
