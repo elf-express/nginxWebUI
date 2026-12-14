@@ -405,43 +405,54 @@ jobs:
           name: nginxwebui-jar
           path: dist
 
-      - name: Create GitHub Release if new
+      - name: Publish GitHub Release with JAR
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "GitHub Release $TAG 已存在，跳過"
-          else
-            gh release create "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "nginxWebUI $TAG" \
-              --verify-tag \
-              --generate-notes
-          fi
-
-      # 重跑舊 tag 時 asset 已存在就跳過，不覆寫（已發布的 Release 可能是 immutable）
-      - name: Upload release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
+          name="nginxWebUI-$VERSION.jar"
+          jar="dist/$name"
           files=(dist/*.jar)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::No JAR found in dist/"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$VERSION" ||
+                ${#files[@]} != 1 || ! -f "$jar" || ! -s "$jar" || -L "$jar" ]]; then
+            echo "::error::Expected verified tag v$VERSION and exactly one nonempty JAR at $jar"
             exit 1
           fi
-          existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          for file in "${files[@]}"; do
-            name=$(basename "$file")
-            if printf '%s\n' "$existing" | grep -Fxq "$name"; then
-              echo "$name 已存在於 $TAG，跳過"
-            else
-              gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
-            fi
-          done
+
+          # List all pages including drafts. Only a successful lookup can establish absence.
+          state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -er --arg tag "$TAG" --arg name "$name" '
+              if type != "array" or length == 0 or any(.[]; type != "array") or
+                 any(.[][]; (.tag_name | type) != "string") then
+                error("Invalid releases response")
+              else
+                [.[][] | select(.tag_name == $tag)]
+                | if length == 0 then "new"
+                  elif length != 1 or .[0].draft != false then "ambiguous"
+                  elif any(.[0].assets[]; .name == $name and .state == "uploaded" and
+                           (.size | type) == "number" and .size > 0)
+                    then "complete"
+                  else "missing"
+                  end
+              end')
+          case "$state" in
+            new)
+              # gh creates a draft, uploads the file, then publishes. Never upload after publishing.
+              gh release create "$TAG" "$jar" --repo "$GITHUB_REPOSITORY" \
+                --title "nginxWebUI $TAG" --verify-tag --generate-notes
+              ;;
+            complete) echo "$TAG already has $name, skipping" ;;
+            missing)
+              echo "::error::Published release $TAG lacks a complete $name. Publish a new version."
+              exit 1 ;;
+            *)
+              echo "::error::Draft or ambiguous release for $TAG. Inspect it manually before retrying."
+              exit 1 ;;
+          esac
 
   ci:
     name: ci
