@@ -129,6 +129,16 @@ jobs:
       - name: Node unit tests
         run: npm run test:unit
 
+      # 只有發布事件（tag／workflow_dispatch）需要 jar；分支與 PR 不留 artifact
+      - name: Upload JAR for release assets
+        if: needs.verify.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nginxwebui-jar
+          path: target/nginxWebUI-*.jar
+          retention-days: 7
+          if-no-files-found: error
+
   # Playwright E2E 依檔案分片並行；每片各自打 jar、起獨立 server 與 SQLite／PG，互不共用狀態。
   e2e:
     name: E2E (${{ matrix.suite }})
@@ -389,6 +399,12 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.commit }}
 
+      - name: Download JAR artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nginxwebui-jar
+          path: dist
+
       - name: Create GitHub Release if new
         env:
           GH_TOKEN: ${{ github.token }}
@@ -403,6 +419,29 @@ jobs:
               --verify-tag \
               --generate-notes
           fi
+
+      # 重跑舊 tag 時 asset 已存在就跳過，不覆寫（已發布的 Release 可能是 immutable）
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*.jar)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No JAR found in dist/"
+            exit 1
+          fi
+          existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for file in "${files[@]}"; do
+            name=$(basename "$file")
+            if printf '%s\n' "$existing" | grep -Fxq "$name"; then
+              echo "$name 已存在於 $TAG，跳過"
+            else
+              gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
 
   ci:
     name: ci
