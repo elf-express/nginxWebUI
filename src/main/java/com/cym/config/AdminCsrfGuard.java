@@ -39,6 +39,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/admin", "/adminpage/bak", "/adminpage/basic", "/adminpage/cert", "/adminpage/conf",
 			"/adminpage/crowdsecguard", "/adminpage/denyallow", "/adminpage/export", "/adminpage/http",
 			"/adminpage/log", "/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog",
+			"/adminpage/operatelog/pagedata",
 			"/adminpage/password", "/adminpage/protectioncert", "/adminpage/remote", "/adminpage/server",
 			"/adminpage/siteresource", "/adminpage/sso", "/adminpage/stream", "/adminpage/template",
 			"/adminpage/upstream", "/adminpage/www",

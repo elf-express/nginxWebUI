@@ -212,7 +212,14 @@ async function apiPost(api, url, options = {}) {
   return api.post(url, { ...options, headers });
 }
 
+async function pageRecords(page, path, limit = 100) {
+  const result = await (await page.request.get(`${path}/pageData?curr=1&limit=${limit}`)).json();
+  if (result.success !== true) throw new Error(result.msg || path + '/pageData failed');
+  return result.obj.records;
+}
+
 module.exports = {
+  pageRecords,
   PROJECT_ROOT,
   JAR_PATH,
   TEST_DATA_DIR,
