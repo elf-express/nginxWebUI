@@ -36,6 +36,7 @@ export default defineConfig({
       input: {
         export: fileURLToPath(new URL('./src/pages/export/main.ts', import.meta.url)),
         operateLog: fileURLToPath(new URL('./src/pages/operateLog/main.ts', import.meta.url)),
+        log: fileURLToPath(new URL('./src/pages/log/main.ts', import.meta.url)),
         basic: fileURLToPath(new URL('./src/pages/basic/main.ts', import.meta.url)),
         crowdsecGuard: fileURLToPath(new URL('./src/pages/crowdsecGuard/main.ts', import.meta.url)),
         dashboard: fileURLToPath(new URL('./src/pages/dashboard/main.ts', import.meta.url)),

@@ -2,6 +2,8 @@ package com.cym.controller.adminPage;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -10,10 +12,13 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.annotation.Post;
+import org.noear.solon.core.handle.Context;
+import org.noear.solon.core.handle.DownloadedFile;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.AdminCsrfGuard;
 import com.cym.config.AppFilter;
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
@@ -42,7 +47,15 @@ public class LogController extends BaseController {
 	BLogFileTailer bLogFileTailer;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
+		// laypage 表單 POST 不含 legacy=1，但有 base.js 加入的 _csrf，可與遠端轉發的 GET 區分。
+		Context ctx = Context.current();
+		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
+				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
+		if (!"1".equals(legacy) && !legacyPaging) {
+			modelAndView.view("/adminPage/log/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = logService.search(page);
 		modelAndView.put("page", page);
@@ -50,6 +63,12 @@ public class LogController extends BaseController {
 		modelAndView.put("isLinux", SystemTool.isLinux());
 		modelAndView.view("/adminPage/log/index.html");
 		return modelAndView;
+	}
+
+	@Mapping("pageData")
+	public JsonResult pageData(Page page) {
+		setPage(page);
+		return renderSuccess(logService.search(page));
 	}
 
 	@Mapping("addOver")
@@ -86,10 +105,13 @@ public class LogController extends BaseController {
 	}
 
 	@Mapping("down")
-	public File down(String id) throws IOException {
+	public DownloadedFile down(String id) throws IOException {
 		Log log = sqlHelper.findById(id, Log.class);
-		//todo: 简化下载处理
-		return new File(log.getPath());
+		File file = new File(log.getPath());
+		// Solon 預設把檔名的空白編成 +。自訂 UTF-8 檔名，留空框架的名稱以保留此標頭與串流。
+		String name = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8).replace("+", "%20").replace("*", "%2A");
+		Context.current().headerSet("Content-Disposition", "attachment; filename*=UTF-8''" + name);
+		return new DownloadedFile(file, "");
 	}
 
 	@Mapping("tailCmd")

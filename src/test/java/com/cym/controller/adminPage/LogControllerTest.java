@@ -20,11 +20,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.noear.solon.annotation.Post;
+import org.noear.solon.core.handle.ContextHolder;
 import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
+import com.cym.service.LogService;
+import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.testsupport.FakeContext;
 import com.cym.utils.BLogFileTailer;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
@@ -37,11 +41,40 @@ import cn.hutool.json.JSONUtil;
  */
 class LogControllerTest {
 
+	@Test
+	void explicitVueOverridesLegacyPagingForm() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/log").method("POST")
+				.param("curr", "1").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
+		ModelAndView view = new LogController().index(new ModelAndView(), new Page<>(), "0");
+		assertEquals("/adminPage/log/spa.html", view.view());
+	}
+
+	@Test
+	void pageDataUsesSessionLimitAndService() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/log/pageData").session("limit", "20"));
+		LogController controller = new LogController();
+		controller.logService = new LogService() {
+			@Override
+			public Page search(Page page) {
+				assertEquals(20, page.getLimit());
+				page.setCount(2L);
+				page.setRecords(List.of(new Log(), new Log()));
+				return page;
+			}
+		};
+		JsonResult result = controller.pageData(new Page<>());
+		assertTrue(result.isSuccess());
+		Page<?> page = (Page<?>) result.getObj();
+		assertEquals(2L, page.getCount());
+		assertEquals(2, page.getRecords().size());
+	}
+
 	@TempDir Path directory;
 	private final List<BLogFileTailer> readers = new ArrayList<>();
 
 	@AfterEach
 	void closeReaders() throws Exception {
+		ContextHolder.currentRemove();
 		Field field = BLogFileTailer.class.getDeclaredField("sessions");
 		field.setAccessible(true);
 		for (BLogFileTailer reader : readers) {
@@ -52,6 +85,23 @@ class LogControllerTest {
 				stop.invoke(session);
 			}
 			sessions.clear();
+		}
+	}
+
+	@Test
+	void downloadStreamsTheStoredFileWithAnEncodedBasename() throws Exception {
+		Path path = Files.writeString(directory.resolve("a+b #&.log"), "log content");
+		LogController controller = controller(Map.of("saved-id", path.toString()), new BLogFileTailer(), "messages_en_US.properties");
+		Map<String, String> response = new java.util.HashMap<>();
+		ContextHolder.currentSet(new FakeContext("/adminPage/log/down") {
+			@Override
+			public void headerSet(String name, String value) {
+				response.put(name, value);
+			}
+		});
+		try (var download = controller.down("saved-id")) {
+			assertEquals("attachment; filename*=UTF-8''a%2Bb%20%23%26.log", response.get("Content-Disposition"));
+			assertArrayEquals(Files.readAllBytes(path), download.getContent().readAllBytes());
 		}
 	}
 
