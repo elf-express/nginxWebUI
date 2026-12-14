@@ -213,7 +213,7 @@ public class AppFilter implements Filter {
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
 		// 請求參數 showAdmin 只給選單顯示用（frontInterceptor），不參與授權。
-		if (path.toLowerCase().contains("/adminPage/admin".toLowerCase())) {
+		if (requiresSuperAdmin(path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
 			if (admin == null || !Integer.valueOf(0).equals(admin.getType())) {
@@ -232,6 +232,16 @@ public class AppFilter implements Filter {
 
 		chain.doFilter(ctx);
 
+	}
+
+	static boolean requiresSuperAdmin(String lowerPath) {
+		if (lowerPath.contains("/adminpage/admin")) {
+			return true;
+		}
+		// SSO 登入入口和回呼公開，其餘設定只允許超管存取。
+		return (lowerPath.equals("/adminpage/sso") || lowerPath.startsWith("/adminpage/sso/"))
+				&& !lowerPath.equals("/adminpage/sso/redirect")
+				&& !lowerPath.equals("/adminpage/sso/code");
 	}
 
 	private boolean apiInterceptor(Context ctx) {
@@ -285,6 +295,7 @@ public class AppFilter implements Filter {
 				&& localType.equals("remote") //
 				&& !ctx.path().toLowerCase().contains("adminPage/remote".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/admin".toLowerCase()) //
+				&& !ctx.path().toLowerCase().contains("adminPage/sso".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/about".toLowerCase()) //
 				// 首頁儀表板只呈現本機節點，不轉發
 				&& !ctx.path().toLowerCase().contains("adminPage/dashboard".toLowerCase()) //

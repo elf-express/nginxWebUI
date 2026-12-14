@@ -41,7 +41,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/log", "/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog",
 			"/adminpage/operatelog/pagedata",
 			"/adminpage/password", "/adminpage/protectioncert", "/adminpage/remote", "/adminpage/server",
-			"/adminpage/siteresource", "/adminpage/sso", "/adminpage/stream", "/adminpage/template",
+			"/adminpage/siteresource", "/adminpage/sso", "/adminpage/sso/pagedata", "/adminpage/stream", "/adminpage/template",
 			"/adminpage/upstream", "/adminpage/www",
 			// 查詢
 			"/adminpage/i18n",

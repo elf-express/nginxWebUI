@@ -1,0 +1,54 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { message } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { callbackUrlOf } from './api'
+import SsoPage from './SsoPage.vue'
+
+const fields = { codeUrl: 'code', tokenUrl: 'token', userinfoUrl: 'info', jsonpath: '$.user', clientID: 'id' }
+const response = (obj: unknown) => ({ ok: true, json: async () => ({ success: true, obj }) })
+const request = vi.fn()
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', request)
+})
+
+afterEach(() => {
+  request.mockReset()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('callbackUrlOf builds code url', () => {
+  expect(callbackUrlOf('https://example.org:8080')).toBe('https://example.org:8080/adminPage/sso/code')
+})
+
+it('secret field empty and shows set state', async () => {
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+  expect(wrapper.text()).toContain('ssoStr.clientSecretSet')
+  wrapper.unmount()
+})
+
+it('submit omits clientSecretSet and shows success', async () => {
+  const success = vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: false }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect(wrapper.text()).toContain('ssoStr.clientSecretUnset')
+  await wrapper.get('input[type="password"]').setValue('new-value')
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(request).toHaveBeenNthCalledWith(2, '/adminPage/sso/save', expect.objectContaining({ method: 'POST' }))
+  expect(Object.fromEntries(request.mock.calls[1][1].body)).toEqual({
+    ...fields, clientSecret: 'new-value', callbackUrl: callbackUrlOf(location.origin),
+  })
+  expect(success).toHaveBeenCalledWith('ssoStr.success')
+  expect(request).toHaveBeenLastCalledWith('/adminPage/sso/pageData', expect.anything())
+  expect(wrapper.text()).toContain('ssoStr.clientSecretSet')
+  expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+  wrapper.unmount()
+})
