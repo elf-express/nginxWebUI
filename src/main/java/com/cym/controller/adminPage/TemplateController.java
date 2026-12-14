@@ -15,6 +15,7 @@ import com.cym.ext.TemplateGroupExt;
 import com.cym.model.Param;
 import com.cym.model.Template;
 import com.cym.service.TemplateService;
+import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.TemplateDefUtils;
@@ -65,6 +66,19 @@ public class TemplateController extends BaseController {
 			allExts.add(ext);
 		}
 
+		List<TemplateGroupExt> groupList = buildGroups(allExts);
+
+		modelAndView.put("templateList", allExts);
+		modelAndView.put("groupList", groupList);
+		// 編輯彈窗分組下拉
+		List<Map<String, String>> groupOptions = buildGroupOptions();
+		modelAndView.put("groupOptions", groupOptions);
+		modelAndView.view("/adminPage/template/index.html");
+		return modelAndView;
+	}
+
+	/** 依 GROUP_DEFS 順序＋_custom 分組，空組略過，displayName／description 已翻譯。 */
+	private List<TemplateGroupExt> buildGroups(List<TemplateExt> exts) {
 		// Group by groupName
 		LinkedHashMap<String, List<TemplateExt>> groupMap = new LinkedHashMap<>();
 		for (String[] def : GROUP_DEFS) {
@@ -73,7 +87,7 @@ public class TemplateController extends BaseController {
 		String customKey = "_custom";
 		groupMap.put(customKey, new ArrayList<>());
 
-		for (TemplateExt ext : allExts) {
+		for (TemplateExt ext : exts) {
 			String gn = ext.getTemplate().getGroupName();
 			if (StrUtil.isBlank(gn)) {
 				groupMap.get(customKey).add(ext);
@@ -110,9 +124,10 @@ public class TemplateController extends BaseController {
 			groupList.add(gExt);
 		}
 
-		modelAndView.put("templateList", allExts);
-		modelAndView.put("groupList", groupList);
-		// 編輯彈窗分組下拉
+		return groupList;
+	}
+
+	private List<Map<String, String>> buildGroupOptions() {
 		List<Map<String, String>> groupOptions = new ArrayList<>();
 		for (String[] def : GROUP_DEFS) {
 			Map<String, String> opt = new LinkedHashMap<>();
@@ -121,9 +136,52 @@ public class TemplateController extends BaseController {
 			opt.put("desc", m.get(def[2]));
 			groupOptions.add(opt);
 		}
-		modelAndView.put("groupOptions", groupOptions);
-		modelAndView.view("/adminPage/template/index.html");
-		return modelAndView;
+		return groupOptions;
+	}
+
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		List<TemplateExt> exts = new ArrayList<>();
+		for (Template template : sqlHelper.findAll(Template.class)) {
+			TemplateExt ext = new TemplateExt();
+			ext.setTemplate(template);
+			ext.setParamList(templateService.getParamList(template.getId()));
+			ext.setCount(ext.getParamList().size());
+			exts.add(ext);
+		}
+
+		List<Map<String, Object>> groups = new ArrayList<>();
+		for (TemplateGroupExt g : buildGroups(exts)) {
+			List<Map<String, Object>> items = new ArrayList<>();
+			for (TemplateExt ext : g.getTemplateExtList()) {
+				Template t = ext.getTemplate();
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("id", t.getId());
+				item.put("name", t.getName());
+				item.put("groupName", t.getGroupName());
+				item.put("def", t.getDef());
+				item.put("paramCount", ext.getCount());
+				item.put("refCount", sqlHelper.findCountByQuery(new ConditionAndWrapper().eq("templateValue", t.getId()), Param.class));
+				items.add(item);
+			}
+			Map<String, Object> group = new LinkedHashMap<>();
+			group.put("groupName", g.getGroupName());
+			group.put("displayName", g.getDisplayName());
+			group.put("description", g.getDescription());
+			group.put("templates", items);
+			groups.add(group);
+		}
+
+		Map<String, String> groupI18n = new LinkedHashMap<>();
+		for (String[] def : GROUP_DEFS) {
+			groupI18n.put(def[0], def[1]);
+		}
+
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("groups", groups);
+		obj.put("groupOptions", buildGroupOptions());
+		obj.put("groupI18n", groupI18n);
+		return renderSuccess(obj);
 	}
 
 	@Mapping("addOver")

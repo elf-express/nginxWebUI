@@ -193,4 +193,9 @@ class AdminCsrfGuardTest {
 	void getToSsoPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/sso/pageData", false, TOKEN, null));
 	}
+
+	@Test
+	void getToTemplatePageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/template/pageData", false, TOKEN, null));
+	}
 }
