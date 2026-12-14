@@ -16,7 +16,7 @@ import DirectiveModal from './DirectiveModal.vue'
 import GuideModal from './GuideModal.vue'
 
 const columns: TableColumnsType = [
-  { title: t('commonStr.name'), key: 'name' },
+  { title: t('commonStr.name'), key: 'name', width: '20%' },
   { title: t('commonStr.value'), key: 'value', width: '50%' },
   { title: t('commonStr.operation'), key: 'operation', width: 300 },
 ]

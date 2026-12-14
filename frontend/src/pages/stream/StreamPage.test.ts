@@ -213,3 +213,9 @@ it('picker select adds from template and reloads; failure notifies', async () =>
   await flushPromises()
   expect(addFromTemplate).not.toHaveBeenCalled()
 })
+
+it('name column has a fixed width', async () => {
+  const page = await mountPage()
+  const widths = page.findAll('colgroup col').map(col => col.attributes('style') ?? '')
+  expect(widths.some(style => /width:\s*20%/.test(style))).toBe(true)
+})

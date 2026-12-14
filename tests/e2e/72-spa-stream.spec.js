@@ -187,6 +187,17 @@ test('list matches legacy and shows literal text', async ({ page }) => {
   await expect(rows(page)).toHaveCount(0);
 });
 
+test('name column keeps short names on one line', async ({ page }) => {
+  const name = PREFIX + 'proxy_timeout';
+  await addDirective(page, name, '10s');
+  await addBlock(page, '# ' + PREFIX + 'width\nlisten 19575;\nproxy_pass 127.0.0.1:9000; # ' + 'x'.repeat(200));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page);
+  const box = await rowOf(page, name).locator('.stream-name').boundingBox();
+  // 最多折成兩行；逐字直排時高度會是字數乘行高（修正前實測 368px）
+  expect(box.height).toBeLessThan(70);
+});
+
 test('long block line scrolls inside the table', async ({ page }) => {
   const marker = '# ' + PREFIX + 'long';
   await addBlock(page, marker + '\nlisten 19573;\nproxy_pass 127.0.0.1:9000; # ' + 'x'.repeat(200));
