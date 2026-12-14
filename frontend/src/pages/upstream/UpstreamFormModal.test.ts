@@ -48,7 +48,7 @@ async function mountForm(props: Props) {
   return wrapper
 }
 const label = (el: Element) => el.textContent!.replace(/\s/g, '')
-const nameInput = () => document.getElementById('upstream-name') as HTMLInputElement
+const nameInput = () => document.getElementById('name') as HTMLInputElement
 const rowCount = () => document.querySelectorAll('.server-rows tbody tr.ant-table-row').length
 const buttonOf = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.ant-modal button')].find(b => label(b) === text)
 async function click(text: string) {
@@ -179,6 +179,7 @@ it('clone hides convert and clears id', async () => {
 it('convert emits block options with convertLegacy', async () => {
   vi.mocked(blockPreview).mockResolvedValue({ header: 'upstream old', body: '\n    server 10.0.0.1:80;\n' })
   const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(document.getElementById('convertBlock')).toBe(buttonOf('CONVERT'))
   await click('CONVERT')
   expect(blockPreview).toHaveBeenCalledWith('u1')
   expect(wrapper.emitted('convert')![0][0]).toEqual({

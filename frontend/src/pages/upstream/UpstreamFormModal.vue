@@ -127,13 +127,13 @@ async function submit() {
     @submit="submit"
     @cancel="!submitting && emit('close')"
   >
-    <Button v-if="canConvert" class="convert-button" :loading="converting" @click="convert">{{ t('blockEditorStr.convert') }}</Button>
+    <Button v-if="canConvert" id="convertBlock" class="convert-button" :loading="converting" @click="convert">{{ t('blockEditorStr.convert') }}</Button>
     <div class="upstream-form">
       <label for="upstream-proxy-type">{{ t('upstreamStr.proxyType') }}</label>
       <Select id="upstream-proxy-type" v-model:value="proxyType" :options="proxyOptions" class="field" />
 
-      <label for="upstream-name">{{ t('commonStr.name') }}<span class="required">*</span></label>
-      <Input id="upstream-name" v-model:value="name" autocomplete="off" class="field" />
+      <label for="name">{{ t('commonStr.name') }}<span class="required">*</span></label>
+      <Input id="name" v-model:value="name" autocomplete="off" class="field" />
 
       <template v-if="proxyType === 0">
         <label id="upstream-tactics-row" for="upstream-tactics">{{ t('upstreamStr.loadTactics') }}</label>
