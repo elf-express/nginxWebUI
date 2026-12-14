@@ -37,7 +37,7 @@ function showSelectMail() {
 
 function selectMailOver() {
 
-	if($("#mail_host").val() == '' || $("#mail_port").val() == '' || $("#mail_from").val() == '' || $("#mail_user").val() == '' || $("#mail_pass").val() == '' || $("#mail_interval").val() == ''){
+	if($("#mail_host").val() == '' || $("#mail_port").val() == '' || $("#mail_from").val() == '' || $("#mail_user").val() == '' || $("#mail_interval").val() == ''){
 		layer.msg(mailStr.noFill);
 		return;
 	}

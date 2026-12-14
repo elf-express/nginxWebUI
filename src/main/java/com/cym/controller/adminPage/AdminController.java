@@ -184,13 +184,14 @@ public class AdminController extends BaseController {
 
 	@Mapping("getMailSetting")
 	public JsonResult getMailSetting() {
-		Map<String, String> map = new HashMap<>();
+		// E-561：密碼不回傳，只告知是否已設定
+		Map<String, Object> map = new HashMap<>();
 
 		map.put("mail_host", settingService.get("mail_host"));
 		map.put("mail_port", settingService.get("mail_port"));
 		map.put("mail_from", settingService.get("mail_from"));
 		map.put("mail_user", settingService.get("mail_user"));
-		map.put("mail_pass", settingService.get("mail_pass"));
+		map.put("mail_passSet", StrUtil.isNotBlank(settingService.get("mail_pass")));
 		map.put("mail_ssl", settingService.get("mail_ssl"));
 		map.put("mail_interval", settingService.get("mail_interval"));
 
@@ -203,7 +204,10 @@ public class AdminController extends BaseController {
 		settingService.set("mail_port", mail_port);
 		settingService.set("mail_user", mail_user);
 		settingService.set("mail_from", mail_from);
-		settingService.set("mail_pass", mail_pass);
+		// 密碼留空（或只有空白）表示保留原值
+		if (StrUtil.isNotBlank(mail_pass)) {
+			settingService.set("mail_pass", mail_pass);
+		}
 		settingService.set("mail_ssl", mail_ssl);
 		settingService.set("mail_interval", mail_interval);
 

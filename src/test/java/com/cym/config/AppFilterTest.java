@@ -493,7 +493,11 @@ class AppFilterTest {
 				case "addOver" -> assertEquals(0, storedOther.getType(), label);
 				case "changePassOver" -> assertNotEquals(ORIGINAL_HASH, storedOther.getPass(), label);
 				case "del" -> assertNull(storedOther, label);
-				default -> assertEquals(MAIL_PASS, body.getJSONObject("obj").getStr("mail_pass"), label);
+				default -> {
+					// E-561：超管也只拿到「是否已設定」，不回傳密碼
+					assertTrue(body.getJSONObject("obj").getBool("mail_passSet"), label);
+					assertFalse(ctx.outputText().contains(MAIL_PASS), label);
+				}
 				}
 			}
 		}
@@ -600,6 +604,23 @@ class AppFilterTest {
 	@Test
 	void ssoStaysLocalWhenViewingRemoteNode() throws Throwable {
 		checkSsoSettings(0, true);
+	}
+
+	/** E-561：SMTP 設定（含測試信）是本機設定，遠端模式下不轉發；既有行為的回歸測試 */
+	@Test
+	void mailSettingStaysLocalWhenViewingRemoteNode() throws Throwable {
+		Admin root = storedAdmin("root", 0);
+		for (String path : List.of("/adminPage/admin/getMailSetting", "/adminPage/admin/updateMailSetting", "/adminPage/admin/testMail")) {
+			com.cym.model.Remote remote = new com.cym.model.Remote();
+			remote.setProtocol("http");
+			remote.setIp("127.0.0.1");
+			remote.setPort(1);
+			remote.setCreditKey("k");
+			FakeContext ctx = loggedIn(path, root)
+					.session("localType", "remote").session("remote", remote);
+			assertEquals(1, run(ctx), path);
+			assertNull(ctx.redirectUrl(), path);
+		}
 	}
 
 	@Test
