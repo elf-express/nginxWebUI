@@ -73,7 +73,11 @@ public class AdminController extends BaseController {
 	String projectName;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/admin/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = adminService.search(page);
 		modelAndView.put("page", page);

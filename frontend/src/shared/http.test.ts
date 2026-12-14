@@ -167,10 +167,10 @@ it('postRaw returns whole body even without success field', async () => {
   document.cookie = 'NWUI_CSRF=; path=/; max-age=0'
 })
 
-it('只有 SSO 設定頁讀取字典時才指定本機', async () => {
+it.each(['sso', 'admin'])('%s 設定頁只有 GET 字典指定本機', async page => {
   const fetchMock = vi.fn().mockResolvedValue(fakeResponse({ success: true }))
   vi.stubGlobal('fetch', fetchMock)
-  window.history.replaceState(null, '', '/adminPage/sso/')
+  window.history.replaceState(null, '', `/adminPage/${page}/`)
   await get('/adminPage/i18n')
   await get('/adminPage/monitor/nginxInfo')
   window.history.replaceState(null, '', '/adminPage/basic')
@@ -178,17 +178,20 @@ it('只有 SSO 設定頁讀取字典時才指定本機', async () => {
   expect(fetchMock.mock.calls.map(([, init]) => init.headers['X-SSO-Local'])).toEqual(['1', undefined, undefined])
 })
 
-it('SSO 頁只有外框遠端狀態請求遇到 noServer 不跳轉，登入失效仍跳轉', async () => {
+it.each([
+  ['sso', '/adminPage/sso/save'],
+  ['admin', '/adminPage/ai/fixConf'],
+])('%s 設定頁只有外框遠端狀態請求遇到 noServer 不跳轉，登入失效仍跳轉', async (page, action) => {
   const redirect = vi.fn()
   setRedirect(redirect)
   const offline = fakeResponse(null, { redirected: true, url: '/adminPage/login/noServer' })
   const fetchMock = vi.fn().mockResolvedValue(offline)
   vi.stubGlobal('fetch', fetchMock)
-  window.history.replaceState(null, '', '/adminPage/sso?legacy=1')
+  window.history.replaceState(null, '', `/adminPage/${page}?legacy=1`)
   await expect(get('/adminPage/monitor/nginxInfo')).rejects.toBeInstanceOf(ApiError)
   await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(ApiError)
   expect(redirect).not.toHaveBeenCalled()
-  await expect(post('/adminPage/sso/save')).rejects.toBeInstanceOf(SessionExpiredError)
+  await expect(post(action)).rejects.toBeInstanceOf(SessionExpiredError)
   expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
   fetchMock.mockResolvedValueOnce(fakeResponse(null, { redirected: true, url: '/adminPage/login' }))
   await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
