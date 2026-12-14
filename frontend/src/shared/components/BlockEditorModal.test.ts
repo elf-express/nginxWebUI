@@ -1,0 +1,352 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { Modal } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { parseBlock, previewBlock, saveBlock } from '../block/api'
+import { offsetOf } from '../block/blockDraft'
+import BlockEditorModal, { type BlockEditorOptions } from './BlockEditorModal.vue'
+
+vi.mock('../block/api', () => ({ parseBlock: vi.fn(), previewBlock: vi.fn(), saveBlock: vi.fn() }))
+vi.mock('ant-design-vue', async importOriginal => {
+  const actual = await importOriginal<typeof import('ant-design-vue')>()
+  return { ...actual, Modal: Object.assign(actual.Modal, { confirm: vi.fn() }) }
+})
+enableAutoUnmount(afterEach)
+beforeEach(() => vi.clearAllMocks())
+
+const upstream: BlockEditorOptions = { kind: 'upstream', header: 'upstream a', body: '\n  server 1;\n', context: 'http-upstream' }
+const stream: BlockEditorOptions = { kind: 'stream', header: 'map $a $b', body: '\n  1 2;\n', context: 'stream-child' }
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const fire = async (id: string) => { $(id).click(); await flushPromises() }
+const mountIt = async (options: BlockEditorOptions, open = true) => {
+  const wrapper = mount(BlockEditorModal, { props: { open, options } })
+  await flushPromises()
+  return wrapper
+}
+const typeBody = async (value: string) => {
+  const el = $<HTMLTextAreaElement>('blockBody')
+  el.value = value
+  el.dispatchEvent(new Event('input'))
+  await flushPromises()
+}
+const confirmDialog = () => vi.mocked(Modal.confirm).mock.calls[0][0]
+const deferred = <T>() => {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>(r => { resolve = r })
+  return { promise, resolve }
+}
+
+it('upstream offers HTTP and TCP/UDP and can switch', async () => {
+  const wrapper = await mountIt(upstream)
+  const select = wrapper.findComponent({ name: 'ASelect' })
+  expect(select.props('options')).toEqual([{ value: 'http-upstream', label: 'HTTP' }, { value: 'stream-upstream', label: 'TCP/UDP' }])
+  expect(select.props('disabled')).toBe(false)
+  select.vm.$emit('update:value', 'stream-upstream')
+  await flushPromises()
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await fire('blockSave')
+  expect(vi.mocked(saveBlock).mock.calls[0][1]).toMatchObject({ proxyType: 1 })
+  expect($('blockPrefix').textContent).toBe('upstream')
+  expect($<HTMLInputElement>('blockHeader').value).toBe('a')
+})
+
+it('stream context is disabled', async () => {
+  const wrapper = await mountIt(stream)
+  const select = wrapper.findComponent({ name: 'ASelect' })
+  expect(select.props('disabled')).toBe(true)
+  expect(select.props('options')).toEqual([{ value: 'stream-child', label: 'Stream' }])
+  expect(document.getElementById('blockPrefix')).toBeNull()
+})
+
+it('title conflict asks confirm', async () => {
+  await mountIt({ ...upstream, header: 'upstream a' })
+  vi.mocked(parseBlock).mockResolvedValue({ success: true, status: '200', obj: { header: 'upstream b', body: '\n  server 2;\n' } })
+  await typeBody('\n  server 1;\n')
+  await fire('blockParse')
+  expect(parseBlock).toHaveBeenCalledWith('upstream', '\n  server 1;\n', 'http-upstream')
+  expect(confirmDialog().content).toBe('blockEditorStr.titleConflict')
+  expect($<HTMLInputElement>('blockHeader').value).toBe('a')
+  await confirmDialog().onOk!()
+  await flushPromises()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('b')
+  expect($<HTMLTextAreaElement>('blockBody').value).toBe('\n  server 2;\n')
+})
+
+it('same or empty title applies without asking', async () => {
+  await mountIt({ ...upstream, header: '' })
+  vi.mocked(parseBlock).mockResolvedValue({ success: true, status: '200', obj: { header: 'upstream z', body: 'x' } })
+  await fire('blockParse')
+  expect(Modal.confirm).not.toHaveBeenCalled()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('z')
+})
+
+it('parse sends original body when unchanged and drops reply when draft changed', async () => {
+  await mountIt({ ...upstream, body: 'a\r\nb' })
+  const d = deferred<never>()
+  vi.mocked(parseBlock).mockReturnValue(d.promise)
+  await fire('blockParse')
+  expect(parseBlock).toHaveBeenCalledWith('upstream', 'a\r\nb', 'http-upstream')
+  await typeBody('changed')
+  d.resolve({ success: true, status: '200', obj: { header: 'upstream q', body: 'zzz' } } as never)
+  await flushPromises()
+  expect($<HTMLTextAreaElement>('blockBody').value).toBe('changed')
+  expect($<HTMLInputElement>('blockHeader').value).toBe('a')
+})
+
+it('title conflict reply is ignored when draft changed during confirm', async () => {
+  await mountIt(upstream)
+  vi.mocked(parseBlock).mockResolvedValue({ success: true, status: '200', obj: { header: 'upstream b', body: 'x' } })
+  await fire('blockParse')
+  await typeBody('edited meanwhile')
+  await confirmDialog().onOk!()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('a')
+})
+
+it('title conflict confirm after close does nothing', async () => {
+  const wrapper = await mountIt(upstream)
+  vi.mocked(parseBlock).mockResolvedValue({ success: true, status: '200', obj: { header: 'upstream b', body: 'x' } })
+  await fire('blockParse')
+  await wrapper.setProps({ open: false })
+  await confirmDialog().onOk!()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('a')
+})
+
+it('parse failure shows message', async () => {
+  await mountIt(upstream)
+  vi.mocked(parseBlock).mockResolvedValue({ success: false, status: '200', msg: 'bad block' })
+  await fire('blockParse')
+  expect($('blockError').textContent).toBe('bad block')
+})
+
+it('failure without msg or with network error shows default text', async () => {
+  await mountIt(upstream)
+  vi.mocked(parseBlock).mockResolvedValueOnce({ success: false, status: '200' })
+  await fire('blockParse')
+  expect($('blockError').textContent).toBe('commonStr.errorInfo')
+  vi.mocked(parseBlock).mockRejectedValueOnce(new Error('net'))
+  await fire('blockParse')
+  expect($('blockError').textContent).toBe('commonStr.errorInfo')
+})
+
+it('session expiry leaves no error text', async () => {
+  const { SessionExpiredError } = await import('../http')
+  await mountIt(upstream)
+  vi.mocked(parseBlock).mockRejectedValueOnce(new SessionExpiredError('x'))
+  await fire('blockParse')
+  expect($('blockError').textContent).toBe('')
+})
+
+it('preview renders literally', async () => {
+  const wrapper = await mountIt({ ...upstream, body: '\n  <img src=x onerror=alert(1)>;\n' })
+  await fire('blockPreview')
+  expect($('blockOutput').textContent).toBe('upstream a {\n  <img src=x onerror=alert(1)>;\n}')
+  expect($('blockOutput').style.display).not.toBe('none')
+  expect(document.querySelector('.ant-modal img')).toBeNull()
+  expect(wrapper.find('img').exists()).toBe(false)
+  await fire('blockPreview')
+  expect($('blockOutput').style.display).toBe('none')
+  await fire('blockPreview')
+  await typeBody('x')
+  expect($('blockOutput').style.display).toBe('none')
+})
+
+it('stream preview calls previewBlock', async () => {
+  await mountIt({ ...stream, id: '7' })
+  vi.mocked(previewBlock).mockResolvedValue({ success: true, status: '200', obj: 'map $a $b {\n  1 2;\n}' })
+  await fire('blockPreview')
+  expect(previewBlock).toHaveBeenCalledWith('7', 'map $a $b', '\n  1 2;\n')
+  expect($('blockOutput').textContent).toBe('map $a $b {\n  1 2;\n}')
+  expect($('blockOutput').style.display).not.toBe('none')
+})
+
+it('stream preview sends empty id for new block', async () => {
+  await mountIt(stream)
+  vi.mocked(previewBlock).mockResolvedValue({ success: true, status: '200', obj: 'x' })
+  await fire('blockPreview')
+  expect(vi.mocked(previewBlock).mock.calls[0][0]).toBe('')
+})
+
+it('save error moves caret to line', async () => {
+  await mountIt({ ...upstream, body: 'ab\ncd\nef' })
+  vi.mocked(saveBlock).mockResolvedValue({ success: false, status: '200', msg: 'E', obj: { line: 3, column: 1 } as never })
+  await fire('blockSave')
+  expect($('blockError').textContent).toBe('E')
+  const area = $<HTMLTextAreaElement>('blockBody')
+  expect(area.selectionStart).toBe(offsetOf('ab\ncd\nef', 3, 1))
+  expect(area.selectionEnd).toBe(6)
+  expect(document.activeElement).toBe(area)
+})
+
+it('save error without line leaves caret alone, and edited draft skips caret', async () => {
+  await mountIt({ ...upstream, body: 'ab\ncd\nef' })
+  vi.mocked(saveBlock).mockResolvedValueOnce({ success: false, status: '200', msg: 'E' })
+  await fire('blockSave')
+  expect(document.activeElement).not.toBe($('blockBody'))
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValueOnce(d.promise)
+  await fire('blockSave')
+  await typeBody('zz')
+  d.resolve({ success: false, status: '200', msg: 'E2', obj: { line: 1, column: 1 } } as never)
+  await flushPromises()
+  expect($('blockError').textContent).toBe('E2')
+  expect(document.activeElement).not.toBe($('blockBody'))
+})
+
+it('save success emits saved then close', async () => {
+  const wrapper = await mountIt(upstream)
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: { id: 1 } })
+  await fire('blockSave')
+  expect(wrapper.emitted('saved')).toEqual([[{ id: 1 }]])
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  expect(Object.keys(wrapper.emitted())).toEqual(expect.arrayContaining(['saved', 'close']))
+})
+
+it('stale response after close is ignored', async () => {
+  const wrapper = await mountIt(upstream)
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValue(d.promise)
+  await fire('blockSave')
+  await wrapper.setProps({ open: false })
+  d.resolve({ success: false, status: '200', msg: 'late' } as never)
+  await flushPromises()
+  expect(wrapper.emitted('saved')).toBeUndefined()
+  expect($('blockError').textContent).toBe('')
+})
+
+it('stale success and network failure after close are ignored', async () => {
+  const wrapper = await mountIt(upstream)
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValueOnce(d.promise)
+  await fire('blockSave')
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true })
+  d.resolve({ success: true, status: '200', obj: 1 } as never)
+  await flushPromises()
+  expect(wrapper.emitted('saved')).toBeUndefined()
+  const p = deferred<never>()
+  vi.mocked(parseBlock).mockReturnValueOnce(p.promise)
+  await fire('blockParse')
+  await wrapper.setProps({ open: false })
+  p.resolve(undefined as never)
+  await flushPromises()
+  expect($('blockError').textContent).toBe('')
+})
+
+it('network failure after close is ignored', async () => {
+  const wrapper = await mountIt(upstream)
+  let reject!: (e: Error) => void
+  vi.mocked(parseBlock).mockReturnValue(new Promise((_, r) => { reject = r }))
+  await fire('blockParse')
+  await wrapper.setProps({ open: false })
+  reject(new Error('net'))
+  await flushPromises()
+  expect($('blockError').textContent).toBe('')
+})
+
+it('double click save sends once', async () => {
+  await mountIt(upstream)
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValue(d.promise)
+  $('blockSave').click()
+  $('blockSave').click()
+  await flushPromises()
+  expect(saveBlock).toHaveBeenCalledTimes(1)
+  expect($('blockSave').classList.contains('ant-btn-loading')).toBe(true)
+  d.resolve({ success: true, status: '200', obj: 1 } as never)
+  await flushPromises()
+  expect($('blockSave').classList.contains('ant-btn-loading')).toBe(false)
+})
+
+it('convertLegacy confirms before save', async () => {
+  await mountIt({ ...upstream, convertLegacy: true })
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await fire('blockSave')
+  expect(confirmDialog().content).toBe('blockEditorStr.confirmConvert')
+  expect(saveBlock).not.toHaveBeenCalled()
+  await confirmDialog().onOk!()
+  expect(saveBlock).toHaveBeenCalledOnce()
+  expect(vi.mocked(saveBlock).mock.calls[0][1]).toMatchObject({ convertLegacy: 'true' })
+})
+
+it('save is ignored while a save is already in flight', async () => {
+  await mountIt({ ...upstream, convertLegacy: true })
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValue(d.promise)
+  await fire('blockSave')
+  const onOk = confirmDialog().onOk!()
+  await flushPromises()
+  await fire('blockSave')
+  expect(Modal.confirm).toHaveBeenCalledTimes(1)
+  d.resolve({ success: true, status: '200', obj: 1 } as never)
+  await onOk
+})
+
+it('upstream save payload', async () => {
+  await mountIt({ ...upstream, id: '5' })
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await fire('blockSave')
+  expect(saveBlock).toHaveBeenCalledWith('upstream', {
+    id: '5', name: 'a', proxyType: 0, rawContent: '\n  server 1;\n', convertLegacy: 'false',
+  })
+})
+
+it('new upstream block saves with empty id', async () => {
+  await mountIt({ ...upstream, header: 'upstream b' })
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await fire('blockSave')
+  expect(vi.mocked(saveBlock).mock.calls[0][1]).toMatchObject({ id: '', name: 'b', convertLegacy: 'false' })
+})
+
+it('stream save payload has no convertLegacy', async () => {
+  await mountIt({ ...stream, id: '3' })
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await fire('blockSave')
+  expect(saveBlock).toHaveBeenCalledWith('stream', { id: '3', header: 'map $a $b', rawContent: '\n  1 2;\n' })
+})
+
+it('help texts by kind', async () => {
+  const a = await mountIt(upstream)
+  expect($('blockMonitorNote')).not.toBeNull()
+  expect(document.getElementById('blockStreamHelp')).toBeNull()
+  expect(document.getElementById('blockSnapshot')).toBeNull()
+  expect($('blockHelp').textContent).toBe('blockEditorStr.pasteHelp')
+  a.unmount()
+  const b = await mountIt({ ...stream, convertLegacy: true })
+  expect($('blockStreamHelp')).not.toBeNull()
+  expect(document.getElementById('blockMonitorNote')).toBeNull()
+  expect($('blockSnapshot')).not.toBeNull()
+  b.unmount()
+})
+
+it('shows line numbers and syncs gutter scroll', async () => {
+  await mountIt({ ...upstream, body: 'a\nb\nc' })
+  expect($('blockLines').textContent).toBe('1\n2\n3')
+  expect($('blockLines').getAttribute('aria-hidden')).toBe('true')
+  const area = $<HTMLTextAreaElement>('blockBody')
+  expect(area.getAttribute('wrap')).toBe('off')
+  area.scrollTop = 5
+  area.dispatchEvent(new Event('scroll'))
+  await typeBody('a\nb')
+  expect($('blockLines').textContent).toBe('1\n2')
+})
+
+it('reopening resets the draft and footer buttons close', async () => {
+  const wrapper = await mountIt(upstream)
+  await typeBody('dirty')
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true })
+  expect($<HTMLTextAreaElement>('blockBody').value).toBe('\n  server 1;\n')
+  await fire('blockClose')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  ;(document.querySelector('.ant-modal-close') as HTMLElement).click()
+  await flushPromises()
+  expect(wrapper.emitted('close')).toHaveLength(2)
+})
+
+it('opens closed then fills draft on open, with default header/body', async () => {
+  const wrapper = await mountIt({ kind: 'upstream', context: 'http-upstream' }, false)
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('')
+  expect($<HTMLTextAreaElement>('blockBody').value).toBe('')
+})
