@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.controller.adminPage.AdminController;
 import com.cym.ext.GeoipDbInfo;
@@ -387,17 +388,22 @@ class AppFilterTest {
 	private int runAdminAction(FakeContext ctx, String action, Admin target) throws Throwable {
 		AdminController controller = adminController();
 		AtomicInteger calls = new AtomicInteger();
-		filter.doFilter(ctx, c -> {
-			calls.incrementAndGet();
-			JsonResult result = switch (action) {
-			case "addOver" -> controller.addOver(target.getId(), target.getName(), false, 0, null);
-			case "changePassOver" -> controller.changePassOver(target.getId(), "hacked", false);
-			case "del" -> controller.del(target.getId());
-			case "getMailSetting" -> controller.getMailSetting();
-			default -> throw new IllegalArgumentException(action);
-			};
-			c.output(JSONUtil.toJsonStr(result));
-		});
+		ContextHolder.currentSet(ctx);
+		try {
+			filter.doFilter(ctx, c -> {
+				calls.incrementAndGet();
+				JsonResult result = switch (action) {
+				case "addOver" -> controller.addOver(target.getId(), target.getName(), false, 0, null);
+				case "changePassOver" -> controller.changePassOver(target.getId(), "hacked", false);
+				case "del" -> controller.del(target.getId());
+				case "getMailSetting" -> controller.getMailSetting();
+				default -> throw new IllegalArgumentException(action);
+				};
+				c.output(JSONUtil.toJsonStr(result));
+			});
+		} finally {
+			ContextHolder.currentRemove();
+		}
 		return calls.get();
 	}
 

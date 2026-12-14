@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, login } = require('./helpers');
 
 // 離線守門:主要頁面「載入時」都不應對外網 CDN(esm.sh / jsdelivr / unpkg / cdnjs)發請求。
 // 背景:此 fork 常跑離線/內網部署。曾有「模板選取器」「SpecSnap Inspector」從 esm.sh
@@ -10,17 +10,28 @@ const { login } = require('./helpers');
 test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
   let context;
   let page;
+  let loadingSpa;
   const cdnHits = [];
+  const externalOrigins = [];
+  const appOrigin = new URL(BASE_URL).origin;
+
+  function externalHttpOrigin(url) {
+    const { protocol, origin } = new URL(url);
+    return (protocol === 'http:' || protocol === 'https:') && origin !== appOrigin ? origin : null;
+  }
 
   test.beforeAll(async ({ browser }) => {
     context = await browser.newContext();
     page = await context.newPage();
-    // 記錄任何對外網 CDN 的請求(不封鎖,純觀察;有依賴就會被記到 → 測試紅)。
+    // request 事件也會記到下方擋掉的 CDN 請求。
     page.on('request', (req) => {
       if (/esm\.sh|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/.test(req.url())) {
         cdnHits.push(req.url());
       }
+      const origin = externalHttpOrigin(req.url());
+      if (loadingSpa && origin) externalOrigins.push(`${loadingSpa} → ${origin}`);
     });
+    await context.route('**/*', route => externalHttpOrigin(route.request().url()) ? route.abort() : route.continue());
     await login(page); // 只登入這一次
   });
 
@@ -30,17 +41,24 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
 
   test('主要頁面載入皆不請求外網 CDN', async () => {
     // Vue 版頁面要等內容掛載完才算載入完，新遷移的頁面加進這裡
-    const SPA_PAGES = ['/adminPage/basic', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso'];
+    const SPA_PAGES = ['/adminPage/basic', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', '/adminPage/admin'];
     const pages = ['/adminPage/monitor', '/adminPage/server', '/adminPage/http', '/adminPage/protectionCert', ...SPA_PAGES];
     for (const path of pages) {
+      loadingSpa = SPA_PAGES.includes(path) ? path : null;
       await page.goto(path);
       await page.waitForLoadState('domcontentloaded');
-      if (SPA_PAGES.includes(path)) {
+      if (loadingSpa) {
         await expect(page.locator('#app h1')).toBeVisible();
+        if (path === '/adminPage/admin') {
+          await expect(page.locator('#account-panel').getByRole('cell', { name: TEST_ADMIN, exact: true })).toBeVisible();
+          await expect(page.locator('#logoPreview')).toBeVisible();
+          await expect(page.locator('#aiTimeout')).toBeEnabled();
+        }
       } else {
         await page.waitForTimeout(600); // 給 module import / 動態載入一點時間觸發
       }
     }
     expect(cdnHits, `不應有任何外網 CDN 請求,實際: ${cdnHits.join(', ')}`).toHaveLength(0);
+    expect(externalOrigins, `Vue 頁面不應請求外部來源,實際: ${externalOrigins.join(', ')}`).toHaveLength(0);
   });
 });

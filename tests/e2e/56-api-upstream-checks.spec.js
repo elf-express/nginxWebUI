@@ -3,7 +3,7 @@
  * 被 TCP/UDP 反向代理引用的負載均衡不可刪除；並確認已無呼叫點的 HTTP 參數頁 addTemplate 路由已移除。
  */
 const { test, expect, request } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName } = require('./helpers');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
@@ -29,10 +29,8 @@ test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
 
     const added = await (await apiPost(root, '/adminPage/admin/addOver', { form: { name: API_ADMIN.name, api: 'true', type: '0' } })).json();
     expect(added.success).toBe(true);
-    const html = await (await root.get('/adminPage/admin?limit=1000')).text();
-    const match = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${API_ADMIN.name}</td>`));
-    expect(match).toBeTruthy();
-    apiAdminId = match[1];
+    apiAdminId = await adminIdByName(root, API_ADMIN.name);
+    expect(apiAdminId).toBeTruthy();
     const changed = await (await apiPost(root, '/adminPage/admin/changePassOver', { form: { id: apiAdminId, pass: API_ADMIN.pass, auth: 'false' } })).json();
     expect(changed.success).toBe(true);
 

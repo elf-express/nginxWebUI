@@ -6,7 +6,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost, adminIdByName } = require('./helpers');
 
 const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
 const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
@@ -454,8 +454,7 @@ test.describe('Vue 後台外框', () => {
     let id;
     let limited;
     try {
-      const html = await (await page.request.get('/adminPage/admin?limit=1000')).text();
-      id = html.match(new RegExp(`value="([^"]+)">\\s*</td>\\s*<td>${name}</td>`))?.[1];
+      id = await adminIdByName(page, name);
       expect(id, `admin id for ${name}`).toBeTruthy();
       expect((await (await csrfPost(page, '/adminPage/admin/changePassOver', { form: { id, pass, auth: 'false' } })).json()).success).toBe(true);
       await page.goto('/adminPage/server');

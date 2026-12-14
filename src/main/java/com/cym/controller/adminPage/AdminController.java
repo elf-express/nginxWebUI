@@ -16,6 +16,7 @@ import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.core.handle.UploadedFile;
 
+import com.cym.config.AdminCsrfGuard;
 import com.cym.config.HomeConfig;
 import cn.hutool.core.io.FileUtil;
 import org.slf4j.Logger;
@@ -69,14 +70,53 @@ public class AdminController extends BaseController {
 	AiSettingService aiSettingService;
 	@Inject
 	OpenAiCompatClient aiClient;
+	@Inject("${solon.app.name}")
+	String projectName;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
+		// laypage 表單 POST 不含 legacy=1，但有 base.js 加入的 _csrf，可與遠端轉發的 GET 區分。
+		Context ctx = Context.current();
+		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
+				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
+		if (!"1".equals(legacy) && !legacyPaging) {
+			modelAndView.view("/adminPage/admin/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = adminService.search(page);
 		modelAndView.put("page", page);
 		modelAndView.view("/adminPage/admin/index.html");
 		return modelAndView;
+	}
+
+	@Mapping("pageData")
+	public JsonResult pageData(Page page) {
+		setPage(page);
+		page = adminService.search(page);
+		Map<String, Object> data = new HashMap<>();
+		data.put("records", toRows(page.getRecords()));
+		data.put("count", page.getCount());
+		data.put("curr", page.getCurr());
+		data.put("limit", page.getLimit());
+		data.put("brandLogoSet", StrUtil.isNotBlank(settingService.get("brandLogoExt")));
+		data.put("projectName", projectName);
+		return renderSuccess(data);
+	}
+
+	static List<Map<String, Object>> toRows(List<Admin> admins) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Admin admin : admins) {
+			Map<String, Object> row = new HashMap<>();
+			row.put("id", admin.getId());
+			row.put("name", admin.getName());
+			row.put("auth", admin.getAuth());
+			row.put("key", Boolean.TRUE.equals(admin.getAuth()) ? admin.getKey() : null);
+			row.put("api", admin.getApi());
+			row.put("type", admin.getType());
+			rows.add(row);
+		}
+		return rows;
 	}
 
 	@Mapping("addOver")
@@ -100,7 +140,9 @@ public class AdminController extends BaseController {
 		admin.setApi(api);
 		admin.setType(type);
 
-		adminService.addOver(admin, parentId);
+		synchronized (adminService) {
+			adminService.addOver(admin, parentId);
+		}
 
 		return renderSuccess();
 	}
@@ -128,14 +170,17 @@ public class AdminController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
-		String[] ids = id.split(",");
-		sqlHelper.deleteByIds(ids, Admin.class);
-
+		List<String> ids = AdminService.normalizeDeleteIds(List.of(StrUtil.nullToEmpty(id).split(",")));
+		// 避免同一實例內的刪除或角色異動發生在最後一個超管的檢查與刪除之間。
+		synchronized (adminService) {
+			String reason = adminService.deleteBlockReason(ids, getAdmin().getId());
+			if (reason != null) {
+				return renderError(m.get(reason));
+			}
+			sqlHelper.deleteByIds(ids, Admin.class);
+		}
 		return renderSuccess();
 	}
-	
-	
-	
 
 	@Mapping("getMailSetting")
 	public JsonResult getMailSetting() {
@@ -248,16 +293,16 @@ public class AdminController extends BaseController {
 	@Mapping("uploadLogo")
 	public JsonResult uploadLogo(UploadedFile file) {
 		if (file == null) {
-			return renderError("no file");
+			return renderError(m.get("adminStr.brandLogoSelectFirst"));
 		}
 		try {
 			String name = file.getName();
 			String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
 			if (!"png".equals(ext) && !"jpg".equals(ext) && !"jpeg".equals(ext) && !"svg".equals(ext)) {
-				return renderError("僅支援 png / jpg / svg");
+				return renderError(m.get("adminStr.brandLogoBadType"));
 			}
 			if (file.getContentSize() > 200 * 1024) {
-				return renderError("檔案不可超過 200 KB");
+				return renderError(m.get("adminStr.brandLogoTooLarge"));
 			}
 
 			// 先把所有副檔名舊檔清掉，避免殘留

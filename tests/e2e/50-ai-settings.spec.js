@@ -52,7 +52,7 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
     await page.fill('#aiApiKey', SECRET);
     await page.fill('#aiTimeout', '30');
     await box(page).getByRole('button', { name: m['aiStr.save'] }).click();
-    await expect(page.locator('.layui-layer-msg')).toContainText(m['aiStr.saved']);
+    await expect(page.locator('.ant-message')).toContainText(m['aiStr.saved']);
 
     await page.reload();
     await expect(page.locator('#aiBaseUrl')).toHaveValue(fake.url);
@@ -67,7 +67,7 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
   test('測試連線帶 Bearer 金鑰並顯示模型回覆', async ({ page }) => {
     const before = fake.state.requests.length;
     await box(page).getByRole('button', { name: m['aiStr.test'] }).click();
-    await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content')).toContainText('OK');
+    await expect(page.locator('.ant-modal-confirm-content')).toContainText('OK');
     expect(fake.state.requests.length).toBe(before + 1);
     const req = fake.state.requests[before];
     expect(req.path).toBe('/v1/chat/completions');
@@ -96,7 +96,7 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
   test('網址格式錯誤顯示訊息且不存檔', async ({ page }) => {
     await page.fill('#aiBaseUrl', 'ftp://ai.local');
     await box(page).getByRole('button', { name: m['aiStr.save'] }).click();
-    await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content')).toContainText(m['aiStr.invalidUrl']);
+    await expect(page.locator('.ant-modal-confirm-content')).toContainText(m['aiStr.invalidUrl']);
     expect((await (await csrfPost(page, '/adminPage/admin/getAiSetting')).json()).obj.baseUrl).toBe(fake.url);
   });
 
@@ -104,9 +104,9 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
     await page.fill('#aiBaseUrl', `http://127.0.0.1:${await closedPort()}/v1`);
     await page.fill('#aiApiKey', SECRET);
     await box(page).getByRole('button', { name: m['aiStr.save'] }).click();
-    await expect(page.locator('.layui-layer-msg')).toContainText(m['aiStr.saved']);
+    await expect(page.locator('.ant-message')).toContainText(m['aiStr.saved']);
     await box(page).getByRole('button', { name: m['aiStr.test'] }).click();
-    const dialog = page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content');
+    const dialog = page.locator('.ant-modal-confirm-content');
     await expect(dialog).toContainText(m['aiStr.errUnreachable']);
     await expect(dialog).not.toContainText(SECRET);
   });
@@ -115,7 +115,7 @@ test.describe.serial('管理員頁 AI 設定（E-383）', () => {
     await page.route('**/adminPage/admin/getAiSetting', (r) => r.fulfill({ json: { success: false, msg: 'boom' } }));
     try {
       await page.goto('/adminPage/admin');
-      await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content')).toContainText('boom');
+      await expect(page.locator('.ant-modal-confirm-content')).toContainText('boom');
       await expect(box(page).getByRole('button', { name: m['aiStr.save'] })).toBeDisabled();
       await expect(box(page).getByRole('button', { name: m['aiStr.test'] })).toBeDisabled();
     } finally {

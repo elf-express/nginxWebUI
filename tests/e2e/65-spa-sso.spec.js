@@ -264,6 +264,8 @@ test('offline remote session can load and save local SSO settings', async ({ pag
     expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;
+    // 先離開監控頁，避免切換遠端後的 noServer 轉址中斷 SSO 導覽。
+    await page.goto('about:blank');
     await change(id);
     await new Promise(resolve => remote.close(resolve));
     const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });

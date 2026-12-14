@@ -1,0 +1,75 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import {
+  changePass, fetchAi, fetchDetail, fetchGroupTree, fetchPage, removeAdmins,
+  resetLogo, saveAdmin, saveAi, testAi, testAuth, uploadLogo,
+} from './api'
+
+const request = vi.fn()
+
+beforeEach(() => {
+  request.mockReset()
+  request.mockResolvedValue({ ok: true, json: async () => ({ success: true }) })
+  vi.stubGlobal('fetch', request)
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+it('passes curr and limit and omits an unset limit', async () => {
+  await fetchPage({ curr: 3, limit: 20 })
+  await fetchPage({ curr: 1 })
+  expect(request).toHaveBeenNthCalledWith(1, '/adminPage/admin/pageData?curr=3&limit=20', expect.objectContaining({ method: 'GET' }))
+  expect(request).toHaveBeenNthCalledWith(2, '/adminPage/admin/pageData?curr=1', expect.objectContaining({ method: 'GET' }))
+})
+
+it('sends the logo in the file field of a multipart request', async () => {
+  const file = new File(['image'], 'logo.png', { type: 'image/png' })
+  await uploadLogo(file)
+  expect(request).toHaveBeenCalledWith('/adminPage/admin/uploadLogo', expect.objectContaining({ method: 'POST' }))
+  const body = request.mock.calls[0][1].body
+  expect(body).toBeInstanceOf(FormData)
+  expect(body.get('file')).toBe(file)
+})
+
+it('uses POST for reset and the AI endpoints', async () => {
+  await resetLogo()
+  await fetchAi()
+  await saveAi({ baseUrl: 'http://localhost/v1', model: 'model', apiKey: '', timeoutSeconds: '', clearApiKey: false })
+  await testAi()
+  const endpoints = ['resetLogo', 'getAiSetting', 'updateAiSetting', 'testAi']
+  expect(request.mock.calls.map(([url]) => url)).toEqual(endpoints.map(endpoint => '/adminPage/admin/' + endpoint))
+  expect(request.mock.calls.every(([, init]) => init.method === 'POST')).toBe(true)
+  expect(Object.fromEntries(request.mock.calls[2][1].body)).toEqual({
+    baseUrl: 'http://localhost/v1', model: 'model', apiKey: '', timeoutSeconds: '', clearApiKey: 'false',
+  })
+})
+
+it('uses GET for account details and remote permissions', async () => {
+  await fetchDetail('a')
+  await fetchGroupTree()
+  expect(request).toHaveBeenNthCalledWith(1, '/adminPage/admin/detail?id=a', expect.objectContaining({ method: 'GET' }))
+  expect(request).toHaveBeenNthCalledWith(2, '/adminPage/admin/getGroupTree', expect.objectContaining({ method: 'GET' }))
+})
+
+it('uses POST for account writes and only sends selected groups for limited admins', async () => {
+  const form = { id: 'a', name: 'name', api: false, parentId: ['one', 'two'] }
+  await saveAdmin({ ...form, type: 1 })
+  await saveAdmin({ ...form, type: 0 })
+  await changePass('a', '', true)
+  await removeAdmins(['a', 'b'])
+  const actual = request.mock.calls.map(([url, init]) => [url, init.method, Object.fromEntries(init.body)])
+  expect(actual).toEqual([
+    ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '1', parentId: 'one,two' }],
+    ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '0', parentId: '' }],
+    ['/adminPage/admin/changePassOver', 'POST', { id: 'a', pass: '', auth: 'true' }],
+    ['/adminPage/admin/del', 'POST', { id: 'a,b' }],
+  ])
+})
+
+it('sends the TOTP code as text and returns the backend boolean', async () => {
+  request.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, obj: false }) })
+  expect(await testAuth('ABC', '001234')).toBe(false)
+  const [url, init] = request.mock.calls[0]
+  expect(url).toBe('/adminPage/admin/testAuth')
+  expect(init.method).toBe('POST')
+  expect(Object.fromEntries(init.body)).toEqual({ key: 'ABC', code: '001234' })
+})

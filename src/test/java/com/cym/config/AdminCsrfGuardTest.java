@@ -27,6 +27,11 @@ class AdminCsrfGuardTest {
 	private static final String TOKEN = "session-token";
 
 	@Test
+	void getToAdminPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/admin/pageData", false, TOKEN, null));
+	}
+
+	@Test
 	void getToLogPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/log/pageData", false, TOKEN, null));
 	}

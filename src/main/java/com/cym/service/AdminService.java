@@ -1,5 +1,6 @@
 package com.cym.service;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -56,6 +57,22 @@ public class AdminService {
 		page = sqlHelper.findPage(page, Admin.class);
 
 		return page;
+	}
+
+	public static List<String> normalizeDeleteIds(Collection<String> ids) {
+		return ids.stream().map(String::trim).filter(id -> !id.isEmpty()).distinct().toList();
+	}
+
+	/** 回傳阻擋整批刪除的訊息鍵；自己也是最後一個超管時，優先提示不能刪除自己。 */
+	public String deleteBlockReason(Collection<String> ids, String currentAdminId) {
+		List<String> targets = normalizeDeleteIds(ids);
+		if (targets.contains(currentAdminId)) {
+			return "adminStr.cannotDelSelf";
+		}
+		long total = sqlHelper.findCountByQuery(new ConditionAndWrapper().eq(Admin::getType, 0), Admin.class);
+		long removing = targets.isEmpty() ? 0 : sqlHelper.findCountByQuery(new ConditionAndWrapper().eq(Admin::getType, 0)
+				.in(Admin::getId, targets), Admin.class);
+		return total - removing < 1 ? "adminStr.cannotDelLastSuper" : null;
 	}
 
 	public Long getCountByName(String name) {

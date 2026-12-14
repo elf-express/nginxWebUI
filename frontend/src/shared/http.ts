@@ -43,8 +43,8 @@ export function fileForm(file: File, fields: Record<string, string> = {}): FormD
   return form
 }
 
-function isSsoPage(): boolean {
-  return /^\/adminPage\/sso\/?$/i.test(window.location.pathname)
+function isLocalSettingsPage(): boolean {
+  return /^\/adminPage\/(?:sso|admin)\/?$/i.test(window.location.pathname)
 }
 
 async function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {}, options?: RequestOptions): Promise<Response> {
@@ -56,7 +56,8 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   if (options?.signal) init.signal = options.signal
   let target = url
   if (method === 'GET') {
-    if (url === '/adminPage/i18n' && isSsoPage()) headers['X-SSO-Local'] = '1'
+    // 沿用 SSO 的字典標頭，後端仍只允許已登入的超管讀取本機字典。
+    if (url === '/adminPage/i18n' && isLocalSettingsPage()) headers['X-SSO-Local'] = '1'
     const query = form.toString()
     if (query) {
       target += `?${query}`
@@ -71,8 +72,8 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   // 遠端節點連不上時 AppFilter 轉到 /adminPage/login/noServer，原樣跳過去而不是回登入頁
   const finalPath = res.redirected ? new URL(res.url, window.location.href).pathname : ''
   if (finalPath.startsWith(LOGIN_PATH)) {
-    // 本機 SSO 設定不依賴遠端節點。外框查不到狀態時只回報該請求失敗。
-    if (finalPath === LOGIN_PATH + '/noServer' && isSsoPage()
+    // 本機設定頁不依賴遠端節點。外框查不到狀態時只回報該請求失敗。
+    if (finalPath === LOGIN_PATH + '/noServer' && isLocalSettingsPage()
       && (url === '/adminPage/monitor/nginxInfo' || url === '/adminPage/ai/status')) {
       throw new ApiError('')
     }
