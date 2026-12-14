@@ -65,7 +65,15 @@ build/test 必須執行並成功，`verify` 與發版 job 必須跳過，貼出 
 事件觸發的 checkout 固定事件 `github.sha`；手動執行先以指定 tag 驗證並輸出 commit，
 下游 build 與兩個發布 job 都固定使用該 commit，避免 tag 或分支移動造成測試與發布內容不同。
 所有 tag／手動發布（含不同版號）共用一個 workflow 併發群組，避免同時寫入版本映像、`:latest` 與 GitHub Release；branch／PR 的測試群組彼此獨立。
-每個 image 先登入 GHCR，再檢查該版本 manifest；已存在就跳過 build/push，GitHub Release 已存在也跳過。
+每個 image 先登入 GHCR，再檢查該版本 manifest；已存在就跳過 build/push。
+GitHub Release 只接受與已驗證 tag 相符的單一非空 `dist/nginxWebUI-X.Y.Z.jar`。查詢所有分頁（含草稿）後依下列狀態處理。
+
+- 尚無 Release 時，用 [gh release create](https://cli.github.com/manual/gh_release_create) 帶入 JAR 與 `--verify-tag`，由 CLI 建草稿、上傳成功後再發布。這些操作分成多次請求，上傳失敗可能留下草稿。
+- 已發布且同名附件上傳完成、大小大於零時跳過，不覆寫。缺檔或附件不完整時停止，須另走新版發版流程。
+- 查詢失敗、同一 tag 有多筆結果或已有草稿時停止。請維護者核對 tag、附件與草稿來源，流程不會自動接手或刪除草稿。
+
+本機可用 `node --test tests/unit/release-assets.test.js`（需 Bash、jq）模擬 gh，並用 `actionlint .github/workflows/build.yml` 檢查語法。
+GitHub Release job 排在 image job 之後。重跑缺附件的已發布版本時，GitHub Release 與彙總 ci 會失敗，先前已推送的 image 仍會保留。
 重建缺少的舊版 image 時仍沿用現有 `:latest` 發布行為，執行前由維護者確認要重建的版本。
 
 ## Hotfix
