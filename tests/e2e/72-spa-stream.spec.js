@@ -182,12 +182,34 @@ test('list matches legacy and shows literal text', async ({ page }) => {
   await expect(rows(page)).toHaveCount(0);
 });
 
+test('long block line scrolls inside the table', async ({ page }) => {
+  const marker = '# ' + PREFIX + 'long';
+  await addBlock(page, marker + '\nlisten 19573;\nproxy_pass 127.0.0.1:9000; # ' + 'x'.repeat(200));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page);
+  const pre = rowWith(page, marker).locator('pre');
+  await expect(pre).toBeVisible();
+  expect(await pre.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  const tableWidth = await page.locator('#app .ant-table').evaluate(el => el.getBoundingClientRect().width);
+  const appWidth = await page.locator('#app').evaluate(el => el.clientWidth);
+  expect(tableWidth).toBeLessThanOrEqual(appWidth);
+  expect(await page.locator('.layui-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+/** 新開的區塊編輯器：內文空白、沒有錯誤與預覽輸出 */
+async function expectFreshEditor(page) {
+  await expect(page.locator('#blockBody')).toHaveValue('');
+  await expect(page.locator('#blockError')).toBeEmpty();
+  await expect(page.locator('#blockOutput')).toBeHidden();
+}
+
 test('add block rejects outer stream and previews merge', async ({ page }) => {
   await addBlock(page, '# ' + PREFIX + 'saved\nlisten 19567;\nproxy_pass 127.0.0.1:9000;');
   await open(page);
   await button(toolbar(page), 'stream.add').click();
   await expect(page.locator('#blockHeader')).toBeVisible();
   await expect(page.locator('.ant-select').filter({ has: page.locator('#blockContext') })).toHaveClass(/ant-select-disabled/);
+  await expectFreshEditor(page);
 
   await page.locator('#blockHeader').fill('server');
   await page.locator('#blockBody').fill('stream { proxy_timeout 1s; }');
@@ -208,6 +230,7 @@ test('add block rejects outer stream and previews merge', async ({ page }) => {
   expect(await pageData(page)).toEqual(before);
 
   await button(toolbar(page), 'stream.add').click();
+  await expectFreshEditor(page);
   await page.locator('#blockHeader').fill('server');
   await page.locator('#blockBody').fill(draft);
   const reload = listed(page);

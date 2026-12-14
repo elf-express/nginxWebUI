@@ -107,7 +107,8 @@ onMounted(load)
       <Button type="primary">{{ t('commonStr.preview') }}</Button>
       <Button danger :disabled="busy || loading" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
     </template>
-    <PlainTable v-model:selected="selected" selectable :columns="columns" :records="records" :loading="loading">
+    <!-- fixed：欄寬不隨內容撐開，區塊長行改在 pre 內橫向捲動 -->
+    <PlainTable v-model:selected="selected" selectable table-layout="fixed" :columns="columns" :records="records" :loading="loading">
       <template #bodyCell="{ column, record }">
         <span v-if="column.key === 'name'" class="stream-name">{{ record.name }}</span>
         <template v-else-if="column.key === 'value'">

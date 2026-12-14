@@ -68,6 +68,10 @@ test('three Stream server blocks retain distinct bodies and reject outer stream 
   for (let i = 0; i < 3; i++) {
     await addBlock(page);
     await expect(page.locator('#blockHeader')).toBeVisible();
+    // 每次重開都是空白草稿，上一次的錯誤與預覽不殘留
+    await expect(page.locator('#blockBody')).toHaveValue('');
+    await expect(page.locator('#blockError')).toBeEmpty();
+    await expect(page.locator('#blockOutput')).toBeHidden();
     await page.locator('#blockHeader').fill('server');
     await page.locator('#blockBody').fill('# e287_stream_' + i + '\nlisten ' + (9200 + i) + ';\nproxy_pass 127.0.0.1:9000;');
     const listed = page.waitForResponse(r => r.url().includes('/adminPage/stream/pageData') && r.ok());
@@ -84,6 +88,9 @@ test('three Stream server blocks retain distinct bodies and reject outer stream 
     await page.locator('#blockClose').click();
   }
   await addBlock(page);
+  await expect(page.locator('#blockBody')).toHaveValue('');
+  await expect(page.locator('#blockError')).toBeEmpty();
+  await expect(page.locator('#blockOutput')).toBeHidden();
   await page.locator('#blockBody').fill('stream { server { listen 9300; } }');
   await page.locator('#blockParse').click();
   await expect(page.locator('#blockError')).not.toBeEmpty();

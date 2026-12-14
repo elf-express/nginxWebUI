@@ -63,6 +63,8 @@ it('block rows show raw content literally', async () => {
   expect(pre.attributes('style')).toContain('white-space: pre')
   expect(pre.attributes('style')).not.toContain('pre-wrap')
   expect(pre.attributes('style')).toContain('overflow-x: auto')
+  // 表格固定欄寬，長行不撐開欄位
+  expect(page.get('table').attributes('style')).toContain('table-layout: fixed')
 })
 
 it('legacy rows show value', async () => {
