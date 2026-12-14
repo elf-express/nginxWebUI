@@ -53,7 +53,12 @@ public class TemplateController extends BaseController {
 	};
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/template/spa.html");
+			return modelAndView;
+		}
+
 		List<Template> templateList = sqlHelper.findAll(Template.class);
 
 		// Build TemplateExt list
