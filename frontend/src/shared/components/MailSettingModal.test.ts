@@ -115,3 +115,20 @@ it('footer shows ok and close', async () => {
   expect(Array.from(document.querySelectorAll('.ant-modal-footer button')).map(label)).toEqual(['確定', '關閉'])
   expect(document.querySelector('.ant-modal-title')!.textContent).toBe('設置SMTP')
 })
+
+it('close while saving is ignored and late success emits close once', async () => {
+  let resolve!: () => void
+  vi.mocked(saveMailSetting).mockReturnValue(new Promise<void>(r => { resolve = r }))
+  const wrapper = await open()
+  primary().click()
+  await flushPromises()
+  const closeBtn = document.querySelectorAll<HTMLButtonElement>('.ant-modal-footer button')[1]
+  closeBtn.click()
+  document.querySelector<HTMLButtonElement>('.ant-modal-close')?.click()
+  await flushPromises()
+  expect(wrapper.emitted('close')).toBeUndefined()
+  resolve()
+  await flushPromises()
+  expect(wrapper.emitted('saved')).toHaveLength(1)
+  expect(wrapper.emitted('close')).toHaveLength(1)
+})

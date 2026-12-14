@@ -67,7 +67,7 @@ const sslOptions = () => [
 </script>
 
 <template>
-  <OkModal :open="visible" :title="t('remoteStr.setSmtp')" :width="400" :submitting="submitting" @submit="submit" @cancel="emit('close')">
+  <OkModal :open="visible" :title="t('remoteStr.setSmtp')" :width="400" :submitting="submitting" @submit="submit" @cancel="!submitting && emit('close')">
     <div class="mail-field">
       <label for="mail_host">{{ t('mailStr.host') }}</label>
       <Input id="mail_host" v-model:value="form.mail_host" />

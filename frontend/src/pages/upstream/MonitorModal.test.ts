@@ -93,3 +93,12 @@ it('save failure keeps dialog open', async () => {
   expect(message.error).toHaveBeenCalledWith('壞了')
   expect(wrapper.emitted('saved')).toBeUndefined()
 })
+
+it('test mail network error shows generic error, not no-permission', async () => {
+  await open()
+  vi.mocked(sendTestMail).mockRejectedValue(new TypeError('Failed to fetch'))
+  testButton().click()
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('發生錯誤')
+  expect(message.error).not.toHaveBeenCalledWith('loginStr.notPermission')
+})

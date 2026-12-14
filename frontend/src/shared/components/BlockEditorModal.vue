@@ -50,7 +50,8 @@ function setDraft(nextHeader: string, nextBody: string): void {
   outputVisible.value = false
 }
 
-watch(() => props.open, (open) => {
+// open 變 true、或開著時換了 options，都重設草稿並讓舊回應失效
+watch(() => [props.open, props.options] as const, ([open]) => {
   generation++
   saving.value = false
   error.value = ''
@@ -174,7 +175,8 @@ async function doSave(): Promise<void> {
 function save(): void {
   if (saving.value) return
   if (props.options.convertLegacy) {
-    confirmAction('blockEditorStr.confirmConvert', async () => { await doSave() })
+    const gen = generation
+    confirmAction('blockEditorStr.confirmConvert', async () => { if (gen === generation) await doSave() })
   } else {
     void doSave()
   }

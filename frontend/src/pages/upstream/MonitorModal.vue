@@ -48,7 +48,7 @@ function testMail() {
       await sendTestMail(mail.value)
       message.success(t('remoteStr.sendSuccess'))
     } catch (error) {
-      notifyError(error, 'loginStr.notPermission')
+      notifyError(error)
     }
   })
 }

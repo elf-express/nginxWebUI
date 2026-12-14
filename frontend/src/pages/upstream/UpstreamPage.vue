@@ -70,8 +70,7 @@ async function toggleMonitor(row: UpstreamRow, checked: boolean) {
 }
 
 function openBlock(options: BlockEditorOptions) {
-  // BlockEditorModal 只在 open 由 false 變 true 時重設草稿
-  blockOpen.value = false
+  // BlockEditorModal 會在 open 或 options 變動時重設草稿
   blockOptions.value = options
   blockOpen.value = true
 }

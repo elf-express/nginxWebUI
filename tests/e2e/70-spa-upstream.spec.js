@@ -600,8 +600,8 @@ test('test mail validates and reports', async ({ page, browser }) => {
   await expect(toast(page, messages['remoteStr.emailTips'])).toBeVisible();
   expect(testMails).toBe(0);
 
-  // SMTP 未設定主機：後端回錯誤訊息
-  await saveMail(root, { ...MAIL_BASE, mail_host: '', mail_pass: '' });
+  // SMTP 指向本機立即拒絕連線的埠（不碰外網、不會卡住）：後端回錯誤訊息
+  await saveMail(root, { ...MAIL_BASE, mail_host: '127.0.0.1', mail_port: '1', mail_pass: '' });
   await modal.locator('#monitor-mail').fill('a@b.c');
   await button(modal, 'remoteStr.testMail').click();
   await confirmBox(page).locator('.ant-btn-primary').click();
@@ -695,6 +695,11 @@ test('english labels', async ({ page }) => {
     await json(await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'en_US' } }));
     messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
     await open(page);
+    // 只看本檔自己的 fixture，不受其他 spec 留下的中文資料影響
+    await page.locator('#upstream-keywords').fill(name);
+    await page.locator('#upstream-keywords').press('Enter');
+    await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toHaveCount(1);
+    await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toContainText(name);
     expect(await page.locator('#app').textContent()).not.toMatch(CJK);
 
     await button(toolbar(page), 'upstreamStr.addBlock').click();

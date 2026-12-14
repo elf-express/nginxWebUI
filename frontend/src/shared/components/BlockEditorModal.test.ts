@@ -350,3 +350,27 @@ it('opens closed then fills draft on open, with default header/body', async () =
   expect($<HTMLInputElement>('blockHeader').value).toBe('')
   expect($<HTMLTextAreaElement>('blockBody').value).toBe('')
 })
+
+it('changing options while open resets the draft and drops stale responses', async () => {
+  const wrapper = await mountIt(upstream)
+  const d = deferred<never>()
+  vi.mocked(saveBlock).mockReturnValue(d.promise)
+  await fire('blockSave')
+  await wrapper.setProps({ options: { ...stream, id: '9' } })
+  await flushPromises()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('map $a $b')
+  expect($<HTMLTextAreaElement>('blockBody').value).toBe('\n  1 2;\n')
+  d.resolve({ success: true, status: '200', obj: 1 } as never)
+  await flushPromises()
+  expect(wrapper.emitted('saved')).toBeUndefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+})
+
+it('convert confirmation accepted after close does not save', async () => {
+  const wrapper = await mountIt({ ...upstream, convertLegacy: true })
+  await fire('blockSave')
+  const onOk = confirmDialog().onOk!
+  await wrapper.setProps({ open: false })
+  await onOk()
+  expect(saveBlock).not.toHaveBeenCalled()
+})
