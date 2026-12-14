@@ -35,6 +35,14 @@ public class SettingService {
 		sqlHelper.insertOrUpdate(setting);
 	}
 
+	/**
+	 * 不得經通用設定讀取端點輸出的 key（SMTP 密碼）。trim 後忽略大小寫，
+	 * 因為 MySQL 預設 collation 不分大小寫，MAIL_PASS 也查得到同一列。
+	 */
+	public static boolean isSecretKey(String key) {
+		return key != null && "mail_pass".equalsIgnoreCase(key.trim());
+	}
+
 	public String get(String key) {
 		if ("lang".equals(key) && ViewConfig.lang != null) {
 			return ViewConfig.lang;

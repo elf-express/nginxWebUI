@@ -468,6 +468,9 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "getLastCmd")
 	public JsonResult getLastCmd(String type) {
+		if (SettingService.isSecretKey(type)) {
+			return renderSuccess(null);
+		}
 		return renderSuccess(settingService.get(type));
 	}
 
@@ -527,6 +530,9 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "getKey")
 	public JsonResult getKey(String key) {
+		if (SettingService.isSecretKey(key)) {
+			return renderSuccess(null);
+		}
 		return renderSuccess(settingService.get(key));
 	}
 
