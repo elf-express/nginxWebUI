@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 
 const ADMIN_PAGE = '/adminPage/admin';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE];
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource'];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
@@ -92,6 +92,11 @@ test('icon-only buttons on migrated pages have aria-label', async ({ page }) => 
       await page.locator('#app button.ant-btn-primary').click();
       // 對話框由 Teleport 掛到 #app 外，先確認選檔按鈕存在。
       await expect(page.getByRole('dialog').locator('#log-path + button')).toBeVisible();
+    }
+    if (path === '/adminPage/template' || path === '/adminPage/siteResource') {
+      // 開新增對話框（siteResource 為 www 分頁，含目錄選擇圖示鈕）
+      await page.locator('#app button.ant-btn-primary').first().click();
+      await expect(page.getByRole('dialog')).toBeVisible();
     }
     await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), path);
   }
