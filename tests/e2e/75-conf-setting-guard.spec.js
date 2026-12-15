@@ -141,3 +141,72 @@ test('addNginxGiudeOver rejects shell characters', async () => {
   expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
   expect(await readPaths()).toEqual(before);
 });
+
+test('legacy replace and reload original still work', async () => {
+  const page = await rootCtx.newPage();
+  try {
+    await page.goto('/adminPage/conf');
+    await page.waitForFunction(() => cmLeft?.getValue() && cmRight?.getValue());
+    await page.locator('[onclick="replace()"]').click();
+    await expect(page.getByText(messages['confStr.replaceSuccess'], { exact: true })).toBeVisible();
+    const response = page.waitForResponse(r => r.url().endsWith('/conf/loadOrg'));
+    await page.evaluate(() => loadOrg());
+    expect((await (await response).json()).success).toBe(true);
+    await expect.poll(() => page.evaluate(() => cmRight.getValue())).toBe(fs.readFileSync(path.join(E577, 'nginx.conf'), 'utf8'));
+  } finally {
+    await page.close();
+  }
+});
+
+test('legacy select config waits for saveCmd', async () => {
+  const page = await rootCtx.newPage();
+  try {
+    await page.goto('/adminPage/conf');
+    await page.waitForFunction(() => cmRight?.getValue());
+    const events = [];
+    page.on('request', r => { if (r.url().endsWith('/conf/loadOrg')) events.push('load'); });
+    page.on('response', r => { if (r.url().endsWith('/conf/saveCmd')) events.push('saved'); });
+    await page.evaluate(() => {
+      window.e577Errors = [];
+      layer.alert = layer.msg = msg => window.e577Errors.push(msg);
+    });
+    for (const file of ['other2.conf', 'none.conf']) {
+      const reply = page.waitForResponse(r => r.url().endsWith('/conf/saveCmd'));
+      await page.evaluate(selected => {
+        rootSelect.selectOne = callback => callback(selected);
+        selectRootCustom('nginxPath');
+      }, path.join(E577, file));
+      const result = await (await reply).json();
+      if (file === 'other2.conf') {
+        expect(result.obj.nginxPath).toBe(path.join(E577, file));
+        await expect.poll(() => page.evaluate(() => cmRight.getValue())).toBe('e577-other2');
+        expect(events).toEqual(['saved', 'load']);
+      } else {
+        expect(result.obj.nginxPath ?? null).toBeNull();
+        await page.waitForFunction(() => $.active === 0);
+        expect(events).toEqual(['saved', 'load', 'saved']);
+      }
+    }
+    expect(await page.evaluate(() => window.e577Errors)).toEqual([]);
+  } finally {
+    await post(root, 'conf/saveCmd', { nginxPath: path.join(E577, 'nginx.conf') });
+    await page.close();
+  }
+});
+
+test('replace rejects other path', async () => {
+  const other = path.join(E577, 'other.conf');
+  const result = await post(limited, 'conf/replace', {
+    json: JSON.stringify({ nginxPath: other, nginxContent: '', subName: [], subContent: [] }),
+  });
+  expect(result.success).toBe(false);
+  expect(result.msg).toBe(messages['confStr.nginxPathInvalid']);
+  expect(fs.readFileSync(other, 'utf8')).toBe('e577-other');
+});
+
+test('loadOrg rejects other path', async () => {
+  const response = await post(limited, 'conf/loadOrg', { nginxPath: path.join(E577, 'other.conf') });
+  expect(response.success).toBe(false);
+  expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
+  expect(JSON.stringify(response)).not.toContain('e577-other');
+});

@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -107,7 +108,10 @@ public class ConfController extends BaseController {
 
 		JSONObject jsonObject = JSONUtil.parseObj(json);
 
-		String nginxPath = jsonObject.getStr("nginxPath");
+		String nginxPath = settingService.get("nginxPath");
+		if (jsonObject.containsKey("nginxPath") && !Objects.equals(ToolUtils.handlePath(jsonObject.getStr("nginxPath")), ToolUtils.handlePath(nginxPath))) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
 		String nginxContent = Base64.decodeStr(jsonObject.getStr("nginxContent"));
 
 		List<String> subContent = jsonObject.getJSONArray("subContent").toList(String.class);
@@ -117,13 +121,20 @@ public class ConfController extends BaseController {
 		}
 		List<String> subName = jsonObject.getJSONArray("subName").toList(String.class);
 
-		if (nginxPath == null) {
-			nginxPath = settingService.get("nginxPath");
-		}
-
-		if (FileUtil.isDirectory(nginxPath)) {
+		if (StrUtil.isNotEmpty(nginxPath) && FileUtil.isDirectory(nginxPath.replace('\\', '/'))) {
 			// 是文件夹, 提示
 			return renderError(m.get("confStr.error2"));
+		}
+
+		nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
+		if (nginxPath == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		String parent = new File(nginxPath).getParent();
+		for (String name : subName) {
+			if (!NginxPathGuard.isConfdChild(parent, name)) {
+				return renderError(m.get("confStr.subNameInvalid"));
+			}
 		}
 
 		try {
@@ -515,6 +526,14 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "loadOrg")
 	public JsonResult loadOrg(String nginxPath) {
+		if (StrUtil.isEmpty(nginxPath)) {
+			return renderError(m.get("confStr.notExist"));
+		}
+		String saved = settingService.get("nginxPath");
+		if (!Objects.equals(ToolUtils.handlePath(nginxPath), ToolUtils.handlePath(saved))) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		nginxPath = saved.replace('\\', '/');
 		String decompose = settingService.get("decompose");
 		ConfExt confExt = confService.buildConf(StrUtil.isNotEmpty(decompose) && decompose.equals("true"), false);
 

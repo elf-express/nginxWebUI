@@ -355,7 +355,7 @@ function reload() {
 }
 
 
-function saveCmd() {
+function saveCmd(onSaved) {
 
 	$.ajax({
 		type: 'POST',
@@ -367,9 +367,7 @@ function saveCmd() {
 		},
 		dataType: 'json',
 		success: function(data) {
-			if (data.success) {
-
-			}
+			if (typeof onSaved === 'function') onSaved(data);
 		},
 		error: function() {
 			layer.alert(commonStr.errorInfo);
@@ -383,10 +381,12 @@ function saveCmd() {
 function selectRootCustom(inputId) {
 	rootSelect.selectOne(function callBack(val) {
 		$("#" + inputId).val(val);
-		saveCmd();
-
-		if (inputId == 'nginxPath') {
-			loadOrg();
+		if (inputId === 'nginxPath') {
+			saveCmd(function(data) {
+				if (data.success && data.obj && data.obj.nginxPath != null) loadOrg();
+			});
+		} else {
+			saveCmd();
 		}
 	});
 }
