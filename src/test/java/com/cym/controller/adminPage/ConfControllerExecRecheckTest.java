@@ -135,6 +135,14 @@ class ConfControllerExecRecheckTest {
         assertEquals(List.of(exe + " -s stop", "nginx -c " + conf), commands);
     }
 
+    @Test void reloadRejectsStoredWrongTypeOrSuffixOnlyName() throws Exception {
+        values.put("nginxPath", tmp.toString());
+        assertReloadRejected(null, null, null);
+        values.put("nginxPath", conf);
+        values.put("nginxExe", Files.createFile(tmp.resolve("other-nginx")).toString());
+        assertReloadRejected(null, null, null);
+    }
+
     @Test void reloadBadSettingRejected() {
         values.put("nginxExe", BAD_EXE);
         assertReloadRejected(null, null, null);

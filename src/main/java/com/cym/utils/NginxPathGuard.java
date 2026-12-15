@@ -15,10 +15,10 @@ public final class NginxPathGuard {
 	private NginxPathGuard() {}
 
 	public static Optional<String> check(Kind kind, String raw) {
-		return check(kind, raw, NginxPathGuard::existsFileOrDir);
+		return check(kind, raw, kind == Kind.DIR ? FileUtil::isDirectory : FileUtil::isFile);
 	}
 
-	static Optional<String> check(Kind kind, String raw, Predicate<String> exists) {
+	static Optional<String> check(Kind kind, String raw, Predicate<String> matchesType) {
 		if (raw == null) {
 			return Optional.empty();
 		}
@@ -30,8 +30,8 @@ public final class NginxPathGuard {
 			return Optional.empty();
 		}
 		boolean valid = kind == Kind.EXE
-				? isSafeCmd(value) || (exists.test(value) && isSafeEnd(value))
-				: exists.test(value);
+				? isSafeCmd(value) || (matchesType.test(value) && isSafeEnd(value))
+				: matchesType.test(value);
 		return valid ? Optional.of(value) : Optional.empty();
 	}
 
@@ -40,11 +40,7 @@ public final class NginxPathGuard {
 	}
 
 	public static boolean isSafeEnd(String value) {
-		return value.endsWith("nginx") || value.endsWith("openresty") || value.endsWith("nginx.exe") || value.endsWith("openrestys.exe");
-	}
-
-	static boolean existsFileOrDir(String value) {
-		return FileUtil.isDirectory(value) || FileUtil.isFile(value);
+		return isSafeCmd(value.substring(value.lastIndexOf('/') + 1));
 	}
 
 	public static boolean isConfdChild(String parentDir, String subName) {

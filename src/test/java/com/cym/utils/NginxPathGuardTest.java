@@ -57,6 +57,30 @@ class NginxPathGuardTest {
         assertTrue(NginxPathGuard.check(EXE, exe.toString()).isEmpty());
     }
 
+    @Test void rejectsWrongPathTypesAndSuffixOnlyNames() throws Exception {
+        Path directory = Files.createDirectory(tmp.resolve("nginx"));
+        Path file = Files.createFile(tmp.resolve("config.conf"));
+        assertAll(
+                () -> assertTrue(NginxPathGuard.check(EXE, directory.toString()).isEmpty()),
+                () -> assertTrue(NginxPathGuard.check(CONF, directory.toString()).isEmpty()),
+                () -> assertTrue(NginxPathGuard.check(DIR, file.toString()).isEmpty()),
+                () -> assertTrue(NginxPathGuard.check(CONF, file.toString()).isPresent()));
+        for (String name : new String[]{"nginx", "openresty", "nginx.exe", "openrestys.exe"}) {
+            Path suffixOnly = Files.createFile(tmp.resolve("other-" + name));
+            assertTrue(NginxPathGuard.check(EXE, suffixOnly.toString()).isEmpty(), name);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void acceptsSymlinkWithAllowedNameToRegularFile() throws Exception {
+        Path file = Files.createFile(tmp.resolve("server"));
+        Path link = Files.createSymbolicLink(tmp.resolve("nginx"), file);
+        assertTrue(NginxPathGuard.check(EXE, link.toString()).isPresent());
+        Files.delete(file);
+        assertTrue(NginxPathGuard.check(EXE, link.toString()).isEmpty());
+    }
+
     @Test void emptyRules() {
         assertEquals(Optional.of(""), NginxPathGuard.check(DIR, ""));
         assertTrue(NginxPathGuard.check(EXE, "").isEmpty());

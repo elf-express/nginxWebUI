@@ -150,6 +150,24 @@ test('addNginxGiudeOver rejects shell characters', async () => {
   expect(await readPaths()).toEqual(before);
 });
 
+test('path settings and execution reject mismatched file types', async () => {
+  const before = await readPaths();
+  const suffixOnly = path.join(E577, 'other-nginx');
+  fs.writeFileSync(suffixOnly, 'fixture');
+  const conf = path.join(E577, 'nginx.conf');
+  for (const [field, value] of [['nginxPath', E577], ['nginxExe', suffixOnly], ['nginxDir', conf]]) {
+    const saved = await post(root, 'conf/saveCmd', { [field]: value });
+    expect(saved.obj[field] ?? null).toBeNull();
+    expect(await readPaths()).toEqual(before);
+  }
+  for (const route of ['reload', 'check', 'checkDetail']) {
+    const result = await post(root, 'conf/' + route, { nginxDir: conf });
+    expect(result.success).toBe(false);
+    expect(result.msg).toBe(messages['confStr.nginxPathInvalid']);
+  }
+  expect(await readPaths()).toEqual(before);
+});
+
 test('legacy replace and reload original still work', async () => {
   const page = await rootCtx.newPage();
   try {
