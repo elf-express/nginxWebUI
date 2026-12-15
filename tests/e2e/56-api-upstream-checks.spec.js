@@ -119,6 +119,28 @@ test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
     expect(after).not.toContain('e528_used_up');
   });
 
+  // E-581：負載節點的 port 在 API 入口被明確拒絕，不會寫入
+  test('insertOrUpdateServer 的非數字 port 在參數綁定階段回 400，且不寫入節點', async () => {
+    const upstreamId = await newUpstream('e581_bad_port_up', 0);
+
+    const res = await api.post('/api/upstream/insertOrUpdateServer', { form: { upstreamId, server: '10.58.1.1', port: '80abc' } });
+    expect(res.status()).toBe(400);
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes.map((n) => n.server)).not.toContain('10.58.1.1');
+  });
+
+  test('insertOrUpdateServer 的 port 超出 1–65535 時回失敗訊息，且不寫入節點', async () => {
+    const upstreamId = await newUpstream('e581_range_port_up', 0);
+
+    const res = await call('/api/upstream/insertOrUpdateServer', { upstreamId, server: '10.58.1.2', port: '70000' });
+    expect(res.success).toBe(false);
+    expect(res.msg).toContain('port');
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes.map((n) => n.server)).not.toContain('10.58.1.2');
+  });
+
   test('HTTP 參數頁的 addTemplate 路由已移除，Stream 的 addTemplate 仍可用', async () => {
     const post = (section) => apiPost(root, `/adminPage/${section}/addTemplate`, { form: { templateId: 'e528-no-such-template' } });
 

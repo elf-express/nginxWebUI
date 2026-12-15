@@ -23,10 +23,12 @@ import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
+import com.cym.utils.UpstreamInputValidator;
 import com.cym.utils.NginxBlockCodec;
 import com.cym.ext.NginxBlockDraft;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import java.text.MessageFormat;
 
@@ -203,6 +205,17 @@ public class UpstreamController extends BaseController {
 		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
 		if (!inUse.isEmpty()) {
 			return renderError(m.get("upstreamStr.inUseTypeChange") + " " + StrUtil.join(", ", inUse));
+		}
+		// E-581：hutool 轉型會把 "80abc" 靜默轉成 80、把 "abc" 轉成 null，必須在 toList 之前檢查原始 JSON
+		if (StrUtil.isNotEmpty(upstreamServerJson)) {
+			for (Object rawServer : JSONUtil.parseArray(upstreamServerJson)) {
+				String invalid = rawServer instanceof JSONObject
+						? UpstreamInputValidator.firstInvalidNumericField((JSONObject) rawServer)
+						: "port";
+				if (invalid != null) {
+					return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
+				}
+			}
 		}
 		List<UpstreamServer> upstreamServers = JSONUtil.toList(JSONUtil.parseArray(upstreamServerJson), UpstreamServer.class);
 
