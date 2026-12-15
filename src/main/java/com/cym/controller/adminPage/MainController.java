@@ -38,7 +38,6 @@ import com.github.odiszapc.nginxparser.NgxConfig;
 import com.github.odiszapc.nginxparser.NgxDumper;
 import com.github.odiszapc.nginxparser.NgxParam;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.http.HttpUtil;
 
 @Mapping("")
@@ -70,7 +69,8 @@ public class MainController extends BaseController {
 	@Mapping("/adminPage/main/upload")
 	public JsonResult upload(Context context, UploadedFile file) {
 		try {
-			File temp = new File(FileUtil.getTmpDir() + File.separator + file.getName().replace("..", ""));
+			// E-562 UT-1：<tmpDir>/<隨機 UUID>/<原檔名>，代號不可預測、同名重傳不共用路徑
+			File temp = uploadTicketService.allocate(file.getName());
 			file.transferTo(temp);
 
 			String p = temp.getPath().replace("\\", "/");

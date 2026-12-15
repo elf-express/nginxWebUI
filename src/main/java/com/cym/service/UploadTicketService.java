@@ -1,8 +1,10 @@
 package com.cym.service;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
@@ -21,9 +23,13 @@ import cn.hutool.core.util.StrUtil;
 @Component
 public class UploadTicketService {
 	static final long TTL_MILLIS = 24 * 60 * 60 * 1000L;
+	private static final String UUID_RE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+	private static final String FALLBACK_NAME = "upload";
 
 	private final ConcurrentHashMap<String, Long> tickets;
 	private LongSupplier clock = System::currentTimeMillis;
+	/** null 表示用 {@link FileUtil#getTmpDir()}；測試可改成 @TempDir */
+	private File tmpRoot;
 
 	public UploadTicketService() {
 		this(new ConcurrentHashMap<>());
@@ -36,6 +42,32 @@ public class UploadTicketService {
 
 	void setClock(LongSupplier clock) {
 		this.clock = clock;
+	}
+
+	void setTmpRoot(File tmpRoot) {
+		this.tmpRoot = tmpRoot;
+	}
+
+	private File tmpRoot() {
+		return tmpRoot != null ? tmpRoot : FileUtil.getTmpDir();
+	}
+
+	/**
+	 * E-562 UT-1：為一次上傳分配暫存檔 {@code <tmpDir>/<隨機 UUID>/<原檔名>}。
+	 * <p>
+	 * 隨機子目錄讓代號不可預測，同名重傳也不會共用路徑（purge 舊代號不會刪到新檔）。
+	 * 原檔名只留最後一段並去掉 {@code ..}；結尾保留原檔名，憑證頁搬檔時靠它取檔名。
+	 * </p>
+	 */
+	public File allocate(String originalName) {
+		String name = originalName == null ? "" : originalName.replace("\\", "/");
+		name = new File(name).getName().replace("..", "");
+		if (StrUtil.isBlank(name)) {
+			name = FALLBACK_NAME;
+		}
+		File dir = new File(tmpRoot(), UUID.randomUUID().toString());
+		FileUtil.mkdir(dir);
+		return new File(dir, name);
 	}
 
 	/** 記下伺服器發出的暫存路徑；同一路徑重發時刷新期限 */
@@ -78,8 +110,28 @@ public class UploadTicketService {
 				File file = new File(path);
 				if (path.toLowerCase().endsWith(".zip") && file.isFile()) {
 					FileUtil.del(file);
+					deleteEmptyUploadDir(file.getParentFile());
 				}
 			}
+		}
+	}
+
+	/** 只刪 tmpDir 正下方、UUID 格式且已經空掉的那一層目錄；tmpDir 本身與其他目錄不動 */
+	private void deleteEmptyUploadDir(File dir) {
+		if (dir == null || !dir.getName().matches(UUID_RE)) {
+			return;
+		}
+		try {
+			File parent = dir.getCanonicalFile().getParentFile();
+			if (parent == null || !parent.equals(tmpRoot().getCanonicalFile())) {
+				return;
+			}
+		} catch (IOException e) {
+			return;
+		}
+		String[] children = dir.list();
+		if (children != null && children.length == 0) {
+			dir.delete();
 		}
 	}
 }

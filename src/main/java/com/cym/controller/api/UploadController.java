@@ -14,7 +14,6 @@ import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
-import cn.hutool.core.io.FileUtil;
 
 /**
  * 文件上传接口
@@ -36,7 +35,8 @@ public class UploadController extends BaseController {
 	@Mapping("upload")
 	public JsonResult upload(UploadedFile file) {
 		try {
-			File temp = new File(FileUtil.getTmpDir() + File.separator + file.getName().replace("..", ""));
+			// E-562 UT-1：<tmpDir>/<隨機 UUID>/<原檔名>，代號不可預測、同名重傳不共用路徑
+			File temp = uploadTicketService.allocate(file.getName());
 			file.transferTo(temp);
 
 			String p = temp.getPath().replace("\\", "/");

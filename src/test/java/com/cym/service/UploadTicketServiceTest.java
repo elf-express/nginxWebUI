@@ -174,4 +174,117 @@ class UploadTicketServiceTest {
 		assertTrue(map.containsKey(p), "重發的新紀錄被誤刪");
 		assertTrue(new File(p).isFile(), "剛重傳的 zip 被誤刪");
 	}
+
+	// ---- E-562 UT-1：每次上傳放進隨機 UUID 子目錄，代號不可預測、同名不互相覆蓋 ----
+
+	private static final java.util.regex.Pattern UUID_SEGMENT = java.util.regex.Pattern
+			.compile("/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/");
+
+	private String upload(String originalName) throws IOException {
+		File f = service.allocate(originalName);
+		Files.writeString(f.toPath(), "x");
+		String p = f.getPath().replace("\\", "/");
+		service.issue(p);
+		return p;
+	}
+
+	@Test
+	void uploadPathIsUnpredictableAndUnique() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		File a = service.allocate("site.zip");
+		File b = service.allocate("site.zip");
+		String pa = a.getPath().replace("\\", "/");
+		String pb = b.getPath().replace("\\", "/");
+		assertNotEquals(pa, pb);
+		assertTrue(UUID_SEGMENT.matcher(pa).find(), pa);
+		assertTrue(pa.endsWith("/site.zip"), pa);
+		assertTrue(a.getParentFile().isDirectory(), "UUID 子目錄要先建立");
+		assertEquals(dir.toFile().getCanonicalFile(), a.getParentFile().getParentFile().getCanonicalFile());
+	}
+
+	@Test
+	void purgeOfOldTicketKeepsSameNameNewUpload() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String first = upload("site.zip");
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+		String second = upload("site.zip");
+		assertNotEquals(first, second);
+
+		service.purgeExpired();
+
+		assertFalse(new File(first).exists());
+		assertFalse(service.isValid(first));
+		assertTrue(new File(second).isFile(), "同名新上傳被誤刪");
+		assertTrue(service.isValid(second));
+	}
+
+	@Test
+	void purgeRemovesEmptyUuidDirOnly() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("site.zip");
+		File uuidDir = new File(p).getParentFile();
+		// 不是 UUID 格式的子目錄裡的 zip：檔案照舊刪，目錄保留
+		Path plain = Files.createDirectories(dir.resolve("plain"));
+		Path other = plain.resolve("o.zip");
+		Files.writeString(other, "x");
+		String op = other.toString().replace("\\", "/");
+		service.issue(op);
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertFalse(new File(p).exists());
+		assertFalse(uuidDir.exists(), "空掉的 UUID 子目錄要一併刪除");
+		assertFalse(other.toFile().exists());
+		assertTrue(plain.toFile().isDirectory(), "非 UUID 目錄不能刪");
+		assertTrue(dir.toFile().isDirectory(), "tmpDir 本身不能刪");
+	}
+
+	@Test
+	void purgeKeepsUuidDirOutsideTmpRoot() throws IOException {
+		service.setTmpRoot(dir.resolve("root").toFile());
+		Path outside = Files.createDirectories(dir.resolve(java.util.UUID.randomUUID().toString()));
+		Path zip = outside.resolve("a.zip");
+		Files.writeString(zip, "x");
+		service.issue(zip.toString().replace("\\", "/"));
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertFalse(zip.toFile().exists());
+		assertTrue(outside.toFile().isDirectory(), "tmpDir 以外的 UUID 目錄不能刪");
+	}
+
+	@Test
+	void purgeKeepsNonEmptyUuidDir() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("site.zip");
+		File extra = new File(new File(p).getParentFile(), "keep.txt");
+		Files.writeString(extra.toPath(), "x");
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertFalse(new File(p).exists());
+		assertTrue(extra.isFile());
+	}
+
+	@Test
+	void allocateStripsPathFromOriginalName() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		for (String name : new String[] { "../evil.zip", "a/b.zip", "..\\..\\c.zip", "x/../../d.zip" }) {
+			File f = service.allocate(name);
+			File parent = f.getParentFile();
+			assertEquals(dir.toFile().getCanonicalFile(), parent.getParentFile().getCanonicalFile(), name);
+			assertTrue(UUID_SEGMENT.matcher(f.getPath().replace("\\", "/")).find(), name);
+			assertFalse(f.getName().contains("/") || f.getName().contains("\\") || f.getName().contains(".."), name);
+		}
+		assertEquals("evil.zip", service.allocate("../evil.zip").getName());
+		assertEquals("b.zip", service.allocate("a/b.zip").getName());
+		assertEquals("c.zip", service.allocate("..\\..\\c.zip").getName());
+		// 去掉 .. 後是空字串時不能落在 UUID 目錄本身
+		File empty = service.allocate("..");
+		assertFalse(empty.getName().isEmpty());
+		assertNotEquals(dir.toFile().getCanonicalFile(), empty.getParentFile().getCanonicalFile());
+	}
 }
