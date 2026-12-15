@@ -55,15 +55,13 @@ function remove(index: number) {
         :aria-label="'ip'"
         @update:value="(value: string) => update(index, { server: value })"
       />
-      <InputNumber
+      <!-- E-581：port 保留原字串，送出時由 validateUpstreamForm 檢查；InputNumber 失焦時會把 80abc 改成 80 -->
+      <Input
         v-else-if="column.key === 'port'"
-        class="number-input"
-        :min="1"
-        :max="65535"
-        :precision="0"
-        :value="/^\d+$/.test(record.port) ? Number(record.port) : undefined"
+        :value="record.port"
+        inputmode="numeric"
         :aria-label="t('upstreamStr.port')"
-        @update:value="(value: string | number | null) => update(index, { port: value == null ? '' : String(value) })"
+        @update:value="(value: string) => update(index, { port: value })"
       />
       <InputNumber
         v-else-if="numberKeys.includes(column.key as typeof numberKeys[number])"

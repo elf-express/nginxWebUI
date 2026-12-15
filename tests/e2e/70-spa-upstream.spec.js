@@ -783,6 +783,60 @@ test('legacy form add validations', async ({ page }) => {
   await expect(form).toBeVisible();
 });
 
+// E-581：port 欄保留使用者輸入的原字串，不合格就警告且不送出；不能被輸入框悄悄改成別的數字
+test('invalid ports are rejected before save, whether typed, pasted or batched', async ({ page }) => {
+  const name = PREFIX + 'bad-port';
+  await open(page);
+  await button(toolbar(page), 'upstreamStr.add').click();
+  const form = dialog(page, 'upstreamStr.add');
+  await form.locator('#name').fill(name);
+  await button(form, 'upstreamStr.addServer').click();
+  await serverRows(form).nth(0).getByLabel('ip').fill('10.58.1.10');
+  const port = serverRows(form).nth(0).getByLabel(messages['upstreamStr.port'], { exact: true });
+
+  let saves = 0;
+  page.on('request', req => { if (req.url().includes('/adminPage/upstream/addOver')) saves++; });
+  const expectRejected = async (what) => {
+    // 等上一則提示消失，避免把舊的 toast 當成這次的結果
+    await expect(page.locator('.ant-message-notice')).toHaveCount(0, { timeout: 10000 });
+    await button(footer(form), 'commonStr.submit').click();
+    await expect(toast(page, messages['upstreamStr.invalidPort']), what).toBeVisible();
+    await expect(form, what).toBeVisible();
+    expect(saves, what).toBe(0);
+  };
+
+  for (const typed of ['80abc', '70000', '0', '-1']) {
+    await port.fill('');
+    await port.pressSequentially(typed, { delay: 30 });
+    await port.blur();
+    await expect(port, typed).toHaveValue(typed);
+    await expectRejected('typed ' + typed);
+  }
+  await port.fill('80.5');
+  await port.blur();
+  await expect(port).toHaveValue('80.5');
+  await expectRejected('pasted 80.5');
+
+  await port.fill('8080');
+  await button(form, 'upstreamStr.addServerBatch').click();
+  const batch = dialog(page, 'upstreamStr.addServerBatch');
+  await batch.locator('#batch-ip').fill('10.58.1.11:80abc');
+  await okButton(footer(batch)).click();
+  await expect(batch).toBeHidden();
+  await expect(serverRows(form)).toHaveCount(2);
+  await expectRejected('batch 80abc');
+
+  await serverRows(form).nth(1).getByLabel(messages['upstreamStr.port'], { exact: true }).fill('8081');
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  expect(saves).toBe(1);
+  const saved = (await pageData(page)).records.find(row => row.name === name);
+  const servers = (await detail(page, saved.id)).upstreamServerList;
+  expect(servers.map(s => [s.server, s.port]).sort()).toEqual([['10.58.1.10', 8080], ['10.58.1.11', 8081]]);
+});
+
 test('legacy edit updates weight', async ({ page }) => {
   const name = PREFIX + 'weight';
   await createUpstream(page, name, [{ server: '10.3.0.3', port: 80, weight: 1 }]);

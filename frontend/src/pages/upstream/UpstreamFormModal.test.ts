@@ -125,13 +125,12 @@ it('a batch row with a non-numeric port warns and sends nothing (E-581)', async 
   expect(saveLegacy).not.toHaveBeenCalled()
 })
 
-it('a batch port that is not plain digits shows blank instead of a look-alike number (E-581)', async () => {
+it('the port field shows exactly what was entered, never a look-alike number (E-581)', async () => {
   await mountForm({ open: true, mode: 'add' })
-  await batch('1.1.1.1:1e3, 1.1.1.2:0x50, 1.1.1.3:80.5, 1.1.1.4:8080')
-  const ports = [...document.querySelectorAll<HTMLInputElement>('.server-rows .ant-input-number-input')]
-    .filter((_, i) => i % 5 === 0)
+  await batch('1.1.1.1:1e3, 1.1.1.2:0x50, 1.1.1.3:80.5, 1.1.1.4:80abc, 1.1.1.5:8080')
+  const ports = [...document.querySelectorAll<HTMLInputElement>('.server-rows input[aria-label="upstreamStr.port"]')]
     .map(input => input.value)
-  expect(ports).toEqual(['', '', '', '8080'])
+  expect(ports).toEqual(['1e3', '0x50', '80.5', '80abc', '8080'])
 })
 
 it('backend errors go through notifyError', async () => {
