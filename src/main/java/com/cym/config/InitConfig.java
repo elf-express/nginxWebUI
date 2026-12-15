@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -41,6 +42,8 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TemplateDefUtils;
 
@@ -469,25 +472,7 @@ public class InitConfig {
 			}
 
 			// 异步重启nginx, 重建pid
-			ThreadUtil.execute(new Runnable() {
-
-				@Override
-				public void run() {
-
-					String nginxExe = settingService.get("nginxExe");
-					String nginxDir = settingService.get("nginxDir");
-					String nginxPath = settingService.get("nginxPath");
-					if (StrUtil.isNotEmpty(nginxExe) && StrUtil.isNotEmpty(nginxPath)) {
-						runCmd("pkill -9 nginx");
-						String cmd = nginxExe + " -c " + nginxPath;
-						if (StrUtil.isNotEmpty(nginxDir)) {
-							cmd += " -p " + nginxDir;
-						}
-						runCmd(cmd);
-					}
-				}
-
-			});
+			ThreadUtil.execute(this::restartNginx);
 		}
 
 		// nginx 文件索引:只在啟用 MCP 時才載入,避免沒用到卻付出解析 150 頁 markdown 的成本。
@@ -500,9 +485,29 @@ public class InitConfig {
 		showLogo();
 	}
 
+	Function<String, String> shellExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+
+	void restartNginx() {
+		String exe = settingService.get("nginxExe");
+		String path = settingService.get("nginxPath");
+		if (StrUtil.isEmpty(exe) || StrUtil.isEmpty(path)) {
+			return;
+		}
+		exe = NginxPathGuard.check(Kind.EXE, exe).orElse(null);
+		path = NginxPathGuard.check(Kind.CONF, path).orElse(null);
+		String dir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
+		if (exe == null || path == null || dir == null) {
+			String key = exe == null ? "nginxExe" : path == null ? "nginxPath" : "nginxDir";
+			logger.warn("{} is not a safe nginx path, skip restart", key);
+			return;
+		}
+		runCmd("pkill -9 nginx");
+		runCmd(exe + " -c " + path + (dir.isEmpty() ? "" : " -p " + dir));
+	}
+
 	private void runCmd(String cmd) {
 		logger.info("run: " + cmd);
-		RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+		shellExec.apply(cmd);
 	}
 
 	private boolean hasNginx() {

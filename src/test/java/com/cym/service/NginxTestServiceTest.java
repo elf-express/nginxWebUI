@@ -42,11 +42,12 @@ class NginxTestServiceTest {
 	}
 
 	@Test
-	void passesWhenNginxSaysSuccessful() {
+	void passesWhenNginxSaysSuccessful() throws Exception {
+		Files.createDirectories(home.resolve("prefix"));
 		reply("nginx: the configuration file x syntax is ok\nnginx: configuration file x test is successful\n");
-		NginxTestResult r = service.test("nginx", "/etc/nginx", new ConfPayload("http {}", List.of(), List.of()));
+		NginxTestResult r = service.test("nginx", homeStr + "prefix", new ConfPayload("http {}", List.of(), List.of()));
 		assertTrue(r.passed());
-		assertEquals("nginx -t -c " + homeStr + "temp/nginx.conf -p /etc/nginx", r.cmd());
+		assertEquals("nginx -t -c " + homeStr + "temp/nginx.conf -p " + homeStr + "prefix", r.cmd());
 		assertEquals(List.of(r.cmd()), commands);
 	}
 

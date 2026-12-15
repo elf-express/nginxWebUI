@@ -20,6 +20,9 @@ import org.slf4j.LoggerFactory;
 import com.cym.config.HomeConfig;
 import com.cym.ext.ConfPayload;
 import com.cym.ext.NginxTestResult;
+import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 
 import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.util.RuntimeUtil;
@@ -39,6 +42,8 @@ public class NginxTestService {
 	ConfService confService;
 	@Inject
 	HomeConfig homeConfig;
+	@Inject
+	MessageUtils m;
 
 	private static final ReentrantLock TEMP_LOCK = new ReentrantLock();
 
@@ -233,12 +238,37 @@ public class NginxTestService {
 		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload));
 	}
 
-	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
-		String fileTemp = confService.writeTempConf(homeConfig.home, payload.nginxContent(), payload.subContent(), payload.subName());
+	/** 重新檢查目前的路徑；空執行檔保留原指令顯示格式，呼叫端只顯示、不執行。 */
+	public static String checkedTestCommand(String nginxExe, String nginxDir, String fileTemp) {
+		if (StrUtil.isNotEmpty(nginxExe)) {
+			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+			if (nginxExe == null) {
+				return null;
+			}
+		}
+		String dir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(nginxDir)).orElse(null);
+		if (dir == null) {
+			return null;
+		}
+		return nginxExe + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
+	}
 
-		String cmd = nginxExe + " -t -c " + fileTemp;
-		if (StrUtil.isNotEmpty(nginxDir)) {
-			cmd += " -p " + nginxDir;
+	/** 在共用鎖內使用。重建 temp 可能移除已驗過的 exe 或 prefix，執行前需再次檢查。 */
+	public static String prepareTestCommand(String nginxExe, String nginxDir, ConfService confService, String home, ConfPayload payload) {
+		if (checkedTestCommand(nginxExe, nginxDir, home + "temp/nginx.conf") == null) {
+			return null;
+		}
+		String file = confService.writeTempConf(home, payload.nginxContent(), payload.subContent(), payload.subName());
+		return checkedTestCommand(nginxExe, nginxDir, file);
+	}
+
+	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
+		String cmd = prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home, payload);
+		if (cmd == null) {
+			return new NginxTestResult(false, "", m.get("confStr.nginxPathInvalid"), false);
+		}
+		if (StrUtil.isEmpty(nginxExe)) {
+			return new NginxTestResult(false, cmd, "", false);
 		}
 		String output;
 		try {

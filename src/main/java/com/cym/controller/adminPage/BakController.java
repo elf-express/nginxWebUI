@@ -18,6 +18,7 @@ import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.NginxPathGuard;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
@@ -69,7 +70,17 @@ public class BakController extends BaseController {
 		String nginxPath = settingService.get("nginxPath");
 
 		if (StrUtil.isNotEmpty(nginxPath)) {
+			nginxPath = NginxPathGuard.check(NginxPathGuard.Kind.CONF, nginxPath).orElse(null);
+			if (nginxPath == null || FileUtil.isDirectory(nginxPath)) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 			File pathFile = new File(nginxPath);
+			List<BakSub> subList = bakService.getSubList(bak.getId());
+			for (BakSub sub : subList) {
+				if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
+					return renderError(m.get("confStr.subNameInvalid"));
+				}
+			}
 			// 写入主文件
 			FileUtil.writeString(bak.getContent(), pathFile, StandardCharsets.UTF_8);
 
@@ -78,7 +89,6 @@ public class BakController extends BaseController {
 			FileUtil.del(confd);
 			FileUtil.mkdir(confd);
 
-			List<BakSub> subList = bakService.getSubList(bak.getId());
 			for (BakSub bakSub : subList) {
 				FileUtil.writeString(bakSub.getContent(), confd + bakSub.getName(), StandardCharsets.UTF_8);
 			}

@@ -77,6 +77,15 @@ class AppFilterTest {
 		};
 	}
 
+	@Test
+	void unknownLangFallsBackToDefault() throws Throwable {
+		filter.settingService.set("lang", "xx");
+		FakeContext ctx = new FakeContext("/adminPage/login");
+		assertEquals(1, run(ctx));
+		assertEquals("zh", ctx.attr("lang"));
+		assertEquals("xx", filter.settingService.findSetting("lang").getValue());
+	}
+
 	@AfterEach
 	void restoreLang() {
 		ViewConfig.lang = savedLang;

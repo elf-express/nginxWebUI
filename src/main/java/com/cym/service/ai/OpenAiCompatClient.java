@@ -13,6 +13,9 @@ import java.util.List;
 
 import org.noear.solon.annotation.Component;
 
+import com.cym.utils.OutboundUrlGuard;
+import com.cym.utils.OutboundUrlGuard.Parser;
+
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
@@ -30,6 +33,12 @@ public class OpenAiCompatClient {
 		if (s == null || !s.configured()) {
 			throw new AiException(AiException.Code.NOT_CONFIGURED);
 		}
+		String endpoint = s.baseUrl() + "/chat/completions";
+		switch (OutboundUrlGuard.check(endpoint, Parser.URI)) {
+		case INVALID_SYNTAX -> throw new AiException(AiException.Code.UNREACHABLE);
+		case BLOCKED_ADDRESS, UNRESOLVABLE -> throw new AiException(AiException.Code.BLOCKED_URL);
+		case OK -> { }
+		}
 		JSONArray list = new JSONArray();
 		for (ChatMessage msg : messages) {
 			list.add(new JSONObject().set("role", msg.role()).set("content", msg.content()));
@@ -41,7 +50,7 @@ public class OpenAiCompatClient {
 
 		HttpRequest.Builder req;
 		try {
-			req = HttpRequest.newBuilder(URI.create(s.baseUrl() + "/chat/completions")).timeout(Duration.ofSeconds(s.timeoutSeconds()))
+			req = HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(s.timeoutSeconds()))
 					.header("Content-Type", "application/json")
 					.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
 		} catch (IllegalArgumentException e) {

@@ -447,6 +447,10 @@ public class AppFilter implements Filter {
 		if ("zh_TW".equals(lang)) {
 			properties = m.getPropertiesTW();
 		}
+		if (properties == null) {
+			properties = m.getProperties();
+			lang = "zh";
+		}
 		ctx.attrSet("lang", lang);
 
 		// js国际化

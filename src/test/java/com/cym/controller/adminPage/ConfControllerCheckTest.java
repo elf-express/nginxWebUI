@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Path;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.ReflectUtil;
 
 class ConfControllerCheckTest {
+	@org.junit.jupiter.api.io.TempDir Path tmp;
 	static class StubNginxTest extends NginxTestService {
 		NginxTestResult next;
 		String exe;
@@ -57,10 +59,22 @@ class ConfControllerCheckTest {
 	}
 
 	@Test
+	void malformedJsonIsRejectedBeforeCallingTheTestService() {
+		for (JsonResult reply : java.util.List.of(controller.check(null, "nginx", "", "{"),
+				controller.checkDetail(null, "nginx", "", "{"))) {
+			assertFalse(reply.isSuccess());
+			assertEquals(m.get("confStr.subNameInvalid"), reply.getMsg());
+			assertNull(reply.getObj());
+		}
+		assertNull(stub.payload);
+	}
+
+	@Test
 	void checkDetailReportsFailureWithTheSameHtmlAsCheck() {
 		stub.next = new NginxTestResult(false, "nginx -t -c /h/temp/nginx.conf", "nginx: [emerg] unknown directive \"gzp\" in /h/temp/nginx.conf:3\n");
-		JsonResult detail = controller.checkDetail(null, "nginx", "/etc/nginx", json("gzp on;"));
-		JsonResult legacy = controller.check(null, "nginx", "/etc/nginx", json("gzp on;"));
+		String dir = tmp.toString().replace('\\', '/');
+		JsonResult detail = controller.checkDetail(null, "nginx", dir, json("gzp on;"));
+		JsonResult legacy = controller.check(null, "nginx", dir, json("gzp on;"));
 		Map<?, ?> obj = (Map<?, ?>) detail.getObj();
 		assertTrue(detail.isSuccess());
 		assertEquals(Boolean.FALSE, obj.get("passed"));
@@ -69,7 +83,7 @@ class ConfControllerCheckTest {
 		assertTrue(((String) obj.get("html")).contains("unknown directive \"gzp\" in /h/temp/nginx.conf:3<br>"));
 		assertEquals("gzp on;", stub.payload.nginxContent());
 		assertEquals("nginx", stub.exe);
-		assertEquals("/etc/nginx", stub.dir);
+		assertEquals(dir, stub.dir);
 	}
 
 	@Test

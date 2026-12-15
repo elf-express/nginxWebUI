@@ -18,6 +18,7 @@ public final class AiMessages {
 		case BAD_RESPONSE -> "aiStr.errBadResponse";
 		case BAD_REPLY -> "aiStr.errBadReply";
 		case SOURCE_CHANGED -> "aiStr.errSourceChanged";
+		case BLOCKED_URL -> "aiStr.blockedUrl";
 		case NOT_WRITABLE -> "aiStr.errNotWritable";
 		};
 	}

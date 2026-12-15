@@ -28,4 +28,25 @@ class ConfPayloadTest {
 		assertTrue(p.subContent().isEmpty());
 		assertTrue(p.subName().isEmpty());
 	}
+
+	@Test
+	void rejectsMalformedPayloadsWithOnePublicError() {
+		String[] invalid = {null, "{", "[]", "null", "{} {}", "{unquoted:true}",
+				"{\"nginxContent\":null}", "{\"nginxContent\":123}", "{\"nginxContent\":\"YW@Jj\"}",
+				"{\"subContent\":[]}", "{\"subName\":[]}", "{\"subName\":null,\"subContent\":null}",
+				"{\"subName\":\"[]\",\"subContent\":[]}", "{\"subName\":[\"a\"],\"subContent\":[]}",
+				"{\"subName\":[true],\"subContent\":[\"\"]}", "{\"subName\":[\"a\"],\"subContent\":[12]}",
+				"{\"subName\":[null],\"subContent\":[\"\"]}", "{\"subName\":[\"a\"],\"subContent\":[null]}",
+				"{\"subName\":[\"a\"],\"subContent\":[\"x\"]}"};
+		for (String json : invalid) {
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> ConfPayload.parse(json));
+			assertEquals("Invalid configuration payload", e.getMessage());
+			assertNull(e.getCause());
+		}
+	}
+
+	@Test
+	void decodesUrlSafeAndUnpaddedContent() {
+		assertEquals("😀", ConfPayload.parse("{\"nginxContent\":\"8J-YgA\"}").nginxContent());
+	}
 }

@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -22,6 +23,7 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
+import com.cym.ext.ConfPayload;
 import com.cym.model.AsnRule;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
@@ -43,6 +45,9 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TelnetUtils;
 import com.cym.utils.ToolUtils;
@@ -70,6 +75,8 @@ public class ConfService {
 	UpstreamService upstreamService;
 	@Inject
 	SettingService settingService;
+	@Inject
+	MessageUtils m;
 	@Inject
 	ServerService serverService;
 	@Inject
@@ -662,6 +669,14 @@ public class ConfService {
 
 	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
 	long precheckTimeoutSeconds = NginxTestService.precheckTimeoutSeconds();
+	Function<String, String> precheckExec = cmd -> {
+		try {
+			return NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new NginxTestService.NginxTimeoutException("nginx precheck interrupted", "");
+		}
+	};
 
 	/**
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
@@ -670,11 +685,14 @@ public class ConfService {
 	 * 等校驗鎖時若握著 ConfService 的鎖，會讓所有 buildConf 跟著卡住。
 	 */
 	public String precheckConf() {
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		if (StrUtil.isEmpty(nginxExe)) {
+		String savedExe = settingService.get("nginxExe");
+		if (StrUtil.isEmpty(savedExe)) {
 			return "SKIPPED";
 		}
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
+		String savedDir = StrUtil.nullToEmpty(settingService.get("nginxDir"));
+		if (checkedPrecheckPaths(savedExe, savedDir) == null) {
+			return "SKIPPED";
+		}
 
 		String decompose = settingService.get("decompose");
 		boolean decomposeFlag = StrUtil.isNotEmpty(decompose) && decompose.equals("true");
@@ -685,13 +703,29 @@ public class ConfService {
 
 		// E-538：寫 temp 與 nginx -t 要和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
 		// 等鎖最多 precheckTimeoutSeconds 秒；等不到視同「無法驗證」→ SKIPPED，不回滾使用者設定
-		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(nginxExe, nginxDir, confExt), () -> {
+		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(savedExe, savedDir, confExt), () -> {
 			logger.warn("其他校驗正在執行，等待逾時({}s),略過語法預檢", precheckTimeoutSeconds);
 			return "SKIPPED";
 		});
 	}
 
-	private String precheckTempLocked(String nginxExe, String nginxDir, ConfExt confExt) {
+	private record PrecheckPaths(String exe, String dir) {}
+
+	private PrecheckPaths checkedPrecheckPaths(String savedExe, String savedDir) {
+		String exe = NginxPathGuard.check(Kind.EXE, savedExe).orElse(null);
+		String dir = NginxPathGuard.check(Kind.DIR, savedDir).orElse(null);
+		if (exe == null || dir == null) {
+			logger.warn("{} is not a safe nginx path, skip precheck", exe == null ? "nginxExe" : "nginxDir");
+			return null;
+		}
+		return new PrecheckPaths(exe, dir);
+	}
+
+	private String precheckTempLocked(String savedExe, String savedDir, ConfExt confExt) {
+		// 建構設定與等待鎖期間，原本有效的路徑可能已消失。
+		if (checkedPrecheckPaths(savedExe, savedDir) == null) {
+			return "SKIPPED";
+		}
 		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
@@ -699,24 +733,30 @@ public class ConfService {
 			subContent.add(cf.getConf());
 			subName.add(cf.getName());
 		}
-		String fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
+		String fileTemp;
+		try {
+			fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
+		} catch (ConfPayload.Invalid e) {
+			return m.get("confStr.subNameInvalid");
+		}
 
-		String cmd = nginxExe + " -t -c " + fileTemp;
-		if (StrUtil.isNotEmpty(nginxDir)) {
-			cmd += " -p " + nginxDir;
+		// writeTempConf 會重建 temp/，原本在該目錄下的執行檔或 prefix 可能已消失。
+		PrecheckPaths paths = checkedPrecheckPaths(savedExe, savedDir);
+		if (paths == null) {
+			return "SKIPPED";
+		}
+		String cmd = paths.exe() + " -t -c " + fileTemp;
+		if (StrUtil.isNotEmpty(paths.dir())) {
+			cmd += " -p " + paths.dir();
 		}
 		// 「無法驗證」≠「驗證失敗」:nginx 跑不起來(binary 不存在/無權限)或逾時一律 SKIPPED,
 		// 不能因此 rollback 使用者設定 — 否則 nginx 異常環境下所有儲存永久被駁回(死鎖)。
 		// 執行與逾時共用 NginxTestService.execWithTimeout（E-538）。
 		String rs;
 		try {
-			rs = NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+			rs = precheckExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
-			return "SKIPPED";
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			logger.warn("nginx 預檢被中斷,略過語法預檢");
 			return "SKIPPED";
 		} catch (Exception e) {
 			logger.warn("nginx 無法執行,略過語法預檢: {}", e.getMessage());
@@ -1806,41 +1846,59 @@ public class ConfService {
 	 * E-537：一併建立 temp/logs/，帶 -p temp/ 驗證時 nginx 才開得了預設的 logs/error.log。
 	 */
 	public String writeTempConf(String home, String nginxContent, List<String> subContent, List<String> subName) {
-		FileUtil.del(home + "temp");
 		String fileTemp = home + "temp/nginx.conf";
-		replace(fileTemp, nginxContent, subContent, subName, false, null);
+		List<Child> children = checkedChildren(fileTemp, subContent, subName);
+		FileUtil.del(home + "temp");
+		writeConfiguration(fileTemp, nginxContent, children, false, null);
 		FileUtil.mkdir(home + "temp/logs");
 		return fileTemp;
 	}
 
 	public void replace(String nginxPath, String nginxContent, List<String> subContent, List<String> subName, Boolean isReplace, String adminName) {
+		writeConfiguration(nginxPath, nginxContent, checkedChildren(nginxPath, subContent, subName), isReplace, adminName);
+	}
 
+	private record Child(String name, String content) {}
+
+	private List<Child> checkedChildren(String nginxPath, List<String> contents, List<String> names) {
+		if (names == null || contents == null || names.size() != contents.size()) {
+			throw new ConfPayload.Invalid();
+		}
+		String parent = new File(nginxPath).getAbsoluteFile().getParent();
+		List<Child> children = new ArrayList<>(names.size());
+		for (int i = 0; i < names.size(); i++) {
+			String name = names.get(i);
+			String content = contents.get(i);
+			if (content == null || !NginxPathGuard.isConfdChild(parent, name)) {
+				throw new ConfPayload.Invalid();
+			}
+			children.add(new Child(name, content));
+		}
+		return children;
+	}
+
+	private void writeConfiguration(String nginxPath, String nginxContent, List<Child> children, boolean isReplace, String adminName) {
 		String beforeConf = null;
 		if (isReplace) {
 			// 先读取已有的配置
 			beforeConf = FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 		}
 
-		String confd = new File(nginxPath).getParent().replace("\\", "/") + "/conf.d/";
-		// 删除conf.d下全部文件
+		File parent = new File(nginxPath).getAbsoluteFile().getParentFile();
+		File confd = new File(parent, "conf.d");
 		FileUtil.del(confd);
 		FileUtil.mkdir(confd);
 
-		// 写入主文件
-		FileUtil.writeString(nginxContent, nginxPath.replace(" ", "_"), StandardCharsets.UTF_8);
-
-		// 写入conf.d文件
-		if (subContent != null && subName != null) {
-			for (int i = 0; i < subContent.size(); i++) {
-				String tagert = (new File(nginxPath).getParent().replace("\\", "/") + "/conf.d/" + subName.get(i)).replace(" ", "_");
-				FileUtil.writeString(subContent.get(i), tagert, StandardCharsets.UTF_8); // 清空
-			}
+		FileUtil.writeString(nginxContent, nginxPath, StandardCharsets.UTF_8);
+		for (Child child : children) {
+			File target = new File(confd, child.name().replace(' ', '_'));
+			FileUtil.writeString(child.content(), target, StandardCharsets.UTF_8);
 		}
 
 		// 写入周边配置文件
 		ClassPathResource resource = new ClassPathResource("conf.zip");
 		InputStream inputStream = resource.getStream();
-		ZipUtil.unzip(inputStream, new File(new File(nginxPath).getParent().replace("\\", "/")), CharsetUtil.defaultCharset());
+		ZipUtil.unzip(inputStream, parent, CharsetUtil.defaultCharset());
 
 		// 备份文件
 		if (isReplace) {
@@ -1850,12 +1908,12 @@ public class ConfService {
 			sqlHelper.insert(bak);
 
 			// 备份子文件
-			for (int i = 0; i < subContent.size(); i++) {
+			for (Child child : children) {
 				BakSub bakSub = new BakSub();
 				bakSub.setBakId(bak.getId());
 
-				bakSub.setName(subName.get(i));
-				bakSub.setContent(subContent.get(i));
+				bakSub.setName(child.name());
+				bakSub.setContent(child.content());
 				sqlHelper.insert(bakSub);
 			}
 

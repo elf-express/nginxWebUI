@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.ServerSocket;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.service.ai.OpenAiCompatClient.ChatMessage;
 import com.sun.net.httpserver.HttpServer;
 
+import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 
@@ -136,5 +139,31 @@ class OpenAiCompatClientTest {
 	void invalidKeyHeaderIsClassifiedWithoutLeakingTheKey() {
 		fails(AiException.Code.NOT_CONFIGURED, settings(KEY + "\r\nX-Evil: 1", 10));
 		assertTrue(paths.isEmpty());
+	}
+
+	// 所有目的地都經過 loopback stub，檢查失效時仍不會連到外部主機。
+	private void assertNotSent(String url, AiException.Code code) {
+		HttpClient localProxy = HttpClient.newBuilder().proxy(ProxySelector.of(server.getAddress())).build();
+		ReflectUtil.setFieldValue(client, "http", localProxy);
+		AiException e = fails(code, new AiSettings(url, "m", KEY, 10));
+		assertEquals(code.name(), e.getMessage());
+		assertTrue(paths.isEmpty());
+	}
+
+	@Test
+	void chatBlockedUrlNotSent() {
+		for (String host : List.of("169.254.169.254", "100.100.100.200")) {
+			assertNotSent("http://" + host + "/v1", AiException.Code.BLOCKED_URL);
+		}
+	}
+
+	@Test
+	void chatUnresolvableNotSent() {
+		assertNotSent("http://e573-no-such-host.invalid/v1", AiException.Code.BLOCKED_URL);
+	}
+
+	@Test
+	void chatInvalidSyntaxStaysUnreachable() {
+		assertNotSent("http://ollama_svc:11434/v1", AiException.Code.UNREACHABLE);
 	}
 }

@@ -27,29 +27,31 @@ public interface CommandRunner {
 	Result run(List<String> command, long timeoutMs) throws IOException;
 
 	static CommandRunner system() {
-		return (command, timeoutMs) -> {
-			Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-			InputStream in = process.getInputStream();
-			Thread reader = new Thread(() -> drain(in, buffer), READER_THREAD_PREFIX + process.pid());
-			reader.setDaemon(true);
-			reader.start();
-			try {
-				if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-					stop(process, in, reader);
-					return new Result(-1, "timeout");
-				}
-				reader.join(READER_JOIN_MS);
-				if (reader.isAlive()) {
-					stop(process, in, reader);
-				}
-				return new Result(process.exitValue(), output(buffer));
-			} catch (InterruptedException e) {
+		return (command, timeoutMs) -> run(new ProcessBuilder(command), timeoutMs);
+	}
+
+	static Result run(ProcessBuilder builder, long timeoutMs) throws IOException {
+		Process process = builder.redirectErrorStream(true).start();
+		ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		InputStream in = process.getInputStream();
+		Thread reader = new Thread(() -> drain(in, buffer), READER_THREAD_PREFIX + process.pid());
+		reader.setDaemon(true);
+		reader.start();
+		try {
+			if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
 				stop(process, in, reader);
-				Thread.currentThread().interrupt();
-				return new Result(-1, "interrupted");
+				return new Result(-1, "timeout");
 			}
-		};
+			reader.join(READER_JOIN_MS);
+			if (reader.isAlive()) {
+				stop(process, in, reader);
+			}
+			return new Result(process.exitValue(), output(buffer));
+		} catch (InterruptedException e) {
+			stop(process, in, reader);
+			Thread.currentThread().interrupt();
+			return new Result(-1, "interrupted");
+		}
 	}
 
 	/** 讀到串流結束或讀取失敗為止 */

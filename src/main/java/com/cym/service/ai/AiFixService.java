@@ -18,7 +18,8 @@ import com.cym.service.ai.ConfSourceService.Located;
 import com.cym.service.ai.NginxErrorLocator.ErrorLocation;
 import com.cym.service.ai.OpenAiCompatClient.ChatMessage;
 import com.cym.utils.NginxConfChecker;
-import com.cym.utils.ToolUtils;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -47,11 +48,15 @@ public class AiFixService {
 		if (!settings.configured()) {
 			throw new AiException(Code.NOT_CONFIGURED);
 		}
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
+		String nginxExe = settingService.get("nginxExe");
 		if (StrUtil.isBlank(nginxExe)) {
 			throw new AiException(Code.NGINX_NOT_SET);
 		}
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
+		nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+		String nginxDir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
+		if (nginxExe == null || nginxDir == null) {
+			throw new AiException(Code.NGINX_NOT_SET);
+		}
 		NginxTestResult result = nginxTestService.test(nginxExe, nginxDir, payload);
 		if (result.passed()) {
 			return FixOutcome.passedOutcome();
@@ -59,6 +64,11 @@ public class AiFixService {
 		if (result.timedOut()) {
 			// 沒跑完就沒有錯誤可修，不送給 AI（E-538）
 			throw new AiException(Code.NGINX_TIMEOUT);
+		}
+
+		// 重建 temp 後路徑可能已經失效；沒有執行指令，就沒有語法錯誤可送給 AI。
+		if (StrUtil.isEmpty(result.cmd())) {
+			throw new AiException(Code.NGINX_NOT_SET);
 		}
 
 		ErrorLocation loc = NginxErrorLocator.locate(result.output(), payload.subName());

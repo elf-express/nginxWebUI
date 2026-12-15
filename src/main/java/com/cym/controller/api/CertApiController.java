@@ -17,8 +17,6 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
-import cn.hutool.core.util.StrUtil;
-
 /**
  * 证书接口
  *
@@ -67,14 +65,7 @@ public class CertApiController extends BaseController {
 	 */
 	@Mapping("addOver")
 	public JsonResult addOver(Cert cert) {
-		if (StrUtil.isEmpty(cert.getDomain())) {
-			return renderError("域名为空");
-		}
-
-		if (cert.getType() == 0 && StrUtil.isEmpty(cert.getDnsType())) {
-			return renderError("dns提供商为空");
-		}
-		return certController.addOver(cert, null, null, null);
+		return certController.saveApiCert(cert);
 	}
 	
 	
@@ -109,8 +100,7 @@ public class CertApiController extends BaseController {
 		cert.setId(id);
 		cert.setAutoRenew(autoRenew);
 
-		certController.setAutoRenew(cert);
-		return renderSuccess();
+		return certController.setAutoRenew(cert);
 	}
 
 	/**

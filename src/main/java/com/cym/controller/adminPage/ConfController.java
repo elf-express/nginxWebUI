@@ -5,6 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Controller;
@@ -28,6 +31,8 @@ import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.SystemTool;
 import com.cym.utils.ToolUtils;
@@ -38,7 +43,6 @@ import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
-import cn.hutool.json.JSONUtil;
 
 @Controller
 @Mapping("/adminPage/conf")
@@ -102,35 +106,37 @@ public class ConfController extends BaseController {
 			json = getReplaceJson();
 		}
 
-		JSONObject jsonObject = JSONUtil.parseObj(json);
-
-		String nginxPath = jsonObject.getStr("nginxPath");
-		String nginxContent = Base64.decodeStr(jsonObject.getStr("nginxContent"));
-
-		List<String> subContent = jsonObject.getJSONArray("subContent").toList(String.class);
-		for (int i = 0; i < subContent.size(); i++) {
-			String content = Base64.decodeStr(subContent.get(i));
-			subContent.set(i, content);
+		ConfPayload.Submission submission;
+		try {
+			submission = ConfPayload.parseSubmission(json, true);
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
 		}
-		List<String> subName = jsonObject.getJSONArray("subName").toList(String.class);
-
-		if (nginxPath == null) {
-			nginxPath = settingService.get("nginxPath");
+		String nginxPath = settingService.get("nginxPath");
+		if (submission.nginxPath() != null && !Objects.equals(ToolUtils.handlePath(submission.nginxPath()), ToolUtils.handlePath(nginxPath))) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
+		ConfPayload payload = submission.payload();
 
-		if (FileUtil.isDirectory(nginxPath)) {
+		if (StrUtil.isNotEmpty(nginxPath) && FileUtil.isDirectory(nginxPath.replace('\\', '/'))) {
 			// 是文件夹, 提示
 			return renderError(m.get("confStr.error2"));
 		}
 
+		nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
+		if (nginxPath == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
 		try {
 			if (StrUtil.isEmpty(adminName)) {
 				Admin admin = getAdmin();
 				adminName = admin.getName();
 			}
 
-			confService.replace(nginxPath, nginxContent, subContent, subName, true, adminName);
+			confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
 			return renderSuccess(m.get("confStr.replaceSuccess"));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			return renderError(m.get("confStr.error3") + ":" + e.getMessage());
@@ -163,13 +169,19 @@ public class ConfController extends BaseController {
 	 */
 	/** checkBase 的 nginx -t 時限（秒）；測試可調短 */
 	long checkTimeoutSeconds = NginxTestService.checkTimeoutSeconds();
+	Function<String, String> checkBaseExec = cmd -> {
+		try {
+			return NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new NginxTestService.NginxTimeoutException("nginx -t interrupted: " + cmd, "");
+		}
+	};
 
 	@Mapping(value = "checkBase")
 	public JsonResult checkBase() {
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		settingService.set("nginxExe", nginxExe);
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-		settingService.set("nginxDir", nginxDir);
+		String nginxExe = settingService.get("nginxExe");
+		String nginxDir = settingService.get("nginxDir");
 
 		ConfExt confExt = confService.buildConf(false, true);
 
@@ -182,23 +194,25 @@ public class ConfController extends BaseController {
 	}
 
 	private JsonResult checkBaseLocked(String nginxExe, String nginxDir, String nginxContent, List<String> subContent, List<String> subName) {
-		String rs = null;
-		String cmd = null;
-
-		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
-
+		String cmd;
 		try {
-			cmd = nginxExe + " -t -c " + fileTemp;
-			if (StrUtil.isNotEmpty(nginxDir)) {
-				cmd += " -p " + nginxDir;
-			}
-			rs = NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+			cmd = NginxTestService.prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home,
+					new ConfPayload(nginxContent, subContent, subName));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
+		if (cmd == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		if (StrUtil.isEmpty(nginxExe)) {
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyFail") + "<br>");
+		}
+
+		String rs;
+		try {
+			rs = checkBaseExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn(e.getMessage());
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
-		} catch (InterruptedException e) {
-			// 中斷代表沒驗證完，和逾時一樣回「未驗證」，不當成語法錯誤
-			Thread.currentThread().interrupt();
 			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
@@ -225,13 +239,30 @@ public class ConfController extends BaseController {
 	 */
 	@Mapping(value = "check")
 	public JsonResult check(String nginxPath, String nginxExe, String nginxDir, String json) {
-		return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
+		JsonResult rejection = rejectPathParams(nginxExe, nginxDir);
+		if (rejection != null) {
+			return rejection;
+		}
+		try {
+			return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 	}
 
 	/** 與 check 相同，另回 passed 讓前端判斷成敗（E-383） */
 	@Mapping(value = "checkDetail")
 	public JsonResult checkDetail(String nginxPath, String nginxExe, String nginxDir, String json) {
-		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
+		JsonResult rejection = rejectPathParams(nginxExe, nginxDir);
+		if (rejection != null) {
+			return rejection;
+		}
+		NginxTestResult result;
+		try {
+			result = runCheck(nginxExe, nginxDir, json);
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 		Map<String, Object> map = new HashMap<>();
 		map.put("passed", result.passed());
 		map.put("timedOut", result.timedOut());
@@ -239,14 +270,20 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
+	private JsonResult rejectPathParams(String nginxExe, String nginxDir) {
+		if ((StrUtil.isNotEmpty(nginxExe) && NginxPathGuard.check(Kind.EXE, nginxExe).isEmpty())
+				|| (nginxDir != null && NginxPathGuard.check(Kind.DIR, nginxDir).isEmpty())) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		return null;
+	}
+
 	private NginxTestResult runCheck(String nginxExe, String nginxDir, String json) {
 		if (nginxExe == null) {
-			nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-			settingService.set("nginxExe", nginxExe);
+			nginxExe = settingService.get("nginxExe");
 		}
 		if (nginxDir == null) {
-			nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-			settingService.set("nginxDir", nginxDir);
+			nginxDir = settingService.get("nginxDir");
 		}
 		return nginxTestService.test(nginxExe, nginxDir, ConfPayload.parse(json));
 	}
@@ -263,17 +300,14 @@ public class ConfController extends BaseController {
 		nginxExe = ToolUtils.handlePath(nginxExe);
 		nginxDir = ToolUtils.handlePath(nginxDir);
 
-		if (StrUtil.isNotEmpty(nginxPath) && !isFile(nginxPath)) {
-			nginxPath = null;
+		if (StrUtil.isNotEmpty(nginxPath)) {
+			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
 		}
-		if (StrUtil.isNotEmpty(nginxDir) && !isFile(nginxDir)) {
-			nginxDir = null;
+		if (StrUtil.isNotEmpty(nginxExe)) {
+			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
 		}
-		if (StrUtil.isNotEmpty(nginxExe) && !isFile(nginxExe) && !isSafeCmd(nginxExe)) {
-			nginxExe = null;
-		}
-		if (StrUtil.isNotEmpty(nginxExe) && isFile(nginxExe) && !isSafeEnd(nginxExe)) {
-			nginxExe = null;
+		if (StrUtil.isNotEmpty(nginxDir)) {
+			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
 		}
 
 		if (nginxPath != null) {
@@ -297,45 +331,50 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
-	private boolean isSafeEnd(String nginxExe) {
-		return nginxExe.endsWith("nginx") //
-				|| nginxExe.endsWith("openresty") //
-				|| nginxExe.endsWith("nginx.exe") //
-				|| nginxExe.endsWith("openrestys.exe");
+	Function<String, String> reloadExec = cmd -> RuntimeUtil.execForStr(cmd);
+
+	String execReload(String cmd) {
+		return reloadExec.apply(cmd);
 	}
 
-	private boolean isSafeCmd(String nginxExe) {
-		return nginxExe.equals("nginx") //
-				|| nginxExe.equals("openresty") //
-				|| nginxExe.equals("nginx.exe") //
-				|| nginxExe.equals("openrestys.exe");
-	}
-
-	private boolean isFile(String path) {
-		return FileUtil.isDirectory(path) || FileUtil.isFile(path);
+	private String checkedReloadPath(Kind kind, String key, String param) {
+		if (param != null) {
+			return NginxPathGuard.check(kind, param).orElse(null);
+		}
+		String saved = settingService.get(key);
+		if (kind == Kind.DIR) {
+			saved = StrUtil.nullToEmpty(saved);
+		}
+		// Validate before handlePath can strip forbidden characters from a stored value.
+		String checked = NginxPathGuard.check(kind, saved).orElse(null);
+		String normalized = ToolUtils.handlePath(checked);
+		return Objects.equals(checked, normalized) ? checked : NginxPathGuard.check(kind, normalized).orElse(null);
 	}
 
 	@Mapping(value = "reload")
 	public synchronized JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
+		String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
+		String exe = checkedReloadPath(Kind.EXE, "nginxExe", nginxExe);
+		String dir = checkedReloadPath(Kind.DIR, "nginxDir", nginxDir);
+		if (path == null || exe == null || dir == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
 		if (nginxPath == null) {
-			nginxPath = ToolUtils.handlePath(settingService.get("nginxPath"));
-			settingService.set("nginxPath", nginxPath);
+			settingService.set("nginxPath", path);
 		}
 		if (nginxExe == null) {
-			nginxExe = ToolUtils.handlePath(settingService.get("nginxExe"));
-			settingService.set("nginxExe", nginxExe);
+			settingService.set("nginxExe", exe);
 		}
 		if (nginxDir == null) {
-			nginxDir = ToolUtils.handlePath(settingService.get("nginxDir"));
-			settingService.set("nginxDir", nginxDir);
+			settingService.set("nginxDir", dir);
 		}
 
 		try {
-			String cmd = nginxExe + " -s reload -c " + nginxPath;
-			if (StrUtil.isNotEmpty(nginxDir)) {
-				cmd += " -p " + nginxDir;
+			String cmd = exe + " -s reload -c " + path;
+			if (StrUtil.isNotEmpty(dir)) {
+				cmd += " -p " + dir;
 			}
-			String rs = RuntimeUtil.execForStr(cmd);
+			String rs = execReload(cmd);
 
 			cmd = "<span class='blue'>" + cmd + "</span>";
 			if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
@@ -358,30 +397,40 @@ public class ConfController extends BaseController {
 		return renderSuccess(confService.testAllDestinations());
 	}
 
+	static final Set<String> CMD_TYPES = Set.of("cmdStart", "cmdStop");
+
 	@Mapping(value = "runCmd")
 	public JsonResult runCmd(String cmd, String type) {
-
-		if (StrUtil.isNotEmpty(type)) {
-			// type 會被當設定 key 寫入：不得藉此改 SMTP 設定（同 setKey）
-			if (isMailSetting(type)) {
-				return renderError(m.get("confStr.mailKeyBlocked"));
-			}
-			settingService.set(type, cmd);
+		boolean remember = type != null && CMD_TYPES.contains(type);
+		if (StrUtil.isNotEmpty(type) && !remember) {
+			return renderError(m.get("confStr.cmdTypeInvalid"));
 		}
-
-		// 仅执行nginx相关的命令，而不是其他的恶意命令
-		cmd = buildRealCmd(cmd);
-		if (StrUtil.isEmpty(cmd)) {
+		String realCmd = cmd == null ? null : buildRealCmd(cmd);
+		if (StrUtil.isEmpty(realCmd)) {
 			return renderSuccess(m.get("confStr.notAvailableCmd"));
 		}
-
-		try {
-			String rs = "";
-			if (SystemTool.isWindows()) {
-				RuntimeUtil.exec("cmd /c start " + cmd);
+		if (remember) {
+			Setting hit = settingService.findSetting(type);
+			if (hit == null || type.equals(hit.getKey())) {
+				settingService.set(type, cmd);
 			} else {
-				rs = RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+				logger.warn("cmd type row key differs, skip saving");
 			}
+		}
+		return execRealCmd(realCmd);
+	}
+
+	Function<String, String> cmdExec = cmd -> {
+		if (SystemTool.isWindows()) {
+			RuntimeUtil.exec("cmd /c start " + cmd);
+			return "";
+		}
+		return RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+	};
+
+	JsonResult execRealCmd(String cmd) {
+		try {
+			String rs = cmdExec.apply(cmd);
 
 			cmd = "<span class='blue'>" + cmd + "</span>";
 			if (StrUtil.isEmpty(rs) || rs.contains("已终止进程") //
@@ -400,11 +449,6 @@ public class ConfController extends BaseController {
 	}
 
 	private String buildRealCmd(String cmd) {
-		String dir = "";
-		if (StrUtil.isNotEmpty(settingService.get("nginxDir"))) {
-			dir = " -p " + settingService.get("nginxDir");
-		}
-
 		switch (cmd) {
 		case "net start nginx":
 		case "service nginx start":
@@ -415,19 +459,25 @@ public class ConfController extends BaseController {
 		case "taskkill /f /im nginx.exe":
 		case "pkill nginx":
 			return cmd;
-
-		case "stopNormal":
-			return settingService.get("nginxExe") + " -s stop" + dir;
-		case "startNormal":
-			return settingService.get("nginxExe") + " -c " + settingService.get("nginxPath") + dir;
 		}
 
-		if (cmd.trim().equalsIgnoreCase((settingService.get("nginxExe") + " -s stop" + dir).trim())
-				|| cmd.trim().equalsIgnoreCase((settingService.get("nginxExe") + " -c " + settingService.get("nginxPath") + dir).trim())) {
-			return cmd;
+		String exe = NginxPathGuard.check(Kind.EXE, settingService.get("nginxExe")).orElse(null);
+		String dir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
+		if (exe == null || dir == null) {
+			return null;
 		}
-
-		return null;
+		String prefix = dir.isEmpty() ? "" : " -p " + dir;
+		String requested = cmd.trim().replace('\\', '/');
+		String stop = exe + " -s stop" + prefix;
+		if ("stopNormal".equals(cmd) || stop.equalsIgnoreCase(requested)) {
+			return stop;
+		}
+		String path = NginxPathGuard.check(Kind.CONF, settingService.get("nginxPath")).orElse(null);
+		if (path == null) {
+			return null;
+		}
+		String start = exe + " -c " + path + prefix;
+		return "startNormal".equals(cmd) || start.equalsIgnoreCase(requested) ? start : null;
 	}
 
 //	// 仅执行nginx相关的命令，而不是其他的恶意命令
@@ -471,30 +521,10 @@ public class ConfController extends BaseController {
 //		return false;
 //	}
 
-	/** 輸入的 key 或資料庫實際命中那一列的 key 是機密（DB collation 可能把重音、全形寫法比對到同一列） */
-	private boolean isSecretSetting(String key) {
-		if (SettingService.isSecretKey(key)) {
-			return true;
-		}
-		Setting row = settingService.findSetting(key);
-		return row != null && SettingService.isSecretKey(row.getKey());
-	}
-
-	/** 輸入的 key 或資料庫實際命中那一列的 key 是 SMTP 設定（同 isSecretSetting，防 collation 命中 mail_ 列） */
-	private boolean isMailSetting(String key) {
-		if (SettingService.isMailKey(key)) {
-			return true;
-		}
-		Setting row = settingService.findSetting(key);
-		return row != null && SettingService.isMailKey(row.getKey());
-	}
-
 	@Mapping(value = "getLastCmd")
 	public JsonResult getLastCmd(String type) {
-		if (isSecretSetting(type)) {
-			return renderSuccess(null);
-		}
-		return renderSuccess(settingService.get(type));
+		Setting hit = type != null && CMD_TYPES.contains(type) ? settingService.findSetting(type) : null;
+		return renderSuccess(hit != null && type.equals(hit.getKey()) ? hit.getValue() : null);
 	}
 
 	@Mapping(value = "loadConf")
@@ -507,6 +537,14 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "loadOrg")
 	public JsonResult loadOrg(String nginxPath) {
+		if (StrUtil.isEmpty(nginxPath)) {
+			return renderError(m.get("confStr.notExist"));
+		}
+		String saved = settingService.get("nginxPath");
+		if (!Objects.equals(ToolUtils.handlePath(nginxPath), ToolUtils.handlePath(saved))) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		nginxPath = saved.replace('\\', '/');
 		String decompose = settingService.get("decompose");
 		ConfExt confExt = confService.buildConf(StrUtil.isNotEmpty(decompose) && decompose.equals("true"), false);
 
@@ -549,23 +587,6 @@ public class ConfController extends BaseController {
 		} else {
 			return renderSuccess(m.get("confStr.noNeedUpdate"));
 		}
-	}
-
-	@Mapping(value = "getKey")
-	public JsonResult getKey(String key) {
-		if (isSecretSetting(key)) {
-			return renderSuccess(null);
-		}
-		return renderSuccess(settingService.get(key));
-	}
-
-	@Mapping(value = "setKey")
-	public JsonResult setKey(String key, String val) {
-		if (isMailSetting(key)) {
-			return renderError(m.get("confStr.mailKeyBlocked"));
-		}
-		settingService.set(key, val);
-		return renderSuccess();
 	}
 
 }
