@@ -24,6 +24,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import cn.hutool.core.util.ReflectUtil;
 import com.cym.config.HomeConfig;
+import com.cym.controller.api.CertApiController;
 import com.cym.model.Cert;
 import com.cym.service.CertService;
 import com.cym.service.SettingService;
@@ -42,6 +43,7 @@ class CertControllerUploadPathTest {
 	private final UploadTicketService tickets = new UploadTicketService();
 	private final List<Cert> saved = new ArrayList<>();
 	private final MessageUtils messages = TestMessages.load();
+	private final InMemorySqlHelper sql = new InMemorySqlHelper();
 	private CertController controller;
 	private Path failInstallAt;
 	private int installs;
@@ -50,7 +52,6 @@ class CertControllerUploadPathTest {
 	void setUp() throws IOException {
 		uploadRoot = up = Files.createDirectory(tmp.resolve("up"));
 		home = Files.createDirectory(tmp.resolve("home"));
-		InMemorySqlHelper sql = new InMemorySqlHelper();
 		SettingService settings = new SettingService();
 		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(messages, "settingService", settings);
@@ -319,6 +320,140 @@ class CertControllerUploadPathTest {
 		assertTrue(submit("*.example.com", pem, key).isSuccess());
 		String domain = SystemTool.isWindows() ? "_.example.com" : "*.example.com";
 		assertTrue(Files.exists(home.resolve("cert").resolve(domain).resolve("a.pem")));
+	}
+
+	@Test
+	void manualDomainsAreValidatedEvenWithoutUploads() {
+		String label = "a".repeat(63);
+		String longest = String.join(".", label, label, label, "a".repeat(61));
+		for (String domain : List.of("a.example.com,b.example.com", "*.example.com", "xn--fiqs8s.example", longest)) {
+			assertTrue(submit(domain, null, null).isSuccess(), domain);
+		}
+		for (String domain : List.of("", ",a", "a,", "a,,b", "a b", " a", "a.", "a..b", "a_b", "網域",
+				"a.*.test", "-a", "a-", "../x", "a;b", "a\nb", "a".repeat(64), longest + "b")) {
+			rejected(submit(domain, null, null), "certStr.domainPathInvalid");
+		}
+		assertEquals(4, saved.size());
+	}
+
+	@Test
+	void partialUpdatesValidateAndSaveTheEffectiveDomain() {
+		Cert previous = new Cert();
+		previous.setType(1);
+		previous.setDomain("previous.example");
+		sql.insert(previous);
+		Cert patch = new Cert();
+		patch.setId(previous.getId());
+		patch.setDomain("");
+		assertTrue(controller.addOver(patch, null, null, null).isSuccess());
+		assertEquals("previous.example", saved.get(0).getDomain());
+		previous.setDomain("invalid_domain");
+		patch.setDomain(null);
+		rejected(controller.addOver(patch, null, null, null), "certStr.domainPathInvalid");
+		assertEquals(1, saved.size());
+	}
+
+	@Test
+	void apiPartiallyUpdatesExistingDomainAndRejectsInvalidReplacement() {
+		CertApiController api = new CertApiController();
+		ReflectUtil.setFieldValue(api, "certController", controller);
+		Cert invalid = new Cert();
+		invalid.setDomain("");
+		rejected(api.addOver(invalid), "certStr.domainPathInvalid");
+		invalid.setDomain("dns.example.com");
+		rejected(api.addOver(invalid), "certStr.error3");
+		Cert previous = new Cert();
+		previous.setDomain("api.example.com");
+		previous.setType(1);
+		sql.insert(previous);
+		Cert patch = new Cert();
+		patch.setId(previous.getId());
+		assertTrue(api.addOver(patch).isSuccess());
+		assertEquals("api.example.com", saved.get(0).getDomain());
+		patch.setDomain("invalid_domain");
+		rejected(api.addOver(patch), "certStr.domainPathInvalid");
+		assertEquals(1, saved.size());
+	}
+
+	@Test
+	void partialUploadCannotReplaceTheOtherStoredFile() throws IOException {
+		Path dir = Files.createDirectories(home.resolve("cert/a.example.com"));
+		Path key = Files.writeString(dir.resolve("stored.key"), "original");
+		Cert previous = new Cert();
+		previous.setDomain("a.example.com");
+		previous.setType(1);
+		previous.setKey(key.toString());
+		sql.insert(previous);
+		Cert patch = new Cert();
+		patch.setId(previous.getId());
+		String pem = ticket("stored.key");
+		patch.setPem(pem);
+		rejected(controller.addOver(patch, null, null, null), "certStr.error5");
+		assertEquals("original", Files.readString(key));
+		assertTrue(tickets.isValid(pem));
+	}
+
+	@Test
+	void redirectedManualDirectoryRejectedWithoutTickets() throws IOException {
+		Path outside = Files.createDirectory(tmp.resolve("other"));
+		Path root = Files.createDirectory(home.resolve("cert"));
+		Files.createSymbolicLink(root.resolve("a.example.com"), outside);
+		rejected(submit("a.example.com", null, null), "certStr.domainPathInvalid");
+		Files.delete(root.resolve("a.example.com"));
+		Files.delete(root);
+		Files.createSymbolicLink(root, outside);
+		rejected(submit("a.example.com", null, null), "certStr.domainPathInvalid");
+		assertTrue(saved.isEmpty());
+	}
+
+	@Test
+	void deletingManualRecordOnlyRemovesItsManagedFiles() throws IOException {
+		Path dir = Files.createDirectories(home.resolve("cert/a.example.com"));
+		Path managed = Files.createFile(dir.resolve("a.pem"));
+		Path external = Files.writeString(tmp.resolve("manual.pem"), "keep");
+		Path link = Files.createSymbolicLink(dir.resolve("link"), external);
+		for (Path candidate : List.of(link, external, dir, managed)) {
+			Cert cert = new Cert();
+			cert.setType(1);
+			cert.setDomain("a.example.com");
+			cert.setPem(candidate.toString());
+			sql.insert(cert);
+			assertTrue(controller.del(cert.getId()).isSuccess());
+			assertNull(sql.findById(cert.getId(), Cert.class));
+			assertTrue(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+			assertTrue(Files.isDirectory(dir));
+			assertEquals("keep", Files.readString(external));
+		}
+		assertFalse(Files.exists(managed));
+	}
+
+	@Test
+	void deletingAcmeRecordChecksDomainAndDirectoryBeforeCleanup() throws IOException {
+		Path root = Files.createDirectory(home.resolve(".acme.sh"));
+		Path outside = Files.createDirectory(home.resolve("outside"));
+		Path keep = Files.writeString(outside.resolve("keep"), "keep");
+		Path link = Files.createSymbolicLink(root.resolve("link.example"), outside);
+		Path dir = Files.createDirectory(root.resolve("a.example_ecc"));
+		Files.createFile(dir.resolve("a.cer"));
+		Files.createSymbolicLink(dir.resolve("child"), outside);
+		for (String domain : java.util.Arrays.asList(null, "../outside", "link.example", "a.example,")) {
+			Cert cert = new Cert();
+			cert.setType(2);
+			cert.setDomain(domain);
+			sql.insert(cert);
+			assertTrue(controller.del(cert.getId()).isSuccess());
+			assertNull(sql.findById(cert.getId(), Cert.class));
+			assertTrue(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+			assertTrue(Files.exists(keep));
+		}
+		Cert good = new Cert();
+		good.setType(0);
+		good.setDomain("a.example,b.example");
+		good.setEncryption("ECC");
+		sql.insert(good);
+		assertTrue(controller.del(good.getId()).isSuccess());
+		assertFalse(Files.exists(dir));
+		assertTrue(Files.exists(keep));
 	}
 
 	@Test

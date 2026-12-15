@@ -3,20 +3,26 @@ package com.cym.controller.adminPage;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.Paths;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -32,6 +38,8 @@ import com.cym.service.CertService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Page;
+import com.cym.sqlhelper.bean.Update;
+import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SystemTool;
@@ -60,7 +68,13 @@ public class CertController extends BaseController {
 
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
-	Boolean isInApply = false;
+	private final AtomicBoolean isInApply = new AtomicBoolean();
+	private static final Pattern DOMAIN_LABEL = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?");
+	private static final Map<String, String> DNS_PROVIDERS = Map.of(
+			"ali", "dns_ali", "dp", "dns_dp", "tencent", "dns_tencent", "cf", "dns_cf", "cfToken", "dns_cf",
+			"gd", "dns_gd", "hw", "dns_huaweicloud", "aws", "dns_aws", "ipv64", "dns_ipv64");
+	// ACME stores provider scripts and account data beside its per-certificate directories.
+	private static final Set<String> ACME_SYSTEM_DIRS = Set.of("deploy", "dnsapi", "notify", "ca");
 
 	String acmeDnsAuth = "http://auth.nginxwebui.cn";
 
@@ -87,33 +101,34 @@ public class CertController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(Cert cert, String[] domains, String[] types, String[] values) {
+		return saveCert(cert, domains, types, values, false);
+	}
 
-		// 检查是否重名
-		if (certService.hasName(cert)) {
-			return renderError(m.get("certStr.nameRepetition"));
+	public JsonResult saveApiCert(Cert cert) {
+		return saveCert(cert, null, null, null, true);
+	}
+
+	private JsonResult saveCert(Cert cert, String[] domains, String[] types, String[] values, boolean requireDnsProvider) {
+		Cert previous = StrUtil.isEmpty(cert.getId()) ? null : sqlHelper.findById(cert.getId(), Cert.class);
+		if (previous != null && StrUtil.isEmpty(cert.getDomain())) {
+			cert.setDomain(previous.getDomain());
 		}
-
-		Integer type = cert.getType();
-		if (type == null && StrUtil.isNotEmpty(cert.getId())) {
-			Cert certOrg = sqlHelper.findById(cert.getId(), Cert.class);
-			type = certOrg.getType();
-		}
-
 		String domain = cert.getDomain();
-		if (StrUtil.isEmpty(domain) && StrUtil.isNotEmpty(cert.getId())) {
-			Cert certOrg = sqlHelper.findById(cert.getId(), Cert.class);
-			domain = certOrg.getDomain();
+		if (!validDomains(domain)) return renderError(m.get("certStr.domainPathInvalid"));
+
+		Integer type = cert.getType() == null && previous != null ? previous.getType() : cert.getType();
+		if (requireDnsProvider && (type == null || type == 0)) {
+			String dnsType = cert.getDnsType() == null && previous != null ? previous.getDnsType() : cert.getDnsType();
+			if (StrUtil.isEmpty(dnsType)) return renderError(m.get("certStr.error3"));
 		}
+		Path dir = null;
+		if (Integer.valueOf(1).equals(type)) {
+			dir = manualDirectory(domain);
+			if (dir == null) return renderError(m.get("certStr.domainPathInvalid"));
+		}
+		if (certService.hasName(cert)) return renderError(m.get("certStr.nameRepetition"));
 
-		if (type != null && type == 1) {
-			// 手动上传
-			String dir = homeConfig.home + "cert/" + domain + "/";
-
-			// windows下不允许*作为文件路径
-			if (SystemTool.isWindows()) {
-				dir = dir.replace("*", "_");
-			}
-
+		if (dir != null) {
 			String pem = cert.getPem();
 			String key = cert.getKey();
 			boolean pemTicket = uploadTicketService.isValid(pem);
@@ -123,12 +138,14 @@ public class CertController extends BaseController {
 				return renderError(m.get("certStr.uploadInvalid"));
 			}
 			if (pemTicket || keyTicket) {
-				if (!isUnder(new File(homeConfig.home, "cert"), dir)) {
-					return renderError(m.get("certStr.domainPathInvalid"));
-				}
 				try {
-					String finalPem = pemTicket ? dir + new File(pem).getName() : pem;
-					String finalKey = keyTicket ? dir + new File(key).getName() : key;
+					String finalPem = pemTicket ? dir.resolve(new File(pem).getName()).toString() : pem;
+					String finalKey = keyTicket ? dir.resolve(new File(key).getName()).toString() : key;
+					// SqlHelper keeps omitted columns on update. Check the pair that will actually remain.
+					if (previous != null) {
+						if (finalPem == null) finalPem = previous.getPem();
+						if (finalKey == null) finalKey = previous.getKey();
+					}
 					if (StrUtil.isNotEmpty(finalPem) && StrUtil.isNotEmpty(finalKey)
 							&& new File(finalPem).getCanonicalFile().equals(new File(finalKey).getCanonicalFile())) {
 						return renderError(m.get("certStr.error5"));
@@ -136,9 +153,9 @@ public class CertController extends BaseController {
 					List<TicketFile> files = new ArrayList<>();
 					if (keyTicket) files.add(new TicketFile(key, finalKey));
 					if (pemTicket) files.add(new TicketFile(pem, finalPem));
-					installTickets(Path.of(dir), files);
-					cert.setPem(finalPem);
-					cert.setKey(finalKey);
+					installTickets(dir, files);
+					if (pemTicket) cert.setPem(finalPem);
+					if (keyTicket) cert.setKey(finalKey);
 				} catch (FileAlreadyExistsException e) {
 					return renderError(m.get("certStr.error5"));
 				} catch (IOException | java.nio.file.InvalidPathException e) {
@@ -147,7 +164,7 @@ public class CertController extends BaseController {
 			}
 
 			// 计算到期时间
-			if (cert.getEndTime() == null) {
+			if (cert.getEndTime() == null && StrUtil.isNotEmpty(cert.getPem())) {
 				try (FileInputStream in = new FileInputStream(cert.getPem())) {
 					CertificateFactory cf = CertificateFactory.getInstance("X.509");
 					X509Certificate certFile = (X509Certificate) cf.generateCertificate(in);
@@ -164,6 +181,47 @@ public class CertController extends BaseController {
 		certService.insertOrUpdate(cert, domains, types, values);
 
 		return renderSuccess(cert);
+	}
+
+	private static boolean validDomains(String domains) {
+		if (domains == null) return false;
+		for (String domain : domains.split(",", -1)) {
+			if (domain.isEmpty() || domain.length() > 253) return false;
+			String hostname = domain.startsWith("*.") ? domain.substring(2) : domain;
+			for (String label : hostname.split("\\.", -1)) {
+				if (!DOMAIN_LABEL.matcher(label).matches()) return false;
+			}
+		}
+		return true;
+	}
+
+	private Path manualDirectory(String domain) {
+		Path root = Path.of(homeConfig.home, "cert");
+		String name = SystemTool.isWindows() ? domain.replace('*', '_') : domain;
+		Path dir = root.resolve(name);
+		return isManagedChild(root, dir) && (!Files.exists(root) || Files.isDirectory(root))
+				&& (!Files.exists(dir) || Files.isDirectory(dir)) ? dir : null;
+	}
+
+	private static boolean isManagedChild(Path root, Path child) {
+		// The home directory itself may be an alias. Below it, accept only real children.
+		root = root.toAbsolutePath().normalize();
+		for (Path component : child) {
+			if ("..".equals(component.toString())) return false;
+		}
+		child = child.toAbsolutePath().normalize();
+		if (!child.startsWith(root) || child.equals(root) || Files.isSymbolicLink(root)) return false;
+		try {
+			Path canonicalRoot = root.toFile().getCanonicalFile().toPath();
+			Path expected = canonicalRoot.resolve(root.relativize(child));
+			if (!expected.equals(child.toFile().getCanonicalFile().toPath())) return false;
+			for (Path part = child; !part.equals(root); part = part.getParent()) {
+				if (Files.isSymbolicLink(part)) return false;
+			}
+			return true;
+		} catch (IOException e) {
+			return false;
+		}
 	}
 
 	File uploadTmpRoot() {
@@ -259,7 +317,9 @@ public class CertController extends BaseController {
 
 	@Mapping("setAutoRenew")
 	public JsonResult setAutoRenew(Cert cert) {
-		sqlHelper.updateById(cert);
+		if (StrUtil.isEmpty(cert.getId()) || cert.getAutoRenew() == null) return renderError(m.get("commonStr.error"));
+		sqlHelper.updateMulti(new ConditionAndWrapper().eq(Cert::getId, cert.getId()),
+				new Update().set("autoRenew", cert.getAutoRenew()), Cert.class);
 		return renderSuccess();
 	}
 
@@ -271,125 +331,117 @@ public class CertController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
-		String[] ids = id.split(",");
-
-		for (String i : ids) {
-			Cert cert = sqlHelper.findById(i, Cert.class);
-
-			if (cert.getType() == 1) {
-				// 手动上传
-				if (cert.getPem().contains(homeConfig.home + "cert/")) {
-					FileUtil.del(cert.getPem());
-				}
-				if (cert.getKey().contains(homeConfig.home + "cert/")) {
-					FileUtil.del(cert.getKey());
-				}
-			} else {
-				// 申请获得
-				String domain = cert.getDomain().split(",")[0];
-				String path = homeConfig.home + File.separator + ".acme.sh" + File.separator + domain;
-
-				if ("ECC".equals(cert.getEncryption())) {
-					path += "_ecc";
-				}
-				if (FileUtil.exist(path)) {
-					FileUtil.del(path);
+		for (String certId : id.split(",")) {
+			Cert cert = sqlHelper.findById(certId, Cert.class);
+			if (cert != null && validDomains(cert.getDomain())) {
+				try {
+					if (Integer.valueOf(1).equals(cert.getType())) {
+						Path dir = manualDirectory(cert.getDomain());
+						if (dir != null) {
+							deleteManualFile(dir, cert.getPem());
+							deleteManualFile(dir, cert.getKey());
+						}
+					} else if (isAcme(cert)) {
+						deleteAcmeDirectory(cert);
+					}
+				} catch (InvalidPathException e) {
+					// A legacy record may contain a value unsupported on this filesystem.
 				}
 			}
-
-			sqlHelper.deleteById(i, Cert.class);
+			sqlHelper.deleteById(certId, Cert.class);
 		}
 		return renderSuccess();
 	}
 
+	private void deleteManualFile(Path directory, String value) {
+		if (StrUtil.isEmpty(value)) return;
+		try {
+			Path file = Path.of(value).toAbsolutePath();
+			if (directory.toAbsolutePath().normalize().equals(file.normalize().getParent())
+					&& isManagedChild(directory, file) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+				deleteIfPresent(file);
+			}
+		} catch (InvalidPathException e) {
+			// Skip this path independently of the other file on the record.
+		}
+	}
+
+	private void deleteAcmeDirectory(Cert cert) {
+		Path root = Path.of(homeConfig.home, ".acme.sh");
+		String name = cert.getDomain().split(",")[0] + ("ECC".equals(cert.getEncryption()) ? "_ecc" : "");
+		Path dir = root.resolve(name);
+		if (ACME_SYSTEM_DIRS.contains(name.toLowerCase(java.util.Locale.ROOT))
+				|| !isManagedChild(root, dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return;
+		try {
+			// walkFileTree does not follow symbolic links by default.
+			Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
+				@Override
+				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+					Files.delete(file);
+					return FileVisitResult.CONTINUE;
+				}
+				@Override
+				public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
+					if (failure != null) throw failure;
+					Files.delete(directory);
+					return FileVisitResult.CONTINUE;
+				}
+			});
+		} catch (IOException e) {
+			logger.warn("cannot clean up certificate directory");
+		}
+	}
+
+	private static boolean isAcme(Cert cert) {
+		return Integer.valueOf(0).equals(cert.getType()) || Integer.valueOf(2).equals(cert.getType());
+	}
+
 	@Mapping("apply")
 	public JsonResult apply(String id, String type) {
-		if (!SystemTool.isLinux()) {
-			return renderError(m.get("certStr.error2"));
-		}
+		if (!SystemTool.isLinux()) return renderError(m.get("certStr.error2"));
+		if (!"issue".equals(type) && !"renew".equals(type)) return renderError(m.get("commonStr.error"));
+		if (!isInApply.compareAndSet(false, true)) return renderError(m.get("certStr.error4"));
 
-		if (isInApply) {
-			return renderError(m.get("certStr.error4"));
-		}
-		isInApply = true;
-
-		Cert cert = sqlHelper.findById(id, Cert.class);
-		String keylength = " --keylength 2048 "; // RSA模式
-		String ecc = "";
-		if ("ECC".equals(cert.getEncryption())) { // ECC模式
-			keylength = " --keylength ec-256 ";
-			ecc = " --ecc";
-		}
-
-		String cmd = "sh ";
-		// 设置dns账号
-		String[] envs = getEnv(cert);
-
-		String[] split = cert.getDomain().split(",");
-		if (type.equals("issue")) {
-			StringBuffer sb = new StringBuffer();
-			Arrays.stream(split).forEach(s -> sb.append(" -d ").append(s));
-			String domain = sb.toString();
-			// 申请
-			if (cert.getType() == 0) {
-				// DNS API申请
-				String dnsType = "";
-				if (cert.getDnsType().equals("ali")) {
-					dnsType = "dns_ali";
-				} else if (cert.getDnsType().equals("dp")) {
-					dnsType = "dns_dp";
-				} else if (cert.getDnsType().equals("tencent")) {
-					dnsType = "dns_tencent";
-				} else if (cert.getDnsType().equals("cf")) {
-					dnsType = "dns_cf";
-				} else if (cert.getDnsType().equals("cfToken")) {
-					dnsType = "dns_cf";
-				} else if (cert.getDnsType().equals("gd")) {
-					dnsType = "dns_gd";
-				} else if (cert.getDnsType().equals("hw")) {
-					dnsType = "dns_huaweicloud";
-				} else if (cert.getDnsType().equals("aws")) {
-					dnsType = "dns_aws";
-				} else if (cert.getDnsType().equals("ipv64")) {
-					dnsType = "dns_ipv64";
+		try {
+			Cert cert = sqlHelper.findById(id, Cert.class);
+			if (cert == null || !isAcme(cert)) return renderError(m.get("commonStr.error"));
+			if (!validDomains(cert.getDomain())) return renderError(m.get("certStr.domainPathInvalid"));
+			List<String> cmd = new ArrayList<>(List.of("sh", homeConfig.acmeSh));
+			String[] domains = cert.getDomain().split(",");
+			boolean ecc = "ECC".equals(cert.getEncryption());
+			if ("issue".equals(type)) {
+				cmd.addAll(List.of("--issue", "--dns"));
+				if (cert.getType() == 2) {
+					if (StrUtil.isEmpty(settingService.get("fulldomain"))) return renderError(m.get("certStr.error6"));
+					cmd.add("dns_acmedns");
+				} else {
+					String provider = DNS_PROVIDERS.get(cert.getDnsType());
+					if (provider == null) return renderError(m.get("commonStr.error"));
+					cmd.add(provider);
 				}
-				cmd += homeConfig.acmeSh + " --issue --dns " + dnsType + domain + keylength + " --server letsencrypt";
-			} else if (cert.getType() == 2) {
-				// AcmeDNS验证
-				if (StrUtil.isEmpty(settingService.get("fulldomain"))) { // 查看是否获取了DNS记录
-					isInApply = false;
-					return renderError(m.get("certStr.error6"));
-				}
-
-				cmd += homeConfig.acmeSh + " --issue --dns dns_acmedns" + domain + keylength + " --server letsencrypt";
+				for (String domain : domains) cmd.addAll(List.of("-d", domain));
+				cmd.addAll(List.of("--keylength", ecc ? "ec-256" : "2048", "--server", "letsencrypt"));
+			} else {
+				cmd.addAll(List.of("--renew", "--force"));
+				if (ecc) cmd.add("--ecc");
+				cmd.addAll(List.of("-d", domains[0]));
 			}
-		} else if (type.equals("renew")) {
-			// 续签,以第一个域名为证书名
-			String domain = split[0];
 
-			cmd += homeConfig.acmeSh + " --renew --force " + ecc + " -d " + domain;
-		}
-
-		String rs = timeExeUtils.execCMD(cmd, envs, 3 * 60 * 1000);
-
-		if (rs.contains("Your cert is in")) {
-			// 申请成功, 定位证书
-			cert.setPem(getPem(rs));
-			cert.setKey(getKey(rs));
-
+			String output = timeExeUtils.execCMD(cmd, getEnv(cert), 180_000L);
+			if (!output.contains("Your cert is in")) {
+				if (m.get("certStr.timeout").equals(output)) return renderError(output);
+				return renderError(m.get("certStr.applyFail"));
+			}
+			cert.setPem(getPem(output));
+			cert.setKey(getKey(output));
 			cert.setMakeTime(System.currentTimeMillis());
 			sqlHelper.updateById(cert);
-
-			// 续签,重载nginx使证书生效
-			if (type.equals("renew")) {
-				confController.reload(null, null, null);
-			}
-
-			isInApply = false;
+			if ("renew".equals(type)) confController.reload(null, null, null);
 			return renderSuccess();
-		} else {
-			isInApply = false;
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("certStr.applyFail") + "<br>" + rs.replace("\n", "<br>"));
+		} catch (RuntimeException e) {
+			return renderError(m.get("commonStr.error"));
+		} finally {
+			isInApply.set(false);
 		}
 	}
 
@@ -420,30 +472,30 @@ public class CertController extends BaseController {
 		list.add("HOME=" + homeConfig.home); // 指定acme证书存放目录
 
 		if (cert.getType() == 0) {
-			if (cert.getDnsType().equals("ali")) {
+			if ("ali".equals(cert.getDnsType())) {
 				list.add("Ali_Key=" + cert.getAliKey());
 				list.add("Ali_Secret=" + cert.getAliSecret());
 			}
-			if (cert.getDnsType().equals("dp")) {
+			if ("dp".equals(cert.getDnsType())) {
 				list.add("DP_Id=" + cert.getDpId());
 				list.add("DP_Key=" + cert.getDpKey());
 			}
-			if (cert.getDnsType().equals("tencent")) {
+			if ("tencent".equals(cert.getDnsType())) {
 				list.add("Tencent_SecretId=" + cert.getTencentSecretId());
 				list.add("Tencent_SecretKey=" + cert.getTencentSecretKey());
 			}
-			if (cert.getDnsType().equals("aws")) {
+			if ("aws".equals(cert.getDnsType())) {
 				list.add("AWS_ACCESS_KEY_ID=" + cert.getAwsAccessKeyId());
 				list.add("AWS_SECRET_ACCESS_KEY=" + cert.getAwsSecretAccessKey());
 			}
-			if (cert.getDnsType().equals("ipv64")) {
+			if ("ipv64".equals(cert.getDnsType())) {
 				list.add("IPv64_Token=" + cert.getIpv64Token());
 			}
-			if (cert.getDnsType().equals("cf")) {
+			if ("cf".equals(cert.getDnsType())) {
 				list.add("CF_Email=" + cert.getCfEmail());
 				list.add("CF_Key=" + cert.getCfKey());
 			}
-			if (cert.getDnsType().equals("cfToken")) {
+			if ("cfToken".equals(cert.getDnsType())) {
 				list.add("CF_Token=" + cert.getCfToken());
 				if (StrUtil.isNotEmpty(cert.getCfAccountId())) {
 					list.add("CF_Account_ID=" + cert.getCfAccountId());
@@ -452,11 +504,11 @@ public class CertController extends BaseController {
 					list.add("CF_Zone_ID=" + cert.getCfZoneId());
 				}
 			}
-			if (cert.getDnsType().equals("gd")) {
+			if ("gd".equals(cert.getDnsType())) {
 				list.add("GD_Key=" + cert.getGdKey());
 				list.add("GD_Secret=" + cert.getGdSecret());
 			}
-			if (cert.getDnsType().equals("hw")) {
+			if ("hw".equals(cert.getDnsType())) {
 				list.add("HUAWEICLOUD_Username=" + cert.getHwUsername());
 				list.add("HUAWEICLOUD_Password=" + cert.getHwPassword());
 				list.add("HUAWEICLOUD_DomainName=" + cert.getHwDomainName());
@@ -481,7 +533,6 @@ public class CertController extends BaseController {
 
 				Map<String, Object> paramMap = new HashMap<>();
 				String rs = HttpUtil.post(acmeDnsAuth + "/register", paramMap);
-				logger.info(rs);
 
 				JSONObject jsonObject = JSONUtil.parseObj(rs);
 				settingService.set("username", jsonObject.getStr("username"));
@@ -490,7 +541,7 @@ public class CertController extends BaseController {
 				settingService.set("subdomain", jsonObject.getStr("subdomain"));
 
 			} catch (Exception e) {
-				logger.error(e.getMessage(), e);
+				logger.error("cannot register ACME DNS account");
 				return renderError(m.get("certStr.error7"));
 			}
 		}

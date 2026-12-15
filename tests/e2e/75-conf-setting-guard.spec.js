@@ -371,3 +371,38 @@ test('cert addOver preserves the manual side when an upload has the same destina
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('manual certificate entries validate every domain before saving', async () => {
+  const pem = path.join(E577, 'manual.pem');
+  const key = path.join(E577, 'manual.key');
+  fs.writeFileSync(pem, 'manual fixture');
+  fs.writeFileSync(key, 'manual fixture');
+  for (const [domain, accepted] of [
+    ['a.example.com,,b.example.com', false], ['../x', false], ['a;b', false],
+    ['a\nb', false], ['-a.example.com', false],
+    ['a.example.com,b.example.com', true], ['*.example.com', true],
+  ]) {
+    const response = await apiPost(root, '/adminPage/cert/addOver', { form: { type: '1', domain, pem, key } });
+    expect(response.status()).toBe(200);
+    const result = await response.json();
+    if (result.success) certIds.push(result.obj.id);
+    expect(result.success).toBe(accepted);
+    if (accepted) {
+      expect(result.obj.domain).toBe(domain);
+      expect(result.obj.pem).toBe(pem);
+      expect(result.obj.key).toBe(key);
+    } else {
+      expect(result.msg).toBe(messages['certStr.domainPathInvalid']);
+    }
+  }
+});
+
+test('setAutoRenew updates only the renewal flag', async () => {
+  const cert = (await addCert('renew-flag.example.com', '', '')).obj;
+  const change = await post(root, 'cert/setAutoRenew', { id: cert.id, autoRenew: '1', domain: 'changed.example.com', type: '2' });
+  expect(change.success).toBe(true);
+  const detail = (await post(root, 'cert/detail', { id: cert.id })).obj;
+  expect(detail.autoRenew).toBe(1);
+  expect(detail.domain).toBe(cert.domain);
+  expect(detail.type).toBe(1);
+});
