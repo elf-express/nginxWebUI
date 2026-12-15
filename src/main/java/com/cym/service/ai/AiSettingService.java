@@ -1,7 +1,5 @@
 package com.cym.service.ai;
 
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -9,6 +7,9 @@ import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.service.SettingService;
+import com.cym.utils.OutboundUrlGuard;
+import com.cym.utils.OutboundUrlGuard.Parser;
+import com.cym.utils.OutboundUrlGuard.Verdict;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -50,8 +51,14 @@ public class AiSettingService {
 		if (url.isEmpty() != mdl.isEmpty()) {
 			return "aiStr.invalidPair";
 		}
-		if (!url.isEmpty() && !isHttpUrl(url)) {
-			return "aiStr.invalidUrl";
+		if (!url.isEmpty()) {
+			Verdict verdict = OutboundUrlGuard.check(url + "/chat/completions", Parser.URI);
+			if (verdict == Verdict.INVALID_SYNTAX) {
+				return "aiStr.invalidUrl";
+			}
+			if (verdict == Verdict.BLOCKED_ADDRESS) {
+				return "aiStr.blockedUrl";
+			}
 		}
 		int timeout = AiSettings.DEFAULT_TIMEOUT;
 		if (StrUtil.isNotBlank(timeoutSeconds)) {
@@ -73,16 +80,6 @@ public class AiSettingService {
 			settingService.set(KEY_API_KEY, apiKey.trim());
 		}
 		return null;
-	}
-
-	/** host 用 authority 判斷：Docker 服務名可能含底線，URI.getHost() 會回 null */
-	static boolean isHttpUrl(String url) {
-		try {
-			URI u = new URI(url);
-			return ("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme())) && StrUtil.isNotBlank(u.getRawAuthority());
-		} catch (URISyntaxException e) {
-			return false;
-		}
 	}
 
 	static int parseTimeout(String value) {
