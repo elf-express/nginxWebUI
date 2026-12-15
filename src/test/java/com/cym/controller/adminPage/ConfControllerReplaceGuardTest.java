@@ -37,7 +37,7 @@ class ConfControllerReplaceGuardTest {
         ReflectUtil.setFieldValue(messages, "settingService", settings);
         ReflectUtil.setFieldValue(controller, "m", messages);
         controller.confService = new ConfService() {
-            @Override public ConfExt buildConf(Boolean decompose, Boolean check) {
+            @Override public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
                 ConfExt ext = new ConfExt();
                 ext.setFileList(List.of());
                 return ext;
