@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -13,6 +14,8 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.model.Module;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 
 import cn.hutool.core.util.RuntimeUtil;
@@ -91,6 +94,8 @@ public class NginxService {
 	@Inject
 	SqlHelper sqlHelper;
 
+	Function<String, String> versionExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+
 	/**
 	 * Execute nginx -v and parse the version string.
 	 * Returns version like "1.28.0", or null on non-Linux or failure.
@@ -104,10 +109,16 @@ public class NginxService {
 			String nginxExe = settingService.get("nginxExe");
 			if (StrUtil.isEmpty(nginxExe)) {
 				nginxExe = "nginx";
+			} else {
+				nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+				if (nginxExe == null) {
+					logger.warn("{} is not a safe nginx path, skip version", "nginxExe");
+					return null;
+				}
 			}
 
 			// nginx -v 輸出到 stderr，需要 2>&1 重導向
-			String result = RuntimeUtil.execForStr("/bin/sh", "-c", nginxExe + " -v 2>&1");
+			String result = versionExec.apply(nginxExe + " -v 2>&1");
 			if (StrUtil.isEmpty(result)) {
 				return null;
 			}

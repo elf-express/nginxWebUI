@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Controller;
@@ -328,44 +329,48 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
+	Function<String, String> reloadExec = cmd -> RuntimeUtil.execForStr(cmd);
+
 	String execReload(String cmd) {
-		return RuntimeUtil.execForStr(cmd);
+		return reloadExec.apply(cmd);
+	}
+
+	private String checkedReloadPath(Kind kind, String key, String param) {
+		if (param != null) {
+			return NginxPathGuard.check(kind, param).orElse(null);
+		}
+		String saved = settingService.get(key);
+		if (kind == Kind.DIR) {
+			saved = StrUtil.nullToEmpty(saved);
+		}
+		// Validate before handlePath can strip forbidden characters from a stored value.
+		String checked = NginxPathGuard.check(kind, saved).orElse(null);
+		String normalized = ToolUtils.handlePath(checked);
+		return Objects.equals(checked, normalized) ? checked : NginxPathGuard.check(kind, normalized).orElse(null);
 	}
 
 	@Mapping(value = "reload")
 	public synchronized JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
+		String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
+		String exe = checkedReloadPath(Kind.EXE, "nginxExe", nginxExe);
+		String dir = checkedReloadPath(Kind.DIR, "nginxDir", nginxDir);
+		if (path == null || exe == null || dir == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
 		if (nginxPath == null) {
-			nginxPath = ToolUtils.handlePath(settingService.get("nginxPath"));
-			settingService.set("nginxPath", nginxPath);
-		} else {
-			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
-			if (nginxPath == null) {
-				return renderError(m.get("confStr.nginxPathInvalid"));
-			}
+			settingService.set("nginxPath", path);
 		}
 		if (nginxExe == null) {
-			nginxExe = ToolUtils.handlePath(settingService.get("nginxExe"));
-			settingService.set("nginxExe", nginxExe);
-		} else {
-			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
-			if (nginxExe == null) {
-				return renderError(m.get("confStr.nginxPathInvalid"));
-			}
+			settingService.set("nginxExe", exe);
 		}
 		if (nginxDir == null) {
-			nginxDir = ToolUtils.handlePath(settingService.get("nginxDir"));
-			settingService.set("nginxDir", nginxDir);
-		} else {
-			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
-			if (nginxDir == null) {
-				return renderError(m.get("confStr.nginxPathInvalid"));
-			}
+			settingService.set("nginxDir", dir);
 		}
 
 		try {
-			String cmd = nginxExe + " -s reload -c " + nginxPath;
-			if (StrUtil.isNotEmpty(nginxDir)) {
-				cmd += " -p " + nginxDir;
+			String cmd = exe + " -s reload -c " + path;
+			if (StrUtil.isNotEmpty(dir)) {
+				cmd += " -p " + dir;
 			}
 			String rs = execReload(cmd);
 
@@ -413,14 +418,17 @@ public class ConfController extends BaseController {
 		return execRealCmd(realCmd);
 	}
 
+	Function<String, String> cmdExec = cmd -> {
+		if (SystemTool.isWindows()) {
+			RuntimeUtil.exec("cmd /c start " + cmd);
+			return "";
+		}
+		return RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+	};
+
 	JsonResult execRealCmd(String cmd) {
 		try {
-			String rs = "";
-			if (SystemTool.isWindows()) {
-				RuntimeUtil.exec("cmd /c start " + cmd);
-			} else {
-				rs = RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
-			}
+			String rs = cmdExec.apply(cmd);
 
 			cmd = "<span class='blue'>" + cmd + "</span>";
 			if (StrUtil.isEmpty(rs) || rs.contains("已终止进程") //
@@ -439,11 +447,6 @@ public class ConfController extends BaseController {
 	}
 
 	private String buildRealCmd(String cmd) {
-		String dir = "";
-		if (StrUtil.isNotEmpty(settingService.get("nginxDir"))) {
-			dir = " -p " + settingService.get("nginxDir");
-		}
-
 		switch (cmd) {
 		case "net start nginx":
 		case "service nginx start":
@@ -454,19 +457,25 @@ public class ConfController extends BaseController {
 		case "taskkill /f /im nginx.exe":
 		case "pkill nginx":
 			return cmd;
-
-		case "stopNormal":
-			return settingService.get("nginxExe") + " -s stop" + dir;
-		case "startNormal":
-			return settingService.get("nginxExe") + " -c " + settingService.get("nginxPath") + dir;
 		}
 
-		if (cmd.trim().equalsIgnoreCase((settingService.get("nginxExe") + " -s stop" + dir).trim())
-				|| cmd.trim().equalsIgnoreCase((settingService.get("nginxExe") + " -c " + settingService.get("nginxPath") + dir).trim())) {
-			return cmd;
+		String exe = NginxPathGuard.check(Kind.EXE, settingService.get("nginxExe")).orElse(null);
+		String dir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
+		if (exe == null || dir == null) {
+			return null;
 		}
-
-		return null;
+		String prefix = dir.isEmpty() ? "" : " -p " + dir;
+		String requested = cmd.trim().replace('\\', '/');
+		String stop = exe + " -s stop" + prefix;
+		if ("stopNormal".equals(cmd) || stop.equalsIgnoreCase(requested)) {
+			return stop;
+		}
+		String path = NginxPathGuard.check(Kind.CONF, settingService.get("nginxPath")).orElse(null);
+		if (path == null) {
+			return null;
+		}
+		String start = exe + " -c " + path + prefix;
+		return "startNormal".equals(cmd) || start.equalsIgnoreCase(requested) ? start : null;
 	}
 
 //	// 仅执行nginx相关的命令，而不是其他的恶意命令
