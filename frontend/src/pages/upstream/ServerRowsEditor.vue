@@ -61,7 +61,7 @@ function remove(index: number) {
         :min="1"
         :max="65535"
         :precision="0"
-        :value="record.port !== '' && Number.isFinite(Number(record.port)) ? Number(record.port) : undefined"
+        :value="/^\d+$/.test(record.port) ? Number(record.port) : undefined"
         :aria-label="t('upstreamStr.port')"
         @update:value="(value: string | number | null) => update(index, { port: value == null ? '' : String(value) })"
       />

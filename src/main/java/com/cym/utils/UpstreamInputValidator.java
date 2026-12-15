@@ -74,10 +74,13 @@ public final class UpstreamInputValidator {
 	}
 
 	private static boolean isIntegerInRange(Object value, long min, long max) {
-		if (!(value instanceof CharSequence) && !(value instanceof Number)) {
+		// JSON 數字只接受整數型別：hutool 把含 . 或 e 的數字解析成 BigDecimal，
+		// 而 80e0、80. 的 BigDecimal.toString() 是 "80"，不能只看字面值
+		boolean integral = value instanceof Integer || value instanceof Long || value instanceof BigInteger;
+		if (!(value instanceof CharSequence) && !integral) {
 			return false;
 		}
-		// JSON 數字也用字面值檢查：80.5、80.0、-1 的字面值都不是純數字
+		// 字串與整數都用字面值檢查：-1、" 80"、"80.5" 的字面值都不是純數字
 		String text = value.toString();
 		if (!DIGITS.matcher(text).matches()) {
 			return false;

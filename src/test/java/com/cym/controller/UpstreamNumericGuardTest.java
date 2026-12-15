@@ -77,9 +77,10 @@ class UpstreamNumericGuardTest {
 		String id = existingUpstream("web");
 		existingNode(id, 8080);
 
-		JsonResult<?> result = admin.addOver(upstreamJson(id, "web"), "[]", serversJson("\"80abc\""));
+		JsonResult<?> result = admin.addOver(upstreamJson(id, "web-renamed"), "[]", serversJson("\"80abc\""));
 
 		assertInvalidField(result, "port");
+		assertEquals("web", sql.findById(id, Upstream.class).getName());
 		List<UpstreamServer> nodes = sql.findAll(UpstreamServer.class);
 		assertEquals(1, nodes.size());
 		assertEquals(8080, nodes.get(0).getPort());

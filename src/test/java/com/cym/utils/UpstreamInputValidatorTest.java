@@ -38,6 +38,10 @@ class UpstreamInputValidatorTest {
 		assertEquals("port", check("{\"port\":0}"));
 		assertEquals("port", check("{\"port\":65536}"));
 		assertEquals("port", check("{\"port\":80.5}"));
+		// 最終審查 Minor 4：BigDecimal 的 toString() 會把 80e0、80. 印成 "80"，不能靠字面值判斷
+		assertEquals("port", check("{\"port\":80e0}"));
+		assertEquals("port", check("{\"port\":80.}"));
+		assertEquals("weight", check("{\"port\":80,\"weight\":1e0}"));
 	}
 
 	@Test
