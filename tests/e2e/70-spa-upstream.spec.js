@@ -364,6 +364,15 @@ test('columns show servers literally', async ({ page }) => {
   await expect(rowOf(page, name).locator('.ant-switch')).toHaveCount(1);
 });
 
+// E-586：區塊編輯器的名稱仍可含 < >，名稱欄必須照字面顯示、不當成 HTML
+test('block-mode names show literally', async ({ page }) => {
+  const name = PREFIX + 'blk<b>x';
+  await createBlock(page, name);
+  await open(page);
+  await expect(rowOf(page, name)).toBeVisible();
+  await expect(page.locator('#app b')).toHaveCount(0);
+});
+
 test('mail notice switch persists and reverts on failure', async ({ page }) => {
   const name = PREFIX + 'switch';
   const blockName = PREFIX + 'switch-block';
