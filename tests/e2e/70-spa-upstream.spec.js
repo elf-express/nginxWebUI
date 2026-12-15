@@ -341,10 +341,12 @@ test('paging search and order match legacy', async ({ page }) => {
 });
 
 test('columns show servers literally', async ({ page }) => {
-  const name = PREFIX + 'col<b>x</b>';
-  await createUpstream(page, name, [{ server: '1.2.3.4', port: 80, weight: 1 }, { server: '::1', port: 80 }]);
+  // E-586：name 不再接受 < > /，HTML 原樣顯示的檢查改用允許這些字元的 descr
+  const name = PREFIX + 'col';
+  await createUpstream(page, name, [{ server: '1.2.3.4', port: 80, weight: 1 }, { server: '::1', port: 80 }], { descr: '<b>x</b>' });
   await open(page);
   const row = rowOf(page, name);
+  await expect(row).toContainText('<b>x</b>');
   await expect(row).toContainText('1.2.3.4:80 weight=');
   await expect(row).toContainText('[::1]:80');
   await expect(row).not.toContainText('undefined');
