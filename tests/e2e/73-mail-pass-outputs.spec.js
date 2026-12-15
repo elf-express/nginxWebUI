@@ -97,6 +97,12 @@ test('setKey cannot change mail settings', async () => {
   }
 });
 
+test('runCmd cannot change mail settings', async () => {
+  const text = await (await apiPost(root, '/adminPage/conf/runCmd', { form: { type: 'mail_host', cmd: 'evil.example' } })).text();
+  expect(JSON.parse(text).success, text).toBe(false);
+  expect((await getSetting()).mail_host).toBe('127.0.0.1');
+});
+
 test('operate log and backup have no secret', async () => {
   const list = await root.get('/adminPage/operateLog/pageData?curr=1&limit=100');
   expect(list.status()).toBe(200);

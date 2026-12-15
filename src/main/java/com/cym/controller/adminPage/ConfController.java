@@ -362,6 +362,10 @@ public class ConfController extends BaseController {
 	public JsonResult runCmd(String cmd, String type) {
 
 		if (StrUtil.isNotEmpty(type)) {
+			// type 會被當設定 key 寫入：不得藉此改 SMTP 設定（同 setKey）
+			if (isMailSetting(type)) {
+				return renderError(m.get("confStr.mailKeyBlocked"));
+			}
 			settingService.set(type, cmd);
 		}
 

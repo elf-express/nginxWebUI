@@ -157,4 +157,25 @@ class ConfControllerSecretKeyTest {
 		assertFalse(SettingService.isMailKey("nginxPath"));
 		assertFalse(SettingService.isMailKey("xmail_host"));
 	}
+
+	@Test
+	void runCmdRejectsMailType() {
+		JsonResult r = controller.runCmd("evil.example", "mail_host");
+		assertFalse(r.isSuccess());
+		assertEquals("", setCalls.toString());
+	}
+
+	@Test
+	void runCmdRejectsMailTypeMatchedByCollation() {
+		JsonResult r = controller.runCmd("evil.example", "ma\u00edl_host");
+		assertFalse(r.isSuccess());
+		assertEquals("", setCalls.toString());
+	}
+
+	@Test
+	void runCmdStillSavesOtherTypes() {
+		// 指令本身不在允許清單，回 notAvailableCmd；重點是 type 仍照舊寫入
+		controller.runCmd("e562-not-a-command", "nginxPath");
+		assertEquals("nginxPath=e562-not-a-command;", setCalls.toString());
+	}
 }
