@@ -6,6 +6,8 @@ const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdm
 test.describe.configure({ mode: 'serial' });
 
 const E577 = path.join(TEST_DATA_DIR, 'e577');
+const uploaded = [];
+const certIds = [];
 let root, limited, limitedId, rootCtx, orig, messages, originalLang;
 
 async function post(api, route, form = {}) {
@@ -61,6 +63,9 @@ test.afterAll(async () => {
       expect(await readPaths()).toEqual(orig);
     }
   } finally {
+    if (certIds.length) await post(root, 'cert/del', { id: certIds.join(',') });
+    fs.rmSync(path.join(TEST_DATA_DIR, 'cert', 'e577-a.example.com'), { recursive: true, force: true });
+    for (const file of uploaded) fs.rmSync(path.dirname(file), { recursive: true, force: true });
     fs.rmSync(E577, { recursive: true, force: true });
     if (limitedId) await post(root, 'admin/del', { id: limitedId });
     await rootCtx?.close();
@@ -226,4 +231,68 @@ test('changeLang ignores unknown value', async () => {
   } finally {
     await page.close();
   }
+});
+
+async function uploadCertFile(name) {
+  const response = await apiPost(root, '/adminPage/main/upload', {
+    multipart: { file: { name, mimeType: 'application/octet-stream', buffer: Buffer.from(name) } },
+  });
+  const result = await response.json();
+  expect(result.success).toBe(true);
+  expect(path.basename(result.obj)).toBe(name);
+  expect(path.basename(path.dirname(result.obj))).toMatch(/^[0-9a-f-]{36}$/);
+  uploaded.push(result.obj);
+  return result.obj;
+}
+
+async function addCert(domain, pem, key) {
+  const result = await post(root, 'cert/addOver', { type: '1', domain, pem, key });
+  if (result.success) certIds.push(result.obj.id);
+  return result;
+}
+
+test('cert addOver moves uploaded files', async () => {
+  const pem = await uploadCertFile('e577.pem');
+  const key = await uploadCertFile('e577.key');
+  const result = await addCert('e577-a.example.com', pem, key);
+  expect(result.success).toBe(true);
+  expect(result.obj.pem).toMatch(/cert\/e577-a\.example\.com\/e577\.pem$/);
+  expect(fs.existsSync(pem)).toBe(false);
+  expect(fs.existsSync(key)).toBe(false);
+});
+
+test('cert addOver rejects unissued tmp file', async () => {
+  const issued = await uploadCertFile('e577.key');
+  const unissued = path.join(path.dirname(issued), 'x.pem');
+  fs.writeFileSync(unissued, 'e577-x');
+  for (const [pem, key] of [[unissued, issued], [issued, unissued]]) {
+    const result = await addCert('e577-b.example.com', pem, key);
+    expect(result.success).toBe(false);
+    expect(result.msg).toBe(messages['certStr.uploadInvalid']);
+    expect(fs.existsSync(issued)).toBe(true);
+    expect(fs.existsSync(unissued)).toBe(true);
+  }
+});
+
+test('cert addOver rejects domain path', async () => {
+  const pem = await uploadCertFile('e577.pem');
+  const key = await uploadCertFile('e577.key');
+  const result = await addCert('../e577-out', pem, key);
+  expect(result.success).toBe(false);
+  expect(result.msg).toBe(messages['certStr.domainPathInvalid']);
+  expect(fs.existsSync(path.join(TEST_DATA_DIR, 'e577-out'))).toBe(false);
+  expect(fs.existsSync(pem)).toBe(true);
+  expect(fs.existsSync(key)).toBe(true);
+});
+
+test('cert addOver preserves separate uploads with the same filename', async () => {
+  const pem = await uploadCertFile('e577-bundle');
+  const key = await uploadCertFile('e577-bundle');
+  expect(pem).not.toBe(key);
+  const result = await addCert('e577-c.example.com', pem, key);
+  expect(result.success).toBe(false);
+  expect(result.msg).toBe(messages['certStr.error5']);
+  expect(fs.readFileSync(pem, 'utf8')).toBe('e577-bundle');
+  expect(fs.readFileSync(key, 'utf8')).toBe('e577-bundle');
+  expect(fs.existsSync(path.join(TEST_DATA_DIR, 'cert', 'e577-c.example.com'))).toBe(false);
 });

@@ -5,6 +5,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ import com.cym.model.Cert;
 import com.cym.model.CertCode;
 import com.cym.service.CertService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
@@ -46,6 +48,8 @@ public class CertController extends BaseController {
 	SettingService settingService;
 	@Inject
 	CertService certService;
+	@Inject
+	UploadTicketService uploadTicketService;
 	@Inject
 	TimeExeUtils timeExeUtils;
 	@Inject
@@ -107,30 +111,38 @@ public class CertController extends BaseController {
 				dir = dir.replace("*", "_");
 			}
 
-			if (cert.getKey().contains(FileUtil.getTmpDir().toString().replace("\\", "/"))) {
-				String keyName = new File(cert.getKey()).getName();
-				FileUtil.move(new File(cert.getKey()), new File(dir + keyName), true);
-				cert.setKey(dir + keyName);
+			String pem = cert.getPem();
+			String key = cert.getKey();
+			boolean pemTicket = uploadTicketService.isValid(pem);
+			boolean keyTicket = uploadTicketService.isValid(key);
+			File tmp = uploadTmpRoot();
+			if ((!pemTicket && isUnder(tmp, pem)) || (!keyTicket && isUnder(tmp, key))) {
+				return renderError(m.get("certStr.uploadInvalid"));
 			}
-
-			if (cert.getPem().contains(FileUtil.getTmpDir().toString().replace("\\", "/"))) {
-				String pemName = new File(cert.getPem()).getName();
-				FileUtil.move(new File(cert.getPem()), new File(dir + pemName), true);
-				cert.setPem(dir + pemName);
+			if (pemTicket && keyTicket && new File(pem).toPath().getFileName().equals(new File(key).toPath().getFileName())) {
+				return renderError(m.get("certStr.error5"));
+			}
+			if ((pemTicket || keyTicket) && !isUnder(new File(homeConfig.home, "cert"), dir)) {
+				return renderError(m.get("certStr.domainPathInvalid"));
+			}
+			if (keyTicket) {
+				cert.setKey(moveTicket(key, dir));
+			}
+			if (pemTicket) {
+				cert.setPem(moveTicket(pem, dir));
 			}
 
 			// 计算到期时间
 			if (cert.getEndTime() == null) {
-				try {
+				try (FileInputStream in = new FileInputStream(cert.getPem())) {
 					CertificateFactory cf = CertificateFactory.getInstance("X.509");
-					FileInputStream in = new FileInputStream(cert.getPem());
 					X509Certificate certFile = (X509Certificate) cf.generateCertificate(in);
 					Date effDate = certFile.getNotBefore();
 					Date expDate = certFile.getNotAfter();
 					cert.setMakeTime(effDate.getTime());
 					cert.setEndTime(expDate.getTime());
 				} catch (Exception e) {
-					logger.info(e.getMessage(), e);
+					logger.info("cannot read pem end time: {}", e.getClass().getSimpleName());
 				}
 			}
 		}
@@ -138,6 +150,31 @@ public class CertController extends BaseController {
 		certService.insertOrUpdate(cert, domains, types, values);
 
 		return renderSuccess(cert);
+	}
+
+	File uploadTmpRoot() {
+		return FileUtil.getTmpDir();
+	}
+
+	private static boolean isUnder(File root, String path) {
+		if (StrUtil.isEmpty(path)) {
+			return false;
+		}
+		try {
+			Path parent = root.getCanonicalFile().toPath();
+			Path candidate = new File(path).getCanonicalFile().toPath();
+			return !candidate.equals(parent) && candidate.startsWith(parent);
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	private String moveTicket(String path, String dir) {
+		File source = new File(path);
+		String destination = dir + source.getName();
+		FileUtil.move(source, new File(destination), true);
+		uploadTicketService.consume(path);
+		return destination;
 	}
 
 	@Mapping("setAutoRenew")
