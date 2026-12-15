@@ -35,7 +35,7 @@ beforeEach(() => {
     'commonStr.ok': '確定', 'commonStr.close': '關閉', 'commonStr.submit': '提交', 'blockEditorStr.convert': 'CONVERT',
     'upstreamStr.noName': 'NONAME', 'upstreamStr.noFill': 'NOFILL', 'upstreamStr.proxyTips': 'PROXYTIPS',
     'upstreamStr.addServerBatch': 'BATCH', 'upstreamStr.extParam': 'EXTPARAM', 'upstreamStr.add': 'ADD', 'commonStr.edit': 'EDIT',
-    'upstreamStr.loadTactics': 'TACTICS',
+    'upstreamStr.loadTactics': 'TACTICS', 'upstreamStr.invalidPort': 'INVALIDPORT',
   })
   vi.mocked(fetchDetail).mockResolvedValue(detail)
   vi.mocked(saveLegacy).mockResolvedValue()
@@ -114,6 +114,23 @@ it('validation failures warn and send nothing', async () => {
   await submit()
   expect(message.warning).toHaveBeenCalledWith('NOFILL')
   expect(saveLegacy).not.toHaveBeenCalled()
+})
+
+it('a batch row with a non-numeric port warns and sends nothing (E-581)', async () => {
+  await mountForm({ open: true, mode: 'add' })
+  await typeName('x')
+  await batch('1.1.1.1:80abc')
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('INVALIDPORT')
+  expect(saveLegacy).not.toHaveBeenCalled()
+})
+
+it('the port field shows exactly what was entered, never a look-alike number (E-581)', async () => {
+  await mountForm({ open: true, mode: 'add' })
+  await batch('1.1.1.1:1e3, 1.1.1.2:0x50, 1.1.1.3:80.5, 1.1.1.4:80abc, 1.1.1.5:8080')
+  const ports = [...document.querySelectorAll<HTMLInputElement>('.server-rows input[aria-label="upstreamStr.port"]')]
+    .map(input => input.value)
+  expect(ports).toEqual(['1e3', '0x50', '80.5', '80abc', '8080'])
 })
 
 it('backend errors go through notifyError', async () => {

@@ -98,7 +98,15 @@ export function parseBatch(input: string): ServerForm[] {
 export function validateUpstreamForm(name: string, rows: ServerForm[]): string | null {
   if (name.trim() === '') return 'upstreamStr.noName'
   if (rows.some(row => row.server.trim() === '' || row.port.trim() === '')) return 'upstreamStr.noFill'
+  if (rows.some(row => !isValidPort(row.port.trim()))) return 'upstreamStr.invalidPort'
   return null
+}
+
+/** E-581：port 只接受十進位整數 1–65535（後端同樣檢查，這裡先擋下批次帶進來的 80abc） */
+function isValidPort(port: string): boolean {
+  if (!/^\d+$/.test(port)) return false
+  const n = Number(port)
+  return n >= 1 && n <= 65535
 }
 
 export function toServerJson(rows: ServerForm[]): string {

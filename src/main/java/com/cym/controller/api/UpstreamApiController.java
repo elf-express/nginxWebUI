@@ -15,6 +15,7 @@ import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
+import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -152,6 +153,11 @@ public class UpstreamApiController extends BaseController {
 		}
 		if (StrUtil.isEmpty(upstreamServer.getServer())) {
 			return renderError("server" + m.get("apiStr.notFill"));
+		}
+		// E-581：非數字在 Solon 參數綁定階段就回 400；這裡只查綁定後的範圍
+		String invalid = UpstreamInputValidator.firstInvalidNumericField(upstreamServer);
+		if (invalid != null) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
 		}
 
 		sqlHelper.insertOrUpdate(upstreamServer);

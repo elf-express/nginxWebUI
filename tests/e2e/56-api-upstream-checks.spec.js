@@ -119,6 +119,51 @@ test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
     expect(after).not.toContain('e528_used_up');
   });
 
+  // E-581：負載節點的 port 在 API 入口被明確拒絕，不會寫入
+  test('insertOrUpdateServer 的非數字 port 在參數綁定階段回 400，且不寫入節點', async () => {
+    const upstreamId = await newUpstream('e581_bad_port_up', 0);
+
+    const res = await api.post('/api/upstream/insertOrUpdateServer', { form: { upstreamId, server: '10.58.1.1', port: '80abc' } });
+    expect(res.status()).toBe(400);
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes.map((n) => n.server)).not.toContain('10.58.1.1');
+  });
+
+  test('insertOrUpdateServer 的 port 超出 1–65535 時回失敗訊息，且不寫入節點', async () => {
+    const upstreamId = await newUpstream('e581_range_port_up', 0);
+
+    const res = await call('/api/upstream/insertOrUpdateServer', { upstreamId, server: '10.58.1.2', port: '70000' });
+    expect(res.success).toBe(false);
+    expect(res.msg).toContain('port');
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes.map((n) => n.server)).not.toContain('10.58.1.2');
+  });
+
+  test('後台 addOver 拒絕不合格的節點 port，不新增 upstream、也不動既有節點（E-581）', async () => {
+    const admin = async (form) => (await apiPost(root, '/adminPage/upstream/addOver', { form })).json();
+    const upstreamJson = (id, name) => JSON.stringify({ id, name, proxyType: 0, tactics: '' });
+    const serversJson = (port) => JSON.stringify([{ server: '10.58.1.3', port, status: 'none', enable: 1 }]);
+    const names = async () => (await call('/api/upstream/getPage', { current: 1, limit: 1000 })).obj.records.map((u) => u.name);
+
+    for (const port of ['80abc', 'abc', ' 80']) {
+      const res = await admin({ upstreamJson: upstreamJson('', 'e581_admin_bad'), upstreamParamJson: '[]', upstreamServerJson: serversJson(port) });
+      expect(res.success, `port=${JSON.stringify(port)}`).toBe(false);
+      expect(res.msg).toMatch(/ port$/);
+    }
+    expect(await names()).not.toContain('e581_admin_bad');
+
+    const id = await newUpstream('e581_admin_keep', 0);
+    const added = await call('/api/upstream/insertOrUpdateServer', { upstreamId: id, server: '10.58.1.4', port: '8080' });
+    expect(added.success, JSON.stringify(added)).toBe(true);
+    const edited = await admin({ upstreamJson: upstreamJson(id, 'e581_admin_renamed'), upstreamParamJson: '[]', upstreamServerJson: serversJson('80abc') });
+    expect(edited.success).toBe(false);
+    expect(await names()).toContain('e581_admin_keep');
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId: id })).obj;
+    expect(nodes.map((n) => [n.server, n.port])).toEqual([['10.58.1.4', 8080]]);
+  });
+
   test('HTTP 參數頁的 addTemplate 路由已移除，Stream 的 addTemplate 仍可用', async () => {
     const post = (section) => apiPost(root, `/adminPage/${section}/addTemplate`, { form: { templateId: 'e528-no-such-template' } });
 
