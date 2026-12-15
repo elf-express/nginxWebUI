@@ -236,6 +236,27 @@ test('local checks reject invalid children without returning command details', a
   }
 });
 
+test('replace preserves the saved configuration when the main content is missing', async () => {
+  const main = path.join(E577, 'nginx.conf');
+  const before = fs.readFileSync(main, 'utf8');
+  expect(before.length).toBeGreaterThan(0);
+  const confd = path.join(E577, 'conf.d');
+  fs.mkdirSync(confd, { recursive: true });
+  const child = path.join(confd, 'e577-keep.conf');
+  fs.writeFileSync(child, '# existing child', { flag: 'wx' });
+  try {
+    const response = await apiPost(root, '/adminPage/conf/replace', { form: { json: '{}' } });
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    expect(body.success).toBe(false);
+    expect(body.msg).toBe(messages['confStr.subNameInvalid']);
+    expect(fs.readFileSync(main, 'utf8')).toBe(before);
+    expect(fs.readFileSync(child, 'utf8')).toBe('# existing child');
+  } finally {
+    fs.rmSync(child, { force: true });
+  }
+});
+
 test('replace rejects other path', async () => {
   const other = path.join(E577, 'other.conf');
   const result = await post(limited, 'conf/replace', {

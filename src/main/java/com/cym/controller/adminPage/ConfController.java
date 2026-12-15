@@ -108,7 +108,7 @@ public class ConfController extends BaseController {
 
 		ConfPayload.Submission submission;
 		try {
-			submission = ConfPayload.parseSubmission(json);
+			submission = ConfPayload.parseSubmission(json, true);
 		} catch (ConfPayload.Invalid e) {
 			return renderError(m.get("confStr.subNameInvalid"));
 		}

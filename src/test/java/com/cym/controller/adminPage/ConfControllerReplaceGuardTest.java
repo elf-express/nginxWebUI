@@ -116,6 +116,23 @@ class ConfControllerReplaceGuardTest {
         assertFalse(JSONUtil.toJsonStr(response).contains(Files.readString(other)));
     }
 
+    @Test void replaceWithoutMainContentStopsBeforeWriting() throws Exception {
+        controller.confService = new ConfService() {
+            @Override public void replace(String path, String main, List<String> contents, List<String> names,
+                    Boolean replacing, String admin) {
+                fail("replace attempted to write a submission with no main configuration");
+            }
+        };
+        for (String json : List.of("{}", "{\"subName\":[],\"subContent\":[]}")) {
+            rejected(controller.replace(json, "tester"), "confStr.subNameInvalid");
+        }
+    }
+
+    @Test void replaceAcceptsExplicitEmptyMainContent() throws Exception {
+        assertTrue(controller.replace("{\"nginxContent\":\"\"}", "tester").isSuccess());
+        assertEquals("", Files.readString(conf));
+    }
+
     @Test void malformedSubmissionDoesNotReplaceFiles() throws Exception {
         rejected(controller.replace("{", "tester"), "confStr.subNameInvalid");
         rejected(controller.replace("{\"subName\":[],\"subContent\":[\"\"]}", "tester"), "confStr.subNameInvalid");

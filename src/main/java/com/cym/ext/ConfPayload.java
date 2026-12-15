@@ -31,6 +31,10 @@ public record ConfPayload(String nginxContent, List<String> subContent, List<Str
 	}
 
 	public static Submission parseSubmission(String json) {
+		return parseSubmission(json, false);
+	}
+
+	public static Submission parseSubmission(String json, boolean requireMainContent) {
 		if (json == null) {
 			throw new Invalid();
 		}
@@ -39,7 +43,7 @@ public record ConfPayload(String nginxContent, List<String> subContent, List<Str
 				throw new Invalid();
 			}
 			String path = null;
-			String main = "";
+			String main = requireMainContent ? null : "";
 			List<String> names = null;
 			List<String> contents = null;
 			while (parser.nextToken() == JsonToken.FIELD_NAME) {
@@ -53,7 +57,7 @@ public record ConfPayload(String nginxContent, List<String> subContent, List<Str
 					default -> parser.skipChildren();
 				}
 			}
-			if (parser.currentToken() != JsonToken.END_OBJECT || parser.nextToken() != null) {
+			if (main == null || parser.currentToken() != JsonToken.END_OBJECT || parser.nextToken() != null) {
 				throw new Invalid();
 			}
 			if (names == null && contents == null) {
