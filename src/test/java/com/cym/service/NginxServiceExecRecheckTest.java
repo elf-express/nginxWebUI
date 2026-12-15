@@ -19,14 +19,21 @@ import com.cym.testsupport.LogCapture;
 
 @EnabledOnOs(OS.LINUX)
 class NginxServiceExecRecheckTest {
+    static final String CONFIGURE_ARGS = "configure arguments: --with-http_ssl_module";
     @TempDir Path tmp;
     final NginxService service = new NginxService();
     final Map<String, String> values = new HashMap<>();
     final List<String> commands = new ArrayList<>();
 
+    final List<List<String>> configureCalls = new ArrayList<>();
+
     @BeforeEach void setUp() {
         service.settingService = new SettingService() {
             @Override public String get(String key) { return values.get(key); }
+        };
+        service.configureArgsExec = args -> {
+            configureCalls.add(List.copyOf(args));
+            return CONFIGURE_ARGS;
         };
         service.versionExec = cmd -> {
             commands.add(cmd);
@@ -54,5 +61,27 @@ class NginxServiceExecRecheckTest {
         values.put("nginxExe", exe);
         assertEquals("1.28.0", service.getNginxVersion());
         assertEquals(List.of(exe + " -v 2>&1"), commands);
+    }
+
+    @Test void configureArgsBadSettingNotExecuted() {
+        values.put("nginxExe", "nginx$(id)");
+        try (LogCapture log = LogCapture.attach(NginxService.class)) {
+            assertNull(service.getNginxConfigureArgs());
+            assertTrue(configureCalls.isEmpty());
+            assertEquals(List.of("nginxExe is not a safe nginx path, skip configure args"), log.messages());
+        }
+    }
+
+    @Test void configureArgsEmptyUsesNginx() {
+        values.put("nginxExe", "");
+        assertEquals(CONFIGURE_ARGS, service.getNginxConfigureArgs());
+        assertEquals(List.of(List.of("nginx", "-V")), configureCalls);
+    }
+
+    @Test void configureArgsGoodSameList() throws Exception {
+        String exe = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx")).toString();
+        values.put("nginxExe", exe);
+        assertEquals(CONFIGURE_ARGS, service.getNginxConfigureArgs());
+        assertEquals(List.of(List.of(exe, "-V")), configureCalls);
     }
 }

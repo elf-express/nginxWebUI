@@ -42,6 +42,8 @@ import com.cym.ext.ConfFile;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.ToolUtils;
 
@@ -653,10 +655,16 @@ public class StatusEndpointApplier {
 
 	/** nginxPath 須是既有檔案、nginxExe 不可空白，否則視為無法在本機操作 */
 	Target target() {
-		String path = ToolUtils.handlePath(settingService.get("nginxPath"));
-		String exe = ToolUtils.handlePath(settingService.get("nginxExe"));
-		String dir = ToolUtils.handlePath(settingService.get("nginxDir"));
-		if (StrUtil.isBlank(path) || StrUtil.isBlank(exe)) {
+		String path = settingService.get("nginxPath");
+		String exe = settingService.get("nginxExe");
+		String dir = settingService.get("nginxDir");
+		if (StrUtil.isEmpty(path) || StrUtil.isEmpty(exe)) {
+			return null;
+		}
+		path = checkedPath(Kind.CONF, "nginxPath", path);
+		exe = checkedPath(Kind.EXE, "nginxExe", exe);
+		dir = checkedPath(Kind.DIR, "nginxDir", StrUtil.nullToEmpty(dir));
+		if (path == null || exe == null || dir == null) {
 			return null;
 		}
 		try {
@@ -666,7 +674,16 @@ public class StatusEndpointApplier {
 		} catch (RuntimeException e) {
 			return null;
 		}
-		return new Target(path, exe, StrUtil.isBlank(dir) ? null : dir);
+		return new Target(path, exe, dir.isEmpty() ? null : dir);
+	}
+
+	private String checkedPath(Kind kind, String key, String raw) {
+		String checked = NginxPathGuard.check(kind, raw).orElse(null);
+		if (checked == null) {
+			logger.warn("{} is not a safe nginx path, skip qps apply", key);
+			return null;
+		}
+		return ToolUtils.handlePath(checked);
 	}
 
 	/** 主檔與產生結果裡每個 conf.d 檔都要相同（只正規化換行）；conf.d 多出的檔案不比 */

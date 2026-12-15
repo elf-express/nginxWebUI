@@ -237,8 +237,9 @@ class StatusEndpointApplierTest {
 	}
 
 	@Test
-	void commandsAreArgumentListsWithConfigAndPrefix() {
-		store.put("nginxDir", "/opt/nginx");
+	void commandsAreArgumentListsWithConfigAndPrefix() throws Exception {
+		String prefix = Files.createDirectory(tmp.resolve("prefix")).toString().replace('\\', '/');
+		store.put("nginxDir", prefix);
 
 		applier.checkPending();
 
@@ -246,9 +247,9 @@ class StatusEndpointApplierTest {
 		String stageMain = home + StatusEndpointApplier.STAGE_DIR + "/nginx.conf";
 		String live = store.get("nginxPath");
 		assertEquals(List.of("nginx", "-V"), commands.get(0));
-		assertEquals(List.of("nginx", "-t", "-c", stageMain, "-p", "/opt/nginx"), commands.get(1));
-		assertEquals(List.of("nginx", "-t", "-c", live, "-p", "/opt/nginx"), commands.get(2));
-		assertEquals(List.of("nginx", "-s", "reload", "-c", live, "-p", "/opt/nginx"), commands.get(3));
+		assertEquals(List.of("nginx", "-t", "-c", stageMain, "-p", prefix), commands.get(1));
+		assertEquals(List.of("nginx", "-t", "-c", live, "-p", prefix), commands.get(2));
+		assertEquals(List.of("nginx", "-s", "reload", "-c", live, "-p", prefix), commands.get(3));
 	}
 
 	@Test

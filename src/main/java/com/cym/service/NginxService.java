@@ -1,6 +1,8 @@
 package com.cym.service;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -95,6 +97,15 @@ public class NginxService {
 	SqlHelper sqlHelper;
 
 	Function<String, String> versionExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);
+
+	Function<List<String>, String> configureArgsExec = args -> {
+		try {
+			Process process = new ProcessBuilder(args).redirectErrorStream(true).start();
+			return RuntimeUtil.getResult(process);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+	};
 
 	/**
 	 * Execute nginx -v and parse the version string.
@@ -311,11 +322,16 @@ public class NginxService {
 			String nginxExe = settingService.get("nginxExe");
 			if (StrUtil.isEmpty(nginxExe)) {
 				nginxExe = "nginx";
+			} else {
+				nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+				if (nginxExe == null) {
+					logger.warn("{} is not a safe nginx path, skip configure args", "nginxExe");
+					return null;
+				}
 			}
 			// 直接以 argv 呼叫 binary(不經 shell,杜絕 command injection);
 			// nginx -V 輸出到 stderr,用 redirectErrorStream 併入 stdout 再讀。
-			Process process = new ProcessBuilder(nginxExe, "-V").redirectErrorStream(true).start();
-			return RuntimeUtil.getResult(process);
+			return configureArgsExec.apply(List.of(nginxExe, "-V"));
 		} catch (Exception e) {
 			logger.error("Failed to get nginx -V", e);
 		}
