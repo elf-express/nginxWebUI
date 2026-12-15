@@ -8,6 +8,7 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
@@ -108,7 +109,7 @@ public class CertController extends BaseController {
 		return saveCert(cert, null, null, null, true);
 	}
 
-	private JsonResult saveCert(Cert cert, String[] domains, String[] types, String[] values, boolean requireDnsProvider) {
+	private synchronized JsonResult saveCert(Cert cert, String[] domains, String[] types, String[] values, boolean requireDnsProvider) {
 		Cert previous = StrUtil.isEmpty(cert.getId()) ? null : sqlHelper.findById(cert.getId(), Cert.class);
 		if (previous != null && StrUtil.isEmpty(cert.getDomain())) {
 			cert.setDomain(previous.getDomain());
@@ -214,7 +215,8 @@ public class CertController extends BaseController {
 		try {
 			Path canonicalRoot = root.toFile().getCanonicalFile().toPath();
 			Path expected = canonicalRoot.resolve(root.relativize(child));
-			if (!expected.equals(child.toFile().getCanonicalFile().toPath())) return false;
+			Path canonicalChild = child.toFile().getCanonicalFile().toPath();
+			if (!expected.equals(canonicalChild) && !sameExistingPath(expected, canonicalChild)) return false;
 			for (Path part = child; !part.equals(root); part = part.getParent()) {
 				if (Files.isSymbolicLink(part)) return false;
 			}
@@ -330,9 +332,10 @@ public class CertController extends BaseController {
 	}
 
 	@Mapping("del")
-	public JsonResult del(String id) {
+	public synchronized JsonResult del(String id) {
 		for (String certId : id.split(",")) {
 			Cert cert = sqlHelper.findById(certId, Cert.class);
+			sqlHelper.deleteById(certId, Cert.class);
 			if (cert != null && validDomains(cert.getDomain())) {
 				try {
 					if (Integer.valueOf(1).equals(cert.getType())) {
@@ -348,7 +351,6 @@ public class CertController extends BaseController {
 					// A legacy record may contain a value unsupported on this filesystem.
 				}
 			}
-			sqlHelper.deleteById(certId, Cert.class);
 		}
 		return renderSuccess();
 	}
@@ -368,10 +370,11 @@ public class CertController extends BaseController {
 
 	private void deleteAcmeDirectory(Cert cert) {
 		Path root = Path.of(homeConfig.home, ".acme.sh");
-		String name = cert.getDomain().split(",")[0] + ("ECC".equals(cert.getEncryption()) ? "_ecc" : "");
+		String name = acmeDirectoryName(cert);
 		Path dir = root.resolve(name);
 		if (ACME_SYSTEM_DIRS.contains(name.toLowerCase(java.util.Locale.ROOT))
-				|| !isManagedChild(root, dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return;
+				|| !isManagedChild(root, dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+				|| hasRemainingAcmeReference(dir)) return;
 		try {
 			// walkFileTree does not follow symbolic links by default.
 			Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
@@ -390,6 +393,52 @@ public class CertController extends BaseController {
 		} catch (IOException e) {
 			logger.warn("cannot clean up certificate directory");
 		}
+	}
+
+	private static String acmeDirectoryName(Cert cert) {
+		String domains = cert.getDomain();
+		if (domains == null) return null;
+		int separator = domains.indexOf(',');
+		String first = separator < 0 ? domains : domains.substring(0, separator);
+		return validDomains(first) ? first + ("ECC".equals(cert.getEncryption()) ? "_ecc" : "") : null;
+	}
+
+	private boolean hasRemainingAcmeReference(Path directory) {
+		try {
+			Path realDirectory = directory.toRealPath();
+			for (Cert other : sqlHelper.findAll(Cert.class)) {
+				if (isAcme(other)) {
+					String name = acmeDirectoryName(other);
+					if (name != null && sameExistingPath(realDirectory, directory.resolveSibling(name))) return true;
+				}
+				if (referencesDirectory(other.getPem(), realDirectory) || referencesDirectory(other.getKey(), realDirectory)) {
+					return true;
+				}
+			}
+			return false;
+		} catch (IOException | RuntimeException e) {
+			logger.warn("cannot verify remaining certificate references");
+			return true;
+		}
+	}
+
+	private static boolean sameExistingPath(Path path, Path candidate) throws IOException {
+		try {
+			return Files.isSameFile(path, candidate);
+		} catch (NoSuchFileException e) {
+			return false;
+		}
+	}
+
+	private static boolean referencesDirectory(String value, Path directory) throws IOException {
+		if (StrUtil.isEmpty(value)) return false;
+		Path file = Path.of(value).toAbsolutePath();
+		if (file.normalize().startsWith(directory) || file.toFile().getCanonicalFile().toPath().startsWith(directory)) return true;
+		// Check the directory containing the pathname too: removing a symlink can break a stored reference.
+		for (Path parent = file.getParent(); parent != null; parent = parent.getParent()) {
+			if (sameExistingPath(directory, parent)) return true;
+		}
+		return false;
 	}
 
 	private static boolean isAcme(Cert cert) {

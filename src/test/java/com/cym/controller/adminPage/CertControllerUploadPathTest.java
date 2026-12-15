@@ -456,6 +456,81 @@ class CertControllerUploadPathTest {
 		assertTrue(Files.exists(keep));
 	}
 
+	private Cert acmeRecord(int type, String domains, String encryption) {
+		Cert cert = new Cert();
+		cert.setType(type);
+		cert.setDomain(domains);
+		cert.setEncryption(encryption);
+		sql.insert(cert);
+		return cert;
+	}
+
+	@Test
+	void sharedAcmeDirectoryIsRemovedOnlyAfterLastRecord() throws IOException {
+		Path root = Files.createDirectory(home.resolve(".acme.sh"));
+		Path rsa = Files.createDirectory(root.resolve("shared.example"));
+		Path chain = Files.writeString(rsa.resolve("fullchain.cer"), "shared");
+		Path ecc = Files.createDirectory(root.resolve("shared.example_ecc"));
+		Cert first = acmeRecord(0, "shared.example,one.example", "RSA");
+		Cert second = acmeRecord(2, "shared.example,two.example", "RSA");
+		Cert third = acmeRecord(0, "shared.example,three.example", "ECC");
+		assertTrue(controller.del(first.getId()).isSuccess());
+		assertNull(sql.findById(first.getId(), Cert.class));
+		assertEquals("shared", Files.readString(chain));
+		assertTrue(controller.del(second.getId()).isSuccess());
+		assertFalse(Files.exists(rsa));
+		assertTrue(Files.isDirectory(ecc));
+		assertTrue(controller.del(third.getId()).isSuccess());
+		assertFalse(Files.exists(ecc));
+	}
+
+	@Test
+	void acmeCleanupRespectsCaseOfTheUnderlyingFilesystem() throws IOException {
+		Path root = Files.createDirectory(home.resolve(".acme.sh"));
+		Path upper = Files.createDirectory(root.resolve("Shared.example"));
+		Path lower = root.resolve("shared.example");
+		boolean shared = Files.exists(lower);
+		if (!shared) Files.createDirectory(lower);
+		Cert first = acmeRecord(0, "Shared.example,a.example", "RSA");
+		Cert second = acmeRecord(2, "shared.example,b.example", "RSA");
+		assertTrue(controller.del(first.getId()).isSuccess());
+		assertEquals(shared, Files.exists(upper));
+		assertTrue(Files.isDirectory(lower));
+		assertTrue(controller.del(second.getId()).isSuccess());
+		assertFalse(Files.exists(lower));
+	}
+
+	@Test
+	void explicitCertificatePathKeepsReferencedAcmeFiles() throws IOException {
+		Path dir = Files.createDirectories(home.resolve(".acme.sh/owner.example_ecc"));
+		Path chain = Files.writeString(dir.resolve("fullchain.cer"), "referenced");
+		Cert owner = acmeRecord(0, "owner.example", "ECC");
+		Cert manual = acmeRecord(1, "manual.example", "RSA");
+		manual.setPem(chain.toString());
+		assertTrue(controller.del(owner.getId()).isSuccess());
+		assertEquals("referenced", Files.readString(chain));
+		assertNotNull(sql.findById(manual.getId(), Cert.class));
+	}
+
+	@Test
+	void failedOwnershipQueryRetainsDirectoryButRemovesRequestedRow() throws IOException {
+		Path dir = Files.createDirectories(home.resolve(".acme.sh/lookup.example"));
+		Path chain = Files.writeString(dir.resolve("fullchain.cer"), "keep");
+		InMemorySqlHelper unavailable = new InMemorySqlHelper() {
+			@Override public <T> List<T> findAll(Class<T> type) {
+				throw new IllegalStateException("lookup unavailable");
+			}
+		};
+		ReflectUtil.setFieldValue(controller, "sqlHelper", unavailable);
+		Cert cert = new Cert();
+		cert.setType(2);
+		cert.setDomain("lookup.example");
+		unavailable.insert(cert);
+		assertTrue(controller.del(cert.getId()).isSuccess());
+		assertNull(unavailable.findById(cert.getId(), Cert.class));
+		assertEquals("keep", Files.readString(chain));
+	}
+
 	@Test
 	void certI18nKeysPresent() throws IOException {
 		for (String suffix : List.of("", "_zh_TW", "_en_US")) {

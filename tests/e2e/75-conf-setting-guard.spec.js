@@ -406,3 +406,28 @@ test('setAutoRenew updates only the renewal flag', async () => {
   expect(detail.domain).toBe(cert.domain);
   expect(detail.type).toBe(1);
 });
+
+test('deleting one ACME record preserves the shared certificate until its last owner is deleted', async () => {
+  const firstDomain = 'e577-shared.example.com';
+  const directory = path.join(TEST_DATA_DIR, '.acme.sh', firstDomain + '_ecc');
+  fs.mkdirSync(directory);
+  try {
+    const chain = path.join(directory, 'fullchain.cer');
+    fs.writeFileSync(chain, 'shared certificate fixture');
+    const ids = [];
+    for (const name of ['one', 'two']) {
+      const result = await post(root, 'cert/addOver', {
+        type: '2', encryption: 'ECC', domain: firstDomain + ',' + name + '.example.com',
+      });
+      expect(result.success).toBe(true);
+      ids.push(result.obj.id);
+      certIds.push(result.obj.id);
+    }
+    expect((await post(root, 'cert/del', { id: ids[0] })).success).toBe(true);
+    expect(fs.readFileSync(chain, 'utf8')).toBe('shared certificate fixture');
+    expect((await post(root, 'cert/del', { id: ids[1] })).success).toBe(true);
+    expect(fs.existsSync(directory)).toBe(false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
