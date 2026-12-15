@@ -36,11 +36,16 @@ public class SettingService {
 	}
 
 	/**
-	 * 不得經通用設定讀取端點輸出的 key（SMTP 密碼）。trim 後忽略大小寫，
-	 * 因為 MySQL 預設 collation 不分大小寫，MAIL_PASS 也查得到同一列。
+	 * 依呼叫端提供的 key 回傳 setting 值前，必須以 {@link #isSecretKey(String)}
+	 * 同時檢查輸入的 key 與 {@link #findSetting(String)} 命中列的 key，排除機密。
+	 * 本清單只保護 setting 的通用讀取；qpsMonitorToken 也會寫入 nginx.conf。
+	 * sso_clientID 是公開識別碼。
 	 */
+	public static final Set<String> SECRET_KEYS = Set.of("mail_pass", "ai.apiKey", "sso_clientSecret",
+			"password", "username", "qpsMonitorToken", "remoteCode");
+
 	public static boolean isSecretKey(String key) {
-		return key != null && "mail_pass".equalsIgnoreCase(key.trim());
+		return key != null && SECRET_KEYS.stream().anyMatch(key.trim()::equalsIgnoreCase);
 	}
 
 	/**

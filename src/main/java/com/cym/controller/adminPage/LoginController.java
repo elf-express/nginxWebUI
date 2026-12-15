@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import com.cym.config.ViewConfig;
 import org.noear.solon.annotation.Controller;
@@ -343,6 +344,9 @@ public class LoginController extends BaseController {
 		Boolean isLogin = (Boolean) Context.current().session("isLogin");
 		// 只有初始化时 或 登录状态允许修改
 		if (adminCount == 0 || isLogin != null && isLogin) {
+			if (lang == null || !Set.of("zh", "", "en_US", "zh_TW").contains(lang)) {
+				return renderSuccess();
+			}
 			if (lang.equals("zh")) {
 				lang = "";
 			}

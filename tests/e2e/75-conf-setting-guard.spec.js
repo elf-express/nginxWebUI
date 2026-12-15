@@ -6,7 +6,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdm
 test.describe.configure({ mode: 'serial' });
 
 const E577 = path.join(TEST_DATA_DIR, 'e577');
-let root, limited, limitedId, rootCtx, orig, messages;
+let root, limited, limitedId, rootCtx, orig, messages, originalLang;
 
 async function post(api, route, form = {}) {
   return (await apiPost(api, '/adminPage/' + route, { form })).json();
@@ -54,6 +54,9 @@ test.afterAll(async () => {
         await post(root, 'conf/saveCmd', { nginxPath: orig.nginxPath });
       } finally {
         if (missing) fs.unlinkSync(orig.nginxPath);
+      }
+      if (originalLang !== undefined) {
+        expect((await post(root, 'login/changeLang', { lang: originalLang })).success).toBe(true);
       }
       expect(await readPaths()).toEqual(orig);
     }
@@ -209,4 +212,18 @@ test('loadOrg rejects other path', async () => {
   expect(response.success).toBe(false);
   expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
   expect(JSON.stringify(response)).not.toContain('e577-other');
+});
+
+test('changeLang ignores unknown value', async () => {
+  originalLang = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
+  expect(typeof originalLang).toBe('string');
+  expect((await post(root, 'login/changeLang', { lang: 'xx' })).success).toBe(true);
+  const page = await rootCtx.newPage();
+  try {
+    await page.goto('/adminPage/conf');
+    await expect(page.locator('#nginxPath')).toBeVisible();
+    expect((await (await root.get('/adminPage/i18n')).json()).obj.lang).toBe(originalLang);
+  } finally {
+    await page.close();
+  }
 });
