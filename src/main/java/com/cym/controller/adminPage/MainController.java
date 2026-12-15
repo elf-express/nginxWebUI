@@ -23,6 +23,7 @@ import com.cym.model.Server;
 import com.cym.model.Upstream;
 import com.cym.service.ConfService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.utils.BaseController;
@@ -37,7 +38,6 @@ import com.github.odiszapc.nginxparser.NgxConfig;
 import com.github.odiszapc.nginxparser.NgxDumper;
 import com.github.odiszapc.nginxparser.NgxParam;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.http.HttpUtil;
 
 @Mapping("")
@@ -50,6 +50,8 @@ public class MainController extends BaseController {
 	SettingService settingService;
 	@Inject
 	ConfService confService;
+	@Inject
+	UploadTicketService uploadTicketService;
 
 	private static final Logger LOG = LoggerFactory.getLogger(MainController.class);
 
@@ -67,10 +69,14 @@ public class MainController extends BaseController {
 	@Mapping("/adminPage/main/upload")
 	public JsonResult upload(Context context, UploadedFile file) {
 		try {
-			File temp = new File(FileUtil.getTmpDir() + File.separator + file.getName().replace("..", ""));
+			// E-562 UT-1：<tmpDir>/<隨機 UUID>/<原檔名>，代號不可預測、同名重傳不共用路徑
+			File temp = uploadTicketService.allocate(file.getName());
 			file.transferTo(temp);
 
-			return renderSuccess(temp.getPath().replace("\\", "/"));
+			String p = temp.getPath().replace("\\", "/");
+			// E-546 D-S5：www/addOver 只接受這裡發出的路徑
+			uploadTicketService.issue(p);
+			return renderSuccess(p);
 		} catch (IllegalStateException | IOException e) {
 			logger.error(e.getMessage(), e);
 		}

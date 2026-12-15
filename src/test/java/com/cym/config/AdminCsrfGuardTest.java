@@ -190,7 +190,27 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToUpstreamPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/upstream/pageData", false, TOKEN, null));
+	}
+
+	@Test
+	void getToStreamPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/stream/pageData", false, TOKEN, null));
+	}
+
+	@Test
 	void getToSsoPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/sso/pageData", false, TOKEN, null));
+	}
+
+	@Test
+	void getToTemplatePageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/template/pageData", false, TOKEN, null));
+	}
+
+	@Test
+	void getToSiteResourcePageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/siteResource/pageData", false, TOKEN, null));
 	}
 }

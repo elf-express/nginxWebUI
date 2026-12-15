@@ -1,0 +1,140 @@
+package com.cym.service;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
+
+import org.noear.solon.annotation.Component;
+
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.StrUtil;
+
+/**
+ * E-546 D-S5：記錄 {@code main/upload} 發出的暫存路徑（上傳代號）。
+ * <p>
+ * {@code www/addOver} 只接受與紀錄完全相同的字串，避免任意路徑被拿去解壓或刪除。
+ * 只存在記憶體、不依賴 session（遠端節點以 creditKey 呼叫時也適用）。
+ * </p>
+ */
+@Component
+public class UploadTicketService {
+	static final long TTL_MILLIS = 24 * 60 * 60 * 1000L;
+	private static final String UUID_RE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+	private static final String FALLBACK_NAME = "upload";
+
+	private final ConcurrentHashMap<String, Long> tickets;
+	private LongSupplier clock = System::currentTimeMillis;
+	/** null 表示用 {@link FileUtil#getTmpDir()}；測試可改成 @TempDir */
+	private File tmpRoot;
+
+	public UploadTicketService() {
+		this(new ConcurrentHashMap<>());
+	}
+
+	/** 測試用：可換成會在走訪時模擬並行重發的 map */
+	UploadTicketService(ConcurrentHashMap<String, Long> tickets) {
+		this.tickets = tickets;
+	}
+
+	void setClock(LongSupplier clock) {
+		this.clock = clock;
+	}
+
+	void setTmpRoot(File tmpRoot) {
+		this.tmpRoot = tmpRoot;
+	}
+
+	private File tmpRoot() {
+		return tmpRoot != null ? tmpRoot : FileUtil.getTmpDir();
+	}
+
+	/**
+	 * E-562 UT-1：為一次上傳分配暫存檔 {@code <tmpDir>/<隨機 UUID>/<原檔名>}。
+	 * <p>
+	 * 隨機子目錄讓代號不可預測，同名重傳也不會共用路徑（purge 舊代號不會刪到新檔）。
+	 * 原檔名只留最後一段並去掉 {@code ..}；結尾保留原檔名，憑證頁搬檔時靠它取檔名。
+	 * </p>
+	 */
+	public File allocate(String originalName) {
+		String name = originalName == null ? "" : originalName.replace("\\", "/");
+		name = new File(name).getName().replace("..", "");
+		if (StrUtil.isBlank(name) || ".".equals(name)) {
+			name = FALLBACK_NAME;
+		}
+		File dir = new File(tmpRoot(), UUID.randomUUID().toString());
+		FileUtil.mkdir(dir);
+		return new File(dir, name);
+	}
+
+	/** 記下伺服器發出的暫存路徑；同一路徑重發時刷新期限 */
+	public void issue(String path) {
+		purgeExpired();
+		if (StrUtil.isEmpty(path)) {
+			return;
+		}
+		tickets.put(path, clock.getAsLong() + TTL_MILLIS);
+	}
+
+	/** 路徑必須與紀錄完全相同、未過期且檔案仍在 */
+	public boolean isValid(String path) {
+		purgeExpired();
+		if (StrUtil.isEmpty(path)) {
+			return false;
+		}
+		Long expiry = tickets.get(path);
+		if (expiry == null || expiry < clock.getAsLong()) {
+			return false;
+		}
+		return new File(path).isFile();
+	}
+
+	public void consume(String path) {
+		if (path != null) {
+			tickets.remove(path);
+			// E-562 UT-2：addOver 先刪 zip 再 consume，順手收掉空的 UUID 子目錄
+			deleteEmptyUploadDir(new File(path).getParentFile());
+		}
+	}
+
+	/** 過期紀錄一律移除；只刪仍存在的 .zip 暫存檔，其他暫存檔（如憑證頁尚未存檔的上傳）不動；之後收掉已空的 UUID 子目錄 */
+	public void purgeExpired() {
+		long now = clock.getAsLong();
+		Iterator<Map.Entry<String, Long>> it = tickets.entrySet().iterator();
+		while (it.hasNext()) {
+			Map.Entry<String, Long> e = it.next();
+			// 只移除讀到的那一版：走訪期間同名重傳刷新的紀錄（與剛上傳的 zip）不能被誤刪
+			if (e.getValue() < now && tickets.remove(e.getKey(), e.getValue())) {
+				String path = e.getKey();
+				File file = new File(path);
+				if (path.toLowerCase().endsWith(".zip") && file.isFile()) {
+					FileUtil.del(file);
+				}
+				// E-562 UT-2：非 zip（如憑證已搬走）只在目錄已空時收掉
+				deleteEmptyUploadDir(file.getParentFile());
+			}
+		}
+	}
+
+	/** 只刪 tmpDir 正下方、UUID 格式且已經空掉的那一層目錄；tmpDir 本身與其他目錄不動 */
+	private void deleteEmptyUploadDir(File dir) {
+		if (dir == null || !dir.getName().matches(UUID_RE)) {
+			return;
+		}
+		try {
+			File parent = dir.getCanonicalFile().getParentFile();
+			if (parent == null || !parent.equals(tmpRoot().getCanonicalFile())) {
+				return;
+			}
+		} catch (IOException e) {
+			return;
+		}
+		String[] children = dir.list();
+		if (children != null && children.length == 0) {
+			dir.delete();
+		}
+	}
+}

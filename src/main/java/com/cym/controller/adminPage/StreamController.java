@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -30,13 +31,32 @@ public class StreamController extends BaseController {
 	SettingService settingService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		// E-562：預設回 Vue 殼（資料由 pageData 取），legacy=1 才回舊頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/stream/spa.html");
+			return modelAndView;
+		}
 		List<Stream> streamList = streamService.findAll();
 
 		modelAndView.put("streamList", streamList);
 
 		modelAndView.view("/adminPage/stream/index.html");
 		return modelAndView;
+	}
+
+	/** E-562：給 Vue 頁讀整份清單；順序同舊頁（seq 升冪，由 service 排） */
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		return renderSuccess(streamService.findAll());
+	}
+
+	/** E-562：訊息文字不變，另在 obj 帶錯誤行列，讓區塊編輯器把游標移過去 */
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	private JsonResult blockError(NginxBlockCodec.BlockException ex) {
+		JsonResult r = renderError(java.text.MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+		r.setObj(Map.of("line", ex.getLine(), "column", ex.getColumn()));
+		return r;
 	}
 
 	@Mapping("addOver")
@@ -62,7 +82,7 @@ public class StreamController extends BaseController {
 		try {
 			return renderSuccess(NginxBlockCodec.parseSingleBlock(text, context));
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(java.text.MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+			return blockError(ex);
 		}
 	}
 
@@ -71,7 +91,7 @@ public class StreamController extends BaseController {
 		try {
 			return renderSuccess(streamService.saveBlock(id, header, rawContent));
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(java.text.MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+			return blockError(ex);
 		} catch (IllegalArgumentException ex) {
 			return renderError(m.get("blockEditorStr.saveInvalid"));
 		}
@@ -82,7 +102,7 @@ public class StreamController extends BaseController {
 		try {
 			return renderSuccess(confService.previewStreamBlock(id, header, rawContent));
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(java.text.MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+			return blockError(ex);
 		} catch (IllegalArgumentException ex) {
 			return renderError(m.get("blockEditorStr.saveInvalid"));
 		} catch (IllegalStateException ex) {

@@ -1,0 +1,198 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { message } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { ApiError } from '../../shared/http'
+import { setMessages } from '../../shared/i18n'
+import { blockPreview, fetchDetail, saveLegacy } from './api'
+import UpstreamFormModal from './UpstreamFormModal.vue'
+
+vi.mock('./api', () => ({ fetchDetail: vi.fn(), saveLegacy: vi.fn(), blockPreview: vi.fn() }))
+enableAutoUnmount(afterEach)
+afterEach(() => { vi.unstubAllGlobals() })
+
+const ParamStub = defineComponent({
+  name: 'ParamListEditor',
+  props: { modelValue: Array, showPosition: Boolean, showTemplateButtons: Boolean, addLabelKey: String },
+  emits: ['update:modelValue'],
+  template: '<div class="param-stub">{{ modelValue.length }}</div>',
+})
+
+const detail = {
+  upstream: { id: 'u1', name: 'old', descr: null, proxyType: 0 as const, tactics: 'ip_hash', monitor: 0, configMode: null, rawContent: null },
+  upstreamServerList: [{ server: '10.0.0.1', port: 80, weight: 2, failTimeout: null, maxFails: null, maxConns: null, status: 'down', param: null, monitorStatus: 1, enable: 1 }],
+  paramJson: JSON.stringify([{ name: 'keepalive', value: '8' }]),
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  document.body.innerHTML = ''
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(message, 'error').mockImplementation(vi.fn() as never)
+  vi.spyOn(message, 'warning').mockImplementation(vi.fn() as never)
+  setMessages({
+    'commonStr.ok': '確定', 'commonStr.close': '關閉', 'commonStr.submit': '提交', 'blockEditorStr.convert': 'CONVERT',
+    'upstreamStr.noName': 'NONAME', 'upstreamStr.noFill': 'NOFILL', 'upstreamStr.proxyTips': 'PROXYTIPS',
+    'upstreamStr.addServerBatch': 'BATCH', 'upstreamStr.extParam': 'EXTPARAM', 'upstreamStr.add': 'ADD', 'commonStr.edit': 'EDIT',
+    'upstreamStr.loadTactics': 'TACTICS',
+  })
+  vi.mocked(fetchDetail).mockResolvedValue(detail)
+  vi.mocked(saveLegacy).mockResolvedValue()
+})
+
+type Props = { open: boolean; mode: 'add' | 'edit' | 'clone'; id?: string }
+async function mountForm(props: Props) {
+  const wrapper = mount(UpstreamFormModal, { props, global: { stubs: { ParamListEditor: ParamStub } } })
+  await flushPromises()
+  return wrapper
+}
+const label = (el: Element) => el.textContent!.replace(/\s/g, '')
+const nameInput = () => document.getElementById('name') as HTMLInputElement
+const rowCount = () => document.querySelectorAll('.server-rows tbody tr.ant-table-row').length
+const buttonOf = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.ant-modal button')].find(b => label(b) === text)
+async function click(text: string) {
+  buttonOf(text)!.click()
+  await flushPromises()
+}
+async function submit() {
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+}
+async function typeName(value: string) {
+  nameInput().value = value
+  nameInput().dispatchEvent(new Event('input'))
+  await flushPromises()
+}
+async function batch(text: string) {
+  await click('BATCH')
+  const areas = document.querySelectorAll<HTMLTextAreaElement>('textarea')
+  const area = areas[areas.length - 1]
+  area.value = text
+  area.dispatchEvent(new Event('input'))
+  await flushPromises()
+  const footers = document.querySelectorAll('.ant-modal-footer')
+  footers[footers.length - 1].querySelector<HTMLButtonElement>('.ant-btn-primary')!.click()
+  await flushPromises()
+}
+
+it('opens blank after editing another upstream', async () => {
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(nameInput().value).toBe('old')
+  expect(rowCount()).toBe(1)
+  expect(buttonOf('CONVERT')).toBeTruthy()
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true, mode: 'add', id: undefined })
+  await flushPromises()
+  expect(nameInput().value).toBe('')
+  expect(rowCount()).toBe(0)
+  expect(buttonOf('CONVERT')).toBeUndefined()
+  await typeName('fresh')
+  await submit()
+  expect(saveLegacy).toHaveBeenCalledWith({ id: '', name: 'fresh', proxyType: 0, tactics: '' }, '[]', '[]')
+})
+
+it('edit loads detail and saves', async () => {
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  await submit()
+  expect(saveLegacy).toHaveBeenCalledWith(
+    { id: 'u1', name: 'old', proxyType: 0, tactics: 'ip_hash' },
+    JSON.stringify([{ name: 'keepalive', value: '8', position: 0 }]),
+    expect.any(String),
+  )
+  const servers = JSON.parse(vi.mocked(saveLegacy).mock.calls[0][2])
+  expect(servers).toEqual([{ enable: 1, server: '10.0.0.1', port: '80', weight: '2', maxFails: '', maxConns: '', failTimeout: '', status: 'down', param: '' }])
+  expect(wrapper.emitted('saved')).toHaveLength(1)
+})
+
+it('validation failures warn and send nothing', async () => {
+  await mountForm({ open: true, mode: 'add' })
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('NONAME')
+  await typeName('x')
+  await batch('10.0.0.4')
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('NOFILL')
+  expect(saveLegacy).not.toHaveBeenCalled()
+})
+
+it('backend errors go through notifyError', async () => {
+  vi.mocked(saveLegacy).mockRejectedValue(new ApiError('sameName'))
+  const wrapper = await mountForm({ open: true, mode: 'add' })
+  await typeName('x')
+  await submit()
+  expect(message.error).toHaveBeenCalledWith('sameName')
+  expect(wrapper.emitted('saved')).toBeUndefined()
+})
+
+it('tcp hides tactics', async () => {
+  const wrapper = await mountForm({ open: true, mode: 'add' })
+  expect(document.querySelector('#upstream-tactics-row')).not.toBeNull()
+  expect(document.querySelector('.ant-modal')!.textContent).toContain('PROXYTIPS')
+  wrapper.findAllComponents({ name: 'ASelect' })[0].vm.$emit('update:value', 1)
+  await flushPromises()
+  expect(document.querySelector('#upstream-tactics-row')).toBeNull()
+  expect(document.querySelector('.ant-modal')!.textContent).not.toContain('PROXYTIPS')
+})
+
+it('batch appends rows', async () => {
+  await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  await batch('10.0.0.2:81, 10.0.0.3:82')
+  expect(rowCount()).toBe(3)
+  await submit()
+  const servers = JSON.parse(vi.mocked(saveLegacy).mock.calls[0][2])
+  expect(servers.map((s: { server: string; enable: number }) => [s.server, s.enable])).toEqual([['10.0.0.1', 1], ['10.0.0.2', 1], ['10.0.0.3', 1]])
+})
+
+it('ext params only written back on ok', async () => {
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  await click('EXTPARAM')
+  const editor = wrapper.findComponent(ParamStub)
+  const edited = [{ key: 'n1', name: 'least_time', value: 'header', position: 1 }]
+  editor.vm.$emit('update:modelValue', edited)
+  await flushPromises()
+  // 關閉丟棄
+  const closeBtn = () => [...document.querySelectorAll<HTMLButtonElement>('.ant-modal-footer button')].filter(b => label(b) === '關閉').pop()!
+  closeBtn().click()
+  await flushPromises()
+  await submit()
+  expect(vi.mocked(saveLegacy).mock.calls[0][1]).toBe(JSON.stringify([{ name: 'keepalive', value: '8', position: 0 }]))
+  // 再開一次，確定才寫回
+  await click('EXTPARAM')
+  wrapper.findComponent(ParamStub).vm.$emit('update:modelValue', edited)
+  await flushPromises()
+  const footers = document.querySelectorAll('.ant-modal-footer')
+  footers[footers.length - 1].querySelector<HTMLButtonElement>('.ant-btn-primary')!.click()
+  await flushPromises()
+  await submit()
+  expect(vi.mocked(saveLegacy).mock.calls[1][1]).toBe(JSON.stringify([{ name: 'least_time', value: 'header', position: 1 }]))
+})
+
+it('clone hides convert and clears id', async () => {
+  await mountForm({ open: true, mode: 'clone', id: 'u1' })
+  expect(nameInput().value).toBe('old')
+  expect(buttonOf('CONVERT')).toBeUndefined()
+  await submit()
+  expect(vi.mocked(saveLegacy).mock.calls[0][0].id).toBe('')
+})
+
+it('convert emits block options with convertLegacy', async () => {
+  vi.mocked(blockPreview).mockResolvedValue({ header: 'upstream old', body: '\n    server 10.0.0.1:80;\n' })
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(document.getElementById('convertBlock')).toBe(buttonOf('CONVERT'))
+  await click('CONVERT')
+  expect(blockPreview).toHaveBeenCalledWith('u1')
+  expect(wrapper.emitted('convert')![0][0]).toEqual({
+    kind: 'upstream', id: 'u1', header: 'upstream old', body: '\n    server 10.0.0.1:80;\n', context: 'http-upstream', convertLegacy: true,
+  })
+  expect(wrapper.emitted('close')).toHaveLength(1)
+})
+
+it('convert failure notifies and stays open', async () => {
+  vi.mocked(blockPreview).mockRejectedValue(new ApiError('壞'))
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  await click('CONVERT')
+  expect(message.error).toHaveBeenCalledWith('壞')
+  expect(wrapper.emitted('convert')).toBeUndefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+})

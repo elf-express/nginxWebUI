@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { Modal, message } from 'ant-design-vue'
 import { confirmAction, confirmBatchDelete, confirmDelete } from './confirm'
-import { setMessages } from './i18n'
+import { setMessages, t } from './i18n'
 
 vi.mock('ant-design-vue', () => ({ Modal: { confirm: vi.fn() }, message: { warning: vi.fn(), error: vi.fn() } }))
 
@@ -38,4 +38,35 @@ it('confirmAction translates the prompt and waits for confirmation', async () =>
   expect(dialog.content).toBe('Import?')
   await dialog.onOk!()
   expect(run).toHaveBeenCalledOnce()
+})
+
+it('confirmAction formats args', () => {
+  setMessages({ 'templateStr.confirmDelWithRefs': 'Used by {0} params. Delete?' })
+  confirmAction('templateStr.confirmDelWithRefs', vi.fn(), [3])
+  const dialog = vi.mocked(Modal.confirm).mock.calls[0][0]
+  expect(dialog.content).toBe(t('templateStr.confirmDelWithRefs', 3))
+  expect(dialog.content).toBe('Used by 3 params. Delete?')
+  expect(dialog.okButtonProps).toEqual({ danger: true })
+})
+
+it('confirmAction is not danger for non-delete keys', () => {
+  confirmAction('exportStr.confirm', vi.fn())
+  expect(vi.mocked(Modal.confirm).mock.calls[0][0].okButtonProps).toEqual({ danger: false })
+})
+
+it('confirmBatchDelete uses custom content', async () => {
+  setMessages({ 'templateStr.confirmDelWithRefs': 'Used by {0} params. Delete?' })
+  const remove = vi.fn()
+  confirmBatchDelete(['a', 'b'], remove, { key: 'templateStr.confirmDelWithRefs', args: [2] })
+  const dialog = vi.mocked(Modal.confirm).mock.calls[0][0]
+  expect(dialog.content).toBe('Used by 2 params. Delete?')
+  expect(dialog.okButtonProps).toEqual({ danger: true })
+  await dialog.onOk!()
+  expect(remove).toHaveBeenCalledWith(['a', 'b'])
+})
+
+it('confirmBatchDelete with custom content still warns when empty', () => {
+  confirmBatchDelete([], vi.fn(), { key: 'templateStr.confirmDelWithRefs', args: [2] })
+  expect(message.warning).toHaveBeenCalledWith('Select rows')
+  expect(Modal.confirm).not.toHaveBeenCalled()
 })

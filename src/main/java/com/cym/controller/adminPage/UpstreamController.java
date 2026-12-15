@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -42,7 +43,12 @@ public class UpstreamController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
+		// E-561：預設回 Vue 殼（資料由 pageData 取），legacy=1 才回舊頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/upstream/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = upstreamService.search(page, keywords);
 
@@ -73,6 +79,53 @@ public class UpstreamController extends BaseController {
 		modelAndView.put("upstreamMonitor", settingService.get("upstreamMonitor"));
 		modelAndView.view("/adminPage/upstream/index.html");
 		return modelAndView;
+	}
+
+	/** E-561：Vue 頁的資料；形狀相容 PageResult，server 為結構化欄位（不回 HTML）。 */
+	@Mapping("pageData")
+	public JsonResult pageData(Page page, String keywords) {
+		setPage(page);
+		page = upstreamService.search(page, keywords);
+
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("records", toRows((List<Upstream>) page.getRecords()));
+		obj.put("count", page.getCount());
+		obj.put("curr", page.getCurr());
+		obj.put("limit", page.getLimit());
+		obj.put("upstreamMonitor", "true".equals(settingService.get("upstreamMonitor")));
+		return renderSuccess(obj);
+	}
+
+	/** 每筆欄位逐鍵 put（可為 null，不能用 Map.of）；descr 保持原文、server 不加 []。 */
+	List<Map<String, Object>> toRows(List<Upstream> upstreams) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Upstream upstream : upstreams) {
+			List<Map<String, Object>> serverRows = new ArrayList<>();
+			for (UpstreamServer server : upstreamService.getUpstreamServers(upstream.getId())) {
+				Map<String, Object> s = new LinkedHashMap<>();
+				s.put("server", server.getServer());
+				s.put("port", server.getPort());
+				s.put("weight", server.getWeight());
+				s.put("failTimeout", server.getFailTimeout());
+				s.put("maxFails", server.getMaxFails());
+				s.put("maxConns", server.getMaxConns());
+				s.put("status", server.getStatus());
+				s.put("param", server.getParam());
+				s.put("monitorStatus", server.getMonitorStatus());
+				serverRows.add(s);
+			}
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", upstream.getId());
+			row.put("name", upstream.getName());
+			row.put("descr", upstream.getDescr());
+			row.put("proxyType", upstream.getProxyType());
+			row.put("tactics", upstream.getTactics());
+			row.put("monitor", upstream.getMonitor());
+			row.put("configMode", upstream.getConfigMode());
+			row.put("servers", serverRows);
+			rows.add(row);
+		}
+		return rows;
 	}
 
 	public String buildStr(UpstreamServer upstreamServer, Integer proxyType) {
@@ -180,7 +233,7 @@ public class UpstreamController extends BaseController {
 			NginxBlockDraft draft = NginxBlockCodec.parseSingleBlock(text, context);
 			return renderSuccess(draft);
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(invalidBlockMessage(ex));
+			return blockError(ex);
 		}
 	}
 
@@ -197,7 +250,7 @@ public class UpstreamController extends BaseController {
 			Upstream upstream = upstreamService.saveBlock(id, name, proxyType, rawContent, Boolean.TRUE.equals(convertLegacy));
 			return renderSuccess(upstream);
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(invalidBlockMessage(ex));
+			return blockError(ex);
 		} catch (UpstreamService.UpstreamInUseException ex) {
 			return renderError(m.get("upstreamStr.inUseTypeChange") + " " + StrUtil.join(", ", ex.getNames()));
 		} catch (IllegalStateException ex) {
@@ -221,8 +274,16 @@ public class UpstreamController extends BaseController {
 			NginxBlockDraft draft = NginxBlockCodec.parseSingleBlock(text, context);
 			return renderSuccess(draft);
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(invalidBlockMessage(ex));
+			return blockError(ex);
 		}
+	}
+
+	/** E-561：訊息文字不變，另在 obj 帶錯誤行列，讓區塊編輯器把游標移過去 */
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	private JsonResult blockError(NginxBlockCodec.BlockException ex) {
+		JsonResult r = renderError(invalidBlockMessage(ex));
+		r.setObj(Map.of("line", ex.getLine(), "column", ex.getColumn()));
+		return r;
 	}
 
 	private String invalidBlockMessage(NginxBlockCodec.BlockException ex) {

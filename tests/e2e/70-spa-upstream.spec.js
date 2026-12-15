@@ -1,0 +1,1000 @@
+const { test, expect } = require('@playwright/test');
+const { TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs } = require('./helpers');
+
+const url = '/adminPage/upstream';
+// 本 spec 建立的 upstream 名稱都以這個前綴開頭，清理時只刪這些
+const PREFIX = 'e561-';
+const TPL_PREFIX = 'e561-tpl-';
+const SECRET = 'e561-vue-secret';
+const LIMITED = { name: 'e561-vue-limited', pass: 'E561-vue-limited-pass' };
+const MAIL_BASE = { mail_host: 'smtp.e561.local', mail_port: '2525', mail_from: 'e561@example.com', mail_user: 'e561-user', mail_ssl: 'false', mail_interval: '7' };
+const CJK = /[一-鿿]/;
+let messages;
+let root;
+let originalMail;
+let originalMonitor;
+
+/** ant-design-vue 會在兩個中文字的按鈕中間插空白 */
+function spaced(text) {
+  return /^\p{Script=Han}{2}$/u.test(text) ? new RegExp('^' + text.split('').join('\\s*') + '$') : text;
+}
+const label = key => spaced(messages[key]);
+/** 舊頁「確定」按鈕文字（英文字典含 &nbsp;） */
+const okName = () => spaced(messages['commonStr.ok'].replaceAll('&nbsp;', '').trim());
+const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const button = (scope, key) => scope.getByRole('button', { name: label(key), exact: true });
+const okButton = scope => scope.getByRole('button', { name: okName(), exact: true });
+const toolbar = page => page.locator('#app .spa-toolbar');
+const rows = page => page.locator('#app tbody tr.ant-table-row');
+const rowOf = (page, name) => rows(page).filter({ has: page.locator('.upstream-name', { hasText: new RegExp('^' + escapeRe(name) + '$') }) });
+const actions = (page, name) => rowOf(page, name).locator('.actions');
+const names = async page => (await rows(page).locator('.upstream-name').allTextContents()).map(text => text.trim());
+const dialog = (page, key) => page.locator('.ant-modal-wrap:visible .ant-modal')
+  .filter({ has: page.locator('.ant-modal-title', { hasText: new RegExp('^' + escapeRe(messages[key]) + '$') }) });
+const footer = modal => modal.locator('.ant-modal-footer');
+const confirmBox = page => page.locator('.ant-modal-confirm:visible');
+const toast = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();
+const headerTexts = async page => (await page.locator('#app thead th').allTextContents()).map(text => text.trim());
+const pageOf = scope => (typeof scope.page === 'function' ? scope.page() : scope);
+const selectOf = (scope, id) => scope.locator('.ant-select').filter({ has: pageOf(scope).locator('#' + id) });
+const serverRows = modal => modal.locator('.server-rows tbody tr.ant-table-row');
+
+async function pick(page, id, text) {
+  await selectOf(page, id).locator('.ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: new RegExp('^' + escapeRe(text) + '$') }).click();
+  await expect(selectOf(page, id).locator('.ant-select-selection-item')).toHaveText(text);
+}
+
+async function json(res) {
+  const body = await res.json();
+  expect(body.success, JSON.stringify(body)).toBe(true);
+  return body.obj;
+}
+
+async function pageData(page, query = '?curr=1&limit=1000') {
+  return json(await page.request.get(url + '/pageData' + query));
+}
+
+/** 以舊版 addOver 建一筆舊模式（非區塊）upstream */
+async function createUpstream(page, name, servers, extra = {}, params = []) {
+  const upstream = { id: '', name, proxyType: 0, tactics: '', monitor: 0, ...extra };
+  const serverRows = servers.map(server => ({ status: 'none', enable: 1, ...server }));
+  await json(await csrfPost(page, url + '/addOver', {
+    form: {
+      upstreamJson: JSON.stringify(upstream),
+      upstreamParamJson: JSON.stringify(params),
+      upstreamServerJson: JSON.stringify(serverRows),
+    },
+  }));
+  return (await pageData(page)).records.find(row => row.name === name);
+}
+
+async function createBlock(page, name, rawContent = 'server 127.0.0.1:18561;', proxyType = 0) {
+  return json(await csrfPost(page, url + '/saveBlock', { form: { id: '', name, proxyType, rawContent, convertLegacy: 'false' } }));
+}
+
+async function detail(page, id) {
+  return json(await page.request.get(url + '/detail?id=' + id));
+}
+
+async function setMonitorSetting(api, mail, upstreamMonitor) {
+  await json(await apiPost(api, url + '/upstreamOver', { form: { mail, upstreamMonitor } }));
+}
+
+async function getMail(api) {
+  return json(await apiPost(api, '/adminPage/admin/getMailSetting', { form: {} }));
+}
+
+async function saveMail(api, form) {
+  await json(await apiPost(api, '/adminPage/admin/updateMailSetting', { form }));
+}
+
+async function allTemplates(page) {
+  const data = await json(await page.request.get('/adminPage/template/pageData'));
+  return data.groups.flatMap(group => group.templates);
+}
+
+async function cleanup(page) {
+  const ids = (await pageData(page)).records.filter(row => row.name.startsWith(PREFIX)).map(row => row.id);
+  if (ids.length) await json(await csrfPost(page, url + '/del', { form: { id: ids.join(',') } }));
+  const tpl = (await allTemplates(page)).filter(row => row.name.startsWith(TPL_PREFIX)).map(row => row.id);
+  if (tpl.length) await json(await csrfPost(page, '/adminPage/template/del', { form: { id: tpl.join(',') } }));
+  // 恢復每頁筆數
+  await page.request.get(url + '/pageData?curr=1&limit=10');
+}
+
+/** 開 Vue 頁；預設先把 session 每頁筆數調大，避免其他 spec 的資料把本檔的列擠到第 2 頁 */
+async function open(page, { suffix = '', limit = 100 } = {}) {
+  if (limit) await page.request.get(`${url}/pageData?curr=1&limit=${limit}`);
+  await page.goto(url + suffix);
+  await expect(page.locator('#app h1')).toHaveText(messages['menuStr.upstream']);
+  await expect(page.locator('#app .ant-table')).toBeVisible();
+}
+
+async function legacy(page) {
+  await expect(page).toHaveURL(/legacy=1/);
+  await expect(page.locator('#app')).toHaveCount(0);
+  await expect(page.locator('.layui-body .layui-table').first()).toBeVisible();
+}
+
+/** 舊頁列表的名稱欄（第 3 欄；server 欄內有巢狀 table，只取最外層列） */
+async function legacyNames(page, query) {
+  await page.goto(url + '?legacy=1&' + query);
+  return (await page.locator('.layui-body table.layui-table > tbody > tr > td:nth-child(3)').allTextContents()).map(text => text.trim());
+}
+
+/** 等清單重新載入 */
+function listed(page) {
+  return page.waitForResponse(r => r.url().includes('/adminPage/upstream/pageData') && r.ok());
+}
+
+/** 建一個指向 upstream 的 TCP 反向代理，回傳 server id（沿用 55 的寫法） */
+async function createStreamServer(page, upstreamId, listen) {
+  const saved = await (await csrfPost(page, '/adminPage/server/addOver', { form: {
+    serverJson: JSON.stringify({ proxyType: 1, proxyUpstreamId: upstreamId, listen, enable: true }),
+    serverParamJson: '[]',
+    locationJson: '[]',
+  } })).json();
+  expect(saved.success, JSON.stringify(saved)).toBeTruthy();
+  await page.goto('/adminPage/server');
+  await page.waitForSelector('table');
+  const onclick = await page.locator('tr', { hasText: listen }).locator("button[onclick*=\"del('\"]").getAttribute('onclick');
+  return onclick.match(/del\('([^']+)'/)[1];
+}
+
+async function openMonitor(page) {
+  await button(toolbar(page), 'upstreamStr.upstreamMonitor').click();
+  const modal = dialog(page, 'upstreamStr.upstreamMonitor');
+  await expect(modal).toBeVisible();
+  return modal;
+}
+
+async function openSmtp(page) {
+  const monitor = await openMonitor(page);
+  await button(monitor, 'remoteStr.setSmtp').click();
+  const modal = dialog(page, 'remoteStr.setSmtp');
+  await expect(modal).toBeVisible();
+  return modal;
+}
+
+async function openEdit(page, name) {
+  await button(actions(page, name), 'commonStr.edit').click();
+}
+
+async function withLimited(browser, fn) {
+  const id = await createLimitedAdmin(root, LIMITED);
+  const ctx = await newSessionAs(browser, LIMITED.name, LIMITED.pass);
+  try {
+    const page = await ctx.newPage();
+    await page.goto(url);
+    await expect(page.locator('#app h1')).toHaveText(messages['menuStr.upstream']);
+    await fn(page);
+  } finally {
+    await ctx.close();
+    await apiPost(root, '/adminPage/admin/del', { form: { id } });
+  }
+}
+
+test.beforeAll(async () => {
+  root = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(root).not.toBeNull();
+  originalMail = await getMail(root);
+  originalMonitor = await json(await apiPost(root, url + '/upstreamStatus', { form: {} }));
+});
+
+test.beforeEach(async ({ page }) => {
+  await login(page);
+  messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  await cleanup(page);
+  await setMonitorSetting(root, originalMonitor.mail ?? '', 'false');
+  await saveMail(root, { ...MAIL_BASE, mail_pass: SECRET });
+});
+
+test.afterAll(async ({ browser }) => {
+  const page = await browser.newPage();
+  await login(page);
+  await cleanup(page);
+  await page.close();
+  await setMonitorSetting(root, originalMonitor.mail ?? '', originalMonitor.upstreamMonitor ?? 'false');
+  // 盡力還原：六欄還原原值；密碼 API 不回明文，只能留空保留
+  await saveMail(root, {
+    mail_host: originalMail.mail_host ?? '', mail_port: originalMail.mail_port ?? '', mail_from: originalMail.mail_from ?? '',
+    mail_user: originalMail.mail_user ?? '', mail_ssl: originalMail.mail_ssl ?? 'true', mail_interval: originalMail.mail_interval ?? '',
+    mail_pass: '',
+  });
+  await root.dispose();
+});
+
+test('pageData lists structured servers', async ({ page }) => {
+  const name = PREFIX + 'pagedata';
+  await createUpstream(page, name, [
+    { server: '10.0.0.1', port: 80, weight: 2, failTimeout: 10, maxFails: 3, maxConns: 5, param: 'backup' },
+    { server: '::1', port: 8080 },
+  ]);
+
+  const res = await page.request.get(`${url}/pageData?curr=1&keywords=${encodeURIComponent('pagedata')}`);
+  const text = await res.text();
+  expect(text).not.toContain('serverStr');
+  const body = JSON.parse(text);
+  expect(body.success, text).toBe(true);
+  const obj = body.obj;
+
+  expect(obj.count).toBeGreaterThanOrEqual(1);
+  expect(typeof obj.upstreamMonitor).toBe('boolean');
+  const row = obj.records.find(item => item.name === name);
+  expect(row).toBeTruthy();
+  expect(row.servers.length).toBe(2);
+  // 序列化器不輸出 null 欄位：填滿的那台每個鍵都在，空欄位的那台缺鍵視同 null
+  const [full, sparse] = row.servers;
+  for (const key of ['server', 'port', 'weight', 'failTimeout', 'maxFails', 'maxConns', 'status', 'param', 'monitorStatus']) {
+    expect(full, key).toHaveProperty(key);
+  }
+  expect(full).toMatchObject({ server: '10.0.0.1', port: 80, weight: 2, failTimeout: 10, maxFails: 3, maxConns: 5, param: 'backup' });
+  for (const key of ['server', 'port', 'status', 'monitorStatus']) expect(sparse, key).toHaveProperty(key);
+  for (const key of ['weight', 'failTimeout', 'maxFails', 'maxConns']) expect(sparse[key] ?? null, key).toBeNull();
+  expect(row.servers.map(server => server.server)).toEqual(['10.0.0.1', '::1']);
+});
+
+test('legacy descr dialog title uses upstreamStr.descr', async ({ page }) => {
+  const name = PREFIX + 'descr';
+  await createUpstream(page, name, [{ server: '10.0.0.2', port: 81 }]);
+
+  await page.goto(url + '?legacy=1');
+  const row = page.locator('tbody tr').filter({ hasText: name });
+  await row.locator('button.link-button').click();
+
+  const title = page.locator('.layui-layer-title');
+  await expect(title).toHaveText(messages['upstreamStr.descr']);
+  expect(messages['upstreamStr.descr']).toBeTruthy();
+});
+
+// ---------- Vue 頁 ----------
+
+test('loads Vue version by default', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('script[src*="/js/spa/upstream.js"]')).toHaveCount(1);
+  await expect(page.locator('#app .layui-table')).toHaveCount(0);
+  await expect(page.locator('#app h1')).toHaveCount(1);
+  await expect(page.locator('#app h1')).toHaveText(messages['menuStr.upstream']);
+  await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText([messages['commonStr.home'], messages['menuStr.upstream']]);
+  const bar = toolbar(page);
+  for (const key of ['upstreamStr.addBlock', 'upstreamStr.add', 'upstreamStr.upstreamMonitor', 'commonStr.delAll', 'commonStr.search']) {
+    await expect(button(bar, key)).toBeVisible();
+  }
+  await expect(page.locator('#upstream-keywords')).toHaveAttribute('aria-label', messages['commonStr.search']);
+  expect(await headerTexts(page)).toEqual(expect.arrayContaining([
+    messages['upstreamStr.proxyType'], messages['commonStr.name'], messages['commonStr.descr'], messages['upstreamStr.strategy'],
+    messages['upstreamStr.server'], messages['commonStr.operation'],
+  ]));
+});
+
+test('legacy=1 shows old page', async ({ page }) => {
+  await page.goto(url + '?legacy=1');
+  await expect(page.locator('#windowDiv')).toHaveCount(1);
+  await expect(page.locator('.layui-table').first()).toBeVisible();
+  await expect(page.locator('#app')).toHaveCount(0);
+});
+
+for (const [name, pattern, response] of [
+  ['bundle 404', '**/js/spa/upstream.js*', { status: 404, body: '' }],
+  ['bundle runtime error', '**/js/spa/upstream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+]) {
+  test('falls back on ' + name, async ({ page }) => {
+    await page.route(pattern, route => route.fulfill(response));
+    await page.goto(url);
+    await legacy(page);
+  });
+}
+
+test('pageData 500 shows error and reload recovers', async ({ page }) => {
+  const pattern = '**/adminPage/upstream/pageData*';
+  await page.route(pattern, route => route.fulfill({ status: 500 }));
+  await page.goto(url);
+  await expect(page.locator('#app .ant-alert-error')).toContainText(messages['spaStr.loadFailed']);
+  await expect(page.locator('#app .ant-table')).toHaveCount(0);
+  await page.unroute(pattern);
+  await button(page, 'spaStr.reload').click();
+  await expect(page.locator('#app .ant-alert-error')).toHaveCount(0);
+  await expect(page.locator('#app .ant-table')).toBeVisible();
+});
+
+test('session expired redirects to login', async ({ page, context }) => {
+  const name = PREFIX + 'session';
+  await createUpstream(page, name, [{ server: '10.0.0.3', port: 80 }]);
+  await open(page);
+  await expect(rowOf(page, name)).toBeVisible();
+  await context.clearCookies();
+  await openEdit(page, name);
+  await expect(page).toHaveURL(/adminPage\/login/);
+  await login(page);
+});
+
+test('paging search and order match legacy', async ({ page }) => {
+  for (let i = 1; i <= 12; i++) await createUpstream(page, PREFIX + 'pg-' + String(i).padStart(2, '0'), [{ server: '10.1.0.' + i, port: 80 }]);
+  const legacy1 = await legacyNames(page, 'curr=1&limit=10');
+  const legacy2 = await legacyNames(page, 'curr=2&limit=10');
+  const matched = await legacyNames(page, 'curr=1&limit=10&keywords=' + encodeURIComponent(PREFIX + 'pg-1'));
+  await open(page, { limit: 10 });
+  await expect(rows(page)).toHaveCount(10);
+  expect(await names(page)).toEqual(legacy1);
+  await page.locator('#app .ant-pagination-item-2').click();
+  await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('2');
+  await expect.poll(() => names(page)).toEqual(legacy2);
+
+  let requests = 0;
+  page.on('request', r => { if (r.url().includes('/adminPage/upstream/pageData')) requests++; });
+  const before = await names(page);
+  await page.locator('#upstream-keywords').fill(PREFIX + 'pg-1');
+  await page.locator('#upstream-keywords').press('Enter');
+  await page.waitForTimeout(500);
+  expect(requests).toBe(0);
+  expect(await names(page)).toEqual(before);
+  await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('2');
+
+  await button(toolbar(page), 'commonStr.search').click();
+  await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('1');
+  await expect.poll(() => names(page)).toEqual(matched);
+  expect(matched).toHaveLength(3);
+  expect(matched.every(n => n.startsWith(PREFIX + 'pg-1'))).toBe(true);
+  expect(requests).toBe(1);
+});
+
+test('columns show servers literally', async ({ page }) => {
+  const name = PREFIX + 'col<b>x</b>';
+  await createUpstream(page, name, [{ server: '1.2.3.4', port: 80, weight: 1 }, { server: '::1', port: 80 }]);
+  await open(page);
+  const row = rowOf(page, name);
+  await expect(row).toContainText('1.2.3.4:80 weight=');
+  await expect(row).toContainText('[::1]:80');
+  await expect(row).not.toContainText('undefined');
+  await expect(page.locator('#app b')).toHaveCount(0);
+  expect(await headerTexts(page)).not.toContain(messages['upstreamStr.mailNotice']);
+  await expect(row.locator('.ant-switch')).toHaveCount(0);
+
+  await setMonitorSetting(root, 'x@e561.test', 'true');
+  await open(page);
+  expect(await headerTexts(page)).toContain(messages['upstreamStr.mailNotice']);
+  const status = new RegExp([messages['upstreamStr.gray'], messages['upstreamStr.green'], messages['upstreamStr.red']].map(escapeRe).join('|'));
+  const lines = rowOf(page, name).locator('.upstream-server');
+  await expect(lines).toHaveCount(2);
+  for (let i = 0; i < 2; i++) await expect(lines.nth(i)).toContainText(status);
+  await expect(rowOf(page, name).locator('.ant-switch')).toHaveCount(1);
+});
+
+test('mail notice switch persists and reverts on failure', async ({ page }) => {
+  const name = PREFIX + 'switch';
+  const blockName = PREFIX + 'switch-block';
+  await createUpstream(page, name, [{ server: '10.0.0.4', port: 80 }]);
+  await createBlock(page, blockName);
+  await setMonitorSetting(root, 'x@e561.test', 'true');
+  await open(page);
+  const sw = () => rowOf(page, name).locator('.ant-switch');
+  await expect(sw()).toHaveAttribute('aria-checked', 'false');
+  const saved = page.waitForResponse(r => r.url().includes('/adminPage/upstream/setMonitor') && r.ok());
+  await sw().click();
+  await saved;
+  await expect(sw()).toHaveAttribute('aria-checked', 'true');
+  await open(page);
+  await expect(sw()).toHaveAttribute('aria-checked', 'true');
+
+  await page.route('**/adminPage/upstream/setMonitor*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg: 'e561-switch-fail' }) }));
+  await sw().click();
+  await expect(toast(page, 'e561-switch-fail')).toBeVisible();
+  await expect(sw()).toHaveAttribute('aria-checked', 'true');
+  await page.unroute('**/adminPage/upstream/setMonitor*');
+
+  await expect(rowOf(page, blockName).locator('.ant-switch')).toHaveClass(/ant-switch-disabled/);
+  await expect(rowOf(page, blockName)).toContainText(messages['blockEditorStr.monitor']);
+});
+
+test('preview shows config', async ({ page }) => {
+  const name = PREFIX + 'preview';
+  await createUpstream(page, name, [{ server: '10.0.0.5', port: 80 }]);
+  await open(page);
+  await button(actions(page, name), 'commonStr.preview').click();
+  const modal = dialog(page, 'commonStr.preview');
+  await expect(modal.locator('textarea')).toHaveAttribute('readonly', /.*/);
+  await expect.poll(() => modal.locator('textarea').inputValue()).toContain('upstream ' + name);
+  await button(footer(modal), 'commonStr.close').click();
+  await expect(modal).toBeHidden();
+});
+
+test('order up and down', async ({ page }) => {
+  const a = PREFIX + 'ord-a';
+  const b = PREFIX + 'ord-b';
+  await createUpstream(page, a, [{ server: '10.0.0.6', port: 80 }]);
+  await createUpstream(page, b, [{ server: '10.0.0.7', port: 80 }]);
+  await open(page);
+  const mine = async () => (await names(page)).filter(n => n === a || n === b);
+  const [first, second] = await mine();
+
+  let reload = listed(page);
+  await button(actions(page, second), 'commonStr.up').click();
+  await reload;
+  await expect.poll(mine).toEqual([second, first]);
+
+  reload = listed(page);
+  await button(actions(page, second), 'commonStr.down').click();
+  await reload;
+  await expect.poll(mine).toEqual([first, second]);
+  const vue = await names(page);
+  expect(await legacyNames(page, 'curr=1&limit=100')).toEqual(vue);
+});
+
+test('delete in use shows TCP 15529', async ({ page }) => {
+  const up = await createBlock(page, PREFIX + 'stream-up', 'server 127.0.0.1:18529;', 1);
+  let serverId = null;
+  try {
+    serverId = await createStreamServer(page, up.id, '15529');
+    await open(page);
+    await button(actions(page, PREFIX + 'stream-up'), 'commonStr.del').click();
+    await confirmBox(page).locator('.ant-btn-primary').click();
+    await expect(page.locator('.ant-message')).toContainText(messages['upstreamStr.inUse']);
+    await expect(page.locator('.ant-message')).toContainText('TCP 15529');
+    await open(page);
+    await expect(rowOf(page, PREFIX + 'stream-up')).toHaveCount(1);
+  } finally {
+    if (serverId) await csrfPost(page, '/adminPage/server/del', { form: { id: serverId } });
+  }
+});
+
+test('delete and batch delete', async ({ page }) => {
+  for (let i = 1; i <= 11; i++) await createUpstream(page, PREFIX + 'del-' + String(i).padStart(2, '0'), [{ server: '10.2.0.' + i, port: 80 }]);
+  await open(page, { limit: 10 });
+  await button(toolbar(page), 'commonStr.delAll').click();
+  await expect(toast(page, messages['commonStr.unselected'])).toBeVisible();
+  await expect(confirmBox(page)).toHaveCount(0);
+
+  await page.locator('#upstream-keywords').fill(PREFIX + 'del-');
+  await button(toolbar(page), 'commonStr.search').click();
+  await expect(rows(page)).toHaveCount(10);
+  await page.locator('#app .ant-pagination-item-2').click();
+  await expect(rows(page)).toHaveCount(1);
+  const last = (await names(page))[0];
+  await button(actions(page, last), 'commonStr.del').click();
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('1');
+  await expect(rows(page)).toHaveCount(10);
+  await expect(rowOf(page, last)).toHaveCount(0);
+
+  await rows(page).nth(0).locator('input[type=checkbox]').check();
+  await rows(page).nth(1).locator('input[type=checkbox]').check();
+  await button(toolbar(page), 'commonStr.delAll').click();
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(rows(page)).toHaveCount(8);
+  expect((await pageData(page)).records.filter(row => row.name.startsWith(PREFIX + 'del-'))).toHaveLength(8);
+});
+
+test('descr dialog title and multiline', async ({ page }) => {
+  const name = PREFIX + 'descr-vue';
+  await createUpstream(page, name, [{ server: '10.0.0.8', port: 80 }]);
+  await open(page);
+  await rowOf(page, name).locator('.descr-button').click();
+  const modal = dialog(page, 'upstreamStr.descr');
+  await expect(modal).toBeVisible();
+  await modal.locator('textarea').fill('line one\n<i>two</i>');
+  await okButton(footer(modal)).click();
+  await expect(modal).toBeHidden();
+  const descr = rowOf(page, name).locator('.upstream-descr');
+  await expect(descr).toHaveText('line one\n<i>two</i>');
+  expect(await descr.evaluate(el => el.innerText.split('\n').length)).toBe(2);
+  await expect(page.locator('#app i')).toHaveCount(0);
+});
+
+test('block editor add with title conflict, preview, error caret and save', async ({ page }) => {
+  await open(page);
+  await button(toolbar(page), 'upstreamStr.addBlock').click();
+  await expect(page.locator('#blockHeader')).toBeVisible();
+  const context = page.locator('.ant-select').filter({ has: page.locator('#blockContext') });
+  await expect(context).not.toHaveClass(/ant-select-disabled/);
+  await context.locator('.ant-select-selector').click();
+  await expect(page.locator('.ant-select-dropdown:visible .ant-select-item-option')).toHaveText(['HTTP', 'TCP/UDP']);
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'TCP/UDP' }).click();
+  await expect(context.locator('.ant-select-selection-item')).toHaveText('TCP/UDP');
+  await pick(page, 'blockContext', 'HTTP');
+
+  await page.locator('#blockHeader').fill(PREFIX + 'a');
+  await page.locator('#blockBody').fill(`upstream ${PREFIX}b { server 1.1.1.1:80; }`);
+  await page.locator('#blockParse').click();
+  await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['blockEditorStr.titleConflict']);
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(page.locator('#blockHeader')).toHaveValue(PREFIX + 'b');
+
+  let dialogs = 0;
+  page.on('dialog', d => { dialogs++; void d.dismiss(); });
+  await page.locator('#blockBody').fill('# <img src=x onerror=alert(1)>\nserver 1.1.1.1:80;');
+  await page.locator('#blockPreview').click();
+  await expect(page.locator('#blockOutput')).toContainText('<img src=x onerror=alert(1)>');
+  expect(dialogs).toBe(0);
+
+  const bad = 'server 1.1.1.1:80;\nserver 2.2.2.2:80;\n}';
+  await page.locator('#blockBody').fill(bad);
+  await page.locator('#blockSave').click();
+  await expect(page.locator('#blockError')).toBeVisible();
+  await expect(page.locator('#blockError')).not.toBeEmpty();
+  const lineStart = 'server 1.1.1.1:80;\nserver 2.2.2.2:80;\n'.length;
+  await expect.poll(() => page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeGreaterThanOrEqual(lineStart);
+  expect(await page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeLessThanOrEqual(bad.length);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('#blockSave').scrollIntoViewIfNeeded();
+  const box = await page.locator('#blockSave').boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(1280);
+  expect(box.y + box.height).toBeLessThanOrEqual(800);
+
+  await page.locator('#blockBody').fill('server 1.1.1.1:80;');
+  const reload = listed(page);
+  await page.locator('#blockSave').click();
+  await reload;
+  await expect(page.locator('#blockSave')).toBeHidden();
+  await expect(rowOf(page, PREFIX + 'b')).toContainText(messages['blockEditorStr.monitor']);
+});
+
+test('edit block row shows monitor note', async ({ page }) => {
+  await createBlock(page, PREFIX + 'blk-edit', 'server 127.0.0.1:18562;');
+  await open(page);
+  await openEdit(page, PREFIX + 'blk-edit');
+  await expect(page.locator('#blockHeader')).toHaveValue(PREFIX + 'blk-edit');
+  await expect(page.locator('#blockBody')).toHaveValue('server 127.0.0.1:18562;');
+  await expect(page.locator('#blockMonitorNote')).toHaveText(messages['blockEditorStr.monitor']);
+  await expect(page.locator('#name')).toHaveCount(0);
+});
+
+test('clone block upstream', async ({ page }) => {
+  await createBlock(page, PREFIX + 'blk-src', 'server 127.0.0.1:18563;');
+  await open(page);
+  const before = await rows(page).count();
+  await button(actions(page, PREFIX + 'blk-src'), 'commonStr.clone').click();
+  await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['serverStr.confirmClone']);
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(page.locator('#blockHeader')).toHaveValue('');
+  await expect(page.locator('#blockBody')).toHaveValue('server 127.0.0.1:18563;');
+  await page.locator('#blockHeader').fill(PREFIX + 'blk-copy');
+  const reload = listed(page);
+  await page.locator('#blockSave').click();
+  await reload;
+  await expect(rows(page)).toHaveCount(before + 1);
+  await expect(rowOf(page, PREFIX + 'blk-copy')).toHaveCount(1);
+  await expect(rowOf(page, PREFIX + 'blk-src')).toHaveCount(1);
+});
+
+test('monitor settings load save and failure', async ({ page }) => {
+  await setMonitorSetting(root, 'old@e561.test', 'false');
+  await open(page);
+  let modal = await openMonitor(page);
+  await expect(okButton(footer(modal))).toBeVisible();
+  await expect(button(footer(modal), 'commonStr.close')).toBeVisible();
+  await expect(modal.locator('#monitor-mail')).toHaveValue('old@e561.test');
+  await expect(selectOf(modal, 'monitor-switch').locator('.ant-select-selection-item')).toHaveText(messages['commonStr.close']);
+  await modal.locator('#monitor-mail').fill('a@b.c');
+  await pick(page, 'monitor-switch', messages['commonStr.open']);
+  const reload = listed(page);
+  await okButton(footer(modal)).click();
+  await reload;
+  await expect(modal).toBeHidden();
+  await expect.poll(() => headerTexts(page)).toContain(messages['upstreamStr.mailNotice']);
+
+  modal = await openMonitor(page);
+  await expect(modal.locator('#monitor-mail')).toHaveValue('a@b.c');
+  await expect(selectOf(modal, 'monitor-switch').locator('.ant-select-selection-item')).toHaveText(messages['commonStr.open']);
+  await button(footer(modal), 'commonStr.close').click();
+  await expect(modal).toBeHidden();
+
+  await page.route('**/adminPage/upstream/upstreamStatus*', route => route.fulfill({ status: 500, body: '' }));
+  await button(toolbar(page), 'upstreamStr.upstreamMonitor').click();
+  await expect(toast(page, messages['commonStr.errorInfo'])).toBeVisible();
+  await expect(dialog(page, 'upstreamStr.upstreamMonitor')).toHaveCount(0);
+});
+
+test('test mail validates and reports', async ({ page, browser }) => {
+  test.setTimeout(120000);
+  await open(page);
+  let testMails = 0;
+  page.on('request', r => { if (r.url().includes('/adminPage/admin/testMail')) testMails++; });
+  let modal = await openMonitor(page);
+  await modal.locator('#monitor-mail').fill('abc');
+  await button(modal, 'remoteStr.testMail').click();
+  await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['remoteStr.testSend']);
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(toast(page, messages['remoteStr.emailTips'])).toBeVisible();
+  expect(testMails).toBe(0);
+
+  // SMTP 指向本機立即拒絕連線的埠（不碰外網、不會卡住）：後端回錯誤訊息
+  await saveMail(root, { ...MAIL_BASE, mail_host: '127.0.0.1', mail_port: '1', mail_pass: '' });
+  await modal.locator('#monitor-mail').fill('a@b.c');
+  await button(modal, 'remoteStr.testMail').click();
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await expect(toast(page, messages['commonStr.error'])).toBeVisible({ timeout: 60000 });
+  expect(testMails).toBe(1);
+
+  await withLimited(browser, async (limited) => {
+    await button(toolbar(limited), 'upstreamStr.upstreamMonitor').click();
+    modal = dialog(limited, 'upstreamStr.upstreamMonitor');
+    await expect(modal).toBeVisible();
+    await modal.locator('#monitor-mail').fill('a@b.c');
+    await button(modal, 'remoteStr.testMail').click();
+    await confirmBox(limited).locator('.ant-btn-primary').click();
+    await expect(toast(limited, messages['loginStr.notPermission'])).toBeVisible();
+  });
+});
+
+test('smtp settings for super admin only', async ({ page, browser }) => {
+  await open(page);
+  let modal = await openSmtp(page);
+  await expect(okButton(footer(modal))).toBeVisible();
+  await expect(button(footer(modal), 'commonStr.close')).toBeVisible();
+  for (const key of ['mail_host', 'mail_port', 'mail_from', 'mail_user']) await expect(modal.locator('#' + key)).toHaveValue(MAIL_BASE[key]);
+  await expect(modal.locator('#mail_interval')).toHaveValue(MAIL_BASE.mail_interval);
+  await expect(selectOf(modal, 'mail_ssl').locator('.ant-select-selection-item')).toHaveText(messages['commonStr.close']);
+  await expect(modal.locator('#mail_pass')).toHaveValue('');
+  await expect(modal).toContainText(messages['mailStr.passSet']);
+  await expect(modal).not.toContainText(messages['mailStr.passUnset']);
+
+  await modal.locator('#mail_host').fill('');
+  await okButton(footer(modal)).click();
+  await expect(toast(page, messages['mailStr.noFill'])).toBeVisible();
+  await expect(modal).toBeVisible();
+  await modal.locator('#mail_host').fill(MAIL_BASE.mail_host);
+  await modal.locator('#mail_port').fill('2727');
+  await okButton(footer(modal)).click();
+  await expect(modal).toBeHidden();
+  expect((await getMail(root)).mail_port).toBe('2727');
+  await button(dialog(page, 'upstreamStr.upstreamMonitor'), 'remoteStr.setSmtp').click();
+  modal = dialog(page, 'remoteStr.setSmtp');
+  await expect(modal.locator('#mail_port')).toHaveValue('2727');
+
+  await page.route('**/adminPage/admin/updateMailSetting*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg: 'e561-smtp-fail' }) }));
+  await okButton(footer(modal)).click();
+  await expect(toast(page, 'e561-smtp-fail')).toBeVisible();
+  await expect(modal).toBeVisible();
+  await page.unroute('**/adminPage/admin/updateMailSetting*');
+
+  await withLimited(browser, async (limited) => {
+    await button(toolbar(limited), 'upstreamStr.upstreamMonitor').click();
+    const monitor = dialog(limited, 'upstreamStr.upstreamMonitor');
+    await expect(monitor).toBeVisible();
+    await button(monitor, 'remoteStr.setSmtp').click();
+    await expect(toast(limited, messages['loginStr.notPermission'])).toBeVisible();
+    await expect(limited.locator('#mail_host')).toHaveCount(0);
+  });
+});
+
+test('smtp password mask in Vue', async ({ page }) => {
+  await open(page);
+  const loaded = page.waitForResponse(r => r.url().includes('/adminPage/admin/getMailSetting'));
+  let modal = await openSmtp(page);
+  const text = await (await loaded).text();
+  expect(text).not.toContain(SECRET);
+  expect(JSON.parse(text).obj).not.toHaveProperty('mail_pass');
+  await expect(modal.locator('#mail_pass')).toHaveValue('');
+  await expect(modal).toContainText(messages['mailStr.passSet']);
+  await modal.locator('#mail_port').fill('2828');
+  await okButton(footer(modal)).click();
+  await expect(modal).toBeHidden();
+  let after = await getMail(root);
+  expect(after.mail_port).toBe('2828');
+  expect(after.mail_passSet).toBe(true);
+
+  await button(dialog(page, 'upstreamStr.upstreamMonitor'), 'remoteStr.setSmtp').click();
+  modal = dialog(page, 'remoteStr.setSmtp');
+  await expect(modal.locator('#mail_pass')).toHaveValue('');
+  await modal.locator('#mail_pass').fill('e561-new-secret');
+  const saved = page.waitForResponse(r => r.url().includes('/adminPage/admin/updateMailSetting'));
+  await okButton(footer(modal)).click();
+  expect((await (await saved).json()).success).toBe(true);
+  await expect(modal).toBeHidden();
+  after = await getMail(root);
+  expect(after.mail_passSet).toBe(true);
+});
+
+test('english labels', async ({ page }) => {
+  const name = PREFIX + 'en';
+  await createUpstream(page, name, [{ server: '10.0.0.9', port: 80 }]);
+  try {
+    await json(await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'en_US' } }));
+    messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    await open(page);
+    // 只看本檔自己的 fixture，不受其他 spec 留下的中文資料影響
+    await page.locator('#upstream-keywords').fill(name);
+    await page.locator('#upstream-keywords').press('Enter');
+    await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toHaveCount(1);
+    await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toContainText(name);
+    expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+
+    await button(toolbar(page), 'upstreamStr.addBlock').click();
+    const editor = dialog(page, 'blockEditorStr.title');
+    await expect(editor).toBeVisible();
+    expect(await editor.textContent()).not.toMatch(CJK);
+    await page.locator('#blockClose').click();
+    await expect(editor).toBeHidden();
+
+    const monitor = await openMonitor(page);
+    expect(await monitor.textContent()).not.toMatch(CJK);
+    await button(monitor, 'remoteStr.setSmtp').click();
+    const smtp = dialog(page, 'remoteStr.setSmtp');
+    await expect(smtp.locator('#mail_host')).toBeVisible();
+    expect(await smtp.textContent()).not.toMatch(CJK);
+    await button(footer(smtp), 'commonStr.close').click();
+    await button(footer(monitor), 'commonStr.close').click();
+    await expect(monitor).toBeHidden();
+
+    await page.route('**/adminPage/upstream/del*', route => route.abort());
+    await rowOf(page, name).locator('input[type=checkbox]').check();
+    await button(toolbar(page), 'commonStr.delAll').click();
+    expect(await confirmBox(page).textContent()).not.toMatch(CJK);
+    await confirmBox(page).locator('.ant-btn-primary').click();
+    await expect(toast(page, messages['commonStr.requestFailed'])).toBeVisible();
+    expect(messages['commonStr.requestFailed']).not.toMatch(CJK);
+  } finally {
+    await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  }
+});
+
+// ---------- 舊表單（UpstreamFormModal） ----------
+
+test('legacy form add validations', async ({ page }) => {
+  const ext = PREFIX + 'with-ext';
+  await createUpstream(page, ext, [{ server: '10.3.0.1', port: 80 }], {}, [{ name: 'keepalive', value: '8', position: 0 }]);
+  await open(page);
+  await openEdit(page, ext);
+  let form = dialog(page, 'commonStr.edit');
+  await expect(form.locator('#name')).toHaveValue(ext);
+  await expect(serverRows(form)).toHaveCount(1);
+  await button(footer(form), 'commonStr.close').click();
+  await expect(form).toBeHidden();
+
+  await button(toolbar(page), 'upstreamStr.add').click();
+  form = dialog(page, 'upstreamStr.add');
+  await expect(form).toBeVisible();
+  await expect(form.locator('#name')).toHaveValue('');
+  await expect(serverRows(form)).toHaveCount(0);
+  await expect(form.locator('#convertBlock')).toHaveCount(0);
+  await button(form, 'upstreamStr.extParam').click();
+  const extModal = dialog(page, 'upstreamStr.extParam');
+  await expect(extModal.locator('tbody tr.ant-table-row')).toHaveCount(0);
+  await button(footer(extModal), 'commonStr.close').click();
+  await expect(extModal).toBeHidden();
+
+  await button(footer(form), 'commonStr.submit').click();
+  await expect(toast(page, messages['upstreamStr.noName'])).toBeVisible();
+  const name = PREFIX + 'legacy-new';
+  await form.locator('#name').fill(name);
+  await button(form, 'upstreamStr.addServer').click();
+  await serverRows(form).nth(0).getByLabel('ip').fill('10.3.0.2');
+  await button(footer(form), 'commonStr.submit').click();
+  await expect(toast(page, messages['upstreamStr.noFill'])).toBeVisible();
+  await button(serverRows(form).nth(0), 'commonStr.del').click();
+  await expect(serverRows(form)).toHaveCount(0);
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  await expect(rowOf(page, name)).toHaveCount(1);
+
+  await button(toolbar(page), 'upstreamStr.add').click();
+  form = dialog(page, 'upstreamStr.add');
+  await expect(form.locator('#upstream-tactics')).toBeVisible();
+  await pick(page, 'upstream-proxy-type', 'TCP/UDP');
+  await expect(form.locator('#upstream-tactics')).toHaveCount(0);
+  await form.locator('#name').fill(name);
+  await button(footer(form), 'commonStr.submit').click();
+  await expect(toast(page, messages['upstreamStr.sameName'])).toBeVisible();
+  await expect(form).toBeVisible();
+});
+
+test('legacy edit updates weight', async ({ page }) => {
+  const name = PREFIX + 'weight';
+  await createUpstream(page, name, [{ server: '10.3.0.3', port: 80, weight: 1 }]);
+  await open(page);
+  await openEdit(page, name);
+  const form = dialog(page, 'commonStr.edit');
+  const weight = serverRows(form).nth(0).getByLabel(messages['upstreamStr.weight'], { exact: true });
+  await expect(weight).toHaveValue('1');
+  await weight.fill('5');
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  await expect(rowOf(page, name)).toContainText('10.3.0.3:80 weight=5');
+});
+
+test('convert to block', async ({ page }) => {
+  const name = PREFIX + 'convert';
+  await createUpstream(page, name, [{ server: '10.3.0.4', port: 8089 }]);
+  await open(page);
+  await openEdit(page, name);
+  await page.locator('#convertBlock').click();
+  await expect(page.locator('#blockSnapshot')).toBeVisible();
+  expect(await page.locator('#blockBody').inputValue()).toContain('10.3.0.4:8089');
+  await page.locator('#blockSave').click();
+  await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['blockEditorStr.confirmConvert']);
+  const reload = listed(page);
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  await reload;
+  await expect(page.locator('#blockSave')).toBeHidden();
+  await expect(rowOf(page, name)).toContainText(messages['blockEditorStr.monitor']);
+  expect((await pageData(page)).records.find(row => row.name === name).configMode).toBe('block');
+});
+
+test('type change in use is rejected', async ({ page }) => {
+  const name = PREFIX + 'stream-legacy';
+  const up = await createUpstream(page, name, [{ server: '127.0.0.1', port: 18530 }], { proxyType: 1 });
+  let serverId = null;
+  try {
+    serverId = await createStreamServer(page, up.id, '15530');
+    await open(page);
+    await openEdit(page, name);
+    const form = dialog(page, 'commonStr.edit');
+    await expect(form.locator('#name')).toHaveValue(name);
+    await pick(page, 'upstream-proxy-type', 'http/https');
+    await button(footer(form), 'commonStr.submit').click();
+    await expect(toast(page, messages['upstreamStr.inUseTypeChange'])).toBeVisible();
+    await expect(toast(page, messages['upstreamStr.inUseTypeChange'])).toContainText('TCP 15530');
+    await expect(form).toBeVisible();
+    expect((await detail(page, up.id)).upstream.proxyType).toBe(1);
+  } finally {
+    if (serverId) await csrfPost(page, '/adminPage/server/del', { form: { id: serverId } });
+  }
+});
+
+test('legacy overwrite of block row is blocked', async ({ page }) => {
+  const block = await createBlock(page, PREFIX + 'blk-guard');
+  const res = await (await csrfPost(page, url + '/addOver', { form: {
+    upstreamJson: JSON.stringify({ id: block.id, name: PREFIX + 'blk-guard', proxyType: 0, tactics: '' }),
+    upstreamParamJson: '[]',
+    upstreamServerJson: JSON.stringify([{ server: '10.3.0.5', port: 80, enable: 1, status: 'none' }]),
+  } })).json();
+  expect(res.success).toBe(false);
+  expect(res.msg).toBe(messages['blockEditorStr.legacyOverwriteBlocked']);
+  expect((await detail(page, block.id)).upstream.configMode).toBe('block');
+});
+
+test('clone legacy upstream', async ({ page }) => {
+  const name = PREFIX + 'cl-src';
+  await createUpstream(page, name, [{ server: '10.3.0.6', port: 80 }]);
+  await open(page);
+  await button(actions(page, name), 'commonStr.clone').click();
+  await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['serverStr.confirmClone']);
+  await confirmBox(page).locator('.ant-btn-primary').click();
+  const form = dialog(page, 'upstreamStr.add');
+  await expect(form.locator('#name')).toHaveValue(name);
+  await expect(serverRows(form)).toHaveCount(1);
+  await expect(serverRows(form).nth(0).getByLabel('ip')).toHaveValue('10.3.0.6');
+  await expect(form.locator('#convertBlock')).toHaveCount(0);
+  await form.locator('#name').fill(PREFIX + 'cl-copy');
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  await expect(rowOf(page, PREFIX + 'cl-copy')).toContainText('10.3.0.6:80');
+  await expect(rowOf(page, name)).toContainText('10.3.0.6:80');
+});
+
+test('batch add appends enabled servers', async ({ page }) => {
+  const name = PREFIX + 'batch';
+  await createUpstream(page, name, [{ server: '10.0.0.1', port: 80 }]);
+  await open(page);
+  await openEdit(page, name);
+  const form = dialog(page, 'commonStr.edit');
+  await expect(serverRows(form)).toHaveCount(1);
+  await button(form, 'upstreamStr.addServerBatch').click();
+  const batch = dialog(page, 'upstreamStr.addServerBatch');
+  await expect(batch).toBeVisible();
+  await expect(batch.locator('#batch-ip')).toHaveAttribute('placeholder', messages['upstreamStr.example']);
+  await expect(okButton(footer(batch))).toBeVisible();
+  await expect(button(footer(batch), 'commonStr.close')).toBeVisible();
+  await expect(batch.getByRole('button', { name: label('commonStr.submit') })).toHaveCount(0);
+  await batch.locator('#batch-ip').fill(' 10.0.0.2:81, 10.0.0.3:82 ');
+  await okButton(footer(batch)).click();
+  await expect(batch).toBeHidden();
+  await expect(serverRows(form)).toHaveCount(3);
+  for (let i = 0; i < 3; i++) await expect(serverRows(form).nth(i).locator('.ant-switch')).toHaveAttribute('aria-checked', 'true');
+  await expect(serverRows(form).nth(1).getByLabel('ip')).toHaveValue('10.0.0.2');
+  await expect(serverRows(form).nth(2).getByLabel(messages['upstreamStr.port'], { exact: true })).toHaveValue('82');
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+
+  await openEdit(page, name);
+  const again = dialog(page, 'commonStr.edit');
+  await expect(serverRows(again)).toHaveCount(3);
+  for (let i = 0; i < 3; i++) await expect(serverRows(again).nth(i).locator('.ant-switch')).toHaveAttribute('aria-checked', 'true');
+  expect(await serverRows(again).getByLabel('ip').evaluateAll(els => els.map(el => el.value))).toEqual(['10.0.0.1', '10.0.0.2', '10.0.0.3']);
+});
+
+test('ext params with templates', async ({ page }) => {
+  const tplName = TPL_PREFIX + 'T';
+  await json(await csrfPost(page, '/adminPage/template/addOver', { form: {
+    id: '', name: tplName, groupName: 'upstream_ext', def: '', paramJson: JSON.stringify([{ name: 'keepalive_timeout', value: '61s' }]),
+  } }));
+  const name = PREFIX + 'ext';
+  await createUpstream(page, name, [{ server: '10.3.0.7', port: 80 }]);
+  await open(page);
+
+  async function editParams(form) {
+    await button(form, 'upstreamStr.extParam').click();
+    const ext = dialog(page, 'upstreamStr.extParam');
+    await expect(ext).toBeVisible();
+    return ext;
+  }
+  const paramRows = ext => ext.locator('tbody tr.ant-table-row');
+  async function choose(ext, key) {
+    await button(ext, key).click();
+    const picker = dialog(page, 'templatePickerStr.title');
+    await expect(picker).toBeVisible();
+    await picker.getByRole('option', { name: tplName, exact: true }).click();
+    await okButton(footer(picker)).click();
+    await expect(picker).toBeHidden();
+  }
+  async function build(ext) {
+    await button(ext, 'upstreamStr.addParam').click();
+    await paramRows(ext).nth(0).getByLabel(messages['commonStr.name'], { exact: true }).fill('keepalive');
+    await paramRows(ext).nth(0).getByLabel(messages['commonStr.value'], { exact: true }).fill('16');
+    await choose(ext, 'upstreamStr.selectTemplate');
+    await expect(paramRows(ext)).toHaveCount(2);
+    await expect(paramRows(ext).nth(1)).toContainText(messages['templateStr.template']);
+    await expect(paramRows(ext).nth(1)).toContainText(tplName);
+    await choose(ext, 'upstreamStr.selectTemplateAsParam');
+    await expect(paramRows(ext)).toHaveCount(3);
+    await expect(paramRows(ext).nth(2).getByLabel(messages['commonStr.name'], { exact: true })).toHaveValue('keepalive_timeout');
+    await button(paramRows(ext).nth(1), 'commonStr.up').click();
+    await expect(paramRows(ext).nth(0).locator('.param-template-ref')).toContainText(tplName);
+    await button(footer(ext), 'commonStr.submit').click();
+    await expect(ext).toBeHidden();
+  }
+
+  await openEdit(page, name);
+  let form = dialog(page, 'commonStr.edit');
+  await build(await editParams(form));
+  // 不送表單直接關閉 → 不保存
+  await button(footer(form), 'commonStr.close').click();
+  await expect(form).toBeHidden();
+  await openEdit(page, name);
+  form = dialog(page, 'commonStr.edit');
+  let ext = await editParams(form);
+  await expect(paramRows(ext)).toHaveCount(0);
+  await button(footer(ext), 'commonStr.close').click();
+
+  await build(await editParams(form));
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+
+  await openEdit(page, name);
+  form = dialog(page, 'commonStr.edit');
+  ext = await editParams(form);
+  await expect(paramRows(ext)).toHaveCount(3);
+  await expect(paramRows(ext).nth(0).locator('.param-template-ref')).toContainText(tplName);
+  await expect(paramRows(ext).nth(1).getByLabel(messages['commonStr.name'], { exact: true })).toHaveValue('keepalive');
+  await expect(paramRows(ext).nth(1).getByLabel(messages['commonStr.value'], { exact: true })).toHaveValue('16');
+  await expect(paramRows(ext).nth(2).getByLabel(messages['commonStr.name'], { exact: true })).toHaveValue('keepalive_timeout');
+});
+
+test('english labels in legacy form', async ({ page }) => {
+  try {
+    await json(await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'en_US' } }));
+    messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    await open(page);
+    await button(toolbar(page), 'upstreamStr.add').click();
+    const form = dialog(page, 'upstreamStr.add');
+    await expect(form).toBeVisible();
+    await button(form, 'upstreamStr.addServer').click();
+    expect(await form.textContent()).not.toMatch(CJK);
+    await button(form, 'upstreamStr.addServerBatch').click();
+    const batch = dialog(page, 'upstreamStr.addServerBatch');
+    await expect(batch).toBeVisible();
+    expect(await batch.textContent()).not.toMatch(CJK);
+    expect(await batch.locator('#batch-ip').getAttribute('placeholder')).not.toMatch(CJK);
+    await button(footer(batch), 'commonStr.close').click();
+    await button(form, 'upstreamStr.extParam').click();
+    const ext = dialog(page, 'upstreamStr.extParam');
+    await expect(ext).toBeVisible();
+    await button(ext, 'upstreamStr.addParam').click();
+    expect(await ext.textContent()).not.toMatch(CJK);
+  } finally {
+    await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  }
+});

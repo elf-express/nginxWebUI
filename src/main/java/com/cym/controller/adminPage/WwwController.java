@@ -18,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.model.Www;
+import com.cym.service.UploadTicketService;
 import com.cym.service.WwwService;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
@@ -33,6 +34,8 @@ public class WwwController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	WwwService wwwService;
+	@Inject
+	UploadTicketService uploadTicketService;
 
 	@Mapping("")
 	public ModelAndView index(ModelAndView modelAndView) {
@@ -44,6 +47,10 @@ public class WwwController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(Www www, String dirTemp) {
+		// E-546 D-S5：只接受 main/upload 發出的暫存路徑，否則不解壓、不刪檔
+		if (!uploadTicketService.isValid(dirTemp)) {
+			return renderError(m.get("wwwStr.uploadExpired"));
+		}
 		if (wwwService.hasDir(www.getDir(), www.getId())) {
 			return renderError(m.get("wwwStr.sameDir"));
 		}
@@ -68,6 +75,7 @@ public class WwwController extends BaseController {
 			FileUtil.del(dirTemp);
 			sqlHelper.insertOrUpdate(www);
 
+			uploadTicketService.consume(dirTemp);
 			return renderSuccess();
 
 		} catch (Exception e) {

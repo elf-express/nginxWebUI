@@ -33,7 +33,7 @@ test.describe('預設模板', () => {
   test('應有預設模板（含安全、跨域、限流等）', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/template');
-    await page.waitForSelector('table');
+    await page.waitForSelector('#app .ant-table');
 
     const content = await page.content();
     // 代理類
@@ -59,9 +59,9 @@ test.describe('預設模板', () => {
   test('WebSocket Proxy 模板存在且包含參數', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/template');
-    await page.waitForSelector('table');
+    await page.waitForSelector('#app .ant-table');
 
-    const row = page.locator('tr', { hasText: 'WebSocket Proxy' });
+    const row = page.locator('#app tr.ant-table-row', { hasText: 'WebSocket Proxy' });
     await expect(row).toBeVisible();
     // 應有 3 個參數
     const rowText = await row.textContent();
@@ -71,9 +71,9 @@ test.describe('預設模板', () => {
   test('Large File Upload 模板存在且包含參數', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/template');
-    await page.waitForSelector('table');
+    await page.waitForSelector('#app .ant-table');
 
-    const row = page.locator('tr', { hasText: 'Large File Upload' });
+    const row = page.locator('#app tr.ant-table-row', { hasText: 'Large File Upload' });
     await expect(row).toBeVisible();
     // 應有參數（5個）
     const rowText = await row.textContent();
