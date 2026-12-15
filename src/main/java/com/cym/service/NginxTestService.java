@@ -253,10 +253,17 @@ public class NginxTestService {
 		return nginxExe + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
 	}
 
-	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
-		String fileTemp = confService.writeTempConf(homeConfig.home, payload.nginxContent(), payload.subContent(), payload.subName());
+	/** 在共用鎖內使用。重建 temp 可能移除已驗過的 exe 或 prefix，執行前需再次檢查。 */
+	public static String prepareTestCommand(String nginxExe, String nginxDir, ConfService confService, String home, ConfPayload payload) {
+		if (checkedTestCommand(nginxExe, nginxDir, home + "temp/nginx.conf") == null) {
+			return null;
+		}
+		String file = confService.writeTempConf(home, payload.nginxContent(), payload.subContent(), payload.subName());
+		return checkedTestCommand(nginxExe, nginxDir, file);
+	}
 
-		String cmd = checkedTestCommand(nginxExe, nginxDir, fileTemp);
+	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
+		String cmd = prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home, payload);
 		if (cmd == null) {
 			return new NginxTestResult(false, "", m.get("confStr.nginxPathInvalid"), false);
 		}

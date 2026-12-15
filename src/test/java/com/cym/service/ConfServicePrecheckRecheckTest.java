@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.config.HomeConfig;
+import com.cym.ext.ConfExt;
+import com.cym.ext.ConfFile;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
 
@@ -72,6 +74,23 @@ class ConfServicePrecheckRecheckTest {
 		assertSkipped(service, List.of("nginxDir is not a safe nginx path, skip precheck"));
 		assertTrue(Files.isRegularFile(home.resolve("temp/nginx.conf")));
 		assertFalse(Files.exists(dir));
+	}
+
+	@Test void invalidGeneratedChildFailsPrecheckWithoutWritingOrRunning() throws Exception {
+		ConfService service = setup(new NginxTestLockTest.FixedConfService() {
+			@Override public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
+				ConfExt ext = super.buildConf(decompose, check);
+				ConfFile child = new ConfFile();
+				child.setName("nested/file.conf");
+				child.setConf("content");
+				ext.setFileList(List.of(child));
+				return ext;
+			}
+		}, "nginx");
+		Path previous = Files.writeString(Files.createDirectory(home.resolve("temp")).resolve("nginx.conf"), "previous");
+		assertEquals("Invalid configuration payload", service.precheckConf());
+		assertTrue(commands.isEmpty());
+		assertEquals("previous", Files.readString(previous));
 	}
 
 	@Test void precheckNullDirAccepted() {

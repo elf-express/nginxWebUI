@@ -20,6 +20,7 @@ import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
 import com.cym.config.HomeConfig;
 import com.cym.ext.ConfExt;
+import com.cym.ext.ConfFile;
 import com.cym.service.ConfService;
 import com.cym.service.NginxTestLockTest;
 import com.cym.service.SettingService;
@@ -36,6 +37,7 @@ class ConfControllerExecRecheckTest {
     final ConfController controller = new ConfController();
     final MessageUtils messages = TestMessages.load();
     String conf;
+    List<ConfFile> generatedFiles = List.of();
 
     @BeforeEach void setUp() throws Exception {
         conf = Files.createFile(tmp.resolve("nginx.conf")).toString().replace('\\', '/');
@@ -204,7 +206,7 @@ class ConfControllerExecRecheckTest {
             @Override public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
                 ConfExt ext = new ConfExt();
                 ext.setConf("events {}");
-                ext.setFileList(List.of());
+                ext.setFileList(generatedFiles);
                 return ext;
             }
         };
@@ -221,16 +223,43 @@ class ConfControllerExecRecheckTest {
 
     void assertCheckBaseRejected() throws Exception {
         recordCheckBase();
+        Path previous = Files.writeString(Files.createDirectory(tmp.resolve("temp")).resolve("nginx.conf"), "previous");
         JsonResult result = controller.checkBase();
         assertFalse(result.isSuccess());
         assertEquals(messages.get("confStr.nginxPathInvalid"), result.getMsg());
         assertTrue(commands.isEmpty());
-        assertEquals("events {}", Files.readString(tmp.resolve("temp/nginx.conf")));
+        assertEquals("previous", Files.readString(previous));
     }
 
     @Test void checkBaseBadSettingNotExecuted() throws Exception {
         values.put("nginxExe", BAD_EXE);
         assertCheckBaseRejected();
+    }
+
+    @Test void checkBaseRechecksAfterTempIsRebuilt() throws Exception {
+        recordCheckBase();
+        Path exe = Files.createFile(Files.createDirectory(tmp.resolve("temp")).resolve("nginx"));
+        values.put("nginxExe", exe.toString());
+        JsonResult result = controller.checkBase();
+        assertFalse(result.isSuccess());
+        assertEquals(messages.get("confStr.nginxPathInvalid"), result.getMsg());
+        assertFalse(Files.exists(exe));
+        assertTrue(commands.isEmpty());
+    }
+
+    @Test void checkBaseRejectsInvalidGeneratedChild() throws Exception {
+        recordCheckBase();
+        ConfFile child = new ConfFile();
+        child.setName("nested/file.conf");
+        child.setConf("content");
+        generatedFiles = List.of(child);
+        Path previous = Files.writeString(Files.createDirectory(tmp.resolve("temp")).resolve("nginx.conf"), "previous");
+        JsonResult result = controller.checkBase();
+        assertFalse(result.isSuccess());
+        assertEquals(messages.get("confStr.subNameInvalid"), result.getMsg());
+        assertNull(result.getObj());
+        assertEquals("previous", Files.readString(previous));
+        assertTrue(commands.isEmpty());
     }
 
     @Test void checkBaseInvalidHidesValue() {

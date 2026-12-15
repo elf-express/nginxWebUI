@@ -38,10 +38,11 @@ class NginxTestServiceRecheckTest {
 	}
 
 	void assertRejected(String exe, String dir) throws Exception {
+		Path previous = Files.writeString(Files.createDirectories(home.resolve("temp")).resolve("nginx.conf"), "previous");
 		assertEquals(new NginxTestResult(false, "", messages.get("confStr.nginxPathInvalid"), false),
 				service.test(exe, dir, payload));
 		assertTrue(commands.isEmpty());
-		assertEquals("events {}", Files.readString(home.resolve("temp/nginx.conf")));
+		assertEquals("previous", Files.readString(previous));
 	}
 
 	@Test void testRejectsBadExe() throws Exception {
@@ -54,6 +55,24 @@ class NginxTestServiceRecheckTest {
 
 	@Test void testEmptyExeWithBadDir() throws Exception {
 		assertRejected("", Files.createDirectory(home.resolve("a$b")).toString());
+	}
+
+	@Test void rechecksExecutableAfterRebuildingTemp() throws Exception {
+		Path exe = Files.createFile(Files.createDirectories(home.resolve("temp")).resolve("nginx"));
+		assertEquals(new NginxTestResult(false, "", messages.get("confStr.nginxPathInvalid"), false),
+				service.test(exe.toString(), "", payload));
+		assertFalse(Files.exists(exe));
+		assertTrue(commands.isEmpty());
+	}
+
+	@Test void invalidChildrenLeaveTempAndExecutorUntouched() throws Exception {
+		Path previous = Files.writeString(Files.createDirectory(home.resolve("temp")).resolve("nginx.conf"), "previous");
+		for (List<String> names : List.of(List.of("nested/file.conf"), List.<String>of())) {
+			ConfPayload invalid = new ConfPayload("new", List.of("child"), names);
+			assertThrows(IllegalArgumentException.class, () -> service.test("nginx", "", invalid));
+			assertEquals("previous", Files.readString(previous));
+			assertTrue(commands.isEmpty());
+		}
 	}
 
 	@Test void testEmptyExeNotExecuted() throws Exception {

@@ -59,6 +59,17 @@ class ConfControllerCheckTest {
 	}
 
 	@Test
+	void malformedJsonIsRejectedBeforeCallingTheTestService() {
+		for (JsonResult reply : java.util.List.of(controller.check(null, "nginx", "", "{"),
+				controller.checkDetail(null, "nginx", "", "{"))) {
+			assertFalse(reply.isSuccess());
+			assertEquals(m.get("confStr.subNameInvalid"), reply.getMsg());
+			assertNull(reply.getObj());
+		}
+		assertNull(stub.payload);
+	}
+
+	@Test
 	void checkDetailReportsFailureWithTheSameHtmlAsCheck() {
 		stub.next = new NginxTestResult(false, "nginx -t -c /h/temp/nginx.conf", "nginx: [emerg] unknown directive \"gzp\" in /h/temp/nginx.conf:3\n");
 		String dir = tmp.toString().replace('\\', '/');

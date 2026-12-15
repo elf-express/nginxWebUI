@@ -23,6 +23,7 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
+import com.cym.ext.ConfPayload;
 import com.cym.model.AsnRule;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
@@ -725,7 +726,12 @@ public class ConfService {
 			subContent.add(cf.getConf());
 			subName.add(cf.getName());
 		}
-		String fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
+		String fileTemp;
+		try {
+			fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
+		} catch (ConfPayload.Invalid e) {
+			return e.getMessage();
+		}
 
 		// writeTempConf 會重建 temp/，原本在該目錄下的執行檔或 prefix 可能已消失。
 		PrecheckPaths paths = checkedPrecheckPaths(savedExe, savedDir);
@@ -1833,41 +1839,59 @@ public class ConfService {
 	 * E-537：一併建立 temp/logs/，帶 -p temp/ 驗證時 nginx 才開得了預設的 logs/error.log。
 	 */
 	public String writeTempConf(String home, String nginxContent, List<String> subContent, List<String> subName) {
-		FileUtil.del(home + "temp");
 		String fileTemp = home + "temp/nginx.conf";
-		replace(fileTemp, nginxContent, subContent, subName, false, null);
+		List<Child> children = checkedChildren(fileTemp, subContent, subName);
+		FileUtil.del(home + "temp");
+		writeConfiguration(fileTemp, nginxContent, children, false, null);
 		FileUtil.mkdir(home + "temp/logs");
 		return fileTemp;
 	}
 
 	public void replace(String nginxPath, String nginxContent, List<String> subContent, List<String> subName, Boolean isReplace, String adminName) {
+		writeConfiguration(nginxPath, nginxContent, checkedChildren(nginxPath, subContent, subName), isReplace, adminName);
+	}
 
+	private record Child(String name, String content) {}
+
+	private List<Child> checkedChildren(String nginxPath, List<String> contents, List<String> names) {
+		if (names == null || contents == null || names.size() != contents.size()) {
+			throw new ConfPayload.Invalid();
+		}
+		String parent = new File(nginxPath).getAbsoluteFile().getParent();
+		List<Child> children = new ArrayList<>(names.size());
+		for (int i = 0; i < names.size(); i++) {
+			String name = names.get(i);
+			String content = contents.get(i);
+			if (content == null || !NginxPathGuard.isConfdChild(parent, name)) {
+				throw new ConfPayload.Invalid();
+			}
+			children.add(new Child(name, content));
+		}
+		return children;
+	}
+
+	private void writeConfiguration(String nginxPath, String nginxContent, List<Child> children, boolean isReplace, String adminName) {
 		String beforeConf = null;
 		if (isReplace) {
 			// 先读取已有的配置
 			beforeConf = FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 		}
 
-		String confd = new File(nginxPath).getParent().replace("\\", "/") + "/conf.d/";
-		// 删除conf.d下全部文件
+		File parent = new File(nginxPath).getAbsoluteFile().getParentFile();
+		File confd = new File(parent, "conf.d");
 		FileUtil.del(confd);
 		FileUtil.mkdir(confd);
 
-		// 写入主文件
-		FileUtil.writeString(nginxContent, nginxPath.replace(" ", "_"), StandardCharsets.UTF_8);
-
-		// 写入conf.d文件
-		if (subContent != null && subName != null) {
-			for (int i = 0; i < subContent.size(); i++) {
-				String tagert = (new File(nginxPath).getParent().replace("\\", "/") + "/conf.d/" + subName.get(i)).replace(" ", "_");
-				FileUtil.writeString(subContent.get(i), tagert, StandardCharsets.UTF_8); // 清空
-			}
+		FileUtil.writeString(nginxContent, nginxPath, StandardCharsets.UTF_8);
+		for (Child child : children) {
+			File target = new File(confd, child.name().replace(' ', '_'));
+			FileUtil.writeString(child.content(), target, StandardCharsets.UTF_8);
 		}
 
 		// 写入周边配置文件
 		ClassPathResource resource = new ClassPathResource("conf.zip");
 		InputStream inputStream = resource.getStream();
-		ZipUtil.unzip(inputStream, new File(new File(nginxPath).getParent().replace("\\", "/")), CharsetUtil.defaultCharset());
+		ZipUtil.unzip(inputStream, parent, CharsetUtil.defaultCharset());
 
 		// 备份文件
 		if (isReplace) {
@@ -1877,12 +1901,12 @@ public class ConfService {
 			sqlHelper.insert(bak);
 
 			// 备份子文件
-			for (int i = 0; i < subContent.size(); i++) {
+			for (Child child : children) {
 				BakSub bakSub = new BakSub();
 				bakSub.setBakId(bak.getId());
 
-				bakSub.setName(subName.get(i));
-				bakSub.setContent(subContent.get(i));
+				bakSub.setName(child.name());
+				bakSub.setContent(child.content());
 				sqlHelper.insert(bakSub);
 			}
 

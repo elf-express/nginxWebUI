@@ -66,6 +66,8 @@ public class AiFixController extends BaseController {
 				list.add(candidateMap(c));
 			}
 			map.put("candidates", list);
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("commonStr.errorInfo"));
 		} catch (AiException e) {
 			map.put("status", "error");
 			map.put("code", e.code().name());

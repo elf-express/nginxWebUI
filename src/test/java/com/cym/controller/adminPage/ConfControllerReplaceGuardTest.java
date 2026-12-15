@@ -116,6 +116,11 @@ class ConfControllerReplaceGuardTest {
         assertFalse(JSONUtil.toJsonStr(response).contains(Files.readString(other)));
     }
 
+    @Test void malformedSubmissionDoesNotReplaceFiles() throws Exception {
+        rejected(controller.replace("{", "tester"), "confStr.subNameInvalid");
+        rejected(controller.replace("{\"subName\":[],\"subContent\":[\"\"]}", "tester"), "confStr.subNameInvalid");
+    }
+
     @Test void replaceBadSubNameRejected() throws Exception {
         for (String name : List.of("../x.conf", "a/../../x.conf", tmp.resolve("x.conf").toString(),
                 "a\\..\\..\\x.conf", "a\\x.conf", "..", "")) {

@@ -220,6 +220,22 @@ test('legacy select config waits for saveCmd', async () => {
   }
 });
 
+test('local checks reject invalid children without returning command details', async () => {
+  const main = Buffer.from('events {}').toString('base64');
+  for (const route of ['check', 'checkDetail']) {
+    for (const subName of [['nested/file.conf'], []]) {
+      const json = JSON.stringify({ nginxContent: main, subName, subContent: [''] });
+      const response = await apiPost(root, '/adminPage/conf/' + route, { form: { json, nginxExe: 'nginx', nginxDir: '' } });
+      expect(response.status()).toBe(200);
+      const body = await response.json();
+      expect(body.success).toBe(false);
+      expect(body.msg).toBe(messages['confStr.subNameInvalid']);
+      expect(body.obj ?? null).toBeNull();
+      for (const field of ['passed', 'cmd', 'html']) expect(body).not.toHaveProperty(field);
+    }
+  }
+});
+
 test('replace rejects other path', async () => {
   const other = path.join(E577, 'other.conf');
   const result = await post(limited, 'conf/replace', {

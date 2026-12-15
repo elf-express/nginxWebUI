@@ -43,7 +43,6 @@ import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
-import cn.hutool.json.JSONUtil;
 
 @Controller
 @Mapping("/adminPage/conf")
@@ -107,20 +106,17 @@ public class ConfController extends BaseController {
 			json = getReplaceJson();
 		}
 
-		JSONObject jsonObject = JSONUtil.parseObj(json);
-
+		ConfPayload.Submission submission;
+		try {
+			submission = ConfPayload.parseSubmission(json);
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 		String nginxPath = settingService.get("nginxPath");
-		if (jsonObject.containsKey("nginxPath") && !Objects.equals(ToolUtils.handlePath(jsonObject.getStr("nginxPath")), ToolUtils.handlePath(nginxPath))) {
+		if (submission.nginxPath() != null && !Objects.equals(ToolUtils.handlePath(submission.nginxPath()), ToolUtils.handlePath(nginxPath))) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
-		String nginxContent = Base64.decodeStr(jsonObject.getStr("nginxContent"));
-
-		List<String> subContent = jsonObject.getJSONArray("subContent").toList(String.class);
-		for (int i = 0; i < subContent.size(); i++) {
-			String content = Base64.decodeStr(subContent.get(i));
-			subContent.set(i, content);
-		}
-		List<String> subName = jsonObject.getJSONArray("subName").toList(String.class);
+		ConfPayload payload = submission.payload();
 
 		if (StrUtil.isNotEmpty(nginxPath) && FileUtil.isDirectory(nginxPath.replace('\\', '/'))) {
 			// 是文件夹, 提示
@@ -131,21 +127,16 @@ public class ConfController extends BaseController {
 		if (nginxPath == null) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
-		String parent = new File(nginxPath).getParent();
-		for (String name : subName) {
-			if (!NginxPathGuard.isConfdChild(parent, name)) {
-				return renderError(m.get("confStr.subNameInvalid"));
-			}
-		}
-
 		try {
 			if (StrUtil.isEmpty(adminName)) {
 				Admin admin = getAdmin();
 				adminName = admin.getName();
 			}
 
-			confService.replace(nginxPath, nginxContent, subContent, subName, true, adminName);
+			confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
 			return renderSuccess(m.get("confStr.replaceSuccess"));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			return renderError(m.get("confStr.error3") + ":" + e.getMessage());
@@ -203,8 +194,13 @@ public class ConfController extends BaseController {
 	}
 
 	private JsonResult checkBaseLocked(String nginxExe, String nginxDir, String nginxContent, List<String> subContent, List<String> subName) {
-		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
-		String cmd = NginxTestService.checkedTestCommand(nginxExe, nginxDir, fileTemp);
+		String cmd;
+		try {
+			cmd = NginxTestService.prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home,
+					new ConfPayload(nginxContent, subContent, subName));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 		if (cmd == null) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
@@ -247,7 +243,11 @@ public class ConfController extends BaseController {
 		if (rejection != null) {
 			return rejection;
 		}
-		return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
+		try {
+			return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 	}
 
 	/** 與 check 相同，另回 passed 讓前端判斷成敗（E-383） */
@@ -257,7 +257,12 @@ public class ConfController extends BaseController {
 		if (rejection != null) {
 			return rejection;
 		}
-		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
+		NginxTestResult result;
+		try {
+			result = runCheck(nginxExe, nginxDir, json);
+		} catch (ConfPayload.Invalid e) {
+			return renderError(m.get("confStr.subNameInvalid"));
+		}
 		Map<String, Object> map = new HashMap<>();
 		map.put("passed", result.passed());
 		map.put("timedOut", result.timedOut());
