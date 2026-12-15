@@ -141,6 +141,20 @@ test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
     expect(nodes.map((n) => n.server)).not.toContain('10.58.1.2');
   });
 
+  // E-586：param 會原樣寫進 nginx.conf，含換行與分號的值不可經 API 注入跨行指令
+  test('insertOrUpdateServer 的 param 含換行注入時回失敗訊息，且不寫入節點', async () => {
+    const upstreamId = await newUpstream('e586_param_up', 0);
+
+    const res = await call('/api/upstream/insertOrUpdateServer', {
+      upstreamId, server: '10.58.6.1', port: '8080', param: 'down;\nproxy_pass http://evil;#',
+    });
+    expect(res.success).toBe(false);
+    expect(res.msg).toContain('param');
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes.map((n) => n.server)).not.toContain('10.58.6.1');
+  });
+
   test('後台 addOver 拒絕不合格的節點 port，不新增 upstream、也不動既有節點（E-581）', async () => {
     const admin = async (form) => (await apiPost(root, '/adminPage/upstream/addOver', { form })).json();
     const upstreamJson = (id, name) => JSON.stringify({ id, name, proxyType: 0, tactics: '' });

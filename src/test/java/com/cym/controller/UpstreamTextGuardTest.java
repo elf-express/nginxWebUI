@@ -147,6 +147,73 @@ class UpstreamTextGuardTest {
 		assertEquals("a\nb", sql.findById(id, Upstream.class).getDescr());
 	}
 
+	// ---- API insertOrUpdate ----
+
+	@Test
+	void apiRejectsANameWithASpace() {
+		JsonResult<?> result = api.insertOrUpdate(apiUpstream(null, "a b"));
+
+		assertInvalidField(result, "name");
+		assertEquals(0L, sql.findAllCount(Upstream.class));
+	}
+
+	@Test
+	void apiStoresTheNameWithoutSurroundingSpaces() {
+		JsonResult<?> result = api.insertOrUpdate(apiUpstream(null, " web_1 "));
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		assertEquals("web_1", sql.findAll(Upstream.class).get(0).getName());
+		JsonResult<?> duplicate = api.insertOrUpdate(apiUpstream(null, "web_1"));
+		assertFalse(duplicate.isSuccess());
+		assertEquals(m.get("upstreamStr.sameName"), duplicate.getMsg());
+	}
+
+	@Test
+	void apiPartialUpdateWithOnlyIdAndNameKeepsTheOtherFields() {
+		String id = existingUpstream("web", "orig");
+
+		JsonResult<?> result = api.insertOrUpdate(apiUpstream(id, "web-2"));
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		Upstream saved = sql.findById(id, Upstream.class);
+		assertEquals("web-2", saved.getName());
+		assertEquals("ip_hash", saved.getTactics());
+		assertEquals("orig", saved.getDescr());
+	}
+
+	@Test
+	void apiRejectsUnknownTactics() {
+		Upstream upstream = apiUpstream(null, "web");
+		upstream.setTactics("hash");
+
+		assertInvalidField(api.insertOrUpdate(upstream), "tactics");
+		assertEquals(0L, sql.findAllCount(Upstream.class));
+	}
+
+	// ---- API insertOrUpdateServer ----
+
+	@Test
+	void apiServerRejectsInvalidTextFields() {
+		String id = existingUpstream("web", null);
+
+		assertInvalidField(api.insertOrUpdateServer(apiNode(id, "10.0.0.1", null, "x;y")), "param");
+		assertInvalidField(api.insertOrUpdateServer(apiNode(id, "10.0.0.1", "up", null)), "status");
+		assertInvalidField(api.insertOrUpdateServer(apiNode(id, "a;b", null, null)), "server");
+		assertEquals(0L, sql.findAllCount(UpstreamServer.class));
+	}
+
+	@Test
+	void apiServerStoresNormalizedValues() {
+		String id = existingUpstream("web", null);
+
+		JsonResult<?> result = api.insertOrUpdateServer(apiNode(id, "10.0.0.1", "", " weight=5   resolve "));
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		UpstreamServer node = sql.findAll(UpstreamServer.class).get(0);
+		assertEquals("weight=5 resolve", node.getParam());
+		assertEquals("none", node.getStatus());
+	}
+
 	// ---- helpers ----
 
 	private void assertInvalidField(JsonResult<?> result, String field) {
@@ -162,6 +229,23 @@ class UpstreamTextGuardTest {
 		upstream.setProxyType(0);
 		upstream.setConfigMode("legacy");
 		return sql.insertOrUpdate(upstream);
+	}
+
+	private static Upstream apiUpstream(String id, String name) {
+		Upstream upstream = new Upstream();
+		upstream.setId(id);
+		upstream.setName(name);
+		return upstream;
+	}
+
+	private static UpstreamServer apiNode(String upstreamId, String host, String status, String param) {
+		UpstreamServer node = new UpstreamServer();
+		node.setUpstreamId(upstreamId);
+		node.setServer(host);
+		node.setPort(8080);
+		node.setStatus(status);
+		node.setParam(param);
+		return node;
 	}
 
 	private static String upstreamJson(String name, String tactics, int proxyType) {
