@@ -287,4 +287,55 @@ class UploadTicketServiceTest {
 		assertFalse(empty.getName().isEmpty());
 		assertNotEquals(dir.toFile().getCanonicalFile(), empty.getParentFile().getCanonicalFile());
 	}
+
+	// ---- E-562 UT-2：consume／purge 後收掉空的 UUID 子目錄 ----
+
+	@Test
+	void consumeRemovesEmptyUploadDir() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("site.zip");
+		File uuidDir = new File(p).getParentFile();
+		// 同 www/addOver：先刪 zip 再 consume
+		Files.delete(Path.of(p));
+
+		service.consume(p);
+
+		assertFalse(uuidDir.exists(), "consume 後空的 UUID 子目錄要刪除");
+		assertTrue(dir.toFile().isDirectory());
+	}
+
+	@Test
+	void purgeRemovesEmptyDirOfMovedNonZip() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("cert.pem");
+		File uuidDir = new File(p).getParentFile();
+		// 憑證頁存檔時把檔案搬走
+		Files.delete(Path.of(p));
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertFalse(uuidDir.exists(), "搬走憑證後留下的空目錄要收掉");
+		assertTrue(dir.toFile().isDirectory());
+	}
+
+	@Test
+	void purgeKeepsNonEmptyDirOfNonZip() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("cert.pem");
+		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
+
+		service.purgeExpired();
+
+		assertTrue(new File(p).isFile(), "尚未存檔的 pem 不能刪");
+		assertTrue(new File(p).getParentFile().isDirectory());
+	}
+
+	@Test
+	void dotOnlyNameFallsBackToUpload() {
+		service.setTmpRoot(dir.toFile());
+		assertEquals("upload", service.allocate("...").getName());
+		assertEquals("upload", service.allocate(".").getName());
+		assertEquals("upload", service.allocate("a/...").getName());
+	}
 }

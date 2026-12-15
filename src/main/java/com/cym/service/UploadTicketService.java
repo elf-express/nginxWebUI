@@ -62,7 +62,7 @@ public class UploadTicketService {
 	public File allocate(String originalName) {
 		String name = originalName == null ? "" : originalName.replace("\\", "/");
 		name = new File(name).getName().replace("..", "");
-		if (StrUtil.isBlank(name)) {
+		if (StrUtil.isBlank(name) || ".".equals(name)) {
 			name = FALLBACK_NAME;
 		}
 		File dir = new File(tmpRoot(), UUID.randomUUID().toString());
@@ -95,10 +95,12 @@ public class UploadTicketService {
 	public void consume(String path) {
 		if (path != null) {
 			tickets.remove(path);
+			// E-562 UT-2：addOver 先刪 zip 再 consume，順手收掉空的 UUID 子目錄
+			deleteEmptyUploadDir(new File(path).getParentFile());
 		}
 	}
 
-	/** 過期紀錄一律移除；只刪仍存在的 .zip 暫存檔，其他暫存檔（如憑證頁尚未存檔的上傳）不動 */
+	/** 過期紀錄一律移除；只刪仍存在的 .zip 暫存檔，其他暫存檔（如憑證頁尚未存檔的上傳）不動；之後收掉已空的 UUID 子目錄 */
 	public void purgeExpired() {
 		long now = clock.getAsLong();
 		Iterator<Map.Entry<String, Long>> it = tickets.entrySet().iterator();
@@ -110,8 +112,9 @@ public class UploadTicketService {
 				File file = new File(path);
 				if (path.toLowerCase().endsWith(".zip") && file.isFile()) {
 					FileUtil.del(file);
-					deleteEmptyUploadDir(file.getParentFile());
 				}
+				// E-562 UT-2：非 zip（如憑證已搬走）只在目錄已空時收掉
+				deleteEmptyUploadDir(file.getParentFile());
 			}
 		}
 	}
