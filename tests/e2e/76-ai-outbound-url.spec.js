@@ -17,7 +17,8 @@ test.describe.serial('遠端驗證碼網址', () => {
     const url = new URL('/adminPage/login/getRemoteCode', BASE_URL);
     url.searchParams.set('t', String(Date.now()));
     const src = (value) => root.get('/adminPage/remote/src', { params: { url: value } });
-    // 使用保留的目的埠 0，測試只驗證位址分類。
+    // 使用保留的目的埠 0。連線失敗也會回 400 空 body，這裡驗證 API 契約。
+    // RemoteCaptchaFetcherTest 直接驗證 validate 會拒絕此位址。
     const rejected = await src(new URL(url.pathname, 'http://100.100.100.200:0').href);
     expect(rejected.status()).toBe(400);
     expect(await rejected.body()).toHaveLength(0);
