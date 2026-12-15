@@ -69,6 +69,7 @@ class UpstreamTextGuardTest {
 	void addOverRejectsInvalidUpstreamFields() {
 		assertInvalidField(admin.addOver(upstreamJson("../x", null, 0), "[]", "[]"), "name");
 		assertInvalidField(admin.addOver(upstreamJson("a b", null, 0), "[]", "[]"), "name");
+		assertInvalidField(admin.addOver(upstreamJson("a;b", null, 0), "[]", "[]"), "name");
 		assertInvalidField(admin.addOver(upstreamJson("\tweb", null, 0), "[]", "[]"), "name");
 		assertInvalidField(admin.addOver(upstreamJson("web", "ip_hash;\nserver evil", 0), "[]", "[]"), "tactics");
 		assertEquals(0L, sql.findAllCount(Upstream.class));
