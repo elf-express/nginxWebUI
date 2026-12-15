@@ -4,7 +4,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
@@ -13,7 +12,7 @@ import java.util.Set;
 /**
  * 代為讀取遠端節點的驗證碼圖片（新增／編輯遠端節點時使用）。
  * 只接受 http(s)、固定路徑 /adminPage/login/getRemoteCode、不含帳密的網址；
- * 目標解析後不得是 link-local、萬用位址或群播位址；不跟隨跳轉，只轉送 png／gif／jpeg 回應。
+ * 目標解析後須通過共用對外位址檢查；不跟隨跳轉，只轉送 png／gif／jpeg 回應。
  */
 public final class RemoteCaptchaFetcher {
 	public static final String CAPTCHA_PATH = "/adminPage/login/getRemoteCode";
@@ -80,13 +79,7 @@ public final class RemoteCaptchaFetcher {
 		if (!CAPTCHA_PATH.equals(uri.getRawPath())) {
 			return null;
 		}
-		try {
-			for (InetAddress address : InetAddress.getAllByName(uri.getHost())) {
-				if (address.isLinkLocalAddress() || address.isAnyLocalAddress() || address.isMulticastAddress()) {
-					return null;
-				}
-			}
-		} catch (IOException e) {
+		if (OutboundUrlGuard.checkAddress(uri.getHost()) != OutboundUrlGuard.Verdict.OK) {
 			return null;
 		}
 		return uri;
