@@ -46,8 +46,10 @@ test('nginx -t 卡住時逾時並回報，下一次校驗不受影響（E-538）
   await login(page);
   const dir = path.join(TEST_DATA_DIR, 'e538-fake-nginx');
   fs.mkdirSync(dir, { recursive: true });
-  const slow = path.join(dir, 'slow-nginx.sh');
-  const fast = path.join(dir, 'fast-nginx.sh');
+  const slow = path.join(dir, 'slow', 'nginx');
+  const fast = path.join(dir, 'fast', 'nginx');
+  fs.mkdirSync(path.dirname(slow), { recursive: true });
+  fs.mkdirSync(path.dirname(fast), { recursive: true });
   fs.writeFileSync(slow, '#!/bin/sh\nsleep 40\n', { mode: 0o755 });
   fs.writeFileSync(fast, "#!/bin/sh\necho 'nginx: configuration file x test is successful'\n", { mode: 0o755 });
 

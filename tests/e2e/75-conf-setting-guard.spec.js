@@ -131,3 +131,13 @@ test('legacy start and stop dialogs remember last choice', async () => {
     await page.close();
   }
 });
+
+test('addNginxGiudeOver rejects shell characters', async () => {
+  const before = await readPaths();
+  const response = await post(limited, 'monitor/addNginxGiudeOver', {
+    nginxDir: '', nginxExe: 'nginx$(id)',
+  });
+  expect(response.success).toBe(false);
+  expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
+  expect(await readPaths()).toEqual(before);
+});

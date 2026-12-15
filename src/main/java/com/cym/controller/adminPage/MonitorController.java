@@ -16,6 +16,8 @@ import com.cym.ext.NetworkInfo;
 import com.cym.service.MonitorService;
 import com.cym.service.NginxService;
 import com.cym.service.SettingService;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NetWorkUtil;
@@ -91,6 +93,18 @@ public class MonitorController extends BaseController {
 	@Mapping("addNginxGiudeOver")
 	public JsonResult addNginxGiudeOver(String nginxDir, String nginxExe) {
 
+		if (StrUtil.isNotEmpty(nginxDir)) {
+			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
+			if (nginxDir == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
+		}
+		if (StrUtil.isNotEmpty(nginxExe)) {
+			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+			if (nginxExe == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
+		}
 		settingService.set("nginxDir", nginxDir);
 		settingService.set("nginxExe", nginxExe);
 		return renderSuccess();

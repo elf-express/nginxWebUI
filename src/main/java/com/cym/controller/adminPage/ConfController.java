@@ -29,6 +29,8 @@ import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.SystemTool;
 import com.cym.utils.ToolUtils;
@@ -226,12 +228,20 @@ public class ConfController extends BaseController {
 	 */
 	@Mapping(value = "check")
 	public JsonResult check(String nginxPath, String nginxExe, String nginxDir, String json) {
+		JsonResult rejection = rejectPathParams(nginxExe, nginxDir);
+		if (rejection != null) {
+			return rejection;
+		}
 		return renderSuccess(checkHtml(runCheck(nginxExe, nginxDir, json)));
 	}
 
 	/** 與 check 相同，另回 passed 讓前端判斷成敗（E-383） */
 	@Mapping(value = "checkDetail")
 	public JsonResult checkDetail(String nginxPath, String nginxExe, String nginxDir, String json) {
+		JsonResult rejection = rejectPathParams(nginxExe, nginxDir);
+		if (rejection != null) {
+			return rejection;
+		}
 		NginxTestResult result = runCheck(nginxExe, nginxDir, json);
 		Map<String, Object> map = new HashMap<>();
 		map.put("passed", result.passed());
@@ -240,14 +250,26 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
+	private JsonResult rejectPathParams(String nginxExe, String nginxDir) {
+		if ((StrUtil.isNotEmpty(nginxExe) && NginxPathGuard.check(Kind.EXE, nginxExe).isEmpty())
+				|| (nginxDir != null && NginxPathGuard.check(Kind.DIR, nginxDir).isEmpty())) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		return null;
+	}
+
 	private NginxTestResult runCheck(String nginxExe, String nginxDir, String json) {
 		if (nginxExe == null) {
 			nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
 			settingService.set("nginxExe", nginxExe);
+		} else {
+			nginxExe = nginxExe.replace('\\', '/');
 		}
 		if (nginxDir == null) {
 			nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
 			settingService.set("nginxDir", nginxDir);
+		} else {
+			nginxDir = nginxDir.replace('\\', '/');
 		}
 		return nginxTestService.test(nginxExe, nginxDir, ConfPayload.parse(json));
 	}
@@ -264,17 +286,14 @@ public class ConfController extends BaseController {
 		nginxExe = ToolUtils.handlePath(nginxExe);
 		nginxDir = ToolUtils.handlePath(nginxDir);
 
-		if (StrUtil.isNotEmpty(nginxPath) && !isFile(nginxPath)) {
-			nginxPath = null;
+		if (StrUtil.isNotEmpty(nginxPath)) {
+			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
 		}
-		if (StrUtil.isNotEmpty(nginxDir) && !isFile(nginxDir)) {
-			nginxDir = null;
+		if (StrUtil.isNotEmpty(nginxExe)) {
+			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
 		}
-		if (StrUtil.isNotEmpty(nginxExe) && !isFile(nginxExe) && !isSafeCmd(nginxExe)) {
-			nginxExe = null;
-		}
-		if (StrUtil.isNotEmpty(nginxExe) && isFile(nginxExe) && !isSafeEnd(nginxExe)) {
-			nginxExe = null;
+		if (StrUtil.isNotEmpty(nginxDir)) {
+			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
 		}
 
 		if (nginxPath != null) {
@@ -298,22 +317,8 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
-	private boolean isSafeEnd(String nginxExe) {
-		return nginxExe.endsWith("nginx") //
-				|| nginxExe.endsWith("openresty") //
-				|| nginxExe.endsWith("nginx.exe") //
-				|| nginxExe.endsWith("openrestys.exe");
-	}
-
-	private boolean isSafeCmd(String nginxExe) {
-		return nginxExe.equals("nginx") //
-				|| nginxExe.equals("openresty") //
-				|| nginxExe.equals("nginx.exe") //
-				|| nginxExe.equals("openrestys.exe");
-	}
-
-	private boolean isFile(String path) {
-		return FileUtil.isDirectory(path) || FileUtil.isFile(path);
+	String execReload(String cmd) {
+		return RuntimeUtil.execForStr(cmd);
 	}
 
 	@Mapping(value = "reload")
@@ -321,14 +326,29 @@ public class ConfController extends BaseController {
 		if (nginxPath == null) {
 			nginxPath = ToolUtils.handlePath(settingService.get("nginxPath"));
 			settingService.set("nginxPath", nginxPath);
+		} else {
+			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
+			if (nginxPath == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 		}
 		if (nginxExe == null) {
 			nginxExe = ToolUtils.handlePath(settingService.get("nginxExe"));
 			settingService.set("nginxExe", nginxExe);
+		} else {
+			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+			if (nginxExe == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 		}
 		if (nginxDir == null) {
 			nginxDir = ToolUtils.handlePath(settingService.get("nginxDir"));
 			settingService.set("nginxDir", nginxDir);
+		} else {
+			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
+			if (nginxDir == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 		}
 
 		try {
@@ -336,7 +356,7 @@ public class ConfController extends BaseController {
 			if (StrUtil.isNotEmpty(nginxDir)) {
 				cmd += " -p " + nginxDir;
 			}
-			String rs = RuntimeUtil.execForStr(cmd);
+			String rs = execReload(cmd);
 
 			cmd = "<span class='blue'>" + cmd + "</span>";
 			if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
