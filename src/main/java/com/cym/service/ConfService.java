@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -43,6 +44,8 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TelnetUtils;
 import com.cym.utils.ToolUtils;
@@ -662,6 +665,14 @@ public class ConfService {
 
 	/** precheckConf 等校驗鎖與等 nginx -t 的秒數，逾時都算 SKIPPED；測試可調短 */
 	long precheckTimeoutSeconds = NginxTestService.precheckTimeoutSeconds();
+	Function<String, String> precheckExec = cmd -> {
+		try {
+			return NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new NginxTestService.NginxTimeoutException("nginx precheck interrupted", "");
+		}
+	};
 
 	/**
 	 * 用「目前 DB 狀態」build 出 nginx.conf，寫臨時檔後跑 nginx -t 語法預檢。
@@ -670,11 +681,16 @@ public class ConfService {
 	 * 等校驗鎖時若握著 ConfService 的鎖，會讓所有 buildConf 跟著卡住。
 	 */
 	public String precheckConf() {
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		if (StrUtil.isEmpty(nginxExe)) {
+		String savedExe = settingService.get("nginxExe");
+		if (StrUtil.isEmpty(savedExe)) {
 			return "SKIPPED";
 		}
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
+		String nginxExe = NginxPathGuard.check(Kind.EXE, savedExe).orElse(null);
+		String nginxDir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
+		if (nginxExe == null || nginxDir == null) {
+			logger.warn("{} is not a safe nginx path, skip precheck", nginxExe == null ? "nginxExe" : "nginxDir");
+			return "SKIPPED";
+		}
 
 		String decompose = settingService.get("decompose");
 		boolean decomposeFlag = StrUtil.isNotEmpty(decompose) && decompose.equals("true");
@@ -710,13 +726,9 @@ public class ConfService {
 		// 執行與逾時共用 NginxTestService.execWithTimeout（E-538）。
 		String rs;
 		try {
-			rs = NginxTestService.execWithTimeout(cmd, precheckTimeoutSeconds);
+			rs = precheckExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn("nginx -t 逾時({}s),略過語法預檢: {}", precheckTimeoutSeconds, cmd);
-			return "SKIPPED";
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			logger.warn("nginx 預檢被中斷,略過語法預檢");
 			return "SKIPPED";
 		} catch (Exception e) {
 			logger.warn("nginx 無法執行,略過語法預檢: {}", e.getMessage());

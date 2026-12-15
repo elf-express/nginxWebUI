@@ -62,12 +62,12 @@ class NginxTestTimeoutTest {
 	@Test
 	void testReportsTimeoutAndReleasesTheLock() throws Exception {
 		service.timeoutSeconds = 1;
-		NginxTestResult r = service.test(script("slow-nginx.sh", "sleep 5\n"), "", new ConfPayload("events {}", List.of(), List.of()));
+		NginxTestResult r = service.test(script("slow-nginx", "sleep 5\n"), "", new ConfPayload("events {}", List.of(), List.of()));
 		assertFalse(r.passed());
 		assertTrue(r.timedOut());
 
 		service.timeoutSeconds = 10;
-		String fast = script("fast-nginx.sh", "echo 'nginx: configuration file x test is successful'\n");
+		String fast = script("fast-nginx", "echo 'nginx: configuration file x test is successful'\n");
 		NginxTestResult next = service.test(fast, "", new ConfPayload("events {}", List.of(), List.of()));
 		assertTrue(next.passed(), "逾時後鎖要放開，下一次校驗照常執行");
 		assertFalse(next.timedOut());
@@ -122,7 +122,7 @@ class NginxTestTimeoutTest {
 	@Test
 	void interruptIsReportedAsUnverifiedNotAsSyntaxError() throws Exception {
 		service.timeoutSeconds = 30;
-		String slow = script("slow-interrupt.sh", "sleep 20\n");
+		String slow = script("interrupt-nginx", "sleep 20\n");
 		AtomicReference<NginxTestResult> result = new AtomicReference<>();
 		Thread t = new Thread(() -> result.set(service.test(slow, "", new ConfPayload("events {}", List.of(), List.of()))));
 		t.start();

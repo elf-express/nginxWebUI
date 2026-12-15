@@ -91,7 +91,7 @@ public class NginxTestLockTest {
 
 	/** 假的 nginx 執行檔：印出成功訊息，可選擇先睡幾秒 */
 	public static String fakeNginx(Path dir, int sleepSeconds) throws Exception {
-		Path script = dir.resolve("fake-nginx-" + sleepSeconds + ".sh");
+		Path script = Files.createDirectories(dir.resolve("fake-nginx-" + sleepSeconds)).resolve("nginx");
 		Files.writeString(script, "#!/bin/sh\n" + (sleepSeconds > 0 ? "sleep " + sleepSeconds + "\n" : "")
 				+ "echo 'nginx: the configuration file x syntax is ok'\necho 'nginx: configuration file x test is successful'\n");
 		Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"));

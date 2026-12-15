@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -11,10 +12,16 @@ import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
+import com.cym.config.HomeConfig;
+import com.cym.ext.ConfExt;
+import com.cym.service.ConfService;
+import com.cym.service.NginxTestLockTest;
 import com.cym.service.SettingService;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
@@ -182,5 +189,92 @@ class ConfControllerExecRecheckTest {
         assertEquals(List.of("nginx -s reload -c " + conf), commands);
         assertEquals(conf, values.get("nginxPath"));
         assertEquals(List.of("nginxPath", "nginxExe", "nginxDir"), writes);
+    }
+
+    String prepareCheckBase() {
+        controller.confService = new ConfService() {
+            @Override public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
+                ConfExt ext = new ConfExt();
+                ext.setConf("events {}");
+                ext.setFileList(List.of());
+                return ext;
+            }
+        };
+        HomeConfig homeConfig = new HomeConfig();
+        homeConfig.home = tmp.toString().replace('\\', '/') + "/";
+        ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
+        return homeConfig.home + "temp/nginx.conf";
+    }
+
+    String recordCheckBase() {
+        controller.checkBaseExec = cmd -> { commands.add(cmd); return "test is successful"; };
+        return prepareCheckBase();
+    }
+
+    void assertCheckBaseRejected() throws Exception {
+        recordCheckBase();
+        JsonResult result = controller.checkBase();
+        assertFalse(result.isSuccess());
+        assertEquals(messages.get("confStr.nginxPathInvalid"), result.getMsg());
+        assertTrue(commands.isEmpty());
+        assertEquals("events {}", Files.readString(tmp.resolve("temp/nginx.conf")));
+    }
+
+    @Test void checkBaseBadSettingNotExecuted() throws Exception {
+        values.put("nginxExe", BAD_EXE);
+        assertCheckBaseRejected();
+    }
+
+    @Test void checkBaseInvalidHidesValue() {
+        values.put("nginxExe", BAD_EXE);
+        recordCheckBase();
+        assertFalse(JSONUtil.toJsonStr(controller.checkBase()).contains("$(id)"));
+        assertTrue(commands.isEmpty());
+    }
+
+    @Test void checkBaseEmptyExeVerifyFail() {
+        values.put("nginxExe", "");
+        String tempConf = recordCheckBase();
+        JsonResult result = controller.checkBase();
+        assertFalse(result.isSuccess());
+        assertEquals("<span class='blue'> -t -c " + tempConf + "</span><br>"
+                + messages.get("confStr.verifyFail") + "<br>", result.getMsg());
+        assertTrue(commands.isEmpty());
+    }
+
+    @Test void checkBaseBadDirNotExecuted() throws Exception {
+        values.put("nginxDir", Files.createDirectory(tmp.resolve("a$b")).toString());
+        assertCheckBaseRejected();
+    }
+
+    @Test void checkBaseEmptyExeHidesBadDir() throws Exception {
+        values.put("nginxExe", "");
+        values.put("nginxDir", Files.createDirectory(tmp.resolve("a$b")).toString());
+        assertCheckBaseRejected();
+    }
+
+    @Test void checkBaseNullDirAccepted() {
+        values.remove("nginxDir");
+        String tempConf = recordCheckBase();
+        assertTrue(controller.checkBase().isSuccess());
+        assertEquals(List.of("nginx -t -c " + tempConf), commands);
+    }
+
+    @Test void checkBaseGoodSameString() throws Exception {
+        String prefix = Files.createDirectory(tmp.resolve("prefix")).toString().replace('\\', '/');
+        values.put("nginxDir", prefix);
+        String tempConf = recordCheckBase();
+        assertTrue(controller.checkBase().isSuccess());
+        assertEquals(List.of("nginx -t -c " + tempConf + " -p " + prefix), commands);
+    }
+
+    @Test @EnabledOnOs(OS.LINUX)
+    void checkBaseExecReadsTimeoutAtCallTime() throws Exception {
+        values.put("nginxExe", NginxTestLockTest.fakeNginx(tmp, 5));
+        prepareCheckBase();
+        controller.checkTimeoutSeconds = 1;
+        JsonResult result = assertTimeout(Duration.ofSeconds(4), () -> controller.checkBase());
+        assertFalse(result.isSuccess());
+        assertTrue(result.getMsg().contains(messages.get("confStr.verifyTimeout")), result.getMsg());
     }
 }

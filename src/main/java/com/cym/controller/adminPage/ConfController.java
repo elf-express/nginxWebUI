@@ -178,13 +178,19 @@ public class ConfController extends BaseController {
 	 */
 	/** checkBase 的 nginx -t 時限（秒）；測試可調短 */
 	long checkTimeoutSeconds = NginxTestService.checkTimeoutSeconds();
+	Function<String, String> checkBaseExec = cmd -> {
+		try {
+			return NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new NginxTestService.NginxTimeoutException("nginx -t interrupted: " + cmd, "");
+		}
+	};
 
 	@Mapping(value = "checkBase")
 	public JsonResult checkBase() {
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		settingService.set("nginxExe", nginxExe);
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-		settingService.set("nginxDir", nginxDir);
+		String nginxExe = settingService.get("nginxExe");
+		String nginxDir = settingService.get("nginxDir");
 
 		ConfExt confExt = confService.buildConf(false, true);
 
@@ -197,23 +203,20 @@ public class ConfController extends BaseController {
 	}
 
 	private JsonResult checkBaseLocked(String nginxExe, String nginxDir, String nginxContent, List<String> subContent, List<String> subName) {
-		String rs = null;
-		String cmd = null;
-
 		String fileTemp = confService.writeTempConf(homeConfig.home, nginxContent, subContent, subName);
+		String cmd = NginxTestService.checkedTestCommand(nginxExe, nginxDir, fileTemp);
+		if (cmd == null) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		if (StrUtil.isEmpty(nginxExe)) {
+			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyFail") + "<br>");
+		}
 
+		String rs;
 		try {
-			cmd = nginxExe + " -t -c " + fileTemp;
-			if (StrUtil.isNotEmpty(nginxDir)) {
-				cmd += " -p " + nginxDir;
-			}
-			rs = NginxTestService.execWithTimeout(cmd, checkTimeoutSeconds);
+			rs = checkBaseExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn(e.getMessage());
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
-		} catch (InterruptedException e) {
-			// 中斷代表沒驗證完，和逾時一樣回「未驗證」，不當成語法錯誤
-			Thread.currentThread().interrupt();
 			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
@@ -272,16 +275,10 @@ public class ConfController extends BaseController {
 
 	private NginxTestResult runCheck(String nginxExe, String nginxDir, String json) {
 		if (nginxExe == null) {
-			nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-			settingService.set("nginxExe", nginxExe);
-		} else {
-			nginxExe = nginxExe.replace('\\', '/');
+			nginxExe = settingService.get("nginxExe");
 		}
 		if (nginxDir == null) {
-			nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-			settingService.set("nginxDir", nginxDir);
-		} else {
-			nginxDir = nginxDir.replace('\\', '/');
+			nginxDir = settingService.get("nginxDir");
 		}
 		return nginxTestService.test(nginxExe, nginxDir, ConfPayload.parse(json));
 	}
