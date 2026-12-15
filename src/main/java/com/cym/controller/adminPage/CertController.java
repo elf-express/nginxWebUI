@@ -4,6 +4,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Paths;
 import java.nio.file.Path;
 import java.security.cert.CertificateFactory;
@@ -119,17 +122,28 @@ public class CertController extends BaseController {
 			if ((!pemTicket && isUnder(tmp, pem)) || (!keyTicket && isUnder(tmp, key))) {
 				return renderError(m.get("certStr.uploadInvalid"));
 			}
-			if (pemTicket && keyTicket && new File(pem).toPath().getFileName().equals(new File(key).toPath().getFileName())) {
-				return renderError(m.get("certStr.error5"));
-			}
-			if ((pemTicket || keyTicket) && !isUnder(new File(homeConfig.home, "cert"), dir)) {
-				return renderError(m.get("certStr.domainPathInvalid"));
-			}
-			if (keyTicket) {
-				cert.setKey(moveTicket(key, dir));
-			}
-			if (pemTicket) {
-				cert.setPem(moveTicket(pem, dir));
+			if (pemTicket || keyTicket) {
+				if (!isUnder(new File(homeConfig.home, "cert"), dir)) {
+					return renderError(m.get("certStr.domainPathInvalid"));
+				}
+				try {
+					String finalPem = pemTicket ? dir + new File(pem).getName() : pem;
+					String finalKey = keyTicket ? dir + new File(key).getName() : key;
+					if (StrUtil.isNotEmpty(finalPem) && StrUtil.isNotEmpty(finalKey)
+							&& new File(finalPem).getCanonicalFile().equals(new File(finalKey).getCanonicalFile())) {
+						return renderError(m.get("certStr.error5"));
+					}
+					List<TicketFile> files = new ArrayList<>();
+					if (keyTicket) files.add(new TicketFile(key, finalKey));
+					if (pemTicket) files.add(new TicketFile(pem, finalPem));
+					installTickets(Path.of(dir), files);
+					cert.setPem(finalPem);
+					cert.setKey(finalKey);
+				} catch (FileAlreadyExistsException e) {
+					return renderError(m.get("certStr.error5"));
+				} catch (IOException | java.nio.file.InvalidPathException e) {
+					return renderError(m.get("certStr.uploadInvalid"));
+				}
 			}
 
 			// 计算到期时间
@@ -169,12 +183,78 @@ public class CertController extends BaseController {
 		}
 	}
 
-	private String moveTicket(String path, String dir) {
-		File source = new File(path);
-		String destination = dir + source.getName();
-		FileUtil.move(source, new File(destination), true);
-		uploadTicketService.consume(path);
-		return destination;
+	private static final class TicketFile {
+		final String ticket;
+		final Path destination;
+		Path staged;
+		Path backup;
+		boolean installed;
+
+		TicketFile(String ticket, String destination) {
+			this.ticket = ticket;
+			this.destination = Path.of(destination);
+		}
+	}
+
+	private synchronized void installTickets(Path dir, List<TicketFile> files) throws IOException {
+		Files.createDirectories(dir);
+		Path staging = Files.createTempDirectory(dir, ".cert-");
+		Path uploads = staging.resolve("uploads");
+		try {
+			Files.createDirectory(uploads);
+			for (TicketFile file : files) {
+				if (Files.isDirectory(file.destination, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
+				if (!uploadTicketService.isValid(file.ticket)) throw new IOException();
+				file.staged = uploads.resolve(file.destination.getFileName());
+				Files.copy(Path.of(file.ticket), file.staged);
+			}
+			for (int i = 0; i < files.size(); i++) {
+				TicketFile file = files.get(i);
+				if (Files.exists(file.destination, LinkOption.NOFOLLOW_LINKS)) {
+					Path backup = staging.resolve("backup-" + i);
+					Files.move(file.destination, backup);
+					file.backup = backup;
+				}
+				installStagedFile(file.staged, file.destination);
+				file.installed = true;
+			}
+		} catch (IOException e) {
+			for (TicketFile file : files) {
+				try {
+					if (file.backup != null) {
+						Files.move(file.backup, file.destination, StandardCopyOption.REPLACE_EXISTING);
+					} else if (file.installed) {
+						Files.delete(file.destination);
+					}
+				} catch (IOException rollbackError) {
+					logger.error("cannot restore certificate file");
+				}
+			}
+			for (TicketFile file : files) deleteIfPresent(file.staged);
+			deleteIfPresent(uploads);
+			deleteIfPresent(staging);
+			throw e;
+		}
+		for (TicketFile file : files) {
+			deleteIfPresent(Path.of(file.ticket));
+			uploadTicketService.consume(file.ticket);
+			deleteIfPresent(file.backup);
+		}
+		deleteIfPresent(uploads);
+		deleteIfPresent(staging);
+	}
+
+	void installStagedFile(Path staged, Path destination) throws IOException {
+		Files.move(staged, destination);
+	}
+
+	private void deleteIfPresent(Path path) {
+		if (path == null) return;
+		try {
+			Files.deleteIfExists(path);
+		} catch (IOException e) {
+			logger.warn("cannot clean up certificate file");
+		}
 	}
 
 	@Mapping("setAutoRenew")

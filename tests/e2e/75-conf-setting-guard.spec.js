@@ -296,3 +296,23 @@ test('cert addOver preserves separate uploads with the same filename', async () 
   expect(fs.readFileSync(key, 'utf8')).toBe('e577-bundle');
   expect(fs.existsSync(path.join(TEST_DATA_DIR, 'cert', 'e577-c.example.com'))).toBe(false);
 });
+
+test('cert addOver preserves the manual side when an upload has the same destination', async () => {
+  const domain = 'e577-mixed.example.com';
+  const issued = await uploadCertFile('bundle');
+  const dir = path.join(TEST_DATA_DIR, 'cert', domain);
+  const manual = path.join(dir, 'bundle');
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    fs.writeFileSync(manual, 'existing certificate');
+    for (const [pem, key] of [[issued, manual], [manual, issued]]) {
+      const result = await addCert(domain, pem, key);
+      expect(result.success).toBe(false);
+      expect(result.msg).toBe(messages['certStr.error5']);
+      expect(fs.readFileSync(manual, 'utf8')).toBe('existing certificate');
+      expect(fs.readFileSync(issued, 'utf8')).toBe('bundle');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

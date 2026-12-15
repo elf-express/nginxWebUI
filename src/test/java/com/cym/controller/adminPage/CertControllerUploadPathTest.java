@@ -43,6 +43,8 @@ class CertControllerUploadPathTest {
 	private final List<Cert> saved = new ArrayList<>();
 	private final MessageUtils messages = TestMessages.load();
 	private CertController controller;
+	private Path failInstallAt;
+	private int installs;
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -57,6 +59,11 @@ class CertControllerUploadPathTest {
 		config.home = home + "/";
 		controller = new CertController() {
 			@Override File uploadTmpRoot() { return uploadRoot.toFile(); }
+			@Override void installStagedFile(Path staged, Path destination) throws IOException {
+				installs++;
+				if (destination.equals(failInstallAt)) Files.delete(staged);
+				super.installStagedFile(staged, destination);
+			}
 		};
 		controller.certService = new CertService() {
 			@Override public boolean hasName(Cert cert) { return false; }
@@ -179,6 +186,64 @@ class CertControllerUploadPathTest {
 		assertEquals(home.resolve("cert/a.example.com/a.pem"), Path.of(saved.get(0).getPem()));
 		assertTrue(Files.exists(key));
 		assertFalse(tickets.isValid(pem));
+	}
+
+	@Test
+	void mixedSourcesKeepExistingDestination() throws IOException {
+		Path dir = Files.createDirectories(home.resolve("cert/a.example.com"));
+		Path existing = Files.writeString(dir.resolve("bundle"), "original");
+		String manual = dir.resolve("./bundle").toString();
+		String issued = ticket("bundle");
+		rejected(submit(manual, issued), "certStr.error5");
+		rejected(submit(issued, manual), "certStr.error5");
+		assertEquals("original", Files.readString(existing));
+		assertTrue(tickets.isValid(issued));
+		assertTrue(saved.isEmpty());
+	}
+
+	@Test
+	void destinationDirectoryIsRejectedBeforeInstallation() throws IOException {
+		Path dir = Files.createDirectories(home.resolve("cert/a.example.com"));
+		Path existing = Files.writeString(dir.resolve("a.key"), "original");
+		Path blocked = Files.createDirectory(dir.resolve("a.pem"));
+		Files.writeString(blocked.resolve("keep"), "keep");
+		String key = ticket("a.key");
+		String pem = ticket("a.pem");
+		rejected(submit(pem, key), "certStr.uploadInvalid");
+		assertEquals("original", Files.readString(existing));
+		assertEquals("keep", Files.readString(blocked.resolve("keep")));
+		assertEquals(0, installs);
+		assertEquals("a.key", Files.readString(Path.of(key)));
+		assertEquals("a.pem", Files.readString(Path.of(pem)));
+		assertTrue(tickets.isValid(key));
+		assertTrue(tickets.isValid(pem));
+		assertTrue(saved.isEmpty());
+		try (var files = Files.list(dir)) {
+			assertEquals(2, files.count());
+		}
+	}
+
+	@Test
+	void failedSecondInstallRestoresBothFilesAndAllowsRetry() throws IOException {
+		Path dir = Files.createDirectories(home.resolve("cert/a.example.com"));
+		Path oldKey = Files.writeString(dir.resolve("a.key"), "old key");
+		Path oldPem = Files.writeString(dir.resolve("a.pem"), "old pem");
+		String key = ticket("a.key"), pem = ticket("a.pem");
+		failInstallAt = oldPem;
+		rejected(submit(pem, key), "certStr.uploadInvalid");
+		assertEquals(2, installs);
+		assertEquals("old key", Files.readString(oldKey));
+		assertEquals("old pem", Files.readString(oldPem));
+		assertTrue(saved.isEmpty());
+		assertTrue(tickets.isValid(key));
+		assertTrue(tickets.isValid(pem));
+		failInstallAt = null;
+		assertTrue(submit(pem, key).isSuccess());
+		assertEquals("a.key", Files.readString(oldKey));
+		assertEquals("a.pem", Files.readString(oldPem));
+		try (var contents = Files.list(dir)) {
+			assertEquals(2, contents.count());
+		}
 	}
 
 	@Test
