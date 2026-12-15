@@ -43,6 +43,14 @@ public class SettingService {
 		return key != null && "mail_pass".equalsIgnoreCase(key.trim());
 	}
 
+	/**
+	 * SMTP 設定的 key（mail_ 開頭，含 mail_pass）。只能經超管的 admin/updateMailSetting 寫入：
+	 * 若能改 mail_host，下次寄信就會拿保存的 mail_pass 向別人的主機做 SMTP AUTH。trim 後忽略大小寫。
+	 */
+	public static boolean isMailKey(String key) {
+		return key != null && key.trim().regionMatches(true, 0, "mail_", 0, 5);
+	}
+
 	/** 以和 get 相同的條件取回命中的資料列（依欄位 collation 比對，命中列的 key 可能與輸入不同寫法）。 */
 	public Setting findSetting(String key) {
 		return sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);

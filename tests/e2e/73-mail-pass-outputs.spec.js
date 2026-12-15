@@ -77,6 +77,26 @@ test('generic setting reads hide secret', async () => {
   expect(ok.obj).toBeTruthy();
 });
 
+test('setKey cannot change mail settings', async () => {
+  for (const [key, val] of [['mail_host', 'evil.example'], ['mail_pass', 'x']]) {
+    const text = await (await apiPost(root, '/adminPage/conf/setKey', { form: { key, val } })).text();
+    expect(JSON.parse(text).success, key + ': ' + text).toBe(false);
+  }
+  const setting = await getSetting();
+  expect(setting.mail_host).toBe('127.0.0.1');
+  expect(setting.mail_passSet).toBe(true);
+
+  const key = 'e562-setkey-probe';
+  try {
+    const set = JSON.parse(await (await apiPost(root, '/adminPage/conf/setKey', { form: { key, val: 'probe-value' } })).text());
+    expect(set.success, JSON.stringify(set)).toBe(true);
+    const got = JSON.parse(await (await apiPost(root, '/adminPage/conf/getKey', { form: { key } })).text());
+    expect(got.obj).toBe('probe-value');
+  } finally {
+    await apiPost(root, '/adminPage/conf/setKey', { form: { key, val: '' } });
+  }
+});
+
 test('operate log and backup have no secret', async () => {
   const list = await root.get('/adminPage/operateLog/pageData?curr=1&limit=100');
   expect(list.status()).toBe(200);

@@ -476,6 +476,15 @@ public class ConfController extends BaseController {
 		return row != null && SettingService.isSecretKey(row.getKey());
 	}
 
+	/** 輸入的 key 或資料庫實際命中那一列的 key 是 SMTP 設定（同 isSecretSetting，防 collation 命中 mail_ 列） */
+	private boolean isMailSetting(String key) {
+		if (SettingService.isMailKey(key)) {
+			return true;
+		}
+		Setting row = settingService.findSetting(key);
+		return row != null && SettingService.isMailKey(row.getKey());
+	}
+
 	@Mapping(value = "getLastCmd")
 	public JsonResult getLastCmd(String type) {
 		if (isSecretSetting(type)) {
@@ -548,6 +557,9 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "setKey")
 	public JsonResult setKey(String key, String val) {
+		if (isMailSetting(key)) {
+			return renderError(m.get("confStr.mailKeyBlocked"));
+		}
 		settingService.set(key, val);
 		return renderSuccess();
 	}

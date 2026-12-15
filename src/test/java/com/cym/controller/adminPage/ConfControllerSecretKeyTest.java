@@ -9,16 +9,27 @@ import com.cym.model.Setting;
 import com.cym.service.SettingService;
 import com.cym.utils.JsonResult;
 
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.MessageUtils;
+
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
 
 /** E-562：通用設定讀取端點（getKey／getLastCmd）不得回傳 SMTP 密碼 */
 class ConfControllerSecretKeyTest {
 	ConfController controller;
+	/** 記錄 set 被呼叫的 key；setKey 拒絕時應保持空白 */
+	StringBuilder setCalls;
 
 	@BeforeEach
 	void setUp() {
+		setCalls = new StringBuilder();
 		SettingService settings = new SettingService() {
+			@Override
+			public void set(String key, String value) {
+				setCalls.append(key).append('=').append(value).append(';');
+			}
+
 			@Override
 			public String get(String key) {
 				Setting s = findSetting(key);
@@ -32,6 +43,10 @@ class ConfControllerSecretKeyTest {
 				if ("mail_pass".equalsIgnoreCase(k) || "ma\u00edl_pass".equals(k) || "\uff4d\uff41\uff49\uff4c_\uff50\uff41\uff53\uff53".equals(k)) {
 					return row("mail_pass", "e562-secret");
 				}
+				// 模擬 collation：帶重音的 maíl_host 命中 mail_host 那一列
+				if ("mail_host".equals(k) || "ma\u00edl_host".equals(k)) {
+					return row("mail_host", "127.0.0.1");
+				}
 				if ("nginxPath".equals(k)) {
 					return row("nginxPath", "/etc/nginx/nginx.conf");
 				}
@@ -40,6 +55,9 @@ class ConfControllerSecretKeyTest {
 		};
 		controller = new ConfController();
 		ReflectUtil.setFieldValue(controller, "settingService", settings);
+		MessageUtils m = TestMessages.load();
+		ReflectUtil.setFieldValue(m, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "m", m);
 	}
 
 	@Test
@@ -95,5 +113,48 @@ class ConfControllerSecretKeyTest {
 	void getKeyStillReturnsOtherKeys() {
 		assertEquals("/etc/nginx/nginx.conf", controller.getKey("nginxPath").getObj());
 		assertEquals("/etc/nginx/nginx.conf", controller.getLastCmd("nginxPath").getObj());
+	}
+
+	@Test
+	void setKeyRejectsMailHost() {
+		JsonResult r = controller.setKey("mail_host", "evil.example");
+		assertFalse(r.isSuccess());
+		assertNotNull(r.getMsg());
+		assertEquals("", setCalls.toString());
+	}
+
+	@Test
+	void setKeyRejectsMailPassIgnoringCaseAndSpaces() {
+		JsonResult r = controller.setKey(" MAIL_PASS ", "x");
+		assertFalse(r.isSuccess());
+		assertEquals("", setCalls.toString());
+	}
+
+	@Test
+	void setKeyRejectsMailKeyMatchedByCollation() {
+		JsonResult r = controller.setKey("ma\u00edl_host", "evil.example");
+		assertFalse(r.isSuccess());
+		assertEquals("", setCalls.toString());
+	}
+
+	@Test
+	void setKeyStillWritesOtherKeys() {
+		JsonResult r = controller.setKey("nginxPath", "/tmp/nginx.conf");
+		assertTrue(r.isSuccess());
+		assertEquals("nginxPath=/tmp/nginx.conf;", setCalls.toString());
+	}
+
+	@Test
+	void isMailKeyMatchesMailPrefixOnly() {
+		assertFalse(SettingService.isMailKey(null));
+		assertFalse(SettingService.isMailKey(""));
+		assertTrue(SettingService.isMailKey("mail_host"));
+		assertTrue(SettingService.isMailKey("mail_pass"));
+		assertTrue(SettingService.isMailKey("MAIL_SSL"));
+		assertTrue(SettingService.isMailKey("  Mail_Port "));
+		assertFalse(SettingService.isMailKey("mailbox"));
+		assertFalse(SettingService.isMailKey("mail"));
+		assertFalse(SettingService.isMailKey("nginxPath"));
+		assertFalse(SettingService.isMailKey("xmail_host"));
 	}
 }
