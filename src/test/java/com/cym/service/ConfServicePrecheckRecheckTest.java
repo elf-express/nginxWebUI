@@ -2,6 +2,8 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -15,6 +17,8 @@ import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -67,6 +71,27 @@ class ConfServicePrecheckRecheckTest {
 		assertFalse(Files.exists(exe));
 	}
 
+	@Test void precheckKeepsTempWhenPrefixDisappearsDuringBuild() throws Exception {
+		Path prefix = Files.createDirectory(home.resolve("prefix"));
+		Path temp = Files.createDirectory(home.resolve("temp"));
+		Path previous = Files.writeString(temp.resolve("nginx.conf"), "previous");
+		Path child = Files.writeString(Files.createDirectory(temp.resolve("conf.d")).resolve("keep.conf"), "keep");
+		ConfService service = setup(new NginxTestLockTest.FixedConfService() {
+			@Override public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
+				try {
+					Files.delete(prefix);
+				} catch (IOException e) {
+					throw new UncheckedIOException(e);
+				}
+				return super.buildConf(decompose, check);
+			}
+		}, "nginx");
+		service.settingService.set("nginxDir", prefix.toString());
+		assertSkipped(service, List.of("nginxDir is not a safe nginx path, skip precheck"));
+		assertEquals("previous", Files.readString(previous));
+		assertEquals("keep", Files.readString(child));
+	}
+
 	@Test void precheckSkipsDirRemovedByTempWrite() throws Exception {
 		Path dir = Files.createDirectories(home.resolve("temp/prefix"));
 		ConfService service = setup(new NginxTestLockTest.FixedConfService(), "nginx");
@@ -88,7 +113,13 @@ class ConfServicePrecheckRecheckTest {
 			}
 		}, "nginx");
 		Path previous = Files.writeString(Files.createDirectory(home.resolve("temp")).resolve("nginx.conf"), "previous");
-		assertEquals("Invalid configuration payload", service.precheckConf());
+		MessageUtils messages = TestMessages.load();
+		messages.setSettingService(service.settingService);
+		service.m = messages;
+		for (String language : List.of("", "zh_TW", "en_US")) {
+			service.settingService.set("lang", language);
+			assertEquals(messages.get("confStr.subNameInvalid"), service.precheckConf());
+		}
 		assertTrue(commands.isEmpty());
 		assertEquals("previous", Files.readString(previous));
 	}

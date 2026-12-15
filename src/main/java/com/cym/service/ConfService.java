@@ -45,6 +45,7 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
@@ -74,6 +75,8 @@ public class ConfService {
 	UpstreamService upstreamService;
 	@Inject
 	SettingService settingService;
+	@Inject
+	MessageUtils m;
 	@Inject
 	ServerService serverService;
 	@Inject
@@ -719,6 +722,10 @@ public class ConfService {
 	}
 
 	private String precheckTempLocked(String savedExe, String savedDir, ConfExt confExt) {
+		// 建構設定與等待鎖期間，原本有效的路徑可能已消失。
+		if (checkedPrecheckPaths(savedExe, savedDir) == null) {
+			return "SKIPPED";
+		}
 		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
@@ -730,7 +737,7 @@ public class ConfService {
 		try {
 			fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
 		} catch (ConfPayload.Invalid e) {
-			return e.getMessage();
+			return m.get("confStr.subNameInvalid");
 		}
 
 		// writeTempConf 會重建 temp/，原本在該目錄下的執行檔或 prefix 可能已消失。
