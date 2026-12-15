@@ -125,6 +125,15 @@ class UpstreamTextGuardTest {
 		assertEquals("none", node.getStatus());
 	}
 
+	@Test
+	void addOverRejectsAnInvalidDescrInTheUpstreamJson() {
+		JSONObject upstream = JSONUtil.parseObj(upstreamJson("web", null, 0));
+		upstream.set("descr", "a\rb");
+
+		assertInvalidField(admin.addOver(upstream.toString(), "[]", "[]"), "descr");
+		assertEquals(0L, sql.findAllCount(Upstream.class));
+	}
+
 	// ---- 後台 editDescr ----
 
 	@Test
@@ -188,6 +197,16 @@ class UpstreamTextGuardTest {
 
 		assertInvalidField(api.insertOrUpdate(upstream), "tactics");
 		assertEquals(0L, sql.findAllCount(Upstream.class));
+	}
+
+	@Test
+	void apiRejectsAnInvalidDescrAndKeepsTheOldValue() {
+		String id = existingUpstream("web", "orig");
+		Upstream upstream = apiUpstream(id, "web");
+		upstream.setDescr("a\u0000b");
+
+		assertInvalidField(api.insertOrUpdate(upstream), "descr");
+		assertEquals("orig", sql.findById(id, Upstream.class).getDescr());
 	}
 
 	// ---- API insertOrUpdateServer ----
