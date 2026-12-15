@@ -13,11 +13,12 @@ test.describe.serial('遠端驗證碼網址', () => {
     await root?.dispose();
   });
 
-  test('拒絕帶有片段的網址，保留正常的 loopback 驗證碼請求', async () => {
+  test('拒絕雲端中繼資料位址，保留正常的 loopback 驗證碼請求', async () => {
     const url = new URL('/adminPage/login/getRemoteCode', BASE_URL);
     url.searchParams.set('t', String(Date.now()));
     const src = (value) => root.get('/adminPage/remote/src', { params: { url: value } });
-    const rejected = await src(url.href + '#blocked');
+    // 使用保留的目的埠 0，測試只驗證位址分類。
+    const rejected = await src(new URL(url.pathname, 'http://100.100.100.200:0').href);
     expect(rejected.status()).toBe(400);
     expect(await rejected.body()).toHaveLength(0);
 
