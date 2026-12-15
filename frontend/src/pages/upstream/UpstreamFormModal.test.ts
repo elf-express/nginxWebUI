@@ -35,7 +35,7 @@ beforeEach(() => {
     'commonStr.ok': '確定', 'commonStr.close': '關閉', 'commonStr.submit': '提交', 'blockEditorStr.convert': 'CONVERT',
     'upstreamStr.noName': 'NONAME', 'upstreamStr.noFill': 'NOFILL', 'upstreamStr.proxyTips': 'PROXYTIPS',
     'upstreamStr.addServerBatch': 'BATCH', 'upstreamStr.extParam': 'EXTPARAM', 'upstreamStr.add': 'ADD', 'commonStr.edit': 'EDIT',
-    'upstreamStr.loadTactics': 'TACTICS',
+    'upstreamStr.loadTactics': 'TACTICS', 'upstreamStr.invalidPort': 'INVALIDPORT',
   })
   vi.mocked(fetchDetail).mockResolvedValue(detail)
   vi.mocked(saveLegacy).mockResolvedValue()
@@ -113,6 +113,15 @@ it('validation failures warn and send nothing', async () => {
   await batch('10.0.0.4')
   await submit()
   expect(message.warning).toHaveBeenCalledWith('NOFILL')
+  expect(saveLegacy).not.toHaveBeenCalled()
+})
+
+it('a batch row with a non-numeric port warns and sends nothing (E-581)', async () => {
+  await mountForm({ open: true, mode: 'add' })
+  await typeName('x')
+  await batch('1.1.1.1:80abc')
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('INVALIDPORT')
   expect(saveLegacy).not.toHaveBeenCalled()
 })
 

@@ -68,6 +68,17 @@ it('validateUpstreamForm', () => {
   expect(validateUpstreamForm('u', [ok])).toBeNull()
 })
 
+it('validateUpstreamForm rejects a non-numeric or out-of-range port (E-581)', () => {
+  const ok = { ...newServerRow(), server: '10.0.0.1', port: '80' }
+  for (const port of ['80abc', '0', '65536', '80.5']) {
+    expect(validateUpstreamForm('u', [{ ...ok, port }]), port).toBe('upstreamStr.invalidPort')
+  }
+  expect(validateUpstreamForm('u', [{ ...ok, port: '80' }])).toBeNull()
+  expect(validateUpstreamForm('u', [{ ...ok, port: ' 80 ' }])).toBeNull()
+  expect(validateUpstreamForm('u', [{ ...ok, port: '' }])).toBe('upstreamStr.noFill')
+  expect(validateUpstreamForm('a', parseBatch('1.1.1.1:80abc'))).toBe('upstreamStr.invalidPort')
+})
+
 it('toServerJson legacy shape', () => {
   const rows = [
     { ...newServerRow(), server: 'a', port: '1', weight: '2', maxFails: '3', maxConns: '4', failTimeout: '5', status: 'down' as const, param: 'x' },

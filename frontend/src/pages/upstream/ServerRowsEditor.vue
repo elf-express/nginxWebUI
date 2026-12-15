@@ -55,11 +55,15 @@ function remove(index: number) {
         :aria-label="'ip'"
         @update:value="(value: string) => update(index, { server: value })"
       />
-      <Input
+      <InputNumber
         v-else-if="column.key === 'port'"
-        :value="record.port"
+        class="number-input"
+        :min="1"
+        :max="65535"
+        :precision="0"
+        :value="record.port !== '' && Number.isFinite(Number(record.port)) ? Number(record.port) : undefined"
         :aria-label="t('upstreamStr.port')"
-        @update:value="(value: string) => update(index, { port: value })"
+        @update:value="(value: string | number | null) => update(index, { port: value == null ? '' : String(value) })"
       />
       <InputNumber
         v-else-if="numberKeys.includes(column.key as typeof numberKeys[number])"
