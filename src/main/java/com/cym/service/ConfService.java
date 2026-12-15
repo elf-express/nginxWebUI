@@ -685,10 +685,8 @@ public class ConfService {
 		if (StrUtil.isEmpty(savedExe)) {
 			return "SKIPPED";
 		}
-		String nginxExe = NginxPathGuard.check(Kind.EXE, savedExe).orElse(null);
-		String nginxDir = NginxPathGuard.check(Kind.DIR, StrUtil.nullToEmpty(settingService.get("nginxDir"))).orElse(null);
-		if (nginxExe == null || nginxDir == null) {
-			logger.warn("{} is not a safe nginx path, skip precheck", nginxExe == null ? "nginxExe" : "nginxDir");
+		String savedDir = StrUtil.nullToEmpty(settingService.get("nginxDir"));
+		if (checkedPrecheckPaths(savedExe, savedDir) == null) {
 			return "SKIPPED";
 		}
 
@@ -701,13 +699,25 @@ public class ConfService {
 
 		// E-538：寫 temp 與 nginx -t 要和其他校驗入口共用同一把鎖（buildConf 已在鎖外做完）
 		// 等鎖最多 precheckTimeoutSeconds 秒；等不到視同「無法驗證」→ SKIPPED，不回滾使用者設定
-		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(nginxExe, nginxDir, confExt), () -> {
+		return NginxTestService.tryWithTempLock(precheckTimeoutSeconds, () -> precheckTempLocked(savedExe, savedDir, confExt), () -> {
 			logger.warn("其他校驗正在執行，等待逾時({}s),略過語法預檢", precheckTimeoutSeconds);
 			return "SKIPPED";
 		});
 	}
 
-	private String precheckTempLocked(String nginxExe, String nginxDir, ConfExt confExt) {
+	private record PrecheckPaths(String exe, String dir) {}
+
+	private PrecheckPaths checkedPrecheckPaths(String savedExe, String savedDir) {
+		String exe = NginxPathGuard.check(Kind.EXE, savedExe).orElse(null);
+		String dir = NginxPathGuard.check(Kind.DIR, savedDir).orElse(null);
+		if (exe == null || dir == null) {
+			logger.warn("{} is not a safe nginx path, skip precheck", exe == null ? "nginxExe" : "nginxDir");
+			return null;
+		}
+		return new PrecheckPaths(exe, dir);
+	}
+
+	private String precheckTempLocked(String savedExe, String savedDir, ConfExt confExt) {
 		// 寫臨時檔（共用 writeTempConf，不備份）
 		List<String> subContent = new ArrayList<>();
 		List<String> subName = new ArrayList<>();
@@ -717,9 +727,14 @@ public class ConfService {
 		}
 		String fileTemp = writeTempConf(homeConfig.home, confExt.getConf(), subContent, subName);
 
-		String cmd = nginxExe + " -t -c " + fileTemp;
-		if (StrUtil.isNotEmpty(nginxDir)) {
-			cmd += " -p " + nginxDir;
+		// writeTempConf 會重建 temp/，原本在該目錄下的執行檔或 prefix 可能已消失。
+		PrecheckPaths paths = checkedPrecheckPaths(savedExe, savedDir);
+		if (paths == null) {
+			return "SKIPPED";
+		}
+		String cmd = paths.exe() + " -t -c " + fileTemp;
+		if (StrUtil.isNotEmpty(paths.dir())) {
+			cmd += " -p " + paths.dir();
 		}
 		// 「無法驗證」≠「驗證失敗」:nginx 跑不起來(binary 不存在/無權限)或逾時一律 SKIPPED,
 		// 不能因此 rollback 使用者設定 — 否則 nginx 異常環境下所有儲存永久被駁回(死鎖)。

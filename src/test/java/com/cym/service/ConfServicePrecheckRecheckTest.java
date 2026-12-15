@@ -31,26 +31,47 @@ class ConfServicePrecheckRecheckTest {
 	}
 
 	void assertSkipped(ConfService service, List<String> expectedLogs) {
-		try (LogCapture logs = LogCapture.attach(ConfService.class)) {
+		try (LogCapture logs = LogCapture.attach(service.getClass())) {
 			assertEquals("SKIPPED", service.precheckConf());
 			assertEquals(expectedLogs, logs.messages());
 		}
 		assertTrue(commands.isEmpty());
+	}
+
+	void assertSkippedBeforeTempWrite(ConfService service, List<String> expectedLogs) {
+		assertSkipped(service, expectedLogs);
 		assertFalse(Files.exists(home.resolve("temp")));
 	}
 
 	@Test void precheckBadExeSkipped() {
-		assertSkipped(setup(new ConfService(), "nginx$(id)"), List.of("nginxExe is not a safe nginx path, skip precheck"));
+		assertSkippedBeforeTempWrite(setup(new ConfService(), "nginx$(id)"), List.of("nginxExe is not a safe nginx path, skip precheck"));
 	}
 
 	@Test void precheckBadDirSkipped() throws Exception {
 		ConfService service = setup(new ConfService(), "nginx");
 		service.settingService.set("nginxDir", Files.createDirectory(home.resolve("a$b")).toString());
-		assertSkipped(service, List.of("nginxDir is not a safe nginx path, skip precheck"));
+		assertSkippedBeforeTempWrite(service, List.of("nginxDir is not a safe nginx path, skip precheck"));
 	}
 
 	@Test void precheckEmptySkipped() {
-		assertSkipped(setup(new ConfService(), ""), List.of());
+		assertSkippedBeforeTempWrite(setup(new ConfService(), ""), List.of());
+	}
+
+	@Test void precheckSkipsExeRemovedByTempWrite() throws Exception {
+		Path exe = Files.createFile(Files.createDirectory(home.resolve("temp")).resolve("nginx"));
+		ConfService service = setup(new NginxTestLockTest.FixedConfService(), exe.toString());
+		assertSkipped(service, List.of("nginxExe is not a safe nginx path, skip precheck"));
+		assertTrue(Files.isRegularFile(home.resolve("temp/nginx.conf")));
+		assertFalse(Files.exists(exe));
+	}
+
+	@Test void precheckSkipsDirRemovedByTempWrite() throws Exception {
+		Path dir = Files.createDirectories(home.resolve("temp/prefix"));
+		ConfService service = setup(new NginxTestLockTest.FixedConfService(), "nginx");
+		service.settingService.set("nginxDir", dir.toString());
+		assertSkipped(service, List.of("nginxDir is not a safe nginx path, skip precheck"));
+		assertTrue(Files.isRegularFile(home.resolve("temp/nginx.conf")));
+		assertFalse(Files.exists(dir));
 	}
 
 	@Test void precheckNullDirAccepted() {
