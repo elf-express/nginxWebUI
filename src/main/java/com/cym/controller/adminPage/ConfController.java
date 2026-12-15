@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Controller;
@@ -358,23 +359,30 @@ public class ConfController extends BaseController {
 		return renderSuccess(confService.testAllDestinations());
 	}
 
+	static final Set<String> CMD_TYPES = Set.of("cmdStart", "cmdStop");
+
 	@Mapping(value = "runCmd")
 	public JsonResult runCmd(String cmd, String type) {
-
-		if (StrUtil.isNotEmpty(type)) {
-			// type 會被當設定 key 寫入：不得藉此改 SMTP 設定（同 setKey）
-			if (isMailSetting(type)) {
-				return renderError(m.get("confStr.mailKeyBlocked"));
-			}
-			settingService.set(type, cmd);
+		boolean remember = type != null && CMD_TYPES.contains(type);
+		if (StrUtil.isNotEmpty(type) && !remember) {
+			return renderError(m.get("confStr.cmdTypeInvalid"));
 		}
-
-		// 仅执行nginx相关的命令，而不是其他的恶意命令
-		cmd = buildRealCmd(cmd);
-		if (StrUtil.isEmpty(cmd)) {
+		String realCmd = cmd == null ? null : buildRealCmd(cmd);
+		if (StrUtil.isEmpty(realCmd)) {
 			return renderSuccess(m.get("confStr.notAvailableCmd"));
 		}
+		if (remember) {
+			Setting hit = settingService.findSetting(type);
+			if (hit == null || type.equals(hit.getKey())) {
+				settingService.set(type, cmd);
+			} else {
+				logger.warn("cmd type row key differs, skip saving");
+			}
+		}
+		return execRealCmd(realCmd);
+	}
 
+	JsonResult execRealCmd(String cmd) {
 		try {
 			String rs = "";
 			if (SystemTool.isWindows()) {
@@ -471,30 +479,10 @@ public class ConfController extends BaseController {
 //		return false;
 //	}
 
-	/** 輸入的 key 或資料庫實際命中那一列的 key 是機密（DB collation 可能把重音、全形寫法比對到同一列） */
-	private boolean isSecretSetting(String key) {
-		if (SettingService.isSecretKey(key)) {
-			return true;
-		}
-		Setting row = settingService.findSetting(key);
-		return row != null && SettingService.isSecretKey(row.getKey());
-	}
-
-	/** 輸入的 key 或資料庫實際命中那一列的 key 是 SMTP 設定（同 isSecretSetting，防 collation 命中 mail_ 列） */
-	private boolean isMailSetting(String key) {
-		if (SettingService.isMailKey(key)) {
-			return true;
-		}
-		Setting row = settingService.findSetting(key);
-		return row != null && SettingService.isMailKey(row.getKey());
-	}
-
 	@Mapping(value = "getLastCmd")
 	public JsonResult getLastCmd(String type) {
-		if (isSecretSetting(type)) {
-			return renderSuccess(null);
-		}
-		return renderSuccess(settingService.get(type));
+		Setting hit = type != null && CMD_TYPES.contains(type) ? settingService.findSetting(type) : null;
+		return renderSuccess(hit != null && type.equals(hit.getKey()) ? hit.getValue() : null);
 	}
 
 	@Mapping(value = "loadConf")
@@ -549,23 +537,6 @@ public class ConfController extends BaseController {
 		} else {
 			return renderSuccess(m.get("confStr.noNeedUpdate"));
 		}
-	}
-
-	@Mapping(value = "getKey")
-	public JsonResult getKey(String key) {
-		if (isSecretSetting(key)) {
-			return renderSuccess(null);
-		}
-		return renderSuccess(settingService.get(key));
-	}
-
-	@Mapping(value = "setKey")
-	public JsonResult setKey(String key, String val) {
-		if (isMailSetting(key)) {
-			return renderError(m.get("confStr.mailKeyBlocked"));
-		}
-		settingService.set(key, val);
-		return renderSuccess();
 	}
 
 }

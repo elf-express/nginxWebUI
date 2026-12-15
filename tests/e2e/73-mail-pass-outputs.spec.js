@@ -59,42 +59,33 @@ test('remote sync pack has no secret', async () => {
 });
 
 test('generic setting reads hide secret', async () => {
-  const calls = [
-    ['/adminPage/conf/getKey', { key: 'mail_pass' }],
-    ['/adminPage/conf/getKey', { key: 'MAIL_PASS' }],
-    ['/adminPage/conf/getLastCmd', { type: 'mail_pass' }],
-  ];
-  for (const [url, form] of calls) {
-    const text = await (await apiPost(root, url, { form })).text();
-    expect(text, url).not.toContain(SECRET);
-    const body = JSON.parse(text);
-    expect(body.success, text).toBe(true);
-    // snack4 會省略 null 值的鍵：obj 不存在或為 null 都算
-    expect(body.obj ?? null, text).toBeNull();
+  for (const key of ['mail_pass', 'MAIL_PASS']) {
+    const resp = await apiPost(root, '/adminPage/conf/getKey', { form: { key } });
+    expect(resp.status()).toBe(404);
+    expect(await resp.text()).not.toContain(SECRET);
   }
-  const ok = JSON.parse(await (await apiPost(root, '/adminPage/conf/getKey', { form: { key: 'nginxPath' } })).text());
+  const resp = await apiPost(root, '/adminPage/conf/getLastCmd', { form: { type: 'mail_pass' } });
+  const text = await resp.text();
+  expect(text).not.toContain(SECRET);
+  const body = JSON.parse(text);
+  expect(body.success).toBe(true);
+  expect(body.obj ?? null).toBeNull();
+  expect(fs.existsSync('/.dockerenv') || process.env.RUNNER_ENVIRONMENT === 'github-hosted',
+    'Run nginx start/stop checks inside Docker or a GitHub-hosted runner').toBe(true);
+  await apiPost(root, '/adminPage/conf/runCmd', { form: { type: 'cmdStart', cmd: 'pkill nginx' } });
+  const ok = await (await apiPost(root, '/adminPage/conf/getLastCmd', { form: { type: 'cmdStart' } })).json();
   expect(ok.success).toBe(true);
-  expect(ok.obj).toBeTruthy();
+  expect(ok.obj).toBe('pkill nginx');
 });
 
 test('setKey cannot change mail settings', async () => {
   for (const [key, val] of [['mail_host', 'evil.example'], ['mail_pass', 'x']]) {
-    const text = await (await apiPost(root, '/adminPage/conf/setKey', { form: { key, val } })).text();
-    expect(JSON.parse(text).success, key + ': ' + text).toBe(false);
+    const resp = await apiPost(root, '/adminPage/conf/setKey', { form: { key, val } });
+    expect(resp.status()).toBe(404);
   }
   const setting = await getSetting();
   expect(setting.mail_host).toBe('127.0.0.1');
   expect(setting.mail_passSet).toBe(true);
-
-  const key = 'e562-setkey-probe';
-  try {
-    const set = JSON.parse(await (await apiPost(root, '/adminPage/conf/setKey', { form: { key, val: 'probe-value' } })).text());
-    expect(set.success, JSON.stringify(set)).toBe(true);
-    const got = JSON.parse(await (await apiPost(root, '/adminPage/conf/getKey', { form: { key } })).text());
-    expect(got.obj).toBe('probe-value');
-  } finally {
-    await apiPost(root, '/adminPage/conf/setKey', { form: { key, val: '' } });
-  }
 });
 
 test('runCmd cannot change mail settings', async () => {

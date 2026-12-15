@@ -15,7 +15,7 @@ import com.cym.utils.MessageUtils;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
 
-/** E-562：通用設定讀取端點（getKey／getLastCmd）不得回傳 SMTP 密碼 */
+/** E-562／E-577：通用設定讀取已移除，getLastCmd／runCmd 只收 cmdStart／cmdStop */
 class ConfControllerSecretKeyTest {
 	ConfController controller;
 	/** 記錄 set 被呼叫的 key；setKey 拒絕時應保持空白 */
@@ -61,21 +61,6 @@ class ConfControllerSecretKeyTest {
 	}
 
 	@Test
-	void getKeyHidesMailPass() {
-		JsonResult r = controller.getKey("mail_pass");
-		assertTrue(r.isSuccess());
-		assertNull(r.getObj());
-		assertFalse(JSONUtil.toJsonStr(r).contains("e562-secret"));
-	}
-
-	@Test
-	void getKeyHidesMailPassIgnoringCaseAndSpaces() {
-		JsonResult r = controller.getKey(" MAIL_PASS ");
-		assertTrue(r.isSuccess());
-		assertNull(r.getObj());
-	}
-
-	@Test
 	void getLastCmdHidesMailPass() {
 		JsonResult r = controller.getLastCmd("mail_pass");
 		assertTrue(r.isSuccess());
@@ -90,16 +75,6 @@ class ConfControllerSecretKeyTest {
 	}
 
 	@Test
-	void getKeyHidesMailPassMatchedByCollation() {
-		for (String k : new String[] { "ma\u00edl_pass", "\uff4d\uff41\uff49\uff4c_\uff50\uff41\uff53\uff53" }) {
-			JsonResult r = controller.getKey(k);
-			assertTrue(r.isSuccess());
-			assertNull(r.getObj(), k);
-			assertFalse(JSONUtil.toJsonStr(r).contains("e562-secret"), k);
-		}
-	}
-
-	@Test
 	void getLastCmdHidesMailPassMatchedByCollation() {
 		for (String k : new String[] { "ma\u00edl_pass", "\uff4d\uff41\uff49\uff4c_\uff50\uff41\uff53\uff53" }) {
 			JsonResult r = controller.getLastCmd(k);
@@ -107,41 +82,6 @@ class ConfControllerSecretKeyTest {
 			assertNull(r.getObj(), k);
 			assertFalse(JSONUtil.toJsonStr(r).contains("e562-secret"), k);
 		}
-	}
-
-	@Test
-	void getKeyStillReturnsOtherKeys() {
-		assertEquals("/etc/nginx/nginx.conf", controller.getKey("nginxPath").getObj());
-		assertEquals("/etc/nginx/nginx.conf", controller.getLastCmd("nginxPath").getObj());
-	}
-
-	@Test
-	void setKeyRejectsMailHost() {
-		JsonResult r = controller.setKey("mail_host", "evil.example");
-		assertFalse(r.isSuccess());
-		assertNotNull(r.getMsg());
-		assertEquals("", setCalls.toString());
-	}
-
-	@Test
-	void setKeyRejectsMailPassIgnoringCaseAndSpaces() {
-		JsonResult r = controller.setKey(" MAIL_PASS ", "x");
-		assertFalse(r.isSuccess());
-		assertEquals("", setCalls.toString());
-	}
-
-	@Test
-	void setKeyRejectsMailKeyMatchedByCollation() {
-		JsonResult r = controller.setKey("ma\u00edl_host", "evil.example");
-		assertFalse(r.isSuccess());
-		assertEquals("", setCalls.toString());
-	}
-
-	@Test
-	void setKeyStillWritesOtherKeys() {
-		JsonResult r = controller.setKey("nginxPath", "/tmp/nginx.conf");
-		assertTrue(r.isSuccess());
-		assertEquals("nginxPath=/tmp/nginx.conf;", setCalls.toString());
 	}
 
 	@Test
@@ -173,9 +113,10 @@ class ConfControllerSecretKeyTest {
 	}
 
 	@Test
-	void runCmdStillSavesOtherTypes() {
-		// 指令本身不在允許清單，回 notAvailableCmd；重點是 type 仍照舊寫入
-		controller.runCmd("e562-not-a-command", "nginxPath");
-		assertEquals("nginxPath=e562-not-a-command;", setCalls.toString());
+	void runCmdRejectsOtherTypes() {
+		JsonResult r = controller.runCmd("e562-not-a-command", "nginxPath");
+		assertFalse(r.isSuccess());
+		assertEquals(TestMessages.load().getProperties().getProperty("confStr.cmdTypeInvalid"), r.getMsg());
+		assertEquals("", setCalls.toString());
 	}
 }
