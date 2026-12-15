@@ -142,6 +142,15 @@ class AiSettingServiceTest {
 			assertTrue(invalid.contains("#"));
 			String blocked = m.getProperty("aiStr.blockedUrl");
 			assertNotNull(blocked);
+			for (String category : List.of("link-local", "0.0.0.0", "::", "multicast", "metadata")) {
+				assertTrue(blocked.contains(category), suffix + ": " + category);
+			}
+			String dnsFailure = switch (suffix) {
+			case "_en_US" -> "could not be resolved before sending";
+			case "_zh_TW" -> "送出前無法解析";
+			default -> "发送前无法解析";
+			};
+			assertTrue(blocked.contains(dnsFailure), suffix);
 			if (suffix.equals("_en_US")) {
 				assertTrue(invalid.toLowerCase(java.util.Locale.ROOT).contains("user"));
 				assertFalse(blocked.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN));
