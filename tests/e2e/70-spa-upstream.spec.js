@@ -528,6 +528,12 @@ test('block editor add with title conflict, preview, error caret and save', asyn
   await expect.poll(() => page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeGreaterThanOrEqual(lineStart);
   expect(await page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeLessThanOrEqual(bad.length);
 
+  // E-582：body 第一行的錯誤，游標要停在出錯的 }，不能被合成的「upstream 名稱 {」往右推
+  const firstLineBad = 'server 1.1.1.1:80 }';
+  await page.locator('#blockBody').fill(firstLineBad);
+  await page.locator('#blockSave').click();
+  await expect.poll(() => page.locator('#blockBody').evaluate(el => el.selectionStart)).toBe(firstLineBad.indexOf('}'));
+
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('#blockSave').scrollIntoViewIfNeeded();
   const box = await page.locator('#blockSave').boundingBox();

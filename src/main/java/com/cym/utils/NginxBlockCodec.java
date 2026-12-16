@@ -70,9 +70,14 @@ public final class NginxBlockCodec {
         String prefix = header + (headerScan.trailingComment ? "\n{" : " {");
         Scan bodyScan = scan(body);
         String result = prefix + body + (bodyScan.trailingComment ? "\n}" : "}");
-        NginxBlockDraft parsed = parseSingleBlock(result, context);
+        NginxBlockDraft parsed;
+        try {
+            parsed = parseSingleBlock(result, context);
+        } catch (BlockException ex) {
+            throw toBody(ex, body, prefix.length());
+        }
         if (!parsed.getBody().equals(body + (bodyScan.trailingComment ? "\n" : ""))) {
-            throw error("MULTIPLE_BLOCKS", result, prefix.length());
+            throw error("MULTIPLE_BLOCKS", body, 0);
         }
         return result;
     }
@@ -175,6 +180,15 @@ public final class NginxBlockCodec {
         return result;
     }
 
+    /**
+     * E-582: the editor shows only the body, so errors inside the composed text are reported in body coordinates.
+     * Errors in the header keep header coordinates; errors at the generated closing brace point to the end of the body.
+     */
+    private static BlockException toBody(BlockException ex, String body, int bodyStart) {
+        if (ex.offset < bodyStart) return ex;
+        return error(ex.code, body, Math.min(ex.offset - bodyStart, body.length()));
+    }
+
     private static BlockException error(String code, String text, int offset) {
         int line = 1, column = 1;
         for (int i = 0; i < Math.min(offset, text.length()); i++) {
@@ -186,7 +200,7 @@ public final class NginxBlockCodec {
             } else if (ch == '\n') { line++; column = 1; }
             else column++;
         }
-        return new BlockException(code, line, column);
+        return new BlockException(code, line, column, offset);
     }
 
     private static class Scan {
@@ -200,11 +214,14 @@ public final class NginxBlockCodec {
         private final String code;
         private final int line;
         private final int column;
-        private BlockException(String code, int line, int column) {
+        /** Character offset in the text the error was computed from; used only to re-base composed-text errors. */
+        private final int offset;
+        private BlockException(String code, int line, int column, int offset) {
             super(code + " at " + line + ":" + column);
             this.code = code;
             this.line = line;
             this.column = column;
+            this.offset = offset;
         }
         public String getCode() { return code; }
         public int getLine() { return line; }

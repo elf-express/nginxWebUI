@@ -69,6 +69,35 @@ class NginxBlockCodecTest {
         assertEquals(2, ex.getLine());
         assertEquals(5, ex.getColumn());
     }
+    /** E-582：validate 回報的行列以 body 為準，不含合成的 header 與大括號 */
+    @Test void validateErrorOnFirstBodyLineIsBodyRelative() {
+        NginxBlockCodec.BlockException ex = assertThrows(NginxBlockCodec.BlockException.class,
+                () -> NginxBlockCodec.validate("upstream a", "server 1.1.1.1:80 }", "http-upstream"));
+        assertEquals("MISSING_TERMINATOR", ex.getCode());
+        assertEquals(1, ex.getLine());
+        assertEquals(19, ex.getColumn());
+    }
+    @Test void validateErrorAfterHeaderCommentIsBodyRelative() {
+        NginxBlockCodec.BlockException ex = assertThrows(NginxBlockCodec.BlockException.class,
+                () -> NginxBlockCodec.validate("upstream a # note", "\n  server 1.1.1.1:80 }\n", "http-upstream"));
+        assertEquals("MISSING_TERMINATOR", ex.getCode());
+        assertEquals(2, ex.getLine());
+        assertEquals(21, ex.getColumn());
+    }
+    @Test void validateErrorAtGeneratedClosingBraceStaysAtBodyEnd() {
+        NginxBlockCodec.BlockException ex = assertThrows(NginxBlockCodec.BlockException.class,
+                () -> NginxBlockCodec.validate("upstream a", "server 1.1.1.1:80;\n}", "http-upstream"));
+        assertEquals("UNBALANCED_BRACES", ex.getCode());
+        assertEquals(2, ex.getLine());
+        assertEquals(2, ex.getColumn());
+    }
+    @Test void validateHeaderErrorKeepsHeaderPosition() {
+        NginxBlockCodec.BlockException ex = assertThrows(NginxBlockCodec.BlockException.class,
+                () -> NginxBlockCodec.validate("upstream a b", "server 1.1.1.1:80;", "http-upstream"));
+        assertEquals("INVALID_NAME", ex.getCode());
+        assertEquals(1, ex.getLine());
+        assertEquals(1, ex.getColumn());
+    }
     @Test void trailingCommentCannotSwallowClosingBrace() {
         String rendered = NginxBlockCodec.render("server", "listen 80; # comment", "stream-child");
         assertEquals("server {listen 80; # comment\n}", rendered);
