@@ -39,17 +39,26 @@ async function show(superAdmin = true) {
   }
   return { w, click }
 }
-it('toolbar has all five buttons for super admin', async () => {
+it('super admin keeps monitor button', async () => {
   const { w } = await show()
   const bar = w.get('.spa-toolbar')
   expect(bar.findAll('button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'add-group', 'cmd', 'asyc', 'monitor'])
   expect(bar.text()).toContain('remoteStr.tips')
   expect(bar.text()).toContain('remoteStr.nginxMonitor')
 })
-it('restricted admin has add cmd asyc monitor but not add group', async () => {
+it('restricted admin has no monitor button', async () => {
   const { w } = await show(false)
-  expect(w.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'cmd', 'asyc', 'monitor'])
+  expect(w.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'cmd', 'asyc'])
   expect(w.find('[data-action=edit][data-row-id=g]').exists()).toBe(false)
+})
+it('local notice switch disabled for restricted admin', async () => {
+  const { w } = await show(false)
+  expect(w.get('[role=switch][data-row-id=local]').attributes('disabled')).toBeDefined()
+  expect(w.get('[role=switch][data-row-id=s]').attributes('disabled')).toBeUndefined()
+})
+it('local notice switch enabled for super admin', async () => {
+  const { w } = await show()
+  expect(w.get('[role=switch][data-row-id=local]').attributes('disabled')).toBeUndefined()
 })
 it('rows render as tree with local first', async () => {
   const { w } = await show()

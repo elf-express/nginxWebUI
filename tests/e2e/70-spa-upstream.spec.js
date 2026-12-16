@@ -630,7 +630,7 @@ test('test mail validates and reports', async ({ page, browser }) => {
   await open(page);
   let testMails = 0;
   page.on('request', r => { if (r.url().includes('/adminPage/admin/testMail')) testMails++; });
-  let modal = await openMonitor(page);
+  const modal = await openMonitor(page);
   await modal.locator('#monitor-mail').fill('abc');
   await button(modal, 'remoteStr.testMail').click();
   await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['remoteStr.testSend']);
@@ -647,13 +647,9 @@ test('test mail validates and reports', async ({ page, browser }) => {
   expect(testMails).toBe(1);
 
   await withLimited(browser, async (limited) => {
-    await button(toolbar(limited), 'upstreamStr.upstreamMonitor').click();
-    modal = dialog(limited, 'upstreamStr.upstreamMonitor');
-    await expect(modal).toBeVisible();
-    await modal.locator('#monitor-mail').fill('a@b.c');
-    await button(modal, 'remoteStr.testMail').click();
-    await confirmBox(limited).locator('.ant-btn-primary').click();
-    await expect(toast(limited, messages['loginStr.notPermission'])).toBeVisible();
+    await expect(toolbar(limited).locator('[data-action=monitor]')).toHaveCount(0);
+    const result = await (await csrfPost(limited, '/adminPage/admin/testMail', { form: { mail: 'a@b.c' } })).json();
+    expect(result).toMatchObject({ success: false, msg: messages['loginStr.notPermission'] });
   });
 });
 
@@ -689,11 +685,9 @@ test('smtp settings for super admin only', async ({ page, browser }) => {
   await page.unroute('**/adminPage/admin/updateMailSetting*');
 
   await withLimited(browser, async (limited) => {
-    await button(toolbar(limited), 'upstreamStr.upstreamMonitor').click();
-    const monitor = dialog(limited, 'upstreamStr.upstreamMonitor');
-    await expect(monitor).toBeVisible();
-    await button(monitor, 'remoteStr.setSmtp').click();
-    await expect(toast(limited, messages['loginStr.notPermission'])).toBeVisible();
+    await expect(toolbar(limited).locator('[data-action=monitor]')).toHaveCount(0);
+    const result = await (await csrfPost(limited, '/adminPage/admin/getMailSetting', { form: {} })).json();
+    expect(result).toMatchObject({ success: false, msg: messages['loginStr.notPermission'] });
     await expect(limited.locator('#mail_host')).toHaveCount(0);
   });
 });

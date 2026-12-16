@@ -186,6 +186,41 @@ test.describe('monitor permissions', () => {
     }
   });
 
+  test('remote page controls by role', async ({ page, roles }) => {
+    const { limited } = roles;
+    const localSwitch = p => p.locator('[role=switch][data-row-id=local]');
+    await limited.goto(remote);
+    await expect(localSwitch(limited)).toBeDisabled();
+    await expect(limited.locator('[data-action=monitor]')).toHaveCount(0);
+
+    await page.goto(remote);
+    await expect(page.locator('[data-action=monitor]')).toBeVisible();
+    const toggle = localSwitch(page);
+    await expect(toggle).toBeEnabled();
+    const before = await readLocal();
+    for (const value of [1 - before, before]) {
+      const saved = page.waitForResponse('**' + localPath);
+      await toggle.click();
+      expect((await (await saved).json()).success).toBe(true);
+      await expect(toggle).toBeChecked({ checked: value === 1 });
+      expect(await readLocal()).toBe(value);
+    }
+  });
+
+  test('upstream page monitor button by role', async ({ page, roles }) => {
+    await save(endpoints[1], 'upstream@example.com', 'false');
+    for (const p of [roles.limited, page]) {
+      const loaded = p.waitForResponse('**/adminPage/upstream/pageData*');
+      await p.goto(upstream);
+      const data = await (await loaded).json();
+      expect(data.obj.superAdmin).toBe(p === page);
+      await expect(p.locator('#upstream-keywords')).toBeVisible();
+      await expect(p.locator('.spa-toolbar [data-action=monitor]')).toHaveCount(p === page ? 1 : 0);
+    }
+    await page.locator('[data-action=monitor]').click();
+    await expect(page.locator('#monitor-mail')).toHaveValue('upstream@example.com');
+  });
+
   test('api limited monitor settings rejected', async ({ roles }) => {
     const { limited } = roles;
     await setLocal(0);
