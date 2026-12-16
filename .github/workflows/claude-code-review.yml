@@ -36,7 +36,14 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: dependabot[bot]
           # 直接給 review 任務(不需 @claude 提及)
+          # agent mode 把 prompt 原封不動寫進 session(action 不會注入 PR 內容,
+          # 見 claude-code-action src/modes/agent/index.ts),所以 REPO / PR NUMBER
+          # 一定要自己給;缺了它,session 不知道要 review 哪一個 PR,而 checkout 是
+          # detached 的 merge ref,gh 也推不出 PR 編號,只能去下沒放行的指令而被拒。
           prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
             請 review 這個 PR,並用繁體中文在 PR 留言。聚焦:
             - Bug、邏輯錯誤、未處理的邊界情況
             - 安全性:輸入驗證、注入、認證授權
@@ -45,8 +52,16 @@ jobs:
               a11y 不可用 <a href="javascript:"> 假連結(改用 <button>);
               前端第三方 lib 不可依賴外網 CDN(離線部署)
             - 對應的 Playwright E2E 測試是否齊備
+
+            可用的工具只有 --allowedTools 放行的那些:diff 用 `gh pr diff <PR NUMBER>`,
+            PR 資料用 `gh pr view <PR NUMBER>`,檔案內容用 Read／Glob／Grep 讀工作目錄
+            (已經 checkout 在 PR 的 merge ref 上)。其他指令(git、gh pr list、env…)
+            會被權限擋下,還會白白耗掉回合數,不要嘗試。
             只點出真正重要的問題,附檔案/行號與具體修法;不要吹毛求疵。
-            最後用 `gh pr comment` 留一則總結。
+            最後一定要留一則繁中總結:用單一指令 `gh pr comment <PR NUMBER> --body "..."`
+            (body 用雙引號包住、可含換行;不要接 pipe、不要用 heredoc、不要先寫暫存檔)。
+          # 診斷期間打開:完整 session 輸出(含被拒的工具呼叫)會印進 log
+          show_full_output: true
           # gh 指令須明列於 --allowedTools,否則讀 diff / 留言會被權限擋下
           # Read/Glob/Grep 讓審查能讀 checkout 下來的檔案;被擋的工具呼叫也會耗掉回合數
           claude_args: >-
