@@ -481,6 +481,23 @@ async function pickTemplate(page, name) {
   await expect(picker).toBeHidden();
 }
 
+// E-585：groupI18n 是靜態對照表；開picker 不該為了拿它打整份 template/pageData（1+2N 查詢）
+test('template picker opens without fetching the heavy template pageData', async ({ page }) => {
+  await open(page);
+  let pageDataCalls = 0;
+  page.on('request', r => { if (r.url().includes('/adminPage/template/pageData')) pageDataCalls++; });
+
+  await button(toolbar(page), 'upstreamStr.selectTemplateAsParam').click();
+  const picker = dialog(page, 'templatePickerStr.title');
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole('listbox')).toBeVisible(); // 載入完成、分組與選項都畫出來
+  await expect(picker.getByRole('group').first()).toBeVisible();
+
+  expect(pageDataCalls, 'TemplatePicker 不該為了 groupI18n 打整份 template/pageData').toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+});
+
 test('add from template copies params', async ({ page }) => {
   const tpl = await createTemplate(page, PREFIX + 'tpl', [{ name: PREFIX + 'p1', value: 'v1' }, { name: PREFIX + 'p2', value: 'v2' }]);
   const empty = await createTemplate(page, PREFIX + 'tpl-empty', []);
