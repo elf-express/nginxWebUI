@@ -60,7 +60,11 @@ public class ServerController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy, String spa) {
+		if ("1".equals(spa) && !"1".equals(legacy)) {
+			modelAndView.view("/adminPage/server/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = serverService.search(page, keywords);
 
