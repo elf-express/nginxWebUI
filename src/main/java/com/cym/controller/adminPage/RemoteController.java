@@ -31,6 +31,7 @@ import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxUtils;
+import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
 import com.cym.utils.SystemTool;
 
@@ -513,9 +514,54 @@ public class RemoteController extends BaseController {
 		return renderSuccess();
 	}
 
+	static String rawPort(Remote remote) {
+		Context ctx = Context.current();
+		String value = ctx == null ? null : ctx.param("port");
+		if (value != null) return value;
+		return remote.getPort() == null ? null : remote.getPort().toString();
+	}
+
+	JsonResult checkAddress(Remote remote, String rawPort) {
+		if (remote.getIp() == null || remote.getIp().trim().isEmpty() || rawPort == null || rawPort.trim().isEmpty()) {
+			return renderError(m.get("remoteStr.notFill"));
+		}
+		String host = RemoteAddress.normalizeHost(remote.getIp());
+		if (host == null) return renderError(m.get("remoteStr.ipInvalid"));
+		if (!RemoteAddress.isValidPort(rawPort)) return renderError(m.get("remoteStr.portInvalid"));
+		remote.setIp(host);
+		remote.setPort(Integer.valueOf(rawPort.trim()));
+		return null;
+	}
+
+	String postToRemote(String url, Map<String, Object> form, int timeoutMs) {
+		return HttpUtil.post(url, form, timeoutMs);
+	}
+
+	// Bind the port as text so malformed input reaches the same validation as an absent value.
+	private Remote remoteForm(String id, String descr, String protocol, String parentId, String ip,
+			String port, String name, String pass, Integer monitor) {
+		Remote remote = new Remote();
+		remote.setId(id);
+		remote.setDescr(descr);
+		remote.setProtocol(protocol);
+		remote.setParentId(parentId);
+		remote.setIp(ip);
+		if (RemoteAddress.isValidPort(port)) remote.setPort(Integer.valueOf(port.trim()));
+		remote.setName(name);
+		remote.setPass(pass);
+		remote.setMonitor(monitor);
+		return remote;
+	}
+
 	@Mapping("addOver")
+	public JsonResult addOver(String id, String descr, String protocol, String parentId, String ip, String port,
+			String name, String pass, Integer monitor, String code, String auth) {
+		return addOver(remoteForm(id, descr, protocol, parentId, ip, port, name, pass, monitor), code, auth);
+	}
+
 	public JsonResult addOver(Remote remote, String code, String auth) {
-		remote.setIp(remote.getIp().trim());
+		JsonResult error = checkAddress(remote, rawPort(remote));
+		if (error != null) return error;
 
 		Admin admin = getAdmin();
 		if (StrUtil.isNotEmpty(remote.getId())) {
@@ -544,7 +590,14 @@ public class RemoteController extends BaseController {
 	}
 
 	@Mapping("getAuth")
+	public JsonResult getAuth(String id, String descr, String protocol, String parentId, String ip, String port,
+			String name, String pass, String code) {
+		return getAuth(remoteForm(id, descr, protocol, parentId, ip, port, name, pass, null), code);
+	}
+
 	public JsonResult getAuth(Remote remote, String code) {
+		JsonResult error = checkAddress(remote, rawPort(remote));
+		if (error != null) return error;
 		try {
 			Map<String, Object> map = new HashMap<>();
 			map.put("name", Base64.encode(Base64.encode(remote.getName())));
@@ -552,7 +605,7 @@ public class RemoteController extends BaseController {
 			map.put("code", Base64.encode(Base64.encode(StrUtil.nullToEmpty(code))));
 			map.put("remote", 1);
 
-			String rs = HttpUtil.post(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/login/getAuth", map, 3000);
+			String rs = postToRemote(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/login/getAuth", map, 3000);
 
 			if (StrUtil.isNotEmpty(rs)) {
 				JsonResult jsonResult = JSONUtil.toBean(rs, JsonResult.class);
