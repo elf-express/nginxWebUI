@@ -90,3 +90,76 @@ test('api remote code legacy flow', async ({ request }) => {
     expect((await verifyRemoteCode(request, 'getCredit', id)).success).toBe(false);
   }
 });
+
+const captchaPath = '/adminPage/login/getRemoteCode';
+
+async function withCaptchaNode(page, run) {
+  await login(page);
+  const stub = await startRemoteStub();
+  const form = {
+    protocol: 'http', ip: stub.host, port: String(stub.port), descr: 'e595-' + stub.port,
+    name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA,
+  };
+  try {
+    await run(stub, form);
+  } finally {
+    try {
+      const { data } = await (await page.request.get(remote + '/allTable')).json();
+      const node = data.find(row => row.ip === stub.host && row.port === stub.port);
+      if (node) await post(page, 'del', { id: node.id });
+    } finally {
+      await stub.close();
+    }
+  }
+}
+
+function latestCodeId(stub) {
+  const { url } = stub.calls.filter(call => call.path === captchaPath).at(-1);
+  const query = url.slice(captchaPath.length);
+  expect(query).toMatch(/^\?codeId=[0-9a-f]{32}$/);
+  return query.split('=')[1];
+}
+
+function expectForwardedId(stub, id) {
+  const calls = stub.calls.filter(call => call.path.startsWith('/adminPage/login/') && call.path !== captchaPath);
+  expect(calls.map(call => [call.path, call.form.codeId])).toEqual([
+    ['/adminPage/login/getAuth', id],
+    ['/adminPage/login/getCredit', id],
+  ]);
+}
+
+test('api src forwards codeId', async ({ page }) => {
+  await withCaptchaNode(page, async (stub, form) => {
+    async function refresh() {
+      const url = stub.base + captchaPath + '?t=123';
+      const response = await page.request.get(remote + '/src', { params: { url } });
+      expect(response.status()).toBe(200);
+      return latestCodeId(stub);
+    }
+    const first = await refresh();
+    const second = await refresh();
+    expect(second).not.toBe(first);
+    await post(page, 'getAuth', form);
+    await post(page, 'addOver', form);
+    expectForwardedId(stub, second);
+  });
+});
+
+test('vue add node still works end to end', async ({ page }) => {
+  await withCaptchaNode(page, async (stub, form) => {
+    await page.goto(remote);
+    await page.locator('[data-action=add-remote]').click();
+    for (const field of ['descr', 'ip', 'port', 'name', 'pass']) {
+      await page.locator('#remote-' + field).fill(form[field]);
+    }
+    const submit = dialog => page.locator('.ant-modal-content:has([data-dialog="' + dialog + '"]) .ant-modal-footer .ant-btn-primary');
+    const image = page.waitForResponse('**/adminPage/remote/src?*');
+    await submit('remote-form').click();
+    expect((await image).status()).toBe(200);
+    const id = latestCodeId(stub);
+    await page.locator('#remote-code').fill(TEST_CAPTCHA);
+    await submit('remote-captcha').click();
+    await expect(page.locator('#app')).toContainText(stub.host + ':' + stub.port);
+    expectForwardedId(stub, id);
+  });
+});

@@ -4,9 +4,11 @@ import static com.cym.utils.MessageArgs.fillArgs;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +61,8 @@ import cn.hutool.json.JSONUtil;
 @Controller
 @Mapping("/adminPage/remote")
 public class RemoteController extends BaseController {
+	static final String CODE_ID_SESSION = "remoteCodeId";
+	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
@@ -714,7 +718,12 @@ public class RemoteController extends BaseController {
 			return renderError(m.get("remoteStr.sameIp"));
 		}
 
-		remoteService.getCreditKey(remote, code, auth);
+		String codeId = Context.current().session(CODE_ID_SESSION, String.class);
+		if (codeId == null) {
+			remoteService.getCreditKey(remote, code, auth);
+		} else {
+			remoteService.getCreditKey(remote, code, auth, codeId);
+		}
 
 		if (StrUtil.isNotEmpty(remote.getCreditKey())) {
 			sqlHelper.insertOrUpdate(remote);
@@ -743,6 +752,10 @@ public class RemoteController extends BaseController {
 			map.put("pass", Base64.encode(Base64.encode(remote.getPass())));
 			map.put("code", Base64.encode(Base64.encode(StrUtil.nullToEmpty(code))));
 			map.put("remote", 1);
+			String codeId = Context.current().session(CODE_ID_SESSION, String.class);
+			if (codeId != null) {
+				map.put("codeId", codeId);
+			}
 
 			String rs = postToRemote(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/login/getAuth", map, 3000);
 
@@ -904,11 +917,19 @@ public class RemoteController extends BaseController {
 		return renderSuccess();
 	}
 
+	static String newCodeId() {
+		byte[] bytes = new byte[16];
+		RANDOM.nextBytes(bytes);
+		return HexFormat.of().formatHex(bytes);
+	}
+
 	/** 新增／編輯遠端節點時代為讀取對方的驗證碼圖片；限制見 RemoteCaptchaFetcher */
 	@Mapping("/src")
 	public void src(String url) throws Exception {
 		Context ctx = Context.current();
-		RemoteCaptchaFetcher.Image image = RemoteCaptchaFetcher.fetch(url);
+		String codeId = newCodeId();
+		ctx.sessionSet(CODE_ID_SESSION, codeId);
+		RemoteCaptchaFetcher.Image image = RemoteCaptchaFetcher.fetch(url, codeId);
 		if (image == null) {
 			logger.warn("remote/src rejected url: {}", StrUtil.maxLength(StrUtil.nullToEmpty(url), 200));
 			ctx.status(400);
