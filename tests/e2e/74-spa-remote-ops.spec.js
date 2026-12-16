@@ -1,5 +1,5 @@
 const { test: base, expect } = require('@playwright/test');
-const { login, csrfPost, TEST_CAPTCHA } = require('./helpers');
+const { login, csrfPost, TEST_CAPTCHA, TEST_DATA_DIR, createLimitedAdmin, newSessionAs, apiPost } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const endpoint = '/adminPage/remote';
@@ -499,6 +499,225 @@ test('english sync and cmd texts', async ({ page, nodes }) => {
     await ui.ok.click();
     await expect(ui.result).toContainText(ui.t('notAllow'));
     await english();
+  } finally {
+    await setLang(original);
+  }
+});
+
+const monitorTest = test.extend({
+  limited: async ({ page, browser, nodes }, use) => {
+    const name = 'e547-' + Date.now();
+    const pass = 'Limited1234';
+    const id = await createLimitedAdmin(page.request, { name, pass });
+    let context;
+    try {
+      context = await newSessionAs(browser, name, pass);
+      await use(await context.newPage());
+    } finally {
+      if (context) await context.close();
+      await apiPost(page.request, '/adminPage/admin/del', { form: { id } });
+    }
+  },
+  smtpPassword: async ({ settings, page }, use) => {
+    if (settings.smtp.mail_passSet) return use(undefined);
+    // Only the isolated SQLite suite runs this spec. The API cannot clear a temporary password.
+    const { DatabaseSync } = require('node:sqlite');
+    const { randomUUID } = require('node:crypto');
+    const temporary = randomUUID();
+    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db');
+    try {
+      const row = db.prepare("SELECT id, value FROM setting WHERE key = 'mail_pass'").get();
+      try {
+        await use(temporary);
+      } finally {
+        if (row) db.prepare("UPDATE setting SET value = ? WHERE id = ? AND key = 'mail_pass' AND value = ?").run(row.value, row.id, temporary);
+        else db.prepare("DELETE FROM setting WHERE key = 'mail_pass' AND value = ?").run(temporary);
+        expect((await mailApi(page, 'getMailSetting')).mail_passSet).toBe(false);
+      }
+    } finally {
+      db.close();
+    }
+  },
+  settings: async ({ page, nodes }, use) => {
+    const { mail, nginxMonitor } = (await post(page, 'nginxStatus', {})).obj;
+    const smtp = await mailApi(page, 'getMailSetting');
+    try {
+      await use({ nginxMonitor, smtp });
+    } finally {
+      await post(page, 'nginxOver', { mail: mail ?? '', nginxMonitor });
+      const form = {};
+      for (const key of ['mail_host', 'mail_port', 'mail_user', 'mail_from', 'mail_ssl', 'mail_interval']) {
+        form[key] = smtp[key] ?? '';
+      }
+      // E-561 never returns the password. An empty value preserves the current secret.
+      await mailApi(page, 'updateMailSetting', { ...form, mail_pass: '' });
+    }
+  },
+});
+
+async function mailApi(page, path, form = {}) {
+  const body = await (await csrfPost(page, '/adminPage/admin/' + path, { form })).json();
+  expect(body.success).toBe(true);
+  return body.obj;
+}
+
+async function monitorDialog(page) {
+  const dict = await page.request.get('/adminPage/i18n', { headers: { 'X-Local-Page': 'remote' } });
+  const { messages } = (await dict.json()).obj;
+  await page.goto(endpoint);
+  const button = page.locator('.spa-toolbar [data-action=monitor]');
+  const modal = page.locator('.ant-modal-content:visible:has(#monitor-mail)');
+  const mail = modal.locator('#monitor-mail');
+  const select = modal.locator('.ant-select:has(#monitor-switch)');
+  const state = select.locator('.ant-select-selection-item');
+  const submit = modal.locator('.ant-modal-footer .ant-btn-primary');
+  const smtp = page.locator('.ant-modal-content:visible:has(#mail_host)');
+  async function open() {
+    await expect(button).toHaveText(messages['remoteStr.nginxMonitor']);
+    await button.click();
+    await expect(modal.locator('.ant-modal-title')).toHaveText(messages['remoteStr.nginxMonitor']);
+  }
+  async function toggle(on) {
+    await select.locator('.ant-select-selector').click();
+    await page.locator('.ant-select-dropdown:visible .ant-select-item-option').nth(on ? 1 : 0).click();
+    await expect(state).toHaveText(messages[on ? 'commonStr.open' : 'commonStr.close']);
+  }
+  const action = key => modal.getByRole('button', { name: messages['remoteStr.' + key], exact: true }).click();
+  await open();
+  return { button, modal, mail, state, submit, smtp, messages, open, toggle, action };
+}
+
+monitorTest('toolbar opens three dialogs for both roles', async ({ page, limited }) => {
+  for (const p of [page, limited]) {
+    const ui = await operations(p, 'cmd');
+    const bar = p.locator('.spa-toolbar');
+    await expect(bar.locator('[data-action=add-remote]')).toBeVisible();
+    await expect(bar.locator('[data-action=add-group]')).toHaveCount(p === page ? 1 : 0);
+    await ui.close();
+    await ui.open('asyc');
+    await ui.close();
+    await bar.locator('[data-action=monitor]').click({ timeout: 5000 });
+    await expect(p.locator('.ant-modal:visible .ant-modal-title')).toHaveText(ui.t('nginxMonitor'));
+  }
+});
+
+monitorTest('monitor dialog loads saves and errors', async ({ page, settings }) => {
+  expect(settings.nginxMonitor).toBe('false');
+  const ui = await monitorDialog(page);
+  await expect(ui.state).toHaveText(ui.messages['commonStr.close']);
+  await expect(ui.mail).toHaveAttribute('placeholder', ui.messages['remoteStr.mailMany']);
+  await ui.mail.fill('a@b.c');
+  await ui.toggle(true);
+  await ui.submit.click();
+  await expect(ui.modal).toBeHidden();
+  await ui.open();
+  await expect(ui.mail).toHaveValue('a@b.c');
+  await expect(ui.state).toHaveText(ui.messages['commonStr.open']);
+  await ui.modal.locator('.ant-modal-footer .ant-btn-default').click();
+  await expect(ui.modal).toBeHidden();
+  await page.route('**/remote/nginxStatus', route => route.fulfill({ status: 500 }));
+  await ui.button.click();
+  await expect(page.locator('.ant-message-error')).toHaveText(ui.messages['commonStr.errorInfo']);
+  await expect(page.locator('.ant-modal:visible')).toHaveCount(0);
+});
+
+monitorTest('monitor mail check only when on', async ({ page, settings }) => {
+  const requests = [];
+  page.on('request', req => { if (req.url().endsWith('/remote/nginxOver')) requests.push(req.postData()); });
+  const ui = await monitorDialog(page);
+  await ui.toggle(true);
+  await ui.mail.fill('abc');
+  await ui.submit.click();
+  await expect(page.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
+  expect(requests).toEqual([]);
+  await ui.toggle(false);
+  await ui.mail.clear();
+  await ui.submit.click();
+  await expect(ui.modal).toBeHidden();
+  expect(requests).toEqual(['mail=&nginxMonitor=false']);
+  await ui.open();
+  await expect(ui.mail).toHaveValue('');
+  await expect(ui.state).toHaveText(ui.messages['commonStr.close']);
+});
+
+monitorTest('test mail flows', async ({ page, limited, settings }) => {
+  await mailApi(page, 'updateMailSetting', { mail_host: '', mail_port: '', mail_from: '', mail_user: '', mail_pass: '', mail_ssl: 'false', mail_interval: '' });
+  for (const p of [page, limited]) {
+    const ui = await monitorDialog(p);
+    const confirm = p.locator('.ant-modal-confirm:visible');
+    async function send(value) {
+      await ui.mail.fill(value);
+      await ui.action('testMail');
+      await expect(confirm).toContainText(ui.messages['remoteStr.testSend']);
+      await confirm.locator('.ant-btn-primary').click();
+      await expect(confirm).toBeHidden();
+    }
+    let requests = 0;
+    p.on('request', req => { if (req.url().endsWith('/admin/testMail')) requests++; });
+    await send('abc');
+    await expect(p.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
+    expect(requests).toBe(0);
+    const response = p.waitForResponse('**/admin/testMail');
+    await send('a@b.c');
+    const body = await (await response).json();
+    expect(body.success).toBe(false);
+    expect(body.msg).toBeTruthy();
+    if (p === limited) expect(body.msg).toBe(ui.messages['loginStr.notPermission']);
+    await expect(p.locator('.ant-message-error')).toHaveText(body.msg);
+    expect(requests).toBe(1);
+  }
+});
+
+monitorTest('smtp super admin only', async ({ page, limited, settings, nodes, smtpPassword }) => {
+  const form = { mail_host: 'smtp.e547.test', mail_port: '2525', mail_from: 'a@e547.test', mail_user: 'e547-user', mail_interval: '7' };
+  await mailApi(page, 'updateMailSetting', { ...form, mail_ssl: 'false', mail_pass: '' });
+  async function edit(port, password) {
+    const ui = await monitorDialog(page);
+    await ui.action('setSmtp');
+    for (const [key, value] of Object.entries(form)) await expect(ui.smtp.locator('#' + key)).toHaveValue(value);
+    await expect(ui.smtp.locator('.ant-select:has(#mail_ssl) .ant-select-selection-item')).toHaveText(ui.messages['commonStr.close']);
+    await expect(ui.smtp.locator('#mail_pass')).toHaveValue('');
+    await expect(ui.smtp.locator('.mail-hint')).toHaveText(ui.messages[password ? 'mailStr.passUnset' : 'mailStr.passSet']);
+    if (password) await ui.smtp.locator('#mail_pass').fill(password);
+    await ui.smtp.locator('#mail_port').fill(port);
+    await ui.smtp.locator('.ant-modal-footer .ant-btn-primary').click();
+    await expect(ui.smtp).toBeHidden();
+    await ui.action('setSmtp');
+    await expect(ui.smtp.locator('#mail_port')).toHaveValue(port);
+    form.mail_port = port;
+  }
+  await edit('2626', smtpPassword);
+  const user = await monitorDialog(limited);
+  await user.action('setSmtp');
+  await expect(limited.locator('.ant-message-error')).toHaveText(user.messages['loginStr.notPermission']);
+  await expect(limited.locator('#mail_host')).toHaveCount(0);
+  const node = await nodes.add('smtp');
+  expect((await post(page, 'change', { id: node.id })).success).toBe(true);
+  try {
+    await edit('2727');
+  } finally {
+    expect((await post(page, 'change', { id: 'local' })).success).toBe(true);
+  }
+  expect((await mailApi(page, 'getMailSetting')).mail_port).toBe('2727');
+  expect(node.server.calls.filter(call => call.path.endsWith('/updateMailSetting'))).toHaveLength(0);
+});
+
+test('english monitor and smtp texts', async ({ page, nodes }) => {
+  const original = (await dictionary(page)).lang;
+  const setLang = async lang => {
+    expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+  };
+  try {
+    await setLang('en_US');
+    const ui = await monitorDialog(page);
+    await ui.action('setSmtp');
+    await expect(ui.smtp.locator('#mail_host')).toBeVisible();
+    for (const modal of [ui.modal, ui.smtp]) {
+      await expect(modal).not.toContainText(/[\u3400-\u9fff]/);
+      for (const placeholder of await modal.locator('[placeholder]').evaluateAll(els => els.map(el => el.placeholder))) {
+        expect(placeholder).not.toMatch(/[\u3400-\u9fff]/);
+      }
+    }
   } finally {
     await setLang(original);
   }

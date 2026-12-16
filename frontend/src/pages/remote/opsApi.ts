@@ -40,3 +40,12 @@ export function runCmd(remoteIds: string[], cmd: string, interval?: string): Pro
   if (interval !== undefined) params.interval = interval
   return post<string>('/adminPage/remote/cmdOver', params)
 }
+
+export async function fetchNginxStatus(): Promise<{ mail: string; monitor: boolean }> {
+  const data = await post<{ mail: string | null; nginxMonitor: string }>('/adminPage/remote/nginxStatus')
+  return { mail: data.mail ?? '', monitor: data.nginxMonitor === 'true' }
+}
+
+export function saveNginxStatus(mail: string, monitor: boolean): Promise<void> {
+  return post('/adminPage/remote/nginxOver', { mail, nginxMonitor: monitor ? 'true' : 'false' })
+}
