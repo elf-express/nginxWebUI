@@ -50,7 +50,7 @@ class StreamControllerBlockErrorTest {
 		int line = ((Number) obj.get("line")).intValue();
 		int column = ((Number) obj.get("column")).intValue();
 		assertEquals(3, line);
-		assertTrue(column > 0);
+		assertEquals(2, column);
 		assertEquals(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), line, column), r.getMsg());
 	}
 
@@ -67,5 +67,24 @@ class StreamControllerBlockErrorTest {
 	@Test
 	void previewBlockErrorCarriesLineAndColumn() {
 		assertPosition(controller.previewBlock(null, "server", BAD_CONTENT));
+	}
+
+	/** E-582：body 第一行的錯誤，column 不含合成的「server {」 */
+	@SuppressWarnings("unchecked")
+	private void assertFirstLine(JsonResult<?> r) {
+		assertFalse(r.isSuccess());
+		Map<String, Object> obj = (Map<String, Object>) r.getObj();
+		assertEquals(1, ((Number) obj.get("line")).intValue());
+		assertEquals(10, ((Number) obj.get("column")).intValue());
+	}
+
+	@Test
+	void saveBlockFirstLineErrorIsBodyRelative() {
+		assertFirstLine(controller.saveBlock(null, "server", "listen 1 }"));
+	}
+
+	@Test
+	void previewBlockFirstLineErrorIsBodyRelative() {
+		assertFirstLine(controller.previewBlock(null, "server", "listen 1 }"));
 	}
 }
