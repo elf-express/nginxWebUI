@@ -3,9 +3,13 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,10 +18,13 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.model.Admin;
 import com.cym.service.SettingService;
+import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.LogCapture;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.OutboundUrlGuard;
 import com.sun.net.httpserver.HttpServer;
 
 import cn.hutool.core.util.ReflectUtil;
@@ -30,14 +37,19 @@ class SSOControllerFlowTest {
 	private final List<IdpRequest> requests = new CopyOnWriteArrayList<>();
 	private HttpServer idp;
 	private String origin;
+	private volatile String tokenBody = "{\"access_token\":\"t+&1\"}";
+	private volatile String userBody = "{\"user\":\"admin\"}";
+	private volatile String redirectTarget;
+	private volatile int tokenStatus = 200;
+	private volatile int userStatus = 200;
 
-	private record IdpRequest(String method, String path, String query, String body) {}
+	private record IdpRequest(String method, String path, String query, String body, String contentType) {}
 
 	@BeforeEach
 	void setUp() throws Exception {
 		var sql = new InMemorySqlHelper();
 		var admin = new Admin();
-		admin.setName("alice");
+		admin.setName("admin");
 		sql.insert(admin);
 		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
@@ -48,10 +60,12 @@ class SSOControllerFlowTest {
 		idp.createContext("/", exchange -> {
 			try (exchange) {
 				requests.add(new IdpRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-						exchange.getRequestURI().getRawQuery(), new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-				String response = "/user".equals(exchange.getRequestURI().getPath()) ? "{\"user\":\"alice\"}" : "{\"access_token\":\"t\"}";
-				byte[] body = response.getBytes(StandardCharsets.UTF_8);
-				exchange.sendResponseHeaders(200, body.length);
+						exchange.getRequestURI().getRawQuery(), new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8), exchange.getRequestHeaders().getFirst("Content-Type")));
+				boolean token = "/token".equals(exchange.getRequestURI().getPath());
+				byte[] body = (token ? tokenBody : userBody).getBytes(StandardCharsets.UTF_8);
+				int status = token ? tokenStatus : userStatus;
+				if (status == 302) exchange.getResponseHeaders().set("Location", redirectTarget);
+				exchange.sendResponseHeaders(status, body.length);
 				exchange.getResponseBody().write(body);
 			}
 		});
@@ -205,5 +219,155 @@ class SSOControllerFlowTest {
 			assertNotConfigured(ctx);
 			assertNull(ctx.setCookie(STATE));
 		}
+	}
+
+	private FakeContext callback() {
+		var ctx = context("code").cookie(STATE, "abc").param("state", "abc");
+		controller.code("test-code", ctx);
+		return ctx;
+	}
+
+	private static Map<String, String> decode(String encoded) {
+		var fields = new HashMap<String, String>();
+		for (String field : encoded.split("&")) {
+			String[] pair = field.split("=", 2);
+			if (pair.length == 2) fields.put(pair[0], URLDecoder.decode(pair[1], StandardCharsets.UTF_8));
+		}
+		return fields;
+	}
+
+	@Test
+	void tokenRequestUsesFormBody() {
+		configure();
+		settings.set("sso_clientID", "a b&c=d+é");
+		settings.set("sso_clientSecret", "s3cr3t");
+		callback();
+		var token = requests.get(0);
+		assertEquals("POST", token.method());
+		assertNull(token.query());
+		assertTrue(token.contentType().startsWith("application/x-www-form-urlencoded"));
+		var form = decode(token.body());
+		assertEquals("authorization_code", form.get("grant_type"));
+		assertEquals("a b&c=d+é", form.get("client_id"));
+		assertEquals("s3cr3t", form.get("client_secret"));
+		assertEquals("test-code", form.get("code"));
+		assertEquals(settings.get("sso_callbackUrl"), form.get("redirect_uri"));
+		assertTrue(form.containsKey("oauth_timestamp"));
+	}
+
+	@Test
+	void blankSecretNotSent() {
+		configure();
+		callback();
+		assertFalse(decode(requests.get(0).body()).containsKey("client_secret"));
+		assertFalse(requests.get(0).body().contains("null"));
+	}
+
+	@Test
+	void userinfoTokenEncodedAndQueryJoined() {
+		configure();
+		settings.set("sso_userinfoUrl", origin + "/u?x=1");
+		callback();
+		var user = requests.get(1);
+		assertEquals("/u", user.path());
+		assertTrue(user.query().startsWith("x=1&access_token="));
+		assertEquals("t+&1", decode(user.query()).get("access_token"));
+	}
+
+	private void assertRejected(String message) {
+		assertNotNull(message);
+		var ctx = callback();
+		assertEquals(message, JSONUtil.parseObj(ctx.outputText()).getStr("msg"));
+		assertNull(ctx.session("isLogin", Boolean.class));
+	}
+
+	@Test
+	void blockedEndpoints() {
+		for (String stage : List.of("token", "userinfo")) {
+			configure();
+			String blocked = "http://169.254.169.254/" + (stage.equals("token") ? "t" : "u");
+			assertEquals(OutboundUrlGuard.Verdict.BLOCKED_ADDRESS, OutboundUrlGuard.check(blocked, OutboundUrlGuard.Parser.URL));
+			settings.set("sso_" + stage + "Url", blocked);
+			assertRejected(messages.get("ssoStr.urlInvalid").replace("{0}", messages.get("ssoStr." + stage + "Addr")));
+			assertEquals(stage.equals("token") ? 0 : 1, requests.size());
+		}
+	}
+
+	@Test
+	void unsuccessfulStatuses() throws Exception {
+		configure();
+		var redirects = new AtomicInteger();
+		var target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		target.createContext("/", exchange -> {
+			try (exchange) {
+				redirects.incrementAndGet();
+				exchange.sendResponseHeaders(400, -1);
+			}
+		});
+		target.start();
+		try {
+			redirectTarget = "http://127.0.0.1:" + target.getAddress().getPort() + "/redirect-target";
+			for (int status : List.of(302, 500)) {
+				tokenStatus = status;
+				assertRejected(messages.get("ssoStr.loginFailed"));
+				assertEquals(1, requests.size());
+				requests.clear();
+				tokenStatus = 200;
+				userStatus = status;
+				assertRejected(messages.get("ssoStr.loginFailed"));
+				assertEquals(2, requests.size());
+				assertEquals(0, redirects.get());
+				requests.clear();
+				userStatus = 200;
+			}
+		} finally {
+			target.stop(0);
+		}
+	}
+
+	@Test
+	void badTokenResponsesAreLoginFailed() {
+		configure();
+		settings.set("sso_clientSecret", "s3cr3t");
+		try (var logs = LogCapture.attach(SSOController.class)) {
+			for (String body : List.of("not json", "{}", "{\"access_token\":123}", "x".repeat(1_048_576))) {
+				tokenBody = body;
+				assertRejected(messages.get("ssoStr.loginFailed"));
+				var log = logs.messages().get(logs.messages().size() - 1);
+				assertTrue(log.contains("token"));
+				for (String sensitive : List.of("s3cr3t", origin, body, "xxxx")) assertFalse(log.contains(sensitive));
+			}
+		}
+	}
+
+	@Test
+	void jsonpathFailuresAreLoginFailed() {
+		configure();
+		try (var logs = LogCapture.attach(SSOController.class)) {
+			for (String body : List.of("{\"user\":123}", "{\"other\":\"a\"}", "{\"user\":\"\"}")) {
+				userBody = body;
+				assertRejected(messages.get("ssoStr.loginFailed"));
+				assertTrue(logs.messages().get(logs.messages().size() - 1).contains("jsonpath"));
+			}
+		}
+	}
+
+	@Test
+	void accountNameMustMatchExactly() {
+		configure();
+		var sql = new InMemorySqlHelper() {
+			@Override public <T> T findOneByQuery(ConditionWrapper query, Class<T> type) {
+				return findById("1", type);
+			}
+		};
+		var admin = new Admin();
+		admin.setId("1");
+		admin.setName("admin");
+		sql.insert(admin);
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		userBody = "{\"user\":\"Admin\"}";
+		assertRejected(messages.get("ssoStr.userNotExist"));
+		userBody = "{\"user\":\"admin\"}";
+		assertEquals(Boolean.TRUE, callback().session("isLogin", Boolean.class));
 	}
 }

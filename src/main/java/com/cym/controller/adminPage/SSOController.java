@@ -5,12 +5,15 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import cn.hutool.core.lang.UUID;
+import cn.hutool.core.net.url.UrlBuilder;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpUtil;
-import cn.hutool.json.JSONObject;
+import cn.hutool.http.HttpRequest;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.hutool.json.JSONUtil;
 import com.cym.config.AdminCsrfGuard;
 import com.cym.config.SameSiteCookies;
@@ -34,6 +37,7 @@ import org.slf4j.LoggerFactory;
 @Mapping("/adminPage/sso")
 public class SSOController extends BaseController {
 	static final String STATE_COOKIE = SameSiteCookies.SSO_STATE_COOKIE;
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -190,19 +194,64 @@ public class SSOController extends BaseController {
 		String clientSecret = settingService.get("sso_clientSecret");
 		String callbackUrl = settingService.get("sso_callbackUrl");
 
-		String getTokenUrl = tokenUrl + "?grant_type=authorization_code&oauth_timestamp=" + System.currentTimeMillis() + "&client_id=" + clientID + "&client_secret=" + clientSecret + "&code=" + code
-				+ "&redirect_uri=" + callbackUrl;
+		if (OutboundUrlGuard.check(tokenUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+			outputError(ctx, urlError("ssoStr.tokenAddr"));
+			return;
+		}
 
-		String post = HttpUtil.post(getTokenUrl, "");
+		Map<String, Object> form = new LinkedHashMap<>();
+		form.put("grant_type", "authorization_code");
+		form.put("client_id", clientID);
+		form.put("code", code);
+		form.put("redirect_uri", callbackUrl);
+		form.put("oauth_timestamp", System.currentTimeMillis());
+		if (StrUtil.isNotEmpty(clientSecret)) form.put("client_secret", clientSecret);
 
-		JSONObject entries = JSONUtil.parseObj(post);
-		String accessToken = entries.getStr("access_token");
-		String userInfoUrl = userinfoUrl + "?access_token=" + accessToken;
-		String userinfoStr = HttpUtil.get(userInfoUrl);
-		String read = JsonPath.read(userinfoStr, jsonpath);
+		String stage = "token";
+		String read;
+		try {
+			String accessToken;
+			try (var response = HttpRequest.post(tokenUrl).form(form).setFollowRedirects(false).timeout(10000).execute()) {
+				var token = response.isOk() ? JSON.readTree(response.body()).path("access_token") : null;
+				if (token == null || !token.isTextual() || token.textValue().isEmpty()) {
+					loginFailed(ctx, stage, null);
+					return;
+				}
+				accessToken = token.textValue();
+			}
+
+			if (OutboundUrlGuard.check(userinfoUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+				outputError(ctx, urlError("ssoStr.userinfoAddr"));
+				return;
+			}
+			stage = "userinfo";
+			String body;
+			// Hutool GET form fields leave '+' literal, which form decoders read as a space.
+			String querySeparator = userinfoUrl.contains("?") ? "&" : "?";
+			var userUrl = UrlBuilder.ofHttpWithoutEncode(userinfoUrl + querySeparator + "access_token=" + enc(accessToken));
+			try (var response = HttpRequest.of(userUrl)
+					.setFollowRedirects(false).timeout(10000).execute()) {
+				if (!response.isOk()) {
+					loginFailed(ctx, stage, null);
+					return;
+				}
+				body = response.body();
+			}
+
+			stage = "jsonpath";
+			Object user = JsonPath.read(body, jsonpath);
+			if (!(user instanceof String name) || name.isEmpty()) {
+				loginFailed(ctx, stage, null);
+				return;
+			}
+			read = name;
+		} catch (Exception e) {
+			loginFailed(ctx, stage, e);
+			return;
+		}
 
 		Admin admin = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getName, read), Admin.class);
-		if (admin == null) {
+		if (admin == null || !read.equals(admin.getName())) {
 			outputError(ctx, m.get("ssoStr.userNotExist"));
 			return;
 		}
@@ -217,6 +266,11 @@ public class SSOController extends BaseController {
 
 		ctx.contentType("text/html;charset=utf-8");
 		ctx.output(SSO_LANDING_HTML);
+	}
+
+	private void loginFailed(Context ctx, String stage, Exception e) {
+		logger.warn("sso login failed at {}: {}", stage, e == null ? "bad-response" : e.getClass().getSimpleName());
+		outputError(ctx, m.get("ssoStr.loginFailed"));
 	}
 
 	/**

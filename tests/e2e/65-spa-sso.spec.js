@@ -170,13 +170,17 @@ test('clientSecret masked, retained and replaced', async ({ page }) => {
 });
 
 test('blank secret still allows a public SSO callback to establish a session', async ({ page, request }) => {
-  let tokenRequest;
-  const idp = http.createServer((req, res) => {
+  let tokenQuery, tokenBody, tokenContentType;
+  const idp = http.createServer(async (req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
     res.setHeader('Content-Type', 'application/json');
     if (req.method === 'POST' && pathname === '/token') {
-      tokenRequest = searchParams;
-      if (searchParams.get('client_secret') === 'e544-secret' && searchParams.get('code') === 'test-code') {
+      tokenQuery = searchParams;
+      tokenContentType = req.headers['content-type'];
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      tokenBody = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      if (tokenBody.get('client_secret') === 'e544-secret' && tokenBody.get('code') === 'test-code') {
         res.end(JSON.stringify({ access_token: 'test-token' }));
         return;
       }
@@ -208,7 +212,13 @@ test('blank secret still allows a public SSO callback to establish a session', a
     expect(loginUrl.searchParams.get('client_id')).toBe(fields.clientID);
     expect(loginUrl.searchParams.get('redirect_uri')).toBe(form.callbackUrl);
     const callback = await request.get(form.callbackUrl + '?code=test-code&state=' + encodeURIComponent(loginUrl.searchParams.get('state')), { maxRedirects: 0 });
-    expect(tokenRequest.get('client_secret')).toBe(form.clientSecret);
+    expect(tokenBody.get('client_secret')).toBe(form.clientSecret);
+    expect(tokenBody.get('client_id')).toBe(form.clientID);
+    expect(tokenBody.get('code')).toBe('test-code');
+    expect(tokenBody.get('redirect_uri')).toBe(form.callbackUrl);
+    expect(tokenBody.get('grant_type')).toBe('authorization_code');
+    expect(tokenQuery.get('client_secret')).toBeNull();
+    expect(tokenContentType).toMatch(/^application\/x-www-form-urlencoded/);
     expect(await callback.text()).toContain('/adminPage/monitor');
     const after = await request.get(url + '/pageData', { maxRedirects: 0 });
     expect((await after.json()).success).toBe(true);
