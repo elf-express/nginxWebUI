@@ -14,6 +14,7 @@ import com.cym.service.ServerService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 
@@ -70,10 +71,14 @@ public class ServerApiController extends BaseController {
 		Server existing = StrUtil.isEmpty(server.getId()) ? null : sqlHelper.findById(server.getId(), Server.class);
 		String listen = server.getListen();
 		Integer proxyType = server.getProxyType();
+		Integer ssl = server.getSsl();
+		Integer rewrite = server.getRewrite();
 		String proxyUpstreamId = server.getProxyUpstreamId();
 		if (existing != null) {
 			listen = listen != null ? listen : existing.getListen();
 			proxyType = proxyType != null ? proxyType : existing.getProxyType();
+			ssl = ssl != null ? ssl : existing.getSsl();
+			rewrite = rewrite != null ? rewrite : existing.getRewrite();
 			proxyUpstreamId = proxyUpstreamId != null ? proxyUpstreamId : existing.getProxyUpstreamId();
 		}
 
@@ -86,6 +91,15 @@ public class ServerApiController extends BaseController {
 		}
 		if (serverService.lacksStreamUpstream(proxyType, proxyUpstreamId)) {
 			return renderError(m.get("serverStr.noTcpUpstream"));
+		}
+
+		// 只驗證這次送出的埠，避免舊資料的格式擋住其他欄位的部分更新。
+		if (StrUtil.isNotEmpty(server.getListen()) && !ListenPortRule.isValid(server.getListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
+		}
+		if (Integer.valueOf(0).equals(proxyType) && Integer.valueOf(1).equals(ssl) && Integer.valueOf(1).equals(rewrite)
+				&& StrUtil.isNotEmpty(server.getRewriteListen()) && !ListenPortRule.isValid(server.getRewriteListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {

@@ -32,6 +32,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.TelnetUtils;
@@ -180,6 +181,14 @@ public class ServerController extends BaseController {
 		// E-527：TCP/UDP 必須指向存在且類型為 TCP/UDP 的負載均衡，否則會產生沒有 proxy_pass 的 stream server
 		if (serverService.lacksStreamUpstream(server.getProxyType(), server.getProxyUpstreamId())) {
 			return renderError(m.get("serverStr.noTcpUpstream"));
+		}
+		if (!ListenPortRule.isValid(server.getListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
+		}
+		if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
+				&& Integer.valueOf(1).equals(server.getRewrite()) && StrUtil.isNotEmpty(server.getRewriteListen())
+				&& !ListenPortRule.isValid(server.getRewriteListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {
