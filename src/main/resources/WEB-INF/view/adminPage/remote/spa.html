@@ -1,0 +1,21 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+<#include "/adminPage/common.html"/>
+<link href="${ctx}/js/spa/remote.css?v=${jsrandom}" rel="stylesheet" />
+</head>
+<body class="layui-layout-body">
+	<div class="layui-layout layui-layout-admin">
+
+		<#include "/adminPage/header.html"/>
+		<#include "/adminPage/menu.html"/>
+
+		<div class="layui-body">
+			<#assign spaEntry='remote'>
+			<#include '/adminPage/spa_mount.html'/>
+		</div>
+	</div>
+
+	<#include '/adminPage/script.html'/>
+</body>
+</html>

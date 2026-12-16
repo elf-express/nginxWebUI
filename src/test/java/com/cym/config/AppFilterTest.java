@@ -653,4 +653,54 @@ class AppFilterTest {
 		assertRedirectedToLogin(new FakeContext(path).header(header, "1"));
 		assertCsrfRejected(loggedIn("/adminPage/log/del", root).header(header, "1").header("X-CSRF-Token", "bad"));
 	}
+
+	private FakeContext viewingRemote(String path, int type) {
+		com.cym.model.Remote node = new com.cym.model.Remote();
+		node.setProtocol("http");
+		node.setIp("127.0.0.1");
+		node.setPort(1);
+		node.setCreditKey("test");
+		return loggedIn(path, storedAdmin("admin" + type, type)).method("GET")
+				.session("remote", node).session("localType", "remote");
+	}
+
+	@Test
+	void remotePageDictionaryStaysLocalForSuperAdmin() throws Throwable {
+		assertLocalDictionary(0);
+	}
+
+	@Test
+	void remotePageDictionaryStaysLocalForRestrictedAdmin() throws Throwable {
+		assertLocalDictionary(1);
+	}
+
+	private void assertLocalDictionary(int type) throws Throwable {
+		FakeContext ctx = viewingRemote("/adminPage/i18n", type).header("X-Local-Page", "remote");
+		assertEquals(1, run(ctx));
+		assertNull(ctx.redirectUrl());
+	}
+
+	@Test
+	void dictionaryWithoutHeaderIsForwarded() throws Throwable {
+		assertForwarded(viewingRemote("/adminPage/i18n", 0));
+	}
+
+	private void assertForwarded(FakeContext ctx) throws Throwable {
+		assertEquals(0, run(ctx));
+		assertEquals("/adminPage/login/noServer", ctx.redirectUrl());
+	}
+
+	@Test
+	void remotePageHeaderWithoutLoginRedirectsToLogin() throws Throwable {
+		assertRedirectedToLogin(new FakeContext("/adminPage/i18n").header("X-Local-Page", "remote"));
+	}
+
+	@Test
+	void localPageHeaderOnlyAffectsDictionaryGet() throws Throwable {
+		assertForwarded(viewingRemote("/adminPage/basic", 0).header("X-Local-Page", "remote"));
+		assertForwarded(viewingRemote("/adminPage/i18n", 0).method("POST").header("X-Local-Page", "remote"));
+		for (String value : List.of("Remote", "1")) {
+			assertForwarded(viewingRemote("/adminPage/i18n", 0).header("X-Local-Page", value));
+		}
+	}
 }

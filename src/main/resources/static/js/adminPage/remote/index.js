@@ -552,7 +552,7 @@ function asycOver() {
 			if (data.success) {
 				layer.msg(remoteStr.asycSuccess)
 			} else {
-				layer.msg(data.msg)
+				layer.alert(data.msg)
 			}
 		},
 		error: function() {

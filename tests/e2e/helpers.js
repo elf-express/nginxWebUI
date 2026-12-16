@@ -95,6 +95,7 @@ async function startApp() {
     `-Dgeoip.dir=${TEST_DATA_DIR}/geoip/`,
     // E-538：nginx -t 時限預設 60 秒，E2E 縮成 10 秒，逾時測試才不用等一分鐘
     '-Dnginxwebui.nginxTestTimeoutSeconds=10',
+    '-Dnginxwebui.remoteContentTimeoutSeconds=3', // E-548 遠端 conf 逾時測試
     JAR_PATH,
     `--server.port=${TEST_PORT}`,
     `--project.home=${TEST_DATA_DIR}/`,

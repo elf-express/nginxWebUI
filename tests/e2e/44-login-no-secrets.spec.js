@@ -61,22 +61,23 @@ test.describe('登入端點不回傳機密（E-65）', () => {
   test('新增遠端節點：先輸入遠端圖形驗證碼即可完成', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/remote');
-
-    await page.locator('button[onclick="add()"]').click();
-    await page.locator('#ip').fill('127.0.0.1');
-    await page.locator('#port').fill(String(new URL(BASE_URL).port));
-    await page.locator('#name').fill(TEST_ADMIN);
-    await page.locator('#pass').fill(TEST_PASS);
-    await page.locator('#windowDiv button[onclick="addOver()"]').click();
+    await expect(page.locator('#app h1')).toBeVisible();
+    await page.locator('[data-action="add-remote"]').click();
+    await page.locator('#remote-ip').fill('127.0.0.1');
+    await page.locator('#remote-port').fill(String(new URL(BASE_URL).port));
+    await page.locator('#remote-name').fill(TEST_ADMIN);
+    await page.locator('#remote-pass').fill(TEST_PASS);
+    await page.locator('.ant-modal-content:has([data-dialog="remote-form"]) .ant-modal-footer .ant-btn-primary').click();
 
     // 對話框先顯示遠端圖形驗證碼，不顯示身份驗證碼
-    await expect(page.locator('#imgCode')).toBeVisible();
-    await expect(page.locator('#authCode')).toBeHidden();
-    await page.locator('#codeInput').fill(TEST_CAPTCHA);
+    await expect(page.locator('[data-dialog="remote-captcha"] [data-step="code"]')).toBeVisible();
+    await expect(page.locator('[data-dialog="remote-captcha"] [data-step="auth"]')).toBeHidden();
+    await page.locator('#remote-code').fill(TEST_CAPTCHA);
 
-    const reloaded = page.waitForEvent('load');
-    await page.locator('#codeDiv button[onclick="addOverSubmit()"]').click();
-    await reloaded;
+    const refreshed = page.waitForResponse(r => r.url().includes('/adminPage/remote/allTable'));
+    await page.locator('.ant-modal-content:has([data-dialog="remote-captcha"]) .ant-modal-footer .ant-btn-primary').click();
+    await refreshed;
+    await expect(page.locator('[data-dialog="remote-captcha"]')).toBeHidden();
 
     const table = await (await page.request.get('/adminPage/remote/allTable')).json();
     const added = (table.data || []).filter((r) => r.ip === '127.0.0.1' && String(r.port) === new URL(BASE_URL).port);

@@ -45,3 +45,12 @@ it('failure notifies and closes', async () => {
   expect(notifyError).toHaveBeenCalledWith(err)
   expect(wrapper.emitted('close')).toHaveLength(1)
 })
+
+it('text prop shows text without request', async () => {
+  const wrapper = mount(PreviewModal, { props: { open: true, text: 'http {}' } })
+  await flushPromises()
+  expect(area().value).toBe('http {}')
+  await wrapper.setProps({ text: '' })
+  expect(area().value).toBe('')
+  expect(post).not.toHaveBeenCalled()
+})

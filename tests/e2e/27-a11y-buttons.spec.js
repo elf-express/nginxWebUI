@@ -4,7 +4,7 @@ const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 const ADMIN_PAGE = '/adminPage/admin';
 const UPSTREAM_PAGE = '/adminPage/upstream';
 const STREAM_PAGE = '/adminPage/stream';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE];
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote'];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
@@ -13,7 +13,6 @@ const LISTING_PAGES = [
   '/adminPage/cert',
   '/adminPage/denyAllow',
   '/adminPage/protectionCert',
-  '/adminPage/remote',
   ...SPA_PAGES,
 ];
 

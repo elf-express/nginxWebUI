@@ -81,7 +81,7 @@ test('legacy upstream smtp dialog keeps password when blank', async ({ page }) =
 });
 
 test('remote legacy page smtp dialog keeps password when blank', async ({ page }) => {
-  await keepsPasswordWhenBlank(page, '/adminPage/remote', 'remoteStr.nginxMonitor');
+  await keepsPasswordWhenBlank(page, '/adminPage/remote?legacy=1', 'remoteStr.nginxMonitor');
 });
 
 test('restricted admin still cannot read mail setting', async () => {
@@ -96,4 +96,19 @@ test('restricted admin still cannot read mail setting', async () => {
   } finally {
     await apiPost(root, '/adminPage/admin/del', { form: { id } });
   }
+});
+
+test('remote vue page smtp dialog keeps password when blank', async ({ page }) => {
+  await login(page);
+  await page.goto('/adminPage/remote');
+  const monitor = page.locator('[data-action=monitor]');
+  await expect(monitor).toBeVisible();
+  await monitor.click();
+  await page.getByRole('button', { name: messages['remoteStr.setSmtp'], exact: true }).click();
+  const smtp = page.locator('.ant-modal-content:has(#mail_pass)');
+  await expect(smtp.locator('#mail_pass')).toHaveValue('');
+  await smtp.locator('#mail_port').fill('2626');
+  await smtp.locator('.ant-modal-footer .ant-btn-primary').click();
+  await expect(smtp).toBeHidden();
+  expect(await getSetting(root)).toMatchObject({ mail_passSet: true, mail_port: '2626' });
 });

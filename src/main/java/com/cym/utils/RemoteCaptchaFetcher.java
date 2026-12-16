@@ -8,6 +8,8 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 代為讀取遠端節點的驗證碼圖片（新增／編輯遠端節點時使用）。
@@ -19,6 +21,10 @@ public final class RemoteCaptchaFetcher {
 	private static final int TIMEOUT_MS = 3000;
 	private static final int MAX_BYTES = 256 * 1024;
 	private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/gif", "image/jpeg");
+
+	// The legacy form builds the authority directly from its two text fields.
+	private static final Pattern FORM_AUTHORITY = Pattern.compile(
+			"^([A-Za-z][A-Za-z0-9+.-]*://) *([^/?# ]+) *: *([0-9]+) *(?=[/?#]|$)");
 
 	private RemoteCaptchaFetcher() {
 	}
@@ -60,12 +66,21 @@ public final class RemoteCaptchaFetcher {
 
 	/** 檢查網址；合規時回傳正規化後的 URI，否則回傳 null */
 	static URI validate(String url) {
-		if (url == null || url.isBlank()) {
+		if (url == null || url.isBlank() || url.chars().anyMatch(Character::isISOControl)) {
 			return null;
 		}
+		url = url.trim();
+		Matcher authority = FORM_AUTHORITY.matcher(url);
+		if (authority.find() && authority.group().indexOf(' ') >= 0) {
+			String host = RemoteAddress.normalizeHost(authority.group(2));
+			String port = authority.group(3);
+			if (host == null || !RemoteAddress.isValidPort(port)) return null;
+			url = authority.group(1) + host + ":" + port + url.substring(authority.end());
+		}
+		url = RemoteAddress.bracketIpv6Authority(url);
 		URI uri;
 		try {
-			uri = new URI(url.trim()).normalize();
+			uri = new URI(url).normalize();
 		} catch (URISyntaxException e) {
 			return null;
 		}
