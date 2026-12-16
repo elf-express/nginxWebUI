@@ -4,12 +4,17 @@ import static com.cym.utils.MessageArgs.fillArgs;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -33,10 +38,13 @@ import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MonitorSettingCheck;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
 import com.cym.utils.SystemTool;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.io.FileUtil;
@@ -53,6 +61,9 @@ import cn.hutool.json.JSONUtil;
 @Controller
 @Mapping("/adminPage/remote")
 public class RemoteController extends BaseController {
+	static final String CODE_ID_SESSION = "remoteCodeId";
+	private static final SecureRandom RANDOM = new SecureRandom();
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	RemoteService remoteService;
@@ -111,7 +122,7 @@ public class RemoteController extends BaseController {
 		data.put("projectVersion", versionConfig.currentVersion);
 		data.put("startCmds", start == null ? new ArrayList<>() : start);
 		data.put("stopCmds", stop == null ? new ArrayList<>() : stop);
-		data.put("superAdmin", Integer.valueOf(0).equals(getAdmin().getType()));
+		data.put("superAdmin", RemoteService.isSuperAdmin(getAdmin()));
 		return renderSuccess(data);
 	}
 
@@ -156,7 +167,8 @@ public class RemoteController extends BaseController {
 			}
 
 			try {
-				String json = HttpUtil.get(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/version?creditKey=" + remote.getCreditKey(), 1000);
+				String json = HttpUtil.post(RemoteService.nodeUrl(remote, "/adminPage/remote/version"),
+						RemoteService.creditForm(remote), 1000);
 				if (StrUtil.isNotEmpty(json)) {
 					Map<String, Object> map = JSONUtil.toBean(json, new TypeReference<Map<String, Object>>() {
 					}.getType(), false);
@@ -281,12 +293,36 @@ public class RemoteController extends BaseController {
 		treeList.add(0, tree);
 
 		List<Group> groups = remoteService.getGroupByAdmin(admin);
-		fillTree(groups, treeList);
+		fillTree(admin, groups, treeList);
 
 		return renderSuccess(treeList);
 	}
 
+	// null 表示超管不過濾；受限帳號即使沒有指派也會持有空集合。
+	private Set<String> assignedGroupIds(Admin admin, List<Group> groups) {
+		return RemoteService.isSuperAdmin(admin) ? null
+				: groups.stream().map(Group::getId).collect(Collectors.toSet());
+	}
+
+	private List<Group> visibleChildren(Set<String> assigned, String parentId) {
+		List<Group> children = groupService.getListByParent(parentId);
+		if (children.isEmpty() || assigned == null) {
+			return children;
+		}
+		return children.stream().filter(group -> assigned.contains(group.getId())).toList();
+	}
+
+	private void fillTree(Admin admin, List<Group> groups, List<Tree> treeList) {
+		Set<String> assigned = assignedGroupIds(admin, groups);
+		fillGroupTree(groups, treeList, parentId -> visibleChildren(assigned, parentId));
+	}
+
+	// AdminController uses the full group tree when assigning permissions.
 	public void fillTree(List<Group> groups, List<Tree> treeList) {
+		fillGroupTree(groups, treeList, groupService::getListByParent);
+	}
+
+	private void fillGroupTree(List<Group> groups, List<Tree> treeList, Function<String, List<Group>> children) {
 		for (Group group : groups) {
 			if (!hasParentIn(group.getParentId(), groups)) {
 				Tree tree = new Tree();
@@ -294,7 +330,7 @@ public class RemoteController extends BaseController {
 				tree.setValue(group.getId());
 
 				List<Tree> treeSubList = new ArrayList<>();
-				fillTree(groupService.getListByParent(group.getId()), treeSubList);
+				fillGroupTree(children.apply(group.getId()), treeSubList, children);
 				tree.setChildren(treeSubList);
 
 				treeList.add(tree);
@@ -320,7 +356,7 @@ public class RemoteController extends BaseController {
 		List<Remote> remotes = remoteService.getListByParent(null);
 
 		List<Tree> treeList = new ArrayList<>();
-		fillTreeRemote(admin, groups, remotes, treeList);
+		fillTreeRemote(admin, assignedGroupIds(admin, groups), groups, remotes, treeList);
 
 		Tree tree = new Tree();
 		tree.setName(m.get("remoteStr.local"));
@@ -331,7 +367,8 @@ public class RemoteController extends BaseController {
 		return renderSuccess(treeList);
 	}
 
-	private void fillTreeRemote(Admin admin, List<Group> groups, List<Remote> remotes, List<Tree> treeList) {
+	private void fillTreeRemote(Admin admin, Set<String> assigned, List<Group> groups,
+			List<Remote> remotes, List<Tree> treeList) {
 		for (Group group : groups) {
 			if (!hasParentIn(group.getParentId(), groups)) {
 				Tree tree = new Tree();
@@ -340,7 +377,8 @@ public class RemoteController extends BaseController {
 
 				List<Tree> treeSubList = new ArrayList<>();
 
-				fillTreeRemote(admin, groupService.getListByParent(group.getId()), remoteService.getListByParent(group.getId()), treeSubList);
+				fillTreeRemote(admin, assigned, visibleChildren(assigned, group.getId()),
+						remoteService.getListByParent(group.getId()), treeSubList);
 
 				tree.setChildren(treeSubList);
 
@@ -349,7 +387,7 @@ public class RemoteController extends BaseController {
 		}
 
 		for (Remote remote : remotes) {
-			if (!remoteService.canAccess(admin, remote)) {
+			if (!remoteService.canAccess(admin, remote, assigned)) {
 				continue;
 			}
 			Tree tree = new Tree();
@@ -430,9 +468,8 @@ public class RemoteController extends BaseController {
 						action = "runCmd";
 					}
 
-					String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/conf/" + action + "?creditKey=" + remote.getCreditKey();
-
-					Map<String, Object> map = new HashMap<>();
+					String url = RemoteService.nodeUrl(remote, "/adminPage/conf/" + action);
+					Map<String, Object> map = RemoteService.creditForm(remote);
 					if (cmd.startsWith("startNginx") || cmd.startsWith("stopNginx")) {
 						map.put("cmd", cmd.replaceFirst("startNginx ", "").replaceFirst("stopNginx ", ""));
 					}
@@ -472,13 +509,21 @@ public class RemoteController extends BaseController {
 		}
 
 		Admin admin = getAdmin();
+		boolean superAdmin = RemoteService.isSuperAdmin(admin);
 		Remote remoteFrom = sqlHelper.findById(fromId, Remote.class);
+		// A missing source also falls back to the local configuration.
+		if (remoteFrom == null && !superAdmin) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		if (remoteFrom != null && !remoteService.canAccess(admin, remoteFrom)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		Map<String, Remote> authorized = new HashMap<>();
 		for (String remoteToId : remoteId) {
-			if (remoteToId.equals("local") || remoteToId.equals("本地")) continue;
+			if (remoteToId.equals("local") || remoteToId.equals("本地")) {
+				if (!superAdmin) return renderError(m.get("remoteStr.noPermission"));
+				continue;
+			}
 			Remote target = sqlHelper.findById(remoteToId, Remote.class);
 			if (!remoteService.canAccess(admin, target)) {
 				return renderError(m.get("remoteStr.noPermission"));
@@ -531,14 +576,14 @@ public class RemoteController extends BaseController {
 	}
 
 	boolean pushAsycPack(Remote remoteTo, String json, String adminName) {
-		String base = remoteTo.getProtocol() + "://" + remoteTo.getIp() + ":" + remoteTo.getPort() + "/adminPage/remote/";
-		String query = "?creditKey=" + remoteTo.getCreditKey();
+		String versionUrl = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/version");
 		try {
-			if (StrUtil.isEmpty(HttpUtil.get(base + "version" + query, 1000))) return false;
+			Map<String, Object> form = RemoteService.creditForm(remoteTo);
+			if (StrUtil.isEmpty(HttpUtil.post(versionUrl, form, 1000))) return false;
 
-			Map<String, Object> form = new HashMap<>();
+			form.put("adminName", adminName);
 			form.put("json", json);
-			String url = base + "setAsycPack" + query + "&adminName=" + adminName;
+			String url = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/setAsycPack");
 			try (HttpResponse response = HttpRequest.post(url).form(form).execute()) {
 				if (!response.isOk()) return false;
 				String body = response.body();
@@ -552,6 +597,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("getAsycPack")
 	public String getAsycPack(String[] asycData) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return JSONUtil.toJsonStr(renderError(m.get("remoteStr.noPermission")));
+		}
 		AsycPack asycPack = confService.getAsycPack(asycData);
 
 		return JSONUtil.toJsonPrettyStr(asycPack);
@@ -599,6 +647,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("setAsycPack")
 	public JsonResult setAsycPack(String json, String adminName) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		AsycPack asycPack = JSONUtil.toBean(json, AsycPack.class);
 
 		confService.setAsycPack(asycPack);
@@ -651,11 +702,7 @@ public class RemoteController extends BaseController {
 		return addOver(remoteForm(id, descr, protocol, parentId, ip, port, name, pass, monitor), code, auth);
 	}
 
-	public JsonResult addOver(Remote remote, String code, String auth) {
-		JsonResult error = checkAddress(remote, rawPort(remote));
-		if (error != null) return error;
-
-		Admin admin = getAdmin();
+	private JsonResult checkNodePermission(Admin admin, Remote remote) {
 		if (StrUtil.isNotEmpty(remote.getId())) {
 			Remote stored = sqlHelper.findById(remote.getId(), Remote.class);
 			if (stored != null && !remoteService.canAccess(admin, stored)) {
@@ -665,14 +712,29 @@ public class RemoteController extends BaseController {
 		if (!remoteService.canAccess(admin, remote)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
+		return null;
+	}
+
+	public JsonResult addOver(Remote remote, String code, String auth) {
+		JsonResult error = checkAddress(remote, rawPort(remote));
+		if (error != null) return error;
+
+		error = checkNodePermission(getAdmin(), remote);
+		if (error != null) return error;
 
 		if (remoteService.hasSame(remote)) {
 			return renderError(m.get("remoteStr.sameIp"));
 		}
 
-		remoteService.getCreditKey(remote, code, auth);
+		String codeId = Context.current().session(CODE_ID_SESSION, String.class);
+		if (codeId == null) {
+			remoteService.getCreditKey(remote, code, auth);
+		} else {
+			remoteService.getCreditKey(remote, code, auth, codeId);
+		}
 
 		if (StrUtil.isNotEmpty(remote.getCreditKey())) {
+			remote.setPass("");
 			sqlHelper.insertOrUpdate(remote);
 			return renderSuccess();
 		} else {
@@ -690,12 +752,19 @@ public class RemoteController extends BaseController {
 	public JsonResult getAuth(Remote remote, String code) {
 		JsonResult error = checkAddress(remote, rawPort(remote));
 		if (error != null) return error;
+		error = checkNodePermission(getAdmin(), remote);
+		if (error != null) return error;
+
 		try {
 			Map<String, Object> map = new HashMap<>();
 			map.put("name", Base64.encode(Base64.encode(remote.getName())));
 			map.put("pass", Base64.encode(Base64.encode(remote.getPass())));
 			map.put("code", Base64.encode(Base64.encode(StrUtil.nullToEmpty(code))));
 			map.put("remote", 1);
+			String codeId = Context.current().session(CODE_ID_SESSION, String.class);
+			if (codeId != null) {
+				map.put("codeId", codeId);
+			}
 
 			String rs = postToRemote(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/login/getAuth", map, 3000);
 
@@ -749,8 +818,9 @@ public class RemoteController extends BaseController {
 		}
 
 		String address = remote.getIp() + ":" + remote.getPort();
-		String url = remote.getProtocol() + "://" + address + "/adminPage/remote/readContent?creditKey=" + remote.getCreditKey();
-		try (HttpResponse response = HttpRequest.get(url).timeout(contentTimeoutSeconds() * 1000).execute()) {
+		String url = RemoteService.nodeUrl(remote, "/adminPage/remote/readContent");
+		try (HttpResponse response = HttpRequest.post(url).form(RemoteService.creditForm(remote))
+				.timeout(contentTimeoutSeconds() * 1000).execute()) {
 			return renderSuccess(response.body());
 		} catch (RuntimeException ex) {
 			return renderError(m.get("remoteStr.contentTimeout").replace("{0}", HtmlUtil.escape(address)));
@@ -770,6 +840,17 @@ public class RemoteController extends BaseController {
 
 	}
 
+	String probeVersion(Remote remote) {
+		String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/version";
+		try {
+			String body = postToRemote(url, Map.of("creditKey", remote.getCreditKey()), 1000);
+			var version = JSON.readTree(body).path("version");
+			return version.isTextual() && !version.textValue().isBlank() ? version.textValue() : null;
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
 	@Mapping("change")
 	public JsonResult change(String id, Context context) {
 		Remote remote = sqlHelper.findById(id, Remote.class);
@@ -781,6 +862,14 @@ public class RemoteController extends BaseController {
 			if (!remoteService.canAccess(getAdmin(), remote)) {
 				return renderError(m.get("remoteStr.noPermission"));
 			}
+			String version = probeVersion(remote);
+			if (version == null) {
+				return renderError(m.get("remoteStr.changeOffline"));
+			}
+			if (!version.equals(versionConfig.currentVersion)) {
+				// The legacy switch dialog renders the message as HTML.
+				return renderError(fillArgs(m.get("remoteStr.changeVersionDiff"), HtmlUtil.escape(version), versionConfig.currentVersion));
+			}
 			context.sessionSet("localType", "remote");
 			context.sessionSet("remote", remote);
 		}
@@ -790,6 +879,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("nginxStatus")
 	public JsonResult nginxStatus() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		Map<String, String> map = new HashMap<>();
 		map.put("mail", settingService.get("mail"));
 
@@ -801,7 +893,14 @@ public class RemoteController extends BaseController {
 
 	@Mapping("nginxOver")
 	public JsonResult nginxOver(String mail, String nginxMonitor) {
-		settingService.set("mail", mail);
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		String errorKey = MonitorSettingCheck.errorKey(mail, nginxMonitor);
+		if (errorKey != null) {
+			return renderError(m.get(errorKey));
+		}
+		settingService.set("mail", MonitorSettingCheck.normalize(mail));
 		settingService.set("nginxMonitor", nginxMonitor);
 
 		return renderSuccess();
@@ -818,17 +917,28 @@ public class RemoteController extends BaseController {
 			remote.setMonitor(monitor);
 			sqlHelper.updateById(remote);
 		} else {
+			if (!RemoteService.isSuperAdmin(getAdmin())) {
+				return renderError(m.get("remoteStr.noPermission"));
+			}
 			settingService.set("monitorLocal", monitor.toString());
 		}
 
 		return renderSuccess();
 	}
 
+	static String newCodeId() {
+		byte[] bytes = new byte[16];
+		RANDOM.nextBytes(bytes);
+		return HexFormat.of().formatHex(bytes);
+	}
+
 	/** 新增／編輯遠端節點時代為讀取對方的驗證碼圖片；限制見 RemoteCaptchaFetcher */
 	@Mapping("/src")
 	public void src(String url) throws Exception {
 		Context ctx = Context.current();
-		RemoteCaptchaFetcher.Image image = RemoteCaptchaFetcher.fetch(url);
+		String codeId = newCodeId();
+		ctx.sessionSet(CODE_ID_SESSION, codeId);
+		RemoteCaptchaFetcher.Image image = RemoteCaptchaFetcher.fetch(url, codeId);
 		if (image == null) {
 			logger.warn("remote/src rejected url: {}", StrUtil.maxLength(StrUtil.nullToEmpty(url), 200));
 			ctx.status(400);

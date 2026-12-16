@@ -1,0 +1,426 @@
+# remote-node-security Specification
+
+## Purpose
+
+遠端伺服器功能的帳號權限，以及主控端與節點之間傳遞憑證、驗證碼與密碼的方式。權限範圍涵蓋 Nginx 與負載均衡的監控設定、本機郵件通知開關，以及本機和遠端節點之間與遠端節點彼此之間的資料同步。
+
+## Requirements
+
+### Requirement: 受限帳號的遠端頁不顯示無權限的控制項
+
+Vue remote 頁 MUST 對受限帳號不顯示「Nginx 監控」按鈕，本機列的郵件通知開關為停用；超管照常顯示且可操作。
+
+#### Scenario: 受限帳號開啟遠端頁
+
+- **WHEN** 受限帳號登入，開啟 `/adminPage/remote`
+- **THEN** 頁面沒有「Nginx 監控」按鈕，本機列的通知開關為 disabled。
+
+#### Scenario: 超管開啟遠端頁
+
+- **WHEN** 超管登入，開啟 `/adminPage/remote`
+- **THEN** 有「Nginx 監控」按鈕，本機列的通知開關可切換。
+
+### Requirement: 受限帳號的負載均衡頁不顯示監控設定按鈕
+
+Vue upstream 頁 MUST 對受限帳號不顯示開啟監控設定的按鈕；超管照常顯示且可開啟。upstream 的 `pageData` 回傳布林欄位 `superAdmin`。
+
+#### Scenario: 受限帳號開啟負載均衡頁
+
+- **WHEN** 受限帳號登入，開啟 `/adminPage/upstream`
+- **THEN** 頁面沒有監控設定按鈕；`pageData` 的 `superAdmin` 為 false。
+
+#### Scenario: 超管開啟監控設定
+
+- **WHEN** 超管登入，開啟 `/adminPage/upstream`
+- **THEN** 有監控設定按鈕，按下後對話框顯示目前的信箱；`pageData` 的 `superAdmin` 為 true。
+
+### Requirement: 遠端驗證碼依請求識別碼區分
+
+節點的 `getRemoteCode` MUST 在收到合法 `codeId`（32 個小寫十六進位字元）時把答案存在記憶體、以 `codeId` 為鍵，不寫 setting `remoteCode`；`getAuth`（`remote=1`）與 `getCredit` 收到合法 `codeId` 時只比對該筆，查不到就回 `loginStr.backError1`，不退回 setting。
+
+#### Scenario: 兩組識別碼分別讀圖
+
+- **WHEN** A、B 代表兩個不同的合法識別碼（各為 32 個小寫十六進位字元），以 `codeId=A` 與 `codeId=B` 各讀一次驗證碼（答案分別為 a、b），以 `codeId=A`、`code=a` 呼叫 `getCredit`（帳密正確）
+- **THEN** 成功取得 `creditKey`；setting `remoteCode` 沒有被寫入。
+
+#### Scenario: 無識別碼的讀圖不干擾既有答案
+
+- **WHEN** 以 `codeId=A` 讀驗證碼後，另有人不帶 `codeId` 讀驗證碼，以 `codeId=A` 與 A 的答案呼叫 `getAuth`
+- **THEN** 成功（不受後者影響）。
+
+#### Scenario: 未知識別碼不得比對全域答案
+
+- **WHEN** 以從未用來讀驗證碼的合法 `codeId` 與 setting `remoteCode` 現有的值呼叫 `getCredit`
+- **THEN** 回 `loginStr.backError1`。
+
+### Requirement: 遠端驗證碼暫存有期限與上限
+
+暫存的答案 MUST 存活 5 分鐘，最多 1000 筆，超過時先丟最舊的；用過（`getCredit` 結束，或 `getAuth` 失敗）即銷毀。
+
+#### Scenario: 答案過期
+
+- **WHEN** 存入一筆並把時鐘往後撥 5 分鐘又 1 秒，以該 `codeId` 比對
+- **THEN** 查不到。
+
+#### Scenario: 超過容量時淘汰最舊答案
+
+- **WHEN** 連續存入 1001 筆，查第 1 筆
+- **THEN** 查不到；查第 1001 筆時查得到。
+
+#### Scenario: 同一答案不能重複取用憑證
+
+- **WHEN** 以 `codeId=A` 成功完成 `getCredit`，再以同一組 `codeId` 與答案呼叫 `getCredit`
+- **THEN** 回 `loginStr.backError1`。
+
+### Requirement: 主控端為每次讀圖產生識別碼並轉送
+
+`remote/src` MUST 每次代讀都產生新的 `codeId`、存在目前 session，向節點讀圖的網址查詢字串只有 `codeId=<識別碼>`；之後同一 session 的 `getAuth`、`addOver` 向節點送出的表單帶同一個 `codeId`。
+
+#### Scenario: 讀圖時替換原查詢字串
+
+- **WHEN** 登入後請求 `remote/src?url=<stub 節點的 getRemoteCode?t=123>`
+- **THEN** stub 收到的請求查詢字串為 `codeId=<32 個十六進位字元>`，不含 `t`。
+
+#### Scenario: 兩步驗證與登記沿用讀圖識別碼
+
+- **WHEN** 接著以同一 session 呼叫 `getAuth`、`addOver`
+- **THEN** stub 的 `/adminPage/login/getAuth` 與 `/adminPage/login/getCredit` 收到的表單 `codeId` 與讀圖時相同。
+
+#### Scenario: 再次讀圖更新識別碼
+
+- **WHEN** 連續請求兩次 `remote/src`
+- **THEN** stub 兩次收到的 `codeId` 不同，之後 `getAuth` 帶的是第二次的值。
+
+### Requirement: 既有遠端密碼於升級後清空
+
+啟動時 setting `remotePassCleared20261216` 不是 `1`，系統 MUST 把 `remote` 表所有列的 `pass` 改成空字串並把 flag 設為 `1`；其他欄位不變；flag 已是 `1` 時不執行。
+
+#### Scenario: 首次啟動清空密碼並保留憑證
+
+- **WHEN** `remote` 表有一列 `pass=secret`、`creditKey=k1`，flag 不存在，啟動
+- **THEN** 該列 `pass` 為空字串、`creditKey` 仍為 `k1`，flag 為 `1`。
+
+#### Scenario: 已清理後再次啟動
+
+- **WHEN** flag 為 `1`，手動把某列 `pass` 寫成 `x`，再啟動
+- **THEN** 該列 `pass` 仍為 `x`（證明閘門只看 flag）。
+
+### Requirement: 新增節點選 http 時顯示提醒
+
+Vue remote 頁的新增／編輯節點表單，協定為 `http` 時 MUST 在協定欄位下方顯示 `remoteStr.httpWarn`，為 `https` 時不顯示；三種語系都有文字，英文語系沒有中文。
+
+#### Scenario: 切換協定時更新提醒
+
+- **WHEN** 超管開啟新增節點表單，協定選 `http`
+- **THEN** 看得到提醒文字；改選 `https`，提醒文字消失。
+
+#### Scenario: 英文介面顯示 HTTP 提醒
+
+- **WHEN** 切到英文語系後重開表單、協定選 `http`
+- **THEN** 顯示 `HTTP is not encrypted: the account, password and credential are sent in a recoverable form. Use HTTPS if possible.`
+
+### Requirement: 同步資料端點限超管
+
+`/adminPage/remote/getAsycPack` 與 `setAsycPack` MUST 限超管使用（以 session 帳號或 `creditKey` 對應的帳號判斷，`asyc` 直接呼叫時依目前 session 帳號判斷）。非超管呼叫 `getAsycPack` 得到 `success:false`、`msg` 為 `remoteStr.noPermission` 的 JSON，不含任何同步資料；呼叫 `setAsycPack` 得到同樣的錯誤，資料庫與檔案都不變。
+
+#### Scenario: 受限帳號無法讀取同步資料
+
+- **WHEN** 受限帳號登入，POST `getAsycPack`（`asycData=cert,password`）
+- **THEN** 回應 `success` 為 false、`msg` 為 `remoteStr.noPermission`，回應內容不含 `pemStr`、`keyStr`、`pathStr`。
+
+#### Scenario: 受限帳號無法覆寫同步資料
+
+- **WHEN** 受限帳號登入，本機有 1 筆 upstream，POST `setAsycPack`（pack 內 upstream 清單為空）
+- **THEN** 回 `remoteStr.noPermission`，本機 upstream 仍是 1 筆。
+
+#### Scenario: 受限帳號僅帶憑證讀取
+
+- **WHEN** 以受限帳號的 `creditKey`（不帶 session）POST `getAsycPack`
+- **THEN** 同樣被拒。
+
+#### Scenario: 超管以憑證讀取
+
+- **WHEN** 以超管的 `creditKey` POST `getAsycPack`
+- **THEN** 回傳有效的同步資料（與修改前相同）。
+
+#### Scenario: 來源節點拒絕同步
+
+- **WHEN** 節點 A 的 stub 對 `getAsycPack` 回 `{"success":false,"msg":"…"}`（模擬 A 是用受限帳號登記的），超管在主控端 `asyc`（`fromId=A`、`remoteId=local`）
+- **THEN** 回 `remoteStr.asycFail`，本機資料不變。
+
+### Requirement: 同步以本機為來源或目的時限超管
+
+`asyc` 的來源是本機，或目的含 `local`／`本地` 時，系統 MUST 限超管執行；非超管得到 `remoteStr.noPermission`，不呼叫任何節點、不寫本機。受限帳號在自己群組的遠端節點之間同步照舊。
+
+#### Scenario: 受限帳號從本機同步到遠端
+
+- **WHEN** 受限帳號、群組內有節點 A，`asyc`（`fromId=local`、`remoteId=A`、`asycData=basic`）
+- **THEN** 回 `remoteStr.noPermission`，A 沒有收到任何請求。
+
+#### Scenario: 受限帳號從遠端同步到本機
+
+- **WHEN** 同一帳號，`asyc`（`fromId=A`、`remoteId=local`）
+- **THEN** 回 `remoteStr.noPermission`，本機資料不變，A 沒有收到 `getAsycPack`。
+
+#### Scenario: 受限帳號在群組內同步
+
+- **WHEN** 同一帳號、群組內有 A、B（都以超管帳號登記），`asyc`（`fromId=A`、`remoteId=B`）
+- **THEN** 成功，B 收到 `setAsycPack`。
+
+#### Scenario: 超管執行本機同步
+
+- **WHEN** 超管，`asyc`（`fromId=local`、`remoteId=local`）
+- **THEN** 成功（與修改前相同）。
+
+### Requirement: Nginx 監控設定限超管
+
+`nginxStatus` 與 `nginxOver` MUST 限超管使用，非超管得到 `remoteStr.noPermission`，讀不到信箱、setting 不變。
+
+#### Scenario: 受限帳號讀取 Nginx 設定
+
+- **WHEN** setting `mail=a@b.c`，受限帳號，POST `nginxStatus`
+- **THEN** 回 `remoteStr.noPermission`，回應不含 `a@b.c`。
+
+#### Scenario: 受限帳號修改 Nginx 設定
+
+- **WHEN** 受限帳號，POST `nginxOver`（`mail=x@y.z`、`nginxMonitor=true`）
+- **THEN** 回 `remoteStr.noPermission`，setting `mail` 仍為 `a@b.c`。
+
+#### Scenario: 超管讀取 Nginx 設定
+
+- **WHEN** 超管，POST `nginxStatus`
+- **THEN** `obj.mail` 為 `a@b.c`。
+
+### Requirement: Nginx 監控設定檢查信箱與開關值
+
+`nginxOver` 的 `nginxMonitor` MUST 只收 `true`、`false`；`mail` 可為空，但 `nginxMonitor=true` 時不可為空；`mail` 非空時以 `,` 或 `;` 分隔的每一段去空白後須符合 `^[^@\s]+@[^@\s]+$` 且不得有空段。不符時不寫任何 setting。
+
+#### Scenario: 拒絕無效信箱
+
+- **WHEN** 超管，`nginxOver`（`mail=abc`、`nginxMonitor=true`）
+- **THEN** 回 `remoteStr.emailTips`，setting 不變。
+
+#### Scenario: 接受逗號分隔的信箱
+
+- **WHEN** 超管，`nginxOver`（`mail=a@b.c, d@e.f`、`nginxMonitor=true`）
+- **THEN** 成功，setting `mail` 為送出的值。
+
+#### Scenario: 拒絕空白分段
+
+- **WHEN** 超管，`nginxOver`（`mail=a@b.c,,d@e.f`、`nginxMonitor=true`）
+- **THEN** 回 `remoteStr.emailTips`。
+
+#### Scenario: 空信箱只允許關閉 Nginx 監控
+
+- **WHEN** 超管，`nginxOver`（`mail=`、`nginxMonitor=true`）
+- **THEN** 回 `remoteStr.emailTips`。改送（`mail=`、`nginxMonitor=false`）時成功。
+
+#### Scenario: 拒絕無效的 Nginx 監控開關值
+
+- **WHEN** 超管，`nginxOver`（`mail=a@b.c`、`nginxMonitor=yes`）
+- **THEN** 回 `remoteStr.notFill`，setting 不變。
+
+### Requirement: 負載均衡監控設定限超管
+
+`/adminPage/upstream/upstreamStatus` 與 `upstreamOver` MUST 限超管使用，非超管得到 `loginStr.notPermission`，讀不到信箱、setting 不變。
+
+#### Scenario: 受限帳號讀取負載均衡設定
+
+- **WHEN** setting `mail=a@b.c`，受限帳號，POST `upstreamStatus`
+- **THEN** 回 `loginStr.notPermission`，回應不含 `a@b.c`。
+
+#### Scenario: 受限帳號修改負載均衡設定
+
+- **WHEN** 受限帳號，POST `upstreamOver`（`mail=x@y.z`、`upstreamMonitor=true`）
+- **THEN** 回 `loginStr.notPermission`，setting `mail` 仍為 `a@b.c`、`upstreamMonitor` 不變。
+
+#### Scenario: 超管讀取負載均衡設定
+
+- **WHEN** 超管，POST `upstreamStatus`
+- **THEN** `obj.mail` 為 `a@b.c`。
+
+### Requirement: 負載均衡監控設定檢查信箱與開關值
+
+`upstreamOver` 的 `upstreamMonitor` MUST 只收 `true`、`false`；`mail` 的規則與 `nginxOver` 相同（可為空，但 `upstreamMonitor=true` 時不可為空；以 `,` 或 `;` 分隔的每一段去空白後須符合 `^[^@\s]+@[^@\s]+$` 且不得有空段）。不符時不寫任何 setting、不重設監控狀態；通過且 `upstreamMonitor=true` 時照舊重設監控狀態。
+
+#### Scenario: 拒絕無效的負載均衡通知信箱
+
+- **WHEN** 超管，`upstreamOver`（`mail=abc`、`upstreamMonitor=true`）
+- **THEN** 回 `remoteStr.emailTips`，setting 不變。
+
+#### Scenario: 接受分號分隔的信箱
+
+- **WHEN** 超管，`upstreamOver`（`mail=a@b.c;d@e.f`、`upstreamMonitor=true`）
+- **THEN** 成功，setting `mail` 為送出的值、`upstreamMonitor` 為 `true`。
+
+#### Scenario: 空信箱只允許關閉負載均衡監控
+
+- **WHEN** 超管，`upstreamOver`（`mail=`、`upstreamMonitor=true`）
+- **THEN** 回 `remoteStr.emailTips`。改送（`mail=`、`upstreamMonitor=false`）時成功。
+
+#### Scenario: 拒絕無效的負載均衡監控開關值
+
+- **WHEN** 超管，`upstreamOver`（`mail=a@b.c`、`upstreamMonitor=on`）
+- **THEN** 回 `remoteStr.notFill`，setting 不變。
+
+### Requirement: 本機郵件通知開關限超管
+
+`setMonitor` 的 `id=local` MUST 限超管使用，非超管得到 `remoteStr.noPermission`、setting `monitorLocal` 不變；遠端節點的開關照舊依 `canAccess`。
+
+#### Scenario: 受限帳號開啟本機通知
+
+- **WHEN** `monitorLocal=0`，受限帳號，`setMonitor`（`id=local`、`monitor=1`）
+- **THEN** 回 `remoteStr.noPermission`，`monitorLocal` 仍為 `0`。
+
+#### Scenario: 受限帳號開啟群組內節點通知
+
+- **WHEN** 受限帳號，`setMonitor`（`id=<自己群組的節點>`、`monitor=1`）
+- **THEN** 成功。
+
+#### Scenario: 超管開啟本機通知
+
+- **WHEN** 超管，`setMonitor`（`id=local`、`monitor=1`）
+- **THEN** 成功，`monitorLocal` 為 `1`。
+
+### Requirement: 兩步驗證查詢需節點權限
+
+`getAuth` MUST 套用 `addOver` 既有的那套權限檢查（帶 `id` 時原節點要可存取；表單的 `parentId` 要可存取），檢查未通過就回 `remoteStr.noPermission` 且不對外連線；`addOver` 的檢查不變。
+
+#### Scenario: 受限帳號未指定群組
+
+- **WHEN** 受限帳號，`getAuth`（`ip`、`port` 指向 stub，`parentId` 空）
+- **THEN** 回 `remoteStr.noPermission`，stub 沒有收到請求。
+
+#### Scenario: 指定未指派的群組
+
+- **WHEN** 受限帳號，`getAuth`（`parentId=<未指派的群組>`）
+- **THEN** 回 `remoteStr.noPermission`，stub 沒有收到請求。
+
+#### Scenario: 指定已指派的群組
+
+- **WHEN** 受限帳號，`getAuth`（`parentId=<被指派的群組>`）
+- **THEN** stub 收到 `/adminPage/login/getAuth`。
+
+#### Scenario: 原節點不在可存取的群組內
+
+- **WHEN** 受限帳號，`getAuth`（`id=<別的群組的節點>`、`parentId=<被指派的群組>`）
+- **THEN** 回 `remoteStr.noPermission`。
+
+#### Scenario: 超管未指定群組
+
+- **WHEN** 超管，`getAuth`（`parentId` 空）
+- **THEN** stub 收到請求（與修改前相同）。
+
+### Requirement: 切換節點前檢查在線與版本
+
+`change` 切到遠端節點前，後端 MUST 以 1 秒逾時探測該節點的版本；探測失敗回 `remoteStr.changeOffline`，版本字串與本機不完全相同時回 `remoteStr.changeVersionDiff`（帶兩邊版本），兩者都不改 session。切回本機（`id` 找不到節點）不探測、照舊成功。
+
+#### Scenario: 節點離線
+
+- **WHEN** 節點 A 的 stub 已關閉，目前在本機，`change`（`id=A`）
+- **THEN** 回 `remoteStr.changeOffline`，`getLocalType` 仍顯示本機。
+
+#### Scenario: 節點版本不同
+
+- **WHEN** A 的 stub 回 `version=0.0.1`，本機版號為 `pom.xml` 的 project version，`change`（`id=A`）
+- **THEN** `success:false`，`msg` 含 `0.0.1` 與本機版號，session 仍在本機。
+
+#### Scenario: 節點版本相同
+
+- **WHEN** A 的 stub 回的版本與本機相同，`change`（`id=A`）
+- **THEN** 成功，session 切到 A。
+
+#### Scenario: 從離線節點切回本機
+
+- **WHEN** 目前在 A，A 的 stub 已關閉，`change`（`id=local`）
+- **THEN** 成功切回本機。
+
+### Requirement: 群組樹只含帳號被指派的子群組
+
+`getGroupTree` 與 `getCmdRemote` MUST 對受限帳號只列被指派的群組；未被指派的子群組與其下的節點都不出現。超管看到的樹不變。
+
+#### Scenario: 群組樹排除未指派子群組
+
+- **WHEN** 群組 P 有子群組 C1、C2，C2 下有節點 N；受限帳號只被指派 P、C1，`getGroupTree`
+- **THEN** P 的 children 只有 C1，整份回應不含 C2 的名稱。
+
+#### Scenario: 指令清單排除未指派子群組與節點
+
+- **WHEN** 同一帳號，`getCmdRemote`
+- **THEN** 回應不含 C2 的名稱與 N 的 id。
+
+#### Scenario: 超管看到完整子群組
+
+- **WHEN** 超管，`getGroupTree`
+- **THEN** P 的 children 為 C1、C2。
+
+### Requirement: 遠端密碼不寫入資料庫
+
+`addOver` 成功後，資料庫該節點的 `pass` MUST 為空字串（新增與編輯都一樣）；向節點取 `creditKey` 仍使用表單送來的密碼。
+
+#### Scenario: 新增節點取得憑證後清空密碼
+
+- **WHEN** `addOver`（`pass=secret`，stub 回可用的 `creditKey`）成功
+- **THEN** 資料庫該列 `pass` 為空字串、`creditKey` 為 stub 回的值；stub 的 `getCredit` 收到的 `pass` 解碼後為 `secret`。
+
+#### Scenario: 編輯節點後密碼仍為空
+
+- **WHEN** 對既有節點再 `addOver`（`pass=secret2`）
+- **THEN** 該列 `pass` 仍為空字串。
+
+### Requirement: 節點間呼叫的 creditKey 以 POST 內容傳送
+
+主控端對節點的 `remote/version`（列表探測、同步前探測、排程監控、切換前探測）、`remote/readContent`、`remote/setAsycPack`、`conf/*`（批次指令） MUST 一律用 POST，`creditKey`（與 `setAsycPack` 的 `adminName`）放表單內容，網址沒有查詢字串；回應的處理不變。
+
+#### Scenario: 列表探測節點版本
+
+- **WHEN** 登記一個 stub 節點（`creditKey=k1`），呼叫 `allTable`
+- **THEN** stub 收到 `POST /adminPage/remote/version`，網址不含 `?`，表單 `creditKey=k1`；回應中該節點 `status=1`。
+
+#### Scenario: 讀取遠端內容
+
+- **WHEN** `content`（該節點）
+- **THEN** stub 收到 `POST /adminPage/remote/readContent`，網址不含 `creditKey`，表單含 `creditKey`；回應 `obj` 為 stub 回的文字。
+
+#### Scenario: 批次執行設定檢查
+
+- **WHEN** `cmdOver`（該節點、`cmd=check`）
+- **THEN** stub 收到 `POST /adminPage/conf/checkBase`，網址不含 `creditKey`，表單含 `creditKey`。
+
+#### Scenario: 同步前探測與傳送同步資料
+
+- **WHEN** `asyc`（`fromId=local`、`remoteId=<該節點>`，超管）
+- **THEN** stub 收到的 `version` 與 `setAsycPack` 都是 POST、網址不含 `creditKey` 與 `adminName`，`setAsycPack` 的表單有 `creditKey`、`adminName`、`json`。
+
+#### Scenario: 排程探測節點版本
+
+- **WHEN** 該節點 `monitor=1`、Nginx 監控開啟，排程 `nginxTasks` 執行一次
+- **THEN** stub 收到 `POST /adminPage/remote/version`，網址不含 `creditKey`。
+
+### Requirement: 不帶識別碼的遠端驗證碼流程照舊
+
+`getRemoteCode`、`getAuth`（`remote=1`）、`getCredit` 沒帶 `codeId`（或格式不符）時，系統 MUST 維持原行為，答案寫 setting `remoteCode`、比對 setting、同樣的銷毀時機。
+
+#### Scenario: 未帶識別碼時讀圖並取得憑證
+
+- **WHEN** 不帶 `codeId` 讀驗證碼
+- **THEN** setting `remoteCode` 為該答案，不帶 `codeId` 以該答案與正確帳密呼叫 `getCredit` 後成功，setting `remoteCode` 被移除。
+
+#### Scenario: 識別碼格式不符時讀圖
+
+- **WHEN** `codeId=xyz`（格式不符）讀驗證碼
+- **THEN** 視同沒帶，答案寫入 setting `remoteCode`。
+
+### Requirement: 超管的遠端流程不受影響
+
+既有的 `RemoteControllerTest`、`RemoteControllerAsycTest`、`RemoteControllerSrcTest` 與 E-547 群組新增的 remote 測試，除了為 `change` 提供可用的版本探測外不改斷言，測試 MUST 全部通過；既有 E2E 除了 stub 的 `version` 回當前版號並接受 POST 外不改斷言，全部通過；唯一的例外是「受限帳號看得到 Nginx 監控按鈕並可開啟監控對話框」這類斷言，改驗新狀態（受限帳號沒有該按鈕；原本經對話框驗的受限帳號情境改成直接呼叫同一個 API 驗證相同的後端訊息），超管的斷言不動。
+
+#### Scenario: 執行 Maven 測試
+
+- **WHEN** 在 E-595 分支執行 `mvn test`
+- **THEN** 失敗數 0。
+
+#### Scenario: 執行兩套 E2E 測試
+
+- **WHEN** 在 E-595 分支執行 `npm run test:fast` 與 `npm run test:pg`
+- **THEN** 失敗數 0。

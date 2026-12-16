@@ -1,6 +1,11 @@
 package com.cym.utils;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -76,6 +81,66 @@ class RemoteCaptchaFetcherTest {
 				" 127.0.0.1 : 0 ", " user@127.0.0.1 : 8080 ", " 127.0.0.1\t:8080",
 				" 127.0.0.1 :\n8080", " 127.0.0.1　:8080", " fe80::1 : 8080 " }) {
 			assertNull(captcha(authority), authority);
+		}
+	}
+
+	private static final String ID = "0123456789abcdef0123456789abcdef";
+
+	@Test
+	void withCodeIdReplacesQuery() {
+		String base = "http://1.2.3.4:8080" + CAPTCHA;
+		URI validated = RemoteCaptchaFetcher.validate(base + "?t=123&x=1");
+		assertEquals(URI.create(base + "?codeId=" + ID), RemoteCaptchaFetcher.withCodeId(validated, ID));
+	}
+
+	private static class ImageStub implements AutoCloseable {
+		private final HttpServer server;
+		private final AtomicInteger requests = new AtomicInteger();
+		private final String base;
+
+		ImageStub() throws IOException {
+			server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/", exchange -> {
+				requests.incrementAndGet();
+				try (exchange) {
+					exchange.getResponseHeaders().set("Content-Type", "image/png");
+					exchange.sendResponseHeaders(200, 1);
+					exchange.getResponseBody().write(1);
+				}
+			});
+			server.start();
+			base = "http://127.0.0.1:" + server.getAddress().getPort();
+		}
+
+		@Override
+		public void close() {
+			server.stop(0);
+		}
+	}
+
+	@Test
+	void fetchWithMalformedCodeIdIsNull() throws IOException {
+		try (ImageStub stub = new ImageStub()) {
+			String url = stub.base + CAPTCHA;
+			assertNotNull(RemoteCaptchaFetcher.fetch(url, ID));
+			for (String id : new String[] { null, "", ID + "&x=1", ID.substring(1) }) {
+				assertNull(RemoteCaptchaFetcher.fetch(url, id));
+			}
+			assertEquals(1, stub.requests.get());
+		}
+	}
+
+	@Test
+	void fetchWithCodeIdKeepsValidation() throws IOException {
+		try (ImageStub stub = new ImageStub()) {
+			String valid = stub.base + CAPTCHA;
+			assertNotNull(RemoteCaptchaFetcher.fetch(valid, ID));
+			assertEquals(1, stub.requests.get());
+			for (String url : new String[] { stub.base + "/other", valid.replace("://", "://user@"),
+					valid.replace("127.0.0.1", "0.0.0.0") }) {
+				assertNull(RemoteCaptchaFetcher.fetch(url, ID), url);
+				assertEquals(1, stub.requests.get(), url);
+			}
 		}
 	}
 }

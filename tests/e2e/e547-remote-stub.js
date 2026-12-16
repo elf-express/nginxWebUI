@@ -1,8 +1,10 @@
 const http = require('node:http');
 
+const { projectVersion } = require('./helpers');
+
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64');
 
-async function startRemoteStub({ host = '127.0.0.1', version = 'test', handlers = {} } = {}) {
+async function startRemoteStub({ host = '127.0.0.1', version = projectVersion(), handlers = {} } = {}) {
   const calls = [];
   const routes = new Map(Object.entries(handlers));
   const server = http.createServer(async (req, res) => {
@@ -11,7 +13,7 @@ async function startRemoteStub({ host = '127.0.0.1', version = 'test', handlers 
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
-    calls.push({ method: req.method, path, body });
+    calls.push({ method: req.method, url: req.url, path, body, form: Object.fromEntries(new URLSearchParams(body)) });
     const handler = routes.get(path);
     if (handler === 'hang') return;
     if (handler) return handler(req, res, body);
@@ -37,6 +39,7 @@ async function startRemoteStub({ host = '127.0.0.1', version = 'test', handlers 
     host, port, base: `http://${host.includes(':') ? '[' + host + ']' : host}:${port}`, calls,
     set: (path, handler) => routes.set(path, handler),
     close: () => new Promise((resolve, reject) => {
+      if (!server.listening) return resolve();
       server.close(err => err ? reject(err) : resolve());
       server.closeAllConnections();
     }),
