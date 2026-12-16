@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 import com.cym.model.Upstream;
+import cn.hutool.core.convert.ConvertException;
 import cn.hutool.json.JSONUtil;
 
 /** Pin Hutool's conversions independently of the import guard. */
@@ -17,6 +18,21 @@ class AsycPackBindingTest {
 		for (String value : new String[] {"[1]", "[\"x\"]", "\"x\"", "5"}) {
 			assertThrows(RuntimeException.class, () -> bind("{\"upstreamList\":" + value + "}"), value);
 		}
+	}
+
+	@Test
+	void malformedBasicListFailsDuringBinding() {
+		var raw = JSONUtil.parseObj("{\"basicList\":\"x\"}");
+		assertThrows(ConvertException.class, () -> JSONUtil.toBean(raw, AsycPack.class));
+	}
+
+	@Test
+	void emptyAndDecimalProxyTypesLoseTheirOriginalForm() {
+		var rows = bind("""
+			{"upstreamList":[{"proxyType":""},{"proxyType":1.0}]}
+			""").getUpstreamList();
+		assertNull(rows.get(0).getProxyType());
+		assertEquals(1, rows.get(1).getProxyType());
 	}
 
 	@Test
