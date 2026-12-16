@@ -259,6 +259,8 @@ test('sso redirect still public', async ({ page, request }) => {
   expect(new URL(res.headers().location).searchParams.get('state')).toBeTruthy();
   const cookie = res.headersArray().find(h => h.name.toLowerCase() === 'set-cookie' && h.value.startsWith('NWUI_SSO_STATE='));
   expect(cookie?.value).toMatch(/SameSite=Lax/i);
+  expect(cookie?.value).toMatch(/;\s*HttpOnly(?:;|$)/i);
+  expect(cookie?.value).toMatch(/;\s*Max-Age=600(?:;|$)/i);
   expect(cookie?.value).toMatch(/;\s*path=\/(?:;|$)/i);
 });
 

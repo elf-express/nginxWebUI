@@ -368,6 +368,24 @@ class SSOControllerFlowTest {
 	}
 
 	@Test
+	void unsuccessfulUserinfoResponseLogsNoSensitiveData() {
+		configure();
+		settings.set("sso_clientSecret", "secret-marker");
+		tokenBody = "{\"access_token\":\"access-token-marker\"}";
+		userStatus = 500;
+		userBody = "{\"error\":\"userinfo-error-marker\"}";
+		try (var logs = LogCapture.attach(SSOController.class)) {
+			assertRejected(messages.get("ssoStr.loginFailed"));
+			assertEquals(2, requests.size());
+			String log = String.join("\n", logs.messages());
+			assertTrue(log.contains("userinfo"));
+			for (String sensitive : List.of("secret-marker", "access-token-marker", "userinfo-error-marker", origin)) {
+				assertFalse(log.contains(sensitive), sensitive);
+			}
+		}
+	}
+
+	@Test
 	void jsonpathFailuresAreLoginFailed() {
 		configure();
 		try (var logs = LogCapture.attach(SSOController.class)) {

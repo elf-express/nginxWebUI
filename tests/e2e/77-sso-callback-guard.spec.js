@@ -42,6 +42,16 @@ test.afterAll(async () => {
   }
 });
 
+test('application startup records the SSO migration in the test database', () => {
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true });
+  try {
+    const row = db.prepare('SELECT value FROM setting WHERE key = ?').get('ssoReconfirm20261215');
+    expect(row?.value).toBe('1');
+  } finally {
+    db.close();
+  }
+});
+
 test('saving blocked token url shows urlInvalid', async () => {
   const before = await pageData();
   await page.goto(sso);
