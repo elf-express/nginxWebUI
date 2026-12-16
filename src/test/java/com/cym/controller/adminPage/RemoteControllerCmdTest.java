@@ -65,7 +65,7 @@ class RemoteControllerCmdTest {
 		for (String action : List.of("checkBase", "reload")) {
 			server.createContext("/adminPage/conf/" + action, exchange -> {
 				try (exchange) {
-					calls.add(action + "-" + exchange.getRequestURI().getQuery());
+					calls.add(action + "-" + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
 					byte[] body = "{\"success\":true,\"obj\":\"remote-ok\"}".getBytes(StandardCharsets.UTF_8);
 					exchange.sendResponseHeaders(200, body.length);
 					exchange.getResponseBody().write(body);

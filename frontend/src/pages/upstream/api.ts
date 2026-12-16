@@ -35,6 +35,7 @@ export interface UpstreamDetail extends UpstreamBase {
 }
 
 export interface UpstreamPageData extends PageResult<UpstreamRow> {
+  superAdmin: boolean
   upstreamMonitor: boolean
 }
 

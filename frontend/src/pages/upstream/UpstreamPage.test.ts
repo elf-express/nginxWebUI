@@ -20,7 +20,7 @@ function row(id: string, extra: Partial<UpstreamRow> = {}): UpstreamRow {
 }
 
 function data(records: UpstreamRow[], upstreamMonitor = false): UpstreamPageData {
-  return { records, count: records.length, curr: 1, limit: 10, upstreamMonitor }
+  return { records, count: records.length, curr: 1, limit: 10, upstreamMonitor, superAdmin: true }
 }
 
 const stubs = {
@@ -74,6 +74,27 @@ it('enter in keywords does not search', async () => {
   await flushPromises()
   expect(fetchPage).toHaveBeenCalledTimes(2)
   expect(vi.mocked(fetchPage).mock.calls[1]).toEqual([expect.objectContaining({ curr: 1 }), 'abc'])
+})
+
+it('monitor button only for super admin', async () => {
+  vi.mocked(fetchPage).mockResolvedValueOnce({ ...data([]), superAdmin: false })
+  const limited = await mountPage()
+  expect(limited.find('[data-action=monitor]').exists()).toBe(false)
+  expect(limited.text()).not.toContain('upstreamStr.upstreamMonitor')
+  limited.unmount()
+
+  const admin = await mountPage()
+  await admin.get('[data-action=monitor]').trigger('click')
+  expect(admin.getComponent({ name: 'MonitorModal' }).props('open')).toBe(true)
+})
+
+it('missing superAdmin field hides button', async () => {
+  const legacy: Partial<UpstreamPageData> = data([])
+  delete legacy.superAdmin
+  vi.mocked(fetchPage).mockResolvedValueOnce(legacy as UpstreamPageData)
+  const page = await mountPage()
+  expect(page.find('[data-action=monitor]').exists()).toBe(false)
+  expect(page.text()).not.toContain('upstreamStr.upstreamMonitor')
 })
 
 it('mail notice column only when monitor on', async () => {

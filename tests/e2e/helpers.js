@@ -6,6 +6,13 @@ const http = require('http');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 
+function projectVersion() {
+  const pom = fs.readFileSync(path.join(PROJECT_ROOT, 'pom.xml'), 'utf8');
+  const match = pom.match(/<artifactId>nginxWebUI<\/artifactId>\s*<version>([^<]+)<\/version>/);
+  if (!match) throw new Error('Missing nginxWebUI project version in pom.xml');
+  return match[1].trim();
+}
+
 // 動態解析 target/ 下的 jar（不綁死版本，避免每次 release 後測試找不到 jar）。
 // 取最新修改的 nginxWebUI-*.jar，相容 mvn clean package 後只有單一 jar 的情況。
 function resolveJarPath() {
@@ -269,6 +276,7 @@ async function createLimitedAdmin(root, { name, pass }) {
 }
 
 module.exports = {
+  projectVersion,
   loginAs,
   newSessionAs,
   adminIdByName,

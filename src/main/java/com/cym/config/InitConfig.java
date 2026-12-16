@@ -25,6 +25,7 @@ import com.cym.model.GeoRule;
 import com.cym.model.Http;
 import com.cym.model.Param;
 import com.cym.model.Module;
+import com.cym.model.Remote;
 import com.cym.model.Server;
 import com.cym.model.Template;
 import com.cym.service.AsnBlockService;
@@ -38,6 +39,7 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
+import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.EncodePassUtils;
@@ -250,6 +252,8 @@ public class InitConfig {
 			settingService.set("logFormatHost20261023", "1");
 			logger.info("Migration: appended $host to {} seed log_format row(s)", changed);
 		}
+
+		clearRemotePasswords();
 
 		if (SsoReconfirmMigration.run(settingService)) {
 			logger.info("Migration: SSO settings need re-confirmation");
@@ -487,6 +491,17 @@ public class InitConfig {
 
 		// 展示logo
 		showLogo();
+	}
+
+	void clearRemotePasswords() {
+		String flag = "remotePassCleared20261216";
+		if ("1".equals(settingService.get(flag))) {
+			return;
+		}
+
+		// 一次清空所有列（含 NULL），只寫 pass，保留原本的 update_time。
+		sqlHelper.updateMulti(null, new Update().set("pass", ""), Remote.class);
+		settingService.set(flag, "1");
 	}
 
 	Function<String, String> shellExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);

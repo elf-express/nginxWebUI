@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Select } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { NO_GROUP_VALUE, toPickerNodes } from '../../shared/tree'
+import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import TreePicker from '../../shared/components/TreePicker.vue'
 import RemoteCaptchaModal from '../../shared/components/RemoteCaptchaModal.vue'
@@ -177,4 +178,23 @@ it('edit ungrouped server shows noGroup', async () => {
   await submit()
   await verify()
   expect(addOver).toHaveBeenCalledWith(expect.objectContaining({ parentId: '' }), '12', '')
+})
+
+it('http shows warning', async () => {
+  const { w } = await show()
+  expect(w.get('[data-role="http-warn"]').text()).toBe(t('remoteStr.httpWarn'))
+})
+it('https hides warning', async () => {
+  const { w } = await show()
+  const select = w.getComponent(Select)
+  select.vm.$emit('update:value', 'https')
+  await flushPromises()
+  expect(w.find('[data-role="http-warn"]').exists()).toBe(false)
+  select.vm.$emit('update:value', 'http')
+  await flushPromises()
+  expect(w.get('[data-role="http-warn"]').text()).toBe(t('remoteStr.httpWarn'))
+})
+it('editing https node hides warning', async () => {
+  const { w } = await show(edit)
+  expect(w.find('[data-role="http-warn"]').exists()).toBe(false)
 })

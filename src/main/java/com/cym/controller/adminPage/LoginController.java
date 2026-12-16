@@ -16,6 +16,7 @@ import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.RemoteCodeStore;
 import com.cym.service.SettingService;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.BaseController;
@@ -49,6 +50,8 @@ public class LoginController extends BaseController {
 	AuthUtils authUtils;
 	@Inject
 	SettingService settingService;
+	@Inject
+	RemoteCodeStore remoteCodeStore;
 
 	@Mapping("")
 	public ModelAndView admin(ModelAndView modelAndView, String adminId) {
@@ -165,9 +168,18 @@ public class LoginController extends BaseController {
 
 	}
 
-	@Mapping("getAuth")
 	public JsonResult getAuth(String name, String pass, String code, Integer remote) {
+		return getAuth(name, pass, code, remote, null);
+	}
+
+	@Mapping("getAuth")
+	public JsonResult getAuth(String name, String pass, String code, Integer remote, String codeId) {
+		boolean isRemote = remote != null;
+		boolean scoped = isRemote && RemoteCodeStore.isValidId(codeId);
 		if (testLenth(name) || testLenth(pass) || testLenth(code)) {
+			if (scoped) {
+				remoteCodeStore.remove(codeId);
+			}
 			return renderError(m.get("loginStr.backError7"));
 		}
 
@@ -183,17 +195,21 @@ public class LoginController extends BaseController {
 		}
 
 		// 验证码：远程节点呼叫比对 getRemoteCode 产生的远程验证码，否则比对 session 验证码
-		boolean isRemote = remote != null;
-		String captcha = isRemote ? settingService.get("remoteCode") : (String) Context.current().session("captcha");
+		String captcha;
+		if (scoped) {
+			captcha = remoteCodeStore.get(codeId);
+		} else {
+			captcha = isRemote ? settingService.get("remoteCode") : (String) Context.current().session("captcha");
+		}
 		boolean captchaOk = isRemote ? StrUtil.isNotEmpty(captcha) && captcha.equalsIgnoreCase(code) : StrUtil.isNotEmpty(code) && code.equals(captcha);
 		if (!captchaOk) {
-			destroyCaptcha(isRemote);
+			destroyCaptcha(isRemote, scoped ? codeId : null);
 			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
 
 		Admin admin = adminService.login(name, pass);
 		if (admin == null) {
-			destroyCaptcha(isRemote);
+			destroyCaptcha(isRemote, scoped ? codeId : null);
 			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
 		}
 
@@ -203,16 +219,24 @@ public class LoginController extends BaseController {
 		return renderSuccess(map);
 	}
 
-	private void destroyCaptcha(boolean isRemote) {
-		if (isRemote) {
+	private void destroyCaptcha(boolean isRemote, String codeId) {
+		if (codeId != null) {
+			remoteCodeStore.remove(codeId);
+		} else if (isRemote) {
 			settingService.remove("remoteCode");
 		} else {
 			Context.current().sessionRemove("captcha");
 		}
 	}
 
-	@Mapping("getCredit")
 	public JsonResult getCredit(String name, String pass, String code, String auth) {
+		return getCredit(name, pass, code, auth, null);
+	}
+
+	@Mapping("getCredit")
+	public JsonResult getCredit(String name, String pass, String code, String auth, String codeId) {
+		boolean scoped = RemoteCodeStore.isValidId(codeId);
+		String imgCode = scoped ? remoteCodeStore.take(codeId) : null;
 		if (testLenth(name) || testLenth(pass) || testLenth(code)) {
 			return renderError(m.get("loginStr.backError7"));
 		}
@@ -229,25 +253,35 @@ public class LoginController extends BaseController {
 		}
 
 		// 远程验证码先于密码检查，任何失败都销毁验证码
-		String imgCode = settingService.get("remoteCode");
+		if (!scoped) {
+			imgCode = settingService.get("remoteCode");
+		}
 		if (StrUtil.isEmpty(imgCode) || !imgCode.equalsIgnoreCase(code)) {
-			settingService.remove("remoteCode");
+			if (!scoped) {
+				settingService.remove("remoteCode");
+			}
 			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
 
 		// 用户名密码
 		Admin admin = adminService.login(name, pass);
 		if (admin == null) {
-			settingService.remove("remoteCode");
+			if (!scoped) {
+				settingService.remove("remoteCode");
+			}
 			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
 		}
 
 		if (admin.getAuth() && !authUtils.testKey(admin.getKey(), auth)) {
-			settingService.remove("remoteCode");
+			if (!scoped) {
+				settingService.remove("remoteCode");
+			}
 			return renderError(m.get("loginStr.backError6")); // 身份码不正确
 		}
 
-		settingService.remove("remoteCode"); // 立刻销毁验证码
+		if (!scoped) {
+			settingService.remove("remoteCode");
+		}
 
 		Map<String, String> map = new HashMap<String, String>();
 		map.put("creditKey", creditService.make(admin.getId()));
@@ -330,10 +364,12 @@ public class LoginController extends BaseController {
 		SpecCaptcha specCaptcha = new SpecCaptcha(100, 40, 4);
 		specCaptcha.setCharType(Captcha.TYPE_ONLY_NUMBER);
 		// 測試模式：使用固定驗證碼（僅在啟動參數指定 --project.testCaptcha=xxxx 時生效）
-		if (StrUtil.isNotEmpty(testCaptcha)) {
-			settingService.set("remoteCode", testCaptcha);
+		String answer = StrUtil.isNotEmpty(testCaptcha) ? testCaptcha : specCaptcha.text();
+		String codeId = Context.current().param("codeId");
+		if (RemoteCodeStore.isValidId(codeId)) {
+			remoteCodeStore.put(codeId, answer);
 		} else {
-			settingService.set("remoteCode", specCaptcha.text());
+			settingService.set("remoteCode", answer);
 		}
 		specCaptcha.out(Context.current().outputStream());
 	}

@@ -161,7 +161,7 @@ function remove(id: string) {
       </Button>
       <Button data-action="cmd" :disabled="!page" @click="cmdOpen = true">{{ t('remoteStr.cmdGroup') }}</Button>
       <Button data-action="asyc" :disabled="!page" @click="asycOpen = true">{{ t('remoteStr.asycSelect') }}</Button>
-      <Button data-action="monitor" :disabled="!page" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
+      <Button v-if="page?.superAdmin" data-action="monitor" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
       <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
     </template>
     <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
@@ -177,6 +177,7 @@ function remove(id: string) {
         <template v-else-if="column.key === 'monitor'">
           <Switch
             v-if="record.type === 0" :aria-label="t('remoteStr.mailNotice')" :data-row-id="record.id"
+            :disabled="record.id === 'local' && !page?.superAdmin"
             :checked="record.monitor === 1" :loading="pending.has(record.id)"
             :checked-children="t('commonStr.open')" :un-checked-children="t('commonStr.close')"
             @change="toggleMonitor(record.id, $event === true)"

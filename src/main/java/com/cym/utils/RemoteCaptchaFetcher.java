@@ -11,6 +11,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.cym.service.RemoteCodeStore;
+
 /**
  * 代為讀取遠端節點的驗證碼圖片（新增／編輯遠端節點時使用）。
  * 只接受 http(s)、固定路徑 /adminPage/login/getRemoteCode、不含帳密的網址；
@@ -35,7 +37,28 @@ public final class RemoteCaptchaFetcher {
 
 	/** 讀取驗證碼圖片；網址或回應不合規時回傳 null */
 	public static Image fetch(String url) {
-		URI uri = validate(url);
+		return readImage(validate(url));
+	}
+
+	/** 僅轉送主控端產生的識別碼，不沿用原網址的查詢參數。 */
+	public static Image fetch(String url, String codeId) {
+		URI validated = validate(url);
+		if (validated == null || !RemoteCodeStore.isValidId(codeId)) {
+			return null;
+		}
+		return readImage(withCodeId(validated, codeId));
+	}
+
+	static URI withCodeId(URI validated, String codeId) {
+		try {
+			return new URI(validated.getScheme(), null, validated.getHost(), validated.getPort(),
+					CAPTCHA_PATH, "codeId=" + codeId, null);
+		} catch (URISyntaxException e) {
+			return null;
+		}
+	}
+
+	private static Image readImage(URI uri) {
 		if (uri == null) {
 			return null;
 		}

@@ -11,9 +11,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.model.Admin;
 import com.cym.model.Setting;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
+import com.cym.service.AdminService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.sqlhelper.bean.Page;
@@ -39,7 +41,9 @@ class UpstreamControllerPageDataTest {
 	@BeforeEach
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	void setUp() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/upstream/pageData").session("limit", "10"));
+		Admin admin = new Admin();
+		admin.setType(0);
+		ContextHolder.currentSet(new FakeContext("/adminPage/upstream/pageData").session("limit", "10").session("admin", admin));
 		stored.clear();
 		servers.clear();
 		seenLimit = null;
@@ -65,6 +69,9 @@ class UpstreamControllerPageDataTest {
 			}
 		};
 		controller = new UpstreamController();
+		AdminService admins = new AdminService();
+		ReflectUtil.setFieldValue(admins, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(controller, "adminService", admins);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		ReflectUtil.setFieldValue(controller, "upstreamService", upstreams);

@@ -589,7 +589,7 @@ async function monitorDialog(page) {
   return { button, modal, mail, state, submit, smtp, messages, open, toggle, action };
 }
 
-monitorTest('toolbar opens three dialogs for both roles', async ({ page, limited }) => {
+monitorTest('toolbar opens cmd and asyc for both roles and monitor for super admin', async ({ page, limited }) => {
   for (const p of [page, limited]) {
     const ui = await operations(p, 'cmd');
     const bar = p.locator('.spa-toolbar');
@@ -598,6 +598,10 @@ monitorTest('toolbar opens three dialogs for both roles', async ({ page, limited
     await ui.close();
     await ui.open('asyc');
     await ui.close();
+    if (p === limited) {
+      await expect(bar.locator('[data-action=monitor]')).toHaveCount(0);
+      continue;
+    }
     await bar.locator('[data-action=monitor]').click({ timeout: 5000 });
     await expect(p.locator('.ant-modal:visible .ant-modal-title')).toHaveText(ui.t('nginxMonitor'));
   }
@@ -642,32 +646,39 @@ monitorTest('monitor mail check only when on', async ({ page, settings }) => {
   await expect(ui.state).toHaveText(ui.messages['commonStr.close']);
 });
 
+async function expectMailDenied(limited, path, form = {}) {
+  await limited.goto(endpoint);
+  await expect(limited.locator('[role=switch][data-row-id=local]')).toBeDisabled();
+  await expect(limited.locator('.spa-toolbar [data-action=monitor]')).toHaveCount(0);
+  const { messages } = await dictionary(limited);
+  const result = await (await csrfPost(limited, '/adminPage/admin/' + path, { form })).json();
+  expect(result).toMatchObject({ success: false, msg: messages['loginStr.notPermission'] });
+}
+
 monitorTest('test mail flows', async ({ page, limited, settings }) => {
   await mailApi(page, 'updateMailSetting', { mail_host: '', mail_port: '', mail_from: '', mail_user: '', mail_pass: '', mail_ssl: 'false', mail_interval: '' });
-  for (const p of [page, limited]) {
-    const ui = await monitorDialog(p);
-    const confirm = p.locator('.ant-modal-confirm:visible');
-    async function send(value) {
-      await ui.mail.fill(value);
-      await ui.action('testMail');
-      await expect(confirm).toContainText(ui.messages['remoteStr.testSend']);
-      await confirm.locator('.ant-btn-primary').click();
-      await expect(confirm).toBeHidden();
-    }
-    let requests = 0;
-    p.on('request', req => { if (req.url().endsWith('/admin/testMail')) requests++; });
-    await send('abc');
-    await expect(p.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
-    expect(requests).toBe(0);
-    const response = p.waitForResponse('**/admin/testMail');
-    await send('a@b.c');
-    const body = await (await response).json();
-    expect(body.success).toBe(false);
-    expect(body.msg).toBeTruthy();
-    if (p === limited) expect(body.msg).toBe(ui.messages['loginStr.notPermission']);
-    await expect(p.locator('.ant-message-error')).toHaveText(body.msg);
-    expect(requests).toBe(1);
+  const ui = await monitorDialog(page);
+  const confirm = page.locator('.ant-modal-confirm:visible');
+  async function send(value) {
+    await ui.mail.fill(value);
+    await ui.action('testMail');
+    await expect(confirm).toContainText(ui.messages['remoteStr.testSend']);
+    await confirm.locator('.ant-btn-primary').click();
+    await expect(confirm).toBeHidden();
   }
+  let requests = 0;
+  page.on('request', req => { if (req.url().endsWith('/admin/testMail')) requests++; });
+  await send('abc');
+  await expect(page.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
+  expect(requests).toBe(0);
+  const response = page.waitForResponse('**/admin/testMail');
+  await send('a@b.c');
+  const body = await (await response).json();
+  expect(body.success).toBe(false);
+  expect(body.msg).toBeTruthy();
+  await expect(page.locator('.ant-message-error')).toHaveText(body.msg);
+  expect(requests).toBe(1);
+  await expectMailDenied(limited, 'testMail', { mail: 'a@b.c' });
 });
 
 monitorTest('smtp super admin only', async ({ page, limited, settings, nodes, smtpPassword }) => {
@@ -689,9 +700,7 @@ monitorTest('smtp super admin only', async ({ page, limited, settings, nodes, sm
     form.mail_port = port;
   }
   await edit('2626', smtpPassword);
-  const user = await monitorDialog(limited);
-  await user.action('setSmtp');
-  await expect(limited.locator('.ant-message-error')).toHaveText(user.messages['loginStr.notPermission']);
+  await expectMailDenied(limited, 'getMailSetting');
   await expect(limited.locator('#mail_host')).toHaveCount(0);
   const node = await nodes.add('smtp');
   expect((await post(page, 'change', { id: node.id })).success).toBe(true);

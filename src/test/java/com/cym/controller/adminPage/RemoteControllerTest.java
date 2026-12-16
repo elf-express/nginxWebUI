@@ -74,7 +74,12 @@ class RemoteControllerTest {
 		VersionConfig versionConfig = new VersionConfig();
 		versionConfig.currentVersion = "test";
 
-		controller = new RemoteController();
+		controller = new RemoteController() {
+			@Override
+			String probeVersion(Remote remote) {
+				return "test";
+			}
+		};
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);

@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { randomUUID } = require('crypto');
-const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords } = require('./helpers');
+const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords, projectVersion } = require('./helpers');
 
 const labels = {
   zh_TW: { title: '日誌檢視器', copy: '複製顯示內容', pause: '暫停顯示', resume: '恢復顯示', follow: '跟隨最新內容', wrap: '自動換行', region: '日誌內容', toolbar: '日誌操作', manual: '手動複製' },
@@ -523,7 +523,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
       if (disconnected && url.pathname.endsWith('/tailData')) { req.socket.destroy(); return; }
       res.setHeader('Content-Type', url.pathname.endsWith('/tail') ? 'text/html;charset=utf-8' : 'application/json');
       if (url.pathname.endsWith('/getCredit')) res.end(JSON.stringify({ success: true, obj: { creditKey: 'e478-loopback-only', system: 'Linux' } }));
-      else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: '5.4.1', nginx: 0 }));
+      else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
       else if (url.pathname.endsWith('/i18n')) res.end(dictionary);
       else if (url.pathname.endsWith('/tail')) res.end(template);
       else if (url.pathname.endsWith('/tailData')) res.end(JSON.stringify({ success: true, obj: { state: 'ready', path: 'loopback-remote.log', lines: ['remote-stub-only'], limit: 500 } }));
