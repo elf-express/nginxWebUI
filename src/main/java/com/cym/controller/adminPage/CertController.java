@@ -33,6 +33,7 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.ext.CertView;
 import com.cym.model.Cert;
 import com.cym.model.CertCode;
 import com.cym.service.CertService;
@@ -181,7 +182,8 @@ public class CertController extends BaseController {
 
 		certService.insertOrUpdate(cert, domains, types, values);
 
-		return renderSuccess(cert);
+		Cert saved = sqlHelper.findById(cert.getId(), Cert.class);
+		return renderSuccess(CertView.of(saved != null ? saved : cert));
 	}
 
 	private static boolean validDomains(String domains) {
@@ -327,8 +329,7 @@ public class CertController extends BaseController {
 
 	@Mapping("detail")
 	public JsonResult detail(String id) {
-		Cert cert = sqlHelper.findById(id, Cert.class);
-		return renderSuccess(cert);
+		return renderSuccess(CertView.of(sqlHelper.findById(id, Cert.class)));
 	}
 
 	@Mapping("del")
