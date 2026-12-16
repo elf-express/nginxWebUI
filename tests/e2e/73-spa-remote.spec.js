@@ -391,9 +391,9 @@ test.describe('Vue remote management', () => {
       await expect(bar.locator('[data-action=add-remote]')).toBeVisible();
       await expect(bar.locator('[data-action=add-group]')).toHaveCount(p === page ? 1 : 0);
       await expect(bar).toContainText(messages['remoteStr.tips']);
-      for (const key of ['cmdGroup', 'asycSelect', 'nginxMonitor']) {
-        await expect(bar).not.toContainText(messages['remoteStr.' + key]);
-      }
+      await expect(bar.locator('[data-action=cmd]')).toHaveText(messages['remoteStr.cmdGroup']);
+      await expect(bar.locator('[data-action=asyc]')).toHaveText(messages['remoteStr.asycSelect']);
+      await expect(bar).not.toContainText(messages['remoteStr.nginxMonitor']);
     }
   });
 

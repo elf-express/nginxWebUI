@@ -39,16 +39,16 @@ async function show(superAdmin = true) {
   }
   return { w, click }
 }
-it('toolbar for super admin has add and add group only', async () => {
+it('toolbar for super admin has add and add group', async () => {
   const { w } = await show()
   const bar = w.get('.spa-toolbar')
-  expect(bar.findAll('button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'add-group'])
+  expect(bar.findAll('button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'add-group', 'cmd', 'asyc'])
   expect(bar.text()).toContain('remoteStr.tips')
-  expect(bar.text()).not.toMatch(/cmdGroup|asycSelect|nginxMonitor/)
+  expect(bar.text()).not.toMatch(/nginxMonitor/)
 })
-it('toolbar for restricted admin has add only', async () => {
+it('toolbar for restricted admin can add servers', async () => {
   const { w } = await show(false)
-  expect(w.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-remote'])
+  expect(w.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'cmd', 'asyc'])
   expect(w.find('[data-action=edit][data-row-id=g]').exists()).toBe(false)
 })
 it('rows render as tree with local first', async () => {
@@ -179,4 +179,10 @@ it('ignores stale conf responses after the newer preview closes', async () => {
   resolveFirst('first')
   await flushPromises()
   expect(preview.props('open')).toBe(false)
+})
+
+it.each([true, false])('toolbar has cmd and asyc for both roles (superAdmin=%s)', async role => {
+  const { w } = await show(role)
+  expect(w.get('.spa-toolbar [data-action=cmd]').text()).toBe('remoteStr.cmdGroup')
+  expect(w.get('.spa-toolbar [data-action=asyc]').text()).toBe('remoteStr.asycSelect')
 })

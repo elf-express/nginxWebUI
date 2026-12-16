@@ -8,6 +8,8 @@ import { confirmAction, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { buildTree, descendantIds, toPickerNodes, type PickerNode } from '../../shared/tree'
+import CmdModal from './CmdModal.vue'
+import AsycModal from './AsycModal.vue'
 import GroupFormModal from './GroupFormModal.vue'
 import ServerFormModal from './ServerFormModal.vue'
 import {
@@ -18,6 +20,8 @@ import { directCounts, nginxState, rowActions, statusState } from './rows'
 import type { GroupForm, RemotePageData, RemoteRow, ServerForm } from './types'
 
 const page = ref<RemotePageData>()
+const cmdOpen = ref(false)
+const asycOpen = ref(false)
 const rows = ref<RemoteRow[]>([])
 const loadError = ref(false)
 const preview = ref<string>()
@@ -153,6 +157,8 @@ function remove(id: string) {
       <Button v-if="page?.superAdmin" data-action="add-group" @click="openForm('group')">
         {{ t('remoteStr.addGroup') }}
       </Button>
+      <Button data-action="cmd" :disabled="!page" @click="cmdOpen = true">{{ t('remoteStr.cmdGroup') }}</Button>
+      <Button data-action="asyc" :disabled="!page" @click="asycOpen = true">{{ t('remoteStr.asycSelect') }}</Button>
       <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
     </template>
     <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
@@ -203,6 +209,10 @@ function remove(id: string) {
       :open="dialog === 'group'" :initial="group" :group-tree="groupTree" :disabled-values="disabledValues"
       @saved="refreshRows" @cancel="dialog = undefined"
     />
+    <CmdModal
+      v-if="page" :open="cmdOpen" :start-cmds="page.startCmds" :stop-cmds="page.stopCmds" @close="cmdOpen = false"
+    />
+    <AsycModal :open="asycOpen" @close="asycOpen = false" />
     <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
   </PageFrame>
 </template>
