@@ -24,9 +24,20 @@ class SameSiteCookiesTest {
 	private static final String SESSION = "SOLONID";
 
 	@Test
-	void targetsSessionAndCsrfCookies() {
-		assertTrue(SameSiteCookies.names(SESSION).contains(SESSION));
-		assertTrue(SameSiteCookies.names(SESSION).contains(AdminCsrfGuard.COOKIE));
+	void modesCoverSessionCsrfAndSsoState() {
+		assertEquals("Strict", SameSiteCookies.modes(SESSION).get(SESSION));
+		assertEquals("Strict", SameSiteCookies.modes(SESSION).get(AdminCsrfGuard.COOKIE));
+		assertEquals("Lax", SameSiteCookies.modes(SESSION).get("NWUI_SSO_STATE"));
+	}
+
+	@Test
+	void ssoStateIsLaxAndSecureOnHttps() {
+		for (boolean https : List.of(false, true)) {
+			var cookie = new CookieImpl("NWUI_SSO_STATE", "state");
+			SameSiteCookies.harden(List.of(cookie), SameSiteCookies.modes(SESSION), https);
+			assertEquals("Lax", cookie.getSameSiteMode());
+			assertEquals(https, cookie.isSecure());
+		}
 	}
 
 	@Test
@@ -35,7 +46,7 @@ class SameSiteCookiesTest {
 		Cookie csrf = new CookieImpl(AdminCsrfGuard.COOKIE, "t");
 		Cookie other = new CookieImpl("other", "o");
 
-		SameSiteCookies.harden(List.of(session, csrf, other), SameSiteCookies.names(SESSION), true);
+		SameSiteCookies.harden(List.of(session, csrf, other), SameSiteCookies.modes(SESSION), true);
 
 		assertEquals("Strict", session.getSameSiteMode());
 		assertEquals("Strict", csrf.getSameSiteMode());
@@ -49,7 +60,7 @@ class SameSiteCookiesTest {
 	void httpDoesNotOverrideExistingSecureFlags() {
 		Cookie session = new CookieImpl(SESSION, "s");
 		Cookie csrf = new CookieImpl(AdminCsrfGuard.COOKIE, "t").setSecure(true);
-		SameSiteCookies.harden(List.of(session, csrf), SameSiteCookies.names(SESSION), false);
+		SameSiteCookies.harden(List.of(session, csrf), SameSiteCookies.modes(SESSION), false);
 		assertFalse(session.isSecure());
 		assertTrue(csrf.isSecure());
 	}

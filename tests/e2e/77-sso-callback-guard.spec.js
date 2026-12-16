@@ -1,7 +1,8 @@
 const { test, expect } = require('@playwright/test');
+const http = require('node:http');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { BASE_URL, TEST_DATA_DIR, login, csrfPost } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 
 const sso = '/adminPage/sso';
 let page;
@@ -56,4 +57,52 @@ test('incomplete settings reject callback', async ({ request }) => {
     userinfoUrl: '', jsonpath: '', clientSecret: '', callbackUrl: '' });
   const response = await request.get(sso + '/code?code=x&state=y');
   expect(await response.json()).toMatchObject({ success: false, msg: messages['ssoStr.notConfigured'] });
+});
+
+test.describe('configured callback', () => {
+  let idp;
+  let tokens;
+
+  test.beforeEach(async () => {
+    tokens = 0;
+    idp = http.createServer((req, res) => {
+      const { pathname } = new URL(req.url, 'http://localhost');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'POST' && pathname === '/token') {
+        tokens++;
+        res.end(JSON.stringify({ access_token: 't77' }));
+      } else if (req.method === 'GET' && pathname === '/user') {
+        res.end(JSON.stringify({ user: TEST_ADMIN }));
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    await new Promise((resolve, reject) => idp.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + idp.address().port;
+    await save({ codeUrl: origin + '/auth', tokenUrl: origin + '/token', userinfoUrl: origin + '/user',
+      clientID: 'test', jsonpath: '$.user', clientSecret: '', callbackUrl: BASE_URL + sso + '/code' });
+  });
+
+  test.afterEach(async () => {
+    await new Promise(resolve => idp.close(resolve));
+  });
+
+  test('callback without state creates no session', async ({ request }) => {
+    const response = await request.get(sso + '/code?code=x');
+    expect(await response.json()).toMatchObject({ success: false, msg: messages['ssoStr.stateInvalid'] });
+    expect(tokens).toBe(0);
+    const pageData = await request.get(sso + '/pageData', { maxRedirects: 0 });
+    expect(pageData.status()).toBe(302);
+    expect(pageData.headers().location).toContain('/adminPage/login');
+  });
+
+  test('state can be used once', async ({ request }) => {
+    const redirect = await request.get(sso + '/redirect', { maxRedirects: 0 });
+    const state = new URL(redirect.headers().location).searchParams.get('state');
+    expect(state).toBeTruthy();
+    const callback = sso + '/code?code=x&state=' + encodeURIComponent(state);
+    expect(await (await request.get(callback)).text()).toContain('/adminPage/monitor');
+    expect(await (await request.get(callback)).json()).toMatchObject({ success: false, msg: messages['ssoStr.stateInvalid'] });
+    expect(tokens).toBe(1);
+  });
 });

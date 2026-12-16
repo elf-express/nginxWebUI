@@ -1,5 +1,10 @@
 package com.cym.controller.adminPage;
 
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Map;
 
 import cn.hutool.core.lang.UUID;
@@ -7,6 +12,8 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.config.AdminCsrfGuard;
+import com.cym.config.SameSiteCookies;
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.GroupService;
@@ -18,6 +25,7 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
+import org.noear.solon.core.handle.Cookie;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,7 +33,7 @@ import org.slf4j.LoggerFactory;
 @Controller
 @Mapping("/adminPage/sso")
 public class SSOController extends BaseController {
-	static final String STATE_COOKIE = "NWUI_SSO_STATE";
+	static final String STATE_COOKIE = SameSiteCookies.SSO_STATE_COOKIE;
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -115,6 +123,17 @@ public class SSOController extends BaseController {
 		ctx.outputAsJson(JSONUtil.toJsonPrettyStr(renderError(msg)));
 	}
 
+	private static String enc(String value) {
+		return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+	}
+
+	private static boolean sameHost(String hostHeader, URL callback) {
+		if (StrUtil.isEmpty(hostHeader)) return false;
+		String defaultPort = ":" + callback.getDefaultPort();
+		return StrUtil.removeSuffix(hostHeader, defaultPort)
+				.equalsIgnoreCase(StrUtil.removeSuffix(callback.getAuthority(), defaultPort));
+	}
+
 	@Mapping("redirect")
 	public void redirect(Context ctx) {
 		if (!configured()) {
@@ -126,15 +145,41 @@ public class SSOController extends BaseController {
 		String clientID = settingService.get("sso_clientID");
 		String callbackUrl = settingService.get("sso_callbackUrl");
 
-		String url = codeUrl + "?client_id=" + clientID + "&response_type=code&redirect_uri=" + callbackUrl + "&oauth_timestamp=" + System.currentTimeMillis() + "&state=";
+		if (OutboundUrlGuard.checkSyntax(codeUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK
+				|| OutboundUrlGuard.checkSyntax(callbackUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
+		try {
+			URL callback = new URL(callbackUrl);
+			if (!sameHost(ctx.header("Host"), callback) && !"1".equals(ctx.param("hop"))) {
+				ctx.redirect(callback.getProtocol() + "://" + callback.getAuthority() + "/adminPage/sso/redirect?hop=1");
+				return;
+			}
+		} catch (MalformedURLException e) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
-		ctx.redirect(url);
+		String state = AdminCsrfGuard.newToken();
+		ctx.cookieSet(new Cookie(STATE_COOKIE, state).path("/").httpOnly(true).maxAge(600));
+		ctx.redirect(codeUrl + "?client_id=" + enc(clientID) + "&response_type=code&redirect_uri=" + enc(callbackUrl)
+				+ "&oauth_timestamp=" + System.currentTimeMillis() + "&state=" + enc(state));
 	}
 	
 	@Mapping("code")
 	public void code(String code, Context ctx) {
+		ctx.cookieSet(new Cookie(STATE_COOKIE, "").path("/").httpOnly(true).maxAge(0));
 		if (!configured()) {
 			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
+
+		String cookie = ctx.cookie(STATE_COOKIE);
+		String state = ctx.param("state");
+		if (StrUtil.isEmpty(cookie) || StrUtil.isEmpty(state)
+				|| !MessageDigest.isEqual(cookie.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {
+			outputError(ctx, m.get("ssoStr.stateInvalid"));
 			return;
 		}
 

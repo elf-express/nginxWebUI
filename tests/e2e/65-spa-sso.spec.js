@@ -207,7 +207,7 @@ test('blank secret still allows a public SSO callback to establish a session', a
     const loginUrl = new URL(redirect.headers().location);
     expect(loginUrl.searchParams.get('client_id')).toBe(fields.clientID);
     expect(loginUrl.searchParams.get('redirect_uri')).toBe(form.callbackUrl);
-    const callback = await request.get(form.callbackUrl + '?code=test-code', { maxRedirects: 0 });
+    const callback = await request.get(form.callbackUrl + '?code=test-code&state=' + encodeURIComponent(loginUrl.searchParams.get('state')), { maxRedirects: 0 });
     expect(tokenRequest.get('client_secret')).toBe(form.clientSecret);
     expect(await callback.text()).toContain('/adminPage/monitor');
     const after = await request.get(url + '/pageData', { maxRedirects: 0 });
@@ -241,9 +241,15 @@ test('restricted admin gets 401', async ({ page }) => {
 
 test('sso redirect still public', async ({ page, request }) => {
   await seed(page);
+  const form = { ...fields, callbackUrl: BASE_URL + url + '/code' };
+  expect((await (await csrfPost(page, url + '/save', { form })).json()).success).toBe(true);
   const res = await request.get(url + '/redirect', { maxRedirects: 0 });
   expect(res.status()).toBe(302);
   expect(res.headers().location.startsWith(fields.codeUrl + '?')).toBe(true);
+  expect(new URL(res.headers().location).searchParams.get('state')).toBeTruthy();
+  const cookie = res.headersArray().find(h => h.name.toLowerCase() === 'set-cookie' && h.value.startsWith('NWUI_SSO_STATE='));
+  expect(cookie?.value).toMatch(/SameSite=Lax/i);
+  expect(cookie?.value).toMatch(/;\s*path=\/(?:;|$)/i);
 });
 
 test('offline remote session can load and save local SSO settings', async ({ page }) => {
