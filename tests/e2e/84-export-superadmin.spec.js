@@ -5,7 +5,7 @@ const { test, expect, request } = require('@playwright/test');
 const http = require('node:http');
 const {
   BASE_URL, TEST_PORT, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS,
-  apiPost, apiCsrfHeaders, loginAs, newSessionAs, createLimitedAdmin,
+  apiPost, apiCsrfHeaders, loginAs, newSessionAs, createLimitedAdmin, projectVersion,
 } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
@@ -240,7 +240,7 @@ test('credit key decides role', async () => {
 });
 
 test('raw paths never reach the node', async () => {
-  stub = await startRemoteStub();
+  stub = await startRemoteStub({ version: projectVersion() });
 
   // 群組 → 節點 → 把群組指派給受限帳號（RemoteService.canAccess 要求兩者配對）
   const addedGroup = await (await apiPost(root, '/adminPage/remote/addGroupOver', {

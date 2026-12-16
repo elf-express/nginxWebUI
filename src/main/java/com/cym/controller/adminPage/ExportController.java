@@ -22,6 +22,7 @@ import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
 import com.cym.service.CertService;
 import com.cym.service.ConfService;
+import com.cym.service.RemoteService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -48,9 +49,9 @@ public class ExportController extends BaseController {
 		return modelAndView;
 	}
 
-	/** 匯出／匯入只給超管（type=0）；E-594 合併後改呼叫 RemoteService.isSuperAdmin */
+	/** 匯出／匯入只給超管（type=0）；與 E-594 共用同一個判斷 */
 	static boolean isSuperAdmin(Admin admin) {
-		return admin != null && Integer.valueOf(0).equals(admin.getType());
+		return RemoteService.isSuperAdmin(admin);
 	}
 
 	@Mapping("pageData")
