@@ -38,7 +38,10 @@ let normalizedBody = ''
 let generation = 0
 
 const kind = computed(() => props.options.kind)
-const contextOptions = computed(() => CONTEXTS_BY_KIND[kind.value].map(value => ({ value, label: CONTEXT_LABELS[value] })))
+const contextOptions = computed(() => CONTEXTS_BY_KIND[kind.value].map(value => ({
+  value,
+  label: value === 'http-map' ? t('blockEditorStr.contextHttpMap') : CONTEXT_LABELS[value],
+})))
 const lines = computed(() => lineNumbers(body.value))
 
 function setDraft(nextHeader: string, nextBody: string): void {
@@ -133,7 +136,7 @@ function parse(): void {
 }
 
 function preview(): void {
-  if (kind.value === 'upstream') {
+  if (kind.value !== 'stream') {
     const draft = getDraft()
     output.value = renderBlock(draft.header, draft.body)
     outputVisible.value = !outputVisible.value
@@ -218,6 +221,7 @@ function syncScroll(event: Event): void {
       </div>
       <div class="block-brace">}</div>
       <p id="blockHelp">{{ t('blockEditorStr.pasteHelp') }}</p>
+      <p v-if="kind === 'http'" id="blockHttpMapHelp">{{ t('httpMapStr.help') }}</p>
       <p v-if="kind === 'stream'" id="blockStreamHelp">{{ t('blockEditorStr.streamHelp') }}</p>
       <p v-if="options.convertLegacy" id="blockSnapshot">{{ t('blockEditorStr.snapshot') }}</p>
       <p v-if="kind === 'upstream'" id="blockMonitorNote">{{ t('blockEditorStr.monitor') }}</p>
