@@ -15,7 +15,11 @@ vi.mock('./api', () => ({ fetchDetail: vi.fn(), saveServer: vi.fn() }))
 enableAutoUnmount(afterEach)
 const detail = {
   server: { id: '1', listen: '[::1]:8443', ssl: 1, rewriteListen: '1.2.3.4:8080', def: 1, proxyProtocol: 1, ipv6: 1 },
-  locationList: ['/', '/foo', '/bar'].map(path => ({ path, id: path })),
+  locationList: ['/', '/foo', '/bar'].map(path => ({
+    path, id: path, enable: 1, type: 0, value: 'http://localhost', upstreamType: 'http',
+    upstreamId: '', upstreamPath: '', rootPath: '', rootPage: '', rootType: 'root',
+    header: 1, headerHost: '$host', websocket: 1, cros: 0, returnUrl: '', returnPath: 0,
+  })),
   paramJson: '[{"name":"foo","value":"bar","id":"old"}]',
 }
 beforeEach(() => {
@@ -184,4 +188,40 @@ it('save failure keeps form open and allows retry', async () => {
   expect(page.emitted('close')).toBeUndefined()
   await submit()
   expect(page.emitted('saved')).toHaveLength(1)
+})
+
+it('location area only for http', async () => {
+  const { page, choose } = await open()
+  expect(page.find('[data-action=add-location]').exists()).toBe(true)
+  for (const type of [1, 2]) {
+    await choose('proxyType', type)
+    expect(page.find('[data-action=add-location]').exists()).toBe(false)
+  }
+})
+it('submit uses editor location json', async () => {
+  const { page, submit } = await open()
+  await page.get('#server-port').setValue('80')
+  await page.get('[data-action=add-location]').trigger('click')
+  await page.get('[data-location-row] input[placeholder*="127.0.0.1"]').setValue('http://local')
+  await submit()
+  expect(JSON.parse(vi.mocked(saveServer).mock.calls[0][2])).toMatchObject([{ path: '/', value: 'http://local' }])
+})
+it('location noFill blocks submit', async () => {
+  const { page, submit } = await open('clone')
+  await page.get('[data-action=add-location]').trigger('click')
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('serverStr.noFill')
+  expect(saveServer).not.toHaveBeenCalled()
+})
+it('tcp submit still sends location data', async () => {
+  const { page, choose, submit, select } = await open('edit', {
+    ...EMPTY_OPTIONS, upstreamTcpList: [{ id: 'u', name: 'pool' }],
+  })
+  await page.get('[data-action=add-location]').trigger('click')
+  await choose('proxyType', 1)
+  select('server-proxyUpstreamId').vm.$emit('update:value', 'u')
+  await submit()
+  const rows = JSON.parse(vi.mocked(saveServer).mock.calls[0][2])
+  expect(rows).toHaveLength(4)
+  expect(rows[1]).toMatchObject({ path: '/foo', websocket: 1 })
 })

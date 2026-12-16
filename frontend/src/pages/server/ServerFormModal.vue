@@ -6,7 +6,8 @@ import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { fetchDetail, saveServer } from './api'
 import { formFromDetail, newServerForm, toServerJson, validateServerForm } from './form'
-import { passthroughLocationJson } from './locations'
+import LocationRowsEditor from './LocationRowsEditor.vue'
+import { rowFromDetail, toLocationJson, validateLocations, type LocationRow } from './locationRows'
 import ParamDialog from './ParamDialog.vue'
 import SslSection from './SslSection.vue'
 import type { ServerOptions } from './types'
@@ -23,7 +24,7 @@ const loading = ref(false)
 const submitting = ref(false)
 const uploading = ref(false)
 const paramsOpen = ref(false)
-let locationJson = '[]'
+const locations = ref<LocationRow[]>([])
 const proxyTypes = ['http/https', 'TCP', 'UDP'].map((label, value) => ({ label, value }))
 const flags = [
   { key: 'def', label: 'default_server' },
@@ -33,7 +34,7 @@ const flags = [
 
 watch([() => props.open, () => props.mode, () => props.id], async ([open, mode, id], _, cleanup) => {
   form.value = newServerForm(props.options)
-  locationJson = '[]'
+  locations.value = []
   paramsOpen.value = uploading.value = submitting.value = loading.value = false
   if (!open || mode === 'add') return
   if (!id) return emit('close')
@@ -44,7 +45,7 @@ watch([() => props.open, () => props.mode, () => props.id], async ([open, mode, 
     const detail = await fetchDetail(id)
     if (!active) return
     form.value = formFromDetail(detail, mode)
-    locationJson = passthroughLocationJson(detail.locationList)
+    locations.value = (detail.locationList ?? []).map(rowFromDetail)
   } catch (error) {
     if (active) {
       notifyError(error)
@@ -59,13 +60,14 @@ async function submit() {
   if (submitting.value || loading.value || uploading.value) return
   const current = form.value
   const warning = validateServerForm(current)
+    ?? validateLocations(locations.value, props.options.upstreamList, current.proxyType === 0)
   if (warning) {
     message.warning(t(warning))
     return
   }
   submitting.value = true
   try {
-    await saveServer(toServerJson(current), current.paramJson, props.mode === 'add' ? '[]' : locationJson)
+    await saveServer(toServerJson(current), current.paramJson, toLocationJson(locations.value))
     if (current === form.value) emit('saved')
   } catch (error) {
     if (current === form.value) notifyError(error)
@@ -125,7 +127,10 @@ async function submit() {
         />
       </div>
       <SslSection v-model:form="form" :cert-list="options.certList" @uploading="uploading = $event" />
-      <Button data-action="server-params" @click="paramsOpen = true">{{ t('serverStr.serverParm') }}</Button>
+      <LocationRowsEditor v-if="form.proxyType === 0" v-model="locations" :upstream-list="options.upstreamList">
+        <Button data-action="server-params" @click="paramsOpen = true">{{ t('serverStr.serverParm') }}</Button>
+      </LocationRowsEditor>
+      <Button v-else data-action="server-params" @click="paramsOpen = true">{{ t('serverStr.serverParm') }}</Button>
       <ParamDialog v-model:param-json="form.paramJson" :open="paramsOpen" @close="paramsOpen = false" />
     </div>
   </FormModal>
