@@ -4,6 +4,11 @@ name: Claude Code Review
 # PR 開啟或 push 不會自動觸發;要重審最新一版,移除 label 再加回去。
 # 認證:使用 repo secret CLAUDE_CODE_OAUTH_TOKEN(Claude Max OAuth token,`claude setup-token` 產生)。
 # 官方文件:https://code.claude.com/docs/en/github-actions
+#
+# 注意:用 claude_code_oauth_token 時,action 會拿 OIDC token 去 api.anthropic.com 換
+# GitHub App token,該端點會驗證「觸發這次 run 的 workflow 檔與 default branch(dev)上的
+# 版本完全一致」。所以改到本檔的 PR 加標籤不會審查:job 會直接 skip 但仍是綠燈
+# (log: "Skipping action due to workflow validation")。改動要合併進 dev 之後才生效。
 
 on:
   pull_request:
