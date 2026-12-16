@@ -35,7 +35,7 @@ export function isValidPort(raw: string) {
 }
 
 export function checkServerForm(form: ServerForm, needGroup: boolean): string | null {
-  if ([form.ip, form.port, form.name, form.pass].some(value => !value.trim())
+  if (!trimAscii(form.ip) || !trimAscii(form.port) || !form.name.trim() || !form.pass.trim()
     || (needGroup && !fromPickerValue(form.parentId))) return 'remoteStr.notFill'
   if (!isValidHost(form.ip)) return 'remoteStr.ipInvalid'
   if (!isValidPort(form.port)) return 'remoteStr.portInvalid'

@@ -627,6 +627,16 @@ test.describe('Vue remote management', () => {
     expect(calls).toEqual([]);
   });
 
+  test('vue rejects ideographic spaces as invalid IP and port', async ({ page }) => {
+    const calls = authRequests(page);
+    await addForm(page, { host: '\u3000', port: 8080 });
+    await warning(page, 'ipInvalid');
+    await page.locator('#remote-ip').fill('127.0.0.1');
+    await page.locator('#remote-port').fill('\u3000');
+    await warning(page, 'portInvalid');
+    expect(calls).toEqual([]);
+  });
+
   test('vue add bare ipv6', async ({ page }) => {
     let server;
     try {

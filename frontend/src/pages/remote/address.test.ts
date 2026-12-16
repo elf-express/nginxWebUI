@@ -40,3 +40,14 @@ it('checkServerForm order', () => {
   expect(checkServerForm(form, true)).toBe('remoteStr.notFill')
   expect(checkServerForm(form, false)).toBeNull()
 })
+
+it.each([
+  ['ip', '\u3000', 'remoteStr.ipInvalid'],
+  ['port', '\u3000', 'remoteStr.portInvalid'],
+  ['ip', ' ', 'remoteStr.notFill'],
+  ['port', ' ', 'remoteStr.notFill'],
+])('checkServerForm validates %s value %j', (field, value, expected) => {
+  const form: ServerForm = { id: '', descr: '', protocol: 'http', ip: 'localhost', port: '80',
+    name: 'user', pass: 'pw', parentId: NO_GROUP_VALUE, [field]: value }
+  expect(checkServerForm(form, false)).toBe(expected)
+})

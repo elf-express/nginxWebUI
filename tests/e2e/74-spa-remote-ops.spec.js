@@ -230,13 +230,14 @@ async function operations(page, action) {
     await expect(modal).toBeHidden();
   }
   async function pick(id, ...labels) {
-    await picker(id).locator('.ant-select-selector').click();
+    // The center can hit a selected tag’s remove button when reopening a multi-select.
+    await picker(id).locator('.ant-select-selector').click({ position: { x: 4, y: 4 } });
     for (const label of labels) {
       if (id === 'asyc-from') await tree.filter({ hasText: label }).click();
       else await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: label })
         .locator('.ant-select-tree-checkbox').click();
     }
-    if (id !== 'asyc-from') await picker(id).locator('.ant-select-selector').click();
+    if (id !== 'asyc-from') await modal.locator('.ant-modal-title').click();
     await expect(dropdown).toHaveCount(0);
   }
   async function choose(cmd) {
@@ -353,6 +354,7 @@ test('asyc failure alias literal', async ({ page, nodes }) => {
   await c.stop();
   const ui = await operations(page, 'asyc');
   await ui.setup(alias);
+  await expect(ui.picker('asyc-to')).toContainText(alias);
   await ui.submit.click();
   await ui.ok.click();
   await expect(ui.modal.locator('.ant-alert-error li')).toContainText(alias);
