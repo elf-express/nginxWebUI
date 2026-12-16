@@ -81,7 +81,7 @@ test('legacy upstream smtp dialog keeps password when blank', async ({ page }) =
 });
 
 test('remote legacy page smtp dialog keeps password when blank', async ({ page }) => {
-  await keepsPasswordWhenBlank(page, '/adminPage/remote', 'remoteStr.nginxMonitor');
+  await keepsPasswordWhenBlank(page, '/adminPage/remote?legacy=1', 'remoteStr.nginxMonitor');
 });
 
 test('restricted admin still cannot read mail setting', async () => {

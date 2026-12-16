@@ -114,7 +114,11 @@ public class RemoteController extends BaseController {
 	}
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/remote/spa.html");
+			return modelAndView;
+		}
 
 		JsonResult<List<String>> jsonResult = nginxApiController.getNginxStartCmd();
 		modelAndView.put("startCmds", jsonResult.getObj());

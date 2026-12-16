@@ -6,7 +6,8 @@ async function startRemoteStub({ host = '127.0.0.1', version = 'test', handlers 
   const calls = [];
   const routes = new Map(Object.entries(handlers));
   const server = http.createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://localhost').pathname;
+    // AppFilter forwards //adminPage/... . Keep adminPage in the path, not the URL host.
+    const path = new URL(req.url.replace(/^\/+/, '/'), 'http://localhost').pathname;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
