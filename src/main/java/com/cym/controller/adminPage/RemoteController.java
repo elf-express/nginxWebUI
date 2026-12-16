@@ -361,10 +361,36 @@ public class RemoteController extends BaseController {
 
 	}
 
+	interface Sleeper {
+		void sleep(long millis) throws InterruptedException;
+	}
+
+	Sleeper sleeper = Thread::sleep;
+
 	@Mapping("cmdOver")
-	public JsonResult cmdOver(String[] remoteId, String cmd, Integer interval) {
+	public JsonResult cmdOver(String[] remoteId, String cmd, String interval) {
 		if (remoteId == null || remoteId.length == 0) {
-			return renderSuccess(m.get("remoteStr.noSelect"));
+			return renderError(m.get("remoteStr.noSelect"));
+		}
+
+		int waitSeconds = 0;
+		if ("reload".equals(cmd)) {
+			String value = interval == null ? "" : interval.trim();
+			if (value.isEmpty()) {
+				waitSeconds = 1;
+			} else {
+				if (!value.matches("[0-9]+")) {
+					return renderError(m.get("remoteStr.intervalRange"));
+				}
+				try {
+					waitSeconds = Integer.parseInt(value);
+				} catch (NumberFormatException overflow) {
+					return renderError(m.get("remoteStr.intervalRange"));
+				}
+				if (waitSeconds > 60) {
+					return renderError(m.get("remoteStr.intervalRange"));
+				}
+			}
 		}
 
 		Admin admin = getAdmin();
@@ -398,12 +424,8 @@ public class RemoteController extends BaseController {
 				Remote remote = sqlHelper.findById(id, Remote.class);
 				rs.append("<span class='blue'>").append(remote.getIp()).append(":").append(remote.getPort()).append("> </span>");
 
-				if (cmd.contentEquals("check")) {
-					cmd = "checkBase";
-				}
-
 				try {
-					String action = cmd;
+					String action = "check".equals(cmd) ? "checkBase" : cmd;
 					if (cmd.startsWith("startNginx") || cmd.startsWith("stopNginx")) {
 						action = "runCmd";
 					}
@@ -431,9 +453,9 @@ public class RemoteController extends BaseController {
 			}
 			rs.append("<br>");
 
-			if (interval != null) {
+			if (waitSeconds > 0) {
 				try {
-					Thread.sleep(interval * 1000);
+					sleeper.sleep(waitSeconds * 1000L);
 				} catch (InterruptedException e) {
 					logger.error(e.getMessage(), e);
 				}

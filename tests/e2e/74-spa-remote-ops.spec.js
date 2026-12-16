@@ -148,3 +148,40 @@ test('api getCmdRemote node label', async ({ page, nodes }) => {
     await setLanguage(original);
   }
 });
+
+test('legacy check runs local after remote', async ({ page, nodes }) => {
+  const a = await nodes.add('A');
+  const local = (await dictionary(page)).messages['remoteStr.local'];
+  await page.goto(endpoint + '?legacy=1');
+  await page.locator('[onclick="cmdGroup()"]').click();
+  const picker = page.locator('#remoteCmdSelectId');
+  await picker.locator('xm-select').click();
+  for (const id of [a.id, 'local']) await picker.locator('.xm-option[value="' + id + '"]').click();
+  await page.locator('.layui-layer-title:visible').first().click();
+  await expect(page.locator('#cmdForm select[name="cmd"]')).toHaveValue('check');
+  await page.locator('[onclick="cmdOver()"]').click();
+  const result = page.locator('.layui-layer-dialog .layui-layer-content');
+  await expect(result).toContainText(a.address + '> ok');
+  const output = await result.innerText();
+  expect(output.indexOf(local + '>')).toBeGreaterThan(output.indexOf(a.address + '>'));
+  expect(output.split(local + '>')[1].trim(), output).not.toBe('');
+});
+
+test('api cmdOver without remoteId fails', async ({ page }) => {
+  await login(page);
+  const messages = (await dictionary(page)).messages;
+  expect(await post(page, 'cmdOver', { cmd: 'check' })).toMatchObject({
+    success: false, msg: messages['remoteStr.noSelect'],
+  });
+});
+
+test('api cmdOver interval out of range', async ({ page, nodes }) => {
+  const a = await nodes.add('A');
+  const messages = (await dictionary(page)).messages;
+  for (const interval of ['-1', '61', 'abc']) {
+    expect(await post(page, 'cmdOver', { remoteId: a.id, cmd: 'reload', interval })).toMatchObject({
+      success: false, msg: messages['remoteStr.intervalRange'],
+    });
+  }
+  expect(a.server.calls.filter(call => call.path === '/adminPage/conf/reload')).toEqual([]);
+});
