@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { DatabaseSync } = require('node:sqlite');
-const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
+const { login, csrfPost, TEST_DATA_DIR, TEST_CAPTCHA } = require('./helpers');
+const { startRemoteStub } = require('./e547-remote-stub');
 
 const exportUrl = '/adminPage/export';
 const fileFor = pack => ({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(pack)) });
@@ -105,5 +106,85 @@ test('import normalizes old backups and block rows, rejecting malformed lists an
     expect((await detail(page, 'b1')).upstream).toMatchObject({ name: 'api', rawContent: '' });
   } finally {
     expect((await importJson(page, original)).success).toBe(true);
+  }
+});
+
+const remoteUrl = '/adminPage/remote';
+async function remotePost(page, action, form) {
+  const response = await csrfPost(page, `${remoteUrl}/${action}`, { form });
+  expect(response.status()).toBe(200);
+  return response.json();
+}
+
+test('sync rejects an invalid package and blank input without writing', async ({ page }) => {
+  await login(page);
+  const before = await backup(page);
+  const json = JSON.stringify({ basicList: [], upstreamList: [upstream], upstreamServerList: [{ ...node, port: '80abc' }] });
+  try {
+    const result = await remotePost(page, 'setAsycPack', { json, adminName: 'admin' });
+    expect(result.success).toBe(false);
+    expect(result.msg).toContain('port');
+    expect((await remotePost(page, 'setAsycPack', { json: '  ', adminName: 'admin' })).success).toBe(false);
+    await expectUnchanged(page, before);
+  } finally {
+    expect((await importJson(page, before)).success).toBe(true);
+  }
+});
+
+test('sync shows the receiver reason in API, Vue and legacy alerts', async ({ page }) => {
+  await login(page);
+  const server = await startRemoteStub();
+  const { host: ip, port } = server;
+  const descr = `e610-${port}`;
+  const expected = `${ip}:${port} (stub-reason)`;
+  server.set('/adminPage/remote/setAsycPack', (_, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ success: false, msg: 'stub-reason' }));
+  });
+  let id;
+  try {
+    expect((await remotePost(page, 'addOver', {
+      protocol: 'http', name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA, descr, ip, port, parentId: '',
+    })).success).toBe(true);
+    const rows = (await (await page.request.get(remoteUrl + '/allTable')).json()).data;
+    id = rows.find(row => row.ip === ip && row.port === port).id;
+    const result = await remotePost(page, 'asyc', { fromId: 'local', remoteId: id, asycData: 'basic' });
+    expect(result.success).toBe(false);
+    expect(result.msg).toContain(expected);
+
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    await page.goto(remoteUrl);
+    await page.locator('.spa-toolbar [data-action=asyc]').click();
+    const modal = page.locator('.ant-modal-content:visible:has(#asyc-from)');
+    const dropdown = page.locator('.ant-select-dropdown:visible');
+    await modal.locator('.ant-select:has(#asyc-from) .ant-select-selector').click();
+    await dropdown.locator('.ant-select-tree-title').filter({ hasText: messages['remoteStr.local'] }).click();
+    await modal.locator('.ant-select:has(#asyc-to) .ant-select-selector').click();
+    await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: descr }).locator('.ant-select-tree-checkbox').click();
+    await modal.locator('.ant-modal-title').click();
+    await modal.locator('.ant-checkbox-group input').first().check();
+    await modal.locator('.ant-modal-footer .ant-btn-primary').click();
+    await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+    await expect(modal.locator('.ant-alert-error .ant-alert-message')).toContainText(expected);
+    await test.info().attach('vue-sync', { body: await page.screenshot(), contentType: 'image/png' });
+
+    await page.goto(remoteUrl + '?legacy=1');
+    await page.locator('[onclick="asycSelect()"]').click();
+    const form = page.locator('#asycForm');
+    await form.locator('#remoteFromId xm-select').click();
+    await form.locator('#remoteFromId .xm-option[value="local"]').click();
+    await form.locator('#remoteSelectId xm-select').click();
+    await form.locator(`#remoteSelectId .xm-option[value="${id}"]`).click();
+    await page.locator('.layui-layer-title:visible').first().click();
+    await form.locator('#basic + .layui-form-checkbox').click();
+    await page.locator('[onclick="asycOver()"]').click();
+    await expect(page.locator('.layui-layer-dialog')).toContainText(expected);
+    await test.info().attach('legacy-sync', { body: await page.screenshot(), contentType: 'image/png' });
+  } finally {
+    try {
+      if (id) expect((await remotePost(page, 'del', { id })).success).toBe(true);
+    } finally {
+      await server.close();
+    }
   }
 });
