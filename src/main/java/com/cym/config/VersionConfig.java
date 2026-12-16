@@ -16,17 +16,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.model.Version;
+import com.cym.utils.GithubReleaseFetcher;
+import com.cym.utils.ReleaseVersion;
 import com.cym.utils.SystemTool;
-
-import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpUtil;
-import cn.hutool.json.JSONUtil;
 
 @Component
 public class VersionConfig {
 	Logger logger = LoggerFactory.getLogger(VersionConfig.class);
 
-	public Version newVersion;
+	public static final String LATEST_URL = "https://api.github.com/repos/elf-express/nginxWebUI/releases/latest";
+
+	volatile Version newVersion;
 
 	public String currentVersion;
 
@@ -40,17 +40,25 @@ public class VersionConfig {
 		}
 	}
 
-	public void checkVersion() {
-		// 获取服务器最新版本
-		try {
-			String json = HttpUtil.get("https://www.nginxwebui.cn/download/version.json", 1000);
-			if (StrUtil.isNotEmpty(json)) {
-				newVersion = JSONUtil.toBean(json, Version.class);
-			}
-		} catch (Exception e) {
-			logger.error("更新服务器不可访问");
+	public Version getNewVersion() {
+		return newVersion;
+	}
 
+	String fetchLatest() {
+		return GithubReleaseFetcher.fetch(LATEST_URL);
+	}
+
+	public void checkVersion() {
+		try {
+			ReleaseVersion.Release release = ReleaseVersion.parse(fetchLatest());
+			if (release != null) {
+				newVersion = ReleaseVersion.toNewVersion(release, currentVersion);
+				return;
+			}
+		} catch (RuntimeException e) {
+			// 失敗保留上一次成功的結果，不記錄回應或例外內容。
 		}
+		logger.info("版本檢查失敗");
 	}
 
 	public String getFromPom() throws IOException, XmlPullParserException {

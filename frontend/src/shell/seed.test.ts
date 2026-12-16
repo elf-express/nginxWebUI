@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { setMessages } from '../shared/i18n'
-import { readShellData } from './seed'
+import { isReleaseUrl, readShellData } from './seed'
 
 describe('readShellData', () => {
   beforeEach(() => setMessages({ 'commonStr.mainNav': 'main navigation' }))
@@ -14,7 +14,7 @@ describe('readShellData', () => {
     seed.dataset.adminName = '</script><img src=x onerror=bad()>'
     seed.innerHTML = `<span data-shell-geoip data-name="Country" data-version="2026" data-exists="true"></span>
       <span data-shell-geoip data-name="untrusted name" data-cloudflare="true" data-exists="false"></span>
-      <span data-shell-update data-version="2" data-url="https://example.test/a?x=1&amp;y=2" data-docker="image" data-update="&lt;script&gt;x&lt;/script&gt;"></span>`
+      <span data-shell-update data-version="2" data-url="https://github.com/elf-express/nginxWebUI/releases/tag/v2.0.0"></span>`
     const menu = document.createElement('nav')
     menu.setAttribute('aria-label', 'main navigation')
     menu.innerHTML = `<ul><li data-shell-group><a href="javascript:;">Local</a><dl><dd><a href="/prefix/adminPage/basic?x=1">Basic</a></dd><dd><a href="javascript:evil()">Bad</a></dd></dl></li><li data-shell-group><a href="javascript:;">Remote</a><dl><dd><a href="/prefix/doc/api.html" target="_blank">Docs</a></dd></dl></li></ul>`
@@ -46,8 +46,7 @@ describe('readShellData', () => {
     expect(data.groups.flatMap(g => g.items).map(item => item.href)).not.toContain('/adminPage/admin')
     expect(data.groups[1]?.items[0]?.target).toBe('_blank')
     expect(data.geoip).toEqual([{ name: 'Country', version: '2026', exists: true }, { name: 'Cloudflare', exists: false }])
-    expect(data.update?.update).toBe('<script>x</script>')
-    expect(data.update?.url).toBe('https://example.test/a?x=1&y=2')
+    expect(data.update).toEqual({ version: '2', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0.0' })
     expect(seed.querySelector('script')).toBeNull()
   })
 
@@ -92,6 +91,31 @@ describe('readShellData', () => {
     expect(data).toMatchObject({ ctx: '', projectName: '', currentVersion: '', adminName: '', lang: 'zh' })
     expect(data.groups).toEqual([{ key: '0', label: '', items: [] }])
     expect(data.geoip).toEqual([{ name: '', exists: false }])
-    expect(data.update).toEqual({ version: '', url: '', docker: '', update: '' })
+    expect(data.update).toBeUndefined()
+  })
+  const root = 'https://github.com/elf-express/nginxWebUI/releases/'
+  it('keeps only the release URL and an empty version when the version is absent', () => {
+    const { seed, menu } = fixture()
+    const url = root + 'latest'
+    seed.innerHTML = `<span data-shell-update data-url="${url}" data-docker="old" data-update="old"></span>`
+    expect(readShellData(seed, menu).update).toEqual({ version: '', url })
+  })
+
+  it('rejects non-release links', () => {
+    const seed = document.createElement('div')
+    for (const url of ['https://example.test/a', 'javascript:alert(1)', root + '../../x', root + 'tag/v1?x=1']) {
+      seed.innerHTML = `<span data-shell-update data-url="${url}"></span>`
+      expect(readShellData(seed, document.createElement('nav')).update).toBeUndefined()
+    }
+  })
+
+  it('isReleaseUrl matches backend rule', () => {
+    const url = root + 'tag/v9.9.9'
+    expect(isReleaseUrl(url)).toBe(true)
+    for (const bad of [url.replace('https', 'http'), url.replace('elf-express', 'cym1102'),
+      url + '?x=1', url + '"', url + ' ', url + '#', url.replace('releases/', 'releasesX/'),
+      url.replace('github.com', 'github.com.evil.test'), root + '../../other/x', root + './tag/v1', root, '']) {
+      expect(isReleaseUrl(bad), bad).toBe(false)
+    }
   })
 })

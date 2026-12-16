@@ -32,13 +32,16 @@ function readGeoip(seed: HTMLElement): GeoipBadge[] {
   })
 }
 
+export function isReleaseUrl(url: string): boolean {
+  return /^https:\/\/github\.com\/elf-express\/nginxWebUI\/releases\/[A-Za-z0-9._/-]+$/.test(url)
+    && !url.split('/').some(part => part === '.' || part === '..')
+}
+
 function readUpdate(seed: HTMLElement): UpdateInfo | undefined {
   const element = seed.querySelector<HTMLElement>('[data-shell-update]')
-  if (!element) return undefined
-  return {
-    version: element.dataset.version ?? '', url: element.dataset.url ?? '',
-    docker: element.dataset.docker ?? '', update: element.dataset.update ?? '',
-  }
+  const url = element?.dataset.url
+  if (!element || !url || !isReleaseUrl(url)) return undefined
+  return { version: element.dataset.version ?? '', url }
 }
 
 export function readShellData(seed: HTMLElement, legacyMenu: HTMLElement): ShellBootData {
