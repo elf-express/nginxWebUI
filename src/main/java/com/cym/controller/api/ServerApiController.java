@@ -80,12 +80,15 @@ public class ServerApiController extends BaseController {
 			ssl = ssl != null ? ssl : existing.getSsl();
 			rewrite = rewrite != null ? rewrite : existing.getRewrite();
 			proxyUpstreamId = proxyUpstreamId != null ? proxyUpstreamId : existing.getProxyUpstreamId();
+		} else if (proxyType == null) {
+			// 新增時 SqlHelper 會依 @InitValue 補成 HTTP，驗證轉址埠時也套用同一預設值。
+			proxyType = 0;
 		}
 
 		if (StrUtil.isEmpty(listen)) {
 			return renderError("listen" + m.get("apiStr.notFill"));
 		}
-		// E-529：合併後的 proxyType 只接受 0、1、2；新增時沒帶（null）由 @InitValue 補成 0，照舊放行
+		// E-529：合併後的 proxyType 只接受 0、1、2
 		if (!serverService.isValidProxyType(proxyType)) {
 			return renderError(m.get("serverStr.invalidProxyType"));
 		}

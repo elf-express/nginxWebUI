@@ -67,6 +67,21 @@ class ServerApiControllerListenTest {
 	}
 
 	@Test
+	void newWithoutProxyTypeChecksRewriteListenAsHttp() {
+		Server server = new Server();
+		server.setListen("443");
+		server.setSsl(1);
+		server.setRewrite(1);
+		server.setRewriteListen("abc");
+
+		assertInvalid(controller.insertOrUpdate(server));
+		assertEquals(0L, sql.findAllCount(Server.class));
+
+		server.setRewriteListen("80");
+		assertTrue(controller.insertOrUpdate(server).isSuccess());
+	}
+
+	@Test
 	void rewriteListenUsesMergedFlags() {
 		String id = insert("443", 0, 1, 1, "80");
 		assertInvalid(controller.insertOrUpdate(rewriteRequest(id)));
