@@ -229,3 +229,48 @@ test.describe('monitor permissions', () => {
     }
   });
 });
+
+test('api getAuth needs group permission', async ({ page, roles }) => {
+  const { limited, own, node, group, denied } = roles;
+  const other = await group('other');
+  const { id, server } = await node('other', other);
+  const query = (actor, parentId, nodeId = '') => post(actor, remote + '/getAuth', {
+    protocol: 'http', ip: server.host, port: server.port, name: TEST_ADMIN, pass: TEST_PASS,
+    code: TEST_CAPTCHA, parentId, id: nodeId,
+  });
+  const calls = () => server.calls.filter(call => call.path === '/adminPage/login/getAuth');
+  server.calls.length = 0;
+  expect(await query(limited, '')).toMatchObject(denied);
+  expect(await query(limited, other)).toMatchObject(denied);
+  expect(await query(limited, own, id)).toMatchObject(denied);
+  expect(server.calls).toHaveLength(0);
+  expect((await query(limited, own)).success).toBe(true);
+  expect(calls()).toHaveLength(1);
+  expect((await query(page, '')).success).toBe(true);
+  expect(calls()).toHaveLength(2);
+});
+
+test('api group tree hides unassigned children', async ({ page, roles }) => {
+  const { limited, own, node, group, name } = roles;
+  const c1 = await group('C1', own);
+  const c2 = await group('C2', own);
+  const hidden = await node('N', c2);
+  const data = new URLSearchParams({ id: await adminIdByName(page, name), name, type: '1', api: 'false', parentId: own });
+  data.append('parentId', c1);
+  const response = await csrfPost(page, '/adminPage/admin/addOver', {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, data: data.toString(),
+  });
+  expect((await response.json()).success).toBe(true);
+
+  for (const action of ['/getGroupTree', '/getCmdRemote']) {
+    const children = result => result.obj.find(entry => entry.value === own).children;
+    const all = children(await post(page, remote + action));
+    expect(all.map(child => child.value).sort()).toEqual([c1, c2].sort());
+    const other = all.find(child => child.value === c2);
+    if (action === '/getCmdRemote') expect(other.children.map(entry => entry.value)).toContain(hidden.id);
+    const result = await post(limited, remote + action);
+    expect(children(result).map(child => child.value)).toEqual([c1]);
+    expect(JSON.stringify(result)).not.toContain(other.name);
+    expect(JSON.stringify(result)).not.toContain(hidden.id);
+  }
+});

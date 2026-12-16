@@ -313,17 +313,22 @@ test.describe('Vue remote management', () => {
     return { ...server, id: saved.id, descr, server };
   }
 
-  async function limited(page, ...groups) {
-    const name = 'e548-' + Date.now();
-    const pass = 'Limited1234';
-    const data = new URLSearchParams({ name, api: 'false', type: '1' });
+  async function saveLimited(page, { id = '', name }, groups) {
+    const data = new URLSearchParams({ id, name, api: 'false', type: '1' });
     for (const id of groups) data.append('parentId', id);
     const api = page.request;
     const result = await apiPost(api, '/adminPage/admin/addOver', {
       data: data.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
     expect((await result.json()).success).toBe(true);
-    const account = { id: await adminIdByName(page, name) };
+  }
+
+  async function limited(page, ...groups) {
+    const name = 'e548-' + Date.now();
+    const pass = 'Limited1234';
+    const api = page.request;
+    await saveLimited(page, { name }, groups);
+    const account = { name, id: await adminIdByName(page, name) };
     accounts.push(account);
     const changed = await apiPost(api, '/adminPage/admin/changePassOver', {
       form: { id: account.id, pass, auth: 'false' },
@@ -694,14 +699,16 @@ test.describe('Vue remote management', () => {
     await expect(options(user)).toHaveText(['G']);
 
     const h = await group(page, 'H');
-    await group(page, 'G9', g);
-    const multi = await limited(page, g, h);
+    const g9 = await group(page, 'G9', g);
+    const multi = await limited(page, g, h, g9);
     const other = await stub();
     await addForm(multi, other);
     await picker(multi, 'remote-group').click();
     await expect(options(multi)).toHaveCount(3);
     expect((await options(multi).allTextContents()).sort()).toEqual(['G', 'G9', 'H']);
     await options(multi).filter({ hasText: /^G9$/ }).click();
+    // Revoke G9 while the form still holds its previously authorized selection.
+    await saveLimited(page, accounts.find(a => a.context === multi.context()), [g, h]);
     await submit(multi, 'remote-form').click();
     await verify(multi);
     await expect(multi.locator('.ant-message-error')).toHaveText(messages['remoteStr.noPermission']);

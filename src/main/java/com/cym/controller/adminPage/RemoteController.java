@@ -10,6 +10,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -282,12 +285,30 @@ public class RemoteController extends BaseController {
 		treeList.add(0, tree);
 
 		List<Group> groups = remoteService.getGroupByAdmin(admin);
-		fillTree(groups, treeList);
+		fillTree(admin, groups, treeList);
 
 		return renderSuccess(treeList);
 	}
 
+	private List<Group> visibleChildren(Admin admin, String parentId) {
+		List<Group> children = groupService.getListByParent(parentId);
+		if (children.isEmpty() || remoteService.isSuperAdmin(admin)) {
+			return children;
+		}
+		Set<String> assigned = remoteService.getGroupByAdmin(admin).stream().map(Group::getId).collect(Collectors.toSet());
+		return children.stream().filter(group -> assigned.contains(group.getId())).toList();
+	}
+
+	private void fillTree(Admin admin, List<Group> groups, List<Tree> treeList) {
+		fillGroupTree(groups, treeList, parentId -> visibleChildren(admin, parentId));
+	}
+
+	// AdminController uses the full group tree when assigning permissions.
 	public void fillTree(List<Group> groups, List<Tree> treeList) {
+		fillGroupTree(groups, treeList, groupService::getListByParent);
+	}
+
+	private void fillGroupTree(List<Group> groups, List<Tree> treeList, Function<String, List<Group>> children) {
 		for (Group group : groups) {
 			if (!hasParentIn(group.getParentId(), groups)) {
 				Tree tree = new Tree();
@@ -295,7 +316,7 @@ public class RemoteController extends BaseController {
 				tree.setValue(group.getId());
 
 				List<Tree> treeSubList = new ArrayList<>();
-				fillTree(groupService.getListByParent(group.getId()), treeSubList);
+				fillGroupTree(children.apply(group.getId()), treeSubList, children);
 				tree.setChildren(treeSubList);
 
 				treeList.add(tree);
@@ -341,7 +362,7 @@ public class RemoteController extends BaseController {
 
 				List<Tree> treeSubList = new ArrayList<>();
 
-				fillTreeRemote(admin, groupService.getListByParent(group.getId()), remoteService.getListByParent(group.getId()), treeSubList);
+				fillTreeRemote(admin, visibleChildren(admin, group.getId()), remoteService.getListByParent(group.getId()), treeSubList);
 
 				tree.setChildren(treeSubList);
 
@@ -666,11 +687,7 @@ public class RemoteController extends BaseController {
 		return addOver(remoteForm(id, descr, protocol, parentId, ip, port, name, pass, monitor), code, auth);
 	}
 
-	public JsonResult addOver(Remote remote, String code, String auth) {
-		JsonResult error = checkAddress(remote, rawPort(remote));
-		if (error != null) return error;
-
-		Admin admin = getAdmin();
+	private JsonResult checkNodePermission(Admin admin, Remote remote) {
 		if (StrUtil.isNotEmpty(remote.getId())) {
 			Remote stored = sqlHelper.findById(remote.getId(), Remote.class);
 			if (stored != null && !remoteService.canAccess(admin, stored)) {
@@ -680,6 +697,15 @@ public class RemoteController extends BaseController {
 		if (!remoteService.canAccess(admin, remote)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
+		return null;
+	}
+
+	public JsonResult addOver(Remote remote, String code, String auth) {
+		JsonResult error = checkAddress(remote, rawPort(remote));
+		if (error != null) return error;
+
+		error = checkNodePermission(getAdmin(), remote);
+		if (error != null) return error;
 
 		if (remoteService.hasSame(remote)) {
 			return renderError(m.get("remoteStr.sameIp"));
@@ -705,6 +731,9 @@ public class RemoteController extends BaseController {
 	public JsonResult getAuth(Remote remote, String code) {
 		JsonResult error = checkAddress(remote, rawPort(remote));
 		if (error != null) return error;
+		error = checkNodePermission(getAdmin(), remote);
+		if (error != null) return error;
+
 		try {
 			Map<String, Object> map = new HashMap<>();
 			map.put("name", Base64.encode(Base64.encode(remote.getName())));
