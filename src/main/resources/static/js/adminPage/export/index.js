@@ -22,7 +22,11 @@ function dImportOver() {
 	}
 }
 
-function finisheUpload(){
+function finisheUpload(msg) {
+	if (msg) {
+		layer.alert(msg);
+		return;
+	}
 	layer.msg(exportStr.importSuccess);
 }
 
