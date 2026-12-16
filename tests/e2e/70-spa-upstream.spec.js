@@ -528,6 +528,12 @@ test('block editor add with title conflict, preview, error caret and save', asyn
   await expect.poll(() => page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeGreaterThanOrEqual(lineStart);
   expect(await page.locator('#blockBody').evaluate(el => el.selectionStart)).toBeLessThanOrEqual(bad.length);
 
+  // E-582：body 第一行的錯誤，游標要停在出錯的 }，不能被合成的「upstream 名稱 {」往右推
+  const firstLineBad = 'server 1.1.1.1:80 }';
+  await page.locator('#blockBody').fill(firstLineBad);
+  await page.locator('#blockSave').click();
+  await expect.poll(() => page.locator('#blockBody').evaluate(el => el.selectionStart)).toBe(firstLineBad.indexOf('}'));
+
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('#blockSave').scrollIntoViewIfNeeded();
   const box = await page.locator('#blockSave').boundingBox();
@@ -540,6 +546,27 @@ test('block editor add with title conflict, preview, error caret and save', asyn
   await reload;
   await expect(page.locator('#blockSave')).toBeHidden();
   await expect(rowOf(page, PREFIX + 'b')).toContainText(messages['blockEditorStr.monitor']);
+});
+
+// E-584：ant Select 沒有原生 option，選項的 value 只能靠「選了 → 存檔 → 落庫」驗證，
+// 否則 UI 的 value↔label 對應接錯時 API 層測試仍會全綠。
+test('block editor stores proxyType from the context select', async ({ page }) => {
+  await open(page);
+  for (const [context, proxyType] of [['TCP/UDP', 1], ['HTTP', 0]]) {
+    const name = PREFIX + 'proxy-type-' + proxyType;
+    await button(toolbar(page), 'upstreamStr.addBlock').click();
+    await expect(page.locator('#blockHeader')).toBeVisible();
+    await pick(page, 'blockContext', context);
+    await page.locator('#blockHeader').fill(name);
+    await page.locator('#blockBody').fill('server 127.0.0.1:18564;');
+    const reload = listed(page);
+    await page.locator('#blockSave').click();
+    await reload;
+    await expect(page.locator('#blockSave')).toBeHidden();
+    const row = (await pageData(page)).records.find(item => item.name === name);
+    expect(row, context).toBeTruthy();
+    expect((await detail(page, row.id)).upstream.proxyType, context).toBe(proxyType);
+  }
 });
 
 test('edit block row shows monitor note', async ({ page }) => {

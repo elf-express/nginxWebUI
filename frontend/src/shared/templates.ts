@@ -15,14 +15,38 @@ export interface TemplateParam {
 
 const CUSTOM_KEY = 'templateGroup.custom'
 
+/**
+ * 內建分組鍵 → i18n 鍵，對應後端 TemplateController.GROUP_DEFS（E-585）。
+ * 純常數、零查詢；不要再為了拿這份對照去打 template/pageData（1+2N 查詢）。
+ */
+const GROUP_I18N: Record<string, string> = {
+  proxy: 'templateGroup.proxy',
+  cache: 'templateGroup.cache',
+  cors: 'templateGroup.cors',
+  rateLimit: 'templateGroup.rateLimit',
+  security: 'templateGroup.security',
+  geoip: 'templateGroup.geoip',
+  crowdsec: 'templateGroup.crowdsec',
+  compress: 'templateGroup.compress',
+  observe: 'templateGroup.observe',
+  auth: 'templateGroup.auth',
+  njs: 'templateGroup.njs',
+  keyval: 'templateGroup.keyval',
+  util: 'templateGroup.util',
+  media: 'templateGroup.media',
+  realtime: 'templateGroup.realtime',
+  waf: 'templateGroup.waf',
+  upstream_ext: 'templateGroup.upstreamExt',
+  mail: 'templateGroup.mail',
+}
+
 export async function fetchTemplates(): Promise<TemplateOption[]> {
   return (await post<TemplateOption[] | null>('/adminPage/template/getTemplate')) ?? []
 }
 
-/** 內建分組鍵 → i18n 鍵（後端 TemplateController 的分組對照） */
+/** 內建分組鍵 → i18n 鍵（靜態對照，零查詢；保留 async 簽名兼容既有呼叫端） */
 export async function fetchGroupI18n(): Promise<Record<string, string>> {
-  const data = await get<{ groupI18n?: Record<string, string> } | null>('/adminPage/template/pageData')
-  return data?.groupI18n ?? {}
+  return GROUP_I18N
 }
 
 export async function fetchTemplateParams(id: string): Promise<TemplateParam[]> {

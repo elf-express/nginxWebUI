@@ -2,7 +2,6 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parseBlock, previewBlock, saveBlock } from '../block/api'
-import { offsetOf } from '../block/blockDraft'
 import BlockEditorModal, { type BlockEditorOptions } from './BlockEditorModal.vue'
 
 vi.mock('../block/api', () => ({ parseBlock: vi.fn(), previewBlock: vi.fn(), saveBlock: vi.fn() }))
@@ -172,9 +171,20 @@ it('save error moves caret to line', async () => {
   await fire('blockSave')
   expect($('blockError').textContent).toBe('E')
   const area = $<HTMLTextAreaElement>('blockBody')
-  expect(area.selectionStart).toBe(offsetOf('ab\ncd\nef', 3, 1))
+  // E-582：後端回報的是 body 座標，第 3 行第 1 欄就是 'ab\ncd\n' 之後，固定值不經 offsetOf
+  expect(area.selectionStart).toBe(6)
   expect(area.selectionEnd).toBe(6)
   expect(document.activeElement).toBe(area)
+})
+
+it('save error on first body line moves caret to that column', async () => {
+  // E-582：後端對 body「server 1.1.1.1:80 }」回報 1:19（不含合成的「upstream a {」），游標停在 }
+  await mountIt({ ...upstream, body: 'server 1.1.1.1:80 }' })
+  vi.mocked(saveBlock).mockResolvedValue({ success: false, status: '200', msg: 'E', obj: { line: 1, column: 19 } as never })
+  await fire('blockSave')
+  const area = $<HTMLTextAreaElement>('blockBody')
+  expect(area.selectionStart).toBe(18)
+  expect(area.value.charAt(area.selectionStart)).toBe('}')
 })
 
 it('save error without line leaves caret alone, and edited draft skips caret', async () => {
