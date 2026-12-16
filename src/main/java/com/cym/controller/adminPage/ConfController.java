@@ -17,7 +17,6 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.config.VersionConfig;
 import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
 import com.cym.ext.ConfPayload;
@@ -56,10 +55,6 @@ public class ConfController extends BaseController {
 	ServerService serverService;
 	@Inject
 	ConfService confService;
-	@Inject
-	MainController mainController;
-	@Inject
-	VersionConfig versionConfig;
 	@Inject
 	NginxTestService nginxTestService;
 
@@ -580,13 +575,7 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "update")
 	public JsonResult update() {
-		versionConfig.checkVersion();
-		if (Integer.parseInt(versionConfig.currentVersion.replace(".", "").replace("v", "")) < Integer.parseInt(versionConfig.newVersion.getVersion().replace(".", "").replace("v", ""))) {
-			mainController.autoUpdate(versionConfig.newVersion.getUrl());
-			return renderSuccess(m.get("confStr.updateSuccess"));
-		} else {
-			return renderSuccess(m.get("confStr.noNeedUpdate"));
-		}
+		return renderError(m.get("confStr.updateDisabled"));
 	}
 
 }
