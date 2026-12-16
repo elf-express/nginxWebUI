@@ -1,6 +1,7 @@
 package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.*;
 import org.noear.solon.core.handle.ContextHolder;
@@ -17,10 +18,12 @@ class RemoteControllerAddressTest {
     final InMemorySqlHelper db = new InMemorySqlHelper();
     final FakeContext ctx = new FakeContext("/adminPage/remote");
     final MessageUtils messages = TestMessages.load();
+    int posts;
     String posted;
     Remote credited;
     final RemoteController controller = new RemoteController() {
         @Override String postToRemote(String url, Map<String, Object> form, int timeoutMs) {
+            posts++;
             posted = url;
             return "{\"success\":true,\"obj\":{\"auth\":false}}";
         }
@@ -34,6 +37,9 @@ class RemoteControllerAddressTest {
             }
         };
         ReflectUtil.setFieldValue(service, "sqlHelper", db);
+        ReflectUtil.setFieldValue(service, "adminService", new AdminService() {
+            @Override public List<String> getGroupIds(String adminId) { return List.of("own"); }
+        });
         SettingService settings = new SettingService();
         ReflectUtil.setFieldValue(settings, "sqlHelper", db);
         ReflectUtil.setFieldValue(messages, "settingService", settings);
@@ -126,5 +132,50 @@ class RemoteControllerAddressTest {
         var byId = rows.toList(cn.hutool.json.JSONObject.class);
         assertTrue(byId.stream().anyMatch(r -> html.getId().equals(r.getStr("id")) && "<b>x</b>".equals(r.getStr("ip"))));
         assertTrue(byId.stream().anyMatch(r -> zero.getId().equals(r.getStr("id")) && r.getInt("port") == 0));
+    }
+
+    Remote limitedNode(String parentId) {
+        Admin limited = new Admin();
+        limited.setType(1);
+        ctx.session("admin", limited);
+        Remote remote = node("localhost");
+        remote.setParentId(parentId);
+        return remote;
+    }
+
+    @Test void limitedGetAuthWithoutGroupIsRejected() {
+        error(controller.getAuth(limitedNode(""), ""), "noPermission");
+        assertEquals(0, posts);
+    }
+
+    @Test void limitedGetAuthIntoOtherGroupIsRejected() {
+        error(controller.getAuth(limitedNode("other"), ""), "noPermission");
+        assertEquals(0, posts);
+    }
+
+    @Test void limitedGetAuthIntoOwnGroupCallsNode() {
+        assertTrue(controller.getAuth(limitedNode("own"), "").isSuccess());
+        assertEquals(1, posts);
+        assertTrue(posted.endsWith("/adminPage/login/getAuth"));
+    }
+
+    @Test void limitedGetAuthOnOtherGroupNodeIsRejected() {
+        Remote edit = limitedNode("own");
+        edit.setId(db.insertOrUpdate(limitedNode("other")));
+        error(controller.getAuth(edit, ""), "noPermission");
+        assertEquals(0, posts);
+    }
+
+    @Test void superAdminGetAuthWithoutGroupCallsNode() {
+        assertTrue(controller.getAuth(node("localhost"), "").isSuccess());
+        assertEquals(1, posts);
+        assertTrue(posted.endsWith("/adminPage/login/getAuth"));
+    }
+
+    @Test void addressCheckedBeforePermission() {
+        Remote remote = limitedNode("");
+        remote.setIp("bad host");
+        error(controller.getAuth(remote, ""), "ipInvalid");
+        assertEquals(0, posts);
     }
 }

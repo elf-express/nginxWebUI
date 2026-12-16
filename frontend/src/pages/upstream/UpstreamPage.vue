@@ -19,9 +19,11 @@ import UpstreamFormModal from './UpstreamFormModal.vue'
 const keywords = ref('')
 // 只有按搜尋鈕才套用（照舊頁：搜尋框按 Enter 無作用）
 let appliedKeywords = ''
+const superAdmin = ref(false)
 const upstreamMonitor = ref(false)
 const list = usePagedList<UpstreamRow>(async (q) => {
   const data = await fetchPage(q, appliedKeywords)
+  superAdmin.value = data.superAdmin === true
   upstreamMonitor.value = data.upstreamMonitor === true
   return data
 })
@@ -154,7 +156,7 @@ onMounted(list.reload)
     <template #toolbar>
       <Button type="primary" :disabled="busy" @click="openBlock({ kind: 'upstream', context: 'http-upstream' })">{{ t('upstreamStr.addBlock') }}</Button>
       <Button :disabled="busy" @click="openForm('add')">{{ t('upstreamStr.add') }}</Button>
-      <Button type="primary" @click="monitorOpen = true">{{ t('upstreamStr.upstreamMonitor') }}</Button>
+      <Button v-if="superAdmin" type="primary" data-action="monitor" @click="monitorOpen = true">{{ t('upstreamStr.upstreamMonitor') }}</Button>
       <Button danger :disabled="busy || list.loading.value" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
       <Input id="upstream-keywords" v-model:value="keywords" class="keywords" :aria-label="t('commonStr.search')" autocomplete="off" />
       <Button @click="search">{{ t('commonStr.search') }}</Button>

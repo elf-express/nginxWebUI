@@ -19,9 +19,7 @@
 	<#if hasNewVersion == 1 && newVersion != null>
 		<span data-shell-update
 			data-version="${(newVersion.version!'')?html}"
-			data-url="${(newVersion.url!'')?html}"
-			data-docker="${(newVersion.docker!'')?html}"
-			data-update="${(newVersion.update!'')?html}"></span>
+			data-url="${(newVersion.url!'')?html}"></span>
 	</#if>
 </div>
 <div id="adminShellApp" hidden data-css="${(ctx!'')?html}/js/spa/adminShell.css?v=${(jsrandom!'')?html}"></div>

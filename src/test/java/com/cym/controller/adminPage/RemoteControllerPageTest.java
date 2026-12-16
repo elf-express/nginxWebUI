@@ -20,6 +20,7 @@ import com.cym.controller.api.NginxApiController;
 import com.cym.model.Admin;
 import com.cym.model.Group;
 import com.cym.model.Remote;
+import com.cym.service.AdminService;
 import com.cym.service.GroupService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -89,6 +90,16 @@ class RemoteControllerPageTest {
 		JsonResult<?> result = controller.pageData();
 		assertTrue(result.isSuccess());
 		return (Map<?, ?>) result.getObj();
+	}
+
+	@Test
+	void pageDataWithoutAdminIsNotSuperAdmin() {
+		ContextHolder.currentSet(new FakeContext("/adminPage/remote"));
+		ReflectUtil.setFieldValue(controller, "adminService", new AdminService() {
+			@Override public Admin getByToken(String token) { return null; }
+			@Override public Admin getByCreditKey(String creditKey) { return null; }
+		});
+		assertEquals(Boolean.FALSE, page().get("superAdmin"));
 	}
 
 	@Test

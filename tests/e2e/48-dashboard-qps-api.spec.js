@@ -7,7 +7,7 @@ const { test, expect } = require('@playwright/test');
 const http = require('http');
 const path = require('path');
 const { randomUUID } = require('crypto');
-const { TEST_DATA_DIR, login, csrfHeaders, csrfPost } = require('./helpers');
+const { TEST_DATA_DIR, login, csrfHeaders, csrfPost, projectVersion } = require('./helpers');
 
 const QPS = '/adminPage/dashboard/qps';
 const RETRY = '/adminPage/dashboard/qpsRetry';
@@ -163,10 +163,12 @@ test.describe('首頁 QPS API（E-485）', () => {
     });
 
     test('切到遠端節點時回 remoteNode，重試與停用不改本機狀態', async ({ page }) => {
-      // 本機回環的假遠端節點：只回新增節點時要的 creditKey
+      // 本機回環的假遠端節點：回應新增節點及切換前的版本探測
       const stub = http.createServer((req, res) => {
         res.setHeader('Content-Type', 'application/json');
-        if (req.url.startsWith('/adminPage/login/getCredit')) {
+        if (req.url.startsWith('/adminPage/remote/version')) {
+          res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
+        } else if (req.url.startsWith('/adminPage/login/getCredit')) {
           res.end(JSON.stringify({ success: true, obj: { creditKey: 'e485-loopback-only', system: 'Linux' } }));
         } else {
           res.statusCode = 404;

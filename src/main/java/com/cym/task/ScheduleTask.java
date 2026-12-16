@@ -261,7 +261,8 @@ public class ScheduleTask {
 			List<Remote> remoteList = remoteService.getMonitorRemoteList();
 			for (Remote remote : remoteList) {
 				try {
-					String json = HttpUtil.get(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/version?creditKey=" + remote.getCreditKey(), 1000);
+					String json = HttpUtil.post(RemoteService.nodeUrl(remote, "/adminPage/remote/version"),
+							RemoteService.creditForm(remote), 1000);
 					Map<String, Object> map = JSONUtil.toBean(json, new TypeReference<Map<String, Object>>() {
 					}.getType(), false);
 

@@ -22,8 +22,6 @@ export interface GeoipBadge {
 export interface UpdateInfo {
   version: string
   url: string
-  docker: string
-  update: string
 }
 
 export interface ShellBootData {
