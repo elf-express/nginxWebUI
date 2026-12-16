@@ -1,9 +1,79 @@
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
+const { startRemoteStub } = require('./e547-remote-stub');
+const url = '/adminPage/server';
+const spa = url + '?spa=1';
 let messages;
+let cleanup;
+
+async function json(response) {
+  const result = await response.json();
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  return result.obj;
+}
+
+async function post(page, path, form) {
+  return json(await csrfPost(page, '/adminPage/' + path, { form }));
+}
+
+async function data(page, keywords = '') {
+  return json(await page.request.get(url + '/pageData', { params: { keywords, limit: 100 } }));
+}
+
 test.beforeEach(async ({ page }) => {
+  cleanup = [];
   await login(page);
-  messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  messages = (await json(await page.request.get('/adminPage/i18n'))).messages;
+});
+
+test.afterEach(async ({ page }) => {
+  for (const [path, id] of cleanup.reverse()) await csrfPost(page, '/adminPage/' + path + '/del', { form: { id } });
+});
+
+async function pool(page, name, proxyType = 0) {
+  const { id } = await post(page, 'upstream/saveBlock', {
+    id: '', name, proxyType, rawContent: 'server 127.0.0.1:18529;', convertLegacy: false,
+  });
+  cleanup.push(['upstream', id]);
+  return id;
+}
+
+async function save(page, serverName, fields = {}, locations = []) {
+  const server = { proxyType: 0, listen: '18881', enable: true, serverName, ...fields };
+  await post(page, 'server/addOver', {
+    serverJson: JSON.stringify(server), serverParamJson: '[]',
+    locationJson: JSON.stringify(locations.map(location => ({ enable: 1, path: '/', type: 0, ...location }))),
+  });
+  const row = (await data(page)).records.find(r => r.listen === server.listen && r.serverName === serverName);
+  expect(row).toBeDefined();
+  cleanup.push(['server', row.id]);
+  return row;
+}
+
+test('api pageData shape', async ({ page }) => {
+  const deleted = await pool(page, 'e549-old');
+  const tcp = await pool(page, 'e549-stream', 1);
+  const http = await save(page, 'e549-http.test', {}, [
+    { value: 'http://localhost' }, { type: 1, rootPath: '/web' },
+    { type: 3, enable: 0 }, { type: 2, upstreamId: deleted },
+  ]);
+  await post(page, 'server/editDescr', { id: http.id, descr: '第一行\n  第二行' });
+  await post(page, 'upstream/del', { id: deleted });
+  await save(page, 'e549-tcp.test', { proxyType: 1, proxyUpstreamId: tcp, listen: '18882' });
+  const cert = await post(page, 'cert/addOver', { domain: 'e549.test', type: 1, pem: '/e549.pem', key: '/e549.key' });
+  cleanup.push(['cert', cert.id]);
+  await post(page, 'password/addOver', { name: 'e549-user', pass: 'e549-hidden' });
+  const obj = await data(page, 'e549-');
+  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','upstreamList','upstreamTcpList']);
+  const password = obj.passwordList.find(p => p.name === 'e549-user');
+  cleanup.push(['password', password.id]);
+  for (const item of obj.passwordList) expect(Object.keys(item).sort()).toEqual(['id','name']);
+  const row = obj.records.find(r => r.id === http.id);
+  expect(row.locations).toHaveLength(2);
+  expect(row.locationCount).toBe(3);
+  expect(row.descr).toBe('第一行\n  第二行');
+  expect(obj.records.find(r => r.proxyType === 1).upstreamName).toBe('e549-stream');
+  expect(JSON.stringify(obj)).not.toMatch(/e549\.pem|e549\.key|e549-hidden/);
 });
 let tokenApi, apiAdminId, adminSession;
 const apiUser = { name: 'e549-api', pass: 'E549-api-pass' };
@@ -107,16 +177,9 @@ test('preview of unknown server shows errorInfo', async ({ page }) => {
 });
 
 test('conf builds with valid listen', async ({ page }) => {
-  const saved = await tokenPost('/api/server/insertOrUpdate', {
-    serverName: 'e549-conf.test', proxyType: 0, listen: '8080', enable: true,
-  });
-  expect(saved.success).toBe(true);
-  try {
-    const { obj } = await (await csrfPost(page, '/adminPage/conf/loadConf', { form: {} })).json();
-    const conf = [obj.conf, ...obj.fileList.map(file => file.conf)].join('\n');
-    expect(conf).toContain('server_name e549-conf.test;');
-    expect(conf).toContain('listen 8080;');
-  } finally {
-    await tokenPost('/api/server/delete', { id: saved.obj.id });
-  }
+  await save(page, 'e549-conf.test', { listen: '8080' });
+  const result = await post(page, 'conf/loadConf', {});
+  const conf = [result.conf, ...result.fileList.map(file => file.conf)].join('\n');
+  expect(conf).toContain('server_name e549-conf.test;');
+  expect(conf).toContain('listen 8080;');
 });

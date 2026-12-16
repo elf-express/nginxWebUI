@@ -195,6 +195,11 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToServerPageDataIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/server/pageData", false, TOKEN, null));
+	}
+
+	@Test
 	void getToUpstreamPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/upstream/pageData", false, TOKEN, null));
 	}
