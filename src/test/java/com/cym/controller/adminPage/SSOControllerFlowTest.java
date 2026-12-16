@@ -237,6 +237,33 @@ class SSOControllerFlowTest {
 	}
 
 	@Test
+	void paddedUrlsWorkThroughoutLogin() {
+		String callbackUrl = "http://localhost:8080/adminPage/sso/code";
+		controller.save(" " + origin + "/auth ", " " + origin + "/token ", " " + origin + "/user ",
+				"$.user", " id ", " secret ", " " + callbackUrl + " ");
+		assertEquals(" " + origin + "/auth ", settings.get("sso_codeUrl"));
+		assertEquals(" " + origin + "/token ", settings.get("sso_tokenUrl"));
+		assertEquals(" " + origin + "/user ", settings.get("sso_userinfoUrl"));
+		assertEquals(" " + callbackUrl + " ", settings.get("sso_callbackUrl"));
+		var redirect = context("redirect");
+		controller.redirect(redirect);
+		var authorization = java.net.URI.create(redirect.redirectUrl());
+		assertEquals(origin + "/auth", redirect.redirectUrl().split("\\?", 2)[0]);
+		var query = decode(authorization.getRawQuery());
+		assertEquals(callbackUrl, query.get("redirect_uri"));
+		assertEquals(" id ", query.get("client_id"));
+		var ctx = context("code").cookie(STATE, redirect.setCookie(STATE).value).param("state", query.get("state"));
+		controller.code("x", ctx);
+		assertTrue(ctx.outputText().contains("/adminPage/monitor"));
+		assertEquals("/token", requests.get(0).path());
+		assertEquals("/user", requests.get(1).path());
+		var form = decode(requests.get(0).body());
+		assertEquals(callbackUrl, form.get("redirect_uri"));
+		assertEquals(" id ", form.get("client_id"));
+		assertEquals(" secret ", form.get("client_secret"));
+	}
+
+	@Test
 	void tokenRequestUsesFormBody() {
 		configure();
 		settings.set("sso_clientID", "a b&c=d+é");

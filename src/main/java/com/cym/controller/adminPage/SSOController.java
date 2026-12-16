@@ -148,9 +148,9 @@ public class SSOController extends BaseController {
 			return;
 		}
 
-		String codeUrl = settingService.get("sso_codeUrl");
+		String codeUrl = StrUtil.nullToEmpty(settingService.get("sso_codeUrl")).trim();
 		String clientID = settingService.get("sso_clientID");
-		String callbackUrl = settingService.get("sso_callbackUrl");
+		String callbackUrl = StrUtil.nullToEmpty(settingService.get("sso_callbackUrl")).trim();
 
 		if (OutboundUrlGuard.checkSyntax(codeUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK
 				|| OutboundUrlGuard.checkSyntax(callbackUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
@@ -190,12 +190,12 @@ public class SSOController extends BaseController {
 			return;
 		}
 
-		String tokenUrl = settingService.get("sso_tokenUrl");
-		String userinfoUrl = settingService.get("sso_userinfoUrl");
+		String tokenUrl = StrUtil.nullToEmpty(settingService.get("sso_tokenUrl")).trim();
+		String userinfoUrl = StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")).trim();
 		String jsonpath = settingService.get("sso_jsonpath");
 		String clientID = settingService.get("sso_clientID");
 		String clientSecret = settingService.get("sso_clientSecret");
-		String callbackUrl = settingService.get("sso_callbackUrl");
+		String callbackUrl = StrUtil.nullToEmpty(settingService.get("sso_callbackUrl")).trim();
 
 		if (OutboundUrlGuard.check(tokenUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
 			outputError(ctx, urlError("ssoStr.tokenAddr"));

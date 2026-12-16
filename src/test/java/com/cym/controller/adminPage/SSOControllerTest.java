@@ -134,6 +134,21 @@ class SSOControllerTest {
 	}
 
 	@Test
+	void localizedRecoveryInstructionsIdentifyFieldsAndLoginPage() throws Exception {
+		for (var locale : java.util.Map.of("", "登录页", "_en_US", "sign-in page", "_zh_TW", "登入頁").entrySet()) {
+			var properties = new java.util.Properties();
+			try (var input = getClass().getResourceAsStream("/messages" + locale.getKey() + ".properties")) {
+				properties.load(input);
+			}
+			String warning = properties.getProperty("ssoStr.needsResave");
+			for (String field : new String[]{"token", "userinfo", "JSONPath"}) {
+				assertTrue(warning.contains(field), locale.getKey() + " " + field);
+			}
+			assertTrue(properties.getProperty("ssoStr.stateInvalid").contains(locale.getValue()));
+		}
+	}
+
+	@Test
 	void b2I18nKeysPresent() throws Exception {
 		for (String suffix : new String[] {"", "_en_US", "_zh_TW"}) {
 			var properties = new java.util.Properties();

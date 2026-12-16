@@ -62,6 +62,7 @@ test('incomplete settings reject callback', async ({ request }) => {
 test.describe('configured callback', () => {
   let idp;
   let tokens;
+  let origin;
 
   test.beforeEach(async () => {
     tokens = 0;
@@ -78,9 +79,9 @@ test.describe('configured callback', () => {
       }
     });
     await new Promise((resolve, reject) => idp.once('error', reject).listen(0, '127.0.0.1', resolve));
-    const origin = 'http://127.0.0.1:' + idp.address().port;
-    await save({ codeUrl: origin + '/auth', tokenUrl: origin + '/token', userinfoUrl: origin + '/user',
-      clientID: 'test', jsonpath: '$.user', clientSecret: '', callbackUrl: BASE_URL + sso + '/code' });
+    origin = 'http://127.0.0.1:' + idp.address().port;
+    await save({ codeUrl: ` ${origin}/auth `, tokenUrl: ` ${origin}/token `, userinfoUrl: ` ${origin}/user `,
+      clientID: 'test', jsonpath: '$.user', clientSecret: '', callbackUrl: ` ${BASE_URL}${sso}/code ` });
   });
 
   test.afterEach(async () => {
@@ -98,7 +99,10 @@ test.describe('configured callback', () => {
 
   test('state can be used once', async ({ request }) => {
     const redirect = await request.get(sso + '/redirect', { maxRedirects: 0 });
-    const state = new URL(redirect.headers().location).searchParams.get('state');
+    const authorization = new URL(redirect.headers().location);
+    expect(authorization.origin + authorization.pathname).toBe(origin + '/auth');
+    expect(authorization.searchParams.get('redirect_uri')).toBe(BASE_URL + sso + '/code');
+    const state = authorization.searchParams.get('state');
     expect(state).toBeTruthy();
     const callback = sso + '/code?code=x&state=' + encodeURIComponent(state);
     expect(await (await request.get(callback)).text()).toContain('/adminPage/monitor');
