@@ -34,6 +34,7 @@ import com.cym.mcp.NginxDocMcpServer;
 import com.cym.model.Admin;
 import com.cym.model.Message;
 import com.cym.model.Remote;
+import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
@@ -465,15 +466,10 @@ public class AppFilter implements Filter {
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
-		if (versionConfig.newVersion != null && versionConfig.newVersion.getVersion() != null && versionConfig.currentVersion != null) {
-			ctx.attrSet("newVersion", versionConfig.newVersion);
-
-			int currentVersion = Integer.parseInt(versionConfig.currentVersion.replace(".", "").replace("v", ""));
-			int newVersion = Integer.parseInt(versionConfig.newVersion.getVersion().replace(".", "").replace("v", ""));
-
-			if (currentVersion < newVersion) {
-				ctx.attrSet("hasNewVersion", 1);
-			}
+		Version version = versionConfig.getNewVersion();
+		if (version != null) {
+			ctx.attrSet("newVersion", version);
+			ctx.attrSet("hasNewVersion", 1);
 		}
 
 		// 读取配置文件

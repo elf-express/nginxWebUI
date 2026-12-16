@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -20,6 +21,7 @@ import com.cym.controller.adminPage.AdminController;
 import com.cym.ext.GeoipDbInfo;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.model.Version;
 import com.sun.net.httpserver.HttpServer;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
@@ -801,5 +803,55 @@ class AppFilterTest {
 		for (String value : List.of("Remote", "1")) {
 			assertForwarded(viewingRemote("/adminPage/i18n", 0).header("X-Local-Page", value));
 		}
+	}
+
+	private FakeContext versionPage() throws Throwable {
+		FakeContext ctx = new FakeContext(ADMIN_PAGE).session("isLogin", true);
+		assertEquals(1, run(ctx));
+		return ctx;
+	}
+
+	@Test
+	void newVersionAttrsWhenResult() throws Throwable {
+		Version version = new Version("9.9.9", VersionConfigCheckTest.URL);
+		filter.versionConfig.newVersion = version;
+		FakeContext ctx = versionPage();
+		assertEquals(Integer.valueOf(1), ctx.attr("hasNewVersion"));
+		assertSame(version, ctx.attr("newVersion"));
+	}
+
+	private void assertNoHint() throws Throwable {
+		FakeContext ctx = versionPage();
+		assertNull(ctx.attr("newVersion"));
+		assertNull(ctx.attr("hasNewVersion"));
+	}
+
+	@Test
+	void noAttrsWithoutResult() throws Throwable {
+		assertNoHint();
+	}
+
+	@Test
+	void snapshotCurrentDoesNotThrow() throws Throwable {
+		filter.versionConfig = new VersionConfigCheckTest.FakeConfig();
+		filter.versionConfig.currentVersion = "5.9.0-SNAPSHOT";
+		filter.versionConfig.checkVersion();
+		assertNoHint();
+	}
+
+	@Test
+	void clearedResultHidesHint() throws Throwable {
+		var config = new VersionConfigCheckTest.FakeConfig();
+		filter.versionConfig = config;
+		config.checkAgain(VersionConfigCheckTest.BODY.replace("9.9.9", "5.8.9"));
+		assertNoHint();
+	}
+
+	@Test
+	void failedCheckKeepsHint() throws Throwable {
+		var config = new VersionConfigCheckTest.FakeConfig();
+		filter.versionConfig = config;
+		config.checkAgain(null);
+		assertEquals(Integer.valueOf(1), versionPage().attr("hasNewVersion"));
 	}
 }

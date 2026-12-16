@@ -196,3 +196,14 @@ test.describe('disabled update in remote mode', () => {
     }
   });
 });
+
+test('admin pages render without a release check', async ({ page }) => {
+  await login(page);
+  for (const path of ['/adminPage/server', '/adminPage/basic']) {
+    const response = await page.goto(path);
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toMatch(/\bdata-(docker|update)=/);
+    const heading = path === '/adminPage/server' ? '.layui-body .layui-field-title legend' : '#app h1';
+    await expect(page.locator(heading).first()).toBeVisible();
+  }
+});
