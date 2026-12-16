@@ -33,6 +33,7 @@ import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MonitorSettingCheck;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
@@ -804,6 +805,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("nginxStatus")
 	public JsonResult nginxStatus() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		Map<String, String> map = new HashMap<>();
 		map.put("mail", settingService.get("mail"));
 
@@ -815,7 +819,14 @@ public class RemoteController extends BaseController {
 
 	@Mapping("nginxOver")
 	public JsonResult nginxOver(String mail, String nginxMonitor) {
-		settingService.set("mail", mail);
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		String errorKey = MonitorSettingCheck.errorKey(mail, nginxMonitor);
+		if (errorKey != null) {
+			return renderError(m.get(errorKey));
+		}
+		settingService.set("mail", MonitorSettingCheck.normalize(mail));
 		settingService.set("nginxMonitor", nginxMonitor);
 
 		return renderSuccess();
@@ -832,6 +843,9 @@ public class RemoteController extends BaseController {
 			remote.setMonitor(monitor);
 			sqlHelper.updateById(remote);
 		} else {
+			if (!RemoteService.isSuperAdmin(getAdmin())) {
+				return renderError(m.get("remoteStr.noPermission"));
+			}
 			settingService.set("monitorLocal", monitor.toString());
 		}
 

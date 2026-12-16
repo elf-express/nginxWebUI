@@ -16,11 +16,13 @@ import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.service.ParamService;
 import com.cym.service.ConfService;
+import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MonitorSettingCheck;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.UpstreamInputValidator;
@@ -94,6 +96,7 @@ public class UpstreamController extends BaseController {
 		obj.put("count", page.getCount());
 		obj.put("curr", page.getCurr());
 		obj.put("limit", page.getLimit());
+		obj.put("superAdmin", RemoteService.isSuperAdmin(getAdmin()));
 		obj.put("upstreamMonitor", "true".equals(settingService.get("upstreamMonitor")));
 		return renderSuccess(obj);
 	}
@@ -364,6 +367,9 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("upstreamStatus")
 	public JsonResult upstreamStatus() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("loginStr.notPermission"));
+		}
 		Map<String, String> map = new HashMap<>();
 		map.put("mail", settingService.get("mail"));
 
@@ -375,7 +381,14 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("upstreamOver")
 	public JsonResult upstreamOver(String mail, String upstreamMonitor) {
-		settingService.set("mail", mail);
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("loginStr.notPermission"));
+		}
+		String errorKey = MonitorSettingCheck.errorKey(mail, upstreamMonitor);
+		if (errorKey != null) {
+			return renderError(m.get(errorKey));
+		}
+		settingService.set("mail", MonitorSettingCheck.normalize(mail));
 		settingService.set("upstreamMonitor", upstreamMonitor);
 
 		if (upstreamMonitor.equals("true")) {

@@ -137,3 +137,95 @@ test('api limited local sync rejected', async ({ page, roles }) => {
   expect(await post(page, get, { asycData: 'basic' })).toEqual(before);
   expect((await sync(page, 'local', 'local')).success).toBe(true);
 });
+
+test.describe('monitor permissions', () => {
+  const endpoints = [
+    { path: remote + '/nginx', key: 'nginxMonitor', denied: 'remoteStr.noPermission' },
+    { path: upstream + '/upstream', key: 'upstreamMonitor', denied: 'loginStr.notPermission' },
+  ];
+  const localPath = remote + '/setMonitor';
+  let root, original, messages;
+
+  async function readSettings(endpoint) {
+    const result = await post(root, endpoint.path + 'Status');
+    expect(result.success).toBe(true);
+    return result.obj;
+  }
+
+  async function readLocal() {
+    const rows = (await (await root.request.get(remote + '/allTable')).json()).data;
+    return rows.find(row => row.id === 'local').monitor;
+  }
+
+  async function save(endpoint, mail, monitor) {
+    const result = await post(root, endpoint.path + 'Over', { mail, [endpoint.key]: monitor });
+    expect(result.success).toBe(true);
+  }
+
+  async function setLocal(monitor) {
+    expect((await post(root, localPath, { id: 'local', monitor })).success).toBe(true);
+  }
+
+  test.beforeAll(async ({ browser }) => {
+    root = await browser.newPage();
+    await login(root);
+    messages = (await (await root.request.get('/adminPage/i18n')).json()).obj.messages;
+    original = { local: await readLocal(), settings: await Promise.all(endpoints.map(readSettings)) };
+  });
+
+  test.afterAll(async () => {
+    try {
+      if (!original) return;
+      for (const [index, endpoint] of endpoints.entries()) {
+        const settings = original.settings[index];
+        await save(endpoint, settings.mail ?? '', settings[endpoint.key]);
+      }
+      await setLocal(original.local);
+    } finally {
+      await root?.close();
+    }
+  });
+
+  test('api limited monitor settings rejected', async ({ roles }) => {
+    const { limited } = roles;
+    await setLocal(0);
+    for (const endpoint of endpoints) {
+      const { path, key, denied } = endpoint;
+      await save(endpoint, 'a@b.c', 'false');
+      const status = await post(limited, path + 'Status');
+      expect(status).toMatchObject({ success: false, msg: messages[denied] });
+      expect(JSON.stringify(status)).not.toContain('a@b.c');
+      const write = await post(limited, path + 'Over', { mail: 'x@y.z', [key]: 'true' });
+      expect(write).toMatchObject({ success: false, msg: messages[denied] });
+      expect(await readSettings(endpoint)).toMatchObject({ mail: 'a@b.c', [key]: 'false' });
+    }
+    const result = await post(limited, localPath, { id: 'local', monitor: 1 });
+    expect(result).toMatchObject({ success: false, msg: messages['remoteStr.noPermission'] });
+    expect(await readLocal()).toBe(0);
+  });
+
+  test('api monitor mail validation', async ({}) => {
+    for (const endpoint of endpoints) {
+      const { path, key } = endpoint;
+      await save(endpoint, 'a@b.c', 'false');
+      for (const [mail, monitor, error] of [
+        ['abc', 'true', 'remoteStr.emailTips'],
+        ['a@b.c,,d@e.f', 'true', 'remoteStr.emailTips'],
+        ['', 'true', 'remoteStr.emailTips'],
+        ['a@b.c', 'yes', 'remoteStr.notFill'],
+        ['a@b.c', 'on', 'remoteStr.notFill'],
+        ['a@b.c', null, 'remoteStr.notFill'],
+      ]) {
+        const form = monitor === null ? { mail } : { mail, [key]: monitor };
+        const result = await post(root, path + 'Over', form);
+        expect(result).toMatchObject({ success: false, msg: messages[error] });
+        expect(await readSettings(endpoint)).toMatchObject({ mail: 'a@b.c', [key]: 'false' });
+      }
+      for (const mail of ['a@b.c, d@e.f', 'a@b.c;d@e.f', '']) {
+        const monitor = mail ? 'true' : 'false';
+        await save(endpoint, mail, monitor);
+        expect(await readSettings(endpoint)).toMatchObject({ mail, [key]: monitor });
+      }
+    }
+  });
+});
