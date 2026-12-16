@@ -14,7 +14,7 @@ export class ApiError extends Error {
 
 export class SessionExpiredError extends Error {}
 
-export type Params = Record<string, string | number>
+export type Params = Record<string, string | number | (string | number)[]>
 export interface RequestOptions {
   signal?: AbortSignal
 }
@@ -43,21 +43,29 @@ export function fileForm(file: File, fields: Record<string, string> = {}): FormD
   return form
 }
 
-function isLocalSettingsPage(): boolean {
-  return /^\/adminPage\/(?:sso|admin)\/?$/i.test(window.location.pathname)
+function localPageHeaders(pathname: string): Record<string, string> {
+  if (/^\/adminPage\/(?:sso|admin)\/?$/i.test(pathname)) return { 'X-SSO-Local': '1' }
+  if (/^\/adminPage\/remote\/?$/i.test(pathname)) return { 'X-Local-Page': 'remote' }
+  return {}
+}
+
+function encodeParams(params: Params): URLSearchParams {
+  const form = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    for (const item of Array.isArray(value) ? value : [value]) form.append(key, String(item))
+  }
+  return form
 }
 
 async function send(method: 'GET' | 'POST', url: string, params: Params | FormData = {}, options?: RequestOptions): Promise<Response> {
-  const form = params instanceof FormData ? params : new URLSearchParams(
-    Object.entries(params).map(([key, value]) => [key, String(value)]),
-  )
+  const form = params instanceof FormData ? params : encodeParams(params)
+  const localHeaders = localPageHeaders(window.location.pathname)
   const headers: Record<string, string> = { Accept: 'application/json' }
   const init: RequestInit = { method, credentials: 'same-origin', headers }
   if (options?.signal) init.signal = options.signal
   let target = url
   if (method === 'GET') {
-    // 沿用 SSO 的字典標頭，後端仍只允許已登入的超管讀取本機字典。
-    if (url === '/adminPage/i18n' && isLocalSettingsPage()) headers['X-SSO-Local'] = '1'
+    if (url === '/adminPage/i18n') Object.assign(headers, localHeaders)
     const query = form.toString()
     if (query) {
       target += `?${query}`
@@ -73,7 +81,7 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   const finalPath = res.redirected ? new URL(res.url, window.location.href).pathname : ''
   if (finalPath.startsWith(LOGIN_PATH)) {
     // 本機設定頁不依賴遠端節點。外框查不到狀態時只回報該請求失敗。
-    if (finalPath === LOGIN_PATH + '/noServer' && isLocalSettingsPage()
+    if (finalPath === LOGIN_PATH + '/noServer' && Object.keys(localHeaders).length > 0
       && (url === '/adminPage/monitor/nginxInfo' || url === '/adminPage/ai/status')) {
       throw new ApiError('')
     }
@@ -83,7 +91,7 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   return res
 }
 
-async function readJson<T>(res: Response): Promise<T> {
+async function readJson<T>(res: Response, includeParseStatus = false): Promise<T> {
   if (!res.ok) {
     throw new ApiError('', res.status)
   }
@@ -92,7 +100,7 @@ async function readJson<T>(res: Response): Promise<T> {
     return (await res.json()) as T
   } catch (err) {
     if (typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError') throw err
-    throw new ApiError('')
+    throw new ApiError('', includeParseStatus ? res.status : undefined)
   }
 }
 
@@ -114,6 +122,16 @@ export function upload<T = void>(url: string, form: FormData, options?: RequestO
 
 export async function postRaw<T>(url: string, params?: Params, options?: RequestOptions): Promise<T> {
   return readJson<T>(await send('POST', url, params, options))
+}
+
+export async function getJson<T>(url: string, params?: Params, options?: RequestOptions): Promise<T> {
+  return readJson<T>(await send('GET', url, params, options), true)
+}
+
+export async function getText(url: string, params?: Params, options?: RequestOptions): Promise<string> {
+  const res = await send('GET', url, params, options)
+  if (!res.ok) throw new ApiError('', res.status)
+  return res.text()
 }
 
 export function get<T>(url: string, params?: Params, options?: RequestOptions): Promise<T> {

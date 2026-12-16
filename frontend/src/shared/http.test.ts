@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ApiError, SessionExpiredError, get, post, setRedirect, fileForm, upload, postRaw } from './http'
+import { ApiError, SessionExpiredError, getJson, getText, get, post, setRedirect, fileForm, upload, postRaw } from './http'
 
 function fakeResponse(body: unknown, init: Partial<Response> = {}): Response {
   return {
@@ -196,4 +196,96 @@ it.each([
   fetchMock.mockResolvedValueOnce(fakeResponse(null, { redirected: true, url: '/adminPage/login' }))
   await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
   expect(redirect).toHaveBeenLastCalledWith('/adminPage/login')
+})
+
+function mockFetch(response = fakeResponse({ success: true })) {
+  const fetchMock = vi.fn().mockResolvedValue(response)
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+it('post sends repeated keys for array values', async () => {
+  const fetch = mockFetch()
+  await post('/x', { a: ['1', '2'] })
+  expect(fetch.mock.calls[0][1].body.toString()).toBe('a=1&a=2')
+})
+
+it('get sends repeated keys in query', async () => {
+  const fetch = mockFetch()
+  await get('/x', { a: ['1', 2], b: 'c' })
+  expect(fetch.mock.calls[0][0]).toBe('/x?a=1&a=2&b=c')
+})
+
+it('empty array sends no key', async () => {
+  const fetch = mockFetch()
+  await get('/x', { a: [] })
+  expect(fetch.mock.calls[0][0]).toBe('/x')
+})
+
+it('getJson returns whole body without success', async () => {
+  const body = { code: 0, data: [1] }
+  mockFetch(fakeResponse(body))
+  await expect(getJson('/x')).resolves.toEqual(body)
+})
+
+it('getJson http error throws ApiError with status', async () => {
+  mockFetch(fakeResponse(null, { ok: false, status: 503 }))
+  await expect(getJson('/x')).rejects.toMatchObject({ message: '', status: 503 })
+})
+
+it('getJson rejects malformed JSON with status', async () => {
+  mockFetch(new Response('invalid'))
+  await expect(getJson('/x')).rejects.toMatchObject({ message: '', status: 200 })
+})
+
+it('getText returns plain text', async () => {
+  const fetch = mockFetch(new Response('worker_processes 1;'))
+  await expect(getText('/x')).resolves.toBe('worker_processes 1;')
+  expect(fetch.mock.calls[0][1].headers.Accept).toBe('application/json')
+})
+
+it('getText http 500 throws ApiError', async () => {
+  mockFetch(new Response('', { status: 500 }))
+  await expect(getText('/x')).rejects.toMatchObject({ message: '', status: 500 })
+})
+
+async function dictionaryHeaders(path: string) {
+  history.pushState(null, '', path)
+  const fetch = mockFetch()
+  await get('/adminPage/i18n')
+  return fetch.mock.calls[0][1].headers
+}
+
+it('sso and admin pages still send X-SSO-Local only', async () => {
+  for (const path of ['/adminPage/sso', '/adminPage/admin']) {
+    expect(await dictionaryHeaders(path)).toEqual({ Accept: 'application/json', 'X-SSO-Local': '1' })
+  }
+})
+
+it('remote page sends X-Local-Page only', async () => {
+  expect(await dictionaryHeaders('/adminPage/remote')).toEqual({ Accept: 'application/json', 'X-Local-Page': 'remote' })
+  const fetch = mockFetch()
+  await get('/adminPage/remote/allTable')
+  await post('/adminPage/i18n')
+  for (const [, init] of fetch.mock.calls) expect(init.headers).not.toHaveProperty('X-Local-Page')
+})
+
+it('remote page header matches case-insensitively with trailing slash', async () => {
+  expect(await dictionaryHeaders('/adminPage/Remote/')).toEqual({ Accept: 'application/json', 'X-Local-Page': 'remote' })
+  for (const path of ['/adminPage/remote/x', '/adminPage/basic']) {
+    expect(await dictionaryHeaders(path)).toEqual({ Accept: 'application/json' })
+  }
+})
+
+it('remote page treats noServer of shell requests as failure', async () => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  mockFetch(fakeResponse({}, { redirected: true, url: '/adminPage/login/noServer' }))
+  history.pushState(null, '', '/adminPage/remote')
+  await expect(get('/adminPage/monitor/nginxInfo')).rejects.toBeInstanceOf(ApiError)
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(ApiError)
+  expect(redirect).not.toHaveBeenCalled()
+  history.pushState(null, '', '/adminPage/basic')
+  await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
+  expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
 })

@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, reactive } from 'vue'
 import PlainTable from './PlainTable.vue'
 
 beforeEach(() => {
@@ -41,5 +41,40 @@ it('updates selected', async () => {
 it('shows loading', () => {
   const wrapper = mount(PlainTable, { props: { columns, records: [], loading: true } })
   expect(wrapper.find('.ant-spin-spinning').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+const records = [{ id: 'g', name: 'group', children: [{ id: 'a', name: 'child' }] }]
+
+it('tree expands all rows by default', async () => {
+  const wrapper = mount(PlainTable, { props: { columns, records, tree: true, expandAll: true } })
+  expect(wrapper.text()).toContain('child')
+  await wrapper.get('.ant-table-row-expand-icon').trigger('click')
+  expect(wrapper.text()).not.toContain('child')
+  wrapper.unmount()
+})
+
+it('tree expandAll re-expands after records change', async () => {
+  const wrapper = mount(PlainTable, { props: { columns, records: [], tree: true, expandAll: true } })
+  await wrapper.setProps({ records })
+  expect(wrapper.text()).toContain('child')
+  await wrapper.get('.ant-table-row-expand-icon').trigger('click')
+  await wrapper.setProps({ records: [...records] })
+  expect(wrapper.text()).toContain('child')
+  wrapper.unmount()
+})
+
+it('non tree keeps previous props', () => {
+  const wrapper = mount(PlainTable, { props: { columns, records: [] } })
+  expect(wrapper.getComponent({ name: 'ATable' }).props('expandedRowKeys')).toBeUndefined()
+  wrapper.unmount()
+})
+
+it('expands groups inserted into reactive records in place', async () => {
+  const groups = reactive<typeof records>([])
+  const wrapper = mount(PlainTable, { props: { columns, records: groups, tree: true, expandAll: true } })
+  groups.push(...records)
+  await wrapper.vm.$nextTick()
+  expect(wrapper.text()).toContain('child')
   wrapper.unmount()
 })

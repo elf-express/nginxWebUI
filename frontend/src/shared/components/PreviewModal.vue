@@ -5,18 +5,20 @@ import { post } from '../http'
 import { t } from '../i18n'
 import { notifyError } from '../notify'
 
-const props = defineProps<{ open: boolean; type: string; id?: string }>()
+const props = defineProps<{ open: boolean; text?: string; type?: string; id?: string }>()
 const emit = defineEmits<{ close: [] }>()
-const text = ref('')
+const preview = ref('')
 
-watch(() => props.open, async (open, _, onCleanup) => {
+watch([() => props.open, () => props.text], async ([open, text], _, onCleanup) => {
   if (!open) return
-  text.value = ''
+  preview.value = text ?? ''
+  if (text !== undefined) return
+  const type = props.type ?? ''
   let active = true
   onCleanup(() => { active = false })
   try {
-    const conf = await post<string>('/adminPage/main/preview', props.id ? { id: props.id, type: props.type } : { type: props.type })
-    if (active) text.value = conf ?? ''
+    const conf = await post<string>('/adminPage/main/preview', props.id ? { id: props.id, type } : { type })
+    if (active) preview.value = conf ?? ''
   } catch (error) {
     if (!active) return
     notifyError(error)
@@ -27,7 +29,7 @@ watch(() => props.open, async (open, _, onCleanup) => {
 
 <template>
   <Modal :open="open" :title="t('commonStr.preview')" :width="800" @cancel="emit('close')">
-    <Textarea :value="text" readonly class="preview-text" :aria-label="t('commonStr.preview')" />
+    <Textarea :value="preview" readonly class="preview-text" :aria-label="t('commonStr.preview')" />
     <template #footer>
       <Button @click="emit('close')">{{ t('commonStr.close') }}</Button>
     </template>
