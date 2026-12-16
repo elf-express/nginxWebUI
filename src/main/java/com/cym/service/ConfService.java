@@ -342,7 +342,10 @@ public class ConfService {
 					continue;
 				}
 
-				NgxBlock ngxBlockServer = bulidBlockServer(server, confExt);
+				NgxBlock ngxBlockServer = buildServerOrSkip(server, confExt, ngxConfig);
+				if (ngxBlockServer == null) {
+					continue;
+				}
 				hasHttp = true;
 
 				// 是否需要分解
@@ -379,9 +382,6 @@ public class ConfService {
 							QpsMonitorConf.render(qpsSettings.endpoint().port(), qpsSettings.endpoint().token(), crowdSecReady));
 					hasHttp = true;
 				}
-			}
-			if (hasHttp) {
-				ngxConfig.addEntry(ngxBlockHttp);
 			}
 
 			// TCP/UDP转发
@@ -501,7 +501,10 @@ public class ConfService {
 					continue;
 				}
 
-				NgxBlock ngxBlockServer = bulidBlockServer(server, confExt);
+				NgxBlock ngxBlockServer = buildServerOrSkip(server, confExt, ngxConfig);
+				if (ngxBlockServer == null) {
+					continue;
+				}
 
 				if (decompose) {
 					String type = "";
@@ -525,6 +528,10 @@ public class ConfService {
 				hasStream = true;
 			}
 
+			// 先收齊兩個迴圈的略過註解，再依序輸出 http 與 stream。
+			if (hasHttp) {
+				ngxConfig.addEntry(ngxBlockHttp);
+			}
 			if (hasStream) {
 				ngxConfig.addEntry(ngxBlockStream);
 			}
@@ -1191,9 +1198,33 @@ public class ConfService {
 		}
 	}
 
+	/** 舊資料只判斷能否產生設定，不套用存檔時較嚴格的規則。 */
+	public boolean listenValid(Server server) {
+		if (server == null || StrUtil.isEmpty(server.getListen())) {
+			return false;
+		}
+		String listen = server.getListen();
+		try {
+			parsePorts(listen.substring(listen.lastIndexOf(':') + 1), null);
+			if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
+					&& Integer.valueOf(1).equals(server.getRewrite()) && Integer.valueOf(1).equals(server.getIpv6())
+					&& StrUtil.isNotEmpty(server.getRewriteListen())) {
+				replaceIp(server.getRewriteListen());
+			}
+			return true;
+		} catch (RuntimeException e) {
+			return false;
+		}
+	}
+
 	public List<Integer> processPort(String listenString) {
 		List<Integer> numbers = new ArrayList<>();
+		parsePorts(listenString, numbers);
+		return numbers;
+	}
 
+	/** numbers 為 null 時只解析各端點，列表檢查不展開舊資料中的大範圍。 */
+	private void parsePorts(String listenString, List<Integer> numbers) {
 		// 使用逗号分割字符串
 		String[] partsByComma = listenString.split(",");
 
@@ -1203,6 +1234,9 @@ public class ConfService {
 				// 处理为范围的情况
 				int start = Integer.parseInt(range[0]);
 				int end = Integer.parseInt(range[1]);
+				if (numbers == null) {
+					continue;
+				}
 
 				if (start <= end) {
 					for (int i = start; i <= end; i++) {
@@ -1216,10 +1250,11 @@ public class ConfService {
 			} else {
 				// 处理单个数字的情况
 				int num = Integer.parseInt(part);
-				numbers.add(num);
+				if (numbers != null) {
+					numbers.add(num);
+				}
 			}
 		}
-		return numbers;
 	}
 
 	public void httpListenPort(Server server, NgxBlock ngxBlockServer, Boolean isIpv6) {
@@ -1321,6 +1356,24 @@ public class ConfService {
 	static String skippedStreamServerComment(Server server) {
 		String type = server.getProxyType() != null && server.getProxyType() == 2 ? "UDP" : "TCP";
 		return "# nginxWebUI: skipped " + type + " server listen " + server.getListen() + " - TCP/UDP upstream not found, edit this reverse proxy and select one";
+	}
+
+	static String skippedServerComment(Server server) {
+		return "# nginxWebUI: skipped reverse proxy id " + server.getId()
+				+ " - its listen port cannot be generated, edit and save it again";
+	}
+
+	private NgxBlock buildServerOrSkip(Server server, ConfExt confExt, NgxConfig ngxConfig) {
+		try {
+			return bulidBlockServer(server, confExt);
+		} catch (Exception e) {
+			// 例外訊息可能包含使用者輸入，只記錄 id 與錯誤類型。
+			logger.warn("skip server id {}: {}", server.getId(), e.getClass().getSimpleName());
+			NgxParam skipped = new NgxParam();
+			skipped.addValue(skippedServerComment(server));
+			ngxConfig.addEntry(skipped);
+			return null;
+		}
 	}
 
 	public NgxBlock bulidBlockServer(Server server, ConfExt confExt) {

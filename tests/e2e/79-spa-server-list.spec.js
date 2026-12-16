@@ -97,3 +97,26 @@ test.describe('監聽埠存檔規則', () => {
     expect(await insert({})).toMatchObject({ success: false, msg: 'listen' + messages['apiStr.notFill'] });
   });
 });
+
+test('preview of unknown server shows errorInfo', async ({ page }) => {
+  const result = await (await csrfPost(page, '/adminPage/main/preview', {
+    form: { id: 'e549-none', type: 'server' },
+  })).json();
+  expect(result.success).toBe(false);
+  expect(result.msg).toBe(messages['commonStr.errorInfo']);
+});
+
+test('conf builds with valid listen', async ({ page }) => {
+  const saved = await tokenPost('/api/server/insertOrUpdate', {
+    serverName: 'e549-conf.test', proxyType: 0, listen: '8080', enable: true,
+  });
+  expect(saved.success).toBe(true);
+  try {
+    const { obj } = await (await csrfPost(page, '/adminPage/conf/loadConf', { form: {} })).json();
+    const conf = [obj.conf, ...obj.fileList.map(file => file.conf)].join('\n');
+    expect(conf).toContain('server_name e549-conf.test;');
+    expect(conf).toContain('listen 8080;');
+  } finally {
+    await tokenPost('/api/server/delete', { id: saved.obj.id });
+  }
+});
