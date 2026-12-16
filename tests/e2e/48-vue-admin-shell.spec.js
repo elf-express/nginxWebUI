@@ -6,7 +6,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost, adminIdByName } = require('./helpers');
+const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost, adminIdByName, projectVersion } = require('./helpers');
 
 const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
 const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
@@ -417,7 +417,7 @@ test.describe('Vue 後台外框', () => {
       const url = new URL(req.url, 'http://127.0.0.1');
       res.setHeader('Content-Type', 'application/json');
       if (url.pathname.endsWith('/getCredit')) res.end(JSON.stringify({ success: true, obj: { creditKey: 'e379-loopback-only', system: 'Linux' } }));
-      else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: '5.4.1', nginx: 0 }));
+      else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
       else if (url.pathname.endsWith('/i18n')) res.end(dictionary);
       else if (url.pathname.endsWith('/getLocalType')) res.end(JSON.stringify({ success: true, obj: descr }));
       else if (url.pathname.endsWith('/nginxInfo')) res.end(JSON.stringify({ success: false }));

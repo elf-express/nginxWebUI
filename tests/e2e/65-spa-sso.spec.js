@@ -1,6 +1,6 @@
 const http = require('node:http');
 const { test, expect } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin, projectVersion } = require('./helpers');
 
 const url = '/adminPage/sso';
 const fields = {
@@ -268,6 +268,7 @@ test('offline remote session can load and save local SSO settings', async ({ pag
   await seed(page);
   const remote = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
+    if (req.url.startsWith('/adminPage/remote/version')) return res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
     res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
   });
   await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));

@@ -4,7 +4,7 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
-  adminIdByName, pageRecords,
+  adminIdByName, pageRecords, projectVersion,
 } = require('./helpers');
 
 const url = '/adminPage/admin';
@@ -117,6 +117,7 @@ test('offline remote session can load and save local admin settings', async ({ p
   const original = await getAiSetting(page);
   const remote = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
+    if (req.url.startsWith('/adminPage/remote/version')) return res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
     res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
   });
   await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));

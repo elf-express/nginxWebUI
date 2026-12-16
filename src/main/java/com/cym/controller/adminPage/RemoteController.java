@@ -41,6 +41,8 @@ import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
 import com.cym.utils.SystemTool;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.io.FileUtil;
@@ -57,6 +59,7 @@ import cn.hutool.json.JSONUtil;
 @Controller
 @Mapping("/adminPage/remote")
 public class RemoteController extends BaseController {
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	RemoteService remoteService;
@@ -814,6 +817,17 @@ public class RemoteController extends BaseController {
 
 	}
 
+	String probeVersion(Remote remote) {
+		String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/version";
+		try {
+			String body = postToRemote(url, Map.of("creditKey", remote.getCreditKey()), 1000);
+			var version = JSON.readTree(body).path("version");
+			return version.isTextual() && !version.textValue().isBlank() ? version.textValue() : null;
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
 	@Mapping("change")
 	public JsonResult change(String id, Context context) {
 		Remote remote = sqlHelper.findById(id, Remote.class);
@@ -824,6 +838,14 @@ public class RemoteController extends BaseController {
 		} else {
 			if (!remoteService.canAccess(getAdmin(), remote)) {
 				return renderError(m.get("remoteStr.noPermission"));
+			}
+			String version = probeVersion(remote);
+			if (version == null) {
+				return renderError(m.get("remoteStr.changeOffline"));
+			}
+			if (!version.equals(versionConfig.currentVersion)) {
+				// The legacy switch dialog renders the message as HTML.
+				return renderError(fillArgs(m.get("remoteStr.changeVersionDiff"), HtmlUtil.escape(version), versionConfig.currentVersion));
 			}
 			context.sessionSet("localType", "remote");
 			context.sessionSet("remote", remote);

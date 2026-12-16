@@ -1,5 +1,5 @@
 const { test: base, expect, request } = require('@playwright/test');
-const { login, csrfPost, adminIdByName, newSessionAs, pageRecords,
+const { projectVersion, login, csrfPost, adminIdByName, newSessionAs, pageRecords,
   TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
@@ -272,5 +272,49 @@ test('api group tree hides unassigned children', async ({ page, roles }) => {
     expect(children(result).map(child => child.value)).toEqual([c1]);
     expect(JSON.stringify(result)).not.toContain(other.name);
     expect(JSON.stringify(result)).not.toContain(hidden.id);
+  }
+});
+
+test('api change checks online and version', async ({ page, roles }) => {
+  const { node, own, messages } = roles;
+  const offline = await node('offline', own);
+  const different = await node('different', own, { version: '0.0.1' });
+  const same = await node('same', own);
+  const change = id => post(page, remote + '/change', { id });
+  const localType = async () => (await post(page, '/adminPage/login/getLocalType')).obj;
+  await offline.server.close();
+  expect(await change(offline.id)).toMatchObject({ success: false, msg: messages['remoteStr.changeOffline'] });
+  expect(await localType()).toBe(messages['remoteStr.local']);
+  const result = await change(different.id);
+  expect(result.success).toBe(false);
+  expect(result.msg).toContain('0.0.1');
+  expect(result.msg).toContain(projectVersion());
+  expect(await localType()).toBe(messages['remoteStr.local']);
+  expect((await change(same.id)).success).toBe(true);
+  try {
+    expect(await localType()).toBe('e566-same');
+    await same.server.close();
+  } finally {
+    expect((await change('local')).success).toBe(true);
+  }
+  expect(await localType()).toBe(messages['remoteStr.local']);
+});
+
+test('english change messages', async ({ page, roles }) => {
+  const { node, own } = roles;
+  const offline = await node('offline', own);
+  const different = await node('different', own, { version: '0.0.1' });
+  await offline.server.close();
+  const original = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
+  const setLang = async lang => expect((await post(page, '/adminPage/login/changeLang', { lang })).success).toBe(true);
+  try {
+    await setLang('en_US');
+    const change = id => post(page, remote + '/change', { id });
+    expect(await change(offline.id)).toMatchObject({ success: false, msg: 'The node is offline and cannot be switched to.' });
+    expect(await change(different.id)).toMatchObject({
+      success: false, msg: `Node version (0.0.1) differs from local (${projectVersion()}); cannot switch.`,
+    });
+  } finally {
+    await setLang(original);
   }
 });
