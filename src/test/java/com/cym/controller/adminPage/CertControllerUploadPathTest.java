@@ -92,7 +92,7 @@ class CertControllerUploadPathTest {
 		cert.setDomain(domain);
 		cert.setPem(pem);
 		cert.setKey(key);
-		return controller.addOver(cert, null, null, null);
+		return controller.addOver(cert, null, null, null, null);
 	}
 
 	private JsonResult submit(String pem, String key) {
@@ -345,11 +345,11 @@ class CertControllerUploadPathTest {
 		Cert patch = new Cert();
 		patch.setId(previous.getId());
 		patch.setDomain("");
-		assertTrue(controller.addOver(patch, null, null, null).isSuccess());
+		assertTrue(controller.addOver(patch, null, null, null, null).isSuccess());
 		assertEquals("previous.example", saved.get(0).getDomain());
 		previous.setDomain("invalid_domain");
 		patch.setDomain(null);
-		rejected(controller.addOver(patch, null, null, null), "certStr.domainPathInvalid");
+		rejected(controller.addOver(patch, null, null, null, null), "certStr.domainPathInvalid");
 		assertEquals(1, saved.size());
 	}
 
@@ -388,7 +388,7 @@ class CertControllerUploadPathTest {
 		patch.setId(previous.getId());
 		String pem = ticket("stored.key");
 		patch.setPem(pem);
-		rejected(controller.addOver(patch, null, null, null), "certStr.error5");
+		rejected(controller.addOver(patch, null, null, null, null), "certStr.error5");
 		assertEquals("original", Files.readString(key));
 		assertTrue(tickets.isValid(pem));
 	}

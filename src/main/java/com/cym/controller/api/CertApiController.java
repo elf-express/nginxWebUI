@@ -1,6 +1,7 @@
 package com.cym.controller.api;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.noear.solon.annotation.Controller;
@@ -10,6 +11,7 @@ import org.noear.solon.annotation.Param;
 import org.noear.solon.core.handle.DownloadedFile;
 
 import com.cym.controller.adminPage.CertController;
+import com.cym.ext.CertView;
 import com.cym.model.Cert;
 import com.cym.model.CertCode;
 import com.cym.service.CertService;
@@ -40,7 +42,7 @@ public class CertApiController extends BaseController {
 	 * 
 	 */
 	@Mapping("getPage")
-	public JsonResult<Page<Cert>> getPage(@Param(defaultValue = "1") Integer current, //
+	public JsonResult<Page<CertView>> getPage(@Param(defaultValue = "1") Integer current, //
 			@Param(defaultValue = "10") Integer limit, //
 			String keywords) {
 		Page page = new Page();
@@ -48,12 +50,15 @@ public class CertApiController extends BaseController {
 		page.setLimit(limit);
 		page = certService.getPage(keywords, page);
 
+		List<CertView> records = new ArrayList<>();
 		for (Cert cert : (List<Cert>) page.getRecords()) {
 			if (cert.getMakeTime() != null && cert.getType() != 1) {
 				cert.setEndTime(cert.getMakeTime() + 90 * 24 * 60 * 60 * 1000l);
 			}
+			records.add(CertView.of(cert));
 		}
-		
+		page.setRecords(records);
+
 		return renderSuccess(page);
 	}
 

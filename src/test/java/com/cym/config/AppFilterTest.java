@@ -805,6 +805,118 @@ class AppFilterTest {
 		}
 	}
 
+	// ───────────── E-606：匯出／匯入限超管（遠端模式轉發前檢查） ─────────────
+
+	private com.cym.model.Remote exportRemote() {
+		com.cym.model.Remote remote = new com.cym.model.Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(1);
+		remote.setCreditKey("k");
+		return remote;
+	}
+
+	private FakeContext viewingRemoteNode(FakeContext ctx) {
+		return ctx.session("localType", "remote").session("remote", exportRemote());
+	}
+
+	/** 以有效 creditKey 通過登入與 CSRF、但 session 保留指定角色的 POST */
+	private FakeContext creditPost(String path, String key, Admin admin) {
+		FakeContext ctx = new FakeContext(path).method("POST").param("creditKey", key);
+		if (admin != null) {
+			Admin sessionAdmin = new Admin();
+			sessionAdmin.setId(admin.getId());
+			sessionAdmin.setName(admin.getName());
+			sessionAdmin.setType(admin.getType());
+			ctx.session("admin", sessionAdmin);
+		}
+		return ctx;
+	}
+
+	private void assertExportRejected(FakeContext ctx) throws Throwable {
+		assertEquals(0, run(ctx), ctx.path() + "：請求不應轉發");
+		assertTrue(ctx.getHandled(), ctx.path());
+		assertNull(ctx.redirectUrl(), ctx.path() + "：不應導向 noServer");
+		JSONObject body = JSONUtil.parseObj(ctx.outputText());
+		assertFalse(body.getBool("success"), ctx.path());
+		assertEquals("401", body.getStr("status"), ctx.path());
+		assertEquals(m.get("exportStr.noPermission"), body.getStr("msg"), ctx.path());
+	}
+
+	@Test
+	void normalizedPathCases() {
+		assertEquals("", AppFilter.normalizedPath(null));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/adminPage/Export/DataExport;x=1"));
+		assertEquals("/adminpage/export/dataimport", AppFilter.normalizedPath("/adminPage\\export\\dataImport"));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/adminPage/x/../export/./dataExport/"));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/../adminPage/export/dataExport"));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/adminPage/export/dataExport "));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/adminPage/export/dataExport\u0000"));
+		assertEquals("/", AppFilter.normalizedPath("/"));
+	}
+
+	@Test
+	void requiresLocalSuperAdminMatches() {
+		for (String path : new String[] { "/adminPage/export/dataExport", "/adminpage/export/dataimport",
+				"/ADMINPAGE/EXPORT/DATAIMPORT", "/adminPage/export/dataExport/", "/adminPage//export/dataImport",
+				"//adminPage/export/dataExport", "/adminPage/export/dataImport;x=1", "/adminPage/export/dataImport;",
+				"/adminPage/export/x/../dataExport", "/adminPage/./export/dataImport",
+				"/adminPage/export\\dataExport", "/adminPage/export/dataExport " }) {
+			assertTrue(AppFilter.requiresLocalSuperAdmin(path), path);
+		}
+		for (String path : new String[] { "/adminpage/export/logexport", "/adminpage/export/pagedata",
+				"/adminpage/export", "/adminpage/export/dataexportx", "/adminpage/export/dataimport/x" }) {
+			assertFalse(AppFilter.requiresLocalSuperAdmin(path), path);
+		}
+	}
+
+	@Test
+	void limitedRemoteExportIsRejectedBeforeForward() throws Throwable {
+		Admin limited = storedAdmin("limited-remote-export", 1);
+		assertExportRejected(viewingRemoteNode(loggedIn("/adminPage/export/dataExport", limited).method("GET")));
+		for (String path : new String[] { "/adminPage/export/dataImport;x=1", "/adminPage//export/dataImport",
+				"/adminPage/export/dataExport/", "/adminPage/Export/DataImport" }) {
+			assertExportRejected(viewingRemoteNode(loggedIn(path, limited)));
+		}
+	}
+
+	@Test
+	void limitedRemoteExportWithOwnCreditKeyIsRejected() throws Throwable {
+		Admin limited = storedAdmin("limited-remote-credit", 1);
+		String key = creditService.make(limited.getId());
+		assertExportRejected(viewingRemoteNode(
+				loggedIn("/adminPage/export/dataExport", limited).method("GET").param("creditKey", key)));
+		for (String path : new String[] { "/adminPage/export/dataImport;x=1", "/adminPage//export/dataImport",
+				"/adminPage/export/dataExport/", "/adminPage/Export/DataImport" }) {
+			assertExportRejected(viewingRemoteNode(creditPost(path, key, limited)));
+		}
+	}
+
+	@Test
+	void pageDataStaysLocalInRemoteMode() throws Throwable {
+		Admin root = storedAdmin("root-page-data", 0);
+		for (String path : new String[] { "/adminPage/export/pageData", "/adminPage/export/pageData/" }) {
+			FakeContext ctx = viewingRemoteNode(loggedIn(path, root).method("GET"));
+			assertEquals(1, run(ctx), path);
+			assertNull(ctx.redirectUrl(), path);
+		}
+		FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/Export/PageData;x=1", root));
+		assertEquals(1, run(ctx));
+		assertNull(ctx.redirectUrl());
+	}
+
+	@Test
+	void logExportStillForwards() throws Throwable {
+		Admin root = storedAdmin("root-log-export", 0);
+		assertForwarded(viewingRemoteNode(loggedIn("/adminPage/export/logExport", root)));
+	}
+
+	@Test
+	void superAdminRemoteExportStillForwards() throws Throwable {
+		Admin root = storedAdmin("root-remote-export", 0);
+		assertForwarded(viewingRemoteNode(loggedIn("/adminPage/export/dataExport", root)));
+	}
+
 	private FakeContext versionPage() throws Throwable {
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).session("isLogin", true);
 		assertEquals(1, run(ctx));

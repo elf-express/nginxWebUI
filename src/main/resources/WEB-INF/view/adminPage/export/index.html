@@ -24,6 +24,7 @@
 
 				<form action="${ctx}/adminPage/export/dataImport" enctype="multipart/form-data" target="uploadTarget" id="dataImport" method="post">
 					<div class="layui-form">
+						<#if admin.type == 0 || showAdmin == 'true'>
 						<div class="layui-inline">
 							<button type="button" id="dataExport" class="layui-btn layui-btn-sm" onclick="dExport()"><i class="layui-icon layui-icon-export"></i> ${exportStr.dExport}</button>
 						</div>
@@ -34,6 +35,11 @@
 								<input type="file" id="file" name="file" onchange="dImportOver()">
 							</div>
 						</div>
+						<#else>
+						<div class="layui-inline">
+							<p data-role="export-no-permission">${exportStr.noPermission}</p>
+						</div>
+						</#if>
 						
 						<div class="layui-inline">
 							<button type="button" id="logExport" class="layui-btn layui-btn-sm layui-btn-normal" onclick="lExport()"><i class="layui-icon layui-icon-export"></i> ${exportStr.lExport}</button>

@@ -6,7 +6,9 @@ import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -246,6 +248,13 @@ public class AppFilter implements Filter {
 				&& !lowerPath.equals("/adminpage/sso/code");
 	}
 
+	/** 匯出／匯入端點需要本機 super admin 判定（遠端模式下 controller 不會在主控端執行） */
+	static boolean requiresLocalSuperAdmin(String path) {
+		String normalized = normalizedPath(path);
+		return "/adminpage/export/dataexport".equals(normalized)
+				|| "/adminpage/export/dataimport".equals(normalized);
+	}
+
 	private boolean apiInterceptor(Context ctx) {
 		String token = ctx.header("token");
 		Admin admin = adminService.getByToken(token);
@@ -350,7 +359,24 @@ public class AppFilter implements Filter {
 				&& !ctx.path().toLowerCase().contains("adminPage/about".toLowerCase()) //
 				// 首頁儀表板只呈現本機節點，不轉發
 				&& !ctx.path().toLowerCase().contains("adminPage/dashboard".toLowerCase()) //
+				// 匯出頁的角色旗標只讀本機 session，不轉發
+				&& !"/adminpage/export/pagedata".equals(normalizedPath(ctx.path())) //
 		) {
+			// E-606：匯出／匯入在主控端轉發前先檢查，不能靠遠端節點的 controller 把關。
+			// 不看 isCredit：creditKey 是節點間的憑證，不代表操作者是超管。
+			if (requiresLocalSuperAdmin(ctx.path())) {
+				Admin sessionAdmin = (Admin) ctx.session("admin");
+				if (sessionAdmin == null || !Integer.valueOf(0).equals(sessionAdmin.getType())) {
+					JsonResult result = new JsonResult();
+					result.setSuccess(false);
+					result.setStatus("401");
+					result.setMsg(m.get("exportStr.noPermission"));
+					ctx.contentType("application/json;charset=utf-8");
+					ctx.output(JSONUtil.toJsonPrettyStr(result));
+					return false;
+				}
+			}
+
 			// 转发到远程服务器
 			Remote remote = (Remote) ctx.session("remote");
 			String url = buildUrl(ctxStr, ctx, remote);

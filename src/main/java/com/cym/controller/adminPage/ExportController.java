@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Date;
+import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -18,9 +19,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.ext.AsycPack;
+import com.cym.model.Admin;
 import com.cym.service.CertService;
 import com.cym.service.ConfService;
+import com.cym.service.RemoteService;
 import com.cym.utils.BaseController;
+import com.cym.utils.JsonResult;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
@@ -45,8 +49,21 @@ public class ExportController extends BaseController {
 		return modelAndView;
 	}
 
+	/** 匯出／匯入只給超管（type=0）；與 E-594 共用同一個判斷 */
+	static boolean isSuperAdmin(Admin admin) {
+		return RemoteService.isSuperAdmin(admin);
+	}
+
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		return renderSuccess(Map.of("superAdmin", isSuperAdmin(getAdmin())));
+	}
+
 	@Mapping("dataExport")
-	public DownloadedFile dataExport(Context context) {
+	public Object dataExport(Context context) {
+		if (!isSuperAdmin(getAdmin())) {
+			return renderError(m.get("exportStr.noPermission"));
+		}
 		AsycPack asycPack = confService.getAsycPack(new String[] { "all" });
 		
 		String json = JSONUtil.toJsonPrettyStr(asycPack);
@@ -58,6 +75,9 @@ public class ExportController extends BaseController {
 	
 	@Mapping("dataImport")
 	public Object dataImport(UploadedFile file, String format, Context context) throws IOException {
+		if (!isSuperAdmin(getAdmin())) {
+			return renderError(m.get("exportStr.noPermission"));
+		}
 		boolean jsonResponse = "json".equals(format);
 		if (!jsonResponse) {
 			context.contentType("text/html;charset=utf-8");

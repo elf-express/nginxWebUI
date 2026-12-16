@@ -647,6 +647,7 @@
 	<div class="layui-form" id="certWindowDiv" style="padding: 15px; display: none">
 		<form id="certAddForm">
 			<input type="hidden" name="id" id="certHidId">
+			<input type="hidden" name="cloneFrom" id="certCloneFrom">
 
 			<div class="layui-form-item">
 				<label class="layui-form-label">${certStr.domain}</label>
@@ -704,7 +705,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">Ali_Secret</label>
 						<div class="layui-input-block">
-							<input type="text" name="aliSecret" id="aliSecret" class="layui-input">
+							<input type="password" name="aliSecret" id="aliSecret" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -719,7 +720,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">DP_Key</label>
 						<div class="layui-input-block">
-							<input type="text" name="dpKey" id="dpKey" class="layui-input">
+							<input type="password" name="dpKey" id="dpKey" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -734,7 +735,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">Tencent_SecretKey</label>
 						<div class="layui-input-block">
-							<input type="text" name="tencentSecretKey" id="tencentSecretKey" class="layui-input">
+							<input type="password" name="tencentSecretKey" id="tencentSecretKey" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -749,7 +750,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">aws_secret_access_key</label>
 						<div class="layui-input-block">
-							<input type="text" name="awsSecretAccessKey" id="awsSecretAccessKey" class="layui-input">
+							<input type="password" name="awsSecretAccessKey" id="awsSecretAccessKey" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -764,7 +765,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">CF_Key</label>
 						<div class="layui-input-block">
-							<input type="text" name="cfKey" id="cfKey" class="layui-input">
+							<input type="password" name="cfKey" id="cfKey" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -773,7 +774,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">CF_Token</label>
 						<div class="layui-input-block">
-							<input type="text" name="cfToken" id="cft" class="layui-input">
+							<input type="password" name="cfToken" id="cft" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 					<div class="layui-form-item">
@@ -800,7 +801,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">GD_Secret</label>
 						<div class="layui-input-block">
-							<input type="text" name="gdSecret" id="gdSecret" class="layui-input">
+							<input type="password" name="gdSecret" id="gdSecret" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -809,7 +810,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">IPv64_Token</label>
 						<div class="layui-input-block">
-							<input type="text" name="ipv64Token" id="ipv64Token" class="layui-input">
+							<input type="password" name="ipv64Token" id="ipv64Token" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 				</div>
@@ -824,7 +825,7 @@
 					<div class="layui-form-item">
 						<label class="layui-form-label">HW_Password</label>
 						<div class="layui-input-block">
-							<input type="text" name="hwPassword" id="hwPassword" class="layui-input">
+							<input type="password" name="hwPassword" id="hwPassword" class="layui-input" autocomplete="new-password">
 						</div>
 					</div>
 					<div class="layui-form-item">

@@ -93,6 +93,40 @@ $(function() {
 	});	
 })
 
+// E-606：金鑰輸入框只顯示「是否已設定」旗標，不再顯示明文；空白代表保留原值。
+var secretFieldIds = {
+	aliKey: 'aliKey', aliSecret: 'aliSecret', dpId: 'dpId', dpKey: 'dpKey',
+	tencentSecretId: 'tencentSecretId', tencentSecretKey: 'tencentSecretKey',
+	cfEmail: 'cfEmail', cfKey: 'cfKey', cfToken: 'cft', gdKey: 'gdKey', gdSecret: 'gdSecret',
+	hwUsername: 'hwUsername', hwPassword: 'hwPassword', hwDomainName: 'hwDomainName',
+	awsAccessKeyId: 'awsAccessKeyId', awsSecretAccessKey: 'awsSecretAccessKey',
+	ipv64Token: 'ipv64Token'
+};
+var originalPlaceholder = {
+	hwUsername: 'hw_xxxxxxxxxxxxxxx_xx',
+	hwDomainName: 'hw_xxxxxxxxxxxxxxx_xx'
+};
+var secretSetFlags = {};
+
+function resetSecretFields() {
+	for (var field in secretFieldIds) {
+		secretSetFlags[field] = false;
+		$('#' + secretFieldIds[field]).val('').attr('placeholder', originalPlaceholder[field] || '');
+	}
+}
+
+function applySecretSetFlags(cert) {
+	for (var field in secretFieldIds) {
+		var set = cert[field + 'Set'] === true;
+		secretSetFlags[field] = set;
+		$('#' + secretFieldIds[field]).attr('placeholder', set ? certStr.secretSet : (originalPlaceholder[field] || ''));
+	}
+}
+
+function missingSecret(field) {
+	return $('#' + secretFieldIds[field]).val() === '' && !secretSetFlags[field];
+}
+
 function search() {
 	$("input[name='curr']").val(1);
 	$("#searchForm").submit();
@@ -135,28 +169,11 @@ function add() {
 	$("#type option:first").prop("selected", true);
 	$("#dnsType option:first").prop("selected", true);
 	$("#encryption option:first").prop("selected", true);
-	$("#aliKey").val("");
-	$("#aliSecret").val("");
-	$("#dpId").val("");
-	$("#dpKey").val("");
-	$("#tencentSecretId").val("");
-	$("#tencentSecretKey").val("");
-	$("#awsAccessKeyId").val("");
-	$("#awsSecretAccessKey").val("");
-	$("#cfEmail").val("");
-	$("#cfKey").val("");
-	
-	$("#cft").val("");
+
+	resetSecretFields();
+	$("#cloneFrom").val("");
 	$("#cfAccountId").val("");
 	$("#cfZoneId").val("");	
-		
-	$("#gdKey").val("");
-	$("#gdSecret").val("");
-	$("#ipv64Token").val("");
-	
-	$("#hwUsername").val("");
-	$("#hwPassword").val("");
-	$("#hwDomainName").val("");
 
 	$("#pem").val("");
 	$("#key").val("");
@@ -197,32 +214,17 @@ function edit(id, clone) {
 
 				var cert = data.obj;
 
+				$("#cloneFrom").val(clone ? id : "");
+
 				$("#domain").val(cert.domain);
 				$("#type").val(cert.type);
 				$("#dnsType").val(cert.dnsType != null ? cert.dnsType : 'ali');
 				$("#encryption").val(cert.encryption != null ? cert.encryption : 'RSA');
-				$("#aliKey").val(cert.aliKey);
-				$("#aliSecret").val(cert.aliSecret);
-				$("#dpId").val(cert.dpId);
-				$("#dpKey").val(cert.dpKey);
-				$("#tencentSecretId").val(cert.tencentSecretId);
-				$("#tencentSecretKey").val(cert.tencentSecretKey);
-				$("#awsAccessKeyId").val(cert.awsAccessKeyId);
-				$("#awsSecretAccessKey").val(cert.awsSecretAccessKey);
-				$("#cfEmail").val(cert.cfEmail);
-				$("#cfKey").val(cert.cfKey);
-				
-				$("#cft").val(cert.cfToken);
+
+				resetSecretFields();
+				applySecretSetFlags(cert);
 				$("#cfAccountId").val(cert.cfAccountId);
 				$("#cfZoneId").val(cert.cfZoneId);	
-
-				$("#gdKey").val(cert.gdKey);
-				$("#gdSecret").val(cert.gdSecret);
-				$("#ipv64Token").val(cert.ipv64Token);
-				
-				$("#hwUsername").val(cert.hwUsername);
-				$("#hwPassword").val(cert.hwPassword);
-				$("#hwDomainName").val(cert.hwDomainName);
 
 				if (!clone) {
 					$("#domain").attr("disabled", true);
@@ -303,51 +305,51 @@ function addOver() {
 
 	if ($("#type").val() == 0) {
 		if ($("#dnsType").val() == 'ali') {
-			if ($("#aliKey").val() == '' || $("#aliSecret").val() == '') {
+			if (missingSecret('aliKey') || missingSecret('aliSecret')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		if ($("#dnsType").val() == 'dp') {
-			if ($("#dpId").val() == '' || $("#dpKey").val() == '') {
+			if (missingSecret('dpId') || missingSecret('dpKey')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		if ($("#dnsType").val() == 'cf') {
-			if ($("#cfEmail").val() == '' || $("#cfKey").val() == '') {
+			if (missingSecret('cfEmail') || missingSecret('cfKey')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		
 		if ($("#dnsType").val() == 'cfToken') {
-			if ($("#cft").val() == '') {
+			if (missingSecret('cfToken')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 				
 		if ($("#dnsType").val() == 'gd') {
-			if ($("#gdKey").val() == '' || $("#gdSecret").val() == '') {
+			if (missingSecret('gdKey') || missingSecret('gdSecret')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		if ($("#dnsType").val() == 'hw') {
-			if ($("#hwUsername").val() == '' || $("#hwPassword").val() == '' || $("#hwDomainName").val() == '') {
+			if (missingSecret('hwUsername') || missingSecret('hwPassword') || missingSecret('hwDomainName')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		if ($("#dnsType").val() == 'aws') {
-			if ($("#awsAccessKeyId").val() == '' || $("#awsSecretAccessKey").val() == '') {
+			if (missingSecret('awsAccessKeyId') || missingSecret('awsSecretAccessKey')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}
 		}
 		if ($("#dnsType").val() == 'ipv64') {
-			if ($("#ipv64Token").val() == '') {
+			if (missingSecret('ipv64Token')) {
 				layer.msg(commonStr.IncompleteEntry);
 				return;
 			}

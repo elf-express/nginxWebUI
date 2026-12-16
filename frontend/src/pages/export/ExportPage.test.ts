@@ -1,24 +1,55 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Modal, message } from 'ant-design-vue'
 import FilePickButton from '../../shared/components/FilePickButton.vue'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import { importData } from './api'
+import { fetchPageData, importData } from './api'
 import ExportPage from './ExportPage.vue'
 
-vi.mock('./api', () => ({ importData: vi.fn(), exportDataUrl: '/data', exportLogUrl: '/log' }))
+vi.mock('./api', () => ({
+  importData: vi.fn(),
+  fetchPageData: vi.fn(),
+  exportDataUrl: '/data',
+  exportLogUrl: '/log',
+}))
+
+const { notifyError } = vi.hoisted(() => ({ notifyError: vi.fn() }))
+vi.mock('../../shared/notify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../shared/notify')>()
+  return {
+    ...actual,
+    notifyError: (err: unknown, fallbackKey?: string) => {
+      notifyError(err)
+      return actual.notifyError(err, fallbackKey)
+    },
+  }
+})
 
 const file = new File(['{}'], 'test.json')
 const mountPage = () => mount(ExportPage)
 let page: ReturnType<typeof mountPage>
 
-beforeEach(() => {
-  setMessages({ 'exportStr.confirm': 'Import?', 'exportStr.importSuccess': 'Done', 'exportStr.selectFile': 'Pick a file' })
+function findButton(text: string) {
+  return page.findAll('button').find((button) => button.text().includes(text))
+}
+
+beforeEach(async () => {
+  setMessages({
+    'exportStr.confirm': 'Import?',
+    'exportStr.importSuccess': 'Done',
+    'exportStr.selectFile': 'Pick a file',
+    'exportStr.dExport': 'Export data',
+    'exportStr.dImport': 'Import data',
+    'exportStr.lExport': 'Export log',
+    'exportStr.noPermission': 'No permission',
+  })
+  vi.mocked(fetchPageData).mockResolvedValue({ superAdmin: true })
   vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
   for (const key of ['success', 'warning', 'error'] as const) vi.spyOn(message, key).mockImplementation(vi.fn())
   page = mountPage()
+  await flushPromises()
 })
 
 afterEach(() => {
@@ -74,4 +105,40 @@ it('import button disabled while uploading', async () => {
   resolve()
   await pending
   expect(button.element.disabled).toBe(false)
+})
+
+it('restricted admin sees notice instead of data buttons', async () => {
+  page.unmount()
+  vi.mocked(fetchPageData).mockResolvedValueOnce({ superAdmin: false })
+  page = mountPage()
+  await flushPromises()
+  expect(findButton('Export data')).toBeUndefined()
+  expect(findButton('Import data')).toBeUndefined()
+  const notice = page.find('[data-role="export-no-permission"]')
+  expect(notice.exists()).toBe(true)
+  expect(notice.text()).toBe('No permission')
+  expect(findButton('Export log')).toBeDefined()
+})
+
+it('page data failure notifies and hides data buttons', async () => {
+  page.unmount()
+  vi.mocked(fetchPageData).mockRejectedValueOnce(new ApiError('x'))
+  page = mountPage()
+  await flushPromises()
+  expect(notifyError).toHaveBeenCalledOnce()
+  expect(findButton('Export data')).toBeUndefined()
+  expect(findButton('Import data')).toBeUndefined()
+  expect(page.find('[data-role="export-no-permission"]').exists()).toBe(false)
+  expect(findButton('Export log')).toBeDefined()
+})
+
+it('nothing shown before page data resolves', async () => {
+  page.unmount()
+  vi.mocked(fetchPageData).mockReturnValueOnce(new Promise(() => {}))
+  page = mountPage()
+  await flushPromises()
+  expect(findButton('Export data')).toBeUndefined()
+  expect(findButton('Import data')).toBeUndefined()
+  expect(page.find('[data-role="export-no-permission"]').exists()).toBe(false)
+  expect(findButton('Export log')).toBeDefined()
 })
