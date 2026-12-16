@@ -140,3 +140,12 @@ it('deleted upstream stays blank and a replacement can be selected', async () =>
   expect(page.text()).toContain('<img src=x>')
   expect(page.find('img').exists()).toBe(false)
 })
+
+it('exposes boolean switch state while keeping numeric enable flags', async () => {
+  const { page, rows } = editor()
+  const toggle = page.get('button[role=switch]')
+  expect(toggle.attributes('aria-checked')).toBe('true')
+  await toggle.trigger('click')
+  expect(rows.value[0].enable).toBe(0)
+  expect(toggle.attributes('aria-checked')).toBe('false')
+})

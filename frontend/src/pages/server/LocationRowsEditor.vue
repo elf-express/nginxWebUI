@@ -44,7 +44,7 @@ const upstreams = computed(() => props.upstreamList.length
       <tbody>
         <tr v-for="(row, index) in rows" :key="row.key" data-location-row>
           <td>
-            <Switch v-model:checked="row.enable" :checked-value="1" :un-checked-value="0" :aria-label="t('serverStr.status')" />
+            <Switch :checked="row.enable === 1" @update:checked="row.enable = $event ? 1 : 0" :aria-label="t('serverStr.status')" />
           </td>
           <td><Input v-model:value="row.path" :aria-label="t('serverStr.listenPath')" /></td>
           <td><Select v-select-label v-model:value="row.type" :options="types" :aria-label="t('serverStr.proxyType')" /></td>
