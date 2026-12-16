@@ -76,6 +76,7 @@ class StreamControllerBlockErrorTest {
 		Map<String, Object> obj = (Map<String, Object>) r.getObj();
 		assertEquals(1, ((Number) obj.get("line")).intValue());
 		assertEquals(10, ((Number) obj.get("column")).intValue());
+		assertEquals(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), 1, 10), r.getMsg());
 	}
 
 	@Test
