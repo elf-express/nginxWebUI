@@ -61,7 +61,7 @@
 		<li class="layui-nav-item" style="line-height:normal;">
 			<#if hasNewVersion == 1 && newVersion != null>
 				<div style="display:flex;align-items:center;height:60px;">
-					<button type="button" class="header-link-btn" data-version="${(newVersion.version!'')?html}" data-url="${(newVersion.url!'')?html}" onclick="showUpdate(this.dataset.version, this.dataset.url)" style="font-weight: bold;color: red;">${commonStr.newVersion} ${(newVersion.version!'')?html}</button>
+					<a class="header-link-btn" href="${(newVersion.url!'')?html}" target="_blank" rel="noopener noreferrer" style="font-weight: bold;color: red;">${commonStr.newVersion} ${(newVersion.version!'')?html} ${commonStr.goDownload}</a>
 				</div>
 			</#if>
 		</li>

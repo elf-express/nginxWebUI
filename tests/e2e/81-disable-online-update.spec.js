@@ -207,3 +207,136 @@ test('admin pages render without a release check', async ({ page }) => {
     await expect(page.locator(heading).first()).toBeVisible();
   }
 });
+
+test.describe('release download', () => {
+  const url = 'https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9';
+  let page, messages, lang;
+  test.beforeAll(async ({ browser }) => {
+    page = await browser.newPage({ baseURL: BASE_URL });
+    await login(page);
+    ({ messages, lang } = await dictionary(page));
+    await page.context().route('https://github.com/**', route => route.fulfill({ body: 'offline' }));
+  });
+  test.afterAll(async () => {
+    try {
+      if (lang) await setLang(page, lang);
+    } finally {
+      await page.close();
+    }
+  });
+  test.afterEach(async () => {
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  async function capture(name) {
+    if (process.env.E604_SCREENSHOTS) {
+      await page.screenshot({ path: '.superpowers/sdd/e604-' + name + '.png' });
+    }
+  }
+
+  async function render({ compact = false, legacy = false, seed = true } = {}) {
+    await page.setViewportSize({ width: compact ? 390 : 1600, height: 900 });
+    if (seed) {
+      await page.route('**/adminPage/server', async route => {
+        const response = await route.fetch();
+        let body = (await response.text()).replace(/<div id="adminShellSeed"[^>]*>/,
+          `$&<span data-shell-update data-version="9.9.9" data-url="${url}"></span>`);
+        if (legacy) {
+          // 由實際模板代入測試資料，避免寫死預期的連結而掩蓋回歸。
+          const template = fs.readFileSync('src/main/resources/WEB-INF/view/adminPage/header.html', 'utf8');
+          const link = template.match(/<#if hasNewVersion[^>]*>([\s\S]*?)<\/#if>/)[1]
+            .replaceAll("${(newVersion.url!'')?html}", url)
+            .replaceAll("${(newVersion.version!'')?html}", '9.9.9')
+            .replaceAll('${commonStr.newVersion}', messages['commonStr.newVersion'])
+            .replaceAll('${commonStr.goDownload}', messages['commonStr.goDownload']);
+          body = body.replace(/(<li class="layui-nav-item" style="line-height:normal;">)\s*<\/li>/, '$1' + link + '</li>');
+        }
+        await route.fulfill({ response, body });
+      });
+    }
+    if (legacy) {
+      await page.route('**/js/spa/adminShell.js*', route =>
+        route.fulfill({ status: 200, contentType: 'application/javascript', body: 'throw new Error("shell boom")' }));
+      const failed = page.waitForEvent('console', m => m.type() === 'error' && /shell boom/.test(m.text()));
+      await page.goto('/adminPage/server');
+      await failed;
+      await expect(page.locator('.layui-header')).toBeVisible();
+      await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
+    } else {
+      await page.goto('/adminPage/server');
+      await expect(page.locator('#adminShellApp header')).toBeVisible();
+    }
+  }
+
+  async function checkLink(link) {
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', url);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(link).toHaveText(messages['commonStr.newVersion'] + ' 9.9.9 ' + messages['commonStr.goDownload']);
+  }
+
+  async function opensOnce(activate) {
+    const posts = [], popups = [];
+    const onRequest = req => {
+      if (req.method() === 'POST' && req.url().includes('/adminPage/')) posts.push(req.url());
+    };
+    const onPopup = popup => popups.push(popup);
+    page.on('request', onRequest);
+    page.on('popup', onPopup);
+    try {
+      const [popup] = await Promise.all([page.waitForEvent('popup'), activate()]);
+      await popup.waitForLoadState();
+      expect(popup.url()).toBe(url);
+      expect(popups).toHaveLength(1);
+      expect(posts).toEqual([]);
+    } finally {
+      page.off('request', onRequest);
+      page.off('popup', onPopup);
+      for (const tab of popups) await tab.close();
+    }
+  }
+
+  test('vue shell shows release link', async () => {
+    await render();
+    const link = page.locator('#adminShellApp header a[data-shell-update-link]');
+    await checkLink(link);
+    await capture('wide');
+    await opensOnce(() => link.click());
+  });
+
+  test('compact shell menu shows release link', async () => {
+    await render({ compact: true });
+    const more = page.getByRole('button', { name: messages['shellStr.more'], exact: true });
+    const link = page.locator('.shell-more-dropdown a[data-shell-update-link]');
+    await more.click();
+    await checkLink(link);
+    await capture('compact');
+    await opensOnce(() => page.locator('.shell-more-dropdown li').filter({ has: page.locator('a[data-shell-update-link]') }).click({ position: { x: 3, y: 8 } }));
+    await expect(link).toBeHidden();
+    await more.click();
+    await checkLink(link);
+    await opensOnce(() => link.press('Enter'));
+    await expect(link).toBeHidden();
+  });
+
+  test('legacy header shows release link after shell fallback', async () => {
+    await render({ legacy: true });
+    await checkLink(page.locator('.layui-header a.header-link-btn'));
+    await capture('legacy');
+  });
+
+  test('no auto update functions remain', async () => {
+    for (const legacy of [false, true]) {
+      await render({ legacy, seed: false });
+      expect(await page.evaluate(() => [typeof window.showUpdate, typeof window.autoUpdate])).toEqual(['undefined', 'undefined']);
+      await expect(page.locator('[onclick*="showUpdate"], [data-update-action], [data-shell-update-link]')).toHaveCount(0);
+      if (!legacy) await capture('normal');
+    }
+  });
+
+  test('english download text has no CJK', async () => {
+    await setLang(page, 'en_US');
+    expect((await dictionary(page)).messages['commonStr.goDownload']).toBe('Download');
+  });
+});
