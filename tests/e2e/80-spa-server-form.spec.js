@@ -1,3 +1,4 @@
+const { randomBytes } = require('node:crypto');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
 const path = require('node:path');
@@ -630,7 +631,7 @@ test('option labels literal', async ({ page }) => {
   const poolId = await pool(page);
   const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-literal.test', pem: '/e549.pem', key: '/e549.key' });
   cleanup.push(['cert', cert.id]);
-  await post(page, 'password/addOver', { name: 'e549-literal', pass: 'e549-hidden' });
+  await post(page, 'password/addOver', { name: 'e549-literal', pass: randomBytes(16).toString('hex') });
   const password = (await data(page)).passwordList.find(item => item.name === 'e549-literal');
   cleanup.push(['password', password.id]);
   // saveBlock 和 addOver 拒絕含 HTML 的名稱，PasswordController 會移除角括號和空白。

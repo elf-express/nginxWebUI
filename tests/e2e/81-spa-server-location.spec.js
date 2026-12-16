@@ -1,3 +1,4 @@
+const { randomBytes } = require('node:crypto');
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const url = '/adminPage/server';
@@ -24,7 +25,7 @@ test.afterEach(async ({ page }) => {
   for (const [path, id] of cleanup.reverse()) await post(page, path + '/del', { id });
 });
 let tokenApi, apiAdminId, adminSession;
-const apiUser = { name: 'e549-api598', pass: 'E598-api-pass' };
+const apiUser = { name: 'e549-api598', pass: randomBytes(16).toString('hex') };
 
 test.beforeAll(async () => {
   const encode = value => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');

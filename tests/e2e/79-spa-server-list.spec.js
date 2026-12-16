@@ -1,3 +1,4 @@
+const { randomBytes } = require('node:crypto');
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -61,7 +62,8 @@ test('api pageData shape', async ({ page }) => {
   await save(page, 'e549-tcp.test', { proxyType: 1, proxyUpstreamId: tcp, listen: '18882' });
   const cert = await post(page, 'cert/addOver', { domain: 'e549.test', type: 1, pem: '/e549.pem', key: '/e549.key' });
   cleanup.push(['cert', cert.id]);
-  await post(page, 'password/addOver', { name: 'e549-user', pass: 'e549-hidden' });
+  const pass = randomBytes(16).toString('hex');
+  await post(page, 'password/addOver', { name: 'e549-user', pass });
   const obj = await data(page, 'e549-');
   expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','upstreamList','upstreamTcpList']);
   const password = obj.passwordList.find(p => p.name === 'e549-user');
@@ -72,11 +74,12 @@ test('api pageData shape', async ({ page }) => {
   expect(row.locationCount).toBe(3);
   expect(row.descr).toBe('第一行\n  第二行');
   expect(obj.records.find(r => r.proxyType === 1).upstreamName).toBe('e549-stream');
-  expect(JSON.stringify(obj)).not.toMatch(/e549\.pem|e549\.key|e549-hidden/);
+  expect(JSON.stringify(obj)).not.toMatch(/e549\.pem|e549\.key/);
+  expect(JSON.stringify(obj).includes(pass)).toBe(false);
 });
 
 let tokenApi, apiAdminId, adminSession;
-const apiUser = { name: 'e549-api', pass: 'E549-api-pass' };
+const apiUser = { name: 'e549-api', pass: randomBytes(16).toString('hex') };
 const tokenPost = async (path, form) => (await tokenApi.post(path, { form })).json();
 
 test.beforeAll(async () => {
@@ -253,7 +256,7 @@ test('remote node without pageData shows reload', async ({ page }) => {
   const descr = 'e549-remote-' + stub.port;
   let id;
   try {
-    await post(page, 'remote/addOver', { protocol: 'http', name: 'stub-user', pass: 'stub-password',
+    await post(page, 'remote/addOver', { protocol: 'http', name: 'stub-user', pass: randomBytes(16).toString('hex'),
       ip: stub.host, port: String(stub.port), code: TEST_CAPTCHA, descr });
     const nodes = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = nodes.find(node => node.descr === descr).id;
