@@ -1,5 +1,7 @@
 package com.cym.controller.adminPage;
 
+import static com.cym.utils.MessageArgs.fillArgs;
+
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -351,7 +353,7 @@ public class RemoteController extends BaseController {
 				continue;
 			}
 			Tree tree = new Tree();
-			tree.setName(remote.getIp() + "【" + remote.getDescr() + "】");
+			tree.setName(fillArgs(m.get("remoteStr.nodeLabel"), remote.getIp(), StrUtil.nullToEmpty(remote.getDescr())));
 			tree.setValue(remote.getId());
 
 			treeList.add(tree);
@@ -452,10 +454,14 @@ public class RemoteController extends BaseController {
 		if (remoteFrom != null && !remoteService.canAccess(admin, remoteFrom)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
+		Map<String, Remote> authorized = new HashMap<>();
 		for (String remoteToId : remoteId) {
-			if (!remoteToId.equals("local") && !remoteToId.equals("本地") && !remoteService.canAccess(admin, sqlHelper.findById(remoteToId, Remote.class))) {
+			if (remoteToId.equals("local") || remoteToId.equals("本地")) continue;
+			Remote target = sqlHelper.findById(remoteToId, Remote.class);
+			if (!remoteService.canAccess(admin, target)) {
 				return renderError(m.get("remoteStr.noPermission"));
 			}
+			authorized.put(remoteToId, target);
 		}
 
 		String json;
@@ -472,28 +478,54 @@ public class RemoteController extends BaseController {
 
 		String adminName = admin.getName();
 
+		List<Map<String, Object>> failed = new ArrayList<>();
+		List<String> addresses = new ArrayList<>();
 		for (String remoteToId : remoteId) {
 			if (remoteToId.equals("local") || remoteToId.equals("本地")) {
 				setAsycPack(json, adminName);
-			} else {
-				Remote remoteTo = sqlHelper.findById(remoteToId, Remote.class);
-				try {
-					String version = HttpUtil.get(remoteTo.getProtocol() + "://" + remoteTo.getIp() + ":" + remoteTo.getPort() + "/adminPage/remote/version?creditKey=" + remoteTo.getCreditKey(),
-							1000);
-					if (StrUtil.isNotEmpty(version)) {
-						// 在线
-						Map<String, Object> map = new HashMap<>();
-						map.put("json", json);
-						HttpUtil.post(remoteTo.getProtocol() + "://" + remoteTo.getIp() + ":" + remoteTo.getPort() + "/adminPage/remote/setAsycPack?creditKey=" + remoteTo.getCreditKey()
-								+ "&adminName=" + adminName, map);
-					}
-				} catch (Exception e) {
-					logger.error(e.getMessage(), e);
-				}
+				continue;
 			}
 
+			// Targets can be deleted or moved while the source or earlier targets are busy.
+			Remote current = sqlHelper.findById(remoteToId, Remote.class);
+			boolean accessible = current != null && remoteService.canAccess(admin, current);
+			if (accessible && pushAsycPack(current, json, adminName)) continue;
+
+			Remote target = accessible ? current : authorized.get(remoteToId);
+			Map<String, Object> node = new LinkedHashMap<>();
+			node.put("id", target.getId());
+			node.put("ip", target.getIp());
+			node.put("port", target.getPort());
+			node.put("descr", target.getDescr());
+			failed.add(node);
+			// The legacy alert renders HTML. Keep aliases out and escape stored addresses.
+			addresses.add(HtmlUtil.escape(target.getIp() + ":" + target.getPort()));
 		}
-		return renderSuccess();
+		if (failed.isEmpty()) return renderSuccess();
+
+		JsonResult result = renderError(fillArgs(m.get("remoteStr.asycPartialFail"), String.join(", ", addresses)));
+		result.setObj(Map.of("failed", failed));
+		return result;
+	}
+
+	boolean pushAsycPack(Remote remoteTo, String json, String adminName) {
+		String base = remoteTo.getProtocol() + "://" + remoteTo.getIp() + ":" + remoteTo.getPort() + "/adminPage/remote/";
+		String query = "?creditKey=" + remoteTo.getCreditKey();
+		try {
+			if (StrUtil.isEmpty(HttpUtil.get(base + "version" + query, 1000))) return false;
+
+			Map<String, Object> form = new HashMap<>();
+			form.put("json", json);
+			String url = base + "setAsycPack" + query + "&adminName=" + adminName;
+			try (HttpResponse response = HttpRequest.post(url).form(form).execute()) {
+				if (!response.isOk()) return false;
+				String body = response.body();
+				return JSONUtil.isTypeJSONObject(body) && Boolean.TRUE.equals(JSONUtil.parseObj(body).get("success"));
+			}
+		} catch (Exception e) {
+			logger.warn("Sync to node {} failed ({})", remoteTo.getId(), e.getClass().getSimpleName());
+			return false;
+		}
 	}
 
 	@Mapping("getAsycPack")
