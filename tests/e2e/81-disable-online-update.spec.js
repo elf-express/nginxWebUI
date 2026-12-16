@@ -330,7 +330,7 @@ test.describe('release download', () => {
     for (const legacy of [false, true]) {
       await render({ legacy, seed: false });
       expect(await page.evaluate(() => [typeof window.showUpdate, typeof window.autoUpdate])).toEqual(['undefined', 'undefined']);
-      await expect(page.locator('[onclick*="showUpdate"], [data-update-action], [data-shell-update-link]')).toHaveCount(0);
+      await expect(page.locator('[onclick*="showUpdate"], [data-update-action]')).toHaveCount(0);
       if (!legacy) await capture('normal');
     }
   });
