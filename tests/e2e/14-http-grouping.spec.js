@@ -6,59 +6,57 @@ test.describe('HTTP 參數分組顯示', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/http');
-    await page.waitForSelector('.layui-collapse');
+    await page.waitForSelector('.ant-collapse');
   });
 
   test('頁面使用可折疊分組佈局', async ({ page }) => {
-    const collapse = page.locator('.layui-collapse');
+    const collapse = page.locator('.ant-collapse');
     await expect(collapse).toBeVisible();
 
     // 應有多個分組
-    const groups = page.locator('.layui-colla-item');
+    const groups = page.locator('.ant-collapse-item');
     const count = await groups.count();
     expect(count).toBeGreaterThanOrEqual(2);
   });
 
   test('每個分組標題有參數數量 badge', async ({ page }) => {
-    // 每個 colla-title 應有 layui-badge（灰色數字 badge）
-    const badges = page.locator('.layui-colla-title .layui-badge.layui-bg-gray');
+    const badges = page.locator('.ant-collapse-header .group-count');
     const count = await badges.count();
     expect(count).toBeGreaterThanOrEqual(2);
   });
 
   test('gzip 分組包含 gzip 相關參數', async ({ page }) => {
-    const content = await page.content();
+    const content = await page.locator('.ant-collapse-item')
+      .filter({ has: page.getByText('gzip_min_length', { exact: true }) })
+      .locator('[data-http-id] td:first-child .literal').allTextContents();
     expect(content).toContain('gzip');
     expect(content).toContain('gzip_min_length');
     expect(content).toContain('gzip_types');
   });
 
   test('安全 Headers 分組包含 add_header 參數', async ({ page }) => {
-    const content = await page.content();
+    const values = await page.locator('.ant-collapse-item')
+      .filter({ has: page.getByText(/^X-Frame-Options /) })
+      .locator('[data-http-id]').filter({ has: page.getByText('add_header', { exact: true }) })
+      .locator('td:nth-child(2) .literal').allTextContents();
+    const content = values.map(value => value.split(' ')[0]);
     expect(content).toContain('X-Frame-Options');
     expect(content).toContain('X-Content-Type-Options');
   });
 
   test('分組可折疊/展開', async ({ page }) => {
-    // 點擊第一個分組標題來折疊
-    const firstTitle = page.locator('.layui-colla-title').first();
-    await firstTitle.click();
-    await page.waitForTimeout(500);
-
-    // 第一個 content 應被折疊（失去 layui-show class）
-    const firstContent = page.locator('.layui-colla-content').first();
-    const hasShow = await firstContent.evaluate(el => el.classList.contains('layui-show'));
-    expect(hasShow).toBe(false);
-
-    // 再次點擊展開
-    await firstTitle.click();
-    await page.waitForTimeout(500);
-    const hasShowAfter = await firstContent.evaluate(el => el.classList.contains('layui-show'));
-    expect(hasShowAfter).toBe(true);
+    const first = page.locator('.ant-collapse-item').first();
+    const title = first.locator('.ant-collapse-header');
+    const table = first.locator('table').first();
+    await expect(table).toBeVisible();
+    await title.click();
+    await expect(table).toBeHidden();
+    await title.click();
+    await expect(table).toBeVisible();
   });
 
   test('每個分組內有獨立的表格', async ({ page }) => {
-    const tables = page.locator('.layui-colla-content table.layui-table');
+    const tables = page.locator('.ant-collapse-content table');
     const count = await tables.count();
     expect(count).toBeGreaterThanOrEqual(2);
   });

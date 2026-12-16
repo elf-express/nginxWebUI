@@ -49,6 +49,7 @@ export default defineConfig({
         server: fileURLToPath(new URL('./src/pages/server/main.ts', import.meta.url)),
         upstream: fileURLToPath(new URL('./src/pages/upstream/main.ts', import.meta.url)),
         stream: fileURLToPath(new URL('./src/pages/stream/main.ts', import.meta.url)),
+        http: fileURLToPath(new URL('./src/pages/http/main.ts', import.meta.url)),
         adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),
       },
       output: {

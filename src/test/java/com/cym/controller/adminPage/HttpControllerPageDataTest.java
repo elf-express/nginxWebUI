@@ -155,7 +155,7 @@ class HttpControllerPageDataTest {
 		add("tpl");
 		add("gzip");
 		add("gzip");
-		var legacy = (List<HttpGroupExt>) controller.index(new ModelAndView()).model().get("groupList");
+		var legacy = (List<HttpGroupExt>) controller.index(new ModelAndView(), "1").model().get("groupList");
 		var groups = rows("groups");
 		assertEquals(legacy.size(), groups.size());
 		for (int i = 0; i < legacy.size(); i++) {

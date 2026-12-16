@@ -63,11 +63,9 @@ function watchRequests(page) {
 }
 
 async function httpIds(page, names) {
-  await page.goto('/adminPage/http');
-  await page.waitForSelector('table');
-  return page.evaluate((wanted) => Array.from(document.querySelectorAll('tr'))
-    .filter((tr) => { const cell = tr.querySelectorAll('td')[1]; return cell && wanted.includes(cell.textContent.trim()); })
-    .map((tr) => tr.querySelector('input[name="ids"]').value), names);
+  const data = await (await page.request.get('/adminPage/http/pageData')).json();
+  expect(data.success).toBe(true);
+  return data.obj.groups.flatMap(g => g.items).filter(item => names.includes(item.name)).map(item => item.id);
 }
 
 async function deleteHttpRows(page, names) {

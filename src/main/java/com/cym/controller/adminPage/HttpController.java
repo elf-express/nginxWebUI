@@ -63,7 +63,11 @@ public class HttpController extends BaseController {
 	public static final Set<String> MUTEX_GROUPS = Set.of("geoip");
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/http/spa.html");
+			return modelAndView;
+		}
 		List<Http> httpList = httpService.findAll();
 
 		// map 區的列另外顯示，不放進參數分組與啟用面板

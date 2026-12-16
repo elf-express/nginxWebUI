@@ -81,3 +81,51 @@ test('legacy map editor still shows text error', async ({ page }) => {
   await expect(page.locator('#blockError')).toHaveText(saved.msg);
   expect(errors).toEqual([]);
 });
+
+test('default is Vue', async ({ page }) => {
+  await page.goto(p);
+  await expect(page.locator('#app h1')).toHaveText(messages['menuStr.http']);
+  await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(
+    [messages['commonStr.home'], messages['menuStr.http']]);
+  await expect(page.locator('script[src*="/js/spa/http.js"]')).toHaveCount(1);
+  await expect(page.locator('.layui-collapse, #windowDiv, script[src*="/js/adminPage/http/index.js"], script[src*="blockEditor.js"], script[src*="batchParamParser.js"], script[src*="select_template.js"]')).toHaveCount(0);
+});
+
+test('legacy=1 is legacy', async ({ page }) => {
+  await page.goto(p + '?legacy=1');
+  await expect(page.locator('.layui-collapse')).toBeVisible();
+  await expect(page.locator('#guideDiv')).toHaveCount(1);
+  await expect(page.locator('script[src*="/js/adminPage/http/index.js"]')).toHaveCount(1);
+  await expect(page.locator('#app')).toHaveCount(0);
+});
+
+for (const [name, url, status] of [
+  ['bundle 404 falls back once', '**/js/spa/http.js*', 404],
+  ['i18n 500 falls back once', '**/adminPage/i18n*', 500],
+  ['pageData 404 falls back to legacy', '**/adminPage/http/pageData*', 404],
+]) {
+  test(name, async ({ page }) => {
+    const navigations = [];
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) navigations.push(frame.url());
+    });
+    await page.route(url, route => route.fulfill({ status }));
+    await page.goto(p, { waitUntil: 'commit' });
+    await expect(page).toHaveURL(/legacy=1/);
+    await expect(page.locator('.layui-collapse')).toBeVisible();
+    expect(navigations).toHaveLength(2); // 初次進入及一次回落
+  });
+}
+
+test('pageData 500 shows error and reload recovers', async ({ page }) => {
+  const url = '**/adminPage/http/pageData*';
+  await page.route(url, route => route.fulfill({ status: 500 }));
+  await page.goto(p);
+  const alert = page.locator('#app .ant-alert-error');
+  await expect(alert).toContainText(messages['spaStr.loadFailed']);
+  const reload = alert.getByRole('button');
+  expect((await reload.innerText()).replace(/\s/g, '')).toBe(messages['spaStr.reload'].replace(/\s/g, ''));
+  await page.unroute(url);
+  await reload.click();
+  await expect(page.locator('#app .ant-collapse')).toBeVisible();
+});
