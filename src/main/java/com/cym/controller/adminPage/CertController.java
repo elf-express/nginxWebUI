@@ -48,6 +48,7 @@ import com.cym.utils.SystemTool;
 import com.cym.utils.TimeExeUtils;
 
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.core.util.ZipUtil;
 import cn.hutool.http.HttpUtil;
@@ -102,21 +103,31 @@ public class CertController extends BaseController {
 	}
 
 	@Mapping("addOver")
-	public JsonResult addOver(Cert cert, String[] domains, String[] types, String[] values) {
-		return saveCert(cert, domains, types, values, false);
+	public JsonResult addOver(Cert cert, String[] domains, String[] types, String[] values, String cloneFrom) {
+		return saveCert(cert, domains, types, values, false, cloneFrom);
 	}
 
 	public JsonResult saveApiCert(Cert cert) {
-		return saveCert(cert, null, null, null, true);
+		return saveCert(cert, null, null, null, true, null);
 	}
 
-	private synchronized JsonResult saveCert(Cert cert, String[] domains, String[] types, String[] values, boolean requireDnsProvider) {
+	private synchronized JsonResult saveCert(Cert cert, String[] domains, String[] types, String[] values,
+			boolean requireDnsProvider, String cloneFrom) {
 		Cert previous = StrUtil.isEmpty(cert.getId()) ? null : sqlHelper.findById(cert.getId(), Cert.class);
-		if (previous != null && StrUtil.isEmpty(cert.getDomain())) {
-			cert.setDomain(previous.getDomain());
+		if (previous != null) {
+			keepBlankSecrets(cert);
+			if (StrUtil.isEmpty(cert.getDomain())) {
+				cert.setDomain(previous.getDomain());
+			}
 		}
 		String domain = cert.getDomain();
 		if (!validDomains(domain)) return renderError(m.get("certStr.domainPathInvalid"));
+
+		if (StrUtil.isEmpty(cert.getId()) && StrUtil.isNotBlank(cloneFrom)) {
+			Cert source = sqlHelper.findById(cloneFrom, Cert.class);
+			if (source == null) return renderError(m.get("certStr.cloneSourceInvalid"));
+			fillBlankSecrets(cert, source);
+		}
 
 		Integer type = cert.getType() == null && previous != null ? previous.getType() : cert.getType();
 		if (requireDnsProvider && (type == null || type == 0)) {
@@ -184,6 +195,24 @@ public class CertController extends BaseController {
 
 		Cert saved = sqlHelper.findById(cert.getId(), Cert.class);
 		return renderSuccess(CertView.of(saved != null ? saved : cert));
+	}
+
+	/** 編輯時把空白金鑰欄位設回 null，讓 insertOrUpdate 保留已存的舊值（非空白照原值，不 trim）。 */
+	private static void keepBlankSecrets(Cert cert) {
+		for (String field : CertView.SECRET_FIELDS) {
+			if (StrUtil.isBlank((String) ReflectUtil.getFieldValue(cert, field))) {
+				ReflectUtil.setFieldValue(cert, field, null);
+			}
+		}
+	}
+
+	/** 複製時把呼叫端留空的金鑰欄位從來源憑證帶入，金鑰不經過瀏覽器。 */
+	private static void fillBlankSecrets(Cert cert, Cert source) {
+		for (String field : CertView.SECRET_FIELDS) {
+			if (StrUtil.isBlank((String) ReflectUtil.getFieldValue(cert, field))) {
+				ReflectUtil.setFieldValue(cert, field, ReflectUtil.getFieldValue(source, field));
+			}
+		}
 	}
 
 	private static boolean validDomains(String domains) {

@@ -30,6 +30,20 @@ let root, limited, api;
 let limitedId, apiAdminId;
 const certIds = [];
 
+async function exportedPack() {
+  const res = await root.get('/adminPage/export/dataExport');
+  expect(res.status()).toBe(200);
+  return JSON.parse((await res.body()).toString('utf8'));
+}
+
+async function exportedCert(id) {
+  return (await exportedPack()).certList.find((c) => c.id === id);
+}
+
+async function currentMessages() {
+  return (await (await root.get('/adminPage/i18n')).json()).obj.messages;
+}
+
 test.beforeAll(async () => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
@@ -138,4 +152,58 @@ test('cert pages do not print secrets', async () => {
     const text = await (await root.get(page)).text();
     expect(text, page).not.toContain('e576-secret');
   }
+});
+
+test('blank edit keeps secrets', async () => {
+  const detail = JSON.parse(await (await root.get(`/adminPage/cert/detail?id=${certIds[0]}`)).text()).obj;
+  const form = { ...detail, cloneFrom: '' };
+  for (const field of SECRET_FIELDS) form[field] = '';
+  const resp = await apiPost(root, '/adminPage/cert/addOver', { form });
+  const body = JSON.parse(await resp.text());
+  expect(body.success, JSON.stringify(body)).toBe(true);
+
+  const stored = await exportedCert(certIds[0]);
+  expect(stored).toBeTruthy();
+  for (const field of SECRET_FIELDS) {
+    expect(stored[field], field).toBe(secretValue(field));
+  }
+});
+
+test('api blank edit keeps secrets', async () => {
+  const resp = await api.post('/api/cert/addOver', { form: { id: certIds[0], aliSecret: '' } });
+  const body = JSON.parse(await resp.text());
+  expect(body.success, JSON.stringify(body)).toBe(true);
+  const stored = await exportedCert(certIds[0]);
+  expect(stored).toBeTruthy();
+  expect(stored.aliSecret).toBe(secretValue('aliSecret'));
+});
+
+test('clone api copies secrets server side', async () => {
+  const before = await exportedPack();
+  const form = { domain: 'e576-clone.example.com', type: '0', dnsType: 'ali', cloneFrom: certIds[0] };
+  for (const field of SECRET_FIELDS) form[field] = '';
+  const resp = await apiPost(root, '/adminPage/cert/addOver', { form });
+  const text = await resp.text();
+  const body = JSON.parse(text);
+  expect(body.success, text).toBe(true);
+  expect(text).not.toContain('e576-secret');
+  expect(body.obj.aliSecretSet).toBe(true);
+  const cloneId = body.obj.id;
+  certIds.push(cloneId);
+
+  const stored = await exportedCert(cloneId);
+  expect(stored).toBeTruthy();
+  for (const field of SECRET_FIELDS) {
+    expect(stored[field], field).toBe(secretValue(field));
+  }
+
+  const badResp = await apiPost(root, '/adminPage/cert/addOver', {
+    form: { ...form, domain: 'e576-clone-bad.example.com', cloneFrom: 'e576-nope' },
+  });
+  const badText = await badResp.text();
+  const badBody = JSON.parse(badText);
+  expect(badBody.success, badText).toBe(false);
+  expect(badBody.msg).toBe((await currentMessages())['certStr.cloneSourceInvalid']);
+  const after = await exportedPack();
+  expect(after.certList.length).toBe(before.certList.length + 1);
 });
