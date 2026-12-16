@@ -190,7 +190,6 @@ public class UpstreamController extends BaseController {
 
 	private JsonResult saveUpstream(String upstreamJson, String upstreamParamJson, String upstreamServerJson) {
 		Upstream upstream = JSONUtil.toBean(upstreamJson, Upstream.class);
-		if (upstream.getName() != null) upstream.setName(upstream.getName().trim());
 		if (StrUtil.isNotEmpty(upstream.getId())) {
 			Upstream existing = sqlHelper.findById(upstream.getId(), Upstream.class);
 			if (existing != null && existing.isBlockMode()) {
@@ -200,6 +199,12 @@ public class UpstreamController extends BaseController {
 		// E-529：後台表單一定會帶 proxyType，只接受 0（HTTP）、1（TCP/UDP）
 		if (upstream.getProxyType() == null || !upstreamService.isValidProxyType(upstream.getProxyType())) {
 			return renderError(m.get("upstreamStr.invalidProxyType"));
+		}
+		// E-586：name、tactics、descr 會原樣進 nginx.conf；先正規化（只去 U+0020，不用 trim()）再以白名單檢查
+		UpstreamInputValidator.normalize(upstream);
+		String invalidText = UpstreamInputValidator.firstInvalidTextField(upstream, false);
+		if (invalidText != null) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalidText);
 		}
 		// E-529：仍被 TCP/UDP 反向代理引用時不可改成 HTTP 類型
 		List<String> inUse = upstreamService.describeStreamServersBlockingTypeChange(upstream.getId(), upstream.getProxyType());
@@ -218,6 +223,14 @@ public class UpstreamController extends BaseController {
 			}
 		}
 		List<UpstreamServer> upstreamServers = JSONUtil.toList(JSONUtil.parseArray(upstreamServerJson), UpstreamServer.class);
+		// E-586：server、status、param 同樣原樣進 nginx.conf
+		for (UpstreamServer upstreamServer : upstreamServers) {
+			UpstreamInputValidator.normalize(upstreamServer);
+			String invalid = UpstreamInputValidator.firstInvalidTextField(upstreamServer);
+			if (invalid != null) {
+				return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
+			}
+		}
 
 		if (StrUtil.isEmpty(upstream.getId())) {
 			upstream.setSeq(SnowFlakeUtils.getId());
@@ -387,9 +400,14 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("editDescr")
 	public JsonResult editDescr(String id, String descr) {
+		// E-586：descr 逐行寫成 nginx.conf 的註解；\r 等控制字元會拆開註解行
+		String normalized = UpstreamInputValidator.normalizeDescr(descr);
+		if (!UpstreamInputValidator.isValidDescr(normalized)) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " descr");
+		}
 		Upstream upstream = new Upstream();
 		upstream.setId(id);
-		upstream.setDescr(descr);
+		upstream.setDescr(normalized);
 		sqlHelper.updateById(upstream);
 
 		return renderSuccess();

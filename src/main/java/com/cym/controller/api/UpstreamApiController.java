@@ -69,8 +69,14 @@ public class UpstreamApiController extends BaseController {
 				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
 			}
 		}
+		// E-586：先正規化（只去 U+0020，不用 trim()）；沒帶的欄位（null）維持「視為不變」，不檢查
+		UpstreamInputValidator.normalize(upstream);
 		if (StrUtil.isEmpty(upstream.getName())) {
 			return renderError("name" + m.get("apiStr.notFill"));
+		}
+		String invalidText = UpstreamInputValidator.firstInvalidTextField(upstream, true);
+		if (invalidText != null) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalidText);
 		}
 		// E-529：proxyType 只接受 0（HTTP）、1（TCP/UDP）；沒帶（null）視為不變，sqlHelper.insertOrUpdate 不會寫入 null 欄位
 		if (!upstreamService.isValidProxyType(upstream.getProxyType())) {
@@ -156,6 +162,12 @@ public class UpstreamApiController extends BaseController {
 		}
 		// E-581：非數字在 Solon 參數綁定階段就回 400；這裡只查綁定後的範圍
 		String invalid = UpstreamInputValidator.firstInvalidNumericField(upstreamServer);
+		if (invalid != null) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
+		}
+		// E-586：server、status、param 會原樣進 nginx.conf
+		UpstreamInputValidator.normalize(upstreamServer);
+		invalid = UpstreamInputValidator.firstInvalidTextField(upstreamServer);
 		if (invalid != null) {
 			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
 		}
