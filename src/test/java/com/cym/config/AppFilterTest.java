@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -18,6 +19,8 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.controller.adminPage.AdminController;
 import com.cym.ext.GeoipDbInfo;
 import com.cym.model.Admin;
+import com.cym.model.Remote;
+import com.sun.net.httpserver.HttpServer;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
@@ -245,6 +248,102 @@ class AppFilterTest {
 			assertNull(ctx.redirectUrl(), action);
 		}
 	}
+
+	private static final List<String> AUTO_UPDATE_PATHS = List.of(
+			"/adminPage/main/autoUpdate", "/adminPage/Main/AutoUpdate", "/adminPage/main/autoUpdate/",
+			"/adminPage/main/autoUpdate;x=1", "/adminPage/main/autoUpdate;", "/adminPage/x/../main/autoUpdate",
+			"/adminPage/./main/autoUpdate", "/adminPage/main\\autoUpdate", "/adminPage//main/autoUpdate",
+			"/adminPage/main/autoUpdate ", "/adminPage/main/autoUpdate\0");
+
+	@Test
+	void normalizedPathSteps() {
+		for (String path : AUTO_UPDATE_PATHS) {
+			assertEquals("/adminpage/main/autoupdate", AppFilter.normalizedPath(path), path);
+		}
+		assertEquals("/adminpage/conf/update", AppFilter.normalizedPath("/adminPage/conf/update/"));
+		assertEquals("/adminpage/export/dataimport", AppFilter.normalizedPath("/adminPage\\export\\dataImport"));
+		assertEquals("/adminpage/export/dataexport", AppFilter.normalizedPath("/adminPage/x/../export/./dataExport/"));
+	}
+
+	@Test
+	void normalizedPathEdgeValues() {
+		assertEquals("", AppFilter.normalizedPath(null));
+		assertEquals("", AppFilter.normalizedPath(""));
+		assertEquals("/", AppFilter.normalizedPath("/"));
+		assertEquals("/adminpage/conf/update", AppFilter.normalizedPath("/adminPage/conf/update\0"));
+		assertFalse(AppFilter.isLocalUpdatePath(null));
+		assertFalse(AppFilter.isLocalUpdatePath(""));
+		assertFalse(AppFilter.isLocalUpdatePath("/"));
+	}
+
+	@Test
+	void dotDotAboveRootStillMatches() {
+		assertTrue(AppFilter.isLocalUpdatePath("/../adminPage/main/autoUpdate"));
+		assertTrue(AppFilter.isLocalUpdatePath("/adminPage/../../adminPage/conf/update"));
+	}
+
+	@Test
+	void similarPathsAreNotUpdatePaths() {
+		for (String path : List.of("/adminPage/conf/updateX", "/adminPage/conf/checkBase",
+				"/adminPage/main/autoUpdateX", "/adminPage/main/autoupdate.json", "adminPage/conf/update")) {
+			assertFalse(AppFilter.isLocalUpdatePath(path), path);
+		}
+	}
+
+	private static class TestNode implements AutoCloseable {
+		final Remote remote = new Remote();
+		final AtomicInteger calls = new AtomicInteger();
+		final HttpServer server;
+
+		TestNode() throws java.io.IOException {
+			server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/", exchange -> {
+				calls.incrementAndGet();
+				exchange.sendResponseHeaders(200, -1);
+				exchange.close();
+			});
+			server.start();
+			remote.setProtocol("http");
+			remote.setIp("127.0.0.1");
+			remote.setPort(server.getAddress().getPort());
+			remote.setCreditKey("k");
+		}
+
+		public void close() {
+			server.stop(0);
+		}
+	}
+
+	private FakeContext remotePost(String path, Remote remote) {
+		return loggedIn(path).method("POST").header("X-CSRF-Token", "tok-1")
+				.session("localType", "remote").session("remote", remote);
+	}
+
+	@Test
+	void updatePathsStayLocalWhenViewingRemoteNode() throws Throwable {
+		try (TestNode node = new TestNode()) {
+			List<String> paths = new java.util.ArrayList<>(AUTO_UPDATE_PATHS);
+			paths.add("/adminPage/conf/update");
+			paths.add("/adminPage/conf/update/");
+			for (String path : paths) {
+				FakeContext ctx = remotePost(path, node.remote).param("url", "http://127.0.0.1/x.jar");
+				assertEquals(1, run(ctx), path);
+				assertNull(ctx.redirectUrl(), path);
+				assertEquals(0, node.calls.get(), path);
+			}
+		}
+	}
+
+	@Test
+	void updatePathWithoutCsrfIsRejected() throws Throwable {
+		try (TestNode node = new TestNode()) {
+			assertCsrfRejected(new FakeContext("/adminPage/main/autoUpdate").method("POST")
+					.session("isLogin", true).session("localType", "remote").session("remote", node.remote));
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	// 轉發的正向對照使用真實 HTTP session，在 81-disable-online-update.spec.js 驗證。
 
 	@Test
 	void dashboardQpsEndpointsRequireLogin() throws Throwable {
