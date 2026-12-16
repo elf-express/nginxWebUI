@@ -30,6 +30,16 @@ public class RemoteService {
 	@Inject
 	AdminService adminService;
 
+	public static String nodeUrl(Remote remote, String path) {
+		return remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + path;
+	}
+
+	public static Map<String, Object> creditForm(Remote remote) {
+		Map<String, Object> form = new HashMap<>();
+		form.put("creditKey", remote.getCreditKey());
+		return form;
+	}
+
 	public void getCreditKey(Remote remote, String code, String auth) {
 		Map<String, Object> paramMap = new HashMap<String, Object>();
 

@@ -163,7 +163,8 @@ public class RemoteController extends BaseController {
 			}
 
 			try {
-				String json = HttpUtil.get(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/version?creditKey=" + remote.getCreditKey(), 1000);
+				String json = HttpUtil.post(RemoteService.nodeUrl(remote, "/adminPage/remote/version"),
+						RemoteService.creditForm(remote), 1000);
 				if (StrUtil.isNotEmpty(json)) {
 					Map<String, Object> map = JSONUtil.toBean(json, new TypeReference<Map<String, Object>>() {
 					}.getType(), false);
@@ -455,9 +456,8 @@ public class RemoteController extends BaseController {
 						action = "runCmd";
 					}
 
-					String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/conf/" + action + "?creditKey=" + remote.getCreditKey();
-
-					Map<String, Object> map = new HashMap<>();
+					String url = RemoteService.nodeUrl(remote, "/adminPage/conf/" + action);
+					Map<String, Object> map = RemoteService.creditForm(remote);
 					if (cmd.startsWith("startNginx") || cmd.startsWith("stopNginx")) {
 						map.put("cmd", cmd.replaceFirst("startNginx ", "").replaceFirst("stopNginx ", ""));
 					}
@@ -564,14 +564,14 @@ public class RemoteController extends BaseController {
 	}
 
 	boolean pushAsycPack(Remote remoteTo, String json, String adminName) {
-		String base = remoteTo.getProtocol() + "://" + remoteTo.getIp() + ":" + remoteTo.getPort() + "/adminPage/remote/";
-		String query = "?creditKey=" + remoteTo.getCreditKey();
+		String versionUrl = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/version");
 		try {
-			if (StrUtil.isEmpty(HttpUtil.get(base + "version" + query, 1000))) return false;
+			Map<String, Object> form = RemoteService.creditForm(remoteTo);
+			if (StrUtil.isEmpty(HttpUtil.post(versionUrl, form, 1000))) return false;
 
-			Map<String, Object> form = new HashMap<>();
+			form.put("adminName", adminName);
 			form.put("json", json);
-			String url = base + "setAsycPack" + query + "&adminName=" + adminName;
+			String url = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/setAsycPack");
 			try (HttpResponse response = HttpRequest.post(url).form(form).execute()) {
 				if (!response.isOk()) return false;
 				String body = response.body();
@@ -796,8 +796,9 @@ public class RemoteController extends BaseController {
 		}
 
 		String address = remote.getIp() + ":" + remote.getPort();
-		String url = remote.getProtocol() + "://" + address + "/adminPage/remote/readContent?creditKey=" + remote.getCreditKey();
-		try (HttpResponse response = HttpRequest.get(url).timeout(contentTimeoutSeconds() * 1000).execute()) {
+		String url = RemoteService.nodeUrl(remote, "/adminPage/remote/readContent");
+		try (HttpResponse response = HttpRequest.post(url).form(RemoteService.creditForm(remote))
+				.timeout(contentTimeoutSeconds() * 1000).execute()) {
 			return renderSuccess(response.body());
 		} catch (RuntimeException ex) {
 			return renderError(m.get("remoteStr.contentTimeout").replace("{0}", HtmlUtil.escape(address)));

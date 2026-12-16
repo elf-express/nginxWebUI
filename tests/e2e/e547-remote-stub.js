@@ -13,7 +13,7 @@ async function startRemoteStub({ host = '127.0.0.1', version = projectVersion(),
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
-    calls.push({ method: req.method, path, body });
+    calls.push({ method: req.method, url: req.url, path, body, form: Object.fromEntries(new URLSearchParams(body)) });
     const handler = routes.get(path);
     if (handler === 'hang') return;
     if (handler) return handler(req, res, body);
