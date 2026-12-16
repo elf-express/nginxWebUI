@@ -1,5 +1,10 @@
-import { expect, it } from 'vitest'
-import { isMailLike, validateMail, type MailForm } from './mail'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { post } from './http'
+import { fetchMailSetting, isMailLike, saveMailSetting, sendTestMail, validateMail, type MailForm } from './mail'
+
+vi.mock('./http', () => ({ post: vi.fn() }))
+
+beforeEach(() => vi.clearAllMocks())
 
 const full: MailForm = {
   mail_host: 'smtp.local', mail_port: '25', mail_from: 'a@b.c', mail_user: 'u', mail_ssl: 'true', mail_interval: '5', mail_pass: 'p',
@@ -25,4 +30,21 @@ it('isMailLike checks at sign', () => {
   expect(isMailLike('a@b')).toBe(true)
   expect(isMailLike('ab')).toBe(false)
   expect(isMailLike('')).toBe(false)
+})
+
+it('fetchMailSetting reads the local setting with POST and no body', async () => {
+  await fetchMailSetting()
+  expect(post).toHaveBeenLastCalledWith('/adminPage/admin/getMailSetting')
+  expect(vi.mocked(post).mock.calls.at(-1)).toHaveLength(1)
+})
+
+it('saveMailSetting forwards every form field including mail_pass', async () => {
+  await saveMailSetting(full)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/admin/updateMailSetting', { ...full })
+  expect(Object.keys(vi.mocked(post).mock.calls.at(-1)?.[1] as object)).toContain('mail_pass')
+})
+
+it('sendTestMail posts the mail address', async () => {
+  await sendTestMail('a@b.c')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/admin/testMail', { mail: 'a@b.c' })
 })
