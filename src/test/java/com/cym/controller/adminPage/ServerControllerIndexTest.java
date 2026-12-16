@@ -15,11 +15,12 @@ import com.cym.testsupport.InMemorySqlHelper;
 import cn.hutool.core.util.ReflectUtil;
 
 class ServerControllerIndexTest {
+	private final FakeContext ctx = new FakeContext("/adminPage/server").session("limit", "10");
 	private final ServerController controller = new ServerController();
 
 	@BeforeEach
 	void setUp() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/server").session("limit", "10"));
+		ContextHolder.currentSet(ctx);
 		InMemorySqlHelper sql = new InMemorySqlHelper();
 		controller.serverService = new ServerService();
 		controller.upstreamService = new UpstreamService();
@@ -33,20 +34,39 @@ class ServerControllerIndexTest {
 		ContextHolder.currentRemove();
 	}
 
-	private String view(String legacy, String spa) {
-		return controller.index(new ModelAndView(), new Page<>(), "", legacy, spa).view();
+	private String view(String legacy) {
+		return controller.index(new ModelAndView(), new Page<>(), "", legacy).view();
 	}
 
-	@Test void spaOneReturnsShell() {
+	@Test void spaParamHasNoEffect() {
+		ctx.param("spa", "1");
+		assertEquals("/adminPage/server/spa.html", view(null));
+		ctx.param("spa", "0");
+		assertEquals("/adminPage/server/spa.html", view(null));
+	}
+
+	@Test void legacyOneReturnsLegacy() {
+		ctx.param("spa", "1");
+		assertEquals("/adminPage/server/index.html", view("1"));
+	}
+
+	@Test void defaultReturnsShell() {
 		controller.serverService = null;
-		assertEquals("/adminPage/server/spa.html", view(null, "1"));
+		assertEquals("/adminPage/server/spa.html", view(null));
 	}
 
-	@Test void legacyWinsOverSpa() {
-		assertEquals("/adminPage/server/index.html", view("1", "1"));
+	@Test void legacyFormPostReturnsLegacy() {
+		ctx.method("POST").param("curr", "2").param("limit", "10").param("_csrf", "token");
+		assertEquals("/adminPage/server/index.html", view(null));
 	}
 
-	@Test void defaultIsLegacy() {
-		assertEquals("/adminPage/server/index.html", view(null, null));
+	@Test void postWithoutCsrfReturnsShell() {
+		ctx.method("POST").param("curr", "2").param("limit", "10");
+		assertEquals("/adminPage/server/spa.html", view(null));
+	}
+
+	@Test void getWithPagingParamsReturnsShell() {
+		ctx.method("GET").param("curr", "2").param("limit", "10").param("_csrf", "token");
+		assertEquals("/adminPage/server/spa.html", view(null));
 	}
 }

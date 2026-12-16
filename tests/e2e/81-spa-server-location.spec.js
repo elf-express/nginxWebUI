@@ -117,7 +117,7 @@ test('legacy new location sends zero', async ({ page }) => {
   expect(locations.find(l => l.path === '/new')).toMatchObject({ websocket: 0, cros: 0 });
 });
 
-const p = '/adminPage/server?spa=1';
+const p = '/adminPage/server';
 const host = 'e549-location.test';
 const port = '18958';
 const target = 'http://127.0.0.1:1';
@@ -575,4 +575,170 @@ test('path with quotes matches legacy', async ({ page }) => {
   const paths = ['/a"b', '/<x>'];
   const { conf } = await compareLocations(page, input(paths.map(path => proxyLocation(path))));
   for (const path of paths) expect(conf).toContain('location ' + path);
+});
+
+async function finalServer(serverName, listen) {
+  const { id } = await json(await tokenApi.post('/api/server/insertOrUpdate', {
+    form: { serverName, listen: String(listen), proxyType: 0, enable: true },
+  }));
+  cleanup.push(['server', id]);
+  return id;
+}
+
+test('default is Vue', async ({ page }) => {
+  await page.goto(url);
+  await expect(page.locator('#app h1')).toHaveText(messages['menuStr.server']);
+  await expect(page.locator('#searchForm')).toHaveCount(0);
+});
+
+test('legacy and legacy paging stay legacy', async ({ page }) => {
+  const keywords = 'e549-paging598-';
+  const form = page.locator('#searchForm');
+  const rows = form.locator('.layui-table tbody > tr');
+  async function finalLegacyPage(count) {
+    await expect(form).toBeVisible();
+    await expect(page.locator('#windowDiv')).toHaveCount(1);
+    await expect(page.locator('#app')).toHaveCount(0);
+    await expect(form.locator('.layui-table')).toBeVisible();
+    await expect(rows).toHaveCount(count);
+    await expect(rows.filter({ hasText: keywords })).toHaveCount(count);
+  }
+  async function finalSearch() {
+    await form.locator('input[name=keywords]').fill(keywords);
+    await form.locator('button[onclick="search()"]').click();
+  }
+
+  await finalServer(keywords + '0.test', 18920);
+  await page.goto(legacy);
+  await expect(form).toBeVisible();
+  await expect(page.locator('#windowDiv')).toHaveCount(1);
+  await expect(page.locator('#app')).toHaveCount(0);
+  await finalSearch();
+  const { count } = await json(await page.request.get(url + '/pageData', { params: { keywords, limit: 10 } }));
+  expect(count).toBe(1);
+  await finalLegacyPage(count);
+  for (let i = 1; i < 12; i++) await finalServer(keywords + i + '.test', 18920 + i);
+  await finalSearch();
+  await finalLegacyPage(10);
+  await page.locator('#pageInfo .layui-laypage-next').click();
+  await finalLegacyPage(2);
+  await expect(form.locator('input[name=curr]')).toHaveValue('2');
+});
+
+async function finalFallback(page, pattern, status) {
+  let intercepted = false;
+  await page.route(pattern, route => {
+    intercepted = true;
+    return route.fulfill({ status });
+  }, { times: 1 });
+  await page.goto(url, { waitUntil: 'commit' });
+  await expect(page.locator('#searchForm')).toBeVisible();
+  expect(intercepted).toBe(true);
+  expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
+}
+
+test('bundle 404 falls back', async ({ page }) => {
+  await finalFallback(page, '**/js/spa/server.js*', 404);
+});
+
+test('i18n 500 falls back', async ({ page }) => {
+  await finalFallback(page, '**/adminPage/i18n', 500);
+});
+
+test('english has no CJK', async ({ page }) => {
+  const id = await finalServer('e549-english598.test', 18932);
+  const original = await json(await page.request.get('/adminPage/i18n'));
+  const finalAction = (name, scope = page) => scope.locator('[data-action="' + name + '"]');
+  const row = page.locator('[data-row-key="' + id + '"]');
+  const modals = page.locator('.ant-modal:visible');
+  async function finalEnglish(depth) {
+    await expect(modals).toHaveCount(depth);
+    for (const scope of [page.locator('#app'), ...await modals.all()]) {
+      expect(await scope.innerText()).not.toMatch(/[㐀-鿿]/);
+      for (const input of await scope.locator('[placeholder]:visible').all()) {
+        expect(await input.getAttribute('placeholder')).not.toMatch(/[㐀-鿿]/);
+      }
+    }
+  }
+  async function finalChoose(select, index) {
+    await select.locator('.ant-select-selector').click();
+    const options = page.locator('.ant-select-dropdown:visible .ant-select-item-option-content');
+    await options.nth(index).click();
+    await expect(options).toHaveCount(0);
+  }
+  async function finalClose(depth) {
+    await modals.last().locator('.ant-modal-close, .ant-modal-confirm-btns button:not(.ant-btn-primary):not(.ant-btn-dangerous)').first().click();
+    await expect(modals).toHaveCount(depth - 1);
+  }
+
+  try {
+    await post(page, 'login/changeLang', { lang: 'en_US' });
+    const english = await json(await page.request.get('/adminPage/i18n'));
+    expect(english.lang).toBe('en_US');
+    await page.goto(url);
+    await expect(page.locator('#app h1')).toHaveText(english.messages['menuStr.server']);
+    await expect(row).toBeVisible();
+    await finalEnglish(0);
+
+    await finalAction('add-server').click();
+    await expect(page.locator('#server-serverName')).toBeVisible();
+    await finalEnglish(1);
+    const proxy = page.locator('.ant-select:has(#server-proxyType)');
+    await finalChoose(proxy, 1);
+    await expect(page.locator('#server-proxyUpstreamId')).toBeAttached();
+    await finalEnglish(1);
+    await finalChoose(proxy, 0);
+    await finalChoose(page.locator('.ant-select:has(#server-ssl)'), 1);
+    await expect(finalAction('select-cert')).toBeVisible();
+    await finalEnglish(1);
+
+    await finalAction('add-location').click();
+    const type = page.locator('[data-location-row] .ant-select').first();
+    for (const [index, value] of [0, 1, 2, 4, 3].entries()) {
+      if (index) await finalChoose(type, index);
+      await expect(type).toContainText(english.messages['serverStr.serverType' + value]);
+      await finalEnglish(1);
+    }
+    await finalAction('server-params').click();
+    await expect(finalAction('batch-input')).toBeVisible();
+    await finalEnglish(2);
+    await finalAction('batch-input').click();
+    await expect(page.locator('[data-dialog=batch-input] textarea')).toBeVisible();
+    await finalEnglish(3);
+    await finalClose(3);
+    // 內建模板名稱是資料（例如中英雙語的 Proxy Headers），只置換名稱，保留真實的分組與控制項翻譯。
+    await page.route('**/adminPage/template/getTemplate', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.obj.forEach((item, i) => { item.name = 'e549-template-' + i; });
+      await route.fulfill({ response, json: body });
+    }, { times: 1 });
+    await page.locator('.param-toolbar button').nth(1).click();
+    await expect(page.locator('.template-picker')).toBeVisible();
+    await expect(page.locator('.template-picker [role=option]').first()).toContainText('e549-template-');
+    await finalEnglish(3);
+    await finalClose(3);
+    await finalClose(2);
+    await finalClose(1);
+
+    for (const trigger of [finalAction('import'), finalAction('descr', row), finalAction('del', row), finalAction('test-port')]) {
+      await trigger.click();
+      await finalEnglish(1);
+      await finalClose(1);
+    }
+  } finally {
+    await json(await apiPost(adminSession, '/adminPage/login/changeLang', { form: { lang: original.lang } }));
+  }
+});
+
+test('listenInvalid in three properties', async () => {
+  const { readFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  for (const suffix of ['', '_zh_TW', '_en_US']) {
+    const file = join(__dirname, '../../src/main/resources/messages' + suffix + '.properties');
+    const lines = readFileSync(file, 'latin1').split(/\r?\n/);
+    const entries = lines.filter(line => /^serverStr\.listenInvalid\s*=/.test(line));
+    expect(entries, file).toHaveLength(1);
+    expect(entries[0], file).toMatch(/=\s*\S/);
+  }
 });

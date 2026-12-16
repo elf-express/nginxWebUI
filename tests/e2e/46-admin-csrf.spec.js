@@ -120,12 +120,14 @@ test.describe('後台變更端點的 CSRF 防護（E-161）', () => {
     expect(await basicId(page, 'csrf_legacy_ajax')).toBeNull();
 
     // 舊版頁：分頁／搜尋表單以 POST 送出，要自動帶上 _csrf 欄位
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     const reloaded = page.waitForResponse((res) => res.url().endsWith('/adminPage/server') && res.request().method() === 'POST');
     const loaded = page.waitForEvent('load');
     await page.evaluate(() => $('#searchForm').submit());
     expect((await reloaded).status()).toBe(200);
     await loaded;
+    await expect(page.locator('#searchForm')).toBeVisible();
+    await expect(page.locator('#searchForm .layui-table')).toBeVisible();
 
     // 清空備份按鈕改用 POST
     await page.goto('/adminPage/bak');

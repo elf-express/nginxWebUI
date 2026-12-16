@@ -10,82 +10,71 @@ test.describe('server 儲存流程 — 新增/編輯/enable 持久化', () => {
 
   test('新增 → 存檔 → 編輯 → enable 切換 → 刪除,全程持久化', async ({ page }) => {
     await login(page);
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
+    const row = page.locator('#app tr[data-row-key]', { hasText: NAME });
+    const toggle = row.getByRole('switch');
+    const form = page.locator('.ant-modal:visible:has([data-dialog=server-form])');
 
-    // === 新增 ===
-    await page.getByRole('button', { name: /添加反向代理|新增反向代理/ }).click();
-    await page.waitForSelector('#listen', { state: 'visible' });
+    async function reloadList() {
+      // 先卸載上一頁，避免把存檔或刪除觸發的重新查詢當成本次載入。
+      await page.goto('about:blank');
+      const loaded = page.waitForResponse('**/adminPage/server/pageData*');
+      await page.goto('/adminPage/server');
+      expect((await (await loaded).json()).success).toBe(true);
+      await expect(page.locator('[data-action=add-server]')).toBeEnabled();
+    }
 
-    // 殘留移除回歸:編輯視窗不應再有黑白名單綁定 UI
-    expect(await page.locator("button[onclick='setDenyAllow()']").count()).toBe(0);
-    expect(await page.locator('#denyAllowDiv').count()).toBe(0);
+    async function save() {
+      const response = page.waitForResponse('**/adminPage/server/addOver');
+      await form.locator('.ant-modal-footer .ant-btn-primary').click();
+      const saved = await response;
+      expect(saved.ok()).toBeTruthy();
+      expect((await saved.json()).success).toBe(true);
+      await expect(form).toBeHidden();
+    }
 
-    await page.locator('#serverName').fill(NAME);
-    await page.locator('#listen').fill('9001');
+    await reloadList();
+    await page.locator('[data-action=add-server]').click();
+    await expect(form).toBeVisible();
 
-    // 成功後 JS 會 location.reload(),導航後 body 不可讀 → 只驗 HTTP ok,
-    // 點擊前先掛 load 監聽:reload 是非同步的,事後才 waitForLoadState 會在 reload 開始前就返回,接著的 goto 會撞上 reload
-    // 持久化證明交給重載後的表格斷言
-    const addReloaded = page.waitForEvent('load');
-    const [addResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/adminPage/server/addOver')),
-      page.locator(".layui-layer button[onclick='addOver()']").click(),
-    ]);
-    expect(addResp.ok()).toBeTruthy();
-    await addReloaded;
+    // 編輯視窗不應再有黑白名單綁定 UI
+    await expect(page.locator("button[onclick='setDenyAllow()']")).toHaveCount(0);
+    await expect(page.locator('#denyAllowDiv')).toHaveCount(0);
+    await expect(form.getByRole('button', { name: /黑白名單|黑白名单|deny.?allow|blacklist|whitelist/i })).toHaveCount(0);
+    await expect(form.locator('[id*=denyAllow], [data-action*=deny-allow]')).toHaveCount(0);
+    await page.locator('#server-serverName').fill(NAME);
+    await page.locator('#server-port').fill('9001');
+    await save();
 
-    // 重載驗證持久化(捕捉「假成功、沒寫進 DB」的靜默失敗)
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    const row = page.locator('tr', { hasText: NAME });
+    await reloadList();
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('9001');
+    await row.locator('[data-action=edit]').click();
+    await expect(page.locator('#server-serverName')).toHaveValue(NAME);
+    await page.locator('#server-port').fill('9002');
+    await save();
 
-    // === 編輯 ===
-    await row.locator("button[onclick*=\"edit('\"]").click();
-    await page.waitForSelector('#listen', { state: 'visible' });
-    await expect(page.locator('#serverName')).toHaveValue(NAME);
-    await page.locator('#listen').fill('9002');
-
-    const editReloaded = page.waitForEvent('load');
-    const [editResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/adminPage/server/addOver')),
-      page.locator(".layui-layer button[onclick='addOver()']").click(),
-    ]);
-    expect(editResp.ok()).toBeTruthy();
-    await editReloaded;
-
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await expect(page.locator('tr', { hasText: NAME })).toContainText('9002');
-
-    // === enable 切換(Boolean 欄位 update 路徑;PG 上曾因型別表現形不一致而失效) ===
-    const row2 = page.locator('tr', { hasText: NAME });
-    await expect(row2.locator('input[name="enable"]')).toBeChecked();
-    const [enableResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/adminPage/server/setEnable')),
-      row2.locator('.layui-form-switch').click(),
-    ]);
+    await reloadList();
+    await expect(row).toContainText('9002');
+    // Boolean 欄位 update 路徑曾在 PG 上失效
+    await expect(toggle).toBeChecked();
+    const enabled = page.waitForResponse('**/adminPage/server/setEnable*');
+    await toggle.click();
+    const enableResp = await enabled;
     expect(enableResp.ok()).toBeTruthy();
+    expect((await enableResp.json()).success).toBe(true);
 
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await expect(page.locator('tr', { hasText: NAME }).locator('input[name="enable"]')).not.toBeChecked();
+    await reloadList();
+    await expect(toggle).toBeVisible();
+    await expect(toggle).not.toBeChecked();
 
-    // === 刪除清理(共用 DB,避免影響其他 spec;del() 用原生 confirm → 需 dialog handler) ===
-    page.on('dialog', (dialog) => dialog.accept());
-    const row3 = page.locator('tr', { hasText: NAME });
-    const delReloaded = page.waitForEvent('load');
-    const [delResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/adminPage/server/del')),
-      row3.locator("button[onclick*=\"del('\"]").click(),
-    ]);
+    await row.locator('[data-action=del]').click();
+    const deleted = page.waitForResponse('**/adminPage/server/del');
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    const delResp = await deleted;
     expect(delResp.ok()).toBeTruthy();
-    await delReloaded;
+    expect((await delResp.json()).success).toBe(true);
 
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await expect(page.locator('tr', { hasText: NAME })).toHaveCount(0);
+    await reloadList();
+    await expect(row).toHaveCount(0);
   });
 });

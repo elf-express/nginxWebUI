@@ -211,11 +211,11 @@ it('location descr opens DescrModal with custom actions', async () => {
 
 it('pageData 404 falls back to legacy', async () => {
   const replace = vi.fn()
-  const location = { pathname: '/adminPage/server', search: '?spa=1', replace }
+  const location = { pathname: '/adminPage/server', search: '?curr=2', replace }
   vi.stubGlobal('window', Object.create(window, { location: { value: location } }))
   vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 404))
   await show()
-  expect(replace).toHaveBeenCalledWith('/adminPage/server?spa=1&legacy=1')
+  expect(replace).toHaveBeenCalledWith('/adminPage/server?curr=2&legacy=1')
 })
 
 it('pageData 500 shows load error and reload recovers', async () => {
@@ -254,7 +254,7 @@ it('import keeps the active search and page', async () => {
 
 it('ignores a late 404 after a newer search has succeeded', async () => {
   const replace = vi.fn()
-  const location = { pathname: '/adminPage/server', search: '?spa=1', replace }
+  const location = { pathname: '/adminPage/server', search: '?curr=2', replace }
   vi.stubGlobal('window', Object.create(window, { location: { value: location } }))
   let rejectOld!: (error: Error) => void
   vi.mocked(fetchPage).mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject }))

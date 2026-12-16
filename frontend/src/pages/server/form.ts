@@ -54,7 +54,10 @@ export function newServerForm(options: ServerOptions): ServerForm {
 export function formFromDetail(detail: ServerDetail, mode: 'edit' | 'clone'): ServerForm {
   const { server } = detail
   const rewriteListen = splitListen(server.rewriteListen)
-  const protocols = (server.protocols ?? '').split(/\s+/)
+  const protocols = (server.protocols ?? '').trim().split(/\s+/)
+  // 有效且不重複的設定保留原順序。舊資料含重複或不支援的版本時才正規化。
+  const tls = TLS_VERSIONS.filter(version => protocols.includes(version))
+  if (tls.length === protocols.length) tls.sort((a, b) => protocols.indexOf(a) - protocols.indexOf(b))
   return {
     id: mode === 'edit' ? server.id : '',
     proxyType: server.proxyType === 1 || server.proxyType === 2 ? server.proxyType : 0,
@@ -69,7 +72,7 @@ export function formFromDetail(detail: ServerDetail, mode: 'edit' | 'clone'): Se
     pem: server.pem ?? '',
     key: server.key ?? '',
     http2: server.http2 === 0 || server.http2 === 1 ? server.http2 : 2,
-    tls: TLS_VERSIONS.filter(version => protocols.includes(version)),
+    tls,
     rewrite: server.rewrite === 0 ? 0 : 1,
     rewriteIp: rewriteListen.ip,
     rewritePort: rewriteListen.port,
@@ -78,6 +81,7 @@ export function formFromDetail(detail: ServerDetail, mode: 'edit' | 'clone'): Se
 }
 
 export function toServerJson(form: ServerForm): string {
+  const rewriteListen = form.rewritePort.trim() ? joinListen(form.rewriteIp, form.rewritePort) : ''
   return JSON.stringify({
     id: form.id,
     proxyType: form.proxyType,
@@ -91,7 +95,7 @@ export function toServerJson(form: ServerForm): string {
     pem: form.pem,
     key: form.key,
     rewrite: form.rewrite,
-    rewriteListen: form.rewrite === 1 ? joinListen(form.rewriteIp, form.rewritePort) : undefined,
+    rewriteListen: form.rewrite === 1 ? rewriteListen : undefined,
     http2: form.http2,
     passwordId: form.passwordId,
     protocols: form.tls.join(' '),

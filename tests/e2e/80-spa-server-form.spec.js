@@ -4,7 +4,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const p = '/adminPage/server?spa=1';
+const p = '/adminPage/server';
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
 const dialog = (page, name) => page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog="' + name + '"]') });
 const form = page => dialog(page, 'server-form');
@@ -658,4 +658,30 @@ test('option labels literal', async ({ page }) => {
   await choose(page, 'ssl', 1);
   await action(page, 'select-cert').click();
   await expectLiteral(page.locator('.ant-select').filter({ has: page.locator('#cert-select') }));
+});
+
+test('unchanged TLS order and empty redirect port with IP', async ({ page }) => {
+  const protocols = 'TLSv1.3 TLSv1.2';
+  const id = await seed(page, { ssl: 1, pem: '/e549.pem', key: '/e549.key', protocols, rewrite: 1, rewriteListen: '80' });
+  const before = await preview(page, id);
+  expect(before).toContain('ssl_protocols ' + protocols);
+  await openExisting(page, id, 'edit');
+  await submit(page);
+  expect(await preview(page, id)).toBe(before);
+  await openExisting(page, id, 'edit');
+  await field(page, 'rewriteIp').fill('::1');
+  await field(page, 'rewritePort').fill('');
+  expect((await submit(page)).server.rewriteListen).toBe('');
+});
+
+test('failed detail never opens an edit dialog', async ({ page }) => {
+  const id = await seed(page);
+  await page.goto(p);
+  const request = new Promise(resolve => page.route('**/adminPage/server/detail*', resolve));
+  await action(row(page, id), 'edit').click();
+  const route = await request;
+  await expect(page.locator('.ant-modal:visible')).toHaveCount(0);
+  await route.fulfill({ status: 500 });
+  await expect(page.locator('.ant-message-error')).toBeVisible();
+  await expect(page.locator('.ant-modal:visible')).toHaveCount(0);
 });

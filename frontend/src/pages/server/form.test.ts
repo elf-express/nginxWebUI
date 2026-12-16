@@ -102,3 +102,16 @@ it('hidden rewrite port does not block tcp', () => {
   expect(validateServerForm(form)).toBeNull()
   expect(JSON.parse(toServerJson(form))).toMatchObject({ rewrite: 1, rewriteListen: 'abc' })
 })
+
+it('empty redirect port never sends a dangling colon', () => {
+  const form = { ...newServerForm(EMPTY_OPTIONS), port: '443', ssl: 1 as const, rewriteIp: '::1', rewritePort: ' ' }
+  expect(validateServerForm(form)).toBeNull()
+  expect(JSON.parse(toServerJson(form)).rewriteListen).toBe('')
+})
+
+it('preserves the order of supported TLS protocols when editing or cloning', () => {
+  const server = { id: 'x', protocols: 'TLSv1.3 TLSv1.2' }
+  for (const mode of ['edit', 'clone'] as const) {
+    expect(JSON.parse(toServerJson(formFromDetail({ server }, mode))).protocols).toBe(server.protocols)
+  }
+})

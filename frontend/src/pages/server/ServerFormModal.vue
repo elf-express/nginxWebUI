@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Button, Checkbox, Input, Select, Spin, message } from 'ant-design-vue'
+import { Button, Checkbox, Input, Select, message } from 'ant-design-vue'
 import FormModal from '../../shared/components/FormModal.vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
@@ -20,7 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 const form = ref(newServerForm(props.options))
-const loading = ref(false)
+const ready = ref(false)
 const submitting = ref(false)
 const uploading = ref(false)
 const paramsOpen = ref(false)
@@ -35,29 +35,28 @@ const flags = [
 watch([() => props.open, () => props.mode, () => props.id], async ([open, mode, id], _, cleanup) => {
   form.value = newServerForm(props.options)
   locations.value = []
-  paramsOpen.value = uploading.value = submitting.value = loading.value = false
+  paramsOpen.value = uploading.value = submitting.value = false
+  ready.value = open && mode === 'add'
   if (!open || mode === 'add') return
   if (!id) return emit('close')
   let active = true
   cleanup(() => { active = false })
-  loading.value = true
   try {
     const detail = await fetchDetail(id)
     if (!active) return
     form.value = formFromDetail(detail, mode)
     locations.value = (detail.locationList ?? []).map(rowFromDetail)
+    ready.value = true
   } catch (error) {
     if (active) {
       notifyError(error)
       emit('close')
     }
-  } finally {
-    if (active) loading.value = false
   }
 }, { immediate: true })
 
 async function submit() {
-  if (submitting.value || loading.value || uploading.value) return
+  if (!ready.value || submitting.value || uploading.value) return
   const current = form.value
   const warning = validateServerForm(current)
     ?? validateLocations(locations.value, props.options.upstreamList, current.proxyType === 0)
@@ -79,11 +78,10 @@ async function submit() {
 
 <template>
   <FormModal
-    :open="open" :title="t(mode === 'add' ? 'serverStr.add' : 'serverStr.edit')" :width="1000"
-    :submitting="submitting || loading || uploading" @submit="submit" @cancel="!submitting && emit('close')"
+    :open="ready" :title="t(mode === 'add' ? 'serverStr.add' : 'serverStr.edit')" :width="1000"
+    :submitting="submitting || uploading" @submit="submit" @cancel="!submitting && emit('close')"
   >
-    <Spin v-if="loading" />
-    <div v-else-if="open" data-dialog="server-form" :inert="submitting || undefined">
+    <div v-if="ready" data-dialog="server-form" :inert="submitting || undefined">
       <div class="server-field">
         <label for="server-proxyType">{{ t('serverStr.transpondType') }}</label>
         <Select id="server-proxyType" v-model:value="form.proxyType" :options="proxyTypes" :aria-label="t('serverStr.transpondType')" />

@@ -54,10 +54,11 @@ test.describe.serial('額外參數結尾分號與 server_name 空白', () => {
     expect(saved.success).toBe(true);
 
     // 存檔時 server_name 已去掉前後空白
-    const list = await (await page.request.get(baseURL + '/adminPage/server?keywords=' + HOST)).text();
-    const idMatch = /edit\('([^']+)'/.exec(list);
-    expect(idMatch, 'server row').toBeTruthy();
-    serverId = idMatch[1];
+    const list = await (await page.request.get(baseURL + '/adminPage/server/pageData', { params: { keywords: HOST } })).json();
+    expect(list.success).toBe(true);
+    const row = list.obj.records.find(record => record.serverName === HOST);
+    expect(row?.id, 'server row').toBeTruthy();
+    serverId = row.id;
     const detail = await post('/adminPage/server/detail', { id: serverId });
     expect(detail.obj.server.serverName).toBe(HOST);
 

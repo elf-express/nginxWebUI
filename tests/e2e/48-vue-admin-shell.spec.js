@@ -208,7 +208,7 @@ test.describe('Vue 後台外框', () => {
         for (const width of WIDTHS) {
           for (const collapsed of [false, true]) {
             await page.setViewportSize({ width, height: 800 });
-            await page.goto('/adminPage/server');
+            await page.goto('/adminPage/server?legacy=1');
             await setCollapsed(page, collapsed);
             await page.reload();
             await shellReady(page);
@@ -250,7 +250,7 @@ test.describe('Vue 後台外框', () => {
 
   test('切換左右兩側不重掛頁面內容：未存表單、捲動位置與 modal 範圍', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 500 });
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await setCollapsed(page, false);
     await page.reload();
     await shellReady(page);
@@ -285,7 +285,7 @@ test.describe('Vue 後台外框', () => {
 
   test('比內容區寬的內容在內容區內左右捲動；文件仍可用鍵盤直向捲動', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await setCollapsed(page, false);
     await page.reload();
     await shellReady(page);
@@ -311,7 +311,7 @@ test.describe('Vue 後台外框', () => {
 
   test('內容區靠視窗底部展開的浮層不被內容區截掉', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await setCollapsed(page, false);
     await page.reload();
     await shellReady(page);
@@ -341,7 +341,7 @@ test.describe('Vue 後台外框', () => {
 
   test('窄畫面 Drawer：焦點陷阱、Esc 關閉並回到觸發鈕，不改桌面偏好', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 700 });
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await setCollapsed(page, true);
     await page.reload();
     await shellReady(page);
@@ -367,7 +367,7 @@ test.describe('Vue 後台外框', () => {
 
   test('header 動作、品牌與 base.js 的 #localType 回呼都可用', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await shellReady(page);
     const m = await messages(page);
     const header = page.locator('#adminShellApp header');
@@ -393,7 +393,7 @@ test.describe('Vue 後台外框', () => {
   });
 
   test('更新視窗把伺服器文字與網址都當文字，按鈕傳原始網址', async ({ page }) => {
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await shellReady(page);
     const url = "https://example.test/a.jar?x=1&y=');window.__e379=1;//";
     await page.evaluate((u) => {
@@ -457,13 +457,13 @@ test.describe('Vue 後台外框', () => {
       id = await adminIdByName(page, name);
       expect(id, `admin id for ${name}`).toBeTruthy();
       expect((await (await csrfPost(page, '/adminPage/admin/changePassOver', { form: { id, pass, auth: 'false' } })).json()).success).toBe(true);
-      await page.goto('/adminPage/server');
+      await page.goto('/adminPage/server?legacy=1');
       await shellReady(page);
       expect(await vueHrefs(page)).toEqual(expect.arrayContaining([expect.stringMatching(/\/adminPage\/admin$/), expect.stringMatching(/\/adminPage\/sso$/)]));
 
       limited = await newSession(browser, baseURL, name, pass);
       const limitedPage = await limited.newPage();
-      await limitedPage.goto('/adminPage/server');
+      await limitedPage.goto('/adminPage/server?legacy=1');
       await shellReady(limitedPage);
       const hrefs = await vueHrefs(limitedPage);
       expect(hrefs).toEqual(await serverRenderedHrefs(limitedPage));
@@ -513,7 +513,7 @@ test.describe('Vue 後台外框', () => {
     page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
     // 等外框回退（bootstrap 記錄樣式載入失敗）之後才檢查
     const rolledBack = page.waitForEvent('console', (m) => m.type() === 'error' && /stylesheet failed/i.test(m.text()));
-    await page.goto('/adminPage/server?e379=1');
+    await page.goto('/adminPage/server?legacy=1&e379=1');
     await rolledBack;
     await page.waitForTimeout(500);
     expect(documents).toHaveLength(1);
@@ -521,7 +521,7 @@ test.describe('Vue 後台外框', () => {
     await expect(page.locator('.layui-side')).toBeVisible();
     await expect(page.locator('#adminShellApp')).toBeHidden();
     await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
-    await expect(page).toHaveURL(/\/adminPage\/server\?e379=1$/);
+    await expect(page).toHaveURL(/\/adminPage\/server\?legacy=1&e379=1$/);
   });
 
   test('crowdsecGuard 與 log 頁：頁面 Vue 內容與外框並存', async ({ page }) => {
@@ -559,7 +559,7 @@ test.describe('Vue 後台外框', () => {
 
     calls.length = 0;
     await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
-    await page.goto('/adminPage/server?e379=nginx');
+    await page.goto('/adminPage/server?legacy=1&e379=nginx');
     await expect.poll(() => calls.length).toBe(1);
     await page.waitForTimeout(1000);
     expect(calls).toHaveLength(1);
@@ -577,7 +577,7 @@ test.describe('Vue 後台外框', () => {
     page.on('websocket', (ws) => sockets.push(ws.url()));
     for (const width of [1440, 900]) {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto('/adminPage/server');
+      await page.goto('/adminPage/server?legacy=1');
       await shellReady(page);
       const m = await messages(page);
       await page.locator('#adminShellApp header').getByRole('button', { name: m['shellStr.toggleRight'], exact: true }).click();

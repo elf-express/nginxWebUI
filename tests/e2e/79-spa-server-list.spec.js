@@ -2,7 +2,6 @@ const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const url = '/adminPage/server';
-const spa = url + '?spa=1';
 let messages;
 let cleanup;
 
@@ -194,17 +193,20 @@ const rowById = (page, id) => page.locator('#app [data-row-key="' + id + '"]');
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
 const oldRows = page => page.locator('#searchForm tbody tr:has(input[name=ids])');
 const load = async page => {
-  await page.goto(spa);
+  await page.goto(url);
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.server']);
   await expect(page.locator('#app .ant-table')).toBeVisible();
 };
 
-test('default is legacy and spa=1 is Vue', async ({ page }) => {
-  await page.goto(url);
-  await expect(page.locator('#searchForm')).toBeVisible();
+test('spa=1 has no special effect', async ({ page }) => {
   await load(page);
+  await expect(page.locator('#searchForm')).toHaveCount(0);
+  await page.goto(url + '?spa=1');
+  await expect(page.locator('#app h1')).toBeVisible();
   await expect(page.locator('script[src*="/js/spa/server.js"]')).toHaveCount(1);
   await expect(page.locator('#searchForm, .layui-table')).toHaveCount(0);
+  await page.goto(url + '?spa=1&legacy=1');
+  await expect(page.locator('#searchForm')).toBeVisible();
 });
 
 test('bundle 404 falls back once', async ({ page }) => {
@@ -213,18 +215,18 @@ test('bundle 404 falls back once', async ({ page }) => {
   page.on('framenavigated', frame => {
     if (frame === page.mainFrame() && frame.url().includes('legacy=1')) navigations.push(frame.url());
   });
-  await page.goto(spa, { waitUntil: 'commit' });
+  await page.goto(url, { waitUntil: 'commit' });
   await expect(page.locator('#searchForm')).toBeVisible();
   expect(navigations).toHaveLength(1);
-  expect(page.url()).toContain('spa=1');
-  await page.goto(spa + '&legacy=1');
+  expect(page.url()).toContain('legacy=1');
+  await page.goto(url + '?legacy=1');
   await expect(page.locator('#searchForm')).toBeVisible();
 });
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
   const pattern = '**/adminPage/server/pageData*';
   await page.route(pattern, route => route.fulfill({ status: 500 }));
-  await page.goto(spa);
+  await page.goto(url);
   await expect(page.locator('#app .ant-alert-error')).toBeVisible();
   await page.unroute(pattern);
   await page.locator('#app').getByText(messages['spaStr.reload'], { exact: true }).click();
@@ -233,15 +235,15 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
 
 test('pageData 404 falls back to legacy', async ({ page }) => {
   await page.route('**/adminPage/server/pageData*', route => route.fulfill({ status: 404 }));
-  await page.goto(spa, { waitUntil: 'commit' });
+  await page.goto(url, { waitUntil: 'commit' });
   await expect(page.locator('#searchForm')).toBeVisible();
   expect(page.url()).toContain('legacy=1');
-  expect(page.url()).toContain('spa=1');
+  expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
 });
 
 test('remote node without pageData shows reload', async ({ page }) => {
   // AppFilter 也轉發頁面本身，讓 stub 回傳相同的 Vue 殼，只缺 pageData。
-  const shell = await (await page.request.get(spa)).text();
+  const shell = await (await page.request.get(url)).text();
   const dictionary = await (await page.request.get('/adminPage/i18n')).text();
   const stub = await startRemoteStub({ handlers: {
     '/adminPage/server': (_, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(shell); },
@@ -256,7 +258,7 @@ test('remote node without pageData shows reload', async ({ page }) => {
     const nodes = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = nodes.find(node => node.descr === descr).id;
     await post(page, 'remote/change', { id });
-    await page.goto(spa);
+    await page.goto(url);
     await expect(page.locator('#app .ant-alert-error')).toBeVisible();
     await expect(page.locator('#app')).toContainText(messages['spaStr.reload']);
     expect(page.url()).not.toContain('legacy=1');
@@ -460,7 +462,7 @@ test.describe('反向代理列表操作', () => {
 
   test('enable switch', async ({ page }) => {
     const { id } = await save(page, 'e549-switch.test');
-    await page.goto(spa);
+    await page.goto(url);
     const toggle = rowById(page, id).getByRole('switch');
     await expect(toggle).toBeChecked();
     await expect(toggle.locator('.ant-switch-inner-checked')).toHaveText(messages['commonStr.open']);
@@ -488,7 +490,7 @@ test.describe('反向代理列表操作', () => {
     page.on('request', req => {
       if (new URL(req.url()).pathname === url + '/del') deletes.push(new URLSearchParams(req.postData()).get('id'));
     });
-    await page.goto(spa);
+    await page.goto(url);
     await action(rowById(page, single.id), 'del').click();
     await confirmAction(page, 'commonStr.confirmDel');
     await expect(rowById(page, single.id)).toHaveCount(0);
@@ -513,7 +515,7 @@ test.describe('反向代理列表操作', () => {
   test('move up and down', async ({ page }) => {
     const first = await save(page, 'e549-order-first.test');
     const second = await save(page, 'e549-order-second.test');
-    await page.goto(spa);
+    await page.goto(url);
     await expect(rows(page).first()).toHaveAttribute('data-row-key', second.id);
     for (const [key, count, top] of [['commonStr.up', '1', first.id], ['commonStr.down', '-1', second.id]]) {
       const request = posted(page, 'setOrder');
@@ -530,7 +532,7 @@ test.describe('反向代理列表操作', () => {
     const record = await save(page, 'e549-descr.test', {}, [{ value: 'http://localhost' }]);
     const triggered = [];
     page.on('dialog', dialog => { triggered.push(dialog.message()); return dialog.dismiss(); });
-    await page.goto(spa);
+    await page.goto(url);
     const row = rowById(page, record.id);
     const server = action(row, 'descr');
     const location = row.locator('.location-item button');
@@ -563,7 +565,7 @@ test.describe('反向代理列表操作', () => {
   test('preview', async ({ page }) => {
     const { id } = await save(page, 'e549-preview.test', {}, [{ value: 'http://localhost' }]);
     const expected = await post(page, 'main/preview', { id, type: 'server' });
-    await page.goto(spa);
+    await page.goto(url);
     await action(rowById(page, id), 'preview').click();
     const modal = page.locator('.ant-modal:visible');
     await expect(modal.locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
@@ -572,7 +574,7 @@ test.describe('反向代理列表操作', () => {
 
   test('import', async ({ page }) => {
     const fixture = name => require('path').join(__dirname, 'fixtures', name);
-    await page.goto(spa);
+    await page.goto(url);
     const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog=import]') });
     await action(page, 'import').click();
     await expect(modal).toContainText(messages['serverStr.importMsg']);
@@ -607,7 +609,7 @@ test.describe('反向代理列表操作', () => {
     }
 
     await save(page, 'e549-unused-port.test', { listen: '18997' });
-    await page.goto(spa);
+    await page.goto(url);
     await testPorts();
     await expect(notice(page, messages['serverStr.noPortUsed'])).toBeVisible();
     const port = new URL(BASE_URL).port;

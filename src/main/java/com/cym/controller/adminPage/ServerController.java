@@ -17,6 +17,7 @@ import org.noear.solon.core.handle.UploadedFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.AdminCsrfGuard;
 import com.cym.ext.ServerExt;
 import com.cym.model.Cert;
 import com.cym.model.Location;
@@ -60,8 +61,12 @@ public class ServerController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy, String spa) {
-		if ("1".equals(spa) && !"1".equals(legacy)) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
+		// 舊頁搜尋和分頁會 POST 到不含 legacy 查詢參數的網址。
+		Context ctx = Context.current();
+		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
+				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
+		if (!"1".equals(legacy) && !legacyPaging) {
 			modelAndView.view("/adminPage/server/spa.html");
 			return modelAndView;
 		}

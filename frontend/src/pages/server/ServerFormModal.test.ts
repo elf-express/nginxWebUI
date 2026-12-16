@@ -225,3 +225,13 @@ it('tcp submit still sends location data', async () => {
   expect(rows).toHaveLength(4)
   expect(rows[1]).toMatchObject({ path: '/foo', websocket: 1 })
 })
+
+it('keeps the edit dialog closed until detail succeeds', async () => {
+  let reject!: (error: Error) => void
+  vi.mocked(fetchDetail).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  const { modal } = await open('edit')
+  expect(modal().attributes('open')).toBe('false')
+  reject(new Error())
+  await flushPromises()
+  expect(modal().attributes('open')).toBe('false')
+})
