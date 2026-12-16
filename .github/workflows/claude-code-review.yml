@@ -60,8 +60,6 @@ jobs:
             只點出真正重要的問題,附檔案/行號與具體修法;不要吹毛求疵。
             最後一定要留一則繁中總結:用單一指令 `gh pr comment <PR NUMBER> --body "..."`
             (body 用雙引號包住、可含換行;不要接 pipe、不要用 heredoc、不要先寫暫存檔)。
-          # 診斷期間打開:完整 session 輸出(含被拒的工具呼叫)會印進 log
-          show_full_output: true
           # gh 指令須明列於 --allowedTools,否則讀 diff / 留言會被權限擋下
           # Read/Glob/Grep 讓審查能讀 checkout 下來的檔案;被擋的工具呼叫也會耗掉回合數
           claude_args: >-
