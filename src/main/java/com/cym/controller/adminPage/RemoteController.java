@@ -32,6 +32,7 @@ import com.cym.ext.Tree;
 import com.cym.model.Admin;
 import com.cym.model.Group;
 import com.cym.model.Remote;
+import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.service.GroupService;
 import com.cym.service.RemoteService;
@@ -43,6 +44,8 @@ import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
 import com.cym.utils.SystemTool;
+import com.cym.utils.UpstreamPackValidator;
+import com.cym.utils.UpstreamPackValidator.Rejection;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -547,16 +550,21 @@ public class RemoteController extends BaseController {
 
 		List<Map<String, Object>> failed = new ArrayList<>();
 		List<String> addresses = new ArrayList<>();
+		String localFailure = null;
 		for (String remoteToId : remoteId) {
 			if (remoteToId.equals("local") || remoteToId.equals("本地")) {
-				setAsycPack(json, adminName);
+				JsonResult<?> local = setAsycPack(json, adminName);
+				if (!local.isSuccess()) {
+					localFailure = fillArgs(m.get("remoteStr.asycLocalFail"), HtmlUtil.escape(local.getMsg()));
+				}
 				continue;
 			}
 
 			// Targets can be deleted or moved while the source or earlier targets are busy.
 			Remote current = sqlHelper.findById(remoteToId, Remote.class);
 			boolean accessible = current != null && remoteService.canAccess(admin, current);
-			if (accessible && pushAsycPack(current, json, adminName)) continue;
+			String reason = accessible ? pushAsycPack(current, json, adminName) : "";
+			if (reason == null) continue;
 
 			Remote target = accessible ? current : authorized.get(remoteToId);
 			Map<String, Object> node = new LinkedHashMap<>();
@@ -565,33 +573,45 @@ public class RemoteController extends BaseController {
 			node.put("port", target.getPort());
 			node.put("descr", target.getDescr());
 			failed.add(node);
-			// The legacy alert renders HTML. Keep aliases out and escape stored addresses.
-			addresses.add(HtmlUtil.escape(target.getIp() + ":" + target.getPort()));
+			// The legacy alert renders HTML. Escape the address and receiver message together.
+			String address = target.getIp() + ":" + target.getPort();
+			addresses.add(HtmlUtil.escape(reason.isEmpty() ? address : address + " (" + reason + ")"));
 		}
-		if (failed.isEmpty()) return renderSuccess();
+		if (localFailure == null && failed.isEmpty()) return renderSuccess();
 
-		JsonResult result = renderError(fillArgs(m.get("remoteStr.asycPartialFail"), String.join(", ", addresses)));
+		List<String> errors = new ArrayList<>();
+		if (localFailure != null) errors.add(localFailure);
+		if (!failed.isEmpty()) errors.add(fillArgs(m.get("remoteStr.asycPartialFail"), String.join(", ", addresses)));
+		JsonResult result = renderError(String.join(" ", errors));
 		result.setObj(Map.of("failed", failed));
 		return result;
 	}
 
-	boolean pushAsycPack(Remote remoteTo, String json, String adminName) {
+	/** Returns null on success, otherwise a receiver reason or an empty string. */
+	String pushAsycPack(Remote remoteTo, String json, String adminName) {
 		String versionUrl = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/version");
 		try {
 			Map<String, Object> form = RemoteService.creditForm(remoteTo);
-			if (StrUtil.isEmpty(HttpUtil.post(versionUrl, form, 1000))) return false;
+			try (HttpResponse version = HttpRequest.post(versionUrl).form(form).timeout(1000).execute()) {
+				if (!version.isOk() || StrUtil.isEmpty(version.body())) return "";
+			}
 
 			form.put("adminName", adminName);
 			form.put("json", json);
 			String url = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/setAsycPack");
 			try (HttpResponse response = HttpRequest.post(url).form(form).execute()) {
-				if (!response.isOk()) return false;
+				if (!response.isOk()) return "";
 				String body = response.body();
-				return JSONUtil.isTypeJSONObject(body) && Boolean.TRUE.equals(JSONUtil.parseObj(body).get("success"));
+				if (!JSONUtil.isTypeJSONObject(body)) return "";
+				JSONObject result = JSONUtil.parseObj(body);
+				if (Boolean.TRUE.equals(result.get("success"))) return null;
+				if (!(result.get("msg") instanceof String reason)) return "";
+				return reason.codePointCount(0, reason.length()) > 200
+						? reason.substring(0, reason.offsetByCodePoints(0, 200)) : reason;
 			}
 		} catch (Exception e) {
 			logger.warn("Sync to node {} failed ({})", remoteTo.getId(), e.getClass().getSimpleName());
-			return false;
+			return "";
 		}
 	}
 
@@ -650,9 +670,23 @@ public class RemoteController extends BaseController {
 		if (!RemoteService.isSuperAdmin(getAdmin())) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
-		AsycPack asycPack = JSONUtil.toBean(json, AsycPack.class);
-
-		confService.setAsycPack(asycPack);
+		if (StrUtil.isBlank(json)) return renderError(m.get("commonStr.errorInfo"));
+		AsycPack pack;
+		try {
+			JSONObject raw = JSONUtil.parseObj(json);
+			Rejection invalid = UpstreamPackValidator.checkRaw(raw);
+			if (invalid != null) return renderError(UpstreamPackValidator.message(m, invalid));
+			pack = JSONUtil.toBean(raw, AsycPack.class);
+		} catch (RuntimeException e) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+		Rejection invalid = UpstreamPackValidator.checkBeans(pack);
+		if (invalid != null) return renderError(UpstreamPackValidator.message(m, invalid));
+		try {
+			confService.setAsycPack(pack);
+		} catch (AsycPackWriteException e) {
+			return renderError(fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
+		}
 
 		return renderSuccess();
 	}
