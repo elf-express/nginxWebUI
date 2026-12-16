@@ -178,3 +178,52 @@ test('api remote detail never returns stored pass', async ({ page }) => {
     expect(JSON.stringify(detail)).not.toContain('secret');
   });
 });
+
+async function openHttpWarning(page) {
+  await page.goto(remote);
+  await page.locator('[data-action=add-remote]').click();
+  const warning = page.locator('[data-role=http-warn]');
+  await expect(warning).toBeVisible();
+  return warning;
+}
+
+test('http warning follows protocol', async ({ page }) => {
+  await login(page);
+  const warning = await openHttpWarning(page);
+  await page.locator('.ant-select-selector:has(#remote-protocol)').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^https$/ }).click();
+  await expect(warning).toHaveCount(0);
+});
+
+const englishWarning = 'HTTP is not encrypted: the account, password and credential are sent in a recoverable form. Use HTTPS if possible.';
+
+async function checkWarnings(page, translations) {
+  await login(page);
+  const original = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
+  async function setLang(lang) {
+    const response = await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } });
+    expect((await response.json()).success).toBe(true);
+  }
+  try {
+    for (const [lang, expected] of Object.entries(translations)) {
+      await setLang(lang);
+      const warning = await openHttpWarning(page);
+      await expect(warning).toHaveText(expected);
+      if (lang === 'en_US') await expect(warning).not.toHaveText(/[\u3400-\u9fff]/);
+    }
+  } finally {
+    await setLang(original);
+  }
+}
+
+test('english http warning', async ({ page }) => {
+  await checkWarnings(page, { en_US: englishWarning });
+});
+
+test('http warning in three locales', async ({ page }) => {
+  await checkWarnings(page, {
+    zh: 'http 连接不加密，账号、密码与凭证会以可还原的形式传送，建议改用 https',
+    zh_TW: 'http 連線不加密，帳號、密碼與憑證會以可還原的形式傳送，建議改用 https',
+    en_US: englishWarning,
+  });
+});

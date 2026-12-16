@@ -7,7 +7,7 @@ function nextNonce() {
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Input, InputPassword, Select, message } from 'ant-design-vue'
+import { Input, InputPassword, Select, Typography, message } from 'ant-design-vue'
 import FormModal from '../../shared/components/FormModal.vue'
 import RemoteCaptchaModal from '../../shared/components/RemoteCaptchaModal.vue'
 import TreePicker from '../../shared/components/TreePicker.vue'
@@ -105,6 +105,9 @@ async function verify() {
       <Input id="remote-descr" v-model:value="form.descr" />
       <label for="remote-protocol">{{ t('remoteStr.protocol') }}</label>
       <Select id="remote-protocol" v-model:value="form.protocol" :options="protocols" />
+      <Typography.Text v-if="form.protocol === 'http'" type="warning" data-role="http-warn" class="http-warn">
+        {{ t('remoteStr.httpWarn') }}
+      </Typography.Text>
       <label for="remote-group">{{ t('remoteStr.group') }}</label>
       <TreePicker id="remote-group" v-model:value="form.parentId" :tree-data="groups" />
       <label for="remote-ip">{{ t('remoteStr.ip') }}</label>
@@ -131,4 +134,5 @@ async function verify() {
   gap: 12px;
   align-items: center;
 }
+.http-warn { grid-column: 2; }
 </style>
