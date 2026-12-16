@@ -38,12 +38,29 @@ it('fetchTemplates tolerates null obj', async () => {
   expect(await fetchTemplates()).toEqual([])
 })
 
-it('fetchGroupI18n reads pageData.groupI18n', async () => {
-  vi.mocked(get).mockResolvedValue({ groupI18n })
-  expect(await fetchGroupI18n()).toEqual(groupI18n)
-  expect(get).toHaveBeenCalledWith('/adminPage/template/pageData')
-  vi.mocked(get).mockResolvedValue({})
-  expect(await fetchGroupI18n()).toEqual({})
+it('fetchGroupI18n returns the static group map without any pageData request', async () => {
+  // E-585：groupI18n 是 GROUP_DEFS 的靜態對照，不該為了拿它打整份 template pageData（1+2N 查詢）
+  expect(await fetchGroupI18n()).toEqual({
+    proxy: 'templateGroup.proxy',
+    cache: 'templateGroup.cache',
+    cors: 'templateGroup.cors',
+    rateLimit: 'templateGroup.rateLimit',
+    security: 'templateGroup.security',
+    geoip: 'templateGroup.geoip',
+    crowdsec: 'templateGroup.crowdsec',
+    compress: 'templateGroup.compress',
+    observe: 'templateGroup.observe',
+    auth: 'templateGroup.auth',
+    njs: 'templateGroup.njs',
+    keyval: 'templateGroup.keyval',
+    util: 'templateGroup.util',
+    media: 'templateGroup.media',
+    realtime: 'templateGroup.realtime',
+    waf: 'templateGroup.waf',
+    upstream_ext: 'templateGroup.upstreamExt',
+    mail: 'templateGroup.mail',
+  })
+  expect(get).not.toHaveBeenCalled()
 })
 
 it('fetchTemplateParams maps paramList name and value', async () => {
