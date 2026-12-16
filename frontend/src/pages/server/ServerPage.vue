@@ -12,6 +12,7 @@ import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
 import { notifyError } from '../../shared/notify'
 import { SERVER_BASE, fetchPage, isMissingEndpoint, removeServers, setEnable, testPorts } from './api'
+import ServerFormModal from './ServerFormModal.vue'
 import ImportModal from './ImportModal.vue'
 import LocationSummary from './LocationSummary.vue'
 import { listenText, proxyTypeLabel, serverHref, sslLines } from './rows'
@@ -56,6 +57,22 @@ const selectionLabels = {
 
 const busy = ref(false)
 const updating = ref(new Set<string>())
+type FormMode = 'add' | 'edit' | 'clone'
+const editor = ref<{ mode: FormMode; id?: string }>()
+
+function openForm(mode: FormMode, id?: string) {
+  editor.value = { mode, id }
+}
+
+function clone(id: string) {
+  confirmAction('serverStr.confirmClone', async () => openForm('clone', id))
+}
+
+function saved() {
+  editor.value = undefined
+  void list.reload()
+}
+
 const importOpen = ref(false)
 const previewId = ref<string>()
 const descrId = ref<string>()
@@ -121,7 +138,8 @@ onMounted(list.reload)
 <template>
   <PageFrame title-key="menuStr.server" :load-error="list.loadError.value" @reload="list.reload">
     <template #toolbar>
-      <Button type="primary" data-action="import" @click="importOpen = true">{{ t('serverStr.importServer') }}</Button>
+      <Button type="primary" data-action="add-server" :disabled="list.loading.value" @click="openForm('add')">{{ t('serverStr.add') }}</Button>
+      <Button data-action="import" @click="importOpen = true">{{ t('serverStr.importServer') }}</Button>
       <Button data-action="test-port" :disabled="busy" @click="checkPorts">{{ t('serverStr.testPort') }}</Button>
       <Button danger data-action="del-all" :disabled="busy || list.loading.value" @click="confirmBatchDelete(selected, remove)">
         {{ t('commonStr.delAll') }}
@@ -167,6 +185,8 @@ onMounted(list.reload)
           <Button size="small" data-action="preview" @click="previewId = record.id">
             {{ t('commonStr.preview') }}
           </Button>
+          <Button size="small" data-action="edit" @click="openForm('edit', record.id)">{{ t('commonStr.edit') }}</Button>
+          <Button size="small" data-action="clone" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
           <Button
             size="small" danger data-action="del" :disabled="busy || list.loading.value"
             @click="confirmDelete(() => remove([record.id]))"
@@ -176,6 +196,7 @@ onMounted(list.reload)
       </template>
     </PagedTable>
 
+    <ServerFormModal v-if="editor" open :mode="editor.mode" :id="editor.id" :options="options" @saved="saved" @close="editor = undefined" />
     <PreviewModal v-if="previewId" open type="server" :id="previewId" @close="previewId = undefined" />
     <DescrModal
       v-if="descrId" open wait-for-read :endpoint="SERVER_BASE" :id="descrId" title-key="serverStr.descr"

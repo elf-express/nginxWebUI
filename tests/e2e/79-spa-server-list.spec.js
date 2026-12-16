@@ -289,8 +289,8 @@ test('toolbar and columns', async ({ page }) => {
     await expect(app.getByRole('button', { name: buttonLabel(key) })).toBeVisible();
   const actions = rowById(page, server.id).locator('td').last();
   for (const key of ['preview','del','up','down']) await expect(actions.getByRole('button', { name: buttonLabel('commonStr.' + key) })).toBeVisible();
-  await expect(actions).not.toContainText(messages['commonStr.edit']);
-  for (const key of ['serverStr.add','commonStr.clone']) await expect(app).not.toContainText(messages[key]);
+  await expect(action(app, 'add-server')).toHaveText(buttonLabel('serverStr.add'));
+  for (const key of ['edit', 'clone']) await expect(action(actions, key)).toHaveText(buttonLabel('commonStr.' + key));
   await search(page, 'e549-nonexistent', false);
   await expect(app).toContainText(messages['commonStr.noData']);
 });

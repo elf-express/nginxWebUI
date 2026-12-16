@@ -23,7 +23,7 @@ const props = withDefaults(defineProps<{
   templateLabelKey: 'upstreamStr.selectTemplate',
   templateAsParamLabelKey: 'upstreamStr.selectTemplateAsParam',
 })
-const emit = defineEmits<{ namesChanged: [names: string[]] }>()
+const emit = defineEmits<{ namesChanged: [names: string[]]; expanding: [busy: boolean] }>()
 const rows = defineModel<ParamRow[]>({ required: true })
 
 const autoSize = { minRows: 1, maxRows: 2 }
@@ -61,16 +61,25 @@ function appendBatch(items: BatchItem[]) {
   rows.value = [...rows.value, ...items.map(({ name, value }) => ({ ...newParamRow(), name, value }))]
 }
 
+let active = true
+const expanding = ref(false)
+
 async function onPick(template: TemplateOption) {
   if (pickerMode.value === 'ref') {
     rows.value = [...rows.value, templateRefRow(template)]
     return
   }
+  if (expanding.value) return
+  expanding.value = true
+  emit('expanding', true)
   try {
     const params = await fetchTemplateParams(template.id)
-    rows.value = [...rows.value, ...rowsFromTemplateParams(params)]
+    if (active) rows.value = [...rows.value, ...rowsFromTemplateParams(params)]
   } catch (error) {
-    notifyError(error)
+    if (active) notifyError(error)
+  } finally {
+    expanding.value = false
+    if (active) emit('expanding', false)
   }
 }
 
@@ -82,7 +91,10 @@ watch(names, (next, prev) => {
   clearTimeout(timer)
   timer = setTimeout(() => emit('namesChanged', [...next]), 200)
 })
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => {
+  active = false
+  clearTimeout(timer)
+})
 </script>
 
 <template>
@@ -91,7 +103,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       <Button @click="add">{{ t(addLabelKey) }}</Button>
       <template v-if="showTemplateButtons">
         <Button @click="pickerMode = 'ref'">{{ t(templateLabelKey) }}</Button>
-        <Button @click="pickerMode = 'expand'">{{ t(templateAsParamLabelKey) }}</Button>
+        <Button :disabled="expanding" @click="pickerMode = 'expand'">{{ t(templateAsParamLabelKey) }}</Button>
       </template>
       <Button v-if="batchInput" data-action="batch-input" @click="batchOpen = true">{{ t('serverStr.batchInput') }}</Button>
     </Space>

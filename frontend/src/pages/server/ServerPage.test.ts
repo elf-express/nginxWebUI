@@ -5,6 +5,7 @@ import { ApiError } from '../../shared/http'
 import DescrModal from '../../shared/components/DescrModal.vue'
 import { fetchPage, removeServers, setEnable, testPorts } from './api'
 import { EMPTY_OPTIONS, type ServerRow } from './types'
+import ServerFormModal from './ServerFormModal.vue'
 import ServerPage from './ServerPage.vue'
 
 vi.mock('./api', async original => ({
@@ -41,19 +42,32 @@ afterEach(() => {
 })
 
 async function show() {
-  const page = mount(ServerPage, { global: { stubs: { DescrModal: true, PreviewModal: true, ImportModal: true } } })
+  const page = mount(ServerPage, { global: { stubs: { DescrModal: true, PreviewModal: true, ImportModal: true, ServerFormModal: true } } })
   await flushPromises()
   return page
 }
 const confirmation = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
 
-it('toolbar has import test-port del-all search and no add', async () => {
+it('toolbar add button first', async () => {
   const page = await show()
   expect(page.get('h1').text()).toBe('menuStr.server')
-  expect(page.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['import', 'test-port', 'del-all', 'search'])
-  expect(page.text()).not.toContain('serverStr.add')
-  expect(page.findAll('td:last-child button').map(b => b.text())).not.toContain('commonStr.edit')
-  expect(page.text()).not.toContain('commonStr.clone')
+  expect(page.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-server', 'import', 'test-port', 'del-all', 'search'])
+  expect(page.get('[data-action="add-server"]').text()).toBe('serverStr.add')
+})
+
+it('row edit and clone buttons', async () => {
+  const page = await show()
+  expect(page.get('.actions').findAll('button').map(b => b.text()))
+    .toEqual(['preview', 'edit', 'clone', 'del', 'up', 'down'].map(key => 'commonStr.' + key))
+})
+
+it('clone asks confirmClone first', async () => {
+  const page = await show()
+  await page.get('[data-action="clone"]').trigger('click')
+  expect(confirmation().content).toBe('serverStr.confirmClone')
+  expect(page.findComponent(ServerFormModal).exists()).toBe(false)
+  await confirmation().onOk!()
+  expect(page.getComponent(ServerFormModal).props()).toMatchObject({ open: true, mode: 'clone', id: 'a' })
 })
 
 it('columns in legacy order', async () => {
@@ -219,7 +233,7 @@ it('keeps every action tied to its server even when names are missing', async ()
   const page = await show()
   expect(page.get('tbody').text()).toContain('serverStr.all')
   expect(page.get('[data-action="descr"]').text()).toBe('commonStr.edit')
-  expect(page.findAll('.actions button').map(button => button.attributes('data-row-id'))).toEqual(['a', 'a', 'a', 'a'])
+  expect(page.findAll('.actions button').map(button => button.attributes('data-row-id'))).toEqual(Array(6).fill('a'))
   await page.get('[data-action="preview"]').trigger('click')
   expect(page.getComponent({ name: 'PreviewModal' }).props()).toMatchObject({ open: true, type: 'server', id: 'a' })
 })
