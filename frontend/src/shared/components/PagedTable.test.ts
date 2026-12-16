@@ -33,3 +33,26 @@ it('forwards bodyCell and updates selected when checked', async () => {
   expect(wrapper.emitted('update:selected')).toEqual([[['7']]])
   wrapper.unmount()
 })
+
+it('selection labels give checkboxes accessible names', async () => {
+  const list = usePagedList(async () => ({ curr: 1, count: 1, limit: 10, records: [{ id: '7', name: 'x' }] }))
+  await list.reload()
+  const wrapper = mount(PagedTable, { props: {
+    list, columns, selectable: true, selectionLabels: { all: 'all rows', row: (r: { name: string }) => 'row ' + r.name },
+  } })
+  const all = wrapper.get('thead input[type=checkbox]')
+  expect(all.attributes('aria-label')).toBe('all rows')
+  expect(wrapper.get('tbody input[type=checkbox]').attributes('aria-label')).toBe('row x')
+  await all.setValue(true)
+  expect(wrapper.emitted('update:selected')).toEqual([[['7']]])
+  wrapper.unmount()
+})
+
+it('no selection labels keeps previous props', () => {
+  const list = usePagedList(vi.fn())
+  const wrapper = mount(PagedTable, { props: { list, columns, selectable: true } })
+  expect(wrapper.getComponent({ name: 'ATable' }).props('rowSelection')).toStrictEqual({
+    selectedRowKeys: [], onChange: expect.any(Function),
+  })
+  wrapper.unmount()
+})
