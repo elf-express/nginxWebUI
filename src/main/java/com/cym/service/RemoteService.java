@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -131,6 +132,11 @@ public class RemoteService {
 
 	/** 帳號能否存取這個節點（依節點的 parentId 判斷）；沒有帳號或節點時一律為否 */
 	public boolean canAccess(Admin admin, Remote remote) {
+		return canAccess(admin, remote, null);
+	}
+
+	/** 建樹時可傳入同一帳號在本次請求已查得的群組 ID，null 則按需查詢。 */
+	public boolean canAccess(Admin admin, Remote remote, Set<String> assigned) {
 		if (admin == null || remote == null) {
 			return false;
 		}
@@ -139,6 +145,9 @@ public class RemoteService {
 		}
 		if (StrUtil.isEmpty(remote.getParentId())) {
 			return false;
+		}
+		if (assigned != null) {
+			return assigned.contains(remote.getParentId());
 		}
 		List<String> groupIds = adminService.getGroupIds(admin.getId());
 		return groupIds != null && groupIds.contains(remote.getParentId());

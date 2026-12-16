@@ -21,12 +21,16 @@ class RemoteControllerTreeTest {
     final Admin admin = new Admin();
     final MessageUtils messages = TestMessages.load();
     List<String> assigned = List.of("P", "C1");
+    int assignmentQueries;
 
     @BeforeEach void setup() {
         RemoteService service = new RemoteService();
         ReflectUtil.setFieldValue(service, "sqlHelper", db);
         ReflectUtil.setFieldValue(service, "adminService", new AdminService() {
-            @Override public List<String> getGroupIds(String adminId) { return assigned; }
+            @Override public List<String> getGroupIds(String adminId) {
+                assignmentQueries++;
+                return assigned;
+            }
         });
         GroupService groups = new GroupService();
         ReflectUtil.setFieldValue(groups, "sqlHelper", db);
@@ -66,6 +70,19 @@ class RemoteControllerTreeTest {
     List<String> children(List<Tree> roots) {
         Tree parent = roots.stream().filter(t -> "P".equals(t.getValue())).findFirst().orElseThrow();
         return parent.getChildren().stream().map(Tree::getValue).sorted().toList();
+    }
+
+    @Test void groupTreeLoadsAssignmentsOnce() {
+        assertEquals(List.of("C1"), children(roots(controller.getGroupTree())));
+        assertEquals(1, assignmentQueries);
+    }
+
+    @Test void cmdTreeLoadsAssignmentsOnceIncludingVisibleNodes() {
+        assigned = List.of("P", "C2");
+        var result = controller.getCmdRemote();
+        assertEquals(List.of("C2"), children(roots(result)));
+        assertTrue(JSONUtil.toJsonStr(result).contains("node-N"));
+        assertEquals(1, assignmentQueries);
     }
 
     @Test void limitedGroupTreeHidesUnassignedChild() {

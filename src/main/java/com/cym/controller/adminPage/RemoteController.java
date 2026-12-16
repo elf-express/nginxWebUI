@@ -122,7 +122,7 @@ public class RemoteController extends BaseController {
 		data.put("projectVersion", versionConfig.currentVersion);
 		data.put("startCmds", start == null ? new ArrayList<>() : start);
 		data.put("stopCmds", stop == null ? new ArrayList<>() : stop);
-		data.put("superAdmin", Integer.valueOf(0).equals(getAdmin().getType()));
+		data.put("superAdmin", RemoteService.isSuperAdmin(getAdmin()));
 		return renderSuccess(data);
 	}
 
@@ -298,17 +298,23 @@ public class RemoteController extends BaseController {
 		return renderSuccess(treeList);
 	}
 
-	private List<Group> visibleChildren(Admin admin, String parentId) {
+	// null 表示超管不過濾；受限帳號即使沒有指派也會持有空集合。
+	private Set<String> assignedGroupIds(Admin admin, List<Group> groups) {
+		return RemoteService.isSuperAdmin(admin) ? null
+				: groups.stream().map(Group::getId).collect(Collectors.toSet());
+	}
+
+	private List<Group> visibleChildren(Set<String> assigned, String parentId) {
 		List<Group> children = groupService.getListByParent(parentId);
-		if (children.isEmpty() || remoteService.isSuperAdmin(admin)) {
+		if (children.isEmpty() || assigned == null) {
 			return children;
 		}
-		Set<String> assigned = remoteService.getGroupByAdmin(admin).stream().map(Group::getId).collect(Collectors.toSet());
 		return children.stream().filter(group -> assigned.contains(group.getId())).toList();
 	}
 
 	private void fillTree(Admin admin, List<Group> groups, List<Tree> treeList) {
-		fillGroupTree(groups, treeList, parentId -> visibleChildren(admin, parentId));
+		Set<String> assigned = assignedGroupIds(admin, groups);
+		fillGroupTree(groups, treeList, parentId -> visibleChildren(assigned, parentId));
 	}
 
 	// AdminController uses the full group tree when assigning permissions.
@@ -350,7 +356,7 @@ public class RemoteController extends BaseController {
 		List<Remote> remotes = remoteService.getListByParent(null);
 
 		List<Tree> treeList = new ArrayList<>();
-		fillTreeRemote(admin, groups, remotes, treeList);
+		fillTreeRemote(admin, assignedGroupIds(admin, groups), groups, remotes, treeList);
 
 		Tree tree = new Tree();
 		tree.setName(m.get("remoteStr.local"));
@@ -361,7 +367,8 @@ public class RemoteController extends BaseController {
 		return renderSuccess(treeList);
 	}
 
-	private void fillTreeRemote(Admin admin, List<Group> groups, List<Remote> remotes, List<Tree> treeList) {
+	private void fillTreeRemote(Admin admin, Set<String> assigned, List<Group> groups,
+			List<Remote> remotes, List<Tree> treeList) {
 		for (Group group : groups) {
 			if (!hasParentIn(group.getParentId(), groups)) {
 				Tree tree = new Tree();
@@ -370,7 +377,8 @@ public class RemoteController extends BaseController {
 
 				List<Tree> treeSubList = new ArrayList<>();
 
-				fillTreeRemote(admin, visibleChildren(admin, group.getId()), remoteService.getListByParent(group.getId()), treeSubList);
+				fillTreeRemote(admin, assigned, visibleChildren(assigned, group.getId()),
+						remoteService.getListByParent(group.getId()), treeSubList);
 
 				tree.setChildren(treeSubList);
 
@@ -379,7 +387,7 @@ public class RemoteController extends BaseController {
 		}
 
 		for (Remote remote : remotes) {
-			if (!remoteService.canAccess(admin, remote)) {
+			if (!remoteService.canAccess(admin, remote, assigned)) {
 				continue;
 			}
 			Tree tree = new Tree();
