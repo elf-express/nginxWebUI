@@ -115,4 +115,39 @@ class SSOControllerTest {
 		}
 		assertEquals("existing", controller.settingService.get("sso_clientSecret"));
 	}
+
+	@Test
+	void pageDataReportsNeedsResave() {
+		assertEquals(Boolean.FALSE, JSONUtil.parseObj(controller.pageData().getObj()).getBool("needsResave"));
+		controller.settingService.set("sso_needsResave", "1");
+		assertEquals(Boolean.TRUE, JSONUtil.parseObj(controller.pageData().getObj()).getBool("needsResave"));
+	}
+
+	@Test
+	void saveClearsNeedsResave() {
+		controller.settingService.set("sso_needsResave", "1");
+		assertFalse(controller.save(AUTH, "invalid", USER, "$.name", "id", "", CALLBACK).isSuccess());
+		assertEquals("1", controller.settingService.get("sso_needsResave"));
+		assertTrue(controller.save(AUTH, TOKEN, USER, "$.name", "id", "", CALLBACK).isSuccess());
+		assertEquals("", controller.settingService.get("sso_needsResave"));
+		assertEquals(Boolean.FALSE, JSONUtil.parseObj(controller.pageData().getObj()).getBool("needsResave"));
+	}
+
+	@Test
+	void b2I18nKeysPresent() throws Exception {
+		for (String suffix : new String[] {"", "_en_US", "_zh_TW"}) {
+			var properties = new java.util.Properties();
+			try (var input = getClass().getResourceAsStream("/messages" + suffix + ".properties")) {
+				properties.load(input);
+			}
+			for (String key : new String[] {"urlInvalid", "notConfigured", "stateInvalid", "loginFailed", "needsResave"}) {
+				String value = properties.getProperty("ssoStr." + key);
+				assertNotNull(value, suffix + " " + key);
+				if ("_en_US".equals(suffix)) {
+					assertFalse(value.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN));
+				}
+			}
+			assertTrue(properties.getProperty("ssoStr.urlInvalid").contains("{0}"));
+		}
+	}
 }

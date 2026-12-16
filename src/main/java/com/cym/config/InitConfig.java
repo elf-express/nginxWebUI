@@ -251,6 +251,10 @@ public class InitConfig {
 			logger.info("Migration: appended $host to {} seed log_format row(s)", changed);
 		}
 
+		if (SsoReconfirmMigration.run(settingService)) {
+			logger.info("Migration: SSO settings need re-confirmation");
+		}
+
 		// 遷移：既有庫補 stream 連線限制模板（參數不動舊四個 rateLimit；zone 名 s_conn_perip 與 http 隔離）
 		if (!"1".equals(settingService.get("streamConnLimitTemplatesSeeded"))) {
 			seedStreamConnLimitTemplatesIfMissing();

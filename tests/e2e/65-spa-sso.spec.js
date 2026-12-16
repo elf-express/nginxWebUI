@@ -151,7 +151,7 @@ test('clientSecret masked, retained and replaced', async ({ page }) => {
   await expect(page.locator('#app')).toContainText(/已设定，留空表示不变|已設定，留空表示不變/);
   expect(await page.content()).not.toContain('e544-secret');
   expect(await (await data).text()).not.toContain('e544-secret');
-  expect((await (await data).json()).obj).toEqual({ ...fields, clientSecretSet: true });
+  expect((await (await data).json()).obj).toEqual({ ...fields, clientSecretSet: true, needsResave: false });
   await save(page);
   const redirect = await page.request.get(url + '/redirect', { maxRedirects: 0 });
   expect(new URL(redirect.headers().location).searchParams.get('client_id')).toBe(fields.clientID);
@@ -242,7 +242,7 @@ test('restricted admin gets 401', async ({ page }) => {
     expect(await save.json()).toMatchObject({ success: false, status: '401' });
     const data = await (await page.request.get(url + '/pageData')).json();
     expect(data.success).toBe(true);
-    expect(data.obj).toEqual({ ...fields, clientSecretSet: true });
+    expect(data.obj).toEqual({ ...fields, clientSecretSet: true, needsResave: false });
   } finally {
     await api?.dispose();
     await csrfPost(page, '/adminPage/admin/del', { form: { id } });

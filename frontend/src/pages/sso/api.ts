@@ -6,6 +6,7 @@ export interface SsoSetting {
   userinfoUrl: string
   jsonpath: string
   clientID: string
+  needsResave?: boolean
   clientSecretSet: boolean
 }
 

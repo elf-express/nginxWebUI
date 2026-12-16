@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.hutool.json.JSONUtil;
 import com.cym.config.AdminCsrfGuard;
 import com.cym.config.SameSiteCookies;
+import com.cym.config.SsoReconfirmMigration;
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.GroupService;
@@ -77,6 +78,7 @@ public class SSOController extends BaseController {
 				"userinfoUrl", StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")),
 				"jsonpath", StrUtil.nullToEmpty(settingService.get("sso_jsonpath")),
 				"clientID", StrUtil.nullToEmpty(settingService.get("sso_clientID")),
+				"needsResave", "1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE)),
 				"clientSecretSet", StrUtil.isNotEmpty(settingService.get("sso_clientSecret"))));
 	}
 
@@ -97,6 +99,7 @@ public class SSOController extends BaseController {
 			settingService.set("sso_clientSecret", clientSecret);
 		}
 		settingService.set("sso_callbackUrl", callbackUrl);
+		settingService.set(SsoReconfirmMigration.NEEDS_RESAVE, "");
 
 		return renderSuccess();
 	}
@@ -114,7 +117,7 @@ public class SSOController extends BaseController {
 	}
 
 	private boolean configured() {
-		return !"1".equals(settingService.get("sso_needsResave"))
+		return !"1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE))
 				&& StrUtil.isNotBlank(settingService.get("sso_codeUrl"))
 				&& StrUtil.isNotBlank(settingService.get("sso_tokenUrl"))
 				&& StrUtil.isNotBlank(settingService.get("sso_userinfoUrl"))

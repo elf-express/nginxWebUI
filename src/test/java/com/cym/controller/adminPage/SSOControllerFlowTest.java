@@ -370,4 +370,19 @@ class SSOControllerFlowTest {
 		userBody = "{\"user\":\"admin\"}";
 		assertEquals(Boolean.TRUE, callback().session("isLogin", Boolean.class));
 	}
+
+	@Test
+	void needsResaveBlocksLogin() {
+		configure();
+		settings.set("sso_needsResave", "1");
+		var ctx = context("redirect");
+		controller.redirect(ctx);
+		assertNotConfigured(ctx);
+		assertNotConfigured(callback());
+		assertTrue(requests.isEmpty());
+		configure();
+		ctx = context("redirect");
+		controller.redirect(ctx);
+		assertNotNull(ctx.redirectUrl());
+	}
 }
