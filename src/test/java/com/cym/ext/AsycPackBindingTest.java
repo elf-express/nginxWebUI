@@ -43,6 +43,7 @@ class AsycPackBindingTest {
 			assertNotNull(row);
 			assertNull(row.getName());
 			assertNull(row.getProxyType());
+			assertEquals("legacy", row.getConfigMode());
 			assertNull(row.getId());
 		}
 		assertNull(rows.get(2));

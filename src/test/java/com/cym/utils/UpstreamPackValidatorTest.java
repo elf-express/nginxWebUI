@@ -160,6 +160,22 @@ class UpstreamPackValidatorTest {
 	}
 
 	@Test
+	void secondUpstreamErrorPrecedesFirstServerError() {
+		var pack = bind(pack(API + ",{\"name\":\"\"}", "{\"port\":80,\"server\":\"\"}"));
+		assertEquals(new Rejection(UP, 2, "name"), checkBeans(pack));
+	}
+
+	@Test
+	void preservesBlockContentWithoutProxyTypeAndIgnoresLegacyTactics() {
+		String content = "\n    hash $remote_addr;\n    server backend:8080;\n";
+		var pack = bind(pack("""
+			{"name":"api","configMode":"block","tactics":"not-a-tactic","rawContent":%s}
+			""".formatted(JSONUtil.quote(content)), ""));
+		assertNull(checkBeans(pack));
+		assertEquals(content, pack.getUpstreamList().get(0).getRawContent());
+	}
+
+	@Test
 	void blockUsesCodecInsteadOfLegacyFields() {
 		var pack = bind(pack("""
 			{"proxyType":0,"name":" api ","configMode":"block","tactics":"not-a-tactic","rawContent":null}

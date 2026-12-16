@@ -75,16 +75,18 @@ test('import normalizes old backups and block rows, rejecting malformed lists an
   const original = await backup(page);
   const block = { id: 'b1', name: ' api ', proxyType: 0, configMode: 'block', rawContent: null };
   const legacy = {
-    upstreamList: [upstream],
+    upstreamList: [upstream, { id: 'u2', name: 'missing_proxy_type' }],
     upstreamServerList: [node, { id: 's2', upstreamId: 'u1', server: '10.0.0.2', port: 81, status: null }],
   };
   try {
     expect((await importJson(page, legacy)).success).toBe(true);
     const actual = await detail(page, 'u1');
-    // detail omits null fields. Verify that the stored value is SQL NULL.
+    expect((await detail(page, 'u2')).upstream.proxyType).toBe(0);
+    // SqlHelper stores TEXT columns, while detail returns numbers and omits nulls.
     const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly: true });
     try {
       expect(db.prepare('SELECT tactics FROM upstream WHERE id = ?').get('u1').tactics).toBeNull();
+      expect(db.prepare('SELECT proxy_type FROM upstream WHERE id = ?').get('u2').proxy_type).toBe('0');
     } finally {
       db.close();
     }
@@ -104,6 +106,10 @@ test('import normalizes old backups and block rows, rejecting malformed lists an
     }
     expect((await importJson(page, { upstreamList: [block], upstreamServerList: [] })).success).toBe(true);
     expect((await detail(page, 'b1')).upstream).toMatchObject({ name: 'api', rawContent: '' });
+    const rawContent = '\n    hash $remote_addr;\n    server backend:8080;\n';
+    const populated = { ...block, rawContent, tactics: 'not-a-tactic' };
+    expect((await importJson(page, { upstreamList: [populated], upstreamServerList: [] })).success).toBe(true);
+    expect((await detail(page, 'b1')).upstream).toMatchObject({ configMode: 'block', rawContent });
   } finally {
     expect((await importJson(page, original)).success).toBe(true);
   }

@@ -87,7 +87,7 @@ public final class UpstreamPackValidator {
 	}
 
 	private static boolean validProxyType(Object value) {
-		if (JSONUtil.isNull(value) || "".equals(value)) {
+		if (JSONUtil.isNull(value) || (value instanceof String text && text.isEmpty())) {
 			return true;
 		}
 		// Decimal and exponent tokens may stringify as integers. Check the parsed type first.

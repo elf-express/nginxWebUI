@@ -223,8 +223,8 @@ class RemoteControllerAsycReportTest {
 		source.setUpstreamServerList(List.of(server));
 		JsonResult<?> result = sync("local");
 		assertTrue(failed(result).isEmpty());
-		assertTrue(result.getMsg().startsWith("Sync to local failed: "));
-		assertTrue(result.getMsg().contains("port"));
+		assertEquals("Sync to local failed: Invalid upstream data. The whole package was rejected and nothing was written: "
+				+ "upstreamServerList item 1, field port", result.getMsg());
 		assertEquals(0, localWrites);
 	}
 
