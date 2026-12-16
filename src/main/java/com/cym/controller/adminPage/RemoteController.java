@@ -726,6 +726,7 @@ public class RemoteController extends BaseController {
 		}
 
 		if (StrUtil.isNotEmpty(remote.getCreditKey())) {
+			remote.setPass("");
 			sqlHelper.insertOrUpdate(remote);
 			return renderSuccess();
 		} else {

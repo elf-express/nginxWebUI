@@ -163,3 +163,18 @@ test('vue add node still works end to end', async ({ page }) => {
     expectForwardedId(stub, id);
   });
 });
+
+test('api remote detail never returns stored pass', async ({ page }) => {
+  await withCaptchaNode(page, async (stub, form) => {
+    await post(page, 'addOver', { ...form, pass: 'secret' });
+    const table = await (await page.request.get(remote + '/allTable')).json();
+    const node = table.data.find(row => row.ip === stub.host && row.port === stub.port);
+    expect(node).toBeDefined();
+    expect(JSON.stringify(table)).not.toContain('secret');
+
+    const detail = await (await page.request.get(remote + '/detail', { params: { id: node.id } })).json();
+    expect(detail.success).toBe(true);
+    expect(detail.obj.id).toBe(node.id);
+    expect(JSON.stringify(detail)).not.toContain('secret');
+  });
+});

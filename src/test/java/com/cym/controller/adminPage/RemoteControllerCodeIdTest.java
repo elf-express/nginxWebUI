@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -29,6 +30,7 @@ import cn.hutool.core.util.ReflectUtil;
 class RemoteControllerCodeIdTest {
 	private static final String ID = "0123456789abcdef0123456789abcdef";
 	private final FakeContext ctx = new FakeContext("/adminPage/remote");
+	private final InMemorySqlHelper db = new InMemorySqlHelper();
 	private final Remote node = new Remote();
 	private HttpServer server;
 	private String url;
@@ -63,7 +65,6 @@ class RemoteControllerCodeIdTest {
 		node.setPass("test");
 		url = RemoteService.nodeUrl(node, RemoteCaptchaFetcher.CAPTCHA_PATH) + "?t=123";
 
-		InMemorySqlHelper db = new InMemorySqlHelper();
 		controller.remoteService = new RemoteService();
 		ReflectUtil.setFieldValue(controller.remoteService, "sqlHelper", db);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", db);
@@ -132,5 +133,35 @@ class RemoteControllerCodeIdTest {
 		assertFalse(authForm.containsKey("codeId"));
 		assertTrue(controller.addOver(node, "1234", "").isSuccess());
 		assertFalse(creditFields.stream().anyMatch(field -> field.startsWith("codeId=")));
+	}
+
+	@Test
+	void addOverStoresEmptyPass() {
+		node.setPass("secret");
+		assertTrue(controller.addOver(node, "1234", "").isSuccess());
+
+		String encoded = creditFields.stream().filter(field -> field.startsWith("pass="))
+				.findFirst().orElseThrow().substring("pass=".length());
+		Base64.Decoder decoder = Base64.getDecoder();
+		assertEquals("secret", new String(decoder.decode(decoder.decode(URLDecoder.decode(encoded, UTF_8))), UTF_8));
+		Remote stored = db.findById(node.getId(), Remote.class);
+		assertEquals("stub", stored.getCreditKey());
+		assertEquals("", stored.getPass());
+	}
+
+	@Test
+	void editKeepsPassEmpty() {
+		Remote existing = new Remote();
+		existing.setIp(node.getIp());
+		existing.setPort(node.getPort());
+		existing.setPass("");
+		String id = db.insertOrUpdate(existing);
+		node.setId(id);
+		node.setPass("secret2");
+
+		assertTrue(controller.addOver(node, "1234", "").isSuccess());
+		assertEquals(1L, db.findAllCount(Remote.class));
+		assertEquals("stub", db.findById(id, Remote.class).getCreditKey());
+		assertEquals("", db.findById(id, Remote.class).getPass());
 	}
 }
