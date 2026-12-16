@@ -45,3 +45,50 @@ export type ServerPageData = PageResult<ServerRow> & ServerOptions
 export const EMPTY_OPTIONS: ServerOptions = {
   upstreamList: [], upstreamTcpList: [], certList: [], passwordList: [],
 }
+
+export interface DetailServer {
+  id: string
+  proxyType?: number | null
+  proxyUpstreamId?: string | null
+  listen?: string | null
+  def?: number | null
+  proxyProtocol?: number | null
+  ipv6?: number | null
+  serverName?: string | null
+  ssl?: number | null
+  pem?: string | null
+  key?: string | null
+  rewrite?: number | null
+  rewriteListen?: string | null
+  http2?: number | null
+  passwordId?: string | null
+  protocols?: string | null
+}
+
+export interface DetailLocation {
+  id?: string
+  enable?: number | null
+  path?: string | null
+  type?: number | null
+  value?: string | null
+  upstreamType?: string | null
+  upstreamId?: string | null
+  upstreamPath?: string | null
+  rootPath?: string | null
+  rootPage?: string | null
+  rootType?: string | null
+  header?: number | null
+  headerHost?: string | null
+  websocket?: number | null
+  cros?: number | null
+  returnUrl?: string | null
+  returnPath?: number | null
+  descr?: string | null
+  locationParamJson?: string | null
+}
+
+export interface ServerDetail {
+  server: DetailServer
+  locationList?: DetailLocation[] | null
+  paramJson?: string | null
+}

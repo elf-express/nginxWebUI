@@ -1,5 +1,5 @@
-import { ApiError, get, post, postRaw, type JsonResult } from '../../shared/http'
-import type { ServerPageData } from './types'
+import { ApiError, fileForm, get, post, postRaw, upload, type JsonResult } from '../../shared/http'
+import type { ServerDetail, ServerPageData } from './types'
 
 export const SERVER_BASE = '/adminPage/server'
 
@@ -25,4 +25,21 @@ export function testPorts(): Promise<JsonResult<unknown>> {
 
 export function isMissingEndpoint(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404
+}
+
+export function fetchDetail(id: string): Promise<ServerDetail> {
+  return get(SERVER_BASE + '/detail', { id })
+}
+
+export function saveServer(serverJson: string, serverParamJson: string, locationJson: string): Promise<void> {
+  return post(SERVER_BASE + '/addOver', { serverJson, serverParamJson, locationJson })
+}
+
+export async function fetchCertPaths(id: string): Promise<{ pem: string; key: string }> {
+  const cert = await get<{ pem?: string | null; key?: string | null }>('/adminPage/cert/detail', { id })
+  return { pem: cert.pem ?? '', key: cert.key ?? '' }
+}
+
+export function uploadCertFile(file: File): Promise<string> {
+  return upload<string>(SERVER_BASE + '/upload', fileForm(file))
 }
