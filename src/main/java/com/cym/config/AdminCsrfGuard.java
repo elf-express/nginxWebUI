@@ -61,6 +61,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/denyallow/detail",
 			"/adminpage/geo/list", "/adminpage/geo/detail", "/adminpage/geo/hasgeoip2", "/adminpage/geo/countries",
 			"/adminpage/geoip/versions",
+			"/adminpage/conf/pagedata", "/adminpage/bak/pagedata",
 			"/adminpage/http/detail", "/adminpage/http/pagedata",
 			"/adminpage/log/detail", "/adminpage/log/pagedata",
 			"/adminpage/monitor/nginxinfo",

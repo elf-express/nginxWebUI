@@ -2,7 +2,9 @@ package com.cym.controller.adminPage;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -30,6 +32,26 @@ public class BakController extends BaseController {
 	SettingService settingService;
 	@Inject
 	BakService bakService;
+
+	@Mapping("pageData")
+	public JsonResult pageData(Page page) {
+		setPage(page);
+		Page<Bak> result = bakService.getList(page);
+		// 備份內容只由 content 端點提供。
+		List<Map<String, Object>> records = new ArrayList<>();
+		for (Bak bak : (List<Bak>) result.getRecords()) {
+			Map<String, Object> record = new LinkedHashMap<>();
+			record.put("id", bak.getId());
+			record.put("time", bak.getTime());
+			records.add(record);
+		}
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("records", records);
+		data.put("count", result.getCount());
+		data.put("curr", result.getCurr());
+		data.put("limit", result.getLimit());
+		return renderSuccess(data);
+	}
 
 	@Mapping("")
 	public ModelAndView index( ModelAndView modelAndView, Page page) {
