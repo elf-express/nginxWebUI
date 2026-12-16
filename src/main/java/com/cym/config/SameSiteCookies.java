@@ -3,6 +3,7 @@ package com.cym.config;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import org.noear.solon.core.handle.Context;
@@ -17,36 +18,38 @@ import io.undertow.util.HeaderValues;
 import io.undertow.util.Headers;
 
 /**
- * 替 session cookie 與 CSRF token cookie 加上 {@code SameSite=Strict}。
+ * 替 session、CSRF 與 SSO state cookie 加上各自的 SameSite 屬性。
  *
  * Solon 的 {@code Cookie} 沒有 SameSite 屬性，這裡在 Undertow 送出回應標頭前（response commit）
  * 改寫同名 cookie。不是跑在 Undertow 上的請求（例如單元測試的假 Context）不做任何事。
  */
 public final class SameSiteCookies {
+	public static final String SSO_STATE_COOKIE = "NWUI_SSO_STATE";
+	static final String LAX = "Lax";
 	static final String STRICT = "Strict";
 
 	private SameSiteCookies() {
 	}
 
-	/** 要加上 SameSite=Strict 的 cookie 名稱：session cookie 與 CSRF token cookie */
-	static Set<String> names(String sessionCookieName) {
-		return Set.of(sessionCookieName, AdminCsrfGuard.COOKIE);
+	/** 跨站回呼需要在頂層導覽時收到 SSO state cookie。 */
+	static Map<String, String> modes(String sessionCookieName) {
+		return Map.of(sessionCookieName, STRICT, AdminCsrfGuard.COOKIE, STRICT, SSO_STATE_COOKIE, LAX);
 	}
 
-	/** 在這個請求的回應送出前，把目標 cookie 設成 SameSite=Strict */
+	/** 在這個請求的回應送出前，把目標 cookie 設成對應的 SameSite 模式 */
 	public static void install(Context ctx, Set<InetAddress> trustedTlsProxies, int hstsMaxAge) {
 		Object request = ctx.request();
 		if (!(request instanceof HttpServletRequestImpl)) {
 			return;
 		}
 		HttpServerExchange exchange = ((HttpServletRequestImpl) request).getExchange();
-		Set<String> names = names(SessionProps.session_cookieName);
+		Map<String, String> modes = modes(SessionProps.session_cookieName);
 		// 讀底層連線，不用可能被轉發標頭改寫的 scheme、client IP 或 X-Forwarded-For。
 		boolean https = exchange.getConnection().getSslSession() != null
 				|| trustedHttps(exchange.getConnection().getPeerAddress(InetSocketAddress.class),
 						trustedTlsProxies, exchange.getRequestHeaders());
 		exchange.addResponseCommitListener(ex -> {
-			harden(ex.responseCookies(), names, https);
+			harden(ex.responseCookies(), modes, https);
 			applyHsts(ex.getResponseHeaders(), https, hstsMaxAge);
 		});
 	}
@@ -82,11 +85,12 @@ public final class SameSiteCookies {
 		return proto != null && proto.size() == 1 && "https".equalsIgnoreCase(proto.getFirst());
 	}
 
-	/** 把名稱在 names 內的 cookie 設成 SameSite=Strict */
-	static void harden(Iterable<Cookie> cookies, Set<String> names, boolean https) {
+	/** 把名稱在 modes 內的 cookie 設成對應的 SameSite 模式 */
+	static void harden(Iterable<Cookie> cookies, Map<String, String> modes, boolean https) {
 		for (Cookie cookie : cookies) {
-			if (names.contains(cookie.getName())) {
-				cookie.setSameSiteMode(STRICT);
+			String mode = modes.get(cookie.getName());
+			if (mode != null) {
+				cookie.setSameSiteMode(mode);
 				if (https) {
 					cookie.setSecure(true);
 				}

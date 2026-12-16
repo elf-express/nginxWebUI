@@ -53,3 +53,28 @@ it('submit omits clientSecretSet and shows success', async () => {
   expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
   wrapper.unmount()
 })
+
+it('shows needsResave notice until settings are saved', async () => {
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, needsResave: true }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, needsResave: false }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect(wrapper.text()).toContain('ssoStr.needsResave')
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(request.mock.calls[1][1].body.has('needsResave')).toBe(false)
+  expect(wrapper.text()).not.toContain('ssoStr.needsResave')
+  wrapper.unmount()
+})
+
+it.each([['false', { needsResave: false }], ['missing', {}]])('hides notice when needsResave is %s', async (_, flag) => {
+  const error = vi.spyOn(console, 'error')
+  request.mockResolvedValueOnce(response({ ...fields, ...flag }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('ssoStr.needsResave')
+  expect(error).not.toHaveBeenCalled()
+  wrapper.unmount()
+})

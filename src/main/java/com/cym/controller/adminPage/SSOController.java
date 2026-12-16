@@ -1,12 +1,23 @@
 package com.cym.controller.adminPage;
 
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import cn.hutool.core.lang.UUID;
+import cn.hutool.core.net.url.UrlBuilder;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpUtil;
-import cn.hutool.json.JSONObject;
+import cn.hutool.http.HttpRequest;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import cn.hutool.json.JSONUtil;
+import com.cym.config.AdminCsrfGuard;
+import com.cym.config.SameSiteCookies;
+import com.cym.config.SsoReconfirmMigration;
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.GroupService;
@@ -18,6 +29,7 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
+import org.noear.solon.core.handle.Cookie;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +37,8 @@ import org.slf4j.LoggerFactory;
 @Controller
 @Mapping("/adminPage/sso")
 public class SSOController extends BaseController {
+	static final String STATE_COOKIE = SameSiteCookies.SSO_STATE_COOKIE;
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -64,11 +78,17 @@ public class SSOController extends BaseController {
 				"userinfoUrl", StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")),
 				"jsonpath", StrUtil.nullToEmpty(settingService.get("sso_jsonpath")),
 				"clientID", StrUtil.nullToEmpty(settingService.get("sso_clientID")),
+				"needsResave", "1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE)),
 				"clientSecretSet", StrUtil.isNotEmpty(settingService.get("sso_clientSecret"))));
 	}
 
 	@Mapping("save")
 	public JsonResult save(String codeUrl, String tokenUrl, String userinfoUrl, String jsonpath, String clientID, String clientSecret, String callbackUrl) {
+
+		if (!validUrl(codeUrl, false)) return renderError(urlError("ssoStr.codeAddr"));
+		if (!validUrl(tokenUrl, true)) return renderError(urlError("ssoStr.tokenAddr"));
+		if (!validUrl(userinfoUrl, true)) return renderError(urlError("ssoStr.userinfoAddr"));
+		if (!validUrl(callbackUrl, false)) return renderError(urlError("ssoStr.callbackAddr"));
 
 		settingService.set("sso_codeUrl", codeUrl);
 		settingService.set("sso_tokenUrl", tokenUrl);
@@ -79,46 +99,163 @@ public class SSOController extends BaseController {
 			settingService.set("sso_clientSecret", clientSecret);
 		}
 		settingService.set("sso_callbackUrl", callbackUrl);
+		settingService.set(SsoReconfirmMigration.NEEDS_RESAVE, "");
 
 		return renderSuccess();
 	}
 
+	private boolean validUrl(String value, boolean serverRequest) {
+		if (StrUtil.isBlank(value)) return true;
+		String url = value.trim();
+		var verdict = serverRequest ? OutboundUrlGuard.check(url, OutboundUrlGuard.Parser.URL)
+				: OutboundUrlGuard.checkSyntax(url, OutboundUrlGuard.Parser.URL);
+		return verdict == OutboundUrlGuard.Verdict.OK || verdict == OutboundUrlGuard.Verdict.UNRESOLVABLE;
+	}
+
+	private String urlError(String labelKey) {
+		return m.get("ssoStr.urlInvalid").replace("{0}", m.get(labelKey));
+	}
+
+	private boolean configured() {
+		return !"1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE))
+				&& StrUtil.isNotBlank(settingService.get("sso_codeUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_tokenUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_userinfoUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_jsonpath"))
+				&& StrUtil.isNotBlank(settingService.get("sso_clientID"))
+				&& StrUtil.isNotBlank(settingService.get("sso_callbackUrl"));
+	}
+
+	private void outputError(Context ctx, String msg) {
+		ctx.outputAsJson(JSONUtil.toJsonPrettyStr(renderError(msg)));
+	}
+
+	private static String enc(String value) {
+		return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+	}
+
+	private static boolean sameHost(String hostHeader, URL callback) {
+		if (StrUtil.isEmpty(hostHeader)) return false;
+		String defaultPort = ":" + callback.getDefaultPort();
+		return StrUtil.removeSuffix(hostHeader, defaultPort)
+				.equalsIgnoreCase(StrUtil.removeSuffix(callback.getAuthority(), defaultPort));
+	}
+
 	@Mapping("redirect")
 	public void redirect(Context ctx) {
+		if (!configured()) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
-		String codeUrl = settingService.get("sso_codeUrl");
+		String codeUrl = StrUtil.nullToEmpty(settingService.get("sso_codeUrl")).trim();
 		String clientID = settingService.get("sso_clientID");
-		String callbackUrl = settingService.get("sso_callbackUrl");
+		String callbackUrl = StrUtil.nullToEmpty(settingService.get("sso_callbackUrl")).trim();
 
-		String url = codeUrl + "?client_id=" + clientID + "&response_type=code&redirect_uri=" + callbackUrl + "&oauth_timestamp=" + System.currentTimeMillis() + "&state=";
+		if (OutboundUrlGuard.checkSyntax(codeUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK
+				|| OutboundUrlGuard.checkSyntax(callbackUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
+		try {
+			URL callback = new URL(callbackUrl);
+			if (!sameHost(ctx.header("Host"), callback) && !"1".equals(ctx.param("hop"))) {
+				ctx.redirect(callback.getProtocol() + "://" + callback.getAuthority() + "/adminPage/sso/redirect?hop=1");
+				return;
+			}
+		} catch (MalformedURLException e) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
-		ctx.redirect(url);
+		String state = AdminCsrfGuard.newToken();
+		ctx.cookieSet(new Cookie(STATE_COOKIE, state).path("/").httpOnly(true).maxAge(600));
+		ctx.redirect(codeUrl + "?client_id=" + enc(clientID) + "&response_type=code&redirect_uri=" + enc(callbackUrl)
+				+ "&oauth_timestamp=" + System.currentTimeMillis() + "&state=" + enc(state));
 	}
 	
 	@Mapping("code")
 	public void code(String code, Context ctx) {
+		ctx.cookieSet(new Cookie(STATE_COOKIE, "").path("/").httpOnly(true).maxAge(0));
+		if (!configured()) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
-		String tokenUrl = settingService.get("sso_tokenUrl");
-		String userinfoUrl = settingService.get("sso_userinfoUrl");
+		String cookie = ctx.cookie(STATE_COOKIE);
+		String state = ctx.param("state");
+		if (StrUtil.isEmpty(cookie) || StrUtil.isEmpty(state)
+				|| !MessageDigest.isEqual(cookie.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {
+			outputError(ctx, m.get("ssoStr.stateInvalid"));
+			return;
+		}
+
+		String tokenUrl = StrUtil.nullToEmpty(settingService.get("sso_tokenUrl")).trim();
+		String userinfoUrl = StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")).trim();
 		String jsonpath = settingService.get("sso_jsonpath");
 		String clientID = settingService.get("sso_clientID");
 		String clientSecret = settingService.get("sso_clientSecret");
-		String callbackUrl = settingService.get("sso_callbackUrl");
+		String callbackUrl = StrUtil.nullToEmpty(settingService.get("sso_callbackUrl")).trim();
 
-		String getTokenUrl = tokenUrl + "?grant_type=authorization_code&oauth_timestamp=" + System.currentTimeMillis() + "&client_id=" + clientID + "&client_secret=" + clientSecret + "&code=" + code
-				+ "&redirect_uri=" + callbackUrl;
+		if (OutboundUrlGuard.check(tokenUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+			outputError(ctx, urlError("ssoStr.tokenAddr"));
+			return;
+		}
 
-		String post = HttpUtil.post(getTokenUrl, "");
+		Map<String, Object> form = new LinkedHashMap<>();
+		form.put("grant_type", "authorization_code");
+		form.put("client_id", clientID);
+		form.put("code", code);
+		form.put("redirect_uri", callbackUrl);
+		form.put("oauth_timestamp", System.currentTimeMillis());
+		if (StrUtil.isNotEmpty(clientSecret)) form.put("client_secret", clientSecret);
 
-		JSONObject entries = JSONUtil.parseObj(post);
-		String accessToken = entries.getStr("access_token");
-		String userInfoUrl = userinfoUrl + "?access_token=" + accessToken;
-		String userinfoStr = HttpUtil.get(userInfoUrl);
-		String read = JsonPath.read(userinfoStr, jsonpath);
+		String stage = "token";
+		String read;
+		try {
+			String accessToken;
+			try (var response = HttpRequest.post(tokenUrl).form(form).setFollowRedirects(false).timeout(10000).execute()) {
+				var token = response.isOk() ? JSON.readTree(response.body()).path("access_token") : null;
+				if (token == null || !token.isTextual() || token.textValue().isEmpty()) {
+					loginFailed(ctx, stage, null);
+					return;
+				}
+				accessToken = token.textValue();
+			}
+
+			if (OutboundUrlGuard.check(userinfoUrl, OutboundUrlGuard.Parser.URL) != OutboundUrlGuard.Verdict.OK) {
+				outputError(ctx, urlError("ssoStr.userinfoAddr"));
+				return;
+			}
+			stage = "userinfo";
+			String body;
+			// Hutool GET form fields leave '+' literal, which form decoders read as a space.
+			String querySeparator = userinfoUrl.contains("?") ? "&" : "?";
+			var userUrl = UrlBuilder.ofHttpWithoutEncode(userinfoUrl + querySeparator + "access_token=" + enc(accessToken));
+			try (var response = HttpRequest.of(userUrl)
+					.setFollowRedirects(false).timeout(10000).execute()) {
+				if (!response.isOk()) {
+					loginFailed(ctx, stage, null);
+					return;
+				}
+				body = response.body();
+			}
+
+			stage = "jsonpath";
+			Object user = JsonPath.read(body, jsonpath);
+			if (!(user instanceof String name) || name.isEmpty()) {
+				loginFailed(ctx, stage, null);
+				return;
+			}
+			read = name;
+		} catch (Exception e) {
+			loginFailed(ctx, stage, e);
+			return;
+		}
 
 		Admin admin = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getName, read), Admin.class);
-		if (admin == null) {
-			ctx.outputAsJson(JSONUtil.toJsonPrettyStr(renderError(m.get("ssoStr.userNotExist")))); 
+		if (admin == null || !read.equals(admin.getName())) {
+			outputError(ctx, m.get("ssoStr.userNotExist"));
 			return;
 		}
 
@@ -132,6 +269,11 @@ public class SSOController extends BaseController {
 
 		ctx.contentType("text/html;charset=utf-8");
 		ctx.output(SSO_LANDING_HTML);
+	}
+
+	private void loginFailed(Context ctx, String stage, Exception e) {
+		logger.warn("sso login failed at {}: {}", stage, e == null ? "bad-response" : e.getClass().getSimpleName());
+		outputError(ctx, m.get("ssoStr.loginFailed"));
 	}
 
 	/**

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Button, Input, InputPassword, message } from 'ant-design-vue'
+import { Alert, Button, Input, InputPassword, message } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
@@ -49,6 +49,7 @@ onMounted(load)
 
 <template>
   <PageFrame title-key="menuStr.sso" :load-error="loadError" @reload="load">
+    <Alert v-if="setting?.needsResave === true" type="warning" show-icon :message="t('ssoStr.needsResave')" />
     <form v-if="setting" class="sso-form" @submit.prevent="submit">
       <template v-for="[key, label] in fields" :key="key">
         <label :for="key">{{ t(label) }}</label>
