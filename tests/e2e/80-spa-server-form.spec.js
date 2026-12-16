@@ -363,3 +363,299 @@ test('server params tools and save', async ({ page }) => {
   ]);
   expect(alerts).toEqual([]);
 });
+
+async function existingServer(page) {
+  const locations = ['/first', '/second', '/third'].map((path, i) => ({
+    enable: 1, type: 0, path, value: 'http://127.0.0.1:1890' + i,
+    websocket: i === 0 ? 1 : 0, cros: i === 1 ? 1 : 0, header: 0,
+    locationParamJson: JSON.stringify([{ name: 'proxy_read_timeout', value: (60 + i) + 's' }]),
+  }));
+  const id = await seed(page, {
+    ssl: 1, pem: '/e549.pem', key: '/e549.key', protocols: 'TLSv1.2 TLSv1.3',
+    http2: 2, rewrite: 1, rewriteListen: '8080',
+  }, locations, [{ name: 'client_max_body_size', value: '16m' }]);
+  await post(page, 'server/editDescr', { id, descr: 'e549-server' });
+  await post(page, 'server/setLocationDescr', { id: (await detail(page, id)).locationList[1].id, descr: 'e549-location' });
+  return id;
+}
+
+async function openExisting(page, id, mode) {
+  await page.goto(p);
+  await action(row(page, id), mode).click();
+  if (mode === 'clone') {
+    const confirm = page.locator('.ant-modal-confirm');
+    await expect(confirm).toContainText(msg('confirmClone'));
+    await confirm.locator('.ant-btn-primary').click();
+  }
+  await expect(field(page, 'port')).toHaveValue('18888');
+}
+
+const pairs = json => JSON.parse(json).map(({ name, value }) => [name, value]);
+
+test('edit without change keeps preview', async ({ page }) => {
+  const id = await existingServer(page);
+  const before = await preview(page, id);
+  await openExisting(page, id, 'edit');
+  await submit(page);
+  expect(await preview(page, id)).toBe(before);
+  const saved = await detail(page, id);
+  expect(saved.server.descr).toBe('e549-server');
+  expect(pairs(saved.paramJson)).toEqual([['client_max_body_size', '16m']]);
+  expect(saved.locationList.map(l => l.path)).toEqual(['/first', '/second', '/third']);
+  expect(saved.locationList[1].descr).toBe('e549-location');
+  expect(saved.locationList[0].websocket).toBe(1);
+  expect(saved.locationList[1].cros).toBe(1);
+  saved.locationList.forEach((l, i) => expect(pairs(l.locationParamJson)).toEqual([['proxy_read_timeout', (60 + i) + 's']]));
+});
+
+test('location json has no id serverId descr', async ({ page }) => {
+  const id = await existingServer(page);
+  await openExisting(page, id, 'edit');
+  const { body } = await submit(page);
+  const locations = JSON.parse(body.get('locationJson'));
+  expect(locations).toHaveLength(3);
+  for (const location of locations) {
+    expect(Object.keys(location)).toHaveLength(17);
+    for (const key of ['id', 'serverId', 'descr']) expect(location).not.toHaveProperty(key);
+    for (const param of JSON.parse(location.locationParamJson)) expect(param).not.toHaveProperty('id');
+  }
+});
+
+test('clone keeps config without descr', async ({ page }) => {
+  const id = await existingServer(page);
+  const before = await detail(page, id);
+  const original = await preview(page, id);
+  const count = (await data(page)).count;
+  await openExisting(page, id, 'clone');
+  const { id: copy } = await submit(page);
+  expect(copy).not.toBe(id);
+  expect((await data(page)).count).toBe(count + 1);
+  await expect(row(page, copy)).toBeVisible();
+  const cloned = await detail(page, copy);
+  expect(cloned.server.descr).toBeFalsy();
+  for (const location of cloned.locationList) expect(location.descr).toBeFalsy();
+  expect(await preview(page, copy)).toBe(original.replace(/^[ \t]*# e549-(server|location);\r?\n/gm, ''));
+  expect(await detail(page, id)).toEqual(before);
+});
+
+async function batchInput(page, text) {
+  await action(dialog(page, 'param-list'), 'batch-input').click();
+  const batch = dialog(page, 'batch-input');
+  await expect(batch.locator('.ant-modal-title')).toHaveText(msg('batchInputTitle'));
+  await expect(batch.locator('p')).toHaveText(msg('batchInputHint'));
+  await expect(batch.locator('pre')).toContainText('proxy_set_header X-Real-IP $remote_addr');
+  const close = new RegExp('^' + [...messages['commonStr.close']].join('\\s*') + '$');
+  await expect(batch.locator('.ant-modal-footer button')).toHaveText([msg('batchInputConfirm'), close]);
+  await batch.locator('textarea').fill(text);
+  await action(batch, 'batch-confirm').click();
+  await expect(batch).toBeHidden();
+}
+
+test('batch input unbalanced appends and closes', async ({ page }) => {
+  await add(page);
+  await action(page, 'server-params').click();
+  await batchInput(page, 'if ($a) {\nreturn 401;');
+  await expect(page.locator('.ant-message-warning')).toContainText(msg('batchInputUnbalanced'));
+  const rows = dialog(page, 'param-list').locator('tr.ant-table-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator('textarea').first()).toHaveValue('if');
+  await expect(rows.last().locator('textarea').first()).toHaveValue('return');
+});
+
+test('batch input blank closes', async ({ page }) => {
+  await add(page);
+  await action(page, 'server-params').click();
+  const params = dialog(page, 'param-list');
+  await params.locator('.param-toolbar button').first().click();
+  await batchInput(page, '  \n ');
+  await expect(params.locator('tr.ant-table-row')).toHaveCount(1);
+});
+
+async function saveViaLegacy(page, input) {
+  const click = fn => page.locator('[onclick="' + fn + '()"]').click();
+  async function select(id, value) {
+    const widget = page.locator('#' + id + ' + .layui-form-select');
+    await widget.locator('input').click();
+    await widget.locator('dd[lay-value="' + value + '"]').click();
+  }
+  await page.goto('/adminPage/server?legacy=1');
+  await click('add');
+  if (input.proxyType) {
+    await select('proxyType', input.proxyType);
+    await expect(page.locator('#proxyUpstreamId option:checked')).toHaveText(input.upstreamName);
+  } else {
+    await page.locator('#serverName').fill(input.serverName);
+  }
+  await page.locator('#ip').fill(input.ip);
+  await page.locator('#listen').fill(input.port);
+  for (const key of ['def', 'ipv6', 'proxyProtocol']) {
+    if (input[key]) await page.locator('#' + key + ' + .layui-form-checkbox').click();
+  }
+  if (input.ssl) {
+    await select('ssl', 1);
+    await click('selectCert');
+    await select('certId', input.certId);
+    await click('selectCertOver');
+    for (const key of ['pem', 'key']) await expect(page.locator('#' + key + 'Path')).toHaveText(input[key]);
+    await select('http2', input.http2);
+    for (const version of input.tls) await expect(page.locator('input[value="' + version + '"]')).toBeChecked();
+    if (input.rewrite) {
+      await page.locator('#rewriteIp').fill(input.rewriteIp);
+      await page.locator('#rewriteListen').fill(input.rewritePort);
+    }
+  }
+  await click('serverParam');
+  for (const param of input.params) {
+    if (param.template) {
+      await page.locator('#paramJsonDiv [onclick^="selectTemplate("]').click();
+      // 舊版模板選單被 layui 參數視窗遮住，直接派發選取與確認事件，沿用舊版的資料處理。
+      await page.locator('.tp-item-name').filter({ hasText: param.template }).dispatchEvent('click');
+      await page.locator('.tp-btn-primary').dispatchEvent('click');
+      await expect(page.locator('#paramList input[name=templateValue]')).toHaveValue(input.templateId);
+    } else {
+      await click('addParam');
+      const tr = page.locator('#paramList tr').last();
+      await tr.locator('[name=name]').fill(param.name);
+      await tr.locator('[name=value]').fill(param.value);
+      await tr.locator('.layui-form-select input').click();
+      await tr.locator('dd[lay-value="' + param.position + '"]').click();
+    }
+  }
+  if (input.batch) {
+    await click('showBatchInput');
+    await page.locator('#batchInputText').fill(input.batch);
+    await click('parseBatchInput');
+  }
+  await click('addParamOver');
+  const reloaded = page.waitForEvent('load');
+  const saved = page.waitForResponse('**/adminPage/server/addOver');
+  await click('addOver');
+  expect((await saved).ok()).toBe(true);
+  await reloaded;
+  return trackServer(page, input.ip ? input.ip + ':' + input.port : input.port);
+}
+
+async function saveViaVue(page, input) {
+  await add(page, input.port);
+  await field(page, 'ip').fill(input.ip);
+  if (input.proxyType) {
+    await choose(page, 'proxyType', input.proxyType);
+    await expect(selection(page, 'proxyUpstreamId')).toContainText(input.upstreamName);
+  } else {
+    await field(page, 'serverName').fill(input.serverName);
+  }
+  for (const key of ['def', 'ipv6', 'proxyProtocol']) if (input[key]) await field(page, key).check();
+  if (input.ssl) {
+    await choose(page, 'ssl', 1);
+    await action(page, 'select-cert').click();
+    const picker = page.locator('.ant-modal:visible').filter({ has: page.locator('#cert-select') });
+    await picker.locator('#cert-select').fill('e549-compare');
+    await options(page).filter({ hasText: 'e549-compare.test' }).click();
+    await ok(picker);
+    for (const key of ['pem', 'key']) await expect(page.locator('.' + key + '-path')).toHaveText(input[key]);
+    await choose(page, 'http2', 2 - input.http2);
+    for (const name of input.tls) await expect(page.getByRole('checkbox', { name })).toBeChecked();
+    if (input.rewrite) {
+      await field(page, 'rewriteIp').fill(input.rewriteIp);
+      await field(page, 'rewritePort').fill(input.rewritePort);
+    }
+  }
+  await action(page, 'server-params').click();
+  const params = dialog(page, 'param-list');
+  for (const param of input.params) {
+    if (param.template) {
+      await pickTemplate(page, input.templateId, 1);
+    } else {
+      await params.locator('.param-toolbar button').first().click();
+      const tr = params.locator('tr.ant-table-row').last();
+      await tr.locator('textarea').first().fill(param.name);
+      await tr.locator('textarea').last().fill(param.value);
+      await tr.locator('.ant-select-selector').click();
+      await options(page).nth(param.position).click();
+    }
+  }
+  if (input.batch) await batchInput(page, input.batch);
+  await ok(params);
+  return (await submit(page)).id;
+}
+
+async function compareSaves(page, input) {
+  const old = await saveViaLegacy(page, input);
+  const expected = await preview(page, old);
+  const oldParams = pairs((await detail(page, old)).paramJson);
+  await post(page, 'server/del', { id: old });
+  cleanup.pop();
+  const id = await saveViaVue(page, input);
+  expect(await preview(page, id)).toBe(expected);
+  expect(pairs((await detail(page, id)).paramJson)).toEqual(oldParams);
+  return expected;
+}
+
+test('batch input server params match legacy', async ({ page }) => {
+  const conf = await compareSaves(page, {
+    proxyType: 0, ip: '', port: '18991', serverName: 'e549-batch.test', params: [],
+    batch: 'client_max_body_size 200m\nproxy_read_timeout 300s\nadd_header X-E542 y;#{\nif ($a) {#}\nreturn 401;\n}',
+  });
+  for (const text of ['client_max_body_size 200m', 'proxy_read_timeout 300s', 'add_header X-E542', 'if ($a)', 'return 401;']) expect(conf).toContain(text);
+});
+
+for (const [proxyType, name] of ['http without locations', 'tcp', 'udp'].entries()) {
+  test('saved config matches legacy ' + name, async ({ page }) => {
+    const http = proxyType === 0;
+    const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-compare.test', pem: '/e549.pem', key: '/e549.key' });
+    cleanup.push(['cert', cert.id]);
+    const input = {
+      proxyType, ip: '127.0.0.1', port: '18992', proxyProtocol: true, def: http, ipv6: http,
+      ssl: true, pem: '/e549.pem', key: '/e549.key', certId: cert.id, http2: http ? 1 : 2,
+      tls: ['TLSv1.2', 'TLSv1.3'], rewrite: http, rewriteIp: '127.0.0.2', rewritePort: '18993',
+      params: [{ name: http ? 'client_max_body_size' : 'proxy_timeout', value: http ? '12m' : '35s', position: 1 }],
+    };
+    if (http) {
+      input.serverName = 'e549-compare.test';
+      input.templateId = await template(page, 'e549-compare');
+      input.params.push({ template: 'e549-compare' });
+    } else {
+      await pool(page);
+      input.upstreamName = 'e549-stream-form';
+    }
+    const conf = await compareSaves(page, input);
+    expect(conf).toContain(input.params[0].name);
+    expect(conf).toContain('127.0.0.1:18992');
+    if (http) expect(conf).toContain('keepalive_timeout 61s');
+  });
+}
+
+test('option labels literal', async ({ page }) => {
+  const label = '<img src=x onerror=window.__x=1>';
+  const poolId = await pool(page);
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-literal.test', pem: '/e549.pem', key: '/e549.key' });
+  cleanup.push(['cert', cert.id]);
+  await post(page, 'password/addOver', { name: 'e549-literal', pass: 'e549-hidden' });
+  const password = (await data(page)).passwordList.find(item => item.name === 'e549-literal');
+  cleanup.push(['password', password.id]);
+  // saveBlock 和 addOver 拒絕含 HTML 的名稱，PasswordController 會移除角括號和空白。
+  // 只改 pageData 中的顯示文字，模擬既有資料。
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.obj.certList.find(item => item.id === cert.id).domain = label;
+    json.obj.passwordList.find(item => item.id === password.id).name = label;
+    json.obj.upstreamTcpList.find(item => item.id === poolId).name = label;
+    await route.fulfill({ response, json });
+  });
+  await add(page);
+  async function expectLiteral(select) {
+    await select.locator('.ant-select-selector').click();
+    await expect(options(page).filter({ hasText: label })).toHaveText(label);
+    await expect(page.locator('img[src=x]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    await page.locator('.ant-modal:visible .ant-modal-title').last().click();
+    await expect(options(page)).toHaveCount(0);
+  }
+  await expectLiteral(selection(page, 'passwordId'));
+  await choose(page, 'proxyType', 1);
+  await expectLiteral(selection(page, 'proxyUpstreamId'));
+  await choose(page, 'ssl', 1);
+  await action(page, 'select-cert').click();
+  await expectLiteral(page.locator('.ant-select').filter({ has: page.locator('#cert-select') }));
+});
