@@ -1,6 +1,9 @@
 package com.cym.service;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -35,6 +38,22 @@ public class GroupService {
 			sqlHelper.updateAllColumnById(group);
 		}
 
+	}
+
+	public boolean isSelfOrDescendant(String groupId, String candidateId) {
+		ArrayDeque<String> pending = new ArrayDeque<>();
+		Set<String> visited = new HashSet<>();
+		pending.add(groupId);
+		while (!pending.isEmpty()) {
+			String id = pending.remove();
+			if (id.equals(candidateId)) return true;
+			if (visited.add(id)) {
+				for (Group child : getListByParent(id)) {
+					pending.add(child.getId());
+				}
+			}
+		}
+		return false;
 	}
 
 	public List<Group> getListByParent(String id) {

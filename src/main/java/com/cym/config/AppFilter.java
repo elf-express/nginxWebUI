@@ -270,6 +270,12 @@ public class AppFilter implements Filter {
 				&& ctx.session("admin") instanceof Admin admin && Integer.valueOf(0).equals(admin.getType());
 	}
 
+	static boolean isLocalRemoteDictionary(Context ctx) {
+		return "/adminPage/i18n".equals(ctx.path()) && "GET".equals(ctx.method())
+				&& "remote".equals(ctx.header("X-Local-Page")) && Boolean.TRUE.equals(ctx.session("isLogin"))
+				&& ctx.session("admin") instanceof Admin;
+	}
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
@@ -301,6 +307,7 @@ public class AppFilter implements Filter {
 		if (localType != null //
 				&& localType.equals("remote") //
 				&& !isLocalSsoDictionary(ctx) //
+				&& !isLocalRemoteDictionary(ctx) //
 				&& !ctx.path().toLowerCase().contains("adminPage/remote".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/admin".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/sso".toLowerCase()) //

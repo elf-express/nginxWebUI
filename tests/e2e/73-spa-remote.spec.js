@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login, apiPost, TEST_CAPTCHA } = require('./helpers');
+const { login, loginAs, adminIdByName, apiPost, TEST_CAPTCHA } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const endpoint = '/adminPage/remote';
@@ -120,5 +120,113 @@ test.describe('remote address validation', () => {
       expect(await post(page, 'addOver', { ...baseForm, ip: stub.host, port: String(stub.port) }))
         .toMatchObject({ success: false, msg: messages['remoteStr.noAuth'] });
     } finally { await stub.close(); }
+  });
+});
+
+test.describe('remote page and legacy management', () => {
+  let messages;
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+  });
+
+  async function addGroup(page, name, parentId = '') {
+    expect((await post(page, 'addGroupOver', { name, parentId })).success).toBe(true);
+    return (await rows(page)).find(row => row.type === 1 && row.descr === name).id;
+  }
+
+  async function withNode(page, action) {
+    const stub = await startRemoteStub();
+    let id;
+    try {
+      const descr = 'e548-node-' + stub.port;
+      expect((await post(page, 'addOver', { ...baseForm, ip: stub.host, port: String(stub.port), descr })).success).toBe(true);
+      id = (await rows(page)).find(row => row.descr === descr).id;
+      await action(stub, id);
+    } finally {
+      try {
+        await post(page, 'change', { id: 'local' });
+        if (id) await post(page, 'del', { id });
+      } finally { await stub.close(); }
+    }
+  }
+
+  test('api pageData shape', async ({ page }) => {
+    const getPage = async api => (await api.get(endpoint + '/pageData')).json();
+    const result = await getPage(page.request);
+    expect(result.success).toBe(true);
+    expect(Object.keys(result.obj).sort()).toEqual(['projectVersion', 'startCmds', 'stopCmds', 'superAdmin']);
+    expect(result.obj.superAdmin).toBe(true);
+    expect(result.obj.projectVersion).toBe((await (await page.request.get(endpoint + '/version')).json()).version);
+    await page.goto(endpoint + '?legacy=1');
+    const commands = page.locator('select[name="cmd"] optgroup');
+    expect(result.obj.startCmds).toEqual(await commands.nth(0).locator('option').allTextContents());
+    expect(result.obj.stopCmds).toEqual(await commands.nth(1).locator('option').allTextContents());
+
+    const name = 'e548limited' + Date.now();
+    const group = await addGroup(page, name + '-group');
+    let adminId, api;
+    try {
+      const adminPost = async (path, form) => (await apiPost(page.request, '/adminPage/admin/' + path, { form })).json();
+      expect((await adminPost('addOver', { name, api: 'false', type: '1', parentId: group })).success).toBe(true);
+      adminId = await adminIdByName(page, name);
+      expect((await adminPost('changePassOver', { id: adminId, pass: 'Limited1234', auth: 'false' })).success).toBe(true);
+      api = await loginAs(name, 'Limited1234');
+      const limited = await getPage(api);
+      expect(limited.success).toBe(true);
+      expect(limited.obj.superAdmin).toBe(false);
+    } finally {
+      if (api) await api.dispose();
+      if (adminId) await apiPost(page.request, '/adminPage/admin/del', { form: { id: adminId } });
+      await post(page, 'delGroup', { id: group });
+    }
+  });
+
+  test('legacy cannot set descendant parent', async ({ page }) => {
+    const name = 'e548-parent-' + Date.now();
+    const id = await addGroup(page, name);
+    let child;
+    try {
+      child = await addGroup(page, name + '-child', id);
+      const detail = async () => (await (await page.request.get(endpoint + '/groupDetail', { params: { id } })).json()).obj;
+      const parentBefore = (await detail()).parentId;
+      await page.goto(endpoint + '?legacy=1');
+      await page.locator('[onclick="editGroup(\'' + id + '\')"]').click();
+      const picker = page.locator('#groupParentId');
+      await picker.locator('xm-select').click();
+      await picker.getByText(name + '-child', { exact: true }).click();
+      await page.locator('[onclick="addGroupOver()"]').click();
+      await expect(page.getByText(messages['remoteStr.parentGroupDescendant'], { exact: true })).toBeVisible();
+      expect((await detail()).parentId).toBe(parentBefore);
+      for (const [parentId, key] of [[child, 'remoteStr.parentGroupDescendant'], [id, 'remoteStr.parentGroupMsg']]) {
+        const result = await post(page, 'addGroupOver', { id, name, parentId });
+        expect(result.success).toBe(false);
+        expect(result.msg).toBe(messages[key]);
+      }
+    } finally {
+      if (child) await post(page, 'delGroup', { id: child });
+      await post(page, 'delGroup', { id });
+    }
+  });
+
+  test('legacy content timeout shows message', async ({ page }) => {
+    await withNode(page, async (stub, id) => {
+      stub.set('/adminPage/remote/readContent', 'hang');
+      await page.goto(endpoint + '?legacy=1');
+      await page.locator('[onclick="content(\'' + id + '\')"]').click();
+      const message = messages['remoteStr.contentTimeout'].replace('{0}', stub.host + ':' + stub.port);
+      await expect(page.getByText(message, { exact: true })).toBeVisible({ timeout: 10000 });
+    });
+  });
+
+  test('legacy delete current node returns to local', async ({ page }) => {
+    await withNode(page, async (stub, id) => {
+      expect((await post(page, 'change', { id })).success).toBe(true);
+      await page.goto(endpoint + '?legacy=1');
+      page.once('dialog', dialog => dialog.accept());
+      await Promise.all([page.waitForEvent('load'), page.locator('[onclick="del(\'' + id + '\')"]').click()]);
+      const result = await (await apiPost(page.request, '/adminPage/login/getLocalType')).json();
+      expect(result.obj).toBe(messages['remoteStr.local']);
+    });
   });
 });

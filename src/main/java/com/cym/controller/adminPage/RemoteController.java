@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -40,6 +41,7 @@ import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.lang.TypeReference;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.http.HtmlUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpUtil;
@@ -81,6 +83,34 @@ public class RemoteController extends BaseController {
 		}
 
 		return map;
+	}
+
+	static final String CONTENT_TIMEOUT_PROPERTY = "nginxwebui.remoteContentTimeoutSeconds";
+	static final int DEFAULT_CONTENT_TIMEOUT_SECONDS = 30;
+
+	static int contentTimeoutSeconds() {
+		String configured = System.getProperty(CONTENT_TIMEOUT_PROPERTY);
+		if (configured != null) {
+			try {
+				int seconds = Integer.parseInt(configured.trim());
+				if (seconds > 0 && seconds <= Integer.MAX_VALUE / 1000) return seconds;
+			} catch (NumberFormatException ignored) {
+				// Use the default for malformed or overflowing settings.
+			}
+		}
+		return DEFAULT_CONTENT_TIMEOUT_SECONDS;
+	}
+
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		Map<String, Object> data = new LinkedHashMap<>();
+		List<String> start = nginxApiController.getNginxStartCmd().getObj();
+		List<String> stop = nginxApiController.getNginxStopCmd().getObj();
+		data.put("projectVersion", versionConfig.currentVersion);
+		data.put("startCmds", start == null ? new ArrayList<>() : start);
+		data.put("stopCmds", stop == null ? new ArrayList<>() : stop);
+		data.put("superAdmin", Integer.valueOf(0).equals(getAdmin().getType()));
+		return renderSuccess(data);
 	}
 
 	@Mapping("")
@@ -207,6 +237,10 @@ public class RemoteController extends BaseController {
 		}
 		if (StrUtil.isNotEmpty(group.getParentId()) && StrUtil.isNotEmpty(group.getId()) && group.getId().equals(group.getParentId())) {
 			return renderError(m.get("remoteStr.parentGroupMsg"));
+		}
+		if (StrUtil.isNotEmpty(group.getId()) && StrUtil.isNotEmpty(group.getParentId())
+				&& groupService.isSelfOrDescendant(group.getId(), group.getParentId())) {
+			return renderError(m.get("remoteStr.parentGroupDescendant"));
 		}
 		sqlHelper.insertOrUpdate(group);
 
@@ -638,6 +672,12 @@ public class RemoteController extends BaseController {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		sqlHelper.deleteById(id, Remote.class);
+		Context ctx = Context.current();
+		if ("remote".equals(ctx.session("localType")) && ctx.session("remote") instanceof Remote current
+				&& id.equals(current.getId())) {
+			ctx.sessionSet("localType", "local");
+			ctx.sessionRemove("remote");
+		}
 
 		return renderSuccess();
 	}
@@ -650,9 +690,13 @@ public class RemoteController extends BaseController {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 
-		String rs = HttpUtil.get(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/adminPage/remote/readContent?creditKey=" + remote.getCreditKey());
-
-		return renderSuccess(rs);
+		String address = remote.getIp() + ":" + remote.getPort();
+		String url = remote.getProtocol() + "://" + address + "/adminPage/remote/readContent?creditKey=" + remote.getCreditKey();
+		try (HttpResponse response = HttpRequest.get(url).timeout(contentTimeoutSeconds() * 1000).execute()) {
+			return renderSuccess(response.body());
+		} catch (RuntimeException ex) {
+			return renderError(m.get("remoteStr.contentTimeout").replace("{0}", HtmlUtil.escape(address)));
+		}
 	}
 
 	@Mapping("readContent")

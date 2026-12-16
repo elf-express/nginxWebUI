@@ -65,7 +65,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/log/detail", "/adminpage/log/pagedata",
 			"/adminpage/monitor/nginxinfo",
 			"/adminpage/password/detail",
-			"/adminpage/remote/alltable", "/adminpage/remote/groupdetail", "/adminpage/remote/getgrouptree",
+			"/adminpage/remote/pagedata", "/adminpage/remote/alltable", "/adminpage/remote/groupdetail", "/adminpage/remote/getgrouptree",
 			"/adminpage/remote/getcmdremote", "/adminpage/remote/detail", "/adminpage/remote/content",
 			"/adminpage/remote/readcontent", "/adminpage/remote/version",
 			"/adminpage/server/detail", "/adminpage/stream/detail", "/adminpage/template/detail",
