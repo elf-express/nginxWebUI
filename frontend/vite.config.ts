@@ -46,6 +46,7 @@ export default defineConfig({
         logTail: fileURLToPath(new URL('./src/pages/logTail/main.ts', import.meta.url)),
         template: fileURLToPath(new URL('./src/pages/template/main.ts', import.meta.url)),
         siteResource: fileURLToPath(new URL('./src/pages/siteResource/main.ts', import.meta.url)),
+        server: fileURLToPath(new URL('./src/pages/server/main.ts', import.meta.url)),
         upstream: fileURLToPath(new URL('./src/pages/upstream/main.ts', import.meta.url)),
         stream: fileURLToPath(new URL('./src/pages/stream/main.ts', import.meta.url)),
         adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),

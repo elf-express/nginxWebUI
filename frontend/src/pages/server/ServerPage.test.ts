@@ -1,0 +1,270 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { Modal, message } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ApiError } from '../../shared/http'
+import DescrModal from '../../shared/components/DescrModal.vue'
+import { fetchPage, removeServers, setEnable, testPorts } from './api'
+import { EMPTY_OPTIONS, type ServerRow } from './types'
+import ServerFormModal from './ServerFormModal.vue'
+import ServerPage from './ServerPage.vue'
+
+vi.mock('./api', async original => ({
+  ...await original<typeof import('./api')>(),
+  fetchPage: vi.fn(), removeServers: vi.fn(), setEnable: vi.fn(), testPorts: vi.fn(),
+}))
+enableAutoUnmount(afterEach)
+
+const row: ServerRow = {
+  id: 'a', proxyType: 0, enable: true, listenValid: true, listen: '443', serverName: 'a.test', descr: 'a\nb',
+  ssl: 1, rewrite: 1, http2: 0, locationCount: 1, locations: [{ id: 'l', type: 0, path: '/' }],
+}
+
+function data(records: ServerRow[]) {
+  return { ...EMPTY_OPTIONS, curr: 1, limit: 10, count: records.length, records }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  const getStyle = window.getComputedStyle.bind(window)
+  vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
+  vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  vi.spyOn(Modal, 'warning').mockImplementation(vi.fn())
+  vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  vi.mocked(fetchPage).mockResolvedValue(data([row, { ...row, id: 'b', listen: 'abc', listenValid: false, serverName: '*.b' }]))
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+async function show() {
+  const page = mount(ServerPage, { global: { stubs: { DescrModal: true, PreviewModal: true, ImportModal: true, ServerFormModal: true } } })
+  await flushPromises()
+  return page
+}
+const confirmation = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
+
+it('toolbar add button first', async () => {
+  const page = await show()
+  expect(page.get('h1').text()).toBe('menuStr.server')
+  expect(page.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['add-server', 'import', 'test-port', 'del-all', 'search'])
+  expect(page.get('[data-action="add-server"]').text()).toBe('serverStr.add')
+})
+
+it('row edit and clone buttons', async () => {
+  const page = await show()
+  expect(page.get('.actions').findAll('button').map(b => b.text()))
+    .toEqual(['preview', 'edit', 'clone', 'del', 'up', 'down'].map(key => 'commonStr.' + key))
+})
+
+it('clone asks confirmClone first', async () => {
+  const page = await show()
+  await page.get('[data-action="clone"]').trigger('click')
+  expect(confirmation().content).toBe('serverStr.confirmClone')
+  expect(page.findComponent(ServerFormModal).exists()).toBe(false)
+  await confirmation().onOk!()
+  expect(page.getComponent(ServerFormModal).props()).toMatchObject({ open: true, mode: 'clone', id: 'a' })
+})
+
+it('columns in legacy order', async () => {
+  const page = await show()
+  expect(page.findAll('thead th').map(th => th.text()).filter(Boolean)).toEqual([
+    'serverStr.transpondType', 'serverStr.listen', 'serverStr.serverName', 'serverStr.sslOption',
+    'serverStr.proxyTarget', 'serverStr.status', 'serverStr.descr', 'commonStr.operation',
+  ])
+  expect(page.get('thead input').attributes('aria-label')).toBe('remoteStr.selectAll')
+  expect(page.get('tbody input').attributes('aria-label')).toBe('serverStr.listen 443')
+})
+
+it('empty shows noData', async () => {
+  vi.mocked(fetchPage).mockResolvedValueOnce(data([]))
+  expect((await show()).text()).toContain('commonStr.noData')
+})
+
+it('listen invalid tag only on invalid row', async () => {
+  const page = await show()
+  expect(page.findAll('.listen-invalid')).toHaveLength(1)
+  expect(page.get('[data-row-key="b"] .listen-invalid').text()).toBe('serverStr.listenInvalid')
+})
+
+it('server name link rules', async () => {
+  const page = await show()
+  expect(page.get('tbody a').attributes()).toMatchObject({ href: 'https://a.test:443', target: '_blank', rel: 'noopener noreferrer' })
+  const invalid = page.get('[data-row-key="b"]')
+  expect(invalid.find('a').exists()).toBe(false)
+  expect(invalid.text()).toContain('*.b')
+})
+
+it('ssl cell texts', async () => {
+  const page = await show()
+  expect(page.text()).toContain('serverStr.ssl：commonStr.yes')
+  expect(page.text()).toContain('serverStr.httpToHttps：commonStr.yes')
+  expect(page.text()).toContain('serverStr.http2：commonStr.no')
+})
+
+it('enter in keywords searches page one', async () => {
+  vi.mocked(fetchPage).mockResolvedValueOnce({ ...data([row]), curr: 2, count: 11 })
+  const input = (await show()).get('#server-keywords')
+  await input.setValue('abc')
+  await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+  expect(fetchPage).toHaveBeenLastCalledWith({ curr: 1, limit: 10 }, 'abc')
+})
+
+it('keywords sent untrimmed', async () => {
+  const page = await show()
+  await page.get('#server-keywords').setValue(' 8080 ')
+  await page.get('[data-action="search"]').trigger('click')
+  expect(fetchPage).toHaveBeenLastCalledWith({ curr: 1, limit: 10 }, ' 8080 ')
+})
+
+it('switch failure reverts and notifies', async () => {
+  let fail!: (error: Error) => void
+  vi.mocked(setEnable).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+  const page = await show()
+  await page.get('.ant-switch').trigger('click')
+  expect(setEnable).toHaveBeenCalledWith('a', false)
+  expect(page.get('.ant-switch').classes()).not.toContain('ant-switch-checked')
+  fail(new Error())
+  await flushPromises()
+  expect(page.get('.ant-switch').classes()).toContain('ant-switch-checked')
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+})
+
+it('delete confirm uses commonStr.confirmDel', async () => {
+  const page = await show()
+  await page.get('[data-action="del"]').trigger('click')
+  expect(confirmation().content).toBe('commonStr.confirmDel')
+  await confirmation().onOk!()
+  expect(removeServers).toHaveBeenCalledWith(['a'])
+  expect(fetchPage).toHaveBeenCalledTimes(2)
+})
+
+it('batch delete without selection warns unselected and no confirm', async () => {
+  const page = await show()
+  await page.get('[data-action="del-all"]').trigger('click')
+  expect(message.warning).toHaveBeenCalledWith('commonStr.unselected')
+  expect(Modal.confirm).not.toHaveBeenCalled()
+})
+
+it('batch delete network error shows errorInfo', async () => {
+  vi.mocked(removeServers).mockRejectedValueOnce(new Error())
+  const page = await show()
+  await page.get('thead input').setValue(true)
+  await page.get('[data-action="del-all"]').trigger('click')
+  await confirmation().onOk!()
+  expect(removeServers).toHaveBeenCalledWith(['a', 'b'])
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+})
+
+async function confirmTest() {
+  const page = await show()
+  await page.get('[data-action="test-port"]').trigger('click')
+  expect(confirmation().content).toBe('serverStr.testAllPort')
+  await confirmation().onOk!()
+}
+
+it('test port no conflict shows noPortUsed', async () => {
+  vi.mocked(testPorts).mockResolvedValueOnce({ success: true, status: '200' })
+  await confirmTest()
+  expect(message.success).toHaveBeenCalledWith('serverStr.noPortUsed')
+})
+
+it('test port conflict shows msg in modal', async () => {
+  vi.mocked(testPorts).mockResolvedValueOnce({ success: false, status: '400', msg: '<b>443</b>' })
+  await confirmTest()
+  expect(Modal.warning).toHaveBeenCalledWith({ content: '<b>443</b>' })
+})
+
+it('test port network error shows errorInfo', async () => {
+  vi.mocked(testPorts).mockRejectedValueOnce(new Error())
+  await confirmTest()
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+})
+
+it('descr button shows text with pre-wrap', async () => {
+  const page = await show()
+  const button = page.get('[data-action="descr"]')
+  expect(button.text()).toBe('a\nb')
+  expect(button.attributes('style')).toContain('white-space: pre-wrap')
+  await button.trigger('click')
+  const descr = page.getComponent(DescrModal)
+  expect(descr.props()).toMatchObject({ id: 'a', titleKey: 'serverStr.descr', waitForRead: true })
+  descr.vm.$emit('saved', 'edited')
+  await flushPromises()
+  expect(button.text()).toBe('edited')
+  expect(fetchPage).toHaveBeenCalledTimes(1)
+})
+
+it('location descr opens DescrModal with custom actions', async () => {
+  const page = await show()
+  await page.get('.location-item button').trigger('click')
+  const descr = page.getComponent(DescrModal)
+  expect(descr.props()).toMatchObject({ id: 'l', waitForRead: true, readAction: 'getLocationDescr', writeAction: 'setLocationDescr' })
+  descr.vm.$emit('saved', 'changed')
+  await flushPromises()
+  expect(fetchPage).toHaveBeenCalledTimes(2)
+})
+
+it('pageData 404 falls back to legacy', async () => {
+  const replace = vi.fn()
+  const location = { pathname: '/adminPage/server', search: '?curr=2', replace }
+  vi.stubGlobal('window', Object.create(window, { location: { value: location } }))
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 404))
+  await show()
+  expect(replace).toHaveBeenCalledWith('/adminPage/server?curr=2&legacy=1')
+})
+
+it('pageData 500 shows load error and reload recovers', async () => {
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 500))
+  const page = await show()
+  expect(page.text()).toContain('spaStr.loadFailed')
+  await page.get('.ant-alert button').trigger('click')
+  await flushPromises()
+  expect(page.text()).not.toContain('spaStr.loadFailed')
+  expect(page.get('tbody').text()).toContain('a.test')
+})
+
+it('keeps every action tied to its server even when names are missing', async () => {
+  vi.mocked(fetchPage).mockResolvedValueOnce(data([{ ...row, serverName: null, descr: null }]))
+  const page = await show()
+  expect(page.get('tbody').text()).toContain('serverStr.all')
+  expect(page.get('[data-action="descr"]').text()).toBe('commonStr.edit')
+  expect(page.findAll('.actions button').map(button => button.attributes('data-row-id'))).toEqual(Array(6).fill('a'))
+  await page.get('[data-action="preview"]').trigger('click')
+  expect(page.getComponent({ name: 'PreviewModal' }).props()).toMatchObject({ open: true, type: 'server', id: 'a' })
+})
+
+it('import keeps the active search and page', async () => {
+  const page = await show()
+  vi.mocked(fetchPage).mockResolvedValueOnce({ ...data([row]), count: 11, curr: 2 })
+  await page.get('#server-keywords').setValue(' 443 ')
+  await page.get('[data-action="search"]').trigger('click')
+  await flushPromises()
+  await page.get('#server-keywords').setValue('pending')
+  await page.get('[data-action="import"]').trigger('click')
+  const dialog = page.getComponent({ name: 'ImportModal' })
+  expect(dialog.props('open')).toBe(true)
+  dialog.vm.$emit('imported')
+  expect(fetchPage).toHaveBeenLastCalledWith({ curr: 2, limit: 10 }, ' 443 ')
+})
+
+it('ignores a late 404 after a newer search has succeeded', async () => {
+  const replace = vi.fn()
+  const location = { pathname: '/adminPage/server', search: '?curr=2', replace }
+  vi.stubGlobal('window', Object.create(window, { location: { value: location } }))
+  let rejectOld!: (error: Error) => void
+  vi.mocked(fetchPage).mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject }))
+  const page = await show()
+  await page.get('#server-keywords').setValue('a.test')
+  await page.get('[data-action="search"]').trigger('click')
+  await flushPromises()
+  expect(page.get('tbody').text()).toContain('a.test')
+  rejectOld(new ApiError('', 404))
+  await flushPromises()
+  expect(replace).not.toHaveBeenCalled()
+  expect(page.text()).not.toContain('spaStr.loadFailed')
+})

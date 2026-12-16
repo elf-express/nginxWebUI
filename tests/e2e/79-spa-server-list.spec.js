@@ -1,0 +1,633 @@
+const { randomBytes } = require('node:crypto');
+const { test, expect, request } = require('@playwright/test');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
+const { startRemoteStub } = require('./e547-remote-stub');
+const url = '/adminPage/server';
+let messages;
+let cleanup;
+
+async function json(response) {
+  const result = await response.json();
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  return result.obj;
+}
+
+async function post(page, path, form) {
+  return json(await csrfPost(page, '/adminPage/' + path, { form }));
+}
+
+async function data(page, keywords = '') {
+  return json(await page.request.get(url + '/pageData', { params: { keywords, limit: 100 } }));
+}
+
+test.beforeEach(async ({ page }) => {
+  cleanup = [];
+  await login(page);
+  messages = (await json(await page.request.get('/adminPage/i18n'))).messages;
+});
+
+test.afterEach(async ({ page }) => {
+  for (const [path, id] of cleanup.reverse()) await csrfPost(page, '/adminPage/' + path + '/del', { form: { id } });
+});
+
+async function pool(page, name, proxyType = 0) {
+  const { id } = await post(page, 'upstream/saveBlock', {
+    id: '', name, proxyType, rawContent: 'server 127.0.0.1:18529;', convertLegacy: false,
+  });
+  cleanup.push(['upstream', id]);
+  return id;
+}
+
+async function save(page, serverName, fields = {}, locations = []) {
+  const server = { proxyType: 0, listen: '18881', enable: true, serverName, ...fields };
+  await post(page, 'server/addOver', {
+    serverJson: JSON.stringify(server), serverParamJson: '[]',
+    locationJson: JSON.stringify(locations.map(location => ({ enable: 1, path: '/', type: 0, ...location }))),
+  });
+  const row = (await data(page)).records.find(r => r.listen === server.listen && r.serverName === serverName);
+  expect(row).toBeDefined();
+  cleanup.push(['server', row.id]);
+  return row;
+}
+
+test('api pageData shape', async ({ page }) => {
+  const deleted = await pool(page, 'e549-old');
+  const tcp = await pool(page, 'e549-stream', 1);
+  const http = await save(page, 'e549-http.test', {}, [
+    { value: 'http://localhost' }, { type: 1, rootPath: '/web' },
+    { type: 3, enable: 0 }, { type: 2, upstreamId: deleted },
+  ]);
+  await post(page, 'server/editDescr', { id: http.id, descr: '第一行\n  第二行' });
+  await post(page, 'upstream/del', { id: deleted });
+  await save(page, 'e549-tcp.test', { proxyType: 1, proxyUpstreamId: tcp, listen: '18882' });
+  const cert = await post(page, 'cert/addOver', { domain: 'e549.test', type: 1, pem: '/e549.pem', key: '/e549.key' });
+  cleanup.push(['cert', cert.id]);
+  const pass = randomBytes(16).toString('hex');
+  await post(page, 'password/addOver', { name: 'e549-user', pass });
+  const obj = await data(page, 'e549-');
+  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','upstreamList','upstreamTcpList']);
+  const password = obj.passwordList.find(p => p.name === 'e549-user');
+  cleanup.push(['password', password.id]);
+  for (const item of obj.passwordList) expect(Object.keys(item).sort()).toEqual(['id','name']);
+  const row = obj.records.find(r => r.id === http.id);
+  expect(row.locations).toHaveLength(2);
+  expect(row.locationCount).toBe(3);
+  expect(row.descr).toBe('第一行\n  第二行');
+  expect(obj.records.find(r => r.proxyType === 1).upstreamName).toBe('e549-stream');
+  expect(JSON.stringify(obj)).not.toMatch(/e549\.pem|e549\.key/);
+  expect(JSON.stringify(obj).includes(pass)).toBe(false);
+});
+
+let tokenApi, apiAdminId, adminSession;
+const apiUser = { name: 'e549-api', pass: randomBytes(16).toString('hex') };
+const tokenPost = async (path, form) => (await tokenApi.post(path, { form })).json();
+
+test.beforeAll(async () => {
+  const encode = value => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');
+  adminSession = await request.newContext({ baseURL: BASE_URL });
+  await adminSession.get('/adminPage/login/getCode');
+  const session = await (await adminSession.post('/adminPage/login/login', {
+    form: { name: encode(TEST_ADMIN), pass: encode(TEST_PASS), code: encode(TEST_CAPTCHA), authCode: encode('') },
+  })).json();
+  expect(session.success).toBe(true);
+  const added = await (await apiPost(adminSession, '/adminPage/admin/addOver', {
+    form: { name: apiUser.name, api: 'true', type: '0' },
+  })).json();
+  expect(added.success).toBe(true);
+  apiAdminId = await adminIdByName(adminSession, apiUser.name);
+  expect(apiAdminId).toBeTruthy();
+  const changed = await (await apiPost(adminSession, '/adminPage/admin/changePassOver', {
+    form: { id: apiAdminId, pass: apiUser.pass, auth: 'false' },
+  })).json();
+  expect(changed.success).toBe(true);
+  const anonymous = await request.newContext({ baseURL: BASE_URL });
+  try {
+    const result = await (await anonymous.post('/token/getToken', { form: apiUser })).json();
+    expect(result.success).toBe(true);
+    tokenApi = await request.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { token: result.obj.token } });
+  } finally {
+    await anonymous.dispose();
+  }
+});
+
+test.afterAll(async () => {
+  if (apiAdminId) await apiPost(adminSession, '/adminPage/admin/del', { form: { id: apiAdminId } });
+  await tokenApi?.dispose();
+  await adminSession?.dispose();
+});
+
+test.describe('監聽埠存檔規則', () => {
+  const marker = 'e549-save-listen.test';
+  let upstreamId;
+  const saved = async () => {
+    const result = await tokenPost('/api/server/getPage', { current: 1, limit: 100, keywords: marker });
+    expect(result.success).toBe(true);
+    return result.obj;
+  };
+  const save = async (page, fields) => (await csrfPost(page, '/adminPage/server/addOver', {
+    form: {
+      serverJson: JSON.stringify({ serverName: marker, proxyType: 0, listen: '443', ...fields }),
+      serverParamJson: '[]', locationJson: '[]',
+    },
+  })).json();
+
+  test.afterEach(async () => {
+    for (const row of (await saved()).records.filter(s => s.serverName === marker)) {
+      expect((await tokenPost('/api/server/delete', { id: row.id })).success).toBe(true);
+    }
+    if (upstreamId) {
+      expect((await tokenPost('/api/upstream/delete', { id: upstreamId })).success).toBe(true);
+      upstreamId = undefined;
+    }
+  });
+
+  test('addOver rejects invalid listen', async ({ page }) => {
+    const before = (await saved()).count;
+    for (const listen of ['abc', '0', '65536', '80 ', '80,', '+80', '127.0.0.1', '']) {
+      expect(await save(page, { listen }), listen).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    }
+    expect((await saved()).count).toBe(before);
+    for (const listen of ['80', '80-90', '90-80', '80,81', '[::1]:8443']) {
+      expect((await save(page, { listen })).success, listen).toBe(true);
+    }
+  });
+
+  test('addOver rewriteListen rules', async ({ page }) => {
+    const active = { ssl: 1, rewrite: 1, rewriteListen: 'abc' };
+    expect(await save(page, active)).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    const upstream = await tokenPost('/api/upstream/insertOrUpdate', { name: 'e549_save_tcp', proxyType: 1 });
+    expect(upstream.success).toBe(true);
+    upstreamId = upstream.obj.id;
+    for (const fields of [{ rewriteListen: '' }, { ssl: 0 }, { rewrite: 0 }, { rewrite: undefined },
+      { proxyType: 1, proxyUpstreamId: upstreamId }]) {
+      expect((await save(page, { ...active, ...fields })).success, JSON.stringify(fields)).toBe(true);
+    }
+  });
+
+  test('api insertOrUpdate listen rules', async () => {
+    const insert = fields => tokenPost('/api/server/insertOrUpdate', { serverName: marker, proxyType: 0, ...fields });
+    expect(await insert({ listen: 'abc' })).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    expect(await tokenPost('/api/server/insertOrUpdate', {
+      serverName: marker, listen: '443', ssl: 1, rewrite: 1, rewriteListen: 'abc',
+    })).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    expect(await insert({})).toMatchObject({ success: false, msg: 'listen' + messages['apiStr.notFill'] });
+  });
+});
+
+test('preview of unknown server shows errorInfo', async ({ page }) => {
+  const result = await (await csrfPost(page, '/adminPage/main/preview', {
+    form: { id: 'e549-none', type: 'server' },
+  })).json();
+  expect(result.success).toBe(false);
+  expect(result.msg).toBe(messages['commonStr.errorInfo']);
+});
+
+test('conf builds with valid listen', async ({ page }) => {
+  await save(page, 'e549-conf.test', { listen: '8080' });
+  const result = await post(page, 'conf/loadConf', {});
+  const conf = [result.conf, ...result.fileList.map(file => file.conf)].join('\n');
+  expect(conf).toContain('server_name e549-conf.test;');
+  expect(conf).toContain('listen 8080;');
+});
+
+const buttonLabel = key => new RegExp('^' + [...messages[key]].join('\\s*') + '$');
+const rows = page => page.locator('#app tbody tr.ant-table-row');
+const rowById = (page, id) => page.locator('#app [data-row-key="' + id + '"]');
+const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
+const oldRows = page => page.locator('#searchForm tbody tr:has(input[name=ids])');
+const load = async page => {
+  await page.goto(url);
+  await expect(page.locator('#app h1')).toHaveText(messages['menuStr.server']);
+  await expect(page.locator('#app .ant-table')).toBeVisible();
+};
+
+test('spa=1 has no special effect', async ({ page }) => {
+  await load(page);
+  await expect(page.locator('#searchForm')).toHaveCount(0);
+  await page.goto(url + '?spa=1');
+  await expect(page.locator('#app h1')).toBeVisible();
+  await expect(page.locator('script[src*="/js/spa/server.js"]')).toHaveCount(1);
+  await expect(page.locator('#searchForm, .layui-table')).toHaveCount(0);
+  await page.goto(url + '?spa=1&legacy=1');
+  await expect(page.locator('#searchForm')).toBeVisible();
+});
+
+test('bundle 404 falls back once', async ({ page }) => {
+  await page.route('**/js/spa/server.js*', route => route.fulfill({ status: 404 }));
+  const navigations = [];
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame() && frame.url().includes('legacy=1')) navigations.push(frame.url());
+  });
+  await page.goto(url, { waitUntil: 'commit' });
+  await expect(page.locator('#searchForm')).toBeVisible();
+  expect(navigations).toHaveLength(1);
+  expect(page.url()).toContain('legacy=1');
+  await page.goto(url + '?legacy=1');
+  await expect(page.locator('#searchForm')).toBeVisible();
+});
+
+test('pageData 500 shows error and reload recovers', async ({ page }) => {
+  const pattern = '**/adminPage/server/pageData*';
+  await page.route(pattern, route => route.fulfill({ status: 500 }));
+  await page.goto(url);
+  await expect(page.locator('#app .ant-alert-error')).toBeVisible();
+  await page.unroute(pattern);
+  await page.locator('#app').getByText(messages['spaStr.reload'], { exact: true }).click();
+  await expect(page.locator('#app .ant-table')).toBeVisible();
+});
+
+test('pageData 404 falls back to legacy', async ({ page }) => {
+  await page.route('**/adminPage/server/pageData*', route => route.fulfill({ status: 404 }));
+  await page.goto(url, { waitUntil: 'commit' });
+  await expect(page.locator('#searchForm')).toBeVisible();
+  expect(page.url()).toContain('legacy=1');
+  expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
+});
+
+test('remote node without pageData shows reload', async ({ page }) => {
+  // AppFilter 也轉發頁面本身，讓 stub 回傳相同的 Vue 殼，只缺 pageData。
+  const shell = await (await page.request.get(url)).text();
+  const dictionary = await (await page.request.get('/adminPage/i18n')).text();
+  const stub = await startRemoteStub({ handlers: {
+    '/adminPage/server': (_, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(shell); },
+    '/adminPage/i18n': (_, res) => { res.setHeader('Content-Type', 'application/json'); res.end(dictionary); },
+    '/adminPage/server/pageData': (_, res) => { res.statusCode = 404; res.setHeader('Content-Type', 'text/plain'); res.end('Unavailable'); },
+  } });
+  const descr = 'e549-remote-' + stub.port;
+  let id;
+  try {
+    await post(page, 'remote/addOver', { protocol: 'http', name: 'stub-user', pass: randomBytes(16).toString('hex'),
+      ip: stub.host, port: String(stub.port), code: TEST_CAPTCHA, descr });
+    const nodes = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
+    id = nodes.find(node => node.descr === descr).id;
+    await post(page, 'remote/change', { id });
+    await page.goto(url);
+    await expect(page.locator('#app .ant-alert-error')).toBeVisible();
+    await expect(page.locator('#app')).toContainText(messages['spaStr.reload']);
+    expect(page.url()).not.toContain('legacy=1');
+    expect(stub.calls.some(call => call.path === url + '/pageData')).toBe(true);
+  } finally {
+    try {
+      await post(page, 'remote/change', { id: 'local' });
+      if (id) await post(page, 'remote/del', { id });
+    } finally { await stub.close(); }
+  }
+});
+
+async function search(page, keywords, enter = true) {
+  const input = page.locator('#server-keywords');
+  await input.fill(keywords);
+  const response = page.waitForResponse('**/adminPage/server/pageData*');
+  if (enter) await input.press('Enter');
+  else await action(page, 'search').click();
+  const result = await response;
+  expect(new URL(result.url()).searchParams.get('curr')).toBe('1');
+  await expect(page.locator('#app .ant-spin-spinning')).toHaveCount(0);
+}
+
+test('toolbar and columns', async ({ page }) => {
+  const server = await save(page, 'e549-bar.test');
+  await load(page);
+  const app = page.locator('#app');
+  await expect(app.locator('thead th')).toHaveCount(9);
+  for (const key of ['serverStr.importServer','serverStr.testPort','commonStr.delAll','commonStr.search'])
+    await expect(app.getByRole('button', { name: buttonLabel(key) })).toBeVisible();
+  const actions = rowById(page, server.id).locator('td').last();
+  for (const key of ['preview','del','up','down']) await expect(actions.getByRole('button', { name: buttonLabel('commonStr.' + key) })).toBeVisible();
+  await expect(action(app, 'add-server')).toHaveText(buttonLabel('serverStr.add'));
+  for (const key of ['edit', 'clone']) await expect(action(actions, key)).toHaveText(buttonLabel('commonStr.' + key));
+  await search(page, 'e549-nonexistent', false);
+  await expect(app).toContainText(messages['commonStr.noData']);
+});
+
+test('cells match legacy', async ({ page }) => {
+  const proxyUpstreamId = await pool(page, 'e549-pool', 1);
+  const servers = [
+    await save(page, '', { def: 1, ssl: 1, rewrite: 1, http2: 2 }),
+    await save(page, 'e549-tcp', { proxyType: 1, listen: '18001', proxyUpstreamId }),
+    await save(page, 'e549-udp', { proxyType: 2, listen: '18002', proxyUpstreamId }),
+  ];
+  await page.goto(url + '?legacy=1');
+  const texts = async row => (await row.locator('td').allTextContents()).slice(1, 6).map(s => s.replace(/\s/g, ''));
+  const legacy = await Promise.all(servers.map(s => texts(oldRows(page).filter({ has: page.locator('input[value="' + s.id + '"]') }))));
+  await load(page);
+  for (const [i, server] of servers.entries()) {
+    const row = rowById(page, server.id);
+    await expect(row.locator('td').nth(1)).toHaveText(['http/https','TCP','UDP'][i]);
+    expect(await texts(row)).toEqual(legacy[i]);
+    if (i) await expect(row).toContainText(messages['serverStr.server'] + ': e549-pool');
+    else {
+      await expect(row).toContainText('default_server');
+      await expect(row).toContainText(messages['serverStr.all']);
+      expect((await row.locator('td').nth(4).textContent()).split(messages['commonStr.yes'])).toHaveLength(4);
+    }
+  }
+});
+
+test('location summary fold and https', async ({ page }) => {
+  const upstreamId = await pool(page, 'e549-fold');
+  const server = await save(page, 'e549-fold.test', {}, [
+    { path: '/proxy', value: 'http://localhost' }, { type: 1, rootPath: '/web' },
+    { type: 2, upstreamType: 'https', upstreamId }, { type: 3 }, { type: 4, returnUrl: '/home' },
+    { path: '/six' }, { path: '/disabled', enable: 0 },
+  ]);
+  await load(page);
+  const row = rowById(page, server.id);
+  await expect(row.locator('.location-item')).toHaveCount(5);
+  await expect(action(row, 'show-all')).toContainText(messages['commonStr.showAll']);
+  await action(row, 'show-all').click();
+  await expect(row.locator('.location-item')).toHaveCount(6);
+  await expect(row).not.toContainText('/disabled');
+  await expect(row).toContainText('https://e549-fold');
+});
+
+test('listen invalid tag', async ({ page }) => {
+  const server = await save(page, 'e549-tag');
+  await save(page, 'e549-other');
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.obj.records.find(r => r.id === server.id).listenValid = false;
+    await route.fulfill({ response, json: body });
+  });
+  await load(page);
+  await expect(rowById(page, server.id).locator('.listen-invalid')).toHaveText(messages['serverStr.listenInvalid']);
+  await expect(page.locator('.listen-invalid')).toHaveCount(1);
+});
+
+async function legacyCount(page, keywords) {
+  await page.goto(url + '?legacy=1&keywords=' + encodeURIComponent(keywords));
+  return oldRows(page).count();
+}
+
+test('search and paging', async ({ page }) => {
+  test.setTimeout(90000);
+  for (let i = 0; i < 12; i++) await save(page, 'e549-p' + i);
+  await page.request.get(url + '/pageData?limit=10');
+  const count = await legacyCount(page, 'e549-p1');
+  await load(page);
+  await search(page, 'e549-p');
+  await expect(rows(page)).toHaveCount(10);
+  await page.locator('.ant-pagination-item-2').click();
+  await expect(rows(page)).toHaveCount(2);
+  await action(rows(page).last(), 'del').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(page.locator('.ant-pagination-item-2')).toHaveClass(/active/);
+  for (const enter of [true, false]) {
+    await expect(page.locator('.ant-pagination-item-2')).toHaveClass(/active/);
+    await search(page, 'e549-p1', enter);
+    await expect(rows(page)).toHaveCount(count);
+    await expect(page.locator('.ant-pagination-item-1')).toHaveClass(/active/);
+    await search(page, 'e549-p');
+    await expect(rows(page)).toHaveCount(10);
+    await page.locator('.ant-pagination-item-2').click();
+    await expect(rows(page)).toHaveCount(1);
+  }
+  await page.locator('.ant-pagination-options-size-changer .ant-select-selector').click();
+  await page.locator('.ant-select-item-option').filter({ hasText: /^20/ }).click();
+  await expect(rows(page)).toHaveCount(11);
+});
+
+test('search with spaces matches legacy', async ({ page }) => {
+  await save(page, 'e549-k');
+  for (const keywords of [' e549-k ', '%']) {
+    const count = await legacyCount(page, keywords);
+    await load(page);
+    await search(page, keywords);
+    await expect(rows(page)).toHaveCount(count);
+  }
+});
+
+test('select all toggles page', async ({ page }) => {
+  await save(page, 'e549-s1', { listen: '18981' });
+  await save(page, 'e549-s2', { listen: '18982' });
+  await load(page);
+  await search(page, 'e549-s');
+  const all = page.getByRole('checkbox', { name: messages['remoteStr.selectAll'] });
+  await all.check();
+  await expect(rows(page).locator('input:checked')).toHaveCount(2);
+  await expect(page.getByRole('checkbox', { name: messages['serverStr.listen'] + ' 18981' })).toBeChecked();
+  await all.uncheck();
+  await expect(rows(page).locator('input:checked')).toHaveCount(0);
+});
+
+test('server name link', async ({ page }) => {
+  let alerted = false;
+  page.on('dialog', async dialog => { alerted = true; await dialog.dismiss(); });
+  const cases = [
+    ['a.test','8080',0,'http://a.test:8080'], ['a.test','443',1,'https://a.test:443'],
+    ['a.test b.test','0.0.0.0:80',0,'http://a.test:80'], ['range.test','80-90',0],
+    ['*.test','80',0], ['"><img src=x onerror=alert(1)>','80',0],
+  ];
+  const ids = [];
+  for (const [name, listen, ssl] of cases) ids.push((await save(page, name, { listen, ssl })).id);
+  await load(page);
+  for (const [i, [name,,, href]] of cases.entries()) {
+    const cell = rowById(page, ids[i]).locator('td').nth(3);
+    await expect(cell).toHaveText(name);
+    const link = cell.locator('a');
+    if (href) {
+      await expect(link).toHaveAttribute('href', href);
+      await expect(link).toHaveAttribute('target', '_blank');
+      await expect(link).toHaveAttribute('rel', /noopener/);
+      await expect(link).toHaveAttribute('rel', /noreferrer/);
+    } else await expect(link).toHaveCount(0);
+  }
+  expect(alerted).toBe(false);
+});
+
+test('location summary literal', async ({ page }) => {
+  const literal = '<img src=x onerror=window.__x=1>';
+  const upstreamId = await pool(page, 'e549-<b>pool');
+  const server = await save(page, 'e549-literal', {}, [
+    { path: literal, value: literal }, { type: 1, rootPath: literal },
+    { type: 4, returnUrl: literal }, { type: 2, upstreamId },
+  ]);
+  await load(page);
+  const cell = rowById(page, server.id).locator('td').nth(5);
+  await expect(cell).toContainText('e549-<b>pool');
+  expect((await cell.textContent()).split(literal)).toHaveLength(5);
+  await expect(cell.locator('img, b')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__x)).toBeUndefined();
+});
+test.describe('反向代理列表操作', () => {
+  const confirmation = page => page.locator('.ant-modal-confirm:visible');
+  const notice = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();
+  const posted = (page, endpoint) => page.waitForRequest(req =>
+    req.method() === 'POST' && new URL(req.url()).pathname === url + '/' + endpoint);
+
+  async function confirmAction(page, key) {
+    const modal = confirmation(page);
+    await expect(modal.locator('.ant-modal-confirm-content')).toHaveText(messages[key]);
+    await modal.locator('.ant-btn-primary').click();
+  }
+
+  test('enable switch', async ({ page }) => {
+    const { id } = await save(page, 'e549-switch.test');
+    await page.goto(url);
+    const toggle = rowById(page, id).getByRole('switch');
+    await expect(toggle).toBeChecked();
+    await expect(toggle.locator('.ant-switch-inner-checked')).toHaveText(messages['commonStr.open']);
+    const request = posted(page, 'setEnable');
+    await toggle.click();
+    const sent = await request;
+    expect(sent.postData()).toBe('id=' + id + '&enable=0');
+    await json(await sent.response());
+    expect((await data(page)).records.find(row => row.id === id).enable).toBe(false);
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle.locator('.ant-switch-inner-unchecked')).toHaveText(messages['commonStr.close']);
+    await page.route('**/server/setEnable*', route => route.fulfill({ json: { success: false, msg: 'x' } }));
+    await toggle.click();
+    await expect(notice(page, 'x')).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle.locator('.ant-switch-inner-unchecked')).toHaveText(messages['commonStr.close']);
+  });
+
+  test('delete and batch delete', async ({ page }) => {
+    const first = await save(page, 'e549-del-first.test');
+    const second = await save(page, 'e549-del-second.test');
+    const single = await save(page, 'e549-del-single.test');
+    const retained = await save(page, 'e549-del-retained.test');
+    const deletes = [];
+    page.on('request', req => {
+      if (new URL(req.url()).pathname === url + '/del') deletes.push(new URLSearchParams(req.postData()).get('id'));
+    });
+    await page.goto(url);
+    await action(rowById(page, single.id), 'del').click();
+    await confirmAction(page, 'commonStr.confirmDel');
+    await expect(rowById(page, single.id)).toHaveCount(0);
+    await expect(confirmation(page)).toHaveCount(0);
+    await action(page, 'del-all').click();
+    await expect(notice(page, messages['commonStr.unselected'])).toBeVisible();
+    await expect(confirmation(page)).toHaveCount(0);
+    expect(deletes).toEqual([single.id]);
+    for (const row of [second, first]) await rowById(page, row.id).getByRole('checkbox').check();
+    await action(page, 'del-all').click();
+    await confirmAction(page, 'commonStr.confirmDel');
+    for (const row of [second, first]) await expect(rowById(page, row.id)).toHaveCount(0);
+    expect(deletes).toEqual([single.id, second.id + ',' + first.id]);
+    await page.route('**/server/del*', route => route.abort());
+    await action(rowById(page, retained.id), 'del').click();
+    await confirmAction(page, 'commonStr.confirmDel');
+    await expect(notice(page, messages['commonStr.errorInfo'])).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('请求失败');
+    await expect(rowById(page, retained.id)).toBeVisible();
+  });
+
+  test('move up and down', async ({ page }) => {
+    const first = await save(page, 'e549-order-first.test');
+    const second = await save(page, 'e549-order-second.test');
+    await page.goto(url);
+    await expect(rows(page).first()).toHaveAttribute('data-row-key', second.id);
+    for (const [key, count, top] of [['commonStr.up', '1', first.id], ['commonStr.down', '-1', second.id]]) {
+      const request = posted(page, 'setOrder');
+      await rowById(page, first.id).getByRole('button', { name: buttonLabel(key) }).click();
+      const body = new URLSearchParams((await request).postData());
+      expect(body.get('id')).toBe(first.id);
+      expect(body.get('count')).toBe(count);
+      await expect(rows(page).first()).toHaveAttribute('data-row-key', top);
+      await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('1');
+    }
+  });
+
+  test('descriptions', async ({ page }) => {
+    const record = await save(page, 'e549-descr.test', {}, [{ value: 'http://localhost' }]);
+    const triggered = [];
+    page.on('dialog', dialog => { triggered.push(dialog.message()); return dialog.dismiss(); });
+    await page.goto(url);
+    const row = rowById(page, record.id);
+    const server = action(row, 'descr');
+    const location = row.locator('.location-item button');
+    await expect(server).toHaveText(buttonLabel('commonStr.edit'));
+    await expect(location).toHaveText(buttonLabel('commonStr.descr'));
+
+    async function edit(button, id, read, write, text) {
+      const load = page.waitForResponse(res => new URL(res.url()).pathname === url + '/' + read);
+      await button.click();
+      await json(await load);
+      const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('textarea.descr-text') });
+      await modal.locator('textarea.descr-text').fill(text);
+      const request = posted(page, write);
+      await modal.locator('.ant-btn-primary').click();
+      const body = new URLSearchParams((await request).postData());
+      expect(body.get('id')).toBe(id);
+      expect(body.get('descr')).toBe(text);
+      await expect(modal).toHaveCount(0);
+      await expect(button).toHaveCSS('white-space', 'pre-wrap');
+      await expect.poll(() => button.innerText()).toBe(text);
+    }
+
+    await edit(server, record.id, 'getDescr', 'editDescr', '第一行\n  第二行');
+    await edit(location, record.locations[0].id, 'getLocationDescr', 'setLocationDescr', '位置一\n  位置二');
+    await edit(server, record.id, 'getDescr', 'editDescr', '<svg/onload=alert(1)>');
+    await expect(page.locator('#app svg:not([data-icon])')).toHaveCount(0);
+    expect(triggered).toEqual([]);
+  });
+
+  test('preview', async ({ page }) => {
+    const { id } = await save(page, 'e549-preview.test', {}, [{ value: 'http://localhost' }]);
+    const expected = await post(page, 'main/preview', { id, type: 'server' });
+    await page.goto(url);
+    await action(rowById(page, id), 'preview').click();
+    const modal = page.locator('.ant-modal:visible');
+    await expect(modal.locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
+    await expect(modal.locator('textarea[readonly]')).toHaveValue(expected);
+  });
+
+  test('import', async ({ page }) => {
+    const fixture = name => require('path').join(__dirname, 'fixtures', name);
+    await page.goto(url);
+    const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog=import]') });
+    await action(page, 'import').click();
+    await expect(modal).toContainText(messages['serverStr.importMsg']);
+    await expect(modal.locator('#import-path')).toHaveAttribute('placeholder', messages['commonStr.filePath']);
+    const picker = action(modal, 'pick-path');
+    await picker.focus();
+    await expect(picker).toBeFocused();
+    await expect(picker).toHaveAttribute('aria-label', messages['commonStr.selectPath']);
+    await modal.locator('.ant-modal-footer').getByRole('button', { name: buttonLabel('commonStr.close') }).click();
+    await expect(modal).toHaveCount(0);
+
+    async function send(file, key) {
+      await modal.locator('#import-path').fill(fixture(file));
+      await action(modal, 'do-import').click();
+      await expect(notice(page, messages[key])).toBeVisible();
+    }
+
+    await action(page, 'import').click();
+    await send('e549-import.conf', 'serverStr.importSuccess');
+    const imported = (await data(page, 'e549-import.test')).records.find(row => row.serverName === 'e549-import.test');
+    cleanup.push(['server', imported.id]);
+    await expect(rowById(page, imported.id)).toContainText('e549-import.test');
+    await action(page, 'import').click();
+    await send('e549-no-such-file.conf', 'serverStr.fileNotExist');
+    await send('e549-bad.conf', 'serverStr.importFail');
+  });
+
+  test('test port', async ({ page }) => {
+    async function testPorts() {
+      await action(page, 'test-port').click();
+      await confirmAction(page, 'serverStr.testAllPort');
+    }
+
+    await save(page, 'e549-unused-port.test', { listen: '18997' });
+    await page.goto(url);
+    await testPorts();
+    await expect(notice(page, messages['serverStr.noPortUsed'])).toBeVisible();
+    const port = new URL(BASE_URL).port;
+    await save(page, 'e549-used-port.test', { listen: port });
+    await testPorts();
+    const warning = page.locator('.ant-modal-confirm-warning:visible');
+    await expect(warning).toContainText(messages['serverStr.portUserdList']);
+    await expect(warning).toContainText(port);
+    // 規格要求佔用清單停留，不能像一般通知三秒後消失。
+    await page.waitForTimeout(3100);
+    await expect(warning).toBeVisible();
+    await warning.locator('.ant-btn-primary').click();
+    await expect(warning).toHaveCount(0);
+    await page.route('**/server/testPort*', route => route.abort());
+    await testPorts();
+    await expect(notice(page, messages['commonStr.errorInfo'])).toBeVisible();
+  });
+});

@@ -72,3 +72,76 @@ it('footer shows ok not submit', async () => {
   close.click()
   expect(wrapper.emitted('close')).toHaveLength(1)
 })
+
+it('custom actions read and write location descr', async () => {
+  vi.mocked(post).mockResolvedValueOnce('location').mockResolvedValueOnce(undefined)
+  mount(DescrModal, { props: {
+    open: true, endpoint: '/adminPage/server', id: '7',
+    readAction: 'getLocationDescr', writeAction: 'setLocationDescr',
+  } })
+  await flushPromises()
+  expect(area().value).toBe('location')
+  primary().click()
+  await flushPromises()
+  expect(vi.mocked(post).mock.calls).toEqual([
+    ['/adminPage/server/getLocationDescr', { id: '7' }],
+    ['/adminPage/server/setLocationDescr', { id: '7', descr: 'location' }],
+  ])
+})
+
+it('waitForRead prevents editing or saving an empty description during a slow read', async () => {
+  let finish!: (value: string) => void
+  vi.mocked(post).mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(undefined)
+  const wrapper = mount(DescrModal, {
+    props: { open: true, endpoint: '/adminPage/server', id: '7', waitForRead: true },
+  })
+  await flushPromises()
+  expect(area().disabled).toBe(true)
+  const dialog = wrapper.getComponent({ name: 'OkModal' })
+  expect(dialog.props('submitting')).toBe(true)
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(wrapper.emitted('close')).toBeUndefined()
+  finish('original')
+  await flushPromises()
+  expect(area().disabled).toBe(false)
+  expect(area().value).toBe('original')
+  expect(dialog.props('submitting')).toBe(false)
+  primary().click()
+  await flushPromises()
+  expect(post).toHaveBeenLastCalledWith('/adminPage/server/editDescr', { id: '7', descr: 'original' })
+})
+
+it('keeps the default editor enabled during a pending read', async () => {
+  vi.mocked(post).mockReturnValueOnce(new Promise(() => {}))
+  const wrapper = mount(DescrModal, { props: { open: true, endpoint: '/adminPage/www', id: '7' } })
+  await flushPromises()
+  expect(area().disabled).toBe(false)
+  expect(wrapper.getComponent({ name: 'OkModal' }).props('submitting')).toBe(false)
+})
+
+it.each(['resolve', 'reject'])('an old read cannot unlock or close a reopened editor on %s', async outcome => {
+  let settleOld!: () => void
+  let finishNew!: (value: string) => void
+  vi.mocked(post)
+    .mockReturnValueOnce(new Promise((resolve, reject) => {
+      settleOld = () => outcome === 'resolve' ? resolve('old') : reject(new Error('stale'))
+    }))
+    .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve }))
+  const wrapper = mount(DescrModal, {
+    props: { open: true, endpoint: '/adminPage/server', id: '7', waitForRead: true },
+  })
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true, id: '8' })
+  settleOld()
+  await flushPromises()
+  expect(area().disabled).toBe(true)
+  expect(area().value).toBe('')
+  expect(wrapper.emitted('close')).toBeUndefined()
+  expect(notifyError).not.toHaveBeenCalled()
+  finishNew('new')
+  await flushPromises()
+  expect(area().value).toBe('new')
+  expect(area().disabled).toBe(false)
+})

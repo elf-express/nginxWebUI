@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { login, BASE_URL } = require('./helpers');
 
 // 驗證:參數模板選取器改用「本地打包 Vue」後,在離線/內網(封鎖外網 CDN)
 // 也能開啟選取器並列出 seed 的參數模板。
@@ -41,7 +41,7 @@ test.describe.serial('模板選取器離線可用 (本地 Vue, 不靠 esm.sh CDN
   });
 
   test('封鎖 CDN 下,「以模板新增參數」仍能開啟選取器並列出 seed 模板', async () => {
-    await page.goto('/adminPage/server');
+    await page.goto('/adminPage/server?legacy=1');
     await page.waitForFunction(() => typeof window.selectTemplateAsParam === 'function');
 
     // 用 page.evaluate 直接呼叫頁面既有全域函式(Layui 元件慣例)開到模板選取器
@@ -66,5 +66,26 @@ test.describe.serial('模板選取器離線可用 (本地 Vue, 不靠 esm.sh CDN
     // 核心驗證(code review I-2):esm.sh 被封鎖下選取器仍開啟,且確實請求了「本地」Vue 檔
     // → 證明模板選取器的 Vue 走本地打包,不依賴外網 CDN。
     expect(localVueRequested, '選取器應從本地 /lib/vue/ 載入 Vue').toBe(true);
+  });
+
+  test('Vue server params template picker stays offline', async () => {
+    const origin = new URL(BASE_URL).origin;
+    const external = [];
+    await page.route(url => ['http:', 'https:'].includes(url.protocol) && url.origin !== origin, route => {
+      external.push(route.request().url());
+      return route.abort();
+    });
+    await page.goto('/adminPage/server');
+    await page.locator('[data-action=add-server]').click();
+    await page.locator('[data-action=server-params]').click();
+    const params = page.locator('[data-dialog=param-list]');
+    const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    await params.getByRole('button', { name: messages['serverStr.addTemplate'], exact: true }).click();
+    const picker = page.locator('.ant-modal:visible:has(.template-picker)');
+    await picker.locator('[data-id]').filter({ hasText: 'Proxy Headers' }).click();
+    await picker.locator('.ant-modal-footer .ant-btn-primary').click();
+    await expect(picker).toBeHidden();
+    await expect(params.locator('tr.ant-table-row strong')).toContainText('Proxy Headers');
+    expect(external).toEqual([]);
   });
 });

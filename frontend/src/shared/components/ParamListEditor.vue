@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Button, Select, Space, Table, Textarea, type TableColumnsType } from 'ant-design-vue'
+import BatchInputModal from './BatchInputModal.vue'
+import type { BatchItem } from '../batchParams'
 import TemplatePicker from './TemplatePicker.vue'
 import { t } from '../i18n'
 import { notifyError } from '../notify'
@@ -11,11 +13,21 @@ const props = withDefaults(defineProps<{
   showPosition?: boolean
   showTemplateButtons?: boolean
   addLabelKey?: string
-}>(), { showPosition: false, showTemplateButtons: false, addLabelKey: 'templateStr.addParam' })
-const emit = defineEmits<{ namesChanged: [names: string[]] }>()
+  templateLabelKey?: string
+  templateAsParamLabelKey?: string
+  batchInput?: 'append' | 'keep'
+}>(), {
+  showPosition: false,
+  showTemplateButtons: false,
+  addLabelKey: 'templateStr.addParam',
+  templateLabelKey: 'upstreamStr.selectTemplate',
+  templateAsParamLabelKey: 'upstreamStr.selectTemplateAsParam',
+})
+const emit = defineEmits<{ namesChanged: [names: string[]]; expanding: [busy: boolean] }>()
 const rows = defineModel<ParamRow[]>({ required: true })
 
 const autoSize = { minRows: 1, maxRows: 2 }
+const batchOpen = ref(false)
 const pickerMode = ref<'ref' | 'expand'>()
 
 const columns = computed<TableColumnsType>(() => [
@@ -45,16 +57,29 @@ function add() {
   rows.value = [...rows.value, newParamRow()]
 }
 
+function appendBatch(items: BatchItem[]) {
+  rows.value = [...rows.value, ...items.map(({ name, value }) => ({ ...newParamRow(), name, value }))]
+}
+
+let active = true
+const expanding = ref(false)
+
 async function onPick(template: TemplateOption) {
   if (pickerMode.value === 'ref') {
     rows.value = [...rows.value, templateRefRow(template)]
     return
   }
+  if (expanding.value) return
+  expanding.value = true
+  emit('expanding', true)
   try {
     const params = await fetchTemplateParams(template.id)
-    rows.value = [...rows.value, ...rowsFromTemplateParams(params)]
+    if (active) rows.value = [...rows.value, ...rowsFromTemplateParams(params)]
   } catch (error) {
-    notifyError(error)
+    if (active) notifyError(error)
+  } finally {
+    expanding.value = false
+    if (active) emit('expanding', false)
   }
 }
 
@@ -66,7 +91,10 @@ watch(names, (next, prev) => {
   clearTimeout(timer)
   timer = setTimeout(() => emit('namesChanged', [...next]), 200)
 })
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => {
+  active = false
+  clearTimeout(timer)
+})
 </script>
 
 <template>
@@ -74,9 +102,10 @@ onBeforeUnmount(() => clearTimeout(timer))
     <Space class="param-toolbar">
       <Button @click="add">{{ t(addLabelKey) }}</Button>
       <template v-if="showTemplateButtons">
-        <Button @click="pickerMode = 'ref'">{{ t('upstreamStr.selectTemplate') }}</Button>
-        <Button @click="pickerMode = 'expand'">{{ t('upstreamStr.selectTemplateAsParam') }}</Button>
+        <Button @click="pickerMode = 'ref'">{{ t(templateLabelKey) }}</Button>
+        <Button :disabled="expanding" @click="pickerMode = 'expand'">{{ t(templateAsParamLabelKey) }}</Button>
       </template>
+      <Button v-if="batchInput" data-action="batch-input" @click="batchOpen = true">{{ t('serverStr.batchInput') }}</Button>
     </Space>
     <Table :columns="columns" :data-source="rows" :pagination="false" row-key="key" size="small">
       <template #emptyText>{{ t('commonStr.noData') }}</template>
@@ -118,6 +147,13 @@ onBeforeUnmount(() => clearTimeout(timer))
         </Space>
       </template>
     </Table>
+    <BatchInputModal
+      v-if="batchInput"
+      :open="batchOpen"
+      :unbalanced-mode="batchInput"
+      @apply="appendBatch"
+      @close="batchOpen = false"
+    />
     <TemplatePicker v-if="showTemplateButtons" :open="!!pickerMode" @select="onPick" @close="pickerMode = undefined" />
   </div>
 </template>

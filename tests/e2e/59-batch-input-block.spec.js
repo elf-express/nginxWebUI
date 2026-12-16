@@ -40,10 +40,34 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     }]);
     const saved = await post('/adminPage/server/addOver', { serverJson, serverParamJson: '[]', locationJson });
     expect(saved.success, JSON.stringify(saved)).toBe(true);
-    const list = await (await page.request.get(baseURL + '/adminPage/server?keywords=' + host)).text();
-    const idMatch = /edit\('([^']+)'/.exec(list);
-    expect(idMatch, 'server row').toBeTruthy();
-    serverIds.push(idMatch[1]);
+    await trackServer(host);
+  }
+
+  async function trackServer(host) {
+    const list = await (await page.request.get(baseURL + '/adminPage/server/pageData', { params: { keywords: host } })).json();
+    expect(list.success).toBe(true);
+    const row = list.obj.records.find(record => record.serverName === host);
+    expect(row?.id, 'server row').toBeTruthy();
+    serverIds.push(row.id);
+  }
+
+  function paramRows() {
+    return page.locator('[data-dialog=param-list] tr.ant-table-row');
+  }
+
+  async function batchInput(text, location = false) {
+    await page.goto('/adminPage/server');
+    await page.locator('[data-action=add-server]').click();
+    if (location) {
+      await page.locator('[data-action=add-location]').click();
+      await page.locator('[data-location-row] [data-action=location-params]').click();
+    } else {
+      await page.locator('[data-action=server-params]').click();
+    }
+    await page.locator('[data-dialog=param-list] [data-action=batch-input]').click();
+    await page.locator('#batch-input-text').fill(text);
+    await page.locator('[data-action=batch-confirm]').click();
+    await expect(page.locator('#batch-input-text')).toBeHidden();
   }
 
   async function serverConf(host) {
@@ -81,19 +105,12 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   });
 
   test('location 批量輸入把 if 區塊合併成一筆，產生的設定正確', async () => {
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await page.getByRole('button', { name: /添加反向代理/ }).click();
-    await page.evaluate(() => addItem());
-    await page.locator('#itemList button[onclick^="locationParam"]').first().click();
-    await page.evaluate(() => showBatchInput());
-    await page.locator('#batchInputText').fill(BATCH_TEXT);
-    await page.evaluate(() => parseBatchInput());
-
-    const rows = await page.locator('#paramList tr[name="param"]').evaluateAll((trs) => trs.map((tr) => ({
-      name: tr.querySelector('textarea[name="name"]').value,
-      value: tr.querySelector('textarea[name="value"]').value,
-    })));
+    await batchInput(BATCH_TEXT, true);
+    await expect(paramRows()).toHaveCount(4);
+    const rows = await paramRows().evaluateAll(trs => trs.map(tr => {
+      const [name, value] = tr.querySelectorAll('textarea');
+      return { name: name.value, value: value.value };
+    }));
     expect(rows).toEqual([
       { name: '#', value: 'e535 auth' },
       { name: 'proxy_read_timeout', value: '600s' },
@@ -101,12 +118,25 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
       { name: 'proxy_set_header', value: 'X-Real-IP $remote_addr' },
     ]);
 
-    await page.evaluate(() => addParamOver());
-    const params = JSON.parse(await page.locator('#itemList textarea[name="locationParamJson"]').first().inputValue());
-    expect(params.length).toBe(4);
+    const paramsDialog = page.locator('.ant-modal:visible:has([data-dialog=param-list])');
+    await paramsDialog.locator('.ant-modal-footer .ant-btn-primary').click();
+    await expect(paramsDialog).toBeHidden();
 
     const host = 'e2e-e535-batch.test';
-    await saveServer(host, 18535, params);
+    await page.locator('#server-serverName').fill(host);
+    await page.locator('#server-port').fill('18535');
+    await page.locator('[data-location-row] input[placeholder*="http://127.0.0.1:8080"]').fill('http://127.0.0.1:18535');
+    const response = page.waitForResponse('**/adminPage/server/addOver');
+    await page.locator('.ant-modal:has([data-dialog=server-form]) .ant-modal-footer .ant-btn-primary').click();
+    const saved = await response;
+    expect(saved.ok()).toBeTruthy();
+    expect((await saved.json()).success).toBe(true);
+    await trackServer(host);
+    const body = new URLSearchParams(saved.request().postData());
+    const [location] = JSON.parse(body.get('locationJson'));
+    const params = JSON.parse(location.locationParamJson);
+    expect(params.length).toBe(4);
+    expect(params.map(({ name, value }) => ({ name, value }))).toEqual(rows);
     const conf = await serverConf(host);
     expectCleanConf(conf);
     expect(conf).toContain(EXPECTED_BLOCK);
@@ -127,28 +157,17 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   });
 
   test('大括號不成對時逐行處理並提示', async () => {
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await page.getByRole('button', { name: /添加反向代理/ }).click();
-    await page.evaluate(() => serverParam());
-    await page.evaluate(() => showBatchInput());
-    await page.locator('#batchInputText').fill('if ($a) {\nreturn 401;');
-    await page.evaluate(() => parseBatchInput());
-    await expect(page.locator('.layui-layer-msg')).toContainText(/大括號不成對|大括号不成对|Unbalanced braces/);
-    await expect(page.locator('#paramList tr[name="param"]')).toHaveCount(2);
+    await batchInput('if ($a) {\nreturn 401;');
+    await expect(page.locator('.ant-message-notice')).toContainText(/大括號不成對|大括号不成对|Unbalanced braces/);
+    await expect(paramRows()).toHaveCount(2);
   });
 
   test('分號後緊接的 # 註解裡有大括號時不提示不成對（E-542）', async () => {
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await page.getByRole('button', { name: /添加反向代理/ }).click();
-    await page.evaluate(() => serverParam());
-    await page.evaluate(() => showBatchInput());
-    await page.locator('#batchInputText').fill('add_header X-E542 y;#{\nif ($a) {#}\nreturn 401;\n}');
-    await page.evaluate(() => parseBatchInput());
-    const rows = await page.locator('#paramList tr[name="param"]').evaluateAll((trs) => trs.map((tr) => tr.querySelector('[name="name"]').value));
+    await batchInput('add_header X-E542 y;#{\nif ($a) {#}\nreturn 401;\n}');
+    await expect(paramRows()).toHaveCount(2);
+    const rows = await paramRows().evaluateAll(trs => trs.map(tr => tr.querySelector('textarea').value));
     expect(rows).toEqual(['add_header', 'if']);
-    await expect(page.locator('.layui-layer-msg')).toHaveCount(0);
+    await expect(page.locator('.ant-message-notice')).toHaveCount(0);
   });
 
   test('http 參數批量輸入同樣把 map 區塊合併成一筆', async () => {

@@ -1,0 +1,70 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { Select, message } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import FilePickButton from '../../shared/components/FilePickButton.vue'
+import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
+import { uploadCertFile } from './api'
+import { newServerForm, type ServerForm } from './form'
+import { EMPTY_OPTIONS } from './types'
+import SslSection from './SslSection.vue'
+
+vi.mock('./api', () => ({ uploadCertFile: vi.fn() }))
+enableAutoUnmount(afterEach)
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  vi.spyOn(message, 'error').mockImplementation(vi.fn())
+})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+function open(fields: Partial<ServerForm> = {}) {
+  const form: ServerForm = { ...newServerForm(EMPTY_OPTIONS), ssl: 1, ...fields }
+  return mount(SslSection, { props: { form, certList: [] }, global: { stubs: { ServerFilePicker: true, CertSelectModal: true } } })
+}
+it('hidden when ssl off', () => {
+  expect(open({ ssl: 0 }).text()).toBe('')
+})
+it('controls when ssl on', () => {
+  const page = open()
+  for (const action of ['select-cert', 'pick-pem', 'pick-key']) expect(page.find('[data-action="' + action + '"]').exists()).toBe(true)
+  expect(page.findAllComponents(FilePickButton).map(b => b.text())).toEqual(['serverStr.uploadPem', 'serverStr.uploadKey'])
+  expect(page.getComponent(Select).props('options')!.map(o => o.label)).toEqual([
+    'commonStr.yes (serverStr.http2New)', 'commonStr.yes (serverStr.http2Old)', 'commonStr.no',
+  ])
+  expect(page.findAll('.ant-checkbox-wrapper').map(b => b.text())).toEqual(['TLSv1.2', 'TLSv1.3'])
+})
+it('rewrite only for http', () => {
+  expect(open().find('#server-rewrite').exists()).toBe(true)
+  expect(open({ proxyType: 1 }).find('#server-rewrite').exists()).toBe(false)
+})
+it('rewrite no hides port', () => {
+  expect(open({ rewrite: 0 }).find('#server-rewritePort').exists()).toBe(false)
+})
+it('upload failure shows error', async () => {
+  vi.mocked(uploadCertFile).mockRejectedValue(new Error())
+  const page = open()
+  for (const button of page.findAllComponents(FilePickButton)) {
+    button.vm.$emit('picked', new File([], 'test'))
+    await flushPromises()
+  }
+  expect(message.error).toHaveBeenCalledTimes(2)
+})
+it('picker writes pem and key', async () => {
+  const page = open()
+  for (const key of ['pem', 'key']) {
+    await page.get('[data-action="pick-' + key + '"]').trigger('click')
+    page.getComponent(ServerFilePicker).vm.$emit('select', '/' + key)
+    await flushPromises()
+    expect(page.emitted('update:form')!.at(-1)![0]).toMatchObject({ [key]: '/' + key })
+  }
+})
+it('ignores upload result after closing the form', async () => {
+  let resolve!: (path: string) => void
+  vi.mocked(uploadCertFile).mockReturnValueOnce(new Promise(done => { resolve = done }))
+  const page = open()
+  page.getComponent(FilePickButton).vm.$emit('picked', new File([], 'old.pem'))
+  page.unmount()
+  resolve('/old.pem')
+  await flushPromises()
+  expect(page.emitted('update:form')).toBeUndefined()
+})

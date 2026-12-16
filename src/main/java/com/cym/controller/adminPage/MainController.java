@@ -90,7 +90,17 @@ public class MainController extends BaseController {
 		Map<String, String> rawMaps = new LinkedHashMap<>();
 		if (type.equals("server")) {
 			Server server = sqlHelper.findById(id, Server.class);
-			ngxBlock = confService.bulidBlockServer(server, confExt);
+			if (server == null) {
+				return renderError(m.get("commonStr.errorInfo"));
+			}
+			if (!confService.listenValid(server)) {
+				return renderError(m.get("serverStr.listenInvalid"));
+			}
+			try {
+				ngxBlock = confService.bulidBlockServer(server, confExt);
+			} catch (Exception e) {
+				return renderError(m.get("commonStr.errorInfo"));
+			}
 		} else if (type.equals("upstream")) {
 			Upstream upstream = sqlHelper.findById(id, Upstream.class);
 			return renderSuccess(confService.previewUpstream(upstream));

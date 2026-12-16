@@ -140,3 +140,32 @@ it('emits debounced names', async () => {
   vi.advanceTimersByTime(1)
   expect(wrapper.emitted('namesChanged')).toEqual([[['gzip_types']]])
 })
+
+it('no batch button by default', () => {
+  const { wrapper } = mountEditor([])
+  expect(wrapper.find('[data-action=batch-input]').exists()).toBe(false)
+})
+
+it('batch button appends rows with append position', async () => {
+  const { wrapper, model } = mountEditor([row('first')], { batchInput: 'append' })
+  expect(toolbar(wrapper)).toEqual(['templateStr.addParam', 'serverStr.batchInput'])
+  await wrapper.get('[data-action=batch-input]').trigger('click')
+  const modal = wrapper.getComponent({ name: 'BatchInputModal' })
+  expect(modal.props()).toMatchObject({ open: true, unbalancedMode: 'append' })
+  const items = [{ name: 'gzip', value: 'on' }, { name: 'gzip_types', value: 'text/css' }]
+  modal.vm.$emit('apply', items)
+  modal.vm.$emit('close')
+  await flushPromises()
+  expect(modal.props('open')).toBe(false)
+  expect(model.value).toMatchObject([row('first'), ...items.map(item => ({ ...item, position: 0 }))])
+  expect(new Set(model.value.map(r => r.key)).size).toBe(3)
+})
+
+it('custom template label keys', () => {
+  const { wrapper } = mountEditor([], {
+    showTemplateButtons: true,
+    templateLabelKey: 'serverStr.addTemplate',
+    templateAsParamLabelKey: 'serverStr.addTemplateAsParam',
+  })
+  expect(toolbar(wrapper)).toEqual(['templateStr.addParam', 'serverStr.addTemplate', 'serverStr.addTemplateAsParam'])
+})

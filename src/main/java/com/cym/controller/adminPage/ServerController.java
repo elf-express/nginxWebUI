@@ -4,7 +4,9 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -15,6 +17,7 @@ import org.noear.solon.core.handle.UploadedFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.AdminCsrfGuard;
 import com.cym.ext.ServerExt;
 import com.cym.model.Cert;
 import com.cym.model.Location;
@@ -32,6 +35,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.TelnetUtils;
@@ -57,7 +61,15 @@ public class ServerController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords) {
+	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
+		// 舊頁搜尋和分頁會 POST 到不含 legacy 查詢參數的網址。
+		Context ctx = Context.current();
+		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
+				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
+		if (!"1".equals(legacy) && !legacyPaging) {
+			modelAndView.view("/adminPage/server/spa.html");
+			return modelAndView;
+		}
 		setPage(page);
 		page = serverService.search(page, keywords);
 
@@ -113,6 +125,99 @@ public class ServerController extends BaseController {
 		modelAndView.put("keywords", keywords);
 		modelAndView.view("/adminPage/server/index.html");
 		return modelAndView;
+	}
+
+	@Mapping("pageData")
+	@SuppressWarnings("unchecked")
+	public JsonResult pageData(Page page, String keywords) {
+		setPage(page);
+		page = serverService.search(page, keywords);
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("records", toRows(page.getRecords()));
+		data.put("count", page.getCount());
+		data.put("curr", page.getCurr());
+		data.put("limit", page.getLimit());
+		data.put("upstreamList", upstreamOptions(0));
+		data.put("upstreamTcpList", upstreamOptions(1));
+		List<Map<String, String>> certs = new ArrayList<>();
+		for (Cert cert : sqlHelper.findAll(Cert.class)) {
+			String domain = cert.getDomain();
+			if (Integer.valueOf(0).equals(cert.getType()) || Integer.valueOf(2).equals(cert.getType())) {
+				domain += "(" + cert.getEncryption() + ")";
+			}
+			certs.add(option(cert.getId(), "domain", domain));
+		}
+		data.put("certList", certs);
+		data.put("passwordList", sqlHelper.findAll(Password.class).stream()
+				.map(password -> option(password.getId(), "name", password.getName())).toList());
+		return renderSuccess(data);
+	}
+
+	private List<Map<String, String>> upstreamOptions(int type) {
+		return upstreamService.getListByProxyType(type).stream()
+				.map(upstream -> option(upstream.getId(), "name", upstream.getName())).toList();
+	}
+
+	private Map<String, String> option(String id, String field, String value) {
+		Map<String, String> option = new LinkedHashMap<>();
+		option.put("id", id);
+		option.put(field, value);
+		return option;
+	}
+
+	List<Map<String, Object>> toRows(List<Server> servers) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Server server : servers) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", server.getId());
+			row.put("proxyType", server.getProxyType());
+			row.put("listen", server.getListen());
+			row.put("def", server.getDef());
+			row.put("serverName", server.getServerName());
+			row.put("ssl", server.getSsl());
+			row.put("rewrite", server.getRewrite());
+			row.put("http2", server.getHttp2());
+			row.put("enable", Boolean.TRUE.equals(server.getEnable()));
+			row.put("descr", server.getDescr());
+			row.put("listenValid", confService.listenValid(server));
+			if (Integer.valueOf(0).equals(server.getProxyType())) {
+				// 舊頁在過濾已刪除的 upstream 前計算收合門檻。
+				row.put("locationCount", sqlHelper.findCountByQuery(new ConditionAndWrapper()
+						.eq("enable", 1).eq("serverId", server.getId()), Location.class));
+				row.put("locations", locationRows(server.getId()));
+			} else {
+				Upstream upstream = sqlHelper.findById(server.getProxyUpstreamId(), Upstream.class);
+				row.put("upstreamName", upstream == null ? "" : upstream.getName());
+				row.put("locationCount", 0L);
+				row.put("locations", List.of());
+			}
+			rows.add(row);
+		}
+		return rows;
+	}
+
+	private List<Map<String, Object>> locationRows(String serverId) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Location location : serverService.getLocationByServerId(serverId)) {
+			if (!Integer.valueOf(1).equals(location.getEnable())) continue;
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", location.getId());
+			row.put("path", location.getPath());
+			row.put("type", location.getType());
+			row.put("descr", location.getDescr());
+			row.put("value", location.getValue());
+			row.put("rootPath", location.getRootPath());
+			row.put("returnUrl", location.getReturnUrl());
+			row.put("upstreamType", location.getUpstreamType());
+			if (Integer.valueOf(2).equals(location.getType())) {
+				Upstream upstream = sqlHelper.findById(location.getUpstreamId(), Upstream.class);
+				if (upstream == null) continue;
+				row.put("upstreamName", upstream.getName());
+			}
+			row.put("upstreamPath", location.getUpstreamPath());
+			rows.add(row);
+		}
+		return rows;
 	}
 
 	private String buildLocationStr(String id) {
@@ -180,6 +285,14 @@ public class ServerController extends BaseController {
 		// E-527：TCP/UDP 必須指向存在且類型為 TCP/UDP 的負載均衡，否則會產生沒有 proxy_pass 的 stream server
 		if (serverService.lacksStreamUpstream(server.getProxyType(), server.getProxyUpstreamId())) {
 			return renderError(m.get("serverStr.noTcpUpstream"));
+		}
+		if (!ListenPortRule.isValid(server.getListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
+		}
+		if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
+				&& Integer.valueOf(1).equals(server.getRewrite()) && StrUtil.isNotEmpty(server.getRewriteListen())
+				&& !ListenPortRule.isValid(server.getRewriteListen())) {
+			return renderError(m.get("serverStr.listenInvalid"));
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {

@@ -128,7 +128,7 @@ function listed(page) {
   return page.waitForResponse(r => r.url().includes('/adminPage/upstream/pageData') && r.ok());
 }
 
-/** 建一個指向 upstream 的 TCP 反向代理，回傳 server id（沿用 55 的寫法） */
+/** 建一個指向 upstream 的 TCP 反向代理，回傳 server id */
 async function createStreamServer(page, upstreamId, listen) {
   const saved = await (await csrfPost(page, '/adminPage/server/addOver', { form: {
     serverJson: JSON.stringify({ proxyType: 1, proxyUpstreamId: upstreamId, listen, enable: true }),
@@ -136,10 +136,11 @@ async function createStreamServer(page, upstreamId, listen) {
     locationJson: '[]',
   } })).json();
   expect(saved.success, JSON.stringify(saved)).toBeTruthy();
-  await page.goto('/adminPage/server');
-  await page.waitForSelector('table');
-  const onclick = await page.locator('tr', { hasText: listen }).locator("button[onclick*=\"del('\"]").getAttribute('onclick');
-  return onclick.match(/del\('([^']+)'/)[1];
+  const list = await (await page.request.get('/adminPage/server/pageData', { params: { keywords: listen } })).json();
+  expect(list.success).toBe(true);
+  const server = list.obj.records.find(record => record.listen === listen);
+  expect(server?.id).toBeTruthy();
+  return server.id;
 }
 
 async function openMonitor(page) {

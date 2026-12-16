@@ -14,42 +14,52 @@ function spaced(text) {
 const HINT = /TCP\/UDP/;
 const UPSTREAM_WORD = /负载均衡|負載均衡|load balancer/i;
 
-async function openAddServer(page) {
+async function openServerList(page) {
+  const loaded = page.waitForResponse('**/adminPage/server/pageData*');
   await page.goto('/adminPage/server');
-  await page.waitForSelector('table');
-  await page.getByRole('button', { name: /添加反向代理|新增反向代理/ }).click();
-  await page.waitForSelector('#listen', { state: 'visible' });
+  expect((await (await loaded).json()).success).toBe(true);
+  await expect(page.locator('[data-action=add-server]')).toBeEnabled();
 }
 
-// 共用 DB 可能已有別的 spec 建的 TCP/UDP 負載均衡，這裡把下拉選單還原成「沒有可用負載均衡」的樣子
-async function chooseStreamTypeWithoutUpstream(page, proxyType) {
-  await page.evaluate((type) => {
-    $('#proxyType').val(String(type));
-    checkProxyType(type);
-    $('#proxyUpstreamId').empty().append('<option value=""></option>');
-    layui.form.render();
-  }, proxyType);
+// 保留共用 DB 的資料，只讓本次新增表單取得空的 TCP/UDP 清單。
+async function expectNoServer(page, listen) {
+  await openServerList(page);
+  await expect(page.locator('tr', { hasText: listen })).toHaveCount(0);
+  const data = await (await page.request.get('/adminPage/server/pageData', { params: { keywords: listen } })).json();
+  expect(data.success).toBe(true);
+  expect(data.obj.count).toBe(0);
+}
+
+async function openStreamWithoutUpstream(page, proxyType) {
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.obj.upstreamTcpList = [];
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await openServerList(page);
+  await page.locator('[data-action=add-server]').click();
+  await page.locator('#server-port').fill('15527');
+  await page.locator('.ant-select:has(#server-proxyType) .ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').nth(proxyType).click();
+  await expect(page.locator('.ant-select:has(#server-proxyUpstreamId)')).toContainText((await i18n(page))['serverStr.noUpstream']);
 }
 
 for (const [label, proxyType] of [['TCP', 1], ['UDP', 2]]) {
   test(`${label} 反向代理沒有可選的負載均衡時，提交被擋下並提示先建立 TCP/UDP 負載均衡`, async ({ page }) => {
     await login(page);
-    await openAddServer(page);
-    await page.locator('#listen').fill('15527');
-    await chooseStreamTypeWithoutUpstream(page, proxyType);
+    await openStreamWithoutUpstream(page, proxyType);
 
     let saveRequests = 0;
     page.on('request', (r) => { if (r.url().includes('/adminPage/server/addOver')) saveRequests++; });
-    await page.locator(".layui-layer button[onclick='addOver()']").click();
+    await page.locator('.ant-modal:has([data-dialog=server-form]) .ant-modal-footer .ant-btn-primary').click();
 
-    const msg = page.locator('.layui-layer-msg');
+    const msg = page.locator('.ant-message-warning');
     await expect(msg).toContainText(HINT);
     await expect(msg).toContainText(UPSTREAM_WORD);
     expect(saveRequests).toBe(0);
 
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await expect(page.locator('tr', { hasText: '15527' })).toHaveCount(0);
+    await expectNoServer(page, '15527');
   });
 }
 
@@ -70,9 +80,7 @@ test('直接呼叫 addOver：空的、不存在的、HTTP 類型的負載均衡�
       expect(res.success, `proxyUpstreamId=${proxyUpstreamId}`).toBeFalsy();
       expect(res.msg).toMatch(HINT);
     }
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
-    await expect(page.locator('tr', { hasText: '15528' })).toHaveCount(0);
+    await expectNoServer(page, '15528');
   } finally {
     await csrfPost(page, '/adminPage/upstream/del', { form: { id: http.obj.id } });
   }
@@ -95,13 +103,12 @@ test('被 TCP 反向代理引用的負載均衡不可刪除，提示列出引用
     } })).json();
     expect(saved.success).toBeTruthy();
 
-    await page.goto('/adminPage/server');
-    await page.waitForSelector('table');
+    await openServerList(page);
     const row = page.locator('tr', { hasText: '15529' });
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('e527_stream_up');
-    const onclick = await row.locator("button[onclick*=\"del('\"]").getAttribute('onclick');
-    serverId = onclick.match(/del\('([^']+)'/)[1];
+    serverId = await row.getAttribute('data-row-key');
+    expect(serverId).toBeTruthy();
 
     // 正確指向 TCP/UDP 負載均衡時照常產生 proxy_pass
     const preview = await (await csrfPost(page, '/adminPage/main/preview', { form: { id: serverId, type: 'server' } })).json();
