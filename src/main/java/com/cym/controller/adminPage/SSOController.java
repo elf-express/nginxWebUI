@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 @Controller
 @Mapping("/adminPage/sso")
 public class SSOController extends BaseController {
+	static final String STATE_COOKIE = "NWUI_SSO_STATE";
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -70,6 +71,11 @@ public class SSOController extends BaseController {
 	@Mapping("save")
 	public JsonResult save(String codeUrl, String tokenUrl, String userinfoUrl, String jsonpath, String clientID, String clientSecret, String callbackUrl) {
 
+		if (!validUrl(codeUrl, false)) return renderError(urlError("ssoStr.codeAddr"));
+		if (!validUrl(tokenUrl, true)) return renderError(urlError("ssoStr.tokenAddr"));
+		if (!validUrl(userinfoUrl, true)) return renderError(urlError("ssoStr.userinfoAddr"));
+		if (!validUrl(callbackUrl, false)) return renderError(urlError("ssoStr.callbackAddr"));
+
 		settingService.set("sso_codeUrl", codeUrl);
 		settingService.set("sso_tokenUrl", tokenUrl);
 		settingService.set("sso_userinfoUrl", userinfoUrl);
@@ -83,8 +89,38 @@ public class SSOController extends BaseController {
 		return renderSuccess();
 	}
 
+	private boolean validUrl(String value, boolean serverRequest) {
+		if (StrUtil.isBlank(value)) return true;
+		String url = value.trim();
+		var verdict = serverRequest ? OutboundUrlGuard.check(url, OutboundUrlGuard.Parser.URL)
+				: OutboundUrlGuard.checkSyntax(url, OutboundUrlGuard.Parser.URL);
+		return verdict == OutboundUrlGuard.Verdict.OK || verdict == OutboundUrlGuard.Verdict.UNRESOLVABLE;
+	}
+
+	private String urlError(String labelKey) {
+		return m.get("ssoStr.urlInvalid").replace("{0}", m.get(labelKey));
+	}
+
+	private boolean configured() {
+		return !"1".equals(settingService.get("sso_needsResave"))
+				&& StrUtil.isNotBlank(settingService.get("sso_codeUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_tokenUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_userinfoUrl"))
+				&& StrUtil.isNotBlank(settingService.get("sso_jsonpath"))
+				&& StrUtil.isNotBlank(settingService.get("sso_clientID"))
+				&& StrUtil.isNotBlank(settingService.get("sso_callbackUrl"));
+	}
+
+	private void outputError(Context ctx, String msg) {
+		ctx.outputAsJson(JSONUtil.toJsonPrettyStr(renderError(msg)));
+	}
+
 	@Mapping("redirect")
 	public void redirect(Context ctx) {
+		if (!configured()) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
 		String codeUrl = settingService.get("sso_codeUrl");
 		String clientID = settingService.get("sso_clientID");
@@ -97,6 +133,10 @@ public class SSOController extends BaseController {
 	
 	@Mapping("code")
 	public void code(String code, Context ctx) {
+		if (!configured()) {
+			outputError(ctx, m.get("ssoStr.notConfigured"));
+			return;
+		}
 
 		String tokenUrl = settingService.get("sso_tokenUrl");
 		String userinfoUrl = settingService.get("sso_userinfoUrl");
@@ -118,7 +158,7 @@ public class SSOController extends BaseController {
 
 		Admin admin = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getName, read), Admin.class);
 		if (admin == null) {
-			ctx.outputAsJson(JSONUtil.toJsonPrettyStr(renderError(m.get("ssoStr.userNotExist")))); 
+			outputError(ctx, m.get("ssoStr.userNotExist"));
 			return;
 		}
 
