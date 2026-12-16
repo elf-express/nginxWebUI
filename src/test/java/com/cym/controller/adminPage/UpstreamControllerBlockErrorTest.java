@@ -70,5 +70,6 @@ class UpstreamControllerBlockErrorTest {
 		Map<String, Object> obj = (Map<String, Object>) r.getObj();
 		assertEquals(1, ((Number) obj.get("line")).intValue());
 		assertEquals(19, ((Number) obj.get("column")).intValue());
+		assertEquals(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), 1, 19), r.getMsg());
 	}
 }
