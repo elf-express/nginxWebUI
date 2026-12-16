@@ -1,0 +1,139 @@
+const { test: base, expect, request } = require('@playwright/test');
+const { login, csrfPost, adminIdByName, newSessionAs, pageRecords,
+  TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL } = require('./helpers');
+const { startRemoteStub } = require('./e547-remote-stub');
+
+const remote = '/adminPage/remote';
+const upstream = '/adminPage/upstream';
+
+async function post(page, path, form = {}) {
+  const response = await csrfPost(page, path, { form });
+  expect(response.status()).toBe(200);
+  return response.json();
+}
+
+const test = base.extend({
+  roles: async ({ page, browser }, use) => {
+    await login(page);
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    const rows = async () => (await (await page.request.get(remote + '/allTable')).json()).data;
+    const servers = [];
+    const nodes = [];
+    const groups = [];
+    async function group(label, parentId = '') {
+      const name = 'e566-' + label + '-' + Date.now();
+      expect((await post(page, remote + '/addGroupOver', { name, parentId })).success).toBe(true);
+      const { id } = (await rows()).find(row => row.type === 1 && row.descr === name);
+      groups.unshift(id);
+      return id;
+    }
+    async function node(label, parentId, options) {
+      const server = await startRemoteStub(options);
+      servers.push(server);
+      const form = { protocol: 'http', name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA,
+        descr: 'e566-' + label, ip: server.host, port: server.port, parentId };
+      expect((await post(page, remote + '/addOver', form)).success).toBe(true);
+      const { id } = (await rows()).find(row => row.ip === server.host && row.port === server.port);
+      nodes.push(id);
+      return { id, server };
+    }
+    const name = 'e566-' + Date.now();
+    const pass = 'Limited1234';
+    let id, context;
+    try {
+      const own = await group('own');
+      expect((await post(page, '/adminPage/admin/addOver', { name, type: '1', api: 'false', parentId: own })).success).toBe(true);
+      id = await adminIdByName(page, name);
+      expect(id).toBeTruthy();
+      expect((await post(page, '/adminPage/admin/changePassOver', { id, pass, auth: 'false' })).success).toBe(true);
+      context = await newSessionAs(browser, name, pass);
+      const limited = await context.newPage();
+      await limited.request.get('/adminPage/monitor'); // Issue the session CSRF cookie before csrfPost.
+      await use({ limited, own, node, group, name, pass, messages,
+        denied: { success: false, msg: messages['remoteStr.noPermission'] } });
+    } finally {
+      try {
+        if (context) await context.close();
+        if (id) expect((await post(page, '/adminPage/admin/del', { id })).success).toBe(true);
+        for (const id of nodes) expect((await post(page, remote + '/del', { id })).success).toBe(true);
+        for (const id of groups) expect((await post(page, remote + '/delGroup', { id })).success).toBe(true);
+      } finally {
+        await Promise.all(servers.map(server => server.close()));
+      }
+    }
+  },
+});
+
+test('api limited getAsycPack and setAsycPack rejected', async ({ page, roles }) => {
+  const { limited, denied } = roles;
+  const pack = await post(limited, remote + '/getAsycPack', { asycData: 'cert,password' });
+  expect(pack).toMatchObject(denied);
+  expect(JSON.stringify(pack)).not.toMatch(/pemStr|keyStr|pathStr/);
+
+  const name = 'e566-sync-' + Date.now();
+  const records = async () => (await pageRecords(page, upstream, 1000)).filter(row => row.name === name);
+  expect((await post(page, upstream + '/addOver', {
+    upstreamJson: JSON.stringify({ name, proxyType: 0 }),
+    upstreamParamJson: '[]',
+    upstreamServerJson: JSON.stringify([{ server: '127.0.0.1', port: 8089, enable: 1, status: 'none' }]),
+  })).success).toBe(true);
+  const before = await records();
+  try {
+    expect(before).toHaveLength(1);
+    const json = JSON.stringify({ upstreamList: [], upstreamServerList: [] });
+    expect(await post(limited, remote + '/setAsycPack', { json })).toMatchObject(denied);
+    expect(await records()).toEqual(before);
+  } finally {
+    for (const { id } of before) expect((await post(page, upstream + '/del', { id })).success).toBe(true);
+  }
+});
+
+async function packWithCredit(name, pass) {
+  const encode = value => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');
+  const loginApi = await request.newContext({ baseURL: BASE_URL });
+  const anonymous = await request.newContext({ baseURL: BASE_URL });
+  try {
+    await loginApi.get('/adminPage/login/getRemoteCode');
+    const credit = await (await loginApi.post('/adminPage/login/getCredit', {
+      form: { name: encode(name), pass: encode(pass), code: encode(TEST_CAPTCHA) },
+    })).json();
+    expect(credit.success).toBe(true);
+    return await (await anonymous.post(remote + '/getAsycPack', {
+      form: { creditKey: credit.obj.creditKey, asycData: 'basic' },
+    })).json();
+  } finally {
+    await loginApi.dispose();
+    await anonymous.dispose();
+  }
+}
+
+test('api credit key role decides', async ({ roles }) => {
+  expect(await packWithCredit(roles.name, roles.pass)).toMatchObject(roles.denied);
+  const pack = await packWithCredit(TEST_ADMIN, TEST_PASS);
+  expect(pack).not.toHaveProperty('success');
+  expect(pack.basicList).toEqual(expect.any(Array));
+});
+
+test('api limited local sync rejected', async ({ page, roles }) => {
+  const { limited, own, node, denied, messages } = roles;
+  const a = await node('A', own);
+  const b = await node('B', own);
+  const get = remote + '/getAsycPack';
+  const sync = (actor, fromId, remoteId) => post(actor, remote + '/asyc', { fromId, remoteId, asycData: 'basic' });
+  const before = await post(page, get, { asycData: 'basic' });
+  a.server.set(get, (_, res) => res.end('{"basicList":[]}'));
+  a.server.calls.length = 0;
+  expect(await sync(limited, 'local', a.id)).toMatchObject(denied);
+  expect(a.server.calls).toHaveLength(0);
+  for (const target of ['local', '本地']) {
+    expect(await sync(limited, a.id, target)).toMatchObject(denied);
+  }
+  expect(a.server.calls).toHaveLength(0);
+  expect(await post(page, get, { asycData: 'basic' })).toEqual(before);
+  expect((await sync(limited, a.id, b.id)).success).toBe(true);
+  expect(b.server.calls.filter(call => call.path === remote + '/setAsycPack')).toHaveLength(1);
+  a.server.set(get, (_, res) => res.end('{"success":false,"msg":"x"}'));
+  expect(await sync(page, a.id, 'local')).toMatchObject({ success: false, msg: messages['remoteStr.asycFail'] });
+  expect(await post(page, get, { asycData: 'basic' })).toEqual(before);
+  expect((await sync(page, 'local', 'local')).success).toBe(true);
+});

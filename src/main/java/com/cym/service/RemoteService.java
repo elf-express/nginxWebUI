@@ -93,7 +93,7 @@ public class RemoteService {
 
 	}
 
-	private static boolean isSuperAdmin(Admin admin) {
+	public static boolean isSuperAdmin(Admin admin) {
 		return admin != null && admin.getType() != null && admin.getType() == 0;
 	}
 

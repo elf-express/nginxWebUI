@@ -472,13 +472,21 @@ public class RemoteController extends BaseController {
 		}
 
 		Admin admin = getAdmin();
+		boolean superAdmin = RemoteService.isSuperAdmin(admin);
 		Remote remoteFrom = sqlHelper.findById(fromId, Remote.class);
+		// A missing source also falls back to the local configuration.
+		if (remoteFrom == null && !superAdmin) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		if (remoteFrom != null && !remoteService.canAccess(admin, remoteFrom)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		Map<String, Remote> authorized = new HashMap<>();
 		for (String remoteToId : remoteId) {
-			if (remoteToId.equals("local") || remoteToId.equals("本地")) continue;
+			if (remoteToId.equals("local") || remoteToId.equals("本地")) {
+				if (!superAdmin) return renderError(m.get("remoteStr.noPermission"));
+				continue;
+			}
 			Remote target = sqlHelper.findById(remoteToId, Remote.class);
 			if (!remoteService.canAccess(admin, target)) {
 				return renderError(m.get("remoteStr.noPermission"));
@@ -552,6 +560,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("getAsycPack")
 	public String getAsycPack(String[] asycData) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return JSONUtil.toJsonStr(renderError(m.get("remoteStr.noPermission")));
+		}
 		AsycPack asycPack = confService.getAsycPack(asycData);
 
 		return JSONUtil.toJsonPrettyStr(asycPack);
@@ -599,6 +610,9 @@ public class RemoteController extends BaseController {
 
 	@Mapping("setAsycPack")
 	public JsonResult setAsycPack(String json, String adminName) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
 		AsycPack asycPack = JSONUtil.toBean(json, AsycPack.class);
 
 		confService.setAsycPack(asycPack);
