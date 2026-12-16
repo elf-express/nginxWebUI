@@ -12,7 +12,7 @@ const props = defineProps<{ data: ShellBootData; compact: boolean; leftOpen: boo
 const emit = defineEmits<{ toggleLeft: []; toggleRight: [] }>()
 const nginx = ref<{ version: string; modules: string[] } | null>(null)
 const error = ref(false)
-const failedAction = ref<'help' | 'language' | 'logout' | 'update' | null>(null)
+const failedAction = ref<'help' | 'language' | 'logout' | null>(null)
 const moduleOpen = ref(false)
 const moreOpen = ref(false)
 const logoFailed = ref(false)
@@ -25,11 +25,15 @@ async function reload(): Promise<void> {
   error.value = false
   try { nginx.value = await loadNginxInfo() } catch { error.value = true }
 }
-function action(name: 'help' | 'language' | 'logout' | 'update'): void {
+function action(name: 'help' | 'language' | 'logout'): void {
   failedAction.value = null
-  try { runHeaderAction(name, props.data.update) } catch { failedAction.value = name }
+  try { runHeaderAction(name) } catch { failedAction.value = name }
 }
-function selectMore(name: 'help' | 'logout' | 'update' | 'nginx' | 'retry'): void {
+function openRelease(url: string): void {
+  moreOpen.value = false
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+function selectMore(name: 'help' | 'logout' | 'nginx' | 'retry'): void {
   moreOpen.value = false
   if (name === 'nginx') moduleOpen.value = true
   else if (name === 'retry') void reload()
@@ -53,7 +57,11 @@ onMounted(() => { void reload() })
           <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')"><button type="button" @keydown.enter.stop>Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</button></MenuItem>
           <MenuItem key="help" @click="selectMore('help')"><button type="button" @keydown.enter.stop>{{ t('commonStr.userTutorial') }}</button></MenuItem>
           <MenuItem key="logout" @click="selectMore('logout')"><button type="button" @keydown.enter.stop>{{ t('commonStr.exit') }}</button></MenuItem>
-          <MenuItem v-if="data.update" key="update" @click="selectMore('update')"><button type="button" @keydown.enter.stop>{{ t('commonStr.newVersion') }} {{ data.update.version }}</button></MenuItem>
+          <MenuItem v-if="data.update" key="update" @click="openRelease(data.update.url)">
+            <a data-shell-update-link :href="data.update.url" target="_blank" rel="noopener noreferrer" @keydown.enter.stop @click.prevent>
+              {{ t('commonStr.newVersion') }} {{ data.update.version }} {{ t('commonStr.goDownload') }}
+            </a>
+          </MenuItem>
           <MenuItem v-if="error" key="error" @click="selectMore('retry')"><span role="alert">{{ t('shellStr.loadError') }} <button type="button" :aria-label="t('shellStr.retry')" @keydown.enter.stop>{{ t('shellStr.retry') }}</button></span></MenuItem>
         </Menu>
       </template>
@@ -66,7 +74,9 @@ onMounted(() => { void reload() })
       <Button type="text" @click="action('help')">{{ t('commonStr.userTutorial') }}</Button>
       <Button type="text" :aria-label="t('commonStr.changeLang')" @click="action('language')"><img :src="`${data.ctx}/img/${flag}.svg`" alt="" aria-hidden="true" /> {{ t(`shellStr.lang${data.lang}`) }}</Button>
       <Button type="text" @click="action('logout')">{{ t('commonStr.exit') }}</Button>
-      <Button v-if="data.update" type="text" @click="action('update')">{{ t('commonStr.newVersion') }} {{ data.update.version }}</Button>
+      <a v-if="data.update" data-shell-update-link :href="data.update.url" target="_blank" rel="noopener noreferrer">
+        {{ t('commonStr.newVersion') }} {{ data.update.version }} {{ t('commonStr.goDownload') }}
+      </a>
     </div>
     <span v-if="failedAction" role="alert">{{ t('shellStr.loadError') }} <Button type="text" :aria-label="t('shellStr.retry')" @click="action(failedAction)">{{ t('shellStr.retry') }}</Button></span>
     <NginxModulesModal v-model:open="moduleOpen" :modules="nginx?.modules || []" />

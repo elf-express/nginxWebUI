@@ -11,7 +11,7 @@ vi.mock('./actions', () => ({ runHeaderAction: mocks.runHeaderAction }))
 
 const messages = {
   'commonStr.currentUser': 'Current user', 'commonStr.userTutorial': 'Tutorial', 'commonStr.changeLang': 'Language',
-  'commonStr.exit': 'Log out', 'commonStr.newVersion': 'New version', 'nginxStr.moduleList': 'Module list',
+  'commonStr.exit': 'Log out', 'commonStr.newVersion': 'New version', 'commonStr.goDownload': 'Download', 'nginxStr.moduleList': 'Module list',
   'nginxStr.moduleCount': 'modules', 'nginxStr.modules': 'Loaded modules', 'geoipStr.headerLabel': 'GeoIP',
   'geoipStr.notDownloaded': 'Not downloaded', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
   'shellStr.more': 'More options', 'shellStr.retry': 'Retry', 'shellStr.loadError': 'Unable to load information',
@@ -20,7 +20,7 @@ const messages = {
 const data: ShellBootData = {
   ctx: '/prefix', projectName: 'Product', currentVersion: '1.0', adminName: '<script>admin</script>', lang: 'en_US', groups: [],
   geoip: [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists: true, version: '2026' }],
-  update: { version: '2.0', url: 'https://example.test/update', docker: 'image', update: 'text' },
+  update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' },
 }
 beforeEach(() => { setMessages(messages); vi.clearAllMocks(); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
 afterEach(() => setMessages({}))
@@ -36,12 +36,12 @@ describe('ShellHeader', () => {
     expect(wrapper.text()).toContain('Cloudflare')
     expect(wrapper.get('img').attributes('src')).toBe('/prefix/img/gb.svg')
     expect(wrapper.text()).toContain('Nginx 1.2')
-    for (const name of ['Tutorial', 'Language', 'Log out', 'New version 2.0']) {
+    for (const name of ['Tutorial', 'Language', 'Log out']) {
       const button = wrapper.findAll('button').find(b => b.text().includes(name) || b.attributes('aria-label') === name)
       expect(button, name).toBeDefined()
       await button!.trigger('click')
     }
-    expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help', 'language', 'logout', 'update'])
+    expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help', 'language', 'logout'])
     await wrapper.get('button[aria-label="Toggle menu"]').trigger('click')
     await wrapper.get('button[aria-label="Toggle AI panel"]').trigger('click')
     expect(wrapper.emitted('toggleLeft')).toHaveLength(1)
@@ -90,16 +90,16 @@ describe('ShellHeader', () => {
     expect(document.body.textContent).toContain('<script>admin</script>')
     expect(document.body.textContent).toContain('Cloudflare')
     expect(document.body.textContent).toContain('Nginx 1.2')
-    for (const name of ['Tutorial', 'Log out', 'New version 2.0']) {
+    for (const name of ['Tutorial', 'Log out']) {
       const button = Array.from(document.body.querySelectorAll('button')).find(element => element.textContent?.includes(name))
       expect(button, name).toBeDefined()
       button!.click()
     }
-    expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help', 'logout', 'update'])
+    expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help', 'logout'])
     wrapper.unmount()
   })
 
-  it.each([['help', 'Tutorial'], ['logout', 'Log out'], ['update', 'New version 2.0'], ['nginx', 'Nginx 1.2']] as const)('activates compact %s from its whole menu row and closes once', async (kind, label) => {
+  it.each([['help', 'Tutorial'], ['logout', 'Log out'], ['nginx', 'Nginx 1.2']] as const)('activates compact %s from its whole menu row and closes once', async (kind, label) => {
     const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
     await wrapper.get('button[aria-label="More options"]').trigger('click')
@@ -185,6 +185,51 @@ describe('ShellHeader', () => {
     expect(wrapper.find('button[aria-label="Toggle menu"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="Toggle AI panel"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="More options"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('update link in normal header', async () => {
+    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true } })
+    await flushPromises()
+    const links = wrapper.findAll('a[data-shell-update-link]')
+    expect(links).toHaveLength(1)
+    expect(links[0].attributes()).toMatchObject({ href: data.update!.url, target: '_blank', rel: 'noopener noreferrer' })
+    expect(links[0].text()).toBe('New version 2.0 Download')
+    await links[0].trigger('click')
+    expect(mocks.runHeaderAction).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['row click', 'Enter'])('compact update %s opens link once', async method => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
+    try {
+      await wrapper.get('button[aria-label="More options"]').trigger('click')
+      await flushPromises()
+      const link = document.querySelector<HTMLAnchorElement>('.ant-dropdown a[data-shell-update-link]')!
+      expect(link).toBeTruthy()
+      if (method === 'row click') link.closest('li')!.click()
+      else {
+        const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', keyCode: 13 })
+        if (link.dispatchEvent(event)) link.click()
+      }
+      await flushPromises()
+      expect(open).toHaveBeenCalledExactlyOnceWith(data.update!.url, '_blank', 'noopener,noreferrer')
+      expect(mocks.runHeaderAction).not.toHaveBeenCalled()
+      expect(wrapper.getComponent(Dropdown).props('open')).toBe(false)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('no update link without data', async () => {
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, update: undefined }, compact: false, leftOpen: false }, attachTo: document.body })
+    expect(wrapper.find('[data-shell-update-link]').exists()).toBe(false)
+    await wrapper.setProps({ compact: true })
+    await wrapper.get('button[aria-label="More options"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[data-shell-update-link]')).toBeNull()
     wrapper.unmount()
   })
 })

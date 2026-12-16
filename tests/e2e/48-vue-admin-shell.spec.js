@@ -392,22 +392,6 @@ test.describe('Vue 後台外框', () => {
     await expect(page).toHaveURL(/\/adminPage\/server/);
   });
 
-  test('更新視窗把伺服器文字與網址都當文字，按鈕傳原始網址', async ({ page }) => {
-    await page.goto('/adminPage/server');
-    await shellReady(page);
-    const url = "https://example.test/a.jar?x=1&y=');window.__e379=1;//";
-    await page.evaluate((u) => {
-      window.autoUpdate = (value) => { window.__e379Url = value; };
-      window.showUpdate('<img src=x onerror="window.__e379=1">', u, '<b>docker</b>', '<script>window.__e379=1</script>');
-    }, url);
-    const dialog = page.locator('.layui-layer-dialog').last();
-    await expect(dialog).toContainText('<img src=x onerror="window.__e379=1">');
-    await expect(dialog).toContainText('<b>docker</b>');
-    await expect(dialog.locator('img, b, script')).toHaveCount(0);
-    await dialog.locator('[data-update-action="auto"]').click();
-    expect(await page.evaluate(() => [window.__e379Url, window.__e379])).toEqual([url, undefined]);
-    await closeLayers(page);
-  });
 
   test('遠端描述只當文字呈現（本機 loopback stub）', async ({ page }) => {
     const descr = 'remote <b>e379</b> "quoted"';

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -33,6 +34,7 @@ import com.cym.mcp.NginxDocMcpServer;
 import com.cym.model.Admin;
 import com.cym.model.Message;
 import com.cym.model.Remote;
+import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
@@ -276,6 +278,39 @@ public class AppFilter implements Filter {
 				&& ctx.session("admin") instanceof Admin;
 	}
 
+	// 僅供轉發排除條件比對。ctx.path() 已解碼，轉發仍使用原始網址。
+	static String normalizedPath(String path) {
+		if (path == null) {
+			return "";
+		}
+		String value = path.toLowerCase(Locale.ROOT).replace('\\', '/');
+		int semicolon = value.indexOf(';');
+		int end = semicolon < 0 ? value.length() : semicolon;
+		while (end > 0 && value.charAt(end - 1) <= ' ') {
+			end--;
+		}
+
+		List<String> segments = new ArrayList<>();
+		for (String segment : value.substring(0, end).split("/")) {
+			if (segment.isEmpty() || segment.equals(".")) {
+				continue;
+			}
+			if (segment.equals("..")) {
+				if (!segments.isEmpty()) {
+					segments.remove(segments.size() - 1);
+				}
+			} else {
+				segments.add(segment);
+			}
+		}
+		return (value.startsWith("/") ? "/" : "") + String.join("/", segments);
+	}
+
+	static boolean isLocalUpdatePath(String path) {
+		String normalized = normalizedPath(path);
+		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
+	}
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
@@ -308,6 +343,7 @@ public class AppFilter implements Filter {
 				&& localType.equals("remote") //
 				&& !isLocalSsoDictionary(ctx) //
 				&& !isLocalRemoteDictionary(ctx) //
+				&& !isLocalUpdatePath(ctx.path()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/remote".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/admin".toLowerCase()) //
 				&& !ctx.path().toLowerCase().contains("adminPage/sso".toLowerCase()) //
@@ -430,15 +466,10 @@ public class AppFilter implements Filter {
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
-		if (versionConfig.newVersion != null && versionConfig.newVersion.getVersion() != null && versionConfig.currentVersion != null) {
-			ctx.attrSet("newVersion", versionConfig.newVersion);
-
-			int currentVersion = Integer.parseInt(versionConfig.currentVersion.replace(".", "").replace("v", ""));
-			int newVersion = Integer.parseInt(versionConfig.newVersion.getVersion().replace(".", "").replace("v", ""));
-
-			if (currentVersion < newVersion) {
-				ctx.attrSet("hasNewVersion", 1);
-			}
+		Version version = versionConfig.getNewVersion();
+		if (version != null) {
+			ctx.attrSet("newVersion", version);
+			ctx.attrSet("hasNewVersion", 1);
 		}
 
 		// 读取配置文件
