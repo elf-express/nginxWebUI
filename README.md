@@ -17,7 +17,7 @@
 | **Database** | SQLite (single file) | **PostgreSQL 18-alpine** (multi-container, backup-ready) |
 | **Security** | IP allow/deny lists only | + **CrowdSec** IDS, + **GeoIP2** country blocking, + **ASN** blocking, + **auto-fetch from URL** for multiple lists |
 | **Locale** | Simplified Chinese primary | **Traditional Chinese primary** (zh-CN / zh-TW / en-US) |
-| **Frontend** | Pure Layui + jQuery | + **Vue 3 partial mount** (template picker / **Vue Dashboard**) |
+| **Frontend** | Pure Layui + jQuery | + **Vue 3 + ant-design-vue** for the main admin pages (dashboard, parameter templates, upstream, stream, remote nodes, logs, export/import, SSO, admins); the remaining pages stay Layui |
 | **CI/Release** | Manual jar build | **GitHub Actions** human-pushed `v*` tag → verification + tests → version-gated image build (linux/amd64) → ghcr.io |
 | **Dev workflow** | Original author’s workflow | **dev → release → main**, version PRs, human-created annotated tags on release; `scripts/release.sh` bump + commit |
 
@@ -50,7 +50,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 ```
 ┌─ nginxwebui (Solon 3.10.7 + Java 17) ────────────────┐
 │                                                       │
-│  ┌─ Web UI (Layui + Vue 3 partial mount) ───────────┐ │
+│  ┌─ Web UI (Vue 3 admin pages + Layui) ─────────────┐ │
 │  │  Protection / Reverse Proxy / Stream / Upstream  │ │
 │  └──────────────────────────────────────────────────┘ │
 │                       ↓ SqlHelper (custom ORM)        │
@@ -557,7 +557,8 @@ npm run test:fast             # E2E (headless / CI)
 
 | Tag | Highlight |
 |---|---|
-| **[v5.8.9](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.9)** | Republished E-535 / E-537 / E-538 / E-540 / E-542 fixes with release assets: the pipeline now attaches the built JAR to the GitHub Release, the CrowdSec country E2E no longer races page boot (the i18n dictionary loads once per document), batch input keeps `if { ... }` / `map { ... }` blocks intact, config checks create `temp/logs/`, every check entry point shares one timed `nginx -t` lock, and admin cookies gain `Secure` with HSTS sent only on verified HTTPS (300-second trial before the one-year default). v5.8.8 shipped the same fixes but its immutable Release was published without assets |
+| **[v5.9.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.9.0)** | The remaining main admin pages move to a brand-new Vue 3 interface (parameter templates, site resources, upstream, stream, remote nodes, logs, export/import, SSO, admins); add `?legacy=1` to fall back to the old page for now, and a new page that fails to load falls back on its own. Security hardening: settings writes and nginx paths are guarded (the generic settings-key endpoints are removed, so a logged-in admin can no longer rewrite nginx / AI / SSO settings or read stored secrets, and saved nginx executable / config / working-dir paths are validated before use), SSO verification is tightened (callbacks require `state`, URLs are validated, and SSO settings must be re-confirmed once after upgrading), and upstream name / schedule / address / port fields are validated before saving |
+| [v5.8.9](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.9) | Republished E-535 / E-537 / E-538 / E-540 / E-542 fixes with release assets: the pipeline now attaches the built JAR to the GitHub Release, the CrowdSec country E2E no longer races page boot (the i18n dictionary loads once per document), batch input keeps `if { ... }` / `map { ... }` blocks intact, config checks create `temp/logs/`, every check entry point shares one timed `nginx -t` lock, and admin cookies gain `Secure` with HSTS sent only on verified HTTPS (300-second trial before the one-year default). v5.8.8 shipped the same fixes but its immutable Release was published without assets |
 | [v5.8.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.8) | Batch input keeps `if { ... }` / `map { ... }` blocks as one parameter, generated configs no longer contain stray `{;` / `} ;` (old line-by-line data fixed too), and a `#` right after `;` `{` `}` now starts a comment while a `#` inside a word stays literal; config check creates `temp/logs/` so `nginx -t -p temp/` passes, and every check entry point shares one timed `nginx -t` lock, so a hung check releases the lock instead of stalling saves; admin cookies gain `Secure` and HSTS is sent only on verified HTTPS (direct TLS or an explicit trusted proxy), with a documented 300-second trial before the one-year default; v5.8.7 was skipped because its immutable release shipped without assets, so v5.8.8 republishes the same fixes |
 | [v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3) | WAF rule-tuning and WAF-event follow-up fixes + E2E stabilization |
 | [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | Dependency upgrades (alpine 3.25, CI actions) |

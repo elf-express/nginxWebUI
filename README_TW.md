@@ -17,7 +17,7 @@
 | **資料庫** | SQLite（單檔） | **PostgreSQL 18-alpine**（多容器、可備援） |
 | **安全防護** | 純 IP 黑白名單 | + **CrowdSec** 入侵偵測、+ **GeoIP2** 國家封鎖、+ **ASN** 封鎖、+ **多 list 自動 fetch** |
 | **語系** | 簡中為主 | **繁中為主**（簡 / 繁 / 英三份）|
-| **前端** | 純 Layui + jQuery | + **Vue 3 局部 mount**（template picker / **Vue Dashboard**）|
+| **前端** | 純 Layui + jQuery | + 主要管理頁面改用 **Vue 3 + ant-design-vue** 全新介面（儀表板、參數模板、負載平衡、Stream、遠端節點、日誌、匯入匯出、SSO、管理員）；其餘頁面維持 Layui |
 | **CI/Release** | 手動打 jar | **GitHub Actions** 人工 `v*` tag → 驗證＋測試 → 版本閘控 build image (linux/amd64) push 到 ghcr.io |
 | **開發流程** | 原作者的開發流程 | **dev → release → main**、版號 PR、人在 release 建 annotated tag；`scripts/release.sh` 改版號＋commit |
 
@@ -50,7 +50,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 ```
 ┌─ nginxwebui (Solon 3.10.7 + Java 17) ────────────────┐
 │                                                       │
-│  ┌─ Web UI (Layui + Vue 3 局部 mount) ─────────────┐ │
+│  ┌─ Web UI (Vue 3 管理頁 + Layui) ─────────────────┐ │
 │  │  防護與憑證 / 反向代理 / Stream / Upstream / ...│ │
 │  └──────────────────────────────────────────────────┘ │
 │                       ↓ SqlHelper (自製 ORM)          │
@@ -535,7 +535,8 @@ npm run test:fast             # 跑 E2E（headless / CI）
 
 | Tag | 主軸 |
 |---|---|
-| **[v5.8.9](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.9)** | 重新發布 E-535／E-537／E-538／E-540／E-542 修正並附上 Release assets：發布流程會把建置好的 JAR 掛到 GitHub Release，CrowdSec 國家 E2E 不再與頁面啟動競態（i18n 字典每個文件只載入一次），批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，校驗時建立 `temp/logs/`，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，管理端 Cookie 加上 `Secure`，只在確認的 HTTPS 送出 HSTS（先以 300 秒試行再套用一年預設值）。v5.8.8 已含相同修正，但其不可變更的 Release 發布時沒有 assets |
+| **[v5.9.0](https://github.com/elf-express/nginxWebUI/releases/tag/v5.9.0)** | 其餘主要管理頁面改用 Vue 3 全新介面（參數模板、站台資源、負載平衡、Stream、遠端節點、日誌、匯入匯出、SSO、管理員）；網址加 `?legacy=1` 可暫時回到舊頁，新頁面載入失敗時也會自動回退。安全強化：設定寫入與 nginx 路徑防護（移除通用設定鍵端點，已登入的管理員不再能改寫 nginx／AI／SSO 設定或讀出存放的密鑰；已儲存的 nginx 執行檔／設定檔／工作目錄路徑會在使用前驗證）、SSO 驗證收緊（回呼要求 `state`、網址會驗證，升級後須重新確認並儲存一次 SSO 設定）、upstream 的名稱／負載策略／位址／埠等欄位在儲存前驗證 |
+| [v5.8.9](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.9) | 重新發布 E-535／E-537／E-538／E-540／E-542 修正並附上 Release assets：發布流程會把建置好的 JAR 掛到 GitHub Release，CrowdSec 國家 E2E 不再與頁面啟動競態（i18n 字典每個文件只載入一次），批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，校驗時建立 `temp/logs/`，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，管理端 Cookie 加上 `Secure`，只在確認的 HTTPS 送出 HSTS（先以 300 秒試行再套用一年預設值）。v5.8.8 已含相同修正，但其不可變更的 Release 發布時沒有 assets |
 | [v5.8.8](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.8) | 批量輸入把 `if { ... }`、`map { ... }` 區塊合併成一筆參數，產生的設定不再多出 `{;`、`} ;`（舊的逐行資料也一併修正），且 `;`、`{`、`}` 後緊接的 `#` 現在算註解、字中間的 `#` 仍為字面值；校驗時建立 `temp/logs/`，`nginx -t -p temp/` 可通過，所有校驗入口共用同一把有逾時的 `nginx -t` 鎖，卡住的校驗會釋放鎖而不拖住儲存；管理端 Cookie 加上 `Secure`，只在確認的 HTTPS（直連 TLS 或明確列出的可信代理）送出 HSTS，文件說明先以 300 秒試行再套用一年預設值；v5.8.7 因其不可變更的 Release 未附上 assets 而跳過，v5.8.8 重新發布相同修正 |
 | [v5.8.3](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.3) | WAF 規則調整與 WAF 事件後續修正＋E2E 穩定化 |
 | [v5.8.2](https://github.com/elf-express/nginxWebUI/releases/tag/v5.8.2) | 依賴升級（alpine 3.25、CI actions）|
