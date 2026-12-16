@@ -327,8 +327,8 @@ function addOver() {
 		location.rootType = $(this).find("select[name='rootType']").val();
 		location.locationParamJson = $(this).find("textarea[name='locationParamJson']").val();
 		location.header = $(this).find("input[name='header']").prop("checked") ? 1 : 0;
-		location.websocket = $(this).find("input[name='websocket']").prop("checked") ? 1 : 0;
-		location.cros = $(this).find("input[name='cros']").prop("checked") ? 1 : 0;
+		location.websocket = $(this).attr("data-websocket") == 1 ? 1 : 0;
+		location.cros = $(this).attr("data-cros") == 1 ? 1 : 0;
 		location.headerHost = $(this).find("select[name='headerHost']").val();
 		location.returnUrl = $(this).find("input[name='returnUrl']").val();
 		location.returnPath = $(this).find("input[name='returnPath']").prop("checked") ? 1 : 0;
@@ -481,6 +481,7 @@ function edit(id, clone) {
 					$("#" + uuid + " input[name='websocket']").prop("checked", location.websocket == 1);
 					$("#" + uuid + " input[name='cros']").prop("checked", location.cros == 1);
 
+					$("#" + uuid).attr("data-websocket", location.websocket == 1 ? 1 : 0).attr("data-cros", location.cros == 1 ? 1 : 0);
 					checkType(location.type, uuid)
 				}
 
