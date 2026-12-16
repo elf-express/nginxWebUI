@@ -14,10 +14,15 @@ test('server E2E credentials are generated at runtime', () => {
 
 test('E2E fixtures contain no private keys', () => {
   const dir = path.join(e2e, 'fixtures');
-  for (const file of fs.readdirSync(dir, { recursive: true })) {
-    const fullPath = path.join(dir, file);
-    if (!fs.statSync(fullPath).isFile()) continue;
-    const hasKey = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(fs.readFileSync(fullPath, 'latin1'));
-    assert.ok(!hasKey, file + ' contains a private key');
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const hasKey = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(fs.readFileSync(fd, 'latin1'));
+      assert.ok(!hasKey, path.relative(dir, file) + ' contains a private key');
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 });

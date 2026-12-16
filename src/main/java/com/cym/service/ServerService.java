@@ -1,5 +1,6 @@
 package com.cym.service;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.*;
 
@@ -194,10 +195,9 @@ public class ServerService {
 	}
 
 	public void importServer(String nginxPath) throws Exception {
-		String initNginxPath = initNginx(nginxPath);
-		NgxConfig conf = null;
+		NgxConfig conf;
 		try {
-			conf = NgxConfig.read(initNginxPath);
+			conf = NgxConfig.read(filteredConfig(nginxPath));
 		} catch (IOException e) {
 			logger.error(e.getMessage(), e);
 			throw new Exception("文件读取失败");
@@ -304,10 +304,6 @@ public class ServerService {
 			server.setSeq(SnowFlakeUtils.getId());
 			addOver(server, "", locations);
 		}
-		
-
-		// 删除临时文件
-		FileUtil.del(initNginxPath);
 	}
 	
 	private String getParamJsonFromLocationBlock(NgxBlock locationBlock){
@@ -347,27 +343,16 @@ public class ServerService {
 		}
 		
 	}
-	/**
-	 * 重新创建配置文件，删除影响解析的行（比如#号开头，但是此行没有其他内容）
-	 *
-	 * @param nginxPath
-	 * @return java.lang.String
-	 * @author by yanglei 2020/7/5 21:17
-	 */
-	private String initNginx(String nginxPath) {
-		// 删除一行内容（java本身没有删除的方法，本方法通过先读取文件的内容（需删除的行数除外），放到list中，在重新写入）
-		List<String> lines = FileUtil.readLines(nginxPath, CharsetUtil.CHARSET_UTF_8);
-		List<String> rs = new ArrayList<>();
-		for (String str : lines) {
-			if (str.trim().indexOf("#") == 0) {
-				continue;
-			}
-			rs.add(str);
-		}
 
-		String initNginxPath = FileUtil.getTmpDirPath() + UUID.randomUUID();
-		FileUtil.writeLines(rs, initNginxPath, CharsetUtil.CHARSET_UTF_8);
-		return initNginxPath;
+	// 保留原本的整行註解過濾，直接交給解析器，避免依賴暫存目錄的寫入權限。
+	private ByteArrayInputStream filteredConfig(String nginxPath) {
+		StringBuilder config = new StringBuilder();
+		for (String line : FileUtil.readLines(nginxPath, CharsetUtil.CHARSET_UTF_8)) {
+			if (!line.trim().startsWith("#")) {
+				config.append(line).append('\n');
+			}
+		}
+		return new ByteArrayInputStream(config.toString().getBytes(CharsetUtil.CHARSET_UTF_8));
 	}
 
 	public void setSeq(String serverId, Integer seqAdd) {
