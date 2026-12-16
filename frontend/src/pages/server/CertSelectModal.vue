@@ -19,6 +19,12 @@ watch(() => props.open, (_, __, cleanup) => {
   cleanup(() => { session++ })
 }, { immediate: true })
 
+function cancel() {
+  // Invalidate the request before the parent propagates open=false.
+  session++
+  emit('close')
+}
+
 async function submit() {
   if (submitting.value) return
   if (!id.value) return emit('close')
@@ -38,7 +44,7 @@ async function submit() {
 </script>
 
 <template>
-  <FormModal :open="open" :title="t('serverStr.selectCert')" :width="500" :submitting="submitting" @submit="submit" @cancel="emit('close')">
+  <FormModal :open="open" :title="t('serverStr.selectCert')" :width="500" :submitting="submitting" @submit="submit" @cancel="cancel">
     <Select
       id="cert-select" v-model:value="id" show-search option-filter-prop="label" style="width: 100%"
       :placeholder="t('commonStr.pleaseSelect')" :aria-label="t('serverStr.selectCert')" :disabled="submitting"

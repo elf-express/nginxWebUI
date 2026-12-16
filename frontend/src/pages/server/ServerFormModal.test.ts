@@ -235,3 +235,14 @@ it('keeps the edit dialog closed until detail succeeds', async () => {
   await flushPromises()
   expect(modal().attributes('open')).toBe('false')
 })
+
+it('blocks cancellation only while a certificate upload is pending', async () => {
+  const { page, modal } = await open('edit')
+  const ssl = page.getComponent(SslSection)
+  ssl.vm.$emit('uploading', true)
+  modal().vm.$emit('cancel')
+  expect(page.emitted('close')).toBeUndefined()
+  ssl.vm.$emit('uploading', false)
+  modal().vm.$emit('cancel')
+  expect(page.emitted('close')).toHaveLength(1)
+})

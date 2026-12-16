@@ -1,10 +1,12 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Select } from 'ant-design-vue'
 import { afterEach, expect, it, vi } from 'vitest'
+import { notifyError } from '../../shared/notify'
 import FormModal from '../../shared/components/FormModal.vue'
 import { fetchCertPaths } from './api'
 import CertSelectModal from './CertSelectModal.vue'
 
+vi.mock('../../shared/notify', () => ({ notifyError: vi.fn() }))
 vi.mock('./api', () => ({ fetchCertPaths: vi.fn() }))
 enableAutoUnmount(afterEach)
 function open(certList = [{ id: 'a', domain: 'foo.test' }]) {
@@ -45,4 +47,22 @@ it('ignores late certificate paths after reopening', async () => {
   await flushPromises()
   expect(page.emitted('selected')).toBeUndefined()
   expect(page.emitted('close')).toBeUndefined()
+})
+
+it.each(['success', 'error'])('ignores a late %s immediately after cancel without reopening', async result => {
+  const { page, select, submit } = open()
+  select.vm.$emit('update:value', 'a')
+  let finish!: () => void
+  vi.mocked(fetchCertPaths).mockReturnValueOnce(new Promise((resolve, reject) => {
+    finish = () => result === 'success' ? resolve({ pem: '/old.pem', key: '/old.key' }) : reject(new Error('late'))
+  }))
+  submit()
+  page.getComponent(FormModal).vm.$emit('cancel')
+  // The parent may not have propagated open=false when the request settles.
+  finish()
+  await flushPromises()
+  await page.setProps({ open: false })
+  expect(page.emitted('selected')).toBeUndefined()
+  expect(page.emitted('close')).toHaveLength(1)
+  expect(notifyError).not.toHaveBeenCalled()
 })

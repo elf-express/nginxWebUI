@@ -79,7 +79,7 @@ async function submit() {
 <template>
   <FormModal
     :open="ready" :title="t(mode === 'add' ? 'serverStr.add' : 'serverStr.edit')" :width="1000"
-    :submitting="submitting || uploading" @submit="submit" @cancel="!submitting && emit('close')"
+    :submitting="submitting || uploading" @submit="submit" @cancel="!submitting && !uploading && emit('close')"
   >
     <div v-if="ready" data-dialog="server-form" :inert="submitting || undefined">
       <div class="server-field">

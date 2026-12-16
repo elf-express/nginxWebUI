@@ -252,6 +252,40 @@ function uploadFixtures() {
   }
 }
 
+test('cancel ignores late certificate paths and cannot interrupt an upload', async ({ page }) => {
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'late-cert.test', pem: '/late.pem', key: '/late.key' });
+  cleanup.push(['cert', cert.id]);
+  await add(page, '8443');
+  await choose(page, 'ssl', 1);
+  await action(page, 'select-cert').click();
+  const picker = page.locator('.ant-modal:visible').filter({ has: page.locator('#cert-select') });
+  await picker.locator('#cert-select').fill('late-cert');
+  await options(page).filter({ hasText: 'late-cert.test' }).click();
+  const detailRoute = Promise.withResolvers();
+  await page.route('**/adminPage/cert/detail?*', detailRoute.resolve, { times: 1 });
+  await ok(picker);
+  const pendingDetail = await detailRoute.promise;
+  await cancel(picker);
+  await expect(picker).toHaveCount(0);
+  const response = page.waitForResponse(r => r.url().includes('/adminPage/cert/detail?'));
+  await pendingDetail.continue();
+  await (await response).finished();
+
+  const uploadRoute = Promise.withResolvers();
+  await page.route('**/adminPage/server/upload', uploadRoute.resolve, { times: 1 });
+  await form(page).locator('input[type=file]').first().setInputFiles(uploadFixtures()[0]);
+  const pendingUpload = await uploadRoute.promise;
+  await cancel(form(page));
+  await form(page).locator('.ant-modal-close').click();
+  await page.keyboard.press('Escape');
+  await expect(form(page).locator('.pem-path')).toBeEmpty();
+  await expect(form(page).locator('.key-path')).toBeEmpty();
+  await pendingUpload.fulfill({ json: { success: true, obj: '/uploaded.pem' } });
+  await expect(form(page).locator('.pem-path')).toHaveText('/uploaded.pem');
+  await cancel(form(page));
+  await expect(form(page)).toHaveCount(0);
+});
+
 test('ssl section', async ({ page }) => {
   const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-cert.test', pem: '/e549.pem', key: '/e549.key' });
   cleanup.push(['cert', cert.id]);
