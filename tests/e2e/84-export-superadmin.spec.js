@@ -5,7 +5,7 @@ const { test, expect, request } = require('@playwright/test');
 const http = require('node:http');
 const {
   BASE_URL, TEST_PORT, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS,
-  apiPost, apiCsrfHeaders, loginAs, createLimitedAdmin,
+  apiPost, apiCsrfHeaders, loginAs, newSessionAs, createLimitedAdmin,
 } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
@@ -136,6 +136,64 @@ test('page data reports role', async () => {
   expect(limitedData.obj.superAdmin).toBe(false);
   const rootData = await (await root.get('/adminPage/export/pageData')).json();
   expect(rootData.obj.superAdmin).toBe(true);
+});
+
+const dExport = /匯出配置數據|导出配置数据/;
+const dImport = /匯入配置數據|导入配置数据/;
+const lExport = /匯出程序日誌|导出程序日志/;
+
+async function openPage(browser, name, pass, url) {
+  const ctx = await newSessionAs(browser, name, pass);
+  const page = await ctx.newPage();
+  await page.goto(url);
+  return { ctx, page };
+}
+
+test('vue export page by role', async ({ browser }) => {
+  const msg = await noPermissionMessage();
+  const lim = await openPage(browser, LIMITED.name, LIMITED.pass, '/adminPage/export');
+  try {
+    await expect(lim.page.locator('#app h1')).toHaveCount(1);
+    await expect(lim.page.locator('[data-role="export-no-permission"]')).toContainText(msg);
+    await expect(lim.page.locator('#app button').filter({ hasText: dExport })).toHaveCount(0);
+    await expect(lim.page.locator('#app button').filter({ hasText: dImport })).toHaveCount(0);
+    await expect(lim.page.locator('#app button').filter({ hasText: lExport })).toHaveCount(1);
+  } finally {
+    await lim.ctx.close();
+  }
+
+  const adm = await openPage(browser, TEST_ADMIN, TEST_PASS, '/adminPage/export');
+  try {
+    await expect(adm.page.locator('[data-role="export-no-permission"]')).toHaveCount(0);
+    await expect(adm.page.locator('#app button').filter({ hasText: dExport })).toHaveCount(1);
+    await expect(adm.page.locator('#app button').filter({ hasText: dImport })).toHaveCount(1);
+    await expect(adm.page.locator('#app button').filter({ hasText: lExport })).toHaveCount(1);
+  } finally {
+    await adm.ctx.close();
+  }
+});
+
+test('legacy export page by role', async ({ browser }) => {
+  const msg = await noPermissionMessage();
+  const lim = await openPage(browser, LIMITED.name, LIMITED.pass, '/adminPage/export?legacy=1');
+  try {
+    await expect(lim.page.locator('button#dataExport')).toHaveCount(0);
+    await expect(lim.page.locator('button#dataImport')).toHaveCount(0);
+    await expect(lim.page.locator('[data-role="export-no-permission"]')).toContainText(msg);
+    await expect(lim.page.locator('button#logExport')).toHaveCount(1);
+  } finally {
+    await lim.ctx.close();
+  }
+
+  const adm = await openPage(browser, TEST_ADMIN, TEST_PASS, '/adminPage/export?legacy=1');
+  try {
+    await expect(adm.page.locator('[data-role="export-no-permission"]')).toHaveCount(0);
+    await expect(adm.page.locator('button#dataExport')).toHaveCount(1);
+    await expect(adm.page.locator('button#dataImport')).toHaveCount(1);
+    await expect(adm.page.locator('button#logExport')).toHaveCount(1);
+  } finally {
+    await adm.ctx.close();
+  }
 });
 
 test('super admin export unchanged', async () => {
