@@ -31,6 +31,7 @@ it('passes column titles', async () => {
   expect(buildView).toHaveBeenCalledWith(expect.objectContaining({
     baseTextName: 'Original',
     newTextName: 'Updated',
+    viewType: 1,
   }))
 })
 
@@ -48,4 +49,11 @@ it('content uses text nodes', async () => {
 
   expect(document.querySelector('.diff-output td')?.textContent).toBe(before)
   expect(document.querySelector('.diff-output img')).toBeNull()
+})
+
+it('renders separate columns when requested', async () => {
+  const buildView = stubDiff()
+  mount(DiffModal, { props: { ...props, sideBySide: true } })
+  await flushPromises()
+  expect(buildView).toHaveBeenCalledWith(expect.objectContaining({ viewType: 0 }))
 })

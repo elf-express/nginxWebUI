@@ -119,7 +119,7 @@ function clear() {
     </PagedTable>
   </Modal>
   <PreviewModal v-if="preview !== undefined" open :text="preview" @close="preview = undefined" />
-  <DiffModal v-if="comparison" open :before="comparison.pre.content" :after="comparison.bak.content"
+  <DiffModal v-if="comparison" open side-by-side :before="comparison.pre.content" :after="comparison.bak.content"
     :base-text-name="comparison.pre.time" :new-text-name="comparison.bak.time" @close="comparison = undefined" />
 </template>
 

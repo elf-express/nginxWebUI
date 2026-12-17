@@ -14,7 +14,7 @@ declare const diffview: {
     opcodes: unknown[]
     baseTextName: string
     newTextName: string
-    viewType: 1
+    viewType: 0 | 1
   }): HTMLTableElement
 }
 
@@ -24,6 +24,7 @@ const props = defineProps<{
   after: string
   baseTextName: string
   newTextName: string
+  sideBySide?: boolean
 }>()
 defineEmits<{ close: [] }>()
 const output = ref<HTMLDivElement>()
@@ -42,7 +43,7 @@ watchPostEffect(() => {
     opcodes: new difflib.SequenceMatcher(base, next).get_opcodes(),
     baseTextName: props.baseTextName,
     newTextName: props.newTextName,
-    viewType: 1,
+    viewType: props.sideBySide ? 0 : 1,
   }))
 })
 </script>

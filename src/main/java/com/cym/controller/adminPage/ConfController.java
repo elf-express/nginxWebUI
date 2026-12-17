@@ -74,7 +74,12 @@ public class ConfController extends BaseController {
 	}
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy, String spa) {
+		if ("1".equals(spa) && !"1".equals(legacy)) {
+			modelAndView.view("/adminPage/conf/spa.html");
+			return modelAndView;
+		}
+
 		// 获取并过滤数据库中的路径
 		String nginxPath = ToolUtils.handleConf(settingService.get("nginxPath"));
 		settingService.set("nginxPath", nginxPath);

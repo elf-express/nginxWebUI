@@ -36,6 +36,7 @@ export default defineConfig({
       input: {
         export: fileURLToPath(new URL('./src/pages/export/main.ts', import.meta.url)),
         operateLog: fileURLToPath(new URL('./src/pages/operateLog/main.ts', import.meta.url)),
+        conf: fileURLToPath(new URL('./src/pages/conf/main.ts', import.meta.url)),
         log: fileURLToPath(new URL('./src/pages/log/main.ts', import.meta.url)),
         sso: fileURLToPath(new URL('./src/pages/sso/main.ts', import.meta.url)),
         admin: fileURLToPath(new URL('./src/pages/admin/main.ts', import.meta.url)),

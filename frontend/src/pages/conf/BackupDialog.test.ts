@@ -96,7 +96,7 @@ it('compare passes times as titles', async () => {
   const w = await show()
   await act(w, 'compare')
   await flushPromises()
-  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'old', after: 'new', baseTextName: 'yesterday', newTextName: 'today' })
+  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'old', after: 'new', baseTextName: 'yesterday', newTextName: 'today', sideBySide: true })
 })
 it('oldest compare shows backend msg without diff', async () => {
   vi.mocked(api.fetchBakCompare).mockRejectedValue(new ApiError('oldest'))
