@@ -83,8 +83,9 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     context = await browser.newContext();
     page = await context.newPage();
     await login(page);
-    const confPage = await (await page.request.get(baseURL + '/adminPage/conf')).text();
-    originalDecompose = /lay-filter="decompose"[^>]*checked/.test(confPage) ? 'true' : 'false';
+    const conf = await (await page.request.get(baseURL + '/adminPage/conf/pageData')).json();
+    expect(conf.success).toBe(true);
+    originalDecompose = String(conf.obj.decompose);
     expect((await post('/adminPage/conf/decompose', { decompose: 'true' })).success).toBe(true);
   });
 

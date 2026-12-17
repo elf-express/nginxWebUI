@@ -199,7 +199,7 @@ test('legacy bak page in iframe still works', async ({ page }) => {
   await expect(page.locator('#app')).toHaveCount(0);
 });
 
-const spa = '/adminPage/conf?spa=1';
+const spa = '/adminPage/conf';
 const mainEditor = '.target-main > .code-editor .CodeMirror';
 const action = (page, name) => page.locator('[data-action="' + name + '"]');
 const editorValue = page => page.locator(mainEditor).evaluate(el => el.CodeMirror.getValue());
@@ -215,11 +215,11 @@ async function confirmRestore(page, id) {
   await page.locator('.ant-modal-confirm .ant-btn-primary').click();
 }
 
-test('default is legacy and spa=1 is Vue', async ({ page }) => {
+test('spa=1 has no special effect', async ({ page }) => {
   const m = await labels(page);
   await page.goto('/adminPage/conf');
-  for (const selector of ['#nginxContent', '#cmdForm']) await expect(page.locator(selector)).toHaveCount(1);
-  await page.goto(spa);
+  await expect(page.locator('#app h1')).toHaveText(m['menuStr.conf']);
+  await page.goto(spa + '?spa=1');
   await expect(page.locator('#app h1')).toHaveText(m['menuStr.conf']);
   for (const selector of ['script[src*="/js/spa/conf.js"]', 'link[href*="codemirror.min.css"]', 'link[href*="monokai.min.css"]']) {
     await expect(page.locator(selector)).toHaveCount(1);
@@ -236,12 +236,12 @@ test('bundle 404 falls back once', async ({ page }) => {
   await page.goto(spa, { waitUntil: 'commit' });
   await expect(page.locator('#cmdForm')).toHaveCount(1);
   expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
-  expect(new URL(page.url()).searchParams.get('spa')).toBe('1');
+  expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
   expect(navigations).toHaveLength(2);
 });
 
 test('spa and legacy together is legacy', async ({ page }) => {
-  await page.goto(spa + '&legacy=1');
+  await page.goto(spa + '?spa=1&legacy=1');
   await expect(page.locator('#cmdForm')).toHaveCount(1);
   await expect(page.locator('script[src*="/js/spa/conf.js"]')).toHaveCount(0);
 });

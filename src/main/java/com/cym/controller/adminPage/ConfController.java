@@ -74,8 +74,8 @@ public class ConfController extends BaseController {
 	}
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy, String spa) {
-		if ("1".equals(spa) && !"1".equals(legacy)) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
 			modelAndView.view("/adminPage/conf/spa.html");
 			return modelAndView;
 		}

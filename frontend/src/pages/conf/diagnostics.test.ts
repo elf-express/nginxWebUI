@@ -11,13 +11,13 @@ describe('nginx diagnostics', () => {
   })
 
   it('no match returns empty', () => {
-    expect(diagnoseRaw('successful')).toEqual([])
+    expect(diagnoseRaw('nginx: the configuration file /etc/nginx/nginx.conf syntax is ok')).toEqual([])
   })
 })
 
 it.each([
-  ['unknown directive "x"', 'diagUnknownDir', 'x'],
-  ['host not found in upstream "x"', 'diagUpstream', 'x'],
+  ['unknown directive "gzp"', 'diagUnknownDir', 'gzp'],
+  ['host not found in upstream "backend.local"', 'diagUpstream', 'backend.local'],
   ['bind() to 0.0.0.0:80 failed', 'diagBindFail', '80'],
   ['open() "/x" failed (2: No such file', 'diagFileNotFound', ''],
   ['SSL: error:', 'diagSslError', ''],
@@ -49,4 +49,10 @@ it('retains literal markup in multiple cards and raw helper uses resultPlain', a
   const raw = 'unknown directive "' + img + '"<br>host not found in upstream "' + span + '"'
   expect(diagnoseRaw(raw)).toEqual(diagnose(resultPlain(toResultText(raw))))
   expect(diagnoseRaw(raw).map(m => m.detail)).toEqual([img, span])
+})
+
+it('multiple errors multiple cards', () => {
+  const raw = 'nginx: [emerg] unknown directive "gzp" in /etc/nginx/nginx.conf:10<br>'
+    + 'nginx: [emerg] host not found in upstream "backend.local"'
+  expect(diagnoseRaw(raw).map(match => match.detail)).toEqual(['gzp', 'backend.local'])
 })

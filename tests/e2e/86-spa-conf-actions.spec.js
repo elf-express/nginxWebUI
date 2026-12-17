@@ -4,7 +4,7 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL } = require('./helpers');
 
-const p = '/adminPage/conf?spa=1';
+const p = '/adminPage/conf';
 const action = (page, name) => page.locator('[data-action="' + name + '"]');
 const main = page => page.locator('.generated-main .CodeMirror').first();
 const value = editor => editor.evaluate(el => el.CodeMirror.getValue());
@@ -455,4 +455,44 @@ test('ai apply to collapsed sub file', async ({ page }) => {
     expect(await value(editor)).not.toContain(original);
     await expect(editor.locator('.CodeMirror-line').filter({ hasText: replacement }).first()).toBeVisible();
   }
+});
+
+test('default is Vue', async ({ page }) => {
+  for (const url of [p, p + '?spa=1']) {
+    await page.goto(url);
+    await expect(page.locator('#app h1')).toHaveText(messages['menuStr.conf']);
+    await expect(page.locator('#cmdForm,#nginxContent,script[src*="/js/adminPage/conf/index.js"],script[src*="base64.js"]')).toHaveCount(0);
+  }
+});
+
+test('legacy=1 is legacy', async ({ page }) => {
+  await page.goto(p + '?legacy=1');
+  for (const id of ['#nginxContent', '#cmdForm']) await expect(page.locator(id)).toHaveCount(1);
+});
+
+for (const [name, route, status] of [
+  ['bundle 404 falls back', '**/js/spa/conf.js*', 404],
+  ['i18n 500 falls back', '**/adminPage/i18n', 500],
+  ['pageData 404 falls back to legacy', '**/adminPage/conf/pageData', 404],
+]) {
+  test(name, async ({ page }) => {
+    await page.route(route, req => req.fulfill({ status }));
+    await page.goto(p, { waitUntil: 'commit' });
+    await expect(page).toHaveURL(/legacy=1/);
+    await expect(page.locator('#cmdForm')).toHaveCount(1);
+  });
+}
+
+test('pageData 500 shows error and reload recovers', async ({ page }) => {
+  const route = '**/adminPage/conf/pageData';
+  await page.route(route, req => req.fulfill({ status: 500 }));
+  await page.goto(p);
+  const alert = page.locator('#app .ant-alert');
+  await expect(alert).toContainText(messages['spaStr.loadFailed']);
+  await page.unroute(route);
+  const retry = alert.getByRole('button');
+  expect((await retry.innerText()).replace(/\s/g, '')).toBe(messages['spaStr.reload'].replace(/\s/g, ''));
+  await retry.click();
+  await expect(main(page)).toBeVisible();
+  await expect(alert).toHaveCount(0);
 });

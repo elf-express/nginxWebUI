@@ -165,10 +165,10 @@ it('restored reloads target', async () => {
 })
 it('pageData 404 falls back to legacy', async () => {
   const replace = vi.fn()
-  vi.stubGlobal('window', Object.create(window, { location: { value: { pathname: '/adminPage/conf', search: '?spa=1', replace } } }))
+  vi.stubGlobal('window', Object.create(window, { location: { value: { pathname: '/adminPage/conf', search: '?tab=paths', replace } } }))
   vi.mocked(api.fetchPageData).mockRejectedValue(new ApiError('', 404))
   await show()
-  expect(replace).toHaveBeenCalledWith('/adminPage/conf?spa=1&legacy=1')
+  expect(replace).toHaveBeenCalledWith('/adminPage/conf?tab=paths&legacy=1')
 })
 it('pageData 500 shows load error and reload recovers', async () => {
   vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 500))

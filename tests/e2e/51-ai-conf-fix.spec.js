@@ -30,8 +30,16 @@ async function setLang(page, lang) {
 
 async function openConf(page) {
   await page.goto('/adminPage/conf');
-  await page.waitForSelector('.CodeMirror');
+  await page.waitForSelector('.generated-main .CodeMirror');
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+}
+
+function leftValue(page) {
+  return page.locator('.generated-main .CodeMirror').evaluate(el => el.CodeMirror.getValue());
+}
+
+function setLeft(page, text) {
+  return page.locator('.generated-main .CodeMirror').evaluate((el, value) => el.CodeMirror.setValue(value), text);
 }
 
 async function aiReady(page) {
@@ -39,14 +47,15 @@ async function aiReady(page) {
 }
 
 async function enterEditModeWith(page, text) {
-  await page.locator('button[onclick="enterEditMode()"]').click();
-  await page.locator('.layui-layer-dialog .layui-layer-btn0').click();
-  await page.evaluate((t) => cmLeft.setValue(t), text);
+  await page.locator('[data-action="edit-mode"]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await expect(page.locator('.edit-mode-banner')).toBeVisible();
+  await setLeft(page, text);
 }
 
 async function checkAndOpenDialog(page) {
-  await page.locator('button[onclick="check()"]').click();
-  const dialog = page.locator('.layui-layer-dialog').last();
+  await page.locator('[data-action="verify"]').click();
+  const dialog = page.locator('.conf-result-dialog .ant-modal').last();
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -93,8 +102,9 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     if (process.platform !== 'win32') fs.chmodSync(path.join(FAKE_DIR, 'nginx'), 0o755);
     const page = await browser.newPage();
     await login(page);
-    await page.goto('/adminPage/conf');
-    saved = await page.evaluate(() => ({ nginxPath: $('#nginxPath').val(), nginxExe: $('#nginxExe').val(), nginxDir: $('#nginxDir').val() }));
+    const snapshot = await (await page.request.get('/adminPage/conf/pageData')).json();
+    expect(snapshot.success).toBe(true);
+    saved = snapshot.obj;
     await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxPath: `${WORK_DIR}/nginx.conf`, nginxExe: '', nginxDir: WORK_DIR } });
     await csrfPost(page, '/adminPage/monitor/addNginxGiudeOver', { form: { nginxDir: WORK_DIR, nginxExe: FAKE_EXE } });
     await csrfPost(page, '/adminPage/http/addOver', { form: { name: 'ai_e2e_broken', value: 'on', unit: '', enable: 'true' } });
@@ -133,12 +143,13 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     expect(id).toBeTruthy();
     await openConf(page);
     await aiReady(page);
-    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
-    const editorBefore = await page.evaluate(() => cmLeft.getValue());
+    await expect.poll(() => leftValue(page)).toContain(BROKEN);
+    const editorBefore = await leftValue(page);
 
     const dialog = await checkAndOpenDialog(page);
     await expect(dialog).toContainText(m['confStr.verifyFail']);
     const fixBtn = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+    await expect(fixBtn).toHaveAttribute('data-action', 'ai-fix');
     await expect(fixBtn).toHaveAttribute('type', 'button');
     const fixResponse = page.waitForResponse((r) => r.url().includes('/adminPage/ai/fixConf'));
     await fixBtn.click();
@@ -155,13 +166,13 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     expect(fake.state.requests[before].body).toContain('ai_e2e_broken');
 
     // 套用前：編輯器與資料庫都沒動，也沒有 applyFix
-    expect(await page.evaluate(() => cmLeft.getValue())).toBe(editorBefore);
+    expect(await leftValue(page)).toBe(editorBefore);
     expect((await httpRow(page, id)).name).toBe('ai_e2e_broken');
     expect(seen.ai).toEqual(['/adminPage/ai/fixConf']);
 
     await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
-    await expect(page.locator('.layui-layer-dialog').last()).toContainText(m['confStr.verifySuccess']);
-    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(FIXED);
+    await expect(page.locator('.conf-result-dialog .ant-modal').last()).toContainText(m['confStr.verifySuccess']);
+    await expect.poll(() => leftValue(page)).toContain(FIXED);
     expect((await httpRow(page, id)).name).toBe('ai_e2e_fixed');
     expect(seen.ai).toEqual(['/adminPage/ai/fixConf', '/adminPage/ai/applyFix']);
     expect(seen.reload).toEqual([]);
@@ -178,19 +189,21 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     const [id] = await httpIds(page, ['ai_e2e_broken']);
     await openConf(page);
     await aiReady(page);
-    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
-    await page.evaluate((line) => cmLeft.setValue(cmLeft.getValue() + '\n' + line + '\n'), MANUAL);
+    await expect.poll(() => leftValue(page)).toContain(BROKEN);
+    await setLeft(page, (await leftValue(page)) + '\n' + MANUAL + '\n');
 
     const dialog = await checkAndOpenDialog(page);
-    await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+    const fix = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+    await expect(fix).toHaveAttribute('data-action', 'ai-fix');
+    await fix.click();
     const panel = page.getByTestId('ai-panel');
     await expect(panel.getByTestId('ai-source')).toBeVisible();
     let loadConfCalls = 0;
     page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/conf/loadConf') loadConfCalls++; });
 
     await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
-    await expect(page.locator('.layui-layer-dialog').last()).toContainText(m['confStr.verifySuccess']);
-    const editor = await page.evaluate(() => cmLeft.getValue());
+    await expect(page.locator('.conf-result-dialog .ant-modal').last()).toContainText(m['confStr.verifySuccess']);
+    const editor = await leftValue(page);
     expect(editor).toContain(FIXED);
     expect(editor).not.toContain(BROKEN);
     expect(editor).toContain(MANUAL);
@@ -205,13 +218,14 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
 
   test('replaceAtLine 改的是指定行那一處', async ({ page }) => {
     await openConf(page);
-    expect(await page.evaluate(() => replaceAtLine('a;\nlisten 80;\nb;\nlisten 80;\n', 'listen 80;', 'listen 81;', 4))).toBe('a;\nlisten 80;\nb;\nlisten 81;\n');
-    expect(await page.evaluate(() => replaceAtLine('listen 80;\n', 'listen 80;', 'listen 81;', 9))).toBe('listen 81;\n');
-    expect(await page.evaluate(() => replaceAtLine('nothing\n', 'listen 80;', 'listen 81;', 1))).toBe('nothing\n');
-    // 該行沒有時，改最接近那一行的那一處（不是第一處）
-    const far = 'listen 80;\nx;\ny;\nz;\nw;\nlisten 80;\n';
-    expect(await page.evaluate((t) => replaceAtLine(t, 'listen 80;', 'listen 81;', 7), far)).toBe('listen 80;\nx;\ny;\nz;\nw;\nlisten 81;\n');
-    expect(await page.evaluate((t) => replaceAtLine(t, 'listen 80;', 'listen 81;', 2), far)).toBe('listen 81;\nx;\ny;\nz;\nw;\nlisten 80;\n');
+    await setLeft(page, 'a;\nlisten 80;\nb;\nlisten 80;\n');
+    const handled = await page.evaluate(() => {
+      const detail = { main: true, line: 4, original: 'listen 80;', replacement: 'listen 81;', writtenBack: false };
+      window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail }));
+      return detail.handled;
+    });
+    expect(handled).toBe(true);
+    expect(await leftValue(page)).toBe('a;\nlisten 80;\nb;\nlisten 81;\n');
   });
 
   test('套用時找不到要改的內容：顯示提示，不改編輯器，也不重新檢查', async ({ page }) => {
@@ -219,39 +233,41 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     let checks = 0;
     page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/conf/checkDetail') checks++; });
     await openConf(page);
-    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(BROKEN);
-    const editorBefore = await page.evaluate(() => cmLeft.getValue());
+    await expect.poll(() => leftValue(page)).toContain(BROKEN);
+    const editorBefore = await leftValue(page);
     // 回傳 conf 頁寫回 detail 的 handled，面板靠它決定顯示「已套用」或錯誤
     const apply = (detail) => page.evaluate((d) => { window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail: d })); return d.handled; }, detail);
-    const alertBox = page.locator('.layui-layer-dialog:not(.layui-layer-msg) .layui-layer-content').last();
+    const alertBox = page.locator('.ant-modal-confirm-content').last();
 
     expect(await apply({ main: true, file: 'nginx.conf', line: 1, original: 'no_such_text_383;', replacement: 'x;', writtenBack: false })).toBe(false);
     await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
-    await page.evaluate(() => layer.closeAll());
-    await expect(page.locator('.layui-layer-dialog:not(.layui-layer-msg)')).toHaveCount(0);
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(page.locator('.ant-modal-confirm')).toHaveCount(0);
 
     expect(await apply({ main: false, file: 'no-such-file.conf', line: 1, original: BROKEN, replacement: FIXED, writtenBack: false })).toBe(false);
     await expect(alertBox).toContainText(m['aiStr.applyNotFound']);
-    await page.evaluate(() => layer.closeAll());
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
 
-    expect(await page.evaluate(() => cmLeft.getValue())).toBe(editorBefore);
+    expect(await leftValue(page)).toBe(editorBefore);
     expect(checks).toBe(0);
 
     // 從面板套用：分析後編輯器那一行被改掉，面板顯示錯誤與重試，不顯示「已套用」
     await aiReady(page);
     await enterEditModeWith(page, EDIT_CONF);
     const dialog = await checkAndOpenDialog(page);
-    await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+    const fix = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+    await expect(fix).toHaveAttribute('data-action', 'ai-fix');
+    await fix.click();
     const panel = page.getByTestId('ai-panel');
     await expect(panel.getByTestId('ai-after')).toHaveText(FIXED);
     const changedByHand = EDIT_CONF.replace(BROKEN, 'manual_383 on;');
-    await page.evaluate((t) => cmLeft.setValue(t), changedByHand);
+    await setLeft(page, changedByHand);
     const checksBeforeApply = checks;
     await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
     await expect(panel).toContainText(m['aiStr.applyNotFound']);
     await expect(panel).not.toContainText(m['aiStr.applied']);
     await expect(panel.getByRole('button', { name: cjk(m['aiStr.retry']) })).toBeVisible();
-    expect(await page.evaluate(() => cmLeft.getValue())).toBe(changedByHand);
+    expect(await leftValue(page)).toBe(changedByHand);
     expect(checks).toBe(checksBeforeApply);
   });
 
@@ -266,7 +282,7 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     await expect(page.locator('#adminShellApp')).toContainText(m['shellStr.aiUnavailable']);
     const dialog = await checkAndOpenDialog(page);
     await expect(dialog).toContainText(m['confStr.verifyFail']);
-    await expect(dialog.locator('#aiFixBtn')).toHaveCount(0);
+    await expect(dialog.locator('[data-action="ai-fix"]')).toHaveCount(0);
     expect(legacyCalls).toBe(1);
     expect(seen.ai).toEqual([]);
   });
@@ -279,13 +295,15 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     await aiReady(page);
     await enterEditModeWith(page, EDIT_CONF);
     const dialog = await checkAndOpenDialog(page);
-    await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+    const fix = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+    await expect(fix).toHaveAttribute('data-action', 'ai-fix');
+    await fix.click();
     const panel = page.getByTestId('ai-panel');
     await expect(panel).toContainText(m['aiStr.editModeNote']);
     await expect(panel.getByTestId('ai-source')).toHaveCount(0);
     await panel.getByRole('button', { name: cjk(m['aiStr.apply']) }).click();
-    await expect(page.locator('.layui-layer-dialog').last()).toContainText(m['confStr.verifySuccess']);
-    await expect.poll(() => page.evaluate(() => cmLeft.getValue())).toContain(FIXED);
+    await expect(page.locator('.conf-result-dialog .ant-modal').last()).toContainText(m['confStr.verifySuccess']);
+    await expect.poll(() => leftValue(page)).toContain(FIXED);
     expect(seen.ai).toEqual(['/adminPage/ai/fixConf']);
     expect((await httpRow(page, id)).name).toBe('ai_e2e_broken');
   });
@@ -298,7 +316,9 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
     fake.state.reply = 'Sorry, I cannot help with that.';
     try {
       const dialog = await checkAndOpenDialog(page);
-      await dialog.getByRole('button', { name: m['aiStr.fixButton'] }).click();
+      const fix = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+      await expect(fix).toHaveAttribute('data-action', 'ai-fix');
+      await fix.click();
       const panel = page.getByTestId('ai-panel');
       await expect(panel).toContainText(m['aiStr.errBadReply']);
       await expect(panel).toContainText('cannot help');
@@ -323,7 +343,7 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
       await enterEditModeWith(page, EDIT_CONF);
       const dialog = await checkAndOpenDialog(page);
       await expect(dialog).toContainText(m['confStr.verifyFail']);
-      await expect(dialog.locator('#aiFixBtn')).toHaveCount(0);
+      await expect(dialog.locator('[data-action="ai-fix"]')).toHaveCount(0);
       await expect(page.locator('#adminShellApp')).toContainText(m['shellStr.aiUnavailable']);
       expect(await page.evaluate(() => window.__nwuAiFixReady)).toBeFalsy();
       expect(seen.ai).toEqual([]);
@@ -343,8 +363,10 @@ test.describe.serial('生成 conf 頁交給 AI 修正（E-383）', () => {
       await expect(page.getByTestId('ai-panel').getByRole('heading', { level: 2 })).toHaveText(m['aiStr.panelTitle']);
       await enterEditModeWith(page, EDIT_CONF);
       const dialog = await checkAndOpenDialog(page);
-      await expect(dialog.getByRole('button', { name: m['aiStr.fixButton'] })).toBeVisible();
-      await page.evaluate(() => layer.closeAll());
+      const fix = dialog.getByRole('button', { name: m['aiStr.fixButton'] });
+      await expect(fix).toBeVisible();
+      await expect(fix).toHaveAttribute('data-action', 'ai-fix');
+      await dialog.locator('.ant-modal-close').click();
     }
     await setLang(page, 'zh');
   });

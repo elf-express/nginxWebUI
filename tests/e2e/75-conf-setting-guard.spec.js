@@ -15,17 +15,10 @@ async function post(api, route, form = {}) {
 }
 
 async function readPaths() {
-  const page = await rootCtx.newPage();
-  try {
-    await page.goto('/adminPage/conf');
-    const paths = {};
-    for (const key of ['nginxExe', 'nginxDir', 'nginxPath']) {
-      paths[key] = await page.locator('#' + key).inputValue();
-    }
-    return paths;
-  } finally {
-    await page.close();
-  }
+  const response = await (await root.get('/adminPage/conf/pageData')).json();
+  expect(response.success).toBe(true);
+  const { nginxExe, nginxDir, nginxPath } = response.obj;
+  return { nginxExe, nginxDir, nginxPath };
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -120,7 +113,7 @@ test('legacy start and stop dialogs remember last choice', async () => {
   try {
     for (const [type, selector] of [['cmdStart', '#startNormal'], ['cmdStop', 'input[title="pkill nginx"]']]) {
       const open = async () => {
-        await page.goto('/adminPage/conf');
+        await page.goto('/adminPage/conf?legacy=1');
         await page.locator(`button[onclick="runCmd('${type}')"]`).click();
         await expect(page.locator('#cmdForm')).toBeVisible();
       };
@@ -171,7 +164,7 @@ test('path settings and execution reject mismatched file types', async () => {
 test('legacy replace and reload original still work', async () => {
   const page = await rootCtx.newPage();
   try {
-    await page.goto('/adminPage/conf');
+    await page.goto('/adminPage/conf?legacy=1');
     await page.waitForFunction(() => cmLeft?.getValue() && cmRight?.getValue());
     await page.locator('[onclick="replace()"]').click();
     await expect(page.getByText(messages['confStr.replaceSuccess'], { exact: true })).toBeVisible();
@@ -187,7 +180,7 @@ test('legacy replace and reload original still work', async () => {
 test('legacy select config waits for saveCmd', async () => {
   const page = await rootCtx.newPage();
   try {
-    await page.goto('/adminPage/conf');
+    await page.goto('/adminPage/conf?legacy=1');
     await page.waitForFunction(() => cmRight?.getValue());
     const events = [];
     page.on('request', r => { if (r.url().endsWith('/conf/loadOrg')) events.push('load'); });
@@ -215,6 +208,93 @@ test('legacy select config waits for saveCmd', async () => {
     }
     expect(await page.evaluate(() => window.e577Errors)).toEqual([]);
   } finally {
+    await post(root, 'conf/saveCmd', { nginxPath: path.join(E577, 'nginx.conf') });
+    await page.close();
+  }
+});
+
+test('Vue start and stop dialogs remember last choice', async () => {
+  expect(fs.existsSync('/.dockerenv') || process.env.RUNNER_ENVIRONMENT === 'github-hosted').toBe(true);
+  await post(root, 'monitor/addNginxGiudeOver', { nginxExe: 'nginx', nginxDir: '' });
+  const page = await rootCtx.newPage();
+  try {
+    for (const [action, type, choice] of [['start', 'cmdStart', 'startNormal'], ['stop', 'cmdStop', 'pkill nginx']]) {
+      const open = async () => {
+        await page.goto('/adminPage/conf');
+        await page.locator('[data-action="' + action + '"]').click();
+      };
+      const radio = page.locator('.ant-modal input[value="' + choice + '"]');
+      await open();
+      await radio.check();
+      const reply = page.waitForResponse(r => r.url().endsWith('/conf/runCmd'));
+      await page.locator('.ant-modal-footer .ant-btn-primary').click();
+      if (action === 'stop') await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+      const response = await reply;
+      expect(response.request().postDataJSON()).toMatchObject({ type, cmd: choice });
+      expect((await response.json()).success).toBe(true);
+      expect((await post(root, 'conf/getLastCmd', { type })).obj).toBe(choice);
+      await open();
+      await expect(radio).toBeChecked();
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test('Vue replace and reload original still work', async () => {
+  const page = await rootCtx.newPage();
+  try {
+    await page.goto('/adminPage/conf');
+    await page.locator('[data-action="replace"]').click();
+    const refreshed = page.waitForResponse(r => r.url().endsWith('/conf/loadOrg'));
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(page.locator('.ant-message')).toContainText(messages['confStr.replaceSuccess']);
+    expect((await (await refreshed).json()).success).toBe(true);
+    const target = page.locator('.target-main .CodeMirror');
+    await expect.poll(() => target.evaluate(el => el.CodeMirror.getValue())).toBe(fs.readFileSync(path.join(E577, 'nginx.conf'), 'utf8'));
+  } finally {
+    await page.close();
+  }
+});
+
+test('Vue select config waits for saveCmd', async () => {
+  const page = await rootCtx.newPage();
+  const selected = path.join(E577, 'other2.conf');
+  const before = fs.readFileSync(selected, 'utf8');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.goto('/adminPage/conf');
+    await expect(page.locator('[data-action="edit-mode"]')).toBeEnabled();
+    await page.locator('[data-action="pick-nginxPath"]').click();
+    for (const part of E577.split(path.sep).filter(Boolean)) {
+      const row = page.locator('.ant-tree-treenode').filter({ has: page.getByText(part, { exact: true }) });
+      await row.locator('.ant-tree-switcher').click();
+    }
+    await page.getByText('other2.conf', { exact: true }).click();
+    let releaseSave;
+    const gate = new Promise(resolve => { releaseSave = resolve; });
+    const events = [];
+    await page.route('**/conf/saveCmd', async route => {
+      await gate;
+      await route.continue();
+    });
+    page.on('response', r => { if (r.url().endsWith('/conf/saveCmd')) events.push('saved'); });
+    page.on('request', r => { if (r.url().endsWith('/conf/replace')) events.push('replace'); });
+    const save = page.waitForRequest(r => r.url().endsWith('/conf/saveCmd'));
+    await page.locator('.ant-modal .ant-btn-primary').click();
+    await save;
+    await page.locator('[data-action="replace"]').click();
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    expect(events).toEqual([]);
+    const replaced = page.waitForResponse(r => r.url().endsWith('/conf/replace'));
+    releaseSave();
+    expect((await (await replaced).json()).success).toBe(true);
+    expect(events).toEqual(['saved', 'replace']);
+    expect(fs.readFileSync(selected, 'utf8')).not.toBe(before);
+    expect(errors).toEqual([]);
+  } finally {
+    fs.writeFileSync(selected, before);
     await post(root, 'conf/saveCmd', { nginxPath: path.join(E577, 'nginx.conf') });
     await page.close();
   }
@@ -281,7 +361,7 @@ test('changeLang ignores unknown value', async () => {
   const page = await rootCtx.newPage();
   try {
     await page.goto('/adminPage/conf');
-    await expect(page.locator('#nginxPath')).toBeVisible();
+    await expect(page.locator('#app h1')).toBeVisible();
     expect((await (await root.get('/adminPage/i18n')).json()).obj.lang).toBe(originalLang);
   } finally {
     await page.close();
