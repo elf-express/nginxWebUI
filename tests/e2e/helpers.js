@@ -136,6 +136,10 @@ async function startApp() {
   });
 
   // stdout / stderr 都要讀掉:pipe 緩衝區寫滿後 app 寫 log 會被阻塞,請求跟著卡死
+  // E-611: 同時把「本次啟動」的 stdout 存成檔（覆寫），讓測試能讀啟動日誌
+  const stdoutLog = fs.createWriteStream(path.join(TEST_DATA_DIR, 'server-stdout.log'), { flags: 'w' });
+  stdoutLog.on('error', (err) => console.warn(`server-stdout.log write failed: ${err.message}`));
+  serverProcess.stdout.pipe(stdoutLog);
   serverProcess.stdout.on('data', () => {});
   serverProcess.stderr.on('data', () => {});
 
@@ -275,7 +279,26 @@ async function createLimitedAdmin(root, { name, pass }) {
   return id;
 }
 
+async function selectServerFile(page, filePath) {
+  const tree = page.locator('.ant-modal:visible .ant-tree');
+  const parts = filePath.split(path.sep).filter(Boolean);
+  for (const [depth, name] of parts.entries()) {
+    // Ant Tree renders a flat list with one indent unit per ancestor.
+    const indent = depth === 0
+      ? '.ant-tree-indent:empty'
+      : `.ant-tree-indent-unit:nth-child(${depth}):last-child`;
+    const title = page.getByText(name, { exact: true });
+    const row = tree.locator('.ant-tree-treenode').filter({ has: page.locator(indent) }).filter({ has: title });
+    if (depth < parts.length - 1) {
+      await row.locator('.ant-tree-switcher').click();
+    } else {
+      await row.getByText(name, { exact: true }).click();
+    }
+  }
+}
+
 module.exports = {
+  selectServerFile,
   projectVersion,
   loginAs,
   newSessionAs,

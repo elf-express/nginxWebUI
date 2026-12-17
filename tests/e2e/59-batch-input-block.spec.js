@@ -83,8 +83,9 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     context = await browser.newContext();
     page = await context.newPage();
     await login(page);
-    const confPage = await (await page.request.get(baseURL + '/adminPage/conf')).text();
-    originalDecompose = /lay-filter="decompose"[^>]*checked/.test(confPage) ? 'true' : 'false';
+    const conf = await (await page.request.get(baseURL + '/adminPage/conf/pageData')).json();
+    expect(conf.success).toBe(true);
+    originalDecompose = String(conf.obj.decompose);
     expect((await post('/adminPage/conf/decompose', { decompose: 'true' })).success).toBe(true);
   });
 
@@ -171,7 +172,7 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   });
 
   test('http 參數批量輸入同樣把 map 區塊合併成一筆', async () => {
-    await page.goto('/adminPage/http');
+    await page.goto('/adminPage/http?legacy=1');
     await page.waitForSelector('table');
     await page.evaluate(() => showBatchInput());
     await page.locator('#batchInputText').fill("map $http_upgrade $e535_conn {\n    default upgrade;\n    '' close;\n}");
@@ -199,7 +200,7 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   });
 
   test('http 批量輸入大括號不成對時不送出、提示並保留對話框', async () => {
-    await page.goto('/adminPage/http');
+    await page.goto('/adminPage/http?legacy=1');
     await page.waitForSelector('table');
     let posted = 0;
     page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/http/addOver') posted++; });
@@ -218,8 +219,9 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
       { name: '}', value: '' },
     ];
     const httpRowIds = async () => {
-      const html = await (await page.request.get(baseURL + '/adminPage/http')).text();
-      return new Set([...html.matchAll(/del\('([^']+)'\)/g)].map((m) => m[1]));
+      const data = await (await page.request.get(baseURL + '/adminPage/http/pageData')).json();
+      expect(data.success).toBe(true);
+      return new Set([...data.obj.groups.flatMap(g => g.items), ...data.obj.maps].map(row => row.id));
     };
     const before = await httpRowIds();
     for (const row of rows) {

@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { Button, Collapse, CollapsePanel, Switch, Tag } from 'ant-design-vue'
+import PageFrame from '../../shared/components/PageFrame.vue'
+import PlainTable from '../../shared/components/PlainTable.vue'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
+import OrderButtons from '../../shared/components/OrderButtons.vue'
+import { t } from '../../shared/i18n'
+import { legacyUrl } from '../../shared/bootstrap'
+import { isMissingEndpoint } from '../../shared/missingEndpoint'
+import ParamFormModal from './ParamFormModal.vue'
+import GuideModal from './GuideModal.vue'
+import ParamPanelModal from './ParamPanelModal.vue'
+import MapSection from './MapSection.vue'
+import { fetchPageData, HTTP_BASE } from './api'
+import { useHttpRows } from './view'
+import type { HttpItem, HttpPageData } from './types'
+
+const data = ref<HttpPageData>()
+const active = ref<string[]>([])
+const loadError = ref(false)
+const formId = ref<string>()
+const modal = ref<'form' | 'guide' | 'panel' | 'preview'>()
+const { columns, pending, toggle, remove } = useHttpRows(load, () => data.value)
+const httpRow = (row: HttpItem) => ({ 'data-http-id': row.id })
+const refreshing = ref(false)
+let latest = 0
+async function load() {
+  const request = ++latest
+  refreshing.value = true
+  try {
+    const next = await fetchPageData()
+    if (request !== latest) return
+    const known = new Set(data.value?.groups.map((g) => g.groupName))
+    active.value = next.groups
+      .map((g) => g.groupName)
+      .filter((key) => !known.has(key) || active.value.includes(key))
+    data.value = next
+    loadError.value = false
+  } catch (error) {
+    if (request !== latest) return
+    if (isMissingEndpoint(error)) window.location.replace(legacyUrl(window.location))
+    else loadError.value = true
+  } finally {
+    if (request === latest) refreshing.value = false
+  }
+}
+function edit(id?: string) {
+  formId.value = id
+  modal.value = 'form'
+}
+onMounted(load)
+</script>
+<template>
+  <PageFrame title-key="menuStr.http" :load-error="loadError" @reload="load">
+    <template #toolbar>
+      <Button type="primary" data-action="add" @click="edit()">{{ t('httpStr.add') }}</Button>
+      <Button data-action="guide" @click="modal = 'guide'">{{ t('httpStr.guide') }}</Button>
+      <Button
+        data-action="panel"
+        :disabled="!data || refreshing || pending.size > 0"
+        @click="modal = 'panel'"
+        >{{ t('serverStr.httpParm') }}</Button
+      >
+      <Button data-action="preview" @click="modal = 'preview'">{{ t('commonStr.preview') }}</Button>
+    </template>
+    <template v-if="data">
+      <Collapse v-model:activeKey="active">
+        <CollapsePanel v-for="group in data.groups" :key="group.groupName">
+          <template #header>
+            <strong>{{ group.displayName }}</strong>
+            <Tag class="group-count">{{ group.items.length }}</Tag>
+            <Tag v-if="group.moduleNote" class="group-module" color="orange">{{ group.moduleNote }}</Tag>
+            <span class="group-desc">{{ group.description }}</span>
+          </template>
+          <PlainTable
+            :columns="columns"
+            :records="group.items"
+            :custom-row="httpRow"
+            table-layout="fixed"
+            :scroll="{ x: 760 }"
+          >
+            <template #bodyCell="{ column, record }">
+              <span v-if="column.key === 'name'" class="literal">{{ record.name }}</span>
+              <span v-else-if="column.key === 'value'" class="literal">{{ record.value ?? '' }}</span>
+              <Switch
+                v-else-if="column.key === 'status'"
+                :aria-label="t('serverStr.status')"
+                :checked="pending.get(record.id) ?? record.enable"
+                :disabled="pending.has(record.id)"
+                :checked-children="t('commonStr.open')"
+                :un-checked-children="t('commonStr.close')"
+                @change="toggle(record.id, !!$event)"
+              />
+              <div v-else class="actions">
+                <Button size="small" data-action="edit" @click="edit(record.id)">{{
+                  t('commonStr.edit')
+                }}</Button>
+                <Button size="small" data-action="del" danger @click="remove(record.id)">{{
+                  t('commonStr.del')
+                }}</Button>
+                <OrderButtons :id="record.id" :endpoint="HTTP_BASE" :up-count="-1" @moved="load" />
+              </div>
+            </template>
+          </PlainTable>
+        </CollapsePanel>
+      </Collapse>
+      <MapSection :maps="data.maps" @changed="load" />
+      <ParamPanelModal :data="data" :open="modal === 'panel'" @saved="load" @close="modal = undefined" />
+    </template>
+    <ParamFormModal :id="formId" :open="modal === 'form'" @saved="load" @close="modal = undefined" />
+    <GuideModal :open="modal === 'guide'" @saved="load" @close="modal = undefined" />
+    <PreviewModal type="http" :open="modal === 'preview'" @close="modal = undefined" />
+  </PageFrame>
+</template>
+<style scoped>
+.group-count {
+  margin-left: 8px;
+}
+.group-desc {
+  color: #666;
+}
+.literal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+</style>

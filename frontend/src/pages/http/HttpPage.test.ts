@@ -1,0 +1,190 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { message, Modal } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ApiError } from '../../shared/http'
+import * as api from './api'
+import type { HttpPageData } from './types'
+import HttpPage from './HttpPage.vue'
+import ParamPanelModal from './ParamPanelModal.vue'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
+import OrderButtons from '../../shared/components/OrderButtons.vue'
+import { Collapse } from 'ant-design-vue'
+
+vi.mock('./api')
+enableAutoUnmount(afterEach)
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  const getStyle = window.getComputedStyle.bind(window)
+  vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
+  vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+function data(): HttpPageData {
+  return {
+    groups: ['base', 'geoip'].map((groupName) => ({
+      groupName,
+      displayName: groupName,
+      description: 'description',
+      moduleNote: groupName === 'geoip' ? 'module' : null,
+      items: [1, 2].map((i) => ({
+        id: groupName + i,
+        name: '<b>x</b>',
+        value: '<script>window.__x=1</script>',
+        enable: i === 1,
+      })),
+    })),
+    maps: [],
+    lockedGroups: ['base'],
+    mutexGroups: ['geoip'],
+    missingRequiredModules: ['geoip'],
+    isLinux: true,
+  }
+}
+
+async function show() {
+  vi.mocked(api.fetchPageData).mockResolvedValue(data())
+  const w = mount(HttpPage, {
+    global: {
+      stubs: {
+        PreviewModal: true,
+        BlockEditorModal: true,
+        ParamFormModal: true,
+        GuideModal: true,
+        ParamPanelModal: true,
+      },
+    },
+  })
+  await flushPromises()
+  return w
+}
+it('toolbar has four buttons and no batch template blacklist', async () => {
+  const w = await show()
+  expect(w.findAll('.spa-toolbar button').map((b) => b.attributes('data-action'))).toEqual([
+    'add',
+    'guide',
+    'panel',
+    'preview',
+  ])
+  expect(w.text()).not.toMatch(/batchInput|templateStr|delAll|denyAllow/)
+})
+it('groups order title count note desc', async () => {
+  const w = await show()
+  expect(w.findAll('.ant-collapse-header').map((e) => e.text())).toEqual([
+    expect.stringMatching(/base.*2.*description/),
+    expect.stringMatching(/geoip.*2.*module.*description/),
+  ])
+})
+it('all groups expanded and each collapses alone', async () => {
+  const w = await show()
+  expect(w.getComponent(Collapse).props('activeKey')).toEqual(['base', 'geoip'])
+  await w.get('.ant-collapse-header').trigger('click')
+  expect(w.getComponent(Collapse).props('activeKey')).toEqual(['geoip'])
+})
+it('no checkboxes in tables', async () => {
+  expect((await show()).find('table input[type=checkbox]').exists()).toBe(false)
+})
+it('name and value literal', async () => {
+  const row = (await show()).get('tr[data-http-id=base1]')
+  expect(row.text()).toContain('<b>x</b>')
+  expect(row.text()).toContain('<script>window.__x=1</script>')
+  expect(row.find('script').exists()).toBe(false)
+})
+it('param switch sends setEnable', async () => {
+  const w = await show()
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(api.setEnable).toHaveBeenCalledWith('base1', false)
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+})
+it.each([new ApiError('m'), new TypeError()])('param switch failure reverts %s', async (err) => {
+  vi.mocked(api.setEnable).mockRejectedValueOnce(err)
+  const w = await show()
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(w.get('[role=switch]').attributes('aria-checked')).toBe('true')
+  expect(message.error).toHaveBeenCalledWith(err.message || 'commonStr.errorInfo')
+})
+it('switch texts open close', async () => {
+  const w = await show()
+  expect(w.text()).toContain('commonStr.open')
+  expect(w.text()).toContain('commonStr.close')
+})
+it('delete confirm uses commonStr.confirmDel and reloads without page reload', async () => {
+  vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
+  const w = await show()
+  await w.get('[data-action=del]').trigger('click')
+  const confirm = vi.mocked(Modal.confirm).mock.calls[0][0]
+  expect(confirm.content).toBe('commonStr.confirmDel')
+  await confirm.onOk!()
+  expect(api.removeHttp).toHaveBeenCalledWith('base1')
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+})
+it('order buttons use upCount -1', async () => {
+  expect((await show()).getComponent(OrderButtons).props('upCount')).toBe(-1)
+})
+it('preview opens type http', async () => {
+  const w = await show()
+  await w.get('[data-action=preview]').trigger('click')
+  expect(w.getComponent(PreviewModal).props()).toMatchObject({ type: 'http', open: true })
+})
+it('pageData 404 falls back to legacy', async () => {
+  const replace = vi.fn()
+  vi.stubGlobal(
+    'window',
+    Object.create(window, { location: { value: { pathname: '/adminPage/http', search: '', replace } } }),
+  )
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  await show()
+  expect(replace).toHaveBeenCalledWith('/adminPage/http?legacy=1')
+})
+it('pageData 500 shows load error and reload recovers', async () => {
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 500))
+  const w = await show()
+  expect(w.text()).toContain('spaStr.loadFailed')
+  await w.get('.ant-alert button').trigger('click')
+  await flushPromises()
+  expect(w.find('.group-count').exists()).toBe(true)
+})
+it('panel saved reloads pageData', async () => {
+  const w = await show()
+  await w.get('[data-action=panel]').trigger('click')
+  w.getComponent(ParamPanelModal).vm.$emit('saved')
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+})
+
+it.each(['param', 'map'])('keeps %s switch pending until the next snapshot arrives', async (kind) => {
+  const initial = data()
+  initial.maps.push({ id: 'm', header: 'map a b', body: '', enable: true, legacy: false })
+  let refresh!: (page: HttpPageData) => void
+  vi.mocked(api.fetchPageData)
+    .mockResolvedValueOnce(initial)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        refresh = resolve
+      }),
+    )
+  const w = await show()
+  const selector = (kind === 'param' ? '[data-http-id=geoip1]' : '[data-map-id=m]') + ' [role=switch]'
+  const panel = w.get<HTMLButtonElement>('[data-action=panel]')
+  await w.get(selector).trigger('click')
+  await flushPromises()
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+  expect(w.get(selector).attributes('aria-checked')).toBe('false')
+  expect(w.get<HTMLButtonElement>(selector).element.disabled).toBe(true)
+  expect(panel.element.disabled).toBe(true)
+  const next = structuredClone(initial)
+  if (kind === 'param') next.groups[1].items[0].enable = false
+  else next.maps[0].enable = false
+  refresh(next)
+  await flushPromises()
+  expect(w.get(selector).attributes('aria-checked')).toBe('false')
+  expect(w.get<HTMLButtonElement>(selector).element.disabled).toBe(false)
+  expect(panel.element.disabled).toBe(false)
+  await panel.trigger('click')
+  expect(w.getComponent(ParamPanelModal).props('data')).toEqual(next)
+})

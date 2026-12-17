@@ -8,18 +8,9 @@ test.describe('啟用配置頁面 conf 縮進', () => {
 
     // 直接去啟用配置頁面（http 參數已有內容，足以驗證縮進）
     await page.goto('/adminPage/conf');
-    await page.waitForTimeout(2000);
-
-    // 讀取左側 conf 內容
-    const confContent = await page.evaluate(() => {
-      const cms = document.querySelectorAll('.CodeMirror');
-      if (cms.length > 0 && cms[0].CodeMirror) {
-        return cms[0].CodeMirror.getValue();
-      }
-      const ta = document.querySelector('textarea');
-      if (ta) return ta.value;
-      return document.body.innerText;
-    });
+    const editor = page.locator('.generated-main .CodeMirror');
+    await expect(editor).toBeVisible();
+    const confContent = await editor.evaluate(el => el.CodeMirror.getValue());
 
     // conf 應包含 http 塊（http 參數測試已添加了 gzip 等）
     expect(confContent).toContain('http');

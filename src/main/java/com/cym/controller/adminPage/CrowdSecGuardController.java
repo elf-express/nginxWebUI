@@ -142,7 +142,7 @@ public class CrowdSecGuardController extends BaseController {
 		Path log = Path.of(homeConfig.home, "log", "access.log");
 		BlockedRequestLogReader.Result r = readBlocked(log, filter, Instant.now().minusSeconds(span * 60L));
 		Map<String, Object> obj = new LinkedHashMap<>();
-		obj.put("rows", blockedRows(r.rows(), httpServers, ip -> geoLookup.country(ip).code()));
+		obj.put("rows", blockedRows(r.rows(), httpServers, requestCountry(geoLookup::country)));
 		obj.put("hostSupported", r.hostSupported());
 		obj.put("coverFrom", r.coverFrom() == null ? null : r.coverFrom().toEpochMilli());
 		obj.put("coverTo", r.coverTo() == null ? null : r.coverTo().toEpochMilli());
@@ -217,7 +217,7 @@ public class CrowdSecGuardController extends BaseController {
 		try {
 			JSONArray all = bansOf(community);
 			Map<String, Long> created = community ? Map.of() : createdTimes();
-			return renderSuccess(bansPage(all, created, q, curr, size, community, ip -> geoLookup.country(ip).code()));
+			return renderSuccess(bansPage(all, created, q, curr, size, community, requestCountry(geoLookup::country)));
 		} catch (CrowdSecClient.LapiUnavailableException e) {
 			logger.warn("crowdsec bans unreachable: {}", e.getMessage());
 			return renderError(m.get("crowdsecStr.statusUnreachable"));
@@ -408,5 +408,22 @@ public class CrowdSecGuardController extends BaseController {
 			return renderError(m.get("crowdsecGuardStr.invalidIp"));
 		}
 		return renderSuccess(crowdSecWhitelistService.whitelist(ip, getAdmin().getName()));
+	}
+
+	static Function<String, String> requestCountry(Function<String, GeoLookup.Country> countryOf) {
+		// 逐列處理時只在本次請求內略過不可用的資料庫。查無記錄不影響下一列。
+		return new Function<>() {
+			private boolean unavailable;
+
+			@Override
+			public String apply(String ip) {
+				if (unavailable || !IpMatch.isSingleIp(ip)) {
+					return null;
+				}
+				GeoLookup.Country result = countryOf.apply(ip);
+				unavailable = !result.available();
+				return unavailable ? null : result.code();
+			}
+		};
 	}
 }

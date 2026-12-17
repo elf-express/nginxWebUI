@@ -872,8 +872,9 @@ test.describe('Vue remote management', () => {
     const a = await node(page);
     const content = 'worker_processes 1;<b>x</b>';
     a.set(endpoint + '/readContent', (_, res) => res.end(content));
-    await page.goto('/adminPage/conf');
-    const original = await page.locator('#nginxPath').inputValue();
+    const conf = await (await page.request.get('/adminPage/conf/pageData')).json();
+    expect(conf.success).toBe(true);
+    const original = conf.obj.nginxPath;
     // saveCmd only restores an existing file. Fail before changing settings otherwise.
     expect(fs.statSync(original).isFile()).toBe(true);
     const dir = fs.mkdtempSync(path.join(TEST_DATA_DIR, 'e548-'));
