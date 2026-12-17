@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { Button } from 'ant-design-vue'
 import { DeleteOutlined } from '@ant-design/icons-vue'
+import DiffModal from '../../shared/components/DiffModal.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PagedTable from '../../shared/components/PagedTable.vue'
 import { confirmAction } from '../../shared/confirm'
@@ -9,7 +10,6 @@ import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
 import { notifyError } from '../../shared/notify'
 import { clearAll, fetchDetail, fetchPage } from './api'
-import DiffModal from './DiffModal.vue'
 
 const columns = [
   { title: t('operateLogStr.userName'), dataIndex: 'adminName' },
@@ -61,6 +61,8 @@ function clear() {
       open
       :before="detail.beforeConf"
       :after="detail.afterConf"
+      :base-text-name="t('operateLogStr.base')"
+      :new-text-name="t('operateLogStr.next')"
       @close="detail = undefined"
     />
   </PageFrame>
