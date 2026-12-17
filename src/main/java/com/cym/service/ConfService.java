@@ -2051,21 +2051,24 @@ public class ConfService {
 	}
 
 	public void setAsycPack(AsycPack asycPack) {
+		String segment = "basicList";
 		try {
-
 			if (asycPack.getBasicList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Basic.class);
 				sqlHelper.insertAll(asycPack.getBasicList());
 			}
 
+			segment = "httpList";
 			if (asycPack.getHttpList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Http.class);
 				sqlHelper.insertAll(HttpService.filterImportedMaps(asycPack.getHttpList()));
 			}
 
+			segment = "serverList";
 			if (asycPack.getServerList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Server.class);
 				sqlHelper.insertAll(asycPack.getServerList());
+				segment = "locationList";
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Location.class);
 				sqlHelper.insertAll(asycPack.getLocationList());
 
@@ -2085,30 +2088,37 @@ public class ConfService {
 				}
 			}
 
+			segment = "upstreamList";
 			if (asycPack.getUpstreamList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Upstream.class);
 				sqlHelper.insertAll(asycPack.getUpstreamList());
+				segment = "upstreamServerList";
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), UpstreamServer.class);
 				sqlHelper.insertAll(asycPack.getUpstreamServerList());
 			}
 
+			segment = "streamList";
 			if (asycPack.getStreamList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Stream.class);
 				sqlHelper.insertAll(asycPack.getStreamList());
 			}
 
+			segment = "templateList";
 			if (asycPack.getTemplateList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Template.class);
 				sqlHelper.insertAll(asycPack.getTemplateList());
+				segment = "paramList";
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Param.class);
 				sqlHelper.insertAll(asycPack.getParamList());
 			}
 
+			segment = "denyAllowList";
 			if (asycPack.getDenyAllowList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), DenyAllow.class);
 				sqlHelper.insertAll(asycPack.getDenyAllowList());
 			}
 
+			segment = "passwordList";
 			if (asycPack.getPasswordList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Password.class);
 				sqlHelper.insertAll(asycPack.getPasswordList());
@@ -2121,23 +2131,28 @@ public class ConfService {
 			}
 
 			// 导入证书
+			segment = "certList";
 			if (asycPack.getCertList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Cert.class);
 				sqlHelper.insertAll(asycPack.getCertList());
 			}
+			segment = "certCodeList";
 			if (asycPack.getCertCodeList() != null) {
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), CertCode.class);
 				sqlHelper.insertAll(asycPack.getCertCodeList());
 			}
+			segment = "acmeZip";
 			if (asycPack.getAcmeZip() != null) {
 				certService.writeAcmeZipBase64(asycPack.getAcmeZip());
 			}
+			segment = "certZip";
 			if (asycPack.getCertZip() != null) {
 				certService.writeCertZipBase64(asycPack.getCertZip());
 			}
 
 		} catch (Exception e) {
-			logger.error(e.getMessage(), e);
+			logger.error("setAsycPack failed at {}", segment, e);
+			throw new AsycPackWriteException(segment, e);
 		}
 
 	}

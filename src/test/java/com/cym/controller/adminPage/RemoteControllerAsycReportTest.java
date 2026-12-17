@@ -19,6 +19,8 @@ import com.cym.ext.AsycPack;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.model.UpstreamServer;
+import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -41,6 +43,8 @@ class RemoteControllerAsycReportTest {
 	private HttpServer online, failing;
 	private Remote a, b, c;
 	private int localWrites;
+	private AsycPack source = new AsycPack();
+	private AsycPackWriteException localFailure;
 	private Runnable onReadSource = () -> {};
 	private volatile int status = 500;
 	private volatile String body = "{\"success\":true}";
@@ -59,16 +63,17 @@ class RemoteControllerAsycReportTest {
 		});
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		ReflectUtil.setFieldValue(controller, "confService", new ConfService() {
-			// A fixed local source avoids needing a database-backed ConfService.
+			// An in-memory local source avoids needing a database-backed ConfService.
 			@Override
 			public AsycPack getAsycPack(String[] data) {
 				onReadSource.run();
-				return new AsycPack();
+				return source;
 			}
 
 			@Override
 			public void setAsycPack(AsycPack pack) {
 				localWrites++;
+				if (localFailure != null) throw localFailure;
 			}
 		});
 		Admin admin = new Admin();
@@ -204,9 +209,69 @@ class RemoteControllerAsycReportTest {
 	}
 
 	@Test
-	void localTargetAlwaysSucceeds() {
+	void localTargetSucceedsWithValidPack() {
 		assertTrue(sync("local", "本地").isSuccess());
 		assertEquals(2, localWrites);
+	}
+
+	@Test
+	void localRejectionDoesNotWrite() {
+		UpstreamServer server = new UpstreamServer();
+		server.setServer("api");
+		server.setPort(0);
+		source.setUpstreamList(List.of());
+		source.setUpstreamServerList(List.of(server));
+		JsonResult<?> result = sync("local");
+		assertTrue(failed(result).isEmpty());
+		assertEquals("Sync to local failed: Invalid upstream data. The whole package was rejected and nothing was written: "
+				+ "upstreamServerList item 1, field port", result.getMsg());
+		assertEquals(0, localWrites);
+	}
+
+	private String localError() {
+		localFailure = new AsycPackWriteException("streamList", new RuntimeException());
+		return "Sync to local failed: " + messages.get("exportStr.packWriteFail").replace("{0}", "streamList");
+	}
+
+	@Test
+	void localWriteFailureDoesNotStopRemotePush() {
+		String expected = localError();
+		JsonResult<?> result = sync("local", a.getId());
+		assertEquals(1, pushes.get());
+		assertTrue(failed(result).isEmpty());
+		assertEquals(expected, result.getMsg());
+	}
+
+	@Test
+	void combinesLocalAndRemoteFailuresInOrder() {
+		String expected = localError() + " " + messages.get("remoteStr.asycPartialFail").replace("{0}", c.getIp() + ":" + c.getPort());
+		JsonResult<?> result = sync("local", a.getId(), c.getId());
+		assertEquals(1, pushes.get());
+		assertEquals(List.of(c.getId()), failed(result).stream().map(row -> row.get("id")).toList());
+		assertEquals(expected, result.getMsg());
+	}
+
+	private void assertReason(int code, String json, String suffix) {
+		status = code;
+		body = json;
+		JsonResult<?> result = sync(b.getId());
+		assertEquals(Set.of("id", "ip", "port", "descr"), failed(result).get(0).keySet());
+		assertEquals(messages.get("remoteStr.asycPartialFail").replace("{0}", b.getIp() + ":" + b.getPort() + suffix), result.getMsg());
+	}
+
+	@Test
+	void escapesRemoteReasonOnceAndPreservesFailedShape() {
+		assertReason(200, "{\"success\":false,\"msg\":\"<b>why</b>\"}", " (&lt;b&gt;why&lt;/b&gt;)");
+		assertReason(500, "{\"success\":false,\"msg\":\"hidden\"}", "");
+		assertReason(200, "{\"success\":false,\"msg\":5}", "");
+		assertReason(200, "{\"success\":false,\"msg\":\"\"}", "");
+	}
+
+	@Test
+	void truncatesToCodePointsBeforeEscaping() {
+		String prefix = "a".repeat(199);
+		assertReason(200, "{\"success\":false,\"msg\":\"" + prefix + "😀" + "b".repeat(100) + "\"}", " (" + prefix + "😀)");
+		assertReason(200, "{\"success\":false,\"msg\":\"" + prefix + "&\"}", " (" + prefix + "&amp;)");
 	}
 
 	@Test
