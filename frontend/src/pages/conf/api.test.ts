@@ -1,0 +1,48 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import * as api from './api'
+
+function respond(obj?: unknown, success = true) {
+  return vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success, obj, msg: 'oldest' })))
+}
+afterEach(() => vi.unstubAllGlobals())
+
+it('saveCmd sends three fields as strings', async () => {
+  respond({})
+  const paths = { nginxPath: '/tmp/nginx.conf', nginxExe: 'nginx', nginxDir: '' }
+  await api.saveCmd(paths)
+  const [url, init] = vi.mocked(fetch).mock.calls[0]
+  expect(url).toBe('/adminPage/conf/saveCmd')
+  expect(init?.method).toBe('POST')
+  expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual(paths)
+})
+it('fetchBakContent undefined when obj missing', async () => {
+  respond()
+  expect(await api.fetchBakContent('a')).toBeUndefined()
+  expect(fetch).toHaveBeenCalledWith('/adminPage/bak/content?id=a', expect.objectContaining({ method: 'GET' }))
+})
+it('fetchBakCompare rejects with backend msg', async () => {
+  respond(undefined, false)
+  await expect(api.fetchBakCompare('a')).rejects.toThrow('oldest')
+})
+it('uses the conf and backup endpoints', async () => {
+  respond({})
+  await api.fetchPageData()
+  await api.loadOrg('nginx.conf')
+  await api.fetchBakPage({ curr: 2, limit: 10 })
+  await api.restoreBak('a')
+  await api.removeBak('a')
+  await api.clearBaks()
+  expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.method, init?.body?.toString()])).toEqual([
+    ['/adminPage/conf/pageData', 'GET', undefined],
+    ['/adminPage/conf/loadOrg', 'POST', 'nginxPath=nginx.conf'],
+    ['/adminPage/bak/pageData?curr=2&limit=10', 'GET', undefined],
+    ['/adminPage/bak/replace', 'POST', 'id=a'],
+    ['/adminPage/bak/del', 'POST', 'id=a'],
+    ['/adminPage/bak/delAll', 'POST', ''],
+  ])
+})
+
+it('rejects an empty HTTP response when fetching content', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('')))
+  await expect(api.fetchBakContent('a')).rejects.toThrow()
+})

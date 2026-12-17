@@ -1,0 +1,31 @@
+export interface ConfPaths {
+  nginxPath: string
+  nginxExe: string
+  nginxDir: string
+}
+
+export interface ConfPageData extends ConfPaths {
+  decompose: boolean
+  tmp: string
+}
+
+export interface ConfFile {
+  name: string
+  conf: string
+}
+
+export interface ConfExt {
+  conf: string
+  fileList: ConfFile[]
+}
+
+export type SaveCmdResult = Partial<ConfPaths>
+
+export interface BakRow {
+  id: string
+  time: string
+}
+
+export interface BakDetail extends BakRow {
+  content: string
+}
