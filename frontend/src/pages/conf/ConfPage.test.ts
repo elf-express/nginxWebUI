@@ -4,6 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
 import ConfPage from './ConfPage.vue'
+import GeneratedPanel from './GeneratedPanel.vue'
+import DiffModal from '../../shared/components/DiffModal.vue'
+import { confirmAction } from '../../shared/confirm'
+vi.mock('../../shared/confirm')
 import BackupDialog from './BackupDialog.vue'
 import * as api from './api'
 
@@ -13,6 +17,8 @@ const paths = { nginxPath: '/tmp/nginx.conf', nginxExe: 'nginx', nginxDir: '/etc
 const data = { ...paths, decompose: true, tmp: '/temp/nginx.conf' }
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(api.loadConf).mockResolvedValue({ status: '', success: true, obj: { conf: 'generated', fileList: [{ name: 'left', conf: 'original' }] } })
+  vi.mocked(confirmAction).mockImplementation((_key, ok) => { void ok() })
   vi.mocked(api.fetchPageData).mockResolvedValue(data)
   vi.mocked(api.loadOrg).mockResolvedValue({ status: '', success: true, obj: { conf: 'first', fileList: [] } })
   vi.mocked(api.saveCmd).mockImplementation(async p => p)
@@ -22,15 +28,78 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 async function show() {
-  const w = mount(ConfPage, { global: { stubs: { BackupDialog: true, ServerFilePicker: true, CodeEditor: true } } })
+  const w = mount(ConfPage, { global: { stubs: { DiffModal: true, BackupDialog: true, ServerFilePicker: true, CodeEditor: true } } })
   await flushPromises()
   return w
 }
-it('h1 and only backup button', async () => {
+it('toolbar order before backup', async () => {
   const w = await show()
   expect(w.get('h1').text()).toBe('menuStr.conf')
-  expect(w.findAll('.spa-toolbar button').map(el => el.text())).toEqual(['bakStr.bakFile'])
-  expect(w.text()).not.toMatch(/confStr\.(compare|verifyFile|replaceFile|reload|editMode)/)
+  expect(w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action')))
+    .toEqual(['compare', 'edit-mode', 'bak-open'])
+})
+it('left loaded from loadConf', async () => {
+  expect((await show()).getComponent(GeneratedPanel).props('main')).toBe('generated')
+})
+it('decompose switch posts and reloads both sides', async () => {
+  const w = await show()
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(api.setDecompose).toHaveBeenCalledExactlyOnceWith(false)
+  expect(api.loadConf).toHaveBeenCalledTimes(2)
+  expect(api.loadOrg).toHaveBeenCalledTimes(2)
+})
+it('decompose failure reverts', async () => {
+  vi.mocked(api.setDecompose).mockRejectedValue(new Error())
+  const w = await show()
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(w.get('[role=switch]').attributes('aria-checked')).toBe('true')
+  expect(message.error).toHaveBeenCalled()
+})
+it('decompose blocked in edit mode', async () => {
+  vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+  const w = await show()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(api.setDecompose).not.toHaveBeenCalled()
+  expect(w.get('[role=switch]').attributes('aria-checked')).toBe('true')
+  expect(message.warning).toHaveBeenCalledWith('confStr.exitEditConfirm')
+})
+it('enter edit copies target by file name', async () => {
+  vi.mocked(api.loadOrg).mockResolvedValue({ status: '', success: true, obj: { conf: 'disk', fileList: [
+    { name: 'extra', conf: 'skip' }, { name: 'left', conf: 'match' },
+  ] } })
+  const w = await show()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  await flushPromises()
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ editMode: true, main: 'disk', subs: [{ name: 'left', conf: 'match' }] })
+})
+it('exit edit reloads generated', async () => {
+  const w = await show()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  await w.get('[data-action=exit-edit]').trigger('click')
+  await flushPromises()
+  expect(api.loadConf).toHaveBeenCalledTimes(2)
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ editMode: false, main: 'generated' })
+})
+it('edit confirm cancel keeps state', async () => {
+  vi.mocked(confirmAction).mockImplementation(() => {})
+  const w = await show()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ editMode: false, main: 'generated' })
+})
+it('compare flushes then opens diff without other request', async () => {
+  const w = await show()
+  await w.get('#conf-nginxDir').setValue('/pending')
+  await w.get('[data-action=compare]').trigger('click')
+  await flushPromises()
+  expect(api.saveCmd).toHaveBeenCalledExactlyOnceWith({ ...paths, nginxDir: '/pending' })
+  expect(api.loadConf).toHaveBeenCalledTimes(1)
+  expect(api.loadOrg).toHaveBeenCalledTimes(1)
+  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'first', after: 'generated',
+    baseTextName: 'confStr.target', newTextName: 'confStr.build' })
 })
 it('fields filled from pageData', async () => {
   const w = await show()
@@ -147,4 +216,63 @@ it.each(['server', 'network'])('clears old target when the selected target canno
   picker.vm.$emit('select', '/unreadable')
   await flushPromises()
   expect(target.props('ext')).toBeNull()
+})
+
+it('enter edit waits for the target and generated document, including after exit', async () => {
+  let finish!: () => void
+  vi.mocked(api.loadOrg).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ status: '', success: true, obj: { conf: 'disk', fileList: [] } })
+  }))
+  const w = await show()
+  expect(w.get('[data-action=edit-mode]').attributes('disabled')).toBeDefined()
+  finish()
+  await flushPromises()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  vi.mocked(api.loadConf).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ status: '', success: true, obj: { conf: 'regenerated', fileList: [] } })
+  }))
+  await w.get('[data-action=exit-edit]').trigger('click')
+  await flushPromises()
+  expect(w.get('[data-action=edit-mode]').attributes('disabled')).toBeDefined()
+  finish()
+  await flushPromises()
+  expect(w.get('[data-action=edit-mode]').attributes('disabled')).toBeUndefined()
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('regenerated')
+})
+it('cannot copy an unavailable target over generated content', async () => {
+  vi.mocked(api.loadOrg).mockRejectedValue(new Error())
+  const w = await show()
+  expect(w.get('[data-action=edit-mode]').attributes('disabled')).toBeDefined()
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
+})
+
+it('ignores a late exit response after the decompose reload and subsequent edit', async () => {
+  const w = await show()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  let finish!: () => void
+  vi.mocked(api.loadConf).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ status: '', success: true, obj: { conf: 'outdated', fileList: [] } })
+  }))
+  await w.get('[data-action=exit-edit]').trigger('click')
+  await flushPromises()
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  await w.get('[data-action=edit-mode]').trigger('click')
+  finish()
+  await flushPromises()
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ main: 'first', editMode: true })
+})
+
+it('makes both generated editors unavailable while loading a replacement document', async () => {
+  const w = await show()
+  let finish!: () => void
+  vi.mocked(api.loadConf).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ status: '', success: true, obj: { conf: 'new main', fileList: [{ name: 'new', conf: 'new sub' }] } })
+  }))
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  expect(w.findComponent(GeneratedPanel).exists()).toBe(false)
+  finish()
+  await flushPromises()
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ main: 'new main', subs: [{ name: 'new', conf: 'new sub' }] })
 })

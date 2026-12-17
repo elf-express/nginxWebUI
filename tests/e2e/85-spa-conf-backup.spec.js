@@ -383,7 +383,7 @@ test('target sub files collapse and expand', async ({ page }) => {
     await page.goto(spa);
     const fixtureFiles = page.locator('.target-subs [data-sub-name^="upstreams.e600_sub_"]');
     await expect(fixtureFiles.locator('.sub-title')).toHaveCount(3);
-    const sub = key => page.locator('[data-sub-name="' + filenames[key] + '"]');
+    const sub = key => page.locator('.target-subs [data-sub-name="' + filenames[key] + '"]');
     for (const name of ['a', 'b', 'c']) {
       await expect(sub(name).locator('button')).toContainText(filenames[name]);
       await expect(sub(name).locator('button')).toHaveAttribute('aria-expanded', 'false');

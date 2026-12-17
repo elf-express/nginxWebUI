@@ -40,3 +40,11 @@ export function removeBak(id: string) {
 export function clearBaks() {
   return post(BAK_BASE + '/delAll')
 }
+
+export function loadConf() {
+  return postRaw<JsonResult<ConfExt>>(CONF_BASE + '/loadConf')
+}
+
+export async function setDecompose(on: boolean): Promise<void> {
+  await post(CONF_BASE + '/decompose', { decompose: String(on) })
+}

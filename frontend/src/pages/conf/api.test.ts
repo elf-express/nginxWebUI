@@ -46,3 +46,13 @@ it('rejects an empty HTTP response when fetching content', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('')))
   await expect(api.fetchBakContent('a')).rejects.toThrow()
 })
+
+it('loadConf preserves the envelope and setDecompose posts a string', async () => {
+  respond({ conf: 'generated', fileList: [] })
+  expect(await api.loadConf()).toMatchObject({ success: true, obj: { conf: 'generated' } })
+  await api.setDecompose(true)
+  await api.setDecompose(false)
+  expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.body?.toString()])).toEqual([
+    ['/adminPage/conf/loadConf', ''], ['/adminPage/conf/decompose', 'decompose=true'], ['/adminPage/conf/decompose', 'decompose=false'],
+  ])
+})

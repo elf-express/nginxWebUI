@@ -29,3 +29,10 @@ export interface BakRow {
 export interface BakDetail extends BakRow {
   content: string
 }
+
+export interface ConfJson {
+  nginxPath: string
+  nginxContent: string
+  subContent: string[]
+  subName: string[]
+}
