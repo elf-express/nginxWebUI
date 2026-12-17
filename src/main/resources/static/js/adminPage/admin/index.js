@@ -168,8 +168,8 @@ function changePass(id) {
 		success: function(data) {
 			if (data.success) {
 				var admin = data.obj.admin;
-				$("#pass").val(admin.pass);
-				$("#adminName").html(admin.name);
+				$("#pass").val('');
+				$("#adminName").text(admin.name);
 				$("#auth").val(admin.auth + "");
 
 				form.render();
@@ -290,19 +290,49 @@ function readme() {
 	window.open(ctx + "/img/readme.pdf");
 }
 
-function qr(name, key) {
-	$("#qrImg").attr("src", ctx + "/adminPage/admin/qr?url=" + encodeURIComponent(`otpauth://totp/${name}?secret=${key}&issuer=nginxWebUI`));
+// 每次開二維碼加 1；回應時不是最新一次就丟掉，避免逆序到達的舊回應覆寫畫面
+var qrSeq = 0;
 
-	layer.open({
-		type: 1,
-		title: adminStr.qr,
-		area: ['350px', '390px'], // 宽高
-		content: $('#qrDiv')
+function qr(id) {
+	var seq = ++qrSeq;
+	$.ajax({
+		type: 'POST',
+		url: ctx + '/adminPage/admin/totpSecret',
+		data: {
+			id: id
+		},
+		dataType: 'json',
+		success: function(data) {
+			if (seq !== qrSeq) {
+				return;
+			}
+			if (data.success) {
+				$("#qrImg").attr("src", data.obj.qr);
+				$("#qrKey").text(data.obj.key);
+				layer.open({
+					type: 1,
+					title: adminStr.qr,
+					area: ['350px', '390px'], // 宽高
+					content: $('#qrDiv'),
+					end: function() {
+						$("#qrImg").attr("src", "");
+						$("#qrKey").text("");
+					}
+				});
+			} else {
+				layer.msg(data.msg);
+			}
+		},
+		error: function() {
+			if (seq === qrSeq) {
+				layer.alert(commonStr.errorInfo);
+			}
+		}
 	});
 }
 
-function test(key) {
-	$("#key").val(key);
+function test(id) {
+	$("#totpId").val(id);
 
 	codeIndex = layer.open({
 		type: 1,
@@ -317,7 +347,7 @@ function testOver() {
 		type: 'POST',
 		url: ctx + '/adminPage/admin/testAuth',
 		data: {
-			key: $("#key").val(),
+			id: $("#totpId").val(),
 			code: $("#codeInput").val()
 		},
 		dataType: 'json',
