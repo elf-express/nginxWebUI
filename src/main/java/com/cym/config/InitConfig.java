@@ -489,6 +489,9 @@ public class InitConfig {
 			nginxDocService.loadFromClasspath();
 		}
 
+		// E-611: read-only startup scan of stored upstream rows (logs only, never blocks startup)
+		UpstreamDataScan.report(sqlHelper, logger);
+
 		// 展示logo
 		showLogo();
 	}
