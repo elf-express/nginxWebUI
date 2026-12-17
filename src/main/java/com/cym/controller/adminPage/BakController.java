@@ -1,8 +1,13 @@
 package com.cym.controller.adminPage;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,11 +16,14 @@ import java.util.Map;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 
+import com.cym.model.Admin;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
 import com.cym.service.BakService;
+import com.cym.service.OperateLogService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
@@ -32,6 +40,8 @@ public class BakController extends BaseController {
 	SettingService settingService;
 	@Inject
 	BakService bakService;
+	@Inject
+	OperateLogService operateLogService;
 
 	@Mapping("pageData")
 	public JsonResult pageData(Page page) {
@@ -96,32 +106,91 @@ public class BakController extends BaseController {
 			if (nginxPath == null || FileUtil.isDirectory(nginxPath)) {
 				return renderError(m.get("confStr.nginxPathInvalid"));
 			}
-			File pathFile = new File(nginxPath);
+			File pathFile = new File(nginxPath).getAbsoluteFile();
 			List<BakSub> subList = bakService.getSubList(bak.getId());
 			for (BakSub sub : subList) {
 				if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
 					return renderError(m.get("confStr.subNameInvalid"));
 				}
 			}
-			// 写入主文件
-			FileUtil.writeString(bak.getContent(), pathFile, StandardCharsets.UTF_8);
+			File confd = new File(pathFile.getParentFile(), "conf.d");
+			if (!confdBackupable(confd)) {
+				return renderError(m.get("bakStr.restoreConfdUnsupported"));
+			}
 
-			// 写入子文件
-			String confd = pathFile.getParent() + File.separator + "conf.d" + File.separator;
-			FileUtil.del(confd);
-			FileUtil.mkdir(confd);
-
-			for (BakSub bakSub : subList) {
-				FileUtil.writeString(bakSub.getContent(), confd + bakSub.getName(), StandardCharsets.UTF_8);
+			String before;
+			try {
+				before = Files.readString(pathFile.toPath());
+				List<String[]> subs = new ArrayList<>();
+				if (!Files.notExists(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+					File[] files = confd.listFiles();
+					if (files == null) {
+						return renderError(m.get("commonStr.errorInfo"));
+					}
+					Arrays.sort(files, Comparator.comparing(File::getName));
+					for (File file : files) {
+						subs.add(new String[]{file.getName(), Files.readString(file.toPath())});
+					}
+				}
+				bakService.saveSnapshot(before, subs);
+				// 寫檔失敗時保留剛才的現況備份，供管理員復原。
+				writeRestore(pathFile, bak, subList);
+			} catch (IOException | RuntimeException ex) {
+				return renderError(m.get("commonStr.errorInfo"));
+			}
+			if (operateLogService != null) {
+				String adminName = restoreAdminName();
+				if (StrUtil.isNotBlank(adminName)) {
+					operateLogService.addLog(before, bak.getContent(), adminName);
+				}
 			}
 			return renderSuccess();
 		} else {
 			return renderError(m.get("bakStr.pathNotice"));
 		}
-
 	}
 
-	
+	static boolean confdBackupable(File confd) {
+		if (Files.notExists(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+			return true;
+		}
+		if (Files.isSymbolicLink(confd.toPath()) || !Files.isDirectory(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+			return false;
+		}
+		File[] files = confd.listFiles();
+		if (files == null) {
+			return false;
+		}
+		for (File file : files) {
+			if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+					|| !NginxPathGuard.isConfdChild(confd.getParent(), file.getName())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void writeRestore(File pathFile, Bak bak, List<BakSub> subList) {
+		FileUtil.writeString(bak.getContent(), pathFile, StandardCharsets.UTF_8);
+		File confd = new File(pathFile.getParentFile(), "conf.d");
+		FileUtil.del(confd);
+		FileUtil.mkdir(confd);
+		for (BakSub sub : subList) {
+			FileUtil.writeString(sub.getContent(), new File(confd, sub.getName()), StandardCharsets.UTF_8);
+		}
+	}
+
+	private String restoreAdminName() {
+		Context ctx = Context.current();
+		if (ctx == null) {
+			return null;
+		}
+		if (ctx.session("admin") instanceof Admin admin && StrUtil.isNotBlank(admin.getName())) {
+			return admin.getName();
+		}
+		return ctx.param("adminName");
+	}
+
 	@Mapping("del")
 	public JsonResult del(String id) {
 		bakService.del(id);

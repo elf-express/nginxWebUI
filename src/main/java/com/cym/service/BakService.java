@@ -1,5 +1,7 @@
 package com.cym.service;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 import org.noear.solon.annotation.Component;
@@ -24,6 +26,28 @@ public class BakService {
 
 	public List<BakSub> getSubList(String id) {
 		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq(BakSub::getBakId, id), BakSub.class);
+	}
+
+	public String saveSnapshot(String mainContent, List<String[]> subs) {
+		Bak bak = new Bak();
+		bak.setTime(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+		bak.setContent(mainContent);
+		try {
+			sqlHelper.insert(bak);
+			for (String[] file : subs) {
+				BakSub sub = new BakSub();
+				sub.setBakId(bak.getId());
+				sub.setName(file[0]);
+				sub.setContent(file[1]);
+				sqlHelper.insert(sub);
+			}
+			return bak.getId();
+		} catch (RuntimeException ex) {
+			if (bak.getId() != null) {
+				del(bak.getId());
+			}
+			throw ex;
+		}
 	}
 
 	public void del(String id) {
