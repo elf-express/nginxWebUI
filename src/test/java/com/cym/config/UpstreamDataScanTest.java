@@ -157,15 +157,24 @@ class UpstreamDataScanTest {
 				"Invalid upstream data: upstream null server \"10.0.0.1\":80 (id=s5) field status" + TAIL);
 	}
 
-	/** Captures the fully formatted text of every call. */
+	private static final java.util.Set<String> LEVELS = java.util.Set.of("trace", "debug", "info", "warn", "error");
+
+	/** Captures the fully formatted text of every trace/debug/info/warn/error call. */
 	private static Logger capture(List<String> out) {
 		return (Logger) java.lang.reflect.Proxy.newProxyInstance(Logger.class.getClassLoader(),
 				new Class<?>[] { Logger.class }, (proxy, method, args) -> {
 					String level = method.getName();
-					if (("warn".equals(level) || "info".equals(level)) && args != null && args[0] instanceof String pattern) {
-						Object[] params = args.length > 1 && args[1] instanceof Object[] arr ? arr
-								: java.util.Arrays.copyOfRange(args, 1, args.length);
-						out.add(level + ": " + MessageFormatter.arrayFormat(pattern, params).getMessage());
+					if (LEVELS.contains(level) && args != null) {
+						int i = args[0] instanceof org.slf4j.Marker ? 1 : 0;
+						if (args[i] instanceof String pattern) {
+							Object[] params = args.length > i + 1 && args[i + 1] instanceof Object[] arr ? arr
+									: java.util.Arrays.copyOfRange(args, i + 1, args.length);
+							out.add(level + ": " + MessageFormatter.arrayFormat(pattern, params).getMessage());
+						}
+						return null;
+					}
+					if (method.getReturnType() == boolean.class) {
+						return level.startsWith("is") && level.endsWith("Enabled");
 					}
 					return null;
 				});
@@ -211,6 +220,31 @@ class UpstreamDataScanTest {
 		assertTrue(lines.get(0).contains(JSONUtil.quote("a\nb")));
 		assertTrue(lines.get(0).contains("id=" + JSONUtil.quote("u\n9")));
 		assertEquals("a\nb", weird.getName());
+		assertEquals(before, snapshot(other));
+		assertEquals(0, other.writes);
+	}
+
+	@Test
+	void quotesCarriageReturnAndLineSeparator() {
+		CountingSqlHelper other = new CountingSqlHelper();
+		Upstream cr = upstream("c1", "c\rd", 0);
+		// proxyType is valid so the scan reaches normalize() before it fails on the name.
+		cr.setDescr("p\u2028q");
+		Upstream ls = upstream("l1", "e\u2028f", 0);
+		other.insertOrUpdate(cr);
+		other.insertOrUpdate(ls);
+		other.writes = 0;
+		List<Map<String, Object>> before = snapshot(other);
+
+		List<String> lines = UpstreamDataScan.run(other);
+
+		assertEquals(2, lines.size());
+		for (String line : lines) {
+			assertFalse(line.contains("\r"));
+			assertFalse(line.contains("\u2028"));
+		}
+		assertTrue(lines.stream().anyMatch(l -> l.contains(JSONUtil.quote("c\rd"))));
+		assertTrue(lines.stream().anyMatch(l -> l.contains(JSONUtil.quote("e\u2028f"))));
 		assertEquals(before, snapshot(other));
 		assertEquals(0, other.writes);
 	}
