@@ -5,6 +5,9 @@ import { ApiError } from '../../shared/http'
 import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
 import ConfPage from './ConfPage.vue'
 import GeneratedPanel from './GeneratedPanel.vue'
+import ResultDialog from './ResultDialog.vue'
+import ConnectivityModal from './ConnectivityModal.vue'
+import { FIX_EVENT } from '../../shell/ai/bridge'
 import DiffModal from '../../shared/components/DiffModal.vue'
 import { confirmAction } from '../../shared/confirm'
 vi.mock('../../shared/confirm')
@@ -28,7 +31,7 @@ beforeEach(() => {
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 async function show() {
-  const w = mount(ConfPage, { global: { stubs: { DiffModal: true, BackupDialog: true, ServerFilePicker: true, CodeEditor: true } } })
+  const w = mount(ConfPage, { global: { stubs: { DiffModal: true, ResultDialog: true, ConnectivityModal: true, BackupDialog: true, ServerFilePicker: true, CodeEditor: true } } })
   await flushPromises()
   return w
 }
@@ -36,7 +39,7 @@ it('toolbar order before backup', async () => {
   const w = await show()
   expect(w.get('h1').text()).toBe('menuStr.conf')
   expect(w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action')))
-    .toEqual(['compare', 'edit-mode', 'bak-open'])
+    .toEqual(['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'bak-open'])
 })
 it('left loaded from loadConf', async () => {
   expect((await show()).getComponent(GeneratedPanel).props('main')).toBe('generated')
@@ -275,4 +278,134 @@ it('makes both generated editors unavailable while loading a replacement documen
   finish()
   await flushPromises()
   expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ main: 'new main', subs: [{ name: 'new', conf: 'new sub' }] })
+})
+
+it('blocks verify and replace during delayed decomposition and discards a stale confirmation', async () => {
+  const w = await show()
+  let accepted!: () => Promise<void>
+  vi.mocked(confirmAction).mockImplementationOnce((_key, ok) => { accepted = ok })
+  await w.get('[data-action=replace]').trigger('click')
+  let finish!: () => void
+  vi.mocked(api.setDecompose).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await w.get('[role=switch]').trigger('click')
+  await flushPromises()
+  for (const name of ['verify','replace']) expect(w.get('[data-action=' + name + ']').attributes('disabled')).toBeDefined()
+  await accepted()
+  expect(api.replaceConf).not.toHaveBeenCalled()
+  finish()
+  await flushPromises()
+})
+
+const success = <T,>(obj: T) => ({ status: '', success: true, obj })
+const failed = (msg?: string) => ({ status: '', success: false, msg })
+const detail = { passed: false, timedOut: false, html: 'output' }
+type Page = Awaited<ReturnType<typeof show>>
+async function clickAction(w: Page, action: string) {
+  await w.get('[data-action=' + action + ']').trigger('click')
+  await flushPromises()
+}
+
+it.each(['verify','reload','replace'])('%s front checks block', async action => {
+  const w = await show()
+  const warning = vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+  for (const [path, exe, dir, key] of [
+    ['', 'nginx', '', 'jserror2'], [paths.nginxPath, '', '', 'jserror3'], [paths.nginxPath, '/bin/nginx', '', 'jserror4'],
+  ]) {
+    if (action === 'replace' && path) continue
+    await w.get('#conf-nginxPath').setValue(path)
+    await w.get('#conf-nginxExe').setValue(exe)
+    await w.get('#conf-nginxDir').setValue(dir)
+    await clickAction(w, action)
+    expect(warning).toHaveBeenLastCalledWith('confStr.' + key)
+  }
+  expect(api.checkDetail).not.toHaveBeenCalled()
+  expect(api.replaceConf).not.toHaveBeenCalled()
+  expect(api.reloadNginx).not.toHaveBeenCalled()
+})
+
+it('verify uses checkDetail and AI fix dispatches checked json and edit mode', async () => {
+  const w = await show()
+  vi.stubGlobal('__nwuAiFixReady', true)
+  vi.mocked(api.checkDetail).mockResolvedValue(success(detail))
+  await clickAction(w, 'edit-mode')
+  await clickAction(w, 'verify')
+  const dialog = w.getComponent(ResultDialog)
+  expect(dialog.props()).toMatchObject({ raw: 'output', showAiFix: true })
+  const event = vi.fn()
+  window.addEventListener(FIX_EVENT, event, { once: true })
+  dialog.vm.$emit('aiFix')
+  expect(event.mock.calls[0][0].detail).toEqual({ json: JSON.stringify(vi.mocked(api.checkDetail).mock.calls[0][1]), editMode: true })
+  w.getComponent(GeneratedPanel).vm.$emit('update:main', '# new')
+  await flushPromises()
+  expect(dialog.props('showAiFix')).toBe(false)
+})
+it.each(['invalid','throws'])('verify falls back when %s', async mode => {
+  const w = await show()
+  if (mode === 'throws') vi.mocked(api.checkDetail).mockRejectedValue(new Error())
+  else vi.mocked(api.checkDetail).mockResolvedValue({ status: '', success: true })
+  vi.mocked(api.checkLegacy).mockResolvedValue(success('legacy'))
+  await clickAction(w, 'verify')
+  expect(w.getComponent(ResultDialog).props()).toMatchObject({ raw: 'legacy', showAiFix: false })
+})
+
+it.each(['verify','replace','reload','test-conn'])('%s failure msg and fallback', async name => {
+  const w = await show()
+  vi.mocked(api.checkDetail).mockRejectedValue(new Error())
+  for (const msg of ['<b>x</b>', undefined]) {
+    const response = failed(msg)
+    vi.mocked(api.checkLegacy).mockResolvedValue(response)
+    vi.mocked(api.replaceConf).mockResolvedValue(response)
+    vi.mocked(api.reloadNginx).mockResolvedValue(response)
+    vi.mocked(api.testConnectivity).mockResolvedValue(response)
+    await clickAction(w, name)
+    expect(Modal.error).toHaveBeenLastCalledWith({ content: msg || 'commonStr.errorInfo' })
+  }
+})
+it('replace confirm cancel sends nothing', async () => {
+  const w = await show()
+  vi.mocked(confirmAction).mockImplementationOnce(() => {})
+  await clickAction(w, 'replace')
+  expect(api.replaceConf).not.toHaveBeenCalled()
+})
+it.each([false,true])('replace success refreshes target in edit mode %s', async edit => {
+  const w = await show()
+  if (edit) await clickAction(w, 'edit-mode')
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  vi.mocked(api.replaceConf).mockResolvedValue(success('replaced'))
+  await clickAction(w, 'replace')
+  expect(message.success).toHaveBeenCalledWith('replaced')
+  expect(api.loadOrg).toHaveBeenCalledTimes(2)
+  expect(api.loadConf).toHaveBeenCalledTimes(edit ? 2 : 1)
+  expect(w.getComponent(GeneratedPanel).props('editMode')).toBe(false)
+})
+it('reload result dialog', async () => {
+  const w = await show()
+  vi.mocked(api.reloadNginx).mockResolvedValue(success('reload output'))
+  await clickAction(w, 'reload')
+  expect(w.getComponent(ResultDialog).props('raw')).toBe('reload output')
+})
+it('connectivity empty info and table', async () => {
+  const w = await show()
+  const info = vi.spyOn(message, 'info').mockImplementation(vi.fn())
+  vi.mocked(api.testConnectivity).mockResolvedValue(success([]))
+  await clickAction(w, 'test-conn')
+  expect(info).toHaveBeenCalledWith('confStr.testConnNoTarget')
+  const row = { server: 's', location: '/', destination: 'host', status: 'OK' }
+  vi.mocked(api.testConnectivity).mockResolvedValue(success([row]))
+  await clickAction(w, 'test-conn')
+  expect(w.getComponent(ConnectivityModal).props('results')).toEqual([row])
+})
+it.each(['verify','replace','reload','test-conn'])('%s flushes before sending', async name => {
+  const w = await show()
+  let resolve!: () => void
+  vi.mocked(api.saveCmd).mockImplementationOnce(() => new Promise(done => { resolve = () => done(paths) }))
+  await w.get('#conf-nginxDir').setValue('/pending')
+  await clickAction(w, name)
+  const calls = { verify: api.checkDetail, replace: api.replaceConf, reload: api.reloadNginx, 'test-conn': api.testConnectivity }
+  const request = calls[name as keyof typeof calls]
+  expect(api.saveCmd).toHaveBeenCalledOnce()
+  expect(request).not.toHaveBeenCalled()
+  resolve()
+  await flushPromises()
+  expect(request).toHaveBeenCalledOnce()
 })

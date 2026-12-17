@@ -169,3 +169,162 @@ test('compare titles and content', async ({ page }) => {
   await expect(diff).toBeVisible();
   expect(requests).toEqual(['/adminPage/conf/saveCmd']);
 });
+
+test('test connectivity no target', async ({ page }) => {
+  await page.route('**/adminPage/conf/testConnectivity', route => route.fulfill({ json: { success: true, obj: [] } }));
+  await open(page);
+  await action(page, 'test-conn').click({ timeout: 3000 });
+  await expect(page.locator('.ant-message')).toContainText(messages['confStr.testConnNoTarget']);
+});
+
+async function mockAction(page, name, json) {
+  await page.route('**/adminPage/conf/' + name, route => route.fulfill({ json }));
+}
+async function validPaths(page) {
+  await page.locator('#conf-nginxExe').fill('nginx');
+}
+const resultDialog = page => page.locator('.conf-result-dialog .ant-modal');
+for (const [button, endpoint] of [['verify', 'checkDetail'], ['reload', 'reload']]) {
+  test(button + ' front checks', async ({ page }) => {
+    await open(page);
+    let calls = 0;
+    page.on('request', r => { if (r.url().endsWith('/conf/' + endpoint)) calls++; });
+    for (const [pathValue, exe, base, key] of [
+      ['', 'nginx', '', 'jserror2'], [nginxPath, '', '', 'jserror3'], [nginxPath, '/usr/sbin/nginx', '', 'jserror4'],
+    ]) {
+      await page.locator('#conf-nginxPath').fill(pathValue);
+      await page.locator('#conf-nginxExe').fill(exe);
+      await page.locator('#conf-nginxDir').fill(base);
+      await action(page, button).click();
+      await expect(page.locator('.ant-message')).toContainText(messages['confStr.' + key]);
+    }
+    expect(calls).toBe(0);
+  });
+}
+test('check diagnostics cards', async ({ page }) => {
+  await mockAction(page, 'checkDetail', { success: true, obj: { passed: false, timedOut: false,
+    html: "<span class='blue'>nginx -t</span><br>" + messages['confStr.verifyFail'] + '<br>unknown directive "foo"<br>host not found in upstream "bar"' } });
+  await open(page);
+  await validPaths(page);
+  await action(page, 'verify').click();
+  await expect(resultDialog(page).locator('.nginx-result-cmd')).toHaveText('nginx -t');
+  await expect(resultDialog(page)).toContainText(messages['confStr.verifyFail']);
+  await expect(resultDialog(page).locator('.diag-card code')).toHaveText(['foo', 'bar']);
+});
+test('check output literal', async ({ page }) => {
+  const literal = '<img src=x onerror=window.__x=1>';
+  const tag = "<span class='green'>OK</span>";
+  await mockAction(page, 'checkDetail', { success: true, obj: { passed: false, timedOut: false, html: 'unknown directive "' + literal + '"<br>' + tag } });
+  await open(page);
+  await validPaths(page);
+  await action(page, 'verify').click();
+  await expect(resultDialog(page).locator('code')).toHaveText(literal);
+  await expect(resultDialog(page).locator('.nginx-result-body')).toContainText(tag);
+  await expect(resultDialog(page).locator('img,.green')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__x)).toBeUndefined();
+});
+test('check falls back to check on 404', async ({ page }) => {
+  await page.route('**/adminPage/conf/checkDetail', r => r.fulfill({ status: 404 }));
+  await mockAction(page, 'check', { success: true, obj: 'unknown directive "foo"' });
+  await open(page);
+  await validPaths(page);
+  await action(page, 'verify').click();
+  await expect(resultDialog(page).locator('code')).toHaveText('foo');
+});
+for (const [button, endpoint] of [['verify','check'],['reload','reload']]) {
+  test(button + ' failure msg', async ({ page }) => {
+    await page.route('**/adminPage/conf/checkDetail', r => r.fulfill({ status: 404 }));
+    await open(page);
+    await validPaths(page);
+    for (const msg of ['M', '']) {
+      await mockAction(page, endpoint, { success: false, msg });
+      await action(page, button).click();
+      const dialog = page.locator('.ant-modal-confirm:visible');
+      await expect(dialog).toContainText(msg || messages['commonStr.errorInfo']);
+      await dialog.locator('button').click();
+    }
+  });
+}
+test('check ai button conditions', async ({ page }) => {
+  await open(page);
+  await validPaths(page);
+  for (const [ready, timedOut, visible] of [[true,false,true],[true,true,false],[false,false,false]]) {
+    await page.evaluate(ready => { if (ready) window.__nwuAiFixReady = true; else delete window.__nwuAiFixReady; }, ready);
+    await mockAction(page, 'checkDetail', { success: true, obj: { passed: false, timedOut, html: 'result' } });
+    await action(page, 'verify').click();
+    await expect(resultDialog(page)).toBeVisible();
+    await expect(action(page, 'ai-fix')).toHaveCount(visible ? 1 : 0);
+    await resultDialog(page).locator('.ant-modal-close').click();
+  }
+});
+test('reload pid diagnosis', async ({ page }) => {
+  await mockAction(page, 'reload', { success: true, obj: "<span class='blue'>nginx -s reload</span><br>failed<br>nginx: [error] open() /run/nginx.pid failed" });
+  await open(page);
+  await validPaths(page);
+  await action(page, 'reload').click();
+  await expect(resultDialog(page).locator('.nginx-result-cmd')).toHaveText('nginx -s reload');
+  await expect(resultDialog(page).locator('.diag-card')).toContainText(messages['confStr.diagPidError']);
+});
+test('test connectivity table', async ({ page }) => {
+  const row = { server: '<b>s</b>', location: '/', destination: 'host:80', status: 'OK' };
+  await mockAction(page, 'testConnectivity', { success: true, obj: [row, { ...row, status: 'FAIL' }] });
+  await open(page);
+  await action(page, 'test-conn').click();
+  const modal = page.locator('.ant-modal:visible');
+  await expect(modal.locator('tr.ant-table-row')).toHaveCount(2);
+  await expect(modal.locator('.conn-fail td').first()).toHaveCSS('background-color', 'rgb(255, 243, 224)');
+  await expect(modal).toContainText('1 OK / 1 FAIL');
+  await expect(modal.locator('.conn-fail td').first()).toHaveText('<b>s</b>');
+});
+async function replace(page, ok = true) {
+  await action(page, 'replace').click();
+  const modal = page.locator('.ant-modal-confirm:visible');
+  await expect(modal).toContainText(messages['confStr.replaceConfirm']);
+  await modal.locator(ok ? '.ant-btn-primary' : '.ant-btn:not(.ant-btn-primary)').click();
+}
+test('replace failure literal', async ({ page }) => {
+  await open(page);
+  await mockAction(page, 'replace', { success: false, msg: '<b>x</b>' });
+  await replace(page);
+  await expect(page.locator('.ant-modal-confirm-error')).toContainText('<b>x</b>');
+});
+test('replace confirm and shape', async ({ page }) => {
+  await open(page, true);
+  const generated = await post(page, 'conf/loadConf');
+  const backups = () => result(page.request.get('/adminPage/bak/pageData?curr=1&limit=10'));
+  const before = (await backups()).count;
+  const requests = [];
+  page.on('request', r => { if (r.url().endsWith('/conf/replace')) requests.push(r); });
+  await replace(page, false);
+  expect(requests).toHaveLength(0);
+  await replace(page);
+  await expect(page.locator('.ant-message')).toContainText(messages['confStr.replaceSuccess']);
+  const payload = JSON.parse(new URLSearchParams(requests[0].postData()).get('json'));
+  expect(Object.keys(payload).sort()).toEqual(['nginxContent','nginxPath','subContent','subName']);
+  expect(payload.subName).toEqual(generated.fileList.map(file => file.name));
+  expect(payload.subContent.map(v => Buffer.from(v,'base64').toString())).toEqual(generated.fileList.map(file => file.conf));
+  expect(Buffer.from(payload.nginxContent,'base64').toString()).toBe(await value(main(page)));
+  await expect.poll(() => value(page.locator('.target-main > .code-editor .CodeMirror'))).toBe(await value(main(page)));
+  expect((await backups()).count).toBe(before + 1);
+});
+test('replace sends collapsed sub edit', async ({ page }) => {
+  await open(page, true);
+  const sub = page.locator('.generated-subs .sub-file').first();
+  const name = (await post(page, 'conf/loadConf')).fileList[0].name;
+  await sub.locator('button').click();
+  await set(sub.locator('.CodeMirror'), '# collapsed edit');
+  await sub.locator('button').click();
+  const sent = page.waitForRequest(r => r.url().endsWith('/conf/replace'));
+  await replace(page);
+  const payload = JSON.parse(new URLSearchParams((await sent).postData()).get('json'));
+  expect(Buffer.from(payload.subContent[payload.subName.indexOf(name)],'base64').toString()).toBe('# collapsed edit');
+  await expect.poll(() => fs.readFileSync(path.join(dir, 'conf.d', name), 'utf8')).toBe('# collapsed edit');
+});
+test('replace in edit mode exits', async ({ page }) => {
+  await open(page);
+  await confirm(page, 'edit-mode');
+  await set(main(page), '# edited');
+  await replace(page);
+  await expect(action(page, 'edit-mode')).toBeVisible();
+  await expect.poll(() => value(main(page))).toBe((await post(page, 'conf/loadConf')).conf);
+});

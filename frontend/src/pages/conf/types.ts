@@ -36,3 +36,22 @@ export interface ConfJson {
   subContent: string[]
   subName: string[]
 }
+
+export interface DiagMatch {
+  detail: string
+  descKey: string
+  tipKey: string
+}
+
+export interface CheckDetail {
+  passed: boolean
+  timedOut: boolean
+  html: string
+}
+
+export interface ConnResult {
+  server: string
+  location: string
+  destination: string
+  status: string
+}

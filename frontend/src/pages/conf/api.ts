@@ -1,6 +1,6 @@
 import { get, post, postRaw, type JsonResult } from '../../shared/http'
 import type { PageResult } from '../../shared/list/pagination'
-import type { BakDetail, BakRow, ConfExt, ConfPageData, ConfPaths, SaveCmdResult } from './types'
+import type { BakDetail, BakRow, CheckDetail, ConnResult, ConfJson, ConfExt, ConfPageData, ConfPaths, SaveCmdResult } from './types'
 
 export const CONF_BASE = '/adminPage/conf'
 export const BAK_BASE = '/adminPage/bak'
@@ -47,4 +47,24 @@ export function loadConf() {
 
 export async function setDecompose(on: boolean): Promise<void> {
   await post(CONF_BASE + '/decompose', { decompose: String(on) })
+}
+
+export function checkDetail(paths: ConfPaths, json: ConfJson) {
+  return postRaw<JsonResult<CheckDetail>>(CONF_BASE + '/checkDetail', { ...paths, json: JSON.stringify(json) })
+}
+
+export function checkLegacy(paths: ConfPaths, json: ConfJson) {
+  return postRaw<JsonResult<string>>(CONF_BASE + '/check', { ...paths, json: JSON.stringify(json) })
+}
+
+export function replaceConf(json: ConfJson) {
+  return postRaw<JsonResult<string>>(CONF_BASE + '/replace', { json: JSON.stringify(json) })
+}
+
+export function reloadNginx(paths: ConfPaths) {
+  return postRaw<JsonResult<string>>(CONF_BASE + '/reload', { ...paths })
+}
+
+export function testConnectivity() {
+  return postRaw<JsonResult<ConnResult[]>>(CONF_BASE + '/testConnectivity')
 }

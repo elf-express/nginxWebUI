@@ -10,6 +10,12 @@ import DiffModal from '../../shared/components/DiffModal.vue'
 import { confirmAction } from '../../shared/confirm'
 import GeneratedPanel from './GeneratedPanel.vue'
 import { buildConfJson } from './confJson'
+import ResultDialog from './ResultDialog.vue'
+import ConnectivityModal from './ConnectivityModal.vue'
+import { checkPaths } from './pathCheck'
+import { FIX_EVENT } from '../../shell/ai/bridge'
+import { checkDetail, checkLegacy, replaceConf, reloadNginx, testConnectivity } from './api'
+import type { ConnResult } from './types'
 import BackupDialog from './BackupDialog.vue'
 import PathFields from './PathFields.vue'
 import TargetPanel from './TargetPanel.vue'
@@ -86,7 +92,7 @@ async function toggleDecompose() {
     message.warning(t('confStr.exitEditConfirm'))
     return
   }
-  if (switching.value) return
+  if (switching.value || busy.value) return
   switching.value = true
   try {
     await saver.flush()
@@ -99,8 +105,9 @@ async function toggleDecompose() {
 }
 
 function enterEdit() {
+  if (busy.value) return
   confirmAction('confStr.editModeConfirm', async () => {
-    if (!canEnterEdit.value || !target.value) return
+    if (busy.value || !canEnterEdit.value || !target.value) return
     doc.main = target.value.conf
     const byName = new Map(target.value.fileList.map(file => [file.name, file.conf]))
     doc.subs = doc.subs.map(file => ({ ...file, conf: byName.get(file.name) ?? file.conf }))
@@ -109,7 +116,9 @@ function enterEdit() {
 }
 
 function exitEdit() {
+  if (busy.value) return
   confirmAction('confStr.exitEditConfirm', async () => {
+    if (busy.value) return
     editMode.value = false
     await loadGenerated()
   })
@@ -122,6 +131,95 @@ async function compare() {
 
 function buildJson() {
   return buildConfJson(paths.value.nginxPath, doc.main, doc.subs)
+}
+
+const busy = ref(false)
+const documentReady = computed(() => generatedReady.value && !switching.value)
+const result = ref<{ raw: string; title: string; fix?: { json: string; editMode: boolean } }>()
+const currentFix = computed(() => {
+  const fix = result.value?.fix
+  if (fix && documentReady.value && fix.editMode === editMode.value && fix.json === JSON.stringify(buildJson())) return fix
+})
+const connections = ref<ConnResult[]>()
+
+function valid(need: 'all' | 'path') {
+  const key = checkPaths(paths.value, need)
+  if (key) message.warning(t(key))
+  return !key
+}
+
+async function perform(action: () => Promise<void>) {
+  if (busy.value || switching.value) return
+  busy.value = true
+  try {
+    await saver.flush()
+    await action()
+  } catch (error) { notifyError(error) }
+  finally { busy.value = false }
+}
+
+function showFailure(msg?: string) {
+  Modal.error({ content: msg || t('commonStr.errorInfo') })
+}
+
+function runCheck() {
+  if (!documentReady.value || !valid('all')) return
+  return perform(async () => {
+    const mode = editMode.value
+    const json = buildJson()
+    const sent = { ...paths.value }
+    const title = t('confStr.verifyFile')
+    const detail = await checkDetail(sent, json).catch(() => undefined)
+    if (detail?.success && typeof detail.obj?.passed === 'boolean') {
+      const ready = (window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady === true
+      const fix = !detail.obj.passed && !detail.obj.timedOut && ready ? { json: JSON.stringify(json), editMode: mode } : undefined
+      result.value = { raw: detail.obj.html, title, fix }
+      return
+    }
+    const response = await checkLegacy(sent, json)
+    if (response.success) result.value = { raw: response.obj ?? '', title }
+    else showFailure(response.msg)
+  })
+}
+
+function requestFix() {
+  if (currentFix.value) window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: currentFix.value }))
+}
+
+function runReplace() {
+  if (!documentReady.value || !valid('path')) return
+  const snapshot = JSON.stringify(buildJson())
+  const mode = editMode.value
+  confirmAction('confStr.replaceConfirm', () => perform(async () => {
+    if (!documentReady.value || mode !== editMode.value) return
+    const json = buildJson()
+    if (JSON.stringify(json) !== snapshot) return
+    const response = await replaceConf(json)
+    if (!response.success) return showFailure(response.msg)
+    message.success(response.obj)
+    if (editMode.value) {
+      editMode.value = false
+      await Promise.all([reloadTarget(), loadGenerated()])
+    } else await reloadTarget()
+  }))
+}
+
+function runReload() {
+  if (!valid('all')) return
+  return perform(async () => {
+    const response = await reloadNginx(paths.value)
+    if (response.success) result.value = { raw: response.obj ?? '', title: t('confStr.reload') }
+    else showFailure(response.msg)
+  })
+}
+
+function runConnectivity() {
+  return perform(async () => {
+    const response = await testConnectivity()
+    if (!response.success) return showFailure(response.msg)
+    if (response.obj?.length) connections.value = response.obj
+    else message.info(t('confStr.testConnNoTarget'))
+  })
 }
 
 async function load() {
@@ -167,14 +265,18 @@ onBeforeUnmount(() => {
     <template #toolbar>
       <template v-if="data">
         <Button data-action="compare" @click="compare">{{ t('confStr.compare') }}</Button>
-        <Button v-if="!editMode" data-action="edit-mode" :disabled="!canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
-        <Button v-else data-action="exit-edit" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
+        <Button data-action="verify" :disabled="busy || !documentReady" @click="runCheck">{{ t('confStr.verifyFile') }}</Button>
+        <Button data-action="replace" :disabled="busy || !documentReady" @click="runReplace">{{ t('confStr.replaceFile') }}</Button>
+        <Button data-action="reload" :disabled="busy || switching" @click="runReload">{{ t('confStr.reload') }}</Button>
+        <Button data-action="test-conn" :disabled="busy || switching" @click="runConnectivity">{{ t('confStr.testConn') }}</Button>
+        <Button v-if="!editMode" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
+        <Button v-else data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
       </template>
       <Button v-if="data" data-action="bak-open" @click="openBackups">{{ t('bakStr.bakFile') }}</Button>
     </template>
     <template v-if="data">
       <label>{{ t('confStr.decompose') }}
-        <Switch :checked="decompose" :loading="switching" :aria-label="t('confStr.decompose')" :checked-children="t('commonStr.open')"
+        <Switch :checked="decompose" :loading="switching" :disabled="busy" :aria-label="t('confStr.decompose')" :checked-children="t('commonStr.open')"
           :un-checked-children="t('commonStr.close')" @change="toggleDecompose" />
       </label>
       <Alert v-if="editMode" class="edit-mode-banner" type="warning" :message="t('confStr.editModeActive')" />
@@ -191,6 +293,8 @@ onBeforeUnmount(() => {
       </div>
       <DiffModal :open="diffOpen" :before="target?.conf ?? ''" :after="doc.main" :base-text-name="t('confStr.target')"
         :new-text-name="t('confStr.build')" side-by-side @close="diffOpen = false" />
+      <ResultDialog v-if="result" open :title="result.title" :raw="result.raw" :show-ai-fix="!!currentFix" @close="result = undefined" @ai-fix="requestFix" />
+      <ConnectivityModal v-if="connections" open :results="connections" @close="connections = undefined" />
       <BackupDialog :open="open" :before-action="saver.flush" :can-restore="canRestore" @close="open = false" @restored="reloadTarget" />
     </template>
   </PageFrame>

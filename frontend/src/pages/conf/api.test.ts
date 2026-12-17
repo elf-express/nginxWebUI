@@ -56,3 +56,21 @@ it('loadConf preserves the envelope and setDecompose posts a string', async () =
     ['/adminPage/conf/loadConf', ''], ['/adminPage/conf/decompose', 'decompose=true'], ['/adminPage/conf/decompose', 'decompose=false'],
   ])
 })
+
+it('posts the action parameters and preserves response envelopes', async () => {
+  respond('ok')
+  const paths = { nginxPath: '/tmp/test.conf', nginxExe: 'nginx', nginxDir: '' }
+  const json = { nginxPath: paths.nginxPath, nginxContent: '', subContent: [], subName: [] }
+  const responses = await Promise.all([
+    api.checkDetail(paths, json), api.checkLegacy(paths, json), api.replaceConf(json),
+    api.reloadNginx(paths), api.testConnectivity(),
+  ])
+  for (const response of responses) expect(response).toEqual({ success: true, obj: 'ok', msg: 'oldest' })
+  expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, Object.fromEntries(init?.body as URLSearchParams)])).toEqual([
+    ['/adminPage/conf/checkDetail', { ...paths, json: JSON.stringify(json) }],
+    ['/adminPage/conf/check', { ...paths, json: JSON.stringify(json) }],
+    ['/adminPage/conf/replace', { json: JSON.stringify(json) }],
+    ['/adminPage/conf/reload', paths],
+    ['/adminPage/conf/testConnectivity', {}],
+  ])
+})
