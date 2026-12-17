@@ -412,18 +412,12 @@ test('cmd interval rules', async ({ page, nodes }) => {
   expect(ui.requests.cmdOver).toHaveLength(1);
 });
 
-test('cmd update confirm', async ({ page, nodes }) => {
+test('cmd update rejected by api', async ({ page, nodes }) => {
+  const a = await nodes.add('update');
   const ui = await operations(page, 'cmd');
-  await ui.pick('cmd-servers', ui.t('local'));
-  await ui.choose('update');
-  await ui.submit.click();
-  await expect(ui.confirm).toContainText(ui.t('updateConfirm'));
-  await ui.cancel.click();
-  await expect(ui.confirm).toBeHidden();
-  expect(ui.requests.cmdOver).toHaveLength(0);
-  await ui.submit.click();
-  await ui.ok.click();
-  await expect(ui.result).toContainText(ui.t('notAllow'));
+  const result = await post(page, 'cmdOver', { remoteId: a.id, cmd: 'update' });
+  expect(result).toMatchObject({ success: false, msg: ui.t('cmdInvalid') });
+  expect(a.server.calls.filter(call => call.path === '/adminPage/conf/update')).toHaveLength(0);
 });
 
 test('cmd result literal in separate window', async ({ page, nodes }) => {
@@ -494,12 +488,9 @@ test('english sync and cmd texts', async ({ page, nodes }) => {
     await page.locator('#cmd-interval').fill('-1');
     await ui.warn('intervalRange');
     await english();
-    await ui.choose('update');
-    await ui.submit.click();
-    await expect(ui.confirm).toContainText(ui.t('updateConfirm'));
-    await english();
-    await ui.ok.click();
-    await expect(ui.result).toContainText(ui.t('notAllow'));
+    const rejected = await post(page, 'cmdOver', { remoteId: 'local', cmd: 'update' });
+    expect(rejected).toMatchObject({ success: false, msg: ui.t('cmdInvalid') });
+    expect(rejected.msg).not.toMatch(/[㐀-鿿]/);
     await english();
   } finally {
     await setLang(original);
