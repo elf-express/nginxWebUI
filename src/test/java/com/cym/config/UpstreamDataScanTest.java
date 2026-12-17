@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.testsupport.InMemorySqlHelper;
 
+import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.json.JSONUtil;
 
 /** E-611: startup scan of stored upstream rows is read-only and lists invalid rows on one line each. */
@@ -78,6 +80,7 @@ class UpstreamDataScanTest {
 	private Upstream u5;
 	private Upstream b1;
 	private Upstream b2;
+	private Upstream u7;
 	private UpstreamServer s3;
 	private UpstreamServer s4;
 	private UpstreamServer s5;
@@ -105,6 +108,7 @@ class UpstreamDataScanTest {
 	void seed() {
 		db = new CountingSqlHelper();
 		u1 = upstream("u1", "api", 0);
+		u1.setDescr("line1\r\nline2");
 		u2 = upstream("u2", null, 0);
 		u4 = upstream("u4", "old", null);
 		u5 = upstream("u5", "x", 2);
@@ -118,13 +122,28 @@ class UpstreamDataScanTest {
 		s4 = node("s4", "nope", "10.0.0.1", 70000, "none");
 		s5 = node("s5", "u2", "10.0.0.1", 80, "bad");
 		s6 = node("s6", "u1", "10.0.0.1", 80, "");
-		for (Upstream u : List.of(u1, u2, u4, u5, b1, b2)) {
+		s6.setParam("  weight=2   max_fails=3  ");
+		// Valid once normalized, so it adds no line, but a mutating scan would rewrite its name.
+		u7 = upstream("u7", "  padded  ", 0);
+		for (Upstream u : List.of(u1, u2, u4, u5, b1, b2, u7)) {
 			db.insertOrUpdate(u);
 		}
 		for (UpstreamServer s : List.of(s3, s4, s5, s6)) {
 			db.insertOrUpdate(s);
 		}
 		db.writes = 0;
+	}
+
+	/** Every field of every stored row, nulls kept, including those inherited from BaseModel. */
+	private static List<Map<String, Object>> snapshot(SqlHelper helper) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Upstream u : helper.findAll(Upstream.class)) {
+			rows.add(BeanUtil.beanToMap(u, false, false));
+		}
+		for (UpstreamServer s : helper.findAll(UpstreamServer.class)) {
+			rows.add(BeanUtil.beanToMap(s, false, false));
+		}
+		return rows;
 	}
 
 	private static List<String> expected() {
@@ -154,6 +173,11 @@ class UpstreamDataScanTest {
 
 	@Test
 	void listsInvalidRowsWithoutMutation() {
+		List<Map<String, Object>> before = snapshot(db);
+		assertTrue(before.get(0).containsKey("id"));
+		assertTrue(before.stream().anyMatch(row -> row.containsKey("descr") && row.get("descr") == null));
+		assertEquals(11, before.size());
+
 		List<String> lines = UpstreamDataScan.run(db);
 
 		assertEquals(expected(), lines);
@@ -162,6 +186,10 @@ class UpstreamDataScanTest {
 		assertNull(u4.getProxyType());
 		assertNull(u2.getName());
 		assertEquals("none", s3.getStatus());
+		assertEquals("  padded  ", u7.getName());
+		assertEquals("line1\r\nline2", u1.getDescr());
+		assertEquals("  weight=2   max_fails=3  ", s6.getParam());
+		assertEquals(before, snapshot(db));
 		assertEquals(0, db.writes);
 	}
 
@@ -169,9 +197,11 @@ class UpstreamDataScanTest {
 	void quotesControlCharacters() {
 		CountingSqlHelper other = new CountingSqlHelper();
 		Upstream weird = upstream("u\n9", "a\nb", 0);
-		weird.setProxyType(null);
+		// proxyType stays valid so the scan reaches normalize() before it fails on the name.
+		weird.setDescr("x\r\ny");
 		other.insertOrUpdate(weird);
 		other.writes = 0;
+		List<Map<String, Object>> before = snapshot(other);
 
 		List<String> lines = UpstreamDataScan.run(other);
 
@@ -181,6 +211,7 @@ class UpstreamDataScanTest {
 		assertTrue(lines.get(0).contains(JSONUtil.quote("a\nb")));
 		assertTrue(lines.get(0).contains("id=" + JSONUtil.quote("u\n9")));
 		assertEquals("a\nb", weird.getName());
+		assertEquals(before, snapshot(other));
 		assertEquals(0, other.writes);
 	}
 
@@ -188,6 +219,7 @@ class UpstreamDataScanTest {
 	void reportsSameRowsOnEveryRun() {
 		List<String> first = new ArrayList<>();
 		List<String> second = new ArrayList<>();
+		List<Map<String, Object>> before = snapshot(db);
 
 		assertEquals(7, UpstreamDataScan.report(db, capture(first)));
 		assertEquals(7, UpstreamDataScan.report(db, capture(second)));
@@ -197,6 +229,7 @@ class UpstreamDataScanTest {
 		want.add("info: Upstream data check: 7 invalid row(s)");
 		assertEquals(want, first);
 		assertEquals(want, second);
+		assertEquals(before, snapshot(db));
 		assertEquals(0, db.writes);
 	}
 
