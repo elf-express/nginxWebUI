@@ -496,3 +496,115 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
   await expect(main(page)).toBeVisible();
   await expect(alert).toHaveCount(0);
 });
+
+test('replace output matches legacy', async ({ page }) => {
+  const comparisonDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e551-cmp-'));
+  const target = path.join(comparisonDir, 'nginx.conf');
+  const subs = path.join(path.dirname(target), 'conf.d');
+  const reset = () => {
+    fs.rmSync(subs, { recursive: true, force: true });
+    fs.mkdirSync(subs, { recursive: true });
+    fs.writeFileSync(target, '# comparison baseline\n');
+  };
+  const snapshot = () => Object.fromEntries(['nginx.conf', ...fs.readdirSync(subs).sort().map(n => 'conf.d/' + n)]
+    .map(n => [n, fs.readFileSync(path.join(path.dirname(target), n))]));
+  const count = async () => (await result(page.request.get('/adminPage/bak/pageData?curr=1&limit=10'))).count;
+  try {
+    reset();
+    await post(page, 'conf/saveCmd', { nginxPath: target, nginxExe: original.nginxExe, nginxDir: original.nginxDir });
+    await post(page, 'conf/decompose', { decompose: 'true' });
+    const generated = await post(page, 'conf/loadConf');
+    expect(generated.fileList.length).toBeGreaterThanOrEqual(2);
+    const before = await count();
+    await page.goto(p + '?legacy=1');
+    await expect(page.locator('#nginxPath')).toHaveValue(target);
+    await expect(page.locator('#nginxContentOther input[name=subName]')).toHaveCount(generated.fileList.length);
+    await page.locator('button[onclick="replace()"]').click();
+    await expect.poll(count).toBe(before + 1);
+    const legacy = snapshot();
+    expect(Object.keys(legacy).length).toBe(generated.fileList.length + 1);
+    reset();
+    await open(page, true);
+    await replace(page);
+    await expect.poll(count).toBe(before + 2);
+    expect(snapshot()).toEqual(legacy);
+  } finally {
+    fs.rmSync(comparisonDir, { recursive: true, force: true });
+  }
+});
+
+test('english has no CJK', async ({ page }) => {
+  const previous = (await result(page.request.get('/adminPage/i18n'))).lang;
+  const lang = value => post(page, 'login/changeLang', { lang: value });
+  const modals = page.locator('.ant-modal:visible');
+  const check = async marker => {
+    await expect(marker).toBeVisible();
+    for (const panel of [page.locator('#app'), ...await modals.all()]) {
+      expect(await panel.innerText()).not.toMatch(/[㐀-鿿]/);
+    }
+  };
+  const close = async () => {
+    const n = await modals.count();
+    await modals.last().locator('.ant-modal-close').click();
+    await expect(modals).toHaveCount(n - 1);
+  };
+  const confirmation = async (name, accept) => {
+    await action(page, name).first().click();
+    const dialog = page.locator('.ant-modal-confirm:visible');
+    await check(dialog);
+    await dialog.locator(accept ? '.ant-btn-primary' : '.ant-btn:not(.ant-btn-primary)').click();
+    await expect(dialog).toBeHidden();
+  };
+  try {
+    await lang('en_US');
+    for (const content of ['# first', '# second']) {
+      // Backup comparison finds the previous record using second-resolution timestamps.
+      if (content === '# second') await page.waitForTimeout(1100);
+      await post(page, 'conf/replace', { json: JSON.stringify({ nginxPath, nginxContent: Buffer.from(content).toString('base64'), subContent: [], subName: [] }) });
+    }
+    await mockAction(page, 'checkDetail', { success: true, obj: { passed: false, timedOut: false, html: 'unknown directive "foo"' } });
+    await mockAction(page, 'reload', { success: true, obj: 'reload complete' });
+    const row = { server: 'server', location: '/', destination: 'host:80', status: 'OK' };
+    await mockAction(page, 'testConnectivity', { success: true, obj: [row, { ...row, status: 'FAIL' }] });
+    await open(page);
+    await validPaths(page);
+    for (const [name, marker] of [['compare', 'table.diff'], ['verify', '.diag-card']]) {
+      await action(page, name).click();
+      await check(modals.locator(marker).first());
+      await close();
+    }
+    await confirmation('replace', false);
+    for (const [name, marker] of [['reload', '.nginx-result-body'], ['test-conn', 'tr.ant-table-row:nth-child(2)']]) {
+      await action(page, name).click();
+      await check(modals.locator(marker));
+      await close();
+    }
+    await confirmation('edit-mode', true);
+    await confirmation('exit-edit', true);
+    await action(page, 'stop').click();
+    await check(modals.getByRole('radio').first());
+    await submitCmd(modals.last());
+    const stop = page.locator('.ant-modal-confirm:visible');
+    await check(stop);
+    await stop.locator('.ant-btn:not(.ant-btn-primary)').click();
+    await expect(stop).toBeHidden();
+    await action(page, 'bak-open').click();
+    await check(action(page, 'bak-content').first());
+    for (const [name, marker] of [['bak-content', 'textarea'], ['bak-compare', 'table.diff']]) {
+      await action(page, name).first().click();
+      await check(modals.locator(marker));
+      await close();
+    }
+    await confirmation('bak-restore', false);
+    await confirmation('bak-clear', false);
+  } finally { await lang(previous); }
+});
+
+test('new keys in three properties', () => {
+  for (const suffix of ['', '_en_US', '_zh_TW']) {
+    const lines = fs.readFileSync(path.resolve(__dirname, '../../src/main/resources/messages' + suffix + '.properties'), 'latin1').split(/\r?\n/);
+    for (const key of ['confStr.replaceConfirm', 'bakStr.restoreConfdUnsupported']) {
+      expect(lines.filter(line => line.split('=', 1)[0].trim() === key && line.includes('='))).toHaveLength(1);
+    }
+  }
+});
