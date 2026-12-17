@@ -3,20 +3,20 @@ import { message, Modal, Select, TreeSelect } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import FormModal from '../../shared/components/FormModal.vue'
 import { ApiError } from '../../shared/http'
-import { changePass, saveAdmin, testAuth, type AdminForm, type AdminRow } from './api'
+import { changePass, fetchTotpSecret, saveAdmin, testAuth, type AdminForm, type AdminDetail } from './api'
 import AdminFormModal from './AdminFormModal.vue'
 import DownloadAppModal from './DownloadAppModal.vue'
 import PassModal from './PassModal.vue'
 import QrModal from './QrModal.vue'
 import TotpTestModal from './TotpTestModal.vue'
 
-vi.mock('./api', () => ({ changePass: vi.fn(), saveAdmin: vi.fn(), testAuth: vi.fn() }))
+vi.mock('./api', () => ({ changePass: vi.fn(), fetchTotpSecret: vi.fn(), saveAdmin: vi.fn(), testAuth: vi.fn() }))
 
 enableAutoUnmount(afterEach)
 
 const global = { stubs: { AModal: { template: '<div><slot /></div>' } } }
 const initial: AdminForm = { id: '', name: '', api: false, type: 0, parentId: [] }
-const admin: AdminRow = { id: 'a', name: 'name', api: false, type: 1, auth: true, key: 'ABC' }
+const admin: AdminDetail = { id: 'a', name: 'name', api: false, type: 1, auth: true }
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -96,13 +96,13 @@ it('keeps a blank password, starts with the saved auth state and handles a faile
 
 it('submits TOTP attempts as text and reports success, invalid codes and request failure', async () => {
   vi.mocked(testAuth).mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('offline'))
-  const wrapper = mount(TotpTestModal, { props: { secret: 'ABC' }, global })
+  const wrapper = mount(TotpTestModal, { props: { id: 'a' }, global })
   const dialog = wrapper.getComponent(FormModal)
   await wrapper.get('#admin-totp-code').setValue('001234')
   dialog.vm.$emit('submit')
   dialog.vm.$emit('submit')
   await flushPromises()
-  expect(testAuth).toHaveBeenCalledExactlyOnceWith('ABC', '001234')
+  expect(testAuth).toHaveBeenCalledExactlyOnceWith('a', '001234')
   expect(message.success).toHaveBeenCalledWith('adminStr.testSuccess')
   dialog.vm.$emit('submit')
   await flushPromises()
@@ -114,15 +114,33 @@ it('submits TOTP attempts as text and reports success, invalid codes and request
   expect(wrapper.emitted('close')).toHaveLength(1)
 })
 
-it('shows the two app download QR codes and the account QR code as local images', () => {
+it('shows the two app download QR codes as local images', () => {
   const download = mount(DownloadAppModal, { global })
-  const qr = mount(QrModal, { props: { name: 'name', secret: 'ABC' }, global })
   expect(download.findAll('img').map(image => image.attributes('alt'))).toEqual(['adminStr.android', 'adminStr.ios'])
-  for (const image of [...download.findAll('img'), qr.get('img')]) {
-    expect(image.attributes('src')).toMatch(/^\/adminPage\/admin\/qr\?url=/)
+  for (const image of download.findAll('img')) {
+    expect(image.attributes('src')?.startsWith('/adminPage/admin/qr?url=')).toBe(true)
   }
   download.getComponent(Modal).vm.$emit('cancel')
-  qr.getComponent(Modal).vm.$emit('cancel')
   expect(download.emitted('close')).toHaveLength(1)
-  expect(qr.emitted('close')).toHaveLength(1)
+})
+
+it('loads the account QR code and key on open and closes on failure', async () => {
+  const props = { id: 'a', name: 'name' }
+  const qr = 'data:image/png;base64,AAAA'
+  vi.mocked(fetchTotpSecret).mockResolvedValueOnce({ key: 'ABC', qr })
+  const wrapper = mount(QrModal, { props, global })
+  await flushPromises()
+  expect(fetchTotpSecret).toHaveBeenCalledExactlyOnceWith('a')
+  const image = wrapper.get('img')
+  expect(image.attributes('src') === qr).toBe(true)
+  expect(image.classes()).toContain('totp-qr')
+  expect(wrapper.get('.totp-secret').text().includes('adminStr.privateKey: ABC')).toBe(true)
+  wrapper.getComponent(Modal).vm.$emit('cancel')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+
+  vi.mocked(fetchTotpSecret).mockRejectedValueOnce(new Error('offline'))
+  const failed = mount(QrModal, { props, global })
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+  expect(failed.emitted('close')).toHaveLength(1)
 })

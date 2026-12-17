@@ -3,7 +3,7 @@ import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import { usePagedList } from '../../shared/list/usePagedList'
-import { fetchDetail, fetchGroupTree, removeAdmins, type AdminRow } from './api'
+import { fetchDetail, fetchGroupTree, removeAdmins, type AdminDetail, type AdminRow } from './api'
 import AccountPanel from './AccountPanel.vue'
 import AdminFormModal from './AdminFormModal.vue'
 import PassModal from './PassModal.vue'
@@ -17,13 +17,15 @@ vi.mock('./api', () => ({
 
 enableAutoUnmount(afterEach)
 
+const detail: AdminDetail = { id: '1', name: '<b>x</b>', auth: true, api: false, type: 0 }
 const records: AdminRow[] = [
-  { id: '1', name: '<b>x</b>', auth: true, key: 'E559KEY', api: false, type: 0 },
-  { id: '2', name: 'limited', auth: false, key: null, api: true, type: 1 },
+  { id: '1', name: '<b>x</b>', auth: true, keySet: true, api: false, type: 0 },
+  { id: '2', name: 'limited', auth: false, keySet: false, api: true, type: 1 },
+  { id: '3', name: 'missing', auth: true, keySet: false, api: false, type: 1 },
 ]
 
 function mountPanel() {
-  const load = vi.fn(async () => ({ count: 2, curr: 1, limit: 10, records }))
+  const load = vi.fn(async () => ({ count: 3, curr: 1, limit: 10, records }))
   const list = usePagedList(load)
   list.records.value = records
   const wrapper = mount(AccountPanel, {
@@ -41,7 +43,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
-  vi.mocked(fetchDetail).mockResolvedValue({ admin: records[0], groupIds: ['g'] })
+  vi.mocked(fetchDetail).mockResolvedValue({ admin: detail, groupIds: ['g'] })
   vi.mocked(fetchGroupTree).mockResolvedValue([{ name: 'Group', value: 'g' }])
   vi.spyOn(message, 'warning').mockImplementation(vi.fn())
   vi.spyOn(message, 'error').mockImplementation(vi.fn())
@@ -54,11 +56,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('shows TOTP key, QR and test only when auth is on', () => {
-  const [enabled, disabled] = mountPanel().wrapper.findAll('tbody tr')
-  for (const text of ['E559KEY', 'adminStr.qr', 'commonStr.test']) {
+it('shows the hidden key label, QR and test only when a key is set', () => {
+  const [enabled, disabled, missing] = mountPanel().wrapper.findAll('tbody tr')
+  for (const text of ['adminStr.totpKeyHidden', 'adminStr.qr', 'commonStr.test']) {
     expect(enabled.text()).toContain(text)
     expect(disabled.text()).not.toContain(text)
+    expect(missing.text()).not.toContain(text)
   }
 })
 
@@ -133,7 +136,7 @@ it('fetches fresh detail for editing and changing a password', async () => {
   await flushPromises()
   expect(fetchDetail).toHaveBeenCalledTimes(2)
   const password = wrapper.getComponent(PassModal)
-  expect(password.props('admin')).toEqual(records[0])
+  expect(password.props('admin')).toEqual(detail)
   password.vm.$emit('saved')
   await flushPromises()
   expect(load).toHaveBeenCalledOnce()
@@ -153,12 +156,12 @@ it('opens and closes QR, test and app dialogs and opens the PDF', async () => {
   const { wrapper, click } = mountPanel()
   await click('adminStr.qr')
   const qr = wrapper.getComponent(QrModal)
-  expect(qr.props()).toMatchObject({ name: '<b>x</b>', secret: 'E559KEY' })
+  expect(qr.props()).toEqual({ id: '1', name: '<b>x</b>' })
   qr.vm.$emit('close')
   await flushPromises()
   await click('commonStr.test')
   const totp = wrapper.getComponent(TotpTestModal)
-  expect(totp.props('secret')).toBe('E559KEY')
+  expect(totp.props('id')).toBe('1')
   totp.vm.$emit('close')
   await flushPromises()
   await click('adminStr.downApk')

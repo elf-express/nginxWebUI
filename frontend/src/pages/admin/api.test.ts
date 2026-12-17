@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
-  changePass, fetchAi, fetchDetail, fetchGroupTree, fetchPage, removeAdmins,
+  changePass, fetchAi, fetchDetail, fetchGroupTree, fetchPage, fetchTotpSecret, removeAdmins,
   resetLogo, saveAdmin, saveAi, testAi, testAuth, uploadLogo,
 } from './api'
 
@@ -65,11 +65,19 @@ it('uses POST for account writes and only sends selected groups for limited admi
   ])
 })
 
+it('fetches one TOTP secret by POSTing the account id', async () => {
+  await fetchTotpSecret('a')
+  const [url, init] = request.mock.calls[0]
+  expect(url === '/adminPage/admin/totpSecret').toBe(true)
+  expect(init.method).toBe('POST')
+  expect(Object.fromEntries(init.body)).toEqual({ id: 'a' })
+})
+
 it('sends the TOTP code as text and returns the backend boolean', async () => {
   request.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, obj: false }) })
-  expect(await testAuth('ABC', '001234')).toBe(false)
+  expect(await testAuth('a', '001234')).toBe(false)
   const [url, init] = request.mock.calls[0]
   expect(url).toBe('/adminPage/admin/testAuth')
   expect(init.method).toBe('POST')
-  expect(Object.fromEntries(init.body)).toEqual({ key: 'ABC', code: '001234' })
+  expect(Object.fromEntries(init.body)).toEqual({ id: 'a', code: '001234' })
 })

@@ -6,7 +6,7 @@ import { confirmBatchDelete, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import type { usePagedList } from '../../shared/list/usePagedList'
 import { notifyError } from '../../shared/notify'
-import { fetchDetail, fetchGroupTree, removeAdmins, type AdminForm, type AdminRow } from './api'
+import { fetchDetail, fetchGroupTree, removeAdmins, type AdminDetail, type AdminForm, type AdminRow } from './api'
 import { toTreeData, type AdminTreeNode } from './form'
 import AdminFormModal from './AdminFormModal.vue'
 import DownloadAppModal from './DownloadAppModal.vue'
@@ -18,9 +18,9 @@ const props = defineProps<{ list: ReturnType<typeof usePagedList<AdminRow>> }>()
 
 type Dialog =
   | { kind: 'account'; form: AdminForm; tree: AdminTreeNode[] }
-  | { kind: 'password'; admin: AdminRow }
-  | { kind: 'qr'; name: string; key: string }
-  | { kind: 'test'; key: string }
+  | { kind: 'password'; admin: AdminDetail }
+  | { kind: 'qr'; id: string; name: string }
+  | { kind: 'test'; id: string }
   | { kind: 'download' }
 
 const selected = ref<string[]>([])
@@ -109,13 +109,13 @@ watch(props.list.records, () => { selected.value = [] })
             {{ t(record.type === 0 ? 'adminStr.adminUser' : 'adminStr.limitUser') }}
           </template>
           <template v-else-if="column.key === 'key'">
-            <template v-if="record.auth && record.key">
-              <span class="totp-key">{{ record.key }}</span>
+            <template v-if="record.keySet">
+              <span class="totp-key">{{ t('adminStr.totpKeyHidden') }}</span>
               <div class="account-actions">
-                <Button type="link" size="small" @click="dialog = { kind: 'qr', name: record.name, key: record.key }">
+                <Button type="link" size="small" @click="dialog = { kind: 'qr', id: record.id, name: record.name }">
                   {{ t('adminStr.qr') }}
                 </Button>
-                <Button type="link" size="small" @click="dialog = { kind: 'test', key: record.key }">
+                <Button type="link" size="small" @click="dialog = { kind: 'test', id: record.id }">
                   {{ t('commonStr.test') }}
                 </Button>
               </div>
@@ -139,8 +139,8 @@ watch(props.list.records, () => { selected.value = [] })
       @close="dialog = null"
     />
     <PassModal v-if="dialog?.kind === 'password'" :admin="dialog.admin" @saved="saved" @close="dialog = null" />
-    <QrModal v-if="dialog?.kind === 'qr'" :name="dialog.name" :secret="dialog.key" @close="dialog = null" />
-    <TotpTestModal v-if="dialog?.kind === 'test'" :secret="dialog.key" @close="dialog = null" />
+    <QrModal v-if="dialog?.kind === 'qr'" :name="dialog.name" :id="dialog.id" @close="dialog = null" />
+    <TotpTestModal v-if="dialog?.kind === 'test'" :id="dialog.id" @close="dialog = null" />
     <DownloadAppModal v-if="dialog?.kind === 'download'" @close="dialog = null" />
   </section>
 </template>
