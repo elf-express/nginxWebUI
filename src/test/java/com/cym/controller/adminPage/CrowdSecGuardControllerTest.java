@@ -10,6 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.function.Function;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,7 +24,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.cym.config.HomeConfig;
 import com.cym.model.Server;
+import com.cym.service.ServerService;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
 import com.cym.service.GeoLookup;
@@ -453,5 +459,139 @@ class CrowdSecGuardControllerTest {
 		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
 		assertEquals(1, records.size());
 		assertEquals("TW", records.get(0).get("country"));
+	}
+
+	@Test
+	void requestCountryStopsAfterFirstUnavailable() {
+		AtomicInteger calls = new AtomicInteger();
+		var lookup = CrowdSecGuardController.requestCountry(ip -> {
+			calls.incrementAndGet();
+			return GeoLookup.Country.unavailable();
+		});
+		for (int i = 0; i < 200; i++) {
+			assertEquals(null, lookup.apply("203.0.113." + i));
+		}
+		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void requestCountryIgnoresNonSingleIp() {
+		AtomicInteger calls = new AtomicInteger();
+		var lookup = CrowdSecGuardController.requestCountry(ip -> {
+			calls.incrementAndGet();
+			return GeoLookup.Country.of("TW");
+		});
+		assertEquals(null, lookup.apply("1.2.3.0/24"));
+		assertEquals(null, lookup.apply("not-an-ip"));
+		assertEquals(0, calls.get());
+		assertEquals("TW", lookup.apply("1.2.3.4"));
+		assertEquals(1, calls.get());
+	}
+
+	@Test
+	void requestCountryKeepsLookingAfterNotFound() {
+		AtomicInteger calls = new AtomicInteger();
+		var lookup = CrowdSecGuardController.requestCountry(ip ->
+				calls.incrementAndGet() == 1 ? GeoLookup.Country.none() : GeoLookup.Country.of("TW"));
+		assertEquals(null, lookup.apply("1.2.3.4"));
+		assertEquals("TW", lookup.apply("1.2.3.5"));
+		assertEquals(2, calls.get());
+	}
+
+	@Test
+	void requestCountryIsPerRequest() {
+		AtomicInteger calls = new AtomicInteger();
+		Function<String, GeoLookup.Country> countryOf = ip ->
+				calls.incrementAndGet() == 1 ? GeoLookup.Country.unavailable() : GeoLookup.Country.of("TW");
+		var first = CrowdSecGuardController.requestCountry(countryOf);
+		var second = CrowdSecGuardController.requestCountry(countryOf);
+		assertEquals(null, first.apply("1.2.3.4"));
+		assertEquals(null, first.apply("1.2.3.5"));
+		assertEquals("TW", second.apply("1.2.3.4"));
+		assertEquals(2, calls.get());
+	}
+
+	private CrowdSecGuardController unavailableController(AtomicInteger calls) {
+		var controller = new CrowdSecGuardController();
+		controller.geoLookup = new GeoLookup() {
+			@Override
+			public Country country(String ip) {
+				calls.incrementAndGet();
+				return Country.unavailable();
+			}
+		};
+		return controller;
+	}
+
+	private static String recentLine(String ip) {
+		String time = ZonedDateTime.now().minusMinutes(1)
+				.format(DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH));
+		return line(ip, 444, "shop.example.test").replace("23/Oct/2026:10:00:00 +0000", time);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void blockedLooksUpCountryOncePerRequest() throws Exception {
+		AtomicInteger calls = new AtomicInteger();
+		var controller = unavailableController(calls);
+		var home = new HomeConfig();
+		home.home = tmp.toString();
+		ReflectUtil.setFieldValue(controller, "homeConfig", home);
+		controller.serverService = new ServerService() {
+			@Override
+			public List<Server> getListByProxyType(String[] types) {
+				return List.of();
+			}
+		};
+		Files.createDirectories(tmp.resolve("log"));
+		Files.write(tmp.resolve("log/access.log"), List.of(recentLine("1.2.3.4"),
+				recentLine("1.2.3.5"), recentLine("1.2.3.6")));
+		List<Integer> counts = new ArrayList<>();
+		for (int i = 0; i < 2; i++) {
+			var obj = (Map<String, Object>) controller.blocked(null, 60).getObj();
+			counts.add(calls.get());
+			var rows = (List<Map<String, Object>>) obj.get("rows");
+			assertEquals(3, rows.size());
+			rows.forEach(row -> assertEquals(null, row.get("country")));
+		}
+		assertEquals(List.of(1, 2), counts);
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void bansLooksUpCountryOncePerRequest() {
+		AtomicInteger calls = new AtomicInteger();
+		var controller = unavailableController(calls);
+		ReflectUtil.setFieldValue(controller, "crowdSecClient", new CrowdSecClient() {
+			@Override
+			public boolean canRead() {
+				return true;
+			}
+
+			@Override
+			public boolean isConfigured() {
+				return false;
+			}
+
+			@Override
+			public String listBansRaw(boolean community) {
+				return """
+						[{"id":1,"scope":"Ip","value":"1.2.3.4"},
+						 {"id":2,"scope":"Ip","value":"1.2.3.5"},
+						 {"id":3,"scope":"Ip","value":"1.2.3.6"},
+						 {"id":4,"scope":"Country","value":"JP"}]
+						""";
+			}
+		});
+		List<Integer> counts = new ArrayList<>();
+		for (int i = 0; i < 2; i++) {
+			var obj = (Map<String, Object>) controller.bans("local", "", 1, 20).getObj();
+			counts.add(calls.get());
+			var rows = (List<Map<String, Object>>) obj.get("records");
+			assertEquals(4, rows.size());
+			assertEquals(1, rows.stream().filter(row -> "Country".equals(row.get("scope"))).count());
+			rows.forEach(row -> assertEquals("Country".equals(row.get("scope")) ? "JP" : null, row.get("country")));
+		}
+		assertEquals(List.of(1, 2), counts);
 	}
 }
