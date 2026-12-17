@@ -51,12 +51,16 @@ const saver = createPathSaver(async sent => {
   savedPath.value = undefined
   return saveCmd(sent)
 })
+// picked() reloads the target itself, so its save must not trigger a second loadOrg from onResult.
+let pickedSave: ConfPaths | undefined
 function canRestore() {
   return !!savedPath.value && savedPath.value === paths.value.nginxPath
 }
 saver.onResult((sent, result) => {
   savedPath.value = result.nginxPath ? sent.nginxPath : undefined
   invalid.value = invalidFields(sent, result).filter(key => paths.value[key] === sent[key])
+  // Not awaited: reloadTarget flushes the saver, and this listener runs before the save leaves inFlight.
+  if (sent !== pickedSave && result.nginxPath && sent.nginxPath === paths.value.nginxPath && targetPath.value !== sent.nginxPath) void reloadTarget()
 })
 
 async function reloadTarget() {
@@ -251,7 +255,9 @@ async function picked(key: keyof ConfPaths, sent: ConfPaths) {
     targetRequest++
     target.value = null
   }
+  if (key === 'nginxPath') pickedSave = sent
   const result = await saver.saveNow(sent)
+  if (pickedSave === sent) pickedSave = undefined
   if (key === 'nginxPath' && Object.hasOwn(result, key) && paths.value[key] === sent[key]) await reloadTarget()
 }
 

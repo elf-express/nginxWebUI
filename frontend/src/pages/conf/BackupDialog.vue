@@ -20,6 +20,8 @@ const columns = [
   { title: t('commonStr.createTime'), dataIndex: 'time', key: 'time' },
   { title: t('commonStr.operation'), key: 'operation' },
 ]
+// Rows scroll inside the table so the pagination stays inside the viewport (1440×900 with 10 rows).
+const tableScroll = { y: 'calc(100vh - 360px)' }
 const busy = ref(false)
 const preview = ref<string>()
 const comparison = ref<Awaited<ReturnType<typeof fetchBakCompare>>>()
@@ -107,7 +109,7 @@ function clear() {
     <Alert v-if="list.loadError.value" type="error" :message="t('commonStr.errorInfo')" show-icon>
       <template #action><Button data-action="bak-reload" @click="list.reload">{{ t('spaStr.reload') }}</Button></template>
     </Alert>
-    <PagedTable v-else :list="list" :columns="columns">
+    <PagedTable v-else :list="list" :columns="columns" :scroll="tableScroll">
       <template #bodyCell="{ column, record }">
         <div v-if="column.key === 'operation'" class="row-actions">
           <Button data-action="bak-content" :data-row-id="record.id" @click="showDetail(record.id, false)">{{ t('bakStr.content') }}</Button>

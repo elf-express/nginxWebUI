@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import DiffModal from '../../shared/components/DiffModal.vue'
+import PagedTable from '../../shared/components/PagedTable.vue'
 import BackupDialog from './BackupDialog.vue'
 import * as api from './api'
 
@@ -51,6 +52,10 @@ it('title clear button and columns', async () => {
   expect(w.get('[data-action=bak-clear]').text()).toBe('bakStr.clear')
   expect(w.findAll('th').map(el => el.text())).toEqual(['commonStr.createTime', 'commonStr.operation'])
   expect(w.findAll('[data-row-id=one]')).toHaveLength(4)
+})
+it('table body scrolls inside the viewport so the pagination stays visible', async () => {
+  const w = await show()
+  expect(w.getComponent(PagedTable).props('scroll')).toStrictEqual({ y: 'calc(100vh - 360px)' })
 })
 it('opening reloads page one', async () => {
   const w = await show()
