@@ -379,7 +379,7 @@ test('cmd dialog options and validation', async ({ page, nodes }) => {
   await ui.picker('cmd-select').click();
   await expect(ui.dropdown.locator('.ant-select-item-group')).toHaveText([ui.t('nginxStart'), ui.t('nginxStop')]);
   await expect(ui.dropdown.locator('.ant-select-item-option-content')).toHaveText([
-    ...['check', 'replace', 'reload', 'update'].map(k => ui.t(k)), ...startCmds, ...stopCmds,
+    ...['check', 'replace', 'reload'].map(k => ui.t(k)), ...startCmds, ...stopCmds,
   ]);
   await ui.picker('cmd-select').click();
   await expect(ui.dropdown).toHaveCount(0);

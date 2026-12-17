@@ -81,3 +81,15 @@ test('english cmdInvalid has no CJK', async ({ page, node }) => {
     await setLang(original);
   }
 });
+
+test('legacy menu has no update', async ({ page }) => {
+  await login(page);
+  const { startCmds, stopCmds } = (await (await page.request.get(endpoint + '/pageData')).json()).obj;
+  await page.goto(endpoint + '?legacy=1');
+  const options = page.locator('#cmdForm select[name="cmd"] option');
+  expect(await options.evaluateAll(items => items.map(item => item.value))).toEqual([
+    'check', 'replace', 'reload',
+    ...startCmds.map(cmd => 'startNginx ' + cmd),
+    ...stopCmds.map(cmd => 'stopNginx ' + cmd),
+  ]);
+});
