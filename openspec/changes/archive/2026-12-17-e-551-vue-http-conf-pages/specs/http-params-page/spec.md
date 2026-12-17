@@ -1,0 +1,293 @@
+## Purpose
+
+記錄後台 http 參數頁（/adminPage/http）的分組表格、啟用開關、排序、新增與編輯、精靈、參數啟用面板與預檢、map 區塊與預覽，以及 Vue 載入失敗或使用者指定回到舊頁時的行為。
+
+## ADDED Requirements
+
+### Requirement: http 有 Vue 版並預設顯示
+
+伺服器 MUST 預設提供 Vue http 頁，並載入 /js/spa/ 下的 http 入口。
+
+#### Scenario: 開啟 /adminPage/http
+
+- **WHEN** 開啟 /adminPage/http
+- **THEN** #app h1 顯示 menuStr.http，麵包屑顯示 commonStr.home / menuStr.http，頁內沒有 .layui-collapse 或 #windowDiv。
+
+### Requirement: http 能回舊頁
+
+使用者以 legacy=1 指定舊版時，系統 MUST 提供舊 http 頁。
+
+#### Scenario: 開啟 /adminPage/http?legacy=1
+
+- **WHEN** 開啟 /adminPage/http?legacy=1
+- **THEN** 頁面包含 .layui-collapse 和 #guideDiv，沒有 #app。
+
+### Requirement: http 載入失敗自動回舊頁
+
+http 頁 MUST 依載入失敗的資源和狀態碼選擇舊頁或提供重試。
+
+#### Scenario: 開啟 /adminPage/http，http bundle 回 404 或 /adminPage/i18n 回 500
+
+- **WHEN** 開啟 /adminPage/http，http bundle 回 404 或 /adminPage/i18n 回 500
+- **THEN** 只重新導向一次，網址含 legacy=1 並顯示舊頁。
+
+#### Scenario: http/pageData 回 500
+
+- **WHEN** http/pageData 回 500
+- **THEN** 顯示 spaStr.loadFailed，服務恢復後按 spaStr.reload 可正常顯示。
+
+#### Scenario: http/pageData 回 404
+
+- **WHEN** http/pageData 回 404
+- **THEN** 自動導向含 legacy=1 的舊頁。
+
+### Requirement: http/pageData 可讀，結構固定
+
+GET /adminPage/http/pageData MUST 允許不帶 CSRF header 讀取，回傳 success:true，obj 恰有 groups、maps、lockedGroups、mutexGroups、isLinux、missingRequiredModules 六個鍵。非空組依 base、realip、geoip、gzip、brotli、headers、proxy、logging、自訂、模板動態組排列。
+
+#### Scenario: 已有一筆自訂參數、一筆區塊模式 map 與一筆 name=map 的舊格式資料時讀取
+
+- **WHEN** 已有一筆自訂參數、一筆區塊模式 map 與一筆 name=map 的舊格式資料時讀取
+- **THEN** 自訂參數位於 groupName 為 _custom 的組，displayName 為 httpGroup.custom 的文字。兩筆 map 都在 maps，舊格式那筆 legacy 為 true，header 以 `map ` 開頭。lockedGroups 為 ["base","realip"]，mutexGroups 為 ["geoip"]，enable 為 null 的資料視為 true。
+
+### Requirement: map 編輯錯誤帶行列
+
+http/saveBlock 與 http/parseBlock MUST 為語法錯誤回傳格式化的 blockEditorStr.invalidBlock 與錯誤位置。
+
+#### Scenario: POST 的 rawContent 在第 2 行有未配對的大括號
+
+- **WHEN** POST 的 rawContent 在第 2 行有未配對的大括號
+- **THEN** 兩個端點都回 success:false、msg、obj.line 為 2、obj.column 為數字。
+
+#### Scenario: 使用保留變數 $nwu_allowlist
+
+- **WHEN** 使用保留變數 $nwu_allowlist
+- **THEN** msg 為 httpMapStr.reservedVariable 的文字，沒有 obj.line。
+
+#### Scenario: 在 ?legacy=1 的 map 編輯器送出錯誤內容
+
+- **WHEN** 在 ?legacy=1 的 map 編輯器送出錯誤內容
+- **THEN** 舊頁顯示錯誤文字。
+
+### Requirement: 英文語系沒有中文殘留（http）
+
+Vue http 頁 MUST 依語系顯示介面文字，模板提供的動態組名稱除外。
+
+#### Scenario: lang=en_US 時開啟頁面、新增、精靈、參數啟用面板、map 編輯器、預覽、刪除與互斥確認
+
+- **WHEN** lang=en_US 時開啟頁面、新增、精靈、參數啟用面板、map 編輯器、預覽、刪除與互斥確認
+- **THEN** h1、按鈕、標籤及提示均無 CJK 字元。
+
+### Requirement: http 工具列齊全
+
+http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。
+
+#### Scenario: 開啟 Vue http 頁
+
+- **WHEN** 開啟 Vue http 頁
+- **THEN** 四顆按鈕分別顯示 httpStr.add、httpStr.guide、serverStr.httpParm、commonStr.preview，沒有批量輸入、模板、黑白名單或批量刪除按鈕。
+
+### Requirement: http 分組表格
+
+表格 MUST 依序顯示非空的 base、realip、geoip、gzip、brotli、headers、proxy、logging、自訂組、模板動態組，初始全部展開。每組顯示 displayName、筆數、灰字說明及適用的 moduleNote（geoip 用 httpGroup.moduleGeoip2，brotli 用 httpGroup.moduleBrotli）。表頭為 commonStr.name、commonStr.value、serverStr.status、commonStr.operation。
+
+#### Scenario: 載入預設參數、自訂參數及模板動態組參數
+
+- **WHEN** 載入預設參數、自訂參數及模板動態組參數
+- **THEN** 各組按指定順序呈現，可獨立收合及展開，組與列均沒有勾選框。
+
+#### Scenario: 名稱或值含標記
+
+- **WHEN** 名稱或值含標記
+- **THEN** 以純文字顯示；含 script 標記的值不執行程式，window.__x 保持未定義。
+
+### Requirement: http 參數啟用開關
+
+參數列開關 MUST 顯示 commonStr.open 或 commonStr.close，切換時 POST setEnable，送出 id 與 enable（1 或 0）。
+
+#### Scenario: 切換成功
+
+- **WHEN** 切換成功
+- **THEN** 狀態更新，不顯示成功提示。
+
+#### Scenario: 回傳 success:false 或連線中斷
+
+- **WHEN** 回傳 success:false 或連線中斷
+- **THEN** 開關恢復原狀態；有後端 msg 時顯示該訊息，缺少訊息或連線中斷時顯示 commonStr.errorInfo。
+
+### Requirement: http 參數新增與編輯
+
+httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MUST 以 GET detail 取得資料後開啟標題為 httpStr.edit 的表單。名稱使用單行輸入，值使用多行輸入。
+
+#### Scenario: 新增 name=test_a、value=1 或編輯其值送出
+
+- **WHEN** 新增 name=test_a、value=1 或編輯其值送出
+- **THEN** POST addOver（id、name、value），成功後自訂組出現新列或更新值，失敗顯示回傳的 msg。
+
+#### Scenario: 名稱空白
+
+- **WHEN** 名稱空白
+- **THEN** 顯示 httpStr.noname，不送出請求。
+
+#### Scenario: detail 讀取失敗
+
+- **WHEN** detail 讀取失敗
+- **THEN** 顯示 commonStr.errorInfo，不開表單。
+
+### Requirement: http 參數刪除
+
+刪除參數前 MUST 顯示 commonStr.confirmDel 確認框。
+
+#### Scenario: 確認刪除
+
+- **WHEN** 確認刪除
+- **THEN** POST del 並送出 id，成功後該筆消失，不整頁重新載入。
+
+#### Scenario: 取消刪除
+
+- **WHEN** 取消刪除
+- **THEN** 不送出請求。
+
+### Requirement: http 參數上移下移
+
+參數排序 MUST 以 POST setOrder 更新組內順序。
+
+#### Scenario: 按上移或下移
+
+- **WHEN** 按上移或下移
+- **THEN** 上移送 count=-1，下移送 count=1，列在組內隨之移動。
+
+### Requirement: http 預覽
+
+http 頁 MUST 提供唯讀的生成設定預覽。
+
+#### Scenario: 按 commonStr.preview
+
+- **WHEN** 按 commonStr.preview
+- **THEN** POST main/preview 並帶 type=http，在標題為 commonStr.preview 的唯讀文字框顯示傳回的設定文字。
+
+### Requirement: http 精靈的欄位與預設值
+
+精靈 MUST 依序顯示下表的欄位、預設值、單位及說明，容量欄顯示相應的 KB 或 MB。
+
+#### Scenario: 開啟 httpStr.guide
+
+- **WHEN** 開啟 httpStr.guide
+- **THEN** 各欄採用下表初始狀態。
+
+| 欄位 | 預設值 | 說明 |
+| -- | -- | -- |
+| include mime.types | 勾 | `httpStr.includeMime` |
+| keepalive_timeout | `75`（s） | `second`／`timeout` |
+| gzip | 勾 | `gzip` |
+| gzip_min_length | `4`（k） | `gzipMinLength` |
+| gzip_comp_level | `4` | `gzipCompLevel` |
+| gzip_types：js、css、json、xml | 全勾 | `gzipType` |
+| client_max_body_size | `1024`（m） | `maxBodySize` |
+| client_header_buffer_size | `32`（k） | `headerBufferSize` |
+| client_body_buffer_size | `8`（m） | `bodyBufferSize` |
+| server_names_hash_bucket_size | `512` | `serverNamesHash` |
+| proxy_headers_hash_max_size | `51200` | `proxyHeadersMax` |
+| proxy_headers_hash_bucket_size | `6400` | `proxyHeadersHash` |
+| 日誌 `httpStr.logStatus` | 不勾 | `logStatusTips` |
+| WebSocket `httpStr.webSocket` | 不勾 | `webSocketTips` |
+
+### Requirement: http 精靈送出
+
+精靈 MUST POST addGiudeOver，json 每筆鍵順序為 name、value、unit。依序送 keepalive_timeout（s）、gzip（空字串）、gzip_min_length（k）、gzip_comp_level（空字串）、client_max_body_size（m）、client_header_buffer_size（k）、client_body_buffer_size（m）、server_names_hash_bucket_size（空字串）、proxy_headers_hash_max_size（空字串）、proxy_headers_hash_bucket_size（空字串），最後為 gzip_types（空字串）。不驗證數值。gzip 勾選送 on，否則送 off。另送布林 mimeTypes、logStatus、webSocket。
+
+#### Scenario: 用預設值送出
+
+- **WHEN** 用預設值送出
+- **THEN** 十項值依序為 75、on、4、4、1024、32、8、512、51200、6400，gzip_types 的值為 `application/javascript application/x-javascript text/javascript text/css application/json application/xml `，每個 MIME 含尾端一個空格。三個旗標依序為 true、false、false；成功後重新讀取列表。
+
+#### Scenario: 只勾 css，或取消全部 MIME
+
+- **WHEN** 只勾 css，或取消全部 MIME
+- **THEN** 只勾 css 時送 `text/css `；全部取消時略過 gzip_types。其餘組合依 js、css、json、xml 順序串接所選 MIME。
+
+#### Scenario: 原先沒有 $connection_upgrade 的 map，勾 WebSocket 送出兩次後預覽
+
+- **WHEN** 原先沒有 $connection_upgrade 的 map，勾 WebSocket 送出兩次後預覽
+- **THEN** main/preview 帶 type=http 的設定文字只出現一次 `map $http_upgrade $connection_upgrade` 區塊，內含 `default upgrade;` 與 `'' close;` 規則。
+
+### Requirement: 參數啟用面板
+
+serverStr.httpParm MUST 開啟面板，按分組順序列出全部非 map 參數的名稱、值，依 enable 勾選。標頭有 serverStr.httpParamDesc 與紅字 serverStr.httpParamGlobalHint，右側有 serverStr.httpParamNote1 至 serverStr.httpParamNote3 與 serverStr.httpParamPhase2，按鈕為 commonStr.submit、commonStr.close。
+
+#### Scenario: 開啟面板並取消、再勾回一項
+
+- **WHEN** 開啟面板並取消、再勾回一項
+- **THEN** serverStr.httpParamApply 和 serverStr.httpParamUnit 之間的數字等於已勾列數，立刻減一再加一。base、realip 勾選框不可變更，鎖頭圖示有可讀名稱及 serverStr.httpParamLockedTip 說明。
+
+#### Scenario: Linux 缺少 geoip 或 brotli 所需模組
+
+- **WHEN** Linux 缺少 geoip 或 brotli 所需模組
+- **THEN** 對應列顯示紅色 serverStr.httpParamModuleMissing 及 serverStr.httpParamModuleMissingTip 說明；isLinux=false 時沒有紅色標籤。
+
+### Requirement: 參數啟用面板存檔
+
+面板 MUST 以 POST saveEnable 送出逗號串接的 checkedIds。成功顯示 obj（serverStr.httpParamSaved 或 serverStr.httpParamPrecheckSkipped），並更新主表格。預檢失敗時以對話框顯示 msg（serverStr.httpParamPrecheckFail 與 nginx -t 輸出）。
+
+#### Scenario: 用 saveCmd 清空 nginxExe，取消 gzip 組一項並存檔
+
+- **WHEN** 用 saveCmd 清空 nginxExe，取消 gzip 組一項並存檔
+- **THEN** 顯示 serverStr.httpParamPrecheckSkipped，重開面板該項未勾，主表格開關為關。
+
+#### Scenario: geoip 勾兩項後存檔
+
+- **WHEN** geoip 勾兩項後存檔
+- **THEN** 顯示 serverStr.httpParamMutexWarn，取消不送請求，確認才送。
+
+#### Scenario: 送出空的 checkedIds
+
+- **WHEN** 送出空的 checkedIds
+- **THEN** base、realip 鎖定組仍啟用。
+
+#### Scenario: 失敗 msg 含 X、line1 與 img 標記並以 `<br>` 分隔
+
+- **WHEN** 失敗 msg 含 X、line1 與 img 標記並以 `<br>` 分隔
+- **THEN** 對話框顯示三行純文字，img 標記照字面顯示，window.__x 保持未定義。
+
+### Requirement: http map 區
+
+map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.add，表頭為名稱、值、狀態、操作。每列有開關、編輯與刪除，沒有排序。
+
+#### Scenario: 同時有區塊模式與舊格式 map
+
+- **WHEN** 同時有區塊模式與舊格式 map
+- **THEN** 以等寬字顯示標題，舊格式有橘色 httpMapStr.legacy 與 httpMapStr.legacyTip 說明；等寬內文保留縮排、換行，`<b>` 照字面顯示。沒有 map 時顯示 commonStr.noData。
+
+#### Scenario: 切換顯示 commonStr.open／commonStr.close 的開關
+
+- **WHEN** 切換顯示 commonStr.open／commonStr.close 的開關
+- **THEN** POST setEnable，帶 id 與 enable（1 或 0），成功更新狀態；success:false 時恢復開關並顯示後端 msg，缺少訊息或連線中斷時恢復開關並顯示 commonStr.errorInfo。
+
+#### Scenario: 按刪除
+
+- **WHEN** 按刪除
+- **THEN** 顯示 commonStr.confirmDel，確定才 POST del 並帶 id，成功後該筆消失且不整頁重新載入；取消不送請求。
+
+### Requirement: http map 新增與編輯
+
+區塊編輯器 MUST 提供解析（blockEditorStr.parse）、本地預覽、送出與關閉，顯示 blockEditorStr.pasteHelp、httpMapStr.help，後端錯誤以 role=alert 呈現。新增時類型固定 blockEditorStr.contextHttpMap，標題預填 `map `；編輯以 POST mapDetail 取得 header、body、legacy。
+
+#### Scenario: 新增 map $http_x $nwu_test_v，其 default 值為 0
+
+- **WHEN** 新增 map $http_x $nwu_test_v，其 default 值為 0
+- **THEN** 列表與預覽皆出現該 map；預覽不呼叫 /adminPage/stream/previewBlock，stream 的預覽仍由後端提供，upstream 與 stream 編輯器保留既有行為。
+
+#### Scenario: 編輯舊格式資料
+
+- **WHEN** 編輯舊格式資料
+- **THEN** 顯示 blockEditorStr.snapshot，送出前確認 blockEditorStr.confirmConvert，確認後移除 httpMapStr.legacy 標籤，請求不含 convertLegacy。
+
+#### Scenario: 內文第 2 行缺右大括號
+
+- **WHEN** 內文第 2 行缺右大括號
+- **THEN** 顯示錯誤，游標移到第 2 行，保留輸入；保留變數 $nwu_allowlist 顯示 httpMapStr.reservedVariable，重複變數顯示 httpMapStr.duplicateVariable。
+
+#### Scenario: 解析時標題衝突
+
+- **WHEN** 解析時標題衝突
+- **THEN** 顯示 blockEditorStr.titleConflict，取消則保留原標題。

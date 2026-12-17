@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parseBlock, previewBlock, saveBlock } from '../block/api'
+import { setMessages } from '../i18n'
 import BlockEditorModal, { type BlockEditorOptions } from './BlockEditorModal.vue'
 
 vi.mock('../block/api', () => ({ parseBlock: vi.fn(), previewBlock: vi.fn(), saveBlock: vi.fn() }))
@@ -383,4 +384,84 @@ it('convert confirmation accepted after close does not save', async () => {
   await wrapper.setProps({ open: false })
   await onOk()
   expect(saveBlock).not.toHaveBeenCalled()
+})
+
+const http: BlockEditorOptions = { kind: 'http', id: '8', context: 'http-map', header: 'map $a $b', body: 'a b;\nc d;' }
+
+afterEach(() => setMessages({}))
+
+it('http context label is translated and locked', async () => {
+  setMessages({ 'blockEditorStr.contextHttpMap': 'HTTP Map' })
+  const wrapper = await mountIt(http)
+  const select = wrapper.findComponent({ name: 'ASelect' })
+  expect(select.props('options')).toEqual([{ value: 'http-map', label: 'HTTP Map' }])
+  expect(select.props('disabled')).toBe(true)
+  expect($('blockContext').closest('.ant-select')?.textContent).toContain('HTTP Map')
+})
+
+it('http header has no prefix', async () => {
+  await mountIt({ ...http, header: 'map ' })
+  expect($('blockPrefix')).toBeNull()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('map ')
+})
+
+it('http shows map help', async () => {
+  setMessages({ 'httpMapStr.help': 'Map help' })
+  await mountIt(http)
+  expect($('blockHttpMapHelp').textContent).toBe('Map help')
+  expect($('blockStreamHelp')).toBeNull()
+  expect($('blockMonitorNote')).toBeNull()
+})
+
+it('http preview renders locally', async () => {
+  await mountIt(http)
+  await fire('blockPreview')
+  expect(previewBlock).not.toHaveBeenCalled()
+  expect($('blockOutput').textContent).toBe('map $a $b {a b;\nc d;\n}')
+  expect($('blockOutput').style.display).not.toBe('none')
+  await fire('blockPreview')
+  expect($('blockOutput').style.display).toBe('none')
+})
+
+it('stream preview still calls backend', async () => {
+  vi.mocked(previewBlock).mockResolvedValue({ success: true, status: '200', obj: 'remote' })
+  await mountIt(stream)
+  await fire('blockPreview')
+  expect(previewBlock).toHaveBeenCalledWith('', stream.header, stream.body)
+  expect($('blockOutput').textContent).toBe('remote')
+})
+
+it('upstream submit fields unchanged', async () => {
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await mountIt({ ...upstream, id: '9' })
+  await fire('blockSave')
+  expect(saveBlock).toHaveBeenCalledWith('upstream', {
+    id: '9', name: 'a', proxyType: 0, rawContent: upstream.body, convertLegacy: 'false',
+  })
+})
+
+it('http submit sends id header rawContent only', async () => {
+  vi.mocked(saveBlock).mockResolvedValue({ success: true, status: '200', obj: 1 })
+  await mountIt(http)
+  await fire('blockSave')
+  expect(vi.mocked(saveBlock).mock.calls).toStrictEqual([['http', { id: '8', header: http.header, rawContent: http.body }]])
+})
+
+it('http legacy convert confirms and shows snapshot', async () => {
+  await mountIt({ ...http, convertLegacy: true })
+  expect($('blockSnapshot').textContent).toContain('blockEditorStr.snapshot')
+  await fire('blockSave')
+  expect(confirmDialog().content).toBe('blockEditorStr.confirmConvert')
+  confirmDialog().onCancel?.()
+  expect(saveBlock).not.toHaveBeenCalled()
+})
+
+it('http error moves caret to line', async () => {
+  vi.mocked(saveBlock).mockResolvedValue({ success: false, status: '200', msg: 'm', obj: { line: 2, column: 1 } as never })
+  await mountIt(http)
+  await fire('blockSave')
+  const area = $<HTMLTextAreaElement>('blockBody')
+  expect($('blockError').textContent).toBe('m')
+  expect(area.selectionStart).toBe(5)
+  expect(area.value).toBe(http.body)
 })

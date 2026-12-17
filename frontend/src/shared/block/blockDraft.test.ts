@@ -38,3 +38,12 @@ it('bodyToSend keeps original when unchanged', () => {
   expect(bodyToSend('a\nb', 'a\r\nb', 'a\nb')).toBe('a\r\nb')
   expect(bodyToSend('a\nc', 'a\r\nb', 'a\nb')).toBe('a\nc')
 })
+
+it('http kind has only http-map context', () => {
+  expect(CONTEXTS_BY_KIND.http).toEqual(['http-map'])
+})
+
+it('http header passes through', () => {
+  expect(fullHeader('http', 'map $a $b')).toBe('map $a $b')
+  expect(headerField('http', 'map $a $b')).toBe('map $a $b')
+})

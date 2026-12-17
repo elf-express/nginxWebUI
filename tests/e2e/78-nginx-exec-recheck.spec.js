@@ -13,16 +13,10 @@ async function post(route, form = {}) {
 }
 
 async function readPaths() {
-  const page = await context.newPage();
-  try {
-    await page.goto('/adminPage/conf');
-    return {
-      nginxExe: await page.locator('#nginxExe').inputValue(),
-      nginxDir: await page.locator('#nginxDir').inputValue(),
-    };
-  } finally {
-    await page.close();
-  }
+  const response = await (await root.get('/adminPage/conf/pageData')).json();
+  expect(response.success).toBe(true);
+  const { nginxExe, nginxDir } = response.obj;
+  return { nginxExe, nginxDir };
 }
 
 test.beforeAll(async ({ browser }) => {

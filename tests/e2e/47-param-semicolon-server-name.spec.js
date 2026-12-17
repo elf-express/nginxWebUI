@@ -37,8 +37,9 @@ test.describe.serial('額外參數結尾分號與 server_name 空白', () => {
   });
 
   test('存檔後 server_name 已正規化，產生的設定只有一個分號，拆分檔名沒有底線', async () => {
-    const confPage = await (await page.request.get(baseURL + '/adminPage/conf')).text();
-    originalDecompose = /lay-filter="decompose"[^>]*checked/.test(confPage) ? 'true' : 'false';
+    const conf = await (await page.request.get(baseURL + '/adminPage/conf/pageData')).json();
+    expect(conf.success).toBe(true);
+    originalDecompose = String(conf.obj.decompose);
 
     const serverJson = JSON.stringify({
       proxyType: 0, serverName: ` ${HOST} `, listen: '18483', enable: true,

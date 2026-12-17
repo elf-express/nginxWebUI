@@ -3,6 +3,7 @@ package com.cym.controller.adminPage;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,8 +61,25 @@ public class ConfController extends BaseController {
 
 	String aesKey = "aes";
 
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		// Vue 載入只讀取設定，不像舊版 index 會寫回整理後的路徑。
+		Map<String, Object> data = new LinkedHashMap<>();
+		for (String key : List.of("nginxPath", "nginxExe", "nginxDir")) {
+			data.put(key, StrUtil.nullToEmpty(ToolUtils.handleConf(settingService.get(key))));
+		}
+		data.put("decompose", "true".equals(settingService.get("decompose")));
+		data.put("tmp", homeConfig.home + "temp/nginx.conf");
+		return renderSuccess(data);
+	}
+
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/conf/spa.html");
+			return modelAndView;
+		}
+
 		// 获取并过滤数据库中的路径
 		String nginxPath = ToolUtils.handleConf(settingService.get("nginxPath"));
 		settingService.set("nginxPath", nginxPath);

@@ -25,8 +25,8 @@ test.describe('Nginx 資訊顯示', () => {
   test('啟用配置頁面可正常載入', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/conf');
-    // conf 頁面用 fieldset 而非 table
-    await page.waitForSelector('.layui-elem-field', { timeout: 10000 });
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    await expect(page.locator('#app h1')).toHaveText(messages['menuStr.conf']);
 
     const title = await page.title();
     expect(title).toContain('Nginx Web UI');
