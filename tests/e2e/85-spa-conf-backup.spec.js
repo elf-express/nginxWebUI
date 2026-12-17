@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost, BASE_URL, TEST_ADMIN } = require('./helpers');
+const { login, csrfPost, BASE_URL, TEST_ADMIN, selectServerFile } = require('./helpers');
 
 let original;
 let fixtureRoot;
@@ -298,11 +298,7 @@ test('path fields', async ({ page }) => {
   await page.reload();
   fs.writeFileSync(path.join(fieldsDir, 'second.conf'), 'second');
   await action(page, 'pick-nginxPath').click();
-  for (const dir of fieldsDir.split(path.sep).filter(Boolean)) {
-    const row = page.locator('.ant-tree-treenode').filter({ has: page.getByText(dir, { exact: true }) });
-    await row.locator('.ant-tree-switcher').click();
-  }
-  await page.getByText('second.conf', { exact: true }).click();
+  await selectServerFile(page, path.join(fieldsDir, 'second.conf'));
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   const saved = page.waitForResponse(res => res.url().endsWith('/conf/saveCmd'));
   await page.locator('.ant-modal:visible .ant-btn-primary').dispatchEvent('click');

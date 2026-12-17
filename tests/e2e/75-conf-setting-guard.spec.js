@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs } = require('./helpers');
+const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs, selectServerFile } = require('./helpers');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -267,11 +267,7 @@ test('Vue select config waits for saveCmd', async () => {
     await page.goto('/adminPage/conf');
     await expect(page.locator('[data-action="edit-mode"]')).toBeEnabled();
     await page.locator('[data-action="pick-nginxPath"]').click();
-    for (const part of E577.split(path.sep).filter(Boolean)) {
-      const row = page.locator('.ant-tree-treenode').filter({ has: page.getByText(part, { exact: true }) });
-      await row.locator('.ant-tree-switcher').click();
-    }
-    await page.getByText('other2.conf', { exact: true }).click();
+    await selectServerFile(page, path.join(E577, 'other2.conf'));
     let releaseSave;
     const gate = new Promise(resolve => { releaseSave = resolve; });
     const events = [];
