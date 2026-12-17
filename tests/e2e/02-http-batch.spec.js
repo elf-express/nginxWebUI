@@ -11,7 +11,7 @@ test.describe('http 頁工具列精簡（2026-06-30）', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/http');
-    await page.waitForSelector('table');
+    await page.waitForSelector('[data-action=add]');
   });
 
   test('http 頁工具列不再有批量輸入按鈕', async ({ page }) => {
@@ -19,8 +19,9 @@ test.describe('http 頁工具列精簡（2026-06-30）', () => {
   });
 
   test('http 頁工具列保留 預覽 與 新增 按鈕', async ({ page }) => {
-    await expect(page.getByRole('button', { name: /預覽|预览/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /添加http參數配置|添加http参数配置/ })).toBeVisible();
+    await expect(page.locator('[data-action=preview]')).toBeVisible();
+    await expect(page.locator('[data-action=preview]')).toHaveText(/^(預\s*覽|预\s*览)$/);
+    await expect(page.locator('[data-action=add]')).toHaveText(/添加http參數配置|添加http参数配置/);
   });
 
 });
