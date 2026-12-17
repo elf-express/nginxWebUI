@@ -3,7 +3,12 @@ package com.cym.service;
 import static com.cym.testsupport.WafAlertFixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.time.Instant;
+import org.junit.jupiter.api.io.TempDir;
+import com.cym.testsupport.LogCapture;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -212,6 +217,33 @@ class WafEventServiceTest {
 		assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
 		assertEquals("crs,vpatch", e.getRuleSource());
 		assertEquals(",crs-lfi,vpatch,", e.getCategories());
+	}
+
+	@Test
+	void unreadableGeoDatabaseLeavesWafCountryEmptyAndIsOpenedOnce(@TempDir Path geoDir) throws Exception {
+		Files.write(geoDir.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
+		GeoLookup geo = new GeoLookup();
+		geo.dir = geoDir.toString();
+		AtomicInteger opens = new AtomicInteger();
+		GeoLookup.ReaderOpener open = geo.opener;
+		geo.opener = file -> {
+			opens.incrementAndGet();
+			return open.open(file);
+		};
+		service.countryOf = ip -> geo.country(ip).code();
+		try (LogCapture logs = LogCapture.attach(GeoLookup.class)) {
+			seed();
+			var result = list(null, null, null, null, null);
+			assertEquals(2, result.count());
+			assertEquals(List.of("198.51.100.9", "198.51.100.10"),
+					result.rows().stream().map(x -> x.event().getIp()).toList());
+			result.rows().forEach(x -> assertNull(x.event().getCountry()));
+			assertEquals(1, opens.get());
+			assertEquals(1, logs.messages().stream().filter(m -> m.contains("cannot be loaded")).count());
+			assertEquals(0, logs.messages().stream().filter(m -> m.contains("geo lookup failed")).count());
+		} finally {
+			geo.close();
+		}
 	}
 
 	@Test

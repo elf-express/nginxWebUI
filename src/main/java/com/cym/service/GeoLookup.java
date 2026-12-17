@@ -1,10 +1,12 @@
 package com.cym.service;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Component;
 import org.slf4j.Logger;
@@ -17,7 +19,7 @@ import com.maxmind.db.Reader;
  * 查 IP 的國家與 ASN（GeoLite2 Country／ASN mmdb，與 nginx geoip2 同一份）。
  * Reader 用 FileMode.MEMORY 把整個檔案讀進 heap（與 GeoipService.readBuildDate() 相同），讀完即關檔，
  * 不會鎖住 mmdb，GeoipService 下載後可以直接換檔；Country＋ASN 兩檔約 20 MB 常駐 heap。
- * Reader 依（檔名, 修改時間）快取，修改時間變了才重讀；新檔讀不了時不留快取。
+ * Reader 依檔名與修改時間快取。讀取失敗後等 60 秒再試，修改時間或大小變更則立即重讀。
  * 換掉的舊 Reader 不主動關閉：FileMode.MEMORY 沒有佔用檔案，正在用它的查詢結束後由 GC 回收。
  * 國家查詢分三種結果：資料庫不可用、沒有國家記錄、國家代碼（見 {@link Country}）。
  */
@@ -28,7 +30,27 @@ public class GeoLookup {
 	public record Asn(long number, String org) {
 	}
 
-	private record Cached(long mtime, Reader reader) {
+	static final long UNREADABLE_RETRY_MS = 60_000;
+
+	@FunctionalInterface
+	interface ReaderOpener {
+		Reader open(File file) throws IOException;
+	}
+
+	LongSupplier clock = System::currentTimeMillis;
+	ReaderOpener opener = f -> new Reader(f, Reader.FileMode.MEMORY);
+
+	static final class DatabaseUnavailable extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+	}
+
+	private sealed interface Cached permits Loaded, Failed {
+	}
+
+	private record Loaded(long mtime, Reader reader) implements Cached {
+	}
+
+	private record Failed(long mtime, long size, long failedAt) implements Cached {
 	}
 
 	String dir = GeoipService.GEOIP_DIR;
@@ -89,30 +111,37 @@ public class GeoLookup {
 		}
 		try {
 			return new Found(true, readerFor(file, f).get(InetAddress.getByName(ip.trim()), Map.class));
+		} catch (DatabaseUnavailable e) {
+			return UNAVAILABLE;
 		} catch (Exception e) {
 			logger.warn("geo lookup failed for {} in {}: {}", ip, file, e.getMessage());
 			return UNAVAILABLE;
 		}
 	}
 
-	/** 快取中修改時間相同的 Reader，否則重讀；重讀失敗時移除舊的，丟 IllegalStateException */
+	/** 每個檔名只留最新結果。壞檔的時間與大小都沒變時，間隔滿 60 秒才重試。 */
 	private Reader readerFor(String file, File f) {
-		Cached c = readers.compute(file, (k, old) -> {
+		Cached cached = readers.compute(file, (key, old) -> {
 			long mtime = f.lastModified();
-			if (old != null && old.mtime == mtime) {
+			if (old instanceof Loaded loaded && loaded.mtime == mtime) {
+				return old;
+			}
+			long size = f.length();
+			if (old instanceof Failed failed && failed.mtime == mtime && failed.size == size
+					&& clock.getAsLong() - failed.failedAt < UNREADABLE_RETRY_MS) {
 				return old;
 			}
 			try {
-				return new Cached(mtime, new Reader(f, Reader.FileMode.MEMORY));
+				return new Loaded(mtime, opener.open(f));
 			} catch (Exception e) {
 				logger.warn("geo database {} cannot be loaded: {}", file, e.getMessage());
-				return null;
+				return new Failed(mtime, size, clock.getAsLong());
 			}
 		});
-		if (c == null) {
-			throw new IllegalStateException("geo database unreadable");
+		if (cached instanceof Loaded loaded) {
+			return loaded.reader;
 		}
-		return c.reader;
+		throw new DatabaseUnavailable();
 	}
 
 	/** 關閉並清掉所有快取的 Reader */
@@ -122,9 +151,9 @@ public class GeoLookup {
 	}
 
 	private static void closeQuietly(Cached c) {
-		if (c != null) {
+		if (c instanceof Loaded loaded) {
 			try {
-				c.reader.close();
+				loaded.reader.close();
 			} catch (Exception ignored) {
 				// 舊 reader 關閉失敗不影響查詢
 			}

@@ -7,12 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.cym.testsupport.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -107,6 +111,152 @@ class GeoLookupTest {
 	private static long wholeSecondMtime(File file) {
 		assertTrue(file.setLastModified(file.lastModified() / 1000 * 1000 - 60_000));
 		return file.lastModified();
+	}
+
+	@Test
+	void unreadableDatabaseLogsOneWarnPerRetryInterval() throws Exception {
+		Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		try (LogCapture logs = LogCapture.attach(GeoLookup.class)) {
+			for (int i = 1; i <= 200; i++) {
+				assertFalse(geo.country("203.0.113." + i).available());
+			}
+			assertEquals(1, logs.messages().stream().filter(m -> m.contains("cannot be loaded")).count());
+			assertEquals(0, logs.messages().stream().filter(m -> m.contains("geo lookup failed")).count());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void replacedDatabaseIsReadImmediately() throws Exception {
+		File file = Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 }).toFile();
+		long mtime = wholeSecondMtime(file);
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		try {
+			assertFalse(geo.country("203.0.113.5").available());
+			writeCountry("TW");
+			assertTrue(file.setLastModified(mtime));
+			assertEquals(mtime, file.lastModified());
+			assertTrue(file.length() != 3);
+			assertEquals("TW", geo.country("203.0.113.5").code());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void countryAndAsnFailuresAreCachedSeparately() throws Exception {
+		Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
+		ByteArrayOutputStream asn = new ByteArrayOutputStream();
+		map(asn, 2);
+		str(asn, "autonomous_system_number");
+		asn.write(new byte[] { (byte) 0xC2, 0x10, 0x26 }); // uint32 4134
+		str(asn, "autonomous_system_organization");
+		str(asn, "Chinanet");
+		write("GeoLite2-ASN.mmdb", asn.toByteArray());
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		try {
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(4134L, geo.asn("203.0.113.5").orElseThrow().number());
+			for (int i = 1; i <= 50; i++) {
+				assertFalse(geo.country("203.0.113." + i).available());
+			}
+			assertEquals(4134L, geo.asn("203.0.113.5").orElseThrow().number());
+		} finally {
+			geo.close();
+		}
+	}
+
+	private final AtomicLong now = new AtomicLong();
+	private final AtomicInteger opens = new AtomicInteger();
+
+	private GeoLookup countedLookup(boolean denyFirst) {
+		GeoLookup geo = new GeoLookup();
+		geo.dir = tmp.toString();
+		geo.clock = now::get;
+		GeoLookup.ReaderOpener open = geo.opener;
+		geo.opener = file -> {
+			if (opens.incrementAndGet() == 1 && denyFirst) {
+				throw new IOException("permission denied");
+			}
+			return open.open(file);
+		};
+		return geo;
+	}
+
+	@Test
+	void unreadableDatabaseIsOpenedOncePerRetryInterval() throws Exception {
+		Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
+		GeoLookup geo = countedLookup(false);
+		try {
+			for (int i = 1; i <= 200; i++) {
+				assertFalse(geo.country("203.0.113." + i).available());
+			}
+			assertEquals(1, opens.get());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void unreadableDatabaseIsRetriedAfterInterval() throws Exception {
+		Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
+		GeoLookup geo = countedLookup(false);
+		try (LogCapture logs = LogCapture.attach(GeoLookup.class)) {
+			assertFalse(geo.country("203.0.113.5").available());
+			now.set(GeoLookup.UNREADABLE_RETRY_MS - 1);
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(1, opens.get());
+			now.incrementAndGet();
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(2, opens.get());
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(2, opens.get());
+			assertEquals(2, logs.messages().stream().filter(m -> m.contains("cannot be loaded")).count());
+			assertEquals(0, logs.messages().stream().filter(m -> m.contains("geo lookup failed")).count());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void unreadableDatabaseWithNewMtimeIsReopenedImmediately() throws Exception {
+		File file = Files.write(tmp.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 }).toFile();
+		long mtime = wholeSecondMtime(file);
+		GeoLookup geo = countedLookup(false);
+		try {
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(1, opens.get());
+			Files.write(file.toPath(), new byte[] { 4, 5, 6 });
+			assertTrue(file.setLastModified(mtime + 10_000));
+			assertTrue(file.lastModified() != mtime);
+			assertEquals(3, file.length());
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(2, opens.get());
+		} finally {
+			geo.close();
+		}
+	}
+
+	@Test
+	void permissionFixWithoutMtimeChangeRecoversAfterInterval() throws Exception {
+		writeCountry("TW");
+		GeoLookup geo = countedLookup(true);
+		try {
+			assertFalse(geo.country("203.0.113.5").available());
+			now.set(GeoLookup.UNREADABLE_RETRY_MS - 1);
+			assertFalse(geo.country("203.0.113.5").available());
+			assertEquals(1, opens.get());
+			now.incrementAndGet();
+			assertEquals("TW", geo.country("203.0.113.5").code());
+			assertEquals(2, opens.get());
+		} finally {
+			geo.close();
+		}
 	}
 
 	private void writeCountry(String code) throws Exception {
