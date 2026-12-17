@@ -39,7 +39,7 @@ it('toolbar order before backup', async () => {
   const w = await show()
   expect(w.get('h1').text()).toBe('menuStr.conf')
   expect(w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action')))
-    .toEqual(['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'bak-open'])
+    .toEqual(['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'start', 'stop', 'bak-open'])
 })
 it('left loaded from loadConf', async () => {
   expect((await show()).getComponent(GeneratedPanel).props('main')).toBe('generated')
@@ -408,4 +408,169 @@ it.each(['verify','replace','reload','test-conn'])('%s flushes before sending', 
   resolve()
   await flushPromises()
   expect(request).toHaveBeenCalledOnce()
+})
+
+import RunCmdModal from './RunCmdModal.vue'
+import { APPLY_EVENT } from '../../shell/ai/bridge'
+import type { ApplyDetail } from '../../shell/ai/types'
+
+function apply(overrides: Partial<ApplyDetail> = {}) {
+  const detail: ApplyDetail = { main: true, file: '', line: 1, original: 'generated', replacement: 'updated', writtenBack: false, ...overrides }
+  window.dispatchEvent(new CustomEvent(APPLY_EVENT, { detail }))
+  return detail.handled
+}
+it('status loaded once on mount', async () => {
+  vi.useFakeTimers()
+  await show()
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(api.nginxStatus).toHaveBeenCalledTimes(1)
+})
+async function runSelection(name: 'start' | 'stop') {
+  vi.mocked(api.getLastCmd).mockResolvedValue(success(''))
+  const w = await show()
+  await clickAction(w, name)
+  const dialog = w.getComponent(RunCmdModal)
+  dialog.vm.$emit('submit', dialog.props('options')[0])
+  await flushPromises()
+  return w
+}
+it('stop flow confirm then run then status after 3s', async () => {
+  vi.useFakeTimers()
+  vi.mocked(api.runCmd).mockResolvedValue(success('done'))
+  await runSelection('stop')
+  expect(confirmAction).toHaveBeenCalledWith('confStr.confirmStop', expect.any(Function))
+  expect(api.runCmd).toHaveBeenCalledWith('stopNormal', 'cmdStop')
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(api.nginxStatus).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.nginxStatus).toHaveBeenCalledTimes(2)
+})
+it('start flow no confirm', async () => {
+  vi.mocked(api.runCmd).mockResolvedValue(success('done'))
+  await runSelection('start')
+  expect(confirmAction).not.toHaveBeenCalled()
+  expect(api.runCmd).toHaveBeenCalledWith('startNormal', 'cmdStart')
+})
+it('stop confirm cancel sends nothing', async () => {
+  vi.mocked(confirmAction).mockImplementationOnce(() => {})
+  await runSelection('stop')
+  expect(api.runCmd).not.toHaveBeenCalled()
+})
+it('getLastCmd failure shows msg', async () => {
+  vi.mocked(api.getLastCmd).mockResolvedValue({ success: false, status: '', msg: 'lookup failed' })
+  await clickAction(await show(), 'stop')
+  expect(JSON.stringify(vi.mocked(Modal.error).mock.calls)).toContain('lookup failed')
+})
+it('runCmd failure shows msg and still refreshes status', async () => {
+  vi.useFakeTimers()
+  vi.mocked(api.runCmd).mockResolvedValue({ success: false, status: '', msg: 'command failed' })
+  await runSelection('stop')
+  expect(JSON.stringify(vi.mocked(Modal.error).mock.calls)).toContain('command failed')
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(api.nginxStatus).toHaveBeenCalledTimes(2)
+})
+it('apply sets handled synchronously', async () => {
+  await show()
+  expect(apply()).toBe(true)
+  await flushPromises()
+  expect(api.checkDetail).toHaveBeenCalledTimes(1)
+  expect(apply({ original: 'absent' })).toBe(false)
+  expect(JSON.stringify(vi.mocked(Modal.error).mock.calls)).toContain('aiStr.applyNotFound')
+  expect(apply({ original: 'absent', writtenBack: true })).toBe(true)
+  await flushPromises()
+  expect(api.loadConf).toHaveBeenCalledTimes(2)
+  expect(api.checkDetail).toHaveBeenCalledTimes(2)
+})
+it('apply invalid detail false', async () => {
+  await show()
+  expect(apply({ original: null as unknown as string })).toBe(false)
+})
+it('apply edit mode only changes editor', async () => {
+  const w = await show()
+  await clickAction(w, 'edit-mode')
+  expect(apply({ original: 'first' })).toBe(true)
+  await flushPromises()
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('updated')
+  expect(api.replaceConf).not.toHaveBeenCalled()
+  expect(api.loadConf).toHaveBeenCalledTimes(1)
+})
+it('apply updates editor through reactive doc', async () => {
+  const w = await show()
+  expect(apply()).toBe(true)
+  await flushPromises()
+  expect(apply({ main: false, file: 'left', original: 'original', replacement: 'updated sub' })).toBe(true)
+  await flushPromises()
+  const editors = w.findAllComponents({ name: 'CodeEditor' })
+  expect(editors.map(e => e.props('modelValue'))).toEqual(expect.arrayContaining(['updated', 'updated sub']))
+})
+
+it.each(['verify', 'reload'])('%s rechecks paths after a pending save', async name => {
+  const w = await show()
+  const warning = vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+  let resolve!: () => void
+  vi.mocked(api.saveCmd).mockImplementationOnce(() => new Promise(done => { resolve = () => done(paths) }))
+  await w.get('#conf-nginxDir').setValue('/pending')
+  await clickAction(w, name)
+  await w.get('#conf-nginxPath').setValue('')
+  resolve()
+  await flushPromises()
+  expect(warning).toHaveBeenCalledWith('confStr.jserror2')
+  expect(api.checkDetail).not.toHaveBeenCalled()
+  expect(api.reloadNginx).not.toHaveBeenCalled()
+})
+
+it('rejects AI apply while a document action is pending and accepts retry', async () => {
+  let finish!: () => void
+  vi.mocked(api.checkDetail).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve(success(detail))
+  }))
+  const w = await show()
+  await clickAction(w, 'verify')
+  expect(apply()).toBe(false)
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
+  finish()
+  await flushPromises()
+  expect(apply()).toBe(true)
+  await flushPromises()
+  expect(api.checkDetail).toHaveBeenCalledTimes(2)
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('updated')
+})
+it('rejects AI apply while switching the document', async () => {
+  let finish!: () => void
+  vi.mocked(api.setDecompose).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const w = await show()
+  await w.get('[role=switch]').trigger('click')
+  expect(apply()).toBe(false)
+  finish()
+  await flushPromises()
+  expect(apply()).toBe(true)
+})
+it('latest nginx status wins when mount response arrives last', async () => {
+  vi.useFakeTimers()
+  let finish!: (status: string) => void
+  vi.mocked(api.nginxStatus).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce('current')
+  vi.mocked(api.runCmd).mockResolvedValue(success('started'))
+  const w = await runSelection('start')
+  await vi.advanceTimersByTimeAsync(3000)
+  finish('outdated')
+  await flushPromises()
+  expect(w.get('.nginx-status').text()).toBe('current')
+})
+
+it.each([true, false])('defers persisted AI changes while busy, original exists %s', async exists => {
+  let finish!: () => void
+  vi.mocked(api.checkDetail).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve(success(detail))
+  })).mockResolvedValue(success(detail))
+  const w = await show()
+  await clickAction(w, 'verify')
+  expect(apply({ writtenBack: true, original: exists ? 'generated' : 'missing' })).toBe(true)
+  expect(api.checkDetail).toHaveBeenCalledTimes(1)
+  vi.mocked(api.loadConf).mockResolvedValue(success({ conf: 'from database', fileList: [] }))
+  finish()
+  await flushPromises()
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe(exists ? 'updated' : 'from database')
+  expect(api.loadConf).toHaveBeenCalledTimes(exists ? 1 : 2)
+  expect(api.checkDetail).toHaveBeenCalledTimes(2)
 })

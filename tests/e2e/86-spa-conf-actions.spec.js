@@ -328,3 +328,131 @@ test('replace in edit mode exits', async ({ page }) => {
   await expect(action(page, 'edit-mode')).toBeVisible();
   await expect.poll(() => value(main(page))).toBe((await post(page, 'conf/loadConf')).conf);
 });
+
+const mockConf = (page, endpoint, body) => page.route('**/conf/' + endpoint, route => route.fulfill({ json: body }));
+async function cmdDialog(page, name = 'stop') {
+  await action(page, name).click();
+  return page.getByRole('dialog', { name: messages['confStr.runCmd'] });
+}
+const submitCmd = dialog => dialog.locator('.ant-modal-footer .ant-btn-primary').click();
+test('stop dialog options', async ({ page }) => {
+  await open(page);
+  const { nginxExe, nginxDir } = await data(page);
+  const dlg = await cmdDialog(page);
+  await expect(dlg.locator('label')).toHaveText([nginxExe + ' -s stop' + (nginxDir ? ' -p ' + nginxDir : ''), 'pkill nginx',
+    'taskkill /f /im nginx.exe', 'systemctl stop nginx', 'service nginx stop', 'net stop nginx']);
+});
+test('last stop choice preselected', async ({ page }) => {
+  await csrfPost(page, '/adminPage/conf/runCmd', { form: { cmd: 'systemctl stop nginx', type: 'cmdStop' } });
+  await open(page);
+  await expect((await cmdDialog(page)).getByRole('radio', { name: 'systemctl stop nginx' })).toBeChecked();
+});
+test('stop confirms start does not', async ({ page }) => {
+  let calls = 0;
+  await page.route('**/conf/runCmd', route => { calls++; return route.fulfill({ json: { success: true, obj: 'done' } }); });
+  await open(page);
+  await submitCmd(await cmdDialog(page));
+  const confirm = page.locator('.ant-modal-confirm:visible');
+  await expect(confirm).toContainText(messages['confStr.confirmStop']);
+  await confirm.locator('.ant-btn:not(.ant-btn-primary)').click();
+  expect(calls).toBe(0);
+  await expect(confirm).toBeHidden();
+  await submitCmd(await cmdDialog(page, 'start'));
+  await expect.poll(() => calls).toBe(1);
+});
+test('run result and status refresh', async ({ page }) => {
+  const statusTimes = [];
+  let responseAt;
+  page.on('response', r => { if (r.url().endsWith('/conf/runCmd')) responseAt = Date.now(); });
+  page.on('request', r => { if (r.url().endsWith('/conf/nginxStatus')) statusTimes.push(Date.now()); });
+  await mockConf(page, 'runCmd', { success: true, obj: "<span class='blue'>systemctl stop nginx</span><br>done" });
+  await open(page);
+  for (const normal of [false, true]) {
+    const dlg = await cmdDialog(page);
+    await dlg.getByRole('radio').nth(normal ? 0 : 3).check();
+    await submitCmd(dlg);
+    const before = statusTimes.length;
+    const request = page.waitForRequest(r => r.url().endsWith('/conf/runCmd'));
+    await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+    expect(Object.fromEntries(new URLSearchParams((await request).postData()))).toMatchObject({ type: 'cmdStop', cmd: normal ? 'stopNormal' : 'systemctl stop nginx' });
+    const output = page.locator('.conf-result-dialog:visible');
+    await expect(output).toContainText('systemctl stop nginx');
+    await expect(output).toContainText('done');
+    await expect.poll(() => statusTimes.length, { timeout: 4000 }).toBe(before + 1);
+    const elapsed = statusTimes[before] - responseAt;
+    expect(elapsed).toBeGreaterThanOrEqual(2500);
+    expect(elapsed).toBeLessThanOrEqual(3500);
+    await output.locator('.ant-modal-footer button').click();
+  }
+});
+test('run pid diagnosis', async ({ page }) => {
+  await mockConf(page, 'runCmd', { success: true, obj: 'open() "/run/nginx.pid" failed' });
+  await open(page);
+  await submitCmd(await cmdDialog(page, 'start'));
+  await expect(page.locator('.conf-result-dialog:visible')).toContainText(messages['confStr.diagPidError']);
+});
+test('run failures show msg', async ({ page }) => {
+  await mockConf(page, 'getLastCmd', { success: false, msg: 'lookup failed' });
+  await open(page);
+  await action(page, 'start').click();
+  await expect(page.locator('.ant-modal-confirm:visible')).toContainText('lookup failed');
+  await page.locator('.ant-modal-confirm:visible button').click();
+  await page.unroute('**/conf/getLastCmd');
+  await mockConf(page, 'runCmd', { success: false });
+  await submitCmd(await cmdDialog(page, 'start'));
+  await expect(page.locator('.ant-modal-confirm:visible')).toContainText(messages['commonStr.errorInfo']);
+});
+test('radios keyboard', async ({ page }) => {
+  await open(page);
+  const radios = (await cmdDialog(page)).getByRole('radio');
+  await radios.first().focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(radios.nth(1)).toBeChecked();
+});
+test('nginx status stopped', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('.spa-toolbar')).toContainText(messages['confStr.nginxStatus']);
+  await expect(page.locator('.nginx-state-red')).toHaveText(messages['confStr.stopped']);
+});
+test('nginx status running and other', async ({ page }) => {
+  await mockConf(page, 'nginxStatus', { success: true, obj: "status：<span class='green'>running</span>" });
+  await open(page);
+  await expect(page.locator('.nginx-state-green')).toHaveText('running');
+  await mockConf(page, 'nginxStatus', { success: true, obj: '<b>x</b>' });
+  await open(page);
+  await expect(page.locator('.spa-toolbar')).toContainText('<b>x</b>');
+  await expect(page.locator('.nginx-state-green,.nginx-state-red')).toHaveCount(0);
+});
+test('nginx status no polling', async ({ page }) => {
+  let calls = 0;
+  page.on('request', r => { if (r.url().endsWith('/conf/nginxStatus')) calls++; });
+  await open(page);
+  await page.waitForTimeout(10000);
+  expect(calls).toBe(1);
+});
+test('ai apply to collapsed sub file', async ({ page }) => {
+  await open(page, true);
+  await validPaths(page);
+  const generated = await post(page, 'conf/loadConf');
+  const file = generated.fileList[0];
+  const sub = page.locator('.generated-subs .sub-file').first();
+  await expect(sub.locator('.CodeMirror')).toBeHidden();
+  for (const isMain of [false, true]) {
+    const original = (isMain ? generated.conf : file.conf).split('\n').find(line => line.trim());
+    const replacement = '# replacement for ' + (isMain ? 'main' : 'sub');
+    const request = page.waitForRequest(r => r.url().endsWith('/conf/checkDetail'));
+    const handled = await page.evaluate(detail => {
+      window.dispatchEvent(new CustomEvent('nwu:ai-conf-apply', { detail }));
+      return detail.handled;
+    }, { main: isMain, file: file.name, original, replacement, writtenBack: false, line: 1 });
+    expect(handled).toBe(true);
+    await request;
+    const close = page.locator('.conf-result-dialog:visible .ant-modal-footer button').last();
+    await close.click();
+    if (!isMain) await sub.locator('button').click();
+    const editor = isMain ? main(page) : sub.locator('.CodeMirror');
+    await expect.poll(() => value(editor)).toContain(replacement);
+    expect(await value(editor)).not.toContain(original);
+    await expect(editor.locator('.CodeMirror-line').filter({ hasText: replacement }).first()).toBeVisible();
+  }
+});

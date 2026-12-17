@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Alert, Button, Modal, Switch, message } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import { legacyUrl } from '../../shared/bootstrap'
@@ -13,7 +13,13 @@ import { buildConfJson } from './confJson'
 import ResultDialog from './ResultDialog.vue'
 import ConnectivityModal from './ConnectivityModal.vue'
 import { checkPaths } from './pathCheck'
-import { FIX_EVENT } from '../../shell/ai/bridge'
+import RunCmdModal from './RunCmdModal.vue'
+import NginxStatusMark from './NginxStatusMark.vue'
+import { cmdOptions, pickDefault, type CmdOption, type CmdType } from './runCmd'
+import { applyAiDetail } from './aiFix'
+import type { ApplyDetail } from '../../shell/ai/types'
+import { getLastCmd, nginxStatus, runCmd } from './api'
+import { APPLY_EVENT, FIX_EVENT } from '../../shell/ai/bridge'
 import { checkDetail, checkLegacy, replaceConf, reloadNginx, testConnectivity } from './api'
 import type { ConnResult } from './types'
 import BackupDialog from './BackupDialog.vue'
@@ -165,6 +171,7 @@ function showFailure(msg?: string) {
 function runCheck() {
   if (!documentReady.value || !valid('all')) return
   return perform(async () => {
+    if (!documentReady.value || !valid('all')) return
     const mode = editMode.value
     const json = buildJson()
     const sent = { ...paths.value }
@@ -207,6 +214,7 @@ function runReplace() {
 function runReload() {
   if (!valid('all')) return
   return perform(async () => {
+    if (!valid('all')) return
     const response = await reloadNginx(paths.value)
     if (response.success) result.value = { raw: response.obj ?? '', title: t('confStr.reload') }
     else showFailure(response.msg)
@@ -252,8 +260,88 @@ async function openBackups() {
   open.value = true
 }
 
-onMounted(load)
+const statusRaw = ref('')
+const command = ref<{ type: CmdType; options: CmdOption[]; initial: string }>()
+const timers = new Set<ReturnType<typeof setTimeout>>()
+let disposed = false
+let statusRequest = 0
+async function refreshStatus() {
+  const request = ++statusRequest
+  try {
+    const raw = await nginxStatus()
+    if (request === statusRequest) statusRaw.value = raw ?? ''
+  } catch (error) {
+    if (request === statusRequest) notifyError(error)
+  }
+}
+function refreshAfterCommand() {
+  if (disposed) return
+  const timer = setTimeout(() => {
+    timers.delete(timer)
+    void refreshStatus()
+  }, 3000)
+  timers.add(timer)
+}
+function openCommand(type: CmdType) {
+  return perform(async () => {
+    const response = await getLastCmd(type)
+    if (!response.success) return showFailure(response.msg)
+    const options = cmdOptions(type, paths.value)
+    command.value = { type, options, initial: pickDefault(options, response.obj) }
+  })
+}
+function submitCommand(option: CmdOption) {
+  const type = command.value?.type
+  if (!type) return
+  command.value = undefined
+  const execute = () => perform(async () => {
+    try {
+      const response = await runCmd(option.cmd, type)
+      if (response.success) result.value = { raw: response.obj ?? '', title: t('confStr.runCmd') }
+      else showFailure(response.msg)
+    } finally { refreshAfterCommand() }
+  })
+  if (type === 'cmdStop') confirmAction('confStr.confirmStop', execute)
+  else void execute()
+}
+const pendingWrittenChanges: ApplyDetail[] = []
+watch(() => !busy.value && documentReady.value, ready => {
+  if (!ready || !pendingWrittenChanges.length) return
+  const changes = pendingWrittenChanges.splice(0)
+  const updated = changes.every(change => applyAiDetail(doc, change))
+  if (updated) void runCheck()
+  else void loadGenerated().then(runCheck)
+})
+function onApply(event: Event) {
+  const detail = (event as CustomEvent<ApplyDetail>).detail
+  if (!detail || typeof detail !== 'object') return
+  detail.handled = false
+  if (typeof detail.original !== 'string' || typeof detail.replacement !== 'string') return
+  if (busy.value || !documentReady.value) {
+    if (detail.writtenBack) {
+      pendingWrittenChanges.push({ ...detail })
+      detail.handled = true
+    }
+    return
+  }
+  if (applyAiDetail(doc, detail)) {
+    detail.handled = true
+    void runCheck()
+  } else if (detail.writtenBack) {
+    detail.handled = true
+    void loadGenerated().then(runCheck)
+  } else showFailure(t('aiStr.applyNotFound'))
+}
+onMounted(() => {
+  window.addEventListener(APPLY_EVENT, onApply)
+  void load()
+  void refreshStatus()
+})
 onBeforeUnmount(() => {
+  disposed = true
+  statusRequest++
+  window.removeEventListener(APPLY_EVENT, onApply)
+  for (const timer of timers) clearTimeout(timer)
   generatedRequest++
   targetRequest++
   saver.dispose()
@@ -271,10 +359,14 @@ onBeforeUnmount(() => {
         <Button data-action="test-conn" :disabled="busy || switching" @click="runConnectivity">{{ t('confStr.testConn') }}</Button>
         <Button v-if="!editMode" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
         <Button v-else data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
+        <Button data-action="start" :disabled="busy || switching" @click="openCommand('cmdStart')">{{ t('confStr.start') }}</Button>
+        <Button data-action="stop" :disabled="busy || switching" @click="openCommand('cmdStop')">{{ t('confStr.stop') }}</Button>
       </template>
       <Button v-if="data" data-action="bak-open" @click="openBackups">{{ t('bakStr.bakFile') }}</Button>
+      <NginxStatusMark v-if="data" :raw="statusRaw" />
     </template>
     <template v-if="data">
+      <RunCmdModal v-if="command" open v-bind="command" @close="command = undefined" @submit="submitCommand" />
       <label>{{ t('confStr.decompose') }}
         <Switch :checked="decompose" :loading="switching" :disabled="busy" :aria-label="t('confStr.decompose')" :checked-children="t('commonStr.open')"
           :un-checked-children="t('commonStr.close')" @change="toggleDecompose" />

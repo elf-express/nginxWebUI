@@ -74,3 +74,14 @@ it('posts the action parameters and preserves response envelopes', async () => {
     ['/adminPage/conf/testConnectivity', {}],
   ])
 })
+
+it('loads nginx status and posts the selected command and type', async () => {
+  respond('ok')
+  expect(await api.nginxStatus()).toBe('ok')
+  expect(await api.getLastCmd('cmdStop')).toMatchObject({ obj: 'ok' })
+  expect(await api.runCmd('stopNormal', 'cmdStop')).toMatchObject({ obj: 'ok' })
+  expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, Object.fromEntries(init?.body as URLSearchParams)])).toEqual([
+    ['/adminPage/conf/nginxStatus', {}], ['/adminPage/conf/getLastCmd', { type: 'cmdStop' }],
+    ['/adminPage/conf/runCmd', { cmd: 'stopNormal', type: 'cmdStop' }],
+  ])
+})

@@ -1,3 +1,4 @@
+import type { CmdType } from "./runCmd"
 import { get, post, postRaw, type JsonResult } from '../../shared/http'
 import type { PageResult } from '../../shared/list/pagination'
 import type { BakDetail, BakRow, CheckDetail, ConnResult, ConfJson, ConfExt, ConfPageData, ConfPaths, SaveCmdResult } from './types'
@@ -67,4 +68,16 @@ export function reloadNginx(paths: ConfPaths) {
 
 export function testConnectivity() {
   return postRaw<JsonResult<ConnResult[]>>(CONF_BASE + '/testConnectivity')
+}
+
+export function nginxStatus() {
+  return post<string>(CONF_BASE + '/nginxStatus')
+}
+
+export function getLastCmd(type: CmdType) {
+  return postRaw<JsonResult<string | undefined>>(CONF_BASE + '/getLastCmd', { type })
+}
+
+export function runCmd(cmd: string, type: CmdType) {
+  return postRaw<JsonResult<string>>(CONF_BASE + '/runCmd', { cmd, type })
 }
