@@ -23,8 +23,8 @@ import cn.hutool.http.HttpUtil;
  * GeoIP MMDB 資料庫：讀版本（maxmind-db build date）+ 手動下載（Hutool 抓 mirror）。
  *
  * 設計重點：
- * - 版本（build date）以 (檔名, lastModified) 為 key 快取；背景/手動更新改 mtime → 新 key
- *   自動失效重讀，避免每 request 讀整個 mmdb（~80MB/次）。
+ * - 版本檢查每個檔名只保留最新一次結果。成功後只在修改時間改變時重讀。
+ *   失敗後等 60 秒再試，若修改時間或大小改變則立即重讀。
  * - 所有讀版本路徑容錯：檔案不存在 / 讀失敗一律回 null，不丟例外（header 每頁都載，不能卡）。
  * - 下載走 Java（Hutool），jar 與 Docker 都能用；先寫 .tmp 再 move，避免半截檔。
  */
@@ -236,7 +236,8 @@ public class GeoipService {
 	}
 
 	/**
-	 * 用 maxmind-db 讀 MMDB metadata 的 build date → "yyyy.MM.dd"。
+	 * 直接開檔讀取 MMDB 建置日期（yyyy.MM.dd），不查詢或更新版本快取。
+	 * 與 {@link #buildDateOf(File)} 共用 {@link #loadBuildDate(File)} 讀檔。
 	 * 用 FileMode.MEMORY（非 MEMORY_MAPPED）避免 Windows 下記憶體映射鎖檔、影響後續覆蓋。
 	 * 檔案不存在 / 讀失敗回 null（不丟例外）。
 	 */
