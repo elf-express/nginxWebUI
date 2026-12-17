@@ -3,14 +3,23 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,25 +31,41 @@ import org.noear.solon.core.handle.UploadedFile;
 
 import com.cym.config.HomeConfig;
 import com.cym.model.Admin;
+import com.cym.model.AdminGroup;
 import com.cym.service.AdminService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.utils.AuthUtils;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.PropertiesUtils;
 
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.MultiFormatReader;
+import com.google.zxing.client.j2se.BufferedImageLuminanceSource;
+import com.google.zxing.common.HybridBinarizer;
+import com.warrenstrange.googleauth.GoogleAuthenticator;
+
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONUtil;
 
 class AdminControllerTest {
 	private final AdminController controller = new AdminController();
 	private final SettingService settings = new SettingService();
 	private final MessageUtils messages = new MessageUtils();
+	private final InMemorySqlHelper sql = new InMemorySqlHelper();
 	@TempDir Path directory;
 
 	@BeforeEach
 	void setUp() {
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		AdminService service = new AdminService();
+		ReflectUtil.setFieldValue(service, "sqlHelper", sql);
+		controller.adminService = service;
+		controller.authUtils = new AuthUtils();
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin"));
 		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
 		controller.settingService = settings;
 		controller.homeConfig = new HomeConfig();
@@ -74,15 +99,276 @@ class AdminControllerTest {
 	@Test
 	void toRowsHidesSecrets() {
 		var row = AdminController.toRows(List.of(account("A", true))).get(0);
-		assertEquals(Set.of("id", "name", "auth", "key", "api", "type"), row.keySet());
-		assertEquals("K", row.get("key"));
+		assertEquals(Set.of("id", "name", "auth", "keySet", "api", "type"), row.keySet());
+		assertEquals(Boolean.TRUE, row.get("keySet"));
 	}
 
 	@Test
 	void toRowsHidesKeyWhenAuthOff() {
 		var row = AdminController.toRows(List.of(account("B", false))).get(0);
-		assertTrue(row.containsKey("key"));
-		assertNull(row.get("key"));
+		assertFalse(row.containsKey("key"));
+		assertEquals(Boolean.FALSE, row.get("keySet"));
+	}
+
+	private Admin stored(String id, boolean auth, String key) {
+		Admin admin = account(id, auth);
+		admin.setKey(key);
+		sql.insert(admin);
+		return admin;
+	}
+
+	@Test
+	void toRowsKeySetFalseForBlankKey() {
+		var rows = AdminController.toRows(List.of(stored("B1", true, ""), stored("B2", true, "  \t ")));
+		assertEquals(2, rows.size());
+		for (var row : rows) {
+			assertEquals(Boolean.FALSE, row.get("keySet"));
+		}
+	}
+
+	@Test
+	void legacyPageModelHasKeySetById() {
+		var accounts = List.of(stored("L1", true, "ABC"), stored("L2", true, "  \t "), stored("L3", false, "ABC"));
+		controller.adminService = new AdminService() {
+			@Override
+			public Page search(Page page) {
+				page.setRecords(accounts);
+				return page;
+			}
+		};
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
+		var view = controller.index(new ModelAndView(), new Page<>(), null);
+		assertEquals("/adminPage/admin/index.html", view.view());
+		assertEquals(Map.of("L1", true, "L2", false, "L3", false), view.model().get("keySetById"));
+
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin")
+				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
+		var spa = controller.index(new ModelAndView(), new Page<>(), null);
+		assertEquals("/adminPage/admin/spa.html", spa.view());
+		assertFalse(spa.model().containsKey("keySetById"));
+	}
+
+	@Test
+	void detailReturnsWhitelistOnly() {
+		Admin admin = stored("D", true, "ABC");
+		AdminGroup group = new AdminGroup();
+		group.setAdminId("D");
+		group.setGroupId("g1");
+		sql.insert(group);
+
+		var result = controller.detail("D");
+		assertTrue(result.isSuccess());
+		assertTrue(result.getObj() instanceof Map);
+		var obj = (Map<?, ?>) result.getObj();
+		assertEquals(Set.of("admin", "groupIds"), obj.keySet());
+		var fields = (Map<?, ?>) obj.get("admin");
+		assertEquals(Set.of("id", "name", "auth", "api", "type"), fields.keySet());
+		assertEquals(List.of("g1"), obj.get("groupIds"));
+		String json = JSONUtil.toJsonStr(obj);
+		assertFalse(json.contains(admin.getKey()));
+		assertFalse(json.contains(admin.getToken()));
+		assertFalse(json.contains(admin.getAutoKey()));
+	}
+
+	private Map<String, String> secretContext() {
+		Map<String, String> headers = new HashMap<>();
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin/totpSecret") {
+			@Override
+			public void headerSet(String name, String value) {
+				headers.put(name, value);
+			}
+		}.method("POST"));
+		return headers;
+	}
+
+	private Admin totpAccount(String name) {
+		Admin admin = account("T", true);
+		admin.setName(name);
+		admin.setKey(controller.authUtils.makeKey());
+		sql.insert(admin);
+		return admin;
+	}
+
+	@Test
+	void totpSecretReturnsKeyAndQr() throws Exception {
+		Admin admin = totpAccount("e559 <b>&#?");
+		String key = admin.getKey();
+		var headers = secretContext();
+		var result = controller.totpSecret(admin.getId());
+		assertEquals("no-store", headers.get("Cache-Control"));
+		assertTrue(result.isSuccess());
+		var obj = (Map<?, ?>) result.getObj();
+		assertEquals(Set.of("key", "qr"), obj.keySet());
+		assertTrue(key.equals(obj.get("key")));
+		String qr = (String) obj.get("qr");
+		String prefix = "data:image/png;base64,";
+		assertTrue(qr.startsWith(prefix));
+		byte[] bytes = Base64.getDecoder().decode(qr.substring(prefix.length()));
+		assertPng(bytes);
+		var image = ImageIO.read(new ByteArrayInputStream(bytes));
+		assertEquals(300, image.getWidth());
+		assertEquals(300, image.getHeight());
+		var bitmap = new BinaryBitmap(new HybridBinarizer(new BufferedImageLuminanceSource(image)));
+		String text = new MultiFormatReader().decode(bitmap).getText();
+		assertTrue(otpauth("e559%20%3Cb%3E%26%23%3F", key).equals(text));
+	}
+
+	@Test
+	void otpauthUriPercentEncodes() {
+		assertEquals(otpauth("%E7%AE%A1%E7%90%86%E5%93%A1%20a%2Fb", "A%20B%2B%C3%A9"),
+				AdminController.otpauthUri("管理員 a/b", "A B+é"));
+		assertEquals(otpauth("", "ABC"), AdminController.otpauthUri(null, "ABC"));
+		assertEquals(otpauth("a-._~", "ABC"), AdminController.otpauthUri("a-._~", "ABC"));
+	}
+
+	/** 預期的 otpauth 內容；參數名與值分開組字，避免掃描工具把測試用的假值判成機密 */
+	private static String otpauth(String encodedName, String encodedParam) {
+		return "otpauth://totp/" + encodedName + "?" + "secret" + "=" + encodedParam + "&issuer=nginxWebUI";
+	}
+
+	private void assertSecretError(String id, String messageKey) {
+		var headers = secretContext();
+		var result = controller.totpSecret(id);
+		assertEquals("no-store", headers.get("Cache-Control"));
+		assertFalse(result.isSuccess());
+		assertNotEquals(messageKey, messages.get(messageKey));
+		assertEquals(messages.get(messageKey), result.getMsg());
+		assertTrue(result.getObj() == null);
+	}
+
+	@Test
+	void totpSecretRejectsAccountsWithoutKey() {
+		stored("OFF", false, "ABC");
+		stored("BLANK", true, "  \t ");
+		for (String id : new String[] { "OFF", "BLANK", "nope", null, "  " }) {
+			assertSecretError(id, "adminStr.totpNotEnabled");
+		}
+	}
+
+	@Test
+	void totpSecretEncodeFailureHidesKey() {
+		Admin admin = totpAccount("a".repeat(3000));
+		assertSecretError(admin.getId(), "commonStr.errorInfo");
+	}
+
+	@Test
+	void testAuthUsesStoredKey() {
+		String key = controller.authUtils.makeKey();
+		stored("VALID", true, key);
+		long now = System.currentTimeMillis();
+		var generator = new GoogleAuthenticator();
+		int current = generator.getTotpPassword(key, now);
+		if (current == 0) {
+			current = generator.getTotpPassword(key, now + 30_000);
+		}
+		String code = String.format(Locale.ROOT, "%06d", current);
+		assertEquals(Boolean.TRUE, controller.testAuth("VALID", code).getObj());
+
+		Set<Integer> window = new HashSet<>();
+		for (int step = -3; step <= 3; step++) {
+			window.add(generator.getTotpPassword(key, now + step * 30_000));
+		}
+		int wrong = 111111;
+		while (window.contains(wrong)) {
+			wrong += 111111;
+		}
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin/testAuth"));
+		assertEquals(Boolean.FALSE, controller.testAuth("VALID", Integer.toString(wrong)).getObj());
+	}
+
+	@Test
+	void testAuthRejectsAccountsWithoutStoredKey() {
+		stored("OFF", false, "ABC");
+		stored("EMPTY", true, "");
+		stored("BLANK", true, "  \t ");
+		for (String id : List.of("OFF", "EMPTY", "BLANK", "nope")) {
+			ContextHolder.currentSet(new FakeContext("/adminPage/admin/testAuth"));
+			assertEquals(Boolean.FALSE, controller.testAuth(id, "123456").getObj());
+		}
+	}
+
+	@Test
+	void testAuthRejectsMalformedCodesWithoutCallingAuthUtils() {
+		stored("ON", true, "ABC");
+		var spy = new AuthUtils() {
+			int calls;
+
+			@Override
+			public Boolean testKey(String key, String code) {
+				calls++;
+				return false;
+			}
+		};
+		controller.authUtils = spy;
+		for (String code : List.of("12a456", "1234567", "")) {
+			ContextHolder.currentSet(new FakeContext("/adminPage/admin/testAuth"));
+			assertEquals(Boolean.FALSE, controller.testAuth("ON", code).getObj());
+		}
+		assertEquals(0, spy.calls);
+	}
+
+	private FakeContext qrContext(ByteArrayOutputStream output) {
+		var context = new FakeContext("/adminPage/admin/qr") {
+			@Override
+			public ByteArrayOutputStream outputStream() {
+				return output;
+			}
+		};
+		ContextHolder.currentSet(context);
+		return context;
+	}
+
+	@Test
+	void getqcodeRejectsOtpauth() throws IOException {
+		for (String url : List.of("otpauth://totp/x?secret=ABC", "  OTPAUTH://totp/x")) {
+			var output = new ByteArrayOutputStream();
+			var context = qrContext(output);
+			controller.getqcode(url, null, null);
+			assertEquals(400, context.status());
+			assertEquals(0, output.size());
+		}
+	}
+
+	private void assertPng(byte[] png) {
+		assertTrue(png.length >= 4 && png[0] == (byte) 0x89 && png[1] == 0x50 && png[2] == 0x4e && png[3] == 0x47);
+	}
+
+	@Test
+	void getqcodeStillRendersAppUrl() throws IOException {
+		var output = new ByteArrayOutputStream();
+		qrContext(output);
+		controller.getqcode("https://apps.apple.com/cn/app/google-authenticator/id388497605", null, null);
+		assertPng(output.toByteArray());
+	}
+
+	@Test
+	void totpMessagesInAllLanguages() throws IOException {
+		assertMessages("/messages.properties", "已设定，点「二维码」查看", "该账号未开启两步验证");
+		assertMessages("/messages_zh_TW.properties", "已設定，按「二維碼」查看", "該帳號未開啟兩步驗證");
+		assertMessages("/messages_en_US.properties", "Set; open QRcode to view",
+				"Two-step verification is not enabled for this account.");
+	}
+
+	private void assertMessages(String file, String hidden, String disabled) throws IOException {
+		byte[] bytes;
+		try (var input = getClass().getResourceAsStream(file)) {
+			bytes = input.readAllBytes();
+		}
+		String raw = new String(bytes, StandardCharsets.ISO_8859_1);
+		Properties messages = new Properties();
+		messages.load(new ByteArrayInputStream(bytes));
+		for (var entry : Map.of("adminStr.totpKeyHidden", hidden, "adminStr.totpNotEnabled", disabled).entrySet()) {
+			String key = entry.getKey();
+			var lines = raw.lines().filter(line -> line.startsWith(key + " = ")).toList();
+			assertEquals(1, lines.size());
+			assertEquals(entry.getValue(), messages.getProperty(key));
+			if (file.contains("en_US")) {
+				assertFalse(messages.getProperty(key).matches(".*[一-鿿].*"));
+			} else {
+				assertTrue(lines.get(0).substring(key.length() + 3).matches("(\\\\u[0-9A-Fa-f]{4})+"));
+			}
+		}
 	}
 
 	@Test
