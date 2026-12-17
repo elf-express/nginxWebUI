@@ -1,8 +1,14 @@
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL, TEST_ADMIN } = require('./helpers');
 
 let original;
+let fixtureRoot;
+let restoreDir;
+let linkTarget;
+let confd;
 
 async function result(response) {
   expect(response.status()).toBe(200);
@@ -26,7 +32,7 @@ async function savePaths(page, nginxPath) {
 }
 
 async function setupTarget(page, key) {
-  const dir = '/tmp/e551-' + key;
+  const dir = path.join(fixtureRoot, key);
   fs.mkdirSync(dir, { recursive: true });
   const nginxPath = dir + '/nginx.conf';
   fs.writeFileSync(nginxPath, 'events {}\n');
@@ -35,6 +41,10 @@ async function setupTarget(page, key) {
 }
 
 test.beforeAll(async ({ browser }) => {
+  fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'e601-conf-'));
+  restoreDir = path.join(fixtureRoot, 'restore');
+  linkTarget = path.join(fixtureRoot, 'restore-target');
+  confd = path.join(restoreDir, 'conf.d');
   const page = await browser.newPage({ baseURL: BASE_URL });
   try {
     await login(page);
@@ -93,10 +103,6 @@ test('api bak pageData', async ({ page }) => {
   expect(data.records[0].time > data.records[1].time).toBe(true);
 });
 
-const restoreDir = '/tmp/e551-restore';
-const linkTarget = '/tmp/e551-restore-target';
-const confd = restoreDir + '/conf.d';
-
 async function listData(page, resource = 'bak') {
   return result(await page.request.get('/adminPage/' + resource + '/pageData?curr=1&limit=10'));
 }
@@ -117,7 +123,7 @@ async function backupB(page) {
 }
 
 test.afterAll(() => {
-  for (const dir of [restoreDir, linkTarget]) fs.rmSync(dir, { recursive: true, force: true });
+  if (fixtureRoot) fs.rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
 test('api restore snapshots current and logs', async ({ page }) => {
@@ -257,7 +263,7 @@ test('editor has codemirror monokai and tokens', async ({ page }) => {
 });
 
 test('path fields', async ({ page }) => {
-  await setupTarget(page, 'fields');
+  const fieldsDir = path.dirname(await setupTarget(page, 'fields'));
   const values = await confData(page);
   const m = await labels(page);
   await page.goto(spa);
@@ -277,22 +283,22 @@ test('path fields', async ({ page }) => {
   await page.clock.install();
   const paused = new Date(Date.now() + 1000);
   await page.clock.pauseAt(paused);
-  await page.locator('#conf-nginxDir').fill('/tmp/e551-fields');
+  await page.locator('#conf-nginxDir').fill(fieldsDir);
   await page.clock.runFor(499);
   expect(saves).toBe(0);
   await page.clock.runFor(1);
-  await expect.poll(async () => (await confData(page)).nginxDir).toBe('/tmp/e551-fields');
+  await expect.poll(async () => (await confData(page)).nginxDir).toBe(fieldsDir);
   expect(saves).toBe(1);
   await page.clock.resume();
   await page.reload();
-  await expect(page.locator('#conf-nginxDir')).toHaveValue('/tmp/e551-fields');
+  await expect(page.locator('#conf-nginxDir')).toHaveValue(fieldsDir);
   await page.locator('#conf-nginxExe').fill('/bin/sh');
   await expect(page.locator('#conf-error-nginxExe')).toHaveText(m['confStr.nginxPathInvalid']);
   expect((await confData(page)).nginxExe).toBe(values.nginxExe);
   await page.reload();
-  fs.writeFileSync('/tmp/e551-fields/second.conf', 'second');
+  fs.writeFileSync(path.join(fieldsDir, 'second.conf'), 'second');
   await action(page, 'pick-nginxPath').click();
-  for (const dir of ['tmp', 'e551-fields']) {
+  for (const dir of fieldsDir.split(path.sep).filter(Boolean)) {
     const row = page.locator('.ant-tree-treenode').filter({ has: page.getByText(dir, { exact: true }) });
     await row.locator('.ant-tree-switcher').click();
   }
@@ -374,7 +380,7 @@ test('target sub files collapse and expand', async ({ page }) => {
       [filenames.a]: 'alpha', [filenames.b]: 'beta', [filenames.c]: 'gamma',
     });
     const literal = '</textarea><img alt="e600-sub-marker" src="data:image/png,invalid">';
-    fs.writeFileSync('/tmp/e551-subs/conf.d/' + filenames.c, literal);
+    fs.writeFileSync(path.join(path.dirname(target), 'conf.d', filenames.c), literal);
     await page.addInitScript(() => {
       document.addEventListener('error', event => {
         if (event.target instanceof HTMLImageElement && event.target.alt === 'e600-sub-marker') window.__x = 1;
