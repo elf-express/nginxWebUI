@@ -299,12 +299,31 @@ test('path fields', async ({ page }) => {
   fs.writeFileSync(path.join(fieldsDir, 'second.conf'), 'second');
   await action(page, 'pick-nginxPath').click();
   await selectServerFile(page, path.join(fieldsDir, 'second.conf'));
+  // E-614: the picker reloads the target itself; the save listener must not send a second loadOrg.
+  let loads = 0;
+  page.on('request', req => { if (req.url().endsWith('/conf/loadOrg')) loads++; });
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   const saved = page.waitForResponse(res => res.url().endsWith('/conf/saveCmd'));
   await page.locator('.ant-modal:visible .ant-btn-primary').dispatchEvent('click');
   await saved;
   await page.clock.resume();
   await expect.poll(() => editorValue(page)).toBe('second');
+  await expect(action(page, 'edit-mode')).toBeEnabled();
+  expect(loads).toBe(1);
+});
+
+test('typed target path reloads target', async ({ page }) => {
+  const typedDir = path.dirname(await setupTarget(page, 'typed'));
+  const typed = path.join(typedDir, 'typed.conf');
+  fs.writeFileSync(typed, 'typed');
+  await page.goto(spa);
+  await expect.poll(() => editorValue(page)).toBe('events {}\n');
+  const saved = page.waitForResponse(res => res.url().endsWith('/conf/saveCmd'));
+  await page.locator('#conf-nginxPath').fill(typed);
+  await result(await saved);
+  expect((await confData(page)).nginxPath).toBe(typed);
+  await expect.poll(() => editorValue(page)).toBe('typed');
+  await expect(action(page, 'edit-mode')).toBeEnabled();
 });
 
 test('path change then restore flushes first', async ({ page }) => {
@@ -409,6 +428,7 @@ test('target sub files collapse and expand', async ({ page }) => {
 });
 
 test('backup dialog list and paging', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const target = await setupTarget(page, 'paging');
   const m = await labels(page);
   await post(page, 'bak/delAll');
@@ -424,8 +444,18 @@ test('backup dialog list and paging', async ({ page }) => {
   await expect(rows).toHaveCount(10);
   const times = await rows.locator('td:first-child').allTextContents();
   expect(times).toEqual([...times].sort().reverse());
-  await page.locator('.ant-pagination-item-2').click();
+  // E-614: at 1440x900 the pagination stays inside the viewport without scrolling the modal.
+  const pagination = page.locator('.ant-modal:visible .ant-pagination');
+  const box = await pagination.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box.y + box.height).toBeLessThanOrEqual(900);
+  const wrap = page.locator('.ant-modal-wrap:visible');
+  const scroll = () => wrap.evaluate(el => ({ top: el.scrollTop, overflow: el.scrollHeight - el.clientHeight }));
+  expect(await scroll()).toEqual({ top: 0, overflow: 0 });
+  await pagination.locator('.ant-pagination-item-2').click();
   await expect(rows).toHaveCount(2);
+  await expect(pagination.locator('.ant-pagination-item-active')).toHaveText('2');
+  expect((await scroll()).top).toBe(0);
   await page.locator('.ant-pagination-options .ant-select-selector').click();
   await page.locator('.ant-select-item-option').filter({ hasText: /^20/ }).click();
   await expect(rows).toHaveCount(12);
