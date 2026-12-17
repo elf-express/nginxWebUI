@@ -1,0 +1,220 @@
+package com.cym.config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.helpers.MessageFormatter;
+
+import com.cym.model.Upstream;
+import com.cym.model.UpstreamServer;
+import com.cym.sqlhelper.utils.ConditionWrapper;
+import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.testsupport.InMemorySqlHelper;
+
+import cn.hutool.json.JSONUtil;
+
+/** E-611: startup scan of stored upstream rows is read-only and lists invalid rows on one line each. */
+class UpstreamDataScanTest {
+	private static final String TAIL = "; edit it on the Upstream page";
+
+	/** Counts every write entry point; insertAll is not overridden by InMemorySqlHelper. */
+	static class CountingSqlHelper extends InMemorySqlHelper {
+		int writes;
+
+		@Override
+		public String insert(Object object) {
+			writes++;
+			return super.insert(object);
+		}
+
+		@Override
+		public <T> void insertAll(List<T> list) {
+			writes++;
+		}
+
+		@Override
+		public String insertOrUpdate(Object object) {
+			writes++;
+			return super.insertOrUpdate(object);
+		}
+
+		@Override
+		public void updateById(Object object) {
+			writes++;
+			super.updateById(object);
+		}
+
+		@Override
+		public void updateAllColumnById(Object object) {
+			writes++;
+			super.updateAllColumnById(object);
+		}
+
+		@Override
+		public void deleteById(String id, Class<?> type) {
+			writes++;
+			super.deleteById(id, type);
+		}
+
+		@Override
+		public void deleteByQuery(ConditionWrapper conditions, Class<?> type) {
+			writes++;
+			super.deleteByQuery(conditions, type);
+		}
+	}
+
+	private CountingSqlHelper db;
+	private Upstream u1;
+	private Upstream u2;
+	private Upstream u4;
+	private Upstream u5;
+	private Upstream b1;
+	private Upstream b2;
+	private UpstreamServer s3;
+	private UpstreamServer s4;
+	private UpstreamServer s5;
+	private UpstreamServer s6;
+
+	private static Upstream upstream(String id, String name, Integer proxyType) {
+		Upstream u = new Upstream();
+		u.setId(id);
+		u.setName(name);
+		u.setProxyType(proxyType);
+		return u;
+	}
+
+	private static UpstreamServer node(String id, String parent, String server, Integer port, String status) {
+		UpstreamServer s = new UpstreamServer();
+		s.setId(id);
+		s.setUpstreamId(parent);
+		s.setServer(server);
+		s.setPort(port);
+		s.setStatus(status);
+		return s;
+	}
+
+	@BeforeEach
+	void seed() {
+		db = new CountingSqlHelper();
+		u1 = upstream("u1", "api", 0);
+		u2 = upstream("u2", null, 0);
+		u4 = upstream("u4", "old", null);
+		u5 = upstream("u5", "x", 2);
+		b1 = upstream("b1", "blk", 0);
+		b1.setConfigMode("block");
+		b1.setRawContent("server 10.0.0.1:80");
+		b2 = upstream("b2", "blk2", 0);
+		b2.setConfigMode("block");
+		b2.setRawContent(null);
+		s3 = node("s3", "u1", null, 80, "none");
+		s4 = node("s4", "nope", "10.0.0.1", 70000, "none");
+		s5 = node("s5", "u2", "10.0.0.1", 80, "bad");
+		s6 = node("s6", "u1", "10.0.0.1", 80, "");
+		for (Upstream u : List.of(u1, u2, u4, u5, b1, b2)) {
+			db.insertOrUpdate(u);
+		}
+		for (UpstreamServer s : List.of(s3, s4, s5, s6)) {
+			db.insertOrUpdate(s);
+		}
+		db.writes = 0;
+	}
+
+	private static List<String> expected() {
+		return List.of(
+				"Invalid upstream data: upstream null (id=u2) field name" + TAIL,
+				"Invalid upstream data: upstream \"old\" (id=u4) field proxyType" + TAIL,
+				"Invalid upstream data: upstream \"x\" (id=u5) field proxyType" + TAIL,
+				"Invalid upstream data: upstream \"blk\" (id=b1) field rawContent" + TAIL,
+				"Invalid upstream data: upstream \"api\" server null:80 (id=s3) field server" + TAIL,
+				"Invalid upstream data: upstream (missing) server \"10.0.0.1\":70000 (id=s4) field port" + TAIL,
+				"Invalid upstream data: upstream null server \"10.0.0.1\":80 (id=s5) field status" + TAIL);
+	}
+
+	/** Captures the fully formatted text of every call. */
+	private static Logger capture(List<String> out) {
+		return (Logger) java.lang.reflect.Proxy.newProxyInstance(Logger.class.getClassLoader(),
+				new Class<?>[] { Logger.class }, (proxy, method, args) -> {
+					String level = method.getName();
+					if (("warn".equals(level) || "info".equals(level)) && args != null && args[0] instanceof String pattern) {
+						Object[] params = args.length > 1 && args[1] instanceof Object[] arr ? arr
+								: java.util.Arrays.copyOfRange(args, 1, args.length);
+						out.add(level + ": " + MessageFormatter.arrayFormat(pattern, params).getMessage());
+					}
+					return null;
+				});
+	}
+
+	@Test
+	void listsInvalidRowsWithoutMutation() {
+		List<String> lines = UpstreamDataScan.run(db);
+
+		assertEquals(expected(), lines);
+		assertEquals("", s6.getStatus());
+		assertNull(b2.getRawContent());
+		assertNull(u4.getProxyType());
+		assertNull(u2.getName());
+		assertEquals("none", s3.getStatus());
+		assertEquals(0, db.writes);
+	}
+
+	@Test
+	void quotesControlCharacters() {
+		CountingSqlHelper other = new CountingSqlHelper();
+		Upstream weird = upstream("u\n9", "a\nb", 0);
+		weird.setProxyType(null);
+		other.insertOrUpdate(weird);
+		other.writes = 0;
+
+		List<String> lines = UpstreamDataScan.run(other);
+
+		assertEquals(1, lines.size());
+		assertFalse(lines.get(0).contains("\n"));
+		assertFalse(lines.get(0).contains("\r"));
+		assertTrue(lines.get(0).contains(JSONUtil.quote("a\nb")));
+		assertTrue(lines.get(0).contains("id=" + JSONUtil.quote("u\n9")));
+		assertEquals("a\nb", weird.getName());
+		assertEquals(0, other.writes);
+	}
+
+	@Test
+	void reportsSameRowsOnEveryRun() {
+		List<String> first = new ArrayList<>();
+		List<String> second = new ArrayList<>();
+
+		assertEquals(7, UpstreamDataScan.report(db, capture(first)));
+		assertEquals(7, UpstreamDataScan.report(db, capture(second)));
+
+		List<String> want = new ArrayList<>();
+		expected().forEach(line -> want.add("warn: " + line));
+		want.add("info: Upstream data check: 7 invalid row(s)");
+		assertEquals(want, first);
+		assertEquals(want, second);
+		assertEquals(0, db.writes);
+	}
+
+	@Test
+	void reportsReadFailureOnOneLine() {
+		SqlHelper failing = new InMemorySqlHelper() {
+			@Override
+			public <T> List<T> findAll(Class<T> type) {
+				throw new RuntimeException("x\ny");
+			}
+		};
+		List<String> out = new ArrayList<>();
+
+		assertEquals(-1, UpstreamDataScan.report(failing, capture(out)));
+
+		assertEquals(1, out.size());
+		assertTrue(out.get(0).startsWith("warn: Upstream data check failed: "));
+		assertFalse(out.get(0).contains("\n"));
+		assertFalse(out.get(0).contains("\r"));
+	}
+}
