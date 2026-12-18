@@ -5,9 +5,10 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect, request } = require('@playwright/test');
 const {
-  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin,
+  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs,
 } = require('./helpers');
 
 test.describe.configure({ mode: 'serial' });
@@ -266,5 +267,122 @@ test('restricted can still read', async () => {
   ]) {
     const body = await (await limited.get(url)).json();
     expect(body.success, url).toBe(true);
+  }
+});
+
+/** 套用 fillArgs 的 {0}（照字面，不吃 $ 等特殊字元） */
+const fill0 = (pattern, value) => pattern.split('{0}').join(value);
+
+test('addOver validates countries and mode', async () => {
+  const msgs = await messages();
+  geoBefore = await geoDetail(root);
+  const base = geoForm(geoBefore);
+
+  const rejected = await (await apiPost(root, '/adminPage/geo/addOver', {
+    form: { ...base, countries: 'TW,xx,A;}' },
+  })).json();
+  expect(rejected.success).toBe(false);
+  expect(rejected.msg).toBe(fill0(msgs['geoStr.invalidCountries'], 'xx,A;}'));
+  expect(await geoDetail(root)).toEqual(geoBefore);
+
+  const saved = await (await apiPost(root, '/adminPage/geo/addOver', { form: { ...base, countries: 'TW,JP' } })).json();
+  expect(saved.success, JSON.stringify(saved)).toBe(true);
+  const afterSave = await geoDetail(root);
+  expect(afterSave.countries).toBe('TW,JP');
+  // 原本沒有全域規則時，上面那次是新增：之後的請求改用新那筆的 id
+  const id = afterSave.id;
+
+  const cleared = await (await apiPost(root, '/adminPage/geo/addOver', { form: { ...base, id, countries: '' } })).json();
+  expect(cleared.success, JSON.stringify(cleared)).toBe(true);
+  const afterClear = await geoDetail(root);
+  expect(afterClear.countries ?? '').toBe('');
+
+  const badMode = await (await apiPost(root, '/adminPage/geo/addOver', {
+    form: { ...base, id, mode: '2', countries: 'JP' },
+  })).json();
+  expect(badMode.success).toBe(false);
+  expect(badMode.msg).toBe(msgs['commonStr.errorInfo']);
+  expect(await geoDetail(root)).toEqual(afterClear);
+});
+
+test('addOver binds four fields only', async () => {
+  const listIds = async () => (await (await root.get('/adminPage/geo/list')).json()).obj.map((r) => r.id);
+  const before = await listIds();
+  let createdId;
+  try {
+    const saved = await (await apiPost(root, '/adminPage/geo/addOver', {
+      form: { mode: '0', countries: 'TW', enable: 'true', serverId: 'abc' },
+    })).json();
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+
+    const rows = (await (await root.get('/adminPage/geo/list')).json()).obj;
+    const created = rows.filter((r) => !before.includes(r.id));
+    expect(created).toHaveLength(1);
+    createdId = created[0].id;
+    expect(created[0].serverId ?? null).toBeNull();
+    expect(created[0].countries).toBe('TW');
+  } finally {
+    // 萬一 serverId 被綁進去，也一併清掉
+    const leftovers = (await (await root.get('/adminPage/geo/list')).json()).obj
+      .filter((r) => !before.includes(r.id)).map((r) => r.id);
+    for (const id of new Set([createdId, ...leftovers].filter(Boolean))) {
+      await apiPost(root, '/adminPage/geo/del', { form: { id } });
+    }
+    expect(await listIds()).toEqual(before);
+  }
+});
+
+test('legacy geo badges are literal', async ({ browser }) => {
+  const HOSTILE = "<img src=x onerror=window.__x=1>,x');window.__x=2;('";
+  geoBefore = await geoDetail(root);
+  if (geoBefore === null) {
+    // 沒有全域規則時先建一筆不生效的；afterEach 依 geoBefore === null 刪掉
+    const made = await (await apiPost(root, '/adminPage/geo/addOver', { form: geoForm(null) })).json();
+    expect(made.success, JSON.stringify(made)).toBe(true);
+  }
+
+  const dbFile = path.join(TEST_DATA_DIR, 'sqlite.db');
+  const db = new DatabaseSync(dbFile);
+  let originals;
+  try {
+    originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
+    expect(originals.length).toBeGreaterThan(0);
+    db.prepare('UPDATE geo_rule SET countries = ? WHERE server_id IS NULL').run(HOSTILE);
+  } finally {
+    db.close();
+  }
+
+  const context = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+  try {
+    for (const [url, tabIndex] of [['/adminPage/protectionCert?legacy=1', 3], ['/adminPage/denyAllow', 1]]) {
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(url);
+      await page.locator('.layui-tab-title').first().locator('li').nth(tabIndex).click();
+
+      const badges = page.locator('#selectedCountries .layui-badge');
+      await expect(badges).toHaveCount(2);
+      await expect(badges.nth(0)).toHaveText('<img src=x onerror=window.__x=1> \u00d7');
+      await expect(badges.nth(1)).toHaveText("x');window.__x=2;(' \u00d7");
+      await expect(page.locator('#selectedCountries img')).toHaveCount(0);
+
+      // E2E 的 nginx 沒有 geoip2 模組，舊頁會把 #geoForm 藏起來，徽章不可見：直接送 click 事件給綁定的處理函式
+      await badges.nth(1).dispatchEvent('click');
+      await expect(badges).toHaveCount(1);
+
+      expect(await page.evaluate(() => window.__x)).toBeUndefined();
+      expect(errors, url).toEqual([]);
+      await page.close();
+    }
+  } finally {
+    await context.close();
+    const restore = new DatabaseSync(dbFile);
+    try {
+      const stmt = restore.prepare('UPDATE geo_rule SET countries = ? WHERE id = ?');
+      for (const row of originals ?? []) stmt.run(row.countries, row.id);
+    } finally {
+      restore.close();
+    }
   }
 });

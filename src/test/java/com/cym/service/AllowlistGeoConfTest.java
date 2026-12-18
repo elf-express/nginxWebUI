@@ -16,6 +16,7 @@ import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Server;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.LogCapture;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -144,6 +145,28 @@ class AllowlistGeoConfTest {
 		String deny = file(conf.buildConf(true, false), "deny_http.conf");
 
 		assertEquals("allow 198.51.100.23;\ndeny 192.0.2.1;", deny);
+	}
+
+	@Test
+	void invalidCountryCodesAreSkipped() {
+		addGlobalGeo(0, "TW,<img>,A;}");
+		String ruleId = sql.findAll(GeoRule.class).get(0).getId();
+
+		String geo;
+		try (LogCapture logs = LogCapture.attach(ConfService.class)) {
+			geo = file(conf.buildConf(true, false), "geo_http.conf");
+			List<String> warns = logs.messages().stream().filter(msg -> msg.contains(ruleId)).toList();
+			assertEquals(1, warns.size(), logs.messages().toString());
+			assertFalse(warns.get(0).contains("<img>"), warns.get(0));
+		}
+
+		List<String> lines = geo.lines().toList();
+		int start = lines.indexOf("map $geoip2_data_country_code $geo_block_global {");
+		assertTrue(start >= 0, geo);
+		int end = lines.subList(start, lines.size()).indexOf("}") + start;
+		assertEquals(List.of("    default 1;", "    TW 0;"), lines.subList(start + 1, end), geo);
+		assertFalse(geo.contains("<img>"), geo);
+		assertFalse(geo.contains(";}"), geo);
 	}
 
 	private void addList(String type, String ips) {

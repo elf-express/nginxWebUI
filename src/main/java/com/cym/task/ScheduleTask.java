@@ -141,8 +141,7 @@ public class ScheduleTask {
 	// GeoIP MMDB 自動下載：解決「排程只在 Docker cron、JAR 模式不會自動更新」的問題。
 	// (a) 每日到 geoip.fetchTime（預設 03:00）下載全部；
 	// (b) 每小時整點補抓「缺檔或過期（>7 天）」的庫（處理全新安裝 / 錯過時段）。
-	// 下載走背景執行緒（City 約 60MB），避免卡住排程；同時只允許一個下載進行。
-	private final java.util.concurrent.atomic.AtomicBoolean geoipDownloading = new java.util.concurrent.atomic.AtomicBoolean(false);
+	// 下載走背景執行緒（City 約 60MB），避免卡住排程；同時只允許一個下載進行（鎖在 GeoipService，與手動下載共用）。
 
 	// --project.skipGeoipFetch=true 關閉自動下載（E2E、離線環境用），預設開啟。
 	@Inject("${project.skipGeoipFetch:false}")
@@ -169,8 +168,8 @@ public class ScheduleTask {
 			return;
 		}
 
-		if (!geoipDownloading.compareAndSet(false, true)) {
-			return; // 已有下載進行中，跳過
+		if (!geoipService.tryBeginDownload()) {
+			return; // 已有下載進行中（排程或手動），跳過
 		}
 		final boolean doAll = "all".equals(mode);
 		new Thread(() -> {
@@ -195,7 +194,7 @@ public class ScheduleTask {
 					}
 				}
 			} finally {
-				geoipDownloading.set(false);
+				geoipService.endDownload();
 			}
 		}, "geoip-download").start();
 	}
