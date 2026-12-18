@@ -238,6 +238,8 @@ test('ctx param ignored without credit key', async () => {
 });
 
 test('host header layers', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
   await login(page);
   for (const [headers, expected] of [
     [{ 'X-Forwarded-Host': 'a"><script>' }, LOCAL_CTX],
@@ -250,6 +252,7 @@ test('host header layers', async ({ page }) => {
     expect(res.status(), JSON.stringify(headers)).toBe(200);
     expect(pageCtx(await res.text()), JSON.stringify(headers)).toBe(expected);
   }
+  expect(errors).toEqual([]);
 });
 
 test('forward uses request path and master ctx', async ({ page }) => {
