@@ -547,8 +547,8 @@ PostgreSQL schema is **CodeFirst auto-ALTER TABLE** by SqlHelper (custom ORM) â€
 ```bash
 npm install && npx playwright install --with-deps chromium
 mvn clean package -DskipTests # first build also downloads Node 24 and builds the Vue frontend (frontend/)
-npm test                      # E2E (headed)
-npm run test:fast             # E2E (headless / CI)
+npm run test:fast -- 82-spa-http  # Run only relevant specs locally (headless). CI runs the full suite after push.
+npm test                          # Demo recording only (headed + slowMo 1200 ms). Too slow for daily use.
 ```
 
 ---

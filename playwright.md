@@ -3,11 +3,8 @@
 ## 指令
 
 ```bash
-# 執行測試（帶瀏覽器 + 錄影 + 報告，一次全搞定）
-npm test
-
-# 快速測試（無瀏覽器，CI/CD 用）
-npm run test:fast
+npm run test:fast -- 82-spa-http  # 日常只跑相關 spec（headless），push 後由 CI 跑全套
+npm test                          # 僅供展示錄影（headed + slowMo 1200 ms），速度較慢
 
 # 查看報告（測試跑完後執行）
 npm run report

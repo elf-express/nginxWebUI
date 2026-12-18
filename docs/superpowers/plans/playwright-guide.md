@@ -38,11 +38,11 @@ tests/
 ## 二、執行指令（三個就夠）
 
 ```bash
-# 1. 執行測試（帶瀏覽器 + 錄影 + 截圖 + trace + HTML 報告）
-npm test
+# 1. 日常只跑相關 spec（headless），以 82-spa-http 為例。push 後由 CI 跑全套。
+npm run test:fast -- 82-spa-http
 
-# 2. 快速測試（無瀏覽器畫面，CI/CD 用）
-npm run test:fast
+# 2. 僅供展示錄影（headed + slowMo 1200 ms），速度較慢
+npm test
 
 # 3. 查看報告（測試完後執行）
 npm run report
@@ -60,16 +60,16 @@ npm run report
 ### Step 2：寫測試
 在 `tests/e2e/` 新增 `NN-功能名.spec.js`。
 
-### Step 3：執行測試
+### Step 3：只跑本次變更相關的 spec（以下為例）
 ```bash
-npm test
+npm run test:fast -- 82-spa-http
 ```
 
-### Step 4：確認全過
-所有測試必須通過。如有失敗，修復後重跑。
+### Step 4：確認相關測試全過
+如有失敗，修復後重跑。push 後由 CI 跑全套。
 
 ### Step 5：產生報告
-測試通過後，`npm run report` 檢視報告，確認影片和截圖正確。
+測試後用 `npm run report` 檢視報告。快速模式只在失敗時保留影片、截圖與 trace。
 
 ---
 
@@ -171,16 +171,16 @@ java -jar target/nginxWebUI-4.3.8.jar \
 1. 在 tests/e2e/ 新增 Playwright 測試
 2. 按鈕文字用正則匹配簡繁體
 3. layui 元件用 page.evaluate 操作
-4. 執行 npm test 確認全部通過
+4. 執行 npm run test:fast -- <相關 spec 檔名>，確認相關測試通過，push 後由 CI 跑全套
 5. 執行 npm run report 產生報告
-6. 告訴我測試結果和影片位置
+6. 告訴我測試結果，若失敗請附影片位置
 ```
 
 ### 修 Bug + 測試
 ```
 [Bug 描述]。修復後：
 1. 補上對應的 Playwright 測試
-2. 執行 npm test 確認全部通過（含舊測試）
+2. 執行 npm run test:fast -- <相關 spec 檔名>，涵蓋相關的新舊測試，push 後由 CI 跑全套
 3. 產生報告
 ```
 
@@ -193,7 +193,7 @@ slowMo 設 1200ms，我要展示給 [對象] 看。
 
 ### 只跑測試 + 報告
 ```
-請執行 npm test，確認所有測試通過。
+請執行 npm run test:fast -- <相關 spec 檔名>，確認相關測試通過，push 後由 CI 跑全套。
 然後 npm run report 產生報告給我看。
 ```
 

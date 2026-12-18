@@ -40,9 +40,9 @@
 - **部署容器檢查：** `npm run test:realip` —— 只跑 09-realip（docker exec 檢查 realip.conf、mmdb、cron），要先有名為 `nginxwebui` 的容器；`test:fast` 不含這支。CI 的 image job 用剛建的映像起容器並設 `E2E_REQUIRE_CONTAINER=1`，容器沒起來就失敗而不是 skip。
 - 簡/繁按鈕文字用 regex 比對：`/批量輸入|批量输入/`。
 - Layui 元件用 `page.evaluate()` 驅動。
-- 執行：`npm test`（headed）· `npm run test:fast`（headless/CI）· `npm run test:fast -- 08-crowdsec`（單檔）· `npm run report`（http://localhost:9400）。
+- 日常只跑相關 spec，例如 `npm run test:fast -- 82-spa-http`（headless），push 後由 CI 跑全套。`npm test` 僅供展示錄影（headed + slowMo 1200 ms），速度較慢。用 `npm run report` 檢視報告（http://localhost:9400）。
   > 注意：設定檔在 `tests/e2e/playwright.config.js`，根目錄沒有 —— 裸跑 `npx playwright test <file>` 不帶 `--config`，globalSetup 不會起 server。一律走 npm script 或自己加 `--config=`。
-- **JUnit 5 單元測試**（`src/test/java`，走 `solon-test`）：`NginxConfChecker`、`NginxDocParser`、`TemplateDefUtils`、`NetGuard`、ASN／GeoIP／CrowdSec 服務等純邏輯。`mvn test`（全部）· `mvn test -Dtest=NetGuardTest`（單一類別）；注意 mvn 現在也會跑前端的 npm ci／build／Vitest，只想跑 Java 測試時加 `-Dskip.npm` 略過 npm ci／build／test 三步（install-node 仍會執行，已裝過則秒過）；但 `clean` 之後略過 build 產出的 jar 不含 Vue bundle，各整頁 SPA 會自動回舊版，要跑 E2E 不可加。CI 在 PR 與 push 時都會跑：`build.yml` 的 Build & Test job 跑這層與 Node 單元測試；E2E job 把 Playwright SQLite 全套分 4 片（`--shard=i/4`）、PostgreSQL smoke 另一片並行跑，任一失敗即中斷。CI 用的 `playwright.fast.config.js` 與 `playwright.pg.config.js` 只在失敗時留 screenshot／trace／video，本機 `npm test` 仍全程錄。新 spec 不可依賴其他 spec 檔留下的資料：分片後同一片裡只有部分檔案。
+- **JUnit 5 單元測試**（`src/test/java`，走 `solon-test`）：`NginxConfChecker`、`NginxDocParser`、`TemplateDefUtils`、`NetGuard`、ASN／GeoIP／CrowdSec 服務等純邏輯。`mvn test`（全部）· `mvn test -Dtest=NetGuardTest`（單一類別）；注意 mvn 現在也會跑前端的 npm ci／build／Vitest，只想跑 Java 測試時加 `-Dskip.npm` 略過 npm ci／build／test 三步（install-node 仍會執行，已裝過則秒過）；但 `clean` 之後略過 build 產出的 jar 不含 Vue bundle，各整頁 SPA 會自動回舊版，要跑 E2E 不可加。CI 在 PR 與 push 時都會跑：`build.yml` 的 Build & Test job 跑這層與 Node 單元測試；E2E job 把 Playwright SQLite 全套分 8 片（`--shard=i/8`）、PostgreSQL smoke 另一片並行跑，任一失敗即中斷。CI 用的 `playwright.fast.config.js` 與 `playwright.pg.config.js` 只在失敗時留 screenshot／trace／video，本機 `npm test` 仍全程錄。新 spec 不可依賴其他 spec 檔留下的資料：分片後同一片裡只有部分檔案。
 - **前端單元測試（Vitest）：** `cd frontend && npm test`；`mvn test` 的 test phase 也會跑（`-DskipTests` 會跳過，`-Dmaven.test.skip=true` 則不會）。
 - **Node 單元測試：** `npm run test:unit`（`node --test tests/unit/**/*.test.js`），守 docs 腳本（`translate-docs`、`fence-code-blocks`）。
 
