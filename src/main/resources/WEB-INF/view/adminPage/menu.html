@@ -2,9 +2,8 @@
 <style>html[data-shell-loading] .layui-side { visibility: hidden; }</style>
 <script>
 	(function () {
-		var login = new URL('${ctx?js_string}/adminPage/login', location.href).pathname;
-		var entry = new URL('${ctx?js_string}/js/spa/adminShell.js', location.href);
-		if (!('noModule' in document.createElement('script')) || entry.origin !== location.origin ||
+		var login = '/adminPage/login';
+		if (!('noModule' in document.createElement('script')) ||
 			location.pathname === login || location.pathname.indexOf(login + '/') === 0) return;
 		document.documentElement.setAttribute('data-shell-loading', '');
 		window.setTimeout(function () { document.documentElement.removeAttribute('data-shell-loading'); }, 5000);

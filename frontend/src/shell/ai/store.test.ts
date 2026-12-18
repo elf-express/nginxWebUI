@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
-import { setMessages } from '../../shared/i18n'
+import { setShellMessages } from '../i18n'
 import { applyFixToSource, loadAiStatus, requestFix } from './api'
 import { APPLY_EVENT } from './bridge'
 import { apply, dismiss, loadStatus, resetAiFix, retry, startFix, useAiFix } from './store'
@@ -37,7 +37,7 @@ afterEach(() => {
 beforeEach(() => {
   vi.clearAllMocks()
   resetAiFix()
-  setMessages({ 'aiStr.errRequest': 'Could not get a fix from AI.' })
+  setShellMessages({ 'aiStr.errRequest': 'Could not get a fix from AI.' })
 })
 
 describe('ai fix store', () => {
@@ -128,7 +128,7 @@ describe('ai fix store', () => {
   })
 
   it('shows an error with retry when the conf page cannot find the text to change', async () => {
-    setMessages({ 'aiStr.applyNotFound': 'Could not find the text to change; please analyze again.' })
+    setShellMessages({ 'aiStr.applyNotFound': 'Could not find the text to change; please analyze again.' })
     vi.mocked(requestFix).mockResolvedValue({ ...fix, source: null })
     await startFix(request)
     const notFound = (e: Event) => { (e as CustomEvent<{ handled?: boolean }>).detail.handled = false }

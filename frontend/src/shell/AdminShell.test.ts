@@ -2,18 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminShell from './AdminShell.vue'
-import { setMessages } from '../shared/i18n'
-import type { ShellBootData } from './types'
-import { loadLocalType } from './api'
+import ShellMenu from './ShellMenu.vue'
+import { setShellMessages } from './i18n'
+import type { ShellData } from './types'
 import { loadAiStatus, requestFix } from './ai/api'
 import { FIX_EVENT } from './ai/bridge'
 import { resetAiFix } from './ai/store'
 
-vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadLocalType: vi.fn().mockResolvedValue('Local') }))
+vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadGeoipBadges: vi.fn().mockResolvedValue([]) }))
 vi.mock('./ai/api', () => ({ loadAiStatus: vi.fn().mockResolvedValue({ configured: false }), requestFix: vi.fn().mockResolvedValue({ status: 'passed' }), applyFixToSource: vi.fn() }))
-const data: ShellBootData = { ctx: '', projectName: 'Test', currentVersion: '1', lang: 'en_US', adminName: 'Admin', geoip: [], groups: [] }
+const data: ShellData = {
+  projectName: 'Test', currentVersion: '1', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages: {},
+  admin: { name: 'Admin', type: 0 }, node: { kind: 'local', label: 'Local' }, update: null, menu: { groups: [] },
+}
+const groups: ShellData['menu']['groups'] = [{ key: 'g', dynamic: 'nodeLabel', icon: 'layui-icon-engine', items: [{ key: 'home', labelKey: 'menuStr.home', path: '/home', icon: 'layui-icon-set', target: null, separatorAfter: false, activePaths: [] }] }]
 const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
-beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
 afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
 
 describe('admin shell', () => {
@@ -71,7 +75,7 @@ describe('admin shell', () => {
   it('keeps Tab and Shift+Tab inside both open drawers', async () => {
     width(360)
     document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
-    const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+    const withMenu: ShellData = { ...data, menu: { groups } }
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
     for (const label of ['Toggle menu', 'Toggle AI panel']) {
       ;(wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement).click()
@@ -97,7 +101,7 @@ describe('admin shell', () => {
     'replaces %s with %s without leaving a second modal active', async (firstLabel, secondLabel, side) => {
       width(360)
       document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
-      const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+      const withMenu: ShellData = { ...data, menu: { groups } }
       const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
       const first = wrapper.get(`[aria-label="${firstLabel}"]`).element as HTMLButtonElement
       const second = wrapper.get(`[aria-label="${secondLabel}"]`).element as HTMLButtonElement
@@ -175,17 +179,27 @@ describe('admin shell', () => {
     expect(document.activeElement).toBe(trigger)
     wrapper.unmount()
   })
-  it('provides a retry if local or remote status fails to load', async () => {
+  it('passes node label and pathname to menu', () => {
     width(1440)
-    vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')
-    const wrapper = mount(AdminShell, { props: { data } })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const retry = wrapper.get('[role="alert"] button')
-    await retry.trigger('click')
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(vi.mocked(loadLocalType)).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    window.history.replaceState(null, '', '/home?tab=1')
+    const wrapper = mount(AdminShell, { props: { data: { ...data, node: { kind: 'remote', label: 'n1' }, menu: { groups } } } })
+    expect(wrapper.getComponent(ShellMenu).props()).toMatchObject({ groups, nodeLabel: 'n1', pathname: '/home' })
+    expect(wrapper.get('nav a[aria-current="page"]').attributes('href')).toBe('/home')
     wrapper.unmount()
+    window.history.replaceState(null, '', '/')
+  })
+  it('no getLocalType request', async () => {
+    width(1440)
+    const fetcher = vi.fn().mockRejectedValue(new Error('unexpected request'))
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const wrapper = mount(AdminShell, { props: { data } })
+      await flushPromises()
+      expect(fetcher).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('expands a collapsed AI panel and starts a fix when the conf page asks', async () => {
     width(1440)

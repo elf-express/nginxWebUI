@@ -1,15 +1,16 @@
 import { createApp, h, type App, type Component } from 'vue'
 import { ConfigProvider } from 'ant-design-vue'
 import { antLocaleOf } from '../shared/antLocale'
-import { getLang, loadMessages } from '../shared/i18n'
+import { fetchShellBootstrap, type ShellBootstrap } from '../shared/shellBootstrap'
 import AdminShell from './AdminShell.vue'
-import { readShellData } from './seed'
-import type { ShellBootData } from './types'
+import { setShellMessages } from './i18n'
+import { safeUpdate } from './seed'
+import type { ShellData } from './types'
 
 type ShellWindow = Window & { __adminShellBooted?: boolean; __adminShellPending?: boolean; loadLegacyNginxInfo?: () => void }
 
 const ROOT_ID = 'adminShellApp'
-const SEED_ID = 'adminShellSeed'
+const LOGIN_PATH = '/adminPage/login'
 const LEGACY_SELECTORS = ['.layui-header', '.layui-side']
 const LEGACY_MARK = 'adminShellHidden'
 const CSS_VARIABLES = ['--admin-shell-top', '--admin-shell-left', '--admin-shell-right']
@@ -17,25 +18,14 @@ const CSS_VARIABLES = ['--admin-shell-top', '--admin-shell-left', '--admin-shell
 let app: App | null = null
 
 export interface ShellDependencies {
-  loadMessages: () => Promise<unknown>
+  fetchBootstrap: () => Promise<ShellBootstrap>
   loadStylesheet: (href: string) => Promise<void>
 }
 
-/** ctx 可能是路徑（/nginx）或不含協定的完整網址（//host:port/nginx），一律取路徑部分。 */
-function ctxPath(ctx: string): string {
-  try {
-    return new URL(`${ctx}/`, window.location.href).pathname.replace(/\/$/, '')
-  } catch {
-    return ctx
-  }
-}
-
 /** 登入／初始化家族（含 /adminPage/login/noServer）不掛外框。 */
-export function isShellPage(pathname: string, ctx: string): boolean {
-  const base = ctxPath(ctx)
-  const login = `${base}/adminPage/login`
-  if (pathname === login || pathname.startsWith(`${login}/`)) return false
-  return pathname.startsWith(`${base}/adminPage/`)
+export function isShellPage(pathname: string): boolean {
+  if (pathname === LOGIN_PATH || pathname.startsWith(`${LOGIN_PATH}/`)) return false
+  return pathname.startsWith('/adminPage/')
 }
 
 /** 載入外框樣式；同一個 href 只建一個 link，失敗時移除該 link 並 reject。 */
@@ -104,12 +94,12 @@ export function rollbackAdminShell(): void {
 }
 
 /** 掛載外框；首次掛載完成前的任何錯誤都 reject，成功才啟用並隱藏舊版外框。 */
-export async function mountAdminShell(root: HTMLElement, data: ShellBootData, shell: Component = AdminShell): Promise<void> {
+export async function mountAdminShell(root: HTMLElement, data: ShellData, shell: Component = AdminShell): Promise<void> {
   if (app) return
   let active = false
   let failure: unknown = null
   const instance = createApp({
-    render: () => h(ConfigProvider, { locale: antLocaleOf(getLang()) }, () => h(shell, { data })),
+    render: () => h(ConfigProvider, { locale: antLocaleOf(data.lang) }, () => h(shell, { data })),
   })
   instance.config.errorHandler = (error) => {
     if (active) console.error(error)
@@ -130,26 +120,24 @@ export async function mountAdminShell(root: HTMLElement, data: ShellBootData, sh
   activate(root)
 }
 
-/** 由 adminShell 入口呼叫：讀種子、載入字典與樣式後掛載；任何失敗只回退外框，不重載頁面。 */
+/** 由 adminShell 入口呼叫：取得外框資料與樣式後掛載；任何失敗只回退外框，不重載頁面。 */
 export async function startAdminShell(
-  deps: ShellDependencies = { loadMessages, loadStylesheet },
+  deps: ShellDependencies = { fetchBootstrap: fetchShellBootstrap, loadStylesheet },
 ): Promise<boolean> {
   if ((window as ShellWindow).__adminShellBooted) return true
   try {
     const root = document.getElementById(ROOT_ID)
-    const seed = document.getElementById(SEED_ID)
-    const menu = document.querySelector<HTMLElement>('.layui-side')
-    if (!root || !seed || !menu) throw new Error('Admin shell seed, container or menu is missing')
-    if (!isShellPage(window.location.pathname, seed.dataset.ctx ?? '')) {
+    if (!root || !document.querySelector('.layui-side')) throw new Error('Admin shell container or legacy menu is missing')
+    if (!isShellPage(window.location.pathname)) {
       rollbackAdminShell()
       return false
     }
     const css = root.dataset.css
     if (css && new URL(css, window.location.href).origin !== window.location.origin) throw new Error('Admin shell stylesheet must be same-origin')
-    await Promise.all([deps.loadMessages(), css ? deps.loadStylesheet(css) : Promise.resolve()])
-    const data = readShellData(seed, menu)
-    if (!data.groups.some(group => group.items.length > 0)) throw new Error('Admin shell navigation has no usable links')
-    await mountAdminShell(root, data)
+    const [boot] = await Promise.all([deps.fetchBootstrap(), css ? deps.loadStylesheet(css) : Promise.resolve()])
+    if (!boot.menu.groups.some(group => group.items.length > 0)) throw new Error('Admin shell navigation has no usable links')
+    setShellMessages(boot.messages)
+    await mountAdminShell(root, { ...boot, update: safeUpdate(boot.update) })
     return true
   } catch (error) {
     console.error(error)

@@ -106,15 +106,17 @@ async function setCollapsed(page, collapsed) {
   }, collapsed);
 }
 
-/** 由頁面伺服器渲染的舊版選單（隱藏中）取得實際允許的導覽 href */
+/** 由頁面伺服器渲染的舊版選單（隱藏中）取得實際允許的導覽 href；舊選單帶 ctx，兩邊都只比路徑與 query */
 async function serverRenderedHrefs(page) {
   return page.locator('.layui-side nav a').evaluateAll((anchors) => anchors
     .map((a) => a.getAttribute('href'))
-    .filter((href) => href && !/^javascript:/i.test(href)));
+    .filter((href) => href && !/^javascript:/i.test(href))
+    .map((href) => { const url = new URL(href, location.href); return url.pathname + url.search; }));
 }
 
 async function vueHrefs(page) {
-  return page.locator('#adminShellApp nav a').evaluateAll((anchors) => anchors.map((a) => a.getAttribute('href')));
+  return page.locator('#adminShellApp nav a').evaluateAll((anchors) => anchors
+    .map((a) => { const url = new URL(a.getAttribute('href'), location.href); return url.pathname + url.search; }));
 }
 
 async function newSession(browser, baseURL, name, pass) {

@@ -289,3 +289,33 @@ it('remote page treats noServer of shell requests as failure', async () => {
   await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(SessionExpiredError)
   expect(redirect).toHaveBeenCalledWith('/adminPage/login/noServer')
 })
+
+const GEOIP_VERSIONS = '/adminPage/geoip/versions'
+
+it.each(['sso', 'admin', 'remote'])('geoip versions noServer fails alone on %s', async (page) => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  mockFetch(fakeResponse({}, { redirected: true, url: '/adminPage/login/noServer' }))
+  history.pushState(null, '', `/adminPage/${page}`)
+  await expect(get(GEOIP_VERSIONS)).rejects.toBeInstanceOf(ApiError)
+  expect(redirect).not.toHaveBeenCalled()
+})
+
+it('geoip versions keeps other redirects', async () => {
+  const cases: [string, typeof get | typeof post, string][] = [
+    ['basic', get, '/adminPage/login/noServer'],
+    ['monitor', get, '/adminPage/login/noServer'],
+    ['admin', post, '/adminPage/login/noServer'],
+    ['sso', get, '/adminPage/login'],
+    ['admin', get, '/adminPage/login'],
+    ['remote', get, '/adminPage/login'],
+  ]
+  for (const [page, send, target] of cases) {
+    const redirect = vi.fn()
+    setRedirect(redirect)
+    mockFetch(fakeResponse({}, { redirected: true, url: target }))
+    history.pushState(null, '', `/adminPage/${page}`)
+    await expect(send(GEOIP_VERSIONS), `${page} ${target}`).rejects.toBeInstanceOf(SessionExpiredError)
+    expect(redirect.mock.calls, `${page} ${target}`).toEqual([[target]])
+  }
+})

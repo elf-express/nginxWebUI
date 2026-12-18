@@ -1,5 +1,6 @@
 package com.cym.config;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,7 +38,8 @@ class AdminTemplateEscapeTest {
 		Map<String, Object> model = model();
 		model.put("spaEntry", "basic");
 		String html = TemplateRenderer.render("adminPage/" + name + ".html", model);
-		assertTrue(html.contains("//a"), "要有輸出 ctx");
+		// shell.html 只用同源相對路徑，其餘模板要有輸出 ctx
+		assertEquals(!"shell".equals(name), html.contains("//a"), "ctx 輸出");
 		assertLacks(html, "'\"<b>");
 	}
 

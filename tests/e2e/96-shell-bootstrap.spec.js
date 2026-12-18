@@ -210,6 +210,19 @@ test('zh_TW menu uses Taiwan terms', async ({ page }) => {
   }
 });
 
+const sendHtml = (html) => (req, res) => {
+  res.setHeader('Content-Type', 'text/html;charset=utf-8');
+  res.end(html);
+};
+const sendJson = (obj) => (req, res) => {
+  res.setHeader('Content-Type', 'application/json;charset=utf-8');
+  res.end(JSON.stringify({ success: true, obj }));
+};
+
+async function changeNode(api, id) {
+  expect((await (await apiPost(api, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
+}
+
 const b64 = (value) => Buffer.from(value).toString('base64');
 const LOCAL_CTX = BASE_URL.replace(/^http:/, '');
 
@@ -300,9 +313,11 @@ function renameAdmin(id, name) {
   }
 }
 
-test('legacy shell shows data literally', async ({ browser }) => {
+const XSS_NAME = '<img src=x onerror=window.__x=1>';
+
+/** 以名稱含 HTML 的受限帳號登入並切到描述 <i>n</i> 的節點；節點的 /adminPage/basic 回該帳號切換前的舊頁 */
+async function withXssSession(browser, run) {
   const account = { name: 'e555-xss', pass: 'E555-xss-2026' };
-  const xssName = '<img src=x onerror=window.__x=1>';
   const groupName = 'e555-xss-group';
   let groupId, accountId, context;
   try {
@@ -313,34 +328,20 @@ test('legacy shell shows data literally', async ({ browser }) => {
     groupId = rows.find((r) => r.type === 1 && r.descr === groupName)?.id;
     expect(groupId).toBeTruthy();
     const { stub, id: nodeId } = await addStubNode('<i>n</i>', groupId);
-    stub.set('/adminPage/monitor/nginxInfo', (req, res) => {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ success: true, obj: { version: '1.25.0', modules: ['<b>m</b>'] } }));
-    });
+    stub.set('/adminPage/monitor/nginxInfo', sendJson({ version: '1.25.0', modules: ['<b>m</b>'] }));
     accountId = await createLimitedAdmin(root, account);
     expect((await (await apiPost(root, '/adminPage/admin/addOver', {
       form: { id: accountId, name: account.name, api: 'false', type: '1', parentId: groupId },
     })).json()).success).toBe(true);
-    renameAdmin(accountId, xssName);
+    renameAdmin(accountId, XSS_NAME);
 
-    context = await newSessionAs(browser, xssName, account.pass);
+    context = await newSessionAs(browser, XSS_NAME, account.pass);
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    expect((await (await apiPost(context.request, '/adminPage/remote/change', { form: { id: nodeId } })).json()).success).toBe(true);
-    await page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }));
-    // 節點管理頁在遠端模式也由主控端渲染，header 用的是 session 帳號；nginxInfo 轉給 stub
-    await page.goto('/adminPage/remote?legacy=1');
-    await expect(page.locator('.layui-header')).toContainText(xssName);
-    await expect(page.locator('#localType')).toContainText('<i>n</i>');
-    await page.locator('#nginxVersionLink').click();
-    await expect(page.locator('.layui-layer-page td').filter({ hasText: '<b>m</b>' })).toHaveCount(1);
-    await expect(page.locator('.layui-header img[src=x]')).toHaveCount(0);
-    await expect(page.locator('.layui-layer-page b')).toHaveCount(0);
-    expect(await page.evaluate(() => window.__x)).toBeUndefined();
-    // 關閉後不留下搬進對話框的表格
-    await page.locator('.layui-layer-page .layui-layer-close').click();
-    await expect(page.locator('td').filter({ hasText: '<b>m</b>' })).toHaveCount(0);
+    stub.set('/adminPage/basic', sendHtml(await (await context.request.get('/adminPage/basic?legacy=1')).text()));
+    await changeNode(context.request, nodeId);
+    await run(page);
     expect(errors).toEqual([]);
   } finally {
     await context?.close();
@@ -350,6 +351,24 @@ test('legacy shell shows data literally', async ({ browser }) => {
     }
     if (groupId) await apiPost(root, '/adminPage/remote/delGroup', { form: { id: groupId } });
   }
+}
+
+test('legacy shell shows data literally', async ({ browser }) => {
+  await withXssSession(browser, async (page) => {
+    await page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }));
+    // 節點管理頁在遠端模式也由主控端渲染，header 用的是 session 帳號；nginxInfo 轉給 stub
+    await page.goto('/adminPage/remote?legacy=1');
+    await expect(page.locator('.layui-header')).toContainText(XSS_NAME);
+    await expect(page.locator('#localType')).toContainText('<i>n</i>');
+    await page.locator('#nginxVersionLink').click();
+    await expect(page.locator('.layui-layer-page td').filter({ hasText: '<b>m</b>' })).toHaveCount(1);
+    await expect(page.locator('.layui-header img[src=x]')).toHaveCount(0);
+    await expect(page.locator('.layui-layer-page b')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    // 關閉後不留下搬進對話框的表格
+    await page.locator('.layui-layer-page .layui-layer-close').click();
+    await expect(page.locator('td').filter({ hasText: '<b>m</b>' })).toHaveCount(0);
+  });
 });
 
 test('legacy header shows traditional chinese name', async ({ page }) => {
@@ -364,5 +383,362 @@ test('legacy header shows traditional chinese name', async ({ page }) => {
     expect(errors).toEqual([]);
   } finally {
     await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  }
+});
+
+/** 登入、桌面寬度，並收集頁面錯誤；最後離開登入後的首頁，免得它還在載入的請求被算進後面的次數 */
+async function loginWide(page) {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await page.goto('about:blank');
+  return errors;
+}
+
+async function openShell(page, url) {
+  await page.goto(url);
+  await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+  await expect(page.locator('#adminShellApp header')).toBeVisible();
+}
+
+/** 攔截外框端點，改寫原回應的 obj */
+async function rewriteBootstrap(page, change) {
+  await page.route('**/adminPage/shell/bootstrap', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    change(body.obj);
+    await route.fulfill({ response, json: body });
+  });
+}
+
+async function setLang(page, lang) {
+  expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+}
+
+const navLinks = (page) => page.locator('#adminShellApp nav a');
+const groupTitles = (page) => page.locator('#adminShellApp nav .ant-menu-submenu-title');
+const geoipArea = (page) => page.locator('[data-testid=shell-geoip]');
+const routeJson = (obj) => (route) => route.fulfill({ json: { success: true, obj } });
+const hrefsOf = (page) => navLinks(page).evaluateAll((anchors) => anchors.map((a) => a.getAttribute('href')));
+
+test('menu comes from bootstrap', async ({ page }) => {
+  const errors = await loginWide(page);
+  await rewriteBootstrap(page, (obj) => {
+    Object.assign(obj.menu.groups[0].items[0], { labelKey: 'menuStr.basic', path: '/adminPage/basic?x=1' });
+    obj.node.label = 'n1';
+  });
+  await openShell(page, '/adminPage/basic');
+  await expect(navLinks(page).first()).toHaveText(messages['menuStr.basic']);
+  await expect(navLinks(page).first()).toHaveAttribute('href', '/adminPage/basic?x=1');
+  const hrefs = await hrefsOf(page);
+  expect(hrefs.length).toBeGreaterThan(0);
+  for (const href of hrefs) expect(href).toMatch(/^\/(?!\/)/);
+  await expect(groupTitles(page).first()).toHaveText('n1');
+  expect(errors).toEqual([]);
+});
+
+test('menu complete without legacy DOM', async ({ page }) => {
+  const errors = await loginWide(page);
+  expect(await (await page.request.get('/adminPage/basic')).text()).not.toContain('adminShellSeed');
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('.layui-side a').forEach((a) => a.remove());
+  }));
+  await openShell(page, '/adminPage/basic');
+  await expect(page.locator('.layui-side a')).toHaveCount(0);
+  await expect(navLinks(page)).toHaveCount(itemsOf(await bootstrap(root)).length);
+  expect(errors).toEqual([]);
+});
+
+test('unknown icon falls back to appstore', async ({ page }) => {
+  const errors = await loginWide(page);
+  await rewriteBootstrap(page, (obj) => {
+    itemsOf(obj).find((item) => item.key === 'basic').icon = 'layui-icon-unknown';
+  });
+  await openShell(page, '/adminPage/basic');
+  const rows = page.locator('#adminShellApp nav li.ant-menu-item');
+  await expect(rows.filter({ has: page.locator('a[href$="/adminPage/basic"]') }).locator('.anticon-appstore')).toHaveCount(1);
+  const icons = await rows.evaluateAll((items) => items.map((li) => li.querySelectorAll('svg').length));
+  expect(icons.length).toBeGreaterThan(0);
+  expect(icons.every((count) => count === 1), String(icons)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('sub pages highlight their menu item', async ({ page }) => {
+  const errors = await loginWide(page);
+  for (const [url, key] of [['/adminPage/cert', 'menuStr.protectionCert'], ['/adminPage/basic?x=1', 'menuStr.basic']]) {
+    await openShell(page, url);
+    const current = page.locator('#adminShellApp nav [aria-current="page"]');
+    await expect(current, url).toHaveCount(1);
+    await expect(current, url).toHaveText(messages[key]);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('header node data comes from current node', async ({ page }) => {
+  const errors = await loginWide(page);
+  const header = page.locator('#adminShellApp header');
+  const badges = geoipArea(page).locator('.shell-geoip-badge');
+  const nginx = header.locator('button').filter({ hasText: 'Nginx 1.25.0' });
+  const versions = (await (await page.request.get('/adminPage/geoip/versions')).json()).obj;
+  const expected = versions.map((v) => `${v.cloudflare ? 'Cloudflare' : v.displayName} ${v.version
+    || messages[v.exists ? 'geoipStr.statusOk' : 'geoipStr.notDownloaded']}`);
+  expect(expected.length).toBeGreaterThan(0);
+
+  await page.route('**/adminPage/monitor/nginxInfo', routeJson({ version: '1.25.0', modules: ['m'] }));
+  let geoipRequests = 0;
+  page.on('request', (req) => { if (new URL(req.url()).pathname === '/adminPage/geoip/versions') geoipRequests += 1; });
+  await openShell(page, '/adminPage/basic');
+  await expect(badges).toHaveText(expected);
+  expect(geoipRequests).toBe(1);
+  await expect(nginx).toBeVisible();
+
+  const fail = (route) => route.fulfill({ status: 500, body: '' });
+  await page.route('**/adminPage/geoip/versions', fail);
+  await openShell(page, '/adminPage/basic');
+  await expect(geoipArea(page)).toContainText(messages['shellStr.loadError']);
+  const retry = geoipArea(page).getByRole('button', { name: messages['shellStr.retry'], exact: true });
+  await expect(retry).toBeVisible();
+  await expect(header).toContainText(`${messages['commonStr.currentUser']}: ${TEST_ADMIN}`);
+  await expect(nginx).toBeVisible();
+  await page.unroute('**/adminPage/geoip/versions', fail);
+  await retry.click();
+  await expect(badges).toHaveText(expected);
+  await expect(geoipArea(page)).not.toContainText(messages['shellStr.loadError']);
+
+  await page.unrouteAll({ behavior: 'wait' });
+  const { stub, id } = await addStubNode('e555-header');
+  stub.set('/adminPage/geoip/versions', sendJson([{ displayName: 'E555-DB', version: '2026-01-01', exists: true }]));
+  stub.set('/adminPage/monitor/nginxInfo', sendJson({ version: '9.9.9', modules: [] }));
+  try {
+    await changeNode(page.request, id);
+    await openShell(page, '/adminPage/remote');
+    await expect(badges).toHaveText(['E555-DB 2026-01-01']);
+    await expect(header).toContainText('Nginx 9.9.9');
+    for (const path of ['/adminPage/geoip/versions', '/adminPage/monitor/nginxInfo']) {
+      expect(stub.calls.filter((c) => c.path === path), path).toHaveLength(1);
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await changeNode(page.request, 'local');
+  }
+});
+
+test('geoip badge without version shows statusOk', async ({ page }) => {
+  const errors = await loginWide(page);
+  await page.route('**/adminPage/geoip/versions', routeJson([{ displayName: 'E555-DB', exists: true }]));
+  try {
+    for (const [lang, text] of [['zh_TW', '正常'], ['en_US', 'OK']]) {
+      await setLang(page, lang);
+      await openShell(page, '/adminPage/basic');
+      await expect(geoipArea(page).locator('.shell-geoip-badge')).toHaveText([`E555-DB ${text}`]);
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
+});
+
+test('shell data built on master in remote mode', async ({ page }) => {
+  const errors = await loginWide(page);
+  const html = await (await page.request.get('/adminPage/basic?legacy=1')).text();
+  const labels = itemsOf(await bootstrap(root)).map((item) => messages[item.labelKey]);
+  const { stub, id } = await addStubNode(NODE_DESCR);
+  try {
+    await setLang(page, 'en_US');
+    const english = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    await setLang(page, 'zh');
+    expect(english.messages['menuStr.basic']).not.toBe(messages['menuStr.basic']);
+    stub.set('/adminPage/i18n', sendJson(english));
+    stub.set('/adminPage/basic', sendHtml(html));
+    await changeNode(page.request, id);
+    for (const url of ['/adminPage/remote', '/adminPage/basic']) {
+      await openShell(page, url);
+      await expect(page.locator('#adminShellApp header'), url).toContainText(`${messages['commonStr.currentUser']}: ${TEST_ADMIN}`);
+      await expect(navLinks(page), url).toHaveText(labels);
+      await expect(groupTitles(page).first(), url).toHaveText(NODE_DESCR);
+    }
+    expect(stub.calls.filter((c) => c.path === '/adminPage/basic')).toHaveLength(1);
+
+    const edited = await (await apiPost(root, '/adminPage/remote/addOver', {
+      form: {
+        id, protocol: 'http', name: 'stub-user', pass: 'stub-password', descr: '',
+        code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '',
+      },
+    })).json();
+    expect(edited.success, JSON.stringify(edited)).toBe(true);
+    await changeNode(page.request, id);
+    await openShell(page, '/adminPage/remote');
+    await expect(groupTitles(page).first()).toHaveText(`127.0.0.1:${stub.port}`);
+    expect(stub.calls.map((c) => c.path)).not.toContain('/adminPage/shell/bootstrap');
+    expect(errors).toEqual([]);
+  } finally {
+    await changeNode(page.request, 'local');
+    await setLang(page, 'zh');
+  }
+});
+
+test('shell dictionary independent of page dictionary', async ({ page }) => {
+  const errors = await loginWide(page);
+  const html = await (await page.request.get('/adminPage/basic')).text();
+  const pageData = (await (await page.request.get('/adminPage/basic/pageData')).json()).obj;
+  const dictionary = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+  const stripped = Object.fromEntries(Object.entries(dictionary.messages).filter(([key]) => !/^(shellStr|menuStr)\./.test(key)));
+  const { stub, id } = await addStubNode('e555-dictionary');
+  stub.set('/adminPage/basic', sendHtml(html));
+  stub.set('/adminPage/basic/pageData', sendJson(pageData));
+  stub.set('/adminPage/i18n', sendJson({ ...dictionary, messages: stripped }));
+  try {
+    await changeNode(page.request, id);
+    await openShell(page, '/adminPage/basic');
+    await expect(page.locator('#app h1')).toBeVisible();
+    expect(stub.calls.filter((c) => c.path === '/adminPage/i18n').length).toBeGreaterThanOrEqual(1);
+    await expect(navLinks(page).filter({ hasText: messages['menuStr.basic'] })).toHaveCount(1);
+    const text = await page.locator('#adminShellApp').innerText();
+    expect(text).not.toContain('shellStr.');
+    expect(text).not.toContain('menuStr.');
+    expect(errors).toEqual([]);
+  } finally {
+    await changeNode(page.request, 'local');
+  }
+});
+
+test('vue shell shows data literally', async ({ browser }) => {
+  await withXssSession(browser, async (page) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openShell(page, '/adminPage/basic');
+    const header = page.locator('#adminShellApp header');
+    await expect(header).toContainText(XSS_NAME);
+    await expect(groupTitles(page).first()).toHaveText('<i>n</i>');
+    await header.locator('button').filter({ hasText: 'Nginx 1.25.0' }).click();
+    await expect(page.locator('.ant-modal td').filter({ hasText: '<b>m</b>' })).toHaveText('<b>m</b>');
+    await expect(page.locator('#adminShellApp b, .ant-modal b')).toHaveCount(0);
+    // antd 子選單的箭頭本身就是空的 <i>，排除後另外確認它沒有內容
+    await expect(page.locator('#adminShellApp i:not(.ant-menu-submenu-arrow)')).toHaveCount(0);
+    const arrows = await page.locator('#adminShellApp .ant-menu-submenu-arrow').evaluateAll((els) => els.map((el) => el.innerHTML));
+    expect(arrows.length).toBeGreaterThan(0);
+    expect(arrows.every((inner) => inner === ''), String(arrows)).toBe(true);
+    await expect(page.locator('img[src=x]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+  });
+});
+
+test('no extra getLocalType', async ({ page }) => {
+  const errors = await loginWide(page);
+  const requests = [];
+  page.on('request', (req) => { if (req.url().includes('/getLocalType')) requests.push(req.url()); });
+  const label = (await bootstrap(root)).node.label;
+  requests.length = 0;
+  await openShell(page, '/adminPage/basic');
+  await page.waitForTimeout(1000);
+  expect(requests).toHaveLength(1);
+  expect(label).not.toBe('');
+  await expect(groupTitles(page).first()).toHaveText(label);
+  expect(errors).toEqual([]);
+});
+
+test('reverse proxy host still loads shell', async ({ page }) => {
+  await loginWide(page);
+  // 舊靜態檔照舊用 ctx 的主機，在這裡全部載不到，舊頁內嵌程式一定會丟錯；只看外框入口的錯誤
+  const shellErrors = [];
+  page.on('pageerror', (error) => { if (/\/js\/spa\//.test(error.stack || '')) shellErrors.push(error.message); });
+  const stylesheets = [];
+  page.on('request', (req) => { if (req.url().includes('/adminShell.css')) stylesheets.push(new URL(req.url()).origin); });
+  await page.route('http://proxy.test:8443/**', (route) => route.abort());
+  await page.setExtraHTTPHeaders({ 'X-Forwarded-Host': 'proxy.test:8443' });
+  try {
+    await openShell(page, '/adminPage/basic?legacy=1');
+    expect(stylesheets).toEqual([new URL(page.url()).origin]);
+    await expect(page.locator('#adminShellApp header img[src$=".svg"]')).toHaveAttribute('src', /^\/img\//);
+    const hrefs = await hrefsOf(page);
+    expect(hrefs.length).toBeGreaterThan(0);
+    for (const href of hrefs) expect(href).toMatch(/^\/(?!\/)/);
+    await navLinks(page).first().click();
+    await page.waitForURL((url) => url.pathname === '/adminPage/monitor', { waitUntil: 'commit' });
+    expect(new URL(page.url()).origin).toBe(BASE_URL);
+    expect(shellErrors).toEqual([]);
+  } finally {
+    await page.setExtraHTTPHeaders({});
+  }
+});
+
+test('shell falls back to legacy', async ({ page }) => {
+  const errors = await loginWide(page);
+  const closeLayers = () => page.evaluate(() => window.layer.closeAll());
+  for (const [name, breakShell] of [
+    ['bootstrap 500', () => page.route('**/adminPage/shell/bootstrap', (route) => route.fulfill({ status: 500, body: '' }))],
+    ['entry 404', () => page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }))],
+    ['empty menu', () => rewriteBootstrap(page, (obj) => { obj.menu.groups = []; })],
+  ]) {
+    // 舊 header 的 jQuery 會加上 ?_=時間戳
+    await page.route('**/adminPage/monitor/nginxInfo*', routeJson({ version: '1.25.0', modules: ['m'] }));
+    await breakShell();
+    await page.goto('/adminPage/basic');
+    await expect(page.locator('#nginxVersionLink'), name).toContainText('Nginx 1.25.0');
+    await expect(page.locator('.layui-header'), name).toBeVisible();
+    await expect(page.locator('.layui-side'), name).toBeVisible();
+    await expect(page.locator('body[data-admin-shell]'), name).toHaveCount(0);
+
+    await page.locator('.layui-header button[onclick="showHelp()"]').click();
+    await expect(page.locator('.layui-layer-page'), name).toBeVisible();
+    await closeLayers();
+    await expect(page.locator('.layui-layer-page'), name).toHaveCount(0);
+    await page.locator('.layui-header button[onclick="changeLang()"]').click();
+    await expect(page.locator('#changeLangDiv'), name).toBeVisible();
+    await closeLayers();
+    await expect(page.locator('.layui-layer-page'), name).toHaveCount(0);
+    let dialog;
+    page.once('dialog', (d) => { dialog = [d.type(), d.message()]; void d.dismiss(); });
+    await page.locator('.layui-header button[onclick="loginOut()"]').click();
+    expect(dialog, name).toEqual(['confirm', messages['baseStr.exit']]);
+    expect(new URL(page.url()).pathname, name).toBe('/adminPage/basic');
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+  expect(errors).toEqual([]);
+});
+
+test('unsafe update url shows no link', async ({ page }) => {
+  const errors = await loginWide(page);
+  await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'javascript:alert(1)' }; });
+  await openShell(page, '/adminPage/basic');
+  await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('offline node fails geoip alone on local pages', async ({ page }) => {
+  const errors = await loginWide(page);
+  const noServer = /\/adminPage\/login\/noServer$/;
+  const html = await (await page.request.get('/adminPage/basic?legacy=1')).text();
+  const { stub, id } = await addStubNode('e555-offline');
+  stub.set('/adminPage/basic', sendHtml(html));
+  try {
+    await changeNode(page.request, id);
+    await openShell(page, '/adminPage/basic');
+    const retry = geoipArea(page).getByRole('button', { name: messages['shellStr.retry'], exact: true });
+    await expect(retry).toBeVisible();
+    // 節點真的斷線：302 由 AppFilter 自己回，不攔截請求
+    await stub.close();
+    await retry.click();
+    await expect(page).toHaveURL(noServer);
+
+    const res = await page.request.get('/adminPage/geoip/versions', { maxRedirects: 0 });
+    expect(res.status()).toBe(302);
+    expect(res.headers().location).toContain('/adminPage/login/noServer');
+
+    for (const name of ['sso', 'admin', 'remote']) {
+      const url = new RegExp(`/adminPage/${name}$`);
+      await page.goto(`/adminPage/${name}`);
+      await expect(page.locator('#adminShellApp header').getByRole('alert'), name)
+        .toHaveText(Array(2).fill(new RegExp(messages['shellStr.loadError'])));
+      await expect(geoipArea(page).getByRole('alert'), name).toHaveCount(1);
+      await page.waitForTimeout(1000);
+      await expect(page, name).toHaveURL(url);
+    }
+
+    await page.goto('/adminPage/monitor');
+    await expect(page).toHaveURL(noServer);
+    expect(errors).toEqual([]);
+  } finally {
+    await changeNode(page.request, 'local');
   }
 });

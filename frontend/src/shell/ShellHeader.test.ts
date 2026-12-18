@@ -1,29 +1,30 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setMessages } from '../shared/i18n'
+import { setShellMessages } from './i18n'
 import { Dropdown } from 'ant-design-vue'
 import ShellHeader from './ShellHeader.vue'
-import type { ShellBootData } from './types'
+import type { ShellData } from './types'
 
-const mocks = vi.hoisted(() => ({ loadNginxInfo: vi.fn(), runHeaderAction: vi.fn() }))
-vi.mock('./api', () => ({ loadNginxInfo: mocks.loadNginxInfo }))
+const mocks = vi.hoisted(() => ({ loadNginxInfo: vi.fn(), loadGeoipBadges: vi.fn(), runHeaderAction: vi.fn() }))
+vi.mock('./api', () => ({ loadNginxInfo: mocks.loadNginxInfo, loadGeoipBadges: mocks.loadGeoipBadges }))
 vi.mock('./actions', () => ({ runHeaderAction: mocks.runHeaderAction }))
 
 const messages = {
   'commonStr.currentUser': 'Current user', 'commonStr.userTutorial': 'Tutorial', 'commonStr.changeLang': 'Language',
   'commonStr.exit': 'Log out', 'commonStr.newVersion': 'New version', 'commonStr.goDownload': 'Download', 'nginxStr.moduleList': 'Module list',
   'nginxStr.moduleCount': 'modules', 'nginxStr.modules': 'Loaded modules', 'geoipStr.headerLabel': 'GeoIP',
-  'geoipStr.notDownloaded': 'Not downloaded', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
+  'geoipStr.notDownloaded': 'Not downloaded', 'geoipStr.statusOk': 'Healthy', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
   'shellStr.more': 'More options', 'shellStr.retry': 'Retry', 'shellStr.loadError': 'Unable to load information',
   'shellStr.logo': 'Brand logo', 'shellStr.langzh': 'Simplified Chinese', 'shellStr.langzh_TW': 'Traditional Chinese', 'shellStr.langen_US': 'English',
 }
-const data: ShellBootData = {
-  ctx: '/prefix', projectName: 'Product', currentVersion: '1.0', adminName: '<script>admin</script>', lang: 'en_US', groups: [],
-  geoip: [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists: true, version: '2026' }],
-  update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' },
+const badges = [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists: true, version: '2026' }]
+const data: ShellData = {
+  projectName: 'Product', currentVersion: '1.0', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages: {},
+  admin: { name: '<script>admin</script>', type: 0 }, node: { kind: 'local', label: 'Local' },
+  update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' }, menu: { groups: [] },
 }
-beforeEach(() => { setMessages(messages); vi.clearAllMocks(); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
-afterEach(() => setMessages({}))
+beforeEach(() => { setShellMessages(messages); vi.clearAllMocks(); mocks.loadGeoipBadges.mockResolvedValue(badges); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
+afterEach(() => setShellMessages({}))
 
 describe('ShellHeader', () => {
   it('renders brand, literal server text, GeoIP status, flags, update, controls and actions', async () => {
@@ -34,7 +35,7 @@ describe('ShellHeader', () => {
     expect(wrapper.find('script').exists()).toBe(false)
     expect(wrapper.text()).toContain('Not downloaded')
     expect(wrapper.text()).toContain('Cloudflare')
-    expect(wrapper.get('img').attributes('src')).toBe('/prefix/img/gb.svg')
+    expect(wrapper.get('img').attributes('src')).toBe('/img/gb.svg')
     expect(wrapper.text()).toContain('Nginx 1.2')
     for (const name of ['Tutorial', 'Language', 'Log out']) {
       const button = wrapper.findAll('button').find(b => b.text().includes(name) || b.attributes('aria-label') === name)
@@ -49,8 +50,9 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
-  it('renders each GeoIP database as its own badge so names and dates never run together', () => {
+  it('renders each GeoIP database as its own badge so names and dates never run together', async () => {
     const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true } })
+    await flushPromises()
     const badges = wrapper.get('[data-testid="shell-geoip"]').findAll('.shell-geoip-badge')
     expect(badges.map(badge => badge.text())).toEqual(['Country Not downloaded', 'Cloudflare 2026'])
     wrapper.unmount()
@@ -58,7 +60,7 @@ describe('ShellHeader', () => {
 
   it('renders logo, opens module list, and makes failed dynamic data retryable', async () => {
     mocks.loadNginxInfo.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ version: '1.3', modules: ['<script>module</script>'] })
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/logo.png' }, compact: false, leftOpen: true }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, brand: { hasLogo: true, logoUrl: '/logo.png' } }, compact: false, leftOpen: true }, attachTo: document.body })
     await flushPromises()
     expect(wrapper.get('img[alt="Brand logo"]').attributes('src')).toBe('/logo.png')
     expect(wrapper.get('[role="alert"]').text()).toContain('Unable to load information')
@@ -73,11 +75,11 @@ describe('ShellHeader', () => {
   })
 
   it('falls back to the project name if the brand image cannot load', async () => {
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, brandLogoUrl: '/missing.png' }, compact: false, leftOpen: true } })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, brand: { hasLogo: true, logoUrl: '/missing.png' } }, compact: false, leftOpen: true } })
     await wrapper.get('img[alt="Brand logo"]').trigger('error')
     expect(wrapper.text()).toContain('Product 1.0')
     expect(wrapper.find('img[alt="Brand logo"]').exists()).toBe(false)
-    await wrapper.setProps({ data: { ...data, brandLogoUrl: '/new-logo.png' } })
+    await wrapper.setProps({ data: { ...data, brand: { hasLogo: true, logoUrl: '/new-logo.png' } } })
     expect(wrapper.get('img[alt="Brand logo"]').attributes('src')).toBe('/new-logo.png')
     wrapper.unmount()
   })
@@ -157,7 +159,7 @@ describe('ShellHeader', () => {
       const match = line.match(/^\s*([^#!\s=]+)\s*=\s*(.*)$/)
       if (match) dict[match[1]!] = match[2]!.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
     }
-    setMessages(dict)
+    setShellMessages(dict)
     const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false } })
     expect(wrapper.get('button[data-shell-language]').attributes('aria-label')).toBe(`${changeLanguage}: ${currentLanguage}`)
     for (const name of ['shellStr.toggleLeft', 'shellStr.toggleRight', 'shellStr.more']) expect(dict[name]).toBeTruthy()
@@ -181,7 +183,7 @@ describe('ShellHeader', () => {
   it.each([['zh', 'cn'], ['zh_TW', 'tw'], ['en_US', 'gb']] as const)('retains controls and a language flag in compact mode for %s', async (lang, flag) => {
     const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false }, attachTo: document.body })
     await flushPromises()
-    expect(wrapper.find(`img[src="/prefix/img/${flag}.svg"]`).exists()).toBe(true)
+    expect(wrapper.find(`img[src="/img/${flag}.svg"]`).exists()).toBe(true)
     expect(wrapper.find('button[aria-label="Toggle menu"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="Toggle AI panel"]').exists()).toBe(true)
     expect(wrapper.find('button[aria-label="More options"]').exists()).toBe(true)
@@ -224,12 +226,103 @@ describe('ShellHeader', () => {
   })
 
   it('no update link without data', async () => {
-    const wrapper = mount(ShellHeader, { props: { data: { ...data, update: undefined }, compact: false, leftOpen: false }, attachTo: document.body })
+    const wrapper = mount(ShellHeader, { props: { data: { ...data, update: null }, compact: false, leftOpen: false }, attachTo: document.body })
     expect(wrapper.find('[data-shell-update-link]').exists()).toBe(false)
     await wrapper.setProps({ compact: true })
     await wrapper.get('button[aria-label="More options"]').trigger('click')
     await flushPromises()
     expect(document.querySelector('[data-shell-update-link]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  const mountWide = () => mount(ShellHeader, { props: { data, compact: false, leftOpen: true } })
+  const geoip = (wrapper: ReturnType<typeof mountWide>) => wrapper.get('[data-testid="shell-geoip"]')
+
+  it('geoip badges come from versions endpoint', async () => {
+    mocks.loadGeoipBadges.mockResolvedValue([{ name: 'ASN', exists: true, version: '2026-02-02' }])
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(mocks.loadGeoipBadges).toHaveBeenCalledTimes(1)
+    expect(geoip(wrapper).findAll('.shell-geoip-badge').map(badge => badge.text())).toEqual(['ASN 2026-02-02'])
+    wrapper.unmount()
+  })
+
+  it('geoip failure shows retry and keeps the rest', async () => {
+    mocks.loadGeoipBadges.mockRejectedValue(new Error('offline'))
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(geoip(wrapper).text()).toContain('Unable to load information')
+    expect(geoip(wrapper).get('button').text()).toBe('Retry')
+    expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Nginx 1.2')
+    expect(wrapper.text()).toContain('<script>admin</script>')
+    wrapper.unmount()
+  })
+
+  it('retry reloads geoip', async () => {
+    mocks.loadGeoipBadges.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountWide()
+    await flushPromises()
+    await geoip(wrapper).get('button').trigger('click')
+    await flushPromises()
+    expect(mocks.loadGeoipBadges).toHaveBeenCalledTimes(2)
+    expect(mocks.loadNginxInfo).toHaveBeenCalledTimes(1)
+    expect(geoip(wrapper).findAll('.shell-geoip-badge')).toHaveLength(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('retries geoip from the compact menu', async () => {
+    mocks.loadGeoipBadges.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('button[aria-label="More options"]').trigger('click')
+    await flushPromises()
+    const alert = document.querySelector('.ant-dropdown [role="alert"]')!
+    expect(alert.textContent).toContain('Unable to load information')
+    alert.querySelector('button')!.click()
+    await flushPromises()
+    expect(mocks.loadGeoipBadges).toHaveBeenCalledTimes(2)
+    expect(mocks.loadNginxInfo).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('badge without version shows statusOk', async () => {
+    mocks.loadGeoipBadges.mockResolvedValue([{ name: 'City', exists: true }])
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(geoip(wrapper).get('.shell-geoip-badge').text()).toBe('City Healthy')
+    wrapper.unmount()
+  })
+
+  it('flag and links are same-origin relative', async () => {
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(wrapper.get('img').attributes('src')).toBe('/img/gb.svg')
+    expect(wrapper.findAll('a').map(anchor => anchor.attributes('href'))).toEqual([data.update!.url])
+    wrapper.unmount()
+  })
+
+  it('admin name is literal', async () => {
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Current user: <script>admin</script>')
+    expect(wrapper.find('script').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('nginx and geoip errors are independent', async () => {
+    mocks.loadNginxInfo.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountWide()
+    await flushPromises()
+    expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+    expect(geoip(wrapper).find('[role="alert"]').exists()).toBe(false)
+    expect(geoip(wrapper).findAll('.shell-geoip-badge')).toHaveLength(2)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(mocks.loadNginxInfo).toHaveBeenCalledTimes(2)
+    expect(mocks.loadGeoipBadges).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })
