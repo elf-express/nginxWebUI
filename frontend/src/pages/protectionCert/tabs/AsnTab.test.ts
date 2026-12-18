@@ -217,7 +217,9 @@ it('children share duration and intents-changed bumps version', async () => {
 
 it('sources four links with rel', async () => {
   const w = await tab()
-  expect(w.get('.asn-sources').text()).toContain('asnStr.sources')
+  // 原始 textContent：text() 會去頭尾空白。冒號後與分隔點兩側的空白同舊頁
+  expect(w.get('.asn-sources').element.textContent).toBe(
+    'asnStr.sources: asnStr.sourceLens · asnStr.sourceMeta · asnStr.sourceBlocks · asnStr.sourceTools')
   expect(w.findAll('.asn-sources a').map((a) => [a.text(), a.attributes('href'), a.attributes('target'), a.attributes('rel')])).toEqual([
     ['asnStr.sourceLens', 'https://l/', '_blank', 'noopener noreferrer'],
     ['asnStr.sourceMeta', 'https://m/', '_blank', 'noopener noreferrer'],

@@ -124,8 +124,8 @@ onMounted(loadProfile)
         :version="intentsVersion"
       />
       <div class="asn-sources">
-        <strong>{{ t('asnStr.sources') }}:</strong>
-        <template v-for="(source, i) in sources" :key="source.label">
+        <!-- 換行的空白會被 Vue 壓掉：空白要明寫，且緊接 template，否則會變兩個 -->
+        <strong>{{ t('asnStr.sources') }}:</strong>{{ ' ' }}<template v-for="(source, i) in sources" :key="source.label">
           <span v-if="i" aria-hidden="true"> · </span>
           <a :href="source.href()" target="_blank" rel="noopener noreferrer">{{ t(source.label) }}</a>
         </template>
