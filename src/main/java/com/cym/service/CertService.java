@@ -109,7 +109,7 @@ public class CertService {
 	private static final java.util.regex.Pattern DRIVE_LETTER = java.util.regex.Pattern.compile("^[A-Za-z]:");
 
 	static void requireEntriesInside(File zip, File targetDir) {
-		try (java.util.zip.ZipFile zipFile = new java.util.zip.ZipFile(zip)) {
+		try (java.util.zip.ZipFile zipFile = new java.util.zip.ZipFile(zip, cn.hutool.core.util.CharsetUtil.defaultCharset())) {
 			java.nio.file.Path base = targetDir.toPath().toAbsolutePath().normalize();
 			java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zipFile.entries();
 			while (entries.hasMoreElements()) {

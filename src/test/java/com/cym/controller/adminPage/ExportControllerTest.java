@@ -84,8 +84,11 @@ class ExportControllerTest {
 		}
 	};
 
+	private Path homeDir;
+
 	@BeforeEach
 	void injectHome(@TempDir Path home) {
+		homeDir = home;
 		HomeConfig homeConfig = new HomeConfig();
 		homeConfig.home = home.toString().replace('\\', '/') + "/";
 		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
@@ -117,6 +120,22 @@ class ExportControllerTest {
 	void rejectsInvalidPasswordNameBeforeWriting() {
 		assertFailure("{\"passwordList\":[{\"name\":\"../x\"}]}", "file passwordList 1 name");
 		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsPasswordTargetSymlinkBeforeWriting(@TempDir Path outside) throws java.io.IOException {
+		Path target = java.nio.file.Files.writeString(outside.resolve("t"), "old");
+		java.nio.file.Files.createDirectories(homeDir.resolve("password"));
+		try {
+			java.nio.file.Files.createSymbolicLink(homeDir.resolve("password/u1"), target);
+		} catch (UnsupportedOperationException | java.io.IOException e) {
+			org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+		}
+
+		assertFailure("{\"passwordList\":[{\"name\":\"u1\",\"pathStr\":\"u1:abc\"}]}", "file passwordList 1 name");
+
+		assertEquals(0, writes.count);
+		assertEquals("old", java.nio.file.Files.readString(target));
 	}
 
 	@Test

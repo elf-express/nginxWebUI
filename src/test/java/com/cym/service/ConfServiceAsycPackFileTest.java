@@ -113,6 +113,17 @@ class ConfServiceAsycPackFileTest {
 	}
 
 	@Test
+	void insideWildcardPemIsWrittenToOriginalPath() throws IOException {
+		org.junit.jupiter.api.Assumptions.assumeFalse(com.cym.utils.SystemTool.isWindows());
+		String pem = home + ".acme.sh/*.example.com_ecc/fullchain.cer";
+		service.setAsycPack(serverPack(server("1001", pem, "x", null, null)));
+
+		assertEquals("x", read(homePath.resolve(".acme.sh/*.example.com_ecc/fullchain.cer")));
+		assertFalse(Files.exists(homePath.resolve("importCert/1001.pem")));
+		assertEquals(pem, inserted(0).getPem());
+	}
+
+	@Test
 	void mixedPemAndKeyAreDecidedSeparately() throws IOException {
 		String pem = home + "cert/a.pem";
 		service.setAsycPack(serverPack(server("1001", pem, "PEM", "/etc/ssl/a.key", "KEY")));

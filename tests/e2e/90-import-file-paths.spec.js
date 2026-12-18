@@ -138,6 +138,7 @@ test('renaming the password lets the import through', async ({ page }) => {
     const pack = { ...before, passwordList: [{ ...badPassword, name: 'e602x' }, ...(before.passwordList || [])] };
     expect((await importJson(page, pack)).success).toBe(true);
     expect(fs.existsSync(stored)).toBe(true);
+    expect(fs.readFileSync(stored, 'utf8')).toBe(badPassword.pathStr);
   } finally {
     await restore(page, before);
     fs.rmSync(stored, { force: true });
