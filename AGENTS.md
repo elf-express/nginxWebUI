@@ -81,7 +81,8 @@ AI 不合併 PR；建立 `release`、改版號、打 tag、推 tag、快轉各�
 ```bash
 mvn clean package -DskipTests                 # build（跑測試前必須先有 jar）
 java -jar -Dfile.encoding=UTF-8 target/nginxWebUI-<version>.jar --server.port=8080   # run
-npm test            # E2E (headed)            #   npm run test:fast (headless/CI)
+npm run test:fast -- 82-spa-http  # 日常只跑相關 spec（headless），push 後由 CI 跑全套
+npm test                          # 僅供展示錄影（headed + slowMo 1200 ms），速度較慢
 npm run report      # test report (port 9400)
 cd docker && docker compose up -d --build     # docker build+run
 codegraph explore "<question or symbol>"      # 1-call code lookup（優先於 grep/find）

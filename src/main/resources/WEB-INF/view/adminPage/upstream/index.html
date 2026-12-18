@@ -113,7 +113,7 @@
 							<td>
 								<input type="checkbox" name="ids" title="" lay-skin="primary" value="${ext.upstream.id}">
 							</td>
-							<td><#if ext.upstream.proxyType==0>http/https</#if> <#if ext.upstream.proxyType==1>TCP/UDP</#if></td>
+							<td><#if ext.upstream.proxyType == null || ext.upstream.proxyType==0>http/https</#if> <#if ext.upstream.proxyType==1>TCP/UDP</#if></td>
 							<td>${ext.upstream.name}</td>
 							<td style="max-width: 150px;">
 								<#if ext.upstream.descr != null && ext.upstream.descr != "">

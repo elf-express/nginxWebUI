@@ -52,7 +52,7 @@ public class TableUtils {
 				// 更新表默认值(Boolean 的 @InitValue "true"/"false" 先轉 '1'/'0' 再回填,避免再混入)
 				if (field.isAnnotationPresent(InitValue.class)) {
 					InitValue defaultValue = field.getAnnotation(InitValue.class);
-					if (defaultValue.value() != null) {
+					if (defaultValue.value() != null && defaultValue.backfill()) {
 						String value = defaultValue.value();
 						if (isBooleanField) {
 							value = Boolean.parseBoolean(value) ? "1" : "0";

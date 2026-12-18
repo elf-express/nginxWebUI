@@ -3,7 +3,7 @@ name: Build & Test & Release
 # push dev/release/hotfix/** 與 PR → build/test；不發布、不建立 tag。
 # 人推送 v* tag 或 workflow_dispatch 指定既有 tag → verify → build/test → 發布。
 # build = Maven（含 JUnit／前端測試）+ Node 單元測試；
-# e2e = Playwright E2E，SQLite 全套分 4 片 + PostgreSQL smoke，五片並行（E-505：串行約 23 分 → 每片數分鐘）；
+# e2e = Playwright E2E，SQLite 全套分 8 片 + PostgreSQL smoke，九片並行（E-505：串行約 23 分 → 每片數分鐘）；
 # image = 建映像後跑 Lua 單元／smoke，再起 nginxwebui 容器跑 09-realip。
 on:
   push:
@@ -152,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ['1/4', '2/4', '3/4', '4/4', 'pg']
+        suite: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8', 'pg']
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

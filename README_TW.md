@@ -525,8 +525,8 @@ PostgreSQL schema 由 SqlHelper（自製 ORM）**CodeFirst 自動 ALTER TABLE** 
 # 開發環境
 npm install && npx playwright install --with-deps chromium
 mvn clean package -DskipTests # 第一次建置會一併下載 Node 24 並建置 Vue 前端（frontend/）
-npm test                      # 跑 E2E（headed）
-npm run test:fast             # 跑 E2E（headless / CI）
+npm run test:fast -- 82-spa-http  # 日常只跑相關 spec（headless），push 後由 CI 跑全套
+npm test                          # 僅供展示錄影（headed + slowMo 1200 ms），速度較慢
 ```
 
 ---
