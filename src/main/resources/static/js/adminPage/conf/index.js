@@ -594,7 +594,7 @@ function parseNginxErrors(html) {
 	];
 
 	// 去除 HTML 標籤後做正則匹配
-	var plainText = html.replace(/<[^>]+>/g, ' ');
+	var plainText = decodeEntities(html.replace(/<[^>]+>/g, ' '));
 
 	var matches = [];
 	for (var i = 0; i < patterns.length; i++) {
@@ -623,7 +623,7 @@ function parseNginxErrors(html) {
 		diagHtml += '<div style="margin-bottom:8px; padding:6px 10px; background:#fff8e1; border-radius:3px;">'
 			+ '<div style="font-weight:bold; color:#E65100;">'
 			+ item.desc
-			+ (item.detail ? ' <code style="background:#ffecb3; padding:1px 4px; border-radius:2px;">' + item.detail + '</code>' : '')
+			+ (item.detail ? ' <code style="background:#ffecb3; padding:1px 4px; border-radius:2px;">' + escapeHtml(item.detail) + '</code>' : '')
 			+ '</div>'
 			+ '<div style="color:#666; margin-top:3px;">'
 			+ item.tip
@@ -712,12 +712,24 @@ function showConnectivityResults(results) {
 	});
 }
 
-function escapeHtml(str) {
-	if (!str) return '';
-	return str.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+function escapeHtml(text) {
+	if (!text) return "";
+	return String(text).replace(/&/g, "&amp;")
+	           .replace(/</g, "&lt;")
+	           .replace(/>/g, "&gt;")
+	           .replace(/"/g, "&quot;")
+	           .replace(/'/g, "&#039;");
+}
+
+// 還原後端 HtmlUtil.escape 跳脫的六種實體；&amp; 最後取代，只還原一層（與 Vue 的 decodeEntities 相同）
+function decodeEntities(text) {
+	if (!text) return "";
+	return String(text).replace(/&lt;/g, "<")
+	           .replace(/&gt;/g, ">")
+	           .replace(/&quot;/g, '"')
+	           .replace(/&#039;/g, "'")
+	           .replace(/&nbsp;/g, "\u00a0")
+	           .replace(/&amp;/g, "&");
 }
 
 // ── AI 修正（E-383）：右側面板可用且已設定 AI 時，檢查失敗的彈窗多一個按鈕 ──

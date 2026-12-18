@@ -468,3 +468,126 @@ test.describe('legacy pages render data as text', () => {
     }, [() => setLang(original)]);
   });
 });
+
+// 假 nginx 固定輸出一行含標籤的錯誤；後端跳脫後，Vue 與舊頁都要還原成原字元並照常出診斷卡片。
+test.describe('fake nginx round trip', () => {
+  const TEXT = 'nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>';
+  const DIR = path.join(TEST_DATA_DIR, 'e633rt');
+  const FAKE_DIR = path.join(__dirname, 'fixtures', 'e599-tag-nginx');
+  const FAKE_EXE = path.join(FAKE_DIR, process.platform === 'win32' ? 'nginx.cmd' : 'nginx').replace(/\\/g, '/');
+  const CONF = `${DIR.replace(/\\/g, '/')}/nginx.conf`;
+  let snapshot;
+
+  test.beforeAll(async ({ browser }) => {
+    snapshot = snapshotSettings(['nginxExe', 'nginxDir', 'nginxPath']);
+    fs.mkdirSync(DIR, { recursive: true });
+    fs.writeFileSync(CONF, 'events {\n}\nhttp {\n}\n');
+    if (process.platform !== 'win32') fs.chmodSync(path.join(FAKE_DIR, 'nginx'), 0o755);
+    const page = await browser.newPage();
+    await withCleanup(async () => {
+      await login(page);
+      const form = { nginxExe: FAKE_EXE, nginxDir: DIR.replace(/\\/g, '/'), nginxPath: CONF };
+      const body = await (await csrfPost(page, '/adminPage/conf/saveCmd', { form })).json();
+      expect(body.success, body.msg).toBe(true);
+      expect(body.obj).toEqual(form);
+    }, [() => page.close()]);
+  });
+
+  test.afterAll(async () => {
+    await withCleanup(async () => {}, [
+      () => restoreSettings(snapshot),
+      () => fs.rmSync(DIR, { recursive: true, force: true }),
+    ]);
+  });
+
+  const expectEscaped = (html) => {
+    expect(html).toContain('&lt;img');
+    expect(html).toContain('&quot;foo&quot;');
+    expect(html).not.toContain('<img');
+  };
+
+  test('checkDetail and check escape fake nginx output', async ({ page }) => {
+    await login(page);
+    const json = JSON.stringify({ nginxContent: Buffer.from('events {}\nhttp {\n}\n', 'utf8').toString('base64'), subContent: [], subName: [] });
+    const detail = await apiOk(await csrfPost(page, '/adminPage/conf/checkDetail', { form: { json } }));
+    expect(detail.passed).toBe(false);
+    expect(detail.timedOut).toBe(false);
+    expect(detail.html.startsWith("<span class='blue'>")).toBe(true);
+    expect(detail.html).toContain('[emerg]');
+    expectEscaped(detail.html);
+    const check = await apiOk(await csrfPost(page, '/adminPage/conf/check', { form: { json } }));
+    expect(check.startsWith("<span class='blue'>")).toBe(true);
+    expectEscaped(check);
+  });
+
+  test('saveEnable precheck failure escapes fake nginx output', async ({ page }) => {
+    await login(page);
+    const text = await messages(page);
+    const states = async () => {
+      const data = await apiOk(await page.request.get('/adminPage/http/pageData'));
+      return Object.fromEntries(data.groups.flatMap((g) => g.items).map((i) => [i.id, i.enable]));
+    };
+    const before = await states();
+    const checkedIds = Object.keys(before).filter((id) => before[id]).join(',');
+    const body = await (await csrfPost(page, '/adminPage/http/saveEnable', { form: { checkedIds } })).json();
+    expect(body.success).toBe(false);
+    expect(body.msg.startsWith(text['serverStr.httpParamPrecheckFail'])).toBe(true);
+    expectEscaped(body.msg);
+    expect(await states()).toEqual(before);
+  });
+
+  test('vue check dialog shows decoded output and diagnosis', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    await page.goto('/adminPage/conf');
+    await page.locator('[data-action="verify"]').click();
+    const body = page.locator('.conf-result-dialog .ant-modal .nginx-result-body');
+    await expect(body).toContainText(TEXT);
+    const shown = await body.textContent();
+    expect(shown).not.toContain('&lt;');
+    expect(shown).not.toContain('&quot;');
+    await expect(page.locator('.diag-card code').filter({ hasText: /^foo$/ })).toHaveCount(1);
+    await expect(page.locator('.conf-result-dialog .ant-modal img')).toHaveCount(0);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  test('legacy check popup shows decoded output and diagnosis', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    await page.goto('/adminPage/conf?legacy=1');
+    await page.locator('button[onclick="check()"]').click();
+    const content = page.locator('.layui-layer-dialog .layui-layer-content');
+    await expect(content).toContainText(TEXT);
+    await expect(content.locator('code').filter({ hasText: /^foo$/ })).toHaveCount(1);
+    await expect(content.locator('img')).toHaveCount(0);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  test('vue param panel failure shows decoded lines', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    const text = await messages(page);
+    await page.goto('/adminPage/http');
+    await page.locator('#app .ant-collapse').first().waitFor();
+    await page.locator('[data-action="panel"]').click();
+    await page.locator('.panel-row').first().waitFor();
+    await page.locator('[data-action="panel-save"]').click();
+    const mutex = page.locator('.ant-modal-confirm:visible').filter({ hasText: text['serverStr.httpParamMutexWarn'] });
+    if (await mutex.waitFor({ timeout: 1500 }).then(() => true, () => false)) {
+      await mutex.locator('.ant-btn-primary').click();
+    }
+    const body = page.locator('.ant-modal-confirm .nginx-result-body');
+    await expect(body).toContainText(TEXT);
+    const shown = await body.textContent();
+    expect(shown.split('\n')[0]).toBe(text['serverStr.httpParamPrecheckFail']);
+    expect(shown).not.toContain('&lt;');
+    await expect(body.locator('img')).toHaveCount(0);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+});
