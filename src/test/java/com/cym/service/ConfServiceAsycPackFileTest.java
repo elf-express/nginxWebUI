@@ -269,6 +269,55 @@ class ConfServiceAsycPackFileTest {
 		assertFalse(sql.deleted.contains(Password.class));
 	}
 
+	private static String zipBase64(String entryName) throws IOException {
+		java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+		try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(bytes)) {
+			zos.putNextEntry(new java.util.zip.ZipEntry(entryName));
+			zos.write("evil".getBytes(StandardCharsets.UTF_8));
+			zos.closeEntry();
+		}
+		return Base64.encode(bytes.toByteArray());
+	}
+
+	private void assertZipRejected(String segment, String entryName, Path... mustNotExist) throws IOException {
+		Files.createDirectories(homePath.resolve("temp"));
+		Path keep = "certZip".equals(segment) ? homePath.resolve("cert/keep.pem") : homePath.resolve(".acme.sh/keep");
+		Files.createDirectories(keep.getParent());
+		Files.writeString(keep, "keep");
+		AsycPack pack = new AsycPack();
+		String zip = zipBase64(entryName);
+		if ("certZip".equals(segment)) {
+			pack.setCertZip(zip);
+		} else {
+			pack.setAcmeZip(zip);
+		}
+
+		AsycPackWriteException error = assertThrows(AsycPackWriteException.class, () -> service.setAsycPack(pack));
+
+		assertEquals(segment, error.getSegment());
+		assertTrue(Files.exists(keep), "target dir must not be cleared");
+		try (var leftovers = Files.list(homePath.resolve("temp"))) {
+			assertEquals(0, leftovers.count(), "no leftover zip in temp");
+		}
+		for (Path path : mustNotExist) {
+			assertFalse(Files.exists(path), path.toString());
+		}
+	}
+
+	@Test
+	void parentZipEntryStaysInside() throws IOException {
+		for (String segment : new String[] { "certZip", "acmeZip" }) {
+			assertZipRejected(segment, "../evil.txt", homePath.resolve("evil.txt"), tmp.resolve("evil.txt"));
+		}
+	}
+
+	@Test
+	void absoluteZipEntryStaysInside() throws IOException {
+		for (String segment : new String[] { "certZip", "acmeZip" }) {
+			assertZipRejected(segment, out + "/abs.txt", out.resolve("abs.txt"), homePath.resolve("evil.txt"), tmp.resolve("evil.txt"));
+		}
+	}
+
 	private static void createLink(Path link, Path target) throws IOException {
 		try {
 			Files.createSymbolicLink(link, target);
