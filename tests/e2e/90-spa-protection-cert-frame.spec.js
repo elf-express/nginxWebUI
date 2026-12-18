@@ -386,3 +386,751 @@ test('legacy geo badges are literal', async ({ browser }) => {
     }
   }
 });
+
+// ==================== E-554 Task 5：?spa=1 的 Vue 頁 ====================
+
+const P = '/adminPage/protectionCert?spa=1';
+const LEGACY_HREF = '/adminPage/protectionCert?legacy=1';
+const TAB_TITLE_KEYS = ['geoipStr.title', 'denyAllowStr.blackTab', 'denyAllowStr.whiteTab', 'geoStr.title', 'asnStr.title', 'menuStr.cert'];
+const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
+const CONTINENT_KEYS = ['asia', 'europe', 'northAmerica', 'southAmerica', 'oceania', 'africa'];
+const GEOIP_ROWS = ['Country', 'City', 'ASN', 'Cloudflare IP'];
+const GEOIP_HEADS = ['geoipStr.database', 'geoipStr.buildDate', 'geoipStr.filePath', 'geoipStr.fileSize',
+  'geoipStr.lastModified', 'geoipStr.updateWay', 'geoipStr.status', 'commonStr.operation'];
+const COUNTRY_MMDB = path.join(GEOIP_DIR, 'GeoLite2-Country.mmdb');
+const SHOT_DIR = path.join(__dirname, 'screenshots');
+const CJK = /[一-鿿]/;
+
+const noSpaces = (text) => text.replace(/\s/g, '');
+const pathIs = (suffix) => (req) => new URL(req.url()).pathname === suffix;
+const payload = (req) => {
+  const params = Object.fromEntries(new URLSearchParams(req.postData() ?? ''));
+  delete params._csrf;
+  return params;
+};
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const shot = (page, name) => page.screenshot({ path: path.join(SHOT_DIR, `e554-${name}.png`), fullPage: true });
+
+/** 以帳號開瀏覽器 context 與頁面；errors 收 pageerror，load 記主框架 load 次數 */
+async function openAs(browser, name = TEST_ADMIN, pass = TEST_PASS) {
+  const context = await newSessionAs(browser, name, pass);
+  const page = await context.newPage();
+  const errors = [];
+  const loads = { count: 0 };
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('load', () => { loads.count++; });
+  return { context, page, errors, loads };
+}
+
+/** 跑完 body 後檢查沒有 pageerror，最後一定關 context */
+async function withPage(browser, body, account = [TEST_ADMIN, TEST_PASS]) {
+  const session = await openAs(browser, ...account);
+  try {
+    await body(session);
+    expect(session.errors).toEqual([]);
+  } finally {
+    await session.context.close();
+  }
+}
+
+/** E2E 的 nginx 沒有 geoip2 模組：要看國家表單時把 hasGeoIp2 攔成 true */
+const fakeGeoIp2 = (page, has = true) =>
+  page.route('**/adminPage/geo/hasGeoIp2*', (route) => route.fulfill({ json: { success: true, obj: has } }));
+
+const tabs = (page) => page.locator('#app .ant-tabs-tab');
+const activeTab = (page) => page.locator('#app .ant-tabs-tab-active');
+const activePane = (page) => page.locator('#app .ant-tabs-tabpane-active');
+const tabByKey = (page, key) => tabs(page).nth(TAB_KEYS.indexOf(key));
+const toast = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();
+const geoipRow = (page, name) => page.locator('#app .geoip-tab tr.ant-table-row').filter({
+  has: page.locator('td').first().getByText(name, { exact: true }),
+});
+const confirmBox = (page) => page.locator('.ant-modal-confirm:visible');
+const panels = (page) => page.locator('#app .geo-tab .ant-collapse-item');
+const panelOf = (page, key) => panels(page).filter({
+  has: page.locator('.ant-collapse-header-text').getByText(msgs[`geoStr.${key}`], { exact: true }),
+});
+const selectedBadges = (page) => page.locator('#app .geo-selected-box .geo-selected');
+const countryBox = (page, code) => page.locator('#app label.geo-country').filter({ has: page.locator(`input[value="${code}"]`) });
+
+let msgs;
+test.beforeAll(async () => {
+  msgs = await messages();
+});
+
+async function openPage(page, hash = '') {
+  await page.goto(P + hash);
+  await expect(tabs(page)).toHaveCount(6);
+}
+
+async function openGeo(page) {
+  await openPage(page, '#geo');
+  await expect(panels(page)).toHaveCount(6);
+}
+
+async function expand(page, key) {
+  await panelOf(page, key).locator('.ant-collapse-header').click();
+  await expect(panelOf(page, key)).toHaveClass(/ant-collapse-item-active/);
+}
+
+/** 把全域國家規則設成指定值（第一次呼叫記下原規則給 afterEach 還原），回傳規則 id */
+async function setRule(mode, countries) {
+  if (geoBefore === undefined) geoBefore = await geoDetail(root);
+  const now = await geoDetail(root);
+  const saved = await (await apiPost(root, '/adminPage/geo/addOver', {
+    form: { id: now?.id ?? '', mode, countries, enable: 'true' },
+  })).json();
+  expect(saved.success, JSON.stringify(saved)).toBe(true);
+  const after = await geoDetail(root);
+  expect(after.countries ?? '').toBe(countries);
+  return after.id;
+}
+
+async function changeLang(lang) {
+  const body = await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang } })).json();
+  expect(body.success, JSON.stringify(body)).toBe(true);
+}
+
+/** 同 86 的單節點 IPv4 mmdb；build_epoch 用目前秒數，狀態才會是正常 */
+function writeReadableNow(code) {
+  const str = (s) => [0x40 | s.length, ...Buffer.from(s)];
+  const epoch = Buffer.alloc(4);
+  epoch.writeUInt32BE(Math.floor(Date.now() / 1000));
+  const db = Buffer.from([
+    0, 0, 17, 0, 0, 17, ...Buffer.alloc(16),
+    0xe1, ...str('country'), 0xe1, ...str('iso_code'), ...str(code),
+    0xab, 0xcd, 0xef, ...Buffer.from('MaxMind.com'), 0xe8,
+    ...str('node_count'), 0xc1, 1,
+    ...str('record_size'), 0xa1, 24,
+    ...str('ip_version'), 0xa1, 4,
+    ...str('database_type'), ...str('Test'),
+    ...str('languages'), 0, 4,
+    ...str('binary_format_major_version'), 0xa1, 2,
+    ...str('binary_format_minor_version'), 0xa0,
+    ...str('build_epoch'), 4, 2, ...epoch,
+  ]);
+  fs.mkdirSync(GEOIP_DIR, { recursive: true });
+  fs.writeFileSync(COUNTRY_MMDB, db);
+}
+
+/** 同 86 的 writeUnreadable：3 個位元組的壞檔，mtime 設在 60 秒前 */
+function writeUnreadable() {
+  fs.mkdirSync(GEOIP_DIR, { recursive: true });
+  fs.writeFileSync(COUNTRY_MMDB, Buffer.from([1, 2, 3]));
+  const sec = Math.floor(Date.now() / 1000) - 60;
+  fs.utimesSync(COUNTRY_MMDB, sec, sec);
+}
+
+function removeMmdb() {
+  if (!fs.existsSync(GEOIP_DIR)) return;
+  for (const name of fs.readdirSync(GEOIP_DIR)) {
+    if (/^GeoLite2-.*\.mmdb$/.test(name)) fs.rmSync(path.join(GEOIP_DIR, name), { force: true });
+  }
+}
+
+// ---------- 入口與回落 ----------
+
+test('default stays legacy and spa=1 is Vue', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await page.goto('/adminPage/protectionCert');
+    await expect(page.locator('.layui-tab').first()).toBeVisible();
+    await expect(page.locator('#app')).toHaveCount(0);
+
+    await page.goto(P);
+    await expect(page.locator('script[src*="/js/spa/protectionCert.js"]')).toHaveCount(1);
+    await expect(page.locator('#app h1')).toHaveText(msgs['menuStr.protectionCert']);
+    await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(
+      [msgs['commonStr.home'], msgs['menuStr.protectionCert']]);
+    await expect(tabs(page)).toHaveCount(6);
+    await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv')).toHaveCount(0);
+  });
+});
+
+test('legacy=1 or certKeywords wins over spa=1', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    for (const url of [P + '&legacy=1', P + '&certKeywords=']) {
+      await page.goto(url);
+      await expect(page.locator('.layui-tab').first(), url).toBeVisible();
+      await expect(page.locator('#app'), url).toHaveCount(0);
+    }
+  });
+});
+
+for (const [name, url, status] of [
+  ['bundle 404 falls back once', '**/js/spa/protectionCert.js*', 404],
+  ['i18n 500 falls back once', '**/adminPage/i18n*', 500],
+  ['pageData 404 falls back to legacy', '**/adminPage/protectionCert/pageData*', 404],
+]) {
+  test(name, async ({ browser }) => {
+    await withPage(browser, async ({ page }) => {
+      const navigations = [];
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) navigations.push(frame.url());
+      });
+      await page.route(url, (route) => route.fulfill({ status }));
+      await page.goto(P, { waitUntil: 'commit' });
+      await expect(page).toHaveURL(/legacy=1/);
+      await expect(page.locator('.layui-tab').first()).toBeVisible();
+      expect(navigations).toHaveLength(2); // 初次進入及一次回落
+    });
+  });
+}
+
+test('pageData 500 shows error and reload recovers', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    const url = '**/adminPage/protectionCert/pageData*';
+    await page.route(url, (route) => route.fulfill({ status: 500 }));
+    await page.goto(P);
+    const alert = page.locator('#app .ant-alert-error');
+    await expect(alert).toContainText(msgs['spaStr.loadFailed']);
+    const reload = alert.getByRole('button');
+    expect(noSpaces(await reload.innerText())).toBe(noSpaces(msgs['spaStr.reload']));
+    await page.unroute(url);
+    await reload.click();
+    await expect(tabs(page)).toHaveCount(6);
+  });
+});
+
+test('role 500 shows load error', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await page.route('**/adminPage/protectionCert/role*', (route) => route.fulfill({ status: 500 }));
+    await page.goto(P);
+    await expect(page.locator('#app .ant-alert-error')).toContainText(msgs['spaStr.loadFailed']);
+    await expect(page).not.toHaveURL(/legacy=1/);
+    await expect(tabs(page)).toHaveCount(0);
+  });
+});
+
+// ---------- 分頁 ----------
+
+test('six tabs and hash', async ({ browser }) => {
+  await withPage(browser, async ({ page, loads }) => {
+    await openPage(page);
+    await expect(tabs(page)).toHaveText(TAB_TITLE_KEYS.map((k) => msgs[k]));
+    await expect(activeTab(page)).toHaveText(msgs['geoipStr.title']);
+    await expect(page).toHaveURL(/protectionCert\?spa=1$/);
+
+    await tabs(page).nth(5).click();
+    await expect(page).toHaveURL(/#cert$/);
+    await expect(activeTab(page)).toHaveText(msgs['menuStr.cert']);
+    await page.reload();
+    await expect(activeTab(page)).toHaveText(msgs['menuStr.cert']);
+
+    // 先離開再開，免得只有 hash 不同時變成同文件導覽
+    await page.goto('about:blank');
+    await openPage(page, '#asn');
+    await expect(activeTab(page)).toHaveText(msgs['asnStr.title']);
+
+    await page.goto('about:blank');
+    await openPage(page, '#foo');
+    await expect(activeTab(page)).toHaveText(msgs['geoipStr.title']);
+    await expect(page).toHaveURL(/#foo$/);
+
+    const before = loads.count;
+    await page.evaluate(() => { location.hash = '#deny'; });
+    await expect(activeTab(page)).toHaveText(msgs['denyAllowStr.blackTab']);
+    await expect(page).toHaveURL(/#deny$/);
+    expect(loads.count).toBe(before);
+  });
+});
+
+test('legacy tabs link to legacy page', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await openPage(page);
+    for (const key of ['deny', 'allow', 'asn', 'cert']) {
+      await tabByKey(page, key).click();
+      await expect(page).toHaveURL(new RegExp(`#${key}$`));
+      const links = activePane(page).getByRole('link');
+      await expect(links, key).toHaveCount(1);
+      await expect(links, key).toHaveText(msgs['spaStr.legacyLink']);
+      await expect(links, key).toHaveAttribute('href', LEGACY_HREF);
+      await expect(activePane(page).locator('button'), key).toHaveCount(0);
+    }
+    await activePane(page).getByRole('link').click();
+    await expect(page).toHaveURL(/protectionCert\?legacy=1$/);
+    await expect(page.locator('.layui-tab').first()).toBeVisible();
+    await expect(page.locator('#app')).toHaveCount(0);
+  });
+});
+
+test('tabs load data on first show', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    const requests = [];
+    page.on('request', (req) => { if (pathIs('/adminPage/geo/countries')(req)) requests.push(req.url()); });
+    await openPage(page);
+    await expect(geoipRow(page, 'Country')).toBeVisible();
+    expect(requests).toHaveLength(0);
+
+    await tabByKey(page, 'geo').click();
+    await expect(panels(page)).toHaveCount(6);
+    expect(requests).toHaveLength(1);
+
+    await tabByKey(page, 'geoip').click();
+    await tabByKey(page, 'geo').click();
+    await expect(panels(page)).toHaveCount(6);
+    await page.waitForTimeout(300);
+    expect(requests).toHaveLength(1);
+  });
+});
+
+// ---------- IP 資料庫 ----------
+
+test.describe('geoip tab', () => {
+  test.beforeEach(removeMmdb);
+  test.afterAll(removeMmdb);
+
+  test('geoip table', async ({ browser }) => {
+    await withPage(browser, async ({ page }) => {
+      await openPage(page);
+      const rows = page.locator('#app .geoip-tab tr.ant-table-row');
+      await expect(rows).toHaveCount(4);
+      for (let i = 0; i < 4; i++) {
+        await expect(rows.nth(i).locator('td').first()).toHaveText(GEOIP_ROWS[i]);
+      }
+      await expect(page.locator('#app .geoip-tab thead th')).toHaveText(GEOIP_HEADS.map((k) => msgs[k]));
+
+      const cf = geoipRow(page, 'Cloudflare IP');
+      await expect(cf.locator('td').nth(1)).toHaveText('--');
+      await expect(cf.locator('td').nth(5)).toHaveText(msgs['geoipStr.scheduleValue'].replace('{time}', '03:00'));
+
+      for (let i = 0; i < 4; i++) {
+        await expect(rows.nth(i).getByRole('button')).toHaveText(msgs['geoipStr.download']);
+      }
+      await expect(page.locator('#app .geoip-tab [data-action="reverify"]')).toHaveText(msgs['geoipStr.reverifyAll']);
+      await shot(page, 'geoip-table');
+    });
+  });
+
+  test('geoip status badges', async ({ browser }) => {
+    await withPage(browser, async ({ page }) => {
+      const country = geoipRow(page, 'Country');
+      await openPage(page);
+      await expect(country.locator('.geoip-status')).toHaveText(msgs['geoipStr.notDownloaded']);
+
+      writeUnreadable();
+      await page.reload();
+      await expect(country.locator('.geoip-status')).toHaveText(msgs['geoipStr.statusWarn']);
+      await expect(country.locator('.geoip-reason')).toHaveText(['· ' + msgs['geoipStr.reasonCorrupt']]);
+
+      writeReadableNow('TW');
+      await page.reload();
+      await expect(country.locator('.geoip-status')).toHaveText(msgs['geoipStr.statusOk']);
+      await expect(country.locator('.geoip-reason')).toHaveCount(0);
+    });
+  });
+
+  test('geoip download confirm and outcomes', async ({ browser }) => {
+    await withPage(browser, async ({ page, loads }) => {
+      const downloads = [];
+      let reply = async (route) => route.fulfill({ json: { success: true } });
+      await page.route('**/adminPage/geoip/download', (route) => {
+        downloads.push(route.request());
+        return reply(route);
+      });
+      const cfCalls = [];
+      await page.route('**/adminPage/geoip/downloadCloudflare', (route) => {
+        cfCalls.push(route.request());
+        return route.fulfill({ json: { success: false, msg: 'e553-cf' } });
+      });
+      await openPage(page);
+      const country = geoipRow(page, 'Country');
+      const buttons = page.locator('#app .geoip-tab button');
+      await expect(buttons).toHaveCount(5);
+
+      // 取消：沒有請求
+      await country.getByRole('button').click();
+      await expect(confirmBox(page)).toContainText(msgs['geoipStr.downloadConfirm'].replace('{0}', 'country'));
+      const cancel = confirmBox(page).locator('.ant-btn-default');
+      expect(noSpaces(await cancel.innerText())).toBe(noSpaces(msgs['commonStr.close']));
+      await cancel.click();
+      await expect(confirmBox(page)).toHaveCount(0);
+      expect(downloads).toHaveLength(0);
+
+      // 成功：等待中按鈕停用，約 1 秒後重新載入到 ?spa=1#geoip
+      reply = async (route) => { await delay(1000); return route.fulfill({ json: { success: true } }); };
+      await country.getByRole('button').click();
+      await confirmBox(page).locator('.ant-btn-primary').click();
+      await expect(toast(page, msgs['geoipStr.downloading'])).toBeVisible();
+      for (let i = 0; i < 5; i++) await expect(buttons.nth(i)).toBeDisabled();
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].postData()).toBe('db=country');
+      expect(payload(downloads[0])).toEqual({ db: 'country' });
+      const loadsBefore = loads.count;
+      await expect(toast(page, msgs['geoipStr.downloadSuccess'])).toBeVisible();
+      await expect.poll(() => loads.count, { timeout: 5000 }).toBe(loadsBefore + 1);
+      await expect(page).toHaveURL(/\?spa=1#geoip$/);
+      await expect(tabs(page)).toHaveCount(6);
+
+      // 後端失敗：訊息照字面、不重新載入
+      reply = async (route) => route.fulfill({ json: { success: false, msg: 'X<b>1</b>' } });
+      const loadsNow = loads.count;
+      await country.getByRole('button').click();
+      await confirmBox(page).locator('.ant-btn-primary').click();
+      await expect(toast(page, 'X<b>1</b>')).toBeVisible();
+      await expect(page.locator('.ant-message b')).toHaveCount(0);
+      await expect(buttons.first()).toBeEnabled();
+      await page.waitForTimeout(1500);
+      expect(loads.count).toBe(loadsNow);
+
+      // 連線中斷
+      reply = async (route) => route.abort();
+      await country.getByRole('button').click();
+      await confirmBox(page).locator('.ant-btn-primary').click();
+      await expect(toast(page, msgs['geoipStr.downloadFail'])).toBeVisible();
+
+      // Cloudflare 列
+      await geoipRow(page, 'Cloudflare IP').getByRole('button').click();
+      await expect(confirmBox(page)).toContainText(msgs['geoipStr.downloadConfirm'].replace('{0}', 'Cloudflare'));
+      await confirmBox(page).locator('.ant-btn-primary').click();
+      await expect(toast(page, 'e553-cf')).toBeVisible();
+      expect(cfCalls).toHaveLength(1);
+      expect(cfCalls[0].method()).toBe('POST');
+      expect(loads.count).toBe(loadsNow);
+    });
+  });
+
+  test('geoip reverify updates table', async ({ browser }) => {
+    await withPage(browser, async ({ page, loads }) => {
+      const calls = [];
+      await page.route('**/adminPage/geoip/versions*', async (route) => {
+        calls.push(route.request());
+        const res = await route.fetch();
+        const body = await res.json();
+        body.obj.find((i) => i.key === 'country').sizeStr = 'e553-size';
+        await delay(500);
+        await route.fulfill({ response: res, json: body });
+      });
+      await openPage(page);
+      const country = geoipRow(page, 'Country');
+      const reverify = page.locator('#app .geoip-tab [data-action="reverify"]');
+      await reverify.click();
+      await expect(toast(page, msgs['geoipStr.reverifying'])).toBeVisible();
+      await expect(country.locator('td').nth(3)).toHaveText('e553-size');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].method()).toBe('GET');
+      expect(loads.count).toBe(1);
+
+      await page.unroute('**/adminPage/geoip/versions*');
+      await page.route('**/adminPage/geoip/versions*', (route) => route.fulfill({ status: 500 }));
+      await reverify.click();
+      await expect(toast(page, msgs['commonStr.errorInfo'])).toBeVisible();
+      await expect(country.locator('td').nth(3)).toHaveText('e553-size');
+    });
+  });
+});
+
+// ---------- 國家存取控制 ----------
+
+test('geo missing module', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page, false);
+    await openPage(page, '#geo');
+    const tab = page.locator('#app .geo-tab');
+    await expect(tab.locator('.ant-alert')).toHaveText(msgs['geoStr.noGeoip']);
+    await expect(tab.locator('input[type="radio"], #geo-search, .ant-collapse, button')).toHaveCount(0);
+
+    await page.unroute('**/adminPage/geo/hasGeoIp2*');
+    await page.route('**/adminPage/geo/hasGeoIp2*', (route) => route.fulfill({ status: 500 }));
+    await page.reload();
+    await expect(panels(page)).toHaveCount(6);
+    await expect(tab.getByRole('radio')).toHaveCount(2);
+    await expect(tab.locator('#geo-search')).toBeVisible();
+  });
+});
+
+test('geo list mode and badges', async ({ browser }) => {
+  await setRule('0', 'TW,JP');
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openGeo(page);
+    await expect(page.getByRole('radio', { name: msgs['geoStr.allow'] })).toBeChecked();
+    await expect(page.locator('#app .geo-tab .ant-collapse-header-text')).toHaveText(CONTINENT_KEYS.map((k) => msgs[`geoStr.${k}`]));
+    await expect(page.locator('#app .geo-tab .ant-collapse-item-active')).toHaveCount(0);
+
+    await expand(page, 'asia');
+    await expand(page, 'europe');
+    await expect(page.locator('#app .geo-tab .ant-collapse-item-active')).toHaveCount(1);
+    await expect(panelOf(page, 'asia')).not.toHaveClass(/ant-collapse-item-active/);
+
+    await expect(selectedBadges(page)).toHaveText(['TW ×', 'JP ×']);
+    await shot(page, 'geo-list-mode-and-badges');
+    await expand(page, 'asia');
+    await expect(countryBox(page, 'JP').getByRole('checkbox')).toBeChecked();
+    await selectedBadges(page).filter({ hasText: 'JP ×' }).click();
+    await expect(selectedBadges(page)).toHaveText(['TW ×']);
+    await expect(countryBox(page, 'JP').getByRole('checkbox')).not.toBeChecked();
+    await expect(countryBox(page, 'TW').getByRole('checkbox')).toBeChecked();
+
+    await page.route('**/adminPage/geo/detail*', (route) => route.fulfill({ json: { success: true } }));
+    await page.reload();
+    await expect(panels(page)).toHaveCount(6);
+    await expect(page.getByRole('radio', { name: msgs['geoStr.allow'] })).toBeChecked();
+    await expect(page.locator('#app .geo-selected-box')).toHaveText('--');
+  });
+});
+
+test('geo select all', async ({ browser }) => {
+  await setRule('0', 'US');
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openGeo(page);
+    const selectAll = panelOf(page, 'asia').locator('[data-action="select-all"]');
+    expect(noSpaces(await selectAll.innerText())).toBe(noSpaces(msgs['geoStr.selectAll']));
+    await selectAll.click();
+    await expect(selectedBadges(page)).toHaveCount(52);
+    await expect(selectedBadges(page).first()).toHaveText('US ×');
+    await expect(panelOf(page, 'asia')).not.toHaveClass(/ant-collapse-item-active/);
+  });
+});
+
+test('geo search expands', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openGeo(page);
+    const search = page.locator('#geo-search');
+    await search.fill('japan');
+    await expect(panels(page)).toHaveCount(1);
+    await expect(panelOf(page, 'asia')).toHaveClass(/ant-collapse-item-active/);
+    await expect(page.locator('#app label.geo-country')).toHaveCount(1);
+    await expect(page.locator('#app label.geo-country input')).toHaveAttribute('value', 'JP');
+
+    await search.fill('a');
+    const count = await panels(page).count();
+    expect(count).toBeGreaterThan(1);
+    await expect(page.locator('#app .geo-tab .ant-collapse-item-active')).toHaveCount(count);
+
+    await search.fill('');
+    await expect(panels(page)).toHaveCount(6);
+    await expect(page.locator('#app .geo-tab .ant-collapse-item-active')).toHaveCount(0);
+    await expand(page, 'asia');
+    await expand(page, 'africa');
+    await expect(page.locator('#app .geo-tab .ant-collapse-item-active')).toHaveCount(1);
+  });
+});
+
+test('geo submit and clear', async ({ browser }) => {
+  const id = await setRule('0', 'US');
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    const posts = [];
+    let reply = async (route) => { await delay(500); return route.continue(); };
+    await page.route('**/adminPage/geo/addOver', (route) => reply(route));
+    page.on('request', (req) => { if (pathIs('/adminPage/geo/addOver')(req)) posts.push(req); });
+    await openGeo(page);
+    await expect(selectedBadges(page)).toHaveText(['US ×']);
+
+    await page.locator('#app [data-action="geo-clear"]').click();
+    await expect(page.locator('#app .geo-selected-box')).toHaveText('--');
+    expect(posts).toHaveLength(0);
+
+    await expand(page, 'asia');
+    await countryBox(page, 'TW').click();
+    await countryBox(page, 'JP').click();
+    await page.getByRole('radio', { name: msgs['geoStr.deny'] }).check();
+    const submit = page.locator('#app [data-action="geo-submit"]');
+    await submit.click();
+    await expect(submit).toBeDisabled();
+    await expect(toast(page, msgs['geoStr.saved'])).toBeVisible();
+    await expect(submit).toBeEnabled();
+    expect(posts).toHaveLength(1);
+    expect(payload(posts[0])).toEqual({ id, mode: '1', countries: 'TW,JP', enable: 'true' });
+    expect(await geoDetail(root)).toMatchObject({ id, mode: 1, countries: 'TW,JP' });
+
+    await page.locator('#app [data-action="geo-clear"]').click();
+    await submit.click();
+    await expect.poll(() => posts.length).toBe(2);
+    expect(payload(posts[1])).toEqual({ id, mode: '1', countries: '', enable: 'true' });
+    await expect(submit).toBeEnabled();
+
+    reply = (route) => route.fulfill({ status: 500 });
+    await submit.click();
+    await expect(toast(page, msgs['commonStr.errorInfo'])).toBeVisible();
+  });
+});
+
+test('geo load errors', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    for (const fulfill of [{ json: { success: true, obj: null } }, { status: 500 }]) {
+      await page.route('**/adminPage/geo/countries*', (route) => route.fulfill(fulfill));
+      await openPage(page, '#geo');
+      const alert = page.locator('#app .geo-tab .ant-alert-error');
+      await expect(alert).toContainText(msgs['commonStr.errorInfo']);
+      const reload = alert.locator('[data-action="geo-reload"]');
+      expect(noSpaces(await reload.innerText())).toBe(noSpaces(msgs['spaStr.reload']));
+      await page.unroute('**/adminPage/geo/countries*');
+      await reload.click();
+      await expect(panels(page)).toHaveCount(6);
+      await page.goto('about:blank');
+    }
+  });
+});
+
+test('country labels follow language', async ({ browser }) => {
+  try {
+    for (const [lang, expected] of [['en_US', 'TW Taiwan'], ['zh_TW', 'TW 台灣'], ['zh', null]]) {
+      await changeLang(lang);
+      await withPage(browser, async ({ page }) => {
+        await fakeGeoIp2(page);
+        await openGeo(page);
+        await panels(page).first().locator('.ant-collapse-header').click();
+        const text = expected ?? await page.evaluate(
+          () => `TW ${new Intl.DisplayNames('zh-CN', { type: 'region' }).of('TW')}`);
+        await expect(countryBox(page, 'TW'), lang).toHaveText(text);
+      });
+    }
+  } finally {
+    await changeLang('zh');
+  }
+});
+
+test('geo request matches legacy', async ({ browser }) => {
+  await setRule('0', 'US');
+  const before = await geoDetail(root);
+  const sent = [];
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    const asia = msgs['geoStr.asia'];
+
+    await page.goto(LEGACY_HREF);
+    await page.locator('.layui-tab-title li').nth(3).click();
+    await expect(page.locator('#geoCountries .layui-colla-item')).toHaveCount(6);
+    await page.locator('#geoForm button[onclick="clearGeoRule()"]').click();
+    await page.locator('#geoCountries .layui-colla-title').filter({ hasText: asia }).click({ position: { x: 5, y: 5 } });
+    await page.locator('input[value="TW"] + .layui-form-checkbox').click();
+    await page.locator('input[value="JP"] + .layui-form-checkbox').click();
+    await page.locator('input[name="geoMode"][value="1"] + .layui-form-radio').click();
+    const legacyReq = page.waitForRequest((r) => pathIs('/adminPage/geo/addOver')(r) && r.method() === 'POST');
+    await page.locator('#geoForm button[onclick="saveGeoRule()"]').click();
+    sent.push(payload(await legacyReq));
+
+    // 還原規則後在 Vue 版做同樣的操作
+    const restored = await (await apiPost(root, '/adminPage/geo/addOver', { form: geoForm(before) })).json();
+    expect(restored.success, JSON.stringify(restored)).toBe(true);
+    expect(await geoDetail(root)).toMatchObject({ id: before.id, mode: 0, countries: 'US' });
+
+    await openGeo(page);
+    await page.locator('#app [data-action="geo-clear"]').click();
+    await expand(page, 'asia');
+    await countryBox(page, 'TW').click();
+    await countryBox(page, 'JP').click();
+    await page.getByRole('radio', { name: msgs['geoStr.deny'] }).check();
+    const vueReq = page.waitForRequest((r) => pathIs('/adminPage/geo/addOver')(r) && r.method() === 'POST');
+    await page.locator('#app [data-action="geo-submit"]').click();
+    sent.push(payload(await vueReq));
+    await expect(toast(page, msgs['geoStr.saved'])).toBeVisible();
+  });
+  expect(sent[0]).toEqual({ id: before.id, mode: '1', countries: 'TW,JP', enable: 'true' });
+  expect(Object.keys(sent[1]).sort()).toEqual(Object.keys(sent[0]).sort());
+  expect(sent[1]).toEqual(sent[0]);
+});
+
+// ---------- 帳號、語系與 a11y ----------
+
+test('restricted account is read only', async ({ browser }) => {
+  await setRule('0', 'TW,JP');
+  const checkControls = async (page, superAdmin) => {
+    const tab = page.locator('#app .geo-tab');
+    const count = superAdmin ? 1 : 0;
+    // ant 的 Button 會在兩個中文字之間插空白：用 data-action 找，再比對去空白後的文字
+    const named = (key) => tab.locator('button').filter({ hasText: new RegExp(`^${noSpaces(msgs[key]).split('').join('\\s*')}$`) });
+    await expect(named('commonStr.submit')).toHaveCount(count);
+    await expect(named('geoStr.clearAll')).toHaveCount(count);
+    await expect(named('geoStr.selectAll')).toHaveCount(superAdmin ? 6 : 0);
+    await expect(tab.locator('[data-action="geo-submit"], [data-action="geo-clear"], [data-action="select-all"]'))
+      .toHaveCount(superAdmin ? 8 : 0);
+  };
+
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openPage(page);
+    await expect(page.locator('#app .pc-readonly')).toHaveText(msgs['spaStr.readOnly']);
+    await expect(page.locator('#app .geoip-tab [data-action="download"]')).toHaveCount(0);
+    const versions = page.waitForRequest(pathIs('/adminPage/geoip/versions'));
+    await page.locator('#app .geoip-tab [data-action="reverify"]').click();
+    await versions;
+    await shot(page, 'restricted-account-is-read-only');
+
+    await tabByKey(page, 'geo').click();
+    await expect(panels(page)).toHaveCount(6);
+    const tab = page.locator('#app .geo-tab');
+    for (const radio of await tab.getByRole('radio').all()) await expect(radio).toBeDisabled();
+    await checkControls(page, false);
+    const box = page.locator('#app .geo-selected-box');
+    await expect(box.locator('.ant-tag')).toHaveText(['TW', 'JP']);
+    await expect(box.locator('button')).toHaveCount(0);
+    await expect(box).not.toContainText('×');
+    await expand(page, 'asia');
+    const boxes = tab.getByRole('checkbox');
+    expect(await boxes.count()).toBe(51);
+    for (const cb of (await boxes.all()).slice(0, 5)) await expect(cb).toBeDisabled();
+    await expect(tab.locator('label.geo-country input:not([disabled])')).toHaveCount(0);
+    await page.locator('#geo-search').fill('japan');
+    await expect(panelOf(page, 'asia')).toHaveClass(/ant-collapse-item-active/);
+
+    for (const key of TAB_KEYS) {
+      await tabByKey(page, key).click();
+      await expect(activeTab(page)).toHaveText(msgs[TAB_TITLE_KEYS[TAB_KEYS.indexOf(key)]]);
+      await expect(page).toHaveURL(new RegExp(`#${key}$`));
+    }
+  }, [LIMITED.name, LIMITED.pass]);
+
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openPage(page);
+    await expect(page.locator('#app .geoip-tab [data-action="download"]')).toHaveCount(4);
+    await expect(page.locator('#app .pc-readonly')).toHaveCount(0);
+    await tabByKey(page, 'geo').click();
+    await expect(panels(page)).toHaveCount(6);
+    for (const radio of await page.locator('#app .geo-tab').getByRole('radio').all()) await expect(radio).toBeEnabled();
+    await checkControls(page, true);
+    await expect(selectedBadges(page)).toHaveText(['TW ×', 'JP ×']);
+  });
+});
+
+test('english has no CJK', async ({ browser }) => {
+  try {
+    await changeLang('en_US');
+    await withPage(browser, async ({ page }) => {
+      await fakeGeoIp2(page);
+      await openPage(page);
+      await geoipRow(page, 'Country').getByRole('button').click();
+      await expect(confirmBox(page)).toBeVisible();
+      const confirmText = await confirmBox(page).innerText();
+      expect(confirmText).toContain('country');
+      expect(confirmText).not.toMatch(CJK);
+      await confirmBox(page).locator('.ant-btn-default').click();
+      await expect(confirmBox(page)).toHaveCount(0);
+
+      await tabByKey(page, 'geo').click();
+      await expect(panels(page)).toHaveCount(6);
+      for (const header of await page.locator('#app .geo-tab .ant-collapse-header').all()) {
+        await header.click();
+      }
+      // 手風琴模式一次只開一個；每個大洲都點開過，內容都已渲染
+      await expect(page.locator('#app label.geo-country')).toHaveCount(51 + 45 + 23 + 12 + 14 + 54);
+      const text = await page.locator('#app').innerText();
+      expect(text).not.toMatch(CJK);
+      expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+      await shot(page, 'english-has-no-cjk');
+    });
+  } finally {
+    await changeLang('zh');
+  }
+});
+
+test('checkboxes have accessible names', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await fakeGeoIp2(page);
+    await openGeo(page);
+    await expand(page, 'asia');
+    const tab = page.locator('#app .geo-tab');
+    const boxes = await tab.getByRole('checkbox').all();
+    expect(boxes.length).toBe(51);
+    for (const cb of boxes) await expect(cb).toHaveAccessibleName(/\S/);
+    const radios = await tab.getByRole('radio').all();
+    expect(radios.length).toBe(2);
+    for (const radio of radios) await expect(radio).toHaveAccessibleName(/\S/);
+  });
+});

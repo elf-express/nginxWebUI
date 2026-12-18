@@ -51,6 +51,7 @@ export default defineConfig({
         upstream: fileURLToPath(new URL('./src/pages/upstream/main.ts', import.meta.url)),
         stream: fileURLToPath(new URL('./src/pages/stream/main.ts', import.meta.url)),
         http: fileURLToPath(new URL('./src/pages/http/main.ts', import.meta.url)),
+        protectionCert: fileURLToPath(new URL('./src/pages/protectionCert/main.ts', import.meta.url)),
         adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),
       },
       output: {
