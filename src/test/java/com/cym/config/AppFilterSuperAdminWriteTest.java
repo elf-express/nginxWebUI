@@ -225,8 +225,16 @@ class AppFilterSuperAdminWriteTest {
 
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
+		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
-				"/adminpage/geo/addover", "/adminpage/geo/del"), AppFilter.SUPER_ADMIN_WRITE_PATHS);
+				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
+				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del"),
+				AppFilter.SUPER_ADMIN_WRITE_PATHS);
+	}
+
+	private static Set<String> pathsUnder(String prefix) {
+		return AppFilter.SUPER_ADMIN_WRITE_PATHS.stream().filter(p -> p.startsWith(prefix))
+				.collect(java.util.stream.Collectors.toSet());
 	}
 
 	@Test
@@ -373,5 +381,95 @@ class AppFilterSuperAdminWriteTest {
 				assertEquals(1, run(ctx), token + " " + path);
 			}
 		}
+	}
+
+	// ───────────── E-616：denyAllow 寫入與 /api/denyAllow 寫入 ─────────────
+
+	private static final List<String> DENY_ALLOW_PAGE_PATHS = List.of("/adminPage/denyAllow/addOver",
+			"/adminPage/denyAllow/del");
+	private static final List<String> DENY_ALLOW_API_PATHS = List.of("/api/denyAllow/insertOrUpdate",
+			"/api/denyAllow/del");
+
+	@Test
+	void denyAllowWritePathsListed() {
+		assertEquals(Set.of("/adminpage/denyallow/addover", "/adminpage/denyallow/del"), pathsUnder("/adminpage/denyallow"));
+		assertEquals(Set.of("/api/denyallow/insertorupdate", "/api/denyallow/del"), pathsUnder("/api/denyallow"));
+		for (String path : List.of("/adminPage/DenyAllow/AddOver", "/adminPage/denyAllow/del/", "/api//denyAllow/insertOrUpdate",
+				"/api/denyAllow/del;x=1")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-session", 1);
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-with-key", 1);
+		Admin root = storedAdmin("e616-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void denyAllowWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e616-root-session", 0);
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void denyAllowWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e616-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void denyAllowApiBlocksLimitedToken() throws Throwable {
+		apiAdmin("e616-limited-token", 1);
+		for (String path : DENY_ALLOW_API_PATHS) {
+			assertBlocked(new FakeContext(path).method("POST").header("token", "e616-limited-token"));
+		}
+	}
+
+	@Test
+	void denyAllowApiAllowsRootToken() throws Throwable {
+		apiAdmin("e616-root-token", 0);
+		for (String path : DENY_ALLOW_API_PATHS) {
+			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e616-root-token")), path);
+		}
+	}
+
+	@Test
+	void denyAllowReadsAllowLimited() throws Throwable {
+		for (String path : List.of("/adminPage/denyAllow", "/adminPage/denyAllow/detail", "/api/denyAllow/getList")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+		Admin restricted = storedAdmin("e616-limited-read", 1);
+		for (String path : List.of("/adminPage/denyAllow", "/adminPage/denyAllow/detail")) {
+			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
+		}
+		apiAdmin("e616-limited-read-token", 1);
+		assertEquals(1, run(new FakeContext("/api/denyAllow/getList").method("POST").header("token", "e616-limited-read-token")));
 	}
 }

@@ -124,7 +124,7 @@ public class ScheduleTask {
 
 	// 每分鐘檢查需要從遠端抓取的 DenyAllow 黑名單
 	// 邏輯：找出 fetchTime == 當下 HH:mm 且 sourceUrl 非空的清單，呼叫
-	// DenyAllowService.fetchAndUpdate() 更新 ip 與 lastFetchAt。
+	// DenyAllowService.refreshForSchedule() 更新 ip 與 lastFetchAt（與另一類型名單衝突時保留原 IP）。
 	@Scheduled(cron = "0 * * * * ?")
 	public void fetchDenyAllowLists() {
 		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
@@ -132,9 +132,7 @@ public class ScheduleTask {
 				new ConditionAndWrapper().eq("fetchTime", nowHHmm), DenyAllow.class);
 
 		for (DenyAllow da : list) {
-			if (denyAllowService.fetchAndUpdate(da)) {
-				sqlHelper.updateById(da);
-			}
+			denyAllowService.refreshForSchedule(da);
 		}
 	}
 		

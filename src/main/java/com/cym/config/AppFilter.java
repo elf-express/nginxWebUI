@@ -262,7 +262,9 @@ public class AppFilter implements Filter {
 	 * 後續 Plan 只往這裡加路徑。
 	 */
 	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
-			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del");
+			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
+			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
+			"/api/denyallow/del");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
