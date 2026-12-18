@@ -2170,7 +2170,7 @@ public class ConfService {
 
 			segment = "passwordList";
 			if (asycPack.getPasswordList() != null) {
-				// Paths are recomputed from the name before the table is emptied; each is resolved once and used for check and write
+				// Paths are recomputed from the name before the table is emptied; each written one is resolved once and used for check and write
 				Map<Password, Path> passwordTargets = new IdentityHashMap<>();
 				int passwordRow = 0;
 				for (Password password : asycPack.getPasswordList()) {
@@ -2178,8 +2178,12 @@ public class ConfService {
 					if (!ImportFileGuard.validPasswordName(password.getName())) {
 						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
 					}
+					if (StrUtil.isEmpty(password.getPathStr())) {
+						// Nothing is written, so the path is neither resolved nor checked
+						continue;
+					}
 					Path target = ImportFileGuard.passwordTarget(homeConfig.home, password.getName());
-					if (StrUtil.isNotEmpty(password.getPathStr()) && Files.isSymbolicLink(target)) {
+					if (Files.isSymbolicLink(target)) {
 						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
 					}
 					passwordTargets.put(password, target);

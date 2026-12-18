@@ -287,6 +287,14 @@ class ConfServiceAsycPackFileTest {
 	}
 
 	@Test
+	void blankPasswordContentDoesNotResolvePath() {
+		String name = "a" + (char) 0 + "b";
+		assertDoesNotThrow(() -> service.setAsycPack(passwordPack(password(name, null, null))));
+
+		assertEquals(home + "password/" + name, ((Password) sql.inserted.get(0)).getPath());
+	}
+
+	@Test
 	void rejectionLeavesSegmentTableUntouched() {
 		String outFirst = out + "/first.pem";
 		Server first = server("1001", outFirst, "PEM", null, null);
