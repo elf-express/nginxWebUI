@@ -149,8 +149,45 @@ it('push disabled without crowdsec or in light', async () => {
   }
   expect(await states({})).toEqual([false, false])
   expect(await states({ profile: 'strict' })).toEqual([false, false])
-  expect(await states({ crowdsecConfigured: false })).toEqual([true, true])
+  expect(await states({ crowdsecConfigured: false })).toEqual([true, false])
   expect(await states({ profile: 'light' })).toEqual([true, false])
+})
+
+it('revoke without crowdsec only blocks pushed rows', async () => {
+  // 七種列：沒有 lastPushAt 鍵的 pending（undefined）與 lastPushAt 為 null 的 pending 都算沒推送過
+  const seven = [
+    { id: 'c', asn: '1', status: 'candidate', duration: '24h', lastPushAt: null },
+    { id: 'p0', asn: '2', status: 'pending', duration: '24h' },
+    { id: 'pn', asn: '3', status: 'pending', duration: '24h', lastPushAt: null },
+    { id: 'r', asn: '4', status: 'revoked', duration: '24h', lastPushAt: null },
+    { id: 'pp', asn: '5', status: 'pending', duration: '24h', lastPushAt: PUSHED_AT },
+    { id: 'a', asn: '6', status: 'active', duration: '24h', lastPushAt: PUSHED_AT },
+    { id: 'f', asn: '7', status: 'failed', duration: '24h', lastPushAt: null },
+  ] as AsBlockIntentRow[]
+  vi.mocked(fetchAsnIntents).mockReset().mockImplementation(async () => seven.map((row) => ({ ...row })))
+  const revokeStates = (w: W) => buttons(w, 'asn-revoke').map((b) => b.disabled)
+  const w = await intents({ crowdsecConfigured: false })
+  expect(buttons(w, 'asn-revoke')).toHaveLength(7)
+  expect(revokeStates(w)).toEqual([false, false, false, false, true, true, true])
+  expect(buttons(w, 'asn-push').map((b) => b.disabled)).toEqual(Array(7).fill(true))
+  await w.setProps({ profile: 'light' })
+  expect(revokeStates(w)).toEqual([false, false, false, false, true, true, true])
+  // 從沒推送過的列可撤銷，送出期間該列停用
+  const revoke = deferred<void>()
+  vi.mocked(revokeAsnIntent).mockReturnValueOnce(revoke.promise)
+  await click(w, 'asn-revoke', 0)
+  expect(Modal.confirm).toHaveBeenCalledWith(expect.objectContaining({ content: 'commonStr.confirmDel' }))
+  expect(revokeAsnIntent).not.toHaveBeenCalled()
+  void confirmOk()
+  await flushPromises()
+  expect(revokeAsnIntent).toHaveBeenCalledExactlyOnceWith('c')
+  expect(revokeStates(w)).toEqual([true, false, false, false, true, true, true])
+  revoke.resolve()
+  await flushPromises()
+  expect(revokeStates(w)).toEqual([false, false, false, false, true, true, true])
+  // 已設定 CrowdSec：全部可按
+  const configured = await intents({ crowdsecConfigured: true })
+  expect(revokeStates(configured)).toEqual(Array(7).fill(false))
 })
 
 it('push disables while sending', async () => {

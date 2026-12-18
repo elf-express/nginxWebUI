@@ -7,7 +7,7 @@ import { confirmAction } from '../../../shared/confirm'
 import { t } from '../../../shared/i18n'
 import { notifyError } from '../../../shared/notify'
 import { addAsnIntent, fetchAsnIntents, pushAsnIntent, revokeAsnIntent } from '../api'
-import { canCreateIntent, canPush, fmtTime } from '../asnView'
+import { canCreateIntent, canPush, canRevokeIntent, fmtTime } from '../asnView'
 import { createConfirmOnce } from '../confirmOnce'
 import type { AsBlockIntentRow, AsnProfile } from '../types'
 import { useRows } from '../useRows'
@@ -120,7 +120,7 @@ function askRevoke(id: string): void {
             size="small"
             danger
             data-action="asn-revoke"
-            :disabled="!crowdsecConfigured || busy.has(asRow(record).id)"
+            :disabled="!canRevokeIntent(asRow(record), crowdsecConfigured) || busy.has(asRow(record).id)"
             @click="askRevoke(asRow(record).id)"
           >{{ t('asnStr.revoke') }}</Button>
         </div>

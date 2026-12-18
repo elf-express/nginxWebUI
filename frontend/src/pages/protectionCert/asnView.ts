@@ -1,4 +1,4 @@
-import type { AsnProfile } from './types'
+import type { AsBlockIntentRow, AsnProfile } from './types'
 
 export const CATALOG_CATEGORIES = ['hosting', 'isp', 'business', 'education_research', 'government_admin']
 export const SYNC_POLL_MS = 2000
@@ -25,4 +25,11 @@ export function canPush(profile: AsnProfile, crowdsecConfigured: boolean): boole
 
 export function canSuggest(profile: AsnProfile): boolean {
   return profile === 'strict'
+}
+
+/** 沒設定 CrowdSec 時，只擋已推送過的意圖（active、failed、推送過的 pending）；用 != null：snack4 不輸出 null 的鍵 */
+export function canRevokeIntent(row: Pick<AsBlockIntentRow, 'status' | 'lastPushAt'>, crowdsecConfigured: boolean): boolean {
+  if (crowdsecConfigured) return true
+  if (row.status === 'active' || row.status === 'failed') return false
+  return !(row.status === 'pending' && row.lastPushAt != null)
 }

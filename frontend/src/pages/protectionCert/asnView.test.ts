@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { CATALOG_CATEGORIES, SYNC_POLL_MS, canCreateIntent, canPush, canSuggest, fmtTime, totalPages } from './asnView'
+import { CATALOG_CATEGORIES, SYNC_POLL_MS, canCreateIntent, canPush, canRevokeIntent, canSuggest, fmtTime, totalPages } from './asnView'
+import type { AsBlockIntentRow } from './types'
 
 afterEach(() => vi.unstubAllEnvs())
 
@@ -26,4 +27,21 @@ it('gates by profile and crowdsec', () => {
   expect([canSuggest('light'), canSuggest('manual'), canSuggest('strict')]).toEqual([false, false, true])
   expect(CATALOG_CATEGORIES).toEqual(['hosting', 'isp', 'business', 'education_research', 'government_admin'])
   expect(SYNC_POLL_MS).toBe(2000)
+})
+
+it('canRevokeIntent by row and crowdsec', () => {
+  // snack4 不輸出 null 的鍵：從沒推送過的 pending 是 undefined，也要算沒推送過
+  type Row = Partial<Pick<AsBlockIntentRow, 'status' | 'lastPushAt'>>
+  const rows: Record<string, Row> = {
+    candidate: { status: 'candidate', lastPushAt: null },
+    pendingNoKey: { status: 'pending' },
+    pendingNull: { status: 'pending', lastPushAt: null },
+    revoked: { status: 'revoked', lastPushAt: null },
+    pendingPushed: { status: 'pending', lastPushAt: 1796700000000 },
+    active: { status: 'active', lastPushAt: 1796700000000 },
+    failed: { status: 'failed', lastPushAt: null },
+  }
+  const check = (crowdsec: boolean) => Object.values(rows).map((row) => canRevokeIntent(row as Pick<AsBlockIntentRow, 'status' | 'lastPushAt'>, crowdsec))
+  expect(check(false)).toEqual([true, true, true, true, false, false, false])
+  expect(check(true)).toEqual([true, true, true, true, true, true, true])
 })
