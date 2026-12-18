@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { Alert, Button, Switch, type TableColumnsType } from 'ant-design-vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { Alert, Button, Switch, message, type TableColumnsType } from 'ant-design-vue'
 import PlainTable from '../../../shared/components/PlainTable.vue'
 import { confirmBatchDelete, confirmDelete } from '../../../shared/confirm'
 import { t } from '../../../shared/i18n'
@@ -48,10 +48,39 @@ const selected = ref<string[]>([])
 const modalOpen = ref(false)
 const editing = ref<AsnRuleRow | null>(null)
 const once = createConfirmOnce()
+let request = 0
+/** 最後一次重讀的規則 id */
+let readingId: string | null = null
+const modal = ref<InstanceType<typeof AsnRuleModal>>()
+onBeforeUnmount(() => { request += 1 })
 
 function openModal(rule: AsnRuleRow | null): void {
   editing.value = rule
   modalOpen.value = true
+}
+
+function add(): void {
+  request += 1
+  openModal(null)
+}
+
+// 同舊頁：開窗前先重讀，避免蓋掉別人剛存的修改。晚到的回應不能蓋掉之後的操作
+async function edit(id: string): Promise<void> {
+  const current = ++request
+  readingId = id
+  try {
+    const latest = (await fetchAsnRules()) ?? []
+    if (current !== request) return
+    const rule = latest.find((row) => row.id === id)
+    if (rule) {
+      openModal(rule)
+      return
+    }
+    message.error(t('commonStr.errorInfo'))
+    void reload()
+  } catch (err) {
+    if (current === request) notifyError(err)
+  }
 }
 
 function onSaved(): void {
@@ -60,8 +89,13 @@ function onSaved(): void {
 }
 
 async function remove(ids: string[]): Promise<void> {
+  request += 1
   await deleteAsnRules(ids)
   selected.value = selected.value.filter((id) => !ids.includes(id))
+  // 送出期間才點了已刪那筆的編輯：同樣作廢；別筆的編輯照常
+  if (readingId !== null && ids.includes(readingId)) request += 1
+  // 對話框開著已刪的那筆就關掉；存檔送出中則留給存檔的結果處理
+  if (editing.value && ids.includes(editing.value.id) && !modal.value?.submitting) modalOpen.value = false
   void reload()
 }
 </script>
@@ -76,7 +110,7 @@ async function remove(ids: string[]): Promise<void> {
     <details v-if="rows.length">
       <summary style="cursor: pointer; color: #666">{{ t('asnStr.legacyTitle') }}</summary>
       <div v-if="superAdmin" style="display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0">
-        <Button type="primary" size="small" data-action="asn-rule-add" @click="openModal(null)">{{ t('commonStr.add') }}</Button>
+        <Button type="primary" size="small" data-action="asn-rule-add" @click="add">{{ t('commonStr.add') }}</Button>
         <Button danger size="small" data-action="asn-rule-del-many" @click="confirmBatchDelete(selected, once(remove))">{{ t('commonStr.delAll') }}</Button>
       </div>
       <PlainTable
@@ -96,12 +130,12 @@ async function remove(ids: string[]): Promise<void> {
             @update:checked="(checked: unknown) => toggle(asRow(record).id, checked === true)"
           />
           <div v-else-if="column.key === 'operation'" style="display: flex; flex-wrap: wrap; gap: 8px">
-            <Button size="small" data-action="asn-rule-edit" @click="openModal(asRow(record))">{{ t('commonStr.edit') }}</Button>
+            <Button size="small" data-action="asn-rule-edit" @click="edit(asRow(record).id)">{{ t('commonStr.edit') }}</Button>
             <Button v-if="superAdmin" size="small" danger data-action="asn-rule-del" @click="confirmDelete(once(() => remove([asRow(record).id])))">{{ t('commonStr.del') }}</Button>
           </div>
         </template>
       </PlainTable>
     </details>
-    <AsnRuleModal :open="modalOpen" :rule="editing" :readonly="!superAdmin" @saved="onSaved" @close="modalOpen = false" />
+    <AsnRuleModal ref="modal" :open="modalOpen" :rule="editing" :readonly="!superAdmin" @saved="onSaved" @close="modalOpen = false" />
   </section>
 </template>

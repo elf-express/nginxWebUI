@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal, message } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ApiError } from '../../../shared/http'
+import { ApiError, SessionExpiredError } from '../../../shared/http'
 import { setMessages } from '../../../shared/i18n'
 import { deleteAsnRules, fetchAsnRules, saveAsnRule, setAsnRuleEnable } from '../api'
 import type { AsnRuleRow } from '../types'
@@ -105,7 +105,8 @@ it('edit title and invalid asn', async () => {
   await click(w, 'asn-rule-submit')
   expect(saveAsnRule).toHaveBeenCalledExactlyOnceWith({ id: 'r1', asn: '13336', orgName: 'org' })
   expect(w.find('.dlg').exists()).toBe(false)
-  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+  // 開頁、編輯前重讀、存檔後重讀
+  expect(fetchAsnRules).toHaveBeenCalledTimes(3)
   // 沒有 orgName 的列；重開不留上次的內容
   await click(w, 'asn-rule-edit', 1)
   expect(inputs(w).map((i) => i.element.value)).toEqual(['64500', ''])
@@ -115,6 +116,189 @@ it('edit title and invalid asn', async () => {
   await inputs(w)[0].setValue('1')
   await click(w, 'asn-rule-submit')
   expect(saveAsnRule).toHaveBeenLastCalledWith({ id: '', asn: '1', orgName: '' })
+})
+
+const fresh = () => [{ id: 'r1', asn: '15169', orgName: 'new', enable: true }, { id: 'r2', asn: '64501', orgName: 'two' }] as AsnRuleRow[]
+
+it.each([true, false])('edit rereads and opens the fresh row superAdmin=%s', async (superAdmin) => {
+  const w = await legacy(superAdmin)
+  const read = deferred<AsnRuleRow[]>()
+  vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+  await click(w, 'asn-rule-edit')
+  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+  expect(w.find('.dlg').exists()).toBe(false)
+  read.resolve(fresh())
+  await flushPromises()
+  expect(w.get('.dlg h3').text()).toBe('asnStr.editTitle')
+  expect(inputs(w).map((i) => i.element.value)).toEqual(['15169', 'new'])
+  expect(inputs(w).map((i) => i.element.disabled)).toEqual([!superAdmin, !superAdmin])
+  // 表格不重畫
+  expect(w.findAll('tbody tr.ant-table-row').map((tr) => tr.text())).toEqual([
+    expect.stringContaining('13335'), expect.stringContaining('64500'),
+  ])
+  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+})
+
+it('edit reread failure notifies without opening', async () => {
+  const w = await legacy()
+  vi.mocked(fetchAsnRules).mockRejectedValueOnce(new ApiError('down'))
+  await click(w, 'asn-rule-edit')
+  expect(message.error).toHaveBeenCalledExactlyOnceWith('down')
+  vi.mocked(fetchAsnRules).mockRejectedValueOnce(new SessionExpiredError())
+  await click(w, 'asn-rule-edit')
+  expect(message.error).toHaveBeenCalledTimes(1)
+  expect(fetchAsnRules).toHaveBeenCalledTimes(3)
+  expect(w.find('.dlg').exists()).toBe(false)
+  await click(w, 'asn-rule-edit')
+  expect(w.find('.dlg').exists()).toBe(true)
+})
+
+it.each([['missing row', [fresh()[1]]], ['no obj', undefined]])('edit with %s shows errorInfo and reloads', async (_, list) => {
+  const w = await legacy()
+  vi.mocked(fetchAsnRules).mockResolvedValueOnce(list as AsnRuleRow[]).mockResolvedValueOnce([fresh()[1]])
+  await click(w, 'asn-rule-edit')
+  expect(message.error).toHaveBeenCalledExactlyOnceWith('commonStr.errorInfo')
+  expect(w.find('.dlg').exists()).toBe(false)
+  expect(fetchAsnRules).toHaveBeenCalledTimes(3)
+  expect(boxes(w).map((b) => b.attributes('aria-label'))).toEqual(['64501'])
+})
+
+/** 編輯 r1 的重讀還沒回來時做的事，與做完後應該看到的對話框（null＝沒有） */
+const meanwhile: Record<string, { act: (w: W) => Promise<void>; dialog: [string, ...string[]] | null }> = {
+  'edit another row': { act: (w) => click(w, 'asn-rule-edit', 1), dialog: ['asnStr.editTitle', '64500', ''] },
+  add: { act: (w) => click(w, 'asn-rule-add'), dialog: ['asnStr.addTitle', '', ''] },
+  'single delete': { act: async (w) => { await click(w, 'asn-rule-del', 1); await confirmOk() }, dialog: null },
+  'batch delete': {
+    act: async (w) => {
+      await boxes(w)[1].setValue(true)
+      await click(w, 'asn-rule-del-many')
+      await confirmOk()
+    },
+    dialog: null,
+  },
+}
+it.each(Object.keys(meanwhile).flatMap((name) => ['row', 'missing', 'failure'].map((late) => [name, late])))(
+  'late edit reread is ignored after %s: %s', async (name, late) => {
+    const w = await legacy()
+    const read = deferred<AsnRuleRow[]>()
+    vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+    await click(w, 'asn-rule-edit')
+    expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+    await meanwhile[name].act(w)
+    const calls = vi.mocked(fetchAsnRules).mock.calls.length
+    if (late === 'failure') read.reject(new ApiError('late'))
+    else read.resolve(late === 'row' ? fresh() : [])
+    await flushPromises()
+    const dialog = w.find('.dlg').exists() ? [w.get('.dlg h3').text(), ...inputs(w).map((i) => i.element.value)] : null
+    expect(dialog).toEqual(meanwhile[name].dialog)
+    expect(w.getComponent(AsnRuleModal).props('rule')?.id).toBe(name === 'edit another row' ? 'r2' : undefined)
+    expect(message.error).not.toHaveBeenCalled()
+    expect(fetchAsnRules).toHaveBeenCalledTimes(calls)
+  },
+)
+
+it.each(['row', 'missing', 'failure'])('edit reread after unmount does nothing: %s', async (late) => {
+  const w = await legacy()
+  const read = deferred<AsnRuleRow[]>()
+  vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+  await click(w, 'asn-rule-edit')
+  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+  w.unmount()
+  if (late === 'failure') read.reject(new ApiError('late'))
+  else read.resolve(late === 'row' ? fresh() : [])
+  await flushPromises()
+  // 卸載後沒有畫面可看，直接看元件狀態
+  expect((w.vm as unknown as { modalOpen: boolean }).modalOpen).toBe(false)
+  expect(message.error).not.toHaveBeenCalled()
+  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+})
+
+/** 按刪除並確認，停在送出中；batch 用批量刪第一列 */
+async function sendDelete(w: W, batch = false) {
+  const sent = deferred<void>()
+  vi.mocked(deleteAsnRules).mockReturnValueOnce(sent.promise)
+  if (batch) await boxes(w)[0].setValue(true)
+  await click(w, batch ? 'asn-rule-del-many' : 'asn-rule-del')
+  void vi.mocked(Modal.confirm).mock.calls.at(-1)![0].onOk!()
+  await flushPromises()
+  expect(deleteAsnRules).toHaveBeenLastCalledWith(['r1'])
+  return sent
+}
+const shown = (w: W) => (w.find('.dlg').exists() ? w.getComponent(AsnRuleModal).props('rule')?.id ?? 'add' : null)
+
+it.each([false, true].flatMap((batch) => ['row', 'missing', 'failure'].map((late) => [batch, late] as const)))(
+  'edit of the rule being deleted is dropped once deleted batch=%s: %s', async (batch, late) => {
+    const w = await legacy()
+    const sent = await sendDelete(w, batch)
+    const read = deferred<AsnRuleRow[]>()
+    vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+    await click(w, 'asn-rule-edit')
+    sent.resolve()
+    await flushPromises()
+    const calls = vi.mocked(fetchAsnRules).mock.calls.length
+    if (late === 'failure') read.reject(new ApiError('late'))
+    else read.resolve(late === 'row' ? fresh() : [])
+    await flushPromises()
+    expect(shown(w)).toBeNull()
+    expect(message.error).not.toHaveBeenCalled()
+    expect(fetchAsnRules).toHaveBeenCalledTimes(calls)
+  },
+)
+
+it.each([['another rule', 1, true, 'r2'], ['the same rule but the delete fails', 0, false, 'r1']] as const)(
+  'edit during delete still opens for %s', async (_, row, ok, id) => {
+    const w = await legacy()
+    const sent = await sendDelete(w)
+    const read = deferred<AsnRuleRow[]>()
+    vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+    await click(w, 'asn-rule-edit', row)
+    if (ok) sent.resolve()
+    else sent.reject(new ApiError('no'))
+    await flushPromises()
+    read.resolve(fresh())
+    await flushPromises()
+    expect(shown(w)).toBe(id)
+  },
+)
+
+it.each([
+  ['closes the deleted rule', 'asn-rule-edit', 0, true, null],
+  ['keeps another rule', 'asn-rule-edit', 1, true, 'r2'],
+  ['keeps add', 'asn-rule-add', 0, true, 'add'],
+  ['keeps the rule when the delete fails', 'asn-rule-edit', 0, false, 'r1'],
+] as const)('open dialog after delete: %s', async (_, open, row, ok, id) => {
+  for (const batch of [false, true]) {
+    const w = await legacy()
+    await click(w, open, row)
+    const sent = await sendDelete(w, batch)
+    expect(shown(w)).not.toBeNull()
+    if (ok) sent.resolve()
+    else sent.reject(new ApiError('no'))
+    await flushPromises()
+    expect(shown(w)).toBe(id)
+  }
+})
+
+it.each([true, false])('deleting the rule while its save is sending leaves the dialog to the save, saved=%s', async (saved) => {
+  const save = deferred<void>()
+  vi.mocked(saveAsnRule).mockReturnValueOnce(save.promise)
+  const w = await legacy()
+  await click(w, 'asn-rule-edit')
+  await click(w, 'asn-rule-submit')
+  expect(saveAsnRule).toHaveBeenCalledTimes(1)
+  const sent = await sendDelete(w)
+  sent.resolve()
+  await flushPromises()
+  expect(shown(w)).toBe('r1')
+  // 開頁、編輯前重讀、刪除後重讀
+  expect(fetchAsnRules).toHaveBeenCalledTimes(3)
+  if (saved) save.resolve()
+  else save.reject(new ApiError('bad'))
+  await flushPromises()
+  expect(shown(w)).toBe(saved ? null : 'r1')
+  expect(fetchAsnRules).toHaveBeenCalledTimes(saved ? 4 : 3)
+  expect(vi.mocked(message.error).mock.calls).toEqual(saved ? [] : [['bad']])
+  expect(buttons(w, 'asn-rule-submit').map((b) => b.disabled)).toEqual(saved ? [] : [false])
 })
 
 it('save sends once cannot close while sending and stays open on failure', async () => {
@@ -134,7 +318,8 @@ it('save sends once cannot close while sending and stays open on failure', async
   await flushPromises()
   expect(message.error).toHaveBeenCalledExactlyOnceWith('dup')
   expect(submit.disabled).toBe(false)
-  expect(fetchAsnRules).toHaveBeenCalledTimes(1)
+  // 開頁與編輯前重讀；存檔失敗不重讀
+  expect(fetchAsnRules).toHaveBeenCalledTimes(2)
   await click(w, 'asn-rule-submit')
   expect(w.find('.dlg').exists()).toBe(false)
 })

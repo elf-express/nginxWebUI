@@ -46,6 +46,8 @@ async function submit(): Promise<void> {
 function close(): void {
   if (!submitting.value) emit('close')
 }
+
+defineExpose({ submitting })
 </script>
 
 <template>
