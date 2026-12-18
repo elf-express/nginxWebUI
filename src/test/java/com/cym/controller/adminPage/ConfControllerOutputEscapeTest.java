@@ -135,7 +135,9 @@ class ConfControllerOutputEscapeTest {
 	@Test
 	void reloadEscapesOutput() {
 		controller.reloadExec = cmd -> "nginx: [emerg] <b>bad</b> in \"x\"\n";
-		String obj = (String) controller.reload(null, null, null).getObj();
+		JsonResult failed = controller.reload(null, null, null);
+		assertTrue(failed.isSuccess());
+		String obj = (String) failed.getObj();
 		assertTrue(obj.startsWith("<span class='blue'>nginx -s reload -c "));
 		assertTrue(obj.contains(m.get("confStr.reloadFail")));
 		assertTrue(obj.contains("&lt;b&gt;bad&lt;/b&gt; in &quot;x&quot;<br>"));
@@ -162,7 +164,9 @@ class ConfControllerOutputEscapeTest {
 	@Test
 	void reloadEscapesExceptionText() {
 		controller.reloadExec = cmd -> { throw new IllegalStateException("<i>boom</i>\nsecond"); };
-		assertEquals(m.get("confStr.reloadFail") + "<br>&lt;i&gt;boom&lt;/i&gt;<br>second", controller.reload(null, null, null).getObj());
+		JsonResult result = controller.reload(null, null, null);
+		assertTrue(result.isSuccess());
+		assertEquals(m.get("confStr.reloadFail") + "<br>&lt;i&gt;boom&lt;/i&gt;<br>second", result.getObj());
 	}
 
 	@Test
@@ -176,10 +180,13 @@ class ConfControllerOutputEscapeTest {
 	@Test
 	void runCmdEscapesOutput() {
 		controller.cmdExec = cmd -> "<b>out</b>\nstarting";
-		assertEquals("<span class='blue'>pkill nginx</span><br>" + m.get("confStr.runSuccess") + "<br>&lt;b&gt;out&lt;/b&gt;<br>starting",
-				controller.runCmd("pkill nginx", null).getObj());
+		JsonResult ok = controller.runCmd("pkill nginx", null);
+		assertTrue(ok.isSuccess());
+		assertEquals("<span class='blue'>pkill nginx</span><br>" + m.get("confStr.runSuccess") + "<br>&lt;b&gt;out&lt;/b&gt;<br>starting", ok.getObj());
 		controller.cmdExec = cmd -> "<b>bad</b>";
-		String obj = (String) controller.runCmd("pkill nginx", null).getObj();
+		JsonResult bad = controller.runCmd("pkill nginx", null);
+		assertTrue(bad.isSuccess());
+		String obj = (String) bad.getObj();
 		assertTrue(obj.contains(m.get("confStr.runFail")));
 		assertTrue(obj.contains("&lt;b&gt;bad&lt;/b&gt;"));
 		assertFalse(obj.contains("<b>"));
@@ -188,7 +195,9 @@ class ConfControllerOutputEscapeTest {
 	@Test
 	void runCmdEscapesExceptionText() {
 		controller.cmdExec = cmd -> { throw new IllegalStateException("<i>boom</i>\nsecond"); };
-		assertEquals(m.get("confStr.runFail") + "<br>&lt;i&gt;boom&lt;/i&gt;<br>second", controller.runCmd("pkill nginx", null).getObj());
+		JsonResult result = controller.runCmd("pkill nginx", null);
+		assertTrue(result.isSuccess());
+		assertEquals(m.get("confStr.runFail") + "<br>&lt;i&gt;boom&lt;/i&gt;<br>second", result.getObj());
 	}
 
 	@Test

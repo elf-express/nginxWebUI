@@ -2,6 +2,9 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import com.cym.model.Http;
@@ -24,14 +27,16 @@ class HttpControllerSaveEnableEscapeTest {
 		controller.m = TestMessages.load();
 		ReflectUtil.setFieldValue(controller.m, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
-		controller.confService = new ConfService() {
-			@Override public String precheckConf() {
-				return "nginx: [emerg] unknown directive \"foo\" <img src=x onerror=window.__x=1>\nline2";
-			}
-		};
 		Http http = new Http("e633_param", "1", 1L, "gzip");
 		http.setEnable(true);
 		sql.insert(http);
+		List<Boolean> enableDuringPrecheck = new ArrayList<>();
+		controller.confService = new ConfService() {
+			@Override public String precheckConf() {
+				enableDuringPrecheck.add(http.getEnable());
+				return "nginx: [emerg] unknown directive \"foo\" <img src=x onerror=window.__x=1>\nline2";
+			}
+		};
 
 		JsonResult result = controller.saveEnable("");
 
@@ -41,6 +46,7 @@ class HttpControllerSaveEnableEscapeTest {
 		assertTrue(result.getMsg().contains("&quot;foo&quot;"));
 		assertTrue(result.getMsg().contains("<br>line2"));
 		assertFalse(result.getMsg().contains("<img"));
+		assertEquals(List.of(Boolean.FALSE), enableDuringPrecheck);
 		assertEquals(Boolean.TRUE, sql.findAll(Http.class).get(0).getEnable());
 	}
 }
