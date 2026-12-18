@@ -450,17 +450,37 @@ class BlockEditorConfTest {
 			return findListByQuery(conditions, null, type).size() * 1L;
 		}
 
+		/** Nested wrappers follow their own AND／OR (E-615: getListByProxyType(0) matches 0 OR NULL). */
 		private boolean matches(Object row, ConditionWrapper wrapper) {
 			if (wrapper == null) return true;
 			@SuppressWarnings("unchecked") List<Object> conditions = (List<Object>) ReflectUtil.getFieldValue(wrapper, "list");
+			boolean andLink = Boolean.TRUE.equals(ReflectUtil.getFieldValue(wrapper, "andLink"));
+			boolean counted = false;
+			boolean any = false;
+			boolean all = true;
 			for (Object item : conditions) {
-				if (!(item instanceof Condition condition)) continue;
-				Object actual = ReflectUtil.getFieldValue(row, condition.getColumn());
-				Object expected = condition.getValue();
-				if ("=".equals(condition.getOperation()) && !java.util.Objects.equals(actual, expected)) return false;
-				if ("<>".equals(condition.getOperation()) && java.util.Objects.equals(actual, expected)) return false;
-				if ("IN".equals(condition.getOperation()) && expected instanceof java.util.Collection<?> values && !values.contains(actual)) return false;
+				boolean ok;
+				if (item instanceof Condition condition) {
+					ok = matchesCondition(row, condition);
+				} else if (item instanceof ConditionWrapper nested) {
+					ok = matches(row, nested);
+				} else {
+					continue;
+				}
+				counted = true;
+				any |= ok;
+				all &= ok;
 			}
+			return !counted || (andLink ? all : any);
+		}
+
+		private boolean matchesCondition(Object row, Condition condition) {
+			Object actual = ReflectUtil.getFieldValue(row, condition.getColumn());
+			Object expected = condition.getValue();
+			if ("=".equals(condition.getOperation()) && !java.util.Objects.equals(actual, expected)) return false;
+			if ("<>".equals(condition.getOperation()) && java.util.Objects.equals(actual, expected)) return false;
+			if ("IN".equals(condition.getOperation()) && expected instanceof java.util.Collection<?> values && !values.contains(actual)) return false;
+			if ("IS NULL".equals(condition.getOperation()) && actual != null) return false;
 			return true;
 		}
 	}

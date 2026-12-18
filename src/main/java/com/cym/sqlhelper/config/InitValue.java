@@ -11,4 +11,11 @@ public @interface InitValue {
 
 	String value();
 
+	/**
+	 * Whether startup ({@code TableUtils.initTable}) rewrites existing NULL rows to {@link #value()}.
+	 * New rows written through SqlHelper get the default either way. Set to false for columns whose
+	 * NULL must stay visible (E-615: legacy upstream.proxy_type for the startup data scan).
+	 */
+	boolean backfill() default true;
+
 }

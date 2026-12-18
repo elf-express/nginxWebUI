@@ -3,11 +3,8 @@
 ## 指令
 
 ```bash
-# 執行測試（帶瀏覽器 + 錄影 + 報告，一次全搞定）
-npm test
-
-# 快速測試（無瀏覽器，CI/CD 用）
-npm run test:fast
+npm run test:fast -- 82-spa-http  # 日常只跑相關 spec（headless），push 後由 CI 跑全套
+npm test                          # 僅供展示錄影（headed + slowMo 1200 ms），速度較慢
 
 # 查看報告（測試跑完後執行）
 npm run report
@@ -24,7 +21,11 @@ tests/
 
 ## 看影片
 
-測試跑完後，每個測試都有錄影：
+- `npm run test:fast`（日常測試）只在測試失敗時保留影片、截圖與 trace，通過時不保留。
+- `npm test`（展示錄影）在測試通過或失敗時都會保留影片、截圖與 trace。
+
+以下是展示模式的影片路徑範例：
+
 ```
 tests/playwright-report/test-results/
   01-login-登入功能-首次登入成功/video.webm
@@ -35,9 +36,10 @@ tests/playwright-report/test-results/
 
 ## 看互動式 Trace
 
-比影片更強大，可看 DOM 快照、網路請求、console：
+Trace 可查看 DOM 快照、網路請求與 console 訊息。`npm run test:fast` 只有失敗的測試會留下 `trace.zip`。請將下方的 `<測試目錄>` 換成實際目錄名稱。
+
 ```bash
-npx playwright show-trace tests/playwright-report/test-results/01-login-登入功能-首次登入成功/trace.zip
+npx playwright show-trace "tests/playwright-report/test-results/<測試目錄>/trace.zip"
 ```
 
 ## 固定端口
