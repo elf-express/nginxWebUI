@@ -109,6 +109,43 @@ class IpLookupServiceTest {
 		assertEquals(true, d.get("blocked"));
 	}
 
+	/** 與 ConfService.buildGeoMaps 一致：不合格的國家代碼（小寫、不在 countries.json）不算列出 */
+	@Test
+	void invalidCountryCodesIgnored() {
+		String sid = server("site.example.com");
+
+		// 黑名單模式：合法的 TW 仍算列出
+		geo(null, 1, "tw,PR,TW");
+		country = GeoLookup.Country.of("TW");
+		IpLookupService.Layer g = layer(svc.lookup("203.0.113.5"), "geo");
+		assertEquals("blocked", g.state());
+		assertEquals(true, site(g, sid).get("blocked"));
+
+		// 黑名單模式：tw、PR 都不合格，TW 與 PR 都不算列出
+		clearGeoRules();
+		geo(null, 1, "tw,PR");
+		for (String code : List.of("TW", "PR")) {
+			country = GeoLookup.Country.of(code);
+			g = layer(svc.lookup("203.0.113.5"), "geo");
+			assertEquals("allowed", g.state(), code);
+			assertEquals(false, site(g, sid).get("blocked"), code);
+		}
+
+		// 白名單模式：不合格代碼不算列出，未列出就封鎖
+		clearGeoRules();
+		geo(null, 0, "tw,PR");
+		country = GeoLookup.Country.of("TW");
+		g = layer(svc.lookup("203.0.113.5"), "geo");
+		assertEquals("blocked", g.state());
+		assertEquals(true, site(g, sid).get("blocked"));
+	}
+
+	private void clearGeoRules() {
+		for (GeoRule r : sql.findAll(GeoRule.class)) {
+			sql.deleteById(r.getId(), GeoRule.class);
+		}
+	}
+
 	@Test
 	void onlyGlobalRuleAppliesToEverySite() {
 		String a = server("a.example.com");

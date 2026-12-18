@@ -17,6 +17,7 @@ import com.cym.model.DenyAllow;
 import com.cym.model.GeoRule;
 import com.cym.model.Server;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.CountryCodes;
 import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
@@ -180,7 +181,8 @@ public class IpLookupService {
 		boolean listed = false;
 		for (String c : rule.getCountries().split(",")) {
 			String code = c.trim();
-			listed |= !code.isEmpty() && code.equalsIgnoreCase(country);
+			// buildGeoMaps 會略過不合格的代碼（不輸出那一行），這裡也不算列出；nginx map 不分大小寫，比對照舊用 equalsIgnoreCase
+			listed |= CountryCodes.isValid(code) && code.equalsIgnoreCase(country);
 		}
 		return rule.getMode() != null && rule.getMode() == 0 ? !listed : listed;
 	}
