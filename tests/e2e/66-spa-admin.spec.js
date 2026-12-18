@@ -1,3 +1,4 @@
+const fs = require('fs');
 const { createHmac } = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
@@ -6,6 +7,32 @@ const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
   adminIdByName, pageRecords, projectVersion,
 } = require('./helpers');
+
+// E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
+const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  try {
+    // let dialog open animations finish so the recorded boxes match the screenshot
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) if (/[A-Z2-7]{32}/.test(n.nodeValue) && n.parentElement) n.parentElement.setAttribute('data-e613-mask', '');
+    });
+    const mask = SECRET_MASKS.map((s) => page.locator(s));
+    const boxes = [];
+    for (const sel of SECRET_MASKS) for (const el of await page.locator(sel).all()) { const b = await el.boundingBox(); if (b) boxes.push({ sel, ...b }); }
+    const png = testInfo.outputPath('e613-masked-failure.png');
+    const json = testInfo.outputPath('e613-mask-boxes.json');
+    await page.screenshot({ path: png, mask, maskColor: '#FF00FF', scale: 'css', animations: 'disabled' });
+    fs.writeFileSync(json, JSON.stringify(boxes));
+    await testInfo.attach('e613-masked-failure', { path: png, contentType: 'image/png' });
+    await testInfo.attach('e613-mask-boxes', { path: json, contentType: 'application/json' });
+  } catch (e) {
+    await testInfo.attach('e613-masked-failure-error', { body: String(e && e.name), contentType: 'text/plain' });
+  }
+});
 
 const url = '/adminPage/admin';
 const preview = page => page.locator('#logoPreview');
@@ -314,7 +341,10 @@ test.describe('administrator accounts', () => {
     accountNames.add(name);
     const id = await createLimitedAdmin(root, { name, pass });
     if (auth) await post(url + '/changePassOver', { id, pass: '', auth: 'true' });
-    return (await (await root.get(url + '/detail', { params: { id } })).json()).obj.admin;
+    const { admin } = (await (await root.get(url + '/detail', { params: { id } })).json()).obj;
+    if (!auth) return admin;
+    const { key } = await post(url + '/totpSecret', { id });
+    return { ...admin, key };
   }
 
   async function addDialog(page) {
@@ -337,26 +367,6 @@ test.describe('administrator accounts', () => {
   async function check(page, name) {
     await accountRow(page, name).getByRole('checkbox').check();
   }
-
-  test('list shows columns and TOTP only when auth is enabled', async ({ page }) => {
-    const enabled = await create('e559-auth-enabled', { auth: true });
-    const disabled = await create('e559-auth-disabled');
-    await open(page);
-    for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
-      await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible({ timeout: 3000 });
-    }
-    const keyHeader = panel(page).getByRole('columnheader').filter({ hasText: messages['adminStr.privateKey'] });
-    await expect(keyHeader).toContainText(messages['adminStr.remember']);
-    const enabledRow = accountRow(page, enabled.name);
-    const disabledRow = accountRow(page, disabled.name);
-    await expect(enabledRow.getByRole('cell', { name: enabled.key, exact: false })).toBeVisible();
-    await expect(button(enabledRow, 'adminStr.qr')).toBeVisible();
-    await expect(button(enabledRow, 'commonStr.test')).toBeVisible();
-    await expect(disabledRow).not.toContainText(enabled.key);
-    await expect(button(disabledRow, 'adminStr.qr')).toHaveCount(0);
-    await expect(button(disabledRow, 'commonStr.test')).toHaveCount(0);
-    await expect(disabledRow.getByRole('cell', { name: messages['adminStr.limitUser'], exact: true })).toBeVisible();
-  });
 
   test('blank name shows error1', async ({ page }) => {
     await open(page);
@@ -408,60 +418,6 @@ test.describe('administrator accounts', () => {
     for (const name of groupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
     await select(page, 'adminStr.userType', 'adminStr.adminUser');
     await expect(dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true })).toHaveCount(0);
-  });
-
-  test('blank password keeps the old password and enables 2FA', async ({ page }) => {
-    const { name, id } = await create('e559-blank-password');
-    await open(page);
-    await button(accountRow(page, name), 'commonStr.editPass').click({ timeout: 3000 });
-    const dialog = modal(page);
-    await expect(dialog.getByLabel(messages['adminStr.name'], { exact: true })).toHaveValue(name);
-    const password = dialog.getByLabel(messages['adminStr.pass'], { exact: true });
-    await expect(password).toHaveValue('');
-    await expect(password).toHaveAttribute('placeholder', messages['adminStr.passHint']);
-    await select(page, 'adminStr.twoStep', 'commonStr.yes');
-    await button(dialog, 'commonStr.submit').click();
-    await expect(dialog).toBeHidden();
-    const { admin: { key } } = (await (await root.get(url + '/detail', { params: { id } })).json()).obj;
-    expect(key).toBeTruthy();
-    await expect(accountRow(page, name)).toContainText(key);
-    const session = await loginAs(name, pass, totpNow(key));
-    expect(session).not.toBeNull();
-    await session?.dispose();
-  });
-
-  test('QR shows the otpauth image and round-trips the account label and key', async ({ page }) => {
-    const { name, key } = await create('e559 <b>&#?', { auth: true });
-    await open(page);
-    await button(accountRow(page, name), 'adminStr.qr').click({ timeout: 3000 });
-    const image = modal(page).getByRole('img', { name: messages['adminStr.qr'] });
-    await expect(image).toHaveJSProperty('naturalWidth', 300);
-    const qr = new URL(await image.getAttribute('src'), page.url());
-    const target = qr.searchParams.get('url');
-    expect(target).toMatch(/^otpauth:\/\/totp\//);
-    const auth = new URL(target);
-    expect(decodeURIComponent(auth.pathname.slice(1))).toBe(name);
-    expect(auth.searchParams.get('secret')).toBe(key);
-    expect(auth.searchParams.get('issuer')).toBe('nginxWebUI');
-    expect(auth.hash).toBe('');
-  });
-
-  test('test code shows success and failure', async ({ page }) => {
-    const { name, key } = await create('e559-test-totp', { auth: true });
-    await open(page);
-    const trigger = button(accountRow(page, name), 'commonStr.test');
-    await trigger.click({ timeout: 3000 });
-    const dialog = modal(page);
-    await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(totpNow(key));
-    await button(dialog, 'commonStr.submit').click();
-    await expect(notice(page, 'success')).toHaveText(messages['adminStr.testSuccess']);
-    await expect(dialog).toBeVisible();
-    const nearby = [-3, -2, -1, 0, 1, 2, 3].map(step => totpNow(key, step));
-    const wrong = ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888']
-      .find(code => !nearby.includes(code));
-    await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(wrong);
-    await button(dialog, 'commonStr.submit').click();
-    await expect(notice(page, 'warning')).toHaveText(messages['adminStr.testFail']);
   });
 
   test('download App shows Android and iOS QR codes', async ({ page }) => {
@@ -620,42 +576,122 @@ test.describe('administrator accounts', () => {
     await expect(page.locator('#app b')).toHaveCount(0);
   });
 
-  test('English labels cover the page and all five dialogs', async ({ page }) => {
-    const { name } = await create('e559-english', { auth: true });
-    const changeLang = async lang => {
-      expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
-      messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
-    };
-    try {
-      await changeLang('en_US');
+  test.describe('TOTP views', () => {
+    const previousNoCopyPrompt = process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+    test.beforeAll(() => { process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'; });
+    test.afterAll(() => {
+      if (previousNoCopyPrompt === undefined) delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+      else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
+    });
+
+    test('list shows columns and TOTP only when auth is enabled', async ({ page }) => {
+      const enabled = await create('e559-auth-enabled', { auth: true });
+      const disabled = await create('e559-auth-disabled');
       await open(page);
-      for (const key of ['adminStr.add', 'commonStr.delAll', 'adminStr.downApk', 'adminStr.readme']) {
-        await expect(button(panel(page), key)).toBeVisible({ timeout: 3000 });
-      }
       for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
-        await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible();
+        await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible({ timeout: 3000 });
       }
-      for (const key of ['adminStr.brandLogo', 'aiStr.settingTitle']) {
-        await expect(page.locator('#app').getByText(messages[key], { exact: true })).toBeVisible();
+      const keyHeader = panel(page).getByRole('columnheader').filter({ hasText: messages['adminStr.privateKey'] });
+      await expect(keyHeader).toContainText(messages['adminStr.remember']);
+      const enabledRow = accountRow(page, enabled.name);
+      const disabledRow = accountRow(page, disabled.name);
+      await expect(enabledRow).toContainText(messages['adminStr.totpKeyHidden']);
+      expect((await enabledRow.innerText()).includes(enabled.key)).toBe(false);
+      await expect(button(enabledRow, 'adminStr.qr')).toBeVisible();
+      await expect(button(enabledRow, 'commonStr.test')).toBeVisible();
+      expect((await disabledRow.innerText()).includes(enabled.key)).toBe(false);
+      expect((await disabledRow.innerText()).includes(messages['adminStr.totpKeyHidden'])).toBe(false);
+      await expect(button(disabledRow, 'adminStr.qr')).toHaveCount(0);
+      await expect(button(disabledRow, 'commonStr.test')).toHaveCount(0);
+      await expect(disabledRow.getByRole('cell', { name: messages['adminStr.limitUser'], exact: true })).toBeVisible();
+    });
+
+    test('blank password keeps the old password and enables 2FA', async ({ page }) => {
+      const { name, id } = await create('e559-blank-password');
+      await open(page);
+      await button(accountRow(page, name), 'commonStr.editPass').click({ timeout: 3000 });
+      const dialog = modal(page);
+      await expect(dialog.getByLabel(messages['adminStr.name'], { exact: true })).toHaveValue(name);
+      const password = dialog.getByLabel(messages['adminStr.pass'], { exact: true });
+      await expect(password).toHaveValue('');
+      await expect(password).toHaveAttribute('placeholder', messages['adminStr.passHint']);
+      await select(page, 'adminStr.twoStep', 'commonStr.yes');
+      await button(dialog, 'commonStr.submit').click();
+      await expect(dialog).toBeHidden();
+      const { key } = await post(url + '/totpSecret', { id });
+      expect(Boolean(key)).toBe(true);
+      await expect(accountRow(page, name)).toContainText(messages['adminStr.totpKeyHidden']);
+      expect((await accountRow(page, name).innerText()).includes(key)).toBe(false);
+      const session = await loginAs(name, pass, totpNow(key));
+      expect(session).not.toBeNull();
+      await session?.dispose();
+    });
+
+    test('QR dialog shows the server-rendered image and the key', async ({ page }) => {
+      const { name, key } = await create('e559 <b>&#?', { auth: true });
+      await open(page);
+      await button(accountRow(page, name), 'adminStr.qr').click({ timeout: 3000 });
+      const image = modal(page).getByRole('img', { name: messages['adminStr.qr'] });
+      await expect(image).toHaveJSProperty('naturalWidth', 300);
+      expect((await image.getAttribute('src')).startsWith('data:image/png;base64,')).toBe(true);
+      expect((await modal(page).textContent()).includes(key)).toBe(true);
+    });
+
+    test('test code shows success and failure', async ({ page }) => {
+      const { name, key } = await create('e559-test-totp', { auth: true });
+      await open(page);
+      const trigger = button(accountRow(page, name), 'commonStr.test');
+      await trigger.click({ timeout: 3000 });
+      const dialog = modal(page);
+      await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(totpNow(key));
+      await button(dialog, 'commonStr.submit').click();
+      await expect(notice(page, 'success')).toHaveText(messages['adminStr.testSuccess']);
+      await expect(dialog).toBeVisible();
+      const nearby = [-3, -2, -1, 0, 1, 2, 3].map(step => totpNow(key, step));
+      const wrong = ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888']
+        .find(code => !nearby.includes(code));
+      await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(wrong);
+      await button(dialog, 'commonStr.submit').click();
+      await expect(notice(page, 'warning')).toHaveText(messages['adminStr.testFail']);
+    });
+
+    test('English labels cover the page and all five dialogs', async ({ page }) => {
+      const { name } = await create('e559-english', { auth: true });
+      const changeLang = async lang => {
+        expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+        messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+      };
+      try {
+        await changeLang('en_US');
+        await open(page);
+        for (const key of ['adminStr.add', 'commonStr.delAll', 'adminStr.downApk', 'adminStr.readme']) {
+          await expect(button(panel(page), key)).toBeVisible({ timeout: 3000 });
+        }
+        for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
+          await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible();
+        }
+        for (const key of ['adminStr.brandLogo', 'aiStr.settingTitle']) {
+          await expect(page.locator('#app').getByText(messages[key], { exact: true })).toBeVisible();
+        }
+        await expect(page.locator('#app')).not.toContainText(/[一-鿿]/);
+        const row = accountRow(page, name);
+        for (const [scope, trigger, title] of [
+          [panel(page), 'adminStr.add', 'adminStr.add'],
+          [row, 'commonStr.edit', 'commonStr.edit'],
+          [row, 'commonStr.editPass', 'commonStr.editPass'],
+          [row, 'adminStr.qr', 'adminStr.qr'],
+          [row, 'commonStr.test', 'loginStr.googleAuth'],
+          [panel(page), 'adminStr.downApk', 'adminStr.downApk'],
+        ]) {
+          await button(scope, trigger).click();
+          await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages[title]);
+          expect(/[一-鿿]/.test(await modal(page).textContent())).toBe(false);
+          await modal(page).press('Escape');
+          await expect(modal(page)).toBeHidden();
+        }
+      } finally {
+        await changeLang('zh');
       }
-      await expect(page.locator('#app')).not.toContainText(/[一-鿿]/);
-      const row = accountRow(page, name);
-      for (const [scope, trigger, title] of [
-        [panel(page), 'adminStr.add', 'adminStr.add'],
-        [row, 'commonStr.edit', 'commonStr.edit'],
-        [row, 'commonStr.editPass', 'commonStr.editPass'],
-        [row, 'adminStr.qr', 'adminStr.qr'],
-        [row, 'commonStr.test', 'loginStr.googleAuth'],
-        [panel(page), 'adminStr.downApk', 'adminStr.downApk'],
-      ]) {
-        await button(scope, trigger).click();
-        await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages[title]);
-        await expect(modal(page)).not.toContainText(/[一-鿿]/);
-        await modal(page).press('Escape');
-        await expect(modal(page)).toBeHidden();
-      }
-    } finally {
-      await changeLang('zh');
-    }
+    });
   });
 });

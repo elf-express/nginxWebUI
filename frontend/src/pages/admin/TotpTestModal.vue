@@ -6,7 +6,7 @@ import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { testAuth } from './api'
 
-const props = defineProps<{ secret: string }>()
+const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ close: [] }>()
 
 const code = ref('')
@@ -16,7 +16,7 @@ async function submit() {
   if (submitting.value) return
   submitting.value = true
   try {
-    const authenticated = await testAuth(props.secret, code.value)
+    const authenticated = await testAuth(props.id, code.value)
     if (authenticated) {
       message.success(t('adminStr.testSuccess'))
     } else {

@@ -92,7 +92,7 @@
 							</td>
 							<td>${admin.name}</td>
 							<td><#if admin.auth> ${commonStr.yes} </#if> <#if !admin.auth> ${commonStr.no} </#if></td>
-							<td><#if admin.auth> ${admin.key} <button type="button" class="link-button" style="color:blue;" onclick="qr('${admin.name}','${admin.key}')">${adminStr.qr}</button> <button type="button" class="link-button" style="color:blue;" onclick="test('${admin.key}')">${commonStr.test}</button> </#if></td>
+							<td><#if (keySetById[admin.id])!false> ${adminStr.totpKeyHidden} <button type="button" class="link-button" style="color:blue;" onclick="qr('${admin.id}')">${adminStr.qr}</button> <button type="button" class="link-button" style="color:blue;" onclick="test('${admin.id}')">${commonStr.test}</button> </#if></td>
 							<td><#if admin.api> ${commonStr.yes} </#if> <#if !admin.api> ${commonStr.no} </#if></td>
 							<td><#if admin.type==0> ${adminStr.adminUser} </#if> <#if admin.type==1> ${adminStr.limitUser} </#if> </td>
 							<td>
@@ -255,6 +255,7 @@
 
 		<div class="layui-form" id="qrDiv" style="padding: 15px; text-align: center; display: none">
 			<img id="qrImg" src="">
+			<div>${adminStr.privateKey}: <span id="qrKey"></span></div>
 		</div>
 
 
@@ -267,7 +268,7 @@
 			</div>
 
 			<div class="layui-form-item center" style="text-align: right;">
-				<input type="hidden" id="key">
+				<input type="hidden" id="totpId">
 				<button type="button" class="layui-btn layui-btn-normal" onclick="testOver()"><i class="layui-icon layui-icon-ok"></i> ${commonStr.submit}</button>
 				<button type="button" class="layui-btn" onclick="layer.close(codeIndex)"><i class="layui-icon layui-icon-close"></i> ${commonStr.close}</button>
 			</div>

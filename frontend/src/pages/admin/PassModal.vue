@@ -4,9 +4,9 @@ import { Form, FormItem, Input, InputPassword, Select } from 'ant-design-vue'
 import FormModal from '../../shared/components/FormModal.vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { changePass, type AdminRow } from './api'
+import { changePass, type AdminDetail } from './api'
 
-const props = defineProps<{ admin: AdminRow }>()
+const props = defineProps<{ admin: AdminDetail }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 
 const pass = ref('')

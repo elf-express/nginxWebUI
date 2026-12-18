@@ -1,17 +1,21 @@
 package com.cym.controller.adminPage;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
-import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.annotation.Post;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.core.handle.UploadedFile;
@@ -22,7 +26,6 @@ import cn.hutool.core.io.FileUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.ext.AdminExt;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
 import com.cym.model.Group;
@@ -85,6 +88,12 @@ public class AdminController extends BaseController {
 		}
 		setPage(page);
 		page = adminService.search(page);
+		Map<String, Boolean> keySetById = new HashMap<>();
+		List<Admin> admins = page.getRecords();
+		for (Admin admin : admins) {
+			keySetById.put(admin.getId(), keySet(admin));
+		}
+		modelAndView.put("keySetById", keySetById);
 		modelAndView.put("page", page);
 		modelAndView.view("/adminPage/admin/index.html");
 		return modelAndView;
@@ -104,16 +113,25 @@ public class AdminController extends BaseController {
 		return renderSuccess(data);
 	}
 
+	static boolean keySet(Admin admin) {
+		return Boolean.TRUE.equals(admin.getAuth()) && StrUtil.isNotBlank(admin.getKey());
+	}
+
+	private static Map<String, Object> adminFields(Admin admin) {
+		Map<String, Object> fields = new HashMap<>();
+		fields.put("id", admin.getId());
+		fields.put("name", admin.getName());
+		fields.put("auth", admin.getAuth());
+		fields.put("api", admin.getApi());
+		fields.put("type", admin.getType());
+		return fields;
+	}
+
 	static List<Map<String, Object>> toRows(List<Admin> admins) {
 		List<Map<String, Object>> rows = new ArrayList<>();
 		for (Admin admin : admins) {
-			Map<String, Object> row = new HashMap<>();
-			row.put("id", admin.getId());
-			row.put("name", admin.getName());
-			row.put("auth", admin.getAuth());
-			row.put("key", Boolean.TRUE.equals(admin.getAuth()) ? admin.getKey() : null);
-			row.put("api", admin.getApi());
-			row.put("type", admin.getType());
+			Map<String, Object> row = adminFields(admin);
+			row.put("keySet", keySet(admin));
 			rows.add(row);
 		}
 		return rows;
@@ -161,11 +179,8 @@ public class AdminController extends BaseController {
 
 	@Mapping("detail")
 	public JsonResult detail(String id) {
-		AdminExt adminExt = new AdminExt();
-		adminExt.setAdmin(sqlHelper.findById(id, Admin.class));
-		adminExt.setGroupIds(adminService.getGroupIds(adminExt.getAdmin().getId()));
-		adminExt.getAdmin().setPass("");
-		return renderSuccess(adminExt);
+		Admin admin = sqlHelper.findById(id, Admin.class);
+		return renderSuccess(Map.of("admin", adminFields(admin), "groupIds", adminService.getGroupIds(admin.getId())));
 	}
 
 	@Mapping("del")
@@ -251,33 +266,71 @@ public class AdminController extends BaseController {
 		}
 	}
 
-	@Mapping("testAuth")
-	public JsonResult testAuth(String key, String code) {
+	private Admin totpAccount(String id) {
+		Admin admin = StrUtil.isBlank(id) ? null : sqlHelper.findById(id, Admin.class);
+		return admin != null && keySet(admin) ? admin : null;
+	}
 
-		Boolean rs = authUtils.testKey(key, code);
-		return renderSuccess(rs);
+	@Post
+	@Mapping("totpSecret")
+	public JsonResult totpSecret(String id) {
+		Context.current().headerSet("Cache-Control", "no-store");
+		Admin admin = totpAccount(id);
+		if (admin == null) {
+			return renderError(m.get("adminStr.totpNotEnabled"));
+		}
+		String key = admin.getKey();
+		try {
+			BitMatrix matrix = encodeQr(otpauthUri(admin.getName(), key), 300, 300);
+			ByteArrayOutputStream png = new ByteArrayOutputStream();
+			MatrixToImageWriter.writeToStream(matrix, "png", png);
+			String qr = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+			return renderSuccess(Map.of("key", key, "qr", qr));
+		} catch (WriterException | IOException | IllegalArgumentException e) {
+			logger.error("TOTP QR encode failed");
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+	}
+
+	static String otpauthUri(String name, String key) {
+		return "otpauth://totp/" + encodeComponent(StrUtil.nullToEmpty(name))
+				+ "?secret=" + encodeComponent(key) + "&issuer=nginxWebUI";
+	}
+
+	private static String encodeComponent(String value) {
+		// Convert form encoding to RFC 3986 unreserved characters.
+		return URLEncoder.encode(value, StandardCharsets.UTF_8)
+				.replace("+", "%20").replace("*", "%2A").replace("%7E", "~");
+	}
+
+	@Mapping("testAuth")
+	public JsonResult testAuth(String id, String code) {
+		if (code == null || !code.matches("[0-9]{6}")) {
+			return renderSuccess(false);
+		}
+		Admin admin = totpAccount(id);
+		return renderSuccess(admin != null && authUtils.testKey(admin.getKey(), code));
+	}
+
+	private BitMatrix encodeQr(String content, int w, int h) throws WriterException {
+		return new MultiFormatWriter().encode(content, BarcodeFormat.QR_CODE, w, h,
+				Map.of(EncodeHintType.CHARACTER_SET, "utf-8", EncodeHintType.MARGIN, 0));
 	}
 
 	@Mapping(value = "qr")
 	public void getqcode(String url, Integer w, Integer h) throws IOException {
-		if (StrUtil.isNotBlank(url)) {
-
-			if (w == null) {
-				w = 300;
-			}
-			if (h == null) {
-				h = 300;
-			}
-			try {
-				Hashtable<EncodeHintType, Object> hints = new Hashtable<EncodeHintType, Object>();
-				hints.put(EncodeHintType.CHARACTER_SET, "utf-8");
-				hints.put(EncodeHintType.MARGIN, 0);
-
-				BitMatrix matrix = new MultiFormatWriter().encode(url, BarcodeFormat.QR_CODE, w, h, hints);
-				MatrixToImageWriter.writeToStream(matrix, "png", Context.current().outputStream());
-			} catch (WriterException e) {
-				logger.error(e.getMessage(), e);
-			}
+		if (StrUtil.isBlank(url)) {
+			return;
+		}
+		if (StrUtil.startWithIgnoreCase(StrUtil.trim(url), "otpauth:")) {
+			Context.current().status(400);
+			return;
+		}
+		try {
+			BitMatrix matrix = encodeQr(url, w == null ? 300 : w, h == null ? 300 : h);
+			MatrixToImageWriter.writeToStream(matrix, "png", Context.current().outputStream());
+		} catch (WriterException | IllegalArgumentException e) {
+			logger.error("TOTP QR encode failed");
 		}
 	}
 

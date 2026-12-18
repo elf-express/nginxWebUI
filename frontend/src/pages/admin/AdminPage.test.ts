@@ -13,7 +13,7 @@ it('gets the brand from the same pageData request as the accounts', async () => 
   const getStyle = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
   vi.mocked(fetchPage).mockResolvedValue({
-    records: [{ id: 'test', name: 'Test Account', auth: false, key: null, api: false, type: 1 }],
+    records: [{ id: 'test', name: 'Test Account', auth: false, keySet: false, api: false, type: 1 }],
     count: 1,
     curr: 1,
     limit: 10,

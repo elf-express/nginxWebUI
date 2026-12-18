@@ -4,13 +4,16 @@ import type { GroupTreeNode } from './form'
 
 const base = '/adminPage/admin'
 
-export interface AdminRow {
+export interface AdminDetail {
   id: string
   name: string
   auth: boolean
-  key: string | null
   api: boolean
   type: 0 | 1
+}
+
+export interface AdminRow extends AdminDetail {
+  keySet: boolean
 }
 
 export interface AdminPageData extends PageResult<AdminRow> {
@@ -45,7 +48,7 @@ export function fetchPage({ curr, limit }: { curr: number; limit?: number }): Pr
   return get(`${base}/pageData`, limit === undefined ? { curr } : { curr, limit })
 }
 
-export function fetchDetail(id: string): Promise<{ admin: AdminRow; groupIds: string[] }> {
+export function fetchDetail(id: string): Promise<{ admin: AdminDetail; groupIds: string[] }> {
   return get(base + '/detail', { id })
 }
 
@@ -65,8 +68,12 @@ export function fetchGroupTree(): Promise<GroupTreeNode[]> {
   return get(base + '/getGroupTree')
 }
 
-export function testAuth(key: string, code: string): Promise<boolean> {
-  return post(base + '/testAuth', { key, code })
+export function fetchTotpSecret(id: string): Promise<{ key: string; qr: string }> {
+  return post(base + '/totpSecret', { id })
+}
+
+export function testAuth(id: string, code: string): Promise<boolean> {
+  return post(base + '/testAuth', { id, code })
 }
 
 export function uploadLogo(file: File): Promise<void> {
