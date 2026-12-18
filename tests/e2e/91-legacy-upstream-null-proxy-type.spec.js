@@ -17,7 +17,7 @@ const BAD = { id: 'e615bad', name: 'e615_null_bad' };
 const BAD_SERVER_ID = 'e615badsrv';
 
 function withDb(fn) {
-  const db = new DatabaseSync(DB_FILE);
+  const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
   try {
     return fn(db);
   } finally {
