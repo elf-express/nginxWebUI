@@ -637,7 +637,14 @@ test('six tabs and hash', async ({ browser }) => {
 test('legacy tabs link to legacy page', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
     await openPage(page);
-    for (const key of ['deny', 'allow', 'asn', 'cert']) {
+    // E-616 起黑名單、白名單、ASN 是 Vue 分頁，不再有回舊頁的連結
+    for (const [key, content] of [['deny', '.deny-allow-tab'], ['allow', '.deny-allow-tab'], ['asn', '.asn-tab']]) {
+      await tabByKey(page, key).click();
+      await expect(page).toHaveURL(new RegExp(`#${key}$`));
+      await expect(activePane(page).locator(content), key).toBeVisible();
+      await expect(activePane(page).locator(`a[href="${LEGACY_HREF}"]`), key).toHaveCount(0);
+    }
+    for (const key of ['cert']) {
       await tabByKey(page, key).click();
       await expect(page).toHaveURL(new RegExp(`#${key}$`));
       const links = activePane(page).getByRole('link');
