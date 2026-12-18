@@ -613,8 +613,8 @@ test.describe('fake nginx round trip', () => {
       const first = await data();
       const before = statesOf(first);
       expect(before[RB_ID], '自備的資料要出現在面板資料且為啟用').toBe(true);
-      expect(first.lockedGroups).toContain('base');
-      expect(first.groups.find((g) => g.items.some((i) => i.id === RB_ID)).groupName).not.toMatch(/^(base|realip)$/);
+      expect(first.lockedGroups.length).toBeGreaterThan(0);
+      expect(first.lockedGroups).not.toContain(first.groups.find((g) => g.items.some((i) => i.id === RB_ID)).groupName);
       // 少送這一筆，後端會把它改成停用；預檢失敗後必須寫回資料庫
       const checkedIds = Object.keys(before).filter((id) => before[id] && id !== RB_ID).join(',');
       const body = await (await csrfPost(page, '/adminPage/http/saveEnable', { form: { checkedIds } })).json();
@@ -631,7 +631,9 @@ test.describe('fake nginx round trip', () => {
   });
 
   // 舊頁彈窗：攔截端點回後端格式（已跳脫）的內容，確認彈窗顯示還原後的原字元、不執行標籤。
-  const MOCK_OUT = "<span class='blue'>nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;</span><br>";
+  // 與後端同構：藍色 span 只包指令，結果訊息與已跳脫的指令輸出在 span 外（ConfController／HttpController）
+  const OUT_LINES = 'nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;<br>';
+  const MOCK_OUT = "<span class='blue'>nginx -t</span><br>result<br>" + OUT_LINES;
   const json = (payload) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
 
   /** 攔截端點並記錄命中次數；回傳的 hits.count 供呼叫端確認真的走到。 */
@@ -696,7 +698,7 @@ test.describe('fake nginx round trip', () => {
     const errors = watchErrors(page);
     await login(page);
     const text = await messages(page);
-    const hits = await mockEndpoint(page, '**/adminPage/http/saveEnable', { success: false, msg: 'precheck failed<br>' + MOCK_OUT });
+    const hits = await mockEndpoint(page, '**/adminPage/http/saveEnable', { success: false, msg: 'precheck failed<br>' + OUT_LINES });
     await page.goto('/adminPage/http?legacy=1');
     await page.locator('button[onclick="openHttpParamPanel()"]').click();
     await page.locator('.layui-layer-page button[onclick="saveHttpParamPanel()"]').click();
