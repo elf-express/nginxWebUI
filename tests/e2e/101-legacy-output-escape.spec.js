@@ -49,6 +49,50 @@ function watchErrors(page) {
   return errors;
 }
 
+/**
+ * 執行 body，不論成敗都逐一執行 steps（各自 catch）。
+ * body 失敗：丟 body 的錯誤，清理錯誤以 console.error 逐一輸出；
+ * body 成功但清理失敗：丟 AggregateError，訊息含每個清理錯誤。
+ * 清理需要 body 中才知道的資料時，用閉包變數。
+ */
+async function withCleanup(body, steps) {
+  let bodyError;
+  let bodyFailed = false;
+  try {
+    await body();
+  } catch (e) {
+    bodyError = e;
+    bodyFailed = true;
+  }
+  const errors = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (e) {
+      errors.push(e);
+    }
+  }
+  const text = (e) => (e && e.message) || String(e);
+  if (bodyFailed) {
+    errors.forEach((e) => console.error('[cleanup failed after test error] ' + text(e)));
+    throw bodyError;
+  }
+  if (errors.length) throw new AggregateError(errors, 'cleanup failed: ' + errors.map(text).join(' | '));
+}
+
+/** 對每個項目都執行 fn，不因前一筆失敗而略過其餘；全部跑完後有失敗就丟 AggregateError。 */
+async function eachAll(items, fn) {
+  const errors = [];
+  for (const item of items) {
+    try {
+      await fn(item);
+    } catch (e) {
+      errors.push(e);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, errors.map((e) => (e && e.message) || String(e)).join(' | '));
+}
+
 async function apiOk(response) {
   const body = await response.json();
   expect(body.success, body.msg).toBe(true);
@@ -216,7 +260,7 @@ test.describe('legacy pages render data as text', () => {
       sub: db.prepare('SELECT id FROM bak_sub').all().map((r) => r.id),
     }));
     const serverName = 'e633-split.test';
-    try {
+    await withCleanup(async () => {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(confPath, '# e633 main\n');
       await apiOk(await csrfPost(page, '/adminPage/server/addOver', {
@@ -243,34 +287,23 @@ test.describe('legacy pages render data as text', () => {
         await expect(page.locator('#orgOther .title').nth(i)).toBeVisible();
         await expect(areas.nth(i)).toBeVisible();
       }
-    } finally {
-      // 各步驟獨立，前一步失敗不可跳過後面的還原
-      const failures = [];
-      const step = async (fn) => {
-        try {
-          await fn();
-        } catch (e) {
-          failures.push(e);
-        }
-      };
-      await step(async () => {
+    }, [
+      async () => {
         const list = await apiOk(await page.request.get('/adminPage/server/pageData?keywords=' + serverName));
-        for (const r of list.records.filter((row) => row.serverName === serverName)) {
-          await apiOk(await csrfPost(page, '/adminPage/server/del', { form: { id: r.id } }));
-        }
-      });
-      await step(() => restoreSettings(settings));
-      await step(() => withDb((db) => {
+        await eachAll(list.records.filter((row) => row.serverName === serverName),
+          async (r) => apiOk(await csrfPost(page, '/adminPage/server/del', { form: { id: r.id } })));
+      },
+      () => restoreSettings(settings),
+      () => withDb((db) => {
         for (const { id } of db.prepare('SELECT id FROM bak').all()) {
           if (!before.bak.includes(id)) db.prepare('DELETE FROM bak WHERE id = ?').run(id);
         }
         for (const { id } of db.prepare('SELECT id FROM bak_sub').all()) {
           if (!before.sub.includes(id)) db.prepare('DELETE FROM bak_sub WHERE id = ?').run(id);
         }
-      }));
-      await step(() => fs.rmSync(dir, { recursive: true, force: true }));
-      if (failures.length) throw failures[0];
-    }
+      }),
+      () => fs.rmSync(dir, { recursive: true, force: true }),
+    ]);
   });
 
   test('legacy conf path fields render stored values as text', async ({ page }) => {
@@ -278,7 +311,7 @@ test.describe('legacy pages render data as text', () => {
     const dir = path.join(TEST_DATA_DIR, 'e633p');
     const settings = snapshotSettings(['nginxDir']);
     const evil = '"><i id=p1>';
-    try {
+    await withCleanup(async () => {
       fs.mkdirSync(dir, { recursive: true });
       const saved = await apiOk(await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxDir: dir } }));
       expect(saved.nginxDir).toBe(dir);
@@ -287,17 +320,17 @@ test.describe('legacy pages render data as text', () => {
       await expect(page.locator('#nginxDir')).toHaveValue(evil);
       await page.waitForTimeout(500);
       await expect(page.locator('#p1')).toHaveCount(0);
-    } finally {
-      restoreSettings(settings);
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    }, [
+      () => restoreSettings(settings),
+      () => fs.rmSync(dir, { recursive: true, force: true }),
+    ]);
   });
 
   test('template name is text in legacy server, upstream and stream pages', async ({ page }) => {
     await login(page);
     const name = '</option><img src=x onerror=window.__x=1>';
     let id;
-    try {
+    await withCleanup(async () => {
       await apiOk(await csrfPost(page, '/adminPage/template/addOver', {
         form: { id: '', name, groupName: 'upstream_ext', def: '', paramJson: '[]' },
       }));
@@ -357,13 +390,14 @@ test.describe('legacy pages render data as text', () => {
       await page.waitForTimeout(500);
       expect(await globals(page, ['__x'])).toEqual(['undefined']);
       expect(await page.locator('tbody tr').count()).toBe(rows);
-    } finally {
+    }, [
       // 依名稱清除，建立後找不到 id 也清得掉
-      const all = await apiOk(await csrfPost(page, '/adminPage/template/getTemplate'));
-      for (const t of all.filter((row) => row.name === name)) {
-        await apiOk(await csrfPost(page, '/adminPage/template/del', { form: { id: t.id } }));
-      }
-    }
+      async () => {
+        const all = await apiOk(await csrfPost(page, '/adminPage/template/getTemplate'));
+        await eachAll(all.filter((row) => row.name === name),
+          async (t) => apiOk(await csrfPost(page, '/adminPage/template/del', { form: { id: t.id } })));
+      },
+    ]);
   });
 
   test('legacy http page no longer loads the template picker', async ({ page }) => {
@@ -405,7 +439,7 @@ test.describe('legacy pages render data as text', () => {
     };
     page.on('dialog', (d) => d.accept());
     const stillThere = () => withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM http WHERE id = ?').get('e633q1').n);
-    try {
+    await withCleanup(async () => {
       await setLang('en_US');
       const text = await messages(page);
       const errorInfo = text['commonStr.errorInfo'];
@@ -415,7 +449,7 @@ test.describe('legacy pages render data as text', () => {
 
       const attempt = async (handler, expected) => {
         await page.route('**/adminPage/http/del', handler);
-        try {
+        await withCleanup(async () => {
           await page.evaluate(() => layer.closeAll());
           await expect(page.locator('.layui-layer')).toHaveCount(0);
           await page.evaluate(() => {
@@ -424,17 +458,13 @@ test.describe('legacy pages render data as text', () => {
             delMany();
           });
           await expect(page.locator('.layui-layer-content').filter({ hasText: expected })).toBeVisible();
-        } finally {
-          await page.unroute('**/adminPage/http/del', handler);
-        }
+        }, [() => page.unroute('**/adminPage/http/del', handler)]);
       };
 
       await attempt((r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false }) }), errorInfo);
       await attempt((r) => r.abort(), errorInfo);
       await attempt((r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, msg: 'M633' }) }), 'M633');
       expect(stillThere()).toBe(1);
-    } finally {
-      await setLang(original);
-    }
+    }, [() => setLang(original)]);
   });
 });
