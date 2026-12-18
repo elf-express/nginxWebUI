@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +24,7 @@ import com.cym.sqlhelper.utils.SqlHelper;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.ZipUtil;
 
@@ -32,6 +34,7 @@ class ConfServiceAsycPackFileTest {
 	Path homePath;
 	Path out;
 	String home;
+	String rel;
 	final RecordingSqlHelper sql = new RecordingSqlHelper();
 	final ConfService service = new ConfService();
 
@@ -47,6 +50,27 @@ class ConfServiceAsycPackFileTest {
 		ReflectUtil.setFieldValue(certService, "homeConfig", homeConfig);
 		service.certService = certService;
 		service.sqlHelper = sql;
+	}
+
+	@AfterEach
+	void deleteRelativeHome() {
+		if (rel != null) {
+			FileUtil.del(FileUtil.file(rel));
+			FileUtil.del(new File(rel));
+		}
+	}
+
+	/** Switches the service to a relative home "<rel>/" made of fresh, empty fixed directories. */
+	private void useRelativeHome() {
+		rel = "e602rel-" + RandomUtil.randomString(8);
+		for (String dir : new String[] { "cert", ".acme.sh", "importCert", "password", "temp" }) {
+			FileUtil.mkdir(FileUtil.file(rel + "/" + dir));
+		}
+		service.homeConfig.home = rel + "/";
+	}
+
+	private static String readRel(String relative) {
+		return FileUtil.readString(FileUtil.file(relative), StandardCharsets.UTF_8);
 	}
 
 	private AsycPack serverPack(Server... servers) {
@@ -278,6 +302,74 @@ class ConfServiceAsycPackFileTest {
 				() -> service.setAsycPack(passwordPack(password("../x", null, "secret"))));
 		assertEquals("passwordList", passwordError.getSegment());
 		assertFalse(sql.deleted.contains(Password.class));
+	}
+
+	@Test
+	void relativeHomeInsidePemKeepsPath() {
+		useRelativeHome();
+		service.setAsycPack(serverPack(server("1001", rel + "/cert/a.pem", "x", null, null)));
+
+		assertEquals("x", readRel(rel + "/cert/a.pem"));
+		assertEquals(rel + "/cert/a.pem", inserted(0).getPem());
+		assertFalse(FileUtil.file(rel + "/importCert/1001.pem").exists());
+	}
+
+	@Test
+	void relativeHomeOutsidePemIsRelocated() {
+		useRelativeHome();
+		String outPem = out + "/e602.pem";
+		service.setAsycPack(serverPack(server("1001", outPem, "PEM", null, null)));
+
+		assertEquals("PEM", readRel(rel + "/importCert/1001.pem"));
+		assertFalse(Files.exists(Path.of(outPem)));
+		assertEquals(rel + "/importCert/1001.pem", inserted(0).getPem());
+	}
+
+	@Test
+	void relativeHomeTraversalPemIsRelocated() {
+		useRelativeHome();
+		service.setAsycPack(serverPack(server("1001", rel + "/cert/../a.pem", "PEM", null, null)));
+
+		assertEquals("PEM", readRel(rel + "/importCert/1001.pem"));
+		assertFalse(FileUtil.file(rel + "/a.pem").exists());
+		assertEquals(rel + "/importCert/1001.pem", inserted(0).getPem());
+	}
+
+	@Test
+	void relativeHomePasswordIsWrittenAndRecorded() {
+		useRelativeHome();
+		service.setAsycPack(passwordPack(password("u1", null, "u1:abc")));
+
+		assertEquals("u1:abc", readRel(rel + "/password/u1"));
+		assertEquals(rel + "/password/u1", ((Password) sql.inserted.get(0)).getPath());
+	}
+
+	@Test
+	void relativeHomePasswordSymlinkIsRejected() throws IOException {
+		useRelativeHome();
+		Path target = Files.writeString(out.resolve("t"), "old");
+		createLink(FileUtil.file(rel + "/password/u1").toPath(), target);
+
+		AsycPackWriteException error = assertThrows(AsycPackWriteException.class,
+				() -> service.setAsycPack(passwordPack(password("u1", null, "u1:abc"))));
+
+		assertEquals("passwordList", error.getSegment());
+		assertEquals("old", read(target));
+	}
+
+	@Test
+	void relativeHomeRelocationTargetSymlinkIsSwallowed() throws IOException {
+		useRelativeHome();
+		Path target = Files.writeString(out.resolve("t.pem"), "old");
+		Path link = FileUtil.file(rel + "/importCert/1001.pem").toPath();
+		createLink(link, target);
+
+		assertDoesNotThrow(() -> service.setAsycPack(serverPack(server("1001", out + "/x.pem", "PEM", null, null))));
+
+		assertEquals("old", read(target));
+		assertTrue(Files.isSymbolicLink(link));
+		assertEquals(rel + "/importCert/1001.pem", inserted(0).getPem());
+		assertFalse(new File(rel).exists());
 	}
 
 	private static String zipBase64(String entryName) throws IOException {

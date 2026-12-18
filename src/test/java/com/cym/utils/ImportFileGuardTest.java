@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,9 @@ import com.cym.ext.AsycPack;
 import com.cym.model.Password;
 import com.cym.model.Server;
 
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.RandomUtil;
+
 class ImportFileGuardTest {
 	@TempDir
 	Path tmp;
@@ -27,12 +31,20 @@ class ImportFileGuardTest {
 	Path outside;
 
 	String home;
+	String rel;
 
 	@BeforeEach
 	void setUp() throws IOException {
+		rel = "e602rel-" + RandomUtil.randomString(8);
 		home = tmp.toString().replace('\\', '/') + "/";
 		Files.createDirectories(tmp.resolve("cert"));
 		Files.createDirectories(tmp.resolve("password"));
+	}
+
+	@AfterEach
+	void deleteRelativeHome() {
+		FileUtil.del(FileUtil.file(rel));
+		FileUtil.del(new java.io.File(rel));
 	}
 
 	private boolean inside(String path) {
@@ -94,6 +106,65 @@ class ImportFileGuardTest {
 		Path link = tmp.resolve(".acme.sh");
 		assumeSymlink(link, real);
 		assertTrue(inside(home + ".acme.sh/a.pem"));
+	}
+
+	private boolean insideRel(String relHome, String path) {
+		return ImportFileGuard.insideTarget(relHome, path, ImportFileGuard.CERT_DIRS) != null;
+	}
+
+	private void mkRel(String sub) {
+		FileUtil.mkdir(FileUtil.file(rel + "/" + sub));
+	}
+
+	@Test
+	void relativeHomeInside() {
+		mkRel("cert");
+		String relHome = rel + "/";
+		Path expected = FileUtil.file(rel + "/cert/a.pem").toPath().toAbsolutePath().normalize();
+		for (String path : new String[] { rel + "/cert/a.pem", "./" + rel + "/cert/a.pem", FileUtil.file(rel + "/cert/a.pem").getAbsolutePath() }) {
+			assertEquals(expected, ImportFileGuard.insideTarget(relHome, path, ImportFileGuard.CERT_DIRS), path);
+		}
+	}
+
+	@Test
+	void relativeHomeOutside() {
+		mkRel("cert");
+		String relHome = rel + "/";
+		for (String path : new String[] { rel + "/cert/../a.pem", rel + "/cert2/a.pem", "../x.pem", "x.pem" }) {
+			assertFalse(insideRel(relHome, path), path);
+		}
+	}
+
+	@Test
+	void relativeHomeSymlinkIsOutside() throws IOException {
+		mkRel("cert");
+		Path target = Files.writeString(outside.resolve("t.pem"), "old");
+		assumeSymlink(FileUtil.file(rel + "/cert/l.pem").toPath(), target);
+		assertFalse(insideRel(rel + "/", rel + "/cert/l.pem"));
+	}
+
+	@Test
+	void relativeHomeCheck() throws IOException {
+		mkRel("cert");
+		mkRel("password");
+		String relHome = rel + "/";
+		assertNull(ImportFileGuard.check(relHome, pack(List.of(server("../1", rel + "/cert/a.pem", "PEM", null, null)), null)));
+		Path target = Files.writeString(outside.resolve("t"), "old");
+		assumeSymlink(FileUtil.file(rel + "/password/u1").toPath(), target);
+		UpstreamPackValidator.Rejection r = ImportFileGuard.check(relHome, pack(null, List.of(password("u1", "u1:abc"))));
+		assertNotNull(r);
+		assertEquals("passwordList", r.list());
+		assertEquals(1, r.index());
+		assertEquals("name", r.field());
+		assertEquals("old", Files.readString(target));
+	}
+
+	@Test
+	void dotSlashRelativeHome() {
+		mkRel("cert");
+		String relHome = "./" + rel + "/";
+		assertTrue(insideRel(relHome, "./" + rel + "/cert/a.pem"));
+		assertTrue(insideRel(relHome, rel + "/cert/a.pem"));
 	}
 
 	private void assumeSymlink(Path link, Path target) throws IOException {

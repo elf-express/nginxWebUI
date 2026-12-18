@@ -6,7 +6,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -2077,7 +2076,7 @@ public class ConfService {
 			throw new IllegalArgumentException("serverList item " + row + " rejected");
 		}
 		String relocated = homeConfig.home + ImportFileGuard.IMPORT_CERT_DIR + server.getId() + (pem ? ".pem" : ".key");
-		return new CertPlan(Paths.get(relocated).toAbsolutePath().normalize(), relocated);
+		return new CertPlan(ImportFileGuard.resolve(relocated), relocated);
 	}
 
 	private void writeCertFile(Path target, String content) throws IOException {
@@ -2171,14 +2170,19 @@ public class ConfService {
 
 			segment = "passwordList";
 			if (asycPack.getPasswordList() != null) {
-				// Paths are recomputed from the name before the table is emptied
+				// Paths are recomputed from the name before the table is emptied; each is resolved once and used for check and write
+				Map<Password, Path> passwordTargets = new IdentityHashMap<>();
 				int passwordRow = 0;
 				for (Password password : asycPack.getPasswordList()) {
 					passwordRow++;
-					if (!ImportFileGuard.validPasswordName(password.getName())
-							|| (StrUtil.isNotEmpty(password.getPathStr()) && ImportFileGuard.passwordTargetIsSymlink(homeConfig.home, password.getName()))) {
+					if (!ImportFileGuard.validPasswordName(password.getName())) {
 						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
 					}
+					Path target = ImportFileGuard.passwordTarget(homeConfig.home, password.getName());
+					if (StrUtil.isNotEmpty(password.getPathStr()) && Files.isSymbolicLink(target)) {
+						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
+					}
+					passwordTargets.put(password, target);
 				}
 				for (Password password : asycPack.getPasswordList()) {
 					password.setPath(homeConfig.home + ImportFileGuard.PASSWORD_DIR + password.getName());
@@ -2188,7 +2192,7 @@ public class ConfService {
 
 				for (Password password : asycPack.getPasswordList()) {
 					if (StrUtil.isNotEmpty(password.getPathStr())) {
-						FileUtil.writeString(password.getPathStr(), password.getPath(), StandardCharsets.UTF_8);
+						FileUtil.writeString(password.getPathStr(), passwordTargets.get(password).toFile(), StandardCharsets.UTF_8);
 					}
 				}
 			}

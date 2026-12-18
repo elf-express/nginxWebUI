@@ -11,6 +11,7 @@ import com.cym.ext.AsycPack;
 import com.cym.model.Password;
 import com.cym.model.Server;
 
+import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 
 /**
@@ -29,6 +30,20 @@ public final class ImportFileGuard {
 	private ImportFileGuard() {
 	}
 
+	/**
+	 * Absolute normalized path of a path string, resolved the way the rest of the program reads and writes it (hutool).
+	 * Absolute paths are used as they are; a relative path is resolved by hutool (working directory, or the class path root when it is a directory).
+	 * Callers rule out null and empty strings first; an InvalidPathException is not caught here.
+	 */
+	public static Path resolve(String path) {
+		String unified = path.replace('\\', '/');
+		Path plain = Paths.get(unified);
+		if (plain.isAbsolute()) {
+			return plain.normalize();
+		}
+		return Paths.get(FileUtil.getAbsolutePath(unified)).toAbsolutePath().normalize();
+	}
+
 	/** Normalized absolute target when it lies inside one of the fixed dirs, otherwise null. */
 	public static Path insideTarget(String home, String path, List<String> dirs) {
 		if (StrUtil.isEmpty(path) || home == null || dirs == null) {
@@ -38,13 +53,9 @@ public final class ImportFileGuard {
 			return null;
 		}
 		try {
-			Path target = Paths.get(path.replace('\\', '/'));
-			if (!target.isAbsolute()) {
-				return null;
-			}
-			target = target.normalize();
+			Path target = resolve(path);
 			for (String dir : dirs) {
-				Path fixed = Paths.get(home + dir).toAbsolutePath().normalize();
+				Path fixed = resolve(home + dir);
 				if (!target.startsWith(fixed) || target.equals(fixed)) {
 					continue;
 				}
@@ -88,9 +99,14 @@ public final class ImportFileGuard {
 		return name.replaceAll("[\\s?<>|\"#&;'`]", "").equals(name);
 	}
 
+	/** Where the password file of this name is read and written; check and write must use this same path. */
+	public static Path passwordTarget(String home, String name) {
+		return resolve(home + PASSWORD_DIR + name);
+	}
+
 	public static boolean passwordTargetIsSymlink(String home, String name) {
 		try {
-			return Files.isSymbolicLink(Paths.get(home + PASSWORD_DIR + name));
+			return Files.isSymbolicLink(passwordTarget(home, name));
 		} catch (InvalidPathException e) {
 			return false;
 		}
