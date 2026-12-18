@@ -40,7 +40,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/crowdsecguard", "/adminpage/denyallow", "/adminpage/export", "/adminpage/http",
 			"/adminpage/log", "/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog",
 			"/adminpage/operatelog/pagedata",
-			"/adminpage/password", "/adminpage/protectioncert", "/adminpage/remote", "/adminpage/server", "/adminpage/server/pagedata",
+			"/adminpage/password", "/adminpage/protectioncert", "/adminpage/protectioncert/pagedata", "/adminpage/protectioncert/certpage", "/adminpage/remote", "/adminpage/server", "/adminpage/server/pagedata",
 			"/adminpage/siteresource", "/adminpage/siteresource/pagedata", "/adminpage/sso", "/adminpage/sso/pagedata", "/adminpage/stream", "/adminpage/stream/pagedata", "/adminpage/template",
 			"/adminpage/template/pagedata",
 			"/adminpage/upstream", "/adminpage/upstream/pagedata", "/adminpage/www",
