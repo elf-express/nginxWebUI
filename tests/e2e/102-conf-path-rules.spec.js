@@ -303,3 +303,48 @@ test('startup logs one warning per unusable stored path', async ({ browser }) =>
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+const SUPPORT_FILES = ['koi-utf', 'koi-win', 'mime.types', 'scgi_params', 'uwsgi_params', 'win-utf', 'fastcgi.conf', 'fastcgi_params'];
+
+test('replace keeps existing support files', async () => {
+  const site = path.join(E634, 'site');
+  const mainConf = writeFile(path.join(site, 'nginx.conf'), 'events {}\n', 0o644);
+  writeFile(path.join(site, 'fastcgi.conf'), '# mine', 0o644);
+  try {
+    expect((await post(root, 'conf/saveCmd', { nginxPath: mainConf })).obj.nginxPath).toBe(mainConf);
+    for (let i = 0; i < 2; i++) {
+      expect((await post(root, 'conf/replace', { json })).success).toBe(true);
+    }
+    expect(fs.readFileSync(path.join(site, 'fastcgi.conf'), 'utf8')).toBe('# mine');
+    expect(fs.existsSync(path.join(site, 'mime.types'))).toBe(true);
+    expect((await post(root, 'conf/checkDetail', { json })).success).toBe(true);
+    for (const name of SUPPORT_FILES) {
+      expect(fs.existsSync(path.join(TEST_DATA_DIR, 'temp', name)), name).toBe(true);
+    }
+  } finally {
+    await restorePaths();
+  }
+});
+
+test('startup creates only missing support files', async () => {
+  test.setTimeout(120000);
+  const home = fs.mkdtempSync(path.join(TEST_DATA_DIR, 'e634-home-'));
+  const logFile = path.join(E634, 'second-instance-support.log');
+  try {
+    fs.writeFileSync(path.join(home, 'mime.types'), '# mine');
+    const instance = await startSecondInstance(home, logFile);
+    try {
+      expect(fs.readFileSync(path.join(home, 'mime.types'), 'utf8')).toBe('# mine');
+      for (const name of SUPPORT_FILES) {
+        expect(fs.existsSync(path.join(home, name)), name).toBe(true);
+      }
+    } finally {
+      await instance.stop();
+    }
+    for (const name of SUPPORT_FILES) {
+      expect(fs.existsSync(path.join(TEST_DATA_DIR, name)), name).toBe(true);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

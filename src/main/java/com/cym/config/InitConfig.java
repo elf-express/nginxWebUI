@@ -44,6 +44,7 @@ import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ConfSupportFiles;
 import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
@@ -396,11 +397,8 @@ public class InitConfig {
 		}
 
 		// 释放基础nginx配置文件
-		if (!FileUtil.exist(homeConfig.home + "fastcgi.conf")) {
-			ClassPathResource resource = new ClassPathResource("conf.zip");
-			InputStream inputStream = resource.getStream();
-			ZipUtil.unzip(inputStream, new File(homeConfig.home), CharsetUtil.defaultCharset());
-		}
+		// E-634：8 个周边文件只补缺，不覆写使用者改过的
+		ConfSupportFiles.writeMissing(new File(homeConfig.home));
 		if (!FileUtil.exist(homeConfig.home + "nginx.conf")) {
 			ClassPathResource resource = new ClassPathResource("nginx.conf");
 			InputStream inputStream = resource.getStream();
