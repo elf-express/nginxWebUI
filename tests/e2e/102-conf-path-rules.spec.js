@@ -1,8 +1,10 @@
+const { spawn } = require('node:child_process');
+const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, newSessionAs } = require('./helpers');
+const { JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, csrfPost, login, loginAs, newSessionAs, pageRecords } = require('./helpers');
 
 // E-634：設定檔只收 .conf 結尾且不在校驗暫存目錄內；執行檔須可執行且不在上傳與暫存目錄
 test.describe.configure({ mode: 'serial' });
@@ -172,5 +174,130 @@ test('invalid path message explains the new rules', async () => {
     await page.close();
     if (originalLang) await post(root, 'login/changeLang', { lang: originalLang });
     await restorePaths();
+  }
+});
+
+// 另起一個獨立實例（Task 3 會重用）：home 由呼叫端建立與清除，stdout 寫到 logFile。
+// 回傳 { baseURL, stop }；啟動失敗時自己停掉子程序再丟錯。
+async function startSecondInstance(home, logFile) {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const jdk = (name) => (process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', name) : name);
+  const fd = fs.openSync(logFile, 'a');
+  const app = spawn(jdk('java'), [
+    '-Dfile.encoding=UTF-8', `-Dgeoip.dir=${home}/geoip/`, '-jar', JAR_PATH,
+    '--server.host=127.0.0.1', `--server.port=${port}`, `--project.home=${home}/`,
+    `--init.admin=${TEST_ADMIN}`, `--init.pass=${TEST_PASS}`, `--project.testCaptcha=${TEST_CAPTCHA}`,
+    '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipKillSelf=true',
+  ], { stdio: ['ignore', fd, fd], cwd: home });
+  fs.closeSync(fd);
+  const stop = async () => {
+    if (app.exitCode === null && !app.signalCode) {
+      const exited = new Promise((resolve) => app.once('exit', resolve));
+      app.kill();
+      await exited;
+    }
+  };
+  try {
+    let ready = false;
+    for (let i = 0; i < 240 && !ready; i++) {
+      if (app.exitCode !== null || app.signalCode) throw new Error('second instance exited early');
+      try {
+        ready = (await fetch(`http://127.0.0.1:${port}/adminPage/login`)).ok;
+      } catch { /* 尚未可連線 */ }
+      if (!ready) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (!ready) throw new Error('second instance did not start in time');
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { baseURL: `http://127.0.0.1:${port}`, stop };
+}
+
+test('stored path that fails the rules is not used', async () => {
+  test.skip(process.platform === 'win32', 'symlinks');
+  const dir = path.join(E634, 'stored');
+  const real = writeFile(path.join(dir, 'real.conf'), 'events {}\n', 0o644);
+  const stored = path.join(dir, 'stored.conf');
+  try {
+    fs.symlinkSync(real, stored);
+    expect((await post(root, 'monitor/addNginxGiudeOver', { nginxDir: '', nginxExe: 'nginx' })).success).toBe(true);
+    expect((await post(root, 'conf/saveCmd', { nginxPath: stored })).obj.nginxPath).toBe(stored);
+    expect((await post(root, 'conf/replace', { json })).success).toBe(true);
+    const backupId = (await pageRecords(root, '/adminPage/bak', 1))[0].id;
+    expect(backupId).toBeTruthy();
+    const realBefore = fs.readFileSync(real, 'utf8');
+
+    expect((await post(root, 'conf/checkDetail', { json })).success).toBe(true);
+    const tempConf = path.join(TEST_DATA_DIR, 'temp', 'nginx.conf');
+    expect(fs.existsSync(tempConf)).toBe(true);
+    const tempBefore = fs.readFileSync(tempConf, 'utf8');
+    fs.rmSync(stored);
+    fs.symlinkSync(tempConf, stored);
+
+    expect((await readPaths()).nginxPath).toBe(stored);
+    for (const [route, form] of [['conf/loadOrg', { nginxPath: stored }], ['conf/replace', { json }],
+      ['bak/replace', { id: backupId }], ['conf/reload', {}]]) {
+      const result = await post(root, route, form);
+      expect(result.success, route).toBe(false);
+      expect(result.msg, route).toBe(messages['confStr.nginxPathInvalid']);
+    }
+    const content = await apiPost(root, '/adminPage/remote/readContent');
+    expect(await content.text()).toBe(messages['remoteStr.noFile']);
+    expect(fs.readFileSync(real, 'utf8')).toBe(realBefore);
+    expect(fs.readFileSync(tempConf, 'utf8')).toBe(tempBefore);
+    expect((await readPaths()).nginxPath).toBe(stored);
+    expect((await post(root, 'conf/checkDetail', { json })).success).toBe(true);
+  } finally {
+    await restorePaths();
+  }
+});
+
+test('startup logs one warning per unusable stored path', async ({ browser }) => {
+  test.setTimeout(120000);
+  const home = fs.mkdtempSync(path.join(TEST_DATA_DIR, 'e634-home-'));
+  const logFile = path.join(E634, 'second-instance.log');
+  const siteConf = path.join(home, 'site.conf');
+  const lines = () => fs.readFileSync(logFile, 'utf8').split('\n').filter((line) => line.includes('does not pass the nginx path rules'));
+  const withPage = async (baseURL, use) => {
+    const page = await browser.newPage({ baseURL });
+    try {
+      await login(page);
+      return await use(page);
+    } finally {
+      await page.close();
+    }
+  };
+  try {
+    let first = await startSecondInstance(home, logFile);
+    try {
+      expect(lines()).toEqual([]);
+      await withPage(first.baseURL, async (page) => {
+        fs.writeFileSync(siteConf, 'events {}\n');
+        const saved = await (await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxPath: siteConf } })).json();
+        expect(saved.obj.nginxPath).toBe(siteConf);
+      });
+    } finally {
+      await first.stop();
+    }
+    fs.rmSync(siteConf);
+    fs.writeFileSync(logFile, '');
+    const second = await startSecondInstance(home, logFile);
+    try {
+      const warned = lines().filter((line) => line.includes('nginxPath does not pass the nginx path rules'));
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).not.toContain('site.conf');
+      await withPage(second.baseURL, async (page) => {
+        const response = await (await page.request.get('/adminPage/conf/pageData')).json();
+        expect(response.obj.nginxPath).toBe(siteConf);
+      });
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   }
 });

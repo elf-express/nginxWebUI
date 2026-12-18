@@ -81,17 +81,14 @@ public class ConfController extends BaseController {
 			return modelAndView;
 		}
 
-		// 获取并过滤数据库中的路径
+		// 获取并过滤数据库中的路径（只用於顯示，不寫回設定）
 		String nginxPath = ToolUtils.handleConf(settingService.get("nginxPath"));
-		settingService.set("nginxPath", nginxPath);
 		modelAndView.put("nginxPath", nginxPath);
 
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		settingService.set("nginxExe", nginxExe);
 		modelAndView.put("nginxExe", nginxExe);
 
 		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-		settingService.set("nginxDir", nginxDir);
 		modelAndView.put("nginxDir", nginxDir);
 
 		String decompose = settingService.get("decompose");
@@ -564,6 +561,9 @@ public class ConfController extends BaseController {
 		ConfExt confExt = confService.buildConf(StrUtil.isNotEmpty(decompose) && decompose.equals("true"), false);
 
 		if (StrUtil.isNotEmpty(nginxPath) && FileUtil.exist(nginxPath) && FileUtil.isFile(nginxPath)) {
+			if (NginxPathGuard.check(Kind.CONF, nginxPath).isEmpty()) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 			String orgStr = FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 			confExt.setConf(orgStr);
 

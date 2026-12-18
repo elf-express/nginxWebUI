@@ -115,6 +115,18 @@ public class InitConfig {
 				List.of(FileUtil.getTmpDir().toPath(), uploadTicketService.tmpRoot().toPath(), Path.of(homeConfig.home, "cert")));
 	}
 
+	/** 已存的路徑設定過不了規則時記一行（只印鍵名），不改值；之後各處也不會使用它 */
+	void warnUnusablePaths() {
+		String[] keys = { "nginxPath", "nginxExe", "nginxDir" };
+		Kind[] kinds = { Kind.CONF, Kind.EXE, Kind.DIR };
+		for (int i = 0; i < keys.length; i++) {
+			String value = settingService.get(keys[i]);
+			if (StrUtil.isNotEmpty(value) && NginxPathGuard.check(kinds[i], value).isEmpty()) {
+				logger.warn("{} does not pass the nginx path rules, it will not be used", keys[i]);
+			}
+		}
+	}
+
 	@Init
 	public void start() throws Throwable {
 		configurePathGuard();
@@ -403,6 +415,7 @@ public class InitConfig {
 			// 设置nginx.conf路径
 			settingService.set("nginxPath", nginxPath);
 		}
+		warnUnusablePaths();
 
 		// 释放acme全新包
 		String acmeShDir = homeConfig.home + ".acme.sh" + File.separator;

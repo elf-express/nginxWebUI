@@ -40,6 +40,8 @@ import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MonitorSettingCheck;
+import com.cym.utils.NginxPathGuard;
+import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
@@ -890,9 +892,9 @@ public class RemoteController extends BaseController {
 	@Mapping("readContent")
 	public String readContent() {
 
-		String nginxPath = settingService.get("nginxPath");
+		String nginxPath = NginxPathGuard.check(Kind.CONF, settingService.get("nginxPath")).orElse(null);
 
-		if (FileUtil.exist(nginxPath)) {
+		if (nginxPath != null && FileUtil.exist(nginxPath)) {
 			return FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 		} else {
 			return m.get("remoteStr.noFile");

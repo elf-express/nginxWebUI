@@ -57,9 +57,9 @@ class ConfControllerIndexTest {
         assertEquals("/tmp/conf};/nginx.conf", settings.get("nginxPath"));
     }
 
-    @Test void legacyWritesHandledValues() {
+    @Test void legacyShowsHandledValuesWithoutWriting() {
         settings.values.put("nginxPath", "/tmp/conf};/nginx.conf");
-        view("1");
-        assertEquals("/tmp/conf  }/nginx.conf", settings.get("nginxPath"));
+        assertEquals("/tmp/conf  }/nginx.conf", controller.index(new ModelAndView(), "1").model().get("nginxPath"));
+        assertEquals("/tmp/conf};/nginx.conf", settings.get("nginxPath"));
     }
 }
