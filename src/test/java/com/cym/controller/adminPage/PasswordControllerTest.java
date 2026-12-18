@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import com.cym.config.HomeConfig;
 import com.cym.controller.api.PasswordApiController;
@@ -25,6 +26,10 @@ import com.cym.testsupport.LogCapture;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.ReflectUtil;
@@ -320,6 +325,40 @@ class PasswordControllerTest {
 			assertTrue(log.messages().get(0).contains(password.getId()));
 			assertFalse(log.messages().get(0).contains(password.getPath()));
 			assertFalse(log.messages().get(0).contains(target.toString()));
+		}
+	}
+
+	@Test
+	void keptFilesAreLoggedAsWarnings() throws IOException {
+		Path keep = outsideFile();
+		Password edited = new Password();
+		edited.setId(record("u1", keep).getId());
+		edited.setName("u2");
+		edited.setPass("pw");
+		Password in = record("u3", insideFile("u3"));
+		Password out = record("u4", keep);
+
+		// LogCapture only exposes messages, the level is needed here
+		Logger logger = (Logger) LoggerFactory.getLogger(PasswordController.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try {
+			assertTrue(controller.addOver(edited).isSuccess());
+			assertEquals(1, appender.list.size());
+			assertEquals(Level.WARN, appender.list.get(0).getLevel());
+			assertTrue(appender.list.get(0).getFormattedMessage().contains(edited.getId()));
+
+			appender.list.clear();
+			assertTrue(controller.del(in.getId() + "," + out.getId()).isSuccess());
+			assertEquals(1, appender.list.size());
+			assertEquals(Level.WARN, appender.list.get(0).getLevel());
+			String message = appender.list.get(0).getFormattedMessage();
+			assertTrue(message.contains(out.getId()));
+			assertFalse(message.contains(in.getId()));
+		} finally {
+			logger.detachAppender(appender);
+			appender.stop();
 		}
 	}
 }

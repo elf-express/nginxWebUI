@@ -118,7 +118,8 @@ class ImportFileGuardTest {
 
 		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/../x", dirs));
 		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/", dirs));
-		assumeSymlink(tmp.resolve("password/l"), Files.writeString(outside.resolve("t"), "old"));
+		Path target = Files.writeString(outside.resolve("t"), "old");
+		assumeSymlink(tmp.resolve("password/l"), target);
 		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/l", dirs));
 	}
 
