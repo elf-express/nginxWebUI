@@ -14,9 +14,12 @@ import com.cym.service.ServerService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.cym.utils.ConfValueUtils;
 import com.cym.utils.ListenPortRule;
+import com.cym.utils.ServerInputValidator;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
+import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.util.StrUtil;
 
@@ -105,6 +108,22 @@ public class ServerApiController extends BaseController {
 			return renderError(m.get("serverStr.listenInvalid"));
 		}
 
+		// E-628：只檢查這次送來的欄位（沒送的是 null）；轉址埠的主機段用合併後的旗標判斷
+		Server merged = new Server();
+		merged.setProxyType(proxyType);
+		merged.setSsl(ssl);
+		merged.setRewrite(rewrite);
+		String invalidField = ServerInputValidator.firstInvalidServerField(server, ServerInputValidator.rewriteActive(merged));
+		if (invalidField != null) {
+			return renderError(m.get("serverStr.invalidField") + " " + invalidField);
+		}
+		if (server.getServerName() != null) {
+			server.setServerName(ConfValueUtils.normalizeServerName(server.getServerName()));
+		}
+		if (server.getDescr() != null) {
+			server.setDescr(UpstreamInputValidator.normalizeDescr(server.getDescr()));
+		}
+
 		if (StrUtil.isEmpty(server.getId())) {
 			server.setSeq(SnowFlakeUtils.getId());
 		}
@@ -154,6 +173,17 @@ public class ServerApiController extends BaseController {
 		}
 		if (StrUtil.isEmpty(location.getPath())) {
 			return renderError("path" + m.get("apiStr.notFill"));
+		}
+		// E-628：server 要存在，欄位依同一套規則檢查；這個入口不清 id
+		if (sqlHelper.findById(location.getServerId(), Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
+		String invalidField = ServerInputValidator.firstInvalidLocationField(location, true);
+		if (invalidField != null) {
+			return renderError(m.get("serverStr.invalidField") + " " + invalidField);
+		}
+		if (location.getDescr() != null) {
+			location.setDescr(UpstreamInputValidator.normalizeDescr(location.getDescr()));
 		}
 		sqlHelper.insertOrUpdate(location);
 		return renderSuccess(location);

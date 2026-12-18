@@ -421,9 +421,14 @@ public class ServerController extends BaseController {
 
 	@Mapping("editDescr")
 	public JsonResult editDescr(String id, String descr) {
+		// E-628：descr 逐行寫成 nginx.conf 的註解，先正規化換行再檢查
+		String normalized = UpstreamInputValidator.normalizeDescr(descr);
+		if (!ServerInputValidator.isValidServerDescr(normalized)) {
+			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
 		Server server = new Server();
 		server.setId(id);
-		server.setDescr(descr);
+		server.setDescr(normalized);
 		sqlHelper.updateById(server);
 
 		return renderSuccess();
@@ -449,9 +454,13 @@ public class ServerController extends BaseController {
 
 	@Mapping("setLocationDescr")
 	public JsonResult setLocationDescr(String id, String descr) {
+		String normalized = UpstreamInputValidator.normalizeDescr(descr);
+		if (!ServerInputValidator.isValidServerDescr(normalized)) {
+			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
 		Location location = new Location();
 		location.setId(id);
-		location.setDescr(descr);
+		location.setDescr(normalized);
 		sqlHelper.updateById(location);
 
 		return renderSuccess();
