@@ -202,11 +202,13 @@ async function startSecondInstance(home, logFile) {
   };
   try {
     let ready = false;
-    for (let i = 0; i < 240 && !ready; i++) {
+    // 總期限 30 秒：一次測試最多啟動兩次，加總要遠小於測試逾時（120 秒）；fetch 自己也要有逾時
+    const deadline = Date.now() + 30000;
+    while (!ready && Date.now() < deadline) {
       if (app.exitCode !== null || app.signalCode) throw new Error('second instance exited early');
       try {
-        ready = (await fetch(`http://127.0.0.1:${port}/adminPage/login`)).ok;
-      } catch { /* 尚未可連線 */ }
+        ready = (await fetch(`http://127.0.0.1:${port}/adminPage/login`, { signal: AbortSignal.timeout(2000) })).ok;
+      } catch { /* 尚未可連線或逾時 */ }
       if (!ready) await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (!ready) throw new Error('second instance did not start in time');
@@ -245,7 +247,7 @@ test('stored path that fails the rules is not used', async () => {
       expect(result.success, route).toBe(false);
       expect(result.msg, route).toBe(messages['confStr.nginxPathInvalid']);
     }
-    const content = await apiPost(root, '/adminPage/remote/readContent');
+    const content = await root.get('/adminPage/remote/readContent');
     expect(await content.text()).toBe(messages['remoteStr.noFile']);
     expect(fs.readFileSync(real, 'utf8')).toBe(realBefore);
     expect(fs.readFileSync(tempConf, 'utf8')).toBe(tempBefore);
