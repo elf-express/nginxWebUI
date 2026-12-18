@@ -647,12 +647,75 @@ class AppFilterTest {
 	}
 
 	@Test
-	void showAdminParamIsStillPassedToTheMenu() throws Throwable {
+	void showAdminParamIgnoredWithoutCreditKey() throws Throwable {
 		Admin restricted = storedAdmin("limited", 1);
 		FakeContext ctx = loggedIn(ADMIN_PAGE, restricted).param("showAdmin", "true");
 
 		run(ctx);
+		assertNotEquals("true", ctx.attr("showAdmin"));
+	}
+
+	@Test
+	void showAdminParamUsedWithValidCreditKey() throws Throwable {
+		String key = creditService.make("1");
+		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true");
+
+		run(ctx);
 		assertEquals("true", ctx.attr("showAdmin"));
+	}
+
+	@Test
+	void shellBootstrapStaysLocalInRemoteMode() throws Throwable {
+		Admin root = storedAdmin("root-shell-bootstrap", 0);
+		try (TestNode node = new TestNode()) {
+			for (String path : new String[] { "/adminPage/shell/bootstrap", "/adminPage/Shell/Bootstrap/" }) {
+				FakeContext ctx = loggedIn(path, root).method("GET").session("localType", "remote")
+						.session("remote", node.remote);
+				assertEquals(1, run(ctx), path);
+				assertNull(ctx.redirectUrl(), path);
+			}
+			FakeContext ctx = loggedIn("/adminPage/shell/bootstrap;x=1", root).session("localType", "remote")
+					.session("remote", node.remote);
+			assertEquals(1, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void shellBootstrapRequiresLogin() throws Throwable {
+		assertRedirectedToLogin(new FakeContext("/adminPage/shell/bootstrap").method("GET"));
+	}
+
+	@Test
+	void logoReadableByRestrictedAdmin() throws Throwable {
+		Admin restricted = storedAdmin("limited-logo", 1);
+		FakeContext ctx = loggedIn("/adminPage/admin/logo", restricted).method("GET");
+		assertEquals(1, run(ctx));
+		assertEquals("", ctx.outputText());
+
+		FakeContext upload = loggedIn("/adminPage/admin/uploadLogo", restricted);
+		assertEquals(0, run(upload));
+		assertNotPermission(upload);
+	}
+
+	@Test
+	void logoExemptionIsExactPathAndReadOnly() throws Throwable {
+		assertTrue(AppFilter.isPublicLogoRead("GET", "/adminpage/admin/logo"));
+		assertTrue(AppFilter.isPublicLogoRead("HEAD", "/adminpage/admin/logo"));
+		assertTrue(AppFilter.isPublicLogoRead("GET", "/adminPage/Admin/Logo/"));
+		assertFalse(AppFilter.isPublicLogoRead("POST", "/adminpage/admin/logo"));
+		for (String path : new String[] { "/adminpage/admin/logox", "/adminpage/admin/logo/x",
+				"/adminpage/admin/logo;x=1", "/adminpage/admin/logo/../del" }) {
+			assertFalse(AppFilter.isPublicLogoRead("GET", path), path);
+		}
+
+		Admin restricted = storedAdmin("limited-logo-path", 1);
+		// 變形路徑不在 GET 白名單，CSRF 檢查先擋下（405）；不論哪一道擋，handler 都不能被呼叫
+		FakeContext ctx = loggedIn("/adminPage/admin/logo/../del", restricted).method("GET");
+		assertEquals(0, run(ctx));
+		assertTrue(ctx.getHandled());
+		assertEquals(405, ctx.status());
 	}
 
 	@Test

@@ -218,7 +218,7 @@ public class AppFilter implements Filter {
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
 		// 請求參數 showAdmin 只給選單顯示用（frontInterceptor），不參與授權。
-		if (requiresSuperAdmin(path)) {
+		if (requiresSuperAdmin(path) && !isPublicLogoRead(ctx.method(), path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
 			if (admin == null || !Integer.valueOf(0).equals(admin.getType())) {
@@ -237,6 +237,11 @@ public class AppFilter implements Filter {
 
 		chain.doFilter(ctx);
 
+	}
+
+	/** 品牌 logo 的唯讀請求：所有登入帳號都要能載入外框，只放行這一條精確路徑的 GET／HEAD */
+	static boolean isPublicLogoRead(String method, String path) {
+		return AdminCsrfGuard.isSafeMethod(method) && "/adminpage/admin/logo".equals(AdminCsrfGuard.normalize(path));
 	}
 
 	static boolean requiresSuperAdmin(String lowerPath) {
@@ -399,6 +404,8 @@ public class AppFilter implements Filter {
 				&& !"/adminpage/export/pagedata".equals(normalizedPath(ctx.path())) //
 				// 防護與憑證頁的角色旗標只讀本機 session，不轉發
 				&& !"/adminpage/protectioncert/role".equals(normalizedPath(ctx.path())) //
+				// 外框資料取自主控端帳號與 session，不轉發
+				&& !"/adminpage/shell/bootstrap".equals(normalizedPath(ctx.path())) //
 		) {
 			// E-606：匯出／匯入在主控端轉發前先檢查，不能靠遠端節點的 controller 把關。
 			// 不看 isCredit：creditKey 是節點間的憑證，不代表操作者是超管。
@@ -526,7 +533,10 @@ public class AppFilter implements Filter {
 		// 背景/手動更新改 mtime 自動失效重讀，避免每 request 讀整個 mmdb。
 		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
 
-		ctx.attrSet("showAdmin", ctx.param("showAdmin"));
+		// showAdmin 只有節點間轉發（帶有效 creditKey）才採用，一般請求的參數不影響選單
+		if (creditService.check(ctx.param("creditKey"))) {
+			ctx.attrSet("showAdmin", ctx.param("showAdmin"));
+		}
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
