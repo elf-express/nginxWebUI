@@ -592,4 +592,122 @@ test.describe('fake nginx round trip', () => {
     expect(await page.evaluate(() => window.__x)).toBeUndefined();
     expect(errors).toEqual([]);
   });
+
+  test('saveEnable precheck failure writes the rollback back to the database', async ({ page }) => {
+    await login(page);
+    const text = await messages(page);
+    const RB_ID = 'e633rb';
+    const enableOf = () => withDb((db) => db.prepare('SELECT enable FROM http WHERE id = ?').get(RB_ID).enable);
+    let original;
+    await withCleanup(async () => {
+      // 自備一筆已啟用、不屬鎖定群組、非 map 區的資料，直接寫進資料庫
+      withDb((db) => {
+        db.prepare('DELETE FROM http WHERE id = ?').run(RB_ID);
+        const now = String(Date.now());
+        db.prepare('INSERT INTO http(id,name,value,seq,group_name,enable,config_mode,create_time,update_time)'
+          + " VALUES(?,?,?,?,?,'1','legacy',?,?)").run(RB_ID, 'e633-rb', 'v', '900100', 'e633rb', now, now);
+      });
+      original = enableOf();
+      const data = async () => apiOk(await page.request.get('/adminPage/http/pageData'));
+      const statesOf = (d) => Object.fromEntries(d.groups.flatMap((g) => g.items).map((i) => [i.id, i.enable]));
+      const first = await data();
+      const before = statesOf(first);
+      expect(before[RB_ID], '自備的資料要出現在面板資料且為啟用').toBe(true);
+      expect(first.lockedGroups).toContain('base');
+      expect(first.groups.find((g) => g.items.some((i) => i.id === RB_ID)).groupName).not.toMatch(/^(base|realip)$/);
+      // 少送這一筆，後端會把它改成停用；預檢失敗後必須寫回資料庫
+      const checkedIds = Object.keys(before).filter((id) => before[id] && id !== RB_ID).join(',');
+      const body = await (await csrfPost(page, '/adminPage/http/saveEnable', { form: { checkedIds } })).json();
+      expect(body.success).toBe(false);
+      expect(body.msg.startsWith(text['serverStr.httpParamPrecheckFail'])).toBe(true);
+      expect(statesOf(await data())).toEqual(before);
+      expect(enableOf()).toBe(original);
+    }, [
+      () => withDb((db) => {
+        if (original !== undefined) db.prepare('UPDATE http SET enable = ? WHERE id = ?').run(original, RB_ID);
+      }),
+      () => withDb((db) => db.prepare('DELETE FROM http WHERE id = ?').run(RB_ID)),
+    ]);
+  });
+
+  // 舊頁彈窗：攔截端點回後端格式（已跳脫）的內容，確認彈窗顯示還原後的原字元、不執行標籤。
+  const MOCK_OUT = "<span class='blue'>nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;</span><br>";
+  const json = (payload) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) });
+
+  /** 攔截端點並記錄命中次數；回傳的 hits.count 供呼叫端確認真的走到。 */
+  async function mockEndpoint(page, pattern, payload) {
+    const hits = { count: 0 };
+    await page.route(pattern, (route) => {
+      hits.count += 1;
+      return route.fulfill(json(payload));
+    });
+    return hits;
+  }
+
+  async function expectLegacyDecoded(page, errors, { diagnosis }) {
+    const content = page.locator('.layui-layer-dialog .layui-layer-content').filter({ hasText: 'unknown directive' });
+    await expect(content).toContainText(TEXT);
+    const shown = await content.textContent();
+    expect(shown).not.toContain('&lt;');
+    expect(shown).not.toContain('&quot;');
+    await expect(content.locator('img')).toHaveCount(0);
+    if (diagnosis) await expect(content.locator('code').filter({ hasText: /^foo$/ })).toHaveCount(1);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    expect(errors).toEqual([]);
+  }
+
+  test('legacy reload popup shows decoded output and diagnosis', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    const hits = await mockEndpoint(page, '**/adminPage/conf/reload', { success: true, obj: MOCK_OUT });
+    await page.goto('/adminPage/conf?legacy=1');
+    await page.locator('button[onclick="reload()"]').click();
+    await expectLegacyDecoded(page, errors, { diagnosis: true });
+    expect(hits.count).toBe(1);
+  });
+
+  test('legacy run command popup shows decoded output and diagnosis', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    const hits = await mockEndpoint(page, '**/adminPage/conf/runCmd', { success: true, obj: MOCK_OUT });
+    await page.goto('/adminPage/conf?legacy=1');
+    await page.locator('button[onclick="runCmd(\'cmdStart\')"]').click();
+    const submit = page.locator('.layui-layer-page #cmdForm button[onclick="runCmdOver()"]');
+    await submit.waitFor();
+    await submit.click();
+    await expectLegacyDecoded(page, errors, { diagnosis: true });
+    expect(hits.count).toBe(1);
+  });
+
+  test('legacy check fallback popup shows decoded output and diagnosis', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    const detail = await mockEndpoint(page, '**/adminPage/conf/checkDetail', { success: false, msg: 'no checkDetail' });
+    const check = await mockEndpoint(page, '**/adminPage/conf/check', { success: true, obj: MOCK_OUT });
+    await page.goto('/adminPage/conf?legacy=1');
+    await page.locator('button[onclick="check()"]').click();
+    await expectLegacyDecoded(page, errors, { diagnosis: true });
+    expect(detail.count).toBe(1);
+    expect(check.count).toBe(1);
+  });
+
+  test('legacy http param panel failure shows decoded msg', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    const text = await messages(page);
+    const hits = await mockEndpoint(page, '**/adminPage/http/saveEnable', { success: false, msg: 'precheck failed<br>' + MOCK_OUT });
+    await page.goto('/adminPage/http?legacy=1');
+    await page.locator('button[onclick="openHttpParamPanel()"]').click();
+    await page.locator('.layui-layer-page button[onclick="saveHttpParamPanel()"]').click();
+    const mutex = page.locator('.layui-layer-dialog:visible').filter({ hasText: text['serverStr.httpParamMutexWarn'] });
+    const result = page.locator('.layui-layer-dialog .layui-layer-content').filter({ hasText: 'unknown directive' });
+    // 互斥確認框與結果彈窗誰先出現都可以，不用固定時間判斷
+    await mutex.or(result).first().waitFor();
+    if (await mutex.count() > 0) {
+      await mutex.locator('.layui-layer-btn0').click();
+    }
+    await expectLegacyDecoded(page, errors, { diagnosis: false });
+    expect(hits.count).toBe(1);
+  });
 });
