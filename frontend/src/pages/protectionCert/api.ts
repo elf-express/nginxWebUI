@@ -1,5 +1,5 @@
 import { get, post, type Params } from '../../shared/http'
-import type { CertRow, Continent, GeoipDbInfo, GeoRule, Page, PageData } from './types'
+import type { CertRow, Continent, DenyAllowDetail, DenyAllowForm, GeoipDbInfo, GeoRule, Page, PageData } from './types'
 
 const base = '/adminPage/protectionCert'
 
@@ -47,4 +47,18 @@ export async function fetchGeoRule(): Promise<GeoRule | null> {
 
 export function saveGeoRule(p: { id: string; mode: '0' | '1'; countries: string }): Promise<void> {
   return post('/adminPage/geo/addOver', { id: p.id, mode: p.mode, countries: p.countries, enable: 'true' })
+}
+
+export function fetchDenyAllowDetail(id: string): Promise<DenyAllowDetail> {
+  return get('/adminPage/denyAllow/detail', { id })
+}
+
+export function saveDenyAllow(form: DenyAllowForm): Promise<void> {
+  return post('/adminPage/denyAllow/addOver', {
+    id: form.id, type: form.type, ip: form.ip, name: form.name, sourceUrl: form.sourceUrl, fetchTime: form.fetchTime,
+  })
+}
+
+export function deleteDenyAllow(ids: string[]): Promise<void> {
+  return post('/adminPage/denyAllow/del', { id: ids.join(',') })
 }

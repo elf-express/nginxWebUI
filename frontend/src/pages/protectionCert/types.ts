@@ -89,3 +89,24 @@ export interface GeoRule {
   serverId?: string | null
   enable?: boolean | null
 }
+
+export type DenyAllowType = 'deny' | 'allow'
+
+export interface DenyAllowDetail {
+  id: string
+  name: string
+  ip: string | null
+  sourceUrl: string | null
+  fetchTime: string | null
+  type: DenyAllowType | null
+}
+
+export interface DenyAllowForm {
+  id: string
+  type: DenyAllowType
+  /** 以 `\n` 連接 */
+  ip: string
+  name: string
+  sourceUrl: string
+  fetchTime: string
+}

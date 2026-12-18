@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watchEffect } from 'vue'
-import { Table, type TableColumnsType } from 'ant-design-vue'
+import { computed, ref, watchEffect, type DirectiveBinding } from 'vue'
+import { Table, type CheckboxProps, type TableColumnsType } from 'ant-design-vue'
 import { t } from '../i18n'
 
 // 不分頁列表（舊頁一次列出全部的 www、template、stream）
@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   records: unknown[]
   loading?: boolean
   selectable?: boolean
+  selectionLabels?: { all: string; row: (record: any) => string }
   tree?: boolean
   expandAll?: boolean
   rowKey?: string
@@ -40,12 +41,23 @@ const expansion = computed(() => props.tree && props.expandAll ? {
 const rowSelection = computed(() => props.selectable ? {
   selectedRowKeys: selected.value,
   onChange: (keys: (string | number)[]) => { selected.value = keys.map(String) },
+  ...(props.selectionLabels && {
+    getCheckboxProps: (record: unknown): CheckboxProps & { 'aria-label': string } => ({
+      'aria-label': props.selectionLabels!.row(record),
+    }),
+  }),
 } : undefined)
+
+// 同 PagedTable：getCheckboxProps 只套用到資料列，表頭的全選框另外補上譯名
+function vSelectAllLabel(root: HTMLElement, { value }: DirectiveBinding<string | undefined>) {
+  if (value) root.querySelector('thead .ant-table-selection-column input[type=checkbox]')?.setAttribute('aria-label', value)
+}
 </script>
 
 <template>
   <Table
     v-bind="expansion"
+    v-select-all-label="selectable ? selectionLabels?.all : undefined"
     :columns="columns"
     :data-source="records"
     :loading="loading"

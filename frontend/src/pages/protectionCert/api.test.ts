@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { get, post } from '../../shared/http'
 import {
-  downloadCloudflare, downloadGeoip, fetchCertPage, fetchCountries, fetchGeoipVersions, fetchGeoRule, fetchPageData, fetchRole,
-  hasGeoIp2, saveGeoRule,
+  deleteDenyAllow, downloadCloudflare, downloadGeoip, fetchCertPage, fetchCountries, fetchDenyAllowDetail, fetchGeoipVersions,
+  fetchGeoRule, fetchPageData, fetchRole, hasGeoIp2, saveDenyAllow, saveGeoRule,
 } from './api'
 
 vi.mock('../../shared/http', () => ({ get: vi.fn(), post: vi.fn() }))
@@ -74,4 +74,24 @@ it('downloadCloudflare posts nothing', async () => {
 it('saveGeoRule sends exactly four params', async () => {
   await saveGeoRule({ id: '', mode: '1', countries: 'TW,JP', extra: 'x' } as never)
   expect(post).toHaveBeenLastCalledWith('/adminPage/geo/addOver', { id: '', mode: '1', countries: 'TW,JP', enable: 'true' })
+})
+
+it('fetchDenyAllowDetail by id', async () => {
+  vi.mocked(get).mockResolvedValueOnce({ id: 'd1', name: 'bl-a' })
+  expect(await fetchDenyAllowDetail('d1')).toEqual({ id: 'd1', name: 'bl-a' })
+  expect(get).toHaveBeenLastCalledWith('/adminPage/denyAllow/detail', { id: 'd1' })
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('saveDenyAllow sends six params', async () => {
+  const form = { id: '', type: 'allow' as const, ip: '1.1.1.1\n2.2.2.2', name: 'wl-a', sourceUrl: '', fetchTime: '03:00' }
+  await saveDenyAllow({ ...form, extra: 'x' } as never)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/denyAllow/addOver', form)
+})
+
+it('deleteDenyAllow joins ids', async () => {
+  await deleteDenyAllow(['1', '2'])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/denyAllow/del', { id: '1,2' })
+  await deleteDenyAllow(['3'])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/denyAllow/del', { id: '3' })
 })
