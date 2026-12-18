@@ -173,6 +173,34 @@ class ServerServiceTest {
 		assertEquals(longDescr, now.get(0).getDescr());
 	}
 
+	@Test
+	void claimedOldLocationIsNotCopiedByPathFallback() {
+		seedServer("s1");
+		seedLocation("s1", "L1", "/a", 0, "d");
+
+		service.addOver(server("s1"), "[]", locations(sent("L1", "/b", 0), sent(null, "/a", 0)));
+		assertEquals("d", descrOf("/b"));
+		assertNull(descrOf("/a"));
+
+		seedServer("s2");
+		seedLocation("s2", "L1", "/a", 0, "d");
+		service.addOver(server("s2"), "[]", locations(sent(null, "/a", 0), sent("L1", "/b", 0)));
+		List<Location> now = stored("s2");
+		assertEquals(2, now.size());
+		for (Location l : now) {
+			assertEquals("/b".equals(l.getPath()) ? "d" : null, l.getDescr());
+		}
+	}
+
+	private String descrOf(String path) {
+		for (Location l : stored("s1")) {
+			if (path.equals(l.getPath())) {
+				return l.getDescr();
+			}
+		}
+		throw new AssertionError("no location " + path);
+	}
+
 	private void seedServer(String id) {
 		Server s = server(id);
 		sql.insertOrUpdate(s);

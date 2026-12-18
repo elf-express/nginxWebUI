@@ -124,20 +124,29 @@ async function openLegacy(page, name, id, mode) {
 }
 // 成功存檔後舊頁會重載、回應本文會丟失；用 route 在重載前讀下請求與回應，等重載後回傳送出的 location
 async function saveLegacyForm(page) {
-  let sent, result;
   const url = '**/adminPage/server/addOver';
+  let done;
+  const outcome = new Promise((resolve, reject) => { done = { resolve, reject }; });
+  outcome.catch(() => {});
   await page.route(url, async route => {
-    const response = await route.fetch();
-    sent = JSON.parse(new URLSearchParams(route.request().postData()).get('locationJson'));
-    result = await response.json();
-    await route.fulfill({ response });
+    try {
+      const response = await route.fetch();
+      const sent = JSON.parse(new URLSearchParams(route.request().postData()).get('locationJson'));
+      const result = await response.json();
+      await route.fulfill({ response });
+      done.resolve({ sent, result });
+    } catch (e) {
+      done.reject(e);
+      throw e;
+    }
   });
   const reload = page.waitForEvent('load');
   reload.catch(() => {});
   await page.locator(".layui-layer button[onclick='addOver()']").click();
+  const { sent, result } = await outcome;
+  expect(result.success, JSON.stringify(result)).toBe(true);
   await reload;
   await page.unroute(url);
-  expect(result.success, JSON.stringify(result)).toBe(true);
   return sent;
 }
 

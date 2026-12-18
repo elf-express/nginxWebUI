@@ -105,9 +105,19 @@ public class ServerService {
 			// 反向插入,保证列表与输入框对应
 			Collections.reverse(locations);
 
+			// 迴圈裡會清掉送來的 id，先收集這次已用 id 認領的舊 location
+			Set<String> claimedIds = new HashSet<String>();
+			for (Location location : locations) {
+				for (Location old : locationOlds) {
+					if (StrUtil.isNotBlank(location.getId()) && location.getId().equals(old.getId())) {
+						claimedIds.add(old.getId());
+					}
+				}
+			}
+
 			for (Location location : locations) {
 				location.setServerId(server.getId());
-				location.setDescr(findLocationDescr(locationOlds, location));
+				location.setDescr(findLocationDescr(locationOlds, claimedIds, location));
 				// 送來的 id 只用來對回舊描述，寫入前清掉，避免覆寫別的 location
 				location.setId(null);
 				sqlHelper.insert(location);
@@ -127,8 +137,8 @@ public class ServerService {
 		}
 	}
 
-	// 找到location的描述：先用舊 id 對回（描述是 null 也不再往下比），再用 path + type
-	private String findLocationDescr(List<Location> locationOlds, Location locationNew) {
+	// 找到location的描述：先用舊 id 對回（描述是 null 也不再往下比），再用 path + type（跳過已被別列用 id 認領的舊 location）
+	private String findLocationDescr(List<Location> locationOlds, Set<String> claimedIds, Location locationNew) {
 		if (StrUtil.isNotBlank(locationNew.getId())) {
 			for (Location location : locationOlds) {
 				if (locationNew.getId().equals(location.getId())) {
@@ -138,6 +148,9 @@ public class ServerService {
 		}
 
 		for (Location location : locationOlds) {
+			if (claimedIds.contains(location.getId())) {
+				continue;
+			}
 			if (Objects.equals(location.getPath(), locationNew.getPath()) && Objects.equals(location.getType(), locationNew.getType())) {
 				return location.getDescr();
 			}

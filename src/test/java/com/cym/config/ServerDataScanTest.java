@@ -174,8 +174,8 @@ class ServerDataScanTest {
 
 	@Test
 	void quotesControlCharactersInIds() {
+		// server 的 id 含換行，不符合 ^[0-9A-Za-z_-]{1,64}$，所以不合格欄位是 id
 		put(server("s\n9", "ok.test", "80"), location("L\r1", "s\n9", "/", "http://a; x"));
-		// 把 id 設成不合格欄位：server 的 id 含換行不符合 ^[0-9A-Za-z_-]{1,64}$
 		List<Map<String, Object>> before = snapshot(db);
 
 		List<String> lines = ServerDataScan.run(db);
