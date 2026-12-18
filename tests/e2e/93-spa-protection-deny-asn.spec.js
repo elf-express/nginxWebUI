@@ -247,7 +247,7 @@ test('api token insertOrUpdate conflict', async () => {
 test('api denyAllow blank type resolved', async () => {
   const conflict = (ip) => ({ success: false, msg: msgs['denyAllowStr.typeConflict'].replace('{ips}', ip) });
   const ctxs = [
-    ['session', (form) => addOver(root, form), 50],
+    ['session', (form) => addOver(root, form), 80],
     ['token', async (form) => (await tokenApi.post('/api/denyAllow/insertOrUpdate', { form })).json(), 60],
   ];
   for (const [via, save, base] of ctxs) {
