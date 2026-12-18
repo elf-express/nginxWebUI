@@ -3,11 +3,17 @@ package com.cym.testsupport;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
+import com.cym.ext.GeoipDbInfo;
 import com.cym.model.Admin;
+import com.cym.model.Message;
 
 import freemarker.cache.FileTemplateLoader;
 import freemarker.template.Configuration;
@@ -45,8 +51,10 @@ public final class TemplateRenderer {
 	}
 
 	/**
-	 * 放 AppFilter.frontInterceptor 設的屬性：ctx、jsrandom、版本、admin（root、type 0）、lang、langType，
+	 * 放 AppFilter.frontInterceptor 一律會設的屬性：ctx、jsrandom、版本、admin（root、type 0）、lang、langType、
+	 * geoipDbInfos（一筆與 GeoipService.getDbInfos() 同形狀的資料）、messageHeaders、messages，
 	 * 以及每個字典前綴對應的 map（例如 menuStr）。
+	 * 有條件才設的 brandLogoUrl、newVersion、hasNewVersion、showAdmin 不放，需要的測試自己加進 model。
 	 */
 	public static Map<String, Object> model(String lang) {
 		Map<String, Object> model = new HashMap<>();
@@ -63,6 +71,26 @@ public final class TemplateRenderer {
 
 		Properties properties = "en_US".equals(lang) ? TestMessages.load().getPropertiesEN()
 				: "zh_TW".equals(lang) ? TestMessages.load().getPropertiesTW() : TestMessages.load().getProperties();
+		Set<String> messageHeaders = new HashSet<>();
+		List<Message> messages = new ArrayList<>();
+		for (String key : properties.stringPropertyNames()) {
+			Message message = new Message();
+			message.setKey(key);
+			message.setValue(properties.getProperty(key));
+			messages.add(message);
+			messageHeaders.add(key.split("\\.")[0]);
+		}
+		model.put("messageHeaders", messageHeaders);
+		model.put("messages", messages);
+
+		GeoipDbInfo geoip = new GeoipDbInfo();
+		geoip.setKey("country");
+		geoip.setDisplayName("GeoLite2-Country");
+		geoip.setVersion("2026.12.01");
+		geoip.setExists(true);
+		geoip.setCloudflare(false);
+		model.put("geoipDbInfos", List.of(geoip));
+
 		for (String key : properties.stringPropertyNames()) {
 			int dot = key.indexOf('.');
 			if (dot < 0) {

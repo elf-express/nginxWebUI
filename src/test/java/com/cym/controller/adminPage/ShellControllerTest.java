@@ -30,6 +30,7 @@ import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONConfig;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 
@@ -95,11 +96,14 @@ class ShellControllerTest {
 	@Test
 	void bootstrapJsonKeepsNullKeys() {
 		controller.bootstrap(ctx);
-		String json = ctx.outputText();
-		assertTrue(Pattern.compile("\"update\"\\s*:\\s*null").matcher(json).find(), json);
-		assertTrue(Pattern.compile("\"logoUrl\"\\s*:\\s*null").matcher(json).find(), json);
-		JSONObject body = JSONUtil.parseObj(json);
+		JSONObject body = JSONUtil.parseObj(ctx.outputText(), JSONConfig.create().setIgnoreNullValue(false));
 		assertTrue(body.getBool("success"));
+		JSONObject obj = body.getJSONObject("obj");
+		assertTrue(obj.containsKey("update"));
+		assertTrue(JSONUtil.isNull(obj.get("update")));
+		JSONObject brand = obj.getJSONObject("brand");
+		assertTrue(brand.containsKey("logoUrl"));
+		assertTrue(JSONUtil.isNull(brand.get("logoUrl")));
 		assertTrue(ctx.getRendered());
 	}
 
@@ -261,6 +265,7 @@ class ShellControllerTest {
 		remote.setDescr(" ");
 		assertEquals(Map.of("kind", "remote", "label", "127.0.0.1:9"), ShellController.node("remote", remote, "x"));
 		assertEquals(Map.of("kind", "local", "label", ""), ShellController.node(null, null, "x"));
+		assertEquals(Map.of("kind", "remote", "label", ""), ShellController.node("remote", null, "x"));
 	}
 
 	@Test

@@ -100,10 +100,14 @@ public class ShellController extends BaseController {
 
 	static Map<String, Object> node(String localType, Remote remote, String localLabel) {
 		Map<String, Object> node = new LinkedHashMap<>();
-		if ("remote".equals(localType) && remote != null) {
+		if ("remote".equals(localType)) {
 			node.put("kind", "remote");
-			node.put("label", StrUtil.isNotBlank(remote.getDescr()) ? remote.getDescr()
-					: remote.getIp() + ":" + remote.getPort());
+			if (remote == null) {
+				node.put("label", "");
+			} else {
+				node.put("label", StrUtil.isNotBlank(remote.getDescr()) ? remote.getDescr()
+						: remote.getIp() + ":" + remote.getPort());
+			}
 		} else if ("local".equals(localType)) {
 			node.put("kind", "local");
 			node.put("label", localLabel);

@@ -11,8 +11,6 @@ const {
 } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
-test.describe.configure({ mode: 'serial' });
-
 const LIMITED = { name: 'e555-shell-limited', pass: 'E555-shell-limited-2026' };
 const NODE_DESCR = 'e555-node';
 const TOP_KEYS = ['projectName', 'currentVersion', 'brand', 'lang', 'messages', 'admin', 'node', 'update', 'menu'];
@@ -55,6 +53,8 @@ test.afterAll(async () => {
 });
 
 test('bootstrap api shape for super admin', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
   const obj = await bootstrap(root);
   expect(Object.keys(obj)).toEqual(TOP_KEYS);
   expect(Object.keys(obj.admin)).toEqual(['name', 'type']);
@@ -79,6 +79,7 @@ test('bootstrap api shape for super admin', async ({ page }) => {
     .map((a) => a.getAttribute('href')).filter((href) => href && !/^javascript:/i.test(href)));
   const legacy = hrefs.map((href) => new URL(href, 'http://localhost').pathname);
   expect(pathsOf(obj)).toEqual(legacy);
+  expect(errors).toEqual([]);
 });
 
 test('bootstrap api for restricted account', async () => {
@@ -90,7 +91,7 @@ test('bootstrap api for restricted account', async () => {
     expect(pathsOf(obj)).not.toContain('/adminPage/admin');
     expect(pathsOf(obj)).not.toContain('/adminPage/sso');
     expect(pathsOf(obj)).toEqual(rootPaths.filter((p) => p !== '/adminPage/admin' && p !== '/adminPage/sso'));
-    expect(pathsOf(await bootstrap(limited, '?showAdmin=true'))).toEqual(pathsOf(obj));
+    expect((await bootstrap(limited, '?showAdmin=true')).menu).toEqual(obj.menu);
   } finally {
     await limited.dispose();
   }
