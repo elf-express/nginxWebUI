@@ -170,6 +170,9 @@ public class ServerService {
 	}
 
 	public void addOverTcp(Server server, String serverParamJson) {
+		if (server.getServerName() != null) {
+			server.setServerName(ConfValueUtils.normalizeServerName(server.getServerName()));
+		}
 		sqlHelper.insertOrUpdate(server);
 
 		List<String> locationIds = sqlHelper.findIdsByQuery(new ConditionAndWrapper().eq("serverId", server.getId()), Location.class);

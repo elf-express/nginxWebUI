@@ -421,7 +421,15 @@ test('server name link', async ({ page }) => {
     ['*.test','80',0], ['"><img src=x onerror=alert(1)>','80',0],
   ];
   const ids = [];
-  for (const [name, listen, ssl] of cases) ids.push((await save(page, name, { listen, ssl })).id);
+  const markup = cases[cases.length - 1][0];
+  for (const [name, listen, ssl] of cases) ids.push((await save(page, name === markup ? 'e549-markup.test' : name, { listen, ssl })).id);
+  // 含標記的名稱存不進去，只改 pageData 中的顯示文字，模擬既有資料。
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.obj.records.find(r => r.id === ids[ids.length - 1]).serverName = markup;
+    await route.fulfill({ response, json: body });
+  });
   await load(page);
   for (const [i, [name,,, href]] of cases.entries()) {
     const cell = rowById(page, ids[i]).locator('td').nth(3);
@@ -441,9 +449,21 @@ test('location summary literal', async ({ page }) => {
   const literal = '<img src=x onerror=window.__x=1>';
   const upstreamId = await pool(page, 'e549-<b>pool');
   const server = await save(page, 'e549-literal', {}, [
-    { path: literal, value: literal }, { type: 1, rootPath: literal },
-    { type: 4, returnUrl: literal }, { type: 2, upstreamId },
+    { path: '/e549-lit', value: 'http://127.0.0.1:18529/' }, { type: 1, rootPath: '/e549-lit' },
+    { type: 4, returnUrl: 'https://e549-lit.test/' }, { type: 2, upstreamId },
   ]);
+  // 含標記的值存不進去，只改 pageData 中的顯示文字，模擬既有資料。
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const locations = body.obj.records.find(r => r.id === server.id).locations;
+    const byType = type => locations.find(l => l.type === type);
+    byType(0).path = literal;
+    byType(0).value = literal;
+    byType(1).rootPath = literal;
+    byType(4).returnUrl = literal;
+    await route.fulfill({ response, json: body });
+  });
   await load(page);
   const cell = rowById(page, server.id).locator('td').nth(5);
   await expect(cell).toContainText('e549-<b>pool');
@@ -451,6 +471,28 @@ test('location summary literal', async ({ page }) => {
   await expect(cell.locator('img, b')).toHaveCount(0);
   expect(await page.evaluate(() => window.__x)).toBeUndefined();
 });
+test('markup values are rejected on save', async ({ page }) => {
+  const markup = '"><img src=x onerror=alert(1)>';
+  const literal = '<img src=x onerror=window.__x=1>';
+  const attempt = async (server, locations = []) => {
+    const result = await (await csrfPost(page, '/adminPage/server/addOver', { form: {
+      serverJson: JSON.stringify({ proxyType: 0, listen: '18883', enable: true, ...server }),
+      serverParamJson: '[]', locationJson: JSON.stringify(locations),
+    } })).json();
+    const saved = (await data(page)).records.find(r => r.listen === '18883');
+    if (saved) cleanup.push(['server', saved.id]);
+    expect(saved).toBeUndefined();
+    expect(result.success).toBe(false);
+    return result.msg;
+  };
+  expect(await attempt({ serverName: markup })).toBe(messages['serverStr.invalidField'] + ' serverName');
+  for (const field of ['path', 'value', 'returnUrl']) {
+    const location = { enable: 1, type: 0, path: '/e549-lit', value: 'http://127.0.0.1:18529/', returnUrl: 'https://e549-lit.test/' };
+    location[field] = literal;
+    expect(await attempt({ serverName: 'e549-markup.test' }, [location])).toMatch(new RegExp(' location\\[1\\]\\.' + field + '$'));
+  }
+});
+
 test.describe('反向代理列表操作', () => {
   const confirmation = page => page.locator('.ant-modal-confirm:visible');
   const notice = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();

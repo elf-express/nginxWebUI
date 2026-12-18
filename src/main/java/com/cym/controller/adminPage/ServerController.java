@@ -36,9 +36,11 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.ListenPortRule;
+import com.cym.utils.ServerInputValidator;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.TelnetUtils;
+import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
@@ -293,6 +295,23 @@ public class ServerController extends BaseController {
 				&& Integer.valueOf(1).equals(server.getRewrite()) && StrUtil.isNotEmpty(server.getRewriteListen())
 				&& !ListenPortRule.isValid(server.getRewriteListen())) {
 			return renderError(m.get("serverStr.listenInvalid"));
+		}
+
+		// E-628：欄位規則在現有檢查之後、指定 seq 與寫入之前
+		String invalidField = ServerInputValidator.firstInvalidServerField(server, ServerInputValidator.rewriteActive(server));
+		if (invalidField == null && locations != null) {
+			for (int i = 0; i < locations.size() && invalidField == null; i++) {
+				String locationField = ServerInputValidator.firstInvalidLocationField(locations.get(i), false);
+				if (locationField != null) {
+					invalidField = "location[" + (i + 1) + "]." + locationField;
+				}
+			}
+		}
+		if (invalidField != null) {
+			return renderError(m.get("serverStr.invalidField") + " " + invalidField);
+		}
+		if (server.getDescr() != null) {
+			server.setDescr(UpstreamInputValidator.normalizeDescr(server.getDescr()));
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {
