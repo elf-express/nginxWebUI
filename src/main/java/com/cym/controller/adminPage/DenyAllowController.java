@@ -62,9 +62,12 @@ public class DenyAllowController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(DenyAllow denyAllow) {
-		// 空值照舊由 SqlHelper 補 deny（舊獨立頁不送 type）
 		String type = denyAllow.getType();
-		if (StrUtil.isNotEmpty(type) && !"deny".equals(type) && !"allow".equals(type)) {
+		if (StrUtil.isEmpty(type)) {
+			// 舊獨立頁不送 type：先決定實際會存的類型，衝突檢查才對照得到另一類名單
+			type = defaultType(denyAllow.getId());
+			denyAllow.setType(type);
+		} else if (!isListType(type)) {
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 
@@ -97,6 +100,16 @@ public class DenyAllowController extends BaseController {
 		sqlHelper.insertOrUpdate(denyAllow);
 
 		return renderSuccess();
+	}
+
+	private static boolean isListType(String type) {
+		return "deny".equals(type) || "allow".equals(type);
+	}
+
+	/** 沒帶 type 時的類型：編輯沿用資料庫那筆；新增、找不到那筆、或那筆的類型不合法（舊版存過空字串）都當 deny */
+	private String defaultType(String id) {
+		DenyAllow stored = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, DenyAllow.class);
+		return stored != null && isListType(stored.getType()) ? stored.getType() : "deny";
 	}
 
 	private JsonResult conflictError(List<String> conflicts) {

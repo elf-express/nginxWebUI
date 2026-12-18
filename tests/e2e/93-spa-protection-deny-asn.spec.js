@@ -244,6 +244,44 @@ test('api token insertOrUpdate conflict', async () => {
   expect(await findList('e616-token-ok')).toMatchObject({ type: 'deny', ipCount: 1 });
 });
 
+test('api denyAllow blank type resolved', async () => {
+  const conflict = (ip) => ({ success: false, msg: msgs['denyAllowStr.typeConflict'].replace('{ips}', ip) });
+  const ctxs = [
+    ['session', (form) => addOver(root, form), 50],
+    ['token', async (form) => (await tokenApi.post('/api/denyAllow/insertOrUpdate', { form })).json(), 60],
+  ];
+  for (const [via, save, base] of ctxs) {
+    const ip = (n) => `203.0.113.${base + n}`;
+    const name = (suffix) => `e616-blank-${via}-${suffix}`;
+
+    // 明傳空字串新增：列在黑名單
+    expect(await save({ name: name('add'), type: '', ip: ip(0) }), via).toMatchObject({ success: true });
+    expect(await findList(name('add')), via).toMatchObject({ type: 'deny', ipCount: 1 });
+
+    // 編輯白名單：空字串與省略都仍在白名單
+    expect(await save({ name: name('white'), type: 'allow', ip: ip(1) }), via).toMatchObject({ success: true });
+    const { id } = await findList(name('white'));
+    for (const [suffix, blank] of [['white-empty', { type: '' }], ['white-omitted', {}]]) {
+      expect(await save({ id, name: name(suffix), ip: ip(1), ...blank }), `${via} ${suffix}`).toMatchObject({ success: true });
+      expect(await findList(name(suffix)), `${via} ${suffix}`).toMatchObject({ id, type: 'allow', ipCount: 1 });
+    }
+
+    // 省略 type，來源抓回的 IP 在另一類名單：新增對照白名單、編輯白名單對照黑名單，都不存
+    routes.set(`/${via}-white.txt`, { status: 200, body: `${ip(1)}\n` });
+    routes.set(`/${via}-black.txt`, { status: 200, body: `${ip(0)}\n` });
+    const rows = await lists();
+    const stored = await detail(root, id);
+    hits.length = 0;
+    expect(await save({ name: name('fetch'), ip: '', sourceUrl: `${sourceUrl}/${via}-white.txt`, fetchTime: '' }), via)
+      .toMatchObject(conflict(ip(1)));
+    expect(await save({ id, name: name('fetch'), ip: '', sourceUrl: `${sourceUrl}/${via}-black.txt`, fetchTime: '' }), via)
+      .toMatchObject(conflict(ip(0)));
+    expect(hits).toEqual([`/${via}-white.txt`, `/${via}-black.txt`]);
+    expect(await lists(), via).toEqual(rows);
+    expect(await detail(root, id), via).toEqual(stored);
+  }
+});
+
 test('limited session cannot write denyAllow', async () => {
   const denied = (await messages())['loginStr.notPermission'];
   const created = await addOver(root, { name: 'e616-keep', type: 'deny', ip: '203.0.113.20' });
@@ -507,6 +545,49 @@ test('legacy list names and conflict literal', async ({ browser }) => {
     await expectInert(page);
   }));
   expect(await findList('e616-conflict')).toBeUndefined();
+});
+
+/** 舊獨立頁的表單不送 type：新增當黑名單檢查衝突，編輯沿用原本的類型；全程走真後端 */
+test('legacy standalone page without type', async ({ browser }) => {
+  const ip = '203.0.113.70';
+  expect(await addOver(root, { name: 'e616-alone-white', type: 'allow', ip })).toMatchObject({ success: true });
+  const { id } = await findList('e616-alone-white');
+  routes.set('/alone.txt', { status: 200, body: `${ip}\n` });
+
+  await withRootPage(browser, async (page) => {
+    const submit = async () => {
+      const saved = page.waitForResponse('**/adminPage/denyAllow/addOver');
+      await page.locator('#windowDiv button', { hasText: /提交|Submit/ }).click();
+      const res = await saved;
+      expect(new URLSearchParams(res.request().postData()).has('type')).toBe(false);
+      return res;
+    };
+    await page.goto('/adminPage/denyAllow?curr=1&limit=1000');
+
+    // 只填名稱與來源 URL，抓回白名單已有的 IP
+    const rows = await lists();
+    hits.length = 0;
+    await page.locator('#searchForm button', { hasText: /添加|新增|Add/ }).click();
+    await expect(page.locator('#windowDiv')).toBeVisible();
+    await page.locator('#name').fill('e616-alone-conflict');
+    await page.locator('#sourceUrl').fill(`${sourceUrl}/alone.txt`);
+    await submit();
+    await expect(page.locator('.layui-layer-msg .layui-layer-content').last())
+      .toHaveText(msgs['denyAllowStr.typeConflict'].replace('{ips}', ip));
+    expect(hits).toEqual(['/alone.txt']);
+    expect(await lists()).toEqual(rows);
+
+    // 編輯白名單只改名稱：仍是白名單
+    await page.goto('/adminPage/denyAllow?curr=1&limit=1000');
+    await page.locator('tr', { hasText: 'e616-alone-white' }).locator('button', { hasText: /编辑|編輯|Edit/ }).click();
+    await expect(page.locator('#windowDiv')).toBeVisible();
+    await expect(page.locator('#name')).toHaveValue('e616-alone-white');
+    await page.locator('#name').fill('e616-alone-renamed');
+    await submit();
+    await expect(page.locator('tr', { hasText: 'e616-alone-renamed' })).toBeVisible(); // 存檔成功會重新載入
+    expect(await findList('e616-alone-renamed')).toMatchObject({ id, type: 'allow', ipCount: 1 });
+    expect(await detail(root, id)).toMatchObject({ success: true, obj: { ip, type: 'allow' } });
+  });
 });
 
 test('legacy asn rule ids escaped', async ({ browser }) => {
