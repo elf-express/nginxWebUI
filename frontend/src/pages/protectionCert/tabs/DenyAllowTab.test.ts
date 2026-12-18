@@ -3,7 +3,7 @@ import { Modal, message } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../shared/http'
 import { setMessages } from '../../../shared/i18n'
-import { deleteDenyAllow, fetchDenyAllowDetail } from '../api'
+import { deleteDenyAllow, fetchDenyAllowDetail, saveDenyAllow } from '../api'
 import DenyAllowModal from '../components/DenyAllowModal.vue'
 import type { DenyAllowDetail, DenyAllowRow, DenyAllowType } from '../types'
 import DenyAllowTab from './DenyAllowTab.vue'
@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.spyOn(message, 'warning').mockImplementation(vi.fn())
   vi.spyOn(message, 'error').mockImplementation(vi.fn())
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  vi.mocked(deleteDenyAllow).mockReset().mockResolvedValue()
+  for (const fn of [deleteDenyAllow, saveDenyAllow]) vi.mocked(fn).mockReset().mockResolvedValue()
   vi.mocked(fetchDenyAllowDetail).mockReset().mockImplementation(async (id) => detail(id))
 })
 afterEach(() => {
@@ -47,8 +47,8 @@ const click = async (w: W, name: string, index = 0) => {
   await flushPromises()
 }
 const cells = (w: W, row: number) => w.findAll('tbody tr.ant-table-row')[row].findAll('td').map((td) => td.text())
-const confirmOk = async () => {
-  await vi.mocked(Modal.confirm).mock.calls.at(-1)![0].onOk!()
+const confirmOk = async (index = -1) => {
+  await vi.mocked(Modal.confirm).mock.calls.at(index)![0].onOk!()
   await flushPromises()
 }
 
@@ -135,6 +135,57 @@ it('delete failure keeps selection and shows msg', async () => {
   expect(w.findAll<HTMLInputElement>('tbody input[type=checkbox]')[1].element.checked).toBe(true)
 })
 
+const checked = (w: W) => w.findAll<HTMLInputElement>('tbody input[type=checkbox]').map((b) => b.element.checked)
+
+it('stacked single delete confirms send once', async () => {
+  const w = tab()
+  await click(w, 'da-del')
+  await click(w, 'da-del')
+  expect(Modal.confirm).toHaveBeenCalledTimes(2)
+  await confirmOk(0)
+  await confirmOk(1)
+  expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
+  expect(w.emitted('reload-page-data')).toEqual([[]])
+})
+
+it('stacked batch delete confirms send once and keep newly checked rows', async () => {
+  const w = tab()
+  await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+  await click(w, 'da-del-many')
+  await click(w, 'da-del-many')
+  expect(Modal.confirm).toHaveBeenCalledTimes(2)
+  await confirmOk(0)
+  expect(checked(w)).toEqual([false, false])
+  await w.findAll('tbody input[type=checkbox]')[1].setValue(true)
+  await confirmOk(1)
+  expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
+  expect(checked(w)).toEqual([false, true])
+  expect(w.emitted('reload-page-data')).toEqual([[]])
+})
+
+it.each(['da-del', 'da-del-many'])('%s second confirm still works after the first is cancelled', async (name) => {
+  const w = tab()
+  await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+  await click(w, name)
+  await click(w, name)
+  // 取消第一框＝不呼叫它的 onOk
+  await confirmOk(1)
+  expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
+})
+
+it.each(['da-del', 'da-del-many'])('%s can delete again after failure and after success', async (name) => {
+  vi.mocked(deleteDenyAllow).mockRejectedValueOnce(new ApiError('no'))
+  const w = tab()
+  for (const times of [1, 2, 3]) {
+    await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+    await click(w, name)
+    await confirmOk()
+    expect(deleteDenyAllow).toHaveBeenCalledTimes(times)
+  }
+  expect(message.error).toHaveBeenCalledExactlyOnceWith('no')
+  expect(w.emitted('reload-page-data')).toEqual([[], []])
+})
+
 it('detail failure shows errorInfo and reload', async () => {
   vi.mocked(fetchDenyAllowDetail).mockRejectedValueOnce(new ApiError('', 500)).mockResolvedValueOnce(undefined as never)
   const w = tab()
@@ -168,6 +219,168 @@ it('late detail does not replace a newer dialog', async () => {
   await flushPromises()
   expect(w.get('h3').text()).toBe('commonStr.add')
   expect(w.find('.ant-alert-error').exists()).toBe(false)
+})
+
+it.each(['da-del', 'da-del-many'].flatMap((name) => ['detail', 'no obj', 'failure'].map((late) => [name, late])))(
+  'late detail is ignored after %s is confirmed: %s', async (name, late) => {
+    let done!: (d: DenyAllowDetail) => void
+    let fail!: (e: Error) => void
+    vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(new Promise((resolve, reject) => { done = resolve; fail = reject }))
+    const w = tab()
+    await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+    await click(w, 'da-edit')
+    await click(w, name)
+    await confirmOk()
+    expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
+    if (late === 'failure') fail(new ApiError('', 500))
+    else done(late === 'detail' ? detail('1') : undefined as never)
+    await flushPromises()
+    expect(w.find('.dlg').exists()).toBe(false)
+    expect(w.find('.ant-alert-error').exists()).toBe(false)
+  },
+)
+
+it('late detail is ignored while the delete is still sending', async () => {
+  let done!: (d: DenyAllowDetail) => void
+  vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(new Promise((resolve) => { done = resolve }))
+  vi.mocked(deleteDenyAllow).mockReturnValueOnce(new Promise(() => {}))
+  const w = tab()
+  await click(w, 'da-edit')
+  await click(w, 'da-del')
+  void vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
+  done(detail('1'))
+  await flushPromises()
+  expect(w.find('.dlg').exists()).toBe(false)
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+/** 按刪除並確認，停在送出中；batch 用批量刪第一列 */
+async function sendDelete(w: W, batch = false) {
+  const sent = deferred<void>()
+  vi.mocked(deleteDenyAllow).mockReturnValueOnce(sent.promise)
+  if (batch) await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+  await click(w, batch ? 'da-del-many' : 'da-del')
+  void vi.mocked(Modal.confirm).mock.calls.at(-1)![0].onOk!()
+  await flushPromises()
+  expect(deleteDenyAllow).toHaveBeenLastCalledWith(['1'])
+  return sent
+}
+const shown = (w: W) => (w.find('.dlg').exists() ? w.getComponent(DenyAllowModal).props('detail')?.id ?? 'add' : null)
+
+it.each(['da-del', 'da-del-many'])('%s success clears the detail failure of the deleted row', async (name) => {
+  vi.mocked(fetchDenyAllowDetail).mockRejectedValueOnce(new ApiError('', 500))
+  const w = tab()
+  await click(w, 'da-edit')
+  expect(w.find('.ant-alert-error').exists()).toBe(true)
+  const sent = await sendDelete(w, name === 'da-del-many')
+  expect(w.find('.ant-alert-error').exists()).toBe(true)
+  sent.resolve()
+  await flushPromises()
+  expect(w.find('.ant-alert-error').exists()).toBe(false)
+})
+
+it.each([['deleting another row', 1, true], ['a failed delete', 0, false]])('detail failure stays after %s', async (_, row, ok) => {
+  vi.mocked(fetchDenyAllowDetail).mockRejectedValueOnce(new ApiError('', 500))
+  const w = tab()
+  await click(w, 'da-edit', row)
+  const sent = await sendDelete(w)
+  if (ok) sent.resolve()
+  else sent.reject(new ApiError('no'))
+  await flushPromises()
+  expect(w.find('.ant-alert-error').exists()).toBe(true)
+})
+
+it.each([false, true].flatMap((batch) => ['detail', 'failure'].map((late) => [batch, late] as const)))(
+  'edit of the row being deleted is dropped once deleted batch=%s: %s', async (batch, late) => {
+    const w = tab()
+    const sent = await sendDelete(w, batch)
+    const read = deferred<DenyAllowDetail>()
+    vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(read.promise)
+    await click(w, 'da-edit')
+    sent.resolve()
+    await flushPromises()
+    if (late === 'failure') read.reject(new ApiError('', 500))
+    else read.resolve(detail('1'))
+    await flushPromises()
+    expect(shown(w)).toBeNull()
+    expect(w.find('.ant-alert-error').exists()).toBe(false)
+  },
+)
+
+it.each([['another row', 1, true, '2'], ['the same row but the delete fails', 0, false, '1']] as const)(
+  'edit during delete still opens for %s', async (_, row, ok, id) => {
+    const w = tab()
+    const sent = await sendDelete(w)
+    const read = deferred<DenyAllowDetail>()
+    vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(read.promise)
+    await click(w, 'da-edit', row)
+    if (ok) sent.resolve()
+    else sent.reject(new ApiError('no'))
+    await flushPromises()
+    read.resolve(detail(id))
+    await flushPromises()
+    expect(shown(w)).toBe(id)
+  },
+)
+
+it.each([
+  ['closes the deleted row', 'da-edit', 0, true, null],
+  ['keeps another row', 'da-edit', 1, true, '2'],
+  ['keeps add', 'da-add', 0, true, 'add'],
+  ['keeps the row when the delete fails', 'da-edit', 0, false, '1'],
+] as const)('open dialog after delete: %s', async (_, open, row, ok, id) => {
+  for (const batch of [false, true]) {
+    const w = tab()
+    await click(w, open, row)
+    const sent = await sendDelete(w, batch)
+    expect(shown(w)).not.toBeNull()
+    if (ok) sent.resolve()
+    else sent.reject(new ApiError('no'))
+    await flushPromises()
+    expect(shown(w)).toBe(id)
+  }
+})
+
+it.each([true, false])('deleting the row while its save is sending leaves the dialog to the save, saved=%s', async (saved) => {
+  const save = deferred<void>()
+  vi.mocked(saveDenyAllow).mockReturnValueOnce(save.promise)
+  const w = tab()
+  await click(w, 'da-edit')
+  await click(w, 'da-submit')
+  expect(saveDenyAllow).toHaveBeenCalledTimes(1)
+  const sent = await sendDelete(w)
+  sent.resolve()
+  await flushPromises()
+  expect(shown(w)).toBe('1')
+  expect(w.emitted('reload-page-data')).toHaveLength(1)
+  if (saved) save.resolve()
+  else save.reject(new ApiError('bad'))
+  await flushPromises()
+  expect(shown(w)).toBe(saved ? null : '1')
+  expect(w.emitted('reload-page-data')).toHaveLength(saved ? 2 : 1)
+  expect(vi.mocked(message.error).mock.calls).toEqual(saved ? [] : [['bad']])
+  expect(actions(w, 'da-submit').map((b) => b.attributes('disabled'))).toEqual(saved ? [] : [undefined])
+})
+
+it.each(['da-del', 'da-del-many'])('%s only unchecks deleted rows', async (name) => {
+  let sent!: () => void
+  vi.mocked(deleteDenyAllow).mockReturnValueOnce(new Promise((resolve) => { sent = resolve }))
+  const w = tab()
+  await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+  await click(w, name)
+  const sending = vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
+  // 送出期間新勾的列
+  await w.findAll('tbody input[type=checkbox]')[1].setValue(true)
+  sent()
+  await sending
+  await flushPromises()
+  expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
+  expect(checked(w)).toEqual([false, true])
 })
 
 it('limited hides add delete and checkboxes keeps edit', async () => {

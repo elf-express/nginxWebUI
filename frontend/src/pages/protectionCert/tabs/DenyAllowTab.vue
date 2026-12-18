@@ -6,6 +6,7 @@ import { confirmBatchDelete, confirmDelete } from '../../../shared/confirm'
 import { t } from '../../../shared/i18n'
 import { deleteDenyAllow, fetchDenyAllowDetail } from '../api'
 import DenyAllowModal from '../components/DenyAllowModal.vue'
+import { createConfirmOnce } from '../confirmOnce'
 import type { DenyAllowDetail, DenyAllowRow, DenyAllowType } from '../types'
 
 defineProps<{ type: DenyAllowType; rows: DenyAllowRow[]; superAdmin: boolean }>()
@@ -17,6 +18,10 @@ const detail = ref<DenyAllowDetail | null>(null)
 /** 讀取失敗的名單 id；有值時顯示錯誤與重新載入 */
 const failedId = ref<string | null>(null)
 let request = 0
+/** 最後一次讀取的名單 id */
+let readingId: string | null = null
+const modal = ref<InstanceType<typeof DenyAllowModal>>()
+const once = createConfirmOnce()
 
 const columns: TableColumnsType = [
   { title: t('denyAllowStr.name'), key: 'name' },
@@ -43,6 +48,7 @@ function add(): void {
 // 只採用最後一次點擊的結果：晚到的回應不能蓋掉之後開的對話框
 async function edit(id: string): Promise<void> {
   const current = ++request
+  readingId = id
   let loaded: DenyAllowDetail | null = null
   try {
     // 遠端舊版節點找不到時回 success:true 而沒有 obj，同樣當失敗
@@ -56,8 +62,15 @@ async function edit(id: string): Promise<void> {
 }
 
 async function remove(ids: string[]): Promise<void> {
+  // 進行中的明細讀取作廢，晚到的結果不能開窗或顯示錯誤
+  request += 1
   await deleteDenyAllow(ids)
-  selected.value = []
+  selected.value = selected.value.filter((id) => !ids.includes(id))
+  // 送出期間才點了已刪那筆的編輯：同樣作廢；別筆的編輯照常
+  if (readingId !== null && ids.includes(readingId)) request += 1
+  if (failedId.value !== null && ids.includes(failedId.value)) failedId.value = null
+  // 對話框開著已刪的那筆就關掉；存檔送出中則留給存檔的結果處理
+  if (detail.value && ids.includes(detail.value.id) && !modal.value?.submitting) modalOpen.value = false
   emit('reload-page-data')
 }
 
@@ -77,7 +90,7 @@ function onSaved(): void {
     <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0">
       <template v-if="superAdmin">
         <Button type="primary" size="small" data-action="da-add" @click="add">{{ t('commonStr.add') }}</Button>
-        <Button danger size="small" data-action="da-del-many" @click="confirmBatchDelete(selected, remove)">{{ t('commonStr.delAll') }}</Button>
+        <Button danger size="small" data-action="da-del-many" @click="confirmBatchDelete(selected, once(remove))">{{ t('commonStr.delAll') }}</Button>
       </template>
       <span style="color: #666">{{ t('denyAllowStr.globalNote') }}</span>
     </div>
@@ -96,10 +109,10 @@ function onSaved(): void {
         <Tag v-else-if="column.key === 'scope'" color="green">{{ t('denyAllowStr.globalScope') }}</Tag>
         <div v-else-if="column.key === 'operation'" style="display: flex; flex-wrap: wrap; gap: 8px">
           <Button size="small" data-action="da-edit" @click="edit(asRow(record).id)">{{ t('commonStr.edit') }}</Button>
-          <Button v-if="superAdmin" size="small" danger data-action="da-del" @click="confirmDelete(() => remove([asRow(record).id]))">{{ t('commonStr.del') }}</Button>
+          <Button v-if="superAdmin" size="small" danger data-action="da-del" @click="confirmDelete(once(() => remove([asRow(record).id])))">{{ t('commonStr.del') }}</Button>
         </div>
       </template>
     </PlainTable>
-    <DenyAllowModal :open="modalOpen" :type="type" :detail="detail" :super-admin="superAdmin" @saved="onSaved" @close="modalOpen = false" />
+    <DenyAllowModal ref="modal" :open="modalOpen" :type="type" :detail="detail" :super-admin="superAdmin" @saved="onSaved" @close="modalOpen = false" />
   </div>
 </template>

@@ -91,6 +91,8 @@ async function doSave(time: string): Promise<void> {
 function close(): void {
   if (!submitting.value) emit('close')
 }
+
+defineExpose({ submitting })
 </script>
 
 <template>
