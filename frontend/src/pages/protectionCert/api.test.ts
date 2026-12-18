@@ -1,8 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { get, post } from '../../shared/http'
 import {
-  deleteDenyAllow, downloadCloudflare, downloadGeoip, fetchCertPage, fetchCountries, fetchDenyAllowDetail, fetchGeoipVersions,
-  fetchGeoRule, fetchPageData, fetchRole, hasGeoIp2, saveDenyAllow, saveGeoRule,
+  addAsnIntent, deleteAsnRules, deleteDenyAllow, downloadCloudflare, downloadGeoip, fetchAsnCatalog, fetchAsnIntents, fetchAsnProfile,
+  fetchAsnRules, fetchAsnSyncStatus, fetchCertPage, fetchCountries, fetchDenyAllowDetail, fetchGeoipVersions, fetchGeoRule, fetchPageData,
+  fetchRole, hasGeoIp2, pushAsnIntent, revokeAsnIntent, saveAsnRule, saveDenyAllow, saveGeoRule, setAsnProfile, setAsnRuleEnable,
+  startAsnSync, suggestAsnCandidates,
 } from './api'
 
 vi.mock('../../shared/http', () => ({ get: vi.fn(), post: vi.fn() }))
@@ -94,4 +96,57 @@ it('deleteDenyAllow joins ids', async () => {
   expect(post).toHaveBeenLastCalledWith('/adminPage/denyAllow/del', { id: '1,2' })
   await deleteDenyAllow(['3'])
   expect(post).toHaveBeenLastCalledWith('/adminPage/denyAllow/del', { id: '3' })
+})
+
+it('setAsnProfile omits revokeMode unless given', async () => {
+  await setAsnProfile('manual')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/setProfile', { profile: 'manual' })
+  expect(Object.keys(vi.mocked(post).mock.lastCall![1]!)).toEqual(['profile'])
+  await setAsnProfile('light', 'revoke')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/setProfile', { profile: 'light', revokeMode: 'revoke' })
+})
+
+it('fetchAsnCatalog sends limit 10', async () => {
+  vi.mocked(get).mockResolvedValueOnce({ records: [], count: 0, curr: 2, limit: 10 })
+  expect(await fetchAsnCatalog({ curr: 2, q: 'x', category: '', countryCode: 'TW' })).toEqual({ records: [], count: 0, curr: 2, limit: 10 })
+  expect(get).toHaveBeenLastCalledWith('/adminPage/asn/catalog', { curr: 2, limit: 10, q: 'x', category: '', countryCode: 'TW' })
+})
+
+it('addAsnIntent sends empty note', async () => {
+  await addAsnIntent('13335', '24h')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/addIntent', { asn: '13335', duration: '24h', note: '' })
+})
+
+it('asn rule enable sent as string', async () => {
+  await setAsnRuleEnable('r1', false)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/setEnable', { id: 'r1', enable: 'false' })
+  await setAsnRuleEnable('r1', true)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/setEnable', { id: 'r1', enable: 'true' })
+  await saveAsnRule({ id: '', asn: '1', orgName: 'o' })
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/addOver', { id: '', asn: '1', orgName: 'o', enable: 'true' })
+})
+
+it('asn reads use GET except syncStatus', async () => {
+  await fetchAsnProfile()
+  expect(get).toHaveBeenLastCalledWith('/adminPage/asn/profile')
+  await fetchAsnIntents()
+  expect(get).toHaveBeenLastCalledWith('/adminPage/asn/intents')
+  await fetchAsnRules()
+  expect(get).toHaveBeenLastCalledWith('/adminPage/asn/list')
+  expect(post).not.toHaveBeenCalled()
+  await fetchAsnSyncStatus()
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/syncStatus')
+})
+
+it('asn actions post ids and category', async () => {
+  await startAsnSync()
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/syncMeta')
+  await pushAsnIntent('i1')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/pushIntent', { id: 'i1' })
+  await revokeAsnIntent('i1')
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/revokeIntent', { id: 'i1' })
+  await suggestAsnCandidates()
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/suggestCandidates', { category: 'hosting' })
+  await deleteAsnRules(['1', '2'])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/asn/del', { id: '1,2' })
 })

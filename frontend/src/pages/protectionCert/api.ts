@@ -1,5 +1,8 @@
 import { get, post, type Params } from '../../shared/http'
-import type { CertRow, Continent, DenyAllowDetail, DenyAllowForm, GeoipDbInfo, GeoRule, Page, PageData } from './types'
+import type {
+  AsBlockIntentRow, AsMetaRow, AsnProfile, AsnProfileInfo, AsnRuleRow, AsnSyncStatus, CertRow, Continent, DenyAllowDetail, DenyAllowForm,
+  GeoipDbInfo, GeoRule, Page, PageData, SuggestResult,
+} from './types'
 
 const base = '/adminPage/protectionCert'
 
@@ -61,4 +64,65 @@ export function saveDenyAllow(form: DenyAllowForm): Promise<void> {
 
 export function deleteDenyAllow(ids: string[]): Promise<void> {
   return post('/adminPage/denyAllow/del', { id: ids.join(',') })
+}
+
+const asnBase = '/adminPage/asn'
+
+export function fetchAsnProfile(): Promise<AsnProfileInfo> {
+  return get(`${asnBase}/profile`)
+}
+
+/** revokeMode 只在切回 light 時有意義，有值才送 */
+export function setAsnProfile(profile: AsnProfile, revokeMode?: 'keep' | 'revoke'): Promise<void> {
+  return post(`${asnBase}/setProfile`, revokeMode ? { profile, revokeMode } : { profile })
+}
+
+export function fetchAsnCatalog(q: { curr: number; q: string; category: string; countryCode: string }): Promise<Page<AsMetaRow>> {
+  return get(`${asnBase}/catalog`, { curr: q.curr, limit: 10, q: q.q, category: q.category, countryCode: q.countryCode })
+}
+
+export function startAsnSync(): Promise<void> {
+  return post(`${asnBase}/syncMeta`)
+}
+
+/** 後端只收 POST */
+export function fetchAsnSyncStatus(): Promise<AsnSyncStatus> {
+  return post(`${asnBase}/syncStatus`)
+}
+
+export function fetchAsnIntents(): Promise<AsBlockIntentRow[]> {
+  return get(`${asnBase}/intents`)
+}
+
+export function addAsnIntent(asn: string, duration: string): Promise<void> {
+  return post(`${asnBase}/addIntent`, { asn, duration, note: '' })
+}
+
+export function pushAsnIntent(id: string): Promise<void> {
+  return post(`${asnBase}/pushIntent`, { id })
+}
+
+export function revokeAsnIntent(id: string): Promise<void> {
+  return post(`${asnBase}/revokeIntent`, { id })
+}
+
+export function suggestAsnCandidates(): Promise<SuggestResult> {
+  return post(`${asnBase}/suggestCandidates`, { category: 'hosting' })
+}
+
+export function fetchAsnRules(): Promise<AsnRuleRow[]> {
+  return get(`${asnBase}/list`)
+}
+
+/** 同舊頁：存檔一律送 enable=true */
+export function saveAsnRule(rule: { id: string; asn: string; orgName: string }): Promise<void> {
+  return post(`${asnBase}/addOver`, { id: rule.id, asn: rule.asn, orgName: rule.orgName, enable: 'true' })
+}
+
+export function setAsnRuleEnable(id: string, enable: boolean): Promise<void> {
+  return post(`${asnBase}/setEnable`, { id, enable: String(enable) })
+}
+
+export function deleteAsnRules(ids: string[]): Promise<void> {
+  return post(`${asnBase}/del`, { id: ids.join(',') })
 }

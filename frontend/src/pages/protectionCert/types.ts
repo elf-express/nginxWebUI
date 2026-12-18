@@ -110,3 +110,52 @@ export interface DenyAllowForm {
   sourceUrl: string
   fetchTime: string
 }
+
+export type AsnProfile = 'light' | 'manual' | 'strict'
+
+export interface AsnProfileInfo {
+  profile: AsnProfile
+  crowdsecConfigured: boolean
+}
+
+export interface AsMetaRow {
+  asn: string
+  handle: string | null
+  description: string | null
+  countryCode: string | null
+  category: string | null
+}
+
+export interface AsnSyncStatus {
+  syncing: boolean
+  processed: number
+  total: number
+  lastSyncAt: number | null
+  /** 固定代碼（例如 sync_failed），照字面顯示；沒有錯誤時是空字串 */
+  lastSyncError: string
+}
+
+export interface AsBlockIntentRow {
+  id: string
+  asn: string
+  status: string
+  duration: string
+  /** 推送「開始」時就寫入，所以 pending、failed 也可能有值 */
+  lastPushAt: number | null
+  lastError: string | null
+}
+
+/** 舊版 ASN 規則 */
+export interface AsnRuleRow {
+  id: string
+  asn: string
+  orgName: string | null
+  enable: boolean | null
+}
+
+export interface SuggestResult {
+  added: number
+  scanned: number
+  capped: boolean
+  max: number
+}
