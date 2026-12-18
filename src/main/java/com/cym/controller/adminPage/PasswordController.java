@@ -102,7 +102,7 @@ public class PasswordController extends BaseController {
 		if (StrUtil.isEmpty(password.getPath())) {
 			return;
 		}
-		Path inside = ImportFileGuard.insideTarget(homeConfig.home, password.getPath(), List.of(ImportFileGuard.PASSWORD_DIR));
+		Path inside = ImportFileGuard.insideTargetAnyChars(homeConfig.home, password.getPath(), List.of(ImportFileGuard.PASSWORD_DIR));
 		if (inside == null) {
 			logger.warn("Password record {} points outside the password folder, file kept", password.getId());
 			return;

@@ -44,12 +44,20 @@ public final class ImportFileGuard {
 		return Paths.get(FileUtil.getAbsolutePath(unified)).toAbsolutePath().normalize();
 	}
 
-	/** Normalized absolute target when it lies inside one of the fixed dirs, otherwise null. */
+	/**
+	 * Normalized absolute target when it lies inside one of the fixed dirs, otherwise null.
+	 * For certificate paths: they end up in nginx.conf, so special characters count as outside.
+	 */
 	public static Path insideTarget(String home, String path, List<String> dirs) {
-		if (StrUtil.isEmpty(path) || home == null || dirs == null) {
+		if (StrUtil.isEmpty(path) || FORBIDDEN.matcher(path).find()) {
 			return null;
 		}
-		if (FORBIDDEN.matcher(path).find()) {
+		return insideTargetAnyChars(home, path, dirs);
+	}
+
+	/** Same as insideTarget without the character rule: password names may contain { } $, and those files must stay deletable. */
+	public static Path insideTargetAnyChars(String home, String path, List<String> dirs) {
+		if (StrUtil.isEmpty(path) || home == null || dirs == null) {
 			return null;
 		}
 		try {

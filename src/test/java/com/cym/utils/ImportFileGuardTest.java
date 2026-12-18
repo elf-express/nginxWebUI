@@ -108,6 +108,20 @@ class ImportFileGuardTest {
 		assertTrue(inside(home + ".acme.sh/a.pem"));
 	}
 
+	@Test
+	void anyCharsVariantSkipsOnlyTheCharacterRule() throws IOException {
+		List<String> dirs = List.of(ImportFileGuard.PASSWORD_DIR);
+		String special = home + "password/a{b}$c";
+		assertEquals(tmp.resolve("password/a{b}$c").toAbsolutePath().normalize(),
+				ImportFileGuard.insideTargetAnyChars(home, special, dirs));
+		assertNull(ImportFileGuard.insideTarget(home, special, dirs));
+
+		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/../x", dirs));
+		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/", dirs));
+		assumeSymlink(tmp.resolve("password/l"), Files.writeString(outside.resolve("t"), "old"));
+		assertNull(ImportFileGuard.insideTargetAnyChars(home, home + "password/l", dirs));
+	}
+
 	private boolean insideRel(String relHome, String path) {
 		return ImportFileGuard.insideTarget(relHome, path, ImportFileGuard.CERT_DIRS) != null;
 	}
