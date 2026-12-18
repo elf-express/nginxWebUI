@@ -63,7 +63,7 @@ public final class TemplateRenderer {
 		model.put("currentVersion", "0.0.0");
 		model.put("projectName", "nginxWebUI");
 		model.put("lang", lang);
-		model.put("langType", "zh_TW".equals(lang) ? "繁体中文" : "en_US".equals(lang) ? "English" : "简体中文");
+		model.put("langType", "zh_TW".equals(lang) ? "繁體中文" : "en_US".equals(lang) ? "English" : "简体中文");
 		Admin admin = new Admin();
 		admin.setName("root");
 		admin.setType(0);

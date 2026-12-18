@@ -3,6 +3,7 @@ package com.cym.config;
 import java.io.File;
 import java.io.UnsupportedEncodingException;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -16,6 +17,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.noear.solon.Solon;
 import org.noear.solon.annotation.Component;
@@ -512,10 +515,9 @@ public class AppFilter implements Filter {
 	}
 
 	private void frontInterceptor(Context ctx) {
-		String ctxStr = getCtxStr(ctx);
-		if (StrUtil.isNotEmpty(ctx.param("ctx"))) {
-			ctxStr = Base64.decodeStr(ctx.param("ctx"));
-		}
+		// 比 adminInterceptor 早執行，要自己判斷是不是節點間轉發
+		boolean isCredit = creditService.check(ctx.param("creditKey"));
+		String ctxStr = resolveCtx(ctx, isCredit);
 
 		ctx.attrSet("ctx", ctxStr);
 
@@ -534,7 +536,7 @@ public class AppFilter implements Filter {
 		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
 
 		// showAdmin 只有節點間轉發（帶有效 creditKey）才採用，一般請求的參數不影響選單
-		if (creditService.check(ctx.param("creditKey"))) {
+		if (isCredit) {
 			ctx.attrSet("showAdmin", ctx.param("showAdmin"));
 		}
 		ctx.attrSet("admin", ctx.session("admin"));
@@ -599,7 +601,7 @@ public class AppFilter implements Filter {
 			}
 
 			if (settingService.get("lang").equals("zh_TW")) {
-				ctx.attrSet("langType", "繁体中文");
+				ctx.attrSet("langType", "繁體中文");
 			}
 		}
 
@@ -622,14 +624,9 @@ public class AppFilter implements Filter {
 		return StrUtil.join("&", body);
 	}
 
-	private String buildUrl(String ctxStr, Context ctx, Remote remote) {
-		String url = ctx.url().replace(ctxStr, "//" + remote.getIp() + ":" + remote.getPort() + "/");
-
-		if (url.startsWith("http")) {
-			url = url.replace("http:", "").replace("https:", "");
-
-		}
-		url = remote.getProtocol() + ":" + url;
+	/** 轉發網址：節點位址加原請求路徑。路徑與 ctx.path() 取自同一個 URI（保留原始編碼），與權限檢查看的路徑一致 */
+	String buildUrl(String ctxStr, Context ctx, Remote remote) {
+		String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + URI.create(ctx.url()).getRawPath();
 
 		Admin admin = (Admin) ctx.session("admin");
 		String showAdmin = "false";
@@ -642,28 +639,68 @@ public class AppFilter implements Filter {
 				"&ctx=" + Base64.encode(ctxStr);
 	}
 
-	public String getCtxStr(Context context) {
-		String httpHost = context.header("X-Forwarded-Host");
-		String realPort = context.header("X-Forwarded-Port");
-		String host = context.header("Host");
+	/** 網址來源的格式：//主機[:埠]，主機名允許底線，IPv6 要有中括號 */
+	static final Pattern CTX_PATTERN = Pattern.compile("^//([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(:([0-9]{1,5}))?$");
 
-		String ctx = "//";
-		if (StrUtil.isNotEmpty(httpHost)) {
-			ctx += httpHost;
-		} else if (StrUtil.isNotEmpty(host)) {
-			ctx += host;
-			if (!host.contains(":") && StrUtil.isNotEmpty(realPort)) {
-				ctx += ":" + realPort;
-			}
-		} else {
-			host = context.url().split("/")[2];
-			ctx += host;
-			if (!host.contains(":") && StrUtil.isNotEmpty(realPort)) {
-				ctx += ":" + realPort;
+	static boolean isValidCtx(String value) {
+		Matcher matcher = CTX_PATTERN.matcher(value);
+		return matcher.matches() && (matcher.group(3) == null || isValidPort(matcher.group(3)));
+	}
+
+	private static boolean isValidPort(String port) {
+		if (port == null || !port.matches("[0-9]{1,5}")) {
+			return false;
+		}
+		int value = Integer.parseInt(port);
+		return value >= 1 && value <= 65535;
+	}
+
+	/** 沒帶埠時補上 X-Forwarded-Port；埠不合格只忽略埠，hostCtx 不合格回 null */
+	static String withPort(String hostCtx, String forwardedPort) {
+		if (!isValidCtx(hostCtx)) {
+			return null;
+		}
+		Matcher matcher = CTX_PATTERN.matcher(hostCtx);
+		if (matcher.matches() && matcher.group(2) != null) {
+			return hostCtx;
+		}
+		return isValidPort(forwardedPort) ? hostCtx + ":" + forwardedPort : hostCtx;
+	}
+
+	/** 頁面的網址來源：?ctx= 只有節點間轉發（帶有效 creditKey）才採用，其餘看請求標頭 */
+	String resolveCtx(Context ctx, boolean isCredit) {
+		String param = ctx.param("ctx");
+		if (isCredit && StrUtil.isNotBlank(param)) {
+			try {
+				String decoded = Base64.decodeStr(param);
+				if (isValidCtx(decoded)) {
+					return decoded;
+				}
+			} catch (RuntimeException e) {
+				// 不是合法 Base64，改用請求標頭
+				logger.debug("invalid ctx param", e);
 			}
 		}
-		return ctx;
+		return getCtxStr(ctx);
+	}
 
+	/** 依序試 X-Forwarded-Host、Host、請求網址的主機，都不合格時回空字串（頁面用同源相對路徑） */
+	public String getCtxStr(Context context) {
+		String forwardedHost = context.header("X-Forwarded-Host");
+		if (forwardedHost != null) {
+			String ctx = "//" + StrUtil.subBefore(forwardedHost, ",", false).trim();
+			if (isValidCtx(ctx)) {
+				return ctx;
+			}
+		}
+
+		String forwardedPort = context.header("X-Forwarded-Port");
+		String ctx = withPort("//" + StrUtil.nullToEmpty(context.header("Host")), forwardedPort);
+		if (ctx == null) {
+			String[] parts = context.url().split("/");
+			ctx = parts.length > 2 && parts[1].isEmpty() ? withPort("//" + parts[2], forwardedPort) : null;
+		}
+		return ctx == null ? "" : ctx;
 	}
 
 }

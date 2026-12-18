@@ -9,7 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +35,7 @@ import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 
+import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
@@ -295,12 +298,14 @@ class AppFilterTest {
 	private static class TestNode implements AutoCloseable {
 		final Remote remote = new Remote();
 		final AtomicInteger calls = new AtomicInteger();
+		final List<URI> paths = new CopyOnWriteArrayList<>();
 		final HttpServer server;
 
 		TestNode() throws java.io.IOException {
 			server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 			server.createContext("/", exchange -> {
 				calls.incrementAndGet();
+				paths.add(exchange.getRequestURI());
 				exchange.sendResponseHeaders(200, -1);
 				exchange.close();
 			});
@@ -716,6 +721,140 @@ class AppFilterTest {
 		assertEquals(0, run(ctx));
 		assertTrue(ctx.getHandled());
 		assertEquals(405, ctx.status());
+	}
+
+	// ───────────── E-556：網址來源驗證與轉發網址 ─────────────
+
+	private static final String LOCAL_CTX = "//localhost:8080";
+	private static final String BAD_CTX = "//a\"><script>";
+
+	private void assertCtx(String expected, FakeContext ctx) throws Throwable {
+		assertEquals(1, run(ctx));
+		assertEquals(expected, ctx.attr("ctx"));
+	}
+
+	private FakeContext loginPage() {
+		return new FakeContext("/adminPage/login");
+	}
+
+	@Test
+	void ctxParamIgnoredWithoutCreditKey() throws Throwable {
+		assertCtx(LOCAL_CTX, loginPage().param("ctx", Base64.encode("//evil.example")));
+		assertCtx(LOCAL_CTX, loggedIn(ADMIN_PAGE).param("ctx", Base64.encode(BAD_CTX)));
+	}
+
+	@Test
+	void ctxParamAcceptedWithValidCreditKey() throws Throwable {
+		String key = creditService.make("1");
+		assertCtx("//master.test:8080",
+				new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode("//master.test:8080")));
+		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode(BAD_CTX)));
+	}
+
+	@Test
+	void forwardedHostLayers() throws Throwable {
+		assertCtx(LOCAL_CTX, loginPage().header("X-Forwarded-Host", "a\"><script>"));
+		assertCtx("//proxy.test", loginPage().header("X-Forwarded-Host", "proxy.test, other"));
+		assertCtx("//x:8443", loginPage().header("Host", "x").header("X-Forwarded-Port", "8443"));
+		assertCtx("//x", loginPage().header("Host", "x").header("X-Forwarded-Port", "99999"));
+		assertCtx("//my_node.test", loginPage().header("X-Forwarded-Host", "my_node.test"));
+	}
+
+	@Test
+	void ctxLayerEdgeCases() throws Throwable {
+		assertCtx("//[::1]:8443", loginPage().header("Host", "[::1]").header("X-Forwarded-Port", "8443"));
+		assertCtx("//[::1]:9000", loginPage().header("Host", "[::1]:9000").header("X-Forwarded-Port", "8443"));
+		for (String port : List.of("0", "65536", "8a")) {
+			assertCtx("//x", loginPage().header("Host", "x").header("X-Forwarded-Port", port));
+		}
+		for (String host : List.of(" , proxy.test", ",")) {
+			assertCtx(LOCAL_CTX, loginPage().header("X-Forwarded-Host", host));
+		}
+		// 埠超出範圍時整層不合格；Host 不合格時改用請求網址的主機
+		assertCtx(LOCAL_CTX, loginPage().header("X-Forwarded-Host", "proxy.test:65536"));
+		assertCtx("//real.test:8443",
+				loginPage().header("Host", "a b").header("X-Forwarded-Port", "8443").url("http://real.test/adminPage/login"));
+		assertCtx(LOCAL_CTX, loginPage().header("Host", null));
+		String key = creditService.make("1");
+		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", "%%%"));
+	}
+
+	@Test
+	void allLayersInvalidGiveEmptyCtx() throws Throwable {
+		FakeContext ctx = loggedIn(ADMIN_PAGE).header("X-Forwarded-Host", "a b").header("Host", "a b")
+				.url("http://a b/adminPage/server");
+		assertCtx("", ctx);
+		assertEquals(200, ctx.status());
+
+		assertCtx("", loginPage().header("Host", "a b").url("/adminPage/login"));
+	}
+
+	@Test
+	void langTypeIsTraditionalChineseForZhTw() throws Throwable {
+		filter.settingService.set("lang", "zh_TW");
+		FakeContext ctx = loginPage();
+		assertEquals(1, run(ctx));
+		assertEquals("繁體中文", ctx.attr("langType"));
+	}
+
+	@Test
+	void buildUrlUsesRequestPath() {
+		Remote remote = new Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(9);
+		FakeContext ctx = new FakeContext("/adminPage/basic");
+
+		String url = filter.buildUrl("", ctx, remote);
+		assertTrue(url.matches("^http://127\\.0\\.0\\.1:9/adminPage/basic\\?jsrandom=\\d+&protocol=http&showAdmin=false&ctx=$"), url);
+		String proxied = filter.buildUrl("//proxy.test", ctx, remote);
+		assertTrue(proxied.startsWith("http://127.0.0.1:9/adminPage/basic?jsrandom="), proxied);
+		assertTrue(proxied.endsWith("&ctx=" + Base64.encode("//proxy.test")), proxied);
+
+		String encoded = filter.buildUrl("", ctx.url("https://proxy.test/adminPage/conf%2Fa%20b"), remote);
+		assertTrue(encoded.startsWith("http://127.0.0.1:9/adminPage/conf%2Fa%20b?jsrandom="), encoded);
+		// Host 標頭夾帶路徑與 ? 時，轉發路徑要與 ctx.path()（權限檢查看的路徑）一致
+		String injected = filter.buildUrl("", ctx.url("http://x/adminPage/basic?/adminPage/geoip/download"), remote);
+		assertTrue(injected.startsWith("http://127.0.0.1:9/adminPage/basic?jsrandom="), injected);
+	}
+
+	/** 轉發分支的 BaseController.getAdmin() 讀 Context.current()，所以要先設 ContextHolder */
+	private int runForward(FakeContext ctx) throws Throwable {
+		ContextHolder.currentSet(ctx);
+		try {
+			return run(ctx);
+		} finally {
+			ContextHolder.currentRemove();
+		}
+	}
+
+	private FakeContext forwardGet(String path, Admin admin, TestNode node) {
+		return loggedIn(path, admin).method("GET").session("localType", "remote").session("remote", node.remote);
+	}
+
+	@Test
+	void remoteForwardIgnoresForwardedHost() throws Throwable {
+		Admin root = storedAdmin("root-forward-host", 0);
+		try (TestNode node = new TestNode()) {
+			int expected = 0;
+			for (String host : List.of("proxy.test", "my_node.test")) {
+				assertEquals(0, runForward(forwardGet("/adminPage/basic", root, node).header("X-Forwarded-Host", host)), host);
+				assertEquals(++expected, node.calls.get(), host);
+				assertEquals("/adminPage/basic", node.paths.get(node.paths.size() - 1).getPath(), host);
+			}
+		}
+	}
+
+	@Test
+	void showAdminAndCtxForwardedForSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("root-forward-ctx", 0);
+		try (TestNode node = new TestNode()) {
+			assertEquals(0, runForward(forwardGet("/adminPage/basic", root, node)));
+			assertEquals(1, node.calls.get());
+			String query = node.paths.get(0).getQuery();
+			assertTrue(query.contains("showAdmin=true"), query);
+			assertEquals(LOCAL_CTX, Base64.decodeStr(query.substring(query.indexOf("&ctx=") + 5)));
+		}
 	}
 
 	@Test

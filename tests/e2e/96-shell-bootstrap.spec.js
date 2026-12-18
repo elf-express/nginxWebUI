@@ -4,9 +4,10 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect, request } = require('@playwright/test');
 const {
-  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, loginAs, newSessionAs, apiPost,
+  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, login, csrfPost, loginAs, newSessionAs, apiPost,
   createLimitedAdmin, projectVersion,
 } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -109,13 +110,13 @@ test('bootstrap requires login', async () => {
   }
 });
 
-async function addStubNode(descr) {
+async function addStubNode(descr, parentId = '') {
   const stub = await startRemoteStub({ version: projectVersion() });
   stubs.push(stub);
   const added = await (await apiPost(root, '/adminPage/remote/addOver', {
     form: {
       protocol: 'http', name: 'stub-user', pass: 'stub-password', descr,
-      code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '',
+      code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId,
     },
   })).json();
   expect(added.success, JSON.stringify(added)).toBe(true);
@@ -203,6 +204,160 @@ test('zh_TW menu uses Taiwan terms', async ({ page }) => {
     await expect(nav).toContainText('SSO 登入設定');
     await expect(nav).not.toContainText('運行');
     await expect(nav).not.toContainText('登錄');
+    expect(errors).toEqual([]);
+  } finally {
+    await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  }
+});
+
+const b64 = (value) => Buffer.from(value).toString('base64');
+const LOCAL_CTX = BASE_URL.replace(/^http:/, '');
+
+/** 頁面 script.html 輸出的 ctx（JS 字串字面值還原成原值） */
+function pageCtx(html) {
+  const literal = html.match(/var ctx = '((?:[^'\\]|\\.)*)';/);
+  expect(literal, 'var ctx').not.toBeNull();
+  return literal[1].replace(/\\(.)/g, '$1');
+}
+
+test('ctx param ignored without credit key', async () => {
+  const anon = await request.newContext({ baseURL: BASE_URL });
+  try {
+    const res = await anon.get('/adminPage/login?legacy=1&ctx=Ly9ldmlsLmV4YW1wbGU=');
+    expect(res.status()).toBe(200);
+    expect(await res.text()).not.toContain('evil.example');
+  } finally {
+    await anon.dispose();
+  }
+
+  const res = await root.get(`/adminPage/basic?legacy=1&ctx=${encodeURIComponent(b64('//a"><script>'))}`);
+  expect(res.status()).toBe(200);
+  const html = await res.text();
+  expect(html).not.toContain('a"><script>');
+  expect(pageCtx(html)).toBe(LOCAL_CTX);
+});
+
+test('host header layers', async ({ page }) => {
+  await login(page);
+  for (const [headers, expected] of [
+    [{ 'X-Forwarded-Host': 'a"><script>' }, LOCAL_CTX],
+    [{ 'X-Forwarded-Host': 'proxy.test, other' }, '//proxy.test'],
+    [{ Host: 'x', 'X-Forwarded-Port': '8443' }, '//x:8443'],
+    [{ Host: 'x', 'X-Forwarded-Port': '99999' }, '//x'],
+    [{ 'X-Forwarded-Host': 'my_node.test' }, '//my_node.test'],
+  ]) {
+    const res = await page.request.get('/adminPage/basic?legacy=1', { headers });
+    expect(res.status(), JSON.stringify(headers)).toBe(200);
+    expect(pageCtx(await res.text()), JSON.stringify(headers)).toBe(expected);
+  }
+});
+
+test('forward uses request path and master ctx', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await login(page);
+  const html = await (await page.request.get('/adminPage/basic?legacy=1')).text();
+  const { stub, id } = await addStubNode('e555-forward');
+  stub.set('/adminPage/basic', (req, res) => {
+    res.setHeader('Content-Type', 'text/html;charset=utf-8');
+    res.end(html);
+  });
+  const received = () => stub.calls.filter((c) => c.path === '/adminPage/basic');
+  try {
+    expect((await (await csrfPost(page, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
+    let count = 0;
+    for (const host of [null, 'proxy.test', 'my_node.test']) {
+      await page.setExtraHTTPHeaders(host ? { 'X-Forwarded-Host': host } : {});
+      await page.goto('/adminPage/basic');
+      count += 1;
+      expect(received().length, String(host)).toBe(count);
+      expect(received()[count - 1].method).toBe('POST');
+      // 沒有被轉回主控端登入頁；舊版基本設定頁自己有一個隱藏的 #name 欄位
+      expect(new URL(page.url()).pathname).toBe('/adminPage/basic');
+      await expect(page.locator('.layui-side')).toHaveCount(1);
+      await expect(page.locator('#codeImg')).toHaveCount(0);
+      await expect(page.locator('#name')).toBeHidden();
+    }
+    const query = new URL(received()[0].url, 'http://localhost').searchParams;
+    expect(Buffer.from(query.get('ctx'), 'base64').toString()).toBe(LOCAL_CTX);
+    expect(query.get('showAdmin')).toBe('true');
+    expect(errors).toEqual([]);
+  } finally {
+    await page.setExtraHTTPHeaders({});
+    await csrfPost(page, '/adminPage/remote/change', { form: { id: 'local' } });
+  }
+});
+
+function renameAdmin(id, name) {
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'));
+  try {
+    expect(Number(db.prepare('UPDATE admin SET name = ? WHERE id = ?').run(name, id).changes)).toBe(1);
+  } finally {
+    db.close();
+  }
+}
+
+test('legacy shell shows data literally', async ({ browser }) => {
+  const account = { name: 'e555-xss', pass: 'E555-xss-2026' };
+  const xssName = '<img src=x onerror=window.__x=1>';
+  const groupName = 'e555-xss-group';
+  let groupId, accountId, context;
+  try {
+    expect((await (await apiPost(root, '/adminPage/remote/addGroupOver', {
+      form: { name: groupName, parentId: '' },
+    })).json()).success).toBe(true);
+    const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data;
+    groupId = rows.find((r) => r.type === 1 && r.descr === groupName)?.id;
+    expect(groupId).toBeTruthy();
+    const { stub, id: nodeId } = await addStubNode('<i>n</i>', groupId);
+    stub.set('/adminPage/monitor/nginxInfo', (req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ success: true, obj: { version: '1.25.0', modules: ['<b>m</b>'] } }));
+    });
+    accountId = await createLimitedAdmin(root, account);
+    expect((await (await apiPost(root, '/adminPage/admin/addOver', {
+      form: { id: accountId, name: account.name, api: 'false', type: '1', parentId: groupId },
+    })).json()).success).toBe(true);
+    renameAdmin(accountId, xssName);
+
+    context = await newSessionAs(browser, xssName, account.pass);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    expect((await (await apiPost(context.request, '/adminPage/remote/change', { form: { id: nodeId } })).json()).success).toBe(true);
+    await page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }));
+    // 節點管理頁在遠端模式也由主控端渲染，header 用的是 session 帳號；nginxInfo 轉給 stub
+    await page.goto('/adminPage/remote?legacy=1');
+    await expect(page.locator('.layui-header')).toContainText(xssName);
+    await expect(page.locator('#localType')).toContainText('<i>n</i>');
+    await page.locator('#nginxVersionLink').click();
+    await expect(page.locator('.layui-layer-page td').filter({ hasText: '<b>m</b>' })).toHaveCount(1);
+    await expect(page.locator('.layui-header img[src=x]')).toHaveCount(0);
+    await expect(page.locator('.layui-layer-page b')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    // 關閉後不留下搬進對話框的表格
+    await page.locator('.layui-layer-page .layui-layer-close').click();
+    await expect(page.locator('td').filter({ hasText: '<b>m</b>' })).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await context?.close();
+    if (accountId) {
+      renameAdmin(accountId, account.name);
+      await apiPost(root, '/adminPage/admin/del', { form: { id: accountId } });
+    }
+    if (groupId) await apiPost(root, '/adminPage/remote/delGroup', { form: { id: groupId } });
+  }
+});
+
+test('legacy header shows traditional chinese name', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await login(page);
+  try {
+    expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh_TW' } })).json()).success).toBe(true);
+    await page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }));
+    await page.goto('/adminPage/basic?legacy=1');
+    await expect(page.locator('.layui-header button[onclick="changeLang()"]')).toHaveText('繁體中文');
     expect(errors).toEqual([]);
   } finally {
     await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
