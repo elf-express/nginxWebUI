@@ -215,16 +215,16 @@ test.describe('legacy pages render data as text', () => {
       bak: db.prepare('SELECT id FROM bak').all().map((r) => r.id),
       sub: db.prepare('SELECT id FROM bak_sub').all().map((r) => r.id),
     }));
-    let serverId;
+    const serverName = 'e633-split.test';
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(confPath, '# e633 main\n');
-      const serverName = 'e633-split.test';
       await apiOk(await csrfPost(page, '/adminPage/server/addOver', {
         form: { serverJson: JSON.stringify({ listen: '16331', serverName, proxyType: 0 }), locationJson: '[]', serverParamJson: '[]' },
       }));
       const list = await apiOk(await page.request.get('/adminPage/server/pageData?keywords=' + serverName));
-      serverId = list.records.find((r) => r.serverName === serverName && r.listen === '16331').id;
+      const created = list.records.find((r) => r.serverName === serverName && r.listen === '16331');
+      expect(created).toBeDefined();
       const saved = await apiOk(await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxPath: confPath } }));
       expect(saved.nginxPath).toBe(confPath);
       await apiOk(await csrfPost(page, '/adminPage/conf/decompose', { form: { decompose: 'true' } }));
@@ -244,20 +244,32 @@ test.describe('legacy pages render data as text', () => {
         await expect(areas.nth(i)).toBeVisible();
       }
     } finally {
-      try {
-        if (serverId) await csrfPost(page, '/adminPage/server/del', { form: { id: serverId } });
-      } finally {
-        restoreSettings(settings);
-        withDb((db) => {
-          for (const { id } of db.prepare('SELECT id FROM bak').all()) {
-            if (!before.bak.includes(id)) db.prepare('DELETE FROM bak WHERE id = ?').run(id);
-          }
-          for (const { id } of db.prepare('SELECT id FROM bak_sub').all()) {
-            if (!before.sub.includes(id)) db.prepare('DELETE FROM bak_sub WHERE id = ?').run(id);
-          }
-        });
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
+      // 各步驟獨立，前一步失敗不可跳過後面的還原
+      const failures = [];
+      const step = async (fn) => {
+        try {
+          await fn();
+        } catch (e) {
+          failures.push(e);
+        }
+      };
+      await step(async () => {
+        const list = await apiOk(await page.request.get('/adminPage/server/pageData?keywords=' + serverName));
+        for (const r of list.records.filter((row) => row.serverName === serverName)) {
+          await apiOk(await csrfPost(page, '/adminPage/server/del', { form: { id: r.id } }));
+        }
+      });
+      await step(() => restoreSettings(settings));
+      await step(() => withDb((db) => {
+        for (const { id } of db.prepare('SELECT id FROM bak').all()) {
+          if (!before.bak.includes(id)) db.prepare('DELETE FROM bak WHERE id = ?').run(id);
+        }
+        for (const { id } of db.prepare('SELECT id FROM bak_sub').all()) {
+          if (!before.sub.includes(id)) db.prepare('DELETE FROM bak_sub WHERE id = ?').run(id);
+        }
+      }));
+      await step(() => fs.rmSync(dir, { recursive: true, force: true }));
+      if (failures.length) throw failures[0];
     }
   });
 
@@ -290,13 +302,17 @@ test.describe('legacy pages render data as text', () => {
         form: { id: '', name, groupName: 'upstream_ext', def: '', paramJson: '[]' },
       }));
       const all = await apiOk(await csrfPost(page, '/adminPage/template/getTemplate'));
-      id = all.find((t) => t.name === name).id;
+      const created = all.find((t) => t.name === name);
+      expect(created).toBeDefined();
+      id = created.id;
       const option = page.locator(`#selectTemplateId option[value="${id}"]`);
 
       // 舊版選單被 layui 視窗遮住，直接派發選取與確認事件，沿用舊版的資料處理
       async function pickAndCheckRow() {
         await expect(page.locator('.tp-overlay')).toBeVisible();
-        await page.locator('.tp-item-name').filter({ hasText: name }).dispatchEvent('click');
+        const item = page.locator('.tp-item-name').filter({ hasText: name });
+        await expect(item).toHaveText(name);
+        await item.dispatchEvent('click');
         await page.locator('.tp-btn-primary').dispatchEvent('click');
         await expect(page.locator('#paramList input[name="templateValue"]')).toHaveValue(id);
         await expect(page.locator('#paramList input[name="templateName"]')).toHaveValue(name);
@@ -331,7 +347,9 @@ test.describe('legacy pages render data as text', () => {
       const rows = await page.locator('tbody tr').count();
       await page.evaluate(() => selectTemplateAsStream());
       await expect(page.locator('.tp-overlay')).toBeVisible();
-      await page.locator('.tp-item-name').filter({ hasText: name }).dispatchEvent('click');
+      const streamItem = page.locator('.tp-item-name').filter({ hasText: name });
+      await expect(streamItem).toHaveText(name);
+      await streamItem.dispatchEvent('click');
       const reloaded = page.waitForEvent('load');
       await page.locator('.tp-btn-primary').dispatchEvent('click');
       await reloaded;
@@ -340,7 +358,11 @@ test.describe('legacy pages render data as text', () => {
       expect(await globals(page, ['__x'])).toEqual(['undefined']);
       expect(await page.locator('tbody tr').count()).toBe(rows);
     } finally {
-      if (id) await csrfPost(page, '/adminPage/template/del', { form: { id } });
+      // 依名稱清除，建立後找不到 id 也清得掉
+      const all = await apiOk(await csrfPost(page, '/adminPage/template/getTemplate'));
+      for (const t of all.filter((row) => row.name === name)) {
+        await apiOk(await csrfPost(page, '/adminPage/template/del', { form: { id: t.id } }));
+      }
     }
   });
 
@@ -357,12 +379,19 @@ test.describe('legacy pages render data as text', () => {
     await expect(page.locator('script[src*="template-picker.js"]')).toHaveCount(0);
     await expect(page.locator('#selectTemplateId')).toHaveCount(0);
 
-    const calls = ['add()', "edit('e633q1')", 'guide()', 'openHttpParamPanel()', 'addMap()'];
-    for (const call of calls) {
+    // 每個入口都要開出自己的 page 型視窗與內容容器（layer.msg、layer.alert 不算）
+    const calls = [['add()', '#windowDiv'], ["edit('e633q1')", '#windowDiv'], ['guide()', '#guideDiv'],
+      ['openHttpParamPanel()', '#httpParamPanelDiv'], ['addMap()', '#blockHeader']];
+    for (const [call, container] of calls) {
       await page.evaluate(() => layer.closeAll());
       await expect(page.locator('.layui-layer')).toHaveCount(0);
       await page.evaluate((expr) => window.eval(expr), call);
-      await expect(page.locator('.layui-layer').first(), call).toBeVisible();
+      await expect(page.locator('.layui-layer-page'), call).toBeVisible();
+      await expect(page.locator(container), call).toBeVisible();
+      if (call.startsWith('edit(')) {
+        await expect(page.locator('#id')).toHaveValue('e633q1');
+        await expect(page.locator('#name')).toHaveValue('e633-q1');
+      }
     }
     await page.evaluate(() => layer.closeAll());
     expect(errors).toEqual([]);
