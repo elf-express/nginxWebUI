@@ -1,0 +1,411 @@
+// E-633：舊版（?legacy=1）頁面把資料庫、檔案或模板名稱當成文字顯示，不當成 HTML 執行。
+// 後端指令輸出的跳脫與診斷卡片由 JUnit／Vitest 與下方 fake nginx 區塊負責；本檔先處理舊頁模板與 JS。
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { test, expect } = require('@playwright/test');
+const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
+
+const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
+
+function withDb(fn) {
+  const db = new DatabaseSync(DB_FILE);
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** 記下 setting 表裡指定鍵的原列（沒有就記 null），供 restoreSettings 還原。 */
+function snapshotSettings(keys) {
+  return withDb((db) => keys.map((key) => ({
+    key,
+    row: db.prepare('SELECT id, key, value FROM setting WHERE key = ?').get(key) || null,
+  })));
+}
+
+function restoreSettings(snapshot) {
+  withDb((db) => {
+    for (const { key, row } of snapshot) {
+      if (!row) {
+        db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+      } else if (db.prepare('UPDATE setting SET value = ? WHERE id = ?').run(row.value, row.id).changes === 0) {
+        const now = String(Date.now());
+        db.prepare('INSERT INTO setting(id,key,value,create_time,update_time) VALUES(?,?,?,?,?)').run(row.id, row.key, row.value, now, now);
+      }
+    }
+  });
+}
+
+async function messages(page) {
+  return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+}
+
+/** 收集頁面未捕捉的例外；呼叫後回傳的陣列會隨頁面執行累積。 */
+function watchErrors(page) {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  return errors;
+}
+
+async function apiOk(response) {
+  const body = await response.json();
+  expect(body.success, body.msg).toBe(true);
+  return body.obj;
+}
+
+const HTTP_IDS = ['e633x1', 'e633q1', 'e633q2', 'e633n1', 'e633n2', 'e633nul'];
+const BAK_ID = 'e633bak';
+const X = { name: '<img src=x onerror=window.__x=1>', value: '</td><script>window.__y=1</script>', group: '"><b id=g1>' };
+const BAK_TIME = '<i id=t1>x</i>';
+
+function cleanupSeed() {
+  withDb((db) => {
+    db.prepare(`DELETE FROM http WHERE id IN (${HTTP_IDS.map(() => '?').join(',')})`).run(...HTTP_IDS);
+    db.prepare('DELETE FROM bak WHERE id = ?').run(BAK_ID);
+  });
+}
+
+function seed() {
+  cleanupSeed();
+  withDb((db) => {
+    const now = String(Date.now());
+    const insert = db.prepare('INSERT INTO http(id,name,value,seq,group_name,enable,config_mode,create_time,update_time)'
+      + " VALUES(?,?,?,?,?,'1','legacy',?,?)");
+    const rows = [
+      ['e633x1', X.name, X.value, X.group],
+      ['e633q1', 'e633-q1', 'v1', "it's"],
+      ['e633q2', 'e633-q2', 'v2', "it's"],
+      ['e633n1', 'e633-n1', 'v3', '633'],
+      ['e633n2', 'e633-n2', 'v4', '633'],
+      ['e633nul', 'e633-nul', null, '633'],
+    ];
+    rows.forEach(([id, name, value, group], i) => insert.run(id, name, value, String(900000 + i), group, now, now));
+    db.prepare('INSERT INTO bak(id,time,content,create_time,update_time) VALUES(?,?,?,?,?)').run(BAK_ID, BAK_TIME, '# e633', now, now);
+  });
+}
+
+const rowOf = (page, id) => page.locator('tr').filter({ has: page.locator(`input[name="ids"][value="${id}"]`) });
+const checkedOf = (page, id) => page.evaluate((v) => document.querySelector(`input[name="ids"][value="${v}"]`).checked, id);
+const globals = (page, names) => page.evaluate((list) => list.map((n) => typeof window[n]), names);
+
+async function selectGroup(page, group) {
+  await page.locator(`input[lay-filter="checkGroup"][data-group="${group}"] + .layui-form-checkbox`).click();
+}
+
+test.describe('legacy pages render data as text', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeAll(() => seed());
+  test.afterAll(() => cleanupSeed());
+
+  test('legacy http page shows injected data as text', async ({ page }) => {
+    await login(page);
+    await page.goto('/adminPage/http?legacy=1');
+    const row = rowOf(page, 'e633x1');
+    await expect(row.locator('td').nth(1)).toHaveText(X.name);
+    await expect(row.locator('td').nth(2)).toHaveText(X.value);
+    await expect(page.locator('.layui-colla-title').filter({ hasText: X.group })).toHaveCount(1);
+    await expect(page.locator('#g1')).toHaveCount(0);
+    expect(await page.locator('input[name="ids"][value="e633x1"]').getAttribute('data-group')).toBe(X.group);
+    expect(await page.locator('input[name="httpParamItem"][value="e633x1"]').getAttribute('data-group')).toBe(X.group);
+    await page.waitForTimeout(500);
+    expect(await globals(page, ['__x', '__y'])).toEqual(['undefined', 'undefined']);
+  });
+
+  test('null value row still renders', async ({ page }) => {
+    await login(page);
+    await page.goto('/adminPage/http?legacy=1');
+    const row = rowOf(page, 'e633nul');
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('td').nth(2)).toHaveText('');
+  });
+
+  test('group select-all works for a quoted group name', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    await page.goto('/adminPage/http?legacy=1');
+    await expect(rowOf(page, 'e633q1')).toHaveCount(1);
+    await selectGroup(page, "it's");
+    await expect.poll(() => checkedOf(page, 'e633q1')).toBe(true);
+    expect(await checkedOf(page, 'e633q2')).toBe(true);
+    for (const id of ['e633x1', 'e633n1', 'e633n2', 'e633nul']) expect(await checkedOf(page, id)).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test('numeric group name still selects its rows', async ({ page }) => {
+    const errors = watchErrors(page);
+    await login(page);
+    await page.goto('/adminPage/http?legacy=1');
+    await expect(rowOf(page, 'e633n1')).toHaveCount(1);
+    await selectGroup(page, '633');
+    await expect.poll(() => checkedOf(page, 'e633n1')).toBe(true);
+    for (const id of ['e633n2', 'e633nul']) expect(await checkedOf(page, id)).toBe(true);
+    for (const id of ['e633x1', 'e633q1', 'e633q2']) expect(await checkedOf(page, id)).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test('legacy bak page shows time as text', async ({ page }) => {
+    await login(page);
+    await page.goto('/adminPage/bak');
+    await expect(page.locator('td').filter({ hasText: /^<i id=t1>x<\/i>$/ })).toHaveCount(1);
+    await expect(page.locator('#t1')).toHaveCount(0);
+  });
+
+  test('legacy conf page shows intercepted sub files as text', async ({ page }) => {
+    const files = [
+      { name: '<i id=n1>.conf', conf: '</textarea><img src=x onerror=window.__x=1>' },
+      { name: "a');window.__q=1;('.conf", conf: 'x' },
+    ];
+    const body = JSON.stringify({ success: true, obj: { conf: '# main', fileList: files } });
+    for (const route of ['loadConf', 'loadOrg']) {
+      await page.route(`**/adminPage/conf/${route}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body }));
+    }
+    const errors = watchErrors(page);
+    await login(page);
+    await page.goto('/adminPage/conf?legacy=1');
+
+    const sides = ['#nginxContentOther', '#orgOther'];
+    const expectedTitles = files.map((f) => f.name + ' ▼');
+    for (const side of sides) {
+      await expect(page.locator(`${side} .title`)).toHaveText(expectedTitles);
+      const areas = page.locator(`${side} textarea.sub`);
+      await expect(areas).toHaveCount(2);
+      await expect(areas.nth(0)).toHaveValue(files[0].conf);
+      await expect(areas.nth(1)).toHaveValue(files[1].conf);
+    }
+    expect(await page.locator('#nginxContentOther input[name="subName"]').evaluateAll((els) => els.map((e) => e.value)))
+      .toEqual(files.map((f) => f.name));
+    await expect(page.locator('#n1')).toHaveCount(0);
+    await page.waitForTimeout(500);
+
+    // 開頁就看得到，不用先點任何東西
+    for (const side of sides) {
+      for (let i = 0; i < 2; i++) {
+        await expect(page.locator(`${side} .title`).nth(i)).toBeVisible();
+        await expect(page.locator(`${side} textarea.sub`).nth(i)).toBeVisible();
+      }
+    }
+
+    // 點標題只收合、展開那一個子檔
+    for (const side of sides) {
+      const titles = page.locator(`${side} .title`);
+      const areas = page.locator(`${side} textarea.sub`);
+      await titles.nth(1).click();
+      await expect(areas.nth(1)).toBeHidden();
+      await expect(titles.nth(0)).toBeVisible();
+      await expect(titles.nth(1)).toBeVisible();
+      await expect(areas.nth(0)).toBeVisible();
+      await expect(page.locator(side)).toBeVisible();
+      await titles.nth(1).click();
+      await expect(areas.nth(1)).toBeVisible();
+      await expect(areas.nth(1)).toHaveValue('x');
+    }
+    expect(await globals(page, ['__x', '__q'])).toEqual(['undefined', 'undefined']);
+    expect(errors).toEqual([]);
+  });
+
+  test('legacy conf page still shows generated sub files after replace', async ({ page }) => {
+    await login(page);
+    const dir = path.join(TEST_DATA_DIR, 'e633');
+    const confPath = `${dir}/nginx.conf`;
+    const settings = snapshotSettings(['nginxPath', 'decompose']);
+    const before = withDb((db) => ({
+      bak: db.prepare('SELECT id FROM bak').all().map((r) => r.id),
+      sub: db.prepare('SELECT id FROM bak_sub').all().map((r) => r.id),
+    }));
+    let serverId;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(confPath, '# e633 main\n');
+      const serverName = 'e633-split.test';
+      await apiOk(await csrfPost(page, '/adminPage/server/addOver', {
+        form: { serverJson: JSON.stringify({ listen: '16331', serverName, proxyType: 0 }), locationJson: '[]', serverParamJson: '[]' },
+      }));
+      const list = await apiOk(await page.request.get('/adminPage/server/pageData?keywords=' + serverName));
+      serverId = list.records.find((r) => r.serverName === serverName && r.listen === '16331').id;
+      const saved = await apiOk(await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxPath: confPath } }));
+      expect(saved.nginxPath).toBe(confPath);
+      await apiOk(await csrfPost(page, '/adminPage/conf/decompose', { form: { decompose: 'true' } }));
+      await apiOk(await csrfPost(page, '/adminPage/conf/replace', { form: {} }));
+
+      const loaded = page.waitForResponse((r) => r.url().includes('/adminPage/conf/loadOrg'));
+      await page.goto('/adminPage/conf?legacy=1');
+      const fileList = (await apiOk(await loaded)).fileList;
+      expect(fileList.length).toBeGreaterThan(0);
+
+      await expect(page.locator('#orgOther .title')).toHaveText(fileList.map((f) => f.name + ' ▼'));
+      const areas = page.locator('#orgOther textarea.sub');
+      await expect(areas).toHaveCount(fileList.length);
+      for (let i = 0; i < fileList.length; i++) {
+        await expect(areas.nth(i)).toHaveValue(fileList[i].conf);
+        await expect(page.locator('#orgOther .title').nth(i)).toBeVisible();
+        await expect(areas.nth(i)).toBeVisible();
+      }
+    } finally {
+      try {
+        if (serverId) await csrfPost(page, '/adminPage/server/del', { form: { id: serverId } });
+      } finally {
+        restoreSettings(settings);
+        withDb((db) => {
+          for (const { id } of db.prepare('SELECT id FROM bak').all()) {
+            if (!before.bak.includes(id)) db.prepare('DELETE FROM bak WHERE id = ?').run(id);
+          }
+          for (const { id } of db.prepare('SELECT id FROM bak_sub').all()) {
+            if (!before.sub.includes(id)) db.prepare('DELETE FROM bak_sub WHERE id = ?').run(id);
+          }
+        });
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('legacy conf path fields render stored values as text', async ({ page }) => {
+    await login(page);
+    const dir = path.join(TEST_DATA_DIR, 'e633p');
+    const settings = snapshotSettings(['nginxDir']);
+    const evil = '"><i id=p1>';
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const saved = await apiOk(await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxDir: dir } }));
+      expect(saved.nginxDir).toBe(dir);
+      expect(withDb((db) => db.prepare("UPDATE setting SET value = ? WHERE key = 'nginxDir'").run(evil).changes)).toBe(1);
+      await page.goto('/adminPage/conf?legacy=1');
+      await expect(page.locator('#nginxDir')).toHaveValue(evil);
+      await page.waitForTimeout(500);
+      await expect(page.locator('#p1')).toHaveCount(0);
+    } finally {
+      restoreSettings(settings);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('template name is text in legacy server, upstream and stream pages', async ({ page }) => {
+    await login(page);
+    const name = '</option><img src=x onerror=window.__x=1>';
+    let id;
+    try {
+      await apiOk(await csrfPost(page, '/adminPage/template/addOver', {
+        form: { id: '', name, groupName: 'upstream_ext', def: '', paramJson: '[]' },
+      }));
+      const all = await apiOk(await csrfPost(page, '/adminPage/template/getTemplate'));
+      id = all.find((t) => t.name === name).id;
+      const option = page.locator(`#selectTemplateId option[value="${id}"]`);
+
+      // 舊版選單被 layui 視窗遮住，直接派發選取與確認事件，沿用舊版的資料處理
+      async function pickAndCheckRow() {
+        await expect(page.locator('.tp-overlay')).toBeVisible();
+        await page.locator('.tp-item-name').filter({ hasText: name }).dispatchEvent('click');
+        await page.locator('.tp-btn-primary').dispatchEvent('click');
+        await expect(page.locator('#paramList input[name="templateValue"]')).toHaveValue(id);
+        await expect(page.locator('#paramList input[name="templateName"]')).toHaveValue(name);
+        await expect(page.locator('#paramList tr').first().locator('td').nth(1)).toContainText(name);
+        await expect(page.locator('#paramList img')).toHaveCount(0);
+        await expect(page.locator('#selectTemplateId img')).toHaveCount(0);
+        await page.waitForTimeout(500);
+        expect(await globals(page, ['__x'])).toEqual(['undefined']);
+      }
+
+      await page.goto('/adminPage/server?legacy=1');
+      await page.waitForFunction(() => typeof window.selectTemplate === 'function');
+      await expect(option).toHaveText(name);
+      await page.evaluate(() => add());
+      await page.waitForTimeout(400);
+      await page.evaluate(() => serverParam());
+      await page.waitForTimeout(400);
+      await page.evaluate(() => selectTemplate('paramList'));
+      await pickAndCheckRow();
+
+      await page.goto('/adminPage/upstream?legacy=1');
+      await page.waitForFunction(() => typeof window.selectTemplate === 'function');
+      await expect(option).toHaveText(name);
+      await page.evaluate(() => add());
+      await page.waitForTimeout(400);
+      await page.evaluate(() => selectTemplate('paramList'));
+      await pickAndCheckRow();
+
+      await page.goto('/adminPage/stream?legacy=1');
+      await page.waitForFunction(() => typeof window.selectTemplateAsStream === 'function');
+      await expect(option).toHaveText(name);
+      const rows = await page.locator('tbody tr').count();
+      await page.evaluate(() => selectTemplateAsStream());
+      await expect(page.locator('.tp-overlay')).toBeVisible();
+      await page.locator('.tp-item-name').filter({ hasText: name }).dispatchEvent('click');
+      const reloaded = page.waitForEvent('load');
+      await page.locator('.tp-btn-primary').dispatchEvent('click');
+      await reloaded;
+      await expect(option).toHaveText(name);
+      await page.waitForTimeout(500);
+      expect(await globals(page, ['__x'])).toEqual(['undefined']);
+      expect(await page.locator('tbody tr').count()).toBe(rows);
+    } finally {
+      if (id) await csrfPost(page, '/adminPage/template/del', { form: { id } });
+    }
+  });
+
+  test('legacy http page no longer loads the template picker', async ({ page }) => {
+    const errors = watchErrors(page);
+    const requests = [];
+    page.on('request', (req) => requests.push(new URL(req.url()).pathname));
+    await login(page);
+    await page.goto('/adminPage/http?legacy=1');
+    await expect(rowOf(page, 'e633q1')).toHaveCount(1);
+    await page.waitForLoadState('networkidle');
+    expect(requests.filter((p) => p.endsWith('/adminPage/template/getTemplate'))).toEqual([]);
+    await expect(page.locator('script[src*="select_template.js"]')).toHaveCount(0);
+    await expect(page.locator('script[src*="template-picker.js"]')).toHaveCount(0);
+    await expect(page.locator('#selectTemplateId')).toHaveCount(0);
+
+    const calls = ['add()', "edit('e633q1')", 'guide()', 'openHttpParamPanel()', 'addMap()'];
+    for (const call of calls) {
+      await page.evaluate(() => layer.closeAll());
+      await expect(page.locator('.layui-layer')).toHaveCount(0);
+      await page.evaluate((expr) => window.eval(expr), call);
+      await expect(page.locator('.layui-layer').first(), call).toBeVisible();
+    }
+    await page.evaluate(() => layer.closeAll());
+    expect(errors).toEqual([]);
+  });
+
+  test('legacy batch delete failure messages are translated', async ({ page }) => {
+    await login(page);
+    const original = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
+    const setLang = async (lang) => {
+      expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+    };
+    page.on('dialog', (d) => d.accept());
+    const stillThere = () => withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM http WHERE id = ?').get('e633q1').n);
+    try {
+      await setLang('en_US');
+      const text = await messages(page);
+      const errorInfo = text['commonStr.errorInfo'];
+      expect(errorInfo).toBeTruthy();
+      await page.goto('/adminPage/http?legacy=1');
+      await expect(rowOf(page, 'e633q1')).toHaveCount(1);
+
+      const attempt = async (handler, expected) => {
+        await page.route('**/adminPage/http/del', handler);
+        try {
+          await page.evaluate(() => layer.closeAll());
+          await expect(page.locator('.layui-layer')).toHaveCount(0);
+          await page.evaluate(() => {
+            $('input[name="ids"]').prop('checked', false);
+            $('input[name="ids"][value="e633q1"]').prop('checked', true);
+            delMany();
+          });
+          await expect(page.locator('.layui-layer-content').filter({ hasText: expected })).toBeVisible();
+        } finally {
+          await page.unroute('**/adminPage/http/del', handler);
+        }
+      };
+
+      await attempt((r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false }) }), errorInfo);
+      await attempt((r) => r.abort(), errorInfo);
+      await attempt((r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, msg: 'M633' }) }), 'M633');
+      expect(stillThere()).toBe(1);
+    } finally {
+      await setLang(original);
+    }
+  });
+});

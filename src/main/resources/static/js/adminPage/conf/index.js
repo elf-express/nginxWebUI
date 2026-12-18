@@ -144,20 +144,13 @@ function loadConf(done) {
 				var confExt = data.obj
 				cmLeft.setValue(confExt.conf);
 
-				var html = "";
+				var box = $("#nginxContentOther").empty();
 				for (var i = 0; i < confExt.fileList.length; i++) {
 					var confFile = confExt.fileList[i];
-					var uuid = confFile.name.replace(/\./g, "-");
-					html += '<div class="title" onclick="showHide(\'' + uuid + '\')">' + confFile.name + ' ▼</div>'
-							+ '<textarea lang="' + uuid + '" class="layui-textarea conf sub" name="subContent" style="height: 200px; resize: none;" spellcheck="false">' + confFile.conf + '</textarea>'
-							+ '<input type="hidden" name="subName" value="' + confFile.name + '">';
+					box.append(buildSubTitle(confFile.name));
+					box.append($('<textarea class="layui-textarea conf sub" name="subContent" style="height: 200px; resize: none;" spellcheck="false"></textarea>').val(confFile.conf));
+					box.append($('<input type="hidden" name="subName">').val(confFile.name));
 				}
-
-				$("#nginxContentOther").html(html);
-
-				$(".sub").each(function() {
-					$(this).parent().hide();
-				});
 				if (typeof done === 'function') {
 					done();
 				}
@@ -185,18 +178,12 @@ function loadOrg() {
 				var confExt = data.obj
 				cmRight.setValue(confExt.conf);
 
-				var html = "";
+				var box = $("#orgOther").empty();
 				for (var i = 0; i < confExt.fileList.length; i++) {
 					var confFile = confExt.fileList[i];
-					var uuid = confFile.name.replace(/\./g, "-");
-					html += '<div class="title" onclick="showHide(\'' + uuid + '\')">' + confFile.name + ' ▼</div>'
-					+ '<textarea lang="' + uuid + '" class="layui-textarea org sub" style="height: 200px; resize: none; background-color: #ededed;" readonly="readonly" spellcheck="false">' + confFile.conf + '</textarea>';
+					box.append(buildSubTitle(confFile.name));
+					box.append($('<textarea class="layui-textarea org sub" style="height: 200px; resize: none; background-color: #ededed;" readonly="readonly" spellcheck="false"></textarea>').val(confFile.conf));
 				}
-				$("#orgOther").html(html);
-
-				$(".sub").each(function() {
-					$(this).parent().hide();
-				});
 			} else {
 				layer.alert(data.msg);
 			}
@@ -207,14 +194,11 @@ function loadOrg() {
 	});
 }
 
-function showHide(id) {
-
-	if ($('textarea[lang="' + id + '"]').parent().is(':hidden')) {
-		$('textarea[lang="' + id + '"]').parent().show();
-	} else {
-		$('textarea[lang="' + id + '"]').parent().hide();
-	}
-
+// 子檔標題：檔名只當文字，點一下只收合／展開緊接在後的那個 textarea
+function buildSubTitle(name) {
+	return $('<div class="title"></div>').text(name + ' ▼').on('click', function() {
+		$(this).next('textarea').toggle();
+	});
 }
 
 function check() {
