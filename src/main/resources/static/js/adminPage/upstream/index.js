@@ -53,6 +53,13 @@ function add() {
 	blockEditor.open({kind:'upstream', context:'http-upstream'});
 }
 
+// E-615: legacy rows may keep proxy_type NULL; like the Vue page, treat a missing type as http (0).
+// Only for values read from the row: edit() then selects "0", so the form (submit, convert to block) reads the
+// select as is and another invalid type (e.g. 2) leaves it empty and is still rejected by the backend.
+function proxyTypeValue(value) {
+	return (value === null || value === undefined || value === '') ? 0 : value;
+}
+
 function startBlockConversion() {
 	$.post(ctx + '/adminPage/upstream/blockPreview', {id:$('#id').val()}, function(data) {
 		if (!data.success) { layer.msg(data.msg); return; }
@@ -178,7 +185,7 @@ function edit(id,clone) {
 			if (data.success) {
 				var ext = data.obj;
 				if (ext.upstream.configMode === 'block') {
-					blockEditor.open({kind:'upstream', id:clone ? '' : ext.upstream.id, context:ext.upstream.proxyType == 0 ? 'http-upstream' : 'stream-upstream', header:clone ? '' : 'upstream ' + ext.upstream.name, body:ext.upstream.rawContent});
+					blockEditor.open({kind:'upstream', id:clone ? '' : ext.upstream.id, context:proxyTypeValue(ext.upstream.proxyType) == 0 ? 'http-upstream' : 'stream-upstream', header:clone ? '' : 'upstream ' + ext.upstream.name, body:ext.upstream.rawContent});
 					return;
 				}
 				$('#convertBlock').toggle(!clone);
@@ -192,9 +199,10 @@ function edit(id,clone) {
 
 				$("#name").val(ext.upstream.name);
 				$("#tactics").val(ext.upstream.tactics);
-				$("#proxyType").val(ext.upstream.proxyType);
+				var proxyType = proxyTypeValue(ext.upstream.proxyType);
+				$("#proxyType").val(String(proxyType));
 
-				if(ext.upstream.proxyType == 0){
+				if(proxyType == 0){
 					$("#tacticsDiv").show();
 				}else{
 					$("#tacticsDiv").hide();

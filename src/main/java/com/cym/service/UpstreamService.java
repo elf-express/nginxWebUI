@@ -206,7 +206,14 @@ public class UpstreamService {
 
 	public List<Upstream> getListByProxyType(Integer proxyType) {
 		Sort sort = new Sort().add("seq", Direction.DESC);
-		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq("proxyType", proxyType), sort, Upstream.class);
+		ConditionAndWrapper condition = new ConditionAndWrapper();
+		if (Integer.valueOf(0).equals(proxyType)) {
+			// E-615: legacy rows keep proxy_type NULL (no startup backfill) and are still http upstreams
+			condition.and(new ConditionOrWrapper().eq("proxyType", 0).isNull("proxyType"));
+		} else {
+			condition.eq("proxyType", proxyType);
+		}
+		return sqlHelper.findListByQuery(condition, sort, Upstream.class);
 	}
 
 	public Long getCountByName(String name) {
