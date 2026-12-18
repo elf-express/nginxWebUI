@@ -173,14 +173,14 @@
 						<tbody>
 							<#list blackList as ext>
 							<tr>
-								<td><input type="checkbox" name="blackIds" title="" lay-skin="primary" value="${ext.denyAllow.id}"></td>
-								<td>${ext.denyAllow.name}</td>
+								<td><input type="checkbox" name="blackIds" title="" lay-skin="primary" value="${ext.denyAllow.id?html}"></td>
+								<td>${ext.denyAllow.name?html}</td>
 								<td>${ext.ipCount}</td>
 								<td><#if ext.lastFetchAtStr??><span style="color:#666;">${ext.lastFetchAtStr}</span><#else><span style="color:#bbb;">${denyAllowStr.neverFetched}</span></#if></td>
 								<td><span class="layui-badge layui-bg-green">${denyAllowStr.globalScope}</span></td>
 								<td>
-									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
-									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
+									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
+									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
 								</td>
 							</tr>
 							</#list>
@@ -212,14 +212,14 @@
 						<tbody>
 							<#list whiteList as ext>
 							<tr>
-								<td><input type="checkbox" name="whiteIds" title="" lay-skin="primary" value="${ext.denyAllow.id}"></td>
-								<td>${ext.denyAllow.name}</td>
+								<td><input type="checkbox" name="whiteIds" title="" lay-skin="primary" value="${ext.denyAllow.id?html}"></td>
+								<td>${ext.denyAllow.name?html}</td>
 								<td>${ext.ipCount}</td>
 								<td><#if ext.lastFetchAtStr??><span style="color:#666;">${ext.lastFetchAtStr}</span><#else><span style="color:#bbb;">${denyAllowStr.neverFetched}</span></#if></td>
 								<td><span class="layui-badge layui-bg-green">${denyAllowStr.globalScope}</span></td>
 								<td>
-									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
-									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
+									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
+									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
 								</td>
 							</tr>
 							</#list>

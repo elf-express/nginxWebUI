@@ -59,13 +59,11 @@ public class AsnController extends BaseController {
 		}
 		asnRule.setAsn(asnRule.getAsn().trim());
 
-		// 檢查重複
-		if (StrUtil.isEmpty(asnRule.getId())) {
-			AsnRule existing = sqlHelper.findOneByQuery(
-					new ConditionAndWrapper().eq("asn", asnRule.getAsn()), AsnRule.class);
-			if (existing != null) {
-				return renderError(m.get("asnStr.duplicate"));
-			}
+		// 檢查重複：新增與編輯都查，編輯時排除自己
+		boolean duplicate = sqlHelper.findListByQuery(new ConditionAndWrapper().eq("asn", asnRule.getAsn()), AsnRule.class)
+				.stream().anyMatch(existing -> !existing.getId().equals(asnRule.getId()));
+		if (duplicate) {
+			return renderError(m.get("asnStr.duplicate"));
 		}
 
 		sqlHelper.insertOrUpdate(asnRule);
@@ -90,10 +88,11 @@ public class AsnController extends BaseController {
 	@Mapping("setEnable")
 	public JsonResult setEnable(String id, Boolean enable) {
 		AsnRule rule = sqlHelper.findById(id, AsnRule.class);
-		if (rule != null) {
-			rule.setEnable(enable);
-			sqlHelper.updateById(rule);
+		if (rule == null) {
+			return renderError(m.get("commonStr.errorInfo"));
 		}
+		rule.setEnable(enable);
+		sqlHelper.updateById(rule);
 		return renderSuccess();
 	}
 
@@ -235,6 +234,9 @@ public class AsnController extends BaseController {
 	/**
 	 * Revoke by intent id (resolve reasonTag) or by reasonTag directly.
 	 * Direct reasonTag path must be {@code nginxwebui:*} (NetGuard) before service.
+	 * <p>
+	 * 帶 id 時，同 reasonTag 尚未撤銷的意圖若只有 candidate，或 lastPushAt 為 null 的 pending（從沒開始推送），
+	 * 就略過 LAPI、直接標成 revoked；其餘照舊呼叫 LAPI。只帶 reasonTag 時一律呼叫 LAPI。
 	 */
 	@Mapping("revokeIntent")
 	public JsonResult revokeIntent(String id, String reasonTag) {
@@ -245,6 +247,10 @@ public class AsnController extends BaseController {
 					return renderError(mapServiceError("intent_not_found"));
 				}
 				reasonTag = intent.getReasonTag();
+				// 從沒開始推送：LAPI 上沒有 decision，只改狀態，CrowdSec 沒設定也能撤銷
+				if (StrUtil.isNotBlank(reasonTag) && !asnBlockService.hasPushedIntent(reasonTag)) {
+					return renderSuccess(asnBlockService.markRevoked(reasonTag));
+				}
 			} else if (StrUtil.isNotBlank(reasonTag)) {
 				// reasonTag without id: only allow WebUI-owned tags
 				if (!NetGuard.isAllowedWebuiReason(reasonTag)) {
@@ -355,6 +361,8 @@ public class AsnController extends BaseController {
 		switch (code) {
 		case "profile_disallows_intent":
 			return msgOr("asnStr.profileDisallowsIntent", code);
+		case "duplicate_intent":
+			return msgOr("asnStr.duplicate", code);
 		case "profile_disallows_push":
 			return msgOr("asnStr.profileDisallowsPush", code);
 		case "profile_disallows_suggest":

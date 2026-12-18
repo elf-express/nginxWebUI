@@ -137,7 +137,8 @@ public class AsnBlockService {
 	/**
 	 * Create a pending ASN ban intent. Profile must allow create.
 	 *
-	 * @throws IllegalStateException if profile is light
+	 * @throws IllegalStateException if profile is light, or {@code duplicate_intent} when the ASN
+	 *         already has an intent that is not revoked
 	 * @throws IllegalArgumentException {@code invalid_asn} or {@code invalid_duration}
 	 */
 	public AsBlockIntent addIntent(String asn, String duration, String note) {
@@ -157,6 +158,11 @@ public class AsnBlockService {
 			throw new IllegalArgumentException("invalid_duration");
 		} else {
 			dur = duration.trim();
+		}
+		boolean duplicate = sqlHelper.findListByQuery(new ConditionAndWrapper().eq("asn", asn), AsBlockIntent.class).stream()
+				.anyMatch(old -> !AsBlockIntent.STATUS_REVOKED.equals(old.getStatus()));
+		if (duplicate) {
+			throw new IllegalStateException("duplicate_intent");
 		}
 		AsBlockIntent i = new AsBlockIntent();
 		i.setAsn(asn);
@@ -226,6 +232,9 @@ public class AsnBlockService {
 	/**
 	 * Fetch prefixes for the intent's ASN and ban each range on CrowdSec LAPI.
 	 * Profile must be manual|strict; CrowdSec must be configured.
+	 * <p>
+	 * lastPushAt 在開始推送時就先存，推完再以完成時間覆寫；所以中途中止的 pending 與提早失敗的 failed
+	 * 留下的是開始時間，{@link #hasPushedIntent} 靠它認出已開始推送的 pending。
 	 *
 	 * @throws IllegalStateException profile_disallows_push | crowdsec_not_configured
 	 * @throws CrowdSecClient.MachineAuthException 管理憑證被 LAPI 拒絕
@@ -248,6 +257,8 @@ public class AsnBlockService {
 		intent.setStatus(AsBlockIntent.STATUS_PENDING);
 		// insertOrUpdate skips null columns — use "" so prior errors clear on DB write
 		intent.setLastError("");
+		// 抓網段與第一筆 ban 之前就存：之後中止也看得出 LAPI 上可能已有 decision
+		intent.setLastPushAt(System.currentTimeMillis());
 		sqlHelper.updateAllColumnById(intent);
 
 		String duration = intent.getDuration();
@@ -306,6 +317,34 @@ public class AsnBlockService {
 			intent.setLastError(fail > 0 ? "partial:" + ok + "/" + (ok + fail) : "");
 		}
 		sqlHelper.updateAllColumnById(intent);
+	}
+
+	/**
+	 * 同 reasonTag 是否有推送過的意圖，也就是 LAPI 上可能有 decision：active、failed，
+	 * 或 lastPushAt 有值的 pending（推送進行中或中途中止）。
+	 * candidate、從沒開始推送的 pending（lastPushAt 為 null）與 revoked 都不算。
+	 */
+	public boolean hasPushedIntent(String reasonTag) {
+		return intentsByReasonTag(reasonTag).stream().anyMatch(i -> AsBlockIntent.STATUS_ACTIVE.equals(i.getStatus())
+				|| AsBlockIntent.STATUS_FAILED.equals(i.getStatus())
+				|| AsBlockIntent.STATUS_PENDING.equals(i.getStatus()) && i.getLastPushAt() != null);
+	}
+
+	/**
+	 * 把同 reasonTag 的意圖全標成 revoked，不呼叫 LAPI；只用在從沒開始推送的意圖。
+	 *
+	 * @return 固定 0：沒有刪除任何 decision
+	 */
+	public int markRevoked(String reasonTag) {
+		for (AsBlockIntent i : intentsByReasonTag(reasonTag)) {
+			i.setStatus(AsBlockIntent.STATUS_REVOKED);
+			sqlHelper.updateById(i);
+		}
+		return 0;
+	}
+
+	private List<AsBlockIntent> intentsByReasonTag(String reasonTag) {
+		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq("reasonTag", reasonTag), AsBlockIntent.class);
 	}
 
 	/**

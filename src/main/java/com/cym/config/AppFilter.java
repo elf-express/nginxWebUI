@@ -264,7 +264,9 @@ public class AppFilter implements Filter {
 	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
 			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
 			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
-			"/api/denyallow/del");
+			"/api/denyallow/del", "/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+			"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));

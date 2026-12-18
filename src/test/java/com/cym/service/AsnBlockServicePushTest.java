@@ -3,18 +3,22 @@ package com.cym.service;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.cym.controller.adminPage.AsnController;
 import com.cym.model.AsBlockIntent;
 import com.cym.testsupport.FakeLapi;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.utils.CrowdSecCredentials;
+import com.cym.utils.JsonResult;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
@@ -141,5 +145,90 @@ class AsnBlockServicePushTest {
 	void crowdSecConfiguredFollowsMachineCredentials() {
 		assertTrue(service(PASSWORD).isCrowdSecConfigured());
 		assertFalse(service("").isCrowdSecConfigured());
+	}
+
+	// ───────────── E-616（D-DA21）：推送一開始就留下 lastPushAt ─────────────
+
+	private record Saved(String status, Long lastPushAt) {
+	}
+
+	private AsnBlockService serviceWith(CrowdSecClient client) {
+		AsnBlockService service = service(PASSWORD);
+		client.credentials = service.crowdSecClient.credentials;
+		ReflectUtil.setFieldValue(service, "crowdSecClient", client);
+		return service;
+	}
+
+	/** InMemorySqlHelper 存的是同一個物件參照，所以記下每次存檔當時的值，才分得出有沒有存 */
+	@Test
+	void pushStartSavesLastPushAtBeforeFirstBan() {
+		List<Saved> saves = new ArrayList<>();
+		sql = new InMemorySqlHelper() {
+			@Override
+			public void updateAllColumnById(Object object) {
+				AsBlockIntent intent = (AsBlockIntent) object;
+				saves.add(new Saved(intent.getStatus(), intent.getLastPushAt()));
+				super.updateAllColumnById(object);
+			}
+		};
+		List<Saved> savedBeforeFirstBan = new ArrayList<>();
+		AtomicInteger bans = new AtomicInteger();
+		AsnBlockService service = serviceWith(new CrowdSecClient() {
+			@Override
+			public void banRange(String cidr, String duration, String reason) {
+				if (bans.getAndIncrement() == 0) {
+					savedBeforeFirstBan.addAll(saves);
+				}
+				try {
+					Thread.sleep(5);
+				} catch (InterruptedException e) {
+					throw new AssertionError(e);
+				}
+			}
+		});
+
+		service.pushIntent(intent());
+
+		assertEquals(2, bans.get());
+		assertEquals(1, savedBeforeFirstBan.size());
+		Saved start = savedBeforeFirstBan.get(0);
+		assertEquals(AsBlockIntent.STATUS_PENDING, start.status());
+		assertNotNull(start.lastPushAt());
+		Saved end = saves.get(saves.size() - 1);
+		assertEquals(AsBlockIntent.STATUS_ACTIVE, end.status());
+		assertTrue(end.lastPushAt() > start.lastPushAt(), start + " → " + end);
+	}
+
+	/** 推到一半程序中止：意圖停在 pending，LAPI 上已有封鎖，撤銷仍要呼叫 LAPI */
+	@Test
+	void interruptedPushStillRevokesThroughLapi() {
+		String id = intent();
+		Error killed = new Error("e616 process killed");
+		AtomicInteger bans = new AtomicInteger();
+		AsnBlockService service = serviceWith(new CrowdSecClient() {
+			@Override
+			public void banRange(String cidr, String duration, String reason) {
+				if (bans.getAndIncrement() > 0) {
+					throw killed;
+				}
+				super.banRange(cidr, duration, reason);
+			}
+		});
+
+		assertSame(killed, assertThrows(Error.class, () -> service.pushIntent(id)));
+
+		AsBlockIntent interrupted = sql.findById(id, AsBlockIntent.class);
+		assertEquals(AsBlockIntent.STATUS_PENDING, interrupted.getStatus());
+		assertEquals(1, lapi.alertBodies.size());
+		assertNotNull(interrupted.getLastPushAt());
+
+		AsnController controller = new AsnController();
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(controller, "asnBlockService", service);
+		JsonResult result = controller.revokeIntent(id, null);
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		assertEquals(List.of("/v1/decisions?scenario=" + TAG), lapi.deletes);
+		assertEquals(AsBlockIntent.STATUS_REVOKED, sql.findById(id, AsBlockIntent.class).getStatus());
 	}
 }
