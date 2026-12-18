@@ -88,3 +88,138 @@ test('regex names and paths are saved and previewed', async ({ page }) => {
   const secondConf = await preview(page, second.id);
   expect(secondConf).toContain('^/[0-9]{3}/');
 });
+
+// ---- 編輯時送 location id（Task 5）----
+const row = (page, id) => page.locator('[data-row-key="' + id + '"]');
+const detailOf = async (page, id) => json(await page.request.get(p + '/detail', { params: { id } }));
+
+async function seedWithDescr(page, listen, name, path = '/a') {
+  const result = await saveRaw(page, { listen, serverName: name }, [{ path, value: 'http://127.0.0.1:18529/' }]);
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  const created = await rowOf(page, listen);
+  const location = (await detailOf(page, created.id)).locationList[0];
+  await post(page, 'server/setLocationDescr', { id: location.id, descr: 'e628-d' });
+  return { id: created.id, locationId: location.id };
+}
+const addOverRequest = page => page.waitForResponse('**/adminPage/server/addOver');
+const sentLocations = async response => JSON.parse(new URLSearchParams(response.request().postData()).get('locationJson'));
+async function openNew(page, id, mode) {
+  await page.goto(p);
+  await action(row(page, id), mode).click();
+  if (mode === 'clone') await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await expect(field(page, 'port')).not.toHaveValue('');
+}
+const pathInput = scope => scope.locator('[data-location-row]').first().getByRole('textbox', { name: msg('listenPath'), exact: true });
+async function openLegacy(page, name, id, mode) {
+  await page.goto(p + '?legacy=1&keywords=' + name);
+  if (mode === 'clone') {
+    page.once('dialog', d => d.accept());
+    await page.locator(`button[onclick="clone('${id}')"]`).click();
+  } else {
+    await page.locator(`button[onclick="edit('${id}', false)"]`).click();
+  }
+  await expect(page.locator('#itemList tr').first()).toBeVisible();
+}
+// 成功存檔後舊頁會重載、回應本文會丟失；用 route 在重載前讀下請求與回應，等重載後回傳送出的 location
+async function saveLegacyForm(page) {
+  let sent, result;
+  const url = '**/adminPage/server/addOver';
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    sent = JSON.parse(new URLSearchParams(route.request().postData()).get('locationJson'));
+    result = await response.json();
+    await route.fulfill({ response });
+  });
+  const reload = page.waitForEvent('load');
+  reload.catch(() => {});
+  await page.locator(".layui-layer button[onclick='addOver()']").click();
+  await reload;
+  await page.unroute(url);
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  return sent;
+}
+
+test('new page keeps location description after path change', async ({ page }) => {
+  const { id, locationId } = await seedWithDescr(page, '18944', 'e628-new-path.test');
+  await openNew(page, id, 'edit');
+  await pathInput(form(page)).fill('/b');
+  const saved = addOverRequest(page);
+  await ok(form(page));
+  const response = await saved;
+  expect((await sentLocations(response))[0].id).toBe(locationId);
+  const location = (await detailOf(page, id)).locationList[0];
+  expect(location.path).toBe('/b');
+  expect(location.descr).toBe('e628-d');
+});
+
+test('legacy page keeps location description after path change', async ({ page }) => {
+  const name = 'e628-legacy-path.test';
+  const { id, locationId } = await seedWithDescr(page, '18945', name);
+  await openLegacy(page, name, id, 'edit');
+  await page.locator('#itemList input[name=path]').first().fill('/b');
+  expect((await saveLegacyForm(page))[0].id).toBe(locationId);
+  const location = (await detailOf(page, id)).locationList[0];
+  expect(location.path).toBe('/b');
+  expect(location.descr).toBe('e628-d');
+});
+
+test('legacy edit sends location ids and added row has none', async ({ page }) => {
+  const name = 'e628-legacy-add.test';
+  const { id, locationId } = await seedWithDescr(page, '18946', name);
+  await openLegacy(page, name, id, 'edit');
+  await page.locator('button[onclick="addItem()"]').click();
+  const added = page.locator('#itemList tr').nth(1);
+  await added.locator('input[name=path]').fill('/added');
+  await added.locator('input[name=value]').fill('http://127.0.0.1:18529/');
+  const sent = await saveLegacyForm(page);
+  expect(sent).toHaveLength(2);
+  expect(sent[0].id).toBe(locationId);
+  expect(sent[1]).not.toHaveProperty('id');
+  expect((await detailOf(page, id)).locationList).toHaveLength(2);
+});
+
+test('clone sends no location ids on both pages', async ({ page }) => {
+  const name = 'e628-clone.test';
+  const { id } = await seedWithDescr(page, '18947', name);
+  await openNew(page, id, 'clone');
+  const saved = addOverRequest(page);
+  await ok(form(page));
+  const response = await saved;
+  const sent = await sentLocations(response);
+  await json(response);
+  expect(sent).toHaveLength(1);
+  for (const location of sent) expect(location).not.toHaveProperty('id');
+
+  await openLegacy(page, name, id, 'clone');
+  const legacySent = await saveLegacyForm(page);
+  expect(legacySent).toHaveLength(1);
+  for (const location of legacySent) expect(location).not.toHaveProperty('id');
+  expect((await records(page)).filter(r => r.listen === '18947')).toHaveLength(3);
+});
+
+test('null path location opens and saves on both pages', async ({ page }) => {
+  const name = 'e628-null-path.test';
+  const { id } = await seedWithDescr(page, '18948', name);
+  await page.route('**/adminPage/server/detail*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.obj && body.obj.locationList && body.obj.locationList.length) body.obj.locationList[0].path = null;
+    await route.fulfill({ response, json: body });
+  });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e));
+
+  await openLegacy(page, name, id, 'edit');
+  expect(errors).toHaveLength(0);
+  await expect(page.locator('#itemList input[name=path]').first()).toHaveValue('');
+  await page.locator('#itemList input[name=path]').first().fill('/x');
+  await saveLegacyForm(page);
+  await expect.poll(async () => (await detailOf(page, id)).locationList[0].path).toBe('/x');
+
+  await openNew(page, id, 'edit');
+  await pathInput(form(page)).fill('/y');
+  const saved = addOverRequest(page);
+  await ok(form(page));
+  await saved;
+  await expect.poll(async () => (await detailOf(page, id)).locationList[0].path).toBe('/y');
+});

@@ -332,6 +332,10 @@ function addOver() {
 		location.headerHost = $(this).find("select[name='headerHost']").val();
 		location.returnUrl = $(this).find("input[name='returnUrl']").val();
 		location.returnPath = $(this).find("input[name='returnPath']").prop("checked") ? 1 : 0;
+		var locationId = $(this).attr("data-location-id");
+		if (locationId) {
+			location.id = locationId;
+		}
 
 		locations.push(location);
 	})
@@ -482,6 +486,9 @@ function edit(id, clone) {
 					$("#" + uuid + " input[name='cros']").prop("checked", location.cros == 1);
 
 					$("#" + uuid).attr("data-websocket", location.websocket == 1 ? 1 : 0).attr("data-cros", location.cros == 1 ? 1 : 0);
+					if (!clone && location.id) {
+						$("#" + uuid).attr("data-location-id", location.id);
+					}
 					checkType(location.type, uuid)
 				}
 
@@ -584,7 +591,7 @@ function buildHtml(uuid, location, upstreamSelect) {
 		};
 	}
 	//将双引号转义
-	location.path = location.path.replace(/\"/g, "&quot;");
+	location.path = (location.path == null ? "" : location.path).replace(/\"/g, "&quot;");
 
 	var checked = location.enable ? "checked" : "";
 	var str = `<tr id='${uuid}'>

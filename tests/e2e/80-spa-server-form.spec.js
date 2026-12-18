@@ -443,17 +443,19 @@ test('edit without change keeps preview', async ({ page }) => {
   saved.locationList.forEach((l, i) => expect(pairs(l.locationParamJson)).toEqual([['proxy_read_timeout', (60 + i) + 's']]));
 });
 
-test('location json has no id serverId descr', async ({ page }) => {
+test('edit location json carries id without serverId descr', async ({ page }) => {
   const id = await existingServer(page);
+  const ids = (await detail(page, id)).locationList.map(l => l.id);
   await openExisting(page, id, 'edit');
   const { body } = await submit(page);
   const locations = JSON.parse(body.get('locationJson'));
   expect(locations).toHaveLength(3);
-  for (const location of locations) {
-    expect(Object.keys(location)).toHaveLength(17);
-    for (const key of ['id', 'serverId', 'descr']) expect(location).not.toHaveProperty(key);
+  locations.forEach((location, i) => {
+    expect(Object.keys(location)).toHaveLength(18);
+    expect(location.id).toBe(ids[i]);
+    for (const key of ['serverId', 'descr']) expect(location).not.toHaveProperty(key);
     for (const param of JSON.parse(location.locationParamJson)) expect(param).not.toHaveProperty('id');
-  }
+  });
 });
 
 test('clone keeps config without descr', async ({ page }) => {
