@@ -42,7 +42,7 @@ it('options include fixed and nginx groups', async () => {
   const { select } = await show()
   expect(select.findAll('option').map(o => [o.attributes('value'), o.text()])).toEqual([
     ['check', 'remoteStr.check'], ['replace', 'remoteStr.replace'], ['reload', 'remoteStr.reload'],
-    ['update', 'remoteStr.update'], ['startNginx nginx', 'nginx'], ['stopNginx nginx -s stop', 'nginx -s stop'],
+    ['startNginx nginx', 'nginx'], ['stopNginx nginx -s stop', 'nginx -s stop'],
   ])
   expect(select.findAll('[label]').map(g => g.attributes('label'))).toEqual(['remoteStr.nginxStart', 'remoteStr.nginxStop'])
 })
@@ -78,12 +78,16 @@ it.each([['no server', []], ['empty group', ['E']]] as const)('%s warns noSelect
   expect(message.warning).toHaveBeenCalledWith('remoteStr.noSelect')
   expect(runCmd).not.toHaveBeenCalled()
 })
-it('update asks confirm', async () => {
+it('commands run without confirm', async () => {
   const { choose, submit } = await show()
-  await choose('update')
-  await submit()
-  expect(confirmAction).toHaveBeenCalledWith('remoteStr.updateConfirm', expect.any(Function))
-  expect(runCmd).not.toHaveBeenCalled()
+  for (const cmd of ['check', 'replace', 'reload', 'startNginx nginx']) {
+    await choose(cmd)
+    await submit()
+    await flushPromises()
+    expect(runCmd).toHaveBeenLastCalledWith(['A'], cmd, cmd === 'reload' ? '1' : undefined)
+  }
+  expect(runCmd).toHaveBeenCalledTimes(4)
+  expect(confirmAction).not.toHaveBeenCalled()
 })
 it('reopen clears selection and refetches', async () => {
   const { w } = await show()

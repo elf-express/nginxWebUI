@@ -408,10 +408,39 @@ public class RemoteController extends BaseController {
 
 	Sleeper sleeper = Thread::sleep;
 
+	static final List<String> FIXED_CMDS = List.of("check", "replace", "reload");
+	static final String START_PREFIX = "startNginx ";
+	static final String STOP_PREFIX = "stopNginx ";
+
+	boolean isAllowedCmd(String cmd) {
+		if (cmd == null) return false;
+		if (FIXED_CMDS.contains(cmd)) return true;
+
+		JsonResult<List<String>> menu;
+		if (cmd.startsWith(START_PREFIX)) {
+			menu = nginxApiController.getNginxStartCmd();
+		} else if (cmd.startsWith(STOP_PREFIX)) {
+			menu = nginxApiController.getNginxStopCmd();
+		} else {
+			return false;
+		}
+		return menu != null && menu.getObj() != null && menu.getObj().contains(runCmdArgument(cmd));
+	}
+
+	static String runCmdArgument(String cmd) {
+		if (cmd.startsWith(START_PREFIX)) return cmd.substring(START_PREFIX.length());
+		if (cmd.startsWith(STOP_PREFIX)) return cmd.substring(STOP_PREFIX.length());
+		return null;
+	}
+
 	@Mapping("cmdOver")
 	public JsonResult cmdOver(String[] remoteId, String cmd, String interval) {
 		if (remoteId == null || remoteId.length == 0) {
 			return renderError(m.get("remoteStr.noSelect"));
+		}
+
+		if (!isAllowedCmd(cmd)) {
+			return renderError(m.get("remoteStr.cmdInvalid"));
 		}
 
 		int waitSeconds = 0;
@@ -455,10 +484,7 @@ public class RemoteController extends BaseController {
 					jsonResult = confController.replace(confController.getReplaceJson(), null);
 				}
 				if (cmd.startsWith("startNginx") || cmd.startsWith("stopNginx")) {
-					jsonResult = confController.runCmd(cmd.replaceFirst("startNginx ", "").replaceFirst("stopNginx ", ""), null);
-				}
-				if (cmd.contentEquals("update")) {
-					jsonResult = renderError(m.get("remoteStr.notAllow"));
+					jsonResult = confController.runCmd(runCmdArgument(cmd), null);
 				}
 				rs.append("<span class='blue'>").append(m.get("remoteStr.local")).append("> </span>");
 			} else {
@@ -474,7 +500,7 @@ public class RemoteController extends BaseController {
 					String url = RemoteService.nodeUrl(remote, "/adminPage/conf/" + action);
 					Map<String, Object> map = RemoteService.creditForm(remote);
 					if (cmd.startsWith("startNginx") || cmd.startsWith("stopNginx")) {
-						map.put("cmd", cmd.replaceFirst("startNginx ", "").replaceFirst("stopNginx ", ""));
+						map.put("cmd", runCmdArgument(cmd));
 					}
 
 					String json = HttpUtil.post(url, map);

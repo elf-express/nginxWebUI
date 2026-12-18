@@ -2,7 +2,6 @@
 import { ref, watch } from 'vue'
 import { Button, Input, Modal, Select, SelectOptGroup, SelectOption, message } from 'ant-design-vue'
 import TreePicker from '../../shared/components/TreePicker.vue'
-import { confirmAction } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { collectServers, toPickerNodes, type PickerNode } from '../../shared/tree'
@@ -65,8 +64,7 @@ function submit() {
       busy.value = false
     }
   }
-  if (action === 'update') confirmAction('remoteStr.updateConfirm', run)
-  else void run()
+  void run()
 }
 </script>
 
@@ -77,7 +75,7 @@ function submit() {
       <TreePicker id="cmd-servers" multiple :tree-data="tree" :value="selected" @update:value="v => selected = Array.isArray(v) ? v : [v]" />
       <label for="cmd-select">{{ t('remoteStr.cmd') }}</label>
       <Select id="cmd-select" v-model:value="cmd" :virtual="false">
-        <SelectOption v-for="value in ['check', 'replace', 'reload', 'update']" :key="value" :value="value">
+        <SelectOption v-for="value in ['check', 'replace', 'reload']" :key="value" :value="value">
           {{ t('remoteStr.' + value) }}
         </SelectOption>
         <SelectOptGroup :label="t('remoteStr.nginxStart')">

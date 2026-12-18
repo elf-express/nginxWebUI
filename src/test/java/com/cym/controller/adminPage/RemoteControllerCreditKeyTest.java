@@ -9,6 +9,8 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.util.HashMap;
 import java.util.List;
+import com.cym.controller.api.NginxApiController;
+import com.cym.utils.JsonResult;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -87,6 +89,10 @@ class RemoteControllerCreditKeyTest {
 		var messages = TestMessages.load();
 		messages.setSettingService(settings);
 		ReflectUtil.setFieldValue(controller, "m", messages);
+		ReflectUtil.setFieldValue(controller, "nginxApiController", new NginxApiController() {
+			@Override public JsonResult<List<String>> getNginxStartCmd() { return renderSuccess(List.of("nginx")); }
+			@Override public JsonResult<List<String>> getNginxStopCmd() { return renderSuccess(List.of()); }
+		});
 		ReflectUtil.setFieldValue(controller, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "confService", new ConfService() {
 			@Override
