@@ -43,42 +43,42 @@
 </g>
 <g>
 <rect x="1800" y="379.8" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="1828" y="439.4" font-size="40">1、配置参数</text>
-<rect x="2146.5" y="89.5" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="126.9" font-size="26">基本参数配置</text>
-<rect x="2383.3" y="52.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="89.9" font-size="26">全局参数</text>
-<rect x="2383.3" y="127.8" width="120.8" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="165.2" font-size="26">events</text>
-<rect x="2146.5" y="200.4" width="258.3" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="237.8" font-size="26">http全局参数配置</text>
-<rect x="2442.8" y="200.4" width="315.3" height="56" rx="12" fill="#f7f7f7"/><text x="2454.8" y="237.8" font-size="26">使用模板生成基本参数</text>
-<rect x="2146.5" y="290.1" width="247.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="327.5" font-size="26">Stream参数配置</text>
-<rect x="2432" y="272.1" width="431.2" height="92" rx="12" fill="#f7f7f7"/><text x="2444" y="309.5" font-size="26">需要添加模块--with-stream，</text><text x="2444" y="345.5" font-size="26">主要用于tcp/udp代理</text>
-<rect x="2146.5" y="434" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="471.4" font-size="26">反向代理</text>
-<rect x="2325" y="380" width="324.5" height="164" rx="12" fill="#f7f7f7"/><text x="2337" y="417.4" font-size="26">转发类型可以选择</text><text x="2337" y="453.4" font-size="26">http，tcp，可以开启</text><text x="2337" y="489.4" font-size="26">ssl指定证书文件，可以</text><text x="2337" y="525.4" font-size="26">设置加密文件</text>
-<rect x="2687.5" y="380" width="589.3" height="164" rx="12" fill="#f7f7f7"/><text x="2699.5" y="417.4" font-size="26">可以添加多个location，代理类型</text><text x="2699.5" y="453.4" font-size="26">1：动态http，2：静态html，3：负载均</text><text x="2699.5" y="489.4" font-size="26">衡，4：自定义location，可以设置额外</text><text x="2699.5" y="525.4" font-size="26">参数，自动携带host参数，开启websocket</text>
-<rect x="2146.5" y="577.9" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="615.3" font-size="26">负载均衡</text>
-<rect x="2325" y="559.9" width="519.1" height="92" rx="12" fill="#f7f7f7"/><text x="2337" y="597.3" font-size="26">负载策略很多，尽量用默认轮询就好，</text><text x="2337" y="633.3" font-size="26">可以设置额外参数</text>
-<rect x="2146.5" y="703.3" width="348.9" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="740.7" font-size="26">参数模板 | 数据导入导出</text>
-<rect x="2533.4" y="667.3" width="460.9" height="128" rx="12" fill="#f7f7f7"/><text x="2545.4" y="704.7" font-size="26">用于快速配置参数，减少重复配</text><text x="2545.4" y="740.7" font-size="26">置，数据导入导出还可以用于备份</text><text x="2545.4" y="776.7" font-size="26">和迁移，比较方便配置新环境</text>
+<rect x="2146.5" y="89.5" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="126.9" font-size="28">基本参数配置</text>
+<rect x="2383.3" y="52.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="89.9" font-size="28">全局参数</text>
+<rect x="2383.3" y="127.8" width="120.8" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="165.2" font-size="28">events</text>
+<rect x="2146.5" y="200.4" width="258.3" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="237.8" font-size="28">http全局参数配置</text>
+<rect x="2442.8" y="200.4" width="315.3" height="56" rx="12" fill="#f7f7f7"/><text x="2454.8" y="237.8" font-size="28">使用模板生成基本参数</text>
+<rect x="2146.5" y="290.1" width="247.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="327.5" font-size="28">Stream参数配置</text>
+<rect x="2432" y="272.1" width="431.2" height="92" rx="12" fill="#f7f7f7"/><text x="2444" y="309.5" font-size="28">需要添加模块--with-stream，</text><text x="2444" y="345.5" font-size="28">主要用于tcp/udp代理</text>
+<rect x="2146.5" y="434" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="471.4" font-size="28">反向代理</text>
+<rect x="2325" y="380" width="324.5" height="164" rx="12" fill="#f7f7f7"/><text x="2337" y="417.4" font-size="28">转发类型可以选择</text><text x="2337" y="453.4" font-size="28">http，tcp，可以开启</text><text x="2337" y="489.4" font-size="28">ssl指定证书文件，可以</text><text x="2337" y="525.4" font-size="28">设置加密文件</text>
+<rect x="2687.5" y="380" width="589.3" height="164" rx="12" fill="#f7f7f7"/><text x="2699.5" y="417.4" font-size="28">可以添加多个location，代理类型</text><text x="2699.5" y="453.4" font-size="28">1：动态http，2：静态html，3：负载均</text><text x="2699.5" y="489.4" font-size="28">衡，4：自定义location，可以设置额外</text><text x="2699.5" y="525.4" font-size="28">参数，自动携带host参数，开启websocket</text>
+<rect x="2146.5" y="577.9" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="615.3" font-size="28">负载均衡</text>
+<rect x="2325" y="559.9" width="519.1" height="92" rx="12" fill="#f7f7f7"/><text x="2337" y="597.3" font-size="28">负载策略很多，尽量用默认轮询就好，</text><text x="2337" y="633.3" font-size="28">可以设置额外参数</text>
+<rect x="2146.5" y="703.3" width="348.9" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="740.7" font-size="28">参数模板 | 数据导入导出</text>
+<rect x="2533.4" y="667.3" width="460.9" height="128" rx="12" fill="#f7f7f7"/><text x="2545.4" y="704.7" font-size="28">用于快速配置参数，减少重复配</text><text x="2545.4" y="740.7" font-size="28">置，数据导入导出还可以用于备份</text><text x="2545.4" y="776.7" font-size="28">和迁移，比较方便配置新环境</text>
 <rect x="1800" y="968.6" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="1828" y="1028.2" font-size="40">2、启用配置</text>
-<rect x="2146.5" y="870.1" width="635.6" height="92" rx="12" fill="#f7f7f7"/><text x="2158.5" y="907.5" font-size="26">原理：配置变更后自动生成临时配置文件去替换</text><text x="2158.5" y="943.5" font-size="26">目标配置，nginx指定目标文件启动</text>
-<rect x="2146.5" y="976.8" width="843.6" height="272" rx="12" fill="#f7f7f7"/><text x="2158.5" y="1014.2" font-size="26">满足功能：</text><text x="2158.5" y="1050.2" font-size="26">1：校验conf文件是否有语法格式问题</text><text x="2158.5" y="1086.2" font-size="26">2：临时文件替换目标文件</text><text x="2158.5" y="1122.2" font-size="26">3：reload配置文件</text><text x="2158.5" y="1158.2" font-size="26">4：可以启动和停止nginx，需要指定目标文件和nginx安装路径</text><text x="2158.5" y="1194.2" font-size="26">5：按域名文件分解</text><text x="2158.5" y="1230.2" font-size="26">6：备份和还原变更文件</text>
+<rect x="2146.5" y="870.1" width="635.6" height="92" rx="12" fill="#f7f7f7"/><text x="2158.5" y="907.5" font-size="28">原理：配置变更后自动生成临时配置文件去替换</text><text x="2158.5" y="943.5" font-size="28">目标配置，nginx指定目标文件启动</text>
+<rect x="2146.5" y="976.8" width="843.6" height="272" rx="12" fill="#f7f7f7"/><text x="2158.5" y="1014.2" font-size="28">满足功能：</text><text x="2158.5" y="1050.2" font-size="28">1：校验conf文件是否有语法格式问题</text><text x="2158.5" y="1086.2" font-size="28">2：临时文件替换目标文件</text><text x="2158.5" y="1122.2" font-size="28">3：reload配置文件</text><text x="2158.5" y="1158.2" font-size="28">4：可以启动和停止nginx，需要指定目标文件和nginx安装路径</text><text x="2158.5" y="1194.2" font-size="28">5：按域名文件分解</text><text x="2158.5" y="1230.2" font-size="28">6：备份和还原变更文件</text>
 <rect x="970.3" y="382.5" width="263.7" height="90.4" rx="12" fill="#e8e8e8"/><text x="998.3" y="442.1" font-size="40">3、小功能</text>
-<rect x="733.5" y="199" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="236.4" font-size="26">静态网页上传</text>
-<rect x="733.5" y="271.6" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="309" font-size="26">密码文件管理</text>
-<rect x="791.8" y="381.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="418.6" font-size="26">证书管理</text>
-<rect x="613.3" y="344.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="381.6" font-size="26">手动上传</text>
-<rect x="613.3" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="456.9" font-size="26">申请获得</text>
-<rect x="434.8" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="446.8" y="456.9" font-size="26">自动续签</text>
-<rect x="791.8" y="490.8" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="528.2" font-size="26">日志解析</text>
-<rect x="762.6" y="600.3" width="169.7" height="56" rx="12" fill="#f7f7f7"/><text x="774.6" y="637.7" font-size="26">管理员管理</text>
-<rect x="467.6" y="562" width="257" height="56" rx="12" fill="#f7f7f7"/><text x="479.6" y="599.4" font-size="26">可以有多个管理员</text>
-<rect x="496.7" y="638.6" width="227.9" height="56" rx="12" fill="#f7f7f7"/><text x="508.7" y="676" font-size="26">验证器安全登录</text>
+<rect x="733.5" y="199" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="236.4" font-size="28">静态网页上传</text>
+<rect x="733.5" y="271.6" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="309" font-size="28">密码文件管理</text>
+<rect x="791.8" y="381.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="418.6" font-size="28">证书管理</text>
+<rect x="613.3" y="344.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="381.6" font-size="28">手动上传</text>
+<rect x="613.3" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="456.9" font-size="28">申请获得</text>
+<rect x="434.8" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="446.8" y="456.9" font-size="28">自动续签</text>
+<rect x="791.8" y="490.8" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="528.2" font-size="28">日志解析</text>
+<rect x="762.6" y="600.3" width="169.7" height="56" rx="12" fill="#f7f7f7"/><text x="774.6" y="637.7" font-size="28">管理员管理</text>
+<rect x="467.6" y="562" width="257" height="56" rx="12" fill="#f7f7f7"/><text x="479.6" y="599.4" font-size="28">可以有多个管理员</text>
+<rect x="496.7" y="638.6" width="227.9" height="56" rx="12" fill="#f7f7f7"/><text x="508.7" y="676" font-size="28">验证器安全登录</text>
 <rect x="925.5" y="967.2" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="953.5" y="1026.8" font-size="40">4、远程管理</text>
-<rect x="570.3" y="822.1" width="317.2" height="56" rx="12" fill="#f7f7f7"/><text x="582.3" y="859.5" font-size="26">nginxWebUI账号管理</text>
-<rect x="98.6" y="768.1" width="433.7" height="164" rx="12" fill="#f7f7f7"/><text x="110.6" y="805.5" font-size="26">每台机器需要安装nginxWebUI</text><text x="110.6" y="841.5" font-size="26">服务，远程服务器连接是通过</text><text x="110.6" y="877.5" font-size="26">nginxWebUI的账号密码，极大</text><text x="110.6" y="913.5" font-size="26">提高了安全性</text>
-<rect x="747" y="967.3" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="759" y="1004.7" font-size="26">分组管理</text>
-<rect x="80.6" y="949.3" width="628.4" height="92" rx="12" fill="#f7f7f7"/><text x="92.6" y="986.7" font-size="26">满足对多个不同模块的nginx分组管理，批量替</text><text x="92.6" y="1022.7" font-size="26">换和同步文件，启停nginx等</text>
-<rect x="805.2" y="1057" width="82.3" height="56" rx="12" fill="#f7f7f7"/><text x="817.2" y="1094.4" font-size="26">监控</text>
-<rect x="422.8" y="1057" width="344.4" height="56" rx="12" fill="#f7f7f7"/><text x="434.8" y="1094.4" font-size="26">支持邮件和运行状态监控</text>
-<rect x="254.3" y="1127.5" width="633.2" height="92" rx="12" fill="#f7f7f7"/><text x="266.3" y="1164.9" font-size="26">只需要管理一台nginxWebUi，可以在一个界面</text><text x="266.3" y="1200.9" font-size="26">上切换和配置不同机器</text>
+<rect x="570.3" y="822.1" width="317.2" height="56" rx="12" fill="#f7f7f7"/><text x="582.3" y="859.5" font-size="28">nginxWebUI账号管理</text>
+<rect x="98.6" y="768.1" width="433.7" height="164" rx="12" fill="#f7f7f7"/><text x="110.6" y="805.5" font-size="28">每台机器需要安装nginxWebUI</text><text x="110.6" y="841.5" font-size="28">服务，远程服务器连接是通过</text><text x="110.6" y="877.5" font-size="28">nginxWebUI的账号密码，极大</text><text x="110.6" y="913.5" font-size="28">提高了安全性</text>
+<rect x="747" y="967.3" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="759" y="1004.7" font-size="28">分组管理</text>
+<rect x="80.6" y="949.3" width="628.4" height="92" rx="12" fill="#f7f7f7"/><text x="92.6" y="986.7" font-size="28">满足对多个不同模块的nginx分组管理，批量替</text><text x="92.6" y="1022.7" font-size="28">换和同步文件，启停nginx等</text>
+<rect x="805.2" y="1057" width="82.3" height="56" rx="12" fill="#f7f7f7"/><text x="817.2" y="1094.4" font-size="28">监控</text>
+<rect x="422.8" y="1057" width="344.4" height="56" rx="12" fill="#f7f7f7"/><text x="434.8" y="1094.4" font-size="28">支持邮件和运行状态监控</text>
+<rect x="254.3" y="1127.5" width="633.2" height="92" rx="12" fill="#f7f7f7"/><text x="266.3" y="1164.9" font-size="28">只需要管理一台nginxWebUi，可以在一个界面</text><text x="266.3" y="1200.9" font-size="28">上切换和配置不同机器</text>
 </g>
 <rect x="1294" y="653" width="446" height="134" rx="12" fill="#1ba51b"/>
 <text x="1517" y="740" font-size="58" font-weight="600" fill="#ffffff" text-anchor="middle">nginxWebUI</text>
