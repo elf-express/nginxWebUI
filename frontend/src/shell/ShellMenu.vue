@@ -6,10 +6,21 @@ import { t } from './i18n'
 import { groupTitle, isActiveItem } from './menu'
 import { groupIcon, menuIcon } from './menuIcons'
 
-const props = defineProps<{ groups: ShellMenuGroup[]; nodeLabel: string; pathname: string }>()
+const props = defineProps<{ groups: ShellMenuGroup[]; nodeLabel: string; pathname: string; labelledby?: string }>()
 const openKeys = ref(props.groups.map(group => group.key))
-function toggleGroup(key: string): void {
-  openKeys.value = openKeys.value.includes(key) ? openKeys.value.filter(value => value !== key) : [...openKeys.value, key]
+const TITLE = '.ant-menu-submenu-title'
+/** antd 的群組標題是沒有角色、Tab 走不到的 div，補成可用鍵盤操作的選單項目 */
+function groupLabelRef(label: unknown): void {
+  const title = label instanceof HTMLElement ? label.closest<HTMLElement>(TITLE) : null
+  if (!title) return
+  title.tabIndex = 0
+  title.setAttribute('role', 'menuitem')
+}
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  if (!(event.target instanceof HTMLElement) || !event.target.matches(TITLE)) return
+  event.preventDefault()
+  event.target.click()
 }
 const selectedKeys = computed(() => props.groups.flatMap(group => group.items)
   .filter(item => isActiveItem(item, props.pathname))
@@ -17,11 +28,11 @@ const selectedKeys = computed(() => props.groups.flatMap(group => group.items)
 </script>
 
 <template>
-  <nav :aria-label="t('commonStr.mainNav')">
+  <nav id="shell-nav" :aria-label="labelledby ? undefined : t('commonStr.mainNav')" :aria-labelledby="labelledby" @keydown="onKeydown">
     <Menu v-model:open-keys="openKeys" mode="inline" :selected-keys="selectedKeys" trigger-sub-menu-action="click">
       <SubMenu v-for="group in groups" :key="group.key">
         <template #title>
-          <button type="button" class="shell-group-toggle" :aria-label="groupTitle(group, nodeLabel, t)" :aria-expanded="openKeys.includes(group.key)" @click.stop="toggleGroup(group.key)" @keydown.enter.prevent.stop="toggleGroup(group.key)" @keydown.space.prevent.stop="toggleGroup(group.key)"><component :is="groupIcon(group.icon)" class="shell-group-icon" aria-hidden="true" /><span class="shell-group-label">{{ groupTitle(group, nodeLabel, t) }}</span></button>
+          <span :ref="groupLabelRef" class="shell-group-title"><component :is="groupIcon(group.icon)" class="shell-group-icon" aria-hidden="true" /><span class="shell-group-label">{{ groupTitle(group, nodeLabel, t) }}</span></span>
         </template>
         <template v-for="item in group.items" :key="item.key">
           <!-- antd 以 vnode key 辨識選單項目；模板編譯器不准 template v-for 的子元素直接寫 key -->
@@ -37,7 +48,7 @@ const selectedKeys = computed(() => props.groups.flatMap(group => group.items)
 </template>
 
 <style scoped>
-.shell-group-toggle { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; border: 0; padding: 0; color: inherit; background: transparent; cursor: pointer; font: inherit; }
+.shell-group-title { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
 .shell-group-icon { font-size: 16px; }
 .shell-group-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

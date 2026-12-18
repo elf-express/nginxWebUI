@@ -1,4 +1,4 @@
-import { get } from '../shared/http'
+import { get, post } from '../shared/http'
 import type { GeoipBadge } from './types'
 
 interface GeoipVersion {
@@ -21,4 +21,12 @@ export async function loadGeoipBadges(): Promise<GeoipBadge[]> {
     if (row.version) badge.version = row.version
     return badge
   })
+}
+
+/** 伺服器端登出；請求失敗也照樣離開到登入頁 */
+export async function logout(navigate: (url: string) => void = url => window.location.assign(url)): Promise<void> {
+  try {
+    await post('/adminPage/login/loginOut')
+  } catch { /* 回應是登入頁的 HTML，不是 JSON；連線失敗也不擋使用者離開 */ }
+  navigate('/adminPage/login')
 }

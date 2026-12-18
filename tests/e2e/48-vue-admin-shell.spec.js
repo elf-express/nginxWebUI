@@ -380,17 +380,26 @@ test.describe('Vue 後台外框', () => {
     const localType = (await page.locator('#localType').textContent()).trim();
     await expect(page.locator('#adminShellApp nav .ant-menu-submenu-title').first()).toHaveText(localType);
     await header.getByRole('button', { name: m['commonStr.userTutorial'], exact: true }).click();
-    await expect(page.locator('.layui-layer-page').last()).toBeVisible();
-    await closeLayers(page);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('img[src="/img/help/zh.svg"]')).toBeVisible();
+    // antd 等進場動畫結束才把焦點移進對話框，之前按 Esc 收不到
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    // antd 會在兩個中文字的按鈕文字間插入空白
+    const close = new RegExp(`^${[...m['commonStr.close']].join('\\s*')}$`);
     await header.getByRole('button', { name: startsWith(m['commonStr.changeLang']) }).click();
-    await expect(page.locator('#changeLangDiv')).toBeVisible();
-    await page.locator('.lang-option[data-lang="en_US"]').click();
-    await expect(page.locator('#lang')).toHaveValue('en_US');
-    await closeLayers(page);
-    let confirmed = '';
-    page.once('dialog', (dialog) => { confirmed = dialog.message(); dialog.dismiss(); });
+    const language = page.getByRole('dialog', { name: m['commonStr.changeLang'] });
+    await expect(language).toBeVisible();
+    await language.getByRole('radio', { name: 'English' }).click();
+    await expect(language.getByRole('radio', { name: 'English' })).toBeChecked();
+    await language.locator('.ant-modal-footer').getByRole('button', { name: close }).click();
+    await expect(language).toBeHidden();
     await header.getByRole('button', { name: m['commonStr.exit'], exact: true }).click();
-    await expect.poll(() => confirmed).not.toBe('');
+    const confirm = page.getByRole('dialog').filter({ hasText: m['baseStr.exit'] });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: close }).click();
+    await expect(confirm).toBeHidden();
     await expect(page).toHaveURL(/\/adminPage\/server/);
   });
 

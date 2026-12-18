@@ -775,3 +775,241 @@ test('ai status retry enables conf fix', async ({ page }) => {
   expect(await page.evaluate(() => window.__e555Same)).toBe(true);
   expect(errors).toEqual([]);
 });
+
+const CJK = /[\u3400-\u9fff\uff00-\uffef]/;
+const SHOTS = path.join(__dirname, 'screenshots');
+const shellHeader = (page) => page.locator('#adminShellApp header');
+/** antd 會在兩個中文字的按鈕文字間插入空白 */
+const label = (text) => new RegExp(`^${[...text].join('\\s*')}$`);
+const button = (scope, key) => scope.getByRole('button', { name: label(messages[key]) });
+const language = (page) => page.locator('[data-shell-language]');
+const dictionary = async (page) => (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+
+/** 舊頁的三個動作換成會丟錯的函式：Vue 外框若呼叫到就會失敗。等舊 JS 宣告完再換，否則會被蓋回去 */
+async function breakLegacyActions(page) {
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    for (const name of ['showHelp', 'changeLang', 'loginOut']) {
+      window[name] = () => { throw new Error(`legacy ${name} called`); };
+    }
+  }));
+}
+
+/** antd 等進場動畫結束才把焦點移進對話框，之前按 Esc 收不到 */
+async function escapeDialog(page) {
+  await expect(page.getByRole('dialog').locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+}
+
+async function openMore(page) {
+  await shellHeader(page).getByRole('button', { name: (await dictionary(page))['shellStr.more'], exact: true }).click();
+  const menu = page.locator('.shell-more-dropdown').getByRole('menu');
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+test('help opens inside vue shell', async ({ page }) => {
+  const errors = await loginWide(page);
+  await breakLegacyActions(page);
+  await openShell(page, '/adminPage/basic');
+  const trigger = shellHeader(page).getByRole('button', { name: messages['commonStr.userTutorial'], exact: true });
+  await trigger.click();
+  const image = page.getByRole('dialog').locator('img');
+  await expect(image).toHaveCount(1);
+  await expect(image).toHaveAttribute('src', '/img/help/zh.svg');
+  await expect(image).toHaveAttribute('alt', messages['commonStr.userTutorial']);
+  await expect.poll(() => image.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+  await page.screenshot({ path: path.join(SHOTS, 'e556-help.png'), animations: 'disabled' });
+  await escapeDialog(page);
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('help image follows language', async ({ page }) => {
+  const errors = await loginWide(page);
+  await breakLegacyActions(page);
+  try {
+    for (const lang of ['zh_TW', 'en_US']) {
+      await setLang(page, lang);
+      const m = await dictionary(page);
+      await openShell(page, '/adminPage/basic');
+      await shellHeader(page).getByRole('button', { name: m['commonStr.userTutorial'], exact: true }).click();
+      const image = page.getByRole('dialog').locator('img');
+      await expect(image).toHaveAttribute('src', `/img/help/${lang}.svg`);
+      await expect.poll(() => image.evaluate((el) => el.naturalWidth), lang).toBeGreaterThan(0);
+    }
+    const res = await page.request.get('/img/help/en_US.svg');
+    expect(res.status()).toBe(200);
+    const svg = await res.text();
+    expect(svg).toContain('nginxWebUI');
+    expect(svg).not.toMatch(CJK);
+    for (const banned of ['<image', '@import', 'url(']) expect(svg).not.toContain(banned);
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
+});
+
+test('language dialog in vue shell', async ({ page }) => {
+  const errors = await loginWide(page);
+  await breakLegacyActions(page);
+  const posts = [];
+  page.on('request', (req) => { if (new URL(req.url()).pathname === '/adminPage/login/changeLang') posts.push([req.method(), req.postData()]); });
+  try {
+    await openShell(page, '/adminPage/basic');
+    await language(page).click();
+    const dialog = page.getByRole('dialog', { name: messages['commonStr.changeLang'], exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('.ant-modal-title')).toHaveText(messages['commonStr.changeLang']);
+    const names = ['简体中文', '繁體中文', 'English'];
+    await expect(dialog.getByRole('radio')).toHaveCount(3);
+    for (const [index, name] of names.entries()) await expect(dialog.getByRole('radio').nth(index)).toHaveAccessibleName(name);
+    await expect(dialog.getByRole('radio', { name: names[0], exact: true })).toBeChecked();
+    await page.screenshot({ path: path.join(SHOTS, 'e556-language.png'), animations: 'disabled' });
+
+    await dialog.getByRole('radio', { name: 'English', exact: true }).check();
+    await button(dialog.locator('.ant-modal-footer'), 'commonStr.close').click();
+    await expect(dialog).toBeHidden();
+    expect(posts).toEqual([]);
+
+    const pattern = '**/adminPage/login/changeLang';
+    await page.route(pattern, (route) => route.fulfill({ json: { success: false, msg: 'x' } }));
+    await language(page).click();
+    await expect(dialog.getByRole('radio', { name: names[0], exact: true })).toBeChecked();
+    await dialog.getByRole('radio', { name: 'English', exact: true }).check();
+    await button(dialog, 'commonStr.submit').click();
+    await expect(dialog.getByRole('alert')).toHaveText('x');
+    await expect(dialog).toBeVisible();
+    expect(posts).toEqual([['POST', 'lang=en_US']]);
+
+    await page.unroute(pattern);
+    await page.evaluate(() => { window.__e555Same = true; });
+    await button(dialog, 'commonStr.submit').click();
+    await page.waitForFunction(() => window.__e555Same === undefined);
+    expect(posts).toEqual([['POST', 'lang=en_US'], ['POST', 'lang=en_US']]);
+    await expect(shellHeader(page)).toContainText((await dictionary(page))['commonStr.exit']);
+    await expect(shellHeader(page)).toContainText('Exit');
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
+});
+
+test('logout in vue shell', async ({ browser }) => {
+  const context = await newSessionAs(browser, LIMITED.name, LIMITED.pass);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const requests = [];
+  page.on('request', (req) => { if (new URL(req.url()).pathname === '/adminPage/login/loginOut') requests.push(req); });
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await breakLegacyActions(page);
+    await openShell(page, '/adminPage/basic');
+    await page.evaluate(() => { localStorage.setItem('autoKey', 'e555'); localStorage.setItem('time', '1'); });
+    const exit = shellHeader(page).getByRole('button', { name: messages['commonStr.exit'], exact: true });
+    await exit.click();
+    const confirm = page.getByRole('dialog');
+    await expect(confirm.locator('.ant-modal-confirm-content')).toHaveText(messages['baseStr.exit']);
+    await button(confirm, 'commonStr.close').click();
+    await expect(confirm).toBeHidden();
+    expect(requests).toEqual([]);
+    expect(new URL(page.url()).pathname).toBe('/adminPage/basic');
+    expect((await bootstrap(context.request)).admin.name).toBe(LIMITED.name);
+
+    await exit.click();
+    await button(confirm, 'commonStr.submit').click();
+    await expect(page).toHaveURL((url) => url.pathname === '/adminPage/login');
+    expect(await page.evaluate(() => [localStorage.getItem('autoKey'), localStorage.getItem('time')])).toEqual([null, null]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].method()).toBe('POST');
+    expect((await requests[0].allHeaders())['x-csrf-token']).toMatch(/\S/);
+
+    await page.goto('/adminPage/basic');
+    await expect(page).toHaveURL((url) => url.pathname === '/adminPage/login');
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('restricted account has no language button', async ({ browser }) => {
+  for (const [account, pass, count] of [[LIMITED.name, LIMITED.pass, 0], [TEST_ADMIN, TEST_PASS, 1]]) {
+    const context = await newSessionAs(browser, account, pass);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const named = page.getByRole('button', { name: new RegExp(`^${messages['commonStr.changeLang']}`) });
+    try {
+      await breakLegacyActions(page);
+      for (const width of [1440, 360]) {
+        await page.setViewportSize({ width, height: 900 });
+        await openShell(page, '/adminPage/basic');
+        await expect(shellHeader(page).getByRole('button', { name: messages['shellStr.toggleRight'], exact: true })).toBeVisible();
+        if (width === 360) await openMore(page);
+        await expect(language(page), `${account} ${width}`).toHaveCount(count);
+        await expect(named, `${account} ${width}`).toHaveCount(count);
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('shell accessible names and interactive elements', async ({ page }) => {
+  const errors = await loginWide(page);
+  await breakLegacyActions(page);
+  await page.route('**/adminPage/monitor/nginxInfo*', routeJson({ version: '1.25.0', modules: ['m'] }));
+  const nested = page.locator('[role=menuitem] button');
+  try {
+    await setLang(page, 'zh_TW');
+    const m = await dictionary(page);
+    await openShell(page, '/adminPage/basic');
+    const header = shellHeader(page);
+    const left = header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true });
+    const right = header.getByRole('button', { name: m['shellStr.toggleRight'], exact: true });
+    await expect(language(page)).toHaveAccessibleName('切換語言: 繁體中文');
+    await expect(header.getByRole('button', { name: 'Nginx 1.25.0' })).toBeVisible();
+    await expect(nested).toHaveCount(0);
+    await expect(right).toHaveAttribute('aria-expanded', /^(true|false)$/);
+    await expect(left).toHaveAttribute('aria-controls', 'shell-nav');
+    await expect(page.locator('#shell-nav')).toHaveCount(1);
+
+    // 群組標題不再有按鈕，標題自己要能用鍵盤展開與收合
+    const group = groupTitles(page).first();
+    await group.focus();
+    for (const [key, expanded] of [['Enter', 'false'], ['Space', 'true']]) {
+      await page.keyboard.press(key);
+      await expect(group, key).toHaveAttribute('aria-expanded', expanded);
+    }
+
+    await page.setViewportSize({ width: 360, height: 700 });
+    const menu = await openMore(page);
+    await expect(menu).toContainText('Nginx 1.25.0');
+    await expect(nested).toHaveCount(0);
+    const actions = ['Nginx', m['commonStr.userTutorial'], m['commonStr.exit'], m['commonStr.newVersion'], m['shellStr.retry']];
+    const rows = await menu.getByRole('menuitem').allInnerTexts();
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+    for (const row of rows) expect(actions.some((action) => row.includes(action)), row).toBe(true);
+    await page.screenshot({ path: path.join(SHOTS, 'e556-a11y-360.png'), animations: 'disabled' });
+
+    // 鍵盤可走到選單列並執行；對話框關閉後焦點回到看得到的「更多」鈕
+    await menu.getByRole('menuitem', { name: m['commonStr.userTutorial'], exact: true }).press('Space');
+    await expect(page.getByRole('dialog').locator('img')).toHaveAttribute('src', '/img/help/zh_TW.svg');
+    await expect(menu).toBeHidden();
+    await escapeDialog(page);
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(header.getByRole('button', { name: m['shellStr.more'], exact: true })).toBeFocused();
+
+    await left.click();
+    const drawer = page.locator('#adminShellApp .ant-drawer-open');
+    await expect(drawer).toBeVisible();
+    await expect(page.getByRole('navigation', { name: m['commonStr.mainNav'], exact: true })).toHaveCount(1);
+    await expect(drawer.getByText(m['commonStr.mainNav'], { exact: true })).toHaveCount(1);
+    await expect(page.locator('#shell-nav')).toHaveCount(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
+});

@@ -86,12 +86,13 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Layout class="shell-layout">
-    <ShellHeader :data="data" :compact="isNarrow" :left-open="isMobile ? leftDrawerOpen : !leftCollapsed" :style="{ background: token.colorBgContainer }" @toggle-left="openLeft" @toggle-right="openRight" />
+    <ShellHeader :data="data" :compact="isNarrow" :left-open="isMobile ? leftDrawerOpen : !leftCollapsed" :right-open="isNarrow ? rightDrawerOpen : !rightCollapsed" :style="{ background: token.colorBgContainer }" @toggle-left="openLeft" @toggle-right="openRight" />
     <LayoutSider v-if="!isMobile && !leftCollapsed" class="shell-left" theme="light" :width="200" :trigger="null">
       <ShellMenu :groups="data.menu.groups" :node-label="data.node.label" :pathname="pathname" />
     </LayoutSider>
-    <Drawer v-if="isMobile" :open="leftDrawerOpen" placement="left" :width="'min(300px, 100vw)'" :title="t('commonStr.mainNav')" :get-container="false" :keyboard="true" @close="closeLeft">
-      <ShellMenu :groups="data.menu.groups" :node-label="data.node.label" :pathname="pathname" />
+    <Drawer v-if="isMobile" :open="leftDrawerOpen" placement="left" :width="'min(300px, 100vw)'" :get-container="false" :keyboard="true" @close="closeLeft">
+      <template #title><span id="shell-nav-title">{{ t('commonStr.mainNav') }}</span></template>
+      <ShellMenu labelledby="shell-nav-title" :groups="data.menu.groups" :node-label="data.node.label" :pathname="pathname" />
     </Drawer>
     <LayoutSider v-if="!isNarrow && !rightCollapsed" class="shell-right" :style="{ background: token.colorBgContainer, color: token.colorText }" :width="300" :trigger="null"><AiPanel /></LayoutSider>
     <Drawer v-if="isNarrow" :open="rightDrawerOpen" placement="right" :width="'min(300px, 100vw)'" :title="t('shellStr.aiPanel')" :get-container="false" :keyboard="true" @close="closeRight"><AiPanel /></Drawer>

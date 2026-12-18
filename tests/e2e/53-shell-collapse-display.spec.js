@@ -65,7 +65,7 @@ test.describe('E-497 外框顯示', () => {
     await openMonitor(page);
     const m = await messages(page);
     const nav = page.locator('#adminShellApp .shell-left nav');
-    const group = nav.locator('button.shell-group-toggle').first();
+    const group = nav.locator('.ant-menu-submenu-title').first();
     const current = nav.locator('a[aria-current="page"]');
     await expect(current).toBeVisible();
     await group.click();
@@ -82,7 +82,7 @@ test.describe('E-497 外框顯示', () => {
     const menu = page.getByRole('menu').filter({ hasText: m['commonStr.currentUser'] });
     await expect(menu).toBeVisible();
     await expect(menu).toHaveCSS('box-shadow', 'none');
-    await expect(menu.getByRole('button', { name: m['commonStr.exit'] })).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: m['commonStr.exit'] })).toBeVisible();
   });
 
   test('切換頁面等待外框載入時不顯示深色舊側欄', async ({ page }) => {

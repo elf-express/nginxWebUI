@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3402 1302" width="3402" height="1302" font-family="system-ui, -apple-system, 'Segoe UI', 'Microsoft JhengHei', 'PingFang TC', sans-serif" fill="#333333">
+<rect width="3402" height="1302" fill="#ffffff"/>
+<g fill="none" stroke="#333333" stroke-width="7">
+<path d="M1611 654C1661 493.7 1710 425 1800 425"/>
+<path d="M1611 786C1661 945.4 1710 1013.8 1800 1013.8"/>
+<path d="M1423 654C1373 495.6 1324 427.7 1234 427.7"/>
+<path d="M1423 786C1373 944.5 1324 1012.4 1234 1012.4"/>
+</g>
+<g fill="none" stroke="#333333" stroke-width="5">
+<path d="M2103.8 425H2126.8V129.5Q2126.8 117.5 2138.8 117.5H2149.8"/>
+<path d="M2343.8 117.5H2366.8V92.5Q2366.8 80.5 2378.8 80.5H2389.8"/>
+<path d="M2343.8 117.5H2366.8V143.8Q2366.8 155.8 2378.8 155.8H2389.8"/>
+<path d="M2103.8 425H2126.8V240.4Q2126.8 228.4 2138.8 228.4H2149.8"/>
+<path d="M2416.6 228.4H2462.6"/>
+<path d="M2103.8 425H2126.8V330.1Q2126.8 318.1 2138.8 318.1H2149.8"/>
+<path d="M2389.8 318.1H2435.8"/>
+<path d="M2103.8 425H2126.8V450Q2126.8 462 2138.8 462H2149.8"/>
+<path d="M2287.8 462H2333.8"/>
+<path d="M2670.1 462H2716.1"/>
+<path d="M2103.8 425H2126.8V593.9Q2126.8 605.9 2138.8 605.9H2149.8"/>
+<path d="M2287.8 605.9H2333.8"/>
+<path d="M2103.8 425H2126.8V719.3Q2126.8 731.3 2138.8 731.3H2149.8"/>
+<path d="M2499.5 731.3H2545.5"/>
+<path d="M2103.8 1013.8H2126.8V928.1Q2126.8 916.1 2138.8 916.1H2149.8"/>
+<path d="M2103.8 1013.8H2126.8V1100.8Q2126.8 1112.8 2138.8 1112.8H2149.8"/>
+<path d="M972.2 427.7H949.2V239Q949.2 227 937.2 227H926.2"/>
+<path d="M972.2 427.7H949.2V311.6Q949.2 299.6 937.2 299.6H926.2"/>
+<path d="M972.2 427.7H949.2V421.2Q949.2 409.2 937.2 409.2H926.2"/>
+<path d="M788.2 409.2H765.2V384.2Q765.2 372.2 753.2 372.2H742.2"/>
+<path d="M788.2 409.2H765.2V435.5Q765.2 447.5 753.2 447.5H742.2"/>
+<path d="M604.2 447.5H558.2"/>
+<path d="M972.2 427.7H949.2V506.8Q949.2 518.8 937.2 518.8H926.2"/>
+<path d="M972.2 427.7H949.2V616.3Q949.2 628.3 937.2 628.3H926.2"/>
+<path d="M760.2 628.3H737.2V602Q737.2 590 725.2 590H714.2"/>
+<path d="M760.2 628.3H737.2V654.6Q737.2 666.6 725.2 666.6H714.2"/>
+<path d="M930.2 1012.4H907.2V862.1Q907.2 850.1 895.2 850.1H884.2"/>
+<path d="M586 850.1H540"/>
+<path d="M930.2 1012.4H907.2V1007.3Q907.2 995.3 895.2 995.3H884.2"/>
+<path d="M746.2 995.3H700.2"/>
+<path d="M930.2 1012.4H907.2V1073Q907.2 1085 895.2 1085H884.2"/>
+<path d="M802.2 1085H756.2"/>
+<path d="M930.2 1012.4H907.2V1161.5Q907.2 1173.5 895.2 1173.5H884.2"/>
+</g>
+<g>
+<rect x="1800" y="379.7" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1836" y="440.2" font-size="42">1、配置參數</text>
+<rect x="2149.8" y="89.5" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="127.6" font-size="28">基本參數配置</text>
+<rect x="2389.8" y="52.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2402.8" y="90.6" font-size="28">全域參數</text>
+<rect x="2389.8" y="127.8" width="113.4" height="56" rx="12" fill="#f7f7f7"/><text x="2402.8" y="165.8" font-size="28">events</text>
+<rect x="2149.8" y="200.4" width="266.8" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="238.4" font-size="28">http 全域參數配置</text>
+<rect x="2462.6" y="200.4" width="306" height="56" rx="12" fill="#f7f7f7"/><text x="2475.6" y="238.4" font-size="28">使用模板產生基本參數</text>
+<rect x="2149.8" y="290.1" width="239.9" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="328.2" font-size="28">Stream 參數配置</text>
+<rect x="2435.8" y="272.1" width="425.8" height="92" rx="12" fill="#f7f7f7"/><text x="2448.8" y="310.2" font-size="28">需要加入模組 --with-stream，</text><text x="2448.8" y="346.2" font-size="28">主要用於 tcp/udp 代理</text>
+<rect x="2149.8" y="434" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="472.1" font-size="28">反向代理</text>
+<rect x="2333.8" y="380" width="336.2" height="164" rx="12" fill="#f7f7f7"/><text x="2346.8" y="418.1" font-size="28">轉發類型可以選擇</text><text x="2346.8" y="454.1" font-size="28">http、tcp，可以開啟</text><text x="2346.8" y="490.1" font-size="28">ssl 指定憑證檔案，可以</text><text x="2346.8" y="526.1" font-size="28">設定加密檔案</text>
+<rect x="2716.1" y="380" width="595" height="164" rx="12" fill="#f7f7f7"/><text x="2729.1" y="418.1" font-size="28">可以新增多個 location，代理類型</text><text x="2729.1" y="454.1" font-size="28">1：動態 http，2：靜態 html，3：負載平</text><text x="2729.1" y="490.1" font-size="28">衡，4：自訂 location，可以設定額外</text><text x="2729.1" y="526.1" font-size="28">參數，自動帶入 host 參數，開啟 websocket</text>
+<rect x="2149.8" y="577.9" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="616" font-size="28">負載平衡</text>
+<rect x="2333.8" y="559.9" width="502" height="92" rx="12" fill="#f7f7f7"/><text x="2346.8" y="598" font-size="28">負載策略很多，盡量用預設輪詢就好，</text><text x="2346.8" y="634" font-size="28">可以設定額外參數</text>
+<rect x="2149.8" y="703.3" width="349.7" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="741.4" font-size="28">參數模板 | 資料匯入匯出</text>
+<rect x="2545.5" y="667.3" width="446" height="128" rx="12" fill="#f7f7f7"/><text x="2558.5" y="705.4" font-size="28">用於快速配置參數，減少重複配</text><text x="2558.5" y="741.4" font-size="28">置，資料匯入匯出還可以用於備份</text><text x="2558.5" y="777.4" font-size="28">和遷移，方便配置新環境</text>
+<rect x="1800" y="968.5" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1836" y="1028.9" font-size="42">2、啟用配置</text>
+<rect x="2149.8" y="870.1" width="586" height="92" rx="12" fill="#f7f7f7"/><text x="2162.8" y="908.2" font-size="28">原理：配置變更後自動產生暫存設定檔去取代</text><text x="2162.8" y="944.2" font-size="28">目標設定，nginx 指定目標檔案啟動</text>
+<rect x="2149.8" y="976.8" width="845.8" height="272" rx="12" fill="#f7f7f7"/><text x="2162.8" y="1014.8" font-size="28">提供功能：</text><text x="2162.8" y="1050.8" font-size="28">1：檢查 conf 檔案是否有語法格式問題</text><text x="2162.8" y="1086.8" font-size="28">2：暫存檔案取代目標檔案</text><text x="2162.8" y="1122.8" font-size="28">3：reload 設定檔</text><text x="2162.8" y="1158.8" font-size="28">4：可以啟動和停止 nginx，需要指定目標檔案和 nginx 安裝路徑</text><text x="2162.8" y="1194.8" font-size="28">5：依網域名稱拆分檔案</text><text x="2162.8" y="1230.8" font-size="28">6：備份和還原變更的檔案</text>
+<rect x="972.2" y="382.4" width="261.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1008.2" y="442.8" font-size="42">3、小功能</text>
+<rect x="732.2" y="199" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="745.2" y="237.1" font-size="28">靜態網頁上傳</text>
+<rect x="732.2" y="271.6" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="745.2" y="309.7" font-size="28">密碼檔案管理</text>
+<rect x="788.2" y="381.2" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="801.2" y="419.3" font-size="28">憑證管理</text>
+<rect x="604.2" y="344.2" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="617.2" y="382.3" font-size="28">手動上傳</text>
+<rect x="604.2" y="419.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="617.2" y="457.6" font-size="28">申請取得</text>
+<rect x="420.2" y="419.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="433.2" y="457.6" font-size="28">自動續簽</text>
+<rect x="788.2" y="490.8" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="801.2" y="528.8" font-size="28">日誌解析</text>
+<rect x="760.2" y="600.3" width="166" height="56" rx="12" fill="#f7f7f7"/><text x="773.2" y="638.4" font-size="28">管理員管理</text>
+<rect x="464.2" y="562" width="250" height="56" rx="12" fill="#f7f7f7"/><text x="477.2" y="600.1" font-size="28">可以有多個管理員</text>
+<rect x="492.2" y="638.6" width="222" height="56" rx="12" fill="#f7f7f7"/><text x="505.2" y="676.7" font-size="28">驗證器安全登入</text>
+<rect x="930.2" y="967.1" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="966.2" y="1027.6" font-size="42">4、遠端管理</text>
+<rect x="586" y="822.1" width="298.2" height="56" rx="12" fill="#f7f7f7"/><text x="599" y="860.2" font-size="28">nginxWebUI 帳號管理</text>
+<rect x="129.8" y="768.1" width="410.2" height="164" rx="12" fill="#f7f7f7"/><text x="142.8" y="806.2" font-size="28">每台機器需要安裝 nginxWebUI</text><text x="142.8" y="842.2" font-size="28">服務，遠端伺服器連線是透過</text><text x="142.8" y="878.2" font-size="28">nginxWebUI 的帳號密碼，大幅</text><text x="142.8" y="914.2" font-size="28">提高了安全性</text>
+<rect x="746.2" y="967.3" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="759.2" y="1005.4" font-size="28">群組管理</text>
+<rect x="96.2" y="949.3" width="603.9" height="92" rx="12" fill="#f7f7f7"/><text x="109.2" y="987.4" font-size="28">可將多個不同模組的 nginx 分組管理，批次取</text><text x="109.2" y="1023.4" font-size="28">代和同步檔案、啟停 nginx 等</text>
+<rect x="802.2" y="1057" width="82" height="56" rx="12" fill="#f7f7f7"/><text x="815.2" y="1095.1" font-size="28">監控</text>
+<rect x="422.2" y="1057" width="334" height="56" rx="12" fill="#f7f7f7"/><text x="435.2" y="1095.1" font-size="28">支援郵件和執行狀態監控</text>
+<rect x="278" y="1127.5" width="606.2" height="92" rx="12" fill="#f7f7f7"/><text x="291" y="1165.6" font-size="28">只需要管理一台 nginxWebUI，可以在一個介面</text><text x="291" y="1201.6" font-size="28">上切換和配置不同機器</text>
+</g>
+<rect x="1294" y="653" width="446" height="134" rx="12" fill="#1ba51b"/>
+<text x="1517" y="740" font-size="58" font-weight="600" fill="#ffffff" text-anchor="middle">nginxWebUI</text>
+</svg>

@@ -180,6 +180,39 @@ describe('admin shell', () => {
     expect(document.activeElement).toBe(trigger)
     wrapper.unmount()
   })
+  it('drawer nav is labelled by drawer title once', async () => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: { ...data, menu: { groups } } } })
+    try {
+      await wrapper.get('[aria-label="Toggle menu"]').trigger('click')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const navs = document.querySelectorAll('nav')
+      expect(navs).toHaveLength(1)
+      expect(navs[0]!.getAttribute('aria-label')).toBeNull()
+      expect(navs[0]!.getAttribute('aria-labelledby')).toBe('shell-nav-title')
+      const titles = document.querySelectorAll('#shell-nav-title')
+      expect(titles).toHaveLength(1)
+      expect(titles[0]!.textContent).toBe('Main navigation')
+      const drawer = document.querySelector('.ant-drawer-open')!
+      expect(drawer.contains(titles[0]!)).toBe(true)
+      expect(drawer.textContent!.split('Main navigation')).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it.each([[1440, 'true', 'false'], [360, 'false', 'true']] as const)('AI toggle state follows the panel at %d', async (viewport, before, after) => {
+    width(viewport)
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    try {
+      const toggle = wrapper.get('[aria-label="Toggle AI panel"]')
+      expect(toggle.attributes('aria-expanded')).toBe(before)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe(after)
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('passes node label and pathname to menu', () => {
     width(1440)
     window.history.replaceState(null, '', '/home?tab=1')

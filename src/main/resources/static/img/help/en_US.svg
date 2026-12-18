@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3402 1302" width="3402" height="1302" font-family="system-ui, -apple-system, 'Segoe UI', 'Microsoft JhengHei', 'PingFang TC', sans-serif" fill="#333333">
+<rect width="3402" height="1302" fill="#ffffff"/>
+<g fill="none" stroke="#333333" stroke-width="7">
+<path d="M1611 654C1661 493.7 1710 425 1800 425"/>
+<path d="M1611 786C1661 945.4 1710 1013.8 1800 1013.8"/>
+<path d="M1423 654C1373 495.6 1324 427.7 1234 427.7"/>
+<path d="M1423 786C1373 944.5 1324 1012.4 1234 1012.4"/>
+</g>
+<g fill="none" stroke="#333333" stroke-width="5">
+<path d="M2171.5 425H2194.5V129.5Q2194.5 117.5 2206.5 117.5H2217.5"/>
+<path d="M2490.5 117.5H2513.5V92.5Q2513.5 80.5 2525.5 80.5H2536.5"/>
+<path d="M2490.5 117.5H2513.5V143.8Q2513.5 155.8 2525.5 155.8H2536.5"/>
+<path d="M2171.5 425H2194.5V240.4Q2194.5 228.4 2206.5 228.4H2217.5"/>
+<path d="M2568.5 228.4H2614.5"/>
+<path d="M2171.5 425H2194.5V330.1Q2194.5 318.1 2206.5 318.1H2217.5"/>
+<path d="M2503.5 318.1H2549.5"/>
+<path d="M2171.5 425H2194.5V450Q2194.5 462 2206.5 462H2217.5"/>
+<path d="M2412.5 462H2458.5"/>
+<path d="M2731.5 462H2777.5"/>
+<path d="M2171.5 425H2194.5V593.9Q2194.5 605.9 2206.5 605.9H2217.5"/>
+<path d="M2425.5 605.9H2471.5"/>
+<path d="M2171.5 425H2194.5V719.3Q2194.5 731.3 2206.5 731.3H2217.5"/>
+<path d="M2620.5 731.3H2666.5"/>
+<path d="M2171.5 1013.8H2194.5V928.1Q2194.5 916.1 2206.5 916.1H2217.5"/>
+<path d="M2171.5 1013.8H2194.5V1100.8Q2194.5 1112.8 2206.5 1112.8H2217.5"/>
+<path d="M937.4 427.7H914.4V239Q914.4 227 902.4 227H891.4"/>
+<path d="M937.4 427.7H914.4V311.6Q914.4 299.6 902.4 299.6H891.4"/>
+<path d="M937.4 427.7H914.4V421.2Q914.4 409.2 902.4 409.2H891.4"/>
+<path d="M709.4 409.2H686.4V384.2Q686.4 372.2 674.4 372.2H663.4"/>
+<path d="M709.4 409.2H686.4V435.5Q686.4 447.5 674.4 447.5H663.4"/>
+<path d="M429.4 447.5H383.4"/>
+<path d="M937.4 427.7H914.4V506.8Q914.4 518.8 902.4 518.8H891.4"/>
+<path d="M937.4 427.7H914.4V616.3Q914.4 628.3 902.4 628.3H891.4"/>
+<path d="M683.4 628.3H660.4V602Q660.4 590 648.4 590H637.4"/>
+<path d="M683.4 628.3H660.4V654.6Q660.4 666.6 648.4 666.6H637.4"/>
+<path d="M881.2 1012.4H858.2V862.1Q858.2 850.1 846.2 850.1H835.2"/>
+<path d="M562.2 850.1H516.2"/>
+<path d="M881.2 1012.4H858.2V1007.3Q858.2 995.3 846.2 995.3H835.2"/>
+<path d="M731.2 995.3H685.2"/>
+<path d="M881.2 1012.4H858.2V1073Q858.2 1085 846.2 1085H835.2"/>
+<path d="M679.2 1085H633.2"/>
+<path d="M881.2 1012.4H858.2V1161.5Q858.2 1173.5 846.2 1173.5H835.2"/>
+</g>
+<g>
+<rect x="1800" y="383.6" width="371.5" height="82.8" rx="12" fill="#e8e8e8"/><text x="1836" y="438" font-size="36">1. Configuration</text>
+<rect x="2217.5" y="89.5" width="273" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="126.5" font-size="25">Basic configuration</text>
+<rect x="2536.5" y="52.5" width="247" height="56" rx="12" fill="#f7f7f7"/><text x="2549.5" y="89.5" font-size="25">Global parameters</text>
+<rect x="2536.5" y="127.8" width="104" height="56" rx="12" fill="#f7f7f7"/><text x="2549.5" y="164.8" font-size="25">events</text>
+<rect x="2217.5" y="200.4" width="351" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="237.4" font-size="25">Global HTTP configuration</text>
+<rect x="2614.5" y="200.4" width="546" height="56" rx="12" fill="#f7f7f7"/><text x="2627.5" y="237.4" font-size="25">Generate basic parameters from templates</text>
+<rect x="2217.5" y="290.1" width="286" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="327.1" font-size="25">Stream configuration</text>
+<rect x="2549.5" y="272.1" width="468" height="92" rx="12" fill="#f7f7f7"/><text x="2562.5" y="309.1" font-size="25">Requires the --with-stream module;</text><text x="2562.5" y="345.1" font-size="25">mainly used for TCP/UDP proxying</text>
+<rect x="2217.5" y="434" width="195" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="471" font-size="25">Reverse proxy</text>
+<rect x="2458.5" y="380" width="273" height="164" rx="12" fill="#f7f7f7"/><text x="2471.5" y="417" font-size="25">Forward HTTP or</text><text x="2471.5" y="453" font-size="25">TCP; enable SSL</text><text x="2471.5" y="489" font-size="25">with a certificate;</text><text x="2471.5" y="525" font-size="25">set password files</text>
+<rect x="2777.5" y="380" width="598" height="164" rx="12" fill="#f7f7f7"/><text x="2790.5" y="417" font-size="25">Many locations: 1: dynamic HTTP, 2: static</text><text x="2790.5" y="453" font-size="25">HTML, 3: load balancing, 4: custom location;</text><text x="2790.5" y="489" font-size="25">set extra parameters, pass the Host header</text><text x="2790.5" y="525" font-size="25">automatically, enable WebSocket</text>
+<rect x="2217.5" y="577.9" width="208" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="614.9" font-size="25">Load balancing</text>
+<rect x="2471.5" y="559.9" width="585" height="92" rx="12" fill="#f7f7f7"/><text x="2484.5" y="596.9" font-size="25">Many strategies; the default round robin is</text><text x="2484.5" y="632.9" font-size="25">usually enough. Extra parameters can be set</text>
+<rect x="2217.5" y="703.3" width="403" height="56" rx="12" fill="#f7f7f7"/><text x="2230.5" y="740.3" font-size="25">Templates | Import and export</text>
+<rect x="2666.5" y="667.3" width="377" height="128" rx="12" fill="#f7f7f7"/><text x="2679.5" y="704.3" font-size="25">Set up quickly with less</text><text x="2679.5" y="740.3" font-size="25">repetition; also for backup</text><text x="2679.5" y="776.3" font-size="25">and moving to a new host</text>
+<rect x="1800" y="972.4" width="371.5" height="82.8" rx="12" fill="#e8e8e8"/><text x="1836" y="1026.7" font-size="36">2. Enable config</text>
+<rect x="2217.5" y="870.1" width="845" height="92" rx="12" fill="#f7f7f7"/><text x="2230.5" y="907.1" font-size="25">How it works: changes generate a temporary file that replaces</text><text x="2230.5" y="943.1" font-size="25">the target configuration, and nginx starts with the target file</text>
+<rect x="2217.5" y="976.8" width="936" height="272" rx="12" fill="#f7f7f7"/><text x="2230.5" y="1013.8" font-size="25">Features:</text><text x="2230.5" y="1049.8" font-size="25">1: Check the conf file for syntax errors</text><text x="2230.5" y="1085.8" font-size="25">2: Replace the target file with the temporary file</text><text x="2230.5" y="1121.8" font-size="25">3: Reload the configuration file</text><text x="2230.5" y="1157.8" font-size="25">4: Start and stop nginx (needs the target file and nginx install path)</text><text x="2230.5" y="1193.8" font-size="25">5: Split files by domain name</text><text x="2230.5" y="1229.8" font-size="25">6: Back up and restore changed files</text>
+<rect x="937.4" y="386.3" width="296.6" height="82.8" rx="12" fill="#e8e8e8"/><text x="973.4" y="440.6" font-size="36">3. Utilities</text>
+<rect x="579.4" y="199" width="312" height="56" rx="12" fill="#f7f7f7"/><text x="592.4" y="236" font-size="25">Static web page upload</text>
+<rect x="553.4" y="271.6" width="338" height="56" rx="12" fill="#f7f7f7"/><text x="566.4" y="308.6" font-size="25">Password file management</text>
+<rect x="709.4" y="381.2" width="182" height="56" rx="12" fill="#f7f7f7"/><text x="722.4" y="418.2" font-size="25">Certificates</text>
+<rect x="468.4" y="344.2" width="195" height="56" rx="12" fill="#f7f7f7"/><text x="481.4" y="381.2" font-size="25">Manual upload</text>
+<rect x="429.4" y="419.5" width="234" height="56" rx="12" fill="#f7f7f7"/><text x="442.4" y="456.5" font-size="25">Request issuance</text>
+<rect x="201.4" y="419.5" width="182" height="56" rx="12" fill="#f7f7f7"/><text x="214.4" y="456.5" font-size="25">Auto renewal</text>
+<rect x="709.4" y="490.8" width="182" height="56" rx="12" fill="#f7f7f7"/><text x="722.4" y="527.8" font-size="25">Log analysis</text>
+<rect x="683.4" y="600.3" width="208" height="56" rx="12" fill="#f7f7f7"/><text x="696.4" y="637.3" font-size="25">Administrators</text>
+<rect x="312.4" y="562" width="325" height="56" rx="12" fill="#f7f7f7"/><text x="325.4" y="599" font-size="25">Multiple administrators</text>
+<rect x="208.4" y="638.6" width="429" height="56" rx="12" fill="#f7f7f7"/><text x="221.4" y="675.6" font-size="25">Secure login with authenticator</text>
+<rect x="881.2" y="971" width="352.8" height="82.8" rx="12" fill="#e8e8e8"/><text x="917.2" y="1025.4" font-size="36">4. Remote admin</text>
+<rect x="562.2" y="822.1" width="273" height="56" rx="12" fill="#f7f7f7"/><text x="575.2" y="859.1" font-size="25">nginxWebUI accounts</text>
+<rect x="113.2" y="768.1" width="403" height="164" rx="12" fill="#f7f7f7"/><text x="126.2" y="805.1" font-size="25">Each machine runs nginxWebUI;</text><text x="126.2" y="841.1" font-size="25">remote connections use its</text><text x="126.2" y="877.1" font-size="25">account and password, which</text><text x="126.2" y="913.1" font-size="25">greatly improves security</text>
+<rect x="731.2" y="967.3" width="104" height="56" rx="12" fill="#f7f7f7"/><text x="744.2" y="1004.3" font-size="25">Groups</text>
+<rect x="204.2" y="949.3" width="481" height="92" rx="12" fill="#f7f7f7"/><text x="217.2" y="986.3" font-size="25">Group nginx by modules; replace</text><text x="217.2" y="1022.3" font-size="25">and sync files, start/stop in batch</text>
+<rect x="679.2" y="1057" width="156" height="56" rx="12" fill="#f7f7f7"/><text x="692.2" y="1094" font-size="25">Monitoring</text>
+<rect x="204.2" y="1057" width="429" height="56" rx="12" fill="#f7f7f7"/><text x="217.2" y="1094" font-size="25">Email alerts and running status</text>
+<rect x="328.2" y="1127.5" width="507" height="92" rx="12" fill="#f7f7f7"/><text x="341.2" y="1164.5" font-size="25">Manage one nginxWebUI: switch between</text><text x="341.2" y="1200.5" font-size="25">and configure machines on one page</text>
+</g>
+<rect x="1294" y="653" width="446" height="134" rx="12" fill="#1ba51b"/>
+<text x="1517" y="740" font-size="58" font-weight="600" fill="#ffffff" text-anchor="middle">nginxWebUI</text>
+</svg>

@@ -41,8 +41,8 @@ describe('ShellMenu', () => {
 
   it('names every group button even when the local type and group label are missing', () => {
     const wrapper = mount(ShellMenu, { props: { groups, pathname: '/', nodeLabel: '' } })
-    const toggles = wrapper.findAll('button.shell-group-toggle')
-    expect(toggles.map(button => button.attributes('aria-label'))).toEqual(['main navigation', 'Remote'])
+    const toggles = wrapper.findAll('.ant-menu-submenu-title')
+    expect(toggles.map(title => title.text())).toEqual(['main navigation', 'Remote'])
     expect(toggles[0]!.text()).toBe('main navigation')
   })
 
@@ -56,27 +56,42 @@ describe('ShellMenu', () => {
 
   it('shows each group name alongside a decorative icon', () => {
     const wrapper = mount(ShellMenu, { props: { groups, pathname: '/', nodeLabel: 'Local' } })
-    const toggles = wrapper.findAll('button.shell-group-toggle')
-    for (const button of toggles) {
-      expect(button.find('svg').attributes('aria-hidden')).toBe('true')
-      expect(button.get('.shell-group-label').text()).toBe(button.attributes('aria-label'))
+    const toggles = wrapper.findAll('.ant-menu-submenu-title')
+    for (const title of toggles) {
+      expect(title.find('svg').attributes('aria-hidden')).toBe('true')
+      expect(title.get('.shell-group-label').text()).toBe(title.text())
     }
-    expect(toggles.map(button => button.attributes('aria-label'))).toEqual(['Local', 'Remote'])
+    expect(toggles.map(title => title.text())).toEqual(['Local', 'Remote'])
   })
 
-  it('supports keyboard opening and closing of inline groups', async () => {
+  it('group title has no button', async () => {
     const wrapper = mount(ShellMenu, { props: { groups, pathname: '/adminPage/basic', nodeLabel: 'Local' }, attachTo: document.body })
     await flushPromises()
-    const group = wrapper.get('button[aria-label="Local"]')
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    const group = wrapper.get('.ant-menu-submenu-title')
+    expect(group.text()).toBe('Local')
     expect(group.attributes('aria-expanded')).toBe('true')
-    await group.trigger('keydown.enter')
-    await flushPromises()
-    expect(group.attributes('aria-expanded')).toBe('false')
-    expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded')).toBe('false')
-    await group.trigger('keydown.space')
-    await flushPromises()
-    expect(group.attributes('aria-expanded')).toBe('true')
-    expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded')).toBe('true')
+    // 拿掉按鈕後標題自己要能用鍵盤操作
+    expect((group.element as HTMLElement).tabIndex).toBe(0)
+    expect(group.attributes('role')).toBe('menuitem')
+    for (const [event, expanded] of [['Enter', 'false'], [' ', 'true'], ['click', 'false'], ['click', 'true'], ['ArrowRight', 'true']] as const) {
+      if (event === 'click') await group.trigger('click')
+      else await group.trigger('keydown', { key: event })
+      await flushPromises()
+      expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded'), event).toBe(expanded)
+    }
+    wrapper.unmount()
+  })
+
+  it('nav uses labelledby when given', async () => {
+    const wrapper = mount(ShellMenu, { props: { groups, pathname: '/', nodeLabel: 'L' } })
+    const nav = wrapper.get('nav')
+    expect(nav.attributes('id')).toBe('shell-nav')
+    expect(nav.attributes('aria-label')).toBe('main navigation')
+    expect(nav.attributes('aria-labelledby')).toBeUndefined()
+    await wrapper.setProps({ labelledby: 'drawer-title' })
+    expect(nav.attributes('aria-labelledby')).toBe('drawer-title')
+    expect(nav.attributes('aria-label')).toBeUndefined()
     wrapper.unmount()
   })
 
