@@ -3,8 +3,7 @@ const { login } = require('./helpers');
 
 async function openPanel(page) {
   await page.getByRole('button', { name: /设置http参数|設置http參數|HTTP params/ }).click();
-  await page.waitForSelector('input[name="httpParamItem"]', { state: 'attached' });
-  await page.waitForTimeout(300);
+  await page.waitForSelector('.panel-row input[type=checkbox]', { state: 'attached' });
 }
 async function reopenPanel(page) {
   await page.goto('/adminPage/http');
@@ -14,16 +13,14 @@ async function reopenPanel(page) {
 // 重新全選 + 存檔,把共用 DB 的 Http.enable 還原成全開
 async function restoreAllEnabled(page) {
   await reopenPanel(page);
-  await page.evaluate(() => {
-    document.querySelectorAll('#httpParamPanelDiv input[name="httpParamItem"]:not([disabled])').forEach((cb) => {
-      if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new Event('change')); }
-    });
-  });
-  await page.locator('button[onclick="saveHttpParamPanel()"]').click();
-  // 全勾含 geoip mutex → 會跳 confirm,點確認才真存(否則還原 POST 不會送出)
-  const confirmBtn = page.locator('.layui-layer-dialog .layui-layer-btn0');
-  try { await confirmBtn.click({ timeout: 2000 }); } catch (e) { /* 無 mutex confirm */ }
-  await page.waitForTimeout(1000);
+  for (const row of await page.locator('.panel-row').all()) {
+    const cb = row.locator('input');
+    if (await cb.isEnabled() && !await cb.isChecked()) await row.locator('strong').click();
+  }
+  const saved = page.waitForResponse(r => r.url().endsWith('/adminPage/http/saveEnable'));
+  await page.locator('[data-action=panel-save]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  expect((await (await saved).json()).success).toBe(true);
 }
 
 test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
@@ -36,9 +33,9 @@ test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
 
   test('locked group(base/realip)的 checkbox 為 disabled', async ({ page }) => {
     const info = await page.evaluate(() => {
-      const scope = document.getElementById('httpParamPanelDiv');
-      const cbs = [...scope.querySelectorAll('input[name="httpParamItem"]')];
-      const locked = cbs.filter((c) => ['base', 'realip'].includes(c.getAttribute('data-group')));
+      const scope = document.querySelector('.ant-modal');
+      const cbs = [...scope.querySelectorAll('.panel-row input[type=checkbox]')];
+      const locked = cbs.filter((c) => ['base', 'realip'].includes(c.closest('.panel-row').dataset.group));
       return { lockedCount: locked.length, allDisabled: locked.every((c) => c.disabled) };
     });
     expect(info.lockedCount).toBeGreaterThan(0);   // 測試 DB 有 base/realip 指令
@@ -59,16 +56,16 @@ test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
 
       await reopenPanel(page);
       const lockedAllChecked = await page.evaluate(() => {
-        const scope = document.getElementById('httpParamPanelDiv');
-        const locked = [...scope.querySelectorAll('input[name="httpParamItem"]')]
-          .filter((c) => ['base', 'realip'].includes(c.getAttribute('data-group')));
+        const scope = document.querySelector('.ant-modal');
+        const locked = [...scope.querySelectorAll('.panel-row input[type=checkbox]')]
+          .filter((c) => ['base', 'realip'].includes(c.closest('.panel-row').dataset.group));
         return locked.length > 0 && locked.every((c) => c.checked);
       });
       expect(lockedAllChecked).toBe(true);   // enforce:locked 不受空送影響
       // 反向不變量:空 POST 確實生效(optional gzip 被打成未勾),證明非 no-op
       const gzipUnchecked = await page.evaluate(() => {
-        const scope = document.getElementById('httpParamPanelDiv');
-        const gzip = scope.querySelector('input[name="httpParamItem"][data-group="gzip"]');
+        const scope = document.querySelector('.ant-modal');
+        const gzip = scope.querySelector('.panel-row[data-group="gzip"] input[type=checkbox]');
         return gzip ? gzip.checked : null;
       });
       expect(gzipUnchecked).toBe(false);
@@ -78,16 +75,13 @@ test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
   });
 
   test('mutex group(geoip)勾 >1 → 存檔跳 confirm', async ({ page }) => {
-    const geoipCount = await page.evaluate(() => {
-      const scope = document.getElementById('httpParamPanelDiv');
-      const geo = [...scope.querySelectorAll('input[name="httpParamItem"][data-group="geoip"]')];
-      geo.forEach((c) => { if (!c.checked) { c.checked = true; c.dispatchEvent(new Event('change')); } });
-      return geo.length;
-    });
-    expect(geoipCount).toBeGreaterThan(1);
-
-    await page.locator('button[onclick="saveHttpParamPanel()"]').click();
-    const confirmBox = page.locator('.layui-layer-dialog');
+    const rows = page.locator('.panel-row[data-group=geoip]');
+    expect(await rows.count()).toBeGreaterThan(1);
+    for (const row of await rows.all()) {
+      if (!await row.locator('input').isChecked()) await row.locator('strong').click();
+    }
+    await page.locator('[data-action=panel-save]').click();
+    const confirmBox = page.locator('.ant-modal-confirm');
     await expect(confirmBox).toBeVisible();
     const txt = await confirmBox.textContent();
     expect(txt).toMatch(/擇一|择一|三選一|三选一|一起|memory|耗記憶|耗内存/i);
@@ -95,31 +89,25 @@ test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
 
   test('optional group(gzip)可正常 toggle', async ({ page }) => {
     const gzip = await page.evaluate(() => {
-      const scope = document.getElementById('httpParamPanelDiv');
-      const c = scope.querySelector('input[name="httpParamItem"][data-group="gzip"]');
-      return c ? { disabled: c.disabled, group: c.getAttribute('data-group') } : null;
+      const scope = document.querySelector('.ant-modal');
+      const c = scope.querySelector('.panel-row[data-group="gzip"] input[type=checkbox]');
+      return c ? { disabled: c.disabled, group: c.closest('.panel-row').dataset.group } : null;
     });
     expect(gzip).not.toBeNull();
     expect(gzip.disabled).toBe(false);   // optional 不 disabled
   });
 
-  test('checkbox 點擊取消後能再勾回（lay-ignore fix:防 layui label 雙重觸發回歸）', async ({ page }) => {
-    // bug:checkbox 無 lay-skin 又被 layui 渲染 + 包在 label 裡,點擊時 label 原生 toggle
-    // 與 layui 假 checkbox 雙重觸發互相抵消 → 取消後勾不回。修法:lay-ignore 讓 layui 別碰它。
-    // 關鍵:必須用「真實 label.click()」走使用者點擊路徑;.checked= 直接改 DOM 會繞過事件、測不到此 bug。
-    const label = page.locator('#httpParamPanelDiv label').filter({
-      has: page.locator('input[name="httpParamItem"][data-group="gzip"]'),
-    }).first();
-    const cb = label.locator('input[name="httpParamItem"]');
-
+  test('checkbox 點擊取消後能再勾回', async ({ page }) => {
+    const label = page.locator('.panel-row[data-group=gzip]').first();
+    const cb = label.locator('input[type=checkbox]');
     await expect(cb).toBeChecked();       // gzip 預設 enable
-    await label.click();
+    await label.locator('strong').click();
     await expect(cb).not.toBeChecked();   // 點一下取消
-    await label.click();
+    await label.locator('strong').click();
     await expect(cb).toBeChecked();       // 再點勾回 ← 修復前這裡會失敗
-    await label.click();
+    await label.locator('strong').click();
     await expect(cb).not.toBeChecked();   // 再來回一次確保穩定
-    await label.click();
+    await label.locator('strong').click();
     await expect(cb).toBeChecked();
   });
 });

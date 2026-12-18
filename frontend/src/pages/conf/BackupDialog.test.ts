@@ -1,0 +1,177 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { message, Modal, Table, type TablePaginationConfig } from 'ant-design-vue'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ApiError } from '../../shared/http'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
+import DiffModal from '../../shared/components/DiffModal.vue'
+import PagedTable from '../../shared/components/PagedTable.vue'
+import BackupDialog from './BackupDialog.vue'
+import * as api from './api'
+
+vi.mock('./api')
+enableAutoUnmount(afterEach)
+const row = { id: 'one', time: 'today', content: 'new' }
+const pre = { id: 'two', time: 'yesterday', content: 'old' }
+const beforeAction = vi.fn(async () => {})
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  const style = window.getComputedStyle.bind(window)
+  vi.stubGlobal('getComputedStyle', (el: Element) => style(el))
+  vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
+  vi.mocked(api.fetchBakPage).mockResolvedValue({ curr: 1, limit: 10, count: 12, records: [row] })
+})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+async function show() {
+  const w = mount(BackupDialog, {
+    props: { open: false, beforeAction },
+    global: { stubs: {
+      AModal: { props: ['open', 'title'], template: '<div v-if="open">{{ title }}<slot /></div>' },
+      PreviewModal: true, DiffModal: true,
+    } },
+  })
+  await w.setProps({ open: true })
+  await flushPromises()
+  return w
+}
+function act(w: Awaited<ReturnType<typeof show>>, action: string) {
+  return w.get('[data-action=bak-' + action + ']').trigger('click')
+}
+async function confirm(key: string) {
+  const args = vi.mocked(Modal.confirm).mock.lastCall![0]
+  expect(args.content).toBe(key)
+  await args.onOk!()
+  await flushPromises()
+}
+it('title clear button and columns', async () => {
+  const w = await show()
+  expect(w.text()).toContain('bakStr.bakFile')
+  expect(w.get('[data-action=bak-clear]').text()).toBe('bakStr.clear')
+  expect(w.findAll('th').map(el => el.text())).toEqual(['commonStr.createTime', 'commonStr.operation'])
+  expect(w.findAll('[data-row-id=one]')).toHaveLength(4)
+})
+it('table body scrolls inside the viewport so the pagination stays visible', async () => {
+  const w = await show()
+  expect(w.getComponent(PagedTable).props('scroll')).toStrictEqual({ y: 'calc(100vh - 360px)' })
+})
+it('opening reloads page one', async () => {
+  const w = await show()
+  expect(api.fetchBakPage).toHaveBeenCalledExactlyOnceWith({ curr: 1 })
+  await w.setProps({ open: false })
+  await w.setProps({ open: true })
+  expect(api.fetchBakPage).toHaveBeenLastCalledWith({ curr: 1, limit: 10 })
+})
+it('paging changes page and size', async () => {
+  const w = await show()
+  const pagination = w.getComponent(Table).props('pagination') as TablePaginationConfig
+  pagination.onChange!(2, 20)
+  await flushPromises()
+  expect(api.fetchBakPage).toHaveBeenLastCalledWith({ curr: 2, limit: 20 })
+})
+it('load failure shows errorInfo and reload', async () => {
+  vi.mocked(api.fetchBakPage).mockRejectedValueOnce(Error())
+  const w = await show()
+  expect(w.text()).toContain('commonStr.errorInfo')
+  await act(w, 'reload')
+  await flushPromises()
+  expect(w.find('[data-action=bak-content]').exists()).toBe(true)
+})
+it.each(['new', ''])('content opens preview with text (%s)', async content => {
+  vi.mocked(api.fetchBakContent).mockResolvedValue({ ...row, content })
+  const w = await show()
+  await act(w, 'content')
+  await flushPromises()
+  expect(api.fetchBakContent).toHaveBeenCalledWith(row.id)
+  expect(w.getComponent(PreviewModal).props()).toMatchObject({ open: true, text: content })
+})
+it.each(['missing', 'network'])('content %s shows errorInfo without modal', async problem => {
+  if (problem === 'network') vi.mocked(api.fetchBakContent).mockRejectedValue(Error())
+  else vi.mocked(api.fetchBakContent).mockResolvedValue(undefined)
+  const w = await show()
+  await act(w, 'content')
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
+  expect(w.findComponent(PreviewModal).exists() && w.getComponent(PreviewModal).props('open')).toBe(false)
+})
+it('compare passes times as titles', async () => {
+  vi.mocked(api.fetchBakCompare).mockResolvedValue({ pre, bak: row })
+  const w = await show()
+  await act(w, 'compare')
+  await flushPromises()
+  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'old', after: 'new', baseTextName: 'yesterday', newTextName: 'today', sideBySide: true })
+})
+it('oldest compare shows backend msg without diff', async () => {
+  vi.mocked(api.fetchBakCompare).mockRejectedValue(new ApiError('oldest'))
+  const w = await show()
+  await act(w, 'compare')
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledWith('oldest')
+  expect(w.findComponent(DiffModal).exists() && w.getComponent(DiffModal).props('open')).toBe(false)
+})
+it('restore confirms then flushes then restores', async () => {
+  const w = await show()
+  let finish!: () => void
+  beforeAction.mockImplementationOnce(() => new Promise(done => { finish = done }))
+  await act(w, 'restore')
+  expect(api.restoreBak).not.toHaveBeenCalled()
+  const done = confirm('bakStr.restoreNotice')
+  expect(api.restoreBak).not.toHaveBeenCalled()
+  finish()
+  await done
+  expect(api.restoreBak).toHaveBeenCalledWith(row.id)
+})
+it('restore success shows operationSuccess reloads and emits restored', async () => {
+  const w = await show()
+  await act(w, 'restore')
+  await confirm('bakStr.restoreNotice')
+  expect(message.success).toHaveBeenCalledWith('bakStr.operationSuccess')
+  expect(api.fetchBakPage).toHaveBeenCalledTimes(2)
+  expect(w.emitted('restored')).toHaveLength(1)
+  expect(w.emitted('close')).toBeUndefined()
+})
+it('restore refused shows backend msg', async () => {
+  vi.mocked(api.restoreBak).mockRejectedValue(new ApiError('unsupported'))
+  const w = await show()
+  await act(w, 'restore')
+  await confirm('bakStr.restoreNotice')
+  expect(message.error).toHaveBeenCalledWith('unsupported')
+  expect(w.emitted('restored')).toBeUndefined()
+})
+it.each([['del', 'commonStr.confirmDel'], ['clear', 'bakStr.clearNotice']])('%s confirm removes rows', async (action, key) => {
+  const w = await show()
+  vi.mocked(api.fetchBakPage).mockResolvedValue({ curr: 1, limit: 10, count: 0, records: [] })
+  await act(w, action)
+  await confirm(key)
+  if (action === 'del') expect(api.removeBak).toHaveBeenCalledWith(row.id)
+  else expect(api.clearBaks).toHaveBeenCalledOnce()
+  expect(w.find('[data-row-id=one]').exists()).toBe(false)
+})
+it.each(['restore', 'del', 'clear'])('cancel sends nothing (%s)', async action => {
+  const w = await show()
+  await act(w, action)
+  expect(Modal.confirm).toHaveBeenCalledOnce()
+  expect(api.restoreBak).not.toHaveBeenCalled()
+  expect(api.removeBak).not.toHaveBeenCalled()
+  expect(api.clearBaks).not.toHaveBeenCalled()
+})
+
+it('rechecks the saved path after confirmation and flush, and keeps other actions available', async () => {
+  const w = await show()
+  let saved = true
+  await w.setProps({ canRestore: () => saved })
+  await act(w, 'restore')
+  beforeAction.mockImplementationOnce(async () => { saved = false })
+  await confirm('bakStr.restoreNotice')
+  expect(api.restoreBak).not.toHaveBeenCalled()
+  expect(w.emitted('restored')).toBeUndefined()
+  await act(w, 'content')
+  expect(api.fetchBakContent).toHaveBeenCalledWith(row.id)
+  saved = true
+  await w.setProps({ canRestore: () => saved })
+  await act(w, 'restore')
+  await confirm('bakStr.restoreNotice')
+  expect(api.restoreBak).toHaveBeenCalledWith(row.id)
+})

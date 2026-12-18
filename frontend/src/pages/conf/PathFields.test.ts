@@ -1,0 +1,51 @@
+import { mount } from '@vue/test-utils'
+import { expect, it } from 'vitest'
+import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
+import PathFields from './PathFields.vue'
+
+const modelValue = { nginxPath: '/old', nginxExe: 'nginx', nginxDir: '' }
+const show = ['nginxExe', 'nginxDir', 'nginxPath'] as (keyof typeof modelValue)[]
+function fields(invalid: typeof show = []) {
+  return mount(PathFields, { props: { modelValue, invalid, show }, global: { stubs: { ServerFilePicker: true } } })
+}
+it('labels with for and required marks', () => {
+  const w = fields()
+  for (const key of show) {
+    const label = w.get('label[for=conf-' + key + ']')
+    expect(label.text()).toContain(key === 'nginxPath' ? 'confStr.target' : 'confStr.' + key)
+    expect(label.text().includes('*')).toBe(key !== 'nginxDir')
+    expect(w.get('#conf-' + key).element.tagName).toBe('INPUT')
+  }
+})
+it('pick buttons focusable with selectPath label', () => {
+  const w = fields()
+  for (const key of show) {
+    const btn = w.get('button[data-action=pick-' + key + ']')
+    expect(btn.attributes('aria-label')).toBe('commonStr.selectPath')
+    expect((btn.element as HTMLButtonElement).tabIndex).toBe(0)
+  }
+})
+it('invalid shows nginxPathInvalid under field', () => {
+  const w = fields(['nginxExe'])
+  const input = w.get('#conf-nginxExe')
+  expect(w.get('[id="' + input.attributes('aria-describedby') + '"]').text()).toBe('confStr.nginxPathInvalid')
+  expect(w.get('#conf-nginxDir').attributes('aria-describedby')).toBeUndefined()
+})
+it('typing emits input', async () => {
+  const w = fields()
+  await w.get('#conf-nginxExe').setValue('exe')
+  const updated = { ...modelValue, nginxExe: 'exe' }
+  expect(w.emitted('input')?.[0]).toEqual([updated])
+  expect(w.emitted('update:modelValue')?.[0]).toEqual([updated])
+  expect(modelValue.nginxExe).toBe('nginx')
+})
+it('picker emits picked', async () => {
+  const w = fields()
+  await w.get('[data-action=pick-nginxPath]').trigger('click')
+  const picker = w.getComponent(ServerFilePicker)
+  expect(picker.props('open')).toBe(true)
+  picker.vm.$emit('select', '/new')
+  const updated = { ...modelValue, nginxPath: '/new' }
+  expect(w.emitted('picked')?.[0]).toEqual(['nginxPath', updated])
+  expect(w.emitted('update:modelValue')?.[0]).toEqual([updated])
+})

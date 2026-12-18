@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watchPostEffect } from 'vue'
 import { Modal } from 'ant-design-vue'
-import { t } from '../../shared/i18n'
+import { t } from '../i18n'
 
 declare const difflib: {
   stringAsLines(text: string): string[]
@@ -14,11 +14,18 @@ declare const diffview: {
     opcodes: unknown[]
     baseTextName: string
     newTextName: string
-    viewType: 1
+    viewType: 0 | 1
   }): HTMLTableElement
 }
 
-const props = defineProps<{ open: boolean; before: string; after: string }>()
+const props = defineProps<{
+  open: boolean
+  before: string
+  after: string
+  baseTextName: string
+  newTextName: string
+  sideBySide?: boolean
+}>()
 defineEmits<{ close: [] }>()
 const output = ref<HTMLDivElement>()
 
@@ -34,9 +41,9 @@ watchPostEffect(() => {
     baseTextLines: base,
     newTextLines: next,
     opcodes: new difflib.SequenceMatcher(base, next).get_opcodes(),
-    baseTextName: t('operateLogStr.base'),
-    newTextName: t('operateLogStr.next'),
-    viewType: 1,
+    baseTextName: props.baseTextName,
+    newTextName: props.newTextName,
+    viewType: props.sideBySide ? 0 : 1,
   }))
 })
 </script>

@@ -63,18 +63,12 @@ public class HttpController extends BaseController {
 	public static final Set<String> MUTEX_GROUPS = Set.of("geoip");
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
-		List<Http> httpList = httpService.findAll();
-
-		// 按 groupName 分組，保持 seq 順序
-		LinkedHashMap<String, List<Http>> groupMap = new LinkedHashMap<>();
-		// 先按預定義順序建立空列表
-		for (String[] def : GROUP_DEFS) {
-			groupMap.put(def[0], new ArrayList<>());
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/http/spa.html");
+			return modelAndView;
 		}
-		// 自訂組
-		String customKey = "_custom";
-		groupMap.put(customKey, new ArrayList<>());
+		List<Http> httpList = httpService.findAll();
 
 		// map 區的列另外顯示，不放進參數分組與啟用面板
 		List<Http> mapList = new ArrayList<>();
@@ -86,6 +80,37 @@ public class HttpController extends BaseController {
 				paramList.add(http);
 			}
 		}
+
+		List<HttpGroupExt> groupList = buildGroups(paramList);
+		modelAndView.put("httpList", paramList);
+		modelAndView.put("groupList", groupList);
+		modelAndView.put("mapList", mapList);
+		Map<String, String> mapHeaders = new HashMap<>();
+		for (Http http : mapList) {
+			mapHeaders.put(http.getId(), mapHeader(http));
+		}
+		modelAndView.put("mapHeaders", mapHeaders);
+
+		// 參數啟用面板(自 server 編輯視窗移入:全域設定歸全域頁,精靈只留逐站步驟)
+		modelAndView.put("lockedGroups", new ArrayList<>(LOCKED_GROUPS));
+		modelAndView.put("mutexGroups", new ArrayList<>(MUTEX_GROUPS));
+
+		modelAndView.put("isLinux", linux());
+		modelAndView.put("missingRequiredModules", missingModules());
+		modelAndView.view("/adminPage/http/index.html");
+		return modelAndView;
+	}
+
+	List<HttpGroupExt> buildGroups(List<Http> paramList) {
+		// 按 groupName 分組，保持 seq 順序
+		LinkedHashMap<String, List<Http>> groupMap = new LinkedHashMap<>();
+		// 先按預定義順序建立空列表
+		for (String[] def : GROUP_DEFS) {
+			groupMap.put(def[0], new ArrayList<>());
+		}
+		// 自訂組
+		String customKey = "_custom";
+		groupMap.put(customKey, new ArrayList<>());
 
 		for (Http http : paramList) {
 			String gn = http.getGroupName();
@@ -136,25 +161,17 @@ public class HttpController extends BaseController {
 			groupList.add(ext);
 		}
 
-		modelAndView.put("httpList", paramList);
-		modelAndView.put("groupList", groupList);
-		modelAndView.put("mapList", mapList);
-		Map<String, String> mapHeaders = new HashMap<>();
-		for (Http http : mapList) {
-			mapHeaders.put(http.getId(), http.isBlockMode() ? http.getName() : HttpService.legacyMapHeader(http.getValue()));
-		}
-		modelAndView.put("mapHeaders", mapHeaders);
+		return groupList;
+	}
 
-		// 參數啟用面板(自 server 編輯視窗移入:全域設定歸全域頁,精靈只留逐站步驟)
-		modelAndView.put("lockedGroups", new ArrayList<>(LOCKED_GROUPS));
-		modelAndView.put("mutexGroups", new ArrayList<>(MUTEX_GROUPS));
+	boolean linux() {
+		return SystemTool.isLinux();
+	}
 
-		// module availability filter — 必要 module 偵測(雙軌:動態 .so OR 靜態 nginx -V)
-		// 非 Linux(Windows dev / E2E)視為全可用、不警示,避免誤報
-		boolean isLinux = SystemTool.isLinux();
-		modelAndView.put("isLinux", isLinux);
+	// 非 Linux 環境不檢查 nginx 模組，避免誤報
+	List<String> missingModules() {
 		List<String> missingRequiredModules = new ArrayList<>();
-		if (isLinux) {
+		if (linux()) {
 			if (!nginxService.hasGeoIp2Module()) {
 				missingRequiredModules.add("geoip");
 			}
@@ -162,10 +179,62 @@ public class HttpController extends BaseController {
 				missingRequiredModules.add("brotli");
 			}
 		}
-		modelAndView.put("missingRequiredModules", missingRequiredModules);
+		missingRequiredModules.sort(String::compareTo);
+		return missingRequiredModules;
+	}
 
-		modelAndView.view("/adminPage/http/index.html");
-		return modelAndView;
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		List<Http> params = new ArrayList<>();
+		List<Map<String, Object>> maps = new ArrayList<>();
+		for (Http http : httpService.findAll()) {
+			if (!http.isMapEntry()) {
+				params.add(http);
+				continue;
+			}
+			boolean block = http.isBlockMode();
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", http.getId());
+			row.put("header", mapHeader(http));
+			row.put("body", StrUtil.nullToEmpty(block ? http.getRawContent() : http.getValue()));
+			row.put("legacy", !block);
+			row.put("enable", !Boolean.FALSE.equals(http.getEnable()));
+			maps.add(row);
+		}
+
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("groups", buildGroups(params).stream().map(this::groupData).toList());
+		data.put("maps", maps);
+		data.put("lockedGroups", LOCKED_GROUPS.stream().sorted().toList());
+		data.put("mutexGroups", MUTEX_GROUPS.stream().sorted().toList());
+		data.put("isLinux", linux());
+		data.put("missingRequiredModules", missingModules());
+		return renderSuccess(data);
+	}
+
+	private String mapHeader(Http http) {
+		return http.isBlockMode() ? http.getName() : HttpService.legacyMapHeader(http.getValue());
+	}
+
+	private Map<String, Object> groupData(HttpGroupExt group) {
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("groupName", group.getGroupName());
+		data.put("displayName", group.getDisplayName());
+		data.put("description", group.getDescription());
+		if (group.getModuleNote() != null) {
+			data.put("moduleNote", group.getModuleNote());
+		}
+		List<Map<String, Object>> items = new ArrayList<>();
+		for (Http http : group.getHttpList()) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("id", http.getId());
+			item.put("name", http.getName());
+			item.put("value", http.getValue());
+			item.put("enable", !Boolean.FALSE.equals(http.getEnable()));
+			items.add(item);
+		}
+		data.put("items", items);
+		return data;
 	}
 
 	@Mapping("addOver")
@@ -224,12 +293,19 @@ public class HttpController extends BaseController {
 		return renderSuccess(detail);
 	}
 
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	private JsonResult blockError(NginxBlockCodec.BlockException ex) {
+		JsonResult result = renderError(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+		result.setObj(Map.of("line", ex.getLine(), "column", ex.getColumn()));
+		return result;
+	}
+
 	@Mapping("parseBlock")
 	public JsonResult parseBlock(String text) {
 		try {
 			return renderSuccess(NginxBlockCodec.parseSingleBlock(text, "http-map"));
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+			return blockError(ex);
 		}
 	}
 
@@ -238,7 +314,7 @@ public class HttpController extends BaseController {
 		try {
 			return renderSuccess(httpService.saveMap(id, header, rawContent));
 		} catch (NginxBlockCodec.BlockException ex) {
-			return renderError(MessageFormat.format(m.get("blockEditorStr.invalidBlock"), ex.getLine(), ex.getColumn()));
+			return blockError(ex);
 		} catch (HttpService.MapConflictException ex) {
 			String key = "reserved".equals(ex.getKind()) ? "httpMapStr.reservedVariable" : "httpMapStr.duplicateVariable";
 			return renderError(MessageFormat.format(m.get(key), "$" + ex.getVariable()));

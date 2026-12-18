@@ -1,13 +1,14 @@
-export type BlockKind = 'upstream' | 'stream'
-export type BlockContext = 'http-upstream' | 'stream-upstream' | 'stream-child'
+export type BlockKind = 'upstream' | 'stream' | 'http'
+export type BlockContext = 'http-upstream' | 'stream-upstream' | 'stream-child' | 'http-map'
 
 export const CONTEXTS_BY_KIND: Record<BlockKind, BlockContext[]> = {
   upstream: ['http-upstream', 'stream-upstream'],
   stream: ['stream-child'],
+  http: ['http-map'],
 }
 
 // 技術名詞，照舊頁不翻
-export const CONTEXT_LABELS: Record<BlockContext, string> = {
+export const CONTEXT_LABELS: Record<Exclude<BlockContext, 'http-map'>, string> = {
   'http-upstream': 'HTTP',
   'stream-upstream': 'TCP/UDP',
   'stream-child': 'Stream',

@@ -4,8 +4,7 @@ const { login } = require('./helpers');
 // 在 http 參數配置頁開啟全域參數面板,回傳 panel 已就緒的 page
 async function openPanel(page) {
   await page.getByRole('button', { name: /设置http参数|設置http參數|HTTP params/ }).click();
-  await page.waitForSelector('input[name="httpParamItem"]', { state: 'attached' });
-  await page.waitForTimeout(300);
+  await page.waitForSelector('.panel-row input[type=checkbox]', { state: 'attached' });
 }
 
 async function reopenServerPanel(page) {
@@ -14,12 +13,12 @@ async function reopenServerPanel(page) {
   await openPanel(page);
 }
 
-// 存檔;phase 3 起 mutex group(geoip)勾 >1 會先跳 layer.confirm,若出現則點確認後才真存。
+// 預設勾選多個 geoip 選項，確認警示後才會送出。
 async function saveAndConfirm(page) {
-  await page.locator('button[onclick="saveHttpParamPanel()"]').click();
-  const confirmBtn = page.locator('.layui-layer-dialog .layui-layer-btn0');
-  try { await confirmBtn.click({ timeout: 2000 }); } catch (e) { /* 無 mutex confirm */ }
-  await page.waitForTimeout(900);
+  const saved = page.waitForResponse(r => r.url().endsWith('/adminPage/http/saveEnable'));
+  await page.locator('[data-action=panel-save]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  expect((await (await saved).json()).success).toBe(true);
 }
 
 test.describe('http 參數配置頁 — 參數面板存檔', () => {
@@ -34,33 +33,20 @@ test.describe('http 參數配置頁 — 參數面板存檔', () => {
 
     // 取一個 optional(非 locked disabled、非 mutex)可安全取消的項並取消
     // (phase 3:locked 不可關 + 後端 enforce;mutex 會跳 warn)
-    const targetId = await page.evaluate(() => {
-      const scope = document.getElementById('httpParamPanelDiv');
-      const cb = scope.querySelector('input[name="httpParamItem"]:not([disabled]):not([data-mutex]):checked');
-      cb.checked = false;
-      cb.dispatchEvent(new Event('change'));
-      return cb.value;
-    });
+    const row = page.locator('.panel-row[data-group=gzip]').first();
+    const targetId = await row.getAttribute('data-http-id');
     expect(targetId).toBeTruthy();
-
-    await saveAndConfirm(page);
-
+    const checkbox = page.locator(`.panel-row[data-http-id="${targetId}"] input`);
+    await expect(checkbox).toBeChecked();
+    await row.locator('strong').click();
+    await expect(checkbox).not.toBeChecked();
     try {
+      await saveAndConfirm(page);
       await reopenServerPanel(page);
-      const stillChecked = await page.evaluate((id) => {
-        const scope = document.getElementById('httpParamPanelDiv');
-        const cb = scope.querySelector('input[name="httpParamItem"][value="' + id + '"]');
-        return cb ? cb.checked : null;
-      }, targetId);
-      expect(stillChecked).toBe(false);
+      await expect(checkbox).not.toBeChecked();
     } finally {
-      // 還原:重新啟用該項 + 存檔,避免污染共用 DB
       await reopenServerPanel(page);
-      await page.evaluate((id) => {
-        const scope = document.getElementById('httpParamPanelDiv');
-        const cb = scope.querySelector('input[name="httpParamItem"][value="' + id + '"]');
-        if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change')); }
-      }, targetId);
+      if (!await checkbox.isChecked()) await row.locator('strong').click();
       await saveAndConfirm(page);
     }
   });
@@ -69,7 +55,7 @@ test.describe('http 參數配置頁 — 參數面板存檔', () => {
     await openPanel(page);
     // 全勾含 geoip mutex → saveAndConfirm 會點掉 mutex 提示後真存
     await saveAndConfirm(page);
-    const toast = page.locator('.layui-layer-msg');
+    const toast = page.locator('.ant-message-success');
     await expect(toast).toBeVisible();
     // 驗證 toast 文字為後端 i18n（httpParamSaved / httpParamPrecheckSkipped）,非空白/undefined
     const msg = await toast.textContent();
@@ -79,7 +65,7 @@ test.describe('http 參數配置頁 — 參數面板存檔', () => {
 
   test('panel 顯示「全域設定」警示提示', async ({ page }) => {
     await openPanel(page);
-    const text = await page.evaluate(() => document.getElementById('httpParamPanelDiv').textContent);
+    const text = await page.evaluate(() => document.querySelector('.ant-modal').textContent);
     // 精確驗證新增的 httpParamGlobalHint(非說明裡泛泛的「全局」字):特徵是「套用到所有 server」
     expect(text).toMatch(/套用到所有 server|applies to all servers/i);
   });

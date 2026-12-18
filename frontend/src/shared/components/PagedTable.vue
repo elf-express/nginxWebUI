@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, type DirectiveBinding } from 'vue'
-import { Table, type CheckboxProps, type TableColumnsType } from 'ant-design-vue'
+import { Table, type CheckboxProps, type TableColumnsType, type TableProps } from 'ant-design-vue'
 import { t } from '../i18n'
 import { paginationOf } from '../list/pagination'
 import type { usePagedList } from '../list/usePagedList'
@@ -11,6 +11,8 @@ const props = withDefaults(defineProps<{
   selectable?: boolean
   selectionLabels?: { all: string; row: (record: any) => string }
   rowKey?: string
+  /** Optional; when omitted the table renders without a scroll setting. */
+  scroll?: TableProps['scroll']
 }>(), { rowKey: 'id' })
 const selected = defineModel<string[]>('selected', { default: () => [] })
 
@@ -43,6 +45,7 @@ function vSelectAllLabel(root: HTMLElement, { value }: DirectiveBinding<string |
     :pagination="pagination"
     :row-key="rowKey"
     :row-selection="rowSelection"
+    :scroll="scroll"
   >
     <template #emptyText>{{ t('commonStr.noData') }}</template>
     <template v-if="$slots.bodyCell" #bodyCell="cell"><slot name="bodyCell" v-bind="cell" /></template>

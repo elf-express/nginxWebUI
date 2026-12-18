@@ -6,9 +6,9 @@ test.describe('預設 http 參數', () => {
   test('應包含 gzip 相關預設參數', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/http');
-    await page.waitForSelector('table');
-
-    const content = await page.content();
+    await page.waitForSelector('#app [data-http-id]');
+    const content = await page
+      .locator('[data-http-id] td:first-child .literal').allTextContents();
     expect(content).toContain('gzip');
     expect(content).toContain('gzip_min_length');
     expect(content).toContain('gzip_comp_level');
@@ -18,9 +18,11 @@ test.describe('預設 http 參數', () => {
   test('應包含安全 Headers 預設參數', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/http');
-    await page.waitForSelector('table');
-
-    const content = await page.content();
+    await page.waitForSelector('#app [data-http-id]');
+    const values = await page
+      .locator('[data-http-id]').filter({ has: page.getByText('add_header', { exact: true }) })
+      .locator('td:nth-child(2) .literal').allTextContents();
+    const content = values.map(value => value.split(' ')[0]);
     expect(content).toContain('X-Frame-Options');
     expect(content).toContain('X-Content-Type-Options');
     expect(content).toContain('X-XSS-Protection');

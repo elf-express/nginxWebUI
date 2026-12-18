@@ -56,3 +56,18 @@ it('no selection labels keeps previous props', () => {
   })
   wrapper.unmount()
 })
+
+it('forwards the optional scroll setting to the table', () => {
+  const list = usePagedList(vi.fn())
+  const wrapper = mount(PagedTable, { props: { list, columns, scroll: { y: 'calc(100vh - 360px)' } } })
+  expect(wrapper.props('scroll')).toStrictEqual({ y: 'calc(100vh - 360px)' })
+  expect(wrapper.getComponent({ name: 'ATable' }).props('scroll')).toStrictEqual({ y: 'calc(100vh - 360px)' })
+  wrapper.unmount()
+})
+
+it('leaves the table without scroll when none is passed', () => {
+  const list = usePagedList(vi.fn())
+  const wrapper = mount(PagedTable, { props: { list, columns } })
+  expect(wrapper.getComponent({ name: 'ATable' }).props('scroll')).toBeUndefined()
+  wrapper.unmount()
+})

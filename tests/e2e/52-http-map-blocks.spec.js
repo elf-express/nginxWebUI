@@ -11,8 +11,8 @@ async function loadConf(page) {
 
 async function mapIdByText(page, text) {
   await page.goto('/adminPage/http');
-  const row = page.locator('#httpMapTable tr[data-map-id]', { hasText: text });
-  if (await row.count() === 0) return null;
+  const row = page.locator('[data-map-section] tr[data-map-id]', { hasText: text });
+  await expect(row).toHaveCount(1);
   return row.first().getAttribute('data-map-id');
 }
 
@@ -24,40 +24,42 @@ test('map section adds, edits and deletes an http map block that reaches nginx.c
   await login(page);
   page.on('dialog', (dialog) => dialog.accept());
   await page.goto('/adminPage/http');
-  await expect(page.locator('#httpMapTitle')).toBeVisible();
+  await expect(page.locator('[data-map-section] h2')).toBeVisible();
 
-  await page.locator('#httpMapAdd').click();
+  await page.locator('[data-action=map-add]').click();
   await expect(page.locator('#blockHeader')).toHaveValue('map ');
   await expect(page.locator('#blockHttpMapHelp')).toBeVisible();
   await page.locator('#blockHeader').fill('map $http_user_agent $e494_is_bot');
   await page.locator('#blockBody').fill('\n    default 0; # e494 keep {comment}\n    ~*bot 1;\n');
-  await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
+  await page.locator('#blockSave').click();
 
-  const row = page.locator('#httpMapTable tr[data-map-id]', { hasText: '$e494_is_bot' });
+  const row = page.locator('[data-map-section] tr[data-map-id]', { hasText: '$e494_is_bot' });
   await expect(row).toHaveCount(1);
-  await expect(row.locator('.http-map-body')).toContainText('~*bot 1;');
+  await expect(row.locator('.map-body')).toContainText('~*bot 1;');
   const id = await row.getAttribute('data-map-id');
   // map 列不出現在 http 參數啟用面板
-  await expect(page.locator(`input[name="httpParamItem"][value="${id}"]`)).toHaveCount(0);
+  await page.locator('[data-action=panel]').click();
+  await expect(page.locator('.panel-row').first()).toBeVisible();
+  await expect(page.locator(`.panel-row[data-http-id="${id}"]`)).toHaveCount(0);
+  await page.locator('.ant-modal:has(.panel-row) .ant-modal-close').click();
 
   let conf = await loadConf(page);
   expect(conf).toContain('map $http_user_agent $e494_is_bot {');
   expect(conf).toContain('default 0; # e494 keep {comment}');
 
-  await page.evaluate((mapId) => editMap(mapId), id);
+  await row.locator('[data-action=map-edit]').click();
   await expect(page.locator('#blockHeader')).toHaveValue('map $http_user_agent $e494_is_bot');
   await page.locator('#blockBody').fill('\n    default 0;\n    ~*crawler 1;\n');
-  await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
+  await page.locator('#blockSave').click();
+  await expect(row.locator('.map-body')).toContainText('~*crawler 1;');
   conf = await loadConf(page);
   expect(conf).toContain('~*crawler 1;');
   expect(conf).not.toContain('~*bot 1;');
 
   await page.goto('/adminPage/http');
-  await Promise.all([
-    page.waitForEvent('load'),
-    page.locator(`#httpMapTable tr[data-map-id="${id}"] .layui-btn-danger`).click(),
-  ]);
-  await expect(page.locator('#httpMapTable tr[data-map-id]', { hasText: '$e494_is_bot' })).toHaveCount(0);
+  await row.locator('[data-action=map-del]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await expect(page.locator('[data-map-section] tr[data-map-id]', { hasText: '$e494_is_bot' })).toHaveCount(0);
   expect(await loadConf(page)).not.toContain('$e494_is_bot');
 });
 
@@ -75,7 +77,7 @@ test('map editor rejects system variables, nested blocks and duplicates without 
       ['map $args $e494_dup', 'default 1;'],
       ['map $uri $e494_nested', 'inner { x 1; }'],
     ]) {
-      await page.locator('#httpMapAdd').click();
+      await page.locator('[data-action=map-add]').click();
       await page.locator('#blockHeader').fill(header);
       await page.locator('#blockBody').fill(body);
       await page.locator('#blockSave').click();
@@ -84,8 +86,8 @@ test('map editor rejects system variables, nested blocks and duplicates without 
       await page.locator('#blockClose').click();
     }
     await page.reload();
-    await expect(page.locator('#httpMapTable tr[data-map-id]', { hasText: '$e494_dup' })).toHaveCount(1);
-    await expect(page.locator('#httpMapTable tr[data-map-id]', { hasText: 'nwu_allowlist' })).toHaveCount(0);
+    await expect(page.locator('[data-map-section] tr[data-map-id]', { hasText: '$e494_dup' })).toHaveCount(1);
+    await expect(page.locator('[data-map-section] tr[data-map-id]', { hasText: 'nwu_allowlist' })).toHaveCount(0);
   } finally {
     await csrfPost(page, '/adminPage/http/del', { form: { id: created.obj.id } });
   }
@@ -102,9 +104,16 @@ test('WebSocket guide keeps a legacy user map and adds connection_upgrade only o
   const legacyId = await mapIdByText(page, '$e494_site_tier');
   let upgradeId = null;
   try {
-    const guide = { json: '[]', logStatus: 'false', webSocket: 'true', mimeTypes: 'false' };
-    expect((await (await csrfPost(page, '/adminPage/http/addGiudeOver', { form: guide })).json()).success).toBe(true);
-    expect((await (await csrfPost(page, '/adminPage/http/addGiudeOver', { form: guide })).json()).success).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.locator('[data-action=guide]').click();
+      await page.locator('#guide-webSocket').check();
+      const saved = page.waitForResponse(r => r.url().endsWith('/adminPage/http/addGiudeOver'));
+      const refreshed = page.waitForResponse(r => r.url().includes('/adminPage/http/pageData'));
+      await page.locator('.ant-modal-footer .ant-btn-primary').click();
+      expect((await (await saved).json()).success).toBe(true);
+      expect((await (await refreshed).json()).success).toBe(true);
+      await expect(page.locator('#guide-webSocket')).toBeHidden();
+    }
 
     const detail = await (await csrfPost(page, '/adminPage/http/detail', { form: { id: legacyId } })).json();
     expect(detail.obj.value).toBe(legacyValue);
@@ -116,13 +125,15 @@ test('WebSocket guide keeps a legacy user map and adds connection_upgrade only o
     upgradeId = await mapIdByText(page, '$connection_upgrade');
 
     // 舊格式 map 出現在 map 區並可轉成區塊模式
-    const legacyRow = page.locator(`#httpMapTable tr[data-map-id="${legacyId}"]`);
-    await expect(legacyRow.locator('.layui-badge')).toBeVisible();
-    await page.evaluate((mapId) => editMap(mapId), legacyId);
+    const legacyRow = page.locator(`[data-map-section] tr[data-map-id="${legacyId}"]`);
+    await expect(legacyRow.locator('.map-legacy')).toBeVisible();
+    await legacyRow.locator('[data-action=map-edit]').click();
     await expect(page.locator('#blockHeader')).toHaveValue('map $host $e494_site_tier');
     await expect(page.locator('#blockSnapshot')).toBeVisible();
     await page.locator('#blockBody').fill('\n    default high;\n');
-    await Promise.all([page.waitForEvent('load'), page.locator('#blockSave').click()]);
+    await page.locator('#blockSave').click();
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(legacyRow.locator('.map-body')).toContainText('default high;');
     const converted = await (await csrfPost(page, '/adminPage/http/detail', { form: { id: legacyId } })).json();
     expect(converted.obj.configMode).toBe('block');
     expect(await loadConf(page)).toContain('default high;');
@@ -141,7 +152,7 @@ test('map switch toggles output and setEnable only changes enable', async ({ pag
   const id = created.obj.id;
   try {
     await page.goto('/adminPage/http');
-    await page.locator(`#httpMapTable tr[data-map-id="${id}"] .layui-form-switch`).click();
+    await page.locator(`[data-map-section] tr[data-map-id="${id}"] .ant-switch`).click();
     await expect.poll(async () => (await loadConf(page)).includes('$e494_switch')).toBe(false);
 
     const injected = await (await csrfPost(page, '/adminPage/http/setEnable', {

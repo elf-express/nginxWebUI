@@ -36,6 +36,7 @@ export default defineConfig({
       input: {
         export: fileURLToPath(new URL('./src/pages/export/main.ts', import.meta.url)),
         operateLog: fileURLToPath(new URL('./src/pages/operateLog/main.ts', import.meta.url)),
+        conf: fileURLToPath(new URL('./src/pages/conf/main.ts', import.meta.url)),
         log: fileURLToPath(new URL('./src/pages/log/main.ts', import.meta.url)),
         sso: fileURLToPath(new URL('./src/pages/sso/main.ts', import.meta.url)),
         admin: fileURLToPath(new URL('./src/pages/admin/main.ts', import.meta.url)),
@@ -49,6 +50,7 @@ export default defineConfig({
         server: fileURLToPath(new URL('./src/pages/server/main.ts', import.meta.url)),
         upstream: fileURLToPath(new URL('./src/pages/upstream/main.ts', import.meta.url)),
         stream: fileURLToPath(new URL('./src/pages/stream/main.ts', import.meta.url)),
+        http: fileURLToPath(new URL('./src/pages/http/main.ts', import.meta.url)),
         adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),
       },
       output: {

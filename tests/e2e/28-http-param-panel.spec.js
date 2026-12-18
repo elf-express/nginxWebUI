@@ -2,18 +2,14 @@ const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
 
 // 讀取 http 參數面板內的統計:總數 / 勾選數 / 顯示的 count 數字 / 全文。
-// openHttpParamPanel() 以 content:$('#httpParamPanelDiv') 傳 DOM(不複製),
-// 因此 #httpParamPanelDiv 全站唯一,可直接 getElementById 取值。
-// 注意:layui form.render() 會把原生 checkbox input 隱藏(以自訂 div 顯示),
-// 所以一律用 querySelectorAll 查 DOM(attached),不依賴 input 的可見性。
 async function readPanelStats(page) {
   return page.evaluate(() => {
-    const scope = document.getElementById('httpParamPanelDiv');
+    const scope = document.querySelector('.ant-modal');
     if (!scope) return null;
-    const total = scope.querySelectorAll('input[name="httpParamItem"]').length;
-    const checked = scope.querySelectorAll('input[name="httpParamItem"]:checked').length;
-    const countEl = scope.querySelector('#httpParamCountNum');
-    const shown = countEl ? parseInt(countEl.textContent, 10) : NaN;
+    const total = scope.querySelectorAll('.panel-row input[type=checkbox]').length;
+    const checked = scope.querySelectorAll('.panel-row input[type=checkbox]:checked').length;
+    const countEl = scope.querySelector('#httpParamCount');
+    const shown = countEl ? Number(countEl.textContent.match(/\d+/)[0]) : NaN;
     return { total, checked, shown, text: scope.textContent };
   });
 }
@@ -26,11 +22,10 @@ test.describe('http 參數配置頁 — 全域參數啟用面板', () => {
     // 走真實 UI 路徑:http 參數配置頁 toolbar 的「設置http參數」按鈕
     // (面板已自 server 編輯視窗移入本頁:全域設定歸全域頁)
     await page.getByRole('button', { name: /设置http参数|設置http參數|HTTP params/ }).click();
-    // input 被 layui 隱藏,等 attached 而非 visible;再等 success callback 把 count 算出來(>0)
-    await page.waitForSelector('input[name="httpParamItem"]', { state: 'attached' });
+    await page.waitForSelector('.panel-row input[type=checkbox]', { state: 'attached' });
     await page.waitForFunction(() => {
-      const el = document.querySelector('#httpParamCountNum');
-      return el && parseInt(el.textContent, 10) > 0;
+      const el = document.querySelector('#httpParamCount');
+      return el && Number(el.textContent.match(/\d+/)[0]) > 0;
     });
   });
 
@@ -44,12 +39,7 @@ test.describe('http 參數配置頁 — 全域參數啟用面板', () => {
 
   test('取消勾選一項 → count 同步減 1', async ({ page }) => {
     const before = await readPanelStats(page);
-    await page.evaluate(() => {
-      const scope = document.getElementById('httpParamPanelDiv');
-      const cb = scope.querySelector('input[name="httpParamItem"]:checked');
-      cb.checked = false;
-      cb.dispatchEvent(new Event('change'));   // 觸發 onchange="updateHttpParamCount()"
-    });
+    await page.locator('.panel-row:has(input:enabled:checked) strong').first().click();
     const after = await readPanelStats(page);
     expect(after.checked).toBe(before.checked - 1);
     expect(after.shown).toBe(before.shown - 1);
@@ -58,7 +48,7 @@ test.describe('http 參數配置頁 — 全域參數啟用面板', () => {
   test('i18n:標題與面板文案由 messages*.properties 提供(無 raw key / undefined)', async ({ page }) => {
     // layer 標題來自 serverStr.httpParm
     const titles = await page.evaluate(() =>
-      [...document.querySelectorAll('.layui-layer-title')].map((e) => e.textContent)
+      [...document.querySelectorAll('.ant-modal-title')].map((e) => e.textContent)
     );
     expect(titles.some((t) => /设置http参数|設置http參數|HTTP params/.test(t))).toBe(true);
 

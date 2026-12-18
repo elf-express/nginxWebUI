@@ -23,8 +23,8 @@ import cn.hutool.http.HttpUtil;
  * GeoIP MMDB 資料庫：讀版本（maxmind-db build date）+ 手動下載（Hutool 抓 mirror）。
  *
  * 設計重點：
- * - 版本（build date）以 (檔名, lastModified) 為 key 快取；背景/手動更新改 mtime → 新 key
- *   自動失效重讀，避免每 request 讀整個 mmdb（~80MB/次）。
+ * - 版本檢查每個檔名只保留最新一次結果。成功後只在修改時間改變時重讀。
+ *   失敗後等 60 秒再試，若修改時間或大小改變則立即重讀。
  * - 所有讀版本路徑容錯：檔案不存在 / 讀失敗一律回 null，不丟例外（header 每頁都載，不能卡）。
  * - 下載走 Java（Hutool），jar 與 Docker 都能用；先寫 .tmp 再 move，避免半截檔。
  */
@@ -50,8 +50,20 @@ public class GeoipService {
 	/** realip.conf 檔名;路徑一律 GEOIP_DIR + REALIP_CONF_NAME,不硬編第二處(spec 路徑單一來源)。 */
 	public static final String REALIP_CONF_NAME = "realip.conf";
 
-	/** build date 快取: key = fileName + "@" + lastModified;檔案更新(mtime 變)→ 新 key → 自動失效重讀,不需手動清。 */
-	private final java.util.Map<String, String> buildDateCache = new java.util.concurrent.ConcurrentHashMap<>();
+	java.util.function.LongSupplier clock = System::currentTimeMillis;
+	GeoLookup.ReaderOpener opener = f -> new Reader(f, Reader.FileMode.MEMORY);
+
+	private sealed interface Version permits ReadVersion, ReadFailure {
+	}
+
+	private record ReadVersion(long mtime, String date) implements Version {
+	}
+
+	private record ReadFailure(long mtime, long size, long failedAt) implements Version {
+	}
+
+	/** 每個檔名僅保留最近一次結果，避免換檔後命中更早的同時間版本。 */
+	private final java.util.Map<String, Version> buildDateCache = new java.util.concurrent.ConcurrentHashMap<>();
 
 	/** 三個資料庫：{ key, 檔名, 下載 URL }（mirror 沿用 scripts/update-geoip-cf.sh 的 P3TERX）。 */
 	private static final String[][] DBS = {
@@ -95,14 +107,7 @@ public class GeoipService {
 			Long lastModifiedAt = null;
 			if (f.exists()) {
 				lastModifiedAt = f.lastModified();
-				String cacheKey = fileName + "@" + lastModifiedAt;
-				buildDate = buildDateCache.get(cacheKey);
-				if (buildDate == null) {
-					buildDate = readBuildDate(f); // 只在 mtime 變或首次時讀整個 mmdb
-					if (buildDate != null) {
-						buildDateCache.put(cacheKey, buildDate);
-					}
-				}
+				buildDate = buildDateOf(f);
 				info.setVersion(buildDate);
 				info.setSizeStr(FileUtil.readableFileSize(f.length()));
 				info.setLastModifiedAt(lastModifiedAt);
@@ -204,8 +209,35 @@ public class GeoipService {
 		return texts;
 	}
 
+	String buildDateOf(File f) {
+		// 僅實際開檔失敗的呼叫在 compute 結束後記錄警告。
+		Exception[] failure = new Exception[1];
+		Version result = buildDateCache.compute(f.getName(), (name, old) -> {
+			long mtime = f.lastModified();
+			long size = f.length();
+			if (old instanceof ReadVersion loaded && loaded.mtime == mtime) {
+				return old;
+			}
+			if (old instanceof ReadFailure failed && failed.mtime == mtime && failed.size == size
+					&& clock.getAsLong() - failed.failedAt < GeoLookup.UNREADABLE_RETRY_MS) {
+				return old;
+			}
+			try {
+				return new ReadVersion(mtime, loadBuildDate(f));
+			} catch (Exception e) {
+				failure[0] = e;
+				return new ReadFailure(mtime, size, clock.getAsLong());
+			}
+		});
+		if (failure[0] != null) {
+			warnReadFailure(f, failure[0]);
+		}
+		return result instanceof ReadVersion loaded ? loaded.date : null;
+	}
+
 	/**
-	 * 用 maxmind-db 讀 MMDB metadata 的 build date → "yyyy.MM.dd"。
+	 * 直接開檔讀取 MMDB 建置日期（yyyy.MM.dd），不查詢或更新版本快取。
+	 * 與 {@link #buildDateOf(File)} 共用 {@link #loadBuildDate(File)} 讀檔。
 	 * 用 FileMode.MEMORY（非 MEMORY_MAPPED）避免 Windows 下記憶體映射鎖檔、影響後續覆蓋。
 	 * 檔案不存在 / 讀失敗回 null（不丟例外）。
 	 */
@@ -213,16 +245,26 @@ public class GeoipService {
 		if (f == null || !f.exists()) {
 			return null;
 		}
-		try (Reader reader = new Reader(f, Reader.FileMode.MEMORY)) {
+		try {
+			return loadBuildDate(f);
+		} catch (Exception e) {
+			warnReadFailure(f, e);
+			return null;
+		}
+	}
+
+	private void warnReadFailure(File f, Exception e) {
+		logger.warn("讀取 MMDB 版本失敗 {}: {}", f.getName(), e.getMessage());
+	}
+
+	private String loadBuildDate(File f) throws java.io.IOException {
+		try (Reader reader = opener.open(f)) {
 			// maxmind-db 4.x: Metadata 改為 record,getBuildDate() 移除 → 改用 buildTime()(Instant)
 			Instant buildTime = reader.getMetadata().buildTime();
 			if (buildTime == null) {
 				return null;
 			}
 			return DateUtil.format(Date.from(buildTime), "yyyy.MM.dd");
-		} catch (Exception e) {
-			logger.warn("讀取 MMDB 版本失敗 {}: {}", f.getName(), e.getMessage());
-			return null;
 		}
 	}
 
