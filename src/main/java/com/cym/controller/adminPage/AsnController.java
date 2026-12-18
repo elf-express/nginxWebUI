@@ -236,7 +236,10 @@ public class AsnController extends BaseController {
 	 * Direct reasonTag path must be {@code nginxwebui:*} (NetGuard) before service.
 	 * <p>
 	 * 帶 id 時，同 reasonTag 尚未撤銷的意圖若只有 candidate，或 lastPushAt 為 null 的 pending（從沒開始推送），
-	 * 就略過 LAPI、直接標成 revoked；其餘照舊呼叫 LAPI。只帶 reasonTag 時一律呼叫 LAPI。
+	 * 就略過 LAPI、直接標成 revoked（判斷與寫回見 {@link AsnBlockService#revokeIfNeverPushed}）；
+	 * 其餘照舊呼叫 LAPI。已設定 CrowdSec 時，同 reasonTag 有推送過的 revoked（lastPushAt 有值）也呼叫 LAPI：
+	 * 上次撤銷期間的新推送可能還留著封鎖，再撤銷一次才清得掉。
+	 * 未設定 CrowdSec 時略過這一項（不看推送過的 revoked），因為反正刪不了。只帶 reasonTag 時一律呼叫 LAPI。
 	 */
 	@Mapping("revokeIntent")
 	public JsonResult revokeIntent(String id, String reasonTag) {
@@ -248,8 +251,8 @@ public class AsnController extends BaseController {
 				}
 				reasonTag = intent.getReasonTag();
 				// 從沒開始推送：LAPI 上沒有 decision，只改狀態，CrowdSec 沒設定也能撤銷
-				if (StrUtil.isNotBlank(reasonTag) && !asnBlockService.hasPushedIntent(reasonTag)) {
-					return renderSuccess(asnBlockService.markRevoked(reasonTag));
+				if (StrUtil.isNotBlank(reasonTag) && asnBlockService.revokeIfNeverPushed(reasonTag)) {
+					return renderSuccess(0);
 				}
 			} else if (StrUtil.isNotBlank(reasonTag)) {
 				// reasonTag without id: only allow WebUI-owned tags
