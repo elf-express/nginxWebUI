@@ -1,7 +1,7 @@
 // E-615: a legacy upstream row whose proxy_type is NULL must stay NULL across restarts,
 // and the E-611 startup scan must list it every time.
 //
-// This spec starts its own server (port 18082, own SQLite under test-data/), like 35-mcp:
+// This spec starts its own server (port 18085, own SQLite under test-data/), like 35-mcp:
 //   1) start once on an empty home so the tables exist, then stop;
 //   2) write the same legacy data set as the item 223 trial run (and UpstreamProxyTypeNullScanTest)
 //      straight into SQLite;
@@ -15,7 +15,7 @@ const fs = require('fs');
 const http = require('http');
 const { PROJECT_ROOT, JAR_PATH } = require('./helpers');
 
-const PORT = 18082;
+const PORT = 18085;
 const BASE = `http://localhost:${PORT}`;
 // Under the gitignored test-data/; helpers.cleanTestData() never touches this sub-directory.
 const DATA_DIR = path.join(__dirname, 'test-data', 'upstream-null-scan').replace(/\\/g, '/');
