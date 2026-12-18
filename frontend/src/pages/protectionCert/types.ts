@@ -1,0 +1,91 @@
+export type TabKey = 'geoip' | 'deny' | 'allow' | 'geo' | 'asn' | 'cert'
+
+/** GeoipService.getDbInfos() 的一列；snack4 不輸出值為 null 的鍵，所以選填欄位一律是 T | null */
+export interface GeoipDbInfo {
+  key: string
+  displayName: string
+  version?: string | null
+  exists: boolean
+  sizeStr?: string | null
+  filePath: string
+  lastModifiedStr?: string | null
+  scheduleTime: string
+  status?: 'ok' | 'warn' | null
+  statusReasons?: string[] | null
+  cloudflare?: boolean | null
+}
+
+export interface DenyAllowRow {
+  id: string
+  name: string
+  ipCount: number
+  lastFetchAtStr?: string | null
+}
+
+export interface PageData {
+  geoipDbInfos: GeoipDbInfo[]
+  blackList: DenyAllowRow[]
+  whiteList: DenyAllowRow[]
+  asnSourceUrls: { lens: string; meta: string; blocks: string; tools: string }
+}
+
+/** CertView：14 個照原值欄位，加上 17 個「機密欄位是否已設定」旗標（不含金鑰明文） */
+export interface CertRow {
+  id: string
+  createTime?: number | null
+  updateTime?: number | null
+  domain?: string | null
+  pem?: string | null
+  key?: string | null
+  type?: number | null
+  encryption?: string | null
+  makeTime?: number | null
+  endTime?: number | null
+  autoRenew?: number | null
+  dnsType?: string | null
+  cfAccountId?: string | null
+  cfZoneId?: string | null
+  aliKeySet: boolean
+  aliSecretSet: boolean
+  dpIdSet: boolean
+  dpKeySet: boolean
+  tencentSecretIdSet: boolean
+  tencentSecretKeySet: boolean
+  cfEmailSet: boolean
+  cfKeySet: boolean
+  cfTokenSet: boolean
+  gdKeySet: boolean
+  gdSecretSet: boolean
+  hwUsernameSet: boolean
+  hwPasswordSet: boolean
+  hwDomainNameSet: boolean
+  awsAccessKeyIdSet: boolean
+  awsSecretAccessKeySet: boolean
+  ipv64TokenSet: boolean
+}
+
+export interface Page<T> {
+  records: T[]
+  count: number
+  curr: number
+  limit: number
+}
+
+export interface Country {
+  code: string
+  nameZh: string
+  nameEn: string
+}
+
+export interface Continent {
+  key: string
+  countries: Country[]
+}
+
+export interface GeoRule {
+  id: string
+  mode: number
+  countries?: string | null
+  serverId?: string | null
+  enable?: boolean | null
+}
