@@ -26,8 +26,9 @@ public class Upstream extends BaseModel {
 
 	/**
 	 * 代理类型 0:http(默认) 1:tcp/udp
+	 * 新增時預設 0；啟動不回填既有 NULL 列，讓啟動掃描列出（E-615），NULL 列仍視為 http
 	 */
-	@InitValue("0")
+	@InitValue(value = "0", backfill = false)
 	Integer proxyType;
 	/**
 	 * 监控邮件通知 0:否(默认) 1:是
