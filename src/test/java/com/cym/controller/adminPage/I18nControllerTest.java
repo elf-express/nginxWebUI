@@ -64,4 +64,15 @@ public class I18nControllerTest {
 			assertEquals(zh.keySet(), I18nController.toMessages(load(file)).keySet(), file);
 		}
 	}
+
+	@Test
+	void packFileInvalidMatchesSpec() throws IOException {
+		assertEquals("\u6587\u4EF6\u8DEF\u5F84\u6570\u636E\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7EDD\uFF0C\u6CA1\u6709\u5199\u5165\u4EFB\u4F55\u6570\u636E\uFF1A{0} \u7B2C {1} \u7B14\uFF0C\u5B57\u6BB5 {2}",
+				load(FILES[0]).getProperty("exportStr.packFileInvalid"));
+		assertEquals("\u6A94\u6848\u8DEF\u5F91\u8CC7\u6599\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7D55\uFF0C\u6C92\u6709\u5BEB\u5165\u4EFB\u4F55\u8CC7\u6599\uFF1A{0} \u7B2C {1} \u7B46\uFF0C\u6B04\u4F4D {2}",
+				load(FILES[1]).getProperty("exportStr.packFileInvalid"));
+		String en = load(FILES[2]).getProperty("exportStr.packFileInvalid");
+		assertEquals("Invalid file path data. The whole package was rejected and nothing was written: {0} item {1}, field {2}", en);
+		assertTrue(en.chars().allMatch(c -> c < 0x2E80));
+	}
 }
