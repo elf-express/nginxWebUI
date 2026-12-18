@@ -1,15 +1,21 @@
 package com.cym.controller.adminPage;
 
+import java.nio.file.Path;
+import java.util.List;
+
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.ModelAndView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.model.Password;
 import com.cym.service.PasswordService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.Crypt;
+import com.cym.utils.ImportFileGuard;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SystemTool;
 
@@ -19,6 +25,8 @@ import cn.hutool.core.util.StrUtil;
 @Mapping("/adminPage/password")
 @Controller
 public class PasswordController extends BaseController {
+	Logger logger = LoggerFactory.getLogger(PasswordController.class);
+
 	@Inject
 	PasswordService passwordService;
 
@@ -55,7 +63,7 @@ public class PasswordController extends BaseController {
 			}
 
 			Password passwordOrg = sqlHelper.findById(password.getId(), Password.class);
-			FileUtil.del(passwordOrg.getPath());
+			deleteStoredFile(passwordOrg);
 		}
 
 		password.setPath(homeConfig.home + "password/" + password.getName());
@@ -82,9 +90,24 @@ public class PasswordController extends BaseController {
 		for (String i : ids) {
 			Password password = sqlHelper.findById(i, Password.class);
 			sqlHelper.deleteById(i, Password.class);
-			FileUtil.del(password.getPath());
+			deleteStoredFile(password);
 		}
 		return renderSuccess();
+	}
+
+	/**
+	 * Delete the file of a password record, only when it lies inside the password folder.
+	 */
+	public void deleteStoredFile(Password password) {
+		if (StrUtil.isEmpty(password.getPath())) {
+			return;
+		}
+		Path inside = ImportFileGuard.insideTarget(homeConfig.home, password.getPath(), List.of(ImportFileGuard.PASSWORD_DIR));
+		if (inside == null) {
+			logger.warn("Password record {} points outside the password folder, file kept", password.getId());
+			return;
+		}
+		FileUtil.del(inside.toFile());
 	}
 
 	@Mapping("detail")
