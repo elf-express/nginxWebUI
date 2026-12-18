@@ -2,83 +2,83 @@
 <rect width="3402" height="1302" fill="#ffffff"/>
 <g fill="none" stroke="#333333" stroke-width="7">
 <path d="M1611 654C1661 493.7 1710 425 1800 425"/>
-<path d="M1611 786C1661 945.4 1710 1013.8 1800 1013.8"/>
+<path d="M1611 786C1661 945.5 1710 1013.8 1800 1013.8"/>
 <path d="M1423 654C1373 495.6 1324 427.7 1234 427.7"/>
 <path d="M1423 786C1373 944.5 1324 1012.4 1234 1012.4"/>
 </g>
 <g fill="none" stroke="#333333" stroke-width="5">
-<path d="M2103.8 425H2126.8V129.5Q2126.8 117.5 2138.8 117.5H2149.8"/>
-<path d="M2343.8 117.5H2366.8V92.5Q2366.8 80.5 2378.8 80.5H2389.8"/>
-<path d="M2343.8 117.5H2366.8V143.8Q2366.8 155.8 2378.8 155.8H2389.8"/>
-<path d="M2103.8 425H2126.8V240.4Q2126.8 228.4 2138.8 228.4H2149.8"/>
-<path d="M2402.1 228.4H2448.1"/>
-<path d="M2103.8 425H2126.8V330.1Q2126.8 318.1 2138.8 318.1H2149.8"/>
-<path d="M2375.2 318.1H2421.2"/>
-<path d="M2103.8 425H2126.8V450Q2126.8 462 2138.8 462H2149.8"/>
-<path d="M2287.8 462H2333.8"/>
-<path d="M2655.5 462H2701.5"/>
-<path d="M2103.8 425H2126.8V593.9Q2126.8 605.9 2138.8 605.9H2149.8"/>
-<path d="M2287.8 605.9H2333.8"/>
-<path d="M2103.8 425H2126.8V719.3Q2126.8 731.3 2138.8 731.3H2149.8"/>
-<path d="M2499.5 731.3H2545.5"/>
-<path d="M2103.8 1013.8H2126.8V928.1Q2126.8 916.1 2138.8 916.1H2149.8"/>
-<path d="M2103.8 1013.8H2126.8V1100.8Q2126.8 1112.8 2138.8 1112.8H2149.8"/>
-<path d="M972.2 427.7H949.2V239Q949.2 227 937.2 227H926.2"/>
-<path d="M972.2 427.7H949.2V311.6Q949.2 299.6 937.2 299.6H926.2"/>
-<path d="M972.2 427.7H949.2V421.2Q949.2 409.2 937.2 409.2H926.2"/>
-<path d="M788.2 409.2H765.2V384.2Q765.2 372.2 753.2 372.2H742.2"/>
-<path d="M788.2 409.2H765.2V435.5Q765.2 447.5 753.2 447.5H742.2"/>
-<path d="M604.2 447.5H558.2"/>
-<path d="M972.2 427.7H949.2V506.8Q949.2 518.8 937.2 518.8H926.2"/>
-<path d="M972.2 427.7H949.2V616.3Q949.2 628.3 937.2 628.3H926.2"/>
-<path d="M760.2 628.3H737.2V602Q737.2 590 725.2 590H714.2"/>
-<path d="M760.2 628.3H737.2V654.6Q737.2 666.6 725.2 666.6H714.2"/>
-<path d="M930.2 1012.4H907.2V862.1Q907.2 850.1 895.2 850.1H884.2"/>
-<path d="M600.6 850.1H554.6"/>
-<path d="M930.2 1012.4H907.2V1007.3Q907.2 995.3 895.2 995.3H884.2"/>
-<path d="M746.2 995.3H700.2"/>
-<path d="M930.2 1012.4H907.2V1073Q907.2 1085 895.2 1085H884.2"/>
-<path d="M802.2 1085H756.2"/>
-<path d="M930.2 1012.4H907.2V1161.5Q907.2 1173.5 895.2 1173.5H884.2"/>
+<path d="M2108.5 425H2127.5V129.5Q2127.5 117.5 2139.5 117.5H2146.5"/>
+<path d="M2345.3 117.5H2364.3V92.5Q2364.3 80.5 2376.3 80.5H2383.3"/>
+<path d="M2345.3 117.5H2364.3V143.8Q2364.3 155.8 2376.3 155.8H2383.3"/>
+<path d="M2108.5 425H2127.5V240.4Q2127.5 228.4 2139.5 228.4H2146.5"/>
+<path d="M2404.8 228.4H2442.8"/>
+<path d="M2108.5 425H2127.5V330.1Q2127.5 318.1 2139.5 318.1H2146.5"/>
+<path d="M2394 318.1H2432"/>
+<path d="M2108.5 425H2127.5V450Q2127.5 462 2139.5 462H2146.5"/>
+<path d="M2287 462H2325"/>
+<path d="M2649.5 462H2687.5"/>
+<path d="M2108.5 425H2127.5V593.9Q2127.5 605.9 2139.5 605.9H2146.5"/>
+<path d="M2287 605.9H2325"/>
+<path d="M2108.5 425H2127.5V719.3Q2127.5 731.3 2139.5 731.3H2146.5"/>
+<path d="M2495.4 731.3H2533.4"/>
+<path d="M2108.5 1013.8H2127.5V928.1Q2127.5 916.1 2139.5 916.1H2146.5"/>
+<path d="M2108.5 1013.8H2127.5V1100.8Q2127.5 1112.8 2139.5 1112.8H2146.5"/>
+<path d="M970.3 427.7H951.3V239Q951.3 227 939.3 227H932.3"/>
+<path d="M970.3 427.7H951.3V311.6Q951.3 299.6 939.3 299.6H932.3"/>
+<path d="M970.3 427.7H951.3V421.2Q951.3 409.2 939.3 409.2H932.3"/>
+<path d="M791.8 409.2H772.8V384.2Q772.8 372.2 760.8 372.2H753.8"/>
+<path d="M791.8 409.2H772.8V435.5Q772.8 447.5 760.8 447.5H753.8"/>
+<path d="M613.3 447.5H575.3"/>
+<path d="M970.3 427.7H951.3V506.8Q951.3 518.8 939.3 518.8H932.3"/>
+<path d="M970.3 427.7H951.3V616.3Q951.3 628.3 939.3 628.3H932.3"/>
+<path d="M762.6 628.3H743.6V602Q743.6 590 731.6 590H724.6"/>
+<path d="M762.6 628.3H743.6V654.6Q743.6 666.6 731.6 666.6H724.6"/>
+<path d="M925.5 1012.4H906.5V862.1Q906.5 850.1 894.5 850.1H887.5"/>
+<path d="M570.3 850.1H532.3"/>
+<path d="M925.5 1012.4H906.5V1007.3Q906.5 995.3 894.5 995.3H887.5"/>
+<path d="M747 995.3H709"/>
+<path d="M925.5 1012.4H906.5V1073Q906.5 1085 894.5 1085H887.5"/>
+<path d="M805.2 1085H767.2"/>
+<path d="M925.5 1012.4H906.5V1161.5Q906.5 1173.5 894.5 1173.5H887.5"/>
 </g>
 <g>
-<rect x="1800" y="379.7" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1836" y="440.2" font-size="42">1、配置参数</text>
-<rect x="2149.8" y="89.5" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="127.6" font-size="28">基本参数配置</text>
-<rect x="2389.8" y="52.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2402.8" y="90.6" font-size="28">全局参数</text>
-<rect x="2389.8" y="127.8" width="113.4" height="56" rx="12" fill="#f7f7f7"/><text x="2402.8" y="165.8" font-size="28">events</text>
-<rect x="2149.8" y="200.4" width="252.2" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="238.4" font-size="28">http全局参数配置</text>
-<rect x="2448.1" y="200.4" width="306" height="56" rx="12" fill="#f7f7f7"/><text x="2461.1" y="238.4" font-size="28">使用模板生成基本参数</text>
-<rect x="2149.8" y="290.1" width="225.4" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="328.2" font-size="28">Stream参数配置</text>
-<rect x="2421.2" y="272.1" width="411.3" height="92" rx="12" fill="#f7f7f7"/><text x="2434.2" y="310.2" font-size="28">需要添加模块--with-stream，</text><text x="2434.2" y="346.2" font-size="28">主要用于tcp/udp代理</text>
-<rect x="2149.8" y="434" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="472.1" font-size="28">反向代理</text>
-<rect x="2333.8" y="380" width="321.7" height="164" rx="12" fill="#f7f7f7"/><text x="2346.8" y="418.1" font-size="28">转发类型可以选择</text><text x="2346.8" y="454.1" font-size="28">http，tcp，可以开启</text><text x="2346.8" y="490.1" font-size="28">ssl指定证书文件，可以</text><text x="2346.8" y="526.1" font-size="28">设置加密文件</text>
-<rect x="2701.5" y="380" width="551.3" height="164" rx="12" fill="#f7f7f7"/><text x="2714.5" y="418.1" font-size="28">可以添加多个location，代理类型</text><text x="2714.5" y="454.1" font-size="28">1：动态http，2：静态html，3：负载均</text><text x="2714.5" y="490.1" font-size="28">衡，4：自定义location，可以设置额外</text><text x="2714.5" y="526.1" font-size="28">参数，自动携带host参数，开启websocket</text>
-<rect x="2149.8" y="577.9" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="616" font-size="28">负载均衡</text>
-<rect x="2333.8" y="559.9" width="502" height="92" rx="12" fill="#f7f7f7"/><text x="2346.8" y="598" font-size="28">负载策略很多，尽量用默认轮询就好，</text><text x="2346.8" y="634" font-size="28">可以设置额外参数</text>
-<rect x="2149.8" y="703.3" width="349.7" height="56" rx="12" fill="#f7f7f7"/><text x="2162.8" y="741.4" font-size="28">参数模板 | 数据导入导出</text>
-<rect x="2545.5" y="667.3" width="446" height="128" rx="12" fill="#f7f7f7"/><text x="2558.5" y="705.4" font-size="28">用于快速配置参数，减少重复配</text><text x="2558.5" y="741.4" font-size="28">置，数据导入导出还可以用于备份</text><text x="2558.5" y="777.4" font-size="28">和迁移，比较方便配置新环境</text>
-<rect x="1800" y="968.5" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1836" y="1028.9" font-size="42">2、启用配置</text>
-<rect x="2149.8" y="870.1" width="614" height="92" rx="12" fill="#f7f7f7"/><text x="2162.8" y="908.2" font-size="28">原理：配置变更后自动生成临时配置文件去替换</text><text x="2162.8" y="944.2" font-size="28">目标配置，nginx指定目标文件启动</text>
-<rect x="2149.8" y="976.8" width="802.2" height="272" rx="12" fill="#f7f7f7"/><text x="2162.8" y="1014.8" font-size="28">满足功能：</text><text x="2162.8" y="1050.8" font-size="28">1：校验conf文件是否有语法格式问题</text><text x="2162.8" y="1086.8" font-size="28">2：临时文件替换目标文件</text><text x="2162.8" y="1122.8" font-size="28">3：reload配置文件</text><text x="2162.8" y="1158.8" font-size="28">4：可以启动和停止nginx，需要指定目标文件和nginx安装路径</text><text x="2162.8" y="1194.8" font-size="28">5：按域名文件分解</text><text x="2162.8" y="1230.8" font-size="28">6：备份和还原变更文件</text>
-<rect x="972.2" y="382.4" width="261.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="1008.2" y="442.8" font-size="42">3、小功能</text>
-<rect x="732.2" y="199" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="745.2" y="237.1" font-size="28">静态网页上传</text>
-<rect x="732.2" y="271.6" width="194" height="56" rx="12" fill="#f7f7f7"/><text x="745.2" y="309.7" font-size="28">密码文件管理</text>
-<rect x="788.2" y="381.2" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="801.2" y="419.3" font-size="28">证书管理</text>
-<rect x="604.2" y="344.2" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="617.2" y="382.3" font-size="28">手动上传</text>
-<rect x="604.2" y="419.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="617.2" y="457.6" font-size="28">申请获得</text>
-<rect x="420.2" y="419.5" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="433.2" y="457.6" font-size="28">自动续签</text>
-<rect x="788.2" y="490.8" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="801.2" y="528.8" font-size="28">日志解析</text>
-<rect x="760.2" y="600.3" width="166" height="56" rx="12" fill="#f7f7f7"/><text x="773.2" y="638.4" font-size="28">管理员管理</text>
-<rect x="464.2" y="562" width="250" height="56" rx="12" fill="#f7f7f7"/><text x="477.2" y="600.1" font-size="28">可以有多个管理员</text>
-<rect x="492.2" y="638.6" width="222" height="56" rx="12" fill="#f7f7f7"/><text x="505.2" y="676.7" font-size="28">验证器安全登录</text>
-<rect x="930.2" y="967.1" width="303.8" height="90.6" rx="12" fill="#e8e8e8"/><text x="966.2" y="1027.6" font-size="42">4、远程管理</text>
-<rect x="600.6" y="822.1" width="283.6" height="56" rx="12" fill="#f7f7f7"/><text x="613.6" y="860.2" font-size="28">nginxWebUI账号管理</text>
-<rect x="159" y="768.1" width="395.6" height="164" rx="12" fill="#f7f7f7"/><text x="172" y="806.2" font-size="28">每台机器需要安装nginxWebUI</text><text x="172" y="842.2" font-size="28">服务，远程服务器连接是通过</text><text x="172" y="878.2" font-size="28">nginxWebUI的账号密码，极大</text><text x="172" y="914.2" font-size="28">提高了安全性</text>
-<rect x="746.2" y="967.3" width="138" height="56" rx="12" fill="#f7f7f7"/><text x="759.2" y="1005.4" font-size="28">分组管理</text>
-<rect x="97.4" y="949.3" width="602.8" height="92" rx="12" fill="#f7f7f7"/><text x="110.4" y="987.4" font-size="28">满足对多个不同模块的nginx分组管理，批量替</text><text x="110.4" y="1023.4" font-size="28">换和同步文件，启停nginx等</text>
-<rect x="802.2" y="1057" width="82" height="56" rx="12" fill="#f7f7f7"/><text x="815.2" y="1095.1" font-size="28">监控</text>
-<rect x="422.2" y="1057" width="334" height="56" rx="12" fill="#f7f7f7"/><text x="435.2" y="1095.1" font-size="28">支持邮件和运行状态监控</text>
-<rect x="292.6" y="1127.5" width="591.6" height="92" rx="12" fill="#f7f7f7"/><text x="305.6" y="1165.6" font-size="28">只需要管理一台nginxWebUi，可以在一个界面</text><text x="305.6" y="1201.6" font-size="28">上切换和配置不同机器</text>
+<rect x="1800" y="379.8" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="1828" y="439.4" font-size="40">1、配置参数</text>
+<rect x="2146.5" y="89.5" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="126.9" font-size="26">基本参数配置</text>
+<rect x="2383.3" y="52.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="89.9" font-size="26">全局参数</text>
+<rect x="2383.3" y="127.8" width="120.8" height="56" rx="12" fill="#f7f7f7"/><text x="2395.3" y="165.2" font-size="26">events</text>
+<rect x="2146.5" y="200.4" width="258.3" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="237.8" font-size="26">http全局参数配置</text>
+<rect x="2442.8" y="200.4" width="315.3" height="56" rx="12" fill="#f7f7f7"/><text x="2454.8" y="237.8" font-size="26">使用模板生成基本参数</text>
+<rect x="2146.5" y="290.1" width="247.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="327.5" font-size="26">Stream参数配置</text>
+<rect x="2432" y="272.1" width="431.2" height="92" rx="12" fill="#f7f7f7"/><text x="2444" y="309.5" font-size="26">需要添加模块--with-stream，</text><text x="2444" y="345.5" font-size="26">主要用于tcp/udp代理</text>
+<rect x="2146.5" y="434" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="471.4" font-size="26">反向代理</text>
+<rect x="2325" y="380" width="324.5" height="164" rx="12" fill="#f7f7f7"/><text x="2337" y="417.4" font-size="26">转发类型可以选择</text><text x="2337" y="453.4" font-size="26">http，tcp，可以开启</text><text x="2337" y="489.4" font-size="26">ssl指定证书文件，可以</text><text x="2337" y="525.4" font-size="26">设置加密文件</text>
+<rect x="2687.5" y="380" width="589.3" height="164" rx="12" fill="#f7f7f7"/><text x="2699.5" y="417.4" font-size="26">可以添加多个location，代理类型</text><text x="2699.5" y="453.4" font-size="26">1：动态http，2：静态html，3：负载均</text><text x="2699.5" y="489.4" font-size="26">衡，4：自定义location，可以设置额外</text><text x="2699.5" y="525.4" font-size="26">参数，自动携带host参数，开启websocket</text>
+<rect x="2146.5" y="577.9" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="615.3" font-size="26">负载均衡</text>
+<rect x="2325" y="559.9" width="519.1" height="92" rx="12" fill="#f7f7f7"/><text x="2337" y="597.3" font-size="26">负载策略很多，尽量用默认轮询就好，</text><text x="2337" y="633.3" font-size="26">可以设置额外参数</text>
+<rect x="2146.5" y="703.3" width="348.9" height="56" rx="12" fill="#f7f7f7"/><text x="2158.5" y="740.7" font-size="26">参数模板 | 数据导入导出</text>
+<rect x="2533.4" y="667.3" width="460.9" height="128" rx="12" fill="#f7f7f7"/><text x="2545.4" y="704.7" font-size="26">用于快速配置参数，减少重复配</text><text x="2545.4" y="740.7" font-size="26">置，数据导入导出还可以用于备份</text><text x="2545.4" y="776.7" font-size="26">和迁移，比较方便配置新环境</text>
+<rect x="1800" y="968.6" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="1828" y="1028.2" font-size="40">2、启用配置</text>
+<rect x="2146.5" y="870.1" width="635.6" height="92" rx="12" fill="#f7f7f7"/><text x="2158.5" y="907.5" font-size="26">原理：配置变更后自动生成临时配置文件去替换</text><text x="2158.5" y="943.5" font-size="26">目标配置，nginx指定目标文件启动</text>
+<rect x="2146.5" y="976.8" width="843.6" height="272" rx="12" fill="#f7f7f7"/><text x="2158.5" y="1014.2" font-size="26">满足功能：</text><text x="2158.5" y="1050.2" font-size="26">1：校验conf文件是否有语法格式问题</text><text x="2158.5" y="1086.2" font-size="26">2：临时文件替换目标文件</text><text x="2158.5" y="1122.2" font-size="26">3：reload配置文件</text><text x="2158.5" y="1158.2" font-size="26">4：可以启动和停止nginx，需要指定目标文件和nginx安装路径</text><text x="2158.5" y="1194.2" font-size="26">5：按域名文件分解</text><text x="2158.5" y="1230.2" font-size="26">6：备份和还原变更文件</text>
+<rect x="970.3" y="382.5" width="263.7" height="90.4" rx="12" fill="#e8e8e8"/><text x="998.3" y="442.1" font-size="40">3、小功能</text>
+<rect x="733.5" y="199" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="236.4" font-size="26">静态网页上传</text>
+<rect x="733.5" y="271.6" width="198.8" height="56" rx="12" fill="#f7f7f7"/><text x="745.5" y="309" font-size="26">密码文件管理</text>
+<rect x="791.8" y="381.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="418.6" font-size="26">证书管理</text>
+<rect x="613.3" y="344.2" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="381.6" font-size="26">手动上传</text>
+<rect x="613.3" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="625.3" y="456.9" font-size="26">申请获得</text>
+<rect x="434.8" y="419.5" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="446.8" y="456.9" font-size="26">自动续签</text>
+<rect x="791.8" y="490.8" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="803.8" y="528.2" font-size="26">日志解析</text>
+<rect x="762.6" y="600.3" width="169.7" height="56" rx="12" fill="#f7f7f7"/><text x="774.6" y="637.7" font-size="26">管理员管理</text>
+<rect x="467.6" y="562" width="257" height="56" rx="12" fill="#f7f7f7"/><text x="479.6" y="599.4" font-size="26">可以有多个管理员</text>
+<rect x="496.7" y="638.6" width="227.9" height="56" rx="12" fill="#f7f7f7"/><text x="508.7" y="676" font-size="26">验证器安全登录</text>
+<rect x="925.5" y="967.2" width="308.5" height="90.4" rx="12" fill="#e8e8e8"/><text x="953.5" y="1026.8" font-size="40">4、远程管理</text>
+<rect x="570.3" y="822.1" width="317.2" height="56" rx="12" fill="#f7f7f7"/><text x="582.3" y="859.5" font-size="26">nginxWebUI账号管理</text>
+<rect x="98.6" y="768.1" width="433.7" height="164" rx="12" fill="#f7f7f7"/><text x="110.6" y="805.5" font-size="26">每台机器需要安装nginxWebUI</text><text x="110.6" y="841.5" font-size="26">服务，远程服务器连接是通过</text><text x="110.6" y="877.5" font-size="26">nginxWebUI的账号密码，极大</text><text x="110.6" y="913.5" font-size="26">提高了安全性</text>
+<rect x="747" y="967.3" width="140.5" height="56" rx="12" fill="#f7f7f7"/><text x="759" y="1004.7" font-size="26">分组管理</text>
+<rect x="80.6" y="949.3" width="628.4" height="92" rx="12" fill="#f7f7f7"/><text x="92.6" y="986.7" font-size="26">满足对多个不同模块的nginx分组管理，批量替</text><text x="92.6" y="1022.7" font-size="26">换和同步文件，启停nginx等</text>
+<rect x="805.2" y="1057" width="82.3" height="56" rx="12" fill="#f7f7f7"/><text x="817.2" y="1094.4" font-size="26">监控</text>
+<rect x="422.8" y="1057" width="344.4" height="56" rx="12" fill="#f7f7f7"/><text x="434.8" y="1094.4" font-size="26">支持邮件和运行状态监控</text>
+<rect x="254.3" y="1127.5" width="633.2" height="92" rx="12" fill="#f7f7f7"/><text x="266.3" y="1164.9" font-size="26">只需要管理一台nginxWebUi，可以在一个界面</text><text x="266.3" y="1200.9" font-size="26">上切换和配置不同机器</text>
 </g>
 <rect x="1294" y="653" width="446" height="134" rx="12" fill="#1ba51b"/>
 <text x="1517" y="740" font-size="58" font-weight="600" fill="#ffffff" text-anchor="middle">nginxWebUI</text>

@@ -957,6 +957,55 @@ test('restricted account has no language button', async ({ browser }) => {
   }
 });
 
+test('compact menu rows stay focusable when node data arrives late', async ({ page }) => {
+  const errors = await loginWide(page);
+  await page.setViewportSize({ width: 360, height: 700 });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.route('**/adminPage/monitor/nginxInfo*', async (route) => {
+    await gate;
+    await routeJson({ version: '1.25.0', modules: ['m'] })(route);
+  });
+  await openShell(page, '/adminPage/basic');
+  const menu = await openMore(page);
+  release();
+  await expect(menu).toContainText('Nginx 1.25.0');
+  const tabIndexes = await menu.getByRole('menuitem').evaluateAll((rows) => rows.map((row) => row.tabIndex));
+  expect(tabIndexes).toEqual([0, 0, 0]);
+  expect(errors).toEqual([]);
+});
+
+test('compact menu rows run once from the keyboard', async ({ page }) => {
+  const errors = await loginWide(page);
+  await breakLegacyActions(page);
+  await page.setViewportSize({ width: 360, height: 700 });
+  await openShell(page, '/adminPage/basic');
+  const more = shellHeader(page).getByRole('button', { name: messages['shellStr.more'], exact: true });
+  let menu = await openMore(page);
+  const dialog = page.getByRole('dialog');
+  for (const key of ['Enter', 'Space']) {
+    await menu.getByRole('menuitem', { name: messages['commonStr.userTutorial'], exact: true }).press(key);
+    await expect(dialog.locator('img'), key).toHaveCount(1);
+    await expect(menu, key).toBeHidden();
+    await escapeDialog(page);
+    await expect(dialog, key).toBeHidden();
+    await expect(more, key).toBeFocused();
+    await expect(menu, key).toBeHidden();
+    menu = await openMore(page);
+  }
+
+  await menu.getByRole('menuitem', { name: messages['commonStr.exit'], exact: true }).press('Enter');
+  const confirm = dialog.filter({ has: page.locator('.ant-modal-confirm-content') });
+  await expect(confirm).toHaveCount(1);
+  await expect(confirm).toContainText(messages['baseStr.exit']);
+  await expect(menu).toBeHidden();
+  await button(confirm, 'commonStr.close').click();
+  await expect(confirm).toBeHidden();
+  await expect(menu).toBeHidden();
+  expect(new URL(page.url()).pathname).toBe('/adminPage/basic');
+  expect(errors).toEqual([]);
+});
+
 test('shell accessible names and interactive elements', async ({ page }) => {
   const errors = await loginWide(page);
   await breakLegacyActions(page);

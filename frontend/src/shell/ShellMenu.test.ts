@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import { setShellMessages } from './i18n'
 import ShellMenu from './ShellMenu.vue'
 import { MENU_ICONS, menuIcon } from './menuIcons'
@@ -81,6 +82,17 @@ describe('ShellMenu', () => {
       expect(group.element.closest('.ant-menu-submenu-title')?.getAttribute('aria-expanded'), event).toBe(expanded)
     }
     wrapper.unmount()
+  })
+
+  it('group titles are focusable menu items right after the first mount', async () => {
+    const wrapper = mount(ShellMenu, { props: { groups, pathname: '/', nodeLabel: 'Local' }, attachTo: document.body })
+    try {
+      await nextTick()
+      const titles = wrapper.findAll('.ant-menu-submenu-title')
+      expect(titles.map(title => [title.attributes('tabindex'), title.attributes('role')])).toEqual([['0', 'menuitem'], ['0', 'menuitem']])
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('nav uses labelledby when given', async () => {

@@ -133,7 +133,10 @@ describe('ShellHeader', () => {
     row.focus()
     expect(document.activeElement).toBe(row)
     const number = key === 'Enter' ? 13 : 32
-    row.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode: number, which: number }))
+    const down = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode: number, which: number })
+    row.dispatchEvent(down)
+    // 動作會把焦點移到「更多」鈕；預設動作沒擋，瀏覽器會再按一次那顆鈕
+    expect(down.defaultPrevented).toBe(true)
     row.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key, keyCode: number, which: number }))
     await flushPromises()
     expect(mocks.runHeaderAction.mock.calls.map(call => call[0])).toEqual(['help'])
@@ -487,6 +490,31 @@ describe('ShellHeader', () => {
       }
     } finally {
       open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['resolves', 'rejects'] as const)('rows stay reachable by keyboard when node data %s after the menu opened', async (outcome) => {
+    let finishNginx!: () => void
+    let finishGeoip!: () => void
+    mocks.loadNginxInfo.mockReturnValue(new Promise((resolve, reject) => {
+      finishNginx = () => { if (outcome === 'resolves') resolve({ version: '1.2', modules: [] }); else reject(new Error('offline')) }
+    }))
+    mocks.loadGeoipBadges.mockReturnValue(new Promise((resolve, reject) => {
+      finishGeoip = () => { if (outcome === 'resolves') resolve(badges); else reject(new Error('offline')) }
+    }))
+    const wrapper = await mountHeader({ compact: true })
+    const tabIndexes = () => moreRows().filter(row => !row.querySelector('[data-shell-update-link]')).map(row => row.tabIndex)
+    try {
+      await openMore(wrapper)
+      expect(tabIndexes()).toEqual([0, 0])
+      finishNginx()
+      await flushPromises()
+      expect(tabIndexes()).toEqual([0, 0, 0])
+      finishGeoip()
+      await flushPromises()
+      expect(tabIndexes()).toEqual(outcome === 'resolves' ? [0, 0, 0] : [0, 0, 0, 0])
+    } finally {
       wrapper.unmount()
     }
   })

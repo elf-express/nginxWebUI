@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Button, Dropdown, Menu, MenuItem, MenuItemGroup } from 'ant-design-vue'
 import { MenuFoldOutlined, CommentOutlined, MoreOutlined } from '@ant-design/icons-vue'
 import LanguageDialog from '../shared/components/LanguageDialog.vue'
@@ -58,14 +58,22 @@ function openRelease(url: string): void {
   moreOpen.value = false
   window.open(url, '_blank', 'noopener,noreferrer')
 }
-/** antd 的選單列 Tab 走不到，補成可聚焦；Enter 由 antd 處理，空白鍵見 pressRow */
+/** antd 的選單列 Tab 走不到，補成可聚焦；ref 執行時外層 li 可能還沒接上，等這輪更新完再找 */
 function rowRef(content: unknown): void {
-  const row = content instanceof HTMLElement ? content.closest<HTMLElement>('[role="menuitem"]') : null
-  if (row) row.tabIndex = 0
+  if (!(content instanceof HTMLElement)) return
+  void nextTick(() => {
+    const row = content.closest<HTMLElement>('[role="menuitem"]')
+    if (row) row.tabIndex = 0
+  })
 }
-// antd 把選單列的 keydown 標成 MouseEventHandler，所以收較寬的 Event
+/**
+ * Enter 由 antd 觸發 click，這裡只補空白鍵。兩鍵都要擋預設動作：selectMore 會把焦點移到「更多」鈕，
+ * 沒擋的話瀏覽器會接著按下它，選單又打開。antd 把 keydown 標成 MouseEventHandler，所以收較寬的 Event
+ */
 function pressRow(event: Event): void {
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.click()
+  if (!(event instanceof KeyboardEvent) || (event.key !== 'Enter' && event.key !== ' ')) return
+  event.preventDefault()
+  if (event.key === ' ' && event.currentTarget instanceof HTMLElement) event.currentTarget.click()
 }
 function selectMore(name: 'help' | 'logout' | 'nginx' | 'retry' | 'retryGeoip'): void {
   // 選單列隨選單隱藏，先把焦點交回「更多」鈕，對話框關閉後才回得來
@@ -96,16 +104,16 @@ onMounted(() => { void reload(); void reloadGeoip() })
             </template>
           </MenuItemGroup>
           <!-- 動作列接在群組後面：antd 的群組也是 li，放進去會變成 li 包 li -->
-          <MenuItem v-if="geoipError" key="geoError" @click="selectMore('retryGeoip')" @keydown.space.prevent="pressRow"><span :ref="rowRef" role="alert">{{ t('geoipStr.headerLabel') }}: {{ t('shellStr.loadError') }} {{ t('shellStr.retry') }}</span></MenuItem>
-          <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')" @keydown.space.prevent="pressRow"><span :ref="rowRef">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</span></MenuItem>
-          <MenuItem key="help" @click="selectMore('help')" @keydown.space.prevent="pressRow"><span :ref="rowRef">{{ t('commonStr.userTutorial') }}</span></MenuItem>
-          <MenuItem key="logout" @click="selectMore('logout')" @keydown.space.prevent="pressRow"><span :ref="rowRef">{{ t('commonStr.exit') }}</span></MenuItem>
+          <MenuItem v-if="geoipError" key="geoError" @click="selectMore('retryGeoip')" @keydown="pressRow"><span :ref="rowRef" role="alert">{{ t('geoipStr.headerLabel') }}: {{ t('shellStr.loadError') }} {{ t('shellStr.retry') }}</span></MenuItem>
+          <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')" @keydown="pressRow"><span :ref="rowRef">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</span></MenuItem>
+          <MenuItem key="help" @click="selectMore('help')" @keydown="pressRow"><span :ref="rowRef">{{ t('commonStr.userTutorial') }}</span></MenuItem>
+          <MenuItem key="logout" @click="selectMore('logout')" @keydown="pressRow"><span :ref="rowRef">{{ t('commonStr.exit') }}</span></MenuItem>
           <MenuItem v-if="data.update" key="update" @click="openRelease(data.update.url)">
             <a data-shell-update-link :href="data.update.url" target="_blank" rel="noopener noreferrer" @keydown.enter.stop @click.prevent>
               {{ t('commonStr.newVersion') }} {{ data.update.version }} {{ t('commonStr.goDownload') }}
             </a>
           </MenuItem>
-          <MenuItem v-if="error" key="error" @click="selectMore('retry')" @keydown.space.prevent="pressRow"><span :ref="rowRef" role="alert">{{ t('shellStr.loadError') }} {{ t('shellStr.retry') }}</span></MenuItem>
+          <MenuItem v-if="error" key="error" @click="selectMore('retry')" @keydown="pressRow"><span :ref="rowRef" role="alert">{{ t('shellStr.loadError') }} {{ t('shellStr.retry') }}</span></MenuItem>
         </Menu>
       </template>
     </Dropdown>

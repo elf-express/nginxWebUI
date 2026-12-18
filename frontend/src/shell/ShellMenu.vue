@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { Menu, MenuDivider, MenuItem, SubMenu } from 'ant-design-vue'
 import type { ShellMenuGroup } from '../shared/shellBootstrap'
 import { t } from './i18n'
@@ -9,12 +9,15 @@ import { groupIcon, menuIcon } from './menuIcons'
 const props = defineProps<{ groups: ShellMenuGroup[]; nodeLabel: string; pathname: string; labelledby?: string }>()
 const openKeys = ref(props.groups.map(group => group.key))
 const TITLE = '.ant-menu-submenu-title'
-/** antd 的群組標題是沒有角色、Tab 走不到的 div，補成可用鍵盤操作的選單項目 */
+/** antd 的群組標題是沒有角色、Tab 走不到的 div，補成可用鍵盤操作的選單項目；ref 執行時標題可能還沒接上，等這輪更新完再找 */
 function groupLabelRef(label: unknown): void {
-  const title = label instanceof HTMLElement ? label.closest<HTMLElement>(TITLE) : null
-  if (!title) return
-  title.tabIndex = 0
-  title.setAttribute('role', 'menuitem')
+  if (!(label instanceof HTMLElement)) return
+  void nextTick(() => {
+    const title = label.closest<HTMLElement>(TITLE)
+    if (!title) return
+    title.tabIndex = 0
+    title.setAttribute('role', 'menuitem')
+  })
 }
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
