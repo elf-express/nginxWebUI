@@ -268,6 +268,78 @@ describe('admin shell bootstrap', () => {
   })
 })
 
+describe('resize after activation', () => {
+  /** 記錄 window 的 resize 次數，與收到當下的版面狀態 */
+  async function countResize(body: (layouts: unknown[]) => Promise<void>): Promise<void> {
+    const layouts: unknown[] = []
+    const listener = () => layouts.push({
+      shell: document.body.dataset.adminShell,
+      rootHidden: document.getElementById('adminShellApp')!.hidden,
+      left: document.body.style.getPropertyValue('--admin-shell-left'),
+      right: document.body.style.getPropertyValue('--admin-shell-right'),
+      legacyMenuVisible: visible(legacyMenu()),
+    })
+    window.addEventListener('resize', listener)
+    try {
+      await body(layouts)
+    } finally {
+      window.removeEventListener('resize', listener)
+    }
+  }
+
+  it('activation dispatches one resize after layout applies', async () => {
+    page()
+    await countResize(async layouts => {
+      await expect(startAdminShell(deps())).resolves.toBe(true)
+      expect(layouts).toEqual([{ shell: 'active', rootHidden: false, left: '200px', right: '300px', legacyMenuVisible: false }])
+    })
+  })
+
+  it('repeated start and mount dispatch nothing more', async () => {
+    page()
+    await countResize(async layouts => {
+      await startAdminShell(deps())
+      await expect(startAdminShell(deps())).resolves.toBe(true)
+      await mountAdminShell(document.getElementById('adminShellApp')!, data)
+      expect(layouts).toHaveLength(1)
+    })
+  })
+
+  it.each([
+    ['bootstrap rejects', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockRejectedValue(new Error('bootstrap')) }],
+    ['stylesheet rejects', (d: ReturnType<typeof deps>) => { page(); d.loadStylesheet.mockRejectedValue(new Error('css')) }],
+    ['legacy menu is missing', () => page({ menu: false })],
+    ['menu has no items', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { groups: [] } }) }],
+    ['login family', () => { page(); window.history.replaceState(null, '', '/adminPage/login/noServer') }],
+  ])('no resize when the shell does not start: %s', async (_name, prepare) => {
+    const d = deps()
+    prepare(d)
+    await countResize(async layouts => {
+      await expect(startAdminShell(d)).resolves.toBe(false)
+      expect(layouts).toHaveLength(0)
+    })
+  })
+
+  it('no resize on render failure', async () => {
+    page()
+    const Broken = defineComponent({ setup() { throw new Error('render') } })
+    await countResize(async layouts => {
+      await expect(mountAdminShell(document.getElementById('adminShellApp')!, data, Broken)).rejects.toThrow('render')
+      rollbackAdminShell()
+      expect(layouts).toHaveLength(0)
+    })
+  })
+
+  it('rollback after activation dispatches nothing more', async () => {
+    page()
+    await countResize(async layouts => {
+      await expect(startAdminShell(deps())).resolves.toBe(true)
+      rollbackAdminShell()
+      expect(layouts).toHaveLength(1)
+    })
+  })
+})
+
 describe('loadStylesheet', () => {
   it('resolves when the stylesheet loads and reuses an existing link', async () => {
     const first = loadStylesheet('/js/spa/adminShell.css?v=1')

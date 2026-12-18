@@ -463,6 +463,19 @@ async function openPage(page, hash = '') {
   await expect(tabs(page)).toHaveCount(6);
 }
 
+/** 外框自己也打一次 GET geoip/versions：等它完成並顯示後才回來，之後的請求都是頁面發的 */
+async function openAfterShellGeoip(page, hash = '') {
+  const isVersions = (req) => pathIs('/adminPage/geoip/versions')(req) && req.method() === 'GET';
+  const requests = [];
+  const record = (req) => { if (isVersions(req)) requests.push(req); };
+  page.on('request', record);
+  const [response] = await Promise.all([page.waitForResponse((res) => isVersions(res.request())), openPage(page, hash)]);
+  await response.finished();
+  await expect(page.locator('[data-testid=shell-geoip] .shell-geoip-badge').first()).toBeVisible();
+  expect(requests).toHaveLength(1);
+  page.off('request', record);
+}
+
 async function openGeo(page) {
   await openPage(page, '#geo');
   await expect(panels(page)).toHaveCount(6);
@@ -792,6 +805,7 @@ test.describe('geoip tab', () => {
 
   test('geoip reverify updates table', async ({ browser }) => {
     await withPage(browser, async ({ page, loads }) => {
+      await openAfterShellGeoip(page);
       const calls = [];
       await page.route('**/adminPage/geoip/versions*', async (route) => {
         calls.push(route.request());
@@ -801,7 +815,6 @@ test.describe('geoip tab', () => {
         await delay(500);
         await route.fulfill({ response: res, json: body });
       });
-      await openPage(page);
       const country = geoipRow(page, 'Country');
       const reverify = page.locator('#app .geoip-tab [data-action="reverify"]');
       await reverify.click();
@@ -1044,7 +1057,7 @@ test('restricted account is read only', async ({ browser }) => {
 
   await withPage(browser, async ({ page }) => {
     await fakeGeoIp2(page);
-    await openPage(page);
+    await openAfterShellGeoip(page);
     await expect(page.locator('#app .pc-readonly')).toHaveText(msgs['spaStr.readOnly']);
     await expect(page.locator('#app .geoip-tab [data-action="download"]')).toHaveCount(0);
     const versions = page.waitForRequest(pathIs('/adminPage/geoip/versions'));

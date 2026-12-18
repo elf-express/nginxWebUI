@@ -118,6 +118,8 @@ export async function mountAdminShell(root: HTMLElement, data: ShellData, shell:
   app = instance
   active = true
   activate(root)
+  // 內容區寬度到這裡才變成外框的版面；先畫好的圖表只聽 window resize，補發一次讓它們重算
+  window.dispatchEvent(new Event('resize'))
 }
 
 /** 由 adminShell 入口呼叫：取得外框資料與樣式後掛載；任何失敗只回退外框，不重載頁面。 */

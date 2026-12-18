@@ -1062,3 +1062,58 @@ test('shell accessible names and interactive elements', async ({ page }) => {
     await setLang(page, 'zh');
   }
 });
+
+/** 儀表板的三個端點換成固定資料（形狀同 48-dashboard）；兩張趨勢圖都有 buckets，QPS 不可用 */
+async function mockDashboard(page) {
+  const hour = 3_600_000;
+  const now = Date.now();
+  const buckets = (counts) => counts.map((count, i) => ({ at: Math.floor(now / hour) * hour - (counts.length - 1 - i) * hour, count }));
+  const range = { status: 'complete', reason: '', observedFrom: now - 24 * hour, observedTo: now };
+  const traffic = {
+    ...range,
+    data: {
+      requests: 255, uniqueIps: 3, status4xx: 0, status5xx: 0, statuses: [{ code: 200, count: 255 }],
+      buckets: buckets([10, 20, 30, 25, 40, 35, 50, 45]), countries: [{ code: 'US', count: 255 }],
+    },
+  };
+  const waf = {
+    ...range,
+    data: {
+      blocks: 42, attackIps: 1, buckets: buckets([1, 0, 3, 7, 2, 9, 12, 8]), categories: [{ key: 'crs-scanner', count: 42 }],
+      recent: [{ time: now - 60_000, ip: '203.0.113.7', country: 'US' }], lastSyncAt: now - 30_000, syncedUntil: now, retentionDays: 30,
+    },
+  };
+  await page.route('**/adminPage/dashboard/snapshot*', routeJson({ generatedAt: now, from: now - 24 * hour, to: now, serverId: '', traffic, waf }));
+  await page.route('**/adminPage/dashboard/servers*', routeJson([]));
+  await page.route('**/adminPage/dashboard/qps*', routeJson({ status: 'unavailable', reason: 'applyFailed' }));
+}
+
+test('dashboard charts fit after the shell activates late', async ({ page }) => {
+  const errors = await loginWide(page);
+  await mockDashboard(page);
+  // 只攔外框入口：圖表先以舊版寬度畫好，外框才啟用
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.route('**/js/spa/adminShell.js*', async (route) => { await gate; await route.continue(); });
+  const bodyWidth = () => page.locator('.layui-body').evaluate((el) => el.clientWidth);
+  try {
+    await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
+    for (const id of ['trend-traffic', 'trend-waf']) await expect(page.getByTestId(id).locator('canvas').first()).toBeVisible();
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(0);
+    const before = await bodyWidth();
+
+    release();
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+    expect(await bodyWidth()).toBeLessThan(before);
+    // 輪詢每 30 秒才重算一次圖表，5 秒內變成 0 只能是外框啟用引起的
+    await expect.poll(() => page.evaluate(() => Object.fromEntries(
+      [['dashboard', '#dashboardApp'], ['traffic', '[data-testid=trend-traffic]'], ['waf', '[data-testid=trend-waf]']].map(([name, selector]) => {
+        const el = document.querySelector(selector);
+        return [name, el.scrollWidth - el.clientWidth];
+      }),
+    )), { timeout: 5000 }).toEqual({ dashboard: 0, traffic: 0, waf: 0 });
+    expect(errors).toEqual([]);
+  } finally {
+    release();
+  }
+});
