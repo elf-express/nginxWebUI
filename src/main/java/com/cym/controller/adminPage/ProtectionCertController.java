@@ -8,15 +8,18 @@ import java.util.Map;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.ext.CertView;
 import com.cym.ext.DenyAllowExt;
+import com.cym.model.Admin;
 import com.cym.model.Cert;
 import com.cym.model.DenyAllow;
 import com.cym.service.CertService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.AsnSourceUrls;
@@ -126,6 +129,14 @@ public class ProtectionCertController extends BaseController {
 		obj.put("count", result.getCount());
 		obj.put("curr", result.getCurr());
 		obj.put("limit", result.getLimit());
+		return renderSuccess(obj);
+	}
+
+	/** 目前本機登入帳號是否為超管：只看本機 session，不看 creditKey 或 token（AppFilter 也不轉發）。 */
+	@Mapping("role")
+	public JsonResult role() {
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("superAdmin", RemoteService.isSuperAdmin((Admin) Context.current().session("admin")));
 		return renderSuccess(obj);
 	}
 

@@ -42,6 +42,11 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToProtectionCertRoleIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/protectionCert/role", false, TOKEN, null));
+	}
+
+	@Test
 	void getToBakPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/bak/pageData", false, TOKEN, null));
 	}

@@ -1,0 +1,377 @@
+package com.cym.config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.noear.solon.core.handle.ContextHolder;
+
+import com.cym.ext.GeoipDbInfo;
+import com.cym.model.Admin;
+import com.cym.model.Remote;
+import com.cym.service.AdminService;
+import com.cym.service.CreditService;
+import com.cym.service.GeoipService;
+import com.cym.service.SettingService;
+import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.MessageUtils;
+
+import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
+
+/**
+ * E-554：geo／geoip 寫入端點只給超管；判斷帳號依序是 session → creditKey → /api token；
+ * 遠端模式在轉發前檢查；protectionCert/role 只看本機，不轉發。
+ */
+class AppFilterSuperAdminWriteTest {
+	private static final List<String> WRITE_PATHS = List.of("/adminPage/geoip/download",
+			"/adminPage/geoip/downloadCloudflare", "/adminPage/geo/addOver", "/adminPage/geo/del");
+	private static final long FUTURE = System.currentTimeMillis() + 3600_000L;
+
+	private InMemorySqlHelper sqlHelper;
+	private MessageUtils m;
+	private CreditService creditService;
+	private AppFilter filter;
+	private String savedLang;
+
+	@BeforeEach
+	void setUp() {
+		savedLang = ViewConfig.lang;
+		ViewConfig.lang = null;
+
+		sqlHelper = new InMemorySqlHelper();
+		SettingService settingService = new SettingService();
+		ReflectUtil.setFieldValue(settingService, "sqlHelper", sqlHelper);
+		m = TestMessages.load();
+		ReflectUtil.setFieldValue(m, "settingService", settingService);
+
+		AdminService adminService = new AdminService();
+		ReflectUtil.setFieldValue(adminService, "sqlHelper", sqlHelper);
+		creditService = new CreditService();
+		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
+
+		VersionConfig versionConfig = new VersionConfig();
+		versionConfig.currentVersion = "0.0.0";
+
+		filter = new AppFilter();
+		filter.adminService = adminService;
+		filter.m = m;
+		filter.creditService = creditService;
+		filter.projectName = "nginxWebUI";
+		filter.versionConfig = versionConfig;
+		filter.settingService = settingService;
+		filter.geoipService = new GeoipService() {
+			@Override
+			public List<GeoipDbInfo> getDbInfos() {
+				return List.of();
+			}
+		};
+	}
+
+	@AfterEach
+	void restore() {
+		ViewConfig.lang = savedLang;
+		ContextHolder.currentRemove();
+	}
+
+	// ───────────── helpers（照 AppFilterTest） ─────────────
+
+	/** 跑一次過濾器，回傳後面的 handler 被呼叫幾次；轉發時 BaseController 要讀 Context.current() */
+	private int run(FakeContext ctx) throws Throwable {
+		AtomicInteger calls = new AtomicInteger();
+		ContextHolder.currentSet(ctx);
+		try {
+			filter.doFilter(ctx, c -> calls.incrementAndGet());
+		} finally {
+			ContextHolder.currentRemove();
+		}
+		return calls.get();
+	}
+
+	private Admin storedAdmin(String name, int type) {
+		Admin admin = new Admin();
+		admin.setName(name);
+		admin.setType(type);
+		admin.setPass("original-hash");
+		admin.setAuth(false);
+		admin.setApi(false);
+		sqlHelper.insertOrUpdate(admin);
+		return admin;
+	}
+
+	private Admin apiAdmin(String token, int type) {
+		Admin admin = new Admin();
+		admin.setName("api-" + token);
+		admin.setType(type);
+		admin.setApi(true);
+		admin.setToken(token);
+		admin.setTokenTimeout(FUTURE);
+		sqlHelper.insertOrUpdate(admin);
+		return admin;
+	}
+
+	/** 已登入、POST 帶正確 CSRF token；session 裡的 admin 是另一個物件 */
+	private FakeContext loggedIn(String path, Admin admin) {
+		Admin sessionAdmin = new Admin();
+		sessionAdmin.setId(admin.getId());
+		sessionAdmin.setName(admin.getName());
+		sessionAdmin.setType(admin.getType());
+		return new FakeContext(path).method("POST").session("isLogin", true).session("admin", sessionAdmin)
+				.session("csrfToken", "tok-admin").header("X-CSRF-Token", "tok-admin");
+	}
+
+	/** 以 creditKey 通過登入與 CSRF；admin 不為 null 時 session 保留該角色（但沒有 isLogin） */
+	private FakeContext creditPost(String path, String key, Admin admin) {
+		FakeContext ctx = new FakeContext(path).method("POST").param("creditKey", key);
+		if (admin != null) {
+			Admin sessionAdmin = new Admin();
+			sessionAdmin.setId(admin.getId());
+			sessionAdmin.setName(admin.getName());
+			sessionAdmin.setType(admin.getType());
+			ctx.session("admin", sessionAdmin);
+		}
+		return ctx;
+	}
+
+	private FakeContext viewingRemoteNode(FakeContext ctx, Remote remote) {
+		return ctx.session("localType", "remote").session("remote", remote);
+	}
+
+	/**
+	 * 假的遠端節點：記錄收到幾個請求。轉發網址是 {@code //127.0.0.1:port//adminPage/...}（路徑開頭兩個斜線），
+	 * JDK HttpServer 會直接回 400 而不進 handler，所以用 ServerSocket 收到連線就算一次。
+	 * 前提：目前每次轉發只開一條連線、不重試也不 keep-alive；轉發改成重用連線或重試時，這裡的計數要改成數請求行。
+	 */
+	private static class TestNode implements AutoCloseable {
+		final Remote remote = new Remote();
+		final AtomicInteger calls = new AtomicInteger();
+		final ServerSocket server;
+		final Thread acceptor;
+
+		TestNode() throws IOException {
+			server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+			acceptor = new Thread(() -> {
+				while (!server.isClosed()) {
+					try (Socket socket = server.accept()) {
+						calls.incrementAndGet();
+						BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+						int length = 0;
+						for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
+							if (line.toLowerCase().startsWith("content-length:")) {
+								length = Integer.parseInt(line.substring(15).trim());
+							}
+						}
+						for (int i = 0; i < length && in.read() >= 0; i++) {
+							// 讀掉 body
+						}
+						byte[] body = "{\"success\":true}".getBytes(StandardCharsets.UTF_8);
+						OutputStream out = socket.getOutputStream();
+						out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length
+								+ "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+						out.write(body);
+						out.flush();
+					} catch (IOException e) {
+						// 關閉時 accept 會丟例外，結束迴圈
+					}
+				}
+			});
+			acceptor.setDaemon(true);
+			acceptor.start();
+			remote.setProtocol("http");
+			remote.setIp("127.0.0.1");
+			remote.setPort(server.getLocalPort());
+			remote.setCreditKey("k");
+		}
+
+		public void close() throws IOException {
+			server.close();
+		}
+	}
+
+	private void assertNotPermission(FakeContext ctx) {
+		assertTrue(ctx.getHandled(), ctx.path());
+		JSONObject body = JSONUtil.parseObj(ctx.outputText());
+		assertFalse(body.getBool("success"), ctx.path());
+		assertEquals("401", body.getStr("status"), ctx.path());
+		assertEquals(m.get("loginStr.notPermission"), body.getStr("msg"), ctx.path());
+	}
+
+	/** 被擋＝handler 0 次，而且回 loginStr.notPermission */
+	private void assertBlocked(FakeContext ctx) throws Throwable {
+		assertEquals(0, run(ctx), ctx.path() + "：不應送到 handler");
+		assertNotPermission(ctx);
+	}
+
+	// ───────────── 清單與路徑變形 ─────────────
+
+	@Test
+	void writePathsAreTheFourGeoEndpoints() {
+		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
+				"/adminpage/geo/addover", "/adminpage/geo/del"), AppFilter.SUPER_ADMIN_WRITE_PATHS);
+	}
+
+	@Test
+	void pathVariantsStillRequireSuperAdmin() throws Throwable {
+		for (String path : List.of("/adminPage/Geo/AddOver", "/adminPage/geo/addOver/", "/adminPage//geo/addOver",
+				"/adminPage/geo/addOver;x=1", "/adminPage/x/../geo/addOver", "/adminPage\\geo\\addOver",
+				"/ADMINPAGE/GEOIP/DOWNLOAD")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+		for (String path : List.of("/adminPage/geo/detail", "/adminPage/geo/addOverX", "/adminPage/geoip/versions",
+				"/adminPage/geo")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+		Admin restricted = storedAdmin("limited-variant", 1);
+		assertBlocked(loggedIn("/adminPage/Geo/AddOver;x=1", restricted));
+	}
+
+	// ───────────── session ─────────────
+
+	@Test
+	void restrictedSessionIsRejected() throws Throwable {
+		Admin restricted = storedAdmin("limited-session", 1);
+		for (String path : WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void restrictedSessionWithSuperCreditKeyIsRejected() throws Throwable {
+		Admin restricted = storedAdmin("limited-with-key", 1);
+		Admin root = storedAdmin("root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void superSessionReachesHandler() throws Throwable {
+		Admin root = storedAdmin("root-session", 0);
+		for (String path : WRITE_PATHS) {
+			FakeContext ctx = loggedIn(path, root);
+			assertEquals(1, run(ctx), path);
+		}
+	}
+
+	// ───────────── 沒有 session、只帶 creditKey ─────────────
+
+	@Test
+	void restrictedCreditKeyWithoutSessionIsRejected() throws Throwable {
+		Admin restricted = storedAdmin("limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : WRITE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void superCreditKeyWithoutSessionReachesHandler() throws Throwable {
+		Admin root = storedAdmin("root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : WRITE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	// ───────────── 遠端模式 ─────────────
+
+	@Test
+	void remoteModeRejectsRestrictedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("limited-remote", 1);
+		Admin root = storedAdmin("root-remote-key", 0);
+		String superKey = creditService.make(root.getId());
+		try (TestNode node = new TestNode()) {
+			for (String key : new String[] { null, superKey }) {
+				FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/geo/addOver", restricted), node.remote);
+				if (key != null) {
+					ctx.param("creditKey", key);
+				}
+				assertBlocked(ctx);
+				assertNull(ctx.redirectUrl(), "不應導向 noServer");
+			}
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void remoteModeForwardsSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/geo/addOver", root), node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+		}
+	}
+
+	@Test
+	void roleIsNotForwardedInRemoteMode() throws Throwable {
+		Admin restricted = storedAdmin("limited-role", 1);
+		try (TestNode node = new TestNode()) {
+			for (String path : List.of("/adminPage/protectionCert/role", "/adminPage/ProtectionCert/Role/",
+					"/adminPage/protectionCert/role;x=1")) {
+				FakeContext ctx = viewingRemoteNode(loggedIn(path, restricted), node.remote);
+				assertEquals(1, run(ctx), path);
+				assertNull(ctx.redirectUrl(), path);
+			}
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void pageDataIsStillForwardedInRemoteMode() throws Throwable {
+		Admin root = storedAdmin("root-page-data", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/protectionCert/pageData", root).method("GET"),
+					node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+		}
+	}
+
+	// ───────────── 讀取放行 ─────────────
+
+	@Test
+	void readEndpointsStayOpenForRestricted() throws Throwable {
+		Admin restricted = storedAdmin("limited-read", 1);
+		for (String path : List.of("/adminPage/protectionCert/pageData", "/adminPage/protectionCert/certPage",
+				"/adminPage/protectionCert/role", "/adminPage/geo/detail", "/adminPage/geo/countries",
+				"/adminPage/geo/hasGeoIp2", "/adminPage/geoip/versions")) {
+			FakeContext ctx = loggedIn(path, restricted).method("GET");
+			assertEquals(1, run(ctx), path);
+		}
+	}
+
+	@Test
+	void apiReadEndpointsStayOpenForBothTokens() throws Throwable {
+		apiAdmin("limited-token", 1);
+		apiAdmin("root-token", 0);
+		for (String token : List.of("limited-token", "root-token")) {
+			for (String path : List.of("/api/cert/getPage", "/api/denyAllow/getList")) {
+				FakeContext ctx = new FakeContext(path).method("POST").header("token", token);
+				assertEquals(1, run(ctx), token + " " + path);
+			}
+		}
+	}
+}
