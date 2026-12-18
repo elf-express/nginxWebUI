@@ -577,10 +577,12 @@ test.describe('fake nginx round trip', () => {
     await page.locator('.panel-row').first().waitFor();
     await page.locator('[data-action="panel-save"]').click();
     const mutex = page.locator('.ant-modal-confirm:visible').filter({ hasText: text['serverStr.httpParamMutexWarn'] });
-    if (await mutex.waitFor({ timeout: 1500 }).then(() => true, () => false)) {
+    const body = page.locator('.ant-modal-confirm .nginx-result-body');
+    // 互斥確認框與結果對話框誰先出現都可以，不用固定時間判斷
+    await mutex.or(body).first().waitFor();
+    if (await mutex.count() > 0) {
       await mutex.locator('.ant-btn-primary').click();
     }
-    const body = page.locator('.ant-modal-confirm .nginx-result-body');
     await expect(body).toContainText(TEXT);
     const shown = await body.textContent();
     expect(shown.split('\n')[0]).toBe(text['serverStr.httpParamPrecheckFail']);
