@@ -1,5 +1,7 @@
 package com.cym.controller.adminPage;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -20,6 +22,7 @@ import com.cym.utils.JsonResult;
 import com.cym.utils.SystemTool;
 
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.IORuntimeException;
 import cn.hutool.core.util.StrUtil;
 
 @Mapping("/adminPage/password")
@@ -76,7 +79,19 @@ public class PasswordController extends BaseController {
 			// linux 生成加密
 			value = Crypt.getString(password.getName(), password.getPass());
 		}
-		FileUtil.writeString(value, password.getPath(), "UTF-8");
+		Path target = ImportFileGuard.passwordTarget(homeConfig.home, password.getName());
+		// Names like "." resolve to the password folder, which may be a symlink itself and must stay
+		boolean isFolder = target.equals(ImportFileGuard.passwordTarget(homeConfig.home, ""));
+		if (!isFolder && Files.isSymbolicLink(target)) {
+			try {
+				// Removes the link only, never what it points to
+				Files.delete(target);
+			} catch (IOException e) {
+				throw new IORuntimeException(e);
+			}
+			logger.warn("Removed a symbolic link found in place of a password file before writing");
+		}
+		FileUtil.writeString(value, target.toFile(), "UTF-8");
 
 		sqlHelper.insertOrUpdate(password);
 

@@ -2,7 +2,9 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +34,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.IORuntimeException;
 import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.ReflectUtil;
 
@@ -109,6 +113,41 @@ class PasswordControllerTest {
 
 	private Path outsideFile() throws IOException {
 		return file(outside.resolve("keep.txt"));
+	}
+
+	private Path oldTarget() throws IOException {
+		return Files.writeString(outside.resolve("t"), "old");
+	}
+
+	/** Form data of the password page; a null id adds a record. */
+	private Password form(String id, String name) {
+		Password password = new Password();
+		password.setId(id);
+		password.setName(name);
+		password.setPass("pw");
+		return password;
+	}
+
+	/** Saves the form; the link at the written path must become a plain file, with the given number of warnings. */
+	private void assertSaveReplacesLink(Password form, Path link, int warnings, Executable outsideUntouched) throws Throwable {
+		try (LogCapture log = LogCapture.attach(PasswordController.class)) {
+			assertTrue(controller.addOver(form).isSuccess());
+
+			outsideUntouched.execute();
+			assertFalse(Files.isSymbolicLink(link));
+			assertTrue(Files.isRegularFile(link));
+			String content = Files.readString(link);
+			assertTrue(content.startsWith(form.getName() + ":"), content);
+			assertNotEquals("old", content);
+			assertEquals(homeConfig.home + "password/" + form.getName(), sql.findById(form.getId(), Password.class).getPath());
+			assertEquals(warnings, log.messages().size(), log.messages().toString());
+			for (String message : log.messages()) {
+				assertFalse(message.contains("\n"));
+				assertFalse(message.contains(outside.toString()));
+				assertFalse(message.contains(homeConfig.home + "password"));
+				assertFalse(message.contains(form.getName()));
+			}
+		}
 	}
 
 	@Test
@@ -359,6 +398,93 @@ class PasswordControllerTest {
 		} finally {
 			logger.detachAppender(appender);
 			appender.stop();
+		}
+	}
+
+	@Test
+	void editWithoutRenameReplacesSymlink() throws Throwable {
+		Path target = oldTarget();
+		Path link = homePath.resolve("password/u1");
+		assumeSymlink(link, target);
+		Password password = record("u1", link);
+
+		assertSaveReplacesLink(form(password.getId(), "u1"), link, 2, () -> assertEquals("old", Files.readString(target)));
+	}
+
+	@Test
+	void addReplacesSymlink() throws Throwable {
+		Path target = oldTarget();
+		Path link = homePath.resolve("password/u3");
+		assumeSymlink(link, target);
+
+		assertSaveReplacesLink(form(null, "u3"), link, 1, () -> assertEquals("old", Files.readString(target)));
+	}
+
+	@Test
+	void renameOntoSymlinkReplacesIt() throws Throwable {
+		Path target = oldTarget();
+		Path old = insideFile("u1");
+		Path link = homePath.resolve("password/u2");
+		assumeSymlink(link, target);
+		Password password = record("u1", old);
+
+		assertSaveReplacesLink(form(password.getId(), "u2"), link, 1, () -> assertEquals("old", Files.readString(target)));
+		assertFalse(Files.exists(old));
+	}
+
+	@Test
+	void addReplacesDirectorySymlink() throws Throwable {
+		Path dir = Files.createDirectories(outside.resolve("d"));
+		Path keep = file(dir.resolve("keep.txt"));
+		Path link = homePath.resolve("password/u4");
+		assumeSymlink(link, dir);
+
+		assertSaveReplacesLink(form(null, "u4"), link, 1, () -> assertEquals("secret", Files.readString(keep)));
+	}
+
+	@Test
+	void addReplacesDanglingSymlink() throws Throwable {
+		Path missing = outside.resolve("missing");
+		Path link = homePath.resolve("password/u5");
+		assumeSymlink(link, missing);
+
+		assertSaveReplacesLink(form(null, "u5"), link, 1, () -> assertFalse(Files.exists(missing)));
+	}
+
+	@Test
+	void relativeHomeEditReplacesSymlink() throws Throwable {
+		useRelativeHome();
+		Path target = oldTarget();
+		Path link = FileUtil.file(rel + "/password/u1").toPath();
+		assumeSymlink(link, target);
+		Password password = record("u1", null);
+		password.setPath(rel + "/password/u1");
+
+		assertSaveReplacesLink(form(password.getId(), "u1"), link, 2, () -> assertEquals("old", Files.readString(target)));
+	}
+
+	@Test
+	void passwordFolderSymlinkIsNeverRemoved() throws IOException {
+		Path real = Files.createDirectories(outside.resolve("real"));
+		Path keep = file(real.resolve("keep.txt"));
+		Path folder = homePath.resolve("password");
+		Files.delete(folder);
+		assumeSymlink(folder, real);
+
+		try (LogCapture log = LogCapture.attach(PasswordController.class)) {
+			assertTrue(controller.addOver(form(null, "u1")).isSuccess());
+			assertTrue(Files.isRegularFile(real.resolve("u1")));
+			assertTrue(Files.isSymbolicLink(folder));
+			assertEquals("secret", Files.readString(keep));
+
+			// "?" is filtered to an empty name, both resolve to the folder itself
+			for (String name : List.of(".", "?")) {
+				assertThrows(IORuntimeException.class, () -> controller.addOver(form(null, name)));
+				assertTrue(Files.isSymbolicLink(folder));
+				assertEquals("secret", Files.readString(keep));
+			}
+			assertEquals(List.of(), log.messages());
+			assertEquals(1, sql.findAllCount(Password.class));
 		}
 	}
 }
