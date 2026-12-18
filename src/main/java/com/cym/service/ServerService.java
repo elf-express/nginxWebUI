@@ -108,6 +108,8 @@ public class ServerService {
 			for (Location location : locations) {
 				location.setServerId(server.getId());
 				location.setDescr(findLocationDescr(locationOlds, location));
+				// 送來的 id 只用來對回舊描述，寫入前清掉，避免覆寫別的 location
+				location.setId(null);
 				sqlHelper.insert(location);
 
 				paramList = new ArrayList<Param>();
@@ -125,14 +127,20 @@ public class ServerService {
 		}
 	}
 
-	// 找到location的描述
+	// 找到location的描述：先用舊 id 對回（描述是 null 也不再往下比），再用 path + type
 	private String findLocationDescr(List<Location> locationOlds, Location locationNew) {
+		if (StrUtil.isNotBlank(locationNew.getId())) {
+			for (Location location : locationOlds) {
+				if (locationNew.getId().equals(location.getId())) {
+					return location.getDescr();
+				}
+			}
+		}
 
 		for (Location location : locationOlds) {
-			if (location.getPath().equals(locationNew.getPath()) && location.getType().equals(locationNew.getType())) {
+			if (Objects.equals(location.getPath(), locationNew.getPath()) && Objects.equals(location.getType(), locationNew.getType())) {
 				return location.getDescr();
 			}
-
 		}
 
 		return null;

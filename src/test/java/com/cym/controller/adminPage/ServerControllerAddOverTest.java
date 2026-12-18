@@ -387,6 +387,30 @@ class ServerControllerAddOverTest {
 		assertEquals("a.test b.test", sql.findAll(Server.class).get(0).getServerName());
 	}
 
+	@Test
+	void oversizedStoredLocationDescrSurvivesEdit() {
+		useRealService();
+		String id = sql.insertOrUpdate(http("80"));
+		String longDescr = "字".repeat(1500);
+		Location old = loc("/a");
+		old.setId("L1");
+		old.setServerId(id);
+		old.setDescr(longDescr);
+		sql.insertOrUpdate(old);
+
+		Server edit = http("80");
+		edit.setId(id);
+		Location moved = loc("/b");
+		moved.setId("L1");
+		JsonResult r = save(edit, moved);
+
+		assertTrue(r.isSuccess(), r.getMsg());
+		assertEquals(1L, sql.findAllCount(Location.class));
+		Location now = sql.findAll(Location.class).get(0);
+		assertEquals("/b", now.getPath());
+		assertEquals(longDescr, now.getDescr());
+	}
+
 	private void assertRejected(JsonResult result) {
 		assertFalse(result.isSuccess());
 		assertEquals(m.get("serverStr.noTcpUpstream"), result.getMsg());
