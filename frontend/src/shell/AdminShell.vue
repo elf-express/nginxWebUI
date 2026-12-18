@@ -7,7 +7,7 @@ import ShellHeader from './ShellHeader.vue'
 import ShellMenu from './ShellMenu.vue'
 import AiPanel from './AiPanel.vue'
 import { installAiBridge, setReady } from './ai/bridge'
-import { loadStatus, startFix } from './ai/store'
+import { loadStatus, startFix, useAiFix } from './ai/store'
 import type { ShellData } from './types'
 import './shell.css'
 
@@ -17,6 +17,7 @@ const { token } = theme.useToken()
 let leftTrigger: HTMLElement | null = null
 let rightTrigger: HTMLElement | null = null
 let uninstallAi: (() => void) | null = null
+const { state: ai } = useAiFix()
 const activeDrawer = computed(() => leftDrawerOpen.value ? 'left' : rightDrawerOpen.value ? 'right' : null)
 const pathname = window.location.pathname
 function triggerFor(label: string): HTMLElement | null {
@@ -66,6 +67,10 @@ onMounted(() => {
   document.addEventListener('keydown', trapFocus, true)
   uninstallAi = installAiBridge((request) => { showAiPanel(); void startFix(request) })
   void loadStatus().then((configured) => { if (uninstallAi) setReady(configured) })
+})
+// 面板的重試直接呼叫 store；查詢由失敗變成功時，conf 頁讀的旗標要跟著更新
+watch(() => ai.statusFailed, (failed) => {
+  if (!failed && uninstallAi) setReady(ai.phase !== 'unknown' && ai.phase !== 'unconfigured')
 })
 watchEffect(() => {
   document.body.style.setProperty('--admin-shell-top', `${layout.value.top}px`)

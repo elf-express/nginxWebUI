@@ -5,6 +5,7 @@ import AdminShell from './AdminShell.vue'
 import ShellMenu from './ShellMenu.vue'
 import { setShellMessages } from './i18n'
 import type { ShellData } from './types'
+import { loadGeoipBadges, loadNginxInfo } from './api'
 import { loadAiStatus, requestFix } from './ai/api'
 import { FIX_EVENT } from './ai/bridge'
 import { resetAiFix } from './ai/store'
@@ -190,12 +191,23 @@ describe('admin shell', () => {
   })
   it('no getLocalType request', async () => {
     width(1440)
-    const fetcher = vi.fn().mockRejectedValue(new Error('unexpected request'))
+    // ./api 用真的實作，請求才會走到 fetch
+    const actual = await vi.importActual<typeof import('./api')>('./api')
+    vi.mocked(loadNginxInfo).mockImplementationOnce(actual.loadNginxInfo)
+    vi.mocked(loadGeoipBadges).mockImplementationOnce(actual.loadGeoipBadges)
+    const fetcher = vi.fn(async (url: string) => ({
+      ok: true, status: 200, redirected: false, url,
+      json: async () => ({ success: true, obj: url.includes('nginxInfo') ? { version: '1.25.0', modules: [] } : [] }),
+    }))
     vi.stubGlobal('fetch', fetcher)
     try {
       const wrapper = mount(AdminShell, { props: { data } })
       await flushPromises()
-      expect(fetcher).not.toHaveBeenCalled()
+      const urls = fetcher.mock.calls.map(([url]) => url)
+      expect(urls.some((url) => url.includes('nginxInfo'))).toBe(true)
+      expect(urls.some((url) => url.includes('geoip/versions'))).toBe(true)
+      expect(urls.filter((url) => url.includes('getLocalType'))).toEqual([])
+      expect(wrapper.text()).toContain('Nginx 1.25.0')
       wrapper.unmount()
     } finally {
       vi.unstubAllGlobals()
@@ -252,6 +264,34 @@ describe('admin shell', () => {
     await flushPromises()
     expect('__nwuAiFixReady' in window).toBe(false)
     wrapper.unmount()
+  })
+  it.each([true, false])('updates the ready flag when the AI status retry returns configured %s', async (configured) => {
+    width(1440)
+    vi.mocked(loadAiStatus).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    expect('__nwuAiFixReady' in window).toBe(false)
+    vi.mocked(loadAiStatus).mockResolvedValueOnce({ configured })
+    await wrapper.get('.shell-ai [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(loadAiStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.shell-ai [role="alert"]').exists()).toBe(false)
+    expect((window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady === true).toBe(configured)
+    wrapper.unmount()
+    expect('__nwuAiFixReady' in window).toBe(false)
+  })
+  it('keeps the ready flag cleared when the AI status retry finishes after unmount', async () => {
+    width(1440)
+    vi.mocked(loadAiStatus).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    let finish!: (value: { configured: boolean }) => void
+    vi.mocked(loadAiStatus).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await wrapper.get('.shell-ai [role="alert"] button').trigger('click')
+    wrapper.unmount()
+    finish({ configured: true })
+    await flushPromises()
+    expect('__nwuAiFixReady' in window).toBe(false)
   })
   it('provides the placeholder text in all supported languages', async () => {
     const fsModule = 'node:fs'

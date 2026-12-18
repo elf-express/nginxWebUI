@@ -742,3 +742,36 @@ test('offline node fails geoip alone on local pages', async ({ page }) => {
     await changeNode(page.request, 'local');
   }
 });
+
+test('ai status retry enables conf fix', async ({ page }) => {
+  const errors = await loginWide(page);
+  let failing = true;
+  await page.route('**/adminPage/ai/status', (route) => (failing
+    ? route.fulfill({ status: 500, body: '' }) : routeJson({ configured: true })(route)));
+  // 檢查設定檔要先有三個路徑，路徑與目標檔內容都是假的；檢查結果固定為失敗，不執行 nginx
+  await page.route('**/adminPage/conf/pageData', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    Object.assign(body.obj, { nginxPath: '/e555/nginx.conf', nginxExe: '/e555/nginx', nginxDir: '/e555' });
+    await route.fulfill({ response, json: body });
+  });
+  await page.route('**/adminPage/conf/loadOrg', routeJson({ conf: '', fileList: [] }));
+  await page.route('**/adminPage/conf/checkDetail', routeJson({ passed: false, timedOut: false, html: 'e555 check failed' }));
+
+  await openShell(page, '/adminPage/conf');
+  await page.waitForSelector('.generated-main .CodeMirror');
+  const panel = page.locator('#adminShellApp .shell-ai');
+  const retry = panel.getByRole('button', { name: messages['shellStr.retry'], exact: true });
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => { window.__e555Same = true; return '__nwuAiFixReady' in window; })).toBe(false);
+
+  failing = false;
+  await retry.click();
+  await expect(page.getByTestId('ai-panel')).toContainText(messages['aiStr.idle']);
+  await page.locator('[data-action="verify"]').click();
+  const dialog = page.locator('.conf-result-dialog .ant-modal').last();
+  await expect(dialog).toContainText('e555 check failed');
+  await expect(dialog.getByRole('button', { name: messages['aiStr.fixButton'] })).toBeVisible();
+  expect(await page.evaluate(() => window.__e555Same)).toBe(true);
+  expect(errors).toEqual([]);
+});
