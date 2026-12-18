@@ -147,8 +147,13 @@ class ExportControllerTest {
 	}
 
 	@Test
-	void rejectsNullRowsBeforeWriting() {
+	void rejectsNullPasswordRowBeforeWriting() {
 		assertFailure("{\"passwordList\":[null]}", "file passwordList 1 name");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsNullServerRowBeforeWriting() {
 		assertFailure("{\"serverList\":[null]}", "file serverList 1 id");
 		assertEquals(0, writes.count);
 	}

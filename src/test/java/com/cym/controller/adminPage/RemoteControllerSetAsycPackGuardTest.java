@@ -102,6 +102,18 @@ class RemoteControllerSetAsycPackGuardTest {
 	}
 
 	@Test
+	void rejectsNullPasswordRowBeforeWriting() {
+		rejected("{\"passwordList\":[null]}", messages.get("exportStr.packFileInvalid")
+				.replace("{0}", "passwordList").replace("{1}", "1").replace("{2}", "name"));
+	}
+
+	@Test
+	void rejectsNullServerRowBeforeWriting() {
+		rejected("{\"serverList\":[null]}", messages.get("exportStr.packFileInvalid")
+				.replace("{0}", "serverList").replace("{1}", "1").replace("{2}", "id"));
+	}
+
+	@Test
 	void reportsWriteFailureWithoutRetrying() {
 		failure = new AsycPackWriteException("certList", new RuntimeException("private"));
 		JsonResult<?> result = controller.setAsycPack("{\"certList\":[]}", "admin");
