@@ -54,6 +54,8 @@ function add() {
 }
 
 // E-615: legacy rows may keep proxy_type NULL; like the Vue page, treat a missing type as http (0).
+// Only for values read from the row: edit() then selects "0", so the form (submit, convert to block) reads the
+// select as is and another invalid type (e.g. 2) leaves it empty and is still rejected by the backend.
 function proxyTypeValue(value) {
 	return (value === null || value === undefined || value === '') ? 0 : value;
 }
@@ -62,7 +64,7 @@ function startBlockConversion() {
 	$.post(ctx + '/adminPage/upstream/blockPreview', {id:$('#id').val()}, function(data) {
 		if (!data.success) { layer.msg(data.msg); return; }
 		layer.closeAll();
-		blockEditor.open({kind:'upstream', id:$('#id').val(), context:proxyTypeValue($('#proxyType').val()) == 0 ? 'http-upstream' : 'stream-upstream', header:data.obj.header, body:data.obj.body, convertLegacy:true});
+		blockEditor.open({kind:'upstream', id:$('#id').val(), context:$('#proxyType').val() == '0' ? 'http-upstream' : 'stream-upstream', header:data.obj.header, body:data.obj.body, convertLegacy:true});
 	}, 'json').fail(function() { layer.alert(commonStr.errorInfo); });
 }
 
@@ -118,7 +120,7 @@ function addOver() {
 	var upstream = {};
 	upstream.id = $("#id").val();
 	upstream.name = $("#name").val();
-	upstream.proxyType = proxyTypeValue($("#proxyType").val());
+	upstream.proxyType = $("#proxyType").val();
 	upstream.tactics = $("#tactics").val();
 
 	var upstreamParamJson = $("#upstreamParamJson").val();
