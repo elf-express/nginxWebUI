@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Alert, Button, Switch, message, type TableColumnsType } from 'ant-design-vue'
 import PlainTable from '../../../shared/components/PlainTable.vue'
-import { confirmBatchDelete, confirmDelete } from '../../../shared/confirm'
+import { confirmBatchDelete } from '../../../shared/confirm'
 import { t } from '../../../shared/i18n'
 import { notifyError } from '../../../shared/notify'
 import { deleteAsnRules, fetchAsnRules, setAsnRuleEnable } from '../api'
@@ -88,7 +88,14 @@ function onSaved(): void {
   void reload()
 }
 
+/** 確認框一開就作廢進行中的讀取，否則晚到的編輯窗會蓋住確認鈕；沒有勾選時不會開確認框，不作廢 */
+function askRemove(ids: string[]): void {
+  if (ids.length) request += 1
+  confirmBatchDelete(ids, once(remove))
+}
+
 async function remove(ids: string[]): Promise<void> {
+  // 確認框開著時才開始的讀取也作廢
   request += 1
   await deleteAsnRules(ids)
   selected.value = selected.value.filter((id) => !ids.includes(id))
@@ -111,7 +118,7 @@ async function remove(ids: string[]): Promise<void> {
       <summary style="cursor: pointer; color: #666">{{ t('asnStr.legacyTitle') }}</summary>
       <div v-if="superAdmin" style="display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0">
         <Button type="primary" size="small" data-action="asn-rule-add" @click="add">{{ t('commonStr.add') }}</Button>
-        <Button danger size="small" data-action="asn-rule-del-many" @click="confirmBatchDelete(selected, once(remove))">{{ t('commonStr.delAll') }}</Button>
+        <Button danger size="small" data-action="asn-rule-del-many" @click="askRemove(selected)">{{ t('commonStr.delAll') }}</Button>
       </div>
       <PlainTable
         v-model:selected="selected"
@@ -131,7 +138,7 @@ async function remove(ids: string[]): Promise<void> {
           />
           <div v-else-if="column.key === 'operation'" style="display: flex; flex-wrap: wrap; gap: 8px">
             <Button size="small" data-action="asn-rule-edit" @click="edit(asRow(record).id)">{{ t('commonStr.edit') }}</Button>
-            <Button v-if="superAdmin" size="small" danger data-action="asn-rule-del" @click="confirmDelete(once(() => remove([asRow(record).id])))">{{ t('commonStr.del') }}</Button>
+            <Button v-if="superAdmin" size="small" danger data-action="asn-rule-del" @click="askRemove([asRow(record).id])">{{ t('commonStr.del') }}</Button>
           </div>
         </template>
       </PlainTable>

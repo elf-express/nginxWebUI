@@ -663,6 +663,27 @@ const cancelButton = (box) => box.locator('.ant-btn-default');
 /** 同一個事件迴圈內連按兩次：真人連點時第二下也可能早於遮罩出現 */
 const clickTwice = (button) => button.evaluate((el) => { el.click(); el.click(); });
 
+/** 執行 start 並擋住它送出的那一次讀取。回傳放行函式：等回應收完、頁面處理過才結束 */
+async function holdNext(page, url, start) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route(url, async (route) => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  const sent = page.waitForRequest(url);
+  await start();
+  const req = await sent;
+  return async () => {
+    release();
+    const res = await req.response();
+    expect(res.status()).toBe(200);
+    await res.finished();
+    // 多等幾個影格，讓（不該出現的）對話框有機會掛上畫面
+    await page.evaluate(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(r)); });
+  };
+}
+
 async function openTab(page, key) {
   await page.goto('about:blank'); // 免得只有 hash 不同時變成同文件導覽
   await page.goto(`${P}#${key}`);
@@ -956,7 +977,7 @@ test('type conflict keeps dialog', async ({ browser }) => {
 test('delete and batch delete', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
     const ids = {};
-    for (const [i, name] of ['bl-a', 'bl-b', 'bl-c', 'bl-d', 'bl-e', 'bl-f'].entries()) {
+    for (const [i, name] of ['bl-a', 'bl-b', 'bl-c', 'bl-d', 'bl-e', 'bl-f', 'bl-g', 'bl-h'].entries()) {
       ids[name] = (await addList({ name: `e616-${name}`, type: 'deny', ip: `198.51.100.${110 + i}` })).id;
     }
     const row = (name) => listRow(page, `e616-${name}`);
@@ -1014,28 +1035,66 @@ test('delete and batch delete', async ({ browser }) => {
     await expect(box).toHaveCount(0);
     expect(dels).toHaveLength(4);
 
-    // 明細還沒到就按刪除；明細到了開窗之後才確認：對話框關閉、列消失
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    await page.route('**/adminPage/denyAllow/detail*', async (route) => {
-      await held;
-      await route.continue();
-    });
-    const reading = page.waitForRequest('**/adminPage/denyAllow/detail*');
-    await action(row('bl-f'), 'da-edit').click();
-    await reading;
-    await action(row('bl-f'), 'da-del').click();
-    await expect(box).toHaveCount(1);
-    await expect(listModal(page)).toHaveCount(0);
-    release();
-    await expect(listModal(page).locator('#da-name')).toHaveValue('e616-bl-f');
-    await expect(box).toHaveCount(1);
-    // 後開的編輯視窗蓋在確認框上，滑鼠點不到：用鍵盤確認
-    await okButton(box).press('Enter');
-    await expect(listModal(page)).toHaveCount(0);
+    const detailUrl = '**/adminPage/denyAllow/detail*';
+    const edit = (name) => action(row(name), 'da-edit').click();
+    const noDialogOverConfirm = async (openConfirm, release) => {
+      await openConfirm();
+      await expect(box).toHaveCount(1);
+      await release();
+      await expect(listModal(page)).toHaveCount(0);
+      await expect(box).toHaveCount(1);
+    };
+
+    // 明細還沒到就按刪除：明細到了也不開窗，滑鼠點得到確認鈕
+    await noDialogOverConfirm(() => action(row('bl-f'), 'da-del').click(), await holdNext(page, detailUrl, () => edit('bl-f')));
+    await okButton(box).click();
     await expect(row('bl-f')).toHaveCount(0);
+    await expect(box).toHaveCount(0);
+    await expect(listModal(page)).toHaveCount(0);
     expect(dels).toHaveLength(5);
     expect(payload(dels[4])).toEqual({ id: ids['bl-f'] });
+
+    // 取消刪除後重新點編輯：同一列、別列都正常開窗
+    await noDialogOverConfirm(() => action(row('bl-g'), 'da-del').click(), await holdNext(page, detailUrl, () => edit('bl-g')));
+    await cancelButton(box).click();
+    await expect(box).toHaveCount(0);
+    await expect(listModal(page)).toHaveCount(0);
+    for (const [name, ip] of [['bl-g', '198.51.100.116'], ['bl-h', '198.51.100.117']]) {
+      await edit(name);
+      await expect(listModal(page).locator('#da-name')).toHaveValue(`e616-${name}`);
+      await expect(tags(page)).toHaveText([ip]);
+      await action(listModal(page), 'da-close').click();
+      await expect(listModal(page)).toHaveCount(0);
+    }
+    expect(dels).toHaveLength(5);
+
+    // 批次刪除同樣情境
+    await row('bl-g').getByRole('checkbox').check();
+    await noDialogOverConfirm(
+      () => action(activePane(page), 'da-del-many').click(), await holdNext(page, detailUrl, () => edit('bl-g')));
+    await okButton(box).click();
+    await expect(row('bl-g')).toHaveCount(0);
+    await expect(box).toHaveCount(0);
+    await expect(listModal(page)).toHaveCount(0);
+    expect(dels).toHaveLength(6);
+    expect(payload(dels[5])).toEqual({ id: ids['bl-g'] });
+
+    // 沒有勾選就按批次刪除：只提示，進行中的編輯照常開窗
+    const release = await holdNext(page, detailUrl, () => edit('bl-h'));
+    await action(activePane(page), 'da-del-many').click();
+    await expect(toast(page, msgs['commonStr.unselected'])).toBeVisible();
+    await expect(box).toHaveCount(0);
+    await release();
+    await expect(listModal(page).locator('#da-name')).toHaveValue('e616-bl-h');
+
+    // 對話框開著該筆時刪除成功：對話框關閉。列被遮罩蓋住，滑鼠點不到，所以直接觸發列上的刪除鈕
+    await action(row('bl-h'), 'da-del').evaluate((el) => el.click());
+    await expect(box).toHaveCount(1);
+    await okButton(box).click();
+    await expect(listModal(page)).toHaveCount(0);
+    await expect(row('bl-h')).toHaveCount(0);
+    expect(dels).toHaveLength(7);
+    expect(payload(dels[6])).toEqual({ id: ids['bl-h'] });
   });
 });
 
@@ -1497,6 +1556,56 @@ test('legacy asn rules section', async ({ browser }) => {
     await action(box, 'asn-rule-del-many').click();
     await expect(toast(page, msgs['commonStr.unselected'])).toBeVisible();
     await expect(confirmBox(page)).toHaveCount(0);
+
+    // 重讀還沒到就按刪除（單筆、批次）：到了也不開窗，滑鼠點得到確認鈕
+    const listUrl = '**/adminPage/asn/list*';
+    const other = await addRule('64543', 'e616-rule-other');
+    await openTab(page, 'asn');
+    await box.locator('summary').click();
+    const otherRow = ruleRow(page, 'e616-rule-other');
+    const confirm = confirmBox(page);
+    const dels = track(page, '/adminPage/asn/del');
+    const noDialogOverConfirm = async (target, openConfirm) => {
+      const release = await holdNext(page, listUrl, () => action(target, 'asn-rule-edit').click());
+      await openConfirm();
+      await expect(confirm).toHaveCount(1);
+      await release();
+      await expect(modal).toHaveCount(0);
+      await expect(confirm).toHaveCount(1);
+    };
+    await noDialogOverConfirm(row, () => action(row, 'asn-rule-del').click());
+    await cancelButton(confirm).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(modal).toHaveCount(0);
+    for (const [target, asn, org] of [[row, '64541', 'e616-rule-vue'], [otherRow, '64543', 'e616-rule-other']]) {
+      await action(target, 'asn-rule-edit').click();
+      await expect(modal.locator('#asn-rule-asn')).toHaveValue(asn);
+      await expect(modal.locator('#asn-rule-org')).toHaveValue(org);
+      await action(modal, 'asn-rule-close').click();
+      await expect(modal).toHaveCount(0);
+    }
+    expect(dels).toHaveLength(0);
+    await noDialogOverConfirm(row, () => action(row, 'asn-rule-del').click());
+    await okButton(confirm).click();
+    await expect(row).toHaveCount(0);
+    await expect(confirm).toHaveCount(0);
+
+    // 沒有勾選就按批次刪除：只提示，進行中的編輯照常開窗
+    const release = await holdNext(page, listUrl, () => action(otherRow, 'asn-rule-edit').click());
+    await action(box, 'asn-rule-del-many').click();
+    await expect(toast(page, msgs['commonStr.unselected'])).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+    await release();
+    await expect(modal.locator('#asn-rule-asn')).toHaveValue('64543');
+    await action(modal, 'asn-rule-close').click();
+    await expect(modal).toHaveCount(0);
+
+    await otherRow.getByRole('checkbox').check();
+    await noDialogOverConfirm(otherRow, () => action(box, 'asn-rule-del-many').click());
+    await okButton(confirm).click();
+    await expect(otherRow).toHaveCount(0);
+    await expect(confirm).toHaveCount(0);
+    expect(dels.map(payload)).toEqual([{ id: rule.id }, { id: other.id }]);
   });
 });
 

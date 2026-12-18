@@ -228,12 +228,13 @@ it.each(['da-del', 'da-del-many'].flatMap((name) => ['detail', 'no obj', 'failur
     vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(new Promise((resolve, reject) => { done = resolve; fail = reject }))
     const w = tab()
     await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
-    await click(w, 'da-edit')
+    // 確認框開著時才點別列的編輯：開確認框時的作廢管不到，要靠確認那一刻
     await click(w, name)
+    await click(w, 'da-edit', 1)
     await confirmOk()
     expect(deleteDenyAllow).toHaveBeenCalledExactlyOnceWith(['1'])
     if (late === 'failure') fail(new ApiError('', 500))
-    else done(late === 'detail' ? detail('1') : undefined as never)
+    else done(late === 'detail' ? detail('2') : undefined as never)
     await flushPromises()
     expect(w.find('.dlg').exists()).toBe(false)
     expect(w.find('.ant-alert-error').exists()).toBe(false)
@@ -245,8 +246,8 @@ it('late detail is ignored while the delete is still sending', async () => {
   vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(new Promise((resolve) => { done = resolve }))
   vi.mocked(deleteDenyAllow).mockReturnValueOnce(new Promise(() => {}))
   const w = tab()
-  await click(w, 'da-edit')
   await click(w, 'da-del')
+  await click(w, 'da-edit')
   void vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
   done(detail('1'))
   await flushPromises()
@@ -271,6 +272,45 @@ async function sendDelete(w: W, batch = false) {
   return sent
 }
 const shown = (w: W) => (w.find('.dlg').exists() ? w.getComponent(DenyAllowModal).props('detail')?.id ?? 'add' : null)
+
+it.each(['da-del', 'da-del-many'].flatMap((name) => ['detail', 'no obj', 'failure'].map((late) => [name, late])))(
+  '%s drops the pending edit when the confirm opens: %s', async (name, late) => {
+    const read = deferred<DenyAllowDetail>()
+    vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(read.promise)
+    const w = tab()
+    await w.findAll('tbody input[type=checkbox]')[0].setValue(true)
+    await click(w, 'da-edit')
+    await click(w, name)
+    expect(Modal.confirm).toHaveBeenCalledTimes(1)
+    if (late === 'failure') read.reject(new ApiError('late'))
+    else read.resolve(late === 'detail' ? detail('1') : undefined as never)
+    await flushPromises()
+    expect(shown(w)).toBeNull()
+    expect(w.find('.ant-alert-error').exists()).toBe(false)
+    expect(message.error).not.toHaveBeenCalled()
+    // 取消＝不呼叫 onOk；之後同一列、別列的編輯都照常開窗
+    for (const [row, id] of [[0, '1'], [1, '2']] as const) {
+      await click(w, 'da-edit', row)
+      expect(shown(w)).toBe(id)
+      await click(w, 'da-close')
+      expect(shown(w)).toBeNull()
+    }
+    expect(deleteDenyAllow).not.toHaveBeenCalled()
+  },
+)
+
+it('batch delete without selection keeps the pending edit', async () => {
+  const read = deferred<DenyAllowDetail>()
+  vi.mocked(fetchDenyAllowDetail).mockReturnValueOnce(read.promise)
+  const w = tab()
+  await click(w, 'da-edit')
+  await click(w, 'da-del-many')
+  expect(message.warning).toHaveBeenCalledExactlyOnceWith('commonStr.unselected')
+  expect(Modal.confirm).not.toHaveBeenCalled()
+  read.resolve(detail('1'))
+  await flushPromises()
+  expect(shown(w)).toBe('1')
+})
 
 it.each(['da-del', 'da-del-many'])('%s success clears the detail failure of the deleted row', async (name) => {
   vi.mocked(fetchDenyAllowDetail).mockRejectedValueOnce(new ApiError('', 500))

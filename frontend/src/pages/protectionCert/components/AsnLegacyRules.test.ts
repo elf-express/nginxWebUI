@@ -163,23 +163,25 @@ it.each([['missing row', [fresh()[1]]], ['no obj', undefined]])('edit with %s sh
   expect(boxes(w).map((b) => b.attributes('aria-label'))).toEqual(['64501'])
 })
 
-/** 編輯 r1 的重讀還沒回來時做的事，與做完後應該看到的對話框（null＝沒有） */
-const meanwhile: Record<string, { act: (w: W) => Promise<void>; dialog: [string, ...string[]] | null }> = {
+/** 編輯 r1 的重讀還沒回來時做的事，與做完後應該看到的對話框（null＝沒有）；before 是點編輯之前先做的事 */
+const meanwhile: Record<string, { before?: (w: W) => Promise<void>; act: (w: W) => Promise<void>; dialog: [string, ...string[]] | null }> = {
   'edit another row': { act: (w) => click(w, 'asn-rule-edit', 1), dialog: ['asnStr.editTitle', '64500', ''] },
   add: { act: (w) => click(w, 'asn-rule-add'), dialog: ['asnStr.addTitle', '', ''] },
-  'single delete': { act: async (w) => { await click(w, 'asn-rule-del', 1); await confirmOk() }, dialog: null },
+  // 確認框先開著才點編輯：開確認框時的作廢管不到，要靠確認那一刻
+  'single delete': { before: (w) => click(w, 'asn-rule-del', 1), act: () => confirmOk(), dialog: null },
   'batch delete': {
-    act: async (w) => {
+    before: async (w) => {
       await boxes(w)[1].setValue(true)
       await click(w, 'asn-rule-del-many')
-      await confirmOk()
     },
+    act: () => confirmOk(),
     dialog: null,
   },
 }
 it.each(Object.keys(meanwhile).flatMap((name) => ['row', 'missing', 'failure'].map((late) => [name, late])))(
   'late edit reread is ignored after %s: %s', async (name, late) => {
     const w = await legacy()
+    await meanwhile[name].before?.(w)
     const read = deferred<AsnRuleRow[]>()
     vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
     await click(w, 'asn-rule-edit')
@@ -225,6 +227,46 @@ async function sendDelete(w: W, batch = false) {
   return sent
 }
 const shown = (w: W) => (w.find('.dlg').exists() ? w.getComponent(AsnRuleModal).props('rule')?.id ?? 'add' : null)
+
+it.each(['asn-rule-del', 'asn-rule-del-many'].flatMap((name) => ['row', 'missing', 'failure'].map((late) => [name, late])))(
+  '%s drops the pending edit when the confirm opens: %s', async (name, late) => {
+    const w = await legacy()
+    await boxes(w)[0].setValue(true)
+    const read = deferred<AsnRuleRow[]>()
+    vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+    await click(w, 'asn-rule-edit')
+    await click(w, name)
+    expect(Modal.confirm).toHaveBeenCalledTimes(1)
+    if (late === 'failure') read.reject(new ApiError('late'))
+    else read.resolve(late === 'row' ? fresh() : [])
+    await flushPromises()
+    expect(shown(w)).toBeNull()
+    expect(message.error).not.toHaveBeenCalled()
+    // 找不到該筆時也不能重讀列表
+    expect(fetchAsnRules).toHaveBeenCalledTimes(2)
+    // 取消＝不呼叫 onOk；之後同一列、別列的編輯都照常開窗
+    for (const [row, id] of [[0, 'r1'], [1, 'r2']] as const) {
+      await click(w, 'asn-rule-edit', row)
+      expect(shown(w)).toBe(id)
+      await click(w, 'asn-rule-close')
+      expect(shown(w)).toBeNull()
+    }
+    expect(deleteAsnRules).not.toHaveBeenCalled()
+  },
+)
+
+it('batch delete without selection keeps the pending edit', async () => {
+  const w = await legacy()
+  const read = deferred<AsnRuleRow[]>()
+  vi.mocked(fetchAsnRules).mockReturnValueOnce(read.promise)
+  await click(w, 'asn-rule-edit')
+  await click(w, 'asn-rule-del-many')
+  expect(message.warning).toHaveBeenCalledExactlyOnceWith('commonStr.unselected')
+  expect(Modal.confirm).not.toHaveBeenCalled()
+  read.resolve(fresh())
+  await flushPromises()
+  expect(shown(w)).toBe('r1')
+})
 
 it.each([false, true].flatMap((batch) => ['row', 'missing', 'failure'].map((late) => [batch, late] as const)))(
   'edit of the rule being deleted is dropped once deleted batch=%s: %s', async (batch, late) => {
