@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
 
@@ -39,6 +40,7 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -90,6 +92,8 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
+	@Inject
+	UploadTicketService uploadTicketService;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
@@ -105,8 +109,15 @@ public class InitConfig {
 	@Inject("${init.api}")
 	Boolean initApi;
 
+	/** E-634：設定一次路徑規則的目錄限制，要早於任何會用到規則的遷移、conf.zip 釋出與 restartNginx。 */
+	void configurePathGuard() {
+		NginxPathGuard.configure(Path.of(homeConfig.home, "temp"),
+				List.of(FileUtil.getTmpDir().toPath(), uploadTicketService.tmpRoot().toPath(), Path.of(homeConfig.home, "cert")));
+	}
+
 	@Init
 	public void start() throws Throwable {
+		configurePathGuard();
 
 		// 找回密码
 		if (findPass) {

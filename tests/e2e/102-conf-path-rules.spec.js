@@ -1,0 +1,176 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test, expect } = require('@playwright/test');
+const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, newSessionAs } = require('./helpers');
+
+// E-634：設定檔只收 .conf 結尾且不在校驗暫存目錄內；執行檔須可執行且不在上傳與暫存目錄
+test.describe.configure({ mode: 'serial' });
+
+const E634 = path.join(TEST_DATA_DIR, 'e634');
+const CERT_DIR = path.join(TEST_DATA_DIR, 'cert');
+const CERT_EXE = path.join(CERT_DIR, 'nginx');
+const MARKER = path.join(E634, 'executed.marker');
+const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+const json = JSON.stringify({ nginxContent: b64('events {}\nhttp {\n}\n'), subContent: [], subName: [] });
+let root, rootCtx, orig, messages;
+const extraFiles = [];
+
+async function post(api, route, form = {}) {
+  return (await apiPost(api, '/adminPage/' + route, { form })).json();
+}
+
+async function readPaths() {
+  const response = await (await root.get('/adminPage/conf/pageData')).json();
+  expect(response.success).toBe(true);
+  const { nginxExe, nginxDir, nginxPath } = response.obj;
+  return { nginxExe, nginxDir, nginxPath };
+}
+
+async function restorePaths() {
+  await post(root, 'monitor/addNginxGiudeOver', { nginxDir: orig.nginxDir, nginxExe: orig.nginxExe });
+  await post(root, 'conf/saveCmd', { nginxPath: orig.nginxPath });
+}
+
+function writeFile(file, body, mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body);
+  fs.chmodSync(file, mode);
+  return file;
+}
+
+test.beforeAll(async ({ browser }) => {
+  root = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(root).not.toBeNull();
+  rootCtx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+  messages = (await (await root.get('/adminPage/i18n')).json()).obj.messages;
+  orig = await readPaths();
+  fs.rmSync(E634, { recursive: true, force: true });
+  fs.mkdirSync(E634, { recursive: true });
+});
+
+test.afterAll(async () => {
+  try {
+    if (orig) {
+      await restorePaths();
+      expect(await readPaths()).toEqual(orig);
+    }
+  } finally {
+    fs.rmSync(E634, { recursive: true, force: true });
+    fs.rmSync(CERT_EXE, { force: true });
+    for (const file of extraFiles) fs.rmSync(file, { force: true });
+    await rootCtx?.close();
+    await root?.dispose();
+  }
+});
+
+test('config path must end with .conf', async () => {
+  try {
+    const secret = path.join(E634, 'secret.txt');
+    fs.writeFileSync(secret, 'S3CRET');
+    const before = await readPaths();
+    const rejected = await post(root, 'conf/saveCmd', { nginxPath: secret });
+    expect(rejected.obj.nginxPath ?? null).toBeNull();
+    expect(await readPaths()).toEqual(before);
+
+    const upper = path.join(E634, 'upper', 'Nginx.CONF');
+    fs.mkdirSync(path.dirname(upper), { recursive: true });
+    fs.writeFileSync(upper, 'events {}\n');
+    expect((await post(root, 'conf/saveCmd', { nginxPath: upper })).obj.nginxPath).toBe(upper);
+    expect((await readPaths()).nginxPath).toBe(upper);
+
+    await post(root, 'conf/saveCmd', { nginxPath: before.nginxPath });
+    const suffixOnly = path.join(E634, 'dot', '.conf');
+    fs.mkdirSync(path.dirname(suffixOnly), { recursive: true });
+    fs.writeFileSync(suffixOnly, 'events {}\n');
+    expect((await post(root, 'conf/saveCmd', { nginxPath: suffixOnly })).obj.nginxPath ?? null).toBeNull();
+    expect(await readPaths()).toEqual(before);
+
+    const reload = await post(root, 'conf/reload', { nginxPath: secret, nginxExe: 'nginx', nginxDir: '' });
+    expect(reload.success).toBe(false);
+    expect(reload.msg).toBe(messages['confStr.nginxPathInvalid']);
+  } finally {
+    await restorePaths();
+  }
+});
+
+test('config path inside the check temp dir is rejected', async () => {
+  try {
+    const checked = await post(root, 'conf/checkDetail', { json });
+    expect(checked.success).toBe(true);
+    const tempConf = path.join(TEST_DATA_DIR, 'temp', 'nginx.conf');
+    expect(fs.existsSync(tempConf)).toBe(true);
+    const before = await readPaths();
+    expect((await post(root, 'conf/saveCmd', { nginxPath: tempConf })).obj.nginxPath ?? null).toBeNull();
+    expect(await readPaths()).toEqual(before);
+    if (process.platform !== 'win32') {
+      const link = path.join(E634, 't.conf');
+      fs.symlinkSync(tempConf, link);
+      expect((await post(root, 'conf/saveCmd', { nginxPath: link })).obj.nginxPath ?? null).toBeNull();
+      expect(await readPaths()).toEqual(before);
+    }
+  } finally {
+    await restorePaths();
+  }
+});
+
+test('executable must be runnable and outside upload and temp dirs', async () => {
+  test.skip(process.platform === 'win32', 'POSIX execute bits and symlinks');
+  try {
+    const before = await readPaths();
+    const script = `#!/bin/sh\ntouch '${MARKER}'\n`;
+    writeFile(CERT_EXE, script, 0o755);
+    expect((await post(root, 'conf/saveCmd', { nginxExe: CERT_EXE })).obj.nginxExe ?? null).toBeNull();
+    const detail = await post(root, 'conf/checkDetail', { nginxExe: CERT_EXE, json });
+    expect(detail.success).toBe(false);
+    expect(detail.msg).toBe(messages['confStr.nginxPathInvalid']);
+    expect(fs.existsSync(MARKER)).toBe(false);
+    expect((await readPaths()).nginxExe).toBe(before.nginxExe);
+
+    const outside = path.join(os.tmpdir(), `e634-nginx-${process.pid}`);
+    extraFiles.push(outside);
+    writeFile(outside, script, 0o755);
+    const link = path.join(E634, 'link', 'nginx');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(outside, link);
+    expect((await post(root, 'conf/saveCmd', { nginxExe: link })).obj.nginxExe ?? null).toBeNull();
+
+    expect((await post(root, 'conf/saveCmd', { nginxExe: 'nginx' })).obj.nginxExe).toBe('nginx');
+
+    const bin = path.join(E634, 'bin', 'nginx');
+    writeFile(bin, script, 0o755);
+    expect((await post(root, 'conf/saveCmd', { nginxExe: bin })).obj.nginxExe).toBe(bin);
+    await post(root, 'conf/saveCmd', { nginxExe: 'nginx' });
+
+    // 有些檔案系統（例如容器掛載目錄）不看執行位元：探測不到差異就略過這一段，由 JUnit 驗
+    const probe = writeFile(path.join(E634, 'probe'), 'x', 0o644);
+    let ignoresExecuteBit = true;
+    try { fs.accessSync(probe, fs.constants.X_OK); } catch { ignoresExecuteBit = false; }
+    test.skip(ignoresExecuteBit, 'file system ignores the execute bit; covered by NginxPathGuardTest.exeRequiresExecutePermission');
+    fs.chmodSync(bin, 0o644);
+    expect((await post(root, 'conf/saveCmd', { nginxExe: bin })).obj.nginxExe ?? null).toBeNull();
+    fs.chmodSync(bin, 0o755);
+    expect((await post(root, 'conf/saveCmd', { nginxExe: bin })).obj.nginxExe).toBe(bin);
+  } finally {
+    await restorePaths();
+  }
+});
+
+test('invalid path message explains the new rules', async () => {
+  const originalLang = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
+  const page = await rootCtx.newPage();
+  try {
+    expect((await post(root, 'login/changeLang', { lang: 'en_US' })).success).toBe(true);
+    const txt = path.join(E634, 'x.txt');
+    fs.writeFileSync(txt, 'x');
+    await page.goto('/adminPage/conf');
+    await expect(page.locator('#app h1')).toBeVisible();
+    await page.locator('#conf-nginxPath').fill(txt);
+    await expect(page.locator('#conf-error-nginxPath')).toHaveText(
+      'Paths cannot contain special characters or whitespace and files must exist. The config file must end with .conf and must not be inside the check temp directory. The executable must be executable and must not be inside an upload or temp directory. Paths must match those saved on the configuration generation page.');
+  } finally {
+    await page.close();
+    if (originalLang) await post(root, 'login/changeLang', { lang: originalLang });
+    await restorePaths();
+  }
+});

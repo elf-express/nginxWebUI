@@ -47,10 +47,12 @@ public class NginxTestLockTest {
 		homeStr = home.toString().replace('\\', '/') + "/";
 		homeConfig = new HomeConfig();
 		homeConfig.home = homeStr;
+		com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
 	}
 
 	@AfterEach
 	void tearDown() {
+		com.cym.utils.NginxPathGuard.resetDefaults();
 		release.countDown();
 		pool.shutdownNow();
 	}

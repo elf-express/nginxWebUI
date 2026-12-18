@@ -28,6 +28,7 @@ class NginxServiceExecRecheckTest {
     final List<List<String>> configureCalls = new ArrayList<>();
 
     @BeforeEach void setUp() {
+        com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
         service.settingService = new SettingService() {
             @Override public String get(String key) { return values.get(key); }
         };
@@ -40,6 +41,8 @@ class NginxServiceExecRecheckTest {
             return "nginx version: nginx/1.28.0";
         };
     }
+
+    @org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
 
     @Test void versionBadSettingNotExecuted() {
         values.put("nginxExe", "nginx$(id)");
@@ -57,7 +60,9 @@ class NginxServiceExecRecheckTest {
     }
 
     @Test void versionGoodSameString() throws Exception {
-        String exe = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx")).toString();
+        Path exePath = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx"));
+        exePath.toFile().setExecutable(true);
+        String exe = exePath.toString();
         values.put("nginxExe", exe);
         assertEquals("1.28.0", service.getNginxVersion());
         assertEquals(List.of(exe + " -v 2>&1"), commands);
@@ -79,7 +84,9 @@ class NginxServiceExecRecheckTest {
     }
 
     @Test void configureArgsGoodSameList() throws Exception {
-        String exe = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx")).toString();
+        Path exePath = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx"));
+        exePath.toFile().setExecutable(true);
+        String exe = exePath.toString();
         values.put("nginxExe", exe);
         assertEquals(CONFIGURE_ARGS, service.getNginxConfigureArgs());
         assertEquals(List.of(List.of(exe, "-V")), configureCalls);
