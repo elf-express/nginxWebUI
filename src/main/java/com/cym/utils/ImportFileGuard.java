@@ -126,6 +126,9 @@ public final class ImportFileGuard {
 			int i = 0;
 			for (Server server : pack.getServerList()) {
 				i++;
+				if (server == null) {
+					return new UpstreamPackValidator.Rejection("serverList", i, "id");
+				}
 				boolean relocate = needsRelocation(home, server.getPem(), server.getPemStr())
 						|| needsRelocation(home, server.getKey(), server.getKeyStr());
 				if (relocate && !validServerId(server.getId())) {
@@ -137,7 +140,7 @@ public final class ImportFileGuard {
 			int i = 0;
 			for (Password password : pack.getPasswordList()) {
 				i++;
-				if (!validPasswordName(password.getName())
+				if (password == null || !validPasswordName(password.getName())
 						|| StrUtil.isNotEmpty(password.getPathStr()) && passwordTargetIsSymlink(home, password.getName())) {
 					return new UpstreamPackValidator.Rejection("passwordList", i, "name");
 				}

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -268,6 +269,16 @@ class ImportFileGuardTest {
 	@Test
 	void serverListIsReportedBeforePasswordList() {
 		assertRejected(pack(List.of(server("../1", "/etc/a.pem", "PEM", null, null)), List.of(password("../x", "x"))), "serverList", 1, "id");
+	}
+
+	@Test
+	void nullServerRowIsRejected() {
+		assertRejected(pack(Arrays.asList(server("1", null, null, null, null), null), null), "serverList", 2, "id");
+	}
+
+	@Test
+	void nullPasswordRowIsRejected() {
+		assertRejected(pack(null, Arrays.asList(password("ok", "x"), null)), "passwordList", 2, "name");
 	}
 
 	@Test

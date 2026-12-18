@@ -147,6 +147,13 @@ class ExportControllerTest {
 	}
 
 	@Test
+	void rejectsNullRowsBeforeWriting() {
+		assertFailure("{\"passwordList\":[null]}", "file passwordList 1 name");
+		assertFailure("{\"serverList\":[null]}", "file serverList 1 id");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
 	void upstreamRejectionComesBeforeFileRejection() {
 		assertFailure("""
 				{"upstreamList":[{"name":"bad {}"}],"upstreamServerList":[],
