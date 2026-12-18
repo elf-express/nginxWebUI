@@ -1,5 +1,7 @@
+const fs = require('fs');
+const path = require('path');
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 const p = '/adminPage/server';
 const PORTS = Array.from({ length: 10 }, (_, i) => String(18940 + i));
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
@@ -222,4 +224,19 @@ test('null path location opens and saves on both pages', async ({ page }) => {
   await ok(form(page));
   await saved;
   await expect.poll(async () => (await detailOf(page, id)).locationList[0].path).toBe('/y');
+});
+
+// 啟動掃描只讀這次啟動的 stdout（startApp 會重建檔案），檔案由非同步串流寫入，所以用 poll
+function readStdout() {
+  try {
+    return fs.readFileSync(path.join(TEST_DATA_DIR, 'server-stdout.log'), 'utf8');
+  } catch (e) {
+    return '';
+  }
+}
+
+test('startup log reports clean server data check', async () => {
+  await expect.poll(readStdout, { timeout: 15000 }).toContain('Server data check: 0 issue(s)');
+  expect(readStdout()).not.toContain('Server data check failed');
+  expect(readStdout()).not.toContain('is invalid; edit it on the Reverse Proxy page');
 });
