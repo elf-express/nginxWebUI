@@ -73,10 +73,16 @@ async function submit(): Promise<void> {
   submitting.value = true
   try {
     await saveGeoRule({ id: ruleId.value, mode: mode.value, countries: selected.value.join(',') })
-    message.success(t('geoStr.saved'))
-    applyRule(await fetchGeoRule())
   } catch (err) {
     notifyError(err)
+    submitting.value = false
+    return
+  }
+  message.success(t('geoStr.saved'))
+  try {
+    applyRule(await fetchGeoRule())
+  } catch {
+    // 同舊頁 geo.js：已存檔成功，重讀 detail 失敗時不再跳第二個提示，保留目前畫面
   } finally {
     submitting.value = false
   }

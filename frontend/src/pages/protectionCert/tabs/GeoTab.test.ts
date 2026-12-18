@@ -261,6 +261,20 @@ it('submit success shows saved and reloads detail keeping search', async () => {
   expect(headers(w)).toHaveLength(1)
 })
 
+it('submit success then detail reload failure shows only saved like legacy', async () => {
+  const w = await mountTab()
+  const before = badges(w)
+  vi.mocked(fetchGeoRule).mockRejectedValue(new ApiError('', 500))
+  await action(w, 'geo-submit').trigger('click')
+  await flushPromises()
+  expect(message.success).toHaveBeenCalledWith('geoStr.saved')
+  expect(message.error).not.toHaveBeenCalled()
+  expect(fetchGeoRule).toHaveBeenCalledTimes(2)
+  expect(badges(w)).toEqual(before)
+  expect(w.text()).not.toContain('commonStr.errorInfo')
+  expect(action(w, 'geo-submit').attributes('disabled')).toBeUndefined()
+})
+
 it('submit success false shows msg', async () => {
   vi.mocked(saveGeoRule).mockRejectedValue(new ApiError('m<b>'))
   const w = await mountTab()
