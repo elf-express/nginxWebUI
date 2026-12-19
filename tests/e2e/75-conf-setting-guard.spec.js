@@ -209,7 +209,8 @@ test('legacy select config waits for saveCmd', async () => {
         expect(events).toEqual(['saved', 'load', 'saved']);
       }
     }
-    expect(await page.evaluate(() => window.e577Errors)).toEqual([]);
+    // 選不存在的 none.conf：存檔回 success:false，舊頁要 layer.msg(data.msg)（E-634）
+    expect(await page.evaluate(() => window.e577Errors)).toEqual([messages['confStr.nginxPathInvalid']]);
   } finally {
     await post(root, 'conf/saveCmd', { nginxPath: path.join(E577, 'nginx.conf') });
     await page.close();
