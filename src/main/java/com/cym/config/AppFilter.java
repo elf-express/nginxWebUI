@@ -5,6 +5,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -390,11 +391,17 @@ public class AppFilter implements Filter {
 
 					UploadedFile uploadedFile = ctx.file("file");
 
-					File temp = new File(FileUtil.getTmpDir() + "/" + uploadedFile.getName());
-					uploadedFile.transferTo(temp);
-					map.put("file", temp);
+					// E-666：上傳的可能是私鑰。每次請求用獨立目錄，轉發成功或失敗都整個刪掉
+					File tempDir = Files.createTempDirectory(FileUtil.getTmpDir().toPath(), "remote-upload-").toFile();
+					try {
+						File temp = new File(tempDir, safeUploadName(uploadedFile.getName()));
+						uploadedFile.transferTo(temp);
+						map.put("file", temp);
 
-					httpResponse = HttpRequest.post(url).form(map).execute();
+						httpResponse = HttpRequest.post(url).form(map).execute();
+					} finally {
+						FileUtil.del(tempDir);
+					}
 				} else {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();
@@ -572,6 +579,13 @@ public class AppFilter implements Filter {
 		}
 
 		return StrUtil.join("&", body);
+	}
+
+	/** 原檔名只留最後一段並去掉 {@code ..}，不能寫出暫存目錄；沒有可用的名稱時用 {@code upload} */
+	private static String safeUploadName(String originalName) {
+		String name = originalName == null ? "" : originalName.replace("\\", "/");
+		name = new File(name).getName().replace("..", "");
+		return StrUtil.isBlank(name) || ".".equals(name) ? "upload" : name;
 	}
 
 	private String buildUrl(String ctxStr, Context ctx, Remote remote) {
