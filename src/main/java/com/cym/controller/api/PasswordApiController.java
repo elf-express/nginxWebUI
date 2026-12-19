@@ -12,8 +12,6 @@ import com.cym.service.PasswordService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
-import cn.hutool.core.io.FileUtil;
-
 /**
  * 密码文件接口
  */
@@ -56,7 +54,7 @@ public class PasswordApiController extends BaseController {
 	public JsonResult<?> del(String id) {
 		Password password = sqlHelper.findById(id, Password.class);
 		sqlHelper.deleteById(id, Password.class);
-		FileUtil.del(password.getPath());
+		passwordController.deleteStoredFile(password);
 
 		return renderSuccess();
 	}

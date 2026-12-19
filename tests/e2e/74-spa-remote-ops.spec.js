@@ -517,7 +517,7 @@ const monitorTest = test.extend({
     const { DatabaseSync } = require('node:sqlite');
     const { randomUUID } = require('node:crypto');
     const temporary = randomUUID();
-    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db');
+    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { timeout: 5000 });
     try {
       const row = db.prepare("SELECT id, value FROM setting WHERE key = 'mail_pass'").get();
       try {
