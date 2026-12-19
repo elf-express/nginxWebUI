@@ -100,20 +100,19 @@ public class UploadTicketService {
 		}
 	}
 
-	/** 過期紀錄一律移除；只刪仍存在的 .zip 暫存檔，其他暫存檔（如憑證頁尚未存檔的上傳）不動；之後收掉已空的 UUID 子目錄 */
+	/** 過期紀錄一律移除，仍存在的暫存檔不分副檔名一併刪除（E-666：取消存檔的憑證私鑰不能留下）；之後收掉已空的 UUID 子目錄 */
 	public void purgeExpired() {
 		long now = clock.getAsLong();
 		Iterator<Map.Entry<String, Long>> it = tickets.entrySet().iterator();
 		while (it.hasNext()) {
 			Map.Entry<String, Long> e = it.next();
-			// 只移除讀到的那一版：走訪期間同名重傳刷新的紀錄（與剛上傳的 zip）不能被誤刪
+			// 只移除讀到的那一版：走訪期間同名重傳刷新的紀錄（與剛上傳的檔案）不能被誤刪
 			if (e.getValue() < now && tickets.remove(e.getKey(), e.getValue())) {
-				String path = e.getKey();
-				File file = new File(path);
-				if (path.toLowerCase().endsWith(".zip") && file.isFile()) {
+				File file = new File(e.getKey());
+				if (file.isFile()) {
 					FileUtil.del(file);
 				}
-				// E-562 UT-2：非 zip（如憑證已搬走）只在目錄已空時收掉
+				// E-562 UT-2：檔案已搬走（如憑證已存檔）時，只剩空目錄要收掉
 				deleteEmptyUploadDir(file.getParentFile());
 			}
 		}
