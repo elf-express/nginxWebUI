@@ -411,6 +411,9 @@ public class UpstreamController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 
 		return renderSuccess(upstream.getDescr());
 	}
@@ -421,6 +424,11 @@ public class UpstreamController extends BaseController {
 		String normalized = UpstreamInputValidator.normalizeDescr(descr);
 		if (!UpstreamInputValidator.isValidDescr(normalized)) {
 			return renderError(m.get("upstreamStr.invalidServerField") + " descr");
+		}
+		// E-657：查無 id 時 updateById 會新增一筆沒有名稱的資料
+		Upstream existing = sqlHelper.findById(id, Upstream.class);
+		if (existing == null) {
+			return renderError(m.get("commonStr.errorInfo"));
 		}
 		Upstream upstream = new Upstream();
 		upstream.setId(id);
