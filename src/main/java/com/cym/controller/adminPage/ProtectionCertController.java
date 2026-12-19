@@ -42,12 +42,11 @@ public class ProtectionCertController extends BaseController {
 	GeoipService geoipService;
 
 	/**
-	 * E-554 中間階段分流：只有 spa=1、沒有 legacy=1、沒有 certKeywords 時回 Vue 殼（不查資料）；
-	 * 其餘（預設網址、legacy=1、帶 certKeywords 的憑證搜尋）照舊回舊頁。最終分流由 E-618 改。
+	 * 預設回 Vue 殼（不查資料）；legacy=1，或帶 certKeywords（舊頁的憑證搜尋表單，空字串也算）時回舊頁。
 	 */
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String certKeywords, String spa, String legacy) {
-		if ("1".equals(spa) && !"1".equals(legacy) && certKeywords == null) {
+	public ModelAndView index(ModelAndView modelAndView, String certKeywords, String legacy) {
+		if (!"1".equals(legacy) && certKeywords == null) {
 			modelAndView.view("/adminPage/protectionCert/spa.html");
 			return modelAndView;
 		}

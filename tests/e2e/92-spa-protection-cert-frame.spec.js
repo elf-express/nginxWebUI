@@ -530,25 +530,18 @@ function removeMmdb() {
 
 // ---------- 入口與回落 ----------
 
-test('default stays legacy and spa=1 is Vue', async ({ browser }) => {
+test('spa param has no special effect', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
-
-    await page.goto(P);
-    await expect(page.locator('script[src*="/js/spa/protectionCert.js"]')).toHaveCount(1);
-    await expect(page.locator('#app h1')).toHaveText(msgs['menuStr.protectionCert']);
-    await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(
-      [msgs['commonStr.home'], msgs['menuStr.protectionCert']]);
-    await expect(tabs(page)).toHaveCount(6);
-    await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv')).toHaveCount(0);
-  });
-});
-
-test('legacy=1 or certKeywords wins over spa=1', async ({ browser }) => {
-  await withPage(browser, async ({ page }) => {
-    for (const url of [P + '&legacy=1', P + '&certKeywords=']) {
+    for (const url of ['/adminPage/protectionCert', '/adminPage/protectionCert?spa=1']) {
+      await page.goto(url);
+      await expect(page.locator('script[src*="/js/spa/protectionCert.js"]'), url).toHaveCount(1);
+      await expect(page.locator('#app h1'), url).toHaveText(msgs['menuStr.protectionCert']);
+      await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link'), url).toHaveText(
+        [msgs['commonStr.home'], msgs['menuStr.protectionCert']]);
+      await expect(tabs(page), url).toHaveCount(6);
+      await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv'), url).toHaveCount(0);
+    }
+    for (const url of ['/adminPage/protectionCert?spa=1&legacy=1', '/adminPage/protectionCert?spa=1&certKeywords=']) {
       await page.goto(url);
       await expect(page.locator('.layui-tab').first(), url).toBeVisible();
       await expect(page.locator('#app'), url).toHaveCount(0);
