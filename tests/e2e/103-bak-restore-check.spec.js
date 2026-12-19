@@ -232,6 +232,43 @@ test('restore ui vue lists failed check lines as text', async ({ page }) => {
   expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
 });
 
+test('restore ui vue failure after closing the dialog is still shown', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreCheckFail']).toBeTruthy();
+  expect(m['commonStr.close']).toBeTruthy();
+  await openVueBackups(page);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let intercepted;
+  const seen = new Promise(resolve => { intercepted = resolve; });
+  await page.route('**/adminPage/bak/replace', async route => {
+    intercepted();
+    await gate;
+    await route.continue();
+  });
+  await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await seen;
+  // antd 會在兩個中文字之間補空格（「关 闭」），所以用結構定位 commonStr.close 那顆鈕，再比對去空白後的文字。
+  const closeButton = page.locator('.ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary)');
+  await expect(closeButton).toHaveText(new RegExp(m['commonStr.close'].split('').join('\\s*')));
+  await closeButton.click();
+  await expect(page.locator('.ant-modal-confirm')).toHaveCount(0);
+  await page.locator('.ant-modal-wrap:visible .ant-modal-close').click();
+  await expect(page.locator('[data-action="bak-restore"]').first()).toBeHidden();
+  release();
+  const toast = page.locator('.ant-message-error');
+  await expect(toast).toContainText(m['bakStr.restoreCheckFail']);
+  await expect(toast).toContainText('[emerg] <b>bad</b>');
+  const text = await toast.evaluate(el => el.innerText);
+  expect(text).not.toContain('<br>');
+  expect(text).not.toContain('&lt;');
+  await expect(toast.locator('b')).toHaveCount(0);
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+});
+
 test('restore ui legacy iframe reloads outer page', async ({ page }) => {
   await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
   const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);

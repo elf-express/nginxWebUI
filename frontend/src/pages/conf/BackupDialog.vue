@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { h, ref, watch } from 'vue'
 import { Alert, Button, Modal, message } from 'ant-design-vue'
 import CommandOutput from '../../shared/components/CommandOutput.vue'
 import PagedTable from '../../shared/components/PagedTable.vue'
@@ -80,7 +80,9 @@ function restore(id: string) {
         notice = await restoreBak(id)
       } catch (error) {
         if (error instanceof ApiError && error.message) {
-          restoreError.value = error.message
+          // 校驗進行中關掉對話框時，區塊已隱藏，改用 toast 讓使用者仍看得到（看到達當下的 open）。
+          if (props.open) restoreError.value = error.message
+          else message.error({ content: h(CommandOutput, { text: error.message }), duration: 10 })
           return
         }
         throw error

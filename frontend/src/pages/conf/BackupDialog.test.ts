@@ -165,6 +165,43 @@ it('restore check failure shows each line as text', async () => {
   expect(box.text()).not.toContain('<br>')
   expect(box.text()).not.toContain('&lt;')
 })
+it('restore failure after closing the dialog is still shown', async () => {
+  let fail!: (reason: unknown) => void
+  vi.mocked(api.restoreBak).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+  const w = await show()
+  await act(w, 'restore')
+  const pending = vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+  await flushPromises()
+  await w.setProps({ open: false })
+  fail(new ApiError('head<br>nginx: [emerg] &lt;b&gt;bad&lt;/b&gt;'))
+  await pending
+  await flushPromises()
+  expect(message.error).toHaveBeenCalledOnce()
+  const arg = vi.mocked(message.error).mock.calls[0][0] as { content: unknown; duration: number } | unknown
+  const content = (arg as { content?: unknown }).content ?? arg
+  const shown = mount({ render: () => content as never })
+  expect(shown.findAll('.command-output > div').map(el => el.text())).toEqual(['head', 'nginx: [emerg] <b>bad</b>'])
+  expect(shown.find('b').exists()).toBe(false)
+  await w.setProps({ open: true })
+  await flushPromises()
+  expect(w.find('[data-role=bak-restore-error]').exists()).toBe(false)
+})
+it('restore failure after reopening goes to the dialog', async () => {
+  let fail!: (reason: unknown) => void
+  vi.mocked(api.restoreBak).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+  const w = await show()
+  await act(w, 'restore')
+  const pending = vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+  await flushPromises()
+  await w.setProps({ open: false })
+  await w.setProps({ open: true })
+  await flushPromises()
+  fail(new ApiError('late'))
+  await pending
+  await flushPromises()
+  expect(w.get('[data-role=bak-restore-error]').text()).toContain('late')
+  expect(message.error).not.toHaveBeenCalled()
+})
 it('next restore and reopening clear the error', async () => {
   vi.mocked(api.restoreBak).mockRejectedValueOnce(new ApiError('first'))
   const w = await show()
