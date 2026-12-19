@@ -76,6 +76,31 @@ test.describe('黑白名單 Tag 編輯器', () => {
     await expect(redTag).toBeVisible();
   });
 
+  test('legacy tag editor marks valid and invalid on Enter', async ({ page }) => {
+    await login(page);
+    await page.goto('/adminPage/protectionCert?legacy=1');
+    await page.waitForSelector('.layui-tab');
+
+    await page.evaluate(() => { denyAllowNS.add(); });
+
+    const input = page.locator('#daTagInput');
+    await input.fill('192.168.1.100');
+    await input.press('Enter');
+    const valid = page.locator('#daTagContainer .ip-tag-valid');
+    await expect(valid).toHaveCount(1);
+    await expect(valid).toBeVisible();
+    await expect(valid).toContainText('192.168.1.100');
+    await expect(page.locator('#daTagContainer .ip-tag-invalid')).toHaveCount(0);
+
+    await input.fill('not-an-ip');
+    await input.press('Enter');
+    const invalid = page.locator('#daTagContainer .ip-tag-invalid');
+    await expect(invalid).toHaveCount(1);
+    await expect(invalid).toBeVisible();
+    await expect(invalid).toContainText('not-an-ip');
+    await expect(valid).toHaveCount(1);
+  });
+
   test('重複 IP 不會新增第二個標籤', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/protectionCert');

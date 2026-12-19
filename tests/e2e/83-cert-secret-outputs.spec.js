@@ -148,7 +148,14 @@ test('addOver responses hide secrets', async () => {
 });
 
 test('cert pages do not print secrets', async () => {
-  for (const page of ['/adminPage/cert', '/adminPage/protectionCert', '/adminPage/server']) {
+  for (const page of [
+    '/adminPage/cert',
+    '/adminPage/protectionCert',
+    '/adminPage/protectionCert?legacy=1',
+    '/adminPage/protectionCert/pageData',
+    '/adminPage/protectionCert/certPage',
+    '/adminPage/server',
+  ]) {
     const text = await (await root.get(page)).text();
     expect(text, page).not.toContain('e576-secret');
   }
@@ -238,7 +245,7 @@ test.describe('legacy cert pages masking', () => {
   });
 
   async function gotoCertPage(page, isProtection) {
-    await page.goto(isProtection ? '/adminPage/protectionCert' : '/adminPage/cert');
+    await page.goto(isProtection ? '/adminPage/protectionCert?legacy=1' : '/adminPage/cert');
     // base.js 在 DOM ready 才指派 form/layer；太早按「新增」會在 form.render() 丟錯而沒開視窗。
     await page.waitForFunction(() => typeof form !== 'undefined' && form && typeof layer !== 'undefined' && layer);
     if (isProtection) {

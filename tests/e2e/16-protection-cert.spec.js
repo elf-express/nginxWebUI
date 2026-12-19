@@ -48,7 +48,7 @@ test.describe('防護與證書（合併頁面）', () => {
   });
 
   test('黑白名單 Tab 使用 denyAllowNS 命名空間', async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
+    await page.goto('/adminPage/protectionCert?legacy=1');
     await page.waitForSelector('.layui-tab');
 
     const content = await page.content();
