@@ -85,11 +85,14 @@ public class BakController extends BaseController {
 
 	@Mapping("getCompare")
 	public JsonResult getCompare(String id) {
-		Bak bak = sqlHelper.findById(id, Bak.class);
+		Bak bak = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Bak.class);
+		if (bak == null) {
+			return renderError(m.get("bakStr.fileNotExist"));
+		}
 
 		Bak pre = bakService.getPre(id);
 		if (pre == null) {
-			return renderError("没有更早的备份文件");
+			return renderError(m.get("bakStr.noPrevious"));
 		}
 
 		Map map = new HashMap<>();
@@ -101,7 +104,10 @@ public class BakController extends BaseController {
 
 	@Mapping("content")
 	public JsonResult content(String id) {
-		Bak bak = sqlHelper.findById(id, Bak.class);
+		Bak bak = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Bak.class);
+		if (bak == null) {
+			return renderError(m.get("bakStr.fileNotExist"));
+		}
 		return renderSuccess(bak);
 	}
 

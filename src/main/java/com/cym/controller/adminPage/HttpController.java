@@ -326,7 +326,11 @@ public class HttpController extends BaseController {
 
 	@Mapping("detail")
 	public JsonResult detail(String id) {
-		return renderSuccess(sqlHelper.findById(id, Http.class));
+		Http http = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Http.class);
+		if (http == null) {
+			return renderError(m.get("httpStr.paramNotExist"));
+		}
+		return renderSuccess(http);
 	}
 
 	@Mapping("del")
@@ -339,9 +343,12 @@ public class HttpController extends BaseController {
 
 	@Mapping("addGiudeOver")
 	public JsonResult addGiudeOver(String json, Boolean logStatus, Boolean webSocket, Boolean mimeTypes) {
+		if (StrUtil.isEmpty(json)) {
+			return renderError(m.get("commonStr.IncompleteEntry"));
+		}
 		List<Http> https = JSONUtil.toList(JSONUtil.parseArray(json), Http.class);
 
-		if (mimeTypes) {
+		if (Boolean.TRUE.equals(mimeTypes)) {
 			Http http = new Http();
 			http.setName("include");
 			http.setValue("mime.types");
@@ -355,7 +362,7 @@ public class HttpController extends BaseController {
 			https.add(http);
 		}
 
-		if (logStatus) {
+		if (Boolean.TRUE.equals(logStatus)) {
 			Http http = new Http();
 			http.setName("access_log");
 			http.setValue(homeConfig.home + "log/access.log");

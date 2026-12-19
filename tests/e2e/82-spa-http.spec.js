@@ -55,6 +55,19 @@ test('api pageData shape', async ({ page }) => {
   }
 });
 
+test('api guide without flags or json', async ({ page }) => {
+  expect(messages['commonStr.IncompleteEntry']).toBeTruthy();
+  const ids = data => new Set([...data.groups.flatMap(g => g.items), ...data.maps].map(row => row.id));
+  const before = ids(await pageData(page));
+  const ok = await httpPost(page, 'addGiudeOver', { json: '[]' });
+  expect(ok.success, ok.msg).toBe(true);
+  expect(ids(await pageData(page))).toEqual(before);
+  const missing = await httpPost(page, 'addGiudeOver', {});
+  expect(missing.success).toBe(false);
+  expect(missing.msg).toBe(messages['commonStr.IncompleteEntry']);
+  expect(ids(await pageData(page))).toEqual(before);
+});
+
 test('api map errors carry line and column', async ({ page }) => {
   const saved = await httpPost(page, 'saveBlock', badMap);
   expect(saved.success).toBe(false);
@@ -320,6 +333,27 @@ test.describe('http page', () => {
     await expect(toast(page, messages['commonStr.errorInfo'])).toBeVisible();
     await expect(page.locator('#http-value')).toBeHidden();
     expect(nav).toHaveLength(0);
+  });
+
+  test('edit a deleted param shows paramNotExist', async ({ page }) => {
+    expect(messages['httpStr.paramNotExist']).toBeTruthy();
+    const idOf = async name => flat(await pageData(page)).find(r => r.name === name).id;
+    await post(page, 'addOver', { name: 'e551_gone', value: '1' });
+    await open(page);
+    const target = row(page, 'e551_gone');
+    await expect(target).toHaveCount(1);
+    await post(page, 'del', { id: await idOf('e551_gone') });
+    await action(target, 'edit').click();
+    await expect(toast(page, messages['httpStr.paramNotExist'])).toBeVisible();
+    await expect(page.locator('#http-value')).toBeHidden();
+
+    await post(page, 'addOver', { name: 'e551_gone2', value: '1' });
+    await open(page, true);
+    const id = await idOf('e551_gone2');
+    await post(page, 'del', { id });
+    await page.evaluate(value => window.edit(value), id);
+    await expect(page.locator('.layui-layer-msg')).toContainText(messages['httpStr.paramNotExist']);
+    await expect(page.locator('#windowDiv')).toBeHidden();
   });
 
   test('delete param', async ({ page }) => {

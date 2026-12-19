@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost, BASE_URL, TEST_DATA_DIR } = require('./helpers');
+const { login, csrfPost, BASE_URL, TEST_DATA_DIR, TEST_ADMIN } = require('./helpers');
 
 const FAKE_DIR = path.join(__dirname, 'fixtures', 'e599-bad-nginx');
 const FAKE_EXE = path.join(FAKE_DIR, process.platform === 'win32' ? 'nginx.cmd' : 'nginx').replace(/\\/g, '/');
@@ -282,4 +282,77 @@ test('restore ui standalone legacy page has no js error', async ({ page }) => {
   await expect(page.locator('.layui-layer-msg')).toContainText(m['bakStr.operationSuccess']);
   expect(errors).toEqual([]);
   await expect.poll(() => fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
+});
+
+// ---- Task 3：身分與缺值 ----
+
+test('bak msg missing id on three endpoints', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  fs.writeFileSync(nginxPath, 'A');
+  const m = await translations(page);
+  expect(m['bakStr.fileNotExist']).toBeTruthy();
+  const before = await counts(page);
+  for (const endpoint of ['getCompare', 'replace', 'content']) {
+    for (const form of [{ id: 'nope' }, {}]) {
+      const response = await csrfPost(page, '/adminPage/bak/' + endpoint, { form });
+      expect(response.status(), endpoint).toBe(200);
+      const body = await response.json();
+      expect(body.success, endpoint).toBe(false);
+      expect(body.msg, endpoint).toBe(m['bakStr.fileNotExist']);
+    }
+  }
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+  expect(await counts(page)).toEqual(before);
+});
+
+test('bak msg no earlier backup follows language', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  await post(page, 'bak/delAll');
+  await post(page, 'conf/replace', {
+    json: JSON.stringify({ nginxPath, nginxContent: Buffer.from('A').toString('base64'), subContent: [], subName: [] }),
+  });
+  expect((await listData(page)).count).toBe(1);
+  const changeLang = async lang => {
+    await post(page, 'login/changeLang', { lang });
+    const data = await result(await page.request.get('/adminPage/i18n'));
+    expect(data.lang).toBe(lang);
+    return data.messages;
+  };
+  const previous = (await result(await page.request.get('/adminPage/i18n'))).lang;
+  try {
+    const seen = {};
+    for (const lang of ['zh_TW', 'en_US']) {
+      const m = await changeLang(lang);
+      expect(m['bakStr.noPrevious']).toBeTruthy();
+      seen[lang] = m['bakStr.noPrevious'];
+      await openVueBackups(page);
+      await page.locator('[data-action="bak-compare"]').first().click();
+      await expect(page.getByText(m['bakStr.noPrevious'], { exact: true })).toBeVisible();
+    }
+    expect(seen.zh_TW).not.toBe(seen.en_US);
+    expect(seen.en_US).not.toMatch(/\p{Script=Han}/u);
+  } finally {
+    await changeLang(previous);
+  }
+});
+
+test('bak msg replace logs session account and new message', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  fs.writeFileSync(nginxPath, 'A');
+  const m = await translations(page);
+  expect(m['confStr.replaceSuccess']).toBeTruthy();
+  await page.waitForTimeout(1100); // Bak.time 的精度為秒，要與上一份備份分開
+  const body = await (await csrfPost(page, '/adminPage/conf/replace', {
+    form: {
+      adminName: 'spoofed',
+      json: JSON.stringify({ nginxPath, nginxContent: Buffer.from('B').toString('base64'), subContent: [], subName: [] }),
+    },
+  })).json();
+  expect(body.success, body.msg).toBe(true);
+  expect(body.obj).toBe(m['confStr.replaceSuccess']);
+  const latest = (await listData(page, 'operateLog')).records[0];
+  expect(latest.adminName).toBe(TEST_ADMIN);
+  expect(await post(page, 'operateLog/detail', { id: latest.id })).toMatchObject({ beforeConf: 'A', afterConf: 'B' });
+  const newest = (await listData(page)).records[0];
+  expect((await post(page, 'bak/content', { id: newest.id })).content).toBe('B');
 });

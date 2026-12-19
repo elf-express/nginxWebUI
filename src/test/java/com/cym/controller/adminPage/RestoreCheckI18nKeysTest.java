@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +33,16 @@ public class RestoreCheckI18nKeysTest {
 			{ "This backup did not pass nginx -t. Nothing was restored:",
 					"The nginx executable is not set, so this restore was not syntax-checked." },
 	};
+
+	// Task 3 新增與修改的鍵，逐字照 Spec；順序簡中、繁中、英文。
+	private static final String[] TASK3_KEYS = { "bakStr.noPrevious", "httpStr.paramNotExist", "confStr.replaceSuccess" };
+	private static final String[][] TASK3_EXPECTED = {
+			{ "没有更早的备份文件", "找不到这条参数，可能已被删除。", "替换成功，已将本次写入的内容存成备份" },
+			{ "沒有更早的備份檔案", "找不到這筆參數，可能已被刪除。", "替換成功，已將本次寫入的內容存成備份" },
+			{ "There is no earlier backup.", "This parameter no longer exists.",
+					"Replaced. The content just written was saved as a backup." },
+	};
+	private static final String[] ALL_KEYS = Stream.concat(Arrays.stream(KEYS), Arrays.stream(TASK3_KEYS)).toArray(String[]::new);
 
 	private Properties load(String file) throws IOException {
 		Properties properties = new Properties();
@@ -60,9 +71,19 @@ public class RestoreCheckI18nKeysTest {
 	}
 
 	@Test
+	void noPreviousParamNotExistReplaceSuccessMatchSpec() throws IOException {
+		for (int i = 0; i < FILES.length; i++) {
+			Properties properties = load(FILES[i]);
+			for (int j = 0; j < TASK3_KEYS.length; j++) {
+				assertEquals(TASK3_EXPECTED[i][j], properties.getProperty(TASK3_KEYS[j]), FILES[i] + " -> " + TASK3_KEYS[j]);
+			}
+		}
+	}
+
+	@Test
 	void englishValuesHaveNoCjk() throws IOException {
 		Properties en = load(EN);
-		for (String key : KEYS) {
+		for (String key : ALL_KEYS) {
 			String value = en.getProperty(key);
 			assertNotNull(value, key);
 			assertTrue(value.chars().noneMatch(c -> c >= 0x4E00 && c <= 0x9FFF), key + ": " + value);
@@ -73,7 +94,7 @@ public class RestoreCheckI18nKeysTest {
 	void cjkValuesAreEscaped() throws IOException {
 		for (String file : Arrays.asList(ZH, TW)) {
 			List<String> lines = Arrays.asList(rawFile(file).split("\\R"));
-			for (String key : KEYS) {
+			for (String key : ALL_KEYS) {
 				String line = lines.stream()
 						.filter(l -> l.startsWith(key + "=") || l.startsWith(key + " "))
 						.findFirst().orElse(null);
