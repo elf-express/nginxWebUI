@@ -238,7 +238,7 @@ test('tcp submit ignores hidden rewrite port', async ({ page }) => {
   expect((await submit(page)).server).toMatchObject({ proxyType: 1, rewrite: 1, rewriteListen: 'abc', proxyUpstreamId });
 });
 
-// 上傳用的自簽憑證每次執行現場建立；存檔用的是 fixtures/e553-test.*，那是只供測試的金鑰對。
+// 上傳用的自簽憑證在這裡現場建立；存檔用的是 fixtures/e553-pem.js 產生的那一對。兩者都不進版本庫。
 function uploadFixtures() {
   const cwd = mkdtempSync(path.join(tmpdir(), 'e549-cert-'));
   try {
