@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 
 const p = '/adminPage/http';
 const badMap = { header: 'map $http_x $e551_e', rawContent: 'default 0;\nx {' };
@@ -163,6 +163,34 @@ async function post(page, endpoint, form) {
   return result.obj;
 }
 
+// 白名單之後沒有任何 API 能建立動態組，直接改 SQLite（82 只在 SQLite 設定跑，寫法同 74-spa-remote-ops）
+function withDb(fn, readOnly = false) {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+function setGroup(name, groupName, unit) {
+  withDb(db => {
+    const group = db.prepare('UPDATE http SET group_name = ? WHERE name = ?').run(groupName, name);
+    expect(group.changes).toBe(1);
+    if (unit !== undefined) {
+      expect(db.prepare('UPDATE http SET unit = ? WHERE name = ?').run(unit, name).changes).toBe(1);
+    }
+  });
+}
+
+function rowOf(id) {
+  return withDb(db => db.prepare('SELECT seq, unit, group_name FROM http WHERE id = ?').get(id), true);
+}
+
+const groupOf = (data, id) => data.groups.find(g => g.items.some(item => item.id === id));
+const idOf = async (page, name) => flat(await pageData(page)).find(item => item.name === name).id;
+
 async function open(page, legacy = false) {
   await page.goto(p + (legacy ? '?legacy=1' : ''));
   await page.locator(legacy ? '.layui-collapse' : '#app .ant-collapse').first().waitFor();
@@ -267,7 +295,8 @@ test.describe('http page', () => {
   test('groups table and literal values', async ({ page }) => {
     const value = '<script>window.__x=1</script>';
     await post(page, 'addOver', { name: 'e551_lit', value });
-    await post(page, 'addOver', { name: 'e551_tpl', value: '1', groupName: 'e551-tpl' });
+    await post(page, 'addOver', { name: 'e551_tpl', value: '1' });
+    setGroup('e551_tpl', 'e551-tpl');
     const { groups } = await pageData(page);
     const custom = groups.findIndex(g => g.groupName === '_custom');
     const template = groups.findIndex(g => g.groupName === 'e551-tpl');
@@ -302,6 +331,44 @@ test.describe('http page', () => {
   function headers() {
     return ['commonStr.name', 'commonStr.value', 'serverStr.status', 'commonStr.operation'].map(k => messages[k]);
   }
+
+  test('addOver ignores group seq and enable', async ({ page }) => {
+    await post(page, 'addOver', { name: 'e551_ign', value: '1', groupName: 'base', seq: '1', enable: 'false' });
+    const data = await pageData(page);
+    const id = flat(data).find(item => item.name === 'e551_ign').id;
+    expect(groupOf(data, id).groupName).toBe('_custom');
+    expect(flat(data).find(item => item.id === id).enable).toBe(true);
+    expect(data.groups.find(g => g.groupName === 'base').items.map(item => item.name)).not.toContain('e551_ign');
+    expect(rowOf(id).seq).not.toBe('1');
+  });
+
+  test('addOver keeps a dynamic disabled row', async ({ page }) => {
+    await post(page, 'addOver', { name: 'e551_keep', value: '1' });
+    const id = await idOf(page, 'e551_keep');
+    await post(page, 'setEnable', { id, enable: '0' });
+    setGroup('e551_keep', 'e551-g', 'k');
+    const before = rowOf(id);
+    expect(before.group_name).toBe('e551-g');
+    await post(page, 'addOver', { id, value: '2', groupName: 'base', seq: '1', enable: 'true' });
+    const data = await pageData(page);
+    expect(groupOf(data, id).groupName).toBe('e551-g');
+    const item = flat(data).find(r => r.id === id);
+    expect(item.value).toBe('2');
+    expect(item.enable).toBe(false);
+    const after = rowOf(id);
+    expect(after.unit).toBe('k');
+    expect(after.seq).toBe(before.seq);
+    expect(after.group_name).toBe('e551-g');
+  });
+
+  test('addOver with unknown id is rejected', async ({ page }) => {
+    expect(messages['httpStr.paramNotExist']).toBeTruthy();
+    const before = flat(await pageData(page)).length;
+    const result = await httpPost(page, 'addOver', { id: 'nope', name: 'e551_nope', value: '1' });
+    expect(result.success).toBe(false);
+    expect(result.msg).toBe(messages['httpStr.paramNotExist']);
+    expect(flat(await pageData(page))).toHaveLength(before);
+  });
 
   test('param enable switch', async ({ page }) => {
     await post(page, 'addOver', { name: 'e551_switch', value: '1' });
