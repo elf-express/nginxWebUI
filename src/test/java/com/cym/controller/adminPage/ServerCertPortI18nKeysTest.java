@@ -26,13 +26,14 @@ public class ServerCertPortI18nKeysTest {
 	private static final String[] FILES = { ZH, TW, EN };
 
 	private static final String CERT_FILE_INVALID = "serverStr.certFileInvalid";
-	private static final String[] KEYS = { CERT_FILE_INVALID };
+	private static final String PORT_UNPARSABLE = "serverStr.portUnparsable";
+	private static final String[] KEYS = { CERT_FILE_INVALID, PORT_UNPARSABLE };
 
 	// 順序對應 KEYS，逐字照 Spec「i18n」表。
 	private static final String[][] EXPECTED = {
-			{ "证书或私钥不是 PEM 格式，或超过 1 MB" },
-			{ "憑證或私鑰不是 PEM 格式，或超過 1 MB" },
-			{ "The certificate or key is not in PEM format or is larger than 1 MB" },
+			{ "证书或私钥不是 PEM 格式，或超过 1 MB", "以下监听端口无法解析" },
+			{ "憑證或私鑰不是 PEM 格式，或超過 1 MB", "以下監聽埠無法解析" },
+			{ "The certificate or key is not in PEM format or is larger than 1 MB", "The following listen ports could not be parsed" },
 	};
 
 	private Properties load(String file) throws IOException {

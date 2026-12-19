@@ -1052,7 +1052,7 @@ function testPort() {
 				if (data.success) {
 					layer.msg(serverStr.noPortUsed);
 				} else {
-					layer.alert(data.msg);
+					layer.alert(escapeHtml(data.msg));
 				}
 			},
 			error: function() {

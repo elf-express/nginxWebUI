@@ -3,9 +3,11 @@ package com.cym.controller.adminPage;
 import java.io.IOException;
 import java.text.MessageFormat;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -414,42 +416,81 @@ public class ServerController extends BaseController {
 
 	@Mapping("testPort")
 	public JsonResult testPort() {
-		List<Server> servers = sqlHelper.findAll(Server.class);
+		List<String> used = new ArrayList<>();
+		List<String> unparsable = new ArrayList<>();
+		// 同一組主機與埠只測一次
+		Set<String> tested = new HashSet<>();
 
-		List<String> ips = new ArrayList<>();
-		for (Server server : servers) {
-			String ip = "";
-			String port = "";
-			if (server.getListen().contains(":")) {
-				String[] strArray = server.getListen().split(":");
-
-				port = strArray[strArray.length - 1];
-				ip = server.getListen().replace(":" + port, "");
-			} else {
-				ip = "127.0.0.1";
-				port = server.getListen();
+		for (Server server : sqlHelper.findAll(Server.class)) {
+			boolean httpOrTcp = server.getProxyType() != null && (server.getProxyType() == 0 || server.getProxyType() == 1);
+			if (!Boolean.TRUE.equals(server.getEnable()) || !httpOrTcp || StrUtil.isEmpty(server.getListen())) {
+				continue;
 			}
 
-			// 如果是范围端口,只检测第一个
-			if (port.contains("-")) {
-				port = port.split("-")[0];
-			}
-
-			try {
-				if (TelnetUtils.isRunning(ip, Integer.parseInt(port)) && !ips.contains(server.getListen())) {
-					ips.add(server.getListen());
+			String listen = server.getListen();
+			String portPart = ListenPortRule.portPart(listen);
+			String host = "127.0.0.1";
+			boolean hasHost = false;
+			if (portPart.length() < listen.length()) {
+				String hostPart = listen.substring(0, listen.length() - portPart.length() - 1);
+				if (!hostPart.isEmpty()) {
+					host = hostPart;
+					hasHost = true;
 				}
-			} catch (Exception e) {
-				logger.error(e.getMessage(), e);
+			}
+
+			for (String segment : portPart.split(",", -1)) {
+				Integer port = firstPort(segment);
+				if (port == null) {
+					if (!unparsable.contains(listen)) {
+						unparsable.add(listen);
+					}
+					continue;
+				}
+
+				// 範圍只測第一個端點
+				if (tested.add(host + ":" + port) && TelnetUtils.isRunning(host, port)) {
+					used.add(hasHost ? host + ":" + port : String.valueOf(port));
+				}
 			}
 		}
 
-		if (ips.size() == 0) {
+		if (used.isEmpty() && unparsable.isEmpty()) {
 			return renderSuccess();
-		} else {
-			return renderError(m.get("serverStr.portUserdList") + ": " + StrUtil.join(" , ", ips));
 		}
 
+		List<String> sections = new ArrayList<>();
+		if (!used.isEmpty()) {
+			sections.add(m.get("serverStr.portUserdList") + ": " + StrUtil.join(" , ", used));
+		}
+		if (!unparsable.isEmpty()) {
+			sections.add(m.get("serverStr.portUnparsable") + ": " + StrUtil.join(" , ", unparsable));
+		}
+		return renderError(StrUtil.join(" ; ", sections));
+	}
+
+	/** 解析單一埠或 a-b 範圍；兩個端點都要是 1–65535，回第一個端點，不合格回 null。 */
+	private Integer firstPort(String segment) {
+		String[] ends = segment.split("-", -1);
+		if (ends.length > 2) {
+			return null;
+		}
+		Integer first = null;
+		for (String end : ends) {
+			int value;
+			try {
+				value = Integer.parseInt(end);
+			} catch (NumberFormatException e) {
+				return null;
+			}
+			if (value < 1 || value > 65535) {
+				return null;
+			}
+			if (first == null) {
+				first = value;
+			}
+		}
+		return first;
 	}
 
 	@Mapping("editDescr")

@@ -2,6 +2,9 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -617,5 +620,34 @@ class ServerServiceTest {
 			}
 		}
 		return out;
+	}
+
+	@Test
+	void setSeqSwapsWithoutStderrOutput() {
+		Server a = new Server();
+		a.setSeq(1L);
+		a.setServerName("a.test");
+		a.setListen("80");
+		sql.insert(a);
+		Server b = new Server();
+		b.setSeq(2L);
+		b.setServerName("b.test");
+		b.setListen("81");
+		sql.insert(b);
+
+		PrintStream original = System.err;
+		ByteArrayOutputStream captured = new ByteArrayOutputStream();
+		System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+		try {
+			service.setSeq(a.getId(), 1);
+		} finally {
+			System.setErr(original);
+		}
+
+		assertEquals(2L, sql.findById(a.getId(), Server.class).getSeq());
+		assertEquals(1L, sql.findById(b.getId(), Server.class).getSeq());
+		String output = captured.toString(StandardCharsets.UTF_8);
+		assertFalse(output.contains("tagert:"), output);
+		assertFalse(output.contains("server:"), output);
 	}
 }

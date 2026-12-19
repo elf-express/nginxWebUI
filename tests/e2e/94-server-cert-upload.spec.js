@@ -210,3 +210,22 @@ test('export and sync pack omit non-PEM cert content', async ({ page }) => {
   expect(synced).toContain(serverName);
   expect(synced).not.toContain('root:x:0:0');
 });
+
+test('legacy test port shows message as text', async ({ page }) => {
+  const markup = '<img src=x onerror=window.__x=1>';
+  const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+  // 回應由攔截提供：這支案例驗的是舊頁怎麼顯示 msg，不是伺服器怎麼組 msg。
+  await page.route('**/adminPage/server/testPort', route => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ success: false, msg: messages['serverStr.portUnparsable'] + ': ' + markup }),
+  }));
+  await page.goto(url + '?legacy=1');
+  // testPort() 先用原生 confirm，Playwright 預設會按取消。
+  page.once('dialog', d => d.accept());
+  await page.locator('[onclick="testPort()"]').click();
+
+  const content = page.locator('.layui-layer-dialog .layui-layer-content');
+  await expect(content).toContainText(markup);
+  await expect(content.locator('img')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__x)).toBeUndefined();
+});

@@ -578,9 +578,6 @@ public class ServerService {
 
 			if (tagert != null) {
 
-				System.err.println("tagert:" + tagert.getServerName() + tagert.getListen());
-				System.err.println("server:" + server.getServerName() + server.getListen());
-
 				// 交换seq
 				Long seq = tagert.getSeq();
 				tagert.setSeq(server.getSeq());
