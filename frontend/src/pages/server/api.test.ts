@@ -73,6 +73,6 @@ it('uploadCertFile', async () => {
   const file = new File(['sample'], 'cert.pem')
   vi.mocked(upload).mockResolvedValueOnce('/pem')
   expect(await uploadCertFile(file)).toBe('/pem')
-  expect(upload).toHaveBeenCalledWith('/adminPage/server/upload', expect.any(FormData))
+  expect(upload).toHaveBeenCalledWith('/adminPage/main/upload', expect.any(FormData))
   expect(vi.mocked(upload).mock.calls[0][1].get('file')).toBe(file)
 })

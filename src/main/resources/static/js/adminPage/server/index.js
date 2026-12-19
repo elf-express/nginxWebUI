@@ -46,13 +46,13 @@ $(function() {
 		var upload = layui.upload;
 		upload.render({
 			elem: '#pemBtn',
-			url: ctx + '/adminPage/server/upload',
+			url: ctx + '/adminPage/main/upload',
 			accept: 'file',
 			done: function(res) {
 				// 上传完毕回调
 				if (res.success) {
 					$("#pem").val(res.obj);
-					$("#pemPath").html(res.obj);
+					$("#pemPath").text(res.obj.split('/').pop());
 				}
 
 			},
@@ -63,13 +63,13 @@ $(function() {
 
 		upload.render({
 			elem: '#keyBtn',
-			url: ctx + '/adminPage/server/upload',
+			url: ctx + '/adminPage/main/upload',
 			accept: 'file',
 			done: function(res) {
 				// 上传完毕回调
 				if (res.success) {
 					$("#key").val(res.obj);
-					$("#keyPath").html(res.obj);
+					$("#keyPath").text(res.obj.split('/').pop());
 				}
 			},
 			error: function() {

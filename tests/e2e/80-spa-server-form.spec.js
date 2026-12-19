@@ -272,7 +272,7 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await (await response).finished();
 
   const uploadRoute = Promise.withResolvers();
-  await page.route('**/adminPage/server/upload', uploadRoute.resolve, { times: 1 });
+  await page.route('**/adminPage/main/upload', uploadRoute.resolve, { times: 1 });
   await form(page).locator('input[type=file]').first().setInputFiles(uploadFixtures()[0]);
   const pendingUpload = await uploadRoute.promise;
   await cancel(form(page));
@@ -281,7 +281,7 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await expect(form(page).locator('.pem-path')).toBeEmpty();
   await expect(form(page).locator('.key-path')).toBeEmpty();
   await pendingUpload.fulfill({ json: { success: true, obj: '/uploaded.pem' } });
-  await expect(form(page).locator('.pem-path')).toHaveText('/uploaded.pem');
+  await expect(form(page).locator('.pem-path')).toHaveText('uploaded.pem');
   await cancel(form(page));
   await expect(form(page)).toHaveCount(0);
 });
@@ -316,7 +316,7 @@ test('ssl section', async ({ page }) => {
     await inputs.nth(i).setInputFiles(uploads[i]);
     await expect(page.locator('.' + key + '-path')).toContainText('e549-cert.' + key);
   }
-  await page.route('**/adminPage/server/upload', route => route.fulfill({ json: { success: false } }));
+  await page.route('**/adminPage/main/upload', route => route.fulfill({ json: { success: false } }));
   for (const i of files.keys()) {
     await inputs.nth(i).setInputFiles(uploads[i]);
     const error = page.locator('.ant-message-error');

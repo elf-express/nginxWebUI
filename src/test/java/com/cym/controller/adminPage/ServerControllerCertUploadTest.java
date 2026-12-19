@@ -440,4 +440,11 @@ class ServerControllerCertUploadTest {
 		assertEquals(cert("a.pem"), saved.getPem());
 		assertEquals(key, saved.getKey());
 	}
+
+	@Test
+	void uploadEndpointIsGone() {
+		for (java.lang.reflect.Method method : ServerController.class.getDeclaredMethods()) {
+			assertNotEquals("upload", method.getName());
+		}
+	}
 }

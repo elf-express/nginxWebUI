@@ -16,6 +16,8 @@ const emit = defineEmits<{ uploading: [busy: boolean] }>()
 const selecting = ref(false)
 const picking = ref<'pem' | 'key'>()
 const uploading = ref<'pem' | 'key'>()
+// 這次開啟期間各欄位上傳成功回傳的代號；欄位值仍等於代號時只顯示檔名
+const tickets = ref<Partial<Record<'pem' | 'key', string>>>({})
 let active = true
 onBeforeUnmount(() => { active = false })
 
@@ -40,13 +42,21 @@ async function upload(key: 'pem' | 'key', file: File | null) {
   emit('uploading', true)
   try {
     const path = await uploadCertFile(file)
-    if (active) setPaths({ [key]: path })
+    if (active) {
+      tickets.value = { ...tickets.value, [key]: path }
+      setPaths({ [key]: path })
+    }
   } catch (error) {
     if (active) notifyError(error)
   } finally {
     uploading.value = undefined
     if (active) emit('uploading', false)
   }
+}
+
+function shownPath(key: 'pem' | 'key') {
+  const value = form.value[key]
+  return value !== '' && value === tickets.value[key] ? value.slice(value.lastIndexOf('/') + 1) : value
 }
 
 function toggleTls(version: ServerForm['tls'][number], checked: boolean) {
@@ -63,7 +73,7 @@ function toggleTls(version: ServerForm['tls'][number], checked: boolean) {
       <span>{{ t(file.label) }}</span>
       <FilePickButton :label="t(file.upload)" :loading="uploading === file.key" :disabled="!!uploading" @picked="upload(file.key, $event)" />
       <Button :data-action="'pick-' + file.key" :disabled="!!uploading" @click="picking = file.key">{{ t('commonStr.selectPath') }}</Button>
-      <span :class="file.key + '-path'">{{ form[file.key] }}</span>
+      <span :class="file.key + '-path'">{{ shownPath(file.key) }}</span>
     </div>
     <div class="server-field">
       <label for="server-http2">{{ t('serverStr.http2') }}</label>
