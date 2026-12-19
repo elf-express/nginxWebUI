@@ -342,7 +342,7 @@ test('legacy geo badges are literal', async ({ browser }) => {
   }
 
   const dbFile = path.join(TEST_DATA_DIR, 'sqlite.db');
-  const db = new DatabaseSync(dbFile);
+  const db = new DatabaseSync(dbFile, { timeout: 5000 });
   let originals;
   try {
     originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
@@ -377,7 +377,7 @@ test('legacy geo badges are literal', async ({ browser }) => {
     }
   } finally {
     await context.close();
-    const restore = new DatabaseSync(dbFile);
+    const restore = new DatabaseSync(dbFile, { timeout: 5000 });
     try {
       const stmt = restore.prepare('UPDATE geo_rule SET countries = ? WHERE id = ?');
       for (const row of originals ?? []) stmt.run(row.countries, row.id);
