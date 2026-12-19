@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import java.io.File;
 import java.io.IOException;
+import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -374,8 +375,11 @@ public class ServerController extends BaseController {
 		}
 
 		try {
-			serverService.importServer(nginxPath);
-			return renderSuccess(m.get("serverStr.importSuccess"));
+			ServerService.ImportResult result = serverService.importServer(nginxPath);
+			// 以字串代入，避免 MessageFormat 把 1234 排成 1,234
+			return renderSuccess(MessageFormat.format(m.get("serverStr.importResult"), String.valueOf(result.imported),
+					String.valueOf(result.skipped()), String.valueOf(result.duplicate), String.valueOf(result.invalid),
+					String.valueOf(result.unusedListens)));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			return renderError(m.get("serverStr.importFail"));

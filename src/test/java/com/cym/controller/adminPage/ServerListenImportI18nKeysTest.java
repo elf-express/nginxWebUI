@@ -23,13 +23,14 @@ public class ServerListenImportI18nKeysTest {
 	private static final String EN = "messages_en_US.properties";
 	private static final String[] FILES = { ZH, TW, EN };
 
-	private static final String[] KEYS = { "serverStr.listenTooMany" };
+	private static final String[] KEYS = { "serverStr.listenTooMany", "serverStr.importResult" };
 
 	// 順序對應 KEYS，逐字照 Plan 的 i18n 表。
 	private static final String[][] EXPECTED = {
-			{ "监听端口展开后超过 4096 个，请缩小范围" },
-			{ "監聽埠展開後超過 4096 個，請縮小範圍" },
-			{ "The listen ports expand to more than 4096 ports. Use a smaller range." },
+			{ "监听端口展开后超过 4096 个，请缩小范围", "导入 {0} 个，跳过 {1} 个（重复 {2}、字段不合格 {3}），未导入的 listen {4} 个" },
+			{ "監聽埠展開後超過 4096 個，請縮小範圍", "匯入 {0} 個，略過 {1} 個（重複 {2}、欄位不合格 {3}），未匯入的 listen {4} 個" },
+			{ "The listen ports expand to more than 4096 ports. Use a smaller range.",
+					"Imported {0}, skipped {1} ({2} duplicate, {3} invalid); {4} listen directive(s) not imported" },
 	};
 
 	private Properties load(String file) throws IOException {

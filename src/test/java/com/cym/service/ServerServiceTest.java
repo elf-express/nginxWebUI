@@ -381,6 +381,156 @@ class ServerServiceTest {
 		assertTrue(a.getSeq() > b.getSeq());
 	}
 
+	private Path rawConf(Path dir, String text) throws Exception {
+		Path file = dir.resolve("raw" + System.nanoTime() + ".conf");
+		Files.writeString(file, text);
+		return file;
+	}
+
+	private static String block(String name, String body) {
+		return "server { " + (name == null ? "" : "server_name " + name + "; ") + body + " }\n";
+	}
+
+	private static final String ROOT_LOC = "location / { proxy_pass http://127.0.0.1:1; }";
+
+	private void seedHttp(String name, String listen, Integer proxyType) {
+		Server s = new Server();
+		s.setProxyType(proxyType);
+		s.setServerName(name);
+		s.setListen(listen);
+		sql.insertOrUpdate(s);
+	}
+
+	@Test
+	void importSkipsInvalidAndReportsCounts(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 18631; " + ROOT_LOC) + block("bad.test", "listen 99999; " + ROOT_LOC)
+				+ block("b.test", "listen 18632; " + ROOT_LOC));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(2, r.imported);
+		assertEquals(0, r.duplicate);
+		assertEquals(1, r.invalid);
+		assertEquals(0, r.unusedListens);
+		assertEquals(2, sql.findAll(Server.class).size());
+
+		r = service.importServer(file.toString());
+		assertEquals(0, r.imported);
+		assertEquals(2, r.duplicate);
+		assertEquals(1, r.invalid);
+		assertEquals(2, sql.findAll(Server.class).size());
+	}
+
+	@Test
+	void reimportSkipsDuplicates(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 18631; " + ROOT_LOC) + block("bad.test", "listen 99999; " + ROOT_LOC)
+				+ block("b.test", "listen 18632; " + ROOT_LOC));
+		service.importServer(file.toString());
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(0, r.imported);
+		assertEquals(2, r.duplicate);
+		assertEquals(1, r.invalid);
+		assertEquals(2, sql.findAll(Server.class).size());
+	}
+
+	@Test
+	void importFirstOfSameFileWins(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 80; location /one { proxy_pass http://127.0.0.1:1; }")
+				+ block("a.test", "listen 80; location /two { proxy_pass http://127.0.0.1:1; }"));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(1, r.imported);
+		assertEquals(1, r.duplicate);
+		Server kept = onlyServer();
+		List<Location> locations = stored(kept.getId());
+		assertEquals(1, locations.size());
+		assertEquals("/one", locations.get(0).getPath());
+	}
+
+	@Test
+	void importBlankNamesWithSameListenAreDuplicates(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block(null, "listen 80; " + ROOT_LOC) + block(null, "listen 80; " + ROOT_LOC));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(1, r.imported);
+		assertEquals(1, r.duplicate);
+		assertEquals(1, sql.findAll(Server.class).size());
+	}
+
+	@Test
+	void importDedupeComparesHttpServersOnly(@TempDir Path dir) throws Exception {
+		seedHttp(null, "80", 0);
+		seedHttp("", "81", 1);
+		seedHttp("a.test b.test", "82", 0);
+		Path file = rawConf(dir, block(null, "listen 80; " + ROOT_LOC) + block(null, "listen 81; " + ROOT_LOC)
+				+ "server { server_name a.test\tb.test; listen 82; " + ROOT_LOC + " }\n");
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(1, r.imported);
+		assertEquals(2, r.duplicate);
+		assertEquals(0, r.invalid);
+		assertEquals(4, sql.findAll(Server.class).size());
+	}
+
+	@Test
+	void importSkippedServerListensNotCounted(@TempDir Path dir) throws Exception {
+		seedHttp("dup.test", "80", 0);
+		Path file = rawConf(dir, block("bad.test", "listen 99999; listen 81; listen 82; " + ROOT_LOC)
+				+ block("dup.test", "listen 80; listen 8080; listen 9090; " + ROOT_LOC));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(0, r.imported);
+		assertEquals(1, r.duplicate);
+		assertEquals(1, r.invalid);
+		assertEquals(0, r.unusedListens);
+	}
+
+	@Test
+	void importInvalidLocationSkipsWholeServer(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 80; location /ok { proxy_pass http://127.0.0.1:1; } location /a /b { root /w; }"));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(0, r.imported);
+		assertEquals(1, r.invalid);
+		assertEquals(0, sql.findAll(Server.class).size());
+		assertEquals(0, sql.findAll(Location.class).size());
+	}
+
+	@Test
+	void importIgnoresLocationsThatAreNotWritten(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 80; location /a /b { return 204; }"));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(1, r.imported);
+		assertEquals(0, r.invalid);
+		assertEquals(1, sql.findAll(Server.class).size());
+		assertEquals(0, sql.findAll(Location.class).size());
+	}
+
+	@Test
+	void importOverCapOrBadRewriteListenIsInvalid(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = service.importServer(rawConf(dir, block("a.test", "listen 1-4097; " + ROOT_LOC)).toString());
+		assertEquals(1, r.invalid);
+		assertEquals(0, r.imported);
+
+		r = service.importServer(rawConf(dir, block("b.test", "listen unix:/x; listen 443 ssl; " + SCHEME_IF + " " + ROOT_LOC)).toString());
+		assertEquals(1, r.invalid);
+		assertEquals(0, r.imported);
+		assertEquals(0, sql.findAll(Server.class).size());
+	}
+
+	@Test
+	void importInvalidEarlierDoesNotShadowLater(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, block("a.test", "listen 80; location /a /b { root /w; } location /first { proxy_pass http://127.0.0.1:1; }")
+				+ block("a.test", "listen 80; location /second { proxy_pass http://127.0.0.1:1; }"));
+		ServerService.ImportResult r = service.importServer(file.toString());
+		assertEquals(1, r.imported);
+		assertEquals(1, r.invalid);
+		assertEquals(0, r.duplicate);
+		List<Location> locations = stored(onlyServer().getId());
+		assertEquals(1, locations.size());
+		assertEquals("/second", locations.get(0).getPath());
+	}
+
+	@Test
+	void importUnparsableFileWritesNothing(@TempDir Path dir) throws Exception {
+		Path file = rawConf(dir, "server {\n listen ;\n");
+		assertThrows(Exception.class, () -> service.importServer(file.toString()));
+		assertEquals(0, sql.findAll(Server.class).size());
+	}
+
 	private String descrOf(String path) {
 		for (Location l : stored("s1")) {
 			if (path.equals(l.getPath())) {

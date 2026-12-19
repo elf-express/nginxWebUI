@@ -1010,7 +1010,8 @@ function importServer() {
 		contentType: false,
 		success: function(data) {
 			if (data.success) {
-				location.reload();
+				// 確認鍵與右上角關閉都要重新載入，所以掛在 end
+				layer.alert(data.obj, { end: function() { location.reload(); } });
 			} else {
 				layer.msg(data.msg);
 			}

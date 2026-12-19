@@ -24,6 +24,7 @@ import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.ConfValueUtils;
 import com.cym.utils.ListenPortRule;
+import com.cym.utils.ServerInputValidator;
 import com.cym.utils.SnowFlakeUtils;
 import com.github.odiszapc.nginxparser.NgxBlock;
 import com.github.odiszapc.nginxparser.NgxConfig;
@@ -281,13 +282,26 @@ public class ServerService {
 		List<NgxEntry> servers = conf.findAll(NgxConfig.BLOCK, "server");
 		servers.addAll(conf.findAll(NgxConfig.BLOCK, "http", "server"));
 
-		// 先依原檔順序判讀
+		// 先依原檔順序判讀、驗證、去重，全部判完才寫入
+		Set<List<String>> seen = new HashSet<List<String>>();
+		for (Server old : sqlHelper.findListByQuery(new ConditionAndWrapper().eq("proxyType", 0), Server.class)) {
+			seen.add(importKey(old));
+		}
+
 		List<ParsedServer> parsed = new ArrayList<ParsedServer>();
+		int duplicate = 0;
+		int invalid = 0;
 		int unusedListens = 0;
 		for (NgxEntry ngxEntry : servers) {
 			ParsedServer item = parseServer((NgxBlock) ngxEntry);
-			parsed.add(item);
-			unusedListens += item.unusedListens;
+			if (!importable(item)) {
+				invalid++;
+			} else if (!seen.add(importKey(item.server))) {
+				duplicate++;
+			} else {
+				parsed.add(item);
+				unusedListens += item.unusedListens;
+			}
 		}
 
 		// 翻转一下,便于插入顺序和生成时一样
@@ -297,7 +311,36 @@ public class ServerService {
 			item.server.setSeq(SnowFlakeUtils.getId());
 			addOver(item.server, "", item.locations);
 		}
-		return new ImportResult(parsed.size(), 0, 0, unusedListens);
+		return new ImportResult(parsed.size(), duplicate, invalid, unusedListens);
+	}
+
+	private static List<String> importKey(Server server) {
+		return Arrays.asList(ConfValueUtils.normalizeServerName(server.getServerName()), server.getListen());
+	}
+
+	/** 欄位驗證：任何一項不合格整個 server 不匯入；例外與日誌不帶欄位的值 */
+	private static boolean importable(ParsedServer item) {
+		Server server = item.server;
+		try {
+			if (!ListenPortRule.isValid(server.getListen()) || ListenPortRule.countPorts(server.getListen()) > ListenPortRule.MAX_PORTS) {
+				return false;
+			}
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
+		boolean rewriteActive = ServerInputValidator.rewriteActive(server);
+		if (rewriteActive && StrUtil.isNotEmpty(server.getRewriteListen()) && !ListenPortRule.isValid(server.getRewriteListen())) {
+			return false;
+		}
+		if (ServerInputValidator.firstInvalidServerField(server, rewriteActive) != null) {
+			return false;
+		}
+		for (Location location : item.locations) {
+			if (ServerInputValidator.firstInvalidLocationField(location, false) != null) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** 判讀一個 server 區塊；每一行 listen 只擔任一個角色，沒擔任角色的算 unusedListens */

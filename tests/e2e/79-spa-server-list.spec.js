@@ -632,6 +632,10 @@ test.describe('反向代理列表操作', () => {
 
   test('import', async ({ page }) => {
     const fixture = name => require('path').join(__dirname, 'fixtures', name);
+    // 去重讓匯入不再冪等：前一次中途失敗留下的列會讓結果變成 0、1、1、0、0
+    for (const row of (await data(page, 'e549-import.test')).records.filter(r => r.serverName === 'e549-import.test')) {
+      await post(page, 'server/del', { id: row.id });
+    }
     await page.goto(url);
     const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog=import]') });
     await action(page, 'import').click();
@@ -644,14 +648,15 @@ test.describe('反向代理列表操作', () => {
     await modal.locator('.ant-modal-footer').getByRole('button', { name: buttonLabel('commonStr.close') }).click();
     await expect(modal).toHaveCount(0);
 
-    async function send(file, key) {
+    async function send(file, key, text = messages[key]) {
       await modal.locator('#import-path').fill(fixture(file));
       await action(modal, 'do-import').click();
-      await expect(notice(page, messages[key])).toBeVisible();
+      await expect(notice(page, text)).toBeVisible();
     }
+    const result = (...numbers) => numbers.reduce((text, n, i) => text.replace('{' + i + '}', n), messages['serverStr.importResult']);
 
     await action(page, 'import').click();
-    await send('e549-import.conf', 'serverStr.importSuccess');
+    await send('e549-import.conf', 'serverStr.importResult', result(1, 0, 0, 0, 0));
     const imported = (await data(page, 'e549-import.test')).records.find(row => row.serverName === 'e549-import.test');
     cleanup.push(['server', imported.id]);
     await expect(rowById(page, imported.id)).toContainText('e549-import.test');
