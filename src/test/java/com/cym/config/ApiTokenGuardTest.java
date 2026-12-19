@@ -13,7 +13,6 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.annotation.Controller;
@@ -57,13 +56,9 @@ class ApiTokenGuardTest {
 	private InMemorySqlHelper sqlHelper;
 	private MessageUtils m;
 	private AppFilter filter;
-	private String savedLang;
 
 	@BeforeEach
 	void setUp() {
-		savedLang = ViewConfig.lang;
-		ViewConfig.lang = null;
-
 		sqlHelper = new InMemorySqlHelper();
 		SettingService settingService = new SettingService();
 		ReflectUtil.setFieldValue(settingService, "sqlHelper", sqlHelper);
@@ -91,11 +86,6 @@ class ApiTokenGuardTest {
 				return List.of();
 			}
 		};
-	}
-
-	@AfterEach
-	void restoreLang() {
-		ViewConfig.lang = savedLang;
 	}
 
 	@Test

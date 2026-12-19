@@ -6,7 +6,6 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import com.cym.config.SQLConstants;
-import com.cym.config.ViewConfig;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
@@ -23,6 +22,9 @@ public class SettingService {
 	@Inject
 	JdbcTemplate jdbcTemplate;
 
+	/** lang 的快取：每個請求都會讀，set／remove 時同步更新或清除 */
+	String cachedLang;
+
 	public void set(String key, String value) {
 		Setting setting = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);
 		if (setting == null) {
@@ -33,6 +35,9 @@ public class SettingService {
 		setting.setValue(value);
 
 		sqlHelper.insertOrUpdate(setting);
+		if ("lang".equals(key)) {
+			cachedLang = value;
+		}
 	}
 
 	/**
@@ -62,16 +67,16 @@ public class SettingService {
 	}
 
 	public String get(String key) {
-		if ("lang".equals(key) && ViewConfig.lang != null) {
-			return ViewConfig.lang;
+		if ("lang".equals(key) && cachedLang != null) {
+			return cachedLang;
 		}
 		Setting setting = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);
 
 		if (setting == null) {
 			return null;
 		} else {
-			if ("lang".equals(key) && ViewConfig.lang == null) {
-				ViewConfig.lang = setting.getValue();
+			if ("lang".equals(key) && cachedLang == null) {
+				cachedLang = setting.getValue();
 			}
 			return setting.getValue();
 		}
@@ -125,6 +130,8 @@ public class SettingService {
 
 	public void remove(String key) {
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq("key", key), Setting.class);
-
+		if ("lang".equals(key)) {
+			cachedLang = null;
+		}
 	}
 }
