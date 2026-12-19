@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Alert, Button, Modal, message } from 'ant-design-vue'
+import CommandOutput from '../../shared/components/CommandOutput.vue'
 import PagedTable from '../../shared/components/PagedTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import DiffModal from '../../shared/components/DiffModal.vue'
 import { confirmAction, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
+import { ApiError } from '../../shared/http'
 import { notifyError } from '../../shared/notify'
 import { clearBaks, fetchBakCompare, fetchBakContent, fetchBakPage, removeBak, restoreBak } from './api'
 
@@ -23,6 +25,7 @@ const columns = [
 // Rows scroll inside the table so the pagination stays inside the viewport (1440×900 with 10 rows).
 const tableScroll = { y: 'calc(100vh - 360px)' }
 const busy = ref(false)
+const restoreError = ref('')
 const preview = ref<string>()
 const comparison = ref<Awaited<ReturnType<typeof fetchBakCompare>>>()
 let detailRequest = 0
@@ -31,6 +34,7 @@ watch(() => props.open, open => {
   detailRequest++
   preview.value = undefined
   comparison.value = undefined
+  restoreError.value = ''
   if (open) void list.goto(1)
 }, { immediate: true })
 
@@ -70,8 +74,19 @@ function restore(id: string) {
         message.error(t('confStr.nginxPathInvalid'))
         return
       }
-      await restoreBak(id)
+      restoreError.value = ''
+      let notice: string | undefined
+      try {
+        notice = await restoreBak(id)
+      } catch (error) {
+        if (error instanceof ApiError && error.message) {
+          restoreError.value = error.message
+          return
+        }
+        throw error
+      }
       message.success(t('bakStr.operationSuccess'))
+      if (notice) message.warning(notice)
       emit('restored')
       await list.reload()
     } finally {
@@ -106,6 +121,9 @@ function clear() {
 <template>
   <Modal :open="open" :title="t('bakStr.bakFile')" :width="900" :footer="null" @cancel="emit('close')">
     <Button danger data-action="bak-clear" :disabled="busy" class="clear" @click="clear">{{ t('bakStr.clear') }}</Button>
+    <Alert v-if="restoreError" type="error" closable data-role="bak-restore-error" class="restore-error" @close="restoreError = ''">
+      <template #message><CommandOutput :text="restoreError" /></template>
+    </Alert>
     <Alert v-if="list.loadError.value" type="error" :message="t('commonStr.errorInfo')" show-icon>
       <template #action><Button data-action="bak-reload" @click="list.reload">{{ t('spaStr.reload') }}</Button></template>
     </Alert>
@@ -128,4 +146,5 @@ function clear() {
 <style scoped>
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .clear { margin-bottom: 12px; }
+.restore-error { margin-bottom: 12px; }
 </style>

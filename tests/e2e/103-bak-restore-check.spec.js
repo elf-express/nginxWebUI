@@ -173,3 +173,113 @@ test('restore api empty exe skips and warns', async ({ page }) => {
     fs.rmSync(marker, { force: true });
   }
 });
+
+// ---- Task 2：畫面呈現（Vue BackupDialog 與舊版備份頁）----
+
+async function clearExe(page) {
+  const dir = fs.mkdtempSync(path.join(root, 'dir-'));
+  await setPaths(page, { nginxPath, nginxExe: '', nginxDir: dir });
+  fs.rmSync(dir, { recursive: true });
+}
+
+async function openVueBackups(page) {
+  await page.goto('/adminPage/conf');
+  await page.locator('[data-action="bak-open"]').click();
+}
+
+async function openLegacyBackups(page) {
+  await page.goto('/adminPage/conf?legacy=1');
+  await expect.poll(() => page.evaluate(() => window.cmRight?.getValue())).toBe('A');
+  await page.locator('[onclick="showBak()"]').click();
+  return page.frameLocator('iframe[src*="/adminPage/bak"]');
+}
+
+test('restore ui vue shows skipped warning separately', async ({ page }) => {
+  await clearExe(page);
+  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.operationSuccess']).toBeTruthy();
+  expect(m['bakStr.restoreCheckSkipped']).toBeTruthy();
+  await openVueBackups(page);
+  await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  await expect(page.getByText(m['bakStr.operationSuccess'], { exact: true })).toBeVisible();
+  await expect(page.locator('.ant-message-warning')).toHaveText(m['bakStr.restoreCheckSkipped']);
+  await expect(page.locator('.ant-modal:visible')).toHaveCount(1);
+});
+
+test('restore ui vue lists failed check lines as text', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreCheckFail']).toBeTruthy();
+  await openVueBackups(page);
+  const buttons = page.locator('[data-action="bak-restore"]');
+  await expect(buttons.first()).toBeVisible();
+  const buttonCount = await buttons.count();
+  const before = await counts(page);
+  await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  const box = page.locator('[data-role="bak-restore-error"]');
+  await expect(box).toContainText(m['bakStr.restoreCheckFail']);
+  await expect(box).toContainText('[emerg] <b>bad</b>');
+  const text = await box.evaluate(el => el.innerText);
+  expect(text).not.toContain('<br>');
+  expect(text).not.toContain('&lt;');
+  await expect(box.locator('b')).toHaveCount(0);
+  await expect(buttons).toHaveCount(buttonCount);
+  expect(await counts(page)).toEqual(before);
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+});
+
+test('restore ui legacy iframe reloads outer page', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const frame = await openLegacyBackups(page);
+  page.on('dialog', dialog => dialog.accept());
+  await frame.locator(`[onclick="replace('${id}')"]`).click();
+  const success = await frame.locator('body').evaluate(el => el.ownerDocument.defaultView.bakStr.operationSuccess);
+  await expect(frame.locator('.layui-layer-msg')).toContainText(success);
+  await expect.poll(() => page.evaluate(() => window.cmRight.getValue())).toBe('GOOD');
+});
+
+test('restore ui legacy skipped notice in success message', async ({ page }) => {
+  await clearExe(page);
+  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreCheckSkipped']).toBeTruthy();
+  const frame = await openLegacyBackups(page);
+  page.on('dialog', dialog => dialog.accept());
+  await frame.locator(`[onclick="replace('${id}')"]`).click();
+  await expect(frame.locator('.layui-layer-msg')).toContainText(m['bakStr.operationSuccess']);
+  await expect(frame.locator('.layui-layer-msg')).toContainText(m['bakStr.restoreCheckSkipped']);
+});
+
+test('restore ui legacy failure uses alert', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreCheckFail']).toBeTruthy();
+  const frame = await openLegacyBackups(page);
+  page.on('dialog', dialog => dialog.accept());
+  await frame.locator(`[onclick="replace('${id}')"]`).click();
+  const alert = frame.locator('.layui-layer-dialog:not(.layui-layer-msg)');
+  await expect(alert).toContainText(m['bakStr.restoreCheckFail']);
+  await expect(alert).toContainText('[emerg] <b>bad</b>');
+  await expect(alert.locator('b')).toHaveCount(0);
+  expect(await page.evaluate(() => window.cmRight.getValue())).toBe('A');
+});
+
+test('restore ui standalone legacy page has no js error', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto('/adminPage/bak');
+  await page.locator(`[onclick="replace('${id}')"]`).click();
+  await expect(page.locator('.layui-layer-msg')).toContainText(m['bakStr.operationSuccess']);
+  expect(errors).toEqual([]);
+  await expect.poll(() => fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
+});
