@@ -1,12 +1,25 @@
 package com.cym.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -87,5 +100,120 @@ class ConfSupportFilesTest {
 			assertTrue(Files.exists(real.resolve(name)), name);
 		}
 		assertTrue(Files.isSymbolicLink(link));
+	}
+
+	// ---- 寫到一半失敗不可留下殘檔 ----
+
+	private static byte[] confZipBytes() throws IOException {
+		try (InputStream in = ConfSupportFiles.class.getClassLoader().getResourceAsStream("conf.zip")) {
+			return in.readAllBytes();
+		}
+	}
+
+	private static Map<String, byte[]> expectedContents() throws IOException {
+		Map<String, byte[]> m = new LinkedHashMap<>();
+		try (ZipInputStream z = new ZipInputStream(new ByteArrayInputStream(confZipBytes()))) {
+			ZipEntry e;
+			while ((e = z.getNextEntry()) != null) {
+				m.put(e.getName(), z.readAllBytes());
+			}
+		}
+		return m;
+	}
+
+	/** 壓縮檔位元組讀到 failAt 之後就丟 IOException，模擬磁碟寫到一半、串流中斷 */
+	private static InputStream failingAfter(byte[] zip, int failAt, IOException failure) {
+		return new InputStream() {
+			private int pos;
+
+			@Override
+			public int read() throws IOException {
+				byte[] one = new byte[1];
+				int n = read(one, 0, 1);
+				return n < 0 ? -1 : one[0] & 0xff;
+			}
+
+			@Override
+			public int read(byte[] b, int off, int len) throws IOException {
+				if (pos >= failAt) {
+					throw failure;
+				}
+				if (pos >= zip.length) {
+					return -1;
+				}
+				int n = Math.min(len, Math.min(failAt - pos, zip.length - pos));
+				System.arraycopy(zip, pos, b, off, n);
+				pos += n;
+				return n;
+			}
+		};
+	}
+
+	/** 讓 mime.types 的資料讀到一半（本地檔頭之後約 300 bytes）就中斷 */
+	private static int failPointInsideMimeTypes(byte[] zip) {
+		byte[] name = "mime.types".getBytes(StandardCharsets.US_ASCII);
+		for (int i = 0; i + name.length <= zip.length; i++) {
+			if (Arrays.equals(Arrays.copyOfRange(zip, i, i + name.length), name)) {
+				return i + name.length + 300;
+			}
+		}
+		throw new IllegalStateException("mime.types not in conf.zip");
+	}
+
+	@Test
+	void failureMidWriteRemovesPartialFileAndKeepsEarlierOnes() throws Exception {
+		byte[] zip = confZipBytes();
+		IOException boom = new IOException("simulated disk failure");
+		UncheckedIOException thrown = assertThrows(UncheckedIOException.class,
+				() -> ConfSupportFiles.writeMissing(tmp.toFile(), () -> failingAfter(zip, failPointInsideMimeTypes(zip), boom)));
+		assertSame(boom, thrown.getCause());
+
+		Map<String, byte[]> expected = expectedContents();
+		Path mime = tmp.resolve("mime.types");
+		assertFalse(Files.exists(mime), "寫到一半失敗的檔案必須被刪掉，殘留 "
+				+ (Files.exists(mime) ? Files.size(mime) : 0) + " bytes（完整 " + expected.get("mime.types").length + "）");
+		for (String done : List.of("koi-utf", "koi-win")) {
+			assertArrayEquals(expected.get(done), Files.readAllBytes(tmp.resolve(done)), done + " 在失敗之前已寫完，要保留");
+		}
+
+		// 之後正常呼叫一次要補齊，且內容與壓縮檔內一致
+		List<String> written = ConfSupportFiles.writeMissing(tmp.toFile());
+		assertEquals(6, written.size());
+		assertTrue(written.contains("mime.types"));
+		for (String name : EIGHT) {
+			assertArrayEquals(expected.get(name), Files.readAllBytes(tmp.resolve(name)), name);
+		}
+	}
+
+	@Test
+	void failureKeepsPreExistingFileUntouched() throws Exception {
+		byte[] zip = confZipBytes();
+		Files.writeString(tmp.resolve("mime.types"), "# mine");
+		IOException boom = new IOException("simulated disk failure");
+		UncheckedIOException thrown = assertThrows(UncheckedIOException.class,
+				() -> ConfSupportFiles.writeMissing(tmp.toFile(), () -> failingAfter(zip, failPointInsideMimeTypes(zip), boom)));
+		assertSame(boom, thrown.getCause());
+		assertEquals("# mine", Files.readString(tmp.resolve("mime.types")));
+	}
+
+	@Test
+	void failureWhileWritingNextToPreExistingFileKeepsItAndRemovesOnlyPartial() throws Exception {
+		// mime.types 已存在（跳過），失敗發生在它之後的 scgi_params 寫到一半
+		byte[] zip = confZipBytes();
+		Files.writeString(tmp.resolve("mime.types"), "# mine");
+		byte[] name = "scgi_params".getBytes(StandardCharsets.US_ASCII);
+		int failAt = -1;
+		for (int i = 0; i + name.length <= zip.length && failAt < 0; i++) {
+			if (Arrays.equals(Arrays.copyOfRange(zip, i, i + name.length), name)) {
+				failAt = i + name.length + 100;
+			}
+		}
+		int at = failAt;
+		IOException boom = new IOException("simulated disk failure");
+		UncheckedIOException thrown = assertThrows(UncheckedIOException.class,
+				() -> ConfSupportFiles.writeMissing(tmp.toFile(), () -> failingAfter(zip, at, boom)));
+		assertSame(boom, thrown.getCause());
+		assertEquals("# mine", Files.readString(tmp.resolve("mime.types")));
+		assertFalse(Files.exists(tmp.resolve("scgi_params")), "scgi_params 寫到一半失敗，不可留下殘檔");
 	}
 }

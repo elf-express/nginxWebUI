@@ -23,13 +23,23 @@ public final class ConfSupportFiles {
 
 	/** 補齊 targetDir 缺少的周邊檔，回傳這次寫出的檔名（照壓縮檔內的順序）。 */
 	public static List<String> writeMissing(File targetDir) {
+		return writeMissing(targetDir, () -> ConfSupportFiles.class.getClassLoader().getResourceAsStream("conf.zip"));
+	}
+
+	/** 開啟壓縮檔串流的來源；回傳 null 代表找不到。測試用來注入會中途失敗的串流。 */
+	@FunctionalInterface
+	interface ZipSource {
+		InputStream open() throws IOException;
+	}
+
+	static List<String> writeMissing(File targetDir, ZipSource source) {
 		List<String> written = new ArrayList<>();
 		try {
 			// 較舊的 Java 17 對「指向既有目錄的符號連結」呼叫 createDirectories 會丟 FileAlreadyExistsException，先判斷（會跟隨連結）
 			if (!Files.isDirectory(targetDir.toPath())) {
 				Files.createDirectories(targetDir.toPath());
 			}
-			try (InputStream in = ConfSupportFiles.class.getClassLoader().getResourceAsStream("conf.zip")) {
+			try (InputStream in = source.open()) {
 				if (in == null) {
 					throw new IOException("conf.zip not found on classpath");
 				}
@@ -48,7 +58,15 @@ public final class ConfSupportFiles {
 						Files.copy(zip, target);
 						written.add(name);
 					} catch (FileAlreadyExistsException e) {
-						// 同時被別處建立，當成已存在
+						// 同時被別處建立，當成已存在（不是我們建的，不可刪）
+					} catch (IOException | RuntimeException e) {
+						// 寫到一半失敗（例如磁碟滿）：刪掉這次建立的殘檔，否則下次因為「已存在」永遠不再補寫
+						try {
+							Files.deleteIfExists(target);
+						} catch (IOException deleteFailure) {
+							e.addSuppressed(deleteFailure);
+						}
+						throw e;
 					}
 				}
 			}
