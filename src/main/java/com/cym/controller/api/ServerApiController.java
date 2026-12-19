@@ -107,6 +107,9 @@ public class ServerApiController extends BaseController {
 				&& StrUtil.isNotEmpty(server.getRewriteListen()) && !ListenPortRule.isValid(server.getRewriteListen())) {
 			return renderError(m.get("serverStr.listenInvalid"));
 		}
+		if (StrUtil.isNotEmpty(server.getListen()) && ListenPortRule.countPorts(server.getListen()) > ListenPortRule.MAX_PORTS) {
+			return renderError(m.get("serverStr.listenTooMany"));
+		}
 
 		// E-628：只檢查這次送來的欄位（沒送的是 null）；轉址埠的主機段用合併後的旗標判斷
 		Server merged = new Server();

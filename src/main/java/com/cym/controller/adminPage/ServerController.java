@@ -296,6 +296,9 @@ public class ServerController extends BaseController {
 				&& !ListenPortRule.isValid(server.getRewriteListen())) {
 			return renderError(m.get("serverStr.listenInvalid"));
 		}
+		if (ListenPortRule.countPorts(server.getListen()) > ListenPortRule.MAX_PORTS) {
+			return renderError(m.get("serverStr.listenTooMany"));
+		}
 
 		// E-628：欄位規則在現有檢查之後、指定 seq 與寫入之前
 		String invalidField = ServerInputValidator.firstInvalidServerField(server, ServerInputValidator.rewriteActive(server));

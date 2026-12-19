@@ -1201,23 +1201,7 @@ public class ConfService {
 
 	/** 舊資料只判斷能否產生設定，不套用存檔時較嚴格的規則。 */
 	public boolean listenValid(Server server) {
-		if (server == null || StrUtil.isEmpty(server.getListen())) {
-			return false;
-		}
-		String listen = server.getListen();
-		try {
-			parsePorts(ListenPortRule.portPart(listen), null);
-			if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
-					&& Integer.valueOf(1).equals(server.getRewrite()) && Integer.valueOf(1).equals(server.getIpv6())
-					&& StrUtil.isNotEmpty(server.getRewriteListen())) {
-				if (ListenPortRule.portPart(server.getRewriteListen()).isEmpty()) {
-					return false;
-				}
-			}
-			return true;
-		} catch (RuntimeException e) {
-			return false;
-		}
+		return ListenPortRule.canGenerate(server);
 	}
 
 	public List<Integer> processPort(String listenString) {
@@ -1228,6 +1212,9 @@ public class ConfService {
 
 	/** numbers 為 null 時只解析各端點，列表檢查不展開舊資料中的大範圍。 */
 	private void parsePorts(String listenString, List<Integer> numbers) {
+		if (ListenPortRule.countPorts(listenString) > ListenPortRule.MAX_PORTS) {
+			throw new IllegalArgumentException("listen expands to too many ports");
+		}
 		// 使用逗号分割字符串
 		String[] partsByComma = listenString.split(",");
 

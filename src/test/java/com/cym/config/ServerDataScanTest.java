@@ -106,6 +106,39 @@ class ServerDataScanTest {
 	}
 
 	@Test
+	void listenLineForServerThatCannotGenerate() {
+		put(server("s1", "ok.test", "1-5000"), server("s2", "ok.test", null), server("s3", "ok.test", "8080"));
+		List<Map<String, Object>> before = snapshot(db);
+
+		List<String> lines = ServerDataScan.run(db);
+
+		assertEquals(List.of(
+				"Server data check: server s1 listen cannot be generated; edit it on the Reverse Proxy page",
+				"Server data check: server s2 listen cannot be generated; edit it on the Reverse Proxy page"), lines);
+		assertEquals(before, snapshot(db));
+		assertEquals(0, db.writes);
+	}
+
+	@Test
+	void listenLineCarriesFirstInvalidField() {
+		put(server("s1", "a; b", "1-5000"));
+		List<Map<String, Object>> before = snapshot(db);
+		List<String> out = new ArrayList<>();
+
+		assertEquals(1, ServerDataScan.report(db, capture(out)));
+
+		assertEquals(List.of(
+				"warn: Server data check: server s1 listen cannot be generated, field serverName" + TAIL,
+				"info: Server data check: 1 issue(s)"), out);
+		for (String line : out) {
+			assertFalse(line.contains("a; b"));
+			assertFalse(line.contains("1-5000"));
+		}
+		assertEquals(before, snapshot(db));
+		assertEquals(0, db.writes);
+	}
+
+	@Test
 	void listsInvalidLocationWithServerId() {
 		put(server("s1", "ok.test", "80"), location("L1", "s1", "/", "http://a; x"));
 		List<Map<String, Object>> before = snapshot(db);

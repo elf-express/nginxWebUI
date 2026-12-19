@@ -152,6 +152,19 @@ test.describe('監聽埠存檔規則', () => {
     }
   });
 
+  test('listen port cap', async ({ page }) => {
+    const before = (await saved()).count;
+    const insert = fields => tokenPost('/api/server/insertOrUpdate', { serverName: marker, proxyType: 0, ...fields });
+    for (const listen of ['1-4097', '4097-1', '1-2000,3000-5096', '127.0.0.1:1-4097']) {
+      const tooMany = { success: false, msg: messages['serverStr.listenTooMany'] };
+      expect(await save(page, { listen }), listen).toMatchObject(tooMany);
+      expect(await insert({ listen }), listen).toMatchObject(tooMany);
+    }
+    expect((await saved()).count).toBe(before);
+    expect((await save(page, { listen: '1-4096' })).success).toBe(true);
+    expect((await insert({ listen: '1-4096' })).success).toBe(true);
+  });
+
   test('addOver rewriteListen rules', async ({ page }) => {
     const active = { ssl: 1, rewrite: 1, rewriteListen: 'abc' };
     expect(await save(page, active)).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });

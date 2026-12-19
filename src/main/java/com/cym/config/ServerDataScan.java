@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import com.cym.model.Location;
 import com.cym.model.Server;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.ServerInputValidator;
 
 import cn.hutool.json.JSONUtil;
@@ -32,7 +33,10 @@ final class ServerDataScan {
 		List<String> lines = new ArrayList<>();
 		for (Server server : servers) {
 			String field = ServerInputValidator.firstInvalidServerField(server, ServerInputValidator.rewriteActive(server));
-			if (field != null) {
+			if (!ListenPortRule.canGenerate(server)) {
+				lines.add("Server data check: server " + id(server.getId()) + " listen cannot be generated"
+						+ (field != null ? ", field " + field + TAIL : "; edit it on the Reverse Proxy page"));
+			} else if (field != null) {
 				lines.add("Server data check: server " + id(server.getId()) + " field " + field + TAIL);
 			}
 		}
