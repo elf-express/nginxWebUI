@@ -1,7 +1,7 @@
 const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR, TEST_CAPTCHA } = require('./helpers');
@@ -15,7 +15,7 @@ const dialog = (page, name) => page.locator('.ant-modal:visible').filter({ has: 
 const form = page => dialog(page, 'server-form');
 const field = (page, id) => page.locator('#server-' + id);
 const options = page => page.locator('.ant-select-dropdown:visible .ant-select-item-option-content');
-let cleanup, stem;
+let cleanup, stem, extraFiles;
 
 async function json(response) {
   const result = await response.json();
@@ -46,11 +46,13 @@ function makeCert(name) {
 
 test.beforeEach(async ({ page }) => {
   cleanup = [];
+  extraFiles = [];
   stem = 'e596-' + randomBytes(4).toString('hex');
   await login(page);
 });
 test.afterEach(async ({ page }) => {
   for (const id of cleanup.reverse()) await csrfPost(page, '/adminPage/server/del', { form: { id } });
+  for (const file of extraFiles) rmSync(file, { force: true });
   for (const name of certFiles()) if (name.startsWith(stem)) rmSync(path.join(CERT_DIR, name), { force: true });
 });
 
@@ -89,9 +91,11 @@ test('vue upload installs under home cert', async ({ page }) => {
   const files = makeCert(stem);
   await openVueForm(page, '18941', stem + '.test');
   const inputs = form(page).locator('input[type=file]');
-  for (const [i, file] of files.entries()) await inputs.nth(i).setInputFiles(file);
-  await expect(page.locator('.pem-path')).toHaveText(files[0].name);
-  await expect(page.locator('.key-path')).toHaveText(files[1].name);
+  // 上傳中再選檔會被依設計忽略，所以每個檔都等檔名顯示後才傳下一個
+  for (const [i, file] of files.entries()) {
+    await inputs.nth(i).setInputFiles(file);
+    await expect(page.locator(i === 0 ? '.pem-path' : '.key-path')).toHaveText(file.name);
+  }
 
   const saved = page.waitForResponse('**/adminPage/server/addOver');
   await form(page).locator('.ant-modal-footer .ant-btn-primary').click();
@@ -187,4 +191,22 @@ test('removed upload endpoint returns 404', async ({ page }) => {
   });
   expect(response.status()).toBe(404);
   expect(certFiles().filter(file => file.startsWith(stem))).toEqual([]);
+});
+
+test('export and sync pack omit non-PEM cert content', async ({ page }) => {
+  const nonPem = TEST_DATA_DIR + '/' + stem + '-nonpem.txt';
+  const serverName = stem + '.test';
+  extraFiles.push(nonPem);
+  const serverJson = JSON.stringify({ proxyType: 0, serverName, listen: '18944', enable: true, def: 0, pem: nonPem });
+  await post(page, 'server/addOver', { serverJson, serverParamJson: '[]', locationJson: '[]' });
+  await trackServer(page, '18944');
+  writeFileSync(nonPem, 'root:x:0:0\n');
+
+  const exported = await (await page.request.get('/adminPage/export/dataExport')).text();
+  expect(exported).toContain(serverName);
+  expect(exported).not.toContain('root:x:0:0');
+
+  const synced = await (await csrfPost(page, '/adminPage/remote/getAsycPack', { form: { asycData: 'all' } })).text();
+  expect(synced).toContain(serverName);
+  expect(synced).not.toContain('root:x:0:0');
 });

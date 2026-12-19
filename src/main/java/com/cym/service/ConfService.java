@@ -51,6 +51,7 @@ import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TelnetUtils;
+import com.cym.utils.PemFileCheck;
 import com.cym.utils.ToolUtils;
 import com.cym.utils.RawBlockRenderer;
 import com.cym.utils.NginxBlockCodec;
@@ -1978,6 +1979,23 @@ public class ConfService {
 		}
 	}
 
+	/** 站台憑證檔先過檔案檢查才讀；不合格回 null 並記一行警告（不印路徑與內容） */
+	private String readCertContent(Server server, String field, String path, PemFileCheck.Kind kind) {
+		PemFileCheck.Result result = PemFileCheck.inspect(path, kind);
+		if (result == PemFileCheck.Result.VALID) {
+			try {
+				// 與檢查用同一個解析方式（Paths.get），避免 hutool 改寫路徑後讀到不同的檔
+				return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)), StandardCharsets.UTF_8);
+			} catch (java.io.IOException | RuntimeException e) {
+				result = PemFileCheck.Result.INVALID;
+			}
+		}
+		if (result == PemFileCheck.Result.INVALID) {
+			logger.warn("skip cert content of server {} field {}", server.getId(), field);
+		}
+		return null;
+	}
+
 	public AsycPack getAsycPack(String[] asycData) {
 		AsycPack asycPack = new AsycPack();
 		if (hasStr(asycData, "basic") || hasStr(asycData, "all")) {
@@ -1992,11 +2010,11 @@ public class ConfService {
 			List<Server> serverList = sqlHelper.findAll(Server.class);
 			for (Server server : serverList) {
 				if (StrUtil.isNotEmpty(server.getPem()) && FileUtil.exist(server.getPem())) {
-					server.setPemStr(FileUtil.readString(server.getPem(), StandardCharsets.UTF_8));
+					server.setPemStr(readCertContent(server, "pem", server.getPem(), PemFileCheck.Kind.CERTIFICATE));
 				}
 
 				if (StrUtil.isNotEmpty(server.getKey()) && FileUtil.exist(server.getKey())) {
-					server.setKeyStr(FileUtil.readString(server.getKey(), StandardCharsets.UTF_8));
+					server.setKeyStr(readCertContent(server, "key", server.getKey(), PemFileCheck.Kind.PRIVATE_KEY));
 				}
 			}
 			asycPack.setServerList(serverList);
