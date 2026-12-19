@@ -172,6 +172,16 @@ public class UpstreamApiController extends BaseController {
 			return renderError(m.get("upstreamStr.invalidServerField") + " " + invalid);
 		}
 
+		// E-612：檢查與寫入在同一把鎖內完成（見 StreamUpstreamLock），避免與刪除 upstream 並發時留下孤兒節點
+		synchronized (StreamUpstreamLock.LOCK) {
+			return saveUpstreamServer(upstreamServer);
+		}
+	}
+
+	private JsonResult<?> saveUpstreamServer(UpstreamServer upstreamServer) {
+		if (sqlHelper.findById(upstreamServer.getUpstreamId(), Upstream.class) == null) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " upstreamId");
+		}
 		sqlHelper.insertOrUpdate(upstreamServer);
 		return renderSuccess(upstreamServer);
 	}

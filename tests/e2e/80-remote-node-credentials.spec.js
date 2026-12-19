@@ -158,6 +158,20 @@ test('vue add node still works end to end', async ({ page }) => {
     expect((await image).status()).toBe(200);
     const id = latestCodeId(stub);
     await page.locator('#remote-code').fill(TEST_CAPTCHA);
+    const modal = page.locator('.ant-modal:has([data-dialog="remote-captcha"])');
+    await expect(modal).toBeVisible();
+    await expect(modal).not.toHaveClass(/ant-zoom-(?:enter|appear)/);
+    await expect.poll(() => modal.evaluate(async el => {
+      const frame = async () => {
+        await new Promise(requestAnimationFrame);
+        if (el.getAnimations({ subtree: true }).some(a => a.playState !== 'finished')) return null;
+        const r = el.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+      };
+      const first = await frame();
+      const second = await frame();
+      return !!first && !!second && first.every((value, index) => value === second[index]);
+    })).toBe(true);
     await submit('remote-captcha').click();
     await expect(page.locator('#app')).toContainText(stub.host + ':' + stub.port);
     expectForwardedId(stub, id);

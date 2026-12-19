@@ -113,6 +113,30 @@ class WwwApiControllerRejectTest {
 	private String seedWww() {
 		Www www = new Www();
 		www.setDir(tmp.resolve("site").toString());
-		return sql.insertOrUpdate(www);
+		www.setDescr("old-descr");
+		sql.insertOrUpdate(www);
+		return www.getId();
+	}
+
+	@Test
+	void editDescrUnknownIdReturnsErrorAndDoesNotInsert() {
+		JsonResult<?> result = controller.editDescr("no-such-www", "ghost-description");
+
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), result.getMsg());
+		assertEquals(0L, sql.findAllCount(Www.class));
+	}
+
+	@Test
+	void editDescrExistingIdStillUpdatesDescr() {
+		String id = seedWww();
+
+		JsonResult<?> result = controller.editDescr(id, "new-descr");
+
+		assertTrue(result.isSuccess());
+		Www saved = sql.findById(id, Www.class);
+		assertEquals("new-descr", saved.getDescr());
+		assertEquals(tmp.resolve("site").toString(), saved.getDir());
+		assertEquals(1L, sql.findAllCount(Www.class));
 	}
 }

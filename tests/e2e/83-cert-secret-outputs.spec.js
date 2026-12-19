@@ -378,10 +378,13 @@ test.describe('legacy cert pages masking', () => {
         await captureMsgs(page);
         const bodies = await captureAddOver(page);
         await openEdit(page, uiCertId, isProtection);
+        const reloaded = page.waitForEvent('load');
+        reloaded.catch(() => {});
         await submit(page, isProtection);
         await expect.poll(() => bodies.length).toBeGreaterThan(0);
         const body = JSON.parse(bodies[bodies.length - 1]);
         expect(body.success, JSON.stringify(body)).toBe(true);
+        await reloaded;
         expect(await msgs(page)).not.toContain(uiMessages['commonStr.IncompleteEntry']);
       }
       const stored = await exportedCert(uiCertId);
