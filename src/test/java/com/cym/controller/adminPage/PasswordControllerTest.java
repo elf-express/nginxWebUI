@@ -3,6 +3,7 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -322,6 +323,20 @@ class PasswordControllerTest {
 		assertTrue(Files.exists(keep));
 		assertNull(sql.findById(a.getId(), Password.class));
 		assertNull(sql.findById(b.getId(), Password.class));
+	}
+
+	@Test
+	void delUnknownIdDoesNotThrow() {
+		JsonResult<?> result = controller.del("no-such-password");
+
+		assertTrue(result.isSuccess());
+	}
+
+	@Test
+	void editUnknownIdDoesNotThrow() {
+		JsonResult<?> result = api.insertOrUpdate(form("no-such-password", "users"));
+
+		assertNotNull(result);
 	}
 
 	@Test

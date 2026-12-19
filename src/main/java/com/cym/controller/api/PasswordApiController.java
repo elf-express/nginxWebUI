@@ -53,6 +53,9 @@ public class PasswordApiController extends BaseController {
 	@Mapping("del")
 	public JsonResult<?> del(String id) {
 		Password password = sqlHelper.findById(id, Password.class);
+		if (password == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		sqlHelper.deleteById(id, Password.class);
 		passwordController.deleteStoredFile(password);
 
