@@ -2,6 +2,7 @@ package com.cym.controller.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -63,5 +64,35 @@ class WwwApiControllerRejectTest {
 		assertEquals("zip", Files.readString(file));
 		assertFalse(Files.exists(target));
 		assertEquals(0L, sql.findAllCount(Www.class));
+	}
+
+	private String seedWww() {
+		Www www = new Www();
+		www.setDir(tmp.resolve("site").toString());
+		www.setDescr("old-descr");
+		sql.insertOrUpdate(www);
+		return www.getId();
+	}
+
+	@Test
+	void editDescrUnknownIdReturnsErrorAndDoesNotInsert() {
+		JsonResult<?> result = controller.editDescr("no-such-www", "ghost-description");
+
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), result.getMsg());
+		assertEquals(0L, sql.findAllCount(Www.class));
+	}
+
+	@Test
+	void editDescrExistingIdStillUpdatesDescr() {
+		String id = seedWww();
+
+		JsonResult<?> result = controller.editDescr(id, "new-descr");
+
+		assertTrue(result.isSuccess());
+		Www saved = sql.findById(id, Www.class);
+		assertEquals("new-descr", saved.getDescr());
+		assertEquals(tmp.resolve("site").toString(), saved.getDir());
+		assertEquals(1L, sql.findAllCount(Www.class));
 	}
 }
