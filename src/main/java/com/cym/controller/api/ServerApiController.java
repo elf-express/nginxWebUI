@@ -10,6 +10,7 @@ import org.noear.solon.annotation.Param;
 import com.cym.model.Location;
 import com.cym.model.Server;
 import com.cym.service.ParamService;
+import com.cym.service.ServerCertFiles;
 import com.cym.service.ServerService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
@@ -33,6 +34,8 @@ public class ServerApiController extends BaseController {
 	ServerService serverService;
 	@Inject
 	ParamService paramService;
+	@Inject
+	ServerCertFiles serverCertFiles;
 
 	/**
 	 * 获取server分页列表
@@ -125,6 +128,14 @@ public class ServerApiController extends BaseController {
 		}
 		if (server.getDescr() != null) {
 			server.setDescr(UpstreamInputValidator.normalizeDescr(server.getDescr()));
+		}
+
+		// E-630：API 不接受上傳代號，只檢查指向既有檔案的 pem／key
+		if (StrUtil.isNotEmpty(server.getPem()) || StrUtil.isNotEmpty(server.getKey())) {
+			ServerCertFiles.Plan certPlan = serverCertFiles.check(server.getPem(), server.getKey(), existing, false);
+			if (certPlan.errorKey() != null) {
+				return renderError(certPlan.message(m));
+			}
 		}
 
 		if (StrUtil.isEmpty(server.getId())) {

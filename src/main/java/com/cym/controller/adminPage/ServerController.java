@@ -29,6 +29,7 @@ import com.cym.model.Upstream;
 import com.cym.model.Www;
 import com.cym.service.ConfService;
 import com.cym.service.ParamService;
+import com.cym.service.ServerCertFiles;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
@@ -54,6 +55,8 @@ public class ServerController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	ServerService serverService;
+	@Inject
+	ServerCertFiles serverCertFiles;
 	@Inject
 	UpstreamService upstreamService;
 	@Inject
@@ -318,14 +321,42 @@ public class ServerController extends BaseController {
 			server.setDescr(UpstreamInputValidator.normalizeDescr(server.getDescr()));
 		}
 
-		if (StrUtil.isEmpty(server.getId())) {
-			server.setSeq(SnowFlakeUtils.getId());
+		// E-630：pem／key 為上傳代號時安裝到 <home>/cert/；兩欄都空白就完全不碰 serverCertFiles
+		ServerCertFiles.Plan certPlan = null;
+		if (StrUtil.isNotEmpty(server.getPem()) || StrUtil.isNotEmpty(server.getKey())) {
+			Server existing = StrUtil.isEmpty(server.getId()) ? null : sqlHelper.findById(server.getId(), Server.class);
+			certPlan = serverCertFiles.check(server.getPem(), server.getKey(), existing, true);
+			if (certPlan.errorKey() != null) {
+				return renderError(certPlan.message(m));
+			}
+			try {
+				serverCertFiles.install(certPlan);
+			} catch (IOException e) {
+				return renderError(m.get("certStr.uploadInvalid"));
+			}
+			server.setPem(certPlan.pem());
+			server.setKey(certPlan.key());
 		}
 
-		if (server.getProxyType() == 0) {
-			serverService.addOver(server, serverParamJson, locations);
-		} else {
-			serverService.addOverTcp(server, serverParamJson);
+		boolean saved = false;
+		try {
+			if (StrUtil.isEmpty(server.getId())) {
+				server.setSeq(SnowFlakeUtils.getId());
+			}
+			if (server.getProxyType() == 0) {
+				serverService.addOver(server, serverParamJson, locations);
+			} else {
+				serverService.addOverTcp(server, serverParamJson);
+			}
+			saved = true;
+		} finally {
+			if (certPlan != null) {
+				if (saved) {
+					serverCertFiles.commit(certPlan);
+				} else {
+					serverCertFiles.rollback(certPlan);
+				}
+			}
 		}
 
 		return renderSuccess();
