@@ -13,7 +13,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -32,6 +31,7 @@ import java.util.regex.Pattern;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.DownloadedFile;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
@@ -618,72 +618,78 @@ public class CertController extends BaseController {
 		return null;
 	}
 
-	private String[] getEnv(Cert cert) {
+	String[] getEnv(Cert cert) {
 		List<String> list = new ArrayList<>();
 		list.add("HOME=" + homeConfig.home); // 指定acme证书存放目录
 
 		if (cert.getType() == 0) {
 			if ("ali".equals(cert.getDnsType())) {
-				list.add("Ali_Key=" + cert.getAliKey());
-				list.add("Ali_Secret=" + cert.getAliSecret());
+				putEnv(list, "Ali_Key", cert.getAliKey());
+				putEnv(list, "Ali_Secret", cert.getAliSecret());
 			}
 			if ("dp".equals(cert.getDnsType())) {
-				list.add("DP_Id=" + cert.getDpId());
-				list.add("DP_Key=" + cert.getDpKey());
+				putEnv(list, "DP_Id", cert.getDpId());
+				putEnv(list, "DP_Key", cert.getDpKey());
 			}
 			if ("tencent".equals(cert.getDnsType())) {
-				list.add("Tencent_SecretId=" + cert.getTencentSecretId());
-				list.add("Tencent_SecretKey=" + cert.getTencentSecretKey());
+				putEnv(list, "Tencent_SecretId", cert.getTencentSecretId());
+				putEnv(list, "Tencent_SecretKey", cert.getTencentSecretKey());
 			}
 			if ("aws".equals(cert.getDnsType())) {
-				list.add("AWS_ACCESS_KEY_ID=" + cert.getAwsAccessKeyId());
-				list.add("AWS_SECRET_ACCESS_KEY=" + cert.getAwsSecretAccessKey());
+				putEnv(list, "AWS_ACCESS_KEY_ID", cert.getAwsAccessKeyId());
+				putEnv(list, "AWS_SECRET_ACCESS_KEY", cert.getAwsSecretAccessKey());
 			}
 			if ("ipv64".equals(cert.getDnsType())) {
-				list.add("IPv64_Token=" + cert.getIpv64Token());
+				putEnv(list, "IPv64_Token", cert.getIpv64Token());
 			}
 			if ("cf".equals(cert.getDnsType())) {
-				list.add("CF_Email=" + cert.getCfEmail());
-				list.add("CF_Key=" + cert.getCfKey());
+				putEnv(list, "CF_Email", cert.getCfEmail());
+				putEnv(list, "CF_Key", cert.getCfKey());
 			}
 			if ("cfToken".equals(cert.getDnsType())) {
-				list.add("CF_Token=" + cert.getCfToken());
+				putEnv(list, "CF_Token", cert.getCfToken());
 				if (StrUtil.isNotEmpty(cert.getCfAccountId())) {
-					list.add("CF_Account_ID=" + cert.getCfAccountId());
+					putEnv(list, "CF_Account_ID", cert.getCfAccountId());
 				}
 				if (StrUtil.isNotEmpty(cert.getCfZoneId())) {
-					list.add("CF_Zone_ID=" + cert.getCfZoneId());
+					putEnv(list, "CF_Zone_ID", cert.getCfZoneId());
 				}
 			}
 			if ("gd".equals(cert.getDnsType())) {
-				list.add("GD_Key=" + cert.getGdKey());
-				list.add("GD_Secret=" + cert.getGdSecret());
+				putEnv(list, "GD_Key", cert.getGdKey());
+				putEnv(list, "GD_Secret", cert.getGdSecret());
 			}
 			if ("hw".equals(cert.getDnsType())) {
-				list.add("HUAWEICLOUD_Username=" + cert.getHwUsername());
-				list.add("HUAWEICLOUD_Password=" + cert.getHwPassword());
-				list.add("HUAWEICLOUD_DomainName=" + cert.getHwDomainName());
+				putEnv(list, "HUAWEICLOUD_Username", cert.getHwUsername());
+				putEnv(list, "HUAWEICLOUD_Password", cert.getHwPassword());
+				putEnv(list, "HUAWEICLOUD_DomainName", cert.getHwDomainName());
 			}
 		} else if (cert.getType() == 2) {
 			list.add("ACMEDNS_BASE_URL=" + acmeDnsAuth);
-			list.add("ACMEDNS_USERNAME=" + settingService.get("username"));
-			list.add("ACMEDNS_PASSWORD=" + settingService.get("password"));
-			list.add("ACMEDNS_SUBDOMAIN=" + settingService.get("subdomain"));
+			putEnv(list, "ACMEDNS_USERNAME", settingService.get("username"));
+			putEnv(list, "ACMEDNS_PASSWORD", settingService.get("password"));
+			putEnv(list, "ACMEDNS_SUBDOMAIN", settingService.get("subdomain"));
 		}
 
 		return list.toArray(new String[] {});
 	}
 
+	/** 沒有值就不放，免得 acme.sh 拿到字串 null；空字串照舊放入。 */
+	private static void putEnv(List<String> env, String name, String value) {
+		if (value != null) {
+			env.add(name + "=" + value);
+		}
+	}
+
 	@Mapping("getTxtValue")
 	public JsonResult getTxtValue(String id) {
 		Cert cert = sqlHelper.findById(id, Cert.class);
+		if (cert == null) return renderError(m.get("commonStr.errorInfo"));
 
 		if (StrUtil.isEmpty(settingService.get("fulldomain"))) {
 			// 从acme-dns服务器获取TXT
 			try {
-
-				Map<String, Object> paramMap = new HashMap<>();
-				String rs = HttpUtil.post(acmeDnsAuth + "/register", paramMap);
+				String rs = postAcmeDnsRegister(acmeDnsAuth + "/register");
 
 				JSONObject jsonObject = JSONUtil.parseObj(rs);
 				settingService.set("username", jsonObject.getStr("username"));
@@ -709,6 +715,11 @@ public class CertController extends BaseController {
 
 	}
 
+	/** 向 ACME-DNS 註冊帳號；獨立出來供單元測試覆寫，測試不連外。 */
+	String postAcmeDnsRegister(String url) {
+		return HttpUtil.post(url, new HashMap<>());
+	}
+
 	private static String buildDomain(String domain) {
 		domain = domain.replace("*", "");
 		if (domain.startsWith(".")) {
@@ -721,24 +732,34 @@ public class CertController extends BaseController {
 	@Mapping("download")
 	public DownloadedFile download(String id) throws IOException {
 		Cert cert = sqlHelper.findById(id, Cert.class);
-		if (StrUtil.isNotEmpty(cert.getPem()) && StrUtil.isNotEmpty(cert.getKey())) {
-			String dir = homeConfig.home + "/temp/cert";
-			FileUtil.del(dir);
-			FileUtil.del(dir + ".zip");
-			FileUtil.mkdir(dir);
-
-			File pem = new File(cert.getPem());
-			File key = new File(cert.getKey());
-			FileUtil.copy(pem, new File(dir + "/" + pem.getName()), true);
-			FileUtil.copy(key, new File(dir + "/" + key.getName()), true);
-
-			ZipUtil.zip(dir);
-			FileUtil.del(dir);
-
-			DownloadedFile downloadedFile = new DownloadedFile("application/octet-stream", Files.newInputStream(Paths.get(dir + ".zip")), "cert.zip");
-			return downloadedFile;
+		if (cert == null || !isPemCertificate(cert.getPem()) || !isPemPrivateKey(cert.getKey())) {
+			return downloadNotFound();
 		}
 
+		// 每次用自己的暫存目錄，同時下載才不會互相覆蓋；內容讀進記憶體後就刪掉。
+		Path parent = Files.createDirectories(Path.of(homeConfig.home, "temp"));
+		Path dir = Files.createTempDirectory(parent, "cert-");
+		Path zip = parent.resolve(dir.getFileName() + ".zip");
+		try {
+			for (String file : List.of(cert.getPem(), cert.getKey())) {
+				Path source = Path.of(file);
+				Files.copy(source, dir.resolve(source.getFileName()));
+			}
+			ZipUtil.zip(dir.toString(), zip.toString());
+			byte[] content = Files.readAllBytes(zip);
+			return new DownloadedFile("application/octet-stream", new ByteArrayInputStream(content), "cert.zip");
+		} catch (IOException | RuntimeException e) {
+			logger.warn("cannot pack certificate files: {}", e.getClass().getSimpleName());
+			return downloadNotFound();
+		} finally {
+			FileUtil.del(dir.toFile());
+			FileUtil.del(zip.toFile());
+		}
+	}
+
+	private static DownloadedFile downloadNotFound() {
+		Context context = Context.current();
+		if (context != null) context.status(404);
 		return null;
 	}
 }

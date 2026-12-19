@@ -266,7 +266,10 @@ public class AppFilter implements Filter {
 			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
 			"/api/denyallow/del", "/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
 			"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
-			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable");
+			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
+			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
+			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
+			"/api/cert/gettxtvalue", "/api/cert/download");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));

@@ -47,4 +47,15 @@ class CertPemI18nKeysTest {
 		assertTrue(english.contains("PEM") && english.contains("1 MiB"), english);
 		assertTrue(english.chars().allMatch(c -> c < 128), english);
 	}
+
+	/** 網域提示的例子是 domain.com；簡中原本寫成 domain.con */
+	@Test
+	void supportTypoFixed() throws IOException {
+		for (String file : List.of("messages.properties", "messages_zh_TW.properties", "messages_en_US.properties")) {
+			String value = value(file, "certStr.support");
+			assertNotNull(value, file);
+			assertFalse(value.contains("domain.con"), file + ": " + value);
+		}
+		assertTrue(value("messages.properties", "certStr.support").contains("*.domain.com"));
+	}
 }
