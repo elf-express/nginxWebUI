@@ -159,3 +159,16 @@ export interface SuggestResult {
   capped: boolean
   max: number
 }
+
+/** 憑證的 17 個機密欄位：伺服器只回是否已設定（CertRow 的 `<欄位>Set`），不回原值 */
+export type SecretField =
+  | 'aliKey' | 'aliSecret' | 'dpId' | 'dpKey' | 'tencentSecretId' | 'tencentSecretKey' | 'cfEmail' | 'cfKey' | 'cfToken'
+  | 'gdKey' | 'gdSecret' | 'hwUsername' | 'hwPassword' | 'hwDomainName' | 'awsAccessKeyId' | 'awsSecretAccessKey' | 'ipv64Token'
+
+export type DnsType = 'ali' | 'dp' | 'tencent' | 'cf' | 'cfToken' | 'gd' | 'hw' | 'aws' | 'ipv64'
+
+export interface CertTxtRecord {
+  domain: string
+  type: string
+  value: string
+}

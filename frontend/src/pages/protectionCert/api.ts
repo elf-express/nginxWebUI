@@ -1,7 +1,8 @@
-import { get, post, type Params } from '../../shared/http'
+import { download } from '../../shared/download'
+import { fileForm, get, post, upload, type Params } from '../../shared/http'
 import type {
-  AsBlockIntentRow, AsMetaRow, AsnProfile, AsnProfileInfo, AsnRuleRow, AsnSyncStatus, CertRow, Continent, DenyAllowDetail, DenyAllowForm,
-  GeoipDbInfo, GeoRule, Page, PageData, SuggestResult,
+  AsBlockIntentRow, AsMetaRow, AsnProfile, AsnProfileInfo, AsnRuleRow, AsnSyncStatus, CertRow, CertTxtRecord, Continent, DenyAllowDetail,
+  DenyAllowForm, GeoipDbInfo, GeoRule, Page, PageData, SuggestResult,
 } from './types'
 
 const base = '/adminPage/protectionCert'
@@ -125,4 +126,41 @@ export function setAsnRuleEnable(id: string, enable: boolean): Promise<void> {
 
 export function deleteAsnRules(ids: string[]): Promise<void> {
   return post(`${asnBase}/del`, { id: ids.join(',') })
+}
+
+const certBase = '/adminPage/cert'
+
+/** 找不到時後端回 success:true 而沒有 obj，這裡回 null */
+export async function fetchCertDetail(id: string): Promise<CertRow | null> {
+  return (await get<CertRow | null | undefined>(`${certBase}/detail`, { id })) ?? null
+}
+
+export function saveCert(params: Params): Promise<CertRow> {
+  return post(`${certBase}/addOver`, params)
+}
+
+export function deleteCerts(ids: string[]): Promise<void> {
+  return post(`${certBase}/del`, { id: ids.join(',') })
+}
+
+export function setCertAutoRenew(id: string, autoRenew: 0 | 1): Promise<void> {
+  return post(`${certBase}/setAutoRenew`, { id, autoRenew })
+}
+
+/** 同步等 acme.sh 跑完，最長約 180 秒，前端不設逾時 */
+export function applyCert(id: string, type: 'issue' | 'renew'): Promise<void> {
+  return post(`${certBase}/apply`, { id, type })
+}
+
+export function fetchCertTxtValue(id: string): Promise<CertTxtRecord[]> {
+  return post(`${certBase}/getTxtValue`, { id })
+}
+
+/** 回傳暫存票證路徑，存檔時當成 pem 或 key 送出 */
+export function uploadCertFile(file: File): Promise<string> {
+  return upload('/adminPage/main/upload', fileForm(file))
+}
+
+export function downloadCert(id: string): void {
+  download(`${certBase}/download`, { id })
 }

@@ -1,13 +1,16 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { get, post } from '../../shared/http'
+import { download } from '../../shared/download'
+import { get, post, upload } from '../../shared/http'
 import {
-  addAsnIntent, deleteAsnRules, deleteDenyAllow, downloadCloudflare, downloadGeoip, fetchAsnCatalog, fetchAsnIntents, fetchAsnProfile,
-  fetchAsnRules, fetchAsnSyncStatus, fetchCertPage, fetchCountries, fetchDenyAllowDetail, fetchGeoipVersions, fetchGeoRule, fetchPageData,
-  fetchRole, hasGeoIp2, pushAsnIntent, revokeAsnIntent, saveAsnRule, saveDenyAllow, saveGeoRule, setAsnProfile, setAsnRuleEnable,
-  startAsnSync, suggestAsnCandidates,
+  addAsnIntent, applyCert, deleteAsnRules, deleteCerts, deleteDenyAllow, downloadCert, downloadCloudflare, downloadGeoip, fetchAsnCatalog,
+  fetchAsnIntents, fetchAsnProfile, fetchAsnRules, fetchAsnSyncStatus, fetchCertDetail, fetchCertPage, fetchCertTxtValue, fetchCountries,
+  fetchDenyAllowDetail, fetchGeoipVersions, fetchGeoRule, fetchPageData, fetchRole, hasGeoIp2, pushAsnIntent, revokeAsnIntent, saveAsnRule,
+  saveCert, saveDenyAllow, saveGeoRule, setAsnProfile, setAsnRuleEnable, setCertAutoRenew, startAsnSync, suggestAsnCandidates,
+  uploadCertFile,
 } from './api'
 
-vi.mock('../../shared/http', () => ({ get: vi.fn(), post: vi.fn() }))
+vi.mock('../../shared/http', async (original) => ({ ...await original<object>(), get: vi.fn(), post: vi.fn(), upload: vi.fn() }))
+vi.mock('../../shared/download', () => ({ download: vi.fn() }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -149,4 +152,33 @@ it('asn actions post ids and category', async () => {
   expect(post).toHaveBeenLastCalledWith('/adminPage/asn/suggestCandidates', { category: 'hosting' })
   await deleteAsnRules(['1', '2'])
   expect(post).toHaveBeenLastCalledWith('/adminPage/asn/del', { id: '1,2' })
+})
+
+it('cert endpoints params', async () => {
+  vi.mocked(get).mockResolvedValueOnce({ id: 'c1' })
+  expect(await fetchCertDetail('c1')).toEqual({ id: 'c1' })
+  expect(get).toHaveBeenLastCalledWith('/adminPage/cert/detail', { id: 'c1' })
+  // 找不到時後端回 success:true 而沒有 obj
+  expect(await fetchCertDetail('gone')).toBeNull()
+  vi.mocked(post).mockResolvedValueOnce({ id: 'c2' })
+  expect(await saveCert({ id: '', domain: 'a.com' })).toEqual({ id: 'c2' })
+  expect(post).toHaveBeenLastCalledWith('/adminPage/cert/addOver', { id: '', domain: 'a.com' })
+  await deleteCerts(['a', 'b'])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/cert/del', { id: 'a,b' })
+  await setCertAutoRenew('c1', 0)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/cert/setAutoRenew', { id: 'c1', autoRenew: 0 })
+  for (const type of ['issue', 'renew'] as const) {
+    await applyCert('c1', type)
+    expect(post).toHaveBeenLastCalledWith('/adminPage/cert/apply', { id: 'c1', type })
+  }
+  vi.mocked(post).mockResolvedValueOnce([{ domain: 'd', type: 'CNAME', value: 'v' }])
+  expect(await fetchCertTxtValue('c1')).toEqual([{ domain: 'd', type: 'CNAME', value: 'v' }])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/cert/getTxtValue', { id: 'c1' })
+  const file = new File(['x'], 'a.pem')
+  vi.mocked(upload).mockResolvedValueOnce('/tmp/u/a.pem')
+  expect(await uploadCertFile(file)).toBe('/tmp/u/a.pem')
+  expect(upload).toHaveBeenCalledExactlyOnceWith('/adminPage/main/upload', expect.any(FormData))
+  expect((vi.mocked(upload).mock.calls[0][1].get('file') as File).name).toBe('a.pem')
+  downloadCert('c1')
+  expect(download).toHaveBeenCalledExactlyOnceWith('/adminPage/cert/download', { id: 'c1' })
 })
