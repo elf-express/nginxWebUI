@@ -2,11 +2,9 @@ package com.cym.utils;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.cym.config.ViewConfig;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
@@ -24,14 +22,8 @@ class MessageUtilsLangTest {
 		messages = TestMessages.load();
 	}
 
-	@AfterEach
-	void clearLang() {
-		ViewConfig.lang = null;
-	}
-
 	/** 每次都用新的 SettingService 與資料庫，語言只來自這裡寫入的值。 */
 	private String messageFor(String lang) {
-		ViewConfig.lang = null;
 		SettingService settings = new SettingService();
 		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
 		settings.set("lang", lang);
