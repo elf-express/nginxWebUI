@@ -1,7 +1,7 @@
 /**
  * E-616 / E-553：「防護與憑證」的黑名單、白名單、ASN。
  * 這裡先放後端端點的情境：名單類型與錯誤回應、來源 URL 檢查、API 衝突回傳、名單與 ASN 寫入限超管、
- * ASN 意圖與舊版規則的檢查；以及舊頁（?legacy=1 與 /adminPage/denyAllow）的跳脫；最後是 ?spa=1 三個 Vue 分頁的情境。
+ * ASN 意圖與舊版規則的檢查；以及舊頁（?legacy=1 與 /adminPage/denyAllow）的跳脫；最後是預設網址的三個 Vue 分頁的情境。
  * fixture 前綴 e616-；來源 URL 一律用 spec 內的 node:http 假伺服器（127.0.0.1）。
  */
 const http = require('node:http');
@@ -627,9 +627,9 @@ test('legacy asn rule ids escaped', async ({ browser }) => {
   }));
 });
 
-// ==================== E-616 Task 5：?spa=1 的黑名單、白名單、ASN 分頁 ====================
+// ==================== E-616 Task 5：預設網址的黑名單、白名單、ASN 分頁 ====================
 
-const P = '/adminPage/protectionCert?spa=1';
+const P = '/adminPage/protectionCert';
 const LEGACY = '/adminPage/protectionCert?legacy=1';
 const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
 const SHOT_DIR = path.join(__dirname, 'screenshots');
@@ -1722,7 +1722,7 @@ test('stays on tab after operations', async ({ browser }) => {
     await expect(tabs(page)).toHaveCount(6);
     const staysOn = async (key, titleKey) => {
       await expect(page.locator('#app .ant-tabs-tab-active')).toHaveText(msgs[titleKey]);
-      await expect(page).toHaveURL(new RegExp(`\\?spa=1#${key}$`));
+      await expect(page).toHaveURL(new RegExp(`/adminPage/protectionCert#${key}$`));
       expect(loads.count).toBe(1);
     };
     for (const [key, titleKey, ip] of [['deny', 'denyAllowStr.blackTab', '198.51.100.40'], ['allow', 'denyAllowStr.whiteTab', '198.51.100.41']]) {

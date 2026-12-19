@@ -395,10 +395,10 @@ test.describe('legacy pages literal', () => {
   });
 });
 
-// ==================== ?spa=1 的憑證分頁 ====================
+// ==================== 預設網址的憑證分頁 ====================
 // 申請、續簽、DNS 記錄與上傳失敗都用 page.route 造回應，不連外。
 
-const P = '/adminPage/protectionCert?spa=1#cert';
+const P = '/adminPage/protectionCert#cert';
 /** 本節建的憑證網域都用這個開頭，結束時依它清除 */
 const VUE = 'e553-vue-';
 const SHOT_DIR = path.join(__dirname, 'screenshots');
@@ -682,7 +682,7 @@ test.describe('cert tab', () => {
     await shot(page, 'download-404');
     expect(loads).toBe(0);
     expect(context.pages()).toHaveLength(1);
-    await expect(page).toHaveURL(/\?spa=1#cert$/);
+    await expect(page).toHaveURL(/\/adminPage\/protectionCert#cert$/);
     // 分頁仍可操作
     await search(page, domain);
     await expect(row(page, domain)).toBeVisible();
@@ -715,7 +715,7 @@ test.describe('cert tab', () => {
     await search(page, domains[2]);
     await expect(shown).toHaveText([`${domains[2]}(RSA)`]);
     await expect(tab(page).locator('.ant-pagination-item-active')).toHaveText('1');
-    await expect(page).toHaveURL(/\?spa=1#cert$/);
+    await expect(page).toHaveURL(/\/adminPage\/protectionCert#cert$/);
     await search(page, `${VUE}nothing`);
     await expect(shown).toHaveCount(0);
     await expect(tab(page).locator('.ant-table-placeholder')).toHaveText(messages['commonStr.noData']);
@@ -1095,7 +1095,7 @@ test.describe('cert tab', () => {
       await expect(modal).toHaveCount(0);
       await expect.poll(() => reads.length).toBe(before + 1);
       await expect(button).toBeEnabled();
-      await expect(page).toHaveURL(/\?spa=1#cert$/);
+      await expect(page).toHaveURL(/\/adminPage\/protectionCert#cert$/);
     }
 
     answer = { success: false, msg: '<b>fail</b>' };
@@ -1166,7 +1166,7 @@ test.describe('cert tab', () => {
     await okButton(confirmBox(page)).click();
     await expect(row(page, domains[0])).toHaveCount(0);
     await expect(row(page, domains[1])).toBeVisible();
-    await expect(page).toHaveURL(/\?spa=1#cert$/);
+    await expect(page).toHaveURL(/\/adminPage\/protectionCert#cert$/);
 
     // 批量刪除勾選的兩筆
     for (const domain of domains.slice(1)) await row(page, domain).getByRole('checkbox').check();
@@ -1185,7 +1185,7 @@ test.describe('cert tab', () => {
     await page.goto(P);
     await expect(row(page, first)).toBeVisible();
     const stays = async () => {
-      await expect(page).toHaveURL(/\?spa=1#cert$/);
+      await expect(page).toHaveURL(/\/adminPage\/protectionCert#cert$/);
       await expect(page.locator('#app .ant-tabs-tab-active')).toHaveText(messages['menuStr.cert']);
       expect(loads).toBe(1);
     };

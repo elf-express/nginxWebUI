@@ -387,9 +387,9 @@ test('legacy geo badges are literal', async ({ browser }) => {
   }
 });
 
-// ==================== E-554 Task 5：?spa=1 的 Vue 頁 ====================
+// ==================== E-554 Task 5：預設網址的 Vue 頁 ====================
 
-const P = '/adminPage/protectionCert?spa=1';
+const P = '/adminPage/protectionCert';
 const LEGACY_HREF = '/adminPage/protectionCert?legacy=1';
 const TAB_TITLE_KEYS = ['geoipStr.title', 'denyAllowStr.blackTab', 'denyAllowStr.whiteTab', 'geoStr.title', 'asnStr.title', 'menuStr.cert'];
 const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
@@ -601,7 +601,7 @@ test('six tabs and hash', async ({ browser }) => {
     await openPage(page);
     await expect(tabs(page)).toHaveText(TAB_TITLE_KEYS.map((k) => msgs[k]));
     await expect(activeTab(page)).toHaveText(msgs['geoipStr.title']);
-    await expect(page).toHaveURL(/protectionCert\?spa=1$/);
+    await expect(page).toHaveURL(/\/adminPage\/protectionCert$/);
 
     await tabs(page).nth(5).click();
     await expect(page).toHaveURL(/#cert$/);
@@ -739,7 +739,7 @@ test.describe('geoip tab', () => {
       await expect(confirmBox(page)).toHaveCount(0);
       expect(downloads).toHaveLength(0);
 
-      // 成功：等待中按鈕停用，約 1 秒後重新載入到 ?spa=1#geoip
+      // 成功：等待中按鈕停用，約 1 秒後重新載入到 #geoip
       reply = async (route) => { await delay(1000); return route.fulfill({ json: { success: true } }); };
       await country.getByRole('button').click();
       await confirmBox(page).locator('.ant-btn-primary').click();
@@ -751,7 +751,7 @@ test.describe('geoip tab', () => {
       const loadsBefore = loads.count;
       await expect(toast(page, msgs['geoipStr.downloadSuccess'])).toBeVisible();
       await expect.poll(() => loads.count, { timeout: 5000 }).toBe(loadsBefore + 1);
-      await expect(page).toHaveURL(/\?spa=1#geoip$/);
+      await expect(page).toHaveURL(/\/adminPage\/protectionCert#geoip$/);
       await expect(tabs(page)).toHaveCount(6);
 
       // 後端失敗：訊息照字面、不重新載入
