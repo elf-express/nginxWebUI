@@ -25,7 +25,10 @@ public final class ConfSupportFiles {
 	public static List<String> writeMissing(File targetDir) {
 		List<String> written = new ArrayList<>();
 		try {
-			Files.createDirectories(targetDir.toPath());
+			// 較舊的 Java 17 對「指向既有目錄的符號連結」呼叫 createDirectories 會丟 FileAlreadyExistsException，先判斷（會跟隨連結）
+			if (!Files.isDirectory(targetDir.toPath())) {
+				Files.createDirectories(targetDir.toPath());
+			}
 			try (InputStream in = ConfSupportFiles.class.getClassLoader().getResourceAsStream("conf.zip")) {
 				if (in == null) {
 					throw new IOException("conf.zip not found on classpath");

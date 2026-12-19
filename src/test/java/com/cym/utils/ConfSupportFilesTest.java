@@ -75,4 +75,17 @@ class ConfSupportFilesTest {
 		assertFalse(written.contains("fastcgi.conf"));
 		assertEquals(7, written.size());
 	}
+
+	@Test
+	@DisabledOnOs(OS.WINDOWS)
+	void symlinkedTargetDirGetsAllEight() throws Exception {
+		Path real = Files.createDirectory(tmp.resolve("real"));
+		Path link = Files.createSymbolicLink(tmp.resolve("link"), real);
+		List<String> written = ConfSupportFiles.writeMissing(link.toFile());
+		assertEquals(8, written.size());
+		for (String name : EIGHT) {
+			assertTrue(Files.exists(real.resolve(name)), name);
+		}
+		assertTrue(Files.isSymbolicLink(link));
+	}
 }
