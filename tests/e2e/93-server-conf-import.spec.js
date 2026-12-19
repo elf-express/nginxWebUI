@@ -40,3 +40,19 @@ test('https redirect uses first listen port', async ({ page }) => {
   expect(text).toContain('https://$host:18443$request_uri');
   expect(text).not.toContain('18443-18445$request_uri');
 });
+
+test('server param position 1 goes first', async ({ page }) => {
+  await post(page, 'server/addOver', {
+    serverJson: JSON.stringify({ proxyType: 0, serverName: MARKER + 'position.test', listen: '18081' }),
+    locationJson: '[]',
+    serverParamJson: JSON.stringify([
+      { name: 'set', value: '$e629 1', position: 1 },
+      { name: 'client_max_body_size', value: '1m', position: 0 },
+    ]),
+  });
+  const id = (await data(page, MARKER + 'position.test')).records[0].id;
+  const text = await preview(page, id);
+  expect(text.indexOf('set $e629 1;')).toBeGreaterThan(-1);
+  expect(text.indexOf('set $e629 1;')).toBeLessThan(text.indexOf('server_name'));
+  expect(text.indexOf('client_max_body_size 1m;')).toBeGreaterThan(text.indexOf('listen'));
+});

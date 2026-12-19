@@ -1382,6 +1382,18 @@ public class ConfService {
 				}
 			}
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听域名
 			String serverName = ConfValueUtils.normalizeServerName(server.getServerName());
 			if (StrUtil.isNotEmpty(serverName)) {
@@ -1439,13 +1451,10 @@ public class ConfService {
 			}
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 
 			// location参数配置
@@ -1599,6 +1608,18 @@ public class ConfService {
 		} else {
 			ngxBlockServer.addValue("server");
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听端口
 			tcpListenPort(server, ngxBlockServer, false);
 			if (server.getIpv6() == 1) {
@@ -1622,13 +1643,10 @@ public class ConfService {
 			setServerSsl(server, ngxBlockServer);
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 		}
 
@@ -1739,6 +1757,10 @@ public class ConfService {
 			conf += " " + upstreamServer.getParam();
 		}
 		return conf;
+	}
+
+	private static boolean isFrontPosition(Param param) {
+		return Integer.valueOf(1).equals(param.getPosition());
 	}
 
 	private void setSameParam(Param param, NgxBlock ngxBlock) {
