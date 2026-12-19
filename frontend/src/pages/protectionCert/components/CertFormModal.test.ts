@@ -7,6 +7,7 @@ import { ApiError, SessionExpiredError } from '../../../shared/http'
 import { setMessages } from '../../../shared/i18n'
 import { fetchCertDetail, saveCert, uploadCertFile } from '../api'
 import { DNS_PROVIDERS, HW_PLACEHOLDER, PASSWORD_FIELDS, SECRET_FIELDS } from '../certForm'
+import { pickerLocaleOf } from '../pickerLocale'
 import type { CertRow } from '../types'
 import CertFormModal from './CertFormModal.vue'
 
@@ -342,6 +343,14 @@ it('edit times show and send millis', async () => {
   end.vm.$emit('update:value', '2025-01-02 03:04:05')
   await submit(w)
   expect(sent()).toMatchObject({ makeTime: '', endTime: String(new Date('2025-01-02 03:04:05').getTime()) })
+})
+
+it('date pickers get the picker locale', async () => {
+  const w = await open()
+  await choose(w, 'type', '1')
+  const pickers = w.findAllComponents(DatePicker)
+  expect(pickers).toHaveLength(2)
+  for (const picker of pickers) expect(picker.props('locale')).toEqual(pickerLocaleOf(''))
 })
 
 it('edit pem change clears times', async () => {

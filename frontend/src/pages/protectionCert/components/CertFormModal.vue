@@ -4,13 +4,14 @@ import { Button, DatePicker, Input, Modal, Select, message } from 'ant-design-vu
 import FilePickButton from '../../../shared/components/FilePickButton.vue'
 import ServerFilePicker from '../../../shared/components/ServerFilePicker.vue'
 import { ApiError } from '../../../shared/http'
-import { t } from '../../../shared/i18n'
+import { getLang, t } from '../../../shared/i18n'
 import { notifyError } from '../../../shared/notify'
 import { fetchCertDetail, saveCert, uploadCertFile } from '../api'
 import {
   DNS_PROVIDERS, PASSWORD_FIELDS, certFormFromDetail, certFormParams, emptyCertForm, providerText, secretPlaceholder, validateCertForm,
   withKey, withPem, type CertForm, type DnsFieldName,
 } from '../certForm'
+import { pickerLocaleOf } from '../pickerLocale'
 
 type FileKind = 'pem' | 'key'
 
@@ -31,6 +32,7 @@ const submitting = ref(false)
 /** 已要求開窗、資料還沒回來 */
 const reading = computed(() => props.open && !form.value)
 
+const pickerLocale = pickerLocaleOf(getLang())
 const timeFormat = 'YYYY-MM-DD HH:mm:ss'
 const typeOptions = [
   { value: '2', label: `${t('certStr.byDns')} (${t('certStr.recommend')})` },
@@ -205,6 +207,7 @@ defineExpose({ submitting, reading })
           :id="`cert-${time.name}`"
           :value="form.state[time.name]"
           show-time
+          :locale="pickerLocale"
           :format="timeFormat"
           :value-format="timeFormat"
           :disabled="readonly"

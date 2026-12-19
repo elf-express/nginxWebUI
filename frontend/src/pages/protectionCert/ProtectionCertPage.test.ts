@@ -4,13 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import { fetchAsnProfile, fetchPageData, fetchRole } from './api'
+import { fetchAsnProfile, fetchCertPage, fetchPageData, fetchRole } from './api'
 import ProtectionCertPage from './ProtectionCertPage.vue'
 import AsnTab from './tabs/AsnTab.vue'
+import CertTab from './tabs/CertTab.vue'
 import DenyAllowTab from './tabs/DenyAllowTab.vue'
 import type { PageData } from './types'
 
-vi.mock('./api', () => ({ fetchPageData: vi.fn(), fetchRole: vi.fn(), fetchAsnProfile: vi.fn() }))
+vi.mock('./api', () => ({ fetchPageData: vi.fn(), fetchRole: vi.fn(), fetchAsnProfile: vi.fn(), fetchCertPage: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 const mounts = vi.hoisted(() => ({ geoip: 0, geo: 0 }))
@@ -48,6 +49,8 @@ beforeEach(() => {
   vi.mocked(fetchPageData).mockResolvedValue(pageData())
   // ASN 分頁停在讀檔位：它自己的行為由 AsnTab.test.ts 驗
   vi.mocked(fetchAsnProfile).mockReturnValue(new Promise(() => {}))
+  // 憑證分頁停在讀列表：它自己的行為由 CertTab.test.ts 驗
+  vi.mocked(fetchCertPage).mockReturnValue(new Promise(() => {}))
   history.replaceState(null, '', '/adminPage/protectionCert?spa=1')
 })
 afterEach(() => {
@@ -176,14 +179,15 @@ it('read only notice for restricted only', async () => {
   expect(restricted.get('.geoip-stub').text()).toBe('false:2')
 })
 
-it('legacy tabs show link', async () => {
-  const { page } = await mountPage()
-  await clickTab(page, 5)
-  const link = activePane(page).get('a.pc-legacy-link')
-  expect(link.attributes('href')).toBe('/adminPage/protectionCert?legacy=1')
-  expect(activePane(page).find('button').exists()).toBe(false)
-  await clickTab(page, 3)
-  expect(activePane(page).get('.geo-stub').text()).toBe('true')
+it.each([true, false])('cert tab renders CertTab (superAdmin %s)', async (superAdmin) => {
+  vi.mocked(fetchRole).mockResolvedValue({ superAdmin })
+  const { page } = await mountPage('#cert')
+  expect(activeTab(page)).toBe('menuStr.cert')
+  const found = page.findAllComponents(CertTab)
+  expect(found).toHaveLength(1)
+  expect(activePane(page).element.contains(found[0].element)).toBe(true)
+  expect(found[0].props()).toEqual({ superAdmin })
+  expect(page.find('a[href*="legacy=1"]').exists()).toBe(false)
 })
 
 it('tab content mounts on first show only', async () => {
@@ -192,6 +196,7 @@ it('tab content mounts on first show only', async () => {
   expect(mounts.geo).toBe(0)
   await clickTab(page, 3)
   expect(mounts.geo).toBe(1)
+  expect(activePane(page).get('.geo-stub').text()).toBe('true')
   await clickTab(page, 0)
   await clickTab(page, 3)
   expect(mounts.geo).toBe(1)
@@ -205,7 +210,7 @@ it.each([true, false])('deny allow asn tabs mount real components (superAdmin %s
   const inPane = <T extends typeof DenyAllowTab | typeof AsnTab>(tab: T) => {
     const found = page.findAllComponents(tab).filter((c) => activePane(page).element.contains(c.element))
     expect(found).toHaveLength(1)
-    expect(activePane(page).find('.pc-legacy-link').exists()).toBe(false)
+    expect(activePane(page).find('a[href*="legacy=1"]').exists()).toBe(false)
     return found[0]
   }
   expect(inPane(DenyAllowTab).props()).toEqual({ type: 'deny', rows: data.blackList, superAdmin })
@@ -213,8 +218,6 @@ it.each([true, false])('deny allow asn tabs mount real components (superAdmin %s
   expect(inPane(DenyAllowTab).props()).toEqual({ type: 'allow', rows: data.whiteList, superAdmin })
   await clickTab(page, 4)
   expect(inPane(AsnTab).props()).toEqual({ sourceUrls: data.asnSourceUrls, superAdmin })
-  await clickTab(page, 5)
-  expect(activePane(page).find('.pc-legacy-link').exists()).toBe(true)
 })
 
 const listTab = (page: Page, type: 'deny' | 'allow') =>

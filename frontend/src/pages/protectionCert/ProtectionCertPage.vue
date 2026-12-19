@@ -9,10 +9,10 @@ import { notifyError } from '../../shared/notify'
 import { fetchPageData, fetchRole } from './api'
 import { TAB_KEYS, TAB_TITLE_KEYS, hashOf, tabFromHash } from './tabs'
 import AsnTab from './tabs/AsnTab.vue'
+import CertTab from './tabs/CertTab.vue'
 import DenyAllowTab from './tabs/DenyAllowTab.vue'
 import GeoipTab from './tabs/GeoipTab.vue'
 import GeoTab from './tabs/GeoTab.vue'
-import LegacyTabLink from './tabs/LegacyTabLink.vue'
 import type { PageData, TabKey } from './types'
 
 const superAdmin = ref(false)
@@ -81,7 +81,7 @@ onBeforeUnmount(() => {
           <DenyAllowTab v-else-if="key === 'allow'" type="allow" :rows="pageData.whiteList" :super-admin="superAdmin" @reload-page-data="reloadPageData" />
           <GeoTab v-else-if="key === 'geo'" :super-admin="superAdmin" />
           <AsnTab v-else-if="key === 'asn'" :source-urls="pageData.asnSourceUrls" :super-admin="superAdmin" />
-          <LegacyTabLink v-else />
+          <CertTab v-else :super-admin="superAdmin" />
         </TabPane>
       </Tabs>
     </template>
