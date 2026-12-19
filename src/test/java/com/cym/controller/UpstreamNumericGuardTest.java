@@ -127,6 +127,15 @@ class UpstreamNumericGuardTest {
 		assertEquals(1L, sql.findAllCount(UpstreamServer.class));
 	}
 
+	/** E-612：upstreamId 指向不存在的 upstream 時不可存成孤兒節點。 */
+	@Test
+	void apiRejectsANodeWhoseUpstreamDoesNotExist() {
+		JsonResult<?> result = api.insertOrUpdateServer(node("no-such-upstream", 8080));
+
+		assertInvalidField(result, "upstreamId");
+		assertEquals(0L, sql.findAllCount(UpstreamServer.class));
+	}
+
 	private void assertInvalidField(JsonResult<?> result, String field) {
 		assertFalse(result.isSuccess(), "expected failure");
 		assertEquals(m.get("upstreamStr.invalidServerField") + " " + field, result.getMsg());

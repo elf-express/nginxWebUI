@@ -353,6 +353,10 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("setMonitor")
 	public JsonResult setMonitor(String id, Integer monitor) {
+		// E-612：monitor 只接受 0（關）、1（開）；其他值存進去等同關閉，呼叫端卻以為設定成功
+		if (!Integer.valueOf(0).equals(monitor) && !Integer.valueOf(1).equals(monitor)) {
+			return renderError(m.get("upstreamStr.invalidServerField") + " monitor");
+		}
 		Upstream existing = sqlHelper.findById(id, Upstream.class);
 		if (existing != null && existing.isBlockMode() && Integer.valueOf(1).equals(monitor)) {
 			return renderError(m.get("blockEditorStr.monitorUnsupported"));
@@ -407,6 +411,9 @@ public class UpstreamController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 
 		return renderSuccess(upstream.getDescr());
 	}
@@ -417,6 +424,11 @@ public class UpstreamController extends BaseController {
 		String normalized = UpstreamInputValidator.normalizeDescr(descr);
 		if (!UpstreamInputValidator.isValidDescr(normalized)) {
 			return renderError(m.get("upstreamStr.invalidServerField") + " descr");
+		}
+		// E-657：查無 id 時 updateById 會新增一筆沒有名稱的資料
+		Upstream existing = sqlHelper.findById(id, Upstream.class);
+		if (existing == null) {
+			return renderError(m.get("commonStr.errorInfo"));
 		}
 		Upstream upstream = new Upstream();
 		upstream.setId(id);

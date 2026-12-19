@@ -3,6 +3,7 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,10 +25,12 @@ import com.cym.config.HomeConfig;
 import com.cym.controller.api.PasswordApiController;
 import com.cym.model.Password;
 import com.cym.service.PasswordService;
+import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MessageUtils;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -162,6 +165,34 @@ class PasswordControllerTest {
 		assertNull(sql.findById(password.getId(), Password.class));
 	}
 
+	private void assertDelRejected(String id) throws IOException {
+		SettingService settings = new SettingService();
+		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
+		MessageUtils m = TestMessages.load();
+		ReflectUtil.setFieldValue(m, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "m", m);
+		Path inside = insideFile("u1");
+		Password password = record("u1", inside);
+
+		JsonResult<?> result = controller.del(id);
+
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), result.getMsg());
+		assertTrue(Files.exists(inside));
+		assertEquals(password, sql.findById(password.getId(), Password.class));
+	}
+
+	@Test
+	void delWithoutIdReturnsError() throws IOException {
+		assertDelRejected(null);
+	}
+
+	@Test
+	void delBlankIdReturnsError() throws IOException {
+		assertDelRejected("");
+		assertDelRejected("   ");
+	}
+
 	@Test
 	void keepsFileOutsidePasswordFolder() throws IOException {
 		Path keep = outsideFile();
@@ -292,6 +323,20 @@ class PasswordControllerTest {
 		assertTrue(Files.exists(keep));
 		assertNull(sql.findById(a.getId(), Password.class));
 		assertNull(sql.findById(b.getId(), Password.class));
+	}
+
+	@Test
+	void delUnknownIdDoesNotThrow() {
+		JsonResult<?> result = controller.del("no-such-password");
+
+		assertTrue(result.isSuccess());
+	}
+
+	@Test
+	void editUnknownIdDoesNotThrow() {
+		JsonResult<?> result = api.insertOrUpdate(form("no-such-password", "users"));
+
+		assertNotNull(result);
 	}
 
 	@Test
