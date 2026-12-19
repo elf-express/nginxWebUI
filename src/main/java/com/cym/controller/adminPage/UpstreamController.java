@@ -422,6 +422,11 @@ public class UpstreamController extends BaseController {
 		if (!UpstreamInputValidator.isValidDescr(normalized)) {
 			return renderError(m.get("upstreamStr.invalidServerField") + " descr");
 		}
+		// E-657：查無 id 時 updateById 會新增一筆沒有名稱的資料
+		Upstream existing = sqlHelper.findById(id, Upstream.class);
+		if (existing == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		Upstream upstream = new Upstream();
 		upstream.setId(id);
 		upstream.setDescr(normalized);
