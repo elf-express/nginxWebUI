@@ -23,6 +23,7 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.ConfValueUtils;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.SnowFlakeUtils;
 import com.github.odiszapc.nginxparser.NgxBlock;
 import com.github.odiszapc.nginxparser.NgxConfig;
@@ -218,7 +219,57 @@ public class ServerService {
 		return sqlHelper.findListByQuery(new ConditionAndWrapper().in("proxyType", proxyType), sort, Server.class);
 	}
 
-	public void importServer(String nginxPath) throws Exception {
+	/** 匯入的筆數；duplicate、invalid 由驗證與去重填入 */
+	public static final class ImportResult {
+		public final int imported;
+		public final int duplicate;
+		public final int invalid;
+		public final int unusedListens;
+
+		public ImportResult(int imported, int duplicate, int invalid, int unusedListens) {
+			this.imported = imported;
+			this.duplicate = duplicate;
+			this.invalid = invalid;
+			this.unusedListens = unusedListens;
+		}
+
+		public int skipped() {
+			return duplicate + invalid;
+		}
+	}
+
+	/** 一個 server 區塊判讀的結果：還沒寫入資料庫 */
+	static final class ParsedServer {
+		final Server server;
+		final List<Location> locations;
+		final int unusedListens;
+
+		ParsedServer(Server server, List<Location> locations, int unusedListens) {
+			this.server = server;
+			this.locations = locations;
+			this.unusedListens = unusedListens;
+		}
+	}
+
+	private static final class ListenRow {
+		final String address;
+		final Set<String> flags = new HashSet<String>();
+		final boolean ipv6Alt;
+		boolean used;
+
+		ListenRow(NgxParam param) {
+			List<String> values = new ArrayList<String>(param.getValues());
+			this.address = values.get(0);
+			this.flags.addAll(values.subList(1, values.size()));
+			this.ipv6Alt = address.startsWith("[::]:");
+		}
+
+		boolean ssl() {
+			return flags.contains("ssl");
+		}
+	}
+
+	public ImportResult importServer(String nginxPath) throws Exception {
 		NgxConfig conf;
 		try {
 			conf = NgxConfig.read(filteredConfig(nginxPath));
@@ -230,106 +281,183 @@ public class ServerService {
 		List<NgxEntry> servers = conf.findAll(NgxConfig.BLOCK, "server");
 		servers.addAll(conf.findAll(NgxConfig.BLOCK, "http", "server"));
 
-		// 翻转一下,便于插入顺序和生成时一样
-		Collections.reverse(servers);
-
+		// 先依原檔順序判讀
+		List<ParsedServer> parsed = new ArrayList<ParsedServer>();
+		int unusedListens = 0;
 		for (NgxEntry ngxEntry : servers) {
-			NgxBlock serverNgx = (NgxBlock) ngxEntry;
-			NgxParam serverName = serverNgx.findParam("server_name");
-			Server server = new Server();
-			if (serverName == null) {
-				server.setServerName("");
-			} else {
-				server.setServerName(serverName.getValue());
-			}
-
-			server.setProxyType(0);
-
-			// 设置server
-			List<NgxEntry> listens = serverNgx.findAll(NgxConfig.PARAM, "listen");
-			for (NgxEntry item : listens) {
-				NgxParam param = (NgxParam) item;
-
-				if (server.getListen() == null) {
-					server.setListen((String) param.getValues().toArray()[0]);
-				}
-
-				if (param.getTokens().stream().anyMatch(item2 -> "ssl".equals(item2.getToken()))) {
-					server.setSsl(1);
-					NgxParam key = serverNgx.findParam("ssl_certificate_key");
-					NgxParam perm = serverNgx.findParam("ssl_certificate");
-					server.setKey(key == null ? "" : key.getValue());
-					server.setPem(perm == null ? "" : perm.getValue());
-				}
-
-				if (param.getTokens().stream().anyMatch(item2 -> "http2".equals(item2.getToken()))) {
-					server.setHttp2(1);
-				}
-			}
-
-			long rewriteCount = serverNgx.getEntries().stream().filter(item -> {
-				if (item instanceof NgxBlock) {
-					NgxBlock itemNgx = (NgxBlock) item;
-					if (itemNgx.getEntries().toString().contains("rewrite")) {
-						return true;
-					}
-					return false;
-				}
-				return false;
-			}).count();
-
-			if (rewriteCount > 0) {
-				server.setRewrite(1);
-			} else {
-				server.setRewrite(0);
-			}
-
-			// 设置location
-			List<Location> locations = new ArrayList<>();
-			List<NgxEntry> locationBlocks = serverNgx.findAll(NgxBlock.class, "location");
-            NgxBlock locationBlockTemp;
-			for (NgxEntry item : locationBlocks) {
-				Location location = new Location();
-				// 目前只支持http段的 proxy_pass
-				locationBlockTemp = (NgxBlock) item;
-				
-				NgxParam proxyPassParam = locationBlockTemp.findParam("proxy_pass");
-
-				location.setPath(((NgxBlock) item).getValue());
-				// 如果没有proxy_pass type 0,说明可能是静态文件夹映射 type 1
-				if (proxyPassParam != null) {
-					location.setValue(proxyPassParam.getValue());
-					location.setType(0);
-				} else {
-					NgxParam rootParam = ((NgxBlock) item).findParam("root");
-					if (rootParam == null) {
-						rootParam = ((NgxBlock) item).findParam("alias");
-					}
-					if (rootParam == null) {
-						continue;
-					}
-
-					location.setRootType(rootParam.getName());
-					location.setRootPath(rootParam.getValue());
-
-					NgxParam indexParam = ((NgxBlock) item).findParam("index");
-					if (indexParam != null) {
-						location.setRootPage(indexParam.getValue());
-					}
-
-					location.setType(1);
-				}
-				location.setLocationParamJson(getParamJsonFromLocationBlock(locationBlockTemp));
-				location.setHeader(0);
-				locations.add(location);
-			}
-
-			server.setDef(0);
-			server.setSeq(SnowFlakeUtils.getId());
-			addOver(server, "", locations);
+			ParsedServer item = parseServer((NgxBlock) ngxEntry);
+			parsed.add(item);
+			unusedListens += item.unusedListens;
 		}
+
+		// 翻转一下,便于插入顺序和生成时一样
+		Collections.reverse(parsed);
+
+		for (ParsedServer item : parsed) {
+			item.server.setSeq(SnowFlakeUtils.getId());
+			addOver(item.server, "", item.locations);
+		}
+		return new ImportResult(parsed.size(), 0, 0, unusedListens);
 	}
-	
+
+	/** 判讀一個 server 區塊；每一行 listen 只擔任一個角色，沒擔任角色的算 unusedListens */
+	ParsedServer parseServer(NgxBlock serverNgx) {
+		NgxParam serverName = serverNgx.findParam("server_name");
+		Server server = new Server();
+		if (serverName == null) {
+			server.setServerName("");
+		} else {
+			server.setServerName(serverName.getValue());
+		}
+		server.setProxyType(0);
+
+		// 设置server
+		List<ListenRow> rows = new ArrayList<ListenRow>();
+		for (NgxEntry item : serverNgx.findAll(NgxConfig.PARAM, "listen")) {
+			rows.add(new ListenRow((NgxParam) item));
+		}
+
+		ListenRow main = null;
+		for (ListenRow row : rows) {
+			if (!row.ipv6Alt && (main == null || (!main.ssl() && row.ssl()))) {
+				main = row;
+			}
+		}
+		if (main == null) {
+			for (ListenRow row : rows) {
+				if (main == null || (!main.ssl() && row.ssl())) {
+					main = row;
+				}
+			}
+		}
+
+		boolean redirectIf = hasHttpsRedirectIf(serverNgx);
+		ListenRow plainNoSsl = null;
+		for (ListenRow row : rows) {
+			if (!row.ipv6Alt && !row.ssl()) {
+				plainNoSsl = row;
+				break;
+			}
+		}
+
+		for (ListenRow row : rows) {
+			if (row.flags.contains("http2")) {
+				server.setHttp2(1);
+			}
+		}
+
+		server.setListen(main == null ? "80" : main.address);
+		server.setSsl(0);
+		server.setRewrite(0);
+		server.setIpv6(0);
+		if (main != null) {
+			main.used = true;
+			if (main.ssl()) {
+				server.setSsl(1);
+				NgxParam key = serverNgx.findParam("ssl_certificate_key");
+				NgxParam perm = serverNgx.findParam("ssl_certificate");
+				server.setKey(key == null ? "" : key.getValue());
+				server.setPem(perm == null ? "" : perm.getValue());
+			}
+			if (server.getSsl() == 1 && redirectIf && plainNoSsl != null) {
+				server.setRewrite(1);
+				server.setRewriteListen(plainNoSsl.address);
+				plainNoSsl.used = true;
+			}
+			if (!main.ipv6Alt) {
+				ListenRow twin = firstUnusedAlt(rows, ListenPortRule.portPart(main.address));
+				if (twin != null) {
+					server.setIpv6(1);
+					twin.used = true;
+					if (server.getRewrite() == 1) {
+						ListenRow rewriteTwin = firstUnusedAlt(rows, ListenPortRule.portPart(server.getRewriteListen()));
+						if (rewriteTwin != null) {
+							rewriteTwin.used = true;
+						}
+					}
+				}
+			}
+		}
+		int unused = 0;
+		for (ListenRow row : rows) {
+			if (!row.used) {
+				unused++;
+			}
+		}
+
+		// 设置location
+		List<Location> locations = new ArrayList<>();
+		List<NgxEntry> locationBlocks = serverNgx.findAll(NgxBlock.class, "location");
+            NgxBlock locationBlockTemp;
+		for (NgxEntry item : locationBlocks) {
+			Location location = new Location();
+			// 目前只支持http段的 proxy_pass
+			locationBlockTemp = (NgxBlock) item;
+			
+			NgxParam proxyPassParam = locationBlockTemp.findParam("proxy_pass");
+
+			location.setPath(((NgxBlock) item).getValue());
+			// 如果没有proxy_pass type 0,说明可能是静态文件夹映射 type 1
+			if (proxyPassParam != null) {
+				location.setValue(proxyPassParam.getValue());
+				location.setType(0);
+			} else {
+				NgxParam rootParam = ((NgxBlock) item).findParam("root");
+				if (rootParam == null) {
+					rootParam = ((NgxBlock) item).findParam("alias");
+				}
+				if (rootParam == null) {
+					continue;
+				}
+
+				location.setRootType(rootParam.getName());
+				location.setRootPath(rootParam.getValue());
+
+				NgxParam indexParam = ((NgxBlock) item).findParam("index");
+				if (indexParam != null) {
+					location.setRootPage(indexParam.getValue());
+				}
+
+				location.setType(1);
+			}
+			location.setLocationParamJson(getParamJsonFromLocationBlock(locationBlockTemp));
+			location.setHeader(0);
+			locations.add(location);
+		}
+
+		server.setDef(0);
+		return new ParsedServer(server, locations, unused);
+	}
+
+	private static ListenRow firstUnusedAlt(List<ListenRow> rows, String port) {
+		for (ListenRow row : rows) {
+			if (row.ipv6Alt && !row.used && port.equals(ListenPortRule.portPart(row.address))) {
+				return row;
+			}
+		}
+		return null;
+	}
+
+	/** server 的直接子項有 if ($scheme ...) 區塊，區塊裡的 return／rewrite 指向 https:// */
+	private static boolean hasHttpsRedirectIf(NgxBlock serverNgx) {
+		for (NgxEntry entry : serverNgx.getEntries()) {
+			if (!(entry instanceof NgxBlock) || !"if".equals(((NgxBlock) entry).getName())) {
+				continue;
+			}
+			NgxBlock ifBlock = (NgxBlock) entry;
+			if (ifBlock.getTokens().stream().noneMatch(t -> t.getToken().contains("$scheme"))) {
+				continue;
+			}
+			for (NgxEntry child : ifBlock.getEntries()) {
+				if (child instanceof NgxParam && ("return".equals(((NgxParam) child).getName()) || "rewrite".equals(((NgxParam) child).getName()))
+						&& ((NgxParam) child).getTokens().stream().anyMatch(t -> t.getToken().contains("https://"))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	private String getParamJsonFromLocationBlock(NgxBlock locationBlock){
 		
 		List<String>  proxyConfigList = Lists.newArrayList("proxy_http_version", "proxy_redirect",

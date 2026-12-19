@@ -2,11 +2,14 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.model.Location;
 import com.cym.model.Param;
@@ -190,6 +193,192 @@ class ServerServiceTest {
 		for (Location l : now) {
 			assertEquals("/b".equals(l.getPath()) ? "d" : null, l.getDescr());
 		}
+	}
+
+	private static final String SCHEME_IF = "if ($scheme = http) { return 301 https://$host$request_uri; }";
+
+	/** E-629：把 body 包進一個 server（含一個 proxy_pass 的 location）寫成設定檔 */
+	private Path confOf(Path dir, String... bodies) throws Exception {
+		StringBuilder sb = new StringBuilder();
+		int i = 0;
+		for (String body : bodies) {
+			sb.append("server { server_name s").append(i++).append(".test; ").append(body)
+					.append(" location / { proxy_pass http://127.0.0.1:1; } }\n");
+		}
+		Path file = dir.resolve("import" + System.nanoTime() + ".conf");
+		Files.writeString(file, sb.toString());
+		return file;
+	}
+
+	private Server importOne(Path dir, String body) throws Exception {
+		service.importServer(confOf(dir, body).toString());
+		List<Server> all = sql.findAll(Server.class);
+		assertEquals(1, all.size());
+		return all.get(0);
+	}
+
+	@Test
+	void importLocationRewriteIsNotRedirect(@TempDir Path dir) throws Exception {
+		Server s = importOne(dir, "listen 443 ssl; location /x { rewrite ^/a /b; proxy_pass http://127.0.0.1:2; }");
+		assertEquals(0, s.getRewrite());
+	}
+
+	@Test
+	void importWithoutListenDefaultsTo80(@TempDir Path dir) throws Exception {
+		Server s = importOne(dir, "");
+		assertEquals("80", s.getListen());
+		assertEquals(0, s.getSsl());
+		assertEquals(0, s.getRewrite());
+		assertEquals(0, s.getIpv6());
+	}
+
+	@Test
+	void importRewriteNeedsPlainListen(@TempDir Path dir) throws Exception {
+		Server s = importOne(dir, "listen 443 ssl; " + SCHEME_IF);
+		assertEquals(0, s.getRewrite());
+	}
+
+	@Test
+	void importRewriteDirectiveInsideIfCounts(@TempDir Path dir) throws Exception {
+		Server s = importOne(dir, "listen 80; listen 443 ssl; if ($scheme = http) { rewrite ^ https://$host$request_uri permanent; }");
+		assertEquals(1, s.getRewrite());
+		assertEquals("80", s.getRewriteListen());
+	}
+
+	private ServerService.ImportResult importResultOf(Path dir, String... bodies) throws Exception {
+		return service.importServer(confOf(dir, bodies).toString());
+	}
+
+	private Server onlyServer() {
+		List<Server> all = sql.findAll(Server.class);
+		assertEquals(1, all.size());
+		return all.get(0);
+	}
+
+	@Test
+	void importPicksSslListenAndRewrite(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir,
+				"listen 80; listen 443 ssl; ssl_certificate /a.pem; ssl_certificate_key /a.key; " + SCHEME_IF);
+		Server s = onlyServer();
+		assertEquals("443", s.getListen());
+		assertEquals(1, s.getSsl());
+		assertEquals(1, s.getRewrite());
+		assertEquals("80", s.getRewriteListen());
+		assertEquals("/a.pem", s.getPem());
+		assertEquals("/a.key", s.getKey());
+		assertEquals(0, r.unusedListens);
+		assertEquals(1, r.imported);
+		assertEquals(0, r.duplicate);
+		assertEquals(0, r.invalid);
+	}
+
+	@Test
+	void importFirstPlainListenWinsOthersUnused(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 80; listen 8080; listen 9090;");
+		Server s = onlyServer();
+		assertEquals("80", s.getListen());
+		assertEquals(0, s.getSsl());
+		assertEquals(2, r.unusedListens);
+	}
+
+	@Test
+	void importIpv6TwinSetsIpv6(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 443 ssl; listen [::]:443 ssl;");
+		Server s = onlyServer();
+		assertEquals("443", s.getListen());
+		assertEquals(1, s.getIpv6());
+		assertEquals(0, r.unusedListens);
+	}
+
+	@Test
+	void importPureIpv6KeepsBracketListen(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen [::]:443 ssl;");
+		Server s = onlyServer();
+		assertEquals("[::]:443", s.getListen());
+		assertEquals(1, s.getSsl());
+		assertEquals(0, s.getIpv6());
+		assertEquals(0, r.unusedListens);
+
+		sql.deleteByQuery(new com.cym.sqlhelper.utils.ConditionAndWrapper(), Server.class);
+		r = importResultOf(dir, "listen [::]:80; listen [::]:443 ssl;");
+		s = onlyServer();
+		assertEquals("[::]:443", s.getListen());
+		assertEquals(0, s.getIpv6());
+		assertEquals(1, r.unusedListens);
+	}
+
+	@Test
+	void importIpv6OtherPortIsUnused(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 443 ssl; listen [::]:8443 ssl;");
+		assertEquals(0, onlyServer().getIpv6());
+		assertEquals(1, r.unusedListens);
+	}
+
+	@Test
+	void importRewriteNeedsSchemeIfPointingToHttps(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir,
+				"listen 80; listen 443 ssl; if ($host = a.test) { return 301 https://b.test; }");
+		assertEquals(0, onlyServer().getRewrite());
+		assertEquals(1, r.unusedListens);
+
+		sql.deleteByQuery(new com.cym.sqlhelper.utils.ConditionAndWrapper(), Server.class);
+		importResultOf(dir, "listen 80; listen 443 ssl; if ($scheme = http) { return 403; }");
+		assertEquals(0, onlyServer().getRewrite());
+	}
+
+	@Test
+	void importRewriteTwinIpv6RowConsumed(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir,
+				"listen 80; listen [::]:80; listen 443 ssl; listen [::]:443 ssl; " + SCHEME_IF);
+		Server s = onlyServer();
+		assertEquals("443", s.getListen());
+		assertEquals(1, s.getIpv6());
+		assertEquals(1, s.getRewrite());
+		assertEquals("80", s.getRewriteListen());
+		assertEquals(0, r.unusedListens);
+
+		sql.deleteByQuery(new com.cym.sqlhelper.utils.ConditionAndWrapper(), Server.class);
+		r = importResultOf(dir, "listen 80; listen [::]:80; listen 443 ssl; " + SCHEME_IF);
+		assertEquals(0, onlyServer().getIpv6());
+		assertEquals(1, r.unusedListens);
+	}
+
+	@Test
+	void importSslOnlyFromMainListen(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 80; listen [::]:443 ssl; listen 8443 http2;");
+		Server s = onlyServer();
+		assertEquals("80", s.getListen());
+		assertEquals(0, s.getSsl());
+		assertEquals(0, s.getIpv6());
+		assertEquals(1, s.getHttp2());
+		assertEquals(2, r.unusedListens);
+	}
+
+	@Test
+	void importEachListenHasOneRole(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 80; listen 443 ssl; listen 8443 ssl; " + SCHEME_IF);
+		Server s = onlyServer();
+		assertEquals("443", s.getListen());
+		assertEquals("80", s.getRewriteListen());
+		assertEquals(1, r.unusedListens);
+	}
+
+	@Test
+	void importKeepsFileOrder(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 80;", "listen 81;");
+		assertEquals(2, r.imported);
+		Server a = null;
+		Server b = null;
+		for (Server s : sql.findAll(Server.class)) {
+			if ("s0.test".equals(s.getServerName())) {
+				a = s;
+			} else if ("s1.test".equals(s.getServerName())) {
+				b = s;
+			}
+		}
+		assertNotNull(a);
+		assertNotNull(b);
+		assertTrue(a.getSeq() > b.getSeq());
 	}
 
 	private String descrOf(String path) {
