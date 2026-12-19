@@ -150,6 +150,9 @@ test('path settings and execution reject mismatched file types', async () => {
   const conf = path.join(E577, 'nginx.conf');
   for (const [field, value] of [['nginxPath', E577], ['nginxExe', suffixOnly], ['nginxDir', conf]]) {
     const saved = await post(root, 'conf/saveCmd', { [field]: value });
+    expect(saved.success).toBe(false);
+    expect(saved.msg).toBe(messages['confStr.nginxPathInvalid']);
+    expect(Object.hasOwn(saved.obj, field)).toBe(false);
     expect(saved.obj[field] ?? null).toBeNull();
     expect(await readPaths()).toEqual(before);
   }

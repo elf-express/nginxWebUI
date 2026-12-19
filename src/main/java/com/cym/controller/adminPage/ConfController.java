@@ -311,14 +311,19 @@ public class ConfController extends BaseController {
 		nginxExe = ToolUtils.handlePath(nginxExe);
 		nginxDir = ToolUtils.handlePath(nginxDir);
 
+		// null＝沒送（不動、不算失敗）；空字串＝清空；非空而不合格＝不存並回失敗（E-634）
+		boolean invalid = false;
 		if (StrUtil.isNotEmpty(nginxPath)) {
 			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
+			invalid |= nginxPath == null;
 		}
 		if (StrUtil.isNotEmpty(nginxExe)) {
 			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+			invalid |= nginxExe == null;
 		}
 		if (StrUtil.isNotEmpty(nginxDir)) {
 			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
+			invalid |= nginxDir == null;
 		}
 
 		if (nginxPath != null) {
@@ -338,7 +343,11 @@ public class ConfController extends BaseController {
 		map.put("nginxPath", nginxPath);
 		map.put("nginxExe", nginxExe);
 		map.put("nginxDir", nginxDir);
-		// System.out.println("");
+		if (invalid) {
+			JsonResult result = renderError(m.get("confStr.nginxPathInvalid"));
+			result.setObj(map);
+			return result;
+		}
 		return renderSuccess(map);
 	}
 
