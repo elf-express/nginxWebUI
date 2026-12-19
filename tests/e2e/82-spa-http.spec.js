@@ -164,9 +164,10 @@ async function post(page, endpoint, form) {
 }
 
 // 白名單之後沒有任何 API 能建立動態組，直接改 SQLite（82 只在 SQLite 設定跑，寫法同 74-spa-remote-ops）
+// timeout：Node 預設不等鎖（busy_timeout 0），伺服器正常的毫秒級讀寫一撞到就丟 database is locked，所以等最多 5 秒
 function withDb(fn, readOnly = false) {
   const { DatabaseSync } = require('node:sqlite');
-  const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly });
+  const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly, timeout: 5000 });
   try {
     return fn(db);
   } finally {
