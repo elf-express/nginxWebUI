@@ -1,5 +1,6 @@
 package com.cym.controller.adminPage;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -69,6 +70,21 @@ class UpstreamControllerDescrTest {
 		Upstream saved = sql.findById(id, Upstream.class);
 		assertEquals("new-descr", saved.getDescr());
 		assertEquals("e-n-upstream", saved.getName());
+	}
+
+	@Test
+	void getDescrUnknownIdReturnsErrorInsteadOfNpe() {
+		JsonResult<?> result = assertDoesNotThrow(() -> controller.getDescr("no-such-upstream"));
+
+		assertUnknownId(result);
+	}
+
+	@Test
+	void getDescrExistingIdReturnsDescr() {
+		JsonResult<?> result = controller.getDescr(upstream("old"));
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		assertEquals("old", result.getObj());
 	}
 
 	private void assertUnknownId(JsonResult<?> result) {

@@ -411,6 +411,9 @@ public class UpstreamController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 
 		return renderSuccess(upstream.getDescr());
 	}
