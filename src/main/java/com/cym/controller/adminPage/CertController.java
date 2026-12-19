@@ -1,8 +1,11 @@
 package com.cym.controller.adminPage;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.noear.solon.annotation.Controller;
@@ -73,6 +77,10 @@ public class CertController extends BaseController {
 
 	private final AtomicBoolean isInApply = new AtomicBoolean();
 	private static final Pattern DOMAIN_LABEL = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?");
+	static final long PEM_MAX_BYTES = 1_048_576L;
+	// 標籤用單一字元類別比對，內容再長也不會遞迴或重複回溯。
+	private static final Pattern PRIVATE_KEY_LINE = Pattern.compile(
+			"^-----(BEGIN|END) ((?:[A-Z][A-Z ]* )?)PRIVATE KEY-----[ \\t]*$", Pattern.MULTILINE);
 	private static final Map<String, String> DNS_PROVIDERS = Map.of(
 			"ali", "dns_ali", "dp", "dns_dp", "tencent", "dns_tencent", "cf", "dns_cf", "cfToken", "dns_cf",
 			"gd", "dns_gd", "hw", "dns_huaweicloud", "aws", "dns_aws", "ipv64", "dns_ipv64");
@@ -150,10 +158,12 @@ public class CertController extends BaseController {
 			if ((!pemTicket && isUnder(tmp, pem)) || (!keyTicket && isUnder(tmp, key))) {
 				return renderError(m.get("certStr.uploadInvalid"));
 			}
+			String finalPem = pem;
+			String finalKey = key;
 			if (pemTicket || keyTicket) {
 				try {
-					String finalPem = pemTicket ? dir.resolve(new File(pem).getName()).toString() : pem;
-					String finalKey = keyTicket ? dir.resolve(new File(key).getName()).toString() : key;
+					finalPem = pemTicket ? dir.resolve(new File(pem).getName()).toString() : pem;
+					finalKey = keyTicket ? dir.resolve(new File(key).getName()).toString() : key;
 					// SqlHelper keeps omitted columns on update. Check the pair that will actually remain.
 					if (previous != null) {
 						if (finalPem == null) finalPem = previous.getPem();
@@ -163,6 +173,23 @@ public class CertController extends BaseController {
 							&& new File(finalPem).getCanonicalFile().equals(new File(finalKey).getCanonicalFile())) {
 						return renderError(m.get("certStr.error5"));
 					}
+				} catch (IOException | java.nio.file.InvalidPathException e) {
+					return renderError(m.get("certStr.uploadInvalid"));
+				}
+			}
+
+			// 檢查最後會留下的那一對；票證檔此時還在暫存區。不合格時不移動檔案、票證仍可再用。
+			String pemSource = pem == null && previous != null ? previous.getPem() : pem;
+			String keySource = key == null && previous != null ? previous.getKey() : key;
+			if (StrUtil.isBlank(pemSource) || StrUtil.isBlank(keySource)) {
+				return renderError(m.get("commonStr.IncompleteEntry"));
+			}
+			if (!isPemCertificate(pemSource) || !isPemPrivateKey(keySource)) {
+				return renderError(m.get("certStr.invalidPemKey"));
+			}
+
+			if (pemTicket || keyTicket) {
+				try {
 					List<TicketFile> files = new ArrayList<>();
 					if (keyTicket) files.add(new TicketFile(key, finalKey));
 					if (pemTicket) files.add(new TicketFile(pem, finalPem));
@@ -225,6 +252,51 @@ public class CertController extends BaseController {
 			}
 		}
 		return true;
+	}
+
+	/** 路徑是不超過 1 MiB 的一般檔案，內容是可解析的 X.509 PEM 憑證。 */
+	static boolean isPemCertificate(String path) {
+		try {
+			byte[] content = readPemFile(path);
+			if (content == null || !new String(content, StandardCharsets.ISO_8859_1).contains("-----BEGIN CERTIFICATE-----")) {
+				return false;
+			}
+			CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(content));
+			return true;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/** 路徑是不超過 1 MiB 的一般檔案，內容有一個頭尾標籤相同的 PEM 私鑰區塊。 */
+	static boolean isPemPrivateKey(String path) {
+		try {
+			byte[] content = readPemFile(path);
+			if (content == null) return false;
+			String open = null;
+			Matcher line = PRIVATE_KEY_LINE.matcher(new String(content, StandardCharsets.ISO_8859_1));
+			while (line.find()) {
+				if ("BEGIN".equals(line.group(1))) {
+					open = line.group(2);
+				} else if (line.group(2).equals(open)) {
+					return true;
+				}
+			}
+			return false;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	/** 只讀一般檔案（裝置檔、FIFO、目錄回 null），最多讀上限加 1 byte，超過上限回 null。 */
+	private static byte[] readPemFile(String path) throws IOException {
+		if (StrUtil.isBlank(path)) return null;
+		Path file = Path.of(path);
+		if (!Files.isRegularFile(file) || Files.size(file) > PEM_MAX_BYTES) return null;
+		try (InputStream in = Files.newInputStream(file)) {
+			byte[] content = in.readNBytes((int) PEM_MAX_BYTES + 1);
+			return content.length > PEM_MAX_BYTES ? null : content;
+		}
 	}
 
 	private Path manualDirectory(String domain) {
