@@ -525,6 +525,39 @@ class ServerServiceTest {
 	}
 
 	@Test
+	void importInvalidServerFieldSkipsWholeServer(@TempDir Path dir) throws Exception {
+		for (String body : new String[] { "listen [zz]:80;", "listen 443 ssl; ssl_certificate \"/a{b}.pem\";" }) {
+			ServerService.ImportResult r = service.importServer(rawConf(dir, block("a.test", body + " " + ROOT_LOC)).toString());
+			assertEquals(0, r.imported, body);
+			assertEquals(1, r.invalid, body);
+			assertEquals(0, r.duplicate, body);
+			assertEquals(0, sql.findAll(Server.class).size(), body);
+			assertEquals(0, sql.findAll(Location.class).size(), body);
+		}
+	}
+
+	@Test
+	void importRewriteNeedsSslMainListen(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 80; " + SCHEME_IF);
+		Server s = onlyServer();
+		assertEquals(0, s.getSsl());
+		assertEquals(0, s.getRewrite());
+		assertNull(s.getRewriteListen());
+		assertEquals(0, r.unusedListens);
+	}
+
+	@Test
+	void importRewriteIgnoresIpv6OnlyPlainListen(@TempDir Path dir) throws Exception {
+		ServerService.ImportResult r = importResultOf(dir, "listen 443 ssl; listen [::]:80; " + SCHEME_IF);
+		Server s = onlyServer();
+		assertEquals("443", s.getListen());
+		assertEquals(0, s.getRewrite());
+		assertNull(s.getRewriteListen());
+		assertEquals(0, s.getIpv6());
+		assertEquals(1, r.unusedListens);
+	}
+
+	@Test
 	void importUnparsableFileWritesNothing(@TempDir Path dir) throws Exception {
 		Path file = rawConf(dir, "server {\n listen ;\n");
 		assertThrows(Exception.class, () -> service.importServer(file.toString()));
