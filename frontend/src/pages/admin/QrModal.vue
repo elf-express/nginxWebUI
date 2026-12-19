@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Modal, Spin } from 'ant-design-vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
@@ -8,11 +8,15 @@ import { fetchTotpSecret } from './api'
 const props = defineProps<{ id: string; name: string }>()
 const emit = defineEmits<{ close: [] }>()
 const secret = ref<{ key: string; qr: string }>()
+let unmounted = false
+
+onBeforeUnmount(() => { unmounted = true })
 
 onMounted(async () => {
   try {
     secret.value = await fetchTotpSecret(props.id)
   } catch (error) {
+    if (unmounted) return
     notifyError(error)
     emit('close')
   }
