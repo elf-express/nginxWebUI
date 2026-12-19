@@ -18,15 +18,21 @@ import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import com.cym.ext.ConfPayload;
+import com.cym.ext.NginxTestResult;
 import com.cym.model.Admin;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
 import com.cym.service.BakService;
+import com.cym.service.NginxTestService;
 import com.cym.service.OperateLogService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
+import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
 
@@ -36,12 +42,16 @@ import cn.hutool.core.util.StrUtil;
 @Controller
 @Mapping("/adminPage/bak")
 public class BakController extends BaseController {
+	static final Logger logger = LoggerFactory.getLogger(BakController.class);
+
 	@Inject
 	SettingService settingService;
 	@Inject
 	BakService bakService;
 	@Inject
 	OperateLogService operateLogService;
+	@Inject
+	NginxTestService nginxTestService;
 
 	@Mapping("pageData")
 	public JsonResult pageData(Page page) {
@@ -97,57 +107,101 @@ public class BakController extends BaseController {
 
 	@Mapping("replace")
 	public JsonResult replace(String id) {
-		Bak bak = sqlHelper.findById(id, Bak.class);
+		Bak bak = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Bak.class);
+		if (bak == null) {
+			return renderError(m.get("bakStr.fileNotExist"));
+		}
 
 		String nginxPath = settingService.get("nginxPath");
-
-		if (StrUtil.isNotEmpty(nginxPath)) {
-			nginxPath = NginxPathGuard.check(NginxPathGuard.Kind.CONF, nginxPath).orElse(null);
-			if (nginxPath == null || FileUtil.isDirectory(nginxPath)) {
-				return renderError(m.get("confStr.nginxPathInvalid"));
-			}
-			File pathFile = new File(nginxPath).getAbsoluteFile();
-			List<BakSub> subList = bakService.getSubList(bak.getId());
-			for (BakSub sub : subList) {
-				if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
-					return renderError(m.get("confStr.subNameInvalid"));
-				}
-			}
-			File confd = new File(pathFile.getParentFile(), "conf.d");
-			if (!confdBackupable(confd)) {
-				return renderError(m.get("bakStr.restoreConfdUnsupported"));
-			}
-
-			String before;
-			try {
-				before = Files.readString(pathFile.toPath());
-				List<String[]> subs = new ArrayList<>();
-				if (!Files.notExists(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-					File[] files = confd.listFiles();
-					if (files == null) {
-						return renderError(m.get("commonStr.errorInfo"));
-					}
-					Arrays.sort(files, Comparator.comparing(File::getName));
-					for (File file : files) {
-						subs.add(new String[]{file.getName(), Files.readString(file.toPath())});
-					}
-				}
-				bakService.saveSnapshot(before, subs);
-				// 寫檔失敗時保留剛才的現況備份，供管理員復原。
-				writeRestore(pathFile, bak, subList);
-			} catch (IOException | RuntimeException ex) {
-				return renderError(m.get("commonStr.errorInfo"));
-			}
-			if (operateLogService != null) {
-				String adminName = restoreAdminName();
-				if (StrUtil.isNotBlank(adminName)) {
-					operateLogService.addLog(before, bak.getContent(), adminName);
-				}
-			}
-			return renderSuccess();
-		} else {
+		if (StrUtil.isEmpty(nginxPath)) {
 			return renderError(m.get("bakStr.pathNotice"));
 		}
+
+		nginxPath = NginxPathGuard.check(NginxPathGuard.Kind.CONF, nginxPath).orElse(null);
+		if (nginxPath == null || FileUtil.isDirectory(nginxPath)) {
+			return renderError(m.get("confStr.nginxPathInvalid"));
+		}
+		File pathFile = new File(nginxPath).getAbsoluteFile();
+		List<BakSub> subList = bakService.getSubList(bak.getId());
+		for (BakSub sub : subList) {
+			if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
+				return renderError(m.get("confStr.subNameInvalid"));
+			}
+		}
+		File confd = new File(pathFile.getParentFile(), "conf.d");
+		if (!confdBackupable(confd)) {
+			return renderError(m.get("bakStr.restoreConfdUnsupported"));
+		}
+
+		// 有設定 nginx 執行檔時先校驗這份備份，沒過就什麼都不動；沒設定則照常還原並提示沒有校驗。
+		String nginxExe = settingService.get("nginxExe");
+		boolean checked = StrUtil.isNotEmpty(nginxExe);
+		if (checked) {
+			String failure = checkBackup(bak, subList, nginxExe);
+			if (failure != null) {
+				return renderError(failure);
+			}
+		}
+
+		String before;
+		try {
+			before = Files.readString(pathFile.toPath());
+			List<String[]> subs = new ArrayList<>();
+			if (!Files.notExists(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+				File[] files = confd.listFiles();
+				if (files == null) {
+					return renderError(m.get("commonStr.errorInfo"));
+				}
+				Arrays.sort(files, Comparator.comparing(File::getName));
+				for (File file : files) {
+					subs.add(new String[]{file.getName(), Files.readString(file.toPath())});
+				}
+			}
+			bakService.saveSnapshot(before, subs);
+			// 寫檔失敗時保留剛才的現況備份，供管理員復原。
+			writeRestore(pathFile, bak, subList);
+		} catch (IOException | RuntimeException ex) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+		String adminName = restoreAdminName();
+		if (operateLogService != null && StrUtil.isNotBlank(adminName)) {
+			operateLogService.addLog(before, bak.getContent(), adminName);
+		}
+		if (!checked) {
+			logger.warn("Restored backup {} by {} without nginx -t: the nginx executable is not set", bak.getId(), adminName);
+			return renderSuccess(m.get("bakStr.restoreCheckSkipped"));
+		}
+		return renderSuccess();
+	}
+
+	/** 對備份內容跑一次 nginx -t；通過回 null，否則回要顯示的錯誤訊息。 */
+	private String checkBackup(Bak bak, List<BakSub> subList, String nginxExe) {
+		NginxTestResult result;
+		try {
+			List<String> contents = new ArrayList<>();
+			List<String> names = new ArrayList<>();
+			for (BakSub sub : subList) {
+				contents.add(sub.getContent());
+				names.add(sub.getName());
+			}
+			result = nginxTestService.test(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
+		} catch (RuntimeException ex) {
+			return m.get("commonStr.errorInfo");
+		}
+		if (StrUtil.isEmpty(result.cmd())) {
+			return m.get("confStr.nginxPathInvalid");
+		}
+		if (result.timedOut()) {
+			return withOutput(m.get("confStr.verifyTimeout"), result.output());
+		}
+		if (!result.passed()) {
+			return withOutput(m.get("bakStr.restoreCheckFail"), result.output());
+		}
+		return null;
+	}
+
+	private static String withOutput(String message, String output) {
+		return StrUtil.isEmpty(output) ? message : message + "<br>" + CmdOutputHtml.lines(output);
 	}
 
 	static boolean confdBackupable(File confd) {

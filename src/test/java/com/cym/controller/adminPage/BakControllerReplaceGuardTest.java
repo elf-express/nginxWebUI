@@ -24,6 +24,7 @@ class BakControllerReplaceGuardTest {
     final InMemorySqlHelper db = new InMemorySqlHelper();
     final ConfControllerPathGuardTest.Settings settings = new ConfControllerPathGuardTest.Settings();
     final MessageUtils messages = TestMessages.load();
+    final BakControllerRestoreCheckTest.StubTest stub = new BakControllerRestoreCheckTest.StubTest();
 
     @BeforeEach void setup() throws Exception {
         conf = Files.writeString(tmp.resolve("nginx.conf"), "orig");
@@ -35,6 +36,7 @@ class BakControllerReplaceGuardTest {
         ReflectUtil.setFieldValue(controller, "sqlHelper", db);
         ReflectUtil.setFieldValue(messages, "settingService", settings);
         ReflectUtil.setFieldValue(controller, "m", messages);
+        ReflectUtil.setFieldValue(controller, "nginxTestService", stub);
         bak.setContent("backup");
         db.insert(bak);
     }
@@ -63,9 +65,19 @@ class BakControllerReplaceGuardTest {
 
     @Test void bakReplaceGoodRestores() throws Exception {
         addSub("www.a.com.conf");
-        assertTrue(controller.replace(bak.getId()).isSuccess());
+        JsonResult result = controller.replace(bak.getId());
+        assertTrue(result.isSuccess());
+        assertEquals(messages.get("bakStr.restoreCheckSkipped"), result.getObj());
         assertEquals("backup", Files.readString(conf));
         assertEquals("child", Files.readString(keep.resolveSibling("www.a.com.conf")));
+    }
+
+    @Test void bakReplaceFailedCheckKeepsFiles() throws Exception {
+        addSub("www.a.com.conf");
+        settings.set("nginxExe", "nginx");
+        stub.reply = p -> new com.cym.ext.NginxTestResult(false, "c", "", false);
+        rejected("bakStr.restoreCheckFail");
+        assertFalse(Files.exists(keep.resolveSibling("www.a.com.conf")));
     }
 
     @Test void bakReplaceBadSubNameRejected() throws Exception {

@@ -25,8 +25,8 @@ async function confData(page) {
   return result(await page.request.get('/adminPage/conf/pageData'));
 }
 
-async function savePaths(page, nginxPath) {
-  const { nginxExe, nginxDir } = original;
+async function savePaths(page, nginxPath, nginxExe = '') {
+  const { nginxDir } = original;
   const saved = await post(page, 'conf/saveCmd', { nginxPath, nginxExe, nginxDir });
   expect(saved.nginxPath).toBe(nginxPath);
 }
@@ -61,7 +61,7 @@ test.afterAll(async ({ browser }) => {
     const missing = original.nginxPath && !fs.existsSync(original.nginxPath);
     if (missing) fs.writeFileSync(original.nginxPath, '', { flag: 'wx' });
     try {
-      await savePaths(page, original.nginxPath);
+      await savePaths(page, original.nginxPath, original.nginxExe);
     } finally {
       if (missing) fs.unlinkSync(original.nginxPath);
     }
