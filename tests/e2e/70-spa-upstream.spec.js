@@ -305,6 +305,7 @@ test('session expired redirects to login', async ({ page, context }) => {
   await createUpstream(page, name, [{ server: '10.0.0.3', port: 80 }]);
   await open(page);
   await expect(rowOf(page, name)).toBeVisible();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await openEdit(page, name);
   await expect(page).toHaveURL(/adminPage\/login/);
