@@ -114,7 +114,7 @@ public class PasswordController extends BaseController {
 	 * Delete the file of a password record, only when it lies inside the password folder.
 	 */
 	public void deleteStoredFile(Password password) {
-		if (StrUtil.isEmpty(password.getPath())) {
+		if (password == null || StrUtil.isEmpty(password.getPath())) {
 			return;
 		}
 		Path inside = ImportFileGuard.insideTargetAnyChars(homeConfig.home, password.getPath(), List.of(ImportFileGuard.PASSWORD_DIR));

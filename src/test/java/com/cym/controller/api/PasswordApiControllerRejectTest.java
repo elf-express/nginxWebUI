@@ -76,6 +76,13 @@ class PasswordApiControllerRejectTest {
 		assertNoFileWritten();
 	}
 
+	@Test
+	void delUnknownIdReturnsError() {
+		assertRejected("commonStr.errorInfo", controller.del("no-such-password"));
+
+		assertEquals(0L, sql.findAllCount(Password.class));
+	}
+
 	private void assertRejected(String key, JsonResult<?> result) {
 		assertFalse(result.isSuccess());
 		assertEquals(m.get(key), result.getMsg());
