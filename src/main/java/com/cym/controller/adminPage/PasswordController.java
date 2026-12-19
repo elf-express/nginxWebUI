@@ -100,6 +100,9 @@ public class PasswordController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
+		if (StrUtil.isBlank(id)) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		String[] ids = id.split(",");
 
 		for (String i : ids) {

@@ -24,10 +24,12 @@ import com.cym.config.HomeConfig;
 import com.cym.controller.api.PasswordApiController;
 import com.cym.model.Password;
 import com.cym.service.PasswordService;
+import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MessageUtils;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -160,6 +162,34 @@ class PasswordControllerTest {
 		assertTrue(result.isSuccess());
 		assertFalse(Files.exists(inside));
 		assertNull(sql.findById(password.getId(), Password.class));
+	}
+
+	private void assertDelRejected(String id) throws IOException {
+		SettingService settings = new SettingService();
+		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
+		MessageUtils m = TestMessages.load();
+		ReflectUtil.setFieldValue(m, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "m", m);
+		Path inside = insideFile("u1");
+		Password password = record("u1", inside);
+
+		JsonResult<?> result = controller.del(id);
+
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), result.getMsg());
+		assertTrue(Files.exists(inside));
+		assertEquals(password, sql.findById(password.getId(), Password.class));
+	}
+
+	@Test
+	void delWithoutIdReturnsError() throws IOException {
+		assertDelRejected(null);
+	}
+
+	@Test
+	void delBlankIdReturnsError() throws IOException {
+		assertDelRejected("");
+		assertDelRejected("   ");
 	}
 
 	@Test
