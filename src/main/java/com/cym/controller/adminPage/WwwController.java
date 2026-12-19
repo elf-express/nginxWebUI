@@ -193,6 +193,10 @@ public class WwwController extends BaseController {
 
 	@Mapping("editDescr")
 	public JsonResult editDescr(String id, String descr) {
+		Www existing = sqlHelper.findById(id, Www.class);
+		if (existing == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		Www www = new Www();
 		www.setId(id);
 		www.setDescr(descr);
