@@ -2,6 +2,8 @@ package com.cym.controller.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -63,5 +65,54 @@ class WwwApiControllerRejectTest {
 		assertEquals("zip", Files.readString(file));
 		assertFalse(Files.exists(target));
 		assertEquals(0L, sql.findAllCount(Www.class));
+	}
+
+	@Test
+	void cleanUnknownIdReturnsError() {
+		assertErrorInfo(controller.clean("no-such-www"));
+	}
+
+	@Test
+	void getDescrUnknownIdReturnsError() {
+		assertErrorInfo(controller.getDescr("no-such-www"));
+	}
+
+	@Test
+	void delWithoutIdReturnsError() {
+		String id = seedWww();
+
+		assertErrorInfo(controller.del(null));
+
+		assertNotNull(sql.findById(id, Www.class));
+	}
+
+	@Test
+	void delBlankIdReturnsError() {
+		String id = seedWww();
+
+		for (String blank : new String[] { "", "   " }) {
+			assertErrorInfo(controller.del(blank));
+			assertNotNull(sql.findById(id, Www.class));
+		}
+	}
+
+	@Test
+	void delExistingIdStillDeletes() {
+		String id = seedWww();
+
+		assertTrue(controller.del(id).isSuccess());
+
+		assertEquals(0L, sql.findAllCount(Www.class));
+	}
+
+	private void assertErrorInfo(JsonResult<?> result) {
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("commonStr.errorInfo"), result.getMsg());
+	}
+
+	private String seedWww() {
+		Www www = new Www();
+		www.setDir(tmp.resolve("site").toString());
+		return sql.insertOrUpdate(www);
 	}
 }

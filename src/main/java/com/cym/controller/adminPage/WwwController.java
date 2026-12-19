@@ -137,6 +137,9 @@ public class WwwController extends BaseController {
 	@Mapping("clean")
 	public JsonResult clean(String id) {
 		Www www = sqlHelper.findById(id, Www.class);
+		if (www == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 
 		FileUtil.clean(www.getDir());
 
@@ -145,6 +148,9 @@ public class WwwController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
+		if (StrUtil.isBlank(id)) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		String[] ids = id.split(",");
 
 		sqlHelper.deleteByIds(ids, Www.class);
@@ -188,6 +194,9 @@ public class WwwController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Www www = sqlHelper.findById(id, Www.class);
+		if (www == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		return renderSuccess(www.getDescr());
 	}
 
