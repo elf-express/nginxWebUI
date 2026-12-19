@@ -311,7 +311,8 @@ public class ScheduleTask {
 			for (UpstreamServer upstreamServer : upstreamServers) {
 				if (!TelnetUtils.isRunning(upstreamServer.getServer(), upstreamServer.getPort())) {
 					Upstream upstream = sqlHelper.findById(upstreamServer.getUpstreamId(), Upstream.class);
-					if (upstream.getMonitor() == 1 && StrUtil.isNotEmpty(mail)
+					// E-612：孤兒節點（父 upstream 不存在）或 monitor 為 null 都不列入通知，也不可中斷整輪檢查
+					if (upstream != null && Integer.valueOf(1).equals(upstream.getMonitor()) && StrUtil.isNotEmpty(mail)
 							&& (StrUtil.isEmpty(lastUpstreamSend) || System.currentTimeMillis() - Long.parseLong(lastUpstreamSend) > TimeUnit.MINUTES.toMillis(Integer.parseInt(mailInterval)))) {
 						ips.add(upstreamServer.getServer() + ":" + upstreamServer.getPort());
 					}

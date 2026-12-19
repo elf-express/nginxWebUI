@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.model.Admin;
+import com.cym.model.Upstream;
 import com.cym.service.AdminService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
@@ -130,6 +131,66 @@ class UpstreamControllerMonitorTest {
 	void missingSwitchIsNotFill() {
 		assertRejected(controller.upstreamOver("d@e.f", null), "remoteStr.notFill");
 		assertRejected(controller.upstreamOver("d@e.f", "on"), "remoteStr.notFill");
+	}
+
+	// ---- E-612：setMonitor 只接受 0 或 1 ----
+
+	private String upstream(String configMode) {
+		Upstream upstream = new Upstream();
+		upstream.setName("web");
+		upstream.setConfigMode(configMode);
+		upstream.setMonitor(0);
+		return sql.insertOrUpdate(upstream);
+	}
+
+	private int storedMonitor(String id) {
+		return sql.findById(id, Upstream.class).getMonitor();
+	}
+
+	private void assertMonitorValueRejected(Integer monitor) {
+		String id = upstream("legacy");
+
+		JsonResult<?> result = controller.setMonitor(id, monitor);
+
+		assertFalse(result.isSuccess(), "expected failure for monitor=" + monitor);
+		assertEquals(messages.get("upstreamStr.invalidServerField") + " monitor", result.getMsg());
+		assertEquals(0, storedMonitor(id));
+	}
+
+	@Test
+	void setMonitorRejectsAValueAboveOne() {
+		assertMonitorValueRejected(2);
+	}
+
+	@Test
+	void setMonitorRejectsANegativeValue() {
+		assertMonitorValueRejected(-1);
+	}
+
+	@Test
+	void setMonitorRejectsAMissingValue() {
+		assertMonitorValueRejected(null);
+	}
+
+	@Test
+	void setMonitorTurnsOnAndOff() {
+		String id = upstream("legacy");
+
+		assertTrue(controller.setMonitor(id, 1).isSuccess());
+		assertEquals(1, storedMonitor(id));
+		assertTrue(controller.setMonitor(id, 0).isSuccess());
+		assertEquals(0, storedMonitor(id));
+	}
+
+	@Test
+	void setMonitorStillRefusesToTurnOnABlockModeUpstream() {
+		String id = upstream("block");
+
+		JsonResult<?> result = controller.setMonitor(id, 1);
+
+		assertFalse(result.isSuccess());
+		assertEquals(messages.get("blockEditorStr.monitorUnsupported"), result.getMsg());
+		assertEquals(0, storedMonitor(id));
 	}
 
 	private Object pageRole() {
