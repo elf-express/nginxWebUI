@@ -20,6 +20,7 @@ module.exports = defineConfig({
     screenshot: 'on',
     trace: 'on',
     video: 'on',
+    contextOptions: { reducedMotion: 'reduce' },
     launchOptions: {
       slowMo: 1200,  // 每個操作間隔 1200ms，方便觀看
     },

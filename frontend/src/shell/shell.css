@@ -13,3 +13,6 @@ body[data-admin-shell=active] .layui-body > :only-child { min-height: 100%; box-
 #adminShellApp .ai-panel-code { white-space: pre-wrap; word-break: break-all; background: rgba(0, 0, 0, 0.04); padding: 6px 8px; border-radius: 4px; font-size: 12px; margin: 0; }
 #adminShellApp .ai-panel-actions { display: flex; gap: 8px; margin-top: 12px; }
 #adminShellApp .ai-panel-candidates { padding-left: 1.2em; margin: 4px 0; }
+@media (prefers-reduced-motion: reduce) {
+  .ant-modal-confirm.ant-zoom-enter, .ant-modal-confirm.ant-zoom-appear { animation: none !important; }
+}
