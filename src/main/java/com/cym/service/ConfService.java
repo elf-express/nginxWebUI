@@ -45,6 +45,7 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
@@ -1205,11 +1206,13 @@ public class ConfService {
 		}
 		String listen = server.getListen();
 		try {
-			parsePorts(listen.substring(listen.lastIndexOf(':') + 1), null);
+			parsePorts(ListenPortRule.portPart(listen), null);
 			if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
 					&& Integer.valueOf(1).equals(server.getRewrite()) && Integer.valueOf(1).equals(server.getIpv6())
 					&& StrUtil.isNotEmpty(server.getRewriteListen())) {
-				replaceIp(server.getRewriteListen());
+				if (ListenPortRule.portPart(server.getRewriteListen()).isEmpty()) {
+					return false;
+				}
 			}
 			return true;
 		} catch (RuntimeException e) {
@@ -1682,13 +1685,17 @@ public class ConfService {
 					// ipv6
 					if (server.getIpv6() == 1) {
 						ngxParam = new NgxParam();
-						reValue = "listen [::]:" + replaceIp(server.getRewriteListen());
+						String rewritePort = ListenPortRule.portPart(server.getRewriteListen());
+						if (rewritePort.isEmpty()) {
+							throw new IllegalArgumentException("rewrite listen port is empty");
+						}
+						reValue = "listen [::]:" + rewritePort;
 						ngxParam.addValue(reValue);
 						ngxBlockServer.addEntry(ngxParam);
 					}
 				}
 
-				String port = replaceIp(server.getListen());
+				String port = processPort(ListenPortRule.portPart(server.getListen())).get(0).toString();
 
 				NgxBlock ngxBlock = new NgxBlock();
 				ngxBlock.addValue("if ($scheme = http)");
@@ -1701,21 +1708,6 @@ public class ConfService {
 
 			}
 		}
-	}
-
-	/**
-	 * 替换掉listen中的ip
-	 *
-	 * @param listen
-	 * @return
-	 */
-	private String replaceIp(String listen) {
-
-		if (listen.contains(":")) {
-			return listen.split(":")[1];
-		}
-
-		return listen;
 	}
 
 	/**

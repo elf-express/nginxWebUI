@@ -1,5 +1,6 @@
 package com.cym.utils;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,5 +29,15 @@ class ListenPortRuleTest {
 		for (String value : new String[] { "８０", "٨٠", "1.2.3.4:８０" }) {
 			assertFalse(ListenPortRule.isValid(value), value);
 		}
+	}
+
+	@Test
+	void portPartTakesTextAfterLastColon() {
+		assertEquals("80", ListenPortRule.portPart("80"));
+		assertEquals("443", ListenPortRule.portPart("127.0.0.1:443"));
+		assertEquals("8443", ListenPortRule.portPart("[::1]:8443"));
+		assertEquals("", ListenPortRule.portPart("80:"));
+		assertEquals("c", ListenPortRule.portPart("a:b:c"));
+		assertEquals("", ListenPortRule.portPart(null));
 	}
 }
