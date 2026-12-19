@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -337,5 +338,46 @@ class UploadTicketServiceTest {
 		assertEquals("upload", service.allocate("...").getName());
 		assertEquals("upload", service.allocate(".").getName());
 		assertEquals("upload", service.allocate("a/...").getName());
+	}
+
+	@Test
+	void ticketShapeIsRootUuidName() {
+		service.setTmpRoot(dir.toFile());
+		File f = service.allocate("a.pem");
+		String p = f.getPath().replace("\\", "/");
+		assertTrue(service.isTicketShaped(p));
+		service.issue(p);
+		service.consume(p);
+		assertTrue(service.isTicketShaped(p));
+		String uuid = f.getParentFile().getName();
+		assertTrue(service.isTicketShaped(dir.toString() + "/x/../" + uuid + "/a.pem"));
+	}
+
+	@Test
+	void otherTmpPathsAreNotTicketShaped() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String root = dir.toString();
+		String uuid = "0a1b2c3d-0000-4000-8000-0123456789ab";
+		assertFalse(service.isTicketShaped(root + "/e596/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/" + uuid));
+		assertFalse(service.isTicketShaped(root + "/" + uuid + "/sub/a.pem"));
+		assertFalse(service.isTicketShaped(dir.resolve("other") + "/" + uuid + "/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/" + uuid.toUpperCase() + "/a.pem"));
+		assertFalse(service.isTicketShaped(null));
+		assertFalse(service.isTicketShaped(""));
+		assertFalse(service.isTicketShaped("a\u0000b"));
+
+		Path alias = dir.resolveSibling(dir.getFileName() + "-alias");
+		try {
+			Files.createSymbolicLink(alias, dir);
+		} catch (UnsupportedOperationException | IOException e) {
+			Assumptions.assumeTrue(false, "symbolic links are not available");
+		}
+		try {
+			assertFalse(service.isTicketShaped(alias + "/" + uuid + "/a.pem"));
+		} finally {
+			Files.deleteIfExists(alias);
+		}
 	}
 }
