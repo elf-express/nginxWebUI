@@ -68,13 +68,13 @@ function restore(id: string) {
   confirmAction('bakStr.restoreNotice', async () => {
     if (busy.value) return
     busy.value = true
+    restoreError.value = ''
     try {
       await props.beforeAction()
       if (props.canRestore && !props.canRestore()) {
         message.error(t('confStr.nginxPathInvalid'))
         return
       }
-      restoreError.value = ''
       let notice: string | undefined
       try {
         notice = await restoreBak(id)

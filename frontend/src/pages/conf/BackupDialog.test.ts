@@ -184,6 +184,20 @@ it('next restore and reopening clear the error', async () => {
   await flushPromises()
   expect(w.find('[data-role=bak-restore-error]').exists()).toBe(false)
 })
+it('a new restore clears the previous error before beforeAction and canRestore', async () => {
+  vi.mocked(api.restoreBak).mockRejectedValueOnce(new ApiError('first'))
+  const w = await show()
+  let saved = true
+  await w.setProps({ canRestore: () => saved })
+  await act(w, 'restore')
+  await confirm('bakStr.restoreNotice')
+  expect(w.find('[data-role=bak-restore-error]').exists()).toBe(true)
+  await act(w, 'restore')
+  beforeAction.mockImplementationOnce(async () => { saved = false })
+  await confirm('bakStr.restoreNotice')
+  expect(w.find('[data-role=bak-restore-error]').exists()).toBe(false)
+  expect(message.error).toHaveBeenCalledWith('confStr.nginxPathInvalid')
+})
 it('restore network error still uses notifyError', async () => {
   vi.mocked(api.restoreBak).mockRejectedValue(new TypeError())
   const w = await show()
