@@ -2,6 +2,8 @@ scripts:
   setup: |
     set -e
     cd "$ORCA_WORKTREE_PATH"
+    # CodeGraph index for this worktree (tools__elf-codegraph rule 6); a failure never stops setup.
+    if command -v codegraph >/dev/null 2>&1; then codegraph init -y --local-only . >/dev/null || echo "orca setup: codegraph init failed; run codegraph init -y --local-only by hand" >&2; fi
     npm ci
     npx playwright install chromium
     mvn -B -q package -DskipTests
