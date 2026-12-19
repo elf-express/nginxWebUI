@@ -51,13 +51,9 @@ class AppFilterSuperAdminWriteTest {
 	private MessageUtils m;
 	private CreditService creditService;
 	private AppFilter filter;
-	private String savedLang;
 
 	@BeforeEach
 	void setUp() {
-		savedLang = ViewConfig.lang;
-		ViewConfig.lang = null;
-
 		sqlHelper = new InMemorySqlHelper();
 		SettingService settingService = new SettingService();
 		ReflectUtil.setFieldValue(settingService, "sqlHelper", sqlHelper);
@@ -89,7 +85,6 @@ class AppFilterSuperAdminWriteTest {
 
 	@AfterEach
 	void restore() {
-		ViewConfig.lang = savedLang;
 		ContextHolder.currentRemove();
 	}
 
