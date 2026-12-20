@@ -14,7 +14,6 @@ test('一般對話框剛打開就按新增參數，不會因開啟動畫而落�
         if (held) {
           held.pause();
           held.currentTime = 0;
-          setTimeout(() => held.playState === 'paused' && held.play(), 400);
         }
       }
       requestAnimationFrame(hold);
