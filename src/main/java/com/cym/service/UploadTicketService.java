@@ -2,6 +2,9 @@ package com.cym.service;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.UUID;
@@ -77,6 +80,30 @@ public class UploadTicketService {
 			return;
 		}
 		tickets.put(path, clock.getAsLong() + TTL_MILLIS);
+	}
+
+	/**
+	 * E-630：路徑是否為代號形狀，即正規化後恰為 {@code <上傳暫存根目錄>/<UUID>/<檔名>}。
+	 * <p>
+	 * 只比對字面正規化後的路徑，不解析符號連結；不看代號是否有效，
+	 * 呼叫 {@link #isValid}、{@link #consume} 時一律傳原字串。
+	 * </p>
+	 */
+	public boolean isTicketShaped(String path) {
+		if (StrUtil.isEmpty(path)) {
+			return false;
+		}
+		try {
+			Path p = Paths.get(path).toAbsolutePath().normalize();
+			Path dir = p.getParent();
+			if (p.getFileName() == null || dir == null || dir.getFileName() == null) {
+				return false;
+			}
+			Path root = tmpRoot().toPath().toAbsolutePath().normalize();
+			return dir.getFileName().toString().matches(UUID_RE) && root.equals(dir.getParent());
+		} catch (InvalidPathException e) {
+			return false;
+		}
 	}
 
 	/** 路徑必須與紀錄完全相同、未過期且檔案仍在 */

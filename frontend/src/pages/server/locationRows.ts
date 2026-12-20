@@ -7,6 +7,7 @@ export const TYPE_ORDER = [0, 1, 2, 4, 3] as const
 
 export interface LocationRow {
   key: string
+  id?: string
   enable: 0 | 1
   path: string
   type: typeof TYPE_ORDER[number]
@@ -38,6 +39,7 @@ export function newLocationRow(): LocationRow {
 
 export function rowFromDetail(loc: DetailLocation): LocationRow {
   const row = newLocationRow()
+  if (typeof loc.id === 'string' && loc.id) row.id = loc.id
   for (const field of ['path', 'value', 'upstreamId', 'upstreamPath', 'rootPath', 'rootPage', 'headerHost', 'returnUrl'] as const) {
     row[field] = loc[field] ?? row[field]
   }

@@ -60,6 +60,13 @@ class MainControllerPreviewServerTest {
 	}
 
 	@Test
+	void overCapListenReturnsListenInvalid() {
+		JsonResult<?> result = controller.preview(sql.insertOrUpdate(http("1-4097")), "server");
+		assertFalse(result.isSuccess());
+		assertEquals("serverStr.listenInvalid", result.getMsg());
+	}
+
+	@Test
 	void rewriteListenBrokenReturnsListenInvalid() {
 		Server server = http("443");
 		server.setSsl(1);

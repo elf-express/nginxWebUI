@@ -272,7 +272,7 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await (await response).finished();
 
   const uploadRoute = Promise.withResolvers();
-  await page.route('**/adminPage/server/upload', uploadRoute.resolve, { times: 1 });
+  await page.route('**/adminPage/main/upload', uploadRoute.resolve, { times: 1 });
   await form(page).locator('input[type=file]').first().setInputFiles(uploadFixtures()[0]);
   const pendingUpload = await uploadRoute.promise;
   await cancel(form(page));
@@ -281,7 +281,7 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await expect(form(page).locator('.pem-path')).toBeEmpty();
   await expect(form(page).locator('.key-path')).toBeEmpty();
   await pendingUpload.fulfill({ json: { success: true, obj: '/uploaded.pem' } });
-  await expect(form(page).locator('.pem-path')).toHaveText('/uploaded.pem');
+  await expect(form(page).locator('.pem-path')).toHaveText('uploaded.pem');
   await cancel(form(page));
   await expect(form(page)).toHaveCount(0);
 });
@@ -316,7 +316,7 @@ test('ssl section', async ({ page }) => {
     await inputs.nth(i).setInputFiles(uploads[i]);
     await expect(page.locator('.' + key + '-path')).toContainText('e549-cert.' + key);
   }
-  await page.route('**/adminPage/server/upload', route => route.fulfill({ json: { success: false } }));
+  await page.route('**/adminPage/main/upload', route => route.fulfill({ json: { success: false } }));
   for (const i of files.keys()) {
     await inputs.nth(i).setInputFiles(uploads[i]);
     const error = page.locator('.ant-message-error');
@@ -443,17 +443,19 @@ test('edit without change keeps preview', async ({ page }) => {
   saved.locationList.forEach((l, i) => expect(pairs(l.locationParamJson)).toEqual([['proxy_read_timeout', (60 + i) + 's']]));
 });
 
-test('location json has no id serverId descr', async ({ page }) => {
+test('edit location json carries id without serverId descr', async ({ page }) => {
   const id = await existingServer(page);
+  const ids = (await detail(page, id)).locationList.map(l => l.id);
   await openExisting(page, id, 'edit');
   const { body } = await submit(page);
   const locations = JSON.parse(body.get('locationJson'));
   expect(locations).toHaveLength(3);
-  for (const location of locations) {
-    expect(Object.keys(location)).toHaveLength(17);
-    for (const key of ['id', 'serverId', 'descr']) expect(location).not.toHaveProperty(key);
+  locations.forEach((location, i) => {
+    expect(Object.keys(location)).toHaveLength(18);
+    expect(location.id).toBe(ids[i]);
+    for (const key of ['serverId', 'descr']) expect(location).not.toHaveProperty(key);
     for (const param of JSON.parse(location.locationParamJson)) expect(param).not.toHaveProperty('id');
-  }
+  });
 });
 
 test('clone keeps config without descr', async ({ page }) => {

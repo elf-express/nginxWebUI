@@ -23,11 +23,20 @@ it('rowFromDetail missing keys', () => {
   expect(rowFromDetail({ path: null })).toEqual({ ...newLocationRow(), key: expect.any(String) })
 })
 
-it('toLocationJson uses legacy fields in row order', () => {
+it('toLocationJson keeps detail id in row order', () => {
   const rows = ['/b', '/a'].map(path => rowFromDetail({ path, id: 'old', descr: 'old' }))
   const items = JSON.parse(toLocationJson(rows))
   expect(items.map((item: { path: string }) => item.path)).toEqual(['/b', '/a'])
-  for (const item of items) expect(Object.keys(item).sort()).toEqual([...LOCATION_JSON_FIELDS].sort())
+  for (const item of items) {
+    expect(Object.keys(item).sort()).toEqual([...LOCATION_JSON_FIELDS, 'id'].sort())
+    expect(item.id).toBe('old')
+    expect(item).not.toHaveProperty('descr')
+  }
+})
+
+it('new row has no id', () => {
+  const [item] = JSON.parse(toLocationJson([newLocationRow()]))
+  expect(Object.keys(item).sort()).toEqual([...LOCATION_JSON_FIELDS].sort())
 })
 
 const upstreams = [{ id: 'u', name: 'pool' }]

@@ -1,19 +1,19 @@
 package com.cym.controller.adminPage;
 
-import java.io.File;
 import java.io.IOException;
+import java.text.MessageFormat;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
-import org.noear.solon.core.handle.UploadedFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,12 +22,12 @@ import com.cym.ext.ServerExt;
 import com.cym.model.Cert;
 import com.cym.model.Location;
 import com.cym.model.Password;
-import com.cym.model.Remote;
 import com.cym.model.Server;
 import com.cym.model.Upstream;
 import com.cym.model.Www;
 import com.cym.service.ConfService;
 import com.cym.service.ParamService;
+import com.cym.service.ServerCertFiles;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
@@ -36,13 +36,14 @@ import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.ListenPortRule;
+import com.cym.utils.ServerInputValidator;
 import com.cym.utils.SnowFlakeUtils;
 import com.cym.utils.StreamUpstreamLock;
 import com.cym.utils.TelnetUtils;
+import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONUtil;
 
 @Controller
@@ -51,6 +52,8 @@ public class ServerController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	ServerService serverService;
+	@Inject
+	ServerCertFiles serverCertFiles;
 	@Inject
 	UpstreamService upstreamService;
 	@Inject
@@ -294,15 +297,63 @@ public class ServerController extends BaseController {
 				&& !ListenPortRule.isValid(server.getRewriteListen())) {
 			return renderError(m.get("serverStr.listenInvalid"));
 		}
-
-		if (StrUtil.isEmpty(server.getId())) {
-			server.setSeq(SnowFlakeUtils.getId());
+		if (ListenPortRule.countPorts(server.getListen()) > ListenPortRule.MAX_PORTS) {
+			return renderError(m.get("serverStr.listenTooMany"));
 		}
 
-		if (server.getProxyType() == 0) {
-			serverService.addOver(server, serverParamJson, locations);
-		} else {
-			serverService.addOverTcp(server, serverParamJson);
+		// E-628：欄位規則在現有檢查之後、指定 seq 與寫入之前
+		String invalidField = ServerInputValidator.firstInvalidServerField(server, ServerInputValidator.rewriteActive(server));
+		if (invalidField == null && locations != null) {
+			for (int i = 0; i < locations.size() && invalidField == null; i++) {
+				String locationField = ServerInputValidator.firstInvalidLocationField(locations.get(i), false);
+				if (locationField != null) {
+					invalidField = "location[" + (i + 1) + "]." + locationField;
+				}
+			}
+		}
+		if (invalidField != null) {
+			return renderError(m.get("serverStr.invalidField") + " " + invalidField);
+		}
+		if (server.getDescr() != null) {
+			server.setDescr(UpstreamInputValidator.normalizeDescr(server.getDescr()));
+		}
+
+		// E-630：pem／key 為上傳代號時安裝到 <home>/cert/；兩欄都空白就完全不碰 serverCertFiles
+		ServerCertFiles.Plan certPlan = null;
+		if (StrUtil.isNotEmpty(server.getPem()) || StrUtil.isNotEmpty(server.getKey())) {
+			Server existing = StrUtil.isEmpty(server.getId()) ? null : sqlHelper.findById(server.getId(), Server.class);
+			certPlan = serverCertFiles.check(server.getPem(), server.getKey(), existing, true);
+			if (certPlan.errorKey() != null) {
+				return renderError(certPlan.message(m));
+			}
+			try {
+				serverCertFiles.install(certPlan);
+			} catch (IOException e) {
+				return renderError(m.get("certStr.uploadInvalid"));
+			}
+			server.setPem(certPlan.pem());
+			server.setKey(certPlan.key());
+		}
+
+		boolean saved = false;
+		try {
+			if (StrUtil.isEmpty(server.getId())) {
+				server.setSeq(SnowFlakeUtils.getId());
+			}
+			if (server.getProxyType() == 0) {
+				serverService.addOver(server, serverParamJson, locations);
+			} else {
+				serverService.addOverTcp(server, serverParamJson);
+			}
+			saved = true;
+		} finally {
+			if (certPlan != null) {
+				if (saved) {
+					serverCertFiles.commit(certPlan);
+				} else {
+					serverCertFiles.rollback(certPlan);
+				}
+			}
 		}
 
 		return renderSuccess();
@@ -352,8 +403,11 @@ public class ServerController extends BaseController {
 		}
 
 		try {
-			serverService.importServer(nginxPath);
-			return renderSuccess(m.get("serverStr.importSuccess"));
+			ServerService.ImportResult result = serverService.importServer(nginxPath);
+			// 以字串代入，避免 MessageFormat 把 1234 排成 1,234
+			return renderSuccess(MessageFormat.format(m.get("serverStr.importResult"), String.valueOf(result.imported),
+					String.valueOf(result.skipped()), String.valueOf(result.duplicate), String.valueOf(result.invalid),
+					String.valueOf(result.unusedListens)));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
 			return renderError(m.get("serverStr.importFail"));
@@ -362,50 +416,93 @@ public class ServerController extends BaseController {
 
 	@Mapping("testPort")
 	public JsonResult testPort() {
-		List<Server> servers = sqlHelper.findAll(Server.class);
+		List<String> used = new ArrayList<>();
+		List<String> unparsable = new ArrayList<>();
+		// 同一組主機與埠只測一次
+		Set<String> tested = new HashSet<>();
 
-		List<String> ips = new ArrayList<>();
-		for (Server server : servers) {
-			String ip = "";
-			String port = "";
-			if (server.getListen().contains(":")) {
-				String[] strArray = server.getListen().split(":");
-
-				port = strArray[strArray.length - 1];
-				ip = server.getListen().replace(":" + port, "");
-			} else {
-				ip = "127.0.0.1";
-				port = server.getListen();
+		for (Server server : sqlHelper.findAll(Server.class)) {
+			boolean httpOrTcp = server.getProxyType() != null && (server.getProxyType() == 0 || server.getProxyType() == 1);
+			if (!Boolean.TRUE.equals(server.getEnable()) || !httpOrTcp || StrUtil.isEmpty(server.getListen())) {
+				continue;
 			}
 
-			// 如果是范围端口,只检测第一个
-			if (port.contains("-")) {
-				port = port.split("-")[0];
-			}
-
-			try {
-				// E-666：*:<port> 的「*」不能解析成位址，改測本機；回報仍列原本的 listen
-				if (TelnetUtils.isRunning("*".equals(ip) ? "127.0.0.1" : ip, Integer.parseInt(port)) && !ips.contains(server.getListen())) {
-					ips.add(server.getListen());
+			String listen = server.getListen();
+			String portPart = ListenPortRule.portPart(listen);
+			String host = "127.0.0.1";
+			boolean hasHost = false;
+			if (portPart.length() < listen.length()) {
+				String hostPart = listen.substring(0, listen.length() - portPart.length() - 1);
+				if (!hostPart.isEmpty()) {
+					host = hostPart;
+					hasHost = true;
 				}
-			} catch (Exception e) {
-				logger.error(e.getMessage(), e);
+			}
+
+			for (String segment : portPart.split(",", -1)) {
+				Integer port = firstPort(segment);
+				if (port == null) {
+					if (!unparsable.contains(listen)) {
+						unparsable.add(listen);
+					}
+					continue;
+				}
+
+				// 範圍只測第一個端點。E-666：「*」不能解析成位址，改測本機；回報仍列原本的主機
+				if (tested.add(host + ":" + port) && TelnetUtils.isRunning("*".equals(host) ? "127.0.0.1" : host, port)) {
+					used.add(hasHost ? host + ":" + port : String.valueOf(port));
+				}
 			}
 		}
 
-		if (ips.size() == 0) {
+		if (used.isEmpty() && unparsable.isEmpty()) {
 			return renderSuccess();
-		} else {
-			return renderError(m.get("serverStr.portUserdList") + ": " + StrUtil.join(" , ", ips));
 		}
 
+		List<String> sections = new ArrayList<>();
+		if (!used.isEmpty()) {
+			sections.add(m.get("serverStr.portUserdList") + ": " + StrUtil.join(" , ", used));
+		}
+		if (!unparsable.isEmpty()) {
+			sections.add(m.get("serverStr.portUnparsable") + ": " + StrUtil.join(" , ", unparsable));
+		}
+		return renderError(StrUtil.join(" ; ", sections));
+	}
+
+	/** 解析單一埠或 a-b 範圍；兩個端點都要是 1–65535，回第一個端點，不合格回 null。 */
+	private Integer firstPort(String segment) {
+		String[] ends = segment.split("-", -1);
+		if (ends.length > 2) {
+			return null;
+		}
+		Integer first = null;
+		for (String end : ends) {
+			int value;
+			try {
+				value = Integer.parseInt(end);
+			} catch (NumberFormatException e) {
+				return null;
+			}
+			if (value < 1 || value > 65535) {
+				return null;
+			}
+			if (first == null) {
+				first = value;
+			}
+		}
+		return first;
 	}
 
 	@Mapping("editDescr")
 	public JsonResult editDescr(String id, String descr) {
+		// E-628：descr 逐行寫成 nginx.conf 的註解，先正規化換行再檢查
+		String normalized = UpstreamInputValidator.normalizeDescr(descr);
+		if (!ServerInputValidator.isValidServerDescr(normalized)) {
+			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
 		Server server = new Server();
 		server.setId(id);
-		server.setDescr(descr);
+		server.setDescr(normalized);
 		sqlHelper.updateById(server);
 
 		return renderSuccess();
@@ -431,45 +528,15 @@ public class ServerController extends BaseController {
 
 	@Mapping("setLocationDescr")
 	public JsonResult setLocationDescr(String id, String descr) {
+		String normalized = UpstreamInputValidator.normalizeDescr(descr);
+		if (!ServerInputValidator.isValidServerDescr(normalized)) {
+			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
 		Location location = new Location();
 		location.setId(id);
-		location.setDescr(descr);
+		location.setDescr(normalized);
 		sqlHelper.updateById(location);
 
 		return renderSuccess();
-	}
-
-	@Mapping("upload")
-	public JsonResult upload(Context context, UploadedFile file) {
-		try {
-			File temp = new File(FileUtil.getTmpDir() + File.separator + file.getName().replace("..", ""));
-			file.transferTo(temp);
-
-			// 移动文件
-			File dest = new File(homeConfig.home + "cert/" + file.getName().replace("..", ""));
-			while (FileUtil.exist(dest)) {
-				dest = new File(dest.getPath() + "_1");
-			}
-			FileUtil.move(temp, dest, true);
-
-			String localType = (String) context.session("localType");
-			if ("remote".equals(localType)) {
-				Remote remote = (Remote) context.session("remote");
-
-				HashMap<String, Object> paramMap = new HashMap<>();
-				paramMap.put("file", temp);
-
-				String rs = HttpUtil.post(remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + "/upload", paramMap);
-				JsonResult jsonResult = JSONUtil.toBean(rs, JsonResult.class);
-				FileUtil.del(temp);
-				return jsonResult;
-			}
-
-			return renderSuccess(dest.getPath().replace("\\", "/"));
-		} catch (IllegalStateException | IOException e) {
-			logger.error(e.getMessage(), e);
-		}
-
-		return renderError();
 	}
 }
