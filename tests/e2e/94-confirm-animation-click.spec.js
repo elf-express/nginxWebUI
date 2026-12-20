@@ -13,7 +13,6 @@ test('確認框剛打開就按確認，不會因開啟動畫而落空', async ({
         if (held) {
           held.pause();
           held.currentTime = 0;
-          setTimeout(() => held.playState === 'paused' && held.play(), 400);
         }
       }
       requestAnimationFrame(hold);
@@ -21,7 +20,7 @@ test('確認框剛打開就按確認，不會因開啟動畫而落空', async ({
     requestAnimationFrame(hold);
     window.addEventListener('mousedown', () => {
       if (held && held.playState === 'paused') {
-        held.currentTime = 80;
+        held.currentTime = held.effect.getComputedTiming().duration * (80 / 300);
         held.play();
       }
     }, true);
@@ -32,6 +31,8 @@ test('確認框剛打開就按確認，不會因開啟動畫而落空', async ({
   }));
   await page.goto('/adminPage/conf');
   await page.waitForSelector('.generated-main .CodeMirror');
+  // 開啟動畫約 300ms 就結束；slowMo 1200 時點擊會晚於動畫，測不到落空，所以把動畫拉長。
+  await page.addStyleTag({ content: '.ant-modal-confirm.ant-zoom-enter-active { animation-duration: 600s !important; }' });
   await page.locator('[data-action="edit-mode"]').click();
   await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await expect(page.locator('.edit-mode-banner')).toBeVisible();
