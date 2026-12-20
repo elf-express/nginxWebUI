@@ -408,6 +408,14 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("setOrder")
 	public JsonResult setOrder(String id, Integer count) {
+		if (count == null) {
+			return renderError("count" + m.get("apiStr.notFill"));
+		}
+		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+
 		upstreamService.setSeq(id, count);
 		return renderSuccess();
 	}
