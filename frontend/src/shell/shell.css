@@ -14,5 +14,6 @@ body[data-admin-shell=active] .layui-body > :only-child { min-height: 100%; box-
 #adminShellApp .ai-panel-actions { display: flex; gap: 8px; margin-top: 12px; }
 #adminShellApp .ai-panel-candidates { padding-left: 1.2em; margin: 4px 0; }
 @media (prefers-reduced-motion: reduce) {
-  .ant-modal-confirm.ant-zoom-enter, .ant-modal-confirm.ant-zoom-appear { animation: none !important; }
+  .ant-modal-confirm.ant-zoom-enter, .ant-modal-confirm.ant-zoom-appear,
+  .ant-modal.ant-zoom-enter, .ant-modal.ant-zoom-appear { animation: none !important; }
 }
