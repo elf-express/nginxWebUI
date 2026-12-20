@@ -59,12 +59,14 @@ public class ScheduleTaskAsnMetaSyncTest {
 	/** 跑一次排程，回報是否走到 tryBeginSync；它回 false，所以不會進背景執行緒、不連網。 */
 	private static boolean scheduledSyncBegins(Boolean skip, int minutesFromNow) {
 		AtomicBoolean begun = new AtomicBoolean(false);
+		Date fixed = new Date();
 		ScheduleTask task = new ScheduleTask();
+		task.now = () -> fixed;
 		task.skipAsnMetaSync = skip;
 		task.settingService = new SettingService() {
 			@Override
 			public String get(String key) {
-				return "asn.meta.syncTime".equals(key) ? DateUtil.format(DateUtil.offsetMinute(new Date(), minutesFromNow), "HH:mm") : null;
+				return "asn.meta.syncTime".equals(key) ? DateUtil.format(DateUtil.offsetMinute(fixed, minutesFromNow), "HH:mm") : null;
 			}
 		};
 		task.asnMetaService = new AsnMetaService() {

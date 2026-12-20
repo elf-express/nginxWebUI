@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -216,12 +217,15 @@ public class ScheduleTask {
 		return nowHHmm.equals(time);
 	}
 
+	/** syncAsMeta 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	Supplier<Date> now = Date::new;
+
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
 	// Single-flight shared with AsnController via AsnMetaService.tryBeginSync().
 	@Scheduled(cron = "0 * * * * ?")
 	public void syncAsMeta() {
 		String fetchTime = settingService.get("asn.meta.syncTime");
-		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
+		String nowHHmm = DateUtil.format(now.get(), "HH:mm");
 		if (!asnMetaSyncDue(Boolean.TRUE.equals(skipAsnMetaSync), fetchTime, nowHHmm)) {
 			return;
 		}
