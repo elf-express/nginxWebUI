@@ -172,7 +172,7 @@ function saveGeoRule() {
             layer.msg(geoStr.saved);
             loadGeoData();
         } else {
-            layer.msg(data.msg);
+            layer.msg($('<div>').text(data.msg || '').html());
         }
     });
 }

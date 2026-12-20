@@ -3,8 +3,9 @@
  */
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const {
-  BASE_URL, TEST_ADMIN, TEST_PASS, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
+  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
 
 const DEFAULT = '/adminPage/protectionCert';
@@ -172,6 +173,87 @@ test('default and legacy request no external host', async ({ page }) => {
   // 對照：攔截器有看到本機請求，外部清單為空才有意義
   expect(local).toEqual(expect.arrayContaining(['/js/spa/protectionCert.js', '/adminPage/protectionCert/certPage']));
   expect(external).toEqual([]);
+});
+
+test('legacy geo submit error is literal', async ({ page }) => {
+  const IMG = '<img src=x onerror=window.__x=1>';
+  const texts = await messages(page);
+  const expected = texts['geoStr.invalidCountries'].replace('{0}', () => IMG);
+  const geoDetail = async () => {
+    const body = await (await page.request.get('/adminPage/geo/detail')).json();
+    expect(body.success, JSON.stringify(body)).toBe(true);
+    return body.obj ?? null;
+  };
+  const dbFile = path.join(TEST_DATA_DIR, 'sqlite.db');
+  let createdId;
+  let originals = [];
+
+  try {
+    if (!(await geoDetail())) {
+      const made = await (await csrfPost(page, '/adminPage/geo/addOver', {
+        form: { id: '', mode: '0', countries: 'TW', enable: 'false' },
+      })).json();
+      expect(made.success, JSON.stringify(made)).toBe(true);
+      createdId = (await geoDetail()).id;
+    }
+    // 端點會擋不合格的代碼，只能直接改測試資料庫
+    const db = new DatabaseSync(dbFile, { timeout: 5000 });
+    try {
+      originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
+      expect(originals.length).toBeGreaterThan(0);
+      db.prepare('UPDATE geo_rule SET countries = ? WHERE server_id IS NULL').run(`TW,${IMG}`);
+    } finally {
+      db.close();
+    }
+
+    // E2E 的 nginx 沒有 geoip2 模組，不攔截的話表單會被藏起來；結尾的 * 給舊頁 GET 的快取參數
+    await page.route('**/adminPage/geo/hasGeoIp2*', (route) => route.fulfill({ json: { success: true, obj: true } }));
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    for (const [url, tabIndex] of [[LEGACY, 3], ['/adminPage/denyAllow', 1]]) {
+      errors.length = 0;
+      await page.goto(url);
+      await page.locator('.layui-tab-title').first().locator('li').nth(tabIndex).click();
+      await expect(page.locator('#selectedCountries .layui-badge'), url).toHaveCount(2);
+
+      // 訊息 3 秒後自動消失：一出現就在頁面內一次取下文字與圖片數，免得消失後才數到 0 張
+      const [response, shown] = await Promise.all([
+        page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/geo/addOver'),
+        page.waitForFunction(() => {
+          const content = document.querySelector('.layui-layer-msg .layui-layer-content');
+          return content && { text: content.textContent, images: document.querySelectorAll('.layui-layer-msg img').length };
+        }),
+        page.locator('#geoForm').getByRole('button', { name: texts['commonStr.submit'] }).click(),
+      ]);
+      const body = await response.json();
+      expect(body.success, url).toBe(false);
+      expect(body.msg, url).toBe(expected);
+
+      const { text, images } = await shown.jsonValue();
+      // 有圖片時等 onerror 跑完再讀 window.__x；沒有圖片就沒有東西會執行
+      if (images > 0) await page.waitForFunction(() => window.__x !== undefined, null, { timeout: 2000 }).catch(() => {});
+      expect.soft(text, `${url} 訊息文字`).toBe(body.msg);
+      expect.soft(images, `${url} 訊息裡的 img`).toBe(0);
+      expect.soft(await page.evaluate(() => window.__x), `${url} window.__x`).toBeUndefined();
+      expect.soft(errors, `${url} pageerror`).toEqual([]);
+    }
+  } finally {
+    try {
+      const restore = new DatabaseSync(dbFile, { timeout: 5000 });
+      try {
+        const stmt = restore.prepare('UPDATE geo_rule SET countries = ? WHERE id = ?');
+        for (const row of originals) stmt.run(row.countries, row.id);
+      } finally {
+        restore.close();
+      }
+    } finally {
+      if (createdId) {
+        const removed = await (await csrfPost(page, '/adminPage/geo/del', { form: { id: createdId } })).json();
+        expect(removed.success, JSON.stringify(removed)).toBe(true);
+      }
+    }
+  }
 });
 
 // ---------- 以預設網址整頁再驗 ----------
