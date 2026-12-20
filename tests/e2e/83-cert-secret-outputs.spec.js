@@ -156,8 +156,9 @@ test('cert pages do not print secrets', async () => {
     '/adminPage/protectionCert/certPage',
     '/adminPage/server',
   ]) {
-    const text = await (await root.get(page)).text();
-    expect(text, page).not.toContain('e576-secret');
+    const resp = await root.get(page, { maxRedirects: 0 });
+    expect(resp.status(), page).toBe(200);
+    expect(await resp.text(), page).not.toContain('e576-secret');
   }
 });
 
