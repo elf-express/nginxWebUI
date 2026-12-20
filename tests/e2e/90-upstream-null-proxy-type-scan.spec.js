@@ -85,6 +85,7 @@ async function startOnce() {
     `--project.home=${DATA_DIR}/`,
     '--project.skipSeedFetch=true',
     '--project.skipGeoipFetch=true',
+    '--project.skipAsnMetaSync=true',
     // the shared 18080 server is still running; without this the start kills it as an old version
     '--project.skipKillSelf=true',
   ], { cwd: PROJECT_ROOT, stdio: 'pipe' });

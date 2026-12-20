@@ -73,7 +73,7 @@ async function withAdminHttps(proxied, use) {
       '-Dfile.encoding=UTF-8', `-Dgeoip.dir=${home}/geoip/`, '-jar', JAR_PATH,
       `--server.host=${host}`, `--server.port=${port}`, `--project.home=${home}/`,
       `--init.admin=${TEST_ADMIN}`, `--init.pass=${TEST_PASS}`, `--project.testCaptcha=${TEST_CAPTCHA}`,
-      '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipKillSelf=true',
+      '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipAsnMetaSync=true', '--project.skipKillSelf=true',
       ...transport,
     ], { stdio: 'ignore', cwd: home });
     await once(app, 'spawn');

@@ -349,6 +349,7 @@ test.describe('WAF 事件的「誤判？調整規則」（假 LAPI）', () => {
       `--project.testCaptcha=${TEST_CAPTCHA}`,
       '--project.skipSeedFetch=true',
       '--project.skipGeoipFetch=true',
+      '--project.skipAsnMetaSync=true',
       // 不終止已在執行的共用 server
       '--project.skipKillSelf=true',
     ], {
