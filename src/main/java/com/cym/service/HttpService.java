@@ -66,7 +66,7 @@ public class HttpService {
 			Http saved = new Http();
 			saved.setId(http.getId());
 			saved.setName(http.getName());
-			saved.setValue(http.getValue() + http.getUnit());
+			saved.setValue(http.getValue() + (http.getUnit() == null ? "" : http.getUnit()));
 			saved.setUnit(http.getUnit());
 			saved.setSeq(SnowFlakeUtils.getId());
 			if (httpOrg == null) {
