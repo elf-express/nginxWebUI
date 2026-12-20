@@ -142,7 +142,7 @@ test('api pageData shape', async () => {
     expect(text).not.toContain('9.9.9.9');
 
     const wl = body.obj.whiteList.find((r) => r.name === 'e553-wl');
-    expect(wl.lastFetchAtStr ?? null).toBeNull();
+    expect(wl).not.toHaveProperty('lastFetchAtStr');
     expect(Object.keys(body.obj.asnSourceUrls).sort()).toEqual(['blocks', 'lens', 'meta', 'tools']);
   } finally {
     await removeListsNamed('e553-bl', 'e553-wl');
