@@ -62,13 +62,18 @@ public class HttpService {
 				http.setId(httpOrg.getId());
 			}
 
-			// 精靈只寫單行參數；區塊模式欄位一律清除
-			http.setConfigMode(null);
-			http.setRawContent(null);
-			http.setSeq(SnowFlakeUtils.getId());
-			http.setValue(http.getValue() + http.getUnit());
+			// 只寫入名稱、值、單位，請求的其他欄位一律不採用；編輯時 groupName、enable 留 null 以保留原值
+			Http saved = new Http();
+			saved.setId(http.getId());
+			saved.setName(http.getName());
+			saved.setValue(http.getValue() + http.getUnit());
+			saved.setUnit(http.getUnit());
+			saved.setSeq(SnowFlakeUtils.getId());
+			if (httpOrg == null) {
+				saved.setEnable(true);
+			}
 
-			sqlHelper.insertOrUpdate(http);
+			sqlHelper.insertOrUpdate(saved);
 
 		}
 

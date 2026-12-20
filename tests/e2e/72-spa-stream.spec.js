@@ -158,6 +158,7 @@ test('session expired redirects to login', async ({ page, context }) => {
   await addDirective(page, name);
   await open(page);
   await expect(rowOf(page, name)).toBeVisible();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(rowOf(page, name), 'commonStr.edit').click();
   await expect(page).toHaveURL(/adminPage\/login/);
