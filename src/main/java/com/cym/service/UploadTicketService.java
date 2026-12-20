@@ -63,14 +63,17 @@ public class UploadTicketService {
 	 * </p>
 	 */
 	public File allocate(String originalName) {
-		String name = originalName == null ? "" : originalName.replace("\\", "/");
-		name = new File(name).getName().replace("..", "");
-		if (StrUtil.isBlank(name) || ".".equals(name)) {
-			name = FALLBACK_NAME;
-		}
+		String name = safeUploadName(originalName);
 		File dir = new File(tmpRoot(), UUID.randomUUID().toString());
 		FileUtil.mkdir(dir);
 		return new File(dir, name);
+	}
+
+	/** 原檔名只留最後一段並去掉 {@code ..}，不能寫出暫存目錄；沒有可用的名稱時用 {@code upload} */
+	public static String safeUploadName(String originalName) {
+		String name = originalName == null ? "" : originalName.replace("\\", "/");
+		name = new File(name).getName().replace("..", "");
+		return StrUtil.isBlank(name) || ".".equals(name) ? FALLBACK_NAME : name;
 	}
 
 	/** 記下伺服器發出的暫存路徑；同一路徑重發時刷新期限 */

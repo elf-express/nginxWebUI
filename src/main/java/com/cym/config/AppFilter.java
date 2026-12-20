@@ -42,6 +42,7 @@ import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -394,7 +395,7 @@ public class AppFilter implements Filter {
 					// E-666：上傳的可能是私鑰。每次請求用獨立目錄，轉發成功或失敗都整個刪掉
 					File tempDir = Files.createTempDirectory(FileUtil.getTmpDir().toPath(), "remote-upload-").toFile();
 					try {
-						File temp = new File(tempDir, safeUploadName(uploadedFile.getName()));
+						File temp = new File(tempDir, UploadTicketService.safeUploadName(uploadedFile.getName()));
 						uploadedFile.transferTo(temp);
 						map.put("file", temp);
 
@@ -579,13 +580,6 @@ public class AppFilter implements Filter {
 		}
 
 		return StrUtil.join("&", body);
-	}
-
-	/** 原檔名只留最後一段並去掉 {@code ..}，不能寫出暫存目錄；沒有可用的名稱時用 {@code upload} */
-	private static String safeUploadName(String originalName) {
-		String name = originalName == null ? "" : originalName.replace("\\", "/");
-		name = new File(name).getName().replace("..", "");
-		return StrUtil.isBlank(name) || ".".equals(name) ? "upload" : name;
 	}
 
 	private String buildUrl(String ctxStr, Context ctx, Remote remote) {

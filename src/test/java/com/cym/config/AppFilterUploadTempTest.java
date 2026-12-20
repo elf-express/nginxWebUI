@@ -289,7 +289,7 @@ class AppFilterUploadTempTest {
 
 	/** 節點替身：收下 multipart 上傳並記住檔名與內容。JDK 的 HttpServer 會拒絕 AppFilter 轉發的「//adminPage/...」路徑，所以直接用 socket。 */
 	private static final class NodeStub {
-		private final ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+		private final ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
 		private final Map<String, List<byte[]>> received = new ConcurrentHashMap<>();
 		private volatile String status = "200 OK";
 
