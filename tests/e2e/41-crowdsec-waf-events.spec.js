@@ -266,6 +266,7 @@ test.describe('WAF 事件分頁（假 LAPI）', () => {
       `--project.testCaptcha=${TEST_CAPTCHA}`,
       '--project.skipSeedFetch=true',
       '--project.skipGeoipFetch=true',
+      '--project.skipAsnMetaSync=true',
       // 不終止已在執行的共用 server
       '--project.skipKillSelf=true',
     ], {
@@ -517,6 +518,7 @@ test.describe('WAF 事件分頁（後面的頁失敗與重試）', () => {
       `--project.testCaptcha=${TEST_CAPTCHA}`,
       '--project.skipSeedFetch=true',
       '--project.skipGeoipFetch=true',
+      '--project.skipAsnMetaSync=true',
       '--project.skipKillSelf=true',
     ], {
       cwd: PROJECT_ROOT,

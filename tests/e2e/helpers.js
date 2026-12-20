@@ -113,6 +113,8 @@ async function startApp() {
     '--project.skipKillSelf=true',
     // 排程不要在整點補抓 mmdb（約 75 MB），否則 geoip 目錄會被污染
     '--project.skipGeoipFetch=true',
+    // 排程到 asn.meta.syncTime（預設 04:15）不要連網同步 ASN 目錄，否則 54 的空目錄前提會失效
+    '--project.skipAsnMetaSync=true',
   ];
 
   // PG smoke 模式:E2E_DB=postgresql 時連 PostgreSQL(容器由 global-setup-pg.js 啟動,fresh DB)
