@@ -1,12 +1,16 @@
 package com.cym.service;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,6 +49,7 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ImportFileGuard;
 import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
@@ -2069,6 +2074,40 @@ public class ConfService {
 		return false;
 	}
 
+	private record CertPlan(Path target, String newPath) {
+	}
+
+	/**
+	 * Plan for one certificate field (pem or key); changes nothing. target is null when nothing is written.
+	 * A path outside the fixed directories gets newPath = importCert/id.pem|key, applied after every row has passed.
+	 */
+	private CertPlan planCert(Server server, boolean pem, int row) {
+		String path = pem ? server.getPem() : server.getKey();
+		String content = pem ? server.getPemStr() : server.getKeyStr();
+		if (StrUtil.isEmpty(path) || StrUtil.isEmpty(content)) {
+			return new CertPlan(null, null);
+		}
+		Path inside = ImportFileGuard.insideTarget(homeConfig.home, ImportFileGuard.certWritePath(path), ImportFileGuard.CERT_DIRS);
+		if (inside != null) {
+			return new CertPlan(inside, null);
+		}
+		if (!ImportFileGuard.validServerId(server.getId())) {
+			throw new IllegalArgumentException("serverList item " + row + " rejected");
+		}
+		String relocated = homeConfig.home + ImportFileGuard.IMPORT_CERT_DIR + server.getId() + (pem ? ".pem" : ".key");
+		return new CertPlan(ImportFileGuard.resolve(relocated), relocated);
+	}
+
+	private void writeCertFile(Path target, String content) throws IOException {
+		if (target == null) {
+			return;
+		}
+		if (Files.isSymbolicLink(target)) {
+			throw new IOException("certificate target is a symbolic link");
+		}
+		FileUtil.writeString(content, target.toString(), StandardCharsets.UTF_8);
+	}
+
 	public void setAsycPack(AsycPack asycPack) {
 		String segment = "basicList";
 		try {
@@ -2085,6 +2124,22 @@ public class ConfService {
 
 			segment = "serverList";
 			if (asycPack.getServerList() != null) {
+				// Decide every target before the table is emptied; a rejected id throws with the table untouched
+				Map<Server, CertPlan[]> certPlans = new IdentityHashMap<>();
+				int row = 0;
+				for (Server server : asycPack.getServerList()) {
+					row++;
+					certPlans.put(server, new CertPlan[] { planCert(server, true, row), planCert(server, false, row) });
+				}
+				for (Server server : asycPack.getServerList()) {
+					CertPlan[] plans = certPlans.get(server);
+					if (plans[0].newPath() != null) {
+						server.setPem(plans[0].newPath());
+					}
+					if (plans[1].newPath() != null) {
+						server.setKey(plans[1].newPath());
+					}
+				}
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Server.class);
 				sqlHelper.insertAll(asycPack.getServerList());
 				segment = "locationList";
@@ -2092,15 +2147,10 @@ public class ConfService {
 				sqlHelper.insertAll(asycPack.getLocationList());
 
 				for (Server server : asycPack.getServerList()) {
+					CertPlan[] plans = certPlans.get(server);
 					try {
-						if (StrUtil.isNotEmpty(server.getPem()) && StrUtil.isNotEmpty(server.getPemStr())) {
-							String pemPath = SystemTool.isWindows() ? server.getPem().replace("*", "_") : server.getPem();
-							FileUtil.writeString(server.getPemStr(), pemPath, StandardCharsets.UTF_8);
-						}
-						if (StrUtil.isNotEmpty(server.getKey()) && StrUtil.isNotEmpty(server.getKeyStr())) {
-							String keyPath = SystemTool.isWindows() ? server.getKey().replace("*", "_") : server.getKey();
-							FileUtil.writeString(server.getKeyStr(), keyPath, StandardCharsets.UTF_8);
-						}
+						writeCertFile(plans[0].target(), server.getPemStr());
+						writeCertFile(plans[1].target(), server.getKeyStr());
 					} catch (Exception e) {
 						e.printStackTrace();
 					}
@@ -2139,12 +2189,33 @@ public class ConfService {
 
 			segment = "passwordList";
 			if (asycPack.getPasswordList() != null) {
+				// Paths are recomputed from the name before the table is emptied; each written one is resolved once and used for check and write
+				Map<Password, Path> passwordTargets = new IdentityHashMap<>();
+				int passwordRow = 0;
+				for (Password password : asycPack.getPasswordList()) {
+					passwordRow++;
+					if (!ImportFileGuard.validPasswordName(password.getName())) {
+						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
+					}
+					if (StrUtil.isEmpty(password.getPathStr())) {
+						// Nothing is written, so the path is neither resolved nor checked
+						continue;
+					}
+					Path target = ImportFileGuard.passwordTarget(homeConfig.home, password.getName());
+					if (Files.isSymbolicLink(target)) {
+						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
+					}
+					passwordTargets.put(password, target);
+				}
+				for (Password password : asycPack.getPasswordList()) {
+					password.setPath(homeConfig.home + ImportFileGuard.PASSWORD_DIR + password.getName());
+				}
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Password.class);
 				sqlHelper.insertAll(asycPack.getPasswordList());
 
 				for (Password password : asycPack.getPasswordList()) {
-					if (StrUtil.isNotEmpty(password.getPath()) && StrUtil.isNotEmpty(password.getPathStr())) {
-						FileUtil.writeString(password.getPathStr(), password.getPath(), StandardCharsets.UTF_8);
+					if (StrUtil.isNotEmpty(password.getPathStr())) {
+						FileUtil.writeString(password.getPathStr(), passwordTargets.get(password).toFile(), StandardCharsets.UTF_8);
 					}
 				}
 			}

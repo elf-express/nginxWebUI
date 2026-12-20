@@ -24,7 +24,7 @@ test.beforeAll(async ({ browser }) => {
   await login(page);
   const { clientSecretSet, ...fields } = await pageData();
   // pageData omits the stored callback URL; the form always displays the current origin.
-  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true });
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true, timeout: 5000 });
   try {
     const row = db.prepare('SELECT value FROM setting WHERE key = ?').get('sso_callbackUrl');
     original = { ...fields, callbackUrl: row?.value ?? '', clientSecret: '' };
@@ -43,7 +43,7 @@ test.afterAll(async () => {
 });
 
 test('application startup records the SSO migration in the test database', () => {
-  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true });
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true, timeout: 5000 });
   try {
     const row = db.prepare('SELECT value FROM setting WHERE key = ?').get('ssoReconfirm20261215');
     expect(row?.value).toBe('1');

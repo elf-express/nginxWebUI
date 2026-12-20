@@ -448,8 +448,8 @@ public class ServerController extends BaseController {
 					continue;
 				}
 
-				// 範圍只測第一個端點
-				if (tested.add(host + ":" + port) && TelnetUtils.isRunning(host, port)) {
+				// 範圍只測第一個端點。E-666：「*」不能解析成位址，改測本機；回報仍列原本的主機
+				if (tested.add(host + ":" + port) && TelnetUtils.isRunning("*".equals(host) ? "127.0.0.1" : host, port)) {
 					used.add(hasHost ? host + ":" + port : String.valueOf(port));
 				}
 			}

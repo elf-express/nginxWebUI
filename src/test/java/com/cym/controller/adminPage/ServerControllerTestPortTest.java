@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -19,6 +20,7 @@ import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.TelnetUtils;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -140,6 +142,30 @@ class ServerControllerTestPortTest {
 
 		add(true, 0, String.valueOf(p));
 		assertEquals(used() + ": 127.0.0.1:" + p, controller.testPort().getMsg());
+	}
+
+	/** E-666：「*」不能解析成位址，改測本機的 127.0.0.1；回報仍是原本的寫法 */
+	@Test
+	void wildcardHostListenUsesLoopbackAndReportsOriginal() {
+		add(true, 0, "*:" + p);
+		JsonResult result = controller.testPort();
+		assertFalse(result.isSuccess());
+		assertEquals(used() + ": *:" + p, result.getMsg());
+	}
+
+	@Test
+	void wildcardHostWithFreePortIsNotReported() {
+		add(true, 0, "*:" + q);
+		assertTrue(controller.testPort().isSuccess());
+	}
+
+	@Test
+	void ipv6HostIsReported() {
+		assumeTrue(TelnetUtils.isRunning("::1", p), "這個環境沒有 IPv6 loopback");
+		add(true, 0, "[::1]:" + p);
+		JsonResult result = controller.testPort();
+		assertFalse(result.isSuccess());
+		assertEquals(used() + ": [::1]:" + p, result.getMsg());
 	}
 
 	@Test

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,11 +14,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
+import com.cym.model.Password;
 import com.cym.model.Remote;
 import com.cym.model.UpstreamServer;
 import com.cym.service.AsycPackWriteException;
@@ -50,7 +54,10 @@ class RemoteControllerAsycReportTest {
 	private volatile String body = "{\"success\":true}";
 
 	@BeforeEach
-	void setUp() throws IOException {
+	void setUp(@TempDir Path home) throws IOException {
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
 		RemoteService service = new RemoteService();
 		ReflectUtil.setFieldValue(service, "sqlHelper", db);
 		ReflectUtil.setFieldValue(controller, "remoteService", service);
@@ -225,6 +232,20 @@ class RemoteControllerAsycReportTest {
 		assertTrue(failed(result).isEmpty());
 		assertEquals("Sync to local failed: Invalid upstream data. The whole package was rejected and nothing was written: "
 				+ "upstreamServerList item 1, field port", result.getMsg());
+		assertEquals(0, localWrites);
+	}
+
+	@Test
+	void localTargetRejectsInvalidPasswordName() {
+		Password password = new Password();
+		password.setName("../x");
+		source.setPasswordList(List.of(password));
+		JsonResult<?> result = controller.asyc("local", new String[] { "local" }, new String[] { "password" });
+		assertFalse(result.isSuccess());
+		assertTrue(failed(result).isEmpty());
+		String expected = messages.get("exportStr.packFileInvalid").replace("{0}", "passwordList")
+				.replace("{1}", "1").replace("{2}", "name");
+		assertEquals(messages.get("remoteStr.asycLocalFail").replace("{0}", expected), result.getMsg());
 		assertEquals(0, localWrites);
 	}
 

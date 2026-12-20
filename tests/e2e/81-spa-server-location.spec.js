@@ -631,7 +631,7 @@ async function finalFallback(page, pattern, status) {
   await page.route(pattern, route => {
     intercepted = true;
     return route.fulfill({ status });
-  }, { times: 1 });
+  });
   await page.goto(url, { waitUntil: 'commit' });
   await expect(page.locator('#searchForm')).toBeVisible();
   expect(intercepted).toBe(true);

@@ -101,13 +101,16 @@ class UploadTicketServiceTest {
 	}
 
 	@Test
-	void expiredNonZipTicketKeepsFile() throws IOException {
-		String p = file("a.pem");
-		service.issue(p);
+	void expiredNonZipTicketIsPurgedWithFile() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("a.pem");
 		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
 		assertFalse(service.isValid(p));
-		assertTrue(new File(p).isFile());
-		// 紀錄已移除：時間倒回也不會再被接受
+		assertFalse(new File(p).exists(), "過期的私鑰上傳要刪除");
+		assertFalse(new File(p).getParentFile().exists(), "空掉的 UUID 子目錄要一併刪除");
+		// 紀錄已移除：檔案放回、時間倒回也不會再被接受
+		Files.createDirectories(Path.of(p).getParent());
+		Files.writeString(Path.of(p), "x");
 		now.addAndGet(-(UploadTicketService.TTL_MILLIS + 1));
 		assertFalse(service.isValid(p));
 	}
@@ -321,15 +324,17 @@ class UploadTicketServiceTest {
 	}
 
 	@Test
-	void purgeKeepsNonEmptyDirOfNonZip() throws IOException {
+	void purgeOfNonZipKeepsOtherFilesInDir() throws IOException {
 		service.setTmpRoot(dir.toFile());
 		String p = upload("cert.pem");
+		File extra = new File(new File(p).getParentFile(), "keep.txt");
+		Files.writeString(extra.toPath(), "x");
 		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
 
 		service.purgeExpired();
 
-		assertTrue(new File(p).isFile(), "尚未存檔的 pem 不能刪");
-		assertTrue(new File(p).getParentFile().isDirectory());
+		assertFalse(new File(p).exists(), "過期的 pem 要刪除");
+		assertTrue(extra.isFile(), "不是代號的檔案不能刪");
 	}
 
 	@Test
