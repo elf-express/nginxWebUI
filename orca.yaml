@@ -2,9 +2,9 @@ scripts:
   setup: |
     set -e
     cd "$ORCA_WORKTREE_PATH"
-    # CodeGraph (tools__elf-codegraph rules 6 and 8): install the team's version when it is
+    # CodeGraph (elf-codegraph rules 6 and 8): install the team's version when it is
     # missing, warn on another version, build this worktree's index. Failures only warn.
-    # Keep the version equal to "CodeGraph CLI" in stack__elf-stack 3.1.
+    # Keep the version equal to "CodeGraph CLI" in elf-stack 3.1.
     codegraph_pin=1.6.7
     if ! command -v codegraph >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
       echo "orca setup: installing CodeGraph $codegraph_pin"
