@@ -1394,6 +1394,12 @@ public class ConfService {
 				type += server.getProxyType();
 			}
 			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			// 開頭參數可能是 rewrite、return，會讓後面的轉址與國家檢查失效，所以這兩段先輸出
+			boolean hasFrontParam = paramList.stream().anyMatch(ConfService::isFrontPosition);
+			if (hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
+			}
 			for (Param param : paramList) {
 				if (isFrontPosition(param)) {
 					setSameParam(param, ngxBlockServer);
@@ -1438,22 +1444,9 @@ public class ConfService {
 			// ssl配置
 			setServerSsl(server, ngxBlockServer);
 
-			// 國家存取控制 — if 指令放在 server block
-			{
-				GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
-
-				if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
-					String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
-					if (idPart.length() > 12) idPart = idPart.substring(0, 12);
-					String mapVarName = "geo_deny_" + idPart;
-
-					NgxBlock ifBlock = new NgxBlock();
-					ifBlock.addValue("if ($" + mapVarName + " = 1)");
-					NgxParam returnParam = new NgxParam();
-					returnParam.addValue("return 403");
-					ifBlock.addEntry(returnParam);
-					ngxBlockServer.addEntry(ifBlock);
-				}
+			if (!hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
 			}
 
 			// 自定义参数
@@ -1705,19 +1698,39 @@ public class ConfService {
 						ngxBlockServer.addEntry(ngxParam);
 					}
 				}
-
-				String port = processPort(ListenPortRule.portPart(server.getListen())).get(0).toString();
-
-				NgxBlock ngxBlock = new NgxBlock();
-				ngxBlock.addValue("if ($scheme = http)");
-				ngxParam = new NgxParam();
-
-				ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
-				ngxBlock.addEntry(ngxParam);
-
-				ngxBlockServer.addEntry(ngxBlock);
-
 			}
+		}
+	}
+
+	/** HTTP 站台開啟轉址時，加上 if ($scheme = http) { return 301 …; } */
+	private void addHttpsRedirect(Server server, NgxBlock ngxBlockServer) {
+		if (server.getSsl() == 1 && server.getProxyType() == 0 && server.getRewrite() == 1) {
+			String port = processPort(ListenPortRule.portPart(server.getListen())).get(0).toString();
+
+			NgxBlock ngxBlock = new NgxBlock();
+			ngxBlock.addValue("if ($scheme = http)");
+			NgxParam ngxParam = new NgxParam();
+			ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
+			ngxBlock.addEntry(ngxParam);
+			ngxBlockServer.addEntry(ngxBlock);
+		}
+	}
+
+	/** 國家存取控制：有生效且選了國家的規則時，加上 if ($geo_deny_xxx = 1) { return 403; } */
+	private void addGeoCheck(Server server, NgxBlock ngxBlockServer) {
+		GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
+
+		if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
+			String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
+			if (idPart.length() > 12) idPart = idPart.substring(0, 12);
+			String mapVarName = "geo_deny_" + idPart;
+
+			NgxBlock ifBlock = new NgxBlock();
+			ifBlock.addValue("if ($" + mapVarName + " = 1)");
+			NgxParam returnParam = new NgxParam();
+			returnParam.addValue("return 403");
+			ifBlock.addEntry(returnParam);
+			ngxBlockServer.addEntry(ifBlock);
 		}
 	}
 

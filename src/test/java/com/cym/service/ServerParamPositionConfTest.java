@@ -10,6 +10,7 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.cym.model.GeoRule;
 import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Server;
@@ -218,5 +219,193 @@ class ServerParamPositionConfTest {
 		assertInOrder(output, "listen 80;", "set $neg 3;");
 		assertEquals(1, count(output, "set $two 2;"), output);
 		assertEquals(1, count(output, "set $neg 3;"), output);
+	}
+
+	private void geo(String serverId, String countries) {
+		GeoRule rule = new GeoRule();
+		rule.setServerId(serverId);
+		rule.setMode(1);
+		rule.setCountries(countries);
+		rule.setEnable(true);
+		sql.insertOrUpdate(rule);
+	}
+
+	private Server sslSite() {
+		Server s = server(0, "443");
+		s.setServerName("a.test");
+		s.setSsl(1);
+		s.setPem("/c/a.pem");
+		s.setKey("/c/a.key");
+		s.setRewrite(1);
+		s.setRewriteListen("80");
+		return s;
+	}
+
+	@Test
+	void geoCheckGoesBeforeFrontParams() {
+		geo(null, "CN");
+		Server s = server(0, "80");
+		s.setDescr("d1");
+		s.setServerName("a.test");
+		params(s, "server", param("set", "$a 1", 1), param("rewrite", "^/old$ /new last", 1),
+				param("client_max_body_size", "1m", 0));
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertInOrder(output, "# d1", "if ($geo_deny_global = 1)", "return 403;", "set $a 1;", "rewrite ^/old$ /new last;",
+				"server_name", "listen 80;", "client_max_body_size 1m;");
+		assertEquals(1, count(output, "$geo_deny_"), output);
+	}
+
+	@Test
+	void redirectThenGeoCheckBeforeFrontParams() {
+		geo(null, "CN");
+		params(sslSite(), "server", param("set", "$a 1", 1));
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertInOrder(output, "if ($scheme = http)", "return 301 https://$host:443$request_uri;", "if ($geo_deny_global = 1)",
+				"return 403;", "set $a 1;", "server_name", "listen 443 ssl;", "ssl_certificate ", "listen 80;");
+		assertEquals(1, count(output, "if ($scheme = http)"), output);
+		assertEquals(1, count(output, "if ($geo_deny_global = 1)"), output);
+	}
+
+	@Test
+	void redirectGoesBeforeFrontParamsWithoutGeo() {
+		params(sslSite(), "server", param("return", "200", 1));
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertInOrder(output, "if ($scheme = http)", "return 301", "return 200;", "server_name");
+		assertEquals(1, count(output, "if ($scheme = http)"), output);
+		assertFalse(output.contains("$geo_deny_"), output);
+	}
+
+	@Test
+	void siteGeoCheckGoesBeforeTemplateFrontParams() {
+		ReflectUtil.setFieldValue(conf, "paramService", realParamService());
+		Server s = server(0, "80");
+		s.setId("0a1b2c3d-4e5f-6789-abcd-ef0123456789");
+		s.setServerName("a.test");
+		geo(null, "CN");
+		geo(s.getId(), "RU");
+		Template auto = new Template();
+		auto.setName("e629-auto");
+		auto.setDef("server");
+		sql.insertOrUpdate(auto);
+		Param autoParam = param("set", "$t 1", 1);
+		autoParam.setTemplateId(auto.getId());
+		sql.insertOrUpdate(autoParam);
+		Template picked = new Template();
+		picked.setName("e629-picked");
+		sql.insertOrUpdate(picked);
+		for (String value : List.of("$p 1", "$q 2")) {
+			Param sub = param("set", value, null);
+			sub.setTemplateId(picked.getId());
+			sql.insertOrUpdate(sub);
+		}
+		Param reference = param(null, null, 1);
+		reference.setServerId(s.getId());
+		reference.setTemplateValue(picked.getId());
+		sql.insertOrUpdate(reference);
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertInOrder(output, "if ($geo_deny_0a1b2c3d4e5f = 1)", "set $t 1;", "set $p 1;", "set $q 2;", "server_name");
+		for (String once : List.of("set $t 1;", "set $p 1;", "set $q 2;", "$geo_deny_")) {
+			assertEquals(1, count(output, once), output);
+		}
+		assertFalse(output.contains("$geo_deny_global"), output);
+	}
+
+	@Test
+	void redirectAndGeoStayInPlaceWithoutFrontParams() {
+		geo(null, "CN");
+		Server s = sslSite();
+		s.setDescr("d1");
+		params(s, "server", param("client_max_body_size", "1m", 0), param("proxy_http_version", "1.1", null),
+				param("set", "$two 2", 2));
+
+		assertEquals("""
+			http {
+			    include conf.d/allowlist_http.conf;
+			    include conf.d/geo_http.conf;
+			    server {
+			        # d1;
+			        server_name a.test;
+			        listen 443 ssl;
+			        ssl_certificate /c/a.pem;
+			        ssl_certificate_key /c/a.key;
+			        listen 80;
+			        if ($scheme = http) {
+			            return 301 https://$host:443$request_uri;
+			        }
+			        if ($geo_deny_global = 1) {
+			            return 403;
+			        }
+			        client_max_body_size 1m;
+			        proxy_http_version 1.1;
+			        set $two 2;
+			    }
+			}""", conf.buildConf(false, false).getConf());
+
+		params(s, "server", param("client_max_body_size", "1m", 0), param("proxy_http_version", "1.1", null));
+
+		assertEquals("""
+			http {
+			    include conf.d/allowlist_http.conf;
+			    include conf.d/geo_http.conf;
+			    server {
+			        # d1;
+			        server_name a.test;
+			        listen 443 ssl;
+			        ssl_certificate /c/a.pem;
+			        ssl_certificate_key /c/a.key;
+			        listen 80;
+			        if ($scheme = http) {
+			            return 301 https://$host:443$request_uri;
+			        }
+			        if ($geo_deny_global = 1) {
+			            return 403;
+			        }
+			        client_max_body_size 1m;
+			        proxy_http_version 1.1;
+			    }
+			}""", conf.buildConf(false, false).getConf());
+	}
+
+	@Test
+	void noGeoCheckWithoutCountries() {
+		geo(null, "");
+		Server s = server(0, "80");
+		s.setServerName("a.test");
+		params(s, "server", param("set", "$a 1", 1));
+
+		String output = conf.buildConf(false, false).getConf();
+
+		assertFalse(output.contains("$geo_deny_"), output);
+		assertInOrder(output, "set $a 1;", "server_name");
+	}
+
+	@Test
+	void tcpAndUdpHaveNoRedirectOrGeoCheck() {
+		geo(null, "CN");
+		Upstream u = new Upstream();
+		u.setId("u1");
+		u.setName("ssh");
+		u.setProxyType(1);
+		u.setTactics("");
+		sql.insertOrUpdate(u);
+		params(server(1, "2222"), "server1", param("proxy_timeout", "5s", 1));
+		params(server(2, "5353"), "server2", param("proxy_timeout", "5s", 1));
+
+		String output = conf.buildConf(false, false).getConf();
+
+		for (String listen : List.of("listen 2222;", "listen 5353")) {
+			String block = block(output, listen);
+			assertInOrder(block, "proxy_timeout 5s;", listen);
+			assertFalse(block.contains("$geo_deny_"), block);
+			assertFalse(block.contains("$scheme"), block);
+		}
 	}
 }

@@ -58,6 +58,49 @@ test('server param position 1 goes first', async ({ page }) => {
   expect(text.indexOf('client_max_body_size 1m;')).toBeGreaterThan(text.indexOf('listen'));
 });
 
+const expectInOrder = (text, parts) => {
+  let from = -1;
+  for (const part of parts) {
+    const at = text.indexOf(part, from + 1);
+    expect(at, `'${part}' after index ${from} in:\n${text}`).toBeGreaterThan(from);
+    from = at;
+  }
+};
+
+test('redirect and country check go before front params', async ({ page }) => {
+  const ids = {};
+  try {
+    for (const [name, position] of [['front', 1], ['tail', 0]]) {
+      const serverName = `${MARKER}${name}.test`;
+      await post(page, 'server/addOver', {
+        serverJson: JSON.stringify({
+          proxyType: 0, serverName, listen: '18444', ssl: 1, pem: '', key: '', rewrite: 1, rewriteListen: '18082',
+        }),
+        locationJson: '[]',
+        serverParamJson: JSON.stringify([{ name: 'rewrite', value: '^/old$ /new last', position }]),
+      });
+      ids[name] = (await data(page, serverName)).records[0].id;
+      await post(page, 'geo/addOver', { mode: 1, countries: 'CN', serverId: ids[name], enable: true });
+    }
+    const front = await preview(page, ids.front);
+    expectInOrder(front, [
+      'if ($scheme = http)', 'return 301 https://$host:18444$request_uri;', 'if ($geo_deny_', 'return 403;',
+      'rewrite ^/old$ /new last;', 'server_name', 'listen 18444', 'listen 18082',
+    ]);
+    expect(front.split('if ($scheme = http)')).toHaveLength(2);
+    expect(front.split('if ($geo_deny_')).toHaveLength(2);
+    expectInOrder(await preview(page, ids.tail), [
+      'server_name', 'listen 18444', 'listen 18082', 'if ($scheme = http)', 'if ($geo_deny_', 'rewrite',
+    ]);
+  } finally {
+    // 刪 server 不會連帶刪國家規則
+    for (const serverId of Object.values(ids)) {
+      const rule = await json(await page.request.get('/adminPage/geo/detail', { params: { serverId } }));
+      if (rule) await post(page, 'geo/del', { id: rule.id });
+    }
+  }
+});
+
 const fixture = name => path.join(__dirname, 'fixtures', name);
 const importResult = async (page, ...numbers) => {
   const { messages } = await json(await page.request.get('/adminPage/i18n'));
