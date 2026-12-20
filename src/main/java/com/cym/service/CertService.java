@@ -114,6 +114,10 @@ public class CertService {
 			java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zipFile.entries();
 			while (entries.hasMoreElements()) {
 				String name = entries.nextElement().getName();
+				// Hutool 壓空目錄時只產生一個 "/" 項目
+				if ("/".equals(name)) {
+					continue;
+				}
 				if (name.startsWith("/") || name.startsWith("\\") || DRIVE_LETTER.matcher(name).find()
 						|| !new File(targetDir, name).toPath().toAbsolutePath().normalize().startsWith(base)) {
 					throw new IllegalArgumentException("archive entry outside target dir");
