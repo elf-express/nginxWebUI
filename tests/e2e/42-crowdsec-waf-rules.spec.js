@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
-const { PROJECT_ROOT, JAR_PATH, TEST_DATA_DIR, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, pageRecords } = require('./helpers');
+const { PROJECT_ROOT, JAR_PATH, TEST_DATA_DIR, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, syncWafEvents, pageRecords } = require('./helpers');
 
 // 「CrowdSec 防護 → WAF 規則」分頁（E-395，Vue）：
 //   1) 共用測試 server（18080）沒有 crowdsec 容器：規則目錄直接寫進 <home>/crowdsec-waf/catalog/，
@@ -369,11 +369,8 @@ test.describe('WAF 事件的「誤判？調整規則」（假 LAPI）', () => {
     context = await browser.newContext({ baseURL: ENV_BASE });
     page = await context.newPage();
     await login(page);
-    // 背景排程每分鐘第 30 秒也會同步；先同步一次，不必等排程
-    const res = await csrfPost(page, '/adminPage/crowdsecGuard/waf/sync');
-    const json = await res.json();
-    expect(json.success, JSON.stringify(json)).toBe(true);
-    expect(json.obj.outcome).toBe('ok');
+    // 先同步一次，不必等排程；排程在每分鐘第 30 秒可能正佔著同步鎖，回 busy 時 syncWafEvents 會重試
+    expect(await syncWafEvents(page)).toBe('ok');
   });
 
   test.afterAll(async () => {
