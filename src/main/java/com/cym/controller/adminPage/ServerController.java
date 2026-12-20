@@ -384,7 +384,8 @@ public class ServerController extends BaseController {
 			}
 
 			try {
-				if (TelnetUtils.isRunning(ip, Integer.parseInt(port)) && !ips.contains(server.getListen())) {
+				// E-666：*:<port> 的「*」不能解析成位址，改測本機；回報仍列原本的 listen
+				if (TelnetUtils.isRunning("*".equals(ip) ? "127.0.0.1" : ip, Integer.parseInt(port)) && !ips.contains(server.getListen())) {
 					ips.add(server.getListen());
 				}
 			} catch (Exception e) {
