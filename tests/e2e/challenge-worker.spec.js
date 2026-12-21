@@ -121,7 +121,8 @@ test('review: expired ticket retry returns to original query for a fresh challen
     const completed = page.waitForResponse(r => new URL(r.url()).pathname === '/verify');
     await page.goto(expiredServer.url + '/?style=checkbox&t=' + expiredServer.ticket({ path: '/cart?q=one%20two%26three' }));
     expiredServer.advance(301);
-    await page.getByRole('checkbox').check();
+    // 點擊會送出表單並換頁到 /verify；check() 會在換頁後重驗勾選狀態而逾時，所以用 click()
+    await page.getByRole('checkbox').click();
     expect((await completed).status()).toBe(429);
     expect(expiredServer.calls()).toBe(0);
     await page.getByRole('button', { name: 'Try again' }).click();
