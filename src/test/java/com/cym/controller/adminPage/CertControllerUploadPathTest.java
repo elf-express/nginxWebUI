@@ -30,6 +30,7 @@ import com.cym.service.CertService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.PemFixtures;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -78,9 +79,21 @@ class CertControllerUploadPathTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 	}
 
+	private static String content(String name) {
+		return name.endsWith(".key") ? PemFixtures.key() : PemFixtures.cert();
+	}
+
+	private String manualCert() throws IOException {
+		return PemFixtures.writeCert(tmp.resolve("fixture.pem")).toString();
+	}
+
+	private String manualKey() throws IOException {
+		return PemFixtures.writeKey(tmp.resolve("fixture.key")).toString();
+	}
+
 	private String ticket(String name) throws IOException {
 		File file = tickets.allocate(name);
-		Files.writeString(file.toPath(), name);
+		Files.writeString(file.toPath(), content(name));
 		String path = file.toString().replace('\\', '/');
 		tickets.issue(path);
 		return path;
@@ -113,7 +126,7 @@ class CertControllerUploadPathTest {
 			String name = Path.of(source).getFileName().toString();
 			Path target = home.resolve("cert/a.example.com").resolve(name);
 			assertEquals(target, Path.of(source.equals(pem) ? saved.get(0).getPem() : saved.get(0).getKey()));
-			assertEquals(name, Files.readString(target));
+			assertEquals(content(name), Files.readString(target));
 			assertFalse(Files.exists(Path.of(source).getParent()));
 			assertFalse(tickets.isValid(source));
 		}
@@ -155,9 +168,9 @@ class CertControllerUploadPathTest {
 	@Test
 	void dotDotOutsideTmpIsManual() throws IOException {
 		Path outside = Files.createDirectory(tmp.resolve("outside")).resolve("o.pem");
-		Files.writeString(outside, "manual");
+		PemFixtures.writeCert(outside);
 		String path = tickets.allocate("unused").toPath().getParent().resolve("../../outside/o.pem").toString();
-		assertTrue(submit(path, null).isSuccess());
+		assertTrue(submit(path, manualKey()).isSuccess());
 		assertEquals(path, saved.get(0).getPem());
 		assertTrue(Files.exists(outside));
 		assertFalse(Files.exists(home.resolve("cert")));
@@ -167,8 +180,8 @@ class CertControllerUploadPathTest {
 	void manualPathsUnchanged() throws IOException {
 		for (Path dir : List.of(tmp.resolve("manual"), home.resolve("cert/a.example.com"))) {
 			Files.createDirectories(dir);
-			Path pem = Files.createFile(dir.resolve("old.pem"));
-			Path key = Files.createFile(dir.resolve("old.key"));
+			Path pem = PemFixtures.writeCert(dir.resolve("old.pem"));
+			Path key = PemFixtures.writeKey(dir.resolve("old.key"));
 			assertTrue(submit(pem.toString(), key.toString()).isSuccess());
 			Cert result = saved.get(saved.size() - 1);
 			assertEquals(pem.toString(), result.getPem());
@@ -180,7 +193,7 @@ class CertControllerUploadPathTest {
 
 	@Test
 	void onlyTicketSideMoves() throws IOException {
-		Path key = Files.createFile(Files.createDirectory(tmp.resolve("manual")).resolve("k.key"));
+		Path key = PemFixtures.writeKey(Files.createDirectory(tmp.resolve("manual")).resolve("k.key"));
 		String pem = ticket("a.pem");
 		assertTrue(submit(pem, key.toString()).isSuccess());
 		assertEquals(key.toString(), saved.get(0).getKey());
@@ -214,8 +227,8 @@ class CertControllerUploadPathTest {
 		assertEquals("original", Files.readString(existing));
 		assertEquals("keep", Files.readString(blocked.resolve("keep")));
 		assertEquals(0, installs);
-		assertEquals("a.key", Files.readString(Path.of(key)));
-		assertEquals("a.pem", Files.readString(Path.of(pem)));
+		assertEquals(PemFixtures.key(), Files.readString(Path.of(key)));
+		assertEquals(PemFixtures.cert(), Files.readString(Path.of(pem)));
 		assertTrue(tickets.isValid(key));
 		assertTrue(tickets.isValid(pem));
 		assertTrue(saved.isEmpty());
@@ -240,8 +253,8 @@ class CertControllerUploadPathTest {
 		assertTrue(tickets.isValid(pem));
 		failInstallAt = null;
 		assertTrue(submit(pem, key).isSuccess());
-		assertEquals("a.key", Files.readString(oldKey));
-		assertEquals("a.pem", Files.readString(oldPem));
+		assertEquals(PemFixtures.key(), Files.readString(oldKey));
+		assertEquals(PemFixtures.cert(), Files.readString(oldPem));
 		try (var contents = Files.list(dir)) {
 			assertEquals(2, contents.count());
 		}
@@ -269,8 +282,8 @@ class CertControllerUploadPathTest {
 
 	@Test
 	void nullOrEmptyPathsDoNotThrow() {
-		assertTrue(submit(null, null).isSuccess());
-		assertTrue(submit("", "").isSuccess());
+		rejected(submit(null, null), "commonStr.IncompleteEntry");
+		rejected(submit("", ""), "commonStr.IncompleteEntry");
 	}
 
 	@Test
@@ -280,8 +293,8 @@ class CertControllerUploadPathTest {
 		capture.start();
 		root.addAppender(capture);
 		try {
-			assertTrue(submit(tmp.resolve("manual/e577-missing.pem").toString(),
-					tmp.resolve("manual/e577-missing.key").toString()).isSuccess());
+			rejected(submit(tmp.resolve("manual/e577-missing.pem").toString(),
+					tmp.resolve("manual/e577-missing.key").toString()), "certStr.invalidPemKey");
 			for (ILoggingEvent event : capture.list) {
 				assertFalse(event.getFormattedMessage().contains("e577-missing"));
 				assertNull(event.getThrowableProxy());
@@ -306,7 +319,7 @@ class CertControllerUploadPathTest {
 		}
 		assertTrue(Files.exists(alias));
 		assertTrue(saved.isEmpty());
-		assertTrue(submit(ticket("a.pem"), null).isSuccess());
+		assertTrue(submit(ticket("a.pem"), manualKey()).isSuccess());
 	}
 
 	@Test
@@ -323,11 +336,11 @@ class CertControllerUploadPathTest {
 	}
 
 	@Test
-	void manualDomainsAreValidatedEvenWithoutUploads() {
+	void manualDomainsAreValidatedEvenWithoutUploads() throws IOException {
 		String label = "a".repeat(63);
 		String longest = String.join(".", label, label, label, "a".repeat(61));
 		for (String domain : List.of("a.example.com,b.example.com", "*.example.com", "xn--fiqs8s.example", longest)) {
-			assertTrue(submit(domain, null, null).isSuccess(), domain);
+			assertTrue(submit(domain, manualCert(), manualKey()).isSuccess(), domain);
 		}
 		for (String domain : List.of("", ",a", "a,", "a,,b", "a b", " a", "a.", "a..b", "a_b", "網域",
 				"a.*.test", "-a", "a-", "../x", "a;b", "a\nb", "a".repeat(64), longest + "b")) {
@@ -337,10 +350,12 @@ class CertControllerUploadPathTest {
 	}
 
 	@Test
-	void partialUpdatesValidateAndSaveTheEffectiveDomain() {
+	void partialUpdatesValidateAndSaveTheEffectiveDomain() throws IOException {
 		Cert previous = new Cert();
 		previous.setType(1);
 		previous.setDomain("previous.example");
+		previous.setPem(manualCert());
+		previous.setKey(manualKey());
 		sql.insert(previous);
 		Cert patch = new Cert();
 		patch.setId(previous.getId());
@@ -354,7 +369,7 @@ class CertControllerUploadPathTest {
 	}
 
 	@Test
-	void apiPartiallyUpdatesExistingDomainAndRejectsInvalidReplacement() {
+	void apiPartiallyUpdatesExistingDomainAndRejectsInvalidReplacement() throws IOException {
 		CertApiController api = new CertApiController();
 		ReflectUtil.setFieldValue(api, "certController", controller);
 		Cert invalid = new Cert();
@@ -365,6 +380,8 @@ class CertControllerUploadPathTest {
 		Cert previous = new Cert();
 		previous.setDomain("api.example.com");
 		previous.setType(1);
+		previous.setPem(manualCert());
+		previous.setKey(manualKey());
 		sql.insert(previous);
 		Cert patch = new Cert();
 		patch.setId(previous.getId());

@@ -33,7 +33,7 @@ $(function() {
 				if (res.success) {
 					$("#pem").val(res.obj);
 					var path = res.obj.split('/');
-					$("#pemPath").html(path[path.length - 1]);
+					$("#pemPath").text(path[path.length - 1]);
 				}
 
 			},
@@ -51,7 +51,7 @@ $(function() {
 				if (res.success) {
 					$("#key").val(res.obj);
 					var path = res.obj.split('/');
-					$("#keyPath").html(path[path.length - 1]);
+					$("#keyPath").text(path[path.length - 1]);
 				}
 			},
 			error: function() {
@@ -244,9 +244,9 @@ function edit(id, clone) {
 					$("#pem").val(cert.pem);
 					$("#key").val(cert.key);
 					var path = cert.pem.split('/');
-					$("#pemPath").html(path[path.length - 1]);
+					$("#pemPath").text(path[path.length - 1]);
 					path = cert.key.split('/');
-					$("#keyPath").html(path[path.length - 1]);
+					$("#keyPath").text(path[path.length - 1]);
 
 					if (cert.makeTime != null) {
 						$("#makeTime").val(layui.util.toDateString(cert.makeTime, 'yyyy-MM-dd HH:mm:ss'));
@@ -525,7 +525,7 @@ function renew(id) {
 function selectPem() {
 	rootSelect.selectOne(function(rs) {
 		$("#pem").val(rs);
-		$("#pemPath").html(rs);
+		$("#pemPath").text(rs);
 	})
 }
 
@@ -533,7 +533,7 @@ function selectPem() {
 function selectKey() {
 	rootSelect.selectOne(function(rs) {
 		$("#key").val(rs);
-		$("#keyPath").html(rs);
+		$("#keyPath").text(rs);
 	})
 }
 
@@ -563,20 +563,10 @@ function getTxtValue(id) {
 			success: function(data) {
 				closeLoad();
 				if (data.success) {
-					var html = ``;
-
-					for (let i = 0; i < data.obj.length; i++) {
-						var map = data.obj[i]
-						html += `
-						<tr>
-							<td>${map.domain}</td>
-							<td>${map.type}</td>
-							<td>${map.value}</td>
-						</tr>
-					`;
-					}
-
-					$("#notice").html(html);
+					var rows = data.obj.map(function(map) {
+						return $('<tr>').append($('<td>').text(map.domain), $('<td>').text(map.type), $('<td>').text(map.value));
+					});
+					$("#notice").empty().append(rows);
 
 					layer.open({
 						type: 1,

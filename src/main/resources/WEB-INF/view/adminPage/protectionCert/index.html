@@ -173,14 +173,14 @@
 						<tbody>
 							<#list blackList as ext>
 							<tr>
-								<td><input type="checkbox" name="blackIds" title="" lay-skin="primary" value="${ext.denyAllow.id}"></td>
-								<td>${ext.denyAllow.name}</td>
+								<td><input type="checkbox" name="blackIds" title="" lay-skin="primary" value="${ext.denyAllow.id?html}"></td>
+								<td>${ext.denyAllow.name?html}</td>
 								<td>${ext.ipCount}</td>
 								<td><#if ext.lastFetchAtStr??><span style="color:#666;">${ext.lastFetchAtStr}</span><#else><span style="color:#bbb;">${denyAllowStr.neverFetched}</span></#if></td>
 								<td><span class="layui-badge layui-bg-green">${denyAllowStr.globalScope}</span></td>
 								<td>
-									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
-									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
+									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
+									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
 								</td>
 							</tr>
 							</#list>
@@ -212,14 +212,14 @@
 						<tbody>
 							<#list whiteList as ext>
 							<tr>
-								<td><input type="checkbox" name="whiteIds" title="" lay-skin="primary" value="${ext.denyAllow.id}"></td>
-								<td>${ext.denyAllow.name}</td>
+								<td><input type="checkbox" name="whiteIds" title="" lay-skin="primary" value="${ext.denyAllow.id?html}"></td>
+								<td>${ext.denyAllow.name?html}</td>
 								<td>${ext.ipCount}</td>
 								<td><#if ext.lastFetchAtStr??><span style="color:#666;">${ext.lastFetchAtStr}</span><#else><span style="color:#bbb;">${denyAllowStr.neverFetched}</span></#if></td>
 								<td><span class="layui-badge layui-bg-green">${denyAllowStr.globalScope}</span></td>
 								<td>
-									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
-									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
+									<button type="button" class="layui-btn layui-btn-sm" onclick="denyAllowNS.edit('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-edit"></i> ${commonStr.edit}</button>
+									<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="denyAllowNS.del('${ext.denyAllow.id?js_string?html}')"><i class="layui-icon layui-icon-delete"></i> ${commonStr.del}</button>
 								</td>
 							</tr>
 							</#list>
@@ -412,7 +412,7 @@
 								<button type="button" class="layui-btn layui-btn-danger layui-btn-sm" onclick="certNS.delMany()"><i class="layui-icon layui-icon-delete"></i> ${commonStr.delAll}</button>
 							</div>
 							<div class="layui-inline">
-								<input type="text" name="certKeywords" class="layui-input layui-input-sm" value="${certKeywords}">
+								<input type="text" name="certKeywords" class="layui-input layui-input-sm" value="${(certKeywords!'')?html}">
 							</div>
 							<button type="button" class="layui-btn layui-btn-sm" onclick="certNS.search()">${commonStr.search}</button>
 							<div class="layui-inline">
@@ -444,7 +444,7 @@
 								<td>
 									<input type="checkbox" name="certIds" title="" lay-skin="primary" value="${cert.id}">
 								</td>
-								<td>${cert.domain}</td>
+								<td>${(cert.domain!'')?html}</td>
 								<td>
 									<#if cert.type==1>
 										${certStr.manualUp}
@@ -478,7 +478,7 @@
 										${certStr.endTime} : ${cert.endTime?number_to_datetime?string('yyyy-MM-dd HH:mm:ss')}
 									</#if>
 								</td>
-								<td>pem: ${cert.pem} <br> key: ${cert.key}</td>
+								<td>pem: ${(cert.pem!'')?html} <br> key: ${(cert.key!'')?html}</td>
 								<td>
 									<#if cert.type==0 || cert.type==2>
 										<input type="checkbox" name="switch" lay-filter="autoRenew" value="${cert.id}" lay-text="ON|OFF" lay-skin="switch" ${(cert.autoRenew==1)?string('checked','')}>

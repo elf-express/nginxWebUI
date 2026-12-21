@@ -17,6 +17,9 @@ async function api(page, path, form) {
   return json.obj;
 }
 
+/** 「防護與憑證」目前顯示的分頁面板 */
+const protectionPane = (page) => page.locator('#app [role="tabpanel"]').filter({ visible: true });
+
 async function addList(page, type, name, ip) {
   await api(page, '/adminPage/denyAllow/addOver', { type, name, ip });
 }
@@ -157,8 +160,8 @@ test.describe('CrowdSec 防護頁', () => {
     await page.locator('.ip-whitelist').click();
     await page.locator('.ant-popconfirm .ant-btn-primary').click();
     await expect(page.locator('.ant-message')).toContainText(/白名單|白名单|allowlist/i);
-    await page.goto('/adminPage/protectionCert');
-    await expect(page.locator('body')).toContainText('203.0.113.40');
+    await page.goto('/adminPage/protectionCert#allow');
+    await expect(protectionPane(page)).toContainText('203.0.113.40');
   });
 
   test('加入白名單時黑名單有同一個 IP：提示衝突的黑名單名稱，不改黑名單', async ({ page }) => {
@@ -168,8 +171,8 @@ test.describe('CrowdSec 防護頁', () => {
     await page.locator('.ant-popconfirm .ant-btn-primary').click();
     await expect(page.locator('.ant-message')).toContainText('e385-conflict');
     // 黑名單照舊在「防護與憑證」頁，沒有被改動
-    await page.goto('/adminPage/protectionCert');
-    await expect(page.locator('body')).toContainText('e385-conflict');
+    await page.goto('/adminPage/protectionCert#deny');
+    await expect(protectionPane(page)).toContainText('e385-conflict');
   });
 
   test('手動封鎖視窗的三個欄位都有可存取名稱', async ({ page }) => {
@@ -485,9 +488,14 @@ test.describe('CrowdSec 防護頁', () => {
 
   test('「防護與憑證」不再有 CrowdSec 分頁；ASN 分頁沒有開發者用語', async ({ page }) => {
     await page.goto('/adminPage/protectionCert');
-    await expect(page.locator('.layui-tab-title li', { hasText: /^\s*CrowdSec\s*$/ })).toHaveCount(0);
-    await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-    const text = await page.locator('#asnTabContent').innerText();
+    const tabs = page.locator('#app [role="tab"]');
+    await expect(tabs).toHaveCount(6);
+    await expect(tabs.filter({ hasText: /^\s*CrowdSec\s*$/ })).toHaveCount(0);
+    await tabs.filter({ hasText: /ASN/ }).click();
+    // 檔位 radio 在 profile 回應後才出現，這時分頁的說明文字都已掛上
+    await expect(protectionPane(page).getByRole('radio', { checked: true })).toHaveCount(1);
+    const text = await protectionPane(page).innerText();
+    expect(text).toMatch(/ASN/);
     expect(text).not.toMatch(/Phase 1|post-merge/i);
   });
 
@@ -496,16 +504,20 @@ test.describe('CrowdSec 防護頁', () => {
     if (legacy.length) {
       await api(page, '/adminPage/asn/del', { id: legacy.map((r) => r.id).join(',') });
     }
+    const { messages } = await api(page, '/adminPage/i18n');
+    const section = page.locator('#app').getByText(messages['asnStr.legacyTitle'], { exact: true });
     try {
-      await page.goto('/adminPage/protectionCert');
-      await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-      await expect(page.locator('#asnTableBody tr')).toHaveCount(1);
-      await expect(page.locator('#asnLegacySection')).toBeHidden();
+      // 舊版規則另外讀取：等它的回應收完、畫面更新過才斷言，否則只是還沒載入
+      const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/asn/list');
+      await page.goto('/adminPage/protectionCert#asn');
+      await expect(page.locator('#app').getByText(messages['asnStr.phase1Banner'], { exact: true })).toBeVisible();
+      expect((await (await listed).json()).obj).toEqual([]);
+      await page.evaluate(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(r)); });
+      await expect(section).toHaveCount(0);
 
       await api(page, '/adminPage/asn/addOver', { asn: '64501', orgName: 'e385-legacy' });
       await page.reload();
-      await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-      await expect(page.locator('#asnLegacySection')).toBeVisible();
+      await expect(section).toBeVisible();
     } finally {
       const rest = await api(page, '/adminPage/asn/list');
       if (rest.length) {

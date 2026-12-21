@@ -1,18 +1,68 @@
 package com.cym.testsupport;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Comparator;
 import java.util.concurrent.TimeUnit;
 
 /**
- * E-630：測試用的 PEM 資料。憑證在執行時以 JDK 的 keytool 產生，私鑰不進版控。
+ * 測試用的 PEM 資料，只供測試，不對應任何真的網域。
+ * cert()、key() 是固定的一對（src/test/resources/cert/e553-test.*），可以解析，用在要核對到期日與配對的測試；
+ * certificatePem() 在執行時以 keytool 產生，privateKeyPem() 只有標頭有意義，用在只看 PEM 外形的測試（E-630）。
  */
 public final class PemFixtures {
 	private static String certificate;
 
 	private PemFixtures() {
+	}
+
+	public static String cert() {
+		return read("/cert/e553-test.pem");
+	}
+
+	public static String key() {
+		return read("/cert/e553-test.key");
+	}
+
+	public static Path writeCert(Path path) throws IOException {
+		return Files.writeString(path, cert());
+	}
+
+	public static Path writeKey(Path path) throws IOException {
+		return Files.writeString(path, key());
+	}
+
+	public static long notBefore() {
+		return parse().getNotBefore().getTime();
+	}
+
+	public static long notAfter() {
+		return parse().getNotAfter().getTime();
+	}
+
+	private static X509Certificate parse() {
+		try {
+			return (X509Certificate) CertificateFactory.getInstance("X.509")
+					.generateCertificate(new ByteArrayInputStream(cert().getBytes(StandardCharsets.US_ASCII)));
+		} catch (CertificateException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private static String read(String name) {
+		try (InputStream in = PemFixtures.class.getResourceAsStream(name)) {
+			return new String(in.readAllBytes(), StandardCharsets.US_ASCII);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
 	}
 
 	/** 自簽憑證的 PEM（keytool 輸出，CRLF 行尾）；第一次呼叫時產生並快取 */
@@ -70,7 +120,7 @@ public final class PemFixtures {
 			return;
 		}
 		try (var files = Files.walk(dir)) {
-			files.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+			files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
 		} catch (IOException ignored) {
 			// 暫存目錄清不掉不影響測試結果
 		}

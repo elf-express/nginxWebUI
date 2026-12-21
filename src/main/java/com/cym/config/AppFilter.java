@@ -41,6 +41,7 @@ import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
+import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
@@ -257,11 +258,44 @@ public class AppFilter implements Filter {
 				|| "/adminpage/export/dataimport".equals(normalized);
 	}
 
+	/**
+	 * E-554：只給超管的寫入／下載端點（{@link #normalizedPath} 之後的小寫路徑）。
+	 * 判斷的帳號依序是 session 帳號 → 沒有 session 時 creditKey 的帳號 → /api/* 的 token 帳號。
+	 * 後續 Plan 只往這裡加路徑。
+	 */
+	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
+			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
+			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
+			"/api/denyallow/del", "/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+			"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
+			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
+			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
+			"/api/cert/gettxtvalue", "/api/cert/download");
+
+	static boolean requiresSuperAdminWrite(String path) {
+		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
+	}
+
+	/** 回 401 loginStr.notPermission，並回 false 讓呼叫端結束這個請求 */
+	private boolean rejectNotPermission(Context ctx) {
+		JsonResult result = new JsonResult();
+		result.setSuccess(false);
+		result.setStatus("401");
+		result.setMsg(m.get("loginStr.notPermission"));
+		ctx.contentType("application/json;charset=utf-8");
+		ctx.output(JSONUtil.toJsonPrettyStr(result));
+		return false;
+	}
+
 	private boolean apiInterceptor(Context ctx) {
 		String token = ctx.header("token");
 		Admin admin = adminService.getByToken(token);
 
 		if (admin != null && admin.getApi()) {
+			if (requiresSuperAdminWrite(ctx.path()) && !RemoteService.isSuperAdmin(admin)) {
+				return rejectNotPermission(ctx);
+			}
 			return true;
 		} else {
 
@@ -349,6 +383,15 @@ public class AppFilter implements Filter {
 			return false;
 		}
 
+		// E-554：寫入限超管，要在轉發遠端之前檢查。有 session 時只看 session 帳號
+		// （另帶別人的 creditKey 也不改判斷），沒有 session 才看 creditKey 對應的帳號。
+		if (requiresSuperAdminWrite(ctx.path())) {
+			Admin writer = Boolean.TRUE.equals(isLogin) ? (Admin) ctx.session("admin") : adminService.getByCreditKey(creditKey);
+			if (!RemoteService.isSuperAdmin(writer)) {
+				return rejectNotPermission(ctx);
+			}
+		}
+
 		String localType = (String) ctx.session("localType");
 		if (localType != null //
 				&& localType.equals("remote") //
@@ -363,6 +406,8 @@ public class AppFilter implements Filter {
 				&& !ctx.path().toLowerCase().contains("adminPage/dashboard".toLowerCase()) //
 				// 匯出頁的角色旗標只讀本機 session，不轉發
 				&& !"/adminpage/export/pagedata".equals(normalizedPath(ctx.path())) //
+				// 防護與憑證頁的角色旗標只讀本機 session，不轉發
+				&& !"/adminpage/protectioncert/role".equals(normalizedPath(ctx.path())) //
 		) {
 			// E-606：匯出／匯入在主控端轉發前先檢查，不能靠遠端節點的 controller 把關。
 			// 不看 isCredit：creditKey 是節點間的憑證，不代表操作者是超管。

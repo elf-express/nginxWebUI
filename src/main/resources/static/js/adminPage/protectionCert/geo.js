@@ -137,16 +137,16 @@ function updateCheckboxes() {
 }
 
 function updateSelectedDisplay() {
-    var html = '';
-    var codes = selectedCodes;
-    codes.forEach(function(code) {
-        html += '<span class="layui-badge layui-bg-blue" style="margin:3px;cursor:pointer;" onclick="removeCountry(\'' + code + '\')">' +
-                code + ' &times;</span>';
+    // E-554：代碼照字面顯示（.text()），點擊用事件綁定，不拼 HTML／onclick 字串
+    var $box = $('#selectedCountries').empty();
+    selectedCodes.forEach(function(code) {
+        $box.append($('<span class="layui-badge layui-bg-blue" style="margin:3px;cursor:pointer;">')
+            .text(code + ' \u00d7')
+            .on('click', () => removeCountry(code)));
     });
-    if (html === '') {
-        html = '<span style="color:#999;">--</span>';
+    if (selectedCodes.size === 0) {
+        $box.append('<span style="color:#999;">--</span>');
     }
-    $('#selectedCountries').html(html);
 }
 
 function removeCountry(code) {
@@ -172,7 +172,7 @@ function saveGeoRule() {
             layer.msg(geoStr.saved);
             loadGeoData();
         } else {
-            layer.msg(data.msg);
+            layer.msg($('<div>').text(data.msg || '').html());
         }
     });
 }

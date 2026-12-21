@@ -1,6 +1,9 @@
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
 
+/** 整段文字相符；antd 會在兩個中文字的按鈕中間插空白 */
+const label = (text) => new RegExp(`^\\s*${[...text.replace(/\s/g, '')].map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*')}\\s*$`);
+
 /**
  * GeoIP 資料庫版本顯示 + 手動下載。
  *
@@ -22,34 +25,36 @@ test.describe('GeoIP 版本顯示與手動下載', () => {
   test('防護與憑證頁 Tab1 應有 GeoIP 資訊表格（3 庫 + 排程 + 下載鈕）', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab');
+    await expect(page.locator('#app h1')).toBeVisible();
 
     // 四顆手動下載按鈕（Country / City / ASN / Cloudflare 各一；Task 11 新增 Cloudflare 列後改為 4）
-    const dlButtons = page.locator('button', { hasText: /手動下載|手动下载|Manual Download/ });
+    const dlButtons = page.locator('#app button', { hasText: /手動下載|手动下载|Manual Download/ });
     await expect(dlButtons).toHaveCount(4);
 
     // 排程欄顯示每日自動更新（Java @Scheduled，含時間 03:00）
-    await expect(page.locator('text=03:00').first()).toBeVisible();
+    await expect(page.locator('#app').getByText('03:00').first()).toBeVisible();
   });
 
   test('點手動下載按鈕應彈出確認框（按鈕已正確接線）', async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab');
+    await expect(page.locator('#app h1')).toBeVisible();
+    const downloads = [];
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname.startsWith('/adminPage/geoip/download')) downloads.push(req.url());
+    });
 
-    await page.locator('button', { hasText: /手動下載|手动下载/ }).first().click();
+    await page.locator('#app button', { hasText: /手動下載|手动下载|Manual Download/ }).first().click();
 
-    // layer.confirm 對話框出現
-    const confirmBox = page.locator('.layui-layer-dialog');
+    // 確認對話框出現
+    const confirmBox = page.locator('.ant-modal-confirm');
     await expect(confirmBox).toBeVisible({ timeout: 5000 });
 
     // 取消，不實際觸發外網下載
-    const cancelBtn = page.locator('.layui-layer-btn1');
-    if (await cancelBtn.count() > 0) {
-      await cancelBtn.click();
-    } else {
-      await page.locator('.layui-layer-btn0').click();
-    }
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    await confirmBox.getByRole('button', { name: label(messages['commonStr.close']) }).click();
+    await expect(confirmBox).toHaveCount(0);
+    expect(downloads).toEqual([]);
   });
 
   test('GET /adminPage/geoip/versions 回四個資料庫資訊（含 Cloudflare）', async ({ page, baseURL }) => {

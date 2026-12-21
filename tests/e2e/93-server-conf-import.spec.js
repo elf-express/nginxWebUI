@@ -1,7 +1,12 @@
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 const MARKER = 'e629-';
+// 產品以 CAST(id AS BIGINT) 排序，id 不是數字時 PostgreSQL 會報錯
+const GEO_IDS = { front: '629001', tail: '629002' };
+const GEO_ID_LIST = Object.values(GEO_IDS).map(id => `'${id}'`).join(', ');
 
 async function json(response) {
   const result = await response.json();
@@ -11,17 +16,40 @@ async function json(response) {
 const post = async (page, endpoint, form = {}) => json(await csrfPost(page, '/adminPage/' + endpoint, { form }));
 const data = async (page, keywords = '') => json(await page.request.get('/adminPage/server/pageData', { params: { keywords, limit: 100 } }));
 const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' });
+// geo/addOver 不收 serverId，站台規則只能直接寫測試資料庫；查詢回傳列物件，其他語句回傳空陣列
+function sql(text) {
+  if (process.env.E2E_DB === 'postgresql') {
+    const isQuery = text.startsWith('SELECT');
+    const out = execFileSync('docker', [
+      'exec', '-i', 'nginxwebui-e2e-pg', 'psql', '-U', 'nginxwebui', '-d', 'nginxwebui', '-v', 'ON_ERROR_STOP=1', '-qAt',
+    ], { input: isQuery ? `SELECT coalesce(json_agg(t), '[]') FROM (${text}) t` : text, encoding: 'utf8' });
+    return isQuery ? JSON.parse(out) : [];
+  }
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { timeout: 5000 });
+  try {
+    return db.prepare(text).all();
+  } finally {
+    db.close();
+  }
+}
+const geoRules = () => sql('SELECT * FROM geo_rule ORDER BY id');
+let geoBefore;
 // 去重讓匯入不再冪等，殘留的 e629- 資料會讓後面的筆數對不上，所以前後都清
 const clean = async page => {
+  // 刪 server 不會連帶刪國家規則
+  sql(`DELETE FROM geo_rule WHERE id IN (${GEO_ID_LIST})`);
   for (const row of (await data(page, MARKER)).records) await post(page, 'server/del', { id: row.id });
 };
 
 test.beforeEach(async ({ page }) => {
   await login(page);
   await clean(page);
+  geoBefore = geoRules();
 });
 test.afterEach(async ({ page }) => {
   await clean(page);
+  expect((await data(page, MARKER)).records).toEqual([]);
+  expect(geoRules()).toEqual(geoBefore);
 });
 
 async function save(page, fields) {
@@ -69,36 +97,38 @@ const expectInOrder = (text, parts) => {
 
 test('redirect and country check go before front params', async ({ page }) => {
   const ids = {};
-  try {
-    for (const [name, position] of [['front', 1], ['tail', 0]]) {
-      const serverName = `${MARKER}${name}.test`;
-      await post(page, 'server/addOver', {
-        serverJson: JSON.stringify({
-          proxyType: 0, serverName, listen: '18444', ssl: 1, pem: '', key: '', rewrite: 1, rewriteListen: '18082',
-        }),
-        locationJson: '[]',
-        serverParamJson: JSON.stringify([{ name: 'rewrite', value: '^/old$ /new last', position }]),
-      });
-      ids[name] = (await data(page, serverName)).records[0].id;
-      await post(page, 'geo/addOver', { mode: 1, countries: 'CN', serverId: ids[name], enable: true });
-    }
-    const front = await preview(page, ids.front);
-    expectInOrder(front, [
-      'if ($scheme = http)', 'return 301 https://$host:18444$request_uri;', 'if ($geo_deny_', 'return 403;',
-      'rewrite ^/old$ /new last;', 'server_name', 'listen 18444', 'listen 18082',
-    ]);
-    expect(front.split('if ($scheme = http)')).toHaveLength(2);
-    expect(front.split('if ($geo_deny_')).toHaveLength(2);
-    expectInOrder(await preview(page, ids.tail), [
-      'server_name', 'listen 18444', 'listen 18082', 'if ($scheme = http)', 'if ($geo_deny_', 'rewrite',
-    ]);
-  } finally {
-    // 刪 server 不會連帶刪國家規則
-    for (const serverId of Object.values(ids)) {
-      const rule = await json(await page.request.get('/adminPage/geo/detail', { params: { serverId } }));
-      if (rule) await post(page, 'geo/del', { id: rule.id });
-    }
+  for (const [name, position] of [['front', 1], ['tail', 0]]) {
+    const serverName = `${MARKER}${name}.test`;
+    await post(page, 'server/addOver', {
+      serverJson: JSON.stringify({
+        proxyType: 0, serverName, listen: '18444', ssl: 1, pem: '', key: '', rewrite: 1, rewriteListen: '18082',
+      }),
+      locationJson: '[]',
+      serverParamJson: JSON.stringify([{ name: 'rewrite', value: '^/old$ /new last', position }]),
+    });
+    ids[name] = (await data(page, serverName)).records[0].id;
+    sql(`INSERT INTO geo_rule (id, mode, countries, server_id, enable) VALUES ('${GEO_IDS[name]}', '1', 'CN', '${ids[name]}', '1')`);
   }
+  expect(sql(`SELECT id, mode, countries, server_id, enable FROM geo_rule WHERE id IN (${GEO_ID_LIST}) ORDER BY id`)).toEqual([
+    { id: GEO_IDS.front, mode: '1', countries: 'CN', server_id: ids.front, enable: '1' },
+    { id: GEO_IDS.tail, mode: '1', countries: 'CN', server_id: ids.tail, enable: '1' },
+  ]);
+  expect(geoRules().filter(rule => !Object.values(GEO_IDS).includes(rule.id))).toEqual(geoBefore);
+  const front = await preview(page, ids.front);
+  expectInOrder(front, [
+    'if ($scheme = http)', 'return 301 https://$host:18444$request_uri;', 'if ($geo_deny_', 'return 403;',
+    'rewrite ^/old$ /new last;', 'server_name', 'listen 18444', 'listen 18082',
+  ]);
+  expect(front.split('if ($scheme = http)')).toHaveLength(2);
+  expect(front.split('if ($geo_deny_')).toHaveLength(2);
+  const tail = await preview(page, ids.tail);
+  expectInOrder(tail, [
+    'server_name', 'listen 18444', 'listen 18082', 'if ($scheme = http)', 'if ($geo_deny_', 'rewrite',
+  ]);
+  const geoVar = id => '$geo_deny_' + id.replaceAll('-', '').slice(0, 12);
+  expect(geoVar(ids.front)).not.toBe(geoVar(ids.tail));
+  expect(front.match(/\$geo_deny_\w+/g)).toEqual([geoVar(ids.front)]);
+  expect(tail.match(/\$geo_deny_\w+/g)).toEqual([geoVar(ids.tail)]);
 });
 
 const fixture = name => path.join(__dirname, 'fixtures', name);

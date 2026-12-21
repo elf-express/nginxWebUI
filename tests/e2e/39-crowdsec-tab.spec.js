@@ -62,11 +62,17 @@ function saveChallenge(page, form) {
   return csrfPost(page, '/adminPage/crowdsec/saveChallenge', { form: { ...CHALLENGE_DEFAULTS, ...form } });
 }
 
+/** 開 ASN 分頁，回傳 #app 內以 i18n 整段文字定位橫幅的函式（文字取自該頁所在的 server） */
 async function openAsnTab(page) {
-  await page.goto('/adminPage/protectionCert');
-  await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-  // asnCatalog.js 的 applyUiGates() 先改橫幅再寫提示文字；提示出現代表橫幅已依 profile 回應更新過
-  await expect(page.locator('#asnProfileTip')).toHaveText(/\S/, { timeout: 15000 });
+  const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+  await page.goto('/adminPage/protectionCert#asn');
+  // 檔位 radio 與「請先設定 CrowdSec」橫幅在 profile 回應後同時出現
+  const pane = page.locator('#app [role="tabpanel"]').filter({ visible: true });
+  await expect(pane.getByRole('radio', { checked: true })).toHaveCount(1, { timeout: 15000 });
+  return (key) => {
+    expect(messages[key], key).toBeTruthy();
+    return page.locator('#app').getByText(messages[key], { exact: true });
+  };
 }
 
 async function clickTest(page, app) {
@@ -159,8 +165,8 @@ test.describe('CrowdSec 分頁（共用 server，沒有 CrowdSec 變數）', () 
   });
 
   test('ASN 分頁在未設定 CrowdSec 時顯示「請先設定 CrowdSec」橫幅（對照組）', async ({ page }) => {
-    await openAsnTab(page);
-    await expect(page.locator('#asnCrowdsecBanner')).toBeVisible();
+    const banner = await openAsnTab(page);
+    await expect(banner('asnStr.crowdsecRequired')).toBeVisible();
   });
 
   test('A11y：按鈕都是 type=button 且有名稱、頁面有 h1、沒有 javascript: 連結', async ({ page }) => {
@@ -442,7 +448,8 @@ test.describe('CrowdSec 分頁（帶金鑰與管理憑證的 server）', () => {
   test('ASN 分頁不再要求先設定 CrowdSec', async () => {
     const res = await page.request.get('/adminPage/asn/profile');
     expect((await res.json()).obj.crowdsecConfigured).toBe(true);
-    await openAsnTab(page);
-    await expect(page.locator('#asnCrowdsecBanner')).toBeHidden();
+    const banner = await openAsnTab(page);
+    await expect(banner('asnStr.phase1Banner')).toBeVisible();
+    await expect(banner('asnStr.crowdsecRequired')).toHaveCount(0);
   });
 });

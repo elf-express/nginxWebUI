@@ -42,6 +42,13 @@ public class AsnBlockService {
 	@Inject
 	CrowdSecClient crowdSecClient;
 
+	/**
+	 * 讓「判斷沒推送過並標成 revoked」與「標成已開始推送」不會交錯。沒有鎖的話，撤銷查完後才開始的推送
+	 * 會被蓋成 revoked，封鎖留在 LAPI，再撤銷也因為 revoked 而略過 LAPI。
+	 * 鎖內只讀寫資料庫，不能抓網段或呼叫 LAPI：推送可能跑很久，會讓所有 ASN 的推送與撤銷一起等。
+	 */
+	private final Object pushStateLock = new Object();
+
 	// ── pure static helpers (unit-testable without DB) ─────────────────
 
 	/**
@@ -137,7 +144,8 @@ public class AsnBlockService {
 	/**
 	 * Create a pending ASN ban intent. Profile must allow create.
 	 *
-	 * @throws IllegalStateException if profile is light
+	 * @throws IllegalStateException if profile is light, or {@code duplicate_intent} when the ASN
+	 *         already has an intent that is not revoked
 	 * @throws IllegalArgumentException {@code invalid_asn} or {@code invalid_duration}
 	 */
 	public AsBlockIntent addIntent(String asn, String duration, String note) {
@@ -157,6 +165,11 @@ public class AsnBlockService {
 			throw new IllegalArgumentException("invalid_duration");
 		} else {
 			dur = duration.trim();
+		}
+		boolean duplicate = sqlHelper.findListByQuery(new ConditionAndWrapper().eq("asn", asn), AsBlockIntent.class).stream()
+				.anyMatch(old -> !AsBlockIntent.STATUS_REVOKED.equals(old.getStatus()));
+		if (duplicate) {
+			throw new IllegalStateException("duplicate_intent");
 		}
 		AsBlockIntent i = new AsBlockIntent();
 		i.setAsn(asn);
@@ -226,6 +239,10 @@ public class AsnBlockService {
 	/**
 	 * Fetch prefixes for the intent's ASN and ban each range on CrowdSec LAPI.
 	 * Profile must be manual|strict; CrowdSec must be configured.
+	 * <p>
+	 * lastPushAt 在開始推送時就先存，推完再以完成時間覆寫；所以中途中止的 pending 與提早失敗的 failed
+	 * 留下的是開始時間，{@link #revokeIfNeverPushed} 靠它認出已開始推送的 pending，
+	 * 以及推送過才標成 revoked 的意圖。
 	 *
 	 * @throws IllegalStateException profile_disallows_push | crowdsec_not_configured
 	 * @throws CrowdSecClient.MachineAuthException 管理憑證被 LAPI 拒絕
@@ -241,14 +258,7 @@ public class AsnBlockService {
 		if (!crowdSecClient.isConfigured()) {
 			throw new IllegalStateException("crowdsec_not_configured");
 		}
-		AsBlockIntent intent = sqlHelper.findById(intentId, AsBlockIntent.class);
-		if (intent == null) {
-			throw new IllegalArgumentException("intent_not_found");
-		}
-		intent.setStatus(AsBlockIntent.STATUS_PENDING);
-		// insertOrUpdate skips null columns — use "" so prior errors clear on DB write
-		intent.setLastError("");
-		sqlHelper.updateAllColumnById(intent);
+		AsBlockIntent intent = beginPush(intentId);
 
 		String duration = intent.getDuration();
 		if (!NetGuard.isValidDuration(duration)) {
@@ -306,6 +316,72 @@ public class AsnBlockService {
 			intent.setLastError(fail > 0 ? "partial:" + ok + "/" + (ok + fail) : "");
 		}
 		sqlHelper.updateAllColumnById(intent);
+	}
+
+	/**
+	 * 在鎖內讀出意圖並存成「已開始推送」：pending、清掉 lastError、lastPushAt 為開始時間。
+	 *
+	 * @throws IllegalArgumentException intent_not_found
+	 */
+	private AsBlockIntent beginPush(String intentId) {
+		synchronized (pushStateLock) {
+			AsBlockIntent intent = sqlHelper.findById(intentId, AsBlockIntent.class);
+			if (intent == null) {
+				throw new IllegalArgumentException("intent_not_found");
+			}
+			intent.setStatus(AsBlockIntent.STATUS_PENDING);
+			// insertOrUpdate skips null columns — use "" so prior errors clear on DB write
+			intent.setLastError("");
+			// 抓網段與第一筆 ban 之前就存：之後中止、或狀態被同時進行的撤銷蓋成 revoked，都看得出 LAPI 上可能已有 decision
+			intent.setLastPushAt(System.currentTimeMillis());
+			sqlHelper.updateAllColumnById(intent);
+			return intent;
+		}
+	}
+
+	/**
+	 * 同 reasonTag 的意圖都沒推送過時，不呼叫 LAPI、全標成 revoked；只要有一筆推送過就什麼都不改，
+	 * 由呼叫端走 {@link #revokeByReasonTag}。查詢、判斷與寫回在同一把鎖內，見 {@link #pushStateLock}。
+	 * <p>
+	 * revoked 也要看 lastPushAt：{@link #revokeByReasonTag}、{@link #revokeAllWebuiAsnBans} 在 LAPI 刪完之後
+	 * 才標 revoked，這之間若有新的推送，狀態會被蓋成 revoked 而封鎖還在，再撤銷一次要能清掉。
+	 * 沒設定 CrowdSec 時反正刪不了，不看這一項，重新加入後加錯的意圖才撤得掉。
+	 *
+	 * @return 已標成 revoked 時回 true；LAPI 上可能有 decision、要由呼叫端刪除時回 false
+	 */
+	public boolean revokeIfNeverPushed(String reasonTag) {
+		synchronized (pushStateLock) {
+			List<AsBlockIntent> intents = intentsByReasonTag(reasonTag);
+			if (intents.stream().anyMatch(AsnBlockService::isPushed)
+					|| isCrowdSecConfigured() && intents.stream().anyMatch(AsnBlockService::isRevokedAfterPush)) {
+				return false;
+			}
+			for (AsBlockIntent i : intents) {
+				i.setStatus(AsBlockIntent.STATUS_REVOKED);
+				sqlHelper.updateById(i);
+			}
+			return true;
+		}
+	}
+
+	/**
+	 * 尚未撤銷的意圖是否推送過，也就是 LAPI 上可能有 decision：active、failed，
+	 * 或 lastPushAt 有值的 pending（推送進行中或中途中止）。
+	 * candidate、從沒開始推送的 pending（lastPushAt 為 null）不算；revoked 另由 {@link #isRevokedAfterPush} 判斷。
+	 */
+	private static boolean isPushed(AsBlockIntent i) {
+		return AsBlockIntent.STATUS_ACTIVE.equals(i.getStatus())
+				|| AsBlockIntent.STATUS_FAILED.equals(i.getStatus())
+				|| AsBlockIntent.STATUS_PENDING.equals(i.getStatus()) && i.getLastPushAt() != null;
+	}
+
+	/** 推送過才撤銷的意圖：通常 LAPI 已清掉，但撤銷期間的新推送可能還留著封鎖 */
+	private static boolean isRevokedAfterPush(AsBlockIntent i) {
+		return AsBlockIntent.STATUS_REVOKED.equals(i.getStatus()) && i.getLastPushAt() != null;
+	}
+
+	private List<AsBlockIntent> intentsByReasonTag(String reasonTag) {
+		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq("reasonTag", reasonTag), AsBlockIntent.class);
 	}
 
 	/**

@@ -1,15 +1,20 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
 
+/** 整段文字相符；antd 會在兩個中文字的按鈕中間插空白 */
+const label = (text) => new RegExp(`^\\s*${[...text.replace(/\s/g, '')].map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*')}\\s*$`);
+
+const activePane = (page) => page.locator('#app [role="tabpanel"]').filter({ visible: true });
+
 test.describe('防火牆管理 — 6 tab + IP 資料庫交叉驗證', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
     await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab-title');
+    await expect(page.locator('#app [role="tab"]').first()).toBeVisible();
   });
 
   test('① 6 個頂層 tab 存在（CrowdSec 已搬到獨立頁面）', async ({ page }) => {
-    const tabs = page.locator('.layui-tab-title > li');
+    const tabs = page.locator('#app [role="tab"]');
     await expect(tabs).toHaveCount(6);
     const texts = (await tabs.allTextContents()).join('|');
     expect(texts).toMatch(/IP\s?資料庫|IP\s?数据库|IP Database/);
@@ -18,26 +23,33 @@ test.describe('防火牆管理 — 6 tab + IP 資料庫交叉驗證', () => {
   });
 
   test('② IP資料庫表格有 Cloudflare 列 + 8 欄表頭', async ({ page }) => {
-    const headers = await page.locator('#geoipTableBody').locator('xpath=../thead//th').allTextContents();
-    expect(headers.length).toBe(8);
-    const bodyText = await page.locator('#geoipTableBody').textContent();
-    expect(bodyText).toMatch(/Cloudflare/);
+    await expect(activePane(page).locator('thead th')).toHaveCount(8);
+    await expect(activePane(page).locator('tbody')).toContainText(/Cloudflare/);
   });
 
   test('③ 黑名單 / 白名單 tab 可切換且各自有新增按鈕', async ({ page }) => {
-    await page.locator('.layui-tab-title > li').nth(1).click();
-    await expect(page.locator("button[onclick=\"denyAllowNS.add('deny')\"]")).toBeVisible();
-    await page.locator('.layui-tab-title > li').nth(2).click();
-    await expect(page.locator("button[onclick=\"denyAllowNS.add('allow')\"]")).toBeVisible();
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    for (const index of [1, 2]) {
+      const tab = page.locator('#app [role="tab"]').nth(index);
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      await expect(activePane(page)).toHaveCount(1);
+      await expect(activePane(page).getByRole('button', { name: label(messages['commonStr.add']) })).toBeVisible();
+    }
   });
 
   test('④ 狀態欄呈現徽章;待確認時伴隨原因文字', async ({ page }) => {
-    const badges = page.locator('#geoipTableBody .layui-badge');
-    await expect(badges.first()).toBeVisible();
-    const warnBadge = page.locator('#geoipTableBody .layui-bg-orange');
-    if (await warnBadge.count() > 0) {
-      const rowText = await warnBadge.first().locator('xpath=ancestor::td').textContent();
-      expect(rowText).toMatch(/·/);
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    const heads = (await activePane(page).locator('thead th').allTextContents()).map((text) => text.trim());
+    const column = heads.indexOf(messages['geoipStr.status']);
+    expect(column).toBeGreaterThan(0);
+    const rows = activePane(page).locator('tbody tr');
+    await expect(rows).toHaveCount(4);
+    for (const row of await rows.all()) {
+      const cell = row.locator('td').nth(column);
+      await expect(cell).toHaveText(/\S/);
+      const text = await cell.textContent();
+      if (text.includes(messages['geoipStr.statusWarn'])) expect(text).toMatch(/·/);
     }
   });
 });
@@ -96,11 +108,11 @@ test.describe('黑白名單全站自動生效 — 綁定 UI 已移除', () => {
     expect(String(previewBody.obj)).toMatch(/include .*deny_http\.conf/);
 
     // (c) 防護頁黑/白 tab 各自顯示規則與全站生效徽章
-    await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab-title');
-    const content = await page.content();
-    expect(content).toContain(denyName);
-    expect(content).toContain(allowName);
-    expect(content).toMatch(/全站自動生效|全站自动生效|Site-wide/);
+    for (const [key, name] of [['deny', denyName], ['allow', allowName]]) {
+      await page.goto(`/adminPage/protectionCert#${key}`);
+      const row = activePane(page).locator('tbody tr', { hasText: name });
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText(/全站自動生效|全站自动生效|Site-wide/);
+    }
   });
 });

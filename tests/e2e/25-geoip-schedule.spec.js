@@ -27,11 +27,13 @@ test.describe.serial('GeoIP 排程顯示誠實 (Java @Scheduled, 非 Docker-cron
 
   test('防護頁 GeoIP 表格「排程」欄顯示每日自動更新,不再是舊 Docker-cron 字串', async () => {
     await page.goto('/adminPage/protectionCert');
-    // GeoIP 表格(Country/City/ASN)會渲染,排程欄顯示 geoipStr.scheduleValue
+    // GeoIP 表格(Country/City/ASN/Cloudflare)會渲染,排程欄顯示 geoipStr.scheduleValue
     // 只在頁面內容區查詢，不含 header 的 GeoIP 標示
-    await expect(page.locator('.layui-body').getByText('GeoIP').first()).toBeVisible({ timeout: 10000 });
+    const app = page.locator('#app');
+    await expect(app.locator('h1')).toBeVisible({ timeout: 10000 });
+    await expect(app.locator('[role="tabpanel"] tbody tr')).toHaveCount(4);
 
-    const bodyText = await page.locator('body').innerText();
+    const bodyText = await app.innerText();
     // 新值(任一語系)應出現
     expect(bodyText).toMatch(/自動更新|自动更新|Daily 03:00/);
     // 舊的寫死 Docker-cron 描述不應再出現

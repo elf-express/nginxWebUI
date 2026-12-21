@@ -16,6 +16,7 @@ import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Server;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.LogCapture;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -146,6 +147,79 @@ class AllowlistGeoConfTest {
 		assertEquals("allow 198.51.100.23;\ndeny 192.0.2.1;", deny);
 	}
 
+	@Test
+	void invalidCountryCodesAreSkipped() {
+		addGlobalGeo(0, "TW,<img>,A;}");
+		String ruleId = sql.findAll(GeoRule.class).get(0).getId();
+
+		String geo;
+		try (LogCapture logs = LogCapture.attach(ConfService.class)) {
+			geo = file(conf.buildConf(true, false), "geo_http.conf");
+			List<String> warns = logs.messages().stream().filter(msg -> msg.contains(ruleId)).toList();
+			assertEquals(1, warns.size(), logs.messages().toString());
+			assertFalse(warns.get(0).contains("<img>"), warns.get(0));
+		}
+
+		List<String> lines = geo.lines().toList();
+		int start = lines.indexOf("map $geoip2_data_country_code $geo_block_global {");
+		assertTrue(start >= 0, geo);
+		int end = lines.subList(start, lines.size()).indexOf("}") + start;
+		assertEquals(List.of("    default 1;", "    TW 0;"), lines.subList(start + 1, end), geo);
+		assertFalse(geo.contains("<img>"), geo);
+		assertFalse(geo.contains(";}"), geo);
+	}
+
+	/** 既有資料：兩碼英文字母轉大寫、去重後照原順序輸出（清單外的 PR 也算），其餘略過，不改資料庫 */
+	@Test
+	void storedCodesNormalized() {
+		String globalCodes = "tw, PR ,TW,tw,<img>,A;},TWN";
+		String siteCodes = "jp,JP,tw";
+		GeoRule global = addGeo(null, 1, globalCodes);
+		GeoRule site = addGeo("s1", 1, siteCodes);
+
+		for (int mode : List.of(1, 0)) {
+			global.setMode(mode);
+			sql.insertOrUpdate(global);
+
+			String geo = file(conf.buildConf(true, false), "geo_http.conf");
+
+			assertEquals(mode == 1 ? List.of("    default 0;", "    TW 1;", "    PR 1;") : List.of("    default 1;", "    TW 0;", "    PR 0;"),
+					countryMap(geo, "$geo_block_global"), geo);
+			assertEquals(List.of("    default 0;", "    JP 1;", "    TW 1;"), countryMap(geo, "$geo_block_s1"), geo);
+			assertFalse(geo.contains("<img>"), geo);
+			assertFalse(geo.contains(";}"), geo);
+			assertEquals(globalCodes, sql.findById(global.getId(), GeoRule.class).getCountries());
+			assertEquals(siteCodes, sql.findById(site.getId(), GeoRule.class).getCountries());
+		}
+	}
+
+	@Test
+	void noUsableCodeLeavesDefaultOnly() {
+		String codes = "<img>,A;}";
+		GeoRule rule = addGeo(null, 1, codes);
+
+		for (int mode : List.of(1, 0)) {
+			rule.setMode(mode);
+			sql.insertOrUpdate(rule);
+
+			String geo = file(conf.buildConf(true, false), "geo_http.conf");
+
+			assertEquals(List.of(mode == 1 ? "    default 0;" : "    default 1;"), countryMap(geo, "$geo_block_global"), geo);
+			assertEquals(codes, sql.findById(rule.getId(), GeoRule.class).getCountries());
+		}
+	}
+
+	/** 國家 map 大括號內的每一行（含縮排）；同名 map 必須剛好一個 */
+	private static List<String> countryMap(String geo, String variable) {
+		String header = "map $geoip2_data_country_code " + variable + " {";
+		List<String> lines = geo.lines().toList();
+		assertEquals(1, lines.stream().filter(header::equals).count(), geo);
+		List<String> body = lines.subList(lines.indexOf(header) + 1, lines.size());
+		int end = body.indexOf("}");
+		assertTrue(end >= 0, geo);
+		return body.subList(0, end);
+	}
+
 	private void addList(String type, String ips) {
 		DenyAllow da = new DenyAllow();
 		da.setType(type);
@@ -154,11 +228,17 @@ class AllowlistGeoConfTest {
 	}
 
 	private void addGlobalGeo(int mode, String countries) {
+		addGeo(null, mode, countries);
+	}
+
+	private GeoRule addGeo(String serverId, int mode, String countries) {
 		GeoRule rule = new GeoRule();
+		rule.setServerId(serverId);
 		rule.setMode(mode);
 		rule.setCountries(countries);
 		rule.setEnable(true);
 		sql.insertOrUpdate(rule);
+		return rule;
 	}
 
 	private static String file(ConfExt ext, String name) {

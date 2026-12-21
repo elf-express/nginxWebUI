@@ -1,7 +1,10 @@
 const { randomBytes } = require('node:crypto');
+const { mkdtempSync, rmSync } = require('node:fs');
+const path = require('node:path');
 const { test, expect, request } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
+const { copyPemPair } = require('./fixtures/e553-pem');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -60,8 +63,14 @@ test('api pageData shape', async ({ page }) => {
   await post(page, 'server/editDescr', { id: http.id, descr: '第一行\n  第二行' });
   await post(page, 'upstream/del', { id: deleted });
   await save(page, 'e549-tcp.test', { proxyType: 1, proxyUpstreamId: tcp, listen: '18882' });
-  const cert = await post(page, 'cert/addOver', { domain: 'e549.test', type: 1, pem: '/e549.pem', key: '/e549.key' });
-  cleanup.push(['cert', cert.id]);
+  const certDir = mkdtempSync(path.join(TEST_DATA_DIR, 'e549-list-'));
+  try {
+    const pair = copyPemPair(certDir, 'e549.pem', 'e549.key');
+    const cert = await post(page, 'cert/addOver', { domain: 'e549.test', type: 1, ...pair });
+    cleanup.push(['cert', cert.id]);
+  } finally {
+    rmSync(certDir, { recursive: true, force: true });
+  }
   const pass = randomBytes(16).toString('hex');
   await post(page, 'password/addOver', { name: 'e549-user', pass });
   const obj = await data(page, 'e549-');

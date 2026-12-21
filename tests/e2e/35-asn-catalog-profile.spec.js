@@ -5,71 +5,62 @@ const { login } = require('./helpers');
  * ASN catalog + protection profile (protectionCert ASN tab).
  * No full GitHub AsMeta sync; no live CrowdSec required.
  *
- * Stable selectors (Task 7 DOM):
- *   #asnProfileLight | #asnProfileManual | #asnProfileStrict
- *   name=protectionProfile
- *   #asnCatalogQ | #asnCatalogBody | #btnAsnSyncMeta
- *   #asnIntentBody | #btnAsnAddIntent
- *   #btnAsnSuggestHosting (optional / strict-only)
+ * Vue 版：檔位是三個 radio，名錄與意圖以表頭定位，按鈕以 i18n 文字定位。
  */
 test.describe('ASN catalog + profile', () => {
+  let messages;
+  let asn;
+  let light;
+  let addIntent;
 
   test.beforeEach(async ({ page }) => {
     await login(page);
-    await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab');
-    await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-    // Wait for ASN tab markup + profile radios (init may already have run on DOM ready)
-    await page.waitForSelector('#asnProfileLight', { state: 'attached' });
-    await page.waitForSelector('#asnTabContent', { state: 'visible' });
+    messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    await page.goto('/adminPage/protectionCert#asn');
+    asn = page.locator('#app [role="tabpanel"]').filter({ visible: true });
+    light = asn.getByRole('radio', { name: messages['asnStr.profileLight'], exact: true });
+    // 名錄每一列也有同名的按鈕，這裡要的是意圖區工具列那顆
+    addIntent = asn.locator('.asn-intents').getByRole('button', { name: messages['asnStr.addIntent'], exact: true });
     // loadProfile is async; wait until light radio is applied or add-intent gated
-    await page.waitForFunction(() => {
-      const light = document.querySelector('#asnProfileLight');
-      const addBtn = document.querySelector('#btnAsnAddIntent');
-      if (!light || !addBtn) return false;
-      // default / light: radio checked OR add button already disabled by applyUiGates
-      return light.checked || addBtn.disabled || addBtn.classList.contains('layui-btn-disabled');
-    }, { timeout: 10000 });
+    await expect.poll(async () => (await light.count()) === 1
+      && ((await light.isChecked()) || (await addIntent.isDisabled())), { timeout: 10000 }).toBe(true);
+  });
+
+  /** 表頭含指定文字的表格 */
+  const tableWith = (page, key) => asn.locator('table').filter({
+    has: page.locator('th').getByText(messages[key], { exact: true }),
   });
 
   test('profile control present default light', async ({ page }) => {
-    await expect(page.locator('#asnProfileLight')).toBeAttached();
-    await expect(page.locator('#asnProfileManual')).toBeAttached();
-    await expect(page.locator('#asnProfileStrict')).toBeAttached();
+    for (const key of ['profileLight', 'profileManual', 'profileStrict']) {
+      await expect(asn.getByRole('radio', { name: messages[`asnStr.${key}`], exact: true })).toBeAttached();
+    }
+    await expect(asn.getByRole('radio')).toHaveCount(3);
 
-    const radios = page.locator('input[name="protectionProfile"]');
-    await expect(radios).toHaveCount(3);
+    // Default profile is light
+    await expect(light).toBeChecked();
 
-    // Default profile is light — checked on input and/or visible label text
-    await expect(page.locator('#asnProfileLight')).toBeChecked();
-
-    // Multilingual profile label (Layui radio title)
-    await expect(page.locator('#asnTabContent')).toContainText(/Light|輕量|轻量/i);
+    // Multilingual profile label
+    await expect(asn).toContainText(/Light|輕量|轻量/i);
 
     // Catalog / intent shell present
-    await expect(page.locator('#asnCatalogQ')).toBeVisible();
-    await expect(page.locator('#asnCatalogBody')).toBeVisible();
-    await expect(page.locator('#btnAsnSyncMeta')).toBeVisible();
-    await expect(page.locator('#asnIntentBody')).toBeVisible();
-    await expect(page.locator('#btnAsnAddIntent')).toBeVisible();
+    await expect(asn.getByPlaceholder(messages['asnStr.searchPlaceholder'], { exact: true })).toBeVisible();
+    await expect(tableWith(page, 'asnStr.handle')).toBeVisible();
+    await expect(asn.getByRole('button', { name: messages['asnStr.syncMeta'], exact: true })).toBeVisible();
+    await expect(tableWith(page, 'asnStr.lastPush')).toBeVisible();
+    await expect(addIntent).toBeVisible();
   });
 
   test('add intent disabled or blocked in light', async ({ page }) => {
     // Ensure still on light
-    await expect(page.locator('#asnProfileLight')).toBeChecked();
+    await expect(light).toBeChecked();
 
-    const addBtn = page.locator('#btnAsnAddIntent');
-    await expect(addBtn).toBeVisible();
+    await expect(addIntent).toBeVisible();
+    await expect(addIntent).toBeDisabled();
 
-    // UI gate: disabled attribute and/or layui-btn-disabled class
-    const disabled = await addBtn.isDisabled();
-    const hasDisabledClass = await addBtn.evaluate((el) =>
-      el.classList.contains('layui-btn-disabled') || el.hasAttribute('disabled')
-    );
-    expect(disabled || hasDisabledClass).toBeTruthy();
-
-    // Suggest hosting is strict-only — hidden in light
-    await expect(page.locator('#btnAsnSuggestHosting')).toBeHidden();
+    // Suggest hosting is strict-only — hidden in light；同一列的同步鈕先出現，才算名錄工具列已載入
+    await expect(asn.getByRole('button', { name: messages['asnStr.syncMeta'], exact: true })).toBeVisible();
+    await expect(asn.getByRole('button', { name: messages['asnStr.suggestHosting'], exact: true })).toHaveCount(0);
 
     // API hard-gate: light profile rejects addIntent (no CS required)
     const apiRes = await page.evaluate(async () => {

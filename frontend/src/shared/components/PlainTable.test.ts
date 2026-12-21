@@ -78,3 +78,25 @@ it('expands groups inserted into reactive records in place', async () => {
   expect(wrapper.text()).toContain('child')
   wrapper.unmount()
 })
+
+it('selection labels on header and rows', async () => {
+  const rows = [{ id: '7', name: 'x' }]
+  const labelled = mount(PlainTable, { props: {
+    columns, records: rows, selectable: true, selected: [], selectionLabels: { all: 'all rows', row: (r: { name: string }) => 'row ' + r.name },
+  } })
+  const all = labelled.get('thead input[type=checkbox]')
+  expect(all.attributes('aria-label')).toBe('all rows')
+  expect(labelled.get('tbody input[type=checkbox]').attributes('aria-label')).toBe('row x')
+  await all.setValue(true)
+  expect(labelled.emitted('update:selected')).toEqual([[['7']]])
+  labelled.unmount()
+
+  const plain = mount(PlainTable, { props: { columns, records: rows, selectable: true } })
+  expect(plain.getComponent({ name: 'ATable' }).props('rowSelection')).toStrictEqual({
+    selectedRowKeys: [], onChange: expect.any(Function),
+  })
+  // 表頭是 antd 內建的英文，資料列沒有名稱
+  expect(plain.get('thead input[type=checkbox]').attributes('aria-label')).toBe('Select all')
+  expect(plain.get('tbody input[type=checkbox]').attributes('aria-label') ?? '').toBe('')
+  plain.unmount()
+})

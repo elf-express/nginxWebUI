@@ -62,6 +62,21 @@ public class GeoipService {
 	private record ReadFailure(long mtime, long size, long failedAt) implements Version {
 	}
 
+	/**
+	 * GeoIP 下載鎖（E-554）：排程（ScheduleTask.fetchGeoip）與兩支手動端點（geoip/download、downloadCloudflare）共用，
+	 * 同時只允許一個下載進行。拿到鎖的呼叫者必須在 finally 呼叫 {@link #endDownload()}。
+	 */
+	private final java.util.concurrent.atomic.AtomicBoolean geoipDownloading = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+	/** @return true＝這次拿到鎖，結束時必須呼叫 {@link #endDownload()}；false＝已有下載進行中 */
+	public boolean tryBeginDownload() {
+		return geoipDownloading.compareAndSet(false, true);
+	}
+
+	public void endDownload() {
+		geoipDownloading.set(false);
+	}
+
 	/** 每個檔名僅保留最近一次結果，避免換檔後命中更早的同時間版本。 */
 	private final java.util.Map<String, Version> buildDateCache = new java.util.concurrent.ConcurrentHashMap<>();
 
