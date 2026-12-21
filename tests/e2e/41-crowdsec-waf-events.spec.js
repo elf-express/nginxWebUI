@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
-const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, syncWafEvents } = require('./helpers');
 
 // 「CrowdSec 防護」頁的「WAF 事件」分頁（E-394，Vue）：
 //   1) 共用測試 server（18080，沒有 CROWDSEC_* 環境變數）→「沒有 machine 憑證」提示、立即同步、保留天數驗證與保存、
@@ -296,8 +296,8 @@ test.describe('WAF 事件分頁（假 LAPI）', () => {
       const serverJson = JSON.stringify({ proxyType: 0, serverName, listen: '18991', enable: true, def: 0 });
       await api(page, '/adminPage/server/addOver', { serverJson, serverParamJson: '[]', locationJson: '[]' });
     }
-    // 背景排程每分鐘第 30 秒也會同步；先同步一次，之後的測試不必等排程
-    expect((await api(page, '/adminPage/crowdsecGuard/waf/sync', {})).outcome).toBe('ok');
+    // 先同步一次，之後的測試不必等排程；排程在每分鐘第 30 秒可能正佔著同步鎖，回 busy 時 syncWafEvents 會重試
+    expect(await syncWafEvents(page)).toBe('ok');
   });
 
   test.afterAll(async () => {

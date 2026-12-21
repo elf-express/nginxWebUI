@@ -204,6 +204,22 @@ async function csrfPost(page, url, options = {}) {
 }
 
 /**
+ * 立即同步 WAF 事件，回傳 outcome。背景排程每分鐘第 30 秒也會同步，一次只跑一輪，撞上時回 busy：
+ * 只有 busy 會每 200ms 重送、最多 5 秒；其他結果（含 failed、notConfigured）立刻回傳，由呼叫端斷言。
+ */
+async function syncWafEvents(page) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const json = await (await csrfPost(page, '/adminPage/crowdsecGuard/waf/sync')).json();
+    expect(json.success, JSON.stringify(json)).toBe(true);
+    if (json.obj.outcome !== 'busy' || Date.now() >= deadline) {
+      return json.obj.outcome;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/**
  * 獨立 APIRequestContext（request.newContext 或 page.request）版的 CSRF header：
  * token cookie 在登入後第一個後台請求才發，還沒有時先讀一次後台首頁
  */
@@ -321,6 +337,7 @@ module.exports = {
   login,
   csrfHeaders,
   csrfPost,
+  syncWafEvents,
   apiCsrfHeaders,
   apiPost,
 };
