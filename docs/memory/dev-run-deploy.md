@@ -30,6 +30,51 @@ mvn clean package -DskipTests                                # → target/nginxW
 [`orca.yaml`](../../orca.yaml)（`scripts.setup`，團隊共用）：`npm ci`、裝 Chromium、建 jar（E2E 依賴它），
 主倉庫有 `docker/.env` 時一併複製。主倉庫勿跑 `git clean -x`，會連 worktree 一起刪掉。
 
+### Orca SSH 主機環境
+
+`ssh-host` 讓多個工作區共用既有的 Linux 主機。Orca 直接透過 SSH 連線，主機上不跑 Orca server。
+腳本不傳送登入憑證，也不建立或刪除主機（`destroy: none`），不支援休眠或喚醒。
+
+**連線前**，請先在主機主控台執行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`，
+與電腦上 `ssh-keygen -F <主機> -l` 所列的 ED25519 指紋比對。若 `known_hosts` 沒有紀錄或指紋不同，
+先停止並請管理員核實。腳本使用 `StrictHostKeyChecking=yes`，拒絕未知或變更的主機金鑰。
+電腦需有 Node.js 和 SSH，且能以金鑰免密碼登入（`BatchMode=yes` 不會提示密碼）。主機需先安裝 Git。
+
+**主機一次性準備**（Ubuntu 26.04 amd64）。由管理員安裝套件、設定系統環境，其餘用工作區帳號執行。
+
+| 項目 | 做法 |
+|---|---|
+| 套件 | `sudo apt install -y git nodejs npm gh openjdk-17-jdk-headless maven`，確認 `java -version` 是 17 |
+| 可寫的 npm 全域目錄 | `npm config set prefix ~/.local`，供 setup 安裝 CodeGraph |
+| Playwright | 若尚未設定，執行 `echo 'PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64' \| sudo tee -a /etc/environment`，重新登入。專案鎖定的 Playwright 1.58.2 沒有 Ubuntu 26.04 的 Chromium 下載項目 |
+| OpenCode | 用官方安裝程式安裝，再執行 `mkdir -p ~/.local/bin && ln -sfn ~/.opencode/bin/opencode ~/.local/bin/opencode`，確認非互動登入 shell 也能找到 `opencode` |
+| 登入 | 在主機上依序執行 `gh auth login`、`gh auth setup-git`、`opencode auth login`，由使用者本人完成 |
+
+**在電腦上設定目標**。從 repo 根目錄執行，若檔案已存在，先核對內容，勿覆寫。
+
+```bash
+state="${XDG_CONFIG_HOME:-$HOME/.config}/orca-vm/nginxwebui/ssh-state.json"
+mkdir -p "$(dirname "$state")"
+cp -n scripts/orca-vm/ssh-state.example.json "$state"
+```
+
+填入 `host`、`username`、`projectRoot`（主機上的絕對路徑），不要填入密碼或權杖。
+設定依序取自非空的 `ORCA_SSH_*` 環境變數、state 檔、預設值。請先確認沒有其他工作區的環境變數覆寫目標。
+預設使用本 repo 的 HTTPS 網址、`dev` 分支與 22 埠。
+
+**驗證步驟**
+
+1. 在電腦的工作樹執行 `orca vm recipe doctor ssh-host --repo-path "$PWD" --json`。這一步只查設定與執行權限，預期只有 `recipe.destroy` 警告。
+2. 核對目標主機、帳號、路徑與既有 checkout 後，在同一個 shell 執行 `orca vm recipe doctor ssh-host --repo-path "$PWD" --provision --json`。這一步會連線，目錄不存在或為空時會 clone。核對輸出的連線目標。
+3. 在主機的專案目錄確認 `git remote -v`、`git branch --show-current`、`git status --porcelain --untracked-files=all` 和 `git rev-parse HEAD`，比對 `git ls-remote origin refs/heads/dev` 的最新提交。確認無誤後以官方 Linux CLI 執行 `orca-ide vm env doctor --run-setup --json`，確認 `setup.run`、`git.push`、`agent.cli` 通過且列出 OpenCode，再確認工作目錄乾淨。
+
+既有 checkout 沿用原本的 `origin`。只有工作目錄乾淨且分支就是 `repoRef` 時才嘗試快轉。
+Git 設定隱藏的未追蹤檔也算未提交變更。有變更、分支不符、HEAD 分離或無法快轉時，
+腳本保留原本的工作檔與提交，`create` 仍可回報成功，所以不能只看 `ok: true`。
+無法列出目錄或 `git status` 失敗時會直接中止，不執行後續 clone 或 fetch。
+
+Orca 的「Run on」選單只讀主要 checkout 的 `orca.yaml`。分支上的 doctor 可先驗證，主要 checkout 更新後選單才會顯示「SSH Host」。
+
 IDE：Main class `com.cym.NginxWebUI` · Program args `--server.port=8080 --project.home=./dev-home/` · JVM args `-Dfile.encoding=UTF-8`。
 
 ## Run
