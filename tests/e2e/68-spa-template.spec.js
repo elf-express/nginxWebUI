@@ -138,6 +138,7 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
 test('session expired redirects to login', async ({ page, context }) => {
   await open(page);
   await expect(seedRow(page, 'WebSocket Proxy')).toBeVisible();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(seedRow(page, 'WebSocket Proxy'), 'commonStr.edit').click();
   await expect(page).toHaveURL(/adminPage\/login/);

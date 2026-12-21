@@ -556,7 +556,7 @@ test.describe('封鎖名單 IP 篩選（假 LAPI）', () => {
     proc = spawn(java, ['-jar', '-Dfile.encoding=UTF-8', JAR_PATH,
       `--server.port=${port}`, `--project.home=${home}/`, `--init.admin=${TEST_ADMIN}`,
       `--init.pass=${TEST_PASS}`, `--project.testCaptcha=${TEST_CAPTCHA}`,
-      '--project.skipKillSelf=true', '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true',
+      '--project.skipKillSelf=true', '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipAsnMetaSync=true',
     ], {
       cwd: PROJECT_ROOT, stdio: 'ignore',
       env: { ...process.env, CROWDSEC_LAPI_URL: `http://127.0.0.1:${lapi.address().port}`,

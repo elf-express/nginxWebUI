@@ -50,11 +50,13 @@ import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.ImportFileGuard;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TelnetUtils;
+import com.cym.utils.PemFileCheck;
 import com.cym.utils.ToolUtils;
 import com.cym.utils.RawBlockRenderer;
 import com.cym.utils.NginxBlockCodec;
@@ -1216,21 +1218,7 @@ public class ConfService {
 
 	/** 舊資料只判斷能否產生設定，不套用存檔時較嚴格的規則。 */
 	public boolean listenValid(Server server) {
-		if (server == null || StrUtil.isEmpty(server.getListen())) {
-			return false;
-		}
-		String listen = server.getListen();
-		try {
-			parsePorts(listen.substring(listen.lastIndexOf(':') + 1), null);
-			if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
-					&& Integer.valueOf(1).equals(server.getRewrite()) && Integer.valueOf(1).equals(server.getIpv6())
-					&& StrUtil.isNotEmpty(server.getRewriteListen())) {
-				replaceIp(server.getRewriteListen());
-			}
-			return true;
-		} catch (RuntimeException e) {
-			return false;
-		}
+		return ListenPortRule.canGenerate(server);
 	}
 
 	public List<Integer> processPort(String listenString) {
@@ -1241,6 +1229,9 @@ public class ConfService {
 
 	/** numbers 為 null 時只解析各端點，列表檢查不展開舊資料中的大範圍。 */
 	private void parsePorts(String listenString, List<Integer> numbers) {
+		if (ListenPortRule.countPorts(listenString) > ListenPortRule.MAX_PORTS) {
+			throw new IllegalArgumentException("listen expands to too many ports");
+		}
 		// 使用逗号分割字符串
 		String[] partsByComma = listenString.split(",");
 
@@ -1408,6 +1399,24 @@ public class ConfService {
 				}
 			}
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			// 開頭參數可能是 rewrite、return，會讓後面的轉址與國家檢查失效，所以這兩段先輸出
+			boolean hasFrontParam = paramList.stream().anyMatch(ConfService::isFrontPosition);
+			if (hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
+			}
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听域名
 			String serverName = ConfValueUtils.normalizeServerName(server.getServerName());
 			if (StrUtil.isNotEmpty(serverName)) {
@@ -1446,32 +1455,16 @@ public class ConfService {
 			// ssl配置
 			setServerSsl(server, ngxBlockServer);
 
-			// 國家存取控制 — if 指令放在 server block
-			{
-				GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
-
-				if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
-					String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
-					if (idPart.length() > 12) idPart = idPart.substring(0, 12);
-					String mapVarName = "geo_deny_" + idPart;
-
-					NgxBlock ifBlock = new NgxBlock();
-					ifBlock.addValue("if ($" + mapVarName + " = 1)");
-					NgxParam returnParam = new NgxParam();
-					returnParam.addValue("return 403");
-					ifBlock.addEntry(returnParam);
-					ngxBlockServer.addEntry(ifBlock);
-				}
+			if (!hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
 			}
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 
 			// location参数配置
@@ -1625,6 +1618,18 @@ public class ConfService {
 		} else {
 			ngxBlockServer.addValue("server");
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听端口
 			tcpListenPort(server, ngxBlockServer, false);
 			if (server.getIpv6() == 1) {
@@ -1648,13 +1653,10 @@ public class ConfService {
 			setServerSsl(server, ngxBlockServer);
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 		}
 
@@ -1698,40 +1700,49 @@ public class ConfService {
 					// ipv6
 					if (server.getIpv6() == 1) {
 						ngxParam = new NgxParam();
-						reValue = "listen [::]:" + replaceIp(server.getRewriteListen());
+						String rewritePort = ListenPortRule.portPart(server.getRewriteListen());
+						if (rewritePort.isEmpty()) {
+							throw new IllegalArgumentException("rewrite listen port is empty");
+						}
+						reValue = "listen [::]:" + rewritePort;
 						ngxParam.addValue(reValue);
 						ngxBlockServer.addEntry(ngxParam);
 					}
 				}
-
-				String port = replaceIp(server.getListen());
-
-				NgxBlock ngxBlock = new NgxBlock();
-				ngxBlock.addValue("if ($scheme = http)");
-				ngxParam = new NgxParam();
-
-				ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
-				ngxBlock.addEntry(ngxParam);
-
-				ngxBlockServer.addEntry(ngxBlock);
-
 			}
 		}
 	}
 
-	/**
-	 * 替换掉listen中的ip
-	 *
-	 * @param listen
-	 * @return
-	 */
-	private String replaceIp(String listen) {
+	/** HTTP 站台開啟轉址時，加上 if ($scheme = http) { return 301 …; } */
+	private void addHttpsRedirect(Server server, NgxBlock ngxBlockServer) {
+		if (server.getSsl() == 1 && server.getProxyType() == 0 && server.getRewrite() == 1) {
+			String port = processPort(ListenPortRule.portPart(server.getListen())).get(0).toString();
 
-		if (listen.contains(":")) {
-			return listen.split(":")[1];
+			NgxBlock ngxBlock = new NgxBlock();
+			ngxBlock.addValue("if ($scheme = http)");
+			NgxParam ngxParam = new NgxParam();
+			ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
+			ngxBlock.addEntry(ngxParam);
+			ngxBlockServer.addEntry(ngxBlock);
 		}
+	}
 
-		return listen;
+	/** 國家存取控制：有生效且選了國家的規則時，加上 if ($geo_deny_xxx = 1) { return 403; } */
+	private void addGeoCheck(Server server, NgxBlock ngxBlockServer) {
+		GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
+
+		if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
+			String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
+			if (idPart.length() > 12) idPart = idPart.substring(0, 12);
+			String mapVarName = "geo_deny_" + idPart;
+
+			NgxBlock ifBlock = new NgxBlock();
+			ifBlock.addValue("if ($" + mapVarName + " = 1)");
+			NgxParam returnParam = new NgxParam();
+			returnParam.addValue("return 403");
+			ifBlock.addEntry(returnParam);
+			ngxBlockServer.addEntry(ifBlock);
+		}
 	}
 
 	/**
@@ -1776,6 +1787,10 @@ public class ConfService {
 			conf += " " + upstreamServer.getParam();
 		}
 		return conf;
+	}
+
+	private static boolean isFrontPosition(Param param) {
+		return Integer.valueOf(1).equals(param.getPosition());
 	}
 
 	private void setSameParam(Param param, NgxBlock ngxBlock) {
@@ -1993,6 +2008,23 @@ public class ConfService {
 		}
 	}
 
+	/** 站台憑證檔先過檔案檢查才讀；不合格回 null 並記一行警告（不印路徑與內容） */
+	private String readCertContent(Server server, String field, String path, PemFileCheck.Kind kind) {
+		PemFileCheck.Result result = PemFileCheck.inspect(path, kind);
+		if (result == PemFileCheck.Result.VALID) {
+			try {
+				// 與檢查用同一個解析方式（Paths.get），避免 hutool 改寫路徑後讀到不同的檔
+				return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)), StandardCharsets.UTF_8);
+			} catch (java.io.IOException | RuntimeException e) {
+				result = PemFileCheck.Result.INVALID;
+			}
+		}
+		if (result == PemFileCheck.Result.INVALID) {
+			logger.warn("skip cert content of server {} field {}", server.getId(), field);
+		}
+		return null;
+	}
+
 	public AsycPack getAsycPack(String[] asycData) {
 		AsycPack asycPack = new AsycPack();
 		if (hasStr(asycData, "basic") || hasStr(asycData, "all")) {
@@ -2007,11 +2039,11 @@ public class ConfService {
 			List<Server> serverList = sqlHelper.findAll(Server.class);
 			for (Server server : serverList) {
 				if (StrUtil.isNotEmpty(server.getPem()) && FileUtil.exist(server.getPem())) {
-					server.setPemStr(FileUtil.readString(server.getPem(), StandardCharsets.UTF_8));
+					server.setPemStr(readCertContent(server, "pem", server.getPem(), PemFileCheck.Kind.CERTIFICATE));
 				}
 
 				if (StrUtil.isNotEmpty(server.getKey()) && FileUtil.exist(server.getKey())) {
-					server.setKeyStr(FileUtil.readString(server.getKey(), StandardCharsets.UTF_8));
+					server.setKeyStr(readCertContent(server, "key", server.getKey(), PemFileCheck.Kind.PRIVATE_KEY));
 				}
 			}
 			asycPack.setServerList(serverList);

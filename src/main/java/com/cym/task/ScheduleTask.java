@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -145,6 +146,10 @@ public class ScheduleTask {
 	@Inject("${project.skipGeoipFetch:false}")
 	Boolean skipGeoipFetch;
 
+	// --project.skipAsnMetaSync=true 關閉每日 ASN 目錄排程同步（E2E、離線環境用），預設開啟。
+	@Inject("${project.skipAsnMetaSync:false}")
+	Boolean skipAsnMetaSync;
+
 	/** 這一分鐘該做什麼：all＝下載全部、stale＝只補缺檔／過期、null＝不下載（關閉或不在時段） */
 	static String geoipFetchMode(boolean skip, String fetchTime, String nowHHmm) {
 		if (skip) {
@@ -197,16 +202,28 @@ public class ScheduleTask {
 		}, "geoip-download").start();
 	}
 
+	/** 這一分鐘該不該同步 ASN 目錄：關閉時一律 false；時間空白或格式不符用 04:15 */
+	static boolean asnMetaSyncDue(boolean skip, String fetchTime, String nowHHmm) {
+		if (skip) {
+			return false;
+		}
+		String time = fetchTime;
+		if (StrUtil.isBlank(time) || !time.matches("^([01]\\d|2[0-3]):[0-5]\\d$")) {
+			time = "04:15";
+		}
+		return nowHHmm.equals(time);
+	}
+
+	/** syncAsMeta 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	Supplier<Date> now = Date::new;
+
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
 	// Single-flight shared with AsnController via AsnMetaService.tryBeginSync().
 	@Scheduled(cron = "0 * * * * ?")
 	public void syncAsMeta() {
 		String fetchTime = settingService.get("asn.meta.syncTime");
-		if (StrUtil.isBlank(fetchTime) || !fetchTime.matches("^([01]\\d|2[0-3]):[0-5]\\d$")) {
-			fetchTime = "04:15";
-		}
-		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
-		if (!nowHHmm.equals(fetchTime)) {
+		String nowHHmm = DateUtil.format(now.get(), "HH:mm");
+		if (!asnMetaSyncDue(Boolean.TRUE.equals(skipAsnMetaSync), fetchTime, nowHHmm)) {
 			return;
 		}
 		if (!asnMetaService.tryBeginSync()) {

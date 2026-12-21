@@ -248,6 +248,7 @@ test('session expired redirects to login', async ({ page, context }) => {
   await open(page);
   await expect(rows(page)).toHaveCount(1);
   await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(rows(page), 'Edit').click();
   await expect(page).toHaveURL(/adminPage\/login/);

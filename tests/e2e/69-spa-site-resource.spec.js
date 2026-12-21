@@ -170,6 +170,7 @@ test('session expired redirects to login', async ({ page, context }) => {
   const row = await createWww(page, 'session');
   await open(page);
   await expect(wwwRow(page, row.dir)).toBeVisible();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(wwwRow(page, row.dir), 'wwwStr.editOrUpdate').click();
   await expect(page).toHaveURL(/adminPage\/login/);

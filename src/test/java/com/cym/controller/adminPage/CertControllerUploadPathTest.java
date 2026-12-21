@@ -161,7 +161,7 @@ class CertControllerUploadPathTest {
 		String pem = ticket("a.pem");
 		now.addAndGet(86_400_001L);
 		rejected(submit(pem, null), "certStr.uploadInvalid");
-		assertTrue(Files.exists(Path.of(pem)));
+		assertFalse(Files.exists(Path.of(pem)));
 		assertTrue(saved.isEmpty());
 	}
 

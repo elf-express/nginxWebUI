@@ -5,6 +5,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -435,11 +437,17 @@ public class AppFilter implements Filter {
 
 					UploadedFile uploadedFile = ctx.file("file");
 
-					File temp = new File(FileUtil.getTmpDir() + "/" + uploadedFile.getName());
-					uploadedFile.transferTo(temp);
-					map.put("file", temp);
+					// E-666：上傳的可能是私鑰。每次請求用獨立目錄，轉發成功或失敗都整個刪掉
+					File tempDir = Files.createTempDirectory(FileUtil.getTmpDir().toPath(), "remote-upload-").toFile();
+					try {
+						File temp = new File(tempDir, UploadTicketService.safeUploadName(uploadedFile.getName()));
+						uploadedFile.transferTo(temp);
+						map.put("file", temp);
 
-					httpResponse = HttpRequest.post(url).form(map).execute();
+						httpResponse = HttpRequest.post(url).form(map).execute();
+					} finally {
+						FileUtil.del(tempDir);
+					}
 				} else {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();

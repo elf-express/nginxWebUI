@@ -161,6 +161,19 @@ test.describe('監聽埠存檔規則', () => {
     }
   });
 
+  test('listen port cap', async ({ page }) => {
+    const before = (await saved()).count;
+    const insert = fields => tokenPost('/api/server/insertOrUpdate', { serverName: marker, proxyType: 0, ...fields });
+    for (const listen of ['1-4097', '4097-1', '1-2000,3000-5096', '127.0.0.1:1-4097']) {
+      const tooMany = { success: false, msg: messages['serverStr.listenTooMany'] };
+      expect(await save(page, { listen }), listen).toMatchObject(tooMany);
+      expect(await insert({ listen }), listen).toMatchObject(tooMany);
+    }
+    expect((await saved()).count).toBe(before);
+    expect((await save(page, { listen: '1-4096' })).success).toBe(true);
+    expect((await insert({ listen: '1-4096' })).success).toBe(true);
+  });
+
   test('addOver rewriteListen rules', async ({ page }) => {
     const active = { ssl: 1, rewrite: 1, rewriteListen: 'abc' };
     expect(await save(page, active)).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
@@ -430,7 +443,15 @@ test('server name link', async ({ page }) => {
     ['*.test','80',0], ['"><img src=x onerror=alert(1)>','80',0],
   ];
   const ids = [];
-  for (const [name, listen, ssl] of cases) ids.push((await save(page, name, { listen, ssl })).id);
+  const markup = cases[cases.length - 1][0];
+  for (const [name, listen, ssl] of cases) ids.push((await save(page, name === markup ? 'e549-markup.test' : name, { listen, ssl })).id);
+  // 含標記的名稱存不進去，只改 pageData 中的顯示文字，模擬既有資料。
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.obj.records.find(r => r.id === ids[ids.length - 1]).serverName = markup;
+    await route.fulfill({ response, json: body });
+  });
   await load(page);
   for (const [i, [name,,, href]] of cases.entries()) {
     const cell = rowById(page, ids[i]).locator('td').nth(3);
@@ -450,9 +471,21 @@ test('location summary literal', async ({ page }) => {
   const literal = '<img src=x onerror=window.__x=1>';
   const upstreamId = await pool(page, 'e549-<b>pool');
   const server = await save(page, 'e549-literal', {}, [
-    { path: literal, value: literal }, { type: 1, rootPath: literal },
-    { type: 4, returnUrl: literal }, { type: 2, upstreamId },
+    { path: '/e549-lit', value: 'http://127.0.0.1:18529/' }, { type: 1, rootPath: '/e549-lit' },
+    { type: 4, returnUrl: 'https://e549-lit.test/' }, { type: 2, upstreamId },
   ]);
+  // 含標記的值存不進去，只改 pageData 中的顯示文字，模擬既有資料。
+  await page.route('**/adminPage/server/pageData*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const locations = body.obj.records.find(r => r.id === server.id).locations;
+    const byType = type => locations.find(l => l.type === type);
+    byType(0).path = literal;
+    byType(0).value = literal;
+    byType(1).rootPath = literal;
+    byType(4).returnUrl = literal;
+    await route.fulfill({ response, json: body });
+  });
   await load(page);
   const cell = rowById(page, server.id).locator('td').nth(5);
   await expect(cell).toContainText('e549-<b>pool');
@@ -460,6 +493,28 @@ test('location summary literal', async ({ page }) => {
   await expect(cell.locator('img, b')).toHaveCount(0);
   expect(await page.evaluate(() => window.__x)).toBeUndefined();
 });
+test('markup values are rejected on save', async ({ page }) => {
+  const markup = '"><img src=x onerror=alert(1)>';
+  const literal = '<img src=x onerror=window.__x=1>';
+  const attempt = async (server, locations = []) => {
+    const result = await (await csrfPost(page, '/adminPage/server/addOver', { form: {
+      serverJson: JSON.stringify({ proxyType: 0, listen: '18883', enable: true, ...server }),
+      serverParamJson: '[]', locationJson: JSON.stringify(locations),
+    } })).json();
+    const saved = (await data(page)).records.find(r => r.listen === '18883');
+    if (saved) cleanup.push(['server', saved.id]);
+    expect(saved).toBeUndefined();
+    expect(result.success).toBe(false);
+    return result.msg;
+  };
+  expect(await attempt({ serverName: markup })).toBe(messages['serverStr.invalidField'] + ' serverName');
+  for (const field of ['path', 'value', 'returnUrl']) {
+    const location = { enable: 1, type: 0, path: '/e549-lit', value: 'http://127.0.0.1:18529/', returnUrl: 'https://e549-lit.test/' };
+    location[field] = literal;
+    expect(await attempt({ serverName: 'e549-markup.test' }, [location])).toMatch(new RegExp(' location\\[1\\]\\.' + field + '$'));
+  }
+});
+
 test.describe('反向代理列表操作', () => {
   const confirmation = page => page.locator('.ant-modal-confirm:visible');
   const notice = (page, text) => page.locator('.ant-message-notice').filter({ hasText: text }).last();
@@ -586,6 +641,10 @@ test.describe('反向代理列表操作', () => {
 
   test('import', async ({ page }) => {
     const fixture = name => require('path').join(__dirname, 'fixtures', name);
+    // 去重讓匯入不再冪等：前一次中途失敗留下的列會讓結果變成 0、1、1、0、0
+    for (const row of (await data(page, 'e549-import.test')).records.filter(r => r.serverName === 'e549-import.test')) {
+      await post(page, 'server/del', { id: row.id });
+    }
     await page.goto(url);
     const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog=import]') });
     await action(page, 'import').click();
@@ -598,14 +657,15 @@ test.describe('反向代理列表操作', () => {
     await modal.locator('.ant-modal-footer').getByRole('button', { name: buttonLabel('commonStr.close') }).click();
     await expect(modal).toHaveCount(0);
 
-    async function send(file, key) {
+    async function send(file, key, text = messages[key]) {
       await modal.locator('#import-path').fill(fixture(file));
       await action(modal, 'do-import').click();
-      await expect(notice(page, messages[key])).toBeVisible();
+      await expect(notice(page, text)).toBeVisible();
     }
+    const result = (...numbers) => numbers.reduce((text, n, i) => text.replace('{' + i + '}', n), messages['serverStr.importResult']);
 
     await action(page, 'import').click();
-    await send('e549-import.conf', 'serverStr.importSuccess');
+    await send('e549-import.conf', 'serverStr.importResult', result(1, 0, 0, 0, 0));
     const imported = (await data(page, 'e549-import.test')).records.find(row => row.serverName === 'e549-import.test');
     cleanup.push(['server', imported.id]);
     await expect(rowById(page, imported.id)).toContainText('e549-import.test');

@@ -321,12 +321,16 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("detail")
 	public JsonResult detail(String id) {
+		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 
 		UpstreamExt upstreamExt = new UpstreamExt();
-		upstreamExt.setUpstream(sqlHelper.findById(id, Upstream.class));
+		upstreamExt.setUpstream(upstream);
 		upstreamExt.setUpstreamServerList(upstreamService.getUpstreamServers(id));
 
-		upstreamExt.setParamJson(paramService.getJsonByTypeId(upstreamExt.getUpstream().getId(), "upstream"));
+		upstreamExt.setParamJson(paramService.getJsonByTypeId(upstream.getId(), "upstream"));
 
 		return renderSuccess(upstreamExt);
 	}
@@ -404,6 +408,14 @@ public class UpstreamController extends BaseController {
 
 	@Mapping("setOrder")
 	public JsonResult setOrder(String id, Integer count) {
+		if (count == null) {
+			return renderError("count" + m.get("apiStr.notFill"));
+		}
+		Upstream upstream = sqlHelper.findById(id, Upstream.class);
+		if (upstream == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+
 		upstreamService.setSeq(id, count);
 		return renderSuccess();
 	}

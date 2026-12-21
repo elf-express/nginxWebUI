@@ -147,6 +147,7 @@ test('session expired redirects to login', async ({ page, context }) => {
   await seed(page);
   await open(page);
   await expect(rows(page)).toHaveCount(1);
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await page.getByRole('button', { name: content }).click();
   await expect(page).toHaveURL(/adminPage\/login/);
