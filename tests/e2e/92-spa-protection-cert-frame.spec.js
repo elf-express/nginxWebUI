@@ -387,6 +387,98 @@ test('legacy geo badges are literal', async ({ browser }) => {
   }
 });
 
+/** geo_http.conf 裡某個國家 map 大括號內的每一行（含縮排）；同名 map 必須剛好一個 */
+function countryMap(conf, variable) {
+  const header = `map $geoip2_data_country_code ${variable} {`;
+  const lines = conf.split('\n');
+  expect(lines.filter((line) => line === header), conf).toHaveLength(1);
+  const body = lines.slice(lines.indexOf(header) + 1);
+  expect(body, conf).toContain('}');
+  return body.slice(0, body.indexOf('}'));
+}
+
+test('stored geo codes normalized in conf', async () => {
+  const GLOBAL_CODES = 'tw, PR ,TW,tw,<img>,A;},TWN';
+  const SITE_CODES = 'jp,JP,tw';
+  // 查無此站台也會輸出 map；變數名取去掉「-」後的前 12 字
+  const SITE_ID = 'e554-stored-geo';
+  const SITE_VAR = '$geo_block_e554storedge';
+  const GLOBAL_MAPS = {
+    deny: ['    default 0;', '    TW 1;', '    PR 1;'],
+    allow: ['    default 1;', '    TW 0;', '    PR 0;'],
+  };
+  // geo/addOver 會擋下不合格的代碼，既有資料只能直接寫測試資料庫
+  const withDb = (body) => {
+    const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { timeout: 5000 });
+    try {
+      return body(db);
+    } finally {
+      db.close();
+    }
+  };
+  const allRules = (db) => db.prepare('SELECT * FROM geo_rule ORDER BY rowid').all();
+  const insertRule = (db, row) => {
+    const columns = Object.keys(row);
+    db.prepare(`INSERT INTO geo_rule (${columns.map((c) => `"${c}"`).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+      .run(...Object.values(row));
+  };
+  // 清空與寫入放同一個交易：中途失敗時 close 會回復，不會只剩一半
+  const replaceRules = (rows) => withDb((db) => {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('DELETE FROM geo_rule');
+    for (const row of rows) insertRule(db, row);
+    db.exec('COMMIT');
+  });
+  const loadFiles = async () => {
+    const loaded = await (await apiPost(root, '/adminPage/conf/loadConf')).json();
+    expect(loaded.success, JSON.stringify(loaded)).toBe(true);
+    return Object.fromEntries(loaded.obj.fileList.map((f) => [f.name, f.conf]));
+  };
+  const globalRule = (mode) => ({ id: '554001', mode, countries: GLOBAL_CODES, server_id: null, enable: '1' });
+  const siteRule = { id: '554002', mode: '1', countries: SITE_CODES, server_id: SITE_ID, enable: '1' };
+
+  const originals = withDb(allRules);
+  const failures = [];
+  try {
+    for (const [name, mode] of [['deny', '1'], ['allow', '0']]) {
+      replaceRules([globalRule(mode)]);
+      const files = await loadFiles();
+      const geo = files['geo_http.conf'];
+      expect(countryMap(geo, '$geo_block_global')).toEqual(GLOBAL_MAPS[name]);
+      expect(geo).not.toContain('<img>');
+      expect(geo).not.toContain(';}');
+      expect(files['allowlist_http.conf']).toContain('geo $nwu_allowlist {');
+      expect(files['allowlist_http.conf']).not.toContain('127.0.0.1');
+      // 步驟 3.15 拿這三個檔給真 nginx 驗證
+      fs.writeFileSync(test.info().outputPath(`geo_http-${name}.conf`), geo);
+      fs.writeFileSync(test.info().outputPath('allowlist_http.conf'), files['allowlist_http.conf']);
+    }
+
+    withDb((db) => insertRule(db, siteRule));
+    const geo = (await loadFiles())['geo_http.conf'];
+    expect(countryMap(geo, SITE_VAR)).toEqual(['    default 0;', '    JP 1;', '    TW 1;']);
+    expect(countryMap(geo, '$geo_block_global')).toEqual(GLOBAL_MAPS.allow);
+    expect(geo).not.toContain('<img>');
+    expect(geo).not.toContain(';}');
+    expect(withDb((db) => db.prepare('SELECT id, countries FROM geo_rule ORDER BY id').all())).toEqual([
+      { id: '554001', countries: GLOBAL_CODES },
+      { id: '554002', countries: SITE_CODES },
+    ]);
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    // 還原失敗也要回報，但不能蓋掉上面的測試錯誤
+    try {
+      replaceRules(originals);
+      expect(withDb(allRules)).toEqual(originals);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 1) throw new AggregateError(failures, failures.map((e) => e.stack ?? String(e)).join('\n\n'));
+  if (failures.length === 1) throw failures[0];
+});
+
 // ==================== E-554 Task 5：預設網址的 Vue 頁 ====================
 
 const P = '/adminPage/protectionCert';

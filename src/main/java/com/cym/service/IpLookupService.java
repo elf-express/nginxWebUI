@@ -178,12 +178,8 @@ public class IpLookupService {
 
 	/** 與 ConfService.buildGeoMaps 的 map 相同：白名單模式（mode 0）列出的放行、其餘封鎖；黑名單模式列出的封鎖 */
 	private static boolean ruleBlocks(GeoRule rule, String country) {
-		boolean listed = false;
-		for (String c : rule.getCountries().split(",")) {
-			String code = c.trim();
-			// buildGeoMaps 會略過不合格的代碼（不輸出那一行），這裡也不算列出；nginx map 不分大小寫，比對照舊用 equalsIgnoreCase
-			listed |= CountryCodes.isValid(code) && code.equalsIgnoreCase(country);
-		}
+		// 與 buildGeoMaps 用同一份 storedCodes；nginx map 不分大小寫，比對用 equalsIgnoreCase
+		boolean listed = CountryCodes.storedCodes(rule.getCountries()).stream().anyMatch(code -> code.equalsIgnoreCase(country));
 		return rule.getMode() != null && rule.getMode() == 0 ? !listed : listed;
 	}
 

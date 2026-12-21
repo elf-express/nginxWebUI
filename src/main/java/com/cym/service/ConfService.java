@@ -940,18 +940,11 @@ public class ConfService {
 			strs.add("map $geoip2_data_country_code $" + blockVar + " {");
 			// 白名單模式：預設封鎖(1)，列出的允許(0)；黑名單模式：預設允許(0)，列出的封鎖(1)
 			strs.add("    default " + (allowMode ? "1" : "0") + ";");
-			int skipped = 0;
-			for (String code : rule.getCountries().split(",")) {
-				if (code.trim().isEmpty()) {
-					continue;
-				}
-				// E-554：舊資料可能有不合格的代碼，照抄會讓 nginx 設定壞掉或被注入，產生時略過（不改 DB）
-				if (!CountryCodes.isValid(code.trim())) {
-					skipped++;
-					continue;
-				}
-				strs.add("    " + code.trim() + (allowMode ? " 0;" : " 1;"));
+			// E-554：既有資料照抄可能重複鍵或被注入而讓 nginx 設定壞掉，只輸出兩碼英文字母（轉大寫、去重），其餘略過（不改 DB）
+			for (String code : CountryCodes.storedCodes(rule.getCountries())) {
+				strs.add("    " + code + (allowMode ? " 0;" : " 1;"));
 			}
+			int skipped = CountryCodes.unusableCount(rule.getCountries());
 			if (skipped > 0) {
 				// 只記規則 id 與個數，不寫代碼原文
 				logger.warn("GeoRule {} has {} invalid country code(s), skipped in geo_http.conf", rule.getId(), skipped);
