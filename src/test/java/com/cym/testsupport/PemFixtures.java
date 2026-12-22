@@ -3,33 +3,36 @@ package com.cym.testsupport;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 測試用的 PEM 資料，只供測試，不對應任何真的網域。
- * cert()、key() 是固定的一對（src/test/resources/cert/e553-test.*），可以解析，用在要核對到期日與配對的測試；
- * certificatePem() 在執行時以 keytool 產生，privateKeyPem() 只有標頭有意義，用在只看 PEM 外形的測試（E-630）。
+ * cert()、key() 是第一次用到時以 keytool 產生的一對（私鑰不進版本庫），可以解析，用在要核對到期日與配對的測試；
+ * certificatePem() 也在執行時產生，privateKeyPem() 只有標頭有意義，用在只看 PEM 外形的測試（E-630）。
  */
 public final class PemFixtures {
 	private static String certificate;
+	private static String[] pair;
 
 	private PemFixtures() {
 	}
 
 	public static String cert() {
-		return read("/cert/e553-test.pem");
+		return pair()[0];
 	}
 
 	public static String key() {
-		return read("/cert/e553-test.key");
+		return pair()[1];
 	}
 
 	public static Path writeCert(Path path) throws IOException {
@@ -48,7 +51,7 @@ public final class PemFixtures {
 		return parse().getNotAfter().getTime();
 	}
 
-	private static X509Certificate parse() {
+	static X509Certificate parse() {
 		try {
 			return (X509Certificate) CertificateFactory.getInstance("X.509")
 					.generateCertificate(new ByteArrayInputStream(cert().getBytes(StandardCharsets.US_ASCII)));
@@ -57,12 +60,40 @@ public final class PemFixtures {
 		}
 	}
 
-	private static String read(String name) {
-		try (InputStream in = PemFixtures.class.getResourceAsStream(name)) {
-			return new String(in.readAllBytes(), StandardCharsets.US_ASCII);
-		} catch (IOException e) {
-			throw new UncheckedIOException(e);
+	private static synchronized String[] pair() {
+		if (pair == null) {
+			pair = generatePair(Path.of(System.getProperty("java.io.tmpdir")));
 		}
+		return pair;
+	}
+
+	/** 在 parent 底下的暫存目錄產生一對，回傳 { 憑證 PEM, 私鑰 PEM }；暫存目錄用完就刪 */
+	static String[] generatePair(Path parent) {
+		Path dir = null;
+		try {
+			dir = Files.createTempDirectory(parent, "e553-pem");
+			String keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
+			Path store = dir.resolve("e553.p12");
+			run(keytool, "-genkeypair", "-alias", "e553", "-keyalg", "RSA", "-keysize", "2048",
+					"-dname", "CN=e553.invalid", "-startdate", "-2d", "-validity", "30",
+					"-storetype", "PKCS12", "-keystore", store.toString(), "-storepass", "changeit");
+			char[] password = "changeit".toCharArray();
+			KeyStore keys = KeyStore.getInstance("PKCS12");
+			try (InputStream in = Files.newInputStream(store)) {
+				keys.load(in, password);
+			}
+			return new String[] { pem("CERTIFICATE", keys.getCertificate("e553").getEncoded()),
+					pem("PRIVATE KEY", keys.getKey("e553", password).getEncoded()) };
+		} catch (IOException | GeneralSecurityException e) {
+			throw new IllegalStateException("cannot generate test key pair", e);
+		} finally {
+			deleteQuietly(dir);
+		}
+	}
+
+	private static String pem(String label, byte[] der) {
+		String body = Base64.getMimeEncoder(64, new byte[] { '\n' }).encodeToString(der);
+		return "-----BEGIN " + label + "-----\n" + body + "\n-----END " + label + "-----\n";
 	}
 
 	/** 自簽憑證的 PEM（keytool 輸出，CRLF 行尾）；第一次呼叫時產生並快取 */

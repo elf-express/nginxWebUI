@@ -3,8 +3,7 @@ const { test, expect } = require('@playwright/test');
 const { TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { mkdtempSync, rmSync } = require('node:fs');
 const { copyPemPair } = require('./fixtures/e553-pem');
 const p = '/adminPage/server';
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
@@ -239,20 +238,14 @@ test('tcp submit ignores hidden rewrite port', async ({ page }) => {
 });
 
 // 上傳用的自簽憑證在這裡現場建立；存檔用的是 fixtures/e553-pem.js 產生的那一對。兩者都不進版本庫。
+// 回傳檔案路徑：以記憶體內容選檔會把私鑰寫進 trace。瀏覽器送出時才讀檔，所以留到 afterAll 隨 certDir 刪除。
 function uploadFixtures() {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'e549-cert-'));
-  try {
-    execFileSync('openssl', [
-      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e549.invalid',
-      '-keyout', 'e549-cert.key', '-out', 'e549-cert.pem',
-    ], { cwd, stdio: 'pipe' });
-    return ['pem', 'key'].map(ext => {
-      const name = 'e549-cert.' + ext;
-      return { name, mimeType: 'application/octet-stream', buffer: readFileSync(path.join(cwd, name)) };
-    });
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  const cwd = mkdtempSync(path.join(certDir, 'e549-cert-'));
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e549.invalid',
+    '-keyout', 'e549-cert.key', '-out', 'e549-cert.pem',
+  ], { cwd, stdio: 'pipe' });
+  return ['pem', 'key'].map(ext => path.join(cwd, 'e549-cert.' + ext));
 }
 
 test('cancel ignores late certificate paths and cannot interrupt an upload', async ({ page }) => {

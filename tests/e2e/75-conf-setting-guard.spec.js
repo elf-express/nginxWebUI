@@ -3,6 +3,7 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs, selectServerFile } = require('./helpers');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
+const { untraced } = require('./fixtures/untraced');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -368,9 +369,12 @@ test('changeLang ignores unknown value', async () => {
 const certContent = name => name.endsWith('.key') ? PEM_KEY : PEM_CERT;
 
 async function uploadCertFile(name) {
-  const response = await apiPost(root, '/adminPage/main/upload', {
-    multipart: { file: { name, mimeType: 'application/octet-stream', buffer: Buffer.from(certContent(name)) } },
-  });
+  const url = '/adminPage/main/upload';
+  const file = { name, mimeType: 'application/octet-stream', buffer: Buffer.from(certContent(name)) };
+  // 私鑰不進 trace
+  const response = name.endsWith('.key')
+    ? await untraced(root, url, { method: 'POST', file })
+    : await apiPost(root, url, { multipart: { file } });
   const result = await response.json();
   expect(result.success).toBe(true);
   expect(path.basename(result.obj)).toBe(name);

@@ -1,9 +1,12 @@
 package com.cym.controller.adminPage;
 
+import static com.cym.testsupport.SecretAssertions.assertSameFiles;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -84,7 +87,9 @@ class CertControllerDownloadTest {
 		Map<String, String> entries = new TreeMap<>();
 		try (InputStream in = file.getContent(); ZipInputStream zip = new ZipInputStream(in)) {
 			for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-				assertNull(entries.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.US_ASCII)));
+				String name = entry.getName();
+				assertFalse(entries.containsKey(name), () -> name + " 重複");
+				entries.put(name, new String(zip.readAllBytes(), StandardCharsets.US_ASCII));
 			}
 		}
 		return entries;
@@ -107,7 +112,7 @@ class CertControllerDownloadTest {
 	@Test
 	void zipHasOnlyOwnFiles() throws IOException {
 		DownloadedFile file = controller.download(stored("a").getId());
-		assertEquals(Map.of("a.pem", PemFixtures.cert(), "a.key", PemFixtures.key()), unzip(file));
+		assertSameFiles(Map.of("a.pem", PemFixtures.cert(), "a.key", PemFixtures.key()), unzip(file));
 		assertEquals("cert.zip", file.getName());
 		assertEquals("application/octet-stream", file.getContentType());
 		assertEquals(200, context.status());
@@ -192,5 +197,19 @@ class CertControllerDownloadTest {
 		sameName.setKey(PemFixtures.writeKey(other).toString());
 		assertNotFound(sameName.getId());
 		assertNoLeftovers();
+	}
+
+	/** E-618：download() 一回傳、還沒讀內容時，暫存項目已經刪掉；之後仍讀得到完整的兩個檔 */
+	@Test
+	void tempRemovedBeforeResponse() throws IOException {
+		DownloadedFile file = controller.download(stored("a").getId());
+		assertNotNull(file);
+		assertTrue(Files.isDirectory(home.resolve("temp")), "temp");
+		assertNoLeftovers();
+
+		// unzip 遇到重複項目就失敗；assertSameFiles 的訊息只有檔名
+		Map<String, String> entries = unzip(file);
+		assertEquals(2, entries.size(), () -> String.join("、", entries.keySet()));
+		assertSameFiles(Map.of("a.pem", PemFixtures.cert(), "a.key", PemFixtures.key()), entries);
 	}
 }

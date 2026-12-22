@@ -1,5 +1,6 @@
 package com.cym.controller.adminPage;
 
+import static com.cym.testsupport.SecretAssertions.assertSameContent;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
@@ -221,7 +222,7 @@ class CertControllerPemCheckTest {
 		PemFixtures.writeCert(Path.of(pem));
 		assertTrue(submit(pem, key).isSuccess());
 		assertEquals(2, installs);
-		assertEquals(PemFixtures.cert(), Files.readString(home.resolve("cert/a.example.com/a.pem")));
+		assertSameContent("a.pem", PemFixtures.cert(), Files.readString(home.resolve("cert/a.example.com/a.pem")));
 	}
 
 	@Test

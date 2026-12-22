@@ -51,6 +51,9 @@ test.describe('防火牆管理 — 6 tab + IP 資料庫交叉驗證', () => {
       const text = await cell.textContent();
       if (text.includes(messages['geoipStr.statusWarn'])) expect(text).toMatch(/·/);
     }
+    const firstBadge = rows.first().locator('td').nth(column).locator('span.ant-tag.geoip-status');
+    await expect(firstBadge).toHaveCount(1);
+    await expect(firstBadge).toBeVisible();
   });
 });
 
