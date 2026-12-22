@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import com.cym.model.DenyAllow;
 import com.cym.service.DenyAllowServiceFetchTest.FakeSource;
+import com.cym.service.DenyAllowServiceFetchTest.LocalOnlyDenyAllowService;
 import com.cym.service.DenyAllowServiceFetchTest.RecordingDenyAllowService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -128,6 +129,21 @@ class DenyAllowControllerAddOverTest {
 		assertEquals(m.get("denyAllowStr.sourceUrlBlocked"), result.getMsg());
 		assertTrue(service.requested.isEmpty());
 		assertEquals(0, rows().size());
+	}
+
+	/** E-618：格式不合法、主機無法解析的來源 URL 也在存檔時擋下，不抓取、不寫入 */
+	@Test
+	void malformedOrUnresolvableUrlBlocked() {
+		// 只在這則換成不連外的替身：就算漏擋，也只記下網址、不真的連線
+		LocalOnlyDenyAllowService localOnly = new LocalOnlyDenyAllowService(sql, source);
+		ReflectUtil.setFieldValue(controller, "denyAllowService", localOnly);
+		for (String url : List.of("http://", "not a url", "http://e553-no-such-host.invalid/list")) {
+			JsonResult result = controller.addOver(form("e618-bad-url", "deny", "1.1.1.1", url));
+			assertFalse(result.isSuccess(), url);
+			assertEquals(m.get("denyAllowStr.sourceUrlBlocked"), result.getMsg(), url);
+			assertTrue(localOnly.requested.isEmpty(), url);
+			assertEquals(0, rows().size(), url);
+		}
 	}
 
 	@Test

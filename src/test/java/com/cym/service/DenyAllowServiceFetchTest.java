@@ -105,6 +105,28 @@ public class DenyAllowServiceFetchTest {
 		}
 	}
 
+	/**
+	 * E-618：只連本機假來源的替身。網址是 source 的照常送；其他網址只記進 requested 就丟例外、不連線，
+	 * 少檢查一跳時看得到多出來的那筆，也不會真的連到外部或 metadata 位址。
+	 */
+	public static class LocalOnlyDenyAllowService extends RecordingDenyAllowService {
+		private final String localPrefix;
+
+		public LocalOnlyDenyAllowService(SqlHelper sqlHelper, FakeSource source) {
+			super(sqlHelper);
+			localPrefix = source.url("/");
+		}
+
+		@Override
+		HttpResponse requestOnce(String url) {
+			if (url != null && url.startsWith(localPrefix)) {
+				return super.requestOnce(url);
+			}
+			requested.add(url);
+			throw new IllegalStateException("test double does not connect: " + url);
+		}
+	}
+
 	private InMemorySqlHelper sql;
 	private RecordingDenyAllowService service;
 	private FakeSource source;
@@ -234,5 +256,27 @@ public class DenyAllowServiceFetchTest {
 		DenyAllow inDb = sql.findById(deny.getId(), DenyAllow.class);
 		assertEquals("2.2.2.2", inDb.getIp());
 		assertNotNull(inDb.getLastFetchAt());
+	}
+
+	/** E-618：排程抓取時第一跳轉到 metadata 位址，第二跳不送、資料庫那筆不變 */
+	@Test
+	void scheduleRefreshRedirectToBlockedKeepsOriginalIp() {
+		LocalOnlyDenyAllowService localOnly = new LocalOnlyDenyAllowService(sql, source);
+		source.redirect("/r", "http://169.254.169.254/");
+		DenyAllow deny = list("e618-redirect", "deny", "1.1.1.1", source.url("/r"));
+		deny.setLastFetchAt(1700000000000L);
+		sql.insertOrUpdate(deny);
+		// InMemorySqlHelper 存的是物件參照：先記下值再比
+		String ipBefore = deny.getIp();
+		Long fetchAtBefore = deny.getLastFetchAt();
+
+		// 排程從 DB 讀出來的就是這筆物件
+		boolean refreshed = localOnly.refreshForSchedule(deny);
+		assertEquals(List.of(source.url("/r")), localOnly.requested);
+		assertEquals(List.of("/r"), source.hits);
+		assertFalse(refreshed);
+		DenyAllow inDb = sql.findById(deny.getId(), DenyAllow.class);
+		assertEquals(ipBefore, inDb.getIp());
+		assertEquals(fetchAtBefore, inDb.getLastFetchAt());
 	}
 }

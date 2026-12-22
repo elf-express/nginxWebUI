@@ -1561,3 +1561,55 @@ test.describe('cert tab', () => {
     expect(vue).toEqual(legacy);
   });
 });
+
+test.describe('cert blank times', () => {
+  /** 本節建的憑證網域與手動檔都用這個開頭，afterAll 依它清除 */
+  const E618 = 'e618-';
+
+  test.afterAll(async () => {
+    const root = await loginAs(TEST_ADMIN, TEST_PASS);
+    try {
+      const body = await (await root.get('/adminPage/protectionCert/certPage', { params: { keywords: E618, limit: 100 } })).json();
+      expect(body.success, JSON.stringify(body)).toBe(true);
+      const ids = body.obj.records.filter((r) => r.domain.startsWith(E618)).map((r) => r.id);
+      if (ids.length) expect(await (await apiPost(root, '/adminPage/cert/del', { form: { id: ids.join(',') } })).json()).toMatchObject({ success: true });
+    } finally {
+      await root?.dispose();
+      const saved = path.join(TEST_DATA_DIR, 'cert');
+      for (const name of fs.existsSync(saved) ? fs.readdirSync(saved) : []) {
+        if (name.startsWith(E618)) fs.rmSync(path.join(saved, name), { recursive: true });
+      }
+    }
+  });
+
+  // 私鑰只以伺服器上的檔案路徑選取，內容不進 trace
+  test('cert blank times stay empty on resubmit', async ({ page }) => {
+    const pair = copyPemPair(API_DIR, `${E618}blank.pem`, `${E618}blank.key`);
+    const used = `${E618}blank-used.example.com`;
+    const fresh = `${E618}blank-new.example.com`;
+    const added = await (await csrfPost(page, '/adminPage/cert/addOver', { form: { type: '2', domain: used } })).json();
+    expect(added.success, JSON.stringify(added)).toBe(true);
+
+    await openCert(page);
+    await openAdd(page);
+    await page.locator('#cert-domain').fill(used);
+    await choose(page, 'cert-type', messages['certStr.manualUp']);
+    for (const kind of ['pem', 'key']) await pickServerFile(page, kind, pair[kind]);
+    const times = ['makeTime', 'endTime'].map((name) => page.locator(`#cert-${name}`));
+    for (const time of times) await expect(time).toHaveValue('');
+    const submitted = async () => {
+      const sent = page.waitForRequest('**/adminPage/cert/addOver');
+      await submitForm(page);
+      return payload(await sent);
+    };
+
+    expect(await submitted()).toMatchObject({ domain: used, type: '1', makeTime: '', endTime: '' });
+    await expect(toast(page, messages['certStr.nameRepetition'])).toBeVisible();
+    await expect(formModal(page)).toBeVisible();
+    for (const time of times) await expect(time).toHaveValue('');
+    await page.locator('#cert-domain').fill(fresh);
+    expect(await submitted()).toMatchObject({ domain: fresh, type: '1', makeTime: '', endTime: '' });
+    await expect(formModal(page)).toHaveCount(0);
+    expect((await certRows(page, fresh)).map((r) => r.domain)).toEqual([fresh]);
+  });
+});
