@@ -53,6 +53,7 @@ const loading = ref(false)
 const trafficEl = ref<HTMLElement | null>(null)
 const wafEl = ref<HTMLElement | null>(null)
 const charts: { traffic: EChartsType | null; waf: EChartsType | null } = { traffic: null, waf: null }
+const trendObservers: ResizeObserver[] = []
 const latest = makeLatest()
 let timer: ReturnType<typeof setInterval> | undefined
 let alive = true
@@ -106,6 +107,13 @@ function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[]
   } else {
     chart = init(el)
     charts[name] = chart
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => {
+        if (alive && el.clientWidth && el.clientHeight) charts[name]?.resize()
+      })
+      observer.observe(el)
+      trendObservers.push(observer)
+    }
   }
   const snap = snapshot.value
   const width = bucketWidthOf(snap ? snap.to - snap.from : span.value * 1000)
@@ -194,6 +202,7 @@ onBeforeUnmount(() => {
   abortDashboard()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  for (const observer of trendObservers) observer.disconnect()
   charts.traffic?.dispose()
   charts.waf?.dispose()
   charts.traffic = null

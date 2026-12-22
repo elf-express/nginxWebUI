@@ -570,3 +570,149 @@ describe('mountDashboard', () => {
     expect(document.getElementById('dashboardApp')?.textContent).toBe('')
   })
 })
+
+describe('DashboardPage trend chart sizing', () => {
+  const observers: Observer[] = []
+  class Observer {
+    observe = vi.fn((el: Element) => { this.targets.add(el) })
+    targets = new Set<Element>()
+    disconnect = vi.fn()
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this)
+    }
+  }
+
+  beforeEach(() => {
+    observers.length = 0
+    vi.stubGlobal('ResizeObserver', Observer)
+  })
+
+  const watching = (el: Element) => observers.filter(o => o.targets.has(el))
+  const count = (el: Element) => observers.flatMap(o => o.observe.mock.calls).filter(([target]) => target === el).length
+
+  function notify(el: Element) {
+    const width = 400
+    const height = 220
+    Object.defineProperties(el, {
+      clientWidth: { configurable: true, value: width },
+      offsetWidth: { configurable: true, value: width },
+      clientHeight: { configurable: true, value: height },
+      offsetHeight: { configurable: true, value: height },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, width, height) },
+    })
+    // Deliver queued notifications even after disconnect.
+    for (const observer of watching(el)) {
+      observer.callback([{ target: el, contentRect: { width, height } } as ResizeObserverEntry],
+        observer as unknown as ResizeObserver)
+    }
+  }
+
+  const charts = new Map<Element, ReturnType<typeof init>>()
+  const traffic = () => wrapper.get('[data-testid="trend-traffic"]').element
+  const waf = () => wrapper.get('[data-testid="trend-waf"]').element
+  const resizes = (el: Element) => charts.get(el)!.resize.mock.calls.length
+
+  function separateCharts(failure?: Error) {
+    init.mockImplementation((...args: HTMLElement[]) => {
+      const [el] = args
+      if (failure && el.dataset.testid === 'trend-traffic') throw failure
+      const chart = { setOption: vi.fn(), dispose: vi.fn(), resize: vi.fn() }
+      charts.set(el, chart)
+      return chart
+    })
+  }
+
+  afterEach(() => {
+    charts.clear()
+    init.mockImplementation(() => ({ setOption, dispose, resize }))
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('R6 resizes each chart when its container changes', async () => {
+    separateCharts()
+    await render()
+    const targets = [traffic(), waf()]
+    for (const el of targets) expect(count(el)).toBeGreaterThan(0)
+    for (const el of targets) {
+      const before = resizes(el)
+      notify(el)
+      expect(resizes(el)).toBeGreaterThan(before)
+    }
+  })
+
+  it('R7 disconnects before disposal and ignores queued notifications', async () => {
+    separateCharts()
+    await render()
+    const targets = [traffic(), waf()]
+    for (const el of targets) expect(count(el)).toBeGreaterThan(0)
+    wrapper.unmount()
+    for (const el of targets) {
+      for (const observer of watching(el)) {
+        expect(observer.disconnect).toHaveBeenCalledTimes(1)
+        expect(observer.disconnect.mock.invocationCallOrder[0]).toBeLessThan(charts.get(el)!.dispose.mock.invocationCallOrder[0])
+      }
+    }
+    const before = targets.map(resizes)
+    targets.forEach(notify)
+    expect(targets.map(resizes)).toEqual(before)
+  })
+
+  it('K3 keeps window and polling updates without ResizeObserver', async () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    const error = vi.spyOn(console, 'error')
+    await render()
+    expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
+    expect(stat('requests')).toBe('120')
+    expect(init).toHaveBeenCalledTimes(2)
+    expect(setOption).toHaveBeenCalledTimes(2)
+    expect(setOption.mock.calls.map(([option]) => option.series[0].data)).toEqual([
+      [[1000, 60], [2000, 60]], [[1000, 4], [2000, 5]],
+    ])
+    window.dispatchEvent(new Event('resize'))
+    expect(resize).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(resize).toHaveBeenCalledTimes(4)
+    expect(setOption).toHaveBeenCalledTimes(4)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('C1 starts observing WAF on the first usable refresh', async () => {
+    separateCharts()
+    fetchDashboard.mockResolvedValueOnce(snapshot(okTraffic(), { status: 'unavailable', reason: 'not_configured' }))
+    await render()
+    expect(count(traffic())).toBeGreaterThan(0)
+    expect(count(waf())).toBe(0)
+    await wrapper.get('[data-testid="refresh"]').trigger('click')
+    await flushPromises()
+    const el = waf()
+    expect(count(el)).toBeGreaterThan(0)
+    const before = resizes(el)
+    notify(el)
+    expect(resizes(el)).toBeGreaterThan(before)
+  })
+
+  it('C2 observes each container once across polls', async () => {
+    separateCharts()
+    await render()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchDashboard).toHaveBeenCalledTimes(3)
+    expect(count(traffic())).toBe(1)
+    expect(count(waf())).toBe(1)
+  })
+
+  it('C3 observes only the successfully initialized chart', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failure = new Error('traffic init failed')
+    separateCharts(failure)
+    await render()
+    expect(init).toHaveBeenCalledWith(traffic())
+    expect(error.mock.calls.some(([cause]) => cause === failure)).toBe(true)
+    expect(count(traffic())).toBe(0)
+    expect(init).toHaveBeenCalledWith(waf())
+    expect(charts.get(waf())!.setOption.mock.calls[0][0].series[0].data).toEqual([[1000, 4], [2000, 5]])
+    expect(stat('requests')).toBe('120')
+    expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
+    expect(count(waf())).toBeGreaterThan(0)
+  })
+})
