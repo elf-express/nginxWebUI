@@ -9,6 +9,7 @@ const {
   newSessionAs, selectServerFile,
 } = require('./helpers');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
+const { untraced } = require('./fixtures/untraced');
 
 // 手動檔不能放在系統暫存目錄：那是後端的上傳暫存區，未發票證的路徑會先回 certStr.uploadInvalid。
 const API_DIR = path.join(TEST_DATA_DIR, 'e553-api');
@@ -109,12 +110,22 @@ function unzip(body) {
   return entries;
 }
 
+/** 內容先比完再斷言，失敗訊息只有檔名，不帶私鑰 */
+function expectEntries(entries, names) {
+  expect(Object.keys(entries).sort()).toEqual([...names].sort());
+  for (const name of names) {
+    const same = entries[name] === (name.endsWith('.pem') ? PEM_CERT : PEM_KEY);
+    expect(same, `${name} 內容不同`).toBe(true);
+  }
+}
+
 async function expectZip(response, names) {
   expect(response.status()).toBe(200);
-  const entries = unzip(await response.body());
-  expect(Object.keys(entries).sort()).toEqual([...names].sort());
-  for (const name of names) expect(entries[name]).toBe(name.endsWith('.pem') ? PEM_CERT : PEM_KEY);
+  expectEntries(unzip(await response.body()), names);
 }
+
+// 下載內容有私鑰，不走 Playwright 的 request，免得進 trace
+const downloadCert = (api, id) => untraced(api, '/adminPage/cert/download', { params: { id } });
 
 const tempCertFiles = () => {
   const temp = path.join(TEST_DATA_DIR, 'temp');
@@ -132,7 +143,7 @@ test('api download isolated and 404', async ({ page }) => {
     expect(added.success, JSON.stringify(added)).toBe(true);
     ids.push(added.obj.id);
   }
-  const download = (id) => page.request.get('/adminPage/cert/download', { params: { id } });
+  const download = (id) => downloadCert(page.request, id);
   const [a, b] = await Promise.all(ids.map(download));
   await expectZip(a, ['dl-a.pem', 'dl-a.key']);
   await expectZip(b, ['dl-b.pem', 'dl-b.key']);
@@ -153,7 +164,7 @@ test('api getTxtValue missing id', async ({ page }) => {
   expect(await response.json()).toMatchObject({ success: false, msg: messages['commonStr.errorInfo'] });
 });
 
-/** 建一個 API 帳號（id 放進 adminIds 供清理），回傳帶 token header 的 context */
+/** 建一個 API 帳號（id 放進 adminIds 供清理），回傳帶 token header 的 context 與 token */
 async function createApiAdmin(root, adminIds, { name, pass, type }) {
   const added = await (await apiPost(root, '/adminPage/admin/addOver', { form: { name, api: 'true', type } })).json();
   expect(added.success, JSON.stringify(added)).toBe(true);
@@ -166,7 +177,8 @@ async function createApiAdmin(root, adminIds, { name, pass, type }) {
   try {
     const token = await (await anonymous.post('/token/getToken', { form: { name, pass } })).json();
     expect(token.success, JSON.stringify(token)).toBe(true);
-    return await request.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { token: token.obj.token } });
+    const api = await request.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { token: token.obj.token } });
+    return { api, token: token.obj.token };
   } finally {
     await anonymous.dispose();
   }
@@ -176,7 +188,7 @@ test.describe('cert write permissions', () => {
   const LIMITED = { name: 'e553-cert-limited', pass: 'E553-cert-limited-2026' };
   const API_LIMITED = { name: 'e553-cert-api', pass: 'E553-cert-api-2026', type: '1' };
   const API_ROOT = { name: 'e553-cert-api-root', pass: 'E553-cert-api-root-2026', type: '0' };
-  let root, limited, tokenApi, limitedTokenApi;
+  let root, limited, tokenRoot, tokenLimited;
   const adminIds = [];
 
   test.beforeAll(async () => {
@@ -185,15 +197,15 @@ test.describe('cert write permissions', () => {
     adminIds.push(await createLimitedAdmin(root, LIMITED));
     limited = await loginAs(LIMITED.name, LIMITED.pass);
     expect(limited).not.toBeNull();
-    limitedTokenApi = await createApiAdmin(root, adminIds, API_LIMITED);
-    tokenApi = await createApiAdmin(root, adminIds, API_ROOT);
+    tokenLimited = await createApiAdmin(root, adminIds, API_LIMITED);
+    tokenRoot = await createApiAdmin(root, adminIds, API_ROOT);
   });
 
   test.afterAll(async () => {
     try {
       if (adminIds.length) await apiPost(root, '/adminPage/admin/del', { form: { id: adminIds.join(',') } });
     } finally {
-      for (const api of [tokenApi, limitedTokenApi, limited, root]) await api?.dispose();
+      for (const api of [tokenRoot?.api, tokenLimited?.api, limited, root]) await api?.dispose();
     }
   });
 
@@ -230,7 +242,7 @@ test.describe('cert write permissions', () => {
     for (const [action, form] of writes) {
       await expectNotPermission(await apiPost(limited, `/adminPage/cert/${action}`, { form }), action);
     }
-    await expectNotPermission(await limited.get('/adminPage/cert/download', { params: { id } }), 'download');
+    await expectNotPermission(await downloadCert(limited, id), 'download');
     expect(await cert.read()).toEqual(cert.before);
 
     for (const url of ['/adminPage/protectionCert/certPage', `/adminPage/cert/detail?id=${id}`]) {
@@ -241,7 +253,7 @@ test.describe('cert write permissions', () => {
     expect(await post('addOver', cert.form)).toMatchObject({ success: true });
     expect(await post('setAutoRenew', { id, autoRenew })).toMatchObject({ success: true });
     expect(await cert.read()).toMatchObject({ domain: cert.edited, autoRenew });
-    await expectZip(await root.get('/adminPage/cert/download', { params: { id } }), cert.files);
+    await expectZip(await downloadCert(root, id), cert.files);
     expect(await post('apply', { id: NOPE, type: 'issue' })).toMatchObject({ success: false, msg: messages['commonStr.error'] });
     expect(await post('getTxtValue', { id: NOPE })).toMatchObject({ success: false, msg: messages['commonStr.errorInfo'] });
     expect(await post('del', { id })).toMatchObject({ success: true });
@@ -252,19 +264,22 @@ test.describe('cert write permissions', () => {
     const cert = await existingCert(page, 'token');
     const { id } = cert;
     const autoRenew = cert.before.autoRenew === 1 ? 0 : 1;
-    const send = (api, action, form) => api.post(`/api/cert/${action}`, { form });
+    const send = ({ api, token }, action, form) => {
+      const url = `/api/cert/${action}`;
+      return action === 'download' ? untraced(api, url, { method: 'POST', form, headers: { token } }) : api.post(url, { form });
+    };
     const writes = [
       ['addOver', cert.form], ['setAutoRenew', { id, autoRenew }], ['apply', { id: NOPE, type: 'issue' }],
       ['getTxtValue', { certId: NOPE }], ['download', { id }], ['del', { id }],
     ];
     for (const [action, form] of writes) {
-      await expectNotPermission(await send(limitedTokenApi, action, form), action);
+      await expectNotPermission(await send(tokenLimited, action, form), action);
     }
     expect(await cert.read()).toEqual(cert.before);
-    expect(await (await send(limitedTokenApi, 'getPage', {})).json()).toMatchObject({ success: true });
+    expect(await (await send(tokenLimited, 'getPage', {})).json()).toMatchObject({ success: true });
 
     for (const [action, form] of writes) {
-      const response = await send(tokenApi, action, form);
+      const response = await send(tokenRoot, action, form);
       if (action === 'download') await expectZip(response, cert.files);
       else expect((await response.json()).msg, action).not.toBe(messages['loginStr.notPermission']);
       if (action === 'setAutoRenew') expect(await cert.read()).toMatchObject({ domain: cert.edited, autoRenew });
@@ -283,7 +298,7 @@ test.describe('legacy pages literal', () => {
   test.beforeAll(async () => {
     root = await loginAs(TEST_ADMIN, TEST_PASS);
     expect(root).not.toBeNull();
-    tokenApi = await createApiAdmin(root, adminIds, TOKEN_ROOT);
+    ({ api: tokenApi } = await createApiAdmin(root, adminIds, TOKEN_ROOT));
   });
 
   test.afterAll(async () => {
@@ -521,11 +536,11 @@ async function expectOnTop(locator) {
   })).toBe(true);
 }
 
-/** 按上傳鈕，從瀏覽器的選檔視窗選一個檔 */
-async function uploadIn(page, kind, name, content) {
+/** 按上傳鈕，從瀏覽器的選檔視窗選一個檔；沒給 content 時 file 是檔案路徑。私鑰一律傳路徑：記憶體內容會寫進 trace */
+async function uploadIn(page, kind, file, content) {
   const choosing = page.waitForEvent('filechooser');
   await action(formModal(page), `cert-upload-${kind}`).click();
-  await (await choosing).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
+  await (await choosing).setFiles(content === undefined ? file : { name: file, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
 }
 
 async function pickServerFile(page, kind, file) {
@@ -558,7 +573,7 @@ test.describe('cert tab', () => {
     root = await loginAs(TEST_ADMIN, TEST_PASS);
     expect(root).not.toBeNull();
     adminIds.push(await createLimitedAdmin(root, LIMITED));
-    tokenApi = await createApiAdmin(root, adminIds, TOKEN_ROOT);
+    ({ api: tokenApi } = await createApiAdmin(root, adminIds, TOKEN_ROOT));
   });
 
   test.afterAll(async () => {
@@ -670,7 +685,7 @@ test.describe('cert tab', () => {
     await expect(action(row(page, domain), 'cert-download')).toBeVisible();
     fs.rmSync(pair.pem);
     // 瀏覽器的下載不發 response 事件，另以同一個 session 直接讀，確認伺服器回 404
-    expect((await page.request.get('/adminPage/cert/download', { params: { id } })).status()).toBe(404);
+    expect((await downloadCert(page.request, id)).status()).toBe(404);
 
     let loads = 0;
     page.on('load', () => { loads++; });
@@ -954,6 +969,7 @@ test.describe('cert tab', () => {
   });
 
   test('cert manual pair required', async ({ page }) => {
+    const { key } = copyPemPair(API_DIR, 'same.pem', 'same.key');
     await openCert(page);
     const posts = track(page, '/adminPage/cert/addOver');
     await page.route('**/adminPage/main/upload', (route) => route.fulfill({ json: { success: true, obj: '/tmp/e553-ticket/same.pem' } }));
@@ -967,7 +983,7 @@ test.describe('cert tab', () => {
     await expect(formModal(page).locator('.pem-path')).toHaveText('same.pem');
     await submitForm(page);
     await expect(toast(page, messages['commonStr.IncompleteEntry'])).toBeVisible();
-    await uploadIn(page, 'key', 'same.key', PEM_KEY);
+    await uploadIn(page, 'key', key);
     await expect(formModal(page).locator('.key-path')).toHaveText('same.key');
     await submitForm(page);
     await expect(toast(page, messages['certStr.error5'])).toBeVisible();
@@ -995,7 +1011,7 @@ test.describe('cert tab', () => {
     await uploadIn(page, 'pem', 'e553-second.pem', second);
     await expect(formModal(page).locator('.pem-path')).toHaveText('e553-second.pem');
     for (const time of times) await expect(time).toHaveValue('');
-    await uploadIn(page, 'key', 'e553-second.key', fs.readFileSync(files.key));
+    await uploadIn(page, 'key', files.key);
     await expect(formModal(page).locator('.key-path')).toHaveText('e553-second.key');
     await submitForm(page);
     await expect(formModal(page)).toHaveCount(0);
@@ -1139,8 +1155,7 @@ test.describe('cert tab', () => {
     const download = await started;
     const url = new URL(download.url());
     expect(url.pathname + url.search).toBe(`/adminPage/cert/download?id=${id}`);
-    const files = unzip(fs.readFileSync(await download.path()));
-    expect(files).toEqual({ 'e553-ops.pem': PEM_CERT, 'e553-ops.key': PEM_KEY });
+    expectEntries(unzip(fs.readFileSync(await download.path())), ['e553-ops.pem', 'e553-ops.key']);
 
     const renew = row(page, domains[0]).getByRole('switch');
     await expect(renew).toBeChecked();

@@ -1,7 +1,9 @@
 package com.cym.controller.adminPage;
 
+import static com.cym.testsupport.SecretAssertions.assertSameFiles;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -84,7 +86,9 @@ class CertControllerDownloadTest {
 		Map<String, String> entries = new TreeMap<>();
 		try (InputStream in = file.getContent(); ZipInputStream zip = new ZipInputStream(in)) {
 			for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-				assertNull(entries.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.US_ASCII)));
+				String name = entry.getName();
+				assertFalse(entries.containsKey(name), () -> name + " 重複");
+				entries.put(name, new String(zip.readAllBytes(), StandardCharsets.US_ASCII));
 			}
 		}
 		return entries;
@@ -107,7 +111,7 @@ class CertControllerDownloadTest {
 	@Test
 	void zipHasOnlyOwnFiles() throws IOException {
 		DownloadedFile file = controller.download(stored("a").getId());
-		assertEquals(Map.of("a.pem", PemFixtures.cert(), "a.key", PemFixtures.key()), unzip(file));
+		assertSameFiles(Map.of("a.pem", PemFixtures.cert(), "a.key", PemFixtures.key()), unzip(file));
 		assertEquals("cert.zip", file.getName());
 		assertEquals("application/octet-stream", file.getContentType());
 		assertEquals(200, context.status());

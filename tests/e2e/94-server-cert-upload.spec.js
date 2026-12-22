@@ -2,7 +2,6 @@ const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR, TEST_CAPTCHA } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -15,6 +14,7 @@ const dialog = (page, name) => page.locator('.ant-modal:visible').filter({ has: 
 const form = page => dialog(page, 'server-form');
 const field = (page, id) => page.locator('#server-' + id);
 const options = page => page.locator('.ant-select-dropdown:visible .ant-select-item-option-content');
+const certDirs = [];
 let cleanup, stem, extraFiles;
 
 async function json(response) {
@@ -29,19 +29,18 @@ const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' })
 const certFiles = () => (existsSync(CERT_DIR) ? readdirSync(CERT_DIR) : []);
 
 // 每次執行都現場產生自簽憑證與私鑰，不把私鑰存入版本庫。
+// 選檔一律傳 path：以 buffer 選檔會把私鑰寫進 trace。瀏覽器送出時才讀檔，所以資料夾留到 afterAll 才刪。
 function makeCert(name) {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'e596-cert-'));
-  try {
-    execFileSync('openssl', [
-      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e596.invalid',
-      '-keyout', name + '.key', '-out', name + '.pem',
-    ], { cwd, stdio: 'pipe' });
-    return ['pem', 'key'].map(ext => ({
-      name: name + '.' + ext, mimeType: 'application/octet-stream', buffer: readFileSync(path.join(cwd, name + '.' + ext)),
-    }));
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  const cwd = mkdtempSync(path.join(TEST_DATA_DIR, 'e596-cert-'));
+  certDirs.push(cwd);
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e596.invalid',
+    '-keyout', name + '.key', '-out', name + '.pem',
+  ], { cwd, stdio: 'pipe' });
+  return ['pem', 'key'].map(ext => {
+    const file = path.join(cwd, name + '.' + ext);
+    return { name: name + '.' + ext, mimeType: 'application/octet-stream', buffer: readFileSync(file), path: file };
+  });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -54,6 +53,10 @@ test.afterEach(async ({ page }) => {
   for (const id of cleanup.reverse()) await csrfPost(page, '/adminPage/server/del', { form: { id } });
   for (const file of extraFiles) rmSync(file, { force: true });
   for (const name of certFiles()) if (name.startsWith(stem)) rmSync(path.join(CERT_DIR, name), { force: true });
+});
+
+test.afterAll(() => {
+  for (const dir of certDirs) rmSync(dir, { recursive: true, force: true });
 });
 
 async function trackServer(page, listen) {
@@ -93,7 +96,7 @@ test('vue upload installs under home cert', async ({ page }) => {
   const inputs = form(page).locator('input[type=file]');
   // 上傳中再選檔會被依設計忽略，所以每個檔都等檔名顯示後才傳下一個
   for (const [i, file] of files.entries()) {
-    await inputs.nth(i).setInputFiles(file);
+    await inputs.nth(i).setInputFiles(file.path);
     await expect(page.locator(i === 0 ? '.pem-path' : '.key-path')).toHaveText(file.name);
   }
 
@@ -122,7 +125,7 @@ test('legacy upload shows file name and installs', async ({ page }) => {
   await page.locator('#listen').fill('18942');
   await select('ssl', 1);
   for (const [i, ext] of ['pem', 'key'].entries()) {
-    await page.locator('#' + ext + 'Btn + input.layui-upload-file').setInputFiles(files[i]);
+    await page.locator('#' + ext + 'Btn + input.layui-upload-file').setInputFiles(files[i].path);
     await expect(page.locator('#' + ext + 'Path')).toHaveText(files[i].name);
     expect(await page.locator('#' + ext).inputValue()).toContain('/');
   }
@@ -161,7 +164,7 @@ test('remote node receives forwarded upload and ticket', async ({ page }) => {
     const before = certFiles();
 
     await openVueForm(page, '18943', stem + '.test');
-    await form(page).locator('input[type=file]').first().setInputFiles(files[0]);
+    await form(page).locator('input[type=file]').first().setInputFiles(files[0].path);
     await expect(page.locator('.pem-path')).toHaveText(files[0].name);
     const saved = page.waitForResponse('**/adminPage/server/addOver');
     await form(page).locator('.ant-modal-footer .ant-btn-primary').click();
