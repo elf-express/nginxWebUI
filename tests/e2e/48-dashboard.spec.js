@@ -820,6 +820,7 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
 
   async function noOverflow(page, info) {
     const overflow = await page.evaluate(() => {
+      if (!document.getElementById('dashboardApp')) throw new Error('Cannot measure overflow: #dashboardApp is missing');
       const diff = el => el ? el.scrollWidth - el.clientWidth : 0;
       return {
         page: diff(document.documentElement), body: diff(document.body),
