@@ -629,7 +629,8 @@ describe('DashboardPage trend chart sizing', () => {
     vi.restoreAllMocks()
   })
 
-  it('R6 resizes each chart when its container changes', async () => {
+  // R6
+  it('observes both trend containers and resizes the chart whose container changed', async () => {
     separateCharts()
     await render()
     const targets = [traffic(), waf()]
@@ -641,12 +642,18 @@ describe('DashboardPage trend chart sizing', () => {
     }
   })
 
-  it('R7 disconnects before disposal and ignores queued notifications', async () => {
+  // R7
+  it('stops observing before disposing each trend chart and ignores a late size notification', async () => {
+    // Arrange
     separateCharts()
     await render()
     const targets = [traffic(), waf()]
     for (const el of targets) expect(count(el)).toBeGreaterThan(0)
+
+    // Act
     wrapper.unmount()
+
+    // Assert
     for (const el of targets) {
       for (const observer of watching(el)) {
         expect(observer.disconnect).toHaveBeenCalledTimes(1)
@@ -658,10 +665,16 @@ describe('DashboardPage trend chart sizing', () => {
     expect(targets.map(resizes)).toEqual(before)
   })
 
-  it('K3 keeps window and polling updates without ResizeObserver', async () => {
+  // K3
+  it('works without ResizeObserver: trend charts draw and still resize on window resize and on the next poll', async () => {
+    // Arrange
     vi.stubGlobal('ResizeObserver', undefined)
     const error = vi.spyOn(console, 'error')
+
+    // Act
     await render()
+
+    // Assert
     expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
     expect(stat('requests')).toBe('120')
     expect(init).toHaveBeenCalledTimes(2)
@@ -677,14 +690,20 @@ describe('DashboardPage trend chart sizing', () => {
     expect(error).not.toHaveBeenCalled()
   })
 
-  it('C1 starts observing WAF on the first usable refresh', async () => {
+  // C1
+  it('starts observing a trend chart first drawn by a later snapshot', async () => {
+    // Arrange
     separateCharts()
     fetchDashboard.mockResolvedValueOnce(snapshot(okTraffic(), { status: 'unavailable', reason: 'not_configured' }))
     await render()
     expect(count(traffic())).toBeGreaterThan(0)
     expect(count(waf())).toBe(0)
+
+    // Act
     await wrapper.get('[data-testid="refresh"]').trigger('click')
     await flushPromises()
+
+    // Assert
     const el = waf()
     expect(count(el)).toBeGreaterThan(0)
     const before = resizes(el)
@@ -692,7 +711,8 @@ describe('DashboardPage trend chart sizing', () => {
     expect(resizes(el)).toBeGreaterThan(before)
   })
 
-  it('C2 observes each container once across polls', async () => {
+  // C2
+  it('keeps one observation per trend container across polls', async () => {
     separateCharts()
     await render()
     await vi.advanceTimersByTimeAsync(60_000)
@@ -701,11 +721,17 @@ describe('DashboardPage trend chart sizing', () => {
     expect(count(waf())).toBe(1)
   })
 
-  it('C3 observes only the successfully initialized chart', async () => {
+  // C3
+  it('does not observe the container of a trend chart that failed to initialise', async () => {
+    // Arrange
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const failure = new Error('traffic init failed')
     separateCharts(failure)
+
+    // Act
     await render()
+
+    // Assert
     expect(init).toHaveBeenCalledWith(traffic())
     expect(error.mock.calls.some(([cause]) => cause === failure)).toBe(true)
     expect(count(traffic())).toBe(0)

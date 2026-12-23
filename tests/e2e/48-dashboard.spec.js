@@ -855,12 +855,15 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
     }
   }
 
-  for (const [code, collapsed, steps] of [
-    ['R1', true, [['shellStr.toggleRight', '200px', '300px', true]]],
-    ['R2', false, [['shellStr.toggleRight', '200px', '0px', false]]],
-    ['R3', true, [['shellStr.toggleLeft', '0px', '0px', false], ['shellStr.toggleLeft', '200px', '0px', true]]],
+  for (const [code, title, collapsed, steps] of [
+    // R1
+    ['R1', 'trend charts follow the container when the AI panel opens', true, [['shellStr.toggleRight', '200px', '300px', true]]],
+    // R2
+    ['R2', 'trend charts follow the container when the AI panel closes', false, [['shellStr.toggleRight', '200px', '0px', false]]],
+    // R3
+    ['R3', 'trend charts follow the container when the menu collapses and expands', true, [['shellStr.toggleLeft', '0px', '0px', false], ['shellStr.toggleLeft', '200px', '0px', true]]],
   ]) {
-    test(code + ' ' + steps[0][0], async ({ page }, info) => {
+    test(title, async ({ page }, info) => {
       await initialShell(page, collapsed);
       const now = Date.now();
       const state = await mockDashboard(page, {
@@ -887,7 +890,8 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
     });
   }
 
-  test('R4 外框晚啟用', async ({ page }, info) => {
+  // R4
+  test('trend charts follow the container when the shell activates late', async ({ page }, info) => {
     await initialShell(page, false);
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -918,7 +922,8 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
     await capture(page, info, 'R4-2');
   });
 
-  test('K2 攔截趨勢暫時無資料後恢復', async ({ page }, info) => {
+  // K2
+  test('a hidden trend chart fits again after it is shown', async ({ page }, info) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error));
     await initialShell(page, false);
