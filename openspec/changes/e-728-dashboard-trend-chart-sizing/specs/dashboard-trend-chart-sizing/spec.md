@@ -36,7 +36,7 @@
 
 請求趨勢圖（`trend-traffic`）與攔截趨勢圖（`trend-waf`）的容器寬度改變時，圖表 MUST 依新寬度重畫，不必等視窗大小改變或下一筆有效資料。兩張圖都貼合容器，儀表板橫向溢出為 0。
 
-貼合容器指容器 `clientWidth` 大於 0，面積最大的 `canvas` 以 `getBoundingClientRect()` 取得的 CSS 寬、高與容器 `clientWidth`、`clientHeight` 各差不超過 1px，畫布右緣超出容器不超過 1px。儀表板橫向溢出為 `#dashboardApp` 的 `scrollWidth - clientWidth`。
+貼合容器指容器 `clientWidth` 大於 0，容器內面積最大的 `canvas` 以 `getBoundingClientRect()` 取得的 CSS 寬、高與容器 `clientWidth`、`clientHeight` 各差不超過 1px，畫布右緣超出容器不超過 1px。儀表板橫向溢出為 `#dashboardApp` 的 `scrollWidth - clientWidth`。
 
 外框啟用指 `body[data-admin-shell=active]`。左右寬度取自 `body` 的 `--admin-shell-left`、`--admin-shell-right`。初始就緒指目標圖表均貼合容器，容器寬度以 `clientWidth` 比較。
 
