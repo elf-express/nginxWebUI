@@ -423,3 +423,93 @@ test.describe('首頁 QPS 區塊（E-485）', () => {
     expect(external, `不應請求外部網域：${external.join(', ')}`).toEqual([]);
   });
 });
+
+test.describe('首頁 QPS 曲線跟隨容器寬度（E-728）', () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    await page.goto('about:blank');
+  });
+
+  async function initialShell(page, rightCollapsed) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript((collapsed) => {
+      try {
+        localStorage.setItem('nwu.shell.leftCollapsed', 'false');
+        localStorage.setItem('nwu.shell.rightCollapsed', String(collapsed));
+      } catch { /* about:blank */ }
+      window.shellResizes = 0;
+      window.addEventListener('resize', () => window.shellResizes++);
+    }, rightCollapsed);
+  }
+
+  async function shellReady(page, left, right) {
+    await page.waitForFunction(([l, r]) => document.body?.dataset.adminShell === 'active'
+      && document.body.style.getPropertyValue('--admin-shell-left') === l
+      && document.body.style.getPropertyValue('--admin-shell-right') === r, [left, right]);
+  }
+
+  function measure(page, id) {
+    return page.getByTestId(id).evaluate(el => {
+      const rects = Array.from(el.querySelectorAll('canvas'), c => c.getBoundingClientRect());
+      const canvas = rects.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      return {
+        width: el.clientWidth, canvasWidth: canvas?.width,
+        fits: el.clientWidth > 0 && !!canvas && Math.abs(canvas.width - el.clientWidth) <= 1
+          && Math.abs(canvas.height - el.clientHeight) <= 1 && canvas.right <= el.getBoundingClientRect().right + 1,
+      };
+    });
+  }
+
+  async function fitted(page, id) {
+    await expect.poll(() => measure(page, id), { message: id + ' 畫布貼合容器' }).toMatchObject({ fits: true });
+    return (await measure(page, id)).width;
+  }
+
+  async function noOverflow(page, info) {
+    const overflow = await page.evaluate(() => {
+      const diff = el => el ? el.scrollWidth - el.clientWidth : 0;
+      return {
+        page: diff(document.documentElement), body: diff(document.body),
+        layuiBody: diff(document.querySelector('.layui-body')), dashboard: diff(document.getElementById('dashboardApp')),
+      };
+    });
+    console.log(info.title, overflow);
+    info.annotations.push({ type: 'overflow', description: JSON.stringify(overflow) });
+    expect(overflow.dashboard).toBe(0);
+  }
+
+  async function toggle(page, key) {
+    const { msg } = await loadMessages(page);
+    await expect.poll(async () => {
+      await page.evaluate(() => window.layer?.closeAll());
+      return page.locator('.layui-layer-shade').count();
+    }).toBe(0);
+    await page.locator('#adminShellApp header').getByRole('button', { name: msg(key), exact: true }).click();
+  }
+
+  async function capture(page, info, name) {
+    await info.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  }
+
+  // R5
+  test('qps curve follows the container when the AI panel opens', async ({ page }, info) => {
+    await initialShell(page, true);
+    let gets = 0;
+    await page.route(url => url.pathname === QPS, async route => {
+      if (route.request().method() !== 'GET') return route.continue();
+      if (++gets > 1) return;
+      await shellReady(page, '200px', '0px');
+      await route.fulfill(json(complete()));
+    });
+    await openDashboard(page);
+    const before = await fitted(page, 'qps-trend');
+    await page.evaluate(() => { window.shellResizes = 0; });
+    await toggle(page, 'shellStr.toggleRight');
+    await shellReady(page, '200px', '300px');
+    await expect.poll(async () => (await measure(page, 'qps-trend')).width).toBeLessThan(before);
+    await fitted(page, 'qps-trend');
+    await noOverflow(page, info);
+    expect(await page.evaluate(() => window.shellResizes)).toBe(0);
+    await capture(page, info, 'R5-1');
+  });
+});

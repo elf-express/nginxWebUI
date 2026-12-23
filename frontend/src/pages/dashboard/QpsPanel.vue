@@ -38,6 +38,7 @@ const busy = ref<'retry' | 'disable' | null>(null)
 const actionError = ref('')
 const chartEl = ref<HTMLElement | null>(null)
 let chart: EChartsType | null = null
+let chartObserver: ResizeObserver | undefined
 const latest = makeLatest()
 let timer: ReturnType<typeof setInterval> | undefined
 let alive = true
@@ -89,6 +90,12 @@ function plot(): void {
     } else {
       current = init(el)
       chart = current
+      if (typeof ResizeObserver !== 'undefined') {
+        chartObserver = new ResizeObserver(() => {
+          if (alive && el.clientWidth && el.clientHeight) chart?.resize()
+        })
+        chartObserver.observe(el)
+      }
     }
     current.setOption(qpsTrendOption(s.data.series, t('dashboardStr.qps'), QPS_COLOR), true)
   } catch (error) {
@@ -193,6 +200,7 @@ onBeforeUnmount(() => {
   abortQps()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  chartObserver?.disconnect()
   chart?.dispose()
   chart = null
 })
