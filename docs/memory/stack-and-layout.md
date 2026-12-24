@@ -106,11 +106,14 @@ public class HttpService {
     sqlHelper.updateById(entity);      // full-row update
     sqlHelper.insertOrUpdate(entity);  // empty ID → insert; else update
     sqlHelper.deleteById(id, Http.class);
+
+    sqlHelper.runInTx(() -> { ... });  // 多步讀寫放進同一個交易：全部成功才提交，丟例外就全部復原
 }
 ```
 
 **踩雷點：**
 
+- 一次操作要寫多筆或多張表時用 `runInTx`。裡面照常呼叫 `sqlHelper.*`，巢狀的 `runInTx`、`saveAllInTx` 會加入外層交易，例外原樣往外丟。裡面**不可以**呼叫 `JdbcTemplate.inTransaction`、`withConnection`（連線池只有 1 條，會等自己佔住的連線）、換執行緒做資料庫操作，也不要做檔案、網路 I/O 或取其他鎖。
 - PK 型別是 `String`，但值來自 `SnowFlakeUtils.getId()`（Long → 自動 toString）。新增前可不指定 ID，交給 `insertOrUpdate`。
 - `ConditionAndWrapper` 的鏈是不可變的；用 `.and(...)` / `.or(...)` 組合。
 - 沒有 `@Repository`、沒有 Mapper interface —— **不要去 grep DAO**；直接讀對應的 `XxxService.java`。
