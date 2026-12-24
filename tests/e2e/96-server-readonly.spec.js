@@ -1,0 +1,278 @@
+const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { test, expect, request } = require('@playwright/test');
+const {
+  BASE_URL, TEST_PORT, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR,
+  apiPost, loginAs, createLimitedAdmin,
+} = require('./helpers');
+const { PEM_CERT, PEM_KEY } = require('./fixtures/e553-pem');
+const { untraced } = require('./fixtures/untraced');
+
+// E-746：受限帳號不能寫入反向代理與使用檔案樹、superAdmin 旗標、刪除連同參數、不存在的 id。
+// 全部直接呼叫端點；畫面的案例由 E-631 加在同一個檔。
+const SERVER = '/adminPage/server';
+const CERT_DIR = path.join(TEST_DATA_DIR, 'cert');
+const MISSING = 'e746-missing-id';
+// 每個 worker 各用一組名稱：前一次沒清完也不會撞名
+const SUFFIX = randomBytes(4).toString('hex');
+const LIMITED = `e746-limited-${SUFFIX}`;
+const SUPER = `e746-super-${SUFFIX}`;
+
+let root, limited, limitedToken, superToken, messages;
+const adminIds = [];
+const contexts = [];
+let stem, serverNames, files;
+
+// ───────────── 共用準備 ─────────────
+
+async function ok(response) {
+  const result = await response.json();
+  expect(result.success, JSON.stringify(result)).toBe(true);
+  return result.obj;
+}
+
+/** 401 那組回應：HTTP 200，內容是 success:false、status "401"、loginStr.notPermission */
+async function expectNotPermission(response) {
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    success: false, status: '401', msg: messages['loginStr.notPermission'],
+  });
+}
+
+const post = (api, url, form = {}) => apiPost(api, url, { form });
+
+/** 建立帳號並開啟 API 權限；type 為 '0' 超管、'1' 受限 */
+async function createAccount(name, type, parentId) {
+  const pass = randomBytes(16).toString('hex');
+  const id = await createLimitedAdmin(root, { name, pass });
+  adminIds.push(id);
+  await ok(await post(root, '/adminPage/admin/addOver', {
+    id, name, api: 'true', type, ...(parentId ? { parentId } : {}),
+  }));
+  return { id, name, pass };
+}
+
+async function sessionOf({ name, pass }) {
+  const api = await loginAs(name, pass);
+  expect(api, `login as ${name}`).not.toBeNull();
+  contexts.push(api);
+  return api;
+}
+
+async function tokenOf({ name, pass }) {
+  const anonymous = await request.newContext({ baseURL: BASE_URL });
+  try {
+    const { token } = await ok(await anonymous.post('/token/getToken', { form: { name, pass } }));
+    const api = await request.newContext({ baseURL: BASE_URL, extraHTTPHeaders: { token } });
+    contexts.push(api);
+    return api;
+  } finally {
+    await anonymous.dispose();
+  }
+}
+
+/** 本案例會用到的 server 名稱；afterEach 依完整名稱找出 id 再刪 */
+function serverName(label) {
+  const name = `${stem}-${label}.test`;
+  serverNames.push(name);
+  return name;
+}
+
+const pageData = async (api, keywords) => ok(await api.get(`${SERVER}/pageData`, { params: { curr: 1, limit: 100, keywords } }));
+const rowsOf = async name => (await pageData(root, name)).records.filter(row => row.serverName === name);
+const detail = async id => ok(await root.get(`${SERVER}/detail`, { params: { id } }));
+
+function serverForm(name, { listen = '18961', params = [], locations = [], ...fields } = {}) {
+  return {
+    serverJson: JSON.stringify({ proxyType: 0, serverName: name, listen, enable: true, def: 0, ...fields }),
+    serverParamJson: JSON.stringify(params),
+    locationJson: JSON.stringify(locations.map(location => ({ enable: 1, type: 0, value: 'http://127.0.0.1:1', ...location }))),
+  };
+}
+
+/** 以超管建立 server，回傳 id 與各 path 的 location id（存檔會重建 location，所以存完再讀） */
+async function createServer(label, options) {
+  const name = serverName(label);
+  await ok(await post(root, `${SERVER}/addOver`, serverForm(name, options)));
+  const rows = await rowsOf(name);
+  expect(rows).toHaveLength(1);
+  const { locationList } = await detail(rows[0].id);
+  return { id: rows[0].id, name, locations: Object.fromEntries(locationList.map(({ path: p, id }) => [p, id])) };
+}
+
+const paramsOf = async query => ok(await superToken.post('/api/param/getList', { form: query }));
+const certFiles = () => (fs.existsSync(CERT_DIR) ? fs.readdirSync(CERT_DIR).sort() : []);
+
+function writeConf(name) {
+  const file = path.join(TEST_DATA_DIR, `${stem}.conf`);
+  files.push(file);
+  fs.writeFileSync(file, `server {\n  listen 18962;\n  server_name ${name};\n  location / {\n    proxy_pass http://127.0.0.1:1;\n  }\n}\n`);
+  return file;
+}
+
+function makeDir() {
+  const dir = fs.mkdtempSync(path.join(TEST_DATA_DIR, `${stem}-`));
+  files.push(dir);
+  return dir;
+}
+
+test.beforeAll(async () => {
+  root = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(root).not.toBeNull();
+  messages = (await ok(await root.get('/adminPage/i18n'))).messages;
+  const limitedAccount = await createAccount(LIMITED, '1');
+  const superAccount = await createAccount(SUPER, '0');
+  limited = await sessionOf(limitedAccount);
+  limitedToken = await tokenOf(limitedAccount);
+  superToken = await tokenOf(superAccount);
+});
+
+test.afterAll(async () => {
+  try {
+    for (const id of adminIds) await post(root, '/adminPage/admin/del', { id });
+  } finally {
+    for (const api of contexts) await api.dispose();
+    await root?.dispose();
+  }
+});
+
+test.beforeEach(() => {
+  stem = `e746-${randomBytes(4).toString('hex')}`;
+  serverNames = [];
+  files = [];
+});
+
+test.afterEach(async () => {
+  for (const name of serverNames) {
+    for (const { id } of await rowsOf(name)) await post(root, `${SERVER}/del`, { id });
+  }
+  for (const file of files) fs.rmSync(file, { recursive: true, force: true });
+  for (const name of certFiles()) if (name.startsWith(stem)) fs.rmSync(path.join(CERT_DIR, name), { force: true });
+});
+
+// ───────────── 寫入與檔案樹限超管 ─────────────
+
+test('restricted session cannot write reverse proxy endpoints', async () => {
+  // 另一個 server 讓 setOrder 有交換對象：沒擋住的話順序會變
+  const target = await createServer('target', { locations: [{ path: '/' }] });
+  await createServer('other');
+  const before = await detail(target.id);
+  const newName = serverName('new');
+  const importedName = serverName('imported');
+
+  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(newName)));
+  await expectNotPermission(await post(limited, `${SERVER}/setEnable`, { id: target.id, enable: 'false' }));
+  await expectNotPermission(await post(limited, `${SERVER}/importServer`, { nginxPath: writeConf(importedName) }));
+  await expectNotPermission(await post(limited, `${SERVER}/editDescr`, { id: target.id, descr: 'changed' }));
+  await expectNotPermission(await post(limited, `${SERVER}/setOrder`, { id: target.id, count: '1' }));
+  await expectNotPermission(await post(limited, `${SERVER}/setLocationDescr`, { id: target.locations['/'], descr: 'changed' }));
+  await expectNotPermission(await post(limited, `${SERVER}/del`, { id: target.id }));
+
+  expect(await detail(target.id)).toEqual(before);
+  expect(await rowsOf(newName)).toEqual([]);
+  expect(await rowsOf(importedName)).toEqual([]);
+});
+
+test('restricted token cannot write server api', async () => {
+  const target = await createServer('target', { locations: [{ path: '/' }] });
+  const before = await detail(target.id);
+  const newName = serverName('new');
+
+  await expectNotPermission(await limitedToken.post('/api/server/insertOrUpdate', { form: { serverName: newName, listen: '18963' } }));
+  await expectNotPermission(await limitedToken.post('/api/server/insertOrUpdateLocation', {
+    form: { serverId: target.id, path: '/new', type: '0', value: 'http://127.0.0.1:1' },
+  }));
+  await expectNotPermission(await limitedToken.post('/api/server/deleteLocation', { form: { id: target.locations['/'] } }));
+  await expectNotPermission(await limitedToken.post('/api/server/delete', { form: { id: target.id } }));
+
+  expect(await detail(target.id)).toEqual(before);
+  expect(await rowsOf(newName)).toEqual([]);
+  // 查詢端點照常
+  const page = await ok(await limitedToken.post('/api/server/getPage', { form: { keywords: target.name } }));
+  expect(page.records.map(row => row.id)).toEqual([target.id]);
+  const locations = await ok(await limitedToken.post('/api/server/getLocationByServerId', { form: { serverId: target.id } }));
+  expect(locations.map(location => location.id)).toEqual([target.locations['/']]);
+});
+
+test('restricted upload token cannot be installed', async () => {
+  const name = serverName('cert');
+  const before = certFiles();
+  const uploaded = [];
+  for (const [ext, content] of [['pem', PEM_CERT], ['key', PEM_KEY]]) {
+    // 傳的是私鑰，不讓內容進 trace
+    const response = await untraced(limited, '/adminPage/main/upload', {
+      method: 'POST', file: { name: `${stem}.${ext}`, mimeType: 'application/octet-stream', buffer: Buffer.from(content) },
+    });
+    const ticket = await ok(response);
+    expect(ticket.endsWith(`/${stem}.${ext}`)).toBe(true);
+    files.push(ticket);
+    uploaded.push(ticket);
+  }
+  const [pem, key] = uploaded;
+
+  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(name, { ssl: 1, pem, key })));
+
+  expect(certFiles()).toEqual(before);
+  expect(await rowsOf(name)).toEqual([]);
+});
+
+test('restricted account cannot use the host file tree', async () => {
+  const dir = makeDir();
+
+  await expectNotPermission(await post(limited, '/adminPage/root/getList', { id: '/' }));
+  await expectNotPermission(await post(limited, '/adminPage/root/mkdir', { dir: `${dir}/`, name: 'e746' }));
+
+  expect(fs.readdirSync(dir)).toEqual([]);
+});
+
+test('promoted account can write after re-login', async () => {
+  const name = serverName('promoted');
+  const account = await createAccount(`e746-promoted-${stem.slice(5)}`, '1');
+  await expectNotPermission(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(name)));
+  expect(await rowsOf(name)).toEqual([]);
+
+  await ok(await post(root, '/adminPage/admin/addOver', { id: account.id, name: account.name, api: 'true', type: '0' }));
+  await ok(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(name)));
+
+  expect(await rowsOf(name)).toHaveLength(1);
+});
+
+test('super admin still writes and lists', async () => {
+  const first = await createServer('first', { locations: [{ path: '/' }] });
+  const second = await createServer('second');
+  const seq = async ({ id }) => (await detail(id)).server.seq;
+  const [firstSeq, secondSeq] = [await seq(first), await seq(second)];
+
+  await ok(await post(root, `${SERVER}/setEnable`, { id: first.id, enable: 'false' }));
+  await ok(await post(root, `${SERVER}/editDescr`, { id: first.id, descr: 'server text' }));
+  await ok(await post(root, `${SERVER}/setLocationDescr`, { id: first.locations['/'], descr: 'location text' }));
+  await ok(await post(root, `${SERVER}/setOrder`, { id: first.id, count: '1' }));
+  const saved = await detail(first.id);
+  expect(saved.server).toMatchObject({ enable: false, descr: 'server text' });
+  expect(saved.locationList[0].descr).toBe('location text');
+  expect([await seq(first), await seq(second)]).toEqual([secondSeq, firstSeq]);
+
+  const importedName = serverName('imported');
+  await ok(await post(root, `${SERVER}/importServer`, { nginxPath: writeConf(importedName) }));
+  expect(await rowsOf(importedName)).toHaveLength(1);
+  await ok(await post(root, `${SERVER}/del`, { id: second.id }));
+  expect(await rowsOf(second.name)).toEqual([]);
+
+  const apiName = serverName('api');
+  const created = await ok(await superToken.post('/api/server/insertOrUpdate', { form: { serverName: apiName, listen: '18963' } }));
+  const location = await ok(await superToken.post('/api/server/insertOrUpdateLocation', {
+    form: { serverId: created.id, path: '/', type: '0', value: 'http://127.0.0.1:1' },
+  }));
+  expect((await detail(created.id)).locationList.map(({ id }) => id)).toEqual([location.id]);
+  await ok(await superToken.post('/api/server/deleteLocation', { form: { id: location.id } }));
+  expect((await detail(created.id)).locationList).toEqual([]);
+  await ok(await superToken.post('/api/server/delete', { form: { id: created.id } }));
+  expect(await rowsOf(apiName)).toEqual([]);
+
+  const dir = makeDir();
+  await ok(await post(root, '/adminPage/root/mkdir', { dir: `${dir}/`, name: 'e746' }));
+  const nodes = await (await post(root, '/adminPage/root/getList', { id: dir })).json();
+  expect(nodes.map(node => node.name)).toEqual(['e746']);
+});

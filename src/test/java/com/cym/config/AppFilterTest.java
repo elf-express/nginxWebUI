@@ -89,6 +89,7 @@ class AppFilterTest {
 	private Admin apiAdmin(String token, long tokenTimeout, boolean api) {
 		Admin admin = new Admin();
 		admin.setName("api-" + token);
+		admin.setType(0);
 		admin.setApi(api);
 		admin.setToken(token);
 		admin.setTokenTimeout(tokenTimeout);
