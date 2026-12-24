@@ -542,7 +542,7 @@ PostgreSQL schema is **CodeFirst auto-ALTER TABLE** by SqlHelper (custom ORM) �
 
 - [`CLAUDE.md`](./CLAUDE.md) — Complete dev environment setup, tech stack, directory structure, SqlHelper cheatsheet, Solon DI annotations, release flow
 - [`docs/superpowers/plans/`](./docs/superpowers/plans/) — All design docs + implementation reports
-- [`tests/e2e/`](./tests/e2e/) — Playwright E2E tests (64 specs)
+- [`tests/e2e/`](./tests/e2e/) — Playwright E2E tests (118 specs)
 
 ```bash
 npm install && npx playwright install --with-deps chromium
