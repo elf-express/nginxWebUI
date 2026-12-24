@@ -359,39 +359,77 @@ test.describe('legacy cert edit with empty pem or key', () => {
     return certs;
   }
 
-  /** cert/detail 原始回應裡 pem、key 各自的形式：absent（obj 沒有這個鍵）、null、blank（空字串）或 value，連同原值 */
+  /** obj 裡某個鍵的形式：absent（obj 沒有這個鍵）、null、blank（空字串）或 value，連同原值 */
+  function formOf(obj, k) {
+    if (!Object.prototype.hasOwnProperty.call(obj, k)) return { form: 'absent' };
+    const value = obj[k];
+    if (value === null) return { form: 'null', value };
+    if (value === '') return { form: 'blank', value };
+    return { form: 'value', value };
+  }
+
+  /** cert/detail 原始回應裡 pem、key 各自的形式，連同原值 */
   async function detailForm(page, id) {
     const body = await (await page.request.get('/adminPage/cert/detail', { params: { id } })).json();
     expect(body.obj, `cert/detail for ${id}`).toBeTruthy();
-    const formOf = (k) => {
-      if (!Object.prototype.hasOwnProperty.call(body.obj, k)) return { form: 'absent' };
-      const value = body.obj[k];
-      if (value === null) return { form: 'null', value };
-      if (value === '') return { form: 'blank', value };
-      return { form: 'value', value };
-    };
-    return { pem: formOf('pem'), key: formOf('key') };
+    return { pem: formOf(body.obj, 'pem'), key: formOf(body.obj, 'key') };
   }
 
-  /** 攔這一筆的 cert/detail，取真的回應後只把 forms 列的鍵改成指定形式，其餘原樣回給頁面；回傳解除攔截的函式 */
+  /**
+   * 攔這一筆的 cert/detail，取真的回應後只把 forms 列的鍵改成指定形式，其餘原樣回給頁面。
+   * handler 自己記下命中幾次、真的回應與實際回給頁面的形式、fulfill 成功幾次與錯誤；別筆的請求照常放行，只計數。
+   * 回傳 { record, stop }，stop 解除攔截。
+   */
   async function replayDetail(page, id, forms) {
     const pattern = '**/adminPage/cert/detail*';
+    const record = { hits: 0, fulfilled: 0, passedThrough: 0, realForms: [], servedForms: [], errors: [] };
+    const shape = (obj) => ({ pem: formOf(obj, 'pem').form, key: formOf(obj, 'key').form });
     const handler = async (route) => {
       if (new URL(route.request().url()).searchParams.get('id') !== id) {
+        record.passedThrough += 1;
         await route.fallback();
         return;
       }
-      const response = await route.fetch();
-      const json = await response.json();
-      for (const [k, form] of Object.entries(forms)) {
-        if (form === 'absent') delete json.obj[k];
-        else if (form === 'null') json.obj[k] = null;
-        else if (form === 'blank') json.obj[k] = '';
+      record.hits += 1;
+      try {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (!json || typeof json.obj !== 'object' || json.obj === null) throw new Error(`cert/detail obj missing: ${JSON.stringify(json)}`);
+        record.realForms.push(shape(json.obj));
+        for (const [k, form] of Object.entries(forms)) {
+          if (form === 'absent') delete json.obj[k];
+          else if (form === 'null') json.obj[k] = null;
+          else if (form === 'blank') json.obj[k] = '';
+        }
+        const served = shape(json.obj);
+        await route.fulfill({ response, json });
+        record.fulfilled += 1;
+        record.servedForms.push(served);
+      } catch (e) {
+        record.errors.push(String(e && e.message ? e.message : e));
+        await route.abort().catch(() => {});
       }
-      await route.fulfill({ response, json });
     };
     await page.route(pattern, handler);
-    return () => page.unroute(pattern, handler);
+    return { record, stop: () => page.unroute(pattern, handler) };
+  }
+
+  /**
+   * 先等 handler 處理完已命中的請求（上限 5 秒；沒有命中就等到逾時，不先記），再把紀錄寫進這一列：
+   * 命中且 fulfill 剛好一次才記 sentForms（實際回給頁面的形式），否則記 null；
+   * 再斷言命中一次、fulfill 一次、沒有錯誤、回給頁面的形式等於要重播的形式。
+   */
+  async function expectReplayed(target, record, intended) {
+    const settled = await expect.poll(() => record.hits > 0 && record.hits === record.fulfilled + record.errors.length, { timeout: 5000 })
+      .toBe(true).then(() => true, () => false);
+    target.replaySettled = settled;
+    target.replay = JSON.parse(JSON.stringify(record));
+    const once = record.hits === 1 && record.fulfilled === 1 && record.errors.length === 0;
+    target.sentForms = once ? record.servedForms[0] : null;
+    expect(record.errors, 'replay errors').toEqual([]);
+    expect(record.hits, 'replay hits').toBe(1);
+    expect(record.fulfilled, 'replay fulfilled').toBe(1);
+    expect(record.servedForms[0], 'replay served forms').toEqual(intended);
   }
 
   /** 按這一列的編輯，等對話框一次（上限 5 秒），把看到的值記進 obs */
@@ -407,7 +445,7 @@ test.describe('legacy cert edit with empty pem or key', () => {
     return obs;
   }
 
-  /** 打開了這一筆，檔名值正確；#type1 在 type=0 時是隱藏的，只比 textContent、不看看不看得見 */
+  /** 打開了這一筆，檔名值正確；#type1 在 type=0 時是隱藏的，所以只比 textContent，不檢查是否可見 */
   async function expectOpened(page, legacy, cert, { pemPath, keyPath }, dialogOpened) {
     expect(dialogOpened, `${legacy.dialog} visible`).toBe(true);
     await expect(page.locator(legacy.hidId)).toHaveValue(cert.id);
@@ -416,7 +454,7 @@ test.describe('legacy cert edit with empty pem or key', () => {
     await expect(page.locator('#keyPath')).toHaveJSProperty('textContent', keyPath);
   }
 
-  /** 送給頁面的形式：實際回應的形式，再套上重播改的鍵 */
+  /** 預期送給頁面的形式：實際回應的形式，再套上重播改的鍵；重播輪實際送出的形式由 handler 另記 */
   function sentForms(actual, forms = {}) {
     return { pem: forms.pem ?? actual.pem.form, key: forms.key ?? actual.key.form };
   }
@@ -425,15 +463,22 @@ test.describe('legacy cert edit with empty pem or key', () => {
   function editRound(page, { scenario, legacy, cert, actual, forms }) {
     const replay = forms !== undefined;
     const sent = sentForms(actual, forms);
-    const info = { scenario, page: legacy.name, cert: cert.label, source: replay ? '重播' : '實際', sentForms: sent };
+    const info = { scenario, page: legacy.name, cert: cert.label, source: replay ? '重播' : '實際' };
+    if (replay) info.intendedForms = sent;
+    else info.sentForms = sent;
     if (replay && sent.pem === actual.pem.form && sent.key === actual.key.form) info.note = '與實際相同';
     return {
       info,
       run: async (row, defer) => {
         collectPageErrors(page, row, defer);
-        if (replay) defer(await replayDetail(page, cert.id, forms));
+        let replayed = null;
+        if (replay) {
+          replayed = await replayDetail(page, cert.id, forms);
+          defer(replayed.stop);
+        }
         await openLegacy(page, legacy, 'b2-');
         const obs = await openEdit(page, legacy, cert, row);
+        if (replay) await expectReplayed(row, replayed.record, sent);
         await expectOpened(page, legacy, cert, NAMES[cert.key], obs.dialogOpened);
         await expectInert(page);
       },
@@ -547,17 +592,22 @@ test.describe('legacy cert edit with empty pem or key', () => {
             rounds.push({
               info: {
                 scenario: '檢查重點 1', page: legacy.name, first: certs.full.label, cert: cert.label,
-                source: '重播', sentForms: sentForms(actual[key], forms),
+                source: '重播', intendedForms: sentForms(actual[key], forms),
               },
               run: async (row, defer) => {
                 collectPageErrors(page, row, defer);
-                defer(await replayDetail(page, cert.id, forms));
+                const replayed = await replayDetail(page, cert.id, forms);
+                defer(replayed.stop);
                 await openLegacy(page, legacy, 'b2-');
                 row.full = await openEdit(page, legacy, certs.full, {});
+                // 戊不在重播範圍：它的 cert/detail 只放行，不算命中
+                row.full.replayHitsBefore = replayed.record.hits;
+                expect(replayed.record.hits, 'replay hits before the target cert').toBe(0);
                 await expectOpened(page, legacy, certs.full, NAMES.full, row.full.dialogOpened);
                 await page.evaluate(() => window.layer.closeAll());
                 await expect(page.locator(legacy.dialog)).toBeHidden({ timeout: 5000 });
                 row.next = await openEdit(page, legacy, cert, {});
+                await expectReplayed(row, replayed.record, row.intendedForms);
                 await expectOpened(page, legacy, cert, NAMES[key], row.next.dialogOpened);
                 await expectInert(page);
               },
