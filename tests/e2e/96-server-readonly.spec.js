@@ -276,3 +276,111 @@ test('super admin still writes and lists', async () => {
   const nodes = await (await post(root, '/adminPage/root/getList', { id: dir })).json();
   expect(nodes.map(node => node.name)).toEqual(['e746']);
 });
+
+// ───────────── superAdmin 旗標與檔案樹 ─────────────
+
+function listenOn(port = 0) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer(socket => socket.destroy());
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve(server));
+  });
+}
+const closeServer = server => new Promise(resolve => server.close(resolve));
+
+test('restricted account can still view', async () => {
+  const listener = await listenOn();
+  try {
+    const used = String(listener.address().port);
+    const target = await createServer('view', { listen: used, locations: [{ path: '/view' }] });
+    await ok(await post(root, `${SERVER}/editDescr`, { id: target.id, descr: 'server text' }));
+    await ok(await post(root, `${SERVER}/setLocationDescr`, { id: target.locations['/view'], descr: 'location text' }));
+
+    const mine = await pageData(limited, target.name);
+    const theirs = await pageData(root, target.name);
+    expect(mine.superAdmin).toBe(false);
+    expect(theirs.superAdmin).toBe(true);
+    expect(mine.records.map(row => row.id)).toEqual([target.id]);
+    expect(mine.records).toEqual(theirs.records);
+
+    expect(await ok(await limited.get(`${SERVER}/detail`, { params: { id: target.id } }))).toEqual(await detail(target.id));
+    expect(await ok(await post(limited, `${SERVER}/getDescr`, { id: target.id }))).toBe('server text');
+    expect(await ok(await post(limited, `${SERVER}/getLocationDescr`, { id: target.locations['/view'] }))).toBe('location text');
+    const conf = await ok(await post(limited, '/adminPage/main/preview', { id: target.id, type: 'server' }));
+    expect(conf).toContain(`server_name ${target.name}`);
+    expect(conf).toContain('location /view');
+
+    // 占用：回報這個埠；沒占用：不再列出。testPort 檢查全部啟用的 server，所以與超管的結果相比
+    const testPort = async api => (await post(api, `${SERVER}/testPort`)).json();
+    const busy = await testPort(limited);
+    expect(busy.success).toBe(false);
+    expect(busy.msg).toContain(messages['serverStr.portUserdList']);
+    expect(busy.msg).toContain(used);
+    expect(busy).toEqual(await testPort(root));
+    await closeServer(listener);
+    const free = await testPort(limited);
+    expect(free.msg ?? '').not.toContain(used);
+    expect(free.msg ?? '').not.toContain(messages['loginStr.notPermission']);
+    expect(free).toEqual(await testPort(root));
+  } finally {
+    if (listener.listening) await closeServer(listener);
+  }
+});
+
+test('root getList returns an empty array for non directories', async () => {
+  const dir = makeDir();
+  fs.mkdirSync(path.join(dir, 'z-dir'));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
+  const getList = async id => {
+    const response = await post(root, '/adminPage/root/getList', { id });
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+
+  expect(await getList(path.join(dir, 'a.txt'))).toEqual([]);
+  expect(await getList(path.join(dir, 'missing'))).toEqual([]);
+  expect((await getList(dir)).map(({ id, name, isParent }) => ({ id, name, isParent }))).toEqual([
+    { id: `${path.join(dir, 'z-dir')}/`, name: 'z-dir', isParent: 'true' },
+    { id: path.join(dir, 'a.txt'), name: 'a.txt', isParent: 'false' },
+  ]);
+});
+
+test('remote page data flag is the role of the node account', async () => {
+  const remoteRows = async () => (await (await root.get('/adminPage/remote/allTable')).json()).data;
+  const isSelf = row => row.ip === '127.0.0.1' && Number(row.port) === TEST_PORT;
+  // 同一個 IP、port 只能登記一次；已經有就不是這裡建的，不去動它
+  expect((await remoteRows()).some(isSelf), '127.0.0.1 已被登記成節點').toBe(false);
+  const name = serverName('remote');
+  let groupId, nodeId;
+  try {
+    // 以本服務自己當節點，用超管帳號登記（同 45-remote-group-isolation 的 addNode）
+    await ok(await post(root, '/adminPage/remote/addGroupOver', { name: `${stem}-group`, parentId: '' }));
+    groupId = (await remoteRows()).find(row => row.type === 1 && row.descr === `${stem}-group`).id;
+    await root.get('/adminPage/login/getRemoteCode');
+    await ok(await post(root, '/adminPage/remote/addOver', {
+      protocol: 'http', ip: '127.0.0.1', port: String(TEST_PORT), descr: `${stem}-node`, parentId: groupId,
+      name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
+    }));
+    nodeId = (await remoteRows()).find(row => row.descr === `${stem}-node`).id;
+    const viewer = await sessionOf(await createAccount(`e746-remote-${stem.slice(5)}`, '1', groupId));
+
+    await ok(await post(viewer, '/adminPage/remote/change', { id: nodeId }));
+    expect(await ok(await post(viewer, '/adminPage/login/getLocalType'))).toBe(`${stem}-node`);
+
+    const node = (await pageData(viewer, name)).superAdmin;
+    const local = (await ok(await viewer.get('/adminPage/export/pageData'))).superAdmin;
+    // 交給 E-631：畫面要兩個旗標都是 true 才可寫
+    await test.info().attach('e746-remote-flags.json', {
+      body: JSON.stringify({ 'server/pageData.superAdmin': node, 'export/pageData.superAdmin': local }),
+      contentType: 'application/json',
+    });
+    expect(node).toBe(true);
+    expect(local).toBe(false);
+
+    await expectNotPermission(await post(viewer, `${SERVER}/addOver`, serverForm(name)));
+    expect(await rowsOf(name)).toEqual([]);
+  } finally {
+    if (nodeId) await post(root, '/adminPage/remote/del', { id: nodeId });
+    if (groupId) await post(root, '/adminPage/remote/delGroup', { id: groupId });
+  }
+});

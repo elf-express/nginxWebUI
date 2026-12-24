@@ -74,7 +74,7 @@ test('api pageData shape', async ({ page }) => {
   const pass = randomBytes(16).toString('hex');
   await post(page, 'password/addOver', { name: 'e549-user', pass });
   const obj = await data(page, 'e549-');
-  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','upstreamList','upstreamTcpList']);
+  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','superAdmin','upstreamList','upstreamTcpList']);
   const password = obj.passwordList.find(p => p.name === 'e549-user');
   cleanup.push(['password', password.id]);
   for (const item of obj.passwordList) expect(Object.keys(item).sort()).toEqual(['id','name']);

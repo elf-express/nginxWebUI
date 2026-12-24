@@ -20,10 +20,12 @@ import cn.hutool.json.JSONUtil;
 class ServerControllerPageDataTest {
 	private final InMemorySqlHelper sql = new InMemorySqlHelper();
 	private final ServerController controller = new ServerController();
+	private final Admin admin = new Admin();
 
 	@BeforeEach
 	void setUp() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/server/pageData").session("limit", "10"));
+		admin.setType(0);
+		ContextHolder.currentSet(new FakeContext("/adminPage/server/pageData").session("limit", "10").session("admin", admin));
 		controller.serverService = new ServerService();
 		controller.upstreamService = new UpstreamService();
 		controller.confService = new ConfService() {
@@ -78,9 +80,18 @@ class ServerControllerPageDataTest {
 		return sql.insert(up);
 	}
 
-	@Test void topLevelHasExactlyEightKeys() {
-		assertEquals(List.of("records","count","curr","limit","upstreamList","upstreamTcpList","certList","passwordList"),
+	@Test void topLevelHasExactlyNineKeys() {
+		assertEquals(List.of("records","count","curr","limit","upstreamList","upstreamTcpList","certList","passwordList","superAdmin"),
 				List.copyOf(data(1).keySet()));
+	}
+
+	/** E-746：旗標是回應這個請求的那一端的帳號角色；type 為 null 不算超管 */
+	@Test void superAdminFlagFollowsSessionAdmin() {
+		assertEquals(true, data(1).get("superAdmin"));
+		admin.setType(1);
+		assertEquals(false, data(1).get("superAdmin"));
+		admin.setType(null);
+		assertEquals(false, data(1).get("superAdmin"));
 	}
 
 	@Test void httpRowFields() {
