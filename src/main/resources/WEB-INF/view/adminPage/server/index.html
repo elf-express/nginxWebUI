@@ -222,7 +222,7 @@
 
 								<td>
 									<div style="max-height: 300px;overflow: hidden;" id="${ext.server.id}_str">
-									<#if canWrite><template data-location>${ext.locationStr}</template><#else>${ext.locationStr?replace("<button[^>]*class='descrBtn'[^>]*>\\Q" + commonStr.descr + "\\E</button>", "", "r")?replace("<button[^>]*class='descrBtn'[^>]*>(.*?)</button>", "$1", "rs")}</#if>
+									<#if canWrite><template data-location>${ext.locationStr?replace("<(/?template)", "&lt;$1", "ri")}</template><#else>${ext.locationStr?replace("<button[^>]*class='descrBtn'[^>]*>\\Q" + commonStr.descr + "\\E</button>", "", "r")?replace("<button[^>]*class='descrBtn'[^>]*>(.*?)</button>", "$1", "rs")}</#if>
 									</div>
 
 									<#if ext.overflow>
@@ -237,7 +237,7 @@
 								<td style="max-width: 150px;">
 									<#if ext.server.descr?has_content><span data-readonly>${ext.server.descr?html?replace("&lt;br&gt;", "<br>")?replace("&amp;nbsp;", "&nbsp;")}</span></#if>
 									<#if canWrite><template data-write>
-									<#if ext.server.descr !=null && ext.server.descr !=""> <button type="button" class="link-button" onclick="editDescr('${ext.server.id}')">${ext.server.descr}</button> </#if>
+									<#if ext.server.descr !=null && ext.server.descr !=""> <button type="button" class="link-button" onclick="editDescr('${ext.server.id}')">${ext.server.descr?replace("<(/?template)", "&lt;$1", "ri")}</button> </#if>
 									<#if ext.server.descr== null || ext.server.descr==""> <button type="button" class="link-button" onclick="editDescr('${ext.server.id}')">${commonStr.edit}</button> </#if>
 									</template></#if>
 								</td>
