@@ -378,7 +378,7 @@ test.describe('Vue 後台外框', () => {
     // base.js 仍把本機／遠端名稱寫進隱藏的舊選單，可見值由 Vue 呈現
     await expect(page.locator('#localType')).not.toHaveText('');
     const localType = (await page.locator('#localType').textContent()).trim();
-    await expect(page.locator('#adminShellApp nav .ant-menu-submenu-title').first()).toHaveText(localType);
+    await expect(page.locator('#adminShellApp header .shell-node-name')).toHaveText(localType);
     await header.getByRole('button', { name: m['commonStr.userTutorial'], exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('img[src="/img/help/zh.svg"]')).toBeVisible();
@@ -429,9 +429,9 @@ test.describe('Vue 後台外框', () => {
       await csrfPost(page, '/adminPage/remote/change', { form: { id: remoteId } });
       await page.goto('/adminPage/remote');
       await shellReady(page);
-      const title = page.locator('#adminShellApp nav .ant-menu-submenu-title').first();
+      const title = page.locator('#adminShellApp header .shell-node-name');
       await expect(title).toHaveText(descr);
-      await expect(page.locator('#adminShellApp nav b')).toHaveCount(0);
+      await expect(page.locator('#adminShellApp b')).toHaveCount(0);
       await expect(page.locator('#localType')).toHaveText(descr);
       await expect(page.locator('#localType b')).toHaveCount(0);
     } finally {

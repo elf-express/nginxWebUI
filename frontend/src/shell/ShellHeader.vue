@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Button, Dropdown, Menu, MenuItem, MenuItemGroup } from 'ant-design-vue'
-import { MenuFoldOutlined, CommentOutlined, MoreOutlined } from '@ant-design/icons-vue'
+import { Button, Dropdown, Menu, MenuItem, MenuItemGroup, Tooltip, theme } from 'ant-design-vue'
+import { CloudServerOutlined, CommentOutlined, DesktopOutlined, MenuFoldOutlined, MoreOutlined } from '@ant-design/icons-vue'
 import LanguageDialog from '../shared/components/LanguageDialog.vue'
 import { flagOf } from '../shared/components/languageDialog'
 import { confirmAction } from '../shared/confirm'
@@ -27,6 +27,13 @@ const languageOpen = ref(false)
 const logoFailed = ref(false)
 watch(() => props.data.brand.logoUrl, () => { logoFailed.value = false })
 const flag = computed(() => flagOf(props.data.lang))
+const { token } = theme.useToken()
+const isRemote = computed(() => props.data.node.kind === 'remote')
+// 名稱去掉前後空白；空字串時本機與遠端的替代文字不同
+const nodeName = computed(() => props.data.node.label.trim() || t(isRemote.value ? 'shellStr.nodeUnnamed' : 'shellStr.nodeLocal'))
+const nodeAria = computed(() => isRemote.value ? t('shellStr.nodeAriaRemote', nodeName.value) : t('shellStr.nodeAriaLocal'))
+const nodeStyle = computed(() => ({ background: token.value.colorFillTertiary, color: token.value.colorText, borderRadius: `${token.value.borderRadius}px` }))
+const nodeMuted = computed(() => ({ color: token.value.colorTextSecondary }))
 const languageName = computed(() => `${t('commonStr.changeLang')}: ${t(`shellStr.lang${props.data.lang}`)}`)
 // 切換的是全站語言，受限帳號不能改
 const canChangeLanguage = computed(() => props.data.admin.type === 0)
@@ -91,6 +98,14 @@ onMounted(() => { void reload(); void reloadGeoip() })
   <header class="shell-header">
     <Button type="text" :aria-label="t('shellStr.toggleLeft')" aria-controls="shell-nav" :aria-expanded="leftOpen" @click="emit('toggleLeft')"><MenuFoldOutlined aria-hidden="true" /></Button>
     <span class="shell-brand"><img v-if="data.brand.logoUrl && !logoFailed" :src="data.brand.logoUrl" :alt="t('shellStr.logo')" @error="logoFailed = true" /><span v-else>{{ data.projectName }} {{ data.currentVersion }}</span></span>
+    <Tooltip :title="nodeAria" :trigger="['hover', 'focus']">
+      <span class="shell-node" role="note" tabindex="0" :aria-label="nodeAria" :style="nodeStyle">
+        <CloudServerOutlined v-if="isRemote" class="shell-node-icon" aria-hidden="true" :style="nodeMuted" />
+        <DesktopOutlined v-else class="shell-node-icon" aria-hidden="true" :style="nodeMuted" />
+        <span v-if="isRemote" class="shell-node-prefix" aria-hidden="true" :style="nodeMuted">{{ t('shellStr.nodeRemote') }}</span>
+        <span class="shell-node-name" aria-hidden="true">{{ nodeName }}</span>
+      </span>
+    </Tooltip>
     <Button type="text" :aria-label="t('shellStr.toggleRight')" :aria-expanded="rightOpen" @click="emit('toggleRight')"><CommentOutlined aria-hidden="true" /></Button>
     <Button v-if="compact && canChangeLanguage" type="text" data-shell-language :aria-label="languageName" @click="action('language')"><img :src="`/img/${flag}.svg`" alt="" aria-hidden="true" /></Button>
     <Dropdown v-if="compact" v-model:open="moreOpen" :trigger="['click']" overlay-class-name="shell-more-dropdown">
@@ -139,7 +154,17 @@ onMounted(() => { void reload(); void reloadGeoip() })
 <style scoped>
 .shell-header { display: flex; align-items: center; gap: 0.5rem; min-width: 0; height: 60px; }
 .shell-brand { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.shell-brand img { max-width: 160px; max-height: 40px; object-fit: contain; }
+.shell-brand img { max-width: min(160px, 100%); max-height: 40px; object-fit: contain; }
+.shell-node { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; box-sizing: border-box; height: 32px; max-width: 160px; padding: 0 10px; white-space: nowrap; }
+.shell-node-icon { flex-shrink: 0; font-size: 16px; }
+.shell-node-prefix { flex-shrink: 0; }
+.shell-node-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 1280px) { .shell-node { max-width: 220px; } }
+@media (max-width: 480px) {
+  .shell-header { gap: 4px; }
+  .shell-node { max-width: 108px; padding: 0 8px; }
+  .shell-node-prefix { display: none; }
+}
 .shell-header img:not(.shell-brand img) { width: 16px; }
 .shell-geoip { display: inline-flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
 .shell-geoip-badge { white-space: nowrap; }

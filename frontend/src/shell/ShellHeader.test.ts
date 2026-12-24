@@ -16,6 +16,8 @@ const messages = {
   'nginxStr.moduleCount': 'modules', 'nginxStr.modules': 'Loaded modules', 'geoipStr.headerLabel': 'GeoIP',
   'geoipStr.notDownloaded': 'Not downloaded', 'geoipStr.statusOk': 'Healthy', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
   'shellStr.more': 'More options', 'shellStr.retry': 'Retry', 'shellStr.loadError': 'Unable to load information',
+  'shellStr.nodeLocal': 'This machine', 'shellStr.nodeRemote': 'Remote', 'shellStr.nodeUnnamed': 'Unnamed node',
+  'shellStr.nodeAriaLocal': 'Current node: local', 'shellStr.nodeAriaRemote': 'Current node: remote {0}',
   'shellStr.logo': 'Brand logo', 'baseStr.exit': 'Really log out?', 'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'shellStr.langzh': 'Simplified Chinese', 'shellStr.langzh_TW': 'Traditional Chinese', 'shellStr.langen_US': 'English',
 }
 const runHandler = (action: HeaderAction, handlers: Record<HeaderAction, () => void>) => handlers[action]()
@@ -529,6 +531,64 @@ describe('ShellHeader', () => {
     await flushPromises()
     expect(mocks.loadNginxInfo).toHaveBeenCalledTimes(2)
     expect(mocks.loadGeoipBadges).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  const remote: ShellData = { ...data, node: { kind: 'remote', label: 'node-1' } }
+
+  it.each([false, true])('node label shows local and remote (compact %s)', async (compact) => {
+    const wrapper = await mountHeader({ compact })
+    const local = wrapper.get('.shell-node')
+    expect(local.element.tagName).toBe('SPAN')
+    expect(local.attributes('role')).toBe('note')
+    expect(local.attributes('tabindex')).toBe('0')
+    expect(local.element.closest('button, a')).toBeNull()
+    expect(local.find('.anticon-desktop').exists()).toBe(true)
+    expect(local.find('.shell-node-prefix').exists()).toBe(false)
+    expect(wrapper.get('.shell-brand').element.nextElementSibling).toBe(local.element)
+    expect(local.element.nextElementSibling?.getAttribute('aria-label')).toBe('Toggle AI panel')
+    await wrapper.setProps({ data: remote })
+    const node = wrapper.get('.shell-node')
+    expect(node.find('.anticon-cloud-server').exists()).toBe(true)
+    expect(node.find('.anticon-desktop').exists()).toBe(false)
+    expect(node.get('.shell-node-prefix').text()).toBe('Remote')
+    expect(node.get('.shell-node-name').text()).toBe('node-1')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['local', ' n1 ', 'n1', 'Current node: local'],
+    ['remote', ' n1 ', 'n1', 'Current node: remote n1'],
+    ['local', '', 'This machine', 'Current node: local'],
+    ['local', '  ', 'This machine', 'Current node: local'],
+    ['remote', '', 'Unnamed node', 'Current node: remote Unnamed node'],
+    ['remote', '  ', 'Unnamed node', 'Current node: remote Unnamed node'],
+  ] as const)('node label trims and falls back (%s %j)', async (kind, label, name, aria) => {
+    const wrapper = await mountHeader({ data: { ...data, node: { kind, label } } })
+    const node = wrapper.get('.shell-node')
+    expect(node.get('.shell-node-name').text()).toBe(name)
+    expect(node.attributes('aria-label')).toBe(aria)
+    wrapper.unmount()
+  })
+
+  it('node label name equals tooltip', async () => {
+    const full = 'node-1 with a rather long description'
+    const wrapper = await mountHeader({ data: { ...data, node: { kind: 'remote', label: full } } })
+    const node = wrapper.get('.shell-node')
+    expect(node.attributes('aria-label')).toBe(`Current node: remote ${full}`)
+    for (const inner of node.findAll('.shell-node > *')) expect(inner.attributes('aria-hidden'), inner.html()).toBe('true')
+    await node.trigger('focus')
+    await vi.waitFor(() => expect(document.querySelector('.ant-tooltip-inner')).not.toBeNull())
+    expect(document.querySelector('.ant-tooltip-inner')!.textContent).toBe(node.attributes('aria-label'))
+    wrapper.unmount()
+  })
+
+  it('node label is literal', async () => {
+    const wrapper = await mountHeader({ data: { ...data, node: { kind: 'remote', label: '<i>n</i>' } } })
+    const node = wrapper.get('.shell-node')
+    expect(node.get('.shell-node-name').text()).toBe('<i>n</i>')
+    expect(node.find('i').exists()).toBe(false)
+    expect(document.querySelectorAll('.shell-header i')).toHaveLength(0)
     wrapper.unmount()
   })
 })

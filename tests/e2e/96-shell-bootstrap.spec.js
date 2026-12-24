@@ -418,6 +418,7 @@ async function setLang(page, lang) {
 
 const navLinks = (page) => page.locator('#adminShellApp nav a');
 const groupTitles = (page) => page.locator('#adminShellApp nav .ant-menu-submenu-title');
+const nodeName = (page) => page.locator('#adminShellApp header .shell-node-name');
 const geoipArea = (page) => page.locator('[data-testid=shell-geoip]');
 const routeJson = (obj) => (route) => route.fulfill({ json: { success: true, obj } });
 const hrefsOf = (page) => navLinks(page).evaluateAll((anchors) => anchors.map((a) => a.getAttribute('href')));
@@ -434,7 +435,7 @@ test('menu comes from bootstrap', async ({ page }) => {
   const hrefs = await hrefsOf(page);
   expect(hrefs.length).toBeGreaterThan(0);
   for (const href of hrefs) expect(href).toMatch(/^\/(?!\/)/);
-  await expect(groupTitles(page).first()).toHaveText('n1');
+  await expect(nodeName(page)).toHaveText('n1');
   expect(errors).toEqual([]);
 });
 
@@ -556,7 +557,7 @@ test('shell data built on master in remote mode', async ({ page }) => {
       await openShell(page, url);
       await expect(page.locator('#adminShellApp header'), url).toContainText(`${messages['commonStr.currentUser']}: ${TEST_ADMIN}`);
       await expect(navLinks(page), url).toHaveText(labels);
-      await expect(groupTitles(page).first(), url).toHaveText(NODE_DESCR);
+      await expect(nodeName(page), url).toHaveText(NODE_DESCR);
     }
     expect(stub.calls.filter((c) => c.path === '/adminPage/basic')).toHaveLength(1);
 
@@ -569,7 +570,7 @@ test('shell data built on master in remote mode', async ({ page }) => {
     expect(edited.success, JSON.stringify(edited)).toBe(true);
     await changeNode(page.request, id);
     await openShell(page, '/adminPage/remote');
-    await expect(groupTitles(page).first()).toHaveText(`127.0.0.1:${stub.port}`);
+    await expect(nodeName(page)).toHaveText(`127.0.0.1:${stub.port}`);
     expect(stub.calls.map((c) => c.path)).not.toContain('/adminPage/shell/bootstrap');
     expect(errors).toEqual([]);
   } finally {
@@ -609,7 +610,7 @@ test('vue shell shows data literally', async ({ browser }) => {
     await openShell(page, '/adminPage/basic');
     const header = page.locator('#adminShellApp header');
     await expect(header).toContainText(XSS_NAME);
-    await expect(groupTitles(page).first()).toHaveText('<i>n</i>');
+    await expect(nodeName(page)).toHaveText('<i>n</i>');
     await header.locator('button').filter({ hasText: 'Nginx 1.25.0' }).click();
     await expect(page.locator('.ant-modal td').filter({ hasText: '<b>m</b>' })).toHaveText('<b>m</b>');
     await expect(page.locator('#adminShellApp b, .ant-modal b')).toHaveCount(0);
@@ -633,7 +634,124 @@ test('no extra getLocalType', async ({ page }) => {
   await page.waitForTimeout(1000);
   expect(requests).toHaveLength(1);
   expect(label).not.toBe('');
-  await expect(groupTitles(page).first()).toHaveText(label);
+  await expect(nodeName(page)).toHaveText(label);
+  expect(errors).toEqual([]);
+});
+
+const nodeNote = (page) => page.locator('#adminShellApp header .shell-node');
+const nodeAria = (key, name) => messages[key].replace('{0}', name);
+
+test('header shows the current node', async ({ page }) => {
+  const errors = await loginWide(page);
+  const html = await (await page.request.get('/adminPage/basic?legacy=1')).text();
+  await openShell(page, '/adminPage/basic');
+  await expect(nodeName(page)).toHaveText(messages['remoteStr.local']);
+  await expect(page.getByRole('note', { name: messages['shellStr.nodeAriaLocal'], exact: true })).toHaveCount(1);
+  await expect(nodeNote(page).locator('.anticon-desktop')).toHaveCount(1);
+  await expect(nodeNote(page).locator('.shell-node-prefix')).toHaveCount(0);
+
+  const described = await addStubNode('e555-top-node');
+  const empty = await addStubNode('');
+  const blank = await addStubNode('   ');
+  try {
+    for (const [{ stub, id }, name] of [
+      [described, 'e555-top-node'],
+      [empty, `127.0.0.1:${empty.stub.port}`],
+      [blank, `127.0.0.1:${blank.stub.port}`],
+    ]) {
+      stub.set('/adminPage/basic', sendHtml(html));
+      await changeNode(page.request, id);
+      await openShell(page, '/adminPage/basic');
+      await expect(nodeName(page), name).toHaveText(name);
+      await expect(nodeNote(page).locator('.shell-node-prefix'), name).toHaveText(messages['shellStr.nodeRemote']);
+      await expect(nodeNote(page).locator('.shell-node-prefix'), name).toBeVisible();
+      await expect(nodeNote(page).locator('.anticon-cloud-server'), name).toHaveCount(1);
+      await expect(nodeNote(page).locator('.anticon-desktop'), name).toHaveCount(0);
+      await expect(page.getByRole('note', { name: nodeAria('shellStr.nodeAriaRemote', name), exact: true }), name).toHaveCount(1);
+    }
+    await shellHeader(page).getByRole('button', { name: messages['shellStr.toggleLeft'], exact: true }).click();
+    await expect(page.locator('#adminShellApp nav')).toBeHidden();
+    await expect(nodeName(page)).toBeVisible();
+    await expect(nodeName(page)).toHaveText(`127.0.0.1:${blank.stub.port}`);
+    expect(errors).toEqual([]);
+  } finally {
+    await changeNode(page.request, 'local');
+  }
+});
+
+const LONG_NODE = 'e555-' + 'long-node-description-'.repeat(3).slice(0, 55);
+
+test('header node label fits narrow and wide', async ({ page }) => {
+  expect(LONG_NODE).toHaveLength(60);
+  const errors = await loginWide(page);
+  await rewriteBootstrap(page, (obj) => { obj.node = { kind: 'remote', label: LONG_NODE }; });
+  try {
+    for (const lang of ['zh', 'zh_TW', 'en_US']) {
+      await setLang(page, lang);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await openShell(page, '/adminPage/basic');
+      await expect(nodeName(page), lang).toBeVisible();
+      expect(await page.evaluate(() => {
+        const header = document.querySelector('#adminShellApp header');
+        const items = [...header.children].flatMap((el) => (el.classList.contains('shell-header-details') ? [...el.children] : [el]));
+        const boxes = items.filter((el) => el.getClientRects().length > 0).map((el) => ({
+          name: el.className || el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName,
+          r: el.getBoundingClientRect(),
+        }));
+        const hits = [];
+        for (let i = 0; i < boxes.length; i++) {
+          const a = boxes[i];
+          if (a.r.right > window.innerWidth + 1) hits.push(`${a.name} overflows`);
+          for (let j = i + 1; j < boxes.length; j++) {
+            const b = boxes[j];
+            if (a.r.left < b.r.right - 1 && b.r.left < a.r.right - 1 && a.r.top < b.r.bottom - 1 && b.r.top < a.r.bottom - 1) hits.push(`${a.name} x ${b.name}`);
+          }
+        }
+        return hits;
+      }), lang).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), lang).toBeLessThanOrEqual(0);
+    }
+    await setLang(page, 'zh');
+    await page.setViewportSize({ width: 360, height: 800 });
+    await openShell(page, '/adminPage/basic');
+    await expect(nodeName(page)).toBeVisible();
+    expect(await nodeName(page).evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    for (const key of ['shellStr.toggleLeft', 'shellStr.more']) {
+      const box = await shellHeader(page).getByRole('button', { name: messages[key], exact: true }).boundingBox();
+      expect(box, key).not.toBeNull();
+      expect(box.x, key).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, key).toBeLessThanOrEqual(360);
+    }
+    await nodeNote(page).focus();
+    await expect(page.locator('.ant-tooltip-inner')).toBeVisible();
+    await expect(page.locator('.ant-tooltip-inner')).toContainText(LONG_NODE);
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
+});
+
+test('blank node label falls back', async ({ page }) => {
+  const errors = await loginWide(page);
+  let node = null;
+  await rewriteBootstrap(page, (obj) => { obj.node = node; });
+  for (const [kind, label, name] of [
+    ['local', ' n1 ', 'n1'],
+    ['remote', ' n1 ', 'n1'],
+    ['local', '', messages['shellStr.nodeLocal']],
+    ['local', '  ', messages['shellStr.nodeLocal']],
+    ['remote', '', messages['shellStr.nodeUnnamed']],
+    ['remote', '  ', messages['shellStr.nodeUnnamed']],
+  ]) {
+    node = { kind, label };
+    const what = `${kind} ${JSON.stringify(label)}`;
+    await openShell(page, '/adminPage/basic');
+    await expect(nodeName(page), what).toHaveText(name);
+    expect(await nodeName(page).textContent(), what).toBe(name);
+    const aria = kind === 'local' ? messages['shellStr.nodeAriaLocal'] : nodeAria('shellStr.nodeAriaRemote', name);
+    await expect(nodeNote(page), what).toHaveAttribute('aria-label', aria);
+  }
   expect(errors).toEqual([]);
 });
 

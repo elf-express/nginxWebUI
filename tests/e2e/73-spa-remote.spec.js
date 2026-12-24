@@ -854,7 +854,7 @@ test.describe('Vue remote management', () => {
   test('change and back to local', async ({ page }) => {
     const a = await node(page);
     await open(page);
-    const title = page.locator('#adminShellApp nav .ant-menu-submenu-title').first();
+    const title = page.locator('#adminShellApp header .shell-node-name');
     const changes = [];
     page.on('request', req => {
       if (req.url().includes('/remote/change')) changes.push(req.url());
