@@ -25,7 +25,8 @@ const badges = [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists
 const data: ShellData = {
   projectName: 'Product', currentVersion: '1.0', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages: {},
   admin: { name: '<script>admin</script>', type: 0 }, node: { kind: 'local', label: 'Local' },
-  update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' }, menu: { groups: [] },
+  update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' },
+  menu: { home: { key: 'monitor', labelKey: 'menuStr.monitor', path: '/adminPage/monitor', icon: 'layui-icon-chart-screen', target: null, activePaths: [] }, groups: [] },
 }
 beforeEach(() => { setShellMessages(messages); vi.clearAllMocks(); mocks.runHeaderAction.mockImplementation(runHandler); mocks.logout.mockResolvedValue(undefined); mocks.loadGeoipBadges.mockResolvedValue(badges); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
 afterEach(() => { Modal.destroyAll(); document.body.innerHTML = ''; localStorage.clear(); setShellMessages({}) })

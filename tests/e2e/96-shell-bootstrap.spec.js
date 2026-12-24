@@ -15,8 +15,21 @@ const { startRemoteStub } = require('./e547-remote-stub');
 const LIMITED = { name: 'e555-shell-limited', pass: 'E555-shell-limited-2026' };
 const NODE_DESCR = 'e555-node';
 const TOP_KEYS = ['projectName', 'currentVersion', 'brand', 'lang', 'messages', 'admin', 'node', 'update', 'menu'];
-const GROUP_KEYS = { node: ['key', 'dynamic', 'icon', 'items'], system: ['key', 'labelKey', 'icon', 'items'] };
-const ITEM_KEYS = ['key', 'labelKey', 'path', 'icon', 'target', 'separatorAfter', 'activePaths'];
+const GROUP_KEYS = ['key', 'labelKey', 'icon', 'items'];
+const ITEM_KEYS = ['key', 'labelKey', 'path', 'icon', 'target', 'activePaths'];
+/** 選單 v4：四組的 key 與超管的項目順序（Plan Task 7「產出」的表） */
+const V4_GROUPS = [
+  ['config', ['basic', 'http', 'stream', 'upstream', 'server', 'conf', 'template']],
+  ['security', ['protectionCert', 'crowdsecGuard', 'siteResource']],
+  ['observability', ['log', 'operateLog', 'export']],
+  ['system', ['remote', 'admin', 'sso', 'doc']],
+];
+const V4_TITLES = {
+  zh: ['设置', '安全与资源', '观测与数据'],
+  zh_TW: ['設定', '安全與資源', '觀測與資料'],
+  en_US: ['Configuration', 'Security & Files', 'Logs & Data'],
+};
+const pathOf = (key) => (key === 'doc' ? '/doc/api.html' : `/adminPage/${key}`);
 const LOGO = path.join(__dirname, 'fixtures', 'e559-logo.png');
 
 let root, limitedId, messages;
@@ -31,7 +44,7 @@ async function bootstrap(api, query = '') {
   return body.obj;
 }
 
-const itemsOf = (obj) => obj.menu.groups.flatMap((g) => g.items);
+const itemsOf = (obj) => [obj.menu.home, ...obj.menu.groups.flatMap((g) => g.items)];
 const pathsOf = (obj) => itemsOf(obj).map((i) => i.path);
 
 test.beforeAll(async () => {
@@ -65,13 +78,12 @@ test('bootstrap api shape for super admin', async ({ page }) => {
   expect(obj.lang).toBe('zh');
   expect(obj.messages['menuStr.basic']).toBe(messages['menuStr.basic']);
 
-  expect(obj.menu.groups.map((g) => g.key)).toEqual(['node', 'system']);
-  for (const group of obj.menu.groups) {
-    expect(Object.keys(group)).toEqual(GROUP_KEYS[group.key]);
-    for (const item of group.items) {
-      expect(Object.keys(item)).toEqual(ITEM_KEYS);
-      expect(item.path).toMatch(/^\/(?!\/)/);
-    }
+  expect(Object.keys(obj.menu)).toEqual(['home', 'groups']);
+  expect(obj.menu.groups.map((g) => g.key)).toEqual(V4_GROUPS.map(([key]) => key));
+  for (const group of obj.menu.groups) expect(Object.keys(group)).toEqual(GROUP_KEYS);
+  for (const item of itemsOf(obj)) {
+    expect(Object.keys(item)).toEqual(ITEM_KEYS);
+    expect(item.path).toMatch(/^\/(?!\/)/);
   }
 
   await login(page);
@@ -79,7 +91,7 @@ test('bootstrap api shape for super admin', async ({ page }) => {
   const hrefs = await page.locator('.layui-side nav a').evaluateAll((anchors) => anchors
     .map((a) => a.getAttribute('href')).filter((href) => href && !/^javascript:/i.test(href)));
   const legacy = hrefs.map((href) => new URL(href, 'http://localhost').pathname);
-  expect(pathsOf(obj)).toEqual(legacy);
+  expect([...pathsOf(obj)].sort()).toEqual([...legacy].sort());
   expect(errors).toEqual([]);
 });
 
@@ -91,7 +103,7 @@ test('bootstrap api for restricted account', async () => {
     expect(obj.admin).toEqual({ name: LIMITED.name, type: 1 });
     expect(pathsOf(obj)).not.toContain('/adminPage/admin');
     expect(pathsOf(obj)).not.toContain('/adminPage/sso');
-    expect(pathsOf(obj)).toEqual(rootPaths.filter((p) => p !== '/adminPage/admin' && p !== '/adminPage/sso'));
+    expect([...pathsOf(obj)].sort()).toEqual(rootPaths.filter((p) => p !== '/adminPage/admin' && p !== '/adminPage/sso').sort());
     expect((await bootstrap(limited, '?showAdmin=true')).menu).toEqual(obj.menu);
   } finally {
     await limited.dispose();
@@ -419,6 +431,10 @@ async function setLang(page, lang) {
 const navLinks = (page) => page.locator('#adminShellApp nav a');
 const groupTitles = (page) => page.locator('#adminShellApp nav .ant-menu-submenu-title');
 const nodeName = (page) => page.locator('#adminShellApp header .shell-node-name');
+const openTitles = (page) => page.locator('#adminShellApp nav .ant-menu-submenu-title[aria-expanded="true"]');
+/** 每組裡連結的 href，依畫面順序 */
+const groupHrefs = (page) => page.locator('#adminShellApp nav li.ant-menu-submenu').evaluateAll((groups) => groups
+  .map((group) => [...group.querySelectorAll('a')].map((a) => a.getAttribute('href'))));
 const geoipArea = (page) => page.locator('[data-testid=shell-geoip]');
 const routeJson = (obj) => (route) => route.fulfill({ json: { success: true, obj } });
 const hrefsOf = (page) => navLinks(page).evaluateAll((anchors) => anchors.map((a) => a.getAttribute('href')));
@@ -426,12 +442,14 @@ const hrefsOf = (page) => navLinks(page).evaluateAll((anchors) => anchors.map((a
 test('menu comes from bootstrap', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => {
-    Object.assign(obj.menu.groups[0].items[0], { labelKey: 'menuStr.basic', path: '/adminPage/basic?x=1' });
+    Object.assign(obj.menu.home, { labelKey: 'menuStr.basic', path: '/adminPage/basic?x=1' });
+    obj.menu.groups[0].labelKey = 'menuStr.remoteTitle';
     obj.node.label = 'n1';
   });
   await openShell(page, '/adminPage/basic');
   await expect(navLinks(page).first()).toHaveText(messages['menuStr.basic']);
   await expect(navLinks(page).first()).toHaveAttribute('href', '/adminPage/basic?x=1');
+  await expect(groupTitles(page).first()).toHaveText(messages['menuStr.remoteTitle']);
   const hrefs = await hrefsOf(page);
   expect(hrefs.length).toBeGreaterThan(0);
   for (const href of hrefs) expect(href).toMatch(/^\/(?!\/)/);
@@ -595,7 +613,7 @@ test('shell dictionary independent of page dictionary', async ({ page }) => {
     await expect(page.locator('#app h1')).toBeVisible();
     expect(stub.calls.filter((c) => c.path === '/adminPage/i18n').length).toBeGreaterThanOrEqual(1);
     await expect(navLinks(page).filter({ hasText: messages['menuStr.basic'] })).toHaveCount(1);
-    const text = await page.locator('#adminShellApp').innerText();
+    const text = await page.locator('#adminShellApp').textContent();
     expect(text).not.toContain('shellStr.');
     expect(text).not.toContain('menuStr.');
     expect(errors).toEqual([]);
@@ -753,6 +771,105 @@ test('blank node label falls back', async ({ page }) => {
     await expect(nodeNote(page), what).toHaveAttribute('aria-label', aria);
   }
   expect(errors).toEqual([]);
+});
+
+test('menu groups follow v4 order', async ({ page, browser }) => {
+  const errors = await loginWide(page);
+  try {
+    await openShell(page, '/adminPage/monitor');
+    const first = navLinks(page).first();
+    await expect(first).toHaveAttribute('href', '/adminPage/monitor');
+    await expect(first).toHaveAttribute('aria-current', 'page');
+    expect(await first.evaluate((a) => a.closest('.ant-menu-sub, .ant-menu-submenu') === null)).toBe(true);
+    const homeRow = page.locator('#adminShellApp nav ul.ant-menu-root > li.ant-menu-item').first();
+    await expect(homeRow).toHaveCSS('background-color', 'rgb(230, 244, 255)');
+    await expect(groupTitles(page).filter({ hasText: messages['remoteStr.local'] })).toHaveCount(0);
+    expect(await groupHrefs(page)).toEqual(V4_GROUPS.map(([, keys]) => keys.map(pathOf)));
+
+    for (const lang of ['zh', 'zh_TW', 'en_US']) {
+      await setLang(page, lang);
+      const m = await dictionary(page);
+      await openShell(page, '/adminPage/monitor');
+      const labels = groupTitles(page).locator('.shell-group-label');
+      await expect(labels, lang).toHaveText([...V4_TITLES[lang], m['menuStr.remoteTitle']]);
+      const overflow = await labels.evaluateAll((spans) => spans.filter((span) => span.scrollWidth > span.clientWidth).map((span) => span.textContent));
+      expect(overflow, lang).toEqual([]);
+    }
+  } finally {
+    await setLang(page, 'zh');
+  }
+
+  const context = await newSessionAs(browser, LIMITED.name, LIMITED.pass);
+  try {
+    const limited = await context.newPage();
+    await limited.setViewportSize({ width: 1440, height: 900 });
+    await openShell(limited, '/adminPage/monitor');
+    const expected = V4_GROUPS.map(([key, keys]) => (key === 'system' ? ['remote', 'doc'] : keys).map(pathOf));
+    expect(await groupHrefs(limited)).toEqual(expected);
+  } finally {
+    await context.close();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('one group open at a time', async ({ page }) => {
+  const errors = await loginWide(page);
+  for (const [url, index] of [['/adminPage/operateLog', 2], ['/adminPage/cert', 1], ['/adminPage/monitor', 0]]) {
+    await openShell(page, url);
+    await expect(openTitles(page), url).toHaveCount(1);
+    await expect(groupTitles(page).nth(index), url).toHaveAttribute('aria-expanded', 'true');
+  }
+  await openShell(page, '/adminPage/operateLog');
+  const operateLog = navLinks(page).filter({ has: page.locator('[href="/adminPage/operateLog"]') }).or(page.locator('#adminShellApp nav a[href="/adminPage/operateLog"]'));
+  await expect(operateLog).toBeVisible();
+  await expect(operateLog).toHaveAttribute('aria-current', 'page');
+
+  await openShell(page, '/adminPage/basic');
+  const url = page.url();
+  const system = groupTitles(page).nth(3);
+  await system.click();
+  await expect(system).toHaveAttribute('aria-expanded', 'true');
+  await expect(groupTitles(page).nth(0)).toHaveAttribute('aria-expanded', 'false');
+  expect(page.url()).toBe(url);
+  await system.click();
+  await expect(system).toHaveAttribute('aria-expanded', 'true');
+  for (const key of ['Enter', 'Space']) {
+    await system.focus();
+    await page.keyboard.press(key);
+    await expect(system, key).toHaveAttribute('aria-expanded', 'true');
+  }
+  await expect(openTitles(page)).toHaveCount(1);
+
+  const toggle = shellHeader(page).getByRole('button', { name: messages['shellStr.toggleLeft'], exact: true });
+  await toggle.click();
+  await expect(page.locator('#adminShellApp nav')).toBeHidden();
+  await toggle.click();
+  await expect(openTitles(page)).toHaveCount(1);
+  await expect(groupTitles(page).nth(0)).toHaveAttribute('aria-expanded', 'true');
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openShell(page, '/adminPage/basic');
+  await shellHeader(page).getByRole('button', { name: messages['shellStr.toggleLeft'], exact: true }).click();
+  await expect(page.locator('.ant-drawer-open #shell-nav')).toBeVisible();
+  await expect(openTitles(page)).toHaveCount(1);
+  await expect(groupTitles(page).nth(0)).toHaveAttribute('aria-expanded', 'true');
+  expect(errors).toEqual([]);
+});
+
+test('upstream menu name', async ({ page }) => {
+  const errors = await loginWide(page);
+  try {
+    await setLang(page, 'zh_TW');
+    await openShell(page, '/adminPage/upstream');
+    const link = page.locator('#adminShellApp nav a[href="/adminPage/upstream"]');
+    await expect(link).toHaveText('upstream配置');
+    await expect(page.locator('#app h1')).toHaveText('upstream配置');
+    const title = page.locator('#adminShellApp nav li.ant-menu-item', { has: page.locator('a[href="/adminPage/upstream"]') }).locator('.ant-menu-title-content');
+    expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    await setLang(page, 'zh');
+  }
 });
 
 test('reverse proxy host still loads shell', async ({ page }) => {
@@ -1143,12 +1260,12 @@ test('shell accessible names and interactive elements', async ({ page }) => {
     await expect(left).toHaveAttribute('aria-controls', 'shell-nav');
     await expect(page.locator('#shell-nav')).toHaveCount(1);
 
-    // 群組標題不再有按鈕，標題自己要能用鍵盤展開與收合
-    const group = groupTitles(page).first();
-    await group.focus();
-    for (const [key, expanded] of [['Enter', 'false'], ['Space', 'true']]) {
+    // 群組標題不再有按鈕，標題自己要能用鍵盤展開；一次只展開一組
+    for (const [index, key] of [[3, 'Enter'], [0, 'Space']]) {
+      await groupTitles(page).nth(index).focus();
       await page.keyboard.press(key);
-      await expect(group, key).toHaveAttribute('aria-expanded', expanded);
+      await expect(groupTitles(page).nth(index), key).toHaveAttribute('aria-expanded', 'true');
+      await expect(openTitles(page), key).toHaveCount(1);
     }
 
     await page.setViewportSize({ width: 360, height: 700 });

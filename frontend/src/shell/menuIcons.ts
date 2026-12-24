@@ -14,7 +14,9 @@ export const MENU_ICONS: Record<string, Component> = {
   key: KeyOutlined, read: ReadOutlined,
 }
 
-const GROUP_ICONS: Record<string, Component> = { engine: CloudServerOutlined, 'set-fill': SettingOutlined }
+const GROUP_ICONS: Record<string, Component> = {
+  'set-fill': SettingOutlined, auz: SafetyCertificateOutlined, log: FileTextOutlined, engine: CloudServerOutlined,
+}
 
 function lookup(icons: Record<string, Component>, icon?: string | null): Component {
   const name = icon?.replace(/^layui-icon-/, '')

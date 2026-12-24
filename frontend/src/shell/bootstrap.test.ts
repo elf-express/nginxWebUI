@@ -14,12 +14,13 @@ vi.mock('./api', () => ({
 type ShellWindow = Window & { __adminShellBooted?: boolean; __spaBooted?: unknown }
 const shellWindow = window as ShellWindow
 const messages = { 'commonStr.mainNav': 'main navigation', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel' }
+const HOME = { key: 'monitor', labelKey: 'menuStr.monitor', path: '/adminPage/monitor', icon: 'layui-icon-chart-screen', target: null, activePaths: [] as string[] }
 const data: ShellData = {
   projectName: 'P', currentVersion: '1', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages,
-  admin: { name: 'A', type: 0 }, node: { kind: 'local', label: 'Visible local' }, update: null, menu: { groups: [] },
+  admin: { name: 'A', type: 0 }, node: { kind: 'local', label: 'Visible local' }, update: null, menu: { home: HOME, groups: [] },
 }
-const items = [{ key: 'basic', labelKey: 'menuStr.basic', path: '/adminPage/basic', icon: 'layui-icon-set', target: null, separatorAfter: false, activePaths: [] }]
-const boot = (): ShellBootstrap => ({ ...data, menu: { groups: [{ key: 'node', dynamic: 'nodeLabel', icon: 'layui-icon-engine', items }] } })
+const items = [{ key: 'basic', labelKey: 'menuStr.basic', path: '/adminPage/basic', icon: 'layui-icon-set', target: null, activePaths: [] }]
+const boot = (): ShellBootstrap => ({ ...data, menu: { home: HOME, groups: [{ key: 'config', labelKey: 'menuStr.groupConfig', icon: 'layui-icon-set-fill', items }] } })
 
 function page(options: { menu?: boolean; root?: boolean } = {}): void {
   const { menu = true, root = true } = options
@@ -192,11 +193,11 @@ describe('admin shell bootstrap', () => {
 
   it.each([
     ['no groups', []],
-    ['only empty groups', [{ key: 'node', dynamic: 'nodeLabel' as const, icon: '', items: [] }, { key: 'system', labelKey: 'x', icon: '', items: [] }]],
+    ['only empty groups', [{ key: 'config', labelKey: 'menuStr.groupConfig', icon: '', items: [] }, { key: 'system', labelKey: 'x', icon: '', items: [] }]],
   ])('rolls back when menu has no items: %s', async (_name, groups) => {
     page()
     const d = deps()
-    d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { groups } })
+    d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { home: HOME, groups } })
     await expect(startAdminShell(d)).resolves.toBe(false)
     expect(visible(legacyMenu())).toBe(true)
     expect(document.body.dataset.adminShell).toBeUndefined()
@@ -309,7 +310,7 @@ describe('resize after activation', () => {
     ['bootstrap rejects', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockRejectedValue(new Error('bootstrap')) }],
     ['stylesheet rejects', (d: ReturnType<typeof deps>) => { page(); d.loadStylesheet.mockRejectedValue(new Error('css')) }],
     ['legacy menu is missing', () => page({ menu: false })],
-    ['menu has no items', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { groups: [] } }) }],
+    ['menu has no items', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { home: HOME, groups: [] } }) }],
     ['login family', () => { page(); window.history.replaceState(null, '', '/adminPage/login/noServer') }],
   ])('no resize when the shell does not start: %s', async (_name, prepare) => {
     const d = deps()

@@ -81,9 +81,6 @@ public class ShellController extends BaseController {
 			update.put("url", newVersion.getUrl());
 		}
 
-		Map<String, Object> menu = new LinkedHashMap<>();
-		menu.put("groups", menuGroups(superAdmin));
-
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("projectName", projectName);
 		data.put("currentVersion", versionConfig.currentVersion);
@@ -94,7 +91,7 @@ public class ShellController extends BaseController {
 		data.put("node", node((String) ctx.session("localType"), ctx.session("remote") instanceof Remote r ? r : null,
 				m.get("remoteStr.local")));
 		data.put("update", update);
-		data.put("menu", menu);
+		data.put("menu", menu(superAdmin));
 		return data;
 	}
 
@@ -131,60 +128,65 @@ public class ShellController extends BaseController {
 		return messages;
 	}
 
-	/** 與 menu.html 逐項對齊；superAdmin=false 不含管理員與 SSO */
-	static List<Map<String, Object>> menuGroups(boolean superAdmin) {
-		List<Map<String, Object>> nodeItems = new ArrayList<>();
-		nodeItems.add(item("monitor", "/adminPage/monitor", "chart-screen", null, true));
-		nodeItems.add(item("basic", "/adminPage/basic", "set", null, false));
-		nodeItems.add(item("http", "/adminPage/http", "website", null, false));
-		nodeItems.add(item("server", "/adminPage/server", "transfer", null, false));
-		nodeItems.add(item("stream", "/adminPage/stream", "share", null, false));
-		nodeItems.add(item("upstream", "/adminPage/upstream", "cols", null, true));
-		nodeItems.add(item("conf", "/adminPage/conf", "ok-circle", null, false, "/adminPage/bak"));
-		nodeItems.add(item("template", "/adminPage/template", "template", null, false));
-		nodeItems.add(item("siteResource", "/adminPage/siteResource", "folder", null, false, "/adminPage/www",
-				"/adminPage/password"));
-		nodeItems.add(item("protectionCert", "/adminPage/protectionCert", "auz", null, false, "/adminPage/cert",
-				"/adminPage/denyAllow"));
-		nodeItems.add(item("crowdsecGuard", "/adminPage/crowdsecGuard", "vercode", null, false));
-		nodeItems.add(item("log", "/adminPage/log", "log", null, false, "/adminPage/log/tail"));
-		nodeItems.add(item("operateLog", "/adminPage/operateLog", "list", null, false));
-		nodeItems.add(item("export", "/adminPage/export", "export", null, false));
+	/** 首頁加四組，項目與 menu.html 相同；superAdmin=false 不含管理員與 SSO */
+	static Map<String, Object> menu(boolean superAdmin) {
+		List<Map<String, Object>> config = new ArrayList<>();
+		config.add(item("basic", "/adminPage/basic", "set", null));
+		config.add(item("http", "/adminPage/http", "website", null));
+		config.add(item("stream", "/adminPage/stream", "share", null));
+		config.add(item("upstream", "/adminPage/upstream", "cols", null));
+		config.add(item("server", "/adminPage/server", "transfer", null));
+		config.add(item("conf", "/adminPage/conf", "ok-circle", null, "/adminPage/bak"));
+		config.add(item("template", "/adminPage/template", "template", null));
 
-		List<Map<String, Object>> systemItems = new ArrayList<>();
-		systemItems.add(item("remote", "/adminPage/remote", "console", null, false));
+		List<Map<String, Object>> security = new ArrayList<>();
+		security.add(item("protectionCert", "/adminPage/protectionCert", "auz", null, "/adminPage/cert",
+				"/adminPage/denyAllow"));
+		security.add(item("crowdsecGuard", "/adminPage/crowdsecGuard", "vercode", null));
+		security.add(item("siteResource", "/adminPage/siteResource", "folder", null, "/adminPage/www",
+				"/adminPage/password"));
+
+		List<Map<String, Object>> observability = new ArrayList<>();
+		observability.add(item("log", "/adminPage/log", "log", null, "/adminPage/log/tail"));
+		observability.add(item("operateLog", "/adminPage/operateLog", "list", null));
+		observability.add(item("export", "/adminPage/export", "export", null));
+
+		List<Map<String, Object>> system = new ArrayList<>();
+		system.add(item("remote", "/adminPage/remote", "console", null));
 		if (superAdmin) {
-			systemItems.add(item("admin", "/adminPage/admin", "group", null, false));
-			systemItems.add(item("sso", "/adminPage/sso", "key", null, false));
+			system.add(item("admin", "/adminPage/admin", "group", null));
+			system.add(item("sso", "/adminPage/sso", "key", null));
 		}
-		Map<String, Object> doc = item("doc", "/doc/api.html", "read", "_blank", false);
-		systemItems.add(doc);
+		system.add(item("doc", "/doc/api.html", "read", "_blank"));
 
 		List<Map<String, Object>> groups = new ArrayList<>();
-		Map<String, Object> g1 = new LinkedHashMap<>();
-		g1.put("key", "node");
-		g1.put("dynamic", "nodeLabel");
-		g1.put("icon", "layui-icon-engine");
-		g1.put("items", nodeItems);
-		groups.add(g1);
-		Map<String, Object> g2 = new LinkedHashMap<>();
-		g2.put("key", "system");
-		g2.put("labelKey", "menuStr.remoteTitle");
-		g2.put("icon", "layui-icon-set-fill");
-		g2.put("items", systemItems);
-		groups.add(g2);
-		return groups;
+		groups.add(group("config", "menuStr.groupConfig", "set-fill", config));
+		groups.add(group("security", "menuStr.groupSecurity", "auz", security));
+		groups.add(group("observability", "menuStr.groupObservability", "log", observability));
+		groups.add(group("system", "menuStr.remoteTitle", "engine", system));
+
+		Map<String, Object> menu = new LinkedHashMap<>();
+		menu.put("home", item("monitor", "/adminPage/monitor", "chart-screen", null));
+		menu.put("groups", groups);
+		return menu;
 	}
 
-	private static Map<String, Object> item(String key, String path, String icon, String target, boolean separatorAfter,
-			String... activePaths) {
+	private static Map<String, Object> group(String key, String labelKey, String icon, List<Map<String, Object>> items) {
+		Map<String, Object> group = new LinkedHashMap<>();
+		group.put("key", key);
+		group.put("labelKey", labelKey);
+		group.put("icon", "layui-icon-" + icon);
+		group.put("items", items);
+		return group;
+	}
+
+	private static Map<String, Object> item(String key, String path, String icon, String target, String... activePaths) {
 		Map<String, Object> item = new LinkedHashMap<>();
 		item.put("key", key);
 		item.put("labelKey", "menuStr." + key);
 		item.put("path", path);
 		item.put("icon", "layui-icon-" + icon);
 		item.put("target", target);
-		item.put("separatorAfter", separatorAfter);
 		item.put("activePaths", List.of(activePaths));
 		return item;
 	}

@@ -10,16 +10,20 @@ export interface ShellMenuItem {
   path: string
   icon: string
   target: '_blank' | null
-  separatorAfter: boolean
   activePaths: string[]
 }
 
 export interface ShellMenuGroup {
   key: string
-  labelKey?: string
-  dynamic?: 'nodeLabel'
+  labelKey: string
   icon: string
   items: ShellMenuItem[]
+}
+
+/** 首頁在所有群組之上，群組依序為設定、安全與資源、觀測與資料、系統管理 */
+export interface ShellMenuData {
+  home: ShellMenuItem
+  groups: ShellMenuGroup[]
 }
 
 export interface ShellBootstrap {
@@ -31,7 +35,7 @@ export interface ShellBootstrap {
   admin: { name: string; type: AdminType }
   node: { kind: 'local' | 'remote'; label: string }
   update: { version: string; url: string } | null
-  menu: { groups: ShellMenuGroup[] }
+  menu: ShellMenuData
 }
 
 /** 同一個文件內多個入口同時啟動時共用一次請求 */

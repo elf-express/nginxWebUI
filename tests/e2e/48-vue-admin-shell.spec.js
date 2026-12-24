@@ -111,12 +111,12 @@ async function serverRenderedHrefs(page) {
   return page.locator('.layui-side nav a').evaluateAll((anchors) => anchors
     .map((a) => a.getAttribute('href'))
     .filter((href) => href && !/^javascript:/i.test(href))
-    .map((href) => { const url = new URL(href, location.href); return url.pathname + url.search; }));
+    .map((href) => { const url = new URL(href, location.href); return url.pathname + url.search; }).sort());
 }
 
 async function vueHrefs(page) {
   return page.locator('#adminShellApp nav a').evaluateAll((anchors) => anchors
-    .map((a) => { const url = new URL(a.getAttribute('href'), location.href); return url.pathname + url.search; }));
+    .map((a) => { const url = new URL(a.getAttribute('href'), location.href); return url.pathname + url.search; }).sort());
 }
 
 async function newSession(browser, baseURL, name, pass) {
@@ -191,11 +191,20 @@ test.describe('Vue 後台外框', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/adminPage/monitor');
     await shellReady(page);
+    // 新頁不延續 beforeEach 的清場：nginx 路徑未設定時舊頁會再彈引導，遮罩會擋住點群組標題
+    const guide = (await page.locator('#isInit').count()) > 0 && (await page.locator('#isInit').inputValue()) === 'false';
+    if (guide) await expect(page.locator('.layui-layer-page').first()).toBeVisible();
+    await closeLayers(page);
+    await expect(page.locator('.layui-layer-shade:visible')).toHaveCount(0);
+    test.info().annotations.push({ type: 'nginx-guide', description: guide ? 'shown' : 'not-needed' });
     const links = page.locator('#adminShellApp nav li.ant-menu-item a');
     const n = await links.count();
     expect(n).toBeGreaterThan(0);
     for (let i = 0; i < n; i++) {
       const link = links.nth(i);
+      // 收合群組的項目是 display:none，可存取名稱為空；所屬群組收合時才展開（首頁沒有父組）
+      const title = link.locator('xpath=ancestor::li[contains(concat(" ", normalize-space(@class), " "), " ant-menu-submenu ")][1]/div[contains(@class, "ant-menu-submenu-title")]');
+      if ((await title.count()) > 0 && (await title.getAttribute('aria-expanded')) === 'false') await title.click();
       const text = (await link.textContent()).trim();
       await expect(link).toHaveAccessibleName(text);
       await expect(link.locator('svg')).toHaveCount(0);

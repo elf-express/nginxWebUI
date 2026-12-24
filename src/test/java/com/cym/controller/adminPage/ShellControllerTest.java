@@ -1,7 +1,6 @@
 package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +77,7 @@ class ShellControllerTest {
 	private static List<Map<String, Object>> items(Map<String, Object> data) {
 		List<Map<String, Object>> items = new ArrayList<>();
 		Map<String, Object> menu = (Map<String, Object>) data.get("menu");
+		items.add((Map<String, Object>) menu.get("home"));
 		for (Map<String, Object> group : (List<Map<String, Object>>) menu.get("groups")) {
 			items.addAll((List<Map<String, Object>>) group.get("items"));
 		}
@@ -157,32 +157,54 @@ class ShellControllerTest {
 		}
 	}
 
-	@Test
+	/** v4 四組：key、labelKey、icon，以及超管的項目順序（Plan Task 7「產出」的表） */
+	private static final List<List<String>> V4_GROUPS = List.of(
+			List.of("config", "menuStr.groupConfig", "layui-icon-set-fill"),
+			List.of("security", "menuStr.groupSecurity", "layui-icon-auz"),
+			List.of("observability", "menuStr.groupObservability", "layui-icon-log"),
+			List.of("system", "menuStr.remoteTitle", "layui-icon-engine"));
+	private static final List<List<String>> V4_ITEMS = List.of(
+			List.of("basic", "http", "stream", "upstream", "server", "conf", "template"),
+			List.of("protectionCert", "crowdsecGuard", "siteResource"),
+			List.of("log", "operateLog", "export"),
+			List.of("remote", "admin", "sso", "doc"));
+
 	@SuppressWarnings("unchecked")
-	void groupsHaveKeyIconAndOneLabel() {
-		Map<String, Object> menu = (Map<String, Object>) controller.bootstrapData(ctx).get("menu");
-		List<Map<String, Object>> groups = (List<Map<String, Object>>) menu.get("groups");
-		assertEquals(2, groups.size());
-		Map<String, Object> first = groups.get(0);
-		assertEquals(List.of("key", "dynamic", "icon", "items"), new ArrayList<>(first.keySet()));
-		assertEquals("node", first.get("key"));
-		assertEquals("nodeLabel", first.get("dynamic"));
-		assertFalse(first.containsKey("labelKey"));
-		assertEquals("layui-icon-engine", first.get("icon"));
-		Map<String, Object> second = groups.get(1);
-		assertEquals(List.of("key", "labelKey", "icon", "items"), new ArrayList<>(second.keySet()));
-		assertEquals("system", second.get("key"));
-		assertEquals("menuStr.remoteTitle", second.get("labelKey"));
-		assertFalse(second.containsKey("dynamic"));
-		assertEquals("layui-icon-set-fill", second.get("icon"));
+	private static List<Map<String, Object>> groups(Map<String, Object> menu) {
+		return (List<Map<String, Object>>) menu.get("groups");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<String> itemKeys(Map<String, Object> group) {
+		List<String> keys = new ArrayList<>();
+		for (Map<String, Object> item : (List<Map<String, Object>>) group.get("items")) {
+			keys.add((String) item.get("key"));
+		}
+		return keys;
 	}
 
 	@Test
-	void itemsHaveSevenFieldsAndRelativePaths() {
+	@SuppressWarnings("unchecked")
+	void menuHasHomeAndFourGroups() {
+		Map<String, Object> menu = (Map<String, Object>) controller.bootstrapData(ctx).get("menu");
+
+		assertEquals(List.of("home", "groups"), new ArrayList<>(menu.keySet()));
+		assertEquals("monitor", ((Map<String, Object>) menu.get("home")).get("key"));
+		List<Map<String, Object>> groups = groups(menu);
+		assertEquals(V4_GROUPS.size(), groups.size());
+		for (int i = 0; i < groups.size(); i++) {
+			Map<String, Object> group = groups.get(i);
+			assertEquals(List.of("key", "labelKey", "icon", "items"), new ArrayList<>(group.keySet()), "#" + i);
+			assertEquals(V4_GROUPS.get(i), List.of(group.get("key"), group.get("labelKey"), group.get("icon")), "#" + i);
+		}
+	}
+
+	@Test
+	void itemsHaveSixFieldsAndRelativePaths() {
 		List<Map<String, Object>> items = items(controller.bootstrapData(ctx));
 		assertEquals(18, items.size());
 		for (Map<String, Object> item : items) {
-			assertEquals(List.of("key", "labelKey", "path", "icon", "target", "separatorAfter", "activePaths"),
+			assertEquals(List.of("key", "labelKey", "path", "icon", "target", "activePaths"),
 					new ArrayList<>(item.keySet()), "" + item);
 			String path = (String) item.get("path");
 			assertTrue(path.startsWith("/") && !path.startsWith("//"), path);
@@ -192,8 +214,6 @@ class ShellControllerTest {
 			} else {
 				assertNull(item.get("target"), path);
 			}
-			assertEquals("monitor".equals(item.get("key")) || "upstream".equals(item.get("key")),
-					item.get("separatorAfter"), path);
 		}
 		Map<String, Object> byKey = new java.util.HashMap<>();
 		items.forEach(i -> byKey.put((String) i.get("key"), i.get("activePaths")));
@@ -214,34 +234,44 @@ class ShellControllerTest {
 		}
 		model.put("menuStr", menuStr);
 		String html = TemplateRenderer.render("adminPage/menu.html", model);
+		Map<Object, Map<String, Object>> byPath = new java.util.HashMap<>();
+		items(controller.bootstrapData(ctx)).forEach(i -> byPath.put(i.get("path"), i));
 
 		Matcher dd = Pattern.compile(
-				"<dd([^>]*)>\\s*<a href=\"([^\"]*)\"([^>]*)><i class=\"layui-icon (layui-icon-[a-z-]+)\"></i>([^<]*)</a>")
+				"<dd[^>]*>\\s*<a href=\"([^\"]*)\"([^>]*)><i class=\"layui-icon (layui-icon-[a-z-]+)\"></i>([^<]*)</a>")
 				.matcher(html);
-		List<Map<String, Object>> expected = items(controller.bootstrapData(ctx));
-		int index = 0;
+		int count = 0;
 		while (dd.find()) {
-			Map<String, Object> item = expected.get(index++);
-			String where = "#" + index + " " + item.get("key");
-			assertEquals(item.get("path"), dd.group(2).substring("//h:1".length()), where);
-			assertEquals(item.get("target"), dd.group(3).contains("target=\"_blank\"") ? "_blank" : null, where);
-			assertEquals(item.get("icon"), dd.group(4), where);
-			assertEquals(item.get("labelKey"), dd.group(5), where);
-			assertEquals(item.get("separatorAfter"), dd.group(1).contains("border-bottom"), where);
+			count++;
+			String path = dd.group(1).substring("//h:1".length());
+			Map<String, Object> item = byPath.get(path);
+			assertTrue(item != null, path);
+			assertEquals(item.get("target"), dd.group(2).contains("target=\"_blank\"") ? "_blank" : null, path);
+			assertEquals(item.get("icon"), dd.group(3), path);
+			assertEquals(item.get("labelKey"), dd.group(4), path);
 		}
-		assertEquals(expected.size(), index);
+		assertEquals(18, count);
+		assertEquals(18, byPath.size());
+	}
+
+	@Test
+	void groupsFollowV4Order() {
+		List<Map<String, Object>> groups = groups(ShellController.menu(true));
+
+		List<List<String>> actual = new ArrayList<>();
+		groups.forEach(g -> actual.add(itemKeys(g)));
+		assertEquals(V4_ITEMS, actual);
 	}
 
 	@Test
 	void restrictedMenuOmitsAdminAndSso() {
-		List<Map<String, Object>> expected = ShellController.menuGroups(true);
-		for (Map<String, Object> group : expected) {
-			@SuppressWarnings("unchecked")
-			List<Map<String, Object>> groupItems = new ArrayList<>((List<Map<String, Object>>) group.get("items"));
-			groupItems.removeIf(i -> "admin".equals(i.get("key")) || "sso".equals(i.get("key")));
-			group.put("items", groupItems);
-		}
-		assertEquals(expected, ShellController.menuGroups(false));
+		List<Map<String, Object>> full = groups(ShellController.menu(true));
+		Map<String, Object> restricted = ShellController.menu(false);
+
+		assertEquals(ShellController.menu(true).get("home"), restricted.get("home"));
+		List<Map<String, Object>> groups = groups(restricted);
+		assertEquals(full.subList(0, 3), groups.subList(0, 3));
+		assertEquals(List.of("remote", "doc"), itemKeys(groups.get(3)));
 	}
 
 	@Test
