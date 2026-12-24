@@ -169,40 +169,83 @@ async function observe(page, legacy, row, { dialogOpened }) {
   row.domain = await page.locator('#domain').inputValue().catch((e) => `讀取失敗：${e.message}`);
 }
 
+/**
+ * 一則測試的資源收尾。run(cleanup) 用 cleanup(label, fn) 登記收尾；不論 run 成功或失敗，都照相反順序逐項執行，
+ * 單項失敗仍跑其餘各項。收尾結果寫成證據檔 <file>；run 失敗時丟出原錯（附上收尾失敗），否則有收尾失敗才丟錯。
+ */
+async function withCleanup(file, run) {
+  const tasks = [];
+  let failure = null;
+  try {
+    await run((label, fn) => tasks.push({ label, fn }));
+  } catch (e) {
+    failure = e;
+  }
+  const results = [];
+  for (const { label, fn } of tasks.reverse()) {
+    try {
+      await fn();
+      results.push({ label, result: 'ok' });
+    } catch (e) {
+      results.push({ label, result: 'failed', error: String(e && e.message ? e.message : e).split('\n')[0] });
+    }
+  }
+  fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(EVIDENCE_DIR, file), JSON.stringify(results, null, 2));
+  const failedCleanups = results.filter((r) => r.result !== 'ok').map((r) => `${r.label}: ${r.error}`);
+  if (failure) {
+    if (failedCleanups.length && failure instanceof Error) failure.message += `\ncleanup failed:\n${failedCleanups.join('\n')}`;
+    throw failure;
+  }
+  if (failedCleanups.length) throw new Error(`cleanup failed:\n${failedCleanups.join('\n')}`);
+}
+
+/** 刪自己建的憑證，再核對每一筆的 cert/detail 都已沒有資料 */
+async function deleteCerts(root, ids) {
+  if (!ids.length) return;
+  const result = await (await apiPost(root, '/adminPage/cert/del', { form: { id: ids.join(',') } })).json();
+  expect(result.success, `cert/del ${JSON.stringify(result)}`).toBe(true);
+  for (const id of ids) {
+    const detail = await (await root.get('/adminPage/cert/detail', { params: { id } })).json();
+    expect(detail.obj ?? null, `cert ${id} still exists`).toBeNull();
+  }
+}
+
+/** 刪自己建的帳號，再核對帳號清單裡已沒有這個名稱 */
+async function deleteAdmins(root, ids, name) {
+  if (ids.length) {
+    const result = await (await apiPost(root, '/adminPage/admin/del', { form: { id: ids.join(',') } })).json();
+    expect(result.success, `admin/del ${JSON.stringify(result)}`).toBe(true);
+  }
+  expect(await adminIdByName(root, name), `admin ${name} still exists`).toBeNull();
+}
+
 test.describe('legacy cert ids are escaped', () => {
-  const TOKEN_ROOT = {
-    name: `e725-i4-${randomBytes(4).toString('hex')}`,
-    pass: `E725-${randomBytes(12).toString('hex')}`,
-    type: '0',
-  };
   const DOMAIN = { attr: 'i4-attr.example.com', js: 'i4-js.example.com' };
   const HOSTILE = { attr: `f">${X}`, js: "f');window.__x=1;('" };
-  const adminIds = [];
-  const certIds = [];
-  let root, tokenApi;
 
-  test.beforeAll(async () => {
-    root = await loginAs(TEST_ADMIN, TEST_PASS);
+  /**
+   * 每則自己的資源：超管 context、API 帳號與一筆明帶 pem、key 的憑證（經 /api/cert/addOver）。
+   * 結束時（含失敗）由 withCleanup 刪憑證、刪帳號並核對都已不存在，再釋放 context。
+   */
+  async function setupI4(cleanup, domain) {
+    const root = await loginAs(TEST_ADMIN, TEST_PASS);
     expect(root).not.toBeNull();
-    ({ api: tokenApi } = await createApiAdmin(root, adminIds, TOKEN_ROOT));
-  });
-
-  test.afterAll(async () => {
-    try {
-      if (certIds.length) await apiPost(root, '/adminPage/cert/del', { form: { id: certIds.join(',') } });
-      if (adminIds.length) await apiPost(root, '/adminPage/admin/del', { form: { id: adminIds.join(',') } });
-    } finally {
-      for (const api of [tokenApi, root]) await api?.dispose();
-    }
-  });
-
-  /** 經 /api/cert/addOver 建一筆明帶 pem、key 的憑證 */
-  async function addI4Cert(domain) {
+    cleanup('dispose root', () => root.dispose());
+    const account = {
+      name: `e725-i4-${randomBytes(4).toString('hex')}`,
+      pass: `E725-${randomBytes(12).toString('hex')}`,
+      type: '0',
+    };
+    const adminIds = [];
+    cleanup('delete api admin', () => deleteAdmins(root, adminIds, account.name));
+    const { api: tokenApi } = await createApiAdmin(root, adminIds, account);
+    cleanup('dispose token api', () => tokenApi.dispose());
     const added = await (await tokenApi.post('/api/cert/addOver', {
       form: { type: '0', dnsType: 'ali', domain, pem: '/h/i4.pem', key: '/h/i4.key' },
     })).json();
     expect(added.success, JSON.stringify(added)).toBe(true);
-    certIds.push(added.obj.id);
+    cleanup('delete cert', () => deleteCerts(root, [added.obj.id]));
     return added.obj.id;
   }
 
@@ -214,47 +257,51 @@ test.describe('legacy cert ids are escaped', () => {
 
   test('hostile cert id stays inside the value attribute on both legacy pages', async ({ page }) => {
     test.setTimeout(180000);
-    const id = await addI4Cert(DOMAIN.attr);
-    await login(page);
-    await withRawFields('cert', [{ id, fields: { id: HOSTILE.attr } }], async () => {
-      await expectPremise(page, HOSTILE.attr, DOMAIN.attr);
-      await runRounds('i4-attr-pages.json', Object.values(LEGACY).map((legacy) => ({
-        info: { scenario: 'I4-1', page: legacy.name },
-        run: async (row, defer) => {
-          collectPageErrors(page, row, defer);
-          await openLegacy(page, legacy, 'i4-attr');
-          await observe(page, legacy, row, { dialogOpened: null });
-          const checkbox = page.locator('tbody tr', { hasText: DOMAIN.attr }).locator(legacy.checkbox);
-          row.checkboxValue = await checkbox.getAttribute('value', { timeout: 5000 }).catch((e) => `讀取失敗：${e.message}`);
-          await expect(checkbox).toHaveValue(HOSTILE.attr);
-          await expectInert(page);
-        },
-      })));
+    await withCleanup('i4-attr-cleanup.json', async (cleanup) => {
+      const id = await setupI4(cleanup, DOMAIN.attr);
+      await login(page);
+      await withRawFields('cert', [{ id, fields: { id: HOSTILE.attr } }], async () => {
+        await expectPremise(page, HOSTILE.attr, DOMAIN.attr);
+        await runRounds('i4-attr-pages.json', Object.values(LEGACY).map((legacy) => ({
+          info: { scenario: 'I4-1', page: legacy.name },
+          run: async (row, defer) => {
+            collectPageErrors(page, row, defer);
+            await openLegacy(page, legacy, 'i4-attr');
+            await observe(page, legacy, row, { dialogOpened: null });
+            const checkbox = page.locator('tbody tr', { hasText: DOMAIN.attr }).locator(legacy.checkbox);
+            row.checkboxValue = await checkbox.getAttribute('value', { timeout: 5000 }).catch((e) => `讀取失敗：${e.message}`);
+            await expect(checkbox).toHaveValue(HOSTILE.attr);
+            await expectInert(page);
+          },
+        })));
+      });
     });
   });
 
   test('hostile cert id stays inside the onclick string on both legacy pages', async ({ page }) => {
     test.setTimeout(180000);
-    const id = await addI4Cert(DOMAIN.js);
-    await login(page);
-    await withRawFields('cert', [{ id, fields: { id: HOSTILE.js } }], async () => {
-      await expectPremise(page, HOSTILE.js, DOMAIN.js);
-      await runRounds('i4-js-pages.json', Object.values(LEGACY).map((legacy) => ({
-        info: { scenario: 'I4-2', page: legacy.name },
-        run: async (row, defer) => {
-          collectPageErrors(page, row, defer);
-          await openLegacy(page, legacy, 'i4-js');
-          const edit = page.locator('tbody tr', { hasText: DOMAIN.js }).locator('button[onclick*="edit("]');
-          await edit.click({ timeout: 5000 });
-          const dialogOpened = await page.locator(legacy.dialog).waitFor({ state: 'visible', timeout: 5000 })
-            .then(() => true, () => false);
-          await observe(page, legacy, row, { dialogOpened });
-          await expect(page.locator(legacy.dialog)).toBeVisible({ timeout: 5000 });
-          await expect(page.locator(legacy.hidId)).toHaveValue(HOSTILE.js);
-          await expect(page.locator('#domain')).toHaveValue(DOMAIN.js);
-          await expectInert(page);
-        },
-      })));
+    await withCleanup('i4-js-cleanup.json', async (cleanup) => {
+      const id = await setupI4(cleanup, DOMAIN.js);
+      await login(page);
+      await withRawFields('cert', [{ id, fields: { id: HOSTILE.js } }], async () => {
+        await expectPremise(page, HOSTILE.js, DOMAIN.js);
+        await runRounds('i4-js-pages.json', Object.values(LEGACY).map((legacy) => ({
+          info: { scenario: 'I4-2', page: legacy.name },
+          run: async (row, defer) => {
+            collectPageErrors(page, row, defer);
+            await openLegacy(page, legacy, 'i4-js');
+            const edit = page.locator('tbody tr', { hasText: DOMAIN.js }).locator('button[onclick*="edit("]');
+            await edit.click({ timeout: 5000 });
+            const dialogOpened = await page.locator(legacy.dialog).waitFor({ state: 'visible', timeout: 5000 })
+              .then(() => true, () => false);
+            await observe(page, legacy, row, { dialogOpened });
+            expect(dialogOpened, `${legacy.dialog} visible`).toBe(true);
+            await expect(page.locator(legacy.hidId)).toHaveValue(HOSTILE.js);
+            await expect(page.locator('#domain')).toHaveValue(DOMAIN.js);
+            await expectInert(page);
+          },
+        })));
+      });
     });
   });
 });
