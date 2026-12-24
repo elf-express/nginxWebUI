@@ -23,7 +23,7 @@ const SUPER = `e746-super-${SUFFIX}`;
 let root, limited, limitedToken, superToken, messages;
 const adminIds = [];
 const contexts = [];
-let stem, serverNames, files;
+let stem, serverNames, files, existingIds, ownIds, certsBefore, cleanups;
 
 // ───────────── 共用準備 ─────────────
 
@@ -73,7 +73,20 @@ async function tokenOf({ name, pass }) {
   }
 }
 
-/** 本案例會用到的 server 名稱；afterEach 依完整名稱找出 id 再刪 */
+/** 做完每一步清理，某一步失敗不影響後面的；最後才報第一個錯誤。測試本身的錯誤由 Playwright 先報，不會被蓋掉 */
+async function runAll(steps) {
+  const errors = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length) throw errors[0];
+}
+
+/** 本案例會用到的 server 名稱；afterEach 只刪本案例新增的 id */
 function serverName(label) {
   const name = `${stem}-${label}.test`;
   serverNames.push(name);
@@ -81,6 +94,7 @@ function serverName(label) {
 }
 
 const pageData = async (api, keywords) => ok(await api.get(`${SERVER}/pageData`, { params: { curr: 1, limit: 100, keywords } }));
+// 搜尋是模糊比對，一律再比完整名稱
 const rowsOf = async name => (await pageData(root, name)).records.filter(row => row.serverName === name);
 const detail = async id => ok(await root.get(`${SERVER}/detail`, { params: { id } }));
 
@@ -97,6 +111,7 @@ async function createServer(label, options) {
   const name = serverName(label);
   await ok(await post(root, `${SERVER}/addOver`, serverForm(name, options)));
   const rows = await rowsOf(name);
+  rows.filter(({ id }) => !existingIds.has(id)).forEach(({ id }) => ownIds.add(id));
   expect(rows).toHaveLength(1);
   const { locationList } = await detail(rows[0].id);
   return { id: rows[0].id, name, locations: Object.fromEntries(locationList.map(({ path: p, id }) => [p, id])) };
@@ -130,26 +145,35 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  try {
-    for (const id of adminIds) await post(root, '/adminPage/admin/del', { id });
-  } finally {
-    for (const api of contexts) await api.dispose();
-    await root?.dispose();
-  }
+  await runAll([
+    ...adminIds.map(id => async () => ok(await post(root, '/adminPage/admin/del', { id }))),
+    ...contexts.map(api => () => api.dispose()),
+    () => root?.dispose(),
+  ]);
 });
 
-test.beforeEach(() => {
+test.beforeEach(async () => {
   stem = `e746-${randomBytes(4).toString('hex')}`;
   serverNames = [];
   files = [];
+  cleanups = [];
+  ownIds = new Set();
+  existingIds = new Set((await pageData(root, stem)).records.map(({ id }) => id));
+  certsBefore = certFiles();
 });
 
 test.afterEach(async () => {
-  for (const name of serverNames) {
-    for (const { id } of await rowsOf(name)) await post(root, `${SERVER}/del`, { id });
-  }
-  for (const file of files) fs.rmSync(file, { recursive: true, force: true });
-  for (const name of certFiles()) if (name.startsWith(stem)) fs.rmSync(path.join(CERT_DIR, name), { force: true });
+  await runAll([
+    ...cleanups,
+    // 匯入或中途失敗時還沒記到 id：依完整名稱補查，扣掉本案例開始前就有的
+    ...serverNames.map(name => async () => {
+      for (const { id } of await rowsOf(name)) if (!existingIds.has(id)) ownIds.add(id);
+    }),
+    async () => runAll([...ownIds].map(id => async () => ok(await post(root, `${SERVER}/del`, { id })))),
+    ...files.map(file => () => fs.rmSync(file, { recursive: true, force: true })),
+    ...certFiles().filter(name => name.startsWith(stem) && !certsBefore.includes(name))
+      .map(name => () => fs.rmSync(path.join(CERT_DIR, name), { force: true })),
+  ]);
 });
 
 // ───────────── 寫入與檔案樹限超管 ─────────────
@@ -351,38 +375,34 @@ test('remote page data flag is the role of the node account', async () => {
   // 同一個 IP、port 只能登記一次；已經有就不是這裡建的，不去動它
   expect((await remoteRows()).some(isSelf), '127.0.0.1 已被登記成節點').toBe(false);
   const name = serverName('remote');
-  let groupId, nodeId;
-  try {
-    // 以本服務自己當節點，用超管帳號登記（同 45-remote-group-isolation 的 addNode）
-    await ok(await post(root, '/adminPage/remote/addGroupOver', { name: `${stem}-group`, parentId: '' }));
-    groupId = (await remoteRows()).find(row => row.type === 1 && row.descr === `${stem}-group`).id;
-    await root.get('/adminPage/login/getRemoteCode');
-    await ok(await post(root, '/adminPage/remote/addOver', {
-      protocol: 'http', ip: '127.0.0.1', port: String(TEST_PORT), descr: `${stem}-node`, parentId: groupId,
-      name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
-    }));
-    nodeId = (await remoteRows()).find(row => row.descr === `${stem}-node`).id;
-    const viewer = await sessionOf(await createAccount(`e746-remote-${stem.slice(5)}`, '1', groupId));
+  // 以本服務自己當節點，用超管帳號登記（同 45-remote-group-isolation 的 addNode）
+  await ok(await post(root, '/adminPage/remote/addGroupOver', { name: `${stem}-group`, parentId: '' }));
+  const groupId = (await remoteRows()).find(row => row.type === 1 && row.descr === `${stem}-group`).id;
+  cleanups.unshift(async () => ok(await post(root, '/adminPage/remote/delGroup', { id: groupId })));
+  await root.get('/adminPage/login/getRemoteCode');
+  await ok(await post(root, '/adminPage/remote/addOver', {
+    protocol: 'http', ip: '127.0.0.1', port: String(TEST_PORT), descr: `${stem}-node`, parentId: groupId,
+    name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
+  }));
+  const nodeId = (await remoteRows()).find(row => row.descr === `${stem}-node`).id;
+  cleanups.unshift(async () => ok(await post(root, '/adminPage/remote/del', { id: nodeId })));
+  const viewer = await sessionOf(await createAccount(`e746-remote-${stem.slice(5)}`, '1', groupId));
 
-    await ok(await post(viewer, '/adminPage/remote/change', { id: nodeId }));
-    expect(await ok(await post(viewer, '/adminPage/login/getLocalType'))).toBe(`${stem}-node`);
+  await ok(await post(viewer, '/adminPage/remote/change', { id: nodeId }));
+  expect(await ok(await post(viewer, '/adminPage/login/getLocalType'))).toBe(`${stem}-node`);
 
-    const node = (await pageData(viewer, name)).superAdmin;
-    const local = (await ok(await viewer.get('/adminPage/export/pageData'))).superAdmin;
-    // 交給 E-631：畫面要兩個旗標都是 true 才可寫
-    await test.info().attach('e746-remote-flags.json', {
-      body: JSON.stringify({ 'server/pageData.superAdmin': node, 'export/pageData.superAdmin': local }),
-      contentType: 'application/json',
-    });
-    expect(node).toBe(true);
-    expect(local).toBe(false);
+  const node = (await pageData(viewer, name)).superAdmin;
+  const local = (await ok(await viewer.get('/adminPage/export/pageData'))).superAdmin;
+  // 交給 E-631：畫面要兩個旗標都是 true 才可寫
+  await test.info().attach('e746-remote-flags.json', {
+    body: JSON.stringify({ 'server/pageData.superAdmin': node, 'export/pageData.superAdmin': local }),
+    contentType: 'application/json',
+  });
+  expect(node).toBe(true);
+  expect(local).toBe(false);
 
-    await expectNotPermission(await post(viewer, `${SERVER}/addOver`, serverForm(name)));
-    expect(await rowsOf(name)).toEqual([]);
-  } finally {
-    if (nodeId) await post(root, '/adminPage/remote/del', { id: nodeId });
-    if (groupId) await post(root, '/adminPage/remote/delGroup', { id: groupId });
-  }
+  await expectNotPermission(await post(viewer, `${SERVER}/addOver`, serverForm(name)));
+  expect(await rowsOf(name)).toEqual([]);
 });
 
 // ───────────── 刪除連同參數 ─────────────
