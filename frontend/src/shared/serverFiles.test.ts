@@ -36,7 +36,7 @@ it('listServerFiles throws ApiError with the backend msg', async () => {
 })
 
 it('listServerFiles throws ApiError when the body is not an array', async () => {
-  for (const body of [{ success: false }, {}, null]) {
+  for (const body of [{ success: false }, { success: false, msg: 123 }, {}, null]) {
     vi.mocked(postRaw).mockResolvedValueOnce(body)
     const error = await failure()
     expect(error, JSON.stringify(body)).toBeInstanceOf(ApiError)
