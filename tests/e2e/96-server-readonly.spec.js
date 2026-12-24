@@ -414,3 +414,32 @@ test('deleting a server removes its params', async () => {
   await ok(await superToken.post('/api/server/delete', { form: { id: other.id } }));
   expect(await counts(other)).toEqual([0, 0, 0]);
 });
+
+// ───────────── 不存在的 id ─────────────
+
+test('missing ids return not exist', async () => {
+  // 表裡要有資料，setOrder 才會走到比較順序那段
+  const target = await createServer('target', { locations: [{ path: '/' }] });
+  const snapshot = async () => {
+    const { count, records } = await pageData(root, '');
+    return { count, records };
+  };
+  const before = await snapshot();
+  const expectFailure = async (response, msg) => {
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toMatchObject({ success: false, msg });
+  };
+  const notExist = messages['serverStr.notExist'];
+
+  await expectFailure(await root.get(`${SERVER}/detail`, { params: { id: MISSING } }), notExist);
+  for (const [endpoint, form] of [
+    ['getDescr', {}], ['getLocationDescr', {}], ['setEnable', { enable: 'true' }],
+    ['editDescr', { descr: 'x' }], ['setLocationDescr', { descr: 'x' }], ['setOrder', { count: '1' }],
+  ]) {
+    await expectFailure(await post(root, `${SERVER}/${endpoint}`, { id: MISSING, ...form }), notExist);
+  }
+  await expectFailure(await post(root, `${SERVER}/setOrder`, { id: target.id }), `count${messages['apiStr.notFill']}`);
+  await ok(await post(root, `${SERVER}/del`, { id: MISSING }));
+
+  expect(await snapshot()).toEqual(before);
+});

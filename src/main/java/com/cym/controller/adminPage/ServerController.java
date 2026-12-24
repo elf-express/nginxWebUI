@@ -373,6 +373,9 @@ public class ServerController extends BaseController {
 
 	@Mapping("setEnable")
 	public JsonResult setEnable(Server server) {
+		if (sqlHelper.findById(server.getId(), Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		// E-530：只更新 enable；請求夾帶的其他欄位（proxyType、proxyUpstreamId…）一律忽略，避免繞過 addOver 的檢查
 		Server update = new Server();
 		update.setId(server.getId());
@@ -384,6 +387,9 @@ public class ServerController extends BaseController {
 	@Mapping("detail")
 	public JsonResult detail(String id) {
 		Server server = sqlHelper.findById(id, Server.class);
+		if (server == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 
 		ServerExt serverExt = new ServerExt();
 		serverExt.setServer(server);
@@ -512,6 +518,9 @@ public class ServerController extends BaseController {
 		if (!ServerInputValidator.isValidServerDescr(normalized)) {
 			return renderError(m.get("serverStr.invalidField") + " descr");
 		}
+		if (sqlHelper.findById(id, Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		Server server = new Server();
 		server.setId(id);
 		server.setDescr(normalized);
@@ -522,6 +531,12 @@ public class ServerController extends BaseController {
 
 	@Mapping("setOrder")
 	public JsonResult setOrder(String id, Integer count) {
+		if (count == null) {
+			return renderError("count" + m.get("apiStr.notFill"));
+		}
+		if (sqlHelper.findById(id, Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		serverService.setSeq(id, count);
 		return renderSuccess();
 	}
@@ -529,12 +544,18 @@ public class ServerController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Server server = sqlHelper.findById(id, Server.class);
+		if (server == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		return renderSuccess(server.getDescr());
 	}
 
 	@Mapping("getLocationDescr")
 	public JsonResult getLocationDescr(String id) {
 		Location location = sqlHelper.findById(id, Location.class);
+		if (location == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		return renderSuccess(location.getDescr());
 	}
 
@@ -543,6 +564,9 @@ public class ServerController extends BaseController {
 		String normalized = UpstreamInputValidator.normalizeDescr(descr);
 		if (!ServerInputValidator.isValidServerDescr(normalized)) {
 			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
+		if (sqlHelper.findById(id, Location.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
 		}
 		Location location = new Location();
 		location.setId(id);
