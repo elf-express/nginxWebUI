@@ -47,23 +47,113 @@ test.describe('黑白名單 Tag 編輯器', () => {
   test('透過 API 新增後列表顯示名稱和 IP 數量', async ({ page, baseURL }) => {
     await login(page);
 
-    // 先透過 API 新增一筆
-    const addResp = await csrfPost(page, baseURL + '/adminPage/denyAllow/addOver', {
-      form: { id: '', name: 'TestList', ip: '192.168.1.1\n10.0.0.1\n172.16.0.0/12' }
-    });
-    const addData = await addResp.json();
-    expect(addData.success).toBe(true);
+    // 收尾只清這一則自己新增的 TestList（E-721）：新增前讀 pageData 的黑、白名單當快照，新增後確認舊 id
+    // 都留在原來那一份、只多一筆而且內容相符才記下 id；finally 重讀，照處置表決定刪、不刪或報錯
+    const readLists = async () => {
+      let data;
+      try {
+        const response = await page.request.get(baseURL + '/adminPage/protectionCert/pageData');
+        if (!response.ok()) return { why: `HTTP ${response.status()}` };
+        data = await response.json();
+      } catch (error) {
+        return { why: `重讀失敗：${error.message}` };
+      }
+      if (!data || data.success !== true || !data.obj) return { why: '回應不成功' };
+      const lists = { blackList: data.obj.blackList, whiteList: data.obj.whiteList };
+      for (const [key, rows] of Object.entries(lists)) {
+        if (!Array.isArray(rows)) return { why: `${key} 不是陣列` };
+        const seen = new Set();
+        for (const row of rows) {
+          const id = row && row.id;
+          // id 要是非空字串、不含空白或逗號（刪除請求只送一個 id）、同份不重複
+          if (typeof id !== 'string' || id === '' || /[\s,]/.test(id) || seen.has(id)) return { why: `${key} 的 id 無效：${JSON.stringify(id)}` };
+          seen.add(id);
+        }
+      }
+      return { lists };
+    };
+    const idsOf = (rows) => rows.map((row) => row.id);
+    // 舊 id 都要留在原來那一份
+    const oldIntact = (snap, lists) => ['blackList', 'whiteList'].every((key) => idsOf(snap[key]).every((id) => idsOf(lists[key]).includes(id)));
+    const total = (lists) => lists.blackList.length + lists.whiteList.length;
+    // 候選按列算、兩份合起來：同一個新 id 兩份都有算 2 筆
+    const candidatesOf = (snap, lists) => {
+      const known = new Set([...idsOf(snap.blackList), ...idsOf(snap.whiteList)]);
+      return ['blackList', 'whiteList'].flatMap((key) => lists[key].filter((row) => !known.has(row.id)).map((row) => ({ ...row, list: key })));
+    };
+    const ours = (row) => row.list === 'blackList' && row.name === 'TestList';
+    const sameIds = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
+    const asSnapshot = (snap, lists) => ['blackList', 'whiteList'].every((key) => sameIds(idsOf(snap[key]), idsOf(lists[key])));
 
-    // 進入合併頁面檢查
-    const messages = await openDeny(page);
+    const before = await readLists();
+    if (!before.lists) throw new Error(`新增前的名單無效：${before.why}`);
+    const snapshot = before.lists;
+    const shared = idsOf(snapshot.blackList).filter((id) => idsOf(snapshot.whiteList).includes(id));
+    if (shared.length) throw new Error(`新增前黑、白名單有相同的 id：${shared.join('、')}`);
+    expect([...snapshot.blackList, ...snapshot.whiteList].filter((row) => row.name === 'TestList'), '新增前不能已有 TestList').toEqual([]);
+    let confirmedId = null;
+    let failure;
+    try {
+      // 先透過 API 新增一筆
+      const addResp = await csrfPost(page, baseURL + '/adminPage/denyAllow/addOver', {
+        form: { id: '', name: 'TestList', ip: '192.168.1.1\n10.0.0.1\n172.16.0.0/12' }
+      });
+      const addData = await addResp.json();
+      expect(addData.success).toBe(true);
 
-    const row = listRow(page, 'TestList');
-    await expect(row).toHaveCount(1);
-    // 「IP 數量」那一欄應顯示 3
-    const heads = (await activePane(page).locator('thead th').allTextContents()).map((text) => text.trim());
-    const column = heads.indexOf(messages['denyAllowStr.ipCount']);
-    expect(column).toBeGreaterThan(0);
-    await expect(row.locator('td').nth(column)).toHaveText('3');
+      // 確認：兩份都有效、舊 id 都在原來那一份、總列數恰為快照加 1、候選恰好 1 筆且內容符合
+      const added = await readLists();
+      expect(added.why, '新增後的名單要有效').toBeUndefined();
+      expect(oldIntact(snapshot, added.lists), '新增後舊的 id 都要留在原來那一份').toBe(true);
+      expect(total(added.lists)).toBe(total(snapshot) + 1);
+      const fresh = candidatesOf(snapshot, added.lists);
+      expect(fresh).toHaveLength(1);
+      expect(ours(fresh[0]), `新增的那一筆要是這一則建的：${JSON.stringify(fresh[0])}`).toBe(true);
+      confirmedId = fresh[0].id;
+
+      // 進入合併頁面檢查
+      const messages = await openDeny(page);
+
+      const row = listRow(page, 'TestList');
+      await expect(row).toHaveCount(1);
+      // 「IP 數量」那一欄應顯示 3
+      const heads = (await activePane(page).locator('thead th').allTextContents()).map((text) => text.trim());
+      const column = heads.indexOf(messages['denyAllowStr.ipCount']);
+      expect(column).toBeGreaterThan(0);
+      await expect(row.locator('td').nth(column)).toHaveText('3');
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      // 收尾報錯時帶上原本的錯誤，看得出原本壞在哪
+      const fail = (row, detail) => {
+        throw new Error(`收尾：第 ${row} 列，${detail}`, failure ? { cause: failure } : undefined);
+      };
+      const now = await readLists();
+      if (!now.lists) fail(1, `重讀的名單無效（${now.why}），不刪`);
+      const left = candidatesOf(snapshot, now.lists);
+      let target = null;
+      let row;
+      if (confirmedId !== null) {
+        // 已確認只看 id，不管它現在在哪一份名單
+        if (left.length === 0) fail(3, '已確認、候選 0 筆，不當作已清理');
+        if (left.length > 1) fail(4, `已確認，候選多於 1 筆（${left.map((r) => `${r.list}:${r.id}`).join('、')}），不刪`);
+        if (left[0].id !== confirmedId) fail(4, `已確認，id 與記下的不同（記下 ${confirmedId}，候選 ${left[0].id}），不刪`);
+        [target, row] = [confirmedId, 2];
+      } else if (left.length === 0) {
+        // 第 5 列：新增沒有成立，不刪、不另外報錯，保留原本的失敗
+      } else if (left.length === 1 && oldIntact(snapshot, now.lists) && total(now.lists) === total(snapshot) + 1 && ours(left[0])) {
+        [target, row] = [left[0].id, 6];
+      } else {
+        fail(7, `未確認，候選 ${left.length} 筆或舊 id 不在原來那份或內容不符，不刪`);
+      }
+      if (target !== null) {
+        await csrfPost(page, baseURL + '/adminPage/denyAllow/del', { form: { id: target } }).catch(() => {});
+        const done = await readLists();
+        if (!done.lists) fail(row, `刪除 ${target} 後重讀的名單無效（${done.why}）`);
+        if (!asSnapshot(snapshot, done.lists)) fail(row, `刪除 ${target} 後與快照不同`);
+      }
+    }
   });
 
   test('新增對話框有 Tag 編輯器（非 textarea）', async ({ page }) => {
