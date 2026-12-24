@@ -261,7 +261,9 @@ public class AppFilter implements Filter {
 	/**
 	 * E-554：只給超管的寫入／下載端點（{@link #normalizedPath} 之後的小寫路徑）。
 	 * 判斷的帳號依序是 session 帳號 → 沒有 session 時 creditKey 的帳號 → /api/* 的 token 帳號。
-	 * 後續 Plan 只往這裡加路徑。
+	 * 後續 Plan 只往這裡加路徑。E-647：四頁（upstream、stream、basic、template）與 /api/upstream、
+	 * /api/basic、/api/param 的寫入共 29 條；upstreamStatus、upstreamOver 的 controller 檢查保留，
+	 * 收進清單是為了在轉發前擋下。
 	 */
 	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
 			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
@@ -271,7 +273,17 @@ public class AppFilter implements Filter {
 			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
 			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
 			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
-			"/api/cert/gettxtvalue", "/api/cert/download");
+			"/api/cert/gettxtvalue", "/api/cert/download", "/adminpage/upstream/addover",
+			"/adminpage/upstream/saveblock", "/adminpage/upstream/del", "/adminpage/upstream/setmonitor",
+			"/adminpage/upstream/setorder", "/adminpage/upstream/editdescr", "/adminpage/upstream/upstreamstatus",
+			"/adminpage/upstream/upstreamover", "/adminpage/stream/addover", "/adminpage/stream/saveblock",
+			"/adminpage/stream/addtemplate", "/adminpage/stream/del", "/adminpage/stream/setorder",
+			"/adminpage/stream/addgiudeover", "/adminpage/basic/addover", "/adminpage/basic/setorder",
+			"/adminpage/basic/del", "/adminpage/basic/setmoduleenable", "/adminpage/template/addover",
+			"/adminpage/template/del", "/api/upstream/insertorupdate", "/api/upstream/delete",
+			"/api/upstream/insertorupdateserver", "/api/basic/insertorupdatebasic", "/api/basic/delbasic",
+			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
+			"/api/param/del");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
