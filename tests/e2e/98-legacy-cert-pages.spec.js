@@ -10,7 +10,7 @@ const { randomBytes } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { test, expect, request } = require('@playwright/test');
 const {
-  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, apiPost, loginAs, adminIdByName,
+  BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, adminIdByName,
 } = require('./helpers');
 
 const X = '<img src=x onerror=window.__x=1>';
@@ -302,6 +302,270 @@ test.describe('legacy cert ids are escaped', () => {
           },
         })));
       });
+    });
+  });
+});
+
+test.describe('legacy cert edit with empty pem or key', () => {
+  /** 五筆憑證，都是 type=0、dnsType=ali；丁經後台的 cert/addOver，其餘經 /api/cert/addOver */
+  const B2 = {
+    none: { label: '甲', domain: 'b2-none.example.com', form: {} },
+    pem: { label: '乙', domain: 'b2-pem.example.com', form: { pem: '/h/a.pem' } },
+    key: { label: '丙', domain: 'b2-key.example.com', form: { key: '/h/a.key' } },
+    blank: { label: '丁', domain: 'b2-blank.example.com', form: { pem: '', key: '' }, viaAdmin: true },
+    full: { label: '戊', domain: 'b2-full.example.com', form: { pem: '/h/a.pem', key: '/h/a.key' } },
+  };
+  /** 各筆缺值的欄位與預期的檔名值 */
+  const MISSING = { none: ['pem', 'key'], pem: ['key'], key: ['pem'] };
+  const NAMES = {
+    none: { pemPath: '', keyPath: '' },
+    pem: { pemPath: 'a.pem', keyPath: '' },
+    key: { pemPath: '', keyPath: 'a.key' },
+    blank: { pemPath: '', keyPath: '' },
+    full: { pemPath: 'a.pem', keyPath: 'a.key' },
+  };
+
+  /**
+   * 每則自己的資源：超管 context、API 帳號與五筆憑證。結束時（含失敗）由 withCleanup 刪憑證、刪帳號並核對都已不存在，再釋放 context。
+   * 回傳五筆的 { label, id, domain }。
+   */
+  async function seedB2(cleanup, page) {
+    const root = await loginAs(TEST_ADMIN, TEST_PASS);
+    expect(root).not.toBeNull();
+    cleanup('dispose root', () => root.dispose());
+    const account = {
+      name: `e725-b2-${randomBytes(4).toString('hex')}`,
+      pass: `E725-${randomBytes(12).toString('hex')}`,
+      type: '0',
+    };
+    const adminIds = [];
+    cleanup('delete api admin', () => deleteAdmins(root, adminIds, account.name));
+    const { api: tokenApi } = await createApiAdmin(root, adminIds, account);
+    cleanup('dispose token api', () => tokenApi.dispose());
+    await login(page);
+    const certIds = [];
+    cleanup('delete certs', () => deleteCerts(root, certIds));
+    const certs = {};
+    for (const [name, def] of Object.entries(B2)) {
+      const form = { type: '0', dnsType: 'ali', domain: def.domain, ...def.form };
+      const response = def.viaAdmin
+        ? await csrfPost(page, '/adminPage/cert/addOver', { form })
+        : await tokenApi.post('/api/cert/addOver', { form });
+      const added = await response.json();
+      expect(added.success, `${def.label} ${JSON.stringify(added)}`).toBe(true);
+      certIds.push(added.obj.id);
+      certs[name] = { label: def.label, id: added.obj.id, domain: def.domain };
+    }
+    return certs;
+  }
+
+  /** cert/detail 原始回應裡 pem、key 各自的形式：absent（obj 沒有這個鍵）、null、blank（空字串）或 value，連同原值 */
+  async function detailForm(page, id) {
+    const body = await (await page.request.get('/adminPage/cert/detail', { params: { id } })).json();
+    expect(body.obj, `cert/detail for ${id}`).toBeTruthy();
+    const formOf = (k) => {
+      if (!Object.prototype.hasOwnProperty.call(body.obj, k)) return { form: 'absent' };
+      const value = body.obj[k];
+      if (value === null) return { form: 'null', value };
+      if (value === '') return { form: 'blank', value };
+      return { form: 'value', value };
+    };
+    return { pem: formOf('pem'), key: formOf('key') };
+  }
+
+  /** 攔這一筆的 cert/detail，取真的回應後只把 forms 列的鍵改成指定形式，其餘原樣回給頁面；回傳解除攔截的函式 */
+  async function replayDetail(page, id, forms) {
+    const pattern = '**/adminPage/cert/detail*';
+    const handler = async (route) => {
+      if (new URL(route.request().url()).searchParams.get('id') !== id) {
+        await route.fallback();
+        return;
+      }
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const [k, form] of Object.entries(forms)) {
+        if (form === 'absent') delete json.obj[k];
+        else if (form === 'null') json.obj[k] = null;
+        else if (form === 'blank') json.obj[k] = '';
+      }
+      await route.fulfill({ response, json });
+    };
+    await page.route(pattern, handler);
+    return () => page.unroute(pattern, handler);
+  }
+
+  /** 按這一列的編輯，等對話框一次（上限 5 秒），把看到的值記進 obs */
+  async function openEdit(page, legacy, cert, obs) {
+    await page.locator('tbody tr', { hasText: cert.domain }).locator('button[onclick*="edit("]').click({ timeout: 5000 });
+    obs.dialogOpened = await page.locator(legacy.dialog).waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true, () => false);
+    const read = (selector, fn) => page.locator(selector).evaluate(fn).catch((e) => `讀取失敗：${e.message}`);
+    obs.hidId = await read(legacy.hidId, (el) => el.value);
+    obs.domain = await read('#domain', (el) => el.value);
+    obs.pemPath = await read('#pemPath', (el) => el.textContent);
+    obs.keyPath = await read('#keyPath', (el) => el.textContent);
+    return obs;
+  }
+
+  /** 打開了這一筆，檔名值正確；#type1 在 type=0 時是隱藏的，只比 textContent、不看看不看得見 */
+  async function expectOpened(page, legacy, cert, { pemPath, keyPath }, dialogOpened) {
+    expect(dialogOpened, `${legacy.dialog} visible`).toBe(true);
+    await expect(page.locator(legacy.hidId)).toHaveValue(cert.id);
+    await expect(page.locator('#domain')).toHaveValue(cert.domain);
+    await expect(page.locator('#pemPath')).toHaveJSProperty('textContent', pemPath);
+    await expect(page.locator('#keyPath')).toHaveJSProperty('textContent', keyPath);
+  }
+
+  /** 送給頁面的形式：實際回應的形式，再套上重播改的鍵 */
+  function sentForms(actual, forms = {}) {
+    return { pem: forms.pem ?? actual.pem.form, key: forms.key ?? actual.key.form };
+  }
+
+  /** 一頁的一輪：重新載入頁面、（重播時先攔回應）按這一列的編輯、打開了這一筆、檔名值正確、沒有執行標記 */
+  function editRound(page, { scenario, legacy, cert, actual, forms }) {
+    const replay = forms !== undefined;
+    const sent = sentForms(actual, forms);
+    const info = { scenario, page: legacy.name, cert: cert.label, source: replay ? '重播' : '實際', sentForms: sent };
+    if (replay && sent.pem === actual.pem.form && sent.key === actual.key.form) info.note = '與實際相同';
+    return {
+      info,
+      run: async (row, defer) => {
+        collectPageErrors(page, row, defer);
+        if (replay) defer(await replayDetail(page, cert.id, forms));
+        await openLegacy(page, legacy, 'b2-');
+        const obs = await openEdit(page, legacy, cert, row);
+        await expectOpened(page, legacy, cert, NAMES[cert.key], obs.dialogOpened);
+        await expectInert(page);
+      },
+    };
+  }
+
+  /** 實際回應一輪，缺值的欄位重播成 absent、null 各一輪 */
+  function threeRounds(page, scenario, legacy, cert, actual) {
+    const missing = (form) => Object.fromEntries(MISSING[cert.key].map((k) => [k, form]));
+    return [
+      editRound(page, { scenario, legacy, cert, actual }),
+      editRound(page, { scenario, legacy, cert, actual, forms: missing('absent') }),
+      editRound(page, { scenario, legacy, cert, actual, forms: missing('null') }),
+    ];
+  }
+
+  /** 建五筆、讀實際回應，交給 run；收尾結果寫 <file> */
+  async function withB2(file, page, run) {
+    await withCleanup(file, async (cleanup) => {
+      const certs = await seedB2(cleanup, page);
+      for (const [key, cert] of Object.entries(certs)) cert.key = key;
+      const actual = {};
+      for (const [key, cert] of Object.entries(certs)) actual[key] = await detailForm(page, cert.id);
+      await run(certs, actual);
+    });
+  }
+
+  test('cert detail forms are recorded for the five certs', async ({ page }) => {
+    await withB2('b2-detail-forms-cleanup.json', page, async (certs, actual) => {
+      const records = Object.entries(certs).map(([key, cert]) => ({ cert: cert.label, domain: cert.domain, id: cert.id, ...actual[key] }));
+      fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+      fs.writeFileSync(path.join(EVIDENCE_DIR, 'b2-detail-forms.json'), JSON.stringify(records, null, 2));
+      const empty = ['absent', 'null'];
+      expect(empty, '甲 pem').toContain(actual.none.pem.form);
+      expect(empty, '甲 key').toContain(actual.none.key.form);
+      expect(actual.pem.pem.value, '乙 pem').toBe('/h/a.pem');
+      expect(empty, '乙 key').toContain(actual.pem.key.form);
+      expect(empty, '丙 pem').toContain(actual.key.pem.form);
+      expect(actual.key.key.value, '丙 key').toBe('/h/a.key');
+      expect(actual.full.pem.value, '戊 pem').toBe('/h/a.pem');
+      expect(actual.full.key.value, '戊 key').toBe('/h/a.key');
+    });
+  });
+
+  test('legacy protection cert tab opens a cert without pem and key', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-1-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-1.json', threeRounds(page, 'B2-1', LEGACY.protection, certs.none, actual.none));
+    });
+  });
+
+  test('legacy cert page opens a cert without pem and key', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-2-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-2.json', threeRounds(page, 'B2-2', LEGACY.cert, certs.none, actual.none));
+    });
+  });
+
+  test('both legacy pages open a cert that lacks only key', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-3-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-3.json', Object.values(LEGACY)
+        .flatMap((legacy) => threeRounds(page, 'B2-3', legacy, certs.pem, actual.pem)));
+    });
+  });
+
+  test('both legacy pages open a cert that lacks only pem', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-4-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-4.json', Object.values(LEGACY)
+        .flatMap((legacy) => threeRounds(page, 'B2-4', legacy, certs.key, actual.key)));
+    });
+  });
+
+  test('both legacy pages open a cert with blank pem and key', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-5-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-5.json', Object.values(LEGACY).map((legacy) => editRound(page, {
+        scenario: 'B2-5', legacy, cert: certs.blank, actual: actual.blank, forms: { pem: 'blank', key: 'blank' },
+      })));
+    });
+  });
+
+  test('both legacy pages open the blank-params cert as the server returns it', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-5-actual-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-5-actual.json', Object.values(LEGACY).map((legacy) => editRound(page, {
+        scenario: 'B2-5 實際', legacy, cert: certs.blank, actual: actual.blank,
+      })));
+    });
+  });
+
+  test('both legacy pages open a cert with pem and key', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-6-cleanup.json', page, async (certs, actual) => {
+      await runRounds('b2-6.json', Object.values(LEGACY).map((legacy) => editRound(page, {
+        scenario: 'B2-6', legacy, cert: certs.full, actual: actual.full,
+      })));
+    });
+  });
+
+  test('no file name is left over after opening a full cert', async ({ page }) => {
+    test.setTimeout(180000);
+    await withB2('b2-leftover-cleanup.json', page, async (certs, actual) => {
+      const rounds = [];
+      for (const legacy of Object.values(LEGACY)) {
+        for (const key of ['none', 'pem', 'key']) {
+          for (const form of ['absent', 'null']) {
+            const cert = certs[key];
+            const forms = Object.fromEntries(MISSING[key].map((k) => [k, form]));
+            rounds.push({
+              info: {
+                scenario: '檢查重點 1', page: legacy.name, first: certs.full.label, cert: cert.label,
+                source: '重播', sentForms: sentForms(actual[key], forms),
+              },
+              run: async (row, defer) => {
+                collectPageErrors(page, row, defer);
+                defer(await replayDetail(page, cert.id, forms));
+                await openLegacy(page, legacy, 'b2-');
+                row.full = await openEdit(page, legacy, certs.full, {});
+                await expectOpened(page, legacy, certs.full, NAMES.full, row.full.dialogOpened);
+                await page.evaluate(() => window.layer.closeAll());
+                await expect(page.locator(legacy.dialog)).toBeHidden({ timeout: 5000 });
+                row.next = await openEdit(page, legacy, cert, {});
+                await expectOpened(page, legacy, cert, NAMES[key], row.next.dialogOpened);
+                await expectInert(page);
+              },
+            });
+          }
+        }
+      }
+      await runRounds('b2-leftover.json', rounds);
     });
   });
 });
