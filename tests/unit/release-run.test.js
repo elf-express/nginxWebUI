@@ -257,7 +257,7 @@ function useAction(world, event, step, w, ws, label, record, number) {
   }
   if (action === 'actions/upload-artifact') {
     const dir = path.join(ws, path.dirname(w.path));
-    const pattern = new RegExp('^' + path.basename(w.path).replace(/[.]/g, '\\.').replace(/\*/g, '.*') + '$');
+    const pattern = new RegExp('^' + path.basename(w.path).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
     const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => pattern.test(f)) : [];
     if (!files.length && w['if-no-files-found'] === 'error') return false;
     if (world.artifacts[w.name] && w.overwrite !== 'true') return false;

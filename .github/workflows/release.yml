@@ -111,7 +111,7 @@ jobs:
             exit 1
           fi
           if [ -z "$latest" ]; then
-            echo "::error::commit $SHA has no ci check from GitHub Actions. Release only a commit whose ci ran on dev or hotfix/**. $next"
+            echo "::error::commit $SHA has no ci check from GitHub Actions. Release only a commit with a successful GitHub Actions ci check. $next"
             exit 1
           fi
           IFS=$'\t' read -r _ status conclusion url <<< "$latest"
