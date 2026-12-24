@@ -417,6 +417,7 @@ test.describe('legacy cert edit with empty pem or key', () => {
   /**
    * 先等 handler 處理完已命中的請求（上限 5 秒；沒有命中就等到逾時，不先記），再把紀錄寫進這一列：
    * 命中且 fulfill 剛好一次才記 sentForms（實際回給頁面的形式），否則記 null；
+   * 同樣只在剛好一次時，這輪取到的實際回應形式與回給頁面的形式相同才加註「與實際相同」；
    * 再斷言命中一次、fulfill 一次、沒有錯誤、回給頁面的形式等於要重播的形式。
    */
   async function expectReplayed(target, record, intended) {
@@ -426,6 +427,8 @@ test.describe('legacy cert edit with empty pem or key', () => {
     target.replay = JSON.parse(JSON.stringify(record));
     const once = record.hits === 1 && record.fulfilled === 1 && record.errors.length === 0;
     target.sentForms = once ? record.servedForms[0] : null;
+    const real = once ? record.realForms[0] : null;
+    if (real && real.pem === target.sentForms.pem && real.key === target.sentForms.key) target.note = '與實際相同';
     expect(record.errors, 'replay errors').toEqual([]);
     expect(record.hits, 'replay hits').toBe(1);
     expect(record.fulfilled, 'replay fulfilled').toBe(1);
@@ -466,7 +469,6 @@ test.describe('legacy cert edit with empty pem or key', () => {
     const info = { scenario, page: legacy.name, cert: cert.label, source: replay ? '重播' : '實際' };
     if (replay) info.intendedForms = sent;
     else info.sentForms = sent;
-    if (replay && sent.pem === actual.pem.form && sent.key === actual.key.form) info.note = '與實際相同';
     return {
       info,
       run: async (row, defer) => {
