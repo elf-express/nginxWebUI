@@ -365,3 +365,71 @@ it('read only keeps search preview and test port', async () => {
   await page.get('[data-action="search"]').trigger('click')
   expect(fetchPage).toHaveBeenLastCalledWith({ curr: 1, limit: 10 }, 'abc')
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+// 搜尋失敗後按重新載入，節點與本機角色都停在未回應。
+async function failThenReload(page: Page) {
+  const node = deferred<ReturnType<typeof data>>()
+  const local = deferred<boolean>()
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 500)).mockReturnValueOnce(node.promise)
+  vi.mocked(fetchLocalSuperAdmin).mockReturnValueOnce(local.promise)
+  await page.get('[data-action="search"]').trigger('click')
+  await flushPromises()
+  expect(page.text()).toContain('spaStr.loadFailed')
+  await page.get('.ant-alert button').trigger('click')
+  await flushPromises()
+  return { node: () => node.resolve(data(described)), local: (superAdmin: boolean) => local.resolve(superAdmin) }
+}
+
+async function showWritable() {
+  vi.mocked(fetchPage).mockResolvedValue(data(described))
+  const page = await show()
+  expectWritable(page)
+  return page
+}
+
+function expectNoWriteControls(page: Page) {
+  // 節點未回時沒有唯讀提示，改以工具列與舊資料列確認畫面已畫出來。
+  expect(page.findAll('.spa-toolbar [data-action="test-port"]')).toHaveLength(1)
+  expect(page.findAll('tbody tr[data-row-key]')).toHaveLength(2)
+  expect(Object.entries(controlCounts(page)).filter(([, count]) => count > 0)).toEqual([])
+  expect(switchesDisabled(page)).toEqual([true, true])
+}
+
+it('hides write controls while a reload after a failure is pending', async () => {
+  const page = await showWritable()
+  await failThenReload(page)
+  expect(fetchLocalSuperAdmin).toHaveBeenCalledTimes(2)
+  expectNoWriteControls(page)
+})
+
+it.each(['node', 'local'] as const)('stays read only after a reload when only the %s role has answered', async first => {
+  const page = await showWritable()
+  const { node, local } = await failThenReload(page)
+  const answers = first === 'node' ? [node, () => local(true)] : [() => local(true), node]
+  answers[0]()
+  await flushPromises()
+  expectNoWriteControls(page)
+  answers[1]()
+  await flushPromises()
+  expectWritable(page)
+})
+
+it.each([[true, false], [false, true]])('ignores a late local role of %s after a newer reload answered %s', async (late, newest) => {
+  const page = await showWritable()
+  const old = await failThenReload(page)
+  const current = await failThenReload(page)
+  const expectNewest = newest ? expectWritable : expectReadOnly
+  current.node()
+  current.local(newest)
+  await flushPromises()
+  expectNewest(page)
+  old.local(late)
+  await flushPromises()
+  expectNewest(page)
+})

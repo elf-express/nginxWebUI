@@ -137,12 +137,18 @@ function checkPorts() {
   }))
 }
 
+let latestRole = 0
 async function loadLocalRole() {
+  const request = ++latestRole
   // 失敗當唯讀，不影響列表。
-  localSuperAdmin.value = await fetchLocalSuperAdmin().catch(() => false)
+  const superAdmin = await fetchLocalSuperAdmin().catch(() => false)
+  if (request === latestRole) localSuperAdmin.value = superAdmin
 }
 
 function load() {
+  // 重載期間角色未知，先回到唯讀。
+  nodeSuperAdmin.value = undefined
+  localSuperAdmin.value = false
   void loadLocalRole()
   void list.reload()
 }
