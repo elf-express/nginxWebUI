@@ -75,7 +75,12 @@ public class ServerService {
 		return sqlHelper.findListByQuery(new ConditionAndWrapper().eq("serverId", serverId), Location.class);
 	}
 
+	/** 整段是一個交易：任何一步丟例外就全部復原，例外原樣往外丟 */
 	public void addOver(Server server, String serverParamJson, List<Location> locations) {
+		sqlHelper.runInTx(() -> saveHttp(server, serverParamJson, locations));
+	}
+
+	private void saveHttp(Server server, String serverParamJson, List<Location> locations) {
 
 //		if (server.getDef() != null && server.getDef() == 1) {
 //			clearDef();
@@ -192,7 +197,12 @@ public class ServerService {
 		return upstream == null || upstream.getProxyType() == null || upstream.getProxyType() != 1;
 	}
 
+	/** 整段是一個交易：任何一步丟例外就全部復原，例外原樣往外丟 */
 	public void addOverTcp(Server server, String serverParamJson) {
+		sqlHelper.runInTx(() -> saveTcp(server, serverParamJson));
+	}
+
+	private void saveTcp(Server server, String serverParamJson) {
 		if (server.getServerName() != null) {
 			server.setServerName(ConfValueUtils.normalizeServerName(server.getServerName()));
 		}
@@ -307,10 +317,13 @@ public class ServerService {
 		// 翻转一下,便于插入顺序和生成时一样
 		Collections.reverse(parsed);
 
-		for (ParsedServer item : parsed) {
-			item.server.setSeq(SnowFlakeUtils.getId());
-			addOver(item.server, "", item.locations);
-		}
+		// 全部寫入或一個都不寫；讀檔與判讀留在交易外
+		sqlHelper.runInTx(() -> {
+			for (ParsedServer item : parsed) {
+				item.server.setSeq(SnowFlakeUtils.getId());
+				addOver(item.server, "", item.locations);
+			}
+		});
 		return new ImportResult(parsed.size(), duplicate, invalid, unusedListens);
 	}
 
