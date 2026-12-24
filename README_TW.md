@@ -519,7 +519,7 @@ PostgreSQL schema 由 SqlHelper（自製 ORM）**CodeFirst 自動 ALTER TABLE** 
 
 - [`CLAUDE.md`](./CLAUDE.md) — 完整開發環境設置、技術棧、目錄結構、SqlHelper 速查、Solon DI 註解規範、release 流程
 - [`docs/superpowers/plans/`](./docs/superpowers/plans/) — 所有 design 文件 + 實作報告
-- [`tests/e2e/`](./tests/e2e/) — Playwright E2E 測試（64 個 spec）
+- [`tests/e2e/`](./tests/e2e/) — Playwright E2E 測試（118 個 spec）
 
 ```bash
 # 開發環境
