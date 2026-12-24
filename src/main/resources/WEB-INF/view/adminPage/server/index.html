@@ -121,23 +121,31 @@
 					<a><cite>${menuStr.server}</cite></a>
 				</span>
 
-				<form action="${ctx}/adminPage/server" id="searchForm" method="post">
+				<#-- 節點旗標；缺欄或不是布林都當唯讀。true 時控制項先放在 template，由 index.js 確認本機角色後才放回 -->
+				<#assign canWrite = superAdmin?? && superAdmin?is_boolean && superAdmin>
+				<form action="${ctx}/adminPage/server" id="searchForm" method="post" data-write-state="<#if canWrite>pending<#else>readonly</#if>">
 					<div class="layui-form">
+						<#if canWrite><template data-write>
 						<div class="layui-inline">
 							<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" onclick="add()"><i class="layui-icon layui-icon-add-circle-fine" aria-hidden="true"></i> ${serverStr.add}</button>
 						</div>
+						</template></#if>
 
+						<#if canWrite><template data-write>
 						<div class="layui-inline">
 							<button type="button" class="layui-btn layui-btn-sm layui-input-inline" onclick="openImport()"><i class="layui-icon layui-icon-upload" aria-hidden="true"></i> ${serverStr.importServer}</button>
 						</div>
+						</template></#if>
 
 						<div class="layui-inline">
 							<button type="button" class="layui-btn layui-btn-sm layui-btn-normal" onclick="testPort()">${serverStr.testPort}</button>
 						</div>
 
+						<#if canWrite><template data-write>
 						<div class="layui-inline">
 							<button type="button" class="layui-btn layui-btn-danger layui-btn-sm" onclick="delMany()"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.delAll}</button>
 						</div>
+						</template></#if>
 
 						<div class="layui-inline">
 							<input type="text" name="keywords" class="layui-input layui-input-sm" value="${(keywords!'')?html}" onkeydown="if(event.keyCode==13)return false;">
@@ -154,9 +162,11 @@
 					<table class="layui-table layui-form" lay-size="sm">
 						<thead>
 							<tr>
+								<#if canWrite><template data-write>
 								<th style="width: 20px;">
 									<input type="checkbox" id="checkAll" lay-filter="checkAll" lay-skin="primary">
 								</th>
+								</template></#if>
 								<th>${serverStr.transpondType}</th>
 								<th>${serverStr.listen}</th>
 								<th>${serverStr.serverName}</th>
@@ -171,9 +181,11 @@
 						<tbody>
 							<#list page.records as ext>
 							<tr>
+								<#if canWrite><template data-write>
 								<td>
 									<input type="checkbox" name="ids" title="" lay-skin="primary" value="${ext.server.id}">
 								</td>
+								</template></#if>
 								<td>
 									<#if ext.server.proxyType==0>http/https</#if>
 									<#if ext.server.proxyType==1>TCP</#if>
@@ -210,7 +222,7 @@
 
 								<td>
 									<div style="max-height: 300px;overflow: hidden;" id="${ext.server.id}_str">
-									${ext.locationStr}
+									<#if canWrite><template data-location>${ext.locationStr}</template><#else>${ext.locationStr?replace("<button[^>]*class='descrBtn'[^>]*>\\Q" + commonStr.descr + "\\E</button>", "", "r")?replace("<button[^>]*class='descrBtn'[^>]*>(.*?)</button>", "$1", "rs")}</#if>
 									</div>
 
 									<#if ext.overflow>
@@ -219,12 +231,15 @@
 								</td>
 
 								<td>
-									<input type="checkbox" name="enable" lay-filter="enable" value="${ext.server.id}" lay-text="ON|OFF" lay-skin="switch"${(ext.server.enable)?string('checked','')}>
+									<input type="checkbox" name="enable" lay-filter="enable" value="${ext.server.id}" lay-text="ON|OFF" lay-skin="switch"${(ext.server.enable)?string('checked','')} disabled>
 								</td>
 
 								<td style="max-width: 150px;">
+									<#if ext.server.descr?has_content><span data-readonly>${ext.server.descr?html?replace("&lt;br&gt;", "<br>")?replace("&amp;nbsp;", "&nbsp;")}</span></#if>
+									<#if canWrite><template data-write>
 									<#if ext.server.descr !=null && ext.server.descr !=""> <button type="button" class="link-button" onclick="editDescr('${ext.server.id}')">${ext.server.descr}</button> </#if>
 									<#if ext.server.descr== null || ext.server.descr==""> <button type="button" class="link-button" onclick="editDescr('${ext.server.id}')">${commonStr.edit}</button> </#if>
+									</template></#if>
 								</td>
 
 
@@ -233,25 +248,35 @@
 										<button type="button" class="layui-btn layui-btn-sm layui-btn-normal " onclick="preview('${ext.server.id}','server')"><i class="layui-icon layui-icon-eye" aria-hidden="true"></i> ${commonStr.preview}</button>
 									</div>
 
+									<#if canWrite><template data-write>
 									<div class="layui-inline">
 										<button type="button" class="layui-btn layui-btn-sm " onclick="edit('${ext.server.id}', false)"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
 									</div>
+									</template></#if>
 
+									<#if canWrite><template data-write>
 									<div class="layui-inline">
 										<button type="button" class="layui-btn layui-btn-sm " onclick="clone('${ext.server.id}')"><i class="layui-icon layui-icon-file-b" aria-hidden="true"></i> ${commonStr.clone}</button>
 									</div>
+									</template></#if>
 
+									<#if canWrite><template data-write>
 									<div class="layui-inline">
 										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm " onclick="del('${ext.server.id}')"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
 									</div>
+									</template></#if>
 
+									<#if canWrite><template data-write>
 									<div class="layui-inline">
 										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " onclick="setOrder('${ext.server.id}', 1)"><i class="layui-icon layui-icon-up" aria-hidden="true"></i> ${commonStr.up}</button>
 									</div>
+									</template></#if>
 
+									<#if canWrite><template data-write>
 									<div class="layui-inline">
 										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " onclick="setOrder('${ext.server.id}', -1)"><i class="layui-icon layui-icon-down" aria-hidden="true"></i> ${commonStr.down}</button>
 									</div>
+									</template></#if>
 								</td>
 							</tr>
 							</#list>
