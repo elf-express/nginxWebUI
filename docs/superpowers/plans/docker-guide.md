@@ -304,8 +304,8 @@ docker exec nginx-webui-5.0.3-postgres psql -U nginxwebui -c "SELECT count(*) FR
 開發分支修改、測試 → PR 合進 dev（只 build/test）
   → 維護者確認 CI 與提交清單 → release 從 origin/dev 快轉
   → 人在 origin/release 建 annotated vX.Y.Z tag 並推送
-  → verify tag/pom/release → build/test
-  → 版本閘控發布 nginxwebui + nginxwebui-crowdsec（linux/amd64）與 GitHub Release
+  → release.yml 核對 tag/pom/release 與該提交的 ci（不重跑測試）
+  → 直接版本閘控發布 nginxwebui + nginxwebui-crowdsec（linux/amd64）與 GitHub Release
   → 維護者確認後 main 從 origin/release 快轉
   → 部署機 docker compose pull && docker compose up -d
 ```
@@ -353,10 +353,10 @@ docker push ghcr.io/elf-express/nginxwebui:latest
 
 ### CI/CD 自動構建（GitHub Actions）
 
-`.github/workflows/build.yml` 在 push `dev`／`release`／`hotfix/**` 或 PR 時只跑測試。
-人推送 `v*` tag 或手動指定既有 tag 時，先驗證 pom project version 與 release 祖先關係，
-再跑完整測試並發布兩個 linux/amd64 image 與 GitHub Release。已存在的映像版本不重發。
-workflow 不自行建立或推送 tag。
+`.github/workflows/build.yml` 在 push `dev`／`hotfix/**` 或 PR 時跑測試；快轉 `release` 不重跑測試。
+`.github/workflows/release.yml` 在人推送 `v*` tag 或手動指定既有 tag 時，核對 pom project version、release 祖先關係
+與該提交最新的 `ci` 已通過，再發布兩個 linux/amd64 image 與 GitHub Release，不重跑測試。已存在的映像版本不重發。
+兩個 workflow 都不自行建立或推送 tag。
 
 ### 關鍵檔案說明
 
@@ -365,7 +365,8 @@ workflow 不自行建立或推送 tag。
 | `Dockerfile`                  | 基於 Alpine 3.22，安裝 Nginx + JRE8 + 所有模組 |
 | `entrypoint.sh`               | 容器啟動入口，用 tini + exec java              |
 | `scripts/update-geoip-cf.sh`  | 定期更新 GeoIP 資料庫 + Cloudflare IP          |
-| `.github/workflows/build.yml` | CI/CD 自動構建 + 推送 image                    |
+| `.github/workflows/build.yml` | CI 測試（build、E2E、映像測試，彙總為 `ci`）   |
+| `.github/workflows/release.yml` | 核對 tag 與 `ci` 後發布 image 與 GitHub Release |
 | `pom.xml`                     | Maven 配置，版本號在這裡改                     |
 
 ### 升版 Checklist
