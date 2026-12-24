@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.VersionConfig;
-import com.cym.config.ViewConfig;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.model.Version;
@@ -39,12 +38,9 @@ class ShellControllerTest {
 	VersionConfig versionConfig;
 	MessageUtils m;
 	FakeContext ctx;
-	String savedLang;
 
 	@BeforeEach
 	void setUp() {
-		savedLang = ViewConfig.lang;
-		ViewConfig.lang = null;
 		settings = new SettingService();
 		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
 		m = TestMessages.load();
@@ -62,7 +58,6 @@ class ShellControllerTest {
 
 	@AfterEach
 	void tearDown() {
-		ViewConfig.lang = savedLang;
 		ContextHolder.currentRemove();
 	}
 
@@ -137,7 +132,6 @@ class ShellControllerTest {
 	void messagesOnlyUseShellPrefixes() {
 		for (String lang : new String[] { "zh", "zh_TW", "en_US" }) {
 			settings.set("lang", lang);
-			ViewConfig.lang = null;
 			Map<String, Object> data = controller.bootstrapData(ctx);
 			@SuppressWarnings("unchecked")
 			Map<String, String> messages = (Map<String, String>) data.get("messages");
