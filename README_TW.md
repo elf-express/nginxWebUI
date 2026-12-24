@@ -18,7 +18,7 @@
 | **安全防護** | 純 IP 黑白名單 | + **CrowdSec** 入侵偵測、+ **GeoIP2** 國家封鎖、+ **ASN** 封鎖、+ **多 list 自動 fetch** |
 | **語系** | 簡中為主 | **繁中為主**（簡 / 繁 / 英三份）|
 | **前端** | 純 Layui + jQuery | + 主要管理頁面改用 **Vue 3 + ant-design-vue** 全新介面（儀表板、參數模板、負載平衡、Stream、遠端節點、日誌、匯入匯出、SSO、管理員）；其餘頁面維持 Layui |
-| **CI/Release** | 手動打 jar | **GitHub Actions** 人工 `v*` tag → 驗證＋測試 → 版本閘控 build image (linux/amd64) push 到 ghcr.io |
+| **CI/Release** | 手動打 jar | **GitHub Actions** 人工 `v*` tag → `release.yml` 先確認該提交的測試（`ci`）已通過 → 版本閘控 build image (linux/amd64) push 到 ghcr.io |
 | **開發流程** | 原作者的開發流程 | **dev → release → main**、版號 PR、人在 release 建 annotated tag；`scripts/release.sh` 改版號＋commit |
 
 > 不取代上游，**互補**：你要極輕量單機部署用上游；要企業級觀測性與安全強化用這個 fork。
@@ -112,7 +112,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 
 - **dev → release → main**：開發分支經 PR 進 dev，測試通過後快轉 release；main 只從 release 快轉（見 [BRANCHING.md](BRANCHING.md)）
 - **`scripts/release.sh`** 在開發分支自動化 pom bump + commit；版號 PR 進 dev，tag 由人在 release 建立
-- **GitHub Actions** 分支 push／PR 只測試；人工 `v*` tag 或手動指定既有 tag，驗證後才發布兩個 image 與 GitHub Release
+- **GitHub Actions** `build.yml` 測試 `dev`／`hotfix/**` 的推送與 PR；人工 `v*` tag 或手動指定既有 tag 跑 `release.yml`，先確認該提交的測試已通過，再發布兩個 image 與 GitHub Release
 - **Dependabot** 每週掃 Maven + Docker + Actions 依賴升級
 
 ---
