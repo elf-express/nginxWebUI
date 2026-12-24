@@ -476,3 +476,149 @@ describe('QpsPanel', () => {
     expect(wrapper.find('[data-testid="qps-action-error"]').exists()).toBe(false)
   })
 })
+
+describe('QpsPanel curve sizing', () => {
+  const observers: Observer[] = []
+  class Observer {
+    observe = vi.fn((el: Element) => { this.targets.add(el) })
+    targets = new Set<Element>()
+    disconnect = vi.fn()
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this)
+    }
+  }
+
+  beforeEach(() => {
+    observers.length = 0
+    vi.stubGlobal('ResizeObserver', Observer)
+  })
+
+  const watching = (el: Element) => observers.filter(o => o.targets.has(el))
+  const count = (el: Element) => observers.flatMap(o => o.observe.mock.calls).filter(([target]) => target === el).length
+
+  function notify(el: Element) {
+    const width = 400
+    const height = 180
+    Object.defineProperties(el, {
+      clientWidth: { configurable: true, value: width },
+      offsetWidth: { configurable: true, value: width },
+      clientHeight: { configurable: true, value: height },
+      offsetHeight: { configurable: true, value: height },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, width, height) },
+    })
+    // Deliver queued notifications even after disconnect.
+    for (const observer of watching(el)) {
+      observer.callback([{ target: el, contentRect: { width, height } } as ResizeObserverEntry],
+        observer as unknown as ResizeObserver)
+    }
+  }
+
+  const trend = () => wrapper.get('[data-testid="qps-trend"]').element
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  // R8
+  it('observes the curve container and resizes the chart when it changes', async () => {
+    await render()
+    const el = trend()
+    expect(count(el)).toBeGreaterThan(0)
+    const before = resize.mock.calls.length
+
+    notify(el)
+
+    expect(resize.mock.calls.length).toBeGreaterThan(before)
+  })
+
+  // R9
+  it('stops observing before disposing the curve and ignores a late size notification', async () => {
+    // Arrange
+    await render()
+    const el = trend()
+    expect(count(el)).toBeGreaterThan(0)
+
+    // Act
+    wrapper.unmount()
+
+    // Assert
+    for (const observer of watching(el)) {
+      expect(observer.disconnect).toHaveBeenCalledTimes(1)
+      expect(observer.disconnect.mock.invocationCallOrder[0]).toBeLessThan(dispose.mock.invocationCallOrder[0])
+    }
+    const before = resize.mock.calls.length
+
+    // Act
+    notify(el)
+
+    // Assert
+    expect(resize).toHaveBeenCalledTimes(before)
+  })
+
+  // K4
+  it('works without ResizeObserver: the curve draws and still resizes on window resize and on the next poll', async () => {
+    // Arrange
+    vi.stubGlobal('ResizeObserver', undefined)
+    const error = vi.spyOn(console, 'error')
+
+    // Act
+    await render()
+
+    // Assert
+    expect(value()).toBe('12.30')
+    expect(init).toHaveBeenCalledTimes(1)
+    expect(setOption).toHaveBeenCalledTimes(1)
+    expect(setOption.mock.calls[0][0].series[0].data).toEqual([[1000, '-'], [6000, 2], [11000, '-'], [16000, 3.5]])
+
+    // Act
+    window.dispatchEvent(new Event('resize'))
+
+    // Assert
+    expect(resize).toHaveBeenCalledTimes(1)
+
+    // Act
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    // Assert
+    expect(resize).toHaveBeenCalledTimes(2)
+    expect(setOption).toHaveBeenCalledTimes(2)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  // C4
+  it('starts observing the curve first drawn by a later poll', async () => {
+    fetchQps.mockResolvedValueOnce(unavailable('warmingUp'))
+    await render()
+    for (const observer of observers) expect(observer.observe).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const el = trend()
+    expect(count(el)).toBeGreaterThan(0)
+    const before = resize.mock.calls.length
+    notify(el)
+    expect(resize.mock.calls.length).toBeGreaterThan(before)
+  })
+
+  // C5
+  it('keeps one observation of the curve container across polls', async () => {
+    await render()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    expect(fetchQps).toHaveBeenCalledTimes(3)
+    expect(count(trend())).toBe(1)
+  })
+
+  // C6
+  it('does not observe the curve container when the chart failed to initialise', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failure = new Error('QPS init failed')
+    init.mockImplementationOnce(() => { throw failure })
+
+    await render()
+
+    expect(init).toHaveBeenCalledTimes(1)
+    expect(init).toHaveBeenCalledWith(trend())
+    expect(error.mock.calls.some(([cause]) => cause === failure)).toBe(true)
+    for (const observer of observers) expect(observer.observe).not.toHaveBeenCalled()
+    expect(value()).toBe('12.30')
+  })
+})
