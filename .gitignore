@@ -58,6 +58,7 @@ hs_err_pid*
 ### Test ###
 tests/e2e/test-data/
 tests/playwright-report/
+tests/e2e/screenshots/
 playwright-report/
 .playwright-mcp/
 captcha_code.txt
