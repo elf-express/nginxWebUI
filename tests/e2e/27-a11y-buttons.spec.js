@@ -4,7 +4,8 @@ const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
 const ADMIN_PAGE = '/adminPage/admin';
 const UPSTREAM_PAGE = '/adminPage/upstream';
 const STREAM_PAGE = '/adminPage/stream';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf'];
+const PROTECTION_CERT_PAGE = '/adminPage/protectionCert';
+const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', PROTECTION_CERT_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [
@@ -13,7 +14,7 @@ const LISTING_PAGES = [
   '/adminPage/conf?legacy=1',
   '/adminPage/cert',
   '/adminPage/denyAllow',
-  '/adminPage/protectionCert',
+  PROTECTION_CERT_PAGE + '?legacy=1',
   ...SPA_PAGES,
 ];
 
@@ -24,6 +25,10 @@ async function gotoSettled(page, path) {
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   if (SPA_PAGES.includes(path)) {
     await expect(page.locator('#app h1')).toBeVisible();
+  }
+  if (path === PROTECTION_CERT_PAGE) {
+    // h1 比 pageData 早出現，等分頁內容掛上才檢查
+    await expect(page.locator('#app .geoip-tab')).toBeVisible();
   }
 }
 
@@ -152,6 +157,14 @@ test('icon-only buttons on migrated pages have aria-label', async ({ page }) => 
     if (path === '/adminPage/template' || path === '/adminPage/siteResource') {
       // 開新增對話框（siteResource 為 www 分頁，含目錄選擇圖示鈕）
       await page.locator('#app button.ant-btn-primary').first().click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+    }
+    if (path === PROTECTION_CERT_PAGE) {
+      // 黑名單分頁的新增對話框
+      const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+      await page.locator('#app [role="tab"]').nth(1).click();
+      const add = new RegExp(`^${messages['commonStr.add'].split('').join('\\s*')}$`);
+      await page.locator('#app [role="tabpanel"]').filter({ visible: true }).getByRole('button', { name: add }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
     }
     await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), path);

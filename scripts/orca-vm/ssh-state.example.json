@@ -1,0 +1,12 @@
+{
+  "label": "",
+  "host": "",
+  "port": 22,
+  "username": "",
+  "identityFile": "",
+  "jumpHost": "",
+  "proxyCommand": "",
+  "repoUrl": "https://github.com/elf-express/nginxWebUI.git",
+  "repoRef": "dev",
+  "projectRoot": ""
+}

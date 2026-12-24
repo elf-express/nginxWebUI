@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -100,13 +101,16 @@ class UploadTicketServiceTest {
 	}
 
 	@Test
-	void expiredNonZipTicketKeepsFile() throws IOException {
-		String p = file("a.pem");
-		service.issue(p);
+	void expiredNonZipTicketIsPurgedWithFile() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String p = upload("a.pem");
 		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
 		assertFalse(service.isValid(p));
-		assertTrue(new File(p).isFile());
-		// 紀錄已移除：時間倒回也不會再被接受
+		assertFalse(new File(p).exists(), "過期的私鑰上傳要刪除");
+		assertFalse(new File(p).getParentFile().exists(), "空掉的 UUID 子目錄要一併刪除");
+		// 紀錄已移除：檔案放回、時間倒回也不會再被接受
+		Files.createDirectories(Path.of(p).getParent());
+		Files.writeString(Path.of(p), "x");
 		now.addAndGet(-(UploadTicketService.TTL_MILLIS + 1));
 		assertFalse(service.isValid(p));
 	}
@@ -320,15 +324,17 @@ class UploadTicketServiceTest {
 	}
 
 	@Test
-	void purgeKeepsNonEmptyDirOfNonZip() throws IOException {
+	void purgeOfNonZipKeepsOtherFilesInDir() throws IOException {
 		service.setTmpRoot(dir.toFile());
 		String p = upload("cert.pem");
+		File extra = new File(new File(p).getParentFile(), "keep.txt");
+		Files.writeString(extra.toPath(), "x");
 		now.addAndGet(UploadTicketService.TTL_MILLIS + 1);
 
 		service.purgeExpired();
 
-		assertTrue(new File(p).isFile(), "尚未存檔的 pem 不能刪");
-		assertTrue(new File(p).getParentFile().isDirectory());
+		assertFalse(new File(p).exists(), "過期的 pem 要刪除");
+		assertTrue(extra.isFile(), "不是代號的檔案不能刪");
 	}
 
 	@Test
@@ -337,5 +343,46 @@ class UploadTicketServiceTest {
 		assertEquals("upload", service.allocate("...").getName());
 		assertEquals("upload", service.allocate(".").getName());
 		assertEquals("upload", service.allocate("a/...").getName());
+	}
+
+	@Test
+	void ticketShapeIsRootUuidName() {
+		service.setTmpRoot(dir.toFile());
+		File f = service.allocate("a.pem");
+		String p = f.getPath().replace("\\", "/");
+		assertTrue(service.isTicketShaped(p));
+		service.issue(p);
+		service.consume(p);
+		assertTrue(service.isTicketShaped(p));
+		String uuid = f.getParentFile().getName();
+		assertTrue(service.isTicketShaped(dir.toString() + "/x/../" + uuid + "/a.pem"));
+	}
+
+	@Test
+	void otherTmpPathsAreNotTicketShaped() throws IOException {
+		service.setTmpRoot(dir.toFile());
+		String root = dir.toString();
+		String uuid = "0a1b2c3d-0000-4000-8000-0123456789ab";
+		assertFalse(service.isTicketShaped(root + "/e596/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/" + uuid));
+		assertFalse(service.isTicketShaped(root + "/" + uuid + "/sub/a.pem"));
+		assertFalse(service.isTicketShaped(dir.resolve("other") + "/" + uuid + "/a.pem"));
+		assertFalse(service.isTicketShaped(root + "/" + uuid.toUpperCase() + "/a.pem"));
+		assertFalse(service.isTicketShaped(null));
+		assertFalse(service.isTicketShaped(""));
+		assertFalse(service.isTicketShaped("a\u0000b"));
+
+		Path alias = dir.resolveSibling(dir.getFileName() + "-alias");
+		try {
+			Files.createSymbolicLink(alias, dir);
+		} catch (UnsupportedOperationException | IOException e) {
+			Assumptions.assumeTrue(false, "symbolic links are not available");
+		}
+		try {
+			assertFalse(service.isTicketShaped(alias + "/" + uuid + "/a.pem"));
+		} finally {
+			Files.deleteIfExists(alias);
+		}
 	}
 }

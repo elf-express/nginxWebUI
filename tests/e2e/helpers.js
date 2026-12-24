@@ -113,6 +113,8 @@ async function startApp() {
     '--project.skipKillSelf=true',
     // 排程不要在整點補抓 mmdb（約 75 MB），否則 geoip 目錄會被污染
     '--project.skipGeoipFetch=true',
+    // 排程到 asn.meta.syncTime（預設 04:15）不要連網同步 ASN 目錄，否則 54 的空目錄前提會失效
+    '--project.skipAsnMetaSync=true',
   ];
 
   // PG smoke 模式:E2E_DB=postgresql 時連 PostgreSQL(容器由 global-setup-pg.js 啟動,fresh DB)
@@ -199,6 +201,22 @@ async function csrfHeaders(page) {
 async function csrfPost(page, url, options = {}) {
   const headers = { ...(await csrfHeaders(page)), ...(options.headers || {}) };
   return page.request.post(url, { ...options, headers });
+}
+
+/**
+ * 立即同步 WAF 事件，回傳 outcome。背景排程每分鐘第 30 秒也會同步，一次只跑一輪，撞上時回 busy：
+ * 只有 busy 會每 200ms 重送、最多 5 秒；其他結果（含 failed、notConfigured）立刻回傳，由呼叫端斷言。
+ */
+async function syncWafEvents(page) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const json = await (await csrfPost(page, '/adminPage/crowdsecGuard/waf/sync')).json();
+    expect(json.success, JSON.stringify(json)).toBe(true);
+    if (json.obj.outcome !== 'busy' || Date.now() >= deadline) {
+      return json.obj.outcome;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
 }
 
 /**
@@ -319,6 +337,7 @@ module.exports = {
   login,
   csrfHeaders,
   csrfPost,
+  syncWafEvents,
   apiCsrfHeaders,
   apiPost,
 };

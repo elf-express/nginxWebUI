@@ -2,11 +2,15 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Path;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
 import com.cym.service.AsycPackWriteException;
@@ -27,7 +31,10 @@ class RemoteControllerSetAsycPackGuardTest {
 	private AsycPackWriteException failure;
 
 	@BeforeEach
-	void setUp() {
+	void setUp(@TempDir Path home) {
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
 		Admin admin = new Admin();
 		admin.setName("admin");
 		admin.setType(0);
@@ -86,6 +93,24 @@ class RemoteControllerSetAsycPackGuardTest {
 		rejected("{\"upstreamList\":[],\"upstreamServerList\":[{\"server\":\"api\",\"port\":0}]}",
 				messages.get("exportStr.packUpstreamInvalid").replace("{0}", "upstreamServerList")
 						.replace("{1}", "1").replace("{2}", "port"));
+	}
+
+	@Test
+	void rejectsInvalidPasswordNameBeforeWriting() {
+		rejected("{\"passwordList\":[{\"name\":\"../x\"}]}", messages.get("exportStr.packFileInvalid")
+				.replace("{0}", "passwordList").replace("{1}", "1").replace("{2}", "name"));
+	}
+
+	@Test
+	void rejectsNullPasswordRowBeforeWriting() {
+		rejected("{\"passwordList\":[null]}", messages.get("exportStr.packFileInvalid")
+				.replace("{0}", "passwordList").replace("{1}", "1").replace("{2}", "name"));
+	}
+
+	@Test
+	void rejectsNullServerRowBeforeWriting() {
+		rejected("{\"serverList\":[null]}", messages.get("exportStr.packFileInvalid")
+				.replace("{0}", "serverList").replace("{1}", "1").replace("{2}", "id"));
 	}
 
 	@Test

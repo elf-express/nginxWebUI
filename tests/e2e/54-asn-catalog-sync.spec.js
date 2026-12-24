@@ -5,15 +5,21 @@ const { login, csrfPost } = require('./helpers');
  * ASN 名錄同步的狀態顯示（防護與憑證 → ASN 封鎖）。
  * 不連 GitHub：真的端點只驗 syncStatus 的形狀，同步過程用 page.route 模擬。
  *
- * Selectors: #btnAsnSyncMeta | #asnSyncStatus | #asnCatalogBody
+ * Vue 版：狀態列是 role="status"，同步鈕以 i18n 文字定位，名錄是表頭含 Handle 的表格。
  */
 test.describe('ASN catalog sync status', () => {
 
   async function openAsnTab(page) {
-    await page.goto('/adminPage/protectionCert');
-    await page.waitForSelector('.layui-tab');
-    await page.locator('.layui-tab-title li', { hasText: /ASN/ }).click();
-    await page.waitForSelector('#asnTabContent', { state: 'visible' });
+    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+    await page.goto('/adminPage/protectionCert#asn');
+    const pane = page.locator('#app [role="tabpanel"]').filter({ visible: true });
+    const status = pane.getByRole('status');
+    await expect(status).toHaveCount(1);
+    return {
+      status,
+      btn: pane.getByRole('button', { name: messages['asnStr.syncMeta'], exact: true }),
+      catalog: pane.locator('table').filter({ has: page.locator('th').getByText(messages['asnStr.handle'], { exact: true }) }),
+    };
   }
 
   const json = (obj) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, obj }) });
@@ -38,13 +44,12 @@ test.describe('ASN catalog sync status', () => {
 
   test('empty catalog explains that it has not been synced', async ({ page }) => {
     await login(page);
-    await openAsnTab(page);
-    const status = page.locator('#asnSyncStatus');
+    const { status, btn, catalog } = await openAsnTab(page);
     await expect(status).not.toHaveText('');
     const hint = (await status.textContent()).trim();
     // 空表格顯示同一句說明，而不是只有 "--"
-    await expect(page.locator('#asnCatalogBody')).toContainText(hint);
-    await expect(page.locator('#btnAsnSyncMeta')).toBeEnabled();
+    await expect(catalog).toContainText(hint);
+    await expect(btn).toBeEnabled();
   });
 
   test('sync shows progress, then the result and the catalog rows', async ({ page }) => {
@@ -73,9 +78,7 @@ test.describe('ASN catalog sync status', () => {
       return route.fulfill(json({ curr: 1, limit: 10, count: records.length, records }));
     });
 
-    await openAsnTab(page);
-    const status = page.locator('#asnSyncStatus');
-    const btn = page.locator('#btnAsnSyncMeta');
+    const { status, btn, catalog } = await openAsnTab(page);
     await expect(status).not.toHaveText('');
     await btn.click();
 
@@ -86,16 +89,16 @@ test.describe('ASN catalog sync status', () => {
     // 結束：顯示總筆數、按鈕恢復、名錄自動重新載入
     await expect(status).toContainText('126421', { timeout: 15000 });
     await expect(btn).toBeEnabled();
-    await expect(page.locator('#asnCatalogBody')).toContainText('EXAMPLE-NET');
+    await expect(catalog).toContainText('EXAMPLE-NET');
   });
 
   test('a failed sync shows the error', async ({ page }) => {
     await login(page);
     await page.route('**/adminPage/asn/syncStatus', (route) =>
       route.fulfill(json({ syncing: false, processed: 0, total: 0, lastSyncAt: null, lastSyncError: 'HTTP 503' })));
-    await openAsnTab(page);
-    await expect(page.locator('#asnSyncStatus')).toContainText('HTTP 503');
-    await expect(page.locator('#btnAsnSyncMeta')).toBeEnabled();
+    const { status, btn } = await openAsnTab(page);
+    await expect(status).toContainText('HTTP 503');
+    await expect(btn).toBeEnabled();
   });
 
 });

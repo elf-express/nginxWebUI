@@ -5,11 +5,14 @@ import PageFrame from '../../shared/components/PageFrame.vue'
 import { legacyUrl } from '../../shared/bootstrap'
 import { t } from '../../shared/i18n'
 import { isMissingEndpoint } from '../../shared/missingEndpoint'
+import { notifyError } from '../../shared/notify'
 import { fetchPageData, fetchRole } from './api'
 import { TAB_KEYS, TAB_TITLE_KEYS, hashOf, tabFromHash } from './tabs'
+import AsnTab from './tabs/AsnTab.vue'
+import CertTab from './tabs/CertTab.vue'
+import DenyAllowTab from './tabs/DenyAllowTab.vue'
 import GeoipTab from './tabs/GeoipTab.vue'
 import GeoTab from './tabs/GeoTab.vue'
-import LegacyTabLink from './tabs/LegacyTabLink.vue'
 import type { PageData, TabKey } from './types'
 
 const superAdmin = ref(false)
@@ -32,6 +35,20 @@ async function load(): Promise<void> {
   pageData.value = data.value
 }
 
+/** 名單異動後的重讀；只採用最後一次的結果 */
+let latestReload = 0
+
+// 失敗只提示並保留畫面；缺端點回舊頁只屬於初次載入
+async function reloadPageData(): Promise<void> {
+  const request = ++latestReload
+  try {
+    const data = await fetchPageData()
+    if (request === latestReload) pageData.value = data
+  } catch (err) {
+    if (request === latestReload) notifyError(err)
+  }
+}
+
 // 只有切換分頁籤才寫 hash：初次載入不寫，不認得的 hash 也不改；
 // 網址已解析成同一分頁（例如 hashchange 到 #foo 回落 geoip）時不寫
 watch(activeKey, (key) => {
@@ -47,7 +64,10 @@ onMounted(() => {
   addEventListener('hashchange', onHashChange)
   void load()
 })
-onBeforeUnmount(() => removeEventListener('hashchange', onHashChange))
+onBeforeUnmount(() => {
+  removeEventListener('hashchange', onHashChange)
+  latestReload += 1
+})
 </script>
 
 <template>
@@ -57,8 +77,11 @@ onBeforeUnmount(() => removeEventListener('hashchange', onHashChange))
       <Tabs v-model:active-key="activeKey">
         <TabPane v-for="key in TAB_KEYS" :key="key" :tab="t(TAB_TITLE_KEYS[key])">
           <GeoipTab v-if="key === 'geoip'" :super-admin="superAdmin" :infos="pageData.geoipDbInfos" />
+          <DenyAllowTab v-else-if="key === 'deny'" type="deny" :rows="pageData.blackList" :super-admin="superAdmin" @reload-page-data="reloadPageData" />
+          <DenyAllowTab v-else-if="key === 'allow'" type="allow" :rows="pageData.whiteList" :super-admin="superAdmin" @reload-page-data="reloadPageData" />
           <GeoTab v-else-if="key === 'geo'" :super-admin="superAdmin" />
-          <LegacyTabLink v-else />
+          <AsnTab v-else-if="key === 'asn'" :source-urls="pageData.asnSourceUrls" :super-admin="superAdmin" />
+          <CertTab v-else :super-admin="superAdmin" />
         </TabPane>
       </Tabs>
     </template>

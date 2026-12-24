@@ -1,12 +1,16 @@
 package com.cym.service;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,11 +49,14 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ImportFileGuard;
+import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TelnetUtils;
+import com.cym.utils.PemFileCheck;
 import com.cym.utils.ToolUtils;
 import com.cym.utils.RawBlockRenderer;
 import com.cym.utils.NginxBlockCodec;
@@ -933,18 +940,11 @@ public class ConfService {
 			strs.add("map $geoip2_data_country_code $" + blockVar + " {");
 			// 白名單模式：預設封鎖(1)，列出的允許(0)；黑名單模式：預設允許(0)，列出的封鎖(1)
 			strs.add("    default " + (allowMode ? "1" : "0") + ";");
-			int skipped = 0;
-			for (String code : rule.getCountries().split(",")) {
-				if (code.trim().isEmpty()) {
-					continue;
-				}
-				// E-554：舊資料可能有不合格的代碼，照抄會讓 nginx 設定壞掉或被注入，產生時略過（不改 DB）
-				if (!CountryCodes.isValid(code.trim())) {
-					skipped++;
-					continue;
-				}
-				strs.add("    " + code.trim() + (allowMode ? " 0;" : " 1;"));
+			// E-554：既有資料照抄可能重複鍵或被注入而讓 nginx 設定壞掉，只輸出兩碼英文字母（轉大寫、去重），其餘略過（不改 DB）
+			for (String code : CountryCodes.storedCodes(rule.getCountries())) {
+				strs.add("    " + code + (allowMode ? " 0;" : " 1;"));
 			}
+			int skipped = CountryCodes.unusableCount(rule.getCountries());
 			if (skipped > 0) {
 				// 只記規則 id 與個數，不寫代碼原文
 				logger.warn("GeoRule {} has {} invalid country code(s), skipped in geo_http.conf", rule.getId(), skipped);
@@ -1211,21 +1211,7 @@ public class ConfService {
 
 	/** 舊資料只判斷能否產生設定，不套用存檔時較嚴格的規則。 */
 	public boolean listenValid(Server server) {
-		if (server == null || StrUtil.isEmpty(server.getListen())) {
-			return false;
-		}
-		String listen = server.getListen();
-		try {
-			parsePorts(listen.substring(listen.lastIndexOf(':') + 1), null);
-			if (Integer.valueOf(0).equals(server.getProxyType()) && Integer.valueOf(1).equals(server.getSsl())
-					&& Integer.valueOf(1).equals(server.getRewrite()) && Integer.valueOf(1).equals(server.getIpv6())
-					&& StrUtil.isNotEmpty(server.getRewriteListen())) {
-				replaceIp(server.getRewriteListen());
-			}
-			return true;
-		} catch (RuntimeException e) {
-			return false;
-		}
+		return ListenPortRule.canGenerate(server);
 	}
 
 	public List<Integer> processPort(String listenString) {
@@ -1236,6 +1222,9 @@ public class ConfService {
 
 	/** numbers 為 null 時只解析各端點，列表檢查不展開舊資料中的大範圍。 */
 	private void parsePorts(String listenString, List<Integer> numbers) {
+		if (ListenPortRule.countPorts(listenString) > ListenPortRule.MAX_PORTS) {
+			throw new IllegalArgumentException("listen expands to too many ports");
+		}
 		// 使用逗号分割字符串
 		String[] partsByComma = listenString.split(",");
 
@@ -1403,6 +1392,24 @@ public class ConfService {
 				}
 			}
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			// 開頭參數可能是 rewrite、return，會讓後面的轉址與國家檢查失效，所以這兩段先輸出
+			boolean hasFrontParam = paramList.stream().anyMatch(ConfService::isFrontPosition);
+			if (hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
+			}
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听域名
 			String serverName = ConfValueUtils.normalizeServerName(server.getServerName());
 			if (StrUtil.isNotEmpty(serverName)) {
@@ -1441,32 +1448,16 @@ public class ConfService {
 			// ssl配置
 			setServerSsl(server, ngxBlockServer);
 
-			// 國家存取控制 — if 指令放在 server block
-			{
-				GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
-
-				if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
-					String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
-					if (idPart.length() > 12) idPart = idPart.substring(0, 12);
-					String mapVarName = "geo_deny_" + idPart;
-
-					NgxBlock ifBlock = new NgxBlock();
-					ifBlock.addValue("if ($" + mapVarName + " = 1)");
-					NgxParam returnParam = new NgxParam();
-					returnParam.addValue("return 403");
-					ifBlock.addEntry(returnParam);
-					ngxBlockServer.addEntry(ifBlock);
-				}
+			if (!hasFrontParam) {
+				addHttpsRedirect(server, ngxBlockServer);
+				addGeoCheck(server, ngxBlockServer);
 			}
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 
 			// location参数配置
@@ -1620,6 +1611,18 @@ public class ConfService {
 		} else {
 			ngxBlockServer.addValue("server");
 
+			// 自定义参数 - 前置模式 (position=1)，其餘留在原位
+			String type = "server";
+			if (server.getProxyType() != 0) {
+				type += server.getProxyType();
+			}
+			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
+			for (Param param : paramList) {
+				if (isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
+			}
+
 			// 监听端口
 			tcpListenPort(server, ngxBlockServer, false);
 			if (server.getIpv6() == 1) {
@@ -1643,13 +1646,10 @@ public class ConfService {
 			setServerSsl(server, ngxBlockServer);
 
 			// 自定义参数
-			String type = "server";
-			if (server.getProxyType() != 0) {
-				type += server.getProxyType();
-			}
-			List<Param> paramList = paramService.getListByTypeId(server.getId(), type);
 			for (Param param : paramList) {
-				setSameParam(param, ngxBlockServer);
+				if (!isFrontPosition(param)) {
+					setSameParam(param, ngxBlockServer);
+				}
 			}
 		}
 
@@ -1693,40 +1693,49 @@ public class ConfService {
 					// ipv6
 					if (server.getIpv6() == 1) {
 						ngxParam = new NgxParam();
-						reValue = "listen [::]:" + replaceIp(server.getRewriteListen());
+						String rewritePort = ListenPortRule.portPart(server.getRewriteListen());
+						if (rewritePort.isEmpty()) {
+							throw new IllegalArgumentException("rewrite listen port is empty");
+						}
+						reValue = "listen [::]:" + rewritePort;
 						ngxParam.addValue(reValue);
 						ngxBlockServer.addEntry(ngxParam);
 					}
 				}
-
-				String port = replaceIp(server.getListen());
-
-				NgxBlock ngxBlock = new NgxBlock();
-				ngxBlock.addValue("if ($scheme = http)");
-				ngxParam = new NgxParam();
-
-				ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
-				ngxBlock.addEntry(ngxParam);
-
-				ngxBlockServer.addEntry(ngxBlock);
-
 			}
 		}
 	}
 
-	/**
-	 * 替换掉listen中的ip
-	 *
-	 * @param listen
-	 * @return
-	 */
-	private String replaceIp(String listen) {
+	/** HTTP 站台開啟轉址時，加上 if ($scheme = http) { return 301 …; } */
+	private void addHttpsRedirect(Server server, NgxBlock ngxBlockServer) {
+		if (server.getSsl() == 1 && server.getProxyType() == 0 && server.getRewrite() == 1) {
+			String port = processPort(ListenPortRule.portPart(server.getListen())).get(0).toString();
 
-		if (listen.contains(":")) {
-			return listen.split(":")[1];
+			NgxBlock ngxBlock = new NgxBlock();
+			ngxBlock.addValue("if ($scheme = http)");
+			NgxParam ngxParam = new NgxParam();
+			ngxParam.addValue("return 301 https://$host:" + port + "$request_uri");
+			ngxBlock.addEntry(ngxParam);
+			ngxBlockServer.addEntry(ngxBlock);
 		}
+	}
 
-		return listen;
+	/** 國家存取控制：有生效且選了國家的規則時，加上 if ($geo_deny_xxx = 1) { return 403; } */
+	private void addGeoCheck(Server server, NgxBlock ngxBlockServer) {
+		GeoRule geoRule = effectiveGeoRule(sqlHelper, server.getId());
+
+		if (geoRule != null && StrUtil.isNotEmpty(geoRule.getCountries())) {
+			String idPart = StrUtil.isEmpty(geoRule.getServerId()) ? "global" : geoRule.getServerId().replace("-", "");
+			if (idPart.length() > 12) idPart = idPart.substring(0, 12);
+			String mapVarName = "geo_deny_" + idPart;
+
+			NgxBlock ifBlock = new NgxBlock();
+			ifBlock.addValue("if ($" + mapVarName + " = 1)");
+			NgxParam returnParam = new NgxParam();
+			returnParam.addValue("return 403");
+			ifBlock.addEntry(returnParam);
+			ngxBlockServer.addEntry(ifBlock);
+		}
 	}
 
 	/**
@@ -1771,6 +1780,10 @@ public class ConfService {
 			conf += " " + upstreamServer.getParam();
 		}
 		return conf;
+	}
+
+	private static boolean isFrontPosition(Param param) {
+		return Integer.valueOf(1).equals(param.getPosition());
 	}
 
 	private void setSameParam(Param param, NgxBlock ngxBlock) {
@@ -1988,6 +2001,23 @@ public class ConfService {
 		}
 	}
 
+	/** 站台憑證檔先過檔案檢查才讀；不合格回 null 並記一行警告（不印路徑與內容） */
+	private String readCertContent(Server server, String field, String path, PemFileCheck.Kind kind) {
+		PemFileCheck.Result result = PemFileCheck.inspect(path, kind);
+		if (result == PemFileCheck.Result.VALID) {
+			try {
+				// 與檢查用同一個解析方式（Paths.get），避免 hutool 改寫路徑後讀到不同的檔
+				return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)), StandardCharsets.UTF_8);
+			} catch (java.io.IOException | RuntimeException e) {
+				result = PemFileCheck.Result.INVALID;
+			}
+		}
+		if (result == PemFileCheck.Result.INVALID) {
+			logger.warn("skip cert content of server {} field {}", server.getId(), field);
+		}
+		return null;
+	}
+
 	public AsycPack getAsycPack(String[] asycData) {
 		AsycPack asycPack = new AsycPack();
 		if (hasStr(asycData, "basic") || hasStr(asycData, "all")) {
@@ -2002,11 +2032,11 @@ public class ConfService {
 			List<Server> serverList = sqlHelper.findAll(Server.class);
 			for (Server server : serverList) {
 				if (StrUtil.isNotEmpty(server.getPem()) && FileUtil.exist(server.getPem())) {
-					server.setPemStr(FileUtil.readString(server.getPem(), StandardCharsets.UTF_8));
+					server.setPemStr(readCertContent(server, "pem", server.getPem(), PemFileCheck.Kind.CERTIFICATE));
 				}
 
 				if (StrUtil.isNotEmpty(server.getKey()) && FileUtil.exist(server.getKey())) {
-					server.setKeyStr(FileUtil.readString(server.getKey(), StandardCharsets.UTF_8));
+					server.setKeyStr(readCertContent(server, "key", server.getKey(), PemFileCheck.Kind.PRIVATE_KEY));
 				}
 			}
 			asycPack.setServerList(serverList);
@@ -2061,6 +2091,40 @@ public class ConfService {
 		return false;
 	}
 
+	private record CertPlan(Path target, String newPath) {
+	}
+
+	/**
+	 * Plan for one certificate field (pem or key); changes nothing. target is null when nothing is written.
+	 * A path outside the fixed directories gets newPath = importCert/id.pem|key, applied after every row has passed.
+	 */
+	private CertPlan planCert(Server server, boolean pem, int row) {
+		String path = pem ? server.getPem() : server.getKey();
+		String content = pem ? server.getPemStr() : server.getKeyStr();
+		if (StrUtil.isEmpty(path) || StrUtil.isEmpty(content)) {
+			return new CertPlan(null, null);
+		}
+		Path inside = ImportFileGuard.insideTarget(homeConfig.home, ImportFileGuard.certWritePath(path), ImportFileGuard.CERT_DIRS);
+		if (inside != null) {
+			return new CertPlan(inside, null);
+		}
+		if (!ImportFileGuard.validServerId(server.getId())) {
+			throw new IllegalArgumentException("serverList item " + row + " rejected");
+		}
+		String relocated = homeConfig.home + ImportFileGuard.IMPORT_CERT_DIR + server.getId() + (pem ? ".pem" : ".key");
+		return new CertPlan(ImportFileGuard.resolve(relocated), relocated);
+	}
+
+	private void writeCertFile(Path target, String content) throws IOException {
+		if (target == null) {
+			return;
+		}
+		if (Files.isSymbolicLink(target)) {
+			throw new IOException("certificate target is a symbolic link");
+		}
+		FileUtil.writeString(content, target.toString(), StandardCharsets.UTF_8);
+	}
+
 	public void setAsycPack(AsycPack asycPack) {
 		String segment = "basicList";
 		try {
@@ -2077,6 +2141,22 @@ public class ConfService {
 
 			segment = "serverList";
 			if (asycPack.getServerList() != null) {
+				// Decide every target before the table is emptied; a rejected id throws with the table untouched
+				Map<Server, CertPlan[]> certPlans = new IdentityHashMap<>();
+				int row = 0;
+				for (Server server : asycPack.getServerList()) {
+					row++;
+					certPlans.put(server, new CertPlan[] { planCert(server, true, row), planCert(server, false, row) });
+				}
+				for (Server server : asycPack.getServerList()) {
+					CertPlan[] plans = certPlans.get(server);
+					if (plans[0].newPath() != null) {
+						server.setPem(plans[0].newPath());
+					}
+					if (plans[1].newPath() != null) {
+						server.setKey(plans[1].newPath());
+					}
+				}
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Server.class);
 				sqlHelper.insertAll(asycPack.getServerList());
 				segment = "locationList";
@@ -2084,15 +2164,10 @@ public class ConfService {
 				sqlHelper.insertAll(asycPack.getLocationList());
 
 				for (Server server : asycPack.getServerList()) {
+					CertPlan[] plans = certPlans.get(server);
 					try {
-						if (StrUtil.isNotEmpty(server.getPem()) && StrUtil.isNotEmpty(server.getPemStr())) {
-							String pemPath = SystemTool.isWindows() ? server.getPem().replace("*", "_") : server.getPem();
-							FileUtil.writeString(server.getPemStr(), pemPath, StandardCharsets.UTF_8);
-						}
-						if (StrUtil.isNotEmpty(server.getKey()) && StrUtil.isNotEmpty(server.getKeyStr())) {
-							String keyPath = SystemTool.isWindows() ? server.getKey().replace("*", "_") : server.getKey();
-							FileUtil.writeString(server.getKeyStr(), keyPath, StandardCharsets.UTF_8);
-						}
+						writeCertFile(plans[0].target(), server.getPemStr());
+						writeCertFile(plans[1].target(), server.getKeyStr());
 					} catch (Exception e) {
 						e.printStackTrace();
 					}
@@ -2131,12 +2206,33 @@ public class ConfService {
 
 			segment = "passwordList";
 			if (asycPack.getPasswordList() != null) {
+				// Paths are recomputed from the name before the table is emptied; each written one is resolved once and used for check and write
+				Map<Password, Path> passwordTargets = new IdentityHashMap<>();
+				int passwordRow = 0;
+				for (Password password : asycPack.getPasswordList()) {
+					passwordRow++;
+					if (!ImportFileGuard.validPasswordName(password.getName())) {
+						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
+					}
+					if (StrUtil.isEmpty(password.getPathStr())) {
+						// Nothing is written, so the path is neither resolved nor checked
+						continue;
+					}
+					Path target = ImportFileGuard.passwordTarget(homeConfig.home, password.getName());
+					if (Files.isSymbolicLink(target)) {
+						throw new IllegalArgumentException("passwordList item " + passwordRow + " rejected");
+					}
+					passwordTargets.put(password, target);
+				}
+				for (Password password : asycPack.getPasswordList()) {
+					password.setPath(homeConfig.home + ImportFileGuard.PASSWORD_DIR + password.getName());
+				}
 				sqlHelper.deleteByQuery(new ConditionAndWrapper(), Password.class);
 				sqlHelper.insertAll(asycPack.getPasswordList());
 
 				for (Password password : asycPack.getPasswordList()) {
-					if (StrUtil.isNotEmpty(password.getPath()) && StrUtil.isNotEmpty(password.getPathStr())) {
-						FileUtil.writeString(password.getPathStr(), password.getPath(), StandardCharsets.UTF_8);
+					if (StrUtil.isNotEmpty(password.getPathStr())) {
+						FileUtil.writeString(password.getPathStr(), passwordTargets.get(password).toFile(), StandardCharsets.UTF_8);
 					}
 				}
 			}

@@ -5,8 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/build.yml'), 'utf8');
-const job = workflow.split('\n  github_release:')[1].split('\n  ci:')[0];
+const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/release.yml'), 'utf8');
+const job = workflow.split('\n  github_release:')[1];
 const jar = 'nginxWebUI-1.2.3.jar';
 const published = { tag_name: 'v1.2.3', draft: false, assets: [{ name: jar, state: 'uploaded', size: 42 }] };
 const query = 'api --paginate --slurp repos/example/project/releases?per_page=100';

@@ -135,6 +135,7 @@ test('restricted admin cannot open admin page', async ({ browser }) => {
 test('session expired redirects to login', async ({ page, context }) => {
   await open(page);
   await expect(button(ai(page), 'aiStr.test')).toBeEnabled();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(ai(page), 'aiStr.test').click();
   await expect(page).toHaveURL(/\/adminPage\/login\/?$/);

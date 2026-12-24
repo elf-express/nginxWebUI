@@ -10,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
-import com.cym.config.ViewConfig;
 import com.cym.model.Admin;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -23,7 +22,6 @@ class LoginControllerLangTest {
 
 	@BeforeEach
 	void setUp() {
-		ViewConfig.lang = null;
 		InMemorySqlHelper sql = new InMemorySqlHelper();
 		sql.insertOrUpdate(new Admin());
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
@@ -41,7 +39,6 @@ class LoginControllerLangTest {
 	@AfterEach
 	void tearDown() {
 		ContextHolder.currentRemove();
-		ViewConfig.lang = null;
 	}
 
 	@Test
@@ -49,7 +46,6 @@ class LoginControllerLangTest {
 		for (String lang : new String[]{"xx", "en_us", "../x"}) {
 			assertTrue(controller.changeLang(lang).isSuccess());
 			assertFalse(settings.containsKey("lang"));
-			assertNull(ViewConfig.lang);
 		}
 	}
 
@@ -59,7 +55,6 @@ class LoginControllerLangTest {
 			assertTrue(controller.changeLang(lang).isSuccess());
 			String expected = "zh".equals(lang) ? "" : lang;
 			assertEquals(expected, settings.get("lang"));
-			assertEquals(expected, ViewConfig.lang);
 		}
 	}
 
@@ -67,6 +62,5 @@ class LoginControllerLangTest {
 	void changeLangNullIsIgnored() {
 		assertTrue(controller.changeLang(null).isSuccess());
 		assertFalse(settings.containsKey("lang"));
-		assertNull(ViewConfig.lang);
 	}
 }

@@ -51,13 +51,9 @@ class AppFilterSuperAdminWriteTest {
 	private MessageUtils m;
 	private CreditService creditService;
 	private AppFilter filter;
-	private String savedLang;
 
 	@BeforeEach
 	void setUp() {
-		savedLang = ViewConfig.lang;
-		ViewConfig.lang = null;
-
 		sqlHelper = new InMemorySqlHelper();
 		SettingService settingService = new SettingService();
 		ReflectUtil.setFieldValue(settingService, "sqlHelper", sqlHelper);
@@ -89,7 +85,6 @@ class AppFilterSuperAdminWriteTest {
 
 	@AfterEach
 	void restore() {
-		ViewConfig.lang = savedLang;
 		ContextHolder.currentRemove();
 	}
 
@@ -225,8 +220,23 @@ class AppFilterSuperAdminWriteTest {
 
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
+		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
-				"/adminpage/geo/addover", "/adminpage/geo/del"), AppFilter.SUPER_ADMIN_WRITE_PATHS);
+				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
+				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
+				"/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+				"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+				"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable",
+				"/adminpage/cert/addover", "/adminpage/cert/del", "/adminpage/cert/setautorenew",
+				"/adminpage/cert/apply", "/adminpage/cert/gettxtvalue", "/adminpage/cert/download",
+				"/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
+				"/api/cert/gettxtvalue", "/api/cert/download"),
+				AppFilter.SUPER_ADMIN_WRITE_PATHS);
+	}
+
+	private static Set<String> pathsUnder(String prefix) {
+		return AppFilter.SUPER_ADMIN_WRITE_PATHS.stream().filter(p -> p.startsWith(prefix))
+				.collect(java.util.stream.Collectors.toSet());
 	}
 
 	@Test
@@ -373,5 +383,238 @@ class AppFilterSuperAdminWriteTest {
 				assertEquals(1, run(ctx), token + " " + path);
 			}
 		}
+	}
+
+	// ───────────── E-616：denyAllow 寫入與 /api/denyAllow 寫入 ─────────────
+
+	private static final List<String> DENY_ALLOW_PAGE_PATHS = List.of("/adminPage/denyAllow/addOver",
+			"/adminPage/denyAllow/del");
+	private static final List<String> DENY_ALLOW_API_PATHS = List.of("/api/denyAllow/insertOrUpdate",
+			"/api/denyAllow/del");
+
+	@Test
+	void denyAllowWritePathsListed() {
+		assertEquals(Set.of("/adminpage/denyallow/addover", "/adminpage/denyallow/del"), pathsUnder("/adminpage/denyallow"));
+		assertEquals(Set.of("/api/denyallow/insertorupdate", "/api/denyallow/del"), pathsUnder("/api/denyallow"));
+		for (String path : List.of("/adminPage/DenyAllow/AddOver", "/adminPage/denyAllow/del/", "/api//denyAllow/insertOrUpdate",
+				"/api/denyAllow/del;x=1")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-session", 1);
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-with-key", 1);
+		Admin root = storedAdmin("e616-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void denyAllowWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e616-root-session", 0);
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void denyAllowWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void denyAllowWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e616-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : DENY_ALLOW_PAGE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void denyAllowApiBlocksLimitedToken() throws Throwable {
+		apiAdmin("e616-limited-token", 1);
+		for (String path : DENY_ALLOW_API_PATHS) {
+			assertBlocked(new FakeContext(path).method("POST").header("token", "e616-limited-token"));
+		}
+	}
+
+	@Test
+	void denyAllowApiAllowsRootToken() throws Throwable {
+		apiAdmin("e616-root-token", 0);
+		for (String path : DENY_ALLOW_API_PATHS) {
+			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e616-root-token")), path);
+		}
+	}
+
+	@Test
+	void denyAllowReadsAllowLimited() throws Throwable {
+		for (String path : List.of("/adminPage/denyAllow", "/adminPage/denyAllow/detail", "/api/denyAllow/getList")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+		Admin restricted = storedAdmin("e616-limited-read", 1);
+		for (String path : List.of("/adminPage/denyAllow", "/adminPage/denyAllow/detail")) {
+			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
+		}
+		apiAdmin("e616-limited-read-token", 1);
+		assertEquals(1, run(new FakeContext("/api/denyAllow/getList").method("POST").header("token", "e616-limited-read-token")));
+	}
+
+	// ───────────── E-616：asn 寫入 ─────────────
+
+	private static final List<String> ASN_WRITE_PATHS = List.of("/adminPage/asn/setProfile", "/adminPage/asn/syncMeta",
+			"/adminPage/asn/addIntent", "/adminPage/asn/pushIntent", "/adminPage/asn/revokeIntent",
+			"/adminPage/asn/suggestCandidates", "/adminPage/asn/addOver", "/adminPage/asn/del",
+			"/adminPage/asn/setEnable");
+
+	@Test
+	void asnWritePathsListed() {
+		assertEquals(Set.of("/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+				"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+				"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable"), pathsUnder("/adminpage/asn"));
+		for (String path : List.of("/adminPage/Asn/SetProfile", "/adminPage/asn/syncMeta/", "/adminPage//asn/addIntent",
+				"/adminPage/asn/del;x=1")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+	}
+
+	@Test
+	void asnWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e616-asn-limited-session", 1);
+		for (String path : ASN_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void asnWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-asn-limited-with-key", 1);
+		Admin root = storedAdmin("e616-asn-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : ASN_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void asnWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e616-asn-root-session", 0);
+		for (String path : ASN_WRITE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void asnWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e616-asn-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : ASN_WRITE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void asnWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e616-asn-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : ASN_WRITE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void asnReadsAllowLimited() throws Throwable {
+		Admin restricted = storedAdmin("e616-asn-limited-read", 1);
+		for (String path : List.of("/adminPage/asn/list", "/adminPage/asn/catalog", "/adminPage/asn/syncStatus",
+				"/adminPage/asn/profile", "/adminPage/asn/intents")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+			// POST：syncStatus 只收 POST，其他讀取端點兩種都收
+			assertEquals(1, run(loggedIn(path, restricted)), path);
+		}
+	}
+
+	// ───────────── E-617：cert 與 /api/cert 的寫入與下載 ─────────────
+
+	private static final List<String> CERT_ACTIONS = List.of("addOver", "del", "setAutoRenew", "apply", "getTxtValue",
+			"download");
+
+	@Test
+	void certWritePathsRequireSuperAdmin() throws Throwable {
+		Admin restricted = storedAdmin("e617-limited", 1);
+		Admin root = storedAdmin("e617-root", 0);
+		String limitedKey = creditService.make(restricted.getId());
+		String superKey = creditService.make(root.getId());
+		for (String action : CERT_ACTIONS) {
+			String path = "/adminPage/cert/" + action;
+			assertBlocked(loggedIn(path, restricted));
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+			assertEquals(1, run(loggedIn(path, root)), path);
+			assertBlocked(creditPost(path, limitedKey, null));
+			assertEquals(1, run(creditPost(path, superKey, null)), path);
+		}
+		// 舊頁與 Vue 版都用 GET 下載
+		assertBlocked(loggedIn("/adminPage/cert/download", restricted).method("GET"));
+		assertEquals(1, run(loggedIn("/adminPage/cert/download", root).method("GET")));
+	}
+
+	@Test
+	void certApiWritePathsRequireSuperAdminToken() throws Throwable {
+		apiAdmin("e617-limited-token", 1);
+		apiAdmin("e617-root-token", 0);
+		for (String action : CERT_ACTIONS) {
+			for (String method : List.of("GET", "POST")) {
+				String path = "/api/cert/" + action;
+				assertBlocked(new FakeContext(path).method(method).header("token", "e617-limited-token"));
+				assertEquals(1, run(new FakeContext(path).method(method).header("token", "e617-root-token")), path);
+			}
+		}
+	}
+
+	@Test
+	void certReadPathsStayOpen() throws Throwable {
+		Admin restricted = storedAdmin("e617-limited-read", 1);
+		for (String path : List.of("/adminPage/cert", "/adminPage/cert/detail", "/adminPage/protectionCert/certPage")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
+		}
+		apiAdmin("e617-limited-read-token", 1);
+		assertEquals(1, run(new FakeContext("/api/cert/getPage").method("POST").header("token", "e617-limited-read-token")));
+	}
+
+	@Test
+	void certDownloadBlockedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("e617-limited-remote", 1);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/cert/download", restricted).method("GET"), node.remote);
+			assertBlocked(ctx);
+			assertNull(ctx.redirectUrl(), "不應導向 noServer");
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void certPathsMatchAfterNormalize() throws Throwable {
+		Admin restricted = storedAdmin("e617-limited-variant", 1);
+		for (String path : List.of("/adminPage/Cert/AddOver", "//adminPage/cert/addOver", "/adminPage/cert/download/",
+				"/adminPage/cert/del;x=1")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+			assertBlocked(loggedIn(path, restricted));
+		}
+		assertTrue(AppFilter.requiresSuperAdminWrite("/api//Cert/GetTxtValue"));
 	}
 }

@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
@@ -49,13 +48,9 @@ class AppFilterTest {
 	private MessageUtils m;
 	private CreditService creditService;
 	private AppFilter filter;
-	private String savedLang;
 
 	@BeforeEach
 	void setUp() {
-		savedLang = ViewConfig.lang;
-		ViewConfig.lang = null;
-
 		sqlHelper = new InMemorySqlHelper();
 		SettingService settingService = new SettingService();
 		ReflectUtil.setFieldValue(settingService, "sqlHelper", sqlHelper);
@@ -92,11 +87,6 @@ class AppFilterTest {
 		assertEquals(1, run(ctx));
 		assertEquals("zh", ctx.attr("lang"));
 		assertEquals("xx", filter.settingService.findSetting("lang").getValue());
-	}
-
-	@AfterEach
-	void restoreLang() {
-		ViewConfig.lang = savedLang;
 	}
 
 	private Admin apiAdmin(String token, long tokenTimeout, boolean api) {

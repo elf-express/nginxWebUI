@@ -2,9 +2,11 @@
  * E-606 / E-576：資料匯出／匯入限超管；遠端模式下轉發前先檢查；原始路徑不得漏到節點。
  */
 const { test, expect, request } = require('@playwright/test');
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 const {
-  BASE_URL, TEST_PORT, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS,
+  BASE_URL, TEST_PORT, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR,
   apiPost, apiCsrfHeaders, loginAs, newSessionAs, createLimitedAdmin, projectVersion,
 } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -16,8 +18,11 @@ const GROUP_NAME = 'e576-export-group';
 const NODE_DESCR = 'e576-export-node';
 const CERT_DOMAIN = 'e576-export.example.com';
 const ALI_SECRET = 'e576-secret-aliSecret';
+// <home>/cert 存在時匯出才有 certZip，所以自己放一個檔，不靠別的測試先建目錄
+const CERT_DIR = path.join(TEST_DATA_DIR, 'cert');
+const CERT_FILE = path.join(CERT_DIR, 'e576-export.pem');
 
-let root, limited, limitedId, groupId, nodeId, stub;
+let root, limited, limitedId, groupId, nodeId, stub, createdCertDir;
 const certIds = [];
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
@@ -81,6 +86,8 @@ async function basicCount() {
 }
 
 test.beforeAll(async () => {
+  createdCertDir = fs.mkdirSync(CERT_DIR, { recursive: true });
+  fs.writeFileSync(CERT_FILE, 'e576 export test placeholder, not a real certificate\n');
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
   limitedId = await createLimitedAdmin(root, LIMITED);
@@ -96,6 +103,8 @@ test.afterAll(async () => {
     for (const id of certIds) await apiPost(root, '/adminPage/cert/del', { form: { id } });
     if (limitedId) await apiPost(root, '/adminPage/admin/del', { form: { id: limitedId } });
   } finally {
+    // 目錄是這裡建的就整個刪：留下空的 cert/ 會讓後面的匯入失敗；原本就在的只刪自己的檔
+    fs.rmSync(createdCertDir ? CERT_DIR : CERT_FILE, { recursive: true, force: true });
     await stub?.close();
     await limited?.dispose();
     await root?.dispose();

@@ -2,7 +2,12 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,7 +20,7 @@ import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
 import com.cym.sqlhelper.bean.Page;
 
-/** E-554 中間階段分流：只有 spa=1、沒有 legacy=1、沒有 certKeywords 時回 Vue 殼，而且回殼不查資料。 */
+/** 分流：legacy=1 或帶 certKeywords（空字串也算）回舊頁，其餘回 Vue 殼，而且回殼不查資料。 */
 class ProtectionCertControllerIndexTest {
 	private static final String SHELL = "/adminPage/protectionCert/spa.html";
 	private static final String LEGACY = "/adminPage/protectionCert/index.html";
@@ -51,47 +56,58 @@ class ProtectionCertControllerIndexTest {
 		};
 	}
 
-	private ModelAndView index(String certKeywords, String spa, String legacy) {
-		return controller.index(new ModelAndView(), certKeywords, spa, legacy);
+	private ModelAndView index(String certKeywords, String legacy) {
+		return controller.index(new ModelAndView(), certKeywords, legacy);
 	}
 
 	@Test
-	void spaOneReturnsShell() {
+	void defaultReturnsShell() {
 		for (String legacy : new String[] { null, "", "0" }) {
-			assertEquals(SHELL, index(null, "1", legacy).view(), "legacy=" + legacy);
+			assertEquals(SHELL, index(null, legacy).view(), "legacy=" + legacy);
 		}
 	}
 
 	@Test
-	void withoutSpaReturnsLegacy() {
-		for (String spa : new String[] { null, "", "0", "true" }) {
-			ModelAndView result = index(null, spa, null);
-			assertEquals(LEGACY, result.view(), "spa=" + spa);
-			assertTrue(result.model().containsKey("geoipDbInfos"), "spa=" + spa);
-		}
-	}
-
-	@Test
-	void legacyWinsOverSpa() {
-		ModelAndView result = index(null, "1", "1");
+	void legacyOneReturnsLegacy() {
+		ModelAndView result = index(null, "1");
 		assertEquals(LEGACY, result.view());
-		assertTrue(result.model().containsKey("geoipDbInfos"));
+		for (String key : new String[] { "blackList", "whiteList", "geoipDbInfos", "certPage", "asnSourceUrls" }) {
+			assertNotNull(result.model().get(key), key);
+		}
 	}
 
 	@Test
 	void certKeywordsReturnsLegacy() {
-		for (String keywords : new String[] { "", "a" }) {
-			ModelAndView result = index(keywords, "1", null);
-			assertEquals(LEGACY, result.view(), "certKeywords=" + keywords);
-			assertEquals(keywords, result.model().get("certKeywords"));
-		}
+		ModelAndView result = index("e618", null);
+		assertEquals(LEGACY, result.view());
+		assertEquals("e618", result.model().get("certKeywords"));
+	}
+
+	@Test
+	void emptyCertKeywordsReturnsLegacy() {
+		ModelAndView result = index("", null);
+		assertEquals(LEGACY, result.view());
+		assertEquals("", result.model().get("certKeywords"));
 	}
 
 	@Test
 	void shellBranchDoesNotQuery() {
-		assertEquals(SHELL, index(null, "1", null).view());
+		assertEquals(SHELL, index(null, null).view());
 		assertEquals(0, listCalls);
 		assertEquals(0, dbInfoCalls);
 		assertEquals(0, pageCalls);
+		// 對照組：舊頁分支真的會經過這三個計數
+		index(null, "1");
+		assertEquals(2, listCalls);
+		assertEquals(1, dbInfoCalls);
+		assertEquals(1, pageCalls);
+	}
+
+	@Test
+	void indexHasNoSpaParameter() {
+		Method index = Arrays.stream(ProtectionCertController.class.getDeclaredMethods())
+				.filter(method -> method.getName().equals("index")).findFirst().orElseThrow();
+		Set<String> names = Arrays.stream(index.getParameters()).map(Parameter::getName).collect(Collectors.toSet());
+		assertEquals(Set.of("modelAndView", "certKeywords", "legacy"), names);
 	}
 }

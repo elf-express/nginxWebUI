@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -109,35 +110,45 @@ class IpLookupServiceTest {
 		assertEquals(true, d.get("blocked"));
 	}
 
-	/** 與 ConfService.buildGeoMaps 一致：不合格的國家代碼（小寫、不在 countries.json）不算列出 */
+	/** 與 ConfService.buildGeoMaps 一致：兩碼英文字母不分大小寫都算列出（清單外的 PR 也算），其餘代碼不算列出 */
 	@Test
 	void invalidCountryCodesIgnored() {
-		String sid = server("site.example.com");
+		String mixed = "tw, PR ,TW,tw,<img>,A;},TWN";
+		String unusable = "<img>,A;}";
+		String shop = server("shop.example.com");
+		String blog = server("blog.example.com");
 
-		// 黑名單模式：合法的 TW 仍算列出
-		geo(null, 1, "tw,PR,TW");
-		country = GeoLookup.Country.of("TW");
-		IpLookupService.Layer g = layer(svc.lookup("203.0.113.5"), "geo");
-		assertEquals("blocked", g.state());
-		assertEquals(true, site(g, sid).get("blocked"));
+		// 全域規則套用在 blog；shop 有專屬規則，不受全域影響
+		useGeoRules(1, mixed, shop);
+		assertBlocked(blog, true, true, false);
+		assertBlocked(shop, true, false, true);
 
-		// 黑名單模式：tw、PR 都不合格，TW 與 PR 都不算列出
+		useGeoRules(0, mixed, shop);
+		assertBlocked(blog, false, false, true);
+		assertBlocked(shop, true, false, true);
+
+		// 沒有可用的代碼：只剩 map 的 default
+		useGeoRules(1, unusable, shop);
+		assertBlocked(blog, false, false, false);
+
+		useGeoRules(0, unusable, shop);
+		assertBlocked(blog, true, true, true);
+	}
+
+	private void useGeoRules(int globalMode, String globalCountries, String siteId) {
 		clearGeoRules();
-		geo(null, 1, "tw,PR");
-		for (String code : List.of("TW", "PR")) {
+		geo(null, globalMode, globalCountries);
+		geo(siteId, 1, "jp,JP,tw");
+	}
+
+	/** 依序查 TW、PR、JP，比對這個站台的 blocked */
+	private void assertBlocked(String serverId, boolean tw, boolean pr, boolean jp) {
+		List<Object> actual = new ArrayList<>();
+		for (String code : List.of("TW", "PR", "JP")) {
 			country = GeoLookup.Country.of(code);
-			g = layer(svc.lookup("203.0.113.5"), "geo");
-			assertEquals("allowed", g.state(), code);
-			assertEquals(false, site(g, sid).get("blocked"), code);
+			actual.add(site(layer(svc.lookup("203.0.113.5"), "geo"), serverId).get("blocked"));
 		}
-
-		// 白名單模式：不合格代碼不算列出，未列出就封鎖
-		clearGeoRules();
-		geo(null, 0, "tw,PR");
-		country = GeoLookup.Country.of("TW");
-		g = layer(svc.lookup("203.0.113.5"), "geo");
-		assertEquals("blocked", g.state());
-		assertEquals(true, site(g, sid).get("blocked"));
+		assertEquals(List.<Object>of(tw, pr, jp), actual, "TW, PR, JP");
 	}
 
 	private void clearGeoRules() {

@@ -144,3 +144,15 @@ it('loads the account QR code and key on open and closes on failure', async () =
   expect(message.error).toHaveBeenCalledWith('commonStr.errorInfo')
   expect(failed.emitted('close')).toHaveLength(1)
 })
+
+it('stays silent when the TOTP secret request fails after the QR dialog is closed', async () => {
+  let fail!: (error: Error) => void
+  vi.mocked(fetchTotpSecret).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+  const wrapper = mount(QrModal, { props: { id: 'a', name: 'name' }, global })
+  expect(fetchTotpSecret).toHaveBeenCalledExactlyOnceWith('a')
+  wrapper.unmount()
+  fail(new Error('offline'))
+  await flushPromises()
+  expect(message.error).not.toHaveBeenCalled()
+  expect(wrapper.emitted('close')).toBeUndefined()
+})

@@ -6,6 +6,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -45,6 +46,7 @@ import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -270,7 +272,14 @@ public class AppFilter implements Filter {
 	 * 後續 Plan 只往這裡加路徑。
 	 */
 	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
-			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del");
+			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
+			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
+			"/api/denyallow/del", "/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+			"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
+			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
+			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
+			"/api/cert/gettxtvalue", "/api/cert/download");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
@@ -438,11 +447,17 @@ public class AppFilter implements Filter {
 
 					UploadedFile uploadedFile = ctx.file("file");
 
-					File temp = new File(FileUtil.getTmpDir() + "/" + uploadedFile.getName());
-					uploadedFile.transferTo(temp);
-					map.put("file", temp);
+					// E-666：上傳的可能是私鑰。每次請求用獨立目錄，轉發成功或失敗都整個刪掉
+					File tempDir = Files.createTempDirectory(FileUtil.getTmpDir().toPath(), "remote-upload-").toFile();
+					try {
+						File temp = new File(tempDir, UploadTicketService.safeUploadName(uploadedFile.getName()));
+						uploadedFile.transferTo(temp);
+						map.put("file", temp);
 
-					httpResponse = HttpRequest.post(url).form(map).execute();
+						httpResponse = HttpRequest.post(url).form(map).execute();
+					} finally {
+						FileUtil.del(tempDir);
+					}
 				} else {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();

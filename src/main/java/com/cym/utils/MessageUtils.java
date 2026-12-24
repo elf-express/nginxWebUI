@@ -48,7 +48,7 @@ public class MessageUtils {
 			return propertiesTW.getProperty(msgKey);
 		}
 
-		return "";
+		return properties.getProperty(msgKey);
 	}
 
 	public Properties getProperties() {

@@ -307,12 +307,13 @@ function qr(id) {
 				return;
 			}
 			if (data.success) {
-				$("#qrImg").attr("src", data.obj.qr);
+				// 先給尺寸：layer 開啟當下就置中，圖片還沒載入時高度是 0，會整個往下偏
+				$("#qrImg").attr({ width: 300, height: 300, src: data.obj.qr });
 				$("#qrKey").text(data.obj.key);
 				layer.open({
 					type: 1,
 					title: adminStr.qr,
-					area: ['350px', '390px'], // 宽高
+					area: '350px', // 只給寬度，高度依內容自動
 					content: $('#qrDiv'),
 					end: function() {
 						$("#qrImg").attr("src", "");

@@ -142,7 +142,7 @@ test('api pageData shape', async () => {
     expect(text).not.toContain('9.9.9.9');
 
     const wl = body.obj.whiteList.find((r) => r.name === 'e553-wl');
-    expect(wl.lastFetchAtStr ?? null).toBeNull();
+    expect(wl).not.toHaveProperty('lastFetchAtStr');
     expect(Object.keys(body.obj.asnSourceUrls).sort()).toEqual(['blocks', 'lens', 'meta', 'tools']);
   } finally {
     await removeListsNamed('e553-bl', 'e553-wl');
@@ -342,7 +342,7 @@ test('legacy geo badges are literal', async ({ browser }) => {
   }
 
   const dbFile = path.join(TEST_DATA_DIR, 'sqlite.db');
-  const db = new DatabaseSync(dbFile);
+  const db = new DatabaseSync(dbFile, { timeout: 5000 });
   let originals;
   try {
     originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
@@ -377,7 +377,7 @@ test('legacy geo badges are literal', async ({ browser }) => {
     }
   } finally {
     await context.close();
-    const restore = new DatabaseSync(dbFile);
+    const restore = new DatabaseSync(dbFile, { timeout: 5000 });
     try {
       const stmt = restore.prepare('UPDATE geo_rule SET countries = ? WHERE id = ?');
       for (const row of originals ?? []) stmt.run(row.countries, row.id);
@@ -387,9 +387,101 @@ test('legacy geo badges are literal', async ({ browser }) => {
   }
 });
 
-// ==================== E-554 Task 5：?spa=1 的 Vue 頁 ====================
+/** geo_http.conf 裡某個國家 map 大括號內的每一行（含縮排）；同名 map 必須剛好一個 */
+function countryMap(conf, variable) {
+  const header = `map $geoip2_data_country_code ${variable} {`;
+  const lines = conf.split('\n');
+  expect(lines.filter((line) => line === header), conf).toHaveLength(1);
+  const body = lines.slice(lines.indexOf(header) + 1);
+  expect(body, conf).toContain('}');
+  return body.slice(0, body.indexOf('}'));
+}
 
-const P = '/adminPage/protectionCert?spa=1';
+test('stored geo codes normalized in conf', async () => {
+  const GLOBAL_CODES = 'tw, PR ,TW,tw,<img>,A;},TWN';
+  const SITE_CODES = 'jp,JP,tw';
+  // 查無此站台也會輸出 map；變數名取去掉「-」後的前 12 字
+  const SITE_ID = 'e554-stored-geo';
+  const SITE_VAR = '$geo_block_e554storedge';
+  const GLOBAL_MAPS = {
+    deny: ['    default 0;', '    TW 1;', '    PR 1;'],
+    allow: ['    default 1;', '    TW 0;', '    PR 0;'],
+  };
+  // geo/addOver 會擋下不合格的代碼，既有資料只能直接寫測試資料庫
+  const withDb = (body) => {
+    const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { timeout: 5000 });
+    try {
+      return body(db);
+    } finally {
+      db.close();
+    }
+  };
+  const allRules = (db) => db.prepare('SELECT * FROM geo_rule ORDER BY rowid').all();
+  const insertRule = (db, row) => {
+    const columns = Object.keys(row);
+    db.prepare(`INSERT INTO geo_rule (${columns.map((c) => `"${c}"`).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+      .run(...Object.values(row));
+  };
+  // 清空與寫入放同一個交易：中途失敗時 close 會回復，不會只剩一半
+  const replaceRules = (rows) => withDb((db) => {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('DELETE FROM geo_rule');
+    for (const row of rows) insertRule(db, row);
+    db.exec('COMMIT');
+  });
+  const loadFiles = async () => {
+    const loaded = await (await apiPost(root, '/adminPage/conf/loadConf')).json();
+    expect(loaded.success, JSON.stringify(loaded)).toBe(true);
+    return Object.fromEntries(loaded.obj.fileList.map((f) => [f.name, f.conf]));
+  };
+  const globalRule = (mode) => ({ id: '554001', mode, countries: GLOBAL_CODES, server_id: null, enable: '1' });
+  const siteRule = { id: '554002', mode: '1', countries: SITE_CODES, server_id: SITE_ID, enable: '1' };
+
+  const originals = withDb(allRules);
+  const failures = [];
+  try {
+    for (const [name, mode] of [['deny', '1'], ['allow', '0']]) {
+      replaceRules([globalRule(mode)]);
+      const files = await loadFiles();
+      const geo = files['geo_http.conf'];
+      expect(countryMap(geo, '$geo_block_global')).toEqual(GLOBAL_MAPS[name]);
+      expect(geo).not.toContain('<img>');
+      expect(geo).not.toContain(';}');
+      expect(files['allowlist_http.conf']).toContain('geo $nwu_allowlist {');
+      expect(files['allowlist_http.conf']).not.toContain('127.0.0.1');
+      // 步驟 3.15 拿這三個檔給真 nginx 驗證
+      fs.writeFileSync(test.info().outputPath(`geo_http-${name}.conf`), geo);
+      fs.writeFileSync(test.info().outputPath('allowlist_http.conf'), files['allowlist_http.conf']);
+    }
+
+    withDb((db) => insertRule(db, siteRule));
+    const geo = (await loadFiles())['geo_http.conf'];
+    expect(countryMap(geo, SITE_VAR)).toEqual(['    default 0;', '    JP 1;', '    TW 1;']);
+    expect(countryMap(geo, '$geo_block_global')).toEqual(GLOBAL_MAPS.allow);
+    expect(geo).not.toContain('<img>');
+    expect(geo).not.toContain(';}');
+    expect(withDb((db) => db.prepare('SELECT id, countries FROM geo_rule ORDER BY id').all())).toEqual([
+      { id: '554001', countries: GLOBAL_CODES },
+      { id: '554002', countries: SITE_CODES },
+    ]);
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    // 還原失敗也要回報，但不能蓋掉上面的測試錯誤
+    try {
+      replaceRules(originals);
+      expect(withDb(allRules)).toEqual(originals);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 1) throw new AggregateError(failures, failures.map((e) => e.stack ?? String(e)).join('\n\n'));
+  if (failures.length === 1) throw failures[0];
+});
+
+// ==================== E-554 Task 5：預設網址的 Vue 頁 ====================
+
+const P = '/adminPage/protectionCert';
 const LEGACY_HREF = '/adminPage/protectionCert?legacy=1';
 const TAB_TITLE_KEYS = ['geoipStr.title', 'denyAllowStr.blackTab', 'denyAllowStr.whiteTab', 'geoStr.title', 'asnStr.title', 'menuStr.cert'];
 const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
@@ -543,25 +635,18 @@ function removeMmdb() {
 
 // ---------- 入口與回落 ----------
 
-test('default stays legacy and spa=1 is Vue', async ({ browser }) => {
+test('spa param has no special effect', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
-
-    await page.goto(P);
-    await expect(page.locator('script[src*="/js/spa/protectionCert.js"]')).toHaveCount(1);
-    await expect(page.locator('#app h1')).toHaveText(msgs['menuStr.protectionCert']);
-    await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(
-      [msgs['commonStr.home'], msgs['menuStr.protectionCert']]);
-    await expect(tabs(page)).toHaveCount(6);
-    await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv')).toHaveCount(0);
-  });
-});
-
-test('legacy=1 or certKeywords wins over spa=1', async ({ browser }) => {
-  await withPage(browser, async ({ page }) => {
-    for (const url of [P + '&legacy=1', P + '&certKeywords=']) {
+    for (const url of ['/adminPage/protectionCert', '/adminPage/protectionCert?spa=1']) {
+      await page.goto(url);
+      await expect(page.locator('script[src*="/js/spa/protectionCert.js"]'), url).toHaveCount(1);
+      await expect(page.locator('#app h1'), url).toHaveText(msgs['menuStr.protectionCert']);
+      await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link'), url).toHaveText(
+        [msgs['commonStr.home'], msgs['menuStr.protectionCert']]);
+      await expect(tabs(page), url).toHaveCount(6);
+      await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv'), url).toHaveCount(0);
+    }
+    for (const url of ['/adminPage/protectionCert?spa=1&legacy=1', '/adminPage/protectionCert?spa=1&certKeywords=']) {
       await page.goto(url);
       await expect(page.locator('.layui-tab').first(), url).toBeVisible();
       await expect(page.locator('#app'), url).toHaveCount(0);
@@ -621,7 +706,7 @@ test('six tabs and hash', async ({ browser }) => {
     await openPage(page);
     await expect(tabs(page)).toHaveText(TAB_TITLE_KEYS.map((k) => msgs[k]));
     await expect(activeTab(page)).toHaveText(msgs['geoipStr.title']);
-    await expect(page).toHaveURL(/protectionCert\?spa=1$/);
+    await expect(page).toHaveURL(/\/adminPage\/protectionCert$/);
 
     await tabs(page).nth(5).click();
     await expect(page).toHaveURL(/#cert$/);
@@ -647,22 +732,21 @@ test('six tabs and hash', async ({ browser }) => {
   });
 });
 
-test('legacy tabs link to legacy page', async ({ browser }) => {
+test('no tab links to legacy page', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
     await openPage(page);
-    for (const key of ['deny', 'allow', 'asn', 'cert']) {
+    // E-617 起 6 個分頁都是 Vue 分頁，不再有回舊頁的連結
+    for (const [key, content] of [['deny', '.deny-allow-tab'], ['allow', '.deny-allow-tab'], ['asn', '.asn-tab'], ['cert', '.cert-tab']]) {
       await tabByKey(page, key).click();
       await expect(page).toHaveURL(new RegExp(`#${key}$`));
-      const links = activePane(page).getByRole('link');
-      await expect(links, key).toHaveCount(1);
-      await expect(links, key).toHaveText(msgs['spaStr.legacyLink']);
-      await expect(links, key).toHaveAttribute('href', LEGACY_HREF);
-      await expect(activePane(page).locator('button'), key).toHaveCount(0);
+      await expect(activePane(page).locator(content), key).toBeVisible();
+      await expect(activePane(page).locator(`a[href="${LEGACY_HREF}"]`), key).toHaveCount(0);
     }
-    await activePane(page).getByRole('link').click();
-    await expect(page).toHaveURL(/protectionCert\?legacy=1$/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
+    const cert = activePane(page);
+    await expect(cert.getByRole('button', { name: msgs['certStr.add'], exact: true })).toBeVisible();
+    await expect(cert.locator('thead th:not(.ant-table-selection-column)')).toHaveText([
+      'certStr.domain', 'certStr.getWay', 'certStr.dnsProvider', 'certStr.signTime', 'certStr.certPath', 'certStr.isAuto', 'commonStr.operation',
+    ].map((key) => msgs[key]));
   });
 });
 
@@ -760,7 +844,7 @@ test.describe('geoip tab', () => {
       await expect(confirmBox(page)).toHaveCount(0);
       expect(downloads).toHaveLength(0);
 
-      // 成功：等待中按鈕停用，約 1 秒後重新載入到 ?spa=1#geoip
+      // 成功：等待中按鈕停用，約 1 秒後重新載入到 #geoip
       reply = async (route) => { await delay(1000); return route.fulfill({ json: { success: true } }); };
       await country.getByRole('button').click();
       await confirmBox(page).locator('.ant-btn-primary').click();
@@ -772,7 +856,7 @@ test.describe('geoip tab', () => {
       const loadsBefore = loads.count;
       await expect(toast(page, msgs['geoipStr.downloadSuccess'])).toBeVisible();
       await expect.poll(() => loads.count, { timeout: 5000 }).toBe(loadsBefore + 1);
-      await expect(page).toHaveURL(/\?spa=1#geoip$/);
+      await expect(page).toHaveURL(/\/adminPage\/protectionCert#geoip$/);
       await expect(tabs(page)).toHaveCount(6);
 
       // 後端失敗：訊息照字面、不重新載入
