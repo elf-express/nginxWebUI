@@ -1,13 +1,16 @@
 // How the work is split between the workflows (E-741): release.yml only publishes, after
-// checking the tag and the ci check of the tagged commit; it runs no tests.
+// checking the tag and the ci check of the tagged commit; it runs no tests. build.yml only
+// tests, and its ci check sums up the three test groups.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { read, jobs, needs, steps, mapping } = require('./workflow-runner');
+const os = require('node:os');
+const { read, jobs, needs, steps, mapping, renderAll, runScript } = require('./workflow-runner');
 
 const repoRoot = path.resolve(__dirname, '../..');
 const release = read('release.yml');
+const build = read('build.yml');
 const VERIFIED_SHA = '${{ needs.verify.outputs.sha }}';
 
 const isCheckout = step => typeof step.uses === 'string' && step.uses.startsWith('actions/checkout@');
@@ -130,6 +133,77 @@ for (const job of ['release', 'github_release']) {
   for (const [how, replace] of Object.entries(variants)) {
     test(`release job check catches ${job} using ${how}`, () => {
       assert.deepEqual(releaseProblems(editCheckout(release, job, replace)), [`${job} checkout`]);
+    });
+  }
+}
+
+const GROUPS = ['build', 'e2e', 'image'];
+
+test('build workflow runs only on dev, hotfix and pull requests', () => {
+  assert.deepEqual(mapping(build, 0).on, {
+    push: { branches: ['dev', 'hotfix/**'] },
+    pull_request: { branches: ['dev', 'release'] }
+  });
+});
+
+test('build workflow has only the three test groups and ci', () => {
+  const all = jobs(build);
+  assert.deepEqual(Object.keys(all), [...GROUPS, 'ci']);
+  assert.deepEqual(all.e2e.strategy.matrix.suite, ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8', 'pg']);
+  for (const group of GROUPS) assert.deepEqual(needs(all[group]), [], group);
+  assert.deepEqual(needs(all.ci), GROUPS);
+  assert.equal(all.ci.if, 'always()');
+  assert.equal(all.ci.name, 'ci');
+  for (const forbidden of ['nginxwebui-jar', 'needs.verify', 'packages: write', 'contents: write']) {
+    assert.ok(!build.includes(forbidden), forbidden);
+  }
+});
+
+test('build workflow keeps its step conditions and has no job condition except ci', () => {
+  const all = jobs(build);
+  const conditions = job => steps(job).filter(step => step.if !== undefined).map(step => step.if);
+  for (const group of GROUPS) assert.equal(all[group].if, undefined, group);
+  assert.deepEqual(conditions(all.build), []);
+  assert.deepEqual(conditions(all.e2e), ["matrix.suite != 'pg'", "matrix.suite == 'pg'", 'failure()']);
+  assert.deepEqual(conditions(all.image), ['always()']);
+});
+
+// Runs the ci step with the given results. `needs` only holds the three test groups, so a
+// ci that still reads another job's result (or no longer reads a group) is caught.
+function runCi(results) {
+  const ci = jobs(build).ci;
+  assert.equal(steps(ci).length, 1);
+  const [step] = steps(ci);
+  const known = Object.fromEntries(GROUPS.map(group => [group, { result: results[group] }]));
+  const needsContext = new Proxy(known, {
+    get(target, key) {
+      if (typeof key === 'string' && !(key in target)) throw new Error(`ci reads needs.${key}`);
+      return target[key];
+    }
+  });
+  const context = {
+    needs: needsContext,
+    github: { event_name: 'push', ref: 'refs/heads/dev', sha: 'a'.repeat(40) }
+  };
+  const env = renderAll(step.env, context);
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-check-'));
+  try {
+    return runScript(step, { cwd, env: { PATH: process.env.PATH, ...env } });
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+const allSucceeded = Object.fromEntries(GROUPS.map(group => [group, 'success']));
+
+test('ci passes when all three groups succeed', () => {
+  assert.equal(runCi(allSucceeded).status, 0);
+});
+
+for (const group of GROUPS) {
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    test(`ci fails when ${group} is ${result}`, () => {
+      assert.notEqual(runCi({ ...allSucceeded, [group]: result }).status, 0);
     });
   }
 }
