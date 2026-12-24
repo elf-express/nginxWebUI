@@ -1,0 +1,282 @@
+name: Release
+
+# 人在 release 上推送 v* tag，或用 workflow_dispatch 指定既有 tag → verify → 發布兩個映像與 GitHub Release。
+# 這裡不跑測試：tag 指向的提交已在 dev／hotfix/** 或 PR 上跑過 build.yml，
+# verify 只確認該提交上 GitHub Actions 的 ci 檢查是 completed/success。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build, e.g. v5.3.0'
+        required: true
+        type: string
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Maven Central 回 429／503 時最多重試 6 次（間隔 5、10、15…30 秒）
+  MAVEN_OPTS: -Daether.connector.http.retryHandler.count=6
+
+# 所有 tag 與手動發布共用一把鎖，避免版本映像、latest 與 GitHub Release 競態；不取消進行中的 run。
+concurrency:
+  group: nginxwebui-publish
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # 只讀 tag 提交上的 ci check run。
+      checks: read
+    # 後面每個 job 都 checkout 這個提交（needs.verify.outputs.sha）。
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # 完整歷史，才有 origin/release 可比對。不寫 ref：提交只從 refs/tags/ 解析，
+          # 同名的分支不算。
+          fetch-depth: 0
+
+      # shell: bash 是 bash -eo pipefail；沒寫時是 bash -e，pipe 前段失敗會被後面的指令蓋掉。
+      - name: Verify tag version and release ancestry
+        id: verify
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected an existing vX.Y.Z tag, got $TAG"
+            exit 1
+          fi
+
+          # Only refs/tags/ on origin counts: a branch or a local-only tag with the same name never does.
+          if ! git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"; then
+            echo "::error::refs/tags/$TAG does not exist on origin. Push the tag first; a branch with that name does not count."
+            exit 1
+          fi
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+
+          # Read only the direct project version of the tagged commit, never the Solon parent version.
+          version=$(git show "$sha:pom.xml" | python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.stdin).getroot().findtext("{http://maven.apache.org/POM/4.0.0}version", default=""))')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG ($sha) does not match pom.xml project version $version"
+            exit 1
+          fi
+
+          git fetch --no-tags origin refs/heads/release:refs/remotes/origin/release
+          if ! git merge-base --is-ancestor "$sha" origin/release; then
+            echo "::error::Tag $TAG ($sha) is not on origin/release. Fast-forward release before tagging."
+            exit 1
+          fi
+          echo "$TAG -> $sha (version $version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # 不重跑測試：check run 掛在提交 SHA 上，只採用 GitHub Actions 建的最新一筆 ci。
+      - name: Require a successful ci check
+        shell: bash
+        env:
+          SHA: ${{ steps.verify.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          next="Next: get ci to pass on $SHA, then use Re-run all jobs on this run."
+          # Every page is validated whole before filtering, so a malformed page fails the query
+          # even when an earlier page already printed a success. pipefail (shell: bash) keeps a
+          # failed page from being hidden by sort and tail.
+          if ! latest=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=ci&filter=latest&per_page=100" \
+              --jq '
+                def text: type == "string";
+                def valid:
+                  type == "object" and (.id | type) == "number" and (.status | text) and
+                  has("conclusion") and (.conclusion == null or (.conclusion | text)) and
+                  has("app") and (.app == null or ((.app | type) == "object" and (.app.slug | text))) and
+                  (if .app != null and .app.slug == "github-actions"
+                   then (.html_url | text) and (.html_url | test("^https://[^\\s]+$"))
+                   else true end);
+                if type != "object" or (.check_runs | type) != "array" or any(.check_runs[]; valid | not)
+                then error("Invalid check-runs response")
+                else .check_runs[] | select(.app.slug == "github-actions")
+                  | [.id, .status, (.conclusion // "none"), .html_url] | @tsv
+                end' \
+              | sort -n | tail -n 1); then
+            echo "::error::Could not read ci on $SHA. Nothing is published. $next"
+            exit 1
+          fi
+          if [ -z "$latest" ]; then
+            echo "::error::commit $SHA has no ci check from GitHub Actions. Release only a commit whose ci ran on dev or hotfix/**. $next"
+            exit 1
+          fi
+          IFS=$'\t' read -r _ status conclusion url <<< "$latest"
+          echo "ci on $SHA: $status/$conclusion $url"
+          if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
+            echo "::error::ci on $SHA is $status/$conclusion, not completed/success. Nothing is published. $next"
+            exit 1
+          fi
+
+  release:
+    name: Release image (${{ matrix.image.name }})
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - name: nginxwebui
+            dockerfile: Dockerfile
+            context: .
+            needs_mvn: true
+          - name: nginxwebui-crowdsec
+            dockerfile: docker/crowdsec/Dockerfile
+            context: docker/crowdsec
+            needs_mvn: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+
+      # 先登入,version-gate 的 manifest inspect 才能查 private package(否則必失敗→每次重發)
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check if this version already on ghcr
+        id: exists
+        run: |
+          if docker manifest inspect ghcr.io/elf-express/${{ matrix.image.name }}:${{ needs.verify.outputs.version }} >/dev/null 2>&1; then
+            echo "PUBLISHED=true" >> "$GITHUB_OUTPUT"
+            echo "${{ matrix.image.name }}:${{ needs.verify.outputs.version }} 已存在 → 跳過發布"
+          else
+            echo "PUBLISHED=false" >> "$GITHUB_OUTPUT"
+            echo "${{ matrix.image.name }}:${{ needs.verify.outputs.version }} 尚未發布 → 將 build+push"
+          fi
+
+      # 映像已存在也照打 JAR：GitHub Release 的附件只取本次 attempt 建的 JAR（重跑時覆蓋舊的 artifact）。
+      - name: Set up JDK 17
+        if: matrix.image.needs_mvn
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Restore Maven repository
+        if: matrix.image.needs_mvn
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-build-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-build-${{ runner.os }}-
+
+      - name: Build JAR
+        if: matrix.image.needs_mvn
+        run: mvn clean package -DskipTests -q
+
+      # 映像與 GitHub Release 用同一個 JAR：上傳後不再改 target，映像直接從這個工作目錄建。
+      - name: Upload JAR for release assets
+        if: matrix.image.needs_mvn
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nginxwebui-jar
+          path: target/nginxWebUI-*.jar
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Set up Docker Buildx
+        if: steps.exists.outputs.PUBLISHED == 'false'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build and Push (amd64)
+        if: steps.exists.outputs.PUBLISHED == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ghcr.io/elf-express/${{ matrix.image.name }}:${{ needs.verify.outputs.version }}
+            ghcr.io/elf-express/${{ matrix.image.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+
+  github_release:
+    name: GitHub Release
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+
+      - name: Download JAR artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nginxwebui-jar
+          path: dist
+
+      - name: Publish GitHub Release with JAR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          name="nginxWebUI-$VERSION.jar"
+          jar="dist/$name"
+          files=(dist/*.jar)
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$VERSION" ||
+                ${#files[@]} != 1 || ! -f "$jar" || ! -s "$jar" || -L "$jar" ]]; then
+            echo "::error::Expected verified tag v$VERSION and exactly one nonempty JAR at $jar"
+            exit 1
+          fi
+
+          # List all pages including drafts. Only a successful lookup can establish absence.
+          state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -er --arg tag "$TAG" --arg name "$name" '
+              if type != "array" or length == 0 or any(.[]; type != "array") or
+                 any(.[][]; (.tag_name | type) != "string") then
+                error("Invalid releases response")
+              else
+                [.[][] | select(.tag_name == $tag)]
+                | if length == 0 then "new"
+                  elif length != 1 or .[0].draft != false then "ambiguous"
+                  elif any(.[0].assets[]; .name == $name and .state == "uploaded" and
+                           (.size | type) == "number" and .size > 0)
+                    then "complete"
+                  else "missing"
+                  end
+              end')
+          case "$state" in
+            new)
+              # gh creates a draft, uploads the file, then publishes. Never upload after publishing.
+              gh release create "$TAG" "$jar" --repo "$GITHUB_REPOSITORY" \
+                --title "nginxWebUI $TAG" --verify-tag --generate-notes
+              ;;
+            complete) echo "$TAG already has $name, skipping" ;;
+            missing)
+              echo "::error::Published release $TAG lacks a complete $name. Publish a new version."
+              exit 1 ;;
+            *)
+              echo "::error::Draft or ambiguous release for $TAG. Inspect it manually before retrying."
+              exit 1 ;;
+          esac
