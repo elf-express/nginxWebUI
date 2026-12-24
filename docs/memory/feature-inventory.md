@@ -64,7 +64,7 @@ WebSocket 精靈只在沒有任何 map 定義 `$connection_upgrade` 時新增一
 
 **Deploy/Test：** 測試用驗證碼 · Compose stack（PG18 + CrowdSec）·
 **CrowdSec = 自建 `nginxwebui-crowdsec`（官方 base + 烤 config）** · 可選的 `security` profile ·
-**人工 v* tag 觸發發版：verify＋測試通過後，CI 版本閘控建 2 個 image（nginxwebui + nginxwebui-crowdsec，amd64）+ GitHub Release；版號經 PR、tag 由人在 release 建立**
+**人工 v* tag 觸發 `release.yml` 發版：確認該提交的 `ci` 已通過後，CI 版本閘控建 2 個 image（nginxwebui + nginxwebui-crowdsec，amd64）+ GitHub Release；版號經 PR、tag 由人在 release 建立**
 （細節見 [release-flow.md](release-flow.md)）· **geoip MMDB 在建置期烤進 image（離線可用）** ·
 `.gitattributes` LF · Playwright E2E 套件（離線 CDN 守衛 + a11y crawler）·
 **存檔路徑強化（5.2.6）：** `nginx -t` precheck 15 秒逾時 + 無法執行／逾時→SKIPPED 不回滾（修死鎖）·

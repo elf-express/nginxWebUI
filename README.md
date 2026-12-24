@@ -18,7 +18,7 @@
 | **Security** | IP allow/deny lists only | + **CrowdSec** IDS, + **GeoIP2** country blocking, + **ASN** blocking, + **auto-fetch from URL** for multiple lists |
 | **Locale** | Simplified Chinese primary | **Traditional Chinese primary** (zh-CN / zh-TW / en-US) |
 | **Frontend** | Pure Layui + jQuery | + **Vue 3 + ant-design-vue** for the main admin pages (dashboard, parameter templates, upstream, stream, remote nodes, logs, export/import, SSO, admins); the remaining pages stay Layui |
-| **CI/Release** | Manual jar build | **GitHub Actions** human-pushed `v*` tag → verification + tests → version-gated image build (linux/amd64) → ghcr.io |
+| **CI/Release** | Manual jar build | **GitHub Actions** human-pushed `v*` tag → `release.yml` first confirms the tagged commit's tests (`ci`) already passed → version-gated image build (linux/amd64) → ghcr.io |
 | **Dev workflow** | Original author’s workflow | **dev → release → main**, version PRs, human-created annotated tags on release; `scripts/release.sh` bump + commit |
 
 > Not a replacement — **complementary**: use upstream for minimal single-host deployment; use this fork for enterprise observability and security hardening.
@@ -112,7 +112,7 @@ Only the core two services start by default; CrowdSec is opt-in via the compose 
 
 - **dev → release → main**: development branches enter dev through PRs; tested dev fast-forwards to release, then release to main (see [BRANCHING.md](BRANCHING.md))
 - **`scripts/release.sh`** automates pom bump + commit on a development branch; the version PR targets dev, and a person creates the release tag
-- **GitHub Actions** branch pushes/PRs only test; human-pushed `v*` tags or manual runs of an existing tag verify, test, then publish both images and a GitHub Release
+- **GitHub Actions** `build.yml` tests pushes to `dev`/`hotfix/**` and PRs; human-pushed `v*` tags or manual runs of an existing tag run `release.yml`, which first confirms the tagged commit's tests passed, then publishes both images and a GitHub Release
 - **Dependabot** weekly scans Maven + Docker + Actions dependencies
 
 ---
