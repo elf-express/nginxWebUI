@@ -3,17 +3,7 @@
 > 完整規範：[分支規範：三種 repo 類型](https://linear.app/elf-express/document/分支規範三種-repo-類型貢獻型-fork私有-fork自有專案-128bf6e5e1f9)（Linear）
 > 本檔只記錄這個 repo 的設定。人與 AI 動手前請先讀完本檔。
 
-> **遷移過渡期（E-330）**：下列發佈、更新主庫與 hotfix 命令是**目標流程**，
-> 須先合併 [CI／版號遷移 PR #95](https://github.com/elf-express/nginxWebUI/pull/95)，
-> 確認合併後的 dev push run 測試成功、verify 與發版 job 跳過，再取得 Eddie 同意建立 `release`；
-> 在此之前不要執行下列發佈命令，每一步的確認要求仍適用。
->
-> 遷移前的 `build.yml` 只接受 push／PR 到 `master`、`dev`，發版 job 只接受 push `master`。
-> 因此下列 `release` 快轉不會發布映像或 GitHub Release，hotfix PR 的 `release` 目標也不會觸發這個 workflow 的 build/tests。
-> `master` 已改名為 `main`，目前發版暫停；不要照舊推送到 `master`。
->
-> [目前發版程序與限制](docs/memory/release-flow.md) 在 #95 合併前仍記錄舊流程，僅供對照，
-> 以本段的暫停與確認要求為準；遷移後依該頁更新後的流程操作。
+> 發版步驟見 [docs/memory/release-flow.md](docs/memory/release-flow.md)。
 
 ## 本 repo 資訊
 
@@ -73,14 +63,12 @@ git push origin main
 git fetch origin
 git switch -c hotfix/e-<編號>-<短名> origin/release
 # 修改、測試、提交後 git push -u origin hotfix/e-<編號>-<短名>
-gh pr create --repo elf-express/nginxWebUI --draft --base release --head hotfix/e-<編號>-<短名> --title "hotfix(E-<編號>): <說明>（僅觸發 CI，不要合併）" --body "E-<編號>"   # CI 沒有 hotfix/** 推送觸發時才需要；repo 沒有任何 workflow 時省略
+gh pr create --repo elf-express/nginxWebUI --draft --base release --head hotfix/e-<編號>-<短名> --title "hotfix(E-<編號>): <說明>（供 PR 審查與 CI，不要合併）" --body "E-<編號>"   # 規則 25：每個 hotfix 都開，PR 審查在這個 PR 上做；不用 GitHub 合併
 git log --oneline origin/release..origin/hotfix/e-<編號>-<短名>   # 先列出會帶進去的提交，給使用者確認
 gh api "repos/elf-express/nginxWebUI/commits/$(git rev-parse origin/hotfix/e-<編號>-<短名>)/check-runs?filter=latest&per_page=100" --jq '.check_runs[]|"\(.status) \(.conclusion) \(.name)"'   # 全部通過才發佈（判斷方式見 elf-team-rule references/04 第 0 節）
 git fetch origin && git switch release && git merge --ff-only origin/release && git merge --ff-only origin/hotfix/e-<編號>-<短名> && git push origin release   # 任何一步失敗 → 停下來回報
-git fetch origin && git switch dev && git merge --ff-only origin/dev   # 立刻合回 dev；失敗 → 停下來回報
-git log --oneline origin/dev..dev   # 必須是空的；有輸出 → 本機 dev 有沒推的提交，停下來回報
-git merge --no-edit origin/release   # 有衝突 → git merge --abort，停下來回報
-git push origin dev
+git fetch origin && git switch -c merge/release-<YYYYMMDD> origin/release && git push -u origin merge/release-<YYYYMMDD>   # 立刻經 PR 合回 dev；同一天已有就加 -2，不拿 release 本身當 PR 的 head
+gh pr create --base dev --head merge/release-<YYYYMMDD> --title "chore: merge release back into dev (E-<編號>)" --body "E-<編號>"   # 必要檢查全過後用「Create a merge commit」合併；有衝突 → 停下來回報
 git switch main && git merge --ff-only origin/main && git merge --ff-only origin/release && git push origin main
 ```
 
@@ -89,7 +77,7 @@ git switch main && git merge --ff-only origin/main && git merge --ff-only origin
 建議在 GitHub 設定分支保護規則（Branch Protection Rules 或 Ruleset）：
 
 * **`main` 與 `release`**：禁止 force push、禁止刪除、只允許維護者 push。**不要**設「必須經過 Pull Request」：這兩條分支是在本機 `merge --ff-only` 後直接 push 的，GitHub 的 PR 合併會產生新提交或新 SHA，無法快轉。
-* **`dev`**：禁止 force push、禁止刪除；開發分支（`feat/*`、`fix/*`、`docs/*`、`chore/*`、`test/*`、`merge/*`）一律經 PR 合併，用 merge commit（elf-team-rule 規則 37），維護者保留直接 push 權限，給 hotfix 發佈後的 `release` → `dev` 合回使用。
+* **`dev`**：禁止 force push、禁止刪除；開發分支（`feat/*`、`fix/*`、`docs/*`、`chore/*`、`test/*`、`merge/*`）一律經 PR 合併，用 merge commit（elf-team-rule 規則 37），hotfix 發佈後的 `release` → `dev` 合回也經 PR（`merge/release-<YYYYMMDD>`）。
 
 ## 禁止事項
 
