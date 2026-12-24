@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, type DirectiveBinding } from 'vue'
-import { Button, Input, Modal, Switch, Tag, message, type TableColumnsType } from 'ant-design-vue'
+import { computed, onMounted, ref, type DirectiveBinding } from 'vue'
+import { Alert, Button, Input, Modal, Switch, Tag, message, type TableColumnsType } from 'ant-design-vue'
 import { legacyUrl } from '../../shared/bootstrap'
 import DescrModal from '../../shared/components/DescrModal.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
@@ -11,7 +11,7 @@ import { confirmAction, confirmBatchDelete, confirmDelete } from '../../shared/c
 import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
 import { notifyError } from '../../shared/notify'
-import { SERVER_BASE, fetchPage, isMissingEndpoint, removeServers, setEnable, testPorts } from './api'
+import { SERVER_BASE, fetchLocalSuperAdmin, fetchPage, isMissingEndpoint, removeServers, setEnable, testPorts } from './api'
 import ServerFormModal from './ServerFormModal.vue'
 import ImportModal from './ImportModal.vue'
 import LocationSummary from './LocationSummary.vue'
@@ -22,6 +22,10 @@ const keywords = ref('')
 let appliedKeywords = ''
 const selected = ref<string[]>([])
 const options = ref<ServerOptions>(EMPTY_OPTIONS)
+// undefined 表示節點資料還沒回來，此時不顯示唯讀提示。
+const nodeSuperAdmin = ref<boolean>()
+const localSuperAdmin = ref(false)
+const canWrite = computed(() => nodeSuperAdmin.value === true && localSuperAdmin.value)
 let latest = 0
 const list = usePagedList<ServerRow>(async q => {
   const request = ++latest
@@ -32,6 +36,7 @@ const list = usePagedList<ServerRow>(async q => {
       const { upstreamList, upstreamTcpList, certList, passwordList } = data
       options.value = { upstreamList, upstreamTcpList, certList, passwordList }
       selected.value = []
+      nodeSuperAdmin.value = data.superAdmin === true
     }
     return data
   } catch (error) {
@@ -132,24 +137,43 @@ function checkPorts() {
   }))
 }
 
-onMounted(list.reload)
+async function loadLocalRole() {
+  // 失敗當唯讀，不影響列表。
+  localSuperAdmin.value = await fetchLocalSuperAdmin().catch(() => false)
+}
+
+function load() {
+  void loadLocalRole()
+  void list.reload()
+}
+
+onMounted(load)
 </script>
 
 <template>
-  <PageFrame title-key="menuStr.server" :load-error="list.loadError.value" @reload="list.reload">
+  <PageFrame title-key="menuStr.server" :load-error="list.loadError.value" @reload="load">
     <template #toolbar>
-      <Button type="primary" data-action="add-server" :disabled="list.loading.value" @click="openForm('add')">{{ t('serverStr.add') }}</Button>
-      <Button data-action="import" @click="importOpen = true">{{ t('serverStr.importServer') }}</Button>
+      <template v-if="canWrite">
+        <Button type="primary" data-action="add-server" :disabled="list.loading.value" @click="openForm('add')">{{ t('serverStr.add') }}</Button>
+        <Button data-action="import" @click="importOpen = true">{{ t('serverStr.importServer') }}</Button>
+      </template>
       <Button data-action="test-port" :disabled="busy" @click="checkPorts">{{ t('serverStr.testPort') }}</Button>
-      <Button danger data-action="del-all" :disabled="busy || list.loading.value" @click="confirmBatchDelete(selected, remove)">
+      <Button
+        v-if="canWrite" danger data-action="del-all" :disabled="busy || list.loading.value"
+        @click="confirmBatchDelete(selected, remove)"
+      >
         {{ t('commonStr.delAll') }}
       </Button>
       <Input id="server-keywords" v-model:value="keywords" class="keywords" :aria-label="t('commonStr.search')" @pressEnter="search" />
       <Button data-action="search" @click="search">{{ t('commonStr.search') }}</Button>
     </template>
 
+    <Alert
+      v-if="nodeSuperAdmin !== undefined && !canWrite" type="info" show-icon
+      :message="t('spaStr.readOnly')" style="margin-bottom: 12px"
+    />
     <PagedTable
-      v-model:selected="selected" selectable :selection-labels="selectionLabels"
+      v-model:selected="selected" :selectable="canWrite" :selection-labels="selectionLabels"
       :columns="columns" :list="list" class="server-list"
     >
       <template #bodyCell="{ column, record }">
@@ -170,28 +194,33 @@ onMounted(list.reload)
             {{ t(line.key) }}：{{ t(line.yes ? 'commonStr.yes' : 'commonStr.no') }}
           </div>
         </template>
-        <LocationSummary v-else-if="column.key === 'target'" :row="record as ServerRow" @edit-descr="locationDescrId = $event" />
+        <LocationSummary v-else-if="column.key === 'target'" :row="record as ServerRow" :readonly="!canWrite" @edit-descr="locationDescrId = $event" />
         <Switch
           v-else-if="column.key === 'status'" :data-row-id="record.id" :aria-label="t('serverStr.status')"
-          :checked="record.enable" :disabled="updating.has(record.id)"
+          :checked="record.enable" :disabled="!canWrite || updating.has(record.id)"
           :checked-children="t('commonStr.open')" :un-checked-children="t('commonStr.close')"
           @update:checked="(value: unknown) => toggle(record as ServerRow, value === true)"
         />
-        <Button
-          v-else-if="column.key === 'descr'" type="link" class="descr" data-action="descr" :data-row-id="record.id"
-          style="white-space: pre-wrap" @click="descrId = record.id"
-        >{{ record.descr || t('commonStr.edit') }}</Button>
+        <template v-else-if="column.key === 'descr'">
+          <Button
+            v-if="canWrite" type="link" class="descr" data-action="descr" :data-row-id="record.id"
+            style="white-space: pre-wrap" @click="descrId = record.id"
+          >{{ record.descr || t('commonStr.edit') }}</Button>
+          <span v-else style="white-space: pre-wrap">{{ record.descr }}</span>
+        </template>
         <div v-else-if="column.key === 'operation'" v-row-actions="record.id" class="actions">
           <Button size="small" data-action="preview" @click="previewId = record.id">
             {{ t('commonStr.preview') }}
           </Button>
-          <Button size="small" data-action="edit" @click="openForm('edit', record.id)">{{ t('commonStr.edit') }}</Button>
-          <Button size="small" data-action="clone" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
-          <Button
-            size="small" danger data-action="del" :disabled="busy || list.loading.value"
-            @click="confirmDelete(() => remove([record.id]))"
-          >{{ t('commonStr.del') }}</Button>
-          <OrderButtons :endpoint="SERVER_BASE" :id="record.id" :up-count="1" @moved="list.reload" />
+          <template v-if="canWrite">
+            <Button size="small" data-action="edit" @click="openForm('edit', record.id)">{{ t('commonStr.edit') }}</Button>
+            <Button size="small" data-action="clone" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
+            <Button
+              size="small" danger data-action="del" :disabled="busy || list.loading.value"
+              @click="confirmDelete(() => remove([record.id]))"
+            >{{ t('commonStr.del') }}</Button>
+            <OrderButtons :endpoint="SERVER_BASE" :id="record.id" :up-count="1" @moved="list.reload" />
+          </template>
         </div>
       </template>
     </PagedTable>

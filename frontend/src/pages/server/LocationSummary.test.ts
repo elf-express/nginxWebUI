@@ -5,13 +5,13 @@ import type { ServerRow } from './types'
 
 enableAutoUnmount(afterEach)
 
-function show(count = 1, extra: Partial<ServerRow> = {}) {
+function show(count = 1, extra: Partial<ServerRow> = {}, props: { readonly?: boolean } = {}) {
   const row: ServerRow = {
     id: 's1', proxyType: 0, enable: true, listenValid: true, locationCount: count,
     locations: Array.from({ length: count }, (_, i) => ({ id: 'l' + i, type: 3, path: '/' + i })),
     ...extra,
   }
-  return mount(LocationSummary, { props: { row } })
+  return mount(LocationSummary, { props: { row, ...props } })
 }
 
 it('renders path target and descr as text', () => {
@@ -54,4 +54,14 @@ it('descr click emits editDescr with location id', async () => {
   const wrapper = show()
   await wrapper.get('button').trigger('click')
   expect(wrapper.emitted('editDescr')).toEqual([['l0']])
+})
+
+it('readonly renders descr as text without a button', () => {
+  const item = show(1, { locations: [{ id: 'x', type: 0, path: '/p', value: 'http://v', descr: '<b>d</b>' }] }, { readonly: true })
+    .get('[data-location-id="x"]')
+  expect(item.find('button').exists()).toBe(false)
+  expect(item.find('b').exists()).toBe(false)
+  expect(item.text()).toContain('<b>d</b>')
+  expect(item.get('.path').text()).toBe('/p')
+  expect(item.get('.value').text()).toBe('http://v')
 })
