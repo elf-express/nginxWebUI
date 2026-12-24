@@ -384,3 +384,33 @@ test('remote page data flag is the role of the node account', async () => {
     if (groupId) await post(root, '/adminPage/remote/delGroup', { id: groupId });
   }
 });
+
+// ───────────── 刪除連同參數 ─────────────
+
+test('deleting a server removes its params', async () => {
+  const param = value => ({ name: 'proxy_read_timeout', value });
+  const options = {
+    params: [param('60s')],
+    locations: ['/a', '/b'].map(p => ({ path: p, locationParamJson: JSON.stringify([param('61s')]) })),
+  };
+  const target = await createServer('target', options);
+  const other = await createServer('other', options);
+  const counts = async ({ id, locations }) => [
+    (await paramsOf({ serverId: id })).length,
+    (await paramsOf({ locationId: locations['/a'] })).length,
+    (await paramsOf({ locationId: locations['/b'] })).length,
+  ];
+  expect(await counts(target)).toEqual([1, 1, 1]);
+  expect(await counts(other)).toEqual([1, 1, 1]);
+
+  await ok(await superToken.post('/api/server/deleteLocation', { form: { id: target.locations['/a'] } }));
+  expect(await counts(target)).toEqual([1, 0, 1]);
+
+  // 空片段不影響別人的參數
+  await ok(await post(root, `${SERVER}/del`, { id: `,${target.id}` }));
+  expect(await counts(target)).toEqual([0, 0, 0]);
+  expect(await counts(other)).toEqual([1, 1, 1]);
+
+  await ok(await superToken.post('/api/server/delete', { form: { id: other.id } }));
+  expect(await counts(other)).toEqual([0, 0, 0]);
+});

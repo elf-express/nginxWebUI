@@ -650,4 +650,110 @@ class ServerServiceTest {
 		assertFalse(output.contains("tagert:"), output);
 		assertFalse(output.contains("server:"), output);
 	}
+
+	// ───────────── E-746：刪除 server／location 時一併刪它們的參數 ─────────────
+
+	private void seedParam(String name, String serverId, String locationId, String upstreamId) {
+		Param p = new Param();
+		p.setName(name);
+		p.setServerId(serverId);
+		p.setLocationId(locationId);
+		p.setUpstreamId(upstreamId);
+		sql.insert(p);
+	}
+
+	/** s1（location L1）與 s2（location L2）各有一筆 server 參數與 location 參數，另有一筆只屬於 upstream */
+	private void seedParams() {
+		for (String n : List.of("1", "2")) {
+			seedServer("s" + n);
+			seedLocation("s" + n, "L" + n, "/", 0, null);
+			seedParam("server" + n, "s" + n, null, null);
+			seedParam("location" + n, null, "L" + n, null);
+		}
+		seedParam("upstream", null, null, "u1");
+	}
+
+	private List<String> paramNames() {
+		return sql.findAll(Param.class).stream().map(Param::getName).toList();
+	}
+
+	private List<String> serverIds() {
+		return sql.findAll(Server.class).stream().map(Server::getId).toList();
+	}
+
+	@Test
+	void deleteByIdRemovesServerAndLocationParams() {
+		seedParams();
+
+		service.deleteById("s1");
+
+		assertEquals(List.of("server2", "location2", "upstream"), paramNames());
+		assertEquals(List.of("s2"), serverIds());
+		assertEquals(0, stored("s1").size());
+		assertEquals(1, stored("s2").size());
+	}
+
+	@Test
+	void deleteByIdBatchRemovesParamsOfAll() {
+		seedParams();
+
+		service.deleteById("s1,s2");
+
+		assertEquals(List.of("upstream"), paramNames());
+		assertEquals(List.of(), serverIds());
+		assertEquals(0, sql.findAll(Location.class).size());
+	}
+
+	@Test
+	void deleteByIdOfServerWithoutLocationsKeepsOtherParams() {
+		seedParams();
+		seedServer("s3");
+		seedParam("server3", "s3", null, null);
+
+		service.deleteById("s3");
+
+		assertEquals(List.of("server1", "location1", "server2", "location2", "upstream"), paramNames());
+		assertEquals(List.of("s1", "s2"), serverIds());
+	}
+
+	@Test
+	void deleteByIdIgnoresEmptyIdSegments() {
+		seedParams();
+		seedParam("emptyServer", "", null, null);
+		seedParam("emptyLocation", null, "", null);
+
+		service.deleteById("");
+		assertEquals(7, paramNames().size());
+
+		service.deleteById(",s1");
+		assertEquals(List.of("server2", "location2", "upstream", "emptyServer", "emptyLocation"), paramNames());
+		assertEquals(List.of("s2"), serverIds());
+	}
+
+	@Test
+	void deleteByIdOfMissingIdIsNoop() {
+		seedParams();
+
+		service.deleteById("nope");
+
+		assertEquals(5, paramNames().size());
+		assertEquals(List.of("s1", "s2"), serverIds());
+		assertEquals(2, sql.findAll(Location.class).size());
+	}
+
+	@Test
+	void deleteLocationByIdRemovesItsParams() {
+		seedParams();
+		seedParam("emptyLocation", null, "", null);
+
+		service.deleteLocationById("");
+		service.deleteLocationById(null);
+		assertEquals(6, paramNames().size());
+		assertEquals(2, sql.findAll(Location.class).size());
+
+		service.deleteLocationById("L1");
+		assertEquals(List.of("server1", "server2", "location2", "upstream", "emptyLocation"), paramNames());
+		assertEquals(0, stored("s1").size());
+		assertEquals(1, stored("s2").size());
+	}
 }
