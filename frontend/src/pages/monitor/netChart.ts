@@ -8,6 +8,15 @@ export const SEND_COLOR = 'rgba(108,80,243)'
 export const RECEIVE_COLOR = 'rgba(0,202,149)'
 const FILL_OPACITY = 0.3
 
+/**
+ * 網速圖上方三列（px，echarts 6.1.0 預設字級）：
+ * 標題一列：padding 5 + 字級 18 + padding 5 = 28，從 TITLE_TOP 起
+ * 圖例一列：padding 5 + max(itemHeight 14, pageIconSize 15) + padding 5 = 25，從 LEGEND_TOP 起；
+ *   type 'scroll' 不換行，窄畫面或長字串只會出現翻頁鈕，高度固定一列
+ * grid：y 軸頂端刻度（字級 12）一半高出 grid 上緣，留 GRID_TOP − 圖例底 ≥ 6 的空間
+ */
+export const NET_CHART_LAYOUT = { titleTop: 4, legendTop: 40, gridTop: 80 } as const
+
 /** 圖上的一點；time 是瀏覽器收到回應時的本地時間 */
 export interface NetPoint {
   time: string
@@ -67,11 +76,11 @@ function lineSeries(name: string, data: number[], color: string): Record<string,
 /** 網速圖的 echarts 設定：標題、圖例、x 軸時間、y 軸 kB/s */
 export function netChartOption(points: NetPoint[], labels: NetChartLabels): Record<string, unknown> {
   return {
-    title: { text: labels.title, left: 'left' },
+    // 標題第一列、圖例第二列，兩者都明寫 top，任何寬度都不重疊（echarts 6 的圖例預設在底部）
+    title: { text: labels.title, left: 'left', top: NET_CHART_LAYOUT.titleTop },
     tooltip: { trigger: 'axis', formatter: (params: NetTooltipParam[]) => netTooltip(params) },
-    // echarts 6 的圖例預設在底部；固定在上方，與舊頁一致
-    legend: { data: [labels.send, labels.receive], top: 8 },
-    grid: { left: 64, right: 24, top: 64, bottom: 40 },
+    legend: { type: 'scroll', data: [labels.send, labels.receive], top: NET_CHART_LAYOUT.legendTop },
+    grid: { left: 64, right: 24, top: NET_CHART_LAYOUT.gridTop, bottom: 40 },
     xAxis: { type: 'category', name: labels.time, data: points.map((p) => p.time) },
     yAxis: { type: 'value', axisLabel: { formatter: '{value} kB/s' } },
     series: [

@@ -201,7 +201,9 @@ function formOf(req) {
 }
 
 /**
- * 在畫布上找系列顏色的像素：legend 是 grid 上方（y < 56，grid top 為 64）那一區的外框；
+ * 在畫布上找系列顏色的像素：legend 是 grid 上方（y < 72）那一區的外框。
+ * 版面見 netChart.ts 的 NET_CHART_LAYOUT：標題 4–32、圖例 40–65、grid top 80；72 落在圖例底與 grid 之間，
+ * 與舊版（圖例在第一列、y < 56、grid top 64）同樣留 8px，線條最高在 grid 上緣附近也不會被算進圖例；
  * count 是整張圖不透明像素的數量（填色透明度 0.3 不算）
  */
 async function seriesPixels(chart) {
@@ -222,7 +224,7 @@ async function seriesPixels(chart) {
           count += 1;
           const px = x / ratio;
           const py = y / ratio;
-          if (py >= 56) continue;
+          if (py >= 72) continue;
           box = box
             ? { x1: Math.min(box.x1, px), y1: Math.min(box.y1, py), x2: Math.max(box.x2, px), y2: Math.max(box.y2, py) }
             : { x1: px, y1: py, x2: px, y2: py };
@@ -396,12 +398,36 @@ test.describe('e624 vue net chart in another time zone', () => {
 });
 
 test.describe('e624 vue net chart', () => {
-  test('net chart tooltip colors and resize', async ({ browser }) => {
+  test('net chart tooltip colors and resize', async ({ browser }, info) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      // 版面寬度看視窗與外框面板：明確設成 1440、左選單與 AI 面板都展開
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(() => {
+        try {
+          localStorage.setItem('nwu.shell.leftCollapsed', 'false');
+          localStorage.setItem('nwu.shell.rightCollapsed', 'false');
+        } catch { /* about:blank */ }
+      });
+      const shellReady = (left, right) => page.waitForFunction(([l, r]) => document.body?.dataset.adminShell === 'active'
+        && document.body.style.getPropertyValue('--admin-shell-left') === l
+        && document.body.style.getPropertyValue('--admin-shell-right') === r, [left, right]);
       await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
       await openVue(page);
+      await shellReady('200px', '300px');
       const chart = page.getByTestId('net-chart');
       const canvas = chart.locator('canvas').first();
+      // canvas 與容器同一刻的寬度，加上版面欄數
+      const measure = () => chart.evaluate((el) => ({
+        canvas: el.querySelector('canvas').getBoundingClientRect().width,
+        container: el.clientWidth,
+        columns: getComputedStyle(el.closest('[data-testid="monitor-grid"]')).gridTemplateColumns.split(' ').length,
+      }));
+      const fits = async () => {
+        const { canvas: width, container } = await measure();
+        return Math.abs(width - container) <= 2;
+      };
+      await expect(canvas).toBeVisible();
+      await expect.poll(fits).toBe(true);
       await expect.poll(async () => Number(await chart.getAttribute('data-point-count'))).toBeGreaterThanOrEqual(2);
       // 兩條線的顏色有套用（舊頁沒有）
       const before = await seriesPixels(chart);
@@ -424,13 +450,26 @@ test.describe('e624 vue net chart', () => {
       await expect(tooltip).toContainText(`${msg('monitorStr.receive')}: 7.25 kB/s`);
       await expect(tooltip).not.toContainText(msg('monitorStr.send'));
 
-      // 容器變窄，canvas 跟著變窄（ResizeObserver → resize()）
+      // 1440 改 1000：都是兩欄，容器變窄，canvas 跟著變窄（ResizeObserver → resize()）
+      await expect.poll(fits).toBe(true);
+      const widths = { 1440: await measure() };
+      expect(widths[1440].columns).toBe(2);
+      await page.setViewportSize({ width: 1000, height: 900 });
+      await shellReady('200px', '0px');
+      await expect.poll(async () => (await fits()) && (await measure()).canvas < widths[1440].canvas).toBe(true);
+      widths[1000] = await measure();
+      expect(widths[1000].columns).toBe(2);
+
+      // 900 變一欄，容器反而變寬：canvas 仍等於容器寬，而且和 1440 時不同
       await page.setViewportSize({ width: 900, height: 900 });
       await expect.poll(async () => {
         const width = (await canvas.boundingBox()).width;
         const container = await chart.evaluate((el) => el.clientWidth);
         return Math.abs(width - container) <= 2 && Math.abs(width - box.width) > 2;
       }).toBe(true);
+      widths[900] = await measure();
+      console.log(info.title, JSON.stringify(widths));
+      info.annotations.push({ type: 'net-chart-widths', description: JSON.stringify(widths) });
       const wide = (await canvas.boundingBox()).width;
       await chart.evaluate((el) => { el.parentElement.style.width = '300px'; });
       await expect.poll(async () => (await canvas.boundingBox()).width).toBeLessThan(wide);
@@ -580,6 +619,15 @@ test.describe('e624 vue init guide', () => {
       await openVue(page, { isInit: false });
       const guide = guideModal(page);
       await expect(guide).toBeVisible();
+      // 真的點遮罩：antd 的 .ant-modal-wrap 蓋在 mask 上，點在對話框外的左上角，接到點擊的是 wrap；點了不關
+      const wrap = page.locator('.ant-modal-wrap').filter({ has: guide });
+      const dialog = await guide.boundingBox();
+      const outside = { x: 5, y: 5 };
+      expect(outside.x < dialog.x && outside.y < dialog.y).toBe(true);
+      await wrap.click({ position: outside });
+      await page.waitForTimeout(500);
+      await expect(guide).toBeVisible();
+      await expect(guide.getByTestId('guide-step1')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(guide).toBeHidden();
       await expect(page.locator('.ant-modal-mask:visible')).toHaveCount(0);
@@ -746,20 +794,32 @@ test.describe('e624 vue node and wording', () => {
       await expect(page.getByTestId('node-note')).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
+      // 每一步各自 finally：前一步失敗也照樣切回本機、關 context、刪節點、關 stub
       try {
         await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } });
-        await ctx.close();
-        if (nodeId) expect((await (await apiPost(root, '/adminPage/remote/del', { form: { id: nodeId } })).json()).success).toBe(true);
       } finally {
-        await stub.close();
+        try {
+          await ctx.close();
+        } finally {
+          try {
+            // addOver 成功但還沒查到 id 就失敗時，用 stub 的位址補查
+            if (!nodeId) {
+              const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data ?? [];
+              nodeId = rows.find((row) => row.ip === stub.host && row.port === stub.port)?.id;
+            }
+            if (nodeId) expect((await (await apiPost(root, '/adminPage/remote/del', { form: { id: nodeId } })).json()).success).toBe(true);
+          } finally {
+            await stub.close();
+          }
+        }
       }
     }
   });
 
   test('zh_TW wording on Vue page', async ({ browser }) => {
     const original = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
-    expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: 'zh_TW' } })).json()).success).toBe(true);
     try {
+      expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: 'zh_TW' } })).json()).success).toBe(true);
       await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
         // 共用的 msg() 是開跑時抓的預設字典；切成 zh_TW 後重抓，用繁中標題比對
         const tw = (await (await root.get('/adminPage/i18n')).json()).obj.messages;
@@ -776,15 +836,53 @@ test.describe('e624 vue node and wording', () => {
       expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
     }
   });
+
+  test('net chart legend clickable in en_US 1440, en_US 360 and zh_TW 360', async ({ browser }, info) => {
+    test.setTimeout(120000);
+    const original = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
+    try {
+      for (const [lang, width] of [['en_US', 1440], ['en_US', 360], ['zh_TW', 360]]) {
+        const label = `${lang} ${width}`;
+        expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang } })).json()).success, label).toBe(true);
+        const dictionary = (await (await root.get('/adminPage/i18n')).json()).obj;
+        expect(dictionary.lang, label).toBe(lang);
+        await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+          await page.setViewportSize({ width, height: 900 });
+          await routePageData(page, { isInit: true });
+          await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
+          await page.goto(VUE_URL);
+          await expect(page.locator('#app h1'), label).toHaveText(dictionary.messages['menuStr.monitor']);
+          const chart = page.getByTestId('net-chart');
+          const canvas = chart.locator('canvas').first();
+          await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { message: label }).toBeGreaterThanOrEqual(2);
+          const before = await seriesPixels(chart);
+          expect(before.send.count, label).toBeGreaterThan(0);
+          expect(before.send.legend, label).not.toBeNull();
+          expect(before.receive.legend, label).not.toBeNull();
+          await chart.scrollIntoViewIfNeeded();
+          await info.attach(`net-chart-${lang}-${width}.png`, { body: await chart.screenshot(), contentType: 'image/png' });
+
+          // 點「發送」圖例：該線像素變 0；再點一次恢復
+          await canvas.click({ position: before.send.legend });
+          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBe(0);
+          await canvas.click({ position: before.send.legend });
+          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBeGreaterThan(0);
+        });
+      }
+    } finally {
+      expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
+    }
+  });
 });
 
 test.describe('e624 vue against legacy', () => {
   test('same request params as legacy', async ({ browser }) => {
     test.setTimeout(120000);
+    // 原值在改動前讀好；清空移進 try，中途失敗 finally 也會寫回
     const original = (await (await root.get('/adminPage/monitor/pageData')).json()).obj;
-    // 舊頁的彈窗看的是伺服器實值：先由超管清空，finally 寫回
-    expect((await (await apiPost(root, SAVE, { form: { nginxExe: '', nginxDir: '' } })).json()).success).toBe(true);
     try {
+      // 舊頁的彈窗看的是伺服器實值：先由超管清空
+      expect((await (await apiPost(root, SAVE, { form: { nginxExe: '', nginxDir: '' } })).json()).success).toBe(true);
       await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
         // 舊頁與 Vue 版各用自己的 listener 記錄：舊頁那份離開舊頁後才移除，Vue 那份之後才掛上
         const seen = { legacy: [], vue: [] };

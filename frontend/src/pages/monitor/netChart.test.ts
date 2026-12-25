@@ -83,10 +83,27 @@ describe('netChartOption', () => {
     expect(option.series[1]).toMatchObject({ name: 'Receive', type: 'line', data: [2, 4] })
   })
 
+  // 高度來源：echarts 6.1.0 預設值（TitleModel／LegendModel／ScrollableLegendModel 的 defaultOption、globalDefault 的字級）
+  /** 標題：padding 5 + textStyle.fontSize 18 + padding 5 */
+  const TITLE_HEIGHT = 5 + 18 + 5
+  /** 圖例一列：padding 5 + max(itemHeight 14, pageIconSize 15) + padding 5 */
+  const LEGEND_HEIGHT = 5 + Math.max(14, 15) + 5
+  /** y 軸頂端刻度（字級 12）置中在 grid 上緣，高出一半 */
+  const Y_LABEL_HALF = 12 / 2
+
   it('keeps the legend at the top like the legacy page', () => {
     const option = netChartOption(points, labels) as Record<string, any>
 
-    expect(option.legend.top).toBe(8)
+    expect(option.legend.top).toBe(40)
+  })
+
+  it('stacks title, legend and grid without overlap at any width', () => {
+    const option = netChartOption(points, labels) as Record<string, any>
+
+    // 標題第一列、圖例第二列；scroll 圖例不換行，高度固定一列
+    expect(option.legend.type).toBe('scroll')
+    expect(option.title.top + TITLE_HEIGHT).toBeLessThanOrEqual(option.legend.top)
+    expect(option.legend.top + LEGEND_HEIGHT + Y_LABEL_HALF).toBeLessThanOrEqual(option.grid.top)
   })
 
   it('colours each line and fills it at 0.3 opacity', () => {

@@ -116,7 +116,7 @@ describe('NetChart', () => {
 
     const option = lastOption()
     expect(option.title).toMatchObject({ text: 'Network' })
-    expect(option.legend).toEqual({ data: ['Send', 'Receive'], top: 8 })
+    expect(option.legend).toEqual({ type: 'scroll', data: ['Send', 'Receive'], top: 40 })
     expect(option.xAxis).toMatchObject({ name: 'Time', data: ['13:05:09'] })
     expect(option.yAxis).toMatchObject({ axisLabel: { formatter: '{value} kB/s' } })
     expect(option.series.map((s) => [s.name, s.data])).toEqual([
