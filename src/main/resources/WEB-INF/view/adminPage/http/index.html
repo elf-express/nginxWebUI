@@ -69,19 +69,19 @@ input[name='param']{
 				<#list groupList as group>
 				<div class="layui-colla-item">
 					<h2 class="layui-colla-title">
-						${group.displayName}
+						${(group.displayName!'')?html}
 						<span class="layui-badge layui-bg-gray" style="margin-left:8px;">${group.httpList?size}</span>
 						<#if group.moduleNote?? && group.moduleNote != "">
-							<span class="layui-badge layui-bg-orange" style="margin-left:6px;font-weight:normal;">${group.moduleNote}</span>
+							<span class="layui-badge layui-bg-orange" style="margin-left:6px;font-weight:normal;">${group.moduleNote?html}</span>
 						</#if>
-						<span style="font-size:12px;color:#999;font-weight:normal;margin-left:10px;">${group.description!""}</span>
+						<span style="font-size:12px;color:#999;font-weight:normal;margin-left:10px;">${(group.description!'')?html}</span>
 					</h2>
 					<div class="layui-colla-content layui-show">
 						<table class="layui-table layui-form" lay-size="sm" style="table-layout:fixed; WORD-BREAK:break-all;">
 							<thead>
 								<tr>
 									<th style="width: 20px;">
-										<input type="checkbox" lay-filter="checkGroup" lay-skin="primary" data-group="${group.groupName}">
+										<input type="checkbox" lay-filter="checkGroup" lay-skin="primary" data-group="${(group.groupName!'')?html}">
 									</th>
 									<th>${commonStr.name}</th>
 									<th>${commonStr.value}</th>
@@ -93,10 +93,10 @@ input[name='param']{
 								<#list group.httpList as http>
 								<tr>
 									<td>
-										<input type="checkbox" name="ids" title="" lay-skin="primary" value="${http.id}" data-group="${group.groupName}">
+										<input type="checkbox" name="ids" title="" lay-skin="primary" value="${http.id}" data-group="${(group.groupName!'')?html}">
 									</td>
-									<td>${http.name}</td>
-									<td>${http.value}</td>
+									<td>${(http.name!'')?html}</td>
+									<td>${(http.value!'')?html}</td>
 									<td>
 										<input type="checkbox" name="enable" lay-filter="enable" value="${http.id}" lay-text="ON|OFF" lay-skin="switch" ${(http.enable!true)?string('checked','')}>
 									</td>
@@ -347,7 +347,7 @@ input[name='param']{
 				<p style="color:#c0392b;font-size:12px;margin:0 0 12px 0;font-weight:bold;">${serverStr.httpParamGlobalHint}</p>
 				<#list httpList as h>
 				<label style="display:flex;align-items:center;padding:6px 8px;cursor:pointer;border-bottom:1px solid #f5f5f5;">
-					<input type="checkbox" name="httpParamItem" lay-ignore value="${h.id}" data-group="${h.groupName!''}"${mutexGroups?seq_contains(h.groupName!'')?then(' data-mutex="1"','')} ${(h.enable!true)?then('checked','')} ${lockedGroups?seq_contains(h.groupName!'')?then('disabled','')} style="margin-right:10px;width:16px;height:16px;accent-color:#16baaa;cursor:pointer;" onchange="updateHttpParamCount()">
+					<input type="checkbox" name="httpParamItem" lay-ignore value="${h.id}" data-group="${(h.groupName!'')?html}"${mutexGroups?seq_contains(h.groupName!'')?then(' data-mutex="1"','')} ${(h.enable!true)?then('checked','')} ${lockedGroups?seq_contains(h.groupName!'')?then('disabled','')} style="margin-right:10px;width:16px;height:16px;accent-color:#16baaa;cursor:pointer;" onchange="updateHttpParamCount()">
 					<span style="font-family:Consolas,Menlo,monospace;font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
 						<span style="color:#0066cc;font-weight:bold;">${h.name?html}</span>
 						<#if h.value??><span style="color:#888;margin-left:8px;">${h.value?html}</span></#if>
@@ -396,7 +396,6 @@ input[name='param']{
 
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_preview.html'/>
-	<#include '/adminPage/select_template.html'/>
 	<script src="${ctx}/js/adminPage/common/blockEditor.js?v=${jsrandom}" type="text/javascript"></script>
 	<script src="${ctx}/js/adminPage/common/batchParamParser.js?v=${jsrandom}" type="text/javascript"></script>
 	<script src="${ctx}/js/adminPage/http/index.js?v=${jsrandom}" type="text/javascript"></script>
