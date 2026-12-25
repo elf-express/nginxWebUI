@@ -16,4 +16,4 @@
 		if (!window.__spaBooted) spaLegacy();
 	});
 </script>
-<script type="module" src="${ctx}/js/spa/${spaEntry}.js?v=${jsrandom}" onerror="spaLegacy()"></script>
+<script type="module" src="${(ctx!'')?html}/js/spa/${spaEntry?html}.js?v=${jsrandom?html}" onerror="spaLegacy()"></script>

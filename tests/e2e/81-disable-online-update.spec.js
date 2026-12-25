@@ -4,6 +4,7 @@ const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, JAR_PATH, TEST_CAPTCHA, login, csrfPost, loginAs, apiPost, createLimitedAdmin,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 async function dictionary(page) {
@@ -24,7 +25,7 @@ async function expectDisabled(page, response) {
 
 test.describe('disabled online update API', () => {
   const name = 'e575-' + Date.now().toString(36);
-  const pass = 'Limited1234';
+  const pass = fixturePass('limited1234');
   let page, id, lang, stub;
 
   test.beforeAll(async ({ browser }) => {
@@ -137,7 +138,7 @@ test.describe('disabled update in remote mode', () => {
     const descr = 'e575-node-' + stub.port;
     await remote('addOver', {
       protocol: 'http', ip: stub.host, port: String(stub.port), descr,
-      name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA,
+      name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA,
     });
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;
@@ -240,10 +241,15 @@ test.describe('release download', () => {
   async function render({ compact = false, legacy = false, seed = true } = {}) {
     await page.setViewportSize({ width: compact ? 390 : 1600, height: 900 });
     if (seed) {
+      await page.route('**/adminPage/shell/bootstrap', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.obj.update = { version: '9.9.9', url };
+        await route.fulfill({ response, json });
+      });
       await page.route('**/adminPage/server', async route => {
         const response = await route.fetch();
-        let body = (await response.text()).replace(/<div id="adminShellSeed"[^>]*>/,
-          `$&<span data-shell-update data-version="9.9.9" data-url="${url}"></span>`);
+        let body = await response.text();
         if (legacy) {
           // 由實際模板代入測試資料，避免寫死預期的連結而掩蓋回歸。
           const template = fs.readFileSync('src/main/resources/WEB-INF/view/adminPage/header.html', 'utf8');

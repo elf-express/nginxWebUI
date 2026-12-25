@@ -1,7 +1,9 @@
 package com.cym.controller.adminPage;
 
-import java.util.Date;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
@@ -11,6 +13,7 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.ext.DiskInfo;
 import com.cym.ext.MonitorInfo;
 import com.cym.ext.NetworkInfo;
 import com.cym.service.MonitorService;
@@ -20,11 +23,7 @@ import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
-import com.cym.utils.NetWorkUtil;
-import com.cym.utils.SystemTool;
 
-import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 
 @Mapping("/adminPage/monitor")
@@ -38,9 +37,14 @@ public class MonitorController extends BaseController {
 	NginxService nginxService;
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
+	/** 預設回 Vue 殼，不讀磁碟與設定；?legacy=1 才走舊頁（E-739）。 */
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
-	
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/monitor/spa.html");
+			return modelAndView;
+		}
+
 		modelAndView.put("list", monitorService.getDiskInfo());
 		String nginxPath = settingService.get("nginxPath");
 		String nginxExe = settingService.get("nginxExe");
@@ -57,37 +61,45 @@ public class MonitorController extends BaseController {
 		return modelAndView;
 	}
 
+	/** 監控首頁的讀取端點：磁碟、是否已設定 nginx 路徑與兩個路徑，null 轉空字串（E-739）。 */
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		List<Map<String, Object>> disks = new ArrayList<>();
+		for (DiskInfo disk : monitorService.getDiskInfo()) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("path", StrUtil.nullToEmpty(disk.getPath()));
+			row.put("used", StrUtil.nullToEmpty(disk.getUseSpace()));
+			row.put("total", StrUtil.nullToEmpty(disk.getTotalSpace()));
+			row.put("percent", disk.getPercentValue() == null ? 0d : disk.getPercentValue());
+			disks.add(row);
+		}
+		String nginxExe = StrUtil.nullToEmpty(settingService.get("nginxExe"));
+		String nginxDir = StrUtil.nullToEmpty(settingService.get("nginxDir"));
+
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("disks", disks);
+		data.put("isInit", StrUtil.isNotEmpty(nginxExe));
+		data.put("nginxExe", nginxExe);
+		data.put("nginxDir", nginxDir);
+		return renderSuccess(data);
+	}
+
 	@Mapping("load")
 	public JsonResult load() {
-
-		MonitorInfo monitorInfo = monitorService.getMonitorInfoOshi();
-
-		return renderSuccess(monitorInfo);
+		try {
+			MonitorInfo monitorInfo = monitorService.getMonitorInfoOshi();
+			return renderSuccess(monitorInfo);
+		} catch (Exception e) {
+			logger.error(e.getMessage(), e);
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 	}
 
+	/** 除程序啟動後第一次外都立刻回應，距上次取樣不到 1 秒回上次結果（E-739）。 */
 	@Mapping("network")
-	public JsonResult network() throws InterruptedException {
-		if (SystemTool.isLinux() && !hasIfconfig()) {
-			Thread.sleep(2000);
-			NetworkInfo networkInfo = new NetworkInfo();
-			networkInfo.setTime(DateUtil.format(new Date(), "HH:mm:ss"));
-			networkInfo.setSend(0d);
-			networkInfo.setReceive(0d);
-
-			return renderSuccess(networkInfo);
-		}
-
-		NetworkInfo networkInfo = NetWorkUtil.getNetworkDownUp();
+	public JsonResult network() {
+		NetworkInfo networkInfo = monitorService.getNetworkInfo();
 		return renderSuccess(networkInfo);
-	}
-
-	private boolean hasIfconfig() {
-		String rs = RuntimeUtil.execForStr("which ifconfig");
-		if (StrUtil.isNotEmpty(rs)) {
-			return true;
-		}
-
-		return false;
 	}
 
 	@Mapping("addNginxGiudeOver")

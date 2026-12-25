@@ -42,7 +42,7 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
   test('主要頁面載入皆不請求外網 CDN', async () => {
     // Vue 版頁面要等內容掛載完才算載入完，新遷移的頁面加進這裡
     const SPA_PAGES = ['/adminPage/basic', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', '/adminPage/admin', '/adminPage/template', '/adminPage/siteResource', '/adminPage/upstream', '/adminPage/stream', '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', '/adminPage/protectionCert'];
-    const pages = ['/adminPage/monitor', '/adminPage/server?legacy=1', '/adminPage/http?legacy=1', '/adminPage/conf?legacy=1', '/adminPage/protectionCert?legacy=1', ...SPA_PAGES];
+    const pages = ['/adminPage/monitor?legacy=1', '/adminPage/server?legacy=1', '/adminPage/http?legacy=1', '/adminPage/conf?legacy=1', '/adminPage/protectionCert?legacy=1', ...SPA_PAGES];
     for (const path of pages) {
       loadingSpa = SPA_PAGES.includes(path) ? path : null;
       await page.goto(path);

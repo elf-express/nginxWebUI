@@ -10,6 +10,7 @@ const path = require('path');
 const http = require('http');
 const { randomUUID } = require('crypto');
 const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords, projectVersion } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const labels = {
   zh_TW: { title: '日誌檢視器', copy: '複製顯示內容', pause: '暫停顯示', resume: '恢復顯示', follow: '跟隨最新內容', wrap: '自動換行', region: '日誌內容', toolbar: '日誌操作', manual: '手動複製' },
@@ -66,17 +67,20 @@ const test = base.extend({
         return record;
       },
       async open(record, target = page, lang = 'zh_TW', requireVue = true) {
-        await target.goto('/adminPage/monitor');
+        await target.goto('/adminPage/monitor?legacy=1');
         // The isolated Windows server has no nginx binary; dismiss its existing
         // monitor warning using the repository's supported Layui test driver.
         await target.evaluate(() => window.layer?.closeAll());
         // Vue 後台外框（E-379）掛載完成、舊版選單已隱藏後，從目前可見的導覽進入
         await expect(target.locator('body[data-admin-shell="active"]')).toHaveCount(1);
         const logLink = target.getByRole('link', { name: /Nginx.*(日誌|日志)|Nginx log/i });
-        // 窄於 768px 時左側選單收在 Drawer，先用 header 的選單按鈕打開
-        if (!(await logLink.isVisible())) {
+        // 窄於 768px 時左側選單收在 Drawer，先用 header 的選單按鈕打開（日誌連結預設收合，改看導覽本身）
+        if (!(await target.locator('#adminShellApp nav').first().isVisible())) {
           await target.locator('#adminShellApp header').getByRole('button', { name: /^(切換選單|切换菜单|Toggle menu)$/ }).click();
         }
+        // 一次只展開一組：日誌在「觀測與資料」組，先展開它
+        await target.locator('#adminShellApp nav .ant-menu-submenu-title').filter({ hasText: /^(觀測與資料|观测与数据|Logs & Data)$/ }).click();
+        await expect(logLink).toBeVisible();
         await logLink.click({ timeout: 5000 });
         await expect(target).toHaveURL(/\/adminPage\/log(?:\?|$)/);
         const row = target.locator('#app').getByRole('row').filter({ has: target.getByRole('cell', { name: record.file, exact: true }) });
@@ -533,7 +537,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     let remoteId;
     try {
       const port = stub.address().port;
-      const saved = await (await csrfPost(logApp.page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: 'stub', code: '', auth: '', descr: `e478-${randomUUID()}` } })).json();
+      const saved = await (await csrfPost(logApp.page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: fixturePass('stub'), code: '', auth: '', descr: `e478-${randomUUID()}` } })).json();
       expect(saved.success).toBe(true);
       const remotes = await (await logApp.page.request.get('/adminPage/remote/allTable')).json();
       remoteId = remotes.data.find((remote) => remote.ip === '127.0.0.1' && remote.port === port).id;

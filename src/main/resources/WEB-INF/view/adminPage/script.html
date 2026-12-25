@@ -1,14 +1,13 @@
 
-<script src="${ctx}/lib/layui/layui.js" type="text/javascript"></script>
+<script src="${(ctx!'')?html}/lib/layui/layui.js" type="text/javascript"></script>
 
-<script src="${ctx}/js/adminPage/base.js?v=${jsrandom}" type="text/javascript"></script>
-<script src="${ctx}/lib/ztree/js/jquery.ztree.core.js" type="text/javascript"></script>
-<script src="${ctx}/lib/ztree/js/jquery.ztree.excheck.js" type="text/javascript"></script>
+<script src="${(ctx!'')?html}/js/adminPage/base.js?v=${jsrandom}" type="text/javascript"></script>
+<script src="${(ctx!'')?html}/lib/ztree/js/jquery.ztree.core.js" type="text/javascript"></script>
+<script src="${(ctx!'')?html}/lib/ztree/js/jquery.ztree.excheck.js" type="text/javascript"></script>
 
-<script src="${ctx}/lib/echarts/echarts.min.js" type="text/javascript"></script>
 <script>
 	//根路径
-	var ctx = '${ctx}';
+	var ctx = '${(ctx!'')?js_string}';
 
 	// 翻页参数
 	var page = {

@@ -1,17 +1,4 @@
-export interface MenuItem {
-  key: string
-  label: string
-  href: string
-  target?: '_blank'
-  /** menu.html 的 layui 圖示名稱（layui-icon- 之後的部分） */
-  icon?: string
-}
-
-export interface MenuGroup {
-  key: string
-  label: string
-  items: MenuItem[]
-}
+import type { ShellBootstrap } from '../shared/shellBootstrap'
 
 export interface GeoipBadge {
   name: string
@@ -24,14 +11,4 @@ export interface UpdateInfo {
   url: string
 }
 
-export interface ShellBootData {
-  ctx: string
-  projectName: string
-  currentVersion: string
-  brandLogoUrl?: string
-  lang: 'zh' | 'zh_TW' | 'en_US'
-  adminName: string
-  geoip: GeoipBadge[]
-  update?: UpdateInfo
-  groups: MenuGroup[]
-}
+export type ShellData = Omit<ShellBootstrap, 'update'> & { update: UpdateInfo | null }

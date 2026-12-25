@@ -14,7 +14,7 @@ async function setLang(page, lang) {
 }
 
 async function openMonitor(page) {
-  await page.goto('/adminPage/monitor');
+  await page.goto('/adminPage/monitor?legacy=1');
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   await expect(page.locator('#adminShellApp header')).toBeVisible();
   await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });
@@ -65,14 +65,15 @@ test.describe('E-497 外框顯示', () => {
     await openMonitor(page);
     const m = await messages(page);
     const nav = page.locator('#adminShellApp .shell-left nav');
-    const group = nav.locator('button.shell-group-toggle').first();
-    const current = nav.locator('a[aria-current="page"]');
-    await expect(current).toBeVisible();
+    const titles = nav.locator('.ant-menu-submenu-title');
+    const config = titles.first();
+    const group = titles.filter({ hasText: m['menuStr.remoteTitle'] });
+    await expect(config).toHaveAttribute('aria-expanded', 'true');
     await group.click();
-    await expect(group).toHaveAttribute('aria-expanded', 'false');
-    await expect(current).toBeHidden();
+    await expect(group).toHaveAttribute('aria-expanded', 'true');
+    await expect(config).toHaveAttribute('aria-expanded', 'false');
     await group.click();
-    await expect(current).toBeVisible();
+    await expect(group).toHaveAttribute('aria-expanded', 'true');
     await expect(group).toHaveCSS('box-shadow', 'none');
     await expect(nav.getByRole('menu').first()).toHaveCSS('box-shadow', 'none');
     await expect(page.locator('.ant-menu-submenu-popup')).toHaveCount(0);
@@ -82,7 +83,7 @@ test.describe('E-497 外框顯示', () => {
     const menu = page.getByRole('menu').filter({ hasText: m['commonStr.currentUser'] });
     await expect(menu).toBeVisible();
     await expect(menu).toHaveCSS('box-shadow', 'none');
-    await expect(menu.getByRole('button', { name: m['commonStr.exit'] })).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: m['commonStr.exit'] })).toBeVisible();
   });
 
   test('切換頁面等待外框載入時不顯示深色舊側欄', async ({ page }) => {

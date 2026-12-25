@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
 import {
-  AppstoreOutlined, CheckCircleOutlined, ClusterOutlined, DashboardOutlined, DesktopOutlined, ExportOutlined,
+  AppstoreOutlined, CheckCircleOutlined, CloudServerOutlined, ClusterOutlined, DashboardOutlined, DesktopOutlined, ExportOutlined,
   FileTextOutlined, FolderOutlined, GlobalOutlined, KeyOutlined, LayoutOutlined, ReadOutlined, SafetyCertificateOutlined,
   SecurityScanOutlined, SettingOutlined, ShareAltOutlined, SwapOutlined, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons-vue'
@@ -14,6 +14,19 @@ export const MENU_ICONS: Record<string, Component> = {
   key: KeyOutlined, read: ReadOutlined,
 }
 
-export function menuIcon(name?: string): Component {
-  return (name && Object.hasOwn(MENU_ICONS, name) ? MENU_ICONS[name] : undefined) ?? AppstoreOutlined
+const GROUP_ICONS: Record<string, Component> = {
+  'set-fill': SettingOutlined, auz: SafetyCertificateOutlined, log: FileTextOutlined, engine: CloudServerOutlined,
+}
+
+function lookup(icons: Record<string, Component>, icon?: string | null): Component {
+  const name = icon?.replace(/^layui-icon-/, '')
+  return (name && Object.hasOwn(icons, name) ? icons[name] : undefined) ?? AppstoreOutlined
+}
+
+export function menuIcon(icon?: string | null): Component {
+  return lookup(MENU_ICONS, icon)
+}
+
+export function groupIcon(icon?: string | null): Component {
+  return lookup(GROUP_ICONS, icon)
 }

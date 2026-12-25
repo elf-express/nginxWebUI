@@ -28,13 +28,14 @@ import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.ReflectUtil;
+import com.cym.testsupport.TestEnv;
 
 class LoginControllerCodeIdTest {
 	private static final String A = "a".repeat(32);
 	private static final String B = "b".repeat(32);
 	private final RemoteCodeStore store = new RemoteCodeStore();
 	private static final String NAME = "admin";
-	private static final String PASS = "Admin1234";
+	private static final String PASS = TestEnv.get("NWU_TEST_ADMIN_PASS");
 	private static final String CAPTCHA = "1234";
 
 	private InMemorySqlHelper sqlHelper;

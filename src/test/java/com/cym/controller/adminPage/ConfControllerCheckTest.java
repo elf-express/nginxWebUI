@@ -80,7 +80,7 @@ class ConfControllerCheckTest {
 		assertEquals(Boolean.FALSE, obj.get("passed"));
 		assertEquals(legacy.getObj(), obj.get("html"));
 		assertTrue(((String) obj.get("html")).contains(m.get("confStr.verifyFail")));
-		assertTrue(((String) obj.get("html")).contains("unknown directive \"gzp\" in /h/temp/nginx.conf:3<br>"));
+		assertTrue(((String) obj.get("html")).contains("unknown directive &quot;gzp&quot; in /h/temp/nginx.conf:3<br>"));
 		assertEquals("gzp on;", stub.payload.nginxContent());
 		assertEquals("nginx", stub.exe);
 		assertEquals(dir, stub.dir);

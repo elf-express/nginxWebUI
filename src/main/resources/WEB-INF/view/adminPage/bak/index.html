@@ -26,7 +26,7 @@
 				<tbody>
 					<#list page.records as bak>
 					<tr>
-						<td>${bak.time}</td>
+						<td>${(bak.time!'')?html}</td>
 						<td>
 							<div class="layui-inline">
 							<button type="button" class="layui-btn layui-btn-sm" onclick="content('${bak.id}')">${bakStr.content}</button>

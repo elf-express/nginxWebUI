@@ -1,4 +1,5 @@
 const { expect, request } = require('@playwright/test');
+const { testEnv, fixturePass } = require('./test-env');
 const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -39,7 +40,7 @@ const TEST_CAPTCHA = '1234';
 
 // 測試帳號
 const TEST_ADMIN = 'admin';
-const TEST_PASS = 'Admin1234';
+const TEST_PASS = testEnv('NWU_TEST_ADMIN_PASS');
 
 let serverProcess = null;
 
@@ -182,8 +183,9 @@ async function login(page) {
   await page.locator('#code').fill(TEST_CAPTCHA);
   await page.getByRole('button', { name: /登入|登录/ }).click();
 
-  // 等待跳轉到首頁
-  await page.waitForURL('**/adminPage/monitor', { timeout: 10000 });
+  // 等待跳轉到首頁：預設是 Vue 殼，載入失敗會加 ?legacy=1 回舊頁（E-739），兩種都算落地
+  await page.waitForURL((url) => url.pathname === '/adminPage/monitor', { timeout: 10000 });
+  await page.locator('#netDiv, #app h1').first().waitFor({ state: 'visible', timeout: 10000 });
 }
 
 /**
@@ -331,6 +333,7 @@ module.exports = {
   TEST_CAPTCHA,
   TEST_ADMIN,
   TEST_PASS,
+  fixturePass,
   cleanTestData,
   startApp,
   stopApp,

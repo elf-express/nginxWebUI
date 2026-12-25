@@ -123,6 +123,20 @@ it('failure shows literal three lines', async () => {
   expect(result.get('pre').element.textContent).toBe('X\nline1\n<img src=x onerror=window.__x=1>')
   expect(result.find('img').exists()).toBe(false)
 })
+it('failure decodes escaped precheck output', async () => {
+  const w = show()
+  vi.mocked(api.saveEnable).mockResolvedValueOnce({
+    success: false,
+    status: '',
+    msg: 'X<br>nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;',
+  })
+  await w.get(save).trigger('click')
+  await flushPromises()
+  const content = vi.mocked(Modal.error).mock.calls[0][0].content as VNode
+  const result = mount({ render: () => content })
+  expect(result.get('pre').element.textContent).toBe('X\nnginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>')
+  expect(result.find('img').exists()).toBe(false)
+})
 it('empty checked ids still saves', async () => {
   const w = show({ ...data(), groups: [] })
   await w.get(save).trigger('click')

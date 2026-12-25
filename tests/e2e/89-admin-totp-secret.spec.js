@@ -6,6 +6,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, loginAs, createLimitedAdmin,
   apiPost, apiCsrfHeaders, csrfPost, pageRecords,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
 const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
@@ -70,9 +71,9 @@ test.describe('admin TOTP secret', () => {
   const previousNoCopyPrompt = process.env.PLAYWRIGHT_NO_COPY_PROMPT;
   test.beforeAll(() => { process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'; });
 
-  const A = { name: 'e563-totp-a', pass: 'e563-A-pass-1' };
-  const B = { name: 'e563-totp-b', pass: 'e563-B-pass-1' };
-  const C = { name: 'e563-totp-c', pass: 'e563-C-pass-1' };
+  const A = { name: 'e563-totp-a', pass: fixturePass('e563-a-pass-1') };
+  const B = { name: 'e563-totp-b', pass: fixturePass('e563-b-pass-1') };
+  const C = { name: 'e563-totp-c', pass: fixturePass('e563-c-pass-1') };
   const GROUP = 'e563-group';
   const createdAdmins = [];
   const createdGroups = [];

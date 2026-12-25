@@ -23,6 +23,8 @@ public class Admin extends BaseModel {
 	Long tokenTimeout;
 	// 自动登录key
 	String autoKey;
+	// 自動登入憑證最後一次核發或使用的時間（毫秒）
+	Long autoKeyTime;
 	
 	// 类型 0 超管 1 受限用户
 	@InitValue("0")
@@ -35,6 +37,14 @@ public class Admin extends BaseModel {
 
 	public void setAutoKey(String autoKey) {
 		this.autoKey = autoKey;
+	}
+
+	public Long getAutoKeyTime() {
+		return autoKeyTime;
+	}
+
+	public void setAutoKeyTime(Long autoKeyTime) {
+		this.autoKeyTime = autoKeyTime;
 	}
 
 	public String getToken() {
