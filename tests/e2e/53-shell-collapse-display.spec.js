@@ -14,7 +14,7 @@ async function setLang(page, lang) {
 }
 
 async function openMonitor(page) {
-  await page.goto('/adminPage/monitor');
+  await page.goto('/adminPage/monitor?legacy=1');
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   await expect(page.locator('#adminShellApp header')).toBeVisible();
   await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });

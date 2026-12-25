@@ -175,7 +175,7 @@ async function mockDashboard(page, state) {
 }
 
 async function openDashboard(page) {
-  await page.goto('/adminPage/monitor');
+  await page.goto('/adminPage/monitor?legacy=1');
   // 測試 server 沒有 nginx，monitor 頁會先彈出安裝方式視窗，遮罩會擋住點擊
   await page.evaluate(() => window.layer?.closeAll());
   await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
@@ -902,7 +902,7 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
     });
     const now = Date.now();
     await mockDashboard(page, { snapshot: (_, n) => n === 1 ? snapshotOf({ now }) : new Promise(() => {}) });
-    await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
+    await page.goto('/adminPage/monitor?legacy=1', { waitUntil: 'domcontentloaded' });
     await page.evaluate(() => window.layer?.closeAll());
     await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
     expect(await page.evaluate(() => document.body.hasAttribute('data-admin-shell'))).toBe(false);

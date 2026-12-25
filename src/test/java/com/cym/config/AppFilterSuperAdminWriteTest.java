@@ -231,7 +231,7 @@ class AppFilterSuperAdminWriteTest {
 
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
-		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條（方法名稱沿用 E-554）；加路徑時同步擴充
+		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條、E-739 的 monitor／dashboard 三條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
 				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
 				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
@@ -251,7 +251,9 @@ class AppFilterSuperAdminWriteTest {
 				"/adminpage/basic/setmoduleenable", "/adminpage/template/addover", "/adminpage/template/del",
 				"/api/upstream/insertorupdate", "/api/upstream/delete", "/api/upstream/insertorupdateserver",
 				"/api/basic/insertorupdatebasic", "/api/basic/delbasic", "/api/basic/insertorupdatestream",
-				"/api/basic/delstream", "/api/param/insertorupdate", "/api/param/del"),
+				"/api/basic/delstream", "/api/param/insertorupdate", "/api/param/del",
+				"/adminpage/monitor/addnginxgiudeover", "/adminpage/dashboard/qpsretry",
+				"/adminpage/dashboard/qpsdisable"),
 				AppFilter.SUPER_ADMIN_WRITE_PATHS);
 	}
 
@@ -817,5 +819,98 @@ class AppFilterSuperAdminWriteTest {
 			assertBlocked(loggedIn(path, restricted));
 		}
 		assertTrue(AppFilter.requiresSuperAdminWrite("/api//Cert/GetTxtValue"));
+	}
+
+	// ───────────── E-739：nginx 路徑設定與 QPS 停用、重試 ─────────────
+
+	private static final List<String> MONITOR_WRITE_PATHS = List.of("/adminPage/monitor/addNginxGiudeOver",
+			"/adminPage/dashboard/qpsRetry", "/adminPage/dashboard/qpsDisable");
+
+	@Test
+	void monitorWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e739-limited-session", 1);
+		for (String path : MONITOR_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void monitorWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e739-limited-with-key", 1);
+		Admin root = storedAdmin("e739-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : MONITOR_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void monitorWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e739-root-session", 0);
+		for (String path : MONITOR_WRITE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void monitorWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e739-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : MONITOR_WRITE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void monitorWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e739-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : MONITOR_WRITE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void nginxGuideRemoteBlocksLimitedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("e739-limited-remote", 1);
+		Admin root = storedAdmin("e739-root-remote-key", 0);
+		String superKey = creditService.make(root.getId());
+		try (TestNode node = new TestNode()) {
+			for (String key : new String[] { null, superKey }) {
+				FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/monitor/addNginxGiudeOver", restricted),
+						node.remote).param("nginxExe", "nginx");
+				if (key != null) {
+					ctx.param("creditKey", key);
+				}
+				assertBlocked(ctx);
+				assertNull(ctx.redirectUrl(), "不應導向 noServer");
+			}
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void nginxGuideRemoteForwardsSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("e739-root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/monitor/addNginxGiudeOver", root), node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+		}
+	}
+
+	@Test
+	void monitorReadsAllowLimited() throws Throwable {
+		Admin restricted = storedAdmin("e739-limited-read", 1);
+		for (String path : List.of("/adminPage/monitor/load", "/adminPage/monitor/network")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+			assertEquals(1, run(loggedIn(path, restricted)), path);
+		}
+		for (String path : List.of("/adminPage/monitor/pageData", "/adminPage/monitor/nginxInfo",
+				"/adminPage/dashboard/qps")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
+		}
 	}
 }

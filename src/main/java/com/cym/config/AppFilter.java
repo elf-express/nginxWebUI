@@ -291,7 +291,9 @@ public class AppFilter implements Filter {
 			"/adminpage/template/del", "/api/upstream/insertorupdate", "/api/upstream/delete",
 			"/api/upstream/insertorupdateserver", "/api/basic/insertorupdatebasic", "/api/basic/delbasic",
 			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
-			"/api/param/del");
+			"/api/param/del",
+			// E-739：nginx 路徑設定與 QPS 停用／重試
+			"/adminpage/monitor/addnginxgiudeover", "/adminpage/dashboard/qpsretry", "/adminpage/dashboard/qpsdisable");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
@@ -337,9 +339,17 @@ public class AppFilter implements Filter {
 				&& ctx.session("admin") instanceof Admin admin && Integer.valueOf(0).equals(admin.getType());
 	}
 
+	/** 字典取自主控端的頁面（大小寫須相符）：遠端管理頁與監控首頁（E-739）。 */
+	static final Set<String> LOCAL_DICTIONARY_PAGES = Set.of("remote", "monitor");
+
+	// Set.of 的 contains(null) 會丟 NPE，沒帶標頭的請求先擋掉
+	static boolean isLocalDictionaryPage(String page) {
+		return page != null && LOCAL_DICTIONARY_PAGES.contains(page);
+	}
+
 	static boolean isLocalRemoteDictionary(Context ctx) {
 		return "/adminPage/i18n".equals(ctx.path()) && "GET".equals(ctx.method())
-				&& "remote".equals(ctx.header("X-Local-Page")) && Boolean.TRUE.equals(ctx.session("isLogin"))
+				&& isLocalDictionaryPage(ctx.header("X-Local-Page")) && Boolean.TRUE.equals(ctx.session("isLogin"))
 				&& ctx.session("admin") instanceof Admin;
 	}
 

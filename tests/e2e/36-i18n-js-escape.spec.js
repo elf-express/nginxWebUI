@@ -18,7 +18,7 @@ test.describe('i18n 字串輸出成 JS 時正確跳脫', () => {
       const errors = [];
       page.on('pageerror', (err) => errors.push(err.message));
 
-      for (const path of ['/adminPage/login', '/adminPage/monitor']) {
+      for (const path of ['/adminPage/login', '/adminPage/monitor?legacy=1']) {
         await page.goto(path);
         await page.waitForLoadState('domcontentloaded');
 

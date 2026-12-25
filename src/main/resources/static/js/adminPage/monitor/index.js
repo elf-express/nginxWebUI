@@ -72,7 +72,7 @@ function network(){
 				}
 				
 				initEchart();
-				network();
+				setTimeout(network, 2000);
 			}
 		},
 		error : function() {
@@ -188,7 +188,6 @@ function selectNginxGiudeOver(){
 
 function addNginxGiudeOver(){
 	//if($("#nginxPath").val() == ''){
-	//	layer.alert(monitorStr.pathAlert);
 	//}
 	if($("#nginxExe").val() == ''){
 		layer.msg(monitorStr.exeAlert);
