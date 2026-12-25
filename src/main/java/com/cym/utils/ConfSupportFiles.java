@@ -35,9 +35,10 @@ public final class ConfSupportFiles {
 	static List<String> writeMissing(File targetDir, ZipSource source) {
 		List<String> written = new ArrayList<>();
 		try {
+			Path dir = targetDir.toPath().toAbsolutePath();
 			// 較舊的 Java 17 對「指向既有目錄的符號連結」呼叫 createDirectories 會丟 FileAlreadyExistsException，先判斷（會跟隨連結）
-			if (!Files.isDirectory(targetDir.toPath())) {
-				Files.createDirectories(targetDir.toPath());
+			if (!Files.isDirectory(dir)) {
+				Files.createDirectories(dir);
 			}
 			try (InputStream in = source.open()) {
 				if (in == null) {
@@ -50,7 +51,11 @@ public final class ConfSupportFiles {
 					if (entry.isDirectory() || name.contains("/") || name.contains("\\")) {
 						continue;
 					}
-					Path target = targetDir.toPath().resolve(name);
+					Path target = dir.resolve(name);
+					// 項目名稱帶 ".." 時會跑到目標目錄之外，略過（zip slip）；只拿正規化路徑比對，寫入仍用原路徑
+					if (!target.normalize().startsWith(dir.normalize())) {
+						continue;
+					}
 					if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
 						continue;
 					}

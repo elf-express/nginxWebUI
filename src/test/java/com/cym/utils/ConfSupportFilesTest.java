@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -18,8 +19,10 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -100,6 +103,25 @@ class ConfSupportFilesTest {
 			assertTrue(Files.exists(real.resolve(name)), name);
 		}
 		assertTrue(Files.isSymbolicLink(link));
+	}
+
+	@Test
+	void entriesEscapingTargetDirAreRejected() throws Exception {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+		try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+			for (String name : List.of("..", "../evil.conf", "sub/../../evil.conf", "..\\evil.conf", "mime.types")) {
+				zip.putNextEntry(new ZipEntry(name));
+				zip.write(name.getBytes(StandardCharsets.UTF_8));
+				zip.closeEntry();
+			}
+		}
+		Path dir = Files.createDirectory(tmp.resolve("site"));
+		List<String> written = ConfSupportFiles.writeMissing(dir.toFile(), () -> new ByteArrayInputStream(bytes.toByteArray()));
+		assertEquals(List.of("mime.types"), written, "只有合法名稱的項目會寫出");
+		try (Stream<Path> inside = Files.list(dir); Stream<Path> outside = Files.list(tmp)) {
+			assertEquals(List.of(dir.resolve("mime.types")), inside.toList());
+			assertEquals(List.of(dir), outside.toList(), "目標目錄之外不可多出檔案");
+		}
 	}
 
 	// ---- 寫到一半失敗不可留下殘檔 ----

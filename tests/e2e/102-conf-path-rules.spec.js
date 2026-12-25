@@ -16,7 +16,7 @@ const MARKER = path.join(E634, 'executed.marker');
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 const json = JSON.stringify({ nginxContent: b64('events {}\nhttp {\n}\n'), subContent: [], subName: [] });
 let root, rootCtx, orig, messages;
-const extraFiles = [];
+const extraDirs = [];
 
 async function post(api, route, form = {}) {
   return (await apiPost(api, '/adminPage/' + route, { form })).json();
@@ -66,7 +66,7 @@ test.afterAll(async () => {
   } finally {
     fs.rmSync(E634, { recursive: true, force: true });
     fs.rmSync(CERT_EXE, { force: true });
-    for (const file of extraFiles) fs.rmSync(file, { force: true });
+    for (const dir of extraDirs) fs.rmSync(dir, { recursive: true, force: true });
     await rootCtx?.close();
     await root?.dispose();
   }
@@ -137,8 +137,9 @@ test('executable must be runnable and outside upload and temp dirs', async () =>
     expect(fs.existsSync(MARKER)).toBe(false);
     expect((await readPaths()).nginxExe).toBe(before.nginxExe);
 
-    const outside = path.join(os.tmpdir(), `e634-nginx-${process.pid}`);
-    extraFiles.push(outside);
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e634-'));
+    extraDirs.push(outsideDir);
+    const outside = path.join(outsideDir, 'nginx');
     writeFile(outside, script, 0o755);
     const link = path.join(E634, 'link', 'nginx');
     fs.mkdirSync(path.dirname(link), { recursive: true });
