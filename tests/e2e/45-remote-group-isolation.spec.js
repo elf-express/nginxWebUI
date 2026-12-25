@@ -4,6 +4,7 @@
  */
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost, adminIdByName } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const PORT = new URL(BASE_URL).port;
@@ -13,7 +14,7 @@ const GROUP_B = `e66-group-b-${SUFFIX}`;
 const NODE_A = `e66-node-a-${SUFFIX}`;
 const NODE_B = `e66-node-b-${SUFFIX}`;
 const LIMITED = `e66limited${SUFFIX}`;
-const LIMITED_PASS = 'Limited1234';
+const LIMITED_PASS = fixturePass('limited1234');
 
 /** 回應文字不得含連線憑證欄位 */
 function expectNoCredentials(text) {

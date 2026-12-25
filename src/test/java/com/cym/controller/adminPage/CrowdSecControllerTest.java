@@ -26,11 +26,12 @@ import com.cym.utils.JsonResult;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** CrowdSec 連線設定 API：只回遮罩值與來源、只存寬限秒數、不讀資料庫舊設定。 */
 class CrowdSecControllerTest {
 	private static final String KEY = "bouncer-plaintext-key-a3f9";
-	private static final String PASS = "machine-plaintext-pass-77c1";
+	private static final String PASS = TestEnv.fixturePass("crowdsec-plaintext");
 
 	@TempDir
 	Path tmp;
@@ -100,7 +101,7 @@ class CrowdSecControllerTest {
 		assertEquals("••••••a3f9", child(obj, "bouncerKey").get("masked"));
 		assertEquals("ENV", child(obj, "bouncerKey").get("source"));
 		assertEquals(Boolean.TRUE, child(obj, "bouncerKey").get("configured"));
-		assertEquals("••••••77c1", child(obj, "machinePassword").get("masked"));
+		assertEquals("••••••" + PASS.substring(PASS.length() - 4), child(obj, "machinePassword").get("masked"));
 		assertEquals("http://crowdsec:8080", obj.get("lapiUrl"));
 		assertEquals("nginxwebui", obj.get("machineId"));
 		assertEquals(120, obj.get("graceSeconds"));

@@ -181,7 +181,7 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
       page.evaluate(() => parseBatchInput()),
     ]);
     const html = await page.content();
-    const idMatch = /<tr[^>]*>(?:(?!<\/tr>)[\s\S])*\$e535_conn(?:(?!<\/tr>)[\s\S])*?del\('([^']+)'\)/.exec(html);
+    const idMatch = /<tr[^>]*data-map-id="([^"]+)"[^>]*>(?:(?!<\/tr>)[\s\S])*\$e535_conn/.exec(html);
     expect(idMatch, 'http map row').toBeTruthy();
     httpIds.push(idMatch[1]);
 

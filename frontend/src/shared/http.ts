@@ -82,7 +82,7 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   if (finalPath.startsWith(LOGIN_PATH)) {
     // 本機設定頁不依賴遠端節點。外框查不到狀態時只回報該請求失敗。
     if (finalPath === LOGIN_PATH + '/noServer' && Object.keys(localHeaders).length > 0
-      && (url === '/adminPage/monitor/nginxInfo' || url === '/adminPage/ai/status')) {
+      && (url === '/adminPage/monitor/nginxInfo' || url === '/adminPage/ai/status' || (method === 'GET' && url === '/adminPage/geoip/versions'))) {
       throw new ApiError('')
     }
     redirect(finalPath)

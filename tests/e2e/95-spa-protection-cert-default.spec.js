@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const DEFAULT = '/adminPage/protectionCert';
 const LEGACY = DEFAULT + '?legacy=1';
@@ -261,7 +262,7 @@ test('legacy geo submit error is literal', async ({ page }) => {
 test.describe('whole page', () => {
   const PREFIX = 'e618-';
   const IMG = '<img src=x onerror=window.__x=1>';
-  const LIMITED = { name: 'e618-limited', pass: 'E618-limited-2026' };
+  const LIMITED = { name: 'e618-limited', pass: fixturePass('e618-limited-2026') };
   const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
   const TAB_CONTENT = {
     geoip: '.geoip-tab', deny: '.deny-allow-tab', allow: '.deny-allow-tab', geo: '.geo-tab', asn: '.asn-catalog', cert: '.cert-tab',

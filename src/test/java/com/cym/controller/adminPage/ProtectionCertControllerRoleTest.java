@@ -77,6 +77,7 @@ class ProtectionCertControllerRoleTest {
 		String key = creditService.make(root.getId());
 		AdminService adminService = new AdminService();
 		ReflectUtil.setFieldValue(adminService, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(adminService, "creditService", creditService);
 		assertEquals(0, adminService.getByCreditKey(key).getType());
 		assertEquals(0, adminService.getByToken("super-token").getType());
 

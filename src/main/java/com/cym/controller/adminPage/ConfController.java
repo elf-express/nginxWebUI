@@ -30,6 +30,7 @@ import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
+import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
@@ -80,17 +81,14 @@ public class ConfController extends BaseController {
 			return modelAndView;
 		}
 
-		// 获取并过滤数据库中的路径
+		// 获取并过滤数据库中的路径（只用於顯示，不寫回設定）
 		String nginxPath = ToolUtils.handleConf(settingService.get("nginxPath"));
-		settingService.set("nginxPath", nginxPath);
 		modelAndView.put("nginxPath", nginxPath);
 
 		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		settingService.set("nginxExe", nginxExe);
 		modelAndView.put("nginxExe", nginxExe);
 
 		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-		settingService.set("nginxDir", nginxDir);
 		modelAndView.put("nginxDir", nginxDir);
 
 		String decompose = settingService.get("decompose");
@@ -152,7 +150,7 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderError(m.get("confStr.error3") + ":" + e.getMessage());
+			return renderError(m.get("confStr.error3"));
 		}
 
 	}
@@ -218,7 +216,7 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
 		if (StrUtil.isEmpty(nginxExe)) {
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyFail") + "<br>");
+			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyFail") + "<br>");
 		}
 
 		String rs;
@@ -226,17 +224,17 @@ public class ConfController extends BaseController {
 			rs = checkBaseExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn(e.getMessage());
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
+			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = String.valueOf(e.getMessage()).replace("\n", "<br>");
+			rs = String.valueOf(e.getMessage());
 		}
 
-		cmd = "<span class='blue'>" + cmd + "</span>";
+		cmd = CmdOutputHtml.blue(cmd);
 		if (rs.contains("successful")) {
-			return renderSuccess(cmd + "<br>" + m.get("confStr.verifySuccess") + "<br>" + rs.replace("\n", "<br>"));
+			return renderSuccess(cmd + "<br>" + m.get("confStr.verifySuccess") + "<br>" + CmdOutputHtml.lines(rs));
 		} else {
-			return renderError(cmd + "<br>" + m.get("confStr.verifyFail") + "<br>" + rs.replace("\n", "<br>"));
+			return renderError(cmd + "<br>" + m.get("confStr.verifyFail") + "<br>" + CmdOutputHtml.lines(rs));
 		}
 
 	}
@@ -302,9 +300,9 @@ public class ConfController extends BaseController {
 	}
 
 	String checkHtml(NginxTestResult result) {
-		String cmd = "<span class='blue'>" + result.cmd() + "</span>";
+		String cmd = CmdOutputHtml.blue(result.cmd());
 		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : result.timedOut() ? "confStr.verifyTimeout" : "confStr.verifyFail");
-		return cmd + "<br>" + verdict + "<br>" + result.output().replace("\n", "<br>");
+		return cmd + "<br>" + verdict + "<br>" + CmdOutputHtml.lines(result.output());
 	}
 
 	@Mapping(value = "saveCmd")
@@ -313,14 +311,19 @@ public class ConfController extends BaseController {
 		nginxExe = ToolUtils.handlePath(nginxExe);
 		nginxDir = ToolUtils.handlePath(nginxDir);
 
+		// null＝沒送（不動、不算失敗）；空字串＝清空；非空而不合格＝不存並回失敗（E-634）
+		boolean invalid = false;
 		if (StrUtil.isNotEmpty(nginxPath)) {
 			nginxPath = NginxPathGuard.check(Kind.CONF, nginxPath).orElse(null);
+			invalid |= nginxPath == null;
 		}
 		if (StrUtil.isNotEmpty(nginxExe)) {
 			nginxExe = NginxPathGuard.check(Kind.EXE, nginxExe).orElse(null);
+			invalid |= nginxExe == null;
 		}
 		if (StrUtil.isNotEmpty(nginxDir)) {
 			nginxDir = NginxPathGuard.check(Kind.DIR, nginxDir).orElse(null);
+			invalid |= nginxDir == null;
 		}
 
 		if (nginxPath != null) {
@@ -340,7 +343,11 @@ public class ConfController extends BaseController {
 		map.put("nginxPath", nginxPath);
 		map.put("nginxExe", nginxExe);
 		map.put("nginxDir", nginxDir);
-		// System.out.println("");
+		if (invalid) {
+			JsonResult result = renderError(m.get("confStr.nginxPathInvalid"));
+			result.setObj(map);
+			return result;
+		}
 		return renderSuccess(map);
 	}
 
@@ -389,19 +396,20 @@ public class ConfController extends BaseController {
 			}
 			String rs = execReload(cmd);
 
-			cmd = "<span class='blue'>" + cmd + "</span>";
+			cmd = CmdOutputHtml.blue(cmd);
 			if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
 			} else {
+				String tail = "";
 				if (rs.contains("The system cannot find the file specified") || rs.contains("nginx.pid") || rs.contains("PID")) {
-					rs = rs + m.get("confStr.mayNotRun");
+					tail = m.get("confStr.mayNotRun");
 				}
 
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(rs) + tail);
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderSuccess(m.get("confStr.reloadFail") + "<br>" + e.getMessage().replace("\n", "<br>"));
+			return renderSuccess(m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
 		}
 	}
 
@@ -445,19 +453,19 @@ public class ConfController extends BaseController {
 		try {
 			String rs = cmdExec.apply(cmd);
 
-			cmd = "<span class='blue'>" + cmd + "</span>";
+			cmd = CmdOutputHtml.blue(cmd);
 			if (StrUtil.isEmpty(rs) || rs.contains("已终止进程") //
 					|| rs.contains("signal process started") //
 					|| rs.toLowerCase().contains("terminated process") //
 					|| rs.toLowerCase().contains("starting") //
 					|| rs.toLowerCase().contains("stopping")) {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.runSuccess") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.runSuccess") + "<br>" + CmdOutputHtml.lines(rs));
 			} else {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.runFail") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.runFail") + "<br>" + CmdOutputHtml.lines(rs));
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderSuccess(m.get("confStr.runFail") + "<br>" + e.getMessage().replace("\n", "<br>"));
+			return renderSuccess(m.get("confStr.runFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
 		}
 	}
 
@@ -562,6 +570,9 @@ public class ConfController extends BaseController {
 		ConfExt confExt = confService.buildConf(StrUtil.isNotEmpty(decompose) && decompose.equals("true"), false);
 
 		if (StrUtil.isNotEmpty(nginxPath) && FileUtil.exist(nginxPath) && FileUtil.isFile(nginxPath)) {
+			if (NginxPathGuard.check(Kind.CONF, nginxPath).isEmpty()) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
+			}
 			String orgStr = FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 			confExt.setConf(orgStr);
 

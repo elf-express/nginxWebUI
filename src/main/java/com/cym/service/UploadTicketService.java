@@ -51,7 +51,7 @@ public class UploadTicketService {
 		this.tmpRoot = tmpRoot;
 	}
 
-	private File tmpRoot() {
+	public File tmpRoot() {
 		return tmpRoot != null ? tmpRoot : FileUtil.getTmpDir();
 	}
 

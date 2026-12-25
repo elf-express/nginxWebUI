@@ -69,19 +69,19 @@ input[name='param']{
 				<#list groupList as group>
 				<div class="layui-colla-item">
 					<h2 class="layui-colla-title">
-						${group.displayName}
+						${(group.displayName!'')?html}
 						<span class="layui-badge layui-bg-gray" style="margin-left:8px;">${group.httpList?size}</span>
 						<#if group.moduleNote?? && group.moduleNote != "">
-							<span class="layui-badge layui-bg-orange" style="margin-left:6px;font-weight:normal;">${group.moduleNote}</span>
+							<span class="layui-badge layui-bg-orange" style="margin-left:6px;font-weight:normal;">${group.moduleNote?html}</span>
 						</#if>
-						<span style="font-size:12px;color:#999;font-weight:normal;margin-left:10px;">${group.description!""}</span>
+						<span style="font-size:12px;color:#999;font-weight:normal;margin-left:10px;">${(group.description!'')?html}</span>
 					</h2>
 					<div class="layui-colla-content layui-show">
 						<table class="layui-table layui-form" lay-size="sm" style="table-layout:fixed; WORD-BREAK:break-all;">
 							<thead>
 								<tr>
 									<th style="width: 20px;">
-										<input type="checkbox" lay-filter="checkGroup" lay-skin="primary" data-group="${group.groupName}">
+										<input type="checkbox" lay-filter="checkGroup" lay-skin="primary" data-group="${(group.groupName!'')?html}">
 									</th>
 									<th>${commonStr.name}</th>
 									<th>${commonStr.value}</th>
@@ -93,28 +93,28 @@ input[name='param']{
 								<#list group.httpList as http>
 								<tr>
 									<td>
-										<input type="checkbox" name="ids" title="" lay-skin="primary" value="${http.id}" data-group="${group.groupName}">
+										<input type="checkbox" name="ids" title="" lay-skin="primary" value="${(http.id!'')?html}" data-group="${(group.groupName!'')?html}">
 									</td>
-									<td>${http.name}</td>
-									<td>${http.value}</td>
+									<td>${(http.name!'')?html}</td>
+									<td>${(http.value!'')?html}</td>
 									<td>
-										<input type="checkbox" name="enable" lay-filter="enable" value="${http.id}" lay-text="ON|OFF" lay-skin="switch" ${(http.enable!true)?string('checked','')}>
+										<input type="checkbox" name="enable" lay-filter="enable" value="${(http.id!'')?html}" lay-text="ON|OFF" lay-skin="switch" ${(http.enable!true)?string('checked','')}>
 									</td>
 									<td>
 										<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-sm " onclick="edit('${http.id}')"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
+										<button type="button" class="layui-btn layui-btn-sm " data-id="${(http.id!'')?html}" onclick="edit(this.getAttribute('data-id'))"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
 										</div>
 
 										<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm " onclick="del('${http.id}')"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
+										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm " data-id="${(http.id!'')?html}" onclick="del(this.getAttribute('data-id'))"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
 										</div>
 
 										<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " onclick="setOrder('${http.id}', -1)"><i class="layui-icon layui-icon-up" aria-hidden="true"></i> ${commonStr.up}</button>
+										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " data-id="${(http.id!'')?html}" onclick="setOrder(this.getAttribute('data-id'), -1)"><i class="layui-icon layui-icon-up" aria-hidden="true"></i> ${commonStr.up}</button>
 										</div>
 
 										<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " onclick="setOrder('${http.id}', 1)"><i class="layui-icon layui-icon-down" aria-hidden="true"></i> ${commonStr.down}</button>
+										<button type="button" class="layui-btn layui-btn-normal layui-btn-sm " data-id="${(http.id!'')?html}" onclick="setOrder(this.getAttribute('data-id'), 1)"><i class="layui-icon layui-icon-down" aria-hidden="true"></i> ${commonStr.down}</button>
 										</div>
 									</td>
 								</tr>
@@ -143,21 +143,21 @@ input[name='param']{
 						</thead>
 						<tbody>
 							<#list mapList as mp>
-							<tr data-map-id="${mp.id}">
+							<tr data-map-id="${(mp.id!'')?html}">
 								<td>
 									<code class="http-map-header">${(mapHeaders[mp.id]!'')?html}</code>
 									<#if !mp.blockMode><span class="layui-badge layui-bg-orange" title="${httpMapStr.legacyTip?html}" style="margin-left:6px;">${httpMapStr.legacy}</span></#if>
 								</td>
 								<td><pre class="http-map-body" style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;"><#if mp.blockMode>${(mp.rawContent!'')?html}<#else>${(mp.value!'')?html}</#if></pre></td>
 								<td>
-									<input type="checkbox" name="enable" lay-filter="enable" value="${mp.id}" lay-text="ON|OFF" lay-skin="switch" ${(mp.enable!true)?string('checked','')}>
+									<input type="checkbox" name="enable" lay-filter="enable" value="${(mp.id!'')?html}" lay-text="ON|OFF" lay-skin="switch" ${(mp.enable!true)?string('checked','')}>
 								</td>
 								<td>
 									<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-sm" onclick="editMap('${mp.id}')"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
+										<button type="button" class="layui-btn layui-btn-sm" data-id="${(mp.id!'')?html}" onclick="editMap(this.getAttribute('data-id'))"><i class="layui-icon layui-icon-edit" aria-hidden="true"></i> ${commonStr.edit}</button>
 									</div>
 									<div class="layui-inline">
-										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm" onclick="del('${mp.id}')"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
+										<button type="button" class="layui-btn layui-btn-danger layui-btn-sm" data-id="${(mp.id!'')?html}" onclick="del(this.getAttribute('data-id'))"><i class="layui-icon layui-icon-delete" aria-hidden="true"></i> ${commonStr.del}</button>
 									</div>
 								</td>
 							</tr>
@@ -347,7 +347,7 @@ input[name='param']{
 				<p style="color:#c0392b;font-size:12px;margin:0 0 12px 0;font-weight:bold;">${serverStr.httpParamGlobalHint}</p>
 				<#list httpList as h>
 				<label style="display:flex;align-items:center;padding:6px 8px;cursor:pointer;border-bottom:1px solid #f5f5f5;">
-					<input type="checkbox" name="httpParamItem" lay-ignore value="${h.id}" data-group="${h.groupName!''}"${mutexGroups?seq_contains(h.groupName!'')?then(' data-mutex="1"','')} ${(h.enable!true)?then('checked','')} ${lockedGroups?seq_contains(h.groupName!'')?then('disabled','')} style="margin-right:10px;width:16px;height:16px;accent-color:#16baaa;cursor:pointer;" onchange="updateHttpParamCount()">
+					<input type="checkbox" name="httpParamItem" lay-ignore value="${(h.id!'')?html}" data-group="${(h.groupName!'')?html}"${mutexGroups?seq_contains(h.groupName!'')?then(' data-mutex="1"','')} ${(h.enable!true)?then('checked','')} ${lockedGroups?seq_contains(h.groupName!'')?then('disabled','')} style="margin-right:10px;width:16px;height:16px;accent-color:#16baaa;cursor:pointer;" onchange="updateHttpParamCount()">
 					<span style="font-family:Consolas,Menlo,monospace;font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
 						<span style="color:#0066cc;font-weight:bold;">${h.name?html}</span>
 						<#if h.value??><span style="color:#888;margin-left:8px;">${h.value?html}</span></#if>
@@ -396,7 +396,6 @@ input[name='param']{
 
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_preview.html'/>
-	<#include '/adminPage/select_template.html'/>
 	<script src="${ctx}/js/adminPage/common/blockEditor.js?v=${jsrandom}" type="text/javascript"></script>
 	<script src="${ctx}/js/adminPage/common/batchParamParser.js?v=${jsrandom}" type="text/javascript"></script>
 	<script src="${ctx}/js/adminPage/http/index.js?v=${jsrandom}" type="text/javascript"></script>

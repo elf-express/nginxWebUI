@@ -74,7 +74,7 @@ test('api pageData shape', async ({ page }) => {
   const pass = randomBytes(16).toString('hex');
   await post(page, 'password/addOver', { name: 'e549-user', pass });
   const obj = await data(page, 'e549-');
-  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','upstreamList','upstreamTcpList']);
+  expect(Object.keys(obj).sort()).toEqual(['certList','count','curr','limit','passwordList','records','superAdmin','upstreamList','upstreamTcpList']);
   const password = obj.passwordList.find(p => p.name === 'e549-user');
   cleanup.push(['password', password.id]);
   for (const item of obj.passwordList) expect(Object.keys(item).sort()).toEqual(['id','name']);
@@ -266,14 +266,19 @@ test('pageData 404 falls back to legacy', async ({ page }) => {
   expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
 });
 
-test('remote node without pageData shows reload', async ({ page }) => {
-  // AppFilter 也轉發頁面本身，讓 stub 回傳相同的 Vue 殼，只缺 pageData。
+// E-726：遠端節點兩則共用的準備與收尾，只換替身對 pageData 的回應。AppFilter 也轉發頁面本身，替身回相同的 Vue 殼；
+// 轉發時原請求的查詢參數併進 POST 的表單內文，所以 legacy=1 要從 body 看。是 1 就回代表節點舊頁的表單
+// （文字放在表單裡：空的表單高度是 0，Playwright 會判成看不見）。
+async function withRemoteServerNode(page, pageData, run) {
   const shell = await (await page.request.get(url)).text();
   const dictionary = await (await page.request.get('/adminPage/i18n')).text();
   const stub = await startRemoteStub({ handlers: {
-    '/adminPage/server': (_, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(shell); },
+    '/adminPage/server': (_, res, body) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(new URLSearchParams(body).get('legacy') === '1' ? '<form id="searchForm">e726 legacy page</form>' : shell);
+    },
     '/adminPage/i18n': (_, res) => { res.setHeader('Content-Type', 'application/json'); res.end(dictionary); },
-    '/adminPage/server/pageData': (_, res) => { res.statusCode = 404; res.setHeader('Content-Type', 'text/plain'); res.end('Unavailable'); },
+    '/adminPage/server/pageData': pageData,
   } });
   const descr = 'e549-remote-' + stub.port;
   let id;
@@ -283,17 +288,42 @@ test('remote node without pageData shows reload', async ({ page }) => {
     const nodes = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = nodes.find(node => node.descr === descr).id;
     await post(page, 'remote/change', { id });
-    await page.goto(url);
-    await expect(page.locator('#app .ant-alert-error')).toBeVisible();
-    await expect(page.locator('#app')).toContainText(messages['spaStr.reload']);
-    expect(page.url()).not.toContain('legacy=1');
-    expect(stub.calls.some(call => call.path === url + '/pageData')).toBe(true);
+    await run(stub);
   } finally {
     try {
       await post(page, 'remote/change', { id: 'local' });
       if (id) await post(page, 'remote/del', { id });
     } finally { await stub.close(); }
   }
+}
+
+function plainText(status) {
+  return (_, res) => { res.statusCode = status; res.setHeader('Content-Type', 'text/plain'); res.end('Unavailable'); };
+}
+
+test('remote node without pageData falls back to legacy', async ({ page }) => {
+  await withRemoteServerNode(page, plainText(404), async stub => {
+    const navigations = [];
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() && frame.url().includes('legacy=1')) navigations.push(frame.url());
+    });
+    await page.goto(url, { waitUntil: 'commit' });
+    await expect(page.locator('#searchForm')).toBeVisible();
+    expect(page.url()).toContain('legacy=1');
+    expect(navigations).toHaveLength(1);
+    expect(stub.calls.filter(call => call.path === url + '/pageData')).toHaveLength(1);
+    expect(stub.calls.filter(call => call.path === url && call.form.legacy === '1')).toHaveLength(1);
+  });
+});
+
+test('remote node pageData 500 shows reload', async ({ page }) => {
+  await withRemoteServerNode(page, plainText(500), async stub => {
+    await page.goto(url);
+    await expect(page.locator('#app .ant-alert-error')).toBeVisible();
+    await expect(page.locator('#app')).toContainText(messages['spaStr.reload']);
+    expect(page.url()).not.toContain('legacy=1');
+    expect(stub.calls.some(call => call.path === url + '/pageData')).toBe(true);
+  });
 });
 
 async function search(page, keywords, enter = true) {
@@ -330,6 +360,7 @@ test('cells match legacy', async ({ page }) => {
     await save(page, 'e549-udp', { proxyType: 2, listen: '18002', proxyUpstreamId }),
   ];
   await page.goto(url + '?legacy=1');
+  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
   const texts = async row => (await row.locator('td').allTextContents()).slice(1, 6).map(s => s.replace(/\s/g, ''));
   const legacy = await Promise.all(servers.map(s => texts(oldRows(page).filter({ has: page.locator('input[value="' + s.id + '"]') }))));
   await load(page);
@@ -379,6 +410,7 @@ test('listen invalid tag', async ({ page }) => {
 
 async function legacyCount(page, keywords) {
   await page.goto(url + '?legacy=1&keywords=' + encodeURIComponent(keywords));
+  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
   return oldRows(page).count();
 }
 

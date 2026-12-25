@@ -23,6 +23,7 @@ import com.cym.model.Credit;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.ConfService;
+import com.cym.service.CreditService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -52,9 +53,11 @@ class RemoteControllerSyncPermissionTest {
 		AdminService admins = new AdminService();
 		RemoteService remotes = new RemoteService();
 		SettingService settings = new SettingService();
-		for (Object service : List.of(admins, remotes, settings, controller)) {
+		CreditService credits = new CreditService();
+		for (Object service : List.of(admins, remotes, settings, controller, credits)) {
 			ReflectUtil.setFieldValue(service, "sqlHelper", db);
 		}
+		ReflectUtil.setFieldValue(admins, "creditService", credits);
 		messages.setSettingService(settings);
 		ReflectUtil.setFieldValue(remotes, "adminService", admins);
 		ReflectUtil.setFieldValue(controller, "adminService", admins);
@@ -97,6 +100,7 @@ class RemoteControllerSyncPermissionTest {
 		Credit credit = new Credit();
 		credit.setKey("key-" + name);
 		credit.setAdminId(name);
+		credit.setExpireTime(System.currentTimeMillis() + 3600_000L);
 		db.insertOrUpdate(credit);
 	}
 

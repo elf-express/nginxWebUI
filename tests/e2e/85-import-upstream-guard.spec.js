@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { DatabaseSync } = require('node:sqlite');
 const { login, csrfPost, TEST_DATA_DIR, TEST_CAPTCHA } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const exportUrl = '/adminPage/export';
@@ -150,7 +151,7 @@ test('sync shows the receiver reason in API, Vue and legacy alerts', async ({ pa
   let id;
   try {
     expect((await remotePost(page, 'addOver', {
-      protocol: 'http', name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA, descr, ip, port, parentId: '',
+      protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA, descr, ip, port, parentId: '',
     })).success).toBe(true);
     const rows = (await (await page.request.get(remoteUrl + '/allTable')).json()).data;
     id = rows.find(row => row.ip === ip && row.port === port).id;

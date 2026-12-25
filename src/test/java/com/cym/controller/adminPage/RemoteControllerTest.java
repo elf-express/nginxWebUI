@@ -22,6 +22,7 @@ import com.cym.model.AdminGroup;
 import com.cym.model.Group;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
+import com.cym.service.CreditService;
 import com.cym.service.GroupService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -66,6 +67,9 @@ class RemoteControllerTest {
 
 		AdminService adminService = new AdminService();
 		ReflectUtil.setFieldValue(adminService, "sqlHelper", sqlHelper);
+		CreditService creditService = new CreditService();
+		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(adminService, "creditService", creditService);
 		RemoteService remoteService = new RemoteService();
 		ReflectUtil.setFieldValue(remoteService, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(remoteService, "adminService", adminService);

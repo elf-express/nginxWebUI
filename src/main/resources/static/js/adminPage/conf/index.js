@@ -98,35 +98,42 @@ function replace() {
 		return;
 	}
 
-	var json = buildJson();
-
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/conf/replace',
-		data: {
-			json: JSON.stringify(json)
-		},
-		dataType: 'json',
-		success: function(data) {
-			if (data.success) {
-				layer.msg(data.obj);
-				loadOrg();
-
-				if (isEditMode) {
-					isEditMode = false;
-					$("#editModeBtn").show();
-					$("#exitEditBtn").hide();
-					$("#editModeBanner").hide();
-					$(".CodeMirror").first().css("border", "1px solid #444");
-					loadConf();
-				}
-			} else {
-				layer.alert(data.msg);
-			}
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
+	// 欄位剛改過時存檔可能還在路上：等它回來，回應裡沒有 nginxPath 就不替換（E-634）
+	afterPathSaved(function(saved) {
+		if (saved != null && !(saved.obj && hasPathValue(saved.obj.nginxPath))) {
+			return;
 		}
+
+		var json = buildJson();
+
+		$.ajax({
+			type: 'POST',
+			url: ctx + '/adminPage/conf/replace',
+			data: {
+				json: JSON.stringify(json)
+			},
+			dataType: 'json',
+			success: function(data) {
+				if (data.success) {
+					layer.msg(data.obj);
+					loadOrg();
+
+					if (isEditMode) {
+						isEditMode = false;
+						$("#editModeBtn").show();
+						$("#exitEditBtn").hide();
+						$("#editModeBanner").hide();
+						$(".CodeMirror").first().css("border", "1px solid #444");
+						loadConf();
+					}
+				} else {
+					layer.alert(data.msg);
+				}
+			},
+			error: function() {
+				layer.alert(commonStr.errorInfo);
+			}
+		});
 	});
 }
 
@@ -144,20 +151,13 @@ function loadConf(done) {
 				var confExt = data.obj
 				cmLeft.setValue(confExt.conf);
 
-				var html = "";
+				var box = $("#nginxContentOther").empty();
 				for (var i = 0; i < confExt.fileList.length; i++) {
 					var confFile = confExt.fileList[i];
-					var uuid = confFile.name.replace(/\./g, "-");
-					html += '<div class="title" onclick="showHide(\'' + uuid + '\')">' + confFile.name + ' ▼</div>'
-							+ '<textarea lang="' + uuid + '" class="layui-textarea conf sub" name="subContent" style="height: 200px; resize: none;" spellcheck="false">' + confFile.conf + '</textarea>'
-							+ '<input type="hidden" name="subName" value="' + confFile.name + '">';
+					box.append(buildSubTitle(confFile.name));
+					box.append($('<textarea class="layui-textarea conf sub" name="subContent" style="height: 200px; resize: none;" spellcheck="false"></textarea>').val(confFile.conf));
+					box.append($('<input type="hidden" name="subName">').val(confFile.name));
 				}
-
-				$("#nginxContentOther").html(html);
-
-				$(".sub").each(function() {
-					$(this).parent().hide();
-				});
 				if (typeof done === 'function') {
 					done();
 				}
@@ -185,18 +185,12 @@ function loadOrg() {
 				var confExt = data.obj
 				cmRight.setValue(confExt.conf);
 
-				var html = "";
+				var box = $("#orgOther").empty();
 				for (var i = 0; i < confExt.fileList.length; i++) {
 					var confFile = confExt.fileList[i];
-					var uuid = confFile.name.replace(/\./g, "-");
-					html += '<div class="title" onclick="showHide(\'' + uuid + '\')">' + confFile.name + ' ▼</div>'
-					+ '<textarea lang="' + uuid + '" class="layui-textarea org sub" style="height: 200px; resize: none; background-color: #ededed;" readonly="readonly" spellcheck="false">' + confFile.conf + '</textarea>';
+					box.append(buildSubTitle(confFile.name));
+					box.append($('<textarea class="layui-textarea org sub" style="height: 200px; resize: none; background-color: #ededed;" readonly="readonly" spellcheck="false"></textarea>').val(confFile.conf));
 				}
-				$("#orgOther").html(html);
-
-				$(".sub").each(function() {
-					$(this).parent().hide();
-				});
 			} else {
 				layer.alert(data.msg);
 			}
@@ -207,14 +201,11 @@ function loadOrg() {
 	});
 }
 
-function showHide(id) {
-
-	if ($('textarea[lang="' + id + '"]').parent().is(':hidden')) {
-		$('textarea[lang="' + id + '"]').parent().show();
-	} else {
-		$('textarea[lang="' + id + '"]').parent().hide();
-	}
-
+// 子檔標題：檔名只當文字，點一下只收合／展開緊接在後的那個 textarea
+function buildSubTitle(name) {
+	return $('<div class="title"></div>').text(name + ' ▼').on('click', function() {
+		$(this).next('textarea').toggle();
+	});
 }
 
 function check() {
@@ -355,25 +346,65 @@ function reload() {
 }
 
 
-function saveCmd(onSaved) {
+// 還沒回來的最後一次路徑存檔（Promise，永遠 resolve 為 { ok, data }）；沒有就是 null（E-634）
+var pathSaving = null;
 
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/conf/saveCmd',
-		data: {
-			nginxExe: $("#nginxExe").val(),
-			nginxDir: $("#nginxDir").val(),
-			nginxPath: $("#nginxPath").val()
-		},
-		dataType: 'json',
-		success: function(data) {
-			if (typeof onSaved === 'function') onSaved(data);
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
-		}
+function hasPathValue(value) {
+	return value !== null && value !== undefined && value !== '';
+}
+
+// 等最後一次存檔回來：沒有存檔在路上就立刻 next(null)；成功回來 next(回應)；連線失敗不呼叫 next
+function afterPathSaved(next) {
+	if (pathSaving == null) {
+		next(null);
+		return;
+	}
+	pathSaving.then(function(result) {
+		if (result.ok) next(result.data);
 	});
+}
 
+// 一次只送一個存檔：前一個結束（成功或失敗）才送，送出當下才讀欄位值
+function saveCmd(onSaved) {
+	var previous = pathSaving;
+	var current = null;
+
+	var send = function() {
+		return new Promise(function(resolve) {
+			try {
+				$.ajax({
+					type: 'POST',
+					url: ctx + '/adminPage/conf/saveCmd',
+					data: {
+						nginxExe: $("#nginxExe").val(),
+						nginxDir: $("#nginxDir").val(),
+						nginxPath: $("#nginxPath").val()
+					},
+					dataType: 'json',
+					success: function(data) {
+						try {
+							if (data && !data.success) layer.msg(data.msg);
+							if (typeof onSaved === 'function') onSaved(data);
+						} finally {
+							resolve({ ok: true, data: data });
+						}
+					},
+					error: function() {
+						layer.alert(commonStr.errorInfo);
+						resolve({ ok: false });
+					}
+				});
+			} catch (e) {
+				resolve({ ok: false });
+			}
+		});
+	};
+
+	current = (previous == null ? send() : previous.then(send)).then(function(result) {
+		if (pathSaving === current) pathSaving = null;
+		return result;
+	});
+	pathSaving = current;
 }
 
 
@@ -383,7 +414,7 @@ function selectRootCustom(inputId) {
 		$("#" + inputId).val(val);
 		if (inputId === 'nginxPath') {
 			saveCmd(function(data) {
-				if (data.success && data.obj && data.obj.nginxPath != null) loadOrg();
+				if (data && data.obj && hasPathValue(data.obj.nginxPath)) loadOrg();
 			});
 		} else {
 			saveCmd();
@@ -610,7 +641,7 @@ function parseNginxErrors(html) {
 	];
 
 	// 去除 HTML 標籤後做正則匹配
-	var plainText = html.replace(/<[^>]+>/g, ' ');
+	var plainText = decodeEntities(html.replace(/<[^>]+>/g, ' '));
 
 	var matches = [];
 	for (var i = 0; i < patterns.length; i++) {
@@ -639,7 +670,7 @@ function parseNginxErrors(html) {
 		diagHtml += '<div style="margin-bottom:8px; padding:6px 10px; background:#fff8e1; border-radius:3px;">'
 			+ '<div style="font-weight:bold; color:#E65100;">'
 			+ item.desc
-			+ (item.detail ? ' <code style="background:#ffecb3; padding:1px 4px; border-radius:2px;">' + item.detail + '</code>' : '')
+			+ (item.detail ? ' <code style="background:#ffecb3; padding:1px 4px; border-radius:2px;">' + escapeHtml(item.detail) + '</code>' : '')
 			+ '</div>'
 			+ '<div style="color:#666; margin-top:3px;">'
 			+ item.tip
@@ -728,12 +759,24 @@ function showConnectivityResults(results) {
 	});
 }
 
-function escapeHtml(str) {
-	if (!str) return '';
-	return str.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+function escapeHtml(text) {
+	if (!text) return "";
+	return String(text).replace(/&/g, "&amp;")
+	           .replace(/</g, "&lt;")
+	           .replace(/>/g, "&gt;")
+	           .replace(/"/g, "&quot;")
+	           .replace(/'/g, "&#039;");
+}
+
+// 還原後端 HtmlUtil.escape 跳脫的六種實體；&amp; 最後取代，只還原一層（與 Vue 的 decodeEntities 相同）
+function decodeEntities(text) {
+	if (!text) return "";
+	return String(text).replace(/&lt;/g, "<")
+	           .replace(/&gt;/g, ">")
+	           .replace(/&quot;/g, '"')
+	           .replace(/&#039;/g, "'")
+	           .replace(/&nbsp;/g, "\u00a0")
+	           .replace(/&amp;/g, "&");
 }
 
 // ── AI 修正（E-383）：右側面板可用且已設定 AI 時，檢查失敗的彈窗多一個按鈕 ──

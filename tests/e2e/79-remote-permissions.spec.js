@@ -1,6 +1,7 @@
 const { test: base, expect, request } = require('@playwright/test');
 const { projectVersion, login, csrfPost, adminIdByName, newSessionAs, pageRecords,
   TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const remote = '/adminPage/remote';
@@ -38,7 +39,7 @@ const test = base.extend({
       return { id, server };
     }
     const name = 'e566-' + Date.now();
-    const pass = 'Limited1234';
+    const pass = fixturePass('limited1234');
     let id, context;
     try {
       const own = await group('own');

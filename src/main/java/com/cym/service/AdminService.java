@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -9,7 +10,6 @@ import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
-import com.cym.model.Credit;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -24,6 +24,8 @@ public class AdminService {
 	SqlHelper sqlHelper;
 	@Inject
 	AuthUtils authUtils;
+	@Inject
+	CreditService creditService;
 
 	public Admin login(String name, String pass) {
 		if (StrUtil.isEmpty(name) || StrUtil.isEmpty(pass)) {
@@ -100,13 +102,7 @@ public class AdminService {
 	}
 
 	public Admin getByCreditKey(String creditKey) {
-
-		Credit credit = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Credit::getKey, creditKey), Credit.class);
-		if (credit != null) {
-			Admin admin = sqlHelper.findById(credit.getAdminId(), Admin.class);
-			return admin;
-		}
-		return null;
+		return creditService.findValidAdmin(creditKey);
 	}
 
 	public List<String> getGroupIds(String adminId) {
@@ -115,10 +111,15 @@ public class AdminService {
 	}
 
 	public void addOver(Admin admin, String[] groupIds) {
+		Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
+		boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
 		sqlHelper.insertOrUpdate(admin);
+		if (typeChanged) {
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
+		}
 
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq(AdminGroup::getAdminId, admin.getId()), AdminGroup.class);
-		if (admin.getType() == 1 && groupIds != null) {
+		if (admin.getType() != null && admin.getType() == 1 && groupIds != null) {
 			for (String id : groupIds) {
 				AdminGroup adminGroup = new AdminGroup();
 				adminGroup.setAdminId(admin.getId());
@@ -144,6 +145,10 @@ public class AdminService {
 			admin.setPass(null);
 		}
 		sqlHelper.updateById(admin);
+		// 只改兩步驗證時 pass 是 null，不作廢
+		if (admin.getPass() != null) {
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
+		}
 
 	}
 

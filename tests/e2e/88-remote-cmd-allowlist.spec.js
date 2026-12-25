@@ -1,5 +1,6 @@
 const { test: base, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_CAPTCHA } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const endpoint = '/adminPage/remote';
@@ -19,7 +20,7 @@ const test = base.extend({
     const descr = 'e575-' + port;
     let id;
     try {
-      const form = { protocol: 'http', name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA, descr, ip, port, parentId: '' };
+      const form = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA, descr, ip, port, parentId: '' };
       expect((await post(page, 'addOver', form)).success).toBe(true);
       const rows = (await (await page.request.get(endpoint + '/allTable')).json()).data;
       id = rows.find(row => row.ip === ip && row.port === port).id;

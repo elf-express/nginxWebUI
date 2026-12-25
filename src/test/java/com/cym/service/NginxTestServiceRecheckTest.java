@@ -26,6 +26,7 @@ class NginxTestServiceRecheckTest {
 	String tempConf;
 
 	@BeforeEach void setUp() {
+		com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
 		service.confService = new ConfService();
 		service.homeConfig = new HomeConfig();
 		service.homeConfig.home = home.toString().replace('\\', '/') + "/";
@@ -36,6 +37,8 @@ class NginxTestServiceRecheckTest {
 		service.m = messages;
 		service.exec = cmd -> { commands.add(cmd); return "test is successful"; };
 	}
+
+	@org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
 
 	void assertRejected(String exe, String dir) throws Exception {
 		Path previous = Files.writeString(Files.createDirectories(home.resolve("temp")).resolve("nginx.conf"), "previous");
@@ -59,6 +62,7 @@ class NginxTestServiceRecheckTest {
 
 	@Test void rechecksExecutableAfterRebuildingTemp() throws Exception {
 		Path exe = Files.createFile(Files.createDirectories(home.resolve("temp")).resolve("nginx"));
+		exe.toFile().setExecutable(true);
 		assertEquals(new NginxTestResult(false, "", messages.get("confStr.nginxPathInvalid"), false),
 				service.test(exe.toString(), "", payload));
 		assertFalse(Files.exists(exe));

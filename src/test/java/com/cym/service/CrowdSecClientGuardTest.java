@@ -16,11 +16,12 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.testsupport.FakeLapi;
 import com.cym.utils.CrowdSecCredentials;
+import com.cym.testsupport.TestEnv;
 
 /** CrowdSec 防護頁用到的 LAPI 呼叫：依 IP 查、依來源列封鎖、刪除某 IP 的封鎖、清除舊 whitelist decision。 */
 class CrowdSecClientGuardTest {
 	private static final String MACHINE = "nginxwebui";
-	private static final String PASSWORD = "machine-pass-0123456789";
+	private static final String PASSWORD = TestEnv.fixturePass("crowdsec-machine");
 	private static final String KEY = "bouncer-key-0123456789";
 
 	@TempDir

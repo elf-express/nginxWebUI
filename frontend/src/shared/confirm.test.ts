@@ -70,3 +70,12 @@ it('confirmBatchDelete with custom content still warns when empty', () => {
   expect(message.warning).toHaveBeenCalledWith('Select rows')
   expect(Modal.confirm).not.toHaveBeenCalled()
 })
+
+it('confirmAction uses the given translator', () => {
+  setMessages({ 'baseStr.exit': 'shared', 'commonStr.submit': 'shared', 'commonStr.close': 'shared' })
+  const translate = vi.fn((key: string, ...args: (string | number)[]) => ['shell', key, ...args].join(':'))
+  confirmAction('baseStr.exit', vi.fn(), [1], translate)
+  expect(vi.mocked(Modal.confirm).mock.calls[0][0]).toMatchObject({
+    content: 'shell:baseStr.exit:1', okText: 'shell:commonStr.submit', cancelText: 'shell:commonStr.close', okButtonProps: { danger: false },
+  })
+})

@@ -8,6 +8,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, createLimitedAdmin, adminIdByName,
   newSessionAs, selectServerFile,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
 const { untraced } = require('./fixtures/untraced');
 
@@ -185,9 +186,9 @@ async function createApiAdmin(root, adminIds, { name, pass, type }) {
 }
 
 test.describe('cert write permissions', () => {
-  const LIMITED = { name: 'e553-cert-limited', pass: 'E553-cert-limited-2026' };
-  const API_LIMITED = { name: 'e553-cert-api', pass: 'E553-cert-api-2026', type: '1' };
-  const API_ROOT = { name: 'e553-cert-api-root', pass: 'E553-cert-api-root-2026', type: '0' };
+  const LIMITED = { name: 'e553-cert-limited', pass: fixturePass('e553-cert-limited-2026') };
+  const API_LIMITED = { name: 'e553-cert-api', pass: fixturePass('e553-cert-api-2026'), type: '1' };
+  const API_ROOT = { name: 'e553-cert-api-root', pass: fixturePass('e553-cert-api-root-2026'), type: '0' };
   let root, limited, tokenRoot, tokenLimited;
   const adminIds = [];
 
@@ -291,7 +292,7 @@ test.describe('cert write permissions', () => {
 test.describe('legacy pages literal', () => {
   const X = '<img src=x onerror=window.__x=1>';
   const DOMAIN = { manual: 'e553-xss.example.com', dns: 'e553-xss-dns.example.com', empty: 'e553-xss-null.example.com' };
-  const TOKEN_ROOT = { name: 'e553-cert-legacy-root', pass: 'E553-cert-legacy-root-2026', type: '0' };
+  const TOKEN_ROOT = { name: 'e553-cert-legacy-root', pass: fixturePass('e553-cert-legacy-root-2026'), type: '0' };
   const adminIds = [];
   let root, tokenApi;
 
@@ -564,8 +565,8 @@ async function setTime(page, name, text) {
 }
 
 test.describe('cert tab', () => {
-  const LIMITED = { name: 'e553-cert-vue-limited', pass: 'E553-cert-vue-limited-2026' };
-  const TOKEN_ROOT = { name: 'e553-cert-vue-root', pass: 'E553-cert-vue-root-2026', type: '0' };
+  const LIMITED = { name: 'e553-cert-vue-limited', pass: fixturePass('e553-cert-vue-limited-2026') };
+  const TOKEN_ROOT = { name: 'e553-cert-vue-root', pass: fixturePass('e553-cert-vue-root-2026'), type: '0' };
   const adminIds = [];
   let root, tokenApi;
 

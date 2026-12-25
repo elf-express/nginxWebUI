@@ -1,3 +1,5 @@
+import { decodeEntities } from './htmlEntities'
+
 export interface OutputSegment {
   text: string
   emphasis: boolean
@@ -8,7 +10,8 @@ export type OutputLine = OutputSegment[]
 const open = "<span class='blue'>"
 const close = '</span>'
 
-// Only the exact delimiters emitted by the server have formatting semantics.
+// Only the exact delimiters emitted by the server have formatting semantics;
+// entities are decoded per segment afterwards, one layer only.
 function parseLine(line: string): OutputLine {
   const segments: OutputLine = []
   let cursor = 0
@@ -23,7 +26,7 @@ function parseLine(line: string): OutputLine {
     cursor = end + close.length
   }
   if (cursor < line.length) segments.push({ text: line.slice(cursor), emphasis: false })
-  return segments
+  return segments.map(({ text, emphasis }) => ({ text: decodeEntities(text), emphasis }))
 }
 
 export function parseCommandOutput(raw: string): OutputLine[] {

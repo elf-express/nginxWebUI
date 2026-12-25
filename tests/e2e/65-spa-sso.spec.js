@@ -1,6 +1,7 @@
 const http = require('node:http');
 const { test, expect } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin, projectVersion } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const url = '/adminPage/sso';
 const fields = {
@@ -230,7 +231,7 @@ test('blank secret still allows a public SSO callback to establish a session', a
 
 test('restricted admin gets 401', async ({ page }) => {
   await seed(page);
-  const user = { name: 'e544-limited', pass: 'E544-limited-pass' };
+  const user = { name: 'e544-limited', pass: fixturePass('e544-limited-pass') };
   const id = await createLimitedAdmin(page.request, user);
   let api;
   try {
@@ -280,7 +281,7 @@ test('offline remote session can load and save local SSO settings', async ({ pag
   };
   let id;
   try {
-    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: 'stub', code: '1234', monitor: '0' };
+    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: fixturePass('stub'), code: '1234', monitor: '0' };
     expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;

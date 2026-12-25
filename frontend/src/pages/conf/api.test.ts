@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from './api'
+import { ApiError } from '../../shared/http'
 
 function respond(obj?: unknown, success = true) {
   return vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success, obj, msg: 'oldest' })))
@@ -14,6 +15,34 @@ it('saveCmd sends three fields as strings', async () => {
   expect(url).toBe('/adminPage/conf/saveCmd')
   expect(init?.method).toBe('POST')
   expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual(paths)
+})
+function stubJson(body: unknown) {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(body)))
+}
+const sent = { nginxPath: '/a.conf', nginxExe: '/bin/sh', nginxDir: '/etc/nginx' }
+it('saveCmd returns obj on partial failure', async () => {
+  stubJson({ success: false, status: '500', msg: 'bad', obj: { nginxDir: '/etc/nginx' } })
+  expect(await api.saveCmd(sent)).toEqual({ nginxDir: '/etc/nginx' })
+})
+it('saveCmd returns empty object when success has no obj', async () => {
+  stubJson({ success: true, status: '200' })
+  expect(await api.saveCmd(sent)).toEqual({})
+})
+it('saveCmd rejects with msg when status is 401', async () => {
+  stubJson({ success: false, status: '401', msg: 'X', obj: {} })
+  await expect(api.saveCmd(sent)).rejects.toThrow('X')
+})
+it.each([
+  ['missing', undefined],
+  ['an array', ['nginxDir']],
+  ['a string', 'nginxDir'],
+])('saveCmd rejects when failure has %s obj', async (_name, obj) => {
+  stubJson({ success: false, status: '500', msg: 'msg', obj })
+  await expect(api.saveCmd(sent)).rejects.toThrow('msg')
+})
+it('saveCmd rejects on HTTP error', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 500 })))
+  await expect(api.saveCmd(sent)).rejects.toBeInstanceOf(ApiError)
 })
 it('fetchBakContent undefined when obj missing', async () => {
   respond()
