@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 
 const p = '/adminPage/http';
 const badMap = { header: 'map $http_x $e551_e', rawContent: 'default 0;\nx {' };
@@ -53,6 +53,19 @@ test('api pageData shape', async ({ page }) => {
       if (!original.has(id)) expect((await httpPost(page, 'del', { id })).success).toBe(true);
     }
   }
+});
+
+test('api guide without flags or json', async ({ page }) => {
+  expect(messages['commonStr.IncompleteEntry']).toBeTruthy();
+  const ids = data => new Set([...data.groups.flatMap(g => g.items), ...data.maps].map(row => row.id));
+  const before = ids(await pageData(page));
+  const ok = await httpPost(page, 'addGiudeOver', { json: '[]' });
+  expect(ok.success, ok.msg).toBe(true);
+  expect(ids(await pageData(page))).toEqual(before);
+  const missing = await httpPost(page, 'addGiudeOver', {});
+  expect(missing.success).toBe(false);
+  expect(missing.msg).toBe(messages['commonStr.IncompleteEntry']);
+  expect(ids(await pageData(page))).toEqual(before);
 });
 
 test('api map errors carry line and column', async ({ page }) => {
@@ -149,6 +162,35 @@ async function post(page, endpoint, form) {
   expect(result.success, result.msg).toBe(true);
   return result.obj;
 }
+
+// 白名單之後沒有任何 API 能建立動態組，直接改 SQLite（82 只在 SQLite 設定跑，寫法同 74-spa-remote-ops）
+// timeout：Node 預設不等鎖（busy_timeout 0），伺服器正常的毫秒級讀寫一撞到就丟 database is locked，所以等最多 5 秒
+function withDb(fn, readOnly = false) {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly, timeout: 5000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+function setGroup(name, groupName, unit) {
+  withDb(db => {
+    const group = db.prepare('UPDATE http SET group_name = ? WHERE name = ?').run(groupName, name);
+    expect(group.changes).toBe(1);
+    if (unit !== undefined) {
+      expect(db.prepare('UPDATE http SET unit = ? WHERE name = ?').run(unit, name).changes).toBe(1);
+    }
+  });
+}
+
+function rowOf(id) {
+  return withDb(db => db.prepare('SELECT seq, unit, group_name FROM http WHERE id = ?').get(id), true);
+}
+
+const groupOf = (data, id) => data.groups.find(g => g.items.some(item => item.id === id));
+const idOf = async (page, name) => flat(await pageData(page)).find(item => item.name === name).id;
 
 async function open(page, legacy = false) {
   await page.goto(p + (legacy ? '?legacy=1' : ''));
@@ -254,7 +296,8 @@ test.describe('http page', () => {
   test('groups table and literal values', async ({ page }) => {
     const value = '<script>window.__x=1</script>';
     await post(page, 'addOver', { name: 'e551_lit', value });
-    await post(page, 'addOver', { name: 'e551_tpl', value: '1', groupName: 'e551-tpl' });
+    await post(page, 'addOver', { name: 'e551_tpl', value: '1' });
+    setGroup('e551_tpl', 'e551-tpl');
     const { groups } = await pageData(page);
     const custom = groups.findIndex(g => g.groupName === '_custom');
     const template = groups.findIndex(g => g.groupName === 'e551-tpl');
@@ -290,6 +333,44 @@ test.describe('http page', () => {
     return ['commonStr.name', 'commonStr.value', 'serverStr.status', 'commonStr.operation'].map(k => messages[k]);
   }
 
+  test('addOver ignores group seq and enable', async ({ page }) => {
+    await post(page, 'addOver', { name: 'e551_ign', value: '1', groupName: 'base', seq: '1', enable: 'false' });
+    const data = await pageData(page);
+    const id = flat(data).find(item => item.name === 'e551_ign').id;
+    expect(groupOf(data, id).groupName).toBe('_custom');
+    expect(flat(data).find(item => item.id === id).enable).toBe(true);
+    expect(data.groups.find(g => g.groupName === 'base').items.map(item => item.name)).not.toContain('e551_ign');
+    expect(rowOf(id).seq).not.toBe('1');
+  });
+
+  test('addOver keeps a dynamic disabled row', async ({ page }) => {
+    await post(page, 'addOver', { name: 'e551_keep', value: '1' });
+    const id = await idOf(page, 'e551_keep');
+    await post(page, 'setEnable', { id, enable: '0' });
+    setGroup('e551_keep', 'e551-g', 'k');
+    const before = rowOf(id);
+    expect(before.group_name).toBe('e551-g');
+    await post(page, 'addOver', { id, value: '2', groupName: 'base', seq: '1', enable: 'true' });
+    const data = await pageData(page);
+    expect(groupOf(data, id).groupName).toBe('e551-g');
+    const item = flat(data).find(r => r.id === id);
+    expect(item.value).toBe('2');
+    expect(item.enable).toBe(false);
+    const after = rowOf(id);
+    expect(after.unit).toBe('k');
+    expect(after.seq).toBe(before.seq);
+    expect(after.group_name).toBe('e551-g');
+  });
+
+  test('addOver with unknown id is rejected', async ({ page }) => {
+    expect(messages['httpStr.paramNotExist']).toBeTruthy();
+    const before = flat(await pageData(page)).length;
+    const result = await httpPost(page, 'addOver', { id: 'nope', name: 'e551_nope', value: '1' });
+    expect(result.success).toBe(false);
+    expect(result.msg).toBe(messages['httpStr.paramNotExist']);
+    expect(flat(await pageData(page))).toHaveLength(before);
+  });
+
   test('param enable switch', async ({ page }) => {
     await post(page, 'addOver', { name: 'e551_switch', value: '1' });
     await open(page);
@@ -320,6 +401,27 @@ test.describe('http page', () => {
     await expect(toast(page, messages['commonStr.errorInfo'])).toBeVisible();
     await expect(page.locator('#http-value')).toBeHidden();
     expect(nav).toHaveLength(0);
+  });
+
+  test('edit a deleted param shows paramNotExist', async ({ page }) => {
+    expect(messages['httpStr.paramNotExist']).toBeTruthy();
+    const idOf = async name => flat(await pageData(page)).find(r => r.name === name).id;
+    await post(page, 'addOver', { name: 'e551_gone', value: '1' });
+    await open(page);
+    const target = row(page, 'e551_gone');
+    await expect(target).toHaveCount(1);
+    await post(page, 'del', { id: await idOf('e551_gone') });
+    await action(target, 'edit').click();
+    await expect(toast(page, messages['httpStr.paramNotExist'])).toBeVisible();
+    await expect(page.locator('#http-value')).toBeHidden();
+
+    await post(page, 'addOver', { name: 'e551_gone2', value: '1' });
+    await open(page, true);
+    const id = await idOf('e551_gone2');
+    await post(page, 'del', { id });
+    await page.evaluate(value => window.edit(value), id);
+    await expect(page.locator('.layui-layer-msg')).toContainText(messages['httpStr.paramNotExist']);
+    await expect(page.locator('#windowDiv')).toBeHidden();
   });
 
   test('delete param', async ({ page }) => {

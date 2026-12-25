@@ -4,14 +4,17 @@ import { Alert, Breadcrumb, BreadcrumbItem, Button, ConfigProvider, Modal, Space
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { antLocaleOf } from '../../shared/antLocale'
+import ReadOnlyConfigAlert from '../../shared/components/ReadOnlyConfigAlert.vue'
 import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
+import { useCanWrite } from '../../shared/useCanWrite'
 import BasicFormModal from './BasicFormModal.vue'
 import ModuleTable from './ModuleTable.vue'
 import type { BasicForm } from './form'
 import { useBasicStore } from './store'
 
 const store = useBasicStore()
+const { canWrite, roleSettled, loadRole } = useCanWrite()
 const loadError = ref(false)
 const selectedIds = ref<string[]>([])
 const submitting = ref(false)
@@ -31,12 +34,15 @@ const columns = computed(() => [
   { title: t('commonStr.operation'), key: 'operation' },
 ])
 
-const rowSelection = computed(() => ({
-  selectedRowKeys: selectedIds.value,
-  onChange: (keys: (string | number)[]) => {
-    selectedIds.value = keys.map(String)
-  },
-}))
+// 不可寫時沒有勾選欄
+const rowSelection = computed(() => canWrite.value
+  ? {
+      selectedRowKeys: selectedIds.value,
+      onChange: (keys: (string | number)[]) => {
+        selectedIds.value = keys.map(String)
+      },
+    }
+  : undefined)
 
 async function reload() {
   loadError.value = false
@@ -122,7 +128,10 @@ async function move(id: string, count: -1 | 1) {
   await reload()
 }
 
-onMounted(reload)
+onMounted(() => {
+  void loadRole()
+  void reload()
+})
 </script>
 
 <template>
@@ -141,13 +150,14 @@ onMounted(reload)
       </Alert>
 
       <template v-else>
+        <ReadOnlyConfigAlert :show="store.loaded && roleSettled && !canWrite" />
         <div class="spa-toolbar">
           <Space>
-            <Button type="primary" @click="openAdd">
+            <Button v-if="canWrite" type="primary" data-action="add" @click="openAdd">
               <template #icon><PlusOutlined /></template>
               {{ t('basicStr.add') }}
             </Button>
-            <Button danger @click="deleteSelected">
+            <Button v-if="canWrite" danger data-action="del-many" @click="deleteSelected">
               <template #icon><DeleteOutlined /></template>
               {{ t('commonStr.delAll') }}
             </Button>
@@ -167,20 +177,20 @@ onMounted(reload)
           :locale="{ emptyText: t('commonStr.noData') }"
         >
           <template #bodyCell="{ column, record }">
-            <Space v-if="column.key === 'operation'">
-              <Button size="small" @click="openEdit(record.id)">
+            <Space v-if="canWrite && column.key === 'operation'">
+              <Button size="small" data-action="edit" @click="openEdit(record.id)">
                 <template #icon><EditOutlined /></template>
                 {{ t('commonStr.edit') }}
               </Button>
-              <Button size="small" danger @click="confirmDelete([record.id])">
+              <Button size="small" danger data-action="del" @click="confirmDelete([record.id])">
                 <template #icon><DeleteOutlined /></template>
                 {{ t('commonStr.del') }}
               </Button>
-              <Button size="small" @click="move(record.id, -1)">
+              <Button size="small" data-action="move-up" @click="move(record.id, -1)">
                 <template #icon><ArrowUpOutlined /></template>
                 {{ t('commonStr.up') }}
               </Button>
-              <Button size="small" @click="move(record.id, 1)">
+              <Button size="small" data-action="move-down" @click="move(record.id, 1)">
                 <template #icon><ArrowDownOutlined /></template>
                 {{ t('commonStr.down') }}
               </Button>
@@ -188,10 +198,12 @@ onMounted(reload)
           </template>
         </Table>
 
-        <ModuleTable v-if="store.isLinux" />
+        <ModuleTable v-if="store.isLinux" :can-write="canWrite" />
       </template>
 
+      <!-- 只供寫入的視窗：不可寫時不掛載 -->
       <BasicFormModal
+        v-if="canWrite"
         :open="modal.open"
         :title="modal.title"
         :initial="modal.initial"

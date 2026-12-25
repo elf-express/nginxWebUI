@@ -133,11 +133,17 @@ function replace(id){
 			dataType : 'json',
 			success : function(data) {
 				if (data.success) {
-					layer.msg(bakStr.operationSuccess);
+					var text = bakStr.operationSuccess;
+					if (data.obj) {
+						text += '<br>' + $('<div>').text(data.obj).html();
+					}
+					layer.msg(text);
 					
-					parent.loadOrg();
+					if (typeof parent.loadOrg === 'function') {
+						parent.loadOrg();
+					}
 				}else{
-					layer.msg(data.msg)
+					layer.alert(data.msg)
 				}
 			},
 			error : function() {

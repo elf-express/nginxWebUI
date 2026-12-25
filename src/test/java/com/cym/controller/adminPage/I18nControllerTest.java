@@ -95,4 +95,14 @@ public class I18nControllerTest {
 			assertTrue(load(FILES[2]).getProperty(key).chars().allMatch(c -> c < 0x2E80), key);
 		}
 	}
+
+	@Test
+	void configPagesReadOnlyMatchesSpec() throws IOException {
+		assertEquals("\u67E5\u770B\u53C2\u6570\u6A21\u677F", load(FILES[0]).getProperty("templateStr.view"));
+		assertEquals("\u4EC5\u53EF\u67E5\u770B\uFF1B\u65B0\u589E\u3001\u4FEE\u6539\u4E0E\u5220\u9664\u4EC5\u9650\u8D85\u7EA7\u7BA1\u7406\u5458", load(FILES[0]).getProperty("spaStr.readOnlyConfigPages"));
+		assertEquals("\u6AA2\u8996\u53C3\u6578\u6A21\u677F", load(FILES[1]).getProperty("templateStr.view"));
+		assertEquals("\u50C5\u53EF\u6AA2\u8996\uFF1B\u65B0\u589E\u3001\u4FEE\u6539\u8207\u522A\u9664\u9650\u8D85\u7D1A\u7BA1\u7406\u54E1", load(FILES[1]).getProperty("spaStr.readOnlyConfigPages"));
+		assertEquals("View parameter template", load(FILES[2]).getProperty("templateStr.view"));
+		assertEquals("View only. Adding, editing and deleting are limited to super administrators.", load(FILES[2]).getProperty("spaStr.readOnlyConfigPages"));
+	}
 }
