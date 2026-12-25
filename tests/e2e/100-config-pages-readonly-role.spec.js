@@ -343,21 +343,28 @@ test.describe('reads', () => {
 
   test('limited and root read the same pageData', async () => {
     const seeded = await fresh('pagedata');
+    const shared = 'e647_pagedata_';
+    // Only upstream/pageData filters by keywords; the other three take no parameters and return every row.
     const pages = [
-      ['/adminPage/upstream/pageData', (obj) => obj.records, [seeded.U1, seeded.U2]],
-      ['/adminPage/stream/pageData', (obj) => obj, [seeded.S0, seeded.S1, seeded.S2]],
-      ['/adminPage/basic/pageData', (obj) => obj.basicList, [seeded.B1, seeded.B2]],
-      ['/adminPage/template/pageData', (obj) => obj.groups.flatMap((g) => g.templates), [seeded.T1, seeded.T2]],
+      ['/adminPage/upstream/pageData', shared, (obj) => obj.records, [seeded.U1, seeded.U2]],
+      ['/adminPage/upstream/pageData', seeded.U1.name, (obj) => obj.records, [seeded.U1]],
+      ['/adminPage/stream/pageData', shared, (obj) => obj, [seeded.S0, seeded.S1, seeded.S2]],
+      ['/adminPage/basic/pageData', shared, (obj) => obj.basicList, [seeded.B1, seeded.B2]],
+      ['/adminPage/template/pageData', shared, (obj) => obj.groups.flatMap((g) => g.templates),
+        [seeded.T1, seeded.T2]],
     ];
-    for (const [p, rows, wanted] of pages) {
-      const asRoot = await instance.get(instance.root, p, { curr: 1, limit: 1000 });
-      const asLimited = await instance.get(instance.limited, p, { curr: 1, limit: 1000 });
+    for (const [p, keywords, rows, wanted] of pages) {
+      const query = { curr: 1, limit: 1000, keywords };
+      const asRoot = await instance.get(instance.root, p, query);
+      const asLimited = await instance.get(instance.limited, p, query);
       expect(asRoot.body.success, p).toBe(true);
       expect(asLimited.body.success, p).toBe(true);
       // Two equal empty lists would prove nothing: the rows created by prepare must be there.
       for (const res of [asRoot, asLimited]) {
         const names = rows(res.body.obj).map(({ id, name }) => ({ id, name }));
         expect(names, p).toEqual(expect.arrayContaining(wanted.map(({ id, name }) => ({ id, name }))));
+        // The U1 name matches one row, which proves that the keyword really filtered both replies.
+        if (keywords === seeded.U1.name) expect(names.map((r) => r.id), p).toEqual([seeded.U1.id]);
       }
       const strip = (obj) => {
         const copy = JSON.parse(JSON.stringify(obj));
