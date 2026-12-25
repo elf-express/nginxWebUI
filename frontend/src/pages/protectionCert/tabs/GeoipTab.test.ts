@@ -189,12 +189,18 @@ it('network error shows downloadFail', async () => {
 })
 
 it('cloudflare row uses downloadCloudflare', async () => {
+  vi.useFakeTimers()
   const w = mountTab()
   await downloads(w)[3].trigger('click')
   await lastConfirm().onOk!()
   await flushPromises()
   expect(downloadCloudflare).toHaveBeenCalledTimes(1)
   expect(downloadGeoip).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(999)
+  expect(reloadAt).toHaveBeenCalledTimes(0)
+  vi.advanceTimersByTime(1)
+  expect(reloadAt).toHaveBeenCalledTimes(1)
+  expect(reloadAt).toHaveBeenCalledWith('geoip')
 })
 
 it('reverify updates rows without reload', async () => {
