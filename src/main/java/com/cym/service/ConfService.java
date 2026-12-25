@@ -2,7 +2,6 @@ package com.cym.service;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,6 +51,7 @@ import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.ImportFileGuard;
 import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.ConfSupportFiles;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.SystemTool;
@@ -70,11 +70,8 @@ import com.github.odiszapc.nginxparser.NgxParam;
 
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.io.resource.ClassPathResource;
-import cn.hutool.core.util.CharsetUtil;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.core.util.ZipUtil;
 
 @Component
 public class ConfService {
@@ -1972,10 +1969,8 @@ public class ConfService {
 			FileUtil.writeString(child.content(), target, StandardCharsets.UTF_8);
 		}
 
-		// 写入周边配置文件
-		ClassPathResource resource = new ClassPathResource("conf.zip");
-		InputStream inputStream = resource.getStream();
-		ZipUtil.unzip(inputStream, parent, CharsetUtil.defaultCharset());
+		// 写入周边配置文件（E-634：只补缺，不覆写使用者改过的）
+		ConfSupportFiles.writeMissing(parent);
 
 		// 备份文件
 		if (isReplace) {

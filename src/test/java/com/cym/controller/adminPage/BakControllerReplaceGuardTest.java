@@ -89,4 +89,11 @@ class BakControllerReplaceGuardTest {
         rejected("confStr.nginxPathInvalid");
         assertEquals("other", Files.readString(other));
     }
+
+    @Test void bakReplaceRejectsStoredNonConf() throws Exception {
+        Path secret = Files.writeString(tmp.resolve("secret.txt"), "S3CRET");
+        settings.set("nginxPath", secret.toString());
+        rejected("confStr.nginxPathInvalid");
+        assertEquals("S3CRET", Files.readString(secret));
+    }
 }
