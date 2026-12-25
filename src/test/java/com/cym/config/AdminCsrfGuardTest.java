@@ -42,6 +42,11 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToShellBootstrapIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/shell/bootstrap", false, TOKEN, null));
+	}
+
+	@Test
 	void getToProtectionCertRoleIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/protectionCert/role", false, TOKEN, null));
 	}
