@@ -1,7 +1,10 @@
 // E-739：監控首頁後端（網速、預設回殼、讀取端點、寫入限超管、舊監控頁）。
 // 資料前綴 e739-；遠端節點用 e547-remote-stub.js；資料在 finally 還原；舊頁一律明寫 ?legacy=1。
 const { test, expect } = require('@playwright/test');
-const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName } = require('./helpers');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin,
+  adminIdByName } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 test.describe.configure({ mode: 'serial' });
@@ -214,6 +217,149 @@ test.describe('e739 shell and guards', () => {
       expect((await post(api, 'monitor/network')).success).toBe(true);
     } finally {
       await api.dispose();
+    }
+  });
+});
+
+// 先把 nginx 路徑清成未設定，fn 結束後還原
+async function withPathsCleared(fn) {
+  const orig = (await pageData(root)).obj;
+  expect((await post(root, 'monitor/addNginxGiudeOver', { nginxExe: '', nginxDir: '' })).success).toBe(true);
+  try {
+    await fn();
+  } finally {
+    expect((await post(root, 'monitor/addNginxGiudeOver', { nginxExe: orig.nginxExe, nginxDir: orig.nginxDir })).success).toBe(true);
+    const after = (await pageData(root)).obj;
+    expect([after.nginxExe, after.nginxDir]).toEqual([orig.nginxExe, orig.nginxDir]);
+  }
+}
+
+function guideOpen(page) {
+  return page.locator('.layui-layer #nginxGuideDiv');
+}
+
+test.describe('e739 legacy page', () => {
+  test('legacy page escapes nginx dir', async ({ browser }) => {
+    const payload = '"><img src=x onerror=window.__x=1>';
+    await withPathsCleared(async () => {
+      // addNginxGiudeOver 會驗路徑，直接寫 DB 才能放進這個值
+      const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'));
+      try {
+        expect(Number(db.prepare('UPDATE setting SET value = ? WHERE key = ?').run(payload, 'nginxDir').changes)).toBe(1);
+      } finally {
+        db.close();
+      }
+      const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+      try {
+        const page = await ctx.newPage();
+        await page.goto('/adminPage/monitor?legacy=1');
+        await expect(guideOpen(page)).toBeVisible();
+        await page.evaluate(() => {
+          document.getElementById('check1').checked = true;
+          document.getElementById('check0').checked = false;
+          window.selectNginxGiudeOver();
+        });
+        await expect(page.locator('#nginxDir')).toBeVisible();
+        await expect(page.locator('#nginxDir')).toHaveValue(payload);
+        expect(await page.evaluate(() => window.__x)).toBeUndefined();
+        expect(await page.locator('img[src="x"]').count()).toBe(0);
+      } finally {
+        await ctx.close();
+      }
+    });
+  });
+
+  test('legacy guide only for super admin', async ({ browser }) => {
+    await limitedApi();
+    await withPathsCleared(async () => {
+      for (const [name, pass, shown] of [[LIMITED.name, LIMITED.pass, false], [TEST_ADMIN, TEST_PASS, true]]) {
+        const ctx = await newSessionAs(browser, name, pass);
+        try {
+          const page = await ctx.newPage();
+          const errors = trackPageErrors(page);
+          const network = page.waitForResponse((res) => res.url().includes('/adminPage/monitor/network'));
+          await page.goto('/adminPage/monitor?legacy=1');
+          await network;
+          await expect(page.locator('#netDiv canvas').first()).toBeAttached();
+          if (shown) {
+            await expect(guideOpen(page)).toBeVisible();
+          } else {
+            await page.waitForTimeout(500);
+            await expect(guideOpen(page)).toHaveCount(0);
+            await expect(page.locator('.layui-layer')).toHaveCount(0);
+          }
+          expect(errors).toEqual([]);
+        } finally {
+          await ctx.close();
+        }
+      }
+    });
+  });
+
+  test('forwarded legacy page carries the master role', async () => {
+    const stub = await startRemoteStub();
+    const name = 'e739-fwd-' + Date.now();
+    const pass = 'E739-forward-2026';
+    let groupId, nodeId, adminId;
+    const sessions = [];
+    try {
+      expect((await post(root, 'remote/addGroupOver', { name, parentId: '' })).success).toBe(true);
+      const rows = async () => (await (await root.get('/adminPage/remote/allTable')).json()).data;
+      groupId = (await rows()).find((row) => row.type === 1 && row.descr === name).id;
+      expect((await post(root, 'remote/addOver', { protocol: 'http', name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA,
+        descr: name, ip: stub.host, port: stub.port, parentId: groupId })).success).toBe(true);
+      nodeId = (await rows()).find((row) => row.ip === stub.host && row.port === stub.port).id;
+      expect((await post(root, 'admin/addOver', { name, type: '1', api: 'false', parentId: groupId })).success).toBe(true);
+      adminId = await adminIdByName(root, name);
+      expect(adminId).toBeTruthy();
+      expect((await post(root, 'admin/changePassOver', { id: adminId, pass, auth: 'false' })).success).toBe(true);
+      for (const [user, password, expected] of [[TEST_ADMIN, TEST_PASS, 'true'], [name, pass, 'false']]) {
+        const api = await loginAs(user, password);
+        expect(api).not.toBeNull();
+        sessions.push(api);
+        expect((await post(api, 'remote/change', { id: nodeId })).success).toBe(true);
+        const before = stub.calls.length;
+        await api.get('/adminPage/monitor?legacy=1', { maxRedirects: 0 });
+        const forwarded = stub.calls.slice(before).filter((call) => call.path === '/adminPage/monitor');
+        expect(forwarded.length, user).toBeGreaterThan(0);
+        for (const call of forwarded) expect(call.url, user).toContain('showAdmin=' + expected);
+      }
+    } finally {
+      try {
+        for (const api of sessions) {
+          await post(api, 'remote/change', { id: 'local' });
+          await api.dispose();
+        }
+        if (adminId) expect((await post(root, 'admin/del', { id: adminId })).success).toBe(true);
+        if (nodeId) expect((await post(root, 'remote/del', { id: nodeId })).success).toBe(true);
+        if (groupId) expect((await post(root, 'remote/delGroup', { id: groupId })).success).toBe(true);
+      } finally {
+        await stub.close();
+      }
+    }
+  });
+
+  test('echarts only on legacy monitor', async ({ browser }) => {
+    const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+    try {
+      for (const [url, loaded] of [['/adminPage/basic?legacy=1', false], ['/adminPage/monitor?legacy=1', true]]) {
+        const page = await ctx.newPage();
+        const echarts = [];
+        page.on('request', (req) => {
+          if (req.url().includes('echarts.min.js')) echarts.push(req.url());
+        });
+        await page.goto(url);
+        await page.waitForLoadState('load');
+        expect(echarts.length > 0, url).toBe(loaded);
+        expect(await page.evaluate(() => typeof window.echarts), url).toBe(loaded ? 'object' : 'undefined');
+        if (loaded) {
+          await page.evaluate(() => window.layer?.closeAll());
+          await expect(page.locator('#netDiv canvas').first()).toBeAttached();
+        }
+        await page.close();
+      }
+    } finally {
+      await ctx.close();
     }
   });
 });
