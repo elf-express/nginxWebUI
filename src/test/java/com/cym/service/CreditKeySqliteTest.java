@@ -13,10 +13,11 @@ import org.junit.jupiter.api.Test;
 import com.cym.model.Admin;
 import com.cym.model.Credit;
 import com.cym.model.Remote;
+import com.cym.sqlhelper.utils.ConditionAndWrapper;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** creditKey 期限的欄位在真的 SQLite 上：舊表補欄位、讀寫新欄位、有效判斷與清除的查詢。 */
+/** creditKey 期限的欄位在真的 SQLite 上：舊表補欄位、讀寫新欄位、有效判斷、換新與清除的查詢。 */
 class CreditKeySqliteTest {
 	private WafDatabaseFixture db;
 
@@ -134,6 +135,45 @@ class CreditKeySqliteTest {
 		service.deleteExpired();
 		assertEquals(Set.of("boundary", "valid", "unfilled"),
 				db.sqlHelper.findAll(Credit.class).stream().map(Credit::getKey).collect(Collectors.toSet()));
+	}
+
+	/** 每次都從資料庫重讀，漏存舊 key 的改動會在這裡失敗 */
+	@Test
+	void renewOnSqlite() throws Exception {
+		long[] now = { 1767225600000L };
+		db.tableUtils.initTable(Credit.class);
+		db.tableUtils.initTable(Admin.class);
+		db.execute("INSERT INTO `admin` (`id`, `name`) VALUES ('a0', 'admin0')");
+		CreditService service = new CreditService();
+		ReflectUtil.setFieldValue(service, "sqlHelper", db.sqlHelper);
+		service.clock = () -> now[0];
+
+		String oldKey = service.make("a0");
+		String other = service.make("a0");
+		long renewedAt = now[0] += 1000;
+		String newKey = service.renew(oldKey);
+		assertNotEquals(oldKey, newKey);
+		assertCredit(oldKey, renewedAt + 7200000L, newKey);
+		assertCredit(newKey, renewedAt + 604800000L, null);
+		assertCredit(other, renewedAt - 1000 + 604800000L, null);
+
+		now[0] += 3600000L;
+		assertEquals(newKey, service.renew(oldKey));
+		assertCredit(oldKey, renewedAt + 7200000L, newKey);
+		assertEquals(3, db.sqlHelper.findAllCount(Credit.class));
+
+		now[0] = renewedAt + 7200000L;
+		assertNull(service.renew(oldKey));
+		assertFalse(service.check(oldKey));
+		assertTrue(service.check(newKey));
+		assertEquals(3, db.sqlHelper.findAllCount(Credit.class));
+	}
+
+	private void assertCredit(String key, long expireTime, String replacedBy) {
+		Credit row = db.sqlHelper.findOneByQuery(new ConditionAndWrapper().eq("key", key), Credit.class);
+		assertEquals("a0", row.getAdminId());
+		assertEquals(expireTime, row.getExpireTime());
+		assertEquals(replacedBy, row.getReplacedBy());
 	}
 
 	private void saveCredit(String key, Long expireTime) {

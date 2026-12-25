@@ -19,6 +19,9 @@ public class CreditService {
 	/** creditKey 有效期 7 天 */
 	static final long TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
 
+	/** 換新後舊 key 再保留 2 小時，讓進行中的請求與還沒讀到新 key 的 session 不出錯 */
+	static final long REPLACED_GRACE_MILLIS = 7200000;
+
 	@Inject
 	SqlHelper sqlHelper;
 
@@ -50,6 +53,30 @@ public class CreditService {
 			return null;
 		}
 		return sqlHelper.findById(credit.getAdminId(), Admin.class);
+	}
+
+	/**
+	 * 以有效的 key 換一把新的 7 天 key；無效回 null、不改資料。
+	 * 主控端沒收到回應時會拿舊 key 再換一次，所以已換過且新 key 仍有效就回同一把。
+	 */
+	public synchronized String renew(String oldKey) {
+		if (findValidAdmin(oldKey) == null) {
+			return null;
+		}
+		ConditionAndWrapper byOldKey = new ConditionAndWrapper().eq("key", oldKey);
+		Credit old = sqlHelper.findOneByQuery(byOldKey, Credit.class);
+		if (old == null) {
+			return null;
+		}
+		if (findValidAdmin(old.getReplacedBy()) != null) {
+			return old.getReplacedBy();
+		}
+
+		String newKey = make(old.getAdminId());
+		long expireTime = Math.min(old.getExpireTime(), clock.getAsLong() + REPLACED_GRACE_MILLIS);
+		// 不用 updateById：舊列剛好被刪掉時它會改成新增，讓已作廢的 key 復活
+		sqlHelper.updateMulti(byOldKey, new Update().set("replacedBy", newKey).set("expireTime", expireTime), Credit.class);
+		return newKey;
 	}
 
 	/** 刪除已過期的 key；沒有到期時間的留給啟動時補期限 */

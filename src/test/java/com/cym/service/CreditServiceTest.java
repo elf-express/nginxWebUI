@@ -2,10 +2,17 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,12 +21,14 @@ import com.cym.model.Admin;
 import com.cym.model.Credit;
 import com.cym.testsupport.InMemorySqlHelper;
 
+import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.ReflectUtil;
 
 /** creditKey 認證：空值、未知值、過期與帳號不存在都拒絕，其餘放行。 */
 class CreditServiceTest {
 	private static final long T = 1767225600000L;
 	private static final long TTL = 604800000L;
+	private static final long GRACE = 7200000L;
 	private CreditService service;
 	private InMemorySqlHelper store;
 	private long now = T;
@@ -132,5 +141,130 @@ class CreditServiceTest {
 		stored("unfilled", null);
 		service.deleteExpired();
 		assertEquals(List.of("valid", "unfilled"), store.findAll(Credit.class).stream().map(Credit::getKey).toList());
+	}
+
+	private Credit row(String key) {
+		return store.findAll(Credit.class).stream().filter(row -> key.equals(row.getKey())).findFirst().orElseThrow();
+	}
+
+	/** InMemorySqlHelper 回傳存放的同一個實例，先轉成字串才比得出有沒有被改 */
+	private List<String> snapshot() {
+		return store.findAll(Credit.class).stream()
+				.map(row -> row.getKey() + "|" + row.getAdminId() + "|" + row.getExpireTime() + "|" + row.getReplacedBy()).toList();
+	}
+
+	@Test
+	void renewIssuesNewKeyAndShortensOld() {
+		String oldKey = service.make("1");
+		now = T + 1000;
+		String newKey = service.renew(oldKey);
+
+		assertNotEquals(oldKey, newKey);
+		assertEquals(2, store.findAllCount(Credit.class));
+		assertEquals("1", row(newKey).getAdminId());
+		assertEquals(now + TTL, row(newKey).getExpireTime());
+		assertNull(row(newKey).getReplacedBy());
+		assertEquals(newKey, row(oldKey).getReplacedBy());
+		assertEquals(now + GRACE, row(oldKey).getExpireTime());
+		assertTrue(service.check(newKey));
+		assertTrue(service.check(oldKey));
+	}
+
+	@Test
+	void renewAgainWithinGraceReturnsSameKey() {
+		String oldKey = service.make("1");
+		String newKey = service.renew(oldKey);
+		List<String> before = snapshot();
+		now = T + GRACE / 2;
+		assertEquals(newKey, service.renew(oldKey));
+		assertEquals(before, snapshot());
+	}
+
+	@Test
+	void renewIssuesAnotherKeyWhenReplacementIsGone() {
+		String oldKey = service.make("1");
+		String gone = service.renew(oldKey);
+		store.deleteById(row(gone).getId(), Credit.class);
+		now = T + 1000;
+		String newKey = service.renew(oldKey);
+
+		assertNotEquals(gone, newKey);
+		assertTrue(service.check(newKey));
+		assertEquals(newKey, row(oldKey).getReplacedBy());
+		// 寬限從第一次換新起算，不因再換一次而延長
+		assertEquals(T + GRACE, row(oldKey).getExpireTime());
+	}
+
+	@Test
+	void oldKeyInvalidAfterGrace() {
+		String oldKey = service.make("1");
+		String newKey = service.renew(oldKey);
+		now = T + GRACE - 1;
+		assertTrue(service.check(oldKey));
+		now = T + GRACE;
+		assertFalse(service.check(oldKey));
+		assertNull(service.renew(oldKey));
+		assertTrue(service.check(newKey));
+	}
+
+	@Test
+	void renewInvalidKeyReturnsNull() {
+		stored("expired", T);
+		stored("unfilled", null);
+		Credit orphan = new Credit();
+		orphan.setKey("orphan");
+		orphan.setAdminId("gone");
+		orphan.setExpireTime(T + TTL);
+		store.insertOrUpdate(orphan);
+		List<String> before = snapshot();
+
+		for (String key : new String[] { null, "", "not-a-known-key", "expired", "unfilled", "orphan" }) {
+			assertNull(service.renew(key), key);
+			assertEquals(before, snapshot(), key);
+		}
+	}
+
+	@Test
+	void renewKeepsEarlierExpiry() {
+		stored("k1", T + 1800000L);
+		String newKey = service.renew("k1");
+		assertEquals(T + 1800000L, row("k1").getExpireTime());
+		assertEquals(newKey, row("k1").getReplacedBy());
+		assertEquals(T + TTL, row(newKey).getExpireTime());
+	}
+
+	@Test
+	void concurrentRenewCreatesOneKey() throws Exception {
+		Admin admin = store.findById("1", Admin.class);
+		// 新增前停一下，讓另一條執行緒也讀到還沒換新的舊 key；少了同步就會各新增一把
+		store = new InMemorySqlHelper() {
+			@Override
+			public String insertOrUpdate(Object object) {
+				if (object instanceof Credit) {
+					ThreadUtil.sleep(200);
+				}
+				return super.insertOrUpdate(object);
+			}
+		};
+		store.insertOrUpdate(admin);
+		ReflectUtil.setFieldValue(service, "sqlHelper", store);
+		String oldKey = service.make("1");
+
+		CyclicBarrier start = new CyclicBarrier(2);
+		Callable<String> renew = () -> {
+			start.await(10, TimeUnit.SECONDS);
+			return service.renew(oldKey);
+		};
+		ExecutorService pool = Executors.newFixedThreadPool(2);
+		try {
+			Future<String> first = pool.submit(renew);
+			Future<String> second = pool.submit(renew);
+			String newKey = first.get(10, TimeUnit.SECONDS);
+			assertEquals(newKey, second.get(10, TimeUnit.SECONDS));
+			assertNotEquals(oldKey, newKey);
+			assertEquals(2, store.findAllCount(Credit.class));
+		} finally {
+			pool.shutdownNow();
+		}
 	}
 }

@@ -6,6 +6,7 @@ const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, projectVersion, loginAs, 
   createLimitedAdmin } = require('./helpers');
 
 const VERSION = '/adminPage/remote/version';
+const RENEW = '/adminPage/login/renewCredit';
 const PASS = 'Limited1234';
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
@@ -99,4 +100,67 @@ test('api key of deleted account rejected', async () => {
 
   await expectKeyRejected(deletedKey);
   await expectKeyAccepted(keptKey);
+});
+
+/** key 放表單內容送 renewCredit，query 是另外接在網址上的查詢字串 */
+async function renew(key, query = '') {
+  const res = await postWithKey(RENEW + query, key);
+  expect(res.status).toBe(200);
+  return JSON.parse(res.text);
+}
+
+async function i18n() {
+  return (await (await root.get('/adminPage/i18n')).json()).obj;
+}
+
+test('api renew credit', async () => {
+  const invalid = (await i18n()).messages['loginStr.creditInvalid'];
+  expect(invalid).toBeTruthy();
+  // 只比較這兩欄：該拒絕的請求若意外成功，失敗訊息才不會印出 key
+  const expectRejected = ({ success, msg }) => expect({ success, msg }).toEqual({ success: false, msg: invalid });
+  const oldKey = await getKey(await createAccount('renew'));
+
+  // 方法不對或查詢字串帶 creditKey：不換新，原本的 key 照常有效。
+  // 查詢字串要放有效的 key：伺服器先取查詢字串的值，放假值的話沒有檢查也會被拒絕
+  const api = await request.newContext({ baseURL: BASE_URL });
+  try {
+    const res = await api.get(RENEW, { params: { creditKey: oldKey }, maxRedirects: 0 });
+    expectRejected(await res.json());
+  } finally {
+    await api.dispose();
+  }
+  for (const name of ['?creditKey=', '?a=1&%63reditKey=']) {
+    expectRejected(await renew(oldKey, name + oldKey));
+  }
+  expectRejected(await renew('e603-no-such-key'));
+  await expectKeyAccepted(oldKey);
+
+  // creditKey 只出現在 a 的值裡，要照常換新；檢查若拿到解碼後的查詢字串會誤判成參數名稱
+  const renewed = await renew(oldKey, '?a=1%26creditKey%3Dx');
+  expect(renewed.success).toBe(true);
+  expect(Object.keys(renewed.obj)).toEqual(['creditKey']);
+  const newKey = renewed.obj.creditKey;
+  expect(typeof newKey).toBe('string');
+  expect(newKey === oldKey).toBe(false);
+  await expectKeyAccepted(newKey);
+
+  // 寬限內舊 key 仍可用，再換一次拿到同一把
+  await expectKeyAccepted(oldKey);
+  expect((await renew(oldKey)).obj.creditKey === newKey).toBe(true);
+});
+
+test('english renew error has no cjk', async () => {
+  const setLang = async (lang) => {
+    expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
+  };
+  const original = (await i18n()).lang;
+  try {
+    await setLang('en_US');
+    const body = await renew('e603-no-such-key');
+    expect(body.success).toBe(false);
+    expect(body.msg).toBe('The credential is invalid or has expired');
+    expect(body.msg).not.toMatch(/[\u3400-\u9fff]/);
+  } finally {
+    await setLang(original);
+  }
 });
