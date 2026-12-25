@@ -62,13 +62,24 @@ async function loadConf(page) {
   return { conf, fileList, all: [conf, ...fileList.map(file => file.conf)].join('\n') };
 }
 
-// Kept outside the repository so the same files can be checked with a real `nginx -t -c <file> -p <dir>`.
+// Set E644_CONF_DIR to keep the generated files for a real `nginx -t -c <file> -p <dir>`.
+// Without it they go to a private temp dir that is removed at the end.
+const keptConfDir = process.env.E644_CONF_DIR;
+let confDir;
+
+test.beforeAll(() => {
+  confDir = keptConfDir || fs.mkdtempSync(path.join(os.tmpdir(), 'e644-import-server-guard-'));
+});
+
+test.afterAll(() => {
+  if (confDir && !keptConfDir) fs.rmSync(confDir, { recursive: true, force: true });
+});
+
 function saveConf(name, { conf, fileList }) {
-  const dir = process.env.E644_CONF_DIR || path.join(os.tmpdir(), 'e644-import-server-guard');
-  fs.mkdirSync(path.join(dir, 'conf.d'), { recursive: true });
-  fs.writeFileSync(path.join(dir, name), conf);
+  fs.mkdirSync(path.join(confDir, 'conf.d'), { recursive: true });
+  fs.writeFileSync(path.join(confDir, name), conf);
   for (const file of fileList) {
-    fs.writeFileSync(path.join(dir, 'conf.d', file.name), file.conf);
+    fs.writeFileSync(path.join(confDir, 'conf.d', file.name), file.conf);
   }
 }
 
