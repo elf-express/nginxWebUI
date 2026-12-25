@@ -450,6 +450,7 @@ it.each([[true, false], [false, true]])('ignores a late local role of %s after a
   const page = await showWritable()
   const old = await failThenReload(page)
   const current = await failThenReload(page)
+  expectNoWriteControls(page)
   const expectNewest = newest ? expectWritable : expectReadOnly
   current.node()
   current.local(newest)
