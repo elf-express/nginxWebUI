@@ -98,10 +98,20 @@ class AdminAutoKeyTimeTest {
 		assertEquals(before.get(0), account);
 	}
 
+	/**
+	 * The account gets a fixed id, not one from SqlHelper's SnowFlake: initTable inserts a probe row with an id
+	 * from JdbcTemplate's own SnowFlake(1, 1), which repeats SqlHelper's id when both fall in the same millisecond.
+	 * The id stays numeric because findById orders by CAST(id AS BIGINT) on PostgreSQL; snowflake ids have 18+ digits.
+	 */
 	@Test
 	void repeatedInitKeepsValue() throws Exception {
 		startup();
-		String id = db.sqlHelper.insertOrUpdate(account(MILLIS));
+		String id = "763";
+		db.execute("INSERT INTO admin(id,name,pass,auto_key,auth,api,type)"
+				+ " VALUES('" + id + "','bob','hash-1','key-1','0','0','0')");
+		Admin stored = db.sqlHelper.findById(id, Admin.class);
+		stored.setAutoKeyTime(MILLIS);
+		db.sqlHelper.updateAllColumnById(stored);
 		List<Map<String, Object>> before = rows();
 
 		for (int run = 1; run <= 2; run++) {
