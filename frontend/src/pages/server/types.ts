@@ -40,7 +40,7 @@ export interface ServerOptions {
   passwordList: NamedOption[]
 }
 
-export type ServerPageData = PageResult<ServerRow> & ServerOptions
+export type ServerPageData = PageResult<ServerRow> & ServerOptions & { superAdmin?: boolean }
 
 export const EMPTY_OPTIONS: ServerOptions = {
   upstreamList: [], upstreamTcpList: [], certList: [], passwordList: [],

@@ -4,9 +4,10 @@
  */
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, apiPost, loginAs, createLimitedAdmin, login } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const SECRET = 'e561-secret';
-const LIMITED = { name: 'e561-limited', pass: 'E561-limited-pass' };
+const LIMITED = { name: 'e561-limited', pass: fixturePass('e561-limited-pass') };
 const BASE = { mail_host: 'smtp.e561.local', mail_port: '2525', mail_from: 'e561@example.com', mail_user: 'e561-user', mail_ssl: 'false', mail_interval: '7' };
 
 let root;

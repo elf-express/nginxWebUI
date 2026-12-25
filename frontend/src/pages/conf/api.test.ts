@@ -53,6 +53,12 @@ it('fetchBakCompare rejects with backend msg', async () => {
   respond(undefined, false)
   await expect(api.fetchBakCompare('a')).rejects.toThrow('oldest')
 })
+it('restoreBak returns the skipped notice', async () => {
+  respond('skipped')
+  expect(await api.restoreBak('a')).toBe('skipped')
+  respond()
+  expect(await api.restoreBak('a')).toBeUndefined()
+})
 it('uses the conf and backup endpoints', async () => {
   respond({})
   await api.fetchPageData()

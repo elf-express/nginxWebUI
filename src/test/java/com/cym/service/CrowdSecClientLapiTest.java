@@ -20,11 +20,12 @@ import com.cym.utils.CrowdSecCredentials;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** CrowdSecClient 對假 LAPI：machine JWT 登入與快取、POST /v1/alerts、DELETE /v1/decisions、bouncer 金鑰讀名單、測試連線。 */
 class CrowdSecClientLapiTest {
 	private static final String MACHINE = "nginxwebui";
-	private static final String PASSWORD = "machine-pass-0123456789";
+	private static final String PASSWORD = TestEnv.fixturePass("crowdsec-machine");
 	private static final String KEY = "bouncer-key-0123456789";
 
 	@TempDir

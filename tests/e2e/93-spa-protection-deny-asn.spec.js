@@ -11,11 +11,12 @@ const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const PREFIX = 'e616-';
-const LIMITED = { name: 'e616-limited', pass: 'E616-limited-2026' };
-const API_ROOT = { name: 'e616-api-root', pass: 'E616-api-root-2026', type: '0' };
-const API_LIMITED = { name: 'e616-api-limited', pass: 'E616-api-limited-2026', type: '1' };
+const LIMITED = { name: 'e616-limited', pass: fixturePass('e616-limited-2026') };
+const API_ROOT = { name: 'e616-api-root', pass: fixturePass('e616-api-root-2026'), type: '0' };
+const API_LIMITED = { name: 'e616-api-limited', pass: fixturePass('e616-api-limited-2026'), type: '1' };
 
 let root, limited, limitedId;
 /** 開跑時的防護檔位；改過的 test 在 finally 改回 */

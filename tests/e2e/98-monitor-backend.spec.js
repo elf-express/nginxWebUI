@@ -5,11 +5,12 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin,
   adminIdByName } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 test.describe.configure({ mode: 'serial' });
 
-const LIMITED = { name: 'e739-limited', pass: 'E739-fixture-2026' };
+const LIMITED = { name: 'e739-limited', pass: fixturePass('e739-fixture-2026') };
 let root, limited, limitedId, messages;
 
 test.beforeAll(async () => {
@@ -149,7 +150,7 @@ test.describe('e739 shell and guards', () => {
   test('remote limited nginx guide is not forwarded', async () => {
     const stub = await startRemoteStub();
     const name = 'e739-remote-' + Date.now();
-    const pass = 'E739-remote-2026';
+    const pass = fixturePass('e739-remote-2026');
     let groupId, nodeId, adminId, api;
     try {
       expect((await post(root, 'remote/addGroupOver', { name, parentId: '' })).success).toBe(true);
@@ -299,7 +300,7 @@ test.describe('e739 legacy page', () => {
   test('forwarded legacy page carries the master role', async () => {
     const stub = await startRemoteStub();
     const name = 'e739-fwd-' + Date.now();
-    const pass = 'E739-forward-2026';
+    const pass = fixturePass('e739-forward-2026');
     let groupId, nodeId, adminId;
     const sessions = [];
     try {

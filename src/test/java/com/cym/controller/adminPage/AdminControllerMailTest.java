@@ -13,9 +13,11 @@ import com.cym.utils.JsonResult;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** E-561：SMTP 密碼遮罩，留空保留原值（空白視同留空） */
 class AdminControllerMailTest {
+	private static final String MAIL_PASS = TestEnv.fixturePass("mail");
 	AdminController controller;
 	SettingService settings;
 
@@ -33,12 +35,12 @@ class AdminControllerMailTest {
 
 	@Test
 	void getMailSettingHidesPassword() {
-		settings.set("mail_pass", "s3cr3t");
+		settings.set("mail_pass", MAIL_PASS);
 		settings.set("mail_host", "smtp.local");
 		JsonResult r = controller.getMailSetting();
 		Map<?, ?> obj = (Map<?, ?>) r.getObj();
 		assertFalse(obj.containsKey("mail_pass"));
-		assertFalse(JSONUtil.toJsonStr(r).contains("s3cr3t"));
+		assertFalse(JSONUtil.toJsonStr(r).contains(MAIL_PASS));
 		assertEquals(Boolean.TRUE, obj.get("mail_passSet"));
 		assertEquals("smtp.local", obj.get("mail_host"));
 	}
@@ -52,22 +54,23 @@ class AdminControllerMailTest {
 
 	@Test
 	void updateKeepsPasswordWhenBlank() {
-		settings.set("mail_pass", "s3cr3t");
+		settings.set("mail_pass", MAIL_PASS);
 		update("25", "");
-		assertEquals("s3cr3t", settings.get("mail_pass"));
+		assertEquals(MAIL_PASS, settings.get("mail_pass"));
 		assertEquals("25", settings.get("mail_port"));
 		update("587", "   ");
-		assertEquals("s3cr3t", settings.get("mail_pass"));
+		assertEquals(MAIL_PASS, settings.get("mail_pass"));
 		assertEquals("587", settings.get("mail_port"));
 		update("465", null);
-		assertEquals("s3cr3t", settings.get("mail_pass"));
+		assertEquals(MAIL_PASS, settings.get("mail_pass"));
 		assertEquals("465", settings.get("mail_port"));
 	}
 
 	@Test
 	void updateChangesPasswordWhenGiven() {
-		settings.set("mail_pass", "old");
-		update("25", "new-pass");
-		assertEquals("new-pass", settings.get("mail_pass"));
+		settings.set("mail_pass", TestEnv.fixturePass("mail-old"));
+		String changed = TestEnv.fixturePass("mail-new");
+		update("25", changed);
+		assertEquals(changed, settings.get("mail_pass"));
 	}
 }

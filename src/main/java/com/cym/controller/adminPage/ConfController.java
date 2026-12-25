@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -139,9 +140,9 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
 		try {
+			adminName = replaceOperator(adminName);
 			if (StrUtil.isEmpty(adminName)) {
-				Admin admin = getAdmin();
-				adminName = admin.getName();
+				return renderError(m.get("confStr.error3"));
 			}
 
 			confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
@@ -153,6 +154,34 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.error3"));
 		}
 
+	}
+
+	/**
+	 * 替換的操作人：以驗證過的帳號為準，請求自己填的名字只在沒有驗證身分時才採用。
+	 * 取不到回 null。
+	 */
+	private String replaceOperator(String adminName) {
+		Context ctx = Context.current();
+		if (ctx == null) {
+			// 排程或測試直接呼叫，沒有請求環境
+			return adminName;
+		}
+		Object session = ctx.session("admin");
+		if (session instanceof Admin sessionAdmin && StrUtil.isNotBlank(sessionAdmin.getName())) {
+			return sessionAdmin.getName();
+		}
+		String token = ctx.header("token");
+		if (StrUtil.isNotEmpty(token)) {
+			Admin byToken = adminService.getByToken(token);
+			if (byToken != null && StrUtil.isNotBlank(byToken.getName())) {
+				return byToken.getName();
+			}
+		}
+		if (StrUtil.isNotEmpty(adminName)) {
+			return adminName;
+		}
+		Admin byCredit = adminService.getByCreditKey(ctx.param("creditKey"));
+		return byCredit == null ? null : byCredit.getName();
 	}
 
 	public String getReplaceJson() {
