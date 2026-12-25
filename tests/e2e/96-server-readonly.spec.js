@@ -15,15 +15,15 @@ const { untraced } = require('./fixtures/untraced');
 const SERVER = '/adminPage/server';
 const CERT_DIR = path.join(TEST_DATA_DIR, 'cert');
 const MISSING = 'e746-missing-id';
-// 每個 worker 各用一組名稱：前一次沒清完也不會撞名
+const SHARED = 'e746-a.test';
+// 對照資料：名稱不同，但描述與 location 路徑都含 SHARED，用來證明清理不會誤刪
+const OTHER = 'e746-other.test';
 const SUFFIX = randomBytes(4).toString('hex');
-const LIMITED = `e746-limited-${SUFFIX}`;
-const SUPER = `e746-super-${SUFFIX}`;
 
 let root, limited, limitedToken, superToken, messages;
-const adminIds = [];
+let initialIds, shared, other;
+const sharedAccounts = [];
 const contexts = [];
-let stem, serverNames, files, existingIds, ownIds, certsBefore, cleanups;
 
 // ───────────── 共用準備 ─────────────
 
@@ -43,11 +43,158 @@ async function expectNotPermission(response) {
 
 const post = (api, url, form = {}) => apiPost(api, url, { form });
 
-/** 建立帳號並開啟 API 權限；type 為 '0' 超管、'1' 受限 */
-async function createAccount(name, type, parentId) {
+/** 錯誤訊息只留第一行：API 錯誤後面的紀錄會帶 cookie 與 token */
+const firstLine = error => String(error?.message ?? error).split('\n')[0];
+
+/**
+ * 先執行 body，不論成敗都依序做完 steps（[名稱, 函式]，body 執行中可以再加）；
+ * 全部做完才丟出最先發生的錯誤，清理的錯誤不會蓋掉測試本身的錯誤。
+ */
+async function runWithCleanup(body, steps) {
+  const errors = [];
+  const results = [];
+  try {
+    await body();
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const [name, step] of steps) {
+    try {
+      await step();
+      results.push({ name, ok: true });
+    } catch (error) {
+      errors.push(error);
+      results.push({ name, ok: false, error: firstLine(error) });
+    }
+  }
+  await test.info().attach('e746-cleanup.json', { body: JSON.stringify(results, null, 2), contentType: 'application/json' });
+  if (errors.length) throw errors[0];
+}
+
+const pageData = async (api, keywords, curr = 1) => ok(await api.get(`${SERVER}/pageData`, { params: { curr, limit: 100, keywords } }));
+
+/** root 逐頁讀到 count 筆為止 */
+async function listServers(keywords) {
+  const rows = [];
+  for (let curr = 1; ; curr++) {
+    const { records, count } = await pageData(root, keywords, curr);
+    rows.push(...records);
+    if (rows.length >= count) return rows;
+    expect(records.length, `第 ${curr} 頁沒有資料，但總數是 ${count}`).toBeGreaterThan(0);
+  }
+}
+
+/** 寫入之前先呼叫；之後只認名稱完全相同、又不是原本就有的 server，清理也只刪記下的 id */
+async function ownServers(name) {
+  const sameName = async () => (await listServers(name)).filter(row => row.serverName === name);
+  const existing = new Set((await sameName()).map(row => row.id));
+  const created = async () => (await sameName()).filter(row => !existing.has(row.id));
+  const ids = new Set();
+  const refresh = async () => {
+    for (const { id } of await created()) ids.add(id);
+  };
+  const cleanup = async () => {
+    const errors = [];
+    const attempt = async step => {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    await attempt(refresh);
+    for (const id of ids) await attempt(async () => ok(await post(root, `${SERVER}/del`, { id })));
+    const left = (await created()).map(row => row.id);
+    expect(left, `${name} 殘留的 id：${left.join(', ')}；清理時的錯誤：${errors.map(firstLine).join('；')}`).toEqual([]);
+    if (errors.length) throw errors[0];
+  };
+  return { ids, created, refresh, cleanup };
+}
+
+const detail = async id => ok(await root.get(`${SERVER}/detail`, { params: { id } }));
+
+function serverForm(name, { listen = '18961', params = [], location, ...fields } = {}) {
+  return {
+    serverJson: JSON.stringify({ proxyType: 0, serverName: name, listen, enable: true, def: 0, ...fields }),
+    serverParamJson: JSON.stringify(params),
+    locationJson: JSON.stringify([{ path: '/', enable: 1, type: 0, value: 'http://127.0.0.1:1', ...location }]),
+  };
+}
+
+/** root 建一筆啟用的 server 與一個啟用的 location，兩層都有描述，再依 id 讀回核對 */
+async function createServer(own, name, { locationDescr = `${name} location`, ...fields } = {}) {
+  const descr = fields.descr ?? `${name} server`;
+  const before = new Set(own.ids);
+  await ok(await post(root, `${SERVER}/addOver`, serverForm(name, { ...fields, descr })));
+  await own.refresh();
+  const added = [...own.ids].filter(id => !before.has(id));
+  expect(added, `${name} 應該恰好多一筆`).toHaveLength(1);
+  const [id] = added;
+  // 存檔會重建 location，描述要在存完之後另外設
+  const { locationList } = await detail(id);
+  expect(locationList).toHaveLength(1);
+  const locationId = locationList[0].id;
+  await ok(await post(root, `${SERVER}/setLocationDescr`, { id: locationId, descr: locationDescr }));
+
+  const row = await rowById(id, name);
+  expect(row).toMatchObject({ serverName: name, descr, enable: true });
+  expect(row.locations.map(location => ({ id: location.id, descr: location.descr }))).toEqual([{ id: locationId, descr: locationDescr }]);
+  return { id, name, locationId, row };
+}
+
+const rowById = async (id, keywords) => (await listServers(keywords)).find(row => row.id === id);
+
+/** 一個案例的準備與清理：後建的先清 */
+function workspace() {
+  const stem = `e746-${randomBytes(4).toString('hex')}`;
+  const steps = [];
+  const cleanup = (name, step) => steps.unshift([name, step]);
+  const own = async label => {
+    const name = `${stem}-${label}.test`;
+    const servers = await ownServers(name);
+    cleanup(`server ${name}`, servers.cleanup);
+    return { name, ...servers };
+  };
+  return {
+    stem,
+    steps,
+    cleanup,
+    own,
+    async server(label, fields) {
+      const servers = await own(label);
+      return createServer(servers, servers.name, fields);
+    },
+    file(file) {
+      cleanup(`file ${path.basename(file)}`, () => fs.rmSync(file, { recursive: true, force: true }));
+      return file;
+    },
+    conf(name) {
+      const file = this.file(path.join(TEST_DATA_DIR, `${stem}.conf`));
+      fs.writeFileSync(file, `server {\n  listen 18962;\n  server_name ${name};\n  location / {\n    proxy_pass http://127.0.0.1:1;\n  }\n}\n`);
+      return file;
+    },
+    dir() {
+      return this.file(fs.mkdtempSync(path.join(TEST_DATA_DIR, `${stem}-`)));
+    },
+    account(label, type, parentId) {
+      return createAccount(`${stem}-${label}`, type, { parentId, created: id => cleanup(`account ${label}`, () => deleteAccount(id)) });
+    },
+  };
+}
+
+/** 案例主體與它的清理 */
+async function inWorkspace(body) {
+  const work = workspace();
+  await runWithCleanup(() => body(work), work.steps);
+}
+
+const deleteAccount = async id => ok(await post(root, '/adminPage/admin/del', { id }));
+
+/** 建立帳號並開啟 API 權限；type 為 '0' 超管、'1' 受限。一有 id 就交給 created 記下，後面失敗也清得到 */
+async function createAccount(name, type, { parentId, created }) {
   const pass = randomBytes(16).toString('hex');
   const id = await createLimitedAdmin(root, { name, pass });
-  adminIds.push(id);
+  created(id);
   await ok(await post(root, '/adminPage/admin/addOver', {
     id, name, api: 'true', type, ...(parentId ? { parentId } : {}),
   }));
@@ -73,219 +220,166 @@ async function tokenOf({ name, pass }) {
   }
 }
 
-/** 做完每一步清理，某一步失敗不影響後面的；最後才報第一個錯誤。測試本身的錯誤由 Playwright 先報，不會被蓋掉 */
-async function runAll(steps) {
-  const errors = [];
-  for (const step of steps) {
-    try {
-      await step();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (errors.length) throw errors[0];
-}
-
-/** 本案例會用到的 server 名稱；afterEach 只刪本案例新增的 id */
-function serverName(label) {
-  const name = `${stem}-${label}.test`;
-  serverNames.push(name);
-  return name;
-}
-
-const pageData = async (api, keywords) => ok(await api.get(`${SERVER}/pageData`, { params: { curr: 1, limit: 100, keywords } }));
-// 搜尋是模糊比對，一律再比完整名稱
-const rowsOf = async name => (await pageData(root, name)).records.filter(row => row.serverName === name);
-const detail = async id => ok(await root.get(`${SERVER}/detail`, { params: { id } }));
-
-function serverForm(name, { listen = '18961', params = [], locations = [], ...fields } = {}) {
-  return {
-    serverJson: JSON.stringify({ proxyType: 0, serverName: name, listen, enable: true, def: 0, ...fields }),
-    serverParamJson: JSON.stringify(params),
-    locationJson: JSON.stringify(locations.map(location => ({ enable: 1, type: 0, value: 'http://127.0.0.1:1', ...location }))),
-  };
-}
-
-/** 以超管建立 server，回傳 id 與各 path 的 location id（存檔會重建 location，所以存完再讀） */
-async function createServer(label, options) {
-  const name = serverName(label);
-  await ok(await post(root, `${SERVER}/addOver`, serverForm(name, options)));
-  const rows = await rowsOf(name);
-  rows.filter(({ id }) => !existingIds.has(id)).forEach(({ id }) => ownIds.add(id));
-  expect(rows).toHaveLength(1);
-  const { locationList } = await detail(rows[0].id);
-  return { id: rows[0].id, name, locations: Object.fromEntries(locationList.map(({ path: p, id }) => [p, id])) };
-}
-
 const paramsOf = async query => ok(await superToken.post('/api/param/getList', { form: query }));
 const certFiles = () => (fs.existsSync(CERT_DIR) ? fs.readdirSync(CERT_DIR).sort() : []);
-
-function writeConf(name) {
-  const file = path.join(TEST_DATA_DIR, `${stem}.conf`);
-  files.push(file);
-  fs.writeFileSync(file, `server {\n  listen 18962;\n  server_name ${name};\n  location / {\n    proxy_pass http://127.0.0.1:1;\n  }\n}\n`);
-  return file;
-}
-
-function makeDir() {
-  const dir = fs.mkdtempSync(path.join(TEST_DATA_DIR, `${stem}-`));
-  files.push(dir);
-  return dir;
-}
+const idSet = rows => rows.map(row => row.id).sort();
 
 test.beforeAll(async () => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
+  contexts.push(root);
   messages = (await ok(await root.get('/adminPage/i18n'))).messages;
-  const limitedAccount = await createAccount(LIMITED, '1');
-  const superAccount = await createAccount(SUPER, '0');
+  initialIds = idSet(await listServers(''));
+
+  shared = { own: await ownServers(SHARED) };
+  Object.assign(shared, await createServer(shared.own, SHARED));
+  other = { own: await ownServers(OTHER) };
+  Object.assign(other, await createServer(other.own, OTHER, {
+    descr: `mentions ${SHARED}`, locationDescr: `mentions ${SHARED} too`, location: { path: `/${SHARED}/` },
+  }));
+
+  const created = id => sharedAccounts.push(id);
+  const limitedAccount = await createAccount(`e746-limited-${SUFFIX}`, '1', { created });
+  const superAccount = await createAccount(`e746-super-${SUFFIX}`, '0', { created });
   limited = await sessionOf(limitedAccount);
   limitedToken = await tokenOf(limitedAccount);
   superToken = await tokenOf(superAccount);
 });
 
 test.afterAll(async () => {
-  await runAll([
-    ...adminIds.map(id => async () => ok(await post(root, '/adminPage/admin/del', { id }))),
-    ...contexts.map(api => () => api.dispose()),
-    () => root?.dispose(),
-  ]);
-});
-
-test.beforeEach(async () => {
-  stem = `e746-${randomBytes(4).toString('hex')}`;
-  serverNames = [];
-  files = [];
-  cleanups = [];
-  ownIds = new Set();
-  existingIds = new Set((await pageData(root, stem)).records.map(({ id }) => id));
-  certsBefore = certFiles();
-});
-
-test.afterEach(async () => {
-  await runAll([
-    ...cleanups,
-    // 匯入或中途失敗時還沒記到 id：依完整名稱補查，扣掉本案例開始前就有的
-    ...serverNames.map(name => async () => {
-      for (const { id } of await rowsOf(name)) if (!existingIds.has(id)) ownIds.add(id);
-    }),
-    async () => runAll([...ownIds].map(id => async () => ok(await post(root, `${SERVER}/del`, { id })))),
-    ...files.map(file => () => fs.rmSync(file, { recursive: true, force: true })),
-    ...certFiles().filter(name => name.startsWith(stem) && !certsBefore.includes(name))
-      .map(name => () => fs.rmSync(path.join(CERT_DIR, name), { force: true })),
-  ]);
+  try {
+    await runWithCleanup(async () => {}, [
+      [`① 清 ${SHARED}`, async () => shared?.own.cleanup()],
+      [`② ${OTHER} 沒有被動到`, async () => {
+        if (other?.row) expect(await rowById(other.id, OTHER)).toEqual(other.row);
+      }],
+      [`③ 清 ${OTHER}`, async () => other?.own.cleanup()],
+      ['④ 刪共用帳號', () => runWithCleanup(async () => {}, sharedAccounts.map(id => [`account ${id}`, () => deleteAccount(id)]))],
+      ['⑤ server 的 id 與開始前相同', async () => {
+        if (initialIds) expect(idSet(await listServers(''))).toEqual(initialIds);
+      }],
+    ]);
+  } finally {
+    await Promise.all(contexts.map(api => api.dispose()));
+  }
 });
 
 // ───────────── 寫入與檔案樹限超管 ─────────────
 
-test('restricted session cannot write reverse proxy endpoints', async () => {
-  // 另一個 server 讓 setOrder 有交換對象：沒擋住的話順序會變
-  const target = await createServer('target', { locations: [{ path: '/' }] });
-  await createServer('other');
-  const before = await detail(target.id);
-  const newName = serverName('new');
-  const importedName = serverName('imported');
+test('restricted session cannot write reverse proxy endpoints', () => inWorkspace(async work => {
+  // 後面那一筆讓 setOrder 有交換對象：沒擋住的話順序會變
+  const target = await work.server('target');
+  await work.server('neighbor');
+  const created = await work.own('new');
+  const imported = await work.own('imported');
+  const before = await listServers('');
 
-  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(newName)));
+  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(created.name)));
   await expectNotPermission(await post(limited, `${SERVER}/setEnable`, { id: target.id, enable: 'false' }));
-  await expectNotPermission(await post(limited, `${SERVER}/importServer`, { nginxPath: writeConf(importedName) }));
+  await expectNotPermission(await post(limited, `${SERVER}/importServer`, { nginxPath: work.conf(imported.name) }));
   await expectNotPermission(await post(limited, `${SERVER}/editDescr`, { id: target.id, descr: 'changed' }));
   await expectNotPermission(await post(limited, `${SERVER}/setOrder`, { id: target.id, count: '1' }));
-  await expectNotPermission(await post(limited, `${SERVER}/setLocationDescr`, { id: target.locations['/'], descr: 'changed' }));
+  await expectNotPermission(await post(limited, `${SERVER}/setLocationDescr`, { id: target.locationId, descr: 'changed' }));
   await expectNotPermission(await post(limited, `${SERVER}/del`, { id: target.id }));
 
-  expect(await detail(target.id)).toEqual(before);
-  expect(await rowsOf(newName)).toEqual([]);
-  expect(await rowsOf(importedName)).toEqual([]);
-});
+  // 筆數、列的順序，以及每一列的 enable、descr、location 的 id 與 descr 都沒變
+  expect(await listServers('')).toEqual(before);
+  expect(await rowById(target.id, target.name)).toEqual(target.row);
+  expect(await created.created()).toEqual([]);
+  expect(await imported.created()).toEqual([]);
+}));
 
-test('restricted token cannot write server api', async () => {
-  const target = await createServer('target', { locations: [{ path: '/' }] });
-  const before = await detail(target.id);
-  const newName = serverName('new');
+test('restricted token cannot write server api', () => inWorkspace(async work => {
+  const target = await work.server('target');
+  const created = await work.own('new');
+  const before = await listServers('');
 
-  await expectNotPermission(await limitedToken.post('/api/server/insertOrUpdate', { form: { serverName: newName, listen: '18963' } }));
+  await expectNotPermission(await limitedToken.post('/api/server/insertOrUpdate', { form: { serverName: created.name, listen: '18963' } }));
   await expectNotPermission(await limitedToken.post('/api/server/insertOrUpdateLocation', {
     form: { serverId: target.id, path: '/new', type: '0', value: 'http://127.0.0.1:1' },
   }));
-  await expectNotPermission(await limitedToken.post('/api/server/deleteLocation', { form: { id: target.locations['/'] } }));
+  await expectNotPermission(await limitedToken.post('/api/server/deleteLocation', { form: { id: target.locationId } }));
   await expectNotPermission(await limitedToken.post('/api/server/delete', { form: { id: target.id } }));
 
-  expect(await detail(target.id)).toEqual(before);
-  expect(await rowsOf(newName)).toEqual([]);
+  expect(await listServers('')).toEqual(before);
+  expect(await created.created()).toEqual([]);
   // 查詢端點照常
   const page = await ok(await limitedToken.post('/api/server/getPage', { form: { keywords: target.name } }));
   expect(page.records.map(row => row.id)).toEqual([target.id]);
   const locations = await ok(await limitedToken.post('/api/server/getLocationByServerId', { form: { serverId: target.id } }));
-  expect(locations.map(location => location.id)).toEqual([target.locations['/']]);
-});
+  expect(locations.map(location => location.id)).toEqual([target.locationId]);
+}));
 
-test('restricted upload token cannot be installed', async () => {
-  const name = serverName('cert');
+test('restricted upload token cannot be installed', () => inWorkspace(async work => {
+  const created = await work.own('cert');
   const before = certFiles();
+  work.cleanup('installed cert files', () => {
+    for (const name of certFiles()) {
+      if (name.startsWith(work.stem) && !before.includes(name)) fs.rmSync(path.join(CERT_DIR, name), { force: true });
+    }
+  });
   const uploaded = [];
   for (const [ext, content] of [['pem', PEM_CERT], ['key', PEM_KEY]]) {
     // 傳的是私鑰，不讓內容進 trace
     const response = await untraced(limited, '/adminPage/main/upload', {
-      method: 'POST', file: { name: `${stem}.${ext}`, mimeType: 'application/octet-stream', buffer: Buffer.from(content) },
+      method: 'POST', file: { name: `${work.stem}.${ext}`, mimeType: 'application/octet-stream', buffer: Buffer.from(content) },
     });
     const ticket = await ok(response);
-    expect(ticket.endsWith(`/${stem}.${ext}`)).toBe(true);
-    files.push(ticket);
-    uploaded.push(ticket);
+    expect(ticket.endsWith(`/${work.stem}.${ext}`)).toBe(true);
+    uploaded.push(work.file(ticket));
   }
   const [pem, key] = uploaded;
 
-  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(name, { ssl: 1, pem, key })));
+  await expectNotPermission(await post(limited, `${SERVER}/addOver`, serverForm(created.name, { ssl: 1, pem, key })));
 
   expect(certFiles()).toEqual(before);
-  expect(await rowsOf(name)).toEqual([]);
-});
+  expect(await created.created()).toEqual([]);
+}));
 
-test('restricted account cannot use the host file tree', async () => {
-  const dir = makeDir();
+test('restricted account cannot use the host file tree', () => inWorkspace(async work => {
+  const dir = work.dir();
 
   await expectNotPermission(await post(limited, '/adminPage/root/getList', { id: '/' }));
   await expectNotPermission(await post(limited, '/adminPage/root/mkdir', { dir: `${dir}/`, name: 'e746' }));
 
   expect(fs.readdirSync(dir)).toEqual([]);
-});
+}));
 
-test('promoted account can write after re-login', async () => {
-  const name = serverName('promoted');
-  const account = await createAccount(`e746-promoted-${stem.slice(5)}`, '1');
-  await expectNotPermission(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(name)));
-  expect(await rowsOf(name)).toEqual([]);
+test('promoted account can write after re-login', () => inWorkspace(async work => {
+  const servers = await work.own('promoted');
+  const account = await work.account('promoted', '1');
+  await expectNotPermission(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(servers.name)));
+  expect(await servers.created()).toEqual([]);
 
   await ok(await post(root, '/adminPage/admin/addOver', { id: account.id, name: account.name, api: 'true', type: '0' }));
-  await ok(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(name)));
+  await ok(await post(await sessionOf(account), `${SERVER}/addOver`, serverForm(servers.name)));
 
-  expect(await rowsOf(name)).toHaveLength(1);
-});
+  expect(await servers.created()).toHaveLength(1);
+}));
 
-test('super admin still writes and lists', async () => {
-  const first = await createServer('first', { locations: [{ path: '/' }] });
-  const second = await createServer('second');
+test('super admin still writes and lists', () => inWorkspace(async work => {
+  const first = await work.server('first');
+  const second = await work.server('second');
   const seq = async ({ id }) => (await detail(id)).server.seq;
   const [firstSeq, secondSeq] = [await seq(first), await seq(second)];
 
   await ok(await post(root, `${SERVER}/setEnable`, { id: first.id, enable: 'false' }));
   await ok(await post(root, `${SERVER}/editDescr`, { id: first.id, descr: 'server text' }));
-  await ok(await post(root, `${SERVER}/setLocationDescr`, { id: first.locations['/'], descr: 'location text' }));
+  await ok(await post(root, `${SERVER}/setLocationDescr`, { id: first.locationId, descr: 'location text' }));
   await ok(await post(root, `${SERVER}/setOrder`, { id: first.id, count: '1' }));
   const saved = await detail(first.id);
   expect(saved.server).toMatchObject({ enable: false, descr: 'server text' });
   expect(saved.locationList[0].descr).toBe('location text');
   expect([await seq(first), await seq(second)]).toEqual([secondSeq, firstSeq]);
 
-  const importedName = serverName('imported');
-  await ok(await post(root, `${SERVER}/importServer`, { nginxPath: writeConf(importedName) }));
-  expect(await rowsOf(importedName)).toHaveLength(1);
+  const imported = await work.own('imported');
+  await ok(await post(root, `${SERVER}/importServer`, { nginxPath: work.conf(imported.name) }));
+  expect(await imported.created()).toHaveLength(1);
   await ok(await post(root, `${SERVER}/del`, { id: second.id }));
-  expect(await rowsOf(second.name)).toEqual([]);
+  expect(await rowById(second.id, second.name)).toBeUndefined();
 
-  const apiName = serverName('api');
-  const created = await ok(await superToken.post('/api/server/insertOrUpdate', { form: { serverName: apiName, listen: '18963' } }));
+  const api = await work.own('api');
+  const created = await ok(await superToken.post('/api/server/insertOrUpdate', { form: { serverName: api.name, listen: '18963' } }));
   const location = await ok(await superToken.post('/api/server/insertOrUpdateLocation', {
     form: { serverId: created.id, path: '/', type: '0', value: 'http://127.0.0.1:1' },
   }));
@@ -293,13 +387,13 @@ test('super admin still writes and lists', async () => {
   await ok(await superToken.post('/api/server/deleteLocation', { form: { id: location.id } }));
   expect((await detail(created.id)).locationList).toEqual([]);
   await ok(await superToken.post('/api/server/delete', { form: { id: created.id } }));
-  expect(await rowsOf(apiName)).toEqual([]);
+  expect(await api.created()).toEqual([]);
 
-  const dir = makeDir();
+  const dir = work.dir();
   await ok(await post(root, '/adminPage/root/mkdir', { dir: `${dir}/`, name: 'e746' }));
   const nodes = await (await post(root, '/adminPage/root/getList', { id: dir })).json();
   expect(nodes.map(node => node.name)).toEqual(['e746']);
-});
+}));
 
 // ───────────── superAdmin 旗標與檔案樹 ─────────────
 
@@ -312,47 +406,63 @@ function listenOn(port = 0) {
 }
 const closeServer = server => new Promise(resolve => server.close(resolve));
 
-test('restricted account can still view', async () => {
+test('restricted account can still view', () => inWorkspace(async work => {
   const listener = await listenOn();
-  try {
-    const used = String(listener.address().port);
-    const target = await createServer('view', { listen: used, locations: [{ path: '/view' }] });
-    await ok(await post(root, `${SERVER}/editDescr`, { id: target.id, descr: 'server text' }));
-    await ok(await post(root, `${SERVER}/setLocationDescr`, { id: target.locations['/view'], descr: 'location text' }));
+  work.cleanup('listener', () => (listener.listening ? closeServer(listener) : undefined));
+  const used = String(listener.address().port);
+  const target = await work.server('view', {
+    listen: used, descr: 'server text', locationDescr: 'location text', location: { path: '/view' },
+  });
 
-    const mine = await pageData(limited, target.name);
-    const theirs = await pageData(root, target.name);
-    expect(mine.superAdmin).toBe(false);
-    expect(theirs.superAdmin).toBe(true);
-    expect(mine.records.map(row => row.id)).toEqual([target.id]);
-    expect(mine.records).toEqual(theirs.records);
+  const mine = await pageData(limited, target.name);
+  const theirs = await pageData(root, target.name);
+  expect(mine.superAdmin).toBe(false);
+  expect(theirs.superAdmin).toBe(true);
+  expect(mine.records).toEqual([target.row]);
+  expect(mine.records).toEqual(theirs.records);
 
-    expect(await ok(await limited.get(`${SERVER}/detail`, { params: { id: target.id } }))).toEqual(await detail(target.id));
-    expect(await ok(await post(limited, `${SERVER}/getDescr`, { id: target.id }))).toBe('server text');
-    expect(await ok(await post(limited, `${SERVER}/getLocationDescr`, { id: target.locations['/view'] }))).toBe('location text');
-    const conf = await ok(await post(limited, '/adminPage/main/preview', { id: target.id, type: 'server' }));
-    expect(conf).toContain(`server_name ${target.name}`);
-    expect(conf).toContain('location /view');
+  expect(await ok(await limited.get(`${SERVER}/detail`, { params: { id: target.id } }))).toEqual(await detail(target.id));
+  expect(await ok(await post(limited, `${SERVER}/getDescr`, { id: target.id }))).toBe('server text');
+  expect(await ok(await post(limited, `${SERVER}/getLocationDescr`, { id: target.locationId }))).toBe('location text');
+  const conf = await ok(await post(limited, '/adminPage/main/preview', { id: target.id, type: 'server' }));
+  expect(conf).toContain(`server_name ${target.name}`);
+  expect(conf).toContain('location /view');
 
-    // 占用：回報這個埠；沒占用：不再列出。testPort 檢查全部啟用的 server，所以與超管的結果相比
-    const testPort = async api => (await post(api, `${SERVER}/testPort`)).json();
-    const busy = await testPort(limited);
-    expect(busy.success).toBe(false);
-    expect(busy.msg).toContain(messages['serverStr.portUserdList']);
-    expect(busy.msg).toContain(used);
-    expect(busy).toEqual(await testPort(root));
-    await closeServer(listener);
-    const free = await testPort(limited);
-    expect(free.msg ?? '').not.toContain(used);
-    expect(free.msg ?? '').not.toContain(messages['loginStr.notPermission']);
-    expect(free).toEqual(await testPort(root));
-  } finally {
-    if (listener.listening) await closeServer(listener);
+  // 占用：回報這個埠；沒占用：不再列出。testPort 檢查全部啟用的 server，所以與超管的結果相比
+  const testPort = async api => (await post(api, `${SERVER}/testPort`)).json();
+  const busy = await testPort(limited);
+  expect(busy.success).toBe(false);
+  expect(busy.msg).toContain(messages['serverStr.portUserdList']);
+  expect(busy.msg).toContain(used);
+  expect(busy).toEqual(await testPort(root));
+  await closeServer(listener);
+  const free = await testPort(limited);
+  expect(free.msg ?? '').not.toContain(used);
+  expect(free.msg ?? '').not.toContain(messages['loginStr.notPermission']);
+  expect(free).toEqual(await testPort(root));
+}));
+
+test('page data flag follows the local account', async () => {
+  // limit 存在 session 裡，兩個帳號原本不同；兩邊都明帶 curr、limit、keywords 才能比內容
+  const mine = await pageData(limited, 'e746-');
+  const theirs = await pageData(root, 'e746-');
+  const keys = ['records', 'count', 'curr', 'limit', 'upstreamList', 'upstreamTcpList', 'certList', 'passwordList', 'superAdmin'];
+  for (const data of [mine, theirs]) {
+    expect(data.curr).toBe(1);
+    expect(data.limit).toBe(100);
+    expect(Object.keys(data).sort()).toEqual([...keys].sort());
   }
+  expect(theirs.records.map(row => row.id)).toEqual(expect.arrayContaining([shared.id, other.id]));
+
+  const { superAdmin: mineFlag, ...mineRest } = mine;
+  const { superAdmin: theirFlag, ...theirRest } = theirs;
+  expect(mineRest).toEqual(theirRest);
+  expect(theirFlag).toBe(true);
+  expect(mineFlag).toBe(false);
 });
 
-test('root getList returns an empty array for non directories', async () => {
-  const dir = makeDir();
+test('root getList returns an empty array for non directories', () => inWorkspace(async work => {
+  const dir = work.dir();
   fs.mkdirSync(path.join(dir, 'z-dir'));
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
   const getList = async id => {
@@ -367,31 +477,32 @@ test('root getList returns an empty array for non directories', async () => {
     { id: `${path.join(dir, 'z-dir')}/`, name: 'z-dir', isParent: 'true' },
     { id: path.join(dir, 'a.txt'), name: 'a.txt', isParent: 'false' },
   ]);
-});
+}));
 
-test('remote page data flag is the role of the node account', async () => {
+test('remote page data flag is the role of the node account', () => inWorkspace(async work => {
   const remoteRows = async () => (await (await root.get('/adminPage/remote/allTable')).json()).data;
   const isSelf = row => row.ip === '127.0.0.1' && Number(row.port) === TEST_PORT;
   // 同一個 IP、port 只能登記一次；已經有就不是這裡建的，不去動它
   expect((await remoteRows()).some(isSelf), '127.0.0.1 已被登記成節點').toBe(false);
-  const name = serverName('remote');
+  const { stem } = work;
+  const servers = await work.own('remote');
   // 以本服務自己當節點，用超管帳號登記（同 45-remote-group-isolation 的 addNode）
   await ok(await post(root, '/adminPage/remote/addGroupOver', { name: `${stem}-group`, parentId: '' }));
   const groupId = (await remoteRows()).find(row => row.type === 1 && row.descr === `${stem}-group`).id;
-  cleanups.unshift(async () => ok(await post(root, '/adminPage/remote/delGroup', { id: groupId })));
+  work.cleanup('remote group', async () => ok(await post(root, '/adminPage/remote/delGroup', { id: groupId })));
   await root.get('/adminPage/login/getRemoteCode');
   await ok(await post(root, '/adminPage/remote/addOver', {
     protocol: 'http', ip: '127.0.0.1', port: String(TEST_PORT), descr: `${stem}-node`, parentId: groupId,
     name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
   }));
   const nodeId = (await remoteRows()).find(row => row.descr === `${stem}-node`).id;
-  cleanups.unshift(async () => ok(await post(root, '/adminPage/remote/del', { id: nodeId })));
-  const viewer = await sessionOf(await createAccount(`e746-remote-${stem.slice(5)}`, '1', groupId));
+  work.cleanup('remote node', async () => ok(await post(root, '/adminPage/remote/del', { id: nodeId })));
+  const viewer = await sessionOf(await work.account('remote', '1', groupId));
 
   await ok(await post(viewer, '/adminPage/remote/change', { id: nodeId }));
   expect(await ok(await post(viewer, '/adminPage/login/getLocalType'))).toBe(`${stem}-node`);
 
-  const node = (await pageData(viewer, name)).superAdmin;
+  const node = (await pageData(viewer, servers.name)).superAdmin;
   const local = (await ok(await viewer.get('/adminPage/export/pageData'))).superAdmin;
   // 交給 E-631：畫面要兩個旗標都是 true 才可寫
   await test.info().attach('e746-remote-flags.json', {
@@ -401,50 +512,58 @@ test('remote page data flag is the role of the node account', async () => {
   expect(node).toBe(true);
   expect(local).toBe(false);
 
-  await expectNotPermission(await post(viewer, `${SERVER}/addOver`, serverForm(name)));
-  expect(await rowsOf(name)).toEqual([]);
-});
+  await expectNotPermission(await post(viewer, `${SERVER}/addOver`, serverForm(servers.name)));
+  expect(await servers.created()).toEqual([]);
+}));
 
 // ───────────── 刪除連同參數 ─────────────
 
-test('deleting a server removes its params', async () => {
+test('deleting a server removes its params', () => inWorkspace(async work => {
   const param = value => ({ name: 'proxy_read_timeout', value });
-  const options = {
-    params: [param('60s')],
-    locations: ['/a', '/b'].map(p => ({ path: p, locationParamJson: JSON.stringify([param('61s')]) })),
-  };
-  const target = await createServer('target', options);
-  const other = await createServer('other', options);
-  const counts = async ({ id, locations }) => [
+  const options = { params: [param('60s')], location: { locationParamJson: JSON.stringify([param('61s')]) } };
+  // s1（L1）用 server/del 刪；s3（L3）先刪 location，再用 /api/server/delete 刪；s2（L2）與 upstream 全程不動
+  const s1 = await work.server('s1', options);
+  const s2 = await work.server('s2', options);
+  const s3 = await work.server('s3', options);
+  const { id: upstreamId } = await ok(await superToken.post('/api/upstream/insertOrUpdate', {
+    form: { name: `${work.stem}-upstream`, proxyType: '0' },
+  }));
+  work.cleanup('upstream', async () => ok(await superToken.post('/api/upstream/delete', { form: { id: upstreamId } })));
+  const upstreamParam = await ok(await superToken.post('/api/param/insertOrUpdate', { form: { upstreamId, ...param('62s') } }));
+  work.cleanup('upstream param', async () => ok(await superToken.post('/api/param/del', { form: { id: upstreamParam.id } })));
+  const counts = async ({ id, locationId }) => [
     (await paramsOf({ serverId: id })).length,
-    (await paramsOf({ locationId: locations['/a'] })).length,
-    (await paramsOf({ locationId: locations['/b'] })).length,
+    (await paramsOf({ locationId })).length,
   ];
-  expect(await counts(target)).toEqual([1, 1, 1]);
-  expect(await counts(other)).toEqual([1, 1, 1]);
-
-  await ok(await superToken.post('/api/server/deleteLocation', { form: { id: target.locations['/a'] } }));
-  expect(await counts(target)).toEqual([1, 0, 1]);
+  const untouched = async () => {
+    expect(await counts(s2)).toEqual([1, 1]);
+    expect(await paramsOf({ upstreamId })).toHaveLength(1);
+  };
+  expect(await counts(s1)).toEqual([1, 1]);
+  expect(await counts(s3)).toEqual([1, 1]);
+  await untouched();
 
   // 空片段不影響別人的參數
-  await ok(await post(root, `${SERVER}/del`, { id: `,${target.id}` }));
-  expect(await counts(target)).toEqual([0, 0, 0]);
-  expect(await counts(other)).toEqual([1, 1, 1]);
+  await ok(await post(root, `${SERVER}/del`, { id: `,${s1.id}` }));
+  expect(await counts(s1)).toEqual([0, 0]);
+  expect(await counts(s3)).toEqual([1, 1]);
+  await untouched();
 
-  await ok(await superToken.post('/api/server/delete', { form: { id: other.id } }));
-  expect(await counts(other)).toEqual([0, 0, 0]);
-});
+  await ok(await superToken.post('/api/server/deleteLocation', { form: { id: s3.locationId } }));
+  expect(await counts(s3)).toEqual([1, 0]);
+  await untouched();
+
+  await ok(await superToken.post('/api/server/delete', { form: { id: s3.id } }));
+  expect(await counts(s3)).toEqual([0, 0]);
+  await untouched();
+}));
 
 // ───────────── 不存在的 id ─────────────
 
-test('missing ids return not exist', async () => {
+test('missing ids return not exist', () => inWorkspace(async work => {
   // 表裡要有資料，setOrder 才會走到比較順序那段
-  const target = await createServer('target', { locations: [{ path: '/' }] });
-  const snapshot = async () => {
-    const { count, records } = await pageData(root, '');
-    return { count, records };
-  };
-  const before = await snapshot();
+  const target = await work.server('target');
+  const before = await listServers('');
   const expectFailure = async (response, msg) => {
     expect(response.status()).toBe(200);
     expect(await response.json()).toMatchObject({ success: false, msg });
@@ -461,5 +580,5 @@ test('missing ids return not exist', async () => {
   await expectFailure(await post(root, `${SERVER}/setOrder`, { id: target.id }), `count${messages['apiStr.notFill']}`);
   await ok(await post(root, `${SERVER}/del`, { id: MISSING }));
 
-  expect(await snapshot()).toEqual(before);
-});
+  expect(await listServers('')).toEqual(before);
+}));

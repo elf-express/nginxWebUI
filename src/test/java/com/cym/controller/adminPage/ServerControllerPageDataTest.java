@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.*;
@@ -80,9 +81,71 @@ class ServerControllerPageDataTest {
 		return sql.insert(up);
 	}
 
+	/** 前 8 鍵的內容與 E-746 之前相同，兩種角色也相同；superAdmin 只加在最後 */
 	@Test void topLevelHasExactlyNineKeys() {
+		seedEveryKey();
+		String eightKeys = """
+				{"records":[{"id":"s1","proxyType":0,"listen":"80","def":1,"serverName":"e746.test","ssl":0,"rewrite":0,\
+				"http2":0,"enable":true,"descr":"server 1","listenValid":true,"locationCount":1,\
+				"locations":[{"id":"l1","path":"/a","type":0,"descr":"location 1","value":"http://127.0.0.1:1",\
+				"rootPath":"/web","returnUrl":"https://e746.test","upstreamType":"http","upstreamPath":"/up"}]}],\
+				"count":1,"curr":1,"limit":10,"upstreamList":[{"id":"u0","name":"http-pool"}],\
+				"upstreamTcpList":[{"id":"u1","name":"tcp-pool"}],"certList":[{"id":"c1","domain":"e746.test(RSA)"}],\
+				"passwordList":[{"id":"p1","name":"e746-user"}]}""";
+		for (int type : List.of(0, 1)) {
+			admin.setType(type);
+			Map<String, Object> rest = new LinkedHashMap<>(data(1));
+			rest.remove("superAdmin");
+			assertEquals(eightKeys, JSONUtil.toJsonStr(rest), "type " + type);
+		}
 		assertEquals(List.of("records","count","curr","limit","upstreamList","upstreamTcpList","certList","passwordList","superAdmin"),
 				List.copyOf(data(1).keySet()));
+	}
+
+	/** 每個鍵都有一筆固定內容的資料 */
+	private void seedEveryKey() {
+		Server server = new Server();
+		server.setId("s1");
+		server.setProxyType(0);
+		server.setListen("80");
+		server.setDef(1);
+		server.setServerName("e746.test");
+		server.setSsl(0);
+		server.setRewrite(0);
+		server.setHttp2(0);
+		server.setEnable(true);
+		server.setDescr("server 1");
+		sql.insert(server);
+		Location location = new Location();
+		location.setId("l1");
+		location.setServerId("s1");
+		location.setEnable(1);
+		location.setPath("/a");
+		location.setType(0);
+		location.setDescr("location 1");
+		location.setValue("http://127.0.0.1:1");
+		location.setRootPath("/web");
+		location.setReturnUrl("https://e746.test");
+		location.setUpstreamType("http");
+		location.setUpstreamPath("/up");
+		sql.insert(location);
+		for (int type : List.of(0, 1)) {
+			Upstream upstream = new Upstream();
+			upstream.setId("u" + type);
+			upstream.setProxyType(type);
+			upstream.setName(type == 0 ? "http-pool" : "tcp-pool");
+			sql.insert(upstream);
+		}
+		Cert cert = new Cert();
+		cert.setId("c1");
+		cert.setDomain("e746.test");
+		cert.setEncryption("RSA");
+		cert.setType(0);
+		sql.insert(cert);
+		Password password = new Password();
+		password.setId("p1");
+		password.setName("e746-user");
+		sql.insert(password);
 	}
 
 	/** E-746：旗標是回應這個請求的那一端的帳號角色；type 為 null 不算超管 */

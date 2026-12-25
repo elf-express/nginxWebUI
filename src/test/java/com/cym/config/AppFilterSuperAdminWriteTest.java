@@ -687,11 +687,13 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void remoteModeRejectsRestrictedServerWriteBeforeForward() throws Throwable {
 		Admin restricted = storedAdmin("e746-limited-remote", 1);
-		try (TestNode node = new TestNode()) {
-			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/server/addOver", restricted), node.remote);
-			assertBlocked(ctx);
-			assertNull(ctx.redirectUrl(), "不應導向 noServer");
-			assertEquals(0, node.calls.get());
+		for (String path : List.of("/adminPage/server/addOver", "/adminPage/root/getList")) {
+			try (TestNode node = new TestNode()) {
+				FakeContext ctx = viewingRemoteNode(loggedIn(path, restricted), node.remote);
+				assertBlocked(ctx);
+				assertNull(ctx.redirectUrl(), path + " 不應導向 noServer");
+				assertEquals(0, node.calls.get(), path);
+			}
 		}
 	}
 
