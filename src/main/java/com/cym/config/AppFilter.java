@@ -470,7 +470,20 @@ public class AppFilter implements Filter {
 				ctx.charset("utf-8");
 				ctx.headerSet("Content-Type", httpResponse.header("Content-Type"));
 				ctx.headerSet("content-disposition", httpResponse.header("content-disposition")); // 设置文件名
-				ctx.output(httpResponse.body());
+				// E-726：節點回 4xx/5xx 時照原狀態碼回給瀏覽器，要在輸出內容之前設定
+				int status = httpResponse.getStatus();
+				if (status >= 400) {
+					ctx.status(status);
+				}
+				// 以位元組原樣輸出（ZIP 等二進位內容不能先轉成字串）。
+				// Content-Length 為 0 時 hutool 會自己補一段錯誤文字，所以先判斷長度、不輸出；
+				// 沒給長度是 -1，照常輸出。位元組是 null 或長度 0 時也不輸出，不丟例外。
+				if (httpResponse.contentLength() != 0) {
+					byte[] bytes = httpResponse.bodyBytes();
+					if (bytes != null && bytes.length > 0) {
+						ctx.output(bytes);
+					}
+				}
 
 			} catch (Exception e) {
 				logger.error(e.getMessage(), e);

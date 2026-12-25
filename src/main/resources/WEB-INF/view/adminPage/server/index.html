@@ -565,7 +565,7 @@
 							</#if>
 
 							<#list certList as cert>
-							<option value="${cert.id}">${cert.domain}</option>
+							<option value="${cert.id?html}">${cert.domain?html}</option>
 							</#list>
 						</select>
 					</div>
