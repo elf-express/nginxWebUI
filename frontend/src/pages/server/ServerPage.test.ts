@@ -336,17 +336,35 @@ it('local role failure is read only', async () => {
   vi.mocked(fetchPage).mockResolvedValue(data(described))
   vi.mocked(fetchLocalSuperAdmin).mockRejectedValue(new ApiError('', 500))
   expectReadOnly(await show())
+  expect(message.error).not.toHaveBeenCalled()
 })
 
 it('stays read only while the local role is pending', async () => {
-  let answer!: (superAdmin: boolean) => void
   vi.mocked(fetchPage).mockResolvedValue(data(described))
-  vi.mocked(fetchLocalSuperAdmin).mockReturnValue(new Promise(resolve => { answer = resolve }))
-  const page = await show()
-  expectReadOnly(page)
-  answer(true)
-  await flushPromises()
-  expectWritable(page)
+  for (const superAdmin of [true, false]) {
+    const local = deferred<boolean>()
+    vi.mocked(fetchLocalSuperAdmin).mockReturnValue(local.promise)
+    const page = await show()
+    expectNoWriteControls(page)
+    local.resolve(superAdmin)
+    await flushPromises()
+    if (superAdmin) expectWritable(page)
+    else expectReadOnly(page)
+  }
+  // 相反順序：本機先回、節點未回。首次載入還沒有資料列，以工具列確認畫面已畫出來。
+  for (const superAdmin of [true, false]) {
+    const node = deferred<ReturnType<typeof data>>()
+    vi.mocked(fetchPage).mockReturnValue(node.promise)
+    vi.mocked(fetchLocalSuperAdmin).mockResolvedValue(superAdmin)
+    const page = await show()
+    expect(page.findAll('.spa-toolbar [data-action="test-port"]')).toHaveLength(1)
+    expect(page.text()).not.toContain('spaStr.readOnly')
+    expect(Object.entries(controlCounts(page)).filter(([, count]) => count > 0)).toEqual([])
+    node.resolve(data(described))
+    await flushPromises()
+    if (superAdmin) expectWritable(page)
+    else expectReadOnly(page)
+  }
 })
 
 it('read only keeps search preview and test port', async () => {
@@ -356,6 +374,7 @@ it('read only keeps search preview and test port', async () => {
   expectReadOnly(page)
   expect(page.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['test-port', 'search'])
   expect(page.findAll('.actions button').map(b => b.attributes('data-action'))).toEqual(['preview', 'preview'])
+  expect(page.findAll('.actions').map(cell => cell.findAll('button').length)).toEqual([1, 1])
   await page.get('[data-row-key="b"] [data-action="preview"]').trigger('click')
   expect(page.getComponent({ name: 'PreviewModal' }).props()).toMatchObject({ open: true, type: 'server', id: 'b' })
   await page.get('[data-action="test-port"]').trigger('click')
@@ -394,11 +413,18 @@ async function showWritable() {
 }
 
 function expectNoWriteControls(page: Page) {
-  // 節點未回時沒有唯讀提示，改以工具列與舊資料列確認畫面已畫出來。
+  // 兩個請求都結束前沒有唯讀提示，改以工具列與資料列確認畫面已畫出來。
   expect(page.findAll('.spa-toolbar [data-action="test-port"]')).toHaveLength(1)
   expect(page.findAll('tbody tr[data-row-key]')).toHaveLength(2)
+  expect(page.text()).not.toContain('spaStr.readOnly')
   expect(Object.entries(controlCounts(page)).filter(([, count]) => count > 0)).toEqual([])
+  expect(page.findAll('thead th')).toHaveLength(8)
   expect(switchesDisabled(page)).toEqual([true, true])
+  for (const id of ['a', 'b']) {
+    const text = page.get(`[data-row-key="${id}"]`).text()
+    expect(text).toContain('server descr')
+    expect(text).toContain('location descr')
+  }
 }
 
 it('hides write controls while a reload after a failure is pending', async () => {

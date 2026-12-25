@@ -25,6 +25,7 @@ const options = ref<ServerOptions>(EMPTY_OPTIONS)
 // undefined 表示節點資料還沒回來，此時不顯示唯讀提示。
 const nodeSuperAdmin = ref<boolean>()
 const localSuperAdmin = ref(false)
+const localRoleSettled = ref(false)
 const canWrite = computed(() => nodeSuperAdmin.value === true && localSuperAdmin.value)
 let latest = 0
 const list = usePagedList<ServerRow>(async q => {
@@ -142,13 +143,16 @@ async function loadLocalRole() {
   const request = ++latestRole
   // 失敗當唯讀，不影響列表。
   const superAdmin = await fetchLocalSuperAdmin().catch(() => false)
-  if (request === latestRole) localSuperAdmin.value = superAdmin
+  if (request !== latestRole) return
+  localSuperAdmin.value = superAdmin
+  localRoleSettled.value = true
 }
 
 function load() {
   // 重載期間角色未知，先回到唯讀。
   nodeSuperAdmin.value = undefined
   localSuperAdmin.value = false
+  localRoleSettled.value = false
   void loadLocalRole()
   void list.reload()
 }
@@ -175,7 +179,7 @@ onMounted(load)
     </template>
 
     <Alert
-      v-if="nodeSuperAdmin !== undefined && !canWrite" type="info" show-icon
+      v-if="nodeSuperAdmin !== undefined && localRoleSettled && !canWrite" type="info" show-icon
       :message="t('spaStr.readOnly')" style="margin-bottom: 12px"
     />
     <PagedTable
