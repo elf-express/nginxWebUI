@@ -20,8 +20,10 @@ $(function() {
 
 	// 分組 checkAll
 	form.on('checkbox(checkGroup)', function(data) {
-		var group = $(data.elem).data('group');
-		$("input[name='ids'][data-group='" + group + "']").prop("checked", data.elem.checked);
+		var group = $(data.elem).attr('data-group');
+		$("input[name='ids']").filter(function() {
+			return $(this).attr('data-group') === group;
+		}).prop("checked", data.elem.checked);
 		form.render();
 	});
 
@@ -217,11 +219,11 @@ function delMany() {
 				if (data.success) {
 					location.reload();
 				} else {
-					layer.msg(data.msg)
+					layer.msg(data.msg || commonStr.errorInfo);
 				}
 			},
 			error: function() {
-				layer.alert("请求失败，请刷新重试");
+				layer.alert(commonStr.errorInfo);
 			}
 		});
 	}

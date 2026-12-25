@@ -30,6 +30,7 @@ import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
+import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
@@ -152,7 +153,7 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderError(m.get("confStr.error3") + ":" + e.getMessage());
+			return renderError(m.get("confStr.error3"));
 		}
 
 	}
@@ -218,7 +219,7 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
 		if (StrUtil.isEmpty(nginxExe)) {
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyFail") + "<br>");
+			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyFail") + "<br>");
 		}
 
 		String rs;
@@ -226,17 +227,17 @@ public class ConfController extends BaseController {
 			rs = checkBaseExec.apply(cmd);
 		} catch (NginxTestService.NginxTimeoutException e) {
 			logger.warn(e.getMessage());
-			return renderError("<span class='blue'>" + cmd + "</span><br>" + m.get("confStr.verifyTimeout"));
+			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = String.valueOf(e.getMessage()).replace("\n", "<br>");
+			rs = String.valueOf(e.getMessage());
 		}
 
-		cmd = "<span class='blue'>" + cmd + "</span>";
+		cmd = CmdOutputHtml.blue(cmd);
 		if (rs.contains("successful")) {
-			return renderSuccess(cmd + "<br>" + m.get("confStr.verifySuccess") + "<br>" + rs.replace("\n", "<br>"));
+			return renderSuccess(cmd + "<br>" + m.get("confStr.verifySuccess") + "<br>" + CmdOutputHtml.lines(rs));
 		} else {
-			return renderError(cmd + "<br>" + m.get("confStr.verifyFail") + "<br>" + rs.replace("\n", "<br>"));
+			return renderError(cmd + "<br>" + m.get("confStr.verifyFail") + "<br>" + CmdOutputHtml.lines(rs));
 		}
 
 	}
@@ -302,9 +303,9 @@ public class ConfController extends BaseController {
 	}
 
 	String checkHtml(NginxTestResult result) {
-		String cmd = "<span class='blue'>" + result.cmd() + "</span>";
+		String cmd = CmdOutputHtml.blue(result.cmd());
 		String verdict = m.get(result.passed() ? "confStr.verifySuccess" : result.timedOut() ? "confStr.verifyTimeout" : "confStr.verifyFail");
-		return cmd + "<br>" + verdict + "<br>" + result.output().replace("\n", "<br>");
+		return cmd + "<br>" + verdict + "<br>" + CmdOutputHtml.lines(result.output());
 	}
 
 	@Mapping(value = "saveCmd")
@@ -389,19 +390,20 @@ public class ConfController extends BaseController {
 			}
 			String rs = execReload(cmd);
 
-			cmd = "<span class='blue'>" + cmd + "</span>";
+			cmd = CmdOutputHtml.blue(cmd);
 			if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
 			} else {
+				String tail = "";
 				if (rs.contains("The system cannot find the file specified") || rs.contains("nginx.pid") || rs.contains("PID")) {
-					rs = rs + m.get("confStr.mayNotRun");
+					tail = m.get("confStr.mayNotRun");
 				}
 
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(rs) + tail);
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderSuccess(m.get("confStr.reloadFail") + "<br>" + e.getMessage().replace("\n", "<br>"));
+			return renderSuccess(m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
 		}
 	}
 
@@ -445,19 +447,19 @@ public class ConfController extends BaseController {
 		try {
 			String rs = cmdExec.apply(cmd);
 
-			cmd = "<span class='blue'>" + cmd + "</span>";
+			cmd = CmdOutputHtml.blue(cmd);
 			if (StrUtil.isEmpty(rs) || rs.contains("已终止进程") //
 					|| rs.contains("signal process started") //
 					|| rs.toLowerCase().contains("terminated process") //
 					|| rs.toLowerCase().contains("starting") //
 					|| rs.toLowerCase().contains("stopping")) {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.runSuccess") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.runSuccess") + "<br>" + CmdOutputHtml.lines(rs));
 			} else {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.runFail") + "<br>" + rs.replace("\n", "<br>"));
+				return renderSuccess(cmd + "<br>" + m.get("confStr.runFail") + "<br>" + CmdOutputHtml.lines(rs));
 			}
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			return renderSuccess(m.get("confStr.runFail") + "<br>" + e.getMessage().replace("\n", "<br>"));
+			return renderSuccess(m.get("confStr.runFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
 		}
 	}
 

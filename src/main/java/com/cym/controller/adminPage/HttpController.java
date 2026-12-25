@@ -23,6 +23,7 @@ import com.cym.service.NginxService;
 import com.cym.utils.SystemTool;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
+import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxBlockCodec;
@@ -450,6 +451,6 @@ public class HttpController extends BaseController {
 				sqlHelper.updateById(http);
 			}
 		}
-		return renderError(m.get("serverStr.httpParamPrecheckFail") + "<br>" + precheck.replace("\n", "<br>"));
+		return renderError(m.get("serverStr.httpParamPrecheckFail") + "<br>" + CmdOutputHtml.lines(precheck));
 	}
 }

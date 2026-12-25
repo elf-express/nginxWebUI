@@ -139,7 +139,7 @@ public class NginxApiController extends BaseController {
 	public JsonResult<?> runNginxCmd(String cmd) {
 
 		JsonResult jsonResult = confController.runCmd(cmd, null);
-		jsonResult.setObj(HtmlUtil.cleanHtmlTag(jsonResult.getObj().toString()));
+		jsonResult.setObj(HtmlUtil.unescape(HtmlUtil.cleanHtmlTag(jsonResult.getObj().toString())));
 		return jsonResult;
 	}
 
