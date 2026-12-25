@@ -42,7 +42,7 @@ import com.cym.testsupport.PemFixtures;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** E-617：憑證下載互不干擾、錯誤回 404、不留暫存檔（D-CE20、D-CE18）。 */
+/** E-617：憑證下載互不干擾、錯誤回 404、不留暫存檔（D-CE20、D-CE18）；E-727 起在記憶體裡打包，不碰 <home>/temp。 */
 class CertControllerDownloadTest {
 	@TempDir Path tmp;
 	private Path home;
@@ -191,7 +191,7 @@ class CertControllerDownloadTest {
 		assertNotFound(missingFile.getId());
 		assertNoLeftovers();
 
-		// 兩檔同名、不同目錄：放不進同一個 zip，複製第二個檔時失敗，也要清乾淨
+		// 兩檔同名、不同目錄：放不進同一個 zip，打包前就回 404，也不留暫存項目
 		Cert sameName = stored("d");
 		Path other = Files.createDirectories(tmp.resolve("other")).resolve("d.pem");
 		sameName.setKey(PemFixtures.writeKey(other).toString());
@@ -199,12 +199,12 @@ class CertControllerDownloadTest {
 		assertNoLeftovers();
 	}
 
-	/** E-618：download() 一回傳、還沒讀內容時，暫存項目已經刪掉；之後仍讀得到完整的兩個檔 */
+	/** E-618／E-727：download() 在記憶體裡打包，回傳時沒有建出 <home>/temp；之後仍讀得到完整的兩個檔 */
 	@Test
 	void tempRemovedBeforeResponse() throws IOException {
 		DownloadedFile file = controller.download(stored("a").getId());
 		assertNotNull(file);
-		assertTrue(Files.isDirectory(home.resolve("temp")), "temp");
+		assertFalse(Files.exists(home.resolve("temp")), "temp");
 		assertNoLeftovers();
 
 		// unzip 遇到重複項目就失敗；assertSameFiles 的訊息只有檔名
