@@ -5,14 +5,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
@@ -45,7 +48,7 @@ class RemoteControllerSyncPermissionTest {
 	private volatile String source = "{\"basicList\":[]}";
 
 	@BeforeEach
-	void setUp() throws IOException {
+	void setUp(@TempDir Path home) throws IOException {
 		AdminService admins = new AdminService();
 		RemoteService remotes = new RemoteService();
 		SettingService settings = new SettingService();
@@ -57,6 +60,9 @@ class RemoteControllerSyncPermissionTest {
 		ReflectUtil.setFieldValue(controller, "adminService", admins);
 		ReflectUtil.setFieldValue(controller, "remoteService", remotes);
 		ReflectUtil.setFieldValue(controller, "m", messages);
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
 		ReflectUtil.setFieldValue(controller, "confService", new ConfService() {
 			@Override
 			public AsycPack getAsycPack(String[] data) {

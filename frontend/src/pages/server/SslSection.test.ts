@@ -68,3 +68,29 @@ it('ignores upload result after closing the form', async () => {
   await flushPromises()
   expect(page.emitted('update:form')).toBeUndefined()
 })
+
+const TICKET = '/tmp/8f14e45f-ceea-467f-a9f8-1c9d0b6a3e21/a.pem'
+async function uploadPem(page: ReturnType<typeof open>) {
+  vi.mocked(uploadCertFile).mockResolvedValueOnce(TICKET)
+  page.findAllComponents(FilePickButton)[0].vm.$emit('picked', new File(['x'], 'a.pem'))
+  await flushPromises()
+  const sent = page.emitted('update:form')!.at(-1)![0] as ServerForm
+  await page.setProps({ form: sent })
+  return sent
+}
+it('upload success shows file name only', async () => {
+  const page = open()
+  const sent = await uploadPem(page)
+  expect(sent.pem).toBe(TICKET)
+  expect(page.get('.pem-path').text()).toBe('a.pem')
+  expect(page.get('.key-path').text()).toBe('')
+})
+it('picking a path after upload shows the full path', async () => {
+  const page = open()
+  await uploadPem(page)
+  await page.get('[data-action="pick-pem"]').trigger('click')
+  page.getComponent(ServerFilePicker).vm.$emit('select', '/etc/ssl/site.pem')
+  await flushPromises()
+  await page.setProps({ form: page.emitted('update:form')!.at(-1)![0] as ServerForm })
+  expect(page.get('.pem-path').text()).toBe('/etc/ssl/site.pem')
+})

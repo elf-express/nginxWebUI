@@ -11,13 +11,16 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
@@ -57,7 +60,7 @@ class RemoteControllerAsycTest {
 	private Remote source;
 
 	@BeforeEach
-	void setUp() throws IOException {
+	void setUp(@TempDir Path home) throws IOException {
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.createContext("/adminPage/remote/getAsycPack", exchange -> {
 			method.set(exchange.getRequestMethod());
@@ -79,6 +82,9 @@ class RemoteControllerAsycTest {
 		ReflectUtil.setFieldValue(m, "settingService", settingService);
 
 		controller = new RemoteController();
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		AdminService adminService = new AdminService();

@@ -15,7 +15,9 @@ import com.cym.model.GeoRule;
 import com.cym.service.NginxService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
+import com.cym.utils.CountryCodes;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MessageArgs;
 
 import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.io.resource.ClassPathResource;
@@ -66,8 +68,27 @@ public class GeoController extends BaseController {
 		return renderSuccess(geoRule);
 	}
 
+	/**
+	 * 只綁 id／mode／countries／enable 四個欄位（E-554）：serverId 不從請求帶入，
+	 * 新增時是 null（全域），編輯時 insertOrUpdate 只更新非 null 欄位而沿用原值。
+	 * mode 只接受 "0"／"1"；國家代碼要是 countries.json 裡的兩碼大寫代碼，擋下時不寫 DB。
+	 */
 	@Mapping("addOver")
-	public JsonResult addOver(GeoRule geoRule) {
+	public JsonResult addOver(String id, String mode, String countries, Boolean enable) {
+		if (!"0".equals(mode) && !"1".equals(mode)) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+		List<String> invalid = CountryCodes.invalidCodes(countries);
+		if (!invalid.isEmpty()) {
+			String shown = String.join(",", invalid.subList(0, Math.min(5, invalid.size())));
+			return renderError(MessageArgs.fillArgs(m.get("geoStr.invalidCountries"), shown));
+		}
+
+		GeoRule geoRule = new GeoRule();
+		geoRule.setId(id);
+		geoRule.setMode(Integer.valueOf(mode));
+		geoRule.setCountries(countries);
+		geoRule.setEnable(enable);
 		sqlHelper.insertOrUpdate(geoRule);
 		return renderSuccess();
 	}

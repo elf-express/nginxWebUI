@@ -10,8 +10,8 @@
   - Scheduling：`solon-scheduling-simple` 的 `@Scheduled`
 - **Frontend:** Layui + jQuery + Freemarker（伺服器端渲染 —— **不是 SPA**）
 - **Frontend（Vue）：** 主要管理頁面已遷到 Vue 3 + ant-design-vue + Pinia（Vite 7 多入口，`frontend/`，E-206 起）。
-  15 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 14 個頁面：整頁 SPA 的 admin、basic、export、log、logTail、operateLog、remote、siteResource、sso、stream、template、upstream（`?legacy=1` 回舊版），以及內嵌在 Layui 頁裡的 crowdsecGuard、dashboard（無 legacy 逃生口）。
-  `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。其餘頁仍是 Layui（server、http、cert、conf、denyAllow、protectionCert、password、www、login，以及 monitor 外殼）。
+  19 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 18 個頁面：整頁 SPA 的 admin、basic、conf、export、http、log、logTail、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream（`?legacy=1` 回舊版），以及內嵌在 Layui 頁裡的 crowdsecGuard、dashboard（無 legacy 逃生口）。
+  `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。其餘頁仍是 Layui（cert、denyAllow、password、www、login，以及 monitor 外殼）。
 - **DB:** SQLite（預設）/ PostgreSQL / MySQL —— 用 `--spring.database.type` 切換
 - **GeoIP:** `com.maxmind.db:maxmind-db` **4.1.0** 讀 MMDB 的 `build_epoch` 作為版本徽章。
   > 注意：4.1.0 起 `Metadata` 改為 Java **record**（需 Java 16+），`getBuildDate()` 已移除 → 改用 `buildTime()`（Instant）。此版由 dependabot 於 2026-07-05 升級（同批帶動 Java 8→17 地基升級）；讀取邏輯見 `GeoipService.readBuildDate`。
@@ -70,8 +70,9 @@ SQLite / PostgreSQL / MySQL
 
 **Vue 頁的流程（各已遷移頁共用）：** Controller `index()` 預設渲染 `WEB-INF/view/adminPage/<page>/spa.html`（common/header/menu includes + `<div id="app">` +
 `<script type="module" src="/js/spa/<entry>.js" onerror→?legacy=1>`），帶 `legacy=1` 才渲染舊模板。`basic/spa.html` 是手寫的殼，其餘整頁 SPA 一律
-`<#assign spaEntry='<entry>'>` + `<#include '/adminPage/spa_mount.html'>`（共用回落邏輯：保留既有 query、只轉址一次）。分頁型頁面（admin、log、operateLog）
-另有 `legacyPaging` 例外 —— 舊頁 laypage 的分頁 POST（`curr` + `limit` + `_csrf`）不被導向 SPA。頁面載入後 `GET /adminPage/i18n`（目前語言字典）
+`<#assign spaEntry='<entry>'>` + `<#include '/adminPage/spa_mount.html'>`（共用回落邏輯：保留既有 query、只轉址一次）。分頁型頁面（admin、log、operateLog、server）
+另有 `legacyPaging` 例外 —— 沒有帶 `legacy` 參數、且 `curr` + `limit` + `_csrf` 都有的舊頁 laypage 分頁 POST 不被導向 SPA（`legacy` 是空字串或 `0` 都算帶了，不走這個例外）。
+`protectionCert` 另外只要帶 `certKeywords`（舊頁的憑證搜尋表單，空字串也算）就渲染舊模板。頁面載入後 `GET /adminPage/i18n`（目前語言字典）
 + `GET /adminPage/<page>/pageData`，寫入走既有 JSON 端點。`/js/spa/*` 落在 `AppFilter` 既有的 `/js/` 靜態排除內。舊模板與 `static/js/adminPage/<page>/`
 都保留（舊版遠端節點會用本機舊 JS 渲染自己的舊頁）。
 

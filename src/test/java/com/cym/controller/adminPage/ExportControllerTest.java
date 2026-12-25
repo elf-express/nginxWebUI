@@ -5,14 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.Test;
+import java.nio.file.Path;
 
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
+
+import cn.hutool.core.util.ReflectUtil;
 
 class ExportControllerTest {
 	@Test
@@ -69,12 +76,23 @@ class ExportControllerTest {
 						case "exportStr.packUpstreamInvalid" -> "</script><b>{0} {1} {2}";
 						case "exportStr.packUpstreamListInvalid" -> "missing {0}";
 						case "exportStr.packWriteFail" -> "failed {0}";
+						case "exportStr.packFileInvalid" -> "file {0} {1} {2}";
 						default -> key;
 					};
 				}
 			};
 		}
 	};
+
+	private Path homeDir;
+
+	@BeforeEach
+	void injectHome(@TempDir Path home) {
+		homeDir = home;
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home.toString().replace('\\', '/') + "/";
+		ReflectUtil.setFieldValue(controller, "homeConfig", homeConfig);
+	}
 
 	private void assertFailure(String input, String message) {
 		JsonResult<?> result = (JsonResult<?>) controller.importContent(input, true);
@@ -95,6 +113,57 @@ class ExportControllerTest {
 				{"upstreamList":[{"name":"bad {}"}],"upstreamServerList":[]}
 				""", "</script><b>upstreamList 1 name");
 		assertFailure("{\"upstream_list\":[]}", "missing upstreamList");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsInvalidPasswordNameBeforeWriting() {
+		assertFailure("{\"passwordList\":[{\"name\":\"../x\"}]}", "file passwordList 1 name");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsPasswordTargetSymlinkBeforeWriting(@TempDir Path outside) throws java.io.IOException {
+		Path target = java.nio.file.Files.writeString(outside.resolve("t"), "old");
+		java.nio.file.Files.createDirectories(homeDir.resolve("password"));
+		try {
+			java.nio.file.Files.createSymbolicLink(homeDir.resolve("password/u1"), target);
+		} catch (UnsupportedOperationException | java.io.IOException e) {
+			org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+		}
+
+		assertFailure("{\"passwordList\":[{\"name\":\"u1\",\"pathStr\":\"u1:abc\"}]}", "file passwordList 1 name");
+
+		assertEquals(0, writes.count);
+		assertEquals("old", java.nio.file.Files.readString(target));
+	}
+
+	@Test
+	void rejectsRelocatedServerWithInvalidIdBeforeWriting() {
+		assertFailure("""
+				{"serverList":[{"id":"ok1"},{"id":"../1","pem":"/etc/x.pem","pemStr":"PEM"}]}
+				""", "file serverList 2 id");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsNullPasswordRowBeforeWriting() {
+		assertFailure("{\"passwordList\":[null]}", "file passwordList 1 name");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void rejectsNullServerRowBeforeWriting() {
+		assertFailure("{\"serverList\":[null]}", "file serverList 1 id");
+		assertEquals(0, writes.count);
+	}
+
+	@Test
+	void upstreamRejectionComesBeforeFileRejection() {
+		assertFailure("""
+				{"upstreamList":[{"name":"bad {}"}],"upstreamServerList":[],
+				"passwordList":[{"name":"../x"}]}
+				""", "</script><b>upstreamList 1 name");
 		assertEquals(0, writes.count);
 	}
 

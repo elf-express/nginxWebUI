@@ -83,7 +83,7 @@
 
 #### Scenario: 防護與憑證頁編輯顯示密碼框
 
-- **WHEN** 同一筆，開 `/adminPage/protectionCert` 的憑證分頁，按「編輯」
+- **WHEN** 同一筆，開 `/adminPage/protectionCert?legacy=1` 的憑證分頁，按「編輯」
 - **THEN** 結果同上。
 
 #### Scenario: 新增時 placeholder 還原
@@ -102,7 +102,7 @@
 
 #### Scenario: 防護與憑證頁複製
 
-- **WHEN** 同上，改在 `/adminPage/protectionCert` 的憑證分頁操作
+- **WHEN** 同上，改在 `/adminPage/protectionCert?legacy=1` 的憑證分頁操作
 - **THEN** 結果同上，送出的表單 `cloneFrom` 取自 `#certCloneFrom`。
 
 ### Requirement: 憑證相關頁面不輸出金鑰
@@ -111,8 +111,8 @@
 
 #### Scenario: 頁面 HTML 不含金鑰
 
-- **WHEN** 資料庫有一筆憑證，17 個機密欄位都填 `e576-secret-<欄位名>`，超管 GET `/adminPage/cert`、`/adminPage/protectionCert`、`/adminPage/server`
-- **THEN** 三個回應的 HTML 都不含 `e576-secret`。
+- **WHEN** 資料庫有一筆憑證，17 個機密欄位都填 `e576-secret-<欄位名>`，超管 GET `/adminPage/cert`、`/adminPage/protectionCert`、`/adminPage/protectionCert?legacy=1`、`/adminPage/protectionCert/pageData`、`/adminPage/protectionCert/certPage`、`/adminPage/server`
+- **THEN** 六個回應的 HTML 都不含 `e576-secret`。
 
 ### Requirement: 新增字串三語同步
 

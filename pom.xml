@@ -11,7 +11,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.cym</groupId>
 	<artifactId>nginxWebUI</artifactId>
-	<version>5.10.2</version>
+	<version>5.10.10</version>
 
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -31,7 +31,7 @@
 			<dependency>
 				<groupId>com.fasterxml.jackson</groupId>
 				<artifactId>jackson-bom</artifactId>
-				<version>2.23.0</version>
+				<version>2.23.1</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -318,7 +318,7 @@
 									<limit>
 										<counter>LINE</counter>
 										<value>COVEREDRATIO</value>
-										<minimum>0.06</minimum>
+										<minimum>0.50</minimum>
 									</limit>
 								</limits>
 							</rule>

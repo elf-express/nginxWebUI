@@ -41,7 +41,7 @@
 						</div>
 						
 						<div class="layui-inline">
-							<input type="text" name="keywords" class="layui-input layui-input-sm" value="${keywords}">
+							<input type="text" name="keywords" class="layui-input layui-input-sm" value="${(keywords!'')?html}">
 						</div>
 
 						<button type="button" class="layui-btn layui-btn-sm" onclick="search()">${commonStr.search}</button>
@@ -77,7 +77,7 @@
 							<td>
 								<input type="checkbox" name="ids" title="" lay-skin="primary" value="${cert.id}">
 							</td>
-							<td>${cert.domain}</td>
+							<td>${(cert.domain!'')?html}</td>
 							<td>
 								<#if cert.type==1>
 									${certStr.manualUp}
@@ -115,7 +115,7 @@
 								</#if>
 							</td>
 							
-							<td>pem: ${cert.pem} <br> key: ${cert.key}
+							<td>pem: ${(cert.pem!'')?html} <br> key: ${(cert.key!'')?html}
 							</td>
 							<td>
 								<#if cert.type==0 || cert.type==2>

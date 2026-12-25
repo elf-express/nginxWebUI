@@ -776,3 +776,183 @@ test('snapshot requires login', async ({ request }) => {
     expect(new URL(res.headers().location, 'http://localhost:18080').pathname).toBe('/adminPage/login');
   }
 });
+
+test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    await page.goto('about:blank');
+  });
+
+  async function initialShell(page, rightCollapsed) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript((collapsed) => {
+      try {
+        localStorage.setItem('nwu.shell.leftCollapsed', 'false');
+        localStorage.setItem('nwu.shell.rightCollapsed', String(collapsed));
+      } catch { /* about:blank */ }
+      window.shellResizes = 0;
+      window.addEventListener('resize', () => window.shellResizes++);
+    }, rightCollapsed);
+  }
+
+  async function shellReady(page, left, right) {
+    await page.waitForFunction(([l, r]) => document.body?.dataset.adminShell === 'active'
+      && document.body.style.getPropertyValue('--admin-shell-left') === l
+      && document.body.style.getPropertyValue('--admin-shell-right') === r, [left, right]);
+  }
+
+  function measure(page, id) {
+    return page.getByTestId(id).evaluate(el => {
+      const rects = Array.from(el.querySelectorAll('canvas'), c => c.getBoundingClientRect());
+      const canvas = rects.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      return {
+        width: el.clientWidth, canvasWidth: canvas?.width,
+        fits: el.clientWidth > 0 && !!canvas && Math.abs(canvas.width - el.clientWidth) <= 1
+          && Math.abs(canvas.height - el.clientHeight) <= 1 && canvas.right <= el.getBoundingClientRect().right + 1,
+      };
+    });
+  }
+
+  async function fitted(page, id) {
+    await expect.poll(() => measure(page, id), { message: id + ' 畫布貼合容器' }).toMatchObject({ fits: true });
+    return (await measure(page, id)).width;
+  }
+
+  async function noOverflow(page, info) {
+    const overflow = await page.evaluate(() => {
+      if (!document.getElementById('dashboardApp')) throw new Error('Cannot measure overflow: #dashboardApp is missing');
+      const diff = el => el ? el.scrollWidth - el.clientWidth : 0;
+      return {
+        page: diff(document.documentElement), body: diff(document.body),
+        layuiBody: diff(document.querySelector('.layui-body')), dashboard: diff(document.getElementById('dashboardApp')),
+      };
+    });
+    console.log(info.title, overflow);
+    info.annotations.push({ type: 'overflow', description: JSON.stringify(overflow) });
+    expect(overflow.dashboard).toBe(0);
+  }
+
+  async function toggle(page, key) {
+    const { msg } = await loadMessages(page);
+    await expect.poll(async () => {
+      await page.evaluate(() => window.layer?.closeAll());
+      return page.locator('.layui-layer-shade').count();
+    }).toBe(0);
+    await page.locator('#adminShellApp header').getByRole('button', { name: msg(key), exact: true }).click();
+  }
+
+  async function capture(page, info, name) {
+    await info.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  }
+
+  const ids = ['trend-traffic', 'trend-waf'];
+  const fitBoth = page => Promise.all(ids.map(id => fitted(page, id)));
+
+  async function changed(page, before, smaller) {
+    for (const [i, id] of ids.entries()) {
+      const width = expect.poll(async () => (await measure(page, id)).width);
+      if (smaller) await width.toBeLessThan(before[i]);
+      else await width.toBeGreaterThan(before[i]);
+    }
+  }
+
+  for (const [code, title, collapsed, steps] of [
+    // R1
+    ['R1', 'trend charts follow the container when the AI panel opens', true, [['shellStr.toggleRight', '200px', '300px', true]]],
+    // R2
+    ['R2', 'trend charts follow the container when the AI panel closes', false, [['shellStr.toggleRight', '200px', '0px', false]]],
+    // R3
+    ['R3', 'trend charts follow the container when the menu collapses and expands', true, [['shellStr.toggleLeft', '0px', '0px', false], ['shellStr.toggleLeft', '200px', '0px', true]]],
+  ]) {
+    test(title, async ({ page }, info) => {
+      await initialShell(page, collapsed);
+      const now = Date.now();
+      const state = await mockDashboard(page, {
+        async snapshot(_, n) {
+          if (n > 1) return new Promise(() => {});
+          await shellReady(page, '200px', collapsed ? '0px' : '300px');
+          return snapshotOf({ now });
+        },
+      });
+      await openDashboard(page);
+      let before = await fitBoth(page);
+      expect(state.calls).toHaveLength(1);
+      await page.evaluate(() => { window.shellResizes = 0; });
+      for (const [index, [key, left, right, smaller]] of steps.entries()) {
+        if (index) expect(await page.evaluate(() => window.shellResizes)).toBe(0);
+        await toggle(page, key);
+        await shellReady(page, left, right);
+        await changed(page, before, smaller);
+        before = await fitBoth(page);
+        await noOverflow(page, info);
+        expect(await page.evaluate(() => window.shellResizes)).toBe(0);
+        await capture(page, info, code + '-' + (index + 1));
+      }
+    });
+  }
+
+  // R4
+  test('trend charts follow the container when the shell activates late', async ({ page }, info) => {
+    await initialShell(page, false);
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route(url => url.pathname.endsWith('/js/spa/adminShell.css'), async route => {
+      await gate;
+      await route.continue();
+    });
+    const now = Date.now();
+    await mockDashboard(page, { snapshot: (_, n) => n === 1 ? snapshotOf({ now }) : new Promise(() => {}) });
+    await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => window.layer?.closeAll());
+    await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
+    expect(await page.evaluate(() => document.body.hasAttribute('data-admin-shell'))).toBe(false);
+    const before = await fitBoth(page);
+    await capture(page, info, 'R4-1');
+    await page.evaluate(() => { window.shellResizes = 0; });
+    release();
+    await shellReady(page, '200px', '300px');
+    await changed(page, before, true);
+    const sizes = {
+      resizes: await page.evaluate(() => window.shellResizes), before,
+      after: await Promise.all(ids.map(id => measure(page, id))),
+    };
+    console.log('R4', JSON.stringify(sizes));
+    info.annotations.push({ type: 'R4', description: JSON.stringify(sizes) });
+    await fitBoth(page);
+    await noOverflow(page, info);
+    await capture(page, info, 'R4-2');
+  });
+
+  // K2
+  test('a hidden trend chart fits again after it is shown', async ({ page }, info) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error));
+    await initialShell(page, false);
+    const now = Date.now();
+    const state = await mockDashboard(page, {
+      async snapshot() {
+        await shellReady(page, '200px', '300px');
+        return snapshotOf({ now });
+      },
+    });
+    await openDashboard(page);
+    for (const id of ids) await expect(page.getByTestId(id)).toBeVisible();
+    await fitBoth(page);
+    await noOverflow(page, info);
+    await capture(page, info, 'K2-1');
+    const waf = page.getByTestId('trend-waf');
+    state.snapshot = snapshotOf({ now, waf: { status: 'unavailable', reason: 'sync_error' } });
+    await page.getByTestId('refresh').click();
+    await expect(waf).toBeHidden();
+    expect(await waf.evaluate(el => el.clientWidth)).toBe(0);
+    await fitted(page, 'trend-traffic');
+    await capture(page, info, 'K2-2');
+    state.snapshot = snapshotOf({ now });
+    await page.getByTestId('refresh').click();
+    await expect(waf).toBeVisible();
+    await fitBoth(page);
+    await noOverflow(page, info);
+    await capture(page, info, 'K2-3');
+    expect(errors).toEqual([]);
+  });
+});

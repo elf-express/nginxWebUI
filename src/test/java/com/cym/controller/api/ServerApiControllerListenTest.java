@@ -48,6 +48,34 @@ class ServerApiControllerListenTest {
 	}
 
 	@Test
+	void rejectsListenOverPortCapInRequest() {
+		for (String value : new String[] { "1-4097", "4097-1", "1-2000,3000-5096", "127.0.0.1:1-4097" }) {
+			Server server = new Server();
+			server.setListen(value);
+			JsonResult<?> result = controller.insertOrUpdate(server);
+			assertFalse(result.isSuccess(), value);
+			assertEquals(m.get("serverStr.listenTooMany"), result.getMsg(), value);
+			assertEquals(0L, sql.findAllCount(Server.class), value);
+		}
+		Server ok = new Server();
+		ok.setListen("1-4096");
+		assertTrue(controller.insertOrUpdate(ok).isSuccess());
+		assertEquals(1L, sql.findAllCount(Server.class));
+	}
+
+	@Test
+	void partialUpdateKeepsLegacyOverCapListen() {
+		String id = insert("1-65535", 0, 0, 0, null);
+		Server update = new Server();
+		update.setId(id);
+		update.setDescr("x");
+		assertTrue(controller.insertOrUpdate(update).isSuccess());
+		Server saved = sql.findById(id, Server.class);
+		assertEquals("1-65535", saved.getListen());
+		assertEquals("x", saved.getDescr());
+	}
+
+	@Test
 	void newWithoutListenStillNotFill() {
 		JsonResult<?> result = controller.insertOrUpdate(new Server());
 		assertFalse(result.isSuccess());

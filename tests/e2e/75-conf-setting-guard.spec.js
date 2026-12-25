@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs, selectServerFile } = require('./helpers');
+const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
+const { untraced } = require('./fixtures/untraced');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -364,10 +366,15 @@ test('changeLang ignores unknown value', async () => {
   }
 });
 
+const certContent = name => name.endsWith('.key') ? PEM_KEY : PEM_CERT;
+
 async function uploadCertFile(name) {
-  const response = await apiPost(root, '/adminPage/main/upload', {
-    multipart: { file: { name, mimeType: 'application/octet-stream', buffer: Buffer.from(name) } },
-  });
+  const url = '/adminPage/main/upload';
+  const file = { name, mimeType: 'application/octet-stream', buffer: Buffer.from(certContent(name)) };
+  // 私鑰不進 trace
+  const response = name.endsWith('.key')
+    ? await untraced(root, url, { method: 'POST', file })
+    : await apiPost(root, url, { multipart: { file } });
   const result = await response.json();
   expect(result.success).toBe(true);
   expect(path.basename(result.obj)).toBe(name);
@@ -423,8 +430,8 @@ test('cert addOver preserves separate uploads with the same filename', async () 
   const result = await addCert('e577-c.example.com', pem, key);
   expect(result.success).toBe(false);
   expect(result.msg).toBe(messages['certStr.error5']);
-  expect(fs.readFileSync(pem, 'utf8')).toBe('e577-bundle');
-  expect(fs.readFileSync(key, 'utf8')).toBe('e577-bundle');
+  expect(fs.readFileSync(pem, 'utf8')).toBe(certContent('e577-bundle'));
+  expect(fs.readFileSync(key, 'utf8')).toBe(certContent('e577-bundle'));
   expect(fs.existsSync(path.join(TEST_DATA_DIR, 'cert', 'e577-c.example.com'))).toBe(false);
 });
 
@@ -441,7 +448,7 @@ test('cert addOver preserves the manual side when an upload has the same destina
       expect(result.success).toBe(false);
       expect(result.msg).toBe(messages['certStr.error5']);
       expect(fs.readFileSync(manual, 'utf8')).toBe('existing certificate');
-      expect(fs.readFileSync(issued, 'utf8')).toBe('bundle');
+      expect(fs.readFileSync(issued, 'utf8')).toBe(certContent('bundle'));
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -449,10 +456,7 @@ test('cert addOver preserves the manual side when an upload has the same destina
 });
 
 test('manual certificate entries validate every domain before saving', async () => {
-  const pem = path.join(E577, 'manual.pem');
-  const key = path.join(E577, 'manual.key');
-  fs.writeFileSync(pem, 'manual fixture');
-  fs.writeFileSync(key, 'manual fixture');
+  const { pem, key } = copyPemPair(E577, 'manual.pem', 'manual.key');
   for (const [domain, accepted] of [
     ['a.example.com,,b.example.com', false], ['../x', false], ['a;b', false],
     ['a\nb', false], ['-a.example.com', false],
@@ -474,7 +478,8 @@ test('manual certificate entries validate every domain before saving', async () 
 });
 
 test('setAutoRenew updates only the renewal flag', async () => {
-  const cert = (await addCert('renew-flag.example.com', '', '')).obj;
+  const { pem, key } = copyPemPair(E577, 'renew.pem', 'renew.key');
+  const cert = (await addCert('renew-flag.example.com', pem, key)).obj;
   const change = await post(root, 'cert/setAutoRenew', { id: cert.id, autoRenew: '1', domain: 'changed.example.com', type: '2' });
   expect(change.success).toBe(true);
   const detail = (await post(root, 'cert/detail', { id: cert.id })).obj;
