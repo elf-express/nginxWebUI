@@ -113,16 +113,7 @@ public class InitConfig {
 
 		// 找回密码
 		if (findPass) {
-			List<Admin> admins = sqlHelper.findAll(Admin.class);
-			for (Admin admin : admins) {
-				String randomPass = RandomUtil.randomString(8);
-				
-				admin.setAuth(false); // 关闭二次验证
-				admin.setPass(EncodePassUtils.encode(randomPass));
-				sqlHelper.updateById(admin);
-				
-				System.out.println(m.get("adminStr.name") + ":" + admin.getName() + " " + m.get("adminStr.pass") + ":" + randomPass);
-			}
+			resetAllPasswords();
 			System.exit(1);
 		}
 
@@ -501,6 +492,21 @@ public class InitConfig {
 
 		// 展示logo
 		showLogo();
+	}
+
+	/** 找回密碼：重設全部帳號的密碼並印出來，同時作廢全部 creditKey */
+	void resetAllPasswords() {
+		List<Admin> admins = sqlHelper.findAll(Admin.class);
+		for (Admin admin : admins) {
+			String randomPass = RandomUtil.randomString(8);
+			
+			admin.setAuth(false); // 关闭二次验证
+			admin.setPass(EncodePassUtils.encode(randomPass));
+			sqlHelper.updateById(admin);
+			
+			System.out.println(m.get("adminStr.name") + ":" + admin.getName() + " " + m.get("adminStr.pass") + ":" + randomPass);
+		}
+		creditService.revokeAll();
 	}
 
 	void clearRemotePasswords() {

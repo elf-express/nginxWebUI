@@ -164,3 +164,42 @@ test('english renew error has no cjk', async () => {
     await setLang(original);
   }
 });
+
+/** 由超管在管理員頁的端點修改帳號 */
+async function editAdmin(action, form) {
+  expect((await (await apiPost(root, `/adminPage/admin/${action}`, { form })).json()).success).toBe(true);
+}
+
+test('api password change revokes key', async () => {
+  const account = await createAccount('pass');
+  const oldKey = await getKey(account);
+
+  // 密碼留空只改兩步驗證，不作廢
+  await editAdmin('changePassOver', { id: account.id, pass: '', auth: 'false' });
+  await expectKeyAccepted(oldKey);
+
+  const pass = 'Changed1234';
+  await editAdmin('changePassOver', { id: account.id, pass, auth: 'false' });
+  await expectKeyRejected(oldKey);
+  await expectKeyAccepted(await getKey({ name: account.name, pass }));
+});
+
+test('api other accounts keep keys', async () => {
+  const changed = await createAccount('changed');
+  const kept = await createAccount('kept');
+  const keptKey = await getKey(kept);
+
+  await editAdmin('changePassOver', { id: changed.id, pass: 'Changed1234', auth: 'false' });
+  await expectKeyAccepted(keptKey);
+  await editAdmin('addOver', { id: changed.id, name: changed.name, api: 'false', type: '0' });
+  await expectKeyAccepted(keptKey);
+  await deleteAccount(changed.id);
+  await expectKeyAccepted(keptKey);
+
+  // 自己只改名稱也不作廢
+  const renamed = `${kept.name}-renamed`;
+  accounts.push(renamed);
+  await editAdmin('addOver', { id: kept.id, name: renamed, api: 'false', type: '1' });
+  expect(await adminIdByName(root, renamed)).toBe(kept.id);
+  await expectKeyAccepted(keptKey);
+});

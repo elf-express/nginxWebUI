@@ -33,6 +33,7 @@ import com.cym.config.HomeConfig;
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
 import com.cym.service.AdminService;
+import com.cym.service.CreditService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.testsupport.FakeContext;
@@ -64,6 +65,7 @@ class AdminControllerTest {
 		AdminService service = new AdminService();
 		ReflectUtil.setFieldValue(service, "sqlHelper", sql);
 		controller.adminService = service;
+		injectCreditService(service, sql);
 		controller.authUtils = new AuthUtils();
 		ContextHolder.currentSet(new FakeContext("/adminPage/admin"));
 		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
@@ -74,6 +76,13 @@ class AdminControllerTest {
 		messages.setPropertiesUtils(new PropertiesUtils());
 		messages.afterInjection();
 		ReflectUtil.setFieldValue(controller, "m", messages);
+	}
+
+	private void injectCreditService(AdminService service, InMemorySqlHelper sql) {
+		CreditService creditService = new CreditService();
+		ReflectUtil.setFieldValue(creditService, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(service, "creditService", creditService);
+		controller.creditService = creditService;
 	}
 
 	@AfterEach
@@ -469,6 +478,7 @@ class AdminControllerTest {
 		ReflectUtil.setFieldValue(service, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		controller.adminService = service;
+		injectCreditService(service, sql);
 
 		Admin caller = account("A", false);
 		caller.setType(0);

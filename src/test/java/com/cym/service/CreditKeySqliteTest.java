@@ -3,6 +3,9 @@ package com.cym.service;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -167,6 +170,39 @@ class CreditKeySqliteTest {
 		assertFalse(service.check(oldKey));
 		assertTrue(service.check(newKey));
 		assertEquals(3, db.sqlHelper.findAllCount(Credit.class));
+	}
+
+	/** 真的 SqlHelper 會把非 List 的集合與空條件組成不同的 SQL，記憶體版看不出來 */
+	@Test
+	void revokeQueriesOnSqlite() throws Exception {
+		db.tableUtils.initTable(Credit.class);
+		CreditService service = new CreditService();
+		ReflectUtil.setFieldValue(service, "sqlHelper", db.sqlHelper);
+		for (String adminId : new String[] { "a0", "a0", "a1", "a2", "", null }) {
+			service.make(adminId);
+		}
+
+		service.revokeByAdmin(null);
+		service.revokeByAdmin(List.of());
+		assertEquals(List.of("", "a0", "a0", "a1", "a2", "null"), owners());
+
+		List<String> ids = new ArrayList<>(Collections.nCopies(2000, "a0"));
+		ids.add(" ");
+		ids.add("gone");
+		service.revokeByAdmin(ids);
+		assertEquals(List.of("", "a1", "a2", "null"), owners());
+		service.revokeByAdmin(Set.of("a1"));
+		assertEquals(List.of("", "a2", "null"), owners());
+
+		service.revokeAll();
+		assertEquals(0, db.sqlHelper.findAllCount(Credit.class));
+		service.revokeAll();
+		assertEquals(0, db.sqlHelper.findAllCount(Credit.class));
+	}
+
+	/** 剩下的 key 屬於哪些帳號（排序過） */
+	private List<String> owners() {
+		return db.sqlHelper.findAll(Credit.class).stream().map(row -> String.valueOf(row.getAdminId())).sorted().toList();
 	}
 
 	private void assertCredit(String key, long expireTime, String replacedBy) {

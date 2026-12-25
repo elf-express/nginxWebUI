@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -110,10 +111,15 @@ public class AdminService {
 	}
 
 	public void addOver(Admin admin, String[] groupIds) {
+		Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
+		boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
 		sqlHelper.insertOrUpdate(admin);
+		if (typeChanged) {
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
+		}
 
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq(AdminGroup::getAdminId, admin.getId()), AdminGroup.class);
-		if (admin.getType() == 1 && groupIds != null) {
+		if (admin.getType() != null && admin.getType() == 1 && groupIds != null) {
 			for (String id : groupIds) {
 				AdminGroup adminGroup = new AdminGroup();
 				adminGroup.setAdminId(admin.getId());
@@ -139,6 +145,10 @@ public class AdminService {
 			admin.setPass(null);
 		}
 		sqlHelper.updateById(admin);
+		// 只改兩步驗證時 pass 是 null，不作廢
+		if (admin.getPass() != null) {
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
+		}
 
 	}
 

@@ -1,5 +1,7 @@
 package com.cym.service;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Component;
@@ -77,6 +79,23 @@ public class CreditService {
 		// 不用 updateById：舊列剛好被刪掉時它會改成新增，讓已作廢的 key 復活
 		sqlHelper.updateMulti(byOldKey, new Update().set("replacedBy", newKey).set("expireTime", expireTime), Credit.class);
 		return newKey;
+	}
+
+	/**
+	 * 作廢這些帳號的全部 key。要在帳號的變更寫入之後才呼叫；
+	 * 與 renew 同步，否則換到一半的新 key 會在刪除之後才存進去。
+	 */
+	public synchronized void revokeByAdmin(Collection<String> adminIds) {
+		if (adminIds == null || adminIds.isEmpty()) {
+			return;
+		}
+		// ConditionWrapper 只把 List 展開成 IN 的多個參數
+		sqlHelper.deleteByQuery(new ConditionAndWrapper().in("adminId", new ArrayList<>(adminIds)), Credit.class);
+	}
+
+	/** 作廢全部帳號的 key */
+	public synchronized void revokeAll() {
+		sqlHelper.deleteByQuery(null, Credit.class);
 	}
 
 	/** 刪除已過期的 key；沒有到期時間的留給啟動時補期限 */

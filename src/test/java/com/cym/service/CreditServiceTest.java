@@ -8,11 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -265,6 +267,93 @@ class CreditServiceTest {
 			assertEquals(2, store.findAllCount(Credit.class));
 		} finally {
 			pool.shutdownNow();
+		}
+	}
+
+	/** 剩下的 key 屬於哪些帳號 */
+	private List<String> owners() {
+		return store.findAll(Credit.class).stream().map(Credit::getAdminId).toList();
+	}
+
+	@Test
+	void revokeByAdminOnlyTouchesListed() {
+		for (String id : new String[] { "2", "3" }) {
+			Admin admin = new Admin();
+			admin.setId(id);
+			store.insertOrUpdate(admin);
+		}
+		String oldKey = service.make("1");
+		String newKey = service.renew(oldKey);
+		String second = service.make("2");
+		String kept = service.make("3");
+
+		service.revokeByAdmin(List.of("1", "2"));
+
+		assertEquals(List.of("3"), owners());
+		for (String key : new String[] { oldKey, newKey, second }) {
+			assertFalse(service.check(key));
+			assertNull(service.renew(key));
+		}
+		assertTrue(service.check(kept));
+	}
+
+	@Test
+	void revokeByAdminEmptyIsNoOp() {
+		String key = service.make("1");
+		List<String> before = snapshot();
+		service.revokeByAdmin(null);
+		service.revokeByAdmin(List.of());
+		assertTrue(before.equals(snapshot()));
+		assertTrue(service.check(key));
+	}
+
+	@Test
+	void revokeAllDeletesEverything() {
+		service.make("1");
+		stored("expired", T - 1);
+		stored("unfilled", null);
+		store.insertOrUpdate(new Credit());
+
+		service.revokeAll();
+
+		assertEquals(0, store.findAllCount(Credit.class));
+		assertEquals(1, store.findAllCount(Admin.class));
+	}
+
+	/** 換新進行到一半時作廢：少了同步，換新會在刪除之後才存進新 key */
+	@Test
+	void revokeDuringRenewLeavesNoKey() throws Exception {
+		List<Runnable> revokes = List.of(() -> service.revokeByAdmin(List.of("1")), () -> service.revokeAll());
+		for (Runnable revoke : revokes) {
+			AtomicBoolean renewing = new AtomicBoolean();
+			CountDownLatch inserting = new CountDownLatch(1);
+			store = new InMemorySqlHelper() {
+				@Override
+				public String insertOrUpdate(Object object) {
+					if (renewing.get()) {
+						inserting.countDown();
+						ThreadUtil.sleep(200);
+					}
+					return super.insertOrUpdate(object);
+				}
+			};
+			Admin admin = new Admin();
+			admin.setId("1");
+			store.insertOrUpdate(admin);
+			ReflectUtil.setFieldValue(service, "sqlHelper", store);
+			String oldKey = service.make("1");
+			renewing.set(true);
+
+			ExecutorService pool = Executors.newSingleThreadExecutor();
+			try {
+				Future<String> renewed = pool.submit(() -> service.renew(oldKey));
+				assertTrue(inserting.await(10, TimeUnit.SECONDS));
+				revoke.run();
+				renewed.get(10, TimeUnit.SECONDS);
+				assertEquals(0, store.findAllCount(Credit.class));
+			} finally {
+				pool.shutdownNow();
+			}
 		}
 	}
 }

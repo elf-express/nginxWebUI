@@ -485,7 +485,9 @@ class AppFilterTest {
 
 	private AdminController adminController() {
 		SettingService settingService = filter.settingService;
+		ReflectUtil.setFieldValue(filter.adminService, "creditService", creditService);
 		AdminController controller = new AdminController();
+		ReflectUtil.setFieldValue(controller, "creditService", creditService);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "adminService", filter.adminService);
 		ReflectUtil.setFieldValue(controller, "m", m);
