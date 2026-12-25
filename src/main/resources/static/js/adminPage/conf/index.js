@@ -98,35 +98,42 @@ function replace() {
 		return;
 	}
 
-	var json = buildJson();
-
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/conf/replace',
-		data: {
-			json: JSON.stringify(json)
-		},
-		dataType: 'json',
-		success: function(data) {
-			if (data.success) {
-				layer.msg(data.obj);
-				loadOrg();
-
-				if (isEditMode) {
-					isEditMode = false;
-					$("#editModeBtn").show();
-					$("#exitEditBtn").hide();
-					$("#editModeBanner").hide();
-					$(".CodeMirror").first().css("border", "1px solid #444");
-					loadConf();
-				}
-			} else {
-				layer.alert(data.msg);
-			}
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
+	// 欄位剛改過時存檔可能還在路上：等它回來，回應裡沒有 nginxPath 就不替換（E-634）
+	afterPathSaved(function(saved) {
+		if (saved != null && !(saved.obj && hasPathValue(saved.obj.nginxPath))) {
+			return;
 		}
+
+		var json = buildJson();
+
+		$.ajax({
+			type: 'POST',
+			url: ctx + '/adminPage/conf/replace',
+			data: {
+				json: JSON.stringify(json)
+			},
+			dataType: 'json',
+			success: function(data) {
+				if (data.success) {
+					layer.msg(data.obj);
+					loadOrg();
+
+					if (isEditMode) {
+						isEditMode = false;
+						$("#editModeBtn").show();
+						$("#exitEditBtn").hide();
+						$("#editModeBanner").hide();
+						$(".CodeMirror").first().css("border", "1px solid #444");
+						loadConf();
+					}
+				} else {
+					layer.alert(data.msg);
+				}
+			},
+			error: function() {
+				layer.alert(commonStr.errorInfo);
+			}
+		});
 	});
 }
 
@@ -339,25 +346,65 @@ function reload() {
 }
 
 
-function saveCmd(onSaved) {
+// 還沒回來的最後一次路徑存檔（Promise，永遠 resolve 為 { ok, data }）；沒有就是 null（E-634）
+var pathSaving = null;
 
-	$.ajax({
-		type: 'POST',
-		url: ctx + '/adminPage/conf/saveCmd',
-		data: {
-			nginxExe: $("#nginxExe").val(),
-			nginxDir: $("#nginxDir").val(),
-			nginxPath: $("#nginxPath").val()
-		},
-		dataType: 'json',
-		success: function(data) {
-			if (typeof onSaved === 'function') onSaved(data);
-		},
-		error: function() {
-			layer.alert(commonStr.errorInfo);
-		}
+function hasPathValue(value) {
+	return value !== null && value !== undefined && value !== '';
+}
+
+// 等最後一次存檔回來：沒有存檔在路上就立刻 next(null)；成功回來 next(回應)；連線失敗不呼叫 next
+function afterPathSaved(next) {
+	if (pathSaving == null) {
+		next(null);
+		return;
+	}
+	pathSaving.then(function(result) {
+		if (result.ok) next(result.data);
 	});
+}
 
+// 一次只送一個存檔：前一個結束（成功或失敗）才送，送出當下才讀欄位值
+function saveCmd(onSaved) {
+	var previous = pathSaving;
+	var current = null;
+
+	var send = function() {
+		return new Promise(function(resolve) {
+			try {
+				$.ajax({
+					type: 'POST',
+					url: ctx + '/adminPage/conf/saveCmd',
+					data: {
+						nginxExe: $("#nginxExe").val(),
+						nginxDir: $("#nginxDir").val(),
+						nginxPath: $("#nginxPath").val()
+					},
+					dataType: 'json',
+					success: function(data) {
+						try {
+							if (data && !data.success) layer.msg(data.msg);
+							if (typeof onSaved === 'function') onSaved(data);
+						} finally {
+							resolve({ ok: true, data: data });
+						}
+					},
+					error: function() {
+						layer.alert(commonStr.errorInfo);
+						resolve({ ok: false });
+					}
+				});
+			} catch (e) {
+				resolve({ ok: false });
+			}
+		});
+	};
+
+	current = (previous == null ? send() : previous.then(send)).then(function(result) {
+		if (pathSaving === current) pathSaving = null;
+		return result;
+	});
+	pathSaving = current;
 }
 
 
@@ -367,7 +414,7 @@ function selectRootCustom(inputId) {
 		$("#" + inputId).val(val);
 		if (inputId === 'nginxPath') {
 			saveCmd(function(data) {
-				if (data.success && data.obj && data.obj.nginxPath != null) loadOrg();
+				if (data && data.obj && hasPathValue(data.obj.nginxPath)) loadOrg();
 			});
 		} else {
 			saveCmd();
