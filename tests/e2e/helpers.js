@@ -1,4 +1,5 @@
 const { expect, request } = require('@playwright/test');
+const { testEnv, fixturePass } = require('./test-env');
 const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -39,7 +40,7 @@ const TEST_CAPTCHA = '1234';
 
 // 測試帳號
 const TEST_ADMIN = 'admin';
-const TEST_PASS = 'Admin1234';
+const TEST_PASS = testEnv('NWU_TEST_ADMIN_PASS');
 
 let serverProcess = null;
 
@@ -332,6 +333,7 @@ module.exports = {
   TEST_CAPTCHA,
   TEST_ADMIN,
   TEST_PASS,
+  fixturePass,
   cleanTestData,
   startApp,
   stopApp,

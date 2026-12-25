@@ -26,11 +26,12 @@ import com.cym.utils.JsonResult;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** CrowdSec 連線設定 API：只回遮罩值與來源、只存寬限秒數、不讀資料庫舊設定。 */
 class CrowdSecControllerTest {
 	private static final String KEY = "bouncer-plaintext-key-a3f9";
-	private static final String PASS = "machine-plaintext-pass-77c1";
+	private static final String PASS = TestEnv.fixturePass("crowdsec-plaintext");
 
 	@TempDir
 	Path tmp;

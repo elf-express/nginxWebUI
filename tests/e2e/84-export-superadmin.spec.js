@@ -9,11 +9,12 @@ const {
   BASE_URL, TEST_PORT, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR,
   apiPost, apiCsrfHeaders, loginAs, newSessionAs, createLimitedAdmin, projectVersion,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 test.describe.configure({ mode: 'serial' });
 
-const LIMITED = { name: 'e576-export-limited', pass: 'E576-export-limited-2026' };
+const LIMITED = { name: 'e576-export-limited', pass: fixturePass('e576-export-limited-2026') };
 const GROUP_NAME = 'e576-export-group';
 const NODE_DESCR = 'e576-export-node';
 const CERT_DOMAIN = 'e576-export.example.com';
@@ -261,7 +262,7 @@ test('raw paths never reach the node', async () => {
 
   const addedNode = await (await apiPost(root, '/adminPage/remote/addOver', {
     form: {
-      protocol: 'http', name: 'stub-user', pass: 'stub-password', descr: NODE_DESCR,
+      protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr: NODE_DESCR,
       code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: groupId,
     },
   })).json();

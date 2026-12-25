@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const url = '/adminPage/template';
 const PREFIX = 'e546-tpl-';
@@ -149,7 +150,7 @@ test('session expired redirects to login', async ({ page, context }) => {
 test('restricted admin can read pageData', async () => {
   const root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
-  const user = { name: 'e546-tpl-limited', pass: 'E546-limited-pass' };
+  const user = { name: 'e546-tpl-limited', pass: fixturePass('e546-limited-pass') };
   let id;
   let api;
   try {

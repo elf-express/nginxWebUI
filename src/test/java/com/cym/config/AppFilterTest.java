@@ -38,6 +38,7 @@ import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /**
  * AppFilter 的兩道認證閘門：
@@ -458,7 +459,7 @@ class AppFilterTest {
 	// ───────────── 管理員管理頁只給超管（E-64） ─────────────
 
 	private static final String ORIGINAL_HASH = "original-hash";
-	private static final String MAIL_PASS = "mail-secret";
+	private static final String MAIL_PASS = TestEnv.fixturePass("mail");
 
 	private Admin storedAdmin(String name, int type) {
 		Admin admin = new Admin();

@@ -38,10 +38,11 @@ import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** ASN Manual 推送與撤銷經 machine 帳號寫進（假）LAPI。 */
 class AsnBlockServicePushTest {
-	private static final String PASSWORD = "machine-pass-0123456789";
+	private static final String PASSWORD = TestEnv.fixturePass("crowdsec-machine");
 	private static final String TAG = "nginxwebui:as-ban:AS64500";
 
 	@TempDir

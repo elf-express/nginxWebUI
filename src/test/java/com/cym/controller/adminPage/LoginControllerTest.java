@@ -29,11 +29,12 @@ import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** 登入端點：回應不含密碼雜湊、TOTP 密鑰與 API token；getAuth 不論是否帶 remote 都要驗證碼。 */
 class LoginControllerTest {
 	private static final String NAME = "admin";
-	private static final String PASS = "Admin1234";
+	private static final String PASS = TestEnv.get("NWU_TEST_ADMIN_PASS");
 	private static final String CAPTCHA = "1234";
 	private static final String TOKEN = "api-token-secret";
 

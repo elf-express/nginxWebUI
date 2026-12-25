@@ -14,9 +14,11 @@ import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
+import com.cym.testsupport.TestEnv;
 
 /** E-562／E-577：通用設定讀取已移除，getLastCmd／runCmd 只收 cmdStart／cmdStop */
 class ConfControllerSecretKeyTest {
+	private static final String MAIL_PASS = TestEnv.fixturePass("mail");
 	ConfController controller;
 	/** 記錄 set 被呼叫的 key；setKey 拒絕時應保持空白 */
 	StringBuilder setCalls;
@@ -41,7 +43,7 @@ class ConfControllerSecretKeyTest {
 				// 模擬 MySQL ai_ci collation：帶重音或全形的寫法也命中 mail_pass 那一列
 				String k = key == null ? "" : key.trim();
 				if ("mail_pass".equalsIgnoreCase(k) || "ma\u00edl_pass".equals(k) || "\uff4d\uff41\uff49\uff4c_\uff50\uff41\uff53\uff53".equals(k)) {
-					return row("mail_pass", "e562-secret");
+					return row("mail_pass", MAIL_PASS);
 				}
 				// 模擬 collation：帶重音的 maíl_host 命中 mail_host 那一列
 				if ("mail_host".equals(k) || "ma\u00edl_host".equals(k)) {
@@ -80,7 +82,7 @@ class ConfControllerSecretKeyTest {
 			JsonResult r = controller.getLastCmd(k);
 			assertTrue(r.isSuccess());
 			assertNull(r.getObj(), k);
-			assertFalse(JSONUtil.toJsonStr(r).contains("e562-secret"), k);
+			assertFalse(JSONUtil.toJsonStr(r).contains(MAIL_PASS), k);
 		}
 	}
 

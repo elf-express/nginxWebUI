@@ -4,9 +4,10 @@
  */
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, apiPost, loginAs, createLimitedAdmin, adminIdByName } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
-const LIMITED = { name: 'e64-limited', pass: 'E64-limited-pass' };
-const VICTIM = { name: 'e64-victim', pass: 'E64-victim-pass' };
+const LIMITED = { name: 'e64-limited', pass: fixturePass('e64-limited-pass') };
+const VICTIM = { name: 'e64-victim', pass: fixturePass('e64-victim-pass') };
 
 test.describe('管理員管理端點只給超管（E-64）', () => {
   let root;
@@ -36,7 +37,7 @@ test.describe('管理員管理端點只給超管（E-64）', () => {
 
       const attempts = [
         ['addOver', { id: limitedId, name: LIMITED.name, api: 'false', type: '0' }],
-        ['changePassOver', { id: victimId, pass: 'hacked-pass', auth: 'false' }],
+        ['changePassOver', { id: victimId, pass: fixturePass('hacked-pass'), auth: 'false' }],
         ['del', { id: victimId }],
         ['getMailSetting', {}],
       ];

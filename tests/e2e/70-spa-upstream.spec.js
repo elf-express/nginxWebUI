@@ -1,12 +1,13 @@
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const url = '/adminPage/upstream';
 // 本 spec 建立的 upstream 名稱都以這個前綴開頭，清理時只刪這些
 const PREFIX = 'e561-';
 const TPL_PREFIX = 'e561-tpl-';
 const SECRET = 'e561-vue-secret';
-const LIMITED = { name: 'e561-vue-limited', pass: 'E561-vue-limited-pass' };
+const LIMITED = { name: 'e561-vue-limited', pass: fixturePass('e561-vue-limited-pass') };
 const MAIL_BASE = { mail_host: 'smtp.e561.local', mail_port: '2525', mail_from: 'e561@example.com', mail_user: 'e561-user', mail_ssl: 'false', mail_interval: '7' };
 const CJK = /[一-鿿]/;
 let messages;

@@ -1,5 +1,6 @@
 const { test: base, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_CAPTCHA, TEST_DATA_DIR, createLimitedAdmin, newSessionAs, apiPost } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const endpoint = '/adminPage/remote';
@@ -31,7 +32,7 @@ const test = base.extend({
       servers.add(server);
       const { host: ip, port } = server;
       const descr = 'e547-' + label + '-' + port;
-      const form = { protocol: 'http', name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA, descr, ip, port, parentId };
+      const form = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA, descr, ip, port, parentId };
       expect((await post(page, 'addOver', form)).success).toBe(true);
       const rows = (await (await page.request.get(endpoint + '/allTable')).json()).data;
       const { id } = rows.find(row => row.ip === ip && row.port === port);
@@ -500,7 +501,7 @@ test('english sync and cmd texts', async ({ page, nodes }) => {
 const monitorTest = test.extend({
   limited: async ({ page, browser, nodes }, use) => {
     const name = 'e547-' + Date.now();
-    const pass = 'Limited1234';
+    const pass = fixturePass('limited1234');
     const id = await createLimitedAdmin(page.request, { name, pass });
     let context;
     try {

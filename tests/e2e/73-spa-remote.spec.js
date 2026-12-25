@@ -3,10 +3,11 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, loginAs, adminIdByName, apiPost, TEST_CAPTCHA, TEST_ADMIN, TEST_PASS, BASE_URL,
   TEST_DATA_DIR, newSessionAs, csrfPost } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const endpoint = '/adminPage/remote';
-const baseForm = { protocol: 'http', name: 'stub-user', pass: 'stub-password', descr: 'e547', code: TEST_CAPTCHA };
+const baseForm = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr: 'e547', code: TEST_CAPTCHA };
 const rows = async page => (await (await page.request.get(endpoint + '/allTable')).json()).data;
 
 async function post(page, path, form) {
@@ -173,8 +174,8 @@ test.describe('remote page and legacy management', () => {
       const adminPost = async (path, form) => (await apiPost(page.request, '/adminPage/admin/' + path, { form })).json();
       expect((await adminPost('addOver', { name, api: 'false', type: '1', parentId: group })).success).toBe(true);
       adminId = await adminIdByName(page, name);
-      expect((await adminPost('changePassOver', { id: adminId, pass: 'Limited1234', auth: 'false' })).success).toBe(true);
-      api = await loginAs(name, 'Limited1234');
+      expect((await adminPost('changePassOver', { id: adminId, pass: fixturePass('limited1234'), auth: 'false' })).success).toBe(true);
+      api = await loginAs(name, fixturePass('limited1234'));
       const limited = await getPage(api);
       expect(limited.success).toBe(true);
       expect(limited.obj.superAdmin).toBe(false);
@@ -325,7 +326,7 @@ test.describe('Vue remote management', () => {
 
   async function limited(page, ...groups) {
     const name = 'e548-' + Date.now();
-    const pass = 'Limited1234';
+    const pass = fixturePass('limited1234');
     const api = page.request;
     await saveLimited(page, { name }, groups);
     const account = { name, id: await adminIdByName(page, name) };
