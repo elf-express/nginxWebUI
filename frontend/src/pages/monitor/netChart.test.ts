@@ -83,6 +83,12 @@ describe('netChartOption', () => {
     expect(option.series[1]).toMatchObject({ name: 'Receive', type: 'line', data: [2, 4] })
   })
 
+  it('keeps the legend at the top like the legacy page', () => {
+    const option = netChartOption(points, labels) as Record<string, any>
+
+    expect(option.legend.top).toBe(8)
+  })
+
   it('colours each line and fills it at 0.3 opacity', () => {
     const option = netChartOption(points, labels) as Record<string, any>
 

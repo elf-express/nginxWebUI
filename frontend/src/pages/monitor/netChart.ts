@@ -69,7 +69,8 @@ export function netChartOption(points: NetPoint[], labels: NetChartLabels): Reco
   return {
     title: { text: labels.title, left: 'left' },
     tooltip: { trigger: 'axis', formatter: (params: NetTooltipParam[]) => netTooltip(params) },
-    legend: { data: [labels.send, labels.receive] },
+    // echarts 6 的圖例預設在底部；固定在上方，與舊頁一致
+    legend: { data: [labels.send, labels.receive], top: 8 },
     grid: { left: 64, right: 24, top: 64, bottom: 40 },
     xAxis: { type: 'category', name: labels.time, data: points.map((p) => p.time) },
     yAxis: { type: 'value', axisLabel: { formatter: '{value} kB/s' } },

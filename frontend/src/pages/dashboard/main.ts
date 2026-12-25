@@ -2,7 +2,6 @@ import { createApp, type App, type Component } from 'vue'
 import { SessionExpiredError } from '../../shared/http'
 import { loadMessages } from '../../shared/i18n'
 import { fetchShellBootstrap } from '../../shared/shellBootstrap'
-import DashboardPage from './DashboardPage.vue'
 
 /** 超管（admin.type 0）才能操作 QPS 重試與停用；讀不到外框資料時當成受限帳號，不影響掛載（E-624） */
 export async function canManageFromShell(): Promise<boolean> {
@@ -18,7 +17,7 @@ export async function canManageFromShell(): Promise<boolean> {
  * 不轉址、不動原本的監控內容；掛載完成後的錯誤只記錄。
  */
 export async function mountDashboard(
-  loadPage: () => Promise<{ default: Component }> = async () => ({ default: DashboardPage }),
+  loadPage: () => Promise<{ default: Component }> = () => import('./DashboardPage.vue'),
 ): Promise<App | null> {
   const host = document.getElementById('dashboardApp')
   if (!host) return null
