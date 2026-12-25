@@ -36,7 +36,8 @@
 					<a><cite>${menuStr.monitor}</cite></a>
 				</span>
 
-				<input type="hidden" id="isInit" value="${isInit}"> 
+				<#-- 引導只對超管彈出；節點看主控端轉發帶來的 showAdmin（E-739） -->
+				<input type="hidden" id="isInit" value="<#if admin.type == 0 || showAdmin == 'true'>${isInit}<#else>true</#if>"> 
 
 				<!-- 首頁儀表板由 Vue 掛載（frontend/src/pages/dashboard/）；載入失敗時顯示 data-load-failed，不影響下方監控 -->
 				<div id="dashboardApp" data-load-failed="${spaStr.loadFailed}"></div>
@@ -72,7 +73,7 @@
 								
 								<div class="layui-card-body">
 									<#list list as disk>
-										<span class="layui-breadcrumb"><span>${disk.path} (${disk.useSpace} / ${disk.totalSpace})</span></span>
+										<span class="layui-breadcrumb"><span>${disk.path?html} (${disk.useSpace} / ${disk.totalSpace})</span></span>
 										<div class="layui-progress" lay-showpercent="true" style="margin-top: 20px;margin-bottom: 10px;">
 											<div class="layui-progress-bar layui-bg-blue" lay-percent="${disk.percent}"></div>
 										</div>
@@ -118,7 +119,7 @@
 				<div class="layui-form-item">
 					<label class="layui-form-label long">nginx ${monitorStr.exe}</label>
 					<div class="layui-input-inline">
-						<input type="text" id="nginxExe" class="layui-input" value="${nginxExe}">
+						<input type="text" id="nginxExe" class="layui-input" value="${nginxExe?html}">
 					</div>
 					<div class="layui-input-inline short">
 						<i class="layui-icon layui-icon-export" onclick="selectRoot('nginxExe')"></i>   
@@ -128,7 +129,7 @@
 				<div class="layui-form-item">
 					<label class="layui-form-label long">nginx ${commonStr.dir}</label>
 					<div class="layui-input-inline">
-						<input type="text" id="nginxDir" class="layui-input" value="${nginxDir}">
+						<input type="text" id="nginxDir" class="layui-input" value="${nginxDir?html}">
 					</div>
 					<div class="layui-input-inline short">
 						<i class="layui-icon layui-icon-export" onclick="selectRoot('nginxDir')"></i>   
@@ -147,6 +148,8 @@
 
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_root.html'/>
+	<#-- echarts 只有舊監控頁用，不再經 script.html 進每個舊頁（E-739） -->
+	<script src="${ctx?html}/lib/echarts/echarts.min.js" type="text/javascript"></script>
 	<script src="${(ctx!'')?html}/js/adminPage/monitor/index.js?v=${jsrandom}" type="text/javascript"></script>
 	<script type="module" src="${(ctx!'')?html}/js/spa/dashboard.js?v=${jsrandom}" onerror="var el=document.getElementById('dashboardApp');el.textContent=el.getAttribute('data-load-failed');"></script>
 </body>

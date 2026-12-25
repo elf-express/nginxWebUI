@@ -269,7 +269,9 @@ public class AppFilter implements Filter {
 	/**
 	 * E-554：只給超管的寫入／下載端點（{@link #normalizedPath} 之後的小寫路徑）。
 	 * 判斷的帳號依序是 session 帳號 → 沒有 session 時 creditKey 的帳號 → /api/* 的 token 帳號。
-	 * 後續 Plan 只往這裡加路徑。
+	 * 後續 Plan 只往這裡加路徑。E-647：四頁（upstream、stream、basic、template）與 /api/upstream、
+	 * /api/basic、/api/param 的寫入共 29 條；upstreamStatus、upstreamOver 的 controller 檢查保留，
+	 * 收進清單是為了在轉發前擋下。
 	 */
 	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
 			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
@@ -279,11 +281,25 @@ public class AppFilter implements Filter {
 			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
 			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
 			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
-			"/api/cert/gettxtvalue", "/api/cert/download", "/adminpage/server/addover", "/adminpage/server/setenable",
-			"/adminpage/server/del", "/adminpage/server/importserver", "/adminpage/server/editdescr",
-			"/adminpage/server/setorder", "/adminpage/server/setlocationdescr", "/adminpage/root/getlist",
-			"/adminpage/root/mkdir", "/api/server/insertorupdate", "/api/server/delete",
-			"/api/server/insertorupdatelocation", "/api/server/deletelocation");
+			"/api/cert/gettxtvalue", "/api/cert/download", "/adminpage/upstream/addover",
+			"/adminpage/upstream/saveblock", "/adminpage/upstream/del", "/adminpage/upstream/setmonitor",
+			"/adminpage/upstream/setorder", "/adminpage/upstream/editdescr", "/adminpage/upstream/upstreamstatus",
+			"/adminpage/upstream/upstreamover", "/adminpage/stream/addover", "/adminpage/stream/saveblock",
+			"/adminpage/stream/addtemplate", "/adminpage/stream/del", "/adminpage/stream/setorder",
+			"/adminpage/stream/addgiudeover", "/adminpage/basic/addover", "/adminpage/basic/setorder",
+			"/adminpage/basic/del", "/adminpage/basic/setmoduleenable", "/adminpage/template/addover",
+			"/adminpage/template/del", "/api/upstream/insertorupdate", "/api/upstream/delete",
+			"/api/upstream/insertorupdateserver", "/api/basic/insertorupdatebasic", "/api/basic/delbasic",
+			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
+			"/api/param/del",
+			// E-739：nginx 路徑設定與 QPS 停用／重試
+			"/adminpage/monitor/addnginxgiudeover", "/adminpage/dashboard/qpsretry", "/adminpage/dashboard/qpsdisable",
+			// E-746：反向代理寫入、主機檔案樹與 /api/server 寫入
+			"/adminpage/server/addover", "/adminpage/server/setenable", "/adminpage/server/del",
+			"/adminpage/server/importserver", "/adminpage/server/editdescr", "/adminpage/server/setorder",
+			"/adminpage/server/setlocationdescr", "/adminpage/root/getlist", "/adminpage/root/mkdir",
+			"/api/server/insertorupdate", "/api/server/delete", "/api/server/insertorupdatelocation",
+			"/api/server/deletelocation");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
@@ -329,9 +345,17 @@ public class AppFilter implements Filter {
 				&& ctx.session("admin") instanceof Admin admin && Integer.valueOf(0).equals(admin.getType());
 	}
 
+	/** 字典取自主控端的頁面（大小寫須相符）：遠端管理頁與監控首頁（E-739）。 */
+	static final Set<String> LOCAL_DICTIONARY_PAGES = Set.of("remote", "monitor");
+
+	// Set.of 的 contains(null) 會丟 NPE，沒帶標頭的請求先擋掉
+	static boolean isLocalDictionaryPage(String page) {
+		return page != null && LOCAL_DICTIONARY_PAGES.contains(page);
+	}
+
 	static boolean isLocalRemoteDictionary(Context ctx) {
 		return "/adminPage/i18n".equals(ctx.path()) && "GET".equals(ctx.method())
-				&& "remote".equals(ctx.header("X-Local-Page")) && Boolean.TRUE.equals(ctx.session("isLogin"))
+				&& isLocalDictionaryPage(ctx.header("X-Local-Page")) && Boolean.TRUE.equals(ctx.session("isLogin"))
 				&& ctx.session("admin") instanceof Admin;
 	}
 

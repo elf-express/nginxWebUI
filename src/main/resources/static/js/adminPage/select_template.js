@@ -22,7 +22,7 @@ $(function() {
 				} else {
 					for (var i = 0; i < list.length; i++) {
 						var template = list[i];
-						var html = `<option value="${template.id}">${template.name}</option>`;
+						var html = `<option value="${escapeHtml(template.id)}">${escapeHtml(template.name)}</option>`;
 						$("#selectTemplateId").append(html);
 					}
 				}
@@ -99,9 +99,9 @@ function selectTemplateOver() {
 								${templateStr.template}
 							</td>
 							<td  style="width: ${includePosition ? '40%' : '50%'};">
-								${ext.template.name}
-								<input type="hidden" name="templateValue" value="${ext.template.id}">
-								<input type="hidden" name="templateName" value="${ext.template.name}">
+								${escapeHtml(ext.template.name)}
+								<input type="hidden" name="templateValue" value="${escapeHtml(ext.template.id)}">
+								<input type="hidden" name="templateName" value="${escapeHtml(ext.template.name)}">
 							</td>
 							${positionTd}
 							<td>
