@@ -5,7 +5,7 @@ const ADMIN_PAGE = '/adminPage/admin';
 const UPSTREAM_PAGE = '/adminPage/upstream';
 const STREAM_PAGE = '/adminPage/stream';
 const PROTECTION_CERT_PAGE = '/adminPage/protectionCert';
-const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', PROTECTION_CERT_PAGE];
+const MIGRATED_PAGES = ['/adminPage/monitor', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', PROTECTION_CERT_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 const LISTING_PAGES = [

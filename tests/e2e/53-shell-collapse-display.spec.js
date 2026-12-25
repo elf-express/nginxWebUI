@@ -2,7 +2,7 @@
  * E-497：系統運行狀態頁的外框顯示瑕疵——側邊欄收合後的版面、GeoIP 版本間距、AI 佔位文字、繁中用語。
  */
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { login, closeNginxGuide, csrfPost } = require('./helpers');
 
 async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
@@ -14,10 +14,10 @@ async function setLang(page, lang) {
 }
 
 async function openMonitor(page) {
-  await page.goto('/adminPage/monitor?legacy=1');
+  await page.goto('/adminPage/monitor');
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   await expect(page.locator('#adminShellApp header')).toBeVisible();
-  await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });
+  await closeNginxGuide(page);
 }
 
 test.describe('E-497 外框顯示', () => {

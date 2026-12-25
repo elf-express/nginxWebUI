@@ -7,7 +7,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
-const { PROJECT_ROOT, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, login, closeNginxGuide, csrfPost } = require('./helpers');
 
 const SNAPSHOT = '/adminPage/dashboard/snapshot';
 const SERVERS = '/adminPage/dashboard/servers';
@@ -174,10 +174,11 @@ async function mockDashboard(page, state) {
   return state;
 }
 
-async function openDashboard(page) {
-  await page.goto('/adminPage/monitor?legacy=1');
+async function openDashboard(page, path = '/adminPage/monitor') {
+  await page.goto(path);
   // 測試 server 沒有 nginx，monitor 頁會先彈出安裝方式視窗，遮罩會擋住點擊
-  await page.evaluate(() => window.layer?.closeAll());
+  await closeNginxGuide(page);
+  await expect(page.locator('.layui-layer-shade:visible, .ant-modal-mask:visible')).toHaveCount(0);
   await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
 }
 
@@ -222,7 +223,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
   test('monitor keeps legacy panels', async ({ page }) => {
     const { msg } = await loadMessages(page);
     await mockDashboard(page, { snapshot: snapshotOf() });
-    await openDashboard(page);
+    await openDashboard(page, '/adminPage/monitor?legacy=1');
 
     await expect(page.locator('#cpuCount').locator('xpath=ancestor::div[contains(@class,"layui-card-header")]')).toContainText(msg('monitorStr.cpuRatio'));
     await expect(page.locator('#memContent').locator('xpath=ancestor::div[contains(@class,"layui-card-header")]')).toContainText(msg('monitorStr.memUse'));
@@ -558,8 +559,9 @@ test.describe('首頁防護儀表板（E-381）', () => {
         await openDashboard(page);
         const root = page.locator('#dashboardApp');
 
-        await expect(root.locator('h1')).toHaveText(msg('dashboardStr.title'));
-        titles.add(await root.locator('h1').innerText());
+        const title = root.getByRole('heading', { level: 2, name: msg('dashboardStr.title'), exact: true });
+        await expect(title).toHaveText(msg('dashboardStr.title'));
+        titles.add(await title.innerText());
         await expect(root.locator('.dash-local')).toHaveText(msg('dashboardStr.localNode'));
         await expect(root.locator('.dash-site .ant-select-selection-item')).toHaveText(msg('dashboardStr.allSites'));
         await expect(root.locator('.dash-span .ant-radio-button-wrapper')).toHaveText(
@@ -638,8 +640,8 @@ test.describe('首頁防護儀表板（E-381）', () => {
         await expect.poll(() => mapPixels(page, [[0x07, 0x54, 0x56]]).then((r) => (r ? r.counts[0] : 0))).toBeGreaterThan(100);
         // 沒有 nginx 時安裝方式視窗可能在載入後才彈出，關到遮罩消失為止
         await expect.poll(async () => {
-          await page.evaluate(() => window.layer?.closeAll());
-          return page.locator('.layui-layer-shade').count();
+          await closeNginxGuide(page);
+          return page.locator('.layui-layer-shade, .ant-modal-mask:visible').count();
         }).toBe(0);
 
         const overflow = () => page.evaluate(() => ({
@@ -758,7 +760,11 @@ test.describe('首頁防護儀表板（E-381）', () => {
       .filter((el) => !el.closest('.ant-select, .ant-radio-group, .ant-btn'))
       .map((el) => `${el.tagName}.${String(el.className).slice(0, 40)}[tabindex=${el.getAttribute('tabindex')}]`));
     expect(tabbable, '儀表板內不應有 country-rank 以外的 tabindex 元素').toEqual([]);
-    await expect(root.locator('h1')).toHaveCount(1);
+    // 嵌在監控首頁：儀表板標題是 h2，整頁唯一的 h1 是頁面標題
+    const { msg } = await loadMessages(page);
+    await expect(root.getByRole('heading', { level: 2, name: msg('dashboardStr.title'), exact: true })).toHaveCount(1);
+    await expect(root.locator('h1')).toHaveCount(0);
+    await expect(page.locator('h1')).toHaveCount(1);
   });
 });
 
@@ -835,8 +841,8 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
   async function toggle(page, key) {
     const { msg } = await loadMessages(page);
     await expect.poll(async () => {
-      await page.evaluate(() => window.layer?.closeAll());
-      return page.locator('.layui-layer-shade').count();
+      await closeNginxGuide(page);
+      return page.locator('.layui-layer-shade, .ant-modal-mask:visible').count();
     }).toBe(0);
     await page.locator('#adminShellApp header').getByRole('button', { name: msg(key), exact: true }).click();
   }
@@ -902,8 +908,8 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
     });
     const now = Date.now();
     await mockDashboard(page, { snapshot: (_, n) => n === 1 ? snapshotOf({ now }) : new Promise(() => {}) });
-    await page.goto('/adminPage/monitor?legacy=1', { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => window.layer?.closeAll());
+    await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
+    await closeNginxGuide(page);
     await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
     expect(await page.evaluate(() => document.body.hasAttribute('data-admin-shell'))).toBe(false);
     const before = await fitBoth(page);

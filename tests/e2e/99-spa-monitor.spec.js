@@ -4,7 +4,7 @@
 // Vue 版的 isInit 一律以 page.route 改寫 pageData 造出；伺服器的 nginx 路徑、語言與節點只在 finally 還原的案例裡改，
 // 讀伺服器實值用 API context（不經 page.route）。整份 serial，不並行。
 const { test, expect } = require('@playwright/test');
-const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin } = require('./helpers');
+const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 test.describe.configure({ mode: 'serial' });
@@ -59,7 +59,7 @@ async function routeQpsApplyFailed(page) {
 /** 舊監控頁：nginx 路徑未設定時超管會先看到 layui 引導，遮罩會擋住點擊 */
 async function openLegacyDashboard(page) {
   await page.goto('/adminPage/monitor?legacy=1');
-  await page.evaluate(() => window.layer?.closeAll());
+  await closeNginxGuide(page);
   const root = page.locator('#dashboardApp');
   await expect(root.locator('.dashboard')).toBeVisible();
   return root;
@@ -279,7 +279,7 @@ test.describe('e624 vue monitor entry', () => {
   test('legacy=1 is legacy', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       await page.goto('/adminPage/monitor?legacy=1');
-      await page.evaluate(() => window.layer?.closeAll());
+      await closeNginxGuide(page);
       await expect(page.locator('#netDiv')).toBeAttached();
       await expect(page.locator('.layui-progress').first()).toBeAttached();
       await expect(page.locator('#app')).toHaveCount(0);
@@ -746,19 +746,20 @@ test.describe('e624 vue node and wording', () => {
       res.end(JSON.stringify({ success: true, status: '200', obj }));
     };
     const stub = await startRemoteStub();
-    stub.set(VUE_URL, (req, res, body) => {
-      res.setHeader('Content-Type', 'text/html;charset=utf-8');
-      // 轉發的頁面請求是 POST，原本的 query 可能在網址或 body
-      const legacy = [new URL(req.url, 'http://stub').searchParams, new URLSearchParams(body)].some((p) => p.get('legacy') === '1');
-      res.end(legacy ? legacyHtml : html);
-    });
-    stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], isInit: true, nginxExe: 'nginx', nginxDir: '' }));
-    stub.set(LOAD, sendJson(LOAD_A));
-    stub.set(NETWORK, sendJson({ send: 1, receive: 2, time: '00:00:00' }));
-    stub.set('/adminPage/i18n', sendJson(stripped));
     let nodeId;
-    const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+    let ctx;
     try {
+      stub.set(VUE_URL, (req, res, body) => {
+        res.setHeader('Content-Type', 'text/html;charset=utf-8');
+        // 轉發的頁面請求是 POST，原本的 query 可能在網址或 body
+        const legacy = [new URL(req.url, 'http://stub').searchParams, new URLSearchParams(body)].some((p) => p.get('legacy') === '1');
+        res.end(legacy ? legacyHtml : html);
+      });
+      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], isInit: true, nginxExe: 'nginx', nginxDir: '' }));
+      stub.set(LOAD, sendJson(LOAD_A));
+      stub.set(NETWORK, sendJson({ send: 1, receive: 2, time: '00:00:00' }));
+      stub.set('/adminPage/i18n', sendJson(stripped));
+      ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
       const added = await (await apiPost(root, '/adminPage/remote/addOver', {
         form: { protocol: 'http', name: 'stub-user', pass: 'stub-password', descr, code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '' },
       })).json();
@@ -796,10 +797,10 @@ test.describe('e624 vue node and wording', () => {
     } finally {
       // 每一步各自 finally：前一步失敗也照樣切回本機、關 context、刪節點、關 stub
       try {
-        await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } });
+        if (ctx) await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } });
       } finally {
         try {
-          await ctx.close();
+          await ctx?.close();
         } finally {
           try {
             // addOver 成功但還沒查到 id 就失敗時，用 stub 的位址補查
@@ -964,13 +965,72 @@ test.describe('e624 vue against legacy', () => {
           await openVue(page);
         } else {
           await page.goto(url);
-          await page.evaluate(() => window.layer?.closeAll());
+          await closeNginxGuide(page);
         }
         const header = page.locator('#dashboardApp .dash-header');
         await expect(header, url).toBeVisible();
         expect(await header.evaluate((el) => getComputedStyle(el).display), url).toBe('flex');
         expect(await page.locator('#dashboardApp .dash-title').evaluate((el) => getComputedStyle(el).fontSize), url).toBe('20px');
       }
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 3：既有 E2E 共用的 closeNginxGuide（用伺服器實值，不以 page.route 改 isInit）
+// ---------------------------------------------------------------------------
+
+test.describe.serial('e624 closeNginxGuide', () => {
+  let original;
+
+  const savePaths = async (nginxExe, nginxDir) => {
+    const saved = await (await apiPost(root, SAVE, { form: { nginxExe, nginxDir } })).json();
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+  };
+
+  test.beforeAll(async () => {
+    const { nginxExe, nginxDir } = (await (await root.get('/adminPage/monitor/pageData')).json()).obj;
+    original = { nginxExe, nginxDir };
+  });
+
+  test.afterAll(async () => {
+    if (original) await savePaths(original.nginxExe, original.nginxDir);
+  });
+
+  test('closeNginxGuide closes a late Vue guide', async ({ browser }) => {
+    await savePaths('', '');
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      // 只延後、不改回應：引導比 h1 晚出現
+      await page.route(PAGE_DATA, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.continue();
+      });
+      await page.goto(VUE_URL);
+      await closeNginxGuide(page);
+      const pending = page.getByTestId('init-notice').getByText(msg('monitorStr.initPending'), { exact: true });
+      await expect(pending).toBeVisible();
+      await expect(page.locator('.ant-modal-mask:visible')).toHaveCount(0);
+
+      // 同一次載入再呼叫：立刻返回，不等第二個引導
+      let timer;
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 2000); });
+      const winner = await Promise.race([closeNginxGuide(page).then(() => 'closed'), timeout]);
+      clearTimeout(timer);
+      expect(winner).toBe('closed');
+      await expect(pending).toBeVisible();
+
+      await page.locator('#adminShellApp nav a[href$="/adminPage/basic"]').click();
+      await expect(page).toHaveURL(/\/adminPage\/basic(\?|$)/);
+    });
+  });
+
+  test('closeNginxGuide is a no-op when nginx is set', async ({ browser }) => {
+    await savePaths('nginx', '');
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await page.goto(VUE_URL);
+      await closeNginxGuide(page);
+      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
     });
   });
 });

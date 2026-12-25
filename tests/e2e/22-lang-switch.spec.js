@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { login, closeNginxGuide } = require('./helpers');
 
 // header 目前可見的語言按鈕（Vue 外框或回退時的舊版 header），名稱以三語的「切換語言」開頭
 const langButton = (page) => page.getByRole('button', { name: /^(切换语言|切換語言|Change language)/ });
@@ -19,15 +19,8 @@ test.describe('語言切換 UI（國旗 icon）', () => {
 
   test.beforeEach(async ({ page }) => {
     await login(page);
-    // 關掉 monitor 頁面登入後可能 auto-open 的 layer（版本通知等），否則遮罩會擋住 header
-    await page.evaluate(() => {
-      if (window.layer && typeof window.layer.closeAll === 'function') {
-        window.layer.closeAll();
-      }
-    });
-    await page.locator('.layui-layer-shade').first()
-      .waitFor({ state: 'hidden', timeout: 3000 })
-      .catch(() => {});
+    // 關掉監控首頁登入後會自動開啟的初始化引導，否則遮罩會擋住 header
+    await closeNginxGuide(page);
   });
 
   test('header 的 Language 連結顯示目前語系國旗', async ({ page }) => {
@@ -71,13 +64,7 @@ test.describe('語言切換 UI（國旗 icon）', () => {
     await expect(flagImg).toHaveAttribute('src', /\/tw\.svg$/, { timeout: 15000 });
 
     // 切回简体中文避免影響其他測試（cleanup）
-    await page.evaluate(() => {
-      if (window.layer && typeof window.layer.closeAll === 'function') {
-        window.layer.closeAll();
-      }
-    });
-    await page.locator('.layui-layer-shade').first()
-      .waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+    await closeNginxGuide(page);
     const again = await openLanguageDialog(page);
     await option(again, '简体中文').click();
     await submit(again).click();
