@@ -411,8 +411,8 @@ function edit(id, clone) {
 				$("#ssl").val(server.ssl);
 				$("#pem").val(server.pem);
 				$("#key").val(server.key);
-				$("#pemPath").html(server.pem);
-				$("#keyPath").html(server.key);
+				$("#pemPath").text(server.pem == null ? "" : server.pem);
+				$("#keyPath").text(server.key == null ? "" : server.key);
 				$("#proxyType").val(server.proxyType);
 				$("#proxyType").val(server.proxyType);
 				$("#proxyUpstreamId").val(server.proxyUpstreamId);
@@ -728,9 +728,9 @@ function selectCertOver() {
 			if (data.success) {
 				var cert = data.obj;
 				$("#pem").val(cert.pem);
-				$("#pemPath").html(cert.pem);
+				$("#pemPath").text(cert.pem == null ? "" : cert.pem);
 				$("#key").val(cert.key);
-				$("#keyPath").html(cert.key);
+				$("#keyPath").text(cert.key == null ? "" : cert.key);
 
 				layer.close(certIndex);
 			} else {
@@ -748,7 +748,7 @@ function selectCertOver() {
 function selectPem() {
 	rootSelect.selectOne(function(rs) {
 		$("#pem").val(rs);
-		$("#pemPath").html(rs);
+		$("#pemPath").text(rs == null ? "" : rs);
 	})
 }
 
@@ -756,7 +756,7 @@ function selectPem() {
 function selectKey() {
 	rootSelect.selectOne(function(rs) {
 		$("#key").val(rs);
-		$("#keyPath").html(rs);
+		$("#keyPath").text(rs == null ? "" : rs);
 	})
 }
 
