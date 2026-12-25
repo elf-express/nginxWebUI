@@ -1,8 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ApiError, get, post } from '../../shared/http'
+import { ApiError, get, post, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
 import BasicFormModal from './BasicFormModal.vue'
 import BasicPage from './BasicPage.vue'
@@ -16,6 +16,7 @@ enableAutoUnmount(afterEach)
 
 const ROLE_URL = '/adminPage/protectionCert/role'
 const DATA_URL = '/adminPage/basic/pageData'
+const DETAIL_URL = '/adminPage/basic/detail'
 const NOTICE = 'View only. Adding, editing and deleting are limited to super administrators.'
 
 interface Deferred { promise: Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void }
@@ -29,6 +30,8 @@ function deferred(): Deferred {
 let role: Deferred
 /** 每次 pageData 請求各一個，依送出順序 */
 let pages: Deferred[]
+/** 每次 detail 請求各一個 */
+let details: Deferred[]
 let host: HTMLElement
 let recorder: MutationObserver
 let noticesSeen: number
@@ -143,16 +146,27 @@ beforeEach(() => {
     'commonStr.noData': 'No data available', 'moduleStr.moduleName': 'Module Name', 'moduleStr.description': 'Description',
     'moduleStr.status': 'Status', 'moduleStr.descrStream': 'TCP/UDP proxy core', 'moduleStr.descrStreamGeoip2': 'Stream GeoIP2',
     'spaStr.legacyLink': 'Switch to classic UI', 'spaStr.reload': 'Reload', 'spaStr.readOnlyConfigPages': NOTICE,
+    'basicStr.edit': 'Edit basic parameter', 'basicStr.nameNotice': 'Name is empty', 'basicStr.valueNotice': 'Value is empty',
+    'commonStr.confirmDel': 'Confirm delete?', 'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'commonStr.unselected': 'Unselected',
+    'moduleStr.notOnDisk': 'Not found on disk', 'moduleStr.depAutoEnabled': 'Auto-enabled dependency: {0}',
+    'moduleStr.depAutoDisabled': 'Auto-disabled dependent: {0}',
   })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
   vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+  vi.spyOn(message, 'info').mockImplementation(vi.fn())
   vi.spyOn(console, 'error').mockImplementation(vi.fn())
   role = deferred()
   pages = []
+  details = []
   vi.mocked(get).mockImplementation((url) => {
     if (url === ROLE_URL) return role.promise as Promise<never>
+    if (url === DETAIL_URL) {
+      details.push(deferred())
+      return details.at(-1)!.promise as Promise<never>
+    }
     if (url !== DATA_URL) return Promise.reject(new Error(`unexpected GET ${url}`))
     pages.push(deferred())
     return pages.at(-1)!.promise as Promise<never>
@@ -164,7 +178,9 @@ beforeEach(() => {
 })
 afterEach(() => {
   recorder.disconnect()
-  host.remove()
+  // 確認窗不屬於頁面元件，不會跟著卸載；關掉並移除節點，不留到下一則
+  Modal.destroyAll()
+  document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -304,4 +320,313 @@ it('write controls carry data-action', async () => {
   const actions = (selector: string) => page.findAll(`${selector} [data-action]`).map(b => [b.attributes('data-action'), b.text()])
   expect(actions('.spa-toolbar')).toEqual([['add', 'Add basic parameter'], ['del-many', 'Delete batches']])
   expect(actions('tr[data-row-key=a]')).toEqual([['edit', 'Edit'], ['del', 'Delete'], ['move-up', 'Up'], ['move-down', 'Down']])
+})
+
+// ---- 超級管理員的寫入操作 ----
+
+const BASE = '/adminPage/basic'
+const NAMES = ['worker_processes', 'events']
+const names = (page: Page) => rowsOf(page, '.basic-table').map(tr => tr.findAll('td')[1].text())
+const checked = (page: Page) =>
+  rowsOf(page, '.basic-table').map(tr => tr.get<HTMLInputElement>('input[type=checkbox]').element.checked)
+// 視窗掛在 body，不在頁面元件裡；關閉後節點仍在，只是隱藏
+const shown = (selector: string) =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find(dialog => dialog.style.display !== 'none') ?? null
+const formDialog = () => shown('.ant-modal:not(.ant-modal-confirm)')
+const confirmDialog = () => shown('.ant-modal-confirm')
+const formOpen = () => formDialog() !== null
+const field = (name: 'name' | 'value') => formDialog()!.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#basic-form-${name}`)!
+const formState = () => ({
+  title: formDialog()!.querySelector('.ant-modal-title')!.textContent, name: field('name').value, value: field('value').value,
+})
+const dialogButton = (dialog: HTMLElement | null, label: string) =>
+  [...dialog!.querySelectorAll('button')].find(b => b.textContent!.trim() === label)!
+
+async function mountWritable(first: PageData = data()) {
+  const page = mountPage()
+  await settle(role, { superAdmin: true })
+  await settle(pages[0], first)
+  return page
+}
+
+async function click(target: { trigger: (event: string) => Promise<void> } | HTMLElement) {
+  if (target instanceof HTMLElement) target.click()
+  else await target.trigger('click')
+  await flushPromises()
+}
+
+const clickRow = (page: Page, index: number, label: string) =>
+  click(rowsOf(page, '.basic-table')[index].findAll('button').find(b => b.text() === label)!)
+
+async function selectRow(page: Page, index: number) {
+  await rowsOf(page, '.basic-table')[index].get('input[type=checkbox]').setValue(true)
+  await flushPromises()
+}
+
+async function fill(name: string, value: string) {
+  for (const [key, text] of [['name', name], ['value', value]] as const) {
+    field(key).value = text
+    field(key).dispatchEvent(new Event('input'))
+  }
+  await flushPromises()
+}
+
+/** 清單重抓一次，而且畫面換成新回應的內容 */
+async function expectReloaded(page: Page) {
+  expect(calls(DATA_URL)).toHaveLength(2)
+  await settle(pages[1], { ...data(), basicList: [{ id: 'c', name: 'user', value: 'nginx' }] })
+  expect(names(page)).toEqual(['user'])
+}
+
+function expectNotReloaded(page: Page) {
+  expect(calls(DATA_URL)).toHaveLength(1)
+  expect(names(page)).toEqual(NAMES)
+}
+
+it('add opens an empty form and sends the new parameter', async () => {
+  const page = await mountWritable()
+  expect(formOpen()).toBe(false)
+  await click(button(page, 'Add basic parameter'))
+  expect(formOpen()).toBe(true)
+  expect(formState()).toEqual({ title: 'Add basic parameter', name: '', value: '' })
+  await fill('user', 'nginx')
+  expect(writes()).toEqual([])
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/addOver`, { id: '', name: 'user', value: 'nginx' }]])
+  expect(formOpen()).toBe(false)
+  expect(message.warning).not.toHaveBeenCalled()
+  await expectReloaded(page)
+})
+
+it.each([
+  ['empty name', '', 'nginx', 'Name is empty'],
+  ['blank name', '  ', 'nginx', 'Name is empty'],
+  ['empty value', 'user', '', 'Value is empty'],
+  ['blank value', 'user', ' \n', 'Value is empty'],
+])('add with %s warns and sends nothing', async (_, name, value, warning) => {
+  const page = await mountWritable()
+  await click(button(page, 'Add basic parameter'))
+  await fill(name, value)
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(vi.mocked(message.warning).mock.calls).toEqual([[warning]])
+  expect(writes()).toEqual([])
+  expect(formOpen()).toBe(true)
+  expect(formState()).toEqual({ title: 'Add basic parameter', name, value })
+  expectNotReloaded(page)
+})
+
+it('failed save keeps the form and can be sent again', async () => {
+  const page = await mountWritable()
+  await click(button(page, 'Add basic parameter'))
+  await fill('user', 'nginx')
+  vi.mocked(post).mockRejectedValueOnce(new ApiError('save refused'))
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(vi.mocked(message.error).mock.calls).toEqual([['save refused']])
+  expect(formOpen()).toBe(true)
+  expect(formState()).toEqual({ title: 'Add basic parameter', name: 'user', value: 'nginx' })
+  expectNotReloaded(page)
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(writes()).toHaveLength(2)
+  expect(formOpen()).toBe(false)
+  await expectReloaded(page)
+})
+
+it('save in flight is not sent twice', async () => {
+  const page = await mountWritable()
+  await click(button(page, 'Add basic parameter'))
+  await fill('user', 'nginx')
+  const saving = deferred()
+  vi.mocked(post).mockReturnValueOnce(saving.promise as Promise<never>)
+  const submit = dialogButton(formDialog(), 'Submit')
+  // 連按兩下：第二下時按鈕還沒換成載入中
+  submit.click()
+  submit.click()
+  await flushPromises()
+  expect(submit.classList).toContain('ant-btn-loading')
+  await click(submit)
+  expect(writes()).toHaveLength(1)
+  expect(formOpen()).toBe(true)
+  expectNotReloaded(page)
+  await settle(saving, undefined)
+  expect(formOpen()).toBe(false)
+  await expectReloaded(page)
+})
+
+it('edit loads the detail and saves under the same id', async () => {
+  const page = await mountWritable()
+  await clickRow(page, 1, 'Edit')
+  expect(calls(DETAIL_URL)).toEqual([[DETAIL_URL, { id: 'b' }]])
+  expect(formOpen()).toBe(false)
+  // 清單是舊的，表單要以 detail 為準
+  await settle(details[0], { id: 'b', name: 'events', value: 'worker_connections 4096;' })
+  expect(formOpen()).toBe(true)
+  expect(formState()).toEqual({ title: 'Edit basic parameter', name: 'events', value: 'worker_connections 4096;' })
+  await fill('events', 'worker_connections 8192;')
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/addOver`, { id: 'b', name: 'events', value: 'worker_connections 8192;' }]])
+  expect(formOpen()).toBe(false)
+  await expectReloaded(page)
+})
+
+it('edit does not open when the detail fails', async () => {
+  const page = await mountWritable()
+  await clickRow(page, 0, 'Edit')
+  details[0].reject(new ApiError('detail refused'))
+  await flushPromises()
+  expect(vi.mocked(message.error).mock.calls).toEqual([['detail refused']])
+  expect(formOpen()).toBe(false)
+  expectNotReloaded(page)
+})
+
+it('cancelled edit sends nothing and leaves the next add form empty', async () => {
+  const page = await mountWritable()
+  await clickRow(page, 0, 'Edit')
+  await settle(details[0], data().basicList[0])
+  await fill('worker_processes', '8')
+  await click(dialogButton(formDialog(), 'Close'))
+  expect(formOpen()).toBe(false)
+  expect(writes()).toEqual([])
+  expectNotReloaded(page)
+  await click(button(page, 'Add basic parameter'))
+  expect(formState()).toEqual({ title: 'Add basic parameter', name: '', value: '' })
+  await fill('user', 'nginx')
+  await click(dialogButton(formDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/addOver`, { id: '', name: 'user', value: 'nginx' }]])
+})
+
+it('row delete waits for the confirmation', async () => {
+  const page = await mountWritable()
+  await clickRow(page, 1, 'Delete')
+  expect(confirmDialog()!.textContent).toContain('Confirm delete?')
+  expect(writes()).toEqual([])
+  await click(dialogButton(confirmDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/del`, { id: 'b' }]])
+  await expectReloaded(page)
+  expect(confirmDialog()).toBeNull()
+})
+
+it('cancelled delete sends nothing', async () => {
+  const page = await mountWritable()
+  await clickRow(page, 1, 'Delete')
+  await click(dialogButton(confirmDialog(), 'Close'))
+  expect(confirmDialog()).toBeNull()
+  expect(writes()).toEqual([])
+  expectNotReloaded(page)
+})
+
+it('batch delete without a selection only warns', async () => {
+  const page = await mountWritable()
+  await click(button(page, 'Delete batches'))
+  expect(vi.mocked(message.warning).mock.calls).toEqual([['Unselected']])
+  expect(confirmDialog()).toBeNull()
+  expect(writes()).toEqual([])
+})
+
+it('batch delete sends every selected id and clears the selection', async () => {
+  const page = await mountWritable()
+  await selectRow(page, 0)
+  await selectRow(page, 1)
+  expect(checked(page)).toEqual([true, true])
+  await click(button(page, 'Delete batches'))
+  await click(dialogButton(confirmDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/del`, { id: 'a,b' }]])
+  expect(calls(DATA_URL)).toHaveLength(2)
+  // 回應裡兩列都還在，才看得出勾選有沒有清掉
+  await settle(pages[1], data())
+  expect(checked(page)).toEqual([false, false])
+})
+
+it('row delete keeps the other rows selected', async () => {
+  const page = await mountWritable()
+  await selectRow(page, 0)
+  await selectRow(page, 1)
+  await clickRow(page, 0, 'Delete')
+  await click(dialogButton(confirmDialog(), 'Submit'))
+  expect(writes()).toEqual([[`${BASE}/del`, { id: 'a' }]])
+  await settle(pages[1], data())
+  expect(checked(page)).toEqual([false, true])
+})
+
+it('failed delete shows the error and keeps list and selection', async () => {
+  const page = await mountWritable()
+  await selectRow(page, 0)
+  vi.mocked(post).mockRejectedValueOnce(new ApiError('delete refused'))
+  await click(button(page, 'Delete batches'))
+  await click(dialogButton(confirmDialog(), 'Submit'))
+  expect(vi.mocked(message.error).mock.calls).toEqual([['delete refused']])
+  expectNotReloaded(page)
+  expect(checked(page)).toEqual([true, false])
+})
+
+it.each([['Up', 1, 'b', -1], ['Down', 0, 'a', 1]] as const)('move %s sends the order and reloads', async (label, index, id, count) => {
+  const page = await mountWritable()
+  await clickRow(page, index, label)
+  expect(writes()).toEqual([[`${BASE}/setOrder`, { id, count }]])
+  await expectReloaded(page)
+})
+
+it('failed move shows the error and does not reload', async () => {
+  const page = await mountWritable()
+  vi.mocked(post).mockRejectedValueOnce(new ApiError('move refused'))
+  await clickRow(page, 1, 'Up')
+  expect(vi.mocked(message.error).mock.calls).toEqual([['move refused']])
+  expectNotReloaded(page)
+})
+
+it.each([['failure', new ApiError('gone'), 1], ['session expiry', new SessionExpiredError(), 0]] as const)(
+  'reload %s after a write', async (_, error, alerts) => {
+    const page = await mountWritable()
+    await clickRow(page, 1, 'Up')
+    pages[1].reject(error)
+    await flushPromises()
+    // 登入過期由 http.ts 導頁，頁面不另外顯示載入失敗
+    expect(page.findAll('.ant-alert-error')).toHaveLength(alerts)
+    expect(page.find('.basic-table').exists()).toBe(alerts === 0)
+    expect(message.error).not.toHaveBeenCalled()
+  })
+
+it('enabling a module enables its dependency and says so', async () => {
+  const page = await mountWritable()
+  await click(switches(page)[1])
+  expect(writes()).toEqual([[`${BASE}/setModuleEnable`, { id: 'm2', enable: 1 }], [`${BASE}/setModuleEnable`, { id: 'm1', enable: 1 }]])
+  expect(switchStates(page).map(s => s.checked)).toEqual(['true', 'true'])
+  expect(vi.mocked(message.info).mock.calls).toEqual([['Auto-enabled dependency: ngx_stream_module.so']])
+})
+
+it('disabling a module disables its dependent and says so', async () => {
+  const first = data()
+  for (const module of first.moduleList) module.enable = true
+  const page = await mountWritable(first)
+  expect(switchStates(page).map(s => s.checked)).toEqual(['true', 'true'])
+  await click(switches(page)[0])
+  expect(writes()).toEqual([[`${BASE}/setModuleEnable`, { id: 'm1', enable: 0 }], [`${BASE}/setModuleEnable`, { id: 'm2', enable: 0 }]])
+  expect(switchStates(page).map(s => s.checked)).toEqual(['false', 'false'])
+  expect(vi.mocked(message.info).mock.calls).toEqual([['Auto-disabled dependent: ngx_stream_geoip2_module.so']])
+})
+
+it('failed module switch shows the error and follows the server state', async () => {
+  const page = await mountWritable()
+  vi.mocked(post).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ApiError('module refused'))
+  await click(switches(page)[1])
+  expect(calls(DATA_URL)).toHaveLength(2)
+  // 伺服器其實兩個都存了：和本地只更新一半的狀態不同，才看得出有對齊
+  const saved = data()
+  for (const module of saved.moduleList) module.enable = true
+  await settle(pages[1], saved)
+  expect(switchStates(page).map(s => s.checked)).toEqual(['true', 'true'])
+  expect(vi.mocked(message.error).mock.calls).toEqual([['module refused']])
+  expect(message.info).not.toHaveBeenCalled()
+})
+
+it('module missing on disk has tags instead of a switch', async () => {
+  const first = data()
+  first.modulesOnDisk = ['ngx_stream_geoip2_module.so']
+  first.moduleList[1].descrKey = 'descrUnknown'
+  const page = await mountWritable(first)
+  expect(cells(page, '.module-table')).toEqual([
+    ['ngx_stream_module.soNot found on disk', 'TCP/UDP proxy core', 'N/A'],
+    // 沒有翻譯的說明留白，不顯示 key
+    ['ngx_stream_geoip2_module.so', '', ''],
+  ])
+  expect(switches(page).map(s => s.attributes('aria-label'))).toEqual(['ngx_stream_geoip2_module.so'])
 })
