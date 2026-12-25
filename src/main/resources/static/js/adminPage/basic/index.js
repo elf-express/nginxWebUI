@@ -26,54 +26,74 @@ $(function() {
 		MODULE_DEPENDENTS[parent].push(dep);
 	}
 
-	function sendModuleToggle(id, enable) {
+	// 送出一筆切換。訊息都在這裡顯示；onFail 只管把畫面復原
+	function sendModuleToggle(id, enable, onSuccess, onFail) {
 		$.ajax({
 			type: 'POST',
 			url: ctx + '/adminPage/basic/setModuleEnable',
 			data: { id: id, enable: enable ? 1 : 0 },
 			dataType: 'json',
+			success: function(data) {
+				if (data.success) {
+					onSuccess();
+				} else {
+					layer.msg(data.msg);
+					onFail();
+				}
+			},
 			error: function() {
 				layer.alert(commonStr.errorInfo);
+				onFail();
 			}
 		});
 	}
 
-	form.on('switch(moduleEnable)', function(data) {
-		var id = data.elem.value;
-		var moduleName = $(data.elem).data('name');
-		var enabling = data.elem.checked;
+	function setModuleSwitch(elem, enable) {
+		elem.checked = enable;
+		form.render('checkbox');
+	}
 
-		// 送出本身的切換
-		sendModuleToggle(id, enabling);
-
-		if (enabling) {
-			// 啟用時：自動啟用依賴模組
-			var depName = MODULE_DEPS[moduleName];
-			if (depName) {
-				var depCheckbox = $("input[name='moduleEnable'][data-name='" + depName + "']");
-				if (depCheckbox.length > 0 && !depCheckbox[0].checked) {
-					depCheckbox[0].checked = true;
-					form.render('checkbox');
-					sendModuleToggle(depCheckbox.val(), true);
-					layer.msg(moduleStr.depAutoEnabled.replace('{0}', depName));
-				}
-			}
-		} else {
-			// 停用時：自動停用相依模組
-			var dependents = MODULE_DEPENDENTS[moduleName];
-			if (dependents) {
-				for (var i = 0; i < dependents.length; i++) {
-					var childName = dependents[i];
-					var childCheckbox = $("input[name='moduleEnable'][data-name='" + childName + "']");
-					if (childCheckbox.length > 0 && childCheckbox[0].checked) {
-						childCheckbox[0].checked = false;
-						form.render('checkbox');
-						sendModuleToggle(childCheckbox.val(), false);
-						layer.msg(moduleStr.depAutoDisabled.replace('{0}', childName));
-					}
-				}
-			}
+	// 逐一切換相依的模組：前一筆成功才送下一筆，成功後才改它的開關；失敗就停，前面成功的保留
+	function toggleRelated(names, enable, notice) {
+		if (names.length == 0) {
+			return;
 		}
+		var name = names[0];
+		var next = function() {
+			toggleRelated(names.slice(1), enable, notice);
+		};
+		var checkbox = $("input[name='moduleEnable'][data-name='" + name + "']");
+		if (checkbox.length == 0 || checkbox[0].checked == enable) {
+			next();
+			return;
+		}
+		sendModuleToggle(checkbox.val(), enable, function() {
+			setModuleSwitch(checkbox[0], enable);
+			layer.msg(notice.replace('{0}', name));
+			next();
+		}, function() {
+			// 還沒成功之前沒有動過它的開關，不用復原
+		});
+	}
+
+	form.on('switch(moduleEnable)', function(data) {
+		var elem = data.elem;
+		var moduleName = $(elem).data('name');
+		var enabling = elem.checked;
+
+		// 先送出本身的切換，成功才處理相依的模組
+		sendModuleToggle(elem.value, enabling, function() {
+			if (enabling) {
+				// 啟用時：自動啟用依賴模組
+				var depName = MODULE_DEPS[moduleName];
+				toggleRelated(depName ? [depName] : [], true, moduleStr.depAutoEnabled);
+			} else {
+				// 停用時：自動停用相依模組
+				toggleRelated(MODULE_DEPENDENTS[moduleName] || [], false, moduleStr.depAutoDisabled);
+			}
+		}, function() {
+			setModuleSwitch(elem, !enabling);
+		});
 	});
 })
 
