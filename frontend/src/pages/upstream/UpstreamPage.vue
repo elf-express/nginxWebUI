@@ -7,10 +7,12 @@ import OrderButtons from '../../shared/components/OrderButtons.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PagedTable from '../../shared/components/PagedTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
+import ReadOnlyConfigAlert from '../../shared/components/ReadOnlyConfigAlert.vue'
 import { confirmAction, confirmBatchDelete, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
 import { notifyError } from '../../shared/notify'
+import { useCanWrite } from '../../shared/useCanWrite'
 import { fetchDetail, fetchPage, removeUpstreams, setMonitor, type UpstreamRow } from './api'
 import MonitorModal from './MonitorModal.vue'
 import { formatServerAddress, formatServerParams, monitorLabelKey, proxyTypeLabel, tacticsLabelKey } from './servers'
@@ -19,12 +21,17 @@ import UpstreamFormModal from './UpstreamFormModal.vue'
 const keywords = ref('')
 // 只有按搜尋鈕才套用（照舊頁：搜尋框按 Enter 無作用）
 let appliedKeywords = ''
+// superAdmin 是資料來源（遠端模式時是節點）回的，canWrite 是本機登入帳號的角色
 const superAdmin = ref(false)
+const { canWrite, roleSettled, loadRole } = useCanWrite()
+/** 成功拿到過一次資料（空清單也算） */
+const loaded = ref(false)
 const upstreamMonitor = ref(false)
 const list = usePagedList<UpstreamRow>(async (q) => {
   const data = await fetchPage(q, appliedKeywords)
   superAdmin.value = data.superAdmin === true
   upstreamMonitor.value = data.upstreamMonitor === true
+  loaded.value = true
   return data
 })
 
@@ -148,27 +155,36 @@ function descrSaved(id: string, descr: string) {
 
 const monitorClass = (status: number) => monitorLabelKey(status).split('.')[1]
 
-onMounted(list.reload)
+onMounted(() => {
+  void loadRole()
+  void list.reload()
+})
 </script>
 
 <template>
   <PageFrame title-key="menuStr.upstream" :load-error="list.loadError.value" @reload="list.reload">
     <template #toolbar>
-      <Button type="primary" :disabled="busy" @click="openBlock({ kind: 'upstream', context: 'http-upstream' })">{{ t('upstreamStr.addBlock') }}</Button>
-      <Button :disabled="busy" @click="openForm('add')">{{ t('upstreamStr.add') }}</Button>
-      <Button v-if="superAdmin" type="primary" data-action="monitor" @click="monitorOpen = true">{{ t('upstreamStr.upstreamMonitor') }}</Button>
-      <Button danger :disabled="busy || list.loading.value" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
+      <template v-if="canWrite">
+        <Button type="primary" :disabled="busy" data-action="add-block" @click="openBlock({ kind: 'upstream', context: 'http-upstream' })">{{ t('upstreamStr.addBlock') }}</Button>
+        <Button :disabled="busy" data-action="add" @click="openForm('add')">{{ t('upstreamStr.add') }}</Button>
+        <Button v-if="superAdmin" type="primary" data-action="monitor" @click="monitorOpen = true">{{ t('upstreamStr.upstreamMonitor') }}</Button>
+        <Button danger :disabled="busy || list.loading.value" data-action="del-many" @click="removeMany">{{ t('commonStr.delAll') }}</Button>
+      </template>
       <Input id="upstream-keywords" v-model:value="keywords" class="keywords" :aria-label="t('commonStr.search')" autocomplete="off" />
       <Button @click="search">{{ t('commonStr.search') }}</Button>
     </template>
-    <PagedTable v-model:selected="selected" selectable :columns="columns" :list="list">
+    <ReadOnlyConfigAlert :show="loaded && roleSettled && !canWrite" />
+    <PagedTable v-model:selected="selected" :selectable="canWrite" :columns="columns" :list="list">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'proxyType'">{{ proxyTypeLabel(record.proxyType) }}</template>
         <span v-else-if="column.key === 'name'" class="upstream-name">{{ record.name }}</span>
-        <Button v-else-if="column.key === 'descr'" type="link" class="descr-button" @click="descrId = record.id">
-          <span v-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
-          <template v-else>{{ t('commonStr.edit') }}</template>
-        </Button>
+        <template v-else-if="column.key === 'descr'">
+          <Button v-if="canWrite" type="link" class="descr-button" data-action="descr-edit" @click="descrId = record.id">
+            <span v-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
+            <template v-else>{{ t('commonStr.edit') }}</template>
+          </Button>
+          <span v-else-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
+        </template>
         <template v-else-if="column.key === 'tactics'">{{ t(tacticsLabelKey(record.tactics)) }}</template>
         <template v-else-if="column.key === 'servers'">
           <span v-if="record.configMode === 'block'" class="block-note">{{ t('blockEditorStr.monitor') }}</span>
@@ -182,41 +198,46 @@ onMounted(list.reload)
         <Switch
           v-else-if="column.key === 'monitor'"
           :checked="record.monitor === 1"
-          :disabled="record.configMode === 'block'"
+          :disabled="!canWrite || record.configMode === 'block'"
           checked-children="ON"
           un-checked-children="OFF"
           :aria-label="t('upstreamStr.mailNotice')"
           @update:checked="(value: unknown) => toggleMonitor(record as UpstreamRow, value === true)"
         />
         <div v-else-if="column.key === 'operation'" class="actions">
-          <Button size="small" @click="previewId = record.id">{{ t('commonStr.preview') }}</Button>
-          <Button size="small" :disabled="busy" @click="openEditor(record.id, false)">{{ t('commonStr.edit') }}</Button>
-          <Button size="small" :disabled="busy" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
-          <Button size="small" danger @click="removeOne(record.id)">{{ t('commonStr.del') }}</Button>
-          <OrderButtons endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
+          <Button size="small" data-action="preview" @click="previewId = record.id">{{ t('commonStr.preview') }}</Button>
+          <template v-if="canWrite">
+            <Button size="small" :disabled="busy" data-action="edit" @click="openEditor(record.id, false)">{{ t('commonStr.edit') }}</Button>
+            <Button size="small" :disabled="busy" data-action="clone" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
+            <Button size="small" danger data-action="del" @click="removeOne(record.id)">{{ t('commonStr.del') }}</Button>
+            <OrderButtons endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
+          </template>
         </div>
       </template>
     </PagedTable>
-    <UpstreamFormModal
-      :open="formOpen"
-      :mode="form.mode"
-      :id="form.id"
-      @saved="formOpen = false; onSaved()"
-      @close="formOpen = false"
-      @convert="onConvert"
-    />
-    <BlockEditorModal :open="blockOpen" :options="blockOptions" @saved="onSaved" @close="blockOpen = false" />
-    <MonitorModal :open="monitorOpen" @saved="onSaved" @close="monitorOpen = false" />
     <PreviewModal v-if="previewId" open type="upstream" :id="previewId" @close="previewId = undefined" />
-    <DescrModal
-      v-if="descrId"
-      open
-      endpoint="/adminPage/upstream"
-      :id="descrId"
-      title-key="upstreamStr.descr"
-      @saved="descrSaved(descrId!, $event)"
-      @close="descrId = undefined"
-    />
+    <!-- 只供寫入的視窗：不可寫時不掛載 -->
+    <template v-if="canWrite">
+      <UpstreamFormModal
+        :open="formOpen"
+        :mode="form.mode"
+        :id="form.id"
+        @saved="formOpen = false; onSaved()"
+        @close="formOpen = false"
+        @convert="onConvert"
+      />
+      <BlockEditorModal :open="blockOpen" :options="blockOptions" @saved="onSaved" @close="blockOpen = false" />
+      <MonitorModal :open="monitorOpen" @saved="onSaved" @close="monitorOpen = false" />
+      <DescrModal
+        v-if="descrId"
+        open
+        endpoint="/adminPage/upstream"
+        :id="descrId"
+        title-key="upstreamStr.descr"
+        @saved="descrSaved(descrId!, $event)"
+        @close="descrId = undefined"
+      />
+    </template>
   </PageFrame>
 </template>
 
