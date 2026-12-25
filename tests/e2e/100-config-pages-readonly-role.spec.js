@@ -3,6 +3,8 @@
  * Task 2 covers the 20 page writes against an isolated instance; Task 3 (same file)
  * covers API tokens, reads and monitor settings. Payloads rechecked against 4660d101.
  */
+const fs = require('fs');
+const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { startInstance, seed, snapshot, prepare } = require('./fixtures/e647-instance');
 
@@ -992,6 +994,30 @@ async function legacySettled(page) {
   }));
 }
 
+const INSTANCE_DATA = path.join(__dirname, 'test-data', 'e647');
+
+/**
+ * Stop an instance and throw its data directory away. stop() only sends SIGTERM, so wait until the process
+ * has ended: a server that is still running would write into the directory again.
+ */
+async function discard(instance) {
+  await instance.stop();
+  const { proc } = instance;
+  const ended = () => proc.exitCode !== null || proc.signalCode !== null;
+  const waitForEnd = async (ms) => {
+    const deadline = Date.now() + ms;
+    while (!ended() && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 100); });
+    return ended();
+  };
+  if (!await waitForEnd(10000)) {
+    proc.kill('SIGKILL');
+    if (!await waitForEnd(5000)) throw new Error(`instance process ${proc.pid} did not end`);
+  }
+  const dir = path.resolve(instance.dataDir);
+  if (path.dirname(dir) !== INSTANCE_DATA) throw new Error(`not an instance data directory: ${dir}`);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
 test.describe('legacy module switch', () => {
   // m2 depends on m1. The names are shorthand for the two module files.
   const M1 = 'ngx_stream_module.so';
@@ -1043,7 +1069,7 @@ test.describe('legacy module switch', () => {
     try {
       if (original) await setReal(original);
     } finally {
-      await legacy.stop();
+      await discard(legacy);
     }
   });
 
@@ -1237,7 +1263,7 @@ test.describe('legacy denied messages', () => {
   });
 
   test.afterAll(async () => {
-    if (legacy) await legacy.stop();
+    if (legacy) await discard(legacy);
   });
 
   async function withLegacyPage(browser, name, fn) {
@@ -1366,7 +1392,7 @@ async function startMailSwitch(label, port) {
     };
     return { legacy, id, monitors, reset };
   } catch (e) {
-    await legacy.stop();
+    await discard(legacy);
     throw e;
   }
 }
@@ -1427,7 +1453,7 @@ const MAIL_DIRECTIONS = [['enable', 0], ['disable', 1]];
 test.describe('legacy mail switch real', () => {
   let mail;
   test.beforeAll(async () => { mail = await startMailSwitch('legacy mail switch real', 18095); });
-  test.afterAll(async () => { if (mail) await mail.legacy.stop(); });
+  test.afterAll(async () => { if (mail) await discard(mail.legacy); });
 
   for (const [direction, start] of MAIL_DIRECTIONS) {
     test(`real mail switch rejected on ${direction}`, async ({ browser }) => {
@@ -1441,7 +1467,7 @@ test.describe('legacy mail switch real', () => {
 test.describe('legacy mail switch mocked', () => {
   let mail;
   test.beforeAll(async () => { mail = await startMailSwitch('legacy mail switch mocked', 18096); });
-  test.afterAll(async () => { if (mail) await mail.legacy.stop(); });
+  test.afterAll(async () => { if (mail) await discard(mail.legacy); });
 
   for (const [outcome, reply, kind, key] of [
     ['success', 'ok'],
