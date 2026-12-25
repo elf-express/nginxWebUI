@@ -53,20 +53,34 @@ public class BasicApiController extends BaseController {
 			return renderError(m.get("apiStr.noContent"));
 		}
 
-		if (StrUtil.isNotEmpty(http.getId())) {
+		boolean editing = StrUtil.isNotEmpty(http.getId());
+		if (editing) {
 			Http existing = sqlHelper.findById(http.getId(), Http.class);
-			if (existing != null && existing.isBlockMode()) {
+			if (existing == null) {
+				return renderError(m.get("httpStr.paramNotExist"));
+			}
+			// API 只寫單行參數；區塊模式 map 須經 http 頁的驗證流程
+			if (existing.isBlockMode()) {
 				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
 			}
 		}
-		// API 只寫單行參數；區塊模式 map 須經 http 頁的驗證流程
-		http.setConfigMode(null);
-		http.setRawContent(null);
-		if (StrUtil.isEmpty(http.getId())) {
-			http.setSeq(SnowFlakeUtils.getId());
+		// 欄位白名單：只收 name、value、unit、enable，分組與排序不由請求決定。
+		// 編輯時沒帶的欄位留 null，SqlHelper.insertOrUpdate 更新時只寫非 null 欄位，原值因此保留
+		Http saved = new Http();
+		saved.setName(http.getName());
+		saved.setValue(http.getValue());
+		saved.setUnit(http.getUnit());
+		saved.setEnable(http.getEnable());
+		if (editing) {
+			saved.setId(http.getId());
+		} else {
+			saved.setSeq(SnowFlakeUtils.getId());
+			if (saved.getEnable() == null) {
+				saved.setEnable(true);
+			}
 		}
-		sqlHelper.insertOrUpdate(http);
-		return renderSuccess(http);
+		String id = sqlHelper.insertOrUpdate(saved);
+		return renderSuccess(sqlHelper.findById(id, Http.class));
 	}
 
 	/**

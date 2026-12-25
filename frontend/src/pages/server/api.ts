@@ -7,6 +7,12 @@ export function fetchPage({ curr, limit }: { curr: number; limit?: number }, key
   return get(SERVER_BASE + '/pageData', limit === undefined ? { curr, keywords } : { curr, limit, keywords })
 }
 
+/** 遠端模式下 server/pageData 回的是節點帳號的角色，本機帳號的角色要另外讀 */
+export async function fetchLocalSuperAdmin(): Promise<boolean> {
+  const role = await get<{ superAdmin?: boolean } | null>('/adminPage/export/pageData')
+  return role?.superAdmin === true
+}
+
 export function removeServers(ids: string[]): Promise<void> {
   return post(SERVER_BASE + '/del', { id: ids.join(',') })
 }

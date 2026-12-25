@@ -43,6 +43,8 @@ class BakControllerRestoreSnapshotTest {
         }
     };
     boolean failWrite, failSnapshot;
+    ConfControllerPathGuardTest.Settings settings;
+    final BakControllerRestoreCheckTest.StubTest stub = new BakControllerRestoreCheckTest.StubTest();
     final InMemorySqlHelper db = new InMemorySqlHelper() {
         @Override public String insert(Object row) {
             if (failSnapshot && row instanceof BakSub sub && sub.getName().equals("manual.conf")) {
@@ -58,7 +60,7 @@ class BakControllerRestoreSnapshotTest {
         dir = Files.createDirectory(tmp.resolve("conf.d"));
         Files.writeString(dir.resolve("manual.conf"), "manual");
         Files.writeString(dir.resolve("a.conf"), "subA");
-        var settings = new ConfControllerPathGuardTest.Settings();
+        settings = new ConfControllerPathGuardTest.Settings();
         settings.set("nginxPath", conf.toString());
         controller.settingService = settings;
         controller.bakService = new BakService();
@@ -69,6 +71,7 @@ class BakControllerRestoreSnapshotTest {
         var logs = new OperateLogService();
         ReflectUtil.setFieldValue(logs, "sqlHelper", db);
         controller.operateLogService = logs;
+        ReflectUtil.setFieldValue(controller, "nginxTestService", stub);
         bak.setContent("B");
         bak.setTime(LocalDateTime.now().minusHours(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         db.insert(bak);
@@ -212,5 +215,20 @@ class BakControllerRestoreSnapshotTest {
         assertEquals(messages.get("commonStr.errorInfo"), result.getMsg());
         assertEquals(2, snapshot().size());
         assertTrue(db.findAll(OperateLog.class).isEmpty());
+    }
+
+    @Test void skippedRestoreCarriesNotice() {
+        var result = restore();
+        assertTrue(result.isSuccess());
+        assertEquals(messages.get("bakStr.restoreCheckSkipped"), result.getObj());
+        assertEquals(0, stub.calls);
+    }
+
+    @Test void failedCheckHasNoSideEffect() throws Exception {
+        settings.set("nginxExe", "nginx");
+        stub.reply = p -> new com.cym.ext.NginxTestResult(false, "c", "", false);
+        rejected("bakStr.restoreCheckFail");
+        assertEquals("subA", Files.readString(dir.resolve("a.conf")));
+        assertEquals("manual", Files.readString(dir.resolve("manual.conf")));
     }
 }

@@ -240,18 +240,28 @@ public class HttpController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(Http http) {
-		if (StrUtil.isNotEmpty(http.getId())) {
+		boolean editing = StrUtil.isNotEmpty(http.getId());
+		if (editing) {
 			Http existing = sqlHelper.findById(http.getId(), Http.class);
-			if (existing != null && existing.isBlockMode()) {
+			if (existing == null) {
+				return renderError(m.get("httpStr.paramNotExist"));
+			}
+			if (existing.isBlockMode()) {
 				return renderError(m.get("blockEditorStr.legacyOverwriteBlocked"));
 			}
 		}
-		http.setConfigMode(null);
-		http.setRawContent(null);
-		if (StrUtil.isEmpty(http.getId())) {
-			http.setSeq(SnowFlakeUtils.getId());
+		// 欄位白名單：只收 name、value。分組、排序、啟用、單位與區塊欄位不由請求決定；
+		// 編輯時其餘欄位留 null，SqlHelper.insertOrUpdate 更新時只寫非 null 欄位，原值因此保留
+		Http saved = new Http();
+		saved.setName(http.getName());
+		saved.setValue(http.getValue());
+		if (editing) {
+			saved.setId(http.getId());
+		} else {
+			saved.setSeq(SnowFlakeUtils.getId());
+			saved.setEnable(true);
 		}
-		sqlHelper.insertOrUpdate(http);
+		sqlHelper.insertOrUpdate(saved);
 
 		return renderSuccess();
 	}
@@ -326,7 +336,11 @@ public class HttpController extends BaseController {
 
 	@Mapping("detail")
 	public JsonResult detail(String id) {
-		return renderSuccess(sqlHelper.findById(id, Http.class));
+		Http http = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Http.class);
+		if (http == null) {
+			return renderError(m.get("httpStr.paramNotExist"));
+		}
+		return renderSuccess(http);
 	}
 
 	@Mapping("del")
@@ -339,6 +353,9 @@ public class HttpController extends BaseController {
 
 	@Mapping("addGiudeOver")
 	public JsonResult addGiudeOver(String json, Boolean logStatus, Boolean webSocket, Boolean mimeTypes) {
+		if (StrUtil.isEmpty(json)) {
+			return renderError(m.get("commonStr.IncompleteEntry"));
+		}
 		List<Http> https = JSONUtil.toList(JSONUtil.parseArray(json), Http.class);
 
 		for (Http http : https) {
@@ -347,7 +364,7 @@ public class HttpController extends BaseController {
 			}
 		}
 
-		if (mimeTypes) {
+		if (Boolean.TRUE.equals(mimeTypes)) {
 			Http http = new Http();
 			http.setName("include");
 			http.setValue("mime.types");
@@ -361,7 +378,7 @@ public class HttpController extends BaseController {
 			https.add(http);
 		}
 
-		if (logStatus) {
+		if (Boolean.TRUE.equals(logStatus)) {
 			Http http = new Http();
 			http.setName("access_log");
 			http.setValue(homeConfig.home + "log/access.log");

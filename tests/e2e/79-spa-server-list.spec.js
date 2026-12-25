@@ -360,6 +360,7 @@ test('cells match legacy', async ({ page }) => {
     await save(page, 'e549-udp', { proxyType: 2, listen: '18002', proxyUpstreamId }),
   ];
   await page.goto(url + '?legacy=1');
+  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
   const texts = async row => (await row.locator('td').allTextContents()).slice(1, 6).map(s => s.replace(/\s/g, ''));
   const legacy = await Promise.all(servers.map(s => texts(oldRows(page).filter({ has: page.locator('input[value="' + s.id + '"]') }))));
   await load(page);
@@ -409,6 +410,7 @@ test('listen invalid tag', async ({ page }) => {
 
 async function legacyCount(page, keywords) {
   await page.goto(url + '?legacy=1&keywords=' + encodeURIComponent(keywords));
+  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
   return oldRows(page).count();
 }
 

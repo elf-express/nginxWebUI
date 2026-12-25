@@ -3,12 +3,14 @@ import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { fetchCanWrite } from '../../shared/role'
 import { fetchDetail, fetchPage, removeUpstreams, setMonitor, type UpstreamPageData, type UpstreamRow } from './api'
 import UpstreamPage from './UpstreamPage.vue'
 
 vi.mock('./api', () => ({
   fetchPage: vi.fn(), fetchDetail: vi.fn(), removeUpstreams: vi.fn(), setMonitor: vi.fn(),
 }))
+vi.mock('../../shared/role', () => ({ fetchCanWrite: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 function row(id: string, extra: Partial<UpstreamRow> = {}): UpstreamRow {
@@ -40,6 +42,7 @@ const lastConfirm = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(fetchCanWrite).mockResolvedValue(true)
   setMessages({})
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
