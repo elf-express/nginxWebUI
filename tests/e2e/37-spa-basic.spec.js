@@ -22,6 +22,8 @@ async function openBasic(page) {
   await page.goto('/adminPage/basic');
   await expect(page.locator('#app h1')).toHaveText(H1);
   await expect(row(page, 'worker_processes')).toBeVisible();
+  // 寫入按鈕與勾選欄要等本機角色回應才出現（E-733）
+  await expect(page.getByRole('button', { name: ADD })).toBeVisible();
 }
 
 async function addParam(page, name, value) {
