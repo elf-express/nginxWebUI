@@ -30,6 +30,7 @@ import com.cym.ext.Tree;
 import com.cym.model.Admin;
 import com.cym.model.Group;
 import com.cym.service.AdminService;
+import com.cym.service.CreditService;
 import com.cym.service.GroupService;
 import com.cym.service.ai.AiException;
 import com.cym.service.ai.AiMessages;
@@ -57,6 +58,8 @@ public class AdminController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
+	@Inject
+	CreditService creditService;
 	@Inject
 	SettingService settingService;
 	@Inject
@@ -193,6 +196,7 @@ public class AdminController extends BaseController {
 				return renderError(m.get(reason));
 			}
 			sqlHelper.deleteByIds(ids, Admin.class);
+			creditService.revokeByAdmin(ids);
 		}
 		return renderSuccess();
 	}

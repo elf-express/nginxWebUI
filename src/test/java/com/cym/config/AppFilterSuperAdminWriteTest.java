@@ -64,6 +64,7 @@ class AppFilterSuperAdminWriteTest {
 		ReflectUtil.setFieldValue(adminService, "sqlHelper", sqlHelper);
 		creditService = new CreditService();
 		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(adminService, "creditService", creditService);
 
 		VersionConfig versionConfig = new VersionConfig();
 		versionConfig.currentVersion = "0.0.0";

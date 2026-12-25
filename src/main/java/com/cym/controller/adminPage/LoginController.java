@@ -1,5 +1,7 @@
 package com.cym.controller.adminPage;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -287,6 +289,37 @@ public class LoginController extends BaseController {
 		map.put("system", SystemTool.getSystem());
 		return renderSuccess(map);
 
+	}
+
+	/** 節點以有效的 creditKey 換一把新的；免登入，端點自己驗 key。key 只收 POST 內容，不收網址（會留在存取紀錄） */
+	@Mapping("renewCredit")
+	public JsonResult renewCredit(String creditKey) {
+		Context ctx = Context.current();
+		String newKey = null;
+		if ("POST".equals(ctx.method()) && !queryHasCreditKey(ctx.queryString())) {
+			newKey = creditService.renew(creditKey);
+		}
+		if (newKey == null) {
+			return renderError(m.get("loginStr.creditInvalid"));
+		}
+		return renderSuccess(Map.of("creditKey", newKey));
+	}
+
+	/** 原始查詢字串裡有沒有名稱解碼後等於 creditKey 的參數（有沒有值都算） */
+	static boolean queryHasCreditKey(String rawQuery) {
+		if (StrUtil.isEmpty(rawQuery)) {
+			return false;
+		}
+		for (String pair : rawQuery.split("&")) {
+			try {
+				if ("creditKey".equals(URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8))) {
+					return true;
+				}
+			} catch (IllegalArgumentException e) {
+				// % 序列解不開的名稱不會是 creditKey，繼續看其他參數
+			}
+		}
+		return false;
 	}
 
 	@Mapping("getLocalType")

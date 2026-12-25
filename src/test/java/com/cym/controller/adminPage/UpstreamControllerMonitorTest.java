@@ -13,6 +13,7 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.model.Admin;
 import com.cym.model.Upstream;
 import com.cym.service.AdminService;
+import com.cym.service.CreditService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.sqlhelper.bean.Page;
@@ -37,6 +38,9 @@ class UpstreamControllerMonitorTest {
 	void setUp() {
 		AdminService admins = new AdminService();
 		ReflectUtil.setFieldValue(admins, "sqlHelper", sql);
+		CreditService credits = new CreditService();
+		ReflectUtil.setFieldValue(credits, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(admins, "creditService", credits);
 		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(messages, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "adminService", admins);
