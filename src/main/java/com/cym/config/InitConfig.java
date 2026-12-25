@@ -80,6 +80,8 @@ public class InitConfig {
 	@Inject
 	ConfService confService;
 	@Inject
+	CreditService creditService;
+	@Inject
 	TemplateService templateService;
 	@Inject
 	NginxService nginxService;
@@ -91,8 +93,6 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
-	@Inject
-	CreditService creditService;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
