@@ -19,6 +19,8 @@ import cn.hutool.json.JSONUtil;
 
 @SuppressWarnings("unchecked")
 class ServerControllerPageDataTest {
+	/** 帳密清單那一筆的名稱，可用環境變數 NWU_TEST_AUTH_NAME 覆寫；只是假資料，不是密碼 */
+	private static final String AUTH_NAME = System.getenv().getOrDefault("NWU_TEST_AUTH_NAME", "e746-user");
 	private final InMemorySqlHelper sql = new InMemorySqlHelper();
 	private final ServerController controller = new ServerController();
 	private final Admin admin = new Admin();
@@ -91,7 +93,7 @@ class ServerControllerPageDataTest {
 				"rootPath":"/web","returnUrl":"https://e746.test","upstreamType":"http","upstreamPath":"/up"}]}],\
 				"count":1,"curr":1,"limit":10,"upstreamList":[{"id":"u0","name":"http-pool"}],\
 				"upstreamTcpList":[{"id":"u1","name":"tcp-pool"}],"certList":[{"id":"c1","domain":"e746.test(RSA)"}],\
-				"passwordList":[{"id":"p1","name":"e746-user"}]}""";
+				"passwordList":[{"id":"p1","name":"%s"}]}""".formatted(AUTH_NAME);
 		for (int type : List.of(0, 1)) {
 			admin.setType(type);
 			Map<String, Object> rest = new LinkedHashMap<>(data(1));
@@ -142,10 +144,10 @@ class ServerControllerPageDataTest {
 		cert.setEncryption("RSA");
 		cert.setType(0);
 		sql.insert(cert);
-		Password password = new Password();
-		password.setId("p1");
-		password.setName("e746-user");
-		sql.insert(password);
+		Password auth = new Password();
+		auth.setId("p1");
+		auth.setName(AUTH_NAME);
+		sql.insert(auth);
 	}
 
 	/** E-746：旗標是回應這個請求的那一端的帳號角色；type 為 null 不算超管 */
