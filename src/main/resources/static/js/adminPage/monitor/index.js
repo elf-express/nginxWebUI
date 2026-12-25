@@ -72,7 +72,7 @@ function network(){
 				}
 				
 				initEchart();
-				network();
+				setTimeout(network, 2000);
 			}
 		},
 		error : function() {
