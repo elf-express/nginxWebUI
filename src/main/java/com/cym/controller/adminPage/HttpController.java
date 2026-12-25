@@ -358,6 +358,12 @@ public class HttpController extends BaseController {
 		}
 		List<Http> https = JSONUtil.toList(JSONUtil.parseArray(json), Http.class);
 
+		for (Http http : https) {
+			if (StrUtil.isBlank(http.getName()) || http.getValue() == null) {
+				return renderError(m.get("commonStr.IncompleteEntry"));
+			}
+		}
+
 		if (Boolean.TRUE.equals(mimeTypes)) {
 			Http http = new Http();
 			http.setName("include");

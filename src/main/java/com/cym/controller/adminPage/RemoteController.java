@@ -38,6 +38,7 @@ import com.cym.service.GroupService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
+import com.cym.utils.ImportFileGuard;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MonitorSettingCheck;
 import com.cym.utils.NginxPathGuard;
@@ -710,6 +711,8 @@ public class RemoteController extends BaseController {
 		}
 		Rejection invalid = UpstreamPackValidator.checkBeans(pack);
 		if (invalid != null) return renderError(UpstreamPackValidator.message(m, invalid));
+		Rejection file = ImportFileGuard.check(homeConfig.home, pack);
+		if (file != null) return renderError(ImportFileGuard.message(m, file));
 		try {
 			confService.setAsycPack(pack);
 		} catch (AsycPackWriteException e) {

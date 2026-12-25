@@ -530,7 +530,9 @@ test('restore in dialog snapshots and logs', async ({ page }) => {
   const { nginxPath, bak } = await backupB(page);
   const count = (await listData(page)).count;
   await openBackups(page);
+  const firstRestore = page.waitForResponse(res => res.url().endsWith('/bak/replace'));
   await confirmRestore(page, bak.id);
+  await result(await firstRestore);
   await expect.poll(async () => (await listData(page)).count).toBe(count + 1);
   const current = (await listData(page)).records[0];
   expect(current.time > bak.time).toBe(true);
@@ -540,7 +542,9 @@ test('restore in dialog snapshots and logs', async ({ page }) => {
   expect(latest.adminName).toBe(TEST_ADMIN);
   expect(await post(page, 'operateLog/detail', { id: latest.id })).toMatchObject({ beforeConf: 'A', afterConf: 'B' });
   await page.waitForTimeout(1100);
+  const secondRestore = page.waitForResponse(res => res.url().endsWith('/bak/replace'));
   await confirmRestore(page, current.id);
+  await result(await secondRestore);
   await expect.poll(() => fs.readFileSync(nginxPath, 'utf8')).toBe('A');
   expect(fs.readFileSync(confd + '/a.conf', 'utf8')).toBe('subA');
   expect(fs.readFileSync(confd + '/manual.conf', 'utf8')).toBe('manual');

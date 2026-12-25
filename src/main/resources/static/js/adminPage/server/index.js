@@ -46,13 +46,13 @@ $(function() {
 		var upload = layui.upload;
 		upload.render({
 			elem: '#pemBtn',
-			url: ctx + '/adminPage/server/upload',
+			url: ctx + '/adminPage/main/upload',
 			accept: 'file',
 			done: function(res) {
 				// 上传完毕回调
 				if (res.success) {
 					$("#pem").val(res.obj);
-					$("#pemPath").html(res.obj);
+					$("#pemPath").text(res.obj.split('/').pop());
 				}
 
 			},
@@ -63,13 +63,13 @@ $(function() {
 
 		upload.render({
 			elem: '#keyBtn',
-			url: ctx + '/adminPage/server/upload',
+			url: ctx + '/adminPage/main/upload',
 			accept: 'file',
 			done: function(res) {
 				// 上传完毕回调
 				if (res.success) {
 					$("#key").val(res.obj);
-					$("#keyPath").html(res.obj);
+					$("#keyPath").text(res.obj.split('/').pop());
 				}
 			},
 			error: function() {
@@ -332,6 +332,10 @@ function addOver() {
 		location.headerHost = $(this).find("select[name='headerHost']").val();
 		location.returnUrl = $(this).find("input[name='returnUrl']").val();
 		location.returnPath = $(this).find("input[name='returnPath']").prop("checked") ? 1 : 0;
+		var locationId = $(this).attr("data-location-id");
+		if (locationId) {
+			location.id = locationId;
+		}
 
 		locations.push(location);
 	})
@@ -407,8 +411,8 @@ function edit(id, clone) {
 				$("#ssl").val(server.ssl);
 				$("#pem").val(server.pem);
 				$("#key").val(server.key);
-				$("#pemPath").html(server.pem);
-				$("#keyPath").html(server.key);
+				$("#pemPath").text(server.pem == null ? "" : server.pem);
+				$("#keyPath").text(server.key == null ? "" : server.key);
 				$("#proxyType").val(server.proxyType);
 				$("#proxyType").val(server.proxyType);
 				$("#proxyUpstreamId").val(server.proxyUpstreamId);
@@ -482,6 +486,9 @@ function edit(id, clone) {
 					$("#" + uuid + " input[name='cros']").prop("checked", location.cros == 1);
 
 					$("#" + uuid).attr("data-websocket", location.websocket == 1 ? 1 : 0).attr("data-cros", location.cros == 1 ? 1 : 0);
+					if (!clone && location.id) {
+						$("#" + uuid).attr("data-location-id", location.id);
+					}
 					checkType(location.type, uuid)
 				}
 
@@ -584,7 +591,7 @@ function buildHtml(uuid, location, upstreamSelect) {
 		};
 	}
 	//将双引号转义
-	location.path = location.path.replace(/\"/g, "&quot;");
+	location.path = (location.path == null ? "" : location.path).replace(/\"/g, "&quot;");
 
 	var checked = location.enable ? "checked" : "";
 	var str = `<tr id='${uuid}'>
@@ -721,9 +728,9 @@ function selectCertOver() {
 			if (data.success) {
 				var cert = data.obj;
 				$("#pem").val(cert.pem);
-				$("#pemPath").html(cert.pem);
+				$("#pemPath").text(cert.pem == null ? "" : cert.pem);
 				$("#key").val(cert.key);
-				$("#keyPath").html(cert.key);
+				$("#keyPath").text(cert.key == null ? "" : cert.key);
 
 				layer.close(certIndex);
 			} else {
@@ -741,7 +748,7 @@ function selectCertOver() {
 function selectPem() {
 	rootSelect.selectOne(function(rs) {
 		$("#pem").val(rs);
-		$("#pemPath").html(rs);
+		$("#pemPath").text(rs == null ? "" : rs);
 	})
 }
 
@@ -749,7 +756,7 @@ function selectPem() {
 function selectKey() {
 	rootSelect.selectOne(function(rs) {
 		$("#key").val(rs);
-		$("#keyPath").html(rs);
+		$("#keyPath").text(rs == null ? "" : rs);
 	})
 }
 
@@ -1003,7 +1010,8 @@ function importServer() {
 		contentType: false,
 		success: function(data) {
 			if (data.success) {
-				location.reload();
+				// 確認鍵與右上角關閉都要重新載入，所以掛在 end
+				layer.alert(data.obj, { end: function() { location.reload(); } });
 			} else {
 				layer.msg(data.msg);
 			}
@@ -1044,7 +1052,7 @@ function testPort() {
 				if (data.success) {
 					layer.msg(serverStr.noPortUsed);
 				} else {
-					layer.alert(data.msg);
+					layer.alert(escapeHtml(data.msg));
 				}
 			},
 			error: function() {

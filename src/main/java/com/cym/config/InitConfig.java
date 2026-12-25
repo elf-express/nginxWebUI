@@ -514,6 +514,9 @@ public class InitConfig {
 		// E-611: read-only startup scan of stored upstream rows (logs only, never blocks startup)
 		UpstreamDataScan.report(sqlHelper, logger);
 
+		// E-628: read-only startup scan of stored server and location rows (logs only, never blocks startup)
+		ServerDataScan.report(sqlHelper, logger);
+
 		// 展示logo
 		showLogo();
 	}

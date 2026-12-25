@@ -125,7 +125,7 @@ test.beforeAll(async ({ browser }) => {
     '-jar', '-Dfile.encoding=UTF-8', '-Dgeoip.dir=' + GEOIP_DIR + '/', JAR_PATH,
     '--server.port=' + ENV_PORT, '--project.home=' + ENV_DATA_DIR + '/',
     '--init.admin=' + TEST_ADMIN, '--init.pass=' + TEST_PASS, '--project.testCaptcha=' + TEST_CAPTCHA,
-    '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipKillSelf=true',
+    '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipAsnMetaSync=true', '--project.skipKillSelf=true',
   ], { cwd: PROJECT_ROOT, env });
   for (const stream of [proc.stdout, proc.stderr]) {
     stream.setEncoding('utf8');

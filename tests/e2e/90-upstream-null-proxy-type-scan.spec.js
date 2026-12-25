@@ -85,6 +85,7 @@ async function startOnce() {
     `--project.home=${DATA_DIR}/`,
     '--project.skipSeedFetch=true',
     '--project.skipGeoipFetch=true',
+    '--project.skipAsnMetaSync=true',
     // the shared 18080 server is still running; without this the start kills it as an old version
     '--project.skipKillSelf=true',
   ], { cwd: PROJECT_ROOT, stdio: 'pipe' });
@@ -100,7 +101,7 @@ async function startOnce() {
 }
 
 function seedLegacyRows() {
-  const db = new DatabaseSync(DB_FILE);
+  const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
   try {
     db.exec("INSERT INTO upstream(id,name,proxy_type,monitor,config_mode,raw_content) VALUES"
       + "('u1','api','0','0','legacy',NULL),"
@@ -121,7 +122,7 @@ function seedLegacyRows() {
 }
 
 function proxyTypeOfU4() {
-  const db = new DatabaseSync(DB_FILE, { readOnly: true });
+  const db = new DatabaseSync(DB_FILE, { readOnly: true, timeout: 5000 });
   try {
     return db.prepare("SELECT proxy_type FROM upstream WHERE id = 'u4'").get().proxy_type;
   } finally {

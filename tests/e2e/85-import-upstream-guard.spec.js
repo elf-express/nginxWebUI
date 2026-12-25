@@ -83,7 +83,7 @@ test('import normalizes old backups and block rows, rejecting malformed lists an
     const actual = await detail(page, 'u1');
     expect((await detail(page, 'u2')).upstream.proxyType).toBe(0);
     // SqlHelper stores TEXT columns, while detail returns numbers and omits nulls.
-    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly: true });
+    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db', { readOnly: true, timeout: 5000 });
     try {
       expect(db.prepare('SELECT tactics FROM upstream WHERE id = ?').get('u1').tactics).toBeNull();
       expect(db.prepare('SELECT proxy_type FROM upstream WHERE id = ?').get('u2').proxy_type).toBe('0');

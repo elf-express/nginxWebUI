@@ -1,5 +1,7 @@
 package com.cym.service;
 
+import java.io.IOException;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +16,7 @@ import com.cym.model.Server;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.OutboundUrlGuard;
 
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpRequest;
@@ -21,7 +24,10 @@ import cn.hutool.http.HttpResponse;
 
 @Component
 public class DenyAllowService {
-	Logger logger = LoggerFactory.getLogger(this.getClass());
+	/** 抓取來源 URL 時最多跟幾次轉址 */
+	public static final int MAX_REDIRECTS = 5;
+
+	Logger logger = LoggerFactory.getLogger(DenyAllowService.class);
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -147,26 +153,85 @@ public class DenyAllowService {
 		}
 	}
 
+	/** 來源 URL 可不可以連：只收 http／https，且不指向 link-local、metadata 等位址 */
+	public static boolean sourceUrlAllowed(String url) {
+		return OutboundUrlGuard.check(url, OutboundUrlGuard.Parser.URL) == OutboundUrlGuard.Verdict.OK;
+	}
+
+	/** 送出一次請求，不跟轉址；帶 UA（部分 CDN / Cloudflare 對空 UA 或 hutool 預設 UA 會拒絕） */
+	HttpResponse requestOnce(String url) {
+		return HttpRequest.get(url)
+				.setFollowRedirects(false)
+				.timeout(30000)
+				.header("User-Agent", "nginxWebUI/DenyAllow-fetcher")
+				.execute();
+	}
+
+	/** 從 da.sourceUrl 開始自己跟轉址；有一跳被擋或超過 MAX_REDIRECTS 時回 null */
+	private HttpResponse requestFollowingRedirects(DenyAllow da) throws IOException {
+		String url = da.getSourceUrl();
+		for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+			if (!sourceUrlAllowed(url)) {
+				logger.warn("DenyAllow fetch blocked: {} ({})", da.getName(), url);
+				return null;
+			}
+			HttpResponse response = requestOnce(url);
+			String location = response.header("Location");
+			if (!isRedirect(response.getStatus()) || StrUtil.isBlank(location)) {
+				return response;
+			}
+			response.close();
+			url = new URL(new URL(url), location).toString();
+		}
+		logger.warn("DenyAllow fetch exceeded {} redirects: {} ({})", MAX_REDIRECTS, da.getName(), da.getSourceUrl());
+		return null;
+	}
+
+	private static boolean isRedirect(int status) {
+		return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+	}
+
+	/**
+	 * 排程抓取一份名單並寫回 DB。抓回的 IP 與另一類型名單衝突時保留原 IP、不寫 DB。
+	 *
+	 * @return 已更新並寫回 DB 時回 true
+	 */
+	public boolean refreshForSchedule(DenyAllow da) {
+		String originalIp = da.getIp();
+		Long originalFetchAt = da.getLastFetchAt();
+		if (!fetchAndUpdate(da)) {
+			return false;
+		}
+		List<String> conflicts = findConflictIps(da, da.getType());
+		if (!conflicts.isEmpty()) {
+			da.setIp(originalIp);
+			da.setLastFetchAt(originalFetchAt);
+			logger.warn("DenyAllow scheduled fetch not saved, IPs already in the opposite-type list: {} ({}): {}",
+					da.getName(), da.getSourceUrl(), String.join(", ", conflicts));
+			return false;
+		}
+		sqlHelper.updateById(da);
+		return true;
+	}
+
 	/**
 	 * 從 da.sourceUrl 抓黑名單清單、parse IP、覆寫 da.ip 與 da.lastFetchAt。
 	 * 不執行 DB write — 呼叫端決定何時 insertOrUpdate / updateById。
 	 *
-	 * 由 DenyAllowController.addOver()（即時抓）與 ScheduleTask.fetchDenyAllowLists()
-	 * （每日定時抓）共用。
+	 * 由 DenyAllowController.addOver()（即時抓）、InitConfig（首抓）與 refreshForSchedule()
+	 * （每日定時抓）共用。轉址自己跟，每一跳送出前都先過 sourceUrlAllowed。
 	 *
-	 * @return 抓取成功且 ip 已更新時回 true；URL 空、HTTP 失敗、或解析後 0 個 IP 時回 false
+	 * @return 抓取成功且 ip 已更新時回 true；URL 空或被擋、HTTP 失敗、轉址過多、或解析後 0 個 IP 時回 false
 	 */
 	public boolean fetchAndUpdate(DenyAllow da) {
 		if (da == null || StrUtil.isBlank(da.getSourceUrl())) {
 			return false;
 		}
 		try {
-			// 用 HttpRequest 顯式跟 5 次 redirect，並帶 UA（部分 CDN / Cloudflare 對空 UA 或 hutool 預設 UA 會拒絕）
-			HttpResponse response = HttpRequest.get(da.getSourceUrl())
-					.setMaxRedirectCount(5)
-					.timeout(30000)
-					.header("User-Agent", "nginxWebUI/DenyAllow-fetcher")
-					.execute();
+			HttpResponse response = requestFollowingRedirects(da);
+			if (response == null) {
+				return false;
+			}
 			if (!response.isOk()) {
 				logger.warn("DenyAllow fetch HTTP {}: {} ({})", response.getStatus(), da.getName(), da.getSourceUrl());
 				return false;

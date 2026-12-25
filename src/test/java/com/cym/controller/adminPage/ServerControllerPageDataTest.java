@@ -136,6 +136,19 @@ class ServerControllerPageDataTest {
 		assertEquals(false, list("records").get(0).get("listenValid"));
 	}
 
+	@Test void overCapListenIsInvalidWithoutExpanding() {
+		controller.confService = new ConfService() {
+			@Override public List<Integer> processPort(String listenString) {
+				return fail("列表讀取不應呼叫會展開所有埠的 processPort");
+			}
+		};
+		Server s = server();
+		s.setListen("1-4097");
+		assertEquals(false, list("records").get(0).get("listenValid"));
+		s.setListen("1-4096");
+		assertEquals(true, list("records").get(0).get("listenValid"));
+	}
+
 	@Test void certDomainEncryptionSuffix() {
 		for (int type : List.of(0, 1, 2)) {
 			Cert cert = new Cert();

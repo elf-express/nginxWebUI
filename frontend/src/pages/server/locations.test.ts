@@ -1,13 +1,19 @@
 import { expect, it } from 'vitest'
-import { passthroughLocationJson, toLocationJsonItem } from './locations'
+import { LOCATION_JSON_FIELDS, passthroughLocationJson, toLocationJsonItem } from './locations'
 
-it('toLocationJsonItem keeps exactly legacy fields', () => {
+it('toLocationJsonItem keeps legacy fields plus id', () => {
   const loc = { id: 'l', serverId: 's', descr: 'note', createTime: 1, path: '/', enable: 0, type: 2, upstreamId: 'u' }
   expect(toLocationJsonItem(loc)).toStrictEqual({
     enable: 0, path: '/', type: 2, value: null, upstreamType: null, upstreamId: 'u', upstreamPath: null,
     rootPath: null, rootPage: null, rootType: null, header: null, headerHost: null, websocket: 0, cros: 0,
-    returnUrl: null, returnPath: null, locationParamJson: '[]',
+    returnUrl: null, returnPath: null, locationParamJson: '[]', id: 'l',
   })
+})
+
+it('toLocationJsonItem omits empty id', () => {
+  for (const id of [undefined, '']) {
+    expect(Object.keys(toLocationJsonItem({ id, path: '/' }))).toStrictEqual([...LOCATION_JSON_FIELDS])
+  }
 })
 
 it('missing websocket and cros become 0', () => {

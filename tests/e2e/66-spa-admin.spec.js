@@ -135,6 +135,7 @@ test('restricted admin cannot open admin page', async ({ browser }) => {
 test('session expired redirects to login', async ({ page, context }) => {
   await open(page);
   await expect(button(ai(page), 'aiStr.test')).toBeEnabled();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await button(ai(page), 'aiStr.test').click();
   await expect(page).toHaveURL(/\/adminPage\/login\/?$/);
@@ -166,7 +167,7 @@ test('offline remote session can load and save local admin settings', async ({ p
     expect(info.headers().location).toContain('/adminPage/login/noServer');
 
     await open(page);
-    await expect(page.locator('.shell-header').getByRole('alert')).toContainText(messages['shellStr.loadError']);
+    await expect(page.locator('.shell-header').getByRole('alert')).toHaveText(Array(2).fill(new RegExp(messages['shellStr.loadError'])));
     await expect(page).toHaveURL(/\/adminPage\/admin$/);
     await expect(preview(page)).toBeVisible();
     const timeout = page.locator('#aiTimeout');

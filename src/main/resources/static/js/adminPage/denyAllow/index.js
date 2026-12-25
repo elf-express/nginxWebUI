@@ -266,7 +266,7 @@ function doSave() {
 			if (data.success) {
 				location.reload();
 			} else {
-				layer.msg(data.msg);
+				layer.msg(escapeHtml(String(data.msg || '')));
 			}
 		},
 		error: function() {
@@ -326,7 +326,7 @@ function edit(id) {
 				form.render();
 				showWindow(commonStr.edit);
 			} else {
-				layer.msg(data.msg);
+				layer.msg(escapeHtml(String(data.msg || '')));
 			}
 		},
 		error: function() {
@@ -346,7 +346,7 @@ function del(id) {
 				if (data.success) {
 					location.reload();
 				} else {
-					layer.msg(data.msg);
+					layer.msg(escapeHtml(String(data.msg || '')));
 				}
 			},
 			error: function() {
@@ -379,7 +379,7 @@ function delMany() {
 				if (data.success) {
 					location.reload();
 				} else {
-					layer.msg(data.msg);
+					layer.msg(escapeHtml(String(data.msg || '')));
 				}
 			},
 			error: function() {

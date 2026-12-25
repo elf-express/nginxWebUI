@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +108,53 @@ class IpLookupServiceTest {
 		assertEquals("global", d.get("source"));
 		assertEquals(0, d.get("mode"));
 		assertEquals(true, d.get("blocked"));
+	}
+
+	/** 與 ConfService.buildGeoMaps 一致：兩碼英文字母不分大小寫都算列出（清單外的 PR 也算），其餘代碼不算列出 */
+	@Test
+	void invalidCountryCodesIgnored() {
+		String mixed = "tw, PR ,TW,tw,<img>,A;},TWN";
+		String unusable = "<img>,A;}";
+		String shop = server("shop.example.com");
+		String blog = server("blog.example.com");
+
+		// 全域規則套用在 blog；shop 有專屬規則，不受全域影響
+		useGeoRules(1, mixed, shop);
+		assertBlocked(blog, true, true, false);
+		assertBlocked(shop, true, false, true);
+
+		useGeoRules(0, mixed, shop);
+		assertBlocked(blog, false, false, true);
+		assertBlocked(shop, true, false, true);
+
+		// 沒有可用的代碼：只剩 map 的 default
+		useGeoRules(1, unusable, shop);
+		assertBlocked(blog, false, false, false);
+
+		useGeoRules(0, unusable, shop);
+		assertBlocked(blog, true, true, true);
+	}
+
+	private void useGeoRules(int globalMode, String globalCountries, String siteId) {
+		clearGeoRules();
+		geo(null, globalMode, globalCountries);
+		geo(siteId, 1, "jp,JP,tw");
+	}
+
+	/** 依序查 TW、PR、JP，比對這個站台的 blocked */
+	private void assertBlocked(String serverId, boolean tw, boolean pr, boolean jp) {
+		List<Object> actual = new ArrayList<>();
+		for (String code : List.of("TW", "PR", "JP")) {
+			country = GeoLookup.Country.of(code);
+			actual.add(site(layer(svc.lookup("203.0.113.5"), "geo"), serverId).get("blocked"));
+		}
+		assertEquals(List.<Object>of(tw, pr, jp), actual, "TW, PR, JP");
+	}
+
+	private void clearGeoRules() {
+		for (GeoRule r : sql.findAll(GeoRule.class)) {
+			sql.deleteById(r.getId(), GeoRule.class);
+		}
 	}
 
 	@Test

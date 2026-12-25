@@ -1,10 +1,6 @@
-type HeaderAction = 'help' | 'language' | 'logout'
+export type HeaderAction = 'help' | 'language' | 'logout'
 
-export function runHeaderAction(action: HeaderAction): void {
-  const names: Record<HeaderAction, string> = {
-    help: 'showHelp', language: 'changeLang', logout: 'loginOut',
-  }
-  const legacy = (window as unknown as Record<string, unknown>)[names[action]]
-  if (typeof legacy !== 'function') throw new Error(`Header action unavailable: ${action}`)
-  legacy()
+export function runHeaderAction(action: HeaderAction, handlers: Record<HeaderAction, () => void>): void {
+  if (!Object.hasOwn(handlers, action)) throw new Error(`Header action unavailable: ${action}`)
+  handlers[action]()
 }

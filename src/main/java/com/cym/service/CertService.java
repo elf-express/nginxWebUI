@@ -106,9 +106,41 @@ public class CertService {
 		return null;
 	}
 
+	private static final java.util.regex.Pattern DRIVE_LETTER = java.util.regex.Pattern.compile("^[A-Za-z]:");
+
+	static void requireEntriesInside(File zip, File targetDir) {
+		try (java.util.zip.ZipFile zipFile = new java.util.zip.ZipFile(zip, cn.hutool.core.util.CharsetUtil.defaultCharset())) {
+			java.nio.file.Path base = targetDir.toPath().toAbsolutePath().normalize();
+			java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zipFile.entries();
+			while (entries.hasMoreElements()) {
+				String name = entries.nextElement().getName();
+				// Hutool 壓空目錄時只產生一個 "/" 項目
+				if ("/".equals(name)) {
+					continue;
+				}
+				if (name.startsWith("/") || name.startsWith("\\") || DRIVE_LETTER.matcher(name).find()
+						|| !new File(targetDir, name).toPath().toAbsolutePath().normalize().startsWith(base)) {
+					throw new IllegalArgumentException("archive entry outside target dir");
+				}
+			}
+		} catch (java.io.IOException e) {
+			throw new java.io.UncheckedIOException("invalid archive", e);
+		}
+	}
+
+	private static void checkOrDelete(File zip, File targetDir) {
+		try {
+			requireEntriesInside(zip, targetDir);
+		} catch (RuntimeException e) {
+			FileUtil.del(zip);
+			throw e;
+		}
+	}
+
 	public void writeAcmeZipBase64(String acmeZip) {
 		if (StrUtil.isNotEmpty(acmeZip)) {
 			Base64.decodeToFile(acmeZip, new File(homeConfig.home + "temp" + File.separator + "acme.zip"));
+			checkOrDelete(new File(homeConfig.home + "temp" + File.separator + "acme.zip"), new File(homeConfig.home + ".acme.sh/"));
 			FileUtil.del(homeConfig.home + ".acme.sh/");
 			FileUtil.mkdir(homeConfig.home + ".acme.sh/");
 			ZipUtil.unzip(homeConfig.home + "temp" + File.separator + "acme.zip", homeConfig.home + ".acme.sh/");
@@ -120,6 +152,7 @@ public class CertService {
 	public void writeCertZipBase64(String certZip) {
 		if (StrUtil.isNotEmpty(certZip)) {
 			Base64.decodeToFile(certZip, new File(homeConfig.home + "temp" + File.separator + "cert.zip"));
+			checkOrDelete(new File(homeConfig.home + "temp" + File.separator + "cert.zip"), new File(homeConfig.home + "cert/"));
 			FileUtil.del(homeConfig.home + "cert/");
 			FileUtil.mkdir(homeConfig.home + "cert/");
 			ZipUtil.unzip(homeConfig.home + "temp" + File.separator + "cert.zip", homeConfig.home + "cert/");

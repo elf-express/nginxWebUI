@@ -41,9 +41,9 @@ Entry point: [com.cym.NginxWebUI](src/main/java/com/cym/NginxWebUI.java) — `@S
 > 注意：啟動時會先殺掉同名舊 jar process 再 `Solon.start()`。
 
 **Stack in one line:** Java 17 + **Solon 3.10.7（不是 Spring Boot）** · Layui + jQuery + Freemarker
-（伺服器端渲染）；主要管理頁面已改 Vue 3 + ant-design-vue（`frontend/`，E-206 起）—— 15 個 Vite 入口＝外框 `adminShell`
-＋ admin／basic／crowdsecGuard／dashboard／export／log／logTail／operateLog／remote／siteResource／sso／stream／template／upstream，
-其餘頁（server、http、cert、conf、denyAllow、protectionCert、password、www…）仍是 Layui · SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
+（伺服器端渲染）；主要管理頁面已改 Vue 3 + ant-design-vue（`frontend/`，E-206 起）—— 19 個 Vite 入口＝外框 `adminShell`
+＋ admin／basic／conf／crowdsecGuard／dashboard／export／http／log／logTail／operateLog／protectionCert／remote／server／siteResource／sso／stream／template／upstream，
+其餘頁（cert、denyAllow、password、www…）仍是 Layui · SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
 Maven fat jar · Playwright E2E + JUnit 5 單元測試 · Docker Compose（PG + 可選 CrowdSec）。
 細節見 [stack-and-layout.md](docs/memory/stack-and-layout.md)。
 
@@ -70,9 +70,9 @@ Maven fat jar · Playwright E2E + JUnit 5 單元測試 · Docker Compose（PG + 
 本倉庫為第 3 種自有專案：開發分支 PR → `dev` → 快轉 `release` → 快轉 `main`；部署使用 `release`。
 
 產品版號以 `pom.xml` 為準；`scripts/release.sh X.Y.Z` 只在開發分支改版號並 commit，版號 PR 合進 `dev`。
-push `dev`／`release`／`hotfix/**` 與 PR 只跑 build/test；由人在 `release` 建立及推送 annotated `v*` tag 才發布。
-workflow 先驗證 tag 與 pom、release 祖先關係，再測試與發布兩個 image／GitHub Release；不自行建立 tag。
-`workflow_dispatch` 僅用來重跑指定既有 tag。完整流程見 [release-flow.md](docs/memory/release-flow.md)。
+推送 `dev`／`hotfix/**` 與 PR 由 `build.yml` 測試，推送 `release` 不重跑；由人在 `release` 建立及推送 annotated `v*` tag 才發布。
+標籤由 `release.yml` 核對標籤、pom、`release` 祖先關係與該提交的 `ci` 後發布兩個 image／GitHub Release，不重跑測試、不自行建立 tag。
+手動觸發的是 `Release`，僅用來重跑指定既有 tag。完整流程見 [release-flow.md](docs/memory/release-flow.md)。
 
 AI 不合併 PR；建立 `release`、改版號、打 tag、推 tag、快轉各自先取得 Eddie 確認。
 

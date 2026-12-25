@@ -155,6 +155,18 @@ test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {
     expect(nodes.map((n) => n.server)).not.toContain('10.58.6.1');
   });
 
+  // E-612：upstreamId 指向不存在的 upstream 時不可存成孤兒節點
+  test('insertOrUpdateServer 的 upstreamId 不存在時回失敗訊息，且不寫入節點', async () => {
+    const upstreamId = 'e612-no-such-upstream';
+
+    const res = await call('/api/upstream/insertOrUpdateServer', { upstreamId, server: '10.58.1.9', port: '8080' });
+    expect(res.success).toBe(false);
+    expect(res.msg).toMatch(/ upstreamId$/);
+
+    const nodes = (await call('/api/upstream/getServerByUpstreamId', { upstreamId })).obj;
+    expect(nodes).toHaveLength(0);
+  });
+
   test('後台 addOver 拒絕不合格的節點 port，不新增 upstream、也不動既有節點（E-581）', async () => {
     const admin = async (form) => (await apiPost(root, '/adminPage/upstream/addOver', { form })).json();
     const upstreamJson = (id, name) => JSON.stringify({ id, name, proxyType: 0, tactics: '' });

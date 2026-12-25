@@ -3,6 +3,7 @@ package com.cym.controller;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -21,6 +22,7 @@ import com.cym.controller.api.ServerApiController;
 import com.cym.controller.api.UpstreamApiController;
 import com.cym.model.Server;
 import com.cym.model.Upstream;
+import com.cym.model.UpstreamServer;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
@@ -182,8 +184,34 @@ class StreamUpstreamLockTest {
 		assertNoDanglingStreamServer();
 	}
 
+	// ---- E-612：新增節點先檢查（讀 Upstream），刪除 upstream 趁空檔進來 ----
+
+	@Test
+	void apiNodeSaveAndConcurrentDeleteLeaveNoOrphanNode() throws Exception {
+		String id = upstream("legacy");
+
+		RaceResults results = runConcurrently(Upstream.class, () -> upstreamApi.insertOrUpdateServer(node(id)), () -> upstreamApi.delete(id));
+
+		// 刪除等節點寫完才執行，會連同節點一起刪掉，所以兩個請求都成功
+		assertTrue(results.first().isSuccess(), results.first().getMsg());
+		assertTrue(results.second().isSuccess(), results.second().getMsg());
+		assertNull(sql.findById(id, Upstream.class), "upstream should be deleted");
+		assertEquals(0, sql.findAll(UpstreamServer.class).stream().filter(node -> id.equals(node.getUpstreamId())).count(), "orphan nodes left behind");
+	}
+
 	/** first 在讀完 pausedAfterReading 之後停住，這時才放 second 進來；兩者恰好一個成功。 */
 	private void race(Class<?> pausedAfterReading, Supplier<JsonResult<?>> first, Supplier<JsonResult<?>> second) throws Exception {
+		RaceResults results = runConcurrently(pausedAfterReading, first, second);
+
+		assertTrue(results.first().isSuccess(), "the request that checked first should win: " + results.first().getMsg());
+		assertFalse(results.second().isSuccess(), "the later request must see the first one's write and be refused");
+	}
+
+	private record RaceResults(JsonResult<?> first, JsonResult<?> second) {
+	}
+
+	/** 只負責執行緒編排：first 讀完 pausedAfterReading 之後停住才放 second 進來；成敗由呼叫端斷言。 */
+	private RaceResults runConcurrently(Class<?> pausedAfterReading, Supplier<JsonResult<?>> first, Supplier<JsonResult<?>> second) throws Exception {
 		AtomicReference<JsonResult<?>> firstResult = new AtomicReference<>();
 		AtomicReference<JsonResult<?>> secondResult = new AtomicReference<>();
 		Thread firstThread = new Thread(() -> firstResult.set(first.get()), "first");
@@ -205,8 +233,7 @@ class StreamUpstreamLockTest {
 
 		assertNotNull(firstResult.get());
 		assertNotNull(secondResult.get());
-		assertTrue(firstResult.get().isSuccess(), "the request that checked first should win: " + firstResult.get().getMsg());
-		assertFalse(secondResult.get().isSuccess(), "the later request must see the first one's write and be refused");
+		return new RaceResults(firstResult.get(), secondResult.get());
 	}
 
 	/** 不變量：每一筆 TCP/UDP 反向代理都指向存在且類型為 TCP/UDP 的負載均衡。 */
@@ -238,6 +265,14 @@ class StreamUpstreamLockTest {
 		upstream.setName("ssh");
 		upstream.setProxyType(proxyType);
 		return upstream;
+	}
+
+	private static UpstreamServer node(String upstreamId) {
+		UpstreamServer node = new UpstreamServer();
+		node.setUpstreamId(upstreamId);
+		node.setServer("10.0.0.1");
+		node.setPort(8080);
+		return node;
 	}
 
 	private static Server tcpServer(String upstreamId) {

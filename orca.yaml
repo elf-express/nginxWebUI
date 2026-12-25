@@ -2,7 +2,34 @@ scripts:
   setup: |
     set -e
     cd "$ORCA_WORKTREE_PATH"
+    # CodeGraph (elf-codegraph rules 6 and 8): install the team's version when it is
+    # missing, warn on another version, build this worktree's index. Failures only warn.
+    # Keep the version equal to "CodeGraph CLI" in elf-stack 3.1.
+    codegraph_pin=1.6.7
+    if ! command -v codegraph >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+      echo "orca setup: installing CodeGraph $codegraph_pin"
+      npm install -g "@colbymchenry/codegraph@$codegraph_pin" >/dev/null 2>&1 || echo "orca setup: warning: could not install CodeGraph $codegraph_pin; install it by hand" >&2
+      hash -r
+    fi
+    if command -v codegraph >/dev/null 2>&1; then
+      [ "$(codegraph --version 2>/dev/null | head -n 1)" = "$codegraph_pin" ] || echo "orca setup: warning: CodeGraph $(codegraph --version 2>/dev/null | head -n 1) is installed, the team pins $codegraph_pin" >&2
+      codegraph init -y --local-only . >/dev/null || echo "orca setup: warning: codegraph init failed; run codegraph init -y --local-only by hand" >&2
+    fi
     npm ci
     npx playwright install chromium
     mvn -B -q package -DskipTests
     if [ -f "$ORCA_ROOT_PATH/docker/.env" ]; then cp "$ORCA_ROOT_PATH/docker/.env" docker/; fi
+
+environmentRecipes:
+  # An existing machine on your own network, reached over SSH. Orca dials in
+  # itself; no server runs on the host and nothing is created or removed, so
+  # there is no suspend / resume and destroy is none.
+  # Host preparation, state file and checks: docs/memory/dev-run-deploy.md.
+  - id: ssh-host
+    name: SSH Host
+    create: ./scripts/orca-vm/ssh-create.sh
+    destroy: none
+    timeoutSeconds:
+      create: 300
+    # SSH_AUTH_SOCK lets ssh use keys held by the ssh-agent.
+    passEnv: ['ORCA_SSH_*', SSH_AUTH_SOCK, XDG_CONFIG_HOME]

@@ -82,7 +82,7 @@ npm run test:pg                    # 動到 SQL／ORM／跨 DB 行為時加跑
 - 開發分支名稱 `<類型>/e-<編號>-<英文短名>`；有 Spec／Plan 用 Plan 編號，單一工作單用該單編號。不要用 Linear 產生的中文分支名或個人前綴。
 - 合回前先在開發分支吸收最新 `origin/dev` 並測試；衝突先停止回報，不自行解決。
 - 開發分支一律經 PR 進 `dev`，用 merge commit，不 squash、不 rebase。**AI 不自行合併 PR、不直接 push dev**。
-- 維護者的 `release` → `dev` hotfix 合回依團隊規範處理；不把這個例外當成直接開發或升版的許可。
+- hotfix 發佈後的 `release` → `dev` 合回也經 PR：從 `origin/release` 開 `merge/release-<YYYYMMDD>`，不再經 PR 審查，必要檢查全過後由 Eddie 用 merge commit 合併；衝突先停止回報。做法見 [BRANCHING.md](BRANCHING.md)。
 - 版號來源維持 `pom.xml`，用 `scripts/release.sh` 在開發分支改版號，PR 標題 `chore(release): vX.Y.Z`，只 commit 不 push。
 - 發版詳見 [release-flow.md](docs/memory/release-flow.md)：先查目標提交最新 checks，全綠且確認後才快轉 release，由人在 release 建立及推送 annotated tag；workflow 只驗證及發布。
 - 建立 release、改版號、打 tag、推送 tag、快轉每一步都先取得 Eddie 確認；不 force push、不繞過 git-guard、不修改 GitHub repo／組織設定。

@@ -38,13 +38,13 @@ function loadAsnList() {
 				var item = list[i];
 				var checked = (item.enable === true || item.enable === 'true') ? ' checked' : '';
 				html += '<tr>';
-				html += '<td><input type="checkbox" name="asnIds" lay-skin="primary" value="' + item.id + '"></td>';
+				html += '<td><input type="checkbox" name="asnIds" lay-skin="primary" value="' + escapeHtmlAsn(item.id) + '"></td>';
 				html += '<td>' + escapeHtmlAsn(item.asn) + '</td>';
 				html += '<td>' + escapeHtmlAsn(item.orgName || '') + '</td>';
-				html += '<td><input type="checkbox" lay-skin="switch" lay-text="ON|OFF" lay-filter="asnEnable" data-id="' + item.id + '"' + checked + '></td>';
+				html += '<td><input type="checkbox" lay-skin="switch" lay-text="ON|OFF" lay-filter="asnEnable" data-id="' + escapeHtmlAsn(item.id) + '"' + checked + '></td>';
 				html += '<td>';
-				html += '<button type="button" class="layui-btn layui-btn-sm" onclick="editAsn(\'' + item.id + '\')">' + commonStr.edit + '</button> ';
-				html += '<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" onclick="delAsn(\'' + item.id + '\')">' + commonStr.del + '</button>';
+				html += '<button type="button" class="layui-btn layui-btn-sm" data-id="' + escapeHtmlAsn(item.id) + '" onclick="editAsn(this.getAttribute(\'data-id\'))">' + commonStr.edit + '</button> ';
+				html += '<button type="button" class="layui-btn layui-btn-sm layui-btn-danger" data-id="' + escapeHtmlAsn(item.id) + '" onclick="delAsn(this.getAttribute(\'data-id\'))">' + commonStr.del + '</button>';
 				html += '</td>';
 				html += '</tr>';
 			}

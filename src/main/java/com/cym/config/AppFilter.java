@@ -3,8 +3,10 @@ package com.cym.config;
 import java.io.File;
 import java.io.UnsupportedEncodingException;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -16,6 +18,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.noear.solon.Solon;
 import org.noear.solon.annotation.Component;
@@ -40,7 +44,9 @@ import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
+import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.UploadTicketService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -217,7 +223,7 @@ public class AppFilter implements Filter {
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
 		// 請求參數 showAdmin 只給選單顯示用（frontInterceptor），不參與授權。
-		if (requiresSuperAdmin(path)) {
+		if (requiresSuperAdmin(path) && !isPublicLogoRead(ctx.method(), path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
 			if (admin == null || !Integer.valueOf(0).equals(admin.getType())) {
@@ -238,6 +244,11 @@ public class AppFilter implements Filter {
 
 	}
 
+	/** 品牌 logo 的唯讀請求：所有登入帳號都要能載入外框，只放行這一條精確路徑的 GET／HEAD */
+	static boolean isPublicLogoRead(String method, String path) {
+		return AdminCsrfGuard.isSafeMethod(method) && "/adminpage/admin/logo".equals(AdminCsrfGuard.normalize(path));
+	}
+
 	static boolean requiresSuperAdmin(String lowerPath) {
 		if (lowerPath.contains("/adminpage/admin")) {
 			return true;
@@ -255,11 +266,56 @@ public class AppFilter implements Filter {
 				|| "/adminpage/export/dataimport".equals(normalized);
 	}
 
+	/**
+	 * E-554：只給超管的寫入／下載端點（{@link #normalizedPath} 之後的小寫路徑）。
+	 * 判斷的帳號依序是 session 帳號 → 沒有 session 時 creditKey 的帳號 → /api/* 的 token 帳號。
+	 * 後續 Plan 只往這裡加路徑。E-647：四頁（upstream、stream、basic、template）與 /api/upstream、
+	 * /api/basic、/api/param 的寫入共 29 條；upstreamStatus、upstreamOver 的 controller 檢查保留，
+	 * 收進清單是為了在轉發前擋下。
+	 */
+	static final Set<String> SUPER_ADMIN_WRITE_PATHS = Set.of("/adminpage/geoip/download",
+			"/adminpage/geoip/downloadcloudflare", "/adminpage/geo/addover", "/adminpage/geo/del",
+			"/adminpage/denyallow/addover", "/adminpage/denyallow/del", "/api/denyallow/insertorupdate",
+			"/api/denyallow/del", "/adminpage/asn/setprofile", "/adminpage/asn/syncmeta", "/adminpage/asn/addintent",
+			"/adminpage/asn/pushintent", "/adminpage/asn/revokeintent", "/adminpage/asn/suggestcandidates",
+			"/adminpage/asn/addover", "/adminpage/asn/del", "/adminpage/asn/setenable", "/adminpage/cert/addover",
+			"/adminpage/cert/del", "/adminpage/cert/setautorenew", "/adminpage/cert/apply", "/adminpage/cert/gettxtvalue",
+			"/adminpage/cert/download", "/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
+			"/api/cert/gettxtvalue", "/api/cert/download", "/adminpage/upstream/addover",
+			"/adminpage/upstream/saveblock", "/adminpage/upstream/del", "/adminpage/upstream/setmonitor",
+			"/adminpage/upstream/setorder", "/adminpage/upstream/editdescr", "/adminpage/upstream/upstreamstatus",
+			"/adminpage/upstream/upstreamover", "/adminpage/stream/addover", "/adminpage/stream/saveblock",
+			"/adminpage/stream/addtemplate", "/adminpage/stream/del", "/adminpage/stream/setorder",
+			"/adminpage/stream/addgiudeover", "/adminpage/basic/addover", "/adminpage/basic/setorder",
+			"/adminpage/basic/del", "/adminpage/basic/setmoduleenable", "/adminpage/template/addover",
+			"/adminpage/template/del", "/api/upstream/insertorupdate", "/api/upstream/delete",
+			"/api/upstream/insertorupdateserver", "/api/basic/insertorupdatebasic", "/api/basic/delbasic",
+			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
+			"/api/param/del");
+
+	static boolean requiresSuperAdminWrite(String path) {
+		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
+	}
+
+	/** 回 401 loginStr.notPermission，並回 false 讓呼叫端結束這個請求 */
+	private boolean rejectNotPermission(Context ctx) {
+		JsonResult result = new JsonResult();
+		result.setSuccess(false);
+		result.setStatus("401");
+		result.setMsg(m.get("loginStr.notPermission"));
+		ctx.contentType("application/json;charset=utf-8");
+		ctx.output(JSONUtil.toJsonPrettyStr(result));
+		return false;
+	}
+
 	private boolean apiInterceptor(Context ctx) {
 		String token = ctx.header("token");
 		Admin admin = adminService.getByToken(token);
 
 		if (admin != null && admin.getApi()) {
+			if (requiresSuperAdminWrite(ctx.path()) && !RemoteService.isSuperAdmin(admin)) {
+				return rejectNotPermission(ctx);
+			}
 			return true;
 		} else {
 
@@ -347,6 +403,15 @@ public class AppFilter implements Filter {
 			return false;
 		}
 
+		// E-554：寫入限超管，要在轉發遠端之前檢查。有 session 時只看 session 帳號
+		// （另帶別人的 creditKey 也不改判斷），沒有 session 才看 creditKey 對應的帳號。
+		if (requiresSuperAdminWrite(ctx.path())) {
+			Admin writer = Boolean.TRUE.equals(isLogin) ? (Admin) ctx.session("admin") : adminService.getByCreditKey(creditKey);
+			if (!RemoteService.isSuperAdmin(writer)) {
+				return rejectNotPermission(ctx);
+			}
+		}
+
 		String localType = (String) ctx.session("localType");
 		if (localType != null //
 				&& localType.equals("remote") //
@@ -361,6 +426,10 @@ public class AppFilter implements Filter {
 				&& !ctx.path().toLowerCase().contains("adminPage/dashboard".toLowerCase()) //
 				// 匯出頁的角色旗標只讀本機 session，不轉發
 				&& !"/adminpage/export/pagedata".equals(normalizedPath(ctx.path())) //
+				// 防護與憑證頁的角色旗標只讀本機 session，不轉發
+				&& !"/adminpage/protectioncert/role".equals(normalizedPath(ctx.path())) //
+				// 外框資料取自主控端帳號與 session，不轉發
+				&& !"/adminpage/shell/bootstrap".equals(normalizedPath(ctx.path())) //
 		) {
 			// E-606：匯出／匯入在主控端轉發前先檢查，不能靠遠端節點的 controller 把關。
 			// 不看 isCredit：creditKey 是節點間的憑證，不代表操作者是超管。
@@ -390,11 +459,17 @@ public class AppFilter implements Filter {
 
 					UploadedFile uploadedFile = ctx.file("file");
 
-					File temp = new File(FileUtil.getTmpDir() + "/" + uploadedFile.getName());
-					uploadedFile.transferTo(temp);
-					map.put("file", temp);
+					// E-666：上傳的可能是私鑰。每次請求用獨立目錄，轉發成功或失敗都整個刪掉
+					File tempDir = Files.createTempDirectory(FileUtil.getTmpDir().toPath(), "remote-upload-").toFile();
+					try {
+						File temp = new File(tempDir, UploadTicketService.safeUploadName(uploadedFile.getName()));
+						uploadedFile.transferTo(temp);
+						map.put("file", temp);
 
-					httpResponse = HttpRequest.post(url).form(map).execute();
+						httpResponse = HttpRequest.post(url).form(map).execute();
+					} finally {
+						FileUtil.del(tempDir);
+					}
 				} else {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();
@@ -407,7 +482,20 @@ public class AppFilter implements Filter {
 				ctx.charset("utf-8");
 				ctx.headerSet("Content-Type", httpResponse.header("Content-Type"));
 				ctx.headerSet("content-disposition", httpResponse.header("content-disposition")); // 设置文件名
-				ctx.output(httpResponse.body());
+				// E-726：節點回 4xx/5xx 時照原狀態碼回給瀏覽器，要在輸出內容之前設定
+				int status = httpResponse.getStatus();
+				if (status >= 400) {
+					ctx.status(status);
+				}
+				// 以位元組原樣輸出（ZIP 等二進位內容不能先轉成字串）。
+				// Content-Length 為 0 時 hutool 會自己補一段錯誤文字，所以先判斷長度、不輸出；
+				// 沒給長度是 -1，照常輸出。位元組是 null 或長度 0 時也不輸出，不丟例外。
+				if (httpResponse.contentLength() != 0) {
+					byte[] bytes = httpResponse.bodyBytes();
+					if (bytes != null && bytes.length > 0) {
+						ctx.output(bytes);
+					}
+				}
 
 			} catch (Exception e) {
 				logger.error(e.getMessage(), e);
@@ -467,10 +555,9 @@ public class AppFilter implements Filter {
 	}
 
 	private void frontInterceptor(Context ctx) {
-		String ctxStr = getCtxStr(ctx);
-		if (StrUtil.isNotEmpty(ctx.param("ctx"))) {
-			ctxStr = Base64.decodeStr(ctx.param("ctx"));
-		}
+		// 比 adminInterceptor 早執行，要自己判斷是不是節點間轉發
+		boolean isCredit = creditService.check(ctx.param("creditKey"));
+		String ctxStr = resolveCtx(ctx, isCredit);
 
 		ctx.attrSet("ctx", ctxStr);
 
@@ -488,7 +575,10 @@ public class AppFilter implements Filter {
 		// 背景/手動更新改 mtime 自動失效重讀，避免每 request 讀整個 mmdb。
 		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
 
-		ctx.attrSet("showAdmin", ctx.param("showAdmin"));
+		// showAdmin 只有節點間轉發（帶有效 creditKey）才採用，一般請求的參數不影響選單
+		if (isCredit) {
+			ctx.attrSet("showAdmin", ctx.param("showAdmin"));
+		}
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
@@ -551,7 +641,7 @@ public class AppFilter implements Filter {
 			}
 
 			if (settingService.get("lang").equals("zh_TW")) {
-				ctx.attrSet("langType", "繁体中文");
+				ctx.attrSet("langType", "繁體中文");
 			}
 		}
 
@@ -574,14 +664,9 @@ public class AppFilter implements Filter {
 		return StrUtil.join("&", body);
 	}
 
-	private String buildUrl(String ctxStr, Context ctx, Remote remote) {
-		String url = ctx.url().replace(ctxStr, "//" + remote.getIp() + ":" + remote.getPort() + "/");
-
-		if (url.startsWith("http")) {
-			url = url.replace("http:", "").replace("https:", "");
-
-		}
-		url = remote.getProtocol() + ":" + url;
+	/** 轉發網址：節點位址加原請求路徑。路徑與 ctx.path() 取自同一個 URI（保留原始編碼），與權限檢查看的路徑一致 */
+	String buildUrl(String ctxStr, Context ctx, Remote remote) {
+		String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + URI.create(ctx.url()).getRawPath();
 
 		Admin admin = (Admin) ctx.session("admin");
 		String showAdmin = "false";
@@ -594,28 +679,68 @@ public class AppFilter implements Filter {
 				"&ctx=" + Base64.encode(ctxStr);
 	}
 
-	public String getCtxStr(Context context) {
-		String httpHost = context.header("X-Forwarded-Host");
-		String realPort = context.header("X-Forwarded-Port");
-		String host = context.header("Host");
+	/** 網址來源的格式：//主機[:埠]，主機名允許底線，IPv6 要有中括號 */
+	static final Pattern CTX_PATTERN = Pattern.compile("^//([A-Za-z0-9._-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\])(:([0-9]{1,5}))?$");
 
-		String ctx = "//";
-		if (StrUtil.isNotEmpty(httpHost)) {
-			ctx += httpHost;
-		} else if (StrUtil.isNotEmpty(host)) {
-			ctx += host;
-			if (!host.contains(":") && StrUtil.isNotEmpty(realPort)) {
-				ctx += ":" + realPort;
-			}
-		} else {
-			host = context.url().split("/")[2];
-			ctx += host;
-			if (!host.contains(":") && StrUtil.isNotEmpty(realPort)) {
-				ctx += ":" + realPort;
+	static boolean isValidCtx(String value) {
+		Matcher matcher = CTX_PATTERN.matcher(value);
+		return matcher.matches() && (matcher.group(3) == null || isValidPort(matcher.group(3)));
+	}
+
+	private static boolean isValidPort(String port) {
+		if (port == null || !port.matches("[0-9]{1,5}")) {
+			return false;
+		}
+		int value = Integer.parseInt(port);
+		return value >= 1 && value <= 65535;
+	}
+
+	/** 沒帶埠時補上 X-Forwarded-Port；埠不合格只忽略埠，hostCtx 不合格回 null */
+	static String withPort(String hostCtx, String forwardedPort) {
+		if (!isValidCtx(hostCtx)) {
+			return null;
+		}
+		Matcher matcher = CTX_PATTERN.matcher(hostCtx);
+		if (matcher.matches() && matcher.group(2) != null) {
+			return hostCtx;
+		}
+		return isValidPort(forwardedPort) ? hostCtx + ":" + forwardedPort : hostCtx;
+	}
+
+	/** 頁面的網址來源：?ctx= 只有節點間轉發（帶有效 creditKey）才採用，其餘看請求標頭 */
+	String resolveCtx(Context ctx, boolean isCredit) {
+		String param = ctx.param("ctx");
+		if (isCredit && StrUtil.isNotBlank(param)) {
+			try {
+				String decoded = Base64.decodeStr(param);
+				if (isValidCtx(decoded)) {
+					return decoded;
+				}
+			} catch (RuntimeException e) {
+				// 不是合法 Base64，改用請求標頭
+				logger.debug("invalid ctx param", e);
 			}
 		}
-		return ctx;
+		return getCtxStr(ctx);
+	}
 
+	/** 依序試 X-Forwarded-Host、Host、請求網址的主機，都不合格時回空字串（頁面用同源相對路徑） */
+	public String getCtxStr(Context context) {
+		String forwardedHost = context.header("X-Forwarded-Host");
+		if (forwardedHost != null) {
+			String ctx = "//" + StrUtil.subBefore(forwardedHost, ",", false).trim();
+			if (isValidCtx(ctx)) {
+				return ctx;
+			}
+		}
+
+		String forwardedPort = context.header("X-Forwarded-Port");
+		String ctx = withPort("//" + StrUtil.nullToEmpty(context.header("Host")), forwardedPort);
+		if (ctx == null) {
+			String[] parts = context.url().split("/");
+			ctx = parts.length > 2 && parts[1].isEmpty() ? withPort("//" + parts[2], forwardedPort) : null;
+		}
+		return ctx == null ? "" : ctx;
 	}
 
 }

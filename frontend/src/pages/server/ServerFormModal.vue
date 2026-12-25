@@ -46,6 +46,7 @@ watch([() => props.open, () => props.mode, () => props.id], async ([open, mode, 
     if (!active) return
     form.value = formFromDetail(detail, mode)
     locations.value = (detail.locationList ?? []).map(rowFromDetail)
+    if (mode === 'clone') for (const row of locations.value) delete row.id
     ready.value = true
   } catch (error) {
     if (active) {

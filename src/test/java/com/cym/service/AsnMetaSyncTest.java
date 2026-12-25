@@ -23,10 +23,12 @@ import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.sqlhelper.utils.SqlUtils;
 import com.cym.sqlhelper.utils.TableUtils;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.LogCapture;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONUtil;
 
 /** ASN 名錄同步：串流解析、分批 upsert、狀態與錯誤紀錄（不連網路） */
 class AsnMetaSyncTest {
@@ -121,12 +123,27 @@ class AsnMetaSyncTest {
 			throw new IOException("HTTP 503");
 		};
 		assertThrows(IllegalStateException.class, () -> service.syncFromRemote());
-		assertEquals("HTTP 503", service.status().get("lastSyncError"));
+		assertEquals("sync_failed", service.status().get("lastSyncError"));
 		assertEquals(5L, service.status().get("total"));
 
 		service.source = () -> stream(feed(5, "ok"));
 		service.syncFromRemote();
 		assertEquals("", service.status().get("lastSyncError"));
+	}
+
+	/** E-616（D-DA25）：設定與回應只留固定代碼，原始例外訊息只寫 log */
+	@Test
+	void syncFailureStoresFixedCodeOnly() {
+		service.source = () -> {
+			throw new IOException("jdbc:secret-host");
+		};
+		try (LogCapture log = LogCapture.attach(AsnMetaService.class)) {
+			assertThrows(IllegalStateException.class, () -> service.syncFromRemote());
+			assertEquals(1, log.messages().stream().filter(msg -> msg.contains("secret-host")).count(), log.messages().toString());
+		}
+		assertEquals("sync_failed", service.status().get("lastSyncError"));
+		assertEquals("sync_failed", settings.get("asn.meta.lastSyncError"));
+		assertFalse(JSONUtil.toJsonStr(service.status()).contains("secret-host"));
 	}
 
 	/** 內容截斷：已完成的批次留著（upsert 可重跑），錯誤有紀錄 */

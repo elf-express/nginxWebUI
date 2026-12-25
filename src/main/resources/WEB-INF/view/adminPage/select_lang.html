@@ -1,6 +1,6 @@
 
 
-<script src="${ctx}/js/adminPage/select_lang.js?v=${jsrandom}" type="text/javascript"></script>
+<script src="${(ctx!'')?html}/js/adminPage/select_lang.js?v=${jsrandom}" type="text/javascript"></script>
 
 <style>
 .lang-option {
@@ -53,17 +53,17 @@
 		<input type="hidden" id="lang" value="${lang}">
 
 		<div class="lang-option" data-lang="zh" onclick="pickLang('zh')">
-			<img src="${ctx}/img/cn.svg" alt="zh">
+			<img src="${(ctx!'')?html}/img/cn.svg" alt="zh">
 			<span class="lang-name">简体中文</span>
 			<i class="layui-icon layui-icon-ok lang-check"></i>
 		</div>
 		<div class="lang-option" data-lang="zh_TW" onclick="pickLang('zh_TW')">
-			<img src="${ctx}/img/tw.svg" alt="zh_TW">
+			<img src="${(ctx!'')?html}/img/tw.svg" alt="zh_TW">
 			<span class="lang-name">繁體中文</span>
 			<i class="layui-icon layui-icon-ok lang-check"></i>
 		</div>
 		<div class="lang-option" data-lang="en_US" onclick="pickLang('en_US')">
-			<img src="${ctx}/img/gb.svg" alt="en_US">
+			<img src="${(ctx!'')?html}/img/gb.svg" alt="en_US">
 			<span class="lang-name">English</span>
 			<i class="layui-icon layui-icon-ok lang-check"></i>
 		</div>

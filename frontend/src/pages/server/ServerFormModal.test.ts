@@ -6,7 +6,7 @@ import FormModal from '../../shared/components/FormModal.vue'
 import { fromParamJson, toParamJson } from '../../shared/params'
 import { fetchDetail, saveServer } from './api'
 import { formFromDetail, newServerForm, toServerJson } from './form'
-import { passthroughLocationJson } from './locations'
+import { toLocationJsonItem } from './locations'
 import { EMPTY_OPTIONS, type ServerDetail } from './types'
 import ServerFormModal from './ServerFormModal.vue'
 import SslSection from './SslSection.vue'
@@ -115,9 +115,32 @@ it('submit blocked with message', async () => {
   await blocked('noTcpUpstream')
   expect(message.warning).toHaveBeenCalledTimes(4)
 })
-it('submit sends legacy fields and passthrough locations', async () => {
+const sentLocations = () => JSON.parse(vi.mocked(saveServer).mock.calls[0][2]) as Record<string, unknown>[]
+it('edit submit sends location ids', async () => {
   await (await open('edit')).submit()
-  expect(saveServer).toHaveBeenCalledWith(toServerJson(formFromDetail(detail, 'edit')), expect.any(String), passthroughLocationJson(detail.locationList))
+  expect(saveServer).toHaveBeenCalledWith(toServerJson(formFromDetail(detail, 'edit')), expect.any(String), expect.any(String))
+  const items = sentLocations()
+  expect(items.map(l => l.id)).toEqual(['/', '/foo', '/bar'])
+  expect(items).toEqual(detail.locationList.map(toLocationJsonItem))
+  for (const item of items) {
+    expect(item).not.toHaveProperty('serverId')
+    expect(item).not.toHaveProperty('descr')
+  }
+})
+it('clone submit sends no location ids', async () => {
+  await (await open('clone')).submit()
+  const items = sentLocations()
+  expect(items).toHaveLength(3)
+  for (const item of items) expect(item).not.toHaveProperty('id')
+})
+it('added row is sent without id', async () => {
+  const { page, submit } = await open('edit')
+  await page.get('[data-action=add-location]').trigger('click')
+  await page.findAll('[data-location-row]')[3].get('input[placeholder*="127.0.0.1"]').setValue('http://local')
+  await submit()
+  const items = sentLocations()
+  expect(items).toHaveLength(4)
+  expect(items.filter(l => 'id' in l)).toHaveLength(3)
 })
 it('new http server sends empty locations', async () => {
   const { page, submit } = await open()

@@ -1,6 +1,6 @@
 import { reactive, readonly } from 'vue'
 import { ApiError } from '../../shared/http'
-import { t } from '../../shared/i18n'
+import { t } from '../i18n'
 import { applyFixToSource, loadAiStatus, requestFix } from './api'
 import { emitApply } from './bridge'
 import type { FixRequest, FixResult } from './types'
@@ -16,10 +16,12 @@ interface AiState {
   detail: string
   applying: boolean
   notice: AiNotice
+  /** 狀態查詢失敗，面板提供重試 */
+  statusFailed: boolean
 }
 
 function initial(): AiState {
-  return { phase: 'unknown', request: null, result: null, error: '', detail: '', applying: false, notice: 'none' }
+  return { phase: 'unknown', request: null, result: null, error: '', detail: '', applying: false, notice: 'none', statusFailed: false }
 }
 
 // 面板在寬窄版面間會重新掛載，狀態放在模組層級
@@ -34,9 +36,11 @@ function message(error: unknown): string {
 export async function loadStatus(): Promise<boolean> {
   try {
     const { configured } = await loadAiStatus()
+    state.statusFailed = false
     if (state.phase === 'unknown' || state.phase === 'unconfigured') state.phase = configured ? 'idle' : 'unconfigured'
     return configured
   } catch {
+    state.statusFailed = true
     if (state.phase === 'unknown') state.phase = 'unconfigured'
     return false
   }

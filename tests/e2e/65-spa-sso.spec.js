@@ -96,6 +96,7 @@ test('english labels and error', async ({ page }) => {
 test('session expired', async ({ page, context }) => {
   await open(page);
   await expect(submit(page)).toBeVisible();
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await submit(page).click();
   await expect(page).toHaveURL(/adminPage\/login/);

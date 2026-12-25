@@ -527,6 +527,17 @@ test.describe('http page', () => {
     expect(reloads).toBe(0);
   });
 
+  test('guide ignores group and enable', async ({ page }) => {
+    await post(page, 'addGiudeOver', {
+      json: JSON.stringify([{ name: 'e551_guide', value: '1', unit: 'k', groupName: 'base', enable: false }]),
+      logStatus: 'false', webSocket: 'false', mimeTypes: 'false',
+    });
+    const { groups } = await pageData(page);
+    const owners = groups.filter(g => g.items.some(item => item.name === 'e551_guide'));
+    expect(owners.map(g => g.groupName)).toEqual(['_custom']);
+    expect(owners[0].items.find(item => item.name === 'e551_guide')).toMatchObject({ value: '1k', enable: true });
+  });
+
   test('guide gzip types and websocket once', async ({ page }) => {
     await open(page);
     for (let i = 0; i < 2; i++) {

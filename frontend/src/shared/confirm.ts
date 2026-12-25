@@ -7,11 +7,16 @@ function isDeleteKey(contentKey: string): boolean {
   return contentKey === 'commonStr.confirmDel' || contentKey.startsWith('templateStr.confirmDelWithRefs')
 }
 
-export function confirmAction(contentKey: string, onOk: () => Promise<void>, args?: (string | number)[]): void {
+export function confirmAction(
+  contentKey: string,
+  onOk: () => Promise<void>,
+  args?: (string | number)[],
+  translate: (key: string, ...args: (string | number)[]) => string = t,
+): void {
   Modal.confirm({
-    content: t(contentKey, ...(args ?? [])),
-    okText: t('commonStr.submit'),
-    cancelText: t('commonStr.close'),
+    content: translate(contentKey, ...(args ?? [])),
+    okText: translate('commonStr.submit'),
+    cancelText: translate('commonStr.close'),
     okButtonProps: { danger: isDeleteKey(contentKey) },
     onOk: async () => {
       try {

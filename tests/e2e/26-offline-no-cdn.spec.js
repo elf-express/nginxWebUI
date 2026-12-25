@@ -41,8 +41,8 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
 
   test('主要頁面載入皆不請求外網 CDN', async () => {
     // Vue 版頁面要等內容掛載完才算載入完，新遷移的頁面加進這裡
-    const SPA_PAGES = ['/adminPage/basic', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', '/adminPage/admin', '/adminPage/template', '/adminPage/siteResource', '/adminPage/upstream', '/adminPage/stream', '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf'];
-    const pages = ['/adminPage/monitor', '/adminPage/server?legacy=1', '/adminPage/http?legacy=1', '/adminPage/conf?legacy=1', '/adminPage/protectionCert', ...SPA_PAGES];
+    const SPA_PAGES = ['/adminPage/basic', '/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', '/adminPage/admin', '/adminPage/template', '/adminPage/siteResource', '/adminPage/upstream', '/adminPage/stream', '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', '/adminPage/protectionCert'];
+    const pages = ['/adminPage/monitor', '/adminPage/server?legacy=1', '/adminPage/http?legacy=1', '/adminPage/conf?legacy=1', '/adminPage/protectionCert?legacy=1', ...SPA_PAGES];
     for (const path of pages) {
       loadingSpa = SPA_PAGES.includes(path) ? path : null;
       await page.goto(path);
@@ -53,6 +53,10 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
           await expect(page.locator('#account-panel').getByRole('cell', { name: TEST_ADMIN, exact: true })).toBeVisible();
           await expect(page.locator('#logoPreview')).toBeVisible();
           await expect(page.locator('#aiTimeout')).toBeEnabled();
+        }
+        if (path === '/adminPage/protectionCert') {
+          // h1 比 pageData 早出現，等分頁內容掛上才算載入完
+          await expect(page.locator('#app .geoip-tab')).toBeVisible();
         }
       } else {
         await page.waitForTimeout(600); // 給 module import / 動態載入一點時間觸發

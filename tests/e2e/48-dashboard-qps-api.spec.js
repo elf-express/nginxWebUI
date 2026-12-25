@@ -47,7 +47,7 @@ async function disable(page) {
 /** 從測試用 SQLite 讀監控 token；讀不到回 null */
 function readMonitorToken() {
   const { DatabaseSync } = require('node:sqlite');
-  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true });
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true, timeout: 5000 });
   try {
     const row = db.prepare('SELECT value FROM setting WHERE key = ?').get('qpsMonitorToken');
     return row ? row.value : null;

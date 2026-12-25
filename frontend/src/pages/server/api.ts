@@ -41,5 +41,5 @@ export async function fetchCertPaths(id: string): Promise<{ pem: string; key: st
 }
 
 export function uploadCertFile(file: File): Promise<string> {
-  return upload<string>(SERVER_BASE + '/upload', fileForm(file))
+  return upload<string>('/adminPage/main/upload', fileForm(file))
 }
