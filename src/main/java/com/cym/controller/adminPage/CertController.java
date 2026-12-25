@@ -749,11 +749,9 @@ public class CertController extends BaseController {
 		}
 
 		// 在記憶體裡打包：不建暫存檔或目錄、不碰 <home>/temp，同時下載或設定檢查刪掉 temp 都不受影響。
+		// 兩檔同名時 putNextEntry 丟 ZipException，由下面的 catch 回 404。
 		Path pem = Path.of(cert.getPem());
 		Path key = Path.of(cert.getKey());
-		if (pem.getFileName().equals(key.getFileName())) {
-			return downloadNotFound();
-		}
 		try {
 			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 			try (ZipOutputStream zip = new ZipOutputStream(buffer)) {

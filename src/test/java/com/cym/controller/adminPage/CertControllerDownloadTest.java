@@ -191,7 +191,7 @@ class CertControllerDownloadTest {
 		assertNotFound(missingFile.getId());
 		assertNoLeftovers();
 
-		// 兩檔同名、不同目錄：放不進同一個 zip，打包前就回 404，也不留暫存項目
+		// 兩檔同名、不同目錄：放不進同一個 zip，打包時丟 ZipException 回 404，也不留暫存項目
 		Cert sameName = stored("d");
 		Path other = Files.createDirectories(tmp.resolve("other")).resolve("d.pem");
 		sameName.setKey(PemFixtures.writeKey(other).toString());
