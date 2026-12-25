@@ -4,6 +4,7 @@ import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Credit;
+import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 
@@ -12,6 +13,9 @@ import cn.hutool.core.util.StrUtil;
 
 @Component
 public class CreditService {
+	/** creditKey 有效期 7 天 */
+	static final long TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
+
 	@Inject
 	SqlHelper sqlHelper;
 
@@ -37,5 +41,10 @@ public class CreditService {
 		} else {
 			return true;
 		}
+	}
+
+	/** 沒有到期時間的 key 補成 startTime 起算 7 天；已有到期時間的不動，重複執行不會延長 */
+	public void fillMissingExpiry(long startTime) {
+		sqlHelper.updateMulti(new ConditionAndWrapper().isNull("expireTime"), new Update().set("expireTime", startTime + TTL_MILLIS), Credit.class);
 	}
 }

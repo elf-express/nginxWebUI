@@ -32,6 +32,7 @@ import com.cym.model.Template;
 import com.cym.service.AsnBlockService;
 import com.cym.service.BasicService;
 import com.cym.service.ConfService;
+import com.cym.service.CreditService;
 import com.cym.service.CrowdSecNginxConf;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
@@ -81,6 +82,8 @@ public class InitConfig {
 	SqlHelper sqlHelper;
 	@Inject
 	ConfService confService;
+	@Inject
+	CreditService creditService;
 	@Inject
 	TemplateService templateService;
 	@Inject
@@ -278,6 +281,7 @@ public class InitConfig {
 		}
 
 		clearRemotePasswords();
+		fillCreditExpiry();
 
 		if (SsoReconfirmMigration.run(settingService)) {
 			logger.info("Migration: SSO settings need re-confirmation");
@@ -530,6 +534,11 @@ public class InitConfig {
 		// 一次清空所有列（含 NULL），只寫 pass，保留原本的 update_time。
 		sqlHelper.updateMulti(null, new Update().set("pass", ""), Remote.class);
 		settingService.set(flag, "1");
+	}
+
+	/** 每次啟動都跑：只補還沒有到期時間的 creditKey */
+	void fillCreditExpiry() {
+		creditService.fillMissingExpiry(System.currentTimeMillis());
 	}
 
 	Function<String, String> shellExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);

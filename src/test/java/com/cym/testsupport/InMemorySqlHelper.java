@@ -9,6 +9,7 @@ import java.util.Objects;
 import com.cym.sqlhelper.bean.Order;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.bean.Sort;
+import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.Condition;
 import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -54,6 +55,21 @@ public class InMemorySqlHelper extends SqlHelper {
 	@Override
 	public void updateAllColumnById(Object object) {
 		insertOrUpdate(object);
+	}
+
+	/** 與正式程式相同：鍵或值是 null 的項略過 */
+	@Override
+	public void updateMulti(ConditionWrapper conditions, Update update, Class<?> type) {
+		if (update == null || update.getSets().isEmpty()) {
+			return;
+		}
+		for (Object row : findListByQuery(conditions, null, type)) {
+			update.getSets().forEach((field, value) -> {
+				if (field != null && value != null) {
+					ReflectUtil.setFieldValue(row, field, value);
+				}
+			});
+		}
 	}
 
 	@Override
