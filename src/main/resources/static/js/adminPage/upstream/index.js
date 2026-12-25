@@ -1,22 +1,28 @@
 $(function() {
 	form.on('switch(monitor)', function(data) {
+		var elem = data.elem;
+		var before = !elem.checked;
+		// 沒有寫入成功：只撥回被點的這一顆
+		function revert() {
+			elem.checked = before;
+			form.render('checkbox');
+		}
 		$.ajax({
 			type: 'POST',
 			url: ctx + '/adminPage/upstream/setMonitor',
 			data: {
 				id: data.value,
-				monitor: data.elem.checked ? 1 : 0
+				monitor: before ? 0 : 1
 			},
 			dataType: 'json',
-			success: function(data) {
-
-				if (data.success) {
-					//location.reload();
-				} else {
-					layer.msg(data.msg);
+			success: function(res) {
+				if (!res.success) {
+					revert();
+					layer.msg(res.msg);
 				}
 			},
 			error: function() {
+				revert();
 				layer.alert(commonStr.errorInfo);
 			}
 		});
