@@ -95,6 +95,7 @@ java -jar -Dfile.encoding=UTF-8 target/nginxWebUI-<version>.jar --server.port=80
 - 不殺同名 jar 進程：`--project.skipKillSelf=true`（預設啟動時會 kill 其他 `nginxWebUI*.jar` 進程當作舊版本；E2E 另起第二個實例時帶這個）
 - 關閉 GeoIP 自動下載：`--project.skipGeoipFetch=true`（預設開啟；排程不再下載 mmdb，E2E 與離線環境用，手動下載不受影響）
 - 關閉 ASN 目錄排程同步：`--project.skipAsnMetaSync=true`（預設開啟；排程不再下載 as.json，E2E 與離線環境用，手動同步不受影響）
+- 關閉每小時換新節點 creditKey：`--project.skipCreditRenew=true`（預設開啟；E2E 用，正式環境不要帶，否則節點的 key 7 天後失效）
 - 跳過引導：`--init.admin=admin --init.pass=admin123 --init.api=true`
   > 注意：`--init.*` 只在 DB 還沒有任何管理員時生效。自 5.1.0 起 compose 的 `BOOT_OPTIONS` 不再內建 `--init.admin/pass`（首次走 UI 引導）。
 - nginx 文件 MCP：`--mcp.token=<token>`（不設就完全不啟用，見 [mcp.md](mcp.md)）
