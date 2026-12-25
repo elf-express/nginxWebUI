@@ -4,10 +4,11 @@
  */
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
-const API_ADMIN = { name: 'e528-api', pass: 'E528-api-pass' };
+const API_ADMIN = { name: 'e528-api', pass: fixturePass('e528-api-pass') };
 const HINT = /TCP\/UDP/;
 
 test.describe('對外 API 的 TCP/UDP 負載均衡檢查（E-528）', () => {

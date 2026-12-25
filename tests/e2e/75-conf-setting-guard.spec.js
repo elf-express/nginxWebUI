@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs, selectServerFile } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
 const { untraced } = require('./fixtures/untraced');
 
@@ -26,7 +27,7 @@ async function readPaths() {
 test.beforeAll(async ({ browser }) => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
-  const account = { name: 'e577-limited', pass: 'E577-fixture-2026' };
+  const account = { name: 'e577-limited', pass: fixturePass('e577-fixture-2026') };
   limitedId = await createLimitedAdmin(root, account);
   limited = await loginAs(account.name, account.pass);
   expect(limited).not.toBeNull();

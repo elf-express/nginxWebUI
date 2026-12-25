@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const remote = '/adminPage/remote';
@@ -180,16 +181,17 @@ test('vue add node still works end to end', async ({ page }) => {
 
 test('api remote detail never returns stored pass', async ({ page }) => {
   await withCaptchaNode(page, async (stub, form) => {
-    await post(page, 'addOver', { ...form, pass: 'secret' });
+    const pass = fixturePass('secret');
+    await post(page, 'addOver', { ...form, pass });
     const table = await (await page.request.get(remote + '/allTable')).json();
     const node = table.data.find(row => row.ip === stub.host && row.port === stub.port);
     expect(node).toBeDefined();
-    expect(JSON.stringify(table)).not.toContain('secret');
+    expect(JSON.stringify(table)).not.toContain(pass);
 
     const detail = await (await page.request.get(remote + '/detail', { params: { id: node.id } })).json();
     expect(detail.success).toBe(true);
     expect(detail.obj.id).toBe(node.id);
-    expect(JSON.stringify(detail)).not.toContain('secret');
+    expect(JSON.stringify(detail)).not.toContain(pass);
   });
 });
 

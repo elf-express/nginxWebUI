@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const {
   TEST_ADMIN, TEST_PASS, login, loginAs, apiPost, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const url = '/adminPage/admin';
 let root;
@@ -28,7 +29,7 @@ async function remove(id) {
 }
 
 async function limited(name) {
-  const account = { name, pass: 'E559-limited-pass' };
+  const account = { name, pass: fixturePass('e559-limited-pass') };
   const id = await createLimitedAdmin(root, account);
   cleanupIds.push(id);
   return { ...account, id };

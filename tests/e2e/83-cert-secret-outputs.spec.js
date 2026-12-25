@@ -5,6 +5,7 @@ const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, apiPost, loginAs, createLimitedAdmin, adminIdByName, newSessionAs,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -22,8 +23,8 @@ const PLAIN_KEYS = [
 ];
 const EXPECTED_KEYS = [...PLAIN_KEYS, ...SECRET_FIELDS.map((field) => field + 'Set')].sort();
 
-const LIMITED = { name: 'e576-limited', pass: 'E576-limited-2026' };
-const API_ADMIN = { name: 'e576-api', pass: 'E576-api-2026' };
+const LIMITED = { name: 'e576-limited', pass: fixturePass('e576-limited-2026') };
+const API_ADMIN = { name: 'e576-api', pass: fixturePass('e576-api-2026') };
 const CERT_DOMAIN = 'e576-a.example.com';
 
 let root, limited, api;
