@@ -82,8 +82,8 @@ Vue 外框的頂端列 MUST 在本機與遠端都顯示目前管理的節點名�
 
 #### Scenario: 遠端節點沒有描述
 
-- **WHEN** 超管切到沒有描述或描述全是空白的 stub 節點
-- **THEN** 頂端列顯示 `ip:port`。
+- **WHEN** 超管切到沒有描述或描述全是空白的 stub 節點，開 `/adminPage/basic`（1440px）
+- **THEN** 頂端列顯示 `ip:port`；遠端的圖示與本機不同，前面有 `shellStr.nodeRemote` 的翻譯。
 
 #### Scenario: 收合側欄
 
