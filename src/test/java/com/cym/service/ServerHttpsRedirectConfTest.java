@@ -125,7 +125,7 @@ class ServerHttpsRedirectConfTest {
 
 		s.setIpv6(0);
 		output = build();
-		assertFalse(output.contains(ConfService.skippedServerComment(s)), output);
-		assertTrue(conf.listenValid(s));
+		assertTrue(output.contains(ConfService.skippedServerComment(s)), output);
+		assertFalse(conf.listenValid(s));
 	}
 }

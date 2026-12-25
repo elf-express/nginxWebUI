@@ -170,7 +170,7 @@ class ServerDataScanTest {
 		active.setRewriteListen("[zz]:80");
 		put(active);
 
-		assertEquals(List.of("Server data check: server s1 field rewriteListen" + TAIL), ServerDataScan.run(db));
+		assertEquals(List.of("Server data check: server s1 listen cannot be generated, field rewriteListen" + TAIL), ServerDataScan.run(db));
 
 		active.setSsl(0);
 		db.insertOrUpdate(active);
@@ -178,6 +178,26 @@ class ServerDataScanTest {
 
 		assertEquals(List.of(), ServerDataScan.run(db));
 		assertEquals(0, db.writes);
+	}
+
+	@Test
+	void brokenRedirectPortAndPortZeroCannotBeGenerated() {
+		Server redirect = server("s1", "ok.test", "443");
+		redirect.setSsl(1);
+		redirect.setRewrite(1);
+		redirect.setRewriteListen("000080");
+		put(redirect, server("s2", "ok.test", "0-10"));
+		List<Map<String, Object>> before = snapshot(db);
+
+		assertEquals(List.of(
+				"Server data check: server s1 listen cannot be generated; edit it on the Reverse Proxy page",
+				"Server data check: server s2 listen cannot be generated; edit it on the Reverse Proxy page"), ServerDataScan.run(db));
+		assertEquals(before, snapshot(db));
+		assertEquals(0, db.writes);
+
+		redirect.setRewriteListen("80");
+		put(redirect, server("s2", "ok.test", "1-10"));
+		assertEquals(List.of(), ServerDataScan.run(db));
 	}
 
 	@Test
@@ -227,7 +247,7 @@ class ServerDataScanTest {
 	void legalAndLenientValuesAreNotListed() {
 		Server regex = server("s1", "waf-skip.test ~^waf\\d+\\.test$", "80");
 		Server comma = server("s2", "ok.test", "80,");
-		Server range = server("s3", "ok.test", "0-10");
+		Server range = server("s3", "ok.test", "1-10");
 		Server v6 = server("s4", "ok.test", "[::1]:8443");
 		// 正規化前後不同的合格資料：掃描若順手正規化，snapshot 會不同
 		Server padded = server("s5", "  a.test   b.test  ", "80");

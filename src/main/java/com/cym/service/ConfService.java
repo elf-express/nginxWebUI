@@ -1685,6 +1685,9 @@ public class ConfService {
 			// https添加80端口重写
 			if (server.getProxyType() == 0 && server.getRewrite() == 1) {
 				if (StrUtil.isNotEmpty(server.getRewriteListen())) {
+					if (!ListenPortRule.rewriteListenValid(server.getRewriteListen(), server.getIpv6() == 1)) {
+						throw new IllegalArgumentException("rewrite listen is invalid");
+					}
 					ngxParam = new NgxParam();
 					String reValue = "listen " + server.getRewriteListen();
 					ngxParam.addValue(reValue);
@@ -1693,11 +1696,7 @@ public class ConfService {
 					// ipv6
 					if (server.getIpv6() == 1) {
 						ngxParam = new NgxParam();
-						String rewritePort = ListenPortRule.portPart(server.getRewriteListen());
-						if (rewritePort.isEmpty()) {
-							throw new IllegalArgumentException("rewrite listen port is empty");
-						}
-						reValue = "listen [::]:" + rewritePort;
+						reValue = "listen [::]:" + ListenPortRule.portPart(server.getRewriteListen());
 						ngxParam.addValue(reValue);
 						ngxBlockServer.addEntry(ngxParam);
 					}

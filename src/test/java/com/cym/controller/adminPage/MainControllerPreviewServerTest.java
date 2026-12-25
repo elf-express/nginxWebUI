@@ -79,6 +79,17 @@ class MainControllerPreviewServerTest {
 	}
 
 	@Test
+	void rewriteListenOutOfRangeReturnsListenInvalid() {
+		Server server = http("443");
+		server.setSsl(1);
+		server.setRewrite(1);
+		server.setRewriteListen("65536");
+		JsonResult<?> result = controller.preview(sql.insertOrUpdate(server), "server");
+		assertFalse(result.isSuccess());
+		assertEquals("serverStr.listenInvalid", result.getMsg());
+	}
+
+	@Test
 	void unknownIdReturnsErrorInfo() {
 		JsonResult<?> result = controller.preview("absent", "server");
 		assertFalse(result.isSuccess());
