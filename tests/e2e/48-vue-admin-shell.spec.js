@@ -157,7 +157,7 @@ test.describe('Vue 後台外框', () => {
 
   test('every menu item has an icon', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
     const rows = await page.locator('#adminShellApp nav li.ant-menu-item').evaluateAll((items) => items.map((li) => ({
       text: li.textContent.trim(), icons: li.querySelectorAll('svg').length,
@@ -169,7 +169,7 @@ test.describe('Vue 後台外框', () => {
 
   test('menu icons persist after collapse and navigation', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
     await closeLayers(page);
     const count = await page.locator('#adminShellApp nav li.ant-menu-item').count();
@@ -189,7 +189,7 @@ test.describe('Vue 後台外框', () => {
 
   test('menu item accessible name is only its label', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
     // 新頁不延續 beforeEach 的清場：nginx 路徑未設定時舊頁會再彈引導，遮罩會擋住點群組標題
     const guide = (await page.locator('#isInit').count()) > 0 && (await page.locator('#isInit').inputValue()) === 'false';

@@ -66,7 +66,7 @@ const test = base.extend({
         return record;
       },
       async open(record, target = page, lang = 'zh_TW', requireVue = true) {
-        await target.goto('/adminPage/monitor');
+        await target.goto('/adminPage/monitor?legacy=1');
         // The isolated Windows server has no nginx binary; dismiss its existing
         // monitor warning using the repository's supported Layui test driver.
         await target.evaluate(() => window.layer?.closeAll());

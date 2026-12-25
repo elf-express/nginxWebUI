@@ -182,8 +182,9 @@ async function login(page) {
   await page.locator('#code').fill(TEST_CAPTCHA);
   await page.getByRole('button', { name: /登入|登录/ }).click();
 
-  // 等待跳轉到首頁
-  await page.waitForURL('**/adminPage/monitor', { timeout: 10000 });
+  // 等待跳轉到首頁：預設是 Vue 殼，載入失敗會加 ?legacy=1 回舊頁（E-739），兩種都算落地
+  await page.waitForURL((url) => url.pathname === '/adminPage/monitor', { timeout: 10000 });
+  await page.locator('#netDiv, #app h1').first().waitFor({ state: 'visible', timeout: 10000 });
 }
 
 /**
