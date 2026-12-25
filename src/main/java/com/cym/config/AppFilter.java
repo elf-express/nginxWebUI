@@ -293,7 +293,13 @@ public class AppFilter implements Filter {
 			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
 			"/api/param/del",
 			// E-739：nginx 路徑設定與 QPS 停用／重試
-			"/adminpage/monitor/addnginxgiudeover", "/adminpage/dashboard/qpsretry", "/adminpage/dashboard/qpsdisable");
+			"/adminpage/monitor/addnginxgiudeover", "/adminpage/dashboard/qpsretry", "/adminpage/dashboard/qpsdisable",
+			// E-746：反向代理寫入、主機檔案樹與 /api/server 寫入
+			"/adminpage/server/addover", "/adminpage/server/setenable", "/adminpage/server/del",
+			"/adminpage/server/importserver", "/adminpage/server/editdescr", "/adminpage/server/setorder",
+			"/adminpage/server/setlocationdescr", "/adminpage/root/getlist", "/adminpage/root/mkdir",
+			"/api/server/insertorupdate", "/api/server/delete", "/api/server/insertorupdatelocation",
+			"/api/server/deletelocation");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));

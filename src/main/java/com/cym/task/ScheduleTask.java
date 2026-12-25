@@ -26,6 +26,7 @@ import com.cym.model.Remote;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.service.AsnMetaService;
+import com.cym.service.CreditService;
 import com.cym.service.CrowdSecClient;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
@@ -96,6 +97,8 @@ public class ScheduleTask {
 	CrowdSecClient crowdSecClient;
 	@Inject
 	WafEventSyncService wafEventSyncService;
+	@Inject
+	CreditService creditService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -115,6 +118,12 @@ public class ScheduleTask {
 	@Scheduled(cron = "0 40 3 * * ?")
 	public void cleanupWafEvents() {
 		wafEventSyncService.cleanup(System.currentTimeMillis());
+	}
+
+	// 每天 03:50 清掉已過期的 creditKey
+	@Scheduled(cron = "0 50 3 * * ?")
+	public void cleanupExpiredCredits() {
+		creditService.deleteExpired();
 	}
 
 	// 检查更新

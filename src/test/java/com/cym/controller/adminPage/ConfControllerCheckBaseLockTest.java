@@ -43,8 +43,14 @@ class ConfControllerCheckBaseLockTest {
 	final CountDownLatch release = new CountDownLatch(1);
 	final ExecutorService pool = Executors.newFixedThreadPool(2);
 
+	@org.junit.jupiter.api.BeforeEach
+	void setUpPathGuard() {
+		com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
+	}
+
 	@AfterEach
 	void tearDown() {
+		com.cym.utils.NginxPathGuard.resetDefaults();
 		release.countDown();
 		pool.shutdownNow();
 	}

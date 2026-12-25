@@ -21,10 +21,13 @@ class MonitorControllerNginxGuideTest {
     final MessageUtils messages = TestMessages.load();
 
     @BeforeEach void setup() {
+        com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
         controller.settingService = settings;
         ReflectUtil.setFieldValue(messages, "settingService", settings);
         ReflectUtil.setFieldValue(controller, "m", messages);
     }
+
+    @org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
 
     @Test void rejectsCommandSubstitution() {
         settings.set("nginxDir", tmp.toString());
@@ -41,7 +44,9 @@ class MonitorControllerNginxGuideTest {
     }
 
     @Test void windowsPathStoredNormalized() throws Exception {
-        String exe = Files.createFile(Files.createDirectory(tmp.resolve("win")).resolve("nginx.exe")).toString();
+        Path exePath = Files.createFile(Files.createDirectory(tmp.resolve("win")).resolve("nginx.exe"));
+        exePath.toFile().setExecutable(true);
+        String exe = exePath.toString();
         assertTrue(controller.addNginxGiudeOver("", exe.replace('/', '\\')).isSuccess());
         assertEquals(exe.replace('\\', '/'), settings.get("nginxExe"));
     }
