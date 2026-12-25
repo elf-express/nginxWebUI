@@ -216,11 +216,22 @@ class AppFilterSuperAdminWriteTest {
 		assertNotPermission(ctx);
 	}
 
+	/** E-647 被擋的完整回應：HTTP 200、沒有轉址、success 原值 false、status 字串 "401"、msg 同 assertBlocked */
+	private void assertDenied(FakeContext ctx) throws Throwable {
+		assertBlocked(ctx);
+		assertEquals(200, ctx.status(), ctx.path());
+		assertNull(ctx.redirectUrl(), ctx.path());
+		JSONObject body = JSONUtil.parseObj(ctx.outputText());
+		assertEquals(Boolean.FALSE, body.get("success"), ctx.path());
+		assertTrue(body.get("status") instanceof String, ctx.path());
+		assertEquals("401", body.get("status"), ctx.path());
+	}
+
 	// ───────────── 清單與路徑變形 ─────────────
 
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
-		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條（方法名稱沿用 E-554）；加路徑時同步擴充
+		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
 				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
 				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
@@ -230,7 +241,17 @@ class AppFilterSuperAdminWriteTest {
 				"/adminpage/cert/addover", "/adminpage/cert/del", "/adminpage/cert/setautorenew",
 				"/adminpage/cert/apply", "/adminpage/cert/gettxtvalue", "/adminpage/cert/download",
 				"/api/cert/addover", "/api/cert/del", "/api/cert/setautorenew", "/api/cert/apply",
-				"/api/cert/gettxtvalue", "/api/cert/download"),
+				"/api/cert/gettxtvalue", "/api/cert/download",
+				"/adminpage/upstream/addover", "/adminpage/upstream/saveblock", "/adminpage/upstream/del",
+				"/adminpage/upstream/setmonitor", "/adminpage/upstream/setorder", "/adminpage/upstream/editdescr",
+				"/adminpage/upstream/upstreamstatus", "/adminpage/upstream/upstreamover",
+				"/adminpage/stream/addover", "/adminpage/stream/saveblock", "/adminpage/stream/addtemplate",
+				"/adminpage/stream/del", "/adminpage/stream/setorder", "/adminpage/stream/addgiudeover",
+				"/adminpage/basic/addover", "/adminpage/basic/setorder", "/adminpage/basic/del",
+				"/adminpage/basic/setmoduleenable", "/adminpage/template/addover", "/adminpage/template/del",
+				"/api/upstream/insertorupdate", "/api/upstream/delete", "/api/upstream/insertorupdateserver",
+				"/api/basic/insertorupdatebasic", "/api/basic/delbasic", "/api/basic/insertorupdatestream",
+				"/api/basic/delstream", "/api/param/insertorupdate", "/api/param/del"),
 				AppFilter.SUPER_ADMIN_WRITE_PATHS);
 	}
 
@@ -604,6 +625,186 @@ class AppFilterSuperAdminWriteTest {
 			assertBlocked(ctx);
 			assertNull(ctx.redirectUrl(), "不應導向 noServer");
 			assertEquals(0, node.calls.get());
+		}
+	}
+
+	// ───────────── E-647：四頁與 API 寫入 ─────────────
+
+	private static final List<String> CONFIG_PAGE_WRITE_PATHS = List.of("/adminPage/upstream/addOver",
+			"/adminPage/upstream/saveBlock", "/adminPage/upstream/del", "/adminPage/upstream/setMonitor",
+			"/adminPage/upstream/setOrder", "/adminPage/upstream/editDescr", "/adminPage/upstream/upstreamStatus",
+			"/adminPage/upstream/upstreamOver", "/adminPage/stream/addOver", "/adminPage/stream/saveBlock",
+			"/adminPage/stream/addTemplate", "/adminPage/stream/del", "/adminPage/stream/setOrder",
+			"/adminPage/stream/addGiudeOver", "/adminPage/basic/addOver", "/adminPage/basic/setOrder",
+			"/adminPage/basic/del", "/adminPage/basic/setModuleEnable", "/adminPage/template/addOver",
+			"/adminPage/template/del");
+	private static final List<String> CONFIG_API_WRITE_PATHS = List.of("/api/upstream/insertOrUpdate",
+			"/api/upstream/delete", "/api/upstream/insertOrUpdateServer", "/api/basic/insertOrUpdateBasic",
+			"/api/basic/delBasic", "/api/basic/insertOrUpdateStream", "/api/basic/delStream",
+			"/api/param/insertOrUpdate", "/api/param/del");
+	// 由上面兩份原大小寫清單推導，不另手寫第三份
+	private static final List<String> CONFIG_NORMALIZED_PATHS = java.util.stream.Stream
+			.concat(CONFIG_PAGE_WRITE_PATHS.stream(), CONFIG_API_WRITE_PATHS.stream())
+			.map(p -> p.toLowerCase(java.util.Locale.ROOT)).toList();
+
+	/** 逐字交替大小寫，做出混用形狀（/adminpage/... 變 /AdminPage/... 這類） */
+	private static String mixedCase(String path) {
+		StringBuilder out = new StringBuilder(path.length());
+		boolean upper = true;
+		for (char c : path.toCharArray()) {
+			if (Character.isLetter(c)) {
+				out.append(upper ? Character.toUpperCase(c) : Character.toLowerCase(c));
+				upper = !upper;
+			} else {
+				out.append(c);
+			}
+		}
+		return out.toString();
+	}
+
+	@Test
+	void configWritePathsListed() {
+		assertEquals(Set.of("/adminpage/upstream/addover", "/adminpage/upstream/saveblock",
+				"/adminpage/upstream/del", "/adminpage/upstream/setmonitor", "/adminpage/upstream/setorder",
+				"/adminpage/upstream/editdescr", "/adminpage/upstream/upstreamstatus",
+				"/adminpage/upstream/upstreamover"), pathsUnder("/adminpage/upstream"));
+		assertEquals(Set.of("/adminpage/stream/addover", "/adminpage/stream/saveblock",
+				"/adminpage/stream/addtemplate", "/adminpage/stream/del", "/adminpage/stream/setorder",
+				"/adminpage/stream/addgiudeover"), pathsUnder("/adminpage/stream"));
+		assertEquals(Set.of("/adminpage/basic/addover", "/adminpage/basic/setorder", "/adminpage/basic/del",
+				"/adminpage/basic/setmoduleenable"), pathsUnder("/adminpage/basic"));
+		assertEquals(Set.of("/adminpage/template/addover", "/adminpage/template/del"),
+				pathsUnder("/adminpage/template"));
+		assertEquals(Set.of("/api/upstream/insertorupdate", "/api/upstream/delete",
+				"/api/upstream/insertorupdateserver"), pathsUnder("/api/upstream"));
+		assertEquals(Set.of("/api/param/insertorupdate", "/api/param/del"), pathsUnder("/api/param"));
+		// /api/basic 之後還有 E-743 的 Http 條目，只驗本單四條都在
+		assertTrue(pathsUnder("/api/basic").containsAll(Set.of("/api/basic/insertorupdatebasic",
+				"/api/basic/delbasic", "/api/basic/insertorupdatestream", "/api/basic/delstream")));
+	}
+
+	@Test
+	void configPathsMatchAfterNormalize() {
+		for (String path : CONFIG_NORMALIZED_PATHS) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(mixedCase(path)), path);
+			assertTrue(AppFilter.requiresSuperAdminWrite(path + "/"), path);
+		}
+		for (String path : List.of("/adminPage/upstream/addOverX", "/adminPage/template/delete",
+				"/api/param/delAll")) {
+			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+	}
+
+	@Test
+	void configWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e647-limited-session", 1);
+		for (String path : CONFIG_PAGE_WRITE_PATHS) {
+			assertDenied(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void configWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e647-limited-with-key", 1);
+		Admin root = storedAdmin("e647-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : CONFIG_PAGE_WRITE_PATHS) {
+			assertDenied(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void configWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e647-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : CONFIG_PAGE_WRITE_PATHS) {
+			FakeContext ctx = creditPost(path, key, null);
+			assertNull(ctx.session("admin", Admin.class), path);
+			assertNull(ctx.header("token"), path);
+			assertDenied(ctx);
+		}
+	}
+
+	@Test
+	void configWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e647-root-session", 0);
+		for (String path : CONFIG_PAGE_WRITE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void configWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e647-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : CONFIG_PAGE_WRITE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void configApiWriteRequiresSuperAdminToken() throws Throwable {
+		apiAdmin("e647-limited-token", 1);
+		apiAdmin("e647-root-token", 0);
+		for (String path : CONFIG_API_WRITE_PATHS) {
+			assertDenied(new FakeContext(path).method("POST").header("token", "e647-limited-token"));
+			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e647-root-token")), path);
+		}
+	}
+
+	@Test
+	void configRemoteBlocksLimitedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("e647-limited-remote", 1);
+		Admin root = storedAdmin("e647-root-remote-key", 0);
+		try (TestNode node = new TestNode()) {
+			// 節點憑證設成超管：主控端仍要在轉發前擋下受限 session
+			node.remote.setCreditKey(creditService.make(root.getId()));
+			for (String path : List.of("/adminPage/upstream/addOver", "/adminPage/stream/saveBlock",
+					"/adminPage/basic/setModuleEnable", "/adminPage/template/del",
+					"/adminPage/upstream/upstreamOver", "/adminPage/upstream/upstreamStatus")) {
+				assertDenied(viewingRemoteNode(loggedIn(path, restricted), node.remote));
+			}
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void configRemoteForwardsSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("e647-root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/upstream/addOver", root), node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+		}
+	}
+
+	@Test
+	void configReadPathsStayOpen() throws Throwable {
+		Admin restricted = storedAdmin("e647-limited-read", 1);
+		for (String path : List.of("/adminPage/upstream", "/adminPage/stream", "/adminPage/basic",
+				"/adminPage/template", "/adminPage/upstream/pageData", "/adminPage/stream/pageData",
+				"/adminPage/basic/pageData", "/adminPage/template/pageData", "/adminPage/upstream/detail",
+				"/adminPage/stream/detail", "/adminPage/basic/detail", "/adminPage/template/detail")) {
+			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
+		}
+		// 這組唯讀端點只收 POST（不在 AdminCsrfGuard 的 GET 白名單），照前端實際打法送
+		for (String path : List.of("/adminPage/upstream/parseBlock", "/adminPage/upstream/blockPreview",
+				"/adminPage/upstream/getDescr", "/adminPage/stream/parseBlock",
+				"/adminPage/stream/previewBlock", "/adminPage/template/allowedDefs",
+				"/adminPage/template/getTemplate", "/adminPage/main/preview")) {
+			assertEquals(1, run(loggedIn(path, restricted)), path);
+		}
+		for (String path : List.of("/adminPage/upstream", "/adminPage/stream", "/adminPage/basic",
+				"/adminPage/template")) {
+			assertEquals(1, run(loggedIn(path, restricted).method("GET").param("legacy", "1")),
+					path + "?legacy=1");
+		}
+		apiAdmin("e647-limited-read-token", 1);
+		for (String path : List.of("/api/upstream/getPage", "/api/upstream/getServerByUpstreamId",
+				"/api/basic/getBasic", "/api/basic/getStream", "/api/param/getList")) {
+			assertEquals(1,
+					run(new FakeContext(path).method("POST").header("token", "e647-limited-read-token")), path);
 		}
 	}
 

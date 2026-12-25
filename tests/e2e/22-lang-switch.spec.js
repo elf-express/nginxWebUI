@@ -4,6 +4,17 @@ const { login } = require('./helpers');
 // header 目前可見的語言按鈕（Vue 外框或回退時的舊版 header），名稱以三語的「切換語言」開頭
 const langButton = (page) => page.getByRole('button', { name: /^(切换语言|切換語言|Change language)/ });
 
+async function openLanguageDialog(page) {
+  await langButton(page).click();
+  const dialog = page.getByRole('dialog', { name: /^(切换语言|切換語言|Change language)$/ });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+const option = (dialog, name) => dialog.locator('label').filter({ has: dialog.page().getByRole('radio', { name }) });
+// commonStr.submit；antd 會在兩個中文字的按鈕文字間插入空白
+const submit = (dialog) => dialog.getByRole('button', { name: /^(提\s*交|Submit)$/ });
+
 test.describe('語言切換 UI（國旗 icon）', () => {
 
   test.beforeEach(async ({ page }) => {
@@ -31,41 +42,29 @@ test.describe('語言切換 UI（國旗 icon）', () => {
   });
 
   test('點 Language 開啟彈窗，三個語系卡片各帶國旗', async ({ page }) => {
-    await langButton(page).click();
-    await page.waitForSelector('#changeLangDiv', { state: 'visible' });
+    const dialog = await openLanguageDialog(page);
 
-    const zhCard = page.locator('.lang-option[data-lang="zh"]');
-    const twCard = page.locator('.lang-option[data-lang="zh_TW"]');
-    const enCard = page.locator('.lang-option[data-lang="en_US"]');
-
-    await expect(zhCard).toBeVisible();
-    await expect(twCard).toBeVisible();
-    await expect(enCard).toBeVisible();
-
-    await expect(zhCard.locator('img')).toHaveAttribute('src', /\/cn\.svg$/);
-    await expect(twCard.locator('img')).toHaveAttribute('src', /\/tw\.svg$/);
-    await expect(enCard.locator('img')).toHaveAttribute('src', /\/gb\.svg$/);
+    for (const [name, flag] of [['简体中文', 'cn'], ['繁體中文', 'tw'], ['English', 'gb']]) {
+      await expect(option(dialog, name)).toBeVisible();
+      await expect(option(dialog, name).locator('img')).toHaveAttribute('src', new RegExp(`/${flag}\\.svg$`));
+    }
   });
 
   test('點卡片觸發 selected 樣式（pickLang）', async ({ page }) => {
-    await langButton(page).click();
-    await page.waitForSelector('#changeLangDiv', { state: 'visible' });
+    const dialog = await openLanguageDialog(page);
 
-    await page.locator('.lang-option[data-lang="en_US"]').click();
+    await option(dialog, 'English').click();
 
-    await expect(page.locator('.lang-option[data-lang="en_US"]')).toHaveClass(/selected/);
-    await expect(page.locator('.lang-option[data-lang="zh"]')).not.toHaveClass(/selected/);
-    await expect(page.locator('.lang-option[data-lang="zh_TW"]')).not.toHaveClass(/selected/);
-    expect(await page.locator('#lang').inputValue()).toBe('en_US');
+    await expect(dialog.getByRole('radio', { name: 'English' })).toBeChecked();
+    await expect(dialog.getByRole('radio', { name: '简体中文' })).not.toBeChecked();
+    await expect(dialog.getByRole('radio', { name: '繁體中文' })).not.toBeChecked();
   });
 
   test('切換到繁體中文後 reload，header 顯示 tw.svg', async ({ page }) => {
-    await langButton(page).click();
-    await page.waitForSelector('#changeLangDiv', { state: 'visible' });
-    await page.locator('.lang-option[data-lang="zh_TW"]').click();
-    await expect(page.locator('#lang')).toHaveValue('zh_TW');
-
-    await page.getByRole('button', { name: /^OK$/ }).click();
+    const dialog = await openLanguageDialog(page);
+    await option(dialog, '繁體中文').click();
+    await expect(dialog.getByRole('radio', { name: '繁體中文' })).toBeChecked();
+    await submit(dialog).click();
 
     // 不用 networkidle（後台有 polling 永遠不 idle），直接 poll header img src
     const flagImg = langButton(page).locator('img');
@@ -79,10 +78,9 @@ test.describe('語言切換 UI（國旗 icon）', () => {
     });
     await page.locator('.layui-layer-shade').first()
       .waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
-    await langButton(page).click();
-    await page.waitForSelector('#changeLangDiv', { state: 'visible' });
-    await page.locator('.lang-option[data-lang="zh"]').click();
-    await page.getByRole('button', { name: /^OK$/ }).click();
+    const again = await openLanguageDialog(page);
+    await option(again, '简体中文').click();
+    await submit(again).click();
     await expect(flagImg).toHaveAttribute('src', /\/cn\.svg$/, { timeout: 15000 });
   });
 

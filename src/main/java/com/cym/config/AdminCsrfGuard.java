@@ -75,7 +75,9 @@ public final class AdminCsrfGuard {
 			"/adminpage/admin/logo", "/adminpage/admin/qr", "/adminpage/cert/download",
 			"/adminpage/crowdsec/challengepreview", "/adminpage/crowdsec/challengeasset",
 			"/adminpage/export/dataexport", "/adminpage/export/logexport", "/adminpage/export/pagedata", "/adminpage/log/down",
-			"/adminpage/remote/src");
+			"/adminpage/remote/src",
+			// 外框資料
+			"/adminpage/shell/bootstrap");
 
 	private static final SecureRandom RANDOM = new SecureRandom();
 

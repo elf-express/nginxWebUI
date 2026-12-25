@@ -167,7 +167,7 @@ test('offline remote session can load and save local admin settings', async ({ p
     expect(info.headers().location).toContain('/adminPage/login/noServer');
 
     await open(page);
-    await expect(page.locator('.shell-header').getByRole('alert')).toContainText(messages['shellStr.loadError']);
+    await expect(page.locator('.shell-header').getByRole('alert')).toHaveText(Array(2).fill(new RegExp(messages['shellStr.loadError'])));
     await expect(page).toHaveURL(/\/adminPage\/admin$/);
     await expect(preview(page)).toBeVisible();
     const timeout = page.locator('#aiTimeout');

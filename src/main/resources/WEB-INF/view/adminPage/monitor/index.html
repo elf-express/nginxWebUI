@@ -2,7 +2,7 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
-<link href="${ctx}/js/spa/dashboard.css?v=${jsrandom}" rel="stylesheet" />
+<link href="${(ctx!'')?html}/js/spa/dashboard.css?v=${jsrandom}" rel="stylesheet" />
 <style type="text/css">
 
 .long{
@@ -32,7 +32,7 @@
 					<legend>${menuStr.monitor}</legend>
 				</fieldset>
 				<span class="layui-breadcrumb" style="margin-bottom:15px;display:block;">
-					<a href="${ctx}/adminPage/monitor">${commonStr.home}</a>
+					<a href="${(ctx!'')?html}/adminPage/monitor">${commonStr.home}</a>
 					<a><cite>${menuStr.monitor}</cite></a>
 				</span>
 
@@ -147,8 +147,8 @@
 
 	<#include '/adminPage/script.html'/>
 	<#include '/adminPage/select_root.html'/>
-	<script src="${ctx}/js/adminPage/monitor/index.js?v=${jsrandom}" type="text/javascript"></script>
-	<script type="module" src="${ctx}/js/spa/dashboard.js?v=${jsrandom}" onerror="var el=document.getElementById('dashboardApp');el.textContent=el.getAttribute('data-load-failed');"></script>
+	<script src="${(ctx!'')?html}/js/adminPage/monitor/index.js?v=${jsrandom}" type="text/javascript"></script>
+	<script type="module" src="${(ctx!'')?html}/js/spa/dashboard.js?v=${jsrandom}" onerror="var el=document.getElementById('dashboardApp');el.textContent=el.getAttribute('data-load-failed');"></script>
 </body>
 
 

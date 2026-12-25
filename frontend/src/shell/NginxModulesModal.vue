@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Modal } from 'ant-design-vue'
-import { t } from '../shared/i18n'
+import { t } from './i18n'
 defineProps<{ open: boolean; modules: readonly string[] }>()
 const emit = defineEmits<{ 'update:open': [boolean] }>()
 </script>

@@ -1,40 +1,57 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { Menu, MenuItem, SubMenu } from 'ant-design-vue'
-import { AppstoreOutlined, CloudServerOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { t } from '../shared/i18n'
-import { menuIcon } from './menuIcons'
-import type { MenuGroup } from './types'
+import type { ShellMenuData } from '../shared/shellBootstrap'
+import { t } from './i18n'
+import { groupTitle, groupToExpand, isActiveItem } from './menu'
+import { groupIcon, menuIcon } from './menuIcons'
 
-const props = defineProps<{ groups: MenuGroup[]; activePath: string; localType: string }>()
-const openKeys = ref(props.groups.map(group => group.key))
-function toggleGroup(key: string): void {
-  openKeys.value = openKeys.value.includes(key) ? openKeys.value.filter(value => value !== key) : [...openKeys.value, key]
+const props = defineProps<{ menu: ShellMenuData; pathname: string; labelledby?: string }>()
+type Key = string | number
+const initial = groupToExpand(props.menu, props.pathname)
+const openKeys = ref<Key[]>(initial ? [initial] : [])
+/** 一次只展開一組：有新展開的組就只留它，否則（點了已展開的組）維持目前這組。
+ * antd 的 Menu 是半受控的，點已展開的標題會先在內部收合，所以兩種情況都要給新的陣列，值沒變也一樣 */
+function onOpenChange(keys: Key[]): void {
+  const added = keys.find(key => !openKeys.value.includes(key))
+  openKeys.value = added === undefined ? [...openKeys.value] : [added]
 }
-const selectedKeys = computed(() => props.groups.flatMap(group => group.items)
-  .filter(item => { try { return new URL(item.href, window.location.href).pathname === props.activePath } catch { return false } })
+const TITLE = '.ant-menu-submenu-title'
+/** antd 的群組標題是沒有角色、Tab 走不到的 div，補成可用鍵盤操作的選單項目；ref 執行時標題可能還沒接上，等這輪更新完再找 */
+function groupLabelRef(label: unknown): void {
+  if (!(label instanceof HTMLElement)) return
+  void nextTick(() => {
+    const title = label.closest<HTMLElement>(TITLE)
+    if (!title) return
+    title.tabIndex = 0
+    title.setAttribute('role', 'menuitem')
+  })
+}
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  if (!(event.target instanceof HTMLElement) || !event.target.matches(TITLE)) return
+  event.preventDefault()
+  event.target.click()
+}
+const selectedKeys = computed(() => [props.menu.home, ...props.menu.groups.flatMap(group => group.items)]
+  .filter(item => isActiveItem(item, props.pathname))
   .map(item => item.key))
-/** 群組圖示依順序對應舊版選單：本機／遠端、系統管理，其餘群組用通用圖示 */
-const GROUP_ICONS = [CloudServerOutlined, SettingOutlined]
-function groupIcon(index: number) {
-  return GROUP_ICONS[index] ?? AppstoreOutlined
-}
-/** 第一組顯示本機／遠端名稱；名稱取不到時退回主導覽名稱，群組按鈕不會沒有名稱 */
-function groupTitle(group: MenuGroup, index: number): string {
-  return (index === 0 && props.localType) || group.label || t('commonStr.mainNav')
-}
 </script>
 
 <template>
-  <nav :aria-label="t('commonStr.mainNav')">
-    <Menu v-model:open-keys="openKeys" mode="inline" :selected-keys="selectedKeys" trigger-sub-menu-action="click">
-      <SubMenu v-for="(group, index) in groups" :key="group.key">
+  <nav id="shell-nav" :aria-label="labelledby ? undefined : t('commonStr.mainNav')" :aria-labelledby="labelledby" @keydown="onKeydown">
+    <Menu :open-keys="openKeys" mode="inline" :selected-keys="selectedKeys" trigger-sub-menu-action="click" @open-change="onOpenChange">
+      <MenuItem :key="menu.home.key">
+        <template #icon><component :is="menuIcon(menu.home.icon)" aria-hidden="true" /></template>
+        <a :href="menu.home.path" :target="menu.home.target ?? undefined" :rel="menu.home.target === '_blank' ? 'noopener noreferrer' : undefined" :aria-current="selectedKeys.includes(menu.home.key) ? 'page' : undefined">{{ t(menu.home.labelKey) }}</a>
+      </MenuItem>
+      <SubMenu v-for="group in menu.groups" :key="group.key">
         <template #title>
-          <button type="button" class="shell-group-toggle" :aria-label="groupTitle(group, index)" :aria-expanded="openKeys.includes(group.key)" @click.stop="toggleGroup(group.key)" @keydown.enter.prevent.stop="toggleGroup(group.key)" @keydown.space.prevent.stop="toggleGroup(group.key)"><component :is="groupIcon(index)" class="shell-group-icon" aria-hidden="true" /><span class="shell-group-label">{{ groupTitle(group, index) }}</span></button>
+          <span :ref="groupLabelRef" class="shell-group-title"><component :is="groupIcon(group.icon)" class="shell-group-icon" aria-hidden="true" /><span class="shell-group-label">{{ groupTitle(group, t) }}</span></span>
         </template>
         <MenuItem v-for="item in group.items" :key="item.key">
           <template #icon><component :is="menuIcon(item.icon)" aria-hidden="true" /></template>
-          <a :href="item.href" :target="item.target" :rel="item.target === '_blank' ? 'noopener noreferrer' : undefined" :aria-current="selectedKeys.includes(item.key) ? 'page' : undefined">{{ item.label }}</a>
+          <a :href="item.path" :target="item.target ?? undefined" :rel="item.target === '_blank' ? 'noopener noreferrer' : undefined" :aria-current="selectedKeys.includes(item.key) ? 'page' : undefined">{{ t(item.labelKey) }}</a>
         </MenuItem>
       </SubMenu>
     </Menu>
@@ -42,7 +59,8 @@ function groupTitle(group: MenuGroup, index: number): string {
 </template>
 
 <style scoped>
-.shell-group-toggle { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; border: 0; padding: 0; color: inherit; background: transparent; cursor: pointer; font: inherit; }
+.shell-group-title { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
 .shell-group-icon { font-size: 16px; }
 .shell-group-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#shell-nav :deep(.ant-menu-item-selected) { background-color: #e6f4ff; }
 </style>
