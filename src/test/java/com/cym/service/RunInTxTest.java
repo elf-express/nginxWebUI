@@ -82,6 +82,36 @@ class RunInTxTest {
 	}
 
 	@Test
+	void caughtNestedFailureStillRollsBackOuter() throws Exception {
+		IllegalStateException failure = new IllegalStateException("stop");
+
+		RuntimeException thrown = assertThrows(RuntimeException.class, () -> db.sqlHelper.runInTx(() -> {
+			db.sqlHelper.insert(param("outer"));
+			assertSame(failure, assertThrows(IllegalStateException.class, () -> db.sqlHelper.runInTx(() -> {
+				db.sqlHelper.insert(param("inner"));
+				throw failure;
+			})));
+		}));
+
+		assertSame(failure, thrown.getCause());
+		assertEquals(0, stored());
+
+		db.sqlHelper.runInTx(() -> db.sqlHelper.insert(param("next")));
+		assertEquals(1, stored());
+	}
+
+	@Test
+	void caughtNestedBatchFailureStillRollsBackOuter() throws Exception {
+		List<String> sqls = List.of("INSERT INTO param (id, name) VALUES (?, ?)", "INSERT INTO no_such_table (id) VALUES (?)");
+		List<Object[]> params = List.of(new Object[] { "1", "a" }, new Object[] { "2" });
+
+		assertThrows(RuntimeException.class, () -> db.sqlHelper.runInTx(
+				() -> assertThrows(RuntimeException.class, () -> db.jdbcTemplate.executeInTx(sqls, params))));
+
+		assertEquals(0, stored());
+	}
+
+	@Test
 	void saveAllInTxStillCommitsOnceAfterFailure() throws Exception {
 		failOnce();
 		AtomicInteger commits = new AtomicInteger();
