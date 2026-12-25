@@ -3,10 +3,12 @@ import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { fetchCanWrite } from '../../shared/role'
 import { addFromTemplate, fetchDetail, fetchStreams, removeStreams, type StreamRow } from './api'
 import StreamPage from './StreamPage.vue'
 
 vi.mock('./api', () => ({ fetchStreams: vi.fn(), fetchDetail: vi.fn(), removeStreams: vi.fn(), addFromTemplate: vi.fn() }))
+vi.mock('../../shared/role', () => ({ fetchCanWrite: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 function row(id: string, extra: Partial<StreamRow> = {}): StreamRow {
@@ -27,6 +29,7 @@ const lastConfirm = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(fetchCanWrite).mockResolvedValue(true)
   setMessages({})
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
