@@ -8,8 +8,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.cym.model.Admin;
 import com.cym.model.Credit;
 import com.cym.model.Remote;
+
+import cn.hutool.core.util.ReflectUtil;
 
 /** creditKey 期限的欄位在真的 SQLite 上：舊表補欄位、讀寫新欄位。 */
 class CreditKeySqliteTest {
@@ -75,5 +78,37 @@ class CreditKeySqliteTest {
 		assertEquals(1767225600000L, savedCredit.getExpireTime());
 		assertEquals("k2", savedCredit.getReplacedBy());
 		assertEquals(1767225600000L, db.sqlHelper.findById(remoteId, Remote.class).getCreditRenewTime());
+	}
+
+	@Test
+	void fillOnSqliteOnlyTouchesNull() throws Exception {
+		long now = System.currentTimeMillis();
+		upgradeOldTables();
+		db.tableUtils.initTable(Admin.class);
+		// insertOrUpdate 會配新的 id，k0 的帳號要用 SQL 指定 a0
+		db.execute("INSERT INTO `admin` (`id`, `name`) VALUES ('a0', 'admin0')");
+		Credit other = new Credit();
+		other.setKey("k1");
+		other.setAdminId("a0");
+		other.setExpireTime(now + 5);
+		String otherId = db.sqlHelper.insertOrUpdate(other);
+		CreditService service = new CreditService();
+		ReflectUtil.setFieldValue(service, "sqlHelper", db.sqlHelper);
+
+		// 第二次啟動不得延長第一次補上的期限
+		for (long start : new long[] { now, now + 1000 }) {
+			service.fillMissingExpiry(start);
+			assertRow("c0", "k0", now + 604800000L);
+			assertRow(otherId, "k1", now + 5);
+		}
+		assertEquals(2, db.sqlHelper.findAllCount(Credit.class));
+		assertTrue(service.check("k0"));
+	}
+
+	private void assertRow(String id, String key, long expireTime) {
+		Credit row = db.sqlHelper.findById(id, Credit.class);
+		assertEquals(key, row.getKey());
+		assertEquals("a0", row.getAdminId());
+		assertEquals(expireTime, row.getExpireTime());
 	}
 }
