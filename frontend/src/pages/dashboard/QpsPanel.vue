@@ -25,6 +25,9 @@ import {
   type QpsSection,
 } from './model'
 
+/** canManage：超管才有重試與停用（E-624）；預設 false，讀不到角色時當成受限帳號 */
+const props = withDefaults(defineProps<{ canManage?: boolean }>(), { canManage: false })
+
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const QPS_COLOR = '#16b777'
@@ -61,7 +64,10 @@ const windowText = computed(() => {
   return qpsAvailable(s) ? formatSeconds(s.data.windowSeconds) : ''
 })
 const reasonText = computed(() => qpsReasonText(section.value, t))
-const actions = computed(() => qpsActions(section.value))
+const actions = computed(() => {
+  const allowed = qpsActions(section.value)
+  return props.canManage ? allowed : { retry: false, disable: false }
+})
 const trend = computed(() => hasQpsTrend(section.value))
 /** 曲線的文字替代：最新值與期間 */
 const trendLabel = computed(() => {

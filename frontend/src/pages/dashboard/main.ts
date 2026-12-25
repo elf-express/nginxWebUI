@@ -1,7 +1,17 @@
 import { createApp, type App, type Component } from 'vue'
 import { SessionExpiredError } from '../../shared/http'
 import { loadMessages } from '../../shared/i18n'
+import { fetchShellBootstrap } from '../../shared/shellBootstrap'
 import DashboardPage from './DashboardPage.vue'
+
+/** 超管（admin.type 0）才能操作 QPS 重試與停用；讀不到外框資料時當成受限帳號，不影響掛載（E-624） */
+export async function canManageFromShell(): Promise<boolean> {
+  try {
+    return (await fetchShellBootstrap()).admin.type === 0
+  } catch {
+    return false
+  }
+}
 
 /**
  * 監控頁上方的儀表板。整頁不是 SPA，掛載失敗只在 #dashboardApp 顯示 data-load-failed 的文字，
@@ -24,8 +34,8 @@ export async function mountDashboard(
     return null
   }
   try {
-    const [page] = await Promise.all([loadPage(), loadMessages()])
-    const app = createApp(page.default)
+    const [page, , canManage] = await Promise.all([loadPage(), loadMessages(), canManageFromShell()])
+    const app = createApp(page.default, { canManage })
     app.config.errorHandler = fail
     app.mount(host)
     mounted = true

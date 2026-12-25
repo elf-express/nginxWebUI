@@ -64,8 +64,9 @@ function deferred<T>() {
 let wrapper: VueWrapper
 const value = () => wrapper.get('[data-testid="qps-value"]').text()
 
-async function render() {
-  wrapper = mount(QpsPanel, { attachTo: document.body })
+/** 既有案例以超管身分渲染（E-624 起重試與停用限超管） */
+async function render(props: { canManage?: boolean } = { canManage: true }) {
+  wrapper = mount(QpsPanel, { attachTo: document.body, props })
   await flushPromises()
 }
 
@@ -312,6 +313,23 @@ describe('QpsPanel', () => {
     expect(value()).toBe('—')
     expect(wrapper.get('[data-testid="qps-reason"]').text()).toBe('Viewing a remote node')
     expect(wrapper.findAll('button')).toHaveLength(0)
+  })
+
+  it('without canManage hides retry and disable', async () => {
+    // applyFailed 時重試與停用都成立；disabled 時重試成立
+    for (const [reason, text] of [['applyFailed', 'Applying failed'], ['disabled', 'QPS monitoring is disabled']]) {
+      for (const props of [{}, { canManage: false }]) {
+        fetchQps.mockResolvedValue(unavailable(reason))
+        await render(props)
+
+        const label = `${reason} ${JSON.stringify(props)}`
+        expect(value(), label).toBe('—')
+        expect(wrapper.get('[data-testid="qps-reason"]').text(), label).toBe(text)
+        expect(wrapper.find('[data-testid="qps-retry"]').exists(), label).toBe(false)
+        expect(wrapper.find('[data-testid="qps-disable"]').exists(), label).toBe(false)
+        expect(wrapper.findAll('button'), label).toHaveLength(0)
+      }
+    }
   })
 
   it('a failed action shows a fixed message, never the raw error, and polling continues', async () => {
