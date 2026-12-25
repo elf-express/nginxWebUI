@@ -1,10 +1,10 @@
 const { randomBytes } = require('node:crypto');
 const { test, expect } = require('@playwright/test');
-const { login, csrfPost } = require('./helpers');
+const { TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { copyPemPair } = require('./fixtures/e553-pem');
 const p = '/adminPage/server';
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
 const dialog = (page, name) => page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog="' + name + '"]') });
@@ -15,7 +15,7 @@ const field = (page, id) => page.locator('#server-' + id);
 const selection = (page, id) => page.locator('.ant-select').filter({ has: field(page, id) });
 const row = (page, id) => page.locator('[data-row-key="' + id + '"]');
 const options = page => page.locator('.ant-select-dropdown:visible .ant-select-item-option-content');
-let cleanup, messages;
+let cleanup, messages, certDir;
 const msg = key => messages['serverStr.' + key];
 
 async function json(response) {
@@ -29,6 +29,8 @@ async function post(page, endpoint, form = {}) {
 const data = async page => json(await page.request.get('/adminPage/server/pageData?limit=100'));
 const detail = async (page, id) => json(await page.request.get('/adminPage/server/detail', { params: { id } }));
 const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' });
+test.beforeAll(() => { certDir = mkdtempSync(path.join(TEST_DATA_DIR, 'e549-form-')); });
+test.afterAll(() => { rmSync(certDir, { recursive: true, force: true }); });
 test.beforeEach(async ({ page }) => {
   cleanup = [];
   await login(page);
@@ -235,25 +237,20 @@ test('tcp submit ignores hidden rewrite port', async ({ page }) => {
   expect((await submit(page)).server).toMatchObject({ proxyType: 1, rewrite: 1, rewriteListen: 'abc', proxyUpstreamId });
 });
 
-// 每次執行都建立獨立的自簽測試憑證，不把私鑰存入版本庫。
+// 上傳用的自簽憑證在這裡現場建立；存檔用的是 fixtures/e553-pem.js 產生的那一對。兩者都不進版本庫。
+// 回傳檔案路徑：以記憶體內容選檔會把私鑰寫進 trace。瀏覽器送出時才讀檔，所以留到 afterAll 隨 certDir 刪除。
 function uploadFixtures() {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'e549-cert-'));
-  try {
-    execFileSync('openssl', [
-      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e549.invalid',
-      '-keyout', 'e549-cert.key', '-out', 'e549-cert.pem',
-    ], { cwd, stdio: 'pipe' });
-    return ['pem', 'key'].map(ext => {
-      const name = 'e549-cert.' + ext;
-      return { name, mimeType: 'application/octet-stream', buffer: readFileSync(path.join(cwd, name)) };
-    });
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  const cwd = mkdtempSync(path.join(certDir, 'e549-cert-'));
+  execFileSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=e549.invalid',
+    '-keyout', 'e549-cert.key', '-out', 'e549-cert.pem',
+  ], { cwd, stdio: 'pipe' });
+  return ['pem', 'key'].map(ext => path.join(cwd, 'e549-cert.' + ext));
 }
 
 test('cancel ignores late certificate paths and cannot interrupt an upload', async ({ page }) => {
-  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'late-cert.test', pem: '/late.pem', key: '/late.key' });
+  const pair = copyPemPair(certDir, 'late.pem', 'late.key');
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'late-cert.test', ...pair });
   cleanup.push(['cert', cert.id]);
   await add(page, '8443');
   await choose(page, 'ssl', 1);
@@ -272,7 +269,7 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await (await response).finished();
 
   const uploadRoute = Promise.withResolvers();
-  await page.route('**/adminPage/server/upload', uploadRoute.resolve, { times: 1 });
+  await page.route('**/adminPage/main/upload', uploadRoute.resolve, { times: 1 });
   await form(page).locator('input[type=file]').first().setInputFiles(uploadFixtures()[0]);
   const pendingUpload = await uploadRoute.promise;
   await cancel(form(page));
@@ -281,13 +278,14 @@ test('cancel ignores late certificate paths and cannot interrupt an upload', asy
   await expect(form(page).locator('.pem-path')).toBeEmpty();
   await expect(form(page).locator('.key-path')).toBeEmpty();
   await pendingUpload.fulfill({ json: { success: true, obj: '/uploaded.pem' } });
-  await expect(form(page).locator('.pem-path')).toHaveText('/uploaded.pem');
+  await expect(form(page).locator('.pem-path')).toHaveText('uploaded.pem');
   await cancel(form(page));
   await expect(form(page)).toHaveCount(0);
 });
 
 test('ssl section', async ({ page }) => {
-  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-cert.test', pem: '/e549.pem', key: '/e549.key' });
+  const pair = copyPemPair(certDir, 'e549.pem', 'e549.key');
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-cert.test', ...pair });
   cleanup.push(['cert', cert.id]);
   await add(page, '8443');
   await expect(action(page, 'select-cert')).toHaveCount(0);
@@ -297,7 +295,7 @@ test('ssl section', async ({ page }) => {
   await picker.locator('#cert-select').fill('e549');
   await options(page).filter({ hasText: 'e549-cert.test' }).click();
   await ok(picker);
-  for (const key of ['pem', 'key']) await expect(page.locator('.' + key + '-path')).toHaveText('/e549.' + key);
+  for (const key of ['pem', 'key']) await expect(page.locator('.' + key + '-path')).toHaveText(pair[key]);
   await post(page, 'cert/del', { id: cert.id });
   cleanup.pop();
   await add(page, '8443');
@@ -316,7 +314,7 @@ test('ssl section', async ({ page }) => {
     await inputs.nth(i).setInputFiles(uploads[i]);
     await expect(page.locator('.' + key + '-path')).toContainText('e549-cert.' + key);
   }
-  await page.route('**/adminPage/server/upload', route => route.fulfill({ json: { success: false } }));
+  await page.route('**/adminPage/main/upload', route => route.fulfill({ json: { success: false } }));
   for (const i of files.keys()) {
     await inputs.nth(i).setInputFiles(uploads[i]);
     const error = page.locator('.ant-message-error');
@@ -443,17 +441,19 @@ test('edit without change keeps preview', async ({ page }) => {
   saved.locationList.forEach((l, i) => expect(pairs(l.locationParamJson)).toEqual([['proxy_read_timeout', (60 + i) + 's']]));
 });
 
-test('location json has no id serverId descr', async ({ page }) => {
+test('edit location json carries id without serverId descr', async ({ page }) => {
   const id = await existingServer(page);
+  const ids = (await detail(page, id)).locationList.map(l => l.id);
   await openExisting(page, id, 'edit');
   const { body } = await submit(page);
   const locations = JSON.parse(body.get('locationJson'));
   expect(locations).toHaveLength(3);
-  for (const location of locations) {
-    expect(Object.keys(location)).toHaveLength(17);
-    for (const key of ['id', 'serverId', 'descr']) expect(location).not.toHaveProperty(key);
+  locations.forEach((location, i) => {
+    expect(Object.keys(location)).toHaveLength(18);
+    expect(location.id).toBe(ids[i]);
+    for (const key of ['serverId', 'descr']) expect(location).not.toHaveProperty(key);
     for (const param of JSON.parse(location.locationParamJson)) expect(param).not.toHaveProperty('id');
-  }
+  });
 });
 
 test('clone keeps config without descr', async ({ page }) => {
@@ -637,11 +637,12 @@ test('batch input server params match legacy', async ({ page }) => {
 for (const [proxyType, name] of ['http without locations', 'tcp', 'udp'].entries()) {
   test('saved config matches legacy ' + name, async ({ page }) => {
     const http = proxyType === 0;
-    const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-compare.test', pem: '/e549.pem', key: '/e549.key' });
+    const pair = copyPemPair(certDir, 'e549.pem', 'e549.key');
+    const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-compare.test', ...pair });
     cleanup.push(['cert', cert.id]);
     const input = {
       proxyType, ip: '127.0.0.1', port: '18992', proxyProtocol: true, def: http, ipv6: http,
-      ssl: true, pem: '/e549.pem', key: '/e549.key', certId: cert.id, http2: http ? 1 : 2,
+      ssl: true, ...pair, certId: cert.id, http2: http ? 1 : 2,
       tls: ['TLSv1.2', 'TLSv1.3'], rewrite: http, rewriteIp: '127.0.0.2', rewritePort: '18993',
       params: [{ name: http ? 'client_max_body_size' : 'proxy_timeout', value: http ? '12m' : '35s', position: 1 }],
     };
@@ -663,7 +664,8 @@ for (const [proxyType, name] of ['http without locations', 'tcp', 'udp'].entries
 test('option labels literal', async ({ page }) => {
   const label = '<img src=x onerror=window.__x=1>';
   const poolId = await pool(page);
-  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-literal.test', pem: '/e549.pem', key: '/e549.key' });
+  const pair = copyPemPair(certDir, 'e549.pem', 'e549.key');
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-literal.test', ...pair });
   cleanup.push(['cert', cert.id]);
   await post(page, 'password/addOver', { name: 'e549-literal', pass: randomBytes(16).toString('hex') });
   const password = (await data(page)).passwordList.find(item => item.name === 'e549-literal');

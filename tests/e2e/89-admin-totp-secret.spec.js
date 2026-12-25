@@ -361,6 +361,7 @@ test.describe('admin TOTP secret', () => {
 
       const requests = [];
       page.on('request', (req) => requests.push(req));
+      await page.setViewportSize({ width: 1366, height: 650 });
       await openLegacy(page);
       const rowA = legacyRow(page, A.name);
       const rowB = legacyRow(page, B.name);
@@ -376,6 +377,19 @@ test.describe('admin TOTP secret', () => {
       await expect(qrLayer(page)).toBeVisible();
       await expect.poll(() => page.locator('#qrImg').getAttribute('src').then((s) => (s || '').startsWith('data:image/png;base64,'))).toBe(true);
       expect(await page.locator('#qrKey').evaluate((el, k) => el.textContent === k, K)).toBe(true);
+      // E-620: the key line must fit inside the layer, and the layer must stay centred in a short window
+      await expect(page.locator('#qrImg')).toHaveJSProperty('naturalWidth', 300);
+      const fit = await qrLayer(page).evaluate(async (layer) => {
+        await Promise.all(layer.getAnimations().map((animation) => animation.finished));
+        const content = layer.querySelector('.layui-layer-content');
+        const keyBottom = layer.querySelector('#qrKey').getBoundingClientRect().bottom;
+        return {
+          keyInLayer: keyBottom <= content.getBoundingClientRect().bottom,
+          keyInWindow: keyBottom <= window.innerHeight,
+          noOverflow: content.scrollHeight <= content.clientHeight,
+        };
+      });
+      expect(fit).toEqual({ keyInLayer: true, keyInWindow: true, noOverflow: true });
       await qrLayer(page).locator('.layui-layer-close').click();
       await expect(qrLayer(page)).toHaveCount(0);
       expect(await page.locator('#qrImg').getAttribute('src')).toBe('');

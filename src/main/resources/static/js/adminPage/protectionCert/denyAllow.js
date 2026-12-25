@@ -217,7 +217,7 @@ var denyAllowNS = {};
 				if (data.success) {
 					location.reload();
 				} else {
-					layer.msg(data.msg);
+					layer.msg(escapeHtml(String(data.msg || '')));
 				}
 			},
 			error: function() {
@@ -278,7 +278,7 @@ var denyAllowNS = {};
 					form.render();
 					showWindow(commonStr.edit);
 				} else {
-					layer.msg(data.msg);
+					layer.msg(escapeHtml(String(data.msg || '')));
 				}
 			},
 			error: function() {
@@ -298,7 +298,7 @@ var denyAllowNS = {};
 					if (data.success) {
 						location.reload();
 					} else {
-						layer.msg(data.msg);
+						layer.msg(escapeHtml(String(data.msg || '')));
 					}
 				},
 				error: function() {
@@ -327,7 +327,7 @@ var denyAllowNS = {};
 				data: { id: ids.join(",") },
 				dataType: 'json',
 				success: function(data) {
-					if (data.success) { location.reload(); } else { layer.msg(data.msg); }
+					if (data.success) { location.reload(); } else { layer.msg(escapeHtml(String(data.msg || ''))); }
 				},
 				error: function() { layer.alert(commonStr.errorInfo); }
 			});

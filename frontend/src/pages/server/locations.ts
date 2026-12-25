@@ -7,15 +7,16 @@ export const LOCATION_JSON_FIELDS = [
   'returnUrl', 'returnPath', 'locationParamJson',
 ] as const
 
-export type LocationJsonItem = Record<(typeof LOCATION_JSON_FIELDS)[number], string | number | null>
+export type LocationJsonItem = Record<(typeof LOCATION_JSON_FIELDS)[number], string | number | null> & { id?: string }
 
 export function toLocationJsonItem(loc: DetailLocation): LocationJsonItem {
-  // 後端會重建 location，僅送表單欄位，避免舊 id 影響重建後的順序。
+  // 後端先用 id 對回描述、寫入前清掉；沒有 id 的列（新增、複製）不送這個鍵。
   const item = {} as LocationJsonItem
   for (const field of LOCATION_JSON_FIELDS) item[field] = loc[field] ?? null
   item.websocket = loc.websocket ?? 0
   item.cros = loc.cros ?? 0
   item.locationParamJson = toParamJson(fromParamJson(loc.locationParamJson), true)
+  if (typeof loc.id === 'string' && loc.id) item.id = loc.id
   return item
 }
 

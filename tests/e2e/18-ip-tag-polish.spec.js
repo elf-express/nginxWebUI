@@ -114,7 +114,7 @@ test.describe('IP 標籤編輯器美化', () => {
   // ─── 合併頁面 (/adminPage/protectionCert) ───
 
   test('合併頁：格式提示可見', async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
+    await page.goto('/adminPage/protectionCert?legacy=1');
     await page.waitForSelector('.layui-tab');
 
     await page.evaluate(() => { denyAllowNS.add(); });
@@ -127,7 +127,7 @@ test.describe('IP 標籤編輯器美化', () => {
   });
 
   test('合併頁：pill 標籤樣式正確', async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
+    await page.goto('/adminPage/protectionCert?legacy=1');
     await page.waitForSelector('.layui-tab');
 
     await page.evaluate(() => { denyAllowNS.add(); });
@@ -146,7 +146,7 @@ test.describe('IP 標籤編輯器美化', () => {
   });
 
   test('合併頁：空列表存檔被攔截', async ({ page }) => {
-    await page.goto('/adminPage/protectionCert');
+    await page.goto('/adminPage/protectionCert?legacy=1');
     await page.waitForSelector('.layui-tab');
 
     await page.evaluate(() => { denyAllowNS.add(); });

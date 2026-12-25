@@ -41,7 +41,7 @@ public class DenyAllowApiController extends BaseController {
 	 */
 	@Mapping("insertOrUpdate")
 	public JsonResult<?> insertOrUpdate(DenyAllow denyAllow){
-		return renderSuccess(denyAllowController.addOver(denyAllow));
+		return denyAllowController.addOver(denyAllow);
 	}
 
 	/**

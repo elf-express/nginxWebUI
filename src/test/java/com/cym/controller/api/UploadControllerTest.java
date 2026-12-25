@@ -4,10 +4,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.core.handle.UploadedFile;
 
 import com.cym.service.UploadTicketService;
@@ -50,5 +56,37 @@ class UploadControllerTest {
 		assertTrue(parent.getName().matches(UUID_RE), uploaded);
 		assertEquals(FileUtil.getTmpDir().getAbsoluteFile(), parent.getParentFile().getAbsoluteFile());
 		assertTrue(uploaded.endsWith("/" + name), uploaded);
+	}
+
+	/** E-651：讀取上傳內容失敗時回錯誤，也不發出上傳代號 */
+	@Test
+	void failedTransferIssuesNoTicket(@TempDir Path tmp) {
+		List<String> issued = new ArrayList<>();
+		UploadTicketService tickets = new UploadTicketService() {
+			@Override
+			public File allocate(String originalName) {
+				return tmp.resolve(originalName).toFile();
+			}
+
+			@Override
+			public void issue(String path) {
+				issued.add(path);
+			}
+		};
+		UploadController controller = new UploadController();
+		ReflectUtil.setFieldValue(controller, "uploadTicketService", tickets);
+		InputStream broken = new InputStream() {
+			@Override
+			public int read() throws IOException {
+				throw new IOException("broken upload");
+			}
+		};
+
+		JsonResult r = controller.upload(new UploadedFile("application/zip", 3, broken, "broken.zip", "zip"));
+
+		assertFalse(r.isSuccess());
+		assertEquals("500", r.getStatus());
+		assertNull(r.getObj());
+		assertEquals(List.of(), issued);
 	}
 }

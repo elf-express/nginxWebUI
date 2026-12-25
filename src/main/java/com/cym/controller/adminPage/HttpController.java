@@ -341,6 +341,12 @@ public class HttpController extends BaseController {
 	public JsonResult addGiudeOver(String json, Boolean logStatus, Boolean webSocket, Boolean mimeTypes) {
 		List<Http> https = JSONUtil.toList(JSONUtil.parseArray(json), Http.class);
 
+		for (Http http : https) {
+			if (StrUtil.isBlank(http.getName()) || http.getValue() == null) {
+				return renderError(m.get("commonStr.IncompleteEntry"));
+			}
+		}
+
 		if (mimeTypes) {
 			Http http = new Http();
 			http.setName("include");

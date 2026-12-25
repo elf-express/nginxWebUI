@@ -4,7 +4,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-import com.cym.config.ViewConfig;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
@@ -386,7 +385,6 @@ public class LoginController extends BaseController {
 			if (lang.equals("zh")) {
 				lang = "";
 			}
-			ViewConfig.lang = lang;
 			settingService.set("lang", lang);
 		}
 

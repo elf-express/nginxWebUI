@@ -315,9 +315,12 @@ test('replace sends collapsed sub edit', async ({ page }) => {
   await set(sub.locator('.CodeMirror'), '# collapsed edit');
   await sub.locator('button').click();
   const sent = page.waitForRequest(r => r.url().endsWith('/conf/replace'));
+  const responded = page.waitForResponse(r => r.url().endsWith('/conf/replace') && r.request().method() === 'POST');
   await replace(page);
   const payload = JSON.parse(new URLSearchParams((await sent).postData()).get('json'));
   expect(Buffer.from(payload.subContent[payload.subName.indexOf(name)],'base64').toString()).toBe('# collapsed edit');
+  const body = await (await responded).json();
+  expect(body.success, body.msg).toBe(true);
   await expect.poll(() => fs.readFileSync(path.join(dir, 'conf.d', name), 'utf8')).toBe('# collapsed edit');
 });
 test('replace in edit mode exits', async ({ page }) => {

@@ -145,6 +145,7 @@ test('export log downloads nginxWebUI.log', async ({ page }) => {
 
 test('session expired redirects to login', async ({ page, context }) => {
   await open(page);
+  await page.waitForLoadState('networkidle');
   await context.clearCookies();
   await choose(page, fixture('bom'));
   await expect(page).toHaveURL(/adminPage\/login/);

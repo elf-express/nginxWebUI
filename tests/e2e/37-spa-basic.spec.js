@@ -145,6 +145,7 @@ test.describe('basic 頁 Vue 版', () => {
 
   test('session 過期時操作會導回登入頁', async ({ page, context }) => {
     await openBasic(page);
+    await page.waitForLoadState('networkidle');
     await context.clearCookies();
     await row(page, 'worker_processes').getByRole('button', { name: /編輯|编辑/ }).click();
     await page.waitForURL(/adminPage\/login/, { waitUntil: 'commit' });

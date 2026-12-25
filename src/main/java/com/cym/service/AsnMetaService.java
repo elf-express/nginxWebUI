@@ -53,8 +53,8 @@ public class AsnMetaService {
 	/** 每批寫入筆數：一批一個交易。連線池只有 1 條，批次太大會讓其他請求等太久。 */
 	static final int SYNC_BATCH = 500;
 
-	/** {@code asn.meta.lastSyncError} 存的訊息長度上限。 */
-	private static final int MAX_ERROR_LEN = 300;
+	/** 同步失敗時 {@code asn.meta.lastSyncError} 存的固定代碼；原始例外訊息只寫 log。 */
+	static final String SYNC_FAILED = "sync_failed";
 
 	private static final JsonFactory JSON_FACTORY = new JsonFactory();
 
@@ -309,7 +309,7 @@ public class AsnMetaService {
 			String msg = StrUtil.isNotBlank(e.getMessage()) ? e.getMessage() : e.getClass().getSimpleName();
 			logger.error("AsMeta sync failed after {} rows: {}", processed.get(), msg);
 			try {
-				settingService.set("asn.meta.lastSyncError", StrUtil.maxLength(msg, MAX_ERROR_LEN));
+				settingService.set("asn.meta.lastSyncError", SYNC_FAILED);
 			} catch (Exception ignored) {
 				// 記錄失敗不蓋掉原本的錯誤
 			}

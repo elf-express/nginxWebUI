@@ -58,7 +58,7 @@ npx playwright show-trace "tests/playwright-report/test-results/<測試目錄>/t
 - `1200` → 慢速展示（目前設定）
 - `2000` → 教學演示
 
-## 測試清單（23 個）
+## 測試清單（全庫 118 個 spec 檔，下表節錄 01–07 共 23 項）
 
 | 編號 | 測試項目 |
 |------|---------|
@@ -88,4 +88,4 @@ npx playwright show-trace "tests/playwright-report/test-results/<測試目錄>/t
 
 ## 詳細規範
 
-見 [docs/playwright-guide.md](docs/playwright-guide.md)
+見 [docs/superpowers/plans/playwright-guide.md](docs/superpowers/plans/playwright-guide.md)

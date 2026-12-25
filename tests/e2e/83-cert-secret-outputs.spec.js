@@ -148,9 +148,17 @@ test('addOver responses hide secrets', async () => {
 });
 
 test('cert pages do not print secrets', async () => {
-  for (const page of ['/adminPage/cert', '/adminPage/protectionCert', '/adminPage/server']) {
-    const text = await (await root.get(page)).text();
-    expect(text, page).not.toContain('e576-secret');
+  for (const page of [
+    '/adminPage/cert',
+    '/adminPage/protectionCert',
+    '/adminPage/protectionCert?legacy=1',
+    '/adminPage/protectionCert/pageData',
+    '/adminPage/protectionCert/certPage',
+    '/adminPage/server',
+  ]) {
+    const resp = await root.get(page, { maxRedirects: 0 });
+    expect(resp.status(), page).toBe(200);
+    expect(await resp.text(), page).not.toContain('e576-secret');
   }
 });
 
@@ -238,7 +246,7 @@ test.describe('legacy cert pages masking', () => {
   });
 
   async function gotoCertPage(page, isProtection) {
-    await page.goto(isProtection ? '/adminPage/protectionCert' : '/adminPage/cert');
+    await page.goto(isProtection ? '/adminPage/protectionCert?legacy=1' : '/adminPage/cert');
     // base.js 在 DOM ready 才指派 form/layer；太早按「新增」會在 form.render() 丟錯而沒開視窗。
     await page.waitForFunction(() => typeof form !== 'undefined' && form && typeof layer !== 'undefined' && layer);
     if (isProtection) {
@@ -378,10 +386,13 @@ test.describe('legacy cert pages masking', () => {
         await captureMsgs(page);
         const bodies = await captureAddOver(page);
         await openEdit(page, uiCertId, isProtection);
+        const reloaded = page.waitForEvent('load');
+        reloaded.catch(() => {});
         await submit(page, isProtection);
         await expect.poll(() => bodies.length).toBeGreaterThan(0);
         const body = JSON.parse(bodies[bodies.length - 1]);
         expect(body.success, JSON.stringify(body)).toBe(true);
+        await reloaded;
         expect(await msgs(page)).not.toContain(uiMessages['commonStr.IncompleteEntry']);
       }
       const stored = await exportedCert(uiCertId);

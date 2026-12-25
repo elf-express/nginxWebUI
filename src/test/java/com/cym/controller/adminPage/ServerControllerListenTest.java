@@ -80,6 +80,30 @@ class ServerControllerListenTest {
 		assertTrue(save("443", 0, 1, null, "abc").isSuccess());
 	}
 
+	@Test
+	void rejectsListenOverPortCap() {
+		assertTrue(save("1-4096", 0, 0, 0, null).isSuccess());
+		for (String value : new String[] { "1-4097", "4097-1", "1-2000,3000-5096", "127.0.0.1:1-4097" }) {
+			JsonResult<?> result = save(value, 0, 0, 0, null);
+			assertFalse(result.isSuccess(), value);
+			assertEquals(m.get("serverStr.listenTooMany"), result.getMsg(), value);
+		}
+		assertEquals(1, httpSaves);
+		JsonResult<?> tcp = save("1-4097", 1, 0, 0, null);
+		assertFalse(tcp.isSuccess());
+		assertEquals(m.get("serverStr.listenTooMany"), tcp.getMsg());
+		assertEquals(0, tcpSaves);
+		assertInvalid(save("abc", 0, 0, 0, null));
+	}
+
+	@Test
+	void portCapCheckedBeforeFieldRules() {
+		JsonResult<?> result = save("a b:1-4097", 0, 0, 0, null);
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("serverStr.listenTooMany"), result.getMsg());
+		assertEquals(0, httpSaves);
+	}
+
 	private void assertInvalid(JsonResult<?> result) {
 		assertFalse(result.isSuccess());
 		assertEquals(m.get("serverStr.listenInvalid"), result.getMsg());

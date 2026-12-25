@@ -214,10 +214,93 @@ class ServerListenSkipConfTest {
 				return fail("列表讀取不應呼叫會展開所有埠的 processPort");
 			}
 		};
-		assertTrue(list.listenValid(server(0, "1-2000000000")));
-		assertTrue(list.listenValid(server(1, "2000000000-1")));
+		assertFalse(list.listenValid(server(0, "1-2000000000")));
+		assertFalse(list.listenValid(server(1, "2000000000-1")));
+		assertTrue(list.listenValid(server(0, "1-4096")));
 		assertFalse(list.listenValid(server(0, "1-2000000000,abc")));
 		assertFalse(list.listenValid(server(1, "1-2147483648")));
+	}
+
+	private long listenLines(String output) {
+		return output.lines().filter(line -> line.trim().startsWith("listen ")).count();
+	}
+
+	@Test
+	void capBoundaryGeneratesOrSkips() {
+		Server atCap = server(0, "1-4096");
+		String output = conf.buildConf(false, false).getConf();
+		assertEquals(4096, listenLines(output));
+		assertTrue(conf.listenValid(atCap));
+
+		setUp();
+		Server reversed = server(0, "4096-1");
+		output = conf.buildConf(false, false).getConf();
+		assertEquals(4096, listenLines(output));
+		assertEquals("listen 4096;", output.lines().filter(line -> line.trim().startsWith("listen ")).findFirst().get().trim());
+		assertTrue(conf.listenValid(reversed));
+
+		for (String over : new String[] { "1-4097", "4097-1" }) {
+			setUp();
+			Server s = server(0, over);
+			output = conf.buildConf(false, false).getConf();
+			assertTrue(output.contains(comment(s)), over);
+			assertEquals(0, listenLines(output), over);
+			assertFalse(conf.listenValid(s), over);
+		}
+	}
+
+	@Test
+	void ipv6DoublesLinesAtCap() {
+		Server s = server(0, "1-4096");
+		s.setIpv6(1);
+		String output = conf.buildConf(false, false).getConf();
+		assertEquals(8192, listenLines(output));
+		assertFalse(output.contains("# nginxWebUI: skipped"));
+	}
+
+	@Test
+	void outOfRangeAndEmptyListenSkipped() {
+		for (String listen : new String[] { "70000", "," }) {
+			setUp();
+			Server s = server(0, listen);
+			String output = conf.buildConf(false, false).getConf();
+			assertTrue(output.contains(comment(s)), listen);
+			assertEquals(0, listenLines(output), listen);
+			assertFalse(conf.listenValid(s), listen);
+		}
+	}
+
+	@Test
+	void commaOnlyListenWithRedirectIsInvalid() {
+		Server s = server(0, ",");
+		s.setSsl(1);
+		s.setRewrite(1);
+		s.setRewriteListen("80");
+		s.setIpv6(0);
+		String output = conf.buildConf(false, false).getConf();
+		assertTrue(output.contains(comment(s)), output);
+		assertFalse(conf.listenValid(s));
+	}
+
+	@Test
+	void hugeRangeSkippedOthersKept() {
+		Server huge = server(0, "1-2000000000");
+		server(0, "8080");
+		String output = conf.buildConf(false, false).getConf();
+		assertTrue(output.contains("listen 8080;"), output);
+		assertTrue(output.contains(comment(huge)), output);
+		assertEquals(1, output.lines().filter(line -> line.trim().equals("server {")).count(), output);
+	}
+
+	@Test
+	void tcpOverCapSkipped() {
+		addUpstream();
+		Server s = server(1, "1-5000");
+		String output = conf.buildConf(false, false).getConf();
+		assertTrue(output.contains(comment(s)), output);
+		assertFalse(output.contains("upstream not found"), output);
+		assertFalse(output.contains("listen 5000"), output);
+		assertFalse(conf.listenValid(s));
 	}
 
 	@Test

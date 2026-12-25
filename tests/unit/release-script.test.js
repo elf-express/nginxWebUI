@@ -126,12 +126,76 @@ test('release.sh restores pom and refuses a mismatched Solon parent', t => {
 });
 
 function verify(f, tag) {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/build.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
   const match = workflow.match(/      - name: Verify tag version and release ancestry[\s\S]*?        run: \|\n((?:          [^\n]*\n|\n)+)/);
   assert.ok(match, 'release workflow must provide an executable tag verification step');
   const script = match[1].replace(/^          /gm, '');
-  return f.run(bash, ['-c', script], { TAG: tag,
+  // Same shell as a GitHub Actions step with `shell: bash`.
+  return f.run(bash, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { TAG: tag,
     GITHUB_OUTPUT: path.join(f.tempRoot, 'verify-output') });
+}
+
+function verifyOutputs(f) {
+  const file = path.join(f.tempRoot, 'verify-output');
+  if (!fs.existsSync(file)) return {};
+  return Object.fromEntries(fs.readFileSync(file, 'utf8')
+    .split(/\r?\n/).filter(Boolean).map(line => line.split('=')));
+}
+
+// A separate bare origin. It fetches refs from the fixture itself, so no `git push`
+// is needed (the local git-guard blocks pushing `release`).
+// Fixture commits: f.before carries version 1.2.3; `newer` carries 1.2.4.
+function separateOrigin(t, { tag = true, branchLikeTag = null, localTag = false } = {}) {
+  const f = fixture(t);
+  const tagged = f.before;
+  fs.writeFileSync(path.join(f.cwd, 'pom.xml'),
+    originalPom.replace('<version>1.2.3</version>', '<version>1.2.4</version>'));
+  f.git('commit', '-am', 'version 1.2.4');
+  const newer = f.git('rev-parse', 'HEAD');
+  const origin = path.join(f.tempRoot, 'origin.git');
+  f.git('init', '--bare', origin);
+  f.git('branch', 'fixture-tagged', tagged);
+  f.git('branch', 'fixture-newer', newer);
+  const refs = ['refs/heads/fixture-newer:refs/heads/release'];
+  if (branchLikeTag) refs.push(`refs/heads/fixture-${branchLikeTag}:refs/heads/v1.2.3`);
+  f.git('-C', origin, 'fetch', f.cwd, ...refs);
+  if (tag) f.git('-C', origin, 'tag', '-a', 'v1.2.3', tagged, '-m', 'fixture');
+  if (localTag) f.git('tag', '-a', 'v1.2.3', tagged, '-m', 'local only');
+  f.git('remote', 'add', 'origin', origin);
+  return { f, tagged, newer, origin };
+}
+
+for (const localTag of [false, true]) {
+  test(`workflow verify rejects a branch named like the tag, local-only tag=${localTag}`, t => {
+    const { f, origin } = separateOrigin(t, { tag: false, branchLikeTag: 'tagged', localTag });
+    assert.equal(f.git('-C', origin, 'tag', '--list'), '');
+    const result = verify(f, 'v1.2.3');
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /refs\/tags\/v1\.2\.3/);
+    assert.deepEqual(verifyOutputs(f), {});
+  });
+}
+
+test('workflow verify resolves the tag when a branch has the same name', t => {
+  const { f, tagged, newer } = separateOrigin(t, { branchLikeTag: 'newer' });
+  f.git('checkout', '--detach', tagged);
+  const result = verify(f, 'v1.2.3');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.notEqual(tagged, newer);
+  assert.deepEqual(verifyOutputs(f), { version: '1.2.3', sha: tagged });
+});
+
+for (const atTag of [false, true]) {
+  test(`workflow verify reads the tag commit, worktree at the tag=${atTag}`, t => {
+    const { f, tagged, newer } = separateOrigin(t);
+    if (atTag) f.git('checkout', '--detach', tagged);
+    const head = f.git('rev-parse', 'HEAD');
+    assert.equal(head, atTag ? tagged : newer);
+    const result = verify(f, 'v1.2.3');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(verifyOutputs(f), { version: '1.2.3', sha: tagged });
+    assert.equal(f.git('rev-parse', 'HEAD'), head);
+  });
 }
 
 test('workflow verify accepts an existing tag matching the direct project version on release', t => {
@@ -144,7 +208,7 @@ test('workflow verify accepts an existing tag matching the direct project versio
   const outputs = Object.fromEntries(fs.readFileSync(path.join(f.tempRoot, 'verify-output'), 'utf8')
     .trim().split(/\r?\n/).map(line => line.split('=')));
   assert.equal(outputs.version, '1.2.3');
-  assert.equal(outputs.commit, f.before);
+  assert.equal(outputs.sha, f.before);
 });
 
 for (const scenario of ['wrong-version', 'off-release', 'missing-tag', 'branch-name']) {

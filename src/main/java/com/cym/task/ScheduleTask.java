@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -124,7 +125,7 @@ public class ScheduleTask {
 
 	// 每分鐘檢查需要從遠端抓取的 DenyAllow 黑名單
 	// 邏輯：找出 fetchTime == 當下 HH:mm 且 sourceUrl 非空的清單，呼叫
-	// DenyAllowService.fetchAndUpdate() 更新 ip 與 lastFetchAt。
+	// DenyAllowService.refreshForSchedule() 更新 ip 與 lastFetchAt（與另一類型名單衝突時保留原 IP）。
 	@Scheduled(cron = "0 * * * * ?")
 	public void fetchDenyAllowLists() {
 		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
@@ -132,21 +133,22 @@ public class ScheduleTask {
 				new ConditionAndWrapper().eq("fetchTime", nowHHmm), DenyAllow.class);
 
 		for (DenyAllow da : list) {
-			if (denyAllowService.fetchAndUpdate(da)) {
-				sqlHelper.updateById(da);
-			}
+			denyAllowService.refreshForSchedule(da);
 		}
 	}
 		
 	// GeoIP MMDB 自動下載：解決「排程只在 Docker cron、JAR 模式不會自動更新」的問題。
 	// (a) 每日到 geoip.fetchTime（預設 03:00）下載全部；
 	// (b) 每小時整點補抓「缺檔或過期（>7 天）」的庫（處理全新安裝 / 錯過時段）。
-	// 下載走背景執行緒（City 約 60MB），避免卡住排程；同時只允許一個下載進行。
-	private final java.util.concurrent.atomic.AtomicBoolean geoipDownloading = new java.util.concurrent.atomic.AtomicBoolean(false);
+	// 下載走背景執行緒（City 約 60MB），避免卡住排程；同時只允許一個下載進行（鎖在 GeoipService，與手動下載共用）。
 
 	// --project.skipGeoipFetch=true 關閉自動下載（E2E、離線環境用），預設開啟。
 	@Inject("${project.skipGeoipFetch:false}")
 	Boolean skipGeoipFetch;
+
+	// --project.skipAsnMetaSync=true 關閉每日 ASN 目錄排程同步（E2E、離線環境用），預設開啟。
+	@Inject("${project.skipAsnMetaSync:false}")
+	Boolean skipAsnMetaSync;
 
 	/** 這一分鐘該做什麼：all＝下載全部、stale＝只補缺檔／過期、null＝不下載（關閉或不在時段） */
 	static String geoipFetchMode(boolean skip, String fetchTime, String nowHHmm) {
@@ -169,8 +171,8 @@ public class ScheduleTask {
 			return;
 		}
 
-		if (!geoipDownloading.compareAndSet(false, true)) {
-			return; // 已有下載進行中，跳過
+		if (!geoipService.tryBeginDownload()) {
+			return; // 已有下載進行中（排程或手動），跳過
 		}
 		final boolean doAll = "all".equals(mode);
 		new Thread(() -> {
@@ -195,21 +197,33 @@ public class ScheduleTask {
 					}
 				}
 			} finally {
-				geoipDownloading.set(false);
+				geoipService.endDownload();
 			}
 		}, "geoip-download").start();
 	}
+
+	/** 這一分鐘該不該同步 ASN 目錄：關閉時一律 false；時間空白或格式不符用 04:15 */
+	static boolean asnMetaSyncDue(boolean skip, String fetchTime, String nowHHmm) {
+		if (skip) {
+			return false;
+		}
+		String time = fetchTime;
+		if (StrUtil.isBlank(time) || !time.matches("^([01]\\d|2[0-3]):[0-5]\\d$")) {
+			time = "04:15";
+		}
+		return nowHHmm.equals(time);
+	}
+
+	/** syncAsMeta 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	Supplier<Date> now = Date::new;
 
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
 	// Single-flight shared with AsnController via AsnMetaService.tryBeginSync().
 	@Scheduled(cron = "0 * * * * ?")
 	public void syncAsMeta() {
 		String fetchTime = settingService.get("asn.meta.syncTime");
-		if (StrUtil.isBlank(fetchTime) || !fetchTime.matches("^([01]\\d|2[0-3]):[0-5]\\d$")) {
-			fetchTime = "04:15";
-		}
-		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
-		if (!nowHHmm.equals(fetchTime)) {
+		String nowHHmm = DateUtil.format(now.get(), "HH:mm");
+		if (!asnMetaSyncDue(Boolean.TRUE.equals(skipAsnMetaSync), fetchTime, nowHHmm)) {
 			return;
 		}
 		if (!asnMetaService.tryBeginSync()) {
@@ -311,7 +325,8 @@ public class ScheduleTask {
 			for (UpstreamServer upstreamServer : upstreamServers) {
 				if (!TelnetUtils.isRunning(upstreamServer.getServer(), upstreamServer.getPort())) {
 					Upstream upstream = sqlHelper.findById(upstreamServer.getUpstreamId(), Upstream.class);
-					if (upstream.getMonitor() == 1 && StrUtil.isNotEmpty(mail)
+					// E-612：孤兒節點（父 upstream 不存在）或 monitor 為 null 都不列入通知，也不可中斷整輪檢查
+					if (upstream != null && Integer.valueOf(1).equals(upstream.getMonitor()) && StrUtil.isNotEmpty(mail)
 							&& (StrUtil.isEmpty(lastUpstreamSend) || System.currentTimeMillis() - Long.parseLong(lastUpstreamSend) > TimeUnit.MINUTES.toMillis(Integer.parseInt(mailInterval)))) {
 						ips.add(upstreamServer.getServer() + ":" + upstreamServer.getPort());
 					}

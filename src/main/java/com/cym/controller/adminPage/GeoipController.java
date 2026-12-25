@@ -11,7 +11,7 @@ import com.cym.utils.JsonResult;
 import cn.hutool.core.util.StrUtil;
 
 /**
- * GeoIP 資料庫版本查詢 + 手動下載。
+ * GeoIP 資料庫版本查詢 + 手動下載（與排程共用 GeoipService 的下載鎖，拿不到鎖回 geoipStr.busy）。
  * （與 GeoController 區隔：GeoController 管國家封鎖規則 GeoRule，本控制器只管 MMDB 檔本身。）
  */
 @Controller
@@ -32,20 +32,34 @@ public class GeoipController extends BaseController {
 		if (StrUtil.isBlank(db)) {
 			db = "all";
 		}
-		boolean ok = geoipService.download(db);
-		if (ok) {
-			return renderSuccess();
+		if (!geoipService.tryBeginDownload()) {
+			return renderError(m.get("geoipStr.busy"));
 		}
-		return renderError(m.get("geoipStr.downloadFail"));
+		try {
+			boolean ok = geoipService.download(db);
+			if (ok) {
+				return renderSuccess();
+			}
+			return renderError(m.get("geoipStr.downloadFail"));
+		} finally {
+			geoipService.endDownload();
+		}
 	}
 
 	/** 手動更新 Cloudflare Real IP 清單(realip.conf)。 */
 	@Mapping("downloadCloudflare")
 	public JsonResult downloadCloudflare() {
-		boolean ok = geoipService.downloadCloudflare();
-		if (ok) {
-			return renderSuccess();
+		if (!geoipService.tryBeginDownload()) {
+			return renderError(m.get("geoipStr.busy"));
 		}
-		return renderError(m.get("geoipStr.downloadFail"));
+		try {
+			boolean ok = geoipService.downloadCloudflare();
+			if (ok) {
+				return renderSuccess();
+			}
+			return renderError(m.get("geoipStr.downloadFail"));
+		} finally {
+			geoipService.endDownload();
+		}
 	}
 }

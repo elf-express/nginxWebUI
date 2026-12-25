@@ -18,27 +18,34 @@ test.describe.serial('白名單 geo 與國家 map include 檔', () => {
     await login(page);
   });
 
+  async function ownLists() {
+    const data = await (await page.request.get(baseURL + '/adminPage/protectionCert/pageData')).json();
+    expect(data.success).toBe(true);
+    return data.obj.whiteList.filter((r) => r.name === LIST_NAME);
+  }
+
   test.afterAll(async () => {
     try {
-      // 刪除本測試新增的白名單
-      const html = await (await page.request.get(baseURL + '/adminPage/protectionCert')).text();
-      const at = html.indexOf(LIST_NAME);
-      const row = at >= 0 ? /denyAllowNS\.del\('([^']+)'\)/.exec(html.slice(at)) : null;
-      if (row) {
-        await csrfPost(page, baseURL + '/adminPage/denyAllow/del', { form: { id: row[1] } });
-      }
-      // 還原全域國家規則
-      if (originalRule) {
-        await csrfPost(page, baseURL + '/adminPage/geo/addOver', {
-          form: {
-            id: originalRule.id,
-            mode: String(originalRule.mode),
-            countries: originalRule.countries || '',
-            enable: String(originalRule.enable !== false),
-          },
-        });
-      } else if (createdRuleId) {
-        await csrfPost(page, baseURL + '/adminPage/geo/del', { form: { id: createdRuleId } });
+      try {
+        // 刪除本測試新增的白名單，再讀一次確認真的刪掉
+        for (const row of await ownLists()) {
+          await csrfPost(page, baseURL + '/adminPage/denyAllow/del', { form: { id: row.id } });
+        }
+        expect(await ownLists()).toEqual([]);
+      } finally {
+        // 還原全域國家規則（名單刪除失敗也要還原）
+        if (originalRule) {
+          await csrfPost(page, baseURL + '/adminPage/geo/addOver', {
+            form: {
+              id: originalRule.id,
+              mode: String(originalRule.mode),
+              countries: originalRule.countries || '',
+              enable: String(originalRule.enable !== false),
+            },
+          });
+        } else if (createdRuleId) {
+          await csrfPost(page, baseURL + '/adminPage/geo/del', { form: { id: createdRuleId } });
+        }
       }
     } finally {
       await context.close();
