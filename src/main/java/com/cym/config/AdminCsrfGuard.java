@@ -38,7 +38,7 @@ public final class AdminCsrfGuard {
 			// 頁面
 			"/adminpage/admin", "/adminpage/bak", "/adminpage/basic", "/adminpage/cert", "/adminpage/conf",
 			"/adminpage/crowdsecguard", "/adminpage/denyallow", "/adminpage/export", "/adminpage/http",
-			"/adminpage/log", "/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog",
+			"/adminpage/log", "/adminpage/log/tail", "/adminpage/monitor", "/adminpage/monitor/pagedata", "/adminpage/operatelog",
 			"/adminpage/operatelog/pagedata",
 			"/adminpage/password", "/adminpage/protectioncert", "/adminpage/protectioncert/pagedata", "/adminpage/protectioncert/certpage", "/adminpage/protectioncert/role", "/adminpage/remote", "/adminpage/server", "/adminpage/server/pagedata",
 			"/adminpage/siteresource", "/adminpage/siteresource/pagedata", "/adminpage/sso", "/adminpage/sso/pagedata", "/adminpage/stream", "/adminpage/stream/pagedata", "/adminpage/template",

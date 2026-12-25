@@ -1,6 +1,9 @@
 package com.cym.controller.adminPage;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.noear.solon.annotation.Controller;
@@ -10,6 +13,7 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.ext.DiskInfo;
 import com.cym.ext.MonitorInfo;
 import com.cym.ext.NetworkInfo;
 import com.cym.service.MonitorService;
@@ -33,9 +37,14 @@ public class MonitorController extends BaseController {
 	NginxService nginxService;
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
+	/** 預設回 Vue 殼，不讀磁碟與設定；?legacy=1 才走舊頁（E-739）。 */
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
-	
+	public ModelAndView index(ModelAndView modelAndView, String legacy) {
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/monitor/spa.html");
+			return modelAndView;
+		}
+
 		modelAndView.put("list", monitorService.getDiskInfo());
 		String nginxPath = settingService.get("nginxPath");
 		String nginxExe = settingService.get("nginxExe");
@@ -50,6 +59,29 @@ public class MonitorController extends BaseController {
 
 		modelAndView.view("/adminPage/monitor/index.html");
 		return modelAndView;
+	}
+
+	/** 監控首頁的讀取端點：磁碟、是否已設定 nginx 路徑與兩個路徑，null 轉空字串（E-739）。 */
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		List<Map<String, Object>> disks = new ArrayList<>();
+		for (DiskInfo disk : monitorService.getDiskInfo()) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("path", StrUtil.nullToEmpty(disk.getPath()));
+			row.put("used", StrUtil.nullToEmpty(disk.getUseSpace()));
+			row.put("total", StrUtil.nullToEmpty(disk.getTotalSpace()));
+			row.put("percent", disk.getPercentValue() == null ? 0d : disk.getPercentValue());
+			disks.add(row);
+		}
+		String nginxExe = StrUtil.nullToEmpty(settingService.get("nginxExe"));
+		String nginxDir = StrUtil.nullToEmpty(settingService.get("nginxDir"));
+
+		Map<String, Object> data = new LinkedHashMap<>();
+		data.put("disks", disks);
+		data.put("isInit", StrUtil.isNotEmpty(nginxExe));
+		data.put("nginxExe", nginxExe);
+		data.put("nginxDir", nginxDir);
+		return renderSuccess(data);
 	}
 
 	@Mapping("load")

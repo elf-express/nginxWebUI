@@ -44,6 +44,25 @@ class AdminTemplateEscapeTest {
 	}
 
 	@Test
+	void monitorSpaShellEscapesCtx() {
+		// E-739：新殼含 head 的 monitor.css <link>
+		String html = TemplateRenderer.render("adminPage/monitor/spa.html", model());
+		assertTrue(html.contains("/js/spa/monitor.css"), "monitor.css");
+		assertTrue(html.contains("/js/spa/monitor.js"), "monitor 入口");
+		assertLacks(html, "'\"<b>");
+	}
+
+	@Test
+	void monitorSpaShellEscapesJsrandom() {
+		Map<String, Object> model = model();
+		model.put("ctx", "");
+		model.put("jsrandom", "1\"x");
+		String html = TemplateRenderer.render("adminPage/monitor/spa.html", model);
+		assertTrue(html.contains("monitor.css?v=1&quot;x"), "jsrandom 已跳脫");
+		assertLacks(html, "monitor.css?v=1\"x");
+	}
+
+	@Test
 	void spaMountEscapesEntry() {
 		Map<String, Object> model = model();
 		model.put("spaEntry", "x\"y");

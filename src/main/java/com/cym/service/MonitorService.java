@@ -113,6 +113,7 @@ public class MonitorService {
 				diskInfo.setPath(fs.getMount());
 				diskInfo.setUseSpace(FormatUtil.formatBytes(fs.getTotalSpace() - fs.getUsableSpace()));
 				diskInfo.setTotalSpace(FormatUtil.formatBytes(fs.getTotalSpace()));
+				diskInfo.setPercentValue(percentValue(fs.getTotalSpace() - fs.getUsableSpace(), fs.getTotalSpace()));
 				if (fs.getTotalSpace() != 0) {
 					diskInfo.setPercent(NumberUtil.decimalFormat("#.##%", NumberUtil.div(fs.getTotalSpace() - fs.getUsableSpace(), fs.getTotalSpace())));
 				} else {
@@ -126,6 +127,14 @@ public class MonitorService {
 		}
 
 		return list;
+	}
+
+	/** 已用佔總量的百分比（0–100，取 2 位），總量 0 為 0（E-739）。 */
+	public static double percentValue(long used, long total) {
+		if (total <= 0) {
+			return 0d;
+		}
+		return NumberUtil.round(Math.max(0d, Math.min(100d, used * 100d / total)), 2).doubleValue();
 	}
 
 	/**
