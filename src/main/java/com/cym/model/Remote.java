@@ -12,6 +12,8 @@ public class Remote extends BaseModel{
 	@InitValue("0")
 	Integer status; // 0 掉线 1在线
 	String creditKey;
+	/** 上一次換新 creditKey 的時間（epoch 毫秒）；null＝沒換過 */
+	Long creditRenewTime;
 	String name;
 	String pass;
 	String version;
@@ -158,6 +160,14 @@ public class Remote extends BaseModel{
 
 	public void setCreditKey(String creditKey) {
 		this.creditKey = creditKey;
+	}
+
+	public Long getCreditRenewTime() {
+		return creditRenewTime;
+	}
+
+	public void setCreditRenewTime(Long creditRenewTime) {
+		this.creditRenewTime = creditRenewTime;
 	}
 
 
