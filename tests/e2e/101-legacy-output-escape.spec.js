@@ -724,7 +724,14 @@ test.describe('legacy http page ids', () => {
     quote: { id: "e773q');window.__e773q=1;('", name: 'e773-quote', value: 'v5', seq: 910005 },
     next: { id: 'e773p2', name: 'e773-next', value: 'v6', seq: 910006 },
   };
-  const SEED_IDS = Object.values(PARAM).map((row) => row.id);
+  const mapSeed = (id, name, seq) => ({ id, name, value: null, seq, mode: 'block', rawContent: '\ndefault 0;\n' });
+  const MAP = {
+    html: mapSeed('e773m"><img src=x onerror=window.__e773m=1>', 'map $http_x $e773_html', 910011),
+    num: mapSeed('7730000000000002', 'map $http_x $e773_num', 910012),
+    quote: mapSeed("e773n');window.__e773n=1;('", 'map $http_x $e773_quote', 910013),
+    other: mapSeed('e773m1', 'map $http_x $e773_other', 910014),
+  };
+  const SEED_IDS = [...Object.values(PARAM), ...Object.values(MAP)].map((row) => row.id);
 
   function cleanupHttp() {
     withDb((db) => db.prepare(`DELETE FROM http WHERE id IN (${SEED_IDS.map(() => '?').join(',')})`).run(...SEED_IDS));
@@ -759,6 +766,7 @@ test.describe('legacy http page ids', () => {
   const paramRow = (page, { name }) => page.locator('.layui-collapse tbody tr').filter({ has: page.getByText(name, { exact: true }) });
   const panelItem = (page, { name }) => page.locator('#httpParamPanelDiv label').filter({ has: page.getByText(name, { exact: true }) })
     .locator('input[name="httpParamItem"]');
+  const mapRow = (page, { name }) => page.locator('#httpMapTable tbody tr').filter({ has: page.getByText(name, { exact: true }) });
   const enableSwitch = (row) => row.locator('input[name="enable"] + .layui-form-switch');
 
   /** 執行 action，等指定端點回應後回傳實際送出的參數（GET 取網址、POST 取表單）。 */
@@ -874,4 +882,54 @@ test.describe('legacy http page ids', () => {
     });
     expect(sent.get('checkedIds').split(',')).toContain(PARAM.quote.id);
   });
+
+  test('map ids render literally', async ({ page }) => {
+    seedHttp([MAP.html]);
+    await openLegacy(page);
+    await page.waitForTimeout(500);
+    expect(await globals(page, ['__e773m'])).toEqual(['undefined']);
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    const row = mapRow(page, MAP.html);
+    await expect(row).toHaveAttribute('data-map-id', MAP.html.id);
+    await expect(row.locator('input[name="enable"]')).toHaveJSProperty('value', MAP.html.id);
+  });
+
+  test('map buttons do not run script from ids', async ({ page }) => {
+    seedHttp([MAP.quote]);
+    let dialogs = 0;
+    page.on('dialog', (dialog) => {
+      dialogs += 1;
+      return dialog.dismiss();
+    });
+    await openLegacy(page);
+    const row = mapRow(page, MAP.quote);
+    expect(await clickAndRead(row.locator('button[onclick^="editMap("]'), ['__e773n'])).toEqual(['undefined']);
+    await expect(page.locator('#blockHeader')).toBeVisible();
+    expect(await clickAndRead(row.locator('button[onclick^="del("]'), ['__e773n'])).toEqual(['undefined']);
+    expect(dialogs).toBe(1);
+  });
+
+  for (const [label, target] of [['numeric', MAP.num], ['quoted', MAP.quote]]) {
+    test(`map actions send the original ${label} id`, async ({ page }) => {
+      seedHttp([MAP.other, target]);
+      await openLegacy(page);
+      const row = mapRow(page, target);
+
+      const detail = await sentParams(page, 'POST', 'mapDetail', () => row.locator('button[onclick^="editMap("]').click());
+      expect(detail.get('id')).toBe(target.id);
+      await expect(page.locator('#blockHeader')).toBeVisible();
+      await expect(page.locator('#blockHeader')).toHaveValue(target.name);
+      await page.locator('#blockClose').click();
+      await expect(page.locator('#blockHeader')).toBeHidden();
+
+      const enabled = await sentParams(page, 'POST', 'setEnable', () => enableSwitch(row).click());
+      expect(enabled.get('id')).toBe(target.id);
+
+      page.once('dialog', (dialog) => dialog.accept());
+      const deleted = await sentBeforeReload(page, 'del', () => row.locator('button[onclick^="del("]').click());
+      expect(deleted.get('id')).toBe(target.id);
+      await expect(row).toHaveCount(0);
+      expect(existingIds([MAP.other, target])).toEqual([MAP.other.id]);
+    });
+  }
 });
