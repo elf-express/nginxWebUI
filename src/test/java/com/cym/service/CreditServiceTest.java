@@ -236,6 +236,26 @@ class CreditServiceTest {
 	}
 
 	@Test
+	void renewReturnsNullWhenKeyIsDeletedMeanwhile() {
+		Admin admin = store.findById("1", Admin.class);
+		// 驗證讀完帳號後，每日清除剛好刪掉這把 key；不能替已刪的 key 核發新 key
+		store = new InMemorySqlHelper() {
+			@Override
+			public <T> T findById(String id, Class<T> type) {
+				T found = super.findById(id, type);
+				deleteByQuery(null, Credit.class);
+				return found;
+			}
+		};
+		store.insertOrUpdate(admin);
+		ReflectUtil.setFieldValue(service, "sqlHelper", store);
+		String oldKey = service.make("1");
+
+		assertNull(service.renew(oldKey));
+		assertEquals(0, store.findAllCount(Credit.class));
+	}
+
+	@Test
 	void concurrentRenewCreatesOneKey() throws Exception {
 		Admin admin = store.findById("1", Admin.class);
 		// 新增前停一下，讓另一條執行緒也讀到還沒換新的舊 key；少了同步就會各新增一把
