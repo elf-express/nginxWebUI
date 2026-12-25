@@ -101,7 +101,7 @@ class CrowdSecControllerTest {
 		assertEquals("••••••a3f9", child(obj, "bouncerKey").get("masked"));
 		assertEquals("ENV", child(obj, "bouncerKey").get("source"));
 		assertEquals(Boolean.TRUE, child(obj, "bouncerKey").get("configured"));
-		assertEquals("••••••77c1", child(obj, "machinePassword").get("masked"));
+		assertEquals("••••••" + PASS.substring(PASS.length() - 4), child(obj, "machinePassword").get("masked"));
 		assertEquals("http://crowdsec:8080", obj.get("lapiUrl"));
 		assertEquals("nginxwebui", obj.get("machineId"));
 		assertEquals(120, obj.get("graceSeconds"));
