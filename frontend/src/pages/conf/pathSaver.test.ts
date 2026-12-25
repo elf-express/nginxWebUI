@@ -84,3 +84,16 @@ it('notifies on failure and allows flush to finish', async () => {
 it('invalidFields only for non-empty missing keys', () => {
   expect(invalidFields({ ...paths, nginxExe: '/bin/sh' }, { nginxPath: paths.nginxPath })).toEqual(['nginxExe'])
 })
+it('partial result reaches the listener without a notification', async () => {
+  vi.mocked(notifyError).mockClear()
+  const partial = { nginxPath: paths.nginxPath }
+  const save = vi.fn(async () => partial)
+  const saver = createPathSaver(save)
+  const listener = vi.fn()
+  saver.onResult(listener)
+  const sentPaths = { ...paths, nginxExe: '/bin/sh' }
+  await saver.saveNow(sentPaths)
+  expect(listener).toHaveBeenCalledExactlyOnceWith(sentPaths, partial)
+  expect(notifyError).not.toHaveBeenCalled()
+  expect(invalidFields(sentPaths, partial)).toEqual(['nginxExe'])
+})

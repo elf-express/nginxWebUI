@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
 
@@ -40,9 +41,11 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ConfSupportFiles;
 import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
@@ -93,6 +96,8 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
+	@Inject
+	UploadTicketService uploadTicketService;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
@@ -108,8 +113,27 @@ public class InitConfig {
 	@Inject("${init.api}")
 	Boolean initApi;
 
+	/** E-634：設定一次路徑規則的目錄限制，要早於任何會用到規則的遷移、conf.zip 釋出與 restartNginx。 */
+	void configurePathGuard() {
+		NginxPathGuard.configure(Path.of(homeConfig.home, "temp"),
+				List.of(FileUtil.getTmpDir().toPath(), uploadTicketService.tmpRoot().toPath(), Path.of(homeConfig.home, "cert")));
+	}
+
+	/** 已存的路徑設定過不了規則時記一行（只印鍵名），不改值；之後各處也不會使用它 */
+	void warnUnusablePaths() {
+		String[] keys = { "nginxPath", "nginxExe", "nginxDir" };
+		Kind[] kinds = { Kind.CONF, Kind.EXE, Kind.DIR };
+		for (int i = 0; i < keys.length; i++) {
+			String value = settingService.get(keys[i]);
+			if (StrUtil.isNotEmpty(value) && NginxPathGuard.check(kinds[i], value).isEmpty()) {
+				logger.warn("{} does not pass the nginx path rules, it will not be used", keys[i]);
+			}
+		}
+	}
+
 	@Init
 	public void start() throws Throwable {
+		configurePathGuard();
 
 		// 找回密码
 		if (findPass) {
@@ -368,11 +392,8 @@ public class InitConfig {
 		}
 
 		// 释放基础nginx配置文件
-		if (!FileUtil.exist(homeConfig.home + "fastcgi.conf")) {
-			ClassPathResource resource = new ClassPathResource("conf.zip");
-			InputStream inputStream = resource.getStream();
-			ZipUtil.unzip(inputStream, new File(homeConfig.home), CharsetUtil.defaultCharset());
-		}
+		// E-634：8 个周边文件只补缺，不覆写使用者改过的
+		ConfSupportFiles.writeMissing(new File(homeConfig.home));
 		if (!FileUtil.exist(homeConfig.home + "nginx.conf")) {
 			ClassPathResource resource = new ClassPathResource("nginx.conf");
 			InputStream inputStream = resource.getStream();
@@ -387,6 +408,7 @@ public class InitConfig {
 			// 设置nginx.conf路径
 			settingService.set("nginxPath", nginxPath);
 		}
+		warnUnusablePaths();
 
 		// 释放acme全新包
 		String acmeShDir = homeConfig.home + ".acme.sh" + File.separator;

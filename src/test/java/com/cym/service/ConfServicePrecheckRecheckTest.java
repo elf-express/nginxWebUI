@@ -26,6 +26,10 @@ class ConfServicePrecheckRecheckTest {
 	@TempDir Path home;
 	final List<String> commands = new ArrayList<>();
 
+	@org.junit.jupiter.api.BeforeEach void setUpPathGuard() { com.cym.utils.NginxPathGuard.configure(null, java.util.List.of()); }
+
+	@org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
+
 	ConfService setup(ConfService service, String exe) {
 		service.settingService = new SettingService();
 		ReflectUtil.setFieldValue(service.settingService, "sqlHelper", new InMemorySqlHelper());
@@ -65,6 +69,7 @@ class ConfServicePrecheckRecheckTest {
 
 	@Test void precheckSkipsExeRemovedByTempWrite() throws Exception {
 		Path exe = Files.createFile(Files.createDirectory(home.resolve("temp")).resolve("nginx"));
+		exe.toFile().setExecutable(true);
 		ConfService service = setup(new NginxTestLockTest.FixedConfService(), exe.toString());
 		assertSkipped(service, List.of("nginxExe is not a safe nginx path, skip precheck"));
 		assertTrue(Files.isRegularFile(home.resolve("temp/nginx.conf")));

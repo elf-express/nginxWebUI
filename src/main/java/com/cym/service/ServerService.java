@@ -67,8 +67,23 @@ public class ServerService {
 
 	public void deleteById(String id) {
 		String[] ids = id.split(",");
+		// 空片段會比對到 serverId 為空的 Param，先濾掉
+		List<String> serverIds = Arrays.stream(ids).filter(StrUtil::isNotEmpty).toList();
+		if (!serverIds.isEmpty()) {
+			List<String> locationIds = sqlHelper.findIdsByQuery(new ConditionAndWrapper().in("serverId", serverIds), Location.class);
+			sqlHelper.deleteByQuery(new ConditionOrWrapper().in("serverId", serverIds).in("locationId", locationIds), Param.class);
+		}
 		sqlHelper.deleteByIds(ids, Server.class);
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().in("serverId", ids), Location.class);
+	}
+
+	/** 刪除單一 location 與它的參數；id 為空時不做事 */
+	public void deleteLocationById(String id) {
+		if (StrUtil.isEmpty(id)) {
+			return;
+		}
+		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq("locationId", id), Param.class);
+		sqlHelper.deleteById(id, Location.class);
 	}
 
 	public List<Location> getLocationByServerId(String serverId) {

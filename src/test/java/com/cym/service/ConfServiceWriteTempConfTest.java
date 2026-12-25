@@ -55,4 +55,34 @@ class ConfServiceWriteTempConfTest {
 		assertEquals("content with spaces", Files.readString(dir.resolve("conf.d/a_b.conf")));
 		assertFalse(Files.exists(home.resolve("a_directory")));
 	}
+
+	/** E-634：替換不再覆寫使用者改過的周邊檔，只補缺 */
+	@Test
+	void replaceTwiceKeepsExistingSupportFiles() throws Exception {
+		Path site = Files.createDirectory(home.resolve("site"));
+		Path fastcgi = Files.writeString(site.resolve("fastcgi.conf"), "# mine");
+		Path main = site.resolve("nginx.conf");
+		ConfService service = new ConfService();
+		for (int i = 0; i < 2; i++) {
+			service.replace(main.toString(), "main", List.of(), List.of(), false, null);
+			assertEquals("# mine", Files.readString(fastcgi));
+			assertTrue(Files.exists(site.resolve("mime.types")));
+		}
+	}
+
+	/** E-634：校驗用的 temp 每次重建，所以永遠是完整 8 個檔 */
+	@Test
+	void tempDirAlwaysGetsAllEight() throws Exception {
+		String homeStr = home.toString().replace('\\', '/') + "/";
+		Files.createDirectories(home.resolve("temp"));
+		Files.writeString(home.resolve("temp/fastcgi.conf"), "# mine");
+
+		new ConfService().writeTempConf(homeStr, "events {}", List.of(), List.of());
+
+		for (String name : List.of("koi-utf", "koi-win", "mime.types", "scgi_params", "uwsgi_params", "win-utf",
+				"fastcgi.conf", "fastcgi_params")) {
+			assertTrue(Files.exists(home.resolve("temp/" + name)), name);
+		}
+		assertFalse("# mine".equals(Files.readString(home.resolve("temp/fastcgi.conf"))));
+	}
 }

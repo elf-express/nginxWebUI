@@ -29,11 +29,17 @@ class NginxTestTimeoutTest {
 
 	@BeforeEach
 	void setUp() {
+		com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
 		HomeConfig homeConfig = new HomeConfig();
 		homeConfig.home = home.toString().replace('\\', '/') + "/";
 		service = new NginxTestService();
 		ReflectUtil.setFieldValue(service, "confService", new ConfService());
 		ReflectUtil.setFieldValue(service, "homeConfig", homeConfig);
+	}
+
+	@org.junit.jupiter.api.AfterEach
+	void resetPathGuard() {
+		com.cym.utils.NginxPathGuard.resetDefaults();
 	}
 
 	private String script(String name, String body) throws Exception {

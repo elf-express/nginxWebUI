@@ -40,6 +40,7 @@ class ConfControllerExecRecheckTest {
     List<ConfFile> generatedFiles = List.of();
 
     @BeforeEach void setUp() throws Exception {
+        com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
         conf = Files.createFile(tmp.resolve("nginx.conf")).toString().replace('\\', '/');
         values.putAll(Map.of("nginxExe", "nginx", "nginxPath", conf, "nginxDir", ""));
         controller.settingService = new SettingService() {
@@ -54,6 +55,8 @@ class ConfControllerExecRecheckTest {
         controller.cmdExec = cmd -> { commands.add(cmd); return ""; };
         controller.reloadExec = controller.cmdExec;
     }
+
+    @org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
 
     void assertUnavailable(String cmd) {
         JsonResult result = controller.runCmd(cmd, null);
@@ -127,8 +130,9 @@ class ConfControllerExecRecheckTest {
     }
 
     @Test void buildRealCmdMatchesBackslashForm() throws Exception {
-        String exe = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx"))
-                .toString().replace('\\', '/');
+        Path exePath = Files.createFile(Files.createDirectory(tmp.resolve("sbin")).resolve("nginx"));
+        exePath.toFile().setExecutable(true);
+        String exe = exePath.toString().replace('\\', '/');
         String legacy = exe.replace('/', '\\');
         values.put("nginxExe", legacy);
         controller.runCmd(legacy + " -s stop", null);
@@ -239,6 +243,7 @@ class ConfControllerExecRecheckTest {
     @Test void checkBaseRechecksAfterTempIsRebuilt() throws Exception {
         recordCheckBase();
         Path exe = Files.createFile(Files.createDirectory(tmp.resolve("temp")).resolve("nginx"));
+        exe.toFile().setExecutable(true);
         values.put("nginxExe", exe.toString());
         JsonResult result = controller.checkBase();
         assertFalse(result.isSuccess());

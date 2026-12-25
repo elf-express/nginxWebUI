@@ -36,6 +36,11 @@ public class RootController extends BaseController {
 			fileList = new File(id).listFiles();
 		}
 
+		// id 是檔案、不存在或沒有權限讀取時，listFiles() 回 null
+		if (fileList == null) {
+			return list;
+		}
+
 		for (File temp : fileList) {
 
 			TreeNode treeNode = new TreeNode();

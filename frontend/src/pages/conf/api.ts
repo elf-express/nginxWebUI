@@ -1,5 +1,5 @@
 import type { CmdType } from "./runCmd"
-import { get, post, postRaw, type JsonResult } from '../../shared/http'
+import { ApiError, get, post, postRaw, type JsonResult } from '../../shared/http'
 import type { PageResult } from '../../shared/list/pagination'
 import type { BakDetail, BakRow, CheckDetail, ConnResult, ConfJson, ConfExt, ConfPageData, ConfPaths, SaveCmdResult } from './types'
 
@@ -10,8 +10,12 @@ export function fetchPageData() {
   return get<ConfPageData>(CONF_BASE + '/pageData')
 }
 
-export function saveCmd({ nginxPath, nginxExe, nginxDir }: ConfPaths) {
-  return post<SaveCmdResult>(CONF_BASE + '/saveCmd', { nginxPath, nginxExe, nginxDir })
+export async function saveCmd({ nginxPath, nginxExe, nginxDir }: ConfPaths): Promise<SaveCmdResult> {
+  const res = await postRaw<JsonResult<SaveCmdResult>>(CONF_BASE + '/saveCmd', { nginxPath, nginxExe, nginxDir })
+  if (res.success) return res.obj ?? {}
+  // 部分失敗：合格的欄位已存，obj 留著合格的鍵，讓 pathSaver 以少鍵標出不合格的欄位
+  if (res.status !== '401' && res.obj && typeof res.obj === 'object' && !Array.isArray(res.obj)) return res.obj
+  throw new ApiError(res.msg ?? '')
 }
 
 export function loadOrg(nginxPath: string) {
