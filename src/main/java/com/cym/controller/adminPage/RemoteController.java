@@ -44,6 +44,7 @@ import com.cym.utils.MonitorSettingCheck;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.RemoteAddress;
 import com.cym.utils.RemoteCaptchaFetcher;
+import com.cym.utils.ServerPackValidator;
 import com.cym.utils.SystemTool;
 import com.cym.utils.UpstreamPackValidator;
 import com.cym.utils.UpstreamPackValidator.Rejection;
@@ -703,6 +704,8 @@ public class RemoteController extends BaseController {
 			JSONObject raw = JSONUtil.parseObj(json);
 			Rejection invalid = UpstreamPackValidator.checkRaw(raw);
 			if (invalid != null) return renderError(UpstreamPackValidator.message(m, invalid));
+			invalid = ServerPackValidator.checkRaw(raw);
+			if (invalid != null) return renderError(ServerPackValidator.message(m, invalid));
 			pack = JSONUtil.toBean(raw, AsycPack.class);
 		} catch (RuntimeException e) {
 			return renderError(m.get("commonStr.errorInfo"));
@@ -711,6 +714,8 @@ public class RemoteController extends BaseController {
 		if (invalid != null) return renderError(UpstreamPackValidator.message(m, invalid));
 		Rejection file = ImportFileGuard.check(homeConfig.home, pack);
 		if (file != null) return renderError(ImportFileGuard.message(m, file));
+		invalid = ServerPackValidator.checkBeans(homeConfig.home, pack);
+		if (invalid != null) return renderError(ServerPackValidator.message(m, invalid));
 		try {
 			confService.setAsycPack(pack);
 		} catch (AsycPackWriteException e) {

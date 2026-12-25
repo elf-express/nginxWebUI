@@ -28,6 +28,7 @@ import com.cym.utils.BaseController;
 import com.cym.utils.ImportFileGuard;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageArgs;
+import com.cym.utils.ServerPackValidator;
 import com.cym.utils.UpstreamPackValidator;
 import com.cym.utils.UpstreamPackValidator.Rejection;
 
@@ -115,6 +116,10 @@ public class ExportController extends BaseController {
 			if (invalid != null) {
 				return importError(jsonResponse, UpstreamPackValidator.message(m, invalid));
 			}
+			invalid = ServerPackValidator.checkRaw(raw);
+			if (invalid != null) {
+				return importError(jsonResponse, ServerPackValidator.message(m, invalid));
+			}
 			pack = JSONUtil.toBean(raw, AsycPack.class);
 		} catch (RuntimeException e) {
 			if (!jsonResponse) {
@@ -129,6 +134,10 @@ public class ExportController extends BaseController {
 		Rejection file = ImportFileGuard.check(homeConfig.home, pack);
 		if (file != null) {
 			return importError(jsonResponse, ImportFileGuard.message(m, file));
+		}
+		invalid = ServerPackValidator.checkBeans(homeConfig.home, pack);
+		if (invalid != null) {
+			return importError(jsonResponse, ServerPackValidator.message(m, invalid));
 		}
 		try {
 			confService.setAsycPack(pack);

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
@@ -21,8 +22,10 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
+import com.cym.model.Location;
 import com.cym.model.Password;
 import com.cym.model.Remote;
+import com.cym.model.Server;
 import com.cym.model.UpstreamServer;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
@@ -37,6 +40,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONUtil;
 
 class RemoteControllerAsycReportTest {
 	private final RemoteController controller = new RemoteController();
@@ -47,6 +51,8 @@ class RemoteControllerAsycReportTest {
 	private HttpServer online, failing;
 	private Remote a, b, c;
 	private int localWrites;
+	private AsycPack localPack;
+	private volatile String pushed;
 	private AsycPack source = new AsycPack();
 	private AsycPackWriteException localFailure;
 	private Runnable onReadSource = () -> {};
@@ -80,6 +86,7 @@ class RemoteControllerAsycReportTest {
 			@Override
 			public void setAsycPack(AsycPack pack) {
 				localWrites++;
+				localPack = pack;
 				if (localFailure != null) throw localFailure;
 			}
 		});
@@ -91,6 +98,7 @@ class RemoteControllerAsycReportTest {
 		online = server();
 		online.createContext("/adminPage/remote/setAsycPack", exchange -> {
 			pushes.incrementAndGet();
+			pushed = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 			reply(exchange, 200, "{\"success\":true}");
 		});
 		failing = server();
@@ -247,6 +255,41 @@ class RemoteControllerAsycReportTest {
 				.replace("{1}", "1").replace("{2}", "name");
 		assertEquals(messages.get("remoteStr.asycLocalFail").replace("{0}", expected), result.getMsg());
 		assertEquals(0, localWrites);
+	}
+
+	private void serverSource(String serverName, String value) {
+		Server server = new Server();
+		server.setId("1001");
+		server.setServerName(serverName);
+		server.setListen("80");
+		Location location = new Location();
+		location.setId("2001");
+		location.setServerId("1001");
+		location.setPath("/");
+		location.setValue(value);
+		source.setServerList(List.of(server));
+		source.setLocationList(List.of(location));
+	}
+
+	@Test
+	void localTargetRejectsInvalidServer() {
+		serverSource("a.test; error_log /tmp/x", "http://10.0.0.1:80");
+		JsonResult<?> result = controller.asyc("local", new String[] { "local" }, new String[] { "server" });
+		assertTrue(failed(result).isEmpty());
+		String expected = messages.get("exportStr.packServerInvalid").replace("{0}", "serverList")
+				.replace("{1}", "1").replace("{2}", "serverName");
+		assertEquals(messages.get("remoteStr.asycLocalFail").replace("{0}", expected), result.getMsg());
+		assertEquals(0, localWrites);
+	}
+
+	@Test
+	void onlyTheReceivingSideTidies() {
+		serverSource("a.test", "http://10.0.0.1:80;");
+		String json = JSONUtil.toJsonPrettyStr(source);
+		assertTrue(controller.asyc("local", new String[] { "local", a.getId() }, new String[] { "server" }).isSuccess());
+		String sent = List.of(pushed.split("&")).stream().filter(part -> part.startsWith("json=")).findFirst().orElseThrow();
+		assertEquals(json, URLDecoder.decode(sent.substring(5), StandardCharsets.UTF_8));
+		assertEquals("http://10.0.0.1:80", localPack.getLocationList().get(0).getValue());
 	}
 
 	private String localError() {
