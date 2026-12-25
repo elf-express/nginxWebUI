@@ -5,11 +5,12 @@
 // 讀伺服器實值用 API context（不經 page.route）。整份 serial，不並行。
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 test.describe.configure({ mode: 'serial' });
 
-const LIMITED = { name: 'e624-limited', pass: 'E624-fixture-2026' };
+const LIMITED = { name: 'e624-limited', pass: fixturePass('e624-limited') };
 const QPS = '/adminPage/dashboard/qps';
 let root, limitedId, messages;
 
@@ -761,7 +762,7 @@ test.describe('e624 vue node and wording', () => {
       stub.set('/adminPage/i18n', sendJson(stripped));
       ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
       const added = await (await apiPost(root, '/adminPage/remote/addOver', {
-        form: { protocol: 'http', name: 'stub-user', pass: 'stub-password', descr, code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '' },
+        form: { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr, code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '' },
       })).json();
       expect(added.success, JSON.stringify(added)).toBe(true);
       const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data;
