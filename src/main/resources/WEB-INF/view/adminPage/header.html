@@ -3,7 +3,7 @@
 		<#if brandLogoUrl??>
 			<!-- 使用者已上傳自訂 logo（管理員設置 → 品牌 Logo 上傳） -->
 			<div class="brand-logo" style="width:200px;height:40px;display:flex;align-items:center;">
-				<img id="brandLogoImg" src="${brandLogoUrl}" alt="Logo" style="max-width:200px;max-height:40px;object-fit:contain;">
+				<img id="brandLogoImg" src="${brandLogoUrl?html}" alt="Logo" style="max-width:200px;max-height:40px;object-fit:contain;">
 			</div>
 		<#else>
 			<!-- 預設文字 logo —— 由管理員上傳圖檔後此 div 被取代 -->
@@ -42,15 +42,15 @@
 		<!-- 帳戶區：2×2 上下兩排，避免「當前用戶 / 語系 / 教程 / 退出」擠成一橫排連在一起 -->
 		<li class="layui-nav-item" id="headerAccountItem" style="line-height:normal;padding:0 12px;">
 			<div style="display:grid;grid-template-columns:max-content max-content;column-gap:14px;row-gap:2px;align-content:center;justify-items:start;height:60px;font-size:12px;line-height:1.45;white-space:nowrap;text-align:left;">
-				<span style="color:#fff;align-self:center;">${commonStr.currentUser}: ${admin.name}</span>
+				<span style="color:#fff;align-self:center;">${commonStr.currentUser}: ${((admin.name)!'')?html}</span>
 				<button type="button" class="header-link-btn" onclick="showHelp()" style="color:#fff;align-self:center;text-align:left;">${commonStr.userTutorial}</button>
 				<button type="button" class="header-link-btn" onclick="changeLang()" style="display:inline-flex;align-items:center;gap:6px;color:#fff;align-self:center;" aria-label="${commonStr.changeLang}">
 					<#if lang?? && lang == "zh_TW">
-						<img src="${ctx}/img/tw.svg" alt="tw" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
+						<img src="${(ctx!'')?html}/img/tw.svg" alt="tw" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
 					<#elseif lang?? && lang == "en_US">
-						<img src="${ctx}/img/gb.svg" alt="en" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
+						<img src="${(ctx!'')?html}/img/gb.svg" alt="en" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
 					<#else>
-						<img src="${ctx}/img/cn.svg" alt="cn" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
+						<img src="${(ctx!'')?html}/img/cn.svg" alt="cn" aria-hidden="true" style="width:16px;height:auto;border:1px solid rgba(255,255,255,0.25);border-radius:2px;">
 					</#if>
 					<span>${langType}</span>
 				</button>
@@ -81,7 +81,7 @@ function loadLegacyNginxInfo() {
             var version = data.obj.version;
             var modules = data.obj.modules;
             if (version) {
-                var text = 'Nginx ' + version + ' (' + modules.length + ' ${nginxStr.moduleCount})';
+                var text = 'Nginx ' + version + ' (' + modules.length + ' ${nginxStr.moduleCount?js_string})';
                 document.getElementById('nginxVersionLink').textContent = text;
                 document.getElementById('nginxVersionItem').style.display = '';
                 window._nginxModules = modules;
@@ -95,17 +95,39 @@ window.addEventListener('load', function() {
 
 function showModuleList() {
     var modules = window._nginxModules || [];
-    var html = '<div style="padding:15px;">';
-    html += '<table class="layui-table" lay-size="sm"><thead><tr><th>#</th><th>${nginxStr.modules}</th></tr></thead><tbody>';
-    for (var i = 0; i < modules.length; i++) {
-        html += '<tr><td>' + (i+1) + '</td><td>' + modules[i] + '</td></tr>';
+    // 名稱一律用 textContent，照字面顯示
+    var wrapper = document.createElement('div');
+    wrapper.style.padding = '15px';
+    var table = document.createElement('table');
+    table.className = 'layui-table';
+    table.setAttribute('lay-size', 'sm');
+    var thead = document.createElement('thead');
+    var tbody = document.createElement('tbody');
+    function addRow(parent, tag, texts) {
+        var row = document.createElement('tr');
+        texts.forEach(function(text) {
+            var cell = document.createElement(tag);
+            cell.textContent = text;
+            row.appendChild(cell);
+        });
+        parent.appendChild(row);
     }
-    html += '</tbody></table></div>';
+    addRow(thead, 'th', ['#', '${nginxStr.modules?js_string}']);
+    modules.forEach(function(module, i) {
+        addRow(tbody, 'td', [i + 1, module]);
+    });
+    table.appendChild(thead);
+    table.appendChild(tbody);
+    wrapper.appendChild(table);
+    // layer 只能搬動已在頁面上的節點；關閉後移除
+    wrapper.style.display = 'none';
+    document.body.appendChild(wrapper);
     layer.open({
         type: 1,
-        title: '${nginxStr.moduleList}',
+        title: '${nginxStr.moduleList?js_string}',
         area: ['500px', '500px'],
-        content: html
+        content: $(wrapper),
+        end: function() { $(wrapper).remove(); }
     });
 }
 </script>

@@ -2,18 +2,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminShell from './AdminShell.vue'
-import { setMessages } from '../shared/i18n'
-import type { ShellBootData } from './types'
-import { loadLocalType } from './api'
+import ShellMenu from './ShellMenu.vue'
+import { setShellMessages } from './i18n'
+import type { ShellData } from './types'
+import { loadGeoipBadges, loadNginxInfo } from './api'
 import { loadAiStatus, requestFix } from './ai/api'
 import { FIX_EVENT } from './ai/bridge'
 import { resetAiFix } from './ai/store'
 
-vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadLocalType: vi.fn().mockResolvedValue('Local') }))
+vi.mock('./api', () => ({ loadNginxInfo: vi.fn().mockResolvedValue({ version: '1', modules: [] }), loadGeoipBadges: vi.fn().mockResolvedValue([]) }))
 vi.mock('./ai/api', () => ({ loadAiStatus: vi.fn().mockResolvedValue({ configured: false }), requestFix: vi.fn().mockResolvedValue({ status: 'passed' }), applyFixToSource: vi.fn() }))
-const data: ShellBootData = { ctx: '', projectName: 'Test', currentVersion: '1', lang: 'en_US', adminName: 'Admin', geoip: [], groups: [] }
+const entry = (key: string, path: string) => ({ key, labelKey: `menuStr.${key}`, path, icon: 'layui-icon-set', target: null, activePaths: [] })
+const data: ShellData = {
+  projectName: 'Test', currentVersion: '1', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages: {},
+  admin: { name: 'Admin', type: 0 }, node: { kind: 'local', label: 'Local' }, update: null, menu: { home: entry('monitor', '/adminPage/monitor'), groups: [] },
+}
+const menu: ShellData['menu'] = {
+  home: entry('monitor', '/adminPage/monitor'),
+  groups: [
+    { key: 'g', labelKey: 'menuStr.groupConfig', icon: 'layui-icon-set-fill', items: [entry('home', '/home')] },
+    { key: 'system', labelKey: 'menuStr.remoteTitle', icon: 'layui-icon-engine', items: [entry('remote', '/adminPage/remote')] },
+  ],
+}
 const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
-beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
 afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
 
 describe('admin shell', () => {
@@ -69,17 +81,14 @@ describe('admin shell', () => {
     wrapper.unmount()
   })
   it('keeps Tab and Shift+Tab inside both open drawers', async () => {
+    // Arrange
+    // Ruling: only one group is open at a time, so links in a collapsed group can no longer be the last focus target.
     width(360)
+    window.history.replaceState(null, '', '/home')
     document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
-    const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+    const withMenu: ShellData = { ...data, menu }
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
-    for (const label of ['Toggle menu', 'Toggle AI panel']) {
-      ;(wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement).click()
-      await new Promise(resolve => setTimeout(resolve, 100))
-      const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
-      const focusable = [...drawer.querySelectorAll<HTMLElement>('button, a[href], input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.tabIndex >= 0)
-      const first = focusable[0]!
-      const last = focusable[focusable.length - 1]!
+    const cycle = (drawer: HTMLElement, first: HTMLElement, last: HTMLElement) => {
       drawer.focus()
       drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
       expect(document.activeElement).toBe(last)
@@ -88,16 +97,43 @@ describe('admin shell', () => {
       expect(document.activeElement).toBe(last)
       last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
       expect(document.activeElement).toBe(first)
+    }
+    const close = async (drawer: HTMLElement) => {
       drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    wrapper.unmount()
+    try {
+      // Act
+      ;(wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement).click()
+      await new Promise(resolve => setTimeout(resolve, 100))
+
+      // Assert
+      const left = document.querySelector('.ant-drawer-open') as HTMLElement
+      const titles = [...left.querySelectorAll<HTMLElement>('.ant-menu-submenu-title')]
+      expect(titles.map(title => title.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+      const remote = left.querySelector<HTMLElement>('a[href="/adminPage/remote"]')!
+      const hiddenAncestors: HTMLElement[] = []
+      for (let el = remote.parentElement; el && el !== left; el = el.parentElement) if (getComputedStyle(el).display === 'none') hiddenAncestors.push(el)
+      expect(left.contains(remote)).toBe(true)
+      expect(hiddenAncestors.length).toBeGreaterThan(0)
+      cycle(left, left.querySelector<HTMLElement>('.ant-drawer-close')!, titles[1]!)
+      await close(left)
+      ;(wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement).click()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const right = document.querySelector('.ant-drawer-open') as HTMLElement
+      const focusable = [...right.querySelectorAll<HTMLElement>('button, a[href], input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.tabIndex >= 0)
+      cycle(right, focusable[0]!, focusable[focusable.length - 1]!)
+      await close(right)
+    } finally {
+      wrapper.unmount()
+      window.history.replaceState(null, '', '/')
+    }
   })
   it.each([['Toggle menu', 'Toggle AI panel', 'right'], ['Toggle AI panel', 'Toggle menu', 'left']] as const)(
     'replaces %s with %s without leaving a second modal active', async (firstLabel, secondLabel, side) => {
       width(360)
       document.body.innerHTML = '<button id="outside">Outside</button><div id="adminShellApp"></div>'
-      const withMenu: ShellBootData = { ...data, groups: [{ key: 'g', label: 'Group', items: [{ key: 'home', label: 'Home', href: '/home' }] }] }
+      const withMenu: ShellData = { ...data, menu }
       const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
       const first = wrapper.get(`[aria-label="${firstLabel}"]`).element as HTMLButtonElement
       const second = wrapper.get(`[aria-label="${secondLabel}"]`).element as HTMLButtonElement
@@ -175,17 +211,105 @@ describe('admin shell', () => {
     expect(document.activeElement).toBe(trigger)
     wrapper.unmount()
   })
-  it('provides a retry if local or remote status fails to load', async () => {
+  it('drawer nav is labelled by drawer title once', async () => {
+    width(360)
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: { ...data, menu } } })
+    try {
+      await wrapper.get('[aria-label="Toggle menu"]').trigger('click')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const navs = document.querySelectorAll('nav')
+      expect(navs).toHaveLength(1)
+      expect(navs[0]!.getAttribute('aria-label')).toBeNull()
+      expect(navs[0]!.getAttribute('aria-labelledby')).toBe('shell-nav-title')
+      const titles = document.querySelectorAll('#shell-nav-title')
+      expect(titles).toHaveLength(1)
+      expect(titles[0]!.textContent).toBe('Main navigation')
+      const drawer = document.querySelector('.ant-drawer-open')!
+      expect(drawer.contains(titles[0]!)).toBe(true)
+      expect(drawer.textContent!.split('Main navigation')).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it.each([[1440, 'true', 'false'], [360, 'false', 'true']] as const)('AI toggle state follows the panel at %d', async (viewport, before, after) => {
+    width(viewport)
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    try {
+      const toggle = wrapper.get('[aria-label="Toggle AI panel"]')
+      expect(toggle.attributes('aria-expanded')).toBe(before)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe(after)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it('passes menu and pathname to menu', () => {
     width(1440)
-    vi.mocked(loadLocalType).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce('Local')
-    const wrapper = mount(AdminShell, { props: { data } })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const retry = wrapper.get('[role="alert"] button')
-    await retry.trigger('click')
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(vi.mocked(loadLocalType)).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    wrapper.unmount()
+    window.history.replaceState(null, '', '/home?tab=1')
+    const wrapper = mount(AdminShell, { props: { data: { ...data, node: { kind: 'remote', label: 'n1' }, menu } } })
+    try {
+      expect(wrapper.getComponent(ShellMenu).props()).toMatchObject({ menu, pathname: '/home' })
+      expect(wrapper.get('nav a[aria-current="page"]').attributes('href')).toBe('/home')
+    } finally {
+      wrapper.unmount()
+    }
+    window.history.replaceState(null, '', '/')
+  })
+  it('drawer reopens on the current group', async () => {
+    // Arrange
+    width(360)
+    window.history.replaceState(null, '', '/home')
+    document.body.innerHTML = '<div id="adminShellApp"></div>'
+    const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: { ...data, menu } }, global: { stubs: { transition: false } } })
+    const toggle = wrapper.get('[aria-label="Toggle menu"]')
+    const expanded = () => [...document.querySelectorAll('.ant-drawer-open .ant-menu-submenu-title')].map(title => title.getAttribute('aria-expanded'))
+    const leftDrawer = () => wrapper.findAllComponents({ name: 'ADrawer' }).find(drawer => drawer.props('placement') === 'left')!
+    try {
+      await toggle.trigger('click')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      document.querySelectorAll<HTMLElement>('.ant-drawer-open .ant-menu-submenu-title')[1]!.click()
+      await flushPromises()
+      expect(expanded()).toEqual(['false', 'true'])
+      document.querySelector('.ant-drawer-open')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+      await new Promise(resolve => setTimeout(resolve, 400))
+      expect(leftDrawer().emitted('afterOpenChange')?.at(-1)).toEqual([false])
+      expect(wrapper.findComponent(ShellMenu).exists()).toBe(false)
+
+      // Act
+      await toggle.trigger('click')
+      await new Promise(resolve => setTimeout(resolve, 100))
+
+      // Assert
+      expect(expanded()).toEqual(['true', 'false'])
+    } finally {
+      wrapper.unmount()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+  it('no getLocalType request', async () => {
+    width(1440)
+    // ./api 用真的實作，請求才會走到 fetch
+    const actual = await vi.importActual<typeof import('./api')>('./api')
+    vi.mocked(loadNginxInfo).mockImplementationOnce(actual.loadNginxInfo)
+    vi.mocked(loadGeoipBadges).mockImplementationOnce(actual.loadGeoipBadges)
+    const fetcher = vi.fn(async (url: string) => ({
+      ok: true, status: 200, redirected: false, url,
+      json: async () => ({ success: true, obj: url.includes('nginxInfo') ? { version: '1.25.0', modules: [] } : [] }),
+    }))
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const wrapper = mount(AdminShell, { props: { data } })
+      await flushPromises()
+      const urls = fetcher.mock.calls.map(([url]) => url)
+      expect(urls.some((url) => url.includes('nginxInfo'))).toBe(true)
+      expect(urls.some((url) => url.includes('geoip/versions'))).toBe(true)
+      expect(urls.filter((url) => url.includes('getLocalType'))).toEqual([])
+      expect(wrapper.text()).toContain('Nginx 1.25.0')
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('expands a collapsed AI panel and starts a fix when the conf page asks', async () => {
     width(1440)
@@ -238,6 +362,34 @@ describe('admin shell', () => {
     await flushPromises()
     expect('__nwuAiFixReady' in window).toBe(false)
     wrapper.unmount()
+  })
+  it.each([true, false])('updates the ready flag when the AI status retry returns configured %s', async (configured) => {
+    width(1440)
+    vi.mocked(loadAiStatus).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    expect('__nwuAiFixReady' in window).toBe(false)
+    vi.mocked(loadAiStatus).mockResolvedValueOnce({ configured })
+    await wrapper.get('.shell-ai [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(loadAiStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.shell-ai [role="alert"]').exists()).toBe(false)
+    expect((window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady === true).toBe(configured)
+    wrapper.unmount()
+    expect('__nwuAiFixReady' in window).toBe(false)
+  })
+  it('keeps the ready flag cleared when the AI status retry finishes after unmount', async () => {
+    width(1440)
+    vi.mocked(loadAiStatus).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(AdminShell, { attachTo: document.body, props: { data } })
+    await flushPromises()
+    let finish!: (value: { configured: boolean }) => void
+    vi.mocked(loadAiStatus).mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await wrapper.get('.shell-ai [role="alert"] button').trigger('click')
+    wrapper.unmount()
+    finish({ configured: true })
+    await flushPromises()
+    expect('__nwuAiFixReady' in window).toBe(false)
   })
   it('provides the placeholder text in all supported languages', async () => {
     const fsModule = 'node:fs'

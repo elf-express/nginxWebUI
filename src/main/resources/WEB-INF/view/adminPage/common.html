@@ -12,11 +12,11 @@
 <meta name="force-rendering" content="webkit" />
 <meta http-equiv="X-UA-Compatible" content="IE=Edge,chrome=1" />
 
-<link rel="shortcut icon" href="${ctx}/img/favicon.ico" type="image/x-icon">
+<link rel="shortcut icon" href="${(ctx!'')?html}/img/favicon.ico" type="image/x-icon">
 
-<link href="${ctx}/lib/ztree/css/zTreeStyle/zTreeStyle.css" rel="stylesheet">
-<link href="${ctx}/lib/layui/css/layui.css" rel="stylesheet" />
-<link href="${ctx}/css/adminPage/base.css" rel="stylesheet" />
+<link href="${(ctx!'')?html}/lib/ztree/css/zTreeStyle/zTreeStyle.css" rel="stylesheet">
+<link href="${(ctx!'')?html}/lib/layui/css/layui.css" rel="stylesheet" />
+<link href="${(ctx!'')?html}/css/adminPage/base.css" rel="stylesheet" />
 
 <style>
 .header-link-btn { background:transparent; border:0; cursor:pointer; padding:0; font:inherit; color:inherit; }
@@ -40,13 +40,13 @@
 <script type="importmap">
 {
   "imports": {
-    "@tw199501/specsnap-core": "${ctx}/lib/specsnap/specsnap-core.js",
-    "@tw199501/specsnap-inspector-core": "${ctx}/lib/specsnap/specsnap-inspector-core.js",
-    "fflate": "${ctx}/lib/specsnap/fflate.js"
+    "@tw199501/specsnap-core": "${(ctx!'')?json_string}/lib/specsnap/specsnap-core.js",
+    "@tw199501/specsnap-inspector-core": "${(ctx!'')?json_string}/lib/specsnap/specsnap-inspector-core.js",
+    "fflate": "${(ctx!'')?json_string}/lib/specsnap/fflate.js"
   }
 }
 </script>
-<script type="module" src="${ctx}/js/specsnap-launcher.js"></script>
+<script type="module" src="${(ctx!'')?html}/js/specsnap-launcher.js"></script>
 
 <script>
 	//国际化

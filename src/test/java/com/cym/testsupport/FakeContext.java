@@ -18,6 +18,7 @@ public class FakeContext extends ContextEmpty {
 	private final Map<String, String> cookies = new HashMap<>();
 	private final Map<String, Cookie> setCookies = new HashMap<>();
 	private String method = "GET";
+	private String url;
 	private final StringBuilder output = new StringBuilder();
 	private String redirectUrl;
 	private int status = 200;
@@ -25,6 +26,7 @@ public class FakeContext extends ContextEmpty {
 
 	public FakeContext(String path) {
 		this.path = path;
+		this.url = "http://localhost:8080" + path;
 		headers.put("Host", "localhost:8080");
 	}
 
@@ -46,6 +48,12 @@ public class FakeContext extends ContextEmpty {
 	/** HTTP 方法，預設 GET */
 	public FakeContext method(String method) {
 		this.method = method;
+		return this;
+	}
+
+	/** 完整請求網址，預設 http://localhost:8080 加 path */
+	public FakeContext url(String url) {
+		this.url = url;
 		return this;
 	}
 
@@ -77,7 +85,7 @@ public class FakeContext extends ContextEmpty {
 
 	@Override
 	public String url() {
-		return "http://localhost:8080" + path;
+		return url;
 	}
 
 	@Override
