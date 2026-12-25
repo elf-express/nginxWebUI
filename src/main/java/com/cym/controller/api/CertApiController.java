@@ -84,11 +84,10 @@ public class CertApiController extends BaseController {
 	 */
 	@Mapping("getTxtValue")
 	public JsonResult getTxtValue(String certId) {
-		Cert cert = sqlHelper.findById(certId, Cert.class);
-		if (cert == null) {
-			renderError("证书不存在");
-		}
 		JsonResult jsonResult = certController.getTxtValue(certId);
+		if (!jsonResult.isSuccess()) {
+			return jsonResult;
+		}
 		return renderSuccess(jsonResult);
 	}
 
