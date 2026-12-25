@@ -642,17 +642,25 @@ class AppFilterSuperAdminWriteTest {
 			"/api/upstream/delete", "/api/upstream/insertOrUpdateServer", "/api/basic/insertOrUpdateBasic",
 			"/api/basic/delBasic", "/api/basic/insertOrUpdateStream", "/api/basic/delStream",
 			"/api/param/insertOrUpdate", "/api/param/del");
-	private static final List<String> CONFIG_NORMALIZED_PATHS = List.of("/adminpage/upstream/addover",
-			"/adminpage/upstream/saveblock", "/adminpage/upstream/del", "/adminpage/upstream/setmonitor",
-			"/adminpage/upstream/setorder", "/adminpage/upstream/editdescr", "/adminpage/upstream/upstreamstatus",
-			"/adminpage/upstream/upstreamover", "/adminpage/stream/addover", "/adminpage/stream/saveblock",
-			"/adminpage/stream/addtemplate", "/adminpage/stream/del", "/adminpage/stream/setorder",
-			"/adminpage/stream/addgiudeover", "/adminpage/basic/addover", "/adminpage/basic/setorder",
-			"/adminpage/basic/del", "/adminpage/basic/setmoduleenable", "/adminpage/template/addover",
-			"/adminpage/template/del", "/api/upstream/insertorupdate", "/api/upstream/delete",
-			"/api/upstream/insertorupdateserver", "/api/basic/insertorupdatebasic", "/api/basic/delbasic",
-			"/api/basic/insertorupdatestream", "/api/basic/delstream", "/api/param/insertorupdate",
-			"/api/param/del");
+	// 由上面兩份原大小寫清單推導，不另手寫第三份
+	private static final List<String> CONFIG_NORMALIZED_PATHS = java.util.stream.Stream
+			.concat(CONFIG_PAGE_WRITE_PATHS.stream(), CONFIG_API_WRITE_PATHS.stream())
+			.map(p -> p.toLowerCase(java.util.Locale.ROOT)).toList();
+
+	/** 逐字交替大小寫，做出混用形狀（/adminpage/... 變 /AdminPage/... 這類） */
+	private static String mixedCase(String path) {
+		StringBuilder out = new StringBuilder(path.length());
+		boolean upper = true;
+		for (char c : path.toCharArray()) {
+			if (Character.isLetter(c)) {
+				out.append(upper ? Character.toUpperCase(c) : Character.toLowerCase(c));
+				upper = !upper;
+			} else {
+				out.append(c);
+			}
+		}
+		return out.toString();
+	}
 
 	@Test
 	void configWritePathsListed() {
@@ -678,7 +686,7 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void configPathsMatchAfterNormalize() {
 		for (String path : CONFIG_NORMALIZED_PATHS) {
-			assertTrue(AppFilter.requiresSuperAdminWrite(path.toUpperCase(java.util.Locale.ROOT)), path);
+			assertTrue(AppFilter.requiresSuperAdminWrite(mixedCase(path)), path);
 			assertTrue(AppFilter.requiresSuperAdminWrite(path + "/"), path);
 		}
 		for (String path : List.of("/adminPage/upstream/addOverX", "/adminPage/template/delete",
@@ -747,7 +755,10 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void configRemoteBlocksLimitedBeforeForward() throws Throwable {
 		Admin restricted = storedAdmin("e647-limited-remote", 1);
+		Admin root = storedAdmin("e647-root-remote-key", 0);
 		try (TestNode node = new TestNode()) {
+			// 節點憑證設成超管：主控端仍要在轉發前擋下受限 session
+			node.remote.setCreditKey(creditService.make(root.getId()));
 			for (String path : List.of("/adminPage/upstream/addOver", "/adminPage/stream/saveBlock",
 					"/adminPage/basic/setModuleEnable", "/adminPage/template/del",
 					"/adminPage/upstream/upstreamOver", "/adminPage/upstream/upstreamStatus")) {
