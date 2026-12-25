@@ -43,11 +43,11 @@ class MonitorControllerLoadTest {
 
     static SystemProbe probe(double cpuFree, long total, long available) {
         return new SystemProbe() {
-            public double cpuFree() { return cpuFree; }
-            public int physicalCores() { return 2; }
-            public int logicalCores() { return 4; }
-            public long memTotal() { return total; }
-            public long memAvailable() { return available; }
+            @Override public double cpuFree() { return cpuFree; }
+            @Override public int physicalCores() { return 2; }
+            @Override public int logicalCores() { return 4; }
+            @Override public long memTotal() { return total; }
+            @Override public long memAvailable() { return available; }
         };
     }
 
@@ -62,11 +62,11 @@ class MonitorControllerLoadTest {
 
     @Test void loadReturnsErrorWhenProbeThrows() {
         ReflectUtil.setFieldValue(service, "probe", new SystemProbe() {
-            public double cpuFree() { return 1; }
-            public int physicalCores() { return 1; }
-            public int logicalCores() { return 1; }
-            public long memTotal() { throw new IllegalStateException("oshi"); }
-            public long memAvailable() { return 1; }
+            @Override public double cpuFree() { return 1; }
+            @Override public int physicalCores() { return 1; }
+            @Override public int logicalCores() { return 1; }
+            @Override public long memTotal() { throw new IllegalStateException("oshi"); }
+            @Override public long memAvailable() { return 1; }
         });
         JsonResult result = controller.load();
         assertFalse(result.isSuccess());

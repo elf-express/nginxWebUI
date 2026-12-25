@@ -61,9 +61,10 @@ public class MonitorI18nKeysTest {
 
 	private Properties load(String file) throws IOException {
 		Properties properties = new Properties();
-		try (InputStream in = getClass().getClassLoader().getResourceAsStream(file)) {
-			assertNotNull(in, file);
-			properties.load(new InputStreamReader(in, StandardCharsets.ISO_8859_1));
+		InputStream in = getClass().getClassLoader().getResourceAsStream(file);
+		assertNotNull(in, file);
+		try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.ISO_8859_1)) {
+			properties.load(reader);
 		}
 		return properties;
 	}
