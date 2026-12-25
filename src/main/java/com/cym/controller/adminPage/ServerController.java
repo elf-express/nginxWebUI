@@ -27,6 +27,7 @@ import com.cym.model.Upstream;
 import com.cym.model.Www;
 import com.cym.service.ConfService;
 import com.cym.service.ParamService;
+import com.cym.service.RemoteService;
 import com.cym.service.ServerCertFiles;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
@@ -44,6 +45,7 @@ import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.http.HtmlUtil;
 import cn.hutool.json.JSONUtil;
 
 @Controller
@@ -75,6 +77,7 @@ public class ServerController extends BaseController {
 		}
 		setPage(page);
 		page = serverService.search(page, keywords);
+		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
 
 		List<ServerExt> exts = new ArrayList<ServerExt>();
 		for (Server server : (List<Server>) page.getRecords()) {
@@ -92,7 +95,7 @@ public class ServerController extends BaseController {
 			serverExt.setOverflow(false);
 
 			if (server.getProxyType() == 0) {
-				serverExt.setLocationStr(buildLocationStr(server.getId()));
+				serverExt.setLocationStr(buildLocationStr(server.getId(), superAdmin));
 				if (sqlHelper.findCountByQuery(new ConditionAndWrapper().eq("enable", 1).eq("serverId", server.getId()), Location.class) > 5) { 
 					serverExt.setOverflow(true);
 				}
@@ -125,6 +128,7 @@ public class ServerController extends BaseController {
 
 		modelAndView.put("passwordList", sqlHelper.findAll(Password.class));
 
+		modelAndView.put("superAdmin", superAdmin);
 		modelAndView.put("keywords", keywords);
 		modelAndView.view("/adminPage/server/index.html");
 		return modelAndView;
@@ -153,6 +157,7 @@ public class ServerController extends BaseController {
 		data.put("certList", certs);
 		data.put("passwordList", sqlHelper.findAll(Password.class).stream()
 				.map(password -> option(password.getId(), "name", password.getName())).toList());
+		data.put("superAdmin", RemoteService.isSuperAdmin(getAdmin()));
 		return renderSuccess(data);
 	}
 
@@ -223,49 +228,56 @@ public class ServerController extends BaseController {
 		return rows;
 	}
 
-	private String buildLocationStr(String id) {
+	private String buildLocationStr(String id, boolean superAdmin) {
 		List<String> str = new ArrayList<String>();
 		List<Location> locations = serverService.getLocationByServerId(id);
 
 		for (Location location : locations) {
 			if (location.getEnable() == 1) {
 
-				String descr = m.get("commonStr.descr");
-				if (StrUtil.isNotEmpty(location.getDescr())) {
-					descr = location.getDescr();
-				}
+				String descr = locationDescrHtml(location, superAdmin);
 
 				if (location.getType() == 0) {
 					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>" + descr + "</button>"//
+							+ descr//
 							+ "<br>"//
 							+ "<span class='value'>" + location.getValue() + "</span>");
 				} else if (location.getType() == 1) {
 					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>" + descr + "</button>"//
+							+ descr//
 							+ "<br>"//
 							+ "<span class='value'>" + location.getRootPath() + "</span>");
 				} else if (location.getType() == 2) {
 					Upstream upstream = sqlHelper.findById(location.getUpstreamId(), Upstream.class);
 					if (upstream != null) {
 						str.add("<span class='path'>" + location.getPath() + "</span>"//
-								+ "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>" + descr + "</button>"//
+								+ descr//
 								+ "<br>"//
 								+ "<span class='value'>http://" + upstream.getName() + (location.getUpstreamPath() != null ? location.getUpstreamPath() : "") + "</span>");
 					}
 				} else if (location.getType() == 4) {
 					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>" + descr + "</button>"//
+							+ descr//
 							+ "<br>"//
 							+ "<span class='value'>" + location.getReturnUrl() + "</span>");
 				} else if (location.getType() == 3) {
 					str.add("<span class='path'>" + location.getPath() + "</span>" //
-							+ "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>" + descr + "</button>");
+							+ descr);
 				}
 			}
 
 		}
 		return StrUtil.join("<br>", str);
+	}
+
+	/** E-746：超管輸出可編輯的描述按鈕；受限帳號只看得到描述文字，沒有描述就不輸出 */
+	private String locationDescrHtml(Location location, boolean superAdmin) {
+		boolean hasDescr = StrUtil.isNotEmpty(location.getDescr());
+		if (superAdmin) {
+			return "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>"
+					+ (hasDescr ? location.getDescr() : m.get("commonStr.descr")) + "</button>";
+		}
+		return hasDescr ? "<span class='descr'>" + HtmlUtil.escape(location.getDescr()) + "</span>" : "";
 	}
 
 	@Mapping("addOver")
@@ -361,6 +373,9 @@ public class ServerController extends BaseController {
 
 	@Mapping("setEnable")
 	public JsonResult setEnable(Server server) {
+		if (sqlHelper.findById(server.getId(), Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		// E-530：只更新 enable；請求夾帶的其他欄位（proxyType、proxyUpstreamId…）一律忽略，避免繞過 addOver 的檢查
 		Server update = new Server();
 		update.setId(server.getId());
@@ -372,6 +387,9 @@ public class ServerController extends BaseController {
 	@Mapping("detail")
 	public JsonResult detail(String id) {
 		Server server = sqlHelper.findById(id, Server.class);
+		if (server == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 
 		ServerExt serverExt = new ServerExt();
 		serverExt.setServer(server);
@@ -500,6 +518,9 @@ public class ServerController extends BaseController {
 		if (!ServerInputValidator.isValidServerDescr(normalized)) {
 			return renderError(m.get("serverStr.invalidField") + " descr");
 		}
+		if (sqlHelper.findById(id, Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		Server server = new Server();
 		server.setId(id);
 		server.setDescr(normalized);
@@ -510,6 +531,12 @@ public class ServerController extends BaseController {
 
 	@Mapping("setOrder")
 	public JsonResult setOrder(String id, Integer count) {
+		if (count == null) {
+			return renderError("count" + m.get("apiStr.notFill"));
+		}
+		if (sqlHelper.findById(id, Server.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		serverService.setSeq(id, count);
 		return renderSuccess();
 	}
@@ -517,12 +544,18 @@ public class ServerController extends BaseController {
 	@Mapping("getDescr")
 	public JsonResult getDescr(String id) {
 		Server server = sqlHelper.findById(id, Server.class);
+		if (server == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		return renderSuccess(server.getDescr());
 	}
 
 	@Mapping("getLocationDescr")
 	public JsonResult getLocationDescr(String id) {
 		Location location = sqlHelper.findById(id, Location.class);
+		if (location == null) {
+			return renderError(m.get("serverStr.notExist"));
+		}
 		return renderSuccess(location.getDescr());
 	}
 
@@ -531,6 +564,9 @@ public class ServerController extends BaseController {
 		String normalized = UpstreamInputValidator.normalizeDescr(descr);
 		if (!ServerInputValidator.isValidServerDescr(normalized)) {
 			return renderError(m.get("serverStr.invalidField") + " descr");
+		}
+		if (sqlHelper.findById(id, Location.class) == null) {
+			return renderError(m.get("serverStr.notExist"));
 		}
 		Location location = new Location();
 		location.setId(id);
