@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
 
@@ -31,6 +32,7 @@ import com.cym.model.Template;
 import com.cym.service.AsnBlockService;
 import com.cym.service.BasicService;
 import com.cym.service.ConfService;
+import com.cym.service.CreditService;
 import com.cym.service.CrowdSecNginxConf;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
@@ -39,9 +41,11 @@ import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.TemplateService;
+import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ConfSupportFiles;
 import com.cym.utils.EncodePassUtils;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxPathGuard;
@@ -79,6 +83,8 @@ public class InitConfig {
 	@Inject
 	ConfService confService;
 	@Inject
+	CreditService creditService;
+	@Inject
 	TemplateService templateService;
 	@Inject
 	NginxService nginxService;
@@ -90,6 +96,8 @@ public class InitConfig {
 	NginxDocService nginxDocService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
+	@Inject
+	UploadTicketService uploadTicketService;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
@@ -105,21 +113,31 @@ public class InitConfig {
 	@Inject("${init.api}")
 	Boolean initApi;
 
+	/** E-634：設定一次路徑規則的目錄限制，要早於任何會用到規則的遷移、conf.zip 釋出與 restartNginx。 */
+	void configurePathGuard() {
+		NginxPathGuard.configure(Path.of(homeConfig.home, "temp"),
+				List.of(FileUtil.getTmpDir().toPath(), uploadTicketService.tmpRoot().toPath(), Path.of(homeConfig.home, "cert")));
+	}
+
+	/** 已存的路徑設定過不了規則時記一行（只印鍵名），不改值；之後各處也不會使用它 */
+	void warnUnusablePaths() {
+		String[] keys = { "nginxPath", "nginxExe", "nginxDir" };
+		Kind[] kinds = { Kind.CONF, Kind.EXE, Kind.DIR };
+		for (int i = 0; i < keys.length; i++) {
+			String value = settingService.get(keys[i]);
+			if (StrUtil.isNotEmpty(value) && NginxPathGuard.check(kinds[i], value).isEmpty()) {
+				logger.warn("{} does not pass the nginx path rules, it will not be used", keys[i]);
+			}
+		}
+	}
+
 	@Init
 	public void start() throws Throwable {
+		configurePathGuard();
 
 		// 找回密码
 		if (findPass) {
-			List<Admin> admins = sqlHelper.findAll(Admin.class);
-			for (Admin admin : admins) {
-				String randomPass = RandomUtil.randomString(8);
-				
-				admin.setAuth(false); // 关闭二次验证
-				admin.setPass(EncodePassUtils.encode(randomPass));
-				sqlHelper.updateById(admin);
-				
-				System.out.println(m.get("adminStr.name") + ":" + admin.getName() + " " + m.get("adminStr.pass") + ":" + randomPass);
-			}
+			resetAllPasswords();
 			System.exit(1);
 		}
 
@@ -254,6 +272,7 @@ public class InitConfig {
 		}
 
 		clearRemotePasswords();
+		fillCreditExpiry();
 
 		if (SsoReconfirmMigration.run(settingService)) {
 			logger.info("Migration: SSO settings need re-confirmation");
@@ -373,11 +392,8 @@ public class InitConfig {
 		}
 
 		// 释放基础nginx配置文件
-		if (!FileUtil.exist(homeConfig.home + "fastcgi.conf")) {
-			ClassPathResource resource = new ClassPathResource("conf.zip");
-			InputStream inputStream = resource.getStream();
-			ZipUtil.unzip(inputStream, new File(homeConfig.home), CharsetUtil.defaultCharset());
-		}
+		// E-634：8 个周边文件只补缺，不覆写使用者改过的
+		ConfSupportFiles.writeMissing(new File(homeConfig.home));
 		if (!FileUtil.exist(homeConfig.home + "nginx.conf")) {
 			ClassPathResource resource = new ClassPathResource("nginx.conf");
 			InputStream inputStream = resource.getStream();
@@ -392,6 +408,7 @@ public class InitConfig {
 			// 设置nginx.conf路径
 			settingService.set("nginxPath", nginxPath);
 		}
+		warnUnusablePaths();
 
 		// 释放acme全新包
 		String acmeShDir = homeConfig.home + ".acme.sh" + File.separator;
@@ -499,6 +516,21 @@ public class InitConfig {
 		showLogo();
 	}
 
+	/** 找回密碼：重設全部帳號的密碼並印出來，同時作廢全部 creditKey */
+	void resetAllPasswords() {
+		List<Admin> admins = sqlHelper.findAll(Admin.class);
+		for (Admin admin : admins) {
+			String randomPass = RandomUtil.randomString(8);
+			
+			admin.setAuth(false); // 关闭二次验证
+			admin.setPass(EncodePassUtils.encode(randomPass));
+			sqlHelper.updateById(admin);
+			
+			System.out.println(m.get("adminStr.name") + ":" + admin.getName() + " " + m.get("adminStr.pass") + ":" + randomPass);
+		}
+		creditService.revokeAll();
+	}
+
 	void clearRemotePasswords() {
 		String flag = "remotePassCleared20261216";
 		if ("1".equals(settingService.get(flag))) {
@@ -508,6 +540,11 @@ public class InitConfig {
 		// 一次清空所有列（含 NULL），只寫 pass，保留原本的 update_time。
 		sqlHelper.updateMulti(null, new Update().set("pass", ""), Remote.class);
 		settingService.set(flag, "1");
+	}
+
+	/** 每次啟動都跑：只補還沒有到期時間的 creditKey */
+	void fillCreditExpiry() {
+		creditService.fillMissingExpiry(System.currentTimeMillis());
 	}
 
 	Function<String, String> shellExec = cmd -> RuntimeUtil.execForStr("/bin/sh", "-c", cmd);

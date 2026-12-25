@@ -137,11 +137,19 @@ test('legacy start and stop dialogs remember last choice', async () => {
 
 test('addNginxGiudeOver rejects shell characters', async () => {
   const before = await readPaths();
-  const response = await post(limited, 'monitor/addNginxGiudeOver', {
+  // E-739：addNginxGiudeOver 限超管，改由 root 送
+  const response = await post(root, 'monitor/addNginxGiudeOver', {
     nginxDir: '', nginxExe: 'nginx$(id)',
   });
   expect(response.success).toBe(false);
   expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
+  expect(await readPaths()).toEqual(before);
+});
+
+test('limited addNginxGiudeOver is not permitted', async () => {
+  const before = await readPaths();
+  const response = await post(limited, 'monitor/addNginxGiudeOver', { nginxDir: '', nginxExe: 'nginx' });
+  expect(response).toMatchObject({ success: false, status: '401', msg: messages['loginStr.notPermission'] });
   expect(await readPaths()).toEqual(before);
 });
 
@@ -152,6 +160,9 @@ test('path settings and execution reject mismatched file types', async () => {
   const conf = path.join(E577, 'nginx.conf');
   for (const [field, value] of [['nginxPath', E577], ['nginxExe', suffixOnly], ['nginxDir', conf]]) {
     const saved = await post(root, 'conf/saveCmd', { [field]: value });
+    expect(saved.success).toBe(false);
+    expect(saved.msg).toBe(messages['confStr.nginxPathInvalid']);
+    expect(Object.hasOwn(saved.obj, field)).toBe(false);
     expect(saved.obj[field] ?? null).toBeNull();
     expect(await readPaths()).toEqual(before);
   }
@@ -208,7 +219,8 @@ test('legacy select config waits for saveCmd', async () => {
         expect(events).toEqual(['saved', 'load', 'saved']);
       }
     }
-    expect(await page.evaluate(() => window.e577Errors)).toEqual([]);
+    // 選不存在的 none.conf：存檔回 success:false，舊頁要 layer.msg(data.msg)（E-634）
+    expect(await page.evaluate(() => window.e577Errors)).toEqual([messages['confStr.nginxPathInvalid']]);
   } finally {
     await post(root, 'conf/saveCmd', { nginxPath: path.join(E577, 'nginx.conf') });
     await page.close();

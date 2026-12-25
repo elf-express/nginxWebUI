@@ -31,6 +31,15 @@ it('invalid shows nginxPathInvalid under field', () => {
   expect(w.get('[id="' + input.attributes('aria-describedby') + '"]').text()).toBe('confStr.nginxPathInvalid')
   expect(w.get('#conf-nginxDir').attributes('aria-describedby')).toBeUndefined()
 })
+it('each invalid field shows its own message', () => {
+  const w = fields(['nginxExe', 'nginxPath'])
+  for (const key of ['nginxExe', 'nginxPath'] as const) {
+    const input = w.get('#conf-' + key)
+    expect(w.get('[id="' + input.attributes('aria-describedby') + '"]').text()).toBe('confStr.nginxPathInvalid')
+  }
+  expect(w.get('#conf-nginxDir').attributes('aria-describedby')).toBeUndefined()
+  expect(w.find('#conf-error-nginxDir').exists()).toBe(false)
+})
 it('typing emits input', async () => {
   const w = fields()
   await w.get('#conf-nginxExe').setValue('exe')

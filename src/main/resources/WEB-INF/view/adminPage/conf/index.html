@@ -72,7 +72,7 @@ input[type='radio']{
 								<label class="layui-form-label" style="width: 100px;">${confStr.nginxExe}<span class="red">*</span></label>
 							</div>
 							<div class="layui-input-inline">
-								<input type="text" id="nginxExe" name="nginxExe" class="layui-input layui-input-sm" style="width: 210px;" value="${(nginxExe!'')?html}" oninput="saveCmd()">
+								<input type="text" id="nginxExe" name="nginxExe" class="layui-input layui-input-sm" style="width: 210px;" value="${(nginxExe!'')?html}" onchange="saveCmd()">
 							</div>
 							<div class="layui-input-inline">
 								<i class="layui-icon layui-icon-export" onclick="selectRootCustom('nginxExe')"></i>
@@ -82,7 +82,7 @@ input[type='radio']{
 								<label class="layui-form-label" style="width: 100px;">${confStr.nginxDir}</label>
 							</div>
 							<div class="layui-input-inline">
-								<input type="text" id="nginxDir" name="nginxDir" class="layui-input layui-input-sm" style="width: 210px;" value="${(nginxDir!'')?html}" oninput="saveCmd()">
+								<input type="text" id="nginxDir" name="nginxDir" class="layui-input layui-input-sm" style="width: 210px;" value="${(nginxDir!'')?html}" onchange="saveCmd()">
 							</div>
 							<div class="layui-input-inline">
 								<i class="layui-icon layui-icon-export" onclick="selectRootCustom('nginxDir')"></i>
@@ -162,7 +162,7 @@ input[type='radio']{
 									<label class="layui-form-label" style="width: 110px;text-align: left;"><span class="red">*</span>${confStr.target}：</label>
 								</div>
 								<div class="layui-input-inline">
-									<input type="text" id="nginxPath" class="layui-input layui-input-sm" name="nginxPath" style="width: 250px;" value="${(nginxPath!'')?html}" oninput="saveCmd()">
+									<input type="text" id="nginxPath" class="layui-input layui-input-sm" name="nginxPath" style="width: 250px;" value="${(nginxPath!'')?html}" onchange="saveCmd()">
 								</div>
 								<div class="layui-input-inline">
 									<i class="layui-icon layui-icon-export" onclick="selectRootCustom('nginxPath')"></i>

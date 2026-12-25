@@ -34,6 +34,7 @@ class AiFixServiceRecheckTest {
 	final List<String> directories = new ArrayList<>();
 
 	@BeforeEach void setUp() {
+		com.cym.utils.NginxPathGuard.configure(null, java.util.List.of());
 		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
 		service.settingService = settings;
 		service.aiSettingService = new AiSettingService();
@@ -93,8 +94,12 @@ class AiFixServiceRecheckTest {
 		assertEquals(List.of(""), directories);
 	}
 
+	@org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
+
 	@Test void forwardsNormalizedPaths() throws Exception {
-		String exe = Files.createFile(tmp.resolve("nginx")).toString().replace('\\', '/');
+		Path exePath = Files.createFile(tmp.resolve("nginx"));
+		exePath.toFile().setExecutable(true);
+		String exe = exePath.toString().replace('\\', '/');
 		String dir = tmp.toString().replace('\\', '/');
 		settings.set("nginxExe", exe.replace('/', '\\'));
 		settings.set("nginxDir", dir.replace('/', '\\'));

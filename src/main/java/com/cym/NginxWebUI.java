@@ -7,11 +7,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.noear.solon.Solon;
+import org.noear.solon.SolonApp;
 import org.noear.solon.annotation.SolonMain;
 import org.noear.solon.scheduling.annotation.EnableScheduling;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.SerializedSessionStateFactory;
 import com.cym.utils.JarUtil;
 import com.cym.utils.SystemTool;
 
@@ -52,7 +54,12 @@ public class NginxWebUI {
 			logger.error(e.getMessage(), e);
 		}
 
-		Solon.start(NginxWebUI.class, args);
+		Solon.start(NginxWebUI.class, args, NginxWebUI::configure);
+	}
+
+	/** 外掛啟動前的初始化；測試也呼叫這裡，確認註冊有效 */
+	public static void configure(SolonApp app) {
+		app.chains().setSessionStateFactory(new SerializedSessionStateFactory());
 	}
 
 	public static void killSelf(String[] args) {

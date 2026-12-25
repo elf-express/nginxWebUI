@@ -211,7 +211,7 @@ public class ServerApiController extends BaseController {
 	 */
 	@Mapping("deleteLocation")
 	public JsonResult<?> deleteLocation(String id) {
-		sqlHelper.deleteById(id, Location.class);
+		serverService.deleteLocationById(id);
 
 		return renderSuccess();
 	}

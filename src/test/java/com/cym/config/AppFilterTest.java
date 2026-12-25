@@ -92,6 +92,7 @@ class AppFilterTest {
 	private Admin apiAdmin(String token, long tokenTimeout, boolean api) {
 		Admin admin = new Admin();
 		admin.setName("api-" + token);
+		admin.setType(0);
 		admin.setApi(api);
 		admin.setToken(token);
 		admin.setTokenTimeout(tokenTimeout);
@@ -184,7 +185,7 @@ class AppFilterTest {
 
 	@Test
 	void adminPageWithKnownCreditKeyReachesHandler() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).param("creditKey", key);
 
 		assertEquals(1, run(ctx));
@@ -235,9 +236,13 @@ class AppFilterTest {
 		remote.setPort(1);
 		remote.setCreditKey("k");
 		for (String action : List.of("qpsRetry", "qpsDisable")) {
+			// E-739：qpsRetry／qpsDisable 限超管，session 補一個超管，照舊驗不轉發
+			Admin root = new Admin();
+			root.setName("root");
+			root.setType(0);
 			FakeContext ctx = new FakeContext("/adminPage/dashboard/" + action).method("POST").session("isLogin", true)
-					.session("csrfToken", "tok-1").header("X-CSRF-Token", "tok-1").session("localType", "remote")
-					.session("remote", remote);
+					.session("admin", root).session("csrfToken", "tok-1").header("X-CSRF-Token", "tok-1")
+					.session("localType", "remote").session("remote", remote);
 
 			assertEquals(1, run(ctx), action);
 			assertNull(ctx.redirectUrl(), action);
@@ -412,7 +417,7 @@ class AppFilterTest {
 
 	@Test
 	void postWithCreditKeySkipsToken() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext("/adminPage/bak/delAll").method("POST").param("creditKey", key);
 		assertEquals(1, run(ctx));
 	}
@@ -481,7 +486,9 @@ class AppFilterTest {
 
 	private AdminController adminController() {
 		SettingService settingService = filter.settingService;
+		ReflectUtil.setFieldValue(filter.adminService, "creditService", creditService);
 		AdminController controller = new AdminController();
+		ReflectUtil.setFieldValue(controller, "creditService", creditService);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "adminService", filter.adminService);
 		ReflectUtil.setFieldValue(controller, "m", m);
@@ -652,7 +659,7 @@ class AppFilterTest {
 
 	@Test
 	void showAdminParamUsedWithValidCreditKey() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true");
 
 		run(ctx);
@@ -735,7 +742,7 @@ class AppFilterTest {
 
 	@Test
 	void ctxParamAcceptedWithValidCreditKey() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		assertCtx("//master.test:8080",
 				new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode("//master.test:8080")));
 		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode(BAD_CTX)));
@@ -765,7 +772,7 @@ class AppFilterTest {
 		assertCtx("//real.test:8443",
 				loginPage().header("Host", "a b").header("X-Forwarded-Port", "8443").url("http://real.test/adminPage/login"));
 		assertCtx(LOCAL_CTX, loginPage().header("Host", null));
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", "%%%"));
 	}
 
@@ -994,6 +1001,38 @@ class AppFilterTest {
 		assertForwarded(viewingRemote("/adminPage/i18n", 0).method("POST").header("X-Local-Page", "remote"));
 		for (String value : List.of("Remote", "1")) {
 			assertForwarded(viewingRemote("/adminPage/i18n", 0).header("X-Local-Page", value));
+		}
+	}
+
+	// ───────────── E-739：監控首頁的字典取自主控端，pageData 照常轉發 ─────────────
+
+	@Test
+	void monitorPageDictionaryStaysLocalForSuperAdmin() throws Throwable {
+		assertLocalMonitorDictionary(0);
+	}
+
+	@Test
+	void monitorPageDictionaryStaysLocalForRestrictedAdmin() throws Throwable {
+		assertLocalMonitorDictionary(1);
+	}
+
+	private void assertLocalMonitorDictionary(int type) throws Throwable {
+		FakeContext ctx = viewingRemote("/adminPage/i18n", type).header("X-Local-Page", "monitor");
+		assertEquals(1, run(ctx));
+		assertNull(ctx.redirectUrl());
+	}
+
+	@Test
+	void monitorHeaderOnlyAffectsDictionaryGet() throws Throwable {
+		assertForwarded(viewingRemote("/adminPage/basic", 0).header("X-Local-Page", "monitor"));
+		assertForwarded(viewingRemote("/adminPage/i18n", 0).method("POST").header("X-Local-Page", "monitor"));
+		assertForwarded(viewingRemote("/adminPage/i18n", 0).header("X-Local-Page", "Monitor"));
+	}
+
+	@Test
+	void monitorPageDataIsForwarded() throws Throwable {
+		for (int type : new int[] { 0, 1 }) {
+			assertForwarded(viewingRemote("/adminPage/monitor/pageData", type));
 		}
 	}
 

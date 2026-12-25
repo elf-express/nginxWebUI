@@ -776,7 +776,7 @@ test('blank node label falls back', async ({ page }) => {
 test('menu groups follow v4 order', async ({ page, browser }) => {
   const errors = await loginWide(page);
   try {
-    await openShell(page, '/adminPage/monitor');
+    await openShell(page, '/adminPage/monitor?legacy=1');
     const first = navLinks(page).first();
     await expect(first).toHaveAttribute('href', '/adminPage/monitor');
     await expect(first).toHaveAttribute('aria-current', 'page');
@@ -789,7 +789,7 @@ test('menu groups follow v4 order', async ({ page, browser }) => {
     for (const lang of ['zh', 'zh_TW', 'en_US']) {
       await setLang(page, lang);
       const m = await dictionary(page);
-      await openShell(page, '/adminPage/monitor');
+      await openShell(page, '/adminPage/monitor?legacy=1');
       const labels = groupTitles(page).locator('.shell-group-label');
       await expect(labels, lang).toHaveText([...V4_TITLES[lang], m['menuStr.remoteTitle']]);
       const overflow = await labels.evaluateAll((spans) => spans.filter((span) => span.scrollWidth > span.clientWidth).map((span) => span.textContent));
@@ -803,7 +803,7 @@ test('menu groups follow v4 order', async ({ page, browser }) => {
   try {
     const limited = await context.newPage();
     await limited.setViewportSize({ width: 1440, height: 900 });
-    await openShell(limited, '/adminPage/monitor');
+    await openShell(limited, '/adminPage/monitor?legacy=1');
     const expected = V4_GROUPS.map(([key, keys]) => (key === 'system' ? ['remote', 'doc'] : keys).map(pathOf));
     expect(await groupHrefs(limited)).toEqual(expected);
   } finally {
@@ -814,7 +814,7 @@ test('menu groups follow v4 order', async ({ page, browser }) => {
 
 test('one group open at a time', async ({ page }) => {
   const errors = await loginWide(page);
-  for (const [url, index] of [['/adminPage/operateLog', 2], ['/adminPage/cert', 1], ['/adminPage/monitor', 0]]) {
+  for (const [url, index] of [['/adminPage/operateLog', 2], ['/adminPage/cert', 1], ['/adminPage/monitor?legacy=1', 0]]) {
     await openShell(page, url);
     await expect(openTitles(page), url).toHaveCount(1);
     await expect(groupTitles(page).nth(index), url).toHaveAttribute('aria-expanded', 'true');
@@ -970,7 +970,7 @@ test('offline node fails geoip alone on local pages', async ({ page }) => {
       await expect(page, name).toHaveURL(url);
     }
 
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await expect(page).toHaveURL(noServer);
     expect(errors).toEqual([]);
   } finally {
@@ -1332,7 +1332,7 @@ test('dashboard charts fit after the shell activates late', async ({ page }) => 
   await page.route('**/js/spa/adminShell.js*', async (route) => { await gate; await route.continue(); });
   const bodyWidth = () => page.locator('.layui-body').evaluate((el) => el.clientWidth);
   try {
-    await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
+    await page.goto('/adminPage/monitor?legacy=1', { waitUntil: 'domcontentloaded' });
     for (const id of ['trend-traffic', 'trend-waf']) await expect(page.getByTestId(id).locator('canvas').first()).toBeVisible();
     await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(0);
     const before = await bodyWidth();

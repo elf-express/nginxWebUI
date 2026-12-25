@@ -27,6 +27,12 @@ class AdminCsrfGuardTest {
 	private static final String TOKEN = "session-token";
 
 	@Test
+	void getToMonitorPageDataIsAllowed() {
+		// E-739：監控首頁的讀取端點；load、network 仍是 POST
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/monitor/pageData", false, TOKEN, null));
+	}
+
+	@Test
 	void getToConfPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/conf/pageData", false, TOKEN, null));
 	}
