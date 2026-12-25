@@ -1,6 +1,7 @@
 package com.cym.controller.adminPage;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -27,6 +28,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -138,6 +141,9 @@ public class CertController extends BaseController {
 		}
 
 		Integer type = cert.getType() == null && previous != null ? previous.getType() : cert.getType();
+		if (previous != null && !Integer.valueOf(1).equals(type)) {
+			keepBlankPaths(cert);
+		}
 		if (requireDnsProvider && (type == null || type == 0)) {
 			String dnsType = cert.getDnsType() == null && previous != null ? previous.getDnsType() : cert.getDnsType();
 			if (StrUtil.isEmpty(dnsType)) return renderError(m.get("certStr.error3"));
@@ -231,6 +237,12 @@ public class CertController extends BaseController {
 				ReflectUtil.setFieldValue(cert, field, null);
 			}
 		}
+	}
+
+	/** 編輯不是手動上傳的憑證時，把空白的 pem、key 設回 null，讓 insertOrUpdate 保留已存的路徑（兩欄各自判斷，非空白照原值，不 trim）。 */
+	private static void keepBlankPaths(Cert cert) {
+		if (StrUtil.isBlank(cert.getPem())) cert.setPem(null);
+		if (StrUtil.isBlank(cert.getKey())) cert.setKey(null);
 	}
 
 	/** 複製時把呼叫端留空的金鑰欄位從來源憑證帶入，金鑰不經過瀏覽器。 */
@@ -736,24 +748,23 @@ public class CertController extends BaseController {
 			return downloadNotFound();
 		}
 
-		// 每次用自己的暫存目錄，同時下載才不會互相覆蓋；內容讀進記憶體後就刪掉。
-		Path parent = Files.createDirectories(Path.of(homeConfig.home, "temp"));
-		Path dir = Files.createTempDirectory(parent, "cert-");
-		Path zip = parent.resolve(dir.getFileName() + ".zip");
+		// 在記憶體裡打包：不建暫存檔或目錄、不碰 <home>/temp，同時下載或設定檢查刪掉 temp 都不受影響。
+		// 兩檔同名時 putNextEntry 丟 ZipException，由下面的 catch 回 404。
+		Path pem = Path.of(cert.getPem());
+		Path key = Path.of(cert.getKey());
 		try {
-			for (String file : List.of(cert.getPem(), cert.getKey())) {
-				Path source = Path.of(file);
-				Files.copy(source, dir.resolve(source.getFileName()));
+			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+			try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
+				for (Path source : List.of(pem, key)) {
+					zip.putNextEntry(new ZipEntry(source.getFileName().toString()));
+					zip.write(Files.readAllBytes(source));
+					zip.closeEntry();
+				}
 			}
-			ZipUtil.zip(dir.toString(), zip.toString());
-			byte[] content = Files.readAllBytes(zip);
-			return new DownloadedFile("application/octet-stream", new ByteArrayInputStream(content), "cert.zip");
+			return new DownloadedFile("application/octet-stream", new ByteArrayInputStream(buffer.toByteArray()), "cert.zip");
 		} catch (IOException | RuntimeException e) {
 			logger.warn("cannot pack certificate files: {}", e.getClass().getSimpleName());
 			return downloadNotFound();
-		} finally {
-			FileUtil.del(dir.toFile());
-			FileUtil.del(zip.toFile());
 		}
 	}
 
