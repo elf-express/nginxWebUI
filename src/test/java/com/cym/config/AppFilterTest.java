@@ -184,7 +184,7 @@ class AppFilterTest {
 
 	@Test
 	void adminPageWithKnownCreditKeyReachesHandler() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).param("creditKey", key);
 
 		assertEquals(1, run(ctx));
@@ -416,7 +416,7 @@ class AppFilterTest {
 
 	@Test
 	void postWithCreditKeySkipsToken() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext("/adminPage/bak/delAll").method("POST").param("creditKey", key);
 		assertEquals(1, run(ctx));
 	}
@@ -656,7 +656,7 @@ class AppFilterTest {
 
 	@Test
 	void showAdminParamUsedWithValidCreditKey() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true");
 
 		run(ctx);
@@ -739,7 +739,7 @@ class AppFilterTest {
 
 	@Test
 	void ctxParamAcceptedWithValidCreditKey() throws Throwable {
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		assertCtx("//master.test:8080",
 				new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode("//master.test:8080")));
 		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", Base64.encode(BAD_CTX)));
@@ -769,7 +769,7 @@ class AppFilterTest {
 		assertCtx("//real.test:8443",
 				loginPage().header("Host", "a b").header("X-Forwarded-Port", "8443").url("http://real.test/adminPage/login"));
 		assertCtx(LOCAL_CTX, loginPage().header("Host", null));
-		String key = creditService.make("1");
+		String key = creditService.make(storedAdmin("credit", 0).getId());
 		assertCtx(LOCAL_CTX, new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", "%%%"));
 	}
 

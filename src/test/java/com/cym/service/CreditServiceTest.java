@@ -2,25 +2,45 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.cym.model.Admin;
 import com.cym.model.Credit;
 import com.cym.testsupport.InMemorySqlHelper;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** creditKey 認證：空值與未知值拒絕，已知值放行。 */
+/** creditKey 認證：空值、未知值、過期與帳號不存在都拒絕，其餘放行。 */
 class CreditServiceTest {
 	private static final long T = 1767225600000L;
+	private static final long TTL = 604800000L;
 	private CreditService service;
+	private InMemorySqlHelper store;
+	private long now = T;
 
 	@BeforeEach
 	void setUp() {
 		service = new CreditService();
-		ReflectUtil.setFieldValue(service, "sqlHelper", new InMemorySqlHelper());
+		store = new InMemorySqlHelper();
+		ReflectUtil.setFieldValue(service, "sqlHelper", store);
+		service.clock = () -> now;
+		Admin admin = new Admin();
+		admin.setId("1");
+		store.insertOrUpdate(admin);
+	}
+
+	private String stored(String key, Long expireTime) {
+		Credit credit = new Credit();
+		credit.setKey(key);
+		credit.setAdminId("1");
+		credit.setExpireTime(expireTime);
+		return store.insertOrUpdate(credit);
 	}
 
 	@Test
@@ -65,5 +85,52 @@ class CreditServiceTest {
 		ReflectUtil.setFieldValue(service, "sqlHelper", db);
 		service.fillMissingExpiry(T);
 		assertEquals(0, db.findAllCount(Credit.class));
+	}
+
+	@Test
+	void makeSetsSevenDayExpiry() {
+		String key = service.make("1");
+		List<Credit> rows = store.findAll(Credit.class);
+		assertEquals(1, rows.size());
+		assertEquals(key, rows.get(0).getKey());
+		assertEquals("1", rows.get(0).getAdminId());
+		assertEquals(T + TTL, rows.get(0).getExpireTime());
+	}
+
+	@Test
+	void validUntilJustBeforeExpiry() {
+		String key = service.make("1");
+		now = T + TTL - 1;
+		assertTrue(service.check(key));
+		assertEquals("1", service.findValidAdmin(key).getId());
+		now = T + TTL;
+		assertFalse(service.check(key));
+		assertNull(service.findValidAdmin(key));
+	}
+
+	@Test
+	void keyOfMissingAdminIsRejected() {
+		String key = service.make("1");
+		assertTrue(service.check(key));
+		store.deleteById("1", Admin.class);
+		assertFalse(service.check(key));
+		assertNull(service.findValidAdmin(key));
+	}
+
+	@Test
+	void nullExpiryRejectedUntilFilled() {
+		stored("k0", null);
+		assertFalse(service.check("k0"));
+		service.fillMissingExpiry(T);
+		assertTrue(service.check("k0"));
+	}
+
+	@Test
+	void deleteExpiredKeepsValidAndNull() {
+		stored("expired", T - 1);
+		stored("valid", T + 1);
+		stored("unfilled", null);
+		service.deleteExpired();
+		assertEquals(List.of("valid", "unfilled"), store.findAll(Credit.class).stream().map(Credit::getKey).toList());
 	}
 }

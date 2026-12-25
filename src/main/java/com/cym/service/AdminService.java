@@ -9,7 +9,6 @@ import org.noear.solon.annotation.Inject;
 
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
-import com.cym.model.Credit;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -24,6 +23,8 @@ public class AdminService {
 	SqlHelper sqlHelper;
 	@Inject
 	AuthUtils authUtils;
+	@Inject
+	CreditService creditService;
 
 	public Admin login(String name, String pass) {
 		if (StrUtil.isEmpty(name) || StrUtil.isEmpty(pass)) {
@@ -100,13 +101,7 @@ public class AdminService {
 	}
 
 	public Admin getByCreditKey(String creditKey) {
-
-		Credit credit = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Credit::getKey, creditKey), Credit.class);
-		if (credit != null) {
-			Admin admin = sqlHelper.findById(credit.getAdminId(), Admin.class);
-			return admin;
-		}
-		return null;
+		return creditService.findValidAdmin(creditKey);
 	}
 
 	public List<String> getGroupIds(String adminId) {

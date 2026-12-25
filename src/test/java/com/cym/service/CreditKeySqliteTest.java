@@ -3,6 +3,8 @@ package com.cym.service;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.sql.SQLException;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,7 +16,7 @@ import com.cym.model.Remote;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** creditKey 期限的欄位在真的 SQLite 上：舊表補欄位、讀寫新欄位。 */
+/** creditKey 期限的欄位在真的 SQLite 上：舊表補欄位、讀寫新欄位、有效判斷與清除的查詢。 */
 class CreditKeySqliteTest {
 	private WafDatabaseFixture db;
 
@@ -103,6 +105,43 @@ class CreditKeySqliteTest {
 		}
 		assertEquals(2, db.sqlHelper.findAllCount(Credit.class));
 		assertTrue(service.check("k0"));
+	}
+
+	@Test
+	void expiryQueriesOnSqlite() throws Exception {
+		long[] now = { 1767225600000L };
+		db.tableUtils.initTable(Credit.class);
+		db.tableUtils.initTable(Admin.class);
+		db.execute("INSERT INTO `admin` (`id`, `name`) VALUES ('a0', 'admin0')");
+		CreditService service = new CreditService();
+		ReflectUtil.setFieldValue(service, "sqlHelper", db.sqlHelper);
+		service.clock = () -> now[0];
+
+		String key = service.make("a0");
+		String orphan = service.make("gone");
+		assertEquals("a0", service.findValidAdmin(key).getId());
+		assertNull(service.findValidAdmin(orphan));
+		now[0] += 604800000L - 1;
+		assertTrue(service.check(key));
+		now[0]++;
+		assertFalse(service.check(key));
+
+		db.sqlHelper.deleteByQuery(null, Credit.class);
+		saveCredit("expired", now[0] - 1);
+		saveCredit("boundary", now[0]);
+		saveCredit("valid", now[0] + 1);
+		saveCredit("unfilled", null);
+		service.deleteExpired();
+		assertEquals(Set.of("boundary", "valid", "unfilled"),
+				db.sqlHelper.findAll(Credit.class).stream().map(Credit::getKey).collect(Collectors.toSet()));
+	}
+
+	private void saveCredit(String key, Long expireTime) {
+		Credit credit = new Credit();
+		credit.setKey(key);
+		credit.setAdminId("a0");
+		credit.setExpireTime(expireTime);
+		db.sqlHelper.insertOrUpdate(credit);
 	}
 
 	private void assertRow(String id, String key, long expireTime) {
