@@ -80,6 +80,8 @@ const toolbar = (page: Page) => page.findAll('.spa-toolbar button').map(b => b.t
 const rowsOf = (page: Page) => page.findAll('tr.ant-table-row')
 const rowButtons = (page: Page) => rowsOf(page).map(tr => tr.findAll('button:not([role=switch])').map(b => b.text()))
 const headers = (page: Page) => page.findAll('thead th').map(th => th.text())
+/** 每列的描述欄 */
+const descrCells = (page: Page) => rowsOf(page).map(tr => tr.findAll('td')[headers(page).indexOf('Description')])
 const switches = (page: Page) => page.findAll('[role=switch]')
 const switchStates = (page: Page) => switches(page).map(s => ({ disabled: s.attributes('disabled') !== undefined, checked: s.attributes('aria-checked') }))
 const button = (page: Page, label: string) => page.findAll('button').find(b => b.text() === label)!
@@ -123,6 +125,9 @@ async function expectReadOnly(page: Page, n: number) {
   expect(rowsOf(page)[0].get('.server-status').text()).toBe('Normal')
   expect(rowsOf(page)[1].text()).toContain('Block mode does not support per-node monitoring.')
   expect(rowButtons(page)).toEqual([['Preview'], ['Preview']])
+  // 描述是純文字：有描述的列照原文，沒有的列空白，都沒有按鈕或描述內容變成的元素
+  expect(descrCells(page).map(cell => cell.text())).toEqual(['<b>first</b>', ''])
+  for (const cell of descrCells(page)) expect(cell.findAll('button, a, b')).toHaveLength(0)
   expect(headers(page)).toContain('Operation')
   expect(page.get('#upstream-keywords').attributes('disabled')).toBeUndefined()
   expect(switchStates(page)).toEqual([{ disabled: true, checked: 'false' }, { disabled: true, checked: 'false' }])
