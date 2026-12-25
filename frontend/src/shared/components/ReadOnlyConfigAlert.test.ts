@@ -1,8 +1,10 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { setMessages } from '../i18n'
 import ReadOnlyConfigAlert from './ReadOnlyConfigAlert.vue'
 
 enableAutoUnmount(afterEach)
+beforeEach(() => setMessages({ 'spaStr.readOnlyConfigPages': 'View only notice' }))
 
 it('renders one info alert with the notice', () => {
   const wrapper = mount(ReadOnlyConfigAlert, { props: { show: true } })
@@ -10,7 +12,7 @@ it('renders one info alert with the notice', () => {
   expect(alerts).toHaveLength(1)
   expect(alerts[0].classes()).toEqual(expect.arrayContaining(['ant-alert-info', 'config-pages-readonly']))
   expect(alerts[0].find('.ant-alert-icon').exists()).toBe(true)
-  expect(alerts[0].text()).toBe('spaStr.readOnlyConfigPages')
+  expect(alerts[0].text()).toBe('View only notice')
 })
 
 it('renders nothing when hidden', async () => {

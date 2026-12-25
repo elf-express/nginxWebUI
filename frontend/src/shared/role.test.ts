@@ -1,8 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ApiError, get, SessionExpiredError } from './http'
+import { notifyError } from './notify'
 import { fetchCanWrite } from './role'
 
 vi.mock('./http', async importOriginal => ({ ...await importOriginal<typeof import('./http')>(), get: vi.fn() }))
+vi.mock('./notify', () => ({ notifyError: vi.fn() }))
 beforeEach(() => vi.resetAllMocks())
 
 it('asks the local role endpoint', async () => {
@@ -36,4 +38,5 @@ it.each([
   vi.mocked(get).mockRejectedValueOnce(error)
   expect(await fetchCanWrite(), label).toBe(false)
   expect(get).toHaveBeenCalledTimes(1)
+  expect(notifyError, label).not.toHaveBeenCalled()
 })
