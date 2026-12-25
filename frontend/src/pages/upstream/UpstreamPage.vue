@@ -174,16 +174,17 @@ onMounted(() => {
       <Button @click="search">{{ t('commonStr.search') }}</Button>
     </template>
     <ReadOnlyConfigAlert :show="loaded && roleSettled && !canWrite" />
+    <!-- key：ant 的儲存格只照位置沿用，勾選欄出現時整列右移；名稱與描述的 span 不分 key 會沿用對方的節點與舊 class -->
     <PagedTable v-model:selected="selected" :selectable="canWrite" :columns="columns" :list="list">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'proxyType'">{{ proxyTypeLabel(record.proxyType) }}</template>
-        <span v-else-if="column.key === 'name'" class="upstream-name">{{ record.name }}</span>
+        <span v-else-if="column.key === 'name'" key="name" class="upstream-name">{{ record.name }}</span>
         <template v-else-if="column.key === 'descr'">
           <Button v-if="canWrite" type="link" class="descr-button" data-action="descr-edit" @click="descrId = record.id">
             <span v-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
             <template v-else>{{ t('commonStr.edit') }}</template>
           </Button>
-          <span v-else-if="record.descr" class="upstream-descr">{{ record.descr }}</span>
+          <span v-else-if="record.descr" key="descr" class="upstream-descr">{{ record.descr }}</span>
         </template>
         <template v-else-if="column.key === 'tactics'">{{ t(tacticsLabelKey(record.tactics)) }}</template>
         <template v-else-if="column.key === 'servers'">

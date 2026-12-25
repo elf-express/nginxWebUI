@@ -365,6 +365,19 @@ it('description is plain text when read only', async () => {
   expect(descr(1).find('button').exists()).toBe(false)
 })
 
+it('cells keep their own class when controls appear', async () => {
+  const page = mountPage()
+  await settle(pages[0], data())
+  // 勾選欄插到最前面，後面每一格都往右移一格
+  await settle(role, { superAdmin: true })
+  const texts = (selector: string) => rowsOf(page).map(tr => tr.findAll(selector).map(el => el.text()))
+  expect(texts('.upstream-name')).toEqual([['name-a'], ['name-b']])
+  expect(texts('.upstream-descr')).toEqual([['<b>first</b>'], []])
+  const nameCells = rowsOf(page).map(tr => tr.findAll('td')[headers(page).indexOf('Description') - 1])
+  expect(nameCells.map(cell => cell.text())).toEqual(['name-a', 'name-b'])
+  for (const cell of nameCells) expect(cell.find('.upstream-descr').exists()).toBe(false)
+})
+
 it('write controls carry data-action', async () => {
   const page = mountPage()
   await settle(pages[0], data())
