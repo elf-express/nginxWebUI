@@ -190,11 +190,18 @@ async function snapshot(instance) {
     if (!res.body || !res.body.success) throw new Error('snapshot read failed: ' + p);
     return res.body.obj;
   };
+  // A failed read must stop the case: two nulls would compare equal and fake changed:false.
+  const detail = async (p, id) => {
+    const res = await instance.get(instance.root, p, { id });
+    if (!res.body || !res.body.success || !res.body.obj) {
+      throw new Error(`snapshot detail failed: ${p} id=${id} http=${res.http}`);
+    }
+    return res.body.obj;
+  };
   const upstreams = await page('/adminPage/upstream/pageData');
   const upstreamDetails = [];
   for (const row of upstreams.records) {
-    const detail = await instance.get(instance.root, '/adminPage/upstream/detail', { id: row.id });
-    upstreamDetails.push(detail.body ? detail.body.obj : null);
+    upstreamDetails.push(await detail('/adminPage/upstream/detail', row.id));
   }
   const streamRows = await page('/adminPage/stream/pageData');
   const basicObj = await page('/adminPage/basic/pageData');
@@ -207,12 +214,14 @@ async function snapshot(instance) {
   }
   const templateDetails = [];
   for (const row of templateRows) {
-    const detail = await instance.get(instance.root, '/adminPage/template/detail', { id: row.id });
-    templateDetails.push(detail.body ? detail.body.obj : null);
+    templateDetails.push(await detail('/adminPage/template/detail', row.id));
   }
   const status = await instance.post(instance.root, '/adminPage/upstream/upstreamStatus', {});
-  const mail = status.body && status.body.obj ? (status.body.obj.mail ?? '') : '';
-  const monitor = status.body && status.body.obj ? String(status.body.obj.upstreamMonitor) === 'true' : false;
+  if (!status.body || !status.body.success || !status.body.obj) {
+    throw new Error('snapshot upstreamStatus failed: http=' + status.http);
+  }
+  const mail = status.body.obj.mail ?? '';
+  const monitor = String(status.body.obj.upstreamMonitor) === 'true';
   return {
     upstreams: upstreams.records,
     upstreamDetails,
@@ -221,7 +230,7 @@ async function snapshot(instance) {
     modules: (basicObj.moduleList || []).map((m) => ({ id: m.id, name: m.name, enable: m.enable })),
     templates: templateRows,
     templateDetails,
-    mail: mail ?? '',
+    mail,
     upstreamMonitor: monitor,
   };
 }
@@ -363,9 +372,18 @@ async function cleanupTo(instance, before, now) {
 }
 
 /**
- * Restore to state.before by recorded ids (never by name prefix alone), then seed.
- * On failure the caller restarts the instance once with a fresh data directory.
+ * Delete the previous case's P1 by its recorded id. Once U1 is gone, neither upstream/detail
+ * nor snapshot can see P1, so read the params of U1 back here and throw if any are left.
  */
+async function cleanupOrphanParams(instance, prev) {
+  if (!prev) return;
+  const removed = await instance.api(instance.tokens.root, '/api/param/del', { id: prev.P1.id });
+  if (!removed.body || !removed.body.success) throw new Error('cleanup of recorded P1 failed: ' + prev.P1.id);
+  const left = await instance.api(instance.tokens.root, '/api/param/getList', { upstreamId: prev.U1.id });
+  if (!left.body || !left.body.success) throw new Error('cleanup param read back failed: ' + prev.U1.id);
+  if ((left.body.obj || []).length > 0) throw new Error('orphan params left on ' + prev.U1.id);
+}
+
 /** First differing path between two snapshots, with both values, for failure logs. */
 function firstDiff(before, after, path = '') {
   if (JSON.stringify(before) === JSON.stringify(after)) return null;
@@ -380,10 +398,15 @@ function firstDiff(before, after, path = '') {
   return `${path || '(root)'}: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`;
 }
 
+/**
+ * Restore to state.before by recorded ids (never by name prefix alone), then seed.
+ * On failure the caller restarts the instance once with a fresh data directory.
+ */
 async function prepare(state, caseId) {
-  const { instance, before } = state;
+  const { instance, before, seeded: prev } = state;
   const now = await snapshot(instance);
   await cleanupTo(instance, before, now);
+  await cleanupOrphanParams(instance, prev);
   const restored = await snapshot(instance);
   const diff = firstDiff(before, restored);
   if (diff) {

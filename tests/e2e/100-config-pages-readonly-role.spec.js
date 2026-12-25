@@ -46,6 +46,21 @@ const DENIED = (notPermission) => ({
   http: 200, success: false, status: '401', msg: notPermission, changed: false,
 });
 
+/** The whole rejection response, without the data comparison: for reads of the reply alone. */
+function denial(res) {
+  return {
+    http: res.http,
+    success: res.body ? res.body.success : null,
+    status: res.body ? res.body.status : null,
+    msg: res.body ? res.body.msg : null,
+    location: res.location,
+  };
+}
+
+const DENIED_RESPONSE = (notPermission) => ({
+  http: 200, success: false, status: '401', msg: notPermission, location: null,
+});
+
 function pageWrites(seeded, tag) {
   const module = seeded.M;
   return [
@@ -113,24 +128,28 @@ test.describe('page writes', () => {
 
   test('mixed case paths are rejected', async () => {
     const seeded = state.seeded || await fresh('mixed');
+    const denied = DENIED_RESPONSE(instance.messages['loginStr.notPermission']);
     const bad = [];
     for (const [, p, form] of pageWrites20(seeded, 'e647_mixed_')) {
       const mixed = p.replace('adminPage', 'AdminPage').replace('/api/', '/Api/');
       if (mixed === p) { bad.push(p); continue; }
       const res = await instance.post(instance.limited, mixed, form);
-      if (!res.body || res.body.success !== false || res.body.status !== '401') bad.push(mixed);
+      const got = denial(res);
+      if (JSON.stringify(got) !== JSON.stringify(denied)) bad.push({ path: mixed, ...got });
     }
     expect(bad).toEqual([]);
   });
 
   test('trailing slash paths are rejected', async () => {
     const seeded = state.seeded || await fresh('slash');
+    const denied = DENIED_RESPONSE(instance.messages['loginStr.notPermission']);
     const bad = [];
     for (const [, p, form] of pageWrites20(seeded, 'e647_slash_')) {
       const slashed = p + '/';
       if (slashed === p) { bad.push(p); continue; }
       const res = await instance.post(instance.limited, slashed, form);
-      if (!res.body || res.body.success !== false || res.body.status !== '401') bad.push(slashed);
+      const got = denial(res);
+      if (JSON.stringify(got) !== JSON.stringify(denied)) bad.push({ path: slashed, ...got });
     }
     expect(bad).toEqual([]);
   });
@@ -189,10 +208,14 @@ test.describe('guide write', () => {
   test('limited is rejected: stream/addGiudeOver', async () => {
     const own = await startInstance(18091);
     try {
+      // S0 is the access_log row that a successful addGiudeOver deletes and recreates.
+      const { S0 } = await seed(own, 'guide');
       const before = await snapshot(own);
       const res = await own.post(own.limited, '/adminPage/stream/addGiudeOver', { logStatus: 'true' });
       const after = await snapshot(own);
       expect(verdict(res, before, after)).toEqual(DENIED(own.messages['loginStr.notPermission']));
+      expect(after.streams.filter((r) => r.name === 'access_log').map(({ id, value }) => ({ id, value })))
+        .toEqual([{ id: S0.id, value: 'off' }]);
     } finally {
       await own.stop();
       await own.stop();
@@ -267,20 +290,36 @@ test.describe('api writes', () => {
     expect(seeded).toBeTruthy();
     const valid = await instance.api(instance.tokens.limited, '/api/basic/getBasic', {});
     expect(valid.body.success).toBe(true);
-    const accounts = await instance.get(instance.root, '/adminPage/admin/pageData', { curr: 1, limit: 1000 });
-    const apiAccount = accounts.body.obj.records.find((r) => r.name === 'e647_limited_api');
-    const off = await instance.post(instance.root, '/adminPage/admin/addOver', {
-      id: apiAccount.id, name: apiAccount.name, api: 'false', type: '1',
+    const readAccount = async () => {
+      const accounts = await instance.get(instance.root, '/adminPage/admin/pageData', { curr: 1, limit: 1000 });
+      return accounts.body.obj.records.find((r) => r.name === 'e647_limited_api');
+    };
+    const apiAccount = await readAccount();
+    expect(apiAccount.api).toBe(true);
+    const setApi = (api) => instance.post(instance.root, '/adminPage/admin/addOver', {
+      id: apiAccount.id, name: apiAccount.name, api, type: '1',
     });
-    expect(off.body.success).toBe(true);
-    const wrong = instance.messages['apiStr.wrongToken'];
-    for (const token of [instance.tokens.limited, 'e647-invalid-token']) {
-      for (const p of ['/api/basic/getBasic', '/api/basic/insertOrUpdateBasic']) {
-        const res = await instance.api(token, p, { name: 'e647_bad', value: '1' });
-        expect(res.body.success, p).toBe(false);
-        expect(res.body.msg, p).toBe(wrong);
+    let restored;
+    try {
+      const off = await setApi('false');
+      expect(off.body.success).toBe(true);
+      expect((await readAccount()).api).toBe(false);
+      const wrong = instance.messages['apiStr.wrongToken'];
+      for (const token of [instance.tokens.limited, 'e647-invalid-token']) {
+        for (const p of ['/api/basic/getBasic', '/api/basic/insertOrUpdateBasic']) {
+          const res = await instance.api(token, p, { name: 'e647_bad', value: '1' });
+          expect(res.body.success, p).toBe(false);
+          expect(res.body.msg, p).toBe(wrong);
+        }
       }
+    } finally {
+      // Later cases share this account and token, so switch it back even when an assertion failed.
+      restored = await setApi('true');
     }
+    expect(restored.body.success).toBe(true);
+    expect((await readAccount()).api).toBe(true);
+    const again = await instance.api(instance.tokens.limited, '/api/basic/getBasic', {});
+    expect(again.body.success).toBe(true);
   });
 });
 
@@ -304,12 +343,22 @@ test.describe('reads', () => {
 
   test('limited and root read the same pageData', async () => {
     const seeded = await fresh('pagedata');
-    for (const p of ['/adminPage/upstream/pageData', '/adminPage/stream/pageData',
-      '/adminPage/basic/pageData', '/adminPage/template/pageData']) {
+    const pages = [
+      ['/adminPage/upstream/pageData', (obj) => obj.records, [seeded.U1, seeded.U2]],
+      ['/adminPage/stream/pageData', (obj) => obj, [seeded.S0, seeded.S1, seeded.S2]],
+      ['/adminPage/basic/pageData', (obj) => obj.basicList, [seeded.B1, seeded.B2]],
+      ['/adminPage/template/pageData', (obj) => obj.groups.flatMap((g) => g.templates), [seeded.T1, seeded.T2]],
+    ];
+    for (const [p, rows, wanted] of pages) {
       const asRoot = await instance.get(instance.root, p, { curr: 1, limit: 1000 });
       const asLimited = await instance.get(instance.limited, p, { curr: 1, limit: 1000 });
       expect(asRoot.body.success, p).toBe(true);
       expect(asLimited.body.success, p).toBe(true);
+      // Two equal empty lists would prove nothing: the rows created by prepare must be there.
+      for (const res of [asRoot, asLimited]) {
+        const names = rows(res.body.obj).map(({ id, name }) => ({ id, name }));
+        expect(names, p).toEqual(expect.arrayContaining(wanted.map(({ id, name }) => ({ id, name }))));
+      }
       const strip = (obj) => {
         const copy = JSON.parse(JSON.stringify(obj));
         delete copy.superAdmin;
@@ -317,19 +366,37 @@ test.describe('reads', () => {
       };
       expect(strip(asLimited.body.obj), p).toEqual(strip(asRoot.body.obj));
     }
-    expect(seeded).toBeTruthy();
   });
 
   test('limited reads template and upstream details', async () => {
     const seeded = await fresh('details');
-    for (const who of [instance.root, instance.limited]) {
-      const t = await instance.post(who, '/adminPage/template/getTemplate', {});
-      expect(t.body.success).toBe(true);
-      const allowed = await instance.post(who, '/adminPage/template/allowedDefs', {});
-      expect(allowed.body.success).toBe(true);
-      const u = await instance.get(who, '/adminPage/upstream/detail', { id: seeded.U1.id });
-      expect(u.body.success).toBe(true);
+    const read = async (who) => ({
+      getTemplate: await instance.post(who, '/adminPage/template/getTemplate', {}),
+      allowedDefs: await instance.post(who, '/adminPage/template/allowedDefs', {}),
+      templateDetail: await instance.get(who, '/adminPage/template/detail', { id: seeded.T1.id }),
+      upstreamDetail: await instance.get(who, '/adminPage/upstream/detail', { id: seeded.U1.id }),
+    });
+    const asRoot = await read(instance.root);
+    const asLimited = await read(instance.limited);
+    for (const key of Object.keys(asRoot)) {
+      expect(asRoot[key].body.success, key).toBe(true);
+      expect(asLimited[key].body.success, key).toBe(true);
+      expect(asLimited[key].body.obj, key).toEqual(asRoot[key].body.obj);
     }
+    // Both replies being equal is not enough: they must carry the seeded T1 and U1 content.
+    expect(asLimited.getTemplate.body.obj.map((r) => r.id))
+      .toEqual(expect.arrayContaining([seeded.T1.id, seeded.T2.id]));
+    expect(asLimited.allowedDefs.body.obj.length).toBeGreaterThan(0);
+    const template = asLimited.templateDetail.body.obj;
+    expect(template.template.id).toBe(seeded.T1.id);
+    expect(template.paramList.map(({ name, value }) => ({ name, value }))).toEqual([
+      { name: 'e647_details_tp1', value: 'e647-tp1' },
+      { name: 'e647_details_tp2', value: 'e647-tp2' },
+    ]);
+    const upstream = asLimited.upstreamDetail.body.obj;
+    expect(upstream.upstream.id).toBe(seeded.U1.id);
+    expect(upstream.upstreamServerList.map((s) => `${s.server}:${s.port}`))
+      .toEqual(['127.0.0.1:9001', '127.0.0.1:9002']);
   });
 });
 
@@ -339,10 +406,11 @@ test.describe('monitor settings', () => {
     const before = await snapshot(instance);
     const status = await instance.post(instance.limited, '/adminPage/upstream/upstreamStatus', {});
     const over = await instance.post(instance.limited, '/adminPage/upstream/upstreamOver', {
-      mail: 'x@y.z', upstreamMonitor: 'false',
+      mail: 'x@y.z', upstreamMonitor: 'true',
     });
-    expect(status.body.status).toBe('401');
-    expect(over.body.status).toBe('401');
+    const denied = DENIED_RESPONSE(instance.messages['loginStr.notPermission']);
+    expect(denial(status), 'upstreamStatus').toEqual(denied);
+    expect(denial(over), 'upstreamOver').toEqual(denied);
     expect(status.text).not.toContain('a@b.c');
     const after = await snapshot(instance);
     expect(after.mail).toBe(before.mail);
