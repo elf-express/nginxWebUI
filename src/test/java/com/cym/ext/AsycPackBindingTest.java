@@ -3,6 +3,8 @@ package com.cym.ext;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import com.cym.model.Location;
+import com.cym.model.Server;
 import com.cym.model.Upstream;
 import cn.hutool.core.convert.ConvertException;
 import cn.hutool.json.JSONUtil;
@@ -102,5 +104,63 @@ class AsycPackBindingTest {
 			assertNotNull(pack.getUpstreamServerList().get(i));
 			assertEquals(servers.getJSONObject(i).getInt("port"), pack.getUpstreamServerList().get(i).getPort());
 		}
+	}
+
+	/** E-644: the shapes ServerPackValidator.checkRaw has to stop, because binding hides them. */
+	@Test
+	void serverAndLocationStringsClearTheListAndObjectsBecomeSingleRows() {
+		for (String value : new String[] {"\"\"", "\"[]\""}) {
+			assertTrue(bind("{\"serverList\":" + value + "}").getServerList().isEmpty(), value);
+			assertTrue(bind("{\"locationList\":" + value + "}").getLocationList().isEmpty(), value);
+		}
+		var servers = bind("{\"serverList\":{\"id\":\"1\"}}").getServerList();
+		assertEquals(1, servers.size());
+		assertEquals("1", servers.get(0).getId());
+		var locations = bind("{\"locationList\":{\"id\":\"1\"}}").getLocationList();
+		assertEquals(1, locations.size());
+		assertEquals("1", locations.get(0).getId());
+	}
+
+	@Test
+	void serverAndLocationEmptyStringRowsBecomeEmptyBeansAndNullStaysNull() {
+		var servers = bind("{\"serverList\":[\"\",null]}").getServerList();
+		assertEquals(2, servers.size());
+		assertNotNull(servers.get(0));
+		assertNull(servers.get(0).getId());
+		assertNull(servers.get(0).getListen());
+		assertNull(servers.get(1));
+		var locations = bind("{\"locationList\":[\"\",null]}").getLocationList();
+		assertEquals(2, locations.size());
+		assertNotNull(locations.get(0));
+		assertNull(locations.get(0).getId());
+		assertNull(locations.get(0).getPath());
+		assertNull(locations.get(1));
+	}
+
+	@Test
+	void serverAndLocationNumberRowsThrow() {
+		assertThrows(ConvertException.class, () -> bind("{\"serverList\":[1]}"));
+		assertThrows(ConvertException.class, () -> bind("{\"locationList\":[1]}"));
+	}
+
+	@Test
+	void serverAndLocationAliasesFillTheOfficialFields() {
+		var pack = bind("""
+			{"server_list":[{"id":"9","server_name":"a.test"}],
+			 "location_list":[{"id":"8","return_url":"https://b.test/"}]}
+			""");
+		assertEquals(1, pack.getServerList().size());
+		assertEquals("a.test", pack.getServerList().get(0).getServerName());
+		assertEquals(1, pack.getLocationList().size());
+		assertEquals("https://b.test/", pack.getLocationList().get(0).getReturnUrl());
+	}
+
+	@Test
+	void serverAndLocationRowsKeepLengthAndOrder() {
+		var pack = bind("""
+			{"serverList":[{"id":"3"},{"id":"1"},{"id":"2"}],"locationList":[{"id":"6"},{"id":"4"}]}
+			""");
+		assertEquals(java.util.List.of("3", "1", "2"), pack.getServerList().stream().map(Server::getId).toList());
+		assertEquals(java.util.List.of("6", "4"), pack.getLocationList().stream().map(Location::getId).toList());
 	}
 }

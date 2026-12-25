@@ -75,4 +75,24 @@ public class I18nControllerTest {
 		assertEquals("Invalid file path data. The whole package was rejected and nothing was written: {0} item {1}, field {2}", en);
 		assertTrue(en.chars().allMatch(c -> c < 0x2E80));
 	}
+
+	/** E-644: both keys exist in the three files with the exact texts of the spec. */
+	@Test
+	void packServerKeysMatchSpec() throws IOException {
+		assertEquals("\u53CD\u5411\u4EE3\u7406\u6570\u636E\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7EDD\uFF0C\u6CA1\u6709\u5199\u5165\u4EFB\u4F55\u6570\u636E\uFF1A{0} \u7B2C {1} \u7B14\uFF0C\u5B57\u6BB5 {2}",
+				load(FILES[0]).getProperty("exportStr.packServerInvalid"));
+		assertEquals("\u53CD\u5411\u4EE3\u7406\u6570\u636E\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7EDD\uFF0C\u6CA1\u6709\u5199\u5165\u4EFB\u4F55\u6570\u636E\uFF1A{0} \u7F3A\u5C11\u3001\u4E0D\u662F\u6570\u7EC4\uFF0C\u6216\u4F7F\u7528\u4E86\u975E\u6807\u51C6\u7684\u952E\u540D",
+				load(FILES[0]).getProperty("exportStr.packServerListInvalid"));
+		assertEquals("\u53CD\u5411\u4EE3\u7406\u8CC7\u6599\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7D55\uFF0C\u6C92\u6709\u5BEB\u5165\u4EFB\u4F55\u8CC7\u6599\uFF1A{0} \u7B2C {1} \u7B46\uFF0C\u6B04\u4F4D {2}",
+				load(FILES[1]).getProperty("exportStr.packServerInvalid"));
+		assertEquals("\u53CD\u5411\u4EE3\u7406\u8CC7\u6599\u4E0D\u5408\u683C\uFF0C\u5DF2\u6574\u5305\u62D2\u7D55\uFF0C\u6C92\u6709\u5BEB\u5165\u4EFB\u4F55\u8CC7\u6599\uFF1A{0} \u7F3A\u5C11\u3001\u4E0D\u662F\u9663\u5217\uFF0C\u6216\u4F7F\u7528\u4E86\u975E\u6A19\u6E96\u7684\u9375\u540D",
+				load(FILES[1]).getProperty("exportStr.packServerListInvalid"));
+		assertEquals("Invalid reverse proxy data. The whole package was rejected and nothing was written: {0} item {1}, field {2}",
+				load(FILES[2]).getProperty("exportStr.packServerInvalid"));
+		assertEquals("Invalid reverse proxy data. The whole package was rejected and nothing was written: {0} is missing, is not an array, or uses a non-standard key name",
+				load(FILES[2]).getProperty("exportStr.packServerListInvalid"));
+		for (String key : new String[] { "exportStr.packServerInvalid", "exportStr.packServerListInvalid" }) {
+			assertTrue(load(FILES[2]).getProperty(key).chars().allMatch(c -> c < 0x2E80), key);
+		}
+	}
 }
