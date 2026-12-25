@@ -537,14 +537,24 @@ function spaced(text) {
   return new RegExp(`(?:^|\\s)${escaped}$`);
 }
 
-/** Requests of the four pages (without the page itself) and previews, as `METHOD path` in order. */
+// The frame around every page sends these two at its own pace. Both only read: AiFixController.status()
+// tells whether AI is configured, LoginController.getLocalType() tells the node chosen in the session.
+const FRAME_READS = ['POST /adminPage/ai/status', 'POST /adminPage/login/getLocalType'];
+
+/**
+ * Requests as `METHOD path` in order: every GET of the four pages (without the page itself) and of previews,
+ * and every other method on /adminPage and /api, whatever the page, because any of those may be a write.
+ */
 function recordCalls(page) {
   const calls = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
-    if (/^\/adminPage\/(?:(?:upstream|stream|basic|template)\/|main\/preview$)/.test(pathname)) {
-      calls.push(`${request.method()} ${pathname}`);
-    }
+    const call = `${request.method()} ${pathname}`;
+    const wanted = request.method() === 'GET'
+      ? /^\/adminPage\/(?:(?:upstream|stream|basic|template)\/|main\/preview$)/.test(pathname)
+      // The server matches these paths in any letter case when it checks permissions.
+      : /^\/(?:adminPage|api)\//i.test(pathname) && !FRAME_READS.includes(call);
+    if (wanted) calls.push(call);
   });
   return calls;
 }
@@ -600,10 +610,17 @@ test.describe('vue pages', () => {
       if (options.viewport) await page.setViewportSize(options.viewport);
       const calls = recordCalls(page);
       await page.addInitScript(() => {
-        // Seen at any time since the start, not only when the test looks.
+        // Seen at any time since the start, not only when the test looks. The records are read instead of
+        // the page: a notice added and removed again in one batch is gone when this runs. Its parent may
+        // have come in without it by then, so the removed nodes count as well.
         window.e647NoticeSeen = false;
-        new MutationObserver(() => {
-          if (document.querySelector('.config-pages-readonly')) window.e647NoticeSeen = true;
+        const notice = '.config-pages-readonly';
+        new MutationObserver((mutations) => {
+          for (const node of mutations.flatMap((m) => [...m.addedNodes, ...m.removedNodes])) {
+            if (node instanceof Element && (node.matches(notice) || node.querySelector(notice))) {
+              window.e647NoticeSeen = true;
+            }
+          }
         }).observe(document, { childList: true, subtree: true });
       });
       await page.goto('/adminPage/' + key);
@@ -639,6 +656,8 @@ test.describe('vue pages', () => {
       .toEqual({ notices: 1, writes: [], checkboxes: 0, selectionCells: 0 });
     await expect(page.locator('#app .config-pages-readonly'))
       .toHaveText(vue.messages['spaStr.readOnlyConfigPages']);
+    // The recorder does see a notice, so `false` for the super admin means something.
+    expect(await page.evaluate(() => window.e647NoticeSeen), key).toBe(true);
     await expect(page.getByRole('dialog')).toHaveCount(0);
   }
 
@@ -891,8 +910,9 @@ test.describe('vue pages', () => {
       await expect(dialog.locator('.ant-modal-title')).toHaveText(vue.messages['templateStr.edit']);
       await expect(dialog.locator('#paramList')).toBeVisible();
       await expect(dialog.locator('.template-summary')).toHaveCount(0);
-      expect(calls.filter((call) => call.startsWith('GET'))).toEqual([
-        'GET /adminPage/template/pageData', 'GET /adminPage/template/detail',
+      // The form asks which levels its parameters allow as soon as it opens; allowedDefs only computes.
+      await expect.poll(() => calls).toEqual([
+        'GET /adminPage/template/pageData', 'GET /adminPage/template/detail', 'POST /adminPage/template/allowedDefs',
       ]);
     });
   });
