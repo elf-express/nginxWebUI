@@ -243,9 +243,9 @@ function edit(id, clone) {
 					$("#id").val(cert.id);
 					$("#pem").val(cert.pem);
 					$("#key").val(cert.key);
-					var path = cert.pem.split('/');
+					var path = cert.pem ? cert.pem.split('/') : [''];
 					$("#pemPath").text(path[path.length - 1]);
-					path = cert.key.split('/');
+					path = cert.key ? cert.key.split('/') : [''];
 					$("#keyPath").text(path[path.length - 1]);
 
 					if (cert.makeTime != null) {
