@@ -138,6 +138,9 @@ public class CertController extends BaseController {
 		}
 
 		Integer type = cert.getType() == null && previous != null ? previous.getType() : cert.getType();
+		if (previous != null && !Integer.valueOf(1).equals(type)) {
+			keepBlankPaths(cert);
+		}
 		if (requireDnsProvider && (type == null || type == 0)) {
 			String dnsType = cert.getDnsType() == null && previous != null ? previous.getDnsType() : cert.getDnsType();
 			if (StrUtil.isEmpty(dnsType)) return renderError(m.get("certStr.error3"));
@@ -231,6 +234,12 @@ public class CertController extends BaseController {
 				ReflectUtil.setFieldValue(cert, field, null);
 			}
 		}
+	}
+
+	/** 編輯不是手動上傳的憑證時，把空白的 pem、key 設回 null，讓 insertOrUpdate 保留已存的路徑（兩欄各自判斷，非空白照原值，不 trim）。 */
+	private static void keepBlankPaths(Cert cert) {
+		if (StrUtil.isBlank(cert.getPem())) cert.setPem(null);
+		if (StrUtil.isBlank(cert.getKey())) cert.setKey(null);
 	}
 
 	/** 複製時把呼叫端留空的金鑰欄位從來源憑證帶入，金鑰不經過瀏覽器。 */
