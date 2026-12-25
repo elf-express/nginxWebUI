@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminShell from './AdminShell.vue'
 import ShellMenu from './ShellMenu.vue'
@@ -25,8 +25,9 @@ const menu: ShellData['menu'] = {
   ],
 }
 const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
-beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+beforeEach(() => { delete (window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady; vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
 afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
+enableAutoUnmount(afterEach)
 
 describe('admin shell', () => {
   it('keeps the original form and renders a disabled placeholder at desktop widths', async () => {
