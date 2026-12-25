@@ -29,7 +29,7 @@ const OTHER_CONF = `${WORK_DIR}/other.conf`;
 const CONF_D = `${WORK_DIR}/conf.d`;
 const MAIN_CONTENT = 'events {}\n# e743-A\n';
 const PATHS = { nginxPath: MAIN_CONF, nginxExe: FAKE_EXE, nginxDir: WORK_DIR };
-const SETTING_KEYS = ['nginxPath', 'nginxExe', 'nginxDir', 'cmdStart', 'cmdStop',
+const SETTING_KEYS = ['nginxPath', 'nginxExe', 'nginxDir', 'decompose', 'cmdStart', 'cmdStop',
   'ai.baseUrl', 'ai.model', 'ai.apiKey', 'ai.timeoutSeconds'];
 const NODE_DESCR = 'e743-node';
 const CHECK_PATH = '/adminPage/conf/checkBase';
@@ -62,10 +62,19 @@ async function ok(response) {
   return body.obj;
 }
 
-/** 必須是 AppFilter 的無權限回應 */
-async function refused(response, label = response.url()) {
-  expect(response.status(), label).toBe(200);
-  expect(await response.json(), label).toMatchObject({ success: false, status: '401', msg: messages['loginStr.notPermission'] });
+/** 沒被擋下時可能回 404 或 HTML；不是 JSON 就留開頭，讓斷言失敗而不是丟解析例外 */
+function parseBody(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { notJson: text.slice(0, 200) };
+  }
+}
+
+/** 必須是 AppFilter 的無權限回應；check 傳 expect.soft 時失敗不中斷，能一次列出全部漏擋的端點 */
+async function refused(response, label = response.url(), check = expect) {
+  check(response.status(), label).toBe(200);
+  check(parseBody(await response.text()), label).toMatchObject({ success: false, status: '401', msg: messages['loginStr.notPermission'] });
 }
 
 const batch = async (api, remoteId, cmd) => (await post(api, 'remote/cmdOver', { remoteId, cmd })).json();
@@ -377,7 +386,7 @@ test('limited is refused on all 20 admin endpoints', async () => {
   const aiRequests = ai.state.requests.length;
   await measure(notRun, async () => {
     for (const [route, form] of Object.entries(endpoints)) {
-      for (const variant of [route, route.toUpperCase(), route + '/']) await refused(await post(limited, variant, form), variant);
+      for (const variant of [route, route.toUpperCase(), route + '/']) await refused(await post(limited, variant, form), variant, expect.soft);
     }
   });
   expect(ai.state.requests).toHaveLength(aiRequests);
