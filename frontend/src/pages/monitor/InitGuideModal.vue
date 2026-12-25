@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { Button, Input, Modal, Radio, RadioGroup } from 'ant-design-vue'
 import { FolderOpenOutlined } from '@ant-design/icons-vue'
 import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
@@ -23,6 +23,7 @@ const dir = ref('')
 const error = ref('')
 const submitting = ref(false)
 const picking = ref<Field | null>(null)
+const stepEl = ref<HTMLElement | null>(null)
 
 function reset(): void {
   step.value = 1
@@ -50,18 +51,23 @@ async function save(nginxExe: string, nginxDir: string): Promise<void> {
   }
 }
 
+/**
+ * 換步驟時剛按下的按鈕會被移除，焦點掉到 body，對話框就收不到 Esc；改放到新步驟的第一個欄位（第一步是選中的選項）。
+ * 只在按下一步、上一步時做：打開時的焦點由 Modal 處理，先搶走會讓它關閉後不知道要還給誰。
+ */
+async function goTo(target: 1 | 2): Promise<void> {
+  error.value = ''
+  step.value = target
+  await nextTick()
+  stepEl.value?.querySelector<HTMLInputElement>(target === 1 ? 'input:checked' : 'input')?.focus()
+}
+
 function next(): void {
   if (install.value === '0') {
     void save('nginx', '')
     return
   }
-  error.value = ''
-  step.value = 2
-}
-
-function back(): void {
-  error.value = ''
-  step.value = 1
+  void goTo(2)
 }
 
 function submit(): void {
@@ -93,7 +99,7 @@ watch(
 
 <template>
   <Modal :open="open" :title="t('monitorStr.init')" :mask-closable="false" :footer="null" :width="520" @cancel="emit('close')">
-    <div v-if="step === 1" class="guide-step" data-testid="guide-step1">
+    <div v-if="step === 1" ref="stepEl" class="guide-step" data-testid="guide-step1">
       <p id="guide-install-label" class="guide-label">{{ t('monitorStr.install') }}</p>
       <RadioGroup v-model:value="install" aria-labelledby="guide-install-label">
         <Radio value="0">{{ t('monitorStr.install0') }}</Radio>
@@ -104,7 +110,7 @@ watch(
         <Button type="primary" data-testid="guide-next" :loading="submitting" @click="next"><span>{{ t('commonStr.submit') }}</span></Button>
       </div>
     </div>
-    <div v-else class="guide-step" data-testid="guide-step2">
+    <div v-else ref="stepEl" class="guide-step" data-testid="guide-step2">
       <div class="guide-field">
         <label class="guide-label" for="guide-exe">nginx {{ t('monitorStr.exe') }}</label>
         <div class="guide-input">
@@ -124,7 +130,7 @@ watch(
         </div>
       </div>
       <div class="guide-actions">
-        <Button data-testid="guide-back" @click="back"><span>{{ t('commonStr.back') }}</span></Button>
+        <Button data-testid="guide-back" @click="goTo(1)"><span>{{ t('commonStr.back') }}</span></Button>
         <Button type="primary" data-testid="guide-submit" :loading="submitting" @click="submit"><span>{{ t('commonStr.submit') }}</span></Button>
       </div>
     </div>
