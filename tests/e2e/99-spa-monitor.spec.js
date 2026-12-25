@@ -655,6 +655,102 @@ test.describe('e624 vue init guide', () => {
     });
   });
 
+  // 以下三則：換步驟或關掉選檔器後，焦點要留在對話框裡，Esc 才關得掉引導。只用真的點擊與按鍵，不手動 focus 對話框
+  test('init guide closes with Esc on step two', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await openVue(page, { isInit: false });
+      const guide = guideModal(page);
+      const step1 = guide.getByTestId('guide-step1');
+      const step2 = guide.getByTestId('guide-step2');
+      const pending = page.getByTestId('init-notice').getByText(msg('monitorStr.initPending'), { exact: true });
+      await expect(guide).toBeVisible();
+
+      // 滑鼠按下一步
+      await guide.getByRole('radio', { name: msg('monitorStr.install1'), exact: true }).check();
+      await submitIn(guide).click();
+      await expect(step2).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(guide).toBeHidden();
+      await expect(pending).toBeVisible();
+
+      // 重開回第一步，改用鍵盤按下一步
+      await page.getByTestId('init-open').click();
+      await expect(step1).toBeVisible();
+      await expect(step2).toHaveCount(0);
+      await guide.getByRole('radio', { name: msg('monitorStr.install1'), exact: true }).check();
+      await page.keyboard.press('Tab');
+      await expect(submitIn(guide)).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(step2).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(guide).toBeHidden();
+      await expect(pending).toBeVisible();
+      await page.getByTestId('init-open').click();
+      await expect(step1).toBeVisible();
+      await expect(step2).toHaveCount(0);
+    });
+  });
+
+  test('init guide closes with Esc after going back to step one', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await openVue(page, { isInit: false });
+      const guide = guideModal(page);
+      await expect(guide).toBeVisible();
+      await guide.getByRole('radio', { name: msg('monitorStr.install1'), exact: true }).check();
+      await submitIn(guide).click();
+      await expect(guide.getByTestId('guide-step2')).toBeVisible();
+      await guide.getByTestId('guide-back').click();
+      await expect(guide.getByTestId('guide-step1')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(guide).toBeHidden();
+    });
+  });
+
+  test('init guide closes with Esc after the file picker closes', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await openVue(page, { isInit: false });
+      const guide = guideModal(page);
+      const picker = page.locator('.ant-modal').filter({ has: page.locator('.ant-modal-title', { hasText: msg('commonStr.selectFile') }) });
+      await expect(guide).toBeVisible();
+      for (const id of ['guide-pick-exe', 'guide-pick-dir']) {
+        await guide.getByRole('radio', { name: msg('monitorStr.install1'), exact: true }).check();
+        await submitIn(guide).click();
+        await guide.getByTestId(id).click();
+        await expect(picker).toBeVisible();
+        await picker.getByRole('button', { name: buttonName('commonStr.close') }).click();
+        await expect(picker).toBeHidden();
+        await expect(guide.getByTestId('guide-step2')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(guide).toBeHidden();
+        await page.getByTestId('init-open').click();
+        await expect(guide.getByTestId('guide-step1')).toBeVisible();
+      }
+    });
+  });
+
+  test('init guide keeps Tab inside on step two', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await openVue(page, { isInit: false });
+      const guide = guideModal(page);
+      await expect(guide).toBeVisible();
+      await guide.getByRole('radio', { name: msg('monitorStr.install1'), exact: true }).check();
+      await submitIn(guide).click();
+      await expect(guide.getByTestId('guide-step2')).toBeVisible();
+
+      const where = () => guide.evaluate((el) => (el.contains(document.activeElement) ? 'inside' : document.activeElement.outerHTML.slice(0, 80)));
+      await expect.poll(where).toBe('inside');
+      // 按的次數比對話框內可停留的元素多，正反向都會繞過頭尾
+      for (const key of ['Tab', 'Shift+Tab']) {
+        const trail = [];
+        for (let i = 0; i < 12; i += 1) {
+          await page.keyboard.press(key);
+          trail.push(await where());
+        }
+        expect(trail, key).toEqual(Array(12).fill('inside'));
+      }
+    });
+  });
+
   test('init guide failure shows message', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       let reply = { json: { success: false, status: '500', msg: 'bad path' } };

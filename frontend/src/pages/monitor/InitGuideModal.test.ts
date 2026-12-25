@@ -200,6 +200,23 @@ describe('InitGuideModal', () => {
     expect($('[data-testid="guide-step2"]')).toBeNull()
   })
 
+  // 按鈕隨舊步驟移除後，焦點會掉到 body，對話框就收不到 Esc
+  it('focus stays in the dialog when the step changes', async () => {
+    await show()
+    $<HTMLInputElement>('[data-testid="guide-step1"] input[type="radio"][value="1"]')!.click()
+    await flushPromises()
+
+    $<HTMLButtonElement>('[data-testid="guide-next"]')!.focus()
+    await click('[data-testid="guide-next"]')
+    expect($('.ant-modal')!.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe($('#guide-exe'))
+
+    $<HTMLButtonElement>('[data-testid="guide-back"]')!.focus()
+    await click('[data-testid="guide-back"]')
+    expect($('.ant-modal')!.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe($('[data-testid="guide-step1"] input[type="radio"][value="1"]'))
+  })
+
   it('backend failure shows its msg literally and stays open', async () => {
     saveNginxGuide.mockRejectedValue(new ApiError('bad <b>path</b>'))
     await show()
