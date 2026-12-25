@@ -3,14 +3,14 @@ import { Modal, message } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import DescrModal from '../../shared/components/DescrModal.vue'
-import { fetchPage, removeServers, setEnable, testPorts } from './api'
+import { fetchLocalSuperAdmin, fetchPage, removeServers, setEnable, testPorts } from './api'
 import { EMPTY_OPTIONS, type ServerRow } from './types'
 import ServerFormModal from './ServerFormModal.vue'
 import ServerPage from './ServerPage.vue'
 
 vi.mock('./api', async original => ({
   ...await original<typeof import('./api')>(),
-  fetchPage: vi.fn(), removeServers: vi.fn(), setEnable: vi.fn(), testPorts: vi.fn(),
+  fetchPage: vi.fn(), removeServers: vi.fn(), setEnable: vi.fn(), testPorts: vi.fn(), fetchLocalSuperAdmin: vi.fn(),
 }))
 enableAutoUnmount(afterEach)
 
@@ -20,7 +20,7 @@ const row: ServerRow = {
 }
 
 function data(records: ServerRow[]) {
-  return { ...EMPTY_OPTIONS, curr: 1, limit: 10, count: records.length, records }
+  return { ...EMPTY_OPTIONS, curr: 1, limit: 10, count: records.length, records, superAdmin: true }
 }
 
 beforeEach(() => {
@@ -34,6 +34,7 @@ beforeEach(() => {
   vi.spyOn(Modal, 'warning').mockImplementation(vi.fn())
   vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
   vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  vi.mocked(fetchLocalSuperAdmin).mockResolvedValue(true)
   vi.mocked(fetchPage).mockResolvedValue(data([row, { ...row, id: 'b', listen: 'abc', listenValid: false, serverName: '*.b' }]))
 })
 afterEach(() => {
@@ -267,4 +268,195 @@ it('ignores a late 404 after a newer search has succeeded', async () => {
   await flushPromises()
   expect(replace).not.toHaveBeenCalled()
   expect(page.text()).not.toContain('spaStr.loadFailed')
+})
+
+// 兩列都帶描述，才能確認唯讀時描述改以文字留在畫面上。
+const described: ServerRow[] = ['a', 'b'].map(id => ({
+  ...row, id, descr: 'server descr', locations: [{ id: 'l' + id, type: 0, path: '/', descr: 'location descr' }],
+}))
+type Page = Awaited<ReturnType<typeof show>>
+
+function controlCounts(page: Page) {
+  const actions = ['add-server', 'import', 'del-all', 'edit', 'clone', 'del', 'descr']
+  const labelled = (text: string) => page.findAll('button').filter(button => button.text() === text).length
+  return {
+    ...Object.fromEntries(actions.map(name => [name, page.findAll(`[data-action="${name}"]`).length])),
+    checkbox: page.findAll('input[type="checkbox"]').length,
+    up: labelled('commonStr.up'),
+    down: labelled('commonStr.down'),
+    locationDescr: page.findAll('.location-item button').length,
+  }
+}
+const switchesDisabled = (page: Page) => page.findAll('.ant-switch').map(item => (item.element as HTMLButtonElement).disabled)
+
+function expectWritable(page: Page) {
+  expect(page.findAll('tbody tr[data-row-key]')).toHaveLength(2)
+  expect(page.text()).not.toContain('spaStr.readOnly')
+  expect(controlCounts(page)).toEqual({
+    'add-server': 1, import: 1, 'del-all': 1, edit: 2, clone: 2, del: 2, descr: 2,
+    checkbox: 3, up: 2, down: 2, locationDescr: 2,
+  })
+  expect(switchesDisabled(page)).toEqual([false, false])
+}
+
+function expectReadOnly(page: Page) {
+  // 先確認資料列與唯讀提示都在，載入中的數量 0 不算數。
+  expect(page.findAll('tbody tr[data-row-key]')).toHaveLength(2)
+  expect(page.text()).toContain('spaStr.readOnly')
+  expect(controlCounts(page)).toEqual({
+    'add-server': 0, import: 0, 'del-all': 0, edit: 0, clone: 0, del: 0, descr: 0,
+    checkbox: 0, up: 0, down: 0, locationDescr: 0,
+  })
+  expect(page.findAll('thead th')).toHaveLength(8)
+  expect(switchesDisabled(page)).toEqual([true, true])
+  for (const id of ['a', 'b']) {
+    const text = page.get(`[data-row-key="${id}"]`).text()
+    expect(text).toContain('server descr')
+    expect(text).toContain('location descr')
+  }
+}
+
+it('shows write controls only when both flags are true', async () => {
+  vi.mocked(fetchPage).mockResolvedValue(data(described))
+  expectWritable(await show())
+  for (const [node, local] of [[true, false], [false, true], [false, false]]) {
+    vi.mocked(fetchPage).mockResolvedValue({ ...data(described), superAdmin: node })
+    vi.mocked(fetchLocalSuperAdmin).mockResolvedValue(local)
+    expectReadOnly(await show())
+  }
+})
+
+it('missing superAdmin field is read only', async () => {
+  const { superAdmin: _, ...missing } = data(described)
+  vi.mocked(fetchPage).mockResolvedValue(missing)
+  expectReadOnly(await show())
+})
+
+it('local role failure is read only', async () => {
+  vi.mocked(fetchPage).mockResolvedValue(data(described))
+  vi.mocked(fetchLocalSuperAdmin).mockRejectedValue(new ApiError('', 500))
+  expectReadOnly(await show())
+  expect(message.error).not.toHaveBeenCalled()
+})
+
+it('stays read only while the local role is pending', async () => {
+  vi.mocked(fetchPage).mockResolvedValue(data(described))
+  for (const superAdmin of [true, false]) {
+    const local = deferred<boolean>()
+    vi.mocked(fetchLocalSuperAdmin).mockReturnValue(local.promise)
+    const page = await show()
+    expectNoWriteControls(page)
+    local.resolve(superAdmin)
+    await flushPromises()
+    if (superAdmin) expectWritable(page)
+    else expectReadOnly(page)
+  }
+  // 相反順序：本機先回、節點未回。首次載入還沒有資料列，以工具列確認畫面已畫出來。
+  for (const superAdmin of [true, false]) {
+    const node = deferred<ReturnType<typeof data>>()
+    vi.mocked(fetchPage).mockReturnValue(node.promise)
+    vi.mocked(fetchLocalSuperAdmin).mockResolvedValue(superAdmin)
+    const page = await show()
+    expect(page.findAll('.spa-toolbar [data-action="test-port"]')).toHaveLength(1)
+    expect(page.text()).not.toContain('spaStr.readOnly')
+    expect(Object.entries(controlCounts(page)).filter(([, count]) => count > 0)).toEqual([])
+    node.resolve(data(described))
+    await flushPromises()
+    if (superAdmin) expectWritable(page)
+    else expectReadOnly(page)
+  }
+})
+
+it('read only keeps search preview and test port', async () => {
+  vi.mocked(fetchPage).mockResolvedValue({ ...data(described), superAdmin: false })
+  vi.mocked(testPorts).mockResolvedValueOnce({ success: true, status: '200' })
+  const page = await show()
+  expectReadOnly(page)
+  expect(page.findAll('.spa-toolbar button').map(b => b.attributes('data-action'))).toEqual(['test-port', 'search'])
+  expect(page.findAll('.actions button').map(b => b.attributes('data-action'))).toEqual(['preview', 'preview'])
+  expect(page.findAll('.actions').map(cell => cell.findAll('button').length)).toEqual([1, 1])
+  await page.get('[data-row-key="b"] [data-action="preview"]').trigger('click')
+  expect(page.getComponent({ name: 'PreviewModal' }).props()).toMatchObject({ open: true, type: 'server', id: 'b' })
+  await page.get('[data-action="test-port"]').trigger('click')
+  await confirmation().onOk!()
+  expect(message.success).toHaveBeenCalledWith('serverStr.noPortUsed')
+  await page.get('#server-keywords').setValue('abc')
+  await page.get('[data-action="search"]').trigger('click')
+  expect(fetchPage).toHaveBeenLastCalledWith({ curr: 1, limit: 10 }, 'abc')
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+// 搜尋失敗後按重新載入，節點與本機角色都停在未回應。
+async function failThenReload(page: Page) {
+  const node = deferred<ReturnType<typeof data>>()
+  const local = deferred<boolean>()
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 500)).mockReturnValueOnce(node.promise)
+  vi.mocked(fetchLocalSuperAdmin).mockReturnValueOnce(local.promise)
+  await page.get('[data-action="search"]').trigger('click')
+  await flushPromises()
+  expect(page.text()).toContain('spaStr.loadFailed')
+  await page.get('.ant-alert button').trigger('click')
+  await flushPromises()
+  return { node: () => node.resolve(data(described)), local: (superAdmin: boolean) => local.resolve(superAdmin) }
+}
+
+async function showWritable() {
+  vi.mocked(fetchPage).mockResolvedValue(data(described))
+  const page = await show()
+  expectWritable(page)
+  return page
+}
+
+function expectNoWriteControls(page: Page) {
+  // 兩個請求都結束前沒有唯讀提示，改以工具列與資料列確認畫面已畫出來。
+  expect(page.findAll('.spa-toolbar [data-action="test-port"]')).toHaveLength(1)
+  expect(page.findAll('tbody tr[data-row-key]')).toHaveLength(2)
+  expect(page.text()).not.toContain('spaStr.readOnly')
+  expect(Object.entries(controlCounts(page)).filter(([, count]) => count > 0)).toEqual([])
+  expect(page.findAll('thead th')).toHaveLength(8)
+  expect(switchesDisabled(page)).toEqual([true, true])
+  for (const id of ['a', 'b']) {
+    const text = page.get(`[data-row-key="${id}"]`).text()
+    expect(text).toContain('server descr')
+    expect(text).toContain('location descr')
+  }
+}
+
+it('hides write controls while a reload after a failure is pending', async () => {
+  const page = await showWritable()
+  await failThenReload(page)
+  expect(fetchLocalSuperAdmin).toHaveBeenCalledTimes(2)
+  expectNoWriteControls(page)
+})
+
+it.each(['node', 'local'] as const)('stays read only after a reload when only the %s role has answered', async first => {
+  const page = await showWritable()
+  const { node, local } = await failThenReload(page)
+  const answers = first === 'node' ? [node, () => local(true)] : [() => local(true), node]
+  answers[0]()
+  await flushPromises()
+  expectNoWriteControls(page)
+  answers[1]()
+  await flushPromises()
+  expectWritable(page)
+})
+
+it.each([[true, false], [false, true]])('ignores a late local role of %s after a newer reload answered %s', async (late, newest) => {
+  const page = await showWritable()
+  const old = await failThenReload(page)
+  const current = await failThenReload(page)
+  expectNoWriteControls(page)
+  const expectNewest = newest ? expectWritable : expectReadOnly
+  current.node()
+  current.local(newest)
+  await flushPromises()
+  expectNewest(page)
+  old.local(late)
+  await flushPromises()
+  expectNewest(page)
 })

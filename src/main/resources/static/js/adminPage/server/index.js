@@ -42,6 +42,8 @@ $(function() {
 		form.render();
 	});
 
+	loadWriteState();
+
 	layui.use('upload', function() {
 		var upload = layui.upload;
 		upload.render({
@@ -78,6 +80,60 @@ $(function() {
 		});
 	});
 })
+
+// 節點旗標為 true 時，還要本機角色也是超管才可寫；讀不到就維持唯讀
+function loadWriteState() {
+	if ($("#searchForm").attr("data-write-state") != "pending") {
+		return;
+	}
+
+	$.ajax({
+		type: 'GET',
+		url: ctx + '/adminPage/export/pageData',
+		dataType: 'json',
+		success: function(data) {
+			applyWriteState(!!data && !!data.success && !!data.obj && data.obj.superAdmin === true);
+		},
+		error: function() {
+			applyWriteState(false);
+		}
+	});
+}
+
+function applyWriteState(writable) {
+	var searchForm = $("#searchForm");
+
+	if (writable) {
+		searchForm.find("template[data-write]").each(function() {
+			releaseTemplate(this);
+		});
+		searchForm.find("[data-readonly]").remove();
+		searchForm.find("input[name='enable']").prop("disabled", false);
+	}
+
+	searchForm.find("template[data-location]").each(function() {
+		if (!writable) {
+			// 描述是使用者輸入，只用文字節點放回；按鈕文字是「描述」代表沒有描述，留空
+			$(this.content.querySelectorAll(".descrBtn")).each(function() {
+				var descr = this.textContent;
+				this.parentNode.replaceChild(document.createTextNode(descr == commonStr.descr ? "" : descr), this);
+			});
+		}
+		releaseTemplate(this);
+	});
+
+	if (writable) {
+		// 勾選框與開關由 layui 另外畫，放回後要重畫
+		form.render();
+	}
+
+	searchForm.attr("data-write-state", writable ? "writable" : "readonly");
+}
+
+// 把 template 換成它的內容；用 importNode 讓 onclick 屬性在目前文件生效
+function releaseTemplate(template) {
+	template.parentNode.replaceChild(document.importNode(template.content, true), template);
+}
 
 function checkType(type, id) {
 	if (type == 0) {

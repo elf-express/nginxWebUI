@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { ApiError, get, post, postRaw, upload } from '../../shared/http'
 import {
   fetchDetail, fetchCertPaths, uploadCertFile, saveServer,
-  fetchPage, removeServers, setEnable, importServer, testPorts, isMissingEndpoint,
+  fetchPage, removeServers, setEnable, importServer, testPorts, isMissingEndpoint, fetchLocalSuperAdmin,
 } from './api'
 
 vi.mock('../../shared/http', async original => ({
@@ -75,4 +75,14 @@ it('uploadCertFile', async () => {
   expect(await uploadCertFile(file)).toBe('/pem')
   expect(upload).toHaveBeenCalledWith('/adminPage/main/upload', expect.any(FormData))
   expect(vi.mocked(upload).mock.calls[0][1].get('file')).toBe(file)
+})
+
+it('fetchLocalSuperAdmin reads the local export pageData', async () => {
+  vi.mocked(get).mockResolvedValueOnce({ superAdmin: true })
+  expect(await fetchLocalSuperAdmin()).toBe(true)
+  expect(vi.mocked(get).mock.calls.at(-1)?.[0]).toBe('/adminPage/export/pageData')
+  for (const obj of [{ superAdmin: false }, {}, { superAdmin: 'true' }, { superAdmin: null }, null]) {
+    vi.mocked(get).mockResolvedValueOnce(obj)
+    expect(await fetchLocalSuperAdmin(), JSON.stringify(obj)).toBe(false)
+  }
 })
