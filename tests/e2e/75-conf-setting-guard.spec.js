@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs, selectServerFile } = require('./helpers');
 const { fixturePass } = require('./test-env');
@@ -9,9 +10,42 @@ const { untraced } = require('./fixtures/untraced');
 test.describe.configure({ mode: 'serial' });
 
 const E577 = path.join(TEST_DATA_DIR, 'e577');
+const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
+const FAKE_DIR = path.join(__dirname, 'fixtures', 'fake-nginx');
+const FAKE_EXE = path.join(FAKE_DIR, process.platform === 'win32' ? 'nginx.cmd' : 'nginx').replace(/\\/g, '/');
 const uploaded = [];
 const certIds = [];
-let root, limited, limitedId, rootCtx, orig, messages, originalLang;
+let root, limited, limitedId, rootCtx, orig, messages, originalLang, cmdSettings;
+
+function withDb(fn) {
+  const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** 記下 setting 表裡指定鍵的原列（沒有就記 null），供 restoreSettings 還原。 */
+function snapshotSettings(keys) {
+  return withDb((db) => keys.map((key) => ({
+    key,
+    row: db.prepare('SELECT id, key, value FROM setting WHERE key = ?').get(key) || null,
+  })));
+}
+
+function restoreSettings(snapshot) {
+  withDb((db) => {
+    for (const { key, row } of snapshot) {
+      if (!row) {
+        db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+      } else if (db.prepare('UPDATE setting SET value = ? WHERE id = ?').run(row.value, row.id).changes === 0) {
+        const now = String(Date.now());
+        db.prepare('INSERT INTO setting(id,key,value,create_time,update_time) VALUES(?,?,?,?,?)').run(row.id, row.key, row.value, now, now);
+      }
+    }
+  });
+}
 
 async function post(api, route, form = {}) {
   return (await apiPost(api, '/adminPage/' + route, { form })).json();
@@ -27,6 +61,7 @@ async function readPaths() {
 test.beforeAll(async ({ browser }) => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
+  cmdSettings = snapshotSettings(['cmdStart', 'cmdStop']);
   const account = { name: 'e577-limited', pass: fixturePass('e577-fixture-2026') };
   limitedId = await createLimitedAdmin(root, account);
   limited = await loginAs(account.name, account.pass);
@@ -59,14 +94,22 @@ test.afterAll(async () => {
       expect(await readPaths()).toEqual(orig);
     }
   } finally {
-    if (certIds.length) await post(root, 'cert/del', { id: certIds.join(',') });
-    fs.rmSync(path.join(TEST_DATA_DIR, 'cert', 'e577-a.example.com'), { recursive: true, force: true });
-    for (const file of uploaded) fs.rmSync(path.dirname(file), { recursive: true, force: true });
-    fs.rmSync(E577, { recursive: true, force: true });
-    if (limitedId) await post(root, 'admin/del', { id: limitedId });
-    await rootCtx?.close();
-    await limited?.dispose();
-    await root?.dispose();
+    try {
+      // conf/runCmd 會記住 cmdStart、cmdStop，還原成開測前的原列
+      if (cmdSettings) {
+        restoreSettings(cmdSettings);
+        expect(snapshotSettings(['cmdStart', 'cmdStop'])).toEqual(cmdSettings);
+      }
+    } finally {
+      if (certIds.length) await post(root, 'cert/del', { id: certIds.join(',') });
+      fs.rmSync(path.join(TEST_DATA_DIR, 'cert', 'e577-a.example.com'), { recursive: true, force: true });
+      for (const file of uploaded) fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      fs.rmSync(E577, { recursive: true, force: true });
+      if (limitedId) await post(root, 'admin/del', { id: limitedId });
+      await rootCtx?.close();
+      await limited?.dispose();
+      await root?.dispose();
+    }
   }
 });
 
@@ -87,7 +130,8 @@ test('getKey and setKey are gone', async () => {
 test('runCmd rejects non-cmd type', async () => {
   const before = await readPaths();
   for (const type of ['nginxExe', 'cmdstart', ' ']) {
-    const response = await apiPost(limited, '/adminPage/conf/runCmd', { form: { type, cmd: 'startNormal' } });
+    // E-743：runCmd 限超管，改由 root 送
+    const response = await apiPost(root, '/adminPage/conf/runCmd', { form: { type, cmd: 'startNormal' } });
     const text = await response.text();
     expect(text).not.toContain(path.join(E577, 'nginx.conf'));
     const r = JSON.parse(text);
@@ -350,12 +394,56 @@ test('replace preserves the saved configuration when the main content is missing
 
 test('replace rejects other path', async () => {
   const other = path.join(E577, 'other.conf');
-  const result = await post(limited, 'conf/replace', {
+  // E-743：replace 限超管，改由 root 送
+  const result = await post(root, 'conf/replace', {
     json: JSON.stringify({ nginxPath: other, nginxContent: '', subName: [], subContent: [] }),
   });
   expect(result.success).toBe(false);
   expect(result.msg).toBe(messages['confStr.nginxPathInvalid']);
   expect(fs.readFileSync(other, 'utf8')).toBe('e577-other');
+});
+
+test('limited runCmd and replace are not permitted', async () => {
+  const other = path.join(E577, 'other.conf');
+  for (const [route, form] of [
+    ['runCmd', { type: 'nginxExe', cmd: 'startNormal' }],
+    ['replace', { json: JSON.stringify({ nginxPath: other, nginxContent: '', subName: [], subContent: [] }) }],
+  ]) {
+    const response = await post(limited, 'conf/' + route, form);
+    expect.soft(response, route).toMatchObject({ success: false, status: '401', msg: messages['loginStr.notPermission'] });
+  }
+  expect(fs.readFileSync(other, 'utf8')).toBe('e577-other');
+});
+
+test('root reload, start and checkBase still run nginx', async () => {
+  // 這句只有假 nginx 真的被執行才會印出
+  const ran = 'test is successful';
+  const dir = E577.replace(/\\/g, '/');
+  const paths = { nginxPath: dir + '/nginx.conf', nginxExe: FAKE_EXE, nginxDir: dir };
+  if (process.platform !== 'win32') fs.chmodSync(path.join(FAKE_DIR, 'nginx'), 0o755);
+  const before = await readPaths();
+  try {
+    const saved = await post(root, 'conf/saveCmd', paths);
+    expect(saved.success, saved.msg).toBe(true);
+    expect(saved.obj).toEqual(paths);
+
+    const reloaded = await post(root, 'conf/reload', paths);
+    expect(reloaded.success, reloaded.msg).toBe(true);
+    expect(reloaded.obj).toContain(messages['confStr.reloadSuccess']);
+    expect(reloaded.obj).toContain(ran);
+
+    const started = await post(root, 'conf/runCmd', { type: 'cmdStart', cmd: 'startNormal' });
+    expect(started.success, started.msg).toBe(true);
+    expect(started.obj).toContain(ran);
+    expect((await post(root, 'conf/getLastCmd', { type: 'cmdStart' })).obj).toBe('startNormal');
+
+    const checked = await post(root, 'conf/checkBase');
+    expect(checked.success, checked.msg).toBe(true);
+    expect(checked.obj).toContain(ran);
+  } finally {
+    await post(root, 'conf/saveCmd', before);
+    expect(await readPaths()).toEqual(before);
+  }
 });
 
 test('loadOrg rejects other path', async () => {

@@ -62,6 +62,7 @@ class AppFilterTest {
 		ReflectUtil.setFieldValue(adminService, "sqlHelper", sqlHelper);
 		creditService = new CreditService();
 		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(adminService, "creditService", creditService);
 
 		VersionConfig versionConfig = new VersionConfig();
 		versionConfig.currentVersion = "0.0.0";
@@ -406,7 +407,11 @@ class AppFilterTest {
 
 	@Test
 	void postWithTokenInHeaderReachesHandler() throws Throwable {
-		FakeContext ctx = loggedIn("/adminPage/bak/delAll").method("POST").header("X-CSRF-Token", "tok-1");
+		// E-743：bak/delAll 限超管，session 要有超管帳號
+		Admin admin = new Admin();
+		admin.setType(0);
+		FakeContext ctx = loggedIn("/adminPage/bak/delAll").session("admin", admin).method("POST")
+				.header("X-CSRF-Token", "tok-1");
 		assertEquals(1, run(ctx));
 	}
 
