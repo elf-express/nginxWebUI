@@ -35,7 +35,7 @@ export function fetchBakCompare(id: string) {
 }
 
 export function restoreBak(id: string) {
-  return post(BAK_BASE + '/replace', { id })
+  return post<string | undefined>(BAK_BASE + '/replace', { id })
 }
 
 export function removeBak(id: string) {
