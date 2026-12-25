@@ -222,7 +222,7 @@
 
 								<td>
 									<div style="max-height: 300px;overflow: hidden;" id="${ext.server.id}_str">
-									<#if canWrite><template data-location>${ext.locationStr?replace("<(/?template)", "&lt;$1", "ri")}</template><#else>${ext.locationStr?replace("<button[^>]*class='descrBtn'[^>]*>\\Q" + commonStr.descr + "\\E</button>", "", "r")?replace("<button[^>]*class='descrBtn'[^>]*>(.*?)</button>", "$1", "rs")}</#if>
+									<#if canWrite><template data-location>${ext.locationStr?replace("<(/?template)", "&lt;$1", "ri")}</template><#else>${ext.locationStr}</#if>
 									</div>
 
 									<#if ext.overflow>
