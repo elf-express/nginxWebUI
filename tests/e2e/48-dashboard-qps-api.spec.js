@@ -8,6 +8,7 @@ const http = require('http');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { TEST_DATA_DIR, login, csrfHeaders, csrfPost, projectVersion } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const QPS = '/adminPage/dashboard/qps';
 const RETRY = '/adminPage/dashboard/qpsRetry';
@@ -180,7 +181,7 @@ test.describe('首頁 QPS API（E-485）', () => {
       let remoteId;
       try {
         await okObj(await csrfPost(page, '/adminPage/remote/addOver', {
-          form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: 'stub', code: '', auth: '', descr: `e485-${randomUUID()}` },
+          form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: fixturePass('stub'), code: '', auth: '', descr: `e485-${randomUUID()}` },
         }));
         const remotes = await (await page.request.get('/adminPage/remote/allTable')).json();
         remoteId = remotes.data.find((r) => r.ip === '127.0.0.1' && r.port === port).id;

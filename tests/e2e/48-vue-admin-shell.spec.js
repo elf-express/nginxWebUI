@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost, adminIdByName, projectVersion } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
 const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
@@ -431,7 +432,7 @@ test.describe('Vue 後台外框', () => {
     let remoteId;
     try {
       const port = stub.address().port;
-      const saved = await (await csrfPost(page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'e379-stub', pass: 'stub', code: '', auth: '', descr } })).json();
+      const saved = await (await csrfPost(page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'e379-stub', pass: fixturePass('stub'), code: '', auth: '', descr } })).json();
       expect(saved.success).toBe(true);
       const remotes = await (await page.request.get('/adminPage/remote/allTable')).json();
       remoteId = remotes.data.find((remote) => remote.ip === '127.0.0.1' && remote.port === port).id;
@@ -452,7 +453,7 @@ test.describe('Vue 後台外框', () => {
 
   test('受限管理員看不到管理員／SSO 連結，超管看得到', async ({ page, browser, baseURL }) => {
     const name = `e379-limited-${Date.now()}`;
-    const pass = 'E379-limited-pass';
+    const pass = fixturePass('e379-limited-pass');
     const added = await (await csrfPost(page, '/adminPage/admin/addOver', { form: { name, api: 'false', type: '1' } })).json();
     expect(added.success).toBe(true);
     let id;

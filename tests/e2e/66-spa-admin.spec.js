@@ -7,6 +7,7 @@ const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
   adminIdByName, pageRecords, projectVersion,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
 const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
@@ -107,7 +108,7 @@ test('restricted admin cannot open admin page', async ({ browser }) => {
   const root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
   const name = 'e559-restricted-page';
-  const pass = 'E559-limited-pass';
+  const pass = fixturePass('e559-limited-pass');
   let id;
   let context;
   try {
@@ -156,7 +157,7 @@ test('offline remote session can load and save local admin settings', async ({ p
   };
   let id;
   try {
-    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: 'stub', code: '1234', monitor: '0' };
+    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: fixturePass('stub'), code: '1234', monitor: '0' };
     expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;
@@ -307,7 +308,7 @@ test.describe('administrator accounts', () => {
   const notice = (page, type) => page.locator('.ant-message-' + type);
   const accountNames = new Set();
   const groups = new Set();
-  const pass = 'e559-initial-pass';
+  const pass = fixturePass('e559-initial-pass');
   let root;
 
   test.beforeAll(async () => { root = await loginAs(TEST_ADMIN, TEST_PASS); });

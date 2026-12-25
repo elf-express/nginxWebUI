@@ -39,6 +39,7 @@ build/
 
 ### Secrets ###
 .env
+.env.test
 
 ### Runtime ###
 docker-data/

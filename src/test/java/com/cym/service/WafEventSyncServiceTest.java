@@ -30,11 +30,12 @@ import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.utils.CrowdSecCredentials;
 
 import cn.hutool.json.JSONObject;
+import com.cym.testsupport.TestEnv;
 
 /** WAF 事件同步：第一次與之後的時間區間、alert id 去重、滿頁往前翻、失敗後補拉、錯誤碼、缺口判斷、保留天數與清理 */
 class WafEventSyncServiceTest {
 	private static final String MACHINE = "nginxwebui";
-	private static final String PASSWORD = "machine-pass-0123456789";
+	private static final String PASSWORD = TestEnv.fixturePass("crowdsec-machine");
 	private static final String KEY = "bouncer-key-0123456789";
 	private static final String SHOP = "shop.example.test";
 	private static final Instant BASE = Instant.parse("2026-10-24T03:00:00Z");

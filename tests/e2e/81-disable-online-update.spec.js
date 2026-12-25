@@ -4,6 +4,7 @@ const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, JAR_PATH, TEST_CAPTCHA, login, csrfPost, loginAs, apiPost, createLimitedAdmin,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 async function dictionary(page) {
@@ -24,7 +25,7 @@ async function expectDisabled(page, response) {
 
 test.describe('disabled online update API', () => {
   const name = 'e575-' + Date.now().toString(36);
-  const pass = 'Limited1234';
+  const pass = fixturePass('limited1234');
   let page, id, lang, stub;
 
   test.beforeAll(async ({ browser }) => {
@@ -137,7 +138,7 @@ test.describe('disabled update in remote mode', () => {
     const descr = 'e575-node-' + stub.port;
     await remote('addOver', {
       protocol: 'http', ip: stub.host, port: String(stub.port), descr,
-      name: 'stub-user', pass: 'stub-password', code: TEST_CAPTCHA,
+      name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA,
     });
     const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
     id = rows.find(row => row.descr === descr).id;

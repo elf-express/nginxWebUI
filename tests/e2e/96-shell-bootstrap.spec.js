@@ -10,9 +10,10 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, login, csrfPost, loginAs, newSessionAs, apiPost,
   createLimitedAdmin, projectVersion,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
 
-const LIMITED = { name: 'e555-shell-limited', pass: 'E555-shell-limited-2026' };
+const LIMITED = { name: 'e555-shell-limited', pass: fixturePass('e555-shell-limited-2026') };
 const NODE_DESCR = 'e555-node';
 const TOP_KEYS = ['projectName', 'currentVersion', 'brand', 'lang', 'messages', 'admin', 'node', 'update', 'menu'];
 const GROUP_KEYS = ['key', 'labelKey', 'icon', 'items'];
@@ -127,7 +128,7 @@ async function addStubNode(descr, parentId = '') {
   stubs.push(stub);
   const added = await (await apiPost(root, '/adminPage/remote/addOver', {
     form: {
-      protocol: 'http', name: 'stub-user', pass: 'stub-password', descr,
+      protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr,
       code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId,
     },
   })).json();
@@ -329,7 +330,7 @@ const XSS_NAME = '<img src=x onerror=window.__x=1>';
 
 /** 以名稱含 HTML 的受限帳號登入並切到描述 <i>n</i> 的節點；節點的 /adminPage/basic 回該帳號切換前的舊頁 */
 async function withXssSession(browser, run) {
-  const account = { name: 'e555-xss', pass: 'E555-xss-2026' };
+  const account = { name: 'e555-xss', pass: fixturePass('e555-xss-2026') };
   const groupName = 'e555-xss-group';
   let groupId, accountId, context;
   try {
@@ -581,7 +582,7 @@ test('shell data built on master in remote mode', async ({ page }) => {
 
     const edited = await (await apiPost(root, '/adminPage/remote/addOver', {
       form: {
-        id, protocol: 'http', name: 'stub-user', pass: 'stub-password', descr: '',
+        id, protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr: '',
         code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '',
       },
     })).json();

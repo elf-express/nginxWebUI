@@ -31,6 +31,7 @@ import com.cym.utils.CrowdSecCredentials;
 import com.zaxxer.hikari.HikariDataSource;
 
 import cn.hutool.core.util.ReflectUtil;
+import com.cym.testsupport.TestEnv;
 
 /**
  * WAF 事件批次交易（E-501）：寫一半失敗整批回滾、重播補齊；連線池上限 1 時存入與清理交錯不留孤立規則。
@@ -110,7 +111,7 @@ class WafEventWriteIntegrationTest {
 	/** 真實資料庫上的同步：假 LAPI 依 until 分頁回 desc 排好的 alert，設定與 WAF 表都在同一個隔離庫 */
 	static final class SyncRig implements AutoCloseable {
 		static final String MACHINE = "nginxwebui";
-		static final String PASSWORD = "machine-pass-0123456789";
+		static final String PASSWORD = TestEnv.fixturePass("crowdsec-machine");
 		static final String KEY = "bouncer-key-0123456789";
 
 		final WafDatabaseFixture fixture;

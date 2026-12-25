@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, loginAs, apiPost, createLimitedAdmin } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const url = '/adminPage/siteResource';
 // 本 spec 建立的 www 目錄名稱都含這個標記，清理時只刪這些列
@@ -85,7 +86,7 @@ async function createWww(page, name, descr) {
   return row;
 }
 
-async function createPassword(page, name, pass = 'E546-pass', descr = 'e546') {
+async function createPassword(page, name, pass = fixturePass('e546-pass'), descr = 'e546') {
   await json(await csrfPost(page, '/adminPage/password/addOver', { form: { id: '', name, pass, descr } }));
   return (await pageData(page, '?curr=1&limit=1000')).authFiles.records.find(row => row.name === name);
 }
@@ -206,7 +207,7 @@ test('english labels', async ({ page }) => {
 test('restricted admin can read pageData', async () => {
   const root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
-  const user = { name: 'e546-sr-limited', pass: 'E546-limited-pass' };
+  const user = { name: 'e546-sr-limited', pass: fixturePass('e546-limited-pass') };
   let id;
   let api;
   try {

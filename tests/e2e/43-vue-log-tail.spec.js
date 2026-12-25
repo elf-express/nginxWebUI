@@ -10,6 +10,7 @@ const path = require('path');
 const http = require('http');
 const { randomUUID } = require('crypto');
 const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords, projectVersion } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const labels = {
   zh_TW: { title: '日誌檢視器', copy: '複製顯示內容', pause: '暫停顯示', resume: '恢復顯示', follow: '跟隨最新內容', wrap: '自動換行', region: '日誌內容', toolbar: '日誌操作', manual: '手動複製' },
@@ -536,7 +537,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     let remoteId;
     try {
       const port = stub.address().port;
-      const saved = await (await csrfPost(logApp.page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: 'stub', code: '', auth: '', descr: `e478-${randomUUID()}` } })).json();
+      const saved = await (await csrfPost(logApp.page, '/adminPage/remote/addOver', { form: { ip: '127.0.0.1', port, protocol: 'http', name: 'stub', pass: fixturePass('stub'), code: '', auth: '', descr: `e478-${randomUUID()}` } })).json();
       expect(saved.success).toBe(true);
       const remotes = await (await logApp.page.request.get('/adminPage/remote/allTable')).json();
       remoteId = remotes.data.find((remote) => remote.ip === '127.0.0.1' && remote.port === port).id;

@@ -5,10 +5,11 @@
  */
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 
-const API_ADMIN = { name: 'e529-api', pass: 'E529-api-pass' };
+const API_ADMIN = { name: 'e529-api', pass: fixturePass('e529-api-pass') };
 
 test.describe('負載均衡類型降級檢查與 proxyType 合法值（E-529）', () => {
   let root; // 超管 session：建立 API 帳號、打後台路由

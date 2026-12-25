@@ -10,6 +10,7 @@ const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs,
 } = require('./helpers');
+const { fixturePass } = require('./test-env');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -21,7 +22,7 @@ const SECRET_FIELDS = [
 const secretValue = (field) => `e576-secret-${field}`;
 const NINETY_DAYS = 7776000000;
 
-const LIMITED = { name: 'e553-limited', pass: 'E553-limited-2026' };
+const LIMITED = { name: 'e553-limited', pass: fixturePass('e553-limited-2026') };
 const GEOIP_DIR = path.join(TEST_DATA_DIR, 'geoip');
 
 let root, limited, limitedId;
