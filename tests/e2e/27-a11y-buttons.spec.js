@@ -8,6 +8,8 @@ const PROTECTION_CERT_PAGE = '/adminPage/protectionCert';
 const MIGRATED_PAGES = ['/adminPage/export', '/adminPage/operateLog', '/adminPage/log', '/adminPage/sso', ADMIN_PAGE, '/adminPage/template', '/adminPage/siteResource', UPSTREAM_PAGE, STREAM_PAGE, '/adminPage/remote', '/adminPage/server', '/adminPage/http', '/adminPage/conf', PROTECTION_CERT_PAGE];
 // Vue 版頁面要等內容掛載完才檢查
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
+// 這四頁的寫入按鈕要等本機角色回應才出現（E-733），沒等到就檢查會漏掉它們
+const ROLE_PAGES = ['/adminPage/basic', '/adminPage/template', UPSTREAM_PAGE, STREAM_PAGE];
 const LISTING_PAGES = [
   '/adminPage/server?legacy=1',
   '/adminPage/http?legacy=1',
@@ -25,6 +27,9 @@ async function gotoSettled(page, path) {
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   if (SPA_PAGES.includes(path)) {
     await expect(page.locator('#app h1')).toBeVisible();
+  }
+  if (ROLE_PAGES.includes(path)) {
+    await expect(page.locator('#app [data-action="add"]')).toBeVisible();
   }
   if (path === PROTECTION_CERT_PAGE) {
     // h1 比 pageData 早出現，等分頁內容掛上才檢查

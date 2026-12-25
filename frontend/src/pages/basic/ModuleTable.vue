@@ -5,6 +5,8 @@ import { t, te } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { useBasicStore, type Module } from './store'
 
+defineProps<{ canWrite: boolean }>()
+
 const store = useBasicStore()
 const onDisk = computed(() => new Set(store.modulesOnDisk))
 
@@ -53,6 +55,7 @@ async function toggle(module: Module, checked: boolean) {
           <Switch
             v-if="onDisk.has(record.name)"
             :checked="!!record.enable"
+            :disabled="!canWrite"
             :aria-label="record.name"
             @change="(checked: unknown) => toggle(record as Module, checked === true)"
           />
