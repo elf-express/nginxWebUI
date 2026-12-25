@@ -6,7 +6,7 @@
 
 ### Requirement: 受限帳號不能寫入四頁
 
-受限帳號（`Admin.type=1`）呼叫負載均衡、stream、基礎參數、參數模板四頁的 20 個後台寫入端點時 MUST 都得到「401 那組回應」，資料不變。「401 那組回應」＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。後台寫入都帶合法 CSRF。
+受限帳號（`Admin.type=1`）呼叫負載均衡、stream、基礎參數、參數模板四頁的 20 個後台寫入端點時 MUST 都得到「401 那組回應」，資料不變。「401 那組回應」＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。後台寫入都帶合法 CSRF。`upstreamStatus`、`upstreamOver` 收進清單，controller 原檢查保留。
 
 #### Scenario: 受限帳號逐一呼叫 20 個端點
 
@@ -79,11 +79,11 @@
 #### Scenario: 停用 API 或無效的 token
 
 - **WHEN** 帳號被改成 `api:'false'` 後的舊 token、或無效 token，呼叫 `getBasic`、`insertOrUpdateBasic`
-- **THEN** 回 `apiStr.wrongToken`。
+- **THEN** 回 `apiStr.wrongToken`（既有）。
 
 ### Requirement: 受限帳號仍可檢視
 
-四頁的網址（含 `?legacy=1`）與讀取端點 MUST 對受限帳號照常回應：四頁的 `pageData`、`detail`；`upstream/parseBlock`、`blockPreview`、`getDescr`；`stream/parseBlock`、`previewBlock`；`template/allowedDefs`、`getTemplate`；`main/preview`；`/api/upstream/getPage`、`getServerByUpstreamId`；`/api/basic/getBasic`、`getStream`；`/api/param/getList`。
+四頁的網址（含 `?legacy=1`）與讀取端點 MUST 對受限帳號照常回應：四頁的 `pageData`、`detail`；`upstream/parseBlock`、`blockPreview`、`getDescr`；`stream/parseBlock`、`previewBlock`；`template/allowedDefs`、`getTemplate`；`main/preview`；`/api/upstream/getPage`、`getServerByUpstreamId`；`/api/basic/getBasic`、`getStream`；`/api/param/getList`。`previewBlock`、`main/preview` 在 CrowdSec 啟用時會寫 bouncer 設定檔，仍算讀取。
 
 #### Scenario: 受限帳號開新舊四頁
 
@@ -97,7 +97,7 @@
 
 ### Requirement: 遠端模式在主控端擋下
 
-主控端登入受限帳號時，四頁寫入清單內的請求 MUST 在轉發前被拒；受限 `creditKey` 直接到含同一份清單的節點時 MUST 由節點過濾器拒絕。401 那組回應＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。
+主控端登入受限帳號時，本規格寫入清單內的請求 MUST 在轉發前被拒；受限 `creditKey` 直接到含本規格清單的節點時 MUST 由節點過濾器拒絕。401 那組回應＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。
 
 #### Scenario: 遠端模式下受限帳號的寫入不轉發
 
@@ -111,7 +111,7 @@
 
 ### Requirement: Vue 四頁對受限帳號唯讀
 
-負載均衡、stream、基礎參數、參數模板四個 Vue 頁 MUST 只在本機角色（`protectionCert/role`）回布林 `superAdmin === true` 時可寫。等待、受限或角色無效時，寫入控制項 0 個、寫入視窗未掛載、讀取功能可用、開關停用。提示（`spaStr.readOnlyConfigPages`）MUST 只在資料成功、角色有結果且不可寫時出現 1 個。超管照原有條件、沒有提示。
+負載均衡、stream、基礎參數、參數模板四個 Vue 頁 MUST 只在本機角色（`protectionCert/role`）回布林 `superAdmin === true` 時可寫，其餘都唯讀。頁面資料不等角色；角色失敗不提示錯誤、不重試。等待、受限或角色無效時，「受限帳號與超管開四頁」表中「不在」的 0 個、「照常可用」可用、開關停用，操作欄保留。只供寫入的視窗（編輯、區塊編輯、精靈、選模板、描述、監控設定）確認超管前與唯讀時不掛載（`open=false` 不算）。提示（`spaStr.readOnlyConfigPages`）MUST 只在資料成功、角色有結果且不可寫時出現 1 個，放清單（模板頁是分組）之前，基礎參數頁放麵包屑下方。超管照原有條件、沒有提示。
 
 #### Scenario: 等待角色
 
@@ -131,7 +131,7 @@
 #### Scenario: 角色失敗或格式不符
 
 - **WHEN** 角色失敗、沒有 `obj`、`{}`、`superAdmin` 為 `null`、`"true"`、`1`
-- **THEN** 角色查詢正常結束，同受限、1 個提示、沒有錯誤通知、角色請求 1 次。
+- **THEN** `loadRole()` 正常結束，同受限、1 個提示、沒有錯誤通知、角色請求 1 次。
 
 #### Scenario: 角色先回、資料未回
 
@@ -145,15 +145,15 @@
 
 #### Scenario: 角色請求只送一次
 
-- **WHEN** 搜尋、換頁；連續查詢角色兩次；角色查詢丟例外
-- **THEN** 角色請求仍 1 次；兩次查詢得同一個 Promise；丟例外時仍正常結束、唯讀。
+- **WHEN** 搜尋、換頁；連續 `loadRole()` 兩次；`fetchCanWrite` 丟例外
+- **THEN** 角色請求仍 1 次；兩次 `loadRole()` 得同一個 Promise；`fetchCanWrite` 丟例外仍正常結束、唯讀。
 
 #### Scenario: 受限帳號與超管開四頁
 
-- **WHEN** 四頁各 2 筆（負載均衡 1 筆有描述）；受限帳號開四頁，再由超管開四頁
+- **WHEN** 真頁，四頁各 2 筆（負載均衡 1 筆有描述）；受限帳號開四頁，再由超管開四頁
 - **THEN** 受限帳號：下表「不在」的都 0，描述是純文字或空白，「照常可用」的可用（預覽開得了也關得掉），模板列有數量、定義標籤與 1 顆 `tpl-view`，各 1 個提示。超管：沒有提示，新增、編輯、刪除在。
 
-| 頁 | 唯讀時不在 | 顯示但停用 | 照常可用 |
+| 頁 | 唯讀時不在（條件渲染） | 顯示但停用 | 照常可用 |
 | -- | -- | -- | -- |
 | 負載均衡 | 區塊新增、新增、批次刪除、勾選欄；每列編輯、複製、刪除、上移、下移；描述編輯入口（有描述顯示純文字）；監控按鈕 | 寄信開關 | 搜尋、換頁、每列預覽、監控狀態文字 |
 | stream | 區塊新增、新增參數、精靈、選模板、批次刪除、勾選欄；每列編輯、刪除、上移、下移 | 無 | 工具列預覽 |
@@ -167,7 +167,7 @@
 
 ### Requirement: 參數模板的唯讀檢視
 
-不可寫的帳號 MUST 能以每列的「檢視參數模板」（`tpl-view`）逐條看模板參數，但不能改。
+不可寫的帳號 MUST 能逐條看模板參數但不能改。唯讀（含等待）時每列只有 `templateStr.view`（`tpl-view`），開檢視視窗：標題同鍵、寬 `min(850px, 92vw)`、頁尾只有 `commonStr.close`，過高時窗內捲動，不呼叫 `allowedDefs`、`addOver`、`del`。上半部取清單那一列：名稱、分組、自動套用到（每層一個標籤，文字同清單頁，未知值原樣顯示；沒有就 `templateStr.defNone`）、參數數量（只用 `paramCount`）；窄螢幕一列一項。下半部每次開窗取一次 `detail`，照 `paramList` 順序、不分頁，欄 `commonStr.name`、`commonStr.value`，值保留換行。
 
 #### Scenario: 檢視含引用的模板
 
@@ -192,12 +192,12 @@
 #### Scenario: 引用列缺欄
 
 - **WHEN** 引用列 `name`、`value` 為 null；`templateName` 為空字串、空白、null、缺欄
-- **THEN** `name`、`value` 為 null 仍是引用列；`templateName` 缺少時顯示 `templateValue`。
+- **THEN** `name`、`value` 為 null 仍是引用列；`templateName` 為空字串、空白、null、缺欄時顯示 `templateValue`。
 
 #### Scenario: 讀取失敗
 
 - **WHEN** `detail` 回 `success:false` 有 `msg`、沒有 `msg`、沒轉址的 HTTP 401、非 JSON、斷線
-- **THEN** 視窗開著，`role="alert"` 1 個（第一種是 `msg`，其餘 `commonStr.errorInfo`），錯誤通知 1 次，沒有 `commonStr.noData`，不重試。
+- **THEN** 視窗開著，`role="alert"` 1 個（第一種是 `msg`，其餘 `commonStr.errorInfo`），`notifyError` 1 次，沒有 `commonStr.noData`，不重試。
 
 #### Scenario: 被轉址
 
@@ -226,7 +226,7 @@
 
 ### Requirement: 舊四頁被拒時看得到訊息
 
-受限帳號在舊四頁（`?legacy=1`）寫入被拒時 MUST 出現 `loginStr.notPermission`，資料不變、不重新整理、不重試。在前一次切換已處理完的前提下，模組開關與寄信開關失敗 MUST 只撥回失敗那筆，前面成功的保留。模組開關先送自己，成功才逐筆送相依模組，失敗就停止。401 那組回應＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。
+受限帳號在舊四頁（`?legacy=1`）寫入被拒時 MUST 出現 `loginStr.notPermission`，資料不變、不重新整理、不重試；不依角色改畫面。在前一次切換已處理完的前提下，兩種開關失敗 MUST 只撥回失敗那筆，前面成功的保留；不加防連點。模組開關先送自己，成功才逐筆送相依模組，失敗只撥回那一筆並停止；寄信開關失敗撥回那一列。超管全部成功時請求、狀態與提示不變。401 那組回應＝HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`。
 
 #### Scenario: 舊四頁的新增與刪除被拒
 
