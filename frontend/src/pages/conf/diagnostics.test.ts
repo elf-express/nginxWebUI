@@ -56,3 +56,8 @@ it('multiple errors multiple cards', () => {
     + 'nginx: [emerg] host not found in upstream "backend.local"'
   expect(diagnoseRaw(raw).map(match => match.detail)).toEqual(['gzp', 'backend.local'])
 })
+
+it('diagnoseRaw decodes escaped output', () => {
+  const raw = "<span class='blue'>nginx -t -c /h/temp/nginx.conf</span><br>Verify FAIL<br>nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;<br>"
+  expect(diagnoseRaw(raw)).toContainEqual(expect.objectContaining({ detail: 'foo', descKey: 'confStr.diagUnknownDir' }))
+})

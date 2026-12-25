@@ -106,15 +106,17 @@ async function setCollapsed(page, collapsed) {
   }, collapsed);
 }
 
-/** 由頁面伺服器渲染的舊版選單（隱藏中）取得實際允許的導覽 href */
+/** 由頁面伺服器渲染的舊版選單（隱藏中）取得實際允許的導覽 href；舊選單帶 ctx，兩邊都只比路徑與 query */
 async function serverRenderedHrefs(page) {
   return page.locator('.layui-side nav a').evaluateAll((anchors) => anchors
     .map((a) => a.getAttribute('href'))
-    .filter((href) => href && !/^javascript:/i.test(href)));
+    .filter((href) => href && !/^javascript:/i.test(href))
+    .map((href) => { const url = new URL(href, location.href); return url.pathname + url.search; }).sort());
 }
 
 async function vueHrefs(page) {
-  return page.locator('#adminShellApp nav a').evaluateAll((anchors) => anchors.map((a) => a.getAttribute('href')));
+  return page.locator('#adminShellApp nav a').evaluateAll((anchors) => anchors
+    .map((a) => { const url = new URL(a.getAttribute('href'), location.href); return url.pathname + url.search; }).sort());
 }
 
 async function newSession(browser, baseURL, name, pass) {
@@ -155,7 +157,7 @@ test.describe('Vue 後台外框', () => {
 
   test('every menu item has an icon', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
     const rows = await page.locator('#adminShellApp nav li.ant-menu-item').evaluateAll((items) => items.map((li) => ({
       text: li.textContent.trim(), icons: li.querySelectorAll('svg').length,
@@ -167,7 +169,7 @@ test.describe('Vue 後台外框', () => {
 
   test('menu icons persist after collapse and navigation', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
     await closeLayers(page);
     const count = await page.locator('#adminShellApp nav li.ant-menu-item').count();
@@ -187,13 +189,22 @@ test.describe('Vue 後台外框', () => {
 
   test('menu item accessible name is only its label', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor');
+    await page.goto('/adminPage/monitor?legacy=1');
     await shellReady(page);
+    // 新頁不延續 beforeEach 的清場：nginx 路徑未設定時舊頁會再彈引導，遮罩會擋住點群組標題
+    const guide = (await page.locator('#isInit').count()) > 0 && (await page.locator('#isInit').inputValue()) === 'false';
+    if (guide) await expect(page.locator('.layui-layer-page').first()).toBeVisible();
+    await closeLayers(page);
+    await expect(page.locator('.layui-layer-shade:visible')).toHaveCount(0);
+    test.info().annotations.push({ type: 'nginx-guide', description: guide ? 'shown' : 'not-needed' });
     const links = page.locator('#adminShellApp nav li.ant-menu-item a');
     const n = await links.count();
     expect(n).toBeGreaterThan(0);
     for (let i = 0; i < n; i++) {
       const link = links.nth(i);
+      // 收合群組的項目是 display:none，可存取名稱為空；所屬群組收合時才展開（首頁沒有父組）
+      const title = link.locator('xpath=ancestor::li[contains(concat(" ", normalize-space(@class), " "), " ant-menu-submenu ")][1]/div[contains(@class, "ant-menu-submenu-title")]');
+      if ((await title.count()) > 0 && (await title.getAttribute('aria-expanded')) === 'false') await title.click();
       const text = (await link.textContent()).trim();
       await expect(link).toHaveAccessibleName(text);
       await expect(link.locator('svg')).toHaveCount(0);
@@ -376,19 +387,28 @@ test.describe('Vue 後台外框', () => {
     // base.js 仍把本機／遠端名稱寫進隱藏的舊選單，可見值由 Vue 呈現
     await expect(page.locator('#localType')).not.toHaveText('');
     const localType = (await page.locator('#localType').textContent()).trim();
-    await expect(page.locator('#adminShellApp nav .ant-menu-submenu-title').first()).toHaveText(localType);
+    await expect(page.locator('#adminShellApp header .shell-node-name')).toHaveText(localType);
     await header.getByRole('button', { name: m['commonStr.userTutorial'], exact: true }).click();
-    await expect(page.locator('.layui-layer-page').last()).toBeVisible();
-    await closeLayers(page);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('img[src="/img/help/zh.svg"]')).toBeVisible();
+    // antd 等進場動畫結束才把焦點移進對話框，之前按 Esc 收不到
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    // antd 會在兩個中文字的按鈕文字間插入空白
+    const close = new RegExp(`^${[...m['commonStr.close']].join('\\s*')}$`);
     await header.getByRole('button', { name: startsWith(m['commonStr.changeLang']) }).click();
-    await expect(page.locator('#changeLangDiv')).toBeVisible();
-    await page.locator('.lang-option[data-lang="en_US"]').click();
-    await expect(page.locator('#lang')).toHaveValue('en_US');
-    await closeLayers(page);
-    let confirmed = '';
-    page.once('dialog', (dialog) => { confirmed = dialog.message(); dialog.dismiss(); });
+    const language = page.getByRole('dialog', { name: m['commonStr.changeLang'] });
+    await expect(language).toBeVisible();
+    await language.getByRole('radio', { name: 'English' }).click();
+    await expect(language.getByRole('radio', { name: 'English' })).toBeChecked();
+    await language.locator('.ant-modal-footer').getByRole('button', { name: close }).click();
+    await expect(language).toBeHidden();
     await header.getByRole('button', { name: m['commonStr.exit'], exact: true }).click();
-    await expect.poll(() => confirmed).not.toBe('');
+    const confirm = page.getByRole('dialog').filter({ hasText: m['baseStr.exit'] });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: close }).click();
+    await expect(confirm).toBeHidden();
     await expect(page).toHaveURL(/\/adminPage\/server/);
   });
 
@@ -418,9 +438,9 @@ test.describe('Vue 後台外框', () => {
       await csrfPost(page, '/adminPage/remote/change', { form: { id: remoteId } });
       await page.goto('/adminPage/remote');
       await shellReady(page);
-      const title = page.locator('#adminShellApp nav .ant-menu-submenu-title').first();
+      const title = page.locator('#adminShellApp header .shell-node-name');
       await expect(title).toHaveText(descr);
-      await expect(page.locator('#adminShellApp nav b')).toHaveCount(0);
+      await expect(page.locator('#adminShellApp b')).toHaveCount(0);
       await expect(page.locator('#localType')).toHaveText(descr);
       await expect(page.locator('#localType b')).toHaveCount(0);
     } finally {

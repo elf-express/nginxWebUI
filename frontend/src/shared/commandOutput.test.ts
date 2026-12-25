@@ -46,3 +46,22 @@ it('pairs each opener with the first closing tag on the same line', () => {
     plain('a'), emphasized("b<span class='blue'>c"), plain('d</span>'), emphasized('e'),
   ]])
 })
+
+it('decodes each segment after splitting', () => {
+  expect(parseCommandOutput("<span class='blue'>本機> </span>a &lt;b&gt;<br><span class='blue'>節點> </span>fail")).toEqual([
+    [emphasized('本機> '), plain('a <b>')],
+    [emphasized('節點> '), plain('fail')],
+  ])
+  expect(parseCommandOutput("<span class='blue'>a &amp; b</span>x")).toEqual([[emphasized('a & b'), plain('x')]])
+})
+
+it('decodes six entities one layer', () => {
+  expect(parseCommandOutput('&lt;&gt;&quot;&#039;&nbsp;&amp;')).toEqual([[plain('<>"\'\u00a0&')]])
+  expect(parseCommandOutput('&amp;lt;')).toEqual([[plain('&lt;')]])
+  expect(parseCommandOutput('a  b')).toEqual([[plain('a  b')]])
+})
+
+it('escaped structural text stays literal', () => {
+  expect(parseCommandOutput('a&lt;br&gt;b')).toEqual([[plain('a<br>b')]])
+  expect(parseCommandOutput("&lt;span class=&#039;blue&#039;&gt;x&lt;/span&gt;")).toEqual([[plain("<span class='blue'>x</span>")]])
+})

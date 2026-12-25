@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest'
 import { resultPlain, toNginxStatus, toResultText } from './nginxResult'
 
+const ESCAPED = "<span class='blue'>nginx -t -c /h/temp/nginx.conf</span><br>Verify FAIL<br>nginx: [emerg] unknown directive &quot;foo&quot; &lt;img src=x onerror=window.__x=1&gt;<br>"
+
 it('checkDetail format', () => {
   expect(toResultText("<span class='blue'>nginx -t</span><br>V<br>out1<br>out2")).toEqual({
     command: 'nginx -t', lines: ['V', 'out1', 'out2'],
@@ -51,8 +53,22 @@ it('plain text only', () => {
   expect(toResultText('abc').lines).toEqual(['abc'])
 })
 
-it('entities not decoded', () => {
-  expect(toResultText('&lt;x&gt;').lines).toEqual(['&lt;x&gt;'])
+it('entities decoded one layer after parsing', () => {
+  expect(toResultText('&lt;x&gt;').lines).toEqual(['<x>'])
+  expect(toResultText('a &amp;lt; b').lines).toEqual(['a &lt; b'])
+  const result = toResultText(ESCAPED)
+  expect(result.command).toBe('nginx -t -c /h/temp/nginx.conf')
+  expect(result.lines[1]).toBe('nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>')
+  expect(toResultText("<span class='blue'>a &amp; b</span><br>x").command).toBe('a & b')
+  expect(toResultText('a&nbsp;b').lines).toEqual(['a\u00a0b'])
+  expect(toResultText('a  b').lines).toEqual(['a  b'])
+})
+
+it('escaped structural text stays literal', () => {
+  expect(toResultText('a&lt;br&gt;b').lines).toEqual(['a<br>b'])
+  expect(toResultText("&lt;span class=&#039;blue&#039;&gt;x&lt;/span&gt;<br>y")).toEqual({
+    command: null, lines: ["<span class='blue'>x</span>", 'y'],
+  })
 })
 
 it('br variants', () => {

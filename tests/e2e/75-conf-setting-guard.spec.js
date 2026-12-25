@@ -137,11 +137,19 @@ test('legacy start and stop dialogs remember last choice', async () => {
 
 test('addNginxGiudeOver rejects shell characters', async () => {
   const before = await readPaths();
-  const response = await post(limited, 'monitor/addNginxGiudeOver', {
+  // E-739：addNginxGiudeOver 限超管，改由 root 送
+  const response = await post(root, 'monitor/addNginxGiudeOver', {
     nginxDir: '', nginxExe: 'nginx$(id)',
   });
   expect(response.success).toBe(false);
   expect(response.msg).toBe(messages['confStr.nginxPathInvalid']);
+  expect(await readPaths()).toEqual(before);
+});
+
+test('limited addNginxGiudeOver is not permitted', async () => {
+  const before = await readPaths();
+  const response = await post(limited, 'monitor/addNginxGiudeOver', { nginxDir: '', nginxExe: 'nginx' });
+  expect(response).toMatchObject({ success: false, status: '401', msg: messages['loginStr.notPermission'] });
   expect(await readPaths()).toEqual(before);
 });
 

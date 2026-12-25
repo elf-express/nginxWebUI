@@ -109,7 +109,7 @@ async function mockQps(page, initial) {
 }
 
 async function openDashboard(page) {
-  await page.goto('/adminPage/monitor');
+  await page.goto('/adminPage/monitor?legacy=1');
   // 測試 server 沒有 nginx，monitor 頁會先彈出安裝方式視窗，遮罩會擋住點擊
   await page.evaluate(() => window.layer?.closeAll());
   const panel = page.getByTestId('qps-panel');
