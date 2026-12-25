@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,6 +73,7 @@ class AppFilterTest {
 		filter.projectName = "nginxWebUI";
 		filter.versionConfig = versionConfig;
 		filter.settingService = settingService;
+		filter.sqlHelper = sqlHelper;
 		filter.geoipService = new GeoipService() {
 			@Override
 			public List<GeoipDbInfo> getDbInfos() {
@@ -294,6 +296,7 @@ class AppFilterTest {
 		final Remote remote = new Remote();
 		final AtomicInteger calls = new AtomicInteger();
 		final List<URI> paths = new CopyOnWriteArrayList<>();
+		final List<String> bodies = new CopyOnWriteArrayList<>();
 		final HttpServer server;
 
 		TestNode() throws java.io.IOException {
@@ -301,6 +304,7 @@ class AppFilterTest {
 			server.createContext("/", exchange -> {
 				calls.incrementAndGet();
 				paths.add(exchange.getRequestURI());
+				bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
 				exchange.sendResponseHeaders(200, -1);
 				exchange.close();
 			});
@@ -826,6 +830,7 @@ class AppFilterTest {
 	}
 
 	private FakeContext forwardGet(String path, Admin admin, TestNode node) {
+		sqlHelper.insertOrUpdate(node.remote);
 		return loggedIn(path, admin).method("GET").session("localType", "remote").session("remote", node.remote);
 	}
 
@@ -852,6 +857,71 @@ class AppFilterTest {
 			assertTrue(query.contains("showAdmin=true"), query);
 			assertEquals(LOCAL_CTX, Base64.decodeStr(query.substring(query.indexOf("&ctx=") + 5)));
 		}
+	}
+
+	// ───────────── E-767：轉發用資料庫裡的節點，不用 session 的副本 ─────────────
+
+	/** 切換節點當時放進 session 的副本：與資料庫的列同一個 id，key 是舊的 */
+	private static Remote sessionCopy(Remote stored) {
+		Remote copy = new Remote();
+		copy.setId(stored.getId());
+		copy.setProtocol(stored.getProtocol());
+		copy.setIp(stored.getIp());
+		copy.setPort(stored.getPort());
+		copy.setCreditKey("k1");
+		return copy;
+	}
+
+	@Test
+	void forwardUsesDatabaseCreditKey() throws Throwable {
+		Admin root = storedAdmin("root-latest-key", 0);
+		try (TestNode node = new TestNode()) {
+			node.remote.setCreditKey("k2");
+			FakeContext ctx = forwardGet("/adminPage/basic", root, node).session("remote", sessionCopy(node.remote));
+
+			assertEquals(0, runForward(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+			List<String> fields = List.of(node.bodies.get(0).split("&"));
+			assertTrue(fields.contains("creditKey=k2"), "表單要帶資料庫裡的 key");
+			assertFalse(fields.contains("creditKey=k1"), "表單不可帶 session 的舊 key");
+		}
+	}
+
+	@Test
+	void forwardUsesDatabaseAddress() throws Throwable {
+		Admin root = storedAdmin("root-latest-address", 0);
+		try (TestNode old = new TestNode(); TestNode moved = new TestNode()) {
+			FakeContext ctx = forwardGet("/adminPage/basic", root, moved);
+			Remote copy = sessionCopy(moved.remote);
+			copy.setPort(old.remote.getPort());
+
+			assertEquals(0, runForward(ctx.session("remote", copy)));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, moved.calls.get());
+			assertEquals(0, old.calls.get());
+		}
+	}
+
+	@Test
+	void deletedNodeStopsForwarding() throws Throwable {
+		Admin root = storedAdmin("root-deleted-node", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = forwardGet("/adminPage/basic", root, node);
+			sqlHelper.deleteById(node.remote.getId(), Remote.class);
+			assertForwardingStopped(ctx, node);
+
+			// session 裡沒有節點也算查不到
+			assertForwardingStopped(loggedIn("/adminPage/basic", root).session("localType", "remote"), node);
+		}
+	}
+
+	private void assertForwardingStopped(FakeContext ctx, TestNode node) throws Throwable {
+		assertEquals(0, runForward(ctx));
+		assertEquals("/adminPage/login/noServer", ctx.redirectUrl());
+		assertEquals(0, node.calls.get());
+		assertEquals("local", ctx.session("localType"));
+		assertNull(ctx.session("remote"));
 	}
 
 	@Test
@@ -960,6 +1030,7 @@ class AppFilterTest {
 		node.setIp("127.0.0.1");
 		node.setPort(1);
 		node.setCreditKey("test");
+		sqlHelper.insertOrUpdate(node);
 		return loggedIn(path, storedAdmin("admin" + type, type)).method("GET")
 				.session("remote", node).session("localType", "remote");
 	}
@@ -1044,6 +1115,7 @@ class AppFilterTest {
 		remote.setIp("127.0.0.1");
 		remote.setPort(1);
 		remote.setCreditKey("k");
+		sqlHelper.insertOrUpdate(remote);
 		return remote;
 	}
 

@@ -76,6 +76,7 @@ class AppFilterSuperAdminWriteTest {
 		filter.projectName = "nginxWebUI";
 		filter.versionConfig = versionConfig;
 		filter.settingService = settingService;
+		filter.sqlHelper = sqlHelper;
 		filter.geoipService = new GeoipService() {
 			@Override
 			public List<GeoipDbInfo> getDbInfos() {
@@ -149,6 +150,7 @@ class AppFilterSuperAdminWriteTest {
 	}
 
 	private FakeContext viewingRemoteNode(FakeContext ctx, Remote remote) {
+		sqlHelper.insertOrUpdate(remote);
 		return ctx.session("localType", "remote").session("remote", remote);
 	}
 

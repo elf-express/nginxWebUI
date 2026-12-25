@@ -59,6 +59,7 @@ class AppFilterUploadTempTest {
 	private final File tmpDir = FileUtil.getTmpDir();
 	private AppFilter filter;
 	private NodeStub node;
+	private Remote remote;
 	private Set<String> tempDirsBefore;
 
 	@BeforeEach
@@ -82,6 +83,7 @@ class AppFilterUploadTempTest {
 		filter.projectName = "nginxWebUI";
 		filter.versionConfig = versionConfig;
 		filter.settingService = settingService;
+		filter.sqlHelper = sqlHelper;
 		filter.geoipService = new GeoipService() {
 			@Override
 			public List<GeoipDbInfo> getDbInfos() {
@@ -90,6 +92,12 @@ class AppFilterUploadTempTest {
 		};
 
 		node = new NodeStub();
+		remote = new Remote();
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(node.port());
+		remote.setCreditKey("k");
+		sqlHelper.insertOrUpdate(remote);
 		tempDirsBefore = tempDirs();
 	}
 
@@ -113,11 +121,10 @@ class AppFilterUploadTempTest {
 	}
 
 	private FakeContext forward(UploadedFile file) throws Throwable {
-		Remote remote = new Remote();
-		remote.setProtocol("http");
-		remote.setIp("127.0.0.1");
-		remote.setPort(node.port());
-		remote.setCreditKey("k");
+		return forward(file, remote);
+	}
+
+	private FakeContext forward(UploadedFile file, Remote sessionRemote) throws Throwable {
 		FakeContext ctx = new FakeContext("/adminPage/main/upload") {
 			@Override
 			public UploadedFile file(String name) {
@@ -125,7 +132,7 @@ class AppFilterUploadTempTest {
 			}
 		};
 		ctx.method("POST").session("isLogin", true).session("csrfToken", "tok").header("X-CSRF-Token", "tok")
-				.session("localType", "remote").session("remote", remote);
+				.session("localType", "remote").session("remote", sessionRemote);
 		filter.doFilter(ctx, c -> {
 		});
 		return ctx;
@@ -145,6 +152,30 @@ class AppFilterUploadTempTest {
 		assertArrayEquals(FAKE_KEY, node.contentOf(name));
 		assertTrue(ctx.outputText().contains("/stub/x"), "節點的回應要原樣輸出");
 		assertNothingLeft(name);
+	}
+
+	/** E-767：切換節點後 key 換新，session 還是舊的 k1，上傳要帶資料庫裡的 k2 */
+	@Test
+	void uploadForwardUsesDatabaseCreditKey() throws Throwable {
+		Remote sessionCopy = new Remote();
+		sessionCopy.setId(remote.getId());
+		sessionCopy.setProtocol("http");
+		sessionCopy.setIp("127.0.0.1");
+		sessionCopy.setPort(node.port());
+		sessionCopy.setCreditKey("k1");
+		remote.setCreditKey("k2");
+		String name = uniqueName();
+
+		FakeContext ctx = forward(uploaded(name, FAKE_KEY), sessionCopy);
+
+		assertNull(ctx.redirectUrl());
+		assertArrayEquals(FAKE_KEY, node.contentOf(name));
+		assertEquals(1, node.bodies.size());
+		String form = node.bodies.get(0);
+		int field = form.indexOf("name=\"creditKey\"");
+		assertTrue(field >= 0, "表單沒有 creditKey");
+		int start = form.indexOf("\r\n\r\n", field) + 4;
+		assertEquals("k2", form.substring(start, form.indexOf("\r\n", start)));
 	}
 
 	@Test
@@ -291,6 +322,7 @@ class AppFilterUploadTempTest {
 	private static final class NodeStub {
 		private final ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
 		private final Map<String, List<byte[]>> received = new ConcurrentHashMap<>();
+		private final List<String> bodies = new CopyOnWriteArrayList<>();
 		private volatile String status = "200 OK";
 
 		NodeStub() throws IOException {
@@ -381,6 +413,7 @@ class AppFilterUploadTempTest {
 		/** ISO_8859_1 一個字元對應一個位元組，可以直接用字串切 multipart */
 		private void record(byte[] body) {
 			String text = new String(body, StandardCharsets.ISO_8859_1);
+			bodies.add(text);
 			int nameStart = text.indexOf("filename=\"") + "filename=\"".length();
 			String name = text.substring(nameStart, text.indexOf('"', nameStart));
 			int start = text.indexOf("\r\n\r\n", nameStart) + 4;
