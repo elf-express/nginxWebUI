@@ -17,7 +17,9 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.controller.api.NginxApiController;
 import com.cym.model.Admin;
+import com.cym.model.AdminGroup;
 import com.cym.model.Remote;
+import com.cym.service.AdminService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -241,6 +243,52 @@ class RemoteControllerCmdTest {
 		user.setType(1);
 		ContextHolder.currentSet(new FakeContext("/adminPage/remote/cmdOver").session("admin", user));
 		assertRejected(controller.cmdOver(new String[] { a }, "update", null), "remoteStr.cmdInvalid");
+	}
+
+	private void loginLimitedWithNodeA() {
+		AdminService admins = new AdminService();
+		ReflectUtil.setFieldValue(admins, "sqlHelper", db);
+		ReflectUtil.setFieldValue(ReflectUtil.getFieldValue(controller, "remoteService"), "adminService", admins);
+		Admin limited = new Admin();
+		limited.setId("limited");
+		limited.setName("limited");
+		limited.setType(1);
+		db.insertOrUpdate(limited);
+		AdminGroup membership = new AdminGroup();
+		membership.setAdminId("limited");
+		membership.setGroupId("own");
+		db.insertOrUpdate(membership);
+		Remote node = db.findById(a, Remote.class);
+		node.setParentId("own");
+		db.insertOrUpdate(node);
+		ContextHolder.currentSet(new FakeContext("/adminPage/remote/cmdOver").session("admin", limited));
+	}
+
+	@Test
+	void limitedLocalTargetRejectedBeforeAnyCall() {
+		loginLimitedWithNodeA();
+		assertRejected(controller.cmdOver(new String[] { a, "local" }, "check", null), "remoteStr.noPermission");
+		assertRejected(controller.cmdOver(new String[] { "local", a }, "check", null), "remoteStr.noPermission");
+	}
+
+	@Test
+	void limitedLocalOnlyRejected() {
+		loginLimitedWithNodeA();
+		assertRejected(controller.cmdOver(new String[] { "local" }, "check", null), "remoteStr.noPermission");
+	}
+
+	@Test
+	void limitedOwnNodeStillRuns() {
+		loginLimitedWithNodeA();
+		assertTrue(controller.cmdOver(new String[] { a }, "check", null).isSuccess());
+		assertEquals(List.of("checkBase-creditKey=A"), calls);
+	}
+
+	@Test
+	void allowlistAndIntervalStillBeforeLocalPermission() {
+		loginLimitedWithNodeA();
+		assertRejected(controller.cmdOver(new String[] { "local" }, "update", null), "remoteStr.cmdInvalid");
+		assertRejected(controller.cmdOver(new String[] { a, "local" }, "reload", "99"), "remoteStr.intervalRange");
 	}
 
 	@Test
