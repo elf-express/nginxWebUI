@@ -431,3 +431,111 @@ test.describe('monitor settings', () => {
     expect(status.body.obj.mail).toBe('a@b.c');
   });
 });
+
+// E-733: rows shown by the four Vue pages. Exact values matter: the specs below compare them whole.
+const VUE_PREFIX = 'e647v_';
+const VUE_LONG_VALUE = 'x'.repeat(250) + '\n' + 'y'.repeat(250);
+
+/**
+ * Create the rows once as root and read them back. Template A (custom group `ro-group`) has one
+ * plain row and one reference to B; template L holds the long value. Any mismatch throws.
+ */
+async function vueData(instance) {
+  const post = async (p, form) => {
+    const res = await instance.post(instance.root, p, form);
+    if (!res.body || !res.body.success) throw new Error(`vueData write failed: ${p} ${res.text}`);
+  };
+  const read = async (p, params = {}) => {
+    const res = await instance.get(instance.root, p, params);
+    if (!res.body || !res.body.success || !res.body.obj) throw new Error(`vueData read failed: ${p} ${res.text}`);
+    return res.body.obj;
+  };
+  const pick = (rows, name) => {
+    const found = rows.filter((r) => r.name === name);
+    if (found.length !== 1) throw new Error(`vueData expected one row named ${name}, got ${found.length}`);
+    return found[0];
+  };
+  const name = (key) => VUE_PREFIX + key;
+
+  for (const [key, port, descr] of [['u1', 9101, VUE_PREFIX + 'descr'], ['u2', 9102, '']]) {
+    await post('/adminPage/upstream/addOver', {
+      upstreamJson: JSON.stringify({ id: '', name: name(key), proxyType: 0, tactics: '', monitor: 0, descr }),
+      upstreamParamJson: '[]',
+      upstreamServerJson: JSON.stringify([{ server: '127.0.0.1', port, status: 'none', enable: 1 }]),
+    });
+  }
+  for (const page of ['stream', 'basic']) {
+    for (const n of [1, 2]) {
+      const key = page[0] + n;
+      await post(`/adminPage/${page}/addOver`, { name: name(key), value: `${VUE_PREFIX}${key}_value` });
+    }
+  }
+
+  const readGroups = async () => (await read('/adminPage/template/pageData')).groups;
+  if ((await readGroups()).some((g) => g.groupName === '_custom')) {
+    throw new Error('vueData expected no _custom template group before seeding');
+  }
+  const readTemplate = async (key) => pick((await readGroups()).flatMap((g) => g.templates), name(key));
+  const addTemplate = (key, groupName, def, params) => post('/adminPage/template/addOver', {
+    id: '', name: name(key), groupName, def, paramJson: JSON.stringify(params),
+  });
+  await addTemplate('B', '', '', [{ name: name('b_param'), value: 'b-value' }]);
+  const refB = await readTemplate('B');
+  const plain = { name: name('a_param'), value: 'a-value' };
+  const reference = { name: '', value: '', templateValue: refB.id, templateName: refB.name };
+  await addTemplate('A', 'ro-group', 'location', [plain, reference]);
+  await addTemplate('L', 'media', '', [{ name: name('l_param'), value: VUE_LONG_VALUE }]);
+  await post('/adminPage/upstream/upstreamOver', { mail: 'a@b.c', upstreamMonitor: 'false' });
+
+  const templates = { A: await readTemplate('A'), B: await readTemplate('B'), L: await readTemplate('L') };
+  const { A } = templates;
+  if (A.paramCount !== 2 || A.def !== 'location' || A.groupName !== 'ro-group') {
+    throw new Error('vueData template A read back differs: ' + JSON.stringify(A));
+  }
+  const page = { curr: 1, limit: 1000, keywords: '' };
+  const upstreams = (await read('/adminPage/upstream/pageData', page)).records;
+  const streams = await read('/adminPage/stream/pageData', page);
+  const basics = (await read('/adminPage/basic/pageData', page)).basicList;
+  return {
+    upstreams: ['u1', 'u2'].map((key) => pick(upstreams, name(key))),
+    streams: ['s1', 's2'].map((key) => pick(streams, name(key))),
+    basics: ['b1', 'b2'].map((key) => pick(basics, name(key))),
+    templates,
+    groups: await readGroups(),
+    sent: { plain, reference, longValue: VUE_LONG_VALUE },
+    detailA: await read('/adminPage/template/detail', { id: A.id }),
+  };
+}
+
+test.describe('vue pages', () => {
+  // Own port: the top level instance keeps 18090 for the whole file, and guide write used 18091.
+  let vue;
+  let data;
+
+  test.beforeAll(async () => {
+    vue = await startInstance(18092);
+    data = await vueData(vue);
+  });
+
+  test.afterAll(async () => {
+    if (vue) await vue.stop();
+  });
+
+  test('template detail returns reference fields', async ({}, testInfo) => {
+    const { A, B, L } = data.templates;
+    const res = await vue.get(vue.limited, '/adminPage/template/detail', { id: A.id });
+    await testInfo.attach('template-detail.json', {
+      body: JSON.stringify({ detail: res.body, pageDataRows: { A, B, L } }, null, 2),
+      contentType: 'application/json',
+    });
+    expect(res.body.success).toBe(true);
+    expect(res.body.obj).toEqual(data.detailA);
+    expect(res.body.obj.template.id).toBe(A.id);
+    expect(res.body.obj.paramList).toHaveLength(2);
+    const [plain, reference] = res.body.obj.paramList;
+    expect({ name: plain.name, value: plain.value }).toEqual(data.sent.plain);
+    expect(plain.templateValue ?? null).toBeNull();
+    expect(reference.templateValue).toBe(B.id);
+    expect(reference.templateName).toBe(data.sent.reference.templateName);
+  });
+});

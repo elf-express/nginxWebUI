@@ -5,11 +5,13 @@ import { Modal, message } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import { setMessages } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
+import { fetchCanWrite } from '../../shared/role'
 import { fetchDetail, fetchPageData, removeTemplates, type TemplatePageData, type TemplateRow } from './api'
 import TemplatePage from './TemplatePage.vue'
 
 vi.mock('./api', () => ({ fetchPageData: vi.fn(), fetchDetail: vi.fn(), removeTemplates: vi.fn() }))
 vi.mock('../../shared/notify', () => ({ notifyError: vi.fn() }))
+vi.mock('../../shared/role', () => ({ fetchCanWrite: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 const FormStub = defineComponent({
@@ -34,6 +36,7 @@ const twoGroups = () => pageData([
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(fetchCanWrite).mockResolvedValue(true)
   setMessages({})
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
