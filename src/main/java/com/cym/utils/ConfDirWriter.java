@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,7 +32,8 @@ import org.slf4j.LoggerFactory;
  * E-723：把主檔與同目錄 conf.d 的子檔寫到磁碟，替換與還原共用。
  * 順序是「逐一換上子檔 → 換上主檔 → 刪掉 conf.d 裡不在清單的項目」，所以主檔引用的子檔不會短暫消失；
  * 每個檔都先寫到暫時檔再原子改名換上，讀取者只會讀到完整的舊內容或完整的新內容。
- * 例外是主檔換不上去時退回直接覆寫，見 {@link #replaceMain}。
+ * 例外有兩種：主檔換不上去時退回直接覆寫，見 {@link #replaceMain}；conf.d 本身或同名項目不是一般情況時要先移除再換上，
+ * 見 {@link #prepareDir}、{@link #replaceChild}。移除任何項目都不跟進符號連結。
  * 失敗時不復原已換上的檔，只刪掉自己的暫時檔。這裡不取任何鎖。
  */
 public class ConfDirWriter {
@@ -139,15 +141,16 @@ public class ConfDirWriter {
 		if (Files.exists(main) && !Files.isWritable(main)) {
 			throw new IOException("main conf is not writable: " + main);
 		}
-		createMissingDir(confd);
+		prepareDir(confd);
 		// conf.d 備妥之後、動任何檔之前就算好；之後寫檔不會改變這條路徑
 		List<Path> mainEntries = entriesLeadingTo(main);
-		Set<String> mainNames = listedOnMainPath(confd, entries, mainEntries);
+		Set<String> names = list(confd);
+		Set<String> mainNames = namesIn(confd, names, mainEntries);
 		Set<String> keep = new HashSet<>();
 		for (Entry entry : entries) {
 			// 主檔連到 conf.d 裡時，還原的清單會有它的實體檔：留給主檔那一步寫，否則主檔提早生效又丟掉權限
-			if (!mainNames.contains(entry.name())) {
-				replaceFile(confd.resolve(entry.name()), entry.name(), entry.content());
+			if (!mainNames.contains(diskName(confd, names, entry.name()))) {
+				replaceChild(confd, names, entry);
 			}
 			keep.add(entry.name());
 		}
@@ -155,26 +158,43 @@ public class ConfDirWriter {
 		purge(confd, keep, mainEntries);
 	}
 
-	private void createMissingDir(Path dir) throws IOException {
-		if (Files.isDirectory(dir)) {
+	/** 讓 dir 是一般資料夾；它本身是連結或一般檔案時先移除（連結只移除連結本身），這時裡面的子檔會短暫不存在 */
+	private void prepareDir(Path dir) throws IOException {
+		if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
+		if (!isGone(dir)) {
+			remove(dir);
+		}
 		ops.createDir(dir);
-		if (!Files.isDirectory(dir)) {
+		if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
 			throw new IOException("directory was not created: " + dir);
 		}
 	}
 
-	/** 新內容寫到暫時檔再換上；換上之前失敗時 target 維持原狀，暫時檔當場刪掉 */
-	private void replaceFile(Path target, String name, String content) throws IOException {
+	/**
+	 * 新內容寫到暫時檔再換上；names 是 dir 現有的名稱，換好後跟著更新。
+	 * 原項目不是一般檔案（子資料夾、連結）或名稱只差大小寫時不能直接蓋過，暫時檔寫好後先移除它再換上。
+	 * 移除之前失敗時原項目維持原狀；失敗時暫時檔當場刪掉
+	 */
+	private void replaceChild(Path dir, Set<String> names, Entry entry) throws IOException {
+		String name = entry.name();
+		Path target = dir.resolve(name);
+		String oldName = diskName(dir, names, name);
 		Path temp = ops.createTemp(target);
 		try {
-			writeContent(temp, name, content, StandardOpenOption.WRITE);
+			writeContent(temp, name, entry.content(), StandardOpenOption.WRITE);
+			// 名稱用字串比：Windows 的 Path.equals 不分大小寫
+			if (!isGone(target) && !(oldName.equals(name) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))) {
+				remove(target);
+			}
 			moveOver(temp, target);
 		} catch (IOException | RuntimeException | Error e) {
 			discard(temp, e);
 			throw e;
 		}
+		names.remove(oldName);
+		names.add(name);
 		listener.on(Event.DONE, name);
 	}
 
@@ -269,6 +289,13 @@ public class ConfDirWriter {
 		}
 	}
 
+	private void remove(Path entry) throws IOException {
+		ops.delete(entry);
+		if (!isGone(entry)) {
+			throw new IOException("entry was not deleted: " + entry);
+		}
+	}
+
 	/**
 	 * 刪掉 dir 裡不在清單的檔案與子資料夾，包括以前殘留的暫時檔。
 	 * 主檔是連結時，mainEntries 落在 dir 裡的項目要留著（連結仍是連結），否則主檔會變成懸空連結
@@ -276,8 +303,12 @@ public class ConfDirWriter {
 	private void purge(Path dir, Set<String> keep, List<Path> mainEntries) throws IOException {
 		Set<String> names = list(dir);
 		Set<String> mainNames = namesIn(dir, names, mainEntries);
+		Set<String> kept = new HashSet<>();
+		for (String name : keep) {
+			kept.add(diskName(dir, names, name));
+		}
 		for (String name : names) {
-			if (keep.contains(name)) {
+			if (kept.contains(name)) {
 				continue;
 			}
 			Path extra = dir.resolve(name);
@@ -287,10 +318,7 @@ public class ConfDirWriter {
 				}
 				continue;
 			}
-			ops.delete(extra);
-			if (!isGone(extra)) {
-				throw new IOException("entry was not deleted: " + extra);
-			}
+			remove(extra);
 		}
 	}
 
@@ -306,19 +334,6 @@ public class ConfDirWriter {
 		return names;
 	}
 
-	/** 清單裡有哪些名稱其實是主檔連結路徑上的項目 */
-	private static Set<String> listedOnMainPath(Path confd, List<Entry> entries, List<Path> mainEntries) throws IOException {
-		Set<String> names = list(confd);
-		Set<String> mainNames = namesIn(confd, names, mainEntries);
-		Set<String> found = new HashSet<>();
-		for (Entry entry : entries) {
-			if (mainNames.contains(diskName(confd, names, entry.name()))) {
-				found.add(entry.name());
-			}
-		}
-		return found;
-	}
-
 	/** entries 落在 dir 裡的是哪幾個名稱。只認名稱、不比對檔案身分：主檔的硬連結是另一個名稱，仍是多餘項目 */
 	private static Set<String> namesIn(Path dir, Set<String> names, List<Path> entries) throws IOException {
 		Set<String> found = new HashSet<>();
@@ -332,12 +347,37 @@ public class ConfDirWriter {
 		return found;
 	}
 
-	/** name 在磁碟上的寫法；names 是 dir 現有的名稱。存在卻對不到，代表檔案系統不分大小寫、只是寫法不同 */
-	private static String diskName(Path dir, Set<String> names, String name) {
+	/** name 在磁碟上的寫法；names 是 dir 現有的名稱。不分大小寫的檔案系統上兩者可能不同 */
+	private static String diskName(Path dir, Set<String> names, String name) throws IOException {
 		if (names.contains(name) || !Files.exists(dir.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
 			return name;
 		}
-		return names.stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
+		for (String onDisk : names) {
+			if (sameEntry(dir, names, onDisk, name)) {
+				return onDisk;
+			}
+		}
+		return name;
+	}
+
+	/**
+	 * dir 裡的兩個名稱是不是同一個項目：名稱最多只差大小寫，而且是同一個檔案身分（不跟進連結）。
+	 * names 是 dir 列得出來的名稱；兩個都列得出來就是兩個項目，在區分大小寫的檔案系統上可能互為硬連結。
+	 * 名稱不同時兩個都要存在
+	 */
+	static boolean sameEntry(Path dir, Set<String> names, String a, String b) throws IOException {
+		if (a.equals(b)) {
+			return true;
+		}
+		if (!a.equalsIgnoreCase(b) || names.contains(a) && names.contains(b)) {
+			return false;
+		}
+		// Windows 沒有 fileKey（都是 null），只靠前面的條件判斷
+		return Objects.equals(fileKey(dir.resolve(a)), fileKey(dir.resolve(b)));
+	}
+
+	private static Object fileKey(Path path) throws IOException {
+		return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
 	}
 
 	/** 從根目錄走到 file 的實體檔會經過的每個項目（資料夾、連結與實體檔本身）；相對連結從它所在的資料夾算起 */
