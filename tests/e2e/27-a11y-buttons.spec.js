@@ -176,6 +176,25 @@ test('icon-only buttons on migrated pages have aria-label', async ({ page }) => 
   }
 });
 
+test('login and noServer icon-only buttons have aria-label', async ({ page, browser }) => {
+  // 兩頁沒有後台外框的等待條件，不用 gotoSettled；page 已登入，看 noServer
+  await page.goto('/adminPage/login/noServer');
+  await expect(page.locator('#app h1')).toBeVisible();
+  await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), '/adminPage/login/noServer');
+
+  const anonymous = await browser.newContext();
+  try {
+    const loginPage = await anonymous.newPage();
+    await loginPage.goto('/adminPage/login');
+    await expect(loginPage.locator('#app #name')).toBeVisible();
+    const buttons = loginPage.locator('#app button');
+    await expect(loginPage.locator('#app #passToggle')).toBeVisible();
+    await expectLabeledIconButtons(buttons, '/adminPage/login');
+  } finally {
+    await anonymous.close();
+  }
+});
+
 for (const path of LISTING_PAGES) {
   test(`${path}: no <a href="javascript:"> in main content or visible navigation`, async ({ page }) => {
     await gotoSettled(page, path);

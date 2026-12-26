@@ -1,6 +1,7 @@
 /**
  * E-764：預設網址的 Vue 登入頁與 noServer 整頁行為。
- * E764_QUERY 是反向檢查用：設成 ?legacy=1 時受測頁改成舊頁，除 legacy flag 與 falls back 外都要失敗。
+ * E764_QUERY 是反向檢查用：設成 ?legacy=1 時受測頁改成舊頁，除 legacy flag、falls back 與
+ * request params match legacy（固定新舊兩頁各跑一輪，不看 E764_QUERY）外都要失敗。
  */
 const { test, expect, request } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, newSessionAs, apiPost, csrfPost,
@@ -686,3 +687,128 @@ test('restricted account uses vue login', async ({ page }) => {
   await page.goto(NO_SERVER);
   await expect(page.locator('#app .ant-result h1')).toHaveText(messages['commonStr.error']);
 });
+
+/** 記下這頁送出的登入相關 POST：端點名稱與扣掉 _csrf 的參數（保留順序） */
+function recordParams(page) {
+  const sent = [];
+  page.on('request', (req) => {
+    const found = new URL(req.url()).pathname.match(/^\/adminPage\/login\/(getAuth|login|addAdmin|changeLang)$/);
+    if (!found || req.method() !== 'POST') return;
+    const params = [...new URLSearchParams(req.postData() ?? '')].filter(([key]) => key !== '_csrf');
+    sent.push({ action: found[1], params });
+  });
+  return sent;
+}
+
+const answered = (page, action) =>
+  page.waitForResponse((res) => new URL(res.url()).pathname === `/adminPage/login/${action}`);
+
+test('request params match legacy', async ({ browser }) => {
+  const credentials = { name: 'e764-測試-帳號', pass: 'Abcd1234' };
+  const authCode = '123456';
+
+  // 網址寫死，不受 E764_QUERY 影響
+  const open = async (legacy) => {
+    const page = await freshPage(browser);
+    const sent = recordParams(page);
+    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
+    await expect(page.locator('#app')).toHaveCount(legacy ? 0 : 1);
+    return { page, sent };
+  };
+
+  const signIn = async (legacy, remember, auth) => {
+    const page = await freshPage(browser);
+    const sent = recordParams(page);
+    await mockPost(page, 'getAuth', { success: true, obj: { auth } });
+    // 登入回失敗：參數照送，但不跳頁
+    await mockPost(page, 'login', { success: false, msg: 'e764-params' });
+    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
+    await expect(page.locator('#app')).toHaveCount(legacy ? 0 : 1);
+    const scope = legacy ? '' : '#app ';
+    await page.locator(`${scope}#name`).fill(credentials.name);
+    await page.locator(`${scope}#pass`).fill(credentials.pass);
+    await page.locator(`${scope}#code`).fill(TEST_CAPTCHA);
+    if (remember) {
+      if (legacy) await page.locator('#remember + .layui-form-checkbox').click();
+      else await page.locator('#app #remember').check();
+    }
+    await expect(page.locator(`${scope}#remember`)).toBeChecked({ checked: remember });
+
+    let done = answered(page, 'login');
+    if (legacy) await page.locator('#loginForm button[onclick="getAuth()"]').click();
+    else await loginButton(page).click();
+    if (auth) {
+      await page.locator(`${scope}#codeInput`).fill(authCode);
+      if (legacy) await page.locator('#codeDiv button[onclick="login()"]').click();
+      else await page.locator('#app #codeInput').press('Enter');
+    }
+    await done;
+    return sent;
+  };
+
+  const addAdmin = async (legacy) => {
+    let opened;
+    if (legacy) {
+      opened = await open(true);
+      await expect(opened.page.locator('#name')).toBeVisible();
+      await opened.page.evaluate(() => {
+        layer.open({ type: 1, shade: false, title: loginStr.title2, closeBtn: false, area: ['450px', '480px'], content: $('#addUserDiv') });
+      });
+    } else {
+      const page = await freshPage(browser);
+      opened = { page, sent: recordParams(page) };
+      await mockPageData(page, { initialized: false });
+      await page.goto('/adminPage/login');
+    }
+    const { page, sent } = opened;
+    await mockPost(page, 'addAdmin', { success: false, msg: 'e764-params' });
+    await page.locator('#adminName').fill(credentials.name);
+    await page.locator('#adminPass').fill(credentials.pass);
+    await page.locator('#repeatPass').fill(credentials.pass);
+    await page.locator('#adminCode').fill(TEST_CAPTCHA);
+    const done = answered(page, 'addAdmin');
+    if (legacy) await page.locator('#addUserDiv button[onclick="addAdmin()"]').click();
+    else await page.locator('#app button.ant-btn-primary').click();
+    await done;
+    return sent;
+  };
+
+  const changeLang = async (legacy) => {
+    const page = await freshPage(browser);
+    const sent = recordParams(page);
+    // 回失敗：參數照送，但不整頁重新載入
+    await mockPost(page, 'changeLang', { success: false, msg: 'e764-params' });
+    // 兩版的語言鈕都在初始化表單上
+    if (!legacy) await mockPageData(page, { initialized: false });
+    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
+    const done = answered(page, 'changeLang');
+    if (legacy) {
+      await expect(page.locator('#name')).toBeVisible();
+      await page.evaluate(() => changeLang());
+      await page.locator('#changeLangDiv .lang-option[data-lang="en_US"]').click();
+      await page.locator('#changeLangDiv button[onclick="changeLangOver()"]').click();
+    } else {
+      await page.locator('#app .init-head button').click();
+      await page.locator('.ant-modal .ant-radio-wrapper').filter({ hasText: 'English' }).click();
+      await page.locator('.ant-modal').getByRole('button', { name: messages['commonStr.submit'], exact: true }).click();
+    }
+    await done;
+    return sent;
+  };
+
+  const compare = async (label, actions, run) => {
+    const legacy = await run(true);
+    const vue = await run(false);
+    expect(legacy.map((r) => r.action), `${label} legacy`).toEqual(actions);
+    expect(vue, label).toEqual(legacy);
+  };
+
+  for (const remember of [false, true]) {
+    for (const auth of [false, true]) {
+      await compare(`remember=${remember} auth=${auth}`, ['getAuth', 'login'], (legacy) => signIn(legacy, remember, auth));
+    }
+  }
+  await compare('addAdmin', ['addAdmin'], addAdmin);
+  await compare('changeLang', ['changeLang'], changeLang);
+});
+

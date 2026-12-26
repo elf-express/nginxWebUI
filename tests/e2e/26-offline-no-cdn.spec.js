@@ -14,6 +14,7 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
   const cdnHits = [];
   const externalOrigins = [];
   const appOrigin = new URL(BASE_URL).origin;
+  const CDN = /esm\.sh|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/;
 
   function externalHttpOrigin(url) {
     const { protocol, origin } = new URL(url);
@@ -25,7 +26,7 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
     page = await context.newPage();
     // request 事件也會記到下方擋掉的 CDN 請求。
     page.on('request', (req) => {
-      if (/esm\.sh|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/.test(req.url())) {
+      if (CDN.test(req.url())) {
         cdnHits.push(req.url());
       }
       const origin = externalHttpOrigin(req.url());
@@ -64,5 +65,28 @@ test.describe.serial('離線守門:前端不依賴外網 CDN', () => {
     }
     expect(cdnHits, `不應有任何外網 CDN 請求,實際: ${cdnHits.join(', ')}`).toHaveLength(0);
     expect(externalOrigins, `Vue 頁面不應請求外部來源,實際: ${externalOrigins.join(', ')}`).toHaveLength(0);
+  });
+
+  test('login page loads without external requests', async ({ browser }) => {
+    const anonymous = await browser.newContext(); // 未登入
+    const cdn = [];
+    const external = [];
+    try {
+      anonymous.on('request', (req) => {
+        if (CDN.test(req.url())) cdn.push(req.url());
+        const origin = externalHttpOrigin(req.url());
+        if (origin) external.push(origin);
+      });
+      await anonymous.route('**/*', route => externalHttpOrigin(route.request().url()) ? route.abort() : route.continue());
+      const loginPage = await anonymous.newPage();
+      await loginPage.goto('/adminPage/login');
+      await expect(loginPage.locator('#app #name')).toBeVisible();
+      await loginPage.waitForLoadState('load');
+      await loginPage.waitForTimeout(600);
+      expect(cdn, `不應有任何外網 CDN 請求,實際: ${cdn.join(', ')}`).toHaveLength(0);
+      expect(external, `登入頁不應請求外部來源,實際: ${external.join(', ')}`).toHaveLength(0);
+    } finally {
+      await anonymous.close();
+    }
   });
 });
