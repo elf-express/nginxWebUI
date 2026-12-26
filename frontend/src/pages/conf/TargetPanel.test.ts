@@ -22,3 +22,8 @@ it('sub files only when decompose', async () => {
   await w.setProps({ ext: { conf: '', fileList: [] } })
   expect(w.find('.target-subs').exists()).toBe(false)
 })
+it('has no write action', () => {
+  const w = mount(TargetPanel, { props: { ext, decompose: true }, global: { stubs: { CodeEditor: true } } })
+  expect(w.findAllComponents(CodeEditor).map(editor => editor.props('readonly'))).toEqual([true, true])
+  expect(w.find('[data-action]').exists()).toBe(false)
+})

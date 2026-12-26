@@ -288,6 +288,7 @@ test.describe('http page', () => {
 
   test('toolbar has four buttons', async ({ page }) => {
     await open(page);
+    await page.locator('.spa-toolbar [data-action="add"]').waitFor();
     const buttons = page.locator('.spa-toolbar button');
     expect((await buttons.allTextContents()).map(noSpaces)).toEqual(
       ['httpStr.add', 'httpStr.guide', 'serverStr.httpParm', 'commonStr.preview'].map(k => noSpaces(messages[k])));

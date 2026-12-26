@@ -54,7 +54,7 @@ GET /adminPage/http/pageData MUST 允許不帶 CSRF header 讀取，回傳 succe
 
 ### Requirement: map 編輯錯誤帶行列
 
-http/saveBlock 與 http/parseBlock MUST 為語法錯誤回傳格式化的 blockEditorStr.invalidBlock 與錯誤位置。
+http/saveBlock 與 http/parseBlock MUST 為語法錯誤回傳格式化的 blockEditorStr.invalidBlock 與錯誤位置。`http/saveBlock` 以超管為前提，受限帳號送出時回無權限、不解析內容（見 `conf-write-permission`）；`http/parseBlock` 照舊任何登入帳號可用。
 
 #### Scenario: POST 的 rawContent 在第 2 行有未配對的大括號
 
@@ -82,7 +82,7 @@ Vue http 頁 MUST 依語系顯示介面文字，模板提供的動態組名稱�
 
 ### Requirement: http 工具列齊全
 
-http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。
+http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 開啟 Vue http 頁
 
@@ -105,7 +105,7 @@ http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。
 
 ### Requirement: http 參數啟用開關
 
-參數列開關 MUST 顯示 commonStr.open 或 commonStr.close，切換時 POST setEnable，送出 id 與 enable（1 或 0）。
+參數列開關 MUST 顯示 commonStr.open 或 commonStr.close，切換時 POST setEnable，送出 id 與 enable（1 或 0）。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 切換成功
 
@@ -119,7 +119,7 @@ http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。
 
 ### Requirement: http 參數新增與編輯
 
-httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MUST 以 GET detail 取得資料後開啟標題為 httpStr.edit 的表單。名稱使用單行輸入，值使用多行輸入。
+httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MUST 以 GET detail 取得資料後開啟標題為 httpStr.edit 的表單。名稱使用單行輸入，值使用多行輸入。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 新增 name=test_a、value=1 或編輯其值送出
 
@@ -138,7 +138,7 @@ httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MU
 
 ### Requirement: http 參數刪除
 
-刪除參數前 MUST 顯示 commonStr.confirmDel 確認框。
+刪除參數前 MUST 顯示 commonStr.confirmDel 確認框。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 確認刪除
 
@@ -152,7 +152,7 @@ httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MU
 
 ### Requirement: http 參數上移下移
 
-參數排序 MUST 以 POST setOrder 更新組內順序。
+參數排序 MUST 以 POST setOrder 更新組內順序。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 按上移或下移
 
@@ -196,7 +196,7 @@ http 頁 MUST 提供唯讀的生成設定預覽。
 
 ### Requirement: http 精靈送出
 
-精靈 MUST POST addGiudeOver，json 每筆鍵順序為 name、value、unit。依序送 keepalive_timeout（s）、gzip（空字串）、gzip_min_length（k）、gzip_comp_level（空字串）、client_max_body_size（m）、client_header_buffer_size（k）、client_body_buffer_size（m）、server_names_hash_bucket_size（空字串）、proxy_headers_hash_max_size（空字串）、proxy_headers_hash_bucket_size（空字串），最後為 gzip_types（空字串）。不驗證數值。gzip 勾選送 on，否則送 off。另送布林 mimeTypes、logStatus、webSocket。
+精靈 MUST POST addGiudeOver，json 每筆鍵順序為 name、value、unit。依序送 keepalive_timeout（s）、gzip（空字串）、gzip_min_length（k）、gzip_comp_level（空字串）、client_max_body_size（m）、client_header_buffer_size（k）、client_body_buffer_size（m）、server_names_hash_bucket_size（空字串）、proxy_headers_hash_max_size（空字串）、proxy_headers_hash_bucket_size（空字串），最後為 gzip_types（空字串）。不驗證數值。gzip 勾選送 on，否則送 off。另送布林 mimeTypes、logStatus、webSocket。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 用預設值送出
 
@@ -215,7 +215,7 @@ http 頁 MUST 提供唯讀的生成設定預覽。
 
 ### Requirement: 參數啟用面板
 
-serverStr.httpParm MUST 開啟面板，按分組順序列出全部非 map 參數的名稱、值，依 enable 勾選。標頭有 serverStr.httpParamDesc 與紅字 serverStr.httpParamGlobalHint，右側有 serverStr.httpParamNote1 至 serverStr.httpParamNote3 與 serverStr.httpParamPhase2，按鈕為 commonStr.submit、commonStr.close。
+serverStr.httpParm MUST 開啟面板，按分組順序列出全部非 map 參數的名稱、值，依 enable 勾選。標頭有 serverStr.httpParamDesc 與紅字 serverStr.httpParamGlobalHint，右側有 serverStr.httpParamNote1 至 serverStr.httpParamNote3 與 serverStr.httpParamPhase2，按鈕為 commonStr.submit、commonStr.close。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 開啟面板並取消、再勾回一項
 
@@ -229,7 +229,7 @@ serverStr.httpParm MUST 開啟面板，按分組順序列出全部非 map 參數
 
 ### Requirement: 參數啟用面板存檔
 
-面板 MUST 以 POST saveEnable 送出逗號串接的 checkedIds。成功顯示 obj（serverStr.httpParamSaved 或 serverStr.httpParamPrecheckSkipped），並更新主表格。預檢失敗時以對話框顯示 msg（serverStr.httpParamPrecheckFail 與 nginx -t 輸出）。
+面板 MUST 以 POST saveEnable 送出逗號串接的 checkedIds。成功顯示 obj（serverStr.httpParamSaved 或 serverStr.httpParamPrecheckSkipped），並更新主表格。預檢失敗時以對話框顯示 msg（serverStr.httpParamPrecheckFail 與 nginx -t 輸出）。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 用 saveCmd 清空 nginxExe，取消 gzip 組一項並存檔
 
@@ -253,7 +253,7 @@ serverStr.httpParm MUST 開啟面板，按分組順序列出全部非 map 參數
 
 ### Requirement: http map 區
 
-map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.add，表頭為名稱、值、狀態、操作。每列有開關、編輯與刪除，沒有排序。
+map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.add，表頭為名稱、值、狀態、操作。每列有開關、編輯與刪除，沒有排序。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 同時有區塊模式與舊格式 map
 
@@ -272,7 +272,7 @@ map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.ad
 
 ### Requirement: http map 新增與編輯
 
-區塊編輯器 MUST 提供解析（blockEditorStr.parse）、本地預覽、送出與關閉，顯示 blockEditorStr.pasteHelp、httpMapStr.help，後端錯誤以 role=alert 呈現。新增時類型固定 blockEditorStr.contextHttpMap，標題預填 `map `；編輯以 POST mapDetail 取得 header、body、legacy。
+區塊編輯器 MUST 提供解析（blockEditorStr.parse）、本地預覽、送出與關閉，顯示 blockEditorStr.pasteHelp、httpMapStr.help，後端錯誤以 role=alert 呈現。新增時類型固定 blockEditorStr.contextHttpMap，標題預填 `map `；編輯以 POST mapDetail 取得 header、body、legacy。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 新增 map $http_x $nwu_test_v，其 default 值為 0
 
@@ -331,3 +331,65 @@ map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.ad
 
 - **WHEN** 有一筆 id 為 `e773q');window.__e773q=1;('` 且已啟用的參數，超管開啟參數啟用面板直接存檔
 - **THEN** `http/saveEnable` 送出的 `checkedIds` 以逗號切開後含有該筆原 id。
+
+### Requirement: http 端點缺參數或資料不存在時回明確錯誤
+
+`http/addGiudeOver` 沒帶 `logStatus`、`mimeTypes` 時 MUST 視為 false；沒帶 `json` MUST 回 `commonStr.IncompleteEntry`；`http/detail` 的 id 查不到 MUST 回新鍵 `httpStr.paramNotExist`＝「找不到這筆參數，可能已被刪除。／找不到这条参数，可能已被删除。／This parameter no longer exists.」。舊值：`addGiudeOver` 丟 NullPointerException、回應內容是空的；`detail` 回 `success:true` 但沒有 `obj`。原因：錯誤要有明確訊息，與實際行為一致。遷移方式：不需要，既有資料不動。
+
+#### Scenario: 超管 POST `http/addGiudeOver`（只帶 `json=[]`）
+
+- **WHEN** 超管 POST `http/addGiudeOver`（只帶 `json=[]`）
+- **THEN** `success:true`，沒有新增 `access_log`、`include mime.types` 與 WebSocket 相關參數。
+
+#### Scenario: 超管 POST `http/addGiudeOver`，不帶任何參數
+
+- **WHEN** 超管 POST `http/addGiudeOver`，不帶任何參數
+- **THEN** `success:false`、`commonStr.IncompleteEntry`。
+
+#### Scenario: GET `http/detail?id=nope`
+
+- **WHEN** GET `http/detail?id=nope`
+- **THEN** `success:false`、`httpStr.paramNotExist`；Vue 與舊頁按編輯時顯示這句、不開表單。
+
+### Requirement: 移除由請求指定 http 參數的分組與排序
+
+`http/addOver` 與 `/api/basic/insertOrUpdateHttp` MUST NOT 再從請求取 `groupName`、`seq`；`http/addOver` 另外 MUST NOT 再取 `unit`、`enable`；`id` 有值但查不到時 MUST NOT 新增。舊值：這些欄位都從請求取，`id` 查不到時會新增。原因：可以把參數塞進鎖定組、改排序、繞過啟用規則或自訂主鍵，而且沒有任何前端會送。遷移方式：啟用狀態用 `http/setEnable` 或參數啟用面板，排序用 `http/setOrder`；對外 API 的 `unit`、`enable` 照舊可用；既有資料不動。
+
+#### Scenario: 超管 POST `http/addOver`（`name=t1`、`value=1`、`groupName=base`、`seq=1`、`enable=false`）
+
+- **WHEN** 超管 POST `http/addOver`（`name=t1`、`value=1`、`groupName=base`、`seq=1`、`enable=false`）
+- **THEN** 成功；新紀錄的 `groupName` 是空的、`enable` 是 true、`seq` 不是 1。
+
+#### Scenario: 有一筆屬於動態組 `g`、已停用、`unit=k` 的參數，超管 POST `http/addOver`（帶它的 `id`、新的 `value`、`groupName=base`、`seq=1`、`enable=true`）
+
+- **WHEN** 有一筆屬於動態組 `g`、已停用、`unit=k` 的參數，超管 POST `http/addOver`（帶它的 `id`、新的 `value`、`groupName=base`、`seq=1`、`enable=true`）
+- **THEN** 值更新，`groupName` 仍是 `g`、`seq` 不變、仍是停用、`unit` 仍是 `k`。
+
+#### Scenario: 以 token 呼叫 `/api/basic/insertOrUpdateHttp`（`name=t2`、`value=1`、`unit=k`、`enable=false`、`groupName=base`）
+
+- **WHEN** 以 token 呼叫 `/api/basic/insertOrUpdateHttp`（`name=t2`、`value=1`、`unit=k`、`enable=false`、`groupName=base`）
+- **THEN** 成功，`unit` 是 `k`、`enable` 是 false、`groupName` 是空的；再以它的 `id` 只帶新的 `name`、`value` 呼叫一次，`unit`、`enable` 不變。
+
+#### Scenario: `http/addOver` 與 `/api/basic/insertOrUpdateHttp` 帶 `id=nope`
+
+- **WHEN** `http/addOver` 與 `/api/basic/insertOrUpdateHttp` 帶 `id=nope`
+- **THEN** `success:false`、`httpStr.paramNotExist`，筆數不變。
+
+#### Scenario: 對區塊模式的紀錄送 `http/addOver`
+
+- **WHEN** 對區塊模式的紀錄送 `http/addOver`
+- **THEN** 照舊回 `blockEditorStr.legacyOverwriteBlocked`。
+
+### Requirement: 舊版 http 頁批次刪除失敗訊息有三語
+
+舊版 http 頁（`src/main/resources/static/js/adminPage/http/index.js`）的批次刪除在回應 `success:false` 且沒有 `msg`、以及連線失敗時 MUST 都顯示 `commonStr.errorInfo`；有 `msg` 照舊顯示 `msg`。舊值：前者顯示空的訊息，後者寫死「请求失败，请刷新重试」。原因：錯誤訊息三種語言都要有。遷移方式：不需要，只換訊息文字。
+
+#### Scenario: 語系 `en_US`，攔截 `http/del` 回 HTTP 200 的 `{success:false}`，在舊頁批次刪除
+
+- **WHEN** 語系 `en_US`，攔截 `http/del` 回 HTTP 200 的 `{success:false}`，在舊頁批次刪除
+- **THEN** 顯示 `commonStr.errorInfo` 的英文。
+
+#### Scenario: 語系 `en_US`，攔截 `http/del` 使連線中斷，在舊頁批次刪除
+
+- **WHEN** 語系 `en_US`，攔截 `http/del` 使連線中斷，在舊頁批次刪除
+- **THEN** 顯示 `commonStr.errorInfo` 的英文。

@@ -26,9 +26,9 @@ beforeEach(() => {
   vi.mocked(api.fetchBakPage).mockResolvedValue({ curr: 1, limit: 10, count: 12, records: [row] })
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function show() {
+async function show(canWrite = true) {
   const w = mount(BackupDialog, {
-    props: { open: false, beforeAction },
+    props: { open: false, beforeAction, canWrite },
     global: { stubs: {
       AModal: { props: ['open', 'title'], template: '<div v-if="open">{{ title }}<slot /></div>' },
       PreviewModal: true, DiffModal: true,
@@ -277,4 +277,13 @@ it('rechecks the saved path after confirmation and flush, and keeps other action
   await act(w, 'restore')
   await confirm('bakStr.restoreNotice')
   expect(api.restoreBak).toHaveBeenCalledWith(row.id)
+})
+
+it('read only keeps content and compare only', async () => {
+  vi.mocked(api.fetchBakPage).mockResolvedValue({ curr: 1, limit: 10, count: 2, records: [row, pre] })
+  const w = await show(false)
+  expect(w.find('[data-action=bak-clear]').exists()).toBe(false)
+  for (const id of ['one', 'two']) {
+    expect(w.findAll('[data-row-id=' + id + ']').map(el => el.attributes('data-action'))).toEqual(['bak-content', 'bak-compare'])
+  }
 })

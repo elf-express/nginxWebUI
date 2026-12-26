@@ -14,7 +14,7 @@
 
 #### Scenario: 本機與節點同步啟動
 
-- **WHEN** 選取本機與一個 stub 節點，`cmd=startNginx systemctl start nginx`
+- **WHEN** 目標含本機時，操作者是超管；選取本機與一個 stub 節點，`cmd=startNginx systemctl start nginx`
 - **THEN** 本機呼叫 `runCmd("systemctl start nginx", null)`；stub 收到 `POST /adminPage/conf/runCmd`，表單 `cmd=systemctl start nginx`。
 
 #### Scenario: 拒絕選單以外的指令
@@ -24,7 +24,7 @@
 
 #### Scenario: 固定指令行為不變
 
-- **WHEN** `cmd=check`、`replace`、`reload`
+- **WHEN** 目標含本機時，操作者是超管；`cmd=check`、`replace`、`reload`
 - **THEN** 與修改前相同的執行與回應。
 
 ### Requirement: 批次指令的更新指令不允許

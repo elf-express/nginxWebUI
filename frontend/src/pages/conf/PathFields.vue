@@ -8,7 +8,7 @@ import type { ConfPaths } from './types'
 
 type Field = keyof ConfPaths
 const model = defineModel<ConfPaths>({ required: true })
-const props = defineProps<{ invalid: Field[]; show: Field[]; beforePick?: () => Promise<void> }>()
+const props = defineProps<{ invalid: Field[]; show: Field[]; canWrite: boolean; beforePick?: () => Promise<void> }>()
 const emit = defineEmits<{ input: [paths: ConfPaths]; picked: [key: Field, paths: ConfPaths] }>()
 const picking = ref<Field>()
 const labels = { nginxExe: 'confStr.nginxExe', nginxDir: 'confStr.nginxDir', nginxPath: 'confStr.target' }
@@ -40,10 +40,10 @@ function pick(value: string) {
         <span v-if="key !== 'nginxDir'" class="required" aria-hidden="true">*</span>{{ t(labels[key]) }}：
       </label>
       <div class="path-input">
-        <Input :id="'conf-' + key" :value="model[key]" :aria-required="key !== 'nginxDir'"
+        <Input :id="'conf-' + key" :value="model[key]" :disabled="!canWrite" :aria-required="key !== 'nginxDir'"
           :aria-invalid="invalid.includes(key)" :aria-describedby="invalid.includes(key) ? 'conf-error-' + key : undefined"
           @update:value="input(key, $event)" />
-        <Button :data-action="'pick-' + key" :aria-label="t('commonStr.selectPath')" @click="openPicker(key)">
+        <Button :data-action="'pick-' + key" :disabled="!canWrite" :aria-label="t('commonStr.selectPath')" @click="openPicker(key)">
           <template #icon><FolderOpenOutlined /></template>
         </Button>
       </div>

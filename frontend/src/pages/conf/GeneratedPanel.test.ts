@@ -28,3 +28,9 @@ it('sub edit emits update', () => {
   w.getComponent(SubFileList).vm.$emit('update:files', edited)
   expect(w.emitted('update:subs')).toEqual([[edited]])
 })
+it('has no write action', () => {
+  const w = mount(GeneratedPanel, { props: { tmp: '/tmp/conf', main: 'main', subs: [{ name: 'a', conf: 'sub' }], editMode: false, decompose: true },
+    global: { stubs: { CodeEditor: true } } })
+  expect(w.findAllComponents(CodeEditor)).toHaveLength(2)
+  expect(w.find('[data-action]').exists()).toBe(false)
+})

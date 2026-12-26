@@ -105,4 +105,14 @@ public class I18nControllerTest {
 		assertEquals("View parameter template", load(FILES[2]).getProperty("templateStr.view"));
 		assertEquals("View only. Adding, editing and deleting are limited to super administrators.", load(FILES[2]).getProperty("spaStr.readOnlyConfigPages"));
 	}
+
+	/** E-636: the read-only banner of the conf and http pages, exact texts of the spec. */
+	@Test
+	void readOnlyConfMatchesSpec() throws IOException {
+		assertEquals("\u4EC5\u53EF\u67E5\u770B\uFF1B\u4FEE\u6539\u3001\u6267\u884C\u547D\u4EE4\u3001\u66FF\u6362\u3001\u91CD\u8F7D\u4E0E\u8FD8\u539F\u9650\u8D85\u7EA7\u7BA1\u7406\u5458", load(FILES[0]).getProperty("spaStr.readOnlyConf"));
+		assertEquals("\u50C5\u53EF\u6AA2\u8996\uFF1B\u4FEE\u6539\u3001\u57F7\u884C\u6307\u4EE4\u3001\u66FF\u63DB\u3001\u91CD\u8F09\u8207\u9084\u539F\u9650\u8D85\u7D1A\u7BA1\u7406\u54E1", load(FILES[1]).getProperty("spaStr.readOnlyConf"));
+		String en = load(FILES[2]).getProperty("spaStr.readOnlyConf");
+		assertEquals("View only. Editing, running commands, replace, reload and restore are limited to super admins.", en);
+		assertTrue(en.chars().allMatch(c -> c < 0x2E80));
+	}
 }

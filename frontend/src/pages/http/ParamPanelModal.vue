@@ -10,7 +10,7 @@ import { saveEnable } from './api'
 import type { HttpPageData, PanelRow } from './types'
 import { panelRows, checkedCount, mutexOverflow } from './view'
 
-const props = defineProps<{ open: boolean; data: HttpPageData }>()
+const props = defineProps<{ open: boolean; data: HttpPageData; canWrite: boolean }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 const rows = ref<PanelRow[]>([])
 const submitting = ref(false)
@@ -61,7 +61,7 @@ function submit() {
           :data-group="row.groupName"
           :data-http-id="row.id"
         >
-          <Checkbox v-model:checked="row.checked" :disabled="row.locked" :aria-label="row.name" />
+          <Checkbox v-model:checked="row.checked" :disabled="row.locked || !canWrite" :aria-label="row.name" />
           <LockOutlined
             v-if="row.locked"
             :title="t('serverStr.httpParamLockedTip')"
@@ -89,7 +89,7 @@ function submit() {
       </aside>
     </div>
     <template #footer>
-      <Button data-action="panel-save" type="primary" :loading="submitting" @click="submit">{{
+      <Button v-if="canWrite" data-action="panel-save" type="primary" :loading="submitting" @click="submit">{{
         t('commonStr.submit')
       }}</Button>
       <Button @click="emit('close')">{{ t('commonStr.close') }}</Button>

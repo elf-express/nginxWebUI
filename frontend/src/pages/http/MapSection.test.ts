@@ -23,8 +23,8 @@ afterEach(() => {
 })
 
 const row = { id: '1', header: 'map $x $y', body: '<b>x</b>\n  y', legacy: true, enable: true }
-function show(maps = [row]) {
-  return mount(MapSection, { props: { maps }, global: { stubs: { BlockEditorModal: true } } })
+function show(maps = [row], canWrite = true) {
+  return mount(MapSection, { props: { maps, canWrite }, global: { stubs: { BlockEditorModal: true } } })
 }
 it('title count desc and add button', () => {
   expect(show().text()).toMatch(/httpMapStr.title.*1.*httpMapStr.desc.*httpMapStr.add/s)
@@ -82,4 +82,19 @@ it('saved emits changed', () => {
   const w = show()
   w.getComponent(BlockEditorModal).vm.$emit('saved', {})
   expect(w.emitted('changed')).toBeTruthy()
+})
+it('read only hides map writes and disables switch', () => {
+  const w = show([row, { ...row, id: '2', enable: false }], false)
+  for (const action of ['map-add', 'map-edit', 'map-del'])
+    expect(w.find('[data-action=' + action + ']').exists(), action).toBe(false)
+  expect(w.findAll<HTMLButtonElement>('[role=switch]').map((s) => s.element.disabled)).toEqual([true, true])
+  expect(w.findAll('th').map((th) => th.text())).toEqual([
+    'commonStr.name',
+    'commonStr.value',
+    'serverStr.status',
+    'commonStr.operation',
+  ])
+  expect(w.get('[data-map-id="1"] .map-header').text()).toBe(row.header)
+  expect(w.get('[data-map-id="1"] .map-body').element.textContent).toBe(row.body)
+  expect(w.get('[data-map-id="1"] td:last-child').text()).toBe('')
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { Button, Collapse, CollapsePanel, Switch, Tag } from 'ant-design-vue'
+import { Alert, Button, Collapse, CollapsePanel, Switch, Tag } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
@@ -8,6 +8,7 @@ import OrderButtons from '../../shared/components/OrderButtons.vue'
 import { t } from '../../shared/i18n'
 import { legacyUrl } from '../../shared/bootstrap'
 import { isMissingEndpoint } from '../../shared/missingEndpoint'
+import { useCanWrite } from '../../shared/useCanWrite'
 import ParamFormModal from './ParamFormModal.vue'
 import GuideModal from './GuideModal.vue'
 import ParamPanelModal from './ParamPanelModal.vue'
@@ -16,6 +17,7 @@ import { fetchPageData, HTTP_BASE } from './api'
 import { useHttpRows } from './view'
 import type { HttpItem, HttpPageData } from './types'
 
+const { canWrite, roleSettled, loadRole } = useCanWrite()
 const data = ref<HttpPageData>()
 const active = ref<string[]>([])
 const loadError = ref(false)
@@ -26,6 +28,8 @@ const httpRow = (row: HttpItem) => ({ 'data-http-id': row.id })
 const refreshing = ref(false)
 let latest = 0
 async function load() {
+  // 不等角色：內容先顯示，回應為超管後寫入控制項才出現
+  void loadRole()
   const request = ++latest
   refreshing.value = true
   try {
@@ -54,8 +58,10 @@ onMounted(load)
 <template>
   <PageFrame title-key="menuStr.http" :load-error="loadError" @reload="load">
     <template #toolbar>
-      <Button type="primary" data-action="add" @click="edit()">{{ t('httpStr.add') }}</Button>
-      <Button data-action="guide" @click="modal = 'guide'">{{ t('httpStr.guide') }}</Button>
+      <template v-if="canWrite">
+        <Button type="primary" data-action="add" @click="edit()">{{ t('httpStr.add') }}</Button>
+        <Button data-action="guide" @click="modal = 'guide'">{{ t('httpStr.guide') }}</Button>
+      </template>
       <Button
         data-action="panel"
         :disabled="!data || refreshing || pending.size > 0"
@@ -65,6 +71,13 @@ onMounted(load)
       <Button data-action="preview" @click="modal = 'preview'">{{ t('commonStr.preview') }}</Button>
     </template>
     <template v-if="data">
+      <Alert
+        v-if="roleSettled && !canWrite"
+        type="info"
+        show-icon
+        class="conf-readonly"
+        :message="t('spaStr.readOnlyConf')"
+      />
       <Collapse v-model:activeKey="active">
         <CollapsePanel v-for="group in data.groups" :key="group.groupName">
           <template #header>
@@ -87,26 +100,34 @@ onMounted(load)
                 v-else-if="column.key === 'status'"
                 :aria-label="t('serverStr.status')"
                 :checked="pending.get(record.id) ?? record.enable"
-                :disabled="pending.has(record.id)"
+                :disabled="!canWrite || pending.has(record.id)"
                 :checked-children="t('commonStr.open')"
                 :un-checked-children="t('commonStr.close')"
                 @change="toggle(record.id, !!$event)"
               />
               <div v-else class="actions">
-                <Button size="small" data-action="edit" @click="edit(record.id)">{{
-                  t('commonStr.edit')
-                }}</Button>
-                <Button size="small" data-action="del" danger @click="remove(record.id)">{{
-                  t('commonStr.del')
-                }}</Button>
-                <OrderButtons :id="record.id" :endpoint="HTTP_BASE" :up-count="-1" @moved="load" />
+                <template v-if="canWrite">
+                  <Button size="small" data-action="edit" @click="edit(record.id)">{{
+                    t('commonStr.edit')
+                  }}</Button>
+                  <Button size="small" data-action="del" danger @click="remove(record.id)">{{
+                    t('commonStr.del')
+                  }}</Button>
+                  <OrderButtons :id="record.id" :endpoint="HTTP_BASE" :up-count="-1" @moved="load" />
+                </template>
               </div>
             </template>
           </PlainTable>
         </CollapsePanel>
       </Collapse>
-      <MapSection :maps="data.maps" @changed="load" />
-      <ParamPanelModal :data="data" :open="modal === 'panel'" @saved="load" @close="modal = undefined" />
+      <MapSection :maps="data.maps" :can-write="canWrite" @changed="load" />
+      <ParamPanelModal
+        :data="data"
+        :open="modal === 'panel'"
+        :can-write="canWrite"
+        @saved="load"
+        @close="modal = undefined"
+      />
     </template>
     <ParamFormModal :id="formId" :open="modal === 'form'" @saved="load" @close="modal = undefined" />
     <GuideModal :open="modal === 'guide'" @saved="load" @close="modal = undefined" />
@@ -114,6 +135,9 @@ onMounted(load)
   </PageFrame>
 </template>
 <style scoped>
+.conf-readonly {
+  margin-bottom: 12px;
+}
 .group-count {
   margin-left: 8px;
 }
