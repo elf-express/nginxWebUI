@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
@@ -15,7 +16,9 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -40,6 +43,8 @@ public class ConfDirWriter {
 	/** 點開頭、.tmp 結尾：nginx include 的 * 與 *.conf 都比對不到 */
 	private static final String TEMP_PREFIX = ".nwu-";
 	private static final String TEMP_SUFFIX = ".tmp";
+	/** 解析主檔時最多跟進幾個連結，與 Linux 相同 */
+	private static final int MAX_LINKS = 40;
 
 	/** 一個子檔；name 是實際寫入的檔名（空格換底線等轉換由呼叫端先做完） */
 	public record Entry(String name, String content) {}
@@ -141,7 +146,7 @@ public class ConfDirWriter {
 			keep.add(entry.name());
 		}
 		replaceMain(main, mainContent);
-		purge(confd, keep, Files.isSymbolicLink(main) ? main.toRealPath() : null);
+		purge(confd, keep, entriesLeadingTo(main));
 	}
 
 	private void createMissingDir(Path dir) throws IOException {
@@ -255,23 +260,26 @@ public class ConfDirWriter {
 
 	/**
 	 * 刪掉 dir 裡不在清單的檔案與子資料夾，包括以前殘留的暫時檔。
-	 * mainEntity 是主檔為連結時的實體檔（不是連結就傳 null），它在 dir 裡時留著，否則主檔會變成懸空連結
+	 * 主檔是連結時，mainEntries 落在 dir 裡的項目要留著（連結仍是連結），否則主檔會變成懸空連結
 	 */
-	private void purge(Path dir, Set<String> keep, Path mainEntity) throws IOException {
-		List<Path> extras = new ArrayList<>();
+	private void purge(Path dir, Set<String> keep, List<Path> mainEntries) throws IOException {
+		Set<String> names = new HashSet<>();
 		try (DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
 			for (Path child : children) {
-				if (!keep.contains(child.getFileName().toString())) {
-					extras.add(child);
-				}
+				names.add(child.getFileName().toString());
 			}
 		} catch (DirectoryIteratorException e) {
 			throw e.getCause();
 		}
-		for (Path extra : extras) {
-			if (holds(extra, mainEntity)) {
-				if (Files.isDirectory(extra)) {
-					purge(extra, Set.of(), mainEntity);
+		Set<String> mainNames = namesIn(dir, names, mainEntries);
+		for (String name : names) {
+			if (keep.contains(name)) {
+				continue;
+			}
+			Path extra = dir.resolve(name);
+			if (mainNames.contains(name)) {
+				if (Files.isDirectory(extra, LinkOption.NOFOLLOW_LINKS)) {
+					purge(extra, Set.of(), mainEntries);
 				}
 				continue;
 			}
@@ -282,17 +290,59 @@ public class ConfDirWriter {
 		}
 	}
 
-	/** path 是不是 entity 本身或它的上層資料夾；比對檔案身分，不比字串。path 是連結時一律不算 */
-	private static boolean holds(Path path, Path entity) throws IOException {
-		if (Files.isSymbolicLink(path)) {
-			return false;
-		}
-		for (Path at = entity; at != null; at = at.getParent()) {
-			if (Files.isSameFile(path, at)) {
-				return true;
+	/** entries 落在 dir 裡的是哪幾個名稱。只認名稱、不比對檔案身分：主檔的硬連結是另一個名稱，仍是多餘項目 */
+	private static Set<String> namesIn(Path dir, Set<String> names, List<Path> entries) throws IOException {
+		Set<String> found = new HashSet<>();
+		for (Path entry : entries) {
+			// 資料夾沒有硬連結，可以比對身分，不受路徑寫法影響
+			if (!Files.isSameFile(entry.getParent(), dir)) {
+				continue;
+			}
+			String name = entry.getFileName().toString();
+			if (names.contains(name)) {
+				found.add(name);
+			} else {
+				// 項目存在、名稱卻對不到：檔案系統不分大小寫，連結寫的大小寫和磁碟上不同
+				names.stream().filter(name::equalsIgnoreCase).forEach(found::add);
 			}
 		}
-		return false;
+		return found;
+	}
+
+	/** 從根目錄走到 file 的實體檔會經過的每個項目（資料夾、連結與實體檔本身）；相對連結從它所在的資料夾算起 */
+	private static List<Path> entriesLeadingTo(Path file) throws IOException {
+		List<Path> entries = new ArrayList<>();
+		Deque<Path> rest = new ArrayDeque<>();
+		file.forEach(rest::add);
+		Path at = file.getRoot();
+		int links = 0;
+		while (!rest.isEmpty()) {
+			String name = rest.pop().toString();
+			if (name.isEmpty() || name.equals(".")) {
+				continue;
+			}
+			if (name.equals("..")) {
+				at = at.getParent() == null ? at : at.getParent();
+				continue;
+			}
+			Path entry = at.resolve(name);
+			entries.add(entry);
+			if (!Files.isSymbolicLink(entry)) {
+				at = entry;
+				continue;
+			}
+			if (++links > MAX_LINKS) {
+				throw new FileSystemLoopException(file.toString());
+			}
+			Path target = Files.readSymbolicLink(entry);
+			if (target.getRoot() != null) {
+				at = at.resolve(target).getRoot();
+			}
+			for (int i = target.getNameCount() - 1; i >= 0; i--) {
+				rest.push(target.getName(i));
+			}
+		}
+		return entries;
 	}
 
 	/** 確定不存在才算；查不出來當成還在 */

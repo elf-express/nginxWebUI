@@ -234,6 +234,40 @@ class ConfControllerReplaceMainFileTest {
         assertEquals(Map.of("a.conf", NEW_A, "b.conf", NEW_B, "stale/", "", "stale/main.conf", NEW_MAIN), children());
     }
 
+    /** 主檔經過好幾層相對連結：中間的檔案連結與資料夾連結都在 conf.d 裡，刪掉任何一個主檔就懸空 */
+    @Test @DisabledOnOs(OS.WINDOWS) void purgeKeepsTheWholeMainLinkChain() throws Exception {
+        Path entity = Files.createDirectory(tmp.resolve("real")).resolve("main.conf");
+        Files.move(conf, entity);
+        Path middle = Files.createSymbolicLink(confd.resolve("m.conf"), Path.of("real-dir/main.conf"));
+        Path dirLink = Files.createSymbolicLink(confd.resolve("real-dir"), Path.of("../real"));
+        Files.createSymbolicLink(conf, Path.of("conf.d/m.conf"));
+        Files.createSymbolicLink(confd.resolve("alias.conf"), Path.of("m.conf"));
+        replaced(standardReplace());
+        try (Stream<Path> entries = Files.list(confd)) {
+            assertEquals(List.of("a.conf", "b.conf", "m.conf", "real-dir"),
+                    entries.map(e -> e.getFileName().toString()).sorted().toList());
+        }
+        assertEquals(Path.of("conf.d/m.conf"), Files.readSymbolicLink(conf));
+        assertEquals(Path.of("real-dir/main.conf"), Files.readSymbolicLink(middle));
+        assertEquals(Path.of("../real"), Files.readSymbolicLink(dirLink));
+        assertFalse(Files.isSymbolicLink(entity));
+        assertEquals(NEW_MAIN, Files.readString(conf));
+        noTempFiles();
+    }
+
+    /** 直接覆寫不換檔，硬連結和主檔的實體檔仍是同一個檔，但名稱不同，照多餘項目刪掉 */
+    @Test @DisabledOnOs(OS.WINDOWS) void purgeDeletesHardLinkToMainEntity() throws Exception {
+        Path entity = confd.resolve("main.conf");
+        linkMainTo(entity);
+        Files.createLink(confd.resolve("hard.conf"), entity);
+        useWriter(Broken.CREATE_TEMP.ops(entity.toRealPath()), false);
+        replaced(standardReplace());
+        assertEquals(2, mainEvents.size());
+        assertNotEquals("HALF " + OLD_MAIN, mainEvents.get(0), "要退回直接覆寫");
+        mainStillLinksTo(entity);
+        assertEquals(Map.of("a.conf", NEW_A, "b.conf", NEW_B, "main.conf", NEW_MAIN), children());
+    }
+
     /** 替換會先讀舊主檔，走不到懸空連結，所以直接呼叫元件 */
     @Test @DisabledOnOs(OS.WINDOWS) void danglingMainLinkIsWrittenThrough() throws Exception {
         Path entity = tmp.resolve("real.conf");
