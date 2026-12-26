@@ -46,6 +46,9 @@ class ConfControllerReplaceMainFileTest {
     static final Map<String, String> NEW_CHILDREN_AND_EXTRAS = Map.of("a.conf", NEW_A, "b.conf", NEW_B, "c.conf", OLD_C,
             "old.conf", "old", "stale/", "", "stale/x.conf", "stale");
 
+    /** 和主檔實體檔同名的子檔；內容和新主檔不同，才分得出是誰寫的 */
+    static final Sub LISTED_MAIN = new Sub("main.conf", "# listed copy\n");
+
     @TempDir Path tmp;
     Path conf, confd;
     final ConfController controller = new ConfController();
@@ -72,11 +75,13 @@ class ConfControllerReplaceMainFileTest {
         ReflectUtil.setFieldValue(controller.confService, "operateLogService", logs);
     }
 
-    JsonResult standardReplace() {
+    JsonResult standardReplace() { return replace(A, B); }
+
+    JsonResult replace(Sub... subs) {
         JSONObject json = new JSONObject();
         json.set("nginxContent", Base64.encode(NEW_MAIN));
-        json.set("subName", List.of(A.name(), B.name()));
-        json.set("subContent", List.of(Base64.encode(A.content()), Base64.encode(B.content())));
+        json.set("subName", Stream.of(subs).map(Sub::name).toList());
+        json.set("subContent", Stream.of(subs).map(sub -> Base64.encode(sub.content())).toList());
         return controller.replace(json.toString(), "tester");
     }
 
@@ -85,7 +90,7 @@ class ConfControllerReplaceMainFileTest {
         assertEquals(messages.get("confStr.replaceSuccess"), result.getObj());
     }
 
-    /** 替換失敗：不可新增備份與日誌，也不可留下暫時檔 */
+    /** 替換失敗的回應，而且不可新增備份與日誌；暫時檔另外由 noTempFiles 檢查 */
     void rejected(JsonResult result) throws IOException {
         assertFalse(result.isSuccess());
         assertEquals(messages.get("confStr.error3"), result.getMsg());
@@ -138,6 +143,28 @@ class ConfControllerReplaceMainFileTest {
             mainEvents.add(event + " " + Files.readString(conf));
             if (failAtHalf && event == Event.HALF) throw new IOException("simulated write failure");
         }, ops));
+    }
+
+    /** 主檔換不上去，暫時檔也刪不掉：換成非空資料夾，Files.delete 就會失敗 */
+    FileOps undeletableMainTemp() {
+        return new FileOps() {
+            @Override public void moveOver(Path temp, Path target) throws IOException {
+                if (target.equals(conf)) {
+                    Files.delete(temp);
+                    Files.createFile(Files.createDirectory(temp).resolve("x"));
+                    throw new IOException("simulated move failure");
+                }
+                super.moveOver(temp, target);
+            }
+        };
+    }
+
+    /** 主檔連到 conf.d/main.conf（0640）；還原這種設定的快照時，清單裡會有 main.conf */
+    Path linkMainIntoConfd() throws IOException {
+        Path entity = confd.resolve("main.conf");
+        linkMainTo(entity);
+        Files.setPosixFilePermissions(entity, PosixFilePermissions.fromString("rw-r-----"));
+        return entity;
     }
 
     /** 主檔可以失敗的步驟；子檔都照常 */
@@ -279,7 +306,40 @@ class ConfControllerReplaceMainFileTest {
         noTempFiles();
     }
 
+    /** 清單裡和主檔實體檔同名的項目由主檔那一步寫，內容是主檔的 */
+    @Test @DisabledOnOs(OS.WINDOWS) void listedMainEntityIsWrittenAsMain() throws Exception {
+        Path entity = linkMainIntoConfd();
+        replaced(replace(LISTED_MAIN, B));
+        mainStillLinksTo(entity);
+        assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(entity)));
+        assertEquals(Map.of("b.conf", NEW_B, "main.conf", NEW_MAIN), children());
+    }
+
+    /** 同上，但 conf.d 還不存在、主檔的連結懸空 */
+    @Test @DisabledOnOs(OS.WINDOWS) void listedMainEntityIsWrittenAsMainWhenConfdIsMissing() throws Exception {
+        linkMainTo(confd.resolve("main.conf"));
+        Files.move(confd, tmp.resolve("elsewhere"));
+        new ConfDirWriter().write(conf.toFile(), NEW_MAIN,
+                List.of(new Entry("main.conf", LISTED_MAIN.content()), new Entry("b.conf", NEW_B)));
+        mainStillLinksTo(confd.resolve("main.conf"));
+        assertEquals(Map.of("b.conf", NEW_B, "main.conf", NEW_MAIN), children());
+        noTempFiles();
+    }
+
     // ---- 替換失敗時留下可辨認的狀態 ----
+
+    @Test @DisabledOnOs(OS.WINDOWS) void listedMainEntityStaysOldWhenALaterChildFails() throws Exception {
+        Path entity = linkMainIntoConfd();
+        ReflectUtil.setFieldValue(controller.confService, "confDirWriter", new ConfDirWriter((event, name) -> {
+            if (event == Event.HALF && name.equals("b.conf")) throw new IOException("simulated write failure");
+        }, new FileOps()));
+        rejected(replace(LISTED_MAIN, B));
+        assertTrue(Files.isSymbolicLink(conf));
+        assertEquals(OLD_MAIN, Files.readString(conf));
+        assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(entity)));
+        assertEquals(Map.of("a.conf", OLD_A, "c.conf", OLD_C, "main.conf", OLD_MAIN), children());
+        noTempFiles();
+    }
 
     @Test void mainHalfFailureKeepsOldMain() throws Exception {
         addExtras();
@@ -314,20 +374,16 @@ class ConfControllerReplaceMainFileTest {
     /** 退回之前暫時檔刪不掉就停止，正式主檔不動 */
     @Test void undeletableMainTempStopsBeforeDirectWrite() throws Exception {
         addExtras();
-        useWriter(new FileOps() {
-            @Override public void moveOver(Path temp, Path target) throws IOException {
-                if (target.equals(conf)) {
-                    // 換成非空資料夾，Files.delete 就刪不掉
-                    Files.delete(temp);
-                    Files.createFile(Files.createDirectory(temp).resolve("x"));
-                    throw new IOException("simulated move failure");
-                }
-                super.moveOver(temp, target);
-            }
-        }, false);
+        useWriter(undeletableMainTemp(), false);
         rejected(standardReplace());
         assertEquals(OLD_MAIN, Files.readString(conf));
         assertEquals(List.of("HALF " + OLD_MAIN), mainEvents);
         assertEquals(NEW_CHILDREN_AND_EXTRAS, children());
+    }
+
+    @Test void undeletableMainTempReportsWhyTheSwapFailed() {
+        var writer = new ConfDirWriter((event, name) -> {}, undeletableMainTemp());
+        var failure = assertThrows(IOException.class, () -> writer.write(conf.toFile(), NEW_MAIN, List.of()));
+        assertEquals(List.of("simulated move failure"), Stream.of(failure.getSuppressed()).map(Throwable::getMessage).toList());
     }
 }

@@ -140,13 +140,19 @@ public class ConfDirWriter {
 			throw new IOException("main conf is not writable: " + main);
 		}
 		createMissingDir(confd);
+		// conf.d 備妥之後、動任何檔之前就算好；之後寫檔不會改變這條路徑
+		List<Path> mainEntries = entriesLeadingTo(main);
+		Set<String> mainNames = listedOnMainPath(confd, entries, mainEntries);
 		Set<String> keep = new HashSet<>();
 		for (Entry entry : entries) {
-			replaceFile(confd.resolve(entry.name()), entry.name(), entry.content());
+			// 主檔連到 conf.d 裡時，還原的清單會有它的實體檔：留給主檔那一步寫，否則主檔提早生效又丟掉權限
+			if (!mainNames.contains(entry.name())) {
+				replaceFile(confd.resolve(entry.name()), entry.name(), entry.content());
+			}
 			keep.add(entry.name());
 		}
 		replaceMain(main, mainContent);
-		purge(confd, keep, entriesLeadingTo(main));
+		purge(confd, keep, mainEntries);
 	}
 
 	private void createMissingDir(Path dir) throws IOException {
@@ -207,8 +213,13 @@ public class ConfDirWriter {
 				throw new MainSwapUnavailable(e);
 			}
 		} catch (MainSwapUnavailable e) {
-			// 刪不掉就停在這裡，不退回
-			Files.deleteIfExists(temp);
+			try {
+				Files.deleteIfExists(temp);
+			} catch (IOException deleteFailure) {
+				// 刪不掉就停在這裡，不退回
+				deleteFailure.addSuppressed(e.getCause());
+				throw deleteFailure;
+			}
 			throw e;
 		} catch (IOException | RuntimeException | Error e) {
 			discard(temp, e);
@@ -263,14 +274,7 @@ public class ConfDirWriter {
 	 * 主檔是連結時，mainEntries 落在 dir 裡的項目要留著（連結仍是連結），否則主檔會變成懸空連結
 	 */
 	private void purge(Path dir, Set<String> keep, List<Path> mainEntries) throws IOException {
-		Set<String> names = new HashSet<>();
-		try (DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
-			for (Path child : children) {
-				names.add(child.getFileName().toString());
-			}
-		} catch (DirectoryIteratorException e) {
-			throw e.getCause();
-		}
+		Set<String> names = list(dir);
 		Set<String> mainNames = namesIn(dir, names, mainEntries);
 		for (String name : names) {
 			if (keep.contains(name)) {
@@ -290,23 +294,50 @@ public class ConfDirWriter {
 		}
 	}
 
+	private static Set<String> list(Path dir) throws IOException {
+		Set<String> names = new HashSet<>();
+		try (DirectoryStream<Path> children = Files.newDirectoryStream(dir)) {
+			for (Path child : children) {
+				names.add(child.getFileName().toString());
+			}
+		} catch (DirectoryIteratorException e) {
+			throw e.getCause();
+		}
+		return names;
+	}
+
+	/** 清單裡有哪些名稱其實是主檔連結路徑上的項目 */
+	private static Set<String> listedOnMainPath(Path confd, List<Entry> entries, List<Path> mainEntries) throws IOException {
+		Set<String> names = list(confd);
+		Set<String> mainNames = namesIn(confd, names, mainEntries);
+		Set<String> found = new HashSet<>();
+		for (Entry entry : entries) {
+			if (mainNames.contains(diskName(confd, names, entry.name()))) {
+				found.add(entry.name());
+			}
+		}
+		return found;
+	}
+
 	/** entries 落在 dir 裡的是哪幾個名稱。只認名稱、不比對檔案身分：主檔的硬連結是另一個名稱，仍是多餘項目 */
 	private static Set<String> namesIn(Path dir, Set<String> names, List<Path> entries) throws IOException {
 		Set<String> found = new HashSet<>();
 		for (Path entry : entries) {
-			// 資料夾沒有硬連結，可以比對身分，不受路徑寫法影響
-			if (!Files.isSameFile(entry.getParent(), dir)) {
-				continue;
-			}
-			String name = entry.getFileName().toString();
-			if (names.contains(name)) {
-				found.add(name);
-			} else {
-				// 項目存在、名稱卻對不到：檔案系統不分大小寫，連結寫的大小寫和磁碟上不同
-				names.stream().filter(name::equalsIgnoreCase).forEach(found::add);
+			Path parent = entry.getParent();
+			// 資料夾沒有硬連結，可以比對身分，不受路徑寫法影響；主檔懸空時上層可能不存在
+			if (Files.exists(parent) && Files.isSameFile(parent, dir)) {
+				found.add(diskName(dir, names, entry.getFileName().toString()));
 			}
 		}
 		return found;
+	}
+
+	/** name 在磁碟上的寫法；names 是 dir 現有的名稱。存在卻對不到，代表檔案系統不分大小寫、只是寫法不同 */
+	private static String diskName(Path dir, Set<String> names, String name) {
+		if (names.contains(name) || !Files.exists(dir.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
+			return name;
+		}
+		return names.stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
 	}
 
 	/** 從根目錄走到 file 的實體檔會經過的每個項目（資料夾、連結與實體檔本身）；相對連結從它所在的資料夾算起 */
