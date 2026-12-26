@@ -17,6 +17,7 @@ import com.cym.service.DashboardStatusClient;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.SettingService;
 import com.cym.service.StatusEndpointApplier;
+import com.cym.utils.ConfWriteLock;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -111,7 +112,7 @@ class QpsMonitorTaskTest {
 		SettingService blockingSettings = new SettingService() {
 			@Override
 			public String get(String key) {
-				if (QpsMonitorConf.STATE_KEY.equals(key) && Thread.holdsLock(controller)) {
+				if (QpsMonitorConf.STATE_KEY.equals(key) && ConfWriteLock.isHeldByCurrentThread()) {
 					lockHeldByApply[0] = true;
 					entered.countDown();
 					try {

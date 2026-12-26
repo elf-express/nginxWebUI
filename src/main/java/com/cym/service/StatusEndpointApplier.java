@@ -42,6 +42,7 @@ import com.cym.ext.ConfFile;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
 import com.cym.utils.NginxUtils;
@@ -52,13 +53,13 @@ import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 
 /**
- * 首頁 QPS 監控端點的套用交易（E-485）。持有 ConfController 物件的鎖，與「重新載入」互斥。
+ * 首頁 QPS 監控端點的套用交易（E-485）。整段持有 ConfWriteLock，與「重新載入」互斥。
  * 預檢（nginx 執行中、磁碟與產生結果一致、stub_status 模組、埠可用）→ 比對含與不含監控區塊的兩份產生結果只差該區塊 →
  * 暫存區 -t（用完即刪）→ 備份主檔與 conf.d 並逐檔驗證 SHA-256 → 寫好同目錄暫存檔並寫到儲存裝置 → 再比對主檔 →
  * 搬移覆蓋主檔（只寫主檔）→ -t 與 reload → 驗證端點；
  * 主檔寫入後任一步失敗就還原主檔再 -t 與 reload，主檔沒寫入時不還原、不執行指令。
  * 兩份產生結果另有差異、或寫入前主檔與備份或產生結果不同時不寫入，開啟時留在 pending（pendingChanges）；
- * 還原前主檔已不是本交易寫入的內容時不覆蓋。ConfController.replace 不經過這把鎖。
+ * 還原前主檔已不是本交易寫入的內容時不覆蓋；這把鎖管不到程式以外的人改主檔，所以比對仍要做。
  * 開啟時若主檔已是含監控區塊的產生結果（上次套用中斷），不寫檔、不 reload，只探測端點一次。
  * 外部指令一律以參數清單執行並看 exit code，nginx 指令失敗時把遮掉 token 的輸出記進 log；備份目錄不會自動刪除。
  */
@@ -103,7 +104,7 @@ public class StatusEndpointApplier {
 	SqlHelper sqlHelper;
 	@Inject
 	OperateLogService operateLogService;
-	/** 鎖物件：與 ConfController 的 synchronized 方法（reload 等）用同一把鎖 */
+	/** 程式裡沒有讀它：鎖改用 ConfWriteLock；欄位保留給會設定它的既有測試 */
 	@Inject
 	ConfController confController;
 
@@ -124,9 +125,9 @@ public class StatusEndpointApplier {
 
 	/** pending 時最近一次預檢的原因；只存在記憶體 */
 	private volatile String pendingReason;
-	/** 本次交易中執行緒被中斷過；交易結束、狀態寫入後重新設定中斷旗標。只在 lock() 內存取 */
+	/** 本次交易中執行緒被中斷過；交易結束、狀態寫入後重新設定中斷旗標。只在持有 ConfWriteLock 時存取 */
 	private boolean interruptedDuringTransaction;
-	/** 上一次候選比對不符的 key（動作、種類與說明）；比對相符時清掉。只在 lock() 內存取 */
+	/** 上一次候選比對不符的 key（動作、種類與說明）；比對相符時清掉。只在持有 ConfWriteLock 時存取 */
 	private String lastMismatch;
 
 	record Target(String nginxPath, String nginxExe, String nginxDir) {
@@ -161,28 +162,30 @@ public class StatusEndpointApplier {
 		return pendingReason;
 	}
 
-	private Object lock() {
-		return confController != null ? confController : this;
-	}
-
 	/** 排程每分鐘呼叫：只處理 pending，failed 不自動重試 */
 	public void checkPending() {
-		synchronized (lock()) {
+		ConfWriteLock.lock();
+		try {
 			if (QpsMonitorConf.PENDING.equals(state())) {
 				transition(true);
 			}
+		} finally {
+			ConfWriteLock.unlock();
 		}
 	}
 
 	/** 使用者按重試：applied 或 applying 時不做事，其餘狀態一律重新套用 */
 	public void retry() {
-		synchronized (lock()) {
+		ConfWriteLock.lock();
+		try {
 			String state = state();
 			if (QpsMonitorConf.APPLIED.equals(state) || QpsMonitorConf.APPLYING.equals(state)) {
 				return;
 			}
 			setState(QpsMonitorConf.PENDING);
 			transition(true);
+		} finally {
+			ConfWriteLock.unlock();
 		}
 	}
 
@@ -191,15 +194,18 @@ public class StatusEndpointApplier {
 	 * 主檔是含監控區塊的產生結果時移除區塊並 reload，否則只改成 disabled
 	 */
 	public void disable() {
-		synchronized (lock()) {
+		ConfWriteLock.lock();
+		try {
 			if (QpsMonitorConf.DISABLED.equals(state())) {
 				return;
 			}
 			transition(false);
+		} finally {
+			ConfWriteLock.unlock();
 		}
 	}
 
-	/** enable 為 true 時加上監控區塊，false 時移除；必須在 lock() 內呼叫 */
+	/** enable 為 true 時加上監控區塊，false 時移除；必須在持有 ConfWriteLock 時呼叫 */
 	void transition(boolean enable) {
 		interruptedDuringTransaction = false;
 		try {
@@ -892,7 +898,7 @@ public class StatusEndpointApplier {
 
 	/**
 	 * 候選比對不符的 key 與上一次記下的不同時回 true 並記下，相同時回 false；
-	 * key 為 null 時清掉記錄並回 false。只在 lock() 內呼叫
+	 * key 為 null 時清掉記錄並回 false。只在持有 ConfWriteLock 時呼叫
 	 */
 	boolean shouldWarnMismatch(String key) {
 		if (key == null) {
