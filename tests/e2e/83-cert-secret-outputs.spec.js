@@ -478,4 +478,95 @@ test.describe('legacy cert pages masking', () => {
       await page.close();
     }
   });
+
+  // ---------- E-780 第 84 條 ----------
+  const cloneButton = (id, isProtection) => (isProtection
+    ? `button[onclick="certNS.clone('${id}')"]`
+    : `button[onclick="clone('${id}')"]`);
+
+  // 每則自己建的憑證在該則結束時刪掉，清單超過一頁就按不到原本那一筆
+  async function deleteCerts(ids) {
+    if (ids.length) await apiPost(root, '/adminPage/cert/del', { form: { id: ids.join(',') } });
+  }
+
+  test('legacy edit leaves every secret input blank', async () => {
+    const detail = (await (await root.get(`/adminPage/cert/detail?id=${certIds[0]}`)).json()).obj;
+    for (const field of SECRET_FIELDS) expect(detail[`${field}Set`], field).toBe(true);
+
+    const page = await uiCtx.newPage();
+    try {
+      for (const isProtection of [false, true]) {
+        await gotoCertPage(page, isProtection);
+        await openEdit(page, certIds[0], isProtection);
+        const inputs = SECRET_FIELDS.map((field) => [field,
+          page.locator(`${isProtection ? '#certAddForm' : '#addForm'} input[name="${field}"]`)]);
+        // 輸入框本來就是空的：先等 placeholder 換成「已設定」，確定編輯資料已經載入
+        for (const [field, input] of inputs) {
+          await expect(input, field).toHaveCount(1);
+          await expect(input, field).toHaveAttribute('placeholder', uiMessages['certStr.secretSet']);
+        }
+        for (const [field, input] of inputs) await expect(input, field).toHaveValue('');
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('legacy clone reloads after save', async () => {
+    const page = await uiCtx.newPage();
+    const created = [];
+    try {
+      for (const isProtection of [false, true]) {
+        await gotoCertPage(page, isProtection);
+        page.once('dialog', d => d.accept());
+        await page.locator(cloneButton(certIds[0], isProtection)).click();
+        await expect(page.locator('#aliSecret')).toBeVisible();
+        await page.locator('#domain').fill(`e780-reload-${isProtection ? 'protection' : 'legacy'}.example.com`);
+        const bodies = await captureAddOver(page);
+        // 送出前一刻才開始等，才不會把頁面第一次載入當成存檔後的重新載入
+        const reloaded = page.waitForEvent('load');
+        reloaded.catch(() => {});
+        await submit(page, isProtection);
+        await expect.poll(() => bodies.length).toBeGreaterThan(0);
+        const body = JSON.parse(bodies[bodies.length - 1]);
+        expect(body.success, JSON.stringify(body)).toBe(true);
+        created.push(body.obj.id);
+        await reloaded;
+      }
+    } finally {
+      await page.close();
+      await deleteCerts(created);
+    }
+  });
+
+  test('legacy protection clone sends the cloneFrom field', async () => {
+    const page = await uiCtx.newPage();
+    const created = [];
+    try {
+      await gotoCertPage(page, true);
+      page.once('dialog', d => d.accept());
+      await page.locator(cloneButton(certIds[0], true)).click();
+      await expect(page.locator('#aliSecret')).toBeVisible();
+      const cloneFrom = page.locator('#certAddForm input[name="cloneFrom"]');
+      await expect(cloneFrom).toHaveCount(1);
+      await expect(cloneFrom).toHaveAttribute('id', 'certCloneFrom');
+      await expect(cloneFrom).toHaveValue(certIds[0]);
+      await page.locator('#domain').fill('e780-clone-from.example.com');
+      const bodies = await captureAddOver(page);
+      const requestPromise = page.waitForRequest(r => r.url().includes('/adminPage/cert/addOver'));
+      const reloaded = page.waitForEvent('load');
+      reloaded.catch(() => {});
+      await submit(page, true);
+      const sent = new URLSearchParams((await requestPromise).postData() || '');
+      await expect.poll(() => bodies.length).toBeGreaterThan(0);
+      const body = JSON.parse(bodies[bodies.length - 1]);
+      expect(body.success, JSON.stringify(body)).toBe(true);
+      created.push(body.obj.id);
+      await reloaded;
+      expect(sent.get('cloneFrom'), 'cloneFrom').toBe(certIds[0]);
+    } finally {
+      await page.close();
+      await deleteCerts(created);
+    }
+  });
 });
