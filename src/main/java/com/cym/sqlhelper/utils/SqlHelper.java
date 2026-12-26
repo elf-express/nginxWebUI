@@ -130,6 +130,14 @@ public class SqlHelper extends SqlUtils {
 	}
 
 	/**
+	 * 把 work 裡的多步讀寫放進同一個交易，全部成功才提交，丟例外就全部復原並原樣往外丟；可以巢狀，內層加入外層交易。
+	 * work 裡的限制見 {@link JdbcTemplate#runInTx}。
+	 */
+	public void runInTx(Runnable work) {
+		jdbcTemplate.runInTx(work);
+	}
+
+	/**
 	 * 整批寫入，包在同一個交易（一次 commit）。id 為空的新增（自動產生 id），有 id 的依 id 更新非 null 欄位；
 	 * 與 {@link #insertOrUpdate} 不同的是不逐筆回查 id 是否存在，呼叫端要確定有 id 的資料列已在資料庫中。
 	 * 大量匯入用，每批筆數由呼叫端控制。

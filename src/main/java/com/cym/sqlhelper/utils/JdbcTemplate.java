@@ -31,6 +31,13 @@ public class JdbcTemplate {
 	DataSourceEmbed dataSourceEmbed;
 	SnowFlake snowFlake = new SnowFlake(1, 1);
 	static Logger logger = LoggerFactory.getLogger(JdbcTemplate.class);
+	/** 目前執行緒的 runInTx 狀態；沒有值代表不在 runInTx 裡 */
+	private final ThreadLocal<TxState> currentTx = new ThreadLocal<>();
+
+	private static class TxState {
+		/** 加入這個交易的內層第一次丟出的例外；有值就只能復原，不能提交 */
+		Throwable nestedFailure;
+	}
 
 	/**
 	 * 綁定參數正規化:所有欄位皆為 TEXT,統一以 String(或 null)綁定,消除跨 DB 型別行為差異
@@ -197,11 +204,66 @@ public class JdbcTemplate {
 	}
 
 	/**
+	 * 把 work 裡的多步讀寫放進同一個交易：正常結束才 commit，丟出任何例外就全部 rollback，原本的 RuntimeException／Error 原樣往外丟；
+	 * 資料庫在開始或提交時丟的 SQLException 記錄後包成 RuntimeException。work 裡照常呼叫 SqlHelper，自動用同一條連線；
+	 * 已經在 runInTx 裡（同一個執行緒）再呼叫就加入外層交易，不另外提交；內層丟過例外，整個交易就只能復原，
+	 * 外層接住後正常結束也不會提交，改丟 RuntimeException（cause 是內層的例外）。
+	 * 限制：work 裡不可呼叫 inTransaction、withConnection（連線池只有 1 條，會等自己佔住的連線），
+	 * 不可換執行緒做資料庫操作，也不要做檔案、網路 I/O 或取其他鎖。
+	 */
+	public void runInTx(Runnable work) {
+		TxState outer = currentTx.get();
+		if (outer != null) {
+			try {
+				work.run();
+			} catch (Throwable t) {
+				if (outer.nestedFailure == null) {
+					outer.nestedFailure = t;
+				}
+				throw t;
+			}
+			return;
+		}
+		TxState state = new TxState();
+		currentTx.set(state);
+		try {
+			Db.use(dataSourceEmbed.getDataSource()).tx(db -> {
+				work.run();
+				if (state.nestedFailure != null) {
+					throw new RuntimeException("Transaction rolled back because a nested runInTx failed", state.nestedFailure);
+				}
+			});
+		} catch (SQLException e) {
+			// hutool 的 tx 會把 work 丟的例外包成 SQLException，拆開還原
+			if (e.getCause() instanceof RuntimeException) {
+				throw (RuntimeException) e.getCause();
+			}
+			if (e.getCause() instanceof Error) {
+				throw (Error) e.getCause();
+			}
+			logger.error(e.getMessage(), e);
+			throw new RuntimeException(e);
+		} finally {
+			currentTx.remove();
+		}
+	}
+
+	/**
 	 * 多筆 DML 包在同一個交易內執行（一次 commit）。大量寫入用：逐筆 autocommit 在 SQLite 上每筆都要落盤。
 	 * 任一筆失敗整批 rollback 並拋出。連線池只有 1 條，交易期間其他查詢會等待，呼叫端要自己控制每批筆數。
+	 * 在 runInTx 裡呼叫時加入外層交易，由外層一起提交或復原；任一筆失敗，外層就只能復原。
 	 */
 	public void executeInTx(List<String> sqls, List<Object[]> params) {
 		if (sqls == null || sqls.isEmpty()) {
+			return;
+		}
+		if (currentTx.get() != null) {
+			// 再開一次 Db.tx 會提前提交外層；經 runInTx 加入，失敗才會記成只能復原
+			runInTx(() -> {
+				for (int i = 0; i < sqls.size(); i++) {
+					execute(sqls.get(i), params.get(i));
+				}
+			});
 			return;
 		}
 		try {
