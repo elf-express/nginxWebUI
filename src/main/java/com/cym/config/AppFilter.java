@@ -8,6 +8,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -109,6 +110,12 @@ public class AppFilter implements Filter {
 	@Inject
 	SqlHelper sqlHelper;
 
+	/** 靜態檔的 ?v=，每次啟動換一個；匿名頁看得到，所以不能是版號 */
+	final String jsrandom = newJsRandom();
+
+	static String newJsRandom() {
+		return String.format("%08x", new SecureRandom().nextInt());
+	}
 
 	@Override
 	public void doFilter(Context ctx, FilterChain chain) throws Throwable {
@@ -405,17 +412,44 @@ public class AppFilter implements Filter {
 		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
 	}
 
+	/** login 家族裡只收 POST 的端點（{@link #normalizedPath} 之後的小寫路徑）。renewCredit 由 controller 自己驗，不在這裡 */
+	static final Set<String> LOGIN_POST_ONLY_PATHS = Set.of("/adminpage/login/login", "/adminpage/login/getauth",
+			"/adminpage/login/getcredit", "/adminpage/login/autologin", "/adminpage/login/addadmin",
+			"/adminpage/login/changelang", "/adminpage/login/loginout");
+
+	/** 免登入的路徑：登入頁與它底下的端點，以及 SSO 的入口與回呼。傳入 {@link #normalizedPath} 之後的路徑 */
+	static boolean isLoginFamilyPath(String normalized) {
+		return normalized.equals("/adminpage/login") || normalized.startsWith("/adminpage/login/")
+				|| normalized.equals("/adminpage/sso/code") || normalized.equals("/adminpage/sso/redirect");
+	}
+
+	/**
+	 * login 家族的方法與 CSRF 規則。切換語言一律要 token；登出只有已登入時要，沒登入時沒有東西可以清。
+	 * 其餘端點在登入前呼叫，還沒有可以綁定的 session，不檢查 token。
+	 */
+	static AdminCsrfGuard.Verdict loginFamilyVerdict(String method, String normalized, boolean loggedIn, String sessionToken,
+			String requestToken) {
+		if (!LOGIN_POST_ONLY_PATHS.contains(normalized)) {
+			return AdminCsrfGuard.Verdict.ALLOW;
+		}
+		if (!"POST".equalsIgnoreCase(method)) {
+			return AdminCsrfGuard.Verdict.METHOD_NOT_ALLOWED;
+		}
+		boolean needsToken = "/adminpage/login/changelang".equals(normalized)
+				|| "/adminpage/login/loginout".equals(normalized) && loggedIn;
+		return !needsToken || AdminCsrfGuard.tokenMatches(sessionToken, requestToken) ? AdminCsrfGuard.Verdict.ALLOW
+				: AdminCsrfGuard.Verdict.TOKEN_REJECTED;
+	}
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
-		if (ctx.path().toLowerCase().contains("adminPage/login".toLowerCase())) {
-			return true;
-		}
-		if (ctx.path().toLowerCase().contains("adminPage/sso/code".toLowerCase())) {
-			return true;
-		}
-        if (ctx.path().toLowerCase().contains("adminPage/sso/redirect".toLowerCase())) {
-			return true;
+		// login 家族免登入，但仍檢查方法與 token；不往下走，所以也不會轉發到遠端節點
+		String normalized = normalizedPath(ctx.path());
+		if (isLoginFamilyPath(normalized)) {
+			AdminCsrfGuard.Verdict verdict = loginFamilyVerdict(ctx.method(), normalized, Boolean.TRUE.equals(ctx.session("isLogin")),
+					(String) ctx.session(AdminCsrfGuard.SESSION_KEY), requestCsrfToken(ctx));
+			return verdict == AdminCsrfGuard.Verdict.ALLOW || rejectByCsrfGuard(ctx, verdict);
 		}
 
 		String creditKey = ctx.param("creditKey");
@@ -551,16 +585,18 @@ public class AppFilter implements Filter {
 	 */
 	private boolean csrfInterceptor(Context ctx, boolean isCredit) {
 		String sessionToken = isCredit ? null : ensureCsrfToken(ctx);
+		AdminCsrfGuard.Verdict verdict = AdminCsrfGuard.check(ctx.method(), ctx.path(), isCredit, sessionToken, requestCsrfToken(ctx));
+		return verdict == AdminCsrfGuard.Verdict.ALLOW || rejectByCsrfGuard(ctx, verdict);
+	}
+
+	/** 請求帶的 token：先看 header，沒有才看表單欄位 */
+	private static String requestCsrfToken(Context ctx) {
 		String requestToken = ctx.header(AdminCsrfGuard.HEADER);
-		if (StrUtil.isEmpty(requestToken)) {
-			requestToken = ctx.param(AdminCsrfGuard.PARAM);
-		}
+		return StrUtil.isEmpty(requestToken) ? ctx.param(AdminCsrfGuard.PARAM) : requestToken;
+	}
 
-		AdminCsrfGuard.Verdict verdict = AdminCsrfGuard.check(ctx.method(), ctx.path(), isCredit, sessionToken, requestToken);
-		if (verdict == AdminCsrfGuard.Verdict.ALLOW) {
-			return true;
-		}
-
+	/** 回 405 或 403，並回 false 讓呼叫端結束這個請求 */
+	private boolean rejectByCsrfGuard(Context ctx, AdminCsrfGuard.Verdict verdict) {
 		JsonResult result = new JsonResult();
 		result.setSuccess(false);
 		if (verdict == AdminCsrfGuard.Verdict.METHOD_NOT_ALLOWED) {
@@ -579,7 +615,7 @@ public class AppFilter implements Filter {
 	}
 
 	/** 取得 session 的 CSRF token，沒有就產生；cookie 與 session 不一致時重發 cookie 給前端讀取 */
-	private String ensureCsrfToken(Context ctx) {
+	public static String ensureCsrfToken(Context ctx) {
 		String token = (String) ctx.session(AdminCsrfGuard.SESSION_KEY);
 		if (StrUtil.isEmpty(token)) {
 			token = AdminCsrfGuard.newToken();
@@ -591,6 +627,12 @@ public class AppFilter implements Filter {
 		return token;
 	}
 
+	/** 換一個新的 CSRF token，舊的立刻失效 */
+	public static void renewCsrfToken(Context ctx) {
+		ctx.sessionRemove(AdminCsrfGuard.SESSION_KEY);
+		ensureCsrfToken(ctx);
+	}
+
 	private void frontInterceptor(Context ctx) {
 		// 比 adminInterceptor 早執行，要自己判斷是不是節點間轉發
 		boolean isCredit = creditService.check(ctx.param("creditKey"));
@@ -598,7 +640,7 @@ public class AppFilter implements Filter {
 
 		ctx.attrSet("ctx", ctxStr);
 
-		ctx.attrSet("jsrandom", versionConfig.currentVersion);
+		ctx.attrSet("jsrandom", jsrandom);
 		ctx.attrSet("currentVersion", versionConfig.currentVersion);
 		ctx.attrSet("projectName", projectName);
 

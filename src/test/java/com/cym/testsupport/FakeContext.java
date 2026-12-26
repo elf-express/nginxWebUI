@@ -8,6 +8,8 @@ import java.util.Map;
 
 import org.noear.solon.core.handle.ContextEmpty;
 import org.noear.solon.core.handle.Cookie;
+import org.noear.solon.core.handle.SessionState;
+import org.noear.solon.core.handle.SessionStateEmpty;
 
 /** 測試用的請求：可設定 path、header、參數與 session，並記下輸出與轉址（不經 Solon 啟動）。 */
 public class FakeContext extends ContextEmpty {
@@ -23,6 +25,18 @@ public class FakeContext extends ContextEmpty {
 	private String redirectUrl;
 	private int status = 200;
 	private String contentType;
+	private final CountingSessionState sessionState = new CountingSessionState();
+
+	/** 只計數換識別碼的次數；資料仍由 FakeContext 自己的 session map 保管，這裡不碰 */
+	private static final class CountingSessionState extends SessionStateEmpty {
+		private int idChanges;
+
+		@Override
+		public String sessionChangeId() {
+			idChanges++;
+			return super.sessionChangeId();
+		}
+	}
 
 	public FakeContext(String path) {
 		this.path = path;
@@ -78,6 +92,11 @@ public class FakeContext extends ContextEmpty {
 		return redirectUrl;
 	}
 
+	/** session 識別碼被要求更換的次數 */
+	public int sessionIdChanges() {
+		return sessionState.idChanges;
+	}
+
 	@Override
 	public String path() {
 		return path;
@@ -127,6 +146,22 @@ public class FakeContext extends ContextEmpty {
 	@Override
 	public void sessionRemove(String name) {
 		session.remove(name);
+	}
+
+	@Override
+	public void sessionClear() {
+		session.clear();
+	}
+
+	/** 每次都是同一個替身，不呼叫 Solon.app() */
+	@Override
+	public SessionState sessionState() {
+		return sessionState;
+	}
+
+	@Override
+	public SessionState sessionState(boolean create) {
+		return sessionState;
 	}
 
 	@Override

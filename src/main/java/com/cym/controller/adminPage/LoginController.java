@@ -4,7 +4,9 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -12,12 +14,14 @@ import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 
+import com.cym.config.AppFilter;
 import com.cym.config.VersionConfig;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.RemoteCodeStore;
+import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.BaseController;
@@ -55,31 +59,74 @@ public class LoginController extends BaseController {
 	RemoteCodeStore remoteCodeStore;
 
 	@Mapping("")
-	public ModelAndView admin(ModelAndView modelAndView, String adminId) {
+	public ModelAndView admin(ModelAndView modelAndView, String legacy) {
+		// 切換語言要帶 token，還沒登入（含初始化）時由這一頁發
+		AppFilter.ensureCsrfToken(Context.current());
+		// 預設回 Vue 版，內容由 /adminPage/login/pageData 提供；?legacy=1 回舊版 Freemarker 頁
+		if (!"1".equals(legacy)) {
+			modelAndView.view("/adminPage/login/spa.html");
+			return modelAndView;
+		}
 		modelAndView.put("adminCount", sqlHelper.findAllCount(Admin.class));
 		modelAndView.view("/adminPage/login/index.html");
 		return modelAndView;
 	}
 
+	/** 登入頁要的公開資料，未登入可讀：不放版號與節點資訊 */
+	@Mapping("pageData")
+	public JsonResult pageData() {
+		AppFilter.ensureCsrfToken(Context.current());
+		String lang = I18nController.resolveLang(settingService.get("lang"));
+		return renderSuccess(Map.of(
+				"initialized", sqlHelper.findAllCount(Admin.class) > 0,
+				"lang", lang,
+				"ssoConfigured", SSOController.configured(settingService),
+				"messages", loginMessages(lang)));
+	}
+
+	/** 登入頁用得到的字典：只取四個前綴，不把整份後台文案給未登入的人 */
+	private Map<String, String> loginMessages(String lang) {
+		Properties properties = switch (lang) {
+		case "en_US" -> m.getPropertiesEN();
+		case "zh_TW" -> m.getPropertiesTW();
+		default -> m.getProperties();
+		};
+		Map<String, String> messages = new TreeMap<>();
+		for (String key : properties.stringPropertyNames()) {
+			if (StrUtil.startWithAny(key, "loginStr.", "commonStr.", "spaStr.", "shellStr.")) {
+				messages.put(key, properties.getProperty(key));
+			}
+		}
+		return messages;
+	}
+
+	private static boolean isLoggedIn() {
+		return Boolean.TRUE.equals(Context.current().session("isLogin"));
+	}
+
 	@Mapping("loginOut")
-	public ModelAndView loginOut(ModelAndView modelAndView) {
-
-		Admin admin = (Admin) Context.current().session("admin");
-		// 将自动登录key设为空
-		admin = sqlHelper.findById(admin.getId(), Admin.class);
-		admin.setAutoKey(null);
-		sqlHelper.updateAllColumnById(admin);
-
-		Context.current().sessionRemove(("isLogin"));
-		Context.current().sessionRemove("admin");
-
-		modelAndView.view("/adminPage/index.html");
-		return modelAndView;
+	public void loginOut(Context ctx) {
+		Admin sessionAdmin = (Admin) ctx.session("admin");
+		if (sessionAdmin != null) {
+			// 将自动登录key设为空
+			Admin admin = sqlHelper.findById(sessionAdmin.getId(), Admin.class);
+			if (admin != null) {
+				admin.setAutoKey(null);
+				admin.setAutoKeyTime(null);
+				sqlHelper.updateAllColumnById(admin);
+			}
+			ctx.sessionClear();
+		}
+		ctx.redirect("/adminPage/login");
 	}
 
 	@Mapping("noServer")
-	public ModelAndView noServer(ModelAndView modelAndView) {
-		modelAndView.view("/adminPage/login/noServer.html");
+	public ModelAndView noServer(ModelAndView modelAndView, String legacy) {
+		if (!isLoggedIn()) {
+			Context.current().redirect("/adminPage/login");
+			return null;
+		}
+		modelAndView.view("1".equals(legacy) ? "/adminPage/login/noServer.html" : "/adminPage/login/noServerSpa.html");
 		return modelAndView;
 	}
 
@@ -324,6 +371,9 @@ public class LoginController extends BaseController {
 
 	@Mapping("getLocalType")
 	public JsonResult getLocalType() {
+		if (!isLoggedIn()) {
+			return renderError();
+		}
 		String localType = (String) Context.current().session("localType");
 		if (StrUtil.isNotEmpty(localType)) {
 			if ("local".equals(localType)) {
@@ -408,19 +458,18 @@ public class LoginController extends BaseController {
 
 	@Mapping("/changeLang")
 	public JsonResult changeLang(String lang) {
-		Long adminCount = sqlHelper.findAllCount(Admin.class);
-		Boolean isLogin = (Boolean) Context.current().session("isLogin");
-		// 只有初始化时 或 登录状态允许修改
-		if (adminCount == 0 || isLogin != null && isLogin) {
-			if (lang == null || !Set.of("zh", "", "en_US", "zh_TW").contains(lang)) {
-				return renderSuccess();
-			}
-			if (lang.equals("zh")) {
-				lang = "";
-			}
-			settingService.set("lang", lang);
+		// 只有初始化时 或 超管允许修改
+		if (sqlHelper.findAllCount(Admin.class) > 0
+				&& !(isLoggedIn() && RemoteService.isSuperAdmin((Admin) Context.current().session("admin")))) {
+			return renderError(m.get("loginStr.notPermission"));
 		}
-
+		if (lang == null || !Set.of("zh", "", "en_US", "zh_TW").contains(lang)) {
+			return renderSuccess();
+		}
+		if (lang.equals("zh")) {
+			lang = "";
+		}
+		settingService.set("lang", lang);
 		return renderSuccess();
 	}
 

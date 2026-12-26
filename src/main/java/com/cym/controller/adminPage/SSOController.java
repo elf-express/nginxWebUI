@@ -116,7 +116,7 @@ public class SSOController extends BaseController {
 		return m.get("ssoStr.urlInvalid").replace("{0}", m.get(labelKey));
 	}
 
-	private boolean configured() {
+	static boolean configured(SettingService settingService) {
 		return !"1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE))
 				&& StrUtil.isNotBlank(settingService.get("sso_codeUrl"))
 				&& StrUtil.isNotBlank(settingService.get("sso_tokenUrl"))
@@ -143,7 +143,7 @@ public class SSOController extends BaseController {
 
 	@Mapping("redirect")
 	public void redirect(Context ctx) {
-		if (!configured()) {
+		if (!configured(settingService)) {
 			outputError(ctx, m.get("ssoStr.notConfigured"));
 			return;
 		}
@@ -177,7 +177,7 @@ public class SSOController extends BaseController {
 	@Mapping("code")
 	public void code(String code, Context ctx) {
 		ctx.cookieSet(new Cookie(STATE_COOKIE, "").path("/").httpOnly(true).maxAge(0));
-		if (!configured()) {
+		if (!configured(settingService)) {
 			outputError(ctx, m.get("ssoStr.notConfigured"));
 			return;
 		}
