@@ -217,7 +217,8 @@ public class LoginController extends BaseController {
 			String accountId = adminService.findIdByName(name);
 			// 帳號鎖定時也先比對密碼，回應時間才和密碼錯相近
 			Admin admin = adminService.login(name, pass);
-			if (admin == null || attempts.accountLocked(accountId)) {
+			boolean accountLocked = attempts.accountLocked(accountId);
+			if (admin == null || accountLocked) {
 				attempts.recordFailure(accountId, name, Context.current().realIp());
 				return new LoginCheck(null, m.get("loginStr.backError2")); // 用户名密码错误
 			}
