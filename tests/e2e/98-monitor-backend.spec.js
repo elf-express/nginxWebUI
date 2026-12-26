@@ -1,9 +1,9 @@
 // E-739：監控首頁後端（網速、預設回殼、讀取端點、寫入限超管、舊監控頁）。
 // 資料前綴 e739-；遠端節點用 e547-remote-stub.js；資料在 finally 還原；舊頁一律明寫 ?legacy=1。
-const { test, expect } = require('@playwright/test');
+const { test, expect, request } = require('@playwright/test');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin,
+const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, BASE_URL, apiPost, loginAs, newSessionAs, createLimitedAdmin,
   adminIdByName } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -207,7 +207,16 @@ test.describe('e739 shell and guards', () => {
   });
 
   test('api context gets csrf token from default monitor', async () => {
-    const api = await loginAs(TEST_ADMIN, TEST_PASS);
+    const session = await loginAs(TEST_ADMIN, TEST_PASS);
+    let state;
+    try {
+      state = await session.storageState();
+    } finally {
+      await session.dispose();
+    }
+    // 登入就會換發 NWUI_CSRF（E-769），先拿掉才驗得到「沒有 token 時由監控首頁補發」
+    const cookies = state.cookies.filter((c) => c.name !== 'NWUI_CSRF');
+    const api = await request.newContext({ baseURL: BASE_URL, storageState: { ...state, cookies } });
     try {
       const cookie = async () => (await api.storageState()).cookies.find((c) => c.name === 'NWUI_CSRF');
       expect(await cookie()).toBeUndefined();
