@@ -5,9 +5,10 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
-  adminIdByName, pageRecords, projectVersion,
+  adminIdByName, pageRecords, projectVersion, TEST_CAPTCHA,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { startRemoteStub } = require('./e547-remote-stub');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
 const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
@@ -404,10 +405,8 @@ test.describe('administrator accounts', () => {
     await select(page, 'adminStr.api', 'commonStr.yes');
     await select(page, 'adminStr.userType', 'adminStr.limitUser');
     await dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true }).press('ArrowDown', { timeout: 5000 });
-    for (const name of groupNames) {
-      const node = page.locator('.ant-select-tree-treenode').filter({ hasText: name });
-      await node.locator('.ant-select-tree-checkbox').click();
-    }
+    const parent = page.locator('.ant-select-tree-treenode').filter({ hasText: groupNames[0] });
+    await parent.locator('.ant-select-tree-checkbox').click();
     await dialog.getByLabel(messages['adminStr.name'], { exact: true }).click();
     await button(dialog, 'commonStr.submit').click();
     await expect(dialog).toBeHidden();
@@ -420,6 +419,215 @@ test.describe('administrator accounts', () => {
     for (const name of groupNames) await expect(dialog.getByText(name, { exact: true })).toBeVisible();
     await select(page, 'adminStr.userType', 'adminStr.adminUser');
     await expect(dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true })).toHaveCount(0);
+  });
+
+  test.describe('remote permission cascade', () => {
+    const remote = '/adminPage/remote';
+    const ids = {};
+    const all = ['P', 'C1', 'G', 'C2'];
+    const idsOf = keys => keys.map(key => ids[key]).sort();
+    const sorted = parentId => parentId.split(',').sort();
+    const groupTree = page => page.locator('.ant-select-dropdown:visible .ant-select-tree');
+    const groupNode = (page, key) => groupTree(page).locator('.ant-select-tree-treenode').filter({
+      has: page.getByText('E785 ' + key, { exact: true }),
+    });
+    const groupBox = (page, key) => groupNode(page, key).locator('.ant-select-tree-checkbox');
+    const permission = page => modal(page).getByLabel(messages['adminStr.remotePermission'], { exact: true });
+
+    test.beforeAll(async () => {
+      for (const [key, parent] of [['P'], ['C1', 'P'], ['G', 'C1'], ['C2', 'P']]) {
+        const name = 'E785 ' + key;
+        await post(remote + '/addGroupOver', { name, parentId: parent ? ids[parent] : '' });
+        ids[key] = (await remoteRows(root)).find(row => row.type === 1 && row.descr === name).id;
+        groups.add(ids[key]);
+      }
+    });
+
+    async function remoteRows(api) {
+      return (await (await api.get(remote + '/allTable')).json()).data;
+    }
+
+    async function groupIds(name) {
+      const id = await adminIdByName(root, name);
+      return (await (await root.get(url + '/detail', { params: { id } })).json()).obj.groupIds.sort();
+    }
+
+    async function addLimited(page, name) {
+      accountNames.add(name);
+      await open(page);
+      const dialog = await addDialog(page);
+      await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(name);
+      await select(page, 'adminStr.userType', 'adminStr.limitUser');
+      await openGroups(page);
+    }
+
+    async function edit(page, name) {
+      await button(accountRow(page, name), 'commonStr.edit').click();
+      await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages['commonStr.edit']);
+      await openGroups(page);
+    }
+
+    async function openGroups(page) {
+      await permission(page).press('ArrowDown', { timeout: 5000 });
+      await expect(groupTree(page)).toBeVisible();
+    }
+
+    async function closeGroups(page) {
+      await modal(page).getByLabel(messages['adminStr.name'], { exact: true }).click();
+      await expect(groupTree(page)).toBeHidden();
+    }
+
+    async function expectChecked(page, keys) {
+      for (const key of all) {
+        const checked = /ant-select-tree-checkbox-checked/;
+        if (keys.includes(key)) await expect(groupBox(page, key), key).toHaveClass(checked);
+        else await expect(groupBox(page, key), key).not.toHaveClass(checked);
+      }
+    }
+
+    // Submits the open dialog and returns the parentId sent to admin/addOver
+    async function save(page) {
+      const dialog = modal(page);
+      await closeGroups(page);
+      const [request] = await Promise.all([
+        page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === url + '/addOver'),
+        button(dialog, 'commonStr.submit').click(),
+      ]);
+      await expect(dialog).toBeHidden();
+      return new URLSearchParams(request.postData()).get('parentId');
+    }
+
+    test('checking a parent checks and saves all descendant groups', async ({ page }) => {
+      const name = 'e785-parent';
+      await addLimited(page, name);
+      await groupBox(page, 'P').click();
+      await expectChecked(page, all);
+      expect(sorted(await save(page))).toEqual(idsOf(all));
+      expect(await groupIds(name)).toEqual(idsOf(all));
+    });
+
+    test('checking a middle or leaf group leaves parents and siblings unchecked', async ({ page }) => {
+      for (const [key, keys] of [['C1', ['C1', 'G']], ['C2', ['C2']]]) {
+        await addLimited(page, 'e785-only-' + key);
+        await groupBox(page, key).click();
+        await expectChecked(page, keys);
+        expect(sorted(await save(page))).toEqual(idsOf(keys));
+      }
+    });
+
+    test('unchecking a child by checkbox or by tag keeps the parent', async ({ page }) => {
+      const uncheck = {
+        checkbox: () => groupBox(page, 'C1').click(),
+        // The open dropdown is sometimes placed over the tags, so close it before clicking one
+        tag: async () => {
+          await closeGroups(page);
+          await modal(page).locator('.ant-select-selection-item').filter({
+            has: page.getByText('E785 C1', { exact: true }),
+          }).locator('.ant-select-selection-item-remove').click();
+          await openGroups(page);
+        },
+      };
+      for (const [way, act] of Object.entries(uncheck)) {
+        const name = 'e785-uncheck-' + way;
+        await addLimited(page, name);
+        await groupBox(page, 'P').click();
+        await expectChecked(page, all);
+        await act();
+        await expectChecked(page, ['P', 'C2']);
+        expect(sorted(await save(page))).toEqual(idsOf(['P', 'C2']));
+        expect(await groupIds(name)).toEqual(idsOf(['P', 'C2']));
+      }
+    });
+
+    test('unchecking the parent clears every group and saves an empty list', async ({ page }) => {
+      const name = 'e785-clear';
+      await addLimited(page, name);
+      await groupBox(page, 'P').click();
+      await expect(groupBox(page, 'P')).toHaveClass(/ant-select-tree-checkbox-checked/);
+      await groupBox(page, 'P').click();
+      await expectChecked(page, []);
+      expect(await save(page)).toBe('');
+      expect(await groupIds(name)).toEqual([]);
+    });
+
+    test('editing an account saved with only the parent does not add descendants', async ({ page }) => {
+      const name = 'e785-legacy';
+      accountNames.add(name);
+      await post(url + '/addOver', { name, api: 'false', type: '1', parentId: ids.P });
+      await open(page);
+      await edit(page, name);
+      await expectChecked(page, ['P']);
+      expect(await save(page)).toBe(ids.P);
+      expect(await groupIds(name)).toEqual([ids.P]);
+      await edit(page, name);
+      await groupBox(page, 'P').click();
+      await expectChecked(page, []);
+      await groupBox(page, 'P').click();
+      await expectChecked(page, all);
+      await save(page);
+      expect(await groupIds(name)).toEqual(idsOf(all));
+    });
+
+    test('limited admin assigned through the parent reaches a node in a child group', async ({ page, browser }) => {
+      const name = 'e785-node-user';
+      const contexts = [];
+      const stub = await startRemoteStub();
+      let node;
+      async function limitedPage() {
+        const context = await newSessionAs(browser, name, pass);
+        contexts.push(context);
+        const limited = await context.newPage();
+        await limited.request.get('/adminPage/monitor'); // Issue the session CSRF cookie before csrfPost.
+        return limited;
+      }
+      try {
+        await post(remote + '/addOver', { protocol: 'http', name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA,
+          descr: 'e785-node', ip: stub.host, port: stub.port, parentId: ids.C2 });
+        node = (await remoteRows(root)).find(row => row.ip === stub.host && row.port === stub.port).id;
+        await addLimited(page, name);
+        await groupBox(page, 'P').click();
+        await save(page);
+        await post(url + '/changePassOver', { id: await adminIdByName(root, name), pass, auth: 'false' });
+
+        let limited = await limitedPage();
+        expect((await remoteRows(limited.request)).map(({ id }) => id)).toContain(node);
+        for (const id of [node, 'local']) {
+          const changed = await (await csrfPost(limited, remote + '/change', { form: { id } })).json();
+          expect(changed.success, changed.msg).toBe(true);
+        }
+
+        await edit(page, name);
+        await groupBox(page, 'C2').click();
+        await expectChecked(page, ['P', 'C1', 'G']);
+        await save(page);
+        expect(await groupIds(name)).toEqual(idsOf(['P', 'C1', 'G']));
+
+        limited = await limitedPage();
+        const visible = (await remoteRows(limited.request)).map(({ id }) => id);
+        expect(visible).toContain(ids.C1);
+        expect(visible).not.toContain(node);
+      } finally {
+        try {
+          for (const context of contexts) await context.close();
+          if (node) await post(remote + '/del', { id: node });
+        } finally {
+          await stub.close();
+        }
+      }
+    });
+
+    test('cascade uses the whole tree while the list is filtered', async ({ page }) => {
+      const name = 'e785-filtered';
+      expect(ids.P).not.toContain(ids.C2);
+      await addLimited(page, name);
+      // The tree filters by group id: C2 keeps its parent P on screen and hides C1 and G
+      await permission(page).fill(ids.C2);
+      for (const key of ['C1', 'G']) await expect(groupNode(page, key)).toHaveCount(0);
+      for (const key of ['P', 'C2']) await expect(groupNode(page, key)).toBeVisible();
+      await groupBox(page, 'P').click();
+      expect(sorted(await save(page))).toEqual(idsOf(all));
+      expect(await groupIds(name)).toEqual(idsOf(all));
+    });
   });
 
   test('download App shows Android and iOS QR codes', async ({ page }) => {
