@@ -780,7 +780,14 @@ test.describe('administrator accounts', () => {
   });
 
   test('special name renders as text', async ({ page }) => {
-    const { name } = await create('e559 <b>&#?');
+    const { id } = await create('e559-special-1');
+    const name = 'e559 <b>&#?';
+    await page.route('**/adminPage/admin/pageData*', async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.obj.records.find((record) => record.id === id).name = name;
+      await route.fulfill({ response, json });
+    });
     await open(page);
     await expect(accountRow(page, name)).toBeVisible({ timeout: 3000 });
     await expect(page.locator('#app b')).toHaveCount(0);
@@ -838,7 +845,14 @@ test.describe('administrator accounts', () => {
     });
 
     test('QR dialog shows the server-rendered image and the key', async ({ page }) => {
-      const { name, key } = await create('e559 <b>&#?', { auth: true });
+      const { id, key } = await create('e559-special-2', { auth: true });
+      const name = 'e559 <b>&#?';
+      await page.route('**/adminPage/admin/pageData*', async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.obj.records.find((record) => record.id === id).name = name;
+        await route.fulfill({ response, json });
+      });
       await open(page);
       await button(accountRow(page, name), 'adminStr.qr').click({ timeout: 3000 });
       const image = modal(page).getByRole('img', { name: messages['adminStr.qr'] });

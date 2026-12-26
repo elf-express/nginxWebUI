@@ -41,7 +41,7 @@ test.describe('登入端點不回傳機密（E-65）', () => {
     const api = await freshApi();
     await api.get('/adminPage/login/getCode');
     const res = await api.post('/adminPage/login/login', {
-      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), authCode: b64('') },
+      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), authCode: b64(''), remember: '1' },
     });
     const body = await res.json();
     expect(body.success).toBe(true);

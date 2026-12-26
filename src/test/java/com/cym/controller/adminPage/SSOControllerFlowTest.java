@@ -416,6 +416,30 @@ class SSOControllerFlowTest {
 		assertEquals(Boolean.TRUE, callback().session("isLogin", Boolean.class));
 	}
 
+	/** SSO 登入不核發也不更換記住我，其他裝置的 autoKey 照常有效 */
+	@Test
+	void ssoLoginKeepsAutoKeyAndRenewsCsrf() {
+		configure();
+		var sql = (InMemorySqlHelper) ReflectUtil.getFieldValue(controller, "sqlHelper");
+		var admin = sql.findAll(Admin.class).get(0);
+		admin.setAutoKey("K");
+		admin.setAutoKeyTime(1L);
+		sql.updateById(admin);
+
+		var ctx = context("code").cookie(STATE, "abc").param("state", "abc").session("csrfToken", "old");
+		controller.code("test-code", ctx);
+
+		assertEquals(Boolean.TRUE, ctx.session("isLogin", Boolean.class));
+		var stored = sql.findById(admin.getId(), Admin.class);
+		assertEquals("K", stored.getAutoKey());
+		assertEquals(1L, stored.getAutoKeyTime());
+		String token = ctx.session("csrfToken", String.class);
+		assertNotNull(token);
+		assertNotEquals("old", token);
+		assertEquals(token, ctx.setCookie("NWUI_CSRF").value);
+		assertEquals(1, ctx.sessionIdChanges());
+	}
+
 	@Test
 	void needsResaveBlocksLogin() {
 		configure();

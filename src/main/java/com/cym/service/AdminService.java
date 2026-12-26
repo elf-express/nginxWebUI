@@ -61,6 +61,18 @@ public class AdminService {
 		return page;
 	}
 
+	/** 去掉前後空白後的管理員名稱；不是 1–64 字，或含控制字元、HTML 符號、引號、反斜線時回 null */
+	public static String normalizeAdminName(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String name = raw.strip();
+		int length = name.codePointCount(0, name.length());
+		boolean valid = length >= 1 && length <= 64
+				&& name.chars().noneMatch(c -> Character.isISOControl(c) || "<>\"'&\\".indexOf(c) >= 0);
+		return valid ? name : null;
+	}
+
 	public static List<String> normalizeDeleteIds(Collection<String> ids) {
 		return ids.stream().map(String::trim).filter(id -> !id.isEmpty()).distinct().toList();
 	}
