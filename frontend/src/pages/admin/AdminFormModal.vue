@@ -5,7 +5,7 @@ import FormModal from '../../shared/components/FormModal.vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { saveAdmin, type AdminForm } from './api'
-import { validateAdmin, type AdminTreeNode } from './form'
+import { cascadeGroups, validateAdmin, type AdminTreeNode } from './form'
 
 const props = defineProps<{ initial: AdminForm; tree: AdminTreeNode[] }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
@@ -18,7 +18,7 @@ const api = computed({
 })
 const groups = computed({
   get: () => form.parentId.map(value => ({ value })),
-  set: (value: { value: string }[]) => { form.parentId = value.map(node => node.value) },
+  set: (value: { value: string }[]) => { form.parentId = cascadeGroups(props.tree, form.parentId, value.map(node => node.value)) },
 })
 const apiOptions = [
   { value: 'false', label: t('commonStr.no') },

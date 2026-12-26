@@ -16,7 +16,22 @@ enableAutoUnmount(afterEach)
 
 const global = { stubs: { AModal: { template: '<div><slot /></div>' } } }
 const initial: AdminForm = { id: '', name: '', api: false, type: 0, parentId: [] }
+const limited: AdminForm = { ...initial, id: 'a', name: 'limited', type: 1 }
+const tree = [{
+  title: 'P', value: 'p', key: 'p', children: [
+    { title: 'C1', value: 'c1', key: 'c1', children: [{ title: 'G', value: 'g', key: 'g' }] },
+    { title: 'C2', value: 'c2', key: 'c2' },
+  ],
+}]
 const admin: AdminDetail = { id: 'a', name: 'name', api: false, type: 1, auth: true }
+
+function mountGroups(parentId: string[]) {
+  const wrapper = mount(AdminFormModal, { props: { initial: { ...limited, parentId }, tree }, global })
+  return { groups: wrapper.getComponent(TreeSelect), dialog: wrapper.getComponent(FormModal) }
+}
+
+const sortedValues = (nodes: unknown) => (nodes as { value: string }[]).map(node => node.value).sort()
+const savedGroups = () => [...vi.mocked(saveAdmin).mock.lastCall![0].parentId].sort()
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -34,8 +49,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('checks the name and submits independent group selections for limited admins', async () => {
-  const tree = [{ title: 'Parent', value: 'a', key: 'a', children: [{ title: 'Child', value: 'b', key: 'b' }] }]
+it('checks the name and submits a checked group with all its descendants', async () => {
   const wrapper = mount(AdminFormModal, { props: { initial, tree }, global })
   const dialog = wrapper.getComponent(FormModal)
   dialog.vm.$emit('submit')
@@ -50,11 +64,44 @@ it('checks the name and submits independent group selections for limited admins'
   const groups = wrapper.getComponent(TreeSelect)
   expect(groups.props('treeCheckStrictly')).toBe(true)
   expect(groups.props('showCheckedStrategy')).toBe(TreeSelect.SHOW_ALL)
-  groups.vm.$emit('update:value', [{ value: 'a' }, { value: 'b' }])
+  groups.vm.$emit('update:value', [{ value: 'p' }])
+  await flushPromises()
+  expect(sortedValues(groups.props('value'))).toEqual(['c1', 'c2', 'g', 'p'])
   dialog.vm.$emit('submit')
   await flushPromises()
-  expect(saveAdmin).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'limited', api: true, type: 1, parentId: ['a', 'b'] })
+  expect(saveAdmin).toHaveBeenCalledExactlyOnceWith({
+    ...initial, name: 'limited', api: true, type: 1, parentId: expect.any(Array),
+  })
+  expect(savedGroups()).toEqual(['c1', 'c2', 'g', 'p'])
   expect(wrapper.emitted('saved')).toHaveLength(1)
+})
+
+it('unchecking a group also unchecks its descendants', async () => {
+  const { groups, dialog } = mountGroups(['p', 'c1', 'g', 'c2'])
+  groups.vm.$emit('update:value', [{ value: 'p' }, { value: 'g' }, { value: 'c2' }])
+  await flushPromises()
+  expect(sortedValues(groups.props('value'))).toEqual(['c2', 'p'])
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(savedGroups()).toEqual(['c2', 'p'])
+})
+
+it('unchecking the top group clears every group', async () => {
+  const { groups, dialog } = mountGroups(['p', 'c1', 'g', 'c2'])
+  groups.vm.$emit('update:value', [{ value: 'c1' }, { value: 'g' }, { value: 'c2' }])
+  await flushPromises()
+  expect(sortedValues(groups.props('value'))).toEqual([])
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(savedGroups()).toEqual([])
+})
+
+it('opens an existing account without adding descendants', async () => {
+  const { groups, dialog } = mountGroups(['p'])
+  expect(groups.props('value')).toEqual([{ value: 'p' }])
+  dialog.vm.$emit('submit')
+  await flushPromises()
+  expect(savedGroups()).toEqual(['p'])
 })
 
 it('opens an existing account with checked group IDs and reports a save failure', async () => {
