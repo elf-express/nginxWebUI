@@ -1,7 +1,5 @@
 /**
  * E-764：預設網址的 Vue 登入頁與 noServer 整頁行為。
- * E764_QUERY 是反向檢查用：設成 ?legacy=1 時受測頁改成舊頁，除 legacy flag、falls back 與
- * request params match legacy（固定新舊兩頁各跑一輪，不看 E764_QUERY）外都要失敗。
  */
 const { test, expect, request } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, newSessionAs, apiPost, csrfPost,
@@ -9,9 +7,8 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, new
 const { startRemoteStub } = require('./e547-remote-stub');
 const { totpNow } = require('./fixtures/e768-totp');
 
-const QUERY = process.env.E764_QUERY || '';
-const LOGIN = `/adminPage/login${QUERY}`;
-const NO_SERVER = `/adminPage/login/noServer${QUERY}`;
+const LOGIN = '/adminPage/login';
+const NO_SERVER = '/adminPage/login/noServer';
 const SSO_HREF = '/adminPage/sso/redirect';
 const LOGIN_NAME = /登入|登录/;
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
@@ -41,17 +38,23 @@ test.afterEach(async () => {
 test.afterAll(async () => {
   if (!accounts.length) return;
   const api = await loginAs(TEST_ADMIN, TEST_PASS);
+  const failures = [];
   try {
+    // 逐筆收集，一筆失敗不影響其他帳號的清理
     for (const name of accounts) {
-      const id = await adminIdByName(api, name);
-      if (id) {
+      try {
+        const id = await adminIdByName(api, name);
+        if (!id) continue;
         const deleted = await (await apiPost(api, '/adminPage/admin/del', { form: { id } })).json();
-        expect(deleted.success, name).toBe(true);
+        if (!deleted.success) failures.push(`${name}: ${deleted.msg}`);
+      } catch (error) {
+        failures.push(`${name}: ${error.message}`);
       }
     }
   } finally {
     await api.dispose();
   }
+  expect(failures).toEqual([]);
 });
 
 async function pageData() {
@@ -204,6 +207,12 @@ test('falls back on load failure', async ({ browser }) => {
   for (const { pattern, status, path, old, make } of cases) {
     const page = await make(browser);
     const redirects = [];
+    const i18n = recordRequests(page, '/adminPage/i18n');
+    let i18nBeforeRedirect;
+    // 轉址後的舊頁本來就會請求 i18n，所以只數發出轉址導覽請求前的次數
+    page.on('request', (req) => {
+      if (req.isNavigationRequest() && new URL(req.url()).searchParams.get('legacy') === '1') i18nBeforeRedirect ??= i18n.length;
+    });
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame() && new URL(frame.url()).searchParams.get('legacy') === '1') redirects.push(frame.url());
     });
@@ -214,6 +223,8 @@ test('falls back on load failure', async ({ browser }) => {
     await page.waitForTimeout(1000);
     expect(redirects, pattern).toHaveLength(1);
     expect(new URL(page.url()).pathname).toBe(path);
+    // 條件只限 Vue 登入頁；noServer 保留舊版 header，不在此限
+    if (path === '/adminPage/login') expect(i18nBeforeRedirect, pattern).toBe(0);
   }
 });
 
@@ -225,7 +236,8 @@ test('noServer stays put on a dead node', async ({ browser }) => {
     const body = await (await csrfPost(page, `/adminPage/remote/${action}`, { form })).json();
     expect(body.success, `remote/${action} ${body.msg}`).toBe(true);
   };
-  let id;
+  const nodes = async () => (await (await page.request.get('/adminPage/remote/allTable')).json()).data
+    .filter((row) => row.descr === descr);
   try {
     await page.goto('/adminPage/remote');
     await page.goto('about:blank');
@@ -233,13 +245,11 @@ test('noServer stays put on a dead node', async ({ browser }) => {
       protocol: 'http', ip: stub.host, port: String(stub.port), descr,
       name: 'e764-stub', pass: fixturePass('e764-stub'), code: TEST_CAPTCHA, monitor: '0',
     });
-    id = (await (await page.request.get('/adminPage/remote/allTable')).json()).data.find((row) => row.descr === descr).id;
-    await remote('change', { id });
+    await remote('change', { id: (await nodes())[0].id });
     await stub.close();
 
     await page.goto('/adminPage/monitor');
     await page.waitForURL(atPath('/adminPage/login/noServer'));
-    if (QUERY) await page.goto(NO_SERVER);
     await expectNoServer(page);
     const navigations = [];
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
@@ -247,11 +257,10 @@ test('noServer stays put on a dead node', async ({ browser }) => {
     expect(navigations).toEqual([]);
   } finally {
     await stub.close();
-    if (id) {
-      await page.goto('about:blank');
-      await remote('change', { id: 'local' });
-      await remote('del', { id });
-    }
+    // 不論停在哪一步都切回本機，再依名稱找節點刪除
+    await page.goto('about:blank');
+    await remote('change', { id: 'local' });
+    for (const row of await nodes()) await remote('del', { id: row.id });
   }
 });
 
@@ -417,8 +426,10 @@ test('vue remember me', async ({ browser }) => {
     await page.evaluate(() => { localStorage.setItem('autoKey', 'e764-stale'); localStorage.setItem('time', '1'); });
     await fillLogin(page, account);
     if (remember) await page.locator('#app #remember').check();
+    const before = Date.now();
     await loginButton(page).click();
     await page.waitForURL(atPath('/adminPage/monitor'));
+    const after = Date.now();
 
     expect(reply.success).toBe(true);
     expect(params.getAll('remember')).toEqual(remember ? ['1'] : []);
@@ -427,7 +438,8 @@ test('vue remember me', async ({ browser }) => {
       key = reply.obj.autoKey;
       expect(key).toMatch(/\S/);
       expect(autoKey).toBe(key);
-      expect(Number(time)).toBeGreaterThan(1);
+      expect(Number(time)).toBeGreaterThanOrEqual(before);
+      expect(Number(time)).toBeLessThanOrEqual(after);
     } else {
       expect(reply.obj?.autoKey).toBeUndefined();
       expect([autoKey, time]).toEqual([null, null]);
@@ -595,7 +607,15 @@ test('vue field errors and busy state', async ({ browser, page }) => {
   await expect(fieldError(page, 'pass')).toHaveText(messages['loginStr.error2']);
   await expect(pass).toHaveAttribute('aria-invalid', 'true');
   expect(auths).toHaveLength(0);
+
+  // 只補帳號：再送出後帳號的錯誤消失，密碼的錯誤還在，仍沒有請求
   await name.fill('e764-busy');
+  await loginButton(page).click();
+  await expect(fieldError(page, 'name')).toHaveCount(0);
+  await expect(name).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(fieldError(page, 'pass')).toHaveText(messages['loginStr.error2']);
+  await expect(pass).toHaveAttribute('aria-invalid', 'true');
+  expect(auths).toHaveLength(0);
   await pass.fill('Abcd1234');
 
   const expectBusy = async (target, text) => {
@@ -606,8 +626,9 @@ test('vue field errors and busy state', async ({ browser, page }) => {
 
   await loginButton(page).click();
   await expectBusy(loginButton(page), messages['loginStr.login']);
-  await expect(fieldError(page, 'name')).toHaveCount(0);
+  await expect(loginButton(page)).toHaveAccessibleName(LOGIN_NAME);
   await expect(fieldError(page, 'pass')).toHaveCount(0);
+  await expect(pass).not.toHaveAttribute('aria-invalid', 'true');
   await expect(fieldError(page, 'code')).toHaveText(messages['loginStr.backError1']);
   await expect(page.locator('#app #code')).toHaveAttribute('aria-invalid', 'true');
   await expect(alertBox(page)).toHaveCount(0);
@@ -615,6 +636,7 @@ test('vue field errors and busy state', async ({ browser, page }) => {
 
   authReply = { success: true, obj: { auth: true } };
   await loginButton(page).click();
+  await expect(fieldError(page, 'code')).toHaveCount(0);
   const submit = button(page, new RegExp(messages['commonStr.submit']));
   const primary = page.locator('#app button.ant-btn-primary:visible');
   await expect(page.locator('#app #codeInput')).toBeVisible();
@@ -707,7 +729,6 @@ test('request params match legacy', async ({ browser }) => {
   const credentials = { name: 'e764-測試-帳號', pass: 'Abcd1234' };
   const authCode = '123456';
 
-  // 網址寫死，不受 E764_QUERY 影響
   const open = async (legacy) => {
     const page = await freshPage(browser);
     const sent = recordParams(page);
@@ -801,14 +822,27 @@ test('request params match legacy', async ({ browser }) => {
     const vue = await run(false);
     expect(legacy.map((r) => r.action), `${label} legacy`).toEqual(actions);
     expect(vue, label).toEqual(legacy);
+    // 兩版相等後，再比預期內容，避免兩版一起漏送
+    return Object.fromEntries(legacy.map((r) => [r.action, Object.fromEntries(r.params)]));
   };
+  const decode = (value) => Buffer.from(Buffer.from(value, 'base64').toString(), 'base64').toString('utf8');
 
   for (const remember of [false, true]) {
     for (const auth of [false, true]) {
-      await compare(`remember=${remember} auth=${auth}`, ['getAuth', 'login'], (legacy) => signIn(legacy, remember, auth));
+      const label = `remember=${remember} auth=${auth}`;
+      const sent = await compare(label, ['getAuth', 'login'], (legacy) => signIn(legacy, remember, auth));
+      for (const params of [sent.getAuth, sent.login]) {
+        expect([decode(params.name), decode(params.pass), decode(params.code)], label)
+          .toEqual([credentials.name, credentials.pass, TEST_CAPTCHA]);
+      }
+      expect(decode(sent.login.authCode), label).toBe(auth ? authCode : '');
+      // 沒勾記住我時不送 remember
+      expect(sent.login.remember, label).toBe(remember ? '1' : undefined);
     }
   }
-  await compare('addAdmin', ['addAdmin'], addAdmin);
+  // 初始化送原值，不編碼
+  const added = await compare('addAdmin', ['addAdmin'], addAdmin);
+  expect([added.addAdmin.name, added.addAdmin.pass, added.addAdmin.code]).toEqual([credentials.name, credentials.pass, TEST_CAPTCHA]);
   await compare('changeLang', ['changeLang'], changeLang);
 });
 

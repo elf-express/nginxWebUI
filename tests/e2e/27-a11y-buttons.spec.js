@@ -180,6 +180,8 @@ test('login and noServer icon-only buttons have aria-label', async ({ page, brow
   // 兩頁沒有後台外框的等待條件，不用 gotoSettled；page 已登入，看 noServer
   await page.goto('/adminPage/login/noServer');
   await expect(page.locator('#app h1')).toBeVisible();
+  // Vue noServer 在 #app 內目前沒有任何按鈕；之後若加了按鈕，這裡會提醒要檢查它的名稱
+  await expect(page.locator('#app button')).toHaveCount(0);
   await expectLabeledIconButtons(page.locator('#app button, [role="dialog"] button'), '/adminPage/login/noServer');
 
   const anonymous = await browser.newContext();
