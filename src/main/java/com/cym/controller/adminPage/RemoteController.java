@@ -467,8 +467,12 @@ public class RemoteController extends BaseController {
 		}
 
 		Admin admin = getAdmin();
+		boolean superAdmin = RemoteService.isSuperAdmin(admin);
 		for (String id : remoteId) {
-			if (!"local".equals(id) && !remoteService.canAccess(admin, sqlHelper.findById(id, Remote.class))) {
+			// Local commands run in process and never pass AppFilter's super admin check.
+			boolean allowed = "local".equals(id) ? superAdmin
+					: remoteService.canAccess(admin, sqlHelper.findById(id, Remote.class));
+			if (!allowed) {
 				return renderError(m.get("remoteStr.noPermission"));
 			}
 		}
