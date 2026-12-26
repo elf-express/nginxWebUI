@@ -64,6 +64,10 @@ public class ConfController extends BaseController {
 
 	String aesKey = "aes";
 
+	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
+	public static class LockTimeout extends JsonResult {
+	}
+
 	@Mapping("pageData")
 	public JsonResult pageData() {
 		// Vue 載入只讀取設定，不像舊版 index 會寫回整理後的路徑。
@@ -125,7 +129,8 @@ public class ConfController extends BaseController {
 		} catch (ConfPayload.Invalid e) {
 			return renderError(m.get("confStr.subNameInvalid"));
 		}
-		String nginxPath = settingService.get("nginxPath");
+		String savedPath = settingService.get("nginxPath");
+		String nginxPath = savedPath;
 		if (submission.nginxPath() != null && !Objects.equals(ToolUtils.handlePath(submission.nginxPath()), ToolUtils.handlePath(nginxPath))) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
@@ -146,8 +151,23 @@ public class ConfController extends BaseController {
 				return renderError(m.get("confStr.error3"));
 			}
 
-			confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
-			return renderSuccess(m.get("confStr.replaceSuccess"));
+			ConfWriteLock.Result lock = ConfWriteLock.tryAcquire();
+			if (lock == ConfWriteLock.Result.TIMEOUT) {
+				return lockTimeout();
+			}
+			if (lock != ConfWriteLock.Result.ACQUIRED) {
+				return renderError(m.get("confStr.stoppedRetry"));
+			}
+			try {
+				// 比正規化後的路徑：等待中的重載會把同一個路徑正規化後寫回設定
+				if (!Objects.equals(ToolUtils.handlePath(savedPath), ToolUtils.handlePath(settingService.get("nginxPath")))) {
+					return renderError(m.get("confStr.stoppedRetry"));
+				}
+				confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
+				return renderSuccess(m.get("confStr.replaceSuccess"));
+			} finally {
+				ConfWriteLock.unlock();
+			}
 		} catch (ConfPayload.Invalid e) {
 			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
@@ -155,6 +175,14 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.error3"));
 		}
 
+	}
+
+	private JsonResult lockTimeout() {
+		JsonResult result = new LockTimeout();
+		result.setSuccess(false);
+		result.setStatus("500");
+		result.setMsg(m.get("confStr.busyRetry"));
+		return result;
 	}
 
 	/**
