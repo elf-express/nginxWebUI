@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -33,8 +34,10 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.ConfDirWriter;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
+import com.cym.utils.ToolUtils;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.IORuntimeException;
@@ -122,12 +125,12 @@ public class BakController extends BaseController {
 			return renderError(m.get("bakStr.fileNotExist"));
 		}
 
-		String nginxPath = settingService.get("nginxPath");
-		if (StrUtil.isEmpty(nginxPath)) {
+		String savedPath = settingService.get("nginxPath");
+		if (StrUtil.isEmpty(savedPath)) {
 			return renderError(m.get("bakStr.pathNotice"));
 		}
 
-		nginxPath = NginxPathGuard.check(NginxPathGuard.Kind.CONF, nginxPath).orElse(null);
+		String nginxPath = NginxPathGuard.check(NginxPathGuard.Kind.CONF, savedPath).orElse(null);
 		if (nginxPath == null || FileUtil.isDirectory(nginxPath)) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
@@ -153,6 +156,68 @@ public class BakController extends BaseController {
 			}
 		}
 
+		ConfWriteLock.Result lock = ConfWriteLock.tryAcquire();
+		if (lock == ConfWriteLock.Result.TIMEOUT) {
+			return renderError(m.get("confStr.busyRetry"));
+		}
+		if (lock != ConfWriteLock.Result.ACQUIRED) {
+			return renderError(m.get("confStr.stoppedRetry"));
+		}
+		try {
+			// 等待期間設定、conf.d 與備份都可能被改掉
+			String stop = recheck(savedPath, confd, bak, subList);
+			if (stop != null) {
+				return renderError(stop);
+			}
+			return snapshotAndRestore(pathFile, confd, bak, subList, checked);
+		} finally {
+			ConfWriteLock.unlock();
+		}
+	}
+
+	/** 取得鎖之後重查，bak 與 subList 是取鎖之前讀到的那一份；可以繼續回 null，否則回要顯示的錯誤訊息。 */
+	private String recheck(String savedPath, File confd, Bak bak, List<BakSub> subList) {
+		// 比正規化後的路徑：等待中的重載會把同一個路徑正規化後寫回設定
+		if (!Objects.equals(ToolUtils.handlePath(savedPath), ToolUtils.handlePath(settingService.get("nginxPath")))) {
+			return m.get("confStr.stoppedRetry");
+		}
+		if (!confdBackupable(confd)) {
+			return m.get("bakStr.restoreConfdUnsupported");
+		}
+		List<BakSub> currentSubs;
+		Bak current;
+		try {
+			// 刪除備份不取鎖，而且先刪主筆：最後才讀主筆，讀到子項之後才開始的刪除也擋得下來
+			currentSubs = bakService.readSubsStrict(bak.getId());
+			current = bakService.readBakStrict(bak.getId());
+		} catch (RuntimeException ex) {
+			logger.warn("Restore of backup {} stopped: the backup could not be read again", bak.getId(), ex);
+			return m.get("commonStr.errorInfo");
+		}
+		if (current == null) {
+			return m.get("bakStr.fileNotExist");
+		}
+		if (!Objects.equals(current.getContent(), bak.getContent()) || !sameSubs(currentSubs, subList)) {
+			return m.get("confStr.stoppedRetry");
+		}
+		return null;
+	}
+
+	private static boolean sameSubs(List<BakSub> a, List<BakSub> b) {
+		if (a.size() != b.size()) {
+			return false;
+		}
+		for (int i = 0; i < a.size(); i++) {
+			if (!Objects.equals(a.get(i).getName(), b.get(i).getName())
+					|| !Objects.equals(a.get(i).getContent(), b.get(i).getContent())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** 存現況快照、寫檔、記操作日誌；必須在持有 ConfWriteLock 時呼叫。 */
+	private JsonResult snapshotAndRestore(File pathFile, File confd, Bak bak, List<BakSub> subList, boolean checked) {
 		String before;
 		try {
 			before = Files.readString(pathFile.toPath());
