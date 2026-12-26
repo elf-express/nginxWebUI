@@ -51,6 +51,7 @@ import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.ImportFileGuard;
 import com.cym.utils.ListenPortRule;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.ConfDirWriter;
 import com.cym.utils.ConfSupportFiles;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
@@ -70,6 +71,7 @@ import com.github.odiszapc.nginxparser.NgxParam;
 
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.IORuntimeException;
 import cn.hutool.core.util.RuntimeUtil;
 import cn.hutool.core.util.StrUtil;
 
@@ -104,6 +106,8 @@ public class ConfService {
 	NginxService nginxService;
 	@Inject
 	CrowdSecNginxConf crowdSecNginxConf;
+	/** E-723：替換、校驗暫存與狀態端點暫存區共用的寫檔元件；不是注入的，測試換成帶接點的那一個 */
+	ConfDirWriter confDirWriter = new ConfDirWriter();
 
 	public synchronized ConfExt buildConf(Boolean decompose, Boolean check) {
 		return buildConf(decompose, check, null);
@@ -1957,19 +1961,18 @@ public class ConfService {
 			beforeConf = FileUtil.readString(nginxPath, StandardCharsets.UTF_8);
 		}
 
-		File parent = new File(nginxPath).getAbsoluteFile().getParentFile();
-		File confd = new File(parent, "conf.d");
-		FileUtil.del(confd);
-		FileUtil.mkdir(confd);
-
-		FileUtil.writeString(nginxContent, nginxPath, StandardCharsets.UTF_8);
-		for (Child child : children) {
-			File target = new File(confd, child.name().replace(' ', '_'));
-			FileUtil.writeString(child.content(), target, StandardCharsets.UTF_8);
+		File mainFile = new File(nginxPath).getAbsoluteFile();
+		// E-723：子檔、主檔、清除的順序與原子換檔都在 ConfDirWriter；這裡只先把檔名的空格換成底線
+		List<ConfDirWriter.Entry> entries = children.stream()
+				.map(child -> new ConfDirWriter.Entry(child.name().replace(' ', '_'), child.content())).toList();
+		try {
+			confDirWriter.write(mainFile, nginxContent, entries);
+		} catch (IOException e) {
+			throw new IORuntimeException(e);
 		}
 
 		// 写入周边配置文件（E-634：只补缺，不覆写使用者改过的）
-		ConfSupportFiles.writeMissing(parent);
+		ConfSupportFiles.writeMissing(mainFile.getParentFile());
 
 		// 备份文件
 		if (isReplace) {
