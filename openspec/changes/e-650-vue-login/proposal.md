@@ -1,0 +1,7 @@
+- [Linear Spec E-650](https://linear.app/elf-express/issue/E-650)
+- [Linear Plan E-763](https://linear.app/elf-express/issue/E-763)
+- [Linear Plan E-627](https://linear.app/elf-express/issue/E-627)
+- [Linear Plan E-625](https://linear.app/elf-express/issue/E-625)
+- [Linear Plan E-769](https://linear.app/elf-express/issue/E-769)
+- [Linear Plan E-768](https://linear.app/elf-express/issue/E-768)
+- [Linear Plan E-764](https://linear.app/elf-express/issue/E-764)

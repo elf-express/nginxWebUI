@@ -42,12 +42,13 @@ async function addNode(api, ip, descr, parentId) {
 }
 
 test.describe('遠端節點群組隔離（E-66）', () => {
+  let page;
   let admin;
   let limitedApi;
   let ids = {};
 
   test.beforeAll(async ({ browser }) => {
-    const page = await browser.newPage({ baseURL: BASE_URL });
+    page = await browser.newPage({ baseURL: BASE_URL });
     await login(page);
     admin = page.request;
 
@@ -82,20 +83,25 @@ test.describe('遠端節點群組隔離（E-66）', () => {
   });
 
   test.afterAll(async () => {
-    if (limitedApi) {
-      await limitedApi.dispose();
-    }
-    if (!admin) {
-      return;
-    }
-    for (const id of [ids.nodeA, ids.nodeB]) {
-      if (id) await apiPost(admin, '/adminPage/remote/del', { form: { id } });
-    }
-    for (const id of [ids.groupA, ids.groupB]) {
-      if (id) await apiPost(admin, '/adminPage/remote/delGroup', { form: { id } });
-    }
-    if (ids.limited) {
-      await apiPost(admin, '/adminPage/admin/del', { form: { id: ids.limited } });
+    try {
+      try {
+        await limitedApi?.dispose();
+      } finally {
+        if (admin) {
+          for (const id of [ids.nodeA, ids.nodeB]) {
+            if (id) await apiPost(admin, '/adminPage/remote/del', { form: { id } });
+          }
+          for (const id of [ids.groupA, ids.groupB]) {
+            if (id) await apiPost(admin, '/adminPage/remote/delGroup', { form: { id } });
+          }
+          if (ids.limited) {
+            await apiPost(admin, '/adminPage/admin/del', { form: { id: ids.limited } });
+          }
+        }
+      }
+    } finally {
+      // 這個頁面不關，之後每一則測試的 trace 都會帶著它的網路紀錄（E-780）
+      await page?.close();
     }
   });
 

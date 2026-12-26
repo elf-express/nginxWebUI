@@ -41,7 +41,7 @@ $(function() {
 			shade: false,
 			title: loginStr.title2,
 			closeBtn: false,
-			area: ['450px', '400px'], //宽高
+			area: ['450px', '480px'], //宽高
 			content: $('#addUserDiv')
 		});
 	}
@@ -57,16 +57,21 @@ function login() {
 	var code = Base64.encode(Base64.encode($("#code").val()));
 	var authCode = Base64.encode(Base64.encode($("#authCode").val()));
 	
+	var data = {
+		name : name,
+		pass : pass,
+		code : code,
+		authCode : authCode
+	};
+	if ($("#remember").prop("checked")) {
+		data.remember = '1';
+	}
+	
 	showLoad();
 	$.ajax({
 		type: 'POST',
 		url: ctx + '/adminPage/login/login',
-		data: {
-			name : name,
-			pass : pass,
-			code : code,
-			authCode : authCode
-		},
+		data: data,
 		dataType: 'json',
 		success: function(data) {
 			closeLoad();
@@ -172,6 +177,8 @@ function addAdmin() {
 				location.reload();
 			} else {
 				layer.msg(data.msg);
+				$("#adminCode").val('');
+				refreshCode('adminCodeImg');
 			}
 		},
 		error: function() {

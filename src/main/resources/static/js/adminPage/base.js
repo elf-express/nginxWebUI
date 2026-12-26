@@ -148,7 +148,13 @@ function loginOut() {
 	if (confirm(baseStr.exit)) {
 		window.localStorage.removeItem("autoKey");
 		window.localStorage.removeItem("time");
-		location.href = ctx + "/adminPage/login/loginOut";
+		// form.submit() 不觸發 submit 事件，token 要自己補
+		var logoutForm = document.createElement("form");
+		logoutForm.method = "post";
+		logoutForm.action = ctx + "/adminPage/login/loginOut";
+		addCsrfField(logoutForm);
+		document.body.appendChild(logoutForm);
+		logoutForm.submit();
 	}
 }
 

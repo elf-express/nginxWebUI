@@ -16,6 +16,7 @@ export async function bootstrap(
   root: Component,
   selector = '#app',
   replace: (url: string) => void = (url) => window.location.replace(url),
+  load: () => Promise<unknown> = loadMessages,
 ): Promise<void> {
   let mounted = false
   let failed = false
@@ -31,7 +32,7 @@ export async function bootstrap(
   }
 
   try {
-    await loadMessages()
+    await load()
     const app = createApp(root)
     app.config.errorHandler = fallback
     app.use(createPinia())

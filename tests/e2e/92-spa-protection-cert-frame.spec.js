@@ -800,15 +800,29 @@ test.describe('geoip tab', () => {
     });
   });
 
+  /** 徽章的背景色、文字色、邊框色各自 R=G=B 才算灰色（忽略透明度） */
+  async function isGrey(badge) {
+    const colors = await badge.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color, style.borderTopColor];
+    });
+    return colors.every((color) => {
+      const [r, g, b] = color.match(/^rgba?\((\d+), (\d+), (\d+)/).slice(1);
+      return r === g && g === b;
+    });
+  }
+
   test('geoip status badges', async ({ browser }) => {
     await withPage(browser, async ({ page }) => {
       const country = geoipRow(page, 'Country');
       await openPage(page);
       await expect(country.locator('.geoip-status')).toHaveText(msgs['geoipStr.notDownloaded']);
+      expect(await isGrey(country.locator('.geoip-status'))).toBe(true);
 
       writeUnreadable();
       await page.reload();
       await expect(country.locator('.geoip-status')).toHaveText(msgs['geoipStr.statusWarn']);
+      expect(await isGrey(country.locator('.geoip-status'))).toBe(false);
       await expect(country.locator('.geoip-reason')).toHaveText(['· ' + msgs['geoipStr.reasonCorrupt']]);
 
       writeReadableNow('TW');
@@ -1187,17 +1201,30 @@ test('restricted account is read only', async ({ browser }) => {
   });
 });
 
+/** 收集畫面上所有 placeholder、aria-label、title；不可含中文。呼叫前先等畫面渲染，空集合會讓斷言空過 */
+async function collectAttributeTexts(page) {
+  const texts = await page.locator('body *').evaluateAll((elements) => elements.flatMap(
+    (el) => ['placeholder', 'aria-label', 'title'].map((name) => el.getAttribute(name)).filter((v) => v !== null)));
+  expect(texts.length).toBeGreaterThan(0);
+  expect(texts.filter((v) => CJK.test(v))).toEqual([]);
+  return texts;
+}
+
 test('english has no CJK', async ({ browser }) => {
   try {
     await changeLang('en_US');
+    const english = await messages();
     await withPage(browser, async ({ page }) => {
       await fakeGeoIp2(page);
       await openPage(page);
+      await expect(geoipRow(page, 'Country')).toBeVisible();
+      await collectAttributeTexts(page);
       await geoipRow(page, 'Country').getByRole('button').click();
       await expect(confirmBox(page)).toBeVisible();
       const confirmText = await confirmBox(page).innerText();
       expect(confirmText).toContain('country');
       expect(confirmText).not.toMatch(CJK);
+      await collectAttributeTexts(page);
       await confirmBox(page).locator('.ant-btn-default').click();
       await expect(confirmBox(page)).toHaveCount(0);
 
@@ -1211,6 +1238,8 @@ test('english has no CJK', async ({ browser }) => {
       const text = await page.locator('#app').innerText();
       expect(text).not.toMatch(CJK);
       expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+      const attributes = await collectAttributeTexts(page);
+      expect(attributes).toContain(`${english['geoStr.search']}...`);
       await shot(page, 'english-has-no-cjk');
     });
   } finally {
