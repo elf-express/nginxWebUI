@@ -289,8 +289,11 @@ test('restore shows the busy message while reload hangs (E-722)', async ({ page 
   });
   await expectNothingWritten(page, before);
 
+  // 還原成功後對話框會重讀列表，也會改 session 的每頁筆數；等它回來，才不會和 records 交錯
+  const relisted = page.waitForResponse(r => r.url().includes('/adminPage/bak/pageData') && r.ok());
   await clickRestore();
   await expect(page.getByText(messages['bakStr.operationSuccess'], { exact: true })).toBeVisible();
+  await relisted;
   expect(fs.readFileSync(nginxPath, 'utf8')).toBe(NEW_MAIN);
   expect(readConfd()).toEqual(NEW_SUBS);
   // 多出來的那一份是還原前的快照
