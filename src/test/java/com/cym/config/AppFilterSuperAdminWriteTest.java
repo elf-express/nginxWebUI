@@ -233,7 +233,7 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
 		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條、E-739 的 monitor／dashboard 三條、
-		// E-746 的 server 十一條與 root 兩條（方法名稱沿用 E-554）；加路徑時同步擴充
+		// E-746 的 server 十一條與 root 兩條、E-743 的 conf／bak／http／ai 二十條與 /api/nginx、/api/basic 六條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
 				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
 				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
@@ -260,7 +260,15 @@ class AppFilterSuperAdminWriteTest {
 				"/adminpage/server/importserver", "/adminpage/server/editdescr", "/adminpage/server/setorder",
 				"/adminpage/server/setlocationdescr", "/adminpage/root/getlist", "/adminpage/root/mkdir",
 				"/api/server/insertorupdate", "/api/server/delete", "/api/server/insertorupdatelocation",
-				"/api/server/deletelocation"),
+				"/api/server/deletelocation",
+				"/adminpage/conf/savecmd", "/adminpage/conf/replace", "/adminpage/conf/runcmd",
+				"/adminpage/conf/reload", "/adminpage/conf/decompose", "/adminpage/conf/check",
+				"/adminpage/conf/checkdetail", "/adminpage/conf/checkbase", "/adminpage/bak/replace",
+				"/adminpage/bak/del", "/adminpage/bak/delall", "/adminpage/http/addover", "/adminpage/http/del",
+				"/adminpage/http/addgiudeover", "/adminpage/http/setorder", "/adminpage/http/setenable",
+				"/adminpage/http/saveenable", "/adminpage/http/saveblock", "/adminpage/ai/fixconf",
+				"/adminpage/ai/applyfix", "/api/nginx/replace", "/api/nginx/check", "/api/nginx/reload",
+				"/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp", "/api/basic/delhttp"),
 				AppFilter.SUPER_ADMIN_WRITE_PATHS);
 	}
 
@@ -1003,6 +1011,145 @@ class AppFilterSuperAdminWriteTest {
 		apiAdmin("e746-limited-read-token", 1);
 		for (String path : SERVER_API_READ_PATHS) {
 			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e746-limited-read-token")), path);
+		}
+	}
+
+	// ───────────── E-743：conf、bak、http、ai 的寫入與執行，以及 /api/nginx、/api/basic 的 http 寫入 ─────────────
+
+	private static final List<String> CONF_ADMIN_WRITE_PATHS = List.of("/adminPage/conf/saveCmd",
+			"/adminPage/conf/replace", "/adminPage/conf/runCmd", "/adminPage/conf/reload",
+			"/adminPage/conf/decompose", "/adminPage/conf/check", "/adminPage/conf/checkDetail",
+			"/adminPage/conf/checkBase", "/adminPage/bak/replace", "/adminPage/bak/del", "/adminPage/bak/delAll",
+			"/adminPage/http/addOver", "/adminPage/http/del", "/adminPage/http/addGiudeOver",
+			"/adminPage/http/setOrder", "/adminPage/http/setEnable", "/adminPage/http/saveEnable",
+			"/adminPage/http/saveBlock", "/adminPage/ai/fixConf", "/adminPage/ai/applyFix");
+	private static final List<String> CONF_API_WRITE_PATHS = List.of("/api/nginx/replace", "/api/nginx/check",
+			"/api/nginx/reload", "/api/nginx/runNginxCmd", "/api/basic/insertOrUpdateHttp", "/api/basic/delHttp");
+	// Spec E 節「照舊可讀」清單
+	private static final List<String> CONF_ADMIN_READ_PATHS = List.of("/adminPage/conf", "/adminPage/bak",
+			"/adminPage/http", "/adminPage/conf/pageData", "/adminPage/conf/nginxStatus", "/adminPage/conf/loadConf",
+			"/adminPage/conf/loadOrg", "/adminPage/conf/getLastCmd", "/adminPage/conf/testConnectivity",
+			"/adminPage/bak/pageData", "/adminPage/bak/content", "/adminPage/bak/getCompare",
+			"/adminPage/http/pageData", "/adminPage/http/detail", "/adminPage/http/mapDetail",
+			"/adminPage/http/parseBlock", "/adminPage/ai/status", "/adminPage/remote/readContent");
+	private static final List<String> CONF_API_READ_PATHS = List.of("/api/nginx/nginxStatus",
+			"/api/nginx/getNginxStartCmd", "/api/nginx/getNginxStopCmd", "/api/basic/getHttp");
+
+	@Test
+	void confWritePathsListed() {
+		for (List<String> paths : List.of(CONF_ADMIN_WRITE_PATHS, CONF_API_WRITE_PATHS)) {
+			for (String path : paths) {
+				assertTrue(AppFilter.SUPER_ADMIN_WRITE_PATHS.contains(path.toLowerCase(java.util.Locale.ROOT)), path);
+			}
+		}
+	}
+
+	@Test
+	void confPathsMatchAfterNormalize() {
+		for (String path : List.of("/adminPage/Conf/CheckBase", "/adminPage/conf/replace/", "/adminPage//bak/delAll",
+				"/adminPage/http/addOver;x=1", "/adminPage/x/../ai/applyFix", "/adminPage\\conf\\runCmd",
+				"/API/NGINX/RUNNGINXCMD", "/api/basic/delHttp/",
+				// E-724 的四條已在清單
+				"/api/basic/insertOrUpdateBasic", "/api/basic/delBasic", "/api/basic/insertOrUpdateStream",
+				"/api/basic/delStream")) {
+			assertTrue(AppFilter.requiresSuperAdminWrite(path), path);
+		}
+		for (List<String> paths : List.of(CONF_ADMIN_READ_PATHS, CONF_API_READ_PATHS,
+				List.of("/adminPage/conf/checkBaseX", "/adminPage/conf/update", "/adminPage/http/delX"))) {
+			for (String path : paths) {
+				assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
+			}
+		}
+	}
+
+	@Test
+	void confWriteBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e743-limited-session", 1);
+		for (String path : CONF_ADMIN_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void confWriteBlocksLimitedSessionWithRootCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e743-limited-with-key", 1);
+		Admin root = storedAdmin("e743-root-key", 0);
+		String superKey = creditService.make(root.getId());
+		for (String path : CONF_ADMIN_WRITE_PATHS) {
+			assertBlocked(loggedIn(path, restricted).param("creditKey", superKey));
+		}
+	}
+
+	@Test
+	void confWriteBlocksLimitedCreditKey() throws Throwable {
+		Admin restricted = storedAdmin("e743-limited-credit", 1);
+		String key = creditService.make(restricted.getId());
+		for (String path : CONF_ADMIN_WRITE_PATHS) {
+			assertBlocked(creditPost(path, key, null));
+		}
+	}
+
+	@Test
+	void confWriteAllowsSuperAdminSession() throws Throwable {
+		Admin root = storedAdmin("e743-root-session", 0);
+		for (String path : CONF_ADMIN_WRITE_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void confWriteAllowsRootCreditKey() throws Throwable {
+		Admin root = storedAdmin("e743-root-credit", 0);
+		String key = creditService.make(root.getId());
+		for (String path : CONF_ADMIN_WRITE_PATHS) {
+			assertEquals(1, run(creditPost(path, key, null)), path);
+		}
+	}
+
+	@Test
+	void confWriteRemoteBlocksLimitedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("e743-limited-remote", 1);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/conf/replace", restricted), node.remote);
+			assertBlocked(ctx);
+			assertNull(ctx.redirectUrl(), "不應導向 noServer");
+			assertEquals(0, node.calls.get());
+		}
+	}
+
+	@Test
+	void confWriteRemoteForwardsSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("e743-root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn("/adminPage/conf/replace", root), node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+		}
+	}
+
+	@Test
+	void confApiWriteRequiresSuperAdminToken() throws Throwable {
+		apiAdmin("e743-limited-token", 1);
+		apiAdmin("e743-root-token", 0);
+		for (String path : CONF_API_WRITE_PATHS) {
+			assertBlocked(new FakeContext(path).method("POST").header("token", "e743-limited-token"));
+			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e743-root-token")), path);
+		}
+	}
+
+	@Test
+	void confReadPathsStayOpen() throws Throwable {
+		Admin restricted = storedAdmin("e743-limited-read", 1);
+		for (String path : CONF_ADMIN_READ_PATHS) {
+			assertEquals(1, run(loggedIn(path, restricted)), path);
+		}
+		for (String path : List.of("/adminPage/conf", "/adminPage/bak", "/adminPage/http")) {
+			assertEquals(1, run(loggedIn(path, restricted).method("GET").param("legacy", "1")), path + "?legacy=1");
+		}
+		apiAdmin("e743-limited-read-token", 1);
+		for (String path : CONF_API_READ_PATHS) {
+			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e743-limited-read-token")), path);
 		}
 	}
 }

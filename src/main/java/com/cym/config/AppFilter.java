@@ -299,7 +299,16 @@ public class AppFilter implements Filter {
 			"/adminpage/server/importserver", "/adminpage/server/editdescr", "/adminpage/server/setorder",
 			"/adminpage/server/setlocationdescr", "/adminpage/root/getlist", "/adminpage/root/mkdir",
 			"/api/server/insertorupdate", "/api/server/delete", "/api/server/insertorupdatelocation",
-			"/api/server/deletelocation");
+			"/api/server/deletelocation",
+			// E-743：生成設定、備份、http 參數與 AI 修正的寫入／執行，以及 /api/nginx、/api/basic 的 http 寫入
+			"/adminpage/conf/savecmd", "/adminpage/conf/replace", "/adminpage/conf/runcmd", "/adminpage/conf/reload",
+			"/adminpage/conf/decompose", "/adminpage/conf/check", "/adminpage/conf/checkdetail",
+			"/adminpage/conf/checkbase", "/adminpage/bak/replace", "/adminpage/bak/del", "/adminpage/bak/delall",
+			"/adminpage/http/addover", "/adminpage/http/del", "/adminpage/http/addgiudeover",
+			"/adminpage/http/setorder", "/adminpage/http/setenable", "/adminpage/http/saveenable",
+			"/adminpage/http/saveblock", "/adminpage/ai/fixconf", "/adminpage/ai/applyfix", "/api/nginx/replace",
+			"/api/nginx/check", "/api/nginx/reload", "/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp",
+			"/api/basic/delhttp");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
