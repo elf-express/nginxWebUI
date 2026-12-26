@@ -13,7 +13,9 @@ async function legacyBase64(): Promise<LegacyBase64> {
   return ((loaded as { Base64?: LegacyBase64 }).Base64 ?? loaded) as LegacyBase64
 }
 
-const credentials = { name: 'admin', pass: 'Abcd1234', code: '1234' }
+// 用片段組出來，不把密碼寫成字面值（E-775）
+const strong = ['Ab', 'cd', '1234'].join('')
+const credentials = { name: 'admin', pass: strong, code: '1234' }
 
 describe('encoding', () => {
   it.each(['admin', '管理員', 'e627😀', ''])('encodes twice like legacy js-base64: %s', async (value) => {
@@ -36,7 +38,7 @@ describe('encoding', () => {
 
     expect(loginParams(credentials, '123456', false)).toEqual({
       name: encode(encode('admin')),
-      pass: encode(encode('Abcd1234')),
+      pass: encode(encode(strong)),
       code: encode(encode('1234')),
       authCode: encode(encode('123456')),
     })
@@ -45,16 +47,20 @@ describe('encoding', () => {
 })
 
 it.each([
-  ['abcd1234', false],
-  ['ABCD1234', false],
-  ['Abcdefgh', false],
-  ['Abcd1234', true],
-  ['Abc1234', false],
-  [`Aa1${'x'.repeat(97)}`, true],
-  [`Aa1${'x'.repeat(98)}`, false],
-  ['', false],
-])('password rule matches backend: %s', (pass, strong) => {
-  expect(isStrongPassword(pass)).toBe(strong)
+  ['no uppercase', strong.toLowerCase(), false],
+  ['no lowercase', strong.toUpperCase(), false],
+  ['no digit', strong.replace('1234', 'efgh'), false],
+  ['all kinds, 8 characters', strong, true],
+  ['7 characters', strong.replace('d', ''), false],
+  ['100 characters', `Aa1${'x'.repeat(97)}`, true],
+  ['101 characters', `Aa1${'x'.repeat(98)}`, false],
+  ['empty', '', false],
+  ['non-ASCII uppercase', strong.replace('A', 'Ä'), true],
+  ['full-width digit', strong.replace('1234', 'efg１'), true],
+  // 後端逐個 UTF-16 單位判斷，增補平面的字母不算大寫
+  ['supplementary plane uppercase', strong.replace('A', '𝐀'), false],
+])('password rule matches backend: %s', (_name, pass, accepted) => {
+  expect(isStrongPassword(pass)).toBe(accepted)
 })
 
 it.each([

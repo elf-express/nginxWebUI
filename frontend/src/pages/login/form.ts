@@ -17,9 +17,14 @@ export function encodeTwice(value: string): string {
   return encode(encode(value))
 }
 
-/** 與後端 addAdmin 相同：大寫、小寫、數字都要有，8–100 字 */
+/**
+ * 與後端 addAdmin 相同：大寫、小寫、數字都要有，8–100 字。
+ * 後端（PwdCheckUtil）逐個 char 判斷，所以拆成 UTF-16 單位再比對；整串比對會多收增補平面的字母。
+ */
 export function isStrongPassword(pass: string): boolean {
-  return /[A-Z]/.test(pass) && /[a-z]/.test(pass) && /[0-9]/.test(pass) && pass.length >= 8 && pass.length <= 100
+  const units = pass.split('')
+  return [/\p{Uppercase}/u, /\p{Lowercase}/u, /\p{Nd}/u].every((kind) => units.some((unit) => kind.test(unit)))
+    && pass.length >= 8 && pass.length <= 100
 }
 
 export function credentialParams({ name, pass, code }: Credentials): Params {

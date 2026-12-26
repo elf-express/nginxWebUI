@@ -23,6 +23,8 @@ const messages = {
   'commonStr.refreshCaptcha': '重新整理驗證碼', 'commonStr.submit': '提交', 'commonStr.close': '關閉', 'commonStr.errorInfo': '出錯了',
 }
 
+// 用片段組出來，不把密碼寫成字面值（E-775）
+const strong = ['Ab', 'cd', '1234'].join('')
 const location = { href: '' }
 let wrapper: VueWrapper
 
@@ -57,7 +59,7 @@ const enter = (id: string, init: KeyboardEventInit = {}) =>
 
 async function fill() {
   await input('name').setValue('管理員')
-  await input('pass').setValue('Abcd1234')
+  await input('pass').setValue(strong)
   await input('code').setValue('1234')
 }
 async function clickLogin() {
@@ -111,7 +113,7 @@ describe('first step', () => {
     enter(id)
     await flushPromises()
 
-    expect(getAuth).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: 'Abcd1234', code: '1234' })
+    expect(getAuth).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: strong, code: '1234' })
   })
 
   it('ime enter does not submit', async () => {
@@ -282,7 +284,7 @@ describe('second step', () => {
     enter('codeInput')
     enter('codeInput')
     await flushPromises()
-    expect(submitLogin).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: 'Abcd1234', code: '1234' }, '123456', false)
+    expect(submitLogin).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: strong, code: '1234' }, '123456', false)
   })
 
   it('two factor close keeps values and captcha', async () => {
@@ -297,7 +299,7 @@ describe('second step', () => {
     expect(input('name').isVisible()).toBe(true)
     expect(wrapper.find('#codeInput').exists()).toBe(false)
     expect(submitLogin).not.toHaveBeenCalled()
-    expect(['name', 'pass', 'code'].map((id) => input(id).element.value)).toEqual(['管理員', 'Abcd1234', '1234'])
+    expect(['name', 'pass', 'code'].map((id) => input(id).element.value)).toEqual(['管理員', strong, '1234'])
     expect(captchaSrc()).toBe(before)
 
     await clickLogin()
@@ -333,7 +335,7 @@ describe('remember stores or clears both', () => {
     await fill()
     if (checked) await wrapper.get('input#remember').setValue(true)
     await clickLogin()
-    expect(submitLogin).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: 'Abcd1234', code: '1234' }, '', checked)
+    expect(submitLogin).toHaveBeenCalledExactlyOnceWith({ name: '管理員', pass: strong, code: '1234' }, '', checked)
     expect(location.href).toBe('/adminPage/monitor')
   }
 

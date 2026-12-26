@@ -27,6 +27,7 @@ function noEntryImports(): Plugin {
 /**
  * 每頁只 <link> 自己的 <入口>.css，共用 chunk 的 CSS 另存成檔後沒有人載入。
  * 語言對話框由外框與登入頁共用，把它的樣式併回用到它的入口 CSS。
+ * 找不到這個檔、或沒有入口用到它，代表共用方式變了：讓 build 失敗，不要默默少了樣式。
  */
 function languageDialogCss(): Plugin {
   const file = 'LanguageDialog.css'
@@ -35,15 +36,17 @@ function languageDialogCss(): Plugin {
     apply: 'build',
     generateBundle(_options, bundle) {
       const shared = bundle[file]
-      if (shared?.type !== 'asset') return
+      if (shared?.type !== 'asset') this.error(`${file} not found: update or remove the language-dialog-css plugin`)
       const uses = (name: string, seen = new Set<string>()): boolean => {
         const chunk = bundle[name]
         if (chunk?.type !== 'chunk' || seen.has(name)) return false
         seen.add(name)
         return !!chunk.viteMetadata?.importedCss.has(file) || chunk.imports.some((next) => uses(next, seen))
       }
-      for (const chunk of Object.values(bundle)) {
-        if (chunk.type !== 'chunk' || !chunk.isEntry || !uses(chunk.fileName)) continue
+      const entries = Object.values(bundle).filter((item) => item.type === 'chunk')
+        .filter((chunk) => chunk.isEntry && uses(chunk.fileName))
+      if (!entries.length) this.error(`no entry uses ${file}: update or remove the language-dialog-css plugin`)
+      for (const chunk of entries) {
         const own = bundle[`${chunk.name}.css`]
         if (own?.type !== 'asset') this.error(`${chunk.name} uses ${file} but has no css of its own`)
         own.source = `${shared.source}${own.source}`

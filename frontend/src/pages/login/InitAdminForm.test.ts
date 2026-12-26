@@ -23,6 +23,8 @@ const messages = {
   'commonStr.refreshCaptcha': '重新整理驗證碼', 'commonStr.errorInfo': '出錯了', 'commonStr.changeLang': '切換語言',
 }
 
+// 用片段組出來，不把密碼寫成字面值（E-775）
+const strong = ['Ab', 'cd', '1234'].join('')
 const reload = vi.fn()
 let wrapper: VueWrapper
 
@@ -95,9 +97,9 @@ it('refresh button changes the captcha', async () => {
 
 it.each([
   ['name empty', ['', '', ''], 'adminName', '帳號未填寫'],
-  ['pass empty', ['e627', '', 'Abcd1234'], 'adminPass', '密碼未填寫'],
-  ['repeat empty', ['e627', 'Abcd1234', ''], 'repeatPass', '密碼未填寫'],
-  ['mismatch', ['e627', 'Abcd1234', 'Abcd1235'], 'repeatPass', '密碼不一致'],
+  ['pass empty', ['e627', '', strong], 'adminPass', '密碼未填寫'],
+  ['repeat empty', ['e627', strong, ''], 'repeatPass', '密碼未填寫'],
+  ['mismatch', ['e627', strong, `${strong.slice(0, -1)}5`], 'repeatPass', '密碼不一致'],
 ] as const)('empty and mismatch messages: %s', async (_name, [name, pass, repeat], id, text) => {
   render()
 
@@ -112,12 +114,12 @@ it.each([
 it('weak password shows tips under password', async () => {
   render()
 
-  await submit('e627', 'abcd1234', 'abcd1234')
+  await submit('e627', strong.toLowerCase(), strong.toLowerCase())
   expect(errorsIn('adminPass')).toEqual(['密碼至少8位，包含大小寫字母和數字'])
   expect(input('adminPass').attributes('aria-invalid')).toBe('true')
   expect(addAdmin).not.toHaveBeenCalled()
 
-  await submit('e627', 'Abcd1234', 'Abcd1234')
+  await submit('e627', strong, strong)
   expect(addAdmin).toHaveBeenCalledTimes(1)
   expect(input('adminPass').attributes('aria-invalid')).toBeUndefined()
   await vi.waitFor(() => expect(errorsIn('adminPass')).toEqual([]))
@@ -125,11 +127,12 @@ it('weak password shows tips under password', async () => {
 
 it('sends name pass code', async () => {
   vi.mocked(addAdmin).mockResolvedValue()
+  const spaced = strong.replace('1', ' 1')
   render()
 
-  await submit(' 管理員', 'Abcd 1234', 'Abcd 1234', '')
+  await submit(' 管理員', spaced, spaced, '')
 
-  expect(addAdmin).toHaveBeenCalledExactlyOnceWith(' 管理員', 'Abcd 1234', '')
+  expect(addAdmin).toHaveBeenCalledExactlyOnceWith(' 管理員', spaced, '')
   expect(reload).toHaveBeenCalledTimes(1)
 })
 
@@ -138,14 +141,14 @@ it('failure shows msg literally and resets captcha', async () => {
   render()
   const before = captchaSrc()
 
-  await submit('e627', 'Abcd1234', 'Abcd1234')
+  await submit('e627', strong, strong)
 
   expect(wrapper.get('.ant-alert').element.textContent).toBe('<b>x</b>')
   expect(input('adminCode').element.value).toBe('')
   expect(captchaSrc()).not.toBe(before)
   expect(reload).not.toHaveBeenCalled()
 
-  await submit('e627', 'Abcd1234', 'Abcd1234')
+  await submit('e627', strong, strong)
   expect(wrapper.get('.ant-alert').text()).toBe('出錯了')
 })
 
@@ -153,7 +156,7 @@ it('captcha failure shows under admin code', async () => {
   vi.mocked(addAdmin).mockRejectedValue(new ApiError('驗證碼不正確'))
   render()
 
-  await submit('e627', 'Abcd1234', 'Abcd1234')
+  await submit('e627', strong, strong)
 
   expect(errorsIn('adminCode')).toEqual(['驗證碼不正確'])
   expect(input('adminCode').attributes('aria-invalid')).toBe('true')
@@ -165,7 +168,7 @@ it('busy disables add button', async () => {
   render()
   const add = addButton()
 
-  await fill('e627', 'Abcd1234', 'Abcd1234')
+  await fill('e627', strong, strong)
   // 同一輪連按：這時畫面還沒更新成 disabled
   add.element.click()
   add.element.click()

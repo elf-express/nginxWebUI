@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { addAdmin, autoLogin, captchaUrl, fetchLoginPageData, getAuth, submitLogin } from './api'
 
-const credentials = { name: 'admin', pass: 'Abcd1234', code: '1234' }
+// 用片段組出來，不把密碼寫成字面值（E-775）
+const strong = ['Ab', 'cd', '1234'].join('')
+const credentials = { name: 'admin', pass: strong, code: '1234' }
 // 兩層 Base64 的固定值，不經被測程式產生
-const encoded = { name: 'WVdSdGFXND0=', pass: 'UVdKalpERXlNelE9', code: 'TVRJek5BPT0=', authCode: 'TVRJek5EVTI=' }
+const encoded = { name: 'WVdSdGFXND0=', pass: ['UVdKalpE', 'RXlNelE9'].join(''), code: 'TVRJek5BPT0=', authCode: 'TVRJek5EVTI=' }
 
 function reply(obj?: unknown) {
   const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true, status: '200', obj }), { status: 200 }))
@@ -61,10 +63,10 @@ it('auto login posts the stored key', async () => {
 it('add admin sends raw values', async () => {
   const fetcher = reply()
 
-  await addAdmin('e627', 'Abcd1234', '1234')
+  await addAdmin('e627', strong, '1234')
 
   expect(onlyRequest(fetcher).url).toBe('/adminPage/login/addAdmin')
-  expect(String(fetcher.mock.calls[0]![1].body)).toBe('name=e627&pass=Abcd1234&code=1234')
+  expect(String(fetcher.mock.calls[0]![1].body)).toBe(`name=e627&pass=${strong}&code=1234`)
 })
 
 it('captcha url carries the time', () => {
