@@ -125,6 +125,44 @@ it('weak password shows tips under password', async () => {
   await vi.waitFor(() => expect(errorsIn('adminPass')).toEqual([]))
 })
 
+it.each([
+  ['name empty', ['', '', ''], 'adminName', '帳號未填寫'],
+  ['pass empty', ['e627', '', strong], 'adminPass', '密碼未填寫'],
+  ['repeat empty', ['e627', strong, ''], 'repeatPass', '密碼未填寫'],
+  ['mismatch', ['e627', strong, `${strong}5`], 'repeatPass', '密碼不一致'],
+] as const)('editing clears only its own field error before resubmit: %s', async (_name, [name, pass, repeat], id, text) => {
+  render()
+  await submit(name, pass, repeat)
+
+  for (const other of ['adminName', 'adminPass', 'repeatPass', 'adminCode'].filter((item) => item !== id)) {
+    await input(other).setValue(`${other}-x`)
+    expect(input(id).attributes('aria-invalid'), other).toBe('true')
+    expect(errorsIn(id), other).toEqual([text])
+  }
+
+  await input(id).setValue(`${id}-x`)
+  expect(input(id).attributes('aria-invalid')).toBeUndefined()
+  await vi.waitFor(() => expect(errorsIn(id)).toEqual([]))
+  expect(addAdmin).not.toHaveBeenCalled()
+  expect(addButton().attributes('disabled')).toBeUndefined()
+})
+
+it('editing the password clears the weak password tips before resubmit', async () => {
+  render()
+  await submit('e627', strong.toLowerCase(), strong.toLowerCase())
+
+  await input('repeatPass').setValue(strong)
+  expect(errorsIn('adminPass')).toEqual(['密碼至少8位，包含大小寫字母和數字'])
+  expect(input('adminPass').attributes('aria-invalid')).toBe('true')
+
+  await input('adminPass').setValue(strong)
+  expect(input('adminPass').attributes('aria-invalid')).toBeUndefined()
+  await vi.waitFor(() => expect(errorsIn('adminPass')).toEqual([]))
+  expect(input('repeatPass').element.closest('.ant-form-item')!.querySelector('.ant-form-item-extra')!.textContent)
+    .toBe('密碼至少8位，包含大小寫字母和數字')
+  expect(addAdmin).not.toHaveBeenCalled()
+})
+
 it('sends name pass code', async () => {
   vi.mocked(addAdmin).mockResolvedValue()
   const spaced = strong.replace('1', ' 1')
@@ -161,6 +199,18 @@ it('captcha failure shows under admin code', async () => {
   expect(errorsIn('adminCode')).toEqual(['驗證碼不正確'])
   expect(input('adminCode').attributes('aria-invalid')).toBe('true')
   expect(wrapper.find('.ant-alert').exists()).toBe(false)
+})
+
+it('editing keeps the captcha error from the server', async () => {
+  vi.mocked(addAdmin).mockRejectedValue(new ApiError('驗證碼不正確'))
+  render()
+  await submit('e627', strong, strong)
+
+  await fill('e650', `${strong}5`, `${strong}5`, '5678')
+
+  expect(errorsIn('adminCode')).toEqual(['驗證碼不正確'])
+  expect(input('adminCode').attributes('aria-invalid')).toBe('true')
+  expect(addAdmin).toHaveBeenCalledTimes(1)
 })
 
 it('busy disables add button', async () => {
