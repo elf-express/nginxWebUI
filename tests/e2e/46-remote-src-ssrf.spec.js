@@ -9,12 +9,18 @@ const { BASE_URL, login } = require('./helpers');
 const CODE_PATH = '/adminPage/login/getRemoteCode';
 
 test.describe('remote/src 不可當成任意網址代理（E-184）', () => {
+  let page;
   let api;
 
   test.beforeAll(async ({ browser }) => {
-    const page = await browser.newPage({ baseURL: BASE_URL });
+    page = await browser.newPage({ baseURL: BASE_URL });
     await login(page);
     api = page.request;
+  });
+
+  // 這個頁面不關，之後每一則測試的 trace 都會帶著它的網路紀錄（E-780）
+  test.afterAll(async () => {
+    await page?.close();
   });
 
   const src = (url) => api.get('/adminPage/remote/src', { params: { url } });
