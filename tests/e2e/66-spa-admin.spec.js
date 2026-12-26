@@ -472,6 +472,11 @@ test.describe('administrator accounts', () => {
       await expect(groupTree(page)).toBeVisible();
     }
 
+    async function closeGroups(page) {
+      await modal(page).getByLabel(messages['adminStr.name'], { exact: true }).click();
+      await expect(groupTree(page)).toBeHidden();
+    }
+
     async function expectChecked(page, keys) {
       for (const key of all) {
         const checked = /ant-select-tree-checkbox-checked/;
@@ -483,7 +488,7 @@ test.describe('administrator accounts', () => {
     // Submits the open dialog and returns the parentId sent to admin/addOver
     async function save(page) {
       const dialog = modal(page);
-      await dialog.getByLabel(messages['adminStr.name'], { exact: true }).click();
+      await closeGroups(page);
       const [request] = await Promise.all([
         page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === url + '/addOver'),
         button(dialog, 'commonStr.submit').click(),
@@ -513,9 +518,14 @@ test.describe('administrator accounts', () => {
     test('unchecking a child by checkbox or by tag keeps the parent', async ({ page }) => {
       const uncheck = {
         checkbox: () => groupBox(page, 'C1').click(),
-        tag: () => modal(page).locator('.ant-select-selection-item').filter({
-          has: page.getByText('E785 C1', { exact: true }),
-        }).locator('.ant-select-selection-item-remove').click(),
+        // The open dropdown is sometimes placed over the tags, so close it before clicking one
+        tag: async () => {
+          await closeGroups(page);
+          await modal(page).locator('.ant-select-selection-item').filter({
+            has: page.getByText('E785 C1', { exact: true }),
+          }).locator('.ant-select-selection-item-remove').click();
+          await openGroups(page);
+        },
       };
       for (const [way, act] of Object.entries(uncheck)) {
         const name = 'e785-uncheck-' + way;
