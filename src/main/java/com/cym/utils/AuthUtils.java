@@ -30,6 +30,25 @@ public class AuthUtils {
 		}
 	}
 
+	/** 驗證碼所屬的時間窗（前一窗、本窗、後一窗），都不符或金鑰無法使用時回 null */
+	public Long matchedWindow(String key, String code, long nowMillis) {
+		if (code == null || !code.matches("[0-9]{1,6}")) {
+			return null;
+		}
+		try {
+			int value = Integer.parseInt(code);
+			for (int d = -1; d <= 1; d++) {
+				long window = nowMillis / 30_000 + d;
+				if (gAuth.getTotpPassword(key, window * 30_000L) == value) {
+					return window;
+				}
+			}
+		} catch (Exception e) {
+			logger.error(e.getMessage(), e);
+		}
+		return null;
+	}
+
 	public String makeKey() {
 		// 用户注册时使用
 		// 获取一个新的密钥，默认16位，该密钥与用户绑定

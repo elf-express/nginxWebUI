@@ -46,4 +46,21 @@ class LoginSecurityMessagesTest {
 			assertTrue(line.chars().allMatch(c -> c < 128), "zh_TW 含非 ASCII：" + key);
 		}
 	}
+
+	@Test
+	void lockedKeyInAllLocales() throws IOException {
+		String key = "loginStr.locked";
+		Map.of("zh", messages.getProperties(), "zh_TW", messages.getPropertiesTW(), "en_US", messages.getPropertiesEN())
+				.forEach((lang, dict) -> {
+					String value = dict.getProperty(key);
+					assertNotNull(value, lang + " 缺 " + key);
+					assertTrue(value.contains("{0}"), lang + " 沒有分鐘數的位置：" + value);
+				});
+		assertFalse(CJK.matcher(messages.getPropertiesEN().getProperty(key)).find(), "en 含 CJK");
+
+		String line = Files.readAllLines(Path.of("src/main/resources/messages_zh_TW.properties"), StandardCharsets.ISO_8859_1).stream()
+				.filter(l -> l.startsWith(key + " ")).findFirst().orElseThrow();
+		assertTrue(line.contains("\\u"), "zh_TW 沒有用 \\u 跳脫");
+		assertTrue(line.chars().allMatch(c -> c < 128), "zh_TW 含非 ASCII");
+	}
 }

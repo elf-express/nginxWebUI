@@ -51,6 +51,15 @@ public class AdminService {
 		return null;
 	}
 
+	/** 以輸入原值查帳號 id，條件與 login 相同（不去空白）；空或查無回 null */
+	public String findIdByName(String name) {
+		if (StrUtil.isEmpty(name)) {
+			return null;
+		}
+		Admin admin = sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getName, name), Admin.class);
+		return admin == null ? null : admin.getId();
+	}
+
 	public Admin getByAutoKey(String autoKey) {
 		return sqlHelper.findOneByQuery(new ConditionAndWrapper().eq(Admin::getAutoKey, autoKey), Admin.class);
 	}

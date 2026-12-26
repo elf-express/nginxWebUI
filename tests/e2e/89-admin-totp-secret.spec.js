@@ -1,12 +1,12 @@
 // E-613 / E-563: admin TOTP secrets stay out of lists, details, URLs and test artifacts.
 const fs = require('fs');
-const crypto = require('crypto');
 const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, loginAs, createLimitedAdmin,
   apiPost, apiCsrfHeaders, csrfPost, pageRecords,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { totpNow, waitForWindowAfter } = require('./fixtures/e768-totp');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
 const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
@@ -38,18 +38,6 @@ const url = '/adminPage/admin';
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const APP_URL = 'https://apps.apple.com/cn/app/google-authenticator/id388497605';
 const WRONG = ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888'];
-
-function totpNow(base32Key, step = 0) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const bits = [...base32Key.toUpperCase().replace(/=+$/, '')]
-    .map((char) => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
-  const key = Buffer.from((bits.match(/.{8}/g) || []).map((byte) => parseInt(byte, 2)));
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + step));
-  const hash = crypto.createHmac('sha1', key).update(counter).digest();
-  const offset = hash[hash.length - 1] & 15;
-  return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
-}
 
 const nearby = (key) => [-3, -2, -1, 0, 1, 2, 3].map((step) => totpNow(key, step));
 
@@ -86,6 +74,8 @@ test.describe('admin TOTP secret', () => {
   let autoKey;
   let token;
   let messages;
+  // E-768: a code is accepted once per time window, so the next login of A needs a later window
+  let lastWindowOfA;
 
   async function ok(res) {
     const body = await res.json();
@@ -139,6 +129,7 @@ test.describe('admin TOTP secret', () => {
     autoKey = (await ok(await aSession.post('/adminPage/login/login', {
       form: { name: b64(A.name), pass: b64(A.pass), code: b64(TEST_CAPTCHA), authCode: b64(await validCode(K)), remember: '1' },
     }))).autoKey;
+    lastWindowOfA = Math.floor(Date.now() / 30000);
     token = (await ok(await aSession.post('/token/getToken', { form: { name: A.name, pass: A.pass } }))).token;
     expect(Boolean(autoKey)).toBe(true);
     expect(Boolean(token)).toBe(true);
@@ -476,8 +467,10 @@ test.describe('admin TOTP secret', () => {
   });
 
   test('enabled account still logs in and rebinding rotates the key', async () => {
-    test.setTimeout(150_000);
+    test.setTimeout(240_000);
+    await waitForWindowAfter(lastWindowOfA);
     const first = await loginAs(A.name, A.pass, await validCode(K));
+    lastWindowOfA = Math.floor(Date.now() / 30000);
     expect(first).not.toBeNull();
     await first.dispose();
 
@@ -488,7 +481,9 @@ test.describe('admin TOTP secret', () => {
 
     const stale = await loginAs(A.name, A.pass, await validCode(K, nearby(K2)));
     expect(stale).toBeNull();
+    await waitForWindowAfter(lastWindowOfA);
     const fresh = await loginAs(A.name, A.pass, await validCode(K2));
+    lastWindowOfA = Math.floor(Date.now() / 30000);
     expect(fresh).not.toBeNull();
     await fresh.dispose();
   });

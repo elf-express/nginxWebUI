@@ -286,6 +286,23 @@ class AdminControllerTest {
 		assertEquals(Boolean.FALSE, controller.testAuth("VALID", Integer.toString(wrong)).getObj());
 	}
 
+	/** 測試按鈕不是登入，同一碼可以連續試 */
+	@Test
+	void testAuthAcceptsSameCodeTwice() {
+		String key = controller.authUtils.makeKey();
+		stored("VALID", true, key);
+		long now = System.currentTimeMillis();
+		var generator = new GoogleAuthenticator();
+		int current = generator.getTotpPassword(key, now);
+		if (current == 0) {
+			current = generator.getTotpPassword(key, now + 30_000);
+		}
+		String code = String.format(Locale.ROOT, "%06d", current);
+
+		assertEquals(Boolean.TRUE, controller.testAuth("VALID", code).getObj());
+		assertEquals(Boolean.TRUE, controller.testAuth("VALID", code).getObj());
+	}
+
 	@Test
 	void testAuthRejectsAccountsWithoutStoredKey() {
 		stored("OFF", false, "ABC");
