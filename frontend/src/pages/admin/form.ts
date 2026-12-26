@@ -25,3 +25,17 @@ export function toTreeData(nodes: GroupTreeNode[]): AdminTreeNode[] {
     ...(children ? { children: toTreeData(children) } : {}),
   }))
 }
+
+function descendantsOf(nodes: AdminTreeNode[], ids: string[], inside = false): string[] {
+  return nodes.flatMap(({ value, children = [] }) => [
+    ...(inside ? [value] : []),
+    ...descendantsOf(children, ids, inside || ids.includes(value)),
+  ])
+}
+
+/** 勾選或取消群組時連同全部子孫一起變更，只往下不往上；不在樹上的 id 原樣保留。 */
+export function cascadeGroups(tree: AdminTreeNode[], prev: string[], next: string[]): string[] {
+  const removed = descendantsOf(tree, prev.filter(id => !next.includes(id)))
+  const added = descendantsOf(tree, next.filter(id => !prev.includes(id)))
+  return [...new Set([...next.filter(id => !removed.includes(id)), ...added])]
+}
