@@ -77,6 +77,19 @@ test('login family exemption is exact', async () => {
   expect(body.obj.initialized).toBe(true);
 });
 
+// 切語言要帶 token：cookie 由頁面回應本身發出，不必等 JS 呼叫 pageData
+test('default login HTML issues csrf cookie', async () => {
+  const api = await anonymous();
+  const page = await api.get(LOGIN, NO_FOLLOW);
+  expect(page.status()).toBe(200);
+  expect(await page.text()).toContain('id="app"');
+  expect(await csrfCookie(api)).toBeTruthy();
+
+  const legacy = await (await api.get(`${LOGIN}?legacy=1`, NO_FOLLOW)).text();
+  expect(legacy).toContain('id="windowDiv"');
+  expect(legacy).not.toContain('id="app"');
+});
+
 test('login endpoints reject get', async () => {
   const api = await anonymous();
   const captcha = await api.get(`${LOGIN}/getCode`);

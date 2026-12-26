@@ -223,10 +223,10 @@ test.describe('MCP 端點', () => {
 			const login = await request.get(`${MCP_BASE}/adminPage/login`, { failOnStatusCode: false });
 			expect(login.status()).toBe(200);
 			// frontInterceptor 準備的 i18n / ctx 屬性若沒跑,Freemarker 會渲染失敗(500)而不是回這頁,
-			// 所以驗得到表單欄位就等於驗到「非 /mcp 的路徑仍走完整的 frontInterceptor」。
+			// 所以驗得到 Vue 殼的掛載點與入口就等於驗到「非 /mcp 的路徑仍走完整的 frontInterceptor」。
 			const html = await login.text();
-			expect(html).toContain('id="name"');
-			expect(html).toContain('id="pass"');
+			expect(html).toContain('id="app"');
+			expect(html).toContain('/js/spa/login.js');
 		});
 	});
 });
