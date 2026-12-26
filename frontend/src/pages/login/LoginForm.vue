@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, reactive, ref } from 'vue'
+import { nextTick, reactive, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input } from 'ant-design-vue'
 import { EyeInvisibleOutlined, EyeOutlined, LockOutlined, SafetyOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { ApiError } from '../../shared/http'
@@ -22,6 +22,10 @@ const busy = ref(false)
 const composing = ref(false)
 const codeInput = ref<{ focus: () => void } | null>(null)
 const authCodeInput = ref<{ focus: () => void } | null>(null)
+
+// 補上欄位就清除該欄的前端檢查錯誤；errors.code 是後端回的，留到下次送出才清
+watch(() => form.name, () => { errors.name = '' })
+watch(() => form.pass, () => { errors.pass = '' })
 
 function refreshCaptcha() {
   captcha.value = captchaUrl()
