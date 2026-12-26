@@ -169,6 +169,33 @@ describe('first step', () => {
     expect(getAuth).toHaveBeenCalledExactlyOnceWith({ name: ' ', pass: ' ', code: '' })
   })
 
+  it.each([
+    ['name', 'pass', '密碼未填寫'],
+    ['pass', 'name', '帳號未填寫'],
+  ])('editing clears only its own field error before resubmit: %s', async (edited, other, otherError) => {
+    vi.mocked(getAuth).mockReturnValue(new Promise(() => {}))
+    render()
+    await clickLogin()
+    expect(input(edited).attributes('aria-invalid')).toBe('true')
+
+    await input(edited).setValue('x')
+
+    expect(input(edited).attributes('aria-invalid')).toBeUndefined()
+    await vi.waitFor(() => expect(fieldError(edited)).toBeUndefined())
+    expect(input(other).attributes('aria-invalid')).toBe('true')
+    expect(fieldError(other)).toBe(otherError)
+    expect(getAuth).not.toHaveBeenCalled()
+    expect(button('登入').attributes('disabled')).toBeUndefined()
+
+    await input(other).setValue('y')
+    expect(input(other).attributes('aria-invalid')).toBeUndefined()
+    expect(getAuth).not.toHaveBeenCalled()
+
+    await clickLogin()
+    expect(getAuth).toHaveBeenCalledTimes(1)
+    expect(button('登入').attributes('disabled')).toBeDefined()
+  })
+
   it('get auth failure resets captcha', async () => {
     vi.mocked(getAuth).mockRejectedValue(new ApiError('帳號或密碼錯誤'))
     render()
@@ -197,6 +224,19 @@ describe('first step', () => {
     expect(fieldError('code')).toBe('驗證碼不正確')
     expect(input('code').attributes('aria-invalid')).toBe('true')
     expect(wrapper.find('.ant-alert').exists()).toBe(false)
+  })
+
+  it('editing keeps the captcha error from the server', async () => {
+    vi.mocked(getAuth).mockRejectedValue(new ApiError('驗證碼不正確'))
+    render()
+    await fill()
+    await clickLogin()
+
+    for (const id of ['name', 'pass', 'code']) await input(id).setValue('5678')
+
+    expect(input('code').attributes('aria-invalid')).toBe('true')
+    expect(fieldError('code')).toBe('驗證碼不正確')
+    expect(getAuth).toHaveBeenCalledTimes(1)
   })
 
   it.each([new ApiError(''), new TypeError('Failed to fetch')])('empty message falls back to error info: %o', async (error) => {
