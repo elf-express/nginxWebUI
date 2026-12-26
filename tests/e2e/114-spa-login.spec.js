@@ -223,8 +223,8 @@ test('falls back on load failure', async ({ browser }) => {
     await page.waitForTimeout(1000);
     expect(redirects, pattern).toHaveLength(1);
     expect(new URL(page.url()).pathname).toBe(path);
-    // 條件只限 Vue 登入頁；noServer 保留舊版 header，不在此限
-    if (path === '/adminPage/login') expect(i18nBeforeRedirect, pattern).toBe(0);
+    // 兩個 Vue 入口的字典都隨 pageData 取得，轉址到舊頁前不該請求 i18n
+    expect(i18nBeforeRedirect, pattern).toBe(0);
   }
 });
 
@@ -238,6 +238,7 @@ test('noServer stays put on a dead node', async ({ browser }) => {
   };
   const nodes = async () => (await (await page.request.get('/adminPage/remote/allTable')).json()).data
     .filter((row) => row.descr === descr);
+  let failure;
   try {
     await page.goto('/adminPage/remote');
     await page.goto('about:blank');
@@ -255,13 +256,23 @@ test('noServer stays put on a dead node', async ({ browser }) => {
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
     await page.waitForTimeout(3000);
     expect(navigations).toEqual([]);
-  } finally {
-    await stub.close();
-    // 不論停在哪一步都切回本機，再依名稱找節點刪除
-    await page.goto('about:blank');
-    await remote('change', { id: 'local' });
-    for (const row of await nodes()) await remote('del', { id: row.id });
+  } catch (error) {
+    failure = error;
   }
+  // 不論停在哪一步都要清：每一步各自收錯，切回本機失敗仍刪節點，最先發生的錯誤優先拋出
+  for (const step of [
+    () => stub.close(),
+    () => page.goto('about:blank'),
+    () => remote('change', { id: 'local' }),
+    async () => { for (const row of await nodes()) await remote('del', { id: row.id }); },
+  ]) {
+    try {
+      await step();
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
 });
 
 test('controls have accessible names', async ({ browser, page }) => {
@@ -608,15 +619,17 @@ test('vue field errors and busy state', async ({ browser, page }) => {
   await expect(pass).toHaveAttribute('aria-invalid', 'true');
   expect(auths).toHaveLength(0);
 
-  // 只補帳號：再送出後帳號的錯誤消失，密碼的錯誤還在，仍沒有請求
+  // 只補帳號、不送出：帳號的錯誤當下消失，密碼的錯誤還在，沒有請求
   await name.fill('e764-busy');
-  await loginButton(page).click();
   await expect(fieldError(page, 'name')).toHaveCount(0);
   await expect(name).not.toHaveAttribute('aria-invalid', 'true');
   await expect(fieldError(page, 'pass')).toHaveText(messages['loginStr.error2']);
   await expect(pass).toHaveAttribute('aria-invalid', 'true');
-  expect(auths).toHaveLength(0);
+  // 再補密碼、不送出：密碼的錯誤也消失
   await pass.fill('Abcd1234');
+  await expect(fieldError(page, 'pass')).toHaveCount(0);
+  await expect(pass).not.toHaveAttribute('aria-invalid', 'true');
+  expect(auths).toHaveLength(0);
 
   const expectBusy = async (target, text) => {
     await expect(target).toBeDisabled();
@@ -627,12 +640,14 @@ test('vue field errors and busy state', async ({ browser, page }) => {
   await loginButton(page).click();
   await expectBusy(loginButton(page), messages['loginStr.login']);
   await expect(loginButton(page)).toHaveAccessibleName(LOGIN_NAME);
-  await expect(fieldError(page, 'pass')).toHaveCount(0);
-  await expect(pass).not.toHaveAttribute('aria-invalid', 'true');
   await expect(fieldError(page, 'code')).toHaveText(messages['loginStr.backError1']);
   await expect(page.locator('#app #code')).toHaveAttribute('aria-invalid', 'true');
   await expect(alertBox(page)).toHaveCount(0);
   await expect(loginButton(page)).toBeEnabled();
+  // 後端回的驗證碼錯誤在編輯時保留，到下次送出才清除
+  await page.locator('#app #code').fill(TEST_CAPTCHA);
+  await expect(fieldError(page, 'code')).toHaveText(messages['loginStr.backError1']);
+  await expect(page.locator('#app #code')).toHaveAttribute('aria-invalid', 'true');
 
   authReply = { success: true, obj: { auth: true } };
   await loginButton(page).click();
@@ -647,17 +662,53 @@ test('vue field errors and busy state', async ({ browser, page }) => {
   await expect(loginButton(page)).toBeEnabled();
 
   const init = await freshPage(browser);
-  await mockPost(init, 'addAdmin', captchaError, 2000);
+  const adds = await mockPost(init, 'addAdmin', captchaError, 2000);
   await openInit(init);
-  await init.locator('#app #adminName').fill('e764-init');
-  await init.locator('#app #adminPass').fill('Abcd1234');
-  await init.locator('#app #repeatPass').fill('Abcd1234');
   const add = init.locator('#app button.ant-btn-primary');
+  const field = (id) => init.locator(`#app #${id}`);
+  const expectError = async (id, key) => {
+    await expect(fieldError(init, id)).toHaveText(messages[key]);
+    await expect(field(id)).toHaveAttribute('aria-invalid', 'true');
+  };
+  const expectCleared = async (id) => {
+    await expect(fieldError(init, id)).toHaveCount(0);
+    await expect(field(id)).not.toHaveAttribute('aria-invalid', 'true');
+  };
+  // 前端檢查一次只標第一個不合的欄位，逐欄驗「編輯該欄就清掉」
+  await add.click();
+  await expectError('adminName', 'loginStr.error1');
+  await field('adminName').fill('e764-init');
+  await expectCleared('adminName');
+  await add.click();
+  await expectError('adminPass', 'loginStr.error2');
+  await field('adminPass').fill('Abcd1234');
+  await expectCleared('adminPass');
+  await add.click();
+  await expectError('repeatPass', 'loginStr.error2');
+  await field('repeatPass').fill('Abcd1235');
+  await expectCleared('repeatPass');
+  // 「密碼不一致」只在編輯重複密碼時消失
+  await add.click();
+  await expectError('repeatPass', 'loginStr.error3');
+  await field('adminName').fill('e764-init2');
+  await field('adminPass').fill('Abcd1235');
+  await expectError('repeatPass', 'loginStr.error3');
+  await field('adminPass').fill('Abcd1234');
+  await field('repeatPass').fill('Abcd1234');
+  await expectCleared('repeatPass');
+  expect(adds).toHaveLength(0);
   await add.click();
   await expectBusy(add, messages['loginStr.add']);
   await expect(fieldError(init, 'adminCode')).toHaveText(messages['loginStr.backError1']);
   await expect(init.locator('#app #adminCode')).toHaveAttribute('aria-invalid', 'true');
   await expect(add).toBeEnabled();
+  await field('adminCode').fill(TEST_CAPTCHA);
+  await expectError('adminCode', 'loginStr.backError1');
+  // 下次送出（停在前端檢查）就清掉後端的驗證碼錯誤
+  await field('adminName').fill('');
+  await add.click();
+  await expectError('adminName', 'loginStr.error1');
+  await expectCleared('adminCode');
 });
 
 test('vue login wording', async ({ browser }) => {
@@ -845,4 +896,3 @@ test('request params match legacy', async ({ browser }) => {
   expect([added.addAdmin.name, added.addAdmin.pass, added.addAdmin.code]).toEqual([credentials.name, credentials.pass, TEST_CAPTCHA]);
   await compare('changeLang', ['changeLang'], changeLang);
 });
-
