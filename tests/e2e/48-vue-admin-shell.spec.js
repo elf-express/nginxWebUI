@@ -6,7 +6,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const { PROJECT_ROOT, TEST_CAPTCHA, login, csrfPost, adminIdByName, projectVersion } = require('./helpers');
+const { PROJECT_ROOT, TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
 
 const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
@@ -134,7 +134,8 @@ async function newSession(browser, baseURL, name, pass) {
 test.describe('Vue 後台外框', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
-    await closeLayers(page);
+    // 登入後落在 Vue 版監控首頁，要用 closeNginxGuide 才關得到它的初始化引導
+    await closeNginxGuide(page);
   });
 
   for (const route of shellPages()) {
