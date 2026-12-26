@@ -228,7 +228,7 @@ class LoginControllerTest {
 		ctx.session("captcha", CAPTCHA);
 		String totp = String.valueOf(authUtils.getCode(admin.getKey()));
 
-		JsonResult<?> result = controller.submitLogin(b64(NAME), b64(PASS), b64(CAPTCHA), b64(totp));
+		JsonResult<?> result = controller.submitLogin(b64(NAME), b64(PASS), b64(CAPTCHA), b64(totp), "1");
 
 		assertTrue(result.isSuccess(), result.getMsg());
 		assertNoSecrets(result);
@@ -238,8 +238,22 @@ class LoginControllerTest {
 	}
 
 	@Test
+	void loginWithoutRememberHasNoAutoKey() {
+		ctx.session("captcha", CAPTCHA);
+		String totp = String.valueOf(authUtils.getCode(admin.getKey()));
+
+		JsonResult<?> result = controller.submitLogin(b64(NAME), b64(PASS), b64(CAPTCHA), b64(totp), null);
+
+		assertTrue(result.isSuccess(), result.getMsg());
+		assertNoSecrets(result);
+		assertFalse(((Map<?, ?>) result.getObj()).containsKey("autoKey"));
+		assertNull(sqlHelper.findById(admin.getId(), Admin.class).getAutoKey());
+	}
+
+	@Test
 	void autoLoginResponseHasNoSecrets() {
 		admin.setAutoKey("auto-key");
+		admin.setAutoKeyTime(System.currentTimeMillis());
 		sqlHelper.updateById(admin);
 
 		JsonResult<?> result = controller.autoLogin("auto-key");

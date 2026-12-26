@@ -8,7 +8,6 @@ import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import cn.hutool.core.lang.UUID;
 import cn.hutool.core.net.url.UrlBuilder;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpRequest;
@@ -259,13 +258,7 @@ public class SSOController extends BaseController {
 			return;
 		}
 
-		admin.setAutoKey(UUID.randomUUID().toString()); // 生成自动登录code
-		sqlHelper.updateById(admin);
-
-		Context.current().sessionSet("localType", "local");
-		Context.current().sessionSet("isLogin", true);
-		Context.current().sessionSet("admin", admin);
-		Context.current().sessionRemove("imgCode"); // 立刻销毁验证码
+		LoginController.startSession(ctx, admin);
 
 		ctx.contentType("text/html;charset=utf-8");
 		ctx.output(SSO_LANDING_HTML);

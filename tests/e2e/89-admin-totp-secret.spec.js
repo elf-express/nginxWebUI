@@ -137,7 +137,7 @@ test.describe('admin TOTP secret', () => {
     contexts.push(aSession);
     await aSession.get('/adminPage/login/getCode');
     autoKey = (await ok(await aSession.post('/adminPage/login/login', {
-      form: { name: b64(A.name), pass: b64(A.pass), code: b64(TEST_CAPTCHA), authCode: b64(await validCode(K)) },
+      form: { name: b64(A.name), pass: b64(A.pass), code: b64(TEST_CAPTCHA), authCode: b64(await validCode(K)), remember: '1' },
     }))).autoKey;
     token = (await ok(await aSession.post('/token/getToken', { form: { name: A.name, pass: A.pass } }))).token;
     expect(Boolean(autoKey)).toBe(true);

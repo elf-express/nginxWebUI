@@ -7,12 +7,14 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
+import org.noear.solon.server.handle.SessionProps;
 
 import com.cym.config.AppFilter;
 import com.cym.config.VersionConfig;
@@ -35,6 +37,9 @@ import com.wf.captcha.base.Captcha;
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.lang.UUID;
 import cn.hutool.core.util.StrUtil;
+import io.undertow.server.HttpServerExchange;
+import io.undertow.server.handlers.Cookie;
+import io.undertow.servlet.spec.HttpServletRequestImpl;
 
 /**
  * 登录页
@@ -45,6 +50,12 @@ import cn.hutool.core.util.StrUtil;
 @Mapping("/adminPage/login")
 @Controller
 public class LoginController extends BaseController {
+	/** 記住我的期限：距最後核發或使用 7 天（含） */
+	private static final long AUTO_KEY_MAX_AGE = 604_800_000L;
+
+	/** 目前時間（毫秒）；測試會換掉 */
+	private LongSupplier clock = System::currentTimeMillis;
+
 	@Inject
 	AdminService adminService;
 	@Inject
@@ -143,8 +154,42 @@ public class LoginController extends BaseController {
 		return false;
 	}
 
+	/** 登入成功後開新的 session：清掉舊識別碼的資料、換識別碼與 CSRF token，再寫入登入資訊；順序不能換 */
+	static void startSession(Context ctx, Admin admin) {
+		// Solon 換識別碼時不會清掉舊識別碼的資料，先清空，舊識別碼才真的失效
+		ctx.sessionClear();
+		ctx.sessionState().sessionChangeId();
+		AppFilter.renewCsrfToken(ctx);
+		ctx.sessionSet("localType", "local");
+		ctx.sessionSet("isLogin", true);
+		ctx.sessionSet("admin", admin);
+	}
+
+	/**
+	 * 不重發請求帶來的 session 識別碼。Solon 在 handler 之前就把它放進每個回應；舊登入頁同時送 autoLogin、getCode、getLocalType，
+	 * 後兩個較晚回來時會把剛換掉的識別碼蓋回去，使用者又變成未登入。第一次進來由 Solon 新發的識別碼照舊送出。
+	 */
+	private static void keepSessionCookie(Context ctx) {
+		if (!(ctx.request() instanceof HttpServletRequestImpl request)) {
+			return;
+		}
+		HttpServerExchange exchange = request.getExchange();
+		// 要看原始請求：Solon 新發識別碼時會一併改寫 ctx.cookie 的值
+		Cookie sent = exchange.getRequestCookie(SessionProps.session_cookieName);
+		Cookie resent = exchange.getResponseCookies().get(SessionProps.session_cookieName);
+		if (sent != null && resent != null && sent.getValue().equals(resent.getValue())) {
+			exchange.getResponseCookies().remove(SessionProps.session_cookieName);
+		}
+	}
+
+	/** 自動登入 key 還在期限內；沒有時間紀錄視為過期 */
+	private static boolean autoKeyValid(Admin admin, long now) {
+		return StrUtil.isNotBlank(admin.getAutoKey()) && admin.getAutoKeyTime() != null
+				&& now - admin.getAutoKeyTime() <= AUTO_KEY_MAX_AGE;
+	}
+
 	@Mapping("login")
-	public JsonResult submitLogin(String name, String pass, String code, String authCode) {
+	public JsonResult submitLogin(String name, String pass, String code, String authCode, String remember) {
 		if (testLenth(name) || testLenth(pass) || testLenth(code) || testLenth(authCode)) {
 			return renderError(m.get("loginStr.backError7"));
 		}
@@ -165,7 +210,7 @@ public class LoginController extends BaseController {
 
 		// 验证码
 		String captcha = (String) Context.current().session("captcha");
-		if (!code.equals(captcha)) {
+		if (code == null || !code.equals(captcha)) {
 			Context.current().sessionRemove("captcha"); // 销毁验证码
 			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
@@ -178,42 +223,45 @@ public class LoginController extends BaseController {
 		}
 
 		// 两步验证
-		if (admin.getAuth() && !authUtils.testKey(admin.getKey(), authCode)) {
+		if (Boolean.TRUE.equals(admin.getAuth()) && !authUtils.testKey(admin.getKey(), authCode)) {
 			return renderError(m.get("loginStr.backError6")); // 身份码不正确
 		}
 
-		// 登录成功
-		admin.setAutoKey(UUID.randomUUID().toString()); // 生成自动登录code
-		sqlHelper.updateById(admin);
-
-		Context.current().sessionSet("localType", "local");
-		Context.current().sessionSet("isLogin", true);
-		Context.current().sessionSet("admin", admin);
-		Context.current().sessionRemove("imgCode"); // 立刻销毁验证码
-
-		// 只回傳前端需要的自動登入 key，不回傳密碼雜湊、TOTP 密鑰與 API token
+		// 登录成功；只回傳前端需要的自動登入 key，不回傳密碼雜湊、TOTP 密鑰與 API token
 		Map<String, Object> map = new HashMap<>();
-		map.put("autoKey", admin.getAutoKey());
+		if ("1".equals(remember)) {
+			long now = clock.getAsLong();
+			// 期限內沿用同一把，其他裝置的記住我才不會失效
+			if (!autoKeyValid(admin, now)) {
+				admin.setAutoKey(UUID.randomUUID().toString()); // 生成自动登录code
+			}
+			admin.setAutoKeyTime(now);
+			sqlHelper.updateById(admin);
+			map.put("autoKey", admin.getAutoKey());
+		}
+
+		startSession(Context.current(), admin);
 		return renderSuccess(map);
 	}
 
 	@Mapping("autoLogin")
 	public JsonResult autoLogin(String autoKey) {
-
-		// 用户名密码
-		Admin admin = adminService.getByAutoKey(autoKey);
-		if (admin != null) {
-			// 登录成功
-			Context.current().sessionSet("localType", "local");
-			Context.current().sessionSet("isLogin", true);
-			Context.current().sessionSet("admin", admin);
-			Context.current().sessionRemove("imgCode"); // 立刻销毁验证码
-
-			return renderSuccess();
-		} else {
+		// 登出後的帳號 autoKey 是空的，空白不查 DB
+		if (StrUtil.isBlank(autoKey)) {
 			return renderError();
 		}
 
+		long now = clock.getAsLong();
+		Admin admin = adminService.getByAutoKey(autoKey);
+		if (admin == null || !autoKeyValid(admin, now)) {
+			return renderError();
+		}
+
+		// 登录成功
+		admin.setAutoKeyTime(now);
+		sqlHelper.updateById(admin);
+		startSession(Context.current(), admin);
+		return renderSuccess();
 	}
 
 	public JsonResult getAuth(String name, String pass, String code, Integer remote) {
@@ -320,7 +368,7 @@ public class LoginController extends BaseController {
 			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
 		}
 
-		if (admin.getAuth() && !authUtils.testKey(admin.getKey(), auth)) {
+		if (Boolean.TRUE.equals(admin.getAuth()) && !authUtils.testKey(admin.getKey(), auth)) {
 			if (!scoped) {
 				settingService.remove("remoteCode");
 			}
@@ -371,6 +419,7 @@ public class LoginController extends BaseController {
 
 	@Mapping("getLocalType")
 	public JsonResult getLocalType() {
+		keepSessionCookie(Context.current());
 		if (!isLoggedIn()) {
 			return renderError();
 		}
@@ -419,6 +468,7 @@ public class LoginController extends BaseController {
 
 	@Mapping("/getCode")
 	public void getCode() throws Exception {
+		keepSessionCookie(Context.current());
 		Context.current().headerAdd("Pragma", "No-cache");
 		Context.current().headerAdd("Cache-Control", "no-cache");
 		Context.current().headerAdd("Expires", "0");
