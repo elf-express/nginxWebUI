@@ -32,6 +32,7 @@ import com.cym.model.OperateLog;
 import com.cym.model.Param;
 import com.cym.model.Server;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.CrowdSecCredentials;
 
 import cn.hutool.core.util.ReflectUtil;
@@ -129,7 +130,7 @@ class StatusEndpointApplierTest {
 		applier.portFree = port -> portFree;
 		applier.probe = (port, token) -> {
 			probeCalls++;
-			lockHeld.add(Thread.holdsLock(controller));
+			lockHeld.add(ConfWriteLock.isHeldByCurrentThread());
 			if (probeThrows) {
 				throw new IllegalStateException("probe exploded");
 			}
@@ -141,7 +142,7 @@ class StatusEndpointApplierTest {
 		applier.verifyIntervalMs = 1L;
 		applier.runner = (cmd, timeoutMs) -> {
 			commands.add(List.copyOf(cmd));
-			lockHeld.add(Thread.holdsLock(controller));
+			lockHeld.add(ConfWriteLock.isHeldByCurrentThread());
 			return switch (kind(cmd)) {
 			case "version" -> new CommandRunner.Result(0, moduleOk
 					? "configure arguments: --with-http_ssl_module --with-http_stub_status_module"
@@ -759,8 +760,11 @@ class StatusEndpointApplierTest {
 		store.put(QpsMonitorConf.STATE_KEY, QpsMonitorConf.DISABLED);
 		applier.beforeWrite = () -> write(main, USER);
 
-		synchronized (controller) {
+		ConfWriteLock.lock();
+		try {
 			applier.transition(false);
+		} finally {
+			ConfWriteLock.unlock();
 		}
 
 		assertEquals(QpsMonitorConf.DISABLED, state());

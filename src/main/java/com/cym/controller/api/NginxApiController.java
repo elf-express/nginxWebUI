@@ -51,6 +51,8 @@ public class NginxApiController extends BaseController {
 		JsonResult jsonResult = confController.replace(confController.getReplaceJson(), null);
 		if (jsonResult.isSuccess()) {
 			return renderSuccess("替换成功");
+		} else if (jsonResult instanceof ConfController.LockTimeout) {
+			return renderError(jsonResult.getMsg());
 		} else {
 			return renderError("替换失败");
 		}

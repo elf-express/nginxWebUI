@@ -32,6 +32,7 @@ import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
 import com.cym.utils.CmdOutputHtml;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
 import com.cym.utils.NginxPathGuard.Kind;
@@ -62,6 +63,10 @@ public class ConfController extends BaseController {
 	NginxTestService nginxTestService;
 
 	String aesKey = "aes";
+
+	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
+	public static class LockTimeout extends JsonResult {
+	}
 
 	@Mapping("pageData")
 	public JsonResult pageData() {
@@ -124,7 +129,8 @@ public class ConfController extends BaseController {
 		} catch (ConfPayload.Invalid e) {
 			return renderError(m.get("confStr.subNameInvalid"));
 		}
-		String nginxPath = settingService.get("nginxPath");
+		String savedPath = settingService.get("nginxPath");
+		String nginxPath = savedPath;
 		if (submission.nginxPath() != null && !Objects.equals(ToolUtils.handlePath(submission.nginxPath()), ToolUtils.handlePath(nginxPath))) {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
@@ -145,8 +151,23 @@ public class ConfController extends BaseController {
 				return renderError(m.get("confStr.error3"));
 			}
 
-			confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
-			return renderSuccess(m.get("confStr.replaceSuccess"));
+			ConfWriteLock.Result lock = ConfWriteLock.tryAcquire();
+			if (lock == ConfWriteLock.Result.TIMEOUT) {
+				return lockTimeout();
+			}
+			if (lock != ConfWriteLock.Result.ACQUIRED) {
+				return renderError(m.get("confStr.stoppedRetry"));
+			}
+			try {
+				// 比正規化後的路徑：等待中的重載會把同一個路徑正規化後寫回設定
+				if (!Objects.equals(ToolUtils.handlePath(savedPath), ToolUtils.handlePath(settingService.get("nginxPath")))) {
+					return renderError(m.get("confStr.stoppedRetry"));
+				}
+				confService.replace(nginxPath, payload.nginxContent(), payload.subContent(), payload.subName(), true, adminName);
+				return renderSuccess(m.get("confStr.replaceSuccess"));
+			} finally {
+				ConfWriteLock.unlock();
+			}
 		} catch (ConfPayload.Invalid e) {
 			return renderError(m.get("confStr.subNameInvalid"));
 		} catch (Exception e) {
@@ -154,6 +175,14 @@ public class ConfController extends BaseController {
 			return renderError(m.get("confStr.error3"));
 		}
 
+	}
+
+	private JsonResult lockTimeout() {
+		JsonResult result = new LockTimeout();
+		result.setSuccess(false);
+		result.setStatus("500");
+		result.setMsg(m.get("confStr.busyRetry"));
+		return result;
 	}
 
 	/**
@@ -401,44 +430,49 @@ public class ConfController extends BaseController {
 	}
 
 	@Mapping(value = "reload")
-	public synchronized JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
-		String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
-		String exe = checkedReloadPath(Kind.EXE, "nginxExe", nginxExe);
-		String dir = checkedReloadPath(Kind.DIR, "nginxDir", nginxDir);
-		if (path == null || exe == null || dir == null) {
-			return renderError(m.get("confStr.nginxPathInvalid"));
-		}
-		if (nginxPath == null) {
-			settingService.set("nginxPath", path);
-		}
-		if (nginxExe == null) {
-			settingService.set("nginxExe", exe);
-		}
-		if (nginxDir == null) {
-			settingService.set("nginxDir", dir);
-		}
-
+	public JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
+		ConfWriteLock.lock();
 		try {
-			String cmd = exe + " -s reload -c " + path;
-			if (StrUtil.isNotEmpty(dir)) {
-				cmd += " -p " + dir;
+			String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
+			String exe = checkedReloadPath(Kind.EXE, "nginxExe", nginxExe);
+			String dir = checkedReloadPath(Kind.DIR, "nginxDir", nginxDir);
+			if (path == null || exe == null || dir == null) {
+				return renderError(m.get("confStr.nginxPathInvalid"));
 			}
-			String rs = execReload(cmd);
+			if (nginxPath == null) {
+				settingService.set("nginxPath", path);
+			}
+			if (nginxExe == null) {
+				settingService.set("nginxExe", exe);
+			}
+			if (nginxDir == null) {
+				settingService.set("nginxDir", dir);
+			}
 
-			cmd = CmdOutputHtml.blue(cmd);
-			if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
-			} else {
-				String tail = "";
-				if (rs.contains("The system cannot find the file specified") || rs.contains("nginx.pid") || rs.contains("PID")) {
-					tail = m.get("confStr.mayNotRun");
+			try {
+				String cmd = exe + " -s reload -c " + path;
+				if (StrUtil.isNotEmpty(dir)) {
+					cmd += " -p " + dir;
 				}
+				String rs = execReload(cmd);
 
-				return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(rs) + tail);
+				cmd = CmdOutputHtml.blue(cmd);
+				if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
+					return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
+				} else {
+					String tail = "";
+					if (rs.contains("The system cannot find the file specified") || rs.contains("nginx.pid") || rs.contains("PID")) {
+						tail = m.get("confStr.mayNotRun");
+					}
+
+					return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(rs) + tail);
+				}
+			} catch (Exception e) {
+				logger.error(e.getMessage(), e);
+				return renderSuccess(m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
 			}
-		} catch (Exception e) {
-			logger.error(e.getMessage(), e);
-			return renderSuccess(m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
+		} finally {
+			ConfWriteLock.unlock();
 		}
 	}
 
