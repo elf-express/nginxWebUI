@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { randomUUID } = require('crypto');
-const { TEST_DATA_DIR, BASE_URL, login, csrfPost, pageRecords, projectVersion } = require('./helpers');
+const { TEST_DATA_DIR, BASE_URL, login, closeNginxGuide, csrfPost, pageRecords, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
 
 const labels = {
@@ -67,10 +67,9 @@ const test = base.extend({
         return record;
       },
       async open(record, target = page, lang = 'zh_TW', requireVue = true) {
-        await target.goto('/adminPage/monitor?legacy=1');
-        // The isolated Windows server has no nginx binary; dismiss its existing
-        // monitor warning using the repository's supported Layui test driver.
-        await target.evaluate(() => window.layer?.closeAll());
+        await target.goto('/adminPage/monitor');
+        // The isolated server has no nginx path; dismiss the init guide so its mask cannot block the menu.
+        await closeNginxGuide(target);
         // Vue 後台外框（E-379）掛載完成、舊版選單已隱藏後，從目前可見的導覽進入
         await expect(target.locator('body[data-admin-shell="active"]')).toHaveCount(1);
         const logLink = target.getByRole('link', { name: /Nginx.*(日誌|日志)|Nginx log/i });

@@ -36,6 +36,16 @@ import {
   type Waf,
 } from './model'
 
+/**
+ * canManage：超管才有 QPS 重試與停用（E-624），預設 false；
+ * headingLevel：嵌在 Vue 監控首頁時是 2（整頁只有一個 h1），舊頁照舊是 1。
+ */
+const props = withDefaults(defineProps<{ canManage?: boolean; headingLevel?: 1 | 2 }>(), {
+  canManage: false,
+  headingLevel: 1,
+})
+const titleTag = computed(() => (props.headingLevel === 2 ? 'h2' : 'h1'))
+
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 // 主色對齊舊版 Layui 的 layui-btn-normal
@@ -215,7 +225,7 @@ onBeforeUnmount(() => {
     <section class="dashboard" aria-labelledby="dashboard-title">
       <header class="dash-header">
         <div class="dash-heading">
-          <h1 id="dashboard-title" class="dash-title">{{ t('dashboardStr.title') }}</h1>
+          <component :is="titleTag" id="dashboard-title" class="dash-title">{{ t('dashboardStr.title') }}</component>
           <p class="dash-meta">
             <span class="dash-local">{{ t('dashboardStr.localNode') }}</span>
             <span v-if="snapshot" class="dash-updated">{{ t('dashboardStr.updatedAt', formatTime(snapshot.generatedAt)) }}</span>
@@ -245,7 +255,7 @@ onBeforeUnmount(() => {
 
       <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
 
-      <QpsPanel />
+      <QpsPanel :can-manage="props.canManage" />
 
       <div class="dash-sections">
         <section class="dash-section" data-testid="section-traffic" aria-labelledby="dash-traffic-title">

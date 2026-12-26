@@ -49,6 +49,15 @@ function localPageHeaders(pathname: string): Record<string, string> {
   return {}
 }
 
+/**
+ * 字典請求（GET /adminPage/i18n）的標頭：監控首頁的字典取自主控端（E-624，比照 remote），
+ * 其他頁照 localPageHeaders。只用在字典；noServer 例外仍看 localPageHeaders，監控頁不因此得到例外。
+ */
+function localDictionaryHeaders(pathname: string): Record<string, string> {
+  if (/^\/adminPage\/monitor\/?$/i.test(pathname)) return { 'X-Local-Page': 'monitor' }
+  return localPageHeaders(pathname)
+}
+
 function encodeParams(params: Params): URLSearchParams {
   const form = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -65,7 +74,7 @@ async function send(method: 'GET' | 'POST', url: string, params: Params | FormDa
   if (options?.signal) init.signal = options.signal
   let target = url
   if (method === 'GET') {
-    if (url === '/adminPage/i18n') Object.assign(headers, localHeaders)
+    if (url === '/adminPage/i18n') Object.assign(headers, localDictionaryHeaders(window.location.pathname))
     const query = form.toString()
     if (query) {
       target += `?${query}`

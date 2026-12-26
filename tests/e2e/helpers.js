@@ -188,6 +188,53 @@ async function login(page) {
   await page.locator('#netDiv, #app h1').first().waitFor({ state: 'visible', timeout: 10000 });
 }
 
+/** 網址是不是 Vue 版監控首頁（預設網址；?legacy=1 是舊頁） */
+function isVueMonitorUrl(value) {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return /^\/adminPage\/monitor\/?$/i.test(url.pathname) && url.searchParams.get('legacy') !== '1';
+}
+
+/**
+ * 關掉監控首頁的初始化引導（nginx 路徑未設定時超管會看到），遮罩消失才返回。
+ * Vue 監控首頁：以伺服器實值（page.request 不經 page.route）判斷引導會不會開，會開才等它出現並關閉；
+ * 同一次載入只關一次，重新載入後可以再關。該是 Vue 版卻沒掛載、或自動回落到舊頁都會失敗。
+ * 其他頁（含 ?legacy=1）關 layui 彈窗。不等外框啟用，外框啟用前也能呼叫。
+ */
+async function closeNginxGuide(page) {
+  if (!isVueMonitorUrl(page.url())) {
+    // 回落是由 Vue 網址 location.replace 過來的，referrer 會是它；直接開 ?legacy=1 沒有
+    const referrer = await page.evaluate(() => document.referrer);
+    const fellBack = /[?&]legacy=1(&|$)/.test(page.url()) && isVueMonitorUrl(referrer);
+    expect(fellBack, `Vue monitor fell back to ${page.url()}`).toBe(false);
+    await expect.poll(async () => {
+      await page.evaluate(() => window.layer?.closeAll?.());
+      return page.locator('.layui-layer-shade:visible').count();
+    }, { message: 'layui shade should disappear' }).toBe(0);
+    return;
+  }
+
+  await expect(page.locator('#app h1'), 'Vue monitor should be mounted').toBeVisible({ timeout: 15000 });
+  if (await page.evaluate(() => window.__nginxGuideClosed === true)) return;
+
+  const read = async (url) => {
+    const body = await (await page.request.get(url)).json();
+    expect(body.success, `${url}: ${JSON.stringify(body).slice(0, 200)}`).toBe(true);
+    return body.obj;
+  };
+  const [data, shell] = await Promise.all([read('/adminPage/monitor/pageData'), read('/adminPage/shell/bootstrap')]);
+  // 頁面讀到 pageData 才有這一區；讀取失敗會回落到舊頁
+  await expect(page.locator('#app #dashboardApp'), 'Vue monitor should load its data').toBeAttached({ timeout: 15000 });
+  if (shell.admin.type === 0 && !data.isInit) {
+    const guide = page.locator('.ant-modal').filter({ has: page.locator('[data-testid^="guide-step"]') });
+    await expect(guide, 'nginx guide should open').toBeVisible({ timeout: 15000 });
+    await guide.locator('.ant-modal-close').click();
+    await expect(page.locator('.ant-modal-mask:visible')).toHaveCount(0);
+  }
+  expect(isVueMonitorUrl(page.url()), `Vue monitor fell back to ${page.url()}`).toBe(true);
+  await page.evaluate(() => { window.__nginxGuideClosed = true; });
+}
+
 /**
  * 後台 CSRF token（E-161）：登入後由 NWUI_CSRF cookie 帶給前端，POST 時放進 X-CSRF-Token header。
  * 測試直接用 page.request 打 POST 端點時要自己帶，瀏覽器內的請求由前端程式帶。
@@ -338,6 +385,7 @@ module.exports = {
   startApp,
   stopApp,
   login,
+  closeNginxGuide,
   csrfHeaders,
   csrfPost,
   syncWafEvents,

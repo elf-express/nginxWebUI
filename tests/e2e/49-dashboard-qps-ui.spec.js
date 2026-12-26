@@ -7,7 +7,7 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
-const { PROJECT_ROOT, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, login, closeNginxGuide, csrfPost } = require('./helpers');
 
 const QPS = '/adminPage/dashboard/qps';
 const RETRY = '/adminPage/dashboard/qpsRetry';
@@ -109,9 +109,9 @@ async function mockQps(page, initial) {
 }
 
 async function openDashboard(page) {
-  await page.goto('/adminPage/monitor?legacy=1');
+  await page.goto('/adminPage/monitor');
   // 測試 server 沒有 nginx，monitor 頁會先彈出安裝方式視窗，遮罩會擋住點擊
-  await page.evaluate(() => window.layer?.closeAll());
+  await closeNginxGuide(page);
   const panel = page.getByTestId('qps-panel');
   await expect(panel).toBeVisible();
   await expect(panel.getByTestId('qps-loading')).toHaveCount(0);
@@ -482,8 +482,8 @@ test.describe('首頁 QPS 曲線跟隨容器寬度（E-728）', () => {
   async function toggle(page, key) {
     const { msg } = await loadMessages(page);
     await expect.poll(async () => {
-      await page.evaluate(() => window.layer?.closeAll());
-      return page.locator('.layui-layer-shade').count();
+      await closeNginxGuide(page);
+      return page.locator('.layui-layer-shade, .ant-modal-mask:visible').count();
     }).toBe(0);
     await page.locator('#adminShellApp header').getByRole('button', { name: msg(key), exact: true }).click();
   }

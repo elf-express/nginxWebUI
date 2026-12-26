@@ -319,3 +319,37 @@ it('geoip versions keeps other redirects', async () => {
     expect(redirect.mock.calls, `${page} ${target}`).toEqual([[target]])
   }
 })
+
+it('monitor page sends X-Local-Page monitor on dictionary only', async () => {
+  for (const path of ['/adminPage/monitor', '/adminPage/monitor/', '/adminPage/Monitor', '/adminPage/monitor?legacy=1']) {
+    expect(await dictionaryHeaders(path), path).toEqual({ Accept: 'application/json', 'X-Local-Page': 'monitor' })
+  }
+  history.pushState(null, '', '/adminPage/monitor')
+  const fetch = mockFetch()
+  await get('/adminPage/monitor/pageData')
+  await post('/adminPage/monitor/load')
+  await post('/adminPage/monitor/network')
+  await post('/adminPage/i18n')
+  await get('/adminPage/shell/bootstrap')
+  for (const [url, init] of fetch.mock.calls) expect(init.headers, String(url)).not.toHaveProperty('X-Local-Page')
+  for (const path of ['/adminPage/monitor/pageData', '/adminPage/monitorx', '/adminPage/basic']) {
+    expect(await dictionaryHeaders(path), path).toEqual({ Accept: 'application/json' })
+  }
+})
+
+it('monitor page noServer still redirects', async () => {
+  const redirect = vi.fn()
+  setRedirect(redirect)
+  mockFetch(fakeResponse({}, { redirected: true, url: '/adminPage/login/noServer' }))
+  history.pushState(null, '', '/adminPage/monitor')
+  for (const [send, url] of [
+    [get, '/adminPage/monitor/nginxInfo'],
+    [post, '/adminPage/ai/status'],
+    [get, GEOIP_VERSIONS],
+    [post, '/adminPage/monitor/load'],
+  ] as const) {
+    redirect.mockClear()
+    await expect(send(url), url).rejects.toBeInstanceOf(SessionExpiredError)
+    expect(redirect.mock.calls, url).toEqual([['/adminPage/login/noServer']])
+  }
+})

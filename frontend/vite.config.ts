@@ -44,6 +44,7 @@ export default defineConfig({
         basic: fileURLToPath(new URL('./src/pages/basic/main.ts', import.meta.url)),
         crowdsecGuard: fileURLToPath(new URL('./src/pages/crowdsecGuard/main.ts', import.meta.url)),
         dashboard: fileURLToPath(new URL('./src/pages/dashboard/main.ts', import.meta.url)),
+        monitor: fileURLToPath(new URL('./src/pages/monitor/main.ts', import.meta.url)),
         logTail: fileURLToPath(new URL('./src/pages/logTail/main.ts', import.meta.url)),
         template: fileURLToPath(new URL('./src/pages/template/main.ts', import.meta.url)),
         siteResource: fileURLToPath(new URL('./src/pages/siteResource/main.ts', import.meta.url)),
@@ -59,6 +60,7 @@ export default defineConfig({
         chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: (asset) => {
           if (asset.names.includes('LogTailPage.css')) return 'logTail[extname]'
+          if (asset.names.includes('DashboardPage.css')) return 'dashboard[extname]'
           return asset.names.some((name) => name.endsWith('.css')) ? '[name][extname]' : '[name]-[hash][extname]'
         },
         // echarts／zrender 拆成獨立 chunk：各頁共用圖表函式庫，避免 chunk 回頭 import 入口
