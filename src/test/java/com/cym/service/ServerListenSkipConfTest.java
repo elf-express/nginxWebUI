@@ -70,6 +70,7 @@ class ServerListenSkipConfTest {
 		s.setEnable(true);
 		s.setIpv6(0);
 		s.setSsl(0);
+		s.setRewrite(0);
 		s.setHttp2(0);
 		s.setDef(0);
 		s.setProxyProtocol(0);
@@ -97,30 +98,17 @@ class ServerListenSkipConfTest {
 	void lenientListensUnchanged() {
 		lenientServers();
 		String output = conf.buildConf(false, false).getConf();
-		assertEquals("""
+		assertEquals(comment(servers.get(1)) + ";\n" + """
 			http {
 			    include conf.d/allowlist_http.conf;
 			    server {
 			        listen 80;
 			    }
 			    server {
-			        listen 0;
-			        listen 1;
-			        listen 2;
-			        listen 3;
-			        listen 4;
-			        listen 5;
-			        listen 6;
-			        listen 7;
-			        listen 8;
-			        listen 9;
-			        listen 10;
-			    }
-			    server {
 			        listen 80;
 			    }
 			}""", output);
-		assertTrue(servers.stream().allMatch(conf::listenValid));
+		assertEquals(List.of(true, false, true), servers.stream().map(conf::listenValid).toList());
 	}
 
 	private Server brokenRewrite(int type, String listen) {
@@ -344,5 +332,189 @@ class ServerListenSkipConfTest {
 		String output = conf.buildConf(false, false).getConf();
 		assertEquals(1, output.lines().filter(line -> line.startsWith("# nginxWebUI: skipped TCP server")).count());
 		assertFalse(output.contains(comment(s)));
+	}
+
+	// ---- E-644: redirect port rule and port 0 ----
+
+	/** Both columns of the rule table generate the site. */
+	private static final String[] ALWAYS = { "80", "00080", "80-90", "127.0.0.1:80", "[::1]:80", "*:80", "localhost:80",
+			"80 default_server" };
+	/** Generated only without IPv6: there is no port to listen on for [::]. */
+	private static final String[] IPV4_ONLY = { "127.0.0.1", "*", "localhost", "[::1]", "unix:/tmp/x.sock" };
+	private static final String[] NEVER = { "65536", "0", "0-10", "+80", "\uFF18\uFF10", "80,", "80,81", "90-80", "80-", "80:",
+			"127.0.0.1:65536", "[::1]:0", "abc", "::1", ":80", "a:b:80", "[zz]:80", "[]:80", "[::1]:80:80", "999.1.1.1",
+			"unix:", "   ", "127.1", "\"80\"", "000080" };
+
+	private Server redirect(String rewriteListen, int ipv6) {
+		Server s = server(0, "443");
+		s.setSsl(1);
+		s.setRewrite(1);
+		s.setRewriteListen(rewriteListen);
+		s.setIpv6(ipv6);
+		return s;
+	}
+
+	private String build() {
+		ConfExt result = conf.buildConf(false, false);
+		assertNotNull(result);
+		return result.getConf();
+	}
+
+	private static long lines(String output, String text) {
+		return output.lines().filter(line -> line.trim().equals(text)).count();
+	}
+
+	private void assertRedirect(String rewriteListen, int ipv6, boolean generated) {
+		setUp();
+		Server a = redirect(rewriteListen, ipv6);
+		Server b = server(0, "8081");
+		String output = build();
+		String at = "[" + rewriteListen + "] ipv6=" + ipv6 + "\n" + output;
+		assertEquals(generated, conf.listenValid(a), at);
+		assertTrue(conf.listenValid(b), at);
+		assertEquals(1, lines(output, "listen 8081;"), at);
+		assertEquals(generated ? 0 : 1, output.lines().filter(line -> line.startsWith(comment(a))).count(), at);
+		assertEquals(generated ? 1 : 0, lines(output, "listen 443 ssl;"), at);
+		assertEquals(generated ? 1 : 0, lines(output, "listen " + rewriteListen + ";"), at);
+		assertEquals(generated ? 2 : 1, lines(output, "server {"), at);
+		// one [::] line for 443 and one for the redirect port
+		assertEquals(generated && ipv6 == 1 ? 2 : 0, output.lines().filter(line -> line.trim().startsWith("listen [::]:")).count(), at);
+	}
+
+	@Test
+	void badRewritePortSkipsOnlyItself() {
+		Server a = redirect("65536", 0);
+		Server b = server(0, "8081");
+		String output = build();
+		assertEquals(1, lines(output, "listen 8081;"), output);
+		assertTrue(output.contains(comment(a)), output);
+		assertFalse(output.contains("listen 443"), output);
+		assertFalse(output.contains("65536"), output);
+		assertEquals(1, lines(output, "server {"), output);
+		assertFalse(conf.listenValid(a));
+		assertTrue(conf.listenValid(b));
+
+		a.setRewriteListen("80");
+		output = build();
+		assertEquals(1, lines(output, "listen 443 ssl;"), output);
+		assertEquals(1, lines(output, "listen 8081;"), output);
+		assertFalse(output.contains("# nginxWebUI: skipped"), output);
+	}
+
+	@Test
+	void invalidRewriteListenFollowsTheTable() {
+		for (String value : NEVER) {
+			assertRedirect(value, 0, false);
+			assertRedirect(value, 1, false);
+		}
+		for (String value : IPV4_ONLY) {
+			assertRedirect(value, 1, false);
+		}
+	}
+
+	@Test
+	void goodRewriteListenKeepsExactLine() {
+		for (String value : ALWAYS) {
+			assertRedirect(value, 0, true);
+			assertRedirect(value, 1, true);
+		}
+		for (String value : IPV4_ONLY) {
+			assertRedirect(value, 0, true);
+		}
+		for (int ipv6 = 0; ipv6 < 2; ipv6++) {
+			setUp();
+			Server a = redirect("", ipv6);
+			String output = build();
+			assertTrue(conf.listenValid(a), output);
+			assertEquals(1 + ipv6, listenLines(output), output);
+		}
+	}
+
+	@Test
+	void rewriteListenIgnoredWhenNotActive() {
+		Server off = redirect("65536", 0);
+		off.setRewrite(0);
+		Server plain = redirect("65536", 0);
+		plain.setSsl(0);
+		addUpstream();
+		Server tcp = server(1, "2222");
+		tcp.setSsl(1);
+		tcp.setRewrite(1);
+		tcp.setRewriteListen("65536");
+		String output = build();
+		assertEquals(1, lines(output, "listen 443 ssl;"), output);
+		assertEquals(1, lines(output, "listen 443;"), output);
+		assertEquals(1, lines(output, "listen 2222 ssl;"), output);
+		assertFalse(output.contains("65536"), output);
+		assertFalse(output.contains("# nginxWebUI: skipped"), output);
+		assertTrue(servers.stream().allMatch(conf::listenValid));
+	}
+
+	@Test
+	void listenValidIgnoresRewriteWhenFlagsNull() {
+		Server s = redirect("65536", 0);
+		s.setProxyType(null);
+		assertTrue(conf.listenValid(s));
+		s.setProxyType(0);
+		s.setSsl(null);
+		assertTrue(conf.listenValid(s));
+		s.setSsl(1);
+		s.setRewrite(null);
+		assertTrue(conf.listenValid(s));
+		s.setRewrite(1);
+		s.setRewriteListen(null);
+		assertTrue(conf.listenValid(s));
+	}
+
+	@Test
+	void onlyBrokenRedirectServerStillComments() {
+		Server a = redirect("65536", 0);
+		String output = build();
+		assertTrue(output.contains(comment(a)), output);
+		assertFalse(output.contains("http {"), output);
+	}
+
+	@Test
+	void brokenRedirectServerHasNoFile() {
+		redirect("65536", 0).setServerName("bad.test");
+		server(0, "8081").setServerName("good.test");
+		server(0, "0-10").setServerName("zero.test");
+		ConfExt result = conf.buildConf(true, false);
+		assertNotNull(result);
+		List<String> names = result.getFileList().stream().map(ConfFile::getName).toList();
+		assertTrue(names.stream().anyMatch(name -> name.contains("good.test")), names.toString());
+		assertFalse(names.stream().anyMatch(name -> name.contains("bad.test") || name.contains("zero.test")), names.toString());
+		assertFalse(result.getFileList().stream().anyMatch(file -> file.getConf().contains("65536") || file.getConf().contains("listen 443")
+				|| file.getConf().contains("listen 0;")));
+	}
+
+	@Test
+	void missingPortWithAndWithoutIpv6SkipsBoth() {
+		Server without = redirect("80:", 0);
+		Server with = redirect("80:", 1);
+		server(0, "8081");
+		String output = build();
+		assertTrue(output.contains(comment(without)), output);
+		assertTrue(output.contains(comment(with)), output);
+		assertEquals(1, lines(output, "listen 8081;"), output);
+		assertFalse(conf.listenValid(without));
+		assertFalse(conf.listenValid(with));
+	}
+
+	@Test
+	void portZeroSkipsOnlyItself() {
+		addUpstream();
+		Server zero = server(0, "0");
+		Server mixed = server(0, "80,0");
+		Server tcp = server(1, "0");
+		Server range = server(0, "1-10");
+		String output = build();
+		for (Server s : List.of(zero, mixed, tcp)) {
+			assertTrue(output.contains(comment(s)), output);
+			assertFalse(conf.listenValid(s), s.getListen());
+		}
+		assertTrue(conf.listenValid(range));
+		assertEquals(10, listenLines(output), output);
+		assertFalse(output.contains("listen 0;"), output);
 	}
 }

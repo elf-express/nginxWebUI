@@ -2,6 +2,7 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -14,12 +15,15 @@ import org.junit.jupiter.api.io.TempDir;
 import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
 import com.cym.model.Admin;
+import com.cym.model.Location;
+import com.cym.model.Server;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.json.JSONUtil;
 
 class ExportControllerTest {
 	@Test
@@ -55,10 +59,12 @@ class ExportControllerTest {
 	private static class Writes extends ConfService {
 		int count;
 		boolean fail;
+		AsycPack written;
 
 		@Override
 		public void setAsycPack(AsycPack pack) {
 			count++;
+			written = pack;
 			if (fail) {
 				throw new AsycPackWriteException("streamList", new RuntimeException("internal"));
 			}
@@ -77,6 +83,8 @@ class ExportControllerTest {
 						case "exportStr.packUpstreamListInvalid" -> "missing {0}";
 						case "exportStr.packWriteFail" -> "failed {0}";
 						case "exportStr.packFileInvalid" -> "file {0} {1} {2}";
+						case "exportStr.packServerInvalid" -> "server {0} {1} {2}";
+						case "exportStr.packServerListInvalid" -> "server list {0}";
 						default -> key;
 					};
 				}
@@ -141,7 +149,7 @@ class ExportControllerTest {
 	@Test
 	void rejectsRelocatedServerWithInvalidIdBeforeWriting() {
 		assertFailure("""
-				{"serverList":[{"id":"ok1"},{"id":"../1","pem":"/etc/x.pem","pemStr":"PEM"}]}
+				{"serverList":[{"id":"ok1"},{"id":"../1","pem":"/etc/x.pem","pemStr":"PEM"}],"locationList":[]}
 				""", "file serverList 2 id");
 		assertEquals(0, writes.count);
 	}
@@ -154,7 +162,7 @@ class ExportControllerTest {
 
 	@Test
 	void rejectsNullServerRowBeforeWriting() {
-		assertFailure("{\"serverList\":[null]}", "file serverList 1 id");
+		assertFailure("{\"serverList\":[null],\"locationList\":[]}", "file serverList 1 id");
 		assertEquals(0, writes.count);
 	}
 
@@ -192,5 +200,108 @@ class ExportControllerTest {
 		assertEquals("200", result.getStatus());
 		assertEquals("<script>window.parent.finisheUpload();</script> ", controller.importContent("{}", false));
 		assertEquals(2, writes.count);
+	}
+
+	// ---- E-644: server and location rows ----
+
+	private static final String SERVER = "{\"id\":\"1001\",\"serverName\":\"a.test\",\"listen\":\"80\"}";
+	private static final String LOCATION = "{\"id\":\"2001\",\"serverId\":\"1001\",\"path\":\"/\",\"value\":\"http://10.0.0.1:80\"}";
+	private static final String INJECTED = SERVER.replace("a.test", "a.test; error_log /tmp/x");
+
+	private static String pack(String servers, String locations) {
+		return "{\"basicList\":[],\"serverList\":[" + servers + "],\"locationList\":[" + locations + "]}";
+	}
+
+	private void rejected(String input, String message) {
+		assertFailure(input, message);
+		assertEquals(0, writes.count, input);
+	}
+
+	/** Accepted by both response modes; returns what the writer received. */
+	private AsycPack written(String input) {
+		int before = writes.count;
+		assertEquals("<script>window.parent.finisheUpload();</script> ", controller.importContent(input, false), input);
+		String legacy = JSONUtil.toJsonStr(writes.written);
+		JsonResult<?> result = (JsonResult<?>) controller.importContent(input, true);
+		assertTrue(result.isSuccess(), input + " " + result.getMsg());
+		assertEquals(before + 2, writes.count);
+		assertEquals(legacy, JSONUtil.toJsonStr(writes.written));
+		return writes.written;
+	}
+
+	@Test
+	void rejectsInvalidServerAndLocationRowsBeforeWriting() {
+		String badPath = LOCATION.replace("\"/\"", "\"/ { return 200 x; } location /b\"");
+		rejected(pack(INJECTED, LOCATION), "server serverList 1 serverName");
+		rejected(pack(SERVER, badPath), "server locationList 1 path");
+		rejected(pack(INJECTED, badPath), "server serverList 1 serverName");
+		rejected(pack(SERVER, LOCATION.replace("}", ",\"descr\":\"a\\u0000\"}")), "server locationList 1 descr");
+		rejected(pack(SERVER, LOCATION.replace("\"path\":\"/\",", "")), "server locationList 1 path");
+	}
+
+	@Test
+	void rejectsIncompleteStructureAndAliasesBeforeWriting() {
+		rejected("{\"basicList\":[],\"serverList\":[" + SERVER + "]}", "server list locationList");
+		rejected("{\"serverList\":\"\",\"locationList\":[]}", "server list serverList");
+		rejected("{\"server_list\":[{\"id\":\"9\",\"listen\":\"81\"}],\"locationList\":[]}", "server list serverList");
+		rejected(pack(SERVER + ",\"\"", ""), "server serverList 2 id");
+		rejected(pack(SERVER, "null"), "server locationList 1 path");
+		rejected(pack(SERVER.replace("serverName", "server_name"), ""), "server serverList 1 serverName");
+		rejected(pack(SERVER, LOCATION.replace("}", ",\"return_url\":\"https://b.test/\"}")), "server locationList 1 returnUrl");
+	}
+
+	@Test
+	void idIsCheckedEvenWithoutRelocation() {
+		String bad = "{\"id\":\"../1\",\"listen\":\"80\",\"pem\":\"/tmp/a.pem\",\"pemStr\":\"\"}";
+		rejected(pack(SERVER + "," + bad, ""), "server serverList 2 id");
+		assertNull(written(pack(SERVER + "," + bad.replace("\"id\":\"../1\",", ""), "")).getServerList().get(1).getId());
+	}
+
+	@Test
+	void oldBackupIsAcceptedOnceTheBadValueIsCorrected() {
+		rejected(pack(INJECTED, LOCATION), "server serverList 1 serverName");
+		assertEquals("a.test", written(pack(INJECTED.replace("; error_log /tmp/x", ""), LOCATION)).getServerList().get(0).getServerName());
+	}
+
+	@Test
+	void rejectionOrderIsUpstreamThenFilePathThenServer() {
+		String server = "\"serverList\":[" + INJECTED + "],\"locationList\":[]";
+		String password = "\"passwordList\":[{\"name\":\"../x\"}]";
+		String upstream = "\"upstreamList\":[{\"name\":\"bad {}\"}],\"upstreamServerList\":[]";
+		rejected("{" + server + "," + password + "," + upstream + "}", "</script><b>upstreamList 1 name");
+		rejected("{" + server + "," + password + "}", "file passwordList 1 name");
+		rejected("{" + server + "}", "server serverList 1 serverName");
+		// raw structure: upstream first, and both before the bean checks
+		rejected("{\"serverList\":5,\"upstream_list\":[]}", "missing upstreamList");
+		rejected("{\"serverList\":[],\"upstreamList\":[{\"name\":\"bad {}\"}],\"upstreamServerList\":[]}", "server list locationList");
+	}
+
+	@Test
+	void writesTidiedValues() {
+		AsycPack pack = written(pack(SERVER.replace("a.test", "a.test;").replace("\"80\"", "\" 0.0.0.0:80\""),
+				LOCATION.replace(":80\"", ":80;\",\"returnUrl\":\"https://b.test/ \",\"descr\":\"   \"")));
+		Server server = pack.getServerList().get(0);
+		Location location = pack.getLocationList().get(0);
+		assertEquals("a.test", server.getServerName());
+		assertEquals("0.0.0.0:80", server.getListen());
+		assertEquals("http://10.0.0.1:80", location.getValue());
+		assertEquals("https://b.test/", location.getReturnUrl());
+		assertEquals("", location.getDescr());
+	}
+
+	@Test
+	void writesCleanPackUnchanged() {
+		String input = pack(SERVER, LOCATION).replace("{\"basicList\"", """
+				{"templateList":[],"paramList":[{"serverId":"1001","name":"error_log","value":"/tmp/x"}],"basicList\"""");
+		String bound = JSONUtil.toJsonStr(JSONUtil.toBean(JSONUtil.parseObj(input), AsycPack.class));
+		assertEquals(bound, JSONUtil.toJsonStr(written(input)));
+	}
+
+	@Test
+	void acceptsFourServersWithAnyPortFormat() {
+		String[] listens = { "abc", "80,", "0-10", "1-5000" };
+		String rows = java.util.Arrays.stream(listens).map(listen -> SERVER.replace("\"80\"", "\"" + listen + "\""))
+				.collect(java.util.stream.Collectors.joining(","));
+		assertEquals(java.util.List.of(listens), written(pack(rows, "")).getServerList().stream().map(Server::getListen).toList());
 	}
 }

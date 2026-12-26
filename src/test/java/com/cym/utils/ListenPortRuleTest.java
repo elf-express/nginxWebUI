@@ -64,17 +64,15 @@ class ListenPortRuleTest {
 	@Test
 	void countPortsKeepsLegacyLeniency() {
 		assertEquals(1, ListenPortRule.countPorts("80,"));
-		assertEquals(11, ListenPortRule.countPorts("0-10"));
 		assertEquals(1, ListenPortRule.countPorts("+80"));
 		assertEquals(1, ListenPortRule.countPorts("８０"));
 		assertEquals(1, ListenPortRule.countPorts("٨٠"));
-		assertEquals(1, ListenPortRule.countPorts("0"));
 	}
 
 	@Test
 	void countPortsRejectsBadEndpointsAndEmpty() {
 		for (String value : new String[] { "70000", "1-70000", ",", "", "abc", "80,abc", "1-2000000000",
-				"1-2147483648", "1-2-3", "5-", "80:", null }) {
+				"1-2147483648", "1-2-3", "5-", "80:", "0-10", "0", "10-0", "80,0", null }) {
 			assertThrows(IllegalArgumentException.class, () -> ListenPortRule.countPorts(value), String.valueOf(value));
 		}
 	}
@@ -105,6 +103,31 @@ class ListenPortRuleTest {
 		assertTrue(ListenPortRule.canGenerate(redirect));
 		redirect.setProxyType(0);
 		redirect.setIpv6(0);
-		assertTrue(ListenPortRule.canGenerate(redirect));
+		assertFalse(ListenPortRule.canGenerate(redirect));
+	}
+
+	@Test
+	void rewriteListenValidFollowsRuleTable() {
+		assertTrue(ListenPortRule.rewriteListenValid(null, false));
+		assertTrue(ListenPortRule.rewriteListenValid(null, true));
+		assertTrue(ListenPortRule.rewriteListenValid("", false));
+		assertTrue(ListenPortRule.rewriteListenValid("", true));
+		for (String value : new String[] { "80", "00080", "80-90", "127.0.0.1:80", "[::1]:80", "*:80", "localhost:80",
+				"80 default_server", "80;", "1", "65535", "80-80", " 127.0.0.1:80", "my_host.test:80", "[fe80::1%eth0]:80" }) {
+			assertTrue(ListenPortRule.rewriteListenValid(value, false), value);
+			assertTrue(ListenPortRule.rewriteListenValid(value, true), value);
+		}
+		for (String value : new String[] { "127.0.0.1", "*", "localhost", "[::1]", "unix:/tmp/x.sock", "UNIX:/tmp/y", " 80",
+				"\t\r\n80", "0.0.0.0", "255.255.255.255" }) {
+			assertTrue(ListenPortRule.rewriteListenValid(value, false), value);
+			assertFalse(ListenPortRule.rewriteListenValid(value, true), value);
+		}
+		for (String value : new String[] { "65536", "0", "0-10", "+80", "\uFF18\uFF10", "80,", "80,81", "90-80", "80-", "80:",
+				"127.0.0.1:65536", "[::1]:0", "abc", "::1", ":80", "a:b:80", "[zz]:80", "[]:80", "[::1]:80:80", "999.1.1.1",
+				"unix:", "   ", "127.1", "000080", "\"80\"", "Localhost", "unix: /tmp/x", ";80", "80-90-100", "-80",
+				"[zz]", "256.0.0.1", "1.2.3.4.5", "80\u3000", "80\u000B" }) {
+			assertFalse(ListenPortRule.rewriteListenValid(value, false), value);
+			assertFalse(ListenPortRule.rewriteListenValid(value, true), value);
+		}
 	}
 }
