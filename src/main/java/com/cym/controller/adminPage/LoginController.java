@@ -441,24 +441,36 @@ public class LoginController extends BaseController {
 	}
 
 	@Mapping("addAdmin")
-	public JsonResult addAdmin(String name, String pass) {
-
-		Long adminCount = sqlHelper.findAllCount(Admin.class);
-		if (adminCount > 0) {
-			return renderError(m.get("loginStr.backError4"));
+	public JsonResult addAdmin(String name, String pass, String code) {
+		String captcha = (String) Context.current().session("captcha");
+		Context.current().sessionRemove("captcha"); // 不論對錯都銷毀
+		if (code == null || !code.equals(captcha)) {
+			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
 
-		if (!(PwdCheckUtil.checkContainUpperCase(pass) && PwdCheckUtil.checkContainLowerCase(pass) && PwdCheckUtil.checkContainDigit(pass) && PwdCheckUtil.checkPasswordLength(pass, "8", "100"))) {
-			return renderError(m.get("loginStr.tips"));
+		// 筆數要在鎖內查，同時送出的請求才不會都看到 0 筆而各建一個超管
+		synchronized (adminService) {
+			if (sqlHelper.findAllCount(Admin.class) > 0) {
+				return renderError(m.get("loginStr.backError4"));
+			}
+
+			String adminName = AdminService.normalizeAdminName(name);
+			if (adminName == null) {
+				return renderError(m.get("adminStr.nameInvalid"));
+			}
+
+			if (!(PwdCheckUtil.checkContainUpperCase(pass) && PwdCheckUtil.checkContainLowerCase(pass) && PwdCheckUtil.checkContainDigit(pass) && PwdCheckUtil.checkPasswordLength(pass, "8", "100"))) {
+				return renderError(m.get("loginStr.tips"));
+			}
+
+			Admin admin = new Admin();
+			admin.setName(adminName);
+			admin.setPass(EncodePassUtils.encode(pass));
+			admin.setAuth(false);
+			admin.setType(0);
+
+			sqlHelper.insert(admin);
 		}
-
-		Admin admin = new Admin();
-		admin.setName(name);
-		admin.setPass(EncodePassUtils.encode(pass));
-		admin.setAuth(false);
-		admin.setType(0);
-
-		sqlHelper.insert(admin);
 
 		return renderSuccess();
 	}

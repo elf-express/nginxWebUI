@@ -174,3 +174,22 @@ test('side requests do not resend session id', async () => {
   await login(api, ADMIN);
   await expectLoggedIn(api);
 });
+
+test('admin name rule', async () => {
+  const { messages } = (await (await root.get('/adminPage/i18n')).json()).obj;
+  const html = '<img src=x>';
+  const tooLong = 'a'.repeat(65);
+  // 規則沒擋下時也要清掉
+  accounts.push(html, tooLong, 'e769-bob', '  e769-bob  ');
+  const add = async (name) => (await apiPost(root, '/adminPage/admin/addOver', { form: { name, api: 'false', type: '1' } })).json();
+
+  for (const name of [html, tooLong]) {
+    expect(await add(name), name).toMatchObject({ success: false, msg: messages['adminStr.nameInvalid'] });
+    expect(await adminIdByName(root, name), name).toBeNull();
+  }
+  expect(messages['adminStr.nameInvalid']).toMatch(/\S/);
+
+  expect((await add('  e769-bob  ')).success).toBe(true);
+  expect(await adminIdByName(root, 'e769-bob')).toBeTruthy();
+  expect(await adminIdByName(root, '  e769-bob  ')).toBeNull();
+});

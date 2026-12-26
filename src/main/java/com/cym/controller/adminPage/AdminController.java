@@ -142,6 +142,14 @@ public class AdminController extends BaseController {
 
 	@Mapping("addOver")
 	public JsonResult addOver(String id, String name, Boolean api, Integer type, String[] parentId) {
+		// 只在新增或改名時檢查，規則上線前就有的名稱照樣能存；編輯沒送 name 時不會改到名稱
+		Admin adminOrg = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Admin.class);
+		if (adminOrg == null || (name != null && !name.equals(adminOrg.getName()))) {
+			name = AdminService.normalizeAdminName(name);
+			if (name == null) {
+				return renderError(m.get("adminStr.nameInvalid"));
+			}
+		}
 
 		if (StrUtil.isEmpty(id)) {
 			Long count = adminService.getCountByName(name);
