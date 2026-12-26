@@ -53,7 +53,7 @@
 
 ### Requirement: 新版下載連結只接受團隊 Release 網址
 
-系統 MUST 遵守下列規則。`html_url` 必須完全符合 `^https://github\.com/elf-express/nginxWebUI/releases/[A-Za-z0-9._/-]+$` 且沒有 `.`、`..` 段，否則不顯示提示；Vue 讀種子資料時再檢查一次。
+系統 MUST 遵守下列規則。`html_url` 必須完全符合 `^https://github\.com/elf-express/nginxWebUI/releases/[A-Za-z0-9._/-]+$` 且沒有 `.`、`..` 段，否則不顯示提示；Vue 外框讀取 `shell/bootstrap` 的 `update` 時再以 `isReleaseUrl` 檢查一次。
 
 #### Scenario: 其他儲存庫
 
@@ -67,7 +67,7 @@
 
 #### Scenario: 不安全的 Vue 種子資料
 
-- **WHEN** Vue 種子的 `data-url` 為 `javascript:alert(1)`，外框啟動
+- **WHEN** `shell/bootstrap` 回的 `update.url` 為 `javascript:alert(1)`，外框啟動
 - **THEN** 沒有新版連結。
 
 ### Requirement: 版本檢查失敗時安靜略過
@@ -133,7 +133,7 @@
 
 #### Scenario: Vue 顯示下載連結
 
-- **WHEN** 頁面種子帶 `version=9.9.9`、`url=https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9`，開 Vue 外框的後台頁
+- **WHEN** `shell/bootstrap` 回的 `update` 為 `version=9.9.9`、`url=https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9`，開 Vue 外框的後台頁
 - **THEN** 顯示連結，屬性如上；點擊後原頁沒有送出任何 `/adminPage/` POST。
 
 #### Scenario: 外框回退到舊頁

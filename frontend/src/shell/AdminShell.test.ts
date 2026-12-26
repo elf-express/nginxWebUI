@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminShell from './AdminShell.vue'
 import ShellMenu from './ShellMenu.vue'
@@ -25,8 +25,21 @@ const menu: ShellData['menu'] = {
   ],
 }
 const width = (value: number) => { Object.defineProperty(window, 'innerWidth', { configurable: true, value }); window.dispatchEvent(new Event('resize')) }
-beforeEach(() => { vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
+// 抽屜開關要等條件成立，不用固定時間：主機忙碌時固定時間會不夠
+const until = (check: () => void) => vi.waitFor(check, { timeout: 10000 })
+const drawerOpened = (side: 'left' | 'right') => until(() => {
+  const open = document.querySelectorAll('.ant-drawer-open')
+  expect(open).toHaveLength(1)
+  expect(open[0]!.classList.contains(`ant-drawer-${side}`)).toBe(true)
+  expect(open[0]!.contains(document.activeElement)).toBe(true)
+})
+const drawersClosed = (focused: Element) => until(() => {
+  expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(0)
+  expect(document.activeElement).toBe(focused)
+})
+beforeEach(() => { delete (window as Window & { __nwuAiFixReady?: boolean }).__nwuAiFixReady; vi.clearAllMocks(); resetAiFix(); localStorage.clear(); setShellMessages({ 'shellStr.aiUnavailable': 'AI chat is not enabled', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel', 'commonStr.mainNav': 'Main navigation' }) })
 afterEach(() => { document.body.innerHTML = ''; localStorage.clear() })
+enableAutoUnmount(afterEach)
 
 describe('admin shell', () => {
   it('keeps the original form and renders a disabled placeholder at desktop widths', async () => {
@@ -64,17 +77,17 @@ describe('admin shell', () => {
     width(360)
     document.body.innerHTML = '<div id="adminShellApp"></div>'
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
-    for (const label of ['Toggle AI panel', 'Toggle menu']) {
+    for (const [label, side] of [['Toggle AI panel', 'right'], ['Toggle menu', 'left']] as const) {
       const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
       trigger.focus()
       trigger.click()
       await nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawerOpened(side)
       const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
       expect(drawer).not.toBeNull()
       drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
       await nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawersClosed(trigger)
       expect(document.querySelector('.ant-drawer-open')).toBeNull()
       expect(document.activeElement).toBe(trigger)
     }
@@ -98,14 +111,15 @@ describe('admin shell', () => {
       last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
       expect(document.activeElement).toBe(first)
     }
-    const close = async (drawer: HTMLElement) => {
+    const close = async (drawer: HTMLElement, trigger: HTMLElement) => {
       drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawersClosed(trigger)
     }
     try {
       // Act
-      ;(wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement).click()
-      await new Promise(resolve => setTimeout(resolve, 100))
+      const menuToggle = wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement
+      menuToggle.click()
+      await drawerOpened('left')
 
       // Assert
       const left = document.querySelector('.ant-drawer-open') as HTMLElement
@@ -117,13 +131,14 @@ describe('admin shell', () => {
       expect(left.contains(remote)).toBe(true)
       expect(hiddenAncestors.length).toBeGreaterThan(0)
       cycle(left, left.querySelector<HTMLElement>('.ant-drawer-close')!, titles[1]!)
-      await close(left)
-      ;(wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement).click()
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await close(left, menuToggle)
+      const aiToggle = wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement
+      aiToggle.click()
+      await drawerOpened('right')
       const right = document.querySelector('.ant-drawer-open') as HTMLElement
       const focusable = [...right.querySelectorAll<HTMLElement>('button, a[href], input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')].filter(el => el.tabIndex >= 0)
       cycle(right, focusable[0]!, focusable[focusable.length - 1]!)
-      await close(right)
+      await close(right, aiToggle)
     } finally {
       wrapper.unmount()
       window.history.replaceState(null, '', '/')
@@ -137,8 +152,8 @@ describe('admin shell', () => {
       const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: withMenu } })
       const first = wrapper.get(`[aria-label="${firstLabel}"]`).element as HTMLButtonElement
       const second = wrapper.get(`[aria-label="${secondLabel}"]`).element as HTMLButtonElement
-      first.focus(); first.click(); await new Promise(resolve => setTimeout(resolve, 100))
-      second.click(); await new Promise(resolve => setTimeout(resolve, 100))
+      first.focus(); first.click(); await drawerOpened(side === 'right' ? 'left' : 'right')
+      second.click(); await drawerOpened(side)
       expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(1)
       const active = document.querySelector(`.ant-drawer-${side}.ant-drawer-open`) as HTMLElement
       expect(active).not.toBeNull()
@@ -154,7 +169,7 @@ describe('admin shell', () => {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
       expect(active.contains(document.activeElement)).toBe(true)
       active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawersClosed(second)
       expect(document.querySelectorAll('.ant-drawer-open')).toHaveLength(0)
       expect(document.activeElement).toBe(second)
       expect(localStorage.getItem('nwu.shell.leftCollapsed')).toBeNull()
@@ -169,7 +184,7 @@ describe('admin shell', () => {
     document.body.innerHTML = '<div id="adminShellApp"></div>'
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
     const trigger = wrapper.get('[aria-label="Toggle menu"]').element as HTMLButtonElement
-    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    trigger.focus(); trigger.click(); await drawerOpened('left')
     width(768); await nextTick()
     expect(document.querySelector('.ant-drawer-left.ant-drawer-open')).toBeNull()
     expect(document.activeElement).toBe(trigger)
@@ -184,7 +199,7 @@ describe('admin shell', () => {
     document.body.innerHTML = '<div id="adminShellApp"></div>'
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
     const trigger = wrapper.get('[aria-label="Toggle AI panel"]').element as HTMLButtonElement
-    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    trigger.focus(); trigger.click(); await drawerOpened('right')
     width(768); await nextTick()
     const drawer = document.querySelector('.ant-drawer-right.ant-drawer-open') as HTMLElement
     expect(drawer).not.toBeNull()
@@ -199,12 +214,12 @@ describe('admin shell', () => {
     expect(localStorage.getItem('nwu.shell.rightCollapsed')).toBe('true')
     wrapper.unmount()
   })
-  it.each(['Toggle menu', 'Toggle AI panel'])('restores focus when %s toggles its own drawer closed', async label => {
+  it.each([['Toggle menu', 'left'], ['Toggle AI panel', 'right']] as const)('restores focus when %s toggles its own drawer closed', async (label, side) => {
     width(360)
     document.body.innerHTML = '<div id="adminShellApp"></div>'
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
     const trigger = wrapper.get(`[aria-label="${label}"]`).element as HTMLButtonElement
-    trigger.focus(); trigger.click(); await new Promise(resolve => setTimeout(resolve, 100))
+    trigger.focus(); trigger.click(); await drawerOpened(side)
     const drawer = document.querySelector('.ant-drawer-open') as HTMLElement
     drawer.focus(); trigger.click(); await nextTick()
     expect(document.querySelector('.ant-drawer-open')).toBeNull()
@@ -217,7 +232,7 @@ describe('admin shell', () => {
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data: { ...data, menu } } })
     try {
       await wrapper.get('[aria-label="Toggle menu"]').trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawerOpened('left')
       const navs = document.querySelectorAll('nav')
       expect(navs).toHaveLength(1)
       expect(navs[0]!.getAttribute('aria-label')).toBeNull()
@@ -267,18 +282,21 @@ describe('admin shell', () => {
     const leftDrawer = () => wrapper.findAllComponents({ name: 'ADrawer' }).find(drawer => drawer.props('placement') === 'left')!
     try {
       await toggle.trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawerOpened('left')
       document.querySelectorAll<HTMLElement>('.ant-drawer-open .ant-menu-submenu-title')[1]!.click()
       await flushPromises()
       expect(expanded()).toEqual(['false', 'true'])
       document.querySelector('.ant-drawer-open')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
-      await new Promise(resolve => setTimeout(resolve, 400))
+      await until(() => {
+        expect(leftDrawer().emitted('afterOpenChange')?.at(-1)).toEqual([false])
+        expect(wrapper.findComponent(ShellMenu).exists()).toBe(false)
+      })
       expect(leftDrawer().emitted('afterOpenChange')?.at(-1)).toEqual([false])
       expect(wrapper.findComponent(ShellMenu).exists()).toBe(false)
 
       // Act
       await toggle.trigger('click')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await drawerOpened('left')
 
       // Assert
       expect(expanded()).toEqual(['true', 'false'])
@@ -333,7 +351,7 @@ describe('admin shell', () => {
     await flushPromises()
     window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: { json: '{}', editMode: true } }))
     await flushPromises()
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await drawerOpened('right')
     expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).not.toBeNull()
     wrapper.unmount()
   })
@@ -347,11 +365,11 @@ describe('admin shell', () => {
     origin.focus()
     window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: { json: '{}', editMode: false } }))
     await flushPromises()
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await drawerOpened('right')
     const drawer = document.querySelector('.ant-drawer-right.ant-drawer-open') as HTMLElement
     expect(drawer).not.toBeNull()
     drawer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await drawersClosed(origin)
     expect(document.querySelector('.ant-drawer-right.ant-drawer-open')).toBeNull()
     expect(document.activeElement).toBe(origin)
     wrapper.unmount()

@@ -80,6 +80,7 @@ class AppFilterForwardResponseTest {
 		filter.projectName = "nginxWebUI";
 		filter.versionConfig = versionConfig;
 		filter.settingService = settingService;
+		filter.sqlHelper = sqlHelper;
 		filter.geoipService = new GeoipService() {
 			@Override
 			public List<GeoipDbInfo> getDbInfos() {
@@ -281,9 +282,11 @@ class AppFilterForwardResponseTest {
 		admin.setId("e726-root");
 		admin.setName("e726-root");
 		admin.setType(0);
+		Remote remote = target.remote();
+		filter.sqlHelper.insertOrUpdate(remote);
 		CapturingContext ctx = new CapturingContext(path, upload);
 		ctx.method("POST").session("isLogin", true).session("admin", admin).session("csrfToken", CSRF)
-				.header("X-CSRF-Token", CSRF).session("localType", "remote").session("remote", target.remote());
+				.header("X-CSRF-Token", CSRF).session("localType", "remote").session("remote", remote);
 		ContextHolder.currentSet(ctx);
 		try {
 			filter.doFilter(ctx, c -> {

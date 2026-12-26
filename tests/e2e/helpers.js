@@ -116,6 +116,8 @@ async function startApp() {
     '--project.skipGeoipFetch=true',
     // 排程到 asn.meta.syncTime（預設 04:15）不要連網同步 ASN 目錄，否則 54 的空目錄前提會失效
     '--project.skipAsnMetaSync=true',
+    // 每小時換新節點 creditKey 的排程不要打到假節點，否則 stub.calls 的精確計數會多一筆
+    '--project.skipCreditRenew=true',
   ];
 
   // PG smoke 模式:E2E_DB=postgresql 時連 PostgreSQL(容器由 global-setup-pg.js 啟動,fresh DB)
