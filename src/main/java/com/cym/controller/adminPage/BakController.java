@@ -2,7 +2,6 @@ package com.cym.controller.adminPage;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.util.ArrayList;
@@ -33,10 +32,12 @@ import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.CmdOutputHtml;
+import com.cym.utils.ConfDirWriter;
 import com.cym.utils.JsonResult;
 import com.cym.utils.NginxPathGuard;
 
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.IORuntimeException;
 import cn.hutool.core.util.StrUtil;
 
 @Controller
@@ -52,6 +53,9 @@ public class BakController extends BaseController {
 	OperateLogService operateLogService;
 	@Inject
 	NginxTestService nginxTestService;
+
+	/** E-723：和替換同一個寫檔元件；不是注入的，測試換成帶接點的那一個 */
+	ConfDirWriter confDirWriter = new ConfDirWriter();
 
 	@Mapping("pageData")
 	public JsonResult pageData(Page page) {
@@ -160,6 +164,10 @@ public class BakController extends BaseController {
 				}
 				Arrays.sort(files, Comparator.comparing(File::getName));
 				for (File file : files) {
+					// 上次被強制停掉時殘留的暫時檔不算現況
+					if (ConfDirWriter.isTempName(file.getName())) {
+						continue;
+					}
 					subs.add(new String[]{file.getName(), Files.readString(file.toPath())});
 				}
 			}
@@ -231,12 +239,12 @@ public class BakController extends BaseController {
 	}
 
 	void writeRestore(File pathFile, Bak bak, List<BakSub> subList) {
-		FileUtil.writeString(bak.getContent(), pathFile, StandardCharsets.UTF_8);
-		File confd = new File(pathFile.getParentFile(), "conf.d");
-		FileUtil.del(confd);
-		FileUtil.mkdir(confd);
-		for (BakSub sub : subList) {
-			FileUtil.writeString(sub.getContent(), new File(confd, sub.getName()), StandardCharsets.UTF_8);
+		List<ConfDirWriter.Entry> entries = subList.stream()
+				.map(sub -> new ConfDirWriter.Entry(sub.getName(), sub.getContent())).toList();
+		try {
+			confDirWriter.write(pathFile, bak.getContent(), entries);
+		} catch (IOException e) {
+			throw new IORuntimeException(e);
 		}
 	}
 
