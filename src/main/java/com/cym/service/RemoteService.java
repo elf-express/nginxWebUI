@@ -14,17 +14,27 @@ import org.slf4j.LoggerFactory;
 import com.cym.model.Admin;
 import com.cym.model.Group;
 import com.cym.model.Remote;
+import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.ConditionOrWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 
 import cn.hutool.core.codec.Base64;
+import cn.hutool.core.exceptions.ExceptionUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.http.HttpRequest;
+import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 
 @Component
 public class RemoteService {
+	/** 主控端換新節點 creditKey 的間隔 */
+	public static final long CREDIT_RENEW_INTERVAL_MILLIS = 86400000L;
+	/** 換新請求的逾時 */
+	public static final int CREDIT_RENEW_TIMEOUT_MILLIS = 3000;
+
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	SqlHelper sqlHelper;
@@ -69,6 +79,83 @@ public class RemoteService {
 			logger.error(e.getMessage(), e);
 		}
 
+	}
+
+	/** 換新所有到期該換的節點 creditKey；每個節點各自處理，一個失敗不影響其他 */
+	public void renewCreditKeys(long now) {
+		for (Remote remote : sqlHelper.findAll(Remote.class)) {
+			if (!needRenew(remote, now)) {
+				continue;
+			}
+			try {
+				renewCreditKey(remote, now);
+			} catch (Exception e) {
+				// 只記例外類別：訊息可能帶有回應內容，裡面有 key
+				logRenewFailure(remote, ExceptionUtil.getRootCause(e).getClass().getSimpleName());
+			}
+		}
+	}
+
+	/** 沒換過、滿間隔，或上次時間晚於現在（時鐘回撥）；資料庫裡的 type 是 null，不能拿來篩 */
+	private static boolean needRenew(Remote remote, long now) {
+		if (StrUtil.isEmpty(remote.getCreditKey())) {
+			return false;
+		}
+		Long last = remote.getCreditRenewTime();
+		return last == null || last > now || now - last >= CREDIT_RENEW_INTERVAL_MILLIS;
+	}
+
+	/** 以手上的 key 向節點換一把新的；連線失敗、逾時或無法解析時丟例外，資料不變 */
+	void renewCreditKey(Remote remote, long now) {
+		int status;
+		String body;
+		try (HttpResponse response = HttpRequest.post(nodeUrl(remote, "/adminPage/login/renewCredit")).form(creditForm(remote))
+				.timeout(CREDIT_RENEW_TIMEOUT_MILLIS).setMaxRedirectCount(0).execute()) {
+			status = response.getStatus();
+			body = response.body();
+		}
+
+		if (status == 404) {
+			// 舊版節點沒有這個端點：保留原 key，隔一個間隔再試
+			saveRenewResult(remote, null, now);
+			logRenewFailure(remote, "HTTP 404");
+			return;
+		}
+		if (status != 200) {
+			logRenewFailure(remote, "HTTP " + status);
+			return;
+		}
+		// 先確認是 JSON 物件，hutool 會把「<」開頭的內容當 XML 解析
+		if (!JSONUtil.isTypeJSONObject(body)) {
+			logRenewFailure(remote, "not JSON");
+			return;
+		}
+		JSONObject json = new JSONObject(body);
+		Object success = json.get("success");
+		if (Boolean.FALSE.equals(success)) {
+			saveRenewResult(remote, null, now);
+			logRenewFailure(remote, "rejected");
+			return;
+		}
+		if (Boolean.TRUE.equals(success) && json.get("obj") instanceof JSONObject obj
+				&& obj.get("creditKey") instanceof String key && StrUtil.isNotEmpty(key)) {
+			saveRenewResult(remote, key, now);
+			return;
+		}
+		logRenewFailure(remote, "no usable key");
+	}
+
+	/** 只更新換新的兩欄；條件帶原本的 key，換新途中管理者重新授權存進的 key 才不會被蓋掉 */
+	private void saveRenewResult(Remote remote, String newKey, long now) {
+		Update update = new Update().set("creditRenewTime", now);
+		if (newKey != null) {
+			update.set("creditKey", newKey);
+		}
+		sqlHelper.updateMulti(new ConditionAndWrapper().eq("id", remote.getId()).eq("creditKey", remote.getCreditKey()), update, Remote.class);
+	}
+
+	private void logRenewFailure(Remote remote, String reason) {
+		logger.info("renew creditKey failed: {}:{} {}", remote.getIp(), remote.getPort(), reason);
 	}
 
 	public List<Remote> getListByParent(String parentId) {

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.model.Admin;
 import com.cym.model.Credit;
 import com.cym.model.Remote;
+import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 
 import cn.hutool.core.util.ReflectUtil;
@@ -198,6 +199,32 @@ class CreditKeySqliteTest {
 		assertEquals(0, db.sqlHelper.findAllCount(Credit.class));
 		service.revokeAll();
 		assertEquals(0, db.sqlHelper.findAllCount(Credit.class));
+	}
+
+	/** 主控端換新只寫兩欄，其他欄位與其他節點不變 */
+	@Test
+	void remoteTwoFieldUpdateOnSqlite() throws Exception {
+		db.tableUtils.initTable(Remote.class);
+		String[] ids = new String[2];
+		for (int i = 0; i < ids.length; i++) {
+			Remote remote = new Remote();
+			remote.setIp("192.0.2." + i);
+			remote.setCreditKey("k1");
+			remote.setDescr("node " + i);
+			ids[i] = db.sqlHelper.insertOrUpdate(remote);
+		}
+
+		db.sqlHelper.updateMulti(new ConditionAndWrapper().eq("id", ids[0]).eq("creditKey", "k1"),
+				new Update().set("creditKey", "k2").set("creditRenewTime", 1767225600000L), Remote.class);
+
+		Remote renewed = db.sqlHelper.findById(ids[0], Remote.class);
+		assertEquals("k2", renewed.getCreditKey());
+		assertEquals(1767225600000L, renewed.getCreditRenewTime());
+		assertEquals("192.0.2.0", renewed.getIp());
+		assertEquals("node 0", renewed.getDescr());
+		Remote other = db.sqlHelper.findById(ids[1], Remote.class);
+		assertEquals("k1", other.getCreditKey());
+		assertNull(other.getCreditRenewTime());
 	}
 
 	/** 剩下的 key 屬於哪些帳號（排序過） */

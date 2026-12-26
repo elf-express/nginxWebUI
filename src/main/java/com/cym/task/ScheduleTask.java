@@ -126,6 +126,19 @@ public class ScheduleTask {
 		creditService.deleteExpired();
 	}
 
+	// --project.skipCreditRenew=true 關閉每小時換新節點 creditKey（E2E 用），預設開啟。
+	@Inject("${project.skipCreditRenew:false}")
+	Boolean skipCreditRenew;
+
+	// 每小時第 17 分檢查一次，把滿 24 小時沒換的節點 creditKey 換新
+	@Scheduled(cron = "0 17 * * * ?")
+	public void renewCreditKeys() {
+		if (Boolean.TRUE.equals(skipCreditRenew)) {
+			return;
+		}
+		remoteService.renewCreditKeys(System.currentTimeMillis());
+	}
+
 	// 检查更新
 	@Scheduled(cron = "0 0 0 * * ?")
 	public void checkUpdate() {

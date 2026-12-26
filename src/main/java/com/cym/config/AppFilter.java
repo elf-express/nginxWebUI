@@ -47,6 +47,7 @@ import com.cym.service.GeoipService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
+import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -104,6 +105,9 @@ public class AppFilter implements Filter {
 
 	@Inject
 	GeoipService geoipService;
+
+	@Inject
+	SqlHelper sqlHelper;
 
 
 	@Override
@@ -472,7 +476,15 @@ public class AppFilter implements Filter {
 			}
 
 			// 转发到远程服务器
-			Remote remote = (Remote) ctx.session("remote");
+			// E-767：session 裡是切換當時的副本，位址與 creditKey 可能已改；每次都從資料庫重讀
+			Remote sessionRemote = (Remote) ctx.session("remote");
+			Remote remote = sessionRemote == null ? null : sqlHelper.findById(sessionRemote.getId(), Remote.class);
+			if (remote == null) {
+				ctx.sessionSet("localType", "local");
+				ctx.sessionRemove("remote");
+				ctx.redirect("/adminPage/login/noServer");
+				return false;
+			}
 			String url = buildUrl(ctxStr, ctx, remote);
 
 			try {
