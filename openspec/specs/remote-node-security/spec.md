@@ -22,7 +22,7 @@ Vue remote 頁 MUST 對受限帳號不顯示「Nginx 監控」按鈕，本機列
 
 ### Requirement: 受限帳號的負載均衡頁不顯示監控設定按鈕
 
-Vue upstream 頁 MUST 對受限帳號不顯示開啟監控設定的按鈕；超管照常顯示且可開啟。upstream 的 `pageData` 回傳布林欄位 `superAdmin`。
+Vue upstream 頁 MUST 只在節點旗標（`pageData.superAdmin`）與本機角色都是超管時，才顯示開啟監控設定的按鈕；超管照常顯示且可開啟。upstream 的 `pageData` 照舊回傳布林欄位 `superAdmin`。
 
 #### Scenario: 受限帳號開啟負載均衡頁
 
@@ -33,6 +33,11 @@ Vue upstream 頁 MUST 對受限帳號不顯示開啟監控設定的按鈕；超�
 
 - **WHEN** 超管登入，開啟 `/adminPage/upstream`
 - **THEN** 有監控設定按鈕，按下後對話框顯示目前的信箱；`pageData` 的 `superAdmin` 為 true。
+
+#### Scenario: 節點旗標是超管、本機角色不是
+
+- **WHEN** `pageData.superAdmin` 為 true、本機角色為 false
+- **THEN** 沒有監控設定按鈕。
 
 ### Requirement: 遠端驗證碼依請求識別碼區分
 
@@ -222,7 +227,7 @@ Vue remote 頁的新增／編輯節點表單，協定為 `http` 時 MUST 在協�
 
 ### Requirement: 負載均衡監控設定限超管
 
-`/adminPage/upstream/upstreamStatus` 與 `upstreamOver` MUST 限超管使用，非超管得到 `loginStr.notPermission`，讀不到信箱、setting 不變。
+`/adminPage/upstream/upstreamStatus` 與 `upstreamOver` MUST 限超管使用，非超管讀不到信箱、setting 不變；由過濾器在轉發前擋下，回 `status` `"401"`，`msg` 是 `loginStr.notPermission`。
 
 #### Scenario: 受限帳號讀取負載均衡設定
 
@@ -238,6 +243,16 @@ Vue remote 頁的新增／編輯節點表單，協定為 `http` 時 MUST 在協�
 
 - **WHEN** 超管，POST `upstreamStatus`
 - **THEN** `obj.mail` 為 `a@b.c`。
+
+#### Scenario: 本機模式被拒的狀態碼
+
+- **WHEN** 本機模式，受限帳號 POST `upstreamStatus`、`upstreamOver`
+- **THEN** `status` 都是 `"401"`。
+
+#### Scenario: 遠端模式在轉發前被拒
+
+- **WHEN** 遠端模式、session 是受限帳號、節點憑證屬超管，POST `upstreamStatus`、`upstreamOver`
+- **THEN** 都是 HTTP 200、`{success:false, status:"401", msg:<loginStr.notPermission>}`，對節點 0 次。
 
 ### Requirement: 負載均衡監控設定檢查信箱與開關值
 

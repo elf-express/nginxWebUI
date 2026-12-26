@@ -3,6 +3,8 @@
  * Task 2 covers the 20 page writes against an isolated instance; Task 3 (same file)
  * covers API tokens, reads and monitor settings. Payloads rechecked against 4660d101.
  */
+const fs = require('fs');
+const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { startInstance, seed, snapshot, prepare } = require('./fixtures/e647-instance');
 
@@ -916,4 +918,569 @@ test.describe('vue pages', () => {
       ]);
     });
   });
+});
+
+// E-734: the old pages (?legacy=1). What an operation really did: requests, notices, switches, navigation.
+const formOf = (request) => Object.fromEntries(new URLSearchParams(request.postData() || ''));
+
+/** Every request of a page that may write, as { path, form }, in the order it was sent. */
+const isLegacyWrite = (request) => {
+  const { pathname } = new URL(request.url());
+  return request.method() !== 'GET' && /^\/(?:adminPage|api)\//i.test(pathname)
+    && !FRAME_READS.includes(`${request.method()} ${pathname}`);
+};
+
+/**
+ * Record a legacy page. Call it before page.goto. `take()` starts a new operation: only what comes after it
+ * counts, so a notice left over from an earlier operation is not mistaken for a new one.
+ */
+async function recordLegacy(page) {
+  const writes = [];
+  let navigations = 0;
+  let from = { writes: 0, notices: 0, navigations: 0 };
+  page.on('request', (request) => {
+    if (isLegacyWrite(request)) writes.push({ path: new URL(request.url()).pathname, form: formOf(request) });
+  });
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navigations += 1;
+  });
+  await page.addInitScript(() => {
+    // layer.msg and layer.alert both add one .layui-layer; read as added, because a message removes itself.
+    window.e647Notices = [];
+    const seen = new WeakSet();
+    new MutationObserver((mutations) => {
+      for (const node of mutations.flatMap((m) => [...m.addedNodes])) {
+        if (!(node instanceof Element) || !node.matches('.layui-layer-dialog') || seen.has(node)) continue;
+        seen.add(node);
+        window.e647Notices.push({
+          kind: node.matches('.layui-layer-msg') ? 'msg' : 'alert',
+          text: node.querySelector('.layui-layer-content').textContent.trim(),
+        });
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  const notices = () => page.evaluate(() => window.e647Notices);
+  return {
+    async take() {
+      from = { writes: writes.length, notices: (await notices()).length, navigations };
+    },
+    /** What happened since take(). After a reload the notice list starts again, and navigations tells it. */
+    async read() {
+      const all = await notices();
+      return {
+        writes: writes.slice(from.writes),
+        notices: navigations === from.navigations ? all.slice(from.notices) : all,
+        navigations: navigations - from.navigations,
+      };
+    },
+    all: () => writes.slice(),
+  };
+}
+
+/** A Layui switch as the user sees it, next to the value that the script reads. */
+const SWITCH = { on: { checked: true, on: true, text: 'ON' }, off: { checked: false, on: false, text: 'OFF' } };
+const switchView = (input) => input.evaluate((el) => {
+  const view = el.nextElementSibling;
+  if (!view || !view.matches('.layui-form-switch')) return { checked: el.checked, on: null, text: null };
+  return { checked: el.checked, on: view.classList.contains('layui-form-onswitch'), text: view.textContent.trim() };
+});
+const flip = (input) => input.locator('xpath=following-sibling::*[1][contains(@class,"layui-form-switch")]').click();
+
+/** One turn of the page after all its replies were handled: nothing that the replies started is left out. */
+async function legacySettled(page) {
+  await page.waitForFunction(() => window.$.active === 0);
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  }));
+}
+
+const INSTANCE_DATA = path.join(__dirname, 'test-data', 'e647');
+
+/**
+ * Stop an instance and throw its data directory away. stop() only sends SIGTERM, so wait until the process
+ * has ended: a server that is still running would write into the directory again.
+ */
+async function discard(instance) {
+  await instance.stop();
+  const { proc } = instance;
+  const ended = () => proc.exitCode !== null || proc.signalCode !== null;
+  const waitForEnd = async (ms) => {
+    const deadline = Date.now() + ms;
+    while (!ended() && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 100); });
+    return ended();
+  };
+  if (!await waitForEnd(10000)) {
+    proc.kill('SIGKILL');
+    if (!await waitForEnd(5000)) throw new Error(`instance process ${proc.pid} did not end`);
+  }
+  const dir = path.resolve(instance.dataDir);
+  if (path.dirname(dir) !== INSTANCE_DATA) throw new Error(`not an instance data directory: ${dir}`);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+test.describe('legacy module switch', () => {
+  // m2 depends on m1. The names are shorthand for the two module files.
+  const M1 = 'ngx_stream_module.so';
+  const M2 = 'ngx_stream_geoip2_module.so';
+  const PAGE = '/adminPage/basic?legacy=1';
+  const WRITE = '/adminPage/basic/setModuleEnable';
+  let legacy;
+  let real;
+  let ids;
+  let original;
+
+  const readModules = async () => {
+    const res = await legacy.get(legacy.root, '/adminPage/basic/pageData');
+    if (!res.body || !res.body.success) throw new Error('module read failed: ' + res.text);
+    return res.body.obj;
+  };
+  const moduleRow = (obj, name) => {
+    const rows = obj.moduleList.filter((m) => m.name === name);
+    if (rows.length !== 1) throw new Error(`expected one module ${name}, got ${rows.length}`);
+    return rows[0];
+  };
+  const enabledOf = async () => {
+    const obj = await readModules();
+    return { [M1]: Boolean(moduleRow(obj, M1).enable), [M2]: Boolean(moduleRow(obj, M2).enable) };
+  };
+  const setReal = async (wanted) => {
+    for (const name of [M1, M2]) {
+      const res = await legacy.post(legacy.root, WRITE, { id: ids[name], enable: wanted[name] ? 1 : 0 });
+      if (!res.body || !res.body.success) throw new Error('module write failed: ' + res.text);
+    }
+    expect(await enabledOf()).toEqual(wanted);
+  };
+
+  test.beforeAll(async () => {
+    legacy = await startInstance(18093);
+    const obj = await readModules();
+    // The real page has the two switches only on Linux with both files on disk.
+    real = obj.isLinux === true && [M1, M2].every((name) => obj.modulesOnDisk.includes(name));
+    ids = real
+      ? { [M1]: moduleRow(obj, M1).id, [M2]: moduleRow(obj, M2).id }
+      : { [M1]: 'e647-mock-m1', [M2]: 'e647-mock-m2' };
+    if (real) original = await enabledOf();
+    console.log(`legacy module switch: page=${real ? 'real page' : 'mocked whole-page HTML'} POST=mocked`
+      + ` isLinux=${obj.isLinux} filesOnDisk=${[M1, M2].filter((name) => obj.modulesOnDisk.includes(name)).length}`);
+  });
+
+  test.afterAll(async () => {
+    if (!legacy) return;
+    try {
+      if (original) await setReal(original);
+    } finally {
+      await discard(legacy);
+    }
+  });
+
+  /** The page as the server sent it, with only the two module rows in the module table. */
+  function withModuleRows(html, start) {
+    const row = (name) => `<tr><td><code>${name}</code></td><td></td><td><input type="checkbox" name="moduleEnable"`
+      + ` lay-filter="moduleEnable" value="${ids[name]}" data-name="${name}" lay-text="ON|OFF" lay-skin="switch"`
+      + ` ${start ? 'checked' : ''}></td></tr>`;
+    const body = `<tbody>${row(M1)}${row(M2)}</tbody>`;
+    const table = html.indexOf('id="moduleTable"');
+    if (table >= 0) {
+      const open = html.indexOf('<tbody>', table);
+      const close = html.indexOf('</tbody>', table);
+      if (open < 0 || close < open) throw new Error('module table has no tbody');
+      return html.slice(0, open) + body + html.slice(close + '</tbody>'.length);
+    }
+    // No Linux: add the whole table where the template puts it, after the parameter table.
+    const end = html.indexOf('</table>', html.indexOf('id="searchForm"'));
+    if (end < 0) throw new Error('basic page has no parameter table');
+    const { messages } = legacy;
+    const at = end + '</table>'.length;
+    return html.slice(0, at)
+      + '<fieldset class="layui-elem-field layui-field-title" style="margin-top: 30px;">'
+      + `<legend>${messages['moduleStr.title']}</legend></fieldset>`
+      + '<table class="layui-table layui-form" lay-size="sm" id="moduleTable" style="table-layout:fixed;"><thead><tr>'
+      + `<th style="width: 300px;">${messages['moduleStr.moduleName']}</th><th>${messages['moduleStr.description']}</th>`
+      + `<th style="width: 100px;">${messages['moduleStr.status']}</th></tr></thead>${body}</table>`
+      + html.slice(at);
+  }
+
+  /**
+   * Open the page with both switches at `start`. `steps` are the only writes allowed, in order: each one gets
+   * its own reply (ok, denied or abort), sent once `release(index)` is called for a held step. Any other write
+   * is aborted and makes the case fail: a mocked id must never reach the server.
+   */
+  async function withModulePage(browser, start, steps, fn) {
+    if (real) await setReal({ [M1]: start, [M2]: start });
+    const ctx = await legacy.browser(browser, legacy.limited);
+    const unexpected = [];
+    const pending = steps.map((step) => {
+      const gate = {};
+      gate.opened = new Promise((resolve) => { gate.open = resolve; });
+      if (!step.held) gate.open();
+      return { step, gate, used: false };
+    });
+    try {
+      const page = await ctx.newPage();
+      await page.route('**/*', async (route) => {
+        const request = route.request();
+        if (!isLegacyWrite(request)) return route.fallback();
+        const { pathname } = new URL(request.url());
+        const form = formOf(request);
+        const match = pending.find(({ step, used }) => !used && pathname === WRITE
+          && form.id === ids[step.name] && form.enable === String(step.enable));
+        if (!match) {
+          unexpected.push({ path: pathname, form });
+          return route.abort();
+        }
+        match.used = true;
+        await match.gate.opened;
+        if (match.step.reply === 'abort') return route.abort();
+        return route.fulfill({
+          json: match.step.reply === 'ok' ? { success: true }
+            : { success: false, status: '401', msg: legacy.messages['loginStr.notPermission'] },
+        });
+      });
+      if (!real) {
+        await page.route((url) => url.pathname + url.search === PAGE, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, body: withModuleRows(await response.text(), start) });
+        });
+      }
+      const record = await recordLegacy(page);
+      await page.goto(PAGE);
+      const input = (name) => page.locator(`input[name="moduleEnable"][data-name="${name}"]`);
+      for (const name of [M1, M2]) {
+        await expect(input(name), name).toHaveCount(1);
+        await expect(input(name), name).toHaveValue(ids[name]);
+        await expect.poll(() => switchView(input(name)), { message: name }).toEqual(start ? SWITCH.on : SWITCH.off);
+      }
+      await legacySettled(page);
+      const view = async () => ({
+        ...(await record.read()), m1: await switchView(input(M1)), m2: await switchView(input(M2)),
+      });
+      await record.take();
+      await fn({ page, record, view, click: (name) => flip(input(name)), release: (index) => pending[index].gate.open() });
+      expect(unexpected, 'writes without a mocked reply').toEqual([]);
+    } finally {
+      for (const { gate } of pending) gate.open();
+      await ctx.close();
+    }
+  }
+
+  const write = (name, enable) => ({ path: WRITE, form: { id: ids[name], enable: String(enable) } });
+  const text = (key, name = '') => legacy.messages[key].replace('{0}', name);
+  const denied = () => ({ kind: 'msg', text: text('loginStr.notPermission') });
+  const broken = () => ({ kind: 'alert', text: text('commonStr.errorInfo') });
+
+  // One line of the table in the spec: click, replies, final m1 and m2, the only notice.
+  const FAILURES = [
+    ['module enable rejected', M2, false, ['denied'], 'off', 'off', denied],
+    ['module disable rejected', M1, true, ['denied'], 'on', 'on', denied],
+    ['module second rejected on enable', M2, false, ['ok', 'denied'], 'off', 'on', denied],
+    ['module second rejected on disable', M1, true, ['ok', 'denied'], 'off', 'on', denied],
+    ['module first aborted on enable', M2, false, ['abort'], 'off', 'off', broken],
+    ['module second aborted on enable', M2, false, ['ok', 'abort'], 'off', 'on', broken],
+    ['module first aborted on disable', M1, true, ['abort'], 'on', 'on', broken],
+    ['module second aborted on disable', M1, true, ['ok', 'abort'], 'off', 'on', broken],
+  ];
+  for (const [title, clicked, start, replies, m1, m2, notice] of FAILURES) {
+    test(title, async ({ browser }) => {
+      const enable = start ? 0 : 1;
+      const order = [clicked, clicked === M1 ? M2 : M1].slice(0, replies.length);
+      const steps = order.map((name, i) => ({ name, enable, reply: replies[i] }));
+      await withModulePage(browser, start, steps, async ({ page, view, click }) => {
+        await click(clicked);
+        await legacySettled(page);
+        // The whole list of notices: exactly one, so neither "enabled automatically" nor the other failure text.
+        expect(await view()).toEqual({
+          writes: order.map((name) => write(name, enable)),
+          notices: [notice()],
+          navigations: 0,
+          m1: SWITCH[m1],
+          m2: SWITCH[m2],
+        });
+      });
+    });
+  }
+
+  for (const [title, clicked, follower, start, key] of [
+    ['module enable succeeds in order', M2, M1, false, 'moduleStr.depAutoEnabled'],
+    ['module disable succeeds in order', M1, M2, true, 'moduleStr.depAutoDisabled'],
+  ]) {
+    test(title, async ({ browser }) => {
+      const enable = start ? 0 : 1;
+      const steps = [clicked, follower].map((name) => ({ name, enable, reply: 'ok', held: true }));
+      await withModulePage(browser, start, steps, async ({ page, record, view, click, release }) => {
+        const field = follower === M1 ? 'm1' : 'm2';
+        const progress = async () => {
+          const { writes, notices, navigations, [field]: other } = await view();
+          return { writes, notices, navigations, other };
+        };
+        const untouched = { notices: [], navigations: 0, other: start ? SWITCH.on : SWITCH.off };
+        await click(clicked);
+        // The first reply is held. The click handler has run to its end, so a second request would be here.
+        await expect.poll(async () => (await record.read()).writes.length).toBeGreaterThan(0);
+        expect(await progress(), 'first reply held').toEqual({ ...untouched, writes: [write(clicked, enable)] });
+        release(0);
+        await expect.poll(async () => (await record.read()).writes.length).toBeGreaterThan(1);
+        expect(await progress(), 'second reply held')
+          .toEqual({ ...untouched, writes: [write(clicked, enable), write(follower, enable)] });
+        release(1);
+        await legacySettled(page);
+        const end = start ? SWITCH.off : SWITCH.on;
+        expect(await view()).toEqual({
+          writes: [write(clicked, enable), write(follower, enable)],
+          notices: [{ kind: 'msg', text: text(key, follower) }],
+          navigations: 0,
+          m1: end,
+          m2: end,
+        });
+      });
+    });
+  }
+
+  test('module endpoint rejects limited', async () => {
+    // The real endpoint with a real id: no page and nothing intercepted.
+    const module = moduleRow(await readModules(), M1);
+    const before = await snapshot(legacy);
+    const res = await legacy.post(legacy.limited, WRITE, { id: module.id, enable: module.enable ? 0 : 1 });
+    const after = await snapshot(legacy);
+    expect(verdict(res, before, after)).toEqual(DENIED(legacy.messages['loginStr.notPermission']));
+    expect(denial(res)).toEqual(DENIED_RESPONSE(legacy.messages['loginStr.notPermission']));
+    expect(after.modules.find((m) => m.id === module.id)).toEqual(before.modules.find((m) => m.id === module.id));
+    expect(before.modules.some((m) => m.id === module.id)).toBe(true);
+  });
+});
+
+// The old pages also POST to read: the upstream page loads the templates, and the template form asks which
+// levels its parameters allow. Both stay open to every account and store nothing.
+const LEGACY_READS = ['/adminPage/template/getTemplate', '/adminPage/template/allowedDefs'];
+
+test.describe('legacy denied messages', () => {
+  // Nothing is intercepted: the real pages send, the real server denies.
+  let legacy;
+  let rows;
+
+  test.beforeAll(async () => {
+    legacy = await startInstance(18094);
+    rows = await seed(legacy, 'legacy');
+  });
+
+  test.afterAll(async () => {
+    if (legacy) await discard(legacy);
+  });
+
+  async function withLegacyPage(browser, name, fn) {
+    const ctx = await legacy.browser(browser, legacy.limited);
+    try {
+      const page = await ctx.newPage();
+      const record = await recordLegacy(page);
+      const open = async () => {
+        await page.goto(`/adminPage/${name}?legacy=1`);
+        await legacySettled(page);
+      };
+      await open();
+      await fn({ page, record, open });
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  /** One operation by itself: one write with this form, the denial once, no navigation, the same data. */
+  async function expectDenied(page, record, path, form, operate) {
+    const before = await snapshot(legacy);
+    await record.take();
+    await operate();
+    await legacySettled(page);
+    const { writes, notices, navigations } = await record.read();
+    expect({ writes: writes.filter((w) => !LEGACY_READS.includes(w.path)), notices, navigations }, path).toEqual({
+      writes: [{ path, form }],
+      notices: [{ kind: 'msg', text: legacy.messages['loginStr.notPermission'] }],
+      navigations: 0,
+    });
+    expect(await snapshot(legacy), `${path}: data read back by root`).toEqual(before);
+  }
+
+  /** Open the old form with its button and wait until it is on screen. */
+  async function openForm(page, action) {
+    await page.locator(`button[onclick="${action}()"]`).click();
+    const form = page.locator('#windowDiv');
+    await expect(form).toBeVisible();
+    return form;
+  }
+  const submit = (form) => form.locator('button[onclick="addOver()"]').click();
+
+  async function expectDeleteDenied(page, record, name, row) {
+    await expectDenied(page, record, `/adminPage/${name}/del`, { id: row.id }, async () => {
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.locator(`button[onclick="del('${row.id}')"]`).click();
+    });
+  }
+
+  test('legacy upstream add shows denied', async ({ browser }) => {
+    await withLegacyPage(browser, 'upstream', async ({ page, record }) => {
+      const form = await openForm(page, 'addLegacy');
+      await form.locator('#name').fill('e647_legacy_new_upstream');
+      await form.locator('button[onclick="addItem()"]').click();
+      await form.locator('#itemList input[name="server"]').fill('127.0.0.1');
+      await form.locator('#itemList input[name="port"]').fill('9009');
+      await expectDenied(page, record, '/adminPage/upstream/addOver', expect.objectContaining({
+        upstreamJson: expect.stringContaining('"name":"e647_legacy_new_upstream"'),
+        upstreamServerJson: expect.stringContaining('"server":"127.0.0.1","port":"9009"'),
+      }), () => submit(form));
+    });
+  });
+
+  for (const [name, action, row] of [['stream', 'addLegacy', 'S1'], ['basic', 'add', 'B1']]) {
+    test(`legacy ${name} add and delete show denied`, async ({ browser }) => {
+      await withLegacyPage(browser, name, async ({ page, record, open }) => {
+        const added = { id: '', name: `e647_legacy_new_${name}`, value: 'e647-new' };
+        const form = await openForm(page, action);
+        await form.locator('#name').fill(added.name);
+        await form.locator('#value').fill(added.value);
+        await expectDenied(page, record, `/adminPage/${name}/addOver`, added, () => submit(form));
+        // A fresh page: the form stays open after a denial and covers the rows.
+        await open();
+        await expectDeleteDenied(page, record, name, rows[row]);
+      });
+    });
+  }
+
+  test('legacy template add and delete show denied', async ({ browser }) => {
+    await withLegacyPage(browser, 'template', async ({ page, record, open }) => {
+      const form = await openForm(page, 'add');
+      await form.locator('#name').fill('e647_legacy_new_template');
+      await form.locator('button[onclick="addParam()"]').click();
+      await form.locator('#paramList textarea[name="name"]').fill('e647_legacy_new_param');
+      await form.locator('#paramList textarea[name="value"]').fill('e647-new');
+      await expectDenied(page, record, '/adminPage/template/addOver', expect.objectContaining({
+        id: '',
+        name: 'e647_legacy_new_template',
+        paramJson: JSON.stringify([{ name: 'e647_legacy_new_param', value: 'e647-new' }]),
+      }), () => submit(form));
+      await open();
+      await expectDeleteDenied(page, record, 'template', rows.T2);
+    });
+  });
+});
+
+// The mail switch of the old upstream page. The page and the row are always real; `label` tells whether the
+// replies are. Each group has its own instance with monitoring turned on once, and one row.
+const MAIL_SWITCH = '/adminPage/upstream/setMonitor';
+
+async function startMailSwitch(label, port) {
+  const legacy = await startInstance(port);
+  try {
+    const must = (res, what) => {
+      if (!res.body || !res.body.success) throw new Error(`${label}: ${what} failed: ${res.text}`);
+      return res.body.obj;
+    };
+    // Only monitor is compared: with monitoring on, a task keeps changing monitorStatus.
+    const monitors = async () => must(
+      await legacy.get(legacy.root, '/adminPage/upstream/pageData', { curr: 1, limit: 1000, keywords: '' }), 'read',
+    ).records.map(({ id: rowId, monitor }) => ({ id: rowId, monitor }));
+    must(await legacy.post(legacy.root, '/adminPage/upstream/upstreamOver', { mail: 'a@b.c', upstreamMonitor: 'true' }),
+      'turn monitoring on');
+    must(await legacy.post(legacy.root, '/adminPage/upstream/addOver', {
+      upstreamJson: JSON.stringify({ id: '', name: 'e647_mail_switch', proxyType: 0, tactics: '', monitor: 0 }),
+      upstreamParamJson: '[]',
+      upstreamServerJson: JSON.stringify([{ server: '127.0.0.1', port: 9001, status: 'none', enable: 1 }]),
+    }), 'create row');
+    const created = await monitors();
+    if (created.length !== 1) throw new Error(`${label}: expected one upstream, got ${created.length}`);
+    const { id } = created[0];
+    console.log(`${label}: page=real page dataDir=${legacy.dataDir} upstreamId=${id}`);
+    const reset = async (monitor) => {
+      must(await legacy.post(legacy.root, MAIL_SWITCH, { id, monitor }), 'reset monitor');
+      expect(await monitors()).toEqual([{ id, monitor }]);
+    };
+    return { legacy, id, monitors, reset };
+  } catch (e) {
+    await discard(legacy);
+    throw e;
+  }
+}
+
+/**
+ * Click the switch once, starting at `start`, and compare everything the click did.
+ * `reply` mocks setMonitor (ok, denied or abort); without it nothing is intercepted.
+ */
+async function clickMailSwitch(browser, { legacy, id, monitors, reset }, start, reply, { notices, end }) {
+  await reset(start);
+  const target = start ? 0 : 1;
+  const write = { path: MAIL_SWITCH, form: { id, monitor: String(target) } };
+  const unexpected = [];
+  const ctx = await legacy.browser(browser, legacy.limited);
+  try {
+    const page = await ctx.newPage();
+    if (reply) {
+      let used = false;
+      await page.route('**/*', (route) => {
+        const request = route.request();
+        const sent = { path: new URL(request.url()).pathname, form: formOf(request) };
+        if (!isLegacyWrite(request) || LEGACY_READS.includes(sent.path)) return route.fallback();
+        if (used || JSON.stringify(sent) !== JSON.stringify(write)) {
+          unexpected.push(sent);
+          return route.abort();
+        }
+        used = true;
+        if (reply === 'abort') return route.abort();
+        return route.fulfill({
+          json: reply === 'ok' ? { success: true }
+            : { success: false, status: '401', msg: legacy.messages['loginStr.notPermission'] },
+        });
+      });
+    }
+    const record = await recordLegacy(page);
+    await page.goto('/adminPage/upstream?legacy=1');
+    const input = page.locator('input[lay-filter="monitor"]');
+    await expect(input).toHaveCount(1);
+    await expect(input).toHaveValue(id);
+    await expect.poll(() => switchView(input)).toEqual(start ? SWITCH.on : SWITCH.off);
+    await legacySettled(page);
+    await record.take();
+    await flip(input);
+    await legacySettled(page);
+    const done = await record.read();
+    // The request and the message first, so a failure below can only be the switch itself.
+    expect(done).toEqual({ writes: [write], notices, navigations: 0 });
+    expect(unexpected, 'writes without a mocked reply').toEqual([]);
+    expect(await monitors(), 'monitor read back by root').toEqual([{ id, monitor: start }]);
+    expect(await switchView(input), 'the switch').toEqual(end ? SWITCH.on : SWITCH.off);
+  } finally {
+    await ctx.close();
+  }
+}
+
+const MAIL_DIRECTIONS = [['enable', 0], ['disable', 1]];
+
+test.describe('legacy mail switch real', () => {
+  let mail;
+  test.beforeAll(async () => { mail = await startMailSwitch('legacy mail switch real', 18095); });
+  test.afterAll(async () => { if (mail) await discard(mail.legacy); });
+
+  for (const [direction, start] of MAIL_DIRECTIONS) {
+    test(`real mail switch rejected on ${direction}`, async ({ browser }) => {
+      await clickMailSwitch(browser, mail, start, null, {
+        notices: [{ kind: 'msg', text: mail.legacy.messages['loginStr.notPermission'] }], end: start,
+      });
+    });
+  }
+});
+
+test.describe('legacy mail switch mocked', () => {
+  let mail;
+  test.beforeAll(async () => { mail = await startMailSwitch('legacy mail switch mocked', 18096); });
+  test.afterAll(async () => { if (mail) await discard(mail.legacy); });
+
+  for (const [outcome, reply, kind, key] of [
+    ['success', 'ok'],
+    ['rejected', 'denied', 'msg', 'loginStr.notPermission'],
+    ['aborted', 'abort', 'alert', 'commonStr.errorInfo'],
+  ]) {
+    for (const [direction, start] of MAIL_DIRECTIONS) {
+      test(`mail switch ${outcome} on ${direction}`, async ({ browser }) => {
+        await clickMailSwitch(browser, mail, start, reply, {
+          notices: key ? [{ kind, text: mail.legacy.messages[key] }] : [],
+          end: reply === 'ok' ? 1 - start : start,
+        });
+      });
+    }
+  }
 });
