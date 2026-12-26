@@ -115,7 +115,7 @@
 
 #### Scenario: 主檔的多層連結鏈經過 `conf.d`
 
-- **WHEN** 主檔 `nginx.conf` 是指向 `conf.d/m.conf` 的符號連結；`conf.d/m.conf` 指向 `real-dir/main.conf`，`conf.d/real-dir` 指向 `../real`，實體檔是 `conf.d` 外的 `real/main.conf`；`conf.d` 另有不在清單的 `alias.conf`（指向 `m.conf`）；有寫入權限的操作者送出替換，新主檔引用 `a.conf`、`b.conf`，清單依序是 `a.conf`（內容改過）、`b.conf`。
+- **WHEN** 主檔 `nginx.conf` 是指向 `conf.d/m.conf` 的符號連結；`conf.d/m.conf` 指向 `real-dir/main.conf`，`conf.d/real-dir` 指向 `../real`，實體檔是 `conf.d` 外的 `real/main.conf`；`conf.d` 原有 `a.conf`、`c.conf`，另有不在清單的 `alias.conf`（指向 `m.conf`）；有寫入權限的操作者送出替換，新主檔引用 `a.conf`、`b.conf`，清單依序是 `a.conf`（內容改過）、`b.conf`。
 - **THEN** 替換成功；`conf.d` 只有 `a.conf`、`b.conf`、`m.conf`、`real-dir`；`m.conf`、`real-dir` 仍是指向原目標的符號連結，`real/main.conf` 的內容是新主檔，`alias.conf` 與原有的 `c.conf` 已刪除；主檔可讀且內容是新主檔。
 
 ### Requirement: 替換與重載互相等待
