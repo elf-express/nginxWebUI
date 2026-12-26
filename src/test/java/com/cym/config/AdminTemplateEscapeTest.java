@@ -33,7 +33,7 @@ class AdminTemplateEscapeTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "common", "script", "header", "menu", "select_lang", "shell", "spa_mount", "login/index",
-			"monitor/index" })
+			"monitor/index", "login/spa", "login/noServerSpa" })
 	void nineLegacyTemplatesEscapeCtx(String name) {
 		Map<String, Object> model = model();
 		model.put("spaEntry", "basic");

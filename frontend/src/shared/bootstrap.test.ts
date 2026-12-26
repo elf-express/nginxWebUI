@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { bootstrap, legacyUrl } from './bootstrap'
+import { loadMessages } from './i18n'
 
 vi.mock('./i18n', () => ({ loadMessages: vi.fn().mockResolvedValue('zh') }))
 
@@ -55,4 +56,27 @@ it('掛載成功後的錯誤只記錄，不轉址', async () => {
 
   expect(replace).not.toHaveBeenCalled()
   expect(console.error).toHaveBeenCalled()
+})
+
+it('custom loader replaces dictionary request', async () => {
+  const replace = vi.fn()
+  const load = vi.fn().mockResolvedValue(undefined)
+  vi.mocked(loadMessages).mockClear()
+
+  await bootstrap(defineComponent(() => () => h('p', { id: 'page' }, 'ready')), '#app', replace, load)
+
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(loadMessages).not.toHaveBeenCalled()
+  expect(document.querySelector('#page')?.textContent).toBe('ready')
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('custom loader failure falls back to legacy', async () => {
+  window.history.replaceState(null, '', '/adminPage/login?x=1')
+  const replace = vi.fn()
+
+  await bootstrap(defineComponent(() => () => h('p', { id: 'page' })), '#app', replace, () => Promise.reject(new Error('down')))
+
+  expect(replace).toHaveBeenCalledExactlyOnceWith('/adminPage/login?x=1&legacy=1')
+  expect(document.querySelector('#page')).toBeNull()
 })

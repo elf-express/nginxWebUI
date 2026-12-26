@@ -24,10 +24,38 @@ function noEntryImports(): Plugin {
   }
 }
 
+/**
+ * 每頁只 <link> 自己的 <入口>.css，共用 chunk 的 CSS 另存成檔後沒有人載入。
+ * 語言對話框由外框與登入頁共用，把它的樣式併回用到它的入口 CSS。
+ */
+function languageDialogCss(): Plugin {
+  const file = 'LanguageDialog.css'
+  return {
+    name: 'language-dialog-css',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const shared = bundle[file]
+      if (shared?.type !== 'asset') return
+      const uses = (name: string, seen = new Set<string>()): boolean => {
+        const chunk = bundle[name]
+        if (chunk?.type !== 'chunk' || seen.has(name)) return false
+        seen.add(name)
+        return !!chunk.viteMetadata?.importedCss.has(file) || chunk.imports.some((next) => uses(next, seen))
+      }
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.isEntry || !uses(chunk.fileName)) continue
+        const own = bundle[`${chunk.name}.css`]
+        if (own?.type !== 'asset') this.error(`${chunk.name} uses ${file} but has no css of its own`)
+        own.source = `${shared.source}${own.source}`
+      }
+    },
+  }
+}
+
 // 產物直接寫進 Maven 的 target/classes，jar 以 /js/spa/* 提供。
 // 入口與 CSS 檔名固定（Freemarker 以 ?v=版本 做快取失效），共用 chunk 與其他資產帶 hash。
 export default defineConfig({
-  plugins: [vue(), noEntryImports()],
+  plugins: [vue(), noEntryImports(), languageDialogCss()],
   base: './',
   build: {
     outDir: fileURLToPath(new URL('../target/classes/static/js/spa', import.meta.url)),
@@ -53,6 +81,8 @@ export default defineConfig({
         stream: fileURLToPath(new URL('./src/pages/stream/main.ts', import.meta.url)),
         http: fileURLToPath(new URL('./src/pages/http/main.ts', import.meta.url)),
         protectionCert: fileURLToPath(new URL('./src/pages/protectionCert/main.ts', import.meta.url)),
+        login: fileURLToPath(new URL('./src/pages/login/main.ts', import.meta.url)),
+        noServer: fileURLToPath(new URL('./src/pages/noServer/main.ts', import.meta.url)),
         adminShell: fileURLToPath(new URL('./src/shell/main.ts', import.meta.url)),
       },
       output: {
