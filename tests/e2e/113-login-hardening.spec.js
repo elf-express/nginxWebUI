@@ -193,3 +193,27 @@ test('admin name rule', async () => {
   expect(await adminIdByName(root, 'e769-bob')).toBeTruthy();
   expect(await adminIdByName(root, '  e769-bob  ')).toBeNull();
 });
+
+test('lockout after five failures', async () => {
+  const { messages } = (await (await root.get('/adminPage/i18n')).json()).obj;
+  const account = { name: `e768-lock-${Date.now()}`, pass: fixturePass('e768-lock') };
+  accounts.push(account.name);
+  await createLimitedAdmin(root, account);
+  const api = await anonymous();
+  const getAuth = async (pass, code = TEST_CAPTCHA) => {
+    await api.get(`${LOGIN}/getCode`);
+    return (await api.post(`${LOGIN}/getAuth`, { form: { name: b64(account.name), pass: b64(pass), code: b64(code) } })).json();
+  };
+
+  for (let i = 0; i < 5; i++) {
+    expect(await getAuth('wrong')).toMatchObject({ success: false, msg: messages['loginStr.backError2'] });
+  }
+  expect(messages['loginStr.locked']).toContain('{0}');
+  const locked = messages['loginStr.locked'].replace('{0}', '15');
+  expect(await getAuth(account.pass)).toMatchObject({ success: false, msg: locked });
+  expect(await getAuth(account.pass, '9999')).toMatchObject({ success: false, msg: messages['loginStr.backError1'] });
+
+  const other = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(other).toBeTruthy();
+  await other.dispose();
+});

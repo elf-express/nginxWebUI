@@ -3,11 +3,13 @@ package com.cym.controller.adminPage;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -22,9 +24,11 @@ import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.LoginAttemptLimiter;
 import com.cym.service.RemoteCodeStore;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.TotpReplayGuard;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.BaseController;
 import com.cym.utils.EncodePassUtils;
@@ -55,6 +59,16 @@ public class LoginController extends BaseController {
 
 	/** 目前時間（毫秒）；測試會換掉 */
 	private LongSupplier clock = System::currentTimeMillis;
+
+	final LoginAttemptLimiter attempts = new LoginAttemptLimiter(() -> clock.getAsLong());
+	final TotpReplayGuard totpGuard = new TotpReplayGuard();
+
+	/** 分段鎖，數量固定才不會被大量不同名稱撐大 */
+	private final Object[] loginLocks = Stream.generate(Object::new).limit(64).toArray();
+
+	/** 帳密檢查的結果：通過時 error 為 null，沒過時 admin 為 null */
+	private record LoginCheck(Admin admin, String error) {
+	}
 
 	@Inject
 	AdminService adminService;
@@ -188,6 +202,43 @@ public class LoginController extends BaseController {
 				&& now - admin.getAutoKeyTime() <= AUTO_KEY_MAX_AGE;
 	}
 
+	/**
+	 * 驗證碼通過後的檢查：鎖定、密碼、兩步驗證碼，失敗計數。getAuth 只問要不要兩步驗證，checkTotp 為 false 時不驗也不歸零。
+	 * 同一名稱要排隊：密碼比對很慢，並行請求若都先看到「未鎖」，一次就能試超過上限的密碼。
+	 */
+	private LoginCheck checkLogin(String name, String pass, String authCode, boolean checkTotp) {
+		int hash = name == null ? 0 : name.strip().toLowerCase(Locale.ROOT).hashCode();
+		synchronized (loginLocks[Math.floorMod(hash, loginLocks.length)]) {
+			long minutes = attempts.lockedMinutesLeft(name);
+			if (minutes > 0) {
+				return new LoginCheck(null, m.get("loginStr.locked").replace("{0}", String.valueOf(minutes)));
+			}
+
+			String accountId = adminService.findIdByName(name);
+			// 帳號鎖定時也先比對密碼，回應時間才和密碼錯相近
+			Admin admin = adminService.login(name, pass);
+			if (admin == null || attempts.accountLocked(accountId)) {
+				attempts.recordFailure(accountId, name, Context.current().realIp());
+				return new LoginCheck(null, m.get("loginStr.backError2")); // 用户名密码错误
+			}
+
+			if (checkTotp) {
+				if (Boolean.TRUE.equals(admin.getAuth()) && !acceptTotp(admin, authCode)) {
+					attempts.recordFailure(accountId, name, Context.current().realIp());
+					return new LoginCheck(null, m.get("loginStr.backError6")); // 身份码不正确
+				}
+				attempts.reset(accountId, name);
+			}
+			return new LoginCheck(admin, null);
+		}
+	}
+
+	/** 兩步驗證碼正確，而且這個帳號沒用過同一或更晚時間窗的碼 */
+	private boolean acceptTotp(Admin admin, String authCode) {
+		Long window = authUtils.matchedWindow(admin.getKey(), authCode, clock.getAsLong());
+		return window != null && totpGuard.accept(admin.getId(), window);
+	}
+
 	@Mapping("login")
 	public JsonResult submitLogin(String name, String pass, String code, String authCode, String remember) {
 		if (testLenth(name) || testLenth(pass) || testLenth(code) || testLenth(authCode)) {
@@ -216,16 +267,12 @@ public class LoginController extends BaseController {
 		}
 		Context.current().sessionRemove("captcha"); // 销毁验证码
 
-		// 用户名密码
-		Admin admin = adminService.login(name, pass);
-		if (admin == null) {
-			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
+		// 锁定、用户名密码、两步验证
+		LoginCheck check = checkLogin(name, pass, authCode, true);
+		if (check.error() != null) {
+			return renderError(check.error());
 		}
-
-		// 两步验证
-		if (Boolean.TRUE.equals(admin.getAuth()) && !authUtils.testKey(admin.getKey(), authCode)) {
-			return renderError(m.get("loginStr.backError6")); // 身份码不正确
-		}
+		Admin admin = check.admin();
 
 		// 登录成功；只回傳前端需要的自動登入 key，不回傳密碼雜湊、TOTP 密鑰與 API token
 		Map<String, Object> map = new HashMap<>();
@@ -303,15 +350,15 @@ public class LoginController extends BaseController {
 			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
 
-		Admin admin = adminService.login(name, pass);
-		if (admin == null) {
+		LoginCheck check = checkLogin(name, pass, null, false);
+		if (check.error() != null) {
 			destroyCaptcha(isRemote, scoped ? codeId : null);
-			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
+			return renderError(check.error());
 		}
 
 		// 验证码保留给接着的 login／getCredit 使用；只回传是否开启两步验证
 		Map<String, Object> map = new HashMap<>();
-		map.put("auth", Boolean.TRUE.equals(admin.getAuth()));
+		map.put("auth", Boolean.TRUE.equals(check.admin().getAuth()));
 		return renderSuccess(map);
 	}
 
@@ -359,28 +406,17 @@ public class LoginController extends BaseController {
 			return renderError(m.get("loginStr.backError1")); // 验证码不正确
 		}
 
-		// 用户名密码
-		Admin admin = adminService.login(name, pass);
-		if (admin == null) {
-			if (!scoped) {
-				settingService.remove("remoteCode");
-			}
-			return renderError(m.get("loginStr.backError2")); // 用户名密码错误
-		}
-
-		if (Boolean.TRUE.equals(admin.getAuth()) && !authUtils.testKey(admin.getKey(), auth)) {
-			if (!scoped) {
-				settingService.remove("remoteCode");
-			}
-			return renderError(m.get("loginStr.backError6")); // 身份码不正确
-		}
-
+		// 锁定、用户名密码、两步验证
+		LoginCheck check = checkLogin(name, pass, auth, true);
 		if (!scoped) {
 			settingService.remove("remoteCode");
 		}
+		if (check.error() != null) {
+			return renderError(check.error());
+		}
 
 		Map<String, String> map = new HashMap<String, String>();
-		map.put("creditKey", creditService.make(admin.getId()));
+		map.put("creditKey", creditService.make(check.admin().getId()));
 		map.put("system", SystemTool.getSystem());
 		return renderSuccess(map);
 
