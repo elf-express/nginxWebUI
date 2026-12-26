@@ -29,6 +29,8 @@ $(function() {
 	loadConf();
 
 	form.on('switch(decompose)', function(data) {
+		var elem = data.elem;
+		var enabling = elem.checked;
 		if (isEditMode) {
 			layer.msg(confStr.exitEditConfirm);
 			data.elem.checked = !data.elem.checked;
@@ -40,13 +42,17 @@ $(function() {
 			type: 'POST',
 			url: ctx + '/adminPage/conf/decompose',
 			data: {
-				decompose: data.elem.checked
+				decompose: enabling
 			},
 			dataType: 'json',
 			success: function(data) {
 				if (data.success) {
 					loadConf();
 					loadOrg();
+				} else if (notPermitted(data)) {
+					layer.alert(data.msg);
+					elem.checked = !enabling;
+					form.render();
 				} else {
 					layer.msg(data.msg);
 				}
@@ -59,6 +65,11 @@ $(function() {
 
 	nginxStatus();
 })
+
+// 後端的無權限回應：顯示 msg 後就停止，不退回別的端點、不接著做下一步（E-636）
+function notPermitted(data) {
+	return data.success === false && data.status === '401';
+}
 
 function nginxStatus() {
 
@@ -240,6 +251,11 @@ function check() {
 		},
 		dataType: 'json',
 		success: function(data) {
+			if (notPermitted(data)) {
+				closeLoad();
+				layer.alert(data.msg);
+				return;
+			}
 			if (!data.success || !data.obj || typeof data.obj.passed !== 'boolean') {
 				// 舊版遠端節點沒有 checkDetail：退回舊的 check
 				checkLegacy(json);
@@ -290,6 +306,8 @@ function checkLegacy(json) {
 					area: ['810px', '500px'],
 					content: parseNginxErrors(data.obj)
 				});
+			} else if (notPermitted(data)) {
+				layer.alert(data.msg);
 			}
 		},
 		error: function() {
@@ -335,6 +353,8 @@ function reload() {
 					area: ['810px', '500px'],
 					content: parseNginxErrors(data.obj)
 				});
+			} else if (notPermitted(data)) {
+				layer.alert(data.msg);
 			}
 		},
 		error: function() {
@@ -545,6 +565,10 @@ function runCmdOver() {
 		dataType: 'json',
 		success: function(data) {
 			closeLoad();
+			if (notPermitted(data)) {
+				layer.alert(data.msg);
+				return;
+			}
 			if (data.success) {
 				layer.open({
 					type: 0,

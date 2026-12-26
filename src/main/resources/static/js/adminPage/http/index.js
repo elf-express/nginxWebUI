@@ -1,16 +1,22 @@
 $(function() {
 	form.on('switch(enable)', function(data) {
+		var elem = data.elem;
+		var enabling = elem.checked;
 
 		$.ajax({
 			type: 'POST',
 			url: ctx + '/adminPage/http/setEnable',
 			data: {
-				enable: data.elem.checked ? 1 : 0,
-				id: data.elem.value
+				enable: enabling ? 1 : 0,
+				id: elem.value
 			},
 			dataType: 'json',
 			success: function(data) {
-
+				if (notPermitted(data)) {
+					layer.alert(data.msg);
+					elem.checked = !enabling;
+					form.render();
+				}
 			},
 			error: function() {
 				layer.alert(commonStr.errorInfo);
@@ -31,6 +37,11 @@ $(function() {
 	layui.element.init();
 
 })
+
+// 後端的無權限回應：顯示 msg 後就停止（E-636）
+function notPermitted(data) {
+	return data.success === false && data.status === '401';
+}
 
 
 function search() {
@@ -119,6 +130,14 @@ function parseBatchInput() {
 	closeBatchInput();
 
 	var completed = 0;
+	var refused = false;
+	// 全部回來才重新整理；有任何一筆無權限就停在原頁，讓訊息看得到
+	function finishOne() {
+		completed++;
+		if (completed >= items.length && !refused) {
+			location.reload();
+		}
+	}
 	for (var j = 0; j < items.length; j++) {
 		$.ajax({
 			type: 'POST',
@@ -126,17 +145,13 @@ function parseBatchInput() {
 			data: {name: items[j].name, value: items[j].value},
 			dataType: 'json',
 			success: function(data) {
-				completed++;
-				if (completed >= items.length) {
-					location.reload();
+				if (notPermitted(data) && !refused) {
+					refused = true;
+					layer.msg(data.msg);
 				}
+				finishOne();
 			},
-			error: function() {
-				completed++;
-				if (completed >= items.length) {
-					location.reload();
-				}
-			}
+			error: finishOne
 		});
 	}
 }
