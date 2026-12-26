@@ -5,8 +5,8 @@ import PathFields from './PathFields.vue'
 
 const modelValue = { nginxPath: '/old', nginxExe: 'nginx', nginxDir: '' }
 const show = ['nginxExe', 'nginxDir', 'nginxPath'] as (keyof typeof modelValue)[]
-function fields(invalid: typeof show = []) {
-  return mount(PathFields, { props: { modelValue, invalid, show }, global: { stubs: { ServerFilePicker: true } } })
+function fields(invalid: typeof show = [], canWrite = true) {
+  return mount(PathFields, { props: { modelValue, invalid, show, canWrite }, global: { stubs: { ServerFilePicker: true } } })
 }
 it('labels with for and required marks', () => {
   const w = fields()
@@ -57,4 +57,12 @@ it('picker emits picked', async () => {
   const updated = { ...modelValue, nginxPath: '/new' }
   expect(w.emitted('picked')?.[0]).toEqual(['nginxPath', updated])
   expect(w.emitted('update:modelValue')?.[0]).toEqual([updated])
+})
+it('read only disables inputs and pick buttons', () => {
+  const w = fields([], false)
+  for (const key of show) {
+    expect(w.get<HTMLInputElement>('#conf-' + key).element.disabled, key).toBe(true)
+    expect(w.get<HTMLButtonElement>('[data-action=pick-' + key + ']').element.disabled, key).toBe(true)
+  }
+  expect(w.findAll('[data-action^="pick-"]')).toHaveLength(3)
 })

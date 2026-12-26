@@ -13,13 +13,19 @@ import { confirmAction } from '../../shared/confirm'
 vi.mock('../../shared/confirm')
 import BackupDialog from './BackupDialog.vue'
 import * as api from './api'
+import { fetchCanWrite } from '../../shared/role'
+import NginxStatusMark from './NginxStatusMark.vue'
+import PathFields from './PathFields.vue'
+import TargetPanel from './TargetPanel.vue'
 
 vi.mock('./api')
+vi.mock('../../shared/role')
 enableAutoUnmount(afterEach)
 const paths = { nginxPath: '/tmp/nginx.conf', nginxExe: 'nginx', nginxDir: '/etc/nginx' }
 const data = { ...paths, decompose: true, tmp: '/temp/nginx.conf' }
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(fetchCanWrite).mockResolvedValue(true)
   vi.mocked(api.loadConf).mockResolvedValue({ status: '', success: true, obj: { conf: 'generated', fileList: [{ name: 'left', conf: 'original' }] } })
   vi.mocked(confirmAction).mockImplementation((_key, ok) => { void ok() })
   vi.mocked(api.fetchPageData).mockResolvedValue(data)
@@ -614,4 +620,73 @@ it.each([true, false])('defers persisted AI changes while busy, original exists 
   expect(w.getComponent(GeneratedPanel).props('main')).toBe(exists ? 'updated' : 'from database')
   expect(api.loadConf).toHaveBeenCalledTimes(exists ? 1 : 2)
   expect(api.checkDetail).toHaveBeenCalledTimes(2)
+})
+
+const allActions = ['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'start', 'stop', 'bak-open']
+const readActions = ['compare', 'test-conn', 'bak-open']
+function toolbar(w: Page) {
+  return w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action'))
+}
+/** 三個路徑輸入、三顆選擇路徑按鈕與拆分開關的停用狀態 */
+function lockedControls(w: Page) {
+  const inputs = w.findAll<HTMLInputElement>('.path-input input')
+  const picks = w.findAll<HTMLButtonElement>('[data-action^="pick-"]')
+  expect([inputs.length, picks.length]).toEqual([3, 3])
+  return [...inputs, ...picks, w.get<HTMLButtonElement>('[role=switch]')].map(el => el.element.disabled)
+}
+function writeProps(w: Page) {
+  const fields = w.findAllComponents(PathFields)
+  expect(fields).toHaveLength(2)
+  return [...fields.map(c => c.props('canWrite')), w.getComponent(BackupDialog).props('canWrite')]
+}
+function expectContentShown(w: Page) {
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
+  expect(w.getComponent(TargetPanel).props('ext')?.conf).toBe('first')
+  expect(w.findComponent(NginxStatusMark).exists()).toBe(true)
+  expect(w.text()).not.toContain('spaStr.loadFailed')
+}
+function expectReadOnly(w: Page) {
+  expect(toolbar(w)).toEqual(readActions)
+  expect(lockedControls(w)).toEqual(Array(7).fill(true))
+  expect(writeProps(w)).toEqual([false, false, false])
+  expectContentShown(w)
+}
+function expectWritable(w: Page) {
+  expect(toolbar(w)).toEqual(allActions)
+  expect(lockedControls(w)).toEqual(Array(7).fill(false))
+  expect(writeProps(w)).toEqual([true, true, true])
+  expect(w.find('.conf-readonly').exists()).toBe(false)
+}
+it('super admin sees every control', async () => {
+  expectWritable(await show())
+})
+it('limited is read only', async () => {
+  vi.mocked(fetchCanWrite).mockResolvedValue(false)
+  const w = await show()
+  expect(w.get('.conf-readonly').text()).toBe('spaStr.readOnlyConf')
+  expectReadOnly(w)
+})
+it('role failure is read only', async () => {
+  vi.mocked(fetchCanWrite).mockRejectedValue(new Error())
+  const w = await show()
+  expect(w.get('.conf-readonly').text()).toBe('spaStr.readOnlyConf')
+  expectReadOnly(w)
+})
+it('no write control while role is pending', async () => {
+  let settle!: (canWrite: boolean) => void
+  vi.mocked(fetchCanWrite).mockReturnValue(new Promise(resolve => { settle = resolve }))
+  const w = await show()
+  expectReadOnly(w)
+  expect(w.find('.conf-readonly').exists()).toBe(false)
+  settle(true)
+  await flushPromises()
+  expectWritable(w)
+})
+it.each([false, true])('apply event is ignored when read only', async writtenBack => {
+  vi.mocked(fetchCanWrite).mockResolvedValue(false)
+  const w = await show()
+  expect(apply({ writtenBack })).toBe(false)
+  await flushPromises()
+  expect(api.checkDetail).not.toHaveBeenCalled()
+  expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
 })

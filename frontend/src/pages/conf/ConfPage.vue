@@ -8,6 +8,7 @@ import { isMissingEndpoint } from '../../shared/missingEndpoint'
 import { notifyError } from '../../shared/notify'
 import DiffModal from '../../shared/components/DiffModal.vue'
 import { confirmAction } from '../../shared/confirm'
+import { useCanWrite } from '../../shared/useCanWrite'
 import GeneratedPanel from './GeneratedPanel.vue'
 import { buildConfJson } from './confJson'
 import ResultDialog from './ResultDialog.vue'
@@ -29,6 +30,7 @@ import { fetchPageData, loadConf, loadOrg, saveCmd, setDecompose } from './api'
 import { createPathSaver, invalidFields } from './pathSaver'
 import type { ConfExt, ConfFile, ConfPageData, ConfPaths } from './types'
 
+const { canWrite, roleSettled, loadRole } = useCanWrite()
 const data = ref<ConfPageData>()
 const paths = ref<ConfPaths>({ nginxExe: '', nginxDir: '', nginxPath: '' })
 const target = ref<ConfExt | null>(null)
@@ -235,6 +237,8 @@ function runConnectivity() {
 }
 
 async function load() {
+  // 不等角色：內容先顯示，回應為超管後寫入控制項才出現
+  void loadRole()
   loadError.value = false
   try {
     const result = await fetchPageData()
@@ -322,6 +326,7 @@ function onApply(event: Event) {
   const detail = (event as CustomEvent<ApplyDetail>).detail
   if (!detail || typeof detail !== 'object') return
   detail.handled = false
+  if (!canWrite.value) return
   if (typeof detail.original !== 'string' || typeof detail.replacement !== 'string') return
   if (busy.value || !documentReady.value) {
     if (detail.writtenBack) {
@@ -359,33 +364,38 @@ onBeforeUnmount(() => {
     <template #toolbar>
       <template v-if="data">
         <Button data-action="compare" @click="compare">{{ t('confStr.compare') }}</Button>
-        <Button data-action="verify" :disabled="busy || !documentReady" @click="runCheck">{{ t('confStr.verifyFile') }}</Button>
-        <Button data-action="replace" :disabled="busy || !documentReady" @click="runReplace">{{ t('confStr.replaceFile') }}</Button>
-        <Button data-action="reload" :disabled="busy || switching" @click="runReload">{{ t('confStr.reload') }}</Button>
+        <template v-if="canWrite">
+          <Button data-action="verify" :disabled="busy || !documentReady" @click="runCheck">{{ t('confStr.verifyFile') }}</Button>
+          <Button data-action="replace" :disabled="busy || !documentReady" @click="runReplace">{{ t('confStr.replaceFile') }}</Button>
+          <Button data-action="reload" :disabled="busy || switching" @click="runReload">{{ t('confStr.reload') }}</Button>
+        </template>
         <Button data-action="test-conn" :disabled="busy || switching" @click="runConnectivity">{{ t('confStr.testConn') }}</Button>
-        <Button v-if="!editMode" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
-        <Button v-else data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
-        <Button data-action="start" :disabled="busy || switching" @click="openCommand('cmdStart')">{{ t('confStr.start') }}</Button>
-        <Button data-action="stop" :disabled="busy || switching" @click="openCommand('cmdStop')">{{ t('confStr.stop') }}</Button>
+        <template v-if="canWrite">
+          <Button v-if="!editMode" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
+          <Button v-else data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
+          <Button data-action="start" :disabled="busy || switching" @click="openCommand('cmdStart')">{{ t('confStr.start') }}</Button>
+          <Button data-action="stop" :disabled="busy || switching" @click="openCommand('cmdStop')">{{ t('confStr.stop') }}</Button>
+        </template>
       </template>
       <Button v-if="data" data-action="bak-open" @click="openBackups">{{ t('bakStr.bakFile') }}</Button>
       <NginxStatusMark v-if="data" :raw="statusRaw" />
     </template>
     <template v-if="data">
+      <Alert v-if="roleSettled && !canWrite" type="info" show-icon class="conf-readonly" :message="t('spaStr.readOnlyConf')" />
       <RunCmdModal v-if="command" open v-bind="command" @close="command = undefined" @submit="submitCommand" />
       <label>{{ t('confStr.decompose') }}
-        <Switch :checked="decompose" :loading="switching" :disabled="busy" :aria-label="t('confStr.decompose')" :checked-children="t('commonStr.open')"
+        <Switch :checked="decompose" :loading="switching" :disabled="busy || !canWrite" :aria-label="t('confStr.decompose')" :checked-children="t('commonStr.open')"
           :un-checked-children="t('commonStr.close')" @change="toggleDecompose" />
       </label>
       <Alert v-if="editMode" class="edit-mode-banner" type="warning" :message="t('confStr.editModeActive')" />
-      <PathFields v-model="paths" :show="['nginxExe', 'nginxDir']" :invalid="invalid" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
+      <PathFields v-model="paths" :show="['nginxExe', 'nginxDir']" :invalid="invalid" :can-write="canWrite" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
       <div class="conf-columns">
         <div>
           <GeneratedPanel v-if="generatedReady && !switching" v-model:main="doc.main" v-model:subs="doc.subs"
             :tmp="data.tmp" :decompose="decompose" :edit-mode="editMode" />
         </div>
         <div class="target-column">
-          <PathFields v-model="paths" :show="['nginxPath']" :invalid="invalid" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
+          <PathFields v-model="paths" :show="['nginxPath']" :invalid="invalid" :can-write="canWrite" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
           <TargetPanel :ext="target" :decompose="decompose" />
         </div>
       </div>
@@ -393,12 +403,13 @@ onBeforeUnmount(() => {
         :new-text-name="t('confStr.build')" side-by-side @close="diffOpen = false" />
       <ResultDialog v-if="result" open :title="result.title" :raw="result.raw" :show-ai-fix="!!currentFix" @close="result = undefined" @ai-fix="requestFix" />
       <ConnectivityModal v-if="connections" open :results="connections" @close="connections = undefined" />
-      <BackupDialog :open="open" :before-action="saver.flush" :can-restore="canRestore" @close="open = false" @restored="reloadTarget" />
+      <BackupDialog :open="open" :can-write="canWrite" :before-action="saver.flush" :can-restore="canRestore" @close="open = false" @restored="reloadTarget" />
     </template>
   </PageFrame>
 </template>
 
 <style scoped>
+.conf-readonly { margin-bottom: 12px; }
 .conf-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 767px) {
   .conf-columns { grid-template-columns: minmax(0, 1fr); }

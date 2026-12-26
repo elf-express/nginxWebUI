@@ -2,18 +2,22 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
+import { fetchCanWrite } from '../../shared/role'
 import * as api from './api'
 import type { HttpPageData } from './types'
 import HttpPage from './HttpPage.vue'
+import MapSection from './MapSection.vue'
 import ParamPanelModal from './ParamPanelModal.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import { Collapse } from 'ant-design-vue'
 
 vi.mock('./api')
+vi.mock('../../shared/role')
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(fetchCanWrite).mockResolvedValue(true)
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
@@ -46,8 +50,8 @@ function data(): HttpPageData {
   }
 }
 
-async function show() {
-  vi.mocked(api.fetchPageData).mockResolvedValue(data())
+async function show(page = data()) {
+  vi.mocked(api.fetchPageData).mockResolvedValue(page)
   const w = mount(HttpPage, {
     global: {
       stubs: {
@@ -187,4 +191,70 @@ it.each(['param', 'map'])('keeps %s switch pending until the next snapshot arriv
   expect(panel.element.disabled).toBe(false)
   await panel.trigger('click')
   expect(w.getComponent(ParamPanelModal).props('data')).toEqual(next)
+})
+
+type Page = Awaited<ReturnType<typeof show>>
+function withMap() {
+  const page = data()
+  page.maps.push({ id: 'm', header: 'map a b', body: 'c d;', enable: true, legacy: false })
+  return page
+}
+function toolbar(w: Page) {
+  return w.findAll('.spa-toolbar [data-action]').map((el) => el.attributes('data-action'))
+}
+/** 四個參數列各自的編輯、刪除、排序數量，以及全部開關（含一列 map）的停用狀態 */
+function rowControls(w: Page) {
+  return {
+    edit: w.findAll('[data-action=edit]').length,
+    del: w.findAll('[data-action=del]').length,
+    order: w.findAllComponents(OrderButtons).length,
+    switches: w.findAll<HTMLButtonElement>('[role=switch]').map((el) => el.element.disabled),
+  }
+}
+function writeProps(w: Page) {
+  return [w.getComponent(MapSection).props('canWrite'), w.getComponent(ParamPanelModal).props('canWrite')]
+}
+function expectReadOnly(w: Page) {
+  expect(toolbar(w)).toEqual(['panel', 'preview'])
+  expect(rowControls(w)).toEqual({ edit: 0, del: 0, order: 0, switches: Array(5).fill(true) })
+  expect(writeProps(w)).toEqual([false, false])
+  expect(w.findAll('.ant-collapse-header')).toHaveLength(2)
+  expect(w.findAll('tr[data-http-id]')).toHaveLength(4)
+  expect(w.get('tr[data-http-id=base1]').text()).toContain('<b>x</b>')
+  expect(w.text()).not.toContain('spaStr.loadFailed')
+}
+function expectWritable(w: Page) {
+  expect(toolbar(w)).toEqual(['add', 'guide', 'panel', 'preview'])
+  expect(rowControls(w)).toEqual({ edit: 4, del: 4, order: 4, switches: Array(5).fill(false) })
+  expect(writeProps(w)).toEqual([true, true])
+  expect(w.find('.conf-readonly').exists()).toBe(false)
+}
+it('super admin sees every control', async () => {
+  expectWritable(await show(withMap()))
+})
+it('limited is read only', async () => {
+  vi.mocked(fetchCanWrite).mockResolvedValue(false)
+  const w = await show(withMap())
+  expect(w.get('.conf-readonly').text()).toBe('spaStr.readOnlyConf')
+  expectReadOnly(w)
+})
+it('role failure is read only', async () => {
+  vi.mocked(fetchCanWrite).mockRejectedValue(new Error())
+  const w = await show(withMap())
+  expect(w.get('.conf-readonly').text()).toBe('spaStr.readOnlyConf')
+  expectReadOnly(w)
+})
+it('no write control while role is pending', async () => {
+  let settle!: (canWrite: boolean) => void
+  vi.mocked(fetchCanWrite).mockReturnValue(
+    new Promise((resolve) => {
+      settle = resolve
+    }),
+  )
+  const w = await show(withMap())
+  expectReadOnly(w)
+  expect(w.find('.conf-readonly').exists()).toBe(false)
+  settle(true)
+  await flushPromises()
+  expectWritable(w)
 })

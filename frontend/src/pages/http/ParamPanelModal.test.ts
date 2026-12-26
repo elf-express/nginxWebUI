@@ -42,13 +42,13 @@ function data(): HttpPageData {
   }
 }
 
-function show(page = data()) {
+function show(page = data(), canWrite = true) {
   vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
   vi.spyOn(Modal, 'error').mockImplementation(vi.fn())
   vi.spyOn(message, 'success').mockImplementation(vi.fn())
   vi.mocked(api.saveEnable).mockResolvedValue({ success: true, status: '', obj: 'ok' })
   return mount(ParamPanelModal, {
-    props: { open: true, data: page },
+    props: { open: true, data: page, canWrite },
     global: { stubs: { AModal: { template: '<div><slot/><slot name="footer"/></div>' } } },
   })
 }
@@ -148,4 +148,21 @@ it('reopen resets from data', async () => {
   await w.setProps({ open: false })
   await w.setProps({ open: true })
   expect(w.get<HTMLInputElement>(first).element.checked).toBe(true)
+})
+it('read only has no save and checkboxes are disabled', () => {
+  const w = show(data(), false)
+  expect(w.find(save).exists()).toBe(false)
+  expect(w.findAll<HTMLInputElement>('.panel-row input').map((i) => i.element.disabled)).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ])
+  expect(w.findAll<HTMLInputElement>('.panel-row input').map((i) => i.element.checked)).toEqual([
+    true,
+    false,
+    true,
+    false,
+  ])
+  expect(w.get('.panel-row').text()).toMatch(/<b>x<\/b>.*<script>/s)
 })

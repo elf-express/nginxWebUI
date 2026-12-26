@@ -12,7 +12,7 @@ import { ApiError } from '../../shared/http'
 import { notifyError } from '../../shared/notify'
 import { clearBaks, fetchBakCompare, fetchBakContent, fetchBakPage, removeBak, restoreBak } from './api'
 
-const props = defineProps<{ open: boolean; beforeAction: () => Promise<void>; canRestore?: () => boolean }>()
+const props = defineProps<{ open: boolean; canWrite: boolean; beforeAction: () => Promise<void>; canRestore?: () => boolean }>()
 const emit = defineEmits<{ close: []; restored: [] }>()
 const list = usePagedList(async query => {
   await props.beforeAction()
@@ -122,7 +122,7 @@ function clear() {
 
 <template>
   <Modal :open="open" :title="t('bakStr.bakFile')" :width="900" :footer="null" @cancel="emit('close')">
-    <Button danger data-action="bak-clear" :disabled="busy" class="clear" @click="clear">{{ t('bakStr.clear') }}</Button>
+    <Button v-if="canWrite" danger data-action="bak-clear" :disabled="busy" class="clear" @click="clear">{{ t('bakStr.clear') }}</Button>
     <Alert v-if="restoreError" type="error" closable data-role="bak-restore-error" class="restore-error" @close="restoreError = ''">
       <template #message><CommandOutput :text="restoreError" /></template>
     </Alert>
@@ -134,8 +134,8 @@ function clear() {
         <div v-if="column.key === 'operation'" class="row-actions">
           <Button data-action="bak-content" :data-row-id="record.id" @click="showDetail(record.id, false)">{{ t('bakStr.content') }}</Button>
           <Button data-action="bak-compare" :data-row-id="record.id" @click="showDetail(record.id, true)">{{ t('bakStr.compare') }}</Button>
-          <Button data-action="bak-restore" :data-row-id="record.id" :disabled="busy || (canRestore && !canRestore())" @click="restore(record.id)">{{ t('bakStr.restore') }}</Button>
-          <Button danger data-action="bak-del" :data-row-id="record.id" @click="remove(record.id)">{{ t('commonStr.del') }}</Button>
+          <Button v-if="canWrite" data-action="bak-restore" :data-row-id="record.id" :disabled="busy || (canRestore && !canRestore())" @click="restore(record.id)">{{ t('bakStr.restore') }}</Button>
+          <Button v-if="canWrite" danger data-action="bak-del" :data-row-id="record.id" @click="remove(record.id)">{{ t('commonStr.del') }}</Button>
         </div>
       </template>
     </PagedTable>

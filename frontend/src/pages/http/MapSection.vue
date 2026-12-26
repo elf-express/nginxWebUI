@@ -9,7 +9,7 @@ import type { HttpMapRow } from './types'
 import { fetchMapDetail } from './api'
 import { useHttpRows } from './view'
 
-const props = defineProps<{ maps: HttpMapRow[] }>()
+const props = defineProps<{ maps: HttpMapRow[]; canWrite: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const { columns, pending, toggle, remove } = useHttpRows(
   () => emit('changed'),
@@ -46,7 +46,7 @@ async function edit(id?: string) {
       {{ t('httpMapStr.title') }} <Tag>{{ maps.length }}</Tag>
     </h2>
     <p>{{ t('httpMapStr.desc') }}</p>
-    <Button data-action="map-add" @click="edit()">{{ t('httpMapStr.add') }}</Button>
+    <Button v-if="canWrite" data-action="map-add" @click="edit()">{{ t('httpMapStr.add') }}</Button>
     <PlainTable
       :columns="columns"
       :records="maps"
@@ -66,12 +66,12 @@ async function edit(id?: string) {
           v-else-if="column.key === 'status'"
           :aria-label="t('serverStr.status')"
           :checked="pending.get(record.id) ?? record.enable"
-          :disabled="pending.has(record.id)"
+          :disabled="!canWrite || pending.has(record.id)"
           :checked-children="t('commonStr.open')"
           :un-checked-children="t('commonStr.close')"
           @change="toggle(record.id, !!$event)"
         />
-        <template v-else>
+        <template v-else-if="canWrite">
           <Button data-action="map-edit" size="small" @click="edit(record.id)">{{
             t('commonStr.edit')
           }}</Button>
