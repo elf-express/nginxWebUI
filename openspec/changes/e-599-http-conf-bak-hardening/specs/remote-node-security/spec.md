@@ -9,9 +9,9 @@
 - **WHEN** 受限帳號的群組裡有 stub 節點 A，POST `remote/cmdOver`（`remoteId` 為 A 與 `local`、`cmd=check`）
 - **THEN** 回 `remoteStr.noPermission`，A 收到 0 個請求，本機沒有執行校驗。
 
-#### Scenario: 受限帳號只選 A，POST `remote/cmdOver`（`cmd=check`）
+#### Scenario: 受限帳號的群組裡有 stub 節點 A，受限帳號只選 A，POST `remote/cmdOver`（`cmd=check`）
 
-- **WHEN** 受限帳號只選 A，POST `remote/cmdOver`（`cmd=check`）
+- **WHEN** 受限帳號的群組裡有 stub 節點 A，受限帳號只選 A，POST `remote/cmdOver`（`cmd=check`）
 - **THEN** 照舊成功，A 收到 `POST /adminPage/conf/checkBase`。
 
 #### Scenario: 受限帳號送 `remoteId=local`、`cmd=update`
@@ -19,9 +19,9 @@
 - **WHEN** 受限帳號送 `remoteId=local`、`cmd=update`
 - **THEN** 照舊回 `remoteStr.cmdInvalid`。
 
-#### Scenario: 超管選 A 與 `local`，POST `remote/cmdOver`（`cmd=check`）
+#### Scenario: 受限帳號的群組裡有 stub 節點 A，超管選 A 與 `local`，POST `remote/cmdOver`（`cmd=check`）
 
-- **WHEN** 超管選 A 與 `local`，POST `remote/cmdOver`（`cmd=check`）
+- **WHEN** 受限帳號的群組裡有 stub 節點 A，超管選 A 與 `local`，POST `remote/cmdOver`（`cmd=check`）
 - **THEN** 與修改前相同。
 
 #### Scenario: 受限帳號在 Vue 遠端伺服器頁的批次指令視窗勾本機後送出

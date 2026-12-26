@@ -29,9 +29,9 @@
 - **WHEN** 沒有 session，以受限帳號的 creditKey 直接 POST 節點的 `conf/checkBase`
 - **THEN** 被拒。
 
-#### Scenario: 超管以有效參數逐一 POST 這 20 個端點，並在舊頁做校驗、替換、重載、啟動、還原、新增與批量輸入
+#### Scenario: 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次），並開 `/adminPage/conf?legacy=1` 按校驗、替換、重載、啟動，開 `/adminPage/bak` 按還原，開 `/adminPage/http?legacy=1` 新增與批量輸入
 
-- **WHEN** 超管以有效參數逐一 POST 這 20 個端點，並在舊頁做校驗、替換、重載、啟動、還原、新增與批量輸入
+- **WHEN** 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次），並開 `/adminPage/conf?legacy=1` 按校驗、替換、重載、啟動，開 `/adminPage/bak` 按還原，開 `/adminPage/http?legacy=1` 新增與批量輸入
 - **THEN** 與修改前相同。
 
 ### Requirement: 受限帳號的 API token 不能寫入

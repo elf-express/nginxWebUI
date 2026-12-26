@@ -43,14 +43,14 @@
 
 略過校驗與校驗失敗 MUST 都讓使用者看得到。
 
-#### Scenario: `nginxExe` 是空的（`nginxDir` 同時指到不存在的資料夾），在 Vue 備份對話框還原主檔為 `BAD` 的備份
+#### Scenario: 目前主檔是 `A`，`nginxExe` 是空的（`nginxDir` 同時指到不存在的資料夾），超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 
-- **WHEN** `nginxExe` 是空的（`nginxDir` 同時指到不存在的資料夾），在 Vue 備份對話框還原主檔為 `BAD` 的備份
+- **WHEN** 目前主檔是 `A`，`nginxExe` 是空的（`nginxDir` 同時指到不存在的資料夾），超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 - **THEN** 顯示 `bakStr.operationSuccess`，另有一則獨立的警告，文字是 `bakStr.restoreCheckSkipped`。
 
-#### Scenario: 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，在 Vue 備份對話框還原主檔為 `BAD` 的備份
+#### Scenario: 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 
-- **WHEN** 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，在 Vue 備份對話框還原主檔為 `BAD` 的備份
+- **WHEN** 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 - **THEN** 對話框逐行顯示 `bakStr.restoreCheckFail` 與 `[emerg] <b>bad</b>`（文字），畫面沒有 `<br>`、`&lt;` 字樣，列表筆數不變。
 
 #### Scenario: 從 `/adminPage/conf?legacy=1` 的備份視窗（iframe）還原

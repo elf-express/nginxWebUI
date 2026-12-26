@@ -31,7 +31,7 @@ Vue 與舊頁顯示指令結果時，使用者看到的 MUST 是原本的字元�
 #### Scenario: `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf?legacy=1` 按校驗
 
 - **WHEN** `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf?legacy=1` 按校驗
-- **THEN** 彈窗顯示同一段文字與 `foo` 的診斷卡片，彈窗裡沒有 `img` 元素，`window.__x` 是 undefined。
+- **THEN** 彈窗的文字含 `unknown directive "foo" <img src=x onerror=window.__x=1>`，不含 `&lt;`、`&quot;`，出現片段為 `foo` 的診斷卡片，彈窗裡沒有 `img` 元素，`window.__x` 是 undefined。
 
 #### Scenario: `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 Vue http 頁的參數啟用面板存檔
 

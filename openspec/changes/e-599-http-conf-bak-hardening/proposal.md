@@ -30,7 +30,7 @@
 - `/conf/update`（`E-604` 已停用）；D-HC6 的「還原前保存現況並記操作日誌」「`conf.d` 有無法備份的內容時拒絕還原」（`E-600` 已做）。
 - 替換與還原「整個刪 `conf.d` 再寫回」不改（Eddie 決定，見 `E-599` 後續清單）；還原前校驗不保證與寫回後的正式檔完全等價（已知限制見 `E-599` 留言 C 的 D 節）。
 - 不開 Freemarker 全域 auto-escape、不提早拿掉舊頁（Eddie 決定）；其餘 9 個舊頁 JS 的寫死簡體字（本單只修 http 舊頁一處）。
-- 與 `E-621` 有關的後續項目（見 `E-599` 後續清單）。
+- 節點間轉發時操作人記錄的後續調整，屬 `E-621`（見 `E-599` 後續清單）。
 - `nginxDir` 與 `ToolUtils.handleConf` 的規則、校驗暫存目錄的鎖與位置。
 - `/api/basic/` 的 `insertOrUpdateBasic`、`delBasic`、`insertOrUpdateStream`、`delStream`（`E-724`）；其他頁的受限帳號權限（server 屬 `E-596`；stream、upstream、基礎參數、參數模板屬 `E-647`）；檔案樹 `root/getList`、`root/mkdir` 的限制（`E-746`）；`monitor/addNginxGiudeOver`（`E-739`；本單只在 `E-743` 開工時清單還沒有才補，見 `E-599`「AI 的決定」E 節）。
 

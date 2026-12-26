@@ -9,9 +9,9 @@
 - **WHEN** 資料庫預先有一筆參數 `name=<img src=x onerror=window.__x=1>`、`value=</td><script>window.__y=1</script>`、`groupName="><b id=g1>`，超管開 `/adminPage/http?legacy=1`
 - **THEN** 三個值以文字出現在表格，`window.__x`、`window.__y` 是 undefined，頁面沒有 `#g1`，該列勾選框的 `data-group` 屬性值等於原組名。
 
-#### Scenario: 資料庫另有兩筆屬於組名 `it's` 的參數，超管在 `/adminPage/http?legacy=1` 勾該組的全選
+#### Scenario: 資料庫預先有一筆參數 `name=<img src=x onerror=window.__x=1>`、`value=</td><script>window.__y=1</script>`、`groupName="><b id=g1>`，另有兩筆屬於組名 `it's` 的參數，超管在 `/adminPage/http?legacy=1` 勾該組的全選
 
-- **WHEN** 資料庫另有兩筆屬於組名 `it's` 的參數，超管在 `/adminPage/http?legacy=1` 勾該組的全選
+- **WHEN** 資料庫預先有一筆參數 `name=<img src=x onerror=window.__x=1>`、`value=</td><script>window.__y=1</script>`、`groupName="><b id=g1>`，另有兩筆屬於組名 `it's` 的參數，超管在 `/adminPage/http?legacy=1` 勾該組的全選
 - **THEN** 兩筆都被勾起，頁面沒有 JavaScript 錯誤。
 
 #### Scenario: 資料庫預先有一筆備份，`time` 是 `<i id=t1>x</i>`，超管開 `/adminPage/bak`
@@ -28,9 +28,9 @@
 - **WHEN** 攔截 `conf/loadConf` 與 `conf/loadOrg`，回應的子檔清單含 `<i id=n1>.conf`（內容 `</textarea><img src=x onerror=window.__x=1>`）與 `a');window.__q=1;('.conf`，超管開 `/adminPage/conf?legacy=1`
 - **THEN** 兩側的子檔標題是檔名的文字、內容框的值等於原文，頁面沒有 `#n1`，`window.__x` 是 undefined；點第二個子檔的標題可以收合再展開，`window.__q` 是 undefined。
 
-#### Scenario: 不攔截回應，超管在 `/adminPage/conf?legacy=1` 開啟拆分後替換一次，再重新開頁
+#### Scenario: 不攔截 `conf/loadConf` 與 `conf/loadOrg`，超管在 `/adminPage/conf?legacy=1` 開啟拆分後替換一次，再重新開頁
 
-- **WHEN** 不攔截回應，超管在 `/adminPage/conf?legacy=1` 開啟拆分後替換一次，再重新開頁
+- **WHEN** 不攔截 `conf/loadConf` 與 `conf/loadOrg`，超管在 `/adminPage/conf?legacy=1` 開啟拆分後替換一次，再重新開頁
 - **THEN** 右側照常顯示實際產生的子檔名稱與內容。
 
 #### Scenario: setting `nginxDir` 直接存成 `"><i id=p1>`，超管開 `/adminPage/conf?legacy=1`
