@@ -4,6 +4,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.function.LongSupplier;
 
+import cn.hutool.crypto.digest.DigestUtil;
+
 /**
  * 嘗試次數計數：同一個鍵 5 次嘗試後鎖 15 分鐘。只放在記憶體，重啟後歸零。
  */
@@ -17,6 +19,7 @@ public class TokenAttemptLimiter {
 	private record Entry(int count, long time) {
 	}
 
+	/** 鍵是 {@link #storedKey} 的固定長度雜湊，不存原字串 */
 	private final Map<String, Entry> entries = new HashMap<>();
 	private final LongSupplier clock;
 	private final int maxKeys;
@@ -28,12 +31,12 @@ public class TokenAttemptLimiter {
 	}
 
 	public synchronized boolean locked(String key) {
-		return isLocked(current(normalize(key), clock.getAsLong()));
+		return isLocked(current(storedKey(key), clock.getAsLong()));
 	}
 
 	/** 記一次嘗試；已鎖住時回 false，不計數也不延長鎖定。 */
 	public synchronized boolean attempt(String key) {
-		String k = normalize(key);
+		String k = storedKey(key);
 		long now = clock.getAsLong();
 		Entry entry = current(k, now);
 		if (isLocked(entry)) {
@@ -47,7 +50,7 @@ public class TokenAttemptLimiter {
 	}
 
 	public synchronized void reset(String key) {
-		entries.remove(normalize(key));
+		entries.remove(storedKey(key));
 	}
 
 	/** 寫進日誌用的名稱：控制字元換成空格，最多 64 個字元。 */
@@ -63,8 +66,9 @@ public class TokenAttemptLimiter {
 		return sb.toString();
 	}
 
-	private static String normalize(String key) {
-		return key == null ? "" : key;
+	/** 對完整字串取雜湊；不截斷，不同的長名稱才不會共用計數。 */
+	private static String storedKey(String key) {
+		return DigestUtil.sha256Hex(key == null ? "" : key);
 	}
 
 	private static boolean isLocked(Entry entry) {

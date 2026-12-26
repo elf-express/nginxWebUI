@@ -4,7 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Map;
+
 import org.junit.jupiter.api.Test;
+
+import cn.hutool.core.util.ReflectUtil;
 
 /** 嘗試次數計數：滿 5 次鎖 15 分鐘，鎖定期間不延長（E-800） */
 class TokenAttemptLimiterTest {
@@ -124,6 +128,40 @@ class TokenAttemptLimiterTest {
 		TokenAttemptLimiter limiter = limiter();
 		attempts(limiter, null, 5);
 		assertTrue(limiter.locked(""));
+	}
+
+	@Test
+	void longKeyIsStoredAsFixedLengthDigest() {
+		TokenAttemptLimiter limiter = limiter();
+		String longKey = "x".repeat(100_000);
+		attempts(limiter, "a", 1);
+		attempts(limiter, longKey, 1);
+
+		Map<?, ?> entries = (Map<?, ?>) ReflectUtil.getFieldValue(limiter, "entries");
+		assertEquals(2, entries.size());
+		for (Object stored : entries.keySet()) {
+			assertEquals(64, ((String) stored).length());
+		}
+		assertFalse(entries.containsKey("a"));
+		assertFalse(entries.containsKey(longKey));
+		assertFalse(entries.containsKey(longKey.substring(0, 64)));
+	}
+
+	@Test
+	void longKeysDifferingOnlyAtEndAreCountedSeparately() {
+		TokenAttemptLimiter limiter = limiter();
+		String prefix = "x".repeat(100_000);
+		attempts(limiter, prefix + "1", 5);
+		assertTrue(limiter.locked(prefix + "1"));
+		assertFalse(limiter.locked(prefix + "2"));
+
+		attempts(limiter, prefix + "2", 4);
+		assertFalse(limiter.locked(prefix + "2"));
+
+		limiter.reset(prefix + "1");
+		assertFalse(limiter.locked(prefix + "1"));
+		attempts(limiter, prefix + "2", 1);
+		assertTrue(limiter.locked(prefix + "2"));
 	}
 
 	@Test
