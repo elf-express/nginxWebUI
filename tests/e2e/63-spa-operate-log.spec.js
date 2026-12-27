@@ -165,7 +165,7 @@ test('english labels', async ({ page }) => {
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('table.diff thead')).toContainText('Base vs. Next');
     await expect(dialog).not.toContainText(/[\u4e00-\u9fff]/);
-    await dialog.getByRole('button', { name: 'Close' }).click();
+    await dialog.locator('.ant-modal-footer').getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
     await page.getByRole('button', { name: 'Clear log' }).click();
     await expect(dialog).toContainText('Confirm delete?');

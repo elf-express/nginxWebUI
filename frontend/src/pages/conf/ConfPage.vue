@@ -398,7 +398,7 @@ onBeforeUnmount(() => {
           <TargetPanel :ext="target" :path="paths.nginxPath" :decompose="decompose" />
         </div>
       </div>
-      <DiffModal :open="diffOpen" :before="target?.conf ?? ''" :after="doc.main" :base-text-name="t('confStr.target')"
+      <DiffModal :open="diffOpen" :title="t('confStr.compare')" :before="target?.conf ?? ''" :after="doc.main" :base-text-name="t('confStr.target')"
         :new-text-name="t('confStr.build')" side-by-side @close="diffOpen = false" />
       <ResultDialog v-if="result" open :title="result.title" :raw="result.raw" :show-ai-fix="!!currentFix" @close="result = undefined" @ai-fix="requestFix" />
       <ConnectivityModal v-if="connections" open :results="connections" @close="connections = undefined" />

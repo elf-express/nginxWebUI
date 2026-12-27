@@ -110,7 +110,7 @@ it('compare flushes then opens diff without other request', async () => {
   expect(api.saveCmd).toHaveBeenCalledExactlyOnceWith({ ...paths, nginxDir: '/pending' })
   expect(api.loadConf).toHaveBeenCalledTimes(1)
   expect(api.loadOrg).toHaveBeenCalledTimes(1)
-  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'first', after: 'generated',
+  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, title: 'confStr.compare', before: 'first', after: 'generated',
     baseTextName: 'confStr.target', newTextName: 'confStr.build' })
 })
 it('fields filled from pageData', async () => {
