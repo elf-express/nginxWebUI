@@ -198,6 +198,8 @@ test.describe('監聽埠存檔規則', () => {
     expect(await tokenPost('/api/server/insertOrUpdate', {
       serverName: marker, listen: '443', ssl: 1, rewrite: 1, rewriteListen: 'abc',
     })).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    expect(await insert({ listen: '443', ssl: 1, rewrite: 1, rewriteListen: '80,81' }))
+      .toMatchObject({ success: false, msg: messages['serverStr.rewriteListenInvalid'] });
     expect(await insert({})).toMatchObject({ success: false, msg: 'listen' + messages['apiStr.notFill'] });
   });
 });

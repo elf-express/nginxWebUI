@@ -138,6 +138,13 @@ public class ServerApiController extends BaseController {
 			}
 		}
 
+		// E-846：isValid 接受 80,81、90-80，但設定產生端不收；只檢查這次送出的轉址埠，ipv6 以請求的值優先
+		Integer ipv6 = server.getIpv6() == null && existing != null ? existing.getIpv6() : server.getIpv6();
+		if (ServerInputValidator.rewriteActive(merged) && StrUtil.isNotEmpty(server.getRewriteListen())
+				&& !ListenPortRule.rewriteListenValid(server.getRewriteListen(), Integer.valueOf(1).equals(ipv6))) {
+			return renderError(m.get("serverStr.rewriteListenInvalid"));
+		}
+
 		if (StrUtil.isEmpty(server.getId())) {
 			server.setSeq(SnowFlakeUtils.getId());
 		}
