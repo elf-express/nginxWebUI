@@ -53,7 +53,8 @@ const columns = computed<TableColumnsType>(() => [
 const selected = ref<string[]>([])
 watch(() => list.records.value, () => {
   selected.value = []
-  shownKeywords.value = appliedKeywords.value
+  // patchRow 也會觸發：搜尋還沒回來或失敗時改寫的仍是舊的列；查詢成功時 loading 已先變回 false
+  if (!list.loading.value && !list.loadError.value) shownKeywords.value = appliedKeywords.value
 })
 const busy = ref(false)
 const descrId = ref<string>()

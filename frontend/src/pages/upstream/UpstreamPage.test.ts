@@ -235,10 +235,10 @@ const FIRST_PAGE = [[true, false], ...free(9)]
 const LAST_PAGE = [[false, false], [false, true]]
 
 /** 照後端的方式篩選（不去除空白）與分頁 */
-function servePages(rows: UpstreamRow[]) {
+function servePages(rows: UpstreamRow[], upstreamMonitor = false) {
   vi.mocked(fetchPage).mockImplementation(async ({ curr, limit = 10 }, keywords) => {
     const found = rows.filter(r => r.name.includes(keywords))
-    return { ...data(found.slice((curr - 1) * limit, curr * limit)), count: found.length, curr, limit }
+    return { ...data(found.slice((curr - 1) * limit, curr * limit), upstreamMonitor), count: found.length, curr, limit }
   })
 }
 
@@ -293,10 +293,11 @@ it.each([' ', 'a'])('applied keyword disables nothing (%j)', async (keywords) =>
 })
 
 // 結果回來前畫面上還是舊的列，停用狀態要跟著列，不能先跟著新的關鍵字
-it.each([
+const DIRECTIONS = [
   { from: 'a', to: '', before: free(10), after: FIRST_PAGE },
   { from: '', to: 'a', before: FIRST_PAGE, after: free(10) },
-])('order buttons match the rows on screen while searching from "$from" to "$to"', async ({ from, to, before, after }) => {
+]
+it.each(DIRECTIONS)('order buttons match the rows on screen while searching from "$from" to "$to"', async ({ from, to, before, after }) => {
   servePages(TWELVE)
   const page = await mountPage()
   await searchFor(page, from)
@@ -305,6 +306,44 @@ it.each([
   await searchFor(page, to)
   expect(orderStates(page)).toEqual(before)
   answer({ ...data(TWELVE.slice(0, 10)), count: 12 })
+  await flushPromises()
+  expect(orderStates(page)).toEqual(after)
+})
+
+// 郵件通知開關只改寫目前的列，不是新的查詢結果，不能把停用狀態換成新關鍵字的
+it.each(DIRECTIONS)('row change while searching from "$from" to "$to" keeps order buttons', async ({ from, to, before }) => {
+  servePages(TWELVE, true)
+  const page = await mountPage()
+  await searchFor(page, from)
+  vi.mocked(fetchPage).mockReturnValueOnce(new Promise<UpstreamPageData>(() => {}))
+  await searchFor(page, to)
+  await page.get('.ant-switch').trigger('click')
+  await flushPromises()
+  expect(page.get('.ant-switch').classes()).toContain('ant-switch-checked')
+  expect(orderStates(page)).toEqual(before)
+})
+
+// 搜尋失敗時表格收起來；按重新載入後、結果回來前，又會看到舊的列
+it.each(DIRECTIONS)('row change after failed search from "$from" to "$to" keeps order buttons', async ({ from, to, before, after }) => {
+  servePages(TWELVE, true)
+  const page = await mountPage()
+  await searchFor(page, from)
+  let failSwitch!: (error: unknown) => void
+  vi.mocked(setMonitor).mockReturnValueOnce(new Promise<void>((_, reject) => { failSwitch = reject }))
+  await page.get('.ant-switch').trigger('click')
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 500))
+  await searchFor(page, to)
+  expect(page.find('table').exists()).toBe(false)
+  failSwitch(new ApiError('nope'))
+  await flushPromises()
+  let answer!: (value: UpstreamPageData) => void
+  vi.mocked(fetchPage).mockReturnValueOnce(new Promise<UpstreamPageData>((resolve) => { answer = resolve }))
+  await button(page, 'spaStr.reload').trigger('click')
+  await flushPromises()
+  // 開關已回彈，證明列真的被改寫過
+  expect(page.get('.ant-switch').classes()).not.toContain('ant-switch-checked')
+  expect(orderStates(page)).toEqual(before)
+  answer({ ...data(TWELVE.slice(0, 10), true), count: 12 })
   await flushPromises()
   expect(orderStates(page)).toEqual(after)
 })
