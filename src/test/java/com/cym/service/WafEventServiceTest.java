@@ -268,6 +268,36 @@ class WafEventServiceTest {
 		assertEquals(2, list(null, null, null, "198.51.100", null).count());
 	}
 
+	private void seedIps(String... addresses) {
+		for (int i = 0; i < addresses.length; i++) {
+			service.store(hits(array(vpatch(i + 1, addresses[i], AT.minusSeconds(i), SHOP))));
+		}
+	}
+
+	@Test
+	void partialIpMatchesLiterally() {
+		seedIps("203.0.113.5", "203.0.113.15");
+		assertEquals(List.of("203.0.113.15"), ips(list(null, null, null, ".113.1", null)));
+		assertEquals(1, list(null, null, null, " .113.1 ", null).count());
+		// 單一 IP 仍是等值比對，不會列出開頭相同的其他位址
+		assertEquals(List.of("203.0.113.5"), ips(list(null, null, null, "203.0.113.5", null)));
+	}
+
+	@Test
+	void wildcardCharactersAreLiteral() {
+		seedIps("203.0.113.5", "203.0.113.15");
+		for (String input : List.of("_", "%", "\\", "!", "203_0", "203%5")) {
+			assertEquals(0, list(null, null, null, input, null).count(), input);
+		}
+	}
+
+	@Test
+	void partialIpIgnoresCase() {
+		seedIps("2001:db8::abcd", "203.0.113.5");
+		assertEquals(List.of("2001:db8::abcd"), ips(list(null, null, null, ":DB8::", null)));
+		assertEquals(List.of("2001:db8::abcd"), ips(list(null, null, null, ":db8::", null)));
+	}
+
 	@Test
 	void ipv6SearchMatchesAnySpelling() {
 		service.store(hits(array(vpatch(1, "2001:db8::5", AT, SHOP))));

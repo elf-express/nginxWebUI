@@ -414,7 +414,7 @@ public class WafEventService {
 
 	/**
 	 * 查詢，新到舊。站台依 nginx 選 server 的規則判斷（與「最近被擋下的 IP」相同，{@link HttpServerSelector}）：
-	 * 只留候選站台包含 serverId 的 host，serverId 是預設站台時另含沒有 Host 的事件；IP 是單一位址時等值比對（IPv6 任何寫法都相同），否則比對部分字串。
+	 * 只留候選站台包含 serverId 的 host，serverId 是預設站台時另含沒有 Host 的事件；IP 是單一位址時等值比對（IPv6 任何寫法都相同），否則照字面比對部分字串、不分大小寫。
 	 */
 	@SuppressWarnings("unchecked")
 	public Result list(Query q, long now, List<Server> httpServers) {
@@ -434,7 +434,7 @@ public class WafEventService {
 			if (key != null) {
 				c.eq("ipKey", key);
 			} else {
-				c.like("ip", q.ip().trim());
+				c.likeLiteralIgnoreCase("ip", q.ip().trim());
 			}
 		}
 		Page<WafEvent> page = new Page<>();

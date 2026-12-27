@@ -12,6 +12,8 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -399,6 +401,41 @@ class WafSiteQueryIntegrationTest {
 		}
 		assertEquals(expected.length, Set.copyOf(ids).size());
 		assertEquals(Arrays.stream(expected).mapToObj(String::valueOf).toList(), ids);
+	}
+
+	/** 一般路徑、站台主路徑與後備路徑，每種資料庫都照字面、不分大小寫 */
+	@Test
+	void partialIpSameOnEveryDatabase() throws Exception {
+		List<String> stored = List.of("203.0.113.5", "203.0.113.15", "2001:db8::abcd", "2001:DB8::EF", "fe80::1%eth0_1");
+		Map<String, List<String>> expected = new LinkedHashMap<>();
+		expected.put(".113.1", List.of("2"));
+		expected.put("203.0.113", List.of("2", "1"));
+		expected.put(":DB8::", List.of("4", "3"));
+		expected.put(":db8::", List.of("4", "3"));
+		expected.put("%eth0_", List.of("5"));
+		expected.put("%", List.of("5"));
+		expected.put("_", List.of("5"));
+		expected.put("203_0", List.of());
+		expected.put("203%5", List.of());
+		expected.put("\\", List.of());
+		expected.put("!", List.of());
+		for (boolean alt : List.of(false, true)) {
+			try (var f = WafDatabaseFixture.open()) {
+				f.createBaselineTables();
+				for (int i = 0; i < stored.size(); i++) {
+					f.insertEvent(String.valueOf(i + 1), "k" + i, String.valueOf(NOW), stored.get(i), "h.example.test");
+				}
+				var svc = alt ? fallback(f) : siteService(f);
+				for (String serverId : Arrays.asList(null, "target")) {
+					for (var e : expected.entrySet()) {
+						String label = f.type + " fallback=" + alt + " site=" + serverId + " ip=" + e.getKey();
+						var result = svc.list(new WafEventService.Query(serverId, null, null, e.getKey(), null, 1, 20), NOW, SITES);
+						assertEquals(e.getValue(), result.rows().stream().map(row -> row.event().getId()).toList(), label);
+						assertEquals(e.getValue().size(), result.count(), label);
+					}
+				}
+			}
+		}
 	}
 
 	@Test

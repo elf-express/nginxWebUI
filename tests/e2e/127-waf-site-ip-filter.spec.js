@@ -201,4 +201,21 @@ test.describe('WAF 事件的站台與 IP 篩選（假 LAPI）', () => {
     await expect(rows.first()).toContainText(IP_SHOP);
     await expect(rows).toHaveCount(1);
   });
+
+  test('IP 欄輸入 .113.1 只列 203.0.113.15', async () => {
+    const app = await openWafTab(page);
+    const rows = app.locator('.waf-table tbody tr.ant-table-row');
+    await expect(rows).toHaveCount(2);
+
+    const input = app.locator('.waf-ip input');
+    await input.fill('.113.1');
+    await input.press('Enter');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(IP_SHOP);
+
+    // 底線是一般字元，不是萬用字元
+    await input.fill('_');
+    await input.press('Enter');
+    await expect(rows).toHaveCount(0);
+  });
 });

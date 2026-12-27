@@ -3,6 +3,7 @@ package com.cym.testsupport;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -18,7 +19,7 @@ import cn.hutool.core.util.ReflectUtil;
 
 /**
  * 測試用的記憶體 SqlHelper：讓 ConfService 等服務不經資料庫就能跑，
- * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（包含）、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
+ * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（包含）、LIKE_LITERAL_CI、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
  */
 public class InMemorySqlHelper extends SqlHelper {
 	private final Map<Class<?>, LinkedHashMap<String, Object>> rows = new LinkedHashMap<>();
@@ -227,6 +228,10 @@ public class InMemorySqlHelper extends SqlHelper {
 			return false;
 		}
 		if (("<".equals(op) || "<=".equals(op) || ">".equals(op) || ">=".equals(op)) && !compares(actual, expected, op)) {
+			return false;
+		}
+		if (ConditionWrapper.LIKE_LITERAL_CI.equals(op) && (actual == null
+				|| !String.valueOf(actual).toLowerCase(Locale.ROOT).contains(String.valueOf(expected).toLowerCase(Locale.ROOT)))) {
 			return false;
 		}
 		if ("LIKE".equals(op) && (actual == null || !String.valueOf(actual).contains(String.valueOf(expected)))) {
