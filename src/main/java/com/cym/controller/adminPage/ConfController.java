@@ -285,7 +285,7 @@ public class ConfController extends BaseController {
 			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = String.valueOf(e.getMessage());
+			rs = StrUtil.nullToEmpty(e.getMessage());
 		}
 
 		cmd = CmdOutputHtml.blue(cmd);
