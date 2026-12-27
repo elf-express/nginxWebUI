@@ -338,6 +338,15 @@ public class ServerController extends BaseController {
 			if (certPlan.errorKey() != null) {
 				return renderError(certPlan.message(m));
 			}
+		}
+
+		// E-846：isValid 接受 80,81、90-80，但設定產生端不收；要在搬憑證檔之前擋下
+		if (ServerInputValidator.rewriteActive(server)
+				&& !ListenPortRule.rewriteListenValid(server.getRewriteListen(), Integer.valueOf(1).equals(server.getIpv6()))) {
+			return renderError(m.get("serverStr.rewriteListenInvalid"));
+		}
+
+		if (certPlan != null) {
 			try {
 				serverCertFiles.install(certPlan);
 			} catch (IOException e) {
