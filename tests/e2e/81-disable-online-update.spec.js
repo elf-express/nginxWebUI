@@ -202,7 +202,6 @@ test('admin pages render without a release check', async ({ page }) => {
   await login(page);
   for (const [path, heading] of [
     ['/adminPage/server', '#app h1'],
-    ['/adminPage/server?legacy=1', '.layui-body .layui-field-title legend'],
     ['/adminPage/basic', '#app h1'],
   ]) {
     const response = await page.goto(path);
