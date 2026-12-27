@@ -85,3 +85,49 @@ test('invalid weights', () => {
       error => error.message.includes(weightsPath));
   }
 });
+
+// 腳本在測試裡才載入，載入失敗時只影響這幾則
+const loadGenerator = () => require('../../scripts/e2e-shard-weights');
+
+// 照 `gh run view --log` 的格式組一行：<job>\t<step>\t<時間>Z <內容>
+const logLine = (job, second, content) =>
+  `${job}\tUNKNOWN STEP\t2026-12-27T00:00:${String(second).padStart(2, '0')}.0000000Z ${content}`;
+
+const SHARD_LOG = [
+  logLine('E2E (1/8)', 0, 'Running 3 tests using 1 worker, shard 1 of 8'),
+  logLine('E2E (1/8)', 5, '  ✓    1 tests/e2e/a:35:3 › 第一則 (4.0s)'),
+  logLine('E2E (1/8)', 7, '  ✘    2 tests/e2e/a:43:3 › 第二則 (797ms)'),
+  logLine('E2E (1/8)', 20, '  -    3 tests/e2e/b:9:1 › 第三則'),
+  // 結尾的失敗明細也有檔名，但不是結果行
+  logLine('E2E (1/8)', 30, '  1) tests/e2e/a:43:3 › 第二則 ───'),
+];
+
+test('weights from timestamps', () => {
+  const { parseRunLog } = loadGenerator();
+  // 用時間戳相減，不用行尾印的耗時
+  assert.deepEqual(parseRunLog(SHARD_LOG.join('\n')), { a: 7, b: 13 });
+  // 兩片的行交錯時各自計時；同一個檔分在兩片就加總
+  const other = [
+    logLine('E2E (2/8)', 1, 'Running 1 test using 1 worker, shard 2 of 8'),
+    logLine('E2E (2/8)', 6, '  ✓    1 tests/e2e/b:20:1 › 另一片 (5.0s)'),
+  ];
+  const interleaved = [SHARD_LOG[0], other[0], SHARD_LOG[1], other[1], ...SHARD_LOG.slice(2)];
+  assert.deepEqual(parseRunLog(interleaved.join('\n')), { a: 7, b: 18 });
+});
+
+test('only SQLite shard jobs', () => {
+  const { parseRunLog } = loadGenerator();
+  const others = ['E2E (pg)', 'Image tests (Lua + realip)'].flatMap(job => [
+    logLine(job, 0, 'Running 1 test using 1 worker'),
+    logLine(job, 40, '  ✓    1 tests/e2e/a:35:3 › 別的 job (40.0s)'),
+  ]);
+  assert.deepEqual(parseRunLog([...SHARD_LOG, ...others].join('\n')), { a: 7, b: 13 });
+});
+
+test('average over runs present', () => {
+  const { averageRuns } = loadGenerator();
+  // b 只出現一次，不除以 2
+  assert.deepEqual(averageRuns([{ a: 10, b: 4 }, { a: 20 }]), { a: 15, b: 4 });
+  // 取整數，並依檔名排序
+  assert.deepEqual(Object.entries(averageRuns([{ b: 1.2, a: 2 }, { a: 3.4 }])), [['a', 3], ['b', 1]]);
+});
