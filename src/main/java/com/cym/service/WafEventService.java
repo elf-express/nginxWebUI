@@ -18,6 +18,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -128,7 +130,13 @@ public class WafEventService {
 
 	/** 同一個請求：IP、方法、網址、秒都相同 */
 	static String eventKey(WafAlertParser.Hit h) {
-		return h.ip() + "|" + StrUtil.nullToEmpty(h.method()) + "|" + StrUtil.nullToEmpty(h.uri()) + "|" + h.time().getEpochSecond();
+		return eventKey(h, 0);
+	}
+
+	/** 同一個請求在前後幾秒的事件鍵 */
+	private static String eventKey(WafAlertParser.Hit h, long offset) {
+		return h.ip() + "|" + StrUtil.nullToEmpty(h.method()) + "|" + StrUtil.nullToEmpty(h.uri()) + "|"
+				+ (h.time().getEpochSecond() + offset);
 	}
 
 	/**
@@ -178,7 +186,7 @@ public class WafEventService {
 
 	/**
 	 * 存入一批命中，回新增的事件數。已存過的 alert（alertKey）跳過（重疊拉取、翻頁重複都會遇到）；
-	 * 同一個請求的 vpatch 與 CRS alert 併成一個事件（也併進先前已存的同一個請求）。
+	 * 同一個請求的 vpatch 與 CRS alert 併成一個事件（也併進先前已存的同一個請求），兩者差一秒也算同一個請求。
 	 * 結果依存入當下的規則設定判斷；整批在一個交易內寫入（{@link #storeBatch(List, RuleSnapshot)}）。
 	 */
 	public synchronized int store(List<WafAlertParser.Hit> hits) {
@@ -236,6 +244,9 @@ public class WafEventService {
 
 		Map<String, WafEvent> findEvents(List<String> keys) throws Exception;
 
+		/** 這些事件的規則列記下的 alertKey：事件 id → alertKey */
+		Map<String, Set<String>> alertIdsOf(List<String> eventIds) throws Exception;
+
 		void insertEvents(List<WafEvent> events) throws Exception;
 
 		void insertRules(List<WafEventRule> rules) throws Exception;
@@ -250,6 +261,10 @@ public class WafEventService {
 
 		public Map<String, WafEvent> findEvents(List<String> keys) throws Exception {
 			return writer.findEvents(keys);
+		}
+
+		public Map<String, Set<String>> alertIdsOf(List<String> eventIds) throws Exception {
+			return writer.alertIdsOf(eventIds);
 		}
 
 		public void insertEvents(List<WafEvent> events) throws Exception {
@@ -290,6 +305,17 @@ public class WafEventService {
 			return byKey;
 		}
 
+		public Map<String, Set<String>> alertIdsOf(List<String> eventIds) {
+			Map<String, Set<String>> byEvent = new LinkedHashMap<>();
+			for (int i = 0; i < eventIds.size(); i += ID_CHUNK) {
+				for (WafEventRule r : sqlHelper.findListByQuery(
+						new ConditionAndWrapper().in("eventId", eventIds.subList(i, Math.min(i + ID_CHUNK, eventIds.size()))), WafEventRule.class)) {
+					byEvent.computeIfAbsent(r.getEventId(), k -> new LinkedHashSet<>()).add(r.getAlertId());
+				}
+			}
+			return byEvent;
+		}
+
 		public void insertEvents(List<WafEvent> events) {
 			events.forEach(sqlHelper::insert);
 		}
@@ -306,6 +332,7 @@ public class WafEventService {
 	/**
 	 * 一批的合併：先查出已存的 alert 與事件，在記憶體依時間（同時間依輸入先後）合併完，
 	 * 再依序新增事件、新增規則（規則 id 依命中與規則的順序遞增）、更新既有事件。
+	 * 同一秒沒有事件時，再找前後一秒可併的事件（{@link #neighbour}）；併入後事件的鍵與時間不變（E-865）。
 	 */
 	private int write(BatchStore store, List<WafAlertParser.Hit> hits, RuleSnapshot rules, boolean inTransaction) throws Exception {
 		Set<String> seen = store.existingAlertIds(hits.stream().map(WafEventService::alertKey).distinct().toList());
@@ -323,7 +350,9 @@ public class WafEventService {
 		}
 		Map<String, String> effective = rules.get();
 		fresh.sort(Comparator.comparing(WafAlertParser.Hit::time));
-		Map<String, WafEvent> byKey = store.findEvents(fresh.stream().map(WafEventService::eventKey).distinct().toList());
+		Map<String, WafEvent> byKey = store.findEvents(
+				fresh.stream().flatMap(h -> Stream.of(eventKey(h, -1), eventKey(h, 0), eventKey(h, 1))).distinct().toList());
+		addAbsorbedSeconds(store, byKey);
 		Map<String, WafEvent> created = new LinkedHashMap<>();
 		Set<WafEvent> dirty = new LinkedHashSet<>();
 		List<WafEventRule> ruleRows = new ArrayList<>();
@@ -332,10 +361,15 @@ public class WafEventService {
 			String key = eventKey(h);
 			WafEvent e = byKey.get(key);
 			if (e == null) {
-				e = newEvent(h, key);
+				e = neighbour(byKey, h);
+				if (e == null) {
+					e = newEvent(h, key);
+					created.put(key, e);
+				}
 				byKey.put(key, e);
-				created.put(key, e);
-			} else if (!created.containsKey(key)) {
+			}
+			// 併入前後一秒時 key 不是事件自己的鍵，以事件的鍵判斷是不是這一批新增的
+			if (!created.containsKey(e.getEventKey())) {
 				dirty.add(e);
 			}
 			merge(e, h, effective);
@@ -358,6 +392,51 @@ public class WafEventService {
 		store.insertRules(ruleRows);
 		store.updateEvents(new ArrayList<>(dirty));
 		return created.size();
+	}
+
+	/**
+	 * 前一批已併入前後一秒的事件，讓它也以被併入那一秒的鍵找得到，同一秒後來的 alert 才會進同一個事件。
+	 * 被併入的秒數不在事件上，從規則列的 alertKey 取；只有兩種來源都有的事件才可能併過。
+	 */
+	private static void addAbsorbedSeconds(BatchStore store, Map<String, WafEvent> byKey) throws Exception {
+		Map<String, WafEvent> merged = new LinkedHashMap<>();
+		for (WafEvent e : byKey.values()) {
+			if (split(e.getRuleSource()).size() > 1) {
+				merged.put(e.getId(), e);
+			}
+		}
+		if (merged.isEmpty()) {
+			return;
+		}
+		store.alertIdsOf(new ArrayList<>(merged.keySet())).forEach((eventId, alertIds) -> {
+			WafEvent e = merged.get(eventId);
+			String request = e.getEventKey().substring(0, e.getEventKey().lastIndexOf('|') + 1);
+			for (String alertId : alertIds) {
+				// 那一秒自己有事件時以它為準
+				byKey.putIfAbsent(request + StrUtil.subAfter(alertId, '@', true), e);
+			}
+		});
+	}
+
+	/**
+	 * 同一個請求在前後一秒、可以併入的事件，前一秒優先；沒有時回 null。
+	 * 只併「一邊只有 vpatch、另一邊只有 CRS」：同一種來源是另一次請求，已有兩種來源的事件不再併。
+	 */
+	private static WafEvent neighbour(Map<String, WafEvent> byKey, WafAlertParser.Hit h) {
+		Set<String> sources = h.rules().stream().map(WafAlertParser.Rule::source).collect(Collectors.toSet());
+		if (sources.size() != 1) {
+			return null;
+		}
+		for (int offset : new int[] { -1, 1 }) {
+			WafEvent e = byKey.get(eventKey(h, offset));
+			if (e != null) {
+				List<String> other = split(e.getRuleSource());
+				if (other.size() == 1 && !sources.contains(other.get(0))) {
+					return e;
+				}
+			}
+		}
+		return null;
 	}
 
 	private WafEvent newEvent(WafAlertParser.Hit h, String key) {
