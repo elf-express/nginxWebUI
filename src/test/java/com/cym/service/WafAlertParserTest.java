@@ -197,6 +197,39 @@ class WafAlertParserTest {
 	}
 
 	@Test
+	void userAgentAndMessageAreCut() {
+		JSONObject a = alert(1, "waf", "WAF block: crowdsecurity/vpatch-env-access", "198.51.100.9", AT,
+				meta("name", list("crowdsecurity/vpatch-env-access"), "user_agent", list("u".repeat(600))),
+				event("crowdsecurity/vpatch-env-access", "m".repeat(600), "/.env", "a.test"));
+		WafAlertParser.Hit h = parseOne(a);
+		assertEquals("u".repeat(512), h.userAgent());
+		assertEquals("m".repeat(500), h.rules().get(0).message());
+	}
+
+	@Test
+	void ipv6SourceIsKept() {
+		assertEquals("2001:db8::5", parseOne(vpatch(1, "2001:db8::5", AT, "a.test")).ip());
+	}
+
+	@Test
+	void bracketedIpv6WithoutPort() {
+		assertEquals("2001:db8::1", WafAlertParser.hostOf("[2001:db8::1]"));
+		assertEquals("2001:db8::1", parseOne(vpatch(1, "198.51.100.9", AT, "[2001:db8::1]")).host());
+	}
+
+	@Test
+	void firstEventWithTargetFqdnWins() {
+		assertEquals("a.example.test", parseOne(twoEvents(
+				event("native_rule:942100", "SQL Injection", "/x", "a.example.test"))).host());
+	}
+
+	@Test
+	void laterEventFqdnUsedWhenFirstHasNone() {
+		JSONObject noFqdn = new JSONObject().set("meta", meta("rule_name", "native_rule:942100", "uri", "/x"));
+		assertEquals("b.example.test", parseOne(twoEvents(noFqdn)).host());
+	}
+
+	@Test
 	void crsInternalRulesAreThoseOutsideTheAttackRange() {
 		assertTrue(WafAlertParser.isCrsInternal("910999"));
 		assertFalse(WafAlertParser.isCrsInternal("911000"));
@@ -222,6 +255,12 @@ class WafAlertParserTest {
 		assertTrue(WafCategories.ALL.containsAll(expected.values()));
 		assertTrue(WafCategories.ALL.contains("vpatch"));
 		assertEquals(WafCategories.ALL.size(), WafCategories.ALL.stream().distinct().count());
+	}
+
+	/** 兩個 events，第二個的 target_fqdn 固定是 b.example.test */
+	private static JSONObject twoEvents(JSONObject first) {
+		return alert(1, "waf", "WAF out-of-band match", "198.51.100.9", AT, meta("name", list("native_rule:942100")), first,
+				event("native_rule:942190", "MSSQL", "/x", "b.example.test"));
 	}
 
 	private static WafAlertParser.Hit parseOne(JSONObject alert) {
