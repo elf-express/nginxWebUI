@@ -79,6 +79,12 @@ export interface StatCard {
   busy?: boolean
 }
 
+/** 統計卡依內容區寬度排欄（E-833）：1010 以上 8 欄、600–1009 4 欄、其餘 2 欄 */
+export function statColumns(width: number): 8 | 4 | 2 {
+  if (width >= 1010) return 8
+  return width >= 600 ? 4 : 2
+}
+
 /** 連續發請求時只採用最後一次：發請求前 next()，回來時 isCurrent(id) 為 false 就丟棄 */
 export function makeLatest(): { next(): number; isCurrent(id: number): boolean } {
   let seq = 0
