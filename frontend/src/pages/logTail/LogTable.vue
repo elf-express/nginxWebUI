@@ -12,6 +12,8 @@ interface Column {
 interface Cell {
   text: string
   tone?: LevelTone | StatusTone
+  /** The cell only says that there is no value. */
+  muted?: boolean
 }
 
 const props = defineProps<{ lines: string[]; role: Role; wrap: boolean }>()
@@ -72,9 +74,9 @@ function accessCells(line: string): Cell[] | null {
     { text: parsed.path },
     { text: parsed.status, tone: statusTone(parsed.status) },
     { text: formatSize(parsed.size, t('logStr.unitByte')) },
-    { text: parsed.referer },
+    { text: parsed.referer, muted: parsed.referer === '-' },
     { text: parsed.userAgent },
-    { text: parsed.host },
+    { text: parsed.host, muted: parsed.host === '\u2014' },
   ]
 }
 </script>
@@ -98,7 +100,7 @@ function accessCells(line: string): Cell[] | null {
           :data-kind="row.cells ? 'parsed' : 'raw'" :class="{ 'raw-row': !row.cells }"
         >
           <template v-if="row.cells">
-            <td v-for="(cell, position) in row.cells" :key="position" :class="columns[position].kind">
+            <td v-for="(cell, position) in row.cells" :key="position" :class="[columns[position].kind, { muted: cell.muted }]">
               <span v-if="cell.tone" class="tone" :data-tone="cell.tone">{{ cell.text }}</span>
               <template v-else>{{ cell.text }}</template>
             </td>
@@ -125,6 +127,7 @@ td.time { line-height: 1.45; }
 td.time, td.number { font-variant-numeric: tabular-nums; }
 th.number, td.number { text-align: right; }
 td.number { white-space: nowrap; }
+td.muted { color: rgba(0, 0, 0, .45); }
 .tone { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid #d9d9d9; border-radius: 4px; background: #f5f5f5; color: #595959; font-family: var(--font-mono, monospace); font-size: 11.5px; font-weight: 600; line-height: 20px; }
 .tone[data-tone='error'], .tone[data-tone='5xx'] { border-color: #ffa39e; background: #fff1f0; color: #cf1322; }
 .tone[data-tone='warn'], .tone[data-tone='4xx'] { border-color: #ffd591; background: #fff7e6; color: #d46b08; }

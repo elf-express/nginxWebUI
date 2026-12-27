@@ -60,6 +60,16 @@ describe('LogTable', () => {
     expect(cells(rows()[1])[8]).toBe('\u2014')
   })
 
+  it('only an empty referer and a missing host are muted', () => {
+    const noMethod = '10.0.0.5 - - [27/Dec/2026:16:07:56 +0800] "garbage" 400 - "https://a.test/" "-" "-" "-" "-" "-" "a.test"'
+
+    render('access', [COMBINED_LINE, ACCESS_LINE, noMethod])
+
+    const muted = rows().map((row) => row.findAll('td').flatMap((td, index) => (td.classes('muted') ? [index] : [])))
+    expect(muted).toEqual([[6, 8], [6], []])
+    expect(cells(rows()[0]).slice(6)).toEqual(['-', 'curl/8.7.1', '\u2014'])
+  })
+
   it('unrecognised lines stay as raw rows', () => {
     // Arrange
     setMessages({ 'logStr.unparsedNotice': '{0} lines shown as raw text' })
