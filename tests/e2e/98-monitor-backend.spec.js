@@ -1,5 +1,5 @@
-// E-739：監控首頁後端（網速、預設回殼、讀取端點、寫入限超管、舊監控頁）。
-// 資料前綴 e739-；遠端節點用 e547-remote-stub.js；資料在 finally 還原；舊頁一律明寫 ?legacy=1。
+// E-739：監控首頁後端（網速、預設回殼、讀取端點、寫入限超管）。
+// 資料前綴 e739-；遠端節點用 e547-remote-stub.js；資料在 finally 還原。
 const { test, expect, request } = require('@playwright/test');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -217,12 +217,8 @@ async function withPathsCleared(fn) {
   }
 }
 
-function guideOpen(page) {
-  return page.locator('.layui-layer #nginxGuideDiv');
-}
-
-test.describe('e739 legacy page', () => {
-  test('legacy page escapes nginx dir', async ({ browser }) => {
+test.describe('e810 vue monitor', () => {
+  test('guide shows the stored nginx dir literally', async ({ browser }) => {
     const payload = '"><img src=x onerror=window.__x=1>';
     await withPathsCleared(async () => {
       // addNginxGiudeOver 會驗路徑，直接寫 DB 才能放進這個值
@@ -235,40 +231,42 @@ test.describe('e739 legacy page', () => {
       const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
       try {
         const page = await ctx.newPage();
-        await page.goto('/adminPage/monitor?legacy=1');
-        await expect(guideOpen(page)).toBeVisible();
-        await page.evaluate(() => {
-          document.getElementById('check1').checked = true;
-          document.getElementById('check0').checked = false;
-          window.selectNginxGiudeOver();
-        });
-        await expect(page.locator('#nginxDir')).toBeVisible();
-        await expect(page.locator('#nginxDir')).toHaveValue(payload);
+        const errors = trackPageErrors(page);
+        await page.goto('/adminPage/monitor');
+        const guide = page.getByRole('dialog').filter({ has: page.locator('[data-testid^="guide-step"]') });
+        await guide.getByRole('radio', { name: messages['monitorStr.install1'], exact: true }).check();
+        await guide.getByTestId('guide-next').click();
+        await expect(guide.getByTestId('guide-step2')).toBeVisible();
+        await expect(guide.locator('#guide-dir')).toHaveValue(payload);
+        await expect(page.locator('img[src="x"]')).toHaveCount(0);
         expect(await page.evaluate(() => window.__x)).toBeUndefined();
-        expect(await page.locator('img[src="x"]').count()).toBe(0);
+        expect(errors).toEqual([]);
       } finally {
         await ctx.close();
       }
     });
   });
 
-  test('echarts only on legacy monitor', async ({ browser }) => {
+  test('vue pages do not request echarts.min.js', async ({ browser }) => {
     const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
     try {
-      for (const [url, loaded] of [['/adminPage/basic?legacy=1', false], ['/adminPage/monitor?legacy=1', true]]) {
+      for (const [url, ready] of [['/adminPage/basic', '#app h1'], ['/adminPage/monitor', '[data-testid="net-chart"] canvas']]) {
         const page = await ctx.newPage();
+        const errors = trackPageErrors(page);
         const echarts = [];
         page.on('request', (req) => {
           if (req.url().includes('echarts.min.js')) echarts.push(req.url());
         });
+        const expectNoEcharts = async () => {
+          expect(echarts, url).toEqual([]);
+          expect(await page.evaluate(() => typeof window.echarts), url).toBe('undefined');
+        };
         await page.goto(url);
-        await page.waitForLoadState('load');
-        expect(echarts.length > 0, url).toBe(loaded);
-        expect(await page.evaluate(() => typeof window.echarts), url).toBe(loaded ? 'object' : 'undefined');
-        if (loaded) {
-          await page.evaluate(() => window.layer?.closeAll());
-          await expect(page.locator('#netDiv canvas').first()).toBeAttached();
-        }
+        await expectNoEcharts();
+        // 頁面自己的 JS 跑完後再看一次：那時才載入也算
+        await expect(page.locator(ready).first(), url).toBeAttached();
+        await expectNoEcharts();
+        expect(errors, url).toEqual([]);
         await page.close();
       }
     } finally {
