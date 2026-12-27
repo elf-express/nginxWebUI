@@ -6,7 +6,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, new
   adminIdByName, createLimitedAdmin } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const { totpNow } = require('./fixtures/e768-totp');
-const { BUILT_IN, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { BUILT_IN, expectLoadFailed, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const LOGIN = '/adminPage/login';
 const NO_SERVER = '/adminPage/login/noServer';
@@ -244,6 +244,24 @@ test('noServer load failure offers reload and logout', async ({ browser }) => {
     await expectNoServer(page);
     await expect(page).toHaveURL(NO_SERVER);
     await expect(logoutForm(page)).toBeHidden();
+  });
+
+  await test.step('failure shown before the form script runs', async () => {
+    const page = await adminPage(browser);
+    // 入口也回 404：spaLoadFailed 只做一次，之後 #app 不再變動，觀察器不會被觸發，只剩註冊時那次檢查
+    await page.route('**/js/spa/noServer.js*', (route) => route.fulfill({ status: 404, body: '' }));
+    let injected = false;
+    await page.route(atPath(NO_SERVER), async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const body = source.replace('<form data-noserver-logout', '<script>spaLoadFailed();</script>$&');
+      injected = body !== source;
+      await route.fulfill({ response, body });
+    });
+    await page.goto(NO_SERVER);
+    expect(injected, 'early failure injected').toBe(true);
+    await expectLoadFailed(page, { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] });
+    await expect(logoutForm(page)).toBeVisible();
   });
 
   await test.step('pageData 500, then logout', async () => {
