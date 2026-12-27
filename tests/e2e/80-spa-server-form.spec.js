@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { copyPemPair } = require('./fixtures/e553-pem');
+const { expectedOf, mask } = require('./fixtures/e558-expected');
 const p = '/adminPage/server';
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
 const dialog = (page, name) => page.locator('.ant-modal:visible').filter({ has: page.locator('[data-dialog="' + name + '"]') });
@@ -154,6 +155,7 @@ test('three checkboxes in listen lines', async ({ page }) => {
   expect((await detail(page, id)).server).toMatchObject({ def: 1, ipv6: 1 });
   const lines = text => text.split('\n').filter(line => line.trim().startsWith('listen '));
   const original = lines(await preview(page, id));
+  expect(original).toEqual(['    listen 0.0.0.0:80 default_server;', '    listen [::]:80 default_server;']);
   for (const addr of ['0.0.0.0', '[::]']) expect(original.join('\n')).toContain('listen ' + addr + ':80 default_server');
   await action(row(page, id), 'edit').click();
   for (const key of ['def', 'ipv6']) await expect(field(page, key)).toBeChecked();
@@ -163,19 +165,6 @@ test('three checkboxes in listen lines', async ({ page }) => {
   expect(lines(await preview(page, id)).every(line => line.includes('proxy_protocol'))).toBe(true);
   await post(page, 'server/del', { id });
   cleanup.pop();
-
-  await page.goto('/adminPage/server?legacy=1');
-  await page.locator('[onclick="add()"]').click();
-  await page.locator('#ip').fill('0.0.0.0');
-  await page.locator('#listen').fill('80');
-  for (const key of ['def', 'ipv6']) await page.locator('#' + key + ' + .layui-form-checkbox').click();
-  // 舊頁成功後立即 reload，改由重載後的預覽驗證存檔結果。
-  const reloaded = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await page.locator('[onclick="addOver()"]').click();
-  expect((await saved).ok()).toBe(true);
-  await reloaded;
-  expect(lines(await preview(page, await trackServer(page, '0.0.0.0:80')))).toEqual(original);
 });
 
 test('listen split and join', async ({ page }) => {
@@ -506,70 +495,6 @@ test('batch input blank closes', async ({ page }) => {
   await expect(params.locator('tr.ant-table-row')).toHaveCount(1);
 });
 
-async function saveViaLegacy(page, input) {
-  const click = fn => page.locator('[onclick="' + fn + '()"]').click();
-  async function select(id, value) {
-    const widget = page.locator('#' + id + ' + .layui-form-select');
-    await widget.locator('input').click();
-    await widget.locator('dd[lay-value="' + value + '"]').click();
-  }
-  await page.goto('/adminPage/server?legacy=1');
-  await click('add');
-  if (input.proxyType) {
-    await select('proxyType', input.proxyType);
-    await expect(page.locator('#proxyUpstreamId option:checked')).toHaveText(input.upstreamName);
-  } else {
-    await page.locator('#serverName').fill(input.serverName);
-  }
-  await page.locator('#ip').fill(input.ip);
-  await page.locator('#listen').fill(input.port);
-  for (const key of ['def', 'ipv6', 'proxyProtocol']) {
-    if (input[key]) await page.locator('#' + key + ' + .layui-form-checkbox').click();
-  }
-  if (input.ssl) {
-    await select('ssl', 1);
-    await click('selectCert');
-    await select('certId', input.certId);
-    await click('selectCertOver');
-    for (const key of ['pem', 'key']) await expect(page.locator('#' + key + 'Path')).toHaveText(input[key]);
-    await select('http2', input.http2);
-    for (const version of input.tls) await expect(page.locator('input[value="' + version + '"]')).toBeChecked();
-    if (input.rewrite) {
-      await page.locator('#rewriteIp').fill(input.rewriteIp);
-      await page.locator('#rewriteListen').fill(input.rewritePort);
-    }
-  }
-  await click('serverParam');
-  for (const param of input.params) {
-    if (param.template) {
-      await page.locator('#paramJsonDiv [onclick^="selectTemplate("]').click();
-      // 舊版模板選單被 layui 參數視窗遮住，直接派發選取與確認事件，沿用舊版的資料處理。
-      await page.locator('.tp-item-name').filter({ hasText: param.template }).dispatchEvent('click');
-      await page.locator('.tp-btn-primary').dispatchEvent('click');
-      await expect(page.locator('#paramList input[name=templateValue]')).toHaveValue(input.templateId);
-    } else {
-      await click('addParam');
-      const tr = page.locator('#paramList tr').last();
-      await tr.locator('[name=name]').fill(param.name);
-      await tr.locator('[name=value]').fill(param.value);
-      await tr.locator('.layui-form-select input').click();
-      await tr.locator('dd[lay-value="' + param.position + '"]').click();
-    }
-  }
-  if (input.batch) {
-    await click('showBatchInput');
-    await page.locator('#batchInputText').fill(input.batch);
-    await click('parseBatchInput');
-  }
-  await click('addParamOver');
-  const reloaded = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await click('addOver');
-  expect((await saved).ok()).toBe(true);
-  await reloaded;
-  return trackServer(page, input.ip ? input.ip + ':' + input.port : input.port);
-}
-
 async function saveViaVue(page, input) {
   await add(page, input.port);
   await field(page, 'ip').fill(input.ip);
@@ -614,20 +539,21 @@ async function saveViaVue(page, input) {
   return (await submit(page)).id;
 }
 
-async function compareSaves(page, input) {
-  const old = await saveViaLegacy(page, input);
-  const expected = await preview(page, old);
-  const oldParams = pairs((await detail(page, old)).paramJson);
-  await post(page, 'server/del', { id: old });
-  cleanup.pop();
+async function compareSaves(page, key, input) {
+  const expected = expectedOf(key);
   const id = await saveViaVue(page, input);
-  expect(await preview(page, id)).toBe(expected);
-  expect(pairs((await detail(page, id)).paramJson)).toEqual(oldParams);
-  return expected;
+  const conf = await preview(page, id);
+  expect(mask(conf, { CERT_DIR: certDir })).toBe(expected.conf);
+  const { paramJson } = await detail(page, id);
+  // 範本列沒有 name 與 value，存成 JSON 是 null，比之前也要轉一次
+  expect(JSON.parse(JSON.stringify(pairs(paramJson)))).toEqual(expected.params);
+  const templates = input.params.filter(param => param.template).map(param => param.template);
+  expect(JSON.parse(paramJson).filter(param => param.templateValue).map(param => param.templateName)).toEqual(templates);
+  return conf;
 }
 
-test('batch input server params match legacy', async ({ page }) => {
-  const conf = await compareSaves(page, {
+test('batch input server params match stored config', async ({ page }) => {
+  const conf = await compareSaves(page, '80:batch', {
     proxyType: 0, ip: '', port: '18991', serverName: 'e549-batch.test', params: [],
     batch: 'client_max_body_size 200m\nproxy_read_timeout 300s\nadd_header X-E542 y;#{\nif ($a) {#}\nreturn 401;\n}',
   });
@@ -635,14 +561,14 @@ test('batch input server params match legacy', async ({ page }) => {
 });
 
 for (const [proxyType, name] of ['http without locations', 'tcp', 'udp'].entries()) {
-  test('saved config matches legacy ' + name, async ({ page }) => {
+  test('saved config matches stored ' + name, async ({ page }) => {
     const http = proxyType === 0;
     const pair = copyPemPair(certDir, 'e549.pem', 'e549.key');
     const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e549-compare.test', ...pair });
     cleanup.push(['cert', cert.id]);
     const input = {
       proxyType, ip: '127.0.0.1', port: '18992', proxyProtocol: true, def: http, ipv6: http,
-      ssl: true, ...pair, certId: cert.id, http2: http ? 1 : 2,
+      ssl: true, ...pair, http2: http ? 1 : 2,
       tls: ['TLSv1.2', 'TLSv1.3'], rewrite: http, rewriteIp: '127.0.0.2', rewritePort: '18993',
       params: [{ name: http ? 'client_max_body_size' : 'proxy_timeout', value: http ? '12m' : '35s', position: 1 }],
     };
@@ -654,7 +580,7 @@ for (const [proxyType, name] of ['http without locations', 'tcp', 'udp'].entries
       await pool(page);
       input.upstreamName = 'e549-stream-form';
     }
-    const conf = await compareSaves(page, input);
+    const conf = await compareSaves(page, '80:saved-' + ['http', 'tcp', 'udp'][proxyType], input);
     expect(conf).toContain(input.params[0].name);
     expect(conf).toContain('127.0.0.1:18992');
     if (http) expect(conf).toContain('keepalive_timeout 61s');
