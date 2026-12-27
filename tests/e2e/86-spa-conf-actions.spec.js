@@ -500,7 +500,7 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
   await expect(alert).toHaveCount(0);
 });
 
-test('replace output matches legacy', async ({ page }) => {
+test('replace output matches generated config', async ({ page }) => {
   const comparisonDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e551-cmp-'));
   const target = path.join(comparisonDir, 'nginx.conf');
   const subs = path.join(path.dirname(target), 'conf.d');
@@ -519,18 +519,12 @@ test('replace output matches legacy', async ({ page }) => {
     const generated = await post(page, 'conf/loadConf');
     expect(generated.fileList.length).toBeGreaterThanOrEqual(2);
     const before = await count();
-    await page.goto(p + '?legacy=1');
-    await expect(page.locator('#nginxPath')).toHaveValue(target);
-    await expect(page.locator('#nginxContentOther input[name=subName]')).toHaveCount(generated.fileList.length);
-    await page.locator('button[onclick="replace()"]').click();
-    await expect.poll(count).toBe(before + 1);
-    const legacy = snapshot();
-    expect(Object.keys(legacy).length).toBe(generated.fileList.length + 1);
-    reset();
+    const expected = Object.fromEntries([['nginx.conf', generated.conf], ...generated.fileList.map(f => ['conf.d/' + f.name, f.conf])]
+      .map(([name, text]) => [name, Buffer.from(text)]));
     await open(page, true);
     await replace(page);
-    await expect.poll(count).toBe(before + 2);
-    expect(snapshot()).toEqual(legacy);
+    await expect.poll(count).toBe(before + 1);
+    expect(snapshot()).toEqual(expected);
   } finally {
     fs.rmSync(comparisonDir, { recursive: true, force: true });
   }

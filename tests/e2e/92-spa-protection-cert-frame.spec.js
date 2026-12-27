@@ -1097,31 +1097,12 @@ test('country labels follow language', async ({ browser }) => {
   }
 });
 
-test('geo request matches legacy', async ({ browser }) => {
+test('geo request matches stored params', async ({ browser }) => {
   await setRule('0', 'US');
   const before = await geoDetail(root);
-  const sent = [];
+  let sent;
   await withPage(browser, async ({ page }) => {
     await fakeGeoIp2(page);
-    const asia = msgs['geoStr.asia'];
-
-    await page.goto(LEGACY_HREF);
-    await page.locator('.layui-tab-title li').nth(3).click();
-    await expect(page.locator('#geoCountries .layui-colla-item')).toHaveCount(6);
-    await page.locator('#geoForm button[onclick="clearGeoRule()"]').click();
-    await page.locator('#geoCountries .layui-colla-title').filter({ hasText: asia }).click({ position: { x: 5, y: 5 } });
-    await page.locator('input[value="TW"] + .layui-form-checkbox').click();
-    await page.locator('input[value="JP"] + .layui-form-checkbox').click();
-    await page.locator('input[name="geoMode"][value="1"] + .layui-form-radio').click();
-    const legacyReq = page.waitForRequest((r) => pathIs('/adminPage/geo/addOver')(r) && r.method() === 'POST');
-    await page.locator('#geoForm button[onclick="saveGeoRule()"]').click();
-    sent.push(payload(await legacyReq));
-
-    // 還原規則後在 Vue 版做同樣的操作
-    const restored = await (await apiPost(root, '/adminPage/geo/addOver', { form: geoForm(before) })).json();
-    expect(restored.success, JSON.stringify(restored)).toBe(true);
-    expect(await geoDetail(root)).toMatchObject({ id: before.id, mode: 0, countries: 'US' });
-
     await openGeo(page);
     await page.locator('#app [data-action="geo-clear"]').click();
     await expand(page, 'asia');
@@ -1130,12 +1111,10 @@ test('geo request matches legacy', async ({ browser }) => {
     await page.getByRole('radio', { name: msgs['geoStr.deny'] }).check();
     const vueReq = page.waitForRequest((r) => pathIs('/adminPage/geo/addOver')(r) && r.method() === 'POST');
     await page.locator('#app [data-action="geo-submit"]').click();
-    sent.push(payload(await vueReq));
+    sent = payload(await vueReq);
     await expect(toast(page, msgs['geoStr.saved'])).toBeVisible();
   });
-  expect(sent[0]).toEqual({ id: before.id, mode: '1', countries: 'TW,JP', enable: 'true' });
-  expect(Object.keys(sent[1]).sort()).toEqual(Object.keys(sent[0]).sort());
-  expect(sent[1]).toEqual(sent[0]);
+  expect(sent).toEqual({ id: before.id, mode: '1', countries: 'TW,JP', enable: 'true' });
 });
 
 // ---------- 帳號、語系與 a11y ----------

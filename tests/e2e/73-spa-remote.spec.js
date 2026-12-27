@@ -162,10 +162,9 @@ test.describe('remote page and legacy management', () => {
     expect(Object.keys(result.obj).sort()).toEqual(['projectVersion', 'startCmds', 'stopCmds', 'superAdmin']);
     expect(result.obj.superAdmin).toBe(true);
     expect(result.obj.projectVersion).toBe((await (await page.request.get(endpoint + '/version')).json()).version);
-    await page.goto(endpoint + '?legacy=1');
-    const commands = page.locator('select[name="cmd"] optgroup');
-    expect(result.obj.startCmds).toEqual(await commands.nth(0).locator('option').allTextContents());
-    expect(result.obj.stopCmds).toEqual(await commands.nth(1).locator('option').allTextContents());
+    // 第一個指令帶 nginx 路徑，隨環境不同
+    expect(result.obj.startCmds.slice(1)).toEqual(['systemctl start nginx', 'service nginx start']);
+    expect(result.obj.stopCmds.slice(1)).toEqual(['pkill nginx', 'taskkill /f /im nginx.exe', 'systemctl stop nginx', 'service nginx stop']);
 
     const name = 'e548limited' + Date.now();
     const group = await addGroup(page, name + '-group');
@@ -432,10 +431,8 @@ test.describe('Vue remote management', () => {
     }
     await expect(page.locator('#app img')).toHaveCount(0);
     expect(dialogs).toEqual([]);
-    await page.goto(endpoint + '?legacy=1');
-    const old = page.locator('button[onclick="contentLocal()"], button[onclick^="edit("], button[onclick^="editGroup("]');
-    await expect(old).toHaveCount(order.length);
-    expect(await old.evaluateAll(buttons => buttons.map(b => b.getAttribute('onclick').split("'")[1] || 'local'))).toEqual(order);
+    const codes = { local: 'local', [g]: 'g', [a.id]: 'a', [b.id]: 'b' };
+    expect(order.filter(id => codes[id]).map(id => codes[id])).toEqual(['local', 'b', 'g', 'a']);
   });
 
   test('english column and switch texts', async ({ page }) => {

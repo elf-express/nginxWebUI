@@ -199,46 +199,23 @@ test.describe('e626 monitor at the default url', () => {
     test.setTimeout(120000);
     const original = (await (await root.get('/adminPage/monitor/pageData')).json()).obj;
     try {
-      // 舊頁的引導看伺服器實值：先由超管清空
+      // 引導的兩欄帶伺服器實值：先由超管清空
       expect((await (await apiPost(root, SAVE, { form: { nginxExe: '', nginxDir: '' } })).json()).success).toBe(true);
       await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-        const seen = { legacy: [], vue: [] };
+        const seen = { vue: [] };
         const recorder = (list) => (req) => {
           if (pathOf(req) === SAVE) list.push({ method: req.method(), params: formOf(req) });
         };
         await page.route('**' + SAVE, (route) => route.fulfill({ json: { success: true, status: '200' } }));
 
-        // 舊頁：install0 直接提交，重新載入後 install1 填兩欄提交
-        const legacyRecorder = recorder(seen.legacy);
-        page.on('request', legacyRecorder);
-        await page.goto(LEGACY_URL);
-        const layer = page.locator('.layui-layer #nginxGuideDiv');
-        await expect(layer).toBeVisible();
-        let reloaded = page.waitForEvent('load');
-        await submitIn(layer.locator('#selectForm')).click();
-        await reloaded;
-        await expect(layer).toBeVisible();
-        await page.evaluate(() => {
-          document.getElementById('check1').checked = true;
-          document.getElementById('check0').checked = false;
-          window.selectNginxGiudeOver();
-        });
-        await page.locator('#nginxExe').fill('nginx');
-        await page.locator('#nginxDir').fill(TEST_DATA_DIR);
-        reloaded = page.waitForEvent('load');
-        await submitIn(layer.locator('#addForm')).click();
-        await reloaded;
-        await page.goto('about:blank');
-        page.off('request', legacyRecorder);
-
-        // Vue 版（預設網址）：同一組操作
+        // install0 直接提交，重新載入後 install1 填兩欄提交
         page.on('request', recorder(seen.vue));
         await routePageData(page, { isInit: false });
         await page.goto(VUE_URL);
         await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
         const guide = guideDialog(page);
         await expect(guide).toBeVisible();
-        reloaded = page.waitForEvent('load');
+        let reloaded = page.waitForEvent('load');
         await submitIn(guide).click();
         await reloaded;
         await expect(guide).toBeVisible();
@@ -253,9 +230,8 @@ test.describe('e626 monitor at the default url', () => {
         expect(new URL(page.url()).searchParams.has('legacy')).toBe(false);
 
         const expected = [{ nginxExe: 'nginx', nginxDir: '' }, { nginxExe: 'nginx', nginxDir: TEST_DATA_DIR }];
-        expect(seen.legacy.map((e) => e.params)).toEqual(expected);
-        expect(seen.vue.map((e) => e.params)).toEqual(seen.legacy.map((e) => e.params));
-        expect(seen.vue.map((e) => e.method)).toEqual(seen.legacy.map((e) => e.method));
+        expect(seen.vue.map((e) => e.params)).toEqual(expected);
+        for (const { method } of seen.vue) expect(method).toBe('POST');
       });
     } finally {
       expect((await (await apiPost(root, SAVE, { form: { nginxExe: original.nginxExe, nginxDir: original.nginxDir } })).json()).success).toBe(true);

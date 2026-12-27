@@ -776,112 +776,101 @@ function recordParams(page) {
 const answered = (page, action) =>
   page.waitForResponse((res) => new URL(res.url()).pathname === `/adminPage/login/${action}`);
 
-test('request params match legacy', async ({ browser }) => {
+const SENT_CREDENTIALS = [['name', 'WlRjMk5DM211S3pvcWFZdDViaXo2Sm1m'], ['pass', 'UVdKalpERXlNelE9'], ['code', 'TVRJek5BPT0=']];
+/** 每種操作送出的 POST：鍵、值、順序都要一樣 */
+const EXPECTED_SENT = {
+  'remember=false auth=false': [
+    { action: 'getAuth', params: SENT_CREDENTIALS },
+    { action: 'login', params: [...SENT_CREDENTIALS, ['authCode', '']] },
+  ],
+  'remember=false auth=true': [
+    { action: 'getAuth', params: SENT_CREDENTIALS },
+    { action: 'login', params: [...SENT_CREDENTIALS, ['authCode', 'TVRJek5EVTI=']] },
+  ],
+  'remember=true auth=false': [
+    { action: 'getAuth', params: SENT_CREDENTIALS },
+    { action: 'login', params: [...SENT_CREDENTIALS, ['authCode', ''], ['remember', '1']] },
+  ],
+  'remember=true auth=true': [
+    { action: 'getAuth', params: SENT_CREDENTIALS },
+    { action: 'login', params: [...SENT_CREDENTIALS, ['authCode', 'TVRJek5EVTI='], ['remember', '1']] },
+  ],
+  addAdmin: [{ action: 'addAdmin', params: [['name', 'e764-測試-帳號'], ['pass', 'Abcd1234'], ['code', '1234']] }],
+  changeLang: [{ action: 'changeLang', params: [['lang', 'en_US']] }],
+};
+
+test('request params match stored values', async ({ browser }) => {
   const credentials = { name: 'e764-測試-帳號', pass: 'Abcd1234' };
   const authCode = '123456';
 
-  const open = async (legacy) => {
-    const page = await freshPage(browser);
-    const sent = recordParams(page);
-    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
-    await expect(page.locator('#app')).toHaveCount(legacy ? 0 : 1);
-    return { page, sent };
-  };
-
-  const signIn = async (legacy, remember, auth) => {
+  const signIn = async (remember, auth) => {
     const page = await freshPage(browser);
     const sent = recordParams(page);
     await mockPost(page, 'getAuth', { success: true, obj: { auth } });
     // 登入回失敗：參數照送，但不跳頁
     await mockPost(page, 'login', { success: false, msg: 'e764-params' });
-    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
-    await expect(page.locator('#app')).toHaveCount(legacy ? 0 : 1);
-    const scope = legacy ? '' : '#app ';
-    await page.locator(`${scope}#name`).fill(credentials.name);
-    await page.locator(`${scope}#pass`).fill(credentials.pass);
-    await page.locator(`${scope}#code`).fill(TEST_CAPTCHA);
-    if (remember) {
-      if (legacy) await page.locator('#remember + .layui-form-checkbox').click();
-      else await page.locator('#app #remember').check();
-    }
-    await expect(page.locator(`${scope}#remember`)).toBeChecked({ checked: remember });
+    await page.goto('/adminPage/login');
+    await expect(page.locator('#app')).toHaveCount(1);
+    await page.locator('#app #name').fill(credentials.name);
+    await page.locator('#app #pass').fill(credentials.pass);
+    await page.locator('#app #code').fill(TEST_CAPTCHA);
+    if (remember) await page.locator('#app #remember').check();
+    await expect(page.locator('#app #remember')).toBeChecked({ checked: remember });
 
-    let done = answered(page, 'login');
-    if (legacy) await page.locator('#loginForm button[onclick="getAuth()"]').click();
-    else await loginButton(page).click();
+    const done = answered(page, 'login');
+    await loginButton(page).click();
     if (auth) {
-      await page.locator(`${scope}#codeInput`).fill(authCode);
-      if (legacy) await page.locator('#codeDiv button[onclick="login()"]').click();
-      else await page.locator('#app #codeInput').press('Enter');
+      await page.locator('#app #codeInput').fill(authCode);
+      await page.locator('#app #codeInput').press('Enter');
     }
     await done;
     return sent;
   };
 
-  const addAdmin = async (legacy) => {
-    let opened;
-    if (legacy) {
-      opened = await open(true);
-      await expect(opened.page.locator('#name')).toBeVisible();
-      await opened.page.evaluate(() => {
-        layer.open({ type: 1, shade: false, title: loginStr.title2, closeBtn: false, area: ['450px', '480px'], content: $('#addUserDiv') });
-      });
-    } else {
-      const page = await freshPage(browser);
-      opened = { page, sent: recordParams(page) };
-      await mockPageData(page, { initialized: false });
-      await page.goto('/adminPage/login');
-    }
-    const { page, sent } = opened;
+  const addAdmin = async () => {
+    const page = await freshPage(browser);
+    const sent = recordParams(page);
+    await mockPageData(page, { initialized: false });
+    await page.goto('/adminPage/login');
     await mockPost(page, 'addAdmin', { success: false, msg: 'e764-params' });
     await page.locator('#adminName').fill(credentials.name);
     await page.locator('#adminPass').fill(credentials.pass);
     await page.locator('#repeatPass').fill(credentials.pass);
     await page.locator('#adminCode').fill(TEST_CAPTCHA);
     const done = answered(page, 'addAdmin');
-    if (legacy) await page.locator('#addUserDiv button[onclick="addAdmin()"]').click();
-    else await page.locator('#app button.ant-btn-primary').click();
+    await page.locator('#app button.ant-btn-primary').click();
     await done;
     return sent;
   };
 
-  const changeLang = async (legacy) => {
+  const changeLang = async () => {
     const page = await freshPage(browser);
     const sent = recordParams(page);
     // 回失敗：參數照送，但不整頁重新載入
     await mockPost(page, 'changeLang', { success: false, msg: 'e764-params' });
-    // 兩版的語言鈕都在初始化表單上
-    if (!legacy) await mockPageData(page, { initialized: false });
-    await page.goto(legacy ? '/adminPage/login?legacy=1' : '/adminPage/login');
+    // 語言鈕在初始化表單上
+    await mockPageData(page, { initialized: false });
+    await page.goto('/adminPage/login');
     const done = answered(page, 'changeLang');
-    if (legacy) {
-      await expect(page.locator('#name')).toBeVisible();
-      await page.evaluate(() => changeLang());
-      await page.locator('#changeLangDiv .lang-option[data-lang="en_US"]').click();
-      await page.locator('#changeLangDiv button[onclick="changeLangOver()"]').click();
-    } else {
-      await page.locator('#app .init-head button').click();
-      await page.locator('.ant-modal .ant-radio-wrapper').filter({ hasText: 'English' }).click();
-      await page.locator('.ant-modal').getByRole('button', { name: messages['commonStr.submit'], exact: true }).click();
-    }
+    await page.locator('#app .init-head button').click();
+    await page.locator('.ant-modal .ant-radio-wrapper').filter({ hasText: 'English' }).click();
+    await page.locator('.ant-modal').getByRole('button', { name: messages['commonStr.submit'], exact: true }).click();
     await done;
     return sent;
   };
 
   const compare = async (label, actions, run) => {
-    const legacy = await run(true);
-    const vue = await run(false);
-    expect(legacy.map((r) => r.action), `${label} legacy`).toEqual(actions);
-    expect(vue, label).toEqual(legacy);
-    // 兩版相等後，再比預期內容，避免兩版一起漏送
-    return Object.fromEntries(legacy.map((r) => [r.action, Object.fromEntries(r.params)]));
+    const vue = await run();
+    expect(vue.map((r) => r.action), label).toEqual(actions);
+    expect(vue, label).toEqual(EXPECTED_SENT[label]);
+    return Object.fromEntries(vue.map((r) => [r.action, Object.fromEntries(r.params)]));
   };
   const decode = (value) => Buffer.from(Buffer.from(value, 'base64').toString(), 'base64').toString('utf8');
 
   for (const remember of [false, true]) {
     for (const auth of [false, true]) {
       const label = `remember=${remember} auth=${auth}`;
-      const sent = await compare(label, ['getAuth', 'login'], (legacy) => signIn(legacy, remember, auth));
+      const sent = await compare(label, ['getAuth', 'login'], () => signIn(remember, auth));
       for (const params of [sent.getAuth, sent.login]) {
         expect([decode(params.name), decode(params.pass), decode(params.code)], label)
           .toEqual([credentials.name, credentials.pass, TEST_CAPTCHA]);

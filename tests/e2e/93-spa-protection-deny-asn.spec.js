@@ -631,7 +631,6 @@ test('legacy asn rule ids escaped', async ({ browser }) => {
 // ==================== E-616 Task 5：預設網址的黑名單、白名單、ASN 分頁 ====================
 
 const P = '/adminPage/protectionCert';
-const LEGACY = '/adminPage/protectionCert?legacy=1';
 const TAB_KEYS = ['geoip', 'deny', 'allow', 'geo', 'asn', 'cert'];
 const SHOT_DIR = path.join(__dirname, 'screenshots');
 const CJK = /[一-鿿]/;
@@ -2003,11 +2002,11 @@ test('literal values in lists and conflict', async ({ browser }) => {
   });
 });
 
-test('same request params as legacy', async ({ browser }) => {
+test('request params match stored values', async ({ browser }) => {
   routes.set('/cmp.txt', { status: 200, body: '198.51.100.51\n198.51.100.52\n' });
   const form = { name: 'e616-cmp', sourceUrl: `${sourceUrl}/cmp.txt`, fetchTime: '03:00', ip: '198.51.100.50' };
 
-  /** 每一輪：新增、改名、加入意圖、切 strict；回傳送出的參數（編輯的 id 換成代號） */
+  /** 新增、改名、加入意圖、切 strict；回傳送出的參數（編輯的 id 換成代號） */
   const round = async (steps) => {
     const sent = {};
     await withPage(browser, async ({ page }) => {
@@ -2016,8 +2015,6 @@ test('same request params as legacy', async ({ browser }) => {
         const request = page.waitForRequest((r) => new URL(r.url()).pathname === pathname && r.method() === 'POST');
         await run();
         sent[name] = payload(await request);
-        // 舊頁 textarea 的 serialize() 把換行送成 CRLF
-        if (sent[name].ip !== undefined) sent[name].ip = sent[name].ip.replaceAll('\r\n', '\n');
       };
       await steps.open(page);
       await capture('add', '/adminPage/denyAllow/addOver', () => steps.add(page));
@@ -2035,45 +2032,6 @@ test('same request params as legacy', async ({ browser }) => {
     return sent;
   };
 
-  // 舊頁存檔成功會整頁重新載入並回到第 1 個分頁
-  const legacyTab = (page, index) => page.locator('.layui-tab-title > li').nth(index).click();
-  const legacySave = async (page) => {
-    const reloaded = page.waitForEvent('load');
-    await page.locator('#daWindowDiv button[onclick="denyAllowNS.addOver()"]').click();
-    await reloaded;
-  };
-  const legacy = await round({
-    open: async (page) => {
-      await page.goto(LEGACY);
-      await legacyTab(page, 1);
-    },
-    add: async (page) => {
-      await page.locator(`.layui-tab-item.layui-show button[onclick="denyAllowNS.add('deny')"]`).click();
-      await page.locator('#daName').fill(form.name);
-      await page.locator('#daSourceUrl').fill(form.sourceUrl);
-      await page.locator('#daFetchTime').fill(form.fetchTime);
-      await page.locator('#daTagInput').fill(form.ip);
-      await page.locator('#daTagInput').press('Enter');
-      await legacySave(page);
-    },
-    rename: async (page, name) => {
-      await legacyTab(page, 1);
-      await page.locator('tr', { hasText: form.name }).locator('button', { hasText: /编辑|編輯|Edit/ }).click();
-      await expect(page.locator('#daName')).toHaveValue(form.name);
-      await page.locator('#daName').fill(name);
-      await legacySave(page);
-    },
-    addIntent: async (page) => {
-      await legacyTab(page, 4);
-      await page.locator('#btnAsnAddIntent').click();
-      await page.locator('.layui-layer-prompt .layui-layer-input').fill('13335');
-      await page.locator('.layui-layer-prompt .layui-layer-btn0').click();
-    },
-    strict: async (page) => {
-      await expect(page.locator('.layui-layer-prompt')).toHaveCount(0);
-      await page.locator('#asnProfileStrict + .layui-form-radio').click();
-    },
-  });
   const vue = await round({
     open: (page) => openTab(page, 'deny'),
     add: async (page) => {
@@ -2104,11 +2062,10 @@ test('same request params as legacy', async ({ browser }) => {
     },
   });
 
-  expect(legacy).toEqual({
+  expect(vue).toEqual({
     add: { id: '', type: 'deny', ...form },
     edit: { id: '<id>', type: 'deny', ...form, name: 'e616-cmp-2', ip: '198.51.100.51\n198.51.100.52' },
     addIntent: { asn: '13335', duration: '24h', note: '' },
     setProfile: { profile: 'strict' },
   });
-  expect(vue).toEqual(legacy);
 });
