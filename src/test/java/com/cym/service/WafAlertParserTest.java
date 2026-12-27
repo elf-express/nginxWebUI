@@ -8,7 +8,12 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import cn.hutool.json.JSONObject;
 
 /** LAPI alert → WAF 命中：只取 kind=waf、規則名稱與說明、站台去埠、in-band 判斷、CRS 分類 */
@@ -138,6 +143,60 @@ class WafAlertParserTest {
 	}
 
 	@Test
+	void cutNeverSplitsSurrogatePairs() {
+		JSONObject a = vpatch(1, "198.51.100.9", AT, "a.test");
+		String head = "a".repeat(WafAlertParser.MAX_USER_AGENT - 1);
+		a.set("meta", meta("name", list("crowdsecurity/vpatch-env-access"), "user_agent", list(head + "\uD83D\uDE00")));
+		assertEquals(head, parseOne(a).userAgent());
+		// emoji 剛好放得下時照留
+		String fits = "a".repeat(WafAlertParser.MAX_USER_AGENT - 2) + "\uD83D\uDE00";
+		a.set("meta", meta("name", list("crowdsecurity/vpatch-env-access"), "user_agent", list(fits + "tail")));
+		assertEquals(fits, parseOne(a).userAgent());
+	}
+
+	@Test
+	void cutHostDropsTrailingDot() {
+		String label = "a".repeat(WafAlertParser.MAX_HOST - 1);
+		assertEquals(label, parseOne(vpatch(1, "198.51.100.9", AT, label + "." + "b".repeat(10))).host());
+		// 截完只剩點就當沒有 host
+		assertNull(parseOne(vpatch(1, "198.51.100.9", AT, ".".repeat(WafAlertParser.MAX_HOST) + "b")).host());
+	}
+
+	@Test
+	void hostOfOnlyDotsIsNull() {
+		assertNull(WafAlertParser.hostOf("."));
+		assertNull(WafAlertParser.hostOf(".."));
+		assertNull(parseOne(vpatch(1, "198.51.100.9", AT, ".")).host());
+	}
+
+	@Test
+	void malformedAlertLogsIdAndExceptionClassOnly() {
+		JSONObject broken = vpatch(7702, "198.51.100.9", AT, "a.test");
+		broken.set("meta", meta("name", "[}secret-meta]"));
+		String page = array(vpatch(1, "198.51.100.9", AT, "a.test"), broken, vpatch(3, "198.51.100.9", AT, "a.test"));
+		Logger logger = (Logger) LoggerFactory.getLogger(WafAlertParser.class);
+		Level before = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		logger.setLevel(Level.DEBUG);
+		try {
+			assertEquals(List.of("1", "3"),
+					WafAlertParser.parseBatch(page).hits().stream().map(WafAlertParser.Hit::alertId).toList());
+		} finally {
+			logger.setLevel(before);
+			logger.detachAppender(appender);
+			appender.stop();
+		}
+		assertEquals(1, appender.list.size());
+		ILoggingEvent e = appender.list.get(0);
+		assertEquals(Level.DEBUG, e.getLevel());
+		assertEquals("waf alert skipped: id=7702 (JSONException)", e.getFormattedMessage());
+		// 例外本身的訊息會帶 meta 內容，不能一起記
+		assertNull(e.getThrowableProxy());
+	}
+
+	@Test
 	void crsInternalRulesAreThoseOutsideTheAttackRange() {
 		assertTrue(WafAlertParser.isCrsInternal("910999"));
 		assertFalse(WafAlertParser.isCrsInternal("911000"));
@@ -163,5 +222,9 @@ class WafAlertParserTest {
 		assertTrue(WafCategories.ALL.containsAll(expected.values()));
 		assertTrue(WafCategories.ALL.contains("vpatch"));
 		assertEquals(WafCategories.ALL.size(), WafCategories.ALL.stream().distinct().count());
+	}
+
+	private static WafAlertParser.Hit parseOne(JSONObject alert) {
+		return WafAlertParser.parseBatch(array(alert)).hits().get(0);
 	}
 }
