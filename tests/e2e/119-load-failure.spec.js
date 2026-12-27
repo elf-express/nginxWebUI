@@ -4,19 +4,10 @@
  */
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
-const { PAGES, expectLoadFailed } = require('./fixtures/load-failure');
+const { PAGES, BUILT_IN, dictionaryText, expectLoadFailed } = require('./fixtures/load-failure');
 
-const BUILT_IN = { message: 'Failed to load the page.', reload: 'Reload' };
 const SITE = '/adminPage/siteResource';
 const entryGlob = entry => `**/js/spa/${entry}.js*`;
-
-/** 伺服器目前語系的字典文字 */
-async function dictionaryText(page) {
-  const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
-  const text = { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] };
-  expect(text).toEqual({ message: expect.stringMatching(/\S/), reload: expect.stringMatching(/\S/) });
-  return text;
-}
 
 /** 改寫 path 那一頁的 HTML：common.html 輸出的 spaStr.<key> = "…"; 換成 replacement；同一頁後設的蓋過先設的 */
 async function rewriteDictionary(page, path, replacements) {

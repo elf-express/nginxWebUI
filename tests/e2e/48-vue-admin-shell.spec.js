@@ -8,6 +8,7 @@ const path = require('path');
 const http = require('http');
 const { PROJECT_ROOT, TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
 const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
@@ -503,14 +504,11 @@ test.describe('Vue 後台外框', () => {
     expect(documents).toHaveLength(1);
   });
 
-  test('basic 頁：basic 入口失敗才回舊版頁，並保留原 query', async ({ page }) => {
+  test('basic 頁：basic entry shows load failure', async ({ page }) => {
+    const text = await dictionaryText(page);
     await page.route('**/js/spa/basic.js*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/javascript', body: 'throw new Error("basic boom")' }));
-    await page.goto('/adminPage/basic?tab=e379');
-    await page.waitForURL(/legacy=1/);
-    const url = new URL(page.url());
-    expect(url.searchParams.get('tab')).toBe('e379');
-    expect(url.searchParams.get('legacy')).toBe('1');
+    await expectStaysOnLoadFailure(page, '/adminPage/basic?tab=e379', text, 'table.layui-table');
   });
 
   test('外框樣式載入失敗時回退舊版外框，頁面不重載', async ({ page }) => {

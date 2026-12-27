@@ -5,6 +5,7 @@ const { login, loginAs, adminIdByName, apiPost, TEST_CAPTCHA, TEST_ADMIN, TEST_P
   TEST_DATA_DIR, newSessionAs, csrfPost } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const endpoint = '/adminPage/remote';
 const baseForm = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr: 'e547', code: TEST_CAPTCHA };
@@ -358,13 +359,13 @@ test.describe('Vue remote management', () => {
     await legacy(page);
   });
 
-  for (const [title, pattern, status] of [
-    ['bundle 404', '**/js/spa/remote.js*', 404], ['i18n 500', '**/adminPage/i18n*', 500],
+  for (const [title, pattern, status, textOf] of [
+    ['bundle 404', '**/js/spa/remote.js*', 404, dictionaryText], ['i18n 500', '**/adminPage/i18n*', 500, builtInText],
   ]) {
-    test('falls back on ' + title, async ({ page }) => {
+    test('shows load failure on ' + title, async ({ page }) => {
+      const text = await textOf(page);
       await page.route(pattern, route => route.fulfill({ status, body: '' }));
-      await page.goto(endpoint);
-      await legacy(page);
+      await expectStaysOnLoadFailure(page, endpoint, text, '#tree-table, #windowDiv');
     });
   }
 

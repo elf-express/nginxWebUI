@@ -4,6 +4,7 @@ const path = require('path');
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, loginAs, apiPost, createLimitedAdmin } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/siteResource';
 // 本 spec 建立的 www 目錄名稱都含這個標記，清理時只刪這些列
@@ -143,15 +144,15 @@ test('legacy=1 shows old page', async ({ page }) => {
   await legacy(page);
 });
 
-for (const [name, pattern, response] of [
-  ['bundle 404', '**/js/spa/siteResource.js*', { status: 404, body: '' }],
-  ['bundle runtime error', '**/js/spa/siteResource.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
-  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+for (const [name, pattern, response, textOf] of [
+  ['bundle 404', '**/js/spa/siteResource.js*', { status: 404, body: '' }, dictionaryText],
+  ['bundle runtime error', '**/js/spa/siteResource.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }, builtInText],
 ]) {
-  test('falls back on ' + name, async ({ page }) => {
+  test('shows load failure on ' + name, async ({ page }) => {
+    const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await page.goto(url);
-    await legacy(page);
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-tab');
   });
 }
 
