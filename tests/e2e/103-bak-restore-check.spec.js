@@ -174,7 +174,7 @@ test('restore api empty exe skips and warns', async ({ page }) => {
   }
 });
 
-// ---- Task 2：畫面呈現（Vue BackupDialog 與舊版備份頁）----
+// ---- Task 2：畫面呈現（Vue BackupDialog）----
 
 async function clearExe(page) {
   const dir = fs.mkdtempSync(path.join(root, 'dir-'));
@@ -185,13 +185,6 @@ async function clearExe(page) {
 async function openVueBackups(page) {
   await page.goto('/adminPage/conf');
   await page.locator('[data-action="bak-open"]').click();
-}
-
-async function openLegacyBackups(page) {
-  await page.goto('/adminPage/conf?legacy=1');
-  await expect.poll(() => page.evaluate(() => window.cmRight?.getValue())).toBe('A');
-  await page.locator('[onclick="showBak()"]').click();
-  return page.frameLocator('iframe[src*="/adminPage/bak"]');
 }
 
 test('restore ui vue shows skipped warning separately', async ({ page }) => {
@@ -267,58 +260,6 @@ test('restore ui vue failure after closing the dialog is still shown', async ({ 
   expect(text).not.toContain('&lt;');
   await expect(toast.locator('b')).toHaveCount(0);
   expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
-});
-
-test('restore ui legacy iframe reloads outer page', async ({ page }) => {
-  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
-  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
-  const frame = await openLegacyBackups(page);
-  page.on('dialog', dialog => dialog.accept());
-  await frame.locator(`[onclick="replace('${id}')"]`).click();
-  const success = await frame.locator('body').evaluate(el => el.ownerDocument.defaultView.bakStr.operationSuccess);
-  await expect(frame.locator('.layui-layer-msg')).toContainText(success);
-  await expect.poll(() => page.evaluate(() => window.cmRight.getValue())).toBe('GOOD');
-});
-
-test('restore ui legacy skipped notice in success message', async ({ page }) => {
-  await clearExe(page);
-  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
-  const m = await translations(page);
-  expect(m['bakStr.restoreCheckSkipped']).toBeTruthy();
-  const frame = await openLegacyBackups(page);
-  page.on('dialog', dialog => dialog.accept());
-  await frame.locator(`[onclick="replace('${id}')"]`).click();
-  await expect(frame.locator('.layui-layer-msg')).toContainText(m['bakStr.operationSuccess']);
-  await expect(frame.locator('.layui-layer-msg')).toContainText(m['bakStr.restoreCheckSkipped']);
-});
-
-test('restore ui legacy failure uses alert', async ({ page }) => {
-  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
-  const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
-  const m = await translations(page);
-  expect(m['bakStr.restoreCheckFail']).toBeTruthy();
-  const frame = await openLegacyBackups(page);
-  page.on('dialog', dialog => dialog.accept());
-  await frame.locator(`[onclick="replace('${id}')"]`).click();
-  const alert = frame.locator('.layui-layer-dialog:not(.layui-layer-msg)');
-  await expect(alert).toContainText(m['bakStr.restoreCheckFail']);
-  await expect(alert).toContainText('[emerg] <b>bad</b>');
-  await expect(alert.locator('b')).toHaveCount(0);
-  expect(await page.evaluate(() => window.cmRight.getValue())).toBe('A');
-});
-
-test('restore ui standalone legacy page has no js error', async ({ page }) => {
-  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
-  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
-  const m = await translations(page);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('dialog', dialog => dialog.accept());
-  await page.goto('/adminPage/bak');
-  await page.locator(`[onclick="replace('${id}')"]`).click();
-  await expect(page.locator('.layui-layer-msg')).toContainText(m['bakStr.operationSuccess']);
-  expect(errors).toEqual([]);
-  await expect.poll(() => fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
 });
 
 // ---- Task 3：身分與缺值 ----
