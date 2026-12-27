@@ -388,18 +388,17 @@ onBeforeUnmount(() => {
           :un-checked-children="t('commonStr.close')" @change="toggleDecompose" />
       </label>
       <Alert v-if="editMode" class="edit-mode-banner" type="warning" :message="t('confStr.editModeActive')" />
-      <PathFields v-model="paths" :show="['nginxExe', 'nginxDir']" :invalid="invalid" :can-write="canWrite" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
+      <PathFields v-model="paths" :show="['nginxExe', 'nginxDir', 'nginxPath']" :invalid="invalid" :can-write="canWrite" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
       <div class="conf-columns">
         <div>
           <GeneratedPanel v-if="generatedReady && !switching" v-model:main="doc.main" v-model:subs="doc.subs"
             :tmp="data.tmp" :decompose="decompose" :edit-mode="editMode" />
         </div>
         <div class="target-column">
-          <PathFields v-model="paths" :show="['nginxPath']" :invalid="invalid" :can-write="canWrite" :before-pick="saver.flush" @input="saver.schedule" @picked="picked" />
-          <TargetPanel :ext="target" :decompose="decompose" />
+          <TargetPanel :ext="target" :path="paths.nginxPath" :decompose="decompose" />
         </div>
       </div>
-      <DiffModal :open="diffOpen" :before="target?.conf ?? ''" :after="doc.main" :base-text-name="t('confStr.target')"
+      <DiffModal :open="diffOpen" :title="t('confStr.compare')" :before="target?.conf ?? ''" :after="doc.main" :base-text-name="t('confStr.target')"
         :new-text-name="t('confStr.build')" side-by-side @close="diffOpen = false" />
       <ResultDialog v-if="result" open :title="result.title" :raw="result.raw" :show-ai-fix="!!currentFix" @close="result = undefined" @ai-fix="requestFix" />
       <ConnectivityModal v-if="connections" open :results="connections" @close="connections = undefined" />
@@ -411,6 +410,16 @@ onBeforeUnmount(() => {
 <style scoped>
 .conf-readonly { margin-bottom: 12px; }
 .conf-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.conf-columns :deep(.panel-title) {
+  margin: 0; height: 36px; line-height: 36px; font-size: 12.5px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 只套主檔；子檔維持 CodeMirror 預設的 300px。含邊框計高，編輯模式 2px 邊框時兩側仍等高 */
+.conf-columns :deep(.main-editor .CodeMirror) {
+  box-sizing: border-box; height: 420px; min-height: 360px; font-size: 12px; line-height: 20px;
+}
+/* CodeMirror 量到寬度後加 1px 寫回 inline style，實際為 42px；行號更長時仍會自動加寬 */
+.conf-columns :deep(.main-editor .CodeMirror-linenumbers) { width: 41px; }
 @media (max-width: 767px) {
   .conf-columns { grid-template-columns: minmax(0, 1fr); }
 }
