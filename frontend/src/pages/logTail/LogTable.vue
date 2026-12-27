@@ -7,7 +7,7 @@ import { formatSize, layoutFor } from './logView'
 type Role = 'access' | 'error'
 interface Column {
   label: string
-  kind: 'time' | 'level' | 'status' | 'mono' | 'code' | 'number'
+  kind: 'time' | 'level' | 'status' | 'mono' | 'code' | 'method' | 'number'
   /** Fixed width in px; columns without one share the rest. */
   width?: number
 }
@@ -31,7 +31,7 @@ const COLUMNS: Record<Role, Column[]> = {
   access: [
     { label: 'logStr.colTime', kind: 'time', width: 200 },
     { label: 'logStr.colIp', kind: 'mono', width: 120 },
-    { label: 'logStr.colMethod', kind: 'code', width: 60 },
+    { label: 'logStr.colMethod', kind: 'method', width: 60 },
     { label: 'logStr.colPath', kind: 'mono' },
     { label: 'logStr.colStatus', kind: 'status', width: 64 },
     { label: 'logStr.colSize', kind: 'number', width: 72 },
@@ -168,12 +168,15 @@ onBeforeUnmount(() => observer?.disconnect())
 th { position: sticky; top: 0; z-index: 2; padding: 8px; border-bottom: 1px solid #f0f0f0; background: #fafafa; text-align: left; font-size: 12px; font-weight: 600; white-space: nowrap; }
 td { padding: 6px 8px; border-bottom: 1px solid #f6f7f9; vertical-align: top; }
 /* The neighbour's padding is gap enough here, and OPTIONS or a seven digit size needs the room. */
-th.code, td.code { padding-right: 0; }
+th.code, td.code, th.method, td.method { padding-right: 0; }
 th.number, td.number { padding-left: 0; text-align: right; }
 tbody tr:hover td { background: #fafcff; }
 .cell { overflow: hidden; text-overflow: ellipsis; white-space: pre; tab-size: 4; }
 .wrap-lines .cell { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cell.time, .cell.mono, .cell.code { font-family: var(--font-mono, monospace); font-size: 11px; }
+/* Never cut, whatever the wrap switch says: a longer value folds, and PROPPATCH may use the padding of the next cell. */
+td.method, td.number { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+td.method span { display: block; width: max-content; max-width: calc(100% + 8px); }
+.cell.time, .cell.mono, .cell.code, .cell.method { font-family: var(--font-mono, monospace); font-size: 11px; }
 .cell.time { line-height: 1.45; }
 .cell.time, .cell.number { font-variant-numeric: tabular-nums; }
 .cell.muted { color: rgba(0, 0, 0, .45); }

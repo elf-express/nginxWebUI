@@ -224,6 +224,18 @@ describe('LogTable layout', () => {
     expect(wrapper.find('[tabindex]').exists()).toBe(false)
   })
 
+  // The stylesheet lets these two kinds of cell show their whole value; a browser has to check the rest.
+  it.each([
+    ['access', ACCESS_LINE, [2], [5]],
+    ['error', ERROR_LINE, [], []],
+  ] as const)('only the method and the size are marked as never cut: %s', (role, line, method, number) => {
+    render(role, [line])
+
+    const marked = (kind: string) => rows()[0].findAll('td').flatMap((td, index) => (td.classes(kind) ? [index] : []))
+    expect(marked('method')).toEqual(method)
+    expect(marked('number')).toEqual(number)
+  })
+
   it('cards keep every field with its label', async () => {
     // Arrange
     render('access', [ACCESS_LINE, CONTINUATION])
