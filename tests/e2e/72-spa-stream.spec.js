@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/stream';
 // 本 spec 建立的 stream 名稱都以這個前綴開頭，清理時只刪這些
@@ -95,12 +96,6 @@ async function open(page) {
   await expect(page.locator('#app .ant-table')).toBeVisible();
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-table').first()).toBeVisible();
-}
-
 /** 等清單重新載入 */
 function listed(page) {
   return page.waitForResponse(r => r.url().includes('/adminPage/stream/pageData') && r.ok());
@@ -127,15 +122,15 @@ test('legacy=1 shows old page', async ({ page }) => {
   await expect(page.locator('#app')).toHaveCount(0);
 });
 
-for (const [name, pattern, response] of [
-  ['bundle 404', '**/js/spa/stream.js*', { status: 404, body: '' }],
-  ['bundle runtime error', '**/js/spa/stream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
-  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+for (const [name, pattern, response, textOf] of [
+  ['bundle 404', '**/js/spa/stream.js*', { status: 404, body: '' }, dictionaryText],
+  ['bundle runtime error', '**/js/spa/stream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }, builtInText],
 ]) {
-  test('falls back on ' + name, async ({ page }) => {
+  test('shows load failure on ' + name, async ({ page }) => {
+    const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await page.goto(url);
-    await legacy(page);
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table');
   });
 }
 

@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL, TEST_ADMIN, selectServerFile } = require('./helpers');
+const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 let original;
 let fixtureRoot;
@@ -202,17 +203,11 @@ test('spa=1 has no special effect', async ({ page }) => {
   await expect(page.locator('#cmdForm,#nginxContent,script[src*="/js/adminPage/conf/index.js"],script[src*="auto-line-number.js"],script[src*="base64.js"]')).toHaveCount(0);
 });
 
-test('bundle 404 falls back once', async ({ page }) => {
-  const navigations = [];
-  page.on('framenavigated', frame => {
-    if (frame === page.mainFrame()) navigations.push(frame.url());
-  });
+test('bundle 404 shows load failure', async ({ page }) => {
+  const text = await dictionaryText(page);
   await page.route('**/js/spa/conf.js*', route => route.fulfill({ status: 404 }));
-  await page.goto(spa, { waitUntil: 'commit' });
-  await expect(page.locator('#cmdForm')).toHaveCount(1);
-  expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
+  await expectStaysOnLoadFailure(page, spa, text, '#cmdForm');
   expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
-  expect(navigations).toHaveLength(2);
 });
 
 test('spa and legacy together is legacy', async ({ page }) => {

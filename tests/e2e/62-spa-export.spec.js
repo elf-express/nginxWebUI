@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/export';
 const dataButton = /匯出配置數據|导出配置数据/;
@@ -68,15 +69,15 @@ test('JSON import without a file returns selectFile', async ({ page }) => {
   expect(await response.json()).toMatchObject({ success: false, msg: expect.stringMatching(/請選擇文件|请选择文件/) });
 });
 
-for (const [name, pattern, response] of [
-  ['bundle 404', '**/js/spa/export.js*', { status: 404, body: '' }],
-  ['bundle runtime error', '**/js/spa/export.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
-  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+for (const [name, pattern, response, textOf] of [
+  ['bundle 404', '**/js/spa/export.js*', { status: 404, body: '' }, dictionaryText],
+  ['bundle runtime error', '**/js/spa/export.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }, builtInText],
 ]) {
-  test('falls back on ' + name, async ({ page }) => {
+  test('shows load failure on ' + name, async ({ page }) => {
+    const text = await textOf(page);
     await page.route(pattern, (route) => route.fulfill(response));
-    await page.goto(url);
-    await legacy(page);
+    await expectStaysOnLoadFailure(page, url, text, 'iframe[name=uploadTarget]');
   });
 }
 
