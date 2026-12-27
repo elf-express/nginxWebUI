@@ -413,6 +413,10 @@ test('english labels', async ({ page }) => {
       return copy.textContent;
     });
     expect(chrome).not.toMatch(/[\u4e00-\u9fff]/);
+    // 圖示按鈕的名稱在 aria-label，上面的文字比對看不到
+    const iconNames = await page.locator('#app .actions button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')).join(' '));
+    expect(iconNames).toContain(messages['commonStr.edit']);
+    expect(iconNames).not.toMatch(/[\u4e00-\u9fff]/);
     await openAdd(page);
     await expect(modal(page)).toContainText(messages['templateStr.group']);
     await expect(modal(page)).toContainText(messages['templateStr.defTip']);

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
@@ -58,8 +60,10 @@ async function mountPage() {
 }
 
 type Page = Awaited<ReturnType<typeof mountPage>>
-const button = (scope: Pick<ReturnType<Page['get']>, 'findAll'>, label: string) => scope.findAll('button').find(b => b.text() === label)!
+const button = (scope: Pick<ReturnType<Page['get']>, 'findAll'>, label: string) => scope.findAll('button').find(b => (b.attributes('aria-label') ?? b.text()) === label)!
 const groupItems = (page: Page) => page.findAll('.ant-collapse-item')
+// jsdom 不排版，寫在 <style> 的數值直接讀原始檔（工作目錄是 frontend）
+const source = readFileSync(resolve(process.cwd(), 'src/pages/template/TemplatePage.vue'), 'utf8')
 const lastConfirm = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
 
 it('renders groups with counts and empty state', async () => {
@@ -207,4 +211,23 @@ it('edit detail failure reports and keeps form closed', async () => {
   await flushPromises()
   expect(notifyError).toHaveBeenCalledWith(error)
   expect(page.find('.form-stub').exists()).toBe(false)
+})
+
+it('row actions are two icon buttons in a 96px column', async () => {
+  const page = await mountPage()
+  const rows = page.findAll('tbody tr.ant-table-row')
+  expect(rows).toHaveLength(3)
+  for (const tr of rows) {
+    const buttons = tr.findAll('.actions button')
+    expect(buttons.map(b => b.attributes('aria-label'))).toEqual(['commonStr.edit', 'commonStr.del'])
+    expect(buttons.map(b => b.text())).toEqual(['', ''])
+    expect(buttons.map(b => b.get('.anticon').classes()[1])).toEqual(['anticon-edit', 'anticon-delete'])
+    expect(buttons.map(b => b.classes().includes('ant-btn-dangerous'))).toEqual([false, true])
+    expect(buttons.some(b => b.attributes('title') !== undefined)).toBe(false)
+  }
+  const table = page.get('table')
+  const index = table.findAll('thead th').findIndex(th => th.text() === 'commonStr.operation')
+  expect(table.findAll('colgroup col')[index].attributes('style')).toBe('width: 96px;')
+  expect(table.findAll('tbody tr.ant-table-row')[0].findAll('td')[index].attributes('style')).toContain('padding-inline: 12px')
+  expect(source).toMatch(/\.actions \{[^}]*flex-wrap: nowrap;[^}]*gap: 4px;/)
 })

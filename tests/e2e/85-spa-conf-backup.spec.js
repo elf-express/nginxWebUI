@@ -448,9 +448,9 @@ test('backup operations', async ({ page }) => {
   await openBackups(page);
   const closeLast = () => page.locator('.ant-modal:visible .ant-modal-close').last().click();
   await action(page, 'bak-content').first().click();
-  const preview = page.locator('.ant-modal:visible textarea');
-  await expect(preview).toHaveValue('second');
-  await expect(preview).toHaveJSProperty('readOnly', true);
+  const preview = page.locator('.ant-modal:visible .code-text');
+  await expect.poll(() => preview.textContent()).toBe('second');
+  await expect(page.locator('.ant-modal:visible').last().locator('input, textarea, [contenteditable]')).toHaveCount(0);
   await expect(page.locator('.ant-modal-title').last()).toHaveText(m['commonStr.preview']);
   await closeLast();
   await action(page, 'bak-compare').first().click();
