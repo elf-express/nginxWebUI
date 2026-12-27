@@ -79,5 +79,5 @@
 
 #### Scenario: 校驗時丟出有訊息的例外
 
-- **WHEN** 例外訊息是 `boom`；超管 POST `/adminPage/conf/checkBase` 與 `/adminPage/conf/checkDetail`。
+- **WHEN** 例外訊息是 `boom`；超管 POST `/adminPage/conf/checkDetail`，再 POST `/adminPage/conf/check`。
 - **THEN** 輸出含 `boom`（照舊）。

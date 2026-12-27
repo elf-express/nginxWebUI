@@ -285,7 +285,7 @@ public class ConfController extends BaseController {
 			return renderError(CmdOutputHtml.blue(cmd) + "<br>" + m.get("confStr.verifyTimeout"));
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			rs = String.valueOf(e.getMessage());
+			rs = StrUtil.nullToEmpty(e.getMessage());
 		}
 
 		cmd = CmdOutputHtml.blue(cmd);
@@ -409,7 +409,35 @@ public class ConfController extends BaseController {
 		return renderSuccess(map);
 	}
 
-	Function<String, String> reloadExec = cmd -> RuntimeUtil.execForStr(cmd);
+	/** 重載指令的預設時限（秒） */
+	static final long DEFAULT_RELOAD_TIMEOUT_SECONDS = 60;
+	/** 系統屬性：覆寫重載指令的時限（秒），每次重載都重讀；測試用它縮短 */
+	static final String RELOAD_TIMEOUT_PROPERTY = "nginxwebui.reloadTimeoutSeconds";
+
+	static long reloadTimeoutSeconds() {
+		String v = System.getProperty(RELOAD_TIMEOUT_PROPERTY);
+		if (StrUtil.isNotBlank(v)) {
+			try {
+				long n = Long.parseLong(v.trim());
+				if (n > 0) {
+					return n;
+				}
+			} catch (NumberFormatException ignored) {
+			}
+			LoggerFactory.getLogger(ConfController.class).warn("{}={} 不是正整數，改用預設 {}s", RELOAD_TIMEOUT_PROPERTY, v, DEFAULT_RELOAD_TIMEOUT_SECONDS);
+		}
+		return DEFAULT_RELOAD_TIMEOUT_SECONDS;
+	}
+
+	/** 重載時握著共用鎖：指令卡住要有時限，否則替換、還原與狀態端點都會跟著卡住（E-848） */
+	Function<String, String> reloadExec = cmd -> {
+		try {
+			return NginxTestService.execWithTimeout(cmd, reloadTimeoutSeconds());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new RuntimeException("nginx reload interrupted", e);
+		}
+	};
 
 	String execReload(String cmd) {
 		return reloadExec.apply(cmd);
@@ -449,11 +477,11 @@ public class ConfController extends BaseController {
 				settingService.set("nginxDir", dir);
 			}
 
+			String cmd = exe + " -s reload -c " + path;
+			if (StrUtil.isNotEmpty(dir)) {
+				cmd += " -p " + dir;
+			}
 			try {
-				String cmd = exe + " -s reload -c " + path;
-				if (StrUtil.isNotEmpty(dir)) {
-					cmd += " -p " + dir;
-				}
 				String rs = execReload(cmd);
 
 				cmd = CmdOutputHtml.blue(cmd);
@@ -467,6 +495,10 @@ public class ConfController extends BaseController {
 
 					return renderSuccess(cmd + "<br>" + m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(rs) + tail);
 				}
+			} catch (NginxTestService.NginxTimeoutException e) {
+				// 例外訊息寫的是 nginx -t，不記進日誌，免得誤認成校驗逾時
+				logger.warn("nginx reload timed out: limit={}s cmd={}", reloadTimeoutSeconds(), cmd);
+				return renderError(m.get("confStr.reloadTimeout"));
 			} catch (Exception e) {
 				logger.error(e.getMessage(), e);
 				return renderSuccess(m.get("confStr.reloadFail") + "<br>" + CmdOutputHtml.lines(e.getMessage()));
