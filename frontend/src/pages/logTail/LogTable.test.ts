@@ -1,5 +1,6 @@
 import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setMessages } from '../../shared/i18n'
 import LogTable from './LogTable.vue'
 
@@ -24,6 +25,13 @@ const kinds = () => rows().map((row) => row.attributes('data-kind'))
 // textContent instead of text(), which trims.
 const cells = (row: DOMWrapper<Element>) => row.findAll('td').map((td) => td.element.textContent)
 const rawTexts = () => wrapper.findAll('[data-testid="raw-text"]').map((raw) => raw.element.textContent)
+
+const IPV6_LINE = '2001:db8:85a3:1234:5678:8a2e:370:7334 - - [27/Dec/2026:16:07:56 +0800] "GET /a HTTP/1.1" 200 612 "-" ' +
+  '"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"'
+const ACCESS_LABELS = [
+  'logStr.colTime', 'logStr.colIp', 'logStr.colMethod', 'logStr.colPath', 'logStr.colStatus', 'logStr.colSize',
+  'logStr.colReferer', 'logStr.colUserAgent', 'logStr.colHost',
+]
 
 // No messages are set unless a test sets them, so t() returns the key.
 afterEach(() => {
@@ -159,5 +167,191 @@ describe('LogTable', () => {
     expect(message).not.toBeNull()
     expect(rows()[0].findAll('td')[3].element.firstChild).toBe(message)
     expect(wrapper.get('[data-testid="raw-text"]').element.firstChild).toBe(raw)
+  })
+})
+
+describe('LogTable layout', () => {
+  const observers: Observer[] = []
+  class Observer {
+    observe = vi.fn()
+    disconnect = vi.fn()
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this)
+    }
+  }
+
+  beforeEach(() => {
+    observers.length = 0
+    vi.stubGlobal('ResizeObserver', Observer)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.innerHTML = ''
+  })
+
+  async function resizeTo(width: number): Promise<void> {
+    const [observer] = observers
+    observer.callback([{ contentRect: { width } } as ResizeObserverEntry], observer as unknown as ResizeObserver)
+    await nextTick()
+  }
+  const hasTable = () => wrapper.find('[data-testid="log-table"]').exists()
+  const cards = () => wrapper.findAll('[data-testid="log-card"]')
+  const labels = (card: DOMWrapper<Element>) => card.findAll('dt').map((dt) => dt.text())
+  const values = (card: DOMWrapper<Element>) => card.findAll('dd').map((dd) => dd.element.textContent)
+  const titles = (selector: string) => wrapper.findAll(selector).map((cell) => cell.attributes('title'))
+
+  it('wrap off truncates and puts the full value in title', async () => {
+    // Arrange
+    render('access', [IPV6_LINE, 'a raw line'])
+    const [parsed, raw] = rows()
+
+    // Assert
+    const shown = cells(parsed)
+    expect(shown[1]).toBe('2001:db8:85a3:1234:5678:8a2e:370:7334')
+    expect(shown[7]).toMatch(/^Mozilla.*Safari\/537\.36$/)
+    expect(parsed.findAll('td').map((td) => td.attributes('title'))).toEqual(shown)
+    expect(shown[5]).toBe('612 logStr.unitByte')
+    expect(raw.get('td').attributes('title')).toBeUndefined()
+    expect(wrapper.get('[data-testid="log-table"]').classes('wrap-lines')).toBe(false)
+    expect(wrapper.find('[tabindex]').exists()).toBe(false)
+
+    // Act
+    await wrapper.setProps({ wrap: true })
+
+    // Assert
+    expect(titles('tbody td').every((title) => title === undefined)).toBe(true)
+    expect(wrapper.get('[data-testid="log-table"]').classes('wrap-lines')).toBe(true)
+    expect(wrapper.find('[tabindex]').exists()).toBe(false)
+  })
+
+  it('cards keep every field with its label', async () => {
+    // Arrange
+    render('access', [ACCESS_LINE, CONTINUATION])
+
+    // Act
+    await resizeTo(750)
+
+    // Assert
+    expect(hasTable()).toBe(false)
+    expect(rows()).toHaveLength(0)
+    expect(cards().map((card) => card.attributes('data-kind'))).toEqual(['parsed', 'raw'])
+    expect(labels(cards()[0])).toEqual(ACCESS_LABELS)
+    expect(values(cards()[0])).toEqual(ACCESS_CELLS)
+    expect(cards()[0].get('[data-tone]').attributes('data-tone')).toBe('4xx')
+    expect(cards()[1].text()).toBe(`logStr.rawLine${CONTINUATION}`)
+    expect(cards()[1].find('dl').exists()).toBe(false)
+    expect(rawTexts()).toEqual([CONTINUATION])
+    expect(wrapper.find('[data-testid="unparsed-notice"]').exists()).toBe(true)
+  })
+
+  it.each([
+    ['error', 750, 0, 1, ERROR_LINE],
+    ['error', 360, 1, 0, ERROR_LINE],
+    ['access', 360, 1, 0, ACCESS_LINE],
+    ['access', 910, 0, 1, ACCESS_LINE],
+  ] as const)('the role and the width pick the layout: %s at %i', async (role, width, cardCount, rowCount, line) => {
+    render(role, [line])
+
+    await resizeTo(width)
+
+    expect(cards()).toHaveLength(cardCount)
+    expect(rows()).toHaveLength(rowCount)
+    expect(hasTable()).toBe(rowCount === 1)
+  })
+
+  it('error cards keep the four fields', async () => {
+    render('error', [ERROR_LINE])
+
+    await resizeTo(360)
+
+    expect(labels(cards()[0])).toEqual(['logStr.colTime', 'logStr.colLevel', 'logStr.colProcess', 'logStr.colMessage'])
+    expect(values(cards()[0])).toEqual(ERROR_CELLS)
+  })
+
+  it('cards follow wrap like the table does', async () => {
+    // Arrange
+    render('access', [IPV6_LINE, CONTINUATION])
+    await resizeTo(360)
+    const agent = cards()[0].findAll('dd')[7].get('span').element.firstChild
+    const raw = wrapper.get('[data-testid="raw-text"]').element.firstChild
+
+    // Assert
+    expect(titles('dd')).toEqual(values(cards()[0]))
+    expect(wrapper.get('[data-testid="log-cards"]').classes('wrap-lines')).toBe(false)
+    expect(wrapper.find('[tabindex]').exists()).toBe(false)
+
+    // Act
+    await wrapper.setProps({ wrap: true })
+
+    // Assert
+    expect(titles('dd').every((title) => title === undefined)).toBe(true)
+    expect(wrapper.get('[data-testid="log-cards"]').classes('wrap-lines')).toBe(true)
+    expect(agent?.textContent).toMatch(/^Mozilla/)
+    expect(cards()[0].findAll('dd')[7].get('span').element.firstChild).toBe(agent)
+    expect(wrapper.get('[data-testid="raw-text"]').element.firstChild).toBe(raw)
+  })
+
+  it('measures the viewer frame', () => {
+    // Arrange
+    const frame = document.createElement('div')
+    frame.className = 'log-tail-page'
+    const host = frame.appendChild(document.createElement('div'))
+    document.body.appendChild(frame)
+
+    // Act
+    wrapper = mount(LogTable, { props: { role: 'access', lines: [ACCESS_LINE], wrap: false }, attachTo: host })
+
+    // Assert
+    expect(observers).toHaveLength(1)
+    expect(observers[0].observe.mock.calls).toEqual([[frame]])
+  })
+
+  it('measures itself without a viewer frame', () => {
+    render('access', [ACCESS_LINE])
+
+    expect(observers[0].observe.mock.calls).toEqual([[wrapper.element]])
+  })
+
+  it('falls back to the table without ResizeObserver', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+
+    render('access', [ACCESS_LINE])
+
+    expect(rows()).toHaveLength(1)
+    expect(cards()).toHaveLength(0)
+  })
+
+  it('a hidden viewer keeps its layout', async () => {
+    render('access', [ACCESS_LINE])
+
+    await resizeTo(0)
+    expect(hasTable()).toBe(true)
+
+    await resizeTo(750)
+    await resizeTo(0)
+    expect(cards()).toHaveLength(1)
+  })
+
+  // Rebuilding a cell would drop the selection in it.
+  it.each([
+    ['td', 910, 1200],
+    ['dd', 750, 360],
+  ])('a new width in the same layout keeps the text nodes: %s', async (selector, before, after) => {
+    render('access', [ACCESS_LINE])
+    await resizeTo(before)
+    const text = wrapper.findAll(selector)[3].get('span').element.firstChild
+
+    await resizeTo(after)
+
+    expect(text?.textContent).toBe('/register')
+    expect(wrapper.findAll(selector)[3].get('span').element.firstChild).toBe(text)
+  })
+
+  it('stops measuring when it is unmounted', () => {
+    render('access', [ACCESS_LINE])
+
+    wrapper.unmount()
+
+    expect(observers[0].disconnect).toHaveBeenCalledTimes(1)
   })
 })
