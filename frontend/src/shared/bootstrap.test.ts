@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
-import { bootstrap, legacyUrl } from './bootstrap'
+import { bootstrap } from './bootstrap'
 import { loadMessages } from './i18n'
 
 // 和真的字典一樣：載入成功後 t()／te() 才查得到
@@ -24,11 +24,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-})
-
-it('保留原有參數並加上 legacy=1', () => {
-  expect(legacyUrl({ pathname: '/adminPage/basic', search: '' } as Location)).toBe('/adminPage/basic?legacy=1')
-  expect(legacyUrl({ pathname: '/adminPage/basic', search: '?a=1' } as Location)).toBe('/adminPage/basic?a=1&legacy=1')
 })
 
 it('setup error before first mount shows the failure block', async () => {
