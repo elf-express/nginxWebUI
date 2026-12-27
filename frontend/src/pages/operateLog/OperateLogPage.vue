@@ -59,6 +59,7 @@ function clear() {
     <DiffModal
       v-if="detail"
       open
+      :title="t('bakStr.compare')"
       :before="detail.beforeConf"
       :after="detail.afterConf"
       :base-text-name="t('operateLogStr.base')"

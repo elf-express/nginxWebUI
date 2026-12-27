@@ -48,10 +48,9 @@ async function cleanup(page) {
   if (ids.length) await json(await csrfPost(page, url + '/del', { form: { id: ids.join(',') } }));
 }
 
-/** 舊頁列表的名稱欄（第 2 欄） */
-async function legacyNames(page) {
-  await page.goto(url + '?legacy=1');
-  return (await page.locator('.layui-body table.layui-table > tbody > tr > td:nth-child(2)').allTextContents()).map(text => text.trim());
+/** pageData 回的名稱，依回傳順序 */
+async function apiNames(page) {
+  return (await pageData(page)).map(row => (row.name || '').trim());
 }
 
 test.beforeEach(async ({ page }) => {
@@ -72,9 +71,8 @@ test('pageData lists streams in seq order', async ({ page }) => {
 
   // 不帶 CSRF header 的 GET 也要能讀
   const rows = await pageData(page);
-  const apiNames = rows.map(row => (row.name || '').trim());
-  expect(apiNames.filter(name => name.startsWith(PREFIX))).toEqual([PREFIX + 'first', PREFIX + 'second']);
-  expect(await legacyNames(page)).toEqual(apiNames);
+  const listed = rows.map(row => (row.name || '').trim());
+  expect(listed.filter(name => name.startsWith(PREFIX))).toEqual([PREFIX + 'first', PREFIX + 'second']);
 
   const blockRow = rows.find(row => row.id === block.id);
   expect(blockRow.configMode).toBe('block');
@@ -165,15 +163,15 @@ test('session expired redirects to login', async ({ page, context }) => {
   await login(page);
 });
 
-test('list matches legacy and shows literal text', async ({ page }) => {
+test('list matches pageData and shows literal text', async ({ page }) => {
   const name = PREFIX + '<b>x</b>';
   await addDirective(page, name, '<b>off</b>');
   const raw = '# ' + PREFIX + 'list\nlisten 19566;\nproxy_pass 127.0.0.1:9000;';
   await addBlock(page, raw);
-  const legacyOrder = await legacyNames(page);
+  const expected = await apiNames(page);
 
   await open(page);
-  expect(await names(page)).toEqual(legacyOrder);
+  expect(await names(page)).toEqual(expected);
   await expect(rowOf(page, name)).toContainText('<b>off</b>');
   const pre = rowWith(page, '# ' + PREFIX + 'list').locator('pre');
   await expect(pre).toHaveText(raw);
@@ -340,7 +338,7 @@ test('legacy overwrite of block row is blocked', async ({ page }) => {
   expect(after.rawContent).toContain('listen 19572;');
 });
 
-test('order up and down match legacy', async ({ page }) => {
+test('order up and down', async ({ page }) => {
   const [a, b] = [PREFIX + 'ord-a', PREFIX + 'ord-b'];
   await addDirective(page, a);
   await addDirective(page, b);
@@ -358,7 +356,7 @@ test('order up and down match legacy', async ({ page }) => {
   await reload;
   await expect.poll(mine).toEqual([a, b]);
   const vue = await names(page);
-  expect(await legacyNames(page)).toEqual(vue);
+  expect(vue).toEqual(await apiNames(page));
 
   // 第一列再上移、最後一列再下移：不出錯、順序不變
   await open(page);

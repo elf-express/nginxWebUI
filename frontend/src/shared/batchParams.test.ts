@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { parseBatchParams } from './batchParams'
 
@@ -19,6 +18,111 @@ const inputs = {
   hash: 'return 200 a#b;\nif ($a) {\nset $x a#{;\n}',
   word: 'return 200 a#b;',
   variable: 'if ($a) {\nreturn 200 ${host}#{;\n}',
+}
+
+// 舊解析器對每個輸入的結果
+const legacyResults = {
+  bearer: {
+    items: [
+      { name: 'if', value: '($http_authorization !~ "^Bearer (xxx|yyy)$") {\n    return 401;\n}' },
+    ],
+    unbalanced: false,
+  },
+  directives: {
+    items: [
+      { name: 'proxy_set_header', value: 'X-Real-IP $remote_addr' },
+      { name: 'client_max_body_size', value: '100m' },
+      { name: 'proxy_buffering', value: '' },
+    ],
+    unbalanced: false,
+  },
+  mixed: {
+    items: [
+      { name: '#', value: 'auth' },
+      { name: 'proxy_read_timeout', value: '600s' },
+      { name: 'if', value: '($a = 1) {\n    return 401;\n}' },
+      { name: 'add_header', value: 'X-A b' },
+    ],
+    unbalanced: false,
+  },
+  nested: {
+    items: [
+      { name: 'location', value: '/a {\n    if ($x) {\n        return 403;\n    }\n}' },
+    ],
+    unbalanced: false,
+  },
+  quotes: {
+    items: [
+      { name: 'set', value: '$x "a{b"' },
+      { name: 'return', value: '200 "${host}{"' },
+      { name: 'add_header', value: 'X y; # {' },
+    ],
+    unbalanced: false,
+  },
+  inline: {
+    items: [
+      { name: 'if', value: '($a) { return 403; }' },
+    ],
+    unbalanced: false,
+  },
+  open: {
+    items: [
+      { name: 'if', value: '($a) {' },
+      { name: 'return', value: '401' },
+    ],
+    unbalanced: true,
+  },
+  close: {
+    items: [
+      { name: 'return', value: '401' },
+      { name: '}', value: '' },
+    ],
+    unbalanced: true,
+  },
+  empty: { items: [], unbalanced: false },
+  nothing: { items: [], unbalanced: false },
+  crlf: {
+    items: [
+      { name: 'if', value: '($a) {\n    return 401;\n}' },
+    ],
+    unbalanced: false,
+  },
+  semicolon: {
+    items: [
+      { name: 'add_header', value: 'X y;#{' },
+      { name: 'proxy_read_timeout', value: '600s' },
+    ],
+    unbalanced: false,
+  },
+  braces: {
+    items: [
+      { name: 'if', value: '($a) {#}\n    return 401;\n}#{' },
+    ],
+    unbalanced: false,
+  },
+  hash: {
+    items: [
+      { name: 'return', value: '200 a#b' },
+      { name: 'if', value: '($a) {' },
+      { name: 'set', value: '$x a#{' },
+      { name: '}', value: '' },
+    ],
+    unbalanced: true,
+  },
+  word: {
+    items: [
+      { name: 'return', value: '200 a#b' },
+    ],
+    unbalanced: false,
+  },
+  variable: {
+    items: [
+      { name: 'if', value: '($a) {' },
+      { name: 'return', value: '200 ${host}#{' },
+      { name: '}', value: '' },
+    ],
+    unbalanced: true,
+  },
 }
 
 it('if 區塊合併成一筆，值含整段區塊', () => {
@@ -105,9 +209,9 @@ it('夾在詞中間的 # 是一般字元（E-542）', () => {
   expect(parseBatchParams(inputs.variable).unbalanced).toEqual(true)
 })
 
-it('matches legacy parser on every case', () => {
-  const legacy = createRequire(import.meta.url)('../../../src/main/resources/static/js/adminPage/common/batchParamParser.js')
-  for (const input of Object.values(inputs)) {
-    expect(parseBatchParams(input)).toEqual(legacy.parseBatchParams(input))
+it('matches stored results on every case', () => {
+  expect(Object.keys(legacyResults)).toEqual(Object.keys(inputs))
+  for (const [name, input] of Object.entries(inputs)) {
+    expect(parseBatchParams(input), name).toEqual(legacyResults[name as keyof typeof inputs])
   }
 })

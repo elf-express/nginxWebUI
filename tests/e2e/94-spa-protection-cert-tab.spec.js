@@ -11,6 +11,7 @@ const {
 const { fixturePass } = require('./test-env');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
 const { untraced } = require('./fixtures/untraced');
+const { expectedOf, mask } = require('./fixtures/e558-expected');
 
 // 手動檔不能放在系統暫存目錄：那是後端的上傳暫存區，未發票證的路徑會先回 certStr.uploadInvalid。
 const API_DIR = path.join(TEST_DATA_DIR, 'e553-api');
@@ -1409,12 +1410,12 @@ test.describe('cert tab', () => {
     await expect(tab(page).getByRole('switch').first()).toBeEnabled();
   });
 
-  test('cert addOver params match legacy', async ({ page }) => {
+  test('cert addOver params match stored values', async ({ page }) => {
     test.setTimeout(180000);
     const pair = copyPemPair(API_DIR, 'e553-cmp.pem', 'e553-cmp.key');
     const name = (text) => `${VUE}cmp-${text}.example.com`;
     const ids = {
-      // 兩頁存檔時都送空字串的 pem、key；沒送過（null）的憑證，舊頁的編輯打不開
+      // 頁面存檔時送空字串的 pem、key，這裡照樣送
       ali: await addCert(page, { ...ALI(name('ali')), pem: '', key: '' }),
       manual: await addCert(page, { type: '1', domain: name('manual'), ...pair }),
     };
@@ -1422,7 +1423,7 @@ test.describe('cert tab', () => {
     await page.route('**/adminPage/cert/addOver', (route) => route.fulfill({ json: { success: true, obj: {} } }));
     page.on('dialog', (dialog) => dialog.accept());
 
-    /** 兩邊做同樣的七件事；ui 只負責怎麼操作。回傳每次送出的 [名稱, 值]（含重複的名稱） */
+    /** 做七件事；ui 只負責怎麼操作。回傳每次送出的 [名稱, 值]（含重複的名稱） */
     const run = async (ui) => {
       const sent = {};
       const capture = async (step, body) => {
@@ -1465,61 +1466,6 @@ test.describe('cert tab', () => {
       return sent;
     };
 
-    const form = page.locator('#certAddForm');
-    const legacyField = (field) => form.locator(`[name="${field}"]`);
-    const opened = () => expect(page.locator('#certWindowDiv')).toBeVisible();
-    let reloaded;
-    const legacy = await run({
-      open: async () => {
-        await page.goto(`/adminPage/protectionCert?legacy=1&certKeywords=${VUE}cmp-`);
-        await page.locator('.layui-tab-title li').nth(5).click();
-      },
-      add: async () => {
-        await page.locator('button[onclick="certNS.add()"]').click();
-        await opened();
-      },
-      edit: async (id, domain) => {
-        await page.locator(`button[onclick="certNS.edit('${id}')"]`).click();
-        await opened();
-        await expect(legacyField('domain')).toHaveValue(domain);
-      },
-      clone: async (id, domain) => {
-        await page.locator(`button[onclick="certNS.clone('${id}')"]`).click();
-        await opened();
-        await expect(legacyField('domain')).toHaveValue(domain);
-      },
-      domain: (text) => legacyField('domain').fill(text),
-      fill: (field, text) => legacyField(field).fill(text),
-      choose: async (field, value) => {
-        const box = form.locator(`#${field} + .layui-form-select`);
-        await box.locator('.layui-select-title').click();
-        await box.locator(`dd[lay-value="${value}"]`).click();
-        await expect(legacyField(field)).toHaveValue(value);
-      },
-      pick: async (kind, file) => {
-        await page.locator(`button[onclick="certNS.select${kind === 'pem' ? 'Pem' : 'Key'}()"]`).click();
-        const parts = file.split('/').filter(Boolean);
-        let item = 'xpath=//ul[@id="rootSelect"]';
-        for (const [i, part] of parts.entries()) {
-          item += `${i ? '/ul' : ''}/li[a[@title="${part}"]]`;
-          if (i < parts.length - 1) await page.locator(`${item}/span[contains(@class,"switch")]`).click();
-          else await page.locator(`${item}/a`).click();
-        }
-        await page.locator('button[onclick="rootSelect.selectOver()"]').click();
-        await expect(page.locator(`#${kind}Path`)).toHaveText(file);
-      },
-      time: async (field, text) => {
-        await legacyField(field).fill(text);
-        await page.locator('.layui-layer-title').last().click(); // 收起 laydate 面板
-        await expect(legacyField(field)).toHaveValue(text);
-      },
-      submit: async () => {
-        reloaded = page.waitForEvent('load'); // 舊頁存檔成功會整頁重新載入
-        await page.locator('button[onclick="certNS.addOver()"]').click();
-      },
-      closed: () => reloaded,
-    });
-
     const options = {
       type: { 0: messages['certStr.byApply'], 1: messages['certStr.manualUp'] },
       dnsType: { cfToken: 'Cloudflare Token' },
@@ -1548,18 +1494,29 @@ test.describe('cert tab', () => {
       closed: () => expect(formModal(page)).toHaveCount(0),
     });
 
-    // 先確認舊頁真的送了該送的：全部 29 欄；編輯時停用的欄位不送
-    const keys = (step) => legacy[step].map(([key]) => key);
+    // 全部 29 欄；編輯時停用的欄位不送
+    const keys = (step) => vue[step].map(([key]) => key);
     for (const step of ['byDns', 'byApplyAli', 'byApplyCfToken', 'manualUp', 'cloneAli']) expect(new Set(keys(step)).size, step).toBe(29);
     expect(keys('editAli')).toHaveLength(28);
     expect(keys('editManual')).toHaveLength(26);
-    const value = (step) => Object.fromEntries(legacy[step]);
+    const value = (step) => Object.fromEntries(vue[step]);
     expect(value('byApplyCfToken')).toMatchObject({ type: '0', dnsType: 'cfToken', cfToken: 'e553-value', cfAccountId: 'e553-account', cfZoneId: 'e553-zone' });
     expect(value('manualUp')).toMatchObject({ type: '1', ...pair, makeTime: expect.stringMatching(/^\d{13}$/), endTime: expect.stringMatching(/^\d{13}$/) });
     expect(value('editAli')).toMatchObject({ id: ids.ali, aliKey: '', aliSecret: '' });
     expect(value('editManual')).toMatchObject({ id: ids.manual, ...pair, endTime: expect.stringMatching(/^\d{13}$/) });
     expect(value('cloneAli')).toMatchObject({ id: '', cloneFrom: ids.ali, domain: name('cloned') });
-    expect(vue).toEqual(legacy);
+    const picked = await page.evaluate(() => ({
+      MAKE_TIME: String(new Date(2026, 0, 2, 3, 4, 5).getTime()), END_TIME: String(new Date(2026, 2, 4, 5, 6, 7).getTime()),
+    }));
+    expect(value('manualUp').makeTime).toBe(picked.MAKE_TIME);
+    expect(value('manualUp').endTime).toBe(picked.END_TIME);
+    const stored = (await (await page.request.get('/adminPage/cert/detail', { params: { id: ids.manual } })).json()).obj;
+    const timesOf = { manualUp: picked, editManual: { MAKE_TIME: String(stored.makeTime), END_TIME: String(stored.endTime) } };
+    const masked = Object.fromEntries(Object.entries(vue).map(([step, params]) => {
+      const pairs = { ALI_ID: ids.ali, MANUAL_ID: ids.manual, PEM: pair.pem, KEY: pair.key, ...timesOf[step] };
+      return [step, params.map(([key, text]) => [key, mask(text, pairs)])];
+    }));
+    expect(masked).toEqual(expectedOf('94:cert-addover'));
   });
 });
 

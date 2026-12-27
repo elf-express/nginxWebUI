@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
 
 // common.html 把 messages 逐條輸出成 JS 字串常值；值裡的引號沒跳脫時整段 script 會語法錯誤，
-// 之後所有 *Str 全域變數都不存在，登入頁的 layer 也打不開。英文語系有含引號的字串，所以用 en_US 驗。
+// 之後所有 *Str 全域變數都不存在，用到它們的共用腳本也會壞。英文語系有含引號的字串，所以用 en_US 驗。
 test.describe('i18n 字串輸出成 JS 時正確跳脫', () => {
 
   async function setLang(page, lang) {
@@ -18,7 +18,7 @@ test.describe('i18n 字串輸出成 JS 時正確跳脫', () => {
       const errors = [];
       page.on('pageerror', (err) => errors.push(err.message));
 
-      for (const path of ['/adminPage/login', '/adminPage/monitor?legacy=1']) {
+      for (const path of ['/adminPage/login', '/adminPage/monitor']) {
         await page.goto(path);
         await page.waitForLoadState('domcontentloaded');
 

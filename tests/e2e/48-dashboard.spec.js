@@ -650,6 +650,7 @@ test.describe('首頁防護儀表板（E-381）', () => {
           layuiBody: (() => { const el = document.querySelector('.layui-body'); return el ? el.scrollWidth - el.clientWidth : 0; })(),
           dashboard: (() => { const el = document.getElementById('dashboardApp'); return el.scrollWidth - el.clientWidth; })(),
         }));
+        await expect(page.locator('.layui-body')).toHaveCount(1); // 容器不見時 overflow() 的 layuiBody 會是 0
         expect(await overflow(), `width ${width} 不應橫向溢出`).toEqual({ page: 0, body: 0, layuiBody: 0, dashboard: 0 });
 
         // 捲到排行：後台外殼的固定／浮動控制項不遮住數值欄與佔比欄

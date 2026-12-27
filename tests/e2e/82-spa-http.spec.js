@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
+const { expectedOf } = require('./fixtures/e558-expected');
 
 const p = '/adminPage/http';
 const badMap = { header: 'map $http_x $e551_e', rawContent: 'default 0;\nx {' };
@@ -245,9 +246,13 @@ async function cancelThenDelete(page, target, key) {
 }
 
 async function clearNginxExe(page) {
-  await page.goto('/adminPage/conf?legacy=1');
+  const result = await (await page.request.get('/adminPage/conf/pageData')).json();
+  expect(result.success, result.msg).toBe(true);
   const saved = {};
-  for (const key of ['nginxPath', 'nginxExe', 'nginxDir']) saved[key] = await page.locator('#' + key).inputValue();
+  for (const key of ['nginxPath', 'nginxExe', 'nginxDir']) {
+    saved[key] = result.obj[key];
+    expect(typeof saved[key], key).toBe('string');
+  }
   await saveCmd(page, { ...saved, nginxExe: '' });
   return saved;
 }
@@ -505,27 +510,25 @@ test.describe('http page', () => {
     }
   });
 
-  async function saveGuide(page, legacy, setup = async () => {}) {
-    if (legacy) await page.locator('[onclick="guide()"]').click();
-    else await action(page, 'guide').click();
+  async function saveGuide(page, setup = async () => {}) {
+    await action(page, 'guide').click();
     await setup();
     const request = page.waitForRequest(matches('addGiudeOver'));
-    const done = legacy ? page.waitForEvent('load') : refreshed(page);
-    if (legacy) await page.locator('[onclick="addGiudeOver()"]').click();
-    else await submit(page);
+    const done = refreshed(page);
+    await submit(page);
     await done;
     return payload(await request);
   }
 
-  test('guide default json matches legacy', async ({ page }) => {
-    await open(page, true);
-    const legacy = await saveGuide(page, true);
+  const GUIDE_DEFAULT_JSON = '[{"name":"keepalive_timeout","value":"75","unit":"s"},{"name":"gzip","value":"on","unit":""},{"name":"gzip_min_length","value":"4","unit":"k"},{"name":"gzip_comp_level","value":"4","unit":""},{"name":"client_max_body_size","value":"1024","unit":"m"},{"name":"client_header_buffer_size","value":"32","unit":"k"},{"name":"client_body_buffer_size","value":"8","unit":"m"},{"name":"server_names_hash_bucket_size","value":"512","unit":""},{"name":"proxy_headers_hash_max_size","value":"51200","unit":""},{"name":"proxy_headers_hash_bucket_size","value":"6400","unit":""},{"name":"gzip_types","value":"application/javascript application/x-javascript text/javascript text/css application/json application/xml ","unit":""}]';
+
+  test('guide default json matches stored value', async ({ page }) => {
     await open(page);
     let reloads = 0, reads = 0;
     page.on('framenavigated', () => reloads++);
     page.on('request', r => { if (matches('pageData')(r)) reads++; });
-    const vue = await saveGuide(page, false);
-    expect(vue).toEqual({ json: legacy.json, mimeTypes: 'true', logStatus: 'false', webSocket: 'false' });
+    const vue = await saveGuide(page);
+    expect(vue).toEqual({ json: GUIDE_DEFAULT_JSON, mimeTypes: 'true', logStatus: 'false', webSocket: 'false' });
     expect(reads).toBe(1);
     expect(reloads).toBe(0);
   });
@@ -544,7 +547,7 @@ test.describe('http page', () => {
   test('guide gzip types and websocket once', async ({ page }) => {
     await open(page);
     for (let i = 0; i < 2; i++) {
-      const form = await saveGuide(page, false, async () => {
+      const form = await saveGuide(page, async () => {
         for (const key of ['js', 'json', 'xml']) {
           await page.getByRole('checkbox', { name: key, exact: true }).uncheck();
         }
@@ -737,45 +740,30 @@ test.describe('http page', () => {
     return id;
   }
 
-  async function runComparisonOps(page, mode, id) {
-    const legacy = mode === 'legacy';
-    await open(page, legacy);
+  async function runComparisonOps(page, id) {
+    await open(page);
     const saved = async click => {
-      const done = legacy ? page.waitForEvent('load') : refreshed(page);
+      const done = refreshed(page);
       await click();
       await done;
     };
     for (const [name, value, edit] of [['e551_cmp_a', '1'], ['e551_cmp_b', '2'], ['e551_cmp_a', '11', true]]) {
-      if (legacy) {
-        if (edit) await page.locator('.layui-collapse tr').filter({ hasText: name }).locator('[onclick^=edit]').click();
-        else await page.locator('[onclick="add()"]').click();
-      } else await action(edit ? row(page, name) : page, edit ? 'edit' : 'add').click();
-      const field = page.locator(legacy ? '#name' : '#http-name');
+      await action(edit ? row(page, name) : page, edit ? 'edit' : 'add').click();
+      const field = page.locator('#http-name');
       if (edit) await expect(field).toHaveValue(name);
       else await field.fill(name);
-      await page.fill(legacy ? '#value' : '#http-value', value);
-      await saved(() => legacy ? page.locator('[onclick="addOver()"]').click() : submit(page));
+      await page.fill('#http-value', value);
+      await saved(() => submit(page));
     }
-    await saved(() => move(page, 'e551_cmp_b', -1, legacy));
+    await saved(() => move(page, 'e551_cmp_b', -1));
     const params = flat(await pageData(page)).filter(r => r.name.startsWith('e551_cmp_'));
     expect(params.map(r => [r.name, r.value])).toEqual([['e551_cmp_b', '2'], ['e551_cmp_a', '11']]);
-    await saveGuide(page, legacy);
-    if (legacy) {
-      await page.locator('[onclick="openHttpParamPanel()"]').click();
-      await page.locator('input[name=httpParamItem][value="' + id + '"]').uncheck();
-      await page.locator('[onclick="saveHttpParamPanel()"]').click();
-      const response = page.waitForResponse(matches('saveEnable'));
-      await page.locator('.layui-layer-dialog .layui-layer-btn0').click();
-      expect((await (await response).json()).success).toBe(true);
-      await page.reload();
-      await page.click('#httpMapAdd');
-    } else {
-      await showPanel(page);
-      await page.locator('.panel-row[data-http-id="' + id + '"] strong').click();
-      await action(page, 'panel-save').click();
-      await saved(() => choose(page, 'serverStr.httpParamMutexWarn', true));
-      await action(page, 'map-add').click();
-    }
+    await saveGuide(page);
+    await showPanel(page);
+    await page.locator('.panel-row[data-http-id="' + id + '"] strong').click();
+    await action(page, 'panel-save').click();
+    await saved(() => choose(page, 'serverStr.httpParamMutexWarn', true));
+    await action(page, 'map-add').click();
     await page.fill('#blockHeader', 'map $http_x $e551_cmp');
     await page.fill('#blockBody', 'default 0;');
     await saved(() => page.click('#blockSave'));
@@ -785,21 +773,36 @@ test.describe('http page', () => {
     return preview(page);
   }
 
-  test('config matches legacy after same operations', async ({ page }) => {
+  /** 逐行差異（最長共同子序列），依出現順序 */
+  function lineDiff(before, after) {
+    const a = before.split('\n'), b = after.split('\n');
+    const common = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--) {
+        common[i][j] = a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+      }
+    }
+    const removed = [], added = [];
+    let i = 0, j = 0;
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; }
+      else if (j === b.length || (i < a.length && common[i + 1][j] >= common[i][j + 1])) removed.push(a[i++]);
+      else added.push(b[j++]);
+    }
+    return { removed, added };
+  }
+
+  test('config change matches stored diff after same operations', async ({ page }) => {
     test.setTimeout(120000);
     try {
       // 初始有兩筆 include，舊後端每次精靈只會按名稱更新第一筆並移到最後。
-      // 讓兩筆都走過一次，再比較兩種頁面操作前後的完整設定。
-      await open(page, true);
+      // 讓兩筆都走過一次，再取操作前的設定。
+      await open(page);
       const includeCount = flat(initial).filter(r => r.name === 'include').length;
-      for (let i = 0; i < includeCount; i++) await saveGuide(page, true);
+      for (let i = 0; i < includeCount; i++) await saveGuide(page);
       const id = await resetComparison(page);
       const baseline = await preview(page);
-      const legacy = await runComparisonOps(page, 'legacy', id);
-      expect(await resetComparison(page)).toBe(id);
-      expect(await preview(page)).toBe(baseline);
-      const vue = await runComparisonOps(page, 'vue', id);
-      expect(vue).toBe(legacy);
+      expect(lineDiff(baseline, await runComparisonOps(page, id))).toEqual(expectedOf('82:config-diff'));
     } finally { await resetComparison(page); }
   });
 

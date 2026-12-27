@@ -51,5 +51,6 @@ it('reports a failed detail request and missing jsdifflib', async () => {
   await wrapper.get('tbody button').trigger('click')
   await flushPromises()
   expect(document.querySelector('.ant-modal .diff-output')?.textContent).toBe('commonStr.errorInfo')
+  expect(document.querySelector('.ant-modal .ant-modal-title')?.textContent).toBe('bakStr.compare')
   wrapper.unmount()
 })
