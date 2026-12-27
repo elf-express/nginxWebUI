@@ -178,6 +178,11 @@ test.describe('監聽埠存檔規則', () => {
   test('addOver rewriteListen rules', async ({ page }) => {
     const active = { ssl: 1, rewrite: 1, rewriteListen: 'abc' };
     expect(await save(page, active)).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    const before = (await saved()).count;
+    expect(await save(page, { ...active, rewriteListen: '80,81' }))
+      .toMatchObject({ success: false, msg: messages['serverStr.rewriteListenInvalid'] });
+    expect((await saved()).count).toBe(before);
+    expect((await save(page, { ...active, rewriteListen: '80-90' })).success).toBe(true);
     const upstream = await tokenPost('/api/upstream/insertOrUpdate', { name: 'e549_save_tcp', proxyType: 1 });
     expect(upstream.success).toBe(true);
     upstreamId = upstream.obj.id;
