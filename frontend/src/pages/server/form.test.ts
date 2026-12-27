@@ -115,3 +115,34 @@ it('preserves the order of supported TLS protocols when editing or cloning', () 
     expect(JSON.parse(toServerJson(formFromDetail({ server }, mode))).protocols).toBe(server.protocols)
   }
 })
+
+const redirectForm = { ...newServerForm(EMPTY_OPTIONS), port: '443', ssl: 1, rewrite: 1 } as const
+
+it('returns rewriteListenInvalid for a list or a descending range', () => {
+  for (const rewritePort of ['80,81', '90-80']) {
+    expect(validateServerForm({ ...redirectForm, rewritePort }), rewritePort).toBe('serverStr.rewriteListenInvalid')
+  }
+  expect(validateServerForm({ ...redirectForm, rewritePort: '80-90' })).toBeNull()
+})
+
+it('returns rewriteListenInvalid for unix with ipv6', () => {
+  const form = { ...redirectForm, rewriteIp: 'unix', rewritePort: '80' }
+  expect(validateServerForm({ ...form, ipv6: 1 })).toBe('serverStr.rewriteListenInvalid')
+  expect(validateServerForm({ ...form, ipv6: 0 })).toBeNull()
+})
+
+it('keeps listenInvalid for a bad format', () => {
+  expect(validateServerForm({ ...redirectForm, rewritePort: 'abc' })).toBe('serverStr.listenInvalid')
+})
+
+it('skips the check when rewrite is off', () => {
+  const form = { ...redirectForm, rewritePort: '80,81', rewrite: 0 } as const
+  expect(validateServerForm(form)).toBeNull()
+  expect(JSON.parse(toServerJson(form))).not.toHaveProperty('rewriteListen')
+})
+
+it('main listen still accepts lists and descending ranges', () => {
+  for (const port of ['80,81', '90-80']) {
+    expect(validateServerForm({ ...redirectForm, port, rewritePort: '80' }), port).toBeNull()
+  }
+})
