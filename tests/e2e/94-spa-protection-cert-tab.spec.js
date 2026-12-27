@@ -12,6 +12,7 @@ const { fixturePass } = require('./test-env');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
 const { untraced } = require('./fixtures/untraced');
 const { expectedOf, mask } = require('./fixtures/e558-expected');
+const { dictionaryText, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 // 手動檔不能放在系統暫存目錄：那是後端的上傳暫存區，未發票證的路徑會先回 certStr.uploadInvalid。
 const API_DIR = path.join(TEST_DATA_DIR, 'e553-api');
@@ -1278,17 +1279,17 @@ test.describe('cert tab', () => {
     expect(await named(formModal(page))).toBeGreaterThanOrEqual(10);
   });
 
-  test('cert certPage 404 falls back', async ({ page }) => {
+  test('cert certPage 404 shows load error', async ({ page }) => {
     await page.goto('about:blank');
     let calls = 0;
     await page.route('**/adminPage/protectionCert/certPage*', (route) => {
       calls++;
       return route.fulfill({ status: 404, body: '' });
     });
-    await page.goto(P);
-    await expect(page).toHaveURL(/[?&]legacy=1/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
+    const text = { ...await dictionaryText(page), message: messages['commonStr.errorInfo'] };
+    await expectStaysOnReadFailure(page, P, text, '.layui-tab');
+    await expect(page.locator('#app [data-action="cert-reload"]')).toBeVisible();
+    await expect(page.locator('#app')).toHaveCount(1);
     expect(calls).toBe(1);
   });
 

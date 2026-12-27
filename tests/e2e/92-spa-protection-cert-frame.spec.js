@@ -11,7 +11,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -635,7 +635,7 @@ function removeMmdb() {
   }
 }
 
-// ---------- 入口與回落 ----------
+// ---------- 入口與載入失敗 ----------
 
 test('spa param has no special effect', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {
@@ -669,23 +669,13 @@ for (const [name, url, status, textOf] of [
   });
 }
 
-for (const [name, url, status] of [
-  ['pageData 404 falls back to legacy', '**/adminPage/protectionCert/pageData*', 404],
-]) {
-  test(name, async ({ browser }) => {
-    await withPage(browser, async ({ page }) => {
-      const navigations = [];
-      page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame()) navigations.push(frame.url());
-      });
-      await page.route(url, (route) => route.fulfill({ status }));
-      await page.goto(P, { waitUntil: 'commit' });
-      await expect(page).toHaveURL(/legacy=1/);
-      await expect(page.locator('.layui-tab').first()).toBeVisible();
-      expect(navigations).toHaveLength(2); // 初次進入及一次回落
-    });
+test('pageData 404 shows load error', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    const text = await dictionaryText(page);
+    await page.route('**/adminPage/protectionCert/pageData*', (route) => route.fulfill({ status: 404 }));
+    await expectStaysOnReadFailure(page, P, text, '.layui-tab');
   });
-}
+});
 
 test('pageData 500 shows error and reload recovers', async ({ browser }) => {
   await withPage(browser, async ({ page }) => {

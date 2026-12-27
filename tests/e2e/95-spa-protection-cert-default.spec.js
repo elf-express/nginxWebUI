@@ -8,7 +8,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 const DEFAULT = '/adminPage/protectionCert';
 const LEGACY = DEFAULT + '?legacy=1';
@@ -120,22 +120,18 @@ for (const [name, url, status, textOf] of [
   });
 }
 
-for (const [name, url, status, hash] of [
-  ['pageData 404 falls back to legacy', '**/protectionCert/pageData*', 404, ''],
-  ['certPage 404 falls back to legacy', '**/protectionCert/certPage*', 404, '#cert'],
-]) {
-  test(name, async ({ page }) => {
-    const navigations = [];
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) navigations.push(frame.url());
-    });
-    await page.route(url, (route) => route.fulfill({ status }));
-    await page.goto(DEFAULT + hash, { waitUntil: 'commit' });
-    await expect(page).toHaveURL(/legacy=1/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    expect(navigations.filter((href) => new URL(href).searchParams.get('legacy') === '1')).toHaveLength(1);
-  });
-}
+test('pageData 404 shows load error', async ({ page }) => {
+  const text = await dictionaryText(page);
+  await page.route('**/protectionCert/pageData*', (route) => route.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, DEFAULT, text, '.layui-tab');
+});
+
+test('certPage 404 shows load error', async ({ page }) => {
+  const text = { ...await dictionaryText(page), message: (await messages(page))['commonStr.errorInfo'] };
+  await page.route('**/protectionCert/certPage*', (route) => route.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, DEFAULT + '#cert', text, '.layui-tab');
+  await expect(page.locator('#app [data-action="cert-reload"]')).toBeVisible();
+});
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
   const texts = await messages(page);
