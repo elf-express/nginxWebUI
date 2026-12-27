@@ -28,6 +28,7 @@ import {
   reasonKey,
   sectionText,
   shareOf,
+  statColumns,
   statusColor,
   statusKey,
   trendOption,
@@ -446,5 +447,16 @@ describe('polygonsCenter', () => {
   it('returns null without coordinates', () => {
     expect(polygonsCenter([])).toBeNull()
     expect(polygonsCenter([[]])).toBeNull()
+  })
+})
+
+describe('statColumns', () => {
+  it.each([
+    [1010, 8],
+    [1009, 4],
+    [600, 4],
+    [599, 2],
+  ])('statColumns picks eight, four or two by width: %i', (width, columns) => {
+    expect(statColumns(width)).toBe(columns)
   })
 })

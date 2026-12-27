@@ -83,6 +83,11 @@ class AdminCsrfGuardTest {
 	}
 
 	@Test
+	void getToLogListIsAllowed() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/log/list", false, TOKEN, null));
+	}
+
+	@Test
 	void getToOperateLogPageDataIsAllowed() {
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/operateLog/pageData", false, TOKEN, null));
 	}

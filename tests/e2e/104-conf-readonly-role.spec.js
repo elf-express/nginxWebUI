@@ -1,7 +1,7 @@
 /**
- * E-636：受限帳號開 http 參數、生成設定、備份三頁只能看；舊頁（?legacy=1）被拒時顯示訊息並停下。
- * 角色晚到、取不到角色、舊頁的連續請求與重新整理都要真的瀏覽器才看得到；端點本身的限權在 105。
- * 假 nginx（fixtures/e599-count-nginx）每次執行留一行紀錄，被拒的操作必須是 0 行。量法與 105 相同。
+ * E-636：受限帳號開 http 參數、生成設定、備份三頁只能看。
+ * 角色晚到、取不到角色都要真的瀏覽器才看得到；端點本身的限權在 105。
+ * 假 nginx（fixtures/e599-count-nginx）與 105 共用，每次執行留一行紀錄，afterAll 清掉。
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -53,10 +53,8 @@ async function ok(response) {
   return body.obj;
 }
 
-// ---- 執行紀錄與快照（做法同 105） ----
+// ---- 快照（做法同 105） ----
 
-/** 假 nginx 被執行的紀錄，一次一行；沒有檔案就是沒被執行 */
-const calls = () => (fs.existsSync(CALL_LOG) ? fs.readFileSync(CALL_LOG, 'utf8').split('\n').slice(0, -1) : []);
 const clearCalls = () => fs.rmSync(CALL_LOG, { force: true });
 
 function withDb(fn, options = {}) {
@@ -119,15 +117,6 @@ async function snapshot() {
         : [],
     },
   };
-}
-
-/** 開頁、http/pageData 都可能執行 nginx -V：先開好頁面才呼叫，紀錄在動作前才清、動作一結束就讀，後快照最後做。 */
-async function expectNothingChanged(act) {
-  const before = await snapshot();
-  clearCalls();
-  await act();
-  expect(calls(), '假 nginx 不得被執行').toEqual([]);
-  expect(await snapshot()).toEqual(before);
 }
 
 // ---- 設定原列的保存與還原（寫法同 101） ----
@@ -226,95 +215,6 @@ async function holdRole(page) {
     await route.continue();
   });
   return { requested, release };
-}
-
-// ---- 舊頁 ----
-
-/** 沒有還在路上的請求：接著送的請求在上一個回應的處理函式裡就會開始，所以不會漏掉 */
-const settled = (page) => page.waitForFunction(() => window.$?.active === 0);
-
-/**
- * 開舊頁並記錄之後的請求與彈層。take() 等請求都回來，回傳上次 take() 之後的紀錄。
- * layer.msg 會自己消失，也會取代前一則，所以在加進頁面時就記下來。
- */
-async function openLegacy(page, url, { shell = true } = {}) {
-  let requests = [];
-  page.on('request', (request) => {
-    const route = new URL(request.url()).pathname.replace('/adminPage/', '');
-    if (request.method() === 'POST' && /^(conf|http|bak)\//.test(route)) requests.push(route);
-  });
-  await page.addInitScript(() => {
-    window.e636Notices = [];
-    new MutationObserver((mutations) => {
-      for (const node of mutations.flatMap((mutation) => [...mutation.addedNodes])) {
-        if (!(node instanceof Element) || !node.matches('.layui-layer-dialog')) continue;
-        window.e636Notices.push({
-          kind: node.matches('.layui-layer-msg') ? 'msg' : 'alert',
-          text: node.querySelector('.layui-layer-content').textContent.trim(),
-        });
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
-  // 外框載入時會查 nginx 版本與模組（執行 -v、-V），等它回來才開始量（同 105）；備份頁沒有外框
-  const shellReady = shell ? page.waitForResponse('**/adminPage/monitor/nginxInfo*') : null;
-  await page.goto(url);
-  await shellReady;
-
-  const take = async () => {
-    await settled(page);
-    const notices = await page.evaluate(() => window.e636Notices.splice(0));
-    const sent = requests;
-    requests = [];
-    return { requests: sent, notices };
-  };
-  await take();
-  return take;
-}
-
-async function openLegacyConf(page) {
-  const take = await openLegacy(page, '/adminPage/conf?legacy=1');
-  await page.waitForFunction(() => window.cmLeft?.getValue() && window.cmRight?.getValue());
-  return take;
-}
-
-const button = (page, call) => page.locator(`button[onclick="${call}"]`);
-
-/** 送出 requests 後被拒：只出現一則無權限訊息，沒有接著送別的 */
-const refused = (kind, ...requests) => ({ requests, notices: [{ kind, text: messages['loginStr.notPermission'] }] });
-
-async function closeDialogs(page) {
-  await page.evaluate(() => window.layer.closeAll('dialog'));
-  await expect(page.locator('.layui-layer-dialog')).toHaveCount(0);
-}
-
-/** 從舊頁開啟動對話框並選 startNormal；之後 3 秒的狀態更新改由 page.clock 快轉 */
-async function chooseStart(page, take) {
-  await button(page, "runCmd('cmdStart')").click();
-  await expect(page.locator('#cmdForm')).toBeVisible();
-  await page.locator('#startNormal + .layui-form-radio').click();
-  expect(await take()).toEqual({ requests: ['conf/getLastCmd'], notices: [] });
-  await page.clock.install();
-}
-
-async function batchInput(page, text) {
-  // 舊頁的批量輸入按鈕已移除，對話框還在（同 59）
-  await page.evaluate(() => window.showBatchInput());
-  await page.locator('#batchInputText').fill(text);
-  await button(page, 'parseBatchInput()').click();
-}
-
-/** 開關的值與畫面 */
-const switchState = (input) => input.evaluate((el) => ({
-  checked: el.checked,
-  on: el.nextElementSibling.classList.contains('layui-form-onswitch'),
-}));
-
-async function expectSwitchReturns(page, take, selector, route, before) {
-  const input = page.locator(selector);
-  expect(await switchState(input)).toEqual({ checked: before, on: before });
-  await page.locator(`${selector} + .layui-form-switch`).click();
-  expect.soft(await take(), route).toEqual(refused('alert', route));
-  expect.soft(await switchState(input), route).toEqual({ checked: before, on: before });
 }
 
 // ---- 資料準備 ----
@@ -522,119 +422,4 @@ test('pending role shows content without write controls', async () => {
     for (const name of ['edit', 'del']) await expect(action(httpRow(page), name)).toBeVisible();
     await expect(banner(page)).toHaveCount(0);
   });
-});
-
-// ---- 舊頁的案例 ----
-
-test('legacy conf shows the refusal and stops', async () => {
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacyConf(page);
-    await expectNothingChanged(async () => {
-      for (const [call, route] of [['check()', 'conf/checkDetail'], ['replace()', 'conf/replace'], ['reload()', 'conf/reload']]) {
-        await button(page, call).click();
-        expect.soft(await take(), call).toEqual(refused('alert', route));
-        await closeDialogs(page); // 關掉這一則，下一個動作才不會看到上一次的訊息
-      }
-      await chooseStart(page, take);
-      await button(page, 'runCmdOver()').click();
-      expect.soft(await take(), 'runCmdOver()').toEqual(refused('alert', 'conf/runCmd'));
-      await page.clock.fastForward(4000);
-      expect.soft(await take(), '被拒後不更新 nginx 狀態').toEqual({ requests: [], notices: [] });
-    });
-  });
-});
-
-test('legacy bak restore shows the refusal', async () => {
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacy(page, '/adminPage/bak', { shell: false });
-    page.on('dialog', (dialog) => dialog.accept());
-    await expectNothingChanged(async () => {
-      await page.locator('button[onclick^="replace("]').first().click();
-      expect(await take()).toEqual(refused('alert', 'bak/replace'));
-    });
-  });
-});
-
-test('legacy http add shows the refusal', async () => {
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacy(page, '/adminPage/http?legacy=1');
-    await expectNothingChanged(async () => {
-      await button(page, 'add()').click();
-      await page.locator('#name').fill('e636_legacy');
-      await page.locator('#value').fill('1');
-      await button(page, 'addOver()').click();
-      expect(await take()).toEqual(refused('msg', 'http/addOver'));
-    });
-  });
-  expect(await httpParam('e636_legacy')).toBeUndefined();
-});
-
-test('legacy batch input shows the refusal once', async () => {
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacy(page, '/adminPage/http?legacy=1');
-    await page.evaluate(() => { window.__e636 = 1; });
-    await expectNothingChanged(async () => {
-      await batchInput(page, 'e636_b1 1\ne636_b2 2');
-      expect.soft(await take()).toEqual(refused('msg', 'http/addOver', 'http/addOver'));
-    });
-    // 後快照做完才看：被拒後若重新整理，這時頁面早就換過了
-    expect(await page.evaluate(() => window.__e636), '頁面沒有重新整理').toBe(1);
-  });
-});
-
-test('legacy switches return after a refusal', async () => {
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacy(page, '/adminPage/http?legacy=1');
-    await expectNothingChanged(() => expectSwitchReturns(page, take, `input[lay-filter="enable"][value="${keepId}"]`, 'http/setEnable', true));
-  });
-  const { decompose } = await ok(await post('conf/pageData'));
-  await withPage(limitedCtx, async (page) => {
-    const take = await openLegacyConf(page);
-    await expectNothingChanged(() => expectSwitchReturns(page, take, 'input[lay-filter="decompose"]', 'conf/decompose', decompose));
-  });
-});
-
-test('root legacy check, reload, start and batch input still work', async () => {
-  /** 恰送出 route 並出現一則含 text 的結果 */
-  const expectResult = async (take, route, text) => {
-    const { requests, notices } = await take();
-    expect(requests).toEqual([route]);
-    expect(notices).toHaveLength(1);
-    expect(notices[0].text).toContain(text);
-  };
-
-  await withPage(rootCtx, async (page) => {
-    const take = await openLegacyConf(page);
-
-    clearCalls();
-    await button(page, 'check()').click();
-    await expectResult(take, 'conf/checkDetail', 'test is successful');
-    expect(calls().filter((line) => line.split(' ').includes('-t')).length, calls().join(' | ')).toBeGreaterThan(0);
-    await closeDialogs(page);
-
-    clearCalls();
-    await button(page, 'reload()').click();
-    await expectResult(take, 'conf/reload', messages['confStr.reloadSuccess']);
-    expect(calls().filter((line) => line.includes('-s reload')).length, calls().join(' | ')).toBeGreaterThan(0);
-    await closeDialogs(page);
-
-    await chooseStart(page, take);
-    clearCalls();
-    await button(page, 'runCmdOver()').click();
-    await expectResult(take, 'conf/runCmd', 'test is successful');
-    expect(calls()).toContain(`-c ${MAIN_CONF} -p ${WORK_DIR}`);
-    expect(await ok(await post('conf/getLastCmd', { type: 'cmdStart' }))).toBe('startNormal');
-    await page.clock.fastForward(4000);
-    expect(await take(), '成功後照舊更新 nginx 狀態').toEqual({ requests: ['conf/nginxStatus'], notices: [] });
-  });
-
-  await withPage(rootCtx, async (page) => {
-    await openLegacy(page, '/adminPage/http?legacy=1');
-    const loaded = page.waitForEvent('load');
-    await batchInput(page, 'e636_root 1');
-    await loaded;
-    await expect(page.locator('.layui-collapse tbody tr').filter({ has: page.getByText('e636_root', { exact: true }) })).toHaveCount(1);
-  });
-  await ok(await post('http/del', { id: (await httpParam('e636_root')).id }));
-  expect(await httpParam('e636_root')).toBeUndefined();
 });

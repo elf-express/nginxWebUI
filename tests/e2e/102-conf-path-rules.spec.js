@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, csrfPost, login, loginAs, newSessionAs, pageRecords } = require('./helpers');
+const { JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, csrfPost, login, loginAs, newSessionAs, pageRecords, selectServerFile } = require('./helpers');
 
 // E-634：設定檔只收 .conf 結尾且不在校驗暫存目錄內；執行檔須可執行且不在上傳與暫存目錄
 test.describe.configure({ mode: 'serial' });
@@ -425,170 +425,32 @@ test('startup creates only missing support files', async () => {
   }
 });
 
-// ---- 舊頁：離開欄位才存、等存檔回來（Task 5）----
-
-const LEGACY = path.join(E634, 'legacy');
-const SAVE_CMD = '**/conf/saveCmd';
-
-function legacyFiles() {
-  return {
-    main: writeFile(path.join(LEGACY, 'main.conf'), 'events {}\n', 0o644),
-    a: writeFile(path.join(LEGACY, 'a.conf'), 'e634-a', 0o644),
-    b: writeFile(path.join(LEGACY, 'b.conf'), 'e634-b', 0o644),
-    txt: writeFile(path.join(LEGACY, 'x.txt'), 'x', 0o644),
-  };
-}
-
-async function openLegacy(page, mainConf) {
-  expect((await post(root, 'conf/saveCmd', { nginxPath: mainConf })).obj.nginxPath).toBe(mainConf);
-  await page.goto('/adminPage/conf?legacy=1');
-  await page.waitForFunction(() => cmRight?.getValue());
-  await page.evaluate(() => {
-    window.e634Msgs = [];
-    layer.alert = layer.msg = (msg) => window.e634Msgs.push(msg);
-  });
-}
-
-// 擋住所有 conf/saveCmd，直到 release()；放行後後續請求直接通過
-function holdSaveCmd(page) {
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  return page.route(SAVE_CMD, async (route) => {
-    await gate;
-    await route.continue();
-  }).then(() => ({ release, off: () => page.unroute(SAVE_CMD) }));
-}
-
-const pickPath = (page, file) => page.evaluate((selected) => {
-  rootSelect.selectOne = (callback) => callback(selected);
-  selectRootCustom('nginxPath');
-}, file);
-
-test('legacy path field saves on change only', async () => {
-  const files = legacyFiles();
+test('Vue pick reloads when only another field is invalid', async () => {
+  const main = writeFile(path.join(E634, 'pick', 'main.conf'), 'events {}\n', 0o644);
+  const picked = writeFile(path.join(E634, 'pick', 'a.conf'), 'e634-a', 0o644);
   const page = await rootCtx.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
   try {
-    await openLegacy(page, files.main);
-    let saves = 0;
-    page.on('request', (r) => { if (r.url().endsWith('/conf/saveCmd')) saves++; });
-    const field = page.locator('#nginxPath');
-    await field.fill('');
-    await field.pressSequentially(files.a);
-    expect(saves).toBe(0);
+    expect((await post(root, 'conf/saveCmd', { nginxPath: main })).obj.nginxPath).toBe(main);
+    await page.goto('/adminPage/conf');
+    const target = page.locator('.target-main .CodeMirror');
+    await expect.poll(() => target.evaluate((el) => el.CodeMirror.getValue())).toBe('events {}\n');
+    let loads = 0;
+    page.on('request', (r) => { if (r.url().endsWith('/conf/loadOrg')) loads++; });
+
+    await page.locator('#conf-nginxExe').fill('/bin/sh');
+    await expect(page.locator('#conf-error-nginxExe')).toHaveText(messages['confStr.nginxPathInvalid']);
+    await page.locator('[data-action="pick-nginxPath"]').click();
+    await selectServerFile(page, picked);
     const reply = page.waitForResponse((r) => r.url().endsWith('/conf/saveCmd'));
-    await field.blur();
-    expect((await (await reply).json()).success).toBe(true);
-    await page.waitForFunction(() => $.active === 0);
-    expect(saves).toBe(1);
-    expect((await readPaths()).nginxPath).toBe(files.a);
-    expect(await page.evaluate(() => window.e634Msgs)).toEqual([]);
-
-    await field.fill('');
-    await field.pressSequentially(files.txt);
-    expect(saves).toBe(1);
-    await field.blur();
-    await expect.poll(() => page.evaluate(() => window.e634Msgs)).toEqual([messages['confStr.nginxPathInvalid']]);
-    await page.waitForFunction(() => $.active === 0);
-    expect(saves).toBe(2);
-    expect((await readPaths()).nginxPath).toBe(files.a);
-  } finally {
-    await page.close();
-    await restorePaths();
-  }
-});
-
-test('legacy replace waits for the pending save', async () => {
-  const files = legacyFiles();
-  const page = await rootCtx.newPage();
-  try {
-    await openLegacy(page, files.main);
-    const events = [];
-    page.on('response', (r) => { if (r.url().endsWith('/conf/saveCmd')) events.push('saved'); });
-    page.on('request', (r) => { if (r.url().endsWith('/conf/replace')) events.push('replace'); });
-    let hold = await holdSaveCmd(page);
-    const sent = page.waitForRequest((r) => r.url().endsWith('/conf/saveCmd'));
-    await page.locator('#nginxPath').fill(files.b);
-    await page.locator('[onclick="replace()"]').click();
-    await sent;
-    await page.waitForTimeout(300);
-    expect(events).toEqual([]);
-    const replaced = page.waitForResponse((r) => r.url().endsWith('/conf/replace'));
-    hold.release();
-    expect((await (await replaced).json()).success).toBe(true);
-    expect(events).toEqual(['saved', 'replace']);
-    await hold.off();
-
-    // 存檔回應沒有 nginxPath（x.txt 不合格）→ 不送 conf/replace
-    events.length = 0;
-    await page.evaluate(() => { window.e634Msgs = []; });
-    hold = await holdSaveCmd(page);
-    const sentAgain = page.waitForRequest((r) => r.url().endsWith('/conf/saveCmd'));
-    await page.locator('#nginxPath').fill(files.txt);
-    await page.locator('[onclick="replace()"]').click();
-    await sentAgain;
-    await page.waitForTimeout(300);
-    expect(events).toEqual([]);
-    const answered = page.waitForResponse((r) => r.url().endsWith('/conf/saveCmd'));
-    hold.release();
-    expect((await (await answered).json()).obj.nginxPath ?? null).toBeNull();
-    await page.waitForFunction(() => $.active === 0);
-    expect(events).toEqual(['saved']);
-    expect(await page.evaluate(() => window.e634Msgs)).toEqual([messages['confStr.nginxPathInvalid']]);
-    await hold.off();
-  } finally {
-    await page.close();
-    await restorePaths();
-  }
-});
-
-test('legacy pick reloads when only another field is invalid', async () => {
-  const files = legacyFiles();
-  const page = await rootCtx.newPage();
-  try {
-    await openLegacy(page, files.main);
-    await page.evaluate(() => { $('#nginxExe').val('/bin/sh'); });
-    const loads = [];
-    page.on('request', (r) => { if (r.url().endsWith('/conf/loadOrg')) loads.push(r.url()); });
-    const reply = page.waitForResponse((r) => r.url().endsWith('/conf/saveCmd'));
-    await pickPath(page, files.a);
+    await page.locator('.ant-modal:visible .ant-modal-footer .ant-btn-primary').click();
     const saved = await (await reply).json();
     expect(saved.success).toBe(false);
-    expect(saved.obj.nginxPath).toBe(files.a);
-    await expect.poll(() => loads.length).toBe(1);
-    await expect.poll(() => page.evaluate(() => cmRight.getValue())).toBe('e634-a');
-  } finally {
-    await page.close();
-    await restorePaths();
-  }
-});
-
-test('legacy saves are sent one at a time', async () => {
-  const files = legacyFiles();
-  const page = await rootCtx.newPage();
-  try {
-    await openLegacy(page, files.main);
-    const events = [];
-    const requests = [];
-    page.on('request', (r) => {
-      if (r.url().endsWith('/conf/saveCmd')) requests.push(new URLSearchParams(r.postData() || ''));
-      if (r.url().endsWith('/conf/loadOrg')) events.push('load');
-    });
-    page.on('response', (r) => { if (r.url().endsWith('/conf/saveCmd')) events.push('saved'); });
-    const hold = await holdSaveCmd(page);
-    try {
-      await page.locator('#nginxDir').fill(E634);
-      await page.locator('#nginxDir').blur();
-      await expect.poll(() => requests.length).toBe(1);
-      await pickPath(page, files.a);
-      await page.waitForTimeout(300);
-      expect(requests).toHaveLength(1);
-    } finally {
-      hold.release();
-    }
-    await expect.poll(() => requests.length).toBe(2);
-    expect(requests[1].get('nginxPath')).toBe(files.a);
-    await expect.poll(() => events).toEqual(['saved', 'saved', 'load']);
-    await page.waitForFunction(() => $.active === 0);
+    expect(saved.obj.nginxPath).toBe(picked);
+    await expect.poll(() => target.evaluate((el) => el.CodeMirror.getValue())).toBe('e634-a');
+    expect(loads).toBe(1);
+    expect(errors).toEqual([]);
   } finally {
     await page.close();
     await restorePaths();

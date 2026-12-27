@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setMessages, t } from '../../shared/i18n'
-import { cpuDetail, diskLabel, memDetail, ratioValue } from './systemView'
+import { cpuDetail, diskLabel, memDetail, ratioValue, systemCards } from './systemView'
+import type { MonitorLoad } from './types'
 
 beforeEach(() => {
   setMessages({
@@ -49,5 +50,64 @@ describe('card text', () => {
   it('disk label is path (used / total) and keeps the path literal', () => {
     expect(diskLabel({ path: '/', used: '20 GB', total: '100 GB', percent: 20 })).toBe('/ (20 GB / 100 GB)')
     expect(diskLabel({ path: '<b>/data</b>', used: '1 GB', total: '2 GB', percent: 50 })).toBe('<b>/data</b> (1 GB / 2 GB)')
+  })
+})
+
+describe('systemCards', () => {
+  const key = (name: string, ...args: (string | number)[]) => (args.length ? `${name}(${args.join(',')})` : name)
+  const load: MonitorLoad = {
+    cpuRatio: '0.75%',
+    memRatio: '44.81%',
+    cpuCount: 4,
+    threadCount: 4,
+    usedMemory: '1.6 GiB',
+    totalMemorySize: '3.6 GiB',
+  }
+  const disk = { used: '6.6 GiB', total: '26.7 GiB', percent: 24.81 }
+  const diskSub = '( monitorStr.used:6.6 GiB / monitorStr.total:26.7 GiB )'
+
+  it('cpu and memory cards show the ratios with their details', () => {
+    const cards = systemCards(load, disk, '', key)
+    expect(cards.map((card) => card.name)).toEqual(['cpu', 'mem', 'disk'])
+    const [cpu, mem] = cards
+    expect(cpu).toMatchObject({ label: 'monitorStr.cpuRatio', value: '0.75%', sub: cpuDetail(load, key) })
+    expect(mem).toMatchObject({ label: 'monitorStr.memUse', value: '44.81%', sub: memDetail(load, key) })
+    expect(cpu.busy).toBeFalsy()
+    expect(mem.busy).toBeFalsy()
+  })
+
+  it('cards show a dash without subtitle before the first load', () => {
+    const [cpu, mem] = systemCards(null, disk, '', key)
+    for (const card of [cpu, mem]) {
+      expect(card.value).toBe('—')
+      expect(card.sub).toBeUndefined()
+      expect(card.busy).toBe(true)
+    }
+  })
+
+  it.each([
+    [24.81, '24.81%'],
+    [24.8, '24.80%'],
+    [0, '0.00%'],
+  ])('disk card shows two decimals and used over total: %s', (percent, value) => {
+    const card = systemCards(load, { ...disk, percent }, '', key)[2]
+    expect(card).toMatchObject({ label: 'monitorStr.diskUse', value, sub: diskSub })
+  })
+
+  it.each([null, undefined])('null or missing disk summary shows a dash and no data: %s', (summary) => {
+    const card = systemCards(load, summary, '', key)[2]
+    expect(card).toMatchObject({ value: '—', sub: 'commonStr.noData' })
+  })
+
+  it.each(['24.8', Number.NaN])('non numeric percent shows a dash: %s', (percent) => {
+    const card = systemCards(load, { ...disk, percent: percent as number }, '', key)[2]
+    expect(card).toMatchObject({ value: '—', sub: 'commonStr.noData' })
+  })
+
+  it('remote node tags the three cards', () => {
+    expect(systemCards(load, disk, 'node-a', key).map((card) => card.tag)).toEqual(
+      Array(3).fill(key('monitorStr.nodeTag', 'node-a')),
+    )
+    expect(systemCards(load, disk, '', key).map((card) => card.tag)).toEqual([undefined, undefined, undefined])
   })
 })

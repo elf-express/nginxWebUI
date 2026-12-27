@@ -96,49 +96,6 @@ test('api asyc alias not in msg', async ({ page, nodes }) => {
   expect(result.obj.failed[0].descr).toBe(alias);
 });
 
-async function selectLegacy(page, from, ...targets) {
-  await page.goto(endpoint + '?legacy=1');
-  await page.locator('[onclick="asycSelect()"]').click();
-  const form = page.locator('#asycForm');
-  const source = form.locator('#remoteFromId');
-  const dest = form.locator('#remoteSelectId');
-  await source.locator('xm-select').click();
-  await source.locator('.xm-option[value="' + from + '"]').click();
-  await dest.locator('xm-select').click();
-  for (const id of targets) await dest.locator('.xm-option[value="' + id + '"]').click();
-  await page.locator('.layui-layer-title:visible').first().click();
-  await form.locator('#basic + .layui-form-checkbox').click();
-}
-
-test('legacy asyc failure stays as alert', async ({ page, nodes }) => {
-  const b = await nodes.add('B');
-  const c = await nodes.add('C');
-  failPush(b);
-  const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
-  await selectLegacy(page, 'local', b.id, c.id);
-  // Change the alias after the legacy picker loads to isolate the sync response from its HTML renderer.
-  await c.rename(alias);
-  await c.stop();
-  await page.locator('[onclick="asycOver()"]').click();
-  const alert = page.locator('.layui-layer-dialog');
-  await expect(alert).toContainText(b.address + ', ' + c.address);
-  await page.waitForTimeout(3500);
-  await expect(alert).toBeVisible();
-  await expect(alert.locator('img')).toHaveCount(0);
-  expect(dialogs).toEqual([]);
-  await alert.locator('.layui-layer-btn0').click();
-  await expect(alert).toBeHidden();
-});
-
-test('legacy asyc source failure is asycFail', async ({ page, nodes }) => {
-  const c = await nodes.add('C');
-  await c.stop();
-  await selectLegacy(page, c.id, 'local');
-  await page.locator('[onclick="asycOver()"]').click();
-  await expect(page.locator('.layui-layer-dialog')).toContainText((await dictionary(page)).messages['remoteStr.asycFail']);
-});
-
 test('api getCmdRemote node label', async ({ page, nodes }) => {
   const a = await nodes.add('A');
   const original = (await dictionary(page)).lang;
@@ -157,24 +114,6 @@ test('api getCmdRemote node label', async ({ page, nodes }) => {
   } finally {
     await setLanguage(original);
   }
-});
-
-test('legacy check runs local after remote', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  const local = (await dictionary(page)).messages['remoteStr.local'];
-  await page.goto(endpoint + '?legacy=1');
-  await page.locator('[onclick="cmdGroup()"]').click();
-  const picker = page.locator('#remoteCmdSelectId');
-  await picker.locator('xm-select').click();
-  for (const id of [a.id, 'local']) await picker.locator('.xm-option[value="' + id + '"]').click();
-  await page.locator('.layui-layer-title:visible').first().click();
-  await expect(page.locator('#cmdForm select[name="cmd"]')).toHaveValue('check');
-  await page.locator('[onclick="cmdOver()"]').click();
-  const result = page.locator('.layui-layer-dialog .layui-layer-content');
-  await expect(result).toContainText(a.address + '> ok');
-  const output = await result.innerText();
-  expect(output.indexOf(local + '>')).toBeGreaterThan(output.indexOf(a.address + '>'));
-  expect(output.split(local + '>')[1].trim(), output).not.toBe('');
 });
 
 test('api cmdOver without remoteId fails', async ({ page }) => {
@@ -349,6 +288,21 @@ test('asyc partial failure in vue', async ({ page, nodes }) => {
   await expect(ui.picker('asyc-to')).toContainText(a.descr);
 });
 
+test('asyc source failure shows asycFail in vue', async ({ page, nodes }) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const c = await nodes.add('C');
+  await c.stop();
+  const ui = await operations(page, 'asyc');
+  await ui.pick('asyc-from', c.descr);
+  await ui.pick('asyc-to', ui.t('local'));
+  await ui.checks.first().check();
+  await ui.submit.click();
+  await ui.ok.click();
+  await expect(ui.modal.locator('.ant-alert-error .ant-alert-message')).toContainText(ui.t('asycFail'));
+  expect(pageErrors).toEqual([]);
+});
+
 test('asyc failure alias literal', async ({ page, nodes }) => {
   const c = await nodes.add('C');
   await c.rename(alias);
@@ -451,6 +405,8 @@ test('cmd check runs every node', async ({ page, nodes }) => {
   await expect(lines).toHaveCount(2);
   await expect(lines.filter({ hasText: a.address })).toHaveText(a.address + '> ok');
   await expect(lines.filter({ hasText: ui.t('local') })).toHaveText(/>\s*\S+/);
+  // 依清單順序執行：先勾遠端節點，本機仍排第一
+  await expect(lines).toHaveText([new RegExp('^\\s*' + ui.t('local') + '>\\s*\\S+'), a.address + '> ok']);
   await ui.result.locator('.ant-modal-close').click();
   await expect(ui.result).toBeHidden();
   await expect(ui.picker('cmd-servers')).toContainText(a.descr);

@@ -395,24 +395,6 @@ test('same ticket accepted after sameDir fix', async ({ page }) => {
   expect(fs.existsSync(path.join(wwwDir('fix-new'), 'index.html'))).toBe(true);
 });
 
-test('legacy page upload still works', async ({ page }) => {
-  const dir = wwwDir('legacy');
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
-  await page.locator('.layui-tab-item.layui-show button', { hasText: messages['wwwStr.add'] }).click();
-  const win = page.locator('#wwwWindowDiv');
-  await expect(win).toBeVisible();
-  await win.locator('#wwwDir').fill(dir);
-  await win.locator('input[type=file]').setInputFiles(fixture('e546-site.zip'));
-  await expect(win.locator('#wwwFileName')).toHaveText('e546-site.zip');
-  await Promise.all([
-    page.waitForEvent('load'),
-    win.locator('button', { hasText: messages['commonStr.submit'] }).click(),
-  ]);
-  expect(fs.existsSync(path.join(dir, 'index.html'))).toBe(true);
-  expect((await pageData(page)).www.map(row => row.dir)).toContain(dir);
-});
-
 test('copy path in http', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const row = await createWww(page, "copy-it's");
