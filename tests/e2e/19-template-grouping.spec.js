@@ -59,8 +59,7 @@ test.describe('參數模板分組顯示', () => {
 
   test('編輯對話框仍可正常使用', async ({ page }) => {
     // 找第一個編輯按鈕
-    // ant-design-vue 會在兩字中文按鈕中間插空白
-    const editBtn = page.locator('#app button', { hasText: /编\s*辑|編\s*輯|Edit/ }).first();
+    const editBtn = page.locator('#app').getByRole('button', { name: /编\s*辑|編\s*輯|Edit/ }).first();
     await editBtn.click();
     await page.waitForTimeout(500);
 

@@ -669,7 +669,7 @@ test.describe('vue pages', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     for (const text of texts) {
-      await expect.poll(() => dialog.locator('textarea').inputValue()).toContain(text);
+      await expect.poll(() => dialog.locator('.code-text').textContent()).toContain(text);
     }
     await button(dialog, 'commonStr.close').click();
     await expect(dialog).toHaveCount(0);
@@ -751,7 +751,7 @@ test.describe('vue pages', () => {
         const def = await cellOf(item, messages['templateStr.def']);
         await expect(def.locator('.ant-tag')).toHaveText(labels);
         if (!labels.length) await expect(def).toHaveText(messages['templateStr.defNone']);
-        await expect(viewButton(page, row)).toHaveText(messages['templateStr.view']);
+        await expect(viewButton(page, row)).toHaveAttribute('aria-label', messages['templateStr.view']);
         await expect(item.getByRole('button')).toHaveCount(1);
       }
       expect(B.def || '').toBe('');

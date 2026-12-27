@@ -407,10 +407,37 @@ test('preview shows config', async ({ page }) => {
   await open(page);
   await button(actions(page, name), 'commonStr.preview').click();
   const modal = dialog(page, 'commonStr.preview');
-  await expect(modal.locator('textarea')).toHaveAttribute('readonly', /.*/);
-  await expect.poll(() => modal.locator('textarea').inputValue()).toContain('upstream ' + name);
+  await expect(modal.locator('input, textarea, [contenteditable]')).toHaveCount(0);
+  await expect.poll(() => modal.locator('.code-text').textContent()).toContain('upstream ' + name);
   await button(footer(modal), 'commonStr.close').click();
   await expect(modal).toBeHidden();
+});
+
+test('row actions stay on one line and show tooltips', async ({ page }) => {
+  const name = PREFIX + 'icons';
+  await createUpstream(page, name, [{ server: '10.0.0.9', port: 80 }]);
+  await open(page);
+  const cell = rowOf(page, name).locator('td').filter({ has: page.locator('.actions') });
+  // 表格自動分配欄寬會有 1/64px 的零頭，取整數像素
+  expect(await cell.evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(224);
+  const boxes = await cell.locator('button').evaluateAll(els => els.map(el => {
+    const first = els[0].getBoundingClientRect();
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x - first.x, y - first.y, width, height].map(Math.round);
+  }));
+  expect(boxes).toEqual(Array.from({ length: 6 }, (_, i) => [i * 34, 0, 30, 30]));
+
+  const tip = page.locator('.ant-tooltip:visible');
+  await button(cell, 'commonStr.clone').focus();
+  await page.keyboard.press('Tab');
+  await expect(button(cell, 'commonStr.del')).toBeFocused();
+  await expect(tip).toHaveText([messages['commonStr.del']]);
+  await page.keyboard.press('Shift+Tab');
+  await expect(tip).toHaveText([messages['commonStr.clone']]);
+  await page.evaluate(() => document.activeElement.blur());
+  await expect(tip).toHaveCount(0);
+  await button(cell, 'commonStr.preview').hover();
+  await expect(tip).toHaveText([messages['commonStr.preview']]);
 });
 
 test('order up and down', async ({ page }) => {
@@ -432,6 +459,52 @@ test('order up and down', async ({ page }) => {
   await reload;
   await expect.poll(mine).toEqual([first, second]);
   expect(await names(page)).toEqual(await apiNames(page, '?curr=1&limit=100'));
+});
+
+test('first up and last down are disabled until a search is applied', async ({ page }) => {
+  for (let i = 1; i <= 12; i++) await createUpstream(page, PREFIX + 'edge-' + String(i).padStart(2, '0'), [{ server: '10.2.0.' + i, port: 80 }]);
+  const { count } = await pageData(page, '?curr=1&limit=10');
+  const lastPage = String(Math.ceil(count / 10));
+  const order = (row, key) => button(row.locator('.actions'), key);
+  const activePage = page.locator('#app .ant-pagination-item-active');
+  await open(page, { limit: 10 });
+  await expect(rows(page)).toHaveCount(10);
+  await expect(order(rows(page).first(), 'commonStr.up')).toBeDisabled();
+  await expect(order(rows(page).first(), 'commonStr.up')).toHaveCSS('opacity', '0.32');
+  // 停用的按鈕外面多一層 span，大小與位置仍要和其他按鈕一致
+  const boxes = await rows(page).first().locator('.actions button').evaluateAll(els => els.map(el => {
+    const first = els[0].getBoundingClientRect();
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x - first.x, y - first.y, width, height].map(Math.round);
+  }));
+  expect(boxes).toEqual(Array.from({ length: 6 }, (_, i) => [i * 34, 0, 30, 30]));
+  await expect(order(rows(page).first(), 'commonStr.down')).toBeEnabled();
+  await expect(order(rows(page).nth(1), 'commonStr.up')).toBeEnabled();
+  // 第 1 頁的最後一列不是整體最後一列
+  await expect(order(rows(page).last(), 'commonStr.down')).toBeEnabled();
+
+  await page.locator('#app .ant-pagination-item-' + lastPage).click();
+  await expect(activePage).toHaveText(lastPage);
+  await expect(order(rows(page).first(), 'commonStr.up')).toBeEnabled();
+  await expect(order(rows(page).last(), 'commonStr.down')).toBeDisabled();
+
+  // 只打字、還沒按搜尋：不影響
+  await page.locator('#upstream-keywords').fill(PREFIX + 'edge-');
+  await expect(order(rows(page).last(), 'commonStr.down')).toBeDisabled();
+
+  await button(toolbar(page), 'commonStr.search').click();
+  await expect(activePage).toHaveText('1');
+  await expect(rows(page)).toHaveCount(10);
+  await expect(order(rows(page).first(), 'commonStr.up')).toBeEnabled();
+  const request = page.waitForRequest(r => r.url().includes('/adminPage/upstream/setOrder'));
+  const reload = listed(page);
+  await order(rows(page).first(), 'commonStr.up').click();
+  expect(new URLSearchParams((await request).postData()).get('count')).toBe('1');
+  await reload;
+  await page.locator('#app .ant-pagination-item-2').click();
+  await expect(activePage).toHaveText('2');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(order(rows(page).last(), 'commonStr.down')).toBeEnabled();
 });
 
 test('delete in use shows TCP 15529', async ({ page }) => {
@@ -498,6 +571,7 @@ test('block editor add with title conflict, preview, error caret and save', asyn
   await open(page);
   await button(toolbar(page), 'upstreamStr.addBlock').click();
   await expect(page.locator('#blockHeader')).toBeVisible();
+  await expect(page.locator('.block-row')).toHaveCSS('grid-template-columns', /^170px /);
   const context = page.locator('.ant-select').filter({ has: page.locator('#blockContext') });
   await expect(context).not.toHaveClass(/ant-select-disabled/);
   await context.locator('.ant-select-selector').click();
@@ -734,6 +808,10 @@ test('english labels', async ({ page }) => {
     await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toHaveCount(1);
     await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toContainText(name);
     expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+    // 圖示按鈕的名稱在 aria-label，上面的文字比對看不到
+    const iconNames = await page.locator('#app .actions button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')).join(' '));
+    expect(iconNames).toContain(messages['commonStr.edit']);
+    expect(iconNames).not.toMatch(CJK);
 
     await button(toolbar(page), 'upstreamStr.addBlock').click();
     const editor = dialog(page, 'blockEditorStr.title');

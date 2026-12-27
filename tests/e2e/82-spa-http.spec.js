@@ -470,7 +470,9 @@ test.describe('http page', () => {
     await open(page);
     await action(page, 'preview').click();
     await expect(dialog(page).locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
-    await expect(page.locator('.preview-text[readonly]')).toHaveValue(await preview(page));
+    const expected = await preview(page);
+    await expect.poll(() => dialog(page).locator('.code-text').textContent()).toBe(expected);
+    await expect(dialog(page).locator('input, textarea, [contenteditable]')).toHaveCount(0);
   });
 
   test('guide fields and defaults', async ({ page }) => {
@@ -827,6 +829,10 @@ test.describe('http page', () => {
         expect(text).not.toMatch(/\p{Script=Han}/u);
       }
       await check(page.locator('#app'));
+      // 圖示按鈕的名稱在 aria-label，上面的文字比對看不到
+      const iconNames = await page.locator('tr[data-http-id] .actions button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')).join(' '));
+      expect(iconNames).toContain(messages['commonStr.edit']);
+      expect(iconNames).not.toMatch(/\p{Script=Han}/u);
       for (const key of ['add', 'guide', 'panel', 'map-add', 'preview']) {
         await action(page, key).click();
         await check(dialog(page));
