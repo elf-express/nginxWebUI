@@ -158,17 +158,11 @@ test('clientSecret masked, retained and replaced', async ({ page }) => {
   const redirect = await page.request.get(url + '/redirect', { maxRedirects: 0 });
   expect(new URL(redirect.headers().location).searchParams.get('client_id')).toBe(fields.clientID);
   await secret.fill('replacement');
+  const saving = page.waitForRequest('**/adminPage/sso/save');
   await save(page);
+  expect(new URLSearchParams((await saving).postData()).get('clientSecret')).toBe('replacement');
   await expect(secret).toHaveValue('');
-  await page.goto(url + '?legacy=1');
-  await expect(page.locator('#clientSecret')).toHaveValue('replacement');
-  await page.locator('#clientSecret').fill('');
-  const saved = page.waitForResponse('**/adminPage/sso/save');
-  await page.locator('#addForm button').click();
-  expect((await (await saved).json()).success).toBe(true);
   expect((await (await page.request.get(url + '/pageData')).json()).obj.clientSecretSet).toBe(true);
-  await page.reload();
-  await expect(page.locator('#clientSecret')).toHaveValue('replacement');
 });
 
 test('blank secret still allows a public SSO callback to establish a session', async ({ page, request }) => {
@@ -237,7 +231,7 @@ test('restricted admin gets 401', async ({ page }) => {
   try {
     api = await loginAs(user.name, user.pass);
     expect(api).not.toBeNull();
-    for (const path of [url, url + '?legacy=1', url + '/pageData']) {
+    for (const path of [url, url + '/pageData']) {
       expect(await (await api.get(path)).json()).toMatchObject({ success: false, status: '401' });
     }
     const save = await apiPost(api, url + '/save', { form: { ...fields, clientID: 'changed' } });

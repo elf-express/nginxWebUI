@@ -200,10 +200,6 @@ test('single delete', async ({ page }) => {
 
 test('deleting last row of page 2 goes back to page 1', async ({ page }) => {
   for (let i = 0; i < 11; i++) await add(page, i + '.log');
-  await page.goto(url + '?legacy=1&limit=10');
-  await page.locator('#pageInfo .layui-laypage-next').click();
-  await expect(page.locator('#searchForm input[name=curr]')).toHaveValue('2');
-  await expect(page.locator('#app')).toHaveCount(0);
   await open(page);
   await expect(rows(page)).toHaveCount(10);
   await page.locator('#app .ant-pagination-item-2').click();

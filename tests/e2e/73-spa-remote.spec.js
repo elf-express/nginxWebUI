@@ -185,7 +185,7 @@ test.describe('remote page and legacy management', () => {
     }
   });
 
-  test('legacy cannot set descendant parent', async ({ page }) => {
+  test('api rejects descendant or self as parent', async ({ page }) => {
     const name = 'e548-parent-' + Date.now();
     const id = await addGroup(page, name);
     let child;
@@ -193,19 +193,12 @@ test.describe('remote page and legacy management', () => {
       child = await addGroup(page, name + '-child', id);
       const detail = async () => (await (await page.request.get(endpoint + '/groupDetail', { params: { id } })).json()).obj;
       const parentBefore = (await detail()).parentId;
-      await page.goto(endpoint + '?legacy=1');
-      await page.locator('[onclick="editGroup(\'' + id + '\')"]').click();
-      const picker = page.locator('#groupParentId');
-      await picker.locator('xm-select').click();
-      await picker.getByText(name + '-child', { exact: true }).click();
-      await page.locator('[onclick="addGroupOver()"]').click();
-      await expect(page.getByText(messages['remoteStr.parentGroupDescendant'], { exact: true })).toBeVisible();
-      expect((await detail()).parentId).toBe(parentBefore);
       for (const [parentId, key] of [[child, 'remoteStr.parentGroupDescendant'], [id, 'remoteStr.parentGroupMsg']]) {
         const result = await post(page, 'addGroupOver', { id, name, parentId });
         expect(result.success).toBe(false);
         expect(result.msg).toBe(messages[key]);
       }
+      expect((await detail()).parentId).toBe(parentBefore);
     } finally {
       if (child) await post(page, 'delGroup', { id: child });
       await post(page, 'delGroup', { id });

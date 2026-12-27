@@ -20,6 +20,18 @@ async function getSetting() {
   return body.obj;
 }
 
+async function confPaths() {
+  const body = await (await root.get('/adminPage/conf/pageData')).json();
+  expect(body.success, JSON.stringify(body)).toBe(true);
+  const { nginxPath, nginxExe, nginxDir } = body.obj;
+  return { nginxPath, nginxExe, nginxDir };
+}
+
+async function postOk(url, form) {
+  const body = await (await apiPost(root, url, { form })).json();
+  expect(body.success, JSON.stringify(body)).toBe(true);
+}
+
 test.beforeAll(async () => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
@@ -104,9 +116,37 @@ test('operate log and backup have no secret', async () => {
     const detail = await (await root.get('/adminPage/operateLog/detail?id=' + row.id)).text();
     expect(detail).not.toContain(SECRET);
   }
-  const bak = await root.get('/adminPage/bak');
-  expect(bak.status()).toBe(200);
-  expect(await bak.text()).not.toContain(SECRET);
+
+  // 先用目前的設定產生一筆備份，下面的備份檢查才不會空轉
+  const before = await confPaths();
+  const dir = fs.mkdtempSync(path.join(TEST_DATA_DIR, 'e562-bak-'));
+  try {
+    const nginxPath = path.join(dir, 'nginx.conf').replace(/\\/g, '/');
+    fs.writeFileSync(nginxPath, '# e562\n');
+    await postOk('/adminPage/conf/saveCmd', { ...before, nginxPath });
+    await postOk('/adminPage/conf/replace', {});
+  } finally {
+    try {
+      await postOk('/adminPage/conf/saveCmd', before);
+      expect(await confPaths()).toEqual(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const bakText = await (await root.get('/adminPage/bak/pageData?curr=1&limit=10')).text();
+  expect(bakText).not.toContain(SECRET);
+  const { records } = JSON.parse(bakText).obj;
+  expect(records.length).toBeGreaterThanOrEqual(1);
+  for (const { id } of records.slice(0, 5)) {
+    const content = await (await root.get('/adminPage/bak/content?id=' + id)).text();
+    expect(JSON.parse(content).success, content).toBe(true);
+    expect(content).not.toContain(SECRET);
+    // 最早一筆沒有前一份可比，會回失敗訊息；這裡只看有沒有密碼
+    const compare = await root.get('/adminPage/bak/getCompare?id=' + id);
+    expect(compare.status()).toBe(200);
+    expect(await compare.text()).not.toContain(SECRET);
+  }
 });
 
 test('log export has no secret after a failed test mail', async () => {

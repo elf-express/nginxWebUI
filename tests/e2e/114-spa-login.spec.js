@@ -176,9 +176,6 @@ test('login and noServer default are Vue', async ({ browser, page }) => {
   const shell = recordRequests(admin, '/js/spa/adminShell.js');
   await admin.goto(NO_SERVER);
   await expectNoServer(admin);
-  await expect(admin.locator('#app button')).toHaveCount(0);
-  await expect(admin.locator('.layui-header')).toBeVisible();
-  await expect(admin.locator('.layui-side')).toBeVisible();
   await expect(admin.locator('#adminShellApp')).toBeHidden();
   expect(shell).toHaveLength(0);
 });

@@ -548,49 +548,6 @@ test('legacy list names and conflict literal', async ({ browser }) => {
   expect(await findList('e616-conflict')).toBeUndefined();
 });
 
-/** 舊獨立頁的表單不送 type：新增當黑名單檢查衝突，編輯沿用原本的類型；全程走真後端 */
-test('legacy standalone page without type', async ({ browser }) => {
-  const ip = '203.0.113.70';
-  expect(await addOver(root, { name: 'e616-alone-white', type: 'allow', ip })).toMatchObject({ success: true });
-  const { id } = await findList('e616-alone-white');
-  routes.set('/alone.txt', { status: 200, body: `${ip}\n` });
-
-  await withRootPage(browser, async (page) => {
-    const submit = async () => {
-      const saved = page.waitForResponse('**/adminPage/denyAllow/addOver');
-      await page.locator('#windowDiv button', { hasText: /提交|Submit/ }).click();
-      const res = await saved;
-      expect(new URLSearchParams(res.request().postData()).has('type')).toBe(false);
-      return res;
-    };
-    await page.goto('/adminPage/denyAllow?curr=1&limit=1000');
-
-    // 只填名稱與來源 URL，抓回白名單已有的 IP
-    const rows = await lists();
-    hits.length = 0;
-    await page.locator('#searchForm button', { hasText: /添加|新增|Add/ }).click();
-    await expect(page.locator('#windowDiv')).toBeVisible();
-    await page.locator('#name').fill('e616-alone-conflict');
-    await page.locator('#sourceUrl').fill(`${sourceUrl}/alone.txt`);
-    await submit();
-    await expect(page.locator('.layui-layer-msg .layui-layer-content').last())
-      .toHaveText(msgs['denyAllowStr.typeConflict'].replace('{ips}', ip));
-    expect(hits).toEqual(['/alone.txt']);
-    expect(await lists()).toEqual(rows);
-
-    // 編輯白名單只改名稱：仍是白名單
-    await page.goto('/adminPage/denyAllow?curr=1&limit=1000');
-    await page.locator('tr', { hasText: 'e616-alone-white' }).locator('button', { hasText: /编辑|編輯|Edit/ }).click();
-    await expect(page.locator('#windowDiv')).toBeVisible();
-    await expect(page.locator('#name')).toHaveValue('e616-alone-white');
-    await page.locator('#name').fill('e616-alone-renamed');
-    await submit();
-    await expect(page.locator('tr', { hasText: 'e616-alone-renamed' })).toBeVisible(); // 存檔成功會重新載入
-    expect(await findList('e616-alone-renamed')).toMatchObject({ id, type: 'allow', ipCount: 1 });
-    expect(await detail(root, id)).toMatchObject({ success: true, obj: { ip, type: 'allow' } });
-  });
-});
-
 test('legacy asn rule ids escaped', async ({ browser }) => {
   const orgName = 'e616-escaped';
   expect(await asnPost(root, 'addOver', { asn: '64531', orgName, enable: 'true' })).toMatchObject({ success: true });

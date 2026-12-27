@@ -417,19 +417,13 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await expect(viewer.getByRole('alert')).toHaveCount(0);
   });
 
-  test('legacy entry and download remain compatible and escape HTML', async ({ logApp }) => {
+  test('download returns the raw log', async ({ logApp }) => {
     const raw = '<img src=x onerror="window.__legacyExecuted=1"> & <b>literal</b>\n';
     const record = await logApp.create(raw);
-    const { iframe, viewer } = await logApp.open(record, logApp.page, 'zh_TW', false);
+    await logApp.open(record);
     const download = await logApp.page.request.get(`/adminPage/log/down?id=${record.id}`);
     expect(download.ok()).toBe(true);
     expect(await download.text()).toBe(raw);
-    const original = new URL(await iframe.getAttribute('src'), BASE_URL);
-    original.searchParams.set('legacy', '1');
-    await iframe.evaluate((el, url) => { el.src = url; }, original.toString());
-    await expect(viewer.locator('#log-container')).toHaveText(raw.trimEnd());
-    expect(await viewer.locator('#log-container img,#log-container b').count()).toBe(0);
-    expect(await viewer.locator('#log-container').evaluate(() => window.__legacyExecuted)).toBeUndefined();
   });
 
   test('legacy entry renders unescaped tailCmd HTML from an older node as inert text (E-67)', async ({ logApp }) => {

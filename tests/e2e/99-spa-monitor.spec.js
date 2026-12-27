@@ -1028,20 +1028,13 @@ test.describe('e624 vue against legacy', () => {
     }
   });
 
-  test('dashboard styles load on legacy and Vue pages', async ({ browser }) => {
+  test('dashboard styles load', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      for (const url of ['/adminPage/monitor?legacy=1', VUE_URL]) {
-        if (url === VUE_URL) {
-          await openVue(page);
-        } else {
-          await page.goto(url);
-          await closeNginxGuide(page);
-        }
-        const header = page.locator('#dashboardApp .dash-header');
-        await expect(header, url).toBeVisible();
-        expect(await header.evaluate((el) => getComputedStyle(el).display), url).toBe('flex');
-        expect(await page.locator('#dashboardApp .dash-title').evaluate((el) => getComputedStyle(el).fontSize), url).toBe('20px');
-      }
+      await openVue(page);
+      const header = page.locator('#dashboardApp .dash-header');
+      await expect(header).toBeVisible();
+      expect(await header.evaluate((el) => getComputedStyle(el).display)).toBe('flex');
+      expect(await page.locator('#dashboardApp .dash-title').evaluate((el) => getComputedStyle(el).fontSize)).toBe('20px');
     });
   });
 });

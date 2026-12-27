@@ -246,9 +246,13 @@ async function cancelThenDelete(page, target, key) {
 }
 
 async function clearNginxExe(page) {
-  await page.goto('/adminPage/conf?legacy=1');
+  const result = await (await page.request.get('/adminPage/conf/pageData')).json();
+  expect(result.success, result.msg).toBe(true);
   const saved = {};
-  for (const key of ['nginxPath', 'nginxExe', 'nginxDir']) saved[key] = await page.locator('#' + key).inputValue();
+  for (const key of ['nginxPath', 'nginxExe', 'nginxDir']) {
+    saved[key] = result.obj[key];
+    expect(typeof saved[key], key).toBe('string');
+  }
   await saveCmd(page, { ...saved, nginxExe: '' });
   return saved;
 }

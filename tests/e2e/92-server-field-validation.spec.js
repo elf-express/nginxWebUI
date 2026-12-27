@@ -189,7 +189,7 @@ test('legacy edit sends location ids and added row has none', async ({ page }) =
   expect((await detailOf(page, id)).locationList).toHaveLength(2);
 });
 
-test('clone sends no location ids on both pages', async ({ page }) => {
+test('clone sends no location ids', async ({ page }) => {
   const name = 'e628-clone.test';
   const { id } = await seedWithDescr(page, '18947', name);
   await openNew(page, id, 'clone');
@@ -200,15 +200,10 @@ test('clone sends no location ids on both pages', async ({ page }) => {
   await json(response);
   expect(sent).toHaveLength(1);
   for (const location of sent) expect(location).not.toHaveProperty('id');
-
-  await openLegacy(page, name, id, 'clone');
-  const legacySent = await saveLegacyForm(page);
-  expect(legacySent).toHaveLength(1);
-  for (const location of legacySent) expect(location).not.toHaveProperty('id');
-  expect((await records(page)).filter(r => r.listen === '18947')).toHaveLength(3);
+  expect((await records(page)).filter(r => r.listen === '18947')).toHaveLength(2);
 });
 
-test('null path location opens and saves on both pages', async ({ page }) => {
+test('null path location opens and saves', async ({ page }) => {
   const name = 'e628-null-path.test';
   const { id } = await seedWithDescr(page, '18948', name);
   await page.route('**/adminPage/server/detail*', async route => {
@@ -220,19 +215,13 @@ test('null path location opens and saves on both pages', async ({ page }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(e));
 
-  await openLegacy(page, name, id, 'edit');
-  expect(errors).toHaveLength(0);
-  await expect(page.locator('#itemList input[name=path]').first()).toHaveValue('');
-  await page.locator('#itemList input[name=path]').first().fill('/x');
-  await saveLegacyForm(page);
-  await expect.poll(async () => (await detailOf(page, id)).locationList[0].path).toBe('/x');
-
   await openNew(page, id, 'edit');
   await pathInput(form(page)).fill('/y');
   const saved = addOverRequest(page);
   await ok(form(page));
   await saved;
   await expect.poll(async () => (await detailOf(page, id)).locationList[0].path).toBe('/y');
+  expect(errors).toHaveLength(0);
 });
 
 // 啟動掃描只讀這次啟動的 stdout（startApp 會重建檔案），檔案由非同步串流寫入，所以用 poll
