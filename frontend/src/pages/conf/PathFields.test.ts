@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
 import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
@@ -65,4 +68,9 @@ it('read only disables inputs and pick buttons', () => {
     expect(w.get<HTMLButtonElement>('[data-action=pick-' + key + ']').element.disabled, key).toBe(true)
   }
   expect(w.findAll('[data-action^="pick-"]')).toHaveLength(3)
+})
+it('long paths and labels stay inside their column', () => {
+  const style = readFileSync(resolve(process.cwd(), 'src/pages/conf/PathFields.vue'), 'utf8').split('<style scoped>')[1]
+  expect(style).toMatch(/\.path-field \{[^}]*min-width: 0;/)
+  expect(style).toMatch(/\.path-field label \{[^}]*font-size: 12\.5px; font-weight: 500;/)
 })
