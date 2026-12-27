@@ -63,7 +63,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/geoip/versions",
 			"/adminpage/conf/pagedata", "/adminpage/bak/pagedata",
 			"/adminpage/http/detail", "/adminpage/http/pagedata",
-			"/adminpage/log/detail", "/adminpage/log/pagedata",
+			"/adminpage/log/detail", "/adminpage/log/list", "/adminpage/log/pagedata",
 			"/adminpage/monitor/nginxinfo",
 			"/adminpage/password/detail",
 			"/adminpage/remote/pagedata", "/adminpage/remote/alltable", "/adminpage/remote/groupdetail", "/adminpage/remote/getgrouptree",

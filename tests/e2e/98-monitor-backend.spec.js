@@ -7,6 +7,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, BASE_URL, apiPost, l
   adminIdByName } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
+const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -191,23 +192,14 @@ test.describe('e739 shell and guards', () => {
     }
   });
 
-  test('default shell falls back once and keeps query', async ({ browser }) => {
+  test('default shell shows load failure once and keeps query', async ({ browser }) => {
     const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
     try {
       const page = await ctx.newPage();
-      const navigations = [];
-      page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame()) navigations.push(frame.url());
-      });
+      const text = await dictionaryText(page);
       // 入口還沒建出來時本來就 404；已建出來時也強制 404
       await page.route('**/js/spa/monitor.js*', (route) => route.fulfill({ status: 404 }));
-      await page.goto('/adminPage/monitor?x=1', { waitUntil: 'commit' });
-      await expect(page).toHaveURL(/legacy=1/);
-      await expect(page.locator('#netDiv')).toBeAttached();
-      const url = new URL(page.url());
-      expect(url.searchParams.get('x')).toBe('1');
-      expect(url.searchParams.get('legacy')).toBe('1');
-      expect(navigations).toHaveLength(2); // 初次進入及一次回落
+      await expectStaysOnLoadFailure(page, '/adminPage/monitor?x=1', text, '#netDiv');
     } finally {
       await ctx.close();
     }

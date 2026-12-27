@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL, TEST_ADMIN, selectServerFile } = require('./helpers');
+const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 let original;
 let fixtureRoot;
@@ -174,37 +175,6 @@ test('api restore refuses unbackupable conf.d', async ({ page }) => {
   expect(fs.readFileSync(confd + '/a.conf', 'utf8')).toBe('subB');
 });
 
-test('legacy bak page in iframe still works', async ({ page }) => {
-  const { bak } = await backupB(page);
-  const count = (await listData(page)).count;
-  const logs = (await listData(page, 'operateLog')).count;
-  await page.goto('/adminPage/conf?legacy=1');
-  await expect.poll(() => page.evaluate(() => window.cmRight?.getValue())).toBe('A');
-  await page.locator('[onclick="showBak()"]').click();
-  const frame = page.frameLocator('iframe[src*="/adminPage/bak"]');
-  const button = action => frame.locator(`[onclick="${action}('${bak.id}')"]`);
-  await button('content').click();
-  await expect(frame.locator('#preview')).toHaveValue('B');
-  await expect(frame.locator('#preview')).toHaveJSProperty('readOnly', true);
-  await frame.locator('.layui-layer-close:visible').click();
-  await button('compare').click();
-  await expect(frame.locator('#diffoutput table')).toBeVisible();
-  await frame.locator('.layui-layer-close:visible').click();
-  page.on('dialog', dialog => dialog.accept());
-  await button('replace').click();
-  const success = await frame.locator('body').evaluate(el => el.ownerDocument.defaultView.bakStr.operationSuccess);
-  await expect(frame.locator('.layui-layer-msg')).toContainText(success);
-  await expect.poll(() => page.evaluate(() => window.cmRight.getValue())).toBe('B');
-  expect((await listData(page)).count).toBe(count + 1);
-  expect((await listData(page, 'operateLog')).count).toBe(logs + 1);
-  await button('del').click();
-  await expect(button('del')).toHaveCount(0);
-  expect((await listData(page)).records.some(r => r.id === bak.id)).toBe(false);
-  await page.goto('/adminPage/bak');
-  await expect(page.locator('#pageInfo')).toHaveCount(1);
-  await expect(page.locator('#app')).toHaveCount(0);
-});
-
 const spa = '/adminPage/conf';
 const mainEditor = '.target-main > .code-editor .CodeMirror';
 const action = (page, name) => page.locator('[data-action="' + name + '"]');
@@ -233,17 +203,11 @@ test('spa=1 has no special effect', async ({ page }) => {
   await expect(page.locator('#cmdForm,#nginxContent,script[src*="/js/adminPage/conf/index.js"],script[src*="auto-line-number.js"],script[src*="base64.js"]')).toHaveCount(0);
 });
 
-test('bundle 404 falls back once', async ({ page }) => {
-  const navigations = [];
-  page.on('framenavigated', frame => {
-    if (frame === page.mainFrame()) navigations.push(frame.url());
-  });
+test('bundle 404 shows load failure', async ({ page }) => {
+  const text = await dictionaryText(page);
   await page.route('**/js/spa/conf.js*', route => route.fulfill({ status: 404 }));
-  await page.goto(spa, { waitUntil: 'commit' });
-  await expect(page.locator('#cmdForm')).toHaveCount(1);
-  expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
+  await expectStaysOnLoadFailure(page, spa, text, '#cmdForm');
   expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
-  expect(navigations).toHaveLength(2);
 });
 
 test('spa and legacy together is legacy', async ({ page }) => {

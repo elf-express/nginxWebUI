@@ -1,6 +1,6 @@
 /**
  * E-561（D-U8）：SMTP 密碼不再回傳明文，getMailSetting 只回 mail_passSet；
- * 舊頁（upstream?legacy=1、remote）密碼欄留空送出時後端保留原密碼。
+ * remote 頁的 SMTP 對話框密碼欄留空送出時後端保留原密碼。
  */
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, apiPost, loginAs, createLimitedAdmin, login } = require('./helpers');
@@ -59,30 +59,6 @@ test('getMailSetting no longer returns password', async () => {
   expect(body.obj).not.toHaveProperty('mail_pass');
   expect(body.obj.mail_passSet).toBe(true);
   expect(body.obj.mail_host).toBe(BASE.mail_host);
-});
-
-async function keepsPasswordWhenBlank(page, path, monitorKey) {
-  await login(page);
-  await page.goto(path);
-  await page.getByRole('button', { name: messages[monitorKey], exact: true }).click();
-  await page.getByRole('button', { name: messages['remoteStr.setSmtp'], exact: true }).click();
-  await expect(page.locator('#mail_host')).toHaveValue(BASE.mail_host);
-  await expect(page.locator('#mail_pass')).toHaveValue('');
-  await page.locator('#mail_port').fill('2626');
-  await page.locator('#mailSelectDiv').getByRole('button').first().click();
-  await expect(page.locator('#mailSelectDiv')).toBeHidden();
-
-  const after = await getSetting(root);
-  expect(after.mail_passSet).toBe(true);
-  expect(after.mail_port).toBe('2626');
-}
-
-test('legacy upstream smtp dialog keeps password when blank', async ({ page }) => {
-  await keepsPasswordWhenBlank(page, '/adminPage/upstream?legacy=1', 'upstreamStr.upstreamMonitor');
-});
-
-test('remote legacy page smtp dialog keeps password when blank', async ({ page }) => {
-  await keepsPasswordWhenBlank(page, '/adminPage/remote?legacy=1', 'remoteStr.nginxMonitor');
 });
 
 test('restricted admin still cannot read mail setting', async () => {

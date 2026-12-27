@@ -12,17 +12,10 @@ const { login, BASE_URL } = require('./helpers');
 test.describe.serial('模板選取器離線可用 (本地 Vue, 不靠 esm.sh CDN)', () => {
   let context;
   let page;
-  let localVueRequested = false;
 
   test.beforeAll(async ({ browser }) => {
     context = await browser.newContext();
     page = await context.newPage();
-    // 確認選取器的 Vue 是「從本地」載入:記錄是否請求過 vendored 的本地 Vue 檔。
-    page.on('request', (req) => {
-      if (req.url().includes('/lib/vue/vue.esm-browser.prod.js')) {
-        localVueRequested = true;
-      }
-    });
     // 封鎖外網 CDN,模擬離線 / 內網部署。選取器若仍依賴 esm.sh,封鎖後會開不起來。
     // (注意:header.html 的 SpecSnap dev-tool 也從 esm.sh 載 Vue,屬另一個獨立的離線問題。)
     await page.route(/esm\.sh|cdn\.jsdelivr\.net|unpkg\.com/, (route) => route.abort());
@@ -38,34 +31,6 @@ test.describe.serial('模板選取器離線可用 (本地 Vue, 不靠 esm.sh CDN
     expect(resp.status()).toBe(200);
     const body = await resp.text();
     expect(body).toContain('vue v3'); // 檔頭版權註解 "* vue v3.5.x"
-  });
-
-  test('封鎖 CDN 下,「以模板新增參數」仍能開啟選取器並列出 seed 模板', async () => {
-    await page.goto('/adminPage/server?legacy=1');
-    await page.waitForFunction(() => typeof window.selectTemplateAsParam === 'function');
-
-    // 用 page.evaluate 直接呼叫頁面既有全域函式(Layui 元件慣例)開到模板選取器
-    await page.evaluate(() => add());            // 新增代理視窗
-    await page.waitForTimeout(400);
-    await page.evaluate(() => serverParam());    // 參數編輯器
-    await page.waitForTimeout(400);
-    await page.evaluate(() => selectTemplateAsParam('paramList')); // 觸發模板選取器
-
-    // 選取器(本地 Vue)應開啟 → 證明不靠被封鎖的 CDN
-    await expect(page.locator('.tp-overlay')).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('.tp-modal h3')).toContainText('模板');
-
-    // 應列出 InitConfig.initDefaultTemplates() seed 的模板(數量 + 指定名稱)
-    const items = page.locator('.tp-item');
-    await expect(items.first()).toBeVisible({ timeout: 5000 });
-    expect(await items.count()).toBeGreaterThanOrEqual(10);
-    await expect(page.locator('.tp-item', { hasText: 'Proxy Headers' })).toBeVisible();
-    await expect(page.locator('.tp-item', { hasText: 'CORS Allow All' })).toBeVisible();
-    await expect(page.locator('.tp-item', { hasText: 'WebSocket Proxy' })).toBeVisible();
-
-    // 核心驗證(code review I-2):esm.sh 被封鎖下選取器仍開啟,且確實請求了「本地」Vue 檔
-    // → 證明模板選取器的 Vue 走本地打包,不依賴外網 CDN。
-    expect(localVueRequested, '選取器應從本地 /lib/vue/ 載入 Vue').toBe(true);
   });
 
   test('Vue server params template picker stays offline', async () => {

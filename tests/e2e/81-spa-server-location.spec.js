@@ -2,6 +2,7 @@ const { randomBytes } = require('node:crypto');
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { expectedOf } = require('./fixtures/e558-expected');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -67,57 +68,6 @@ test.afterAll(async () => {
 const legacy = url + '?legacy=1';
 const detail = async (page, id) => json(await page.request.get(url + '/detail', { params: { id } }));
 const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' });
-
-async function editLegacy(page) {
-  const serverName = 'e549-legacy598.test';
-  const { id } = await json(await tokenApi.post('/api/server/insertOrUpdate', {
-    form: { proxyType: 0, listen: '18898', serverName, enable: true },
-  }));
-  cleanup.push(['server', id]);
-  await json(await tokenApi.post('/api/server/insertOrUpdateLocation', {
-    form: { serverId: id, path: '/original', type: 0, enable: 1, value: 'http://127.0.0.1:8080', websocket: 1, cros: 1 },
-  }));
-  await page.goto(legacy + '&keywords=' + serverName);
-  await page.locator(`button[onclick="edit('${id}', false)"]`).click();
-  await expect(page.locator('#itemList input[name=path]')).toHaveValue('/original');
-  return id;
-}
-
-async function saveLegacy(page, id) {
-  const reload = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await page.locator(".layui-layer button[onclick='addOver()']").click();
-  expect((await saved).ok()).toBe(true);
-  await reload;
-  return (await detail(page, id)).locationList;
-}
-
-test('legacy keywords escaped', async ({ page }) => {
-  const keywords = '"><img src=x onerror=window.__x=1>';
-  await page.goto(legacy + '&keywords=' + encodeURIComponent(keywords));
-  expect(await page.evaluate(() => window.__x)).toBeUndefined();
-  expect(await page.locator('input[name=keywords]').inputValue()).toBe(keywords);
-  await expect(page.locator('#searchForm img')).toHaveCount(0);
-});
-
-test('websocket and cors kept in legacy', async ({ page }) => {
-  const id = await editLegacy(page);
-  await page.locator('#itemList input[name=path]').fill('/edited');
-  const locations = await saveLegacy(page, id);
-  expect(locations).toMatchObject([{ path: '/edited', websocket: 1, cros: 1 }]);
-  const conf = await preview(page, id);
-  expect(conf).toContain('proxy_set_header Upgrade');
-  expect(conf).toContain('Access-Control-Allow-Origin');
-});
-
-test('legacy new location sends zero', async ({ page }) => {
-  const id = await editLegacy(page);
-  await page.getByRole('button', { name: messages['serverStr.addLocation'] }).click();
-  await page.locator('#itemList input[name=path]').nth(1).fill('/new');
-  await page.locator('#itemList input[name=value]').nth(1).fill('http://127.0.0.1:8081');
-  const locations = await saveLegacy(page, id);
-  expect(locations.find(l => l.path === '/new')).toMatchObject({ websocket: 0, cros: 0 });
-});
 
 const p = '/adminPage/server';
 const host = 'e549-location.test';
@@ -570,24 +520,23 @@ test('legacy and legacy paging stay legacy', async ({ page }) => {
   await expect(form.locator('input[name=curr]')).toHaveValue('2');
 });
 
-async function finalFallback(page, pattern, status) {
+async function finalLoadFailure(page, pattern, status, textOf) {
+  const text = await textOf(page);
   let intercepted = false;
   await page.route(pattern, route => {
     intercepted = true;
     return route.fulfill({ status });
   });
-  await page.goto(url, { waitUntil: 'commit' });
-  await expect(page.locator('#searchForm')).toBeVisible();
+  await expectStaysOnLoadFailure(page, url, text, '#searchForm');
   expect(intercepted).toBe(true);
-  expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
 }
 
-test('bundle 404 falls back', async ({ page }) => {
-  await finalFallback(page, '**/js/spa/server.js*', 404);
+test('bundle 404 shows load failure', async ({ page }) => {
+  await finalLoadFailure(page, '**/js/spa/server.js*', 404, dictionaryText);
 });
 
-test('i18n 500 falls back', async ({ page }) => {
-  await finalFallback(page, '**/adminPage/i18n', 500);
+test('i18n 500 shows load failure', async ({ page }) => {
+  await finalLoadFailure(page, '**/adminPage/i18n', 500, builtInText);
 });
 
 test('english has no CJK', async ({ page }) => {

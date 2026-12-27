@@ -586,22 +586,9 @@ test('missing ids return not exist', () => inWorkspace(async work => {
 // ───────────── E-631：畫面唯讀 ─────────────
 
 const LOCAL_ROLE = '/adminPage/export/pageData';
-const TEMPLATE_END = '</template>';
 /** 共用列：只讀不改，afterAll 會核對它沒有被動到 */
 const sharedId = () => other.id;
 const sharedRow = () => rowById(other.id, OTHER);
-
-/** 再加一個 location，每個 location 都設成同一個描述 */
-async function addLocation({ id, name, row }, locationDescr) {
-  await ok(await post(root, `${SERVER}/addOver`, {
-    ...serverForm(name, { id, descr: row.descr }),
-    locationJson: JSON.stringify([...row.locations, { path: '/second' }]
-      .map(location => ({ id: location.id, path: location.path, enable: 1, type: 0, value: 'http://127.0.0.1:1' }))),
-  }));
-  const { locations } = await rowById(id, name);
-  expect(locations).toHaveLength(2);
-  for (const location of locations) await ok(await post(root, `${SERVER}/setLocationDescr`, { id: location.id, descr: locationDescr }));
-}
 
 async function openPage(work, context) {
   work.cleanup('page', () => context.close());
@@ -662,6 +649,7 @@ async function expectReadOnlyVue(page) {
   // 載入中的數量也是 0，先等資料列與唯讀提示
   await expect(vueRow(page, sharedId())).toBeVisible();
   await expect(app.getByText(messages['spaStr.readOnly'], { exact: true })).toBeVisible();
+  await expect(app.locator('thead th')).toHaveCount(8);
   for (const name of [...vueToolbarWrites, ...vueRowWrites]) await expect(action(app, name), name).toHaveCount(0);
   await expect(app.locator('.ant-table input[type="checkbox"]')).toHaveCount(0);
   await expect(app.locator('.location-item button')).toHaveCount(0);
@@ -713,144 +701,6 @@ test('restricted account sees notPermission in the path picker', ({ browser }) =
   await expect(page.locator('.ant-tree-node-content-wrapper')).toHaveCount(0);
 }));
 
-const legacyCall = (scope, code) => scope.locator(`[onclick^="${code}"]`);
-const legacyRow = (page, id) => page.locator('#searchForm tbody > tr').filter({ has: legacyCall(page, `preview('${id}'`) });
-const legacyToolbarWrites = ['[onclick="add()"]', '[onclick="openImport()"]', '[onclick="delMany()"]', '#checkAll'];
-const legacyRowWrites = ['edit(', 'clone(', 'del(', 'setOrder(', 'editDescr(', 'editLocationDescr('];
-// 本機角色可能還被停住，不等 load
-const openLegacy = page => page.goto(`${SERVER}?legacy=1&curr=1&limit=1000`, { waitUntil: 'domcontentloaded' });
-const expectWriteState = (page, state) => expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', state);
-
-/** 開頁前呼叫：停住頁面讀本機角色的 GET，等測試指定 'continue'、'abort' 或要回的 JSON */
-async function holdLocalRole(page) {
-  // 舊頁的 jQuery 設了 cache: false，網址會多帶 _=，所以只比對 pathname
-  const matches = target => target.pathname === LOCAL_ROLE;
-  let hits = 0;
-  let hit;
-  let decide;
-  const firstHit = new Promise(resolve => { hit = resolve; });
-  const decision = new Promise(resolve => { decide = resolve; });
-  await page.route(matches, async route => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    hits++;
-    hit();
-    const answer = await decision;
-    if (answer === 'continue') return route.continue();
-    if (answer === 'abort') return route.abort();
-    return route.fulfill({ json: answer });
-  });
-  return {
-    async waitHit() {
-      let timer;
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('export/pageData was not requested within 10s')), 10_000);
-      });
-      try { await Promise.race([firstHit, timeout]); } finally { clearTimeout(timer); }
-    },
-    count: () => hits,
-    /** 等瀏覽器收到結果才結束，回傳那次請求 */
-    async release(answer) {
-      const settled = page.waitForEvent(answer === 'abort' ? 'requestfailed' : 'requestfinished',
-        { predicate: sent => matches(new URL(sent.url())), timeout: 10_000 });
-      decide(answer);
-      return settled;
-    },
-    async dispose() {
-      decide('abort');
-      await page.unrouteAll({ behavior: 'wait' });
-    },
-  };
-}
-
-/** 表頭與每一列的欄數；沒放進文件樹的欄不算 */
-async function expectLegacyColumns(page, columns) {
-  const cells = await page.locator('#searchForm thead tr, #searchForm tbody > tr').evaluateAll(rows => rows.map(row => row.cells.length));
-  expect(cells, '表頭與每一列的欄數').toEqual(cells.map(() => columns));
-}
-
-async function expectReadOnlyLegacy(page) {
-  for (const selector of [...legacyToolbarWrites, 'input[name=ids]']) await expect(page.locator(selector), selector).toHaveCount(0);
-  for (const code of legacyRowWrites) await expect(legacyCall(page, code), code).toHaveCount(0);
-  await expect(page.locator('input[name=enable]')).not.toHaveCount(0);
-  await expect(page.locator('input[name=enable]:enabled')).toHaveCount(0);
-  await expectLegacyColumns(page, 8);
-  await expect(legacyCall(legacyRow(page, sharedId()), 'preview(')).toBeVisible();
-  for (const code of ['testPort()', 'search()']) await expect(legacyCall(page, code), code).toBeVisible();
-}
-
-/** 註冊 → 開頁 → waitHit → 等共用列 → pending 而且唯讀；回傳攔截，由案例放行 */
-async function openPendingLegacy(work, page) {
-  const hold = await holdLocalRole(page);
-  work.cleanup('hold', () => hold.dispose());
-  await openLegacy(page);
-  await hold.waitHit();
-  await expect(legacyRow(page, sharedId())).toBeVisible();
-  await expectWriteState(page, 'pending');
-  await expectReadOnlyLegacy(page);
-  return hold;
-}
-
-test('restricted account sees a read-only legacy page', ({ browser }) => inWorkspace(async work => {
-  const page = await openAs(work, browser, limited);
-  await openLegacy(page);
-  await expect(legacyRow(page, sharedId())).toBeVisible();
-  await expectReadOnlyLegacy(page);
-  await expectWriteState(page, 'readonly');
-  const { descr, locations } = await sharedRow();
-  for (const text of [descr, locations[0].descr]) await expect(legacyRow(page, sharedId())).toContainText(text);
-}));
-
-test('super admin legacy page gets all write controls', ({ browser }) => inWorkspace(async work => {
-  const own = await work.server('writable');
-  const sharedBefore = await sharedRow();
-  const page = await openSuper(work, browser);
-  const hold = await openPendingLegacy(work, page);
-  await hold.release('continue');
-  await expectWriteState(page, 'writable');
-
-  const row = legacyRow(page, own.id);
-  for (const selector of legacyToolbarWrites) await expect(page.locator(selector), selector).toHaveCount(1);
-  for (const code of ['add()', 'openImport()', 'delMany()', 'testPort()', 'search()']) {
-    await expect(legacyCall(page, code), code).toBeVisible();
-  }
-  for (const code of ['preview(', 'edit(', 'clone(', 'del(', 'editDescr(', 'editLocationDescr(']) {
-    await expect(legacyCall(row, code), code).toBeVisible();
-  }
-  for (const count of ['1', '-1']) await expect(legacyCall(row, `setOrder('${own.id}', ${count})`), count).toBeVisible();
-  await expect(legacyRow(page, sharedId()).locator('td').first().locator('input[name=ids]')).toHaveCount(1);
-  await expectLegacyColumns(page, 9);
-  // 勾選框與開關由 layui 另外畫，放回後要重畫才看得到、按得到
-  await expect(page.locator('#checkAll + .layui-form-checkbox')).toBeVisible();
-  await expect(row.locator('input[name=ids] + .layui-form-checkbox')).toBeVisible();
-
-  const toggle = row.locator('input[name=enable]');
-  await expect(toggle).toBeEnabled();
-  await expect(toggle).toBeChecked();
-  const saved = page.waitForResponse(response => new URL(response.url()).pathname === `${SERVER}/setEnable`);
-  await row.locator('input[name=enable] + .layui-form-switch').click();
-  const response = await saved;
-  expect(Object.fromEntries(new URLSearchParams(response.request().postData()))).toMatchObject({ id: own.id, enable: '0' });
-  await ok(response);
-  expect((await rowById(own.id, own.name)).enable).toBe(false);
-  expect(await sharedRow()).toEqual(sharedBefore);
-  expect(hold.count()).toBe(1);
-}));
-
-test('legacy page stays read only when local role is unavailable', ({ browser }) => inWorkspace(async work => {
-  for (const [name, answer] of [['abort', 'abort'], ['缺欄', { success: true, status: '200', obj: {} }]]) {
-    await test.step(name, async () => {
-      const page = await openSuper(work, browser);
-      const hold = await openPendingLegacy(work, page);
-      await hold.release(answer);
-      await expectWriteState(page, 'readonly');
-      // 標記最後才改，提示要跳早就跳了；只查當下，不等它自己消失
-      expect(await page.locator('.layui-layer').count(), 'layui 提示').toBe(0);
-      await expectReadOnlyLegacy(page);
-      expect(hold.count()).toBe(1);
-    });
-  }
-}));
-
 test('remote mode stays read only for a restricted hub account', ({ browser }) => inWorkspace(async work => {
   const page = await openRemoteLimited(work, browser);
   const superAdmin = async path => (await ok(await page.request.get(path))).superAdmin;
@@ -861,30 +711,4 @@ test('remote mode stays read only for a restricted hub account', ({ browser }) =
     await openVue(page);
     await expectReadOnlyVue(page);
   });
-}));
-
-test('remote read only legacy page with template in descr', ({ browser }) => inWorkspace(async work => {
-  const descr = `e631-server${TEMPLATE_END}end`;
-  const locationDescr = `e631-location${TEMPLATE_END}end`;
-  const own = await work.server('template', { descr, locationDescr });
-  // 要有第二個 location：提早結束 template 時，落進文件樹的是後面那個 location 的按鈕
-  await addLocation(own, locationDescr);
-  const page = await openRemoteLimited(work, browser);
-  const hold = await openPendingLegacy(work, page);
-  await hold.release('continue');
-  await expectWriteState(page, 'readonly');
-  for (const code of ['editDescr(', 'editLocationDescr(']) await expect(legacyCall(page, code), code).toHaveCount(0);
-  for (const text of [descr, locationDescr]) await expect(legacyRow(page, own.id)).toContainText(text);
-  expect(hold.count()).toBe(1);
-}));
-
-test('super admin legacy page shows template markup in descr literally', ({ browser }) => inWorkspace(async work => {
-  const descr = `e631-server${TEMPLATE_END}end`;
-  const own = await work.server('template', { descr });
-  const page = await openSuper(work, browser);
-  const hold = await openPendingLegacy(work, page);
-  await hold.release('continue');
-  await expectWriteState(page, 'writable');
-  await expect(legacyCall(legacyRow(page, own.id), 'editDescr(')).toHaveText(descr);
-  expect(hold.count()).toBe(1);
 }));

@@ -1,0 +1,6 @@
+- [Linear Spec E-832](https://linear.app/elf-express/issue/E-832)
+- [Linear Plan E-834](https://linear.app/elf-express/issue/E-834)
+- [Linear Plan E-836](https://linear.app/elf-express/issue/E-836)
+- [Linear Plan E-841](https://linear.app/elf-express/issue/E-841)
+- [Linear Plan E-837](https://linear.app/elf-express/issue/E-837)
+- [Linear Plan E-842](https://linear.app/elf-express/issue/E-842)

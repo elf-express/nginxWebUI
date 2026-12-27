@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { login, csrfPost, pageRecords } = require('./helpers');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/log';
 const rows = page => page.locator('#app .ant-table-row');
@@ -77,15 +78,15 @@ test('legacy=1 shows old page', async ({ page }) => {
   await legacy(page);
 });
 
-for (const [name, pattern, response] of [
-  ['bundle 404', '**/js/spa/log.js*', { status: 404, body: '' }],
-  ['bundle runtime error', '**/js/spa/log.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
-  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+for (const [name, pattern, response, textOf] of [
+  ['bundle 404', '**/js/spa/log.js*', { status: 404, body: '' }, dictionaryText],
+  ['bundle runtime error', '**/js/spa/log.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }, builtInText],
 ]) {
-  test('falls back on ' + name, async ({ page }) => {
+  test('shows load failure on ' + name, async ({ page }) => {
+    const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await page.goto(url);
-    await legacy(page);
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table');
   });
 }
 

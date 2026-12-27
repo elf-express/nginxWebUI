@@ -156,7 +156,7 @@ public class BakController extends BaseController {
 			}
 		}
 
-		ConfWriteLock.Result lock = ConfWriteLock.tryAcquire();
+		ConfWriteLock.Result lock = ConfWriteLock.tryAcquire("op=restore bak=" + bak.getId());
 		if (lock == ConfWriteLock.Result.TIMEOUT) {
 			return renderError(m.get("confStr.busyRetry"));
 		}
@@ -219,12 +219,15 @@ public class BakController extends BaseController {
 	/** 存現況快照、寫檔、記操作日誌；必須在持有 ConfWriteLock 時呼叫。 */
 	private JsonResult snapshotAndRestore(File pathFile, File confd, Bak bak, List<BakSub> subList, boolean checked) {
 		String before;
+		// 失敗時寫進日誌，看得出停在哪一段
+		String stage = "read-current";
 		try {
 			before = Files.readString(pathFile.toPath());
 			List<String[]> subs = new ArrayList<>();
 			if (!Files.notExists(confd.toPath(), LinkOption.NOFOLLOW_LINKS)) {
 				File[] files = confd.listFiles();
 				if (files == null) {
+					logger.warn("Restore failed: bak={} stage={}, conf.d could not be listed", bak.getId(), stage);
 					return renderError(m.get("commonStr.errorInfo"));
 				}
 				Arrays.sort(files, Comparator.comparing(File::getName));
@@ -236,10 +239,13 @@ public class BakController extends BaseController {
 					subs.add(new String[]{file.getName(), Files.readString(file.toPath())});
 				}
 			}
+			stage = "snapshot";
 			bakService.saveSnapshot(before, subs);
 			// 寫檔失敗時保留剛才的現況備份，供管理員復原。
+			stage = "write";
 			writeRestore(pathFile, bak, subList);
 		} catch (IOException | RuntimeException ex) {
+			logger.warn("Restore failed: bak={} stage={}", bak.getId(), stage, ex);
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 		String adminName = restoreAdminName();
@@ -265,6 +271,7 @@ public class BakController extends BaseController {
 			}
 			result = nginxTestService.test(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
 		} catch (RuntimeException ex) {
+			logger.warn("Restore failed: bak={} stage=check", bak.getId(), ex);
 			return m.get("commonStr.errorInfo");
 		}
 		if (StrUtil.isEmpty(result.cmd())) {

@@ -5,7 +5,7 @@ import { setMessages } from '../../shared/i18n'
 import type { ShellBootstrap } from '../../shared/shellBootstrap'
 import DashboardPage from './DashboardPage.vue'
 import { mountDashboard } from './main'
-import type { DashboardSnapshot, Section, Traffic, Waf } from './model'
+import type { DashboardSnapshot, Section, StatCard, Traffic, Waf } from './model'
 
 const { abortDashboard, fetchQps, retryQps, disableQps, abortQps } = vi.hoisted(() => ({
   abortDashboard: vi.fn(),
@@ -811,5 +811,113 @@ describe('DashboardPage trend chart sizing', () => {
     expect(stat('requests')).toBe('120')
     expect(wrapper.find('[data-testid="load-error"]').exists()).toBe(false)
     expect(count(waf())).toBeGreaterThan(0)
+  })
+})
+
+describe('DashboardPage extra stat cards', () => {
+  const observers: StatObserver[] = []
+  class StatObserver {
+    targets = new Set<Element>()
+    observe = vi.fn((el: Element) => { this.targets.add(el) })
+    disconnect = vi.fn()
+    constructor(readonly callback: ResizeObserverCallback) {
+      observers.push(this)
+    }
+  }
+  const extraCards: StatCard[] = [
+    { name: 'cpu', label: 'CPU', value: '0.75%', sub: '( 4 / 4 )' },
+    { name: 'mem', label: 'Memory', value: '—', sub: '( - )', busy: true },
+    { name: 'disk', label: 'Disk', value: '24.81%', sub: '( 6.6 GiB / 26.7 GiB )' },
+  ]
+  const cards = () => wrapper.findAll('[data-testid^="stat-"]')
+  const stats = () => wrapper.get('.dash-stats')
+
+  beforeEach(() => {
+    observers.length = 0
+    vi.stubGlobal('ResizeObserver', StatObserver)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  async function resizeTo(width: number) {
+    const el = wrapper.get('.dashboard').element
+    Object.defineProperty(el, 'clientWidth', { configurable: true, value: width })
+    for (const observer of observers.filter((o) => o.targets.has(el))) {
+      observer.callback([{ target: el, contentRect: { width } } as ResizeObserverEntry], observer as unknown as ResizeObserver)
+    }
+    await flushPromises()
+  }
+
+  it('extra cards follow the five cards in order', async () => {
+    await render({ extraCards })
+
+    expect(cards().map((card) => card.attributes('data-testid'))).toEqual(
+      ['requests', 'uniqueIps', 'status4xx', 'status5xx', 'wafBlocks', 'cpu', 'mem', 'disk'].map((name) => `stat-${name}`),
+    )
+    for (const [i, card] of cards().slice(5).entries()) {
+      expect(card.get('.stat-label').text()).toBe(extraCards[i].label)
+      expect(card.get('.stat-value').text()).toBe(extraCards[i].value)
+      expect(card.get('.stat-sub').text()).toBe(extraCards[i].sub)
+    }
+    expect(cards().map((card) => card.attributes('aria-busy'))).toEqual([
+      undefined, undefined, undefined, undefined, undefined, undefined, 'true', undefined,
+    ])
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+  })
+
+  it('without extra cards the stats markup is unchanged', async () => {
+    await render()
+
+    expect(cards()).toHaveLength(5)
+    expect(stats().attributes('data-cols')).toBeUndefined()
+    expect(stats().find('.stat-node, .stat-sub, [aria-busy]').exists()).toBe(false)
+  })
+
+  it('stats get data-cols from the observed width', async () => {
+    await render({ extraCards })
+
+    for (const [width, columns] of [[910, '4'], [1010, '8'], [599, '2']] as const) {
+      await resizeTo(width)
+      expect(stats().attributes('data-cols'), String(width)).toBe(columns)
+    }
+
+    const dashboard = wrapper.get('.dashboard').element
+    const watching = observers.filter((o) => o.targets.has(dashboard))
+    expect(watching).toHaveLength(1)
+    wrapper.unmount()
+    expect(watching[0].disconnect).toHaveBeenCalled()
+  })
+
+  it('falls back to four columns without ResizeObserver', async () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    const error = vi.spyOn(console, 'error')
+
+    await render({ extraCards })
+
+    expect(stats().attributes('data-cols')).toBe('4')
+    expect(cards()).toHaveLength(8)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('long node label is ellipsized with the full text in title', async () => {
+    const tag = 'n'.repeat(80)
+    await render({ extraCards: [{ ...extraCards[0], tag }, ...extraCards.slice(1)] })
+
+    const nodes = wrapper.findAll('.stat-node')
+    expect(nodes).toHaveLength(1)
+    expect(nodes[0].text()).toBe(tag)
+    expect(nodes[0].attributes('title')).toBe(tag)
+  })
+
+  it('below-stats slot renders after the stats row', async () => {
+    wrapper = mount(DashboardPage, {
+      attachTo: document.body,
+      slots: { 'below-stats': '<p data-testid="below">below</p>' },
+    })
+    await flushPromises()
+
+    expect(stats().element.nextElementSibling).toBe(wrapper.get('[data-testid="below"]').element)
   })
 })
