@@ -491,6 +491,7 @@ test('vue auto login', async ({ browser }) => {
   };
 
   const valid = await seeded(key);
+  const passwordLogins = recordRequests(valid, '/adminPage/login/login');
   await valid.route('**/adminPage/login/autoLogin', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     await route.continue();
@@ -499,6 +500,7 @@ test('vue auto login', async ({ browser }) => {
   await expect(valid.locator('#app .login-loading')).toBeVisible();
   await expect(valid.locator('#app #name')).toHaveCount(0);
   await valid.waitForURL(atPath('/adminPage/monitor'));
+  expect(passwordLogins).toHaveLength(0);
 
   const failures = {
     rejected: null,

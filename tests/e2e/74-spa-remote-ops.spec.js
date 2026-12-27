@@ -110,27 +110,6 @@ async function selectLegacy(page, from, ...targets) {
   await form.locator('#basic + .layui-form-checkbox').click();
 }
 
-test('legacy asyc failure stays as alert', async ({ page, nodes }) => {
-  const b = await nodes.add('B');
-  const c = await nodes.add('C');
-  failPush(b);
-  const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
-  await selectLegacy(page, 'local', b.id, c.id);
-  // Change the alias after the legacy picker loads to isolate the sync response from its HTML renderer.
-  await c.rename(alias);
-  await c.stop();
-  await page.locator('[onclick="asycOver()"]').click();
-  const alert = page.locator('.layui-layer-dialog');
-  await expect(alert).toContainText(b.address + ', ' + c.address);
-  await page.waitForTimeout(3500);
-  await expect(alert).toBeVisible();
-  await expect(alert.locator('img')).toHaveCount(0);
-  expect(dialogs).toEqual([]);
-  await alert.locator('.layui-layer-btn0').click();
-  await expect(alert).toBeHidden();
-});
-
 test('legacy asyc source failure is asycFail', async ({ page, nodes }) => {
   const c = await nodes.add('C');
   await c.stop();

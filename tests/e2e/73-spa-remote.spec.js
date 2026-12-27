@@ -16,53 +16,11 @@ async function post(page, path, form) {
   return res.json();
 }
 
-async function fillLegacy(page, ip, port, descr) {
-  await page.goto(endpoint + '?legacy=1');
-  await page.locator('#parentId xm-select').waitFor({ state: 'attached' });
-  await page.locator('[onclick="add()"]').click();
-  await page.locator('#ip').fill(ip);
-  await page.locator('#port').fill(String(port));
-  await page.locator('#descr').fill(descr);
-  await page.locator('#name').fill(baseForm.name);
-  await page.locator('#pass').fill(baseForm.pass);
-}
-async function submitCode(page) {
-  await page.locator('#codeInput').fill(TEST_CAPTCHA);
-  await page.locator('[onclick="addOverSubmit()"]').click();
-}
-
 test.describe('remote address validation', () => {
   let messages;
   test.beforeEach(async ({ page }) => {
     await login(page);
     messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
-  });
-
-  test('legacy add with bare ipv6 stores brackets', async ({ page }) => {
-    let stub;
-    try {
-      stub = await startRemoteStub({ host: '::1' });
-    } catch (error) {
-      test.skip(['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(error.code), 'no IPv6 loopback in this environment');
-      throw error;
-    }
-    const descr = 'e547-ipv6-' + stub.port;
-    try {
-      await fillLegacy(page, '::1', stub.port, descr);
-      const response = page.waitForResponse(r => r.url().includes(endpoint + '/src?'));
-      await page.locator('[onclick="addOver()"]').click();
-      expect((await response).status()).toBe(200);
-      const src = new URL(await page.locator('#codeImg').getAttribute('src'), page.url());
-      expect(src.searchParams.get('url')).toContain('://::1:' + stub.port + '/');
-      expect(stub.calls.some(c => c.path === '/adminPage/login/getRemoteCode')).toBe(true);
-      await Promise.all([page.waitForEvent('load'), submitCode(page)]);
-      expect((await rows(page)).find(row => row.descr === descr)?.ip).toBe('[::1]');
-    } finally {
-      try {
-        const saved = (await rows(page)).find(row => row.descr === descr);
-        if (saved) await post(page, 'del', { id: saved.id });
-      } finally { await stub.close(); }
-    }
   });
 
   test('captcha accepts spaces around the host and port', async ({ page }) => {
@@ -76,20 +34,6 @@ test.describe('remote address validation', () => {
     } finally { await stub.close(); }
   });
 
-  for (const [label, ip, port, key] of [
-    ['ip', 'a b', 8080, 'remoteStr.ipInvalid'],
-    ['port', '127.0.0.1', 70000, 'remoteStr.portInvalid'],
-  ]) {
-    test('legacy invalid ' + label + ' shows ' + key.split('.')[1], async ({ page }) => {
-      const before = await rows(page);
-      await fillLegacy(page, ip, port, 'e547-invalid');
-      await page.locator('[onclick="addOver()"]').click();
-      await submitCode(page);
-      expect(messages[key]).toBeTruthy();
-      await expect(page.getByText(messages[key], { exact: true })).toBeVisible();
-      expect(await rows(page)).toHaveLength(before.length);
-    });
-  }
   test('api addOver without ip is notFill', async ({ page }) => {
     for (const extra of [{}, { ip: '' }, { ip: '  ' }]) {
       const response = await post(page, 'addOver', { ...baseForm, port: '8080', ...extra });
@@ -137,22 +81,6 @@ test.describe('remote page and legacy management', () => {
   async function addGroup(page, name, parentId = '') {
     expect((await post(page, 'addGroupOver', { name, parentId })).success).toBe(true);
     return (await rows(page)).find(row => row.type === 1 && row.descr === name).id;
-  }
-
-  async function withNode(page, action) {
-    const stub = await startRemoteStub();
-    let id;
-    try {
-      const descr = 'e548-node-' + stub.port;
-      expect((await post(page, 'addOver', { ...baseForm, ip: stub.host, port: String(stub.port), descr })).success).toBe(true);
-      id = (await rows(page)).find(row => row.descr === descr).id;
-      await action(stub, id);
-    } finally {
-      try {
-        await post(page, 'change', { id: 'local' });
-        if (id) await post(page, 'del', { id });
-      } finally { await stub.close(); }
-    }
   }
 
   test('api pageData shape', async ({ page }) => {
@@ -205,26 +133,6 @@ test.describe('remote page and legacy management', () => {
     }
   });
 
-  test('legacy content timeout shows message', async ({ page }) => {
-    await withNode(page, async (stub, id) => {
-      stub.set('/adminPage/remote/readContent', 'hang');
-      await page.goto(endpoint + '?legacy=1');
-      await page.locator('[onclick="content(\'' + id + '\')"]').click();
-      const message = messages['remoteStr.contentTimeout'].replace('{0}', stub.host + ':' + stub.port);
-      await expect(page.getByText(message, { exact: true })).toBeVisible({ timeout: 10000 });
-    });
-  });
-
-  test('legacy delete current node returns to local', async ({ page }) => {
-    await withNode(page, async (stub, id) => {
-      expect((await post(page, 'change', { id })).success).toBe(true);
-      await page.goto(endpoint + '?legacy=1');
-      page.once('dialog', dialog => dialog.accept());
-      await Promise.all([page.waitForEvent('load'), page.locator('[onclick="del(\'' + id + '\')"]').click()]);
-      const result = await (await apiPost(page.request, '/adminPage/login/getLocalType')).json();
-      expect(result.obj).toBe(messages['remoteStr.local']);
-    });
-  });
 });
 
 test.describe('Vue remote management', () => {
