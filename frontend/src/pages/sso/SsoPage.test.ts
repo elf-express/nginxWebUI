@@ -54,6 +54,25 @@ it('submit omits clientSecretSet and shows success', async () => {
   wrapper.unmount()
 })
 
+it('callback url is editable', async () => {
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+  const typed = 'https://sso.example.test/adminPage/sso/code'
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  const callback = wrapper.get<HTMLInputElement>('#callbackUrl')
+  expect(callback.element.value).toBe(callbackUrlOf(location.origin))
+  await callback.setValue(typed)
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(Object.fromEntries(request.mock.calls[1][1].body)).toEqual({ ...fields, clientSecret: '', callbackUrl: typed })
+  expect(callback.element.value).toBe(typed)
+  expect(callback.attributes('readonly')).toBeUndefined()
+  wrapper.unmount()
+})
+
 it('shows needsResave notice until settings are saved', async () => {
   vi.spyOn(message, 'success').mockImplementation(vi.fn())
   request.mockResolvedValueOnce(response({ ...fields, needsResave: true }))

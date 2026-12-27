@@ -103,7 +103,7 @@ test('session expired', async ({ page, context }) => {
   await expect(page).toHaveURL(/adminPage\/login/);
 });
 
-test('loads saved values and fixed callback', async ({ page }) => {
+test('loads saved values and editable callback', async ({ page }) => {
   await seed(page);
   await open(page);
   for (const [key, value] of Object.entries(fields)) {
@@ -111,7 +111,7 @@ test('loads saved values and fixed callback', async ({ page }) => {
   }
   await expect(page.locator('#app #clientSecret')).toHaveValue('');
   await expect(page.locator('#app #callbackUrl')).toHaveValue(new URL(BASE_URL).origin + url + '/code');
-  await expect(page.locator('#app #callbackUrl')).not.toBeEditable();
+  await expect(page.locator('#app #callbackUrl')).toBeEditable();
 });
 
 test('save tokenUrl persists', async ({ page }) => {
@@ -298,4 +298,43 @@ test('offline remote session can load and save local SSO settings', async ({ pag
     if (remote.listening) await new Promise(resolve => remote.close(resolve));
     if (id) await csrfPost(page, '/adminPage/remote/del', { form: { id } });
   }
+});
+
+test('callback url is saved as typed', async ({ page }) => {
+  await seed(page);
+  await open(page);
+  const callback = page.locator('#app #callbackUrl');
+  const prefilled = new URL(BASE_URL).origin + url + '/code';
+  const typed = 'https://sso.example.test/adminPage/sso/code';
+  await expect(callback).toHaveValue(prefilled);
+  await expect(callback).not.toHaveAttribute('readonly');
+  await callback.fill(typed);
+  const saving = page.waitForRequest('**/adminPage/sso/save');
+  await save(page);
+  expect(Object.fromEntries(new URLSearchParams((await saving).postData())))
+    .toEqual({ ...fields, clientSecret: '', callbackUrl: typed });
+  await expect(callback).toHaveValue(typed);
+  // pageData 不回傳已存的回呼位址，改由登入轉址的 redirect_uri 確認真的存進去
+  const redirect = await page.request.get(url + '/redirect?hop=1', { maxRedirects: 0 });
+  expect(new URL(redirect.headers().location).searchParams.get('redirect_uri')).toBe(typed);
+  await page.reload();
+  await expect(callback).toHaveValue(prefilled);
+  await expect(callback).not.toHaveAttribute('readonly');
+});
+
+test('invalid callback url keeps the input', async ({ page }) => {
+  await seed(page);
+  const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+  await open(page);
+  const callback = page.locator('#app #callbackUrl');
+  await callback.fill('not-a-url');
+  await submit(page).click();
+  await expect(page.locator('.ant-message-error'))
+    .toHaveText(messages['ssoStr.urlInvalid'].replace('{0}', messages['ssoStr.callbackAddr']));
+  await expect(callback).toHaveValue('not-a-url');
+  for (const [key, value] of Object.entries(fields)) {
+    await expect(page.locator('#app #' + key)).toHaveValue(value);
+  }
+  const redirect = await page.request.get(url + '/redirect?hop=1', { maxRedirects: 0 });
+  expect(new URL(redirect.headers().location).searchParams.get('redirect_uri')).toBe('https://old.example.org/callback');
 });
