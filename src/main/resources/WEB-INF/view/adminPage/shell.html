@@ -1,19 +1,55 @@
-<#-- Vue 後台外框（E-379、E-556）：資料由 /adminPage/shell/bootstrap 提供，入口與樣式用同源相對路徑；
-     外框入口載入或掛載失敗時，舊版 .layui-header／.layui-side 原樣保留。 -->
+<#-- Vue 後台外框（E-379、E-556）：資料由 /adminPage/shell/bootstrap 提供，入口與樣式用同源相對路徑。
+     入口載不到時由這裡在外框的位置顯示訊息與重新載入鈕，其他失敗由入口自己顯示（E-818）。 -->
 <div id="adminShellApp" hidden data-css="/js/spa/adminShell.css?v=${(jsrandom!'')?html}"></div>
+<#-- 外框樣式可能正是失敗的原因，失敗畫面的樣式不能放 adminShell.css。
+     不設 z-index：舊頁（到 E-827 前）的舊頁首仍在上層、可以操作。 -->
+<style>
+	#adminShellApp[data-shell-failed] { position: fixed; top: 0; left: 0; right: 0; height: 60px; box-sizing: border-box; overflow: hidden; background: #fff; border-bottom: 1px solid #e8e8e8; }
+	#adminShellApp[data-shell-failed] > [data-load-failed] { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 16px; }
+	#adminShellApp[data-shell-failed] button { flex: none; }
+	body:has(#adminShellApp[data-shell-failed]) #specsnap-fab { top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; }
+</style>
 <script type="module">
-	// 先判斷頁面範圍再下載外框入口；import 失敗只記錄並補載舊版 header 資料，舊版外框不變
+	// 先判斷頁面範圍再下載外框入口
 	const shellRoot = document.getElementById('adminShellApp');
 	const shellLogin = '/adminPage/login';
 	const shellEntry = new URL('/js/spa/adminShell.js?v=${(jsrandom!'')?js_string}', location.href);
 	const shellPath = location.pathname;
-	if (shellRoot && shellPath !== shellLogin && shellPath.indexOf(shellLogin + '/') !== 0) {
-		window.__adminShellPending = true;
-		import(shellEntry.href).catch(function (error) {
+
+	// 遠端模式下頁面 HTML 的字典是節點的，訊息只取主控端的；拿不到就整組用內建英文
+	async function shellFailureText() {
+		try {
+			const messages = (await (await fetch('/adminPage/shell/bootstrap')).json()).obj.messages;
+			const message = messages['shellStr.shellLoadFailed'];
+			if (message) return { message, reload: (window.spaStr || {}).reload || 'Reload' };
+		} catch (error) {
 			console.error(error);
-			document.documentElement.removeAttribute('data-shell-loading');
-			window.__adminShellPending = false;
-			if (typeof loadLegacyNginxInfo === 'function') loadLegacyNginxInfo();
+		}
+		return { message: 'Failed to load the menu and header.', reload: 'Reload' };
+	}
+
+	// 與 frontend/src/shared/loadFailure.ts 的 showLoadFailure 相同結構；文字一律當純文字
+	async function showShellLoadFailure() {
+		const text = await shellFailureText();
+		const message = document.createElement('p');
+		message.textContent = text.message;
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.textContent = text.reload;
+		button.addEventListener('click', () => location.reload());
+		const block = document.createElement('div');
+		block.setAttribute('data-load-failed', '');
+		block.setAttribute('role', 'alert');
+		block.append(message, button);
+		shellRoot.replaceChildren(block);
+		shellRoot.setAttribute('data-shell-failed', '');
+		shellRoot.hidden = false;
+	}
+
+	if (shellRoot && shellPath !== shellLogin && shellPath.indexOf(shellLogin + '/') !== 0) {
+		import(shellEntry.href).catch((error) => {
+			console.error(error);
+			return showShellLoadFailure();
 		});
 	}
 </script>
