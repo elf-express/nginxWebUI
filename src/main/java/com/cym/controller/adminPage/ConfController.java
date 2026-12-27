@@ -151,7 +151,7 @@ public class ConfController extends BaseController {
 				return renderError(m.get("confStr.error3"));
 			}
 
-			ConfWriteLock.Result lock = ConfWriteLock.tryAcquire();
+			ConfWriteLock.Result lock = ConfWriteLock.tryAcquire("op=replace");
 			if (lock == ConfWriteLock.Result.TIMEOUT) {
 				return lockTimeout();
 			}

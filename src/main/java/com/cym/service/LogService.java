@@ -1,5 +1,7 @@
 package com.cym.service;
 
+import java.util.List;
+
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
@@ -33,6 +35,11 @@ public class LogService {
 
 	public Page search(Page page) {
 		return sqlHelper.findPage(page, Log.class);
+	}
+
+	/** 全部手動日誌，順序與 search 從第 1 頁起相同 */
+	public List<Log> listAll() {
+		return sqlHelper.findAll(Log.class);
 	}
 	
 

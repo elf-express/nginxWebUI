@@ -5,8 +5,13 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -20,8 +25,10 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.config.AdminCsrfGuard;
 import com.cym.config.AppFilter;
+import com.cym.ext.LogEntry;
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
+import com.cym.service.LogDiscoveryService;
 import com.cym.service.LogService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
@@ -41,6 +48,8 @@ public class LogController extends BaseController {
 	SettingService settingService;
 	@Inject
 	LogService logService;
+	@Inject
+	LogDiscoveryService logDiscoveryService;
 	@Inject
 	AppFilter appFilter;
 	@Inject
@@ -69,6 +78,63 @@ public class LogController extends BaseController {
 	public JsonResult pageData(Page page) {
 		setPage(page);
 		return renderSuccess(logService.search(page));
+	}
+
+	@Mapping("list")
+	public JsonResult list() {
+		return renderSuccess(Map.of("logs", entries()));
+	}
+
+	/** 自動日誌在前、手動在後；正規化後相同的路徑只留第一筆，手動的 path 照資料庫原樣 */
+	List<LogEntry> entries() {
+		List<LogEntry> entries = new ArrayList<>(logDiscoveryService.discover());
+		Set<String> seen = new HashSet<>();
+		entries.forEach(entry -> seen.add(entry.getPath()));
+		for (Log log : logService.listAll()) {
+			String key = comparablePath(log.getPath());
+			if (key == null || seen.add(key)) {
+				// null 會讓序列化少掉 path 這個鍵
+				entries.add(manualEntry(log.getId(), StrUtil.nullToEmpty(log.getPath())));
+			}
+		}
+		return entries;
+	}
+
+	/** 比對用的正規化路徑；空白或不合法時回 null，不參與去重 */
+	private static String comparablePath(String path) {
+		if (StrUtil.isBlank(path)) {
+			return null;
+		}
+		try {
+			return LogDiscoveryService.normalize(path);
+		} catch (InvalidPathException e) {
+			return null;
+		}
+	}
+
+	private static LogEntry manualEntry(String id, String path) {
+		return new LogEntry(id, path, "manual", manualRole(path));
+	}
+
+	/**
+	 * 查看與下載共用的查找，找不到回 null；id 不會被當成路徑。
+	 * auto- 開頭只查當下的自動清單（每次重新讀設定檔），其他只查資料表。
+	 */
+	private LogEntry findEntry(String id) {
+		if (StrUtil.isBlank(id)) {
+			return null;
+		}
+		if (id.startsWith("auto-")) {
+			return logDiscoveryService.discover().stream().filter(entry -> id.equals(entry.getId())).findFirst().orElse(null);
+		}
+		Log log = sqlHelper.findById(id, Log.class);
+		return log == null ? null : manualEntry(log.getId(), log.getPath());
+	}
+
+	/** 手動日誌的種類只看檔名，不看目錄 */
+	private static String manualRole(String path) {
+		String name = new File(StrUtil.nullToEmpty(path)).getName();
+		return StrUtil.containsIgnoreCase(name, "error") ? "error" : "access";
 	}
 
 	@Mapping("addOver")
@@ -106,7 +172,12 @@ public class LogController extends BaseController {
 
 	@Mapping("down")
 	public DownloadedFile down(String id) throws IOException {
-		Log log = sqlHelper.findById(id, Log.class);
+		LogEntry log = findEntry(id);
+		if (log == null) {
+			Context context = Context.current();
+			if (context != null) context.status(404);
+			return null;
+		}
 		File file = new File(log.getPath());
 		// Solon 預設把檔名的空白編成 +。自訂 UTF-8 檔名，留空框架的名稱以保留此標頭與串流。
 		String name = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8).replace("+", "%20").replace("*", "%2A");
@@ -135,34 +206,35 @@ public class LogController extends BaseController {
 		if (StrUtil.isBlank(guid)) {
 			return renderError(m.get("logStr.invalidGuid"));
 		}
-		Log log = sqlHelper.findById(id, Log.class);
+		LogEntry log = findEntry(id);
 		if (log == null) {
 			return renderError(m.get("logStr.invalidId"));
 		}
 		String path = log.getPath();
+		String role = log.getRole();
 		try {
 			if (StrUtil.isBlank(path)) {
-				return renderSuccess(new LogTailData("unreadable", path, List.of()));
+				return renderSuccess(new LogTailData("unreadable", path, List.of(), role));
 			}
 			Path file = Path.of(path);
 			if (Files.notExists(file)) {
 				bLogFileTailer.invalidate(guid, path);
-				return renderSuccess(new LogTailData("missing", path, List.of()));
+				return renderSuccess(new LogTailData("missing", path, List.of(), role));
 			}
 			if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
 				bLogFileTailer.invalidate(guid, path);
-				return renderSuccess(new LogTailData("unreadable", path, List.of()));
+				return renderSuccess(new LogTailData("unreadable", path, List.of(), role));
 			}
 		} catch (RuntimeException e) {
-			return renderSuccess(new LogTailData("unreadable", path, List.of()));
+			return renderSuccess(new LogTailData("unreadable", path, List.of(), role));
 		}
 		try {
-			return renderSuccess(new LogTailData("ready", path, bLogFileTailer.readLines(guid, path)));
+			return renderSuccess(new LogTailData("ready", path, bLogFileTailer.readLines(guid, path), role));
 		} catch (IllegalArgumentException e) {
 			return renderError(m.get("logStr.invalidGuid"));
 		} catch (RuntimeException e) {
 			// The reader closes failed sessions before reporting an error; the next poll can rebuild it.
-			return renderSuccess(new LogTailData("unreadable", path, List.of()));
+			return renderSuccess(new LogTailData("unreadable", path, List.of(), role));
 		}
 	}
 
