@@ -10,14 +10,15 @@ import { blockPreview, fetchDetail, saveLegacy } from './api'
 import BatchServerModal from './BatchServerModal.vue'
 import ExtParamModal from './ExtParamModal.vue'
 import ServerRowsEditor from './ServerRowsEditor.vue'
-import { serverFormOf, TACTICS, toServerJson, validateUpstreamForm, type ServerForm } from './servers'
+import { formProxyType, serverFormOf, TACTICS, toServerJson, validateUpstreamForm, type ServerForm } from './servers'
 
 const props = defineProps<{ open: boolean; mode: 'add' | 'edit' | 'clone'; id?: string }>()
 const emit = defineEmits<{ saved: []; close: []; convert: [options: BlockEditorOptions] }>()
 
 const editId = ref('')
 const name = ref('')
-const proxyType = ref<0 | 1>(0)
+// undefined：資料庫裡的類型無效，要使用者重選才能存
+const proxyType = ref<0 | 1 | undefined>(0)
 const tactics = ref('')
 const rows = ref<ServerForm[]>([])
 const params = ref<ParamRow[]>([])
@@ -50,7 +51,7 @@ watch(() => [props.open, props.mode, props.id] as const, async ([open, mode, id]
     if (!active) return
     editId.value = mode === 'edit' ? data.upstream.id : ''
     name.value = data.upstream.name ?? ''
-    proxyType.value = data.upstream.proxyType === 1 ? 1 : 0
+    proxyType.value = formProxyType(data.upstream.proxyType)
     tactics.value = data.upstream.tactics ?? ''
     rows.value = data.upstreamServerList.map(serverFormOf)
     params.value = fromParamJson(data.paramJson)
@@ -97,6 +98,10 @@ async function convert() {
 
 async function submit() {
   if (submitting.value) return
+  if (proxyType.value === undefined) {
+    message.warning(t('upstreamStr.invalidProxyType'))
+    return
+  }
   const key = validateUpstreamForm(name.value, rows.value)
   if (key) {
     message.warning(t(key))
@@ -127,7 +132,7 @@ async function submit() {
     @submit="submit"
     @cancel="!submitting && emit('close')"
   >
-    <Button v-if="canConvert" id="convertBlock" class="convert-button" :loading="converting" @click="convert">{{ t('blockEditorStr.convert') }}</Button>
+    <Button v-if="canConvert" id="convertBlock" class="convert-button" :loading="converting" :disabled="proxyType === undefined" @click="convert">{{ t('blockEditorStr.convert') }}</Button>
     <div class="upstream-form">
       <label for="upstream-proxy-type">{{ t('upstreamStr.proxyType') }}</label>
       <Select id="upstream-proxy-type" v-model:value="proxyType" :options="proxyOptions" class="field" />

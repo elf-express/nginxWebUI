@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { UpstreamServerRow } from './api'
 import {
-  formatServerAddress, formatServerParams, monitorLabelKey, parseBatch, proxyTypeLabel, serverFormOf, tacticsLabelKey,
+  formProxyType, formatServerAddress, formatServerParams, monitorLabelKey, parseBatch, proxyTypeLabel, serverFormOf, tacticsLabelKey,
   newServerRow, toServerJson, validateUpstreamForm, TACTICS,
 } from './servers'
 
@@ -46,6 +46,14 @@ it('proxyTypeLabel and monitorLabelKey', () => {
   expect(monitorLabelKey(-1)).toBe('upstreamStr.gray')
   expect(monitorLabelKey(1)).toBe('upstreamStr.green')
   expect(monitorLabelKey(0)).toBe('upstreamStr.red')
+})
+
+it('formProxyType keeps valid types, treats empty as http and leaves the rest unset', () => {
+  expect(formProxyType(0)).toBe(0)
+  expect(formProxyType(1)).toBe(1)
+  expect(formProxyType(null)).toBe(0)
+  expect(formProxyType(undefined)).toBe(0)
+  for (const invalid of [2, -1]) expect(formProxyType(invalid), String(invalid)).toBeUndefined()
 })
 
 it('parseBatch trims and skips empty segments', () => {

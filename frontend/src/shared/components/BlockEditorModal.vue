@@ -66,6 +66,40 @@ watch(() => [props.open, props.options] as const, ([open]) => {
   setDraft(headerField(o.kind, o.header ?? ''), o.body ?? '')
 }, { immediate: true })
 
+let trigger: HTMLElement | null = null
+const titleField = () => document.getElementById('blockHeader')
+const isShown = (dialog: HTMLElement) => dialog.isConnected && dialog.style.display !== 'none'
+
+// 開啟時游標在標題欄。只看 open：開著時換 options 不動焦點。
+// antd 只在進場結束、焦點還不在視窗內時才記觸發元素；這裡先設了焦點，所以自己記、關閉後自己還。
+watch(() => props.open, (open, _, onCleanup) => {
+  if (!open) return
+  const own = titleField()?.closest('.ant-modal-wrap')
+  const active = document.activeElement
+  // 離場動畫中重開時焦點還在本視窗，沿用原本的觸發元素
+  if (active instanceof HTMLElement && active !== document.body && !own?.contains(active)) trigger = active
+  void nextTick(() => { if (props.open) titleField()?.focus() })
+
+  // 從別的視窗轉過來（轉為區塊）：那個視窗離場結束時，antd 會把焦點還給遮罩後面的元素。
+  // 在它收掉之前把焦點拿回原本的欄位，並改記那個元素為觸發元素。
+  const leaving = [...document.querySelectorAll<HTMLElement>('.ant-modal-wrap')].filter(el => el !== own && isShown(el))
+  if (!leaving.length) return
+  const takeBack = (event: FocusEvent): void => {
+    const target = event.target as HTMLElement
+    if (target.closest('.ant-modal-wrap') || !leaving.some(isShown)) return
+    trigger = target
+    const field = (event.relatedTarget as HTMLElement | null) ?? titleField()
+    field?.focus()
+  }
+  document.addEventListener('focusin', takeBack)
+  onCleanup(() => document.removeEventListener('focusin', takeBack))
+}, { immediate: true })
+
+function restoreFocus(): void {
+  trigger?.focus({ preventScroll: true })
+  trigger = null
+}
+
 // 使用者改了標題或內文，上一次的預覽就不再對應
 watch([header, body], () => { outputVisible.value = false })
 
@@ -197,6 +231,7 @@ function syncScroll(event: Event): void {
     width="min(1100px, 92vw)"
     centered
     :mask-closable="false"
+    :after-close="restoreFocus"
     @cancel="emit('close')"
   >
     <div class="block-editor">

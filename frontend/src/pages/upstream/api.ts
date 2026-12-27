@@ -29,8 +29,9 @@ export interface UpstreamRow extends UpstreamBase {
   servers: UpstreamServerRow[]
 }
 
-/** detail 回的 Upstream 物件有 rawContent、沒有 servers */
-export interface UpstreamDetail extends UpstreamBase {
+/** detail 回的 Upstream 物件有 rawContent、沒有 servers；proxyType 是資料庫原值，可能缺鍵或不是 0、1 */
+export interface UpstreamDetail extends Omit<UpstreamBase, 'proxyType'> {
+  proxyType?: number | null
   rawContent: string | null
 }
 

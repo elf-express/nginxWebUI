@@ -213,3 +213,64 @@ it('convert failure notifies and stays open', async () => {
   expect(wrapper.emitted('convert')).toBeUndefined()
   expect(wrapper.emitted('close')).toBeUndefined()
 })
+
+type DetailUpstream = Awaited<ReturnType<typeof fetchDetail>>['upstream']
+function mockProxyType(proxyType: DetailUpstream['proxyType']) {
+  vi.mocked(fetchDetail).mockResolvedValue({ ...detail, upstream: { ...detail.upstream, proxyType } })
+}
+const typeSelect = (wrapper: Awaited<ReturnType<typeof mountForm>>) => wrapper.findAllComponents({ name: 'ASelect' })[0]
+async function chooseType(wrapper: Awaited<ReturnType<typeof mountForm>>, value: 0 | 1) {
+  typeSelect(wrapper).vm.$emit('update:value', value)
+  await flushPromises()
+}
+const convertButton = () => document.getElementById('convertBlock') as HTMLButtonElement
+
+it('invalid type must be chosen', async () => {
+  mockProxyType(2)
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(typeSelect(wrapper).props('value')).toBeUndefined()
+  expect(document.querySelector('#upstream-tactics')).toBeNull()
+  expect(convertButton().disabled).toBe(true)
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('upstreamStr.invalidProxyType')
+  expect(saveLegacy).not.toHaveBeenCalled()
+  await chooseType(wrapper, 0)
+  expect(document.querySelector('#upstream-tactics')).not.toBeNull()
+  await submit()
+  expect(saveLegacy).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(saveLegacy).mock.calls[0][0]).toEqual({ id: 'u1', name: 'old', proxyType: 0, tactics: 'ip_hash' })
+})
+
+it('invalid type can convert once TCP/UDP is chosen', async () => {
+  mockProxyType(2)
+  vi.mocked(blockPreview).mockResolvedValue({ header: 'upstream old', body: '' })
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(convertButton().disabled).toBe(true)
+  await chooseType(wrapper, 1)
+  expect(convertButton().disabled).toBe(false)
+  await click('CONVERT')
+  expect(wrapper.emitted('convert')![0][0]).toMatchObject({ id: 'u1', context: 'stream-upstream' })
+})
+
+it('clone with an invalid type', async () => {
+  mockProxyType(2)
+  const wrapper = await mountForm({ open: true, mode: 'clone', id: 'u1' })
+  expect(typeSelect(wrapper).props('value')).toBeUndefined()
+  expect(document.querySelector('#upstream-tactics')).toBeNull()
+  await submit()
+  expect(message.warning).toHaveBeenCalledWith('upstreamStr.invalidProxyType')
+  expect(saveLegacy).not.toHaveBeenCalled()
+  await chooseType(wrapper, 0)
+  await submit()
+  expect(vi.mocked(saveLegacy).mock.calls[0][0]).toMatchObject({ id: '', proxyType: 0 })
+})
+
+it.each([['null', null], ['missing', undefined]])('null type stays http (%s)', async (_, proxyType) => {
+  mockProxyType(proxyType)
+  const wrapper = await mountForm({ open: true, mode: 'edit', id: 'u1' })
+  expect(typeSelect(wrapper).props('value')).toBe(0)
+  expect(convertButton().disabled).toBe(false)
+  await submit()
+  expect(message.warning).not.toHaveBeenCalled()
+  expect(vi.mocked(saveLegacy).mock.calls[0][0].proxyType).toBe(0)
+})
