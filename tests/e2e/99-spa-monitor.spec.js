@@ -7,7 +7,7 @@ const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectLoadFailed, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -741,6 +741,33 @@ test.describe('e624 vue roles and dashboard', () => {
       await expect(dashboard.locator('h1')).toHaveCount(0);
       await expect(page.locator('h1')).toHaveCount(1);
       await expect(page.locator('h1')).toHaveText(msg('menuStr.monitor'));
+    });
+  });
+
+  test('dashboard chunk failure shows the message in its place', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      const chunks = [];
+      page.on('request', (req) => {
+        if (pathOf(req).includes('/js/spa/chunks/DashboardPage-')) chunks.push(pathOf(req));
+      });
+      // 檔名帶 hash，先正常開一次才知道；也確認攔的真的是儀表板分塊
+      await openVue(page);
+      await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
+      expect(chunks.length, 'dashboard chunk requests').toBeGreaterThan(0);
+      const [chunk] = chunks;
+      const text = await dictionaryText(page);
+
+      await page.route((url) => url.pathname === chunk, (route) => route.fulfill({ status: 404, body: '' }));
+      chunks.length = 0;
+      await page.goto(VUE_URL);
+      await expectLoadFailed(page, text, '#dashboardApp');
+      await expect(page.locator('#dashboardApp [data-load-failed] button')).toBeVisible();
+      await expect(page.getByTestId('monitor-grid')).toBeVisible();
+      // 給重試或自動重新載入發生的時間：這裡驗的是「沒有發生」，沒有可等的事件
+      await page.waitForTimeout(1000);
+
+      await expect(page).toHaveURL(VUE_URL);
+      expect(chunks, 'dashboard chunk requests after the 404').toEqual([chunk]);
     });
   });
 

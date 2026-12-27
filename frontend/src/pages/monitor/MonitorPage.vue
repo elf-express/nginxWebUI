@@ -8,13 +8,17 @@ import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { isMissingEndpoint } from '../../shared/missingEndpoint'
 import { fetchShellBootstrap, type ShellBootstrap } from '../../shared/shellBootstrap'
 import { fetchMonitorPageData } from './api'
+import DashboardLoadFailed from './DashboardLoadFailed.vue'
 import InitGuideModal from './InitGuideModal.vue'
 import NetChart from './NetChart.vue'
 import SystemCard from './SystemCard.vue'
 import type { MonitorPageData } from './types'
 
 /** 與 dashboard 入口一樣動態載入，儀表板樣式才會跟著 chunk 載入（兩頁都看得到） */
-const DashboardPage = defineAsyncComponent(() => import('../dashboard/DashboardPage.vue'))
+const DashboardPage = defineAsyncComponent({
+  loader: () => import('../dashboard/DashboardPage.vue'),
+  errorComponent: DashboardLoadFailed,
+})
 
 const data = ref<MonitorPageData | null>(null)
 const loadError = ref(false)
