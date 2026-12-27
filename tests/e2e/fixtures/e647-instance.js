@@ -47,16 +47,17 @@ async function readResponse(res) {
 
 async function loginOn(baseURL, name, pass) {
   const api = await request.newContext({ baseURL });
-  await api.get('/adminPage/login/getCode');
-  const res = await api.post('/adminPage/login/login', {
-    form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64('') },
-  });
-  const body = await res.json();
-  if (!body.success) {
-    await api.dispose();
-    return null;
+  let success = false;
+  try {
+    await api.get('/adminPage/login/getCode');
+    const res = await api.post('/adminPage/login/login', {
+      form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64('') },
+    });
+    success = Boolean((await res.json()).success);
+  } finally {
+    if (!success) await api.dispose().catch(() => {});
   }
-  return api;
+  return success ? api : null;
 }
 
 async function getToken(baseURL, name, pass) {
@@ -85,102 +86,138 @@ async function createAccount(instance, { name, pass, type, api }) {
 }
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
+const INSTANCE_DATA = path.resolve(__dirname, '..', 'test-data', 'e647');
+
+/**
+ * Stop the process, wait until it has ended and only then remove the data directory: a server that is
+ * still running would write into it again. A process that could not be spawned has no pid: nothing to end.
+ */
+async function endProcessAndRemoveData(proc, dataDir) {
+  const ended = () => !proc?.pid || proc.exitCode !== null || proc.signalCode !== null;
+  const waitForEnd = async (ms) => {
+    const deadline = Date.now() + ms;
+    while (!ended() && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 100); });
+    return ended();
+  };
+  if (!ended()) proc.kill('SIGTERM');
+  if (!await waitForEnd(10000)) {
+    proc.kill('SIGKILL');
+    if (!await waitForEnd(5000)) throw new Error(`instance process ${proc.pid} did not end`);
+  }
+  const dir = path.resolve(dataDir);
+  if (path.dirname(dir) !== INSTANCE_DATA) throw new Error(`not an instance data directory: ${dir}`);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
 
 async function startInstance(port = PORT) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dataDir = path.join(__dirname, '..', 'test-data', 'e647', stamp).replace(/\\/g, '/');
   fs.mkdirSync(dataDir, { recursive: true });
-  const jar = process.env.E647_JAR
-    ? (path.isAbsolute(process.env.E647_JAR) ? process.env.E647_JAR : path.join(REPO_ROOT, process.env.E647_JAR))
-    : JAR_PATH;
-  const baseURL = `http://localhost:${port}`;
-  const javaBin = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
-  const proc = spawn(javaBin, [
-    '-jar', '-Dfile.encoding=UTF-8',
-    `-Dgeoip.dir=${dataDir}/geoip/`,
-    '-Dnginxwebui.nginxTestTimeoutSeconds=10',
-    jar,
-    `--server.port=${port}`,
-    `--project.home=${dataDir}/`,
-    `--init.admin=${TEST_ADMIN}`,
-    `--init.pass=${TEST_PASS}`,
-    '--init.api=true',
-    `--project.testCaptcha=${TEST_CAPTCHA}`,
-    '--project.skipSeedFetch=true',
-    '--project.skipKillSelf=true',
-    '--project.skipGeoipFetch=true',
-    '--project.skipAsnMetaSync=true',
-  ], { cwd: REPO_ROOT, stdio: 'pipe' });
-  proc.stdout.on('data', () => {});
-  proc.stderr.on('data', () => {});
-  await waitForReady(baseURL);
+  let proc = null;
+  let instance = null;
+  try {
+    const jar = process.env.E647_JAR
+      ? (path.isAbsolute(process.env.E647_JAR) ? process.env.E647_JAR : path.join(REPO_ROOT, process.env.E647_JAR))
+      : JAR_PATH;
+    const baseURL = `http://localhost:${port}`;
+    const javaBin = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
+    proc = spawn(javaBin, [
+      '-jar', '-Dfile.encoding=UTF-8',
+      `-Dgeoip.dir=${dataDir}/geoip/`,
+      '-Dnginxwebui.nginxTestTimeoutSeconds=10',
+      jar,
+      `--server.port=${port}`,
+      `--project.home=${dataDir}/`,
+      `--init.admin=${TEST_ADMIN}`,
+      `--init.pass=${TEST_PASS}`,
+      '--init.api=true',
+      `--project.testCaptcha=${TEST_CAPTCHA}`,
+      '--project.skipSeedFetch=true',
+      '--project.skipKillSelf=true',
+      '--project.skipGeoipFetch=true',
+      '--project.skipAsnMetaSync=true',
+    ], { cwd: REPO_ROOT, stdio: 'pipe' });
+    // Without a listener a missing java is an uncaught error; waitForReady reports the failed start instead.
+    proc.on('error', () => {});
+    proc.stdout.on('data', () => {});
+    proc.stderr.on('data', () => {});
+    await waitForReady(baseURL);
 
-  const instance = {
-    baseURL,
-    dataDir,
-    proc,
-    messages: null,
-    root: null,
-    limited: null,
-    limitedApi: null,
-    tokens: { root: null, limited: null },
-    stopped: false,
-    _tokenContexts: new Map(),
-    _passes: new Map(),
+    instance = {
+      baseURL,
+      dataDir,
+      proc,
+      messages: null,
+      root: null,
+      limited: null,
+      limitedApi: null,
+      tokens: { root: null, limited: null },
+      stopped: false,
+      _tokenContexts: new Map(),
+      _passes: new Map(),
 
-    _csrfCache: new Map(),
-    async post(who, p, form = {}) {
-      let headers = this._csrfCache.get(who);
-      if (!headers) {
-        headers = await apiCsrfHeaders(who);
-        this._csrfCache.set(who, headers);
-      }
-      return readResponse(await who.post(p, { form, headers, maxRedirects: 0 }));
-    },
-    async get(who, p, params = {}) {
-      const query = new URLSearchParams(params).toString();
-      return readResponse(await who.get(query ? `${p}?${query}` : p, { maxRedirects: 0 }));
-    },
-    async api(token, p, form = {}) {
-      let ctx = this._tokenContexts.get(token);
-      if (!ctx) {
-        ctx = await request.newContext({ baseURL, extraHTTPHeaders: { token } });
-        this._tokenContexts.set(token, ctx);
-      }
-      return readResponse(await ctx.post(p, { form, maxRedirects: 0 }));
-    },
-    async browser(browser, who) {
-      const storageState = await who.storageState();
-      return browser.newContext({ baseURL, storageState });
-    },
-    async stop() {
-      if (this.stopped) return;
-      this.stopped = true;
-      for (const ctx of [this.root, this.limited, this.limitedApi]) {
-        if (ctx) await ctx.dispose().catch(() => {});
-      }
-      for (const ctx of this._tokenContexts.values()) await ctx.dispose().catch(() => {});
-      if (this.proc) this.proc.kill('SIGTERM');
-    },
-  };
+      _csrfCache: new Map(),
+      async post(who, p, form = {}) {
+        let headers = this._csrfCache.get(who);
+        if (!headers) {
+          headers = await apiCsrfHeaders(who);
+          this._csrfCache.set(who, headers);
+        }
+        return readResponse(await who.post(p, { form, headers, maxRedirects: 0 }));
+      },
+      async get(who, p, params = {}) {
+        const query = new URLSearchParams(params).toString();
+        return readResponse(await who.get(query ? `${p}?${query}` : p, { maxRedirects: 0 }));
+      },
+      async api(token, p, form = {}) {
+        let ctx = this._tokenContexts.get(token);
+        if (!ctx) {
+          ctx = await request.newContext({ baseURL, extraHTTPHeaders: { token } });
+          this._tokenContexts.set(token, ctx);
+        }
+        return readResponse(await ctx.post(p, { form, maxRedirects: 0 }));
+      },
+      async browser(browser, who) {
+        const storageState = await who.storageState();
+        return browser.newContext({ baseURL, storageState });
+      },
+      async stop() {
+        if (this.stopped) return;
+        this.stopped = true;
+        for (const ctx of [this.root, this.limited, this.limitedApi]) {
+          if (ctx) await ctx.dispose().catch(() => {});
+        }
+        for (const ctx of this._tokenContexts.values()) await ctx.dispose().catch(() => {});
+        await endProcessAndRemoveData(this.proc, this.dataDir);
+      },
+    };
 
-  instance.root = await loginOn(baseURL, TEST_ADMIN, TEST_PASS);
-  if (!instance.root) throw new Error('e647 root login failed');
-  const i18n = await instance.get(instance.root, '/adminPage/i18n');
-  instance.messages = i18n.body.obj.messages;
+    instance.root = await loginOn(baseURL, TEST_ADMIN, TEST_PASS);
+    if (!instance.root) throw new Error('e647 root login failed');
+    const i18n = await instance.get(instance.root, '/adminPage/i18n');
+    instance.messages = i18n.body.obj.messages;
 
-  const limitedPass = newPass();
-  const limitedApiPass = newPass();
-  instance._passes.set('limited', limitedPass);
-  instance._passes.set('limitedApi', limitedApiPass);
-  await createAccount(instance, { name: PREFIX + 'limited', pass: limitedPass, type: '1', api: 'false' });
-  await createAccount(instance, { name: PREFIX + 'limited_api', pass: limitedApiPass, type: '1', api: 'true' });
-  instance.limited = await loginOn(baseURL, PREFIX + 'limited', limitedPass);
-  instance.limitedApi = await loginOn(baseURL, PREFIX + 'limited_api', limitedApiPass);
-  if (!instance.limited || !instance.limitedApi) throw new Error('e647 limited login failed');
-  instance.tokens.root = await getToken(baseURL, TEST_ADMIN, TEST_PASS);
-  instance.tokens.limited = await getToken(baseURL, PREFIX + 'limited_api', limitedApiPass);
-  return instance;
+    const limitedPass = newPass();
+    const limitedApiPass = newPass();
+    instance._passes.set('limited', limitedPass);
+    instance._passes.set('limitedApi', limitedApiPass);
+    await createAccount(instance, { name: PREFIX + 'limited', pass: limitedPass, type: '1', api: 'false' });
+    await createAccount(instance, { name: PREFIX + 'limited_api', pass: limitedApiPass, type: '1', api: 'true' });
+    instance.limited = await loginOn(baseURL, PREFIX + 'limited', limitedPass);
+    instance.limitedApi = await loginOn(baseURL, PREFIX + 'limited_api', limitedApiPass);
+    if (!instance.limited || !instance.limitedApi) throw new Error('e647 limited login failed');
+    instance.tokens.root = await getToken(baseURL, TEST_ADMIN, TEST_PASS);
+    instance.tokens.limited = await getToken(baseURL, PREFIX + 'limited_api', limitedApiPass);
+    return instance;
+  } catch (err) {
+    try {
+      if (instance) await instance.stop();
+      else await endProcessAndRemoveData(proc, dataDir);
+    } catch (cleanupErr) {
+      console.warn(`e647 instance cleanup failed: ${cleanupErr.message}`);
+    }
+    throw err;
+  }
 }
 
 /** Read every config row back as root; the shape is compared whole by the specs. */
