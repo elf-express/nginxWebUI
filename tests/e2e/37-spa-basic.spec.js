@@ -205,6 +205,91 @@ test.describe('basic 頁 Vue 版', () => {
     }
   });
 
+  // 失敗那筆由 page.route 回應，其餘照常送到真後端；每例用「後端拒絕」與「連線中斷」各跑一次
+  for (const [title, clicked, start, failAt] of [
+    ['first on enable', 'geo', false, 1],
+    ['first on disable', 'stream', true, 1],
+    ['second on enable', 'geo', false, 2],
+    ['second on disable', 'stream', true, 2],
+  ]) {
+    test(`module switch stops at the failed request: ${title}`, async ({ page }) => {
+      const FILES = { stream: 'ngx_stream_module.so', geo: 'ngx_stream_geoip2_module.so' };
+      const follower = clicked === 'geo' ? 'stream' : 'geo';
+      const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(String(err)));
+
+      const read = async () => {
+        const { moduleList } = (await (await page.request.get('/adminPage/basic/pageData')).json()).obj;
+        const find = (key) => moduleList.find((m) => m.name === FILES[key]);
+        return { stream: find('stream'), geo: find('geo') };
+      };
+      const enabled = async () => {
+        const { stream, geo } = await read();
+        return { stream: Boolean(stream.enable), geo: Boolean(geo.enable) };
+      };
+      const original = await enabled();
+      const { stream, geo } = await read();
+      const idOf = { stream: String(stream.id), geo: String(geo.id) };
+      const restore = async (wanted) => {
+        for (const key of ['stream', 'geo']) {
+          const res = await csrfPost(page, '/adminPage/basic/setModuleEnable', { form: { id: idOf[key], enable: wanted[key] ? 1 : 0 } });
+          expect((await res.json()).success).toBe(true);
+        }
+        expect(await enabled()).toEqual(wanted);
+      };
+
+      // CI 與 Windows 上磁碟沒有模組，改寫 pageData 讓開關出現
+      await page.route('**/adminPage/basic/pageData*', async (route) => {
+        const res = await route.fetch();
+        const json = await res.json();
+        json.obj.isLinux = true;
+        json.obj.modulesOnDisk = [FILES.stream, FILES.geo];
+        await route.fulfill({ response: res, json });
+      });
+      let calls = [];
+      let fail;
+      await page.route('**/adminPage/basic/setModuleEnable*', (route) => {
+        const form = new URLSearchParams(route.request().postData());
+        calls.push([form.get('id'), form.get('enable')]);
+        return calls.length === failAt ? fail(route) : route.continue();
+      });
+
+      const to = start ? '0' : '1';
+      const wanted = {
+        calls: [clicked, follower].slice(0, failAt).map((key) => [idOf[key], to]),
+        state: { [clicked]: failAt === 1 ? start : !start, [follower]: start },
+      };
+      const REPLIES = [
+        ['rejected', (route) => route.fulfill({ json: { success: false, status: '500', msg: 'e810-module-fail' } }), 'e810-module-fail'],
+        ['aborted', (route) => route.abort(), messages['commonStr.errorInfo']],
+      ];
+      try {
+        for (const [reply, respond, notice] of REPLIES) {
+          await restore({ stream: start, geo: start });
+          calls = [];
+          fail = respond;
+          await page.goto('/adminPage/basic');
+          const switches = { stream: page.getByRole('switch', { name: FILES.stream }), geo: page.getByRole('switch', { name: FILES.geo }) };
+          for (const sw of Object.values(switches)) await expect(sw, reply).toBeChecked({ checked: start });
+
+          await switches[clicked].click();
+          await expect(page.locator('.ant-message-error'), reply).toHaveText([notice]);
+          // 只有這一則：沒有「已自動啟用／停用」的提示
+          await expect(page.locator('.ant-message-notice'), reply).toHaveCount(1);
+          expect(calls, reply).toEqual(wanted.calls);
+          for (const key of ['stream', 'geo']) {
+            await expect(switches[key], `${reply} ${key}`).toBeChecked({ checked: wanted.state[key] });
+          }
+          expect(await enabled(), reply).toEqual(wanted.state);
+        }
+        expect(errors).toEqual([]);
+      } finally {
+        await restore(original);
+      }
+    });
+  }
+
   test('英文語系顯示英文字串', async ({ page }) => {
     try {
       const res = await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'en_US' } });

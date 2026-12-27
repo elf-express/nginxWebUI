@@ -290,6 +290,17 @@ test.describe('e626 monitor at the default url', () => {
     });
   });
 
+  test('disk path with markup is literal', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await routePageData(page, { isInit: true, disks: [{ path: XSS, used: '1G', total: '2G', percent: 50 }] });
+      await page.goto(VUE_URL);
+      await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
+      await expect(page.locator('[data-testid="disk-row"] [data-testid="disk-label"]')).toContainText(XSS);
+      await expect(page.locator('img[src="x"]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.__x)).toBeUndefined();
+    });
+  });
+
   test('limited account at default url', async ({ browser }) => {
     const limited = await ensureLimited();
     for (const [name, pass, isAdmin] of [[limited.name, limited.pass, false], [TEST_ADMIN, TEST_PASS, true]]) {
