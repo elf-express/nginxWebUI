@@ -76,6 +76,17 @@ describe('WafEventsTab behaviour', () => {
     w.unmount()
   })
 
+  it('renders every gap notice', async () => {
+    const gaps = [
+      { from: 1_700_000_000_000, to: 1_700_000_600_000 },
+      { from: 1_700_003_600_000, to: 1_700_004_200_000 },
+    ]
+    fetchWafStatus.mockResolvedValue({ configured: true, retentionDays: 7, categories: [], gaps })
+    const w = await mountWith()
+    expect(w.findAll('.waf-notice-gap')).toHaveLength(2)
+    w.unmount()
+  })
+
   it('looks up and tunes through the injected handlers', async () => {
     fetchWafEvents.mockResolvedValue({ records: [withRules(ev('1', '198.51.100.1', 'TW'))], count: 1 })
     const lookup = vi.fn()

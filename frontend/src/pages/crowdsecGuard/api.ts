@@ -141,6 +141,8 @@ export interface WafStatus {
   /** CrowdSec 已清掉、可能漏抄的期間；沒有缺口時省略 */
   gapFrom?: number | null
   gapTo?: number | null
+  /** 保留期內的所有缺口，由舊到新；舊版回應沒有這個欄位 */
+  gaps?: { from: number; to: number }[] | null
   categories: string[]
 }
 

@@ -157,7 +157,7 @@ onMounted(async () => {
         <Button class="waf-retention-save" :loading="savingRetention" @click="doRetention">{{ t('crowdsecGuardStr.wafRetentionSave') }}</Button>
       </Space>
     </div>
-    <Alert v-for="n in notices" :key="n.key" :type="n.type" show-icon :message="n.text" :class="['waf-notice', `waf-notice-${n.key}`]" />
+    <Alert v-for="n in notices" :key="n.key" :type="n.type" show-icon :message="n.text" :class="['waf-notice', `waf-notice-${n.kind}`]" />
     <div class="waf-filters">
       <Space>
         <Select v-model:value="filters.serverId" class="waf-site" :aria-label="t('crowdsecGuardStr.site')" style="min-width: 200px" @change="search">
