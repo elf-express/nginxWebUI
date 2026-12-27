@@ -41,12 +41,21 @@ public final class ConfWriteLock {
 		LOCK.unlock();
 	}
 
-	/** 限時取鎖；被中斷時恢復中斷旗標並回 INTERRUPTED */
-	public static Result tryAcquire() {
+	/**
+	 * 限時取鎖；被中斷時恢復中斷旗標並回 INTERRUPTED。
+	 * 沒取得時在這裡記一行 WARN，呼叫端不用再記；request 是寫進那一行的 {@code op=…} 片段，不可放設定內容
+	 */
+	public static Result tryAcquire(String request) {
+		long limit = timeoutSeconds();
 		try {
-			return LOCK.tryLock(timeoutSeconds(), TimeUnit.SECONDS) ? Result.ACQUIRED : Result.TIMEOUT;
+			if (LOCK.tryLock(limit, TimeUnit.SECONDS)) {
+				return Result.ACQUIRED;
+			}
+			logger.warn("Gave up waiting for the conf lock: {} reason=timeout limit={}s", request, limit);
+			return Result.TIMEOUT;
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
+			logger.warn("Gave up waiting for the conf lock: {} reason=interrupted", request);
 			return Result.INTERRUPTED;
 		}
 	}

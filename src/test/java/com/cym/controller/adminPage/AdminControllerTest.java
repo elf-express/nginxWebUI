@@ -44,6 +44,7 @@ import com.cym.utils.MessageUtils;
 import com.cym.utils.PropertiesUtils;
 
 import com.google.zxing.BinaryBitmap;
+import com.google.zxing.DecodeHintType;
 import com.google.zxing.MultiFormatReader;
 import com.google.zxing.client.j2se.BufferedImageLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
@@ -219,7 +220,7 @@ class AdminControllerTest {
 		assertEquals(300, image.getWidth());
 		assertEquals(300, image.getHeight());
 		var bitmap = new BinaryBitmap(new HybridBinarizer(new BufferedImageLuminanceSource(image)));
-		String text = new MultiFormatReader().decode(bitmap).getText();
+		String text = new MultiFormatReader().decode(bitmap, Map.of(DecodeHintType.PURE_BARCODE, Boolean.TRUE)).getText();
 		assertTrue(otpauth("e559%20%3Cb%3E%26%23%3F", key).equals(text));
 	}
 
