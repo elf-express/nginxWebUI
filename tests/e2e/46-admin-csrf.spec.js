@@ -105,40 +105,6 @@ test.describe('後台變更端點的 CSRF 防護（E-161）', () => {
     expect(await basicId(page, 'csrf_nav_probe')).toBe(id);
   });
 
-  test('同源舊版頁面的 AJAX、表單與 Vue 頁照常可用', async ({ page }) => {
-    // 舊版頁：jQuery AJAX 由 base.js 自動帶 token
-    const id = await addBasic(page, 'csrf_legacy_ajax');
-    await page.goto('/adminPage/bak');
-    const result = await page.evaluate(
-      (target) =>
-        new Promise((resolve) => {
-          $.ajax({ type: 'POST', url: ctx + '/adminPage/basic/del', data: { id: target }, dataType: 'json', success: resolve, error: (xhr) => resolve({ status: xhr.status }) });
-        }),
-      id,
-    );
-    expect(result.success).toBe(true);
-    expect(await basicId(page, 'csrf_legacy_ajax')).toBeNull();
-
-    // 舊版頁：分頁／搜尋表單以 POST 送出，要自動帶上 _csrf 欄位
-    await page.goto('/adminPage/server?legacy=1');
-    const reloaded = page.waitForResponse((res) => res.url().endsWith('/adminPage/server') && res.request().method() === 'POST');
-    const loaded = page.waitForEvent('load');
-    await page.evaluate(() => $('#searchForm').submit());
-    expect((await reloaded).status()).toBe(200);
-    await loaded;
-    await expect(page.locator('#searchForm')).toBeVisible();
-    await expect(page.locator('#searchForm .layui-table')).toBeVisible();
-
-    // 清空備份按鈕改用 POST
-    await page.goto('/adminPage/bak');
-    page.once('dialog', (dialog) => dialog.accept());
-    const cleared = page.waitForResponse((res) => res.url().includes('/adminPage/bak/delAll'));
-    await page.evaluate(() => delAll());
-    const res = await cleared;
-    expect(res.request().method()).toBe('POST');
-    expect(res.status()).toBe(200);
-  });
-
   test('Vue 頁的 POST 帶 token 照常可用', async ({ page }) => {
     await addBasic(page, 'csrf_vue_probe');
     await page.goto('/adminPage/basic');

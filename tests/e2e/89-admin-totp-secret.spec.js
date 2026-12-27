@@ -240,10 +240,6 @@ test.describe('admin TOTP secret', () => {
       has: page.getByRole('cell', { name, exact: true }),
     });
     const modal = (page) => page.getByRole('dialog');
-    const legacyRow = (page, name) => page.locator('.layui-body .layui-table tbody tr').filter({
-      has: page.locator('td:nth-child(2)').getByText(name, { exact: true }),
-    });
-    const qrLayer = (page) => page.locator('.layui-layer').filter({ has: page.locator('#qrDiv') });
 
     function button(scope, key) {
       const label = messages[key];
@@ -255,11 +251,6 @@ test.describe('admin TOTP secret', () => {
       await page.goto(url);
       await expect(page.locator('#app h1')).toHaveText(messages['menuStr.admin']);
       await expect(accountRow(page, A.name)).toBeVisible();
-    }
-
-    async function openLegacy(page) {
-      await page.goto(url + '?legacy=1');
-      await expect(legacyRow(page, A.name)).toBeVisible();
     }
 
     test.beforeEach(async ({ page }) => {
@@ -346,124 +337,35 @@ test.describe('admin TOTP secret', () => {
       await expect(modal(page)).toHaveCount(0);
     });
 
-    test('legacy page prints no key and fetches the QR by id', async ({ page }) => {
-      test.setTimeout(150_000);
-      const html = await (await root.get(url + '?legacy=1')).text();
-      expect(html.includes(K)).toBe(false);
-
-      const requests = [];
-      page.on('request', (req) => requests.push(req));
-      await page.setViewportSize({ width: 1366, height: 650 });
-      await openLegacy(page);
-      const rowA = legacyRow(page, A.name);
-      const rowB = legacyRow(page, B.name);
-      expect((await rowA.innerText()).includes(messages['adminStr.totpKeyHidden'])).toBe(true);
-      const qrButton = rowA.locator('button[onclick^="qr("]');
-      const testButton = rowA.locator('button[onclick^="test("]');
-      expect(await qrButton.getAttribute('onclick')).toBe(`qr('${A.id}')`);
-      expect(await testButton.getAttribute('onclick')).toBe(`test('${A.id}')`);
-      expect((await rowB.innerText()).includes(messages['adminStr.totpKeyHidden'])).toBe(false);
-      await expect(rowB.locator('button[onclick^="qr("], button[onclick^="test("]')).toHaveCount(0);
-
-      await qrButton.click();
-      await expect(qrLayer(page)).toBeVisible();
-      await expect.poll(() => page.locator('#qrImg').getAttribute('src').then((s) => (s || '').startsWith('data:image/png;base64,'))).toBe(true);
-      expect(await page.locator('#qrKey').evaluate((el, k) => el.textContent === k, K)).toBe(true);
-      // E-620: the key line must fit inside the layer, and the layer must stay centred in a short window
-      await expect(page.locator('#qrImg')).toHaveJSProperty('naturalWidth', 300);
-      const fit = await qrLayer(page).evaluate(async (layer) => {
-        await Promise.all(layer.getAnimations().map((animation) => animation.finished));
-        const content = layer.querySelector('.layui-layer-content');
-        const keyBottom = layer.querySelector('#qrKey').getBoundingClientRect().bottom;
-        return {
-          keyInLayer: keyBottom <= content.getBoundingClientRect().bottom,
-          keyInWindow: keyBottom <= window.innerHeight,
-          noOverflow: content.scrollHeight <= content.clientHeight,
-        };
-      });
-      expect(fit).toEqual({ keyInLayer: true, keyInWindow: true, noOverflow: true });
-      await qrLayer(page).locator('.layui-layer-close').click();
-      await expect(qrLayer(page)).toHaveCount(0);
-      expect(await page.locator('#qrImg').getAttribute('src')).toBe('');
-      expect(await page.locator('#qrKey').textContent()).toBe('');
-
-      await testButton.click();
-      await page.locator('#codeInput').fill(await validCode(K));
-      await page.locator('#codeDiv button[onclick="testOver()"]').click();
-      await expect(page.locator('.layui-layer-msg')).toContainText(messages['adminStr.testSuccess']);
-
-      const origin = new URL(page.url()).origin;
-      for (const path of ['/totpSecret', '/testAuth']) {
-        const sent = requests.filter((req) => new URL(req.url()).pathname === url + path);
-        expect(sent.length).toBe(1);
-        const req = sent[0];
-        expect(req.method()).toBe('POST');
-        expect(new URL(req.url()).origin).toBe(origin);
-        const csrf = (await req.allHeaders())['x-csrf-token'];
-        expect(Boolean(csrf)).toBe(true);
-        const params = new URLSearchParams(req.postData() || '');
-        expect(params.getAll('id')).toEqual([A.id]);
-        if (path === '/totpSecret') {
-          const keys = [...new Set(params.keys())].sort();
-          expect(['id', '_csrf,id'].includes(keys.join(','))).toBe(true);
-          if (params.has('_csrf')) expect(params.get('_csrf') === csrf).toBe(true);
-        } else {
-          expect(/^\d{6}$/.test(params.get('code'))).toBe(true);
-          expect(params.has('key')).toBe(false);
-        }
-      }
-      for (const req of requests) {
-        const target = req.url();
-        expect(target.includes(K) || target.includes('secret=')).toBe(false);
-      }
-    });
-
-    test('legacy page keeps only the latest QR response', async ({ page }) => {
+    test('Vue QR dialog ignores a late response', async ({ page }) => {
       const routes = [];
-      const isSecret = (req) => new URL(req.url()).pathname === url + '/totpSecret';
-      const forId = (id) => (req) => isSecret(req) && new URLSearchParams(req.postData() || '').get('id') === id;
+      const pageErrors = [];
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+      const showsKey = (key) => modal(page).locator('.totp-secret').evaluate((el, k) => el.textContent.includes(k), key);
       await page.route('**/adminPage/admin/totpSecret', (route) => { routes.push(route); });
-      await openLegacy(page);
+      await openVue(page);
 
-      const sentA = page.waitForRequest(forId(A.id), { timeout: 5000 });
-      await legacyRow(page, A.name).locator('button[onclick^="qr("]').click();
-      await sentA;
-      const sentC = page.waitForRequest(forId(C.id), { timeout: 5000 });
-      await legacyRow(page, C.name).locator('button[onclick^="qr("]').click();
-      await sentC;
+      await button(accountRow(page, A.name), 'adminStr.qr').click();
+      await expect.poll(() => routes.length).toBe(1);
+      await modal(page).press('Escape');
+      await expect(modal(page)).toHaveCount(0);
+      await button(accountRow(page, C.name), 'adminStr.qr').click();
       await expect.poll(() => routes.length).toBe(2);
 
       await routes[1].continue();
-      await expect.poll(() => page.locator('#qrKey').evaluate((el) => el.textContent.length > 0)).toBe(true);
-      const answeredA = page.waitForResponse((res) => forId(A.id)(res.request()));
+      await expect(modal(page).locator('.totp-secret')).toBeVisible();
+      expect(await showsKey(KC)).toBe(true);
+      const answeredA = page.waitForResponse((res) => res.request() === routes[0].request());
       await routes[0].continue();
       await answeredA;
       await page.waitForTimeout(500);
 
-      await expect(qrLayer(page)).toHaveCount(1);
-      expect(await page.locator('#qrKey').evaluate((el, k) => el.textContent === k, KC)).toBe(true);
-      await qrLayer(page).locator('.layui-layer-close').click();
-      await expect.poll(async () => (await page.locator('#qrImg').getAttribute('src')) === ''
-        && (await page.locator('#qrKey').textContent()) === '').toBe(true);
+      await expect(modal(page)).toHaveCount(1);
+      expect(await showsKey(KC)).toBe(true);
+      await expect(page.locator('.ant-message-error')).toHaveCount(0);
+      expect(pageErrors.length).toBe(0);
     });
 
-    test('legacy password dialog clears the password field', async ({ page }) => {
-      const tricky = 'e563 <b>x</b>';
-      await page.route('**/adminPage/admin/detail*', async (route) => {
-        const response = await route.fetch();
-        const json = await response.json();
-        json.obj.admin.name = tricky;
-        await route.fulfill({ response, json });
-      });
-      await openLegacy(page);
-      await page.evaluate(() => window.$('#pass').val('x'));
-      await legacyRow(page, A.name).locator('button[onclick^="changePass("]').click();
-      await expect(page.locator('#passDiv')).toBeVisible();
-      expect(await page.locator('#pass').inputValue()).toBe('');
-      expect(await page.locator('#auth').inputValue()).toBe('true');
-      expect(await page.locator('#adminName').textContent()).toBe(tricky);
-      await expect(page.locator('#adminName b')).toHaveCount(0);
-    });
   });
 
   test('enabled account still logs in and rebinding rotates the key', async () => {

@@ -128,25 +128,6 @@ test('deleting another limited account still works', async () => {
   cleanupIds = [];
 });
 
-test('legacy page shows the same block', async ({ page }) => {
-  const id = await adminIdByName(root, TEST_ADMIN);
-  const other = await limited('e559-legacy');
-  await login(page);
-  await page.goto(url + '?legacy=1&limit=1000');
-  for (const value of [id, other.id]) {
-    const input = 'input[name="ids"][value="' + value + '"]';
-    await page.locator(input + ' + .layui-form-checkbox').click();
-    await expect(page.locator(input)).toBeChecked();
-  }
-  page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('button', { name: messages['commonStr.delAll'] }).click();
-  await expect(page.locator('.layui-layer-msg')).toContainText(messages['adminStr.cannotDelSelf']);
-  await page.reload();
-  for (const value of [id, other.id]) {
-    await expect(page.locator('input[name="ids"][value="' + value + '"]')).toHaveCount(1);
-  }
-});
-
 test('restricted admin gets 401 on pageData', async () => {
   const other = await limited('e559-restricted');
   const api = await loginAs(other.name, other.pass);
