@@ -6,7 +6,7 @@ const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, a
 const { startRemoteStub } = require('./e547-remote-stub');
 const { copyPemPair } = require('./fixtures/e553-pem');
 const { mask } = require('./fixtures/e558-expected');
-const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -266,26 +266,24 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
   await expect(page.locator('#app .ant-table')).toBeVisible();
 });
 
-test('pageData 404 falls back to legacy', async ({ page }) => {
+test('pageData 404 shows load error', async ({ page }) => {
+  const text = await dictionaryText(page);
   await page.route('**/adminPage/server/pageData*', route => route.fulfill({ status: 404 }));
-  await page.goto(url, { waitUntil: 'commit' });
-  await expect(page.locator('#searchForm')).toBeVisible();
-  expect(page.url()).toContain('legacy=1');
-  expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
+  await expectStaysOnReadFailure(page, url, text, '#searchForm');
 });
 
-// E-726：遠端節點兩則共用的準備與收尾，只換替身對 pageData 的回應。AppFilter 也轉發頁面本身，替身回相同的 Vue 殼；
-// 轉發時原請求的查詢參數併進 POST 的表單內文，所以 legacy=1 要從 body 看。是 1 就回代表節點舊頁的表單
-// （文字放在表單裡：空的表單高度是 0，Playwright 會判成看不見）。
+// E-726：遠端節點兩則共用的準備與收尾，只換替身對 pageData 的回應。AppFilter 也轉發頁面本身，替身回相同的 Vue 殼。
+// 替身的字典拿掉 shellStr.nodeOutdated：舊版節點沒有這個鍵，畫面上的提示只可能來自主控。
 async function withRemoteServerNode(page, pageData, run) {
   const shell = await (await page.request.get(url)).text();
-  const dictionary = await (await page.request.get('/adminPage/i18n')).text();
+  const dictionary = await (await page.request.get('/adminPage/i18n')).json();
+  delete dictionary.obj.messages['shellStr.nodeOutdated'];
   const stub = await startRemoteStub({ handlers: {
-    '/adminPage/server': (_, res, body) => {
+    '/adminPage/server': (_, res) => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(new URLSearchParams(body).get('legacy') === '1' ? '<form id="searchForm">e726 legacy page</form>' : shell);
+      res.end(shell);
     },
-    '/adminPage/i18n': (_, res) => { res.setHeader('Content-Type', 'application/json'); res.end(dictionary); },
+    '/adminPage/i18n': (_, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(dictionary)); },
     '/adminPage/server/pageData': pageData,
   } });
   const descr = 'e549-remote-' + stub.port;
@@ -309,19 +307,24 @@ function plainText(status) {
   return (_, res) => { res.statusCode = status; res.setHeader('Content-Type', 'text/plain'); res.end('Unavailable'); };
 }
 
-test('remote node without pageData falls back to legacy', async ({ page }) => {
-  await withRemoteServerNode(page, plainText(404), async stub => {
-    const navigations = [];
-    page.on('framenavigated', frame => {
-      if (frame === page.mainFrame() && frame.url().includes('legacy=1')) navigations.push(frame.url());
+// 遠端模式是真的：主控把頁面與 pageData 轉發給替身節點，不攔截 shell/bootstrap
+test('remote node without pageData shows node outdated', async ({ page }) => {
+  const originalLang = (await json(await page.request.get('/adminPage/i18n'))).lang;
+  try {
+    await post(page, 'login/changeLang', { lang: 'en_US' });
+    const { reload } = await dictionaryText(page);
+    await withRemoteServerNode(page, plainText(404), async stub => {
+      await expectStaysOnReadFailure(page, url,
+        { message: 'This node runs an older version. Upgrade it first.', reload }, '#searchForm');
+      expect(stub.calls.filter(call => call.path === url + '/pageData')).toHaveLength(1);
+      // 轉發時查詢參數併進 POST 的表單內文，所以網址與內文都看
+      const pages = stub.calls.filter(call => call.path === url);
+      expect(pages).toHaveLength(1);
+      expect(pages.filter(call => /legacy/.test(call.url + call.body))).toEqual([]);
     });
-    await page.goto(url, { waitUntil: 'commit' });
-    await expect(page.locator('#searchForm')).toBeVisible();
-    expect(page.url()).toContain('legacy=1');
-    expect(navigations).toHaveLength(1);
-    expect(stub.calls.filter(call => call.path === url + '/pageData')).toHaveLength(1);
-    expect(stub.calls.filter(call => call.path === url && call.form.legacy === '1')).toHaveLength(1);
-  });
+  } finally {
+    await post(page, 'login/changeLang', { lang: originalLang });
+  }
 });
 
 test('remote node pageData 500 shows reload', async ({ page }) => {

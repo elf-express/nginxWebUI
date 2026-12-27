@@ -45,6 +45,10 @@ public class ShellI18nKeysTest {
 	// 順序對應 FILES：簡中與 zh_TW 改名，en_US 不變。
 	private static final String[] UPSTREAM_EXPECTED = { "upstream配置", "Upstream configuration", "upstream配置" };
 
+	// E-815，順序對應 FILES。
+	private static final String[] NODE_OUTDATED_EXPECTED = { "节点版本过旧，请先升级",
+			"This node runs an older version. Upgrade it first.", "節點版本過舊，請先升級" };
+
 	private Properties load(String file) throws IOException {
 		Properties properties = new Properties();
 		try (InputStream in = getClass().getClassLoader().getResourceAsStream(file)) {
@@ -78,6 +82,13 @@ public class ShellI18nKeysTest {
 	void upstreamNameUpdated() throws IOException {
 		for (int i = 0; i < FILES.length; i++) {
 			assertEquals(UPSTREAM_EXPECTED[i], load(FILES[i]).getProperty("menuStr.upstream"), FILES[i]);
+		}
+	}
+
+	@Test
+	void nodeOutdatedHasExpectedValues() throws IOException {
+		for (int i = 0; i < FILES.length; i++) {
+			assertEquals(NODE_OUTDATED_EXPECTED[i], load(FILES[i]).getProperty("shellStr.nodeOutdated"), FILES[i]);
 		}
 	}
 }

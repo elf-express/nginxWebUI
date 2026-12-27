@@ -8,7 +8,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 const DEFAULT = '/adminPage/protectionCert';
 const LEGACY = DEFAULT + '?legacy=1';
@@ -120,22 +120,18 @@ for (const [name, url, status, textOf] of [
   });
 }
 
-for (const [name, url, status, hash] of [
-  ['pageData 404 falls back to legacy', '**/protectionCert/pageData*', 404, ''],
-  ['certPage 404 falls back to legacy', '**/protectionCert/certPage*', 404, '#cert'],
-]) {
-  test(name, async ({ page }) => {
-    const navigations = [];
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) navigations.push(frame.url());
-    });
-    await page.route(url, (route) => route.fulfill({ status }));
-    await page.goto(DEFAULT + hash, { waitUntil: 'commit' });
-    await expect(page).toHaveURL(/legacy=1/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    expect(navigations.filter((href) => new URL(href).searchParams.get('legacy') === '1')).toHaveLength(1);
-  });
-}
+test('pageData 404 shows load error', async ({ page }) => {
+  const text = await dictionaryText(page);
+  await page.route('**/protectionCert/pageData*', (route) => route.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, DEFAULT, text, '.layui-tab');
+});
+
+test('certPage 404 shows load error', async ({ page }) => {
+  const text = { ...await dictionaryText(page), message: (await messages(page))['commonStr.errorInfo'] };
+  await page.route('**/protectionCert/certPage*', (route) => route.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, DEFAULT + '#cert', text, '.layui-tab');
+  await expect(page.locator('#app [data-action="cert-reload"]')).toBeVisible();
+});
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
   const texts = await messages(page);
@@ -184,10 +180,16 @@ test('default requests no external host', async ({ page }) => {
   expect(external).toEqual([]);
 });
 
-test('legacy geo submit error is literal', async ({ page }) => {
-  const IMG = '<img src=x onerror=window.__x=1>';
-  const texts = await messages(page);
-  const expected = texts['geoStr.invalidCountries'].replace('{0}', () => IMG);
+const X = '<img src=x onerror=window.__x=1>';
+
+/** 資料裡的 HTML 沒有被執行，也沒有變成元素 */
+async function expectInert(page) {
+  await expect(page.locator('img[src="x"]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__x)).toBeUndefined();
+}
+
+/** 把全域國家規則的 countries 直接改成指定值再跑；沒有全域規則就先建一筆，結束後還原或刪掉 */
+async function withStoredCountries(page, countries, run) {
   const geoDetail = async () => {
     const body = await (await page.request.get('/adminPage/geo/detail')).json();
     expect(body.success, JSON.stringify(body)).toBe(true);
@@ -210,43 +212,11 @@ test('legacy geo submit error is literal', async ({ page }) => {
     try {
       originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
       expect(originals.length).toBeGreaterThan(0);
-      db.prepare('UPDATE geo_rule SET countries = ? WHERE server_id IS NULL').run(`TW,${IMG}`);
+      db.prepare('UPDATE geo_rule SET countries = ? WHERE server_id IS NULL').run(countries);
     } finally {
       db.close();
     }
-
-    // E2E 的 nginx 沒有 geoip2 模組，不攔截的話表單會被藏起來；結尾的 * 給舊頁 GET 的快取參數
-    await page.route('**/adminPage/geo/hasGeoIp2*', (route) => route.fulfill({ json: { success: true, obj: true } }));
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-
-    for (const [url, tabIndex] of [[LEGACY, 3], ['/adminPage/denyAllow', 1]]) {
-      errors.length = 0;
-      await page.goto(url);
-      await page.locator('.layui-tab-title').first().locator('li').nth(tabIndex).click();
-      await expect(page.locator('#selectedCountries .layui-badge'), url).toHaveCount(2);
-
-      // 訊息 3 秒後自動消失：一出現就在頁面內一次取下文字與圖片數，免得消失後才數到 0 張
-      const [response, shown] = await Promise.all([
-        page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/geo/addOver'),
-        page.waitForFunction(() => {
-          const content = document.querySelector('.layui-layer-msg .layui-layer-content');
-          return content && { text: content.textContent, images: document.querySelectorAll('.layui-layer-msg img').length };
-        }),
-        page.locator('#geoForm').getByRole('button', { name: texts['commonStr.submit'] }).click(),
-      ]);
-      const body = await response.json();
-      expect(body.success, url).toBe(false);
-      expect(body.msg, url).toBe(expected);
-
-      const { text, images } = await shown.jsonValue();
-      // 有圖片時等 onerror 跑完再讀 window.__x；沒有圖片就沒有東西會執行
-      if (images > 0) await page.waitForFunction(() => window.__x !== undefined, null, { timeout: 2000 }).catch(() => {});
-      expect.soft(text, `${url} 訊息文字`).toBe(body.msg);
-      expect.soft(images, `${url} 訊息裡的 img`).toBe(0);
-      expect.soft(await page.evaluate(() => window.__x), `${url} window.__x`).toBeUndefined();
-      expect.soft(errors, `${url} pageerror`).toEqual([]);
-    }
+    await run();
   } finally {
     try {
       const restore = new DatabaseSync(dbFile, { timeout: 5000 });
@@ -263,6 +233,62 @@ test('legacy geo submit error is literal', async ({ page }) => {
       }
     }
   }
+}
+
+/** 開預設網址的國家分頁；E2E 的 nginx 沒有 geoip2 模組，攔成有才會顯示表單 */
+async function openGeo(page) {
+  await page.route('**/adminPage/geo/hasGeoIp2*', (route) => route.fulfill({ json: { success: true, obj: true } }));
+  await page.goto(DEFAULT + '#geo');
+  await expect(page.locator('#app .geo-form')).toBeVisible();
+}
+
+test('geo countries and dns records are literal', async ({ page }) => {
+  const domain = 'e811-dns.example.com';
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // type=2 的憑證才有「解析記錄」按鈕
+  const added = await (await csrfPost(page, '/adminPage/cert/addOver', { form: { type: '2', domain } })).json();
+  expect(added.success, JSON.stringify(added)).toBe(true);
+  try {
+    await withStoredCountries(page, `${X},x');window.__x=2;('`, async () => {
+      await openGeo(page);
+      const badges = page.locator('#app .geo-selected-box .geo-selected');
+      await expect(badges).toHaveText([`${X} ×`, "x');window.__x=2;(' ×"]);
+      await expectInert(page);
+      await badges.nth(1).click();
+      await expect(badges).toHaveText([`${X} ×`]);
+      await expectInert(page);
+    });
+
+    await page.route('**/adminPage/cert/getTxtValue', (route) => route.fulfill({
+      json: { success: true, obj: [{ domain: X, type: X, value: X }] },
+    }));
+    await tabs(page).nth(5).click();
+    await page.locator('#app .cert-tab tr.ant-table-row').filter({ hasText: domain }).locator('[data-action="cert-records"]').click();
+    await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+    await expect(page.locator('.cert-txt-table tbody td')).toHaveText([X, X, X]);
+    await expectInert(page);
+    expect(errors).toEqual([]);
+  } finally {
+    const removed = await (await csrfPost(page, '/adminPage/cert/del', { form: { id: added.obj.id } })).json();
+    expect(removed.success, JSON.stringify(removed)).toBe(true);
+  }
+});
+
+test('geo submit error is literal', async ({ page }) => {
+  const expected = (await messages(page))['geoStr.invalidCountries'].replace('{0}', () => X);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await withStoredCountries(page, `TW,${X}`, async () => {
+    await openGeo(page);
+    await expect(page.locator('#app .geo-selected-box .geo-selected')).toHaveCount(2);
+    const saved = page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/geo/addOver');
+    await page.locator('#app [data-action="geo-submit"]').click();
+    expect(await (await saved).json()).toMatchObject({ success: false, msg: expected });
+    await expect(page.locator('.ant-message-notice')).toHaveText(expected);
+    await expectInert(page);
+    expect(errors).toEqual([]);
+  });
 });
 
 // ---------- 以預設網址整頁再驗 ----------

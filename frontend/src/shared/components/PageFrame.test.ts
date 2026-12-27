@@ -20,3 +20,19 @@ it('renders the translated heading, toolbar and content, then offers reload on e
   expect(wrapper.emitted('reload')).toHaveLength(1)
   wrapper.unmount()
 })
+
+it('loadMessage replaces the default text', async () => {
+  setMessages({ 'spaStr.loadFailed': 'Load failed', 'spaStr.reload': 'Retry' })
+  const wrapper = mount(PageFrame, {
+    props: { titleKey: 'menuStr.log', loadError: true, loadMessage: 'Upgrade the node' },
+  })
+  const alert = wrapper.get('.ant-alert-error')
+  expect(alert.get('.ant-alert-message').text()).toBe('Upgrade the node')
+  expect(alert.text()).not.toContain('Load failed')
+  expect(alert.get('button').text()).toBe('Retry')
+  await wrapper.setProps({ loadMessage: null })
+  expect(wrapper.get('.ant-alert-message').text()).toBe('Load failed')
+  await wrapper.setProps({ loadMessage: undefined })
+  expect(wrapper.get('.ant-alert-message').text()).toBe('Load failed')
+  wrapper.unmount()
+})

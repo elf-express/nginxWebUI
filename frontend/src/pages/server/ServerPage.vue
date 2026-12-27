@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, type DirectiveBinding } from 'vue'
 import { Alert, Button, Input, Modal, Switch, Tag, message, type TableColumnsType } from 'ant-design-vue'
-import { legacyUrl } from '../../shared/bootstrap'
 import DescrModal from '../../shared/components/DescrModal.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
@@ -10,6 +9,7 @@ import PreviewModal from '../../shared/components/PreviewModal.vue'
 import { confirmAction, confirmBatchDelete, confirmDelete } from '../../shared/confirm'
 import { t } from '../../shared/i18n'
 import { usePagedList } from '../../shared/list/usePagedList'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { notifyError } from '../../shared/notify'
 import { SERVER_BASE, fetchLocalSuperAdmin, fetchPage, isMissingEndpoint, removeServers, setEnable, testPorts } from './api'
 import ServerFormModal from './ServerFormModal.vue'
@@ -27,9 +27,12 @@ const nodeSuperAdmin = ref<boolean>()
 const localSuperAdmin = ref(false)
 const localRoleSettled = ref(false)
 const canWrite = computed(() => nodeSuperAdmin.value === true && localSuperAdmin.value)
+/** 遠端節點版本過舊的提示；null 時照一般讀取失敗顯示 */
+const outdated = ref<string | null>(null)
 let latest = 0
 const list = usePagedList<ServerRow>(async q => {
   const request = ++latest
+  outdated.value = null
   try {
     const data = await fetchPage(q, appliedKeywords)
     // 與 usePagedList 同步，忽略過期回應中的下拉資料。
@@ -41,7 +44,11 @@ const list = usePagedList<ServerRow>(async q => {
     }
     return data
   } catch (error) {
-    if (request === latest && isMissingEndpoint(error)) window.location.replace(legacyUrl(window.location))
+    if (request === latest && isMissingEndpoint(error)) {
+      const text = await nodeOutdatedMessage()
+      // 問主控期間可能已有較新的請求
+      if (request === latest) outdated.value = text
+    }
     throw error
   }
 })
@@ -161,7 +168,7 @@ onMounted(load)
 </script>
 
 <template>
-  <PageFrame title-key="menuStr.server" :load-error="list.loadError.value" @reload="load">
+  <PageFrame title-key="menuStr.server" :load-error="list.loadError.value" :load-message="outdated" @reload="load">
     <template #toolbar>
       <template v-if="canWrite">
         <Button type="primary" data-action="add-server" :disabled="list.loading.value" @click="openForm('add')">{{ t('serverStr.add') }}</Button>

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { ApiError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { fetchAsnProfile, fetchCertPage, fetchPageData, fetchRole } from './api'
 import ProtectionCertPage from './ProtectionCertPage.vue'
 import AsnTab from './tabs/AsnTab.vue'
@@ -12,6 +13,7 @@ import DenyAllowTab from './tabs/DenyAllowTab.vue'
 import type { PageData } from './types'
 
 vi.mock('./api', () => ({ fetchPageData: vi.fn(), fetchRole: vi.fn(), fetchAsnProfile: vi.fn(), fetchCertPage: vi.fn() }))
+vi.mock('../../shared/loadFailure')
 enableAutoUnmount(afterEach)
 
 const mounts = vi.hoisted(() => ({ geoip: 0, geo: 0 }))
@@ -138,13 +140,36 @@ it('hashchange to unknown hash keeps url', async () => {
   expect(location.href.endsWith('#foo')).toBe(true)
 })
 
-it('pageData 404 falls back to legacy', async () => {
-  vi.mocked(fetchPageData).mockRejectedValue(new ApiError('', 404))
+function fakeLocation() {
   const fake = { pathname: '/adminPage/protectionCert', search: '?spa=1', replace }
   vi.stubGlobal('window', Object.create(window, { location: { value: fake } }))
-  await mountPage()
-  expect(replace).toHaveBeenCalledTimes(1)
-  expect(replace.mock.calls[0][0]).toBe('/adminPage/protectionCert?spa=1&legacy=1')
+}
+
+it('pageData 404 on a remote node shows node outdated', async () => {
+  fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  vi.mocked(fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const { page } = await mountPage()
+  expect(page.get('.ant-alert-error').text()).toContain('OUTDATED')
+  expect(page.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(page.text()).not.toContain('spaStr.loadFailed')
+  expect(replace).not.toHaveBeenCalled()
+  expect(fetchPageData).toHaveBeenCalledTimes(1)
+  await page.get('.ant-alert-error button').trigger('click')
+  await flushPromises()
+  expect(fetchPageData).toHaveBeenCalledTimes(2)
+  expect(page.text()).not.toContain('OUTDATED')
+  expect(tabs(page)).toHaveLength(6)
+})
+
+it('pageData 404 on local shows load error', async () => {
+  fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
+  vi.mocked(fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const { page } = await mountPage()
+  expect(page.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(page.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
 })
 
 it('pageData 500 shows load error and reload recovers', async () => {
