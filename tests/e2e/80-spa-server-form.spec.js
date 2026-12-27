@@ -216,6 +216,75 @@ test('submit checks', async ({ page }) => {
   expect(sent).toBe(2);
 });
 
+test('rewrite port that cannot be generated is blocked', async ({ page }) => {
+  let sent = 0;
+  page.on('request', req => { if (req.url().endsWith('/server/addOver')) sent++; });
+  const warnings = page.locator('.ant-message-warning');
+  async function blocked(key) {
+    // 等前一次的提示消失，避免把舊提示當成這一次的
+    await expect(warnings).toHaveCount(0, { timeout: 10_000 });
+    const before = sent;
+    await ok(form(page));
+    await expect(warnings).toHaveCount(1);
+    await expect(warnings).toContainText(msg(key));
+    await expect(form(page)).toBeVisible();
+    expect(sent).toBe(before);
+  }
+  async function addSsl(port) {
+    await add(page, port);
+    await choose(page, 'ssl', 1);
+    await expect(selection(page, 'rewrite')).toContainText(messages['commonStr.yes']);
+    await expect(field(page, 'rewritePort')).toHaveValue('80');
+  }
+
+  // 1. 多個埠、由大到小的範圍
+  await addSsl('443');
+  for (const port of ['80,81', '90-80']) {
+    await field(page, 'rewritePort').fill(port);
+    await blocked('rewriteListenInvalid');
+  }
+  expect(sent).toBe(0);
+
+  // 2. unix 開頭加 IPv6，取消 IPv6 後可存
+  await field(page, 'rewriteIp').fill('unix');
+  await field(page, 'rewritePort').fill('80');
+  await field(page, 'ipv6').check();
+  await blocked('rewriteListenInvalid');
+  await field(page, 'ipv6').uncheck();
+  const unix = await submit(page);
+  expect(unix.server).toMatchObject({ ipv6: 0, rewriteListen: 'unix:80' });
+
+  // 3. 格式的錯誤照舊在前
+  await addSsl('443');
+  await field(page, 'rewritePort').fill('abc');
+  await blocked('listenInvalid');
+
+  // 4. 由小到大的範圍可存，列表多一筆
+  const count = (await data(page)).records.length;
+  await field(page, 'rewritePort').fill('80-90');
+  const range = await submit(page);
+  expect(range.server.rewriteListen).toBe('80-90');
+  expect((await detail(page, range.id)).server.rewriteListen).toBe('80-90');
+  expect((await data(page)).records).toHaveLength(count + 1);
+  await expect(row(page, range.id)).toBeVisible();
+
+  // 5. 關閉轉址後不檢查
+  await addSsl('443');
+  await field(page, 'rewritePort').fill('80,81');
+  await choose(page, 'rewrite', 1);
+  const off = await submit(page);
+  expect(off.server.rewrite).toBe(0);
+  expect(off.server).not.toHaveProperty('rewriteListen');
+
+  // 6. 主要監聽埠的規則不變
+  await addSsl('80,81');
+  const list = await submit(page);
+  expect(list.server).toMatchObject({ listen: '80,81', rewriteListen: '80' });
+
+  expect(sent).toBe(4);
+  expect(new Set([unix, range, off, list].map(saved => saved.id)).size).toBe(4);
+});
+
 test('tcp submit ignores hidden rewrite port', async ({ page }) => {
   const proxyUpstreamId = await pool(page);
   await add(page, '8844');
