@@ -544,9 +544,8 @@ test('whole stream preview', async ({ page }) => {
   await button(toolbar(page), 'commonStr.preview').click();
   const modal = dialog(page, 'commonStr.preview');
   await expect(modal).toBeVisible();
-  const text = modal.locator('textarea');
-  await expect(text).toHaveValue(expected);
-  expect(await text.getAttribute('readonly')).not.toBeNull();
+  await expect.poll(() => modal.locator('.code-text').textContent()).toBe(expected);
+  await expect(modal.locator('input, textarea, [contenteditable]')).toHaveCount(0);
   await button(footer(modal), 'commonStr.close').click();
   await expect(modal).toBeHidden();
 });

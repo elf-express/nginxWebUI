@@ -200,26 +200,35 @@ function syncScroll(event: Event): void {
     @cancel="emit('close')"
   >
     <div class="block-editor">
-      <label for="blockContext" class="block-label">{{ t('blockEditorStr.context') }}</label>
-      <Select
-        id="blockContext"
-        v-model:value="context"
-        :options="contextOptions"
-        :disabled="kind !== 'upstream'"
-        class="block-context"
-      />
-      <label for="blockHeader" class="block-label">{{ t('blockEditorStr.header') }}</label>
-      <div class="block-header-row">
-        <span v-if="kind === 'upstream'" id="blockPrefix">upstream</span>
-        <Input id="blockHeader" v-model:value="header" />
+      <div class="block-row">
+        <div class="block-field">
+          <label for="blockContext" class="block-label">{{ t('blockEditorStr.context') }}</label>
+          <Select
+            id="blockContext"
+            v-model:value="context"
+            :options="contextOptions"
+            :disabled="kind !== 'upstream'"
+            class="block-context"
+          />
+        </div>
+        <div class="block-field">
+          <label for="blockHeader" class="block-label">{{ t('blockEditorStr.header') }}</label>
+          <div class="block-header-row">
+            <span v-if="kind === 'upstream'" id="blockPrefix">upstream</span>
+            <Input id="blockHeader" v-model:value="header" />
+          </div>
+        </div>
       </div>
-      <div class="block-brace">{</div>
       <label for="blockBody" class="block-label">{{ t('blockEditorStr.body') }}</label>
-      <div class="block-body-wrap">
-        <pre id="blockLines" ref="gutter" aria-hidden="true">{{ lines }}</pre>
-        <Textarea id="blockBody" v-model:value="body" spellcheck="false" wrap="off" class="block-body" @scroll="syncScroll" />
+      <!-- 大括號只顯示、不送出，由後端組回完整區塊 -->
+      <div class="block-frame">
+        <div class="block-brace">{</div>
+        <div class="block-body-wrap">
+          <pre id="blockLines" ref="gutter" aria-hidden="true">{{ lines }}</pre>
+          <Textarea id="blockBody" v-model:value="body" spellcheck="false" wrap="off" class="block-body" @scroll="syncScroll" />
+        </div>
+        <div class="block-brace">}</div>
       </div>
-      <div class="block-brace">}</div>
       <p id="blockHelp">{{ t('blockEditorStr.pasteHelp') }}</p>
       <p v-if="kind === 'http'" id="blockHttpMapHelp">{{ t('httpMapStr.help') }}</p>
       <p v-if="kind === 'stream'" id="blockStreamHelp">{{ t('blockEditorStr.streamHelp') }}</p>
@@ -238,12 +247,17 @@ function syncScroll(event: Event): void {
 </template>
 
 <style scoped>
-.block-editor { max-height: calc(100vh - 240px); overflow: auto; }
+/* 左右留 2px，focus 外圈才不會被捲動區裁掉 */
+.block-editor { max-height: calc(100vh - 240px); overflow: auto; padding: 0 2px; }
+.block-row { display: grid; grid-template-columns: 170px 1fr; gap: 12px; }
+.block-field { min-width: 0; }
 .block-label { display: block; margin: 10px 0 5px; }
 .block-context { width: 100%; }
 .block-header-row { display: flex; align-items: center; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.block-brace { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.block-body-wrap { display: flex; border: 1px solid #d9d9d9; margin-top: 5px; }
+.block-frame { margin-bottom: 8px; border: 1px solid #d9d9d9; border-radius: 6px; background: #fafafa; overflow: hidden; }
+.block-frame:focus-within { border-color: #1e9fff; box-shadow: 0 0 0 2px rgba(30, 159, 255, 0.16); }
+.block-brace { padding: 4px 12px; color: #666; user-select: none; font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.block-body-wrap { display: flex; }
 #blockLines {
   margin: 0; padding: 8px; background: #f2f2f2; color: #666; overflow: hidden; text-align: right;
   font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; height: 32vh; box-sizing: border-box; min-width: 40px;
@@ -251,7 +265,13 @@ function syncScroll(event: Event): void {
 .block-body {
   flex: 1; min-width: 0; height: 32vh; resize: vertical; border: 0; padding: 8px; box-sizing: border-box;
   font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 4; white-space: pre; overflow: auto;
+  border-radius: 0;
 }
+/* focus 樣式畫在外框上，內層不再畫一圈 */
+.block-body:focus { box-shadow: none; }
 .block-error { color: #b42318; white-space: pre-wrap; }
 .block-output { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: #f2f2f2; }
+@media (max-width: 560px) {
+  .block-row { grid-template-columns: 1fr; gap: 0; }
+}
 </style>

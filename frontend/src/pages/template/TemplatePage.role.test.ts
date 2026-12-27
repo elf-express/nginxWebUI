@@ -79,7 +79,9 @@ function mountPage() {
 type Page = ReturnType<typeof mountPage>
 const toolbar = (page: Page) => page.findAll('.spa-toolbar button').map(b => b.text())
 const rowsOf = (page: Page) => page.findAll('tr.ant-table-row')
-const rowButtons = (page: Page) => rowsOf(page).map(tr => tr.findAll('button').map(b => b.text()))
+/** 圖示按鈕沒有文字，名稱在 aria-label */
+const nameOf = (b: ReturnType<Page['get']>) => b.attributes('aria-label') ?? b.text()
+const rowButtons = (page: Page) => rowsOf(page).map(tr => tr.findAll('button').map(nameOf))
 const notices = (page: Page) => page.findAll('.config-pages-readonly')
 const openGroups = (page: Page) => page.findAll('.ant-collapse-item-active').length
 const action = (page: Page, id: string, name: string) => page.get<HTMLButtonElement>(`tr[data-row-key=${id}] [data-action=${name}]`)
@@ -172,6 +174,8 @@ async function expectReadsWork(page: Page) {
 async function expectReadOnly(page: Page, n: number) {
   expectNoWriteControl(page)
   expect(rowButtons(page)).toEqual([[VIEW], [VIEW], [VIEW]])
+  // 每列一顆眼睛圖示，沒有文字
+  expect(page.findAll('[data-action=tpl-view]').map(b => [b.text(), b.find('.anticon-eye').exists()])).toEqual(Array(3).fill(['', true]))
   expect(page.findAll('.group-title').map(title => title.text())).toEqual(['Proxy', 'Custom'])
   expect(page.findAll('table')[0].findAll('thead th').map(th => th.text())).toEqual(['Name', 'Parameter count', 'Auto-apply to', 'Operation'])
   const cells = rowsOf(page).map(tr => tr.findAll('td').slice(0, 3).map(td => td.text()))
@@ -334,7 +338,7 @@ it.each([[false, 1], [true, 0]])('reload after data failure keeps one role reque
 it('write controls carry data-action', async () => {
   const page = await mountPending()
   await settle(role, { superAdmin: true })
-  const actions = (selector: string) => page.findAll(`${selector} [data-action]`).map(b => [b.attributes('data-action'), b.text()])
+  const actions = (selector: string) => page.findAll(`${selector} [data-action]`).map(b => [b.attributes('data-action'), nameOf(b)])
   expect(actions('.spa-toolbar')).toEqual([['add', 'Add parameter template'], ['del-many', 'Delete batches']])
   expect(actions('tr[data-row-key=a]')).toEqual([['edit', 'Edit'], ['del', 'Delete']])
 })
