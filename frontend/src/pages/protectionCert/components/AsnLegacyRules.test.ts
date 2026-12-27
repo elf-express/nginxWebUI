@@ -63,14 +63,27 @@ const confirmOk = async (index = -1) => {
 }
 const inputs = (w: W) => w.findAll<HTMLInputElement>('.dlg input')
 
-it('hidden when list empty', async () => {
-  vi.mocked(fetchAsnRules).mockResolvedValueOnce([])
-  expect((await legacy()).find('details').exists()).toBe(false)
-  // 回應沒有 obj 時也當成空的
-  vi.mocked(fetchAsnRules).mockResolvedValueOnce(undefined as never)
-  const w = await legacy()
-  expect(w.find('details').exists()).toBe(false)
-  expect(w.find('.ant-alert').exists()).toBe(false)
+// 回應沒有 obj 時也當成空的
+const EMPTY_LISTS = [[], undefined as never]
+
+it('empty list shows add to a super admin', async () => {
+  for (const list of EMPTY_LISTS) {
+    vi.mocked(fetchAsnRules).mockResolvedValueOnce(list)
+    const w = await legacy()
+    expect(w.find('details').exists()).toBe(true)
+    expect(buttons(w, 'asn-rule-add').map((b) => b.textContent)).toEqual(['commonStr.add'])
+    expect(w.findAll('tbody tr.ant-table-row')).toHaveLength(0)
+    expect(w.find('.ant-alert').exists()).toBe(false)
+  }
+})
+
+it('empty list hides the section from a limited account', async () => {
+  for (const list of EMPTY_LISTS) {
+    vi.mocked(fetchAsnRules).mockResolvedValueOnce(list)
+    const w = await legacy(false)
+    expect(w.find('details').exists()).toBe(false)
+    expect(w.find('.ant-alert').exists()).toBe(false)
+  }
 })
 
 it('details with toolbar and columns', async () => {
@@ -446,6 +459,8 @@ it('rules failure shows errorInfo and reload', async () => {
   vi.mocked(fetchAsnRules).mockRejectedValueOnce(new ApiError('', 500))
   const w = await legacy()
   expect(w.get('.ant-alert-error').text()).toContain('commonStr.errorInfo')
+  // 讀取失敗不是「沒有規則」：不顯示 0 列的規則區
+  expect(w.find('details').exists()).toBe(false)
   await click(w, 'asn-rules-reload')
   expect(w.find('.ant-alert-error').exists()).toBe(false)
   expect(w.find('details').exists()).toBe(true)

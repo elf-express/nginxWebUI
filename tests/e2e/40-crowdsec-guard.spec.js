@@ -499,7 +499,7 @@ test.describe('CrowdSec 防護頁', () => {
     expect(text).not.toMatch(/Phase 1|post-merge/i);
   });
 
-  test('ASN 分頁的舊版規則區：沒有舊資料時隱藏，有資料時才顯示', async ({ page }) => {
+  test('ASN 分頁的舊版規則區：沒有舊資料時超管仍看到', async ({ page }) => {
     const legacy = await api(page, '/adminPage/asn/list');
     if (legacy.length) {
       await api(page, '/adminPage/asn/del', { id: legacy.map((r) => r.id).join(',') });
@@ -513,7 +513,7 @@ test.describe('CrowdSec 防護頁', () => {
       await expect(page.locator('#app').getByText(messages['asnStr.phase1Banner'], { exact: true })).toBeVisible();
       expect((await (await listed).json()).obj).toEqual([]);
       await page.evaluate(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(r)); });
-      await expect(section).toHaveCount(0);
+      await expect(section).toBeVisible();
 
       await api(page, '/adminPage/asn/addOver', { asn: '64501', orgName: 'e385-legacy' });
       await page.reload();

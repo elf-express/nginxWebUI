@@ -118,12 +118,19 @@ test('review: expired ticket retry returns to original query for a fresh challen
   const expiredServer = await startServer();
   try {
     await widget(page);
+    // 固定延遲挑戰站台的 /client.js，讓「錯誤頁的按鈕出現、點擊事件還沒掛上」的時間差每次都發生
+    await page.route(new URL('/client.js', expiredServer.url).href, async route => {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await route.continue();
+    });
     const completed = page.waitForResponse(r => new URL(r.url()).pathname === '/verify');
     await page.goto(expiredServer.url + '/?style=checkbox&t=' + expiredServer.ticket({ path: '/cart?q=one%20two%26three' }));
     expiredServer.advance(301);
     // 點擊會送出表單並換頁到 /verify；check() 會在換頁後重驗勾選狀態而逾時，所以用 click()
     await page.getByRole('checkbox').click();
     expect((await completed).status()).toBe(429);
+    // 按鈕在 HTML 裡就可按，事件要等 defer 的 client.js 執行後才掛上；網址一起等，避免量到前一頁的 load
+    await page.waitForURL(url => url.pathname === '/verify', { waitUntil: 'load' });
     expect(expiredServer.calls()).toBe(0);
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('heading', { name: 'Returned' })).toBeVisible();

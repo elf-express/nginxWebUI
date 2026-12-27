@@ -149,7 +149,12 @@ test('build workflow runs only on dev, hotfix and pull requests', () => {
 test('build workflow has only the three test groups and ci', () => {
   const all = jobs(build);
   assert.deepEqual(Object.keys(all), [...GROUPS, 'ci']);
-  assert.deepEqual(all.e2e.strategy.matrix.suite, ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8', 'pg']);
+  assert.deepEqual(all.e2e.strategy.matrix.suite, [
+    '1/12', '2/12', '3/12', '4/12', '5/12', '6/12', '7/12', '8/12', '9/12', '10/12', '11/12', '12/12', 'pg'
+  ]);
+  const sqlite = byName(all.e2e, 'Playwright E2E (SQLite shard ${{ matrix.suite }})');
+  assert.equal(sqlite.env.E2E_SHARD, '${{ matrix.suite }}');
+  assert.equal(sqlite.run, 'npm run test:fast');
   for (const group of GROUPS) assert.deepEqual(needs(all[group]), [], group);
   assert.deepEqual(needs(all.ci), GROUPS);
   assert.equal(all.ci.if, 'always()');

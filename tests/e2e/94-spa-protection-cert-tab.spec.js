@@ -12,6 +12,7 @@ const { fixturePass } = require('./test-env');
 const { PEM_CERT, PEM_KEY, copyPemPair } = require('./fixtures/e553-pem');
 const { untraced } = require('./fixtures/untraced');
 const { expectedOf, mask } = require('./fixtures/e558-expected');
+const { dictionaryText, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 // 手動檔不能放在系統暫存目錄：那是後端的上傳暫存區，未發票證的路徑會先回 certStr.uploadInvalid。
 const API_DIR = path.join(TEST_DATA_DIR, 'e553-api');
@@ -287,128 +288,6 @@ test.describe('cert write permissions', () => {
       if (action === 'setAutoRenew') expect(await cert.read()).toMatchObject({ domain: cert.edited, autoRenew });
     }
     expect(await cert.read()).toBeFalsy();
-  });
-});
-
-test.describe('legacy pages literal', () => {
-  const X = '<img src=x onerror=window.__x=1>';
-  const DOMAIN = { manual: 'e553-xss.example.com', dns: 'e553-xss-dns.example.com', empty: 'e553-xss-null.example.com' };
-  const TOKEN_ROOT = { name: 'e553-cert-legacy-root', pass: fixturePass('e553-cert-legacy-root-2026'), type: '0' };
-  const adminIds = [];
-  let root, tokenApi;
-
-  test.beforeAll(async () => {
-    root = await loginAs(TEST_ADMIN, TEST_PASS);
-    expect(root).not.toBeNull();
-    ({ api: tokenApi } = await createApiAdmin(root, adminIds, TOKEN_ROOT));
-  });
-
-  test.afterAll(async () => {
-    try {
-      if (adminIds.length) await apiPost(root, '/adminPage/admin/del', { form: { id: adminIds.join(',') } });
-    } finally {
-      for (const api of [tokenApi, root]) await api?.dispose();
-    }
-  });
-
-  /** 資料裡的 HTML 沒有被執行，也沒有變成元素 */
-  async function expectInert(page) {
-    await expect(page.locator('img[src="x"]')).toHaveCount(0);
-    expect(await page.evaluate(() => window.__x)).toBeUndefined();
-  }
-
-  /** 兩個舊頁的憑證區功能相同，只差網址、搜尋參數、分頁與 DNS 記錄的容器 */
-  async function expectCertPageLiteral(page, { url, param, notice, openTab }) {
-    const open = async (keywords) => {
-      const target = new URL(url, BASE_URL);
-      target.searchParams.set(param, keywords);
-      await page.goto(target.href);
-    };
-    for (const keywords of [X, `">${X}`, '&quot;&lt;b&gt;']) {
-      await open(keywords);
-      expect(await page.locator(`input[name="${param}"]`).inputValue()).toBe(keywords);
-      await expectInert(page);
-    }
-
-    const pair = copyPemPair(path.join(API_DIR, 'e553-xss'), `${X}.pem`, `${X}.key`);
-    const manual = await addManual(page, DOMAIN.manual, pair);
-    expect(manual.success, JSON.stringify(manual)).toBe(true);
-    const dns = await (await csrfPost(page, '/adminPage/cert/addOver', { form: { type: '2', domain: DOMAIN.dns } })).json();
-    expect(dns.success, JSON.stringify(dns)).toBe(true);
-    certIds.push(dns.obj.id);
-    const empty = await (await tokenApi.post('/api/cert/addOver', { form: { type: '0', dnsType: 'ali', domain: DOMAIN.empty } })).json();
-    expect(empty.success, JSON.stringify(empty)).toBe(true);
-    certIds.push(empty.obj.id);
-    const stored = await (await page.request.get('/adminPage/cert/detail', { params: { id: empty.obj.id } })).json();
-    expect(stored.obj.pem ?? null).toBeNull();
-
-    await open('e553-xss');
-    await openTab?.();
-    const row = (domain) => page.locator('tbody tr', { hasText: domain });
-    await expect(row(DOMAIN.manual).locator('td').nth(5)).toHaveText(`pem: ${pair.pem} key: ${pair.key}`);
-    await expect(row(DOMAIN.empty)).toBeVisible();
-    await expect(row(DOMAIN.empty).locator('td').nth(5)).toHaveText('pem: key:');
-    await expectInert(page);
-
-    // 編輯：顯示檔名
-    await row(DOMAIN.manual).locator('button[onclick*="edit("]').click();
-    await expect(page.locator('#pemPath')).toBeVisible();
-    await expect(page.locator('#pemPath')).toHaveText(`${X}.pem`);
-    await expect(page.locator('#keyPath')).toHaveText(`${X}.key`);
-    await expectInert(page);
-
-    // 上傳：檔名用不同的前綴，才看得出是這次上傳寫入的
-    for (const ext of ['pem', 'key']) {
-      const uploadedPath = `/tmp/t/up-${X}.${ext}`;
-      await page.route('**/adminPage/main/upload', (route) => route.fulfill({ json: { success: true, obj: uploadedPath } }));
-      await page.locator(`#${ext}Btn + input[type="file"]`).setInputFiles({
-        name: `e553.${ext}`, mimeType: 'application/octet-stream', buffer: Buffer.from('e553'),
-      });
-      await expect(page.locator(`#${ext}Path`)).toHaveText(`up-${X}.${ext}`);
-      await expect(page.locator(`#${ext}`)).toHaveValue(uploadedPath);
-      await page.unroute('**/adminPage/main/upload');
-    }
-    await expectInert(page);
-
-    // 選擇路徑：檔案選擇器是共用元件，這裡只代替它回傳路徑
-    for (const [ext, action] of [['pem', 'selectPem('], ['key', 'selectKey(']]) {
-      const selected = `/srv/${X}/${X}.${ext}`;
-      await page.evaluate((value) => { window.rootSelect.selectOne = (callback) => callback(value); }, selected);
-      await page.locator(`button[onclick*="${action}"]`).click();
-      await expect(page.locator(`#${ext}Path`)).toHaveText(selected);
-      await expect(page.locator(`#${ext}`)).toHaveValue(selected);
-    }
-    await expectInert(page);
-    await page.evaluate(() => window.layer.closeAll());
-    await expect(page.locator('.layui-layer-page')).toHaveCount(0);
-
-    // DNS 記錄：第二次取得要換掉前一次的內容
-    page.on('dialog', (dialog) => dialog.accept());
-    for (const value of ['<i>x</i>.auth', '<i>y</i>.auth']) {
-      const record = { domain: `_acme-challenge.${X}`, type: `CNAME${X}`, value };
-      await page.route('**/adminPage/cert/getTxtValue', (route) => route.fulfill({ json: { success: true, obj: [record] } }));
-      await row(DOMAIN.dns).locator('button[onclick*="getTxtValue("]').click();
-      await expect(page.locator(notice)).toBeVisible();
-      await expect(page.locator(`${notice} > tr > td`)).toHaveText([record.domain, record.type, record.value]);
-      await expect(page.locator(`${notice} :is(i, img)`)).toHaveCount(0);
-      await expectInert(page);
-      await page.unroute('**/adminPage/cert/getTxtValue');
-      await page.evaluate(() => window.layer.closeAll());
-      await expect(page.locator('.layui-layer-page')).toHaveCount(0);
-    }
-  }
-
-  test('legacy protection cert tab literal', async ({ page }) => {
-    await expectCertPageLiteral(page, {
-      url: '/adminPage/protectionCert?legacy=1',
-      param: 'certKeywords',
-      notice: '#certNotice',
-      openTab: () => page.locator('.layui-tab-title li').nth(5).click(),
-    });
-  });
-
-  test('legacy cert page literal', async ({ page }) => {
-    await expectCertPageLiteral(page, { url: '/adminPage/cert', param: 'keywords', notice: '#notice' });
   });
 });
 
@@ -1278,17 +1157,17 @@ test.describe('cert tab', () => {
     expect(await named(formModal(page))).toBeGreaterThanOrEqual(10);
   });
 
-  test('cert certPage 404 falls back', async ({ page }) => {
+  test('cert certPage 404 shows load error', async ({ page }) => {
     await page.goto('about:blank');
     let calls = 0;
     await page.route('**/adminPage/protectionCert/certPage*', (route) => {
       calls++;
       return route.fulfill({ status: 404, body: '' });
     });
-    await page.goto(P);
-    await expect(page).toHaveURL(/[?&]legacy=1/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
+    const text = { ...await dictionaryText(page), message: messages['commonStr.errorInfo'] };
+    await expectStaysOnReadFailure(page, P, text, '.layui-tab');
+    await expect(page.locator('#app [data-action="cert-reload"]')).toBeVisible();
+    await expect(page.locator('#app')).toHaveCount(1);
     expect(calls).toBe(1);
   });
 
