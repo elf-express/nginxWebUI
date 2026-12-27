@@ -3,7 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL } = require('./helpers');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 const p = '/adminPage/conf';
 const action = (page, name) => page.locator('[data-action="' + name + '"]');
@@ -485,16 +485,11 @@ for (const [name, route, status, textOf] of [
   });
 }
 
-for (const [name, route, status] of [
-  ['pageData 404 falls back to legacy', '**/adminPage/conf/pageData', 404],
-]) {
-  test(name, async ({ page }) => {
-    await page.route(route, req => req.fulfill({ status }));
-    await page.goto(p, { waitUntil: 'commit' });
-    await expect(page).toHaveURL(/legacy=1/);
-    await expect(page.locator('#cmdForm')).toHaveCount(1);
-  });
-}
+test('pageData 404 shows load error', async ({ page }) => {
+  const text = await dictionaryText(page);
+  await page.route('**/adminPage/conf/pageData', req => req.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, p, text, '#cmdForm');
+});
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
   const route = '**/adminPage/conf/pageData';

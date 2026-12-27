@@ -2,9 +2,10 @@
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { Alert, Button } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
-import { legacyUrl } from '../../shared/bootstrap'
 import { SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
+import { isMissingEndpoint } from '../../shared/missingEndpoint'
 import { fetchShellBootstrap, type ShellBootstrap } from '../../shared/shellBootstrap'
 import { fetchMonitorPageData } from './api'
 import InitGuideModal from './InitGuideModal.vue'
@@ -16,6 +17,9 @@ import type { MonitorPageData } from './types'
 const DashboardPage = defineAsyncComponent(() => import('../dashboard/DashboardPage.vue'))
 
 const data = ref<MonitorPageData | null>(null)
+const loadError = ref(false)
+/** 遠端節點版本過舊的提示；null 時照一般讀取失敗顯示 */
+const outdated = ref<string | null>(null)
 /** 超管才能設定 nginx 路徑、操作 QPS；讀不到外框資料時當成受限帳號 */
 const canManage = ref(false)
 const node = ref<ShellBootstrap['node'] | null>(null)
@@ -34,27 +38,33 @@ async function loadShell(): Promise<void> {
   }
 }
 
-/** 初始讀取任何失敗（404、500、網路）都回舊頁一次；登入失效由 http.ts 導向登入頁 */
+/** 讀取失敗（404、500、網路）留在原頁顯示錯誤，404 另外問是不是節點版本過舊；登入失效由 http.ts 導向登入頁 */
 async function loadPage(): Promise<MonitorPageData | null> {
   try {
     return await fetchMonitorPageData()
   } catch (error) {
-    if (!(error instanceof SessionExpiredError)) window.location.replace(legacyUrl(window.location))
+    if (error instanceof SessionExpiredError) return null
+    if (isMissingEndpoint(error)) outdated.value = await nodeOutdatedMessage()
+    loadError.value = true
     return null
   }
 }
 
-onMounted(async () => {
+async function load(): Promise<void> {
+  loadError.value = false
+  outdated.value = null
   const [page] = await Promise.all([loadPage(), loadShell()])
   if (!page) return
   data.value = page
   // 每次開頁照舊再自動開
   guideOpen.value = canManage.value && !page.isInit
-})
+}
+
+onMounted(load)
 </script>
 
 <template>
-  <PageFrame title-key="menuStr.monitor">
+  <PageFrame title-key="menuStr.monitor" :load-error="loadError" :load-message="outdated" @reload="load">
     <template v-if="data">
       <Alert v-if="!data.isInit" class="monitor-notice" data-testid="init-notice" type="warning" show-icon>
         <template #message>{{ noticeText }}</template>

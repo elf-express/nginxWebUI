@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 const { expectedOf } = require('./fixtures/e558-expected');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 const p = '/adminPage/http';
 const badMap = { header: 'map $http_x $e551_e', rawContent: 'default 0;\nx {' };
@@ -112,21 +112,11 @@ for (const [name, url, status, textOf] of [
   });
 }
 
-for (const [name, url, status] of [
-  ['pageData 404 falls back to legacy', '**/adminPage/http/pageData*', 404],
-]) {
-  test(name, async ({ page }) => {
-    const navigations = [];
-    page.on('framenavigated', frame => {
-      if (frame === page.mainFrame()) navigations.push(frame.url());
-    });
-    await page.route(url, route => route.fulfill({ status }));
-    await page.goto(p, { waitUntil: 'commit' });
-    await expect(page).toHaveURL(/legacy=1/);
-    await expect(page.locator('.layui-collapse')).toBeVisible();
-    expect(navigations).toHaveLength(2); // 初次進入及一次回落
-  });
-}
+test('pageData 404 shows load error', async ({ page }) => {
+  const text = await dictionaryText(page);
+  await page.route('**/adminPage/http/pageData*', route => route.fulfill({ status: 404 }));
+  await expectStaysOnReadFailure(page, p, text, '.layui-collapse');
+});
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
   const url = '**/adminPage/http/pageData*';

@@ -1,10 +1,10 @@
 /**
  * E-626：以預設網址 /adminPage/monitor 整頁再驗監控首頁（Vue 遷移 7/8 收尾）。
  *
- * 保護的行為：預設網址是 Vue 版、?legacy=1 是舊頁且網速圖照舊會畫、載入失敗只回落一次並保留原 query、
+ * 保護的行為：預設網址是 Vue 版、?legacy=1 是舊頁且網速圖照舊會畫、載入失敗留在原頁並保留原 query、
  * 與舊頁送出相同的 addNginxGiudeOver 參數、資料與後端訊息照字面顯示、受限帳號只能看、
  * 互動元件都有可存取名稱、從別頁點選單回到 Vue 版。
- * 為什麼單元測試抓不到：這些行為跨過 Freemarker 殼、Vite 入口、外框選單、回落的 location.replace、
+ * 為什麼單元測試抓不到：這些行為跨過 Freemarker 殼、Vite 入口、外框選單、整頁導覽、
  * 真實的 session 角色與瀏覽器的無障礙樹，只有整頁在真瀏覽器裡才看得到。
  *
  * 資料前綴 e626-；受限帳號 afterAll 刪除；改過的 nginx 路徑在 finally 還原；外部條件一律以 page.route 造，
@@ -13,7 +13,7 @@
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { fixturePass } = require('./test-env');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -183,28 +183,12 @@ test.describe('e626 monitor at the default url', () => {
     });
   }
 
-  test('default url falls back once', async ({ browser }) => {
-    for (const [name, pattern, status] of [
-      ['pageData', PAGE_DATA, 404],
-    ]) {
-      await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-        const navigations = [];
-        page.on('framenavigated', (frame) => {
-          if (frame === page.mainFrame()) navigations.push(frame.url());
-        });
-        await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
-        await page.goto(VUE_URL + '?e626=1', { waitUntil: 'commit' });
-        await expect(page, name).toHaveURL(/legacy=1/);
-        await expect(page.locator('#netDiv'), name).toBeAttached();
-        await page.waitForLoadState('load');
-        const url = new URL(page.url());
-        expect(url.pathname, name).toBe(VUE_URL);
-        expect(url.searchParams.get('e626'), name).toBe('1');
-        expect(url.searchParams.get('legacy'), name).toBe('1');
-        expect(navigations, name).toHaveLength(2); // 初次進入及一次回落
-        await expect(page.locator('#app'), name).toHaveCount(0);
-      });
-    }
+  test('default url pageData 404 shows load error', async ({ browser }) => {
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      const text = await dictionaryText(page);
+      await page.route(PAGE_DATA, (route) => route.fulfill({ status: 404, body: '' }));
+      await expectStaysOnReadFailure(page, VUE_URL + '?e626=1', text, '#netDiv');
+    });
   });
 
   test('same request params at default url', async ({ browser }) => {

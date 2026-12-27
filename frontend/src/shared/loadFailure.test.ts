@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { showLoadFailure } from './loadFailure'
+import { setMessages } from './i18n'
+import { nodeOutdatedMessage, showLoadFailure } from './loadFailure'
+
+const KEY = 'shellStr.nodeOutdated'
+const boot = (kind: 'local' | 'remote', messages: Record<string, string>): Response =>
+  new Response(JSON.stringify({ success: true, obj: { brand: { hasLogo: false }, node: { kind, label: 'n' }, messages } }))
 
 let target: HTMLElement
 
@@ -10,6 +15,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  setMessages({})
 })
 
 it('showLoadFailure renders built-in English', () => {
@@ -42,4 +48,29 @@ it('reload button reloads the page', () => {
   target.querySelector<HTMLButtonElement>('[data-load-failed] button')!.click()
 
   expect(reload).toHaveBeenCalledTimes(1)
+})
+
+it('nodeOutdatedMessage returns the master text on a remote node', async () => {
+  // 頁面字典來自節點，同一個鍵的文字不同時要用主控的
+  setMessages({ [KEY]: 'node text' })
+  const fetcher = vi.fn().mockResolvedValue(boot('remote', { [KEY]: 'master text' }))
+  vi.stubGlobal('fetch', fetcher)
+
+  const message = await nodeOutdatedMessage()
+
+  expect(message).toBe('master text')
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/adminPage/shell/bootstrap'])
+})
+
+it('nodeOutdatedMessage is null on local, failed bootstrap or missing key', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(boot('local', { [KEY]: 'master text' }))
+    .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+    .mockResolvedValueOnce(boot('remote', {})))
+
+  const local = await nodeOutdatedMessage()
+  const failed = await nodeOutdatedMessage()
+  const missing = await nodeOutdatedMessage()
+
+  expect({ local, failed, missing }).toEqual({ local: null, failed: null, missing: null })
 })

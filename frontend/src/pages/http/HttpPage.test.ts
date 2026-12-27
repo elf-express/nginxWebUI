@@ -4,17 +4,20 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { fetchCanWrite } from '../../shared/role'
 import * as api from './api'
 import type { HttpPageData } from './types'
 import HttpPage from './HttpPage.vue'
 import MapSection from './MapSection.vue'
+import ParamFormModal from './ParamFormModal.vue'
 import ParamPanelModal from './ParamPanelModal.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import { Collapse } from 'ant-design-vue'
 
 vi.mock('./api')
+vi.mock('../../shared/loadFailure')
 vi.mock('../../shared/role')
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -139,15 +142,72 @@ it('preview opens type http', async () => {
   expect(w.getComponent(PreviewModal).props()).toMatchObject({ type: 'http', open: true })
   expect(w.getComponent(PreviewModal).props('subtitle')).toBeUndefined()
 })
-it('pageData 404 falls back to legacy', async () => {
+function fakeLocation() {
   const replace = vi.fn()
   vi.stubGlobal(
     'window',
     Object.create(window, { location: { value: { pathname: '/adminPage/http', search: '', replace } } }),
   )
+  return replace
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+it('pageData 404 on a remote node shows node outdated', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
   vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
-  await show()
-  expect(replace).toHaveBeenCalledWith('/adminPage/http?legacy=1')
+  const w = await show()
+  expect(w.get('.ant-alert-error').text()).toContain('OUTDATED')
+  expect(w.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(w.text()).not.toContain('spaStr.loadFailed')
+  expect(replace).not.toHaveBeenCalled()
+  expect(api.fetchPageData).toHaveBeenCalledTimes(1)
+  await w.get('.ant-alert-error button').trigger('click')
+  await flushPromises()
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+  expect(w.text()).not.toContain('OUTDATED')
+  expect(w.find('.group-count').exists()).toBe(true)
+})
+it('pageData 404 on local shows load error', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await show()
+  expect(w.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(w.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
+})
+it('404 overtaken while asking the node shows no notice', async () => {
+  const asked = deferred<string | null>()
+  vi.mocked(nodeOutdatedMessage).mockReturnValueOnce(asked.promise)
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await show()
+  w.getComponent(ParamFormModal).vm.$emit('saved')
+  await flushPromises()
+  asked.resolve('OUTDATED')
+  await flushPromises()
+  expect(nodeOutdatedMessage).toHaveBeenCalledTimes(1)
+  expect(w.find('.ant-alert-error').exists()).toBe(false)
+  expect(w.find('.group-count').exists()).toBe(true)
+})
+it('plain failure after node outdated shows load error', async () => {
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  vi.mocked(api.fetchPageData)
+    .mockRejectedValueOnce(new ApiError('', 404))
+    .mockRejectedValueOnce(new ApiError('', 500))
+  const w = await show()
+  expect(w.get('.ant-alert-error').text()).toContain('OUTDATED')
+  await w.get('.ant-alert-error button').trigger('click')
+  await flushPromises()
+  expect(w.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(w.text()).not.toContain('OUTDATED')
 })
 it('pageData 500 shows load error and reload recovers', async () => {
   vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 500))

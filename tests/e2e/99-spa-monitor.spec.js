@@ -7,7 +7,7 @@ const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
-const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -246,30 +246,13 @@ test.describe('e624 vue monitor entry', () => {
     });
   }
 
-  for (const [title, cases] of [
-    ['fallback once on bundle, pageData 404 or i18n 500', [
-      ['pageData', PAGE_DATA, 404],
-    ]],
-    ['pageData 500 falls back once', [['pageData', PAGE_DATA, 500]]],
-  ]) {
-    test(title, async ({ browser }) => {
-      for (const [name, pattern, status] of cases) {
-        await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-          const navigations = [];
-          page.on('framenavigated', (frame) => {
-            if (frame === page.mainFrame()) navigations.push(frame.url());
-          });
-          await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
-          await page.goto('/adminPage/monitor?x=1', { waitUntil: 'commit' });
-          await expect(page, name).toHaveURL(/legacy=1/);
-          await expect(page.locator('#netDiv'), name).toBeAttached();
-          await page.waitForLoadState('load');
-          const url = new URL(page.url());
-          expect(url.searchParams.get('x'), name).toBe('1');
-          expect(url.searchParams.get('legacy'), name).toBe('1');
-          expect(navigations, name).toHaveLength(2); // 初次進入及一次回落
-        });
-      }
+  for (const status of [404, 500]) {
+    test(`pageData ${status} shows load error`, async ({ browser }) => {
+      await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+        const text = await dictionaryText(page);
+        await page.route(PAGE_DATA, (route) => route.fulfill({ status, body: '' }));
+        await expectStaysOnReadFailure(page, '/adminPage/monitor?x=1', text, '#netDiv');
+      });
     });
   }
 });

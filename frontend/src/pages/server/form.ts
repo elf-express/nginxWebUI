@@ -1,5 +1,5 @@
 import { fromParamJson, toParamJson } from '../../shared/params'
-import { isValidListen } from './listen'
+import { isGeneratableRewriteListen, isValidListen } from './listen'
 import type { ServerDetail, ServerOptions } from './types'
 
 export interface ServerForm {
@@ -107,8 +107,10 @@ export function validateServerForm(form: ServerForm): string | null {
   if (form.proxyType !== 0 && !form.proxyUpstreamId) return 'serverStr.noTcpUpstream'
   if (!isValidListen(joinListen(form.ip, form.port))) return 'serverStr.listenInvalid'
   const showRewrite = form.proxyType === 0 && form.ssl === 1 && form.rewrite === 1
-  if (showRewrite && form.rewritePort.trim() && !isValidListen(joinListen(form.rewriteIp, form.rewritePort))) {
-    return 'serverStr.listenInvalid'
+  if (showRewrite && form.rewritePort.trim()) {
+    const rewriteListen = joinListen(form.rewriteIp, form.rewritePort)
+    if (!isValidListen(rewriteListen)) return 'serverStr.listenInvalid'
+    if (!isGeneratableRewriteListen(rewriteListen, form.ipv6 === 1)) return 'serverStr.rewriteListenInvalid'
   }
   return null
 }

@@ -6,14 +6,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.noear.snack4.Feature;
+import org.noear.snack4.ONode;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.ext.DiskInfo;
+import com.cym.ext.DiskSummary;
 import com.cym.ext.MonitorInfo;
 import com.cym.ext.NetworkInfo;
 import com.cym.service.MonitorService;
@@ -63,7 +67,18 @@ public class MonitorController extends BaseController {
 
 	/** 監控首頁的讀取端點：磁碟、是否已設定 nginx 路徑與兩個路徑，null 轉空字串（E-739）。 */
 	@Mapping("pageData")
-	public JsonResult pageData() {
+	public void pageData(Context ctx) {
+		ctx.outputAsJson(pageDataJson());
+		ctx.setRendered(true);
+	}
+
+	/** snack4 預設丟掉值為 null 的鍵；diskSummary 要保留鍵，所以寫出 null（E-835）。 */
+	String pageDataJson() {
+		return ONode.serialize(renderSuccess(pageDataMap()), Feature.Write_Nulls);
+	}
+
+	/** pageData 的內容；diskSummary 是硬碟整體用量，算不出來時為 null（E-835）。 */
+	Map<String, Object> pageDataMap() {
 		List<Map<String, Object>> disks = new ArrayList<>();
 		for (DiskInfo disk : monitorService.getDiskInfo()) {
 			Map<String, Object> row = new LinkedHashMap<>();
@@ -73,15 +88,24 @@ public class MonitorController extends BaseController {
 			row.put("percent", disk.getPercentValue() == null ? 0d : disk.getPercentValue());
 			disks.add(row);
 		}
+		DiskSummary diskSummary = monitorService.getDiskSummary();
+		Map<String, Object> summary = null;
+		if (diskSummary != null) {
+			summary = new LinkedHashMap<>();
+			summary.put("used", diskSummary.getUsed());
+			summary.put("total", diskSummary.getTotal());
+			summary.put("percent", diskSummary.getPercent());
+		}
 		String nginxExe = StrUtil.nullToEmpty(settingService.get("nginxExe"));
 		String nginxDir = StrUtil.nullToEmpty(settingService.get("nginxDir"));
 
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("disks", disks);
+		data.put("diskSummary", summary);
 		data.put("isInit", StrUtil.isNotEmpty(nginxExe));
 		data.put("nginxExe", nginxExe);
 		data.put("nginxDir", nginxDir);
-		return renderSuccess(data);
+		return data;
 	}
 
 	@Mapping("load")
