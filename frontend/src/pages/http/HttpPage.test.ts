@@ -135,6 +135,7 @@ it('preview opens type http', async () => {
   const w = await show()
   await w.get('[data-action=preview]').trigger('click')
   expect(w.getComponent(PreviewModal).props()).toMatchObject({ type: 'http', open: true })
+  expect(w.getComponent(PreviewModal).props('subtitle')).toBeUndefined()
 })
 it('pageData 404 falls back to legacy', async () => {
   const replace = vi.fn()

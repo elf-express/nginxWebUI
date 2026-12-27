@@ -408,8 +408,8 @@ test('preview shows config', async ({ page }) => {
   await open(page);
   await button(actions(page, name), 'commonStr.preview').click();
   const modal = dialog(page, 'commonStr.preview');
-  await expect(modal.locator('textarea')).toHaveAttribute('readonly', /.*/);
-  await expect.poll(() => modal.locator('textarea').inputValue()).toContain('upstream ' + name);
+  await expect(modal.locator('input, textarea, [contenteditable]')).toHaveCount(0);
+  await expect.poll(() => modal.locator('.code-text').textContent()).toContain('upstream ' + name);
   await button(footer(modal), 'commonStr.close').click();
   await expect(modal).toBeHidden();
 });

@@ -669,7 +669,7 @@ test.describe('vue pages', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     for (const text of texts) {
-      await expect.poll(() => dialog.locator('textarea').inputValue()).toContain(text);
+      await expect.poll(() => dialog.locator('.code-text').textContent()).toContain(text);
     }
     await button(dialog, 'commonStr.close').click();
     await expect(dialog).toHaveCount(0);

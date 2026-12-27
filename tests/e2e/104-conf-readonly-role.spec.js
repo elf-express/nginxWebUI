@@ -428,7 +428,7 @@ test('limited http page is read only', async () => {
     await closeModal(page);
 
     await action(page, 'preview').click();
-    await expect(page.locator('.ant-modal:visible textarea')).toHaveValue(/e636_keep 1;/);
+    await expect.poll(() => page.locator('.ant-modal:visible .code-text').textContent()).toMatch(/e636_keep 1;/);
   });
 });
 

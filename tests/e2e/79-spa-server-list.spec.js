@@ -668,7 +668,8 @@ test.describe('反向代理列表操作', () => {
     await action(rowById(page, id), 'preview').click();
     const modal = page.locator('.ant-modal:visible');
     await expect(modal.locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
-    await expect(modal.locator('textarea[readonly]')).toHaveValue(expected);
+    await expect.poll(() => modal.locator('.code-text').textContent()).toBe(expected);
+    await expect(modal.locator('input, textarea, [contenteditable]')).toHaveCount(0);
   });
 
   test('import', async ({ page }) => {

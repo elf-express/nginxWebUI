@@ -593,7 +593,7 @@ test('english has no CJK', async ({ page }) => {
     await expect(stop).toBeHidden();
     await action(page, 'bak-open').click();
     await check(action(page, 'bak-content').first());
-    for (const [name, marker] of [['bak-content', 'textarea'], ['bak-compare', 'table.diff']]) {
+    for (const [name, marker] of [['bak-content', '.code-text'], ['bak-compare', 'table.diff']]) {
       await action(page, name).first().click();
       await check(modals.locator(marker));
       await close();

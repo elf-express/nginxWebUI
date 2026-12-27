@@ -465,7 +465,9 @@ test.describe('http page', () => {
     await open(page);
     await action(page, 'preview').click();
     await expect(dialog(page).locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
-    await expect(page.locator('.preview-text[readonly]')).toHaveValue(await preview(page));
+    const expected = await preview(page);
+    await expect.poll(() => dialog(page).locator('.code-text').textContent()).toBe(expected);
+    await expect(dialog(page).locator('input, textarea, [contenteditable]')).toHaveCount(0);
   });
 
   test('guide fields and defaults', async ({ page }) => {
