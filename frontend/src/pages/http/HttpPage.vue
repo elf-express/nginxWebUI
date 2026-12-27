@@ -8,7 +8,7 @@ import PreviewModal from '../../shared/components/PreviewModal.vue'
 import IconAction from '../../shared/components/IconAction.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import { t } from '../../shared/i18n'
-import { legacyUrl } from '../../shared/bootstrap'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { isMissingEndpoint } from '../../shared/missingEndpoint'
 import { useCanWrite } from '../../shared/useCanWrite'
 import ParamFormModal from './ParamFormModal.vue'
@@ -23,6 +23,8 @@ const { canWrite, roleSettled, loadRole } = useCanWrite()
 const data = ref<HttpPageData>()
 const active = ref<string[]>([])
 const loadError = ref(false)
+/** 遠端節點版本過舊的提示；null 時照一般讀取失敗顯示 */
+const outdated = ref<string | null>(null)
 const formId = ref<string>()
 const modal = ref<'form' | 'guide' | 'panel' | 'preview'>()
 const { columns, pending, toggle, remove } = useHttpRows(load, () => data.value)
@@ -47,10 +49,14 @@ async function load() {
       .filter((key) => !known.has(key) || active.value.includes(key))
     data.value = next
     loadError.value = false
+    outdated.value = null
   } catch (error) {
     if (request !== latest) return
-    if (isMissingEndpoint(error)) window.location.replace(legacyUrl(window.location))
-    else loadError.value = true
+    const text = isMissingEndpoint(error) ? await nodeOutdatedMessage() : null
+    // 問主控期間可能已有較新的請求
+    if (request !== latest) return
+    outdated.value = text
+    loadError.value = true
   } finally {
     if (request === latest) refreshing.value = false
   }
@@ -62,7 +68,7 @@ function edit(id?: string) {
 onMounted(load)
 </script>
 <template>
-  <PageFrame title-key="menuStr.http" :load-error="loadError" @reload="load">
+  <PageFrame title-key="menuStr.http" :load-error="loadError" :load-message="outdated" @reload="load">
     <template #toolbar>
       <template v-if="canWrite">
         <Button type="primary" data-action="add" @click="edit()">{{ t('httpStr.add') }}</Button>

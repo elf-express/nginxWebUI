@@ -1,10 +1,13 @@
 /**
  * E-814：Vue 頁的入口程式載不到時留在原頁，由頁面殼的行內函式 spaLoadFailed() 顯示訊息與重新載入鈕，
  * 不轉去 ?legacy=1、也不自己重新載入。入口沒載到、模組載入與導覽都要真的瀏覽器，單元測試測不到。
+ * E-815：遠端節點沒有資料端點（404）時同樣留在原頁，顯示主控字典的「節點版本過舊」。
  */
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
-const { PAGES, BUILT_IN, dictionaryText, expectLoadFailed } = require('./fixtures/load-failure');
+const {
+  PAGES, BUILT_IN, dictionaryText, expectLoadFailed, expectStaysOnReadFailure, asRemoteNode,
+} = require('./fixtures/load-failure');
 
 const SITE = '/adminPage/siteResource';
 const entryGlob = entry => `**/js/spa/${entry}.js*`;
@@ -110,5 +113,34 @@ test.describe('Vue page load failure', () => {
     await page.evaluate(() => window.spaLoadFailed());
     await expect(page.locator('#app h1')).toBeVisible();
     await expect(page.locator('#app [data-load-failed]')).toHaveCount(0);
+  });
+
+  // 遠端模式由攔截造出（asRemoteNode）；經替身節點真的轉發的是 79 的 remote node without pageData shows node outdated
+  test('remote node 404 shows node outdated', async ({ page }) => {
+    const { messages } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
+    expect(messages['shellStr.nodeOutdated']).toMatch(/\S/);
+    const text = { message: messages['shellStr.nodeOutdated'], reload: (await dictionaryText(page)).reload };
+    await asRemoteNode(page);
+
+    for (const [endpoint, url, legacySelector] of [
+      ['conf/pageData', '/adminPage/conf', '#cmdForm'],
+      ['monitor/pageData', '/adminPage/monitor', '#netDiv'],
+      ['http/pageData', '/adminPage/http', '.layui-collapse'],
+      ['protectionCert/pageData', '/adminPage/protectionCert', '.layui-tab'],
+      ['protectionCert/certPage', '/adminPage/protectionCert#cert', '.layui-tab'],
+    ]) {
+      await test.step(endpoint, async () => {
+        let requests = 0;
+        const pattern = `**/adminPage/${endpoint}*`;
+        await page.route(pattern, route => {
+          requests += 1;
+          return route.fulfill({ status: 404 });
+        });
+        await page.goto('about:blank'); // 與前一輪只差 # 的網址不會重新載入頁面
+        await expectStaysOnReadFailure(page, url, text, legacySelector);
+        expect(requests, `${endpoint} requests`).toBe(1);
+        await page.unroute(pattern);
+      });
+    }
   });
 });

@@ -16,12 +16,14 @@ import { confirmAction } from '../../shared/confirm'
 vi.mock('../../shared/confirm')
 import BackupDialog from './BackupDialog.vue'
 import * as api from './api'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { fetchCanWrite } from '../../shared/role'
 import NginxStatusMark from './NginxStatusMark.vue'
 import PathFields from './PathFields.vue'
 import TargetPanel from './TargetPanel.vue'
 
 vi.mock('./api')
+vi.mock('../../shared/loadFailure')
 vi.mock('../../shared/role')
 enableAutoUnmount(afterEach)
 const paths = { nginxPath: '/tmp/nginx.conf', nginxExe: 'nginx', nginxDir: '/etc/nginx' }
@@ -213,12 +215,35 @@ it('restored reloads target', async () => {
   await flushPromises()
   expect(api.loadOrg).toHaveBeenCalledTimes(2)
 })
-it('pageData 404 falls back to legacy', async () => {
+function fakeLocation() {
   const replace = vi.fn()
   vi.stubGlobal('window', Object.create(window, { location: { value: { pathname: '/adminPage/conf', search: '?tab=paths', replace } } }))
-  vi.mocked(api.fetchPageData).mockRejectedValue(new ApiError('', 404))
-  await show()
-  expect(replace).toHaveBeenCalledWith('/adminPage/conf?tab=paths&legacy=1')
+  return replace
+}
+it('pageData 404 on a remote node shows node outdated', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await show()
+  expect(w.get('.ant-alert-error').text()).toContain('OUTDATED')
+  expect(w.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(w.text()).not.toContain('spaStr.loadFailed')
+  expect(replace).not.toHaveBeenCalled()
+  expect(api.fetchPageData).toHaveBeenCalledTimes(1)
+  await w.get('.ant-alert-error button').trigger('click')
+  await flushPromises()
+  expect(api.fetchPageData).toHaveBeenCalledTimes(2)
+  expect(w.text()).not.toContain('OUTDATED')
+  expect(w.find('#conf-nginxPath').exists()).toBe(true)
+})
+it('pageData 404 on local shows load error', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
+  vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await show()
+  expect(w.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(w.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
 })
 it('pageData 500 shows load error and reload recovers', async () => {
   vi.mocked(api.fetchPageData).mockRejectedValueOnce(new ApiError('', 500))

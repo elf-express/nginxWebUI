@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import OkModal from '../../../shared/components/OkModal.vue'
 import { ApiError, SessionExpiredError } from '../../../shared/http'
 import { setMessages } from '../../../shared/i18n'
+import { nodeOutdatedMessage } from '../../../shared/loadFailure'
 import {
   applyCert, deleteCerts, downloadCert, fetchCertDetail, fetchCertPage, fetchCertTxtValue, saveCert, setCertAutoRenew,
 } from '../api'
@@ -17,6 +18,7 @@ vi.mock('../api', () => ({
   applyCert: vi.fn(), deleteCerts: vi.fn(), downloadCert: vi.fn(), fetchCertDetail: vi.fn(), fetchCertPage: vi.fn(),
   fetchCertTxtValue: vi.fn(), saveCert: vi.fn(), setCertAutoRenew: vi.fn(), uploadCertFile: vi.fn(),
 }))
+vi.mock('../../../shared/loadFailure')
 enableAutoUnmount(afterEach)
 
 const cert = (id: string, extra: Partial<CertRow> = {}): CertRow => ({
@@ -44,6 +46,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   for (const fn of [applyCert, deleteCerts, setCertAutoRenew]) vi.mocked(fn).mockReset().mockResolvedValue()
   vi.mocked(downloadCert).mockReset()
+  vi.mocked(nodeOutdatedMessage).mockReset().mockResolvedValue(null)
   vi.mocked(saveCert).mockReset().mockResolvedValue(cert('a'))
   vi.mocked(fetchCertTxtValue).mockReset().mockResolvedValue([record])
   vi.mocked(fetchCertDetail).mockReset().mockImplementation(async (id) => cert(id))
@@ -157,14 +160,33 @@ function fakeLocation() {
   }))
 }
 
-it('certPage 404 falls back to legacy', async () => {
+it('certPage 404 on a remote node shows node outdated', async () => {
   fakeLocation()
-  vi.mocked(fetchCertPage).mockRejectedValue(new ApiError('', 404))
-  await tab()
-  expect(replace).toHaveBeenCalledExactlyOnceWith('/adminPage/protectionCert?spa=1&legacy=1')
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  vi.mocked(fetchCertPage).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await tab()
+  expect(w.get('.ant-alert-error').text()).toContain('OUTDATED')
+  expect(w.text()).not.toContain('commonStr.errorInfo')
+  expect(actions(w, 'cert-reload')[0].text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
+  expect(fetchCertPage).toHaveBeenCalledTimes(1)
+  await click(w, 'cert-reload')
+  expect(fetchCertPage).toHaveBeenCalledTimes(2)
+  expect(w.find('.ant-alert-error').exists()).toBe(false)
+  expect(w.text()).not.toContain('OUTDATED')
+  expect(rowsOf(w)).toHaveLength(3)
 })
 
-it('certPage 404 after unmount does not leave the page', async () => {
+it('certPage 404 on local shows errorInfo', async () => {
+  fakeLocation()
+  vi.mocked(fetchCertPage).mockRejectedValueOnce(new ApiError('', 404))
+  const w = await tab()
+  expect(w.get('.ant-alert-error').text()).toContain('commonStr.errorInfo')
+  expect(actions(w, 'cert-reload')[0].text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('certPage 404 after unmount asks nothing', async () => {
   fakeLocation()
   const read = deferred<Page<CertRow>>()
   vi.mocked(fetchCertPage).mockReturnValue(read.promise)
@@ -172,7 +194,43 @@ it('certPage 404 after unmount does not leave the page', async () => {
   w.unmount()
   read.reject(new ApiError('', 404))
   await flushPromises()
+  expect(nodeOutdatedMessage).not.toHaveBeenCalled()
   expect(replace).not.toHaveBeenCalled()
+})
+
+it('stale 404 shows no notice', async () => {
+  fakeLocation()
+  const old = deferred<Page<CertRow>>()
+  const newer = deferred<Page<CertRow>>()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  vi.mocked(fetchCertPage).mockReturnValueOnce(old.promise).mockReturnValueOnce(newer.promise)
+  const w = await tab()
+  await click(w, 'cert-search')
+  old.reject(new ApiError('', 404))
+  await flushPromises()
+  newer.reject(new ApiError('', 500))
+  await flushPromises()
+  expect(fetchCertPage).toHaveBeenCalledTimes(2)
+  expect(w.get('.ant-alert-error').text()).toContain('commonStr.errorInfo')
+  expect(w.text()).not.toContain('OUTDATED')
+  expect(nodeOutdatedMessage).not.toHaveBeenCalled()
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('404 overtaken while asking the node shows no notice', async () => {
+  const asked = deferred<string | null>()
+  const newer = deferred<Page<CertRow>>()
+  vi.mocked(nodeOutdatedMessage).mockReturnValueOnce(asked.promise)
+  vi.mocked(fetchCertPage).mockRejectedValueOnce(new ApiError('', 404)).mockReturnValueOnce(newer.promise)
+  const w = await tab()
+  await click(w, 'cert-search')
+  asked.resolve('OUTDATED')
+  await flushPromises()
+  newer.reject(new ApiError('', 500))
+  await flushPromises()
+  expect(nodeOutdatedMessage).toHaveBeenCalledTimes(1)
+  expect(w.get('.ant-alert-error').text()).toContain('commonStr.errorInfo')
+  expect(w.text()).not.toContain('OUTDATED')
 })
 
 it('load error shows errorInfo and reload', async () => {

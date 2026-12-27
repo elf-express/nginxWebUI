@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import DescrModal from '../../shared/components/DescrModal.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { fetchLocalSuperAdmin, fetchPage, removeServers, setEnable, testPorts } from './api'
 import { EMPTY_OPTIONS, type ServerRow } from './types'
 import ServerFormModal from './ServerFormModal.vue'
@@ -13,6 +14,7 @@ vi.mock('./api', async original => ({
   ...await original<typeof import('./api')>(),
   fetchPage: vi.fn(), removeServers: vi.fn(), setEnable: vi.fn(), testPorts: vi.fn(), fetchLocalSuperAdmin: vi.fn(),
 }))
+vi.mock('../../shared/loadFailure')
 enableAutoUnmount(afterEach)
 
 const row: ServerRow = {
@@ -211,13 +213,68 @@ it('location descr opens DescrModal with custom actions', async () => {
   expect(fetchPage).toHaveBeenCalledTimes(2)
 })
 
-it('pageData 404 falls back to legacy', async () => {
+function fakeLocation() {
   const replace = vi.fn()
-  const location = { pathname: '/adminPage/server', search: '?curr=2', replace }
-  vi.stubGlobal('window', Object.create(window, { location: { value: location } }))
+  vi.stubGlobal('window', Object.create(window, { location: { value: { pathname: '/adminPage/server', search: '?curr=2', replace } } }))
+  return replace
+}
+
+it('pageData 404 on a remote node shows node outdated', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
   vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 404))
-  await show()
-  expect(replace).toHaveBeenCalledWith('/adminPage/server?curr=2&legacy=1')
+  const page = await show()
+  expect(page.get('.ant-alert-error').text()).toContain('OUTDATED')
+  expect(page.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(page.text()).not.toContain('spaStr.loadFailed')
+  expect(replace).not.toHaveBeenCalled()
+  expect(fetchPage).toHaveBeenCalledTimes(1)
+  await page.get('.ant-alert-error button').trigger('click')
+  await flushPromises()
+  expect(fetchPage).toHaveBeenCalledTimes(2)
+  expect(page.text()).not.toContain('OUTDATED')
+  expect(page.get('tbody').text()).toContain('a.test')
+})
+
+it('pageData 404 on local shows load error', async () => {
+  const replace = fakeLocation()
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 404))
+  const page = await show()
+  expect(page.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(page.get('.ant-alert-error button').text()).toBe('spaStr.reload')
+  expect(replace).not.toHaveBeenCalled()
+})
+
+it('stale 404 shows no notice', async () => {
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+  const old = deferred<Awaited<ReturnType<typeof fetchPage>>>()
+  vi.mocked(fetchPage).mockReturnValueOnce(old.promise)
+  const page = await show()
+  await page.get('[data-action="search"]').trigger('click')
+  await flushPromises()
+  old.reject(new ApiError('', 404))
+  await flushPromises()
+  expect(fetchPage).toHaveBeenCalledTimes(2)
+  expect(nodeOutdatedMessage).not.toHaveBeenCalled()
+  expect(page.text()).not.toContain('OUTDATED')
+  expect(page.get('tbody').text()).toContain('a.test')
+})
+
+it('404 overtaken while asking the node shows no notice', async () => {
+  const asked = deferred<string | null>()
+  const newer = deferred<Awaited<ReturnType<typeof fetchPage>>>()
+  vi.mocked(nodeOutdatedMessage).mockReturnValueOnce(asked.promise)
+  vi.mocked(fetchPage).mockRejectedValueOnce(new ApiError('', 404)).mockReturnValueOnce(newer.promise)
+  const page = await show()
+  await page.get('[data-action="search"]').trigger('click')
+  asked.resolve('OUTDATED')
+  await flushPromises()
+  newer.reject(new ApiError('', 500))
+  await flushPromises()
+  expect(nodeOutdatedMessage).toHaveBeenCalledTimes(1)
+  expect(page.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(page.text()).not.toContain('OUTDATED')
 })
 
 it('pageData 500 shows load error and reload recovers', async () => {
@@ -403,8 +460,9 @@ it('read only keeps search preview and test port', async () => {
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 // 搜尋失敗後按重新載入，節點與本機角色都停在未回應。
