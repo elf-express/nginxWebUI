@@ -5,8 +5,13 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -20,8 +25,10 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.config.AdminCsrfGuard;
 import com.cym.config.AppFilter;
+import com.cym.ext.LogEntry;
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
+import com.cym.service.LogDiscoveryService;
 import com.cym.service.LogService;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
@@ -41,6 +48,8 @@ public class LogController extends BaseController {
 	SettingService settingService;
 	@Inject
 	LogService logService;
+	@Inject
+	LogDiscoveryService logDiscoveryService;
 	@Inject
 	AppFilter appFilter;
 	@Inject
@@ -69,6 +78,43 @@ public class LogController extends BaseController {
 	public JsonResult pageData(Page page) {
 		setPage(page);
 		return renderSuccess(logService.search(page));
+	}
+
+	@Mapping("list")
+	public JsonResult list() {
+		return renderSuccess(Map.of("logs", entries()));
+	}
+
+	/** 自動日誌在前、手動在後；正規化後相同的路徑只留第一筆，手動的 path 照資料庫原樣 */
+	List<LogEntry> entries() {
+		List<LogEntry> entries = new ArrayList<>(logDiscoveryService.discover());
+		Set<String> seen = new HashSet<>();
+		entries.forEach(entry -> seen.add(entry.getPath()));
+		for (Log log : logService.listAll()) {
+			String key = comparablePath(log.getPath());
+			if (key == null || seen.add(key)) {
+				entries.add(new LogEntry(log.getId(), log.getPath(), "manual", manualRole(log.getPath())));
+			}
+		}
+		return entries;
+	}
+
+	/** 比對用的正規化路徑；空白或不合法時回 null，不參與去重 */
+	private static String comparablePath(String path) {
+		if (StrUtil.isBlank(path)) {
+			return null;
+		}
+		try {
+			return LogDiscoveryService.normalize(path);
+		} catch (InvalidPathException e) {
+			return null;
+		}
+	}
+
+	/** 手動日誌的種類只看檔名，不看目錄 */
+	private static String manualRole(String path) {
+		String name = new File(StrUtil.nullToEmpty(path)).getName();
+		return StrUtil.containsIgnoreCase(name, "error") ? "error" : "access";
 	}
 
 	@Mapping("addOver")

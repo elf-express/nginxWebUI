@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -19,21 +20,31 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.noear.snack4.ONode;
+import org.noear.solon.annotation.Get;
+import org.noear.solon.annotation.Mapping;
 import org.noear.solon.annotation.Post;
 import org.noear.solon.core.handle.ContextHolder;
 import org.noear.solon.core.handle.ModelAndView;
 
+import com.cym.ext.LogEntry;
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
+import com.cym.service.LogDiscoveryService;
 import com.cym.service.LogService;
+import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
+import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.sqlhelper.utils.TableUtils;
 import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.SqliteSqlHelper;
 import com.cym.utils.BLogFileTailer;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 
+import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONUtil;
 
 /** Endpoint behavior uses stored records and real files; only DB lookup and read failures are controlled.
@@ -67,6 +78,152 @@ class LogControllerTest {
 		Page<?> page = (Page<?>) result.getObj();
 		assertEquals(2L, page.getCount());
 		assertEquals(2, page.getRecords().size());
+	}
+
+	@Test
+	void listReturnsAutoAccessThenAutoErrorThenManual() {
+		LogController controller = listController(
+				List.of(auto("auto-1", "/a/access.log", "access"), auto("auto-2", "/a/error.log", "error")),
+				List.of(manual("7", "/data/logs/custom.log")));
+
+		assertEquals(List.of("auto-1 auto access /a/access.log", "auto-2 auto error /a/error.log", "7 manual access /data/logs/custom.log"),
+				listed(controller));
+	}
+
+	@Test
+	void listEntryHasExactlyFourKeys() {
+		LogController controller = listController(List.of(auto("auto-1", "/a/access.log", "access")), List.of(manual("7", "/m/custom.log")));
+
+		var obj = JSONUtil.parseObj(ONode.serialize(controller.list())).getJSONObject("obj");
+
+		assertEquals(Set.of("logs"), obj.keySet());
+		var logs = obj.getJSONArray("logs");
+		assertEquals(2, logs.size());
+		for (int i = 0; i < logs.size(); i++) {
+			assertEquals(Set.of("id", "path", "source", "role"), logs.getJSONObject(i).keySet());
+		}
+	}
+
+	@Test
+	void manualPathEqualToAutoIsListedOnceAsAuto() throws Exception {
+		LogController controller = listController(List.of(auto("auto-1", "/a/access.log", "access")),
+				List.of(manual("9", "/a/access.log"), manual("8", "/a/./access.log"), manual("7", "/a/other.log")));
+		Field db = BaseController.class.getDeclaredField("sqlHelper");
+		db.setAccessible(true);
+		// 其他刪除方法最後都會走到 deleteByQuery
+		db.set(controller, new SqlHelper() {
+			@Override public void deleteByQuery(ConditionWrapper condition, Class<?> type) {
+				fail("Listing must not delete the stored log");
+			}
+		});
+
+		assertEquals(List.of("auto-1 auto access /a/access.log", "7 manual access /a/other.log"), listed(controller));
+	}
+
+	@Test
+	void manualPathsEqualToEachOtherKeepTheFirstWithItsStoredPath() {
+		LogController controller = listController(List.of(), List.of(manual("9", "/m/./x.log"), manual("8", "/m/x.log")));
+
+		assertEquals(List.of("9 manual access /m/./x.log"), listed(controller));
+	}
+
+	@Test
+	void blankOrInvalidManualPathsAreAllListed() {
+		LogController controller = listController(List.of(), List.of(manual("9", null), manual("8", null), manual("7", ""), manual("6", ""),
+				manual("5", "  "), manual("4", "  "), manual("3", "/m/\0error.log"), manual("2", "/m/\0error.log"), manual("1", "/m/ok.log")));
+
+		assertEquals(List.of("9 manual access null", "8 manual access null", "7 manual access ", "6 manual access ", "5 manual access   ",
+				"4 manual access   ", "3 manual error /m/\0error.log", "2 manual error /m/\0error.log", "1 manual access /m/ok.log"), listed(controller));
+	}
+
+	@Test
+	void manualRoleComesFromFileName() {
+		LogController controller = listController(List.of(), List.of(manual("4", "/x/my-error.log"), manual("3", "/x/ERROR_app.log"),
+				manual("2", "/var/error/site.log"), manual("1", "/x/access.log")));
+
+		assertEquals(List.of("4 manual error /x/my-error.log", "3 manual error /x/ERROR_app.log", "2 manual access /var/error/site.log",
+				"1 manual access /x/access.log"), listed(controller));
+	}
+
+	@Test
+	void listSucceedsWithNoAutoLogWhenNginxPathIsInvalid() throws Exception {
+		String conf = "access_log /a/access.log;\n";
+		Path valid = Files.writeString(directory.resolve("nginx.conf"), conf);
+		Path invalid = Files.writeString(directory.resolve("a;b.conf"), conf);
+		String[] nginxPath = { valid.toString() };
+		LogController controller = listController(List.of(), List.of(manual("7", "/m/custom.log")));
+		controller.logDiscoveryService = new LogDiscoveryService();
+		ReflectUtil.setFieldValue(controller.logDiscoveryService, "settingService", new SettingService() {
+			@Override public String get(String key) { return "nginxPath".equals(key) ? nginxPath[0] : null; }
+		});
+		// 同樣內容、合法路徑時找得到，證明下面的 0 筆是因為路徑不合法
+		assertEquals(2, listed(controller).size());
+
+		nginxPath[0] = invalid.toString();
+
+		assertEquals(List.of("7 manual access /m/custom.log"), listed(controller));
+	}
+
+	@Test
+	void listIsNotLimitedToOneHttpMethod() throws Exception {
+		var list = LogController.class.getMethod("list");
+		assertEquals("list", list.getAnnotation(Mapping.class).value());
+		assertNull(list.getAnnotation(Get.class));
+		assertNull(list.getAnnotation(Post.class));
+	}
+
+	@Test
+	void listAllReturnsEveryStoredLogInPagedSearchOrder() throws Exception {
+		try (SqliteSqlHelper db = new SqliteSqlHelper()) {
+			((TableUtils) ReflectUtil.getFieldValue(db, "tableUtils")).initTable(Log.class);
+			LogService service = new LogService();
+			ReflectUtil.setFieldValue(service, "sqlHelper", db);
+			for (String path : List.of("/m/b.log", "/m/c.log", "/m/a.log")) {
+				db.insert(manual(null, path));
+			}
+			List<String> paged = new ArrayList<>();
+			for (int curr = 1; curr <= 2; curr++) {
+				Page<?> page = new Page<>();
+				page.setCurr(curr);
+				page.setLimit(2);
+				service.search(page);
+				page.getRecords().forEach(log -> paged.add(((Log) log).getPath()));
+			}
+
+			assertEquals(List.of("/m/a.log", "/m/c.log", "/m/b.log"), paged);
+			assertEquals(paged, service.listAll().stream().map(Log::getPath).toList());
+		}
+	}
+
+	private static LogEntry auto(String id, String path, String role) {
+		return new LogEntry(id, path, "auto", role);
+	}
+
+	private static Log manual(String id, String path) {
+		Log log = new Log();
+		log.setId(id);
+		log.setPath(path);
+		return log;
+	}
+
+	private static LogController listController(List<LogEntry> auto, List<Log> manual) {
+		LogController controller = new LogController();
+		controller.logDiscoveryService = new LogDiscoveryService() {
+			@Override public List<LogEntry> discover() { return auto; }
+		};
+		controller.logService = new LogService() {
+			@Override public List<Log> listAll() { return manual; }
+		};
+		return controller;
+	}
+
+	/** 每筆寫成「id source role path」，一次比對內容、筆數與順序 */
+	private static List<String> listed(LogController controller) {
+		JsonResult<?> result = controller.list();
+		assertTrue(result.isSuccess());
+		List<?> logs = (List<?>) ((Map<?, ?>) result.getObj()).get("logs");
+		return logs.stream().map(LogEntry.class::cast)
+				.map(e -> e.getId() + " " + e.getSource() + " " + e.getRole() + " " + e.getPath()).toList();
 	}
 
 	@TempDir Path directory;
