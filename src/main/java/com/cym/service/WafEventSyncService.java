@@ -72,10 +72,13 @@ public class WafEventSyncService {
 	@Inject
 	WafEventService wafEventService;
 
-	/** 翻頁時換算 until 用，每頁送出前讀取 */
+	/** 翻頁時換算 since、until 用，每頁送出前讀取 */
 	java.util.function.LongSupplier clock = System::currentTimeMillis;
 
 	private final AtomicBoolean running = new AtomicBoolean();
+
+	/** 這次啟動後連續失敗中、上次記 warn 的錯誤碼；成功後清掉。存在設定裡的錯誤碼會跨重啟，不能拿來判斷 */
+	private volatile String lastLoggedError;
 
 	/** outcome：ok／notConfigured／busy／failed；error 是失敗時的錯誤碼 */
 	public record SyncResult(String outcome, int added, String error) {
@@ -128,7 +131,7 @@ public class WafEventSyncService {
 			// 整輪共用同一份有效規則設定；已封閉的群組逐批在各自的交易內存入，失敗時先前的批次保留
 			WafEventService.RuleSnapshot rules = wafEventService.ruleSnapshot();
 			int[] added = { 0 };
-			Fetched fetched = fetch(now, from, batch -> added[0] += wafEventService.storeBatch(batch, rules));
+			Fetched fetched = fetch(from, batch -> added[0] += wafEventService.storeBatch(batch, rules));
 			Map<String, String> changes = new LinkedHashMap<>();
 			if (fetched.truncated()) {
 				recordGap(changes, from, fetched.oldest().toEpochMilli());
@@ -142,14 +145,16 @@ public class WafEventSyncService {
 			changes.put(KEY_LAST_SYNC, String.valueOf(now));
 			// 整輪與缺口檢查都完成後，成功水位、同步時間、最新 alert、缺口與清除錯誤一起發布
 			settingService.applyChanges(changes, Set.of(KEY_LAST_ERROR, KEY_LAST_ERROR_AT));
+			lastLoggedError = null;
 			return new SyncResult(OK, added[0], null);
 		} catch (RuntimeException e) {
 			String code = errorCode(e);
-			// 錯誤碼與上次相同時只記 debug
-			if (code.equals(settingService.get(KEY_LAST_ERROR))) {
+			// 啟動後第一次失敗、成功後再失敗、或錯誤碼改變時記 warn，其他只記 debug
+			if (code.equals(lastLoggedError)) {
 				logger.debug("waf event sync failed: {} ({})", code, loggable(e));
 			} else {
 				logger.warn("waf event sync failed: {} ({})", code, loggable(e));
+				lastLoggedError = code;
 			}
 			settingService.set(KEY_LAST_ERROR, code);
 			settingService.set(KEY_LAST_ERROR_AT, String.valueOf(now));
@@ -172,21 +177,21 @@ public class WafEventSyncService {
 	int peakBuffered;
 
 	/**
-	 * 拉 from 之後的所有 alert，WAF 命中依秒封閉後分批交給 sink。滿頁就以這頁最舊的時間往前翻，until 在每頁送出前依現在時間換算；
-	 * 頁數用完，或同一秒內的 alert 超過一頁時停止並標記 truncated。
+	 * 拉 from 之後的所有 alert，WAF 命中依秒封閉後分批交給 sink。滿頁就以這頁最舊的時間往前翻，
+	 * since、until 在每頁送出前依現在時間換算，起點不會隨翻頁時間往後移；頁數用完，或同一秒內的 alert 超過一頁時停止並標記 truncated。
 	 * <p>
 	 * 下一頁會從這頁最舊的那一秒再拉一次，所以只有比這頁最舊 alert（含非 WAF）那一秒更新的命中已封閉，
 	 * 最舊那一秒的命中留到下一頁一起交付（重複的由存入時依 alert 去重）。緩衝至多一頁加上待封閉的尾秒，不超過 2 × PAGE_SIZE；
 	 * 交付順序與整輪一次存入相同：每批內依時間、同時間依拉取先後合併。
 	 */
-	Fetched fetch(long now, long from, BatchSink sink) {
-		long since = ceilSeconds(now - from);
+	Fetched fetch(long from, BatchSink sink) {
 		Instant boundary = null;
 		Instant oldest = null;
 		Instant newest = null;
 		List<WafAlertParser.Hit> pending = new ArrayList<>();
 		peakBuffered = 0;
 		for (int page = 1; page <= MAX_PAGES; page++) {
+			long since = ceilSeconds(clock.getAsLong() - from);
 			Long until = boundary == null ? null : Math.max(1, (clock.getAsLong() - boundary.toEpochMilli()) / 1000);
 			WafAlertParser.Batch batch = WafAlertParser.parseBatch(crowdSecClient.alertsRaw(since, until, PAGE_SIZE));
 			pending.addAll(batch.hits());

@@ -236,6 +236,60 @@ class WafEventSyncServiceTest {
 				.toList();
 	}
 
+	/** 跑 body 期間 WafEventSyncService 的「同步失敗」log 等級，依先後 */
+	private List<Level> syncFailureLevels(Runnable body) {
+		Logger logger = (Logger) LoggerFactory.getLogger(WafEventSyncService.class);
+		Level old = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.setLevel(Level.DEBUG);
+		logger.addAppender(appender);
+		try {
+			body.run();
+			return failureLevels(appender);
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(old);
+		}
+	}
+
+	/** 設定裡已有上次執行留下的同一個錯誤碼，新的實例第一次失敗仍記 warn */
+	@Test
+	void firstFailureAfterRestartWarns() {
+		settings.set(WafEventSyncService.KEY_LAST_ERROR, "crowdsec_error");
+		lapi.alertsStatus = 400;
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN), syncFailureLevels(() -> assertEquals("crowdsec_error", s.sync(now).error())));
+	}
+
+	@Test
+	void repeatedFailureInOneRunIsDebug() {
+		lapi.alertsStatus = 400;
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN, Level.DEBUG), syncFailureLevels(() -> {
+			s.sync(now);
+			now += MIN;
+			s.sync(now);
+		}));
+	}
+
+	/** 成功之後同一個錯誤碼再出現要再記 warn；設定裡殘留的舊錯誤碼不影響 */
+	@Test
+	void failureAfterSuccessWarns() {
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN, Level.WARN), syncFailureLevels(() -> {
+			lapi.alertsStatus = 400;
+			s.sync(now);
+			lapi.alertsStatus = 0;
+			now += MIN;
+			assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+			settings.set(WafEventSyncService.KEY_LAST_ERROR, "crowdsec_error");
+			lapi.alertsStatus = 400;
+			now += MIN;
+			s.sync(now);
+		}));
+	}
+
 	@Test
 	void rejectedMachineAndUnreachableLapiHaveTheirOwnCodes() {
 		lapi.rejectAllJwt = true;
@@ -557,6 +611,25 @@ class WafEventSyncServiceTest {
 		assertEquals(1, sync().sync(t0).added());
 		assertNull(setting(WafEventSyncService.KEY_GAP_FROM));
 		assertEquals(List.of(1), batches);
+	}
+
+	/** 起點固定在 from：翻頁途中時間前進多少，下一頁的 since 就多多少 */
+	@Test
+	void sinceIsRecomputedForEachPage() {
+		long t0 = now;
+		JSONObject[] page = new JSONObject[500];
+		for (int i = 0; i < page.length; i++) {
+			page[i] = scenario(1000 + i, "198.51.100.20", ago(MIN + i / 250 * 1000L));
+		}
+		String first = array(page);
+		lapi.alertsResponder = q -> {
+			now += 120_000;
+			return q.contains("until=") ? "[]" : first;
+		};
+		assertEquals(WafEventSyncService.OK, sync().sync(t0).outcome());
+		// 最舊的 alert 在 t0 前 61 秒，第二頁送出時是 181 秒前
+		assertEquals(List.of("include_capi=false&since=2592000s&limit=500", "include_capi=false&since=2592120s&until=181s&limit=500"),
+				lapi.alertQueries);
 	}
 
 	@Test
