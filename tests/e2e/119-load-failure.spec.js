@@ -9,7 +9,6 @@ const { PAGES, expectLoadFailed } = require('./fixtures/load-failure');
 const BUILT_IN = { message: 'Failed to load the page.', reload: 'Reload' };
 const SITE = '/adminPage/siteResource';
 const entryGlob = entry => `**/js/spa/${entry}.js*`;
-const isSite = url => url.pathname === SITE;
 
 /** 伺服器目前語系的字典文字 */
 async function dictionaryText(page) {
@@ -19,10 +18,9 @@ async function dictionaryText(page) {
   return text;
 }
 
-/** 改寫 siteResource 的 HTML：common.html 輸出的 spaStr.<key> = "…"; 換成 replacement */
-async function rewriteDictionary(page, replacements) {
-  await page.unroute(isSite);
-  await page.route(isSite, async route => {
+/** 改寫 path 那一頁的 HTML：common.html 輸出的 spaStr.<key> = "…"; 換成 replacement；同一頁後設的蓋過先設的 */
+async function rewriteDictionary(page, path, replacements) {
+  await page.route(url => url.pathname === path, async route => {
     const response = await route.fetch();
     let body = await response.text();
     for (const [key, replacement] of Object.entries(replacements)) {
@@ -74,28 +72,36 @@ test.describe('Vue page load failure', () => {
     const text = await dictionaryText(page);
     await page.route(entryGlob('siteResource'), route => route.abort());
 
-    await rewriteDictionary(page, { loadFailed: '', reload: '' });
+    await rewriteDictionary(page, SITE, { loadFailed: '', reload: '' });
     await page.goto(SITE);
     await expectLoadFailed(page, BUILT_IN);
 
     // 只缺一個時，另一個仍用字典
-    await rewriteDictionary(page, { loadFailed: '' });
+    await rewriteDictionary(page, SITE, { loadFailed: '' });
     await page.goto(SITE);
     await expectLoadFailed(page, { message: BUILT_IN.message, reload: text.reload });
   });
 
   test('entry failure shows dictionary text literally', async ({ page }) => {
-    await page.route(entryGlob('siteResource'), route => route.abort());
-    await rewriteDictionary(page, { loadFailed: 'spaStr.loadFailed = "<b>x</b>";', reload: 'spaStr.reload = "<b>x</b>";' });
+    // 兩個殼各有一份 spaLoadFailed()：siteResource 走 spa_mount.html，basic 走自己的 basic/spa.html
+    for (const [url, entry] of [[SITE, 'siteResource'], ['/adminPage/basic', 'basic']]) {
+      await test.step(url, async () => {
+        await page.route(entryGlob(entry), route => route.abort());
+        await rewriteDictionary(page, url, {
+          loadFailed: 'spaStr.loadFailed = "<b>x</b>";',
+          reload: 'spaStr.reload = "<b>x</b>";',
+        });
 
-    await page.goto(SITE);
-    await expectLoadFailed(page, { message: '<b>x</b>', reload: '<b>x</b>' });
-    await expect(page.locator('#app [data-load-failed] b')).toHaveCount(0);
-    // 與 frontend/src/shared/loadFailure.ts 畫的結構相同
-    expect(await page.locator('#app').innerHTML()).toBe(
-      '<div data-load-failed="" role="alert"><p>&lt;b&gt;x&lt;/b&gt;</p>'
-      + '<button type="button">&lt;b&gt;x&lt;/b&gt;</button></div>',
-    );
+        await page.goto(url);
+        await expectLoadFailed(page, { message: '<b>x</b>', reload: '<b>x</b>' });
+        await expect(page.locator('#app [data-load-failed] b'), `${url} <b> elements`).toHaveCount(0);
+        // 與 frontend/src/shared/loadFailure.ts 畫的結構相同
+        expect(await page.locator('#app').innerHTML(), `${url} #app structure`).toBe(
+          '<div data-load-failed="" role="alert"><p>&lt;b&gt;x&lt;/b&gt;</p>'
+          + '<button type="button">&lt;b&gt;x&lt;/b&gt;</button></div>',
+        );
+      });
+    }
   });
 
   test('reload button loads the page again', async ({ page }) => {
