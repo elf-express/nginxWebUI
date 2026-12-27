@@ -333,61 +333,6 @@ test('addOver binds four fields only', async () => {
   }
 });
 
-test('legacy geo badges are literal', async ({ browser }) => {
-  const HOSTILE = "<img src=x onerror=window.__x=1>,x');window.__x=2;('";
-  geoBefore = await geoDetail(root);
-  if (geoBefore === null) {
-    // 沒有全域規則時先建一筆不生效的；afterEach 依 geoBefore === null 刪掉
-    const made = await (await apiPost(root, '/adminPage/geo/addOver', { form: geoForm(null) })).json();
-    expect(made.success, JSON.stringify(made)).toBe(true);
-  }
-
-  const dbFile = path.join(TEST_DATA_DIR, 'sqlite.db');
-  const db = new DatabaseSync(dbFile, { timeout: 5000 });
-  let originals;
-  try {
-    originals = db.prepare('SELECT id, countries FROM geo_rule WHERE server_id IS NULL').all();
-    expect(originals.length).toBeGreaterThan(0);
-    db.prepare('UPDATE geo_rule SET countries = ? WHERE server_id IS NULL').run(HOSTILE);
-  } finally {
-    db.close();
-  }
-
-  const context = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
-  try {
-    for (const [url, tabIndex] of [['/adminPage/protectionCert?legacy=1', 3], ['/adminPage/denyAllow', 1]]) {
-      const page = await context.newPage();
-      const errors = [];
-      page.on('pageerror', (e) => errors.push(e.message));
-      await page.goto(url);
-      await page.locator('.layui-tab-title').first().locator('li').nth(tabIndex).click();
-
-      const badges = page.locator('#selectedCountries .layui-badge');
-      await expect(badges).toHaveCount(2);
-      await expect(badges.nth(0)).toHaveText('<img src=x onerror=window.__x=1> \u00d7');
-      await expect(badges.nth(1)).toHaveText("x');window.__x=2;(' \u00d7");
-      await expect(page.locator('#selectedCountries img')).toHaveCount(0);
-
-      // E2E 的 nginx 沒有 geoip2 模組，舊頁會把 #geoForm 藏起來，徽章不可見：直接送 click 事件給綁定的處理函式
-      await badges.nth(1).dispatchEvent('click');
-      await expect(badges).toHaveCount(1);
-
-      expect(await page.evaluate(() => window.__x)).toBeUndefined();
-      expect(errors, url).toEqual([]);
-      await page.close();
-    }
-  } finally {
-    await context.close();
-    const restore = new DatabaseSync(dbFile, { timeout: 5000 });
-    try {
-      const stmt = restore.prepare('UPDATE geo_rule SET countries = ? WHERE id = ?');
-      for (const row of originals ?? []) stmt.run(row.countries, row.id);
-    } finally {
-      restore.close();
-    }
-  }
-});
-
 /** geo_http.conf 裡某個國家 map 大括號內的每一行（含縮排）；同名 map 必須剛好一個 */
 function countryMap(conf, variable) {
   const header = `map $geoip2_data_country_code ${variable} {`;

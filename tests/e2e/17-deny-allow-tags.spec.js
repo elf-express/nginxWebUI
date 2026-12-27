@@ -193,6 +193,31 @@ test.describe('黑白名單 Tag 編輯器', () => {
     await expect(redTag).toBeVisible();
   });
 
+  test('empty tag list shows the input hint', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await login(page);
+    const editor = await openEditor(page);
+
+    const empty = editor.container.locator('.ip-tag-empty');
+    await expect(empty).toHaveText(editor.messages['denyAllowStr.inputPlaceholder']);
+    await enterIp(editor, '192.0.2.11');
+    await expect(editor.container.locator('.ip-tag')).toHaveCount(1);
+    await expect(empty).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('valid tag is a pill', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await login(page);
+    const editor = await openEditor(page);
+
+    await enterIp(editor, '192.0.2.12');
+    await expect(editor.container.locator('.ip-tag-valid')).toHaveCSS('border-radius', '12px');
+    expect(errors).toEqual([]);
+  });
+
   test('重複 IP 不會新增第二個標籤', async ({ page }) => {
     await login(page);
     const editor = await openEditor(page);

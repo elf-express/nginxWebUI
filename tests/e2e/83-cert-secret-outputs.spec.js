@@ -214,3 +214,18 @@ test('clone api copies secrets server side', async () => {
   const after = await exportedPack();
   expect(after.certList.length).toBe(before.certList.length + 1);
 });
+
+test('blank cloneFrom on add is treated as absent', async () => {
+  const before = (await exportedPack()).certList.length;
+  const resp = await apiPost(root, '/adminPage/cert/addOver', {
+    form: {
+      domain: 'c.example.com', type: '0', dnsType: 'ali', cloneFrom: '',
+      aliKey: secretValue('aliKey'), aliSecret: secretValue('aliSecret'),
+    },
+  });
+  const body = await resp.json();
+  if (body.obj?.id) certIds.push(body.obj.id);
+  expect(body.msg ?? null).not.toBe((await currentMessages())['certStr.cloneSourceInvalid']);
+  expect(body.success, JSON.stringify(body)).toBe(true);
+  expect((await exportedPack()).certList.length).toBe(before + 1);
+});
