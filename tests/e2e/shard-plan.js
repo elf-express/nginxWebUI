@@ -48,6 +48,11 @@ function assignShards(files, weights, total) {
     lightest.files.push(file);
     lightest.seconds += seconds;
   }
+  // 0 秒的檔會疊在同一片，檔數夠也可能有空片；空片什麼都沒測卻會顯示綠燈，所以丟錯
+  const empty = shards.findIndex(shard => shard.files.length === 0);
+  if (empty !== -1) {
+    throw new Error(`分成 ${total} 片時，第 ${empty + 1} 片沒有測試檔，請檢查耗時表裡 0 秒的檔`);
+  }
   return shards.map(shard => shard.files.sort());
 }
 

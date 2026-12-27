@@ -59,6 +59,8 @@ test('zero seconds kept', () => {
 
 test('too few files', () => {
   assert.throws(() => assignShards(['a', 'b'], { a: 1, b: 1 }, 3), /2.*3/);
+  // 檔數夠，但 0 秒的檔都疊在第 2 片，第 3 片沒有檔：不可讓空片顯示綠燈
+  assert.throws(() => assignShards(['a', 'b', 'c'], { a: 5, b: 0, c: 0 }, 3), /第 3 片沒有/);
 });
 
 test('invalid E2E_SHARD', () => {
