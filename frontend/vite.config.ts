@@ -62,7 +62,7 @@ function sharedComponentCss(files: string[]): Plugin {
 // 入口與 CSS 檔名固定（Freemarker 以 ?v=版本 做快取失效），共用 chunk 與其他資產帶 hash。
 export default defineConfig({
   plugins: [vue(), noEntryImports(), sharedComponentCss([
-    'LanguageDialog.css', 'BlockEditorModal.css', 'PreviewModal.css', 'DiffModal.css',
+    'LanguageDialog.css', 'BlockEditorModal.css', 'PreviewModal.css', 'IconAction.css', 'DiffModal.css',
   ])],
   base: './',
   build: {

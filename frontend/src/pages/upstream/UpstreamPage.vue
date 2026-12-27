@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined } from '@ant-design/icons-vue'
 import { Button, Input, Switch, type TableColumnsType } from 'ant-design-vue'
 import BlockEditorModal, { type BlockEditorOptions } from '../../shared/components/BlockEditorModal.vue'
 import DescrModal from '../../shared/components/DescrModal.vue'
+import IconAction from '../../shared/components/IconAction.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PagedTable from '../../shared/components/PagedTable.vue'
@@ -42,7 +44,8 @@ const columns = computed<TableColumnsType>(() => [
   { title: t('upstreamStr.strategy'), key: 'tactics', width: 110 },
   { title: t('upstreamStr.server'), key: 'servers' },
   ...(upstreamMonitor.value ? [{ title: t('upstreamStr.mailNotice'), key: 'monitor', width: 90 }] : []),
-  { title: t('commonStr.operation'), key: 'operation', width: 300 },
+  // 6 顆 30px 按鈕、5 個 4px 間距，加左右內距各 12px
+  { title: t('commonStr.operation'), key: 'operation', width: 224, customCell: () => ({ style: { paddingInline: '12px' } }) },
 ])
 
 const selected = ref<string[]>([])
@@ -206,12 +209,12 @@ onMounted(() => {
           @update:checked="(value: unknown) => toggleMonitor(record as UpstreamRow, value === true)"
         />
         <div v-else-if="column.key === 'operation'" class="actions">
-          <Button size="small" data-action="preview" @click="previewId = record.id">{{ t('commonStr.preview') }}</Button>
+          <IconAction :icon="EyeOutlined" :label="t('commonStr.preview')" data-action="preview" @click="previewId = record.id" />
           <template v-if="canWrite">
-            <Button size="small" :disabled="busy" data-action="edit" @click="openEditor(record.id, false)">{{ t('commonStr.edit') }}</Button>
-            <Button size="small" :disabled="busy" data-action="clone" @click="clone(record.id)">{{ t('commonStr.clone') }}</Button>
-            <Button size="small" danger data-action="del" @click="removeOne(record.id)">{{ t('commonStr.del') }}</Button>
-            <OrderButtons endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
+            <IconAction :icon="EditOutlined" :label="t('commonStr.edit')" :disabled="busy" data-action="edit" @click="openEditor(record.id, false)" />
+            <IconAction :icon="CopyOutlined" :label="t('commonStr.clone')" :disabled="busy" data-action="clone" @click="clone(record.id)" />
+            <IconAction :icon="DeleteOutlined" :label="t('commonStr.del')" danger data-action="del" @click="removeOne(record.id)" />
+            <OrderButtons icon endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
           </template>
         </div>
       </template>
@@ -252,5 +255,5 @@ onMounted(() => {
 .gray { color: #8c8c8c; }
 .green { color: #389e0d; }
 .red { color: #cf1322; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions { display: flex; flex-wrap: nowrap; gap: 4px; }
 </style>

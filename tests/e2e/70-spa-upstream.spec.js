@@ -414,6 +414,33 @@ test('preview shows config', async ({ page }) => {
   await expect(modal).toBeHidden();
 });
 
+test('row actions stay on one line and show tooltips', async ({ page }) => {
+  const name = PREFIX + 'icons';
+  await createUpstream(page, name, [{ server: '10.0.0.9', port: 80 }]);
+  await open(page);
+  const cell = rowOf(page, name).locator('td').filter({ has: page.locator('.actions') });
+  // 表格自動分配欄寬會有 1/64px 的零頭，取整數像素
+  expect(await cell.evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(224);
+  const boxes = await cell.locator('button').evaluateAll(els => els.map(el => {
+    const first = els[0].getBoundingClientRect();
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x - first.x, y - first.y, width, height].map(Math.round);
+  }));
+  expect(boxes).toEqual(Array.from({ length: 6 }, (_, i) => [i * 34, 0, 30, 30]));
+
+  const tip = page.locator('.ant-tooltip:visible');
+  await button(cell, 'commonStr.clone').focus();
+  await page.keyboard.press('Tab');
+  await expect(button(cell, 'commonStr.del')).toBeFocused();
+  await expect(tip).toHaveText([messages['commonStr.del']]);
+  await page.keyboard.press('Shift+Tab');
+  await expect(tip).toHaveText([messages['commonStr.clone']]);
+  await page.evaluate(() => document.activeElement.blur());
+  await expect(tip).toHaveCount(0);
+  await button(cell, 'commonStr.preview').hover();
+  await expect(tip).toHaveText([messages['commonStr.preview']]);
+});
+
 test('order up and down', async ({ page }) => {
   const a = PREFIX + 'ord-a';
   const b = PREFIX + 'ord-b';

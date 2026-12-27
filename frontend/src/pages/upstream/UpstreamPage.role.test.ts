@@ -78,7 +78,9 @@ function mountPage() {
 type Page = ReturnType<typeof mountPage>
 const toolbar = (page: Page) => page.findAll('.spa-toolbar button').map(b => b.text())
 const rowsOf = (page: Page) => page.findAll('tr.ant-table-row')
-const rowButtons = (page: Page) => rowsOf(page).map(tr => tr.findAll('button:not([role=switch])').map(b => b.text()))
+/** 圖示按鈕沒有文字，名稱在 aria-label */
+const nameOf = (b: ReturnType<Page['get']>) => b.attributes('aria-label') ?? b.text()
+const rowButtons = (page: Page) => rowsOf(page).map(tr => tr.findAll('button:not([role=switch])').map(nameOf))
 const headers = (page: Page) => page.findAll('thead th').map(th => th.text())
 /** 每列的描述欄 */
 const descrCells = (page: Page) => rowsOf(page).map(tr => tr.findAll('td')[headers(page).indexOf('Description')])
@@ -106,7 +108,7 @@ function expectNoWriteControl(page: Page) {
 }
 
 async function expectPreviewWorks(page: Page) {
-  await rowsOf(page)[0].findAll('button').find(b => b.text() === 'Preview')!.trigger('click')
+  await rowsOf(page)[0].get('.actions [aria-label=Preview]').trigger('click')
   await flushPromises()
   expect(page.findComponent(PreviewModal).exists()).toBe(true)
   expect(document.querySelector('.ant-modal .code-text')!.textContent).toBe('upstream conf')
@@ -383,7 +385,7 @@ it('write controls carry data-action', async () => {
   const page = mountPage()
   await settle(pages[0], data())
   await settle(role, { superAdmin: true })
-  const actions = (selector: string) => page.findAll(`${selector} [data-action]`).map(b => [b.attributes('data-action'), b.text()])
+  const actions = (selector: string) => page.findAll(`${selector} [data-action]`).map(b => [b.attributes('data-action'), nameOf(b)])
   expect(actions('.spa-toolbar')).toEqual([
     ['add-block', 'Add upstream block'], ['add', 'Add upstream'], ['monitor', 'Upstream monitor'], ['del-many', 'Delete batches'],
   ])

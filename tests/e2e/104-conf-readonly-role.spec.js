@@ -458,7 +458,8 @@ test('root sees every control', async () => {
     await page.goto('/adminPage/http');
     await expectToolbar(page, HTTP_ALL);
     await expect(banner(page)).toHaveCount(0);
-    expect(await labels(httpRow(page).locator('.actions'))).toEqual(['commonStr.edit', 'commonStr.del', 'commonStr.up', 'commonStr.down'].map(label));
+    const rowNames = await httpRow(page).locator('.actions button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    expect(rowNames.map(noSpaces)).toEqual(['commonStr.edit', 'commonStr.del', 'commonStr.up', 'commonStr.down'].map(label));
     expect(await actionsIn(httpRow(page))).toEqual(['edit', 'del']);
     await expect(action(page, 'map-add')).toBeVisible();
     expect(await actionsIn(mapRow(page))).toEqual(['map-edit', 'map-del']);

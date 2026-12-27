@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -38,6 +40,9 @@ async function mountPage() {
 type Page = Awaited<ReturnType<typeof mountPage>>
 const button = (page: Page, label: string) => page.findAll('button').find(b => b.text() === label)!
 const headers = (page: Page) => page.findAll('thead th').map(th => th.text())
+const actions = (page: Page) => page.findAll('tbody tr.ant-table-row').map(tr => tr.findAll('.actions button'))
+// jsdom 不排版，寫在 <style> 的數值直接讀原始檔（工作目錄是 frontend）
+const source = readFileSync(resolve(process.cwd(), 'src/pages/upstream/UpstreamPage.vue'), 'utf8')
 const lastConfirm = () => vi.mocked(Modal.confirm).mock.calls.at(-1)![0]
 
 beforeEach(() => {
@@ -182,10 +187,40 @@ it('edit of block row opens block editor without legacy form', async () => {
     upstreamServerList: [], paramJson: null,
   })
   const page = await mountPage()
-  await page.get('tbody .actions').findAll('button').find(b => b.text() === 'commonStr.edit')!.trigger('click')
+  await page.get('tbody .actions').get('[aria-label="commonStr.edit"]').trigger('click')
   await flushPromises()
   const editor = page.findComponent({ name: 'BlockEditorModal' })
   expect(editor.props('open')).toBe(true)
   expect(editor.props('options')).toEqual({ kind: 'upstream', id: 'a', header: 'upstream n', body: 'server 1.1.1.1:80;', context: 'stream-upstream' })
   expect(page.findComponent({ name: 'UpstreamFormModal' }).props('open')).toBe(false)
+})
+
+it('row actions are six icon buttons in a 224px column', async () => {
+  const page = await mountPage()
+  for (const buttons of actions(page)) {
+    expect(buttons.map(b => b.attributes('aria-label'))).toEqual(
+      ['preview', 'edit', 'clone', 'del', 'up', 'down'].map(key => 'commonStr.' + key))
+    expect(buttons.map(b => b.text())).toEqual(Array(6).fill(''))
+    expect(buttons.map(b => b.get('.anticon').classes()[1])).toEqual(
+      ['eye', 'edit', 'copy', 'delete', 'arrow-up', 'arrow-down'].map(name => 'anticon-' + name))
+    expect(buttons.map(b => b.classes().includes('ant-btn-dangerous'))).toEqual([false, false, false, true, false, false])
+    expect(buttons.some(b => b.attributes('title') !== undefined)).toBe(false)
+  }
+  expect(actions(page)).toHaveLength(2)
+  const index = headers(page).indexOf('commonStr.operation')
+  expect(page.findAll('colgroup col')[index].attributes('style')).toBe('width: 224px;')
+  expect(page.findAll('tbody tr.ant-table-row')[0].findAll('td')[index].attributes('style')).toContain('padding-inline: 12px')
+  expect(source).toMatch(/\.actions \{[^}]*flex-wrap: nowrap;[^}]*gap: 4px;/)
+})
+
+it('clone and delete icons still ask first', async () => {
+  const page = await mountPage()
+  await page.get('[data-action=clone]').trigger('click')
+  expect(lastConfirm().content).toBe('serverStr.confirmClone')
+  expect(fetchDetail).not.toHaveBeenCalled()
+  await page.get('[data-action=del]').trigger('click')
+  expect(lastConfirm().content).toBe('commonStr.confirmDel')
+  expect(removeUpstreams).not.toHaveBeenCalled()
+  await lastConfirm().onOk!()
+  expect(removeUpstreams).toHaveBeenCalledWith(['a'])
 })
