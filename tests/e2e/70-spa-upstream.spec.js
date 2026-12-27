@@ -500,6 +500,7 @@ test('block editor add with title conflict, preview, error caret and save', asyn
   await open(page);
   await button(toolbar(page), 'upstreamStr.addBlock').click();
   await expect(page.locator('#blockHeader')).toBeVisible();
+  await expect(page.locator('.block-row')).toHaveCSS('grid-template-columns', /^170px /);
   const context = page.locator('.ant-select').filter({ has: page.locator('#blockContext') });
   await expect(context).not.toHaveClass(/ant-select-disabled/);
   await context.locator('.ant-select-selector').click();

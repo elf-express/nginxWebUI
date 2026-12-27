@@ -26,30 +26,33 @@ function noEntryImports(): Plugin {
 
 /**
  * 每頁只 <link> 自己的 <入口>.css，共用 chunk 的 CSS 另存成檔後沒有人載入。
- * 語言對話框由外框與登入頁共用，把它的樣式併回用到它的入口 CSS。
- * 找不到這個檔、或沒有入口用到它，代表共用方式變了：讓 build 失敗，不要默默少了樣式。
+ * 把列出的共用元件樣式併回用到它的入口 CSS；頁面自己沒有 CSS 時補一個 <入口>.css。
+ * 找不到檔、或沒有入口用到它，代表共用方式變了：讓 build 失敗，不要默默少了樣式。
  */
-function languageDialogCss(): Plugin {
-  const file = 'LanguageDialog.css'
+function sharedComponentCss(files: string[]): Plugin {
   return {
-    name: 'language-dialog-css',
+    name: 'shared-component-css',
     apply: 'build',
     generateBundle(_options, bundle) {
-      const shared = bundle[file]
-      if (shared?.type !== 'asset') this.error(`${file} not found: update or remove the language-dialog-css plugin`)
-      const uses = (name: string, seen = new Set<string>()): boolean => {
+      const uses = (name: string, file: string, seen = new Set<string>()): boolean => {
         const chunk = bundle[name]
         if (chunk?.type !== 'chunk' || seen.has(name)) return false
         seen.add(name)
-        return !!chunk.viteMetadata?.importedCss.has(file) || chunk.imports.some((next) => uses(next, seen))
+        return !!chunk.viteMetadata?.importedCss.has(file) || chunk.imports.some((next) => uses(next, file, seen))
       }
-      const entries = Object.values(bundle).filter((item) => item.type === 'chunk')
-        .filter((chunk) => chunk.isEntry && uses(chunk.fileName))
-      if (!entries.length) this.error(`no entry uses ${file}: update or remove the language-dialog-css plugin`)
-      for (const chunk of entries) {
-        const own = bundle[`${chunk.name}.css`]
-        if (own?.type !== 'asset') this.error(`${chunk.name} uses ${file} but has no css of its own`)
-        own.source = `${shared.source}${own.source}`
+      const entries = Object.values(bundle).filter((item) => item.type === 'chunk').filter((chunk) => chunk.isEntry)
+      const extra = new Map<string, string>()
+      for (const file of files) {
+        const shared = bundle[file]
+        if (shared?.type !== 'asset') this.error(`${file} not found: update the shared-component-css list`)
+        const users = entries.filter((chunk) => uses(chunk.fileName, file))
+        if (!users.length) this.error(`no entry uses ${file}: update the shared-component-css list`)
+        for (const { name } of users) extra.set(name, `${extra.get(name) ?? ''}${shared.source}`)
+      }
+      for (const [name, css] of extra) {
+        const own = bundle[`${name}.css`]
+        if (own?.type === 'asset') own.source = `${css}${own.source}`
+        else this.emitFile({ type: 'asset', fileName: `${name}.css`, source: css })
       }
     },
   }
@@ -58,7 +61,9 @@ function languageDialogCss(): Plugin {
 // 產物直接寫進 Maven 的 target/classes，jar 以 /js/spa/* 提供。
 // 入口與 CSS 檔名固定（Freemarker 以 ?v=版本 做快取失效），共用 chunk 與其他資產帶 hash。
 export default defineConfig({
-  plugins: [vue(), noEntryImports(), languageDialogCss()],
+  plugins: [vue(), noEntryImports(), sharedComponentCss([
+    'LanguageDialog.css', 'BlockEditorModal.css', 'PreviewModal.css', 'DiffModal.css',
+  ])],
   base: './',
   build: {
     outDir: fileURLToPath(new URL('../target/classes/static/js/spa', import.meta.url)),
