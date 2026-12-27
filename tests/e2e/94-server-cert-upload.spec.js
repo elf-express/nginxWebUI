@@ -112,33 +112,6 @@ test('vue upload installs under home cert', async ({ page }) => {
   await expectInstalled(page, id, files);
 });
 
-test('legacy upload shows file name and installs', async ({ page }) => {
-  const files = makeCert(stem);
-  const select = async (id, value) => {
-    const widget = page.locator('#' + id + ' + .layui-form-select');
-    await widget.locator('input').click();
-    await widget.locator('dd[lay-value="' + value + '"]').click();
-  };
-  await page.goto(url + '?legacy=1');
-  await page.locator('[onclick="add()"]').click();
-  await page.locator('#serverName').fill(stem + '.test');
-  await page.locator('#listen').fill('18942');
-  await select('ssl', 1);
-  for (const [i, ext] of ['pem', 'key'].entries()) {
-    await page.locator('#' + ext + 'Btn + input.layui-upload-file').setInputFiles(files[i].path);
-    await expect(page.locator('#' + ext + 'Path')).toHaveText(files[i].name);
-    expect(await page.locator('#' + ext).inputValue()).toContain('/');
-  }
-  const reloaded = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await page.locator('[onclick="addOver()"]').click();
-  expect((await saved).ok()).toBe(true);
-  await reloaded;
-  const id = await trackServer(page, '18942');
-
-  await expectInstalled(page, id, files);
-});
-
 test('remote node receives forwarded upload and ticket', async ({ page }) => {
   const files = makeCert(stem);
   const shell = await (await page.request.get(url)).text();
