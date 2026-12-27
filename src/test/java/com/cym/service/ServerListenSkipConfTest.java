@@ -4,9 +4,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -428,6 +432,18 @@ class ServerListenSkipConfTest {
 			assertTrue(conf.listenValid(a), output);
 			assertEquals(1 + ipv6, listenLines(output), output);
 		}
+	}
+
+	/** E-846：存檔會放行的轉址埠寫法。 */
+	static Stream<Arguments> savedRewriteListenValues() {
+		return Stream.concat(Stream.of("80", "80-90", "80-80", "127.0.0.1:80", "[::1]:80-90")
+				.flatMap(value -> Stream.of(Arguments.of(value, 0), Arguments.of(value, 1))), Stream.of(Arguments.of("unix:80", 0)));
+	}
+
+	@ParameterizedTest
+	@MethodSource("savedRewriteListenValues")
+	void savedRewriteListenValuesAreGenerated(String rewriteListen, int ipv6) {
+		assertRedirect(rewriteListen, ipv6, true);
 	}
 
 	@Test
