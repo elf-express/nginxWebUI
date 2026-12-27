@@ -13,6 +13,7 @@
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -169,11 +170,22 @@ test.describe('e626 monitor at the default url', () => {
     });
   });
 
+  for (const [name, pattern, status, textOf] of [
+    ['bundle 404', '**/js/spa/monitor.js*', 404, dictionaryText],
+    ['i18n 500', '**/adminPage/i18n*', 500, builtInText],
+  ]) {
+    test('default url shows load failure on ' + name, async ({ browser }) => {
+      await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+        const text = await textOf(page);
+        await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
+        await expectStaysOnLoadFailure(page, VUE_URL + '?e626=1', text, '#netDiv');
+      });
+    });
+  }
+
   test('default url falls back once', async ({ browser }) => {
     for (const [name, pattern, status] of [
-      ['bundle', '**/js/spa/monitor.js*', 404],
       ['pageData', PAGE_DATA, 404],
-      ['i18n', '**/adminPage/i18n*', 500],
     ]) {
       await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
         const navigations = [];

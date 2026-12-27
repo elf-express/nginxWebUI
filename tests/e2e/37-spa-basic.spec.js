@@ -1,8 +1,9 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
+const { BUILT_IN, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 // basic 頁 Vue 版（E-206 Phase 0）：預設新頁、功能與舊頁等價、legacy 逃生口、
-// bundle／字典失敗回落、資料失敗可重試、session 過期導回登入。
+// bundle／字典失敗顯示訊息、資料失敗可重試、session 過期導回登入。
 const H1 = /基本參數配置|基本参数配置/;
 const ADD = /添加基本參數配置|添加基本参数配置/;
 // antd 會在兩個中文字的按鈕文字間插入空白（「提 交」）
@@ -111,26 +112,22 @@ test.describe('basic 頁 Vue 版', () => {
     await expect(page.locator('#app')).toHaveCount(0);
   });
 
-  test('bundle 載入失敗自動回舊版', async ({ page }) => {
+  test('bundle 載入失敗 shows load failure', async ({ page }) => {
+    const text = await dictionaryText(page);
     await page.route('**/js/spa/basic.js*', (route) => route.fulfill({ status: 404, body: '' }));
-    await page.goto('/adminPage/basic');
-    await page.waitForURL(/legacy=1/);
-    await expect(page.locator('table.layui-table').first()).toBeVisible();
+    await expectStaysOnLoadFailure(page, '/adminPage/basic', text, 'table.layui-table');
   });
 
-  test('bundle 執行時丟錯自動回舊版', async ({ page }) => {
+  test('bundle 執行時丟錯 shows load failure', async ({ page }) => {
+    const text = await dictionaryText(page);
     await page.route('**/js/spa/basic.js*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/javascript', body: 'throw new Error("boom")' }));
-    await page.goto('/adminPage/basic');
-    await page.waitForURL(/legacy=1/);
-    await expect(page.locator('table.layui-table').first()).toBeVisible();
+    await expectStaysOnLoadFailure(page, '/adminPage/basic', text, 'table.layui-table');
   });
 
-  test('i18n 字典取不到時回舊版', async ({ page }) => {
+  test('i18n 字典取不到 shows load failure', async ({ page }) => {
     await page.route('**/adminPage/i18n*', (route) => route.fulfill({ status: 500, body: '' }));
-    await page.goto('/adminPage/basic');
-    await page.waitForURL(/legacy=1/);
-    await expect(page.locator('table.layui-table').first()).toBeVisible();
+    await expectStaysOnLoadFailure(page, '/adminPage/basic', BUILT_IN, 'table.layui-table');
   });
 
   test('頁面資料失敗時顯示錯誤，重新載入後恢復', async ({ page }) => {

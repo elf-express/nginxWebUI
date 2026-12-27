@@ -1,8 +1,8 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { mount } from '@vue/test-utils'
-import { expect, it } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
 import CodeEditor from '../../shared/components/CodeEditor.vue'
 import TargetPanel from './TargetPanel.vue'
 import SubFileList from './SubFileList.vue'
@@ -37,4 +37,42 @@ it('main editors are 420px and sub editors keep 300px', () => {
   expect(w.find('.main-editor .sub-file').exists()).toBe(false)
   const page = readFileSync(resolve(process.cwd(), 'src/pages/conf/ConfPage.vue'), 'utf8')
   expect(page).toMatch(/:deep\(\.main-editor \.CodeMirror\) \{[^}]*\bheight: 420px; min-height: 360px;/)
+})
+
+enableAutoUnmount(afterEach)
+afterEach(() => { document.body.innerHTML = '' })
+
+const shown = () => [...document.querySelectorAll<HTMLElement>('.ant-tooltip')]
+  .filter(el => el.style.display !== 'none').map(el => el.textContent)
+
+// jsdom 沒有版面也沒有 ResizeObserver：指定尺寸後用視窗 resize 讓它重量
+async function showHeading(value: string, scroll: number) {
+  mount(TargetPanel, { props: { ext, path: value, decompose: false }, attachTo: document.body,
+    global: { stubs: { CodeEditor: true, SubFileList: true } } })
+  const heading = document.querySelector<HTMLElement>('h2#conf-target-title')!
+  Object.defineProperty(heading, 'scrollWidth', { configurable: true, value: scroll })
+  Object.defineProperty(heading, 'clientWidth', { configurable: true, value: 200 })
+  window.dispatchEvent(new Event('resize'))
+  await flushPromises()
+  return heading
+}
+
+it('heading has no tabindex when it fits', async () => {
+  const heading = await showHeading('/etc/nginx', 200)
+  expect(heading.textContent).toBe('confStr.target：/etc/nginx')
+  expect(heading.hasAttribute('tabindex')).toBe(false)
+  expect(heading.id).toBe('conf-target-title')
+  expect(document.querySelector('section.target-main')!.getAttribute('aria-labelledby')).toBe('conf-target-title')
+})
+
+it('truncated heading is focusable and shows the whole heading', async () => {
+  const heading = await showHeading('/etc/<b>x</b>/nginx', 300)
+  expect(heading.getAttribute('tabindex')).toBe('0')
+  expect(heading.textContent).toBe('confStr.target：/etc/<b>x</b>/nginx')
+  expect(heading.id).toBe('conf-target-title')
+  expect(document.querySelector('section.target-main')!.getAttribute('aria-labelledby')).toBe('conf-target-title')
+
+  heading.focus()
+  await vi.waitFor(() => expect(shown()).toEqual(['confStr.target：/etc/<b>x</b>/nginx']))
+  expect(document.querySelector('.ant-tooltip b')).toBeNull()
 })

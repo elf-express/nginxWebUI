@@ -8,6 +8,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, apiPost, loginAs, newSessionAs, createLimitedAdmin, adminIdByName,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const DEFAULT = '/adminPage/protectionCert';
 const LEGACY = DEFAULT + '?legacy=1';
@@ -108,9 +109,18 @@ test.describe('legacy search', () => {
   });
 });
 
+for (const [name, url, status, textOf] of [
+  ['bundle 404 shows load failure', '**/js/spa/protectionCert.js*', 404, dictionaryText],
+  ['i18n 500 shows load failure', '**/adminPage/i18n*', 500, builtInText],
+]) {
+  test(name, async ({ page }) => {
+    const text = await textOf(page);
+    await page.route(url, (route) => route.fulfill({ status }));
+    await expectStaysOnLoadFailure(page, DEFAULT, text, '.layui-tab');
+  });
+}
+
 for (const [name, url, status, hash] of [
-  ['bundle 404 falls back once', '**/js/spa/protectionCert.js*', 404, ''],
-  ['i18n 500 falls back once', '**/adminPage/i18n*', 500, ''],
   ['pageData 404 falls back to legacy', '**/protectionCert/pageData*', 404, ''],
   ['certPage 404 falls back to legacy', '**/protectionCert/certPage*', 404, '#cert'],
 ]) {

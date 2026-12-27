@@ -278,7 +278,7 @@ public class NginxTestService {
 			return new NginxTestResult(false, cmd, e.partialOutput(), true);
 		} catch (Exception e) {
 			logger.error(e.getMessage(), e);
-			output = String.valueOf(e.getMessage());
+			output = e.getMessage();
 		}
 		output = output == null ? "" : output;
 		return new NginxTestResult(output.contains("test is successful"), cmd, output);
