@@ -6,9 +6,17 @@ export interface MonitorDisk {
   percent: number
 }
 
+/** 硬碟整體用量（E-833）：used、total 是格式化後的字串，percent 為 0–100 的數字 */
+export interface DiskSummary {
+  used: string
+  total: string
+  percent: number
+}
+
 /** GET monitor/pageData：遠端模式是節點的資料 */
 export interface MonitorPageData {
   disks: MonitorDisk[]
+  diskSummary?: DiskSummary | null
   isInit: boolean
   nginxExe: string
   nginxDir: string

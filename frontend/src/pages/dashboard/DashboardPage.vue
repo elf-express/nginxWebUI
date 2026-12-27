@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchPostEffect } from 'vue'
 import { Alert, Button, ConfigProvider, RadioButton, RadioGroup, Select, Tag } from 'ant-design-vue'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
@@ -25,6 +25,7 @@ import {
   makeLatest,
   sectionText,
   shareOf,
+  statColumns,
   statusColor,
   statusKey,
   trendOption,
@@ -32,17 +33,20 @@ import {
   type DashboardSnapshot,
   type Section,
   type Span,
+  type StatCard,
   type Traffic,
   type Waf,
 } from './model'
 
 /**
  * canManage：超管才有 QPS 重試與停用（E-624），預設 false；
- * headingLevel：嵌在 Vue 監控首頁時是 2（整頁只有一個 h1），舊頁照舊是 1。
+ * headingLevel：嵌在 Vue 監控首頁時是 2（整頁只有一個 h1），舊頁照舊是 1；
+ * extraCards：接在原有統計卡之後的卡片（E-833）；沒給時標記與樣式不變。
  */
-const props = withDefaults(defineProps<{ canManage?: boolean; headingLevel?: 1 | 2 }>(), {
+const props = withDefaults(defineProps<{ canManage?: boolean; headingLevel?: 1 | 2; extraCards?: StatCard[] }>(), {
   canManage: false,
   headingLevel: 1,
+  extraCards: undefined,
 })
 const titleTag = computed(() => (props.headingLevel === 2 ? 'h2' : 'h1'))
 
@@ -62,6 +66,10 @@ const errorText = ref('')
 const loading = ref(false)
 const trafficEl = ref<HTMLElement | null>(null)
 const wafEl = ref<HTMLElement | null>(null)
+const rootEl = ref<HTMLElement | null>(null)
+// 量不到寬度（沒有 ResizeObserver）時用 4 欄
+const columns = ref<8 | 4 | 2>(4)
+const hasExtraCards = computed(() => props.extraCards !== undefined)
 const charts: { traffic: EChartsType | null; waf: EChartsType | null } = { traffic: null, waf: null }
 const trendObservers: ResizeObserver[] = []
 const latest = makeLatest()
@@ -82,12 +90,13 @@ const wafData = computed(() => (waf.value?.status === 'unavailable' ? null : waf
 const globeStatus = computed(() => traffic.value?.status ?? 'unavailable')
 const globeLoading = computed(() => !snapshot.value && !errorText.value)
 
-const cards = computed(() => [
+const cards = computed<StatCard[]>(() => [
   { name: 'requests', label: t('dashboardStr.requests'), value: formatCount(traffic.value, (d) => d.requests) },
   { name: 'uniqueIps', label: t('dashboardStr.uniqueIps'), value: formatCount(traffic.value, (d) => d.uniqueIps) },
   { name: 'status4xx', label: t('dashboardStr.status4xx'), value: formatCount(traffic.value, (d) => d.status4xx) },
   { name: 'status5xx', label: t('dashboardStr.status5xx'), value: formatCount(traffic.value, (d) => d.status5xx) },
   { name: 'wafBlocks', label: t('dashboardStr.wafBlocks'), value: formatCount(waf.value, (d) => d.blocks) },
+  ...(props.extraCards ?? []),
 ])
 
 const recent = computed(() => (wafData.value?.recent ?? []).slice(0, RECENT_LIMIT))
@@ -191,6 +200,17 @@ function onResize(): void {
   charts.waf?.resize()
 }
 
+// 只在有外部卡片時量內容區寬度；失效或卸載時由 onCleanup 解除觀察
+watchPostEffect((onCleanup) => {
+  const el = rootEl.value
+  if (!hasExtraCards.value || !el || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(() => {
+    columns.value = statColumns(el.clientWidth)
+  })
+  observer.observe(el)
+  onCleanup(() => observer.disconnect())
+})
+
 // 換篩選時先清掉舊資料，回應回來前不把舊篩選的數字掛在新篩選下；輪詢與重新整理不清，避免閃爍
 watch([serverId, span], () => {
   snapshot.value = null
@@ -222,7 +242,7 @@ onBeforeUnmount(() => {
 
 <template>
   <ConfigProvider :theme="theme" :locale="locale">
-    <section class="dashboard" aria-labelledby="dashboard-title">
+    <section ref="rootEl" class="dashboard" aria-labelledby="dashboard-title">
       <header class="dash-header">
         <div class="dash-heading">
           <component :is="titleTag" id="dashboard-title" class="dash-title">{{ t('dashboardStr.title') }}</component>
@@ -246,12 +266,21 @@ onBeforeUnmount(() => {
         <Alert type="error" show-icon role="alert" :message="errorText" />
       </div>
 
-      <ul class="dash-stats">
-        <li v-for="c in cards" :key="c.name" class="stat" :data-testid="`stat-${c.name}`">
+      <ul class="dash-stats" :data-cols="hasExtraCards ? columns : undefined">
+        <li
+          v-for="c in cards"
+          :key="c.name"
+          class="stat"
+          :data-testid="`stat-${c.name}`"
+          :aria-busy="c.busy ? 'true' : undefined"
+        >
+          <span v-if="c.tag" class="stat-node" :title="c.tag">{{ c.tag }}</span>
           <span class="stat-label">{{ c.label }}</span>
           <strong class="stat-value">{{ c.value }}</strong>
+          <span v-if="c.sub" class="stat-sub">{{ c.sub }}</span>
         </li>
       </ul>
+      <slot name="below-stats" />
 
       <GlobePanel :countries="traffic?.data?.countries ?? []" :status="globeStatus" :loading="globeLoading" />
 
@@ -425,6 +454,53 @@ onBeforeUnmount(() => {
   font-weight: 600;
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+.dash-stats[data-cols] {
+  gap: 10px;
+}
+.dash-stats[data-cols='8'] {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+.dash-stats[data-cols='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.dash-stats[data-cols='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.dash-stats[data-cols] .stat {
+  gap: 3px;
+  padding: 10px 12px;
+}
+.dash-stats[data-cols] .stat-label {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-stats[data-cols] .stat-value {
+  font-size: 22px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.stat-sub {
+  color: #8c8c8c;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.stat-node {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 5px;
+  border: 1px solid #91caff;
+  border-radius: 3px;
+  background: #e6f4ff;
+  color: #1677cc;
+  font-size: 10px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dash-sections {
   display: grid;
