@@ -1,3 +1,5 @@
+import { fetchShellBootstrap } from './shellBootstrap'
+
 const BUILT_IN = { message: 'Failed to load the page.', reload: 'Reload' }
 
 /**
@@ -18,4 +20,17 @@ export function showLoadFailure(target: HTMLElement, text: { message: string; re
   block.setAttribute('role', 'alert')
   block.append(message, button)
   target.replaceChildren(block)
+}
+
+/**
+ * 資料端點回 404 時問主控：是遠端節點就回「節點版本過舊」的文字（取自主控字典，舊節點的字典可能沒有這個鍵）。
+ * 本機、主控問不到或沒有這個鍵都回 null，呼叫端照一般讀取失敗顯示。
+ */
+export async function nodeOutdatedMessage(): Promise<string | null> {
+  try {
+    const { node, messages } = await fetchShellBootstrap()
+    return node.kind === 'remote' ? (messages['shellStr.nodeOutdated'] ?? null) : null
+  } catch {
+    return null
+  }
 }

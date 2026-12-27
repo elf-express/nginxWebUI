@@ -3,7 +3,7 @@ import { Alert, Breadcrumb, BreadcrumbItem, Button, ConfigProvider } from 'ant-d
 import { antLocaleOf } from '../antLocale'
 import { getLang, t } from '../i18n'
 
-defineProps<{ titleKey: string; loadError?: boolean }>()
+defineProps<{ titleKey: string; loadError?: boolean; loadMessage?: string | null }>()
 defineEmits<{ reload: [] }>()
 
 const theme = { token: { colorPrimary: '#1e9fff' } }
@@ -18,7 +18,7 @@ const locale = antLocaleOf(getLang())
         <BreadcrumbItem><a href="/adminPage/monitor">{{ t('commonStr.home') }}</a></BreadcrumbItem>
         <BreadcrumbItem>{{ t(titleKey) }}</BreadcrumbItem>
       </Breadcrumb>
-      <Alert v-if="loadError" type="error" show-icon :message="t('spaStr.loadFailed')">
+      <Alert v-if="loadError" type="error" show-icon :message="loadMessage || t('spaStr.loadFailed')">
         <template #action>
           <Button size="small" @click="$emit('reload')">{{ t('spaStr.reload') }}</Button>
         </template>

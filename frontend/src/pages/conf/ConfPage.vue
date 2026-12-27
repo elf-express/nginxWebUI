@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Alert, Button, Modal, Switch, message } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
-import { legacyUrl } from '../../shared/bootstrap'
 import { t } from '../../shared/i18n'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { isMissingEndpoint } from '../../shared/missingEndpoint'
 import { notifyError } from '../../shared/notify'
 import DiffModal from '../../shared/components/DiffModal.vue'
@@ -42,6 +42,8 @@ const switching = ref(false)
 const diffOpen = ref(false)
 const open = ref(false)
 const loadError = ref(false)
+/** 遠端節點版本過舊的提示；null 時照一般讀取失敗顯示 */
+const outdated = ref<string | null>(null)
 let targetRequest = 0
 let generatedRequest = 0
 const generatedReady = ref(false)
@@ -240,6 +242,7 @@ async function load() {
   // 不等角色：內容先顯示，回應為超管後寫入控制項才出現
   void loadRole()
   loadError.value = false
+  outdated.value = null
   try {
     const result = await fetchPageData()
     data.value = result
@@ -249,8 +252,8 @@ async function load() {
     decompose.value = result.decompose
     await Promise.all([loadGenerated(), reloadTarget()])
   } catch (error) {
-    if (isMissingEndpoint(error)) window.location.replace(legacyUrl(window.location))
-    else loadError.value = true
+    if (isMissingEndpoint(error)) outdated.value = await nodeOutdatedMessage()
+    loadError.value = true
   }
 }
 
@@ -360,7 +363,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <PageFrame title-key="menuStr.conf" :load-error="loadError" @reload="load">
+  <PageFrame title-key="menuStr.conf" :load-error="loadError" :load-message="outdated" @reload="load">
     <template #toolbar>
       <template v-if="data">
         <Button data-action="compare" @click="compare">{{ t('confStr.compare') }}</Button>
