@@ -187,21 +187,23 @@ test('export and sync pack omit non-PEM cert content', async ({ page }) => {
   expect(synced).not.toContain('root:x:0:0');
 });
 
-test('legacy test port shows message as text', async ({ page }) => {
+test('test port shows message as text', async ({ page }) => {
   const markup = '<img src=x onerror=window.__x=1>';
   const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
-  // 回應由攔截提供：這支案例驗的是舊頁怎麼顯示 msg，不是伺服器怎麼組 msg。
-  await page.route('**/adminPage/server/testPort', route => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify({ success: false, msg: messages['serverStr.portUnparsable'] + ': ' + markup }),
-  }));
-  await page.goto(url + '?legacy=1');
-  // testPort() 先用原生 confirm，Playwright 預設會按取消。
-  page.once('dialog', d => d.accept());
-  await page.locator('[onclick="testPort()"]').click();
+  const text = messages['serverStr.portUnparsable'] + ': ' + markup;
+  const errors = [];
+  page.on('pageerror', e => errors.push(e));
+  // 回應由攔截提供：這支案例驗的是頁面怎麼顯示 msg，不是伺服器怎麼組 msg。
+  await page.route('**/adminPage/server/testPort', route => route.fulfill({ json: { success: false, msg: text } }));
+  await page.goto(url);
+  await action(page, 'test-port').click();
+  const confirm = page.locator('.ant-modal-confirm-confirm:visible');
+  await expect(confirm).toContainText(messages['serverStr.testAllPort']);
+  await confirm.locator('.ant-btn-primary').click();
 
-  const content = page.locator('.layui-layer-dialog .layui-layer-content');
-  await expect(content).toContainText(markup);
-  await expect(content.locator('img')).toHaveCount(0);
+  const warning = page.locator('.ant-modal-confirm-warning:visible');
+  await expect(warning).toContainText(text);
+  await expect(warning.locator('img')).toHaveCount(0);
   expect(await page.evaluate(() => window.__x)).toBeUndefined();
+  expect(errors).toEqual([]);
 });
