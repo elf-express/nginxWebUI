@@ -226,7 +226,7 @@ test('download and tail work for path with spaces and symbols', async ({ page })
   const iframe = page.locator('.ant-modal iframe[src*="/adminPage/log/tail?"]');
   await expect(iframe).toHaveAttribute('src', url + '/tail?id=' + encodeURIComponent(id));
   await expect(iframe.contentFrame().getByRole('heading', { name: 'Log viewer' })).toBeVisible();
-  await expect(iframe.contentFrame().locator('pre code')).toHaveText('fixture');
+  await expect(iframe.contentFrame().getByTestId('raw-text')).toHaveText('fixture');
   await page.locator('.ant-modal-close').click();
   await expect(page.locator('.ant-modal')).toHaveCount(0);
   await expect(rows(page)).toContainText(filename);
