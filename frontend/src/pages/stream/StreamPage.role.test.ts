@@ -89,7 +89,8 @@ async function expectPreviewWorks(page: Page) {
   await button(page, 'Preview').trigger('click')
   await flushPromises()
   expect(page.findComponent(PreviewModal).exists()).toBe(true)
-  expect(document.querySelector<HTMLTextAreaElement>('.preview-text')!.value).toBe('stream conf')
+  expect(document.querySelector('.ant-modal .code-text')!.textContent).toBe('stream conf')
+  expect(document.querySelector('.preview-subtitle')).toBeNull()
   const close = [...document.querySelectorAll<HTMLButtonElement>('.ant-modal-footer button')].find(b => b.textContent === 'Close')!
   close.click()
   await flushPromises()
