@@ -240,10 +240,6 @@ test.describe('admin TOTP secret', () => {
       has: page.getByRole('cell', { name, exact: true }),
     });
     const modal = (page) => page.getByRole('dialog');
-    const legacyRow = (page, name) => page.locator('.layui-body .layui-table tbody tr').filter({
-      has: page.locator('td:nth-child(2)').getByText(name, { exact: true }),
-    });
-    const qrLayer = (page) => page.locator('.layui-layer').filter({ has: page.locator('#qrDiv') });
 
     function button(scope, key) {
       const label = messages[key];
@@ -255,11 +251,6 @@ test.describe('admin TOTP secret', () => {
       await page.goto(url);
       await expect(page.locator('#app h1')).toHaveText(messages['menuStr.admin']);
       await expect(accountRow(page, A.name)).toBeVisible();
-    }
-
-    async function openLegacy(page) {
-      await page.goto(url + '?legacy=1');
-      await expect(legacyRow(page, A.name)).toBeVisible();
     }
 
     test.beforeEach(async ({ page }) => {
@@ -346,33 +337,33 @@ test.describe('admin TOTP secret', () => {
       await expect(modal(page)).toHaveCount(0);
     });
 
-    test('legacy page keeps only the latest QR response', async ({ page }) => {
+    test('Vue QR dialog ignores a late response', async ({ page }) => {
       const routes = [];
-      const isSecret = (req) => new URL(req.url()).pathname === url + '/totpSecret';
-      const forId = (id) => (req) => isSecret(req) && new URLSearchParams(req.postData() || '').get('id') === id;
+      const pageErrors = [];
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+      const showsKey = (key) => modal(page).locator('.totp-secret').evaluate((el, k) => el.textContent.includes(k), key);
       await page.route('**/adminPage/admin/totpSecret', (route) => { routes.push(route); });
-      await openLegacy(page);
+      await openVue(page);
 
-      const sentA = page.waitForRequest(forId(A.id), { timeout: 5000 });
-      await legacyRow(page, A.name).locator('button[onclick^="qr("]').click();
-      await sentA;
-      const sentC = page.waitForRequest(forId(C.id), { timeout: 5000 });
-      await legacyRow(page, C.name).locator('button[onclick^="qr("]').click();
-      await sentC;
+      await button(accountRow(page, A.name), 'adminStr.qr').click();
+      await expect.poll(() => routes.length).toBe(1);
+      await modal(page).press('Escape');
+      await expect(modal(page)).toHaveCount(0);
+      await button(accountRow(page, C.name), 'adminStr.qr').click();
       await expect.poll(() => routes.length).toBe(2);
 
       await routes[1].continue();
-      await expect.poll(() => page.locator('#qrKey').evaluate((el) => el.textContent.length > 0)).toBe(true);
-      const answeredA = page.waitForResponse((res) => forId(A.id)(res.request()));
+      await expect(modal(page).locator('.totp-secret')).toBeVisible();
+      expect(await showsKey(KC)).toBe(true);
+      const answeredA = page.waitForResponse((res) => res.request() === routes[0].request());
       await routes[0].continue();
       await answeredA;
       await page.waitForTimeout(500);
 
-      await expect(qrLayer(page)).toHaveCount(1);
-      expect(await page.locator('#qrKey').evaluate((el, k) => el.textContent === k, KC)).toBe(true);
-      await qrLayer(page).locator('.layui-layer-close').click();
-      await expect.poll(async () => (await page.locator('#qrImg').getAttribute('src')) === ''
-        && (await page.locator('#qrKey').textContent()) === '').toBe(true);
+      await expect(modal(page)).toHaveCount(1);
+      expect(await showsKey(KC)).toBe(true);
+      await expect(page.locator('.ant-message-error')).toHaveCount(0);
+      expect(pageErrors.length).toBe(0);
     });
 
   });

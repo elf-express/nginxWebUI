@@ -10,15 +10,6 @@ const MIGRATED_PAGES = ['/adminPage/monitor', '/adminPage/export', '/adminPage/o
 const SPA_PAGES = ['/adminPage/basic', ...MIGRATED_PAGES];
 // 這四頁的寫入按鈕要等本機角色回應才出現（E-733），沒等到就檢查會漏掉它們
 const ROLE_PAGES = ['/adminPage/basic', '/adminPage/template', UPSTREAM_PAGE, STREAM_PAGE];
-const LISTING_PAGES = [
-  '/adminPage/server?legacy=1',
-  '/adminPage/http?legacy=1',
-  '/adminPage/conf?legacy=1',
-  '/adminPage/cert',
-  '/adminPage/denyAllow',
-  PROTECTION_CERT_PAGE + '?legacy=1',
-  ...SPA_PAGES,
-];
 
 async function gotoSettled(page, path) {
   await page.goto(path);
@@ -197,7 +188,25 @@ test('login and noServer icon-only buttons have aria-label', async ({ page, brow
   }
 });
 
-for (const path of LISTING_PAGES) {
+test('protection cert tabs have no javascript links', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await gotoSettled(page, PROTECTION_CERT_PAGE);
+  const tabs = page.locator('#app [role="tab"]');
+  await expect(tabs).toHaveCount(6);
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    // 分頁內容要等自己的資料回來才出現，沒等到就檢查會漏掉；沒有 GeoIP2 模組時國家分頁只有錯誤提示、沒有按鈕
+    await expect(page.locator('#app [role="tabpanel"]').filter({ visible: true }).locator('button, .ant-alert-error').first()).toBeVisible();
+    const name = await tab.innerText();
+    expect(await page.locator('#app a[href^="javascript:"]').count(), `${name} tab has <a href="javascript:">`).toBe(0);
+    expect(await page.content(), `${name} tab contains 'javacript:' typo`).not.toContain('javacript:');
+  }
+  expect(pageErrors).toEqual([]);
+});
+
+for (const path of SPA_PAGES) {
   test(`${path}: no <a href="javascript:"> in main content or visible navigation`, async ({ page }) => {
     await gotoSettled(page, path);
     const bad = await page.evaluate(countJavascriptLinks);
