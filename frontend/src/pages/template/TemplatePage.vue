@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref, watch } from 'vue'
+import { DeleteOutlined, EditOutlined, EyeOutlined } from '@ant-design/icons-vue'
 import { Button, Collapse, CollapsePanel, Empty, Tag, type TableColumnsType } from 'ant-design-vue'
+import IconAction from '../../shared/components/IconAction.vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import ReadOnlyConfigAlert from '../../shared/components/ReadOnlyConfigAlert.vue'
@@ -17,7 +19,7 @@ const columns: TableColumnsType = [
   { title: t('commonStr.name'), key: 'name', ellipsis: true },
   { title: t('templateStr.paramCount'), dataIndex: 'paramCount', width: 110, align: 'center' },
   { title: t('templateStr.def'), key: 'def', width: 260 },
-  { title: t('commonStr.operation'), key: 'operation', width: 190 },
+  { title: t('commonStr.operation'), key: 'operation', width: 96, customCell: () => ({ style: { paddingInline: '12px' } }) },
 ]
 
 const data = ref<TemplatePageData>()
@@ -148,10 +150,10 @@ onMounted(() => {
               </template>
               <div v-else-if="column.key === 'operation'" class="actions">
                 <template v-if="canWrite">
-                  <Button :disabled="loadingDetail" data-action="edit" @click="edit(record.id)">{{ t('commonStr.edit') }}</Button>
-                  <Button danger :disabled="loadingDetail" data-action="del" @click="removeOne(record as TemplateRow)">{{ t('commonStr.del') }}</Button>
+                  <IconAction :icon="EditOutlined" :label="t('commonStr.edit')" :disabled="loadingDetail" data-action="edit" @click="edit(record.id)" />
+                  <IconAction :icon="DeleteOutlined" :label="t('commonStr.del')" danger :disabled="loadingDetail" data-action="del" @click="removeOne(record as TemplateRow)" />
                 </template>
-                <Button v-else data-action="tpl-view" @click="view(record as TemplateRow)">{{ t('templateStr.view') }}</Button>
+                <IconAction v-else :icon="EyeOutlined" :label="t('templateStr.view')" data-action="tpl-view" @click="view(record as TemplateRow)" />
               </div>
             </template>
           </PlainTable>
@@ -180,6 +182,6 @@ onMounted(() => {
 .group-count { margin-left: 8px; }
 .group-desc { margin-left: 10px; font-size: 12px; color: #737373; }
 .def-none { color: #737373; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions { display: flex; flex-wrap: nowrap; gap: 4px; }
 :deep(.ant-tag) { margin-inline-end: 4px; }
 </style>

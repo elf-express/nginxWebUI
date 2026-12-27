@@ -3,6 +3,7 @@ import { Modal, message } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError } from '../../shared/http'
 import DescrModal from '../../shared/components/DescrModal.vue'
+import PreviewModal from '../../shared/components/PreviewModal.vue'
 import { fetchLocalSuperAdmin, fetchPage, removeServers, setEnable, testPorts } from './api'
 import { EMPTY_OPTIONS, type ServerRow } from './types'
 import ServerFormModal from './ServerFormModal.vue'
@@ -237,6 +238,21 @@ it('keeps every action tied to its server even when names are missing', async ()
   expect(page.findAll('.actions button').map(button => button.attributes('data-row-id'))).toEqual(Array(6).fill('a'))
   await page.get('[data-action="preview"]').trigger('click')
   expect(page.getComponent({ name: 'PreviewModal' }).props()).toMatchObject({ open: true, type: 'server', id: 'a' })
+})
+
+it.each([
+  ['a.example.com', 'a.example.com'], ['  a.example.com ', 'a.example.com'], ['', undefined], ['  ', undefined], [null, undefined],
+])('server preview shows trimmed server name subtitle (%j)', async (serverName, subtitle) => {
+  // 目標放第二列，確認副標取自按下的那一列
+  vi.mocked(fetchPage).mockResolvedValueOnce(data([{ ...row, id: 'other', serverName: 'other.test' }, { ...row, serverName }]))
+  const page = await show()
+  await page.get('[data-row-key="a"] [data-action="preview"]').trigger('click')
+  const preview = page.getComponent(PreviewModal)
+  expect(preview.props()).toMatchObject({ open: true, type: 'server', id: 'a' })
+  expect(preview.props('subtitle')).toBe(subtitle)
+  preview.vm.$emit('close')
+  await flushPromises()
+  expect(page.findComponent(PreviewModal).exists()).toBe(false)
 })
 
 it('import keeps the active search and page', async () => {

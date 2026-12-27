@@ -164,7 +164,9 @@ const actionsIn = (scope) => scope.locator('[data-action]').evaluateAll((els) =>
 
 /** antd 會在兩個中文字之間插空格 */
 const noSpaces = (text) => text.replace(/\s/g, '');
-const labels = async (scope) => (await scope.locator('button').allTextContents()).map(noSpaces);
+/** 圖示按鈕沒有文字，名稱在 aria-label */
+const labels = async (scope) => (await scope.locator('button')
+  .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent))).map(noSpaces);
 const label = (key) => noSpaces(messages[key]);
 
 const expectToolbar = (page, names) => expect.poll(() => actionsIn(page.locator('.spa-toolbar'))).toEqual(names);
@@ -328,7 +330,7 @@ test('limited http page is read only', async () => {
     await closeModal(page);
 
     await action(page, 'preview').click();
-    await expect(page.locator('.ant-modal:visible textarea')).toHaveValue(/e636_keep 1;/);
+    await expect.poll(() => page.locator('.ant-modal:visible .code-text').textContent()).toMatch(/e636_keep 1;/);
   });
 });
 
