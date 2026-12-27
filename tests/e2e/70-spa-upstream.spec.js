@@ -1,5 +1,7 @@
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
-const { TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs } = require('./helpers');
+const { TEST_ADMIN, TEST_PASS, TEST_DATA_DIR, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
@@ -1195,4 +1197,61 @@ test('convert to block keeps the title focused when the form hands focus back', 
   await page.locator('#blockClose').click();
   await expect(page.locator('#blockHeader')).toBeHidden();
   await expect(keywords).toBeFocused();
+});
+
+function withDb(fn) {
+  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { timeout: 5000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 直接寫資料庫建一筆 upstream，回傳 id：proxyType 是資料庫原值（字串或 null），API 不收 0、1 以外的值。
+ * name 要以 PREFIX 開頭，cleanup 才清得掉（刪除 API 會連同 upstream_server 一起刪）。
+ */
+function seedUpstream({ name, proxyType, configMode = 'legacy', rawContent = null, servers = [] }) {
+  const now = String(Date.now());
+  withDb(db => {
+    db.prepare('INSERT INTO upstream(id,name,proxy_type,monitor,config_mode,raw_content,tactics,seq,create_time,update_time)'
+      + " VALUES(?,?,?,'0',?,?,'',?,?,?)").run(name, name, proxyType, configMode, rawContent, now, now, now);
+    const insertServer = db.prepare('INSERT INTO upstream_server(id,upstream_id,server,port,status,monitor_status,enable,create_time,update_time)'
+      + " VALUES(?,?,?,?,'none','-1','1',?,?)");
+    servers.forEach(({ server, port }, i) => insertServer.run(`${name}-${i}`, name, server, String(port), now, now));
+  });
+  return name;
+}
+
+/** 資料庫裡的 proxy_type 原值 */
+const proxyTypeOf = id => withDb(db => db.prepare('SELECT proxy_type FROM upstream WHERE id = ?').get(id).proxy_type);
+
+test('invalid type must be chosen before save', async ({ page }) => {
+  const name = PREFIX + 'bad-type';
+  const id = seedUpstream({ name, proxyType: '2', servers: [{ server: '10.8.13.1', port: 8080 }] });
+  await open(page);
+  await openEdit(page, name);
+  const form = dialog(page, 'commonStr.edit');
+  await expect(form.locator('#name')).toHaveValue(name);
+  await expect(selectOf(form, 'upstream-proxy-type')).toBeVisible();
+  await expect(selectOf(form, 'upstream-proxy-type').locator('.ant-select-selection-item')).toHaveCount(0);
+  await expect(form.locator('#convertBlock')).toBeDisabled();
+
+  let saves = 0;
+  page.on('request', req => { if (req.url().includes('/adminPage/upstream/addOver')) saves++; });
+  await button(footer(form), 'commonStr.submit').click();
+  await expect(toast(page, messages['upstreamStr.invalidProxyType'])).toBeVisible();
+  await expect(form).toBeVisible();
+  expect(saves).toBe(0);
+  expect(proxyTypeOf(id)).toBe('2');
+
+  await pick(page, 'upstream-proxy-type', 'http/https');
+  await expect(form.locator('#convertBlock')).toBeEnabled();
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  expect(saves).toBe(1);
+  expect(proxyTypeOf(id)).toBe('0');
 });
