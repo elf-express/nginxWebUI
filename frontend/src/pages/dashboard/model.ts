@@ -69,6 +69,16 @@ export const ERROR_CODES = ['invalid_seconds', 'invalid_server'] as const
 
 export type Translate = (key: string, ...args: (string | number)[]) => string
 
+/** 一張統計卡；tag 是節點小標，busy 表示還沒拿到第一筆資料 */
+export interface StatCard {
+  name: string
+  label: string
+  value: string
+  sub?: string
+  tag?: string
+  busy?: boolean
+}
+
 /** 連續發請求時只採用最後一次：發請求前 next()，回來時 isCurrent(id) 為 false 就丟棄 */
 export function makeLatest(): { next(): number; isCurrent(id: number): boolean } {
   let seq = 0
