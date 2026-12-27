@@ -112,7 +112,14 @@ test.describe('e739 shell and guards', () => {
     for (const api of [root, await limitedApi()]) {
       const json = await pageData(api);
       expect(json.success).toBe(true);
-      expect(Object.keys(json.obj)).toEqual(['disks', 'isInit', 'nginxExe', 'nginxDir']);
+      expect(Object.keys(json.obj)).toEqual(['disks', 'diskSummary', 'isInit', 'nginxExe', 'nginxDir']);
+      // 算不出整體用量時是 null，鍵仍在
+      if (json.obj.diskSummary !== null) {
+        expect(Object.keys(json.obj.diskSummary)).toEqual(['used', 'total', 'percent']);
+        expect(typeof json.obj.diskSummary.percent).toBe('number');
+        expect(json.obj.diskSummary.percent).toBeGreaterThanOrEqual(0);
+        expect(json.obj.diskSummary.percent).toBeLessThanOrEqual(100);
+      }
       expect(typeof json.obj.isInit).toBe('boolean');
       expect(typeof json.obj.nginxExe).toBe('string');
       expect(typeof json.obj.nginxDir).toBe('string');
