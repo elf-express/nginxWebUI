@@ -104,6 +104,7 @@ async function startApp() {
     // E-538：nginx -t 時限預設 60 秒，E2E 縮成 10 秒，逾時測試才不用等一分鐘
     '-Dnginxwebui.nginxTestTimeoutSeconds=10',
     '-Dnginxwebui.confLockTimeoutSeconds=8', // E-787 替換與還原等設定鎖的上限，預設 30 秒
+    '-Dnginxwebui.reloadTimeoutSeconds=25', // E-848 重載逾時測試；大於 111 假重載的 20 秒
     '-Dnginxwebui.remoteContentTimeoutSeconds=3', // E-548 遠端 conf 逾時測試
     JAR_PATH,
     `--server.port=${TEST_PORT}`,
