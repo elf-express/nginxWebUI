@@ -1,7 +1,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { legacyUrl } from '../../shared/bootstrap'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { loadTail } from './api'
 import type { LogTailData } from './types'
 
@@ -21,10 +21,12 @@ export function useLogTail(id: string, guid = createGuid()) {
   const following = ref(true)
   const loading = ref(false)
   const error = ref('')
+  const outdated = ref(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
   let disposed = false
   let stopped = false
+  let nodeAsked = false
 
   function publish(): void {
     if (!paused.value && following.value && latest.value) {
@@ -55,11 +57,18 @@ export function useLogTail(id: string, guid = createGuid()) {
       publish()
     } catch (err) {
       if (disposed) return
+      let outdatedText: string | null = null
+      if (!nodeAsked && err instanceof ApiError && err.status === 404 && latest.value === null) {
+        nodeAsked = true
+        outdatedText = await nodeOutdatedMessage()
+        if (disposed) return
+      }
       if (err instanceof SessionExpiredError) {
         stopped = true
-      } else if (err instanceof ApiError && err.status === 404 && latest.value === null) {
+      } else if (outdatedText !== null) {
         stopped = true
-        window.location.replace(legacyUrl(window.location))
+        outdated.value = true
+        error.value = outdatedText
       } else if (!(typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError')) {
         error.value = (err instanceof ApiError && err.message) || t('commonStr.error')
       }
@@ -81,5 +90,5 @@ export function useLogTail(id: string, guid = createGuid()) {
     controller?.abort()
   })
 
-  return { latest, visibleLines, paused, following, loading, error, setPaused, setFollowing, retry }
+  return { latest, visibleLines, paused, following, loading, error, outdated, setPaused, setFollowing, retry }
 }

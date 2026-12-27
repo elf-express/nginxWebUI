@@ -11,6 +11,7 @@ const http = require('http');
 const { randomUUID } = require('crypto');
 const { TEST_DATA_DIR, BASE_URL, login, closeNginxGuide, csrfPost, pageRecords, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { BUILT_IN, expectLoadFailed, asRemoteNode } = require('./fixtures/load-failure');
 
 const labels = {
   zh_TW: { title: '日誌檢視器', copy: '複製顯示內容', pause: '暫停顯示', resume: '恢復顯示', follow: '跟隨最新內容', wrap: '自動換行', region: '日誌內容', toolbar: '日誌操作', manual: '手動複製' },
@@ -29,6 +30,13 @@ async function waitForBackgroundLine(page, line) {
   // The next poll is scheduled only after the first response is processed by
   // the app, so frozen DOM assertions cannot race that first publication.
   await page.waitForResponse(containsLine);
+}
+
+// Stop the current viewer before intercepting, so its last polls are not counted for the next load.
+// location.replace keeps the src attribute, which the iframe locators match on.
+async function leaveViewer(iframe) {
+  await iframe.evaluate((el) => { el.contentWindow.location.replace('about:blank'); });
+  await expect.poll(() => iframe.evaluate((el) => el.contentWindow.location.href)).toBe('about:blank');
 }
 
 function removeOwnFixture(root) {
@@ -427,8 +435,8 @@ test.describe('Vue log viewer through the real list iframe', () => {
   });
 
   for (const fault of ['bundle', 'dictionary', 'api404']) {
-    test(`${fault} failure falls back once and preserves every query parameter`, async ({ logApp }) => {
-      const record = await logApp.create('fallback-literal\n');
+    test(`${fault} failure stays on the page and preserves every query parameter`, async ({ logApp }) => {
+      const record = await logApp.create('stays-literal\n');
       const { iframe, viewer } = await logApp.open(record);
       const query = new URL(await iframe.getAttribute('src'), BASE_URL);
       query.searchParams.set('ctx', Buffer.from('//localhost:18080').toString('base64'));
@@ -436,21 +444,55 @@ test.describe('Vue log viewer through the real list iframe', () => {
       query.searchParams.append('probe', 'a&b=中');
       query.searchParams.append('probe', 'second');
       query.searchParams.set('empty', '');
+      await leaveViewer(iframe);
       const routePattern = fault === 'bundle' ? '**/js/spa/logTail.js*' : fault === 'dictionary' ? '**/adminPage/i18n*' : '**/adminPage/log/tailData';
-      await logApp.page.route(routePattern, (route) => route.fulfill({ status: fault === 'dictionary' ? 500 : 404, body: '' }));
+      let requests = 0;
+      await logApp.page.route(routePattern, (route) => { requests++; return route.fulfill({ status: fault === 'dictionary' ? 500 : 404, body: '' }); });
       let fallbacks = 0;
       logApp.page.on('framenavigated', (frame) => { if (new URL(frame.url(), BASE_URL).searchParams.get('legacy') === '1') fallbacks++; });
       await iframe.evaluate((el, url) => { el.src = url; }, query.toString());
-      await expect(viewer.locator('#log-container')).toHaveText('fallback-literal');
-      const final = await iframe.evaluate((el) => new URL(el.contentWindow.location.href).search);
-      const params = new URLSearchParams(final);
+      if (fault === 'bundle') {
+        await expectLoadFailed(viewer, { message: '頁面資料載入失敗', reload: '重新載入' }, '#logTailApp');
+      } else if (fault === 'dictionary') {
+        await expectLoadFailed(viewer, BUILT_IN, '#logTailApp');
+      } else {
+        await expect(viewer.getByRole('alert')).toBeVisible();
+        await expect(viewer.getByRole('button', { name: '重試', exact: true })).toBeVisible();
+        await expect.poll(() => requests, { timeout: 3000 }).toBeGreaterThanOrEqual(2);
+      }
+      // Give an unwanted navigation or reload time to happen: there is no event for its absence.
+      await logApp.page.waitForTimeout(1000);
+      const params = new URLSearchParams(await iframe.evaluate((el) => el.contentWindow.location.search));
       for (const key of ['id', 'ctx', 'protocol', 'probe', 'empty']) expect(params.getAll(key)).toEqual(query.searchParams.getAll(key));
-      expect(params.get('legacy')).toBe('1');
-      const secondPoll = logApp.page.waitForResponse((res) => res.url().includes('/log/tailCmd'));
-      await secondPoll;
-      expect(fallbacks).toBe(1);
+      expect(params.has('legacy')).toBe(false);
+      expect(fallbacks).toBe(0);
+      await expect(viewer.locator('#log-container')).toHaveCount(0);
+      if (fault === 'bundle') {
+        expect(requests).toBe(1);
+        await logApp.page.unroute(routePattern);
+        await viewer.locator('#logTailApp [data-load-failed] button').click();
+        await expect(textOf(viewer)).toHaveText('stays-literal');
+      }
     });
   }
+
+  test('remote node 404 shows node outdated once', async ({ logApp }) => {
+    const record = await logApp.create('remote-404\n');
+    const { iframe, viewer } = await logApp.open(record);
+    const url = await iframe.getAttribute('src');
+    await leaveViewer(iframe);
+    await asRemoteNode(logApp.page);
+    let requests = 0;
+    await logApp.page.route('**/adminPage/log/tailData', (route) => { requests++; return route.fulfill({ status: 404, body: '' }); });
+    await iframe.evaluate((el, src) => { el.src = src; }, url);
+    await expect(viewer.getByRole('alert')).toContainText('節點版本過舊，請先升級');
+    await expect(viewer.getByRole('button', { name: '重新載入', exact: true })).toHaveCount(1);
+    await expect(viewer.getByRole('button', { name: '重試', exact: true })).toHaveCount(0);
+    // Longer than two polling intervals: the absence of further polls has no event to wait for.
+    await logApp.page.waitForTimeout(2500);
+    expect(requests).toBe(1);
+    expect(await iframe.evaluate((el) => new URL(el.contentWindow.location.href).searchParams.has('legacy'))).toBe(false);
+  });
 
   test('expired login redirects the iframe to the existing login page and stops polling', async ({ logApp }) => {
     const record = await logApp.create('authenticated\n');

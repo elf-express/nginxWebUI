@@ -6,7 +6,7 @@ import { getLang, t } from '../../shared/i18n'
 import { useLogTail } from './useLogTail'
 
 const props = defineProps<{ id: string }>()
-const { latest, visibleLines, paused, following, loading, error, setPaused, setFollowing, retry } = useLogTail(props.id)
+const { latest, visibleLines, paused, following, loading, error, outdated, setPaused, setFollowing, retry } = useLogTail(props.id)
 const { token } = theme.useToken()
 const locale = antLocaleOf(getLang())
 const viewportRef = ref<HTMLElement | null>(null)
@@ -17,6 +17,8 @@ const copied = ref(false)
 const visibleText = computed(() => visibleLines.value.join('\n'))
 const pauseLabel = computed(() => t(paused.value ? 'logStr.resumeDisplay' : 'logStr.pauseDisplay'))
 const stateLabel = computed(() => {
+  // Polling has stopped, so "loading" would contradict the alert.
+  if (outdated.value) return ''
   const keys = { ready: 'logStr.ready', missing: 'logStr.missing', unreadable: 'logStr.unreadable' } as const
   return latest.value ? t(keys[latest.value.state]) : t('logStr.loading')
 })
@@ -71,6 +73,10 @@ async function copyVisible(lines: readonly string[]): Promise<void> {
   }
 }
 
+function reloadPage(): void {
+  window.location.reload()
+}
+
 watch(visibleLines, () => { void scrollToLatest() })
 onMounted(() => document.addEventListener('selectionchange', freezeSelection))
 onBeforeUnmount(() => document.removeEventListener('selectionchange', freezeSelection))
@@ -97,7 +103,10 @@ defineExpose({ copyVisible })
         </div>
         <p role="status" class="viewer-status">{{ copied ? t('logStr.copied') : stateLabel }}</p>
         <Alert v-if="error" type="error" show-icon role="alert" :message="error">
-          <template #action><Button :aria-label="t('logStr.retry')" :disabled="loading" @click="retry">{{ t('logStr.retry') }}</Button></template>
+          <template #action>
+            <Button v-if="outdated" @click="reloadPage">{{ t('spaStr.reload') }}</Button>
+            <Button v-else :aria-label="t('logStr.retry')" :disabled="loading" @click="retry">{{ t('logStr.retry') }}</Button>
+          </template>
         </Alert>
         <div v-if="manualText !== null" class="manual-copy">
           <Alert role="alert" type="warning" :message="t('logStr.clipboardDenied')" />
