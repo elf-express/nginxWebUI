@@ -3,7 +3,7 @@ name: Build & Test
 # push dev／hotfix/** 與 PR（目標 dev／release）→ build/test；不發布、不建立 tag。
 # 快轉 release 不重跑測試；推送 v* tag 或手動重跑既有 tag 由 release.yml 確認該提交的 ci 後發布。
 # build = Maven（含 JUnit／前端測試）+ Node 單元測試；
-# e2e = Playwright E2E，SQLite 全套分 8 片 + PostgreSQL smoke，九片並行（E-505：串行約 23 分 → 每片數分鐘）；
+# e2e = Playwright E2E，SQLite 全套依耗時表分 12 片 + PostgreSQL smoke，13 片並行（E-505 分 8 片，E-859 改 12 片）；
 # image = 建映像後跑 Lua 單元／smoke，再起 nginxwebui 容器跑 09-realip。
 on:
   push:
@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8', 'pg']
+        suite: ['1/12', '2/12', '3/12', '4/12', '5/12', '6/12', '7/12', '8/12', '9/12', '10/12', '11/12', '12/12', 'pg']
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -123,7 +123,9 @@ jobs:
 
       - name: Playwright E2E (SQLite shard ${{ matrix.suite }})
         if: matrix.suite != 'pg'
-        run: npm run test:fast -- --shard=${{ matrix.suite }}
+        env:
+          E2E_SHARD: ${{ matrix.suite }}
+        run: npm run test:fast
 
       # docker 起 postgres:18-alpine（global-setup-pg.js），跑登入、server 儲存與 block editor 在 PG 上的行為
       - name: Playwright E2E (PostgreSQL)
