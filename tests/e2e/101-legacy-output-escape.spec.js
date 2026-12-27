@@ -1,5 +1,5 @@
-// E-633：舊版（?legacy=1）頁面把資料庫、檔案或模板名稱當成文字顯示，不當成 HTML 執行。
-// 後端指令輸出的跳脫與診斷卡片由 JUnit／Vitest 與下方 fake nginx 區塊負責；本檔先處理舊頁模板與 JS。
+// E-633、E-808：Vue 的 http、conf、upstream、stream 頁把資料庫、檔案或模板名稱當成文字顯示，不當成 HTML 執行。
+// 後端指令輸出的跳脫與診斷卡片由 JUnit／Vitest 與下方 fake nginx 區塊負責。
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -103,6 +103,7 @@ const HTTP_IDS = ['e633x1', 'e633q1', 'e633q2', 'e633n1', 'e633n2', 'e633nul'];
 const BAK_ID = 'e633bak';
 const X = { name: '<img src=x onerror=window.__x=1>', value: '</td><script>window.__y=1</script>', group: '"><b id=g1>' };
 const BAK_TIME = '<i id=t1>x</i>';
+const QUOTED = { id: "e773q');window.__e773q=1;('", name: 'e773-quote' };
 
 function cleanupSeed() {
   withDb((db) => {
@@ -130,45 +131,56 @@ function seed() {
   });
 }
 
-const rowOf = (page, id) => page.locator('tr').filter({ has: page.locator(`input[name="ids"][value="${id}"]`) });
 const globals = (page, names) => page.evaluate((list) => list.map((n) => typeof window[n]), names);
+const httpRow = (page, id) => page.locator(`tr[data-http-id="${id}"]`);
+const confirmOk = (page) => page.locator('.ant-modal-confirm .ant-btn-primary');
 
-test.describe('legacy pages render data as text', () => {
+test.describe('pages render data as text', () => {
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(() => seed());
+  test.afterEach(() => withDb((db) => db.prepare('DELETE FROM http WHERE id = ?').run(QUOTED.id)));
   test.afterAll(() => cleanupSeed());
 
-  test('legacy http page shows injected data as text', async ({ page }) => {
+  test('http page shows injected data as text', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
-    await page.goto('/adminPage/http?legacy=1');
-    const row = rowOf(page, 'e633x1');
-    await expect(row.locator('td').nth(1)).toHaveText(X.name);
-    await expect(row.locator('td').nth(2)).toHaveText(X.value);
-    await expect(page.locator('.layui-colla-title').filter({ hasText: X.group })).toHaveCount(1);
+    await page.goto('/adminPage/http');
+    const row = httpRow(page, 'e633x1');
+    await expect(row.locator('td').nth(0).locator('.literal')).toHaveText(X.name);
+    await expect(row.locator('td').nth(1).locator('.literal')).toHaveText(X.value);
+    const titles = await page.locator('.ant-collapse-header strong').allTextContents();
+    expect(titles.filter((title) => title === X.group)).toHaveLength(1);
     await expect(page.locator('#g1')).toHaveCount(0);
-    expect(await page.locator('input[name="ids"][value="e633x1"]').getAttribute('data-group')).toBe(X.group);
-    expect(await page.locator('input[name="httpParamItem"][value="e633x1"]').getAttribute('data-group')).toBe(X.group);
     await page.waitForTimeout(500);
     expect(await globals(page, ['__x', '__y'])).toEqual(['undefined', 'undefined']);
+    expect(errors).toEqual([]);
   });
 
   test('null value row still renders', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
-    await page.goto('/adminPage/http?legacy=1');
-    const row = rowOf(page, 'e633nul');
+    await page.goto('/adminPage/http');
+    const row = httpRow(page, 'e633nul');
     await expect(row).toHaveCount(1);
-    await expect(row.locator('td').nth(2)).toHaveText('');
+    await expect(row.locator('td').nth(0).locator('.literal')).toHaveText('e633-nul');
+    await expect(row.locator('td').nth(1).locator('.literal')).toHaveText('');
+    expect(errors).toEqual([]);
   });
 
-  test('legacy bak page shows time as text', async ({ page }) => {
+  test('backup dialog shows time as text', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
-    await page.goto('/adminPage/bak');
-    await expect(page.locator('td').filter({ hasText: /^<i id=t1>x<\/i>$/ })).toHaveCount(1);
+    await page.goto('/adminPage/conf');
+    await page.locator('[data-action="bak-open"]').click();
+    // 列表依 time 由新到舊，「<」排在數字後面，所以這筆是第一列
+    const first = page.locator('.ant-modal:visible tr.ant-table-row').first();
+    await expect(first.locator('td').first()).toHaveText(BAK_TIME);
     await expect(page.locator('#t1')).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 
-  test('legacy conf page shows intercepted sub files as text', async ({ page }) => {
+  test('conf page shows sub file names as text', async ({ page }) => {
     const files = [
       { name: '<i id=n1>.conf', conf: '</textarea><img src=x onerror=window.__x=1>' },
       { name: "a');window.__q=1;('.conf", conf: 'x' },
@@ -178,50 +190,33 @@ test.describe('legacy pages render data as text', () => {
       await page.route(`**/adminPage/conf/${route}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body }));
     }
     const errors = watchErrors(page);
+    const settings = snapshotSettings(['decompose']);
     await login(page);
-    await page.goto('/adminPage/conf?legacy=1');
-
-    const sides = ['#nginxContentOther', '#orgOther'];
-    const expectedTitles = files.map((f) => f.name + ' ▼');
-    for (const side of sides) {
-      await expect(page.locator(`${side} .title`)).toHaveText(expectedTitles);
-      const areas = page.locator(`${side} textarea.sub`);
-      await expect(areas).toHaveCount(2);
-      await expect(areas.nth(0)).toHaveValue(files[0].conf);
-      await expect(areas.nth(1)).toHaveValue(files[1].conf);
-    }
-    expect(await page.locator('#nginxContentOther input[name="subName"]').evaluateAll((els) => els.map((e) => e.value)))
-      .toEqual(files.map((f) => f.name));
-    await expect(page.locator('#n1')).toHaveCount(0);
-    await page.waitForTimeout(500);
-
-    // 開頁就看得到，不用先點任何東西
-    for (const side of sides) {
-      for (let i = 0; i < 2; i++) {
-        await expect(page.locator(`${side} .title`).nth(i)).toBeVisible();
-        await expect(page.locator(`${side} textarea.sub`).nth(i)).toBeVisible();
+    await withCleanup(async () => {
+      await apiOk(await csrfPost(page, '/adminPage/conf/decompose', { form: { decompose: 'true' } }));
+      await page.goto('/adminPage/conf');
+      for (const side of ['.generated-subs', '.target-subs']) {
+        const titles = page.locator(`${side} .sub-title`);
+        await expect(titles).toHaveText(files.map((f) => f.name + ' ▼'));
+        // 子檔預設收合：點開 → 收合 → 再點開，只動被點的那一個
+        const editor = page.locator(`${side} .sub-file`).nth(1).locator('.CodeMirror');
+        for (const open of [true, false, true]) {
+          await titles.nth(1).click();
+          await expect(titles.nth(1)).toHaveAttribute('aria-expanded', String(open));
+          await expect(editor).toBeVisible({ visible: open });
+          await expect(titles.nth(0)).toHaveAttribute('aria-expanded', 'false');
+        }
+        expect(await editor.evaluate((el) => el.CodeMirror.getValue())).toBe('x');
       }
-    }
-
-    // 點標題只收合、展開那一個子檔
-    for (const side of sides) {
-      const titles = page.locator(`${side} .title`);
-      const areas = page.locator(`${side} textarea.sub`);
-      await titles.nth(1).click();
-      await expect(areas.nth(1)).toBeHidden();
-      await expect(titles.nth(0)).toBeVisible();
-      await expect(titles.nth(1)).toBeVisible();
-      await expect(areas.nth(0)).toBeVisible();
-      await expect(page.locator(side)).toBeVisible();
-      await titles.nth(1).click();
-      await expect(areas.nth(1)).toBeVisible();
-      await expect(areas.nth(1)).toHaveValue('x');
-    }
-    expect(await globals(page, ['__x', '__q'])).toEqual(['undefined', 'undefined']);
-    expect(errors).toEqual([]);
+      await expect(page.locator('#n1')).toHaveCount(0);
+      await page.waitForTimeout(500);
+      expect(await globals(page, ['__x', '__q'])).toEqual(['undefined', 'undefined']);
+      expect(errors).toEqual([]);
+    }, [() => restoreSettings(settings)]);
   });
 
-  test('legacy conf path fields render stored values as text', async ({ page }) => {
+  test('conf path fields render stored values as text', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
     const dir = path.join(TEST_DATA_DIR, 'e633p');
     const settings = snapshotSettings(['nginxDir']);
@@ -231,18 +226,21 @@ test.describe('legacy pages render data as text', () => {
       const saved = await apiOk(await csrfPost(page, '/adminPage/conf/saveCmd', { form: { nginxDir: dir } }));
       expect(saved.nginxDir).toBe(dir);
       expect(withDb((db) => db.prepare("UPDATE setting SET value = ? WHERE key = 'nginxDir'").run(evil).changes)).toBe(1);
-      await page.goto('/adminPage/conf?legacy=1');
-      await expect(page.locator('#nginxDir')).toHaveValue(evil);
+      await page.goto('/adminPage/conf');
+      await expect(page.locator('input#conf-nginxDir')).toHaveValue(evil);
       await page.waitForTimeout(500);
       await expect(page.locator('#p1')).toHaveCount(0);
+      expect(errors).toEqual([]);
     }, [
       () => restoreSettings(settings),
       () => fs.rmSync(dir, { recursive: true, force: true }),
     ]);
   });
 
-  test('template name is text in legacy server, upstream and stream pages', async ({ page }) => {
+  test('template name is text in upstream and stream pickers', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
+    const text = await messages(page);
     const name = '</option><img src=x onerror=window.__x=1>';
     let id;
     await withCleanup(async () => {
@@ -253,58 +251,38 @@ test.describe('legacy pages render data as text', () => {
       const created = all.find((t) => t.name === name);
       expect(created).toBeDefined();
       id = created.id;
-      const option = page.locator(`#selectTemplateId option[value="${id}"]`);
 
-      // 舊版選單被 layui 視窗遮住，直接派發選取與確認事件，沿用舊版的資料處理
-      async function pickAndCheckRow() {
-        await expect(page.locator('.tp-overlay')).toBeVisible();
-        const item = page.locator('.tp-item-name').filter({ hasText: name });
-        await expect(item).toHaveText(name);
-        await item.dispatchEvent('click');
-        await page.locator('.tp-btn-primary').dispatchEvent('click');
-        await expect(page.locator('#paramList input[name="templateValue"]')).toHaveValue(id);
-        await expect(page.locator('#paramList input[name="templateName"]')).toHaveValue(name);
-        await expect(page.locator('#paramList tr').first().locator('td').nth(1)).toContainText(name);
-        await expect(page.locator('#paramList img')).toHaveCount(0);
-        await expect(page.locator('#selectTemplateId img')).toHaveCount(0);
+      const press = (key) => page.getByRole('button', { name: text[key], exact: true }).click();
+      const noScript = async () => {
+        await expect(page.locator('img[src="x"]')).toHaveCount(0);
         await page.waitForTimeout(500);
         expect(await globals(page, ['__x'])).toEqual(['undefined']);
+      };
+      async function pick() {
+        const modal = page.locator('.ant-modal:visible').filter({ has: page.locator('.template-picker') });
+        const option = modal.locator(`.template-picker [data-id="${id}"]`);
+        await expect(option).toHaveText(name);
+        await noScript();
+        await option.click();
+        await modal.locator('.ant-modal-footer .ant-btn-primary').click();
+        await expect(modal).toHaveCount(0);
       }
 
-      await page.goto('/adminPage/server?legacy=1');
-      await page.waitForFunction(() => typeof window.selectTemplate === 'function');
-      await expect(option).toHaveText(name);
-      await page.evaluate(() => add());
-      await page.waitForTimeout(400);
-      await page.evaluate(() => serverParam());
-      await page.waitForTimeout(400);
-      await page.evaluate(() => selectTemplate('paramList'));
-      await pickAndCheckRow();
+      await page.goto('/adminPage/upstream');
+      await page.locator('[data-action="add"]').click();
+      await press('upstreamStr.extParam');
+      await press('upstreamStr.selectTemplate');
+      await pick();
+      await expect(page.locator('.param-template-ref strong')).toHaveText(name);
+      await noScript();
 
-      await page.goto('/adminPage/upstream?legacy=1');
-      await page.waitForFunction(() => typeof window.selectTemplate === 'function');
-      await expect(option).toHaveText(name);
-      await page.evaluate(() => add());
-      await page.waitForTimeout(400);
-      await page.evaluate(() => selectTemplate('paramList'));
-      await pickAndCheckRow();
-
-      await page.goto('/adminPage/stream?legacy=1');
-      await page.waitForFunction(() => typeof window.selectTemplateAsStream === 'function');
-      await expect(option).toHaveText(name);
-      const rows = await page.locator('tbody tr').count();
-      await page.evaluate(() => selectTemplateAsStream());
-      await expect(page.locator('.tp-overlay')).toBeVisible();
-      const streamItem = page.locator('.tp-item-name').filter({ hasText: name });
-      await expect(streamItem).toHaveText(name);
-      await streamItem.dispatchEvent('click');
-      const reloaded = page.waitForEvent('load');
-      await page.locator('.tp-btn-primary').dispatchEvent('click');
-      await reloaded;
-      await expect(option).toHaveText(name);
-      await page.waitForTimeout(500);
-      expect(await globals(page, ['__x'])).toEqual(['undefined']);
-      expect(await page.locator('tbody tr').count()).toBe(rows);
+      await page.goto('/adminPage/stream');
+      await press('upstreamStr.selectTemplateAsParam');
+      const added = page.waitForResponse((r) => r.url().endsWith('/adminPage/stream/addTemplate'));
+      await pick();
+      expect((await (await added).json()).success).toBe(true);
+      await noScript();
+      expect(errors).toEqual([]);
     }, [
       // 依名稱清除，建立後找不到 id 也清得掉
       async () => {
@@ -315,33 +293,30 @@ test.describe('legacy pages render data as text', () => {
     ]);
   });
 
-  test('legacy batch delete failure messages are translated', async ({ page }) => {
+  test('delete failure messages are translated', async ({ page }) => {
+    const errors = watchErrors(page);
     await login(page);
     const original = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
     const setLang = async (lang) => {
       expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
     };
-    page.on('dialog', (d) => d.accept());
     const stillThere = () => withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM http WHERE id = ?').get('e633q1').n);
     await withCleanup(async () => {
       await setLang('en_US');
-      const text = await messages(page);
-      const errorInfo = text['commonStr.errorInfo'];
+      const errorInfo = (await messages(page))['commonStr.errorInfo'];
       expect(errorInfo).toBeTruthy();
-      await page.goto('/adminPage/http?legacy=1');
-      await expect(rowOf(page, 'e633q1')).toHaveCount(1);
+      await page.goto('/adminPage/http');
 
+      const toast = page.locator('.ant-message-error');
       const attempt = async (handler, expected) => {
         await page.route('**/adminPage/http/del', handler);
         await withCleanup(async () => {
-          await page.evaluate(() => layer.closeAll());
-          await expect(page.locator('.layui-layer')).toHaveCount(0);
-          await page.evaluate(() => {
-            $('input[name="ids"]').prop('checked', false);
-            $('input[name="ids"][value="e633q1"]').prop('checked', true);
-            delMany();
-          });
-          await expect(page.locator('.layui-layer-content').filter({ hasText: expected })).toBeVisible();
+          await httpRow(page, 'e633q1').locator('[data-action="del"]').click();
+          await confirmOk(page).click();
+          await expect(toast).toHaveText(expected);
+          // 等這一則消失，下一次才不會看到上一次的訊息
+          await expect(page.locator('.ant-modal-confirm')).toHaveCount(0);
+          await expect(toast).toHaveCount(0, { timeout: 10000 });
         }, [() => page.unroute('**/adminPage/http/del', handler)]);
       };
 
@@ -349,7 +324,35 @@ test.describe('legacy pages render data as text', () => {
       await attempt((r) => r.abort(), errorInfo);
       await attempt((r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, msg: 'M633' }) }), 'M633');
       expect(stillThere()).toBe(1);
+      expect(errors).toEqual([]);
     }, [() => setLang(original)]);
+  });
+
+  // 匯入或同步進來的 id 可以是任意字串，送出的必須是原 id，不執行其中的內容
+  test('delete sends the original quoted id', async ({ page }) => {
+    const errors = watchErrors(page);
+    const stored = () => withDb((db) => db.prepare('SELECT id FROM http WHERE name = ?').all(QUOTED.name).map((r) => r.id));
+    withDb((db) => {
+      const now = String(Date.now());
+      db.prepare('INSERT INTO http(id,name,value,seq,group_name,enable,config_mode,create_time,update_time)'
+        + " VALUES(?,?,'v5','910005',NULL,'1','legacy',?,?)").run(QUOTED.id, QUOTED.name, now, now);
+    });
+    const [id] = stored();
+    expect(id).toBe(QUOTED.id);
+    await login(page);
+    await page.goto('/adminPage/http');
+    // id 含引號，不拿來組選擇器；用名稱找列
+    const row = page.locator('tr[data-http-id]').filter({ has: page.getByText(QUOTED.name, { exact: true }) });
+    await row.locator('[data-action="del"]').click();
+    const deleted = page.waitForResponse((r) => r.url().endsWith('/adminPage/http/del'));
+    await confirmOk(page).click();
+    const response = await deleted;
+    expect(new URLSearchParams(response.request().postData()).get('id')).toBe(id);
+    expect((await response.json()).success).toBe(true);
+    await expect(row).toHaveCount(0);
+    expect(stored()).toEqual([]);
+    expect(await globals(page, ['__e773q'])).toEqual(['undefined']);
+    expect(errors).toEqual([]);
   });
 });
 
