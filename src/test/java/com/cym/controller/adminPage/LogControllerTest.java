@@ -9,6 +9,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -92,13 +93,14 @@ class LogControllerTest {
 
 	@Test
 	void listEntryHasExactlyFourKeys() {
-		LogController controller = listController(List.of(auto("auto-1", "/a/access.log", "access")), List.of(manual("7", "/m/custom.log")));
+		LogController controller = listController(List.of(auto("auto-1", "/a/access.log", "access")),
+				List.of(manual("7", "/m/custom.log"), manual("6", null)));
 
 		var obj = JSONUtil.parseObj(ONode.serialize(controller.list())).getJSONObject("obj");
 
 		assertEquals(Set.of("logs"), obj.keySet());
 		var logs = obj.getJSONArray("logs");
-		assertEquals(2, logs.size());
+		assertEquals(3, logs.size());
 		for (int i = 0; i < logs.size(); i++) {
 			assertEquals(Set.of("id", "path", "source", "role"), logs.getJSONObject(i).keySet());
 		}
@@ -132,7 +134,7 @@ class LogControllerTest {
 		LogController controller = listController(List.of(), List.of(manual("9", null), manual("8", null), manual("7", ""), manual("6", ""),
 				manual("5", "  "), manual("4", "  "), manual("3", "/m/\0error.log"), manual("2", "/m/\0error.log"), manual("1", "/m/ok.log")));
 
-		assertEquals(List.of("9 manual access null", "8 manual access null", "7 manual access ", "6 manual access ", "5 manual access   ",
+		assertEquals(List.of("9 manual access ", "8 manual access ", "7 manual access ", "6 manual access ", "5 manual access   ",
 				"4 manual access   ", "3 manual error /m/\0error.log", "2 manual error /m/\0error.log", "1 manual access /m/ok.log"), listed(controller));
 	}
 
@@ -208,9 +210,7 @@ class LogControllerTest {
 
 	private static LogController listController(List<LogEntry> auto, List<Log> manual) {
 		LogController controller = new LogController();
-		controller.logDiscoveryService = new LogDiscoveryService() {
-			@Override public List<LogEntry> discover() { return auto; }
-		};
+		discovers(controller, auto);
 		controller.logService = new LogService() {
 			@Override public List<Log> listAll() { return manual; }
 		};
@@ -249,7 +249,7 @@ class LogControllerTest {
 	void downloadStreamsTheStoredFileWithAnEncodedBasename() throws Exception {
 		Path path = Files.writeString(directory.resolve("a+b #&.log"), "log content");
 		LogController controller = controller(Map.of("saved-id", path.toString()), new BLogFileTailer(), "messages_en_US.properties");
-		Map<String, String> response = new java.util.HashMap<>();
+		Map<String, String> response = new HashMap<>();
 		ContextHolder.currentSet(new FakeContext("/adminPage/log/down") {
 			@Override
 			public void headerSet(String name, String value) {
@@ -281,6 +281,140 @@ class LogControllerTest {
 		assertEquals(path.toString(), json.getStr("path"));
 		assertEquals(500, json.getInt("limit"));
 		assertEquals(List.of("  <img src=x onerror=alert(1)>", "\tend"), json.getJSONArray("lines").toList(String.class));
+		assertEquals("access", json.getStr("role"));
+	}
+
+	@Test
+	void tailDataAcceptsAutoIdAndReturnsRole() throws Exception {
+		Path path = Files.writeString(directory.resolve("site.log"), "2026/12/27 10:52:16 [error] 31#31: failed\n");
+		LogController controller = controller(Map.of(), new BLogFileTailer(), "messages_en_US.properties");
+		discovers(controller, List.of(auto("auto-0123456789abcdef", path.toString(), "error")));
+
+		var obj = JSONUtil.parseObj(ONode.serialize(controller.tailData("auto-0123456789abcdef", "viewer-a"))).getJSONObject("obj");
+
+		assertEquals(Set.of("state", "path", "lines", "limit", "role"), obj.keySet());
+		assertEquals("ready", obj.getStr("state"));
+		assertEquals(path.toString(), obj.getStr("path"));
+		assertEquals(List.of("2026/12/27 10:52:16 [error] 31#31: failed"), obj.getJSONArray("lines").toList(String.class));
+		assertEquals("error", obj.getStr("role"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "/etc/passwd", "auto-0000000000000000", "auto-" })
+	void tailDataRejectsPathsAndUnknownAutoIds(String id) throws Exception {
+		LogController controller = controller(Map.of(), failingReader(), "messages_en_US.properties");
+		discovers(controller, List.of(auto("auto-0123456789abcdef", "/etc/passwd", "error")));
+
+		assertInvalidId(controller.tailData(id, "viewer-a"));
+	}
+
+	@Test
+	void downloadAcceptsAutoId() throws Exception {
+		Path path = Files.writeString(directory.resolve("site.log"), "auto content");
+		LogController controller = controller(Map.of(), failingReader(), "messages_en_US.properties");
+		discovers(controller, List.of(auto("auto-0123456789abcdef", path.toString(), "access")));
+		Map<String, String> response = new HashMap<>();
+		ContextHolder.currentSet(new FakeContext("/adminPage/log/down") {
+			@Override
+			public void headerSet(String name, String value) {
+				response.put(name, value);
+			}
+		});
+
+		try (var download = controller.down("auto-0123456789abcdef")) {
+			assertEquals("attachment; filename*=UTF-8''site.log", response.get("Content-Disposition"));
+			assertEquals("auto content", new String(download.getContent().readAllBytes()));
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "/etc/passwd", "auto-0000000000000000", "   ", "unknown-id" })
+	void downloadWithUnknownIdReturns404(String id) throws Exception {
+		LogController controller = controller(Map.of(), failingReader(), "messages_en_US.properties");
+		discovers(controller, List.of(auto("auto-0123456789abcdef", "/etc/passwd", "error")));
+
+		assertDownloadNotFound(controller, id);
+	}
+
+	/** 資料表真有這個 id、檔案也存在時仍不可讀；空白 id 同樣不查資料表 */
+	@ParameterizedTest
+	@NullAndEmptySource
+	@ValueSource(strings = { "auto-0000000000000000", "auto-", "   " })
+	void storedRowsWithAutoOrBlankIdsAreNeverRead(String id) throws Exception {
+		Path path = Files.writeString(directory.resolve("secret.log"), "secret\n");
+		Map<String, String> rows = new HashMap<>();
+		rows.put(id, path.toString());
+		LogController controller = controller(rows, failingReader(), "messages_en_US.properties");
+		discovers(controller, List.of());
+
+		assertInvalidId(controller.tailData(id, "viewer-a"));
+		assertDownloadNotFound(controller, id);
+	}
+
+	@Test
+	void autoIdStopsWorkingAsSoonAsTheConfNoLongerListsIt() throws Exception {
+		Path log = Files.writeString(directory.resolve("site.log"), "line\n");
+		Path conf = Files.writeString(directory.resolve("nginx.conf"), "access_log " + log + ";\n");
+		LogController controller = controller(Map.of(), new BLogFileTailer(), "messages_en_US.properties");
+		controller.logDiscoveryService = new LogDiscoveryService();
+		ReflectUtil.setFieldValue(controller.logDiscoveryService, "settingService", new SettingService() {
+			@Override public String get(String key) { return "nginxPath".equals(key) ? conf.toString() : null; }
+		});
+		String id = controller.logDiscoveryService.discover().get(0).getId();
+		assertEquals(List.of("line"), data(controller.tailData(id, "viewer-a")).getLines());
+
+		Files.writeString(conf, "access_log off;\n");
+
+		assertInvalidId(controller.tailData(id, "viewer-a"));
+		assertDownloadNotFound(controller, id);
+	}
+
+	@Test
+	void unavailableManualLogsKeepTheStoredPathAndRole() throws Exception {
+		String missing = directory.resolve("missing-error.log").toString();
+		String folder = Files.createDirectory(directory.resolve("error")).toString();
+		Map<String, String> rows = new HashMap<>(Map.of("missing", missing, "folder", folder, "blank", "  ", "invalid", "/m/\0error.log"));
+		rows.put("null", null);
+		LogController controller = controller(rows, failingReader(), "messages_en_US.properties");
+
+		assertEquals("missing error " + missing, unavailable(controller, "missing"));
+		assertEquals("unreadable error " + folder, unavailable(controller, "folder"));
+		assertEquals("unreadable access   ", unavailable(controller, "blank"));
+		assertEquals("unreadable error /m/\0error.log", unavailable(controller, "invalid"));
+		assertEquals("unreadable access null", unavailable(controller, "null"));
+	}
+
+	private String unavailable(LogController controller, String id) {
+		LogTailData data = data(controller.tailData(id, "viewer-a"));
+		return data.getState() + " " + data.getRole() + " " + data.getPath();
+	}
+
+	private static void assertInvalidId(JsonResult<?> result) {
+		assertFalse(result.isSuccess());
+		assertEquals("Invalid log file", result.getMsg());
+		assertNull(result.getObj());
+	}
+
+	private static void assertDownloadNotFound(LogController controller, String id) throws IOException {
+		FakeContext context = new FakeContext("/adminPage/log/down");
+		ContextHolder.currentSet(context);
+		assertNull(controller.down(id));
+		assertEquals(404, context.status());
+	}
+
+	/** 被叫到就算失敗：拒絕的請求不可開始讀檔 */
+	private static BLogFileTailer failingReader() {
+		return new BLogFileTailer() {
+			@Override public List<String> readLines(String guid, String path) {
+				throw new AssertionError("Must not read " + path);
+			}
+		};
+	}
+
+	private static void discovers(LogController controller, List<LogEntry> auto) {
+		controller.logDiscoveryService = new LogDiscoveryService() {
+			@Override public List<LogEntry> discover() { return auto; }
+		};
 	}
 
 	@Test
@@ -489,12 +623,8 @@ class LogControllerTest {
 		LogController controller = new LogController();
 		SqlHelper db = new SqlHelper() {
 			@Override public <T> T findById(String id, Class<T> type) {
-				String path = paths.get(id);
-				if (path == null) return null;
-				Log log = new Log();
-				log.setId(id);
-				log.setPath(path);
-				return type.cast(log);
+				if (!paths.containsKey(id)) return null;
+				return type.cast(manual(id, paths.get(id)));
 			}
 		};
 		Field dbField = BaseController.class.getDeclaredField("sqlHelper");
