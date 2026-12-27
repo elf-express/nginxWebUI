@@ -1,8 +1,10 @@
-// E2E 依耗時表分片（E-861）：分配規則在 tests/e2e/shard-plan.js，這裡用假的檔名與耗時驗規則。
+// E2E 依耗時表分片（E-861）：分配規則在 tests/e2e/shard-plan.js，先用假的檔名與耗時驗規則，
+// 最後三則驗快速設定接上分片後，實際的測試檔有沒有漏跑或重複。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
-const { parseShard, assignShards, shardFiles } = require('../e2e/shard-plan');
+const { parseShard, assignShards, listSpecFiles, shardFiles } = require('../e2e/shard-plan');
 
 // 各片合起來每個檔剛好一次，而且沒有空片
 function assertPartition(shards, files, total) {
@@ -130,4 +132,46 @@ test('average over runs present', () => {
   assert.deepEqual(averageRuns([{ a: 10, b: 4 }, { a: 20 }]), { a: 15, b: 4 });
   // 取整數，並依檔名排序
   assert.deepEqual(Object.entries(averageRuns([{ b: 1.2, a: 2 }, { a: 3.4 }])), [['a', 3], ['b', 1]]);
+});
+
+const E2E_DIR = path.join(__dirname, '../e2e');
+
+// 用指定的 E2E_SHARD 重新載入快速設定（undefined＝不設），不受執行環境原有的值影響
+function loadFastConfig(shard) {
+  const configPath = require.resolve('../e2e/playwright.fast.config.js');
+  const original = process.env.E2E_SHARD;
+  const setShard = value => {
+    if (value === undefined) delete process.env.E2E_SHARD;
+    else process.env.E2E_SHARD = value;
+  };
+  setShard(shard);
+  delete require.cache[configPath];
+  try {
+    return require(configPath);
+  } finally {
+    delete require.cache[configPath];
+    setShard(original);
+  }
+}
+
+test('real folder in 12 shards', () => {
+  const { testIgnore } = loadFastConfig();
+  const shards = Array.from({ length: 12 }, (_, i) => loadFastConfig(`${i + 1}/12`).testMatch);
+  assertPartition(shards, listSpecFiles(E2E_DIR, testIgnore), 12);
+  // 分片只列第一層；放進子目錄的測試檔不會被任何一片跑到，CI 卻仍是綠燈
+  const nested = fs.readdirSync(E2E_DIR, { recursive: true })
+    .filter(file => file.endsWith('.spec.js') && path.dirname(file) !== '.');
+  assert.deepEqual(nested, [], '測試檔要直接放在 tests/e2e/ 底下');
+});
+
+test('fast config unchanged without E2E_SHARD', () => {
+  for (const value of [undefined, '']) {
+    const config = loadFastConfig(value);
+    assert.equal(config.testMatch, '*.spec.js');
+    assert.deepEqual(config.testIgnore, ['09-realip.spec.js']);
+  }
+});
+
+test('fast config rejects invalid E2E_SHARD', () => {
+  assert.throws(() => loadFastConfig('0/12'), /0\/12/);
 });
