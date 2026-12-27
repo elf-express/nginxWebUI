@@ -1981,13 +1981,13 @@ public class ConfService {
 			bak.setContent(nginxContent);
 			sqlHelper.insert(bak);
 
-			// 备份子文件
-			for (Child child : children) {
+			// 备份子文件（E-844：名稱與剛寫進 conf.d 的檔名相同，還原後主檔引用的檔才在）
+			for (ConfDirWriter.Entry entry : entries) {
 				BakSub bakSub = new BakSub();
 				bakSub.setBakId(bak.getId());
 
-				bakSub.setName(child.name());
-				bakSub.setContent(child.content());
+				bakSub.setName(entry.name());
+				bakSub.setContent(entry.content());
 				sqlHelper.insert(bakSub);
 			}
 
