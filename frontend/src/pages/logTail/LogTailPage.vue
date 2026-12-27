@@ -17,6 +17,8 @@ const copied = ref(false)
 const visibleText = computed(() => visibleLines.value.join('\n'))
 const pauseLabel = computed(() => t(paused.value ? 'logStr.resumeDisplay' : 'logStr.pauseDisplay'))
 const stateLabel = computed(() => {
+  // Polling has stopped, so "loading" would contradict the alert.
+  if (outdated.value) return ''
   const keys = { ready: 'logStr.ready', missing: 'logStr.missing', unreadable: 'logStr.unreadable' } as const
   return latest.value ? t(keys[latest.value.state]) : t('logStr.loading')
 })

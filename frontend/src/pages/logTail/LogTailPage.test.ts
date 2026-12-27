@@ -237,6 +237,7 @@ describe('LogTailPage', () => {
     }) }))
     await render()
     expect(wrapper.get('[role="alert"]').text()).toContain('Upgrade the node')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
     expect(wrapper.findAll('button[aria-label="Retry"]')).toHaveLength(0)
     const reloadButtons = wrapper.findAll('button').filter((item) => item.text() === 'Reload')
     expect(reloadButtons).toHaveLength(1)
@@ -350,7 +351,7 @@ describe('log tail bootstrap', () => {
     // Arrange
     const host = addHost()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(dictionary))
-    const Broken = defineComponent({ setup() { throw new Error('boom') } })
+    const Broken = defineComponent({ setup() { throw new Error('boom') }, render: () => null })
     // Act
     await mountLogTail(async () => ({ default: defineComponent(() => () => h('main', [h('h1', 'title'), h(Broken), h(Broken)])) }))
     // Assert
