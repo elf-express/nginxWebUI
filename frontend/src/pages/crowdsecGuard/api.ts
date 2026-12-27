@@ -47,6 +47,8 @@ export interface LookupResult {
   serverNames: Record<string, string>
   /** 這個 IP 最近的 WAF 事件（最多 10 筆，新到舊） */
   wafEvents?: WafEvent[] | null
+  /** 讀 WAF 事件失敗（wafEvents 為空）；舊版回應沒有這個欄位 */
+  wafEventsFailed?: boolean
 }
 
 export interface BlockedRow {
