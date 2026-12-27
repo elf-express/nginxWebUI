@@ -287,6 +287,124 @@ class WafEventServiceTest {
 		}
 	}
 
+	private WafEventService.Result site(String serverId, int page) {
+		return service.list(new WafEventService.Query(serverId, null, null, null, null, page, 20), NOW, servers);
+	}
+
+	private static List<String> ids(WafEventService.Result r) {
+		return r.rows().stream().map(x -> x.event().getId()).toList();
+	}
+
+	private void siteDatabase(WafDatabaseFixture f) throws Exception {
+		f.createBaselineTables();
+		service = WafSiteQueryIntegrationTest.siteService(f);
+	}
+
+	@Test
+	void noHostEventCountsForDefaultSite() throws Exception {
+		servers.get(1).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", BLOG);
+			f.insertEvent("3", "c", String.valueOf(NOW), "198.51.100.11", "shop.example.test");
+			assertEquals(List.of("2", "1"), ids(site("s-blog", 1)));
+			assertEquals(2, site("s-blog", 1).count());
+			// 其他篩選條件照樣套用在沒有 Host 的列
+			assertEquals(List.of("1"), ids(list("s-blog", null, null, "198.51.100.9", null)));
+			assertEquals(0, list("s-blog", null, "log", null, null).count());
+		}
+	}
+
+	@Test
+	void noHostEventNotInOtherSite() throws Exception {
+		servers.get(1).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", "");
+			f.insertEvent("3", "c", String.valueOf(NOW), "198.51.100.11", "shop.example.test");
+			assertEquals(List.of("3"), ids(site("s-shop", 1)));
+			assertEquals(1, site("s-shop", 1).count());
+			assertEquals(0, site("missing", 1).count());
+		}
+	}
+
+	@Test
+	void firstSiteIsDefaultWhenNoneMarked() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			assertEquals(List.of("1"), ids(site("s-shop", 1)));
+			assertEquals(1, site("s-shop", 1).count());
+			assertEquals(0, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void blankHostTreatedAsNoHost() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", "");
+			assertEquals(List.of("2", "1"), ids(site("s-shop", 1)));
+			assertEquals(2, site("s-shop", 1).count());
+			assertEquals(0, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void noHostRowsPageInOriginalOrder() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			// 21 筆沒有 Host 的時間為偶數秒，9 筆 A 的時間穿插在奇數秒（id 30 與 id 21 同時間，用 id 決定先後）
+			Map<Integer, Long> times = new java.util.HashMap<>();
+			for (int id = 1; id <= 21; id++) {
+				times.put(id, NOW - id * 2000L);
+				f.insertEvent(String.valueOf(id), "n" + id, String.valueOf(times.get(id)), "198.51.100.9", id % 2 == 0 ? "" : null);
+			}
+			for (int id = 22; id <= 30; id++) {
+				times.put(id, id == 30 ? times.get(21) : NOW - (id - 21) * 4000L - 1000L);
+				f.insertEvent(String.valueOf(id), "h" + id, String.valueOf(times.get(id)), "198.51.100.10", "shop.example.test");
+			}
+			f.insertEvent("31", "b31", String.valueOf(NOW), "198.51.100.11", BLOG);
+			f.insertEvent("32", "b32", String.valueOf(NOW - 5000L), "198.51.100.11", BLOG);
+			List<String> expected = times.keySet().stream()
+					.sorted(java.util.Comparator.<Integer, Long>comparing(times::get).thenComparing(x -> x).reversed())
+					.map(String::valueOf).toList();
+			WafEventService.Result p1 = site("s-shop", 1);
+			WafEventService.Result p2 = site("s-shop", 2);
+			assertEquals(30, p1.count());
+			assertEquals(30, p2.count());
+			assertEquals(20, p1.rows().size());
+			assertEquals(10, p2.rows().size());
+			List<String> actual = new ArrayList<>(ids(p1));
+			actual.addAll(ids(p2));
+			assertEquals(expected, actual);
+			assertEquals(2, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void onlyNoHostRowsPage() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			for (int id = 1; id <= 21; id++) {
+				f.insertEvent(String.valueOf(id), "n" + id, String.valueOf(NOW), "198.51.100.9", null);
+			}
+			WafEventService.Result p1 = site("s-shop", 1);
+			WafEventService.Result p2 = site("s-shop", 2);
+			assertEquals(21, p1.count());
+			assertEquals(20, p1.rows().size());
+			assertEquals("21", ids(p1).get(0));
+			assertEquals(21, p2.count());
+			assertEquals(List.of("1"), ids(p2));
+		}
+	}
+
 	@Test
 	void filtersByDays() {
 		seed();

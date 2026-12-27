@@ -356,6 +356,51 @@ class WafSiteQueryIntegrationTest {
 		}
 	}
 
+	/** 沒有 Host 的列只併入一次：站台 host 超過一批時，count 仍等於實際列數，各頁不重複、照原排序 */
+	@Test
+	void noHostRowsInPrimaryAndFallbackPaths() throws Exception {
+		for (boolean alt : List.of(false, true)) {
+			try (var f = WafDatabaseFixture.open()) {
+				f.createBaselineTables();
+				// 站台還沒有任何 host 可用，只有沒有 Host 的列
+				for (int i = 1; i <= 21; i++) {
+					f.insertEvent(String.valueOf(i), "n" + i, String.valueOf(NOW), "127.0.0.1", i % 2 == 0 ? "" : null);
+				}
+				f.insertEvent("5000", "other", String.valueOf(NOW), "127.0.0.1", "h.other.test");
+				var svc = alt ? fallback(f) : siteService(f);
+				List<Server> sites = List.of(site("other", "h.other.test"), site("target", "*.example.test"));
+				sites.get(1).setDef(1);
+				assertNoHostPages(svc, sites, IntStream.rangeClosed(1, 21).map(i -> 22 - i).toArray());
+
+				// 1,200 個 host（三批）與沒有 Host 的列時間交錯
+				seed(f, 22, 1_221);
+				f.insertEvent("1222", "late", String.valueOf(NOW + 1), "127.0.0.1", null);
+				f.insertEvent("1223", "early", String.valueOf(NOW - 1), "127.0.0.1", "");
+				f.insertEvent("1224", "nohost", String.valueOf(NOW), "127.0.0.1", null);
+				assertNoHostPages(svc, sites, IntStream.concat(IntStream.of(1222, 1224),
+						IntStream.concat(IntStream.rangeClosed(1, 1_221).map(i -> 1_222 - i), IntStream.of(1223))).toArray());
+				// 另一個站台不含沒有 Host 的列
+				var other = svc.list(new WafEventService.Query("other", null, null, null, null, 1, 20), NOW, sites);
+				assertEquals(1, other.count());
+				assertEquals(List.of("5000"), other.rows().stream().map(row -> row.event().getId()).toList());
+			}
+		}
+	}
+
+	private static void assertNoHostPages(WafEventService svc, List<Server> sites, int[] expected) {
+		int limit = 20;
+		int pages = (expected.length + limit - 1) / limit;
+		List<String> ids = new ArrayList<>();
+		for (int p = 1; p <= pages; p++) {
+			var result = svc.list(new WafEventService.Query("target", null, null, null, null, p, limit), NOW, sites);
+			assertEquals(expected.length, result.count());
+			assertEquals(p < pages ? limit : expected.length - limit * (pages - 1), result.rows().size());
+			ids.addAll(result.rows().stream().map(row -> row.event().getId()).toList());
+		}
+		assertEquals(expected.length, Set.copyOf(ids).size());
+		assertEquals(Arrays.stream(expected).mapToObj(String::valueOf).toList(), ids);
+	}
+
 	@Test
 	void queuedSecondSiteRequestSucceedsWhenOnlyConnectionIsReleased() throws Exception {
 		try (var f = WafDatabaseFixture.open()) {
