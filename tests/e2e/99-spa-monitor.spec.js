@@ -7,6 +7,7 @@ const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, newSessionAs, createLimitedAdmin, closeNginxGuide } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -232,11 +233,22 @@ test.describe('e624 vue monitor entry', () => {
     });
   });
 
+  for (const [name, pattern, status, textOf] of [
+    ['bundle 404', '**/js/spa/monitor.js*', 404, dictionaryText],
+    ['i18n 500', '**/adminPage/i18n*', 500, builtInText],
+  ]) {
+    test('shows load failure once on ' + name, async ({ browser }) => {
+      await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+        const text = await textOf(page);
+        await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
+        await expectStaysOnLoadFailure(page, '/adminPage/monitor?x=1', text, '#netDiv');
+      });
+    });
+  }
+
   for (const [title, cases] of [
     ['fallback once on bundle, pageData 404 or i18n 500', [
-      ['bundle', '**/js/spa/monitor.js*', 404],
       ['pageData', PAGE_DATA, 404],
-      ['i18n', '**/adminPage/i18n*', 500],
     ]],
     ['pageData 500 falls back once', [['pageData', PAGE_DATA, 500]]],
   ]) {

@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/upstream';
 // 本 spec 建立的 upstream 名稱都以這個前綴開頭，清理時只刪這些
@@ -110,12 +111,6 @@ async function open(page, { suffix = '', limit = 100 } = {}) {
   await page.goto(url + suffix);
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.upstream']);
   await expect(page.locator('#app .ant-table')).toBeVisible();
-}
-
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-table').first()).toBeVisible();
 }
 
 /** pageData 回的名稱，依回傳順序 */
@@ -263,15 +258,15 @@ test('legacy=1 shows old page', async ({ page }) => {
   await expect(page.locator('#app')).toHaveCount(0);
 });
 
-for (const [name, pattern, response] of [
-  ['bundle 404', '**/js/spa/upstream.js*', { status: 404, body: '' }],
-  ['bundle runtime error', '**/js/spa/upstream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }],
-  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }],
+for (const [name, pattern, response, textOf] of [
+  ['bundle 404', '**/js/spa/upstream.js*', { status: 404, body: '' }, dictionaryText],
+  ['bundle runtime error', '**/js/spa/upstream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
+  ['i18n 500', '**/adminPage/i18n*', { status: 500, body: '' }, builtInText],
 ]) {
-  test('falls back on ' + name, async ({ page }) => {
+  test('shows load failure on ' + name, async ({ page }) => {
+    const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await page.goto(url);
-    await legacy(page);
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table');
   });
 }
 

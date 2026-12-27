@@ -6,6 +6,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, new
   adminIdByName, createLimitedAdmin } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const { totpNow } = require('./fixtures/e768-totp');
+const { BUILT_IN, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const LOGIN = '/adminPage/login';
 const NO_SERVER = '/adminPage/login/noServer';
@@ -195,33 +196,23 @@ test('legacy flag keeps old pages', async ({ page }) => {
   await expect(page.locator('#app')).toHaveCount(0);
 });
 
-test('falls back on load failure', async ({ browser }) => {
+test('shows load failure on login and noServer', async ({ browser }) => {
+  // 未登入拿不到 /adminPage/i18n，字典取自 login/pageData
+  const dictionary = { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] };
   const cases = [
-    { pattern: '**/js/spa/login.js*', status: 404, path: '/adminPage/login', old: '#windowDiv', make: freshPage },
-    { pattern: '**/adminPage/login/pageData*', status: 500, path: '/adminPage/login', old: '#windowDiv', make: freshPage },
-    { pattern: '**/js/spa/noServer.js*', status: 404, path: '/adminPage/login/noServer', old: '.layui-body legend', make: adminPage },
+    { pattern: '**/js/spa/login.js*', status: 404, path: '/adminPage/login', old: '#windowDiv', make: freshPage, text: dictionary },
+    { pattern: '**/adminPage/login/pageData*', status: 500, path: '/adminPage/login', old: '#windowDiv', make: freshPage, text: BUILT_IN },
+    { pattern: '**/js/spa/noServer.js*', status: 404, path: '/adminPage/login/noServer', old: '.layui-body legend', make: adminPage, text: dictionary },
   ];
-  for (const { pattern, status, path, old, make } of cases) {
-    const page = await make(browser);
-    const redirects = [];
-    const i18n = recordRequests(page, '/adminPage/i18n');
-    let i18nBeforeRedirect;
-    // 轉址後的舊頁本來就會請求 i18n，所以只數發出轉址導覽請求前的次數
-    page.on('request', (req) => {
-      if (req.isNavigationRequest() && new URL(req.url()).searchParams.get('legacy') === '1') i18nBeforeRedirect ??= i18n.length;
+  for (const { pattern, status, path, old, make, text } of cases) {
+    await test.step(pattern, async () => {
+      const page = await make(browser);
+      const i18n = recordRequests(page, '/adminPage/i18n');
+      await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
+      await expectStaysOnLoadFailure(page, path, text, old);
+      // 兩個 Vue 入口的字典都隨 pageData 取得，不該請求 i18n
+      expect(i18n, pattern).toHaveLength(0);
     });
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame() && new URL(frame.url()).searchParams.get('legacy') === '1') redirects.push(frame.url());
-    });
-    await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
-    await page.goto(path);
-    await expect(page.locator(old), pattern).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
-    await page.waitForTimeout(1000);
-    expect(redirects, pattern).toHaveLength(1);
-    expect(new URL(page.url()).pathname).toBe(path);
-    // 兩個 Vue 入口的字典都隨 pageData 取得，轉址到舊頁前不該請求 i18n
-    expect(i18nBeforeRedirect, pattern).toBe(0);
   }
 });
 

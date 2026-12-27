@@ -1,19 +1,31 @@
 <#-- 放在 .layui-body 內，由各頁先指定 spaEntry。 -->
 <div id="app"></div>
 <script>
-	// 入口或其相依模組載入失敗時保留原有 query，僅回落一次。
-	var spaLegacyStarted = false;
-	function spaLegacy() {
-		if (spaLegacyStarted) return;
-		spaLegacyStarted = true;
-		var params = new URLSearchParams(location.search);
-		params.set('legacy', '1');
-		location.replace(location.pathname + '?' + params.toString());
+	// 入口或相依模組載不到時留在原頁，顯示與 frontend/src/shared/loadFailure.ts 相同結構的訊息與重新載入鈕。
+	// 只做一次；#app 已有內容（頁面已掛載，或 bootstrap() 已畫好失敗訊息）就不動。
+	// 文字取 common.html 輸出的字典，缺哪個那個就用內建英文；一律當純文字。
+	var spaLoadFailedDone = false;
+	function spaLoadFailed() {
+		var app = document.getElementById('app');
+		if (spaLoadFailedDone || app.children.length > 0) return;
+		spaLoadFailedDone = true;
+		var text = window.spaStr || {};
+		var message = document.createElement('p');
+		message.textContent = text.loadFailed || 'Failed to load the page.';
+		var button = document.createElement('button');
+		button.type = 'button';
+		button.textContent = text.reload || 'Reload';
+		button.addEventListener('click', function () { location.reload(); });
+		var block = document.createElement('div');
+		block.setAttribute('data-load-failed', '');
+		block.setAttribute('role', 'alert');
+		block.append(message, button);
+		app.replaceChildren(block);
 	}
 </script>
 <script type="module">
 	import('${ctx?js_string}/js/spa/${spaEntry?js_string}.js?v=${jsrandom?js_string}').catch(function () {
-		if (!window.__spaBooted) spaLegacy();
+		spaLoadFailed();
 	});
 </script>
-<script type="module" src="${(ctx!'')?html}/js/spa/${spaEntry?html}.js?v=${jsrandom?html}" onerror="spaLegacy()"></script>
+<script type="module" src="${(ctx!'')?html}/js/spa/${spaEntry?html}.js?v=${jsrandom?html}" onerror="spaLoadFailed()"></script>

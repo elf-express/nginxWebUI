@@ -2,6 +2,7 @@ const { randomBytes } = require('node:crypto');
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { expectedOf } = require('./fixtures/e558-expected');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -519,24 +520,23 @@ test('legacy and legacy paging stay legacy', async ({ page }) => {
   await expect(form.locator('input[name=curr]')).toHaveValue('2');
 });
 
-async function finalFallback(page, pattern, status) {
+async function finalLoadFailure(page, pattern, status, textOf) {
+  const text = await textOf(page);
   let intercepted = false;
   await page.route(pattern, route => {
     intercepted = true;
     return route.fulfill({ status });
   });
-  await page.goto(url, { waitUntil: 'commit' });
-  await expect(page.locator('#searchForm')).toBeVisible();
+  await expectStaysOnLoadFailure(page, url, text, '#searchForm');
   expect(intercepted).toBe(true);
-  expect(new URL(page.url()).searchParams.get('legacy')).toBe('1');
 }
 
-test('bundle 404 falls back', async ({ page }) => {
-  await finalFallback(page, '**/js/spa/server.js*', 404);
+test('bundle 404 shows load failure', async ({ page }) => {
+  await finalLoadFailure(page, '**/js/spa/server.js*', 404, dictionaryText);
 });
 
-test('i18n 500 falls back', async ({ page }) => {
-  await finalFallback(page, '**/adminPage/i18n', 500);
+test('i18n 500 shows load failure', async ({ page }) => {
+  await finalLoadFailure(page, '**/adminPage/i18n', 500, builtInText);
 });
 
 test('english has no CJK', async ({ page }) => {

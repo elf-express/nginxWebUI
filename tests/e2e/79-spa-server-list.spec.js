@@ -6,6 +6,7 @@ const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, a
 const { startRemoteStub } = require('./e547-remote-stub');
 const { copyPemPair } = require('./fixtures/e553-pem');
 const { mask } = require('./fixtures/e558-expected');
+const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -178,6 +179,11 @@ test.describe('監聽埠存檔規則', () => {
   test('addOver rewriteListen rules', async ({ page }) => {
     const active = { ssl: 1, rewrite: 1, rewriteListen: 'abc' };
     expect(await save(page, active)).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    const before = (await saved()).count;
+    expect(await save(page, { ...active, rewriteListen: '80,81' }))
+      .toMatchObject({ success: false, msg: messages['serverStr.rewriteListenInvalid'] });
+    expect((await saved()).count).toBe(before);
+    expect((await save(page, { ...active, rewriteListen: '80-90' })).success).toBe(true);
     const upstream = await tokenPost('/api/upstream/insertOrUpdate', { name: 'e549_save_tcp', proxyType: 1 });
     expect(upstream.success).toBe(true);
     upstreamId = upstream.obj.id;
@@ -193,6 +199,8 @@ test.describe('監聽埠存檔規則', () => {
     expect(await tokenPost('/api/server/insertOrUpdate', {
       serverName: marker, listen: '443', ssl: 1, rewrite: 1, rewriteListen: 'abc',
     })).toMatchObject({ success: false, msg: messages['serverStr.listenInvalid'] });
+    expect(await insert({ listen: '443', ssl: 1, rewrite: 1, rewriteListen: '80,81' }))
+      .toMatchObject({ success: false, msg: messages['serverStr.rewriteListenInvalid'] });
     expect(await insert({})).toMatchObject({ success: false, msg: 'listen' + messages['apiStr.notFill'] });
   });
 });
@@ -234,18 +242,18 @@ test('spa=1 has no special effect', async ({ page }) => {
   await expect(page.locator('#searchForm')).toBeVisible();
 });
 
-test('bundle 404 falls back once', async ({ page }) => {
+test('bundle 404 shows load failure', async ({ page }) => {
+  const text = await dictionaryText(page);
   await page.route('**/js/spa/server.js*', route => route.fulfill({ status: 404 }));
-  const navigations = [];
-  page.on('framenavigated', frame => {
-    if (frame === page.mainFrame() && frame.url().includes('legacy=1')) navigations.push(frame.url());
-  });
-  await page.goto(url, { waitUntil: 'commit' });
-  await expect(page.locator('#searchForm')).toBeVisible();
-  expect(navigations).toHaveLength(1);
-  expect(page.url()).toContain('legacy=1');
+  await expectStaysOnLoadFailure(page, url, text, '#searchForm');
   await page.goto(url + '?legacy=1');
   await expect(page.locator('#searchForm')).toBeVisible();
+});
+
+test('chunk 404 shows load failure', async ({ page }) => {
+  const text = await dictionaryText(page);
+  await page.route('**/js/spa/chunks/**', route => route.fulfill({ status: 404 }));
+  await expectStaysOnLoadFailure(page, url, text, '#searchForm');
 });
 
 test('pageData 500 shows error and reload recovers', async ({ page }) => {
