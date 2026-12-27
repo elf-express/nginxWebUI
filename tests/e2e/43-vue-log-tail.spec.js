@@ -39,6 +39,18 @@ async function rememberLastNode(viewer) {
 }
 const lastNodeIsKept = (viewer) => rawText(viewer).last().evaluate((el) => el.firstChild === window.__lastNode);
 
+// The page root is position: fixed, so nothing in it can widen the document: measure the boxes themselves.
+async function expectPageFits(region) {
+  const box = await region.evaluate((el) => {
+    const { left, right } = el.getBoundingClientRect();
+    const root = el.closest('.log-tail-page');
+    return { left, right, windowWidth: innerWidth, rootContent: root.scrollWidth, rootWidth: root.clientWidth };
+  });
+  expect(box.left).toBeGreaterThanOrEqual(0);
+  expect(box.right).toBeLessThanOrEqual(box.windowWidth);
+  expect(box.rootContent).toBeLessThanOrEqual(box.rootWidth);
+}
+
 async function waitForBackgroundLine(page, line) {
   const containsLine = async (res) => res.url().endsWith('/log/tailData') && (await res.json()).obj?.lines.includes(line);
   await page.waitForResponse(containsLine);
@@ -172,7 +184,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     // The long raw row scrolls inside the viewport; the page itself does not.
     await expect(region).toHaveClass(/(^|\s)log-viewport(\s|$)/);
     expect(await region.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-    expect(await region.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expectPageFits(region);
     fs.appendFileSync(record.file, lines(81, 680).join('\n') + '\n');
     await expectLines(viewer, lines(181, 680), 12000);
     await expect(viewer.getByTestId('visible-range')).toHaveText('目前顯示 500 行，最多 500 行；僅為日誌片段。');
@@ -625,7 +637,8 @@ test.describe('Vue log viewer through the real list iframe', () => {
         expect(geometry.regionHeight).toBeGreaterThan(80);
         expect(geometry.bottom).toBeLessThanOrEqual(height);
         expect(Math.max(...rects.map((r) => r.bottom))).toBeLessThanOrEqual(geometry.top);
-        // The long raw row scrolls inside the viewport; pageWidth above shows the page does not.
+        // The long raw row scrolls inside the viewport; the page itself does not.
+        await expectPageFits(regionOf(viewer, lang));
         await expect(regionOf(viewer, lang)).toHaveClass(/(^|\s)log-viewport(\s|$)/);
         expect(geometry.contentWidth).toBeGreaterThan(geometry.regionWidth);
         await viewer.getByRole('switch', { name: labels[lang].wrap }).focus();
