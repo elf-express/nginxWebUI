@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue'
 import { Alert, Button, Collapse, CollapsePanel, Switch, Tag } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
+import IconAction from '../../shared/components/IconAction.vue'
 import OrderButtons from '../../shared/components/OrderButtons.vue'
 import { t } from '../../shared/i18n'
 import { legacyUrl } from '../../shared/bootstrap'
@@ -24,6 +26,10 @@ const loadError = ref(false)
 const formId = ref<string>()
 const modal = ref<'form' | 'guide' | 'panel' | 'preview'>()
 const { columns, pending, toggle, remove } = useHttpRows(load, () => data.value)
+// 欄位定義和 map 表共用，參數表的操作欄另外縮成圖示按鈕的寬度
+const paramColumns = columns.map((c) =>
+  c.key === 'actions' ? { ...c, width: 156, customCell: () => ({ style: { paddingInline: '12px' } }) } : c,
+)
 const httpRow = (row: HttpItem) => ({ 'data-http-id': row.id })
 const refreshing = ref(false)
 let latest = 0
@@ -87,7 +93,7 @@ onMounted(load)
             <span class="group-desc">{{ group.description }}</span>
           </template>
           <PlainTable
-            :columns="columns"
+            :columns="paramColumns"
             :records="group.items"
             :custom-row="httpRow"
             table-layout="fixed"
@@ -107,13 +113,20 @@ onMounted(load)
               />
               <div v-else class="actions">
                 <template v-if="canWrite">
-                  <Button size="small" data-action="edit" @click="edit(record.id)">{{
-                    t('commonStr.edit')
-                  }}</Button>
-                  <Button size="small" data-action="del" danger @click="remove(record.id)">{{
-                    t('commonStr.del')
-                  }}</Button>
-                  <OrderButtons :id="record.id" :endpoint="HTTP_BASE" :up-count="-1" @moved="load" />
+                  <IconAction
+                    :icon="EditOutlined"
+                    :label="t('commonStr.edit')"
+                    data-action="edit"
+                    @click="edit(record.id)"
+                  />
+                  <IconAction
+                    :icon="DeleteOutlined"
+                    :label="t('commonStr.del')"
+                    data-action="del"
+                    danger
+                    @click="remove(record.id)"
+                  />
+                  <OrderButtons icon :id="record.id" :endpoint="HTTP_BASE" :up-count="-1" @moved="load" />
                 </template>
               </div>
             </template>
@@ -150,7 +163,7 @@ onMounted(load)
 }
 .actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 4px;
 }
 </style>

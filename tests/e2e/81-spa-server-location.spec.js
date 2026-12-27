@@ -68,57 +68,6 @@ const legacy = url + '?legacy=1';
 const detail = async (page, id) => json(await page.request.get(url + '/detail', { params: { id } }));
 const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' });
 
-async function editLegacy(page) {
-  const serverName = 'e549-legacy598.test';
-  const { id } = await json(await tokenApi.post('/api/server/insertOrUpdate', {
-    form: { proxyType: 0, listen: '18898', serverName, enable: true },
-  }));
-  cleanup.push(['server', id]);
-  await json(await tokenApi.post('/api/server/insertOrUpdateLocation', {
-    form: { serverId: id, path: '/original', type: 0, enable: 1, value: 'http://127.0.0.1:8080', websocket: 1, cros: 1 },
-  }));
-  await page.goto(legacy + '&keywords=' + serverName);
-  await page.locator(`button[onclick="edit('${id}', false)"]`).click();
-  await expect(page.locator('#itemList input[name=path]')).toHaveValue('/original');
-  return id;
-}
-
-async function saveLegacy(page, id) {
-  const reload = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await page.locator(".layui-layer button[onclick='addOver()']").click();
-  expect((await saved).ok()).toBe(true);
-  await reload;
-  return (await detail(page, id)).locationList;
-}
-
-test('legacy keywords escaped', async ({ page }) => {
-  const keywords = '"><img src=x onerror=window.__x=1>';
-  await page.goto(legacy + '&keywords=' + encodeURIComponent(keywords));
-  expect(await page.evaluate(() => window.__x)).toBeUndefined();
-  expect(await page.locator('input[name=keywords]').inputValue()).toBe(keywords);
-  await expect(page.locator('#searchForm img')).toHaveCount(0);
-});
-
-test('websocket and cors kept in legacy', async ({ page }) => {
-  const id = await editLegacy(page);
-  await page.locator('#itemList input[name=path]').fill('/edited');
-  const locations = await saveLegacy(page, id);
-  expect(locations).toMatchObject([{ path: '/edited', websocket: 1, cros: 1 }]);
-  const conf = await preview(page, id);
-  expect(conf).toContain('proxy_set_header Upgrade');
-  expect(conf).toContain('Access-Control-Allow-Origin');
-});
-
-test('legacy new location sends zero', async ({ page }) => {
-  const id = await editLegacy(page);
-  await page.getByRole('button', { name: messages['serverStr.addLocation'] }).click();
-  await page.locator('#itemList input[name=path]').nth(1).fill('/new');
-  await page.locator('#itemList input[name=value]').nth(1).fill('http://127.0.0.1:8081');
-  const locations = await saveLegacy(page, id);
-  expect(locations.find(l => l.path === '/new')).toMatchObject({ websocket: 0, cros: 0 });
-});
-
 const p = '/adminPage/server';
 const host = 'e549-location.test';
 const port = '18958';

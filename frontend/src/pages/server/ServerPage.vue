@@ -80,7 +80,7 @@ function saved() {
 }
 
 const importOpen = ref(false)
-const previewId = ref<string>()
+const previewRow = ref<ServerRow>()
 const descrId = ref<string>()
 const locationDescrId = ref<string>()
 
@@ -219,7 +219,7 @@ onMounted(load)
           <span v-else style="white-space: pre-wrap">{{ record.descr }}</span>
         </template>
         <div v-else-if="column.key === 'operation'" v-row-actions="record.id" class="actions">
-          <Button size="small" data-action="preview" @click="previewId = record.id">
+          <Button size="small" data-action="preview" @click="previewRow = record as ServerRow">
             {{ t('commonStr.preview') }}
           </Button>
           <template v-if="canWrite">
@@ -236,7 +236,10 @@ onMounted(load)
     </PagedTable>
 
     <ServerFormModal v-if="editor" open :mode="editor.mode" :id="editor.id" :options="options" @saved="saved" @close="editor = undefined" />
-    <PreviewModal v-if="previewId" open type="server" :id="previewId" @close="previewId = undefined" />
+    <PreviewModal
+      v-if="previewRow" open type="server" :id="previewRow.id" :subtitle="previewRow.serverName?.trim() || undefined"
+      @close="previewRow = undefined"
+    />
     <DescrModal
       v-if="descrId" open wait-for-read :endpoint="SERVER_BASE" :id="descrId" title-key="serverStr.descr"
       @saved="patchRow(descrId!, { descr: $event })" @close="descrId = undefined"

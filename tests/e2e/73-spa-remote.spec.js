@@ -876,7 +876,7 @@ test.describe('Vue remote management', () => {
     };
     async function preview(id, text) {
       await action(page, id, 'see-conf').click();
-      await expect(page.locator('.ant-modal textarea')).toHaveValue(text);
+      await expect.poll(() => page.locator('.ant-modal .code-text').textContent()).toBe(text);
       await expect(page.locator('.ant-modal b')).toHaveCount(0);
       await page.locator('.ant-modal-footer button').click();
       await expect(page.locator('.ant-modal')).toBeHidden();
@@ -913,7 +913,7 @@ test.describe('Vue remote management', () => {
     await expect(page.locator('.ant-modal')).toHaveCount(0);
     a.set(endpoint + '/readContent', (_, res) => res.end('retry'));
     await button.click();
-    await expect(page.locator('.ant-modal textarea')).toHaveValue('retry');
+    await expect.poll(() => page.locator('.ant-modal .code-text').textContent()).toBe('retry');
   });
 
   test('offline remote still opens and returns to local', async ({ page }) => {
