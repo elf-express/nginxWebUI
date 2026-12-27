@@ -150,9 +150,7 @@ test('addOver responses hide secrets', async () => {
 
 test('cert pages do not print secrets', async () => {
   for (const page of [
-    '/adminPage/cert',
     '/adminPage/protectionCert',
-    '/adminPage/protectionCert?legacy=1',
     '/adminPage/protectionCert/pageData',
     '/adminPage/protectionCert/certPage',
     '/adminPage/server',

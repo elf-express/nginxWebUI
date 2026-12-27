@@ -1,6 +1,7 @@
 const { randomBytes } = require('node:crypto');
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
+const { expectedOf } = require('./fixtures/e558-expected');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -398,72 +399,15 @@ async function saveLocationsViaVue(page, input) {
   return submit(page);
 }
 
-async function saveLocationsViaLegacy(page, input) {
-  const click = fn => page.locator('[onclick="' + fn + '()"]').click();
-  await page.goto(legacy);
-  await click('add');
-  await page.locator('#serverName').fill(input.serverName);
-  await page.locator('#listen').fill(input.port);
-  for (const loc of input.locations) {
-    await click('addItem');
-    const row = page.locator('#itemList > tr').last();
-    for (const key of ['type', 'rootType', 'upstreamType', 'upstreamName', 'headerHost']) {
-      if (!loc[key]) continue;
-      const name = key === 'upstreamName' ? 'upstreamId' : key;
-      const widget = row.locator('select[name="' + name + '"] + .layui-form-select');
-      await widget.locator('input').click();
-      const item = key === 'upstreamName' ? widget.getByText(loc[key], { exact: true })
-        : widget.locator('dd[lay-value="' + loc[key] + '"]');
-      await item.click();
-    }
-    for (const key of ['path', 'value', 'rootPath', 'rootPage', 'upstreamPath', 'returnUrl']) {
-      if (loc[key] != null) await row.locator('input[name="' + key + '"]').fill(loc[key]);
-    }
-    if (loc.enable === 0) await row.locator('[name=enable] + .layui-form-switch').click();
-    if (loc.header === 0) await row.locator('[name=header] + .layui-form-checkbox').click();
-    if (loc.returnPath) await row.locator('[name=returnPath] + .layui-form-checkbox').click();
-    if (!loc.params && !loc.batch) continue;
-    await row.locator('[onclick^="locationParam("]').click();
-    for (const param of loc.params || []) {
-      await click('addParam');
-      const tr = page.locator('#paramList tr').last();
-      await tr.locator('[name=name]').fill(param.name);
-      await tr.locator('[name=value]').fill(param.value);
-      if (param.position === 1) {
-        await tr.locator('.layui-form-select input').click();
-        await tr.locator('dd[lay-value="1"]').click();
-      }
-    }
-    if (loc.batch) {
-      await click('showBatchInput');
-      await page.locator('#batchInputText').fill(loc.batch);
-      await click('parseBatchInput');
-    }
-    await click('addParamOver');
-  }
-  const reload = page.waitForEvent('load');
-  const saved = page.waitForResponse('**/adminPage/server/addOver');
-  await click('addOver');
-  expect((await saved).ok()).toBe(true);
-  await reload;
-  return trackServer(page, input.serverName);
-}
-
-async function compareLocations(page, input) {
-  const old = await saveLocationsViaLegacy(page, input);
-  const expected = await preview(page, old);
-  const original = (await detail(page, old)).locationList;
-  await post(page, 'server/del', { id: old });
-  cleanup.pop();
+async function compareLocations(page, key, input) {
+  const expected = expectedOf(key);
   const id = await saveLocationsViaVue(page, input);
   const locations = (await detail(page, id)).locationList;
   const conf = await preview(page, id);
-  for (const list of [original, locations]) {
-    expect(list.map(({ path, type }) => [path, type])).toEqual(input.locations.map(({ path, type }) => [path, type]));
-  }
+  expect(locations.map(({ path, type }) => [path, type])).toEqual(input.locations.map(({ path, type }) => [path, type]));
   const params = loc => JSON.parse(loc.locationParamJson || '[]').map(({ name, value, position }) => ({ name, value, position }));
-  expect(locations.map(params)).toEqual(original.map(params));
-  expect(conf).toBe(expected);
+  expect(locations.map(params)).toEqual(expected.params);
+  expect(conf).toBe(expected.conf);
   return { conf, locations };
 }
 
@@ -547,20 +491,20 @@ test('prepend param before location body', async ({ page }) => {
   expect(await preview(page, id)).toMatch(/location\s+\/first\s*\{[^}]*proxy_read_timeout 61s;[^}]*proxy_pass /);
 });
 
-test('location batch input matches legacy', async ({ page }) => {
+test('location batch input matches stored config', async ({ page }) => {
   const block = 'if ($http_authorization !~ "^Bearer (xxx|yyy)$") {\n    return 401;\n}';
   const batch = '# e535 auth\nproxy_read_timeout 600s;\n' + block + '\nproxy_set_header X-Real-IP $remote_addr;';
-  const { locations, conf } = await compareLocations(page, input([proxyLocation('/', { batch })]));
+  const { locations, conf } = await compareLocations(page, '81:batch', input([proxyLocation('/', { batch })]));
   expect(pairs(locations[0])).toEqual([
     ['#', 'e535 auth'], ['proxy_read_timeout', '600s'], ['if', block.substring(3)], ['proxy_set_header', 'X-Real-IP $remote_addr'],
   ]);
   expect(conf).toContain('return 401;');
 });
 
-test('config with locations matches legacy', async ({ page }) => {
-  test.slow(); // headed 模式每個操作會有 1.2 秒延遲，兩版各填五列。
+test('config with locations matches stored config', async ({ page }) => {
+  test.slow(); // headed 模式每個操作會有 1.2 秒延遲，要填五列。
   const pool = await createPool(page);
-  const { conf, locations } = await compareLocations(page, input([
+  const { conf, locations } = await compareLocations(page, '81:five', input([
     proxyLocation('/dynamic', { headerHost: '$http_host', params: [readTimeout] }),
     { enable: 1, path: '/files', type: 1, rootType: 'alias', rootPath: '/srv/e549-files', rootPage: 'index.html' },
     { enable: 1, path: '/pool', type: 2, upstreamType: 'https', upstreamName: pool.name, upstreamPath: '/app', params: [sendTimeout] },
@@ -572,9 +516,9 @@ test('config with locations matches legacy', async ({ page }) => {
   expect(conf).toContain('https://' + pool.name + '/app');
 });
 
-test('path with quotes matches legacy', async ({ page }) => {
+test('path with quotes matches stored config', async ({ page }) => {
   const paths = ['/a"b', '/<x>'];
-  const { conf } = await compareLocations(page, input(paths.map(path => proxyLocation(path))));
+  const { conf } = await compareLocations(page, '81:quotes', input(paths.map(path => proxyLocation(path))));
   for (const path of paths) expect(conf).toContain('location ' + path);
 });
 

@@ -77,7 +77,7 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
   await expect(page.locator('#app .ant-table')).toBeVisible();
 });
 
-test('pagination matches legacy order', async ({ page }) => {
+test('pagination matches pageData order', async ({ page }) => {
   await seed(page, 25);
   const records = await pageRecords(page, url, 10);
   expect(records).toHaveLength(10);
@@ -85,28 +85,16 @@ test('pagination matches legacy order', async ({ page }) => {
   expect(records[0].createTime).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
   await open(page);
   await expect(page.locator('#app .ant-pagination-total-text')).toContainText('25');
-  const old = await page.context().newPage();
   for (let curr = 1; curr <= 3; curr++) {
     if (curr > 1) await page.locator('#app .ant-pagination-item-' + curr).click();
-    await old.goto(url + '?legacy=1&curr=' + curr + '&limit=10');
-    const legacyRows = old.locator('.layui-body .layui-table tbody tr');
-    await expect(legacyRows).toHaveCount(curr === 3 ? 5 : 10);
-    const expected = await legacyRows.evaluateAll(trs => trs.map(tr => [
-      tr.cells[0].innerText, tr.cells[1].innerText, tr.querySelector('button').getAttribute('onclick').match(/'(\d+)'/)[1],
-    ]));
+    const listed = (await (await page.request.get(`${url}/pageData?curr=${curr}&limit=10`)).json()).obj.records;
+    expect(listed).toHaveLength(curr === 3 ? 5 : 10);
+    const expected = listed.map(row => [row.adminName, row.createTime, row.id]);
     // 同秒寫入的紀錄可能顯示相同時間，另比對 id。
     await expect.poll(() => rows(page).evaluateAll(trs => trs.map(tr => [
       tr.cells[0].innerText, tr.cells[1].innerText, tr.dataset.rowKey,
     ]))).toEqual(expected);
   }
-  await old.goto(url + '?legacy=1&curr=1&limit=10');
-  for (const curr of [2, 3]) {
-    await old.locator('#pageInfo .layui-laypage-next').click();
-    await expect(old.locator('#searchForm input[name=curr]')).toHaveValue(String(curr));
-    await expect(old.locator('#app')).toHaveCount(0);
-    await expect(old.locator('.layui-body .layui-table tbody tr')).toHaveCount(curr === 3 ? 5 : 10);
-  }
-  await old.close();
 });
 
 test('empty shows noData', async ({ page }) => {

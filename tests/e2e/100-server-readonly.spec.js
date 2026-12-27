@@ -861,17 +861,6 @@ test('remote mode stays read only for a restricted hub account', ({ browser }) =
     await openVue(page);
     await expectReadOnlyVue(page);
   });
-
-  await test.step('舊頁', async () => {
-    const legacy = await page.context().newPage();
-    const hold = await openPendingLegacy(work, legacy);
-    const sent = await hold.release('continue');
-    // 頁面自己那次請求的真實回應，不是另外再查一次
-    expect((await ok(await sent.response())).superAdmin, '舊頁收到的本機旗標').toBe(false);
-    await expectWriteState(legacy, 'readonly');
-    await expectReadOnlyLegacy(legacy);
-    expect(hold.count()).toBe(1);
-  });
 }));
 
 test('remote read only legacy page with template in descr', ({ browser }) => inWorkspace(async work => {

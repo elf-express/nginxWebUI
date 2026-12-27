@@ -974,55 +974,31 @@ test.describe('e624 vue node and wording', () => {
 });
 
 test.describe('e624 vue against legacy', () => {
-  test('same request params as legacy', async ({ browser }) => {
+  test('same request params as stored values', async ({ browser }) => {
     test.setTimeout(120000);
     // 原值在改動前讀好；清空移進 try，中途失敗 finally 也會寫回
     const original = (await (await root.get('/adminPage/monitor/pageData')).json()).obj;
     try {
-      // 舊頁的彈窗看的是伺服器實值：先由超管清空
+      // 引導的兩欄帶伺服器實值：先由超管清空
       expect((await (await apiPost(root, SAVE, { form: { nginxExe: '', nginxDir: '' } })).json()).success).toBe(true);
       await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-        // 舊頁與 Vue 版各用自己的 listener 記錄：舊頁那份離開舊頁後才移除，Vue 那份之後才掛上
-        const seen = { legacy: [], vue: [] };
+        const seen = { vue: [] };
         const recorder = (list) => (req) => {
           const path = pathOf(req);
           if ([SAVE, LOAD, NETWORK].includes(path)) list.push({ path, method: req.method(), params: formOf(req) });
         };
-        /** 三個路徑都出現過（舊頁 setInterval 滿 1 秒才發第一個 load，不能看機器快慢） */
+        /** 三個路徑都出現過 */
         const allSeen = (list) => [SAVE, LOAD, NETWORK].every((p) => list.some((e) => e.path === p));
-        const legacyRecorder = recorder(seen.legacy);
-        page.on('request', legacyRecorder);
         await page.route('**' + SAVE, (route) => route.fulfill({ json: { success: true, status: '200' } }));
         const saves = (list) => list.filter((e) => e.path === SAVE).map((e) => e.params);
 
-        await page.goto('/adminPage/monitor?legacy=1');
-        const layer = page.locator('.layui-layer #nginxGuideDiv');
-        await expect(layer).toBeVisible();
-        let reloaded = page.waitForEvent('load');
-        await submitIn(layer.locator('#selectForm')).click();
-        await reloaded;
-        await expect(layer).toBeVisible();
-        await page.evaluate(() => {
-          document.getElementById('check1').checked = true;
-          document.getElementById('check0').checked = false;
-          window.selectNginxGiudeOver();
-        });
-        await page.locator('#nginxExe').fill('nginx');
-        await page.locator('#nginxDir').fill(TEST_DATA_DIR);
-        reloaded = page.waitForEvent('load');
-        await submitIn(layer.locator('#addForm')).click();
-        await reloaded;
-        await expect.poll(() => allSeen(seen.legacy)).toBe(true);
-        // 先離開舊頁再停止記錄，舊頁的輪詢才不會混進 Vue 那份
-        await page.goto('about:blank');
-        page.off('request', legacyRecorder);
         page.on('request', recorder(seen.vue));
 
         await routePageData(page, { isInit: false });
         await page.goto(VUE_URL);
         const guide = guideModal(page);
         await expect(guide).toBeVisible();
-        reloaded = page.waitForEvent('load');
+        let reloaded = page.waitForEvent('load');
         await submitIn(guide).click();
         await reloaded;
         await expect(guide).toBeVisible();
@@ -1035,17 +1011,14 @@ test.describe('e624 vue against legacy', () => {
         await reloaded;
         await expect.poll(() => allSeen(seen.vue)).toBe(true);
 
-        expect(saves(seen.legacy)).toEqual([{ nginxExe: 'nginx', nginxDir: '' }, { nginxExe: 'nginx', nginxDir: TEST_DATA_DIR }]);
-        expect(saves(seen.vue)).toEqual(saves(seen.legacy));
-        for (const side of ['legacy', 'vue']) {
-          for (const path of [SAVE, LOAD, NETWORK]) {
-            const calls = seen[side].filter((e) => e.path === path);
-            expect(calls.length, `${side} ${path}`).toBeGreaterThan(0);
-            expect(new Set(calls.map((e) => e.method)), `${side} ${path}`).toEqual(new Set(['POST']));
-          }
-          for (const path of [LOAD, NETWORK]) {
-            expect(seen[side].filter((e) => e.path === path).every((e) => Object.keys(e.params).length === 0), `${side} ${path}`).toBe(true);
-          }
+        expect(saves(seen.vue)).toEqual([{ nginxExe: 'nginx', nginxDir: '' }, { nginxExe: 'nginx', nginxDir: TEST_DATA_DIR }]);
+        for (const path of [SAVE, LOAD, NETWORK]) {
+          const calls = seen.vue.filter((e) => e.path === path);
+          expect(calls.length, path).toBeGreaterThan(0);
+          expect(new Set(calls.map((e) => e.method)), path).toEqual(new Set(['POST']));
+        }
+        for (const path of [LOAD, NETWORK]) {
+          expect(seen.vue.filter((e) => e.path === path).every((e) => Object.keys(e.params).length === 0), path).toBe(true);
         }
       });
     } finally {
@@ -1055,20 +1028,13 @@ test.describe('e624 vue against legacy', () => {
     }
   });
 
-  test('dashboard styles load on legacy and Vue pages', async ({ browser }) => {
+  test('dashboard styles load', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      for (const url of ['/adminPage/monitor?legacy=1', VUE_URL]) {
-        if (url === VUE_URL) {
-          await openVue(page);
-        } else {
-          await page.goto(url);
-          await closeNginxGuide(page);
-        }
-        const header = page.locator('#dashboardApp .dash-header');
-        await expect(header, url).toBeVisible();
-        expect(await header.evaluate((el) => getComputedStyle(el).display), url).toBe('flex');
-        expect(await page.locator('#dashboardApp .dash-title').evaluate((el) => getComputedStyle(el).fontSize), url).toBe('20px');
-      }
+      await openVue(page);
+      const header = page.locator('#dashboardApp .dash-header');
+      await expect(header).toBeVisible();
+      expect(await header.evaluate((el) => getComputedStyle(el).display)).toBe('flex');
+      expect(await page.locator('#dashboardApp .dash-title').evaluate((el) => getComputedStyle(el).fontSize)).toBe('20px');
     });
   });
 });

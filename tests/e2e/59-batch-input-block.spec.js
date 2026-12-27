@@ -193,10 +193,23 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
   });
 
   test('http 預覽同樣不含多餘分號', async () => {
+    const mapIds = async () => {
+      const data = await (await page.request.get(baseURL + '/adminPage/http/pageData')).json();
+      expect(data.success).toBe(true);
+      return data.obj.maps.map(row => row.id);
+    };
+    const before = await mapIds();
+    expect((await post('/adminPage/http/addOver', {
+      name: 'map', value: "$http_upgrade $e535_prev {\n    default upgrade;\n    '' close;\n}",
+    })).success).toBe(true);
+    const added = (await mapIds()).filter(id => !before.includes(id));
+    httpIds.push(...added);
+    expect(added).toHaveLength(1);
+
     const preview = await post('/adminPage/main/preview', { type: 'http' });
     expect(preview.success).toBe(true);
     expectCleanConf(preview.obj);
-    expect(preview.obj).toMatch(/map \$http_upgrade \$e535_conn \{\n\s+default upgrade;/);
+    expect(preview.obj).toMatch(/map \$http_upgrade \$e535_prev \{\n\s+default upgrade;/);
   });
 
   test('http 批量輸入大括號不成對時不送出、提示並保留對話框', async () => {
@@ -227,10 +240,9 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     for (const row of rows) {
       expect((await post('/adminPage/http/addOver', { ...row, enable: 'true' })).success).toBe(true);
     }
-    for (const id of await httpRowIds()) {
-      if (!before.has(id)) httpIds.push(id);
-    }
-    expect(httpIds.length).toBeGreaterThanOrEqual(4);
+    const added = [...await httpRowIds()].filter(id => !before.has(id));
+    httpIds.push(...added);
+    expect(added).toHaveLength(3);
     const loaded = await post('/adminPage/conf/loadConf');
     expectCleanConf(loaded.obj.conf);
     expect(loaded.obj.conf).toMatch(/map \$http_x_e535 \$e535_legacy \{\n\s+default 0;\n\s+\}/);

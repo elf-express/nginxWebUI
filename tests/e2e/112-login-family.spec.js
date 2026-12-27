@@ -84,10 +84,6 @@ test('default login HTML issues csrf cookie', async () => {
   expect(page.status()).toBe(200);
   expect(await page.text()).toContain('id="app"');
   expect(await csrfCookie(api)).toBeTruthy();
-
-  const legacy = await (await api.get(`${LOGIN}?legacy=1`, NO_FOLLOW)).text();
-  expect(legacy).toContain('id="windowDiv"');
-  expect(legacy).not.toContain('id="app"');
 });
 
 test('login endpoints reject get', async () => {
@@ -206,10 +202,10 @@ test('no server requires login', async () => {
 
 test('anonymous pages hide version and node', async () => {
   const api = await anonymous();
-  const page = await api.get(`${LOGIN}?legacy=1`);
+  const page = await api.get(LOGIN);
   expect(page.status()).toBe(200);
   const html = await page.text();
-  expect(html).toContain('id="loginForm"');
+  expect(html).toContain('id="app"');
   expect(html).not.toContain(projectVersion());
 
   const localType = await (await api.post(`${LOGIN}/getLocalType`)).json();

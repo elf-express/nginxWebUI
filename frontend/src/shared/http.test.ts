@@ -187,7 +187,7 @@ it.each([
   const offline = fakeResponse(null, { redirected: true, url: '/adminPage/login/noServer' })
   const fetchMock = vi.fn().mockResolvedValue(offline)
   vi.stubGlobal('fetch', fetchMock)
-  window.history.replaceState(null, '', `/adminPage/${page}?legacy=1`)
+  window.history.replaceState(null, '', `/adminPage/${page}`)
   await expect(get('/adminPage/monitor/nginxInfo')).rejects.toBeInstanceOf(ApiError)
   await expect(post('/adminPage/ai/status')).rejects.toBeInstanceOf(ApiError)
   expect(redirect).not.toHaveBeenCalled()
@@ -321,7 +321,7 @@ it('geoip versions keeps other redirects', async () => {
 })
 
 it('monitor page sends X-Local-Page monitor on dictionary only', async () => {
-  for (const path of ['/adminPage/monitor', '/adminPage/monitor/', '/adminPage/Monitor', '/adminPage/monitor?legacy=1']) {
+  for (const path of ['/adminPage/monitor', '/adminPage/monitor/', '/adminPage/Monitor']) {
     expect(await dictionaryHeaders(path), path).toEqual({ Accept: 'application/json', 'X-Local-Page': 'monitor' })
   }
   history.pushState(null, '', '/adminPage/monitor')

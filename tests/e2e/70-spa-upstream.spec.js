@@ -118,10 +118,9 @@ async function legacy(page) {
   await expect(page.locator('.layui-body .layui-table').first()).toBeVisible();
 }
 
-/** 舊頁列表的名稱欄（第 3 欄；server 欄內有巢狀 table，只取最外層列） */
-async function legacyNames(page, query) {
-  await page.goto(url + '?legacy=1&' + query);
-  return (await page.locator('.layui-body table.layui-table > tbody > tr > td:nth-child(3)').allTextContents()).map(text => text.trim());
+/** pageData 回的名稱，依回傳順序 */
+async function apiNames(page, query) {
+  return (await pageData(page, query)).records.map(row => row.name.trim());
 }
 
 /** 等清單重新載入 */
@@ -313,17 +312,17 @@ test('session expired redirects to login', async ({ page, context }) => {
   await login(page);
 });
 
-test('paging search and order match legacy', async ({ page }) => {
+test('paging search and order match pageData', async ({ page }) => {
   for (let i = 1; i <= 12; i++) await createUpstream(page, PREFIX + 'pg-' + String(i).padStart(2, '0'), [{ server: '10.1.0.' + i, port: 80 }]);
-  const legacy1 = await legacyNames(page, 'curr=1&limit=10');
-  const legacy2 = await legacyNames(page, 'curr=2&limit=10');
-  const matched = await legacyNames(page, 'curr=1&limit=10&keywords=' + encodeURIComponent(PREFIX + 'pg-1'));
+  const page1 = await apiNames(page, '?curr=1&limit=10');
+  const page2 = await apiNames(page, '?curr=2&limit=10');
+  const matched = await apiNames(page, '?curr=1&limit=10&keywords=' + encodeURIComponent(PREFIX + 'pg-1'));
   await open(page, { limit: 10 });
   await expect(rows(page)).toHaveCount(10);
-  expect(await names(page)).toEqual(legacy1);
+  expect(await names(page)).toEqual(page1);
   await page.locator('#app .ant-pagination-item-2').click();
   await expect(page.locator('#app .ant-pagination-item-active')).toHaveText('2');
-  await expect.poll(() => names(page)).toEqual(legacy2);
+  await expect.poll(() => names(page)).toEqual(page2);
 
   let requests = 0;
   page.on('request', r => { if (r.url().includes('/adminPage/upstream/pageData')) requests++; });
@@ -432,8 +431,7 @@ test('order up and down', async ({ page }) => {
   await button(actions(page, second), 'commonStr.down').click();
   await reload;
   await expect.poll(mine).toEqual([first, second]);
-  const vue = await names(page);
-  expect(await legacyNames(page, 'curr=1&limit=100')).toEqual(vue);
+  expect(await names(page)).toEqual(await apiNames(page, '?curr=1&limit=100'));
 });
 
 test('delete in use shows TCP 15529', async ({ page }) => {

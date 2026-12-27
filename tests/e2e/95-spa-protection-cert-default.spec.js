@@ -142,7 +142,7 @@ test('pageData 500 shows error and reload recovers', async ({ page }) => {
   await expect(alert).toHaveCount(0);
 });
 
-test('default and legacy request no external host', async ({ page }) => {
+test('default requests no external host', async ({ page }) => {
   const appOrigin = new URL(BASE_URL).origin;
   const local = [];
   const external = [];
@@ -167,8 +167,6 @@ test('default and legacy request no external host', async ({ page }) => {
     await expect(panel.locator(content)).toBeVisible();
   }
 
-  await page.goto(LEGACY);
-  await expect(page.locator('.layui-tab').first()).toBeVisible();
   await page.waitForTimeout(600); // 同 26：給動態載入一點時間觸發
 
   // 對照：攔截器有看到本機請求，外部清單為空才有意義

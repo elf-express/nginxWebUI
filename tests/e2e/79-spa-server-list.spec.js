@@ -5,6 +5,7 @@ const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, adminIdByName, login, csrfPost } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const { copyPemPair } = require('./fixtures/e553-pem');
+const { mask } = require('./fixtures/e558-expected');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -216,7 +217,6 @@ const buttonLabel = key => new RegExp('^' + [...messages[key]].join('\\s*') + '$
 const rows = page => page.locator('#app tbody tr.ant-table-row');
 const rowById = (page, id) => page.locator('#app [data-row-key="' + id + '"]');
 const action = (scope, name) => scope.locator('[data-action="' + name + '"]');
-const oldRows = page => page.locator('#searchForm tbody tr:has(input[name=ids])');
 const load = async page => {
   await page.goto(url);
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.server']);
@@ -352,22 +352,30 @@ test('toolbar and columns', async ({ page }) => {
   await expect(app).toContainText(messages['commonStr.noData']);
 });
 
-test('cells match legacy', async ({ page }) => {
+// 監聽類型、監聽、域名、SSL、代理目標，去掉空白；字典字用佔位字，換語系也成立
+const EXPECTED_CELLS = [
+  ['http/https', '18881default_server', '{serverStr.all}',
+    '{serverStr.ssl}：{commonStr.yes}{serverStr.httpToHttps}：{commonStr.yes}{serverStr.http2}：{commonStr.yes}', ''],
+  ['TCP', '18001', 'e549-tcp', '{serverStr.ssl}：{commonStr.no}', '{serverStr.server}:e549-pool'],
+  ['UDP', '18002', 'e549-udp', '{serverStr.ssl}：{commonStr.no}', '{serverStr.server}:e549-pool'],
+];
+
+test('cells match stored values', async ({ page }) => {
   const proxyUpstreamId = await pool(page, 'e549-pool', 1);
   const servers = [
     await save(page, '', { def: 1, ssl: 1, rewrite: 1, http2: 2 }),
     await save(page, 'e549-tcp', { proxyType: 1, listen: '18001', proxyUpstreamId }),
     await save(page, 'e549-udp', { proxyType: 2, listen: '18002', proxyUpstreamId }),
   ];
-  await page.goto(url + '?legacy=1');
-  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
-  const texts = async row => (await row.locator('td').allTextContents()).slice(1, 6).map(s => s.replace(/\s/g, ''));
-  const legacy = await Promise.all(servers.map(s => texts(oldRows(page).filter({ has: page.locator('input[value="' + s.id + '"]') }))));
+  const compact = text => text.replace(/\s/g, '');
+  const words = Object.fromEntries(['commonStr.yes', 'commonStr.no', 'serverStr.ssl', 'serverStr.httpToHttps', 'serverStr.http2',
+    'serverStr.all', 'serverStr.server'].map(key => [key, compact(messages[key])]));
+  const texts = async row => (await row.locator('td').allTextContents()).slice(1, 6).map(text => mask(compact(text), words));
   await load(page);
   for (const [i, server] of servers.entries()) {
     const row = rowById(page, server.id);
     await expect(row.locator('td').nth(1)).toHaveText(['http/https','TCP','UDP'][i]);
-    expect(await texts(row)).toEqual(legacy[i]);
+    expect(await texts(row)).toEqual(EXPECTED_CELLS[i]);
     if (i) await expect(row).toContainText(messages['serverStr.server'] + ': e549-pool');
     else {
       await expect(row).toContainText('default_server');
@@ -408,17 +416,11 @@ test('listen invalid tag', async ({ page }) => {
   await expect(page.locator('.listen-invalid')).toHaveCount(1);
 });
 
-async function legacyCount(page, keywords) {
-  await page.goto(url + '?legacy=1&keywords=' + encodeURIComponent(keywords));
-  await expect(page.locator('#searchForm')).toHaveAttribute('data-write-state', 'writable');
-  return oldRows(page).count();
-}
-
 test('search and paging', async ({ page }) => {
   test.setTimeout(90000);
   for (let i = 0; i < 12; i++) await save(page, 'e549-p' + i);
   await page.request.get(url + '/pageData?limit=10');
-  const count = await legacyCount(page, 'e549-p1');
+  const count = 3; // e549-p1、e549-p10、e549-p11
   await load(page);
   await search(page, 'e549-p');
   await expect(rows(page)).toHaveCount(10);
@@ -443,10 +445,11 @@ test('search and paging', async ({ page }) => {
   await expect(rows(page)).toHaveCount(11);
 });
 
-test('search with spaces matches legacy', async ({ page }) => {
+test('search with spaces matches stored counts', async ({ page }) => {
   await save(page, 'e549-k');
-  for (const keywords of [' e549-k ', '%']) {
-    const count = await legacyCount(page, keywords);
+  // '%' 的筆數會隨其他測試留在共用資料庫的資料變，不能存成固定數字
+  const percent = (await json(await page.request.get(url + '/pageData', { params: { keywords: '%', limit: 10 } }))).records.length;
+  for (const [keywords, count] of [[' e549-k ', 1], ['%', percent]]) {
     await load(page);
     await search(page, keywords);
     await expect(rows(page)).toHaveCount(count);

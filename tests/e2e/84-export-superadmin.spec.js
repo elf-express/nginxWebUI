@@ -130,13 +130,13 @@ test('limited import is rejected', async () => {
   expect(jsonObj.success).toBe(false);
   expect(jsonObj.msg).toBe(await noPermissionMessage());
 
-  // 舊頁 iframe 送法（沒有 format）也必須回 JSON，而不是 <script> 成功回呼
-  const legacy = await apiPost(limited, '/adminPage/export/dataImport', { multipart: { file } });
-  const text = await legacy.text();
+  // 沒有送 format 也必須回 JSON，而不是 <script> 成功回呼
+  const noFormat = await apiPost(limited, '/adminPage/export/dataImport', { multipart: { file } });
+  const text = await noFormat.text();
   expect(text).not.toContain('<script>');
-  const legacyObj = JSON.parse(text);
-  expect(legacyObj.success).toBe(false);
-  expect(legacyObj.msg).toBe(await noPermissionMessage());
+  const noFormatObj = JSON.parse(text);
+  expect(noFormatObj.success).toBe(false);
+  expect(noFormatObj.msg).toBe(await noPermissionMessage());
 
   expect(await basicCount()).toBe(before);
 });
