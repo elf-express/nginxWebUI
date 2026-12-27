@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Alert, Button, Input, Modal, Switch, type TableColumnsType } from 'ant-design-vue'
-import { legacyUrl } from '../../../shared/bootstrap'
 import OkModal from '../../../shared/components/OkModal.vue'
 import PagedTable from '../../../shared/components/PagedTable.vue'
 import { confirmAction, confirmBatchDelete, confirmDelete } from '../../../shared/confirm'
 import { ApiError, SessionExpiredError } from '../../../shared/http'
 import { t } from '../../../shared/i18n'
 import { usePagedList } from '../../../shared/list/usePagedList'
+import { nodeOutdatedMessage } from '../../../shared/loadFailure'
 import { isMissingEndpoint } from '../../../shared/missingEndpoint'
 import { notifyError } from '../../../shared/notify'
 import { applyCert, deleteCerts, downloadCert, fetchCertPage, fetchCertTxtValue, setCertAutoRenew } from '../api'
@@ -39,12 +39,20 @@ const keywords = ref('')
 /** 按下搜尋時的關鍵字；翻頁沿用它，不受還沒送出的輸入影響 */
 let applied = ''
 
+/** 遠端節點版本過舊的提示；null 時照一般讀取失敗顯示 */
+const outdated = ref<string | null>(null)
+let latest = 0
 const list = usePagedList<CertRow>(async (q) => {
+  const request = ++latest
+  outdated.value = null
   try {
     return await fetchCertPage({ ...q, keywords: applied })
   } catch (error) {
-    // 舊版遠端節點沒有這個端點：整頁回舊頁
-    if (active && isMissingEndpoint(error)) window.location.replace(legacyUrl(window.location))
+    // 舊版遠端節點沒有這個端點。分頁已卸載或已有較新的請求就不問、不顯示
+    if (active && request === latest && isMissingEndpoint(error)) {
+      const text = await nodeOutdatedMessage()
+      if (active && request === latest) outdated.value = text
+    }
     throw error
   }
 })
@@ -215,7 +223,7 @@ function rowButtons(row: CertRow, superAdmin: boolean) {
 
 <template>
   <div class="cert-tab">
-    <Alert v-if="loadError" type="error" show-icon :message="t('commonStr.errorInfo')" style="margin-top: 10px">
+    <Alert v-if="loadError" type="error" show-icon :message="outdated ?? t('commonStr.errorInfo')" style="margin-top: 10px">
       <template #action>
         <Button size="small" data-action="cert-reload" @click="reload">{{ t('spaStr.reload') }}</Button>
       </template>

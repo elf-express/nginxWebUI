@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import type { ShellBootstrap } from '../../shared/shellBootstrap'
 import InitGuideModal from './InitGuideModal.vue'
 import MonitorPage from './MonitorPage.vue'
@@ -13,6 +14,7 @@ const { fetchMonitorPageData } = vi.hoisted(() => ({ fetchMonitorPageData: vi.fn
 vi.mock('./api', () => ({ fetchMonitorPageData }))
 const { fetchShellBootstrap } = vi.hoisted(() => ({ fetchShellBootstrap: vi.fn() }))
 vi.mock('../../shared/shellBootstrap', () => ({ fetchShellBootstrap }))
+vi.mock('../../shared/loadFailure')
 
 const labels: Record<string, string> = {
   'menuStr.monitor': 'System status',
@@ -54,6 +56,7 @@ async function render() {
   await flushPromises()
 }
 const guide = () => wrapper.getComponent(InitGuideModal)
+const loadAlert = () => wrapper.find('.ant-alert-error')
 const notice = () => wrapper.find('[data-testid="init-notice"]')
 
 beforeEach(() => {
@@ -66,6 +69,7 @@ beforeEach(() => {
   setMessages(labels)
   fetchMonitorPageData.mockResolvedValue(pageData())
   fetchShellBootstrap.mockResolvedValue(shell(0))
+  vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -182,14 +186,48 @@ describe('MonitorPage', () => {
   })
 
   it.each([
-    ['404', new ApiError('', 404)],
-    ['500', new ApiError('', 500)],
-    ['network', new TypeError('Failed to fetch')],
-  ])('page data failure goes legacy once (%s)', async (_name, error) => {
-    fetchMonitorPageData.mockRejectedValue(error)
+    ['404', new ApiError('', 404), 1],
+    ['500', new ApiError('', 500), 0],
+    ['network', new TypeError('Failed to fetch'), 0],
+  ])('page data failure shows load error and reload recovers (%s)', async (_name, error, asked) => {
+    fetchMonitorPageData.mockRejectedValueOnce(error)
     await render()
 
-    expect(replace.mock.calls).toEqual([['/adminPage/monitor?x=1&legacy=1']])
+    expect(loadAlert().text()).toContain('spaStr.loadFailed')
+    expect(loadAlert().get('button').text()).toBe('spaStr.reload')
+    expect(nodeOutdatedMessage).toHaveBeenCalledTimes(asked)
+    expect(replace).not.toHaveBeenCalled()
+
+    await loadAlert().get('button').trigger('click')
+    await flushPromises()
+
+    expect(fetchMonitorPageData).toHaveBeenCalledTimes(2)
+    expect(loadAlert().exists()).toBe(false)
+    expect(wrapper.findComponent(SystemCard).exists()).toBe(true)
+  })
+
+  it('pageData 404 on a remote node shows node outdated', async () => {
+    vi.mocked(nodeOutdatedMessage).mockResolvedValue('OUTDATED')
+    fetchMonitorPageData.mockRejectedValueOnce(new ApiError('', 404))
+    await render()
+
+    expect(loadAlert().text()).toContain('OUTDATED')
+    expect(loadAlert().get('button').text()).toBe('spaStr.reload')
+    expect(wrapper.text()).not.toContain('spaStr.loadFailed')
+    expect(replace).not.toHaveBeenCalled()
+    expect(fetchMonitorPageData).toHaveBeenCalledTimes(1)
+
+    let finish!: (data: MonitorPageData) => void
+    fetchMonitorPageData.mockReturnValueOnce(new Promise<MonitorPageData>((resolve) => { finish = resolve }))
+    await loadAlert().get('button').trigger('click')
+    // 讀取中先收起錯誤狀態
+    expect(loadAlert().exists()).toBe(false)
+    finish(pageData())
+    await flushPromises()
+
+    expect(fetchMonitorPageData).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('OUTDATED')
+    expect(wrapper.findComponent(SystemCard).exists()).toBe(true)
   })
 
   it('page data session expiry does not go legacy', async () => {
@@ -197,6 +235,7 @@ describe('MonitorPage', () => {
     await render()
 
     expect(replace).not.toHaveBeenCalled()
+    expect(loadAlert().exists()).toBe(false)
   })
 
   it('bootstrap failure treated as limited local', async () => {
