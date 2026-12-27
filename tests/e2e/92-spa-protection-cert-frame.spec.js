@@ -11,6 +11,7 @@ const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, loginAs, createLimitedAdmin, newSessionAs,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 test.describe.configure({ mode: 'serial' });
 
@@ -600,9 +601,20 @@ test('spa param has no special effect', async ({ browser }) => {
   });
 });
 
+for (const [name, url, status, textOf] of [
+  ['bundle 404 shows load failure', '**/js/spa/protectionCert.js*', 404, dictionaryText],
+  ['i18n 500 shows load failure', '**/adminPage/i18n*', 500, builtInText],
+]) {
+  test(name, async ({ browser }) => {
+    await withPage(browser, async ({ page }) => {
+      const text = await textOf(page);
+      await page.route(url, (route) => route.fulfill({ status }));
+      await expectStaysOnLoadFailure(page, P, text, '.layui-tab');
+    });
+  });
+}
+
 for (const [name, url, status] of [
-  ['bundle 404 falls back once', '**/js/spa/protectionCert.js*', 404],
-  ['i18n 500 falls back once', '**/adminPage/i18n*', 500],
   ['pageData 404 falls back to legacy', '**/adminPage/protectionCert/pageData*', 404],
 ]) {
   test(name, async ({ browser }) => {

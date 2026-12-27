@@ -104,6 +104,7 @@ async function startApp() {
     // E-538：nginx -t 時限預設 60 秒，E2E 縮成 10 秒，逾時測試才不用等一分鐘
     '-Dnginxwebui.nginxTestTimeoutSeconds=10',
     '-Dnginxwebui.confLockTimeoutSeconds=8', // E-787 替換與還原等設定鎖的上限，預設 30 秒
+    '-Dnginxwebui.reloadTimeoutSeconds=25', // E-848 重載逾時測試；大於 111 假重載的 20 秒
     '-Dnginxwebui.remoteContentTimeoutSeconds=3', // E-548 遠端 conf 逾時測試
     JAR_PATH,
     `--server.port=${TEST_PORT}`,
@@ -171,6 +172,16 @@ function stopApp() {
 }
 
 /**
+ * 等驗證碼圖載完：伺服器送出圖之前已把答案存進 session。圖的大小由 CSS 決定，沒載完也算「可見」。
+ */
+async function captchaReady(page) {
+  await expect.poll(
+    () => page.locator('#codeImg').evaluate((img) => img.complete && img.naturalWidth > 0),
+    { timeout: 15000, message: '等驗證碼圖載完' },
+  ).toBe(true);
+}
+
+/**
  * 登入流程
  */
 async function login(page) {
@@ -181,7 +192,7 @@ async function login(page) {
   await page.locator('#pass').fill(TEST_PASS);
 
   // 先載入驗證碼圖片（觸發 session 設定固定驗證碼）
-  await page.locator('#codeImg').waitFor();
+  await captchaReady(page);
 
   await page.locator('#code').fill(TEST_CAPTCHA);
   await page.getByRole('button', { name: /登入|登录/ }).click();
@@ -368,6 +379,7 @@ async function selectServerFile(page, filePath) {
 }
 
 module.exports = {
+  captchaReady,
   selectServerFile,
   projectVersion,
   loginAs,
