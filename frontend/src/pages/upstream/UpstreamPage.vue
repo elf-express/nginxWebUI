@@ -22,7 +22,9 @@ import UpstreamFormModal from './UpstreamFormModal.vue'
 
 const keywords = ref('')
 // 只有按搜尋鈕才套用（照舊頁：搜尋框按 Enter 無作用）
-let appliedKeywords = ''
+const appliedKeywords = ref('')
+// 目前畫面上的列是用哪個關鍵字查到的：搜尋送出後、結果回來前，還是上一次的
+const shownKeywords = ref('')
 // superAdmin 是資料來源（遠端模式時是節點）回的，canWrite 是本機登入帳號的角色
 const superAdmin = ref(false)
 const { canWrite, roleSettled, loadRole } = useCanWrite()
@@ -30,7 +32,7 @@ const { canWrite, roleSettled, loadRole } = useCanWrite()
 const loaded = ref(false)
 const upstreamMonitor = ref(false)
 const list = usePagedList<UpstreamRow>(async (q) => {
-  const data = await fetchPage(q, appliedKeywords)
+  const data = await fetchPage(q, appliedKeywords.value)
   superAdmin.value = data.superAdmin === true
   upstreamMonitor.value = data.upstreamMonitor === true
   loaded.value = true
@@ -49,7 +51,10 @@ const columns = computed<TableColumnsType>(() => [
 ])
 
 const selected = ref<string[]>([])
-watch(() => list.records.value, () => { selected.value = [] })
+watch(() => list.records.value, () => {
+  selected.value = []
+  shownKeywords.value = appliedKeywords.value
+})
 const busy = ref(false)
 const descrId = ref<string>()
 const previewId = ref<string>()
@@ -60,9 +65,13 @@ const blockOptions = ref<BlockEditorOptions>({ kind: 'upstream', context: 'http-
 const blockOpen = ref(false)
 
 function search() {
-  appliedKeywords = keywords.value
+  appliedKeywords.value = keywords.value
   void list.goto(1)
 }
+
+// 有關鍵字（只有空白也算）時只看得到一部分，判斷不出整體第一筆與最後一筆，兩個都不停用
+const isAt = (index: number, position: number) =>
+  shownKeywords.value === '' && (list.curr.value - 1) * list.limit.value + index === position
 
 function patchRow(id: string, patch: Partial<UpstreamRow>) {
   list.records.value = list.records.value.map(row => (row.id === id ? { ...row, ...patch } : row))
@@ -179,7 +188,7 @@ onMounted(() => {
     <ReadOnlyConfigAlert :show="loaded && roleSettled && !canWrite" />
     <!-- key：ant 的儲存格只照位置沿用，勾選欄出現時整列右移；名稱與描述的 span 不分 key 會沿用對方的節點與舊 class -->
     <PagedTable v-model:selected="selected" :selectable="canWrite" :columns="columns" :list="list">
-      <template #bodyCell="{ column, record }">
+      <template #bodyCell="{ column, record, index }">
         <template v-if="column.key === 'proxyType'">{{ proxyTypeLabel(record.proxyType) }}</template>
         <span v-else-if="column.key === 'name'" key="name" class="upstream-name">{{ record.name }}</span>
         <template v-else-if="column.key === 'descr'">
@@ -214,7 +223,10 @@ onMounted(() => {
             <IconAction :icon="EditOutlined" :label="t('commonStr.edit')" :disabled="busy" data-action="edit" @click="openEditor(record.id, false)" />
             <IconAction :icon="CopyOutlined" :label="t('commonStr.clone')" :disabled="busy" data-action="clone" @click="clone(record.id)" />
             <IconAction :icon="DeleteOutlined" :label="t('commonStr.del')" danger data-action="del" @click="removeOne(record.id)" />
-            <OrderButtons icon endpoint="/adminPage/upstream" :id="record.id" :up-count="1" @moved="list.reload" />
+            <OrderButtons
+              icon endpoint="/adminPage/upstream" :id="record.id" :up-count="1"
+              :disable-up="isAt(index, 0)" :disable-down="isAt(index, list.count.value - 1)" @moved="list.reload"
+            />
           </template>
         </div>
       </template>

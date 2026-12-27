@@ -224,3 +224,110 @@ it('clone and delete icons still ask first', async () => {
   await lastConfirm().onOk!()
   expect(removeUpstreams).toHaveBeenCalledWith(['a'])
 })
+
+// ---------- 首末列停用 ----------
+
+/** 名稱含空白與 a：搜尋 ' ' 或 'a' 都查得到全部 12 筆，差別只在有沒有關鍵字 */
+const TWELVE = Array.from({ length: 12 }, (_, i) => row(`r${i + 1}`, { name: `a ${i + 1}` }))
+/** 每列 [上移停用, 下移停用] */
+const free = (length: number) => Array.from({ length }, () => [false, false])
+const FIRST_PAGE = [[true, false], ...free(9)]
+const LAST_PAGE = [[false, false], [false, true]]
+
+/** 照後端的方式篩選（不去除空白）與分頁 */
+function servePages(rows: UpstreamRow[]) {
+  vi.mocked(fetchPage).mockImplementation(async ({ curr, limit = 10 }, keywords) => {
+    const found = rows.filter(r => r.name.includes(keywords))
+    return { ...data(found.slice((curr - 1) * limit, curr * limit)), count: found.length, curr, limit }
+  })
+}
+
+const orderButton = (page: Page, index: number, key: 'up' | 'down') =>
+  page.findAll('tbody tr.ant-table-row')[index].get<HTMLButtonElement>(`[aria-label="commonStr.${key}"]`).element
+const orderStates = (page: Page) => page.findAll('tbody tr.ant-table-row')
+  .map((_, i) => [orderButton(page, i, 'up').disabled, orderButton(page, i, 'down').disabled])
+
+async function searchFor(page: Page, keywords: string) {
+  await page.get('#upstream-keywords').setValue(keywords)
+  await button(page, 'commonStr.search').trigger('click')
+  await flushPromises()
+}
+
+async function openSecondPage(page: Page) {
+  await page.get('.ant-pagination-item-2').trigger('click')
+  await flushPromises()
+}
+
+it('upstream disables global first up and last down without keyword', async () => {
+  servePages(TWELVE)
+  const page = await mountPage()
+  // 32% 透明度的規則是 .icon-action:disabled（數值在 IconAction.test.ts 驗），整頁只有這一顆符合
+  const faded = () => page.findAll('.icon-action:disabled').map(b => b.attributes('aria-label'))
+  expect(orderStates(page)).toEqual(FIRST_PAGE)
+  expect(faded()).toEqual(['commonStr.up'])
+  await openSecondPage(page)
+  expect(orderStates(page)).toEqual(LAST_PAGE)
+  expect(faded()).toEqual(['commonStr.down'])
+})
+
+it('typing without searching keeps first and last disabled', async () => {
+  servePages(TWELVE)
+  const page = await mountPage()
+  await page.get('#upstream-keywords').setValue('a')
+  expect(orderStates(page)).toEqual(FIRST_PAGE)
+  // 換頁送出的仍是已套用的空關鍵字
+  await openSecondPage(page)
+  expect(vi.mocked(fetchPage).mock.lastCall).toEqual([{ curr: 2, limit: 10 }, ''])
+  expect(orderStates(page)).toEqual(LAST_PAGE)
+})
+
+it.each([' ', 'a'])('applied keyword disables nothing (%j)', async (keywords) => {
+  servePages(TWELVE)
+  const page = await mountPage()
+  expect(orderStates(page)).toEqual(FIRST_PAGE)
+  await searchFor(page, keywords)
+  expect(vi.mocked(fetchPage).mock.lastCall![1]).toBe(keywords)
+  expect(orderStates(page)).toEqual(free(10))
+  await openSecondPage(page)
+  expect(orderStates(page)).toEqual(free(2))
+})
+
+// 結果回來前畫面上還是舊的列，停用狀態要跟著列，不能先跟著新的關鍵字
+it.each([
+  { from: 'a', to: '', before: free(10), after: FIRST_PAGE },
+  { from: '', to: 'a', before: FIRST_PAGE, after: free(10) },
+])('order buttons match the rows on screen while searching from "$from" to "$to"', async ({ from, to, before, after }) => {
+  servePages(TWELVE)
+  const page = await mountPage()
+  await searchFor(page, from)
+  let answer!: (value: UpstreamPageData) => void
+  vi.mocked(fetchPage).mockReturnValueOnce(new Promise<UpstreamPageData>((resolve) => { answer = resolve }))
+  await searchFor(page, to)
+  expect(orderStates(page)).toEqual(before)
+  answer({ ...data(TWELVE.slice(0, 10)), count: 12 })
+  await flushPromises()
+  expect(orderStates(page)).toEqual(after)
+})
+
+it('single upstream disables both order buttons', async () => {
+  servePages([row('a')])
+  expect(orderStates(await mountPage())).toEqual([[true, true]])
+})
+
+it('disabled order buttons send nothing', async () => {
+  const send = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+    async () => new Response(JSON.stringify({ success: true, status: '200', obj: null })))
+  vi.stubGlobal('fetch', send)
+  const page = await mountPage()
+  // trigger() 會跳過停用的元素，直接派送事件才證明點了也不送
+  const click = async (index: number, key: 'up' | 'down') => {
+    orderButton(page, index, key).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await flushPromises()
+  }
+  await click(0, 'up')
+  await click(1, 'down')
+  expect(send).not.toHaveBeenCalled()
+  // 同樣的點法對可按的按鈕有效，送出值照舊
+  await click(1, 'up')
+  expect(send.mock.calls.map(([url, init]) => [url, String(init?.body)])).toEqual([['/adminPage/upstream/setOrder', 'id=b&count=1']])
+})

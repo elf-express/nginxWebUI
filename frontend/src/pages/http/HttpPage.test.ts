@@ -298,3 +298,21 @@ it('param table actions 156 map table 240', async () => {
     'commonStr.del',
   ])
 })
+
+it('http order buttons never disable', async () => {
+  const send = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+    async () => new Response(JSON.stringify({ success: true, status: '200', obj: null })),
+  )
+  vi.stubGlobal('fetch', send)
+  const w = await show(withMap())
+  const order = w
+    .findAll('tr[data-http-id]')
+    .map((row) => ['up', 'down'].map((key) => row.get<HTMLButtonElement>(`[aria-label="commonStr.${key}"]`)))
+  expect(order.map((pair) => pair.map((b) => b.element.disabled))).toEqual(Array(4).fill([false, false]))
+  // 第 1 組第 1 列的上移照舊送出
+  await order[0][0].trigger('click')
+  await flushPromises()
+  expect(send.mock.calls.map(([url, init]) => [url, String(init?.body)])).toEqual([
+    ['/adminPage/http/setOrder', 'id=base1&count=-1'],
+  ])
+})
