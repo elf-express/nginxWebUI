@@ -623,6 +623,70 @@ test('option labels literal', async ({ page }) => {
   await expectLiteral(page.locator('.ant-select').filter({ has: page.locator('#cert-select') }));
 });
 
+test('ssl paths and cert domain literal', async ({ page }) => {
+  const markup = '<img src=x onerror=window.__x=1>';
+  const keys = ['pem', 'key'];
+  const pathsOf = stem => ({ pem: `/srv/${stem}-${markup}.pem`, key: `/srv/${stem}-${markup}.key` });
+  const saved = pathsOf('saved');
+  const picked = pathsOf('pick');
+  const cert = await post(page, 'cert/addOver', { type: 1, domain: 'e807-literal.test', ...copyPemPair(certDir, 'e549.pem', 'e549.key') });
+  cleanup.push(['cert', cert.id]);
+  const id = await seed(page, { ssl: 1, pem: '/e549.pem', key: '/e549.key' });
+  // 後端存檔會拒絕含標記的網域與路徑，所以只改回應，模擬既有資料。
+  const patch = (glob, change) => page.route(glob, async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    change(body.obj);
+    await route.fulfill({ response, json: body });
+  });
+  await patch('**/adminPage/server/pageData*', obj => { obj.certList.find(item => item.id === cert.id).domain = markup; });
+  await patch('**/adminPage/cert/detail?*', obj => Object.assign(obj, saved));
+  await patch('**/adminPage/server/detail?*', obj => Object.assign(obj.server, saved));
+  await page.route('**/adminPage/root/getList', route => route.fulfill({
+    json: keys.map(key => ({ id: picked[key], name: picked[key], isParent: 'false' })),
+  }));
+  const errors = [];
+  page.on('pageerror', e => errors.push(e));
+  const shown = key => form(page).locator(`.${key}-path`);
+  async function expectNoMarkup() {
+    await expect(form(page).locator('img')).toHaveCount(0);
+    await expect(page.locator('img[src=x]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__x)).toBeUndefined();
+  }
+
+  await add(page);
+  await choose(page, 'ssl', 1);
+  await action(page, 'select-cert').click();
+  const certPicker = page.locator('.ant-modal:visible').filter({ has: page.locator('#cert-select') });
+  await certPicker.locator('.ant-select-selector').click();
+  const option = options(page).filter({ hasText: markup });
+  await expect(option).toHaveText(markup);
+  await expectNoMarkup();
+  await option.click();
+  await ok(certPicker);
+  for (const key of keys) await expect(shown(key)).toHaveText(saved[key]);
+  await expectNoMarkup();
+
+  await openExisting(page, id, 'edit');
+  for (const key of keys) await expect(shown(key)).toHaveText(saved[key]);
+  await expectNoMarkup();
+
+  async function pick(key) {
+    await action(form(page), 'pick-' + key).click();
+    const tree = page.locator('.ant-modal:visible').filter({ has: page.locator('.ant-tree') });
+    await tree.getByText(picked[key], { exact: true }).click();
+    await ok(tree);
+    await expect(shown(key)).toHaveText(picked[key]);
+  }
+  for (const key of keys) await expect(shown(key)).not.toHaveText(picked[key]);
+  await pick('pem');
+  await expect(shown('key')).toHaveText(saved.key);
+  await pick('key');
+  await expect(shown('pem')).toHaveText(picked.pem);
+  await expectNoMarkup();
+  expect(errors).toEqual([]);
+});
+
 test('unchanged TLS order and empty redirect port with IP', async ({ page }) => {
   const protocols = 'TLSv1.3 TLSv1.2';
   const id = await seed(page, { ssl: 1, pem: '/e549.pem', key: '/e549.key', protocols, rewrite: 1, rewriteListen: '80' });

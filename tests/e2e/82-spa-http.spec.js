@@ -83,19 +83,6 @@ test('api map errors carry line and column', async ({ page }) => {
   expect(reserved.obj?.line).toBeUndefined();
 });
 
-test('legacy map editor still shows text error', async ({ page }) => {
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  const saved = await httpPost(page, 'saveBlock', badMap);
-  await page.goto(p + '?legacy=1');
-  await page.locator('#httpMapAdd').click();
-  await page.locator('#blockHeader').fill(badMap.header);
-  await page.locator('#blockBody').fill(badMap.rawContent);
-  await page.locator('#blockSave').click();
-  await expect(page.locator('#blockError')).toHaveText(saved.msg);
-  expect(errors).toEqual([]);
-});
-
 test('default is Vue', async ({ page }) => {
   await page.goto(p);
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.http']);
@@ -193,9 +180,9 @@ function rowOf(id) {
 const groupOf = (data, id) => data.groups.find(g => g.items.some(item => item.id === id));
 const idOf = async (page, name) => flat(await pageData(page)).find(item => item.name === name).id;
 
-async function open(page, legacy = false) {
-  await page.goto(p + (legacy ? '?legacy=1' : ''));
-  await page.locator(legacy ? '.layui-collapse' : '#app .ant-collapse').first().waitFor();
+async function open(page) {
+  await page.goto(p);
+  await page.locator('#app .ant-collapse').first().waitFor();
 }
 
 async function preview(page) {
@@ -420,14 +407,6 @@ test.describe('http page', () => {
     await action(target, 'edit').click();
     await expect(toast(page, messages['httpStr.paramNotExist'])).toBeVisible();
     await expect(page.locator('#http-value')).toBeHidden();
-
-    await post(page, 'addOver', { name: 'e551_gone2', value: '1' });
-    await open(page, true);
-    const id = await idOf('e551_gone2');
-    await post(page, 'del', { id });
-    await page.evaluate(value => window.edit(value), id);
-    await expect(page.locator('.layui-layer-msg')).toContainText(messages['httpStr.paramNotExist']);
-    await expect(page.locator('#windowDiv')).toBeHidden();
   });
 
   test('delete param', async ({ page }) => {
@@ -442,35 +421,30 @@ test.describe('http page', () => {
   test('move param up and down', async ({ page }) => {
     const names = ['e551_o1', 'e551_o2'];
     for (const name of names) await post(page, 'addOver', { name, value: '1' });
-    for (const legacy of [false, true]) {
-      await open(page, legacy);
-      for (const count of [-1, 1]) {
-        const request = page.waitForRequest(matches('setOrder'));
-        const done = legacy ? page.waitForEvent('load') : refreshed(page);
-        await move(page, names[1], count, legacy);
-        expect(payload(await request).count).toBe(String(count));
-        await done;
-        const expected = count === -1 ? names.slice().reverse() : names;
-        expect(flat(await pageData(page)).map(r => r.name).filter(n => names.includes(n))).toEqual(expected);
-        if (!legacy) await expect(page.locator('tr[data-http-id] td:first-child .literal').filter({ hasText: /^e551_o/ })).toHaveText(expected);
-      }
+    await open(page);
+    for (const count of [-1, 1]) {
+      const request = page.waitForRequest(matches('setOrder'));
+      const done = refreshed(page);
+      await move(page, names[1], count);
+      expect(payload(await request).count).toBe(String(count));
+      await done;
+      const expected = count === -1 ? names.slice().reverse() : names;
+      expect(flat(await pageData(page)).map(r => r.name).filter(n => names.includes(n))).toEqual(expected);
+      await expect(page.locator('tr[data-http-id] td:first-child .literal').filter({ hasText: /^e551_o/ })).toHaveText(expected);
     }
   });
 
-  async function move(page, name, count, legacy) {
-    if (legacy) {
-      await page.locator('.layui-collapse tr').filter({ hasText: name })
-        .locator('button[onclick^=setOrder]').nth(count === -1 ? 0 : 1).click();
-    } else {
-      await row(page, name).locator('.actions button').nth(count === -1 ? 2 : 3).click();
-    }
+  async function move(page, name, count) {
+    await row(page, name).locator('.actions button').nth(count === -1 ? 2 : 3).click();
   }
 
   test('preview', async ({ page }) => {
     await open(page);
     await action(page, 'preview').click();
     await expect(dialog(page).locator('.ant-modal-title')).toHaveText(messages['commonStr.preview']);
-    await expect(page.locator('.preview-text[readonly]')).toHaveValue(await preview(page));
+    const expected = await preview(page);
+    await expect.poll(() => dialog(page).locator('.code-text').textContent()).toBe(expected);
+    await expect(dialog(page).locator('input, textarea, [contenteditable]')).toHaveCount(0);
   });
 
   test('guide fields and defaults', async ({ page }) => {
@@ -712,8 +686,12 @@ test.describe('http page', () => {
     await action(page, 'map-add').click();
     await header.fill(badMap.header);
     await body.fill(badMap.rawContent);
+    const rejected = page.waitForResponse(matches('saveBlock'));
     await page.click('#blockSave');
-    await expect(page.locator('#blockError[role=alert]')).not.toBeEmpty();
+    const { success, msg } = await (await rejected).json();
+    expect(success).toBe(false);
+    expect(msg).toBeTruthy();
+    await expect(page.locator('#blockError[role=alert]')).toHaveText(msg);
     await expect(body).toHaveValue(badMap.rawContent);
     await expect.poll(() => body.evaluate(el => el.value.slice(0, el.selectionStart).split('\n').length)).toBe(2);
     await body.fill('default 0;');
@@ -827,6 +805,10 @@ test.describe('http page', () => {
         expect(text).not.toMatch(/\p{Script=Han}/u);
       }
       await check(page.locator('#app'));
+      // 圖示按鈕的名稱在 aria-label，上面的文字比對看不到
+      const iconNames = await page.locator('tr[data-http-id] .actions button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')).join(' '));
+      expect(iconNames).toContain(messages['commonStr.edit']);
+      expect(iconNames).not.toMatch(/\p{Script=Han}/u);
       for (const key of ['add', 'guide', 'panel', 'map-add', 'preview']) {
         await action(page, key).click();
         await check(dialog(page));

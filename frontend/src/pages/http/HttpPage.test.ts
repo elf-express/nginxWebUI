@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -135,6 +137,7 @@ it('preview opens type http', async () => {
   const w = await show()
   await w.get('[data-action=preview]').trigger('click')
   expect(w.getComponent(PreviewModal).props()).toMatchObject({ type: 'http', open: true })
+  expect(w.getComponent(PreviewModal).props('subtitle')).toBeUndefined()
 })
 it('pageData 404 falls back to legacy', async () => {
   const replace = vi.fn()
@@ -257,4 +260,59 @@ it('no write control while role is pending', async () => {
   settle(true)
   await flushPromises()
   expectWritable(w)
+})
+
+// jsdom 不排版，寫在 <style> 的數值直接讀原始檔（工作目錄是 frontend）
+const source = readFileSync(resolve(process.cwd(), 'src/pages/http/HttpPage.vue'), 'utf8')
+it('param row actions are four icon buttons', async () => {
+  const w = await show(withMap())
+  for (const cell of w.findAll('tr[data-http-id] .actions')) {
+    const buttons = cell.findAll('button')
+    expect(buttons.map((b) => b.attributes('aria-label'))).toEqual(
+      ['edit', 'del', 'up', 'down'].map((key) => 'commonStr.' + key),
+    )
+    expect(buttons.map((b) => b.text())).toEqual(['', '', '', ''])
+    expect(buttons.map((b) => b.get('.anticon').classes()[1])).toEqual(
+      ['edit', 'delete', 'arrow-up', 'arrow-down'].map((name) => 'anticon-' + name),
+    )
+    expect(buttons.map((b) => b.classes().includes('ant-btn-dangerous'))).toEqual([false, true, false, false])
+    expect(buttons.some((b) => b.attributes('title') !== undefined)).toBe(false)
+  }
+  expect(w.findAll('tr[data-http-id] .actions')).toHaveLength(4)
+  expect(source).toMatch(/\.actions \{[^}]*flex-wrap: nowrap;[^}]*gap: 4px;/)
+})
+it('param table actions 156 map table 240', async () => {
+  const w = await show(withMap())
+  const last = (row: string) => {
+    const table = w.findAll('table').find((el) => el.find(row).exists())!
+    return [
+      table.findAll('colgroup col').at(-1)!.attributes('style'),
+      table.get(row).findAll('td').at(-1)!.attributes('style') ?? '',
+    ]
+  }
+  expect(last('tr[data-http-id=base1]')).toEqual(['width: 156px;', expect.stringContaining('padding-inline: 12px')])
+  expect(last('tr[data-map-id=m]')).toEqual(['width: 240px;', expect.not.stringContaining('padding')])
+  // map 表照舊是文字按鈕
+  expect(w.findAll('tr[data-map-id=m] td button:not([role=switch])').map((b) => b.text())).toEqual([
+    'commonStr.edit',
+    'commonStr.del',
+  ])
+})
+
+it('http order buttons never disable', async () => {
+  const send = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+    async () => new Response(JSON.stringify({ success: true, status: '200', obj: null })),
+  )
+  vi.stubGlobal('fetch', send)
+  const w = await show(withMap())
+  const order = w
+    .findAll('tr[data-http-id]')
+    .map((row) => ['up', 'down'].map((key) => row.get<HTMLButtonElement>(`[aria-label="commonStr.${key}"]`)))
+  expect(order.map((pair) => pair.map((b) => b.element.disabled))).toEqual(Array(4).fill([false, false]))
+  // 第 1 組第 1 列的上移照舊送出
+  await order[0][0].trigger('click')
+  await flushPromises()
+  expect(send.mock.calls.map(([url, init]) => [url, String(init?.body)])).toEqual([
+    ['/adminPage/http/setOrder', 'id=base1&count=-1'],
+  ])
 })

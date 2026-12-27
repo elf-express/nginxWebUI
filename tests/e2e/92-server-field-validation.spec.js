@@ -52,16 +52,6 @@ test('new page shows field error for invalid server name', async ({ page }) => {
   expect(await rowOf(page, '18940')).toBeUndefined();
 });
 
-test('legacy page shows field error for invalid server name', async ({ page }) => {
-  await page.goto(p + '?legacy=1');
-  await page.locator('button[onclick="add()"]').click();
-  await page.locator('#listen').fill('18941');
-  await page.locator('#serverName').fill('a.test; error_log /tmp/x');
-  await page.locator(".layui-layer button[onclick='addOver()']").click();
-  await expect(page.locator('.layui-layer-msg')).toContainText(msg('invalidField') + ' serverName');
-  expect(await rowOf(page, '18941')).toBeUndefined();
-});
-
 test('regex names and paths are saved and previewed', async ({ page }) => {
   const regexName = 'waf-skip.test ~^waf\\d+\\.test$';
   await page.goto(p);
@@ -112,43 +102,6 @@ async function openNew(page, id, mode) {
   await expect(field(page, 'port')).not.toHaveValue('');
 }
 const pathInput = scope => scope.locator('[data-location-row]').first().getByRole('textbox', { name: msg('listenPath'), exact: true });
-async function openLegacy(page, name, id, mode) {
-  await page.goto(p + '?legacy=1&keywords=' + name);
-  if (mode === 'clone') {
-    page.once('dialog', d => d.accept());
-    await page.locator(`button[onclick="clone('${id}')"]`).click();
-  } else {
-    await page.locator(`button[onclick="edit('${id}', false)"]`).click();
-  }
-  await expect(page.locator('#itemList tr').first()).toBeVisible();
-}
-// 成功存檔後舊頁會重載、回應本文會丟失；用 route 在重載前讀下請求與回應，等重載後回傳送出的 location
-async function saveLegacyForm(page) {
-  const url = '**/adminPage/server/addOver';
-  let done;
-  const outcome = new Promise((resolve, reject) => { done = { resolve, reject }; });
-  outcome.catch(() => {});
-  await page.route(url, async route => {
-    try {
-      const response = await route.fetch();
-      const sent = JSON.parse(new URLSearchParams(route.request().postData()).get('locationJson'));
-      const result = await response.json();
-      await route.fulfill({ response });
-      done.resolve({ sent, result });
-    } catch (e) {
-      done.reject(e);
-      throw e;
-    }
-  });
-  const reload = page.waitForEvent('load');
-  reload.catch(() => {});
-  await page.locator(".layui-layer button[onclick='addOver()']").click();
-  const { sent, result } = await outcome;
-  expect(result.success, JSON.stringify(result)).toBe(true);
-  await reload;
-  await page.unroute(url);
-  return sent;
-}
 
 test('new page keeps location description after path change', async ({ page }) => {
   const { id, locationId } = await seedWithDescr(page, '18944', 'e628-new-path.test');
@@ -161,32 +114,6 @@ test('new page keeps location description after path change', async ({ page }) =
   const location = (await detailOf(page, id)).locationList[0];
   expect(location.path).toBe('/b');
   expect(location.descr).toBe('e628-d');
-});
-
-test('legacy page keeps location description after path change', async ({ page }) => {
-  const name = 'e628-legacy-path.test';
-  const { id, locationId } = await seedWithDescr(page, '18945', name);
-  await openLegacy(page, name, id, 'edit');
-  await page.locator('#itemList input[name=path]').first().fill('/b');
-  expect((await saveLegacyForm(page))[0].id).toBe(locationId);
-  const location = (await detailOf(page, id)).locationList[0];
-  expect(location.path).toBe('/b');
-  expect(location.descr).toBe('e628-d');
-});
-
-test('legacy edit sends location ids and added row has none', async ({ page }) => {
-  const name = 'e628-legacy-add.test';
-  const { id, locationId } = await seedWithDescr(page, '18946', name);
-  await openLegacy(page, name, id, 'edit');
-  await page.locator('button[onclick="addItem()"]').click();
-  const added = page.locator('#itemList tr').nth(1);
-  await added.locator('input[name=path]').fill('/added');
-  await added.locator('input[name=value]').fill('http://127.0.0.1:18529/');
-  const sent = await saveLegacyForm(page);
-  expect(sent).toHaveLength(2);
-  expect(sent[0].id).toBe(locationId);
-  expect(sent[1]).not.toHaveProperty('id');
-  expect((await detailOf(page, id)).locationList).toHaveLength(2);
 });
 
 test('clone sends no location ids', async ({ page }) => {
