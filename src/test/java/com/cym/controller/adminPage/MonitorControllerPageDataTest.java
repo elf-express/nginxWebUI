@@ -8,19 +8,21 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.cym.ext.DiskInfo;
+import com.cym.ext.DiskSummary;
 import com.cym.service.MonitorService;
-import com.cym.utils.JsonResult;
 
 /** E-739 Task 2：監控讀取端點 pageData 的形狀。 */
 class MonitorControllerPageDataTest {
 	final MonitorController controller = new MonitorController();
 	final ConfControllerPathGuardTest.Settings settings = new ConfControllerPathGuardTest.Settings();
 	List<DiskInfo> disks = List.of();
+	DiskSummary diskSummary;
 
 	MonitorControllerPageDataTest() {
 		controller.settingService = settings;
 		controller.monitorService = new MonitorService() {
 			@Override public List<DiskInfo> getDiskInfo() { return disks; }
+			@Override public DiskSummary getDiskSummary() { return diskSummary; }
 		};
 	}
 
@@ -33,11 +35,8 @@ class MonitorControllerPageDataTest {
 		return disk;
 	}
 
-	@SuppressWarnings("unchecked")
 	Map<String, Object> obj() {
-		JsonResult result = controller.pageData();
-		assertTrue(result.isSuccess());
-		return (Map<String, Object>) result.getObj();
+		return controller.pageDataMap();
 	}
 
 	@Test
@@ -45,7 +44,7 @@ class MonitorControllerPageDataTest {
 		settings.values.put("nginxExe", "/usr/sbin/nginx");
 		settings.values.put("nginxDir", "/etc/nginx");
 		Map<String, Object> obj = obj();
-		assertEquals(List.of("disks", "isInit", "nginxExe", "nginxDir"), List.copyOf(obj.keySet()));
+		assertEquals(List.of("disks", "diskSummary", "isInit", "nginxExe", "nginxDir"), List.copyOf(obj.keySet()));
 		assertEquals(Boolean.TRUE, obj.get("isInit"));
 		assertEquals("/usr/sbin/nginx", obj.get("nginxExe"));
 		assertEquals("/etc/nginx", obj.get("nginxDir"));
@@ -73,6 +72,28 @@ class MonitorControllerPageDataTest {
 		assertInstanceOf(Number.class, first.get("percent"));
 		assertEquals(25.0d, ((Number) first.get("percent")).doubleValue());
 		assertEquals(0.0d, ((Number) ((Map<?, ?>) rows.get(1)).get("percent")).doubleValue());
+	}
+
+	@Test
+	void diskSummaryHasExactlyThreeKeys() {
+		diskSummary = new DiskSummary();
+		diskSummary.setUsed("5 GiB");
+		diskSummary.setTotal("20 GiB");
+		diskSummary.setPercent(25.0d);
+		Map<?, ?> summary = assertInstanceOf(Map.class, obj().get("diskSummary"));
+		assertEquals(List.of("used", "total", "percent"), List.copyOf(summary.keySet()));
+		assertEquals("5 GiB", summary.get("used"));
+		assertEquals("20 GiB", summary.get("total"));
+		assertEquals(25.0d, summary.get("percent"));
+	}
+
+	/** 框架預設會丟掉值為 null 的鍵，這裡看實際輸出的 JSON。 */
+	@Test
+	void nullDiskSummaryIsWrittenAsJsonNull() {
+		diskSummary = null;
+		String json = controller.pageDataJson();
+		assertTrue(json.contains("\"diskSummary\":null"), json);
+		assertTrue(json.contains("\"success\":true"), json);
 	}
 
 	@Test

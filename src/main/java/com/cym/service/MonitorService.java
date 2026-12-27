@@ -3,8 +3,11 @@ package com.cym.service;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -15,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.ext.DiskInfo;
+import com.cym.ext.DiskSummary;
 import com.cym.ext.MonitorInfo;
 import com.cym.ext.NetworkInfo;
 import com.cym.utils.SystemTool;
@@ -42,6 +46,10 @@ public class MonitorService {
 
 	private static final String[] VIRTUAL_PREFIXES = { "veth", "docker", "br-", "virbr" };
 
+	/** 不計入整體用量的檔案系統類型；fuse 開頭的另外判斷（E-835）。 */
+	private static final Set<String> EXCLUDED_FS_TYPES = Set.of("overlay", "tmpfs", "devtmpfs", "squashfs", "proc", "sysfs",
+			"nfs", "nfs4", "cifs", "smbfs");
+
 	/** CPU 與記憶體的讀取來源，測試可替換（E-739）。 */
 	public interface SystemProbe {
 		double cpuFree();
@@ -59,8 +67,13 @@ public class MonitorService {
 	public record NetCounter(String name, boolean loopback, long bytesSent, long bytesRecv) {
 	}
 
+	/** 一個掛載點的檔案系統，容量單位是位元組（E-835）。 */
+	public record FileStore(String mount, String type, String volume, long total, long usable) {
+	}
+
 	SystemProbe probe = new OshiProbe();
 	Supplier<List<NetCounter>> netCounters = MonitorService::readNetCounters;
+	Supplier<List<FileStore>> fileStores = MonitorService::readFileStores;
 	LongSupplier clock = System::currentTimeMillis;
 	LongConsumer sleeper = ThreadUtil::sleep;
 
@@ -126,6 +139,65 @@ public class MonitorService {
 			logger.error(e.getMessage(), e);
 		}
 
+		return list;
+	}
+
+	/**
+	 * 硬碟整體用量：排除網路與虛擬檔案系統，同一個裝置只算一次；全被排除時用掛載點 / 那筆，算不出來回 null（E-835）。
+	 */
+	public DiskSummary getDiskSummary() {
+		List<FileStore> all;
+		try {
+			all = fileStores.get();
+		} catch (Exception e) {
+			logger.error(e.getMessage(), e);
+			return null;
+		}
+
+		List<FileStore> counted = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (FileStore store : all) {
+			if (!excludedType(store.type()) && seen.add(volumeKey(store))) {
+				counted.add(store);
+			}
+		}
+		if (counted.isEmpty()) {
+			all.stream().filter(store -> "/".equals(store.mount())).findFirst().ifPresent(counted::add);
+		}
+
+		long total = 0;
+		long used = 0;
+		for (FileStore store : counted) {
+			total += store.total();
+			used += store.total() - store.usable();
+		}
+		if (total == 0) {
+			return null;
+		}
+
+		DiskSummary summary = new DiskSummary();
+		summary.setUsed(FormatUtil.formatBytes(used));
+		summary.setTotal(FormatUtil.formatBytes(total));
+		summary.setPercent(percentValue(used, total));
+		return summary;
+	}
+
+	private static boolean excludedType(String type) {
+		String name = type == null ? "" : type.toLowerCase(Locale.ROOT);
+		return name.startsWith("fuse") || EXCLUDED_FS_TYPES.contains(name);
+	}
+
+	/** 去重用的識別：volume，空的就用掛載點。 */
+	private static String volumeKey(FileStore store) {
+		return store.volume() == null || store.volume().isBlank() ? store.mount() : store.volume();
+	}
+
+	/** 只列本機的檔案系統。 */
+	private static List<FileStore> readFileStores() {
+		List<FileStore> list = new ArrayList<>();
+		for (OSFileStore fs : OshiUtil.getOs().getFileSystem().getFileStores(true)) {
+			list.add(new FileStore(fs.getMount(), fs.getType(), fs.getVolume(), fs.getTotalSpace(), fs.getUsableSpace()));
+		}
 		return list;
 	}
 
