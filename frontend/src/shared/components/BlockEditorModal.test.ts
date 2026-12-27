@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -337,6 +340,7 @@ it('shows line numbers and syncs gutter scroll', async () => {
   expect(area.getAttribute('wrap')).toBe('off')
   area.scrollTop = 5
   area.dispatchEvent(new Event('scroll'))
+  expect($('blockLines').scrollTop).toBe(5)
   await typeBody('a\nb')
   expect($('blockLines').textContent).toBe('1\n2')
 })
@@ -464,4 +468,66 @@ it('http error moves caret to line', async () => {
   expect($('blockError').textContent).toBe('m')
   expect(area.selectionStart).toBe(5)
   expect(area.value).toBe(http.body)
+})
+
+// jsdom 不排版，寫在 <style> 的數值改讀元件原始檔比對
+const source = readFileSync(resolve(process.cwd(), 'src/shared/components/BlockEditorModal.vue'), 'utf8')
+const cssRule = (selector: string, css = source) => css.split(`${selector} {`)[1]?.split('}')[0] ?? ''
+
+it.each([['upstream', upstream], ['stream', stream], ['http', http]])(
+  'first row has context and header side by side (%s)', async (kind, options) => {
+    await mountIt(options)
+    const row = document.querySelector('.block-row')!
+    expect(row.children).toHaveLength(2)
+    const [contextField, headerField] = row.children
+    expect(contextField.firstElementChild!.matches('label[for="blockContext"]')).toBe(true)
+    expect(contextField.querySelector('#blockContext')).not.toBeNull()
+    expect(headerField.firstElementChild!.matches('label[for="blockHeader"]')).toBe(true)
+    expect(headerField.querySelector('#blockHeader')).not.toBeNull()
+    expect(headerField.querySelector('#blockPrefix') !== null).toBe(kind === 'upstream')
+    // 不加必填星號
+    expect(document.querySelector('.ant-form-item-required')).toBeNull()
+    expect(row.textContent).not.toContain('*')
+  },
+)
+
+it('first row is 170px plus the rest and stacks on narrow screens', () => {
+  expect(cssRule('.block-row')).toContain('display: grid')
+  expect(cssRule('.block-row')).toContain('grid-template-columns: 170px 1fr;')
+  // 欄位可以縮到比內容窄，才不會撐破對話框
+  expect(cssRule('.block-field')).toContain('min-width: 0')
+  expect(cssRule('.block-row', source.split('@media (max-width: 560px)')[1])).toContain('grid-template-columns: 1fr;')
+})
+
+it.each([['upstream', upstream], ['stream', stream], ['http', http]])(
+  'braces sit inside the body frame (%s)', async (_kind, options) => {
+    await mountIt(options)
+    const frame = document.querySelector('.block-frame')!
+    expect(frame.children).toHaveLength(3)
+    const [open, editor, close] = frame.children
+    expect(open.matches('div.block-brace')).toBe(true)
+    expect(open.textContent).toBe('{')
+    expect([...editor.children].map(el => el.id)).toEqual(['blockLines', 'blockBody'])
+    expect(close.matches('div.block-brace')).toBe(true)
+    expect(close.textContent).toBe('}')
+    expect(document.querySelectorAll('.block-brace')).toHaveLength(2)
+    // 唯讀：外框裡只有內文可以輸入
+    expect([...frame.querySelectorAll('input, textarea, [contenteditable]')].map(el => el.id)).toEqual(['blockBody'])
+  },
+)
+
+it('body keeps 32vh and the frame shows keyboard focus', () => {
+  expect(cssRule('#blockLines')).toContain('height: 32vh')
+  expect(cssRule('.block-body')).toContain('height: 32vh')
+  expect(cssRule('.block-frame:focus-within')).toMatch(/border-color: .+box-shadow: 0 0 0 2px /)
+})
+
+it('help, error, output and footer keep their order', async () => {
+  const wrapper = await mountIt({ ...upstream, convertLegacy: true })
+  expect(wrapper.findComponent(Modal).props('width')).toBe('min(1100px, 92vw)')
+  const after = [...document.querySelectorAll('.block-frame ~ *')].map(el => el.id)
+  expect(after).toEqual(['blockHelp', 'blockSnapshot', 'blockMonitorNote', 'blockError', 'blockOutput'])
+  expect($('blockError').getAttribute('role')).toBe('alert')
+  const footer = [...document.querySelectorAll('.ant-modal-footer button')].map(el => el.id)
+  expect(footer).toEqual(['blockParse', 'blockPreview', 'blockSave', 'blockClose'])
 })
