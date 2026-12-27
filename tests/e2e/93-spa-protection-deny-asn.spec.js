@@ -1381,13 +1381,16 @@ test('legacy asn rules section', async ({ browser }) => {
     await openTab(page, 'asn');
     await listed;
     await expect(asnTab(page).locator('.asn-sources')).toBeVisible();
-    await expect(legacyBox(page)).toHaveCount(0);
-    await expect(asnTab(page)).not.toContainText(msgs['asnStr.legacyTitle']);
+    const box = legacyBox(page);
+    await expect(box).toBeVisible();
+    await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
+    await box.locator('summary').click();
+    await expect(action(box, 'asn-rule-add')).toBeVisible();
+    await expect(box.locator('tr.ant-table-row')).toHaveCount(0);
     await page.unroute('**/adminPage/asn/list*');
 
     const rule = await addRule('64541', 'e616-rule-vue');
     await openTab(page, 'asn');
-    const box = legacyBox(page);
     await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
     await expect(action(box, 'asn-rule-add')).toBeHidden();
     await box.locator('summary').click();
@@ -1472,6 +1475,21 @@ test('legacy asn rules section', async ({ browser }) => {
     await expect(confirm).toHaveCount(0);
     expect(dels.map(payload)).toEqual([{ id: rule.id }, { id: other.id }]);
   });
+});
+
+test('limited account has no empty section', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await page.route('**/adminPage/asn/list*', (route) => route.fulfill(json([])));
+    const listed = page.waitForResponse('**/adminPage/asn/list*');
+    await openTab(page, 'asn');
+    await (await listed).finished();
+    // 多等幾個影格，讓（不該出現的）規則區有機會掛上畫面
+    await page.evaluate(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(r)); });
+    await expect(page.locator('#app .pc-readonly')).toBeVisible();
+    await expect(asnTab(page).locator('.asn-sources')).toBeVisible();
+    await expect(legacyBox(page)).toHaveCount(0);
+    await expect(asnTab(page)).not.toContainText(msgs['asnStr.legacyTitle']);
+  }, [LIMITED.name, LIMITED.pass]);
 });
 
 test('asn legacy switch failure reverts', async ({ browser }) => {
@@ -1851,5 +1869,62 @@ test('request params match stored values', async ({ browser }) => {
     edit: { id: '<id>', type: 'deny', ...form, name: 'e616-cmp-2', ip: '198.51.100.51\n198.51.100.52' },
     addIntent: { asn: '13335', duration: '24h', note: '' },
     setProfile: { profile: 'strict' },
+  });
+});
+
+// ---------- 舊版 ASN 規則的新增 ----------
+
+test('adds the first legacy asn rule', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    const existing = await asnRead(root, 'list');
+    if (existing.length) await asnPost(root, 'del', { id: existing.map((r) => r.id).join(',') });
+    expect(await asnRead(root, 'list')).toEqual([]);
+    try {
+      const listed = page.waitForResponse('**/adminPage/asn/list*');
+      await openTab(page, 'asn');
+      await (await listed).finished();
+      const box = legacyBox(page);
+      await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
+      await box.locator('summary').click();
+      await expect(action(box, 'asn-rule-add')).toHaveText(label('commonStr.add'));
+      await expect(box.locator('tr.ant-table-row')).toHaveCount(0);
+
+      await action(box, 'asn-rule-add').click();
+      const modal = asnModal(page, 'asnStr.addTitle');
+      await modal.locator('#asn-rule-asn').fill('4134');
+      await modal.locator('#asn-rule-org').fill('e616-first');
+      await action(modal, 'asn-rule-submit').click();
+
+      await expect(modal).toHaveCount(0);
+      await expect(box.locator('tr.ant-table-row')).toHaveCount(1);
+      await expect(ruleRow(page, 'e616-first')).toContainText('4134');
+      const saved = await asnRead(root, 'list');
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({ asn: '4134', orgName: 'e616-first' });
+    } finally {
+      const added = (await asnRead(root, 'list')).filter((r) => r.asn === '4134').map((r) => r.id);
+      if (added.length) await asnPost(root, 'del', { id: added.join(',') });
+    }
+  });
+});
+
+test('duplicate asn is rejected', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    // 兩個名稱都帶 e616-：就算重複的那筆被存進去，withPage 結束時也會一起刪掉
+    await addRule('9999', 'e616-dup');
+    const before = await asnRead(root, 'list');
+    await openTab(page, 'asn');
+    const box = legacyBox(page);
+    await box.locator('summary').click();
+    await action(box, 'asn-rule-add').click();
+    const modal = asnModal(page, 'asnStr.addTitle');
+    await modal.locator('#asn-rule-asn').fill('9999');
+    await modal.locator('#asn-rule-org').fill('e616-dup-again');
+    await action(modal, 'asn-rule-submit').click();
+
+    await expect(toast(page, msgs['asnStr.duplicate'])).toBeVisible();
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('#asn-rule-asn')).toHaveValue('9999');
+    expect(await asnRead(root, 'list')).toEqual(before);
   });
 });
