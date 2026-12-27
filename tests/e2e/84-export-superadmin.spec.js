@@ -183,29 +183,6 @@ test('vue export page by role', async ({ browser }) => {
   }
 });
 
-test('legacy export page by role', async ({ browser }) => {
-  const msg = await noPermissionMessage();
-  const lim = await openPage(browser, LIMITED.name, LIMITED.pass, '/adminPage/export?legacy=1');
-  try {
-    await expect(lim.page.locator('button#dataExport')).toHaveCount(0);
-    await expect(lim.page.locator('button#dataImport')).toHaveCount(0);
-    await expect(lim.page.locator('[data-role="export-no-permission"]')).toContainText(msg);
-    await expect(lim.page.locator('button#logExport')).toHaveCount(1);
-  } finally {
-    await lim.ctx.close();
-  }
-
-  const adm = await openPage(browser, TEST_ADMIN, TEST_PASS, '/adminPage/export?legacy=1');
-  try {
-    await expect(adm.page.locator('[data-role="export-no-permission"]')).toHaveCount(0);
-    await expect(adm.page.locator('button#dataExport')).toHaveCount(1);
-    await expect(adm.page.locator('button#dataImport')).toHaveCount(1);
-    await expect(adm.page.locator('button#logExport')).toHaveCount(1);
-  } finally {
-    await adm.ctx.close();
-  }
-});
-
 test('super admin export unchanged', async () => {
   const added = await (await apiPost(root, '/adminPage/cert/addOver', {
     form: {

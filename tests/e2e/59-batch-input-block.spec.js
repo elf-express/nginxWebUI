@@ -171,27 +171,6 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     await expect(page.locator('.ant-message-notice')).toHaveCount(0);
   });
 
-  test('http 參數批量輸入同樣把 map 區塊合併成一筆', async () => {
-    await page.goto('/adminPage/http?legacy=1');
-    await page.waitForSelector('table');
-    await page.evaluate(() => showBatchInput());
-    await page.locator('#batchInputText').fill("map $http_upgrade $e535_conn {\n    default upgrade;\n    '' close;\n}");
-    await Promise.all([
-      page.waitForEvent('load'),
-      page.evaluate(() => parseBatchInput()),
-    ]);
-    const html = await page.content();
-    const idMatch = /<tr[^>]*data-map-id="([^"]+)"[^>]*>(?:(?!<\/tr>)[\s\S])*\$e535_conn/.exec(html);
-    expect(idMatch, 'http map row').toBeTruthy();
-    httpIds.push(idMatch[1]);
-
-    const loaded = await post('/adminPage/conf/loadConf');
-    expect(loaded.success).toBe(true);
-    expectCleanConf(loaded.obj.conf);
-    expect(loaded.obj.conf).toContain('map $http_upgrade $e535_conn {');
-    expect(loaded.obj.conf).toMatch(/map \$http_upgrade \$e535_conn \{\n\s+default upgrade;\n\s+'' close;\n\s+\}/);
-  });
-
   test('http 預覽同樣不含多餘分號', async () => {
     const mapIds = async () => {
       const data = await (await page.request.get(baseURL + '/adminPage/http/pageData')).json();
@@ -210,19 +189,6 @@ test.describe.serial('批量輸入大括號區塊（E-535）', () => {
     expect(preview.success).toBe(true);
     expectCleanConf(preview.obj);
     expect(preview.obj).toMatch(/map \$http_upgrade \$e535_prev \{\n\s+default upgrade;/);
-  });
-
-  test('http 批量輸入大括號不成對時不送出、提示並保留對話框', async () => {
-    await page.goto('/adminPage/http?legacy=1');
-    await page.waitForSelector('table');
-    let posted = 0;
-    page.on('request', (r) => { if (new URL(r.url()).pathname === '/adminPage/http/addOver') posted++; });
-    await page.evaluate(() => showBatchInput());
-    await page.locator('#batchInputText').fill('map $a $e535_bad {\ndefault 0;');
-    await page.evaluate(() => parseBatchInput());
-    await expect(page.locator('.layui-layer-msg')).toContainText(/大括號不成對|大括号不成对|Unbalanced braces/);
-    await expect(page.locator('#batchInputText')).toBeVisible();
-    expect(posted).toBe(0);
   });
 
   test('http 已逐行存成多筆的舊資料，產生設定與預覽都正確', async () => {

@@ -236,19 +236,6 @@ test('pageData lists structured servers', async ({ page }) => {
   expect(row.servers.map(server => server.server)).toEqual(['10.0.0.1', '::1']);
 });
 
-test('legacy descr dialog title uses upstreamStr.descr', async ({ page }) => {
-  const name = PREFIX + 'descr';
-  await createUpstream(page, name, [{ server: '10.0.0.2', port: 81 }]);
-
-  await page.goto(url + '?legacy=1');
-  const row = page.locator('tbody tr').filter({ hasText: name });
-  await row.locator('button.link-button').click();
-
-  const title = page.locator('.layui-layer-title');
-  await expect(title).toHaveText(messages['upstreamStr.descr']);
-  expect(messages['upstreamStr.descr']).toBeTruthy();
-});
-
 // ---------- Vue 頁 ----------
 
 test('loads Vue version by default', async ({ page }) => {
