@@ -175,7 +175,9 @@ const actionsIn = (scope) => scope.locator('[data-action]').evaluateAll((els) =>
 
 /** antd 會在兩個中文字之間插空格 */
 const noSpaces = (text) => text.replace(/\s/g, '');
-const labels = async (scope) => (await scope.locator('button').allTextContents()).map(noSpaces);
+/** 圖示按鈕沒有文字，名稱在 aria-label */
+const labels = async (scope) => (await scope.locator('button')
+  .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent))).map(noSpaces);
 const label = (key) => noSpaces(messages[key]);
 
 const expectToolbar = (page, names) => expect.poll(() => actionsIn(page.locator('.spa-toolbar'))).toEqual(names);
@@ -458,8 +460,7 @@ test('root sees every control', async () => {
     await page.goto('/adminPage/http');
     await expectToolbar(page, HTTP_ALL);
     await expect(banner(page)).toHaveCount(0);
-    const rowNames = await httpRow(page).locator('.actions button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
-    expect(rowNames.map(noSpaces)).toEqual(['commonStr.edit', 'commonStr.del', 'commonStr.up', 'commonStr.down'].map(label));
+    expect(await labels(httpRow(page).locator('.actions'))).toEqual(['commonStr.edit', 'commonStr.del', 'commonStr.up', 'commonStr.down'].map(label));
     expect(await actionsIn(httpRow(page))).toEqual(['edit', 'del']);
     await expect(action(page, 'map-add')).toBeVisible();
     expect(await actionsIn(mapRow(page))).toEqual(['map-edit', 'map-del']);

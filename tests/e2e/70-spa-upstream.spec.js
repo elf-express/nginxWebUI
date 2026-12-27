@@ -764,6 +764,10 @@ test('english labels', async ({ page }) => {
     await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toHaveCount(1);
     await expect(page.locator('#app .ant-table-tbody tr.ant-table-row')).toContainText(name);
     expect(await page.locator('#app').textContent()).not.toMatch(CJK);
+    // 圖示按鈕的名稱在 aria-label，上面的文字比對看不到
+    const iconNames = await page.locator('#app .actions button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')).join(' '));
+    expect(iconNames).toContain(messages['commonStr.edit']);
+    expect(iconNames).not.toMatch(CJK);
 
     await button(toolbar(page), 'upstreamStr.addBlock').click();
     const editor = dialog(page, 'blockEditorStr.title');
