@@ -171,6 +171,16 @@ function stopApp() {
 }
 
 /**
+ * 等驗證碼圖載完：伺服器送出圖之前已把答案存進 session。圖的大小由 CSS 決定，沒載完也算「可見」。
+ */
+async function captchaReady(page) {
+  await expect.poll(
+    () => page.locator('#codeImg').evaluate((img) => img.complete && img.naturalWidth > 0),
+    { timeout: 15000, message: '等驗證碼圖載完' },
+  ).toBe(true);
+}
+
+/**
  * 登入流程
  */
 async function login(page) {
@@ -181,7 +191,7 @@ async function login(page) {
   await page.locator('#pass').fill(TEST_PASS);
 
   // 先載入驗證碼圖片（觸發 session 設定固定驗證碼）
-  await page.locator('#codeImg').waitFor();
+  await captchaReady(page);
 
   await page.locator('#code').fill(TEST_CAPTCHA);
   await page.getByRole('button', { name: /登入|登录/ }).click();
@@ -368,6 +378,7 @@ async function selectServerFile(page, filePath) {
 }
 
 module.exports = {
+  captchaReady,
   selectServerFile,
   projectVersion,
   loginAs,
