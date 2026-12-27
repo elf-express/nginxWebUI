@@ -1871,3 +1871,60 @@ test('request params match stored values', async ({ browser }) => {
     setProfile: { profile: 'strict' },
   });
 });
+
+// ---------- 舊版 ASN 規則的新增 ----------
+
+test('adds the first legacy asn rule', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    const existing = await asnRead(root, 'list');
+    if (existing.length) await asnPost(root, 'del', { id: existing.map((r) => r.id).join(',') });
+    expect(await asnRead(root, 'list')).toEqual([]);
+    try {
+      const listed = page.waitForResponse('**/adminPage/asn/list*');
+      await openTab(page, 'asn');
+      await (await listed).finished();
+      const box = legacyBox(page);
+      await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
+      await box.locator('summary').click();
+      await expect(action(box, 'asn-rule-add')).toHaveText(label('commonStr.add'));
+      await expect(box.locator('tr.ant-table-row')).toHaveCount(0);
+
+      await action(box, 'asn-rule-add').click();
+      const modal = asnModal(page, 'asnStr.addTitle');
+      await modal.locator('#asn-rule-asn').fill('4134');
+      await modal.locator('#asn-rule-org').fill('e616-first');
+      await action(modal, 'asn-rule-submit').click();
+
+      await expect(modal).toHaveCount(0);
+      await expect(box.locator('tr.ant-table-row')).toHaveCount(1);
+      await expect(ruleRow(page, 'e616-first')).toContainText('4134');
+      const saved = await asnRead(root, 'list');
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({ asn: '4134', orgName: 'e616-first' });
+    } finally {
+      const added = (await asnRead(root, 'list')).filter((r) => r.asn === '4134').map((r) => r.id);
+      if (added.length) await asnPost(root, 'del', { id: added.join(',') });
+    }
+  });
+});
+
+test('duplicate asn is rejected', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    // 兩個名稱都帶 e616-：就算重複的那筆被存進去，withPage 結束時也會一起刪掉
+    await addRule('9999', 'e616-dup');
+    const before = await asnRead(root, 'list');
+    await openTab(page, 'asn');
+    const box = legacyBox(page);
+    await box.locator('summary').click();
+    await action(box, 'asn-rule-add').click();
+    const modal = asnModal(page, 'asnStr.addTitle');
+    await modal.locator('#asn-rule-asn').fill('9999');
+    await modal.locator('#asn-rule-org').fill('e616-dup-again');
+    await action(modal, 'asn-rule-submit').click();
+
+    await expect(toast(page, msgs['asnStr.duplicate'])).toBeVisible();
+    await expect(modal).toBeVisible();
+    await expect(modal.locator('#asn-rule-asn')).toHaveValue('9999');
+    expect(await asnRead(root, 'list')).toEqual(before);
+  });
+});
