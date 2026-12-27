@@ -1381,13 +1381,16 @@ test('legacy asn rules section', async ({ browser }) => {
     await openTab(page, 'asn');
     await listed;
     await expect(asnTab(page).locator('.asn-sources')).toBeVisible();
-    await expect(legacyBox(page)).toHaveCount(0);
-    await expect(asnTab(page)).not.toContainText(msgs['asnStr.legacyTitle']);
+    const box = legacyBox(page);
+    await expect(box).toBeVisible();
+    await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
+    await box.locator('summary').click();
+    await expect(action(box, 'asn-rule-add')).toBeVisible();
+    await expect(box.locator('tr.ant-table-row')).toHaveCount(0);
     await page.unroute('**/adminPage/asn/list*');
 
     const rule = await addRule('64541', 'e616-rule-vue');
     await openTab(page, 'asn');
-    const box = legacyBox(page);
     await expect(box.locator('summary')).toHaveText(msgs['asnStr.legacyTitle']);
     await expect(action(box, 'asn-rule-add')).toBeHidden();
     await box.locator('summary').click();
@@ -1472,6 +1475,21 @@ test('legacy asn rules section', async ({ browser }) => {
     await expect(confirm).toHaveCount(0);
     expect(dels.map(payload)).toEqual([{ id: rule.id }, { id: other.id }]);
   });
+});
+
+test('limited account has no empty section', async ({ browser }) => {
+  await withPage(browser, async ({ page }) => {
+    await page.route('**/adminPage/asn/list*', (route) => route.fulfill(json([])));
+    const listed = page.waitForResponse('**/adminPage/asn/list*');
+    await openTab(page, 'asn');
+    await (await listed).finished();
+    // 多等幾個影格，讓（不該出現的）規則區有機會掛上畫面
+    await page.evaluate(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => requestAnimationFrame(r)); });
+    await expect(page.locator('#app .pc-readonly')).toBeVisible();
+    await expect(asnTab(page).locator('.asn-sources')).toBeVisible();
+    await expect(legacyBox(page)).toHaveCount(0);
+    await expect(asnTab(page)).not.toContainText(msgs['asnStr.legacyTitle']);
+  }, [LIMITED.name, LIMITED.pass]);
 });
 
 test('asn legacy switch failure reverts', async ({ browser }) => {
