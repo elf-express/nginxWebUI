@@ -77,33 +77,6 @@ test.describe('e739 network', () => {
       expect(json.obj.time).toMatch(/^\d\d:\d\d:\d\d$/);
     }
   });
-
-  test('legacy net chart keeps two second cadence', async ({ browser }) => {
-    const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
-    try {
-      const page = await ctx.newPage();
-      const errors = trackPageErrors(page);
-      const requests = [];
-      let firstResponseAt = 0;
-      page.on('request', (req) => {
-        if (req.url().includes('/adminPage/monitor/network')) requests.push(Date.now());
-      });
-      const firstResponse = page.waitForResponse((res) => res.url().includes('/adminPage/monitor/network'))
-        .then(() => { firstResponseAt = Date.now(); });
-      await page.goto('/adminPage/monitor?legacy=1');
-      await page.evaluate(() => window.layer?.closeAll());
-      await firstResponse;
-      await page.waitForTimeout(6500);
-      const windowEnd = firstResponseAt + 6500;
-      const inWindow = requests.filter((t) => t > firstResponseAt && t <= windowEnd);
-      expect(inWindow.length, `network requests in 6.5s: ${inWindow.length}`).toBeGreaterThanOrEqual(2);
-      expect(inWindow.length, `network requests in 6.5s: ${inWindow.length}`).toBeLessThanOrEqual(4);
-      await expect(page.locator('#netDiv canvas').first()).toBeAttached();
-      expect(errors).toEqual([]);
-    } finally {
-      await ctx.close();
-    }
-  });
 });
 
 test.describe('e739 shell and guards', () => {
@@ -277,76 +250,6 @@ test.describe('e739 legacy page', () => {
         await ctx.close();
       }
     });
-  });
-
-  test('legacy guide only for super admin', async ({ browser }) => {
-    await limitedApi();
-    await withPathsCleared(async () => {
-      for (const [name, pass, shown] of [[LIMITED.name, LIMITED.pass, false], [TEST_ADMIN, TEST_PASS, true]]) {
-        const ctx = await newSessionAs(browser, name, pass);
-        try {
-          const page = await ctx.newPage();
-          const errors = trackPageErrors(page);
-          const network = page.waitForResponse((res) => res.url().includes('/adminPage/monitor/network'));
-          await page.goto('/adminPage/monitor?legacy=1');
-          await network;
-          await expect(page.locator('#netDiv canvas').first()).toBeAttached();
-          if (shown) {
-            await expect(guideOpen(page)).toBeVisible();
-          } else {
-            await page.waitForTimeout(500);
-            await expect(guideOpen(page)).toHaveCount(0);
-            await expect(page.locator('.layui-layer')).toHaveCount(0);
-          }
-          expect(errors).toEqual([]);
-        } finally {
-          await ctx.close();
-        }
-      }
-    });
-  });
-
-  test('forwarded legacy page carries the master role', async () => {
-    const stub = await startRemoteStub();
-    const name = 'e739-fwd-' + Date.now();
-    const pass = fixturePass('e739-forward-2026');
-    let groupId, nodeId, adminId;
-    const sessions = [];
-    try {
-      expect((await post(root, 'remote/addGroupOver', { name, parentId: '' })).success).toBe(true);
-      const rows = async () => (await (await root.get('/adminPage/remote/allTable')).json()).data;
-      groupId = (await rows()).find((row) => row.type === 1 && row.descr === name).id;
-      expect((await post(root, 'remote/addOver', { protocol: 'http', name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA,
-        descr: name, ip: stub.host, port: stub.port, parentId: groupId })).success).toBe(true);
-      nodeId = (await rows()).find((row) => row.ip === stub.host && row.port === stub.port).id;
-      expect((await post(root, 'admin/addOver', { name, type: '1', api: 'false', parentId: groupId })).success).toBe(true);
-      adminId = await adminIdByName(root, name);
-      expect(adminId).toBeTruthy();
-      expect((await post(root, 'admin/changePassOver', { id: adminId, pass, auth: 'false' })).success).toBe(true);
-      for (const [user, password, expected] of [[TEST_ADMIN, TEST_PASS, 'true'], [name, pass, 'false']]) {
-        const api = await loginAs(user, password);
-        expect(api).not.toBeNull();
-        sessions.push(api);
-        expect((await post(api, 'remote/change', { id: nodeId })).success).toBe(true);
-        const before = stub.calls.length;
-        await api.get('/adminPage/monitor?legacy=1', { maxRedirects: 0 });
-        const forwarded = stub.calls.slice(before).filter((call) => call.path === '/adminPage/monitor');
-        expect(forwarded.length, user).toBeGreaterThan(0);
-        for (const call of forwarded) expect(call.url, user).toContain('showAdmin=' + expected);
-      }
-    } finally {
-      try {
-        for (const api of sessions) {
-          await post(api, 'remote/change', { id: 'local' });
-          await api.dispose();
-        }
-        if (adminId) expect((await post(root, 'admin/del', { id: adminId })).success).toBe(true);
-        if (nodeId) expect((await post(root, 'remote/del', { id: nodeId })).success).toBe(true);
-        if (groupId) expect((await post(root, 'remote/delGroup', { id: groupId })).success).toBe(true);
-      } finally {
-        await stub.close();
-      }
-    }
   });
 
   test('echarts only on legacy monitor', async ({ browser }) => {

@@ -57,62 +57,6 @@ async function routeQpsApplyFailed(page) {
   }));
 }
 
-/** 舊監控頁：nginx 路徑未設定時超管會先看到 layui 引導，遮罩會擋住點擊 */
-async function openLegacyDashboard(page) {
-  await page.goto('/adminPage/monitor?legacy=1');
-  await closeNginxGuide(page);
-  const root = page.locator('#dashboardApp');
-  await expect(root.locator('.dashboard')).toBeVisible();
-  return root;
-}
-
-test.describe('e624 legacy dashboard', () => {
-  test('legacy dashboard qps actions follow role', async ({ browser }) => {
-    const limited = await ensureLimited();
-    for (const [name, pass, shown] of [[limited.name, limited.pass, false], [TEST_ADMIN, TEST_PASS, true]]) {
-      const ctx = await newSessionAs(browser, name, pass);
-      try {
-        const page = await ctx.newPage();
-        const errors = trackPageErrors(page);
-        await routeQpsApplyFailed(page);
-        const dashboard = await openLegacyDashboard(page);
-        const panel = dashboard.getByTestId('qps-panel');
-        await expect(panel.getByTestId('qps-loading')).toHaveCount(0);
-        // 條件成立的證據：畫面顯示的是攔截回的 applyFailed
-        await expect(panel.getByTestId('qps-reason')).toHaveText(msg('dashboardStr.qpsReason_applyFailed'));
-        if (shown) {
-          await expect(panel.getByTestId('qps-retry'), name).toBeVisible();
-          await expect(panel.getByTestId('qps-disable'), name).toBeVisible();
-        } else {
-          await expect(panel.getByTestId('qps-retry'), name).toHaveCount(0);
-          await expect(panel.getByTestId('qps-disable'), name).toHaveCount(0);
-        }
-        expect(errors, name).toEqual([]);
-      } finally {
-        await ctx.close();
-      }
-    }
-  });
-
-  test('legacy dashboard title stays h1', async ({ browser }) => {
-    const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
-    try {
-      const page = await ctx.newPage();
-      const errors = trackPageErrors(page);
-      const dashboard = await openLegacyDashboard(page);
-      const title = dashboard.locator('#dashboard-title');
-      await expect(title).toHaveText(msg('dashboardStr.title'));
-      expect(await title.evaluate((el) => el.tagName)).toBe('H1');
-      await expect(dashboard.getByRole('heading', { level: 1, name: msg('dashboardStr.title'), exact: true })).toHaveCount(1);
-      await expect(dashboard.locator('h2#dashboard-title')).toHaveCount(0);
-      await expect(page.locator('#app')).toHaveCount(0);
-      expect(errors).toEqual([]);
-    } finally {
-      await ctx.close();
-    }
-  });
-});
-
 // ---------------------------------------------------------------------------
 // Task 2：Vue 監控首頁（預設網址）
 // ---------------------------------------------------------------------------

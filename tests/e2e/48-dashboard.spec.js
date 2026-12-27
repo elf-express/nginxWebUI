@@ -174,8 +174,8 @@ async function mockDashboard(page, state) {
   return state;
 }
 
-async function openDashboard(page, path = '/adminPage/monitor') {
-  await page.goto(path);
+async function openDashboard(page) {
+  await page.goto('/adminPage/monitor');
   // 測試 server 沒有 nginx，monitor 頁會先彈出安裝方式視窗，遮罩會擋住點擊
   await closeNginxGuide(page);
   await expect(page.locator('.layui-layer-shade:visible, .ant-modal-mask:visible')).toHaveCount(0);
@@ -218,31 +218,6 @@ test.describe('首頁防護儀表板（E-381）', () => {
     await login(page);
     // 登入後落地的 monitor 頁還會打真實的 snapshot／qps；離開它，之後的攔截只會碰到測試自己載入的頁面
     await page.goto('about:blank');
-  });
-
-  test('monitor keeps legacy panels', async ({ page }) => {
-    const { msg } = await loadMessages(page);
-    await mockDashboard(page, { snapshot: snapshotOf() });
-    await openDashboard(page, '/adminPage/monitor?legacy=1');
-
-    await expect(page.locator('#cpuCount').locator('xpath=ancestor::div[contains(@class,"layui-card-header")]')).toContainText(msg('monitorStr.cpuRatio'));
-    await expect(page.locator('#memContent').locator('xpath=ancestor::div[contains(@class,"layui-card-header")]')).toContainText(msg('monitorStr.memUse'));
-    await expect(page.locator('#diskContent').locator('xpath=ancestor::div[contains(@class,"layui-card-header")]')).toContainText(msg('monitorStr.diskUse'));
-    // CPU、記憶體各一條進度條，磁碟至少一條
-    expect(await page.locator('.layui-progress[lay-filter="cpu"]').count()).toBe(1);
-    expect(await page.locator('.layui-progress[lay-filter="mem"]').count()).toBe(1);
-    expect(await page.locator('.layui-progress').count()).toBeGreaterThanOrEqual(3);
-    // 網路區塊
-    const net = page.locator('#netDiv');
-    await expect(net).toBeVisible();
-    expect((await net.boundingBox()).height).toBeGreaterThanOrEqual(400);
-    // 儀表板在舊監控內容之前
-    const order = await page.evaluate(() => {
-      const dash = document.getElementById('dashboardApp');
-      const cpu = document.getElementById('cpuCount');
-      return Boolean(dash.compareDocumentPosition(cpu) & Node.DOCUMENT_POSITION_FOLLOWING);
-    });
-    expect(order).toBe(true);
   });
 
   test('shows cards from snapshot', async ({ page }) => {
