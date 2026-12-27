@@ -1145,3 +1145,54 @@ test('english labels in legacy form', async ({ page }) => {
     await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
   }
 });
+
+/** 標題欄有焦點，且開啟動畫（約 200 ms）結束後仍在 */
+async function expectTitleFocused(page) {
+  await expect(page.locator('#blockHeader')).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(page.locator('#blockHeader')).toBeFocused();
+}
+
+test('block editor focuses the title', async ({ page }) => {
+  for (const [path, action] of [[url, 'add-block'], ['/adminPage/http', 'map-add']]) {
+    await page.goto(path);
+    const trigger = page.locator(`[data-action="${action}"]`);
+    await trigger.click();
+    await expectTitleFocused(page);
+    await page.locator('#blockClose').click();
+    await expect(page.locator('#blockHeader')).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test('convert to block focuses the title', async ({ page }) => {
+  const name = PREFIX + 'convert-focus';
+  await createUpstream(page, name, [{ server: '10.3.0.5', port: 8090 }]);
+  await open(page);
+  await openEdit(page, name);
+  await page.locator('#convertBlock').click();
+  await expect(page.locator('#blockSnapshot')).toBeVisible();
+  await expectTitleFocused(page);
+});
+
+// 表單關閉動畫結束時，antd 會把焦點還給開表單前的元素；這時區塊編輯器已經開著
+test('convert to block keeps the title focused when the form hands focus back', async ({ page }) => {
+  const name = PREFIX + 'convert-return';
+  await createUpstream(page, name, [{ server: '10.3.0.6', port: 8091 }]);
+  await open(page);
+  const keywords = page.locator('#upstream-keywords');
+  // 編輯鈕讀取明細時會重建而失去焦點；讀取中（開表單前）先移到搜尋框，表單才有元素可以還
+  await page.route('**/adminPage/upstream/detail?*', async route => {
+    await keywords.focus();
+    await route.continue();
+  }, { times: 1 });
+  await openEdit(page, name);
+  await expect(page.locator('#convertBlock')).toBeVisible();
+  await expect(keywords).not.toBeFocused();
+  await page.locator('#convertBlock').click();
+  await expect(page.locator('#blockSnapshot')).toBeVisible();
+  await expectTitleFocused(page);
+  await page.locator('#blockClose').click();
+  await expect(page.locator('#blockHeader')).toBeHidden();
+  await expect(keywords).toBeFocused();
+});
