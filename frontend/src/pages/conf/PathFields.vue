@@ -54,8 +54,17 @@ function pick(value: string) {
 </template>
 
 <style scoped>
-.path-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
-.path-field { flex: 1 1 260px; min-width: 0; }
+.path-fields { display: grid; grid-template-columns: 1.05fr 1fr 1.25fr; gap: 12px; margin-bottom: 12px; }
+.path-field { min-width: 0; }
+.path-field label { font-size: 12.5px; font-weight: 500; }
 .path-input { display: flex; gap: 4px; }
 .required, .field-error { color: #b42318; }
+@media (max-width: 999px) {
+  .path-fields { grid-template-columns: 1fr 1fr; }
+  .path-field:last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 639px) {
+  .path-fields { grid-template-columns: 1fr; }
+  .path-field:last-child { grid-column: auto; }
+}
 </style>

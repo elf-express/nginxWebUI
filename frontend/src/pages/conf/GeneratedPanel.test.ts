@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
 import GeneratedPanel from './GeneratedPanel.vue'
@@ -33,4 +36,14 @@ it('has no write action', () => {
     global: { stubs: { CodeEditor: true } } })
   expect(w.findAllComponents(CodeEditor)).toHaveLength(2)
   expect(w.find('[data-action]').exists()).toBe(false)
+})
+it('main editors are 420px and sub editors keep 300px', () => {
+  const w = mount(GeneratedPanel, { props: { tmp: '/tmp/conf', main: 'main', subs: [{ name: 'a', conf: 'sub' }], editMode: false, decompose: true },
+    global: { stubs: { CodeEditor: true } } })
+  const editors = w.findAllComponents(CodeEditor)
+  expect(editors.map(editor => editor.classes('main-editor'))).toEqual([true, false])
+  expect(editors[0].classes('generated-main')).toBe(true)
+  expect(w.find('.main-editor .sub-file').exists()).toBe(false)
+  const page = readFileSync(resolve(process.cwd(), 'src/pages/conf/ConfPage.vue'), 'utf8')
+  expect(page).toMatch(/:deep\(\.main-editor \.CodeMirror\) \{[^}]*\bheight: 420px; min-height: 360px;/)
 })

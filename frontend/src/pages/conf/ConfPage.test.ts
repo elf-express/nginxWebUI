@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message, Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -107,7 +110,7 @@ it('compare flushes then opens diff without other request', async () => {
   expect(api.saveCmd).toHaveBeenCalledExactlyOnceWith({ ...paths, nginxDir: '/pending' })
   expect(api.loadConf).toHaveBeenCalledTimes(1)
   expect(api.loadOrg).toHaveBeenCalledTimes(1)
-  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, before: 'first', after: 'generated',
+  expect(w.getComponent(DiffModal).props()).toMatchObject({ open: true, title: 'confStr.compare', before: 'first', after: 'generated',
     baseTextName: 'confStr.target', newTextName: 'confStr.build' })
 })
 it('fields filled from pageData', async () => {
@@ -636,7 +639,7 @@ function lockedControls(w: Page) {
 }
 function writeProps(w: Page) {
   const fields = w.findAllComponents(PathFields)
-  expect(fields).toHaveLength(2)
+  expect(fields).toHaveLength(1)
   return [...fields.map(c => c.props('canWrite')), w.getComponent(BackupDialog).props('canWrite')]
 }
 function expectContentShown(w: Page) {
@@ -648,13 +651,13 @@ function expectContentShown(w: Page) {
 function expectReadOnly(w: Page) {
   expect(toolbar(w)).toEqual(readActions)
   expect(lockedControls(w)).toEqual(Array(7).fill(true))
-  expect(writeProps(w)).toEqual([false, false, false])
+  expect(writeProps(w)).toEqual([false, false])
   expectContentShown(w)
 }
 function expectWritable(w: Page) {
   expect(toolbar(w)).toEqual(allActions)
   expect(lockedControls(w)).toEqual(Array(7).fill(false))
-  expect(writeProps(w)).toEqual([true, true, true])
+  expect(writeProps(w)).toEqual([true, true])
   expect(w.find('.conf-readonly').exists()).toBe(false)
 }
 it('super admin sees every control', async () => {
@@ -689,4 +692,47 @@ it.each([false, true])('apply event is ignored when read only', async writtenBac
   await flushPromises()
   expect(api.checkDetail).not.toHaveBeenCalled()
   expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
+})
+
+const styleOf = (file: string) =>
+  readFileSync(resolve(process.cwd(), 'src/pages/conf', file), 'utf8').split('<style scoped>')[1]
+it('path fields render in one three column row', async () => {
+  const w = await show()
+  const fields = w.findAllComponents(PathFields)
+  expect(fields).toHaveLength(1)
+  const keys = ['nginxExe', 'nginxDir', 'nginxPath']
+  expect(fields[0].classes()).toContain('path-fields')
+  expect(fields[0].findAll('.path-field input').map(el => el.attributes('id'))).toEqual(keys.map(key => 'conf-' + key))
+  expect(keys.map(key => fields[0].find('label[for=conf-' + key + '] .required').exists())).toEqual([true, false, true])
+  expect(fields[0].findAll('button[data-action^="pick-"]').map(el => el.attributes('aria-label')))
+    .toEqual(Array(3).fill('commonStr.selectPath'))
+
+  const style = styleOf('PathFields.vue')
+  expect(style).toMatch(/\.path-fields \{ display: grid; grid-template-columns: 1\.05fr 1fr 1\.25fr; gap: 12px;/)
+  const two = style.search(/@media \(max-width: 999px\) \{\s*\.path-fields \{ grid-template-columns: 1fr 1fr; \}\s*\.path-field:last-child \{ grid-column: 1 \/ -1; \}/)
+  const one = style.search(/@media \(max-width: 639px\) \{\s*\.path-fields \{ grid-template-columns: 1fr; \}\s*\.path-field:last-child \{ grid-column: auto; \}/)
+  // 兩條在 639px 以下同時成立，單欄要排在後面才會生效
+  expect(two).toBeGreaterThan(-1)
+  expect(one).toBeGreaterThan(two)
+})
+it('target heading follows the path field', async () => {
+  const w = await show()
+  expect(w.get('#conf-target-title').text()).toBe('confStr.target：' + paths.nginxPath)
+  await w.get('#conf-nginxPath').setValue('/other/nginx.conf')
+  expect(w.get('#conf-target-title').text()).toBe('confStr.target：/other/nginx.conf')
+})
+it('both panel headings share one 36px title row', async () => {
+  const w = await show()
+  expect(w.findAll('.conf-columns h2.panel-title').map(el => el.text()))
+    .toEqual(['confStr.build：' + data.tmp, 'confStr.target：' + paths.nginxPath])
+  const rule = styleOf('ConfPage.vue').match(/\.conf-columns :deep\(\.panel-title\) \{([^}]*)\}/)?.[1]
+  for (const value of ['margin: 0;', 'height: 36px;', 'line-height: 36px;', 'font-size: 12.5px;', 'font-weight: 600;',
+    'white-space: nowrap;', 'overflow: hidden;', 'text-overflow: ellipsis;']) expect(rule).toContain(value)
+})
+it('main editors use 12px text, 20px lines and a 42px gutter', () => {
+  const style = styleOf('ConfPage.vue')
+  expect(style).toMatch(/:deep\(\.main-editor \.CodeMirror\) \{[^}]*font-size: 12px; line-height: 20px;/)
+  // CodeMirror 量到 CSS 寬度後會再加 1px 寫回 inline style，所以 41px 才會得到 42px
+  expect(style).toMatch(/:deep\(\.main-editor \.CodeMirror-linenumbers\) \{ width: 41px; \}/)
+  expect(style.match(/[^\s{}][^{}]*\.CodeMirror[^{}]*(?=\{)/g)?.every(selector => selector.includes('.main-editor '))).toBe(true)
 })
