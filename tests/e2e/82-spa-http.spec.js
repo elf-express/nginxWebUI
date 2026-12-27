@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, TEST_DATA_DIR } = require('./helpers');
 const { expectedOf } = require('./fixtures/e558-expected');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const p = '/adminPage/http';
 const badMap = { header: 'map $http_x $e551_e', rawContent: 'default 0;\nx {' };
@@ -100,9 +101,18 @@ test('legacy=1 is legacy', async ({ page }) => {
   await expect(page.locator('#app')).toHaveCount(0);
 });
 
+for (const [name, url, status, textOf] of [
+  ['bundle 404 shows load failure', '**/js/spa/http.js*', 404, dictionaryText],
+  ['i18n 500 shows load failure', '**/adminPage/i18n*', 500, builtInText],
+]) {
+  test(name, async ({ page }) => {
+    const text = await textOf(page);
+    await page.route(url, route => route.fulfill({ status }));
+    await expectStaysOnLoadFailure(page, p, text, '.layui-collapse');
+  });
+}
+
 for (const [name, url, status] of [
-  ['bundle 404 falls back once', '**/js/spa/http.js*', 404],
-  ['i18n 500 falls back once', '**/adminPage/i18n*', 500],
   ['pageData 404 falls back to legacy', '**/adminPage/http/pageData*', 404],
 ]) {
   test(name, async ({ page }) => {

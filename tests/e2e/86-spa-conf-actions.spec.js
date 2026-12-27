@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL } = require('./helpers');
+const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const p = '/adminPage/conf';
 const action = (page, name) => page.locator('[data-action="' + name + '"]');
@@ -473,9 +474,18 @@ test('legacy=1 is legacy', async ({ page }) => {
   for (const id of ['#nginxContent', '#cmdForm']) await expect(page.locator(id)).toHaveCount(1);
 });
 
+for (const [name, route, status, textOf] of [
+  ['bundle 404 shows load failure', '**/js/spa/conf.js*', 404, dictionaryText],
+  ['i18n 500 shows load failure', '**/adminPage/i18n', 500, builtInText],
+]) {
+  test(name, async ({ page }) => {
+    const text = await textOf(page);
+    await page.route(route, req => req.fulfill({ status }));
+    await expectStaysOnLoadFailure(page, p, text, '#cmdForm');
+  });
+}
+
 for (const [name, route, status] of [
-  ['bundle 404 falls back', '**/js/spa/conf.js*', 404],
-  ['i18n 500 falls back', '**/adminPage/i18n', 500],
   ['pageData 404 falls back to legacy', '**/adminPage/conf/pageData', 404],
 ]) {
   test(name, async ({ page }) => {

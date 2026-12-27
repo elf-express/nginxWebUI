@@ -8,11 +8,13 @@ public class LogTailData {
 	private final String path;
 	private final List<String> lines;
 	private final int limit = 500;
+	private final String role;
 
-	public LogTailData(String state, String path, List<String> lines) {
+	public LogTailData(String state, String path, List<String> lines, String role) {
 		this.state = state;
 		this.path = path;
 		this.lines = List.copyOf(lines);
+		this.role = role;
 	}
 
 	public String getState() {
@@ -29,5 +31,10 @@ public class LogTailData {
 
 	public int getLimit() {
 		return limit;
+	}
+
+	/** access 或 error */
+	public String getRole() {
+		return role;
 	}
 }
