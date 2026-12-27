@@ -345,6 +345,113 @@ class WafEventSyncServiceTest {
 		assertNull(sync().status(now).gapTo());
 	}
 
+	/** 跑一次會記下缺口 [from, to] 的同步：上次成功在 from、CrowdSec 只剩 to 之後的 alert（from 要在 7 天內、早於現在 10 分鐘以上） */
+	private void syncWithGap(WafEventSyncService s, long from, long to) {
+		settings.set(WafEventSyncService.KEY_SYNCED_UNTIL, String.valueOf(from));
+		settings.set(WafEventSyncService.KEY_LAST_ALERT_AT, String.valueOf(from - MIN));
+		lapi.alertsResponder = q -> q.endsWith("limit=1") ? "[]" : array(vpatch(to, "198.51.100.9", Instant.ofEpochMilli(to), SHOP));
+		assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+	}
+
+	private static Map<String, Long> gap(long from, long to) {
+		return Map.of("from", from, "to", to);
+	}
+
+	@Test
+	void twoGapsAreKeptOldestFirst() {
+		WafEventSyncService s = sync();
+		long a = now - 200 * MIN;
+		long b = now - 100 * MIN;
+		syncWithGap(s, a, a + 10 * MIN);
+		syncWithGap(s, b, b + 10 * MIN);
+		// 換一個實例讀：清單存在設定裡
+		WafEventSyncService.Status st = sync().status(now);
+		assertEquals(List.of(gap(a, a + 10 * MIN), gap(b, b + 10 * MIN)), st.gaps());
+		assertEquals(b, st.gapFrom());
+		assertEquals(b + 10 * MIN, st.gapTo());
+		assertEquals(st.gaps(), st.toMap().get("gaps"));
+		// 舊版讀的兩個設定是最新一段
+		assertEquals(b, setting(WafEventSyncService.KEY_GAP_FROM));
+		assertEquals(b + 10 * MIN, setting(WafEventSyncService.KEY_GAP_TO));
+	}
+
+	@Test
+	void overlappingOrTouchingGapsMerge() {
+		long at = now - 300 * MIN;
+		// 相接：前一段的 to 等於下一段的 from
+		WafEventSyncService s = sync();
+		syncWithGap(s, at + 100 * MIN, at + 200 * MIN);
+		syncWithGap(s, at + 200 * MIN, at + 280 * MIN);
+		assertEquals(List.of(gap(at + 100 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		assertEquals(at + 100 * MIN, s.status(now).gapFrom());
+		assertEquals(at + 280 * MIN, s.status(now).gapTo());
+		// 重疊：較早開始的缺口
+		syncWithGap(s, at + 50 * MIN, at + 150 * MIN);
+		assertEquals(List.of(gap(at + 50 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		// 不重疊的留成另一段；之後一段同時碰到兩段時全部合成一段
+		syncWithGap(s, at, at + 40 * MIN);
+		assertEquals(List.of(gap(at, at + 40 * MIN), gap(at + 50 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		// 補記較舊的一段時，最新一段仍是 to 最晚的那段
+		assertEquals(at + 50 * MIN, setting(WafEventSyncService.KEY_GAP_FROM));
+		syncWithGap(s, at + 30 * MIN, at + 60 * MIN);
+		assertEquals(List.of(gap(at, at + 280 * MIN)), s.status(now).gaps());
+	}
+
+	@Test
+	void gapsBeforeRetentionAreHidden() {
+		WafEventSyncService s = sync();
+		long a = now - 3 * DAY;
+		long b = now - 100 * MIN;
+		syncWithGap(s, a, a + DAY);
+		syncWithGap(s, b, b + 10 * MIN);
+		assertEquals(2, s.status(now).gaps().size());
+		s.setRetentionDays(1);
+		assertEquals(List.of(gap(b, b + 10 * MIN)), s.status(now).gaps());
+		assertEquals(b, s.status(now).gapFrom());
+		// 全部過期
+		assertEquals(List.of(), s.status(now + 2 * DAY).gaps());
+		assertNull(s.status(now + 2 * DAY).gapFrom());
+		assertNull(s.status(now + 2 * DAY).gapTo());
+	}
+
+	@Test
+	void atMostTwentyGapsKept() {
+		WafEventSyncService s = sync();
+		long start = now - 1000 * MIN;
+		for (int i = 0; i < 21; i++) {
+			syncWithGap(s, start + i * 10 * MIN, start + i * 10 * MIN + 5 * MIN);
+		}
+		List<Map<String, Long>> gaps = s.status(now).gaps();
+		assertEquals(20, gaps.size());
+		assertEquals(gap(start + 10 * MIN, start + 15 * MIN), gaps.get(0));
+		assertEquals(gap(start + 200 * MIN, start + 205 * MIN), gaps.get(19));
+	}
+
+	/** 舊版只有 crowdsecWafGapFrom／To 兩個設定 */
+	@Test
+	void legacySingleGapIsReadAsOne() {
+		long a = now - 200 * MIN;
+		settings.set(WafEventSyncService.KEY_GAP_FROM, String.valueOf(a));
+		settings.set(WafEventSyncService.KEY_GAP_TO, String.valueOf(a + 10 * MIN));
+		WafEventSyncService s = sync();
+		assertEquals(List.of(gap(a, a + 10 * MIN)), s.status(now).gaps());
+		assertEquals(a, s.status(now).gapFrom());
+		assertEquals(a + 10 * MIN, s.status(now).gapTo());
+		// 之後記新缺口時舊的那段保留
+		long b = now - 100 * MIN;
+		syncWithGap(s, b, b + 10 * MIN);
+		assertEquals(List.of(gap(a, a + 10 * MIN), gap(b, b + 10 * MIN)), s.status(now).gaps());
+	}
+
+	@Test
+	void noGapGivesEmptyList() {
+		WafEventSyncService s = sync();
+		assertEquals(List.of(), s.status(now).gaps());
+		assertEquals(List.of(), s.status(now).toMap().get("gaps"));
+		assertNull(s.status(now).gapFrom());
+		assertNull(s.status(now).gapTo());
+	}
+
 	@Test
 	void retentionIsValidatedAndUsedByCleanup() {
 		assertEquals(30, WafEventSyncService.parseRetention(" 30 "));
@@ -367,7 +474,8 @@ class WafEventSyncServiceTest {
 	@Test
 	void statusMapCarriesEveryField() {
 		Map<String, Object> m = sync().status(now).toMap();
-		assertEquals(List.of("configured", "retentionDays", "lastSyncAt", "syncedUntil", "lastError", "lastErrorAt", "gapFrom", "gapTo"),
+		assertEquals(List.of("configured", "retentionDays", "lastSyncAt", "syncedUntil", "lastError", "lastErrorAt", "gapFrom", "gapTo",
+				"gaps"),
 				new ArrayList<>(m.keySet()));
 	}
 

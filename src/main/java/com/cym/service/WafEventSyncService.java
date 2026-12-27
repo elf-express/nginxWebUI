@@ -2,6 +2,7 @@ package com.cym.service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 
 /**
  * 把 CrowdSec AppSec 產生的 alert 抄進 WafEvent／WafEventRule（E-394）。
@@ -25,6 +28,8 @@ import cn.hutool.core.util.StrUtil;
  * 缺口：距上次成功同步超過 10 分鐘才檢查。CrowdSec 還留著比上次同步更早的 alert 就沒有缺口；一筆都沒有、
  * 且這段期間最舊的 alert 晚於上次同步時間，記缺口 [上次同步, 最舊 alert]；中斷超過 CrowdSec 的 7 天保留期，記 [上次同步, 7 天前]。
  * 以上兩種缺口都要求先前看過 alert（KEY_LAST_ALERT_AT）；另外頁數用完或同一秒的 alert 超過一頁而沒抓完時，記缺口 [本次拉取起點, 已抓到的最舊 alert]。
+ * <p>
+ * 缺口逐段存在 KEY_GAPS（E-866），重疊或相接的合成一段，最多 {@link #MAX_GAPS} 段；KEY_GAP_FROM／KEY_GAP_TO 是最新一段。
  */
 @Component
 public class WafEventSyncService {
@@ -35,6 +40,8 @@ public class WafEventSyncService {
 	public static final String KEY_LAST_SYNC = "crowdsecWafLastSyncAt";
 	public static final String KEY_LAST_ERROR = "crowdsecWafLastError";
 	public static final String KEY_LAST_ERROR_AT = "crowdsecWafLastErrorAt";
+	/** JSON 陣列 [{"from":毫秒,"to":毫秒}]，由舊到新，各段不重疊也不相接 */
+	public static final String KEY_GAPS = "crowdsecWafGaps";
 	public static final String KEY_GAP_FROM = "crowdsecWafGapFrom";
 	public static final String KEY_GAP_TO = "crowdsecWafGapTo";
 	public static final String KEY_LAST_ALERT_AT = "crowdsecWafLastAlertAt";
@@ -55,6 +62,8 @@ public class WafEventSyncService {
 	static final long CROWDSEC_MAX_AGE_MS = 7 * DAY_MS;
 	static final int PAGE_SIZE = 500;
 	static final int MAX_PAGES = 120;
+	/** 最多留幾段缺口，超過丟最舊的 */
+	static final int MAX_GAPS = 20;
 
 	@Inject
 	SettingService settingService;
@@ -79,9 +88,15 @@ public class WafEventSyncService {
 		}
 	}
 
-	/** 時間都是 epoch 毫秒；gapFrom／gapTo 只在缺口仍在保留期內時有值 */
+	/** 時間都是 epoch 毫秒；gaps 是仍在保留期內的缺口（每段 from、to，由舊到新），gapFrom／gapTo 是其中最新一段，沒有時 null */
 	public record Status(boolean configured, int retentionDays, Long lastSyncAt, Long syncedUntil, String lastError,
-			Long lastErrorAt, Long gapFrom, Long gapTo) {
+			Long lastErrorAt, Long gapFrom, Long gapTo, List<Map<String, Long>> gaps) {
+		/** 沒有缺口清單（gaps 為空） */
+		public Status(boolean configured, int retentionDays, Long lastSyncAt, Long syncedUntil, String lastError, Long lastErrorAt,
+				Long gapFrom, Long gapTo) {
+			this(configured, retentionDays, lastSyncAt, syncedUntil, lastError, lastErrorAt, gapFrom, gapTo, List.of());
+		}
+
 		public Map<String, Object> toMap() {
 			Map<String, Object> map = new LinkedHashMap<>();
 			map.put("configured", configured);
@@ -92,6 +107,7 @@ public class WafEventSyncService {
 			map.put("lastErrorAt", lastErrorAt);
 			map.put("gapFrom", gapFrom);
 			map.put("gapTo", gapTo);
+			map.put("gaps", gaps);
 			return map;
 		}
 	}
@@ -231,21 +247,66 @@ public class WafEventSyncService {
 		recordGap(changes, syncedUntil, gapTo);
 	}
 
-	/** 缺口隨本輪成功一起發布 */
+	/** 缺口隨本輪成功一起發布；和重疊或相接的舊缺口合成一段 */
 	private void recordGap(Map<String, String> changes, long gapFrom, long gapTo) {
-		changes.put(KEY_GAP_FROM, String.valueOf(gapFrom));
-		changes.put(KEY_GAP_TO, String.valueOf(gapTo));
+		long from = gapFrom;
+		long to = gapTo;
+		List<Map<String, Long>> gaps = new ArrayList<>();
+		for (Map<String, Long> g : storedGaps()) {
+			if (g.get("from") <= to && g.get("to") >= from) {
+				from = Math.min(from, g.get("from"));
+				to = Math.max(to, g.get("to"));
+			} else {
+				gaps.add(g);
+			}
+		}
+		gaps.add(gap(from, to));
+		gaps.sort(Comparator.comparing(g -> g.get("from")));
+		if (gaps.size() > MAX_GAPS) {
+			gaps = gaps.subList(gaps.size() - MAX_GAPS, gaps.size());
+		}
+		Map<String, Long> latest = gaps.get(gaps.size() - 1);
+		changes.put(KEY_GAPS, JSONUtil.toJsonStr(gaps));
+		changes.put(KEY_GAP_FROM, String.valueOf(latest.get("from")));
+		changes.put(KEY_GAP_TO, String.valueOf(latest.get("to")));
 		logger.warn("waf event sync: WAF events between {} and {} may be missing", Instant.ofEpochMilli(gapFrom),
 				Instant.ofEpochMilli(gapTo));
 	}
 
+	private static Map<String, Long> gap(long from, long to) {
+		Map<String, Long> map = new LinkedHashMap<>();
+		map.put("from", from);
+		map.put("to", to);
+		return map;
+	}
+
+	/** 存著的缺口（含已過保留期的），由舊到新；清單不存在或讀不懂時，把舊版的 KEY_GAP_FROM／KEY_GAP_TO 當成一段 */
+	private List<Map<String, Long>> storedGaps() {
+		String json = settingService.get(KEY_GAPS);
+		if (StrUtil.isNotBlank(json)) {
+			try {
+				List<Map<String, Long>> gaps = new ArrayList<>();
+				for (JSONObject g : JSONUtil.parseArray(json).jsonIter()) {
+					gaps.add(gap(g.getLong("from"), g.getLong("to")));
+				}
+				return gaps;
+			} catch (RuntimeException e) {
+				logger.warn("waf event sync: setting {} is unreadable ({}), using the latest gap only", KEY_GAPS,
+						e.getClass().getSimpleName());
+			}
+		}
+		Long from = longSetting(KEY_GAP_FROM);
+		Long to = longSetting(KEY_GAP_TO);
+		return from == null || to == null ? List.of() : List.of(gap(from, to));
+	}
+
 	public Status status(long now) {
-		Long gapFrom = longSetting(KEY_GAP_FROM);
-		Long gapTo = longSetting(KEY_GAP_TO);
-		boolean showGap = gapFrom != null && gapTo != null && gapTo > now - retentionDays() * DAY_MS;
+		long retentionStart = now - retentionDays() * DAY_MS;
+		List<Map<String, Long>> gaps = storedGaps().stream().filter(g -> g.get("to") > retentionStart).toList();
+		Map<String, Long> latest = gaps.isEmpty() ? null : gaps.get(gaps.size() - 1);
 		return new Status(crowdSecClient.isConfigured(), retentionDays(), longSetting(KEY_LAST_SYNC),
 				longSetting(KEY_SYNCED_UNTIL), settingService.get(KEY_LAST_ERROR), longSetting(KEY_LAST_ERROR_AT),
-				showGap ? gapFrom : null, showGap ? gapTo : null);
+				latest == null ? null : latest.get("from"), latest == null ? null : latest.get("to"), gaps);
 	}
 
 	/** 刪掉超過保留天數的事件，回刪掉的事件數 */

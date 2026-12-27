@@ -17,9 +17,27 @@ const DATA_DIR = path.join(__dirname, 'test-data', 'waf-sync').replace(/\\/g, '/
 const MACHINE_PASSWORD = crypto.randomBytes(16).toString('hex');
 const BOUNCER_KEY = crypto.randomBytes(16).toString('hex');
 
+// 同一秒 500 筆（一頁的上限）非 WAF 的 alert；翻頁後還是同一秒，同步器就把 [拉取起點, 這一秒] 記成缺口
+function burst(at) {
+  const iso = new Date(at).toISOString().replace('.000Z', 'Z');
+  return Array.from({ length: 500 }, (_, i) => ({
+    id: at / 1000 + i,
+    scenario: 'crowdsecurity/http-probing',
+    message: "Ip 198.51.100.20 performed 'crowdsecurity/http-probing'",
+    created_at: iso,
+    start_at: iso,
+    stop_at: iso,
+    source: { ip: '198.51.100.20', value: '198.51.100.20', scope: 'Ip' },
+    meta: [],
+    events: [],
+    decisions: [],
+  }));
+}
+
 // alertsStatus：/v1/alerts 的狀態碼，200 時回空陣列；一開始回 503，測試改成 200 之前不會有成功的同步
+// burstAt：這個時間（整秒的 epoch 毫秒）在拉取範圍內時，回那一秒的 500 筆
 function startFakeLapi() {
-  const state = { alertsStatus: 503, server: null };
+  const state = { alertsStatus: 503, burstAt: null, server: null };
   const tokens = new Set();
   state.server = http.createServer((req, res) => {
     req.resume();
@@ -41,7 +59,9 @@ function startFakeLapi() {
         if (state.alertsStatus !== 200) {
           return send(state.alertsStatus, { message: 'error' });
         }
-        return send(200, []);
+        const since = parseInt(url.searchParams.get('since'), 10) * 1000;
+        const inRange = state.burstAt !== null && Date.now() - since <= state.burstAt;
+        return send(200, inRange && url.searchParams.get('limit') !== '1' ? burst(state.burstAt) : []);
       }
       if (url.pathname === '/v1/decisions') {
         return send(200, 'null');
@@ -140,6 +160,31 @@ test.describe('WAF 事件同步狀態', () => {
     } catch (e) {
       console.warn(`清除 ${DATA_DIR} 失敗（不影響測試結果）：${e.message}`);
     }
+  });
+
+  // 要在第一次成功的同步之前：第一段缺口從保留期起點算起
+  test('兩段缺口時 status 回兩段', async () => {
+    const secondsAgo = (n) => (Math.floor(Date.now() / 1000) - n) * 1000;
+    expect((await status()).gaps).toEqual([]);
+
+    const first = secondsAgo(3600);
+    lapi.burstAt = first;
+    lapi.alertsStatus = 200;
+    expect(await syncWafEvents(page)).toBe('ok');
+    const one = await status();
+    expect(one.gaps).toHaveLength(1);
+    expect(one.gaps[0].to).toBe(first);
+
+    const second = secondsAgo(60);
+    lapi.burstAt = second;
+    expect(await syncWafEvents(page)).toBe('ok');
+    lapi.burstAt = null;
+    const two = await status();
+    expect(two.gaps).toHaveLength(2);
+    expect(two.gaps[0]).toEqual(one.gaps[0]);
+    expect(two.gaps[1].to).toBe(second);
+    expect(two.gaps[1].from).toBeGreaterThan(first);
+    expect({ from: two.gapFrom, to: two.gapTo }).toEqual(two.gaps[1]);
   });
 
   test('alerts 回 503 時 lastError 是 crowdsec_lapi_unavailable', async () => {
