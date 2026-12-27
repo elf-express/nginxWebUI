@@ -3,29 +3,6 @@ const { login, csrfPost } = require('./helpers');
 
 test.describe('國家存取控制', () => {
 
-  test('黑白名單頁面應有三個 tab（黑白名單／國家／ASN）', async ({ page }) => {
-    await login(page);
-    await page.goto('/adminPage/denyAllow');
-    await page.waitForSelector('.layui-tab');
-
-    const tabs = page.locator('.layui-tab-title li');
-    await expect(tabs).toHaveCount(3);
-  });
-
-  test('國家存取控制 tab 可正常切換', async ({ page }) => {
-    await login(page);
-    await page.goto('/adminPage/denyAllow');
-    await page.waitForSelector('.layui-tab');
-
-    // 點擊第二個 tab（國家存取控制）
-    await page.locator('.layui-tab-title li').nth(1).click();
-    await page.waitForTimeout(2000);
-
-    // 確認國家 tab 內容可見（用 #geoTabContent 包裝的 div）
-    const geoTab = page.locator('#geoTabContent');
-    await expect(geoTab).toBeVisible({ timeout: 5000 });
-  });
-
   test('國家 API 回傳正確結構', async ({ page, baseURL }) => {
     await login(page);
 

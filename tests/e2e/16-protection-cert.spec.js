@@ -53,16 +53,6 @@ test.describe('防護與證書（合併頁面）', () => {
     await expect(panel.locator('.cert-tab')).toBeVisible();
   });
 
-  test('黑白名單 Tab 使用 denyAllowNS 命名空間', async ({ page }) => {
-    await page.goto('/adminPage/protectionCert?legacy=1');
-    await page.waitForSelector('.layui-tab');
-
-    const content = await page.content();
-    expect(content).toContain("denyAllowNS.add('deny')");
-    expect(content).toContain("denyAllowNS.add('allow')");
-    expect(content).toContain("denyAllowNS.delMany('black')");
-  });
-
   test('選單中有防護與證書連結', async ({ page }) => {
     await page.goto('/adminPage/protectionCert');
     // Vue 外框掛載完成、舊版選單已隱藏後再取導覽

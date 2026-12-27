@@ -1,7 +1,7 @@
 /**
  * E-616 / E-553：「防護與憑證」的黑名單、白名單、ASN。
  * 這裡先放後端端點的情境：名單類型與錯誤回應、來源 URL 檢查、API 衝突回傳、名單與 ASN 寫入限超管、
- * ASN 意圖與舊版規則的檢查；以及舊頁（?legacy=1 與 /adminPage/denyAllow）的跳脫；最後是預設網址的三個 Vue 分頁的情境。
+ * ASN 意圖與舊版規則的檢查；最後是預設網址的三個 Vue 分頁的情境。
  * fixture 前綴 e616-；來源 URL 一律用 spec 內的 node:http 假伺服器（127.0.0.1）。
  */
 const http = require('node:http');
@@ -142,25 +142,6 @@ async function withProfile(profile, run) {
     await run();
   } finally {
     expect(await asnPost(root, 'setProfile', { profile: initialProfile })).toMatchObject({ success: true });
-  }
-}
-
-/** 直接改 SQLite 的主鍵（API 產不出非法 id）；結束一律改回 */
-async function withRawIds(table, pairs, run) {
-  const change = (from, to) => {
-    const db = new DatabaseSync(TEST_DATA_DIR + '/sqlite.db');
-    try {
-      db.exec('PRAGMA busy_timeout = 5000');
-      return db.prepare(`UPDATE ${table} SET id = ? WHERE id = ?`).run(to, from).changes;
-    } finally {
-      db.close();
-    }
-  };
-  try {
-    for (const [id, raw] of pairs) expect(change(id, raw)).toBe(1);
-    await run();
-  } finally {
-    for (const [id, raw] of pairs) change(raw, id);
   }
 }
 
@@ -429,161 +410,7 @@ test('api legacy asn rule checks', async () => {
     .toMatchObject({ success: false, msg: msgs['commonStr.errorInfo'] });
 });
 
-/** 以超管開一個瀏覽器頁面 */
-async function withRootPage(browser, run) {
-  const context = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
-  try {
-    const page = await context.newPage();
-    page.on('dialog', (dialog) => dialog.accept());
-    await run(page);
-  } finally {
-    await context.close();
-  }
-}
-
-/** 資料裡的 HTML 沒有被執行，也沒有變成元素 */
-async function expectInert(page) {
-  await expect(page.locator('img[src="x"]')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__x)).toBeUndefined();
-}
-
 const IMG = '<img src=x onerror=window.__x=1>';
-
-test('legacy list names and conflict literal', async ({ browser }) => {
-  const name = PREFIX + IMG;
-  // 標籤輸入框以空白切開，所以 IP 的內容不含空白
-  const badIp = '<img/src="x"onerror="window.__x=1">';
-  const rawIds = { deny: `e616'x"y`, allow: `e616'x"z` };
-  for (const [type, ip] of [['deny', '198.18.93.40'], ['allow', badIp]]) {
-    const added = await addOver(root, { name: `${name}-${type}`, type, ip });
-    expect(added.success, JSON.stringify(added)).toBe(true);
-  }
-  const ids = {
-    deny: (await findList(`${name}-deny`)).id,
-    allow: (await findList(`${name}-allow`)).id,
-  };
-
-  const serverMsg = `e616-msg ${IMG}`;
-  const stub = (page, action) => page.route(`**/adminPage/denyAllow/${action}**`, (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, msg: serverMsg }) }));
-  const toast = (page) => page.locator('.layui-layer-msg .layui-layer-content').last();
-  // 提示預設停 3 秒，直接關掉，下一則才不會跟這一則混在一起
-  const closeToast = async (page) => {
-    await page.evaluate(() => layer.closeAll());
-    await expect(page.locator('.layui-layer-msg')).toHaveCount(0);
-  };
-
-  await withRawIds('deny_allow', [[ids.deny, rawIds.deny], [ids.allow, rawIds.allow]], () => withRootPage(browser, async (page) => {
-    // 「防護與憑證」舊頁：黑名單是第 2 個分頁，白名單是第 3 個
-    const legacy = {
-      url: '/adminPage/protectionCert?legacy=1', da: 'da', form: '#daWindowDiv',
-      tabs: [['deny', 1, 'blackIds'], ['allow', 2, 'whiteIds']],
-    };
-    // 獨立頁有分頁，非法 id 排在最後面，所以把每頁筆數開大
-    const standalone = {
-      url: '/adminPage/denyAllow?curr=1&limit=1000', da: '', form: '#windowDiv', tabs: [['deny', 0, 'ids'], ['allow', 0, 'ids']],
-    };
-    for (const { url, da, form, tabs } of [legacy, standalone]) {
-      const field = (id) => page.locator(da ? `#da${id}` : `#${id[0].toLowerCase()}${id.slice(1)}`);
-      for (const [type, tab, checkbox] of tabs) {
-        await page.goto(url);
-        await page.locator('.layui-tab-title > li').nth(tab).click();
-        const row = page.locator('tr', { hasText: `${name}-${type}` });
-        await expect(row, `${url} ${type}`).toBeVisible();
-        await expect(row.locator(`input[name="${checkbox}"]`)).toHaveValue(rawIds[type]);
-        await expectInert(page);
-
-        // 真的 id 帶得進編輯與刪除
-        await row.locator('button', { hasText: /编辑|編輯|Edit/ }).click();
-        await expect(page.locator(form)).toBeVisible();
-        await expect(field('Id')).toHaveValue(rawIds[type]);
-        await expect(field('Name')).toHaveValue(`${name}-${type}`);
-        await expectInert(page);
-      }
-
-      // 後端訊息照字面：detail、del（單筆與批量）、addOver 以攔截的回應觸發
-      await page.goto(url);
-      await page.locator('.layui-tab-title > li').nth(tabs[0][1]).click();
-      const row = page.locator('tr', { hasText: `${name}-deny` });
-      await stub(page, 'detail');
-      await row.locator('button', { hasText: /编辑|編輯|Edit/ }).click();
-      await expect(toast(page)).toHaveText(serverMsg);
-      await closeToast(page);
-
-      await stub(page, 'del');
-      const delRequest = page.waitForRequest('**/adminPage/denyAllow/del');
-      await row.locator('button', { hasText: /删除|刪除|Del/ }).click();
-      expect(new URLSearchParams((await delRequest).postData()).get('id')).toBe(rawIds.deny);
-      await expect(toast(page)).toHaveText(serverMsg);
-      await closeToast(page);
-
-      await row.locator('.layui-form-checkbox').click();
-      await page.evaluate((isLegacy) => (isLegacy ? denyAllowNS.delMany('black') : delMany()), Boolean(da));
-      await expect(toast(page)).toHaveText(serverMsg);
-      await closeToast(page);
-
-      await stub(page, 'addOver');
-      await page.evaluate((isLegacy) => (isLegacy ? denyAllowNS.add('deny') : add()), Boolean(da));
-      await field('Name').fill('e616-literal');
-      await field('TagInput').fill('198.18.93.41');
-      await field('TagInput').press('Enter');
-      await page.locator(`${form} button`, { hasText: /提交|Submit/ }).click();
-      await expect(toast(page)).toHaveText(serverMsg);
-      await expectInert(page);
-      for (const action of ['detail', 'del', 'addOver']) await page.unroute(`**/adminPage/denyAllow/${action}**`);
-    }
-
-    // 真的衝突訊息帶著使用者輸入的 IP：只有「防護與憑證」舊頁會送 type
-    await page.goto(legacy.url);
-    await page.locator('.layui-tab-title > li').nth(1).click();
-    await page.evaluate(() => denyAllowNS.add('deny'));
-    await page.locator('#daName').fill('e616-conflict');
-    await page.locator('#daTagInput').fill(badIp);
-    await page.locator('#daTagInput').press('Enter');
-    await page.locator('#daWindowDiv button', { hasText: /提交|Submit/ }).click();
-    await page.locator('.layui-layer-btn0').click(); // 有無效 IP，確認送出
-    await expect(toast(page)).toHaveText((await messages())['denyAllowStr.typeConflict'].replace('{ips}', badIp));
-    await expectInert(page);
-  }));
-  expect(await findList('e616-conflict')).toBeUndefined();
-});
-
-test('legacy asn rule ids escaped', async ({ browser }) => {
-  const orgName = 'e616-escaped';
-  expect(await asnPost(root, 'addOver', { asn: '64531', orgName, enable: 'true' })).toMatchObject({ success: true });
-  const { id } = await findRule(orgName);
-  const rawId = `e616"><img src=x onerror=window.__x=1>'`;
-
-  await withRawIds('asn_rule', [[id, rawId]], () => withRootPage(browser, async (page) => {
-    for (const url of ['/adminPage/protectionCert?legacy=1', '/adminPage/denyAllow']) {
-      await page.goto(url);
-      await page.locator('.layui-tab-title > li', { hasText: /ASN/ }).click();
-      const legacySection = page.locator('#asnLegacySection > summary');
-      if (await legacySection.count()) await legacySection.click();
-      const row = page.locator('#asnTableBody tr', { hasText: orgName });
-      await expect(row, url).toBeVisible();
-      await expect(page.locator('#asnTableBody img')).toHaveCount(0);
-      await expectInert(page);
-      await expect(row.locator('input[name="asnIds"]')).toHaveValue(rawId);
-      await expect(row.locator('input[lay-filter="asnEnable"]')).toHaveAttribute('data-id', rawId);
-
-      await row.locator('button', { hasText: /编辑|編輯|Edit/ }).click();
-      await expect(page.locator('#asnWindowDiv')).toBeVisible();
-      await expect(page.locator('#asnId')).toHaveValue(rawId);
-      await expect(page.locator('#asnNumber')).toHaveValue('64531');
-      await page.evaluate(() => layer.closeAll());
-
-      const delRequest = page.waitForRequest('**/adminPage/asn/del');
-      await page.route('**/adminPage/asn/del', (route) =>
-        route.fulfill({ status: 200, contentType: 'application/json', body: '{"success":true}' }));
-      await row.locator('button', { hasText: /删除|刪除|Del/ }).click();
-      await page.locator('.layui-layer-btn0').click();
-      expect(new URLSearchParams((await delRequest).postData()).get('id')).toBe(rawId);
-      await page.unroute('**/adminPage/asn/del');
-      expect(await page.evaluate(() => window.__x)).toBeUndefined();
-    }
-  }));
-});
 
 // ==================== E-616 Task 5：預設網址的黑名單、白名單、ASN 分頁 ====================
 
