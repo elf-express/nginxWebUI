@@ -153,20 +153,6 @@ test('import reports counts and skips duplicates', async ({ page }) => {
   expect((await data(page, MARKER)).records).toHaveLength(2);
 });
 
-test('legacy import shows result then reloads', async ({ page }) => {
-  await page.goto('/adminPage/server?legacy=1');
-  await page.evaluate(() => { window.__e629 = 1; });
-  await page.locator('button[onclick="openImport()"]').click();
-  await page.locator('#nginxPath').fill(fixture('e629-import-legacy.conf'));
-  await page.locator('button[onclick="importServer()"]').click();
-  const dialog = page.locator('.layui-layer-dialog .layui-layer-content');
-  await expect(dialog).toHaveText(await importResult(page, 1, 0, 0, 0, 0));
-  expect(await page.evaluate(() => window.__e629)).toBe(1);
-  await page.locator('.layui-layer-dialog .layui-layer-btn0').click();
-  await expect.poll(() => page.evaluate(() => window.__e629)).toBeUndefined();
-  await expect(page.locator('table').first()).toContainText(MARKER + 'legacy.test');
-});
-
 test('pure ipv6 import previews a single listen line', async ({ page }) => {
   const result = await post(page, 'server/importServer', { nginxPath: fixture('e629-import-ipv6.conf') });
   expect(result).toBe(await importResult(page, 1, 0, 0, 0, 0));

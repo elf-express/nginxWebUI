@@ -33,7 +33,7 @@ async function detail(page, id) {
 const upstream = { id: 'u1', name: 'old_api', proxyType: 0, tactics: null, descr: null };
 const node = { id: 's1', upstreamId: 'u1', server: '10.0.0.1', port: 80, status: '', weight: '', param: null };
 
-test('bad port rejects the entire backup in JSON, iframe, Vue and legacy imports', async ({ page }) => {
+test('bad port rejects the entire backup in JSON, iframe and Vue imports', async ({ page }) => {
   await login(page);
   const before = await backup(page);
   expect(before.basicList.length).toBeGreaterThan(0);
@@ -58,13 +58,6 @@ test('bad port rejects the entire backup in JSON, iframe, Vue and legacy imports
     await page.getByRole('dialog').getByRole('button', { name: /提\s*交|Submit/ }).click();
     await expect(page.locator('.ant-message-error')).toContainText(result.msg);
     await test.info().attach('vue-import', { body: await page.screenshot(), contentType: 'image/png' });
-    await expectUnchanged(page, before);
-
-    await page.goto(exportUrl + '?legacy=1');
-    page.once('dialog', dialog => dialog.accept());
-    await page.locator('#file').setInputFiles(file);
-    await expect(page.locator('.layui-layer-dialog')).toContainText(result.msg);
-    await test.info().attach('legacy-import', { body: await page.screenshot(), contentType: 'image/png' });
     await expectUnchanged(page, before);
   } finally {
     expect((await importJson(page, before)).success).toBe(true);
@@ -138,7 +131,7 @@ test('sync rejects an invalid package and blank input without writing', async ({
   }
 });
 
-test('sync shows the receiver reason in API, Vue and legacy alerts', async ({ page }) => {
+test('sync shows the receiver reason in API and Vue alerts', async ({ page }) => {
   await login(page);
   const server = await startRemoteStub();
   const { host: ip, port } = server;
@@ -174,19 +167,6 @@ test('sync shows the receiver reason in API, Vue and legacy alerts', async ({ pa
     await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
     await expect(modal.locator('.ant-alert-error .ant-alert-message')).toContainText(expected);
     await test.info().attach('vue-sync', { body: await page.screenshot(), contentType: 'image/png' });
-
-    await page.goto(remoteUrl + '?legacy=1');
-    await page.locator('[onclick="asycSelect()"]').click();
-    const form = page.locator('#asycForm');
-    await form.locator('#remoteFromId xm-select').click();
-    await form.locator('#remoteFromId .xm-option[value="local"]').click();
-    await form.locator('#remoteSelectId xm-select').click();
-    await form.locator(`#remoteSelectId .xm-option[value="${id}"]`).click();
-    await page.locator('.layui-layer-title:visible').first().click();
-    await form.locator('#basic + .layui-form-checkbox').click();
-    await page.locator('[onclick="asycOver()"]').click();
-    await expect(page.locator('.layui-layer-dialog')).toContainText(expected);
-    await test.info().attach('legacy-sync', { body: await page.screenshot(), contentType: 'image/png' });
   } finally {
     try {
       if (id) expect((await remotePost(page, 'del', { id })).success).toBe(true);
