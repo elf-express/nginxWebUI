@@ -1,5 +1,5 @@
 /**
- * E-379：後台 Vue 外框（header／左選單／右側 AI 預留區）在真實頁面上的接入、版面、權限與回退。
+ * E-379：後台 Vue 外框（header／左選單／右側 AI 預留區）在真實頁面上的接入、版面、權限，以及載入失敗時的訊息。
  * 遠端節點用本機 loopback stub，不連任何實際節點。
  */
 const { test, expect } = require('@playwright/test');
@@ -470,43 +470,77 @@ test.describe('Vue 後台外框', () => {
   });
 
   test('shell stylesheet failure shows the message', async ({ page }) => {
-    const dictionary = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.messages;
-    expect(dictionary['shellStr.shellLoadFailed']).toEqual(expect.stringMatching(/\S/));
-    const { reload } = await dictionaryText(page);
-    await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
-    const documents = [];
-    page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/server?e379=1');
-    const failure = page.locator('#adminShellApp [data-load-failed]');
-    await expect(failure).toBeVisible();
-    await expect(failure.locator('p')).toHaveText(dictionary['shellStr.shellLoadFailed']);
-    await expect(failure.locator('button')).toHaveText(reload);
-    await expect(page.locator('#app h1')).toBeVisible();
-    await page.waitForTimeout(500);
-    expect(documents.length).toBe(1);
-    await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
-    await expect(page).toHaveURL('/adminPage/server?e379=1');
+    // 英文句子最長：訊息與按鈕會跨到內容區（左緣 200px）上方，窄螢幕也最容易擠出去
+    await setLang(page, 'en_US');
+    try {
+      const dictionary = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.messages;
+      expect(dictionary['shellStr.shellLoadFailed']).toEqual(expect.stringMatching(/\S/));
+      const { reload } = await dictionaryText(page);
+      await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
+      const documents = [];
+      page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/adminPage/server?e379=1');
+      const failure = page.locator('#adminShellApp [data-load-failed]');
+      const button = failure.locator('button');
+      await expect(failure).toBeVisible();
+      await expect(failure.locator('p')).toHaveText(dictionary['shellStr.shellLoadFailed']);
+      await expect(button).toHaveText(reload);
+      await expect(page.locator('#app h1')).toBeVisible();
+      await page.waitForTimeout(500);
+      expect(documents.length).toBe(1);
+      await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
+      await expect(page).toHaveURL('/adminPage/server?e379=1');
 
-    await page.locator('#specsnap-fab').waitFor({ state: 'attached' });
-    for (const width of [1440, 360]) {
-      await page.setViewportSize({ width, height: 900 });
-      const [bar, message, body, fab] = await page.evaluate(() => (
-        ['#adminShellApp', '#adminShellApp [data-load-failed]', '.layui-body', '#specsnap-fab'].map((selector) => {
-          const { top, right, bottom, left } = document.querySelector(selector).getBoundingClientRect();
-          return { top, right, bottom, left };
-        })));
+      await page.keyboard.press('Tab');
+      await expect(button).toBeFocused();
+      expect(await button.evaluate((el) => getComputedStyle(el).outlineStyle), 'focus outline').not.toBe('none');
+
+      await page.locator('#specsnap-fab').waitFor({ state: 'attached' });
       const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-      for (const box of [bar, message, body, fab]) {
-        expect(box.right - box.left, `width at ${width}`).toBeGreaterThan(0);
-        expect(box.bottom - box.top, `height at ${width}`).toBeGreaterThan(0);
+      for (const width of [1440, 360]) {
+        await page.setViewportSize({ width, height: 900 });
+        const [bar, text, action, body, fab] = await page.evaluate(() => (
+          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.layui-body', '#specsnap-fab'].map((selector) => {
+            const { top, right, bottom, left } = document.querySelector(selector).getBoundingClientRect();
+            return { top, right, bottom, left };
+          })));
+        for (const box of [bar, text, action, body, fab]) {
+          expect(box.right - box.left, `width at ${width}`).toBeGreaterThan(0);
+          expect(box.bottom - box.top, `height at ${width}`).toBeGreaterThan(0);
+        }
+        expect(action.bottom - action.top, `button height at ${width}`).toBeGreaterThanOrEqual(24);
+        expect(overlaps(text, action), `button covers the message at ${width}`).toBe(false);
+        for (const box of [bar, text, action]) {
+          expect(box.top, `top at ${width}`).toBeGreaterThanOrEqual(Math.max(0, bar.top));
+          expect(box.bottom, `bottom at ${width}`).toBeLessThanOrEqual(Math.min(60, bar.bottom));
+          expect(box.left, `left at ${width}`).toBeGreaterThanOrEqual(Math.max(0, bar.left));
+          expect(box.right, `right at ${width}`).toBeLessThanOrEqual(Math.min(width, bar.right));
+          expect(overlaps(box, body), `message covers the content at ${width}`).toBe(false);
+          expect(overlaps(box, fab), `specsnap button covers the message at ${width}`).toBe(false);
+        }
+
+        // 內容往下捲之後，訊息與按鈕仍在內容上層；兩端也量，免得只有一部分被蓋住
+        const scrolled = await page.evaluate(() => {
+          document.querySelector('#app').style.minHeight = '2000px';
+          window.scrollTo(0, 800);
+          const root = document.querySelector('#adminShellApp');
+          const covered = ['p', 'button'].flatMap((tag) => {
+            const { left, right, top, bottom } = root.querySelector(tag).getBoundingClientRect();
+            return [['left', left + 1], ['center', (left + right) / 2], ['right', right - 1]]
+              .filter(([, x]) => !root.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+              .map(([at]) => `${tag} ${at}`);
+          });
+          const y = window.scrollY;
+          document.querySelector('#app').style.minHeight = '';
+          window.scrollTo(0, 0);
+          return { y, covered };
+        });
+        expect(scrolled.y, `scrolled at ${width}`).toBeGreaterThan(0);
+        expect(scrolled.covered, `covered after scrolling at ${width}`).toEqual([]);
       }
-      for (const box of [bar, message]) {
-        expect(box.top, `top at ${width}`).toBeGreaterThanOrEqual(0);
-        expect(box.bottom, `bottom at ${width}`).toBeLessThanOrEqual(60);
-        expect(overlaps(box, body), `message covers the content at ${width}`).toBe(false);
-        expect(overlaps(box, fab), `specsnap button covers the message at ${width}`).toBe(false);
-      }
+    } finally {
+      await setLang(page, 'zh');
     }
   });
 
