@@ -208,8 +208,12 @@ test('shows load failure on login and noServer', async ({ browser }) => {
     await test.step(pattern, async () => {
       const page = await make(browser);
       const i18n = recordRequests(page, '/adminPage/i18n');
+      const failed = recordRequests(page, pattern.replaceAll('*', ''));
       await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
       await expectStaysOnLoadFailure(page, path, text, old);
+      await expect(page.locator('#windowDiv')).toHaveCount(0);
+      // 上面已等過 1000ms：失敗的資源沒有重試或重新載入
+      expect(failed.length, `${pattern} requests`).toBe(1);
       // 兩個 Vue 入口的字典都隨 pageData 取得，不該請求 i18n
       expect(i18n, pattern).toHaveLength(0);
     });
@@ -237,7 +241,7 @@ test('noServer load failure offers reload and logout', async ({ browser }) => {
     await expectStaysOnLoadFailure(page, NO_SERVER,
       { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] }, oldPage);
     await expect(logoutForm(page)).toBeVisible();
-    expect(i18n).toHaveLength(0);
+    expect(i18n.length, '/adminPage/i18n requests').toBe(0);
 
     await page.unroute(entry);
     await page.locator('#app [data-load-failed] button').click();
@@ -278,7 +282,7 @@ test('noServer load failure offers reload and logout', async ({ browser }) => {
     await page.route('**/adminPage/login/pageData*', (route) => route.fulfill({ status: 500, body: '' }));
     // 內含：開頁前就記錄主框架導覽，等 1000ms 後只有開頁那一次，所以沒有轉去 legacy=1
     await expectStaysOnLoadFailure(page, NO_SERVER, BUILT_IN, oldPage);
-    expect(reads).toHaveLength(1);
+    expect(reads.length, '/adminPage/login/pageData requests').toBe(1);
     await expect(logoutForm(page)).toBeVisible();
 
     // token 可能在頁面開啟後換過，要到送出當下才讀 cookie：按下前欄位是空的
