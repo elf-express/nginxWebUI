@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import ConnectivityModal from './ConnectivityModal.vue'
 enableAutoUnmount(afterEach)
@@ -53,7 +53,29 @@ it('connectivity modal is 1040 wide with fixed columns', () => {
   expect(style).toContain('.conn-server { font-weight: 500; }')
   expect(style).toMatch(/\.conn-location, \.conn-destination \{ font: 12px\/[\d.]+ [^;]*monospace; \}/)
 })
-it('truncated cell shows full text on focus', async () => {
+// jsdom 沒有版面：尺寸自己指定，ResizeObserver 換成可以手動通知的替身
+const observers: Observer[] = []
+class Observer {
+  targets = new Set<Element>()
+  observe = (el: Element) => { this.targets.add(el) }
+  unobserve = (el: Element) => { this.targets.delete(el) }
+  disconnect = () => this.targets.clear()
+  constructor(readonly callback: ResizeObserverCallback) {
+    observers.push(this)
+  }
+}
+function truncate(el: Element) {
+  Object.defineProperty(el, 'scrollWidth', { configurable: true, value: 300 })
+  Object.defineProperty(el, 'clientWidth', { configurable: true, value: 200 })
+  observers.filter(o => o.targets.has(el)).forEach(o => o.callback([], o as unknown as ResizeObserver))
+}
+
+// 全套平行跑時提示最慢約 0.9 秒才出現，vi.waitFor 預設的 1 秒不夠
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5000 })
+
+it('only truncated cells are focusable and show the full text', async () => {
+  observers.length = 0
+  vi.stubGlobal('ResizeObserver', Observer)
   const modal = open()
   const [okRow, failRow] = bodyRows(modal)
   const cells = [...failRow.querySelectorAll<HTMLElement>('.conn-text')]
@@ -61,24 +83,26 @@ it('truncated cell shows full text on focus', async () => {
   const shown = () => [...document.querySelectorAll<HTMLElement>('.ant-tooltip')]
     .filter(el => el.style.display !== 'none').map(el => el.textContent)
 
-  // 沒被截斷的列也一樣；狀態欄不用
-  expect(okRow.querySelectorAll('.conn-text[tabindex="0"]')).toHaveLength(3)
+  cells.forEach(truncate)
+  await flushPromises()
+  // 只有被截斷的格子可 focus；狀態欄不用
+  expect(okRow.querySelectorAll('.conn-text[tabindex]')).toHaveLength(0)
   expect(cells.map(cell => [cell.textContent, cell.getAttribute('tabindex')])).toEqual(texts.map(text => [text, '0']))
   expect(failRow.lastElementChild!.querySelector('[tabindex]')).toBeNull()
 
   // 像按 Tab 一樣逐格移動焦點，最後移到關閉鈕
   for (const [i, cell] of cells.entries()) {
     cell.focus()
-    await vi.waitFor(() => expect(shown()).toEqual([texts[i]]))
+    await until(() => expect(shown()).toEqual([texts[i]]))
   }
   modal.querySelector<HTMLElement>('.ant-modal-footer button')!.focus()
-  await vi.waitFor(() => expect(shown()).toEqual([]))
+  await until(() => expect(shown()).toEqual([]))
 
   for (const [i, cell] of cells.entries()) {
     cell.dispatchEvent(new MouseEvent('mouseenter'))
-    await vi.waitFor(() => expect(shown()).toEqual([texts[i]]))
+    await until(() => expect(shown()).toEqual([texts[i]]))
     cell.dispatchEvent(new MouseEvent('mouseleave'))
-    await vi.waitFor(() => expect(shown()).toEqual([]))
+    await until(() => expect(shown()).toEqual([]))
   }
   // 原文當純文字顯示，不解析成 HTML
   expect(document.querySelector('.ant-tooltip b')).toBeNull()

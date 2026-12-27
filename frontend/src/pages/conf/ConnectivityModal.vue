@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Button, Modal, Table, Tooltip } from 'ant-design-vue'
+import { Button, Modal, Table } from 'ant-design-vue'
+import TruncatedTip from '../../shared/components/TruncatedTip.vue'
 import { t } from '../../shared/i18n'
 import type { ConnResult } from './types'
 const props = defineProps<{ open: boolean; results: ConnResult[] }>()
@@ -20,9 +21,9 @@ const rows = computed(() => props.results.map((row, key) => ({ ...row, key })))
       :row-class-name="(row: ConnResult) => row.status === 'OK' ? '' : 'conn-fail'">
       <template #bodyCell="{ column, text }">
         <span v-if="column.dataIndex === 'status'" :class="text === 'OK' ? 'ok' : 'fail'">{{ text === 'OK' ? '✔ OK' : '✘ FAIL' }}</span>
-        <Tooltip v-else :title="text" :trigger="['hover', 'focus']">
-          <div class="conn-text" :class="`conn-${column.dataIndex}`" tabindex="0">{{ text }}</div>
-        </Tooltip>
+        <TruncatedTip v-else :text="text" v-slot="{ setEl, tabindex }">
+          <div :ref="setEl" class="conn-text" :class="`conn-${column.dataIndex}`" :tabindex="tabindex">{{ text }}</div>
+        </TruncatedTip>
       </template>
     </Table>
     <p>{{ t('confStr.testConnSummary') }}: {{ ok }} OK / {{ results.length - ok }} FAIL</p>
