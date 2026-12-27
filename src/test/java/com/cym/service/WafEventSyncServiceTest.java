@@ -188,9 +188,9 @@ class WafEventSyncServiceTest {
 		lapi.alertsStatus = 500;
 		WafEventSyncService.SyncResult failed = s.sync(now);
 		assertEquals(WafEventSyncService.FAILED, failed.outcome());
-		assertEquals("crowdsec_error", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
 		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
-		assertEquals("crowdsec_error", s.status(now).lastError());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
 		assertEquals(now, s.status(now).lastErrorAt());
 
 		now += 20 * MIN;
@@ -242,6 +242,54 @@ class WafEventSyncServiceTest {
 		assertEquals(CrowdSecClient.MachineAuthException.CODE, sync().sync(now).error());
 		env.put("CROWDSEC_LAPI_URL", "http://127.0.0.1:9");
 		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, sync().sync(now).error());
+	}
+
+	/** 拉 alert 回 5xx 與登入回 5xx 同一個錯誤碼，成功水位不變 */
+	@Test
+	void alerts5xxIsLapiUnavailable() {
+		WafEventSyncService s = sync();
+		s.sync(now);
+		long t0 = now;
+		now += MIN;
+		lapi.alertsStatus = 503;
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertEquals(t0, setting(WafEventSyncService.KEY_LAST_SYNC));
+	}
+
+	@Test
+	void alerts4xxIsCrowdsecError() {
+		WafEventSyncService s = sync();
+		lapi.alertsStatus = 400;
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_error", failed.error());
+		assertEquals("crowdsec_error", s.status(now).lastError());
+	}
+
+	/** 拉取成功、缺口探測那次回 503：整輪失敗，不推進水位也不記缺口 */
+	@Test
+	void gapProbe5xxIsLapiUnavailable() {
+		long t0 = now - 120 * MIN;
+		settings.set(WafEventSyncService.KEY_SYNCED_UNTIL, String.valueOf(t0));
+		settings.set(WafEventSyncService.KEY_LAST_ALERT_AT, String.valueOf(t0 - MIN));
+		String body = array(vpatch(1, "198.51.100.9", ago(30 * MIN), SHOP));
+		lapi.alertsResponder = q -> {
+			lapi.alertsStatus = 503; // 下一個請求（缺口探測）失敗
+			return body;
+		};
+		WafEventSyncService s = sync();
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(2, lapi.alertQueries.size());
+		assertTrue(lapi.alertQueries.get(1).endsWith("limit=1"), lapi.alertQueries.toString());
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertNull(s.status(now).gapFrom());
 	}
 
 	@Test
