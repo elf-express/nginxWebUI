@@ -1255,3 +1255,42 @@ test('invalid type must be chosen before save', async ({ page }) => {
   expect(saves).toBe(1);
   expect(proxyTypeOf(id)).toBe('0');
 });
+
+/** 列表的類型欄（第一欄是勾選框） */
+const typeCell = (page, name) => rowOf(page, name).locator('td').nth(1);
+
+// E-615：舊資料的 proxy_type 可能是 NULL，啟動不回填，頁面照舊當成 http
+test('null type row saves as http', async ({ page }) => {
+  const name = PREFIX + 'null-type';
+  const id = seedUpstream({ name, proxyType: null, servers: [{ server: '10.8.13.2', port: 8080 }] });
+  await open(page);
+  await expect(typeCell(page, name)).toHaveText('http/https');
+
+  await openEdit(page, name);
+  const form = dialog(page, 'commonStr.edit');
+  await expect(form.locator('#name')).toHaveValue(name);
+  await expect(selectOf(form, 'upstream-proxy-type').locator('.ant-select-selection-item')).toHaveText('http/https');
+  await expect(form.locator('#upstream-tactics')).toBeVisible();
+  // 存檔前資料庫仍是 NULL，下面的 '0' 才是這次提交寫的
+  expect(proxyTypeOf(id)).toBeNull();
+
+  const reload = listed(page);
+  await button(footer(form), 'commonStr.submit').click();
+  await reload;
+  await expect(form).toBeHidden();
+  expect(proxyTypeOf(id)).toBe('0');
+  await expect(typeCell(page, name)).toHaveText('http/https');
+});
+
+test('null type block row opens in http context', async ({ page }) => {
+  const name = PREFIX + 'null-block';
+  const id = seedUpstream({ name, proxyType: null, configMode: 'block', rawContent: 'server 10.8.13.3:80;' });
+  await open(page);
+  await expect(typeCell(page, name)).toHaveText('http/https');
+
+  await openEdit(page, name);
+  await expect(page.locator('#blockHeader')).toHaveValue(name);
+  await expect(page.locator('#blockBody')).toHaveValue('server 10.8.13.3:80;');
+  await expect(selectOf(page, 'blockContext').locator('.ant-select-selection-item')).toHaveText('HTTP');
+  expect(proxyTypeOf(id)).toBeNull();
+});
