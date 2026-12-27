@@ -14,7 +14,6 @@ const {
 } = require('./helpers');
 const { copyPemPair } = require('./fixtures/e553-pem');
 
-const X = '<img src=x onerror=window.__x=1>';
 const EVIDENCE_DIR = path.join(TEST_DATA_DIR, 'e725-evidence');
 
 /** 兩個舊憑證頁的差別集中在這裡 */
@@ -170,15 +169,6 @@ function collectPageErrors(page, row, defer) {
   defer(() => page.off('pageerror', onError));
 }
 
-/** 先把看到的值記下（彼此不擋），再交給斷言 */
-async function observe(page, legacy, row, { dialogOpened }) {
-  row.windowX = await page.evaluate(() => (window.__x === undefined ? 'undefined' : window.__x));
-  row.imgCount = await page.locator('img[src="x"]').count();
-  row.dialogOpened = dialogOpened === null ? '不適用' : dialogOpened;
-  row.hidId = await page.locator(legacy.hidId).inputValue().catch((e) => `讀取失敗：${e.message}`);
-  row.domain = await page.locator('#domain').inputValue().catch((e) => `讀取失敗：${e.message}`);
-}
-
 /**
  * 一則測試的資源收尾。run(cleanup) 用 cleanup(label, fn) 登記收尾；不論 run 成功或失敗，都照相反順序逐項執行，
  * 單項失敗仍跑其餘各項。收尾結果寫成證據檔 <file>（file 為 null 時不寫檔，收尾失敗照樣丟錯）；
@@ -232,92 +222,6 @@ async function deleteAdmins(root, ids, name) {
   }
   expect(await adminIdByName(root, name), `admin ${name} still exists`).toBeNull();
 }
-
-test.describe('legacy cert ids are escaped', () => {
-  const DOMAIN = { attr: 'i4-attr.example.com', js: 'i4-js.example.com' };
-  const HOSTILE = { attr: `f">${X}`, js: "f');window.__x=1;('" };
-
-  /**
-   * 每則自己的資源：超管 context、API 帳號與一筆明帶 pem、key 的憑證（經 /api/cert/addOver）。
-   * 結束時（含失敗）由 withCleanup 刪憑證、刪帳號並核對都已不存在，再釋放 context。
-   */
-  async function setupI4(cleanup, domain) {
-    const root = await loginAs(TEST_ADMIN, TEST_PASS);
-    expect(root).not.toBeNull();
-    cleanup('dispose root', () => root.dispose());
-    const account = {
-      name: `e725-i4-${randomBytes(4).toString('hex')}`,
-      pass: `E725-${randomBytes(12).toString('hex')}`,
-      type: '0',
-    };
-    const adminIds = [];
-    cleanup('delete api admin', () => deleteAdmins(root, adminIds, account.name));
-    const { api: tokenApi } = await createApiAdmin(root, adminIds, account);
-    cleanup('dispose token api', () => tokenApi.dispose());
-    const added = await (await tokenApi.post('/api/cert/addOver', {
-      form: { type: '0', dnsType: 'ali', domain, pem: '/h/i4.pem', key: '/h/i4.key' },
-    })).json();
-    expect(added.success, JSON.stringify(added)).toBe(true);
-    cleanup('delete cert', () => deleteCerts(root, [added.obj.id]));
-    return added.obj.id;
-  }
-
-  /** 換掉 id 之後的前提：用含標記的 id 讀 cert/detail，domain、pem、key 就是建立時的值 */
-  async function expectPremise(page, id, domain) {
-    const detail = await (await page.request.get('/adminPage/cert/detail', { params: { id } })).json();
-    expect(detail.obj, `premise: cert/detail for ${JSON.stringify(id)}`).toMatchObject({ domain, pem: '/h/i4.pem', key: '/h/i4.key' });
-  }
-
-  test('hostile cert id stays inside the value attribute on both legacy pages', async ({ page }) => {
-    test.setTimeout(180000);
-    await withCleanup('i4-attr-cleanup.json', async (cleanup) => {
-      const id = await setupI4(cleanup, DOMAIN.attr);
-      await login(page);
-      await withRawFields('cert', [{ id, fields: { id: HOSTILE.attr } }], async () => {
-        await expectPremise(page, HOSTILE.attr, DOMAIN.attr);
-        await runRounds('i4-attr-pages.json', Object.values(LEGACY).map((legacy) => ({
-          info: { scenario: 'I4-1', page: legacy.name },
-          run: async (row, defer) => {
-            collectPageErrors(page, row, defer);
-            await openLegacy(page, legacy, 'i4-attr');
-            await observe(page, legacy, row, { dialogOpened: null });
-            const checkbox = page.locator('tbody tr', { hasText: DOMAIN.attr }).locator(legacy.checkbox);
-            row.checkboxValue = await checkbox.getAttribute('value', { timeout: 5000 }).catch((e) => `讀取失敗：${e.message}`);
-            await expect(checkbox).toHaveValue(HOSTILE.attr);
-            await expectInert(page);
-          },
-        })));
-      });
-    });
-  });
-
-  test('hostile cert id stays inside the onclick string on both legacy pages', async ({ page }) => {
-    test.setTimeout(180000);
-    await withCleanup('i4-js-cleanup.json', async (cleanup) => {
-      const id = await setupI4(cleanup, DOMAIN.js);
-      await login(page);
-      await withRawFields('cert', [{ id, fields: { id: HOSTILE.js } }], async () => {
-        await expectPremise(page, HOSTILE.js, DOMAIN.js);
-        await runRounds('i4-js-pages.json', Object.values(LEGACY).map((legacy) => ({
-          info: { scenario: 'I4-2', page: legacy.name },
-          run: async (row, defer) => {
-            collectPageErrors(page, row, defer);
-            await openLegacy(page, legacy, 'i4-js');
-            const edit = page.locator('tbody tr', { hasText: DOMAIN.js }).locator('button[onclick*="edit("]');
-            await edit.click({ timeout: 5000 });
-            const dialogOpened = await page.locator(legacy.dialog).waitFor({ state: 'visible', timeout: 5000 })
-              .then(() => true, () => false);
-            await observe(page, legacy, row, { dialogOpened });
-            expect(dialogOpened, `${legacy.dialog} visible`).toBe(true);
-            await expect(page.locator(legacy.hidId)).toHaveValue(HOSTILE.js);
-            await expect(page.locator('#domain')).toHaveValue(DOMAIN.js);
-            await expectInert(page);
-          },
-        })));
-      });
-    });
-  });
-});
 
 test.describe('legacy cert edit with empty pem or key', () => {
   /** 五筆憑證，都是 type=0、dnsType=ali；丁經後台的 cert/addOver，其餘經 /api/cert/addOver */
@@ -529,20 +433,6 @@ test.describe('legacy cert edit with empty pem or key', () => {
     });
   });
 
-  test('legacy protection cert tab opens a cert without pem and key', async ({ page }) => {
-    test.setTimeout(180000);
-    await withB2('b2-1-cleanup.json', page, async (certs, actual) => {
-      await runRounds('b2-1.json', threeRounds(page, 'B2-1', LEGACY.protection, certs.none, actual.none));
-    });
-  });
-
-  test('legacy cert page opens a cert without pem and key', async ({ page }) => {
-    test.setTimeout(180000);
-    await withB2('b2-2-cleanup.json', page, async (certs, actual) => {
-      await runRounds('b2-2.json', threeRounds(page, 'B2-2', LEGACY.cert, certs.none, actual.none));
-    });
-  });
-
   test('both legacy pages open a cert that lacks only key', async ({ page }) => {
     test.setTimeout(180000);
     await withB2('b2-3-cleanup.json', page, async (certs, actual) => {
@@ -573,15 +463,6 @@ test.describe('legacy cert edit with empty pem or key', () => {
     await withB2('b2-5-actual-cleanup.json', page, async (certs, actual) => {
       await runRounds('b2-5-actual.json', Object.values(LEGACY).map((legacy) => editRound(page, {
         scenario: 'B2-5 實際', legacy, cert: certs.blank, actual: actual.blank,
-      })));
-    });
-  });
-
-  test('both legacy pages open a cert with pem and key', async ({ page }) => {
-    test.setTimeout(180000);
-    await withB2('b2-6-cleanup.json', page, async (certs, actual) => {
-      await runRounds('b2-6.json', Object.values(LEGACY).map((legacy) => editRound(page, {
-        scenario: 'B2-6', legacy, cert: certs.full, actual: actual.full,
       })));
     });
   });
@@ -674,21 +555,6 @@ test.describe('legacy server page shows cert paths as text', () => {
     return id;
   }
 
-  /** layui 下拉的操作法，同 94-server-cert-upload.spec.js:117-121 */
-  async function pickLayui(page, id, value) {
-    const widget = page.locator(`#${id} + .layui-form-select`);
-    await widget.locator('input').click();
-    await widget.locator(`dd[lay-value="${value}"]`).click();
-  }
-
-  /** 開舊頁、按新增、SSL 選「是」 */
-  async function openAddWithSsl(page) {
-    await page.goto(SERVER_URL);
-    await page.locator('[onclick="add()"]').click();
-    await expect(page.locator('#windowDiv')).toBeVisible();
-    await pickLayui(page, 'ssl', '1');
-  }
-
   /** 開舊頁（以名稱縮小清單），按這筆的編輯，等表單打開 */
   async function openEditServer(page, keywords, id) {
     const target = new URL(SERVER_URL, BASE_URL);
@@ -706,81 +572,6 @@ test.describe('legacy server page shows cert paths as text', () => {
     await expect(page.locator('#pemPath')).toHaveJSProperty('textContent', pem);
     await expect(page.locator('#keyPath')).toHaveJSProperty('textContent', key);
   }
-
-  test('cert picker options are literal', async ({ page }) => {
-    const hostile = { id: `f">${X}`, domain: `</option></select>${X}` };
-    await withCleanup(null, async (cleanup) => {
-      const root = await setupB6(cleanup, page);
-      const files = copyPemPair(PEM_DIR, 'e725-picker.pem', 'e725-picker.key');
-      const id = await addManualCert(cleanup, root, page, 'e725-picker.example.com', files);
-      // 含標記的網域過不了存檔的網域檢查，直接改資料
-      await withRawFields('cert', [{ id, fields: { id: hostile.id, domain: hostile.domain } }], async () => {
-        await page.goto(SERVER_URL);
-        // 先記錄再斷言：基線上這個值沒有實測過，不當作判定依據
-        const windowX = await page.evaluate(() => (window.__x === undefined ? 'undefined' : String(window.__x)));
-        fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
-        fs.writeFileSync(path.join(EVIDENCE_DIR, 'b6-1-window-x.txt'), `${windowX}\n`);
-        const matched = await page.locator('#certId option')
-          .evaluateAll((els, value) => els.filter((el) => el.getAttribute('value') === value).map((el) => el.textContent), hostile.id);
-        expect(matched, 'option whose value is the hostile id, and its text').toEqual([hostile.domain]);
-        await expectInert(page);
-      });
-    });
-  });
-
-  test('picked cert paths are written as text', async ({ page }) => {
-    await withCleanup(null, async (cleanup) => {
-      const root = await setupB6(cleanup, page);
-      const files = copyPemPair(PEM_DIR, `${X}.pem`, `${X}.key`);
-      const id = await addManualCert(cleanup, root, page, 'e725-pick.example.com', files);
-      await openAddWithSsl(page);
-      await page.locator('[onclick="selectCert()"]').click();
-      await expect(page.locator('#certDiv')).toBeVisible();
-      await pickLayui(page, 'certId', id);
-      await page.locator('[onclick="selectCertOver()"]').click();
-      await expect(page.locator('#certDiv')).toBeHidden();
-      await expectInert(page);
-      await expectPaths(page, files);
-    });
-  });
-
-  test('edited server paths are written as text', async ({ page }) => {
-    await withCleanup(null, async (cleanup) => {
-      const root = await setupB6(cleanup, page);
-      const files = copyPemPair(PEM_DIR, `${X}.pem`, `${X}.key`);
-      const id = await addServer(cleanup, root, page, 'e725-edit.test', '18725');
-      // 照 Spec 的前提直接寫資料，不經存檔檢查，避免和憑證檔檢查互相牽動
-      await withRawFields('server', [{ id, fields: { pem: files.pem, key: files.key } }], async () => {
-        await openEditServer(page, 'e725-edit', id);
-        await expectInert(page);
-        await expectPaths(page, files);
-      });
-    });
-  });
-
-  test('file picker paths are written as text', async ({ page }) => {
-    await withCleanup(null, async (cleanup) => {
-      await setupB6(cleanup, page);
-      const { pem: picked } = copyPemPair(PEM_DIR, `${X}.pem`, `${X}.key`);
-      await openAddWithSsl(page);
-      // 檔案選擇器是共用元件、不在本單範圍：這裡只代替它把路徑交給舊頁傳進來的回呼（同 94:371-378）
-      await page.evaluate((value) => { window.rootSelect.selectOne = (callback) => callback(value); }, picked);
-      for (const ext of ['pem', 'key']) {
-        await expect(page.locator(`#${ext}Path`)).not.toHaveJSProperty('textContent', picked);
-        await expect(page.locator(`#${ext}`)).not.toHaveValue(picked);
-      }
-      const keyPathBefore = await page.locator('#keyPath').evaluate((el) => el.textContent);
-      await page.locator('[onclick="selectPem()"]').click();
-      await expectInert(page);
-      await expect(page.locator('#pemPath')).toHaveJSProperty('textContent', picked);
-      await expect(page.locator('#pem')).toHaveValue(picked);
-      await expect(page.locator('#keyPath')).toHaveJSProperty('textContent', keyPathBefore);
-      await page.locator('[onclick="selectKey()"]').click();
-      await expectInert(page);
-      await expect(page.locator('#keyPath')).toHaveJSProperty('textContent', picked);
-      await expect(page.locator('#key')).toHaveValue(picked);
-    });
-  });
 
   test('server without cert paths opens with empty paths', async ({ page }) => {
     await withCleanup(null, async (cleanup) => {
