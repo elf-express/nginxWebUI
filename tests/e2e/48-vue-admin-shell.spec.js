@@ -3,40 +3,21 @@
  * 遠端節點用本機 loopback stub，不連任何實際節點。
  */
 const { test, expect } = require('@playwright/test');
-const fs = require('fs');
-const path = require('path');
 const http = require('http');
-const { PROJECT_ROOT, TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
+const { TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
-const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
-const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
+const SHELL_PAGES = [
+  'admin', 'basic', 'conf', 'crowdsecGuard', 'export', 'http', 'log', 'monitor', 'operateLog',
+  'protectionCert', 'remote', 'server', 'siteResource', 'sso', 'stream', 'template', 'upstream',
+].map((name) => `/adminPage/${name}`);
+/** 舊頁首、舊選單、base.js 與頁面種子在 HTML 裡的字樣 */
+const LEGACY_MARKS = ['layui-header', 'layui-side', '/js/adminPage/', 'adminShellSeed'];
 const AI_REQUEST = /\/(ai|chat|llm|openai|anthropic|completions?)(\/|\?|$)/i;
 const WIDTHS = [1440, 1280, 900, 360];
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const startsWith = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
-
-/** include header.html 的頁面模板（排除登入家族），以 controller 的 @Mapping 對應到實際網址 */
-function shellPages() {
-  const routes = [];
-  for (const file of fs.readdirSync(CONTROLLER_DIR)) {
-    const source = fs.readFileSync(path.join(CONTROLLER_DIR, file), 'utf8');
-    for (const match of source.matchAll(/@Mapping\("(\/adminPage\/[A-Za-z]+)"\)/g)) routes.push(match[1]);
-  }
-  const pages = new Set();
-  for (const dir of fs.readdirSync(VIEW_DIR, { withFileTypes: true })) {
-    if (!dir.isDirectory() || dir.name === 'login') continue;
-    const includesHeader = fs.readdirSync(path.join(VIEW_DIR, dir.name))
-      .filter((name) => name.endsWith('.html'))
-      .some((name) => fs.readFileSync(path.join(VIEW_DIR, dir.name, name), 'utf8').includes("/adminPage/header.html"));
-    if (!includesHeader) continue;
-    const route = routes.find((r) => r.toLowerCase() === `/adminpage/${dir.name.toLowerCase()}`);
-    if (!route) throw new Error(`No controller route for view directory ${dir.name}`);
-    pages.add(route);
-  }
-  return [...pages].sort();
-}
 
 async function closeLayers(page) {
   await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });
@@ -139,18 +120,21 @@ test.describe('Vue 後台外框', () => {
     await closeNginxGuide(page);
   });
 
-  for (const route of shellPages()) {
+  for (const route of SHELL_PAGES) {
     test(`${route}: 外框接管可見導覽，只呈現伺服器允許的連結`, async ({ page }) => {
       const shellErrors = [];
       page.on('pageerror', (error) => { if (/\/js\/spa\//.test(error.stack || '')) shellErrors.push(error.message); });
       await page.setViewportSize({ width: 1440, height: 900 });
       const response = await page.goto(route);
       expect(response.status()).toBe(200);
+      const html = await response.text();
+      // 只列出找到的字樣，失敗時不把整頁 HTML 印進輸出
+      expect(LEGACY_MARKS.filter((mark) => html.includes(mark))).toEqual([]);
+      if (route === '/adminPage/crowdsecGuard') await expect(page.locator('#crowdsecGuardApp')).toHaveCount(1);
       await shellReady(page);
-      await expect(page.locator('.layui-header')).toBeHidden();
-      await expect(page.locator('.layui-side')).toBeHidden();
-      await expect(page.locator('.layui-header')).toHaveAttribute('inert', '');
-      expect(await vueHrefs(page)).toEqual(await serverRenderedHrefs(page));
+      const { menu } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
+      const allowed = [menu.home, ...menu.groups.flatMap((group) => group.items)].map((item) => item.path).sort();
+      expect(await vueHrefs(page)).toEqual(allowed);
       const box = await bodyBox(page);
       expect(box).toMatchObject({ top: 60, left: 200, right: 1440 - 300 });
       expect(box.pageWidth).toBeLessThanOrEqual(1440);
@@ -426,7 +410,6 @@ test.describe('Vue 後台外框', () => {
       if (url.pathname.endsWith('/getCredit')) res.end(JSON.stringify({ success: true, obj: { creditKey: 'e379-loopback-only', system: 'Linux' } }));
       else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
       else if (url.pathname.endsWith('/i18n')) res.end(dictionary);
-      else if (url.pathname.endsWith('/getLocalType')) res.end(JSON.stringify({ success: true, obj: descr }));
       else if (url.pathname.endsWith('/nginxInfo')) res.end(JSON.stringify({ success: false }));
       else res.end(JSON.stringify({ success: true, obj: null }));
     });
@@ -444,8 +427,6 @@ test.describe('Vue 後台外框', () => {
       const title = page.locator('#adminShellApp header .shell-node-name');
       await expect(title).toHaveText(descr);
       await expect(page.locator('#adminShellApp b')).toHaveCount(0);
-      await expect(page.locator('#localType')).toHaveText(descr);
-      await expect(page.locator('#localType b')).toHaveCount(0);
     } finally {
       await csrfPost(page, '/adminPage/remote/change', { form: { id: 'local' } });
       if (remoteId) await csrfPost(page, '/adminPage/remote/del', { form: { id: remoteId } });
