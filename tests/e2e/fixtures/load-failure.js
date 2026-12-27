@@ -1,10 +1,11 @@
 const { expect } = require('@playwright/test');
 
-/** 掛在 spa_mount.html／basic/spa.html 的 16 個後台頁：[網址, 入口檔名（/js/spa/<入口>.js）] */
+/** 掛在 spa_mount.html／basic/spa.html 的 16 個後台頁與 log/tailSpa.html 的即時日誌頁：[網址, 入口檔名（/js/spa/<入口>.js）, 掛載點] */
 const PAGES = [
   'admin', 'basic', 'conf', 'export', 'http', 'log', 'monitor', 'operateLog',
   'protectionCert', 'remote', 'server', 'siteResource', 'sso', 'stream', 'template', 'upstream',
-].map(entry => [`/adminPage/${entry}`, entry]);
+].map(entry => [`/adminPage/${entry}`, entry, '#app']);
+PAGES.push(['/adminPage/log/tail', 'logTail', '#logTailApp']);
 
 /** 字典也沒載到時的內建英文 */
 const BUILT_IN = { message: 'Failed to load the page.', reload: 'Reload' };
@@ -20,10 +21,10 @@ async function dictionaryText(page) {
 
 /**
  * 頁面停在載入失敗畫面：訊息與唯一一顆重新載入鈕。
- * 選擇器限定 #app：crowdsecGuardApp、dashboardApp 的掛載點平常就帶 data-load-failed。
+ * 選擇器限定頁面自己的掛載點：crowdsecGuardApp、dashboardApp 的掛載點平常就帶 data-load-failed。
  */
-async function expectLoadFailed(page, { message, reload }) {
-  const block = page.locator('#app [data-load-failed]');
+async function expectLoadFailed(page, { message, reload }, mount = '#app') {
+  const block = page.locator(`${mount} [data-load-failed]`);
   await expect(block).toBeVisible();
   await expect(block).toContainText(message);
   await expect(block.locator('button')).toHaveCount(1);

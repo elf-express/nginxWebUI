@@ -1,10 +1,10 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { setMessages } from '../../shared/i18n'
 import LogTailPage from './LogTailPage.vue'
 import { mountLogTail } from './main'
-import { SessionExpiredError } from '../../shared/http'
+import { ApiError, SessionExpiredError, setRedirect } from '../../shared/http'
 
 const { loadTail } = vi.hoisted(() => ({ loadTail: vi.fn() }))
 vi.mock('./api', () => ({ loadTail }))
@@ -23,6 +23,7 @@ const labels = {
   'logStr.ready': 'Reading log', 'logStr.missing': 'Log file does not exist',
   'logStr.unreadable': 'Unable to read log file', 'logStr.retry': 'Retry',
   'logStr.loading': 'Loading log', 'logStr.toolbar': 'Log controls',
+  'spaStr.reload': 'Reload',
   'logStr.visibleRange': 'Showing {0} lines (up to {1}); log excerpt only.',
 }
 const button = (name: string) => wrapper.get(`button[aria-label="${name}"]`)
@@ -228,6 +229,26 @@ describe('LogTailPage', () => {
     expect(wrapper.get('pre').element.textContent).toBe('recovered')
   })
 
+  it('node outdated shows reload instead of retry', async () => {
+    // Arrange
+    loadTail.mockRejectedValue(new ApiError('', 404))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, redirected: false, json: async () => ({
+      success: true, obj: { brand: {}, node: { kind: 'remote' }, messages: { 'shellStr.nodeOutdated': 'Upgrade the node' } },
+    }) }))
+    await render()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Upgrade the node')
+    expect(wrapper.findAll('button[aria-label="Retry"]')).toHaveLength(0)
+    const reloadButtons = wrapper.findAll('button').filter((item) => item.text() === 'Reload')
+    expect(reloadButtons).toHaveLength(1)
+    // jsdom's location.reload cannot be spied on, so replace the whole window
+    const reload = vi.fn()
+    vi.stubGlobal('window', Object.create(window, { location: { value: { reload } } }))
+    // Act
+    await reloadButtons[0].trigger('click')
+    // Assert
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores collapsed selections and selections outside the log region', async () => {
     // Arrange
     await render()
@@ -271,6 +292,21 @@ describe('LogTailPage', () => {
 })
 
 describe('log tail bootstrap', () => {
+  const dictionary = { ok: true, status: 200, redirected: false, json: async () => ({
+    success: true, obj: { lang: 'zh_TW', messages: { 'spaStr.loadFailed': '頁面資料載入失敗', 'spaStr.reload': '重新載入' } },
+  }) }
+  const failureText = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('[data-load-failed] > *'), (item) => item.textContent)
+  function addHost(): HTMLElement {
+    const host = document.createElement('div')
+    host.id = 'logTailApp'
+    document.body.append(host)
+    return host
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
   afterEach(() => {
     document.getElementById('logTailApp')?.remove()
     window.history.replaceState(null, '', '/')
@@ -285,36 +321,76 @@ describe('log tail bootstrap', () => {
     expect(loadPage).not.toHaveBeenCalled()
   })
 
-  it('preserves the complete query when the page import fails, independently of other SPA flags', async () => {
+  it('shows the load failure block when the page import fails, independently of other SPA flags', async () => {
     // Arrange
-    const host = document.createElement('div')
-    host.id = 'logTailApp'
-    document.body.append(host)
+    const host = addHost()
     window.history.replaceState(null, '', '/adminPage/log/tail?id=a%26b&protocol=http&remote=7&extra=x%3Dy')
+    const url = window.location.href
     ;(window as Window & { __spaBooted?: boolean }).__spaBooted = true
-    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const replace = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(dictionary))
     // Act
-    await mountLogTail(() => Promise.reject(new Error('chunk failed')), replace)
+    await mountLogTail(() => Promise.reject(new Error('chunk failed')))
     // Assert
-    const url = new URL(replace.mock.calls[0][0], window.location.origin)
-    expect(Object.fromEntries(url.searchParams)).toEqual({ id: 'a&b', protocol: 'http', remote: '7', extra: 'x=y', legacy: '1' })
-    vi.unstubAllGlobals()
-    window.history.replaceState(null, '', '/')
+    expect(document.querySelectorAll('#logTailApp [data-load-failed]')).toHaveLength(1)
+    expect(failureText(host)).toEqual(['頁面資料載入失敗', '重新載入'])
+    expect(window.location.href).toBe(url)
+  })
+
+  it('dictionary failure shows the built-in English text', async () => {
+    const host = addHost()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }))
+
+    await mountLogTail(async () => ({ default: defineComponent(() => () => h('main')) }))
+
+    expect(failureText(host)).toEqual(['Failed to load the page.', 'Reload'])
+    expect(host.children).toHaveLength(1)
+  })
+
+  it('leaves only one failure block when children fail while mounting', async () => {
+    // Arrange
+    const host = addHost()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(dictionary))
+    const Broken = defineComponent({ setup() { throw new Error('boom') } })
+    // Act
+    await mountLogTail(async () => ({ default: defineComponent(() => () => h('main', [h('h1', 'title'), h(Broken), h(Broken)])) }))
+    // Assert
+    expect(host.children).toHaveLength(1)
+    expect(failureText(host)).toEqual(['頁面資料載入失敗', '重新載入'])
+  })
+
+  it('only logs errors raised after the page is mounted', async () => {
+    // Arrange
+    const host = addHost()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(dictionary))
+    const onClick = () => { throw new Error('late') }
+    await mountLogTail(async () => ({ default: defineComponent(() => () => h('button', { class: 'late', onClick })) }))
+    // Act
+    host.querySelector<HTMLButtonElement>('.late')!.click()
+    // Assert
+    expect(console.error).toHaveBeenCalled()
+    expect(host.querySelector('.late')).not.toBeNull()
+    expect(host.querySelectorAll('[data-load-failed]')).toHaveLength(0)
   })
 
   it('lets the shared HTTP session redirect own authentication failures', async () => {
+    const host = addHost()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(dictionary))
+
+    await mountLogTail(() => Promise.reject(new SessionExpiredError()))
+
+    expect(host.querySelectorAll('[data-load-failed]')).toHaveLength(0)
+  })
+
+  it('shows no failure when the dictionary request is redirected to login while the page import fails', async () => {
     // Arrange
-    const host = document.createElement('div')
-    host.id = 'logTailApp'
-    document.body.append(host)
-    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
-    const replace = vi.fn()
+    const host = addHost()
+    const redirect = vi.fn()
+    setRedirect(redirect)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ redirected: true, url: 'http://localhost/adminPage/login' }))
     // Act
-    await mountLogTail(() => Promise.reject(new SessionExpiredError()), replace)
+    await mountLogTail(() => Promise.reject(new Error('chunk failed')))
     // Assert
-    expect(replace).not.toHaveBeenCalled()
-    vi.unstubAllGlobals()
+    expect(redirect).toHaveBeenCalledWith('/adminPage/login')
+    expect(host.querySelectorAll('[data-load-failed]')).toHaveLength(0)
   })
 })

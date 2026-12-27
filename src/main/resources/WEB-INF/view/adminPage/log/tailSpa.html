@@ -9,10 +9,20 @@
   <script type="module">
     import('${ctx}/js/spa/logTail.js?v=${jsrandom}')
       .catch(function () {
-        // Entry download/parse failure occurs before shared/bootstrap can load.
-        var params = new URLSearchParams(location.search);
-        params.set('legacy', '1');
-        location.replace(location.pathname + '?' + params.toString());
+        // The entry never ran, so draw the same block as frontend/src/shared/loadFailure.ts here.
+        // Text comes from the dictionary in common.html, each missing entry falls back to English; always plain text.
+        var text = window.spaStr || {};
+        var message = document.createElement('p');
+        message.textContent = text.loadFailed || 'Failed to load the page.';
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = text.reload || 'Reload';
+        button.addEventListener('click', function () { location.reload(); });
+        var block = document.createElement('div');
+        block.setAttribute('data-load-failed', '');
+        block.setAttribute('role', 'alert');
+        block.append(message, button);
+        document.getElementById('logTailApp').replaceChildren(block);
       });
   </script>
 </body>

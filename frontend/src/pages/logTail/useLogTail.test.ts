@@ -4,6 +4,9 @@ import { setMessages } from '../../shared/i18n'
 import { setRedirect } from '../../shared/http'
 import { createGuid, useLogTail } from './useLogTail'
 
+const { nodeOutdatedMessage } = vi.hoisted(() => ({ nodeOutdatedMessage: vi.fn<() => Promise<string | null>>() }))
+vi.mock('../../shared/loadFailure', () => ({ nodeOutdatedMessage }))
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason: unknown) => void
@@ -45,6 +48,7 @@ function navigation() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  nodeOutdatedMessage.mockReset().mockResolvedValue(null)
   setMessages({ 'commonStr.error': 'Request failed' })
 })
 
@@ -212,16 +216,60 @@ describe('useLogTail', () => {
     expect(bodies[0].get('id')).toBe('saved-7')
   })
 
-  it('falls back to the complete legacy URL only before any successful response', async () => {
+  it('stops with the node outdated message on a first 404 in remote mode', async () => {
+    // Arrange
     const replace = navigation()
+    nodeOutdatedMessage.mockResolvedValue('OUTDATED')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
 
+    // Act
     const state = viewer()
     await settle()
 
-    expect(replace).toHaveBeenCalledWith('/adminPage/log/tail?id=saved-7&remote=8&name=a%26b&legacy=1')
-    expect(state.error.value).toBe('')
+    // Assert
+    expect(state.error.value).toBe('OUTDATED')
+    expect(state.outdated.value).toBe(true)
+    expect(replace).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a first 404 on the local node and asks once', async () => {
+    // Arrange
+    const replace = navigation()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+
+    // Act
+    const state = viewer()
+    await settle()
+
+    // Assert
+    expect(state.error.value).toBe('Request failed')
+    expect(state.outdated.value).toBe(false)
+    expect(replace).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(2000)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(nodeOutdatedMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['OUTDATED', null])('ignores the node answer %s that arrives after unmount', async (answer) => {
+    // Arrange
+    navigation()
+    const pending = deferred<string | null>()
+    nodeOutdatedMessage.mockReturnValue(pending.promise)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    const state = viewer()
+    await settle()
+    expect(nodeOutdatedMessage).toHaveBeenCalledTimes(1)
+
+    // Act
+    unmounts.pop()!()
+    pending.resolve(answer)
+    await vi.advanceTimersByTimeAsync(3000)
+
+    // Assert
+    expect(state.error.value).toBe('')
+    expect(state.outdated.value).toBe(false)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -240,6 +288,7 @@ describe('useLogTail', () => {
     expect(state.error.value).toBe('Request failed')
     expect(state.visibleLines.value).toEqual(['first'])
     expect(replace).not.toHaveBeenCalled()
+    expect(nodeOutdatedMessage).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1000)
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
