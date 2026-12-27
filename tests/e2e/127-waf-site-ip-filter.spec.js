@@ -218,4 +218,15 @@ test.describe('WAF 事件的站台與 IP 篩選（假 LAPI）', () => {
     await input.press('Enter');
     await expect(rows).toHaveCount(0);
   });
+
+  test('ipLookup 正常時 wafEventsFailed 為 false', async () => {
+    const withEvents = await api(page, `/adminPage/crowdsecGuard/ipLookup?ip=${IP_SHOP}`);
+    expect(withEvents.wafEventsFailed).toBe(false);
+    expect(withEvents.wafEvents.map((e) => e.ip)).toEqual([IP_SHOP]);
+
+    // 沒有事件也不算讀取失敗
+    const withoutEvents = await api(page, '/adminPage/crowdsecGuard/ipLookup?ip=203.0.113.200');
+    expect(withoutEvents.wafEventsFailed).toBe(false);
+    expect(withoutEvents.wafEvents).toEqual([]);
+  });
 });
