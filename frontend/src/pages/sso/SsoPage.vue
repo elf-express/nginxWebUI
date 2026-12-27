@@ -13,7 +13,7 @@ const fields = [
   ['jsonpath', 'ssoStr.jsonpath'],
   ['clientID', 'ssoStr.clientId'],
 ] as const
-const callbackUrl = callbackUrlOf(location.origin)
+const callbackUrl = ref(callbackUrlOf(location.origin))
 const setting = ref<SsoSetting>()
 const clientSecret = ref('')
 const loadError = ref(false)
@@ -33,7 +33,7 @@ async function submit() {
   if (saving.value || !setting.value) return
   saving.value = true
   try {
-    await saveSso({ ...setting.value, callbackUrl, clientSecret: clientSecret.value })
+    await saveSso({ ...setting.value, callbackUrl: callbackUrl.value, clientSecret: clientSecret.value })
     clientSecret.value = ''
     message.success(t('ssoStr.success'))
     await load()
@@ -73,7 +73,7 @@ onMounted(load)
         <small id="secret-status">{{ t(setting.clientSecretSet ? 'ssoStr.clientSecretSet' : 'ssoStr.clientSecretUnset') }}</small>
       </div>
       <label for="callbackUrl">{{ t('ssoStr.callbackAddr') }}</label>
-      <Input id="callbackUrl" :value="callbackUrl" readonly />
+      <Input id="callbackUrl" v-model:value="callbackUrl" :disabled="saving" />
       <Button type="primary" :loading="saving" @click="submit">{{ t('commonStr.submit') }}</Button>
     </form>
   </PageFrame>
