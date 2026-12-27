@@ -19,6 +19,12 @@ export function proxyTypeLabel(proxyType: 0 | 1): string {
   return proxyType === 1 ? 'TCP/UDP' : 'http/https'
 }
 
+/** 空值（舊資料的 null 或缺鍵）當 http；其他無效值回 undefined，表單留空要使用者重選 */
+export function formProxyType(value: number | null | undefined): 0 | 1 | undefined {
+  if (value == null) return 0
+  return value === 0 || value === 1 ? value : undefined
+}
+
 export function formatServerAddress(s: UpstreamServerRow): string {
   const host = s.server.includes(':') ? `[${s.server}]` : s.server
   return s.port == null ? host : `${host}:${s.port}`

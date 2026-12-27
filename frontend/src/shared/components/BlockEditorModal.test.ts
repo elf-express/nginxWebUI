@@ -531,3 +531,131 @@ it('help, error, output and footer keep their order', async () => {
   const footer = [...document.querySelectorAll('.ant-modal-footer button')].map(el => el.id)
   expect(footer).toEqual(['blockParse', 'blockPreview', 'blockSave', 'blockClose'])
 })
+
+// 對話框離場動畫結束才還焦點；VTU 預設把 Transition 換成 stub，不會觸發，這組改用真的
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5000 })
+const mountAnimated = async (open: boolean) => {
+  const wrapper = mount(BlockEditorModal, { props: { open, options: upstream }, global: { stubs: { transition: false } } })
+  await flushPromises()
+  return wrapper
+}
+const editorWrap = () => $('blockHeader').closest<HTMLElement>('.ant-modal-wrap')!
+const entered = () => until(() => expect(editorWrap().querySelector('.ant-modal')!.className).not.toContain('zoom-enter'))
+const left = () => until(() => expect(editorWrap().style.display).toBe('none'))
+const addButton = (id: string, parent: HTMLElement = document.body) => {
+  const el = parent.appendChild(document.createElement('button'))
+  el.id = id
+  el.focus()
+  return el
+}
+const outside: HTMLElement[] = []
+const track = <T extends HTMLElement>(el: T) => { outside.push(el); return el }
+afterEach(() => outside.splice(0).forEach(el => el.remove()))
+
+it('focuses the title on every open', async () => {
+  const wrapper = await mountIt(upstream)
+  expect(document.activeElement?.id).toBe('blockHeader')
+  await wrapper.setProps({ open: false })
+  $('blockHeader').blur()
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  expect(document.activeElement?.id).toBe('blockHeader')
+})
+
+it('changing options while open leaves focus where the user put it', async () => {
+  const wrapper = await mountIt(upstream)
+  $('blockBody').focus()
+  await wrapper.setProps({ options: { ...upstream, header: 'upstream z' } })
+  await flushPromises()
+  expect($<HTMLInputElement>('blockHeader').value).toBe('z')
+  expect(document.activeElement?.id).toBe('blockBody')
+})
+
+it('returns focus to the trigger after closing', async () => {
+  const trigger = track(addButton('trigger'))
+  const wrapper = await mountAnimated(false)
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  await entered()
+  expect(document.activeElement?.id).toBe('blockHeader')
+  await wrapper.setProps({ open: false })
+  await left()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('returns focus to the trigger when closed during the opening animation', async () => {
+  const trigger = track(addButton('trigger'))
+  const wrapper = await mountAnimated(false)
+  await wrapper.setProps({ open: true })
+  await wrapper.setProps({ open: false })
+  await left()
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('keeps the trigger when reopened during the closing animation', async () => {
+  const trigger = track(addButton('trigger'))
+  const wrapper = await mountAnimated(false)
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  await entered()
+  $('blockClose').focus()
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  await entered()
+  expect(document.activeElement?.id).toBe('blockHeader')
+  await wrapper.setProps({ open: false })
+  await left()
+  expect(document.activeElement).toBe(trigger)
+})
+
+// 「轉為區塊」：按鈕已隨表單內容移除，表單外框還在離場，動畫結束時 antd 才把焦點還給開表單前的元素
+const openFromForm = async () => {
+  const form = track(document.body.appendChild(document.createElement('div')))
+  form.className = 'ant-modal-wrap'
+  const wrapper = await mountAnimated(false)
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  expect(document.activeElement?.id).toBe('blockHeader')
+  return { form, wrapper }
+}
+
+it('takes focus back when the closing form hands it to the page, and returns it there on close', async () => {
+  const { form, wrapper } = await openFromForm()
+  const origin = track(addButton('origin'))
+  expect(document.activeElement?.id).toBe('blockHeader')
+  form.style.display = 'none'
+  await entered()
+  await wrapper.setProps({ open: false })
+  await left()
+  expect(document.activeElement).toBe(origin)
+})
+
+it('gives focus back to the field the user moved to, not the title', async () => {
+  await openFromForm()
+  $('blockBody').focus()
+  track(addButton('origin'))
+  expect(document.activeElement?.id).toBe('blockBody')
+})
+
+it('leaves focus in another dialog alone while the form is closing', async () => {
+  await openFromForm()
+  const confirm = track(document.body.appendChild(document.createElement('div')))
+  confirm.className = 'ant-modal-wrap'
+  const ok = addButton('ok', confirm)
+  expect(document.activeElement).toBe(ok)
+})
+
+it('stops watching focus once the form is hidden', async () => {
+  const { form } = await openFromForm()
+  form.style.display = 'none'
+  const later = track(addButton('later'))
+  expect(document.activeElement).toBe(later)
+})
+
+it('stops watching focus once the editor closes', async () => {
+  const { wrapper } = await openFromForm()
+  await wrapper.setProps({ open: false })
+  const later = track(addButton('later'))
+  expect(document.activeElement).toBe(later)
+})

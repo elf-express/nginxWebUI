@@ -124,7 +124,7 @@
 #### Scenario: 推送 dev、hotfix 或開 PR
 
 - **WHEN** 推送 `dev` 或 `hotfix/**`，或對 `dev`、`release` 開 PR，測試流程執行
-- **THEN** 有 `Build & Test`、9 片 `E2E`、`Image tests`、`ci` 共 12 個 job。
+- **THEN** 有 `Build & Test`、13 片 `E2E`、`Image tests`、`ci` 共 16 個 job。
 
 ### Requirement: 測試流程不含發版工作
 
