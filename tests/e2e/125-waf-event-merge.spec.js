@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const http = require('http');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, syncWafEvents } = require('./helpers');
 
-// E-865「WAF 事件」分頁：同一個請求的 vpatch 與 CRS alert 差一秒也只列一列。
+// E-865「WAF 事件」分頁：同一個請求的 vpatch 與 CRS alert 差一秒也只列一列；同一列的同名規則只列一次。
 // 要經過真的同步、資料庫交易與畫面，單元測試看不到最後列出的列數與規則。
 // 本檔另起一個 server（18098），CROWDSEC_LAPI_URL 指向本檔的假 LAPI（回固定的 WAF alert，格式照 crowdsec v1.8.1）。
 
@@ -18,6 +18,8 @@ const DATA_DIR = path.join(__dirname, 'test-data', 'waf-merge').replace(/\\/g, '
 const MACHINE_PASSWORD = crypto.randomBytes(16).toString('hex');
 const BOUNCER_KEY = crypto.randomBytes(16).toString('hex');
 const IP_MERGE = '198.51.100.21'; // GET /.env：vpatch 在第 s 秒，CRS 930130 在第 s+1 秒
+const IP_DUP = '198.51.100.22'; // 同秒、同網址兩次請求都命中 CRS 942100
+const SQLI_URI = '/search?q=1%27%20UNION%20SELECT%20password%20FROM%20users--';
 const UA = 'Mozilla/5.0 e865-e2e';
 
 // ---------- 假 LAPI ----------
@@ -49,6 +51,8 @@ function alerts() {
       'native_rule:930130', 'Restricted File Access Attempt'),
     wafAlert(1, 'WAF block: crowdsecurity/vpatch-env-access', IP_MERGE, s, '/.env',
       'crowdsecurity/vpatch-env-access', 'Detect access to .env files'),
+    ...[4, 3].map((id) => wafAlert(id, 'WAF out-of-band match: anomaly score out-of-band: sql_injection: 5, anomaly: 5, ', IP_DUP, s - 30,
+      SQLI_URI, 'native_rule:942100', `SQL Injection Attack Detected (alert ${id})`)),
   ]);
 }
 
@@ -190,5 +194,14 @@ test.describe('WAF 事件合併（假 LAPI）', () => {
     await expect(app.locator('.waf-detail-rules li')).toHaveCount(2);
     await expect(app.locator('.waf-detail-rules')).toContainText('Detect access to .env files');
     await expect(app.locator('.waf-detail-rules')).toContainText('Restricted File Access Attempt');
+  });
+
+  test('同秒同網址兩次請求的規則只列一次', async () => {
+    const { app, rows } = await rowsOf(IP_DUP);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.locator('.waf-rule')).toHaveText(['CRS 942100']);
+    await rows.locator('.ant-table-row-expand-icon').click();
+    await expect(app.locator('.waf-detail-rules li')).toHaveCount(1);
+    await expect(app.locator('.waf-detail-rules')).toContainText('CRS 942100');
   });
 });

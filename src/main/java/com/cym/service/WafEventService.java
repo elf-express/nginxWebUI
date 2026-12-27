@@ -638,10 +638,18 @@ public class WafEventService {
 		return rowsWithRules(events, byEvent);
 	}
 
+	/**
+	 * 同一事件同名的規則只列一次，留 id 最小的那列（byEvent 的規則已依 id 由小到大）。
+	 * 資料庫照舊每個 alert 各一列：查重與規則命中次數都靠它（E-865）。
+	 */
 	private static List<Row> rowsWithRules(List<WafEvent> events, Map<String, List<WafEventRule>> byEvent) {
 		List<Row> rows = new ArrayList<>();
 		for (WafEvent e : events) {
-			rows.add(new Row(e, byEvent.getOrDefault(e.getId(), List.of())));
+			Map<String, WafEventRule> byName = new LinkedHashMap<>();
+			for (WafEventRule r : byEvent.getOrDefault(e.getId(), List.of())) {
+				byName.putIfAbsent(r.getRuleName(), r);
+			}
+			rows.add(new Row(e, new ArrayList<>(byName.values())));
 		}
 		return rows;
 	}

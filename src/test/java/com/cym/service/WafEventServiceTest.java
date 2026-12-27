@@ -350,6 +350,62 @@ class WafEventServiceTest {
 		});
 	}
 
+	// ---- 同一事件同名規則只列一次（E-865） ----
+
+	/** 同秒、同網址都命中 CRS 942100，只有說明不同 */
+	private static JSONObject sqli942100(long id, String message) {
+		return alert(id, "waf", "WAF out-of-band match: anomaly score out-of-band: sql_injection: 5, anomaly: 5", CLIENT, AT,
+				meta("method", "GET", "target_uri", SQLI_URI, "name", "native_rule:942100"),
+				event("native_rule:942100", message, SQLI_URI, SHOP));
+	}
+
+	private static List<String> namesAndMessages(List<WafEventService.Row> rows) {
+		assertEquals(1, rows.size());
+		return rows.get(0).rules().stream().map(r -> r.getRuleName() + " " + r.getMessage()).toList();
+	}
+
+	@Test
+	void duplicateRuleNamesAreListedOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+		// 資料庫的規則列照舊每個 alert 各一列
+		assertEquals(2, sql.findAll(WafEventRule.class).size());
+	}
+
+	@Test
+	void recentForIpListsDuplicateRuleOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+	}
+
+	@Test
+	void smallestIdRuleIsKept() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			f.insertEvent("1", "k", String.valueOf(NOW), CLIENT, "shop.example.test");
+			// id 大的先寫入：留的是 id 最小的，不是先讀到的
+			for (String row : List.of("'0002','1','2@1','" + NOW + "','942100','second'", "'0001','1','1@1','" + NOW + "','942100','first'")) {
+				f.execute("INSERT INTO waf_event_rule(id,event_id,alert_id,event_time,rule_name,message) VALUES(" + row + ")");
+			}
+			assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+			// 依站台篩選走另一條查詢
+			assertEquals(List.of("942100 first"), namesAndMessages(list("s-shop", null, null, null, null).rows()));
+			assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+		}
+	}
+
+	@Test
+	void ruleHitCountStillCountsEveryRow() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			assertEquals(1, f.service().store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+			WafTuningService tuning = new WafTuningService();
+			ReflectUtil.setFieldValue(tuning, "jdbcTemplate", f.jdbcTemplate);
+			assertEquals(Map.of("942100", 2), tuning.hitsSince(AT.toEpochMilli()));
+		}
+	}
+
 	@Test
 	void unreadableGeoDatabaseLeavesWafCountryEmptyAndIsOpenedOnce(@TempDir Path geoDir) throws Exception {
 		Files.write(geoDir.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
