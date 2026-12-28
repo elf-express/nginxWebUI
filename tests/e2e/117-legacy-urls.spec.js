@@ -345,3 +345,13 @@ test('limited export page with legacy flag is the vue page', async ({ browser })
     }
   }
 });
+
+test('tailCmd is gone', async () => {
+  const url = '/adminPage/log/tailCmd';
+  const form = { id: 'e826-none', guid: 'e826-viewer' };
+  const { 'X-CSRF-Token': _csrf } = await apiCsrfHeaders(root);
+  const withToken = await root.post(url, { maxRedirects: 0, form: { ...form, _csrf } });
+  expect.soft(withToken.status(), 'with token').toBe(404);
+  const withoutToken = await root.post(url, { maxRedirects: 0, form });
+  expect.soft(withoutToken.status(), 'without token').toBe(403);
+});
