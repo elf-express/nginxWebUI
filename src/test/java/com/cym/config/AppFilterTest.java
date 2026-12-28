@@ -82,6 +82,14 @@ class AppFilterTest {
 				return List.of();
 			}
 		};
+		// 節點固定回報和主控同版，轉發測試只看轉發本身；版本比對由 AppFilterNodeVersionTest 驗（E-820）
+		filter.nodeVersionGate = new NodeVersionGate() {
+			@Override
+			String probe(Remote remote) {
+				return "0.0.0";
+			}
+		};
+		filter.nodeVersionGate.versionConfig = versionConfig;
 	}
 
 	@Test
