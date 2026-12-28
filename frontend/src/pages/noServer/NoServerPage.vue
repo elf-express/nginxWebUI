@@ -32,7 +32,12 @@ async function onLogout() {
   if (busy.value) return
   busy.value = 'logout'
   error.value = ''
-  await logout()
+  try {
+    await logout()
+  } catch (err) {
+    error.value = (err instanceof ApiError && err.message) || t('commonStr.errorInfo')
+    busy.value = null
+  }
 }
 </script>
 
