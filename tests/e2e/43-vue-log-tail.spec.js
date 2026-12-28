@@ -1,7 +1,8 @@
 /**
- * Protect the real log-list -> iframe entry, browser selection/Clipboard and
- * responsive layout against a packaged server. Unit tests cannot exercise the
+ * Protect the standalone log viewer inside an iframe, browser selection/Clipboard
+ * and responsive layout against a packaged server. Unit tests cannot exercise the
  * iframe navigation, native text selection or the real 20-second Tailer lease.
+ * The fixture lines are not in an nginx format, so every one of them is a raw row.
  * Remote compatibility uses a loopback HTTP stub, never a deployed node.
  */
 const { test: base, expect } = require('@playwright/test');
@@ -19,10 +20,36 @@ const labels = {
   en_US: { title: 'Log viewer', copy: 'Copy visible lines', pause: 'Pause display', resume: 'Resume display', follow: 'Follow latest', wrap: 'Wrap lines', region: 'Log content', toolbar: 'Log controls', manual: 'Copy manually' },
 };
 const lines = (start, end, prefix = 'line') => Array.from({ length: end - start + 1 }, (_, i) => `${prefix}-${start + i}`);
-const textOf = (viewer) => viewer.locator('pre code');
+const rawText = (viewer) => viewer.getByTestId('raw-text');
+// Exact text, one entry per row: toHaveText would collapse the tabs and spaces under test.
+const rawLines = (viewer) => rawText(viewer).evaluateAll((els) => els.map((el) => el.textContent));
 const regionOf = (viewer, lang = 'zh_TW') => viewer.getByRole('region', { name: labels[lang].region, exact: true });
 const button = (viewer, key, lang = 'zh_TW') => viewer.getByRole('button', { name: labels[lang][key], exact: true });
 const fixtureRoots = new Set();
+
+// toPass also retries a read that is cut off by the iframe reloading; expect.poll would fail on it.
+async function expectLines(viewer, expected, timeout = 5000) {
+  await expect(async () => { expect(await rawLines(viewer)).toEqual(expected); }).toPass({ timeout });
+}
+
+// The last row is where new lines land, so its text node changes as soon as the snapshot is not frozen.
+async function rememberLastNode(viewer) {
+  const nodeType = await rawText(viewer).last().evaluate((el) => { window.__lastNode = el.firstChild; return el.firstChild?.nodeType; });
+  expect(nodeType, 'the last raw row holds a text node').toBe(3);
+}
+const lastNodeIsKept = (viewer) => rawText(viewer).last().evaluate((el) => el.firstChild === window.__lastNode);
+
+// The page root is position: fixed, so nothing in it can widen the document: measure the boxes themselves.
+async function expectPageFits(region) {
+  const box = await region.evaluate((el) => {
+    const { left, right } = el.getBoundingClientRect();
+    const root = el.closest('.log-tail-page');
+    return { left, right, windowWidth: innerWidth, rootContent: root.scrollWidth, rootWidth: root.clientWidth };
+  });
+  expect(box.left).toBeGreaterThanOrEqual(0);
+  expect(box.right).toBeLessThanOrEqual(box.windowWidth);
+  expect(box.rootContent).toBeLessThanOrEqual(box.rootWidth);
+}
 
 async function waitForBackgroundLine(page, line) {
   const containsLine = async (res) => res.url().endsWith('/log/tailData') && (await res.json()).obj?.lines.includes(line);
@@ -65,9 +92,6 @@ const test = base.extend({
         if (content !== null) fs.writeFileSync(file, content, 'utf8');
         const result = await (await csrfPost(page, '/adminPage/log/addOver', { form: { path: file } })).json();
         expect(result.success, 'register own server-side log fixture').toBe(true);
-        await page.goto('/adminPage/log?limit=100');
-        const row = page.locator('#app').getByRole('row').filter({ has: page.getByRole('cell', { name: file, exact: true }) });
-        await expect(row).toBeVisible();
         const id = (await pageRecords(page, '/adminPage/log')).find(row => row.path === file)?.id;
         expect(id).toBeTruthy();
         const record = { file, id };
@@ -75,39 +99,32 @@ const test = base.extend({
         return record;
       },
       async open(record, target = page, lang = 'zh_TW') {
+        const pending = new Set();
+        const started = (req) => { if (new URL(req.url()).pathname.startsWith('/adminPage/')) pending.add(req); };
+        const ended = (req) => { pending.delete(req); };
+        target.on('request', started).on('requestfinished', ended).on('requestfailed', ended);
         await target.goto('/adminPage/monitor');
-        // The isolated server has no nginx path; dismiss the init guide so its mask cannot block the menu.
+        // The isolated server has no nginx path; dismiss the init guide so its mask cannot cover the iframe.
         await closeNginxGuide(target);
-        // Vue 後台外框（E-379）掛載完成、舊版選單已隱藏後，從目前可見的導覽進入
+        // 外框（E-379）掛載完成後才插入，之後頁面結構不再變動
         await expect(target.locator('body[data-admin-shell="active"]')).toHaveCount(1);
-        const logLink = target.getByRole('link', { name: /Nginx.*(日誌|日志)|Nginx log/i });
-        // 窄於 768px 時左側選單收在 Drawer，先用 header 的選單按鈕打開（日誌連結預設收合，改看導覽本身）
-        if (!(await target.locator('#adminShellApp nav').first().isVisible())) {
-          await target.locator('#adminShellApp header').getByRole('button', { name: /^(切換選單|切换菜单|Toggle menu)$/ }).click();
-        }
-        // 一次只展開一組：日誌在「觀測與資料」組，先展開它
-        await target.locator('#adminShellApp nav .ant-menu-submenu-title').filter({ hasText: /^(觀測與資料|观测与数据|Logs & Data)$/ }).click();
-        await expect(logLink).toBeVisible();
-        await logLink.click({ timeout: 5000 });
-        await expect(target).toHaveURL(/\/adminPage\/log(?:\?|$)/);
-        const row = target.locator('#app').getByRole('row').filter({ has: target.getByRole('cell', { name: record.file, exact: true }) });
-        await row.getByRole('button', { name: /^(追\s*[蹤踪]|Tail)$/ }).click({ timeout: 5000 });
-        const iframe = target.locator('.ant-modal iframe[src*="/adminPage/log/tail?"]');
+        // The monitor page polls too, and would leave for the login or noServer page together with the iframe.
+        // Its pollers stop while the page is hidden; the iframe has its own document and keeps polling.
+        await target.evaluate(() => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        // Every response sets the session cookie again, so a late one would undo a test that clears the cookies.
+        await expect.poll(() => pending.size).toBe(0);
+        target.off('request', started).off('requestfinished', ended).off('requestfailed', ended);
+        await target.evaluate((src) => {
+          const frame = document.createElement('iframe');
+          frame.src = src;
+          Object.assign(frame.style, { position: 'fixed', inset: '0', zIndex: '2000', width: '90vw', height: '90vh', border: '0', background: '#fff' });
+          document.body.append(frame);
+        }, `/adminPage/log/tail?id=${record.id}`);
+        const iframe = target.locator('iframe[src*="/adminPage/log/tail?"]');
         await expect(iframe).toHaveCount(1);
-        // Ant Modal opens with a scale animation; geometry is final only after it ends.
-        // Ant may cancel and replace an animation. Require two stable frames without active animations.
-        await expect.poll(() => iframe.evaluate(async el => {
-          const modal = el.closest('.ant-modal');
-          const frame = async () => {
-            await new Promise(requestAnimationFrame);
-            const { x, y, width, height } = el.getBoundingClientRect();
-            if (!width || !height || modal.getAnimations({ subtree: true }).some(a => a.pending || a.playState === 'running')) return null;
-            return [x, y, width, height];
-          };
-          const first = await frame();
-          const second = await frame();
-          return !!first && !!second && first.every((value, index) => value === second[index]);
-        })).toBe(true);
         // FrameLocator is retained so navigation/fallback still targets this iframe.
         const viewer = target.frameLocator('iframe[src*="/adminPage/log/tail?"]');
         await expect(viewer.getByRole('heading', { name: labels[lang].title })).toBeVisible({ timeout: 5000 });
@@ -157,49 +174,52 @@ test.describe('Vue log viewer through the real list iframe', () => {
     initial[79] = 'long  ' + 'x'.repeat(1800);
     const record = await logApp.create(initial.join('\r\n') + '\r\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText(initial.slice(-50).join('\n'), { useInnerText: false });
+    await expectLines(viewer, initial.slice(-50));
     await expect(viewer.getByTestId('visible-range')).toHaveText('目前顯示 50 行，最多 500 行；僅為日誌片段。');
-    expect(await textOf(viewer).evaluate((el) => el.textContent)).toBe(initial.slice(-50).join('\n'));
-    expect(await textOf(viewer).locator('img,script').count()).toBe(0);
-    expect(await textOf(viewer).evaluate(() => window.__logExecuted)).toBeUndefined();
-    expect(await textOf(viewer).evaluate((el) => getComputedStyle(el.parentElement).whiteSpace)).toBe('pre');
     const region = regionOf(viewer);
+    expect(await region.locator('img,script').count()).toBe(0);
+    expect(await region.evaluate(() => window.__logExecuted)).toBeUndefined();
+    const whiteSpaces = () => rawText(viewer).evaluateAll((els) => [...new Set(els.map((el) => getComputedStyle(el).whiteSpace))]);
+    expect(await whiteSpaces()).toEqual(['pre']);
+    // The long raw row scrolls inside the viewport; the page itself does not.
+    await expect(region).toHaveClass(/(^|\s)log-viewport(\s|$)/);
     expect(await region.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expectPageFits(region);
     fs.appendFileSync(record.file, lines(81, 680).join('\n') + '\n');
-    await expect.poll(async () => (await textOf(viewer).textContent()).split('\n'), { timeout: 12000 }).toEqual(lines(181, 680));
+    await expectLines(viewer, lines(181, 680), 12000);
     await expect(viewer.getByTestId('visible-range')).toHaveText('目前顯示 500 行，最多 500 行；僅為日誌片段。');
     expect(await region.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4);
     await viewer.getByRole('switch', { name: labels.zh_TW.wrap }).click();
     await expect(viewer.getByRole('switch', { name: labels.zh_TW.wrap })).toHaveAttribute('aria-checked', 'true');
-    expect(await textOf(viewer).evaluate((el) => getComputedStyle(el.parentElement).whiteSpace)).toBe('pre-wrap');
+    expect(await whiteSpaces()).toEqual(['pre-wrap']);
   });
 
   test('manual follow off freezes the snapshot and count while polling, and on publishes the latest', async ({ logApp }) => {
     const record = await logApp.create('first\nsecond\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('first\nsecond');
-    await textOf(viewer).evaluate((el) => { window.__snapshotNode = el.firstChild; });
+    await expectLines(viewer, ['first', 'second']);
+    await rememberLastNode(viewer);
     await button(viewer, 'follow').click();
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'false');
     const response = waitForBackgroundLine(logApp.page, 'after-off');
     fs.appendFileSync(record.file, 'after-off\n');
     await response;
-    expect(await textOf(viewer).evaluate((el) => el.firstChild === window.__snapshotNode)).toBe(true);
-    await expect(textOf(viewer)).toHaveText('first\nsecond');
+    expect(await lastNodeIsKept(viewer)).toBe(true);
+    expect(await rawLines(viewer)).toEqual(['first', 'second']);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 2 行');
     await button(viewer, 'follow').click();
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'true');
-    await expect(textOf(viewer)).toHaveText('first\nsecond\nafter-off');
+    await expectLines(viewer, ['first', 'second', 'after-off']);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 3 行');
   });
 
   test('scroll and native selection survive updates until explicit follow clears selection', async ({ logApp }) => {
-    const record = await logApp.create(lines(1, 50, 'selection').join('\n') + '\n');
+    const initial = lines(1, 50, 'selection');
+    const record = await logApp.create(initial.join('\n') + '\n');
     const { viewer, iframe } = await logApp.open(record);
     const region = regionOf(viewer);
-    await expect(textOf(viewer)).toContainText('selection-50');
-    // Child visibility does not wait for the outer Modal iframe to stop scaling.
-    // Hover waits for that pointer target to be stable before sampling drag coordinates.
+    await expectLines(viewer, initial);
+    // Hover waits for the iframe to be stable and to receive the pointer before sampling drag coordinates.
     await iframe.hover();
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => region.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4);
@@ -208,12 +228,11 @@ test.describe('Vue log viewer through the real list iframe', () => {
     // Drag across the rendered glyphs of the last line, located through a DOM Range.
     const frameBox = await iframe.boundingBox();
     const frameInset = await iframe.evaluate((el) => ({ x: el.clientLeft, y: el.clientTop }));
-    const lastLine = await textOf(viewer).evaluate((el) => {
+    const lastLine = await rawText(viewer).last().evaluate((el) => {
       const node = el.firstChild;
-      const start = node.data.lastIndexOf('selection-50');
       const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + 'selection-50'.length);
+      range.setStart(node, 0);
+      range.setEnd(node, node.data.length);
       const rect = range.getBoundingClientRect();
       return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 };
     });
@@ -226,16 +245,17 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'false');
     const selected = await region.evaluate(() => getSelection().toString());
     const scrollTop = await region.evaluate((el) => el.scrollTop);
-    await textOf(viewer).evaluate((el) => { window.__selectedNode = el.firstChild; });
+    await rememberLastNode(viewer);
     const response = waitForBackgroundLine(logApp.page, 'new-selection-line');
     fs.appendFileSync(record.file, 'new-selection-line\n');
     await response;
     expect(await region.evaluate(() => getSelection().toString())).toBe(selected);
-    expect(await textOf(viewer).evaluate((el) => el.firstChild === window.__selectedNode)).toBe(true);
+    expect(await lastNodeIsKept(viewer)).toBe(true);
+    expect(await rawLines(viewer)).toEqual(initial);
     expect(await region.evaluate((el) => el.scrollTop)).toBe(scrollTop);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 50 行');
     await button(viewer, 'follow').click();
-    await expect(textOf(viewer)).toContainText('new-selection-line');
+    await expectLines(viewer, [...initial, 'new-selection-line']);
     expect(await region.evaluate(() => getSelection().toString())).toBe('');
     await expect(button(viewer, 'follow')).toHaveAttribute('aria-pressed', 'true');
     await region.evaluate((el) => { el.scrollTop = 0; });
@@ -244,18 +264,18 @@ test.describe('Vue log viewer through the real list iframe', () => {
     fs.appendFileSync(record.file, 'after-scroll-line\n');
     await afterScroll;
     expect(await region.evaluate((el) => el.scrollTop)).toBe(0);
-    await expect(textOf(viewer)).not.toContainText('after-scroll-line');
+    expect(await rawLines(viewer)).toEqual([...initial, 'new-selection-line']);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 51 行');
     await button(viewer, 'follow').click();
-    await expect(textOf(viewer)).toContainText('after-scroll-line');
+    await expectLines(viewer, [...initial, 'new-selection-line', 'after-scroll-line']);
   });
 
   test('pause longer than the 20-second idle lease keeps background history and resumes latest', async ({ logApp }) => {
     const record = await logApp.create(lines(1, 50, 'lease').join('\n') + '\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toContainText('lease-50');
+    await expectLines(viewer, lines(1, 50, 'lease'));
     await button(viewer, 'pause').click();
-    const snapshot = await textOf(viewer).textContent();
+    const snapshot = await rawLines(viewer);
     const started = Date.now();
     let polls = 0;
     const listener = (req) => { if (req.url().endsWith('/log/tailData')) polls++; };
@@ -263,10 +283,10 @@ test.describe('Vue log viewer through the real list iframe', () => {
     fs.appendFileSync(record.file, lines(51, 120, 'lease').join('\n') + '\n');
     await expect.poll(() => Date.now() - started, { intervals: [1000], timeout: 24000 }).toBeGreaterThan(21000);
     expect(polls).toBeGreaterThanOrEqual(15);
-    await expect(textOf(viewer)).toHaveText(snapshot);
+    expect(await rawLines(viewer)).toEqual(snapshot);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 50 行');
     await button(viewer, 'resume').click();
-    await expect.poll(async () => (await textOf(viewer).textContent()).split('\n')).toEqual(lines(1, 120, 'lease'));
+    await expectLines(viewer, lines(1, 120, 'lease'));
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 120 行');
     logApp.page.off('request', listener);
   });
@@ -279,12 +299,12 @@ test.describe('Vue log viewer through the real list iframe', () => {
     });
     const record = await logApp.create('  copy\tspace\r\n\r\nlast\r\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('  copy\tspace\n\nlast');
+    await expectLines(viewer, ['  copy\tspace', '', 'last']);
     await button(viewer, 'copy').click();
     await expect(viewer.getByRole('status')).toHaveText('已複製');
-    expect(await textOf(viewer).evaluate(() => window.__clipboardInput)).toBe('  copy\tspace\n\nlast');
+    expect(await regionOf(viewer).evaluate(() => window.__clipboardInput)).toBe('  copy\tspace\n\nlast');
     // Windows' native clipboard translates line endings to CRLF on readback.
-    const copied = await textOf(viewer).evaluate(() => navigator.clipboard.readText());
+    const copied = await regionOf(viewer).evaluate(() => navigator.clipboard.readText());
     expect(copied.replace(/\r\n/g, '\n')).toBe('  copy\tspace\n\nlast');
   });
 
@@ -295,7 +315,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await cdp.send('Browser.setPermission', { permission: { name: 'clipboard-write' }, setting: 'denied', origin: BASE_URL });
     const record = await logApp.create('  manual\tspace\nlast\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toContainText('last');
+    await expectLines(viewer, ['  manual\tspace', 'last']);
     await button(viewer, 'pause').click();
     await button(viewer, 'copy').click();
     const manual = viewer.getByRole('textbox', { name: labels.zh_TW.manual });
@@ -323,15 +343,15 @@ test.describe('Vue log viewer through the real list iframe', () => {
     const first = await logApp.open(a);
     const otherPage = await logApp.newPage();
     const second = await logApp.open(b, otherPage);
-    await expect(textOf(first.viewer)).toHaveText('only-A');
-    await expect(textOf(second.viewer)).toHaveText('only-B');
+    await expectLines(first.viewer, ['only-A']);
+    await expectLines(second.viewer, ['only-B']);
     expect(guids.get(a.id)).toBeTruthy();
     expect(guids.get(b.id)).toBeTruthy();
     expect(guids.get(a.id)).not.toBe(guids.get(b.id));
     fs.appendFileSync(a.file, 'append-A\n');
     fs.appendFileSync(b.file, 'append-B\n');
-    await expect(textOf(first.viewer)).toHaveText('only-A\nappend-A');
-    await expect(textOf(second.viewer)).toHaveText('only-B\nappend-B');
+    await expectLines(first.viewer, ['only-A', 'append-A']);
+    await expectLines(second.viewer, ['only-B', 'append-B']);
   });
 
   test('empty and missing files recover after append, and a directory reports unreadable', async ({ logApp }) => {
@@ -339,19 +359,19 @@ test.describe('Vue log viewer through the real list iframe', () => {
     let opened = await logApp.open(empty);
     await expect(opened.viewer.getByText('日誌尚無內容', { exact: true })).toBeVisible();
     fs.appendFileSync(empty.file, 'now-present\n');
-    await expect(textOf(opened.viewer)).toHaveText('now-present');
+    await expectLines(opened.viewer, ['now-present']);
     const missing = await logApp.create(null);
     opened = await logApp.open(missing);
     await expect(opened.viewer.getByRole('status')).toHaveText('日誌檔案不存在');
     fs.writeFileSync(missing.file, 'created-later\n');
-    await expect(textOf(opened.viewer)).toHaveText('created-later');
+    await expectLines(opened.viewer, ['created-later']);
     const unreadable = await logApp.create(null);
     fs.mkdirSync(unreadable.file);
     opened = await logApp.open(unreadable);
     await expect(opened.viewer.getByRole('status')).toHaveText('無法讀取日誌檔案');
     fs.rmdirSync(unreadable.file);
     fs.writeFileSync(unreadable.file, 'readable-again\n');
-    await expect(textOf(opened.viewer)).toHaveText('readable-again');
+    await expectLines(opened.viewer, ['readable-again']);
   });
 
   test('same-size live replacement follows the new generation without reloading the iframe', async ({ logApp }) => {
@@ -362,14 +382,14 @@ test.describe('Vue log viewer through the real list iframe', () => {
       if (req.url().endsWith('/log/tailData')) guids.add(new URLSearchParams(req.postData()).get('guid'));
     });
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('old-generation');
+    await expectLines(viewer, ['old-generation']);
     const originalSize = fs.readFileSync(record.file).byteLength;
     fs.renameSync(record.file, `${record.file}.1`);
     fs.writeFileSync(record.file, 'new-generation\n');
     expect(fs.readFileSync(record.file).byteLength).toBe(originalSize);
-    await expect(textOf(viewer)).toHaveText('new-generation');
+    await expectLines(viewer, ['new-generation']);
     fs.appendFileSync(record.file, 'after-replacement\n');
-    await expect(textOf(viewer)).toHaveText('new-generation\nafter-replacement');
+    await expectLines(viewer, ['new-generation', 'after-replacement']);
     await expect(viewer.getByTestId('visible-range')).toContainText('顯示 2 行');
     expect(guids.size).toBe(1);
   });
@@ -378,14 +398,14 @@ test.describe('Vue log viewer through the real list iframe', () => {
     test.skip(process.platform === 'win32', 'Windows RAF denies renaming open files; deterministic missing/invalidation/recreation JUnit regression covers this state. This is not a Windows rotation PASS.');
     const record = await logApp.create('before-disappearance\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('before-disappearance');
+    await expectLines(viewer, ['before-disappearance']);
     const started = Date.now();
     fs.renameSync(record.file, `${record.file}.1`);
     await expect(viewer.getByRole('status')).toHaveText('日誌檔案不存在');
     fs.writeFileSync(record.file, 'after-recreation\n');
-    await expect(textOf(viewer)).toHaveText('after-recreation');
+    await expectLines(viewer, ['after-recreation']);
     fs.appendFileSync(record.file, 'following-again\n');
-    await expect(textOf(viewer)).toHaveText('after-recreation\nfollowing-again');
+    await expectLines(viewer, ['after-recreation', 'following-again']);
     expect(Date.now() - started).toBeLessThan(20000);
   });
 
@@ -404,10 +424,10 @@ test.describe('Vue log viewer through the real list iframe', () => {
     });
     const record = await logApp.create('before-error\n');
     const { viewer } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('before-error');
+    await expectLines(viewer, ['before-error']);
     fail = true;
     await expect(viewer.getByRole('alert')).toBeVisible();
-    await expect(textOf(viewer)).toHaveText('before-error');
+    expect(await rawLines(viewer)).toEqual(['before-error']);
     fs.appendFileSync(record.file, 'after-recovery\n');
     // E-507：pauseAt 會快轉時鐘並觸發已排程的 1 秒輪詢（E-492 的修法因此仍會偶發被自動輪詢搶先恢復）。
     // 改成先攔住下一次自動輪詢：請求在途時 useLogTail 不排計時器，此時暫停時鐘不會觸發任何輪詢；
@@ -421,7 +441,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     await retryButton.click({ timeout: 5000 });
     await expect(viewer.getByRole('alert')).toHaveCount(0);
     await logApp.page.clock.resume();
-    await expect(textOf(viewer)).toHaveText('before-error\nafter-recovery');
+    await expectLines(viewer, ['before-error', 'after-recovery']);
     await expect(viewer.getByRole('alert')).toHaveCount(0);
   });
 
@@ -471,7 +491,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
         expect(requests).toBe(1);
         await logApp.page.unroute(routePattern);
         await viewer.locator('#logTailApp [data-load-failed] button').click();
-        await expect(textOf(viewer)).toHaveText('stays-literal');
+        await expectLines(viewer, ['stays-literal']);
       }
     });
   }
@@ -497,7 +517,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
   test('expired login redirects the iframe to the existing login page and stops polling', async ({ logApp }) => {
     const record = await logApp.create('authenticated\n');
     const { viewer, iframe } = await logApp.open(record);
-    await expect(textOf(viewer)).toHaveText('authenticated');
+    await expectLines(viewer, ['authenticated']);
     await logApp.context.clearCookies();
     await expect(viewer.locator('#name')).toBeVisible();
     expect(await iframe.evaluate((el) => el.contentWindow.location.pathname)).toBe('/adminPage/login');
@@ -549,7 +569,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
       else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
       else if (url.pathname.endsWith('/i18n')) res.end(dictionary);
       else if (url.pathname.endsWith('/tail')) res.end(template);
-      else if (url.pathname.endsWith('/tailData')) res.end(JSON.stringify({ success: true, obj: { state: 'ready', path: 'loopback-remote.log', lines: ['remote-stub-only'], limit: 500 } }));
+      else if (url.pathname.endsWith('/tailData')) res.end(JSON.stringify({ success: true, obj: { state: 'ready', path: 'loopback-remote.log', lines: ['remote-stub-only'], limit: 500, role: 'access' } }));
       else { res.statusCode = 404; res.end('{}'); }
     });
     await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
@@ -561,10 +581,10 @@ test.describe('Vue log viewer through the real list iframe', () => {
       const remotes = await (await logApp.page.request.get('/adminPage/remote/allTable')).json();
       remoteId = remotes.data.find((remote) => remote.ip === '127.0.0.1' && remote.port === port).id;
       const { viewer, iframe } = await logApp.open(record);
-      await expect(textOf(viewer)).toHaveText('local-only');
+      await expectLines(viewer, ['local-only']);
       await csrfPost(logApp.page, '/adminPage/remote/change', { form: { id: remoteId } });
       await iframe.evaluate((el) => { el.contentWindow.location.reload(); });
-      await expect(textOf(viewer)).toHaveText('remote-stub-only');
+      await expectLines(viewer, ['remote-stub-only']);
       const forwarded = calls.filter((call) => call.path.endsWith('/tailData')).at(-1);
       expect(forwarded.method).toBe('POST');
       const form = new URLSearchParams(forwarded.body);
@@ -587,16 +607,17 @@ test.describe('Vue log viewer through the real list iframe', () => {
   for (const lang of ['zh', 'zh_TW', 'en_US']) {
     for (const [width, height] of [[1440, 900], [1280, 800], [900, 640], [360, 540]]) {
       test(`${lang} toolbar and text remain operable at ${width}x${height} without CDN`, async ({ logApp }, testInfo) => {
-        const record = await logApp.create('layout\t  spacing ' + 'long'.repeat(400) + '\nsecond\n');
+        const long = 'layout\t  spacing ' + 'long'.repeat(400);
+        const record = await logApp.create(long + '\nsecond\n');
         await csrfPost(logApp.page, '/adminPage/login/changeLang', { form: { lang } });
         const requests = [];
         logApp.page.on('request', (req) => { if (/https?:\/\/(?!localhost:18080(?:\/|$)|127\.0\.0\.1:18080(?:\/|$))/.test(req.url())) requests.push(req.url()); });
-        // Resize before opening the percentage-sized modal.
+        // Resize before opening the percentage-sized iframe.
         await logApp.page.setViewportSize({ width: width + 80, height: height + 100 });
         const { viewer, iframe } = await logApp.open(record, logApp.page, lang);
-        // Size the actual list iframe to the acceptance dimensions after entering through its button.
+        // Size the iframe itself to the acceptance dimensions.
         await iframe.evaluate((el, size) => { el.style.width = `${size.width}px`; el.style.height = `${size.height}px`; }, { width, height });
-        await expect(textOf(viewer)).toContainText('layout\t  spacing');
+        await expectLines(viewer, [long, 'second']);
         await expect(viewer.getByRole('toolbar', { name: labels[lang].toolbar })).toBeVisible();
         const controls = [button(viewer, 'pause', lang), button(viewer, 'follow', lang), button(viewer, 'copy', lang), viewer.getByRole('switch', { name: labels[lang].wrap })];
         const rects = [];
@@ -616,6 +637,9 @@ test.describe('Vue log viewer through the real list iframe', () => {
         expect(geometry.regionHeight).toBeGreaterThan(80);
         expect(geometry.bottom).toBeLessThanOrEqual(height);
         expect(Math.max(...rects.map((r) => r.bottom))).toBeLessThanOrEqual(geometry.top);
+        // The long raw row scrolls inside the viewport; the page itself does not.
+        await expectPageFits(regionOf(viewer, lang));
+        await expect(regionOf(viewer, lang)).toHaveClass(/(^|\s)log-viewport(\s|$)/);
         expect(geometry.contentWidth).toBeGreaterThan(geometry.regionWidth);
         await viewer.getByRole('switch', { name: labels[lang].wrap }).focus();
         await logApp.page.keyboard.press('Space');
