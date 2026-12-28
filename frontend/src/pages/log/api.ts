@@ -5,6 +5,17 @@ import type { LogForm } from './form'
 
 const url = '/adminPage/log'
 
+export interface LogEntry {
+  id: string
+  path: string
+  source: 'auto' | 'manual'
+  role: 'access' | 'error'
+}
+
+export async function fetchLogList(): Promise<LogEntry[]> {
+  return (await get<{ logs: LogEntry[] }>(url + '/list')).logs
+}
+
 export function fetchPage(q: { curr: number; limit?: number }): Promise<PageResult<LogForm>> {
   return get(url + '/pageData', q)
 }
