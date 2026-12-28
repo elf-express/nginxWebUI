@@ -255,7 +255,7 @@ public class NginxTestService {
 		if (dir == null) {
 			return null;
 		}
-		return nginxExe + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
+		return StrUtil.nullToEmpty(nginxExe) + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
 	}
 
 	/** 在共用鎖內使用。重建 temp 可能移除已驗過的 exe 或 prefix，執行前需再次檢查。 */

@@ -79,6 +79,13 @@ class NginxTestServiceTest {
 		assertFalse(Files.exists(home.resolve("temp/logs/stale.log")), "temp 仍要整個重建");
 	}
 
+	/** E-883：設定沒有 nginxExe 列時指令與存空字串相同 */
+	@Test
+	void nullExeCommandEqualsEmpty() {
+		String file = homeStr + "temp/nginx.conf";
+		assertEquals(NginxTestService.checkedTestCommand("", "", file), NginxTestService.checkedTestCommand(null, "", file));
+	}
+
 	@Test
 	void execFailureBecomesAFailedResult() {
 		service.exec = cmd -> {
