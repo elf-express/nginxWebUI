@@ -10,8 +10,9 @@ import { fetchShellBootstrap, type ShellBootstrap } from '../../shared/shellBoot
 import { fetchMonitorPageData } from './api'
 import DashboardLoadFailed from './DashboardLoadFailed.vue'
 import InitGuideModal from './InitGuideModal.vue'
-import SystemCard from './SystemCard.vue'
+import { systemCards } from './systemView'
 import type { MonitorPageData } from './types'
+import { useSystemLoad } from './useSystemLoad'
 
 /** 與 dashboard 入口一樣動態載入，儀表板樣式才會跟著 chunk 載入（兩頁都看得到） */
 const DashboardPage = defineAsyncComponent({
@@ -27,6 +28,8 @@ const outdated = ref<string | null>(null)
 const canManage = ref(false)
 const node = ref<ShellBootstrap['node'] | null>(null)
 const guideOpen = ref(false)
+/** 頁面資料讀到後才輪詢；讀取失敗停在錯誤畫面時不發請求 */
+const { info, failed, reload } = useSystemLoad(computed(() => data.value !== null))
 
 const noticeText = computed(() => t(canManage.value ? 'monitorStr.initPending' : 'monitorStr.initPendingReadOnly'))
 const nodeNote = computed(() => (node.value?.kind === 'remote' ? t('monitorStr.nodeNote', node.value.label) : ''))
@@ -75,13 +78,30 @@ onMounted(load)
           <Button size="small" type="primary" data-testid="init-open" @click="guideOpen = true">{{ t('monitorStr.init') }}</Button>
         </template>
       </Alert>
-      <section id="dashboardApp" class="monitor-dashboard">
-        <DashboardPage :can-manage="canManage" :heading-level="2" />
-      </section>
       <p v-if="nodeNote" class="monitor-node" data-testid="node-note">{{ nodeNote }}</p>
-      <div class="monitor-grid" data-testid="monitor-grid">
-        <SystemCard :disks="data.disks" />
-      </div>
+      <section id="dashboardApp" class="monitor-dashboard">
+        <DashboardPage
+          :can-manage="canManage"
+          :heading-level="2"
+          :extra-cards="systemCards(info, data.diskSummary, node?.kind === 'remote' ? node.label : '', t)"
+        >
+          <template #below-stats>
+            <Alert
+              v-if="failed"
+              class="system-error"
+              data-testid="system-load-error"
+              role="alert"
+              type="error"
+              show-icon
+              :message="t('spaStr.loadFailed')"
+            >
+              <template #action>
+                <Button size="small" data-testid="load-reload" @click="reload">{{ t('spaStr.reload') }}</Button>
+              </template>
+            </Alert>
+          </template>
+        </DashboardPage>
+      </section>
       <InitGuideModal
         v-if="canManage"
         :open="guideOpen"
@@ -104,9 +124,7 @@ onMounted(load)
   margin: 0 0 8px;
   color: rgba(0, 0, 0, 0.65);
 }
-.monitor-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+.system-error {
+  margin-bottom: 12px;
 }
 </style>
