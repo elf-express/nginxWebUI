@@ -12,19 +12,16 @@ import java.util.Set;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
-import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.config.AdminCsrfGuard;
 import com.cym.ext.ServerExt;
 import com.cym.model.Cert;
 import com.cym.model.Location;
 import com.cym.model.Password;
 import com.cym.model.Server;
 import com.cym.model.Upstream;
-import com.cym.model.Www;
 import com.cym.service.ConfService;
 import com.cym.service.ParamService;
 import com.cym.service.RemoteService;
@@ -45,7 +42,6 @@ import com.cym.utils.UpstreamInputValidator;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HtmlUtil;
 import cn.hutool.json.JSONUtil;
 
 @Controller
@@ -66,71 +62,8 @@ public class ServerController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
-		// 舊頁搜尋和分頁會 POST 到不含 legacy 查詢參數的網址。
-		Context ctx = Context.current();
-		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
-				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
-		if (!"1".equals(legacy) && !legacyPaging) {
-			modelAndView.view("/adminPage/server/spa.html");
-			return modelAndView;
-		}
-		setPage(page);
-		page = serverService.search(page, keywords);
-		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
-
-		List<ServerExt> exts = new ArrayList<ServerExt>();
-		for (Server server : (List<Server>) page.getRecords()) {
-			ServerExt serverExt = new ServerExt();
-			if (server.getEnable() == null) {
-				server.setEnable(false);
-			}
-
-			// 描述回车转<br>
-			if (StrUtil.isNotEmpty(server.getDescr())) {
-				server.setDescr(server.getDescr().replace("\n", "<br>").replace(" ", "&nbsp;"));
-			}
-
-			serverExt.setServer(server);
-			serverExt.setOverflow(false);
-
-			if (server.getProxyType() == 0) {
-				serverExt.setLocationStr(buildLocationStr(server.getId(), superAdmin));
-				if (sqlHelper.findCountByQuery(new ConditionAndWrapper().eq("enable", 1).eq("serverId", server.getId()), Location.class) > 5) { 
-					serverExt.setOverflow(true);
-				}
-			} else {
-				Upstream upstream = sqlHelper.findById(server.getProxyUpstreamId(), Upstream.class);
-				serverExt.setLocationStr(m.get("serverStr.server") + ": " + (upstream != null ? upstream.getName() : ""));
-			}
-
-			serverExt.setHref((server.getSsl() == 1 ? "https" : "http") + ("://" + server.getServerName() + ":" + server.getListen()));
-			exts.add(serverExt);
-		}
-		page.setRecords(exts);
-
-		modelAndView.put("page", page);
-
-		List<Upstream> upstreamList = upstreamService.getListByProxyType(0);
-		modelAndView.put("upstreamList", upstreamList);
-
-		List<Upstream> upstreamTcpList = upstreamService.getListByProxyType(1);
-		modelAndView.put("upstreamTcpList", upstreamTcpList);
-
-		List<Cert> certs = sqlHelper.findAll(Cert.class);
-		for (Cert cert : certs) {
-			if (cert.getType() == 0 || cert.getType() == 2) {
-				cert.setDomain(cert.getDomain() + "(" + cert.getEncryption() + ")");
-			}
-		}
-		modelAndView.put("certList", certs);
-		modelAndView.put("wwwList", sqlHelper.findAll(Www.class));
-
-		modelAndView.put("passwordList", sqlHelper.findAll(Password.class));
-
-		modelAndView.put("superAdmin", superAdmin);
-		modelAndView.put("keywords", keywords);
-		modelAndView.view("/adminPage/server/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/server/spa.html");
 		return modelAndView;
 	}
 
@@ -226,58 +159,6 @@ public class ServerController extends BaseController {
 			rows.add(row);
 		}
 		return rows;
-	}
-
-	private String buildLocationStr(String id, boolean superAdmin) {
-		List<String> str = new ArrayList<String>();
-		List<Location> locations = serverService.getLocationByServerId(id);
-
-		for (Location location : locations) {
-			if (location.getEnable() == 1) {
-
-				String descr = locationDescrHtml(location, superAdmin);
-
-				if (location.getType() == 0) {
-					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ descr//
-							+ "<br>"//
-							+ "<span class='value'>" + location.getValue() + "</span>");
-				} else if (location.getType() == 1) {
-					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ descr//
-							+ "<br>"//
-							+ "<span class='value'>" + location.getRootPath() + "</span>");
-				} else if (location.getType() == 2) {
-					Upstream upstream = sqlHelper.findById(location.getUpstreamId(), Upstream.class);
-					if (upstream != null) {
-						str.add("<span class='path'>" + location.getPath() + "</span>"//
-								+ descr//
-								+ "<br>"//
-								+ "<span class='value'>http://" + upstream.getName() + (location.getUpstreamPath() != null ? location.getUpstreamPath() : "") + "</span>");
-					}
-				} else if (location.getType() == 4) {
-					str.add("<span class='path'>" + location.getPath() + "</span>"//
-							+ descr//
-							+ "<br>"//
-							+ "<span class='value'>" + location.getReturnUrl() + "</span>");
-				} else if (location.getType() == 3) {
-					str.add("<span class='path'>" + location.getPath() + "</span>" //
-							+ descr);
-				}
-			}
-
-		}
-		return StrUtil.join("<br>", str);
-	}
-
-	/** E-746：超管輸出可編輯的描述按鈕；受限帳號只看得到描述文字，沒有描述就不輸出 */
-	private String locationDescrHtml(Location location, boolean superAdmin) {
-		boolean hasDescr = StrUtil.isNotEmpty(location.getDescr());
-		if (superAdmin) {
-			return "<button type='button' class='descrBtn' onclick='editLocationDescr(\"" + location.getId() + "\")'>"
-					+ (hasDescr ? location.getDescr() : m.get("commonStr.descr")) + "</button>";
-		}
-		return hasDescr ? "<span class='descr'>" + HtmlUtil.escape(location.getDescr()) + "</span>" : "";
 	}
 
 	@Mapping("addOver")
