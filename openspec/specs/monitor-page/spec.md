@@ -8,21 +8,17 @@
 
 ### Requirement: 監控首頁有 Vue 版並預設顯示
 
-開 `/adminPage/monitor` 而網址沒有 `legacy=1` 時，系統 MUST 顯示監控首頁的 Vue 版：載入 `/js/spa/` 的 monitor 入口；`#app h1` 為 `menuStr.monitor`，麵包屑為 `commonStr.home` / `menuStr.monitor`；沒有 `#netDiv`、`#nginxGuideDiv`；`#dashboardApp` 在系統監控卡之上。
+開 `/adminPage/monitor` 時不論網址有沒有 `legacy=1`，系統 MUST 顯示監控首頁的 Vue 版：載入 `/js/spa/` 的 monitor 入口；`#app h1` 為 `menuStr.monitor`，麵包屑為 `commonStr.home` / `menuStr.monitor`；沒有 `#netDiv`、`#nginxGuideDiv`；`#dashboardApp` 在系統監控卡之上。
 
 #### Scenario: 預設網址
 
 - **WHEN** 開 `/adminPage/monitor`
 - **THEN** 載入 `/js/spa/` 的 monitor 入口；`#app h1` 為 `menuStr.monitor`（zh_TW「系統執行狀態」），麵包屑 `commonStr.home` / `menuStr.monitor`；沒有 `#netDiv`、`#nginxGuideDiv`；`#dashboardApp` 在系統監控卡之上。
 
-### Requirement: 監控首頁能回舊頁
-
-開 `/adminPage/monitor?legacy=1` 時，系統 MUST 顯示舊監控頁：有 `#netDiv` 與 layui 進度條、沒有 `#app`，網速圖會畫。
-
 #### Scenario: 帶 legacy=1
 
-- **WHEN** 開 `/adminPage/monitor?legacy=1`
-- **THEN** 顯示舊頁（有 `#netDiv`、layui 進度條、沒有 `#app`），網速圖會畫。
+- **WHEN** 已登入，開 `/adminPage/monitor?legacy=1`
+- **THEN** 載入 `/js/spa/` 的 monitor 入口，`#app h1` 為 `menuStr.monitor`，`#netDiv`、`#nginxGuideDiv` 各 0 個。
 
 ### Requirement: 監控首頁載入失敗顯示訊息
 
@@ -73,7 +69,7 @@ Vue 版 MUST 顯示 CPU 卡與記憶體卡，並隨 `monitor/load` 的回應更�
 
 ### Requirement: 磁碟用量
 
-Vue 版 MUST 依 `pageData` 的 `disks` 逐筆顯示「路徑 (已用 / 總共)」與值等於 `percent` 的進度條，標頭只有 `monitorStr.diskUse`、沒有空括號；沒有磁碟時 MUST 顯示 `commonStr.noData`。
+Vue 版 MUST 依 `pageData` 的 `disks` 逐筆顯示「路徑 (已用 / 總共)」與值等於 `percent` 的進度條，標頭只有 `monitorStr.diskUse`、沒有空括號；沒有磁碟時 MUST 顯示 `commonStr.noData`。磁碟路徑照字面顯示、不執行其中的 HTML。
 
 #### Scenario: 兩筆磁碟
 
@@ -84,6 +80,11 @@ Vue 版 MUST 依 `pageData` 的 `disks` 逐筆顯示「路徑 (已用 / 總共)�
 
 - **WHEN** `pageData` 回 `disks:[]`
 - **THEN** 顯示 `commonStr.noData`。
+
+#### Scenario: 路徑含標記
+
+- **WHEN** `pageData` 回一筆 `path` 為 `<img src=x onerror=window.__x=1>` 的磁碟，開 Vue 版
+- **THEN** 該列文字含這段原字串，頁面沒有 `src="x"` 的 `img`，`window.__x` 為 undefined。
 
 ### Requirement: 網速圖
 
@@ -101,7 +102,7 @@ Vue 版 MUST 以 `monitor/network` 的回應畫網速圖：標題 `monitorStr.ne
 
 ### Requirement: 初始化引導
 
-超管開 Vue 版、`isInit:false` 時，系統 MUST 自動打開標題為 `monitorStr.init` 的對話框：第一步預選 `monitorStr.install0`；選 `monitorStr.install1` 進第二步，執行檔與目錄兩欄預填 `pageData` 的值，各有可用鍵盤操作的選檔鈕；執行檔或目錄空白時分別提示 `monitorStr.exeAlert`、`monitorStr.dirAlert`；送出成功 MUST 整頁重新載入。
+超管開 Vue 版、`isInit:false` 時，系統 MUST 自動打開標題為 `monitorStr.init` 的對話框：第一步預選 `monitorStr.install0`；選 `monitorStr.install1` 進第二步，執行檔與目錄兩欄預填 `pageData` 的值，各有可用鍵盤操作的選檔鈕；執行檔或目錄空白時分別提示 `monitorStr.exeAlert`、`monitorStr.dirAlert`；送出成功 MUST 整頁重新載入。第二步兩欄照字面帶入 `nginxExe`、`nginxDir`，不執行其中的 HTML。
 
 #### Scenario: 自動打開
 
@@ -133,6 +134,11 @@ Vue 版 MUST 以 `monitor/network` 的回應畫網速圖：標題 `monitorStr.ne
 - **WHEN** 在第二步按 `commonStr.back`
 - **THEN** 回到第一步。
 
+#### Scenario: nginx 目錄含標記
+
+- **WHEN** DB 的 `nginxDir` 為 `"><img src=x onerror=window.__x=1>`、`nginxExe` 留空，超管開 Vue 版、引導進第二步
+- **THEN** 目錄欄的值等於原字串，`window.__x` 為 undefined。
+
 ### Requirement: 受限帳號在未初始化時只看到提示
 
 受限帳號開 Vue 版、`isInit:false` 時，系統 MUST NOT 顯示初始化對話框與 `monitorStr.init` 鈕，頁首 MUST 顯示 `monitorStr.initPendingReadOnly`；監控卡與網速圖照常更新，選單可點到其他頁。
@@ -153,17 +159,17 @@ Vue 版 MUST 在 `#dashboardApp` 顯示儀表板各區塊，`dashboardStr.title`
 
 ### Requirement: 受限帳號看不到 QPS 停用與重試
 
-Vue 版與 `?legacy=1` 都 MUST 只對超管顯示 QPS 的停用與重試鈕；受限帳號 MUST NOT 看到這兩個鈕，其餘照常。
+Vue 版 MUST 只對超管顯示 QPS 的停用與重試鈕；受限帳號 MUST NOT 看到這兩個鈕，其餘照常。
 
 #### Scenario: 受限帳號
 
-- **WHEN** 受限帳號分別開 Vue 版與 `?legacy=1`，QPS 回應讓停用與重試的條件成立
-- **THEN** 兩種頁面都沒有這兩個鈕，其餘照常。
+- **WHEN** 受限帳號開 Vue 版，QPS 回應讓停用與重試的條件成立
+- **THEN** 頁面沒有這兩個鈕，其餘照常。
 
 #### Scenario: 超管
 
-- **WHEN** 超管分別開 Vue 版與 `?legacy=1`，QPS 回應讓停用與重試的條件成立
-- **THEN** 兩種頁面都有這兩個鈕。
+- **WHEN** 超管開 Vue 版，QPS 回應讓停用與重試的條件成立
+- **THEN** 頁面有這兩個鈕。
 
 ### Requirement: 遠端模式標示系統監控的節點
 
@@ -187,20 +193,6 @@ Vue 版與 `?legacy=1` 都 MUST 只對超管顯示 QPS 的停用與重試鈕；�
 
 - **WHEN** 遠端模式，stub 的字典沒有 `monitorStr.*`、`dashboardStr.*`，打開 Vue 版
 - **THEN** 主控端收到帶 `X-Local-Page: monitor` 的 `/adminPage/i18n`，stub 收到 0 個；畫面沒有這兩個前綴的原始鍵名。
-
-### Requirement: 舊監控頁照字面顯示資料
-
-舊監控頁 MUST 照字面顯示 `disk.path`、`nginxExe`、`nginxDir`，MUST NOT 執行其中的 HTML。
-
-#### Scenario: nginx 目錄含標記
-
-- **WHEN** DB 的 `nginxDir` 設成 `"><img src=x onerror=window.__x=1>`、`nginxExe` 留空，超管開 `?legacy=1`、引導切到第二步
-- **THEN** 目錄欄位照字面顯示，`window.__x` 仍為 undefined。
-
-#### Scenario: 模板渲染含標記的值
-
-- **WHEN** 渲染 `monitor/index.html`，`disk.path`、`nginxExe`、`nginxDir` 各為 `<b>x</b>`
-- **THEN** 輸出沒有未跳脫的 `<b>`。
 
 ### Requirement: 輪詢不重疊並在分頁隱藏時暫停
 
@@ -338,23 +330,9 @@ Vue 版的初始化引導 MUST 可用關閉鈕或 Esc 關掉，之後頁首顯�
 - **WHEN** 超管帶有效 CSRF token POST 三個端點
 - **THEN** 都成功。
 
-### Requirement: 舊監控頁的引導只對超管彈出
-
-nginx 路徑未設定時，舊監控頁 MUST 只對超管彈出引導。
-
-#### Scenario: 受限帳號
-
-- **WHEN** 受限帳號，nginx 路徑未設定，開 `?legacy=1`
-- **THEN** 沒有引導彈窗，網速圖照常。
-
-#### Scenario: 超管
-
-- **WHEN** 超管，nginx 路徑未設定，開 `?legacy=1`
-- **THEN** 彈出引導。
-
 ### Requirement: 監控首頁的台灣用語與英文文案
 
-`monitorStr` 的 zh_TW、en_US MUST 為下列值，舊頁與 Vue 版共用，簡中不改。zh_TW：`cpuRatio`「CPU 使用率」、`memUse`「記憶體使用」、`threadCount`「執行緒數」、`diskUse`「磁碟使用」、`init`「初始化 Nginx 設定」、`exe`「執行檔」；en_US：`cpuRatio` `CPU usage`、`install` `How Nginx is installed on this host`。
+`monitorStr` 的 zh_TW、en_US MUST 為下列值，簡中不改。zh_TW：`cpuRatio`「CPU 使用率」、`memUse`「記憶體使用」、`threadCount`「執行緒數」、`diskUse`「磁碟使用」、`init`「初始化 Nginx 設定」、`exe`「執行檔」；en_US：`cpuRatio` `CPU usage`、`install` `How Nginx is installed on this host`。
 
 #### Scenario: 字典值
 
@@ -366,23 +344,9 @@ nginx 路徑未設定時，舊監控頁 MUST 只對超管彈出引導。
 - **WHEN** zh_TW 開 Vue 版
 - **THEN** 有「CPU 使用率」「記憶體使用」，沒有「內存」「線程」「磁盤」。
 
-### Requirement: 舊後台頁不再全部載入 echarts
-
-除舊監控頁外，系統 MUST NOT 載入 echarts 4（`lib/echarts/echarts.min.js`）。原因：約 379KB 經 `script.html` 進每個舊頁，只有舊監控頁用；遷移方式：舊監控頁在自己的模板載入。
-
-#### Scenario: 其他舊頁
-
-- **WHEN** 開 `/adminPage/basic?legacy=1`
-- **THEN** 沒有請求 `echarts.min.js`，`window.echarts` 為 undefined。
-
-#### Scenario: 舊監控頁
-
-- **WHEN** 開 `/adminPage/monitor?legacy=1`
-- **THEN** 有請求 `echarts.min.js`，網速圖正常。
-
 ### Requirement: 監控首頁不再提供 4 個沒用的字典鍵
 
-三份 properties MUST NOT 有 `monitorStr.dirTips`、`exeTips`、`join`、`pathAlert`，`src/main/resources/static/js/adminPage/monitor/index.js` 也 MUST NOT 有引用 `pathAlert` 的註解行。原因：沒有程式或測試引用；遷移方式：無。
+三份 properties MUST NOT 有 `monitorStr.dirTips`、`exeTips`、`join`、`pathAlert`。原因：沒有程式或測試引用；遷移方式：無。
 
 #### Scenario: 字典沒有這 4 個鍵
 

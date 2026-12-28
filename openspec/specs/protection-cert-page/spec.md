@@ -8,26 +8,22 @@
 
 ### Requirement: 防護與憑證有 Vue 版並預設顯示
 
-系統 MUST 在 `/adminPage/protectionCert` 預設提供 Vue 版防護與憑證頁，並載入 `/js/spa/` 下的 protectionCert 入口。
+系統 MUST 在 `/adminPage/protectionCert` 一律提供 Vue 版防護與憑證頁，並載入 `/js/spa/` 下的 protectionCert 入口；帶 `legacy=1` 或 `certKeywords`（GET 或 POST 都算）時也一樣，這兩個參數不採用。
 
 #### Scenario: 開啟防護與憑證頁
 
 - **WHEN** 開啟 `/adminPage/protectionCert`
 - **THEN** 載入 `/js/spa/` 下的 protectionCert 入口；`#app h1` 為 `menuStr.protectionCert`，麵包屑為 `commonStr.home` / `menuStr.protectionCert`；頁面沒有 `.layui-tab`、`#daWindowDiv`、`#certWindowDiv`。
 
-### Requirement: 防護與憑證能回舊頁
+#### Scenario: 帶 legacy=1 開啟
 
-請求帶 `legacy=1`，或帶 `certKeywords` 參數（值是空字串也算）時，系統 MUST 提供 layui 舊頁。
+- **WHEN** 超管已登入，開啟 `/adminPage/protectionCert?legacy=1`
+- **THEN** 有 `#app h1`，文字為 `menuStr.protectionCert`，`.layui-tab` 的數量是 0。
 
-#### Scenario: 以 legacy=1 開啟
+#### Scenario: 帶 certKeywords 送出
 
-- **WHEN** 開啟 `/adminPage/protectionCert?legacy=1`
-- **THEN** 顯示舊頁，有 `.layui-tab` 與 6 個 `.layui-tab-title li`，沒有 `#app`。
-
-#### Scenario: 在舊頁搜尋憑證
-
-- **WHEN** 在舊頁的憑證分頁輸入關鍵字按「搜尋」（POST `/adminPage/protectionCert`，不帶 `legacy=1`）
-- **THEN** 回到舊頁並顯示篩選結果，不是 Vue 版。
+- **WHEN** 超管已登入，以 GET 或 POST（帶有效的 `_csrf`）送出帶 `certKeywords` 的 `/adminPage/protectionCert`
+- **THEN** 回應是載入 `/js/spa/` 下 protectionCert 入口的 Vue 版，`certKeywords` 不採用。
 
 ### Requirement: 防護與憑證載入失敗顯示訊息
 
@@ -874,29 +870,10 @@ Vue 版 MUST 以純文字顯示後端回傳與使用者輸入的資料，不執�
 - **WHEN** 有一份名單的名稱為 `<img src=x onerror=window.__x=1>`、另一份白名單有含 `"<b>"` 的 IP、有一筆網域合法但 pem 路徑含 `<i>` 的憑證，切過 6 個分頁並觸發一次黑白衝突訊息
 - **THEN** 畫面照字面顯示這些字串，`window.__x` 仍為 undefined，頁面沒有因此渲染出 `<b>`、`<i>`、`<img>` 元素。
 
-### Requirement: 舊頁照字面顯示資料
+#### Scenario: 國家代碼與 DNS 記錄含 HTML 標記
 
-`/adminPage/protectionCert?legacy=1`、`/adminPage/denyAllow`、`/adminPage/cert` MUST 照字面顯示名單名稱、國家代碼、憑證路徑、憑證 id、搜尋關鍵字與 DNS 記錄，不執行其中的 HTML 或 JavaScript。「沒有執行」＝操作後 `window.__x` 仍是 undefined。
-
-#### Scenario: 資料含可執行的標記
-
-- **WHEN** 名單名稱、資料庫裡國家規則的 countries、手動憑證的 pem 路徑都是 `<img src=x onerror=window.__x=1>`，在 `/adminPage/protectionCert?legacy=1`、`/adminPage/denyAllow`、`/adminPage/cert` 切過相關分頁，並打開已選國家與 DNS 記錄
-- **THEN** 字串照字面顯示，`window.__x` 仍為 undefined。
-
-#### Scenario: 搜尋關鍵字含可執行的標記
-
-- **WHEN** 開啟 `/adminPage/protectionCert?legacy=1&certKeywords=<img src=x onerror=window.__x=1>`
-- **THEN** 關鍵字照字面顯示，`window.__x` 仍為 undefined。
-
-#### Scenario: 憑證 id 跳出屬性
-
-- **WHEN** 網域 `i4-attr.example.com`、id 是 `f">` 接 `<img src=x onerror=window.__x=1>`，開舊防護與憑證頁的憑證分頁、再開 `/adminPage/cert`
-- **THEN** 兩頁都沒有執行；這一列勾選框的 `value` 等於那個 id。
-
-#### Scenario: 憑證 id 跳出 JavaScript 字串
-
-- **WHEN** 網域 `i4-js.example.com`、id 是 `f');window.__x=1;('`，兩頁各按這一列的編輯
-- **THEN** 沒有執行；對話框顯示，隱藏 id 等於那個 id 原樣，`#domain` 是 `i4-js.example.com`；沒開或開錯都不通過。
+- **WHEN** 國家規則的 countries 與一筆 DNS 記錄的值都是 `<img src=x onerror=window.__x=1>`，開國家存取控制分頁，再到憑證分頁開 `certStr.hostRecords` 對話框
+- **THEN** 兩處都照字面顯示這個字串，`window.__x` 為 undefined，頁面沒有多出 `<img>` 元素。
 
 ### Requirement: 舊獨立頁網址轉到防護與憑證頁
 

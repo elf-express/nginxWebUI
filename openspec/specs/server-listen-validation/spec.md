@@ -8,7 +8,7 @@
 
 ### Requirement: 後台存檔擋下不合規的監聽埠
 
-後台 Vue 版與舊頁的 POST `addOver` MUST 在寫入前檢查 HTTP、TCP、UDP 的 `listen`。只有 `proxyType=0`、`ssl=1`、`rewrite=1` 且 `rewriteListen` 非空時才檢查轉址埠。 格式檢查 MUST 取最後一個 `:` 後的埠字串，沒有 `:` 時取整串，主機段另外檢查。以逗號分隔，不得有空項，每項為 `N` 或 `N-M`，端點為 1–65535 的十進位整數，不含空白或正負號，範圍可遞增或遞減。
+後台的 POST `addOver` MUST 在寫入前檢查 HTTP、TCP、UDP 的 `listen`。只有 `proxyType=0`、`ssl=1`、`rewrite=1` 且 `rewriteListen` 非空時才檢查轉址埠。 格式檢查 MUST 取最後一個 `:` 後的埠字串，沒有 `:` 時取整串，主機段另外檢查。以逗號分隔，不得有空項，每項為 `N` 或 `N-M`，端點為 1–65535 的十進位整數，不含空白或正負號，範圍可遞增或遞減。
 
 格式檢查通過後，`listen` 展開後超過 4,096 個埠 MUST 回 `success:false`、`msg` 為 `serverStr.listenTooMany`。有 `:` 時 MUST 檢查最後一個 `:` 之前的主機段，不合格回 `<serverStr.invalidField> listen`。轉址埠在上述條件成立時同樣檢查主機段，回 `<serverStr.invalidField> rewriteListen`。
 

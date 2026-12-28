@@ -21,7 +21,7 @@
 
 #### Scenario: 空白金鑰保留舊值
 
-- **WHEN** 資料庫有 `dnsType=ali`、`aliKey="k1"`、`aliSecret="s1"`，POST `cert/addOver` 帶同一個 `id`、`aliKey=""`、`aliSecret=""`，其他欄位照舊頁 `serialize()` 送出
+- **WHEN** 資料庫有 `dnsType=ali`、`aliKey="k1"`、`aliSecret="s1"`，POST `cert/addOver` 帶同一個 `id`、`aliKey=""`、`aliSecret=""`，其他欄位照該筆原值送出
 - **THEN** `success:true`，資料庫裡 `aliKey` 仍是 `k1`、`aliSecret` 仍是 `s1`。
 
 #### Scenario: 只改一個金鑰
@@ -50,7 +50,7 @@
 
 #### Scenario: cloneFrom 空白視同沒帶
 
-- **WHEN** 不帶 `id`、`cloneFrom=""`（舊頁按「新增」時隱藏欄位送出的值）、`domain=c.example.com`、`dnsType=ali`、`aliKey="e576-secret-aliKey"`、`aliSecret="e576-secret-aliSecret"`
+- **WHEN** 不帶 `id`、`cloneFrom=""`、`domain=c.example.com`、`dnsType=ali`、`aliKey="e576-secret-aliKey"`、`aliSecret="e576-secret-aliSecret"`
 - **THEN** `success:true`，新紀錄照呼叫端的值存，沒有回 `certStr.cloneSourceInvalid`。
 
 #### Scenario: 來源不存在時不搬上傳檔
@@ -72,47 +72,14 @@
 - **WHEN** 同一筆、同樣以 `cfToken=""` 編輯過，呼叫 `apply(id, "renew")`
 - **THEN** 記錄到的參數含 `--renew`，環境變數含 `CF_Token=t1`。既有的 `CertControllerAcmeTest` 在 `renew` 時只檢查參數，所以這個情境在新測試裡另外驗，不沿用既有測試。
 
-### Requirement: 舊憑證頁的金鑰輸入框不顯示明文
-
-系統 MUST 讓兩套舊憑證頁的 9 個秘密值輸入框是 `type="password"`、`autocomplete="new-password"`；開啟編輯視窗時 17 個機密輸入框都是空的，已設定的欄位 placeholder 顯示 `certStr.secretSet` 的翻譯；之後按「新增」時 placeholder 還原（舊行為：全部是文字框，編輯時回填金鑰明文）。
-
-#### Scenario: 獨立憑證頁編輯顯示密碼框
-
-- **WHEN** 資料庫有 `dnsType=ali` 的憑證，兩個金鑰都有值，超管開 `/adminPage/cert`，按該列「編輯」
-- **THEN** `#aliSecret` 的 `type` 是 `password`、值為空、`placeholder` 為「已設定，留空表示不變」（依目前語系）；`#aliKey` 的值為空、placeholder 相同。
-
-#### Scenario: 防護與憑證頁編輯顯示密碼框
-
-- **WHEN** 同一筆，開 `/adminPage/protectionCert?legacy=1` 的憑證分頁，按「編輯」
-- **THEN** 結果同上。
-
-#### Scenario: 新增時 placeholder 還原
-
-- **WHEN** 在 `/adminPage/cert` 先按該列「編輯」、關閉視窗，再按「新增」
-- **THEN** `#aliSecret`、`#aliKey` 的 placeholder 為空，`#hwUsername`、`#hwDomainName` 的 placeholder 為 `hw_xxxxxxxxxxxxxxx_xx`。
-
-### Requirement: 舊憑證頁複製不經過瀏覽器帶金鑰
-
-系統 MUST 讓兩套舊憑證頁按「複製」時，表單的 `cloneFrom` 是來源 id、機密輸入框為空，送出後新紀錄帶有來源的金鑰（舊行為：前端從 `cert/detail` 拿到金鑰明文回填，再隨表單送出）。
-
-#### Scenario: 獨立憑證頁複製
-
-- **WHEN** 來源憑證 `dnsType=ali`、兩個金鑰有值，在 `/adminPage/cert` 按「複製」、確認、改網域為 `clone.example.com`、送出
-- **THEN** 頁面重新載入；`cert/detail`（新紀錄）的 `aliKeySet`、`aliSecretSet` 為 true；E2E 記錄的 `cert/detail` 與 `cert/addOver` 回應文字都不含來源金鑰原值。
-
-#### Scenario: 防護與憑證頁複製
-
-- **WHEN** 同上，改在 `/adminPage/protectionCert?legacy=1` 的憑證分頁操作
-- **THEN** 結果同上，送出的表單 `cloneFrom` 取自 `#certCloneFrom`。
-
 ### Requirement: 憑證相關頁面不輸出金鑰
 
-系統 MUST 讓獨立憑證頁、防護與憑證頁、站台頁的 HTML 不含任何機密欄位的值（現況已符合，本單加測試防止退化）。
+系統 MUST 讓防護與憑證頁、站台頁的回應不含任何機密欄位的值（現況已符合，本單加測試防止退化）。
 
 #### Scenario: 頁面 HTML 不含金鑰
 
-- **WHEN** 資料庫有一筆憑證，17 個機密欄位都填 `e576-secret-<欄位名>`，超管 GET `/adminPage/cert`、`/adminPage/protectionCert`、`/adminPage/protectionCert?legacy=1`、`/adminPage/protectionCert/pageData`、`/adminPage/protectionCert/certPage`、`/adminPage/server`
-- **THEN** 六個回應的 HTML 都不含 `e576-secret`。
+- **WHEN** 資料庫有一筆憑證，17 個機密欄位都填 `e576-secret-<欄位名>`，超管 GET `/adminPage/protectionCert`、`/adminPage/protectionCert/pageData`、`/adminPage/protectionCert/certPage`、`/adminPage/server`
+- **THEN** 四個回應都不含 `e576-secret`。
 
 ### Requirement: 新增字串三語同步
 
@@ -154,25 +121,6 @@
 
 - **WHEN** `tests/e2e/75-conf-setting-guard.spec.js` 的手動上傳案例
 - **THEN** `obj.pem` 仍符合 `/cert\/e577-a\.example\.com\/e577\.pem$/`。
-
-### Requirement: 舊憑證頁編輯時必填改看旗標
-
-系統 MUST 讓兩套舊憑證頁送出前的必填檢查改為「輸入框為空，而且該欄位尚未設定」才算缺漏（舊行為：輸入框為空就算缺漏；因為編輯時會回填明文，所以從不觸發）。新增與切換到未設定的供應商時，必填照舊。
-
-#### Scenario: 已設定金鑰留空可送出
-
-- **WHEN** 編輯已設定阿里雲金鑰的憑證，兩格留空，按送出
-- **THEN** 沒有 `commonStr.IncompleteEntry` 提示，請求送出且成功。
-
-#### Scenario: 切換到未設定供應商仍擋必填
-
-- **WHEN** 同一筆把 DNS 服務商切到 GoDaddy（從未設定），兩格留空，按送出
-- **THEN** 顯示 `commonStr.IncompleteEntry`，沒有送出請求。
-
-#### Scenario: 新增時必填照舊
-
-- **WHEN** 按「新增」選阿里雲、金鑰留空，按送出
-- **THEN** 顯示 `commonStr.IncompleteEntry`。
 
 ### Requirement: 不再能以清空輸入框刪除已存的金鑰
 

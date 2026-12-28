@@ -8,7 +8,7 @@
 
 ### Requirement: 選單項目圖示
 
-系統 MUST 在 Vue 外框每個選單項目文字前顯示圖示，圖示依選單資料（`shell/bootstrap` 的 `icon`，值與舊 `menu.html` 的 layui class 相同）對照取得。`icon` 不在對照表的項目 MUST 顯示 `AppstoreOutlined`，不得有任何項目缺圖示。
+系統 MUST 在 Vue 外框每個選單項目文字前顯示圖示，圖示依選單資料（`shell/bootstrap` 的 `icon`）對照取得。`icon` 不在對照表的項目 MUST 顯示 `AppstoreOutlined`，不得有任何項目缺圖示。
 
 #### Scenario: 項目依 layui class 顯示圖示
 
