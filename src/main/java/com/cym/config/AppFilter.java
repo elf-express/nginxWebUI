@@ -415,6 +415,16 @@ public class AppFilter implements Filter {
 		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
 	}
 
+	/** E-825：舊頁網址（{@link #normalizedPath} 之後完全相等）對應的 Vue 頁；不是舊頁網址回 null */
+	static String legacyPageRedirect(String path) {
+		return switch (normalizedPath(path)) {
+			case "/adminpage/cert", "/adminpage/denyallow" -> "/adminPage/protectionCert";
+			case "/adminpage/bak" -> "/adminPage/conf";
+			case "/adminpage/www", "/adminpage/password" -> "/adminPage/siteResource";
+			default -> null;
+		};
+	}
+
 	/** login 家族裡只收 POST 的端點（{@link #normalizedPath} 之後的小寫路徑）。renewCredit 由 controller 自己驗，不在這裡 */
 	static final Set<String> LOGIN_POST_ONLY_PATHS = Set.of("/adminpage/login/login", "/adminpage/login/getauth",
 			"/adminpage/login/getcredit", "/adminpage/login/autologin", "/adminpage/login/addadmin",
@@ -466,6 +476,13 @@ public class AppFilter implements Filter {
 
 		// 方法與 CSRF 檢查要在下面轉發遠端之前：轉發一律以 POST 送出，遠端節點分不出原本是不是 GET
 		if (!csrfInterceptor(ctx, isCredit)) {
+			return false;
+		}
+
+		// E-825：舊頁網址一律由主控轉到 Vue 頁，遠端模式也不轉發到節點
+		String redirect = legacyPageRedirect(ctx.path());
+		if (redirect != null) {
+			ctx.redirect(redirect);
 			return false;
 		}
 

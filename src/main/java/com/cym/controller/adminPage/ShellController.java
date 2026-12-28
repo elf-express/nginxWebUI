@@ -136,15 +136,13 @@ public class ShellController extends BaseController {
 		config.add(item("stream", "/adminPage/stream", "share", null));
 		config.add(item("upstream", "/adminPage/upstream", "cols", null));
 		config.add(item("server", "/adminPage/server", "transfer", null));
-		config.add(item("conf", "/adminPage/conf", "ok-circle", null, "/adminPage/bak"));
+		config.add(item("conf", "/adminPage/conf", "ok-circle", null));
 		config.add(item("template", "/adminPage/template", "template", null));
 
 		List<Map<String, Object>> security = new ArrayList<>();
-		security.add(item("protectionCert", "/adminPage/protectionCert", "auz", null, "/adminPage/cert",
-				"/adminPage/denyAllow"));
+		security.add(item("protectionCert", "/adminPage/protectionCert", "auz", null));
 		security.add(item("crowdsecGuard", "/adminPage/crowdsecGuard", "vercode", null));
-		security.add(item("siteResource", "/adminPage/siteResource", "folder", null, "/adminPage/www",
-				"/adminPage/password"));
+		security.add(item("siteResource", "/adminPage/siteResource", "folder", null));
 
 		List<Map<String, Object>> observability = new ArrayList<>();
 		observability.add(item("log", "/adminPage/log", "log", null, "/adminPage/log/tail"));

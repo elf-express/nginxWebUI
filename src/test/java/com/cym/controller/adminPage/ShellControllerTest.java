@@ -208,9 +208,9 @@ class ShellControllerTest {
 		}
 		Map<String, Object> byKey = new java.util.HashMap<>();
 		items.forEach(i -> byKey.put((String) i.get("key"), i.get("activePaths")));
-		assertEquals(List.of("/adminPage/cert", "/adminPage/denyAllow"), byKey.get("protectionCert"));
-		assertEquals(List.of("/adminPage/www", "/adminPage/password"), byKey.get("siteResource"));
-		assertEquals(List.of("/adminPage/bak"), byKey.get("conf"));
+		assertEquals(List.of(), byKey.get("protectionCert"));
+		assertEquals(List.of(), byKey.get("siteResource"));
+		assertEquals(List.of(), byKey.get("conf"));
 		assertEquals(List.of("/adminPage/log/tail"), byKey.get("log"));
 		assertEquals(List.of(), byKey.get("basic"));
 	}

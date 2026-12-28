@@ -547,10 +547,3 @@ test('password delete and batch delete remove files', async ({ page }) => {
   expect(fs.existsSync(c.path)).toBe(false);
   await expect(activeTab(page)).toHaveText(messages['menuStr.password']);
 });
-
-test('orphan legacy pages still open', async ({ page }) => {
-  for (const orphan of ['/adminPage/www', '/adminPage/password']) {
-    const res = await page.goto(orphan);
-    expect(res.status()).toBe(200);
-  }
-});

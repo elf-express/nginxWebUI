@@ -69,14 +69,4 @@ test.describe('防護與證書（合併頁面）', () => {
     await page.waitForSelector('#app h1');
   });
 
-  test('原黑名單頁面仍可訪問（向後相容）', async ({ page }) => {
-    const response = await page.goto('/adminPage/denyAllow');
-    expect(response.status()).toBe(200);
-  });
-
-  test('原證書頁面仍可訪問（向後相容）', async ({ page }) => {
-    const response = await page.goto('/adminPage/cert');
-    expect(response.status()).toBe(200);
-  });
-
 });

@@ -1,24 +1,19 @@
 package com.cym.controller.adminPage;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
-import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.ext.DenyAllowExt;
 import com.cym.model.DenyAllow;
 import com.cym.service.DenyAllowService;
 import com.cym.service.SettingService;
-import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
-import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.StrUtil;
 
 @Controller
@@ -30,35 +25,6 @@ public class DenyAllowController extends BaseController {
 
 	@Inject
 	SettingService settingService;
-
-	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
-		setPage(page);
-		page = denyAllowService.search(page);
-
-		List<DenyAllowExt> exts = new ArrayList<DenyAllowExt>();
-		for (DenyAllow denyAllow : (List<DenyAllow>) page.getRecords()) {
-			DenyAllowExt denyAllowExt = new DenyAllowExt();
-			denyAllowExt.setDenyAllow(denyAllow);
-
-			if (StrUtil.isBlankIfStr(denyAllow.getIp())) {
-				denyAllowExt.setIpCount(0);
-			} else {
-				denyAllowExt.setIpCount(denyAllow.getIp().split("\n").length);
-			}
-
-			if (denyAllow.getLastFetchAt() != null) {
-				denyAllowExt.setLastFetchAtStr(DateUtil.format(new java.util.Date(denyAllow.getLastFetchAt()), "yyyy-MM-dd HH:mm"));
-			}
-
-			exts.add(denyAllowExt);
-		}
-		page.setRecords(exts);
-
-		modelAndView.put("page", page);
-		modelAndView.view("/adminPage/denyAllow/index.html");
-		return modelAndView;
-	}
 
 	@Mapping("addOver")
 	public JsonResult addOver(DenyAllow denyAllow) {
