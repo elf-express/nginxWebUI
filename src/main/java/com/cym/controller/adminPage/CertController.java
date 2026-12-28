@@ -36,7 +36,6 @@ import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.DownloadedFile;
-import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,7 +45,6 @@ import com.cym.model.CertCode;
 import com.cym.service.CertService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
-import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
@@ -91,27 +89,6 @@ public class CertController extends BaseController {
 	private static final Set<String> ACME_SYSTEM_DIRS = Set.of("deploy", "dnsapi", "notify", "ca");
 
 	String acmeDnsAuth = "http://auth.nginxwebui.cn";
-
-	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords) {
-		setPage(page);
-		page = certService.getPage(keywords, page);
-
-		for (Cert cert : (List<Cert>) page.getRecords()) {
-			if (cert.getType() == 0 || cert.getType() == 2) {
-				cert.setDomain(cert.getDomain() + "(" + cert.getEncryption() + ")");
-			}
-
-			if (cert.getMakeTime() != null && cert.getType() != 1) {
-				cert.setEndTime(cert.getMakeTime() + 90 * 24 * 60 * 60 * 1000l);
-			}
-		}
-
-		modelAndView.put("keywords", keywords);
-		modelAndView.put("page", page);
-		modelAndView.view("/adminPage/cert/index.html");
-		return modelAndView;
-	}
 
 	@Mapping("addOver")
 	public JsonResult addOver(Cert cert, String[] domains, String[] types, String[] values, String cloneFrom) {

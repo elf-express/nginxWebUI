@@ -17,7 +17,6 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
-import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,16 +77,6 @@ public class BakController extends BaseController {
 		data.put("curr", result.getCurr());
 		data.put("limit", result.getLimit());
 		return renderSuccess(data);
-	}
-
-	@Mapping("")
-	public ModelAndView index( ModelAndView modelAndView, Page page) {
-		setPage(page);
-		page = bakService.getList(page);
-
-		modelAndView.put("page", page);
-		modelAndView.view("/adminPage/bak/index.html");
-		return modelAndView;
 	}
 
 	@Mapping("getCompare")

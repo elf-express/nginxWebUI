@@ -252,3 +252,28 @@ test('http page shows a hostile name as text', async ({ page }) => {
     withDb((db) => db.prepare('DELETE FROM http WHERE id = ?').run(id));
   }
 });
+
+test('bootstrap menu has 18 items', async () => {
+  const api = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(api).not.toBeNull();
+  try {
+    const res = await api.get('/adminPage/shell/bootstrap');
+    expect(res.status()).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+
+    const { home, groups } = body.obj.menu;
+    expect(home.key).toBe('monitor');
+    expect(groups.map((g) => g.items.length)).toEqual([7, 3, 3, 4]);
+    const items = [home, ...groups.flatMap((g) => g.items)];
+    expect(items).toHaveLength(18);
+    expect(items.find((i) => i.key === 'doc')).toMatchObject({ path: '/doc/api.html', target: '_blank' });
+
+    // 每一項都要是陣列，再確認只有 log 不是空的
+    for (const item of items) expect(Array.isArray(item.activePaths), item.key).toBe(true);
+    expect(items.filter((i) => i.activePaths.length > 0).map((i) => [i.key, i.activePaths]))
+      .toEqual([['log', ['/adminPage/log/tail']]]);
+  } finally {
+    await api.dispose();
+  }
+});

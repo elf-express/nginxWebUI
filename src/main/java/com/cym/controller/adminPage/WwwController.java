@@ -13,15 +13,12 @@ import cn.hutool.core.util.StrUtil;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
-import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.model.Www;
 import com.cym.service.UploadTicketService;
 import com.cym.service.WwwService;
-import com.cym.sqlhelper.bean.Sort;
-import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -36,14 +33,6 @@ public class WwwController extends BaseController {
 	WwwService wwwService;
 	@Inject
 	UploadTicketService uploadTicketService;
-
-	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView) {
-
-		modelAndView.put("list", sqlHelper.findAll(new Sort("dir", Direction.ASC), Www.class));
-		modelAndView.view("/adminPage/www/index.html");
-		return modelAndView;
-	}
 
 	@Mapping("addOver")
 	public JsonResult addOver(Www www, String dirTemp) {

@@ -171,12 +171,12 @@ class AdminCsrfGuardTest {
 		assertTrue(a.matches("[A-Za-z0-9_-]+"), a);
 	}
 
-	/** 白名單裡的每一條都必須是真的後台路由，避免改名後留下沒人用的放行規則 */
+	/** 白名單裡的每一條都必須是真的後台路由，或是由過濾器轉址的舊網址，避免改名後留下沒人用的放行規則 */
 	@Test
 	void everySafeGetPathIsARealRoute() {
 		Set<String> routes = adminRoutes();
 		for (String safe : AdminCsrfGuard.SAFE_GET_PATHS) {
-			assertTrue(routes.contains(safe), "白名單路徑不是現有路由: " + safe);
+			assertTrue(routes.contains(safe) || AppFilter.legacyPageRedirect(safe) != null, "白名單路徑不是現有路由，也不是轉址的舊網址: " + safe);
 		}
 	}
 
