@@ -1,4 +1,5 @@
 // E-821：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
+const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
@@ -15,6 +16,41 @@ function withDb(fn) {
   }
 }
 
+/** 記下 setting 表裡指定鍵的原列（沒有就記 null），供 restoreSettings 還原。 */
+function snapshotSettings(keys) {
+  return withDb((db) => keys.map((key) => ({
+    key,
+    row: db.prepare('SELECT id, key, value FROM setting WHERE key = ?').get(key) || null,
+  })));
+}
+
+function restoreSettings(snapshot) {
+  withDb((db) => {
+    for (const { key, row } of snapshot) {
+      if (!row) {
+        db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+      } else if (db.prepare('UPDATE setting SET value = ? WHERE id = ?').run(row.value, row.id).changes === 0) {
+        const now = String(Date.now());
+        db.prepare('INSERT INTO setting(id,key,value,create_time,update_time) VALUES(?,?,?,?,?)').run(row.id, row.key, row.value, now, now);
+      }
+    }
+  });
+}
+
+function readSetting(key) {
+  return withDb((db) => db.prepare('SELECT value FROM setting WHERE key = ?').get(key)?.value);
+}
+
+/** 直接寫資料表，繞過 conf/saveCmd 的路徑檢查 */
+function writeSetting(key, value) {
+  withDb((db) => {
+    if (db.prepare('UPDATE setting SET value = ? WHERE key = ?').run(value, key).changes === 0) {
+      const now = String(Date.now());
+      db.prepare('INSERT INTO setting(id,key,value,create_time,update_time) VALUES(?,?,?,?,?)').run('e821-' + key, key, value, now, now);
+    }
+  });
+}
+
 /** 照舊頁的表單送出：token 放在 _csrf 欄位，不帶 header */
 async function formPost(page, url, form) {
   const token = (await csrfHeaders(page))['X-CSRF-Token'];
@@ -28,6 +64,7 @@ async function messages(page) {
 /** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素 */
 const PAGES = [
   { page: 'server', legacyOnly: '#searchForm, #windowDiv, .layui-table, #certId, #pemPath, #keyPath' },
+  { page: 'conf', legacyOnly: '#cmdForm, #nginxContent' },
 ];
 
 for (const row of PAGES) {
@@ -82,6 +119,56 @@ test('server ignores legacy paging form and keywords', async ({ page }) => {
     expect(await page.evaluate(() => typeof window.__x)).toBe('undefined');
   } finally {
     withDb((db) => db.prepare('DELETE FROM template WHERE id = ?').run(templateId));
+  }
+});
+
+test('conf legacy flag keeps vue behaviour', async ({ page }) => {
+  await login(page);
+  const url = '/adminPage/conf?legacy=1';
+  const dir = path.join(TEST_DATA_DIR, 'e821-conf');
+  const confFile = path.join(dir, 'nginx.conf');
+  const settings = snapshotSettings(['nginxPath', 'nginxExe', 'nginxDir']);
+  try {
+    // 開頁不把整理後的路徑寫回設定
+    const rawPath = '/tmp/conf};/nginx.conf';
+    writeSetting('nginxPath', rawPath);
+    await page.goto(url);
+    await expect(page.locator('input#conf-nginxPath')).toBeVisible();
+    await expect(page.locator('#cmdForm')).toHaveCount(0);
+    expect(readSetting('nginxPath')).toBe(rawPath);
+
+    // 路徑照字面顯示
+    const evil = '"><i id=p1>';
+    writeSetting('nginxDir', evil);
+    await page.goto(url);
+    await expect(page.locator('input#conf-nginxDir')).toHaveValue(evil);
+    await expect(page.locator('#p1')).toHaveCount(0);
+
+    // 逐字輸入，停約 500 毫秒才存一次
+    writeSetting('nginxDir', '');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(confFile, 'events {}\n');
+    let saves = 0;
+    page.on('request', (request) => {
+      if (request.url().endsWith('/conf/saveCmd')) saves++;
+    });
+    await page.goto(url);
+    const field = page.locator('input#conf-nginxPath');
+    await expect(field).toBeEnabled();
+    await expect(page.locator('#cmdForm')).toHaveCount(0);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    await field.fill('');
+    await field.pressSequentially(confFile);
+    await page.clock.runFor(499);
+    expect(saves).toBe(0);
+    await page.clock.runFor(1);
+    await expect.poll(() => readSetting('nginxPath')).toBe(confFile);
+    await page.clock.runFor(1000);
+    expect(saves).toBe(1);
+  } finally {
+    restoreSettings(settings);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

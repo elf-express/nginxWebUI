@@ -469,11 +469,6 @@ test('default is Vue', async ({ page }) => {
   }
 });
 
-test('legacy=1 is legacy', async ({ page }) => {
-  await page.goto(p + '?legacy=1');
-  for (const id of ['#nginxContent', '#cmdForm']) await expect(page.locator(id)).toHaveCount(1);
-});
-
 for (const [name, route, status, textOf] of [
   ['bundle 404 shows load failure', '**/js/spa/conf.js*', 404, dictionaryText],
   ['i18n 500 shows load failure', '**/adminPage/i18n', 500, builtInText],
