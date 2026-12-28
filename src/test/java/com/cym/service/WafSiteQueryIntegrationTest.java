@@ -12,6 +12,8 @@ import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.bean.Sort.Direction;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -351,6 +353,86 @@ class WafSiteQueryIntegrationTest {
 					var result = svc.list(new WafEventService.Query("target", null, null, null, null, i + 1, 1), NOW, SITES);
 					assertEquals(5, result.count());
 					assertEquals(expected.get(i), result.rows().get(0).event().getId());
+				}
+			}
+		}
+	}
+
+	/** 沒有 Host 的列只併入一次：站台 host 超過一批時，count 仍等於實際列數，各頁不重複、照原排序 */
+	@Test
+	void noHostRowsInPrimaryAndFallbackPaths() throws Exception {
+		for (boolean alt : List.of(false, true)) {
+			try (var f = WafDatabaseFixture.open()) {
+				f.createBaselineTables();
+				// 站台還沒有任何 host 可用，只有沒有 Host 的列
+				for (int i = 1; i <= 21; i++) {
+					f.insertEvent(String.valueOf(i), "n" + i, String.valueOf(NOW), "127.0.0.1", i % 2 == 0 ? "" : null);
+				}
+				f.insertEvent("5000", "other", String.valueOf(NOW), "127.0.0.1", "h.other.test");
+				var svc = alt ? fallback(f) : siteService(f);
+				List<Server> sites = List.of(site("other", "h.other.test"), site("target", "*.example.test"));
+				sites.get(1).setDef(1);
+				assertNoHostPages(svc, sites, IntStream.rangeClosed(1, 21).map(i -> 22 - i).toArray());
+
+				// 1,200 個 host（三批）與沒有 Host 的列時間交錯
+				seed(f, 22, 1_221);
+				f.insertEvent("1222", "late", String.valueOf(NOW + 1), "127.0.0.1", null);
+				f.insertEvent("1223", "early", String.valueOf(NOW - 1), "127.0.0.1", "");
+				f.insertEvent("1224", "nohost", String.valueOf(NOW), "127.0.0.1", null);
+				assertNoHostPages(svc, sites, IntStream.concat(IntStream.of(1222, 1224),
+						IntStream.concat(IntStream.rangeClosed(1, 1_221).map(i -> 1_222 - i), IntStream.of(1223))).toArray());
+				// 另一個站台不含沒有 Host 的列
+				var other = svc.list(new WafEventService.Query("other", null, null, null, null, 1, 20), NOW, sites);
+				assertEquals(1, other.count());
+				assertEquals(List.of("5000"), other.rows().stream().map(row -> row.event().getId()).toList());
+			}
+		}
+	}
+
+	private static void assertNoHostPages(WafEventService svc, List<Server> sites, int[] expected) {
+		int limit = 20;
+		int pages = (expected.length + limit - 1) / limit;
+		List<String> ids = new ArrayList<>();
+		for (int p = 1; p <= pages; p++) {
+			var result = svc.list(new WafEventService.Query("target", null, null, null, null, p, limit), NOW, sites);
+			assertEquals(expected.length, result.count());
+			assertEquals(p < pages ? limit : expected.length - limit * (pages - 1), result.rows().size());
+			ids.addAll(result.rows().stream().map(row -> row.event().getId()).toList());
+		}
+		assertEquals(expected.length, Set.copyOf(ids).size());
+		assertEquals(Arrays.stream(expected).mapToObj(String::valueOf).toList(), ids);
+	}
+
+	/** 一般路徑、站台主路徑與後備路徑，每種資料庫都照字面、不分大小寫 */
+	@Test
+	void partialIpSameOnEveryDatabase() throws Exception {
+		List<String> stored = List.of("203.0.113.5", "203.0.113.15", "2001:db8::abcd", "2001:DB8::EF", "fe80::1%eth0_1");
+		Map<String, List<String>> expected = new LinkedHashMap<>();
+		expected.put(".113.1", List.of("2"));
+		expected.put("203.0.113", List.of("2", "1"));
+		expected.put(":DB8::", List.of("4", "3"));
+		expected.put(":db8::", List.of("4", "3"));
+		expected.put("%eth0_", List.of("5"));
+		expected.put("%", List.of("5"));
+		expected.put("_", List.of("5"));
+		expected.put("203_0", List.of());
+		expected.put("203%5", List.of());
+		expected.put("\\", List.of());
+		expected.put("!", List.of());
+		for (boolean alt : List.of(false, true)) {
+			try (var f = WafDatabaseFixture.open()) {
+				f.createBaselineTables();
+				for (int i = 0; i < stored.size(); i++) {
+					f.insertEvent(String.valueOf(i + 1), "k" + i, String.valueOf(NOW), stored.get(i), "h.example.test");
+				}
+				var svc = alt ? fallback(f) : siteService(f);
+				for (String serverId : Arrays.asList(null, "target")) {
+					for (var e : expected.entrySet()) {
+						String label = f.type + " fallback=" + alt + " site=" + serverId + " ip=" + e.getKey();
+						var result = svc.list(new WafEventService.Query(serverId, null, null, e.getKey(), null, 1, 20), NOW, SITES);
+						assertEquals(e.getValue(), result.rows().stream().map(row -> row.event().getId()).toList(), label);
+						assertEquals(e.getValue().size(), result.count(), label);
+					}
 				}
 			}
 		}

@@ -31,6 +31,7 @@ public class WafSiteQuery {
 	public static final int HOST_CHUNK = 500;
 	private static final int STATEMENT_LIMIT = 160;
 	private static final String CANDIDATES = "waf_site_candidates";
+	private static final String NO_HOST = "(waf_event.host IS NULL OR waf_event.host = '')";
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -271,9 +272,10 @@ public class WafSiteQuery {
 		}
 	}
 
+	/** @param includeNoHost 另外併入沒有 Host（null 或空字串）的事件；distinctSiteHosts 不含空白 host，兩者不重疊 */
 	public Page<WafEvent> findPage(Connection conn, ConditionAndWrapper filters, Sort sort, Page<WafEvent> page,
-			List<String> distinctSiteHosts, boolean useTemporaryTable, ReadBudget budget) throws SQLException {
-		if (distinctSiteHosts.isEmpty()) {
+			List<String> distinctSiteHosts, boolean includeNoHost, boolean useTemporaryTable, ReadBudget budget) throws SQLException {
+		if (distinctSiteHosts.isEmpty() && !includeNoHost) {
 			budget.counted(0);
 			page.setCount(0L);
 			page.setRecords(List.of());
@@ -284,7 +286,7 @@ public class WafSiteQuery {
 		String where = filter.isEmpty() ? " WHERE " : " WHERE (" + filter + ") AND ";
 		long offset = (long) (page.getCurr() - 1) * page.getLimit();
 		if (!useTemporaryTable) {
-			return fallback(conn, where, params, sort, page, distinctSiteHosts, offset, budget);
+			return fallback(conn, where, params, sort, page, distinctSiteHosts, includeNoHost, offset, budget);
 		}
 		for (int i = 0; i < distinctSiteHosts.size(); i += HOST_CHUNK) {
 			List<String> hosts = distinctSiteHosts.subList(i, Math.min(i + HOST_CHUNK, distinctSiteHosts.size()));
@@ -294,7 +296,8 @@ public class WafSiteQuery {
 				stmt.executeUpdate();
 			}
 		}
-		String from = " FROM waf_event" + where + "EXISTS (SELECT 1 FROM " + CANDIDATES + " t WHERE waf_event.host = t.host)";
+		String site = "EXISTS (SELECT 1 FROM " + CANDIDATES + " t WHERE waf_event.host = t.host)";
+		String from = " FROM waf_event" + where + (includeNoHost ? "(" + site + " OR " + NO_HOST + ")" : site);
 		try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*)" + from)) {
 			bind(stmt, params);
 			try (ResultSet r = stmt.executeQuery()) {
@@ -315,6 +318,7 @@ public class WafSiteQuery {
 	}
 
 	private static final class Batch {
+		/** null：沒有 Host 的事件 */
 		final List<String> hosts;
 		final ArrayDeque<Key> keys = new ArrayDeque<>();
 		long total;
@@ -326,8 +330,9 @@ public class WafSiteQuery {
 	}
 
 	private Page<WafEvent> fallback(Connection conn, String where, List<String> params, Sort sort, Page<WafEvent> page,
-			List<String> hosts, long offset, ReadBudget budget) throws SQLException {
-		int batches = (hosts.size() - 1) / HOST_CHUNK + 1;
+			List<String> hosts, boolean includeNoHost, long offset, ReadBudget budget) throws SQLException {
+		// 沒有 Host 的事件只當一個額外批次；加進每一批會重複計數
+		int batches = (hosts.size() + HOST_CHUNK - 1) / HOST_CHUNK + (includeNoHost ? 1 : 0);
 		if (batches > STATEMENT_LIMIT) {
 			throw new QueryLimit(null);
 		}
@@ -338,8 +343,9 @@ public class WafSiteQuery {
 		PriorityQueue<Batch> queue = new PriorityQueue<>(Comparator.comparing(b -> b.keys.element(), order));
 		int size = page.getLimit();
 		long total = 0;
-		for (int i = 0; i < hosts.size(); i += HOST_CHUNK) {
-			Batch b = new Batch(hosts.subList(i, Math.min(i + HOST_CHUNK, hosts.size())));
+		for (int i = 0; i < batches; i++) {
+			int first = i * HOST_CHUNK;
+			Batch b = new Batch(first < hosts.size() ? hosts.subList(first, Math.min(first + HOST_CHUNK, hosts.size())) : null);
 			readKeys(conn, where, params, sort, size, b, null, nullsFirst, budget);
 			total += b.total;
 			if (!b.keys.isEmpty()) {
@@ -393,9 +399,11 @@ public class WafSiteQuery {
 	private static void readKeys(Connection conn, String where, List<String> params, Sort sort, int size,
 			Batch batch, Key cursor, boolean nullsFirst, ReadBudget budget) throws SQLException {
 		List<String> values = new ArrayList<>(params);
-		if (!nullsFirst) values.addAll(batch.hosts);
+		boolean noHost = batch.hosts == null;
+		boolean hostArray = nullsFirst && !noHost;
+		if (!nullsFirst && !noHost) values.addAll(batch.hosts);
 		String projection = cursor == null ? "id,event_time,COUNT(*) OVER()" : "id,event_time";
-		String from = nullsFirst
+		String from = noHost ? " FROM waf_event" + where + NO_HOST : hostArray
 				? " FROM unnest(?::text[]) h(host) CROSS JOIN LATERAL (SELECT id,event_time FROM waf_event"
 						+ where + "waf_event.host=h.host) matched WHERE TRUE"
 				: " FROM waf_event" + where + "host IN (" + marks(batch.hosts.size()) + ")";
@@ -412,7 +420,7 @@ public class WafSiteQuery {
 			values.add(cursor.rawId());
 		}
 		budget.check();
-		java.sql.Array hosts = nullsFirst ? conn.createArrayOf("text", batch.hosts.toArray()) : null;
+		java.sql.Array hosts = hostArray ? conn.createArrayOf("text", batch.hosts.toArray()) : null;
 		try (PreparedStatement stmt = conn.prepareStatement(sql + sort + " LIMIT " + size);
 				var watch = budget.watch(stmt)) {
 			int index = 1;
