@@ -154,7 +154,7 @@
 #### Scenario: 舊資料沒有路徑
 
 - **WHEN** 既有一筆 `path` 為 null 的 location，在 `/adminPage/server` 開啟編輯
-- **THEN** 打得開編輯表單，改成 `/x` 送出成功，送出空的 `path` 時 `msg` 結尾是 `location[N].path`
+- **THEN** 打得開編輯表單，改成 `/x` 送出成功，`path` 留空時頁面提示 `serverStr.noFill`、不送出；直接呼叫 `addOver` 送空的 `path` 時，`msg` 結尾是 `location[N].path`
 
 ### Requirement: 憑證上傳走上傳代號
 
