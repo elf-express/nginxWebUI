@@ -4,4 +4,6 @@ export interface LogTailData {
   path: string
   lines: string[]
   limit: 500
+  /** Which kind of log the path holds, and so which columns its lines have. */
+  role: 'access' | 'error'
 }

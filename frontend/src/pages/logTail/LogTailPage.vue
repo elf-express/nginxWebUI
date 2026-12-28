@@ -3,18 +3,30 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Alert, Button, ConfigProvider, Empty, Space, Spin, Switch, theme } from 'ant-design-vue'
 import { antLocaleOf } from '../../shared/antLocale'
 import { getLang, t } from '../../shared/i18n'
+import LogTable from './LogTable.vue'
 import { useLogTail } from './useLogTail'
 
-const props = defineProps<{ id: string }>()
+const props = defineProps<{
+  id: string
+  /** Fills its container instead of the window, under a page that has its own h1. */
+  embedded?: boolean
+}>()
 const { latest, visibleLines, paused, following, loading, error, outdated, setPaused, setFollowing, retry } = useLogTail(props.id)
 const { token } = theme.useToken()
 const locale = antLocaleOf(getLang())
 const viewportRef = ref<HTMLElement | null>(null)
+const contentRef = ref<HTMLElement | null>(null)
 const manualRef = ref<HTMLTextAreaElement | null>(null)
-const wrap = ref(false)
+/** Null until the reader uses the switch; until then the kind of log decides. */
+const chosenWrap = ref<boolean | null>(null)
 const manualText = ref<string | null>(null)
 const copied = ref(false)
-const visibleText = computed(() => visibleLines.value.join('\n'))
+let contentObserver: ResizeObserver | undefined
+const role = computed(() => latest.value?.role ?? 'access')
+const wrap = computed({
+  get: () => chosenWrap.value ?? role.value === 'error',
+  set: (value) => { chosenWrap.value = value },
+})
 const pauseLabel = computed(() => t(paused.value ? 'logStr.resumeDisplay' : 'logStr.pauseDisplay'))
 const stateLabel = computed(() => {
   // Polling has stopped, so "loading" would contradict the alert.
@@ -78,16 +90,25 @@ function reloadPage(): void {
 }
 
 watch(visibleLines, () => { void scrollToLatest() })
-onMounted(() => document.addEventListener('selectionchange', freezeSelection))
-onBeforeUnmount(() => document.removeEventListener('selectionchange', freezeSelection))
+onMounted(() => {
+  document.addEventListener('selectionchange', freezeSelection)
+  if (!contentRef.value || typeof ResizeObserver === 'undefined') return
+  // The table turns into much taller cards only once it is measured, after the scroll above.
+  contentObserver = new ResizeObserver(() => { void scrollToLatest() })
+  contentObserver.observe(contentRef.value)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('selectionchange', freezeSelection)
+  contentObserver?.disconnect()
+})
 defineExpose({ copyVisible })
 </script>
 
 <template>
   <ConfigProvider :locale="locale">
-    <main class="log-tail-page" :style="pageStyle">
+    <component :is="embedded ? 'div' : 'main'" class="log-tail-page" :class="{ 'full-page': !embedded }" :style="pageStyle">
       <header class="viewer-header">
-        <h1>{{ t('logStr.viewerTitle') }}</h1>
+        <component :is="embedded ? 'h2' : 'h1'" class="viewer-title">{{ t('logStr.viewerTitle') }}</component>
         <p class="log-path">{{ latest?.path }}</p>
         <div role="toolbar" :aria-label="t('logStr.toolbar')" class="toolbar">
           <Space class="toolbar-space" :size="[8, 8]">
@@ -115,34 +136,37 @@ defineExpose({ copyVisible })
         </div>
       </header>
       <section ref="viewportRef" class="log-viewport" role="region" :aria-label="t('logStr.logContent')" :aria-busy="loading" tabindex="0" @scroll="onScroll">
-        <Spin v-if="!latest && loading" :tip="t('logStr.loading')"><div class="loading-placeholder" /></Spin>
-        <Empty v-if="showEmpty" :description="emptyLabel" />
-        <pre :class="{ 'wrap-lines': wrap }"><code>{{ visibleText }}</code></pre>
+        <div ref="contentRef">
+          <Spin v-if="!latest && loading" :tip="t('logStr.loading')"><div class="loading-placeholder" /></Spin>
+          <Empty v-if="showEmpty" :description="emptyLabel" />
+          <LogTable v-if="visibleLines.length > 0" :lines="visibleLines" :role="role" :wrap="wrap" />
+        </div>
       </section>
-    </main>
+    </component>
   </ConfigProvider>
 </template>
 
 <style scoped>
-.log-tail-page { position: fixed; inset: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.log-tail-page { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; }
+.full-page { position: fixed; inset: 0; height: auto; }
 .viewer-header { flex: none; padding: 16px; border-bottom: 1px solid; border-color: inherit; max-height: 65%; overflow-y: auto; }
-h1 { margin: 0 0 8px; font-size: 20px; line-height: 1.4; }
+.viewer-title { margin: 0 0 8px; font-size: 20px; line-height: 1.4; }
 .log-path { margin: 0 0 12px; overflow-wrap: anywhere; }
 .toolbar { min-width: 0; }
 .toolbar-space { display: flex; flex-wrap: wrap; }
 .viewer-range { margin: 12px 0 0; overflow-wrap: anywhere; }
 .wrap-control { display: inline-flex; align-items: center; gap: 8px; }
 .viewer-status { margin: 12px 0 0; }
-.log-viewport { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 16px; }
+/* The gap above is a margin: rows would scroll through a padding, above the sticky table header.
+   Scroll anchoring would hold a row in place when the rows change height, and that scroll would end following. */
+.log-viewport { flex: 1; min-height: 0; min-width: 0; overflow: auto; overflow-anchor: none; margin-top: 16px; padding: 0 16px 16px; }
 .log-viewport:focus-visible, textarea:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-pre { margin: 0; white-space: pre; font-family: var(--font-mono, monospace); tab-size: 4; }
-pre.wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
-code { font-family: inherit; }
 .loading-placeholder { min-height: 80px; }
 .manual-copy { margin-top: 12px; }
 .manual-copy label { display: block; margin-top: 8px; }
 textarea { box-sizing: border-box; width: 100%; height: 96px; white-space: pre; font-family: var(--font-mono, monospace); }
 @media (max-width: 480px) {
-  .viewer-header, .log-viewport { padding: 12px; }
+  .viewer-header { padding: 12px; }
+  .log-viewport { margin-top: 12px; padding: 0 12px 12px; }
 }
 </style>

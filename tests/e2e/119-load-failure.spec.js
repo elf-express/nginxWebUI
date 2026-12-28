@@ -120,6 +120,71 @@ test.describe('Vue page load failure', () => {
     await expect(page.locator('#app [data-load-failed]')).toHaveCount(0);
   });
 
+  test('reload button shows a focus outline when reached by keyboard', async ({ page }) => {
+    const MAX_TABS = 30;
+    const tabTo = async (target) => {
+      for (let i = 0; i < MAX_TABS; i++) {
+        await page.keyboard.press('Tab');
+        if (await target.evaluate(el => el === document.activeElement)) break;
+      }
+      await expect(target).toBeFocused();
+    };
+    const style = (target) => target.evaluate(el => {
+      const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(el);
+      return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineColor, outlineOffset };
+    });
+    const expectOutline = async (mount) => {
+      const button = page.locator(`${mount} [data-load-failed][role="alert"] button`);
+      await expect(button).toBeVisible();
+      await tabTo(button);
+      const actual = await style(button);
+      expect(actual.focusVisible, ':focus-visible').toBe(true);
+      expect(actual.outlineStyle, 'outline-style').toBe('solid');
+      expect(actual.outlineWidth, 'outline-width').toBe('2px');
+      expect(actual.outlineColor, 'outline-color').toBe('rgb(22, 119, 255)');
+      expect(actual.outlineOffset, 'outline-offset').toBe('2px');
+    };
+
+    for (const [url, entry, mount] of [
+      ['/adminPage/server', 'server', '#app'],
+      ['/adminPage/basic', 'basic', '#app'],
+      TAIL,
+    ]) {
+      await test.step(`entry ${url}`, async () => {
+        await page.route(entryGlob(entry), route => route.abort());
+        await page.goto(url);
+        await expectOutline(mount);
+        await page.unroute(entryGlob(entry));
+      });
+    }
+
+    await test.step('dictionary failure', async () => {
+      const i18n = '**/adminPage/i18n*';
+      await page.route(i18n, route => route.fulfill({ status: 500 }));
+      await page.goto('/adminPage/basic');
+      await expectOutline('#app');
+      await page.unroute(i18n);
+    });
+
+    // 對照：掛載點平常就帶 data-load-failed（沒有 role="alert"），裡面的按鈕不套用
+    await test.step('mount that always carries data-load-failed', async () => {
+      await page.goto('/adminPage/crowdsecGuard');
+      await expect(page.locator('h1')).toHaveText(/CrowdSec/);
+      await page.locator('#crowdsecGuardApp').evaluate(app => {
+        const extra = document.createElement('button');
+        extra.type = 'button';
+        extra.id = 'e875-extra';
+        extra.textContent = 'x';
+        app.prepend(extra);
+      });
+      const button = page.locator('#e875-extra');
+      await tabTo(button);
+      const actual = await style(button);
+      expect(actual.focusVisible, ':focus-visible').toBe(true);
+      expect(actual.outlineStyle, 'outline-style').toBe('none');
+    });
+  });
+
   // 遠端模式由攔截造出（asRemoteNode）；經替身節點真的轉發的是 79 的 remote node without pageData shows node outdated
   test('remote node 404 shows node outdated', async ({ page }) => {
     const { messages } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
