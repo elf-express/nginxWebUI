@@ -6,11 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.UploadedFile;
 
 import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
@@ -90,6 +95,13 @@ class ExportControllerTest {
 				}
 			};
 		}
+
+		@Override
+		public Admin getAdmin() {
+			Admin root = new Admin();
+			root.setType(0);
+			return root;
+		}
 	};
 
 	private Path homeDir;
@@ -103,12 +115,23 @@ class ExportControllerTest {
 	}
 
 	private void assertFailure(String input, String message) {
-		JsonResult<?> result = (JsonResult<?>) controller.importContent(input, true);
+		JsonResult<?> result = controller.importContent(input);
 		assertFalse(result.isSuccess());
 		assertEquals(message, result.getMsg());
-		String html = (String) controller.importContent(input, false);
-		assertFalse(html.contains("</script><b>"));
-		assertEquals("<script>window.parent.finisheUpload(\"" + message.replace("<", "\\u003c") + "\");</script>", html);
+	}
+
+	@Test
+	void nonJsonFormatIsRejectedBeforeReadingTheFile() throws IOException {
+		byte[] content = "{\"basicList\":[]}".getBytes(StandardCharsets.UTF_8);
+		for (String format : new String[] { null, "xml" }) {
+			UploadedFile file = new UploadedFile("application/json", content.length, new ByteArrayInputStream(content), "backup.json", "json");
+			JsonResult<?> result = controller.dataImport(file, format);
+			assertFalse(result.isSuccess(), "format=" + format);
+			assertEquals("commonStr.errorInfo", result.getMsg(), "format=" + format);
+		}
+		assertEquals(0, writes.count);
+		// 讀檔前會先建暫存目錄，目錄不存在就代表沒讀
+		assertFalse(Files.exists(homeDir.resolve("temp")));
 	}
 
 	@Test
@@ -176,30 +199,28 @@ class ExportControllerTest {
 	}
 
 	@Test
-	void jsonReportsParsingAndBindingErrorsWhileLegacyPropagatesThem() {
+	void jsonReportsParsingAndBindingErrors() {
 		for (String input : new String[] { "[]", "{\"basicList\":\"x\"}" }) {
-			JsonResult<?> result = (JsonResult<?>) controller.importContent(input, true);
+			JsonResult<?> result = controller.importContent(input);
 			assertFalse(result.isSuccess());
 			assertEquals("commonStr.errorInfo", result.getMsg());
-			assertThrows(RuntimeException.class, () -> controller.importContent(input, false));
 		}
 		assertEquals(0, writes.count);
 	}
 
 	@Test
-	void reportsWriteSegmentInBothModes() {
+	void reportsWriteSegment() {
 		writes.fail = true;
 		assertFailure("{}", "failed streamList");
-		assertEquals(2, writes.count);
+		assertEquals(1, writes.count);
 	}
 
 	@Test
 	void preservesSuccessfulResponses() {
-		JsonResult<?> result = (JsonResult<?>) controller.importContent("{}", true);
+		JsonResult<?> result = controller.importContent("{}");
 		assertTrue(result.isSuccess());
 		assertEquals("200", result.getStatus());
-		assertEquals("<script>window.parent.finisheUpload();</script> ", controller.importContent("{}", false));
-		assertEquals(2, writes.count);
+		assertEquals(1, writes.count);
 	}
 
 	// ---- E-644: server and location rows ----
@@ -217,15 +238,12 @@ class ExportControllerTest {
 		assertEquals(0, writes.count, input);
 	}
 
-	/** Accepted by both response modes; returns what the writer received. */
+	/** Accepted; returns what the writer received. */
 	private AsycPack written(String input) {
 		int before = writes.count;
-		assertEquals("<script>window.parent.finisheUpload();</script> ", controller.importContent(input, false), input);
-		String legacy = JSONUtil.toJsonStr(writes.written);
-		JsonResult<?> result = (JsonResult<?>) controller.importContent(input, true);
+		JsonResult<?> result = controller.importContent(input);
 		assertTrue(result.isSuccess(), input + " " + result.getMsg());
-		assertEquals(before + 2, writes.count);
-		assertEquals(legacy, JSONUtil.toJsonStr(writes.written));
+		assertEquals(before + 1, writes.count);
 		return writes.written;
 	}
 

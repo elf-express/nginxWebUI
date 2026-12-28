@@ -2,9 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import type { ShellBootstrap } from '../../shared/shellBootstrap'
 import DashboardPage from './DashboardPage.vue'
-import { mountDashboard } from './main'
 import type { DashboardSnapshot, Section, StatCard, Traffic, Waf } from './model'
 
 const { abortDashboard, fetchQps, retryQps, disableQps, abortQps } = vi.hoisted(() => ({
@@ -14,31 +12,24 @@ const { abortDashboard, fetchQps, retryQps, disableQps, abortQps } = vi.hoisted(
   disableQps: vi.fn(),
   abortQps: vi.fn(),
 }))
-const { fetchDashboard, fetchServers, loadMessages, init, setOption, dispose, resize } = vi.hoisted(() => {
+const { fetchDashboard, fetchServers, init, setOption, dispose, resize } = vi.hoisted(() => {
   const setOption = vi.fn()
   const dispose = vi.fn()
   const resize = vi.fn()
   return {
     fetchDashboard: vi.fn(),
     fetchServers: vi.fn(),
-    loadMessages: vi.fn(),
     setOption,
     dispose,
     resize,
     init: vi.fn(() => ({ setOption, dispose, resize })),
   }
 })
-const { fetchShellBootstrap } = vi.hoisted(() => ({ fetchShellBootstrap: vi.fn() }))
-vi.mock('../../shared/shellBootstrap', () => ({ fetchShellBootstrap }))
 vi.mock('./api', () => ({ fetchDashboard, fetchServers, abortDashboard, fetchQps, retryQps, disableQps, abortQps }))
 vi.mock('echarts/core', () => ({ use: vi.fn(), init }))
 vi.mock('echarts/charts', () => ({ LineChart: {} }))
 vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {} }))
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }))
-vi.mock('../../shared/i18n', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../shared/i18n')>()
-  return { ...actual, loadMessages }
-})
 
 const labels: Record<string, string> = {
   'dashboardStr.title': 'Dashboard',
@@ -95,8 +86,6 @@ async function render(props: Record<string, unknown> = {}) {
   wrapper = mount(DashboardPage, { attachTo: document.body, props })
   await flushPromises()
 }
-/** 外框資料只用到 admin.type；其餘欄位在這裡用不到 */
-const shell = (type: 0 | 1) => ({ admin: { name: 'e624', type }, node: { kind: 'local', label: '' } }) as unknown as ShellBootstrap
 async function choose(component: 'ASelect' | 'ARadioGroup', value: string | number) {
   wrapper.findComponent({ name: component }).vm.$emit('update:value', value)
   await flushPromises()
@@ -535,110 +524,6 @@ describe('DashboardPage', () => {
     await render()
 
     expect(wrapper.get('#dashboard-title').element.tagName).toBe('H1')
-  })
-})
-
-describe('mountDashboard', () => {
-  beforeEach(() => {
-    vi.useRealTimers()
-    loadMessages.mockResolvedValue('en_US')
-    fetchShellBootstrap.mockResolvedValue(shell(1))
-  })
-
-  const qpsButtons = () => ({
-    retry: document.querySelector('#dashboardApp [data-testid="qps-retry"]'),
-    disable: document.querySelector('#dashboardApp [data-testid="qps-disable"]'),
-  })
-
-  it('mounts into #dashboardApp', async () => {
-    document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div>'
-
-    const app = await mountDashboard()
-    await flushPromises()
-
-    expect(document.querySelector('#dashboardApp h1')?.textContent).toBe('Dashboard')
-    app?.unmount()
-  })
-
-  it('does nothing when the container is absent', async () => {
-    document.body.innerHTML = ''
-
-    expect(await mountDashboard()).toBeNull()
-    expect(loadMessages).not.toHaveBeenCalled()
-    expect(fetchShellBootstrap).not.toHaveBeenCalled()
-  })
-
-  it('shows a readable message inside the container when loading fails, without redirecting', async () => {
-    document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div><div id="legacy">monitor</div>'
-    loadMessages.mockRejectedValue(new Error('boom'))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const href = window.location.href
-
-    expect(await mountDashboard()).toBeNull()
-
-    expect(document.getElementById('dashboardApp')?.textContent).toBe('Load failed')
-    expect(document.getElementById('legacy')?.textContent).toBe('monitor')
-    expect(window.location.href).toBe(href)
-  })
-
-  it('a render error after mounting replaces the dashboard with the message, not the page', async () => {
-    document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div>'
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const Broken = { setup() { throw new Error('setup failed') } }
-
-    await mountDashboard(async () => ({ default: Broken }))
-
-    expect(document.getElementById('dashboardApp')?.textContent).toBe('Load failed')
-  })
-
-  it('session expiry during load leaves the container alone', async () => {
-    document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div>'
-    loadMessages.mockRejectedValue(new SessionExpiredError('x'))
-
-    expect(await mountDashboard()).toBeNull()
-    expect(document.getElementById('dashboardApp')?.textContent).toBe('')
-  })
-
-  it('passes canManage from shell bootstrap', async () => {
-    // applyFailed 時重試與停用兩個條件都成立，只剩角色決定顯示與否
-    fetchQps.mockResolvedValue({ status: 'unavailable', reason: 'applyFailed' })
-    for (const [type, shown] of [[0, true], [1, false]] as const) {
-      document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div>'
-      fetchShellBootstrap.mockClear()
-      fetchShellBootstrap.mockResolvedValue(shell(type))
-
-      const app = await mountDashboard()
-      try {
-        await flushPromises()
-
-        expect(fetchShellBootstrap, `type ${type}`).toHaveBeenCalledTimes(1)
-        expect(document.querySelector('#dashboardApp h1')?.textContent, `type ${type}`).toBe('Dashboard')
-        expect(qpsButtons().retry !== null, `type ${type} retry`).toBe(shown)
-        expect(qpsButtons().disable !== null, `type ${type} disable`).toBe(shown)
-      } finally {
-        app?.unmount()
-      }
-    }
-  })
-
-  it('shell bootstrap failure mounts read only', async () => {
-    fetchQps.mockResolvedValue({ status: 'unavailable', reason: 'applyFailed' })
-    fetchShellBootstrap.mockRejectedValue(new ApiError('', 500))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    document.body.innerHTML = '<div id="dashboardApp" data-load-failed="Load failed"></div>'
-
-    const app = await mountDashboard()
-    try {
-      await flushPromises()
-
-      expect(app).not.toBeNull()
-      expect(document.querySelector('#dashboardApp h1')?.textContent).toBe('Dashboard')
-      expect(document.getElementById('dashboardApp')?.textContent).not.toContain('Load failed')
-      expect(document.querySelector('#dashboardApp [data-testid="qps-panel"]')).not.toBeNull()
-      expect(qpsButtons()).toEqual({ retry: null, disable: null })
-    } finally {
-      app?.unmount()
-    }
   })
 })
 

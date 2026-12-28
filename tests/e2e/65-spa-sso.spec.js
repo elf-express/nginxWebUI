@@ -31,6 +31,8 @@ async function save(page) {
 
 test.beforeEach(async ({ page }) => {
   await login(page);
+  // Assertions below expect Simplified Chinese; the language is server-wide, so do not rely on the previous spec.
+  await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
 });
 
 test('loads Vue version by default', async ({ page }) => {

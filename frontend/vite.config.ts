@@ -79,7 +79,6 @@ export default defineConfig({
         remote: fileURLToPath(new URL('./src/pages/remote/main.ts', import.meta.url)),
         basic: fileURLToPath(new URL('./src/pages/basic/main.ts', import.meta.url)),
         crowdsecGuard: fileURLToPath(new URL('./src/pages/crowdsecGuard/main.ts', import.meta.url)),
-        dashboard: fileURLToPath(new URL('./src/pages/dashboard/main.ts', import.meta.url)),
         monitor: fileURLToPath(new URL('./src/pages/monitor/main.ts', import.meta.url)),
         logTail: fileURLToPath(new URL('./src/pages/logTail/main.ts', import.meta.url)),
         template: fileURLToPath(new URL('./src/pages/template/main.ts', import.meta.url)),

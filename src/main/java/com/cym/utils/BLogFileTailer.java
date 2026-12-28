@@ -21,7 +21,6 @@ import java.util.function.Consumer;
 
 import org.noear.solon.annotation.Component;
 
-import cn.hutool.http.HtmlUtil;
 import net.jodah.expiringmap.ExpirationPolicy;
 import net.jodah.expiringmap.ExpiringMap;
 
@@ -113,14 +112,6 @@ public class BLogFileTailer {
 				session.stop();
 			}
 		}
-	}
-
-	public String run(String guid, String path) {
-		StringBuilder html = new StringBuilder();
-		for (String line : readLines(guid, path)) {
-			html.append("<div>").append(HtmlUtil.escape(line)).append("</div>");
-		}
-		return html.toString();
 	}
 
 	private static final class TailSession {

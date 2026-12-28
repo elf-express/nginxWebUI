@@ -33,7 +33,7 @@ async function detail(page, id) {
 const upstream = { id: 'u1', name: 'old_api', proxyType: 0, tactics: null, descr: null };
 const node = { id: 's1', upstreamId: 'u1', server: '10.0.0.1', port: 80, status: '', weight: '', param: null };
 
-test('bad port rejects the entire backup in JSON, iframe and Vue imports', async ({ page }) => {
+test('bad port rejects the entire backup in JSON and Vue imports', async ({ page }) => {
   await login(page);
   const before = await backup(page);
   expect(before.basicList.length).toBeGreaterThan(0);
@@ -46,11 +46,6 @@ test('bad port rejects the entire backup in JSON, iframe and Vue imports', async
     const result = await importJson(page, pack);
     expect(result.success).toBe(false);
     expect(result.msg).toMatch(/upstreamServerList.*port/);
-    await expectUnchanged(page, before);
-
-    const iframe = await csrfPost(page, exportUrl + '/dataImport', { multipart: { file } });
-    expect(iframe.headers()['content-type']).toMatch(/^text\/html;\s*charset=utf-8$/i);
-    expect(await iframe.text()).toMatch(/^<script>window\.parent\.finisheUpload\(".*upstreamServerList.*port.*"\);<\/script>$/);
     await expectUnchanged(page, before);
 
     await page.goto(exportUrl);

@@ -143,7 +143,8 @@ const test = base.extend({
       // Restore only session/locale state that this spec changes, then delete our own IDs.
       await page.unrouteAll({ behavior: 'wait' });
       await csrfPost(page, '/adminPage/remote/change', { form: { id: 'local' } });
-      await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh_TW' } });
+      // The language is a server-wide setting; hand the server back in its default so later specs are unaffected.
+      await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: 'zh' } });
       await login(page);
       for (const record of records) {
         const result = await (await csrfPost(page, '/adminPage/log/del', { form: { id: record.id } })).json();

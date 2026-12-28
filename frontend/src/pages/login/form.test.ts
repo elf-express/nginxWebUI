@@ -5,12 +5,11 @@ import {
 
 interface LegacyBase64 { encode: (value: string) => string }
 
-/** 舊登入頁用的 js-base64（UMD），當作編碼結果的對照 */
+/** 編碼結果的對照：用 Node 的 Buffer，與 form.ts 的 btoa 不同源 */
 async function legacyBase64(): Promise<LegacyBase64> {
-  const nodeModule = 'node:module'
-  const { createRequire } = await import(/* @vite-ignore */ nodeModule) as { createRequire: (from: string) => (id: string) => unknown }
-  const loaded = createRequire(import.meta.url)('../../../../src/main/resources/static/lib/base64/base64.js')
-  return ((loaded as { Base64?: LegacyBase64 }).Base64 ?? loaded) as LegacyBase64
+  const nodeModule = 'node:buffer'
+  const { Buffer } = await import(/* @vite-ignore */ nodeModule) as { Buffer: { from: (value: string, encoding: string) => { toString: (encoding: string) => string } } }
+  return { encode: (value) => Buffer.from(value, 'utf8').toString('base64') }
 }
 
 // 用片段組出來，不把密碼寫成字面值（E-775）

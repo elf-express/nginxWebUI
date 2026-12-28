@@ -57,19 +57,14 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 - **WHEN** 操作者是超管，且備份通過校驗或沒有設定執行檔；在對話框還原內容不同的備份
 - **THEN** 顯示 bakStr.operationSuccess；保持對話框開啟即可看到右側已是還原後內容，列表重讀後多出還原前的備份，頁面無 JavaScript 錯誤。
 
-### Requirement: 舊版備份頁照舊可用
+### Requirement: 舊備份網址轉到啟用配置頁
 
-系統 MUST 保留 /adminPage/bak 的舊版入口及舊 conf 頁的備份 iframe。
-
-#### Scenario: 開啟 /adminPage/conf?legacy=1 並按 bakStr.bakFile
-
-- **WHEN** 操作者是超管，且備份通過校驗或沒有設定執行檔；開啟 /adminPage/conf?legacy=1 並按 bakStr.bakFile
-- **THEN** iframe 載入 /adminPage/bak，可讀列表、內容、對比、還原及刪除。還原後右側重載，列表多一份還原前備份，操作日誌多一筆。
+GET 或帶有效 `_csrf` 的 POST `/adminPage/bak`（已切到遠端節點時由主控端轉址、不轉發給節點）MUST 回 302 到 `/adminPage/conf`，不帶 hash，不自動開備份對話框；`/adminPage/bak/pageData` 等資料端點不變。
 
 #### Scenario: 直接開啟 /adminPage/bak
 
-- **WHEN** 直接開啟 /adminPage/bak
-- **THEN** 顯示舊版備份頁。
+- **WHEN** 已登入，直接開啟 `/adminPage/bak`
+- **THEN** 回 302，網址變成 `/adminPage/conf`（沒有 hash），備份對話框沒有開；GET `bak/pageData` 仍回 `success:true`。
 
 ### Requirement: 備份列表與操作
 
@@ -142,16 +137,6 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 
 - **WHEN** 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 - **THEN** 對話框逐行顯示 `bakStr.restoreCheckFail` 與 `[emerg] <b>bad</b>`（文字），畫面沒有 `<br>`、`&lt;` 字樣，列表筆數不變。
-
-#### Scenario: 從 `/adminPage/conf?legacy=1` 的備份視窗（iframe）還原
-
-- **WHEN** 從 `/adminPage/conf?legacy=1` 的備份視窗（iframe）還原
-- **THEN** 還原成功時外層右側重新載入；略過時訊息同時含 `bakStr.operationSuccess` 與 `bakStr.restoreCheckSkipped`；失敗時以 `layer.alert` 顯示，彈窗裡沒有 `b` 元素。
-
-#### Scenario: 單獨開 `/adminPage/bak` 還原成功
-
-- **WHEN** 單獨開 `/adminPage/bak` 還原成功
-- **THEN** 顯示成功訊息，頁面沒有 JavaScript 錯誤。
 
 ### Requirement: 備份端點對不存在的 id 回明確錯誤
 
