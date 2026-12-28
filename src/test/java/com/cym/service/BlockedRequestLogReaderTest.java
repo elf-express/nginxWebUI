@@ -2,6 +2,7 @@ package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -188,6 +189,50 @@ class BlockedRequestLogReaderTest {
 		assertTrue(dash.hostLogged());
 		assertTrue(empty.hostLogged());
 		assertFalse(none.hostLogged());
+	}
+
+	/** 自訂格式：User-Agent 後只有一個欄位（例如只加 X-Forwarded-For） */
+	private static String singleFieldLine(String field) {
+		return line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, null)
+				.replace(" \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\"", " \"" + field + "\"");
+	}
+
+	private static void assertNoHostField(String text) {
+		BlockedRequestLogReader.Line l = BlockedRequestLogReader.parse(text);
+		assertNotNull(l, text);
+		assertEquals("203.0.113.5", l.ip(), text);
+		assertEquals(444, l.status(), text);
+		assertNull(l.host(), text);
+		assertFalse(l.hostLogged(), text);
+	}
+
+	@Test
+	void singleTrailingFieldIsNotHost() {
+		assertNoHostField(singleFieldLine("198.51.100.9"));
+	}
+
+	@Test
+	void singleTrailingDashOrEmptyIsNoHostField() {
+		assertNoHostField(singleFieldLine("-"));
+		assertNoHostField(singleFieldLine(""));
+	}
+
+	@Test
+	void noTrailingOrGeoOnlyHasNoHostField() {
+		String geoOnly = line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, null);
+		assertNoHostField(geoOnly);
+		assertNoHostField(geoOnly.replace(" \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\"", ""));
+	}
+
+	@Test
+	void singleTrailingFieldLogIsNotHostSupported() throws Exception {
+		Path f = write(singleFieldLine("198.51.100.9"));
+
+		BlockedRequestLogReader.Result r = BlockedRequestLogReader.read(f, 1 << 20, null, null);
+
+		assertEquals(1, r.rows().size());
+		assertNull(r.rows().get(0).host());
+		assertFalse(r.hostSupported());
 	}
 
 	@Test
