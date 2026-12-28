@@ -126,6 +126,7 @@ test('conf legacy flag keeps vue behaviour', async ({ page }) => {
   await login(page);
   const url = '/adminPage/conf?legacy=1';
   const dir = path.join(TEST_DATA_DIR, 'e821-conf');
+  const openedFile = path.join(dir, 'opened.conf');
   const confFile = path.join(dir, 'nginx.conf');
   const settings = snapshotSettings(['nginxPath', 'nginxExe', 'nginxDir']);
   try {
@@ -148,6 +149,9 @@ test('conf legacy flag keeps vue behaviour', async ({ page }) => {
     writeSetting('nginxDir', '');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(confFile, 'events {}\n');
+    // 開頁時的路徑要存在，否則載入會跳錯誤視窗，輸入途中搶走焦點
+    fs.writeFileSync(openedFile, 'events {}\n');
+    writeSetting('nginxPath', openedFile);
     let saves = 0;
     page.on('request', (request) => {
       if (request.url().endsWith('/conf/saveCmd')) saves++;
