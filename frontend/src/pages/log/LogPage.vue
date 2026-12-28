@@ -11,7 +11,7 @@ import type { LogTailData } from '../logTail/types'
 import { downloadLog, fetchDetail, fetchLogList, removeLogs, type LogEntry } from './api'
 import type { LogForm } from './form'
 import LogFormModal from './LogFormModal.vue'
-import { tabLabels } from './tabs'
+import { selectAfterRemove, tabLabels } from './tabs'
 
 /** 與 logTail 入口一樣動態載入，檢視器樣式才會跟著 chunk 載入（這頁只 link log.css） */
 const LogTailPage = defineAsyncComponent({
@@ -44,14 +44,16 @@ watch(() => {
   return active && viewerKey(active)
 }, () => { fileState.value = undefined })
 
-async function load() {
+/** 讀到新清單後選 wanted 指的那筆；沒有就維持原來選的，原來的也不在了才選第一個 */
+async function load(wanted?: (log: LogEntry) => boolean) {
   const request = ++latest
   loadError.value = false
   try {
     const list = await fetchLogList()
     if (request !== latest) return
     logs.value = list
-    if (!list.some((log) => log.id === activeId.value)) activeId.value = list[0]?.id
+    const next = (wanted && list.find(wanted)) ?? list.find((log) => log.id === activeId.value) ?? list[0]
+    activeId.value = next?.id
   } catch (error) {
     if (request !== latest || error instanceof SessionExpiredError) return
     logs.value = undefined
@@ -79,14 +81,15 @@ async function edit(id: string) {
   }
 }
 
-function saved() {
+function saved(path: string) {
   editing.value = undefined
-  void load()
+  void load((log) => log.path === path)
 }
 
 async function remove(id: string) {
+  const next = selectAfterRemove(logs.value?.map((log) => log.id) ?? [], id)
   await removeLogs([id])
-  await load()
+  await load((log) => log.id === next)
 }
 </script>
 

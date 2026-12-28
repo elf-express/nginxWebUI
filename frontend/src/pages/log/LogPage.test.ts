@@ -35,6 +35,7 @@ vi.mock('../logTail/LogTailPage.vue', async () => {
 
 const auto: LogEntry = { id: 'auto-1', path: '/var/log/nginx/access.log', source: 'auto', role: 'access' }
 const manual: LogEntry = { id: 'a&b#', path: '/server/custom.log', source: 'manual', role: 'access' }
+const errorLog: LogEntry = { id: 'auto-2', path: '/var/log/nginx/error.log', source: 'auto', role: 'error' }
 const mountPage = () => mount(LogPage, { global: { stubs: { ServerFilePicker: true } } })
 let page: ReturnType<typeof mountPage>
 let logs: LogEntry[]
@@ -58,6 +59,8 @@ beforeEach(() => {
 
 afterEach(() => {
   page.unmount()
+  Modal.destroyAll()
+  document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -91,6 +94,13 @@ async function submit() {
   await flushPromises()
 }
 
+async function savePath(path: string) {
+  const input = document.querySelector<HTMLInputElement>('#log-path')!
+  input.value = path
+  input.dispatchEvent(new Event('input'))
+  await submit()
+}
+
 it('uses the selected server file when adding and reloads after save', async () => {
   await open()
   await click('log-add')
@@ -104,9 +114,69 @@ it('uses the selected server file when adding and reloads after save', async () 
   picker.vm.$emit('select', '/chosen')
   picker.vm.$emit('close')
   await flushPromises()
+  logs = [auto, manual, { ...manual, id: 'new', path: '/chosen' }]
   await submit()
   expect(post).toHaveBeenCalledWith('/adminPage/log/addOver', { id: '', path: '/chosen' })
   expect(get).toHaveBeenCalledTimes(2)
+  expect(selected()).toEqual(['chosen'])
+  expect(viewer().props('id')).toBe('new')
+})
+
+// 後端的清單遇到相同路徑只留自動那筆
+it('adding a path that an auto tab already has selects that tab', async () => {
+  await open()
+  await select(1)
+  await click('log-add')
+
+  await savePath(auto.path)
+
+  expect(post).toHaveBeenCalledWith('/adminPage/log/addOver', { id: '', path: auto.path })
+  expect(listCalls()).toHaveLength(2)
+  expect(tabTexts()).toEqual(['access.log', 'custom.log'])
+  expect(selected()).toEqual(['access.log'])
+})
+
+it('editing keeps the log selected after its path changes', async () => {
+  // Arrange
+  await open([auto, errorLog, manual])
+  await select(2)
+  // Act
+  await click('tab-edit')
+  logs = [auto, errorLog, { ...manual, path: '/server/moved.log' }]
+  await savePath('/server/moved.log')
+  // Assert
+  expect(post).toHaveBeenCalledWith('/adminPage/log/addOver', { id: manual.id, path: '/server/moved.log' })
+  expect(selected()).toEqual(['moved.log'])
+  expect(viewerMounted.mock.calls).toEqual([[auto.id], [manual.id], [manual.id]])
+  // 改成自動分頁已有的路徑，手動那筆就不在清單裡
+  await click('tab-edit')
+  logs = [auto, errorLog]
+  await savePath(errorLog.path)
+  expect(selected()).toEqual(['error.log'])
+})
+
+it('keeps the selected tab when the saved path is not in the list', async () => {
+  await open()
+  await select(1)
+  await click('log-add')
+
+  await savePath('/not/listed.log')
+
+  expect(listCalls()).toHaveLength(2)
+  expect(selected()).toEqual(['custom.log'])
+})
+
+it('add dialog title is logStr.add', async () => {
+  const title = () => document.querySelector('.ant-modal-title')!.textContent
+  await open()
+  await select(1)
+
+  await click('log-add')
+  expect(title()).toBe('logStr.add')
+  document.querySelector<HTMLButtonElement>('.ant-modal-close')!.click()
+  await flushPromises()
+  await click('tab-edit')
+  expect(title()).toBe('commonStr.edit')
 })
 
 it('keeps the editor open on save error and reports detail errors', async () => {
@@ -145,19 +215,64 @@ it('disables adding, editing and deleting while the details load', async () => {
 
 it('confirms removal and selects the next tab', async () => {
   // Arrange
-  await open()
-  await select(1)
+  const a: LogEntry = { ...manual, id: 'a', path: '/server/a.log' }
+  const b: LogEntry = { ...manual, id: 'b', path: '/server/b.log' }
+  await open([auto, errorLog, a, b])
+  await select(2)
+  const confirmRemoval = async (rest: LogEntry[]) => {
+    logs = rest
+    await vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+    await flushPromises()
+  }
   // Act
   await click('tab-delete')
   // Assert
   expect(post).not.toHaveBeenCalled()
-  logs = [auto]
-  await vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
-  await flushPromises()
-  expect(post).toHaveBeenCalledWith('/adminPage/log/del', { id: manual.id })
+  await confirmRemoval([auto, errorLog, b])
+  expect(post).toHaveBeenCalledWith('/adminPage/log/del', { id: 'a' })
   expect(listCalls()).toHaveLength(2)
-  expect(tabTexts()).toEqual(['access.log'])
-  expect(selected()).toEqual(['access.log'])
+  expect(tabTexts()).toEqual(['access.log', 'error.log', 'b.log'])
+  expect(selected()).toEqual(['b.log'])
+
+  await click('tab-delete')
+  await confirmRemoval([auto, errorLog])
+  expect(post).toHaveBeenLastCalledWith('/adminPage/log/del', { id: 'b' })
+  expect(tabTexts()).toEqual(['access.log', 'error.log'])
+  expect(selected()).toEqual(['error.log'])
+})
+
+it('removing the only log shows the empty hint', async () => {
+  await open([manual])
+
+  await click('tab-delete')
+  logs = []
+  await vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+  await flushPromises()
+
+  expect(byId('log-empty').exists()).toBe(true)
+  expect(byId('log-tabs').exists()).toBe(false)
+})
+
+it('a failed or cancelled removal changes nothing', async () => {
+  // Arrange
+  await open()
+  await select(1)
+  const error = new Error('failed')
+  vi.mocked(post).mockRejectedValueOnce(error)
+  // Act
+  await click('tab-delete')
+  await vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+  // Assert
+  expect(notifyError).toHaveBeenCalledWith(error)
+  expect(post).toHaveBeenCalledTimes(1)
+  // 取消要按真的確認視窗
+  vi.mocked(Modal.confirm).mockRestore()
+  await click('tab-delete')
+  document.querySelector<HTMLButtonElement>('.ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary)')!.click()
+  await flushPromises()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(listCalls()).toHaveLength(1)
+  expect(selected()).toEqual(['custom.log'])
 })
 
 it('download uses the tab id and is disabled when the file is missing or unreadable', async () => {
@@ -351,6 +466,7 @@ it.each(['answer', 'failure'])('only the last list request counts: late %s', asy
   // Assert
   expect(listCalls()).toHaveLength(3)
   expect(tabTexts()).toEqual(['access.log', 'custom.log'])
+  expect(selected()).toEqual(['access.log'])
   expect(page.find('.ant-alert-error').exists()).toBe(false)
 })
 
