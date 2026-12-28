@@ -4,6 +4,7 @@ import { Alert, Button, ConfigProvider, Empty, Space, Spin, Switch, theme } from
 import { antLocaleOf } from '../../shared/antLocale'
 import { getLang, t } from '../../shared/i18n'
 import LogTable from './LogTable.vue'
+import type { LogTailData } from './types'
 import { useLogTail } from './useLogTail'
 
 const props = defineProps<{
@@ -11,6 +12,8 @@ const props = defineProps<{
   /** Fills its container instead of the window, under a page that has its own h1. */
   embedded?: boolean
 }>()
+/** Sent for every response, also while the display is paused. */
+const emit = defineEmits<{ state: [state: LogTailData['state']] }>()
 const { latest, visibleLines, paused, following, loading, error, outdated, setPaused, setFollowing, retry } = useLogTail(props.id)
 const { token } = theme.useToken()
 const locale = antLocaleOf(getLang())
@@ -89,6 +92,7 @@ function reloadPage(): void {
   window.location.reload()
 }
 
+watch(latest, (data) => { if (data) emit('state', data.state) })
 watch(visibleLines, () => { void scrollToLatest() })
 onMounted(() => {
   document.addEventListener('selectionchange', freezeSelection)
@@ -108,8 +112,20 @@ defineExpose({ copyVisible })
   <ConfigProvider :locale="locale">
     <component :is="embedded ? 'div' : 'main'" class="log-tail-page" :class="{ 'full-page': !embedded }" :style="pageStyle">
       <header class="viewer-header">
-        <component :is="embedded ? 'h2' : 'h1'" class="viewer-title">{{ t('logStr.viewerTitle') }}</component>
-        <p class="log-path">{{ latest?.path }}</p>
+        <div v-if="$slots['path-extra'] || $slots.actions" class="viewer-heading">
+          <div class="viewer-name">
+            <component :is="embedded ? 'h2' : 'h1'" class="viewer-title">{{ t('logStr.viewerTitle') }}</component>
+            <div class="viewer-path-row">
+              <p class="log-path">{{ latest?.path }}</p>
+              <slot name="path-extra" />
+            </div>
+          </div>
+          <div class="viewer-actions"><slot name="actions" /></div>
+        </div>
+        <template v-else>
+          <component :is="embedded ? 'h2' : 'h1'" class="viewer-title">{{ t('logStr.viewerTitle') }}</component>
+          <p class="log-path">{{ latest?.path }}</p>
+        </template>
         <div role="toolbar" :aria-label="t('logStr.toolbar')" class="toolbar">
           <Space class="toolbar-space" :size="[8, 8]">
             <Button :aria-label="pauseLabel" :aria-pressed="paused" @click="setPaused(!paused)">{{ pauseLabel }}</Button>
@@ -152,6 +168,13 @@ defineExpose({ copyVisible })
 .viewer-header { flex: none; padding: 16px; border-bottom: 1px solid; border-color: inherit; max-height: 65%; overflow-y: auto; }
 .viewer-title { margin: 0 0 8px; font-size: 20px; line-height: 1.4; }
 .log-path { margin: 0 0 12px; overflow-wrap: anywhere; }
+/* The basis lets the actions wrap only when the name gets too narrow, not because the path is long. */
+.viewer-heading { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; margin-bottom: 12px; }
+.viewer-name { flex: 1 1 240px; min-width: 0; }
+.viewer-heading .viewer-title { margin-bottom: 4px; }
+.viewer-path-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.viewer-path-row .log-path { margin: 0; min-width: 0; }
+.viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .toolbar { min-width: 0; }
 .toolbar-space { display: flex; flex-wrap: wrap; }
 .viewer-range { margin: 12px 0 0; overflow-wrap: anywhere; }

@@ -1,30 +1,59 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Modal, message } from 'ant-design-vue'
-import { get, post } from '../../shared/http'
+import { SessionExpiredError, get, post } from '../../shared/http'
 import { download } from '../../shared/download'
 import { notifyError } from '../../shared/notify'
 import ServerFilePicker from '../../shared/components/ServerFilePicker.vue'
+import LogTailPage from '../logTail/LogTailPage.vue'
+import type { LogEntry } from './api'
 import LogPage from './LogPage.vue'
 
-vi.mock('../../shared/http', () => ({ get: vi.fn(), post: vi.fn() }))
+const { viewerMounted } = vi.hoisted(() => ({ viewerMounted: vi.fn() }))
+vi.mock('../../shared/http', async (original) => ({
+  ...await original<typeof import('../../shared/http')>(), get: vi.fn(), post: vi.fn(),
+}))
 vi.mock('../../shared/download', () => ({ download: vi.fn() }))
 vi.mock('../../shared/notify', () => ({ notifyError: vi.fn() }))
+// 檢視器有自己的測試；替身只記掛載次數，並畫出頁面放進頁首的內容
+vi.mock('../logTail/LogTailPage.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    // 動態載入靠這個旗標取 default
+    __esModule: true,
+    default: defineComponent({
+      name: 'LogTailPage',
+      props: { id: String, embedded: Boolean },
+      emits: ['state'],
+      setup(props, { slots }) {
+        viewerMounted(props.id)
+        return () => h('div', { 'data-testid': 'viewer' }, [slots['path-extra']?.(), slots.actions?.()])
+      },
+    }),
+  }
+})
 
-const record = { id: 'a&b#', path: '/server/log' }
-const result = { records: [record], count: 1, limit: 10, curr: 1 }
+const auto: LogEntry = { id: 'auto-1', path: '/var/log/nginx/access.log', source: 'auto', role: 'access' }
+const manual: LogEntry = { id: 'a&b#', path: '/server/custom.log', source: 'manual', role: 'access' }
 const mountPage = () => mount(LogPage, { global: { stubs: { ServerFilePicker: true } } })
 let page: ReturnType<typeof mountPage>
+let logs: LogEntry[]
 
-beforeEach(async () => {
+async function open(entries: LogEntry[] = logs) {
+  logs = entries
+  page = mountPage()
+  await flushPromises()
+}
+
+beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
   const getStyle = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (element: Element) => getStyle(element))
   vi.spyOn(Modal, 'confirm').mockImplementation(vi.fn())
   vi.spyOn(message, 'warning').mockImplementation(vi.fn())
-  vi.mocked(get).mockImplementation(async () => ({ ...result, records: [record] }))
-  page = mountPage()
-  await flushPromises()
+  logs = [auto, manual]
+  vi.mocked(get).mockImplementation(async (url) =>
+    url.endsWith('/list') ? { logs: [...logs] } : { id: manual.id, path: manual.path })
 })
 
 afterEach(() => {
@@ -34,8 +63,26 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function click(key: string) {
-  await page.findAll('button').find(button => button.text() === key)!.trigger('click')
+const tabs = () => page.findAll('[role="tab"]')
+const tabTexts = () => tabs().map((tab) => tab.text())
+const selected = () => tabs().filter((tab) => tab.attributes('aria-selected') === 'true').map((tab) => tab.text())
+const viewer = () => page.getComponent(LogTailPage)
+const byId = (id: string) => page.find(`[data-testid="${id}"]`)
+const primaryButtons = () => page.findAll('.ant-btn-primary')
+const listCalls = () => vi.mocked(get).mock.calls.filter(([url]) => url === '/adminPage/log/list')
+
+async function select(index: number) {
+  await tabs()[index].trigger('click')
+  await flushPromises()
+}
+
+async function click(id: string) {
+  await byId(id).trigger('click')
+  await flushPromises()
+}
+
+async function sendState(state: string) {
+  viewer().vm.$emit('state', state)
   await flushPromises()
 }
 
@@ -45,7 +92,8 @@ async function submit() {
 }
 
 it('uses the selected server file when adding and reloads after save', async () => {
-  await click('logStr.add')
+  await open()
+  await click('log-add')
   await submit()
   expect(message.warning).toHaveBeenCalledWith('commonStr.noDir')
   expect(post).not.toHaveBeenCalled()
@@ -62,40 +110,265 @@ it('uses the selected server file when adding and reloads after save', async () 
 })
 
 it('keeps the editor open on save error and reports detail errors', async () => {
+  await open()
+  await select(1)
   const error = new Error('failed')
-  vi.mocked(get).mockRejectedValueOnce(error).mockResolvedValueOnce(record)
-  await click('commonStr.edit')
+  vi.mocked(get).mockRejectedValueOnce(error)
+  await click('tab-edit')
   expect(notifyError).toHaveBeenCalledWith(error)
-  await click('commonStr.edit')
-  expect(get).toHaveBeenCalledWith('/adminPage/log/detail', { id: record.id })
+  await click('tab-edit')
+  expect(get).toHaveBeenCalledWith('/adminPage/log/detail', { id: manual.id })
   vi.mocked(post).mockRejectedValueOnce(error)
   await submit()
   expect(notifyError).toHaveBeenCalledTimes(2)
-  expect(document.querySelector<HTMLInputElement>('#log-path')!.value).toBe(record.path)
+  expect(document.querySelector<HTMLInputElement>('#log-path')!.value).toBe(manual.path)
   document.querySelector<HTMLButtonElement>('.ant-modal-close')!.click()
   await flushPromises()
   expect(document.querySelector('#log-path')).toBeNull()
 })
 
-it('confirms removal before deleting and clears stale selections', async () => {
-  await page.get('tbody input[type=checkbox]').setValue(true)
-  await click('commonStr.delAll')
-  expect(post).not.toHaveBeenCalled()
-  await vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
-  expect(post).toHaveBeenCalledWith('/adminPage/log/del', { id: record.id })
-  await click('commonStr.delAll')
-  expect(message.warning).toHaveBeenCalledWith('commonStr.unselected')
-  await click('commonStr.del')
-  await vi.mocked(Modal.confirm).mock.calls[1][0].onOk!()
-  expect(post).toHaveBeenCalledTimes(2)
+it('disables adding, editing and deleting while the details load', async () => {
+  // Arrange
+  await open([manual])
+  let answer!: (value: unknown) => void
+  vi.mocked(get).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+  const disabled = () => ['log-add', 'tab-edit', 'tab-delete', 'tab-download']
+    .filter((id) => byId(id).attributes('disabled') !== undefined)
+  // Act
+  await click('tab-edit')
+  // Assert
+  expect(disabled()).toEqual(['log-add', 'tab-edit', 'tab-delete'])
+  answer({ id: manual.id, path: manual.path })
+  await flushPromises()
+  expect(disabled()).toEqual([])
 })
 
-it('downloads and opens the same encoded id', async () => {
-  await click('logStr.download')
-  expect(download).toHaveBeenCalledWith('/adminPage/log/down', { id: record.id })
-  await click('logStr.tail')
-  expect(document.querySelector('iframe')!.getAttribute('src')).toBe('/adminPage/log/tail?id=a%26b%23')
-  document.querySelector<HTMLButtonElement>('.ant-modal-close')!.click()
+it('confirms removal and selects the next tab', async () => {
+  // Arrange
+  await open()
+  await select(1)
+  // Act
+  await click('tab-delete')
+  // Assert
+  expect(post).not.toHaveBeenCalled()
+  logs = [auto]
+  await vi.mocked(Modal.confirm).mock.calls[0][0].onOk!()
   await flushPromises()
-  expect(document.querySelector('iframe')).toBeNull()
+  expect(post).toHaveBeenCalledWith('/adminPage/log/del', { id: manual.id })
+  expect(listCalls()).toHaveLength(2)
+  expect(tabTexts()).toEqual(['access.log'])
+  expect(selected()).toEqual(['access.log'])
+})
+
+it('download uses the tab id and is disabled when the file is missing or unreadable', async () => {
+  await open()
+  await select(1)
+  const disabled = () => byId('tab-download').attributes('disabled') !== undefined
+  expect(disabled()).toBe(false)
+
+  await click('tab-download')
+  expect(vi.mocked(download).mock.calls).toEqual([['/adminPage/log/down', { id: manual.id }]])
+
+  for (const [state, expected] of [['missing', true], ['ready', false], ['unreadable', true]] as const) {
+    await sendState(state)
+    expect(disabled(), state).toBe(expected)
+  }
+})
+
+it('a new viewer starts with the download enabled', async () => {
+  // Arrange
+  await open()
+  await sendState('missing')
+  expect(byId('tab-download').attributes('disabled')).toBeDefined()
+  // Act
+  await select(1)
+  // Assert
+  expect(byId('tab-download').attributes('disabled')).toBeUndefined()
+  await select(0)
+  expect(byId('tab-download').attributes('disabled')).toBeUndefined()
+})
+
+it('one tab per log, first selected, viewer embedded', async () => {
+  await open()
+
+  expect(tabTexts()).toEqual(['access.log', 'custom.log'])
+  expect(selected()).toEqual(['access.log'])
+  expect(page.findAllComponents(LogTailPage)).toHaveLength(1)
+  expect(viewer().props()).toEqual({ id: auto.id, embedded: true })
+  expect(page.get('[role="tablist"]').attributes('aria-label')).toBe('logStr.logTabs')
+  expect(document.querySelector('iframe, .ant-modal')).toBeNull()
+  expect(page.find('iframe, table, input[type="checkbox"]').exists()).toBe(false)
+  expect(page.text()).not.toContain('commonStr.delAll')
+  expect(page.text()).not.toContain('logStr.tail')
+})
+
+it('selecting a tab remounts the viewer with that id', async () => {
+  await open()
+
+  await select(1)
+
+  expect(selected()).toEqual(['custom.log'])
+  expect(viewerMounted.mock.calls).toEqual([[auto.id], [manual.id]])
+  expect(page.findAllComponents(LogTailPage)).toHaveLength(1)
+  expect(viewer().props('id')).toBe(manual.id)
+  await select(0)
+  expect(viewerMounted.mock.calls).toEqual([[auto.id], [manual.id], [auto.id]])
+})
+
+// 後端的 guid 只綁一個路徑，改了路徑仍用舊的檢視器會被拒絕
+it('remounts the viewer when the path changes, not on a plain reload', async () => {
+  // Arrange
+  await open()
+  await select(1)
+  const save = async () => {
+    await click('tab-edit')
+    await submit()
+  }
+  // Act
+  await save()
+  // Assert
+  expect(viewerMounted).toHaveBeenCalledTimes(2)
+  logs = [auto, { ...manual, path: '/server/moved.log' }]
+  await save()
+  expect(selected()).toEqual(['moved.log'])
+  expect(viewerMounted.mock.calls).toEqual([[auto.id], [manual.id], [manual.id]])
+})
+
+it('auto tab shows the source tag and download only', async () => {
+  // Arrange
+  await open()
+  const source = byId('tab-source')
+  const shownTips = () => [...document.querySelectorAll<HTMLElement>('.ant-tooltip')]
+    .filter((tip) => !tip.classList.contains('ant-tooltip-hidden') && tip.style.display !== 'none')
+    .map((tip) => tip.textContent)
+  // Assert
+  expect(source.text()).toBe('logStr.sourceAuto')
+  expect(source.attributes('tabindex')).toBe('0')
+  expect(tabs()[0].get('[title]').attributes('title')).toBe(auto.path)
+  expect(['tab-download', 'tab-edit', 'tab-delete'].map((id) => byId(id).exists())).toEqual([true, false, false])
+  expect(shownTips()).toEqual([])
+  await source.trigger('focus')
+  await vi.waitFor(() => expect(shownTips()).toEqual(['logStr.autoSourceHint']))
+  await source.trigger('blur')
+  await vi.waitFor(() => expect(shownTips()).toEqual([]))
+  await source.trigger('mouseenter')
+  await vi.waitFor(() => expect(shownTips()).toEqual(['logStr.autoSourceHint']))
+
+  await select(1)
+  expect(byId('tab-source').text()).toBe('logStr.sourceManual')
+  expect(byId('tab-source').attributes('tabindex')).toBeUndefined()
+  expect(tabs()[1].get('[title]').attributes('title')).toBe(manual.path)
+  expect(['tab-download', 'tab-edit', 'tab-delete'].map((id) => byId(id).text()))
+    .toEqual(['logStr.download', 'commonStr.edit', 'commonStr.del'])
+})
+
+it('a log without a path still has a tab name', async () => {
+  await open([{ ...manual, path: '' }])
+
+  expect(tabTexts()).toEqual(['logStr.path'])
+})
+
+it('empty list shows the hint and a single add button', async () => {
+  await open([])
+
+  expect(byId('log-empty').text()).toContain('logStr.noLogs')
+  expect(byId('log-empty').text()).toContain('logStr.noLogsHint')
+  expect(byId('log-tabs').exists()).toBe(false)
+  expect(primaryButtons().map((button) => button.text())).toEqual(['logStr.add'])
+  await click('log-add')
+  expect(document.querySelector('#log-path')).not.toBeNull()
+})
+
+it('add button sits at the end of the tab bar', async () => {
+  await open()
+
+  expect(page.get('[data-testid="log-tabs"] [role="tablist"] > :last-child').find('[data-testid="log-add"]').exists()).toBe(true)
+  expect(primaryButtons().map((button) => button.text())).toEqual(['logStr.add'])
+})
+
+it('shows a status without tabs while the first list loads', async () => {
+  // Arrange
+  let answer!: (value: unknown) => void
+  vi.mocked(get).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+  // Act
+  await open()
+  // Assert
+  expect(page.get('[role="status"]').text()).toBe('logStr.loading')
+  expect(byId('log-tabs').exists()).toBe(false)
+  expect(byId('log-empty').exists()).toBe(false)
+  answer({ logs })
+  await flushPromises()
+  expect(page.find('[role="status"]').exists()).toBe(false)
+  expect(tabs()).toHaveLength(2)
+  expect(page.get('[role="tablist"]').attributes('aria-label')).toBe('logStr.logTabs')
+})
+
+it('list failure shows the page error and reload', async () => {
+  // Arrange
+  vi.mocked(get).mockRejectedValueOnce(new Error('500'))
+  await open()
+  expect(page.get('.ant-alert-error').text()).toContain('spaStr.loadFailed')
+  expect(byId('log-tabs').exists()).toBe(false)
+  expect(byId('log-empty').exists()).toBe(false)
+  const reload = page.get('.ant-alert-error button')
+  expect(reload.text()).toBe('spaStr.reload')
+  // Act
+  await reload.trigger('click')
+  await flushPromises()
+  // Assert
+  expect(listCalls()).toHaveLength(2)
+  expect(page.find('.ant-alert-error').exists()).toBe(false)
+  expect(tabs()).toHaveLength(2)
+})
+
+it('an expired session is not a load failure', async () => {
+  vi.mocked(get).mockRejectedValueOnce(new SessionExpiredError())
+
+  await open()
+
+  expect(page.find('.ant-alert-error').exists()).toBe(false)
+  expect(byId('log-empty').exists()).toBe(false)
+})
+
+it.each(['answer', 'failure'])('only the last list request counts: late %s', async (kind) => {
+  // Arrange
+  await open()
+  await select(1)
+  let settle!: () => void
+  vi.mocked(get).mockReturnValueOnce(new Promise((resolve, reject) => {
+    settle = () => (kind === 'answer' ? resolve({ logs: [] }) : reject(new Error('late')))
+  }))
+  const remove = async () => {
+    await click('tab-delete')
+    void vi.mocked(Modal.confirm).mock.lastCall![0].onOk!()
+    await flushPromises()
+  }
+  await remove()
+  await remove()
+  // Act
+  settle()
+  await flushPromises()
+  // Assert
+  expect(listCalls()).toHaveLength(3)
+  expect(tabTexts()).toEqual(['access.log', 'custom.log'])
+  expect(page.find('.ant-alert-error').exists()).toBe(false)
+})
+
+// 重新載入模組才會再跑一次動態載入，放在最後
+it('viewer chunk failure shows the message in its place', async () => {
+  // Arrange
+  // 正式環境由 bootstrap 的 errorHandler 記錄；沒設的話 Vue 在開發模式會改成再丟一次
+  const errorHandler = vi.fn()
+  vi.resetModules()
+  vi.doMock('../logTail/LogTailPage.vue', () => { throw new Error('chunk 404') })
+  const { get: freshGet } = await import('../../shared/http')
+  vi.mocked(freshGet).mockResolvedValue({ logs })
+  const FreshPage = (await import('./LogPage.vue')).default
+  // Act
+  page = mount(FreshPage, { global: { stubs: { ServerFilePicker: true }, config: { errorHandler } } }) as typeof page
+  // Assert
+  await vi.waitFor(() => expect(page.find('[role="tabpanel"] .ant-alert-error').exists()).toBe(true))
+  expect(page.get('[role="tabpanel"] .ant-alert-error').text()).toBe('spaStr.loadFailed')
+  expect(tabs()).toHaveLength(2)
+  expect(errorHandler).toHaveBeenCalledTimes(1)
 })
