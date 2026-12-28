@@ -1,7 +1,8 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
-import { setMessages } from '../../shared/i18n'
+import { setMessages, t } from '../../shared/i18n'
+import LogTable from './LogTable.vue'
 import LogTailPage from './LogTailPage.vue'
 import { mountLogTail } from './main'
 import { ApiError, SessionExpiredError, setRedirect } from '../../shared/http'
@@ -12,7 +13,9 @@ vi.mock('./api', () => ({ loadTail }))
 let wrapper: VueWrapper
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 const lines = ['  <script>bad()</script>', '\tend']
-const data = (value = lines, state = 'ready') => ({ state, path: '/logs/access.log', lines: value, limit: 500 })
+const accessLine = (path: string) => `10.0.0.5 - - [27/Dec/2026:16:07:56 +0800] "GET ${path} HTTP/1.1" 200 612 "-" "curl/8.7.1"`
+const errorLine = (message: string) => `2026/12/27 10:52:16 [error] 31#31: ${message}`
+const data = (value = lines, state = 'ready', role = 'access') => ({ state, path: '/logs/access.log', lines: value, limit: 500, role })
 const labels = {
   'logStr.viewerTitle': 'Log viewer', 'logStr.copyVisible': 'Copy visible lines',
   'logStr.pauseDisplay': 'Pause display', 'logStr.resumeDisplay': 'Resume display',
@@ -27,10 +30,14 @@ const labels = {
   'logStr.visibleRange': 'Showing {0} lines (up to {1}); log excerpt only.',
 }
 const button = (name: string) => wrapper.get(`button[aria-label="${name}"]`)
-async function render() {
-  wrapper = mount(LogTailPage, { props: { id: 'saved-id' }, attachTo: document.body })
+async function render(props: { embedded?: boolean } = {}) {
+  wrapper = mount(LogTailPage, { props: { id: 'saved-id', ...props }, attachTo: document.body })
   await flushPromises()
 }
+// textContent instead of text(), which trims.
+const rawTexts = () => wrapper.findAll('[data-testid="raw-text"]').map((raw) => raw.element.textContent)
+const firstRaw = () => wrapper.get('[data-testid="raw-text"]').element
+const table = () => wrapper.getComponent(LogTable)
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -55,19 +62,22 @@ describe('LogTailPage', () => {
     await render()
 
     expect(wrapper.get('h1').text()).toBe('Log viewer')
-    expect(wrapper.get('pre').element.textContent).toBe('  <script>bad()</script>\n\tend')
+    expect(rawTexts()).toEqual(['  <script>bad()</script>', '\tend'])
     expect(wrapper.find('script').exists()).toBe(false)
     expect(wrapper.get('[role="region"]').attributes('aria-label')).toBe('Log content')
     expect(loadTail).toHaveBeenCalledWith('saved-id', expect.any(String), expect.any(AbortSignal))
   })
 
   it('whitespaceAndWrap: preserves whitespace and toggles wrapping', async () => {
+    // Arrange
     await render()
-
+    expect(table().props('wrap')).toBe(false)
+    // Act
     await wrapper.get('[role="switch"]').trigger('click')
-
-    expect(wrapper.get('pre').classes()).toContain('wrap-lines')
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
+    // Assert
+    expect(table().props('wrap')).toBe(true)
+    expect(wrapper.get('[data-testid="log-table"]').classes()).toContain('wrap-lines')
+    expect(rawTexts()).toEqual(lines)
     expect(wrapper.get('[data-testid="visible-range"]').text()).toBe('Showing 2 lines (up to 500); log excerpt only.')
   })
 
@@ -84,7 +94,7 @@ describe('LogTailPage', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(lines.join('\n'))
     expect(wrapper.get('[data-testid="visible-range"]').text()).toBe('Showing 2 lines (up to 500); log excerpt only.')
     expect(wrapper.get('[role="status"]').text()).toContain('Copied')
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
+    expect(rawTexts()).toEqual(lines)
   })
 
   it('clipboardDeniedShowsReadonlyTextarea: retains the clicked snapshot after async denial', async () => {
@@ -122,22 +132,22 @@ describe('LogTailPage', () => {
     await render()
     const region = wrapper.get('[role="region"]')
     Object.defineProperties(region.element, { scrollHeight: { value: 500 }, clientHeight: { value: 100 } })
-    const node = wrapper.get('code').element.firstChild
+    const node = firstRaw().firstChild
     // Act
     await region.trigger('scroll')
     loadTail.mockResolvedValue(data(['new background lines']))
     await vi.advanceTimersByTimeAsync(1000)
     // Assert
     expect(loadTail).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('code').element.firstChild).toBe(node)
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
+    expect(firstRaw().firstChild).toBe(node)
+    expect(rawTexts()).toEqual(lines)
     expect(button('Follow latest').attributes('aria-pressed')).toBe('false')
   })
 
   it('keeps an active selection and its text node stable through background polling', async () => {
     // Arrange
     await render()
-    const node = wrapper.get('code').element.firstChild!
+    const node = firstRaw().firstChild!
     const range = document.createRange()
     range.setStart(node, 0)
     range.setEnd(node, 5)
@@ -147,15 +157,15 @@ describe('LogTailPage', () => {
     loadTail.mockResolvedValue(data(['latest']))
     await vi.advanceTimersByTimeAsync(1000)
     // Assert
-    expect(wrapper.get('code').element.firstChild).toBe(node)
-    expect(document.getSelection()!.toString()).toBe(lines.join('\n').slice(0, 5))
+    expect(firstRaw().firstChild).toBe(node)
+    expect(document.getSelection()!.toString()).toBe(lines[0].slice(0, 5))
     expect(button('Follow latest').attributes('aria-pressed')).toBe('false')
   })
 
   it('toggles following off without stopping polling or replacing text nodes, then publishes latest when enabled', async () => {
     // Arrange
     await render()
-    const node = wrapper.get('code').element.firstChild
+    const node = firstRaw().firstChild
     expect(button('Follow latest').attributes('aria-pressed')).toBe('true')
     // Act
     await button('Follow latest').trigger('click')
@@ -164,24 +174,24 @@ describe('LogTailPage', () => {
     await vi.advanceTimersByTimeAsync(1000)
     // Assert
     expect(loadTail).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
-    expect(wrapper.get('code').element.firstChild).toBe(node)
+    expect(rawTexts()).toEqual(lines)
+    expect(firstRaw().firstChild).toBe(node)
     await button('Follow latest').trigger('click')
     expect(button('Follow latest').attributes('aria-pressed')).toBe('true')
-    expect(wrapper.get('pre').element.textContent).toBe('latest background snapshot')
+    expect(rawTexts()).toEqual(['latest background snapshot'])
   })
 
   it('does not clear a viewer selection when explicitly disabling following', async () => {
     // Arrange
     await render()
     const range = document.createRange()
-    range.selectNodeContents(wrapper.get('code').element)
+    range.selectNodeContents(firstRaw())
     document.getSelection()!.addRange(range)
     // Act
     await button('Follow latest').trigger('click')
     // Assert
     expect(button('Follow latest').attributes('aria-pressed')).toBe('false')
-    expect(document.getSelection()!.toString()).toBe(lines.join('\n'))
+    expect(document.getSelection()!.toString()).toBe(lines[0])
   })
 
   it('explicitFollowResumes: resumes only when both pause and follow permit publishing', async () => {
@@ -196,10 +206,10 @@ describe('LogTailPage', () => {
     // Act
     await button('Follow latest').trigger('click')
     // Assert
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
+    expect(rawTexts()).toEqual(lines)
     await button('Resume display').trigger('click')
     await nextTick()
-    expect(wrapper.get('pre').element.textContent).toBe('latest')
+    expect(rawTexts()).toEqual(['latest'])
   })
 
   it.each([
@@ -219,14 +229,14 @@ describe('LogTailPage', () => {
     loadTail.mockRejectedValue(new Error('network'))
     await vi.advanceTimersByTimeAsync(1000)
     expect(wrapper.get('[role="alert"]').text()).toContain('commonStr.error')
-    expect(wrapper.get('pre').element.textContent).toBe(lines.join('\n'))
+    expect(rawTexts()).toEqual(lines)
     // Act
     loadTail.mockResolvedValue(data(['recovered']))
     await button('Retry').trigger('click')
     await flushPromises()
     // Assert
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    expect(wrapper.get('pre').element.textContent).toBe('recovered')
+    expect(rawTexts()).toEqual(['recovered'])
   })
 
   it('node outdated shows reload instead of retry', async () => {
@@ -262,7 +272,7 @@ describe('LogTailPage', () => {
     loadTail.mockResolvedValue(data(['latest']))
     await vi.advanceTimersByTimeAsync(1000)
     // Assert
-    expect(wrapper.get('pre').element.textContent).toBe('latest')
+    expect(rawTexts()).toEqual(['latest'])
     expect(button('Follow latest').attributes('aria-pressed')).toBe('true')
   })
 
@@ -270,7 +280,7 @@ describe('LogTailPage', () => {
     // Arrange
     await render()
     const range = document.createRange()
-    range.selectNodeContents(wrapper.get('code').element)
+    range.selectNodeContents(firstRaw())
     document.getSelection()!.addRange(range)
     document.dispatchEvent(new Event('selectionchange'))
     loadTail.mockResolvedValue(data(['latest']))
@@ -279,7 +289,7 @@ describe('LogTailPage', () => {
     await button('Follow latest').trigger('click')
     // Assert
     expect(document.getSelection()!.isCollapsed).toBe(true)
-    expect(wrapper.get('pre').element.textContent).toBe('latest')
+    expect(rawTexts()).toEqual(['latest'])
   })
 
   it('disables copying while loading and exposes the loading state', async () => {
@@ -289,6 +299,167 @@ describe('LogTailPage', () => {
     expect(button('Copy visible lines').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[role="region"]').attributes('aria-busy')).toBe('true')
     expect(wrapper.text()).toContain('Loading log')
+  })
+
+  it.each([
+    ['error', true], ['access', false],
+  ])('wrap defaults to on for error and off for access: %s', async (role, expected) => {
+    loadTail.mockResolvedValue(data(lines, 'ready', role))
+
+    await render()
+
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe(String(expected))
+    expect(table().props('wrap')).toBe(expected)
+  })
+
+  it.each([
+    ['error', false], ['access', true],
+  ])('a chosen wrap setting survives later polls: %s', async (role, chosen) => {
+    // Arrange
+    loadTail.mockResolvedValue(data(lines, 'ready', role))
+    await render()
+    await wrapper.get('[role="switch"]').trigger('click')
+    // Act
+    loadTail.mockResolvedValue(data(['latest'], 'ready', role))
+    await vi.advanceTimersByTimeAsync(1000)
+    // Assert
+    expect(rawTexts()).toEqual(['latest'])
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe(String(chosen))
+    expect(table().props('wrap')).toBe(chosen)
+  })
+
+  it('passes role and visible lines to the table', async () => {
+    // Arrange
+    const shown = [errorLine('first'), 'not a log line']
+    loadTail.mockResolvedValue(data(shown, 'ready', 'error'))
+    await render()
+    await button('Pause display').trigger('click')
+    // Act
+    loadTail.mockResolvedValue(data([errorLine('hidden while paused')], 'ready', 'error'))
+    await vi.advanceTimersByTimeAsync(1000)
+    // Assert
+    expect(loadTail).toHaveBeenCalledTimes(2)
+    expect(table().props()).toEqual({ lines: shown, role: 'error', wrap: true })
+    expect(wrapper.findAll('th')).toHaveLength(4)
+  })
+
+  // jsdom does no layout: the class stands for the full-page rules, measured in a real browser.
+  it('embedded uses h2 and is not fixed', async () => {
+    await render({ embedded: true })
+
+    expect(wrapper.get('h2').text()).toBe('Log viewer')
+    expect(wrapper.find('h1').exists()).toBe(false)
+    expect(wrapper.find('main').exists()).toBe(false)
+    expect(wrapper.get('.log-tail-page').classes()).not.toContain('full-page')
+    expect(rawTexts()).toEqual(lines)
+  })
+
+  it('standalone keeps h1', async () => {
+    await render()
+
+    expect(wrapper.get('h1').text()).toBe('Log viewer')
+    expect(wrapper.find('h2').exists()).toBe(false)
+    expect(wrapper.get('main').classes()).toEqual(expect.arrayContaining(['log-tail-page', 'full-page']))
+  })
+
+  it('selection inside a table cell freezes the rows', async () => {
+    // Arrange
+    loadTail.mockResolvedValue(data([accessLine('/first'), accessLine('/second')]))
+    await render()
+    const pathCell = () => wrapper.findAll('[data-testid="log-row"]')[0].findAll('td')[3].get('span').element
+    const node = pathCell().firstChild!
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    document.getSelection()!.addRange(range)
+    // Act
+    document.dispatchEvent(new Event('selectionchange'))
+    loadTail.mockResolvedValue(data([accessLine('/second'), accessLine('/third'), accessLine('/fourth')]))
+    await vi.advanceTimersByTimeAsync(1000)
+    // Assert
+    expect(loadTail).toHaveBeenCalledTimes(2)
+    expect(pathCell().firstChild).toBe(node)
+    expect(document.getSelection()!.toString()).toBe('/first')
+    expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(2)
+    expect(button('Follow latest').attributes('aria-pressed')).toBe('false')
+  })
+
+  it('count text still includes raw rows', async () => {
+    const parsed = Array.from({ length: 10 }, (_, index) => errorLine(`message ${index}`))
+    loadTail.mockResolvedValue(data([...parsed, 'a continuation line'], 'ready', 'error'))
+
+    await render()
+
+    expect(rawTexts()).toEqual(['a continuation line'])
+    expect(wrapper.get('[data-testid="visible-range"]').text()).toBe(t('logStr.visibleRange', 11, 500))
+  })
+
+  describe('when the content changes its height', () => {
+    let observers: { callback: ResizeObserverCallback; disconnect: ReturnType<typeof vi.fn> }[]
+    async function narrowTo(width: number) {
+      const entries = [{ contentRect: { width } }] as unknown as ResizeObserverEntry[]
+      observers.forEach(({ callback }) => callback(entries, {} as ResizeObserver))
+      await flushPromises()
+    }
+    async function renderAtTheEnd() {
+      loadTail.mockResolvedValue(data([accessLine('/first')]))
+      await render()
+      const region = wrapper.get('[role="region"]').element
+      // The cards of a narrow viewer are taller than the table measured first.
+      Object.defineProperties(region, { scrollHeight: { value: 900 }, clientHeight: { value: 100 } })
+      region.scrollTop = 200
+      return region
+    }
+
+    beforeEach(() => {
+      observers = []
+      vi.stubGlobal('ResizeObserver', class {
+        observe = vi.fn()
+        disconnect = vi.fn()
+        constructor(readonly callback: ResizeObserverCallback) { observers.push(this) }
+      })
+    })
+
+    it('stays at the latest line while following', async () => {
+      const region = await renderAtTheEnd()
+
+      await narrowTo(360)
+
+      expect(wrapper.find('[data-testid="log-cards"]').exists()).toBe(true)
+      expect(region.scrollTop).toBe(900)
+    })
+
+    it.each(['Follow latest', 'Pause display'])('does not move the reader after %s is used', async (control) => {
+      const region = await renderAtTheEnd()
+      await button(control).trigger('click')
+
+      await narrowTo(360)
+
+      expect(wrapper.find('[data-testid="log-cards"]').exists()).toBe(true)
+      expect(region.scrollTop).toBe(200)
+    })
+
+    it('stops observing when it is unmounted', async () => {
+      await renderAtTheEnd()
+
+      wrapper.unmount()
+
+      expect(observers).toHaveLength(2)
+      observers.forEach(({ disconnect }) => expect(disconnect).toHaveBeenCalledTimes(1))
+    })
+  })
+
+  it.each([
+    ['missing', () => Promise.resolve(data([], 'missing'))],
+    ['unreadable', () => Promise.resolve(data([], 'unreadable'))],
+    ['empty', () => Promise.resolve(data([]))],
+    ['failed', () => Promise.reject(new Error('network'))],
+    ['loading', () => new Promise(() => {})],
+  ])('shows no table without lines: %s', async (_, answer) => {
+    loadTail.mockImplementation(answer)
+
+    await render()
+
+    expect(wrapper.get('[role="region"]').find('table, pre').exists()).toBe(false)
   })
 })
 
