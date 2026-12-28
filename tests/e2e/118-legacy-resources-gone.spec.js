@@ -106,3 +106,19 @@ test('pages render without legacy assets', async ({ page }) => {
     }, url).toEqual({ status: 200, legacy: [] });
   }
 });
+
+test('dashboard works without its entry', async ({ page }) => {
+  const entryRequests = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/js/spa/dashboard.js') entryRequests.push(request.url());
+  });
+  await login(page);
+
+  await page.goto('/adminPage/monitor');
+
+  const title = page.locator('#dashboardApp #dashboard-title');
+  await expect(title).toBeVisible();
+  await expect(title).toHaveJSProperty('tagName', 'H2');
+  expect(await statusesOf(page.request, ['/js/spa/dashboard.css'])).toEqual({ '/js/spa/dashboard.css': 200 });
+  expect(entryRequests).toEqual([]);
+});

@@ -22,6 +22,8 @@ const REMOVED_STATIC = [
   'js/adminPage', 'lib/ztree', 'lib/auto-line-number', 'lib/echarts', 'lib/vue', 'lib/base64',
   'lib/layui/layui.js', 'lib/layui/exts',
 ];
+// 只有舊監控頁在用的 Vue 入口；儀表板本身由監控頁以分塊載入
+const REMOVED_ENTRY = 'frontend/src/pages/dashboard/main.ts';
 const MESSAGE_FILES = ['messages.properties', 'messages_en_US.properties', 'messages_zh_TW.properties'];
 
 // 測試跑出來的資料與套件不是原始碼
@@ -68,7 +70,8 @@ test('every include target exists', () => {
 });
 
 test('legacy static files are gone', () => {
-  const left = REMOVED_STATIC.filter(name => fs.existsSync(path.join(staticRoot, name)));
+  const removed = [...REMOVED_STATIC.map(name => path.join(staticRoot, name)), path.join(repoRoot, REMOVED_ENTRY)];
+  const left = removed.filter(file => fs.existsSync(file)).map(file => relative(repoRoot, file));
 
   assert.deepEqual(left, []);
 });
