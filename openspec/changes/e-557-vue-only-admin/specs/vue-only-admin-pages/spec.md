@@ -6,7 +6,7 @@
 
 ### Requirement: 後台頁一律顯示 Vue 版
 
-admin、basic、conf、export、http、log、logTail、monitor、operatelog、protectionCert、remote、server、siteResource、sso、stream、template、upstream 這 17 頁的網址 MUST 一律回 Vue 頁；網址帶 `legacy=1`、或以舊頁的分頁表單 POST（admin、operatelog、log、server 帶 `curr`、`limit` 與有效的 `_csrf`）時也一樣，這些參數不起作用；基礎參數頁沒有「舊版」連結。
+admin、basic、conf、export、http、log、logTail、monitor、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream 這 17 頁的網址 MUST 一律回 Vue 頁；網址帶 `legacy=1`、或以舊頁的分頁表單 POST（admin、operateLog、log、server 帶 `curr`、`limit` 與有效的 `_csrf`）時也一樣，這些參數不起作用；基礎參數頁沒有「舊版」連結。
 
 #### Scenario: 17 頁帶 legacy=1
 
