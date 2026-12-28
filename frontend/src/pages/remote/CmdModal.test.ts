@@ -137,6 +137,8 @@ it('servers run in tick order', async () => {
   for (const ids of [['A'], ['local', 'A'], ['local', 'B', 'C', 'A'], ['B', 'C', 'A'], ['local', 'B', 'C', 'A']]) {
     picker.vm.$emit('update:value', ids)
   }
+  await flushPromises()
   await submit()
   expect(vi.mocked(runCmd).mock.calls).toEqual([[['A', 'B', 'C', 'local'], 'check', undefined]])
+  expect(picker.props('value')).toEqual(['local', 'B', 'C', 'A'])
 })

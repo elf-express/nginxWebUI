@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Button, Input, Modal, Select, SelectOptGroup, SelectOption, message } from 'ant-design-vue'
 import TreePicker from '../../shared/components/TreePicker.vue'
 import { t } from '../../shared/i18n'
@@ -11,7 +11,9 @@ import CmdResultModal from './CmdResultModal.vue'
 const props = defineProps<{ open: boolean; startCmds: string[]; stopCmds: string[] }>()
 const emit = defineEmits<{ close: [] }>()
 const tree = ref<PickerNode[]>()
+// selected keeps tick order for running; checked is the same servers in tree order for the tags.
 const selected = ref<string[]>([])
+const checked = computed(() => collectServers(selected.value, tree.value ?? []))
 const cmd = ref('check')
 const interval = ref('1')
 const busy = ref(false)
@@ -44,8 +46,7 @@ function cancel() {
 
 function submit() {
   if (busy.value || !tree.value) return
-  const included = new Set(collectServers(selected.value, tree.value))
-  const servers = selected.value.filter(id => included.has(id))
+  const servers = selected.value.filter(id => checked.value.includes(id))
   if (!servers.length) return message.warning(t('remoteStr.noSelect'))
   const action = cmd.value
   const seconds = action === 'reload' ? interval.value.trim() : undefined
@@ -73,7 +74,7 @@ function submit() {
   <Modal :open="open" :title="t('remoteStr.cmdOver')" :width="700" @cancel="cancel">
     <div v-if="tree" class="cmd-fields">
       <label for="cmd-servers">{{ t('remoteStr.server') }}</label>
-      <TreePicker id="cmd-servers" multiple :tree-data="tree" :value="selected" @update:value="v => selected = keepTickOrder(selected, Array.isArray(v) ? v : [v])" />
+      <TreePicker id="cmd-servers" multiple :tree-data="tree" :value="checked" @update:value="v => selected = keepTickOrder(selected, Array.isArray(v) ? v : [v])" />
       <label for="cmd-select">{{ t('remoteStr.cmd') }}</label>
       <Select id="cmd-select" v-model:value="cmd" :virtual="false">
         <SelectOption v-for="value in ['check', 'replace', 'reload']" :key="value" :value="value">
