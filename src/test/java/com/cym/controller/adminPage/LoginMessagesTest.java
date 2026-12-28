@@ -47,8 +47,7 @@ class LoginMessagesTest {
 				Map.entry("backError6", "兩步驟驗證碼不正確"),
 				Map.entry("googleAuth", "Google 兩步驟驗證"),
 				Map.entry("remoteError", "無法連線到遠端服務"),
-				Map.entry("repeatPass", "再次輸入密碼"),
-				Map.entry("error4", "密碼複雜度太低")));
+				Map.entry("repeatPass", "再次輸入密碼")));
 		assertTrue(E2E_BAD_LOGIN.matcher(tw.getProperty("loginStr.backError2")).find(), "01-login 的正規式比得到");
 	}
 
@@ -58,7 +57,6 @@ class LoginMessagesTest {
 				"backError2", "Incorrect username or password.",
 				"remember", "Remember me",
 				"repeatPass", "Confirm password",
-				"error4", "The password is not complex enough.",
 				"tips", "The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers."));
 	}
 

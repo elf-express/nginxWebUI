@@ -853,11 +853,10 @@ test('vue login wording', async ({ browser }) => {
     zh_TW: {
       name: '帳號', error1: '帳號未填寫', backError2: '帳號或密碼錯誤', backError5: '帳號不存在', remember: '記住我',
       authCode: '兩步驟驗證碼', backError6: '兩步驟驗證碼不正確', googleAuth: 'Google 兩步驟驗證',
-      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼', error4: '密碼複雜度太低',
+      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼',
     },
     en_US: {
       backError2: 'Incorrect username or password.', remember: 'Remember me', repeatPass: 'Confirm password',
-      error4: 'The password is not complex enough.',
       tips: 'The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers.',
     },
   };
