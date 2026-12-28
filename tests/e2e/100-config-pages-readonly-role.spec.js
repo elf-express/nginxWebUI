@@ -326,7 +326,7 @@ test.describe('api writes', () => {
 });
 
 test.describe('reads', () => {
-  test('limited opens the four pages and legacy pages', async ({ browser }) => {
+  test('limited opens the four pages with and without legacy flag', async ({ browser }) => {
     await fresh('pages');
     const ctx = await instance.browser(browser, instance.limited);
     try {
@@ -337,6 +337,8 @@ test.describe('reads', () => {
         expect(res.status(), p).toBe(200);
         expect(res.headers()['content-type'] || '', p).toContain('text/html');
         expect(res.headers()['location'] ?? null, p).toBeNull();
+        // Boolean, so that a failure does not print the page with its CSRF token.
+        expect((await res.text()).includes('id="app"'), p).toBe(true);
       }
     } finally {
       await ctx.close();

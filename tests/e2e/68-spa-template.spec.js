@@ -29,12 +29,6 @@ async function open(page) {
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.template']);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-collapse')).toBeVisible();
-}
-
 async function json(res) {
   const body = await res.json();
   expect(body.success, JSON.stringify(body)).toBe(true);
@@ -106,11 +100,6 @@ test('loads Vue version by default', async ({ page }) => {
   await expect(page.locator('#app .layui-collapse')).toHaveCount(0);
   await expect(button(toolbar(page), 'templateStr.add')).toBeVisible();
   await expect(button(toolbar(page), 'commonStr.delAll')).toBeVisible();
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 for (const [name, pattern, response, textOf] of [

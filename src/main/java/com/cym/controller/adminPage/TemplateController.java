@@ -53,32 +53,8 @@ public class TemplateController extends BaseController {
 	};
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/template/spa.html");
-			return modelAndView;
-		}
-
-		List<Template> templateList = sqlHelper.findAll(Template.class);
-
-		// Build TemplateExt list
-		List<TemplateExt> allExts = new ArrayList<>();
-		for (Template template : templateList) {
-			TemplateExt ext = new TemplateExt();
-			ext.setTemplate(template);
-			ext.setParamList(templateService.getParamList(template.getId()));
-			ext.setCount(ext.getParamList().size());
-			allExts.add(ext);
-		}
-
-		List<TemplateGroupExt> groupList = buildGroups(allExts);
-
-		modelAndView.put("templateList", allExts);
-		modelAndView.put("groupList", groupList);
-		// 編輯彈窗分組下拉
-		List<Map<String, String>> groupOptions = buildGroupOptions();
-		modelAndView.put("groupOptions", groupOptions);
-		modelAndView.view("/adminPage/template/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/template/spa.html");
 		return modelAndView;
 	}
 

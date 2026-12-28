@@ -20,7 +20,6 @@ import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.core.handle.UploadedFile;
 
-import com.cym.config.AdminCsrfGuard;
 import com.cym.config.HomeConfig;
 import cn.hutool.core.io.FileUtil;
 import org.slf4j.Logger;
@@ -80,25 +79,8 @@ public class AdminController extends BaseController {
 	String projectName;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
-		// laypage 表單 POST 不含 legacy=1，但有 base.js 加入的 _csrf，可與遠端轉發的 GET 區分。
-		Context ctx = Context.current();
-		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
-				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
-		if (!"1".equals(legacy) && !legacyPaging) {
-			modelAndView.view("/adminPage/admin/spa.html");
-			return modelAndView;
-		}
-		setPage(page);
-		page = adminService.search(page);
-		Map<String, Boolean> keySetById = new HashMap<>();
-		List<Admin> admins = page.getRecords();
-		for (Admin admin : admins) {
-			keySetById.put(admin.getId(), keySet(admin));
-		}
-		modelAndView.put("keySetById", keySetById);
-		modelAndView.put("page", page);
-		modelAndView.view("/adminPage/admin/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/admin/spa.html");
 		return modelAndView;
 	}
 

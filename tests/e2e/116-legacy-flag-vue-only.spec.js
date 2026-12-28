@@ -1,4 +1,4 @@
-// E-821、E-822、E-823：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
+// E-821、E-822、E-823、E-824：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -6,6 +6,27 @@ const { test, expect } = require('@playwright/test');
 const { login, apiPost, createLimitedAdmin, csrfHeaders, fixturePass, newSessionAs, TEST_DATA_DIR } = require('./helpers');
 
 const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
+
+// 有一則會讓兩步驗證金鑰進到畫面：整檔不留 trace、錄影與原始截圖，失敗時改存遮住金鑰的截圖（同 89）。
+// trace、video 是 worker 層選項，不能只放在 describe 裡。
+const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  try {
+    // 等對話框動畫結束，遮罩位置才對得上
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) if (/[A-Z2-7]{32}/.test(n.nodeValue) && n.parentElement) n.parentElement.setAttribute('data-e613-mask', '');
+    });
+    const png = testInfo.outputPath('masked-failure.png');
+    await page.screenshot({ path: png, mask: SECRET_MASKS.map((s) => page.locator(s)), maskColor: '#FF00FF', animations: 'disabled' });
+    await testInfo.attach('masked-failure', { path: png, contentType: 'image/png' });
+  } catch (e) {
+    await testInfo.attach('masked-failure-error', { body: String(e && e.name), contentType: 'text/plain' });
+  }
+});
 
 function withDb(fn) {
   const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
@@ -98,6 +119,11 @@ const PAGES = [
   { page: 'sso', legacyOnly: '#addForm' },
   { page: 'log', legacyOnly: '.layui-body .layui-table' },
   { page: 'operateLog', legacyOnly: '.layui-body .layui-table' },
+  { page: 'upstream', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'stream', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'basic', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'template', legacyOnly: '.layui-collapse' },
+  { page: 'admin', legacyOnly: '.layui-body .layui-table' },
 ];
 
 for (const row of PAGES) {
@@ -366,6 +392,63 @@ test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
   }
 });
 
+test('limited account gets read-only vue page with legacy flag', async ({ page, browser }) => {
+  await login(page);
+  const url = '/adminPage/basic?legacy=1';
+  const dictionary = await messages(page);
+  const limited = { name: 'e824-limited', pass: fixturePass('e824-limited') };
+  const modules = ['ngx_stream_module.so', 'ngx_stream_geoip2_module.so'];
+  // 測試機磁碟上可能沒有模組，改寫 pageData 讓開關出現
+  const showModules = (target) => target.route('**/adminPage/basic/pageData*', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.obj.isLinux = true;
+    json.obj.modulesOnDisk = modules;
+    await route.fulfill({ response, json });
+  });
+  const writeButtons = ['basicStr.add', 'commonStr.delAll'].map((key) => dictionary[key]);
+  let limitedId;
+  let limitedContext;
+  try {
+    limitedId = await createLimitedAdmin(page.request, limited);
+    limitedContext = await newSessionAs(browser, limited.name, limited.pass);
+    const limitedPage = await limitedContext.newPage();
+    await showModules(limitedPage);
+    await limitedPage.goto(url);
+    await expect(limitedPage.locator('#app')).toHaveCount(1);
+    // 提示要等角色回應才出現，出現後「0 個按鈕」才算數
+    const notice = limitedPage.locator('#app .config-pages-readonly');
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toHaveText(dictionary['spaStr.readOnlyConfigPages']);
+    for (const name of writeButtons) {
+      await expect(limitedPage.getByRole('button', { name }), name).toHaveCount(0);
+    }
+    await expect(limitedPage.getByRole('switch')).toHaveCount(2);
+    for (const name of modules) {
+      await expect(limitedPage.getByRole('switch', { name, exact: true }), name).toBeDisabled();
+    }
+
+    // 對照：同樣的按鈕名稱在超管頁找得到，開關可以按
+    await showModules(page);
+    await page.goto(url);
+    for (const name of writeButtons) {
+      await expect(page.getByRole('button', { name }), name).toHaveCount(1);
+    }
+    for (const name of modules) {
+      await expect(page.getByRole('switch', { name, exact: true }), name).toBeEnabled();
+    }
+  } finally {
+    try {
+      await limitedContext?.close();
+    } finally {
+      if (limitedId) {
+        const deleted = await (await apiPost(page.request, '/adminPage/admin/del', { form: { id: limitedId } })).json();
+        expect(deleted.success).toBe(true);
+      }
+    }
+  }
+});
+
 test('paging form post returns vue page: log', async ({ page }) => {
   await login(page);
   const response = await formPost(page, '/adminPage/log', { curr: '2', limit: '10' });
@@ -382,6 +465,68 @@ test('paging form post returns vue page: operateLog', async ({ page }) => {
   const html = await response.text();
   expect(html).toContain('/js/spa/operateLog.js');
   expect(html).not.toContain('layui-table');
+});
+
+test('paging form post returns vue page: admin', async ({ page }) => {
+  await login(page);
+  const response = await formPost(page, '/adminPage/admin', { curr: '2', limit: '10' });
+  expect(response.status()).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('/js/spa/admin.js');
+  expect(html).not.toContain('layui-table');
+});
+
+test.describe('admin totp secret', () => {
+  // 失敗時不讓 Playwright 把頁面內容（含金鑰）寫進 error-context
+  const previousNoCopyPrompt = process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+  test.beforeAll(() => { process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'; });
+  test.afterAll(() => {
+    if (previousNoCopyPrompt === undefined) delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+    else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
+  });
+
+  test('admin legacy flag hides totp secret', async ({ page }) => {
+    await login(page);
+    const url = '/adminPage/admin';
+    const account = { name: 'e824-totp-a', pass: fixturePass('e824-totp-a') };
+    let id;
+    try {
+      id = await createLimitedAdmin(page.request, account);
+      const enabled = await (await apiPost(page.request, url + '/changePassOver', { form: { id, pass: '', auth: 'true' } })).json();
+      expect(enabled.success).toBe(true);
+      const K = (await (await apiPost(page.request, url + '/totpSecret', { form: { id } })).json()).obj?.key;
+      expect(Boolean(K)).toBe(true);
+
+      // 一律比布林，失敗訊息才不會印出頁面內容
+      const response = await page.request.get(url + '?legacy=1');
+      expect(response.status()).toBe(200);
+      const html = await response.text();
+      expect(html.includes('id="app"'), 'vue mount point').toBe(true);
+      expect(html.includes(K), 'secret in html').toBe(false);
+      expect(html.includes('onclick="qr('), 'legacy qr button').toBe(false);
+      expect(html.includes('onclick="test('), 'legacy test button').toBe(false);
+
+      const requestedIds = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === url + '/totpSecret') requestedIds.push(new URLSearchParams(request.postData() || '').get('id'));
+      });
+      await page.goto(url + '?legacy=1');
+      const dictionary = await messages(page);
+      const row = page.locator('#account-panel').getByRole('row')
+        .filter({ has: page.getByRole('cell', { name: account.name, exact: true }) });
+      await row.getByRole('button', { name: dictionary['adminStr.qr'], exact: true }).click();
+      await expect(page.getByRole('dialog').locator('.totp-qr')).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      expect(requestedIds).toEqual([id]);
+      await expect(page.locator('#qrImg')).toHaveCount(0);
+      await expect(page.locator('#qrKey')).toHaveCount(0);
+    } finally {
+      if (id) {
+        const deleted = await (await apiPost(page.request, url + '/del', { form: { id } })).json();
+        expect(deleted.success).toBe(true);
+      }
+    }
+  });
 });
 
 test('log tail keeps id with legacy flag', async ({ page }) => {
@@ -429,4 +574,45 @@ test('paging form post without token is rejected', async ({ page }) => {
 test('anonymous legacy flag still redirects to login', async ({ page }) => {
   await page.goto('/adminPage/server?legacy=1');
   expect(new URL(page.url()).pathname).toBe('/adminPage/login');
+});
+
+test('all seventeen pages answer the vue shell with legacy flag', async ({ page }) => {
+  await login(page);
+  // 清單寫死、不從 PAGES 推：表裡漏列的頁才驗得到
+  const pages = [
+    ['/adminPage/admin', 'admin', 'app'],
+    ['/adminPage/basic', 'basic', 'app'],
+    ['/adminPage/conf', 'conf', 'app'],
+    ['/adminPage/export', 'export', 'app'],
+    ['/adminPage/http', 'http', 'app'],
+    ['/adminPage/log', 'log', 'app'],
+    ['/adminPage/log/tail', 'logTail', 'logTailApp'],
+    ['/adminPage/monitor', 'monitor', 'app'],
+    ['/adminPage/operateLog', 'operateLog', 'app'],
+    ['/adminPage/protectionCert', 'protectionCert', 'app'],
+    ['/adminPage/remote', 'remote', 'app'],
+    ['/adminPage/server', 'server', 'app'],
+    ['/adminPage/siteResource', 'siteResource', 'app'],
+    ['/adminPage/sso', 'sso', 'app'],
+    ['/adminPage/stream', 'stream', 'app'],
+    ['/adminPage/template', 'template', 'app'],
+    ['/adminPage/upstream', 'upstream', 'app'],
+  ];
+  for (const [pathname, entry, mountId] of pages) {
+    const url = pathname + '?legacy=1';
+    const response = await page.request.get(url);
+    const html = await response.text();
+    // 比布林值：失敗時不把整頁 HTML（含 token）印進 log
+    expect({
+      status: response.status(),
+      entry: html.includes(`/js/spa/${entry}.js`),
+      mount: html.includes(`id="${mountId}"`),
+      legacyScript: html.includes('/js/adminPage/'),
+    }, url).toEqual({ status: 200, entry: true, mount: true, legacyScript: false });
+  }
+
+  // 等資料列出來才數連結，畫面還沒畫好時 0 個不算數
+  await page.goto('/adminPage/basic?legacy=1');
+  await expect(page.locator('#app .basic-table .ant-table-row').first()).toBeVisible();
+  await expect(page.locator('a[href*="legacy=1"]')).toHaveCount(0);
 });

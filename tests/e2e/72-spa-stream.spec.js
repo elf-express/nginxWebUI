@@ -115,13 +115,6 @@ test('loads Vue version by default', async ({ page }) => {
   expect(headers).toEqual([messages['commonStr.name'], messages['commonStr.value'], messages['commonStr.operation']]);
 });
 
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await expect(page.locator('#windowDiv')).toHaveCount(1);
-  await expect(page.locator('.layui-table').first()).toBeVisible();
-  await expect(page.locator('#app')).toHaveCount(0);
-});
-
 for (const [name, pattern, response, textOf] of [
   ['bundle 404', '**/js/spa/stream.js*', { status: 404, body: '' }, dictionaryText],
   ['bundle runtime error', '**/js/spa/stream.js*', { contentType: 'application/javascript', body: 'throw new Error("boom")' }, dictionaryText],
