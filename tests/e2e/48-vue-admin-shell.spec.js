@@ -19,13 +19,17 @@ const WIDTHS = [1440, 1280, 900, 360];
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const startsWith = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
 
-async function closeLayers(page) {
-  await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });
-}
-
 async function shellReady(page) {
   await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
   await expect(page.locator('#adminShellApp header')).toBeVisible();
+}
+
+/** 外框與 Vue 頁內容都畫好、表格讀完：量版面或往 #app 塞東西之前要等，掛載會清空 #app */
+async function pageReady(page) {
+  await shellReady(page);
+  await expect(page.locator('#app h1')).toBeVisible();
+  await expect(page.locator('#app table').first()).toBeVisible();
+  await expect(page.locator('#app .ant-spin-spinning')).toHaveCount(0);
 }
 
 async function messages(page) {
@@ -89,12 +93,10 @@ async function setCollapsed(page, collapsed) {
   }, collapsed);
 }
 
-/** 由頁面伺服器渲染的舊版選單（隱藏中）取得實際允許的導覽 href；舊選單帶 ctx，兩邊都只比路徑與 query */
-async function serverRenderedHrefs(page) {
-  return page.locator('.layui-side nav a').evaluateAll((anchors) => anchors
-    .map((a) => a.getAttribute('href'))
-    .filter((href) => href && !/^javascript:/i.test(href))
-    .map((href) => { const url = new URL(href, location.href); return url.pathname + url.search; }).sort());
+/** 伺服器允許這個帳號看到的選單網址 */
+async function allowedHrefs(page) {
+  const { menu } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
+  return [menu.home, ...menu.groups.flatMap((group) => group.items)].map((item) => item.path).sort();
 }
 
 async function vueHrefs(page) {
@@ -144,7 +146,7 @@ test.describe('Vue 後台外框', () => {
 
   test('every menu item has an icon', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor?legacy=1');
+    await page.goto('/adminPage/monitor');
     await shellReady(page);
     const rows = await page.locator('#adminShellApp nav li.ant-menu-item').evaluateAll((items) => items.map((li) => ({
       text: li.textContent.trim(), icons: li.querySelectorAll('svg').length,
@@ -156,9 +158,9 @@ test.describe('Vue 後台外框', () => {
 
   test('menu icons persist after collapse and navigation', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor?legacy=1');
+    await page.goto('/adminPage/monitor');
     await shellReady(page);
-    await closeLayers(page);
+    await closeNginxGuide(page);
     const count = await page.locator('#adminShellApp nav li.ant-menu-item').count();
     const iconCount = () => page.locator('#adminShellApp nav li.ant-menu-item svg').count();
     expect(await iconCount()).toBe(count);
@@ -176,14 +178,10 @@ test.describe('Vue 後台外框', () => {
 
   test('menu item accessible name is only its label', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/monitor?legacy=1');
+    await page.goto('/adminPage/monitor');
     await shellReady(page);
-    // 新頁不延續 beforeEach 的清場：nginx 路徑未設定時舊頁會再彈引導，遮罩會擋住點群組標題
-    const guide = (await page.locator('#isInit').count()) > 0 && (await page.locator('#isInit').inputValue()) === 'false';
-    if (guide) await expect(page.locator('.layui-layer-page').first()).toBeVisible();
-    await closeLayers(page);
-    await expect(page.locator('.layui-layer-shade:visible')).toHaveCount(0);
-    test.info().annotations.push({ type: 'nginx-guide', description: guide ? 'shown' : 'not-needed' });
+    // 新頁不延續 beforeEach 的清場：nginx 路徑未設定時會再開引導，遮罩會擋住點群組標題
+    await closeNginxGuide(page);
     const links = page.locator('#adminShellApp nav li.ant-menu-item a');
     const n = await links.count();
     expect(n).toBeGreaterThan(0);
@@ -206,10 +204,10 @@ test.describe('Vue 後台外框', () => {
         for (const width of WIDTHS) {
           for (const collapsed of [false, true]) {
             await page.setViewportSize({ width, height: 800 });
-            await page.goto('/adminPage/server?legacy=1');
+            await page.goto('/adminPage/server');
             await setCollapsed(page, collapsed);
             await page.reload();
-            await shellReady(page);
+            await pageReady(page);
             const label = `${lang} ${width} ${collapsed ? 'collapsed' : 'expanded'}`;
             const expected = expectedLayout(width, collapsed);
             const box = await bodyBox(page);
@@ -246,15 +244,15 @@ test.describe('Vue 後台外框', () => {
     });
   }
 
-  test('切換左右兩側不重掛頁面內容：未存表單、捲動位置與 modal 範圍', async ({ page }) => {
+  test('切換左右兩側不重掛頁面內容：未存欄位與捲動位置', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 500 });
-    await page.goto('/adminPage/server?legacy=1');
+    await page.goto('/adminPage/server');
     await setCollapsed(page, false);
     await page.reload();
-    await shellReady(page);
-    const keywords = page.locator('.layui-body input[name="keywords"]');
-    await keywords.fill('unsaved-e379');
-    const handle = await keywords.elementHandle();
+    await pageReady(page);
+    const field = page.locator('#app input[type="text"]').first();
+    await field.fill('unsaved-e379');
+    const handle = await field.elementHandle();
     // 直向由文件捲動；把內容拉長後捲到中段
     await page.locator('.layui-body').evaluate((el) => { el.firstElementChild.style.minHeight = '2000px'; });
     await page.evaluate(() => window.scrollTo(0, 120));
@@ -270,23 +268,14 @@ test.describe('Vue 後台外框', () => {
     await header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true }).click();
     await header.getByRole('button', { name: m['shellStr.toggleRight'], exact: true }).click();
     expect(await bodyBox(page)).toMatchObject({ left: 200, right: 1140 });
-    // 主編輯 modal 依 getMainArea() 對齊內容區，不蓋到右側面板
-    await page.locator('.layui-body button[onclick="add()"]').click();
-    const modal = page.locator('.layui-layer-page').last();
-    await expect(modal).toBeVisible();
-    await expect.poll(async () => Math.round((await modal.boundingBox()).x)).toBe(200);
-    const box = await modal.boundingBox();
-    expect(Math.round(box.x)).toBeGreaterThanOrEqual(199);
-    expect(Math.round(box.x + box.width)).toBeLessThanOrEqual(1141);
-    await closeLayers(page);
   });
 
   test('比內容區寬的內容在內容區內左右捲動；文件仍可用鍵盤直向捲動', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
-    await page.goto('/adminPage/server?legacy=1');
+    await page.goto('/adminPage/server');
     await setCollapsed(page, false);
     await page.reload();
-    await shellReady(page);
+    await pageReady(page);
     const content = page.locator('.layui-body > *').first();
     await content.evaluate((el) => {
       const wide = document.createElement('div');
@@ -309,11 +298,13 @@ test.describe('Vue 後台外框', () => {
 
   test('內容區靠視窗底部展開的浮層不被內容區截掉', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto('/adminPage/server?legacy=1');
+    await page.goto('/adminPage/basic');
     await setCollapsed(page, false);
     await page.reload();
-    await shellReady(page);
+    await pageReady(page);
     const content = page.locator('.layui-body > *').first();
+    // basic 的模組表比視窗長；藏起頁面內容，才驗得到內容短時容器仍撐到視窗底部
+    await content.evaluate((el) => { for (const child of el.children) child.style.display = 'none'; });
     // 單一內容容器至少撐到視窗底部
     const layout = await content.evaluate((el) => ({
       only: el.parentElement.children.length === 1,
@@ -321,7 +312,7 @@ test.describe('Vue 後台外框', () => {
     }));
     expect(layout.only).toBe(true);
     expect(layout.bottom).toBeGreaterThanOrEqual(800 - 1);
-    // 模擬 layui 下拉：相對定位的錨點下方絕對定位的浮層，底緣貼近視窗底部
+    // 模擬下拉選單：相對定位的錨點下方絕對定位的浮層，底緣貼近視窗底部
     const hit = await content.evaluate((el) => {
       window.scrollTo(0, 0);
       const anchor = document.createElement('div');
@@ -339,7 +330,7 @@ test.describe('Vue 後台外框', () => {
 
   test('窄畫面 Drawer：焦點陷阱、Esc 關閉並回到觸發鈕，不改桌面偏好', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 700 });
-    await page.goto('/adminPage/server?legacy=1');
+    await page.goto('/adminPage/server');
     await setCollapsed(page, true);
     await page.reload();
     await shellReady(page);
@@ -363,18 +354,17 @@ test.describe('Vue 後台外框', () => {
     expect(await page.evaluate(() => [localStorage.getItem('nwu.shell.leftCollapsed'), localStorage.getItem('nwu.shell.rightCollapsed')])).toEqual(['true', 'true']);
   });
 
-  test('header 動作、品牌與 base.js 的 #localType 回呼都可用', async ({ page }) => {
+  test('header 動作、品牌與節點名稱都可用', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/adminPage/server?legacy=1');
+    await page.goto('/adminPage/server');
     await shellReady(page);
     const m = await messages(page);
     const header = page.locator('#adminShellApp header');
     await expect(header).toContainText('Nginx Web UI');
     await expect(header.locator('img[alt]:not([alt=""])')).toHaveCount(0);
-    // base.js 仍把本機／遠端名稱寫進隱藏的舊選單，可見值由 Vue 呈現
-    await expect(page.locator('#localType')).not.toHaveText('');
-    const localType = (await page.locator('#localType').textContent()).trim();
-    await expect(page.locator('#adminShellApp header .shell-node-name')).toHaveText(localType);
+    const { node } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
+    expect(node.label).toEqual(expect.stringMatching(/\S/));
+    await expect(header.locator('.shell-node-name')).toHaveText(node.label.trim());
     await header.getByRole('button', { name: m['commonStr.userTutorial'], exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('img[src="/img/help/zh.svg"]')).toBeVisible();
@@ -445,16 +435,18 @@ test.describe('Vue 後台外框', () => {
       id = await adminIdByName(page, name);
       expect(id, `admin id for ${name}`).toBeTruthy();
       expect((await (await csrfPost(page, '/adminPage/admin/changePassOver', { form: { id, pass, auth: 'false' } })).json()).success).toBe(true);
-      await page.goto('/adminPage/server?legacy=1');
+      await page.goto('/adminPage/server');
       await shellReady(page);
-      expect(await vueHrefs(page)).toEqual(expect.arrayContaining([expect.stringMatching(/\/adminPage\/admin$/), expect.stringMatching(/\/adminPage\/sso$/)]));
+      const superHrefs = await vueHrefs(page);
+      expect(superHrefs).toEqual(await allowedHrefs(page));
+      expect(superHrefs).toEqual(expect.arrayContaining([expect.stringMatching(/\/adminPage\/admin$/), expect.stringMatching(/\/adminPage\/sso$/)]));
 
       limited = await newSession(browser, baseURL, name, pass);
       const limitedPage = await limited.newPage();
-      await limitedPage.goto('/adminPage/server?legacy=1');
+      await limitedPage.goto('/adminPage/server');
       await shellReady(limitedPage);
       const hrefs = await vueHrefs(limitedPage);
-      expect(hrefs).toEqual(await serverRenderedHrefs(limitedPage));
+      expect(hrefs).toEqual(await allowedHrefs(limitedPage));
       expect(hrefs.some((href) => /\/adminPage\/(admin|sso)$/.test(href))).toBe(false);
     } finally {
       if (limited) await limited.close();
@@ -597,8 +589,8 @@ test.describe('Vue 後台外框', () => {
     page.on('websocket', (ws) => sockets.push(ws.url()));
     for (const width of [1440, 900]) {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto('/adminPage/server?legacy=1');
-      await shellReady(page);
+      await page.goto('/adminPage/server');
+      await pageReady(page);
       const m = await messages(page);
       await page.locator('#adminShellApp header').getByRole('button', { name: m['shellStr.toggleRight'], exact: true }).click();
       await page.waitForTimeout(300);

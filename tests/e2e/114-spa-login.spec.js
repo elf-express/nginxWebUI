@@ -177,7 +177,8 @@ test('login and noServer default are Vue', async ({ browser, page }) => {
   const shell = recordRequests(admin, '/js/spa/adminShell.js');
   await admin.goto(NO_SERVER);
   await expectNoServer(admin);
-  await expect(admin.locator('#adminShellApp')).toBeHidden();
+  await expect(admin.locator('#app button')).toHaveCount(2);
+  for (const old of ['.layui-header', '.layui-side', '#adminShellApp']) await expect(admin.locator(old), old).toHaveCount(0);
   expect(shell).toHaveLength(0);
 });
 
@@ -350,6 +351,86 @@ test('noServer stays put on a dead node', async ({ browser }) => {
     }
   }
   if (failure) throw failure;
+});
+
+test('noServer has back to local and logout', async ({ browser }) => {
+  const page = await adminPage(browser);
+  const stub = await startRemoteStub();
+  const descr = `e819-node-${stub.port}`;
+  const remote = async (response) => {
+    const body = await (await response).json();
+    expect(body.success, `remote ${body.msg}`).toBe(true);
+  };
+  const nodes = async (api) => (await (await api.get('/adminPage/remote/allTable')).json()).data
+    .filter((row) => row.descr === descr);
+  const buttons = page.locator('#app button');
+  /** 按下按鈕並取得它送出的 POST；_csrf 只比布林值，失敗訊息才不會印出 token */
+  const clickAndCapture = async (selector, pathname) => {
+    const cookie = (await page.context().cookies()).find(({ name }) => name === 'NWUI_CSRF')?.value;
+    expect(Boolean(cookie), 'NWUI_CSRF cookie present').toBe(true);
+    // 自訂上限：沒送出請求時先在這裡失敗，finally 才有時間刪節點
+    const sent = page.waitForRequest((req) => atPath(pathname)(new URL(req.url())), { timeout: 10000 });
+    await page.locator(`#app ${selector}`).click();
+    const req = await sent;
+    expect(req.method(), pathname).toBe('POST');
+    const form = new URLSearchParams(req.postData() ?? '');
+    expect(form.get('_csrf') === decodeURIComponent(cookie), `${pathname} _csrf equals NWUI_CSRF`).toBe(true);
+    return { req, form };
+  };
+  try {
+    await page.goto('/adminPage/remote');
+    await page.goto('about:blank');
+    await remote(csrfPost(page, '/adminPage/remote/addOver', {
+      form: {
+        protocol: 'http', ip: stub.host, port: String(stub.port), descr,
+        name: 'e819-stub', pass: fixturePass('e819-stub'), code: TEST_CAPTCHA, monitor: '0',
+      },
+    }));
+    await remote(csrfPost(page, '/adminPage/remote/change', { form: { id: (await nodes(page.request))[0].id } }));
+    await stub.close();
+
+    let shellRequests = 0;
+    const countShell = (req) => { if (req.url().includes('adminShell')) shellRequests += 1; };
+    page.on('request', countShell);
+    await page.goto('/adminPage/server');
+    await page.waitForURL(atPath(NO_SERVER));
+    await expectNoServer(page);
+    await expect(buttons).toHaveCount(2);
+    expect(shellRequests, 'adminShell requests').toBe(0);
+    page.off('request', countShell);
+
+    const change = await clickAndCapture('[data-no-server-local]', '/adminPage/remote/change');
+    expect([...change.form.keys()].sort()).toEqual(['_csrf', 'id']);
+    expect(change.form.get('id')).toBe('local');
+    await page.waitForURL(atPath('/adminPage/monitor'));
+
+    // noServer 頁也回 200、也有 #app h1，所以要連網址一起看
+    const server = await page.goto('/adminPage/server');
+    expect(server.status()).toBe(200);
+    expect(new URL(page.url()).pathname).toBe('/adminPage/server');
+    await expect(page.locator('#app h1')).toBeVisible();
+
+    await page.goto(NO_SERVER);
+    await expect(buttons).toHaveCount(2);
+    const logout = await clickAndCapture('[data-no-server-logout]', '/adminPage/login/loginOut');
+    expect((await logout.req.response()).status()).toBe(302);
+    await page.waitForURL(atPath(LOGIN));
+
+    await page.goto('/adminPage/server');
+    expect(new URL(page.url()).pathname).toBe(LOGIN);
+  } finally {
+    // 登出後 page 的 session 已失效，刪節點要另外登入
+    try {
+      const cleaner = await loginAs(TEST_ADMIN, TEST_PASS);
+      try {
+        for (const { id } of await nodes(cleaner)) await remote(apiPost(cleaner, '/adminPage/remote/del', { form: { id } }));
+      } finally {
+        await cleaner.dispose();
+      }
+    } finally {
+      await stub.close();
+    }
+  }
 });
 
 test('controls have accessible names', async ({ browser, page }) => {

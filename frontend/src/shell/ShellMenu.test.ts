@@ -211,9 +211,9 @@ describe('ShellMenu', () => {
   })
 
   it('highlights sub page item', () => {
-    const withSub = withGroups([{ ...groups[0]!, items: [item('basic'), item('protectionCert', { activePaths: ['/adminPage/cert', '/adminPage/denyAllow'] })] }])
-    const wrapper = mount(ShellMenu, { props: { menu: withSub, pathname: '/adminPage/cert' } })
-    expect(wrapper.findAll('a[aria-current="page"]').map(a => a.attributes('href'))).toEqual(['/adminPage/protectionCert'])
+    const withSub = withGroups([{ ...groups[0]!, items: [item('basic'), item('log', { activePaths: ['/adminPage/log/tail'] })] }])
+    const wrapper = mount(ShellMenu, { props: { menu: withSub, pathname: '/adminPage/log/tail' } })
+    expect(wrapper.findAll('a[aria-current="page"]').map(a => a.attributes('href'))).toEqual(['/adminPage/log'])
     expect(wrapper.findAll('li.ant-menu-item-selected')).toHaveLength(1)
   })
 
