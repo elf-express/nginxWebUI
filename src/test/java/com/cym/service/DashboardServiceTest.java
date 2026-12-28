@@ -279,8 +279,7 @@ class DashboardServiceTest {
 
 	@Test
 	void wafPartialOnGap() {
-		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 30_000, null, null, NOW_MS - 1_800_000,
-				NOW_MS - 900_000);
+		status = withGaps(gap(NOW_MS - 1_800_000, NOW_MS - 900_000));
 		Map<String, Object> waf = section("", 3600, "waf");
 		assertEquals(DashboardService.PARTIAL, waf.get("status"));
 		assertEquals(Set.of("sync_gap"), reasons(waf));
@@ -288,8 +287,35 @@ class DashboardServiceTest {
 		assertEquals(NOW_MS - 900_000, data(waf).get("gapTo"));
 
 		// 缺口在查詢區間之外不影響
-		status = new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 30_000, null, null, NOW_MS - 9_000_000,
-				NOW_MS - 7_200_000);
+		status = withGaps(gap(NOW_MS - 9_000_000, NOW_MS - 7_200_000));
+		assertEquals(DashboardService.COMPLETE, section("", 3600, "waf").get("status"));
+	}
+
+	private static Map<String, Long> gap(long from, long to) {
+		return Map.of("from", from, "to", to);
+	}
+
+	/** 同步正常、有這些缺口（由舊到新）；gapFrom／gapTo 是最後一段 */
+	@SafeVarargs
+	private static WafEventSyncService.Status withGaps(Map<String, Long>... gaps) {
+		Map<String, Long> latest = gaps[gaps.length - 1];
+		return new WafEventSyncService.Status(true, 30, NOW_MS - 30_000, NOW_MS - 30_000, null, null, latest.get("from"),
+				latest.get("to"), List.of(gaps));
+	}
+
+	/** 查詢期間（最近 1 小時）只碰到較舊那段 */
+	@Test
+	void olderGapInWindowMarksSyncGap() {
+		// 較新那段從查詢期間的終點才開始，不重疊
+		status = withGaps(gap(NOW_MS - 1_800_000, NOW_MS - 900_000), gap(NOW_MS, NOW_MS + 60_000));
+		assertEquals(Set.of("sync_gap"), reasons(section("", 3600, "waf")));
+	}
+
+	@Test
+	void gapsOutsideWindowDoNotMark() {
+		// 第一段早於查詢期間、剛好在起點結束；第二段從終點才開始
+		status = withGaps(gap(NOW_MS - 9_000_000, NOW_MS - 3_600_000), gap(NOW_MS, NOW_MS + 60_000));
+		assertEquals(Set.of(), reasons(section("", 3600, "waf")));
 		assertEquals(DashboardService.COMPLETE, section("", 3600, "waf").get("status"));
 	}
 

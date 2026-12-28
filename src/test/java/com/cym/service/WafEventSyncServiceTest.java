@@ -188,9 +188,9 @@ class WafEventSyncServiceTest {
 		lapi.alertsStatus = 500;
 		WafEventSyncService.SyncResult failed = s.sync(now);
 		assertEquals(WafEventSyncService.FAILED, failed.outcome());
-		assertEquals("crowdsec_error", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
 		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
-		assertEquals("crowdsec_error", s.status(now).lastError());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
 		assertEquals(now, s.status(now).lastErrorAt());
 
 		now += 20 * MIN;
@@ -236,12 +236,114 @@ class WafEventSyncServiceTest {
 				.toList();
 	}
 
+	/** 跑 body 期間 WafEventSyncService 的「同步失敗」log 等級，依先後 */
+	private List<Level> syncFailureLevels(Runnable body) {
+		Logger logger = (Logger) LoggerFactory.getLogger(WafEventSyncService.class);
+		Level old = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.setLevel(Level.DEBUG);
+		logger.addAppender(appender);
+		try {
+			body.run();
+			return failureLevels(appender);
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(old);
+		}
+	}
+
+	/** 設定裡已有上次執行留下的同一個錯誤碼，新的實例第一次失敗仍記 warn */
+	@Test
+	void firstFailureAfterRestartWarns() {
+		settings.set(WafEventSyncService.KEY_LAST_ERROR, "crowdsec_error");
+		lapi.alertsStatus = 400;
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN), syncFailureLevels(() -> assertEquals("crowdsec_error", s.sync(now).error())));
+	}
+
+	@Test
+	void repeatedFailureInOneRunIsDebug() {
+		lapi.alertsStatus = 400;
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN, Level.DEBUG), syncFailureLevels(() -> {
+			s.sync(now);
+			now += MIN;
+			s.sync(now);
+		}));
+	}
+
+	/** 成功之後同一個錯誤碼再出現要再記 warn；設定裡殘留的舊錯誤碼不影響 */
+	@Test
+	void failureAfterSuccessWarns() {
+		WafEventSyncService s = sync();
+		assertEquals(List.of(Level.WARN, Level.WARN), syncFailureLevels(() -> {
+			lapi.alertsStatus = 400;
+			s.sync(now);
+			lapi.alertsStatus = 0;
+			now += MIN;
+			assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+			settings.set(WafEventSyncService.KEY_LAST_ERROR, "crowdsec_error");
+			lapi.alertsStatus = 400;
+			now += MIN;
+			s.sync(now);
+		}));
+	}
+
 	@Test
 	void rejectedMachineAndUnreachableLapiHaveTheirOwnCodes() {
 		lapi.rejectAllJwt = true;
 		assertEquals(CrowdSecClient.MachineAuthException.CODE, sync().sync(now).error());
 		env.put("CROWDSEC_LAPI_URL", "http://127.0.0.1:9");
 		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, sync().sync(now).error());
+	}
+
+	/** 拉 alert 回 5xx 與登入回 5xx 同一個錯誤碼，成功水位不變 */
+	@Test
+	void alerts5xxIsLapiUnavailable() {
+		WafEventSyncService s = sync();
+		s.sync(now);
+		long t0 = now;
+		now += MIN;
+		lapi.alertsStatus = 503;
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertEquals(t0, setting(WafEventSyncService.KEY_LAST_SYNC));
+	}
+
+	@Test
+	void alerts4xxIsCrowdsecError() {
+		WafEventSyncService s = sync();
+		lapi.alertsStatus = 400;
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_error", failed.error());
+		assertEquals("crowdsec_error", s.status(now).lastError());
+	}
+
+	/** 拉取成功、缺口探測那次回 503：整輪失敗，不推進水位也不記缺口 */
+	@Test
+	void gapProbe5xxIsLapiUnavailable() {
+		long t0 = now - 120 * MIN;
+		settings.set(WafEventSyncService.KEY_SYNCED_UNTIL, String.valueOf(t0));
+		settings.set(WafEventSyncService.KEY_LAST_ALERT_AT, String.valueOf(t0 - MIN));
+		String body = array(vpatch(1, "198.51.100.9", ago(30 * MIN), SHOP));
+		lapi.alertsResponder = q -> {
+			lapi.alertsStatus = 503; // 下一個請求（缺口探測）失敗
+			return body;
+		};
+		WafEventSyncService s = sync();
+		WafEventSyncService.SyncResult failed = s.sync(now);
+		assertEquals(2, lapi.alertQueries.size());
+		assertTrue(lapi.alertQueries.get(1).endsWith("limit=1"), lapi.alertQueries.toString());
+		assertEquals(WafEventSyncService.FAILED, failed.outcome());
+		assertEquals("crowdsec_lapi_unavailable", failed.error());
+		assertEquals("crowdsec_lapi_unavailable", s.status(now).lastError());
+		assertEquals(t0, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+		assertNull(s.status(now).gapFrom());
 	}
 
 	@Test
@@ -297,6 +399,113 @@ class WafEventSyncServiceTest {
 		assertNull(sync().status(now).gapTo());
 	}
 
+	/** 跑一次會記下缺口 [from, to] 的同步：上次成功在 from、CrowdSec 只剩 to 之後的 alert（from 要在 7 天內、早於現在 10 分鐘以上） */
+	private void syncWithGap(WafEventSyncService s, long from, long to) {
+		settings.set(WafEventSyncService.KEY_SYNCED_UNTIL, String.valueOf(from));
+		settings.set(WafEventSyncService.KEY_LAST_ALERT_AT, String.valueOf(from - MIN));
+		lapi.alertsResponder = q -> q.endsWith("limit=1") ? "[]" : array(vpatch(to, "198.51.100.9", Instant.ofEpochMilli(to), SHOP));
+		assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+	}
+
+	private static Map<String, Long> gap(long from, long to) {
+		return Map.of("from", from, "to", to);
+	}
+
+	@Test
+	void twoGapsAreKeptOldestFirst() {
+		WafEventSyncService s = sync();
+		long a = now - 200 * MIN;
+		long b = now - 100 * MIN;
+		syncWithGap(s, a, a + 10 * MIN);
+		syncWithGap(s, b, b + 10 * MIN);
+		// 換一個實例讀：清單存在設定裡
+		WafEventSyncService.Status st = sync().status(now);
+		assertEquals(List.of(gap(a, a + 10 * MIN), gap(b, b + 10 * MIN)), st.gaps());
+		assertEquals(b, st.gapFrom());
+		assertEquals(b + 10 * MIN, st.gapTo());
+		assertEquals(st.gaps(), st.toMap().get("gaps"));
+		// 舊版讀的兩個設定是最新一段
+		assertEquals(b, setting(WafEventSyncService.KEY_GAP_FROM));
+		assertEquals(b + 10 * MIN, setting(WafEventSyncService.KEY_GAP_TO));
+	}
+
+	@Test
+	void overlappingOrTouchingGapsMerge() {
+		long at = now - 300 * MIN;
+		// 相接：前一段的 to 等於下一段的 from
+		WafEventSyncService s = sync();
+		syncWithGap(s, at + 100 * MIN, at + 200 * MIN);
+		syncWithGap(s, at + 200 * MIN, at + 280 * MIN);
+		assertEquals(List.of(gap(at + 100 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		assertEquals(at + 100 * MIN, s.status(now).gapFrom());
+		assertEquals(at + 280 * MIN, s.status(now).gapTo());
+		// 重疊：較早開始的缺口
+		syncWithGap(s, at + 50 * MIN, at + 150 * MIN);
+		assertEquals(List.of(gap(at + 50 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		// 不重疊的留成另一段；之後一段同時碰到兩段時全部合成一段
+		syncWithGap(s, at, at + 40 * MIN);
+		assertEquals(List.of(gap(at, at + 40 * MIN), gap(at + 50 * MIN, at + 280 * MIN)), s.status(now).gaps());
+		// 補記較舊的一段時，最新一段仍是 to 最晚的那段
+		assertEquals(at + 50 * MIN, setting(WafEventSyncService.KEY_GAP_FROM));
+		syncWithGap(s, at + 30 * MIN, at + 60 * MIN);
+		assertEquals(List.of(gap(at, at + 280 * MIN)), s.status(now).gaps());
+	}
+
+	@Test
+	void gapsBeforeRetentionAreHidden() {
+		WafEventSyncService s = sync();
+		long a = now - 3 * DAY;
+		long b = now - 100 * MIN;
+		syncWithGap(s, a, a + DAY);
+		syncWithGap(s, b, b + 10 * MIN);
+		assertEquals(2, s.status(now).gaps().size());
+		s.setRetentionDays(1);
+		assertEquals(List.of(gap(b, b + 10 * MIN)), s.status(now).gaps());
+		assertEquals(b, s.status(now).gapFrom());
+		// 全部過期
+		assertEquals(List.of(), s.status(now + 2 * DAY).gaps());
+		assertNull(s.status(now + 2 * DAY).gapFrom());
+		assertNull(s.status(now + 2 * DAY).gapTo());
+	}
+
+	@Test
+	void atMostTwentyGapsKept() {
+		WafEventSyncService s = sync();
+		long start = now - 1000 * MIN;
+		for (int i = 0; i < 21; i++) {
+			syncWithGap(s, start + i * 10 * MIN, start + i * 10 * MIN + 5 * MIN);
+		}
+		List<Map<String, Long>> gaps = s.status(now).gaps();
+		assertEquals(20, gaps.size());
+		assertEquals(gap(start + 10 * MIN, start + 15 * MIN), gaps.get(0));
+		assertEquals(gap(start + 200 * MIN, start + 205 * MIN), gaps.get(19));
+	}
+
+	/** 舊版只有 crowdsecWafGapFrom／To 兩個設定 */
+	@Test
+	void legacySingleGapIsReadAsOne() {
+		long a = now - 200 * MIN;
+		settings.set(WafEventSyncService.KEY_GAP_FROM, String.valueOf(a));
+		settings.set(WafEventSyncService.KEY_GAP_TO, String.valueOf(a + 10 * MIN));
+		WafEventSyncService s = sync();
+		assertEquals(List.of(gap(a, a + 10 * MIN)), s.status(now).gaps());
+		assertEquals(a, s.status(now).gapFrom());
+		assertEquals(a + 10 * MIN, s.status(now).gapTo());
+		// 之後記新缺口時舊的那段保留
+		long b = now - 100 * MIN;
+		syncWithGap(s, b, b + 10 * MIN);
+		assertEquals(List.of(gap(a, a + 10 * MIN), gap(b, b + 10 * MIN)), s.status(now).gaps());
+	}
+
+	@Test
+	void noGapGivesEmptyList() {
+		WafEventSyncService s = sync();
+		assertEquals(List.of(), s.status(now).gaps());
+		assertEquals(List.of(), s.status(now).toMap().get("gaps"));
+		assertNull(s.status(now).gapFrom());
+		assertNull(s.status(now).gapTo());
+	}
+
 	@Test
 	void retentionIsValidatedAndUsedByCleanup() {
 		assertEquals(30, WafEventSyncService.parseRetention(" 30 "));
@@ -319,7 +528,8 @@ class WafEventSyncServiceTest {
 	@Test
 	void statusMapCarriesEveryField() {
 		Map<String, Object> m = sync().status(now).toMap();
-		assertEquals(List.of("configured", "retentionDays", "lastSyncAt", "syncedUntil", "lastError", "lastErrorAt", "gapFrom", "gapTo"),
+		assertEquals(List.of("configured", "retentionDays", "lastSyncAt", "syncedUntil", "lastError", "lastErrorAt", "gapFrom", "gapTo",
+				"gaps"),
 				new ArrayList<>(m.keySet()));
 	}
 
@@ -401,6 +611,25 @@ class WafEventSyncServiceTest {
 		assertEquals(1, sync().sync(t0).added());
 		assertNull(setting(WafEventSyncService.KEY_GAP_FROM));
 		assertEquals(List.of(1), batches);
+	}
+
+	/** 起點固定在 from：翻頁途中時間前進多少，下一頁的 since 就多多少 */
+	@Test
+	void sinceIsRecomputedForEachPage() {
+		long t0 = now;
+		JSONObject[] page = new JSONObject[500];
+		for (int i = 0; i < page.length; i++) {
+			page[i] = scenario(1000 + i, "198.51.100.20", ago(MIN + i / 250 * 1000L));
+		}
+		String first = array(page);
+		lapi.alertsResponder = q -> {
+			now += 120_000;
+			return q.contains("until=") ? "[]" : first;
+		};
+		assertEquals(WafEventSyncService.OK, sync().sync(t0).outcome());
+		// 最舊的 alert 在 t0 前 61 秒，第二頁送出時是 181 秒前
+		assertEquals(List.of("include_capi=false&since=2592000s&limit=500", "include_capi=false&since=2592120s&until=181s&limit=500"),
+				lapi.alertQueries);
 	}
 
 	@Test

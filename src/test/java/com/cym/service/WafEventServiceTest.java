@@ -24,6 +24,8 @@ import com.cym.model.Server;
 import com.cym.model.WafEvent;
 import com.cym.model.WafEventRule;
 import com.cym.sqlhelper.bean.Page;
+import com.cym.sqlhelper.bean.Sort;
+import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.config.DataSourceEmbed;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -217,6 +219,191 @@ class WafEventServiceTest {
 		assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
 		assertEquals("crs,vpatch", e.getRuleSource());
 		assertEquals(",crs-lfi,vpatch,", e.getCategories());
+	}
+
+	// ---- 同一請求的 vpatch 與 CRS 差一秒（E-865） ----
+
+	private static final String CLIENT = "198.51.100.9";
+
+	private interface StoreCase {
+		void run(WafEventService service, SqlHelper db) throws Exception;
+	}
+
+	/** 同一組步驟在記憶體 SqlHelper 與真 SQLite（正式環境的交易路徑）各跑一次 */
+	private void onBothStores(StoreCase steps) throws Exception {
+		steps.run(service, sql);
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			steps.run(f.service(), f.sqlHelper);
+		}
+	}
+
+	private static List<WafEvent> eventsByTime(SqlHelper db) {
+		return db.findAll(WafEvent.class).stream().sorted(java.util.Comparator.comparing(WafEvent::getEventTime)).toList();
+	}
+
+	private static List<String> ruleNamesOf(SqlHelper db, WafEvent e) {
+		return db.findAll(new Sort("id", Direction.ASC), WafEventRule.class).stream().filter(r -> e.getId().equals(r.getEventId()))
+				.map(WafEventRule::getRuleName).toList();
+	}
+
+	@Test
+	void vpatchAndCrsOneSecondApartMergeInOneBatch() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			WafEvent e = events.get(0);
+			assertEquals(AT.toEpochMilli(), e.getEventTime());
+			assertEquals(CLIENT + "|GET|/.env|" + AT.getEpochSecond(), e.getEventKey());
+			assertEquals("crs,vpatch", e.getRuleSource());
+			assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
+			assertEquals(List.of("crowdsecurity/vpatch-env-access", "930130"), ruleNamesOf(db, e));
+		});
+	}
+
+	@Test
+	void crsStoredFirstThenVpatchMergesAcrossSyncs() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(crsLfi(2, CLIENT, AT, SHOP)))));
+			assertEquals(0, s.store(hits(array(vpatch(1, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			WafEvent e = events.get(0);
+			assertEquals(AT.toEpochMilli(), e.getEventTime());
+			assertEquals(CLIENT + "|GET|/.env|" + AT.getEpochSecond(), e.getEventKey());
+			assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
+			assertEquals("crs,vpatch", e.getRuleSource());
+			assertEquals(List.of("930130", "crowdsecurity/vpatch-env-access"), ruleNamesOf(db, e));
+		});
+	}
+
+	@Test
+	void twoVpatchOneSecondApartStaySeparate() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), vpatch(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(List.of("vpatch", "vpatch"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	@Test
+	void vpatchAndCrsTwoSecondsApartStaySeparate() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(2), SHOP)))));
+			assertEquals(List.of("vpatch", "crs"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	/** 已併入的那一秒再來同一個請求的 alert：下一輪、同一批、併入較早一秒三種情形都進同一個事件 */
+	@Test
+	void sameSecondFollowerJoinsTheMergedEvent() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(3, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			assertEquals(3, ruleNamesOf(db, events.get(0)).size());
+
+			// 三筆在同一批
+			Instant later = AT.plusSeconds(10);
+			assertEquals(1, s.store(hits(array(crsLfi(4, CLIENT, later, SHOP), vpatch(5, CLIENT, later.plusSeconds(1), SHOP),
+					crsLfi(6, CLIENT, later.plusSeconds(1), SHOP)))));
+			events = eventsByTime(db);
+			assertEquals(2, events.size());
+			assertEquals(3, ruleNamesOf(db, events.get(1)).size());
+
+			// 較晚那一秒先入庫，併入的是前一秒
+			Instant last = AT.plusSeconds(20);
+			assertEquals(1, s.store(hits(array(vpatch(7, CLIENT, last, SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(8, CLIENT, last.minusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(9, CLIENT, last.minusSeconds(1), SHOP)))));
+			events = eventsByTime(db);
+			assertEquals(3, events.size());
+			assertEquals(last.toEpochMilli(), events.get(2).getEventTime());
+			assertEquals(3, ruleNamesOf(db, events.get(2)).size());
+		});
+	}
+
+	@Test
+	void earlierNeighbourWinsWhenBothSidesMatch() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(crsLfi(1, CLIENT, AT.plusSeconds(1), SHOP), crsLfi(2, CLIENT, AT.minusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(vpatch(3, CLIENT, AT, SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(List.of("crs,vpatch", "crs"), events.stream().map(WafEvent::getRuleSource).toList());
+			assertEquals(AT.minusSeconds(1).toEpochMilli(), events.get(0).getEventTime());
+		});
+	}
+
+	@Test
+	void eventWithBothSourcesIsNotMergedAgain() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT, SHOP)))));
+			assertEquals(1, s.store(hits(array(crsLfi(3, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(List.of("crs,vpatch", "crs"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+			// 併過相鄰秒的事件（第 10、11 秒）也不再吸收第 12 秒
+			Instant merged = AT.plusSeconds(10);
+			assertEquals(1, s.store(hits(array(vpatch(4, CLIENT, merged, SHOP), crsLfi(5, CLIENT, merged.plusSeconds(1), SHOP)))));
+			assertEquals(1, s.store(hits(array(vpatch(6, CLIENT, merged.plusSeconds(2), SHOP)))));
+			assertEquals(List.of("crs,vpatch", "crs", "crs,vpatch", "vpatch"),
+					eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	// ---- 同一事件同名規則只列一次（E-865） ----
+
+	/** 同秒、同網址都命中 CRS 942100，只有說明不同 */
+	private static JSONObject sqli942100(long id, String message) {
+		return alert(id, "waf", "WAF out-of-band match: anomaly score out-of-band: sql_injection: 5, anomaly: 5", CLIENT, AT,
+				meta("method", "GET", "target_uri", SQLI_URI, "name", "native_rule:942100"),
+				event("native_rule:942100", message, SQLI_URI, SHOP));
+	}
+
+	private static List<String> namesAndMessages(List<WafEventService.Row> rows) {
+		assertEquals(1, rows.size());
+		return rows.get(0).rules().stream().map(r -> r.getRuleName() + " " + r.getMessage()).toList();
+	}
+
+	@Test
+	void duplicateRuleNamesAreListedOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+		// 資料庫的規則列照舊每個 alert 各一列
+		assertEquals(2, sql.findAll(WafEventRule.class).size());
+	}
+
+	@Test
+	void recentForIpListsDuplicateRuleOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+	}
+
+	@Test
+	void smallestIdRuleIsKept() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			f.insertEvent("1", "k", String.valueOf(NOW), CLIENT, "shop.example.test");
+			// id 大的先寫入：留的是 id 最小的，不是先讀到的
+			for (String row : List.of("'0002','1','2@1','" + NOW + "','942100','second'", "'0001','1','1@1','" + NOW + "','942100','first'")) {
+				f.execute("INSERT INTO waf_event_rule(id,event_id,alert_id,event_time,rule_name,message) VALUES(" + row + ")");
+			}
+			assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+			// 依站台篩選走另一條查詢
+			assertEquals(List.of("942100 first"), namesAndMessages(list("s-shop", null, null, null, null).rows()));
+			assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+		}
+	}
+
+	@Test
+	void ruleHitCountStillCountsEveryRow() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			assertEquals(1, f.service().store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+			WafTuningService tuning = new WafTuningService();
+			ReflectUtil.setFieldValue(tuning, "jdbcTemplate", f.jdbcTemplate);
+			assertEquals(Map.of("942100", 2), tuning.hitsSince(AT.toEpochMilli()));
+		}
 	}
 
 	@Test
