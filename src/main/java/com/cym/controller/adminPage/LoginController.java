@@ -84,16 +84,11 @@ public class LoginController extends BaseController {
 	RemoteCodeStore remoteCodeStore;
 
 	@Mapping("")
-	public ModelAndView admin(ModelAndView modelAndView, String legacy) {
+	public ModelAndView admin(ModelAndView modelAndView) {
 		// 切換語言要帶 token，還沒登入（含初始化）時由這一頁發
 		AppFilter.ensureCsrfToken(Context.current());
-		// 預設回 Vue 版，內容由 /adminPage/login/pageData 提供；?legacy=1 回舊版 Freemarker 頁
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/login/spa.html");
-			return modelAndView;
-		}
-		modelAndView.put("adminCount", sqlHelper.findAllCount(Admin.class));
-		modelAndView.view("/adminPage/login/index.html");
+		// 內容由 /adminPage/login/pageData 提供
+		modelAndView.view("/adminPage/login/spa.html");
 		return modelAndView;
 	}
 
@@ -146,12 +141,12 @@ public class LoginController extends BaseController {
 	}
 
 	@Mapping("noServer")
-	public ModelAndView noServer(ModelAndView modelAndView, String legacy) {
+	public ModelAndView noServer(ModelAndView modelAndView) {
 		if (!isLoggedIn()) {
 			Context.current().redirect("/adminPage/login");
 			return null;
 		}
-		modelAndView.view("1".equals(legacy) ? "/adminPage/login/noServer.html" : "/adminPage/login/noServerSpa.html");
+		modelAndView.view("/adminPage/login/noServerSpa.html");
 		return modelAndView;
 	}
 

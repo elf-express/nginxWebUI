@@ -401,6 +401,25 @@ test('log tail keeps id with legacy flag', async ({ page }) => {
   await expect(page.locator('#logTailApp')).toHaveAttribute('data-log-id', id);
 });
 
+test('login and noServer ignore legacy flag', async ({ page, request }) => {
+  // request 沒有登入 cookie
+  const response = await request.get('/adminPage/login?legacy=1');
+  expect(response.status()).toBe(200);
+  expect(new URL(response.url()).pathname).toBe('/adminPage/login');
+  const html = await response.text();
+  expect(html).toContain('id="app"');
+  expect(html).toContain('/js/spa/login.js');
+  expect(html).not.toContain('id="windowDiv"');
+  expect(html).not.toContain('/js/adminPage/');
+
+  await login(page);
+  const dictionary = await messages(page);
+  await page.goto('/adminPage/login/noServer?legacy=1');
+  await expect(page.locator('#app .ant-result h1')).toHaveText(dictionary['commonStr.error']);
+  await expect(page.locator('.layui-header')).toHaveCount(0);
+  await expect(page.locator('.layui-side')).toHaveCount(0);
+});
+
 test('paging form post without token is rejected', async ({ page }) => {
   await login(page);
   const response = await page.request.post('/adminPage/server', { form: { curr: '2', limit: '10' } });

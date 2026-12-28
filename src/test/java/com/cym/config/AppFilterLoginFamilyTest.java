@@ -197,7 +197,7 @@ class AppFilterLoginFamilyTest {
 
 		FakeContext page = new FakeContext("/adminPage/login");
 		ContextHolder.currentSet(page);
-		assertEquals(1, run(page, c -> controller.admin(new ModelAndView(), null)));
+		assertEquals(1, run(page, c -> controller.admin(new ModelAndView())));
 		assertNotNull(page.setCookie(AdminCsrfGuard.COOKIE), "未初始化的登入頁要發 token");
 		String token = page.setCookie(AdminCsrfGuard.COOKIE).value;
 		assertEquals(page.session("csrfToken"), token);
