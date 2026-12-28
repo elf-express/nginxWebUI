@@ -23,7 +23,6 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.config.AdminCsrfGuard;
 import com.cym.config.AppFilter;
 import com.cym.ext.LogEntry;
 import com.cym.ext.LogTailData;
@@ -35,7 +34,6 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BLogFileTailer;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
-import com.cym.utils.SystemTool;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
@@ -56,21 +54,8 @@ public class LogController extends BaseController {
 	BLogFileTailer bLogFileTailer;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String legacy) {
-		// laypage 表單 POST 不含 legacy=1，但有 base.js 加入的 _csrf，可與遠端轉發的 GET 區分。
-		Context ctx = Context.current();
-		boolean legacyPaging = legacy == null && ctx != null && "POST".equals(ctx.method())
-				&& ctx.param("curr") != null && ctx.param("limit") != null && ctx.param(AdminCsrfGuard.PARAM) != null;
-		if (!"1".equals(legacy) && !legacyPaging) {
-			modelAndView.view("/adminPage/log/spa.html");
-			return modelAndView;
-		}
-		setPage(page);
-		page = logService.search(page);
-		modelAndView.put("page", page);
-
-		modelAndView.put("isLinux", SystemTool.isLinux());
-		modelAndView.view("/adminPage/log/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/log/spa.html");
 		return modelAndView;
 	}
 
@@ -164,9 +149,9 @@ public class LogController extends BaseController {
 	}
 
 	@Mapping("tail")
-	public ModelAndView tail(ModelAndView modelAndView, String id, String protocol, String legacy) {
+	public ModelAndView tail(ModelAndView modelAndView, String id, String protocol) {
 		modelAndView.put("id", id);
-		modelAndView.view("1".equals(legacy) ? "/adminPage/log/tail.html" : "/adminPage/log/tailSpa.html");
+		modelAndView.view("/adminPage/log/tailSpa.html");
 		return modelAndView;
 	}
 

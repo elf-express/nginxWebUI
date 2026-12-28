@@ -90,11 +90,11 @@ class LoginControllerLogoutTest {
 	@Test
 	void noServerRequiresLogin() {
 		FakeContext anonymous = request("noServer");
-		assertNull(controller.noServer(new ModelAndView(), null));
+		assertNull(controller.noServer(new ModelAndView()));
 		assertEquals("/adminPage/login", anonymous.redirectUrl());
 
 		FakeContext loggedIn = request("noServer").session("isLogin", true);
-		assertEquals("/adminPage/login/noServer.html", controller.noServer(new ModelAndView(), "1").view());
+		assertEquals("/adminPage/login/noServerSpa.html", controller.noServer(new ModelAndView()).view());
 		assertNull(loggedIn.redirectUrl());
 	}
 

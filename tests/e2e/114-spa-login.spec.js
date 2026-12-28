@@ -182,21 +182,6 @@ test('login and noServer default are Vue', async ({ browser, page }) => {
   expect(shell).toHaveLength(0);
 });
 
-test('legacy flag keeps old pages', async ({ page }) => {
-  await page.goto('/adminPage/login?legacy=1');
-  await expect(page.locator('#windowDiv')).toBeVisible();
-  await expect(page.locator('#app')).toHaveCount(0);
-  await page.locator('#name').fill(TEST_ADMIN);
-  await page.locator('#pass').fill(TEST_PASS);
-  await page.locator('#code').fill(TEST_CAPTCHA);
-  await page.locator('#loginForm button[onclick="getAuth()"]').click();
-  await page.waitForURL(atPath('/adminPage/monitor'));
-
-  await page.goto('/adminPage/login/noServer?legacy=1');
-  await expect(page.locator('.layui-body legend')).toHaveText(messages['commonStr.error']);
-  await expect(page.locator('#app')).toHaveCount(0);
-});
-
 test('shows load failure on login and noServer', async ({ browser }) => {
   // 未登入拿不到 /adminPage/i18n，字典取自 login/pageData
   const dictionary = { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] };
