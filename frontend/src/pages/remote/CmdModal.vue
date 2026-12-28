@@ -4,7 +4,7 @@ import { Button, Input, Modal, Select, SelectOptGroup, SelectOption, message } f
 import TreePicker from '../../shared/components/TreePicker.vue'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { collectServers, toPickerNodes, type PickerNode } from '../../shared/tree'
+import { collectServers, keepTickOrder, toPickerNodes, type PickerNode } from '../../shared/tree'
 import { fetchCmdTree, runCmd } from './opsApi'
 import CmdResultModal from './CmdResultModal.vue'
 
@@ -44,7 +44,8 @@ function cancel() {
 
 function submit() {
   if (busy.value || !tree.value) return
-  const servers = collectServers(selected.value, tree.value)
+  const included = new Set(collectServers(selected.value, tree.value))
+  const servers = selected.value.filter(id => included.has(id))
   if (!servers.length) return message.warning(t('remoteStr.noSelect'))
   const action = cmd.value
   const seconds = action === 'reload' ? interval.value.trim() : undefined
@@ -72,7 +73,7 @@ function submit() {
   <Modal :open="open" :title="t('remoteStr.cmdOver')" :width="700" @cancel="cancel">
     <div v-if="tree" class="cmd-fields">
       <label for="cmd-servers">{{ t('remoteStr.server') }}</label>
-      <TreePicker id="cmd-servers" multiple :tree-data="tree" :value="selected" @update:value="v => selected = Array.isArray(v) ? v : [v]" />
+      <TreePicker id="cmd-servers" multiple :tree-data="tree" :value="selected" @update:value="v => selected = keepTickOrder(selected, Array.isArray(v) ? v : [v])" />
       <label for="cmd-select">{{ t('remoteStr.cmd') }}</label>
       <Select id="cmd-select" v-model:value="cmd" :virtual="false">
         <SelectOption v-for="value in ['check', 'replace', 'reload']" :key="value" :value="value">
