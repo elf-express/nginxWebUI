@@ -170,18 +170,6 @@ public class LogController extends BaseController {
 		return new DownloadedFile(file, "");
 	}
 
-	@Mapping("tailCmd")
-	public JsonResult tailCmd(String id, String guid) {
-		Log log = sqlHelper.findById(id, Log.class);
-		if (!FileUtil.exist(log.getPath())) {
-			bLogFileTailer.invalidate(guid, log.getPath());
-			return renderSuccess("");
-		}
-
-		String rs = bLogFileTailer.run(guid, log.getPath());
-		return renderSuccess(rs);
-	}
-
 	@Post
 	@Mapping("tailData")
 	public JsonResult tailData(String id, String guid) {

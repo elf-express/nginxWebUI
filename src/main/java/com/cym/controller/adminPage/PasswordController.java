@@ -8,13 +8,11 @@ import java.util.List;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
-import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.model.Password;
 import com.cym.service.PasswordService;
-import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BaseController;
 import com.cym.utils.Crypt;
 import com.cym.utils.ImportFileGuard;
@@ -32,16 +30,6 @@ public class PasswordController extends BaseController {
 
 	@Inject
 	PasswordService passwordService;
-
-	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page) {
-		setPage(page);
-		page = passwordService.search(page);
-
-		modelAndView.put("page", page);
-		modelAndView.view("/adminPage/password/index.html");
-		return modelAndView;
-	}
 
 	@Mapping("addOver")
 	public JsonResult addOver(Password password) {

@@ -236,7 +236,7 @@ public class AppFilter implements Filter {
 		}
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
-		// 請求參數 showAdmin 只給選單顯示用（frontInterceptor），不參與授權。
+		// 節點間轉發仍會帶請求參數 showAdmin（buildUrl），接收端不採用，也不參與授權。
 		if (requiresSuperAdmin(path) && !isPublicLogoRead(ctx.method(), path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
@@ -415,6 +415,16 @@ public class AppFilter implements Filter {
 		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
 	}
 
+	/** E-825：舊頁網址（{@link #normalizedPath} 之後完全相等）對應的 Vue 頁；不是舊頁網址回 null */
+	static String legacyPageRedirect(String path) {
+		return switch (normalizedPath(path)) {
+			case "/adminpage/cert", "/adminpage/denyallow" -> "/adminPage/protectionCert";
+			case "/adminpage/bak" -> "/adminPage/conf";
+			case "/adminpage/www", "/adminpage/password" -> "/adminPage/siteResource";
+			default -> null;
+		};
+	}
+
 	/** login 家族裡只收 POST 的端點（{@link #normalizedPath} 之後的小寫路徑）。renewCredit 由 controller 自己驗，不在這裡 */
 	static final Set<String> LOGIN_POST_ONLY_PATHS = Set.of("/adminpage/login/login", "/adminpage/login/getauth",
 			"/adminpage/login/getcredit", "/adminpage/login/autologin", "/adminpage/login/addadmin",
@@ -466,6 +476,13 @@ public class AppFilter implements Filter {
 
 		// 方法與 CSRF 檢查要在下面轉發遠端之前：轉發一律以 POST 送出，遠端節點分不出原本是不是 GET
 		if (!csrfInterceptor(ctx, isCredit)) {
+			return false;
+		}
+
+		// E-825：舊頁網址一律由主控轉到 Vue 頁，遠端模式也不轉發到節點
+		String redirect = legacyPageRedirect(ctx.path());
+		if (redirect != null) {
+			ctx.redirect(redirect);
 			return false;
 		}
 
@@ -670,10 +687,6 @@ public class AppFilter implements Filter {
 		// 背景/手動更新改 mtime 自動失效重讀，避免每 request 讀整個 mmdb。
 		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
 
-		// showAdmin 只有節點間轉發（帶有效 creditKey）才採用，一般請求的參數不影響選單
-		if (isCredit) {
-			ctx.attrSet("showAdmin", ctx.param("showAdmin"));
-		}
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
@@ -727,17 +740,6 @@ public class AppFilter implements Filter {
 			}
 
 			ctx.attrSet(key, map);
-		}
-
-		ctx.attrSet("langType", "简体中文");
-		if (settingService.get("lang") != null) {
-			if (settingService.get("lang").equals("en_US")) {
-				ctx.attrSet("langType", "English");
-			}
-
-			if (settingService.get("lang").equals("zh_TW")) {
-				ctx.attrSet("langType", "繁體中文");
-			}
 		}
 
 	}

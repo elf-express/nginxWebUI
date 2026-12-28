@@ -20,16 +20,6 @@ test.beforeEach(async ({ page }) => {
   await login(page);
 });
 
-test('standalone legacy pages still work', async ({ page }) => {
-  for (const url of ['/adminPage/cert', '/adminPage/denyAllow']) {
-    const response = await page.goto(url);
-    expect(response.status(), url).toBe(200);
-    expect(new URL(page.url()).pathname, url).toBe(url);
-    await expect(page.locator('.layui-table').first(), url).toBeVisible();
-    await expect(page.locator('#app'), url).toHaveCount(0);
-  }
-});
-
 const tabs = (page) => page.locator('#app [role="tab"]');
 
 test('default is Vue', async ({ page }) => {

@@ -117,11 +117,9 @@ class BLogFileTailerTest {
 	}
 
 	@Test
-	void legacyEscapesMarkupAndKeepsLineOrder() throws Exception {
+	void readLinesKeepMarkupAndOrder() throws Exception {
 		Path file = write("legacy.log", List.of("<b>  literal & text</b>", "second > first", "\"quoted\" 'value'"));
 		BLogFileTailer reader = reader(20, TimeUnit.SECONDS);
-		assertEquals("<div>&lt;b&gt;  literal &amp; text&lt;/b&gt;</div><div>second &gt; first</div>"
-			+ "<div>&quot;quoted&quot; &#039;value&#039;</div>", reader.run("viewer-a", file.toString()));
 		assertEquals(List.of("<b>  literal & text</b>", "second > first", "\"quoted\" 'value'"),
 			reader.readLines("viewer-a", file.toString()));
 	}

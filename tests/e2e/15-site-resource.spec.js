@@ -78,14 +78,4 @@ test.describe('站點資源（合併頁面）', () => {
     await page.waitForSelector('#app h1');
   });
 
-  test('原 WWW 頁面仍可訪問（向後相容）', async ({ page }) => {
-    const response = await page.goto('/adminPage/www');
-    expect(response.status()).toBe(200);
-  });
-
-  test('原密碼文件頁面仍可訪問（向後相容）', async ({ page }) => {
-    const response = await page.goto('/adminPage/password');
-    expect(response.status()).toBe(200);
-  });
-
 });

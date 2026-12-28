@@ -10,7 +10,7 @@ import { saveLog } from './api'
 import { validateLog, type LogForm } from './form'
 
 const props = defineProps<{ initial: LogForm }>()
-const emit = defineEmits<{ saved: []; cancel: [] }>()
+const emit = defineEmits<{ saved: [path: string]; cancel: [] }>()
 const form = reactive({ ...props.initial })
 const picking = ref(false)
 const submitting = ref(false)
@@ -24,7 +24,7 @@ async function submit() {
   submitting.value = true
   try {
     await saveLog(form)
-    emit('saved')
+    emit('saved', form.path)
   } catch (error) {
     notifyError(error)
   } finally {
@@ -36,7 +36,7 @@ async function submit() {
 <template>
   <FormModal
     open
-    :title="t(form.id ? 'commonStr.edit' : 'adminStr.add')"
+    :title="t(form.id ? 'commonStr.edit' : 'logStr.add')"
     :submitting="submitting"
     @submit="submit"
     @cancel="!submitting && emit('cancel')"
