@@ -12,7 +12,7 @@
 #### Scenario: 受限帳號呼叫照舊可讀的端點
 
 - **WHEN** 受限帳號呼叫照舊可讀的端點
-- **THEN** http、conf 兩頁帶不帶 `?legacy=1` 都回 Vue 頁（HTTP 200），conf 頁首有 `spaStr.readOnlyConf`；GET `/adminPage/bak` 回 302，`Location` 是 `/adminPage/conf`；`/adminPage/conf/` 的 `pageData`、`nginxStatus`、`loadConf`、`loadOrg`、`getLastCmd`、`testConnectivity`，`/adminPage/bak/` 的 `pageData`、`content`、`getCompare`，`/adminPage/http/` 的 `pageData`、`detail`、`mapDetail`、`parseBlock`，`/adminPage/ai/status`、`/adminPage/remote/readContent`，`/api/nginx/` 的 `nginxStatus`、`getNginxStartCmd`、`getNginxStopCmd`，以及 `/api/basic/getHttp`，都與超管得到相同結構的成功回應。
+- **THEN** http、conf 兩頁帶不帶 `?legacy=1` 都回 Vue 頁（HTTP 200），conf 頁首有 `spaStr.readOnlyConf`；GET `/adminPage/bak` 回 302，`Location` 是 `/adminPage/conf`；`/adminPage/conf/` 的 `pageData`、`nginxStatus`、`loadConf`、`loadOrg`、`getLastCmd`、`testConnectivity`，`/adminPage/bak/` 的 `pageData`、`content`、`getCompare`，`/adminPage/http/` 的 `pageData`、`detail`、`mapDetail`、`parseBlock`，`/adminPage/ai/status`、`/adminPage/remote/readContent`，`/api/nginx/` 的 `nginxStatus`、`getNginxStartCmd`、`getNginxStopCmd`，以及 `/api/basic/getHttp`，都與超管得到相同結構的成功回應；例外是 nginx 沒在執行時，`/api/nginx/nginxStatus` 對兩者都回 `success:false` 與 `confStr.stopped`。
 
 #### Scenario: 受限帳號已用 `remote/change` 切到遠端節點，POST `conf/replace`
 

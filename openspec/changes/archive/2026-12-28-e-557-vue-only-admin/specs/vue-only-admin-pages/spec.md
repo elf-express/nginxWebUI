@@ -6,7 +6,7 @@
 
 ### Requirement: 後台頁一律顯示 Vue 版
 
-admin、basic、conf、export、http、log、logTail、monitor、operatelog、protectionCert、remote、server、siteResource、sso、stream、template、upstream 這 17 頁的網址 MUST 一律回 Vue 頁；網址帶 `legacy=1`、或以舊頁的分頁表單 POST（admin、operatelog、log、server 帶 `curr`、`limit` 與有效的 `_csrf`）時也一樣，這些參數不起作用；基礎參數頁沒有「舊版」連結。
+admin、basic、conf、export、http、log、logTail、monitor、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream 這 17 頁的網址 MUST 一律回 Vue 頁；網址帶 `legacy=1`、或以舊頁的分頁表單 POST（admin、operateLog、log、server 帶 `curr`、`limit` 與有效的 `_csrf`）時也一樣，這些參數不起作用；基礎參數頁沒有「舊版」連結。
 
 #### Scenario: 17 頁帶 legacy=1
 
@@ -29,7 +29,7 @@ admin、basic、conf、export、http、log、logTail、monitor、operatelog、pr
 
 ### Requirement: 即時日誌頁讀取失敗顯示訊息
 
-即時日誌頁（logTail）在下列兩種情況 MUST 留在原頁、不加 `legacy=1`：入口載入失敗照「Vue 頁載入失敗顯示訊息」；已切到遠端節點且資料端點回 404 顯示「節點版本過舊，請先升級」與手動的重新載入鈕，不再自動重試。其餘的資料端點失敗顯示後端訊息與 `logStr.retry`，並每秒自動再試。
+即時日誌頁（logTail）在下列兩種情況 MUST 留在原頁、不加 `legacy=1`：入口載入失敗照「Vue 頁載入失敗顯示訊息」；已切到遠端節點、還沒成功讀到過資料時，資料端點回 404 顯示「節點版本過舊，請先升級」與手動的重新載入鈕，不再自動重試。其餘的資料端點失敗顯示後端訊息與 `logStr.retry`，並每秒自動再試。
 
 #### Scenario: 遠端節點的資料端點回 404
 

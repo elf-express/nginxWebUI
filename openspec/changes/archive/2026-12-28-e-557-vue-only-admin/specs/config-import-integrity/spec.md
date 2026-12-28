@@ -37,7 +37,7 @@
 
 ### Requirement: 匯入寫入失敗回報段落
 
-系統 MUST 在 `export/dataImport` 呼叫 `ConfService.setAsycPack` 時，任何一段寫入向外拋出例外，`format=json` 都回 `success:false`、`msg` 為 `exportStr.packWriteFail`，`{0}` 為失敗段落的 AsycPack 欄位名。已寫入的前段 MUST NOT 復原。`serverList` 段 pem／key 寫檔在內層自己吞掉的錯誤（`ConfService.java:2020-2031`，`E-602`）不在此列，照舊回成功。
+系統 MUST 在 `export/dataImport` 呼叫 `ConfService.setAsycPack` 時，任何一段寫入向外拋出例外，`format=json` 都回 `success:false`、`msg` 為 `exportStr.packWriteFail`，`{0}` 為失敗段落的 AsycPack 欄位名。已寫入的前段 MUST NOT 復原。`serverList` 段 pem／key 寫檔在內層自己吞掉的錯誤（`E-602`）不在此列，照舊回成功。
 
 #### Scenario: stream 段寫入失敗
 
