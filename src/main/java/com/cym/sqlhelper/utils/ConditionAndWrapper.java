@@ -191,6 +191,18 @@ public class ConditionAndWrapper extends ConditionWrapper {
 	}
 
 	/**
+	 * 欄位含這段文字，不分大小寫；{@code %}、{@code _}、{@code \} 都是一般字元，SQLite、PostgreSQL、MySQL 結果相同
+	 *
+	 * @param column 欄位
+	 * @param value  要找的文字，不可為 null
+	 * @return ConditionAndWrapper
+	 */
+	public ConditionAndWrapper likeLiteralIgnoreCase(String column, String value) {
+		list.add(new Condition(column, LIKE_LITERAL_CI, value));
+		return this;
+	}
+
+	/**
 	 * 在其中
 	 * 
 	 * @param column 字段

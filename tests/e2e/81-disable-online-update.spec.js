@@ -202,7 +202,6 @@ test('admin pages render without a release check', async ({ page }) => {
   await login(page);
   for (const [path, heading] of [
     ['/adminPage/server', '#app h1'],
-    ['/adminPage/server?legacy=1', '.layui-body .layui-field-title legend'],
     ['/adminPage/basic', '#app h1'],
   ]) {
     const response = await page.goto(path);
@@ -238,7 +237,7 @@ test.describe('release download', () => {
     }
   }
 
-  async function render({ compact = false, legacy = false, seed = true } = {}) {
+  async function render({ compact = false, seed = true } = {}) {
     await page.setViewportSize({ width: compact ? 390 : 1600, height: 900 });
     if (seed) {
       await page.route('**/adminPage/shell/bootstrap', async route => {
@@ -247,34 +246,9 @@ test.describe('release download', () => {
         json.obj.update = { version: '9.9.9', url };
         await route.fulfill({ response, json });
       });
-      await page.route('**/adminPage/server', async route => {
-        const response = await route.fetch();
-        let body = await response.text();
-        if (legacy) {
-          // 由實際模板代入測試資料，避免寫死預期的連結而掩蓋回歸。
-          const template = fs.readFileSync('src/main/resources/WEB-INF/view/adminPage/header.html', 'utf8');
-          const link = template.match(/<#if hasNewVersion[^>]*>([\s\S]*?)<\/#if>/)[1]
-            .replaceAll("${(newVersion.url!'')?html}", url)
-            .replaceAll("${(newVersion.version!'')?html}", '9.9.9')
-            .replaceAll('${commonStr.newVersion}', messages['commonStr.newVersion'])
-            .replaceAll('${commonStr.goDownload}', messages['commonStr.goDownload']);
-          body = body.replace(/(<li class="layui-nav-item" style="line-height:normal;">)\s*<\/li>/, '$1' + link + '</li>');
-        }
-        await route.fulfill({ response, body });
-      });
     }
-    if (legacy) {
-      await page.route('**/js/spa/adminShell.js*', route =>
-        route.fulfill({ status: 200, contentType: 'application/javascript', body: 'throw new Error("shell boom")' }));
-      const failed = page.waitForEvent('console', m => m.type() === 'error' && /shell boom/.test(m.text()));
-      await page.goto('/adminPage/server');
-      await failed;
-      await expect(page.locator('.layui-header')).toBeVisible();
-      await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
-    } else {
-      await page.goto('/adminPage/server');
-      await expect(page.locator('#adminShellApp header')).toBeVisible();
-    }
+    await page.goto('/adminPage/server');
+    await expect(page.locator('#adminShellApp header')).toBeVisible();
   }
 
   async function checkLink(link) {
@@ -329,19 +303,11 @@ test.describe('release download', () => {
     await expect(link).toBeHidden();
   });
 
-  test('legacy header shows release link after shell fallback', async () => {
-    await render({ legacy: true });
-    await checkLink(page.locator('.layui-header a.header-link-btn'));
-    await capture('legacy');
-  });
-
   test('no auto update functions remain', async () => {
-    for (const legacy of [false, true]) {
-      await render({ legacy, seed: false });
-      expect(await page.evaluate(() => [typeof window.showUpdate, typeof window.autoUpdate])).toEqual(['undefined', 'undefined']);
-      await expect(page.locator('[onclick*="showUpdate"], [data-update-action]')).toHaveCount(0);
-      if (!legacy) await capture('normal');
-    }
+    await render({ seed: false });
+    expect(await page.evaluate(() => [typeof window.showUpdate, typeof window.autoUpdate])).toEqual(['undefined', 'undefined']);
+    await expect(page.locator('[onclick*="showUpdate"], [data-update-action]')).toHaveCount(0);
+    await capture('normal');
   });
 
   test('english download text has no CJK', async () => {

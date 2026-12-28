@@ -324,4 +324,22 @@ class HttpServerSelectorTest {
 		add("dup", "dup.example.com dup.example.com DUP.example.com");
 		assertEquals(List.of("dup"), candidates("dup.example.com"));
 	}
+
+	/** 沒有 Host 的請求落到各 listen 端點的預設站台：有標 def 用標的，沒有就用第一個；依站台順序、不重複 */
+	@Test
+	void defaultCandidatesPerListenGroup() {
+		assertEquals(List.of(), new HttpServerSelector(servers).defaultCandidates());
+		add("off", "off.example.com").setEnable(false);
+		servers.get(0).setListen("80");
+		servers.get(0).setDef(1);
+		add("tls", "tls.example.com").setListen("443");
+		add("a", "a.example.com").setListen("80");
+		assertEquals(List.of("tls", "a"), new HttpServerSelector(servers).defaultCandidates());
+		Server b = add("b", "b.example.com");
+		b.setListen("80,443");
+		b.setDef(1);
+		assertEquals(List.of("b"), new HttpServerSelector(servers).defaultCandidates());
+		add("c", "c.example.com").setListen("8080");
+		assertEquals(List.of("b", "c"), new HttpServerSelector(servers).defaultCandidates());
+	}
 }

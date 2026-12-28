@@ -210,12 +210,6 @@ test('bundle 404 shows load failure', async ({ page }) => {
   expect(new URL(page.url()).searchParams.has('spa')).toBe(false);
 });
 
-test('spa and legacy together is legacy', async ({ page }) => {
-  await page.goto(spa + '?spa=1&legacy=1');
-  await expect(page.locator('#cmdForm')).toHaveCount(1);
-  await expect(page.locator('script[src*="/js/spa/conf.js"]')).toHaveCount(0);
-});
-
 test('editor has codemirror monokai and tokens', async ({ page }) => {
   fs.writeFileSync(await setupTarget(page, 'tokens'), 'http {\n    server { listen 80; }\n}');
   await page.goto(spa);

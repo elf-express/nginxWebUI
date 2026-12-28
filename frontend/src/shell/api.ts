@@ -1,4 +1,4 @@
-import { get, post } from '../shared/http'
+import { ApiError, SessionExpiredError, get, post } from '../shared/http'
 import type { GeoipBadge } from './types'
 
 interface GeoipVersion {
@@ -23,10 +23,15 @@ export async function loadGeoipBadges(): Promise<GeoipBadge[]> {
   })
 }
 
-/** 伺服器端登出；請求失敗也照樣離開到登入頁 */
+/** 伺服器端登出；只有被帶回登入頁才算成功並離開，其他情況 reject、留在原頁 */
 export async function logout(navigate: (url: string) => void = url => window.location.assign(url)): Promise<void> {
   try {
     await post('/adminPage/login/loginOut')
-  } catch { /* 回應是登入頁的 HTML，不是 JSON；連線失敗也不擋使用者離開 */ }
-  navigate('/adminPage/login')
+  } catch (err) {
+    // 成功時伺服器回 302 到登入頁，http 層丟 SessionExpiredError
+    if (!(err instanceof SessionExpiredError)) throw err
+    navigate('/adminPage/login')
+    return
+  }
+  throw new ApiError('')
 }

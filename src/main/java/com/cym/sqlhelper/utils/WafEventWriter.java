@@ -92,6 +92,24 @@ public final class WafEventWriter {
 		return byKey;
 	}
 
+	/** 這些事件的規則列記下的 alert 鍵：事件 id → alert 鍵 */
+	public Map<String, Set<String>> alertIdsOf(List<String> eventIds) throws SQLException {
+		Map<String, Set<String>> byEvent = new LinkedHashMap<>();
+		String q = SQLConstants.SUFFIX;
+		for (int i = 0; i < eventIds.size(); i += CHUNK) {
+			List<String> chunk = eventIds.subList(i, Math.min(i + CHUNK, eventIds.size()));
+			String sql = "SELECT " + q + "event_id" + q + "," + q + "alert_id" + q + " FROM " + q + "waf_event_rule" + q + " WHERE " + q
+					+ "event_id" + q + " IN (" + marks(chunk.size(), "?") + ")";
+			for (Map<String, Object> row : query(sql, chunk)) {
+				Object alertId = row.get("alert_id");
+				if (alertId != null) {
+					byEvent.computeIfAbsent(row.get("event_id").toString(), k -> new HashSet<>()).add(alertId.toString());
+				}
+			}
+		}
+		return byEvent;
+	}
+
 	/** 依序新增（JDBC batch）；沒有 id 的先分配，並補上建立／更新時間 */
 	public void insertEvents(List<WafEvent> events) throws SQLException {
 		insert(events, WafEvent.class);

@@ -4,8 +4,8 @@ import { groupTitle, groupToExpand, isActiveItem, normalizePath } from './menu'
 
 const items = {
   basic: { path: '/adminPage/basic', activePaths: [] },
-  conf: { path: '/adminPage/conf', activePaths: ['/adminPage/bak'] },
-  protectionCert: { path: '/adminPage/protectionCert', activePaths: ['/adminPage/cert', '/adminPage/denyAllow'] },
+  conf: { path: '/adminPage/conf', activePaths: [] },
+  protectionCert: { path: '/adminPage/protectionCert', activePaths: [] },
   log: { path: '/adminPage/log', activePaths: ['/adminPage/log/tail'] },
   doc: { path: '/doc/api.html', activePaths: [] },
 }
@@ -13,8 +13,8 @@ const entry = (key: string, path: string, activePaths: string[] = []): ShellMenu
 const MENU: ShellMenuData = {
   home: entry('monitor', '/adminPage/monitor'),
   groups: [
-    { key: 'config', labelKey: 'menuStr.groupConfig', icon: '', items: [entry('basic', '/adminPage/basic'), entry('conf', '/adminPage/conf', ['/adminPage/bak'])] },
-    { key: 'security', labelKey: 'menuStr.groupSecurity', icon: '', items: [entry('protectionCert', '/adminPage/protectionCert', ['/adminPage/cert', '/adminPage/denyAllow'])] },
+    { key: 'config', labelKey: 'menuStr.groupConfig', icon: '', items: [entry('basic', '/adminPage/basic'), entry('conf', '/adminPage/conf')] },
+    { key: 'security', labelKey: 'menuStr.groupSecurity', icon: '', items: [entry('protectionCert', '/adminPage/protectionCert')] },
     { key: 'observability', labelKey: 'menuStr.groupObservability', icon: '', items: [entry('log', '/adminPage/log', ['/adminPage/log/tail']), entry('operateLog', '/adminPage/operateLog')] },
     { key: 'system', labelKey: 'menuStr.remoteTitle', icon: '', items: [entry('remote', '/adminPage/remote')] },
   ],
@@ -23,10 +23,10 @@ const active = (pathname: string) => Object.entries(items).filter(([, item]) => 
 
 describe('shell menu', () => {
   it('isActiveItem matches path and activePaths', () => {
-    expect(active('/adminPage/cert')).toEqual(['protectionCert'])
-    expect(active('/adminPage/denyAllow')).toEqual(['protectionCert'])
+    expect(active('/adminPage/protectionCert')).toEqual(['protectionCert'])
     expect(active('/adminPage/log/tail')).toEqual(['log'])
-    expect(active('/adminPage/bak')).toEqual(['conf'])
+    // activePaths 不只看第一筆
+    expect(isActiveItem({ path: '/adminPage/x', activePaths: ['/adminPage/x/a', '/adminPage/log/tail'] }, '/adminPage/log/tail')).toBe(true)
   })
 
   it('isActiveItem edge cases', () => {
@@ -53,7 +53,8 @@ describe('shell menu', () => {
 
   it.each([
     ['/adminPage/operateLog', 'observability'],
-    ['/adminPage/cert', 'security'],
+    ['/adminPage/log/tail', 'observability'],
+    ['/adminPage/protectionCert', 'security'],
     ['/adminPage/monitor', 'config'],
     ['/adminPage/unknown', 'config'],
   ])('groupToExpand picks current group (%s)', (pathname, expected) => {

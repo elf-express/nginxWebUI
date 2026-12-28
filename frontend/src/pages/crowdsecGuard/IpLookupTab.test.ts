@@ -97,6 +97,33 @@ describe('IpLookupTab behaviour', () => {
     expect(w.find('.ip-waf-none').exists()).toBe(true)
   })
 
+  async function lookupWith(extra: Record<string, unknown>) {
+    lookupIp.mockResolvedValue(result('TW', extra))
+    const w = mount(IpLookupTab, { props: { ip: '203.0.113.5' } })
+    await flushPromises()
+    return w
+  }
+
+  it('shows read failure instead of none', async () => {
+    const w = await lookupWith({ wafEventsFailed: true, wafEvents: [] })
+    const failed = w.find('.ip-waf-failed')
+    expect(failed.text()).toBe('crowdsecGuardStr.wafRecentFailed')
+    expect(failed.attributes('role')).toBe('alert')
+    expect(w.find('.ip-waf-none').exists()).toBe(false)
+  })
+
+  it('shows none when not failed', async () => {
+    const w = await lookupWith({ wafEventsFailed: false, wafEvents: [] })
+    expect(w.find('.ip-waf-none').exists()).toBe(true)
+    expect(w.find('.ip-waf-failed').exists()).toBe(false)
+  })
+
+  it('missing flag means not failed', async () => {
+    const w = await lookupWith({ wafEvents: [] })
+    expect(w.find('.ip-waf-none').exists()).toBe(true)
+    expect(w.find('.ip-waf-failed').exists()).toBe(false)
+  })
+
   it('looks up through the search box and emits query', async () => {
     lookupIp.mockResolvedValue(result('TW'))
     const w = mount(IpLookupTab)

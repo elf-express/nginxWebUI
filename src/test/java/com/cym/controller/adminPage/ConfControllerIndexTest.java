@@ -2,9 +2,7 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.cym.config.HomeConfig;
 import com.cym.testsupport.FakeContext;
-import cn.hutool.core.util.ReflectUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,9 +17,6 @@ class ConfControllerIndexTest {
     @BeforeEach
     void setUp() {
         ContextHolder.currentSet(context);
-        HomeConfig home = new HomeConfig();
-        home.home = "/h/";
-        ReflectUtil.setFieldValue(controller, "homeConfig", home);
         controller.settingService = settings;
     }
 
@@ -30,36 +25,26 @@ class ConfControllerIndexTest {
         ContextHolder.currentRemove();
     }
 
-    private String view(String legacy) {
-        return controller.index(new ModelAndView(), legacy).view();
+    private String view() {
+        return controller.index(new ModelAndView()).view();
     }
 
     @Test void spaParamHasNoEffect() {
         context.param("spa", "1");
-        assertEquals("/adminPage/conf/spa.html", view(null));
-    }
-
-    @Test void legacyOneReturnsLegacy() {
-        context.param("spa", "1");
-        assertEquals("/adminPage/conf/index.html", view("1"));
+        assertEquals("/adminPage/conf/spa.html", view());
     }
 
     @Test void defaultReturnsShell() {
-        assertEquals("/adminPage/conf/spa.html", view(null));
+        context.param("legacy", "1");
+        assertEquals("/adminPage/conf/spa.html", view());
     }
 
     @Test void defaultShellDoesNotWriteSettings() {
         settings.values.put("nginxPath", "/tmp/conf};/nginx.conf");
-        assertEquals("/adminPage/conf/spa.html", view(null));
+        assertEquals("/adminPage/conf/spa.html", view());
         assertEquals("/tmp/conf};/nginx.conf", settings.get("nginxPath"));
         context.param("spa", "1");
-        assertEquals("/adminPage/conf/spa.html", view(null));
-        assertEquals("/tmp/conf};/nginx.conf", settings.get("nginxPath"));
-    }
-
-    @Test void legacyShowsHandledValuesWithoutWriting() {
-        settings.values.put("nginxPath", "/tmp/conf};/nginx.conf");
-        assertEquals("/tmp/conf  }/nginx.conf", controller.index(new ModelAndView(), "1").model().get("nginxPath"));
+        assertEquals("/adminPage/conf/spa.html", view());
         assertEquals("/tmp/conf};/nginx.conf", settings.get("nginxPath"));
     }
 }

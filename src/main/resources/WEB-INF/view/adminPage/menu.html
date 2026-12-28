@@ -1,14 +1,3 @@
-<#-- 避免換頁時新版外框載入前閃出舊版深色側欄；載入失敗或逾時仍回退舊版。 -->
-<style>html[data-shell-loading] .layui-side { visibility: hidden; }</style>
-<script>
-	(function () {
-		var login = '/adminPage/login';
-		if (!('noModule' in document.createElement('script')) ||
-			location.pathname === login || location.pathname.indexOf(login + '/') === 0) return;
-		document.documentElement.setAttribute('data-shell-loading', '');
-		window.setTimeout(function () { document.documentElement.removeAttribute('data-shell-loading'); }, 5000);
-	})();
-</script>
 <div class="layui-side layui-bg-black">
 	<nav role="navigation" aria-label="${commonStr.mainNav}">
 	<div class="layui-side-scroll">

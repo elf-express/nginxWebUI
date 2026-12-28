@@ -235,7 +235,7 @@ class WafEventWriteIntegrationTest {
 			assertEquals(2_160, committed);
 			assertEquals(committed * 2, count(rig.fixture, "SELECT COUNT(*) FROM waf_event_rule"));
 			assertNull(rig.settings.get(WafEventSyncService.KEY_SYNCED_UNTIL));
-			assertEquals("crowdsec_error", rig.settings.get(WafEventSyncService.KEY_LAST_ERROR));
+			assertEquals("crowdsec_lapi_unavailable", rig.settings.get(WafEventSyncService.KEY_LAST_ERROR));
 
 			rig.fixture.dataSource.getHikariPoolMXBean().softEvictConnections();
 			rig.failPage = 0;

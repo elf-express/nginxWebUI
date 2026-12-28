@@ -3,6 +3,7 @@ package com.cym.sqlhelper.utils;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 
 import cn.hutool.core.util.StrUtil;
 import com.cym.config.SQLConstants;
@@ -14,6 +15,9 @@ import com.cym.config.SQLConstants;
  *
  */
 public abstract class ConditionWrapper {
+	/** 照字面、不分大小寫的部分字串比對；只由 {@link ConditionAndWrapper#likeLiteralIgnoreCase} 產生 */
+	public static final String LIKE_LITERAL_CI = "LIKE_LITERAL_CI";
+
 	boolean andLink;
 
 	List<Object> list = new ArrayList<Object>();
@@ -48,6 +52,10 @@ public abstract class ConditionWrapper {
 							for (Object val : (List<Object>) condition.getValue()) {
 								values.add((String) JdbcTemplate.normalize(val));
 							}
+						} else if (LIKE_LITERAL_CI.equals(condition.getOperation())) {
+							block = "LOWER(" + buildColumn(condition.getColumn(), String.class) + ") LIKE ? ESCAPE '!'";
+							String literal = condition.getValue().toString().toLowerCase(Locale.ROOT);
+							values.add("%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
 						} else {
 							block = buildColumn(condition.getColumn(), condition.getValue().getClass()) + " " + condition.getOperation() + " ?";
 							if (!condition.getOperation().equals("LIKE")) {

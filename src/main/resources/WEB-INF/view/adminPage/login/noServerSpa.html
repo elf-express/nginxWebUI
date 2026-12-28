@@ -4,18 +4,34 @@
 <#include "/adminPage/common.html"/>
 <link href="${ctx?html}/js/spa/noServer.css?v=${jsrandom?html}" rel="stylesheet" />
 </head>
-<body class="layui-layout-body">
-	<div class="layui-layout layui-layout-admin">
-
-		<#include "/adminPage/header.html"/>
-		<#include "/adminPage/menu.html"/>
-
-		<div class="layui-body">
-			<#assign spaEntry='noServer'>
-			<#include '/adminPage/spa_mount.html'/>
-		</div>
-	</div>
-
-	<#include '/adminPage/script.html'/>
+<body>
+	<#assign spaEntry='noServer'>
+	<#include '/adminPage/spa_mount.html'/>
+	<#-- 載入失敗時的登出：不靠 Vue、jQuery、base.js，放在 #app 之外。平常隱藏，#app 出現失敗區塊才顯示。 -->
+	<form data-noserver-logout method="post" action="${ctx?html}/adminPage/login/loginOut" hidden>
+		<input type="hidden" name="_csrf">
+		<button type="submit">${commonStr.exit?html}</button>
+	</form>
+	<script>
+		(function () {
+			var app = document.getElementById('app');
+			var form = document.querySelector('form[data-noserver-logout]');
+			function showOnFailure() {
+				if (!app.querySelector('[data-load-failed]')) return;
+				form.hidden = false;
+				observer.disconnect();
+			}
+			// 入口失敗（spaLoadFailed）與 pageData 失敗（showLoadFailure）都是在 #app 放同一種區塊
+			var observer = new MutationObserver(showOnFailure);
+			observer.observe(app, { childList: true, subtree: true });
+			// 失敗區塊可能比觀察器早出現，先查一次
+			showOnFailure();
+			form.addEventListener('submit', function () {
+				// token 可能在頁面開啟後換過，送出當下才讀；與 frontend/src/shared/http.ts 同一個 cookie
+				var match = document.cookie.match(/(?:^|;\s*)NWUI_CSRF=([^;]*)/);
+				form.elements._csrf.value = match ? decodeURIComponent(match[1]) : '';
+			});
+		})();
+	</script>
 </body>
 </html>

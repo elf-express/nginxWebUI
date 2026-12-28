@@ -93,14 +93,6 @@ test('default is Vue', async ({ page }) => {
   await expect(page.locator('.layui-collapse, #windowDiv, script[src*="/js/adminPage/http/index.js"], script[src*="blockEditor.js"], script[src*="batchParamParser.js"], script[src*="select_template.js"]')).toHaveCount(0);
 });
 
-test('legacy=1 is legacy', async ({ page }) => {
-  await page.goto(p + '?legacy=1');
-  await expect(page.locator('.layui-collapse')).toBeVisible();
-  await expect(page.locator('#guideDiv')).toHaveCount(1);
-  await expect(page.locator('script[src*="/js/adminPage/http/index.js"]')).toHaveCount(1);
-  await expect(page.locator('#app')).toHaveCount(0);
-});
-
 for (const [name, url, status, textOf] of [
   ['bundle 404 shows load failure', '**/js/spa/http.js*', 404, dictionaryText],
   ['i18n 500 shows load failure', '**/adminPage/i18n*', 500, builtInText],

@@ -65,7 +65,6 @@ test.afterAll(async () => {
   }
 });
 
-const legacy = url + '?legacy=1';
 const detail = async (page, id) => json(await page.request.get(url + '/detail', { params: { id } }));
 const preview = (page, id) => post(page, 'main/preview', { id, type: 'server' });
 
@@ -484,40 +483,6 @@ test('default is Vue', async ({ page }) => {
   await page.goto(url);
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.server']);
   await expect(page.locator('#searchForm')).toHaveCount(0);
-});
-
-test('legacy and legacy paging stay legacy', async ({ page }) => {
-  const keywords = 'e549-paging598-';
-  const form = page.locator('#searchForm');
-  const rows = form.locator('.layui-table tbody > tr');
-  async function finalLegacyPage(count) {
-    await expect(form).toBeVisible();
-    await expect(page.locator('#windowDiv')).toHaveCount(1);
-    await expect(page.locator('#app')).toHaveCount(0);
-    await expect(form.locator('.layui-table')).toBeVisible();
-    await expect(rows).toHaveCount(count);
-    await expect(rows.filter({ hasText: keywords })).toHaveCount(count);
-  }
-  async function finalSearch() {
-    await form.locator('input[name=keywords]').fill(keywords);
-    await form.locator('button[onclick="search()"]').click();
-  }
-
-  await finalServer(keywords + '0.test', 18920);
-  await page.goto(legacy);
-  await expect(form).toBeVisible();
-  await expect(page.locator('#windowDiv')).toHaveCount(1);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await finalSearch();
-  const { count } = await json(await page.request.get(url + '/pageData', { params: { keywords, limit: 10 } }));
-  expect(count).toBe(1);
-  await finalLegacyPage(count);
-  for (let i = 1; i < 12; i++) await finalServer(keywords + i + '.test', 18920 + i);
-  await finalSearch();
-  await finalLegacyPage(10);
-  await page.locator('#pageInfo .layui-laypage-next').click();
-  await finalLegacyPage(2);
-  await expect(form.locator('input[name=curr]')).toHaveValue('2');
 });
 
 async function finalLoadFailure(page, pattern, status, textOf) {
