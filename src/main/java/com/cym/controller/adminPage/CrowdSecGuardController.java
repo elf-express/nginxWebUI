@@ -117,17 +117,23 @@ public class CrowdSecGuardController extends BaseController {
 			names.put(s.getId(), serverLabel(s));
 		}
 		obj.put("serverNames", names);
-		obj.put("wafEvents", recentWafEvents(() -> wafEventService.recentForIp(ip, RECENT_WAF_EVENTS)));
+		RecentWafEvents recent = recentWafEvents(() -> wafEventService.recentForIp(ip, RECENT_WAF_EVENTS));
+		obj.put("wafEvents", recent.rows());
+		obj.put("wafEventsFailed", recent.failed());
 		return renderSuccess(obj);
 	}
 
-	/** 最近的 WAF 事件查詢失敗時回空清單，不影響 IP 查詢的主結果 */
-	static List<Map<String, Object>> recentWafEvents(Supplier<List<WafEventService.Row>> query) {
+	/** failed 為 true 表示讀取失敗（rows 為空），不是沒有事件 */
+	record RecentWafEvents(List<Map<String, Object>> rows, boolean failed) {
+	}
+
+	/** 最近的 WAF 事件查詢失敗時回空清單並標記失敗，不影響 IP 查詢的主結果 */
+	static RecentWafEvents recentWafEvents(Supplier<List<WafEventService.Row>> query) {
 		try {
-			return WafEventController.rows(query.get());
+			return new RecentWafEvents(WafEventController.rows(query.get()), false);
 		} catch (RuntimeException e) {
 			logger.warn("waf recent events failed: {}", e.getClass().getSimpleName());
-			return new ArrayList<>();
+			return new RecentWafEvents(List.of(), true);
 		}
 	}
 

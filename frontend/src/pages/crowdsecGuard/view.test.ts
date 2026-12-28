@@ -5,6 +5,7 @@ import {
   createLatest,
   crowdsecErrorKey,
   geoSiteKeys,
+  formatTime,
   ipHash,
   layerColor,
   layerStateKey,
@@ -388,7 +389,47 @@ describe('WAF 事件', () => {
     expect(failed.map((n) => [n.key, n.type])).toEqual([['error', 'error']])
     expect(failed[0].text).toContain('crowdsecStr.machineInvalid')
     const gap = wafStatusNotices(wafStatus({ gapFrom: 1, gapTo: 2 }), tr)
-    expect(gap.map((n) => [n.key, n.type])).toEqual([['gap', 'warning']])
+    expect(gap.map((n) => [n.key, n.kind, n.type])).toEqual([['gap-1', 'gap', 'warning']])
     expect(gap[0].text.startsWith('crowdsecGuardStr.wafGap(')).toBe(true)
+  })
+})
+
+describe('wafStatusNotices 缺口與上次失敗', () => {
+  const g1 = { from: 1_700_000_000_000, to: 1_700_000_600_000 }
+  const g2 = { from: 1_700_003_600_000, to: 1_700_004_200_000 }
+  const gapsOf = (s: WafStatus) => wafStatusNotices(s, tr).filter((n) => n.type === 'warning')
+  const textOf = (g: { from: number; to: number }) => `crowdsecGuardStr.wafGap(${formatTime(g.from)},${formatTime(g.to)})`
+
+  it('one gap notice per segment', () => {
+    const list = gapsOf(wafStatus({ gaps: [g1, g2] }))
+    expect(list.map((n) => [n.key, n.type])).toEqual([
+      [`gap-${g1.from}`, 'warning'],
+      [`gap-${g2.from}`, 'warning'],
+    ])
+    expect(list.map((n) => n.text)).toEqual([textOf(g1), textOf(g2)])
+  })
+
+  it('gaps wins over legacy fields', () => {
+    const list = gapsOf(wafStatus({ gaps: [g1, g2], gapFrom: g2.from, gapTo: g2.to }))
+    expect(list.map((n) => n.text)).toEqual([textOf(g1), textOf(g2)])
+  })
+
+  it('empty gaps means no gap notice', () => {
+    expect(gapsOf(wafStatus({ gaps: [], gapFrom: g2.from, gapTo: g2.to }))).toEqual([])
+  })
+
+  it('legacy fields when gaps missing', () => {
+    const list = gapsOf(wafStatus({ gapFrom: g2.from, gapTo: g2.to }))
+    expect(list.map((n) => [n.key, n.text])).toEqual([[`gap-${g2.from}`, textOf(g2)]])
+  })
+
+  it('lapi unavailable reason text', () => {
+    const unreachable = wafStatusNotices(wafStatus({ lastError: 'crowdsec_lapi_unavailable', lastErrorAt: 1 }), tr)
+    expect(unreachable.map((n) => n.kind)).toEqual(['error'])
+    expect(unreachable[0].text).toContain('crowdsecStr.statusUnreachable')
+    const failed = wafStatusNotices(wafStatus({ lastError: 'crowdsec_error', lastErrorAt: 1 }), tr)
+    expect(failed[0].text).toContain('crowdsecGuardStr.wafSyncFailed')
+    const notConfigured = wafStatusNotices(wafStatus({ configured: false, lastError: 'crowdsec_lapi_unavailable' }), tr)
+    expect(notConfigured.map((n) => n.kind)).toEqual(['notConfigured'])
   })
 })

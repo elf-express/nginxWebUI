@@ -3,6 +3,7 @@ package com.cym.testsupport;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -18,7 +19,7 @@ import cn.hutool.core.util.ReflectUtil;
 
 /**
  * 測試用的記憶體 SqlHelper：讓 ConfService 等服務不經資料庫就能跑，
- * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（包含）、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
+ * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（照 SQLite 規則）、LIKE_LITERAL_CI、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
  */
 public class InMemorySqlHelper extends SqlHelper {
 	private final Map<Class<?>, LinkedHashMap<String, Object>> rows = new LinkedHashMap<>();
@@ -207,6 +208,28 @@ public class InMemorySqlHelper extends SqlHelper {
 		return !counted || (andLink ? all : any);
 	}
 
+	/** SQLite 沒有 ESCAPE 的 LIKE：% 是任意字串，_ 是任一字元，ASCII 字母不分大小寫，反斜線是一般字元 */
+	private static boolean sqliteLike(String text, String pattern) {
+		int[] t = text.codePoints().map(InMemorySqlHelper::asciiLower).toArray();
+		int[] p = pattern.codePoints().map(InMemorySqlHelper::asciiLower).toArray();
+		// matched[i]：到目前為止的樣式能否比對 text 的前 i 個字元
+		boolean[] matched = new boolean[t.length + 1];
+		matched[0] = true;
+		for (int c : p) {
+			boolean[] next = new boolean[t.length + 1];
+			next[0] = c == '%' && matched[0];
+			for (int i = 1; i <= t.length; i++) {
+				next[i] = c == '%' ? next[i - 1] || matched[i] : matched[i - 1] && (c == '_' || c == t[i - 1]);
+			}
+			matched = next;
+		}
+		return matched[t.length];
+	}
+
+	private static int asciiLower(int c) {
+		return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+	}
+
 	private boolean matchesCondition(Object row, Condition condition) {
 		Object actual = ReflectUtil.getFieldValue(row, condition.getColumn());
 		Object expected = condition.getValue();
@@ -229,7 +252,12 @@ public class InMemorySqlHelper extends SqlHelper {
 		if (("<".equals(op) || "<=".equals(op) || ">".equals(op) || ">=".equals(op)) && !compares(actual, expected, op)) {
 			return false;
 		}
-		if ("LIKE".equals(op) && (actual == null || !String.valueOf(actual).contains(String.valueOf(expected)))) {
+		if (ConditionWrapper.LIKE_LITERAL_CI.equals(op) && (actual == null
+				|| !String.valueOf(actual).toLowerCase(Locale.ROOT).contains(String.valueOf(expected).toLowerCase(Locale.ROOT)))) {
+			return false;
+		}
+		if ("LIKE".equals(op) && (actual == null || expected == null
+				|| !sqliteLike(String.valueOf(actual), "%" + String.valueOf(expected).replace("%", "\\%") + "%"))) {
 			return false;
 		}
 		return true;

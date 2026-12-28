@@ -47,6 +47,8 @@ export interface LookupResult {
   serverNames: Record<string, string>
   /** 這個 IP 最近的 WAF 事件（最多 10 筆，新到舊） */
   wafEvents?: WafEvent[] | null
+  /** 讀 WAF 事件失敗（wafEvents 為空）；舊版回應沒有這個欄位 */
+  wafEventsFailed?: boolean
 }
 
 export interface BlockedRow {
@@ -141,6 +143,8 @@ export interface WafStatus {
   /** CrowdSec 已清掉、可能漏抄的期間；沒有缺口時省略 */
   gapFrom?: number | null
   gapTo?: number | null
+  /** 保留期內的所有缺口，由舊到新；舊版回應沒有這個欄位 */
+  gaps?: { from: number; to: number }[] | null
   categories: string[]
 }
 
