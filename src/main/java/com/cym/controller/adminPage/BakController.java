@@ -258,7 +258,7 @@ public class BakController extends BaseController {
 				contents.add(sub.getContent());
 				names.add(sub.getName());
 			}
-			result = nginxTestService.test(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
+			result = nginxTestService.testRestore(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
 		} catch (RuntimeException ex) {
 			logger.warn("Restore failed: bak={} stage=check", bak.getId(), ex);
 			return m.get("commonStr.errorInfo");
