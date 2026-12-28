@@ -16,7 +16,7 @@ import com.cym.ext.DiskInfo;
 import com.cym.service.MonitorService;
 import com.cym.service.SettingService;
 
-/** E-739 Task 2：監控首頁預設回 Vue 殼，?legacy=1 才走舊頁。 */
+/** E-739 Task 2：監控首頁一律回 Vue 殼，不讀磁碟與設定。 */
 class MonitorControllerIndexTest {
 	static class CountingService extends MonitorService {
 		int diskCalls;
@@ -39,22 +39,12 @@ class MonitorControllerIndexTest {
 
 	@Test
 	void defaultReturnsShell() {
-		for (String legacy : new String[] { null, "", "0" }) {
-			assertEquals("/adminPage/monitor/spa.html", controller.index(new ModelAndView(), legacy).view());
-		}
-	}
-
-	@Test
-	void legacyOneReturnsLegacy() {
-		ModelAndView result = controller.index(new ModelAndView(), "1");
-		assertEquals("/adminPage/monitor/index.html", result.view());
-		assertEquals("false", result.model().get("isInit"));
-		assertEquals(1, service.diskCalls);
+		assertEquals("/adminPage/monitor/spa.html", controller.index(new ModelAndView()).view());
 	}
 
 	@Test
 	void shellBranchDoesNotQuery() {
-		controller.index(new ModelAndView(), null);
+		controller.index(new ModelAndView());
 		assertEquals(0, service.diskCalls);
 		assertEquals(0, settings.gets);
 	}
@@ -64,6 +54,6 @@ class MonitorControllerIndexTest {
 		Method index = Arrays.stream(MonitorController.class.getDeclaredMethods())
 				.filter(method -> method.getName().equals("index")).findFirst().orElseThrow();
 		Set<String> names = Arrays.stream(index.getParameters()).map(Parameter::getName).collect(Collectors.toSet());
-		assertEquals(Set.of("modelAndView", "legacy"), names);
+		assertEquals(Set.of("modelAndView"), names);
 	}
 }

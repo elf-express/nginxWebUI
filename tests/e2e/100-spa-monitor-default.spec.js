@@ -1,7 +1,7 @@
 /**
  * E-626：以預設網址 /adminPage/monitor 整頁再驗監控首頁（Vue 遷移 7/8 收尾）。
  *
- * 保護的行為：預設網址是 Vue 版、?legacy=1 是舊頁且網速圖照舊會畫、載入失敗留在原頁並保留原 query、
+ * 保護的行為：預設網址是 Vue 版（?legacy=1 不起作用，見 116）、載入失敗留在原頁並保留原 query、
  * 與舊頁送出相同的 addNginxGiudeOver 參數、資料與後端訊息照字面顯示、受限帳號只能看、
  * 互動元件都有可存取名稱、從別頁點選單回到 Vue 版。
  * 為什麼單元測試抓不到：這些行為跨過 Freemarker 殼、Vite 入口、外框選單、整頁導覽、
@@ -18,7 +18,6 @@ const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnRead
 test.describe.configure({ mode: 'serial' });
 
 const VUE_URL = '/adminPage/monitor';
-const LEGACY_URL = '/adminPage/monitor?legacy=1';
 const PAGE_DATA = '**/adminPage/monitor/pageData*';
 const LOAD = '/adminPage/monitor/load';
 const SAVE = '/adminPage/monitor/addNginxGiudeOver';
@@ -153,20 +152,6 @@ test.describe('e626 monitor at the default url', () => {
       const dash = await page.locator('#app #dashboardApp').boundingBox();
       const cardBox = await card.boundingBox();
       expect(dash.y + dash.height).toBeLessThanOrEqual(cardBox.y + 1);
-    });
-  });
-
-  test('legacy=1 is legacy with net chart', async ({ browser }) => {
-    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      await page.goto(LEGACY_URL);
-      await closeNginxGuide(page);
-      await expect(page.locator('#netDiv')).toBeAttached();
-      await expect(page.locator('.layui-progress').first()).toBeAttached();
-      await expect(page.locator('#app')).toHaveCount(0);
-      await expect(page.locator('#netDiv canvas').first()).toBeAttached();
-      // 網速圖照舊會畫：舊頁每 2 秒把 network 結果 setOption 進 echarts，點數會增加
-      const points = () => page.evaluate(() => window.netDiv?.getOption?.()?.series?.[0]?.data?.length ?? 0);
-      await expect.poll(points, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
     });
   });
 

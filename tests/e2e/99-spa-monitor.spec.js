@@ -1,6 +1,6 @@
 // E-624：監控首頁前端（Vue 版、儀表板依角色、標題層級）。
 // 資料前綴 e624-；受限帳號以 createLimitedAdmin 建立、afterAll 刪除；改過的狀態在 finally 還原；
-// 需要外部條件的 QPS 狀態以 page.route 攔截造出，攔截只作用在該測試的 page；舊頁一律明寫 ?legacy=1。
+// 需要外部條件的 QPS 狀態以 page.route 攔截造出，攔截只作用在該測試的 page；?legacy=1 不起作用，見 116。
 // Vue 版的 isInit 一律以 page.route 改寫 pageData 造出；伺服器的 nginx 路徑、語言與節點只在 finally 還原的案例裡改，
 // 讀伺服器實值用 API context（不經 page.route）。整份 serial，不並行。
 const { test, expect } = require('@playwright/test');
@@ -219,17 +219,6 @@ test.describe('e624 vue monitor entry', () => {
         const [c, n] = [await card.boundingBox(), await chart.boundingBox()];
         return n.y >= c.y + c.height - 1;
       }).toBe(true);
-    });
-  });
-
-  test('legacy=1 is legacy', async ({ browser }) => {
-    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      await page.goto('/adminPage/monitor?legacy=1');
-      await closeNginxGuide(page);
-      await expect(page.locator('#netDiv')).toBeAttached();
-      await expect(page.locator('.layui-progress').first()).toBeAttached();
-      await expect(page.locator('#app')).toHaveCount(0);
-      await expect(page.locator('#netDiv canvas').first()).toBeAttached();
     });
   });
 
@@ -797,8 +786,6 @@ test.describe('e624 vue node and wording', () => {
   test('remote node note and local dictionary', async ({ browser }) => {
     const descr = 'e624-node';
     const html = await (await root.get(VUE_URL)).text();
-    // 真的節點收到 legacy=1 會回舊頁；stub 照做，回落時才不會一直重新載入殼
-    const legacyHtml = await (await root.get(VUE_URL + '?legacy=1')).text();
     const dictionary = (await (await root.get('/adminPage/i18n')).json()).obj;
     const stripped = {
       ...dictionary,
@@ -812,11 +799,9 @@ test.describe('e624 vue node and wording', () => {
     let nodeId;
     let ctx;
     try {
-      stub.set(VUE_URL, (req, res, body) => {
+      stub.set(VUE_URL, (req, res) => {
         res.setHeader('Content-Type', 'text/html;charset=utf-8');
-        // 轉發的頁面請求是 POST，原本的 query 可能在網址或 body
-        const legacy = [new URL(req.url, 'http://stub').searchParams, new URLSearchParams(body)].some((p) => p.get('legacy') === '1');
-        res.end(legacy ? legacyHtml : html);
+        res.end(html);
       });
       stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], isInit: true, nginxExe: 'nginx', nginxDir: '' }));
       stub.set(LOAD, sendJson(LOAD_A));

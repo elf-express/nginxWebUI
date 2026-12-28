@@ -41,27 +41,10 @@ public class MonitorController extends BaseController {
 	NginxService nginxService;
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
-	/** 預設回 Vue 殼，不讀磁碟與設定；?legacy=1 才走舊頁（E-739）。 */
+	/** 一律回 Vue 殼，不讀磁碟與設定（E-739）。 */
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/monitor/spa.html");
-			return modelAndView;
-		}
-
-		modelAndView.put("list", monitorService.getDiskInfo());
-		String nginxPath = settingService.get("nginxPath");
-		String nginxExe = settingService.get("nginxExe");
-		String nginxDir = settingService.get("nginxDir");
-
-		modelAndView.put("nginxDir", nginxDir);
-		modelAndView.put("nginxExe", nginxExe);
-		modelAndView.put("nginxPath", nginxPath);
-
-		boolean isInit = StrUtil.isNotEmpty(nginxExe);
-		modelAndView.put("isInit", Boolean.toString(isInit));
-
-		modelAndView.view("/adminPage/monitor/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/monitor/spa.html");
 		return modelAndView;
 	}
 
