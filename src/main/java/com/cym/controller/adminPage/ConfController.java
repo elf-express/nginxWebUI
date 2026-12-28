@@ -70,7 +70,7 @@ public class ConfController extends BaseController {
 
 	@Mapping("pageData")
 	public JsonResult pageData() {
-		// Vue 載入只讀取設定，不像舊版 index 會寫回整理後的路徑。
+		// 只讀取設定，不把整理後的路徑寫回。
 		Map<String, Object> data = new LinkedHashMap<>();
 		for (String key : List.of("nginxPath", "nginxExe", "nginxDir")) {
 			data.put(key, StrUtil.nullToEmpty(ToolUtils.handleConf(settingService.get(key))));
@@ -81,28 +81,8 @@ public class ConfController extends BaseController {
 	}
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/conf/spa.html");
-			return modelAndView;
-		}
-
-		// 获取并过滤数据库中的路径（只用於顯示，不寫回設定）
-		String nginxPath = ToolUtils.handleConf(settingService.get("nginxPath"));
-		modelAndView.put("nginxPath", nginxPath);
-
-		String nginxExe = ToolUtils.handleConf(settingService.get("nginxExe"));
-		modelAndView.put("nginxExe", nginxExe);
-
-		String nginxDir = ToolUtils.handleConf(settingService.get("nginxDir"));
-		modelAndView.put("nginxDir", nginxDir);
-
-		String decompose = settingService.get("decompose");
-		modelAndView.put("decompose", decompose);
-
-		modelAndView.put("tmp", homeConfig.home + "temp/nginx.conf");
-
-		modelAndView.view("/adminPage/conf/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/conf/spa.html");
 		return modelAndView;
 	}
 

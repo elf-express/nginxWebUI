@@ -6,7 +6,7 @@ const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, apiPost, a
 const { startRemoteStub } = require('./e547-remote-stub');
 const { copyPemPair } = require('./fixtures/e553-pem');
 const { mask } = require('./fixtures/e558-expected');
-const { dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
+const { dictionaryText, expectLoadFailed, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 const url = '/adminPage/server';
 let messages;
 let cleanup;
@@ -239,7 +239,8 @@ test('spa=1 has no special effect', async ({ page }) => {
   await expect(page.locator('script[src*="/js/spa/server.js"]')).toHaveCount(1);
   await expect(page.locator('#searchForm, .layui-table')).toHaveCount(0);
   await page.goto(url + '?spa=1&legacy=1');
-  await expect(page.locator('#searchForm')).toBeVisible();
+  await expect(page.locator('#app h1')).toBeVisible();
+  await expect(page.locator('#searchForm')).toHaveCount(0);
 });
 
 test('bundle 404 shows load failure', async ({ page }) => {
@@ -247,7 +248,9 @@ test('bundle 404 shows load failure', async ({ page }) => {
   await page.route('**/js/spa/server.js*', route => route.fulfill({ status: 404 }));
   await expectStaysOnLoadFailure(page, url, text, '#searchForm');
   await page.goto(url + '?legacy=1');
-  await expect(page.locator('#searchForm')).toBeVisible();
+  await expectLoadFailed(page, text);
+  await expect(page).toHaveURL(url + '?legacy=1');
+  await expect(page.locator('#searchForm')).toHaveCount(0);
 });
 
 test('chunk 404 shows load failure', async ({ page }) => {
