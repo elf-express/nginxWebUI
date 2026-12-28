@@ -13,12 +13,6 @@ async function open(page) {
   await expect(page.locator('#app h1')).toHaveText(/操作日誌|操作日志/);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-table')).toBeVisible();
-}
-
 async function seed(page, count = 1) {
   expect((await (await csrfPost(page, url + '/delAll')).json()).success).toBe(true);
   if (!count) return;
@@ -49,11 +43,6 @@ test('POST with forwarded paging parameters and no legacy form field still retur
   const response = await csrfPost(page, url, { form: { curr: '2', limit: '10' } });
   expect(response.ok()).toBe(true);
   expect(await response.text()).toContain('/js/spa/operateLog.js');
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 for (const [name, pattern, response, textOf] of [

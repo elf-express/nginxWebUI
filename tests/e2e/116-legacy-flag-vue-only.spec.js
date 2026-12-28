@@ -97,6 +97,7 @@ const PAGES = [
   { page: 'siteResource', legacyOnly: '.layui-tab' },
   { page: 'sso', legacyOnly: '#addForm' },
   { page: 'log', legacyOnly: '.layui-body .layui-table' },
+  { page: 'operateLog', legacyOnly: '.layui-body .layui-table' },
 ];
 
 for (const row of PAGES) {
@@ -371,6 +372,15 @@ test('paging form post returns vue page: log', async ({ page }) => {
   expect(response.status()).toBe(200);
   const html = await response.text();
   expect(html).toContain('/js/spa/log.js');
+  expect(html).not.toContain('layui-table');
+});
+
+test('paging form post returns vue page: operateLog', async ({ page }) => {
+  await login(page);
+  const response = await formPost(page, '/adminPage/operateLog', { curr: '2', limit: '10' });
+  expect(response.status()).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('/js/spa/operateLog.js');
   expect(html).not.toContain('layui-table');
 });
 

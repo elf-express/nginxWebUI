@@ -37,10 +37,10 @@ class OperateLogControllerTest {
 	}
 
 	@Test
-	void explicitLegacyZeroOverridesLegacyPagingForm() {
+	void pagingFormPostReturnsShell() {
 		ContextHolder.currentSet(new FakeContext("/adminPage/operateLog").method("POST")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
-		ModelAndView view = new OperateLogController().index(new ModelAndView(), new Page<>(), "0");
+				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
+		ModelAndView view = new OperateLogController().index(new ModelAndView());
 		assertEquals("/adminPage/operatelog/spa.html", view.view());
 	}
 
