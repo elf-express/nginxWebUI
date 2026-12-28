@@ -99,6 +99,8 @@ async function hoverShowsNothing(page, el) {
 }
 
 async function focusShows(page, el, text, next) {
+  // blur 前先把滑鼠移開，免得 antd 的收起計時器被 mouseenter 清掉
+  await moveAway(page);
   await el.focus();
   await expect(tip(page)).toHaveText(text);
   await next.focus();
@@ -219,6 +221,8 @@ test.describe('truncated text focus: connectivity dialog', () => {
     await resize(page, 920);
     await expect.poll(() => cut(cell)).toBe(true);
     await expect(cell).toHaveAttribute('tabindex', '0');
+    // blur 前先把滑鼠移開，免得 antd 的收起計時器被 mouseenter 清掉
+    await moveAway(page);
     await cell.focus();
     await expect(tip(page)).toHaveText(destination);
 
@@ -323,6 +327,8 @@ test.describe('truncated text focus: file headings', () => {
     await resize(page, 1000);
     await expect.poll(() => cut(heading)).toBe(true);
     await expect(heading).toHaveAttribute('tabindex', '0');
+    // blur 前先把滑鼠移開，免得 antd 的收起計時器被 mouseenter 清掉
+    await moveAway(page);
     await heading.focus();
     await expect(tip(page)).toHaveText(rightText(path));
     await resize(page, 1440);
