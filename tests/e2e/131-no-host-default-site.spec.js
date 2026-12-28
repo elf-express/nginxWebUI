@@ -7,6 +7,7 @@ const http = require('http');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, syncWafEvents, closeNginxGuide } = require('./helpers');
 
 // 沒有 Host 的請求與 WAF 事件算進預設站台（E-880）：「最近被擋下的 IP」與首頁儀表板。
+// 另含 E-889：使用者代理後只多一個欄位的行沒有站台欄位。
 // 本檔另起一個 server（18103）與假 LAPI，日誌由測試寫進該 server 的 log/access.log；
 // 站台判斷的細節由 JUnit（BlockedRequestLogReaderTest、CrowdSecGuardControllerTest、DashboardServiceTest）驗證。
 
