@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -174,6 +175,51 @@ class BlockedRequestLogReaderTest {
 		assertTrue(r.hostSupported());
 		// 涵蓋時間仍依整份日誌
 		assertEquals(Instant.parse("2026-10-23T10:00:00Z"), r.coverFrom());
+	}
+
+	@Test
+	void parseMarksLoggedEmptyHost() {
+		BlockedRequestLogReader.Line dash = BlockedRequestLogReader.parse(line("203.0.113.6", "23/Oct/2026:10:00:00 +0000", 444, "-"));
+		BlockedRequestLogReader.Line empty = BlockedRequestLogReader.parse(line("203.0.113.7", "23/Oct/2026:10:00:00 +0000", 444, ""));
+		BlockedRequestLogReader.Line none = BlockedRequestLogReader.parse(line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, null));
+		assertNull(dash.host());
+		assertNull(empty.host());
+		assertNull(none.host());
+		assertTrue(dash.hostLogged());
+		assertTrue(empty.hostLogged());
+		assertFalse(none.hostLogged());
+	}
+
+	@Test
+	void noHostLinesCountWhenIncluded() throws Exception {
+		Path f = write(
+				line("203.0.113.6", "23/Oct/2026:10:00:00 +0000", 444, "-"),
+				line("203.0.113.7", "23/Oct/2026:10:01:00 +0000", 444, ""),
+				line("203.0.113.5", "23/Oct/2026:10:02:00 +0000", 444, null));
+
+		// 篩選器對任何 host 都回 false：有站台欄位但沒有值的行照樣計入，也不傳進篩選器
+		BlockedRequestLogReader.Result r = BlockedRequestLogReader.readMatching(f, 1 << 20, h -> false, true, null);
+
+		assertEquals(Set.of("203.0.113.6", "203.0.113.7"),
+				r.rows().stream().map(BlockedRequestLogReader.Row::ip).collect(Collectors.toSet()));
+	}
+
+	@Test
+	void noHostLinesSkippedWhenNotIncluded() throws Exception {
+		Path f = write(
+				line("203.0.113.6", "23/Oct/2026:10:00:00 +0000", 444, "-"),
+				line("203.0.113.7", "23/Oct/2026:10:01:00 +0000", 444, ""),
+				line("203.0.113.5", "23/Oct/2026:10:02:00 +0000", 444, null));
+
+		assertEquals(0, BlockedRequestLogReader.readMatching(f, 1 << 20, h -> false, false, null).rows().size());
+	}
+
+	@Test
+	void dashOnlyLogIsHostSupported() throws Exception {
+		Path f = write(line("203.0.113.6", "23/Oct/2026:10:00:00 +0000", 444, "-"));
+
+		assertTrue(BlockedRequestLogReader.read(f, 1 << 20, null, null).hostSupported());
+		assertTrue(BlockedRequestLogReader.readMatching(f, 1 << 20, h -> true, true, null).hostSupported());
 	}
 
 	@Test
