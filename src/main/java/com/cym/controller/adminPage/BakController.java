@@ -124,7 +124,14 @@ public class BakController extends BaseController {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
 		File pathFile = new File(nginxPath).getAbsoluteFile();
-		List<BakSub> subList = bakService.getSubList(bak.getId());
+		// E-883：讀不完整就不還原（查詢遇到轉換失敗只會回短清單），並留下停在哪裡
+		List<BakSub> subList;
+		try {
+			subList = bakService.readSubsStrict(bak.getId());
+		} catch (RuntimeException ex) {
+			logger.warn("Restore failed: bak={} stage=read-backup", bak.getId(), ex);
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		for (BakSub sub : subList) {
 			if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
 				return renderError(m.get("confStr.subNameInvalid"));

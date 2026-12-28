@@ -169,6 +169,26 @@ test('restore api spaced sub name is checked under its own name', async ({ page 
   expect(await counts(page)).toEqual(before);
 });
 
+test('restore api unreadable subs returns error json', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const messages = await translations(page);
+  expect(messages['commonStr.errorInfo']).toBeTruthy();
+  withDb(db => db.exec('ALTER TABLE bak_sub RENAME TO bak_sub_hidden'));
+  try {
+    const response = await csrfPost(page, '/adminPage/bak/replace', { form: { id } });
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    expect(body.success).toBe(false);
+    expect(body.msg).toBe(messages['commonStr.errorInfo']);
+    expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+  } finally {
+    withDb(db => db.exec('ALTER TABLE bak_sub_hidden RENAME TO bak_sub'));
+  }
+  await post(page, 'bak/replace', { id });
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
+});
+
 test('restore api clean backup restores without obj', async ({ page }) => {
   await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
   const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
