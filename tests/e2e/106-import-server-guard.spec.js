@@ -100,7 +100,7 @@ const withRows = (before, servers, locations = []) => ({
   locationList: [...(before.locationList || []), ...locations],
 });
 
-test('an injected serverName is rejected by all three entry points', async ({ page }) => {
+test('an injected serverName is rejected by both entry points', async ({ page }) => {
   await login(page);
   const before = await backup(page);
   expectSeedNeedsNoRelocation(before);
@@ -112,10 +112,6 @@ test('an injected serverName is rejected by all three entry points', async ({ pa
   try {
     const json = await importJson(page, pack);
     expect(json).toMatchObject({ success: false, msg: expected });
-    await expectUnchanged(page, before);
-
-    const iframe = await (await csrfPost(page, exportUrl + '/dataImport', { multipart: { file: fileFor(pack) } })).text();
-    expect(iframe).toBe(`<script>window.parent.finisheUpload(${JSON.stringify(expected)});</script>`);
     await expectUnchanged(page, before);
 
     const sync = await remotePost(page, 'setAsycPack', { json: JSON.stringify(pack), adminName: TEST_ADMIN });

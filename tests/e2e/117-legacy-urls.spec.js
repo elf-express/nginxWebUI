@@ -1,6 +1,7 @@
 /**
  * E-825：五個舊頁網址（cert、denyAllow、bak、www、password）在本機與遠端模式都由主控回 302 到 Vue 頁。
  * 遠端節點用本機 loopback stub；fixture 前綴 e825-，每則測試自己清理。
+ * E-826：舊頁專用的匯入送法（不帶 format=json）一律被拒；fixture 前綴 e826-。
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -275,5 +276,72 @@ test('bootstrap menu has 18 items', async () => {
       .toEqual([['log', ['/adminPage/log/tail']]]);
   } finally {
     await api.dispose();
+  }
+});
+
+test('import without format answers json failure', async () => {
+  const basicCount = async () => (await (await root.get('/adminPage/basic/pageData')).json()).obj.basicList.length;
+  const fileFor = (text) => ({ name: 'e826-backup.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+  const dataImport = (multipart) => apiPost(root, '/adminPage/export/dataImport', { multipart });
+  // 這包以 format=json 送會被接受並清空 basic，所以筆數不變才算數
+  const emptyBasic = '{"basicList":[]}';
+  const badNode = JSON.stringify({
+    basicList: [],
+    upstreamList: [{ id: 'e826-up', name: 'e826_api', proxyType: 0 }],
+    upstreamServerList: [{ id: 'e826-node', upstreamId: 'e826-up', server: '10.0.0.1', port: '80abc' }],
+  });
+  const msg = (await messagesOf(root))['commonStr.errorInfo'];
+  expect(msg).toBeTruthy();
+  const before = await basicCount();
+  expect(before).toBeGreaterThan(0);
+  const backup = await (await root.get('/adminPage/export/dataExport')).text();
+  try {
+    for (const [name, multipart] of [
+      ['no format', { file: fileFor(emptyBasic) }],
+      ['no format, bad node', { file: fileFor(badNode) }],
+      ['format=xml', { format: 'xml', file: fileFor(emptyBasic) }],
+      ['format=JSON', { format: 'JSON', file: fileFor(emptyBasic) }],
+    ]) {
+      const response = await dataImport(multipart);
+      const type = response.headers()['content-type'];
+      const text = await response.text();
+      expect.soft(type, name).toContain('application/json');
+      expect.soft(type, name).not.toContain('text/html');
+      expect.soft(text, name).not.toContain('<script>');
+      expect.soft(text, name).not.toContain('finisheUpload');
+      expect.soft(text.startsWith('{') ? JSON.parse(text) : null, name).toMatchObject({ success: false, msg });
+      expect.soft(await basicCount(), `${name}: basic rows`).toBe(before);
+    }
+  } finally {
+    // 被接受時 basic 已清空，匯回備份才不會影響後面的測試
+    if ((await basicCount()) !== before) {
+      const restored = await (await dataImport({ format: 'json', file: fileFor(backup) })).json();
+      expect(restored.success, restored.msg).toBe(true);
+    }
+  }
+});
+
+test('limited export page with legacy flag is the vue page', async ({ browser }) => {
+  const account = { name: 'e826-limited', pass: fixturePass('e826-limited') };
+  const messages = await messagesOf(root);
+  const id = await createLimitedAdmin(root, account);
+  let context;
+  try {
+    context = await newSessionAs(browser, account.name, account.pass);
+    const page = await context.newPage();
+    await page.goto('/adminPage/export?legacy=1');
+    await expect(page.locator('#app')).toHaveCount(1);
+    // 說明文字要等角色載入後才出現，先等它，下面的「沒有按鈕」才算數
+    await expect(page.locator('#app').getByText(messages['exportStr.noPermission'], { exact: true })).toBeVisible();
+    await expect(page.locator('#app').getByRole('button', { name: messages['exportStr.lExport'] })).toBeVisible();
+    for (const legacyId of ['dataExport', 'dataImport', 'logExport']) {
+      await expect(page.locator(`button#${legacyId}`), legacyId).toHaveCount(0);
+    }
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await post(root, '/adminPage/admin/del', { id });
+    }
   }
 });
