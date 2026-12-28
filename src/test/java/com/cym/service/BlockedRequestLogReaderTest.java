@@ -225,6 +225,15 @@ class BlockedRequestLogReaderTest {
 	}
 
 	@Test
+	void otherTrailingFieldCountsStillRejected() {
+		String none = line("203.0.113.5", "23/Oct/2026:10:00:00 +0000", 444, null)
+				.replace(" \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\"", "");
+		for (int count : new int[] { 2, 3, 6 }) {
+			assertNull(BlockedRequestLogReader.parse(none + " \"x\"".repeat(count)), "fields " + count);
+		}
+	}
+
+	@Test
 	void singleTrailingFieldLogIsNotHostSupported() throws Exception {
 		Path f = write(singleFieldLine("198.51.100.9"));
 
