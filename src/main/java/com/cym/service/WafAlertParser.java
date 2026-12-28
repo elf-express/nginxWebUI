@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.cym.utils.IpMatch;
 
 import cn.hutool.core.util.StrUtil;
@@ -23,6 +26,7 @@ import cn.hutool.json.JSONUtil;
  * CRS 規則名稱為 native_rule:942100，vpatch 為 crowdsecurity/vpatch-*；in-band 命中的 message 以「WAF block」開頭。
  */
 public final class WafAlertParser {
+	private static final Logger logger = LoggerFactory.getLogger(WafAlertParser.class);
 	static final String IN_BAND_PREFIX = "WAF block";
 	static final String NATIVE_PREFIX = "native_rule:";
 	static final int MAX_URI = 2048;
@@ -67,7 +71,8 @@ public final class WafAlertParser {
 			try {
 				hit = parseAlert(alert, time);
 			} catch (RuntimeException e) {
-				// 單一 alert 欄位形狀異常時只略過它，不影響同一頁其他 alert
+				// 單一 alert 欄位形狀異常時只略過它，不影響同一頁其他 alert；例外訊息可能帶 alert 內容，只記類別名
+				logger.debug("waf alert skipped: id={} ({})", alert.getStr("id"), e.getClass().getSimpleName());
 				hit = null;
 			}
 			if (hit != null) {
@@ -113,7 +118,7 @@ public final class WafAlertParser {
 		String uri = first(meta.get("target_uri"));
 		String method = first(meta.get("method"));
 		String normalizedIp = ip == null ? null : ip.trim();
-		return new Hit(id, time, normalizedIp, cut(hostOf(fqdn), MAX_HOST),
+		return new Hit(id, time, normalizedIp, dropTrailingDots(cut(hostOf(fqdn), MAX_HOST)),
 				method == null ? null : cut(method.toUpperCase(Locale.ROOT), MAX_METHOD),
 				cut(uri != null ? uri : eventUri, MAX_URI), cut(first(meta.get("user_agent")), MAX_USER_AGENT),
 				StrUtil.startWith(alert.getStr("message"), IN_BAND_PREFIX), rules);
@@ -174,10 +179,19 @@ public final class WafAlertParser {
 		} else if (h.indexOf(':') >= 0 && h.indexOf(':') == h.lastIndexOf(':')) {
 			h = h.substring(0, h.indexOf(':'));
 		}
-		h = h.toLowerCase(Locale.ROOT);
-		while (h.endsWith(".") && h.length() > 1) {
-			h = h.substring(0, h.length() - 1);
+		return dropTrailingDots(h.toLowerCase(Locale.ROOT));
+	}
+
+	/** 去掉結尾的點；去完是空白就當沒有 host，回 null */
+	private static String dropTrailingDots(String host) {
+		if (host == null) {
+			return null;
 		}
+		int end = host.length();
+		while (end > 0 && host.charAt(end - 1) == '.') {
+			end--;
+		}
+		String h = host.substring(0, end);
 		return StrUtil.isBlank(h) ? null : h;
 	}
 
@@ -247,7 +261,12 @@ public final class WafAlertParser {
 		return null;
 	}
 
+	/** 最多留 max 個 char；切點落在 surrogate pair 中間時少留一個，不留下半個字元 */
 	private static String cut(String s, int max) {
-		return s == null || s.length() <= max ? s : s.substring(0, max);
+		if (s == null || s.length() <= max) {
+			return s;
+		}
+		boolean splitsPair = Character.isHighSurrogate(s.charAt(max - 1)) && Character.isLowSurrogate(s.charAt(max));
+		return s.substring(0, splitsPair ? max - 1 : max);
 	}
 }
