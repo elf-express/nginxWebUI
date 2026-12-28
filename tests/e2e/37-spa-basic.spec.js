@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { login, csrfPost } = require('./helpers');
 const { BUILT_IN, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
-// basic 頁 Vue 版（E-206 Phase 0）：預設新頁、功能與舊頁等價、legacy 逃生口、
+// basic 頁 Vue 版（E-206 Phase 0）：預設新頁、功能與舊頁等價（?legacy=1 不起作用，見 116）、
 // bundle／字典失敗顯示訊息、資料失敗可重試、session 過期導回登入。
 const H1 = /基本參數配置|基本参数配置/;
 const ADD = /添加基本參數配置|添加基本参数配置/;
@@ -103,13 +103,6 @@ test.describe('basic 頁 Vue 版', () => {
 
     await expect(row(page, 'e2e_spa_bulk_a')).toHaveCount(0);
     await expect(row(page, 'e2e_spa_bulk_b')).toHaveCount(0);
-  });
-
-  test('?legacy=1 回舊版頁', async ({ page }) => {
-    await page.goto('/adminPage/basic?legacy=1');
-    await expect(page.locator('table.layui-table').first()).toBeVisible();
-    await expect(page.locator('#windowDiv')).toHaveCount(1);
-    await expect(page.locator('#app')).toHaveCount(0);
   });
 
   test('bundle 載入失敗 shows load failure', async ({ page }) => {

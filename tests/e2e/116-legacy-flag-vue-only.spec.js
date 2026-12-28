@@ -1,4 +1,4 @@
-// E-821、E-822、E-823：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
+// E-821、E-822、E-823、E-824：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -98,6 +98,10 @@ const PAGES = [
   { page: 'sso', legacyOnly: '#addForm' },
   { page: 'log', legacyOnly: '.layui-body .layui-table' },
   { page: 'operateLog', legacyOnly: '.layui-body .layui-table' },
+  { page: 'upstream', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'stream', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'basic', legacyOnly: '#windowDiv, .layui-table' },
+  { page: 'template', legacyOnly: '.layui-collapse' },
 ];
 
 for (const row of PAGES) {
@@ -355,6 +359,63 @@ test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
     }
   } finally {
     restoreSettings(settings);
+    try {
+      await limitedContext?.close();
+    } finally {
+      if (limitedId) {
+        const deleted = await (await apiPost(page.request, '/adminPage/admin/del', { form: { id: limitedId } })).json();
+        expect(deleted.success).toBe(true);
+      }
+    }
+  }
+});
+
+test('limited account gets read-only vue page with legacy flag', async ({ page, browser }) => {
+  await login(page);
+  const url = '/adminPage/basic?legacy=1';
+  const dictionary = await messages(page);
+  const limited = { name: 'e824-limited', pass: fixturePass('e824-limited') };
+  const modules = ['ngx_stream_module.so', 'ngx_stream_geoip2_module.so'];
+  // 測試機磁碟上可能沒有模組，改寫 pageData 讓開關出現
+  const showModules = (target) => target.route('**/adminPage/basic/pageData*', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.obj.isLinux = true;
+    json.obj.modulesOnDisk = modules;
+    await route.fulfill({ response, json });
+  });
+  const writeButtons = ['basicStr.add', 'commonStr.delAll'].map((key) => dictionary[key]);
+  let limitedId;
+  let limitedContext;
+  try {
+    limitedId = await createLimitedAdmin(page.request, limited);
+    limitedContext = await newSessionAs(browser, limited.name, limited.pass);
+    const limitedPage = await limitedContext.newPage();
+    await showModules(limitedPage);
+    await limitedPage.goto(url);
+    await expect(limitedPage.locator('#app')).toHaveCount(1);
+    // 提示要等角色回應才出現，出現後「0 個按鈕」才算數
+    const notice = limitedPage.locator('#app .config-pages-readonly');
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toHaveText(dictionary['spaStr.readOnlyConfigPages']);
+    for (const name of writeButtons) {
+      await expect(limitedPage.getByRole('button', { name }), name).toHaveCount(0);
+    }
+    await expect(limitedPage.getByRole('switch')).toHaveCount(2);
+    for (const name of modules) {
+      await expect(limitedPage.getByRole('switch', { name, exact: true }), name).toBeDisabled();
+    }
+
+    // 對照：同樣的按鈕名稱在超管頁找得到，開關可以按
+    await showModules(page);
+    await page.goto(url);
+    for (const name of writeButtons) {
+      await expect(page.getByRole('button', { name }), name).toHaveCount(1);
+    }
+    for (const name of modules) {
+      await expect(page.getByRole('switch', { name, exact: true }), name).toBeEnabled();
+    }
+  } finally {
     try {
       await limitedContext?.close();
     } finally {

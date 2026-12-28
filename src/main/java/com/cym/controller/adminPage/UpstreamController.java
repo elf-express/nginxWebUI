@@ -47,41 +47,8 @@ public class UpstreamController extends BaseController {
 	ConfService confService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, Page page, String keywords, String legacy) {
-		// E-561：預設回 Vue 殼（資料由 pageData 取），legacy=1 才回舊頁
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/upstream/spa.html");
-			return modelAndView;
-		}
-		setPage(page);
-		page = upstreamService.search(page, keywords);
-
-		List<UpstreamExt> list = new ArrayList<UpstreamExt>();
-		for (Upstream upstream : (List<Upstream>) page.getRecords()) {
-			UpstreamExt upstreamExt = new UpstreamExt();
-			upstreamExt.setUpstream(upstream);
-
-			List<String> str = new ArrayList<String>();
-			List<UpstreamServer> servers = upstreamService.getUpstreamServers(upstream.getId());
-			for (UpstreamServer upstreamServer : servers) {
-				str.add(buildStr(upstreamServer, upstream.getProxyType()));
-			}
-
-			// 描述回车转<br>
-			if (StrUtil.isNotEmpty(upstream.getDescr())) {
-				upstream.setDescr(upstream.getDescr().replace("\n", "<br>"));
-			}
-
-			upstreamExt.setServerStr(StrUtil.join("", str));
-			list.add(upstreamExt);
-		}
-		page.setRecords(list);
-
-		modelAndView.put("page", page);
-		modelAndView.put("keywords", keywords);
-
-		modelAndView.put("upstreamMonitor", settingService.get("upstreamMonitor"));
-		modelAndView.view("/adminPage/upstream/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/upstream/spa.html");
 		return modelAndView;
 	}
 
@@ -131,56 +98,6 @@ public class UpstreamController extends BaseController {
 			rows.add(row);
 		}
 		return rows;
-	}
-
-	public String buildStr(UpstreamServer upstreamServer, Integer proxyType) {
-		String status = m.get("upstreamStr.noStatus");
-		if (!"none".equals(upstreamServer.getStatus())) {
-			status = upstreamServer.getStatus();
-		}
-
-		String monitorStatus = "";
-
-		String upstreamMonitor = settingService.get("upstreamMonitor");
-		if ("true".equals(upstreamMonitor)) {
-			monitorStatus += "<td class='short50'>";
-			if (upstreamServer.getMonitorStatus() == -1) {
-				monitorStatus += "<span class='gray'>" + m.get("upstreamStr.gray") + "</span>";
-			} else if (upstreamServer.getMonitorStatus() == 1) {
-				monitorStatus += "<span class='green'>" + m.get("upstreamStr.green") + "</span>";
-			} else {
-				monitorStatus += "<span class='red'>" + m.get("upstreamStr.red") + "</span>";
-			}
-			monitorStatus += "</td>";
-		}
-
-		if (upstreamServer.getServer().contains(":")) {
-			upstreamServer.setServer("[" + upstreamServer.getServer() + "]");
-		}
-
-		String html = "<tr><td class='short100'>" + upstreamServer.getServer() + ":" + upstreamServer.getPort() + "</td><td>";
-
-		if (upstreamServer.getWeight() != null) {
-			html += "weight=" + upstreamServer.getWeight() + " ";
-		}
-		if (upstreamServer.getFailTimeout() != null) {
-			html += "fail_timeout=" + upstreamServer.getFailTimeout() + "s ";
-		}
-		if (upstreamServer.getMaxFails() != null) {
-			html += "max_fails=" + upstreamServer.getMaxFails() + " ";
-		}
-		if (upstreamServer.getMaxConns() != null) {
-			html += "max_conns=" + upstreamServer.getMaxConns() + " ";
-		}
-		if (!"none".equals(upstreamServer.getStatus())) {
-			html += upstreamServer.getStatus() + " ";
-		}
-		if (upstreamServer.getParam() != null) {
-			html += upstreamServer.getParam() + " ";
-		}
-
-		html += "</td>" + monitorStatus + "</tr>";
-		return html;
 	}
 
 	@Mapping("addOver")

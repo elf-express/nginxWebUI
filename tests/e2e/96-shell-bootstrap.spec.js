@@ -950,17 +950,6 @@ test('shell failure text in three languages', async ({ page }) => {
   }
 });
 
-// 舊頁到 E-827 前仍引入舊頁首與舊選單
-test('active shell hides the legacy frame on legacy pages', async ({ page }) => {
-  const errors = await loginWide(page);
-  await openShell(page, '/adminPage/basic?legacy=1');
-  for (const selector of ['.layui-header', '.layui-side']) {
-    await expect(page.locator(selector), selector).toHaveCount(1);
-    await expect(page.locator(selector), selector).toBeHidden();
-  }
-  expect(errors).toEqual([]);
-});
-
 test('unsafe update url shows no link', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'javascript:alert(1)' }; });
