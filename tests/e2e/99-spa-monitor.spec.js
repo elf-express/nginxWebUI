@@ -146,42 +146,6 @@ function formOf(req) {
   return Object.fromEntries(params);
 }
 
-/**
- * 在畫布上找系列顏色的像素：legend 是 grid 上方（y < 72）那一區的外框。
- * 版面見 netChart.ts 的 NET_CHART_LAYOUT：標題 4–32、圖例 40–65、grid top 80；72 落在圖例底與 grid 之間，
- * 與舊版（圖例在第一列、y < 56、grid top 64）同樣留 8px，線條最高在 grid 上緣附近也不會被算進圖例；
- * count 是整張圖不透明像素的數量（填色透明度 0.3 不算）
- */
-async function seriesPixels(chart) {
-  return chart.locator('canvas').first().evaluate((canvas) => {
-    const ctx = canvas.getContext('2d');
-    const { width, height } = canvas;
-    const data = ctx.getImageData(0, 0, width, height).data;
-    const ratio = width / canvas.getBoundingClientRect().width;
-    const targets = { send: [108, 80, 243], receive: [0, 202, 149] };
-    const out = {};
-    for (const [name, [r, g, b]] of Object.entries(targets)) {
-      let count = 0;
-      let box = null;
-      for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-          const i = (y * width + x) * 4;
-          if (data[i + 3] < 240 || Math.abs(data[i] - r) > 10 || Math.abs(data[i + 1] - g) > 10 || Math.abs(data[i + 2] - b) > 10) continue;
-          count += 1;
-          const px = x / ratio;
-          const py = y / ratio;
-          if (py >= 72) continue;
-          box = box
-            ? { x1: Math.min(box.x1, px), y1: Math.min(box.y1, py), x2: Math.max(box.x2, px), y2: Math.max(box.y2, py) }
-            : { x1: px, y1: py, x2: px, y2: py };
-        }
-      }
-      out[name] = { count, legend: box && { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 } };
-    }
-    return out;
-  });
-}
-
 async function setHidden(page, hidden) {
   await page.evaluate((value) => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
@@ -206,19 +170,12 @@ test.describe('e624 vue monitor entry', () => {
       await expect(page.locator('#netDiv')).toHaveCount(0);
       await expect(page.locator('#nginxGuideDiv')).toHaveCount(0);
       const card = page.getByTestId('system-card');
-      const chart = page.getByTestId('net-chart');
       await expect(card).toBeVisible();
-      await expect(chart).toBeVisible();
+      await expect(page.locator('[data-testid="net-chart"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="net-card"]')).toHaveCount(0);
       const dash = await page.locator('#dashboardApp').boundingBox();
       const cardBox = await card.boundingBox();
       expect(dash.y + dash.height).toBeLessThanOrEqual(cardBox.y + 1);
-      // 寬版兩欄：網速圖在系統監控卡右邊；窄版一欄：在下面
-      expect((await chart.boundingBox()).x).toBeGreaterThanOrEqual(cardBox.x + cardBox.width - 1);
-      await page.setViewportSize({ width: 800, height: 900 });
-      await expect.poll(async () => {
-        const [c, n] = [await card.boundingBox(), await chart.boundingBox()];
-        return n.y >= c.y + c.height - 1;
-      }).toBe(true);
     });
   });
 
@@ -297,114 +254,7 @@ test.describe('e624 vue monitor cards', () => {
   });
 });
 
-test.describe('e624 vue net chart in another time zone', () => {
-  test.use({ timezoneId: 'Pacific/Kiritimati' });
-
-  test('net chart title legend axis and last ten points', async ({ page }) => {
-    test.setTimeout(90000);
-    // 標題、圖例與 y 軸的 kB/s 畫在 canvas 上讀不到，由 NetChart.test.ts 驗 setOption 的內容
-    await sessionPage(page, TEST_ADMIN, TEST_PASS);
-    const errors = trackPageErrors(page);
-    let responses = 0;
-    await page.route('**' + NETWORK, async (route) => {
-      const value = Math.min(responses + 1, 12);
-      await route.fulfill(okJson({ send: value, receive: value + 0.5, time: '00:00:00' }));
-      responses += 1;
-    });
-    await openVue(page);
-    const chart = page.getByTestId('net-chart');
-    await expect(chart).toHaveAttribute('role', 'img');
-    await expect.poll(() => responses, { timeout: 45000 }).toBeGreaterThanOrEqual(12);
-    await expect(chart).toHaveAttribute('data-point-count', '10');
-    const last = await chart.getAttribute('data-last-time');
-    expect(last).toMatch(/^\d\d:\d\d:\d\d$/);
-    expect(last).not.toBe('00:00:00');
-    const hour = await page.evaluate(() => new Date().getHours());
-    expect(Number(last.slice(0, 2))).toBe(hour);
-    await expect(chart).toHaveAttribute('aria-label', fmt('monitorStr.netChartLabel', 12, 12.5));
-    expect(errors).toEqual([]);
-  });
-});
-
 test.describe('e624 vue net chart', () => {
-  test('net chart tooltip colors and resize', async ({ browser }, info) => {
-    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      // 版面寬度看視窗與外框面板：明確設成 1440、左選單與 AI 面板都展開
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.addInitScript(() => {
-        try {
-          localStorage.setItem('nwu.shell.leftCollapsed', 'false');
-          localStorage.setItem('nwu.shell.rightCollapsed', 'false');
-        } catch { /* about:blank */ }
-      });
-      const shellReady = (left, right) => page.waitForFunction(([l, r]) => document.body?.dataset.adminShell === 'active'
-        && document.body.style.getPropertyValue('--admin-shell-left') === l
-        && document.body.style.getPropertyValue('--admin-shell-right') === r, [left, right]);
-      await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
-      await openVue(page);
-      await shellReady('200px', '300px');
-      const chart = page.getByTestId('net-chart');
-      const canvas = chart.locator('canvas').first();
-      // canvas 與容器同一刻的寬度，加上版面欄數
-      const measure = () => chart.evaluate((el) => ({
-        canvas: el.querySelector('canvas').getBoundingClientRect().width,
-        container: el.clientWidth,
-        columns: getComputedStyle(el.closest('[data-testid="monitor-grid"]')).gridTemplateColumns.split(' ').length,
-      }));
-      const fits = async () => {
-        const { canvas: width, container } = await measure();
-        return Math.abs(width - container) <= 2;
-      };
-      await expect(canvas).toBeVisible();
-      await expect.poll(fits).toBe(true);
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count'))).toBeGreaterThanOrEqual(2);
-      // 兩條線的顏色有套用（舊頁沒有）
-      const before = await seriesPixels(chart);
-      expect(before.send.count).toBeGreaterThan(0);
-      expect(before.receive.count).toBeGreaterThan(0);
-      expect(before.send.legend).not.toBeNull();
-
-      const box = await canvas.boundingBox();
-      const center = { x: box.width / 2, y: box.height / 2 };
-      await canvas.hover({ position: center });
-      const tooltip = chart.locator('div').filter({ hasText: 'kB/s' }).last();
-      await expect(tooltip).toContainText(`${msg('monitorStr.send')}: 3 kB/s`);
-      await expect(tooltip).toContainText(`${msg('monitorStr.receive')}: 7.25 kB/s`);
-
-      // 關掉發送：圖例點一下，再 hover 只剩接收一列
-      await canvas.click({ position: before.send.legend });
-      await expect.poll(async () => (await seriesPixels(chart)).send.count).toBe(0);
-      await page.mouse.move(0, 0);
-      await canvas.hover({ position: { x: center.x + 5, y: center.y } });
-      await expect(tooltip).toContainText(`${msg('monitorStr.receive')}: 7.25 kB/s`);
-      await expect(tooltip).not.toContainText(msg('monitorStr.send'));
-
-      // 1440 改 1000：都是兩欄，容器變窄，canvas 跟著變窄（ResizeObserver → resize()）
-      await expect.poll(fits).toBe(true);
-      const widths = { 1440: await measure() };
-      expect(widths[1440].columns).toBe(2);
-      await page.setViewportSize({ width: 1000, height: 900 });
-      await shellReady('200px', '0px');
-      await expect.poll(async () => (await fits()) && (await measure()).canvas < widths[1440].canvas).toBe(true);
-      widths[1000] = await measure();
-      expect(widths[1000].columns).toBe(2);
-
-      // 900 變一欄，容器反而變寬：canvas 仍等於容器寬，而且和 1440 時不同
-      await page.setViewportSize({ width: 900, height: 900 });
-      await expect.poll(async () => {
-        const width = (await canvas.boundingBox()).width;
-        const container = await chart.evaluate((el) => el.clientWidth);
-        return Math.abs(width - container) <= 2 && Math.abs(width - box.width) > 2;
-      }).toBe(true);
-      widths[900] = await measure();
-      console.log(info.title, JSON.stringify(widths));
-      info.annotations.push({ type: 'net-chart-widths', description: JSON.stringify(widths) });
-      const wide = (await canvas.boundingBox()).width;
-      await chart.evaluate((el) => { el.parentElement.style.width = '300px'; });
-      await expect.poll(async () => (await canvas.boundingBox()).width).toBeLessThan(wide);
-    });
-  });
-
   test('polling does not overlap and pauses when hidden', async ({ browser }) => {
     test.setTimeout(90000);
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
@@ -413,9 +263,9 @@ test.describe('e624 vue net chart', () => {
       let maxInFlight = 0;
       page.on('request', (req) => {
         const path = pathOf(req);
-        if (path !== LOAD && path !== NETWORK) return;
+        if (path !== LOAD) return;
         log.push({ path, at: Date.now() });
-        if (path === LOAD) maxInFlight = Math.max(maxInFlight, ++inFlight);
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
       });
       const done = (req) => {
         if (pathOf(req) === LOAD) inFlight -= 1;
@@ -430,7 +280,7 @@ test.describe('e624 vue net chart', () => {
       await openVue(page);
       await page.waitForTimeout(8000);
       expect(maxInFlight).toBe(1);
-      expect(log.filter((e) => e.path === LOAD).length).toBeGreaterThanOrEqual(2);
+      expect(log.length).toBeGreaterThanOrEqual(2);
 
       await setHidden(page, true);
       // 事件回報有延遲：隱藏前一刻送出的請求可能晚一點才收到
@@ -441,37 +291,33 @@ test.describe('e624 vue net chart', () => {
       // 回前景的請求在 setHidden 的 evaluate 裡同步送出，可能比 evaluate 回傳更早被記錄：先記長度，只算之後新增的
       const before = log.length;
       await setHidden(page, false);
-      await expect.poll(() => [LOAD, NETWORK].map((p) => log.slice(before).filter((e) => e.path === p).length), { timeout: 1000 })
-        .toEqual([1, 1]);
+      await expect.poll(() => log.slice(before).length, { timeout: 1000 }).toBe(1);
       await page.waitForTimeout(1000);
       expect(maxInFlight).toBe(1);
     });
   });
 
-  test('load or network failure shows reload', async ({ browser }) => {
-    test.setTimeout(90000);
+  test('network is never requested and the page has no net chart', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       const network = [];
       page.on('request', (req) => {
-        if (pathOf(req) === NETWORK) network.push(Date.now());
+        if (pathOf(req) === NETWORK) network.push(req.url());
       });
-      await page.route('**' + NETWORK, (route) => route.fulfill({ status: 500, body: '' }));
       await openVue(page);
-      const netError = page.getByTestId('network-error');
-      await expect(netError).toContainText(msg('spaStr.loadFailed'));
-      await expect(netError).toHaveAttribute('role', 'alert');
-      const failedAt = Date.now();
-      await page.waitForTimeout(6000);
-      expect(network.filter((at) => at > failedAt)).toEqual([]);
+      await expect(page.getByTestId('system-card')).toBeVisible();
+      await page.waitForTimeout(10000);
+      expect(network).toEqual([]);
+      const text = await page.locator('body').innerText();
+      // 字典鍵已刪，三種語言的舊標題寫死在這裡
+      for (const title of ['网速统计', 'Network statistics', '網速統計']) expect(text).not.toContain(title);
+      await expect(page.locator('[data-testid="net-chart"]')).toHaveCount(0);
+    });
+  });
 
-      await page.unroute('**' + NETWORK);
-      await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 1, receive: 2, time: '00:00:00' })));
-      const chart = page.getByTestId('net-chart');
-      await expect(page.getByTestId('network-reload')).toHaveText(msg('spaStr.reload'));
-      await page.getByTestId('network-reload').click();
-      await expect(netError).toHaveCount(0);
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { timeout: 8000 }).toBeGreaterThanOrEqual(2);
-
+  test('load failure shows reload', async ({ browser }) => {
+    test.setTimeout(90000);
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      await openVue(page);
       await page.route('**' + LOAD, (route) => route.fulfill({ json: { success: false, status: '500', msg: 'e624' } }));
       const loadError = page.getByTestId('load-error');
       await expect(loadError).toContainText(msg('spaStr.loadFailed'));
@@ -710,10 +556,6 @@ test.describe('e624 vue roles and dashboard', () => {
       await expect(page.getByRole('button', { name: msg('monitorStr.init'), exact: true })).toHaveCount(0);
       await expect(page.getByTestId('init-open')).toHaveCount(0);
       await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '56.78');
-      const chart = page.getByTestId('net-chart');
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count'))).toBeGreaterThanOrEqual(1);
-      const points = Number(await chart.getAttribute('data-point-count'));
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { timeout: 8000 }).toBeGreaterThan(points);
       await page.locator('#adminShellApp nav a[href$="/adminPage/basic"]').click();
       await expect(page).toHaveURL(/\/adminPage\/basic(\?|$)/);
     });
@@ -885,43 +727,6 @@ test.describe('e624 vue node and wording', () => {
       expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
     }
   });
-
-  test('net chart legend clickable in en_US 1440, en_US 360 and zh_TW 360', async ({ browser }, info) => {
-    test.setTimeout(120000);
-    const original = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
-    try {
-      for (const [lang, width] of [['en_US', 1440], ['en_US', 360], ['zh_TW', 360]]) {
-        const label = `${lang} ${width}`;
-        expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang } })).json()).success, label).toBe(true);
-        const dictionary = (await (await root.get('/adminPage/i18n')).json()).obj;
-        expect(dictionary.lang, label).toBe(lang);
-        await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-          await page.setViewportSize({ width, height: 900 });
-          await routePageData(page, { isInit: true });
-          await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
-          await page.goto(VUE_URL);
-          await expect(page.locator('#app h1'), label).toHaveText(dictionary.messages['menuStr.monitor']);
-          const chart = page.getByTestId('net-chart');
-          const canvas = chart.locator('canvas').first();
-          await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { message: label }).toBeGreaterThanOrEqual(2);
-          const before = await seriesPixels(chart);
-          expect(before.send.count, label).toBeGreaterThan(0);
-          expect(before.send.legend, label).not.toBeNull();
-          expect(before.receive.legend, label).not.toBeNull();
-          await chart.scrollIntoViewIfNeeded();
-          await info.attach(`net-chart-${lang}-${width}.png`, { body: await chart.screenshot(), contentType: 'image/png' });
-
-          // 點「發送」圖例：該線像素變 0；再點一次恢復
-          await canvas.click({ position: before.send.legend });
-          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBe(0);
-          await canvas.click({ position: before.send.legend });
-          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBeGreaterThan(0);
-        });
-      }
-    } finally {
-      expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
-    }
-  });
 });
 
 test.describe('e624 vue against legacy', () => {
@@ -938,8 +743,8 @@ test.describe('e624 vue against legacy', () => {
           const path = pathOf(req);
           if ([SAVE, LOAD, NETWORK].includes(path)) list.push({ path, method: req.method(), params: formOf(req) });
         };
-        /** 三個路徑都出現過 */
-        const allSeen = (list) => [SAVE, LOAD, NETWORK].every((p) => list.some((e) => e.path === p));
+        /** SAVE 與 LOAD 都出現過 */
+        const allSeen = (list) => [SAVE, LOAD].every((p) => list.some((e) => e.path === p));
         await page.route('**' + SAVE, (route) => route.fulfill({ json: { success: true, status: '200' } }));
         const saves = (list) => list.filter((e) => e.path === SAVE).map((e) => e.params);
 
@@ -963,14 +768,15 @@ test.describe('e624 vue against legacy', () => {
         await expect.poll(() => allSeen(seen.vue)).toBe(true);
 
         expect(saves(seen.vue)).toEqual([{ nginxExe: 'nginx', nginxDir: '' }, { nginxExe: 'nginx', nginxDir: TEST_DATA_DIR }]);
-        for (const path of [SAVE, LOAD, NETWORK]) {
+        for (const path of [SAVE, LOAD]) {
           const calls = seen.vue.filter((e) => e.path === path);
           expect(calls.length, path).toBeGreaterThan(0);
           expect(new Set(calls.map((e) => e.method)), path).toEqual(new Set(['POST']));
         }
-        for (const path of [LOAD, NETWORK]) {
+        for (const path of [LOAD]) {
           expect(seen.vue.filter((e) => e.path === path).every((e) => Object.keys(e.params).length === 0), path).toBe(true);
         }
+        expect(seen.vue.filter((e) => e.path === NETWORK)).toEqual([]);
       });
     } finally {
       expect((await (await apiPost(root, SAVE, { form: { nginxExe: original.nginxExe, nginxDir: original.nginxDir } })).json()).success).toBe(true);
