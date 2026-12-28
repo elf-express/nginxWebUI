@@ -1,42 +1,23 @@
 /**
- * E-379：後台 Vue 外框（header／左選單／右側 AI 預留區）在真實頁面上的接入、版面、權限與回退。
+ * E-379：後台 Vue 外框（header／左選單／右側 AI 預留區）在真實頁面上的接入、版面、權限，以及載入失敗時的訊息。
  * 遠端節點用本機 loopback stub，不連任何實際節點。
  */
 const { test, expect } = require('@playwright/test');
-const fs = require('fs');
-const path = require('path');
 const http = require('http');
-const { PROJECT_ROOT, TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
+const { TEST_CAPTCHA, login, closeNginxGuide, csrfPost, adminIdByName, projectVersion } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
-const VIEW_DIR = path.join(PROJECT_ROOT, 'src/main/resources/WEB-INF/view/adminPage');
-const CONTROLLER_DIR = path.join(PROJECT_ROOT, 'src/main/java/com/cym/controller/adminPage');
+const SHELL_PAGES = [
+  'admin', 'basic', 'conf', 'crowdsecGuard', 'export', 'http', 'log', 'monitor', 'operateLog',
+  'protectionCert', 'remote', 'server', 'siteResource', 'sso', 'stream', 'template', 'upstream',
+].map((name) => `/adminPage/${name}`);
+/** 舊頁首、舊選單、base.js 與頁面種子在 HTML 裡的字樣 */
+const LEGACY_MARKS = ['layui-header', 'layui-side', '/js/adminPage/', 'adminShellSeed'];
 const AI_REQUEST = /\/(ai|chat|llm|openai|anthropic|completions?)(\/|\?|$)/i;
 const WIDTHS = [1440, 1280, 900, 360];
 const b64 = (v) => Buffer.from(Buffer.from(v).toString('base64')).toString('base64');
 const startsWith = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
-
-/** include header.html 的頁面模板（排除登入家族），以 controller 的 @Mapping 對應到實際網址 */
-function shellPages() {
-  const routes = [];
-  for (const file of fs.readdirSync(CONTROLLER_DIR)) {
-    const source = fs.readFileSync(path.join(CONTROLLER_DIR, file), 'utf8');
-    for (const match of source.matchAll(/@Mapping\("(\/adminPage\/[A-Za-z]+)"\)/g)) routes.push(match[1]);
-  }
-  const pages = new Set();
-  for (const dir of fs.readdirSync(VIEW_DIR, { withFileTypes: true })) {
-    if (!dir.isDirectory() || dir.name === 'login') continue;
-    const includesHeader = fs.readdirSync(path.join(VIEW_DIR, dir.name))
-      .filter((name) => name.endsWith('.html'))
-      .some((name) => fs.readFileSync(path.join(VIEW_DIR, dir.name, name), 'utf8').includes("/adminPage/header.html"));
-    if (!includesHeader) continue;
-    const route = routes.find((r) => r.toLowerCase() === `/adminpage/${dir.name.toLowerCase()}`);
-    if (!route) throw new Error(`No controller route for view directory ${dir.name}`);
-    pages.add(route);
-  }
-  return [...pages].sort();
-}
 
 async function closeLayers(page) {
   await page.evaluate(() => { if (window.layer && typeof window.layer.closeAll === 'function') window.layer.closeAll(); });
@@ -139,18 +120,21 @@ test.describe('Vue 後台外框', () => {
     await closeNginxGuide(page);
   });
 
-  for (const route of shellPages()) {
+  for (const route of SHELL_PAGES) {
     test(`${route}: 外框接管可見導覽，只呈現伺服器允許的連結`, async ({ page }) => {
       const shellErrors = [];
       page.on('pageerror', (error) => { if (/\/js\/spa\//.test(error.stack || '')) shellErrors.push(error.message); });
       await page.setViewportSize({ width: 1440, height: 900 });
       const response = await page.goto(route);
       expect(response.status()).toBe(200);
+      const html = await response.text();
+      // 只列出找到的字樣，失敗時不把整頁 HTML 印進輸出
+      expect(LEGACY_MARKS.filter((mark) => html.includes(mark))).toEqual([]);
+      if (route === '/adminPage/crowdsecGuard') await expect(page.locator('#crowdsecGuardApp')).toHaveCount(1);
       await shellReady(page);
-      await expect(page.locator('.layui-header')).toBeHidden();
-      await expect(page.locator('.layui-side')).toBeHidden();
-      await expect(page.locator('.layui-header')).toHaveAttribute('inert', '');
-      expect(await vueHrefs(page)).toEqual(await serverRenderedHrefs(page));
+      const { menu } = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj;
+      const allowed = [menu.home, ...menu.groups.flatMap((group) => group.items)].map((item) => item.path).sort();
+      expect(await vueHrefs(page)).toEqual(allowed);
       const box = await bodyBox(page);
       expect(box).toMatchObject({ top: 60, left: 200, right: 1440 - 300 });
       expect(box.pageWidth).toBeLessThanOrEqual(1440);
@@ -426,7 +410,6 @@ test.describe('Vue 後台外框', () => {
       if (url.pathname.endsWith('/getCredit')) res.end(JSON.stringify({ success: true, obj: { creditKey: 'e379-loopback-only', system: 'Linux' } }));
       else if (url.pathname.endsWith('/version')) res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
       else if (url.pathname.endsWith('/i18n')) res.end(dictionary);
-      else if (url.pathname.endsWith('/getLocalType')) res.end(JSON.stringify({ success: true, obj: descr }));
       else if (url.pathname.endsWith('/nginxInfo')) res.end(JSON.stringify({ success: false }));
       else res.end(JSON.stringify({ success: true, obj: null }));
     });
@@ -444,8 +427,6 @@ test.describe('Vue 後台外框', () => {
       const title = page.locator('#adminShellApp header .shell-node-name');
       await expect(title).toHaveText(descr);
       await expect(page.locator('#adminShellApp b')).toHaveCount(0);
-      await expect(page.locator('#localType')).toHaveText(descr);
-      await expect(page.locator('#localType b')).toHaveCount(0);
     } finally {
       await csrfPost(page, '/adminPage/remote/change', { form: { id: 'local' } });
       if (remoteId) await csrfPost(page, '/adminPage/remote/del', { form: { id: remoteId } });
@@ -481,29 +462,6 @@ test.describe('Vue 後台外框', () => {
     }
   });
 
-  test('basic 頁：外框與 Vue 內容並存；外框入口失敗不回舊版頁', async ({ page }) => {
-    await page.goto('/adminPage/basic');
-    await shellReady(page);
-    await expect(page.locator('#app h1')).toBeVisible();
-    await expect(page.locator('#adminShellApp nav a[aria-current="page"]')).toHaveAttribute('href', /\/adminPage\/basic$/);
-
-    await page.route('**/js/spa/adminShell.js*', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/javascript', body: 'throw new Error("shell boom")' }));
-    const documents = [];
-    page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
-    // 等外框入口確定失敗（載入器記錄錯誤）之後才檢查
-    const shellFailed = page.waitForEvent('console', (m) => m.type() === 'error' && /shell boom/.test(m.text()));
-    await page.goto('/adminPage/basic?tab=e379');
-    await shellFailed;
-    await expect(page.locator('#app h1')).toBeVisible();
-    await page.waitForTimeout(500);
-    await expect(page.locator('.layui-header')).toBeVisible();
-    await expect(page.locator('.layui-side')).toBeVisible();
-    await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
-    expect(page.url()).not.toContain('legacy=1');
-    expect(documents).toHaveLength(1);
-  });
-
   test('basic 頁：basic entry shows load failure', async ({ page }) => {
     const text = await dictionaryText(page);
     await page.route('**/js/spa/basic.js*', (route) =>
@@ -511,21 +469,79 @@ test.describe('Vue 後台外框', () => {
     await expectStaysOnLoadFailure(page, '/adminPage/basic?tab=e379', text, 'table.layui-table');
   });
 
-  test('外框樣式載入失敗時回退舊版外框，頁面不重載', async ({ page }) => {
-    await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
-    const documents = [];
-    page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
-    // 等外框回退（bootstrap 記錄樣式載入失敗）之後才檢查
-    const rolledBack = page.waitForEvent('console', (m) => m.type() === 'error' && /stylesheet failed/i.test(m.text()));
-    await page.goto('/adminPage/server?legacy=1&e379=1');
-    await rolledBack;
-    await page.waitForTimeout(500);
-    expect(documents).toHaveLength(1);
-    await expect(page.locator('.layui-header')).toBeVisible();
-    await expect(page.locator('.layui-side')).toBeVisible();
-    await expect(page.locator('#adminShellApp')).toBeHidden();
-    await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
-    await expect(page).toHaveURL(/\/adminPage\/server\?legacy=1&e379=1$/);
+  test('shell stylesheet failure shows the message', async ({ page }) => {
+    // 英文句子最長：訊息與按鈕會跨到內容區（左緣 200px）上方，窄螢幕也最容易擠出去
+    await setLang(page, 'en_US');
+    try {
+      const dictionary = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.messages;
+      expect(dictionary['shellStr.shellLoadFailed']).toEqual(expect.stringMatching(/\S/));
+      const { reload } = await dictionaryText(page);
+      await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
+      const documents = [];
+      page.on('request', (r) => { if (r.resourceType() === 'document') documents.push(r.url()); });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/adminPage/server?e379=1');
+      const failure = page.locator('#adminShellApp [data-load-failed]');
+      const button = failure.locator('button');
+      await expect(failure).toBeVisible();
+      await expect(failure.locator('p')).toHaveText(dictionary['shellStr.shellLoadFailed']);
+      await expect(button).toHaveText(reload);
+      await expect(page.locator('#app h1')).toBeVisible();
+      await page.waitForTimeout(500);
+      expect(documents.length).toBe(1);
+      await expect(page.locator('body[data-admin-shell]')).toHaveCount(0);
+      await expect(page).toHaveURL('/adminPage/server?e379=1');
+
+      await page.keyboard.press('Tab');
+      await expect(button).toBeFocused();
+      expect(await button.evaluate((el) => getComputedStyle(el).outlineStyle), 'focus outline').not.toBe('none');
+
+      await page.locator('#specsnap-fab').waitFor({ state: 'attached' });
+      const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      for (const width of [1440, 360]) {
+        await page.setViewportSize({ width, height: 900 });
+        const [bar, text, action, body, fab] = await page.evaluate(() => (
+          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.layui-body', '#specsnap-fab'].map((selector) => {
+            const { top, right, bottom, left } = document.querySelector(selector).getBoundingClientRect();
+            return { top, right, bottom, left };
+          })));
+        for (const box of [bar, text, action, body, fab]) {
+          expect(box.right - box.left, `width at ${width}`).toBeGreaterThan(0);
+          expect(box.bottom - box.top, `height at ${width}`).toBeGreaterThan(0);
+        }
+        expect(action.bottom - action.top, `button height at ${width}`).toBeGreaterThanOrEqual(24);
+        expect(overlaps(text, action), `button covers the message at ${width}`).toBe(false);
+        for (const box of [bar, text, action]) {
+          expect(box.top, `top at ${width}`).toBeGreaterThanOrEqual(Math.max(0, bar.top));
+          expect(box.bottom, `bottom at ${width}`).toBeLessThanOrEqual(Math.min(60, bar.bottom));
+          expect(box.left, `left at ${width}`).toBeGreaterThanOrEqual(Math.max(0, bar.left));
+          expect(box.right, `right at ${width}`).toBeLessThanOrEqual(Math.min(width, bar.right));
+          expect(overlaps(box, body), `message covers the content at ${width}`).toBe(false);
+          expect(overlaps(box, fab), `specsnap button covers the message at ${width}`).toBe(false);
+        }
+
+        // 內容往下捲之後，訊息與按鈕仍在內容上層；兩端也量，免得只有一部分被蓋住
+        const scrolled = await page.evaluate(() => {
+          document.querySelector('#app').style.minHeight = '2000px';
+          window.scrollTo(0, 800);
+          const root = document.querySelector('#adminShellApp');
+          const covered = ['p', 'button'].flatMap((tag) => {
+            const { left, right, top, bottom } = root.querySelector(tag).getBoundingClientRect();
+            return [['left', left + 1], ['center', (left + right) / 2], ['right', right - 1]]
+              .filter(([, x]) => !root.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+              .map(([at]) => `${tag} ${at}`);
+          });
+          const y = window.scrollY;
+          document.querySelector('#app').style.minHeight = '';
+          window.scrollTo(0, 0);
+          return { y, covered };
+        });
+        expect(scrolled.y, `scrolled at ${width}`).toBeGreaterThan(0);
+        expect(scrolled.covered, `covered after scrolling at ${width}`).toEqual([]);
+      }
+    } finally {
+      await setLang(page, 'zh');
+    }
   });
 
   test('crowdsecGuard 與 log 頁：頁面 Vue 內容與外框並存', async ({ page }) => {
@@ -551,7 +567,7 @@ test.describe('Vue 後台外框', () => {
     expect(shellRequests).toEqual([]);
   });
 
-  test('每頁只取一次 Nginx 版本資訊；外框回退後由舊版 header 補取', async ({ page }) => {
+  test('每頁只取一次 Nginx 版本資訊；外框失敗時不取', async ({ page }) => {
     await page.goto('about:blank');
     const calls = [];
     page.on('request', (r) => { if (r.url().includes('/adminPage/monitor/nginxInfo')) calls.push(`${r.frame().url()} ${r.method()}`); });
@@ -563,11 +579,11 @@ test.describe('Vue 後台外框', () => {
 
     calls.length = 0;
     await page.route('**/js/spa/adminShell.css*', (route) => route.fulfill({ status: 404, body: '' }));
-    await page.goto('/adminPage/server?legacy=1&e379=nginx');
-    await expect.poll(() => calls.length).toBe(1);
+    await page.goto('/adminPage/server?e379=nginx');
+    await expect(page.locator('#adminShellApp [data-load-failed]')).toBeVisible();
+    await page.waitForLoadState('load');
     await page.waitForTimeout(1000);
-    expect(calls).toHaveLength(1);
-    await expect(page.locator('.layui-header')).toBeVisible();
+    expect(calls.length).toBe(0);
   });
 
   test('外框不發出任何 AI 請求或 WebSocket', async ({ page }) => {

@@ -7,8 +7,7 @@
 <body class="layui-layout-body">
 	<div class="layui-layout layui-layout-admin">
 
-		<#include "/adminPage/header.html"/>
-		<#include "/adminPage/menu.html"/>
+		<#include '/adminPage/shell.html'/>
 
 		<div class="layui-body">
 			<!-- 內容區由 Vue 掛載（frontend/src/pages/basic/），bundle 載入失敗時在原頁顯示訊息與重新載入鈕 -->
@@ -16,7 +15,6 @@
 		</div>
 	</div>
 
-	<#include '/adminPage/script.html'/>
 	<script>
 		// 入口或相依模組載不到時留在原頁，顯示與 frontend/src/shared/loadFailure.ts 相同結構的訊息與重新載入鈕。
 		// 只做一次；#app 已有內容（頁面已掛載，或 bootstrap() 已畫好失敗訊息）就不動。
