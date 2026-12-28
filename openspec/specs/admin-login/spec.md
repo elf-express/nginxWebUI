@@ -2,7 +2,7 @@
 
 ## Purpose
 
-記錄後台登入頁與 noServer 頁改成 Vue 版並設為預設，加 ?legacy=1 或載入失敗時回舊頁，修好登入、兩步驗證、初始化、登出與切換語言的缺陷，以及台灣用語與英文文案。
+記錄後台登入頁與 noServer 頁的行為：兩頁都是 Vue 版，網址帶 `legacy=1` 也一樣，載入失敗時留在原頁顯示訊息；登入、兩步驗證、初始化、登出與切換語言的規則，noServer 頁的切回本機與登出，以及台灣用語與英文文案。
 
 ## Requirements
 
@@ -216,7 +216,7 @@ Vue 登入表單的帳號、密碼、驗證碼三欄按 Enter MUST 送出；輸�
 
 ### Requirement: 記住我只在勾選時保存
 
-`login` MUST 只在帶 `remember=1` 且登入成功時回 `autoKey`。Vue 登入頁有勾「記住我」時把 `autoKey` 與 `time` 存進 localStorage，沒勾時兩個都移除；舊登入頁依 `#remember` 是否勾選決定送不送 `remember=1`。
+`login` MUST 只在帶 `remember=1` 且登入成功時回 `autoKey`。Vue 登入頁有勾「記住我」時把 `autoKey` 與 `time` 存進 localStorage，沒勾時兩個都移除。
 
 #### Scenario: 沒勾記住我
 
@@ -226,12 +226,7 @@ Vue 登入表單的帳號、密碼、驗證碼三欄按 Enter MUST 送出；輸�
 #### Scenario: 有勾記住我
 
 - **WHEN** 在 Vue 登入頁勾 `#remember` 登入成功
-- **THEN** 回應有 `autoKey`，localStorage 有 `autoKey` 與 `time`。
-
-#### Scenario: 舊登入頁有勾
-
-- **WHEN** 在舊登入頁勾 `#remember` 登入
-- **THEN** `login` 的參數有 `remember=1`。
+- **THEN** `login` 的參數有 `remember=1`；回應有 `autoKey`，localStorage 有 `autoKey` 與 `time`。
 
 ### Requirement: 自動登入時不顯示登入表單
 
@@ -286,7 +281,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 初始化需要驗證碼
 
-`addAdmin` MUST 帶正確的圖形驗證碼 `code`，否則回 `loginStr.backError1`、不建立管理員；驗證碼比對後 MUST 銷毀。Vue 版與舊版的初始化表單都 MUST 有驗證碼欄。
+`addAdmin` MUST 帶正確的圖形驗證碼 `code`，否則回 `loginStr.backError1`、不建立管理員；驗證碼比對後 MUST 銷毀。初始化表單 MUST 有驗證碼欄。
 
 #### Scenario: 不帶驗證碼
 
@@ -297,16 +292,6 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 - **WHEN** 還沒有管理員，呼叫 `addAdmin` 帶正確的 `code` 與合格的名稱、密碼
 - **THEN** 初始化成功。
-
-#### Scenario: 舊初始化表單有驗證碼欄
-
-- **WHEN** 以 `adminCount=0` 渲染舊登入頁 `login/index.html`
-- **THEN** 有 `#adminCode` 與驗證碼圖。
-
-#### Scenario: 舊初始化表單送出驗證碼
-
-- **WHEN** 在 `/adminPage/login?legacy=1` 開出初始化表單 `#addUserDiv`，填好送出
-- **THEN** `addAdmin` 帶使用者輸入的原值 `code`。
 
 ### Requirement: 登入失敗次數限制
 
@@ -448,11 +433,6 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 - **WHEN** 後台已切到遠端節點，帶有效 token POST `loginOut`
 - **THEN** 遠端節點收到 0 個請求。
 
-#### Scenario: 舊外框登出
-
-- **WHEN** `adminShell.js` 回 404 而顯示舊外框，按登出
-- **THEN** 送出帶 `_csrf` 的 POST，停在登入頁。
-
 ### Requirement: 管理員名稱格式檢查
 
 `admin/addOver` 與 `login/addAdmin` MUST 只接受去前後空白後 1–64 字、沒有控制字元、不含 `<>"'&\` 的名稱，否則回 `success:false`、`adminStr.nameInvalid`。只在新增或名稱有改時檢查與去空白；既有資料不遷移，既有的不合格名稱 MUST 仍能登入。
@@ -551,9 +531,9 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 靜態資源網址 `?v=` 用的 `jsrandom` MUST 是啟動時產生的隨機字串，不是版號；`getLocalType` 在沒有登入 session 時 MUST 回 `success:false`，不回節點名稱。
 
-#### Scenario: 匿名開舊登入頁
+#### Scenario: 匿名開登入頁
 
-- **WHEN** 未登入 GET `/adminPage/login?legacy=1`
+- **WHEN** 未登入 GET `/adminPage/login`
 - **THEN** 回應不含目前版號。
 
 #### Scenario: 重新啟動

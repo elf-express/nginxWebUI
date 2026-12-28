@@ -2,23 +2,28 @@
 
 ## Purpose
 
-記錄後台反向代理頁（`/adminPage/server`）的列表、搜尋與分頁、各列操作、新增／編輯／複製表單、SSL 與轉址設定、location 編輯、額外參數與批量輸入的行為，以及 Vue 版載入失敗或使用者指定時回到舊頁的方式。
+記錄後台反向代理頁（`/adminPage/server`）的列表、搜尋與分頁、各列操作、新增／編輯／複製表單、SSL 與轉址設定、location 編輯、額外參數與批量輸入的行為，以及頁面載入失敗時顯示訊息與重新載入按鈕、遠端節點缺少資料端點時提示節點版本過舊的方式。
 
 ## Requirements
 
 ### Requirement: 列表讀取失敗的處理
 
-從 `/adminPage/server` 讀取 `pageData` 失敗時，頁面 MUST 在 HTTP 404 時自動回舊頁，其他錯誤提供提示及重新載入。
+從 `/adminPage/server` 讀取 `pageData` 失敗時，頁面 MUST 顯示錯誤並可重新載入；session 已切到遠端節點且回 404 時，改顯示「節點版本過舊，請先升級」（三語），不轉址、不自動重新載入（畫面有手動的重新載入鈕）。
 
 #### Scenario: 服務恢復
 
 - **WHEN** `pageData` 回 500
 - **THEN** 顯示錯誤，服務恢復後按重新載入可正常顯示列表
 
-#### Scenario: 端點不存在
+#### Scenario: 遠端節點沒有端點
 
-- **WHEN** `pageData` 回 404
-- **THEN** 自動顯示舊頁，網址含 `legacy=1`
+- **WHEN** 已切到遠端節點，`pageData` 回 404，開啟 `/adminPage/server`
+- **THEN** 顯示「節點版本過舊，請先升級」，網址不含 `legacy=1`，`#searchForm` 數量 0
+
+#### Scenario: 本機沒有端點
+
+- **WHEN** 本機模式，`pageData` 回 404，開啟 `/adminPage/server`
+- **THEN** 顯示 `spaStr.loadFailed` 與 `spaStr.reload` 按鈕
 
 ### Requirement: pageData 可讀，結構固定
 
@@ -73,14 +78,19 @@ Vue 列表 MUST 僅在 `listenValid=false` 的列於監聽欄標示 `serverStr.l
 - **WHEN** 開啟 `/adminPage/server?legacy=1`
 - **THEN** 有 `#searchForm`、`#windowDiv`，無 `#app`，輸入關鍵字搜尋後再換到第 2 頁，每次均保留 `#searchForm`、`.layui-table` 並顯示正確結果
 
-### Requirement: 載入失敗自動回舊頁
+### Requirement: 載入失敗顯示訊息
 
-Vue 入口或語系載入失敗時 MUST 自動回舊頁。
+頁面程式（bundle）、分塊或 `/adminPage/i18n` 載入失敗時，頁面區 MUST 顯示載入失敗訊息與重新載入按鈕；網址不加 `legacy=1`，不轉到別頁。字典可用時訊息取自字典（三語），字典本身載入失敗時顯示內建英文句。
 
-#### Scenario: 入口或語系錯誤
+#### Scenario: 程式載入失敗
 
-- **WHEN** 開啟 `/adminPage/server` 時 server bundle 回 404 或 `/adminPage/i18n` 回 500
-- **THEN** 網址加入 `legacy=1` 並顯示舊頁
+- **WHEN** server bundle 回 404，開啟 `/adminPage/server`
+- **THEN** 頁面區有載入失敗訊息與重新載入按鈕，網址仍是 `/adminPage/server`，`#searchForm` 數量 0
+
+#### Scenario: 字典載入失敗
+
+- **WHEN** `/adminPage/i18n` 回 500，開啟 `/adminPage/server`
+- **THEN** 頁面區的載入失敗訊息是內建英文句，網址仍是 `/adminPage/server`
 
 ### Requirement: 英文語系沒有中文殘留
 
@@ -264,11 +274,6 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 
 - **WHEN** 被略過的 server 有三行 `listen`
 - **THEN** 未匯入的 `listen` 不因它增加
-
-#### Scenario: 舊頁匯入
-
-- **WHEN** 在舊頁匯入成功
-- **THEN** 先看到結果文字，關閉後列表更新
 
 #### Scenario: HTTPS 與轉址
 
@@ -469,15 +474,15 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 - **WHEN** 帶的 `id` 屬於另一個 server 的 location（描述 `x`）
 - **THEN** 不會拿到 `x`，另一個 server 的 location 不變
 
-#### Scenario: 新舊頁送出的 id
+#### Scenario: 編輯送出的 id
 
-- **WHEN** 在新頁或舊頁編輯後存檔
+- **WHEN** 在 `/adminPage/server` 編輯後存檔
 - **THEN** `locationJson` 原有的每筆含原本的 `id`，複製則不含 `id`
 
 #### Scenario: 舊資料沒有路徑
 
-- **WHEN** 既有一筆 `path` 為 null 的 location，在新頁或舊頁開啟編輯
-- **THEN** 都打得開編輯表單，改成 `/x` 送出成功，送出空的 `path` 時 `msg` 結尾是 `location[N].path`
+- **WHEN** 既有一筆 `path` 為 null 的 location，在 `/adminPage/server` 開啟編輯
+- **THEN** 打得開編輯表單，改成 `/x` 送出成功，`path` 留空時頁面提示 `serverStr.noFill`、不送出；直接呼叫 `addOver` 送空的 `path` 時，`msg` 結尾是 `location[N].path`
 
 ### Requirement: server 額外參數
 
@@ -642,14 +647,14 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** 上傳的檔名是 `a b.pem`
 - **THEN** `msg` 結尾是 `pem`，`<home>/cert/` 沒有新檔，代號仍然有效
 
-#### Scenario: 新舊頁上傳
+#### Scenario: 頁面上傳
 
-- **WHEN** 在新頁或舊頁上傳 `a.pem`
+- **WHEN** 在 `/adminPage/server` 上傳 `a.pem`
 - **THEN** 存檔前路徑欄顯示 `a.pem`，不顯示暫存路徑，存檔後預覽的 `ssl_certificate` 指向 `<home>/cert/` 底下的檔
 
 #### Scenario: 遠端模式
 
-- **WHEN** 主控端切到節點後，在新頁上傳並存檔
+- **WHEN** 主控端切到節點後，在 `/adminPage/server` 上傳並存檔
 - **THEN** 節點收到帶檔案與 `creditKey` 的 `main/upload`，接著收到 `pem` 等於節點回傳代號的 `server/addOver`，主控端的 `<home>/cert/` 沒有新檔
 
 ### Requirement: 上傳存檔失敗不留下半套
@@ -743,11 +748,11 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** 受限帳號預覽某個 server
 - **THEN** 回該 server 的設定文字
 
-### Requirement: 新舊頁對受限帳號唯讀
+### Requirement: 反向代理頁對受限帳號唯讀
 
 「可寫」是 `server/pageData` 與主控端本機 `export/pageData` 的 `superAdmin` 都為 true。其他情形都是唯讀，包含本機角色還沒取得、請求失敗或欄位不存在。
 
-唯讀時新舊頁 MUST 沒有新增、匯入、批次刪除、勾選欄、編輯、複製、刪除、上移下移、描述按鈕，這些控制項不在頁面上，不是存在但隱藏。啟用開關 MUST 顯示但停用。搜尋、預覽、測試埠可用，Vue 頁顯示 `spaStr.readOnly`。
+唯讀時頁面 MUST 沒有新增、匯入、批次刪除、勾選欄、編輯、複製、刪除、上移下移、描述按鈕，這些控制項不在頁面上，不是存在但隱藏。啟用開關 MUST 顯示但停用。搜尋、預覽、測試埠可用，並顯示 `spaStr.readOnly`。
 
 #### Scenario: 受限帳號開 Vue 頁
 
@@ -759,19 +764,14 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** `server/pageData` 的 `superAdmin` 為 true、`export/pageData` 的為 false，或 `superAdmin` 欄位不存在，或 `export/pageData` 請求失敗
 - **THEN** 都是唯讀，兩個都是 true 時顯示全部控制項
 
-#### Scenario: 受限帳號開舊頁
-
-- **WHEN** 受限帳號開 `/adminPage/server?legacy=1`
-- **THEN** 新增、匯入、編輯、複製、刪除、描述按鈕的數量都是 0，啟用開關是停用的
-
 #### Scenario: 遠端模式
 
 - **WHEN** 主控端登入受限帳號，切到以超管帳號登記的節點
-- **THEN** Vue 頁與舊頁都和上面兩個受限帳號的情境相同
+- **THEN** 和「受限帳號開 Vue 頁」的情境相同
 
 #### Scenario: 超管
 
-- **WHEN** 非遠端模式，超管開新頁與舊頁
+- **WHEN** 非遠端模式，超管開 `/adminPage/server`
 - **THEN** 寫入按鈕都在
 
 ### Requirement: server 參數的位置生效

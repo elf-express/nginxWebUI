@@ -570,7 +570,7 @@
 
 ### Requirement: 匯入前檢查 server 與 location 資料
 
-系統 MUST 讓 `export/dataImport`（`format=json` 與舊頁兩種送法）在寫入任何資料之前，依下列「檢查順序」與「欄位檢查的規則」情境檢查 `serverList`、`locationList` 的每一筆（location 含 `descr`）。整理後仍有一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packServerInvalid`，只指出清單名、第幾筆（從 1 起算）、欄位名，MUST NOT 回顯輸入值。`paramList` 不檢查。
+系統 MUST 讓 `export/dataImport`（`format=json`）在寫入任何資料之前，依下列「檢查順序」與「欄位檢查的規則」情境檢查 `serverList`、`locationList` 的每一筆（location 含 `descr`）。整理後仍有一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packServerInvalid`，只指出清單名、第幾筆（從 1 起算）、欄位名，MUST NOT 回顯輸入值。`paramList` 不檢查。
 
 本 capability 中 server 與 location 各需求的「基本包」是 `{"basicList":[],"serverList":[{"id":"1001","serverName":"a.test","listen":"80"}],"locationList":[{"id":"2001","serverId":"1001","path":"/","value":"http://10.0.0.1:80"}]}`。
 
@@ -606,11 +606,6 @@
 - **WHEN** location 的 `descr` 含 `\u0000`
 - **THEN** 被拒 `[locationList, 1, descr]`
 - **AND** 拿掉 `path` 時被拒 `[locationList, 1, path]`
-
-#### Scenario: 舊頁匯入
-
-- **WHEN** 舊頁（multipart、不帶 `format`）上傳 `serverName` 為 `a.test; error_log /tmp/x` 的基本包
-- **THEN** 回 `<script>window.parent.finisheUpload("…");</script>`，內容含 `serverList`、`serverName`，basic 仍是 1 筆
 
 #### Scenario: 不檢查參數清單
 

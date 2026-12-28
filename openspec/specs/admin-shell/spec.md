@@ -2,7 +2,7 @@
 
 ## Purpose
 
-記錄後台 Vue 外框的資料端點、選單、header、失敗回退與照字面顯示，也就是後台各頁共用的外框在 Vue 版的行為。
+記錄後台外框的資料端點、選單、header、載入失敗時顯示的訊息與照字面顯示，也就是後台各頁共用的外框的行為；後台只有 Vue 外框，沒有舊外框可以退回。
 
 ## Requirements
 
@@ -555,19 +555,14 @@ zh_TW 的 `menuStr.monitor` MUST 為「系統執行狀態」、`menuStr.sso` MUS
 - **WHEN** 切成 zh_TW，超管開 `/adminPage/basic`
 - **THEN** 選單有「系統執行狀態」與「SSO 登入設定」，沒有「運行」「登錄」。
 
-### Requirement: Vue 外框不讀頁面種子與舊選單 DOM
+### Requirement: 不提供頁面種子與舊選單
 
-系統 MUST NOT 提供 `#adminShellSeed` 頁面種子，Vue 外框 MUST NOT 解析 `menu.html` 的 DOM。原因：遠端模式下種子與舊選單由節點產生，外框資料會錯位；舊選單也預定刪除。遷移方式：外框改讀 `GET /adminPage/shell/bootstrap`；`menu.html` 只留給回退用的舊外框。
+系統 MUST NOT 提供 `#adminShellSeed` 頁面種子，後台頁的 HTML MUST NOT 含舊選單 `.layui-side`。原因：遠端模式下種子與舊選單由節點產生，外框資料會錯位。遷移方式：外框改讀 `GET /adminPage/shell/bootstrap`。
 
 #### Scenario: 頁面沒有種子
 
 - **WHEN** 開 `/adminPage/basic`
-- **THEN** HTML 沒有 `#adminShellSeed`。
-
-#### Scenario: 舊選單被清空
-
-- **WHEN** 開 `/adminPage/basic`，`.layui-side` 的連結在 `DOMContentLoaded` 時被清空
-- **THEN** Vue 外框選單仍然完整。
+- **THEN** HTML 沒有 `#adminShellSeed`，也沒有 `.layui-side`。
 
 ### Requirement: 登入失效時外框不顯示載入失敗訊息
 Vue 外框取 `/adminPage/shell/bootstrap` 的請求被轉到 `/adminPage/login` 開頭的網址時，這不算外框載入失敗，系統 MUST NOT 在外框的位置顯示外框載入失敗訊息與重新載入鈕；`#adminShellApp` MUST 維持隱藏、沒有 `data-shell-failed`，`body` 沒有 `data-admin-shell="active"`，瀏覽器轉到登入頁。其他原因的外框失敗仍顯示訊息。

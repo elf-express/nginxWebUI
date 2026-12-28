@@ -2,7 +2,7 @@
 
 ## Purpose
 
-記錄後台 http 參數頁（/adminPage/http）的分組表格、啟用開關、排序、新增與編輯、精靈、參數啟用面板與預檢、map 區塊與預覽，以及 Vue 載入失敗或使用者指定回到舊頁時的行為。
+記錄後台 http 參數頁（/adminPage/http）的分組表格、啟用開關、排序、新增與編輯、精靈、參數啟用面板與預檢、map 區塊與預覽，以及頁面載入失敗或節點版本過舊時畫面顯示的訊息。
 
 ## Requirements
 
@@ -65,11 +65,6 @@ http/saveBlock 與 http/parseBlock MUST 為語法錯誤回傳格式化的 blockE
 
 - **WHEN** 使用保留變數 $nwu_allowlist
 - **THEN** msg 為 httpMapStr.reservedVariable 的文字，沒有 obj.line。
-
-#### Scenario: 在 ?legacy=1 的 map 編輯器送出錯誤內容
-
-- **WHEN** 在 ?legacy=1 的 map 編輯器送出錯誤內容
-- **THEN** 舊頁顯示錯誤文字。
 
 ### Requirement: 英文語系沒有中文殘留（http）
 
