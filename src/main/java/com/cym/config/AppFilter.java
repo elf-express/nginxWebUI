@@ -110,6 +110,9 @@ public class AppFilter implements Filter {
 	@Inject
 	SqlHelper sqlHelper;
 
+	@Inject
+	NodeVersionGate nodeVersionGate;
+
 	/** 靜態檔的 ?v=，每次啟動換一個；匿名頁看得到，所以不能是版號 */
 	final String jsrandom = newJsRandom();
 
@@ -518,6 +521,19 @@ public class AppFilter implements Filter {
 				ctx.sessionRemove("remote");
 				ctx.redirect("/adminPage/login/noServer");
 				return false;
+			}
+			// E-820：節點版本和主控不同時不轉發頁面。不改 session：節點升到同版後重新整理就能用
+			if (NodeVersionGate.isNodePage(ctx.path())) {
+				NodeVersionGate.Verdict verdict = nodeVersionGate.check(remote);
+				if (verdict == NodeVersionGate.Verdict.UNREACHABLE) {
+					ctx.redirect("/adminPage/login/noServer");
+					return false;
+				}
+				if (verdict == NodeVersionGate.Verdict.OUTDATED) {
+					ctx.contentType("text/html;charset=utf-8");
+					ctx.output(nodeVersionGate.noticeHtml());
+					return false;
+				}
 			}
 			String url = buildUrl(ctxStr, ctx, remote);
 
