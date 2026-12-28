@@ -6,7 +6,6 @@ import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import type { ShellBootstrap } from '../../shared/shellBootstrap'
 import InitGuideModal from './InitGuideModal.vue'
 import MonitorPage from './MonitorPage.vue'
-import NetChart from './NetChart.vue'
 import SystemCard from './SystemCard.vue'
 import type { MonitorPageData } from './types'
 
@@ -32,7 +31,6 @@ const DashboardPage = { props: ['canManage', 'headingLevel'], template: '<div da
 const stubs = {
   DashboardPage,
   SystemCard: { props: ['disks'], template: '<div data-testid="system-stub"></div>' },
-  NetChart: { template: '<div data-testid="net-stub"></div>' },
   InitGuideModal: { props: ['open', 'nginxExe', 'nginxDir'], emits: ['close'], template: '<div></div>' },
 }
 
@@ -96,17 +94,14 @@ describe('MonitorPage', () => {
     expect(fetchShellBootstrap).toHaveBeenCalledTimes(1)
   })
 
-  it('dashboard section sits above the system card and the net chart', async () => {
+  it('dashboard section sits above the system card', async () => {
     await render()
 
     const section = wrapper.get('section#dashboardApp')
     expect(section.find('[data-testid="dashboard-stub"]').exists()).toBe(true)
     const system = wrapper.get('[data-testid="system-stub"]').element
-    const net = wrapper.get('[data-testid="net-stub"]').element
     expect(section.element.compareDocumentPosition(system) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(system.compareDocumentPosition(net) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(wrapper.get('[data-testid="monitor-grid"]').element.contains(system)).toBe(true)
-    expect(wrapper.get('[data-testid="monitor-grid"]').element.contains(net)).toBe(true)
   })
 
   it('dashboard gets heading level two and the role from the shell', async () => {
@@ -126,7 +121,6 @@ describe('MonitorPage', () => {
     await render()
 
     expect(wrapper.getComponent(SystemCard).props('disks')).toEqual(pageData().disks)
-    expect(wrapper.findComponent(NetChart).exists()).toBe(true)
   })
 
   it('initialised page shows no notice and keeps the guide closed', async () => {
