@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -1282,5 +1283,82 @@ class AppFilterTest {
 		filter.versionConfig = config;
 		config.checkAgain(null);
 		assertEquals(Integer.valueOf(1), versionPage().attr("hasNewVersion"));
+	}
+
+	// ───────────── E-825：五個舊頁網址由主控轉到 Vue 頁 ─────────────
+
+	/** 舊頁網址 → Vue 頁 */
+	private static final Map<String, String> LEGACY_PAGES = Map.of(
+			"/adminPage/cert", "/adminPage/protectionCert",
+			"/adminPage/denyAllow", "/adminPage/protectionCert",
+			"/adminPage/bak", "/adminPage/conf",
+			"/adminPage/www", "/adminPage/siteResource",
+			"/adminPage/password", "/adminPage/siteResource");
+
+	private void assertLegacyRedirect(String target, FakeContext ctx) throws Throwable {
+		String label = ctx.method() + " " + ctx.path();
+		assertEquals(0, runForward(ctx), label + "：請求不應送到 handler");
+		assertEquals(target, ctx.redirectUrl(), label);
+		assertTrue(ctx.getHandled(), label);
+		assertEquals("", ctx.outputText(), label);
+	}
+
+	@Test
+	void legacyPageUrlsRedirectToVuePages() throws Throwable {
+		for (Admin admin : List.of(storedAdmin("e825-root", 0), storedAdmin("e825-limited", 1))) {
+			for (Map.Entry<String, String> page : LEGACY_PAGES.entrySet()) {
+				assertLegacyRedirect(page.getValue(), loggedIn(page.getKey(), admin).method("GET")
+						.param("keywords", "x").param("legacy", "1"));
+				assertLegacyRedirect(page.getValue(), loggedIn(page.getKey(), admin));
+			}
+			assertLegacyRedirect("/adminPage/protectionCert", loggedIn("/ADMINPAGE/CERT", admin).method("GET"));
+			assertLegacyRedirect("/adminPage/conf", loggedIn("/adminPage/bak/", admin).method("GET"));
+			assertLegacyRedirect("/adminPage/siteResource", loggedIn("/adminPage/www;x=1", admin));
+		}
+	}
+
+	@Test
+	void legacyPagePostWithoutTokenIsRejectedBeforeRedirect() throws Throwable {
+		for (String path : LEGACY_PAGES.keySet()) {
+			FakeContext ctx = loggedIn(path).method("POST");
+			assertCsrfRejected(ctx);
+			assertNull(ctx.redirectUrl(), path);
+		}
+	}
+
+	@Test
+	void legacyPageUrlsRedirectWithoutForwardingInRemoteMode() throws Throwable {
+		Admin root = storedAdmin("e825-root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			for (Map.Entry<String, String> page : LEGACY_PAGES.entrySet()) {
+				assertLegacyRedirect(page.getValue(), forwardGet(page.getKey(), root, node));
+				assertEquals(0, node.calls.get(), page.getKey());
+			}
+			// 節點紀錄已刪除：仍轉到 Vue 頁，不是 noServer
+			for (Map.Entry<String, String> page : LEGACY_PAGES.entrySet()) {
+				FakeContext ctx = forwardGet(page.getKey(), root, node);
+				sqlHelper.deleteById(node.remote.getId(), Remote.class);
+				assertLegacyRedirect(page.getValue(), ctx);
+				assertEquals(0, node.calls.get(), page.getKey());
+			}
+		}
+	}
+
+	@Test
+	void dataEndpointsUnderLegacyPrefixesAreNotRedirected() throws Throwable {
+		Admin root = storedAdmin("e825-root-data", 0);
+		for (FakeContext ctx : List.of(loggedIn("/adminPage/cert/detail", root).method("GET"),
+				loggedIn("/adminPage/bak/pageData", root).method("GET"), loggedIn("/adminPage/www/addOver", root),
+				loggedIn("/adminPage/certx", root))) {
+			assertEquals(1, run(ctx), ctx.path());
+			assertNull(ctx.redirectUrl(), ctx.path());
+		}
+	}
+
+	@Test
+	void anonymousLegacyPageUrlGoesToLogin() throws Throwable {
+		for (String path : LEGACY_PAGES.keySet()) {
+			assertRedirectedToLogin(new FakeContext(path));
+		}
 	}
 }

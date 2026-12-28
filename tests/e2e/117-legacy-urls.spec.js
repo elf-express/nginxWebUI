@@ -1,0 +1,254 @@
+/**
+ * E-825：五個舊頁網址（cert、denyAllow、bak、www、password）在本機與遠端模式都由主控回 302 到 Vue 頁。
+ * 遠端節點用本機 loopback stub；fixture 前綴 e825-，每則測試自己清理。
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { test, expect } = require('@playwright/test');
+const {
+  BASE_URL, TEST_ADMIN, TEST_CAPTCHA, TEST_DATA_DIR, TEST_PASS,
+  apiCsrfHeaders, apiPost, createLimitedAdmin, fixturePass, login, loginAs, newSessionAs,
+} = require('./helpers');
+const { startRemoteStub } = require('./e547-remote-stub');
+
+const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
+const LEGACY_PAGES = {
+  '/adminPage/cert': '/adminPage/protectionCert',
+  '/adminPage/denyAllow': '/adminPage/protectionCert',
+  '/adminPage/bak': '/adminPage/conf',
+  '/adminPage/www': '/adminPage/siteResource',
+  '/adminPage/password': '/adminPage/siteResource',
+};
+const PATHS = Object.keys(LEGACY_PAGES);
+
+/** 超管的 API session，只給種資料與清理用；切換節點的測試另開一個，不影響其他測試 */
+let root;
+
+test.beforeAll(async () => {
+  root = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(root).not.toBeNull();
+});
+
+test.afterAll(async () => {
+  await root?.dispose();
+});
+
+function withDb(fn) {
+  const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** 必須成功，回傳 obj */
+async function post(api, url, form) {
+  const body = await (await apiPost(api, url, { form })).json();
+  expect(body.success, `${url}: ${body.msg}`).toBe(true);
+  return body.obj;
+}
+
+const get = (api, url) => api.get(url, { maxRedirects: 0 });
+
+/** 狀態碼與轉址目標；Location 拆開比，才看得到有沒有多帶 query 或 hash */
+function redirectOf(response) {
+  const { location } = response.headers();
+  if (location === undefined) return { status: response.status(), location };
+  const { origin, pathname, search, hash } = new URL(location, BASE_URL);
+  return { status: response.status(), origin, pathname, search, hash };
+}
+
+const redirectTo = (pathname) => ({ status: 302, origin: BASE_URL, pathname, search: '', hash: '' });
+
+function landedOn(page) {
+  const { pathname, hash } = new URL(page.url());
+  return { pathname, hash };
+}
+
+async function messagesOf(api) {
+  return (await (await api.get('/adminPage/i18n')).json()).obj.messages;
+}
+
+function collectPageErrors(page) {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  return errors;
+}
+
+test('old page urls answer 302', async () => {
+  const secrets = { aliKey: 'e825-fixture-ali-key', aliSecret: 'e825-fixture-ali-secret' };
+  const cert = await post(root, '/adminPage/cert/addOver', {
+    domain: 'e825-a.example.com', type: '0', dnsType: 'ali', pem: 'e825-fixture.pem', key: 'e825-fixture.key', ...secrets,
+  });
+  try {
+    // 兩個金鑰真的存進去了，下面的「不在回應裡」才算數
+    const detail = (await (await root.get(`/adminPage/cert/detail?id=${cert.id}`)).json()).obj;
+    expect([detail.aliKeySet, detail.aliSecretSet]).toEqual([true, true]);
+
+    const _csrf = (await apiCsrfHeaders(root))['X-CSRF-Token'];
+    for (const [url, target] of Object.entries(LEGACY_PAGES)) {
+      expect.soft(redirectOf(await get(root, url)), `GET ${url}`).toEqual(redirectTo(target));
+      expect.soft(redirectOf(await get(root, `${url}?keywords=x&legacy=1`)), `GET ${url}?keywords=x&legacy=1`).toEqual(redirectTo(target));
+      const withToken = await root.post(url, { maxRedirects: 0, form: { curr: '2', limit: '10', _csrf } });
+      expect.soft(redirectOf(withToken), `POST ${url}`).toEqual(redirectTo(target));
+      const withoutToken = await root.post(url, { maxRedirects: 0, form: { curr: '2', limit: '10' } });
+      expect.soft(redirectOf(withoutToken), `POST ${url} without token`).toEqual({ status: 403, location: undefined });
+    }
+
+    // 只比布林值，失敗訊息才不會印出頁面內容
+    const body = await (await get(root, '/adminPage/cert')).text();
+    expect.soft(body.includes('windowDiv'), 'legacy form in body').toBe(false);
+    for (const [field, secret] of Object.entries(secrets)) {
+      expect.soft(body.includes(secret), `${field} in body`).toBe(false);
+    }
+  } finally {
+    await post(root, '/adminPage/cert/del', { id: cert.id });
+  }
+});
+
+test('old urls redirect on the master in remote mode', async () => {
+  const api = await loginAs(TEST_ADMIN, TEST_PASS);
+  expect(api).not.toBeNull();
+  // stub 預設回報和主控同版，不會被版本比對（E-820）擋下
+  const stub = await startRemoteStub();
+  let nodeId;
+  try {
+    await post(api, '/adminPage/remote/addOver', {
+      protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr: 'e825-node',
+      code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '',
+    });
+    const rows = (await (await api.get('/adminPage/remote/allTable')).json()).data;
+    nodeId = rows.find((row) => row.ip === stub.host && row.port === stub.port)?.id;
+    expect(nodeId).toBeTruthy();
+    await post(api, '/adminPage/remote/change', { id: nodeId });
+
+    for (const [url, target] of Object.entries(LEGACY_PAGES)) {
+      expect.soft(redirectOf(await get(api, url)), `GET ${url}`).toEqual(redirectTo(target));
+    }
+    expect.soft(stub.calls.map((call) => call.path).filter((called) => PATHS.includes(called)), 'forwarded to node').toEqual([]);
+
+    // 對照：這個 session 真的在遠端模式，其他頁仍會轉發
+    await get(api, '/adminPage/basic');
+    expect(stub.calls.map((call) => call.path)).toContain('/adminPage/basic');
+  } finally {
+    try {
+      await post(api, '/adminPage/remote/change', { id: 'local' });
+      if (nodeId) await post(api, '/adminPage/remote/del', { id: nodeId });
+    } finally {
+      await stub.close();
+      await api.dispose();
+    }
+  }
+});
+
+test('data endpoints under old prefixes are not redirected', async () => {
+  const pageData = await get(root, '/adminPage/bak/pageData');
+  expect(pageData.status()).toBe(200);
+  expect((await pageData.json()).success).toBe(true);
+  for (const name of ['cert', 'denyAllow', 'password', 'www']) {
+    const response = await get(root, `/adminPage/${name}/detail?id=e825-none`);
+    expect(response.status(), name).not.toBe(302);
+    expect(response.headers().location, name).toBeUndefined();
+  }
+});
+
+test('redirect lands on the vue page', async ({ page }) => {
+  const errors = collectPageErrors(page);
+  // 目標檔要存在，否則生成設定頁載入時會跳錯誤視窗，和備份對話框分不開
+  const dir = path.join(TEST_DATA_DIR, 'e825-conf');
+  const confFile = path.join(dir, 'nginx.conf');
+  const saved = withDb((db) => db.prepare("SELECT id, value FROM setting WHERE key = 'nginxPath'").get());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  const messages = await messagesOf(page.request);
+  try {
+    await page.goto('/adminPage/cert');
+    await expect(page.locator('#app h1')).toHaveText(messages['menuStr.protectionCert']);
+    expect(landedOn(page)).toEqual({ pathname: '/adminPage/protectionCert', hash: '' });
+    const openTitle = page.locator('#adminShellApp nav .ant-menu-submenu-title[aria-expanded="true"]');
+    await expect(openTitle).toHaveCount(1);
+    await expect(openTitle).toHaveText(messages['menuStr.groupSecurity']);
+    const current = page.locator('#adminShellApp nav [aria-current="page"]');
+    await expect(current).toHaveCount(1);
+    await expect(current).toHaveText(messages['menuStr.protectionCert']);
+
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(confFile, 'events {}\n');
+    withDb((db) => {
+      if (saved) {
+        db.prepare('UPDATE setting SET value = ? WHERE id = ?').run(confFile, saved.id);
+      } else {
+        const now = String(Date.now());
+        db.prepare("INSERT INTO setting(id,key,value,create_time,update_time) VALUES('e825-nginxPath','nginxPath',?,?,?)").run(confFile, now, now);
+      }
+    });
+    await page.goto('/adminPage/bak');
+    await expect(page.locator('#app h1')).toHaveText(messages['menuStr.conf']);
+    expect(landedOn(page)).toEqual({ pathname: '/adminPage/conf', hash: '' });
+    // 兩側內容都載入完，「沒有對話框」才算數
+    await expect(page.locator('.generated-main .CodeMirror').first()).toBeVisible();
+    await expect(page.locator('.target-main .CodeMirror').first()).toBeVisible();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    withDb((db) => {
+      if (saved) db.prepare('UPDATE setting SET value = ? WHERE id = ?').run(saved.value, saved.id);
+      else db.prepare("DELETE FROM setting WHERE key = 'nginxPath'").run();
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limited account is redirected too', async ({ browser }) => {
+  const account = { name: 'e825-limited', pass: fixturePass('e825-limited') };
+  const messages = await messagesOf(root);
+  const id = await createLimitedAdmin(root, account);
+  let context;
+  try {
+    context = await newSessionAs(browser, account.name, account.pass);
+    const page = await context.newPage();
+    const response = await page.goto('/adminPage/conf?legacy=1');
+    expect(response.status()).toBe(200);
+    await expect(page.locator('#app .conf-readonly')).toHaveText(messages['spaStr.readOnlyConf']);
+    // http 不是舊頁網址：受限帳號帶 legacy=1 仍直接拿到 Vue 頁
+    const http = await get(context.request, '/adminPage/http?legacy=1');
+    expect(redirectOf(http)).toEqual({ status: 200, location: undefined });
+    expect((await http.text()).includes('id="app"'), 'vue mount point').toBe(true);
+    expect(redirectOf(await get(context.request, '/adminPage/bak'))).toEqual(redirectTo('/adminPage/conf'));
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await post(root, '/adminPage/admin/del', { id });
+    }
+  }
+});
+
+test('http page shows a hostile name as text', async ({ page }) => {
+  const errors = collectPageErrors(page);
+  const id = 'e825-http';
+  const name = '<img src=x onerror=window.__x=1>';
+  await login(page);
+  try {
+    // 直接寫資料表，不受新增端點的檢查影響
+    withDb((db) => {
+      const now = String(Date.now());
+      db.prepare('INSERT INTO http(id,name,value,seq,group_name,enable,config_mode,create_time,update_time)'
+        + " VALUES(?,?,'1',925000,NULL,'0','legacy',?,?)").run(id, name, now, now);
+    });
+    await page.goto('/adminPage/http?legacy=1');
+    const row = page.locator(`#app tr[data-http-id="${id}"]`);
+    await expect(row.getByText(name, { exact: true })).toBeVisible();
+    // .ant-collapse 包住所有分組標題與參數列
+    await expect(page.locator('#app .ant-collapse')).toHaveCount(1);
+    await expect(page.locator('#app .ant-collapse input[type="checkbox"]')).toHaveCount(0);
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    expect(await page.evaluate(() => typeof window.__x)).toBe('undefined');
+    expect(redirectOf(await get(page.request, '/adminPage/bak'))).toEqual(redirectTo('/adminPage/conf'));
+    expect(errors).toEqual([]);
+  } finally {
+    withDb((db) => db.prepare('DELETE FROM http WHERE id = ?').run(id));
+  }
+});
