@@ -58,6 +58,12 @@ class CrowdSecGuardControllerTest {
 				+ " \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\" \"" + host + "\"";
 	}
 
+	/** 沒有 "$host" 欄位的舊格式行（line() 固定會附上這個欄位） */
+	private static String lineWithoutHostField(String ip, int status) {
+		return ip + " - - [23/Oct/2026:10:00:00 +0000] \"GET /a HTTP/1.1\" " + status + " 0 \"-\" \"curl/8.0\""
+				+ " \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\"";
+	}
+
 	private Server server(String id, String serverName, String descr) {
 		Server s = new Server();
 		s.setId(id);
@@ -84,6 +90,76 @@ class CrowdSecGuardControllerTest {
 		log = tmp.resolve("access.log");
 		Files.write(log, List.of(line("203.0.113.5", 444, "a.example.com"), line("203.0.113.6", 403, "b.example.com")),
 				StandardCharsets.UTF_8);
+	}
+
+	/** 「最近被擋下的 IP」選了站台時的讀取方式 */
+	private BlockedRequestLogReader.Result readSite(String serverId) {
+		return CrowdSecGuardController.readBlocked(log, CrowdSecGuardController.hostFilter(servers, serverId),
+				CrowdSecGuardController.includeNoHost(servers, serverId), SINCE);
+	}
+
+	private List<String> siteIps(String serverId) {
+		return readSite(serverId).rows().stream().map(BlockedRequestLogReader.Row::ip).sorted().toList();
+	}
+
+	private void writeLog(String... lines) throws Exception {
+		Files.write(log, List.of(lines), StandardCharsets.UTF_8);
+	}
+
+	@Test
+	void noHostRowsListedForDefaultSite() throws Exception {
+		writeLog(line("203.0.113.6", 444, "-"));
+		server("a", "a.example.com", null).setDef(1);
+		server("b", "b.example.com", null);
+
+		assertEquals(List.of("203.0.113.6"), siteIps("a"));
+		assertEquals(List.of(), siteIps("b"));
+	}
+
+	@Test
+	void noHostRowsListedForFirstSiteWhenNoneMarked() throws Exception {
+		writeLog(line("203.0.113.6", 403, ""));
+		server("a", "a.example.com", null);
+		server("b", "b.example.com", null);
+
+		assertEquals(List.of("203.0.113.6"), siteIps("a"));
+	}
+
+	@Test
+	void noHostRowsListedForEachListenDefault() throws Exception {
+		writeLog(line("203.0.113.6", 444, "-"));
+		Server a = server("a", "a.example.com", null);
+		a.setListen("80");
+		a.setDef(1);
+		Server c = server("c", "c.example.com", null);
+		c.setListen("443");
+		c.setDef(1);
+
+		assertEquals(List.of("203.0.113.6"), siteIps("a"));
+		assertEquals(List.of("203.0.113.6"), siteIps("c"));
+	}
+
+	@Test
+	void rowsWithoutHostFieldStayOutWhenSiteSelected() throws Exception {
+		writeLog(lineWithoutHostField("203.0.113.1", 444), line("203.0.113.1", 444, "-"),
+				lineWithoutHostField("203.0.113.2", 444));
+		server("a", "a.example.com", null).setDef(1);
+
+		BlockedRequestLogReader.Result r = readSite("a");
+
+		assertEquals(List.of("203.0.113.1"), r.rows().stream().map(BlockedRequestLogReader.Row::ip).toList());
+		assertEquals(1, r.rows().get(0).count());
+	}
+
+	@Test
+	void noHostRowsListedWithoutSiteFilter() throws Exception {
+		writeLog(lineWithoutHostField("203.0.113.1", 444), line("203.0.113.1", 444, "-"),
+				lineWithoutHostField("203.0.113.2", 444));
+
+		BlockedRequestLogReader.Result r = CrowdSecGuardController.readBlocked(log, null, SINCE);
+
+		assertEquals(List.of("203.0.113.1", "203.0.113.2"),
+				r.rows().stream().map(BlockedRequestLogReader.Row::ip).sorted().toList());
 	}
 
 	@Test
