@@ -49,14 +49,14 @@ public class MonitorI18nKeysTest {
 			"monitorStr.install", "本机已有nginx的安装方式");
 
 	private static final String[] NEW_KEYS = { "monitorStr.initPending", "monitorStr.initPendingReadOnly",
-			"monitorStr.netChartLabel", "monitorStr.nodeNote" };
+			"monitorStr.nodeNote" };
 
 	// 順序對應 FILES（簡中、en_US、zh_TW），每列順序對應 NEW_KEYS。
 	private static final String[][] NEW_EXPECTED = {
-			{ "尚未设置 Nginx 路径", "尚未设置 Nginx 路径，请联系超级管理员", "网速：发送 {0} kB/s，接收 {1} kB/s", "以下为节点 {0} 的数据" },
+			{ "尚未设置 Nginx 路径", "尚未设置 Nginx 路径，请联系超级管理员", "以下为节点 {0} 的数据" },
 			{ "Nginx path is not set yet", "Nginx path is not set yet. Please contact a super administrator.",
-					"Network speed: send {0} kB/s, receive {1} kB/s", "Data below is from node {0}" },
-			{ "尚未設定 Nginx 路徑", "尚未設定 Nginx 路徑，請聯絡超級管理員", "網速：發送 {0} kB/s，接收 {1} kB/s", "以下為節點 {0} 的資料" },
+					"Data below is from node {0}" },
+			{ "尚未設定 Nginx 路徑", "尚未設定 Nginx 路徑，請聯絡超級管理員", "以下為節點 {0} 的資料" },
 	};
 
 	private Properties load(String file) throws IOException {

@@ -2,8 +2,6 @@ import { SessionExpiredError } from '../../shared/http'
 
 /** load 在上一次回應後 1 秒再發 */
 export const LOAD_DELAY_MS = 1000
-/** network 在上一次回應後 2 秒再發 */
-export const NETWORK_DELAY_MS = 2000
 
 export interface PollerOptions<T> {
   request: () => Promise<T>
