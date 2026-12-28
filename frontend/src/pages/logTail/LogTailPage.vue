@@ -167,6 +167,8 @@ defineExpose({ copyVisible })
 .full-page { position: fixed; inset: 0; height: auto; }
 .viewer-header { flex: none; padding: 16px; border-bottom: 1px solid; border-color: inherit; max-height: 65%; overflow-y: auto; }
 .viewer-title { margin: 0 0 8px; font-size: 20px; line-height: 1.4; }
+/* Embedded: smaller than the h1 of the page around it. */
+h2.viewer-title { font-size: 15px; line-height: 22px; }
 .log-path { margin: 0 0 12px; overflow-wrap: anywhere; }
 /* The basis lets the actions wrap only when the name gets too narrow, not because the path is long. */
 .viewer-heading { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; margin-bottom: 12px; }

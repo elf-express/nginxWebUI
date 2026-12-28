@@ -66,6 +66,18 @@ function select(key: string | number) {
   activeId.value = String(key)
 }
 
+/** Tabs 只處理空白鍵與 Enter；左右鍵切換要自己補，只管焦點在分頁上的時候 */
+function onTabsKeydown(event: KeyboardEvent) {
+  const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+  const tab = event.target as HTMLElement
+  if (!step || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || tab.getAttribute('role') !== 'tab') return
+  event.preventDefault()
+  const tabs = [...tab.closest('[role="tablist"]')!.querySelectorAll<HTMLElement>('[role="tab"]')]
+  const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length]
+  next.focus()
+  next.click()
+}
+
 function add() {
   editing.value = { id: '', path: '' }
 }
@@ -117,6 +129,7 @@ async function remove(id: string) {
       :tab-bar-style="{ marginBottom: 0 }"
       destroy-inactive-tab-pane
       @change="select"
+      @keydown="onTabsKeydown"
     >
       <TabPane v-for="(log, index) in logs" :key="log.id">
         <template #tab>
@@ -159,5 +172,13 @@ async function remove(id: string) {
 .log-loading { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 0; }
 .empty-line { display: block; }
 /* 210 = 頂列 60 + 頁首 87 + 分頁列約 46 + 下內距 15；高度固定，內容才在檢視器裡捲動 */
-.log-viewer { height: max(420px, calc(100vh - 210px)); min-width: 0; }
+.log-viewer {
+  box-sizing: border-box;
+  height: max(420px, calc(100vh - 210px));
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #edf0f4;
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
 </style>

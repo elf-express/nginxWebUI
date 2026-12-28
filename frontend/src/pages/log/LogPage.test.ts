@@ -470,6 +470,57 @@ it.each(['answer', 'failure'])('only the last list request counts: late %s', asy
   expect(page.find('.ant-alert-error').exists()).toBe(false)
 })
 
+/** 焦點要掛在 document 上才會移動 */
+async function openAttached() {
+  logs = [auto, errorLog, manual]
+  page = mount(LogPage, { attachTo: document.body, global: { stubs: { ServerFilePicker: true } } })
+  await flushPromises()
+}
+
+/** 送出按鍵，回傳預設行為有沒有被擋掉 */
+async function press(target: Element, key: string, modifiers: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers })
+  target.dispatchEvent(event)
+  await flushPromises()
+  return event.defaultPrevented
+}
+
+it.each([
+  ['ArrowRight', [errorLog, manual, auto]],
+  ['ArrowLeft', [manual, errorLog, auto]],
+])('%s selects and focuses the neighbouring tab, wrapping around', async (key, order) => {
+  await openAttached()
+  ;(tabs()[0].element as HTMLElement).focus()
+
+  for (const log of order) {
+    expect(await press(document.activeElement!, key)).toBe(true)
+    const tab = tabs()[logs.indexOf(log)]
+    expect(tab.attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(tab.element)
+    expect(viewer().props('id')).toBe(log.id)
+  }
+  expect(viewerMounted).toHaveBeenCalledTimes(4)
+})
+
+it('leaves arrow keys alone outside the tabs, with a modifier, and leaves other keys alone', async () => {
+  await openAttached()
+  await select(2)
+  const tab = tabs()[2].element
+  const cases: [Element, string, KeyboardEventInit?][] = [
+    ...[byId('log-add').element, byId('viewer').element, byId('tab-download').element]
+      .flatMap((target): [Element, string][] => [[target, 'ArrowRight'], [target, 'ArrowLeft']]),
+    ...(['ctrlKey', 'altKey', 'metaKey', 'shiftKey'] as const).map((name): [Element, string, KeyboardEventInit] =>
+      [tab, 'ArrowLeft', { [name]: true }]),
+    [tab, 'ArrowDown'],
+    [tab, 'Home'],
+  ]
+
+  for (const [target, key, modifiers] of cases) {
+    expect(await press(target, key, modifiers), `${target.className} ${key} ${JSON.stringify(modifiers)}`).toBe(false)
+    expect(selected()).toEqual(['custom.log'])
+  }
+})
+
 // 重新載入模組才會再跑一次動態載入，放在最後
 it('viewer chunk failure shows the message in its place', async () => {
   // Arrange
