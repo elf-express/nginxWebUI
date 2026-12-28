@@ -151,7 +151,8 @@ onMounted(() => {
 
       <template v-else>
         <ReadOnlyConfigAlert :show="store.loaded && roleSettled && !canWrite" />
-        <div class="spa-toolbar">
+        <!-- 不可寫時沒有按鈕，不留空白的一列 -->
+        <div v-show="canWrite" class="spa-toolbar">
           <Space>
             <Button v-if="canWrite" type="primary" data-action="add" @click="openAdd">
               <template #icon><PlusOutlined /></template>
@@ -161,7 +162,6 @@ onMounted(() => {
               <template #icon><DeleteOutlined /></template>
               {{ t('commonStr.delAll') }}
             </Button>
-            <a class="spa-legacy-link" href="?legacy=1">{{ t('spaStr.legacyLink') }}</a>
           </Space>
         </div>
 
@@ -229,14 +229,6 @@ onMounted(() => {
 }
 .spa-toolbar {
   margin-bottom: 12px;
-}
-.spa-legacy-link {
-  margin-left: 8px;
-  color: #1e9fff;
-}
-.spa-legacy-link:hover,
-.spa-legacy-link:focus-visible {
-  text-decoration: underline;
 }
 </style>
 

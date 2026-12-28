@@ -24,6 +24,8 @@ import com.cym.model.Server;
 import com.cym.model.WafEvent;
 import com.cym.model.WafEventRule;
 import com.cym.sqlhelper.bean.Page;
+import com.cym.sqlhelper.bean.Sort;
+import com.cym.sqlhelper.bean.Sort.Direction;
 import com.cym.sqlhelper.config.DataSourceEmbed;
 import com.cym.sqlhelper.utils.JdbcTemplate;
 import com.cym.sqlhelper.utils.SqlHelper;
@@ -219,6 +221,191 @@ class WafEventServiceTest {
 		assertEquals(",crs-lfi,vpatch,", e.getCategories());
 	}
 
+	// ---- 同一請求的 vpatch 與 CRS 差一秒（E-865） ----
+
+	private static final String CLIENT = "198.51.100.9";
+
+	private interface StoreCase {
+		void run(WafEventService service, SqlHelper db) throws Exception;
+	}
+
+	/** 同一組步驟在記憶體 SqlHelper 與真 SQLite（正式環境的交易路徑）各跑一次 */
+	private void onBothStores(StoreCase steps) throws Exception {
+		steps.run(service, sql);
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			steps.run(f.service(), f.sqlHelper);
+		}
+	}
+
+	private static List<WafEvent> eventsByTime(SqlHelper db) {
+		return db.findAll(WafEvent.class).stream().sorted(java.util.Comparator.comparing(WafEvent::getEventTime)).toList();
+	}
+
+	private static List<String> ruleNamesOf(SqlHelper db, WafEvent e) {
+		return db.findAll(new Sort("id", Direction.ASC), WafEventRule.class).stream().filter(r -> e.getId().equals(r.getEventId()))
+				.map(WafEventRule::getRuleName).toList();
+	}
+
+	@Test
+	void vpatchAndCrsOneSecondApartMergeInOneBatch() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			WafEvent e = events.get(0);
+			assertEquals(AT.toEpochMilli(), e.getEventTime());
+			assertEquals(CLIENT + "|GET|/.env|" + AT.getEpochSecond(), e.getEventKey());
+			assertEquals("crs,vpatch", e.getRuleSource());
+			assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
+			assertEquals(List.of("crowdsecurity/vpatch-env-access", "930130"), ruleNamesOf(db, e));
+		});
+	}
+
+	@Test
+	void crsStoredFirstThenVpatchMergesAcrossSyncs() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(crsLfi(2, CLIENT, AT, SHOP)))));
+			assertEquals(0, s.store(hits(array(vpatch(1, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			WafEvent e = events.get(0);
+			assertEquals(AT.toEpochMilli(), e.getEventTime());
+			assertEquals(CLIENT + "|GET|/.env|" + AT.getEpochSecond(), e.getEventKey());
+			assertEquals(WafEventService.ACTION_BLOCK, e.getAction());
+			assertEquals("crs,vpatch", e.getRuleSource());
+			assertEquals(List.of("930130", "crowdsecurity/vpatch-env-access"), ruleNamesOf(db, e));
+		});
+	}
+
+	@Test
+	void twoVpatchOneSecondApartStaySeparate() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), vpatch(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(List.of("vpatch", "vpatch"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	@Test
+	void vpatchAndCrsTwoSecondsApartStaySeparate() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(2), SHOP)))));
+			assertEquals(List.of("vpatch", "crs"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	/** 已併入的那一秒再來同一個請求的 alert：下一輪、同一批、併入較早一秒三種情形都進同一個事件 */
+	@Test
+	void sameSecondFollowerJoinsTheMergedEvent() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(3, CLIENT, AT.plusSeconds(1), SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(1, events.size());
+			assertEquals(3, ruleNamesOf(db, events.get(0)).size());
+
+			// 三筆在同一批
+			Instant later = AT.plusSeconds(10);
+			assertEquals(1, s.store(hits(array(crsLfi(4, CLIENT, later, SHOP), vpatch(5, CLIENT, later.plusSeconds(1), SHOP),
+					crsLfi(6, CLIENT, later.plusSeconds(1), SHOP)))));
+			events = eventsByTime(db);
+			assertEquals(2, events.size());
+			assertEquals(3, ruleNamesOf(db, events.get(1)).size());
+
+			// 較晚那一秒先入庫，併入的是前一秒
+			Instant last = AT.plusSeconds(20);
+			assertEquals(1, s.store(hits(array(vpatch(7, CLIENT, last, SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(8, CLIENT, last.minusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(crsLfi(9, CLIENT, last.minusSeconds(1), SHOP)))));
+			events = eventsByTime(db);
+			assertEquals(3, events.size());
+			assertEquals(last.toEpochMilli(), events.get(2).getEventTime());
+			assertEquals(3, ruleNamesOf(db, events.get(2)).size());
+		});
+	}
+
+	@Test
+	void earlierNeighbourWinsWhenBothSidesMatch() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(2, s.store(hits(array(crsLfi(1, CLIENT, AT.plusSeconds(1), SHOP), crsLfi(2, CLIENT, AT.minusSeconds(1), SHOP)))));
+			assertEquals(0, s.store(hits(array(vpatch(3, CLIENT, AT, SHOP)))));
+			List<WafEvent> events = eventsByTime(db);
+			assertEquals(List.of("crs,vpatch", "crs"), events.stream().map(WafEvent::getRuleSource).toList());
+			assertEquals(AT.minusSeconds(1).toEpochMilli(), events.get(0).getEventTime());
+		});
+	}
+
+	@Test
+	void eventWithBothSourcesIsNotMergedAgain() throws Exception {
+		onBothStores((s, db) -> {
+			assertEquals(1, s.store(hits(array(vpatch(1, CLIENT, AT, SHOP), crsLfi(2, CLIENT, AT, SHOP)))));
+			assertEquals(1, s.store(hits(array(crsLfi(3, CLIENT, AT.plusSeconds(1), SHOP)))));
+			assertEquals(List.of("crs,vpatch", "crs"), eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+			// 併過相鄰秒的事件（第 10、11 秒）也不再吸收第 12 秒
+			Instant merged = AT.plusSeconds(10);
+			assertEquals(1, s.store(hits(array(vpatch(4, CLIENT, merged, SHOP), crsLfi(5, CLIENT, merged.plusSeconds(1), SHOP)))));
+			assertEquals(1, s.store(hits(array(vpatch(6, CLIENT, merged.plusSeconds(2), SHOP)))));
+			assertEquals(List.of("crs,vpatch", "crs", "crs,vpatch", "vpatch"),
+					eventsByTime(db).stream().map(WafEvent::getRuleSource).toList());
+		});
+	}
+
+	// ---- 同一事件同名規則只列一次（E-865） ----
+
+	/** 同秒、同網址都命中 CRS 942100，只有說明不同 */
+	private static JSONObject sqli942100(long id, String message) {
+		return alert(id, "waf", "WAF out-of-band match: anomaly score out-of-band: sql_injection: 5, anomaly: 5", CLIENT, AT,
+				meta("method", "GET", "target_uri", SQLI_URI, "name", "native_rule:942100"),
+				event("native_rule:942100", message, SQLI_URI, SHOP));
+	}
+
+	private static List<String> namesAndMessages(List<WafEventService.Row> rows) {
+		assertEquals(1, rows.size());
+		return rows.get(0).rules().stream().map(r -> r.getRuleName() + " " + r.getMessage()).toList();
+	}
+
+	@Test
+	void duplicateRuleNamesAreListedOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+		// 資料庫的規則列照舊每個 alert 各一列
+		assertEquals(2, sql.findAll(WafEventRule.class).size());
+	}
+
+	@Test
+	void recentForIpListsDuplicateRuleOnce() {
+		assertEquals(1, service.store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+		assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+	}
+
+	@Test
+	void smallestIdRuleIsKept() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			service = WafSiteQueryIntegrationTest.siteService(f);
+			f.insertEvent("1", "k", String.valueOf(NOW), CLIENT, "shop.example.test");
+			// id 大的先寫入：留的是 id 最小的，不是先讀到的
+			for (String row : List.of("'0002','1','2@1','" + NOW + "','942100','second'", "'0001','1','1@1','" + NOW + "','942100','first'")) {
+				f.execute("INSERT INTO waf_event_rule(id,event_id,alert_id,event_time,rule_name,message) VALUES(" + row + ")");
+			}
+			assertEquals(List.of("942100 first"), namesAndMessages(list(null, null, null, null, null).rows()));
+			// 依站台篩選走另一條查詢
+			assertEquals(List.of("942100 first"), namesAndMessages(list("s-shop", null, null, null, null).rows()));
+			assertEquals(List.of("942100 first"), namesAndMessages(service.recentForIp(CLIENT, 10)));
+		}
+	}
+
+	@Test
+	void ruleHitCountStillCountsEveryRow() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			f.createBaselineTables();
+			assertEquals(1, f.service().store(hits(array(sqli942100(1, "first"), sqli942100(2, "second")))));
+			WafTuningService tuning = new WafTuningService();
+			ReflectUtil.setFieldValue(tuning, "jdbcTemplate", f.jdbcTemplate);
+			assertEquals(Map.of("942100", 2), tuning.hitsSince(AT.toEpochMilli()));
+		}
+	}
+
 	@Test
 	void unreadableGeoDatabaseLeavesWafCountryEmptyAndIsOpenedOnce(@TempDir Path geoDir) throws Exception {
 		Files.write(geoDir.resolve("GeoLite2-Country.mmdb"), new byte[] { 1, 2, 3 });
@@ -268,6 +455,36 @@ class WafEventServiceTest {
 		assertEquals(2, list(null, null, null, "198.51.100", null).count());
 	}
 
+	private void seedIps(String... addresses) {
+		for (int i = 0; i < addresses.length; i++) {
+			service.store(hits(array(vpatch(i + 1, addresses[i], AT.minusSeconds(i), SHOP))));
+		}
+	}
+
+	@Test
+	void partialIpMatchesLiterally() {
+		seedIps("203.0.113.5", "203.0.113.15");
+		assertEquals(List.of("203.0.113.15"), ips(list(null, null, null, ".113.1", null)));
+		assertEquals(1, list(null, null, null, " .113.1 ", null).count());
+		// 單一 IP 仍是等值比對，不會列出開頭相同的其他位址
+		assertEquals(List.of("203.0.113.5"), ips(list(null, null, null, "203.0.113.5", null)));
+	}
+
+	@Test
+	void wildcardCharactersAreLiteral() {
+		seedIps("203.0.113.5", "203.0.113.15");
+		for (String input : List.of("_", "%", "\\", "!", "203_0", "203%5")) {
+			assertEquals(0, list(null, null, null, input, null).count(), input);
+		}
+	}
+
+	@Test
+	void partialIpIgnoresCase() {
+		seedIps("2001:db8::abcd", "203.0.113.5");
+		assertEquals(List.of("2001:db8::abcd"), ips(list(null, null, null, ":DB8::", null)));
+		assertEquals(List.of("2001:db8::abcd"), ips(list(null, null, null, ":db8::", null)));
+	}
+
 	@Test
 	void ipv6SearchMatchesAnySpelling() {
 		service.store(hits(array(vpatch(1, "2001:db8::5", AT, SHOP))));
@@ -284,6 +501,124 @@ class WafEventServiceTest {
 			assertEquals(List.of("198.51.100.9"), ips(list("s-shop", null, null, null, null)));
 			assertEquals(List.of("198.51.100.10"), ips(list("s-blog", null, null, null, null)));
 			assertEquals(0, list("missing", null, null, null, null).count());
+		}
+	}
+
+	private WafEventService.Result site(String serverId, int page) {
+		return service.list(new WafEventService.Query(serverId, null, null, null, null, page, 20), NOW, servers);
+	}
+
+	private static List<String> ids(WafEventService.Result r) {
+		return r.rows().stream().map(x -> x.event().getId()).toList();
+	}
+
+	private void siteDatabase(WafDatabaseFixture f) throws Exception {
+		f.createBaselineTables();
+		service = WafSiteQueryIntegrationTest.siteService(f);
+	}
+
+	@Test
+	void noHostEventCountsForDefaultSite() throws Exception {
+		servers.get(1).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", BLOG);
+			f.insertEvent("3", "c", String.valueOf(NOW), "198.51.100.11", "shop.example.test");
+			assertEquals(List.of("2", "1"), ids(site("s-blog", 1)));
+			assertEquals(2, site("s-blog", 1).count());
+			// 其他篩選條件照樣套用在沒有 Host 的列
+			assertEquals(List.of("1"), ids(list("s-blog", null, null, "198.51.100.9", null)));
+			assertEquals(0, list("s-blog", null, "log", null, null).count());
+		}
+	}
+
+	@Test
+	void noHostEventNotInOtherSite() throws Exception {
+		servers.get(1).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", "");
+			f.insertEvent("3", "c", String.valueOf(NOW), "198.51.100.11", "shop.example.test");
+			assertEquals(List.of("3"), ids(site("s-shop", 1)));
+			assertEquals(1, site("s-shop", 1).count());
+			assertEquals(0, site("missing", 1).count());
+		}
+	}
+
+	@Test
+	void firstSiteIsDefaultWhenNoneMarked() throws Exception {
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			assertEquals(List.of("1"), ids(site("s-shop", 1)));
+			assertEquals(1, site("s-shop", 1).count());
+			assertEquals(0, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void blankHostTreatedAsNoHost() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			f.insertEvent("1", "a", String.valueOf(NOW), "198.51.100.9", null);
+			f.insertEvent("2", "b", String.valueOf(NOW), "198.51.100.10", "");
+			assertEquals(List.of("2", "1"), ids(site("s-shop", 1)));
+			assertEquals(2, site("s-shop", 1).count());
+			assertEquals(0, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void noHostRowsPageInOriginalOrder() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			// 21 筆沒有 Host 的時間為偶數秒，9 筆 A 的時間穿插在奇數秒（id 30 與 id 21 同時間，用 id 決定先後）
+			Map<Integer, Long> times = new java.util.HashMap<>();
+			for (int id = 1; id <= 21; id++) {
+				times.put(id, NOW - id * 2000L);
+				f.insertEvent(String.valueOf(id), "n" + id, String.valueOf(times.get(id)), "198.51.100.9", id % 2 == 0 ? "" : null);
+			}
+			for (int id = 22; id <= 30; id++) {
+				times.put(id, id == 30 ? times.get(21) : NOW - (id - 21) * 4000L - 1000L);
+				f.insertEvent(String.valueOf(id), "h" + id, String.valueOf(times.get(id)), "198.51.100.10", "shop.example.test");
+			}
+			f.insertEvent("31", "b31", String.valueOf(NOW), "198.51.100.11", BLOG);
+			f.insertEvent("32", "b32", String.valueOf(NOW - 5000L), "198.51.100.11", BLOG);
+			List<String> expected = times.keySet().stream()
+					.sorted(java.util.Comparator.<Integer, Long>comparing(times::get).thenComparing(x -> x).reversed())
+					.map(String::valueOf).toList();
+			WafEventService.Result p1 = site("s-shop", 1);
+			WafEventService.Result p2 = site("s-shop", 2);
+			assertEquals(30, p1.count());
+			assertEquals(30, p2.count());
+			assertEquals(20, p1.rows().size());
+			assertEquals(10, p2.rows().size());
+			List<String> actual = new ArrayList<>(ids(p1));
+			actual.addAll(ids(p2));
+			assertEquals(expected, actual);
+			assertEquals(2, site("s-blog", 1).count());
+		}
+	}
+
+	@Test
+	void onlyNoHostRowsPage() throws Exception {
+		servers.get(0).setDef(1);
+		try (var f = WafDatabaseFixture.open()) {
+			siteDatabase(f);
+			for (int id = 1; id <= 21; id++) {
+				f.insertEvent(String.valueOf(id), "n" + id, String.valueOf(NOW), "198.51.100.9", null);
+			}
+			WafEventService.Result p1 = site("s-shop", 1);
+			WafEventService.Result p2 = site("s-shop", 2);
+			assertEquals(21, p1.count());
+			assertEquals(20, p1.rows().size());
+			assertEquals("21", ids(p1).get(0));
+			assertEquals(21, p2.count());
+			assertEquals(List.of("1"), ids(p2));
 		}
 	}
 

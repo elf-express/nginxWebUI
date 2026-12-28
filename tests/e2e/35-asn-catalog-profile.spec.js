@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { login, csrfPost } = require('./helpers');
 
 /**
  * ASN catalog + protection profile (protectionCert ASN tab).
@@ -63,32 +63,21 @@ test.describe('ASN catalog + profile', () => {
     await expect(asn.getByRole('button', { name: messages['asnStr.suggestHosting'], exact: true })).toHaveCount(0);
 
     // API hard-gate: light profile rejects addIntent (no CS required)
-    const apiRes = await page.evaluate(async () => {
-      const r = await fetch(ctx + '/adminPage/asn/addIntent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrfToken() },
-        body: 'asn=15169&duration=24h&note=e2e-light-block',
-      });
-      return r.json();
-    });
+    const apiRes = await (await csrfPost(page, '/adminPage/asn/addIntent', {
+      form: { asn: '15169', duration: '24h', note: 'e2e-light-block' },
+    })).json();
     expect(apiRes.success).toBeFalsy();
   });
 
   test('catalog search API reachable', async ({ page }) => {
-    const res = await page.evaluate(async () => {
-      const r = await fetch(ctx + '/adminPage/asn/catalog?curr=1&limit=10');
-      return r.json();
-    });
+    const res = await (await page.request.get('/adminPage/asn/catalog?curr=1&limit=10')).json();
     expect(res.success).toBeTruthy();
     // Empty catalog is OK — success means route + service respond
     expect(res.obj != null).toBeTruthy();
   });
 
   test('profile API returns light by default', async ({ page }) => {
-    const res = await page.evaluate(async () => {
-      const r = await fetch(ctx + '/adminPage/asn/profile');
-      return r.json();
-    });
+    const res = await (await page.request.get('/adminPage/asn/profile')).json();
     expect(res.success).toBeTruthy();
     expect(res.obj).toBeTruthy();
     expect(String(res.obj.profile || '').toLowerCase()).toBe('light');

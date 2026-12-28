@@ -405,7 +405,7 @@ const RETRY_PORT = 18087;
 const RETRY_BASE = `http://localhost:${RETRY_PORT}`;
 const RETRY_DATA_DIR = path.join(__dirname, 'test-data', 'waf-retry').replace(/\\/g, '/');
 const RETRY_REQUESTS = 600;
-const SYNC_FAILED = /同步失敗|同步失败|sync failed/;
+const SYNC_FAILED = /連不到 CrowdSec|连不上 CrowdSec|Cannot reach CrowdSec/;
 
 // 600 個請求、各一筆 vpatch 加一筆同一秒的 CRS 930130（共 1,200 筆 alert，每個請求一秒），新到舊
 function pagedAlerts() {
@@ -577,7 +577,7 @@ test.describe('WAF 事件分頁（後面的頁失敗與重試）', () => {
     expect(partial).toEqual({ count: 249, events: 249, rules: 498 });
     const failedStatus = await api(page, '/adminPage/crowdsecGuard/waf/status');
     expect(failedStatus.syncedUntil ?? null).toBeNull();
-    expect(failedStatus.lastError).toBe('crowdsec_error');
+    expect(failedStatus.lastError).toBe('crowdsec_lapi_unavailable');
 
     lapi.failing = false;
     await syncFromPage(page, app, /同步完成|Sync done/);

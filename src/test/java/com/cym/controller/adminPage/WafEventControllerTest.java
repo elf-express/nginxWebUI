@@ -8,9 +8,15 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.cym.model.Admin;
 import com.cym.model.Server;
+import com.cym.service.OperateLogService;
 import com.cym.service.ServerService;
+import com.cym.service.SettingService;
+import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.WafSiteQuery;
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import cn.hutool.core.util.ReflectUtil;
 import com.cym.model.WafEvent;
@@ -74,6 +80,86 @@ class WafEventControllerTest {
 			assertEquals(known, obj.get("count"));
 			assertEquals(List.of(), obj.get("records"));
 		}
+	}
+
+	/** 送出的 Query（翻頁參數已套預設與上限） */
+	private static WafEventService.Query queryOf(Integer page, Integer limit) {
+		List<WafEventService.Query> seen = new ArrayList<>();
+		var controller = new WafEventController();
+		controller.serverService = new ServerService() {
+			@Override public List<Server> getListByProxyType(String[] types) { return List.of(); }
+		};
+		controller.wafEventService = new WafEventService() {
+			@Override public Result list(Query q, long now, List<Server> sites) {
+				seen.add(q);
+				return new Result(List.of(), 0);
+			}
+		};
+		assertTrue(controller.events(null, null, null, null, null, page, limit).isSuccess());
+		assertEquals(1, seen.size());
+		return seen.get(0);
+	}
+
+	@Test
+	void eventsLimitDefaultsAndCaps() {
+		assertEquals(20, queryOf(1, null).limit());
+		assertEquals(20, queryOf(1, 0).limit());
+		assertEquals(20, queryOf(1, -5).limit());
+		assertEquals(200, queryOf(1, 500).limit());
+		assertEquals(200, queryOf(1, 200).limit());
+	}
+
+	@Test
+	void eventsPageDefaultsToOne() {
+		assertEquals(1, queryOf(null, 20).page());
+		assertEquals(1, queryOf(0, 20).page());
+		assertEquals(1, queryOf(-5, 20).page());
+		assertEquals(5, queryOf(5, 20).page());
+	}
+
+	/** 以 lang 語系送一次保留天數；設定的天數記進 saved */
+	private static JsonResult retention(String days, String lang, List<Integer> saved) {
+		var controller = new WafEventController() {
+			@Override public Admin getAdmin() {
+				Admin admin = new Admin();
+				admin.setName("tester");
+				return admin;
+			}
+		};
+		MessageUtils messages = TestMessages.load();
+		ReflectUtil.setFieldValue(messages, "settingService", new SettingService() {
+			@Override public String get(String key) { return "lang".equals(key) ? lang : null; }
+		});
+		ReflectUtil.setFieldValue(controller, "m", messages);
+		controller.wafEventSyncService = new WafEventSyncService() {
+			@Override public void setRetentionDays(int n) { saved.add(n); }
+		};
+		controller.operateLogService = new OperateLogService() {
+			@Override public void addLog(String before, String after, String adminName) { }
+		};
+		return controller.retention(days);
+	}
+
+	@Test
+	void retentionRejectsOutOfRange() {
+		Map<String, String> texts = Map.of("zh_CN", "保留天数须为 1 到 365 的整数", "zh_TW", "保留天數須為 1 到 365 的整數", "en_US",
+				"Retention must be a whole number from 1 to 365");
+		List<Integer> saved = new ArrayList<>();
+		texts.forEach((lang, text) -> {
+			for (String days : new String[] { "0", "366", "abc", "1.5", "" }) {
+				JsonResult r = retention(days, lang, saved);
+				assertFalse(r.isSuccess(), lang + " [" + days + "]");
+				assertEquals(text, r.getMsg(), lang + " [" + days + "]");
+			}
+		});
+		assertEquals(List.of(), saved);
+	}
+
+	@Test
+	void retentionAcceptsTrimmedInteger() {
+		List<Integer> saved = new ArrayList<>();
+		assertTrue(retention(" 30 ", "zh_TW", saved).isSuccess());
+		assertEquals(List.of(30), saved);
 	}
 
 	@Test

@@ -95,9 +95,10 @@ async function forceClick(page: Page, index: number) {
   await flushPromises()
 }
 
-function expectLegacyLink(page: Page) {
-  const link = page.get('.spa-toolbar a')
-  expect([link.text(), link.attributes('href')]).toEqual(['Switch to classic UI', '?legacy=1'])
+/** 沒有通往舊版頁的連結；比數量，失敗訊息才不會印出整個元素 */
+function expectNoLegacyLink(page: Page) {
+  expect(page.findAll('a.spa-legacy-link').length).toBe(0)
+  expect(page.findAll('a[href*="legacy=1"]').length).toBe(0)
 }
 
 function expectModuleTable(page: Page) {
@@ -109,7 +110,9 @@ function expectModuleTable(page: Page) {
 
 function expectNoWriteControl(page: Page) {
   expect(toolbar(page)).toEqual([])
-  expectLegacyLink(page)
+  // 沒有按鈕時整列收起，不留空白
+  expect(page.get('.spa-toolbar').isVisible()).toBe(false)
+  expectNoLegacyLink(page)
   expect(rowButtons(page).flat()).toEqual([])
   expect(page.findAll('input[type=checkbox]')).toHaveLength(0)
   expect(page.findComponent(BasicFormModal).exists()).toBe(false)
@@ -129,7 +132,8 @@ function expectReadOnly(page: Page, n: number) {
 
 function expectWritable(page: Page) {
   expect(toolbar(page)).toEqual(['Add basic parameter', 'Delete batches'])
-  expectLegacyLink(page)
+  expect(page.get('.spa-toolbar').isVisible()).toBe(true)
+  expectNoLegacyLink(page)
   expect(rowButtons(page)).toEqual([['Edit', 'Delete', 'Up', 'Down'], ['Edit', 'Delete', 'Up', 'Down']])
   expect(page.findAll('input[type=checkbox]')).toHaveLength(3)
   expect(page.findComponent(BasicFormModal).exists()).toBe(true)
@@ -145,7 +149,7 @@ beforeEach(() => {
     'commonStr.up': 'Up', 'commonStr.down': 'Down', 'commonStr.name': 'Name', 'commonStr.value': 'Value', 'commonStr.operation': 'Operation',
     'commonStr.noData': 'No data available', 'moduleStr.moduleName': 'Module Name', 'moduleStr.description': 'Description',
     'moduleStr.status': 'Status', 'moduleStr.descrStream': 'TCP/UDP proxy core', 'moduleStr.descrStreamGeoip2': 'Stream GeoIP2',
-    'spaStr.legacyLink': 'Switch to classic UI', 'spaStr.reload': 'Reload', 'spaStr.readOnlyConfigPages': NOTICE,
+    'spaStr.reload': 'Reload', 'spaStr.readOnlyConfigPages': NOTICE,
     'basicStr.edit': 'Edit basic parameter', 'basicStr.nameNotice': 'Name is empty', 'basicStr.valueNotice': 'Value is empty',
     'commonStr.confirmDel': 'Confirm delete?', 'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'commonStr.unselected': 'Unselected',
     'moduleStr.notOnDisk': 'Not found on disk', 'moduleStr.depAutoEnabled': 'Auto-enabled dependency: {0}',

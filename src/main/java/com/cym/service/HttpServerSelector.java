@@ -212,6 +212,15 @@ public final class HttpServerSelector {
 		return h;
 	}
 
+	/** 沒有 Host 的請求落到的站台 id：各 listen 端點的預設站台，依站台順序；沒有任何啟用站台時回空清單 */
+	public List<String> defaultCandidates() {
+		Set<String> possible = new LinkedHashSet<>();
+		for (HttpServerSelector group : listenGroups) {
+			possible.addAll(group.defaultIds);
+		}
+		return serverOrder.stream().filter(possible::contains).toList();
+	}
+
 	/** 這個 Host 落到的站台 id（候選有多個時為第一個）；沒有任何啟用站台或 host 為 null 時回 null */
 	public String select(String host) {
 		List<String> ids = candidates(host);

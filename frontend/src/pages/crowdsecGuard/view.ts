@@ -253,7 +253,9 @@ export function wafErrorKey(code: string | null | undefined): string {
 }
 
 export interface WafNotice {
-  key: 'notConfigured' | 'error' | 'gap'
+  /** 缺口每段一則，key 是 `gap-<from>`；未設定與錯誤用 kind 當 key */
+  key: string
+  kind: 'notConfigured' | 'error' | 'gap'
   type: 'info' | 'warning' | 'error'
   text: string
 }
@@ -262,12 +264,14 @@ export interface WafNotice {
 export function wafStatusNotices(s: WafStatus, tr: Translate): WafNotice[] {
   const list: WafNotice[] = []
   if (!s.configured) {
-    list.push({ key: 'notConfigured', type: 'info', text: tr('crowdsecGuardStr.wafNotConfigured') })
+    list.push({ key: 'notConfigured', kind: 'notConfigured', type: 'info', text: tr('crowdsecGuardStr.wafNotConfigured') })
   } else if (s.lastError) {
-    list.push({ key: 'error', type: 'error', text: tr('crowdsecGuardStr.wafLastError', formatTime(s.lastErrorAt), tr(wafErrorKey(s.lastError))) })
+    list.push({ key: 'error', kind: 'error', type: 'error', text: tr('crowdsecGuardStr.wafLastError', formatTime(s.lastErrorAt), tr(wafErrorKey(s.lastError))) })
   }
-  if (s.gapFrom && s.gapTo) {
-    list.push({ key: 'gap', type: 'warning', text: tr('crowdsecGuardStr.wafGap', formatTime(s.gapFrom), formatTime(s.gapTo)) })
+  // 有 gaps 就只照它（空陣列＝沒有缺口）；舊版回應沒有這個欄位時用最新一段
+  const gaps = s.gaps ?? (s.gapFrom && s.gapTo ? [{ from: s.gapFrom, to: s.gapTo }] : [])
+  for (const g of gaps) {
+    list.push({ key: `gap-${g.from}`, kind: 'gap', type: 'warning', text: tr('crowdsecGuardStr.wafGap', formatTime(g.from), formatTime(g.to)) })
   }
   return list
 }

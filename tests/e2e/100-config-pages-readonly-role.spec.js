@@ -726,7 +726,10 @@ test.describe('vue pages', () => {
         const operation = await cellOf(rowOf(page, row.name), vue.messages['commonStr.operation']);
         await expect(operation.getByRole('button')).toHaveCount(0);
       }
-      await expect(page.locator('#app a[href="?legacy=1"]')).toBeVisible();
+      await expect(page.locator('#app a.spa-legacy-link')).toHaveCount(0);
+      await expect(page.locator('#app a[href*="legacy=1"]')).toHaveCount(0);
+      // Not toBeHidden: an empty toolbar may be 0px high and would count as hidden while its margin still shows.
+      await expect(page.locator('#app .spa-toolbar')).toHaveCSS('display', 'none');
       // Real page: a switch exists only for a module file on this machine, so there may be none.
       await expect(page.locator('#app .module-table')).toHaveCount(isLinux ? 1 : 0);
       const onDisk = moduleList.filter((module) => modulesOnDisk.includes(module.name));
@@ -786,6 +789,10 @@ test.describe('vue pages', () => {
         }
         await expect(page.locator('.config-pages-readonly'), key).toHaveCount(0);
         await expect(page.locator('[data-action="tpl-view"]'), key).toHaveCount(0);
+        if (key === 'basic') {
+          await expect(page.locator('#app a.spa-legacy-link'), key).toHaveCount(0);
+          await expect(page.locator('#app a[href*="legacy=1"]'), key).toHaveCount(0);
+        }
         expect(await page.evaluate(() => window.e647NoticeSeen), key).toBe(false);
         expect(calls).toEqual([`GET /adminPage/${key}/pageData`]);
       });

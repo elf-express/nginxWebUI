@@ -6,7 +6,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, new
   adminIdByName, createLimitedAdmin } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const { totpNow } = require('./fixtures/e768-totp');
-const { BUILT_IN, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
+const { BUILT_IN, expectLoadFailed, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const LOGIN = '/adminPage/login';
 const NO_SERVER = '/adminPage/login/noServer';
@@ -177,7 +177,8 @@ test('login and noServer default are Vue', async ({ browser, page }) => {
   const shell = recordRequests(admin, '/js/spa/adminShell.js');
   await admin.goto(NO_SERVER);
   await expectNoServer(admin);
-  await expect(admin.locator('#adminShellApp')).toBeHidden();
+  await expect(admin.locator('#app button')).toHaveCount(2);
+  for (const old of ['.layui-header', '.layui-side', '#adminShellApp']) await expect(admin.locator(old), old).toHaveCount(0);
   expect(shell).toHaveLength(0);
 });
 
@@ -208,12 +209,101 @@ test('shows load failure on login and noServer', async ({ browser }) => {
     await test.step(pattern, async () => {
       const page = await make(browser);
       const i18n = recordRequests(page, '/adminPage/i18n');
+      const failed = recordRequests(page, pattern.replaceAll('*', ''));
       await page.route(pattern, (route) => route.fulfill({ status, body: '' }));
       await expectStaysOnLoadFailure(page, path, text, old);
+      await expect(page.locator('#windowDiv')).toHaveCount(0);
+      // 上面已等過 1000ms：失敗的資源沒有重試或重新載入
+      expect(failed.length, `${pattern} requests`).toBe(1);
       // 兩個 Vue 入口的字典都隨 pageData 取得，不該請求 i18n
       expect(i18n, pattern).toHaveLength(0);
     });
   }
+});
+
+test('noServer load failure offers reload and logout', async ({ browser }) => {
+  const logoutForm = (page) => page.locator('form[data-noserver-logout]');
+  const oldPage = '.layui-body legend';
+
+  await test.step('normal load keeps the form hidden', async () => {
+    const page = await adminPage(browser);
+    await page.goto(NO_SERVER);
+    await expectNoServer(page);
+    await expect(logoutForm(page)).toHaveCount(1);
+    await expect(logoutForm(page)).toBeHidden();
+    await expect(page.locator('#app [data-load-failed]')).toHaveCount(0);
+  });
+
+  await test.step('entry 404, then reload recovers', async () => {
+    const page = await adminPage(browser);
+    const i18n = recordRequests(page, '/adminPage/i18n');
+    const entry = '**/js/spa/noServer.js*';
+    await page.route(entry, (route) => route.fulfill({ status: 404, body: '' }));
+    await expectStaysOnLoadFailure(page, NO_SERVER,
+      { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] }, oldPage);
+    await expect(logoutForm(page)).toBeVisible();
+    expect(i18n.length, '/adminPage/i18n requests').toBe(0);
+
+    await page.unroute(entry);
+    await page.locator('#app [data-load-failed] button').click();
+    await expectNoServer(page);
+    await expect(page).toHaveURL(NO_SERVER);
+    await expect(logoutForm(page)).toBeHidden();
+  });
+
+  await test.step('failure shown before the form script runs', async () => {
+    const page = await adminPage(browser);
+    // 入口也回 404：spaLoadFailed 只做一次，之後 #app 不再變動，觀察器不會被觸發，只剩註冊時那次檢查
+    await page.route('**/js/spa/noServer.js*', (route) => route.fulfill({ status: 404, body: '' }));
+    let injected = false;
+    await page.route(atPath(NO_SERVER), async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const body = source.replace('<form data-noserver-logout', '<script>spaLoadFailed();</script>$&');
+      injected = body !== source;
+      await route.fulfill({ response, body });
+    });
+    await page.goto(NO_SERVER);
+    expect(injected, 'early failure injected').toBe(true);
+    await expectLoadFailed(page, { message: messages['spaStr.loadFailed'], reload: messages['spaStr.reload'] });
+    await expect(logoutForm(page)).toBeVisible();
+  });
+
+  await test.step('pageData 500, then logout', async () => {
+    const page = await adminPage(browser);
+    const reads = recordRequests(page, '/adminPage/login/pageData');
+    // 舊外框的 base.js 載入時與送出時都會替所有 POST 表單填 _csrf；讓它失效，才驗得到表單自己的 script
+    await page.route('**/js/adminPage/base.js*', async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const body = source.replace('function addCsrfField(form) {', '$& return;');
+      expect(body !== source, 'addCsrfField disabled').toBe(true);
+      await route.fulfill({ response, body });
+    });
+    await page.route('**/adminPage/login/pageData*', (route) => route.fulfill({ status: 500, body: '' }));
+    // 內含：開頁前就記錄主框架導覽，等 1000ms 後只有開頁那一次，所以沒有轉去 legacy=1
+    await expectStaysOnLoadFailure(page, NO_SERVER, BUILT_IN, oldPage);
+    expect(reads.length, '/adminPage/login/pageData requests').toBe(1);
+    await expect(logoutForm(page)).toBeVisible();
+
+    // token 可能在頁面開啟後換過，要到送出當下才讀 cookie：按下前欄位是空的
+    const field = logoutForm(page).locator('input[name="_csrf"]');
+    expect(await field.evaluate((input) => input.value === ''), '_csrf empty before submit').toBe(true);
+    const cookie = (await page.context().cookies()).find(({ name }) => name === 'NWUI_CSRF')?.value;
+    const submitted = page.waitForRequest((req) => req.method() === 'POST' && atPath('/adminPage/login/loginOut')(new URL(req.url())));
+    const submit = logoutForm(page).getByRole('button');
+    await expect(submit).toHaveText(messages['commonStr.exit']);
+    await submit.click();
+    const sent = new URLSearchParams((await submitted).postData() ?? '').get('_csrf');
+    // 只比布林值，失敗訊息才不會印出 token
+    expect(Boolean(cookie), 'NWUI_CSRF cookie present').toBe(true);
+    expect(Boolean(sent), '_csrf field present').toBe(true);
+    expect(sent === decodeURIComponent(cookie), '_csrf equals NWUI_CSRF').toBe(true);
+    await page.waitForURL(atPath(LOGIN));
+
+    await page.goto(NO_SERVER);
+    expect(new URL(page.url()).pathname).toBe(LOGIN);
+  });
 });
 
 test('noServer stays put on a dead node', async ({ browser }) => {
@@ -261,6 +351,86 @@ test('noServer stays put on a dead node', async ({ browser }) => {
     }
   }
   if (failure) throw failure;
+});
+
+test('noServer has back to local and logout', async ({ browser }) => {
+  const page = await adminPage(browser);
+  const stub = await startRemoteStub();
+  const descr = `e819-node-${stub.port}`;
+  const remote = async (response) => {
+    const body = await (await response).json();
+    expect(body.success, `remote ${body.msg}`).toBe(true);
+  };
+  const nodes = async (api) => (await (await api.get('/adminPage/remote/allTable')).json()).data
+    .filter((row) => row.descr === descr);
+  const buttons = page.locator('#app button');
+  /** 按下按鈕並取得它送出的 POST；_csrf 只比布林值，失敗訊息才不會印出 token */
+  const clickAndCapture = async (selector, pathname) => {
+    const cookie = (await page.context().cookies()).find(({ name }) => name === 'NWUI_CSRF')?.value;
+    expect(Boolean(cookie), 'NWUI_CSRF cookie present').toBe(true);
+    // 自訂上限：沒送出請求時先在這裡失敗，finally 才有時間刪節點
+    const sent = page.waitForRequest((req) => atPath(pathname)(new URL(req.url())), { timeout: 10000 });
+    await page.locator(`#app ${selector}`).click();
+    const req = await sent;
+    expect(req.method(), pathname).toBe('POST');
+    const form = new URLSearchParams(req.postData() ?? '');
+    expect(form.get('_csrf') === decodeURIComponent(cookie), `${pathname} _csrf equals NWUI_CSRF`).toBe(true);
+    return { req, form };
+  };
+  try {
+    await page.goto('/adminPage/remote');
+    await page.goto('about:blank');
+    await remote(csrfPost(page, '/adminPage/remote/addOver', {
+      form: {
+        protocol: 'http', ip: stub.host, port: String(stub.port), descr,
+        name: 'e819-stub', pass: fixturePass('e819-stub'), code: TEST_CAPTCHA, monitor: '0',
+      },
+    }));
+    await remote(csrfPost(page, '/adminPage/remote/change', { form: { id: (await nodes(page.request))[0].id } }));
+    await stub.close();
+
+    let shellRequests = 0;
+    const countShell = (req) => { if (req.url().includes('adminShell')) shellRequests += 1; };
+    page.on('request', countShell);
+    await page.goto('/adminPage/server');
+    await page.waitForURL(atPath(NO_SERVER));
+    await expectNoServer(page);
+    await expect(buttons).toHaveCount(2);
+    expect(shellRequests, 'adminShell requests').toBe(0);
+    page.off('request', countShell);
+
+    const change = await clickAndCapture('[data-no-server-local]', '/adminPage/remote/change');
+    expect([...change.form.keys()].sort()).toEqual(['_csrf', 'id']);
+    expect(change.form.get('id')).toBe('local');
+    await page.waitForURL(atPath('/adminPage/monitor'));
+
+    // noServer 頁也回 200、也有 #app h1，所以要連網址一起看
+    const server = await page.goto('/adminPage/server');
+    expect(server.status()).toBe(200);
+    expect(new URL(page.url()).pathname).toBe('/adminPage/server');
+    await expect(page.locator('#app h1')).toBeVisible();
+
+    await page.goto(NO_SERVER);
+    await expect(buttons).toHaveCount(2);
+    const logout = await clickAndCapture('[data-no-server-logout]', '/adminPage/login/loginOut');
+    expect((await logout.req.response()).status()).toBe(302);
+    await page.waitForURL(atPath(LOGIN));
+
+    await page.goto('/adminPage/server');
+    expect(new URL(page.url()).pathname).toBe(LOGIN);
+  } finally {
+    // 登出後 page 的 session 已失效，刪節點要另外登入
+    try {
+      const cleaner = await loginAs(TEST_ADMIN, TEST_PASS);
+      try {
+        for (const { id } of await nodes(cleaner)) await remote(apiPost(cleaner, '/adminPage/remote/del', { form: { id } }));
+      } finally {
+        await cleaner.dispose();
+      }
+    } finally {
+      await stub.close();
+    }
+  }
 });
 
 test('controls have accessible names', async ({ browser, page }) => {

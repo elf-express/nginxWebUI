@@ -553,7 +553,7 @@ public class CrowdSecClient {
 	/**
 	 * 一頁 alert（不含 CAPI 社群名單的 alert），machine JWT，結果新到舊。
 	 * sinceSeconds／untilSeconds 是距今秒數（LAPI 的 since、until 只收相對時長，例 since=360s），最小 1；untilSeconds 為 null 表示到現在。
-	 * 連不上或逾時丟 LapiUnavailableException；LAPI 回非 2xx 丟 IllegalStateException（訊息只含狀態碼）。
+	 * 連不上、逾時或 LAPI 回 5xx 丟 LapiUnavailableException（和登入一致）；其他非 2xx 丟 IllegalStateException。訊息只含狀態碼。
 	 */
 	public String alertsRaw(long sinceSeconds, Long untilSeconds, int limit) {
 		ensureConfigured();
@@ -576,8 +576,12 @@ public class CrowdSecClient {
 			throw new LapiUnavailableException("crowdsec alerts unreachable", e);
 		}
 		try (HttpResponse resp = response) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec alerts HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec alerts HTTP " + resp.getStatus());
+				throw new IllegalStateException("crowdsec alerts HTTP " + status);
 			}
 			return resp.body();
 		}

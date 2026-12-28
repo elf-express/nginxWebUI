@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,10 @@ import com.cym.service.ServerService;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
 import com.cym.service.GeoLookup;
+import com.cym.service.IpLookupService;
+import com.cym.service.WafEventService;
+import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.utils.JsonResult;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONArray;
@@ -351,10 +356,54 @@ class CrowdSecGuardControllerTest {
 
 	@Test
 	void recentWafEventsFailureYieldsEmptyListInsteadOfBreakingLookup() {
-		assertTrue(CrowdSecGuardController.recentWafEvents(() -> {
+		CrowdSecGuardController.RecentWafEvents failed = CrowdSecGuardController.recentWafEvents(() -> {
 			throw new IllegalStateException("db down");
-		}).isEmpty());
-		assertTrue(CrowdSecGuardController.recentWafEvents(List::of).isEmpty());
+		});
+		assertTrue(failed.failed());
+		assertTrue(failed.rows().isEmpty());
+
+		CrowdSecGuardController.RecentWafEvents empty = CrowdSecGuardController.recentWafEvents(List::of);
+		assertFalse(empty.failed());
+		assertTrue(empty.rows().isEmpty());
+	}
+
+	/** 只有 WAF 事件的讀取由 query 決定，其他相依都回固定結果 */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> ipLookup(Supplier<List<WafEventService.Row>> query) {
+		CrowdSecGuardController controller = new CrowdSecGuardController();
+		ReflectUtil.setFieldValue(controller, "sqlHelper", new InMemorySqlHelper());
+		ReflectUtil.setFieldValue(controller, "ipLookupService", new IpLookupService() {
+			@Override
+			public Result lookup(String ip) {
+				return new Result(ip, null, null, List.of(), "none");
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "wafEventService", new WafEventService() {
+			@Override
+			public List<Row> recentForIp(String ip, int limit) {
+				return query.get();
+			}
+		});
+		JsonResult<?> result = controller.ipLookup("203.0.113.5");
+		assertTrue(result.isSuccess());
+		return (Map<String, Object>) result.getObj();
+	}
+
+	@Test
+	void wafEventsFailedWhenQueryThrows() {
+		Map<String, Object> obj = ipLookup(() -> {
+			throw new IllegalStateException("db down");
+		});
+		assertEquals(true, obj.get("wafEventsFailed"));
+		assertEquals(List.of(), obj.get("wafEvents"));
+		assertNotNull(obj.get("result"));
+	}
+
+	@Test
+	void wafEventsNotFailedWhenEmpty() {
+		Map<String, Object> obj = ipLookup(List::of);
+		assertEquals(false, obj.get("wafEventsFailed"));
+		assertEquals(List.of(), obj.get("wafEvents"));
 	}
 
 	@Test

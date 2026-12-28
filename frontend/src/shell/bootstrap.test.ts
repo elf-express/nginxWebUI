@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
-import { isShellPage, loadStylesheet, mountAdminShell, rollbackAdminShell, startAdminShell } from './bootstrap'
+import { isShellPage, loadStylesheet, mountAdminShell, resetAdminShell, showShellFailure, startAdminShell } from './bootstrap'
 import { setMessages, t as sharedT } from '../shared/i18n'
 import type { ShellBootstrap } from '../shared/shellBootstrap'
 import { setShellMessages, t } from './i18n'
@@ -11,9 +11,15 @@ vi.mock('./api', () => ({
   loadGeoipBadges: vi.fn().mockResolvedValue([]),
 }))
 
-type ShellWindow = Window & { __adminShellBooted?: boolean; __spaBooted?: unknown }
+type ShellWindow = Window & { __adminShellBooted?: boolean; __spaBooted?: unknown; spaStr?: Record<string, string> }
 const shellWindow = window as ShellWindow
-const messages = { 'commonStr.mainNav': 'main navigation', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel' }
+const messages = {
+  'commonStr.mainNav': 'main navigation', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
+  'shellStr.shellLoadFailed': 'Shell sentence from the dictionary',
+}
+const PAGE_RELOAD = 'Reload from the page dictionary'
+const BUILT_IN = ['Failed to load the menu and header.', 'Reload'] as const
+const TRANSLATED = [messages['shellStr.shellLoadFailed'], PAGE_RELOAD] as const
 const HOME = { key: 'monitor', labelKey: 'menuStr.monitor', path: '/adminPage/monitor', icon: 'layui-icon-chart-screen', target: null, activePaths: [] as string[] }
 const data: ShellData = {
   projectName: 'P', currentVersion: '1', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages,
@@ -22,24 +28,29 @@ const data: ShellData = {
 const items = [{ key: 'basic', labelKey: 'menuStr.basic', path: '/adminPage/basic', icon: 'layui-icon-set', target: null, activePaths: [] }]
 const boot = (): ShellBootstrap => ({ ...data, menu: { home: HOME, groups: [{ key: 'config', labelKey: 'menuStr.groupConfig', icon: 'layui-icon-set-fill', items }] } })
 
-function page(options: { menu?: boolean; root?: boolean } = {}): void {
-  const { menu = true, root = true } = options
+function page(options: { root?: boolean } = {}): void {
+  const { root = true } = options
   document.body.innerHTML = `
-    <div class="layui-layout layui-layout-admin">
-      <div class="layui-header"><button type="button" onclick="changeLang()">legacy language</button></div>
-      <div style="height:0;width:0;overflow:hidden"><div id="changeLangDiv" style="display:none"><input id="lang" value="en_US"></div></div>
-      ${root ? '<div id="adminShellApp" hidden data-css="/js/spa/adminShell.css"></div>' : ''}
-      ${menu ? `<div class="layui-side"><nav aria-label="main navigation"><ul>
-        <li class="layui-nav-item" data-shell-group><a href="javascript:;"><span id="localType"></span></a>
-          <dl><dd><a href="/adminPage/basic">Basic</a></dd></dl></li>
-      </ul></nav></div>` : ''}
-      <div class="layui-body"><div id="app"><input id="unsaved" value="initial"></div></div>
-    </div>`
+    ${root ? '<div id="adminShellApp" hidden data-css="/js/spa/adminShell.css"></div>' : ''}
+    <div class="layui-body"><div id="app"><input id="unsaved" value="initial"></div></div>`
 }
 
-const legacyHeader = () => document.querySelector<HTMLElement>('.layui-header')!
-const legacyMenu = () => document.querySelector<HTMLElement>('.layui-side')!
-const visible = (element: HTMLElement) => !element.hidden && !element.hasAttribute('inert')
+/** 外框的位置只有一組訊息與按鈕，外框沒有啟用，頁面內容與網址都沒動 */
+function expectFailure([message, reload]: readonly [string, string]): void {
+  const root = document.getElementById('adminShellApp')!
+  expect(root.hidden).toBe(false)
+  expect(root.dataset.shellFailed).toBeDefined()
+  expect(root.querySelectorAll('[data-load-failed][role="alert"]')).toHaveLength(1)
+  expect(root.querySelectorAll('button')).toHaveLength(1)
+  expect(root.querySelector('[data-load-failed] p')!.textContent).toBe(message)
+  expect(root.querySelector('button')!.textContent).toBe(reload)
+  expect(document.body.dataset.adminShell).toBeUndefined()
+  expect(shellWindow.__adminShellBooted).toBeUndefined()
+  expect((document.getElementById('unsaved') as HTMLInputElement).value).toBe('initial')
+  expect(shellWindow.__spaBooted).toBe('page-owned')
+  expect(window.location.pathname + window.location.search).toBe('/adminPage/basic?tab=1')
+}
+
 const deps = () => ({ fetchBootstrap: vi.fn().mockResolvedValue(boot()), loadStylesheet: vi.fn().mockResolvedValue(undefined) })
 
 beforeEach(() => {
@@ -48,13 +59,15 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/adminPage/basic?tab=1')
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
   shellWindow.__spaBooted = 'page-owned'
+  shellWindow.spaStr = { reload: PAGE_RELOAD }
 })
 
 afterEach(() => {
-  rollbackAdminShell()
+  resetAdminShell()
   vi.restoreAllMocks()
   document.head.querySelectorAll('link[data-admin-shell-css]').forEach(link => link.remove())
   delete shellWindow.__spaBooted
+  delete shellWindow.spaStr
   delete shellWindow.__adminShellBooted
 })
 
@@ -72,12 +85,6 @@ describe('admin shell bootstrap', () => {
     expect(shellWindow.__adminShellBooted).toBe(true)
     expect(document.getElementById('adminShellApp')!.hidden).toBe(false)
     expect(document.querySelector('#adminShellApp [aria-label="main navigation"]')).not.toBeNull()
-    expect(visible(legacyHeader())).toBe(false)
-    expect(visible(legacyMenu())).toBe(false)
-    // base.js and select_lang.js keep working after the legacy shell is hidden
-    expect(document.querySelectorAll('#localType')).toHaveLength(1)
-    expect(legacyMenu().contains(document.getElementById('localType'))).toBe(true)
-    expect(document.getElementById('changeLangDiv')!.closest('[hidden], [inert]')).toBeNull()
     expect(document.getElementById('app')).toBe(pageApp)
     expect((document.getElementById('unsaved') as HTMLInputElement).value).toBe('unsaved')
     expect(shellWindow.__spaBooted).toBe('page-owned')
@@ -91,11 +98,8 @@ describe('admin shell bootstrap', () => {
       page()
       await startAdminShell(deps())
       await new Promise(resolve => setTimeout(resolve, 0))
-      document.getElementById('localType')!.textContent = 'legacy <b>value</b>'
-      await new Promise(resolve => setTimeout(resolve, 0))
       const shellText = document.getElementById('adminShellApp')!.textContent
       expect(shellText).toContain('Visible local')
-      expect(shellText).not.toContain('legacy')
       expect(fetcher.mock.calls.map(call => call[0])).not.toContain('/adminPage/login/getLocalType')
     } finally {
       vi.unstubAllGlobals()
@@ -122,52 +126,46 @@ describe('admin shell bootstrap', () => {
   })
 
   it.each([
-    ['rolls back when bootstrap rejects', (d: ReturnType<typeof deps>) => d.fetchBootstrap.mockRejectedValue(new Error('bootstrap'))],
-    ['rolls back when the stylesheet fails to load', (d: ReturnType<typeof deps>) => d.loadStylesheet.mockRejectedValue(new Error('css'))],
-  ])('%s', async (_name, breakIt) => {
+    ['bootstrap rejects', BUILT_IN, (d: ReturnType<typeof deps>) => { d.fetchBootstrap.mockRejectedValue(new Error('bootstrap')) }],
+    // 樣式先失敗、字典晚一點才到：仍要等到字典再決定文字
+    ['the stylesheet fails to load', TRANSLATED, (d: ReturnType<typeof deps>) => {
+      d.loadStylesheet.mockRejectedValue(new Error('css'))
+      d.fetchBootstrap.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(boot()), 20)))
+    }],
+  ] as const)('shows the failure message when %s', async (_name, text, breakIt) => {
     page()
     const d = deps()
     breakIt(d)
 
     await expect(startAdminShell(d)).resolves.toBe(false)
 
-    expect(visible(legacyHeader())).toBe(true)
-    expect(visible(legacyMenu())).toBe(true)
-    expect(document.body.dataset.adminShell).toBeUndefined()
-    expect(shellWindow.__adminShellBooted).toBeUndefined()
-    expect(document.getElementById('adminShellApp')!.hidden).toBe(true)
-    expect(shellWindow.__spaBooted).toBe('page-owned')
-    expect(window.location.pathname + window.location.search).toBe('/adminPage/basic?tab=1')
+    expectFailure(text)
   })
 
-  it.each([['legacy menu', { menu: false }], ['container', { root: false }]] as const)('rolls back when the %s is missing', async (_name, options) => {
-    page(options)
+  it('returns false without a container', async () => {
+    page({ root: false })
     const d = deps()
     await expect(startAdminShell(d)).resolves.toBe(false)
     expect(d.fetchBootstrap).not.toHaveBeenCalled()
-    expect(visible(legacyHeader())).toBe(true)
+    expect(document.querySelectorAll('[data-load-failed]')).toHaveLength(0)
     expect(document.body.dataset.adminShell).toBeUndefined()
   })
 
-  it('rolls back on render failure', async () => {
+  it('shows the failure message on render failure', async () => {
     page()
     const pageApp = document.getElementById('app')
-    const Broken = defineComponent({ setup() { throw new Error('render') } })
-    const root = document.getElementById('adminShellApp')!
+    const d = deps()
+    d.fetchBootstrap.mockResolvedValue({ ...boot(), brand: null as never })
 
-    await expect(mountAdminShell(root, data, Broken)).rejects.toThrow('render')
-    rollbackAdminShell()
+    await expect(startAdminShell(d)).resolves.toBe(false)
 
-    expect(root.childElementCount).toBe(0)
-    expect(root.hidden).toBe(true)
-    expect(visible(legacyHeader())).toBe(true)
-    expect(document.body.dataset.adminShell).toBeUndefined()
+    expectFailure(TRANSLATED)
+    expect(document.getElementById('adminShellApp')!.childElementCount).toBe(1)
     expect(document.body.style.getPropertyValue('--admin-shell-left')).toBe('')
     expect(document.getElementById('app')).toBe(pageApp)
-    expect(shellWindow.__spaBooted).toBe('page-owned')
   })
 
-  it('keeps errors after activation inside the shell and supports repeated rollback', async () => {
+  it('keeps errors after activation inside the shell and supports repeated reset', async () => {
     page()
     const Late = defineComponent({ setup: () => () => h('button', { id: 'late', onClick: () => { throw new Error('late') } }) })
     const root = document.getElementById('adminShellApp')!
@@ -175,55 +173,47 @@ describe('admin shell bootstrap', () => {
     document.getElementById('late')!.click()
     expect(document.body.dataset.adminShell).toBe('active')
 
-    rollbackAdminShell()
-    rollbackAdminShell()
-    expect(visible(legacyHeader())).toBe(true)
-    expect(visible(legacyMenu())).toBe(true)
+    resetAdminShell()
+    resetAdminShell()
     expect(shellWindow.__adminShellBooted).toBeUndefined()
   })
 
-  it('does not restore legacy elements that were hidden by the page itself', async () => {
+  it('clears an active shell before showing the failure', async () => {
     page()
-    legacyMenu().hidden = true
     await startAdminShell(deps())
-    rollbackAdminShell()
-    expect(legacyMenu().hidden).toBe(true)
-    expect(legacyHeader().hidden).toBe(false)
+    showShellFailure(document.getElementById('adminShellApp')!, messages)
+
+    expectFailure(TRANSLATED)
+    for (const name of ['--admin-shell-top', '--admin-shell-left', '--admin-shell-right']) {
+      expect(document.body.style.getPropertyValue(name), name).toBe('')
+    }
+  })
+
+  it('uses the built-in button text when the page dictionary has none', () => {
+    page()
+    delete shellWindow.spaStr
+    showShellFailure(document.getElementById('adminShellApp')!, messages)
+    expectFailure([messages['shellStr.shellLoadFailed'], 'Reload'])
   })
 
   it.each([
     ['no groups', []],
     ['only empty groups', [{ key: 'config', labelKey: 'menuStr.groupConfig', icon: '', items: [] }, { key: 'system', labelKey: 'x', icon: '', items: [] }]],
-  ])('rolls back when menu has no items: %s', async (_name, groups) => {
+  ])('shows the failure message when menu has no items: %s', async (_name, groups) => {
     page()
     const d = deps()
     d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { home: HOME, groups } })
     await expect(startAdminShell(d)).resolves.toBe(false)
-    expect(visible(legacyMenu())).toBe(true)
-    expect(document.body.dataset.adminShell).toBeUndefined()
+    expectFailure(TRANSLATED)
   })
 
-  it('rolls back without loading a cross-origin stylesheet', async () => {
+  it('shows the failure message without loading a cross-origin stylesheet', async () => {
     page()
     document.getElementById('adminShellApp')!.dataset.css = '//elsewhere.example/js/spa/adminShell.css'
     const d = deps()
     await expect(startAdminShell(d)).resolves.toBe(false)
     expect(d.loadStylesheet).not.toHaveBeenCalled()
-    expect(visible(legacyHeader())).toBe(true)
-  })
-
-  it('lets the legacy header load its Nginx data after a rollback', async () => {
-    page()
-    const legacy = vi.fn()
-    ;(window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo = legacy
-    try {
-      const d = deps()
-      d.fetchBootstrap.mockRejectedValue(new Error('bootstrap'))
-      await startAdminShell(d)
-      expect(legacy).toHaveBeenCalledTimes(1)
-    } finally {
-      delete (window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo
-    }
+    expectFailure(TRANSLATED)
   })
 
   it('ignores a second direct mount while a shell is active', async () => {
@@ -249,18 +239,9 @@ describe('admin shell bootstrap', () => {
     page()
     window.history.replaceState(null, '', '/adminPage/login/noServer')
     const d = deps()
-    const legacy = vi.fn()
-    ;(window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo = legacy
-    try {
-      await expect(startAdminShell(d)).resolves.toBe(false)
-      expect(d.fetchBootstrap).not.toHaveBeenCalled()
-      expect(visible(legacyHeader())).toBe(true)
-      expect(legacy).toHaveBeenCalledTimes(1)
-      expect((window as ShellWindow & { __adminShellPending?: boolean }).__adminShellPending).toBe(false)
-    } finally {
-      delete (window as ShellWindow & { __adminShellPending?: boolean }).__adminShellPending
-      delete (window as ShellWindow & { loadLegacyNginxInfo?: () => void }).loadLegacyNginxInfo
-    }
+    await expect(startAdminShell(d)).resolves.toBe(false)
+    expect(d.fetchBootstrap).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[data-load-failed]')).toHaveLength(0)
   })
 
   it('limits the shell to admin pages outside the login family', () => {
@@ -278,7 +259,6 @@ describe('resize after activation', () => {
       rootHidden: document.getElementById('adminShellApp')!.hidden,
       left: document.body.style.getPropertyValue('--admin-shell-left'),
       right: document.body.style.getPropertyValue('--admin-shell-right'),
-      legacyMenuVisible: visible(legacyMenu()),
     })
     window.addEventListener('resize', listener)
     try {
@@ -292,7 +272,7 @@ describe('resize after activation', () => {
     page()
     await countResize(async layouts => {
       await expect(startAdminShell(deps())).resolves.toBe(true)
-      expect(layouts).toEqual([{ shell: 'active', rootHidden: false, left: '200px', right: '300px', legacyMenuVisible: false }])
+      expect(layouts).toEqual([{ shell: 'active', rootHidden: false, left: '200px', right: '300px' }])
     })
   })
 
@@ -309,7 +289,6 @@ describe('resize after activation', () => {
   it.each([
     ['bootstrap rejects', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockRejectedValue(new Error('bootstrap')) }],
     ['stylesheet rejects', (d: ReturnType<typeof deps>) => { page(); d.loadStylesheet.mockRejectedValue(new Error('css')) }],
-    ['legacy menu is missing', () => page({ menu: false })],
     ['menu has no items', (d: ReturnType<typeof deps>) => { page(); d.fetchBootstrap.mockResolvedValue({ ...boot(), menu: { home: HOME, groups: [] } }) }],
     ['login family', () => { page(); window.history.replaceState(null, '', '/adminPage/login/noServer') }],
   ])('no resize when the shell does not start: %s', async (_name, prepare) => {
@@ -326,16 +305,15 @@ describe('resize after activation', () => {
     const Broken = defineComponent({ setup() { throw new Error('render') } })
     await countResize(async layouts => {
       await expect(mountAdminShell(document.getElementById('adminShellApp')!, data, Broken)).rejects.toThrow('render')
-      rollbackAdminShell()
       expect(layouts).toHaveLength(0)
     })
   })
 
-  it('rollback after activation dispatches nothing more', async () => {
+  it('reset after activation dispatches nothing more', async () => {
     page()
     await countResize(async layouts => {
       await expect(startAdminShell(deps())).resolves.toBe(true)
-      rollbackAdminShell()
+      resetAdminShell()
       expect(layouts).toHaveLength(1)
     })
   })

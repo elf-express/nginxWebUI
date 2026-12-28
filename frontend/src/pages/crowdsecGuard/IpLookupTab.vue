@@ -38,6 +38,7 @@ const whitelisting = ref(false)
 const layers = computed(() => data.value?.result.layers ?? [])
 const verdict = computed(() => verdictType(data.value?.result.blockedBy ?? 'none'))
 const wafEvents = computed(() => data.value?.wafEvents ?? [])
+const wafEventsFailed = computed(() => data.value?.wafEventsFailed === true)
 
 // 連續查不同 IP 時，只採用最後一次查詢的結果
 const latest = createLatest()
@@ -165,7 +166,8 @@ watch(
       <p class="ip-order-note">{{ t('crowdsecGuardStr.orderNote') }}</p>
       <section class="ip-waf" aria-labelledby="ip-waf-title">
         <h3 id="ip-waf-title" class="ip-waf-title">{{ t('crowdsecGuardStr.wafRecentTitle') }}</h3>
-        <p v-if="!wafEvents.length" class="ip-waf-none">{{ t('crowdsecGuardStr.wafRecentNone') }}</p>
+        <p v-if="wafEventsFailed" class="ip-waf-failed" role="alert">{{ t('crowdsecGuardStr.wafRecentFailed') }}</p>
+        <p v-else-if="!wafEvents.length" class="ip-waf-none">{{ t('crowdsecGuardStr.wafRecentNone') }}</p>
         <template v-else>
           <ul class="ip-waf-list">
             <li v-for="e in wafEvents" :key="e.id" class="ip-waf-item" :data-action="e.action">
@@ -227,5 +229,8 @@ watch(
 }
 .ip-waf-none {
   color: #888;
+}
+.ip-waf-failed {
+  color: #cf1322;
 }
 </style>
