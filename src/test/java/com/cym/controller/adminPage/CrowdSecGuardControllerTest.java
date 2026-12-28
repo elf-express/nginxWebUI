@@ -684,6 +684,31 @@ class CrowdSecGuardControllerTest {
 
 	@Test
 	@SuppressWarnings("unchecked")
+	void blockedListsNoHostRowsUnderSelectedDefaultSite() throws Exception {
+		var controller = unavailableController(new AtomicInteger());
+		var home = new HomeConfig();
+		home.home = tmp.toString();
+		ReflectUtil.setFieldValue(controller, "homeConfig", home);
+		server("a", "a.example.com", null).setDef(1);
+		server("b", "b.example.com", null);
+		controller.serverService = new ServerService() {
+			@Override
+			public List<Server> getListByProxyType(String[] types) {
+				return servers;
+			}
+		};
+		Files.createDirectories(tmp.resolve("log"));
+		Files.write(tmp.resolve("log/access.log"), List.of(recentLine("1.2.3.4").replace("shop.example.test", "-")));
+
+		var a = (Map<String, Object>) controller.blocked("a", 60).getObj();
+		var b = (Map<String, Object>) controller.blocked("b", 60).getObj();
+
+		assertEquals(1, ((List<?>) a.get("rows")).size());
+		assertEquals(0, ((List<?>) b.get("rows")).size());
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
 	void bansLooksUpCountryOncePerRequest() {
 		AtomicInteger calls = new AtomicInteger();
 		var controller = unavailableController(calls);
