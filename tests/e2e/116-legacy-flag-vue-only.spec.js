@@ -7,6 +7,27 @@ const { login, apiPost, createLimitedAdmin, csrfHeaders, fixturePass, newSession
 
 const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
 
+// 有一則會讓兩步驗證金鑰進到畫面：整檔不留 trace、錄影與原始截圖，失敗時改存遮住金鑰的截圖（同 89）。
+// trace、video 是 worker 層選項，不能只放在 describe 裡。
+const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  try {
+    // 等對話框動畫結束，遮罩位置才對得上
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) if (/[A-Z2-7]{32}/.test(n.nodeValue) && n.parentElement) n.parentElement.setAttribute('data-e613-mask', '');
+    });
+    const png = testInfo.outputPath('masked-failure.png');
+    await page.screenshot({ path: png, mask: SECRET_MASKS.map((s) => page.locator(s)), maskColor: '#FF00FF', animations: 'disabled' });
+    await testInfo.attach('masked-failure', { path: png, contentType: 'image/png' });
+  } catch (e) {
+    await testInfo.attach('masked-failure-error', { body: String(e && e.name), contentType: 'text/plain' });
+  }
+});
+
 function withDb(fn) {
   const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
   try {
@@ -102,6 +123,7 @@ const PAGES = [
   { page: 'stream', legacyOnly: '#windowDiv, .layui-table' },
   { page: 'basic', legacyOnly: '#windowDiv, .layui-table' },
   { page: 'template', legacyOnly: '.layui-collapse' },
+  { page: 'admin', legacyOnly: '.layui-body .layui-table' },
 ];
 
 for (const row of PAGES) {
@@ -443,6 +465,68 @@ test('paging form post returns vue page: operateLog', async ({ page }) => {
   const html = await response.text();
   expect(html).toContain('/js/spa/operateLog.js');
   expect(html).not.toContain('layui-table');
+});
+
+test('paging form post returns vue page: admin', async ({ page }) => {
+  await login(page);
+  const response = await formPost(page, '/adminPage/admin', { curr: '2', limit: '10' });
+  expect(response.status()).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('/js/spa/admin.js');
+  expect(html).not.toContain('layui-table');
+});
+
+test.describe('admin totp secret', () => {
+  // 失敗時不讓 Playwright 把頁面內容（含金鑰）寫進 error-context
+  const previousNoCopyPrompt = process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+  test.beforeAll(() => { process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'; });
+  test.afterAll(() => {
+    if (previousNoCopyPrompt === undefined) delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+    else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
+  });
+
+  test('admin legacy flag hides totp secret', async ({ page }) => {
+    await login(page);
+    const url = '/adminPage/admin';
+    const account = { name: 'e824-totp-a', pass: fixturePass('e824-totp-a') };
+    let id;
+    try {
+      id = await createLimitedAdmin(page.request, account);
+      const enabled = await (await apiPost(page.request, url + '/changePassOver', { form: { id, pass: '', auth: 'true' } })).json();
+      expect(enabled.success).toBe(true);
+      const K = (await (await apiPost(page.request, url + '/totpSecret', { form: { id } })).json()).obj?.key;
+      expect(Boolean(K)).toBe(true);
+
+      // 一律比布林，失敗訊息才不會印出頁面內容
+      const response = await page.request.get(url + '?legacy=1');
+      expect(response.status()).toBe(200);
+      const html = await response.text();
+      expect(html.includes('id="app"'), 'vue mount point').toBe(true);
+      expect(html.includes(K), 'secret in html').toBe(false);
+      expect(html.includes('onclick="qr('), 'legacy qr button').toBe(false);
+      expect(html.includes('onclick="test('), 'legacy test button').toBe(false);
+
+      const requestedIds = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === url + '/totpSecret') requestedIds.push(new URLSearchParams(request.postData() || '').get('id'));
+      });
+      await page.goto(url + '?legacy=1');
+      const dictionary = await messages(page);
+      const row = page.locator('#account-panel').getByRole('row')
+        .filter({ has: page.getByRole('cell', { name: account.name, exact: true }) });
+      await row.getByRole('button', { name: dictionary['adminStr.qr'], exact: true }).click();
+      await expect(page.getByRole('dialog').locator('.totp-qr')).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      expect(requestedIds).toEqual([id]);
+      await expect(page.locator('#qrImg')).toHaveCount(0);
+      await expect(page.locator('#qrKey')).toHaveCount(0);
+    } finally {
+      if (id) {
+        const deleted = await (await apiPost(page.request, url + '/del', { form: { id } })).json();
+        expect(deleted.success).toBe(true);
+      }
+    }
+  });
 });
 
 test('log tail keeps id with legacy flag', async ({ page }) => {

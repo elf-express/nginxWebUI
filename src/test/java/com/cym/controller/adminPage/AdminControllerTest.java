@@ -137,29 +137,6 @@ class AdminControllerTest {
 	}
 
 	@Test
-	void legacyPageModelHasKeySetById() {
-		var accounts = List.of(stored("L1", true, "ABC"), stored("L2", true, "  \t "), stored("L3", false, "ABC"));
-		controller.adminService = new AdminService() {
-			@Override
-			public Page search(Page page) {
-				page.setRecords(accounts);
-				return page;
-			}
-		};
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
-		var view = controller.index(new ModelAndView(), new Page<>(), null);
-		assertEquals("/adminPage/admin/index.html", view.view());
-		assertEquals(Map.of("L1", true, "L2", false, "L3", false), view.model().get("keySetById"));
-
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
-		var spa = controller.index(new ModelAndView(), new Page<>(), null);
-		assertEquals("/adminPage/admin/spa.html", spa.view());
-		assertFalse(spa.model().containsKey("keySetById"));
-	}
-
-	@Test
 	void detailReturnsWhitelistOnly() {
 		Admin admin = stored("D", true, "ABC");
 		AdminGroup group = new AdminGroup();
@@ -399,42 +376,20 @@ class AdminControllerTest {
 	}
 
 	@Test
-	void pagingFormPostRendersLegacyPage() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
-		Page<Admin> page = new Page<>();
-		page.setCurr(2);
-		List<Admin> accounts = List.of(account("B", false));
-		controller.adminService = new AdminService() {
-			@Override
-			public Page search(Page page) {
-				assertEquals(2, page.getCurr());
-				page.setRecords(accounts);
-				return page;
-			}
-		};
-
-		ModelAndView view = controller.index(new ModelAndView(), page, null);
-
-		assertEquals("/adminPage/admin/index.html", view.view());
-		assertSame(page, view.model().get("page"));
-		assertEquals(accounts, page.getRecords());
-	}
-
-	@Test
-	void explicitVueOverridesLegacyPagingForm() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin").method("POST")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
-		ModelAndView view = controller.index(new ModelAndView(), new Page<>(), "0");
-		assertEquals("/adminPage/admin/spa.html", view.view());
-	}
-
-	@Test
-	void getWithPagingParametersRendersVuePage() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin")
-				.param("curr", "2").param("limit", "10").param("_csrf", "token"));
-		ModelAndView view = controller.index(new ModelAndView(), new Page<>(), null);
-		assertEquals("/adminPage/admin/spa.html", view.view());
+	void pagingFormAndLegacyFlagReturnShell() {
+		// 進入點不查資料：沒有 adminService 也要回得了頁
+		controller.adminService = null;
+		for (FakeContext context : List.of(
+				new FakeContext("/adminPage/admin").method("POST")
+						.param("curr", "2").param("limit", "10").param("_csrf", "token"),
+				new FakeContext("/adminPage/admin").param("curr", "2").param("limit", "10").param("_csrf", "token"),
+				new FakeContext("/adminPage/admin").param("legacy", "1"))) {
+			ContextHolder.currentSet(context);
+			ModelAndView view = controller.index(new ModelAndView());
+			assertEquals("/adminPage/admin/spa.html", view.view());
+			assertFalse(view.model().containsKey("page"));
+			assertFalse(view.model().containsKey("keySetById"));
+		}
 	}
 
 	@Test
