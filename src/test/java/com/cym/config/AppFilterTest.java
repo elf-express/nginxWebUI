@@ -1347,4 +1347,69 @@ class AppFilterTest {
 			assertRedirectedToLogin(new FakeContext(path));
 		}
 	}
+
+	// ───────────── E-900：登入後開 API 說明頁，不套後台的 GET 白名單，也不轉發到節點 ─────────────
+
+	private static final String API_DOC = "/doc/api.html";
+	private static final String OLD_API_DOC = "/doc.html";
+
+	private void assertApiDocPasses(FakeContext ctx) throws Throwable {
+		int calls = run(ctx);
+		String label = ctx.method() + " " + ctx.path() + "，狀態 " + ctx.status();
+		assertEquals(1, calls, label);
+		assertNotEquals(405, ctx.status(), label);
+		assertFalse(ctx.getHandled(), label);
+	}
+
+	@Test
+	void apiDocGetPassesAfterLogin() {
+		assertAll(() -> assertApiDocPasses(loggedIn(API_DOC)), () -> assertApiDocPasses(loggedIn(API_DOC).method("HEAD")),
+				() -> assertApiDocPasses(loggedIn("/DOC/API.HTML/")), () -> assertApiDocPasses(loggedIn(OLD_API_DOC)));
+	}
+
+	@Test
+	void apiDocGetPassesWithCreditKey() throws Throwable {
+		String key = creditService.make(storedAdmin("credit", 0).getId());
+		assertApiDocPasses(new FakeContext(API_DOC).param("creditKey", key));
+	}
+
+	@Test
+	void apiDocReadableByRestrictedAdmin() throws Throwable {
+		assertApiDocPasses(loggedIn(API_DOC, storedAdmin("limited-api-doc", 1)).method("GET"));
+	}
+
+	private void assertApiDocNotForwarded(String path, Admin admin, TestNode node) throws Throwable {
+		FakeContext ctx = forwardGet(path, admin, node);
+		int calls = runForward(ctx);
+		String label = path + "，狀態 " + ctx.status();
+		assertEquals(1, calls, label);
+		assertEquals(0, node.calls.get(), label);
+		assertNull(ctx.redirectUrl(), label);
+	}
+
+	@Test
+	void apiDocIsNotForwardedInRemoteMode() throws Throwable {
+		Admin root = storedAdmin("root-api-doc", 0);
+		try (TestNode node = new TestNode()) {
+			assertAll(() -> assertApiDocNotForwarded(API_DOC, root, node), () -> assertApiDocNotForwarded(OLD_API_DOC, root, node));
+		}
+	}
+
+	@Test
+	void apiDocStillRequiresLogin() throws Throwable {
+		assertRedirectedToLogin(new FakeContext(API_DOC));
+		assertRedirectedToLogin(new FakeContext(OLD_API_DOC));
+	}
+
+	@Test
+	void apiDocVariantsStayMethodNotAllowed() throws Throwable {
+		for (String path : List.of("/doc/api.html;x=1", "/doc/api.html/x", "/doc/api.htmlx", "/x/doc/api.html")) {
+			assertMethodNotAllowed(loggedIn(path));
+		}
+	}
+
+	@Test
+	void apiDocPostWithoutTokenIsRejected() throws Throwable {
+		assertCsrfRejected(loggedIn(API_DOC).method("POST"));
+	}
 }
