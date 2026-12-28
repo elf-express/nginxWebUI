@@ -40,7 +40,7 @@ public final class TemplateRenderer {
 		return cfg;
 	}
 
-	/** 渲染 view 目錄下的模板，例如 {@code adminPage/menu.html} */
+	/** 渲染 view 目錄下的模板，例如 {@code adminPage/shell.html} */
 	public static String render(String template, Map<String, Object> model) {
 		try (StringWriter out = new StringWriter()) {
 			CONFIG.getTemplate(template).process(model, out);
@@ -51,10 +51,10 @@ public final class TemplateRenderer {
 	}
 
 	/**
-	 * 放 AppFilter.frontInterceptor 一律會設的屬性：ctx、jsrandom、版本、admin（root、type 0）、lang、langType、
+	 * 放 AppFilter.frontInterceptor 一律會設的屬性：ctx、jsrandom、版本、admin（root、type 0）、lang、
 	 * geoipDbInfos（一筆與 GeoipService.getDbInfos() 同形狀的資料）、messageHeaders、messages，
 	 * 以及每個字典前綴對應的 map（例如 menuStr）。
-	 * 有條件才設的 brandLogoUrl、newVersion、hasNewVersion、showAdmin 不放，需要的測試自己加進 model。
+	 * 有條件才設的 brandLogoUrl、newVersion、hasNewVersion 不放，需要的測試自己加進 model。
 	 */
 	public static Map<String, Object> model(String lang) {
 		Map<String, Object> model = new HashMap<>();
@@ -63,7 +63,6 @@ public final class TemplateRenderer {
 		model.put("currentVersion", "0.0.0");
 		model.put("projectName", "nginxWebUI");
 		model.put("lang", lang);
-		model.put("langType", "zh_TW".equals(lang) ? "繁體中文" : "en_US".equals(lang) ? "English" : "简体中文");
 		Admin admin = new Admin();
 		admin.setName("root");
 		admin.setType(0);

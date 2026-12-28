@@ -44,14 +44,6 @@ test('loads Vue version by default', async ({ page }) => {
   await expect(page.locator('#app .layui-table')).toHaveCount(0);
 });
 
-test('legacy multipart import keeps the HTML iframe callback', async ({ page }) => {
-  const file = { name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from('{}') };
-  const response = await csrfPost(page, url + '/dataImport', { multipart: { file } });
-  expect(response.ok()).toBe(true);
-  expect(response.headers()['content-type']).toMatch(/^text\/html;\s*charset=utf-8$/i);
-  expect((await response.text()).trim()).toBe('<script>window.parent.finisheUpload();</script>');
-});
-
 test('JSON import without a file returns selectFile', async ({ page }) => {
   const response = await csrfPost(page, url + '/dataImport', { multipart: { format: 'json' } });
   expect(await response.json()).toMatchObject({ success: false, msg: expect.stringMatching(/請選擇文件|请选择文件/) });

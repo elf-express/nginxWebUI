@@ -44,8 +44,6 @@ import cn.hutool.json.JSONUtil;
 @Controller
 @Mapping("/adminPage/export")
 public class ExportController extends BaseController {
-	private static final String LEGACY_SUCCESS = "<script>window.parent.finisheUpload();</script> ";
-
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	ConfService confService;
@@ -83,76 +81,61 @@ public class ExportController extends BaseController {
 	}
 	
 	@Mapping("dataImport")
-	public Object dataImport(UploadedFile file, String format, Context context) throws IOException {
+	public JsonResult dataImport(UploadedFile file, String format) throws IOException {
 		if (!isSuperAdmin(getAdmin())) {
 			return renderError(m.get("exportStr.noPermission"));
 		}
-		boolean jsonResponse = "json".equals(format);
-		if (!jsonResponse) {
-			context.contentType("text/html;charset=utf-8");
+		if (!"json".equals(format)) {
+			return renderError(m.get("commonStr.errorInfo"));
 		}
-		if (file == null && jsonResponse) {
+		if (file == null) {
 			return renderError(m.get("exportStr.selectFile"));
 		}
-		if (file != null) {
-			File tempDir = FileUtil.mkdir(new File(homeConfig.home, "temp"));
-			File tempFile = File.createTempFile("import-", ".json", tempDir);
-			try {
-				file.transferTo(tempFile);
-				String json = FileUtil.readString(tempFile, StandardCharsets.UTF_8);
-				return importContent(json, jsonResponse);
-			} finally {
-				FileUtil.del(tempFile);
-			}
+		File tempDir = FileUtil.mkdir(new File(homeConfig.home, "temp"));
+		File tempFile = File.createTempFile("import-", ".json", tempDir);
+		try {
+			file.transferTo(tempFile);
+			String json = FileUtil.readString(tempFile, StandardCharsets.UTF_8);
+			return importContent(json);
+		} finally {
+			FileUtil.del(tempFile);
 		}
-		return LEGACY_SUCCESS;
 	}
 
-	Object importContent(String json, boolean jsonResponse) {
+	JsonResult importContent(String json) {
 		AsycPack pack;
 		try {
-			JSONObject raw = jsonResponse ? parseImport(json) : JSONUtil.parseObj(json);
+			JSONObject raw = parseImport(json);
 			Rejection invalid = UpstreamPackValidator.checkRaw(raw);
 			if (invalid != null) {
-				return importError(jsonResponse, UpstreamPackValidator.message(m, invalid));
+				return renderError(UpstreamPackValidator.message(m, invalid));
 			}
 			invalid = ServerPackValidator.checkRaw(raw);
 			if (invalid != null) {
-				return importError(jsonResponse, ServerPackValidator.message(m, invalid));
+				return renderError(ServerPackValidator.message(m, invalid));
 			}
 			pack = JSONUtil.toBean(raw, AsycPack.class);
 		} catch (RuntimeException e) {
-			if (!jsonResponse) {
-				throw e;
-			}
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 		Rejection invalid = UpstreamPackValidator.checkBeans(pack);
 		if (invalid != null) {
-			return importError(jsonResponse, UpstreamPackValidator.message(m, invalid));
+			return renderError(UpstreamPackValidator.message(m, invalid));
 		}
 		Rejection file = ImportFileGuard.check(homeConfig.home, pack);
 		if (file != null) {
-			return importError(jsonResponse, ImportFileGuard.message(m, file));
+			return renderError(ImportFileGuard.message(m, file));
 		}
 		invalid = ServerPackValidator.checkBeans(homeConfig.home, pack);
 		if (invalid != null) {
-			return importError(jsonResponse, ServerPackValidator.message(m, invalid));
+			return renderError(ServerPackValidator.message(m, invalid));
 		}
 		try {
 			confService.setAsycPack(pack);
 		} catch (AsycPackWriteException e) {
-			return importError(jsonResponse, MessageArgs.fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
+			return renderError(MessageArgs.fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
 		}
-		return jsonResponse ? renderSuccess() : LEGACY_SUCCESS;
-	}
-
-	private Object importError(boolean jsonResponse, String message) {
-		if (jsonResponse) {
-			return renderError(message);
-		}
-		String argument = JSONUtil.quote(message).replace("<", "\\u003c");
-		return "<script>window.parent.finisheUpload(" + argument + ");</script>";
+		return renderSuccess();
 	}
 
 	static JSONObject parseImport(String json) {

@@ -1,5 +1,6 @@
 package com.cym.config;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -668,21 +669,14 @@ class AppFilterTest {
 	}
 
 	@Test
-	void showAdminParamIgnoredWithoutCreditKey() throws Throwable {
-		Admin restricted = storedAdmin("limited", 1);
-		FakeContext ctx = loggedIn(ADMIN_PAGE, restricted).param("showAdmin", "true");
-
-		run(ctx);
-		assertNotEquals("true", ctx.attr("showAdmin"));
-	}
-
-	@Test
-	void showAdminParamUsedWithValidCreditKey() throws Throwable {
+	void frontInterceptorSetsNoShowAdminOrLangType() throws Throwable {
 		String key = creditService.make(storedAdmin("credit", 0).getId());
+		filter.settingService.set("lang", "zh_TW");
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true");
 
-		run(ctx);
-		assertEquals("true", ctx.attr("showAdmin"));
+		assertEquals(1, run(ctx));
+		assertEquals("zh_TW", ctx.attr("lang"), "frontInterceptor 有執行");
+		assertAll(() -> assertNull(ctx.attr("showAdmin"), "showAdmin"), () -> assertNull(ctx.attr("langType"), "langType"));
 	}
 
 	@Test
@@ -803,14 +797,6 @@ class AppFilterTest {
 		assertEquals(200, ctx.status());
 
 		assertCtx("", loginPage().header("Host", "a b").url("/adminPage/login"));
-	}
-
-	@Test
-	void langTypeIsTraditionalChineseForZhTw() throws Throwable {
-		filter.settingService.set("lang", "zh_TW");
-		FakeContext ctx = loginPage();
-		assertEquals(1, run(ctx));
-		assertEquals("繁體中文", ctx.attr("langType"));
 	}
 
 	@Test

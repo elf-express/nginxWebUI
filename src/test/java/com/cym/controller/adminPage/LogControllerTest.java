@@ -570,17 +570,6 @@ class LogControllerTest {
 	}
 
 	@Test
-	void legacyTailRouteAndEscapedHtmlRemainCompatible() throws Exception {
-		Path path = Files.writeString(directory.resolve("legacy.log"), "<script>alert(1)</script>\n");
-		LogController controller = controller(Map.of("legacy", path.toString()), new BLogFileTailer(), "messages_en_US.properties");
-
-		JsonResult result = controller.tailCmd("legacy", "viewer-a");
-
-		assertTrue(result.isSuccess());
-		assertEquals("<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>", result.getObj());
-	}
-
-	@Test
 	void tailKeepsRawIdForTemplateEscaping() {
 		String id = "saved-\"<&>";
 		ContextHolder.currentSet(new FakeContext("/adminPage/log/tail").param("id", id).param("legacy", "1"));

@@ -236,7 +236,7 @@ public class AppFilter implements Filter {
 		}
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
-		// 請求參數 showAdmin 只給選單顯示用（frontInterceptor），不參與授權。
+		// 節點間轉發仍會帶請求參數 showAdmin（buildUrl），接收端不採用，也不參與授權。
 		if (requiresSuperAdmin(path) && !isPublicLogoRead(ctx.method(), path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
@@ -687,10 +687,6 @@ public class AppFilter implements Filter {
 		// 背景/手動更新改 mtime 自動失效重讀，避免每 request 讀整個 mmdb。
 		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
 
-		// showAdmin 只有節點間轉發（帶有效 creditKey）才採用，一般請求的參數不影響選單
-		if (isCredit) {
-			ctx.attrSet("showAdmin", ctx.param("showAdmin"));
-		}
 		ctx.attrSet("admin", ctx.session("admin"));
 
 		// 显示版本更新
@@ -744,17 +740,6 @@ public class AppFilter implements Filter {
 			}
 
 			ctx.attrSet(key, map);
-		}
-
-		ctx.attrSet("langType", "简体中文");
-		if (settingService.get("lang") != null) {
-			if (settingService.get("lang").equals("en_US")) {
-				ctx.attrSet("langType", "English");
-			}
-
-			if (settingService.get("lang").equals("zh_TW")) {
-				ctx.attrSet("langType", "繁體中文");
-			}
 		}
 
 	}
