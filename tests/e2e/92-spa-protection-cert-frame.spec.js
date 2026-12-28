@@ -595,8 +595,8 @@ test('spa param has no special effect', async ({ browser }) => {
     }
     for (const url of ['/adminPage/protectionCert?spa=1&legacy=1', '/adminPage/protectionCert?spa=1&certKeywords=']) {
       await page.goto(url);
-      await expect(page.locator('.layui-tab').first(), url).toBeVisible();
-      await expect(page.locator('#app'), url).toHaveCount(0);
+      await expect(page.locator('#app h1'), url).toBeVisible();
+      await expect(page.locator('.layui-tab'), url).toHaveCount(0);
     }
   });
 });

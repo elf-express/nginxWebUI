@@ -53,19 +53,8 @@ public class SSOController extends BaseController {
 	RemoteController remoteController;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/sso/spa.html");
-			return modelAndView;
-		}
-
-		modelAndView.put("codeUrl", settingService.get("sso_codeUrl"));
-		modelAndView.put("tokenUrl", settingService.get("sso_tokenUrl"));
-		modelAndView.put("userinfoUrl", settingService.get("sso_userinfoUrl"));
-		modelAndView.put("jsonpath", settingService.get("sso_jsonpath"));
-		modelAndView.put("clientID", settingService.get("sso_clientID"));
-		modelAndView.put("clientSecret", settingService.get("sso_clientSecret"));
-		modelAndView.view("/adminPage/sso/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/sso/spa.html");
 		return modelAndView;
 	}
 

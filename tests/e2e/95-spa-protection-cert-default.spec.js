@@ -1,5 +1,5 @@
 /**
- * E-618：防護與憑證預設入口與舊頁。
+ * E-618：防護與憑證預設入口。
  */
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
@@ -11,7 +11,6 @@ const { fixturePass } = require('./test-env');
 const { builtInText, dictionaryText, expectStaysOnLoadFailure, expectStaysOnReadFailure } = require('./fixtures/load-failure');
 
 const DEFAULT = '/adminPage/protectionCert';
-const LEGACY = DEFAULT + '?legacy=1';
 
 async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
@@ -32,7 +31,6 @@ test('standalone legacy pages still work', async ({ page }) => {
 });
 
 const tabs = (page) => page.locator('#app [role="tab"]');
-const legacyTabs = (page) => page.locator('.layui-tab-title li');
 
 test('default is Vue', async ({ page }) => {
   const texts = await messages(page);
@@ -45,68 +43,6 @@ test('default is Vue', async ({ page }) => {
   await expect(tabs(page)).toHaveCount(6);
   await expect(page.locator('.layui-tab, #daWindowDiv, #certWindowDiv')).toHaveCount(0);
   await expect(page).toHaveURL(/\/adminPage\/protectionCert$/);
-});
-
-test('legacy=1 is legacy', async ({ page }) => {
-  await page.goto(LEGACY);
-  await expect(page.locator('.layui-tab').first()).toBeVisible();
-  await expect(legacyTabs(page)).toHaveCount(6);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await page.screenshot({ path: path.join(__dirname, 'screenshots', 'e618-legacy.png'), fullPage: true });
-});
-
-test.describe('legacy search', () => {
-  const domains = ['e618-search-a.example.com', 'e618-search-b.example.com'];
-  const certIds = [];
-
-  test.afterAll(async () => {
-    if (!certIds.length) return;
-    const root = await loginAs(TEST_ADMIN, TEST_PASS);
-    try {
-      const removed = await (await apiPost(root, '/adminPage/cert/del', { form: { id: certIds.join(',') } })).json();
-      expect(removed.success).toBe(true);
-    } finally {
-      await root.dispose();
-    }
-  });
-
-  test('legacy search form stays legacy', async ({ page }) => {
-    for (const domain of domains) {
-      const added = await (await csrfPost(page, '/adminPage/cert/addOver', {
-        form: { type: '0', domain, dnsType: 'ali', encryption: 'RSA' },
-      })).json();
-      expect(added.success, JSON.stringify(added)).toBe(true);
-      certIds.push(added.obj.id);
-    }
-    const texts = await messages(page);
-    const certPane = page.locator('.layui-tab-item').nth(5);
-    const rows = certPane.locator('tbody tr');
-
-    await page.goto(LEGACY);
-    await legacyTabs(page).nth(5).click();
-    await expect(certPane).toBeVisible();
-    for (const domain of domains) await expect(rows.filter({ hasText: domain })).toHaveCount(1);
-
-    await certPane.locator('input[name="certKeywords"]').fill('e618-search-a');
-    const sent = page.waitForRequest((r) => r.isNavigationRequest() && r.method() === 'POST');
-    await certPane.getByRole('button', { name: texts['commonStr.search'], exact: true }).click();
-    const request = await sent;
-    expect(new URL(request.url()).pathname).toBe(DEFAULT);
-    await expect(page).toHaveURL(/\/adminPage\/protectionCert$/);
-    await expect(page.locator('.layui-tab').first()).toBeVisible();
-    await expect(page.locator('#app')).toHaveCount(0);
-    await legacyTabs(page).nth(5).click();
-    await expect(certPane).toBeVisible();
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText(domains[0]);
-
-    // 關鍵字留空：Solon 要把它綁成空字串，綁成 null 就會被分到 Vue 版
-    const empty = await csrfPost(page, DEFAULT, { form: { certKeywords: '' } });
-    expect(empty.status()).toBe(200);
-    const html = await empty.text();
-    expect(html).toContain('layui-tab');
-    expect(html).not.toContain('id="app"');
-  });
 });
 
 for (const [name, url, status, textOf] of [

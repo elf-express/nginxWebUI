@@ -1,9 +1,9 @@
-// E-821：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
+// E-821、E-822：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
-const { login, csrfHeaders, TEST_DATA_DIR } = require('./helpers');
+const { login, apiPost, createLimitedAdmin, csrfHeaders, fixturePass, newSessionAs, TEST_DATA_DIR } = require('./helpers');
 
 const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
 
@@ -61,11 +61,41 @@ async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
 }
 
-/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素；breadcrumb 有列才驗，內容是字典鍵 */
+/** 切到防護與憑證的指定分頁，等它的內容出現 */
+async function openProtectionTab(page, title, content) {
+  const tab = page.locator('#app').getByRole('tab', { name: title, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator(content).filter({ visible: true })).toHaveCount(1);
+}
+
+/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素；breadcrumb 有列才驗，內容是字典鍵；after(page, dictionary) 有列才跑，做該頁自己的後續檢查 */
 const PAGES = [
   { page: 'server', legacyOnly: '#searchForm, #windowDiv, .layui-table, #certId, #pemPath, #keyPath' },
   { page: 'conf', legacyOnly: '#cmdForm, #nginxContent' },
   { page: 'http', legacyOnly: '.layui-collapse, #windowDiv, #guideDiv', breadcrumb: ['commonStr.home', 'menuStr.http'] },
+  {
+    page: 'protectionCert',
+    legacyOnly: '.layui-tab',
+    after: async (page, dictionary) => {
+      const loaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/protectionCert/certPage');
+      await openProtectionTab(page, dictionary['menuStr.cert'], '#app .cert-tab');
+      expect((await loaded).ok()).toBe(true);
+      await expect(page.locator('#certCloneFrom')).toHaveCount(0);
+    },
+  },
+  {
+    page: 'monitor',
+    legacyOnly: '#netDiv, #nginxGuideDiv, .layui-progress',
+    after: async (page, dictionary) => {
+      await expect(page.locator('#app #dashboardApp h2').getByText(dictionary['dashboardStr.title'], { exact: true })).toBeVisible();
+      await expect(page.locator('h1')).toHaveCount(1);
+    },
+  },
+  { page: 'export', legacyOnly: 'iframe[name=uploadTarget], button#dataExport' },
+  { page: 'remote', legacyOnly: '#tree-table, #windowDiv' },
+  { page: 'siteResource', legacyOnly: '.layui-tab' },
+  { page: 'sso', legacyOnly: '#addForm' },
 ];
 
 for (const row of PAGES) {
@@ -89,6 +119,7 @@ for (const row of PAGES) {
       await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(row.breadcrumb.map((key) => dictionary[key]));
     }
     await expect(page.locator(row.legacyOnly)).toHaveCount(0);
+    if (row.after) await row.after(page, dictionary);
     expect(errors).toEqual([]);
   });
 }
@@ -234,6 +265,101 @@ test('http legacy flag keeps vue behaviour', async ({ page }) => {
       await setLang(originalLang);
     } finally {
       restoreSettings(settings);
+    }
+  }
+});
+
+test('protectionCert ignores legacy flag and certKeywords', async ({ page }) => {
+  await login(page);
+  const url = '/adminPage/protectionCert';
+  const responses = {
+    'POST certKeywords=a': await formPost(page, url, { certKeywords: 'a' }),
+    'POST certKeywords=': await formPost(page, url, { certKeywords: '' }),
+    'GET certKeywords=': await page.request.get(url + '?certKeywords='),
+  };
+  for (const [name, response] of Object.entries(responses)) {
+    expect(response.status(), name).toBe(200);
+    const html = await response.text();
+    expect(html, name).toContain('/js/spa/protectionCert.js');
+    expect(html, name).toContain('id="app"');
+    expect(html, name).not.toContain('layui-tab');
+  }
+
+  // 名單名稱照字面顯示
+  const denyId = 'e822-deny';
+  const name = '<img src=x onerror=window.__x=1>';
+  const now = String(Date.now());
+  try {
+    withDb((db) => db.prepare("INSERT INTO deny_allow(id,name,ip,type,create_time,update_time) VALUES(?,?,?,'deny',?,?)")
+      .run(denyId, name, '192.0.2.1', now, now));
+    await page.goto(url + '?legacy=1');
+    await expect(page.locator('#app h1')).toBeVisible();
+    const dictionary = await messages(page);
+    await openProtectionTab(page, dictionary['denyAllowStr.blackTab'], '#app .deny-allow-tab');
+    await expect(page.locator('#app .deny-allow-tab').getByText(name, { exact: true })).toBeVisible();
+    await expect(page.locator('.layui-table')).toHaveCount(0);
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    expect(await page.evaluate(() => typeof window.__x)).toBe('undefined');
+  } finally {
+    withDb((db) => db.prepare('DELETE FROM deny_allow WHERE id = ?').run(denyId));
+  }
+});
+
+test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
+  await login(page);
+  const url = '/adminPage/monitor?legacy=1';
+  const dictionary = await messages(page);
+  const limited = { name: 'e822-limited', pass: fixturePass('e822-limited') };
+  const settings = snapshotSettings(['nginxExe', 'nginxDir']);
+  let limitedId;
+  let limitedContext;
+  try {
+    // 超管：未設定 nginx 路徑時開的是 Vue 引導，nginxDir 照字面帶進欄位
+    const evil = '"><img src=x onerror=window.__x=1>';
+    writeSetting('nginxExe', '');
+    writeSetting('nginxDir', evil);
+    await page.goto(url);
+    await expect(page.locator('#app h1')).toHaveText(dictionary['menuStr.monitor']);
+    const guide = page.locator('.ant-modal').filter({ has: page.locator('[data-testid^="guide-step"]') });
+    await guide.getByRole('radio', { name: dictionary['monitorStr.install1'], exact: true }).check();
+    await guide.getByTestId('guide-next').click();
+    await expect(guide.locator('#guide-dir')).toHaveValue(evil);
+    await expect(page.locator('#nginxGuideDiv')).toHaveCount(0);
+    expect(await page.evaluate(() => typeof window.__x)).toBe('undefined');
+
+    // 受限帳號：只看到提示，不彈引導
+    limitedId = await createLimitedAdmin(page.request, limited);
+    limitedContext = await newSessionAs(browser, limited.name, limited.pass);
+    const limitedPage = await limitedContext.newPage();
+    await limitedPage.goto(url);
+    await expect(limitedPage.getByTestId('init-notice')).toHaveText(dictionary['monitorStr.initPendingReadOnly']);
+    await expect(limitedPage.locator('#nginxGuideDiv')).toHaveCount(0);
+    await expect(limitedPage.locator('.ant-modal, .layui-layer')).toHaveCount(0);
+
+    // 監聽先掛好再開頁；basic 不管回哪一版都等內容畫出來
+    for (const [target, ready] of [
+      ['/adminPage/basic?legacy=1', '#app h1, .layui-body .layui-table'],
+      [url, '#app [data-testid="net-chart"][role="img"] canvas'],
+    ]) {
+      const tab = await page.context().newPage();
+      const echarts = [];
+      tab.on('request', (request) => {
+        if (request.url().includes('echarts.min.js')) echarts.push(request.url());
+      });
+      await tab.goto(target);
+      await expect(tab.locator(ready).first(), target).toBeVisible();
+      expect(echarts, target).toEqual([]);
+      await tab.close();
+    }
+  } finally {
+    restoreSettings(settings);
+    try {
+      await limitedContext?.close();
+    } finally {
+      if (limitedId) {
+        const deleted = await (await apiPost(page.request, '/adminPage/admin/del', { form: { id: limitedId } })).json();
+        expect(deleted.success).toBe(true);
+      }
     }
   }
 });

@@ -197,30 +197,25 @@ async function login(page) {
   await page.locator('#code').fill(TEST_CAPTCHA);
   await page.getByRole('button', { name: /登入|登录/ }).click();
 
-  // 等待跳轉到首頁：預設是 Vue 殼，載入失敗會加 ?legacy=1 回舊頁（E-739），兩種都算落地
+  // 等待跳轉到首頁：標題出現才算落地；Vue 頁載入失敗會留在原頁顯示失敗訊息，沒有標題（見 fixtures/load-failure.js）
   await page.waitForURL((url) => url.pathname === '/adminPage/monitor', { timeout: 10000 });
   await page.locator('#netDiv, #app h1').first().waitFor({ state: 'visible', timeout: 10000 });
 }
 
-/** 網址是不是 Vue 版監控首頁（預設網址；?legacy=1 是舊頁） */
+/** 網址是不是監控首頁（不看 query） */
 function isVueMonitorUrl(value) {
   if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return /^\/adminPage\/monitor\/?$/i.test(url.pathname) && url.searchParams.get('legacy') !== '1';
+  return /^\/adminPage\/monitor\/?$/i.test(new URL(value).pathname);
 }
 
 /**
  * 關掉監控首頁的初始化引導（nginx 路徑未設定時超管會看到），遮罩消失才返回。
- * Vue 監控首頁：以伺服器實值（page.request 不經 page.route）判斷引導會不會開，會開才等它出現並關閉；
- * 同一次載入只關一次，重新載入後可以再關。該是 Vue 版卻沒掛載、或自動回落到舊頁都會失敗。
- * 其他頁（含 ?legacy=1）關 layui 彈窗。不等外框啟用，外框啟用前也能呼叫。
+ * 監控首頁：以伺服器實值（page.request 不經 page.route）判斷引導會不會開，會開才等它出現並關閉；
+ * 同一次載入只關一次，重新載入後可以再關。沒掛載或資料讀取失敗都會失敗。
+ * 其他頁關 layui 彈窗。不等外框啟用，外框啟用前也能呼叫。
  */
 async function closeNginxGuide(page) {
   if (!isVueMonitorUrl(page.url())) {
-    // 回落是由 Vue 網址 location.replace 過來的，referrer 會是它；直接開 ?legacy=1 沒有
-    const referrer = await page.evaluate(() => document.referrer);
-    const fellBack = /[?&]legacy=1(&|$)/.test(page.url()) && isVueMonitorUrl(referrer);
-    expect(fellBack, `Vue monitor fell back to ${page.url()}`).toBe(false);
     await expect.poll(async () => {
       await page.evaluate(() => window.layer?.closeAll?.());
       return page.locator('.layui-layer-shade:visible').count();
@@ -237,7 +232,7 @@ async function closeNginxGuide(page) {
     return body.obj;
   };
   const [data, shell] = await Promise.all([read('/adminPage/monitor/pageData'), read('/adminPage/shell/bootstrap')]);
-  // 頁面讀到 pageData 才有這一區；讀取失敗會回落到舊頁
+  // 頁面讀到 pageData 才有這一區；讀取失敗會留在原頁顯示錯誤，沒有這一區
   await expect(page.locator('#app #dashboardApp'), 'Vue monitor should load its data').toBeAttached({ timeout: 15000 });
   if (shell.admin.type === 0 && !data.isInit) {
     const guide = page.locator('.ant-modal').filter({ has: page.locator('[data-testid^="guide-step"]') });
