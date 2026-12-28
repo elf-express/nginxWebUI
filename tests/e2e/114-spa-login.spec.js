@@ -732,9 +732,12 @@ test('vue init form', async ({ page }) => {
   await page.locator('#app .init-head button').click();
   await page.locator('.ant-modal .ant-radio-wrapper').filter({ hasText: 'English' }).click();
   const posted = page.waitForRequest((req) => new URL(req.url()).pathname === '/adminPage/login/changeLang');
+  // 換語言成功後頁面重載；測試結束前要等重載後的 pageData 回來，否則 mockPageData 的 route.fetch 會被頁面關閉打斷
+  const reloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/adminPage/login/pageData');
   await page.locator('.ant-modal').getByRole('button', { name: messages['commonStr.submit'], exact: true }).click();
   expect((await posted).method()).toBe('POST');
   await page.waitForFunction(() => window.__e764 === undefined);
+  await reloaded;
   expect(langs.map((form) => form.get('lang'))).toEqual(['en_US']);
 });
 
