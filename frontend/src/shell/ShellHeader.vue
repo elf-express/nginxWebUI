@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Button, Dropdown, Menu, MenuItem, MenuItemGroup, Tooltip, theme } from 'ant-design-vue'
+import { Button, Dropdown, Menu, MenuItem, MenuItemGroup, Tooltip, message, theme } from 'ant-design-vue'
 import { CloudServerOutlined, CommentOutlined, DesktopOutlined, MenuFoldOutlined, MoreOutlined } from '@ant-design/icons-vue'
 import LanguageDialog from '../shared/components/LanguageDialog.vue'
 import { flagOf } from '../shared/components/languageDialog'
 import { confirmAction } from '../shared/confirm'
+import { ApiError } from '../shared/http'
 import { t } from './i18n'
 import { loadGeoipBadges, loadNginxInfo, logout } from './api'
 import { runHeaderAction, type HeaderAction } from './actions'
@@ -43,7 +44,12 @@ const handlers: Record<HeaderAction, () => void> = {
   logout: () => confirmAction('baseStr.exit', async () => {
     localStorage.removeItem('autoKey')
     localStorage.removeItem('time')
-    await logout()
+    // 自己接住：confirmAction 的 notifyError 用的是頁面字典
+    try {
+      await logout()
+    } catch (err) {
+      void message.error((err instanceof ApiError && err.message) || t('commonStr.errorInfo'))
+    }
   }, undefined, t),
 }
 function badgeText(badge: GeoipBadge): string {

@@ -77,6 +77,26 @@ it('logout opens the login page', async () => {
   expect(wrapper.find('.ant-alert').exists()).toBe(false)
 })
 
+it('logout failure shows the error and can retry', async () => {
+  fetcher.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(loginRedirect())
+  const wrapper = mount(NoServerPage)
+
+  await wrapper.get(LOGOUT).trigger('click')
+  await flushPromises()
+
+  expect(wrapper.findAll('.ant-alert-error').map(alert => alert.text())).toEqual(['出錯了'])
+  expect(location.href).toBe(NO_SERVER)
+  expect(wrapper.get(LOCAL).attributes('disabled')).toBeUndefined()
+  expect(wrapper.get(LOGOUT).attributes('disabled')).toBeUndefined()
+
+  await wrapper.get(LOGOUT).trigger('click')
+  await flushPromises()
+
+  expect(fetcher.mock.calls.length).toBe(2)
+  expect(location.href).toBe('/adminPage/login')
+  expect(wrapper.find('.ant-alert').exists()).toBe(false)
+})
+
 it.each([
   ['server message', '切換失敗', '切換失敗'],
   ['empty message', '', '出錯了'],
