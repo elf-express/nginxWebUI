@@ -575,3 +575,44 @@ test('anonymous legacy flag still redirects to login', async ({ page }) => {
   await page.goto('/adminPage/server?legacy=1');
   expect(new URL(page.url()).pathname).toBe('/adminPage/login');
 });
+
+test('all seventeen pages answer the vue shell with legacy flag', async ({ page }) => {
+  await login(page);
+  // 清單寫死、不從 PAGES 推：表裡漏列的頁才驗得到
+  const pages = [
+    ['/adminPage/admin', 'admin', 'app'],
+    ['/adminPage/basic', 'basic', 'app'],
+    ['/adminPage/conf', 'conf', 'app'],
+    ['/adminPage/export', 'export', 'app'],
+    ['/adminPage/http', 'http', 'app'],
+    ['/adminPage/log', 'log', 'app'],
+    ['/adminPage/log/tail', 'logTail', 'logTailApp'],
+    ['/adminPage/monitor', 'monitor', 'app'],
+    ['/adminPage/operateLog', 'operateLog', 'app'],
+    ['/adminPage/protectionCert', 'protectionCert', 'app'],
+    ['/adminPage/remote', 'remote', 'app'],
+    ['/adminPage/server', 'server', 'app'],
+    ['/adminPage/siteResource', 'siteResource', 'app'],
+    ['/adminPage/sso', 'sso', 'app'],
+    ['/adminPage/stream', 'stream', 'app'],
+    ['/adminPage/template', 'template', 'app'],
+    ['/adminPage/upstream', 'upstream', 'app'],
+  ];
+  for (const [pathname, entry, mountId] of pages) {
+    const url = pathname + '?legacy=1';
+    const response = await page.request.get(url);
+    const html = await response.text();
+    // 比布林值：失敗時不把整頁 HTML（含 token）印進 log
+    expect({
+      status: response.status(),
+      entry: html.includes(`/js/spa/${entry}.js`),
+      mount: html.includes(`id="${mountId}"`),
+      legacyScript: html.includes('/js/adminPage/'),
+    }, url).toEqual({ status: 200, entry: true, mount: true, legacyScript: false });
+  }
+
+  // 等資料列出來才數連結，畫面還沒畫好時 0 個不算數
+  await page.goto('/adminPage/basic?legacy=1');
+  await expect(page.locator('#app .basic-table .ant-table-row').first()).toBeVisible();
+  await expect(page.locator('a[href*="legacy=1"]')).toHaveCount(0);
+});

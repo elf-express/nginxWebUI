@@ -8,8 +8,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +21,6 @@ import com.cym.model.Version;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
-import com.cym.testsupport.TemplateRenderer;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
@@ -218,34 +215,36 @@ class ShellControllerTest {
 		assertEquals(List.of(), byKey.get("basic"));
 	}
 
-	@Test
-	void menuMatchesLegacyMenuForSuperAdmin() {
-		Map<String, Object> model = TemplateRenderer.model("zh");
-		model.put("ctx", "//h:1");
-		Map<String, String> menuStr = new java.util.HashMap<>();
-		for (Object key : ((Map<?, ?>) model.get("menuStr")).keySet()) {
-			menuStr.put((String) key, "menuStr." + key);
-		}
-		model.put("menuStr", menuStr);
-		String html = TemplateRenderer.render("adminPage/menu.html", model);
-		Map<Object, Map<String, Object>> byPath = new java.util.HashMap<>();
-		items(controller.bootstrapData(ctx)).forEach(i -> byPath.put(i.get("path"), i));
+	private record MenuItem(String path, String target, String icon, String labelKey) {
+	}
 
-		Matcher dd = Pattern.compile(
-				"<dd[^>]*>\\s*<a href=\"([^\"]*)\"([^>]*)><i class=\"layui-icon (layui-icon-[a-z-]+)\"></i>([^<]*)</a>")
-				.matcher(html);
-		int count = 0;
-		while (dd.find()) {
-			count++;
-			String path = dd.group(1).substring("//h:1".length());
-			Map<String, Object> item = byPath.get(path);
-			assertTrue(item != null, path);
-			assertEquals(item.get("target"), dd.group(2).contains("target=\"_blank\"") ? "_blank" : null, path);
-			assertEquals(item.get("icon"), dd.group(3), path);
-			assertEquals(item.get("labelKey"), dd.group(4), path);
-		}
-		assertEquals(18, count);
-		assertEquals(18, byPath.size());
+	/** 超管選單的全部項目，依顯示順序；首頁在最前 */
+	private static final List<MenuItem> MENU_ITEMS = List.of(
+			new MenuItem("/adminPage/monitor", null, "layui-icon-chart-screen", "menuStr.monitor"),
+			new MenuItem("/adminPage/basic", null, "layui-icon-set", "menuStr.basic"),
+			new MenuItem("/adminPage/http", null, "layui-icon-website", "menuStr.http"),
+			new MenuItem("/adminPage/stream", null, "layui-icon-share", "menuStr.stream"),
+			new MenuItem("/adminPage/upstream", null, "layui-icon-cols", "menuStr.upstream"),
+			new MenuItem("/adminPage/server", null, "layui-icon-transfer", "menuStr.server"),
+			new MenuItem("/adminPage/conf", null, "layui-icon-ok-circle", "menuStr.conf"),
+			new MenuItem("/adminPage/template", null, "layui-icon-template", "menuStr.template"),
+			new MenuItem("/adminPage/protectionCert", null, "layui-icon-auz", "menuStr.protectionCert"),
+			new MenuItem("/adminPage/crowdsecGuard", null, "layui-icon-vercode", "menuStr.crowdsecGuard"),
+			new MenuItem("/adminPage/siteResource", null, "layui-icon-folder", "menuStr.siteResource"),
+			new MenuItem("/adminPage/log", null, "layui-icon-log", "menuStr.log"),
+			new MenuItem("/adminPage/operateLog", null, "layui-icon-list", "menuStr.operateLog"),
+			new MenuItem("/adminPage/export", null, "layui-icon-export", "menuStr.export"),
+			new MenuItem("/adminPage/remote", null, "layui-icon-console", "menuStr.remote"),
+			new MenuItem("/adminPage/admin", null, "layui-icon-group", "menuStr.admin"),
+			new MenuItem("/adminPage/sso", null, "layui-icon-key", "menuStr.sso"),
+			new MenuItem("/doc/api.html", "_blank", "layui-icon-read", "menuStr.doc"));
+
+	@Test
+	void menuItemsMatchFixedTable() {
+		List<MenuItem> actual = new ArrayList<>();
+		items(controller.bootstrapData(ctx)).forEach(i -> actual.add(new MenuItem((String) i.get("path"),
+				(String) i.get("target"), (String) i.get("icon"), (String) i.get("labelKey"))));
+		assertEquals(MENU_ITEMS, actual);
 	}
 
 	@Test
