@@ -14,13 +14,6 @@ async function open(page) {
   await expect(page.locator('#app h1')).toHaveText(/資料匯入匯出|数据导入导出/);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: importButton })).toBeVisible();
-  await expect(page.locator('iframe[name=uploadTarget]')).toHaveCount(1);
-}
-
 async function download(page, name) {
   const pending = page.waitForEvent('download');
   await page.getByRole('button', { name }).click();
@@ -49,11 +42,6 @@ test('loads Vue version by default', async ({ page }) => {
   await open(page);
   await expect(page.locator('script[src*="/js/spa/export.js"]')).toHaveCount(1);
   await expect(page.locator('#app .layui-table')).toHaveCount(0);
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 test('legacy multipart import keeps the HTML iframe callback', async ({ page }) => {

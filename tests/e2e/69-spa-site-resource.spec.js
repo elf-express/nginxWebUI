@@ -50,12 +50,6 @@ async function open(page, suffix = '') {
   await expect(page.locator('#app h1')).toHaveText(messages['menuStr.siteResource']);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-tab')).toBeVisible();
-}
-
 async function json(res) {
   const body = await res.json();
   expect(body.success, JSON.stringify(body)).toBe(true);
@@ -137,11 +131,6 @@ test('loads Vue version by default', async ({ page }) => {
   await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText([messages['commonStr.home'], messages['menuStr.siteResource']]);
   await expect(page.locator('#app .ant-tabs-tab')).toHaveText([messages['menuStr.www'], messages['menuStr.password']]);
   await expect(activeTab(page)).toHaveText(messages['menuStr.www']);
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 for (const [name, pattern, response, textOf] of [

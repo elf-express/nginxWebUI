@@ -246,13 +246,6 @@ test.describe('Vue remote management', () => {
     await expect(row(page, 'local')).toBeVisible();
   }
 
-  async function legacy(page) {
-    await expect(page).toHaveURL(/legacy=1/);
-    await expect(page.locator('#tree-table')).toHaveCount(1);
-    await expect(page.locator('#windowDiv')).toHaveCount(1);
-    await expect(page.locator('#app')).toHaveCount(0);
-  }
-
   test('loads Vue version by default', async ({ page }) => {
     await open(page);
     await expect(page.locator('script[src*="/js/spa/remote.js"]')).toHaveCount(1);
@@ -260,11 +253,6 @@ test.describe('Vue remote management', () => {
     await expect(page.locator('.spa-breadcrumb .ant-breadcrumb-link')).toHaveText([
       messages['commonStr.home'], messages['menuStr.remote'],
     ]);
-  });
-
-  test('legacy=1 shows old page', async ({ page }) => {
-    await page.goto(endpoint + '?legacy=1');
-    await legacy(page);
   });
 
   for (const [title, pattern, status, textOf] of [

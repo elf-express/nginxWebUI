@@ -21,12 +21,6 @@ async function open(page) {
   await expect(page.locator('#app h1')).toHaveText(/SSO登[錄录]配置/);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body #addForm')).toBeVisible();
-}
-
 async function save(page) {
   await expect(page.locator('.ant-message-success')).toHaveCount(0);
   const refreshed = page.waitForResponse('**/adminPage/sso/pageData');
@@ -44,11 +38,6 @@ test('loads Vue version by default', async ({ page }) => {
   await expect(page.locator('script[src*="/js/spa/sso.js"]')).toHaveCount(1);
   await expect(page.locator('#app .layui-table')).toHaveCount(0);
   await expect(submit(page)).toBeVisible();
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 for (const [name, pattern, response, textOf] of [

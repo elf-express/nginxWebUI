@@ -53,8 +53,8 @@ public class ExportController extends BaseController {
 	CertService certService;
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		modelAndView.view("1".equals(legacy) ? "/adminPage/export/index.html" : "/adminPage/export/spa.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/export/spa.html");
 		return modelAndView;
 	}
 

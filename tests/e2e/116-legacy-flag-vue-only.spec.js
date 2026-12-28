@@ -92,6 +92,10 @@ const PAGES = [
       await expect(page.locator('h1')).toHaveCount(1);
     },
   },
+  { page: 'export', legacyOnly: 'iframe[name=uploadTarget], button#dataExport' },
+  { page: 'remote', legacyOnly: '#tree-table, #windowDiv' },
+  { page: 'siteResource', legacyOnly: '.layui-tab' },
+  { page: 'sso', legacyOnly: '#addForm' },
 ];
 
 for (const row of PAGES) {

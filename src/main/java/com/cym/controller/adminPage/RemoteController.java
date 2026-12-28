@@ -134,21 +134,8 @@ public class RemoteController extends BaseController {
 	}
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/remote/spa.html");
-			return modelAndView;
-		}
-
-		JsonResult<List<String>> jsonResult = nginxApiController.getNginxStartCmd();
-		modelAndView.put("startCmds", jsonResult.getObj());
-
-		jsonResult = nginxApiController.getNginxStopCmd();
-		modelAndView.put("stopCmds", jsonResult.getObj());
-
-		modelAndView.put("projectVersion", versionConfig.currentVersion);
-		modelAndView.view("/adminPage/remote/index.html");
-
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/remote/spa.html");
 		return modelAndView;
 	}
 
