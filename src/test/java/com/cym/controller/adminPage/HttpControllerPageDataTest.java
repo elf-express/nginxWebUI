@@ -6,9 +6,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.noear.solon.core.handle.ModelAndView;
 
-import com.cym.ext.HttpGroupExt;
 import com.cym.model.Http;
 import com.cym.service.HttpService;
 import com.cym.service.NginxService;
@@ -151,19 +149,16 @@ class HttpControllerPageDataTest {
 	}
 
 	@Test
-	void indexAndPageDataShareGroups() {
+	void pageDataGroupsFollowStoredRows() {
 		add("tpl");
 		add("gzip");
 		add("gzip");
-		var legacy = (List<HttpGroupExt>) controller.index(new ModelAndView(), "1").model().get("groupList");
 		var groups = rows("groups");
-		assertEquals(legacy.size(), groups.size());
-		for (int i = 0; i < legacy.size(); i++) {
-			var old = legacy.get(i);
-			assertEquals(old.getGroupName(), groups.get(i).get("groupName"));
-			assertEquals(old.getDisplayName(), groups.get(i).get("displayName"));
-			assertEquals(old.getHttpList().stream().map(Http::getId).toList(),
-					items(groups.get(i)).stream().map(r -> r.get("id")).toList());
+		assertEquals(List.of("gzip", "tpl"), groups.stream().map(g -> g.get("groupName")).toList());
+		for (var group : groups) {
+			var stored = sql.findAll(Http.class).stream()
+					.filter(h -> group.get("groupName").equals(h.getGroupName())).map(Http::getId).toList();
+			assertEquals(stored, items(group).stream().map(r -> r.get("id")).toList());
 		}
 	}
 }

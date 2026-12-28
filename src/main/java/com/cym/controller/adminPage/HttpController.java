@@ -64,41 +64,8 @@ public class HttpController extends BaseController {
 	public static final Set<String> MUTEX_GROUPS = Set.of("geoip");
 
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String legacy) {
-		if (!"1".equals(legacy)) {
-			modelAndView.view("/adminPage/http/spa.html");
-			return modelAndView;
-		}
-		List<Http> httpList = httpService.findAll();
-
-		// map 區的列另外顯示，不放進參數分組與啟用面板
-		List<Http> mapList = new ArrayList<>();
-		List<Http> paramList = new ArrayList<>();
-		for (Http http : httpList) {
-			if (http.isMapEntry()) {
-				mapList.add(http);
-			} else {
-				paramList.add(http);
-			}
-		}
-
-		List<HttpGroupExt> groupList = buildGroups(paramList);
-		modelAndView.put("httpList", paramList);
-		modelAndView.put("groupList", groupList);
-		modelAndView.put("mapList", mapList);
-		Map<String, String> mapHeaders = new HashMap<>();
-		for (Http http : mapList) {
-			mapHeaders.put(http.getId(), mapHeader(http));
-		}
-		modelAndView.put("mapHeaders", mapHeaders);
-
-		// 參數啟用面板(自 server 編輯視窗移入:全域設定歸全域頁,精靈只留逐站步驟)
-		modelAndView.put("lockedGroups", new ArrayList<>(LOCKED_GROUPS));
-		modelAndView.put("mutexGroups", new ArrayList<>(MUTEX_GROUPS));
-
-		modelAndView.put("isLinux", linux());
-		modelAndView.put("missingRequiredModules", missingModules());
-		modelAndView.view("/adminPage/http/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/http/spa.html");
 		return modelAndView;
 	}
 

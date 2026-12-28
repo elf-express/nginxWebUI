@@ -61,10 +61,11 @@ async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
 }
 
-/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素 */
+/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素；breadcrumb 有列才驗，內容是字典鍵 */
 const PAGES = [
   { page: 'server', legacyOnly: '#searchForm, #windowDiv, .layui-table, #certId, #pemPath, #keyPath' },
   { page: 'conf', legacyOnly: '#cmdForm, #nginxContent' },
+  { page: 'http', legacyOnly: '.layui-collapse, #windowDiv, #guideDiv', breadcrumb: ['commonStr.home', 'menuStr.http'] },
 ];
 
 for (const row of PAGES) {
@@ -82,7 +83,11 @@ for (const row of PAGES) {
     expect(html).not.toContain('/js/adminPage/');
 
     await page.goto(url);
-    await expect(page.locator('#app h1')).toHaveText((await messages(page))[`menuStr.${row.page}`]);
+    const dictionary = await messages(page);
+    await expect(page.locator('#app h1')).toHaveText(dictionary[`menuStr.${row.page}`]);
+    if (row.breadcrumb) {
+      await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(row.breadcrumb.map((key) => dictionary[key]));
+    }
     await expect(page.locator(row.legacyOnly)).toHaveCount(0);
     expect(errors).toEqual([]);
   });
@@ -173,6 +178,63 @@ test('conf legacy flag keeps vue behaviour', async ({ page }) => {
   } finally {
     restoreSettings(settings);
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('http legacy flag keeps vue behaviour', async ({ page }) => {
+  await login(page);
+  const url = '/adminPage/http?legacy=1';
+  const rows = [
+    { id: 'e773a"><img src=x onerror=window.__e773a=1>', name: 'e821-markup' },
+    { id: "e773q');window.__e773q=1;('", name: 'e821-quote' },
+  ];
+  const templateRequests = [];
+  page.on('request', (request) => {
+    if (/template\/getTemplate|select_template/.test(request.url())) templateRequests.push(request.url());
+  });
+  const settings = snapshotSettings(['lang']);
+  const originalLang = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
+  const setLang = async (lang) => {
+    const changed = await page.request.post('/adminPage/login/changeLang', { headers: await csrfHeaders(page), form: { lang } });
+    expect((await changed.json()).success).toBe(true);
+  };
+  try {
+    // 參數的 id 只當成文字
+    withDb((db) => {
+      const now = String(Date.now());
+      const insert = db.prepare('INSERT INTO http(id,name,value,seq,group_name,enable,config_mode,create_time,update_time)'
+        + " VALUES(?,?,'1',?,NULL,'1','legacy',?,?)");
+      rows.forEach(({ id, name }, i) => insert.run(id, name, String(920000 + i), now, now));
+    });
+    await page.goto(url);
+    for (const { id, name } of rows) {
+      const row = page.locator('#app tr[data-http-id]').filter({ has: page.getByText(name, { exact: true }) });
+      await expect(row).toHaveAttribute('data-http-id', id);
+    }
+    await expect(page.locator('.layui-collapse')).toHaveCount(0);
+    expect(await page.evaluate(() => [typeof window.__e773a, typeof window.__e773q])).toEqual(['undefined', 'undefined']);
+
+    // 工具列只有 4 顆，沒有批量刪除
+    await setLang('en_US');
+    const dictionary = await messages(page);
+    await page.goto(url);
+    await expect(page.locator('#app .spa-toolbar button')).toHaveText(
+      ['httpStr.add', 'httpStr.guide', 'serverStr.httpParm', 'commonStr.preview'].map((key) => dictionary[key]));
+    await expect(page.getByRole('button', { name: dictionary['commonStr.delAll'] })).toHaveCount(0);
+    await expect(page.locator('#app tr[data-http-id]').first()).toBeVisible();
+
+    // 兩次開頁都不載入模板選擇元件
+    expect(templateRequests).toEqual([]);
+  } finally {
+    withDb((db) => {
+      for (const { id } of rows) db.prepare('DELETE FROM http WHERE id = ?').run(id);
+    });
+    // 後端快取語系，只改資料表不會生效：先經 changeLang 換回，再還原原列
+    try {
+      await setLang(originalLang);
+    } finally {
+      restoreSettings(settings);
+    }
   }
 });
 
