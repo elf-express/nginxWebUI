@@ -9,6 +9,7 @@
 	#adminShellApp[data-shell-failed] > [data-load-failed] { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 16px; }
 	#adminShellApp[data-shell-failed] button { flex: none; min-height: 32px; padding: 0 12px; cursor: pointer; }
 	#adminShellApp[data-shell-failed] button:focus-visible { outline: 2px solid #1677ff; outline-offset: 2px; }
+	#adminShellApp[data-shell-failed] ~ .layui-body:not(.layui-side ~ .layui-body) { left: 0; }
 	body:has(#adminShellApp[data-shell-failed]) #specsnap-fab { top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; }
 </style>
 <script type="module">
