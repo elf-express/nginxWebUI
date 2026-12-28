@@ -462,7 +462,7 @@ test.describe('Vue 後台外框', () => {
   });
 
   test('shell stylesheet failure shows the message', async ({ page }) => {
-    // 英文句子最長：訊息與按鈕會跨到內容區（左緣 200px）上方，窄螢幕也最容易擠出去
+    // 英文句子最長，窄螢幕最容易擠出去；外框失敗時內容區貼齊左緣
     await setLang(page, 'en_US');
     try {
       const dictionary = (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.messages;
@@ -492,8 +492,8 @@ test.describe('Vue 後台外框', () => {
       const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
       for (const width of [1440, 360]) {
         await page.setViewportSize({ width, height: 900 });
-        const [bar, text, action, body, fab] = await page.evaluate(() => (
-          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.layui-body', '#specsnap-fab'].map((selector) => {
+        const [bar, text, action, body, fab, block] = await page.evaluate(() => (
+          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.layui-body', '#specsnap-fab', '#adminShellApp [data-load-failed]'].map((selector) => {
             const { top, right, bottom, left } = document.querySelector(selector).getBoundingClientRect();
             return { top, right, bottom, left };
           })));
@@ -510,6 +510,21 @@ test.describe('Vue 後台外框', () => {
           expect(box.right, `right at ${width}`).toBeLessThanOrEqual(Math.min(width, bar.right));
           expect(overlaps(box, body), `message covers the content at ${width}`).toBe(false);
           expect(overlaps(box, fab), `specsnap button covers the message at ${width}`).toBe(false);
+        }
+        // 訊息區塊本身也要留在外框列內
+        expect(block.right - block.left, `block width at ${width}`).toBeGreaterThan(0);
+        expect(block.bottom - block.top, `block height at ${width}`).toBeGreaterThan(0);
+        expect(block.top, `block top at ${width}`).toBeGreaterThanOrEqual(0);
+        expect(block.bottom, `block bottom at ${width}`).toBeLessThanOrEqual(60);
+        expect(block.left, `block left at ${width}`).toBeGreaterThanOrEqual(0);
+        expect(block.right, `block right at ${width}`).toBeLessThanOrEqual(width);
+        expect(overlaps(block, body), `message block covers the content at ${width}`).toBe(false);
+        expect(overlaps(block, fab), `specsnap button covers the message block at ${width}`).toBe(false);
+        expect(body.left, `content left at ${width}`).toBe(0);
+        expect(body.right, `content right at ${width}`).toBe(width);
+        if (width === 360) {
+          expect(await page.evaluate(() => !!document.elementFromPoint(100, 300)?.closest('.layui-body')),
+            'content reachable at 360').toBe(true);
         }
 
         // 內容往下捲之後，訊息與按鈕仍在內容上層；兩端也量，免得只有一部分被蓋住
@@ -531,6 +546,17 @@ test.describe('Vue 後台外框', () => {
         expect(scrolled.y, `scrolled at ${width}`).toBeGreaterThan(0);
         expect(scrolled.covered, `covered after scrolling at ${width}`).toEqual([]);
       }
+
+      // 還有舊側欄的舊頁：內容區維持在側欄右邊
+      const contentLeft = () => page.locator('.layui-body').evaluate((el) => getComputedStyle(el).left);
+      await page.evaluate(() => {
+        const side = document.createElement('div');
+        side.className = 'layui-side';
+        document.querySelector('.layui-body').before(side);
+      });
+      expect(await contentLeft(), 'content left with a legacy sidebar').toBe('200px');
+      await page.evaluate(() => document.querySelector('.layui-side').remove());
+      expect(await contentLeft(), 'content left without the sidebar').toBe('0px');
     } finally {
       await setLang(page, 'zh');
     }
