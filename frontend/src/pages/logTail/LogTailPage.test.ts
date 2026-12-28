@@ -30,8 +30,8 @@ const labels = {
   'logStr.visibleRange': 'Showing {0} lines (up to {1}); log excerpt only.',
 }
 const button = (name: string) => wrapper.get(`button[aria-label="${name}"]`)
-async function render(props: { embedded?: boolean } = {}) {
-  wrapper = mount(LogTailPage, { props: { id: 'saved-id', ...props }, attachTo: document.body })
+async function render(props: { embedded?: boolean } = {}, slots: Record<string, string> = {}) {
+  wrapper = mount(LogTailPage, { props: { id: 'saved-id', ...props }, slots, attachTo: document.body })
   await flushPromises()
 }
 // textContent instead of text(), which trims.
@@ -360,6 +360,41 @@ describe('LogTailPage', () => {
     expect(wrapper.get('h1').text()).toBe('Log viewer')
     expect(wrapper.find('h2').exists()).toBe(false)
     expect(wrapper.get('main').classes()).toEqual(expect.arrayContaining(['log-tail-page', 'full-page']))
+  })
+
+  it('emits the state of every response', async () => {
+    // Arrange
+    loadTail.mockImplementation(async () => data())
+    await render()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.emitted('state')).toEqual([['ready'], ['ready']])
+    // Act
+    await button('Pause display').trigger('click')
+    loadTail.mockImplementation(async () => data([], 'missing'))
+    await vi.advanceTimersByTimeAsync(1000)
+    loadTail.mockRejectedValue(new Error('network'))
+    await vi.advanceTimersByTimeAsync(1000)
+    loadTail.mockImplementation(async () => data([], 'unreadable'))
+    await vi.advanceTimersByTimeAsync(1000)
+    // Assert
+    expect(loadTail).toHaveBeenCalledTimes(5)
+    expect(wrapper.emitted('state')).toEqual([['ready'], ['ready'], ['missing'], ['unreadable']])
+  })
+
+  it('puts the slots beside the path and after the title, and adds nothing without them', async () => {
+    // Arrange
+    const firstChildren = () => [...wrapper.get('.viewer-header').element.children].slice(0, 3).map((item) => item.className)
+    await render()
+    expect(firstChildren()).toEqual(['viewer-title', 'log-path', 'toolbar'])
+    wrapper.unmount()
+    // Act
+    await render({ embedded: true }, { 'path-extra': '<i class="extra" />', actions: '<button class="act" />' })
+    // Assert
+    expect(wrapper.get('h2').text()).toBe('Log viewer')
+    expect(wrapper.get('.log-path').text()).toBe('/logs/access.log')
+    expect(wrapper.get('.log-path').element.nextElementSibling).toBe(wrapper.get('.extra').element)
+    expect(wrapper.get('.viewer-heading > :last-child').find('.act').exists()).toBe(true)
+    expect(wrapper.findAll('.log-path, h2')).toHaveLength(2)
   })
 
   it('selection inside a table cell freezes the rows', async () => {
