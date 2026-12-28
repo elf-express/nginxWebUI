@@ -210,14 +210,19 @@ public class DashboardService {
 	}
 
 	/** 1 計入、0 分不出站台（不計入並標示）、-1 不屬於這個站台 */
-	private static int match(HttpServerSelector selector, String serverId, String host) {
+	private static int match(HttpServerSelector selector, String serverId, String host, boolean noHost) {
 		if (selector == null) {
 			return 1;
 		}
-		if (host == null) {
+		List<String> ids;
+		// 沒有 Host 的請求與事件以各 listen 端點的預設站台為候選；host 為 null 而非 noHost（沒有站台欄位的行）分不出站台
+		if (noHost) {
+			ids = selector.defaultCandidates();
+		} else if (host == null) {
 			return 0;
+		} else {
+			ids = selector.candidates(host);
 		}
-		List<String> ids = selector.candidates(host);
 		if (!ids.contains(serverId)) {
 			return -1;
 		}
@@ -250,7 +255,7 @@ public class DashboardService {
 			long t = line.time().toEpochMilli();
 			observedFrom = observedFrom == null || t < observedFrom ? t : observedFrom;
 			observedTo = observedTo == null || t > observedTo ? t : observedTo;
-			int m = match(selector, serverId, line.host());
+			int m = match(selector, serverId, line.host(), line.host() == null && line.hostLogged());
 			if (m == 0) {
 				reasons.add("ambiguous_host");
 			}
@@ -342,7 +347,7 @@ public class DashboardService {
 			if (e.getEventTime() < observedFrom || e.getEventTime() >= observedTo) {
 				continue;
 			}
-			int m = match(selector, serverId, e.getHost());
+			int m = match(selector, serverId, e.getHost(), StrUtil.isBlank(e.getHost()));
 			if (m == 0) {
 				reasons.add("ambiguous_host");
 			}

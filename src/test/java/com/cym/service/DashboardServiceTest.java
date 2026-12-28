@@ -462,8 +462,80 @@ class DashboardServiceTest {
 		event("198.51.100.8", "2026-12-04T09:11:00Z", "blog.example.test", ",vpatch,");
 		Map<String, Object> blog = section("s-blog", 3600, "waf");
 		assertEquals(1L, data(blog).get("blocks"));
-		assertTrue(reasons(blog).contains("ambiguous_host"));
-		assertEquals(DashboardService.PARTIAL, blog.get("status"));
+		assertFalse(reasons(blog).contains("ambiguous_host"));
+		assertEquals(DashboardService.COMPLETE, blog.get("status"));
+	}
+
+	/** 有站台欄位但值為空或 "-" 的流量行（parse 出來 host 為 null、hostLogged 為 true） */
+	private void noHostLine(String ip, String at) {
+		lines.add(new BlockedRequestLogReader.Line(ip, Instant.parse(at), 200, "GET /secret?token=1 HTTP/1.1", "SecretAgent/1.0", null, true));
+	}
+
+	/** 80 埠上的站台 a（預設）與 b */
+	private void defaultSiteAndOther() {
+		servers.clear();
+		server("a", "a.example.test").setDef(1);
+		server("b", "b.example.test");
+	}
+
+	/** 80 埠預設 a、443 埠預設 c */
+	private void twoListenDefaults() {
+		servers.clear();
+		server("a", "a.example.test").setDef(1);
+		Server c = server("c", "c.example.test");
+		c.setListen("443");
+		c.setDef(1);
+	}
+
+	@Test
+	void trafficNoHostCountsForDefaultSite() {
+		defaultSiteAndOther();
+		noHostLine("198.51.100.1", "2026-12-04T09:30:00Z");
+		Map<String, Object> a = section("a", 3600, "traffic");
+		assertEquals(1L, data(a).get("requests"));
+		assertFalse(reasons(a).contains("ambiguous_host"));
+		Map<String, Object> b = section("b", 3600, "traffic");
+		assertEquals(0L, data(b).get("requests"));
+		assertFalse(reasons(b).contains("ambiguous_host"));
+	}
+
+	@Test
+	void trafficNoHostAmbiguousWithTwoListenDefaults() {
+		twoListenDefaults();
+		noHostLine("198.51.100.1", "2026-12-04T09:30:00Z");
+		Map<String, Object> a = section("a", 3600, "traffic");
+		assertEquals(0L, data(a).get("requests"));
+		assertTrue(reasons(a).contains("ambiguous_host"));
+	}
+
+	@Test
+	void wafNoHostCountsForDefaultSite() {
+		defaultSiteAndOther();
+		event("198.51.100.9", "2026-12-04T09:10:00Z", null, ",vpatch,");
+		Map<String, Object> a = section("a", 3600, "waf");
+		assertEquals(1L, data(a).get("blocks"));
+		assertFalse(reasons(a).contains("ambiguous_host"));
+		Map<String, Object> b = section("b", 3600, "waf");
+		assertEquals(0L, data(b).get("blocks"));
+		assertFalse(reasons(b).contains("ambiguous_host"));
+	}
+
+	@Test
+	void wafBlankHostCountsForDefaultSite() {
+		defaultSiteAndOther();
+		event("198.51.100.9", "2026-12-04T09:10:00Z", "", ",vpatch,");
+		assertEquals(1L, data(section("a", 3600, "waf")).get("blocks"));
+		event("198.51.100.8", "2026-12-04T09:11:00Z", "  ", ",vpatch,");
+		assertEquals(2L, data(section("a", 3600, "waf")).get("blocks"));
+	}
+
+	@Test
+	void wafNoHostAmbiguousWithTwoListenDefaults() {
+		twoListenDefaults();
+		event("198.51.100.9", "2026-12-04T09:10:00Z", null, ",vpatch,");
+		Map<String, Object> a = section("a", 3600, "waf");
+		assertEquals(0L, data(a).get("blocks"));
+		assertTrue(reasons(a).contains("ambiguous_host"));
 	}
 
 	@Test
