@@ -54,10 +54,10 @@ import cn.hutool.json.JSONUtil;
 class LogControllerTest {
 
 	@Test
-	void explicitVueOverridesLegacyPagingForm() {
+	void pagingFormPostReturnsShell() {
 		ContextHolder.currentSet(new FakeContext("/adminPage/log").method("POST")
-				.param("curr", "1").param("limit", "10").param("_csrf", "token").param("legacy", "0"));
-		ModelAndView view = new LogController().index(new ModelAndView(), new Page<>(), "0");
+				.param("curr", "1").param("limit", "10").param("_csrf", "token"));
+		ModelAndView view = new LogController().index(new ModelAndView());
 		assertEquals("/adminPage/log/spa.html", view.view());
 	}
 
@@ -578,17 +578,13 @@ class LogControllerTest {
 
 		assertTrue(result.isSuccess());
 		assertEquals("<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>", result.getObj());
-		ModelAndView view = controller.tail(new ModelAndView(), "legacy", "http", "1");
-		assertEquals("/adminPage/log/tail.html", view.view());
-		assertEquals("legacy", view.model().get("id"));
 	}
 
-	@ParameterizedTest
-	@NullAndEmptySource
-	@ValueSource(strings = { "0", "true" })
-	void tailDefaultsToVueViewerAndPreservesRawIdForTemplateEscaping(String legacy) {
+	@Test
+	void tailKeepsRawIdForTemplateEscaping() {
 		String id = "saved-\"<&>";
-		ModelAndView view = new LogController().tail(new ModelAndView(), id, "http", legacy);
+		ContextHolder.currentSet(new FakeContext("/adminPage/log/tail").param("id", id).param("legacy", "1"));
+		ModelAndView view = new LogController().tail(new ModelAndView(), id, "http");
 		assertEquals("/adminPage/log/tailSpa.html", view.view());
 		assertEquals(id, view.model().get("id"));
 	}

@@ -1,4 +1,4 @@
-// E-821、E-822：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
+// E-821、E-822、E-823：頁面進入點一律回 Vue 殼，legacy=1 與舊頁的分頁表單 POST 不再打開舊頁。
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -96,6 +96,7 @@ const PAGES = [
   { page: 'remote', legacyOnly: '#tree-table, #windowDiv' },
   { page: 'siteResource', legacyOnly: '.layui-tab' },
   { page: 'sso', legacyOnly: '#addForm' },
+  { page: 'log', legacyOnly: '.layui-body .layui-table' },
 ];
 
 for (const row of PAGES) {
@@ -362,6 +363,32 @@ test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
       }
     }
   }
+});
+
+test('paging form post returns vue page: log', async ({ page }) => {
+  await login(page);
+  const response = await formPost(page, '/adminPage/log', { curr: '2', limit: '10' });
+  expect(response.status()).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('/js/spa/log.js');
+  expect(html).not.toContain('layui-table');
+});
+
+test('log tail keeps id with legacy flag', async ({ page }) => {
+  await login(page);
+  // 進入點不查資料庫，id 不必存在。&amp; 在少跳脫或多跳脫一次時都會還原成別的字；引號在沒跳脫時會截斷屬性
+  const id = 'e823-"<&amp;>+\'';
+  const url = '/adminPage/log/tail?id=' + encodeURIComponent(id) + '&legacy=1';
+
+  const response = await page.request.get(url);
+  expect(response.status()).toBe(200);
+  const html = await response.text();
+  expect(html).toContain('/js/spa/logTail.js');
+  expect(html).toContain('id="logTailApp"');
+  expect(html).not.toContain('/js/adminPage/');
+
+  await page.goto(url);
+  await expect(page.locator('#logTailApp')).toHaveAttribute('data-log-id', id);
 });
 
 test('paging form post without token is rejected', async ({ page }) => {

@@ -55,11 +55,6 @@ async function confirm(page) {
   await submit(page);
 }
 
-async function legacy(page) {
-  await expect(page).toHaveURL(/legacy=1/);
-  await expect(page.locator('#app')).toHaveCount(0);
-  await expect(page.locator('.layui-body .layui-table')).toBeVisible();
-}
 test('loads Vue version by default', async ({ page }) => {
   await open(page);
   await expect(page.locator('script[src*="/js/spa/log.js"]')).toHaveCount(1);
@@ -71,11 +66,6 @@ test('POST with forwarded paging parameters and no legacy form field still retur
   const response = await csrfPost(page, url, { form: { curr: '2', limit: '10' } });
   expect(response.ok()).toBe(true);
   expect(await response.text()).toContain('/js/spa/log.js');
-});
-
-test('legacy=1 shows old page', async ({ page }) => {
-  await page.goto(url + '?legacy=1');
-  await legacy(page);
 });
 
 for (const [name, pattern, response, textOf] of [
