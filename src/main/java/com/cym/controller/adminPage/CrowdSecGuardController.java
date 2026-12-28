@@ -142,11 +142,13 @@ public class CrowdSecGuardController extends BaseController {
 		int span = minutes == null || minutes <= 0 ? 60 : Math.min(minutes, MAX_MINUTES);
 		List<Server> httpServers = serverService.getListByProxyType(new String[] { "0" });
 		Predicate<String> filter = null;
+		boolean includeNoHost = false;
 		if (StrUtil.isNotBlank(serverId)) {
 			filter = hostFilter(httpServers, serverId);
+			includeNoHost = includeNoHost(httpServers, serverId);
 		}
 		Path log = Path.of(homeConfig.home, "log", "access.log");
-		BlockedRequestLogReader.Result r = readBlocked(log, filter, Instant.now().minusSeconds(span * 60L));
+		BlockedRequestLogReader.Result r = readBlocked(log, filter, includeNoHost, Instant.now().minusSeconds(span * 60L));
 		Map<String, Object> obj = new LinkedHashMap<>();
 		obj.put("rows", blockedRows(r.rows(), httpServers, requestCountry(geoLookup::country)));
 		obj.put("hostSupported", r.hostSupported());
@@ -167,6 +169,11 @@ public class CrowdSecGuardController extends BaseController {
 	static Predicate<String> hostFilter(List<Server> httpServers, String serverId) {
 		HttpServerSelector selector = new HttpServerSelector(httpServers);
 		return host -> selector.candidates(host).contains(serverId);
+	}
+
+	/** 沒有 Host 的請求算不算這個站台：它是某個 listen 端點的預設站台時算 */
+	static boolean includeNoHost(List<Server> httpServers, String serverId) {
+		return new HttpServerSelector(httpServers).defaultCandidates().contains(serverId);
 	}
 
 	/**
@@ -209,7 +216,12 @@ public class CrowdSecGuardController extends BaseController {
 	 * 涵蓋時間、hostSupported、truncated 仍依整份日誌回傳。
 	 */
 	static BlockedRequestLogReader.Result readBlocked(Path log, Predicate<String> hostFilter, Instant since) {
-		return BlockedRequestLogReader.readMatching(log, BlockedRequestLogReader.DEFAULT_MAX_BYTES, hostFilter, since);
+		return readBlocked(log, hostFilter, false, since);
+	}
+
+	/** 同 {@link #readBlocked(Path, Predicate, Instant)}，另可讓篩站台時有站台欄位但值為空的行計入 */
+	static BlockedRequestLogReader.Result readBlocked(Path log, Predicate<String> hostFilter, boolean includeNoHost, Instant since) {
+		return BlockedRequestLogReader.readMatching(log, BlockedRequestLogReader.DEFAULT_MAX_BYTES, hostFilter, includeNoHost, since);
 	}
 
 	@Mapping("bans")

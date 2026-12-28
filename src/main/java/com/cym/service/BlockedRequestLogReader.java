@@ -44,7 +44,12 @@ public final class BlockedRequestLogReader {
 	private BlockedRequestLogReader() {
 	}
 
-	public record Line(String ip, Instant time, int status, String request, String userAgent, String host) {
+	/** hostLogged：這行有沒有 "$host" 欄位（值為空或 "-" 也算有） */
+	public record Line(String ip, Instant time, int status, String request, String userAgent, String host, boolean hostLogged) {
+		/** host 不為 null 表示有站台欄位 */
+		public Line(String ip, Instant time, int status, String request, String userAgent, String host) {
+			this(ip, time, status, request, userAgent, host, host != null);
+		}
 	}
 
 	/** statuses：狀態碼 → 次數，依狀態碼排序，不可修改 */
@@ -59,7 +64,7 @@ public final class BlockedRequestLogReader {
 			boolean readable, boolean rowsTruncated) {
 	}
 
-	/** 解析一行；格式不符回 null。host 欄位不存在或為 "-" 時 host 為 null */
+	/** 解析一行；格式不符回 null。host 欄位不存在、為空或為 "-" 時 host 為 null，有沒有欄位看 hostLogged */
 	public static Line parse(String text) {
 		if (text == null) {
 			return null;
@@ -81,10 +86,11 @@ public final class BlockedRequestLogReader {
 			return null;
 		}
 		String host = m.group(6);
+		boolean hostLogged = host != null;
 		if (host != null && (host.isEmpty() || "-".equals(host))) {
 			host = null;
 		}
-		return new Line(m.group(1), time, status, m.group(3), m.group(5), host);
+		return new Line(m.group(1), time, status, m.group(3), m.group(5), host, hostLogged);
 	}
 
 	/**
@@ -102,6 +108,16 @@ public final class BlockedRequestLogReader {
 	 * @param since      只算這個時間之後；null 表示不篩
 	 */
 	public static Result readMatching(Path file, long maxBytes, Predicate<String> hostFilter, Instant since) {
+		return readMatching(file, maxBytes, hostFilter, false, since);
+	}
+
+	/**
+	 * 同 {@link #readMatching(Path, long, Predicate, Instant)}，另可決定篩站台時沒有 Host 的行算不算。
+	 *
+	 * @param includeNoHost hostFilter 非 null 時，有站台欄位但值為空或 "-" 的行要不要計入（不傳進篩選器）；
+	 *                      沒有站台欄位的行不計入。hostFilter 為 null 時沒有作用，全部計入
+	 */
+	public static Result readMatching(Path file, long maxBytes, Predicate<String> hostFilter, boolean includeNoHost, Instant since) {
 		List<String> lines = new ArrayList<>();
 		boolean truncated = false;
 		boolean readable = false;
@@ -134,7 +150,7 @@ public final class BlockedRequestLogReader {
 			if (l == null) {
 				continue;
 			}
-			if (l.host() != null) {
+			if (l.hostLogged()) {
 				hostSupported = true;
 			}
 			from = from == null || l.time().isBefore(from) ? l.time() : from;
@@ -142,8 +158,11 @@ public final class BlockedRequestLogReader {
 			if (!BLOCKED.contains(l.status()) || (since != null && l.time().isBefore(since))) {
 				continue;
 			}
-			if (hostFilter != null && (l.host() == null || !hostFilter.test(l.host()))) {
-				continue;
+			if (hostFilter != null) {
+				boolean matches = l.host() == null ? includeNoHost && l.hostLogged() : hostFilter.test(l.host());
+				if (!matches) {
+					continue;
+				}
 			}
 			String key = l.ip() + "\u0000" + (l.host() == null ? "" : l.host().toLowerCase(Locale.ROOT));
 			agg.computeIfAbsent(key, k -> new Agg(l.ip(), l.host())).add(l);
