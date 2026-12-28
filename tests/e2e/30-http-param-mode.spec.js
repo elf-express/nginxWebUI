@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { login, csrfPost } = require('./helpers');
 
 async function openPanel(page) {
   await page.getByRole('button', { name: /设置http参数|設置http參數|HTTP params/ }).click();
@@ -44,15 +44,8 @@ test.describe('http 參數配置頁 — 參數面板三態 mode', () => {
 
   test('後端 enforce:送空 checkedIds,locked 仍 enable=true', async ({ page }) => {
     try {
-      const status = await page.evaluate(async () => {
-        const res = await fetch('/adminPage/http/saveEnable', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrfToken() },
-          body: 'checkedIds=',
-        });
-        return res.status;
-      });
-      expect(status).toBe(200);
+      const res = await csrfPost(page, '/adminPage/http/saveEnable', { form: { checkedIds: '' } });
+      expect(res.status()).toBe(200);
 
       await reopenPanel(page);
       const lockedAllChecked = await page.evaluate(() => {

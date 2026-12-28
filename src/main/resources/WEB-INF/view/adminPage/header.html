@@ -1,3 +1,5 @@
+<#-- Vue 外框啟用後藏起舊頁首與舊選單；失敗時照常顯示 -->
+<style>body[data-admin-shell=active] .layui-header, body[data-admin-shell=active] .layui-side { display: none; }</style>
 <div class="layui-header">
 	<div class="layui-logo" style="display:flex;align-items:center;justify-content:center;width:200px;height:60px;padding:0;">
 		<#if brandLogoUrl??>
@@ -71,7 +73,7 @@
 <#include '/adminPage/select_lang.html'/>
 
 <script>
-// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行，只取一次）；Vue 外框載入中時不在 load 時取得，由外框回退時呼叫
+// 取得 Nginx 版本資訊（延遲到 jQuery 載入後執行，只取一次）
 var legacyNginxInfoLoaded = false;
 function loadLegacyNginxInfo() {
     if (legacyNginxInfoLoaded || typeof $ === 'undefined') return;
@@ -89,9 +91,7 @@ function loadLegacyNginxInfo() {
         }
     });
 }
-window.addEventListener('load', function() {
-    if (!window.__adminShellPending) loadLegacyNginxInfo();
-});
+window.addEventListener('load', loadLegacyNginxInfo);
 
 function showModuleList() {
     var modules = window._nginxModules || [];

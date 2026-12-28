@@ -651,7 +651,7 @@ test('no extra getLocalType', async ({ page }) => {
   requests.length = 0;
   await openShell(page, '/adminPage/basic');
   await page.waitForTimeout(1000);
-  expect(requests).toHaveLength(1);
+  expect(requests.length).toBe(0);
   expect(label).not.toBe('');
   await expect(nodeName(page)).toHaveText(label);
   expect(errors).toEqual([]);
@@ -898,37 +898,79 @@ test('reverse proxy host still loads shell', async ({ page }) => {
   }
 });
 
-test('shell falls back to legacy', async ({ page }) => {
-  const errors = await loginWide(page);
-  const closeLayers = () => page.evaluate(() => window.layer.closeAll());
-  for (const [name, breakShell] of [
-    ['bootstrap 500', () => page.route('**/adminPage/shell/bootstrap', (route) => route.fulfill({ status: 500, body: '' }))],
-    ['entry 404', () => page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }))],
-    ['empty menu', () => rewriteBootstrap(page, (obj) => { obj.menu.groups = []; })],
-  ]) {
-    // 舊 header 的 jQuery 會加上 ?_=時間戳
-    await page.route('**/adminPage/monitor/nginxInfo*', routeJson({ version: '1.25.0', modules: ['m'] }));
-    await breakShell();
-    await page.goto('/adminPage/basic');
-    await expect(page.locator('#nginxVersionLink'), name).toContainText('Nginx 1.25.0');
-    await expect(page.locator('.layui-header'), name).toBeVisible();
-    await expect(page.locator('.layui-side'), name).toBeVisible();
-    await expect(page.locator('body[data-admin-shell]'), name).toHaveCount(0);
+const shellFailure = (page) => page.locator('#adminShellApp [data-load-failed]');
 
-    await page.locator('.layui-header button[onclick="showHelp()"]').click();
-    await expect(page.locator('.layui-layer-page'), name).toBeVisible();
-    await closeLayers();
-    await expect(page.locator('.layui-layer-page'), name).toHaveCount(0);
-    await page.locator('.layui-header button[onclick="changeLang()"]').click();
-    await expect(page.locator('#changeLangDiv'), name).toBeVisible();
-    await closeLayers();
-    await expect(page.locator('.layui-layer-page'), name).toHaveCount(0);
-    let dialog;
-    page.once('dialog', (d) => { dialog = [d.type(), d.message()]; void d.dismiss(); });
-    await page.locator('.layui-header button[onclick="loginOut()"]').click();
-    expect(dialog, name).toEqual(['confirm', messages['baseStr.exit']]);
-    expect(new URL(page.url()).pathname, name).toBe('/adminPage/basic');
+test('shell failure shows a message', async ({ page }) => {
+  const errors = await loginWide(page);
+  const builtIn = { message: 'Failed to load the menu and header.', reload: 'Reload' };
+  const translated = { message: messages['shellStr.shellLoadFailed'], reload: messages['spaStr.reload'] };
+  expect(translated).toEqual({ message: expect.stringMatching(/\S/), reload: expect.stringMatching(/\S/) });
+  await page.addInitScript(() => {
+    window.__resizes = 0;
+    window.addEventListener('resize', () => { window.__resizes += 1; });
+  });
+  const documents = [];
+  page.on('request', (req) => { if (req.isNavigationRequest() && req.frame() === page.mainFrame()) documents.push(req.url()); });
+  const bootstrap500 = () => page.route('**/adminPage/shell/bootstrap', (route) => route.fulfill({ status: 500, body: '' }));
+  const entry404 = () => page.route('**/js/spa/adminShell.js*', (route) => route.fulfill({ status: 404, body: '' }));
+  for (const [name, text, breakShell] of [
+    ['bootstrap 500', builtIn, bootstrap500],
+    ['entry 404', translated, entry404],
+    ['entry 404 and bootstrap 500', builtIn, async () => { await entry404(); await bootstrap500(); }],
+    ['empty menu', translated, () => rewriteBootstrap(page, (obj) => { obj.menu.groups = []; })],
+  ]) {
+    await breakShell();
+    documents.length = 0;
+    await page.goto('/adminPage/basic');
+    await expect(shellFailure(page), name).toBeVisible();
+    await expect(shellFailure(page).locator('p'), name).toHaveText(text.message);
+    await expect(shellFailure(page).locator('button'), name).toHaveCount(1);
+    await expect(shellFailure(page).locator('button'), name).toBeVisible();
+    await expect(shellFailure(page).locator('button'), name).toHaveText(text.reload);
+    await expect(page.locator('#app h1'), name).toBeVisible();
+    // 給自動重新載入、轉址或補發 resize 發生的時間：這裡驗的是「沒有發生」
+    await page.waitForTimeout(500);
+    for (const selector of ['.layui-header', '.layui-side', 'body[data-admin-shell]']) {
+      await expect(page.locator(selector), `${name} ${selector}`).toHaveCount(0);
+    }
+    await expect(page, name).toHaveURL('/adminPage/basic');
+    expect(await page.evaluate(() => window.__resizes), name).toBe(0);
+    expect(documents.length, name).toBe(1);
+
     await page.unrouteAll({ behavior: 'wait' });
+    await shellFailure(page).locator('button').click();
+    await expect(page.locator('body[data-admin-shell="active"]'), name).toHaveCount(1);
+    await expect(shellHeader(page), name).toBeVisible();
+    await expect(shellFailure(page), name).toHaveCount(0);
+    await expect(page, name).toHaveURL('/adminPage/basic');
+    expect(documents.length, name).toBe(2);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('shell failure text in three languages', async ({ page }) => {
+  await login(page);
+  try {
+    for (const [lang, text] of [
+      ['zh', '菜单与页首载入失败'],
+      ['zh_TW', '選單與頁首載入失敗'],
+      ['en_US', 'Failed to load the menu and header.'],
+    ]) {
+      await setLang(page, lang);
+      expect((await bootstrap(page.request)).messages['shellStr.shellLoadFailed'], lang).toBe(text);
+    }
+  } finally {
+    await setLang(page, 'zh');
+  }
+});
+
+// 舊頁到 E-827 前仍引入舊頁首與舊選單
+test('active shell hides the legacy frame on legacy pages', async ({ page }) => {
+  const errors = await loginWide(page);
+  await openShell(page, '/adminPage/basic?legacy=1');
+  for (const selector of ['.layui-header', '.layui-side']) {
+    await expect(page.locator(selector), selector).toHaveCount(1);
+    await expect(page.locator(selector), selector).toBeHidden();
   }
   expect(errors).toEqual([]);
 });

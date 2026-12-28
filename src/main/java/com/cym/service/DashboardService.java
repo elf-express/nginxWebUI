@@ -325,7 +325,7 @@ public class DashboardService {
 		if (st.syncedUntil() == null || st.syncedUntil() < to - SYNC_LAG_MS) {
 			reasons.add("sync_behind");
 		}
-		if (st.gapFrom() != null && st.gapTo() != null && st.gapFrom() < to && st.gapTo() > from) {
+		if (st.gaps().stream().anyMatch(g -> g.get("from") < to && g.get("to") > from)) {
 			reasons.add("sync_gap");
 		}
 		if (retentionStart > from) {
