@@ -440,7 +440,7 @@ test('limited still reads', async () => {
   ];
 
   await measure(ranNoTest, async () => {
-    for (const url of ['/adminPage/http', '/adminPage/conf', '/adminPage/bak', '/adminPage/http?legacy=1', '/adminPage/conf?legacy=1']) {
+    for (const url of ['/adminPage/http', '/adminPage/conf']) {
       const response = await limited.get(url);
       expect(response.status(), url).toBe(200);
       expect(response.url(), '沒有被轉到登入頁').toBe(BASE_URL + url);

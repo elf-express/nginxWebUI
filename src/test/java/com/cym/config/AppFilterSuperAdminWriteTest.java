@@ -508,9 +508,8 @@ class AppFilterSuperAdminWriteTest {
 			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
 		}
 		Admin restricted = storedAdmin("e616-limited-read", 1);
-		for (String path : List.of("/adminPage/denyAllow", "/adminPage/denyAllow/detail")) {
-			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
-		}
+		// GET /adminPage/denyAllow 在過濾器就轉址，見 AppFilterTest.legacyPageUrlsRedirectToVuePages
+		assertEquals(1, run(loggedIn("/adminPage/denyAllow/detail", restricted).method("GET")));
 		apiAdmin("e616-limited-read-token", 1);
 		assertEquals(1, run(new FakeContext("/api/denyAllow/getList").method("POST").header("token", "e616-limited-read-token")));
 	}
@@ -628,7 +627,9 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void certReadPathsStayOpen() throws Throwable {
 		Admin restricted = storedAdmin("e617-limited-read", 1);
-		for (String path : List.of("/adminPage/cert", "/adminPage/cert/detail", "/adminPage/protectionCert/certPage")) {
+		// GET /adminPage/cert 在過濾器就轉址，見 AppFilterTest.legacyPageUrlsRedirectToVuePages
+		assertFalse(AppFilter.requiresSuperAdminWrite("/adminPage/cert"));
+		for (String path : List.of("/adminPage/cert/detail", "/adminPage/protectionCert/certPage")) {
 			assertFalse(AppFilter.requiresSuperAdminWrite(path), path);
 			assertEquals(1, run(loggedIn(path, restricted).method("GET")), path);
 		}
@@ -1144,9 +1145,12 @@ class AppFilterSuperAdminWriteTest {
 	void confReadPathsStayOpen() throws Throwable {
 		Admin restricted = storedAdmin("e743-limited-read", 1);
 		for (String path : CONF_ADMIN_READ_PATHS) {
+			if ("/adminPage/bak".equals(path)) {
+				continue; // 在過濾器就轉址，見 AppFilterTest.legacyPageUrlsRedirectToVuePages
+			}
 			assertEquals(1, run(loggedIn(path, restricted)), path);
 		}
-		for (String path : List.of("/adminPage/conf", "/adminPage/bak", "/adminPage/http")) {
+		for (String path : List.of("/adminPage/conf", "/adminPage/http")) {
 			assertEquals(1, run(loggedIn(path, restricted).method("GET").param("legacy", "1")), path + "?legacy=1");
 		}
 		apiAdmin("e743-limited-read-token", 1);
