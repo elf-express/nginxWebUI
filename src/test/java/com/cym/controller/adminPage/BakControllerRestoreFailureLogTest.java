@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.cym.controller.adminPage.BakControllerRestoreLockTest.Saved;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
+import com.cym.model.OperateLog;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.utils.ConfDirWriter;
@@ -27,6 +28,7 @@ import com.cym.utils.ConfDirWriter.FileOps;
 import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import cn.hutool.core.util.ReflectUtil;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
@@ -186,6 +188,46 @@ class BakControllerRestoreFailureLogTest {
         restore.stopped(restore.text("commonStr.errorInfo"), result, before);
         failedAt("read-backup", id, "Read 1 of 2 files");
         assertEquals(0, restore.check.calls);
+    }
+
+    /** 只有寫操作日誌會失敗 */
+    void failOperateLog() {
+        restore.db.beforeInsert = row -> {
+            if (row instanceof OperateLog) {
+                throw new RuntimeException("simulated log failure");
+            }
+        };
+    }
+
+    @Test void logFailureStillReportsRestored() throws Exception {
+        String id = restore.insert(BakControllerRestoreLockTest.X);
+        int earlier = restore.backups().size();
+        failOperateLog();
+
+        JsonResult result = restore.restore(id);
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        assertEquals(restore.text("bakStr.restoreLogMissing"), result.getObj());
+        assertEquals(BakControllerRestoreLockTest.X.main(), restore.disk().main());
+        assertEquals(earlier + 1, restore.backups().size());
+        assertEquals(List.of(), restore.db.findAll(OperateLog.class));
+        ILoggingEvent event = logs.onlyWarn("stage=", "stage=operate-log", "bak=" + id);
+        assertEquals(Level.WARN, event.getLevel());
+        assertNotNull(event.getThrowableProxy());
+        String line = text(event);
+        assertTrue(line.contains("Restored backup") && line.contains("simulated log failure"), line);
+        assertFalse(line.contains("Restore failed"), line);
+    }
+
+    @Test void logFailureWithoutCheckJoinsBothNotices() throws Exception {
+        restore.base.settings.set("nginxExe", "");
+        failOperateLog();
+
+        JsonResult result = restore.restore();
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        assertEquals(restore.text("bakStr.restoreCheckSkipped") + " " + restore.text("bakStr.restoreLogMissing"),
+                result.getObj());
     }
 
     @Test void successfulRestoreHasNoStageWarn() throws Exception {

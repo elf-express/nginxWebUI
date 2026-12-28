@@ -245,14 +245,26 @@ public class BakController extends BaseController {
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 		String adminName = restoreAdminName();
+		// E-883：設定已經寫回，日誌寫不進去不能讓整次還原看起來失敗
+		boolean logged = true;
 		if (operateLogService != null && StrUtil.isNotBlank(adminName)) {
-			operateLogService.addLog(before, bak.getContent(), adminName);
+			try {
+				operateLogService.addLog(before, bak.getContent(), adminName);
+			} catch (RuntimeException ex) {
+				logged = false;
+				logger.warn("Restored backup {} but the operation log was not written: bak={} stage=operate-log", bak.getId(),
+						bak.getId(), ex);
+			}
 		}
+		List<String> notices = new ArrayList<>();
 		if (!checked) {
 			logger.warn("Restored backup {} by {} without nginx -t: the nginx executable is not set", bak.getId(), adminName);
-			return renderSuccess(m.get("bakStr.restoreCheckSkipped"));
+			notices.add(m.get("bakStr.restoreCheckSkipped"));
 		}
-		return renderSuccess();
+		if (!logged) {
+			notices.add(m.get("bakStr.restoreLogMissing"));
+		}
+		return notices.isEmpty() ? renderSuccess() : renderSuccess(String.join(" ", notices));
 	}
 
 	/** 對備份內容跑一次 nginx -t；通過回 null，否則回要顯示的錯誤訊息。 */

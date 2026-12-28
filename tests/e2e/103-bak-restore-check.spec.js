@@ -298,6 +298,24 @@ test('restore ui vue shows missing include for spaced sub name', async ({ page }
   expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
 });
 
+test('restore ui vue warns when operation log is not written', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreLogMissing']).toBeTruthy();
+  await openVueBackups(page);
+  withDb(db => db.exec('ALTER TABLE operate_log RENAME TO operate_log_hidden'));
+  try {
+    await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(page.getByText(m['bakStr.operationSuccess'], { exact: true })).toBeVisible();
+    await expect(page.locator('.ant-message-warning')).toHaveText(m['bakStr.restoreLogMissing']);
+  } finally {
+    withDb(db => db.exec('ALTER TABLE operate_log_hidden RENAME TO operate_log'));
+  }
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
+});
+
 test('restore ui vue failure after closing the dialog is still shown', async ({ page }) => {
   await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
   const id = await seed(page, 'BAD', [['a.conf', 'ok']]);
