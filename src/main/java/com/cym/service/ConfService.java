@@ -1923,16 +1923,25 @@ public class ConfService {
 	 * E-537：一併建立 temp/logs/，帶 -p temp/ 驗證時 nginx 才開得了預設的 logs/error.log。
 	 */
 	public String writeTempConf(String home, String nginxContent, List<String> subContent, List<String> subName) {
+		return writeTemp(home, nginxContent, subContent, subName, false);
+	}
+
+	/** E-883：子檔照原名寫進 temp/conf.d，用來校驗備份（還原寫回的就是原名）。 */
+	public String writeTempConfKeepingNames(String home, String nginxContent, List<String> subContent, List<String> subName) {
+		return writeTemp(home, nginxContent, subContent, subName, true);
+	}
+
+	private String writeTemp(String home, String nginxContent, List<String> subContent, List<String> subName, boolean keepNames) {
 		String fileTemp = home + "temp/nginx.conf";
 		List<Child> children = checkedChildren(fileTemp, subContent, subName);
 		FileUtil.del(home + "temp");
-		writeConfiguration(fileTemp, nginxContent, children, false, null);
+		writeConfiguration(fileTemp, nginxContent, children, false, null, keepNames);
 		FileUtil.mkdir(home + "temp/logs");
 		return fileTemp;
 	}
 
 	public void replace(String nginxPath, String nginxContent, List<String> subContent, List<String> subName, Boolean isReplace, String adminName) {
-		writeConfiguration(nginxPath, nginxContent, checkedChildren(nginxPath, subContent, subName), isReplace, adminName);
+		writeConfiguration(nginxPath, nginxContent, checkedChildren(nginxPath, subContent, subName), isReplace, adminName, false);
 	}
 
 	private record Child(String name, String content) {}
@@ -1954,7 +1963,8 @@ public class ConfService {
 		return children;
 	}
 
-	private void writeConfiguration(String nginxPath, String nginxContent, List<Child> children, boolean isReplace, String adminName) {
+	private void writeConfiguration(String nginxPath, String nginxContent, List<Child> children, boolean isReplace, String adminName,
+			boolean keepNames) {
 		String beforeConf = null;
 		if (isReplace) {
 			// 先读取已有的配置
@@ -1962,9 +1972,10 @@ public class ConfService {
 		}
 
 		File mainFile = new File(nginxPath).getAbsoluteFile();
-		// E-723：子檔、主檔、清除的順序與原子換檔都在 ConfDirWriter；這裡只先把檔名的空格換成底線
+		// E-723：子檔、主檔、清除的順序與原子換檔都在 ConfDirWriter；這裡只先把檔名的空格換成底線（E-883：校驗備份時保留原名）
 		List<ConfDirWriter.Entry> entries = children.stream()
-				.map(child -> new ConfDirWriter.Entry(child.name().replace(' ', '_'), child.content())).toList();
+				.map(child -> new ConfDirWriter.Entry(keepNames ? child.name() : child.name().replace(' ', '_'), child.content()))
+				.toList();
 		try {
 			confDirWriter.write(mainFile, nginxContent, entries);
 		} catch (IOException e) {

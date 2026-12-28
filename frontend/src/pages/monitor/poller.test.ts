@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
-import { LOAD_DELAY_MS, NETWORK_DELAY_MS, createPoller } from './poller'
+import { LOAD_DELAY_MS, createPoller } from './poller'
 
 function deferred<T>() {
   let resolve!: (v: T) => void
@@ -34,9 +34,8 @@ afterEach(() => {
 })
 
 describe('poller constants', () => {
-  it('load waits one second and network two seconds after the previous response', () => {
+  it('load waits one second after the previous response', () => {
     expect(LOAD_DELAY_MS).toBe(1000)
-    expect(NETWORK_DELAY_MS).toBe(2000)
   })
 })
 

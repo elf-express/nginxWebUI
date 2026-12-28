@@ -32,7 +32,7 @@
 #### Scenario: 本機回 404
 
 - **WHEN** 本機模式，`pageData` 或 `certPage` 回 404
-- **THEN** 同其他讀取失敗：顯示 `spaStr.loadFailed`，可按 `spaStr.reload` 重新載入。
+- **THEN** 同其他讀取失敗：`pageData` 顯示 `spaStr.loadFailed`，`certPage` 顯示 `commonStr.errorInfo`；兩者都可按 `spaStr.reload` 重新載入。
 
 ### Requirement: 不載入外部資源
 

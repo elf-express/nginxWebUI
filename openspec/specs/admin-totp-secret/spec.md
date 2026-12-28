@@ -186,52 +186,9 @@ Vue 測試對話框 MUST 送出 `id` 與 `code`，MUST NOT 送 `key`。
 - **WHEN** 同一對話框填不在 `K` 前後三個時間窗內的錯碼並送出
 - **THEN** 顯示 `adminStr.testFail`。
 
-### Requirement: 舊管理員頁不輸出金鑰
-
-舊頁（`?legacy=1`）的 HTML MUST NOT 含任何帳號的金鑰；有金鑰且已啟用的帳號顯示 `adminStr.totpKeyHidden` 的翻譯，按鈕的 `onclick` 只帶帳號 id；改密碼對話框的密碼欄 MUST 一律清空。
-
-#### Scenario: 舊頁 HTML 不含金鑰
-
-- **WHEN** A 已啟用（金鑰 `K`）、B 未啟用，root GET `/adminPage/admin?legacy=1`
-- **THEN** HTML 不含 `K`；A 列含 `adminStr.totpKeyHidden` 的翻譯，兩個按鈕的 `onclick` 分別是 `qr('<A 的 id>')`、`test('<A 的 id>')`；B 列沒有這段文字與按鈕。
-
-#### Scenario: 全空白金鑰不顯示提示
-
-- **WHEN** JUnit 的舊頁分支 `search` 回一筆 `auth=true`、`key="  \t "` 的帳號
-- **THEN** 模型 `keySetById` 對它是 false，模板不顯示提示與按鈕（與 `pageData` 的 `keySet` 相同）。
-
-#### Scenario: 改密碼對話框清空密碼欄
-
-- **WHEN** 舊頁先把 `#pass` 預填 `x`，再開 A 的「修改密碼」
-- **THEN** `#pass` 為空字串、`#auth` 為 `true`、`#adminName` 文字等於 A 的名稱。
-
-### Requirement: 舊管理員頁二維碼與測試改以帳號取得
-
-舊頁按「二維碼」MUST 以 `totpSecret` 取圖與金鑰，按「測試」MUST 送 `id`；關閉二維碼視窗後清掉圖片與金鑰；連按時只採用最後一次的回應。
-
-#### Scenario: 開二維碼視窗
-
-- **WHEN** root 開 `?legacy=1`、按 A 的「二維碼」
-- **THEN** `#qrImg` 的 `src` 以 `data:image/png;base64,` 開頭，`#qrKey` 文字等於 `K`；所有請求網址不含 `K`、`secret=`。
-
-#### Scenario: 關閉二維碼視窗
-
-- **WHEN** 同上關閉視窗
-- **THEN** `#qrImg` 的 `src` 為空、`#qrKey` 為空。
-
-#### Scenario: 測試驗證碼送帳號 id
-
-- **WHEN** 按 A 的「測試」、填 `K` 的當期碼並送出
-- **THEN** `.layui-layer-msg` 含 `adminStr.testSuccess` 的翻譯；`testAuth` 請求內容含 A 的 `id` 與該 `code`、不含 `key=`；先前的 `totpSecret` 請求內容只有 A 的 `id` 與 CSRF 參數。
-
-#### Scenario: 連按時只採用最後一次
-
-- **WHEN** A、C 都已啟用，暫扣 `totpSecret` 的回應，依序按 A、C 的「二維碼」，先放行 C、再放行 A
-- **THEN** 只開一個視窗，`#qrKey` 等於 C 的金鑰；A 的回應不再開窗或覆寫；關閉後圖片與金鑰都清空。
-
 ### Requirement: 二維碼端點不再接受 otpauth 內容
 
-`/adminPage/admin/qr` 的 `url` 去掉前後空白後以 `otpauth:` 開頭（不分大小寫）時 MUST 回 HTTP 400、不輸出圖片。原因：這條 GET 把 TOTP 金鑰放進網址查詢字串；改由 `totpSecret` 的回應提供圖片後，不再需要它產生 TOTP 圖。遷移方式：不需要；兩套頁面已改用 `totpSecret`，「下載 App」的公開網址照舊可用；已送出的舊請求仍可能被代理記錄，由發版說明處理。
+`/adminPage/admin/qr` 的 `url` 去掉前後空白後以 `otpauth:` 開頭（不分大小寫）時 MUST 回 HTTP 400、不輸出圖片。原因：這條 GET 把 TOTP 金鑰放進網址查詢字串；改由 `totpSecret` 的回應提供圖片後，不再需要它產生 TOTP 圖。遷移方式：不需要；Vue 管理員頁已改用 `totpSecret`，「下載 App」的公開網址照舊可用；已送出的舊請求仍可能被代理記錄，由發版說明處理。
 
 #### Scenario: 拒絕 otpauth 內容
 
@@ -245,7 +202,7 @@ Vue 測試對話框 MUST 送出 `id` 與 `code`，MUST NOT 送 `key`。
 
 ### Requirement: 前端不再組 otpauth 網址
 
-Vue 與舊管理員頁的前端程式 MUST NOT 組 `otpauth` 網址：刪除 Vue 的 `otpauthUrl` 與它的兩個測試，舊頁 `qr()` 不再組 `otpauth://`。原因：`otpauth` 的組法與編碼改由後端唯一負責。遷移方式：編碼規則的檢查移到「二維碼圖由後端在回應內產生」的 JUnit；`qrSrc` 保留給「下載 App」並保留一個測試。
+Vue 管理員頁的前端程式 MUST NOT 組 `otpauth` 網址：刪除 Vue 的 `otpauthUrl` 與它的兩個測試。原因：`otpauth` 的組法與編碼改由後端唯一負責。遷移方式：編碼規則的檢查移到「二維碼圖由後端在回應內產生」的 JUnit；`qrSrc` 保留給「下載 App」並保留一個測試。
 
 #### Scenario: 前端原始碼沒有 otpauth
 

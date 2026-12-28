@@ -124,7 +124,14 @@ public class BakController extends BaseController {
 			return renderError(m.get("confStr.nginxPathInvalid"));
 		}
 		File pathFile = new File(nginxPath).getAbsoluteFile();
-		List<BakSub> subList = bakService.getSubList(bak.getId());
+		// E-883：讀不完整就不還原（查詢遇到轉換失敗只會回短清單），並留下停在哪裡
+		List<BakSub> subList;
+		try {
+			subList = bakService.readSubsStrict(bak.getId());
+		} catch (RuntimeException ex) {
+			logger.warn("Restore failed: bak={} stage=read-backup", bak.getId(), ex);
+			return renderError(m.get("commonStr.errorInfo"));
+		}
 		for (BakSub sub : subList) {
 			if (!NginxPathGuard.isConfdChild(pathFile.getParent(), sub.getName())) {
 				return renderError(m.get("confStr.subNameInvalid"));
@@ -238,14 +245,26 @@ public class BakController extends BaseController {
 			return renderError(m.get("commonStr.errorInfo"));
 		}
 		String adminName = restoreAdminName();
+		// E-883：設定已經寫回，日誌寫不進去不能讓整次還原看起來失敗
+		boolean logged = true;
 		if (operateLogService != null && StrUtil.isNotBlank(adminName)) {
-			operateLogService.addLog(before, bak.getContent(), adminName);
+			try {
+				operateLogService.addLog(before, bak.getContent(), adminName);
+			} catch (RuntimeException ex) {
+				logged = false;
+				logger.warn("Restored backup {} but the operation log was not written: bak={} stage=operate-log", bak.getId(),
+						bak.getId(), ex);
+			}
 		}
+		List<String> notices = new ArrayList<>();
 		if (!checked) {
 			logger.warn("Restored backup {} by {} without nginx -t: the nginx executable is not set", bak.getId(), adminName);
-			return renderSuccess(m.get("bakStr.restoreCheckSkipped"));
+			notices.add(m.get("bakStr.restoreCheckSkipped"));
 		}
-		return renderSuccess();
+		if (!logged) {
+			notices.add(m.get("bakStr.restoreLogMissing"));
+		}
+		return notices.isEmpty() ? renderSuccess() : renderSuccess(String.join(" ", notices));
 	}
 
 	/** 對備份內容跑一次 nginx -t；通過回 null，否則回要顯示的錯誤訊息。 */
@@ -258,7 +277,7 @@ public class BakController extends BaseController {
 				contents.add(sub.getContent());
 				names.add(sub.getName());
 			}
-			result = nginxTestService.test(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
+			result = nginxTestService.testRestore(nginxExe, settingService.get("nginxDir"), new ConfPayload(bak.getContent(), contents, names));
 		} catch (RuntimeException ex) {
 			logger.warn("Restore failed: bak={} stage=check", bak.getId(), ex);
 			return m.get("commonStr.errorInfo");
