@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, setRedirect } from '../shared/http'
 import { loadGeoipBadges, loadNginxInfo, logout } from './api'
 
 describe('shell API', () => {
@@ -33,19 +34,31 @@ describe('shell API', () => {
     expect(await loadGeoipBadges()).toEqual([])
     expect(await loadGeoipBadges()).toEqual([])
   })
-  it('logout posts with csrf and always navigates', async () => {
+  it.each([
+    ['network error', () => Promise.reject(new TypeError('Failed to fetch')), TypeError, {}],
+    ['HTTP 500', () => Promise.resolve(new Response('', { status: 500 })), ApiError, { status: 500 }],
+    ['HTTP 403', () => Promise.resolve(new Response('', { status: 403 })), ApiError, { status: 403 }],
+    ['HTTP 200 without redirect', () => Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 })), ApiError, { message: '' }],
+  ] as const)('logout rejects without navigating: %s', async (_name, answer, type, fields) => {
     document.cookie = 'NWUI_CSRF=csrf-value; path=/'
-    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }))
-      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const fetcher = vi.fn(answer)
     vi.stubGlobal('fetch', fetcher)
     const navigate = vi.fn()
-    await logout(navigate)
-    expect(fetcher.mock.calls[0]?.[0]).toBe('/adminPage/login/loginOut')
-    expect(fetcher.mock.calls[0]?.[1].method).toBe('POST')
-    expect(fetcher.mock.calls[0]?.[1].headers['X-CSRF-Token']).toBe('csrf-value')
-    expect(navigate.mock.calls).toEqual([['/adminPage/login']])
-    navigate.mockClear()
-    await logout(navigate)
+    const error = await logout(navigate).then(() => undefined, (reason: unknown) => reason)
+    expect(error).toBeInstanceOf(type)
+    expect(error).toMatchObject(fields)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [url, init] = fetcher.mock.calls[0] as unknown as [string, { method: string; headers: Record<string, string> }]
+    expect(url).toBe('/adminPage/login/loginOut')
+    expect(init.method).toBe('POST')
+    expect(init.headers['X-CSRF-Token']).toBe('csrf-value')
+  })
+  it('logout navigates after the login redirect', async () => {
+    setRedirect(vi.fn())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ redirected: true, url: 'http://localhost/adminPage/login' }))
+    const navigate = vi.fn()
+    await expect(logout(navigate)).resolves.toBeUndefined()
     expect(navigate.mock.calls).toEqual([['/adminPage/login']])
   })
 })

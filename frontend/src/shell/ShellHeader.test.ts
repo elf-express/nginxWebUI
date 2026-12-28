@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setShellMessages } from './i18n'
-import { Dropdown, Modal } from 'ant-design-vue'
+import { setMessages } from '../shared/i18n'
+import { Dropdown, Modal, message } from 'ant-design-vue'
 import ShellHeader from './ShellHeader.vue'
 import type { HeaderAction } from './actions'
 import type { ShellData } from './types'
@@ -19,6 +20,7 @@ const messages = {
   'shellStr.nodeLocal': 'This machine', 'shellStr.nodeRemote': 'Remote', 'shellStr.nodeUnnamed': 'Unnamed node',
   'shellStr.nodeAriaLocal': 'Current node: local', 'shellStr.nodeAriaRemote': 'Current node: remote {0}',
   'shellStr.logo': 'Brand logo', 'baseStr.exit': 'Really log out?', 'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'shellStr.langzh': 'Simplified Chinese', 'shellStr.langzh_TW': 'Traditional Chinese', 'shellStr.langen_US': 'English',
+  'commonStr.errorInfo': 'Shell error',
 }
 const runHandler = (action: HeaderAction, handlers: Record<HeaderAction, () => void>) => handlers[action]()
 const badges = [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists: true, version: '2026' }]
@@ -29,7 +31,7 @@ const data: ShellData = {
   menu: { home: { key: 'monitor', labelKey: 'menuStr.monitor', path: '/adminPage/monitor', icon: 'layui-icon-chart-screen', target: null, activePaths: [] }, groups: [] },
 }
 beforeEach(() => { setShellMessages(messages); vi.clearAllMocks(); mocks.runHeaderAction.mockImplementation(runHandler); mocks.logout.mockResolvedValue(undefined); mocks.loadGeoipBadges.mockResolvedValue(badges); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
-afterEach(() => { Modal.destroyAll(); document.body.innerHTML = ''; localStorage.clear(); setShellMessages({}) })
+afterEach(() => { Modal.destroyAll(); document.body.innerHTML = ''; localStorage.clear(); setShellMessages({}); setMessages({}); message.destroy() })
 
 /** 「更多」選單裡的動作列 */
 const moreRows = () => Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown [role="menuitem"]'))
@@ -386,7 +388,7 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
-  it('logout clears storage then navigates even if request fails', async () => {
+  it('logout failure stays, shows one shell error and can retry', async () => {
     localStorage.setItem('autoKey', 'key')
     localStorage.setItem('time', '1')
     localStorage.setItem('other', 'kept')
@@ -398,15 +400,25 @@ describe('ShellHeader', () => {
       return Promise.reject(new TypeError('Failed to fetch'))
     }))
     mocks.logout.mockImplementation(() => actual.logout(navigate))
+    setMessages({ 'commonStr.errorInfo': 'Page error' })
+    const error = vi.spyOn(message, 'error').mockImplementation(vi.fn())
     const wrapper = await mountHeader()
     try {
       await clickText(wrapper, 'Log out')
       confirmButton('Submit').click()
       await flushPromises()
+      expect(error.mock.calls).toEqual([['Shell error']])
+      expect(navigate).not.toHaveBeenCalled()
       expect(stored).toEqual([null, null])
       expect(localStorage.getItem('other')).toBe('kept')
-      expect(navigate.mock.calls).toEqual([['/adminPage/login']])
+      Modal.destroyAll()
+      await flushPromises()
+      await clickText(wrapper, 'Log out')
+      confirmButton('Submit').click()
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(2)
     } finally {
+      error.mockRestore()
       vi.unstubAllGlobals()
       wrapper.unmount()
     }

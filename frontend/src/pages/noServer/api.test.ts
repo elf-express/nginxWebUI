@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { setRedirect } from '../../shared/http'
+import { ApiError, setRedirect } from '../../shared/http'
 import { backToLocal, logout } from './api'
 
 const redirect = vi.fn()
@@ -51,7 +51,6 @@ it('backToLocal rejects with the server message', async () => {
 it.each([
   // 成功時伺服器回 302，fetch 跟著轉到登入頁
   ['redirect to the login page', () => Promise.resolve({ ok: true, status: 200, redirected: true, url: 'http://localhost/adminPage/login' })],
-  ['request error', () => Promise.reject(new TypeError('Failed to fetch'))],
 ])('logout clears auto login keys, posts loginOut and opens the login page: %s', async (_name, answer) => {
   localStorage.setItem('autoKey', 'x')
   localStorage.setItem('time', '1')
@@ -69,4 +68,30 @@ it.each([
   expect(onlyRequest(fetcher)).toEqual({ url: '/adminPage/login/loginOut', method: 'POST', fields: {} })
   expect(keysAtRequest).toEqual(['other'])
   expect(navigate.mock.calls).toEqual([['/adminPage/login']])
+})
+
+it.each([
+  ['network error', () => Promise.reject(new TypeError('Failed to fetch')), TypeError, {}],
+  ['HTTP 500', () => Promise.resolve(new Response('', { status: 500 })), ApiError, { status: 500 }],
+  ['HTTP 403', () => Promise.resolve(new Response('', { status: 403 })), ApiError, { status: 403 }],
+  ['HTTP 200 without redirect', () => Promise.resolve(new Response(JSON.stringify({ success: true }))), ApiError, { message: '' }],
+] as const)('logout clears auto login keys, posts loginOut and rejects: %s', async (_name, answer, type, expected) => {
+  localStorage.setItem('autoKey', 'x')
+  localStorage.setItem('time', '1')
+  localStorage.setItem('other', 'keep')
+  let keysAtRequest: string[] = []
+  const fetcher = vi.fn(() => {
+    keysAtRequest = Object.keys(localStorage)
+    return answer()
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const navigate = vi.fn()
+
+  const error = await logout(navigate).then(() => undefined, (reason: unknown) => reason)
+
+  expect(error).toBeInstanceOf(type)
+  expect(error).toMatchObject(expected)
+  expect(onlyRequest(fetcher)).toEqual({ url: '/adminPage/login/loginOut', method: 'POST', fields: {} })
+  expect(keysAtRequest).toEqual(['other'])
+  expect(navigate.mock.calls).toEqual([])
 })
