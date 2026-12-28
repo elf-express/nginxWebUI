@@ -41,49 +41,9 @@ public class ProtectionCertController extends BaseController {
 	@Inject
 	GeoipService geoipService;
 
-	/**
-	 * 預設回 Vue 殼（不查資料）；legacy=1，或帶 certKeywords（舊頁的憑證搜尋表單，空字串也算）時回舊頁。
-	 */
 	@Mapping("")
-	public ModelAndView index(ModelAndView modelAndView, String certKeywords, String legacy) {
-		if (!"1".equals(legacy) && certKeywords == null) {
-			modelAndView.view("/adminPage/protectionCert/spa.html");
-			return modelAndView;
-		}
-
-		// DenyAllow data (full list) — 黑白名單全列（與 ASN tab 一致，無需分頁）
-		// 黑名單全列(type=deny)
-		List<DenyAllowExt> blackList = buildExts(denyAllowService.listByType("deny"));
-		modelAndView.put("blackList", blackList);
-
-		// 白名單全列(type=allow)
-		List<DenyAllowExt> whiteList = buildExts(denyAllowService.listByType("allow"));
-		modelAndView.put("whiteList", whiteList);
-
-		// GeoIP 資料庫資訊（Tab 1 黑名單表格前面的版本 / 排程 / 下載表格）
-		modelAndView.put("geoipDbInfos", geoipService.getDbInfos());
-
-		// Cert data
-		Page certPage = new Page();
-		certPage.setCurr(1);
-		certPage.setLimit(100);
-		certPage = certService.getPage(certKeywords, certPage);
-		for (Cert cert : (List<Cert>) certPage.getRecords()) {
-			if (cert.getType() == 0 || cert.getType() == 2) {
-				cert.setDomain(cert.getDomain() + "(" + cert.getEncryption() + ")");
-			}
-			if (cert.getMakeTime() != null && cert.getType() != 1) {
-				cert.setEndTime(cert.getMakeTime() + 90 * 24 * 60 * 60 * 1000l);
-			}
-		}
-		modelAndView.put("certPage", certPage);
-		modelAndView.put("certKeywords", certKeywords);
-
-		// ASN tab: single-source external links (AsnSourceUrls)
-		Map<String, String> asnSourceUrls = asnSourceUrls();
-		modelAndView.put("asnSourceUrls", asnSourceUrls);
-
-		modelAndView.view("/adminPage/protectionCert/index.html");
+	public ModelAndView index(ModelAndView modelAndView) {
+		modelAndView.view("/adminPage/protectionCert/spa.html");
 		return modelAndView;
 	}
 

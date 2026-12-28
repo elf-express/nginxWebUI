@@ -61,11 +61,29 @@ async function messages(page) {
   return (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
 }
 
-/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素；breadcrumb 有列才驗，內容是字典鍵 */
+/** 切到防護與憑證的指定分頁，等它的內容出現 */
+async function openProtectionTab(page, title, content) {
+  const tab = page.locator('#app').getByRole('tab', { name: title, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator(content).filter({ visible: true })).toHaveCount(1);
+}
+
+/** page 同時是網址、入口檔與選單字典鍵的名稱；legacyOnly 是只有舊頁才有的元素；breadcrumb 有列才驗，內容是字典鍵；after(page, dictionary) 有列才跑，做該頁自己的後續檢查 */
 const PAGES = [
   { page: 'server', legacyOnly: '#searchForm, #windowDiv, .layui-table, #certId, #pemPath, #keyPath' },
   { page: 'conf', legacyOnly: '#cmdForm, #nginxContent' },
   { page: 'http', legacyOnly: '.layui-collapse, #windowDiv, #guideDiv', breadcrumb: ['commonStr.home', 'menuStr.http'] },
+  {
+    page: 'protectionCert',
+    legacyOnly: '.layui-tab',
+    after: async (page, dictionary) => {
+      const loaded = page.waitForResponse((r) => new URL(r.url()).pathname === '/adminPage/protectionCert/certPage');
+      await openProtectionTab(page, dictionary['menuStr.cert'], '#app .cert-tab');
+      expect((await loaded).ok()).toBe(true);
+      await expect(page.locator('#certCloneFrom')).toHaveCount(0);
+    },
+  },
 ];
 
 for (const row of PAGES) {
@@ -89,6 +107,7 @@ for (const row of PAGES) {
       await expect(page.locator('#app .spa-breadcrumb .ant-breadcrumb-link')).toHaveText(row.breadcrumb.map((key) => dictionary[key]));
     }
     await expect(page.locator(row.legacyOnly)).toHaveCount(0);
+    if (row.after) await row.after(page, dictionary);
     expect(errors).toEqual([]);
   });
 }
@@ -235,6 +254,42 @@ test('http legacy flag keeps vue behaviour', async ({ page }) => {
     } finally {
       restoreSettings(settings);
     }
+  }
+});
+
+test('protectionCert ignores legacy flag and certKeywords', async ({ page }) => {
+  await login(page);
+  const url = '/adminPage/protectionCert';
+  const responses = {
+    'POST certKeywords=a': await formPost(page, url, { certKeywords: 'a' }),
+    'POST certKeywords=': await formPost(page, url, { certKeywords: '' }),
+    'GET certKeywords=': await page.request.get(url + '?certKeywords='),
+  };
+  for (const [name, response] of Object.entries(responses)) {
+    expect(response.status(), name).toBe(200);
+    const html = await response.text();
+    expect(html, name).toContain('/js/spa/protectionCert.js');
+    expect(html, name).toContain('id="app"');
+    expect(html, name).not.toContain('layui-tab');
+  }
+
+  // 名單名稱照字面顯示
+  const denyId = 'e822-deny';
+  const name = '<img src=x onerror=window.__x=1>';
+  const now = String(Date.now());
+  try {
+    withDb((db) => db.prepare("INSERT INTO deny_allow(id,name,ip,type,create_time,update_time) VALUES(?,?,?,'deny',?,?)")
+      .run(denyId, name, '192.0.2.1', now, now));
+    await page.goto(url + '?legacy=1');
+    await expect(page.locator('#app h1')).toBeVisible();
+    const dictionary = await messages(page);
+    await openProtectionTab(page, dictionary['denyAllowStr.blackTab'], '#app .deny-allow-tab');
+    await expect(page.locator('#app .deny-allow-tab').getByText(name, { exact: true })).toBeVisible();
+    await expect(page.locator('.layui-table')).toHaveCount(0);
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    expect(await page.evaluate(() => typeof window.__x)).toBe('undefined');
+  } finally {
+    withDb((db) => db.prepare('DELETE FROM deny_allow WHERE id = ?').run(denyId));
   }
 });
 
