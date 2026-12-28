@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { isShellPage, loadStylesheet, mountAdminShell, resetAdminShell, showShellFailure, startAdminShell } from './bootstrap'
+import { SessionExpiredError } from '../shared/http'
 import { setMessages, t as sharedT } from '../shared/i18n'
 import type { ShellBootstrap } from '../shared/shellBootstrap'
 import { setShellMessages, t } from './i18n'
@@ -140,6 +141,36 @@ describe('admin shell bootstrap', () => {
     await expect(startAdminShell(d)).resolves.toBe(false)
 
     expectFailure(text)
+  })
+
+  it.each([
+    ['bootstrap is redirected to login', (d: ReturnType<typeof deps>) => {
+      d.fetchBootstrap.mockRejectedValue(new SessionExpiredError('/adminPage/login'))
+    }],
+    ['the stylesheet also fails', (d: ReturnType<typeof deps>) => {
+      d.fetchBootstrap.mockRejectedValue(new SessionExpiredError('/adminPage/login'))
+      d.loadStylesheet.mockRejectedValue(new Error('css'))
+    }],
+  ] as const)('stays hidden and silent when the session expired: %s', async (_name, breakIt) => {
+    page()
+    const d = deps()
+    breakIt(d)
+    const onResize = vi.fn()
+    window.addEventListener('resize', onResize)
+    try {
+      await expect(startAdminShell(d)).resolves.toBe(false)
+      const root = document.getElementById('adminShellApp')!
+      expect(root.hidden).toBe(true)
+      expect(root.dataset.shellFailed).toBeUndefined()
+      expect(document.querySelectorAll('[data-load-failed]')).toHaveLength(0)
+      expect(document.body.dataset.adminShell).toBeUndefined()
+      expect(shellWindow.__adminShellBooted).toBeUndefined()
+      expect(console.error).toHaveBeenCalledTimes(0)
+      expect(onResize).toHaveBeenCalledTimes(0)
+      expect((document.getElementById('unsaved') as HTMLInputElement).value).toBe('initial')
+    } finally {
+      window.removeEventListener('resize', onResize)
+    }
   })
 
   it('returns false without a container', async () => {

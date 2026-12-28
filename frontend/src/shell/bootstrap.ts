@@ -1,6 +1,7 @@
 import { createApp, h, type App, type Component } from 'vue'
 import { ConfigProvider } from 'ant-design-vue'
 import { antLocaleOf } from '../shared/antLocale'
+import { SessionExpiredError } from '../shared/http'
 import { showLoadFailure } from '../shared/loadFailure'
 import { fetchShellBootstrap, type ShellBootstrap } from '../shared/shellBootstrap'
 import AdminShell from './AdminShell.vue'
@@ -122,7 +123,7 @@ async function loadShellStyle(css: string | undefined, load: ShellDependencies['
   await load(css)
 }
 
-/** 由 adminShell 入口呼叫：取得外框資料與樣式後掛載；任何失敗只在外框的位置顯示訊息，不重載頁面。 */
+/** 由 adminShell 入口呼叫：取得外框資料與樣式後掛載；失敗只在外框的位置顯示訊息，不重載頁面（登入失效例外：不顯示）。 */
 export async function startAdminShell(
   deps: ShellDependencies = { fetchBootstrap: fetchShellBootstrap, loadStylesheet },
 ): Promise<boolean> {
@@ -141,6 +142,8 @@ export async function startAdminShell(
     await mountAdminShell(root, { ...boot.value, update: safeUpdate(boot.value.update) })
     return true
   } catch (error) {
+    // 登入失效時 http 層已把瀏覽器轉到登入頁，這不是外框載入失敗
+    if (error instanceof SessionExpiredError) return false
     console.error(error)
     showShellFailure(root, messages)
     return false
