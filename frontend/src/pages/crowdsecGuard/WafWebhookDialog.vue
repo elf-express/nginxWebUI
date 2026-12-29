@@ -3,16 +3,53 @@ import { computed, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Spin, Switch, Typography } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
-import { fetchWafWebhook, type WafWebhookSettings } from './api'
+import { fetchWafWebhook, saveWafWebhook, testWafWebhook, type WafWebhookSettings } from './api'
 import { createLatest } from './view'
-import { MAX_THRESHOLD, MAX_WINDOW, formatMinute, numberState, reasonKey, type WafWebhookForm } from './wafWebhook'
+import {
+  MAX_THRESHOLD,
+  MAX_WINDOW,
+  formatMinute,
+  numberState,
+  reasonKey,
+  testParams,
+  urlState,
+  type WafWebhookForm,
+} from './wafWebhook'
 
 const open = defineModel<boolean>('open', { required: true })
 
 const state = ref<'loading' | 'error' | 'unavailable' | 'ready'>('loading')
 const settings = ref<WafWebhookSettings | null>(null)
 const form = ref<WafWebhookForm>(toForm(null))
+// 已存的值：表單跟它不同才需要儲存
+const baseline = ref<WafWebhookForm>(toForm(null))
 const locked = computed(() => state.value !== 'ready')
+
+// 移出過的欄位才顯示提醒，免得一邊輸入一邊報錯
+const touched = ref(allTouched(false))
+const checks = computed(() => {
+  const { enabled, url, windowMinutes, threshold } = form.value
+  return {
+    url: urlState(url, enabled),
+    window: numberState(windowMinutes, enabled, MAX_WINDOW),
+    threshold: numberState(threshold, enabled, MAX_THRESHOLD),
+  }
+})
+const hints = computed(() => ({
+  url: touched.value.url ? urlHint(checks.value.url) : '',
+  window: touched.value.window ? numberHint(checks.value.window, MAX_WINDOW) : '',
+  threshold: touched.value.threshold ? numberHint(checks.value.threshold, MAX_THRESHOLD) : '',
+}))
+
+const result = ref<{ kind: 'saving' | 'saved' | 'testing' | 'ok' | 'error'; text: string } | null>(null)
+const saving = computed(() => result.value?.kind === 'saving')
+const canSave = computed(
+  () =>
+    !locked.value && !saving.value && Object.values(checks.value).every((c) => c === 'ok') && !sameForm(form.value, baseline.value),
+)
+const canTest = computed(
+  () => !locked.value && !saving.value && result.value?.kind !== 'testing' && !!form.value.url.trim() && checks.value.url === 'ok',
+)
 
 const summary = computed(() => {
   const { enabled, windowMinutes, threshold } = form.value
@@ -30,9 +67,7 @@ const lastFailure = computed(() => {
   if (!s?.lastFailureAt) {
     return ''
   }
-  const key = reasonKey(s.lastFailure)
-  const reason = s.httpStatus == null ? t(key) : t(key, s.httpStatus)
-  return t('crowdsecGuardStr.wafWebhookFailureAt', formatMinute(s.lastFailureAt), reason)
+  return t('crowdsecGuardStr.wafWebhookFailureAt', formatMinute(s.lastFailureAt), reasonText(s.lastFailure, s.httpStatus))
 })
 
 function toForm(s: WafWebhookSettings | null): WafWebhookForm {
@@ -44,20 +79,111 @@ function toForm(s: WafWebhookSettings | null): WafWebhookForm {
   }
 }
 
-// 關掉再開或連按重試時，只採用最後一次請求的結果
+function trimmed(f: WafWebhookForm): WafWebhookForm {
+  return { enabled: f.enabled, url: f.url.trim(), windowMinutes: f.windowMinutes.trim(), threshold: f.threshold.trim() }
+}
+
+function sameForm(a: WafWebhookForm, b: WafWebhookForm): boolean {
+  return JSON.stringify(trimmed(a)) === JSON.stringify(trimmed(b))
+}
+
+function allTouched(value: boolean) {
+  return { url: value, window: value, threshold: value }
+}
+
+function urlHint(check: ReturnType<typeof urlState>): string {
+  if (check === 'ok') {
+    return ''
+  }
+  return t(check === 'required' ? 'crowdsecGuardStr.wafWebhookUrlRequired' : 'crowdsecGuardStr.wafWebhookUrlInvalid')
+}
+
+function numberHint(check: ReturnType<typeof numberState>, max: number): string {
+  if (check === 'ok') {
+    return ''
+  }
+  return check === 'positive' ? t('crowdsecGuardStr.wafPositiveInteger') : t('crowdsecGuardStr.wafWebhookRange', 1, max)
+}
+
+function reasonText(reason?: string | null, httpStatus?: number | null): string {
+  const key = reasonKey(reason)
+  return httpStatus == null ? t(key) : t(key, httpStatus)
+}
+
+function onToggle(enabled: unknown) {
+  if (enabled) {
+    touched.value = allTouched(true)
+  }
+}
+
+// 載入、儲存與測試共用：關掉再開或連按重試時，只採用最後一次請求的結果
 const latest = createLatest()
 
 async function load() {
   state.value = 'loading'
+  result.value = null
+  touched.value = allTouched(false)
   await latest(fetchWafWebhook, (o) => {
     if (o.ok) {
       settings.value = o.value
       form.value = toForm(o.value)
+      baseline.value = toForm(o.value)
       state.value = o.value ? 'ready' : 'unavailable'
     } else if (!(o.error instanceof SessionExpiredError)) {
       state.value = 'error'
     }
   })
+}
+
+async function save() {
+  if (!canSave.value) {
+    return
+  }
+  const sent = trimmed(form.value)
+  result.value = { kind: 'saving', text: t('crowdsecGuardStr.wafSaving') }
+  await latest(
+    async () => {
+      await saveWafWebhook(sent)
+      // 已經存好了，重讀失敗不算儲存失敗，改以送出的值為準
+      return fetchWafWebhook().catch(() => undefined)
+    },
+    (o) => {
+      if (!o.ok) {
+        result.value = o.error instanceof SessionExpiredError ? null : { kind: 'error', text: t('crowdsecGuardStr.wafWebhookSaveError') }
+        return
+      }
+      result.value = { kind: 'saved', text: t('crowdsecGuardStr.wafWebhookSaved') }
+      baseline.value = o.value ? toForm(o.value) : sent
+      // 等待期間又改過的內容留著，不用重讀的值蓋掉
+      if (sameForm(form.value, sent)) {
+        form.value = { ...baseline.value }
+      }
+      if (o.value !== undefined) {
+        settings.value = o.value
+        state.value = o.value ? 'ready' : 'unavailable'
+      }
+    },
+  )
+}
+
+async function sendTest() {
+  if (!canTest.value) {
+    return
+  }
+  result.value = { kind: 'testing', text: t('crowdsecGuardStr.wafWebhookTesting') }
+  await latest(
+    () => testWafWebhook(testParams(form.value)),
+    (o) => {
+      if (o.ok && o.value.ok) {
+        result.value = { kind: 'ok', text: t('crowdsecGuardStr.wafWebhookTestOk') }
+      } else if (!o.ok && o.error instanceof SessionExpiredError) {
+        result.value = null
+      } else {
+        const reason = o.ok ? reasonText(o.value.reason, o.value.httpStatus) : reasonText()
+        result.value = { kind: 'error', text: t('crowdsecGuardStr.wafWebhookTestError', reason) }
+      }
+    },
+  )
 }
 
 watch(open, (value) => {
@@ -82,18 +208,51 @@ watch(open, (value) => {
       <Alert v-if="state === 'unavailable'" type="warning" show-icon class="waf-webhook-unavailable" :message="t('crowdsecGuardStr.wafWebhookUnavailable')" />
       <Form layout="vertical">
         <div class="waf-webhook-switch">
-          <Switch id="waf-webhook-enabled" v-model:checked="form.enabled" :disabled="locked" />
+          <Switch id="waf-webhook-enabled" v-model:checked="form.enabled" :disabled="locked" @change="onToggle" />
           <label for="waf-webhook-enabled">{{ t('crowdsecGuardStr.wafWebhookEnable') }}</label>
         </div>
         <FormItem :label="t('crowdsecGuardStr.wafWebhookUrl')" html-for="waf-webhook-url">
-          <Input id="waf-webhook-url" v-model:value="form.url" type="url" autocomplete="off" :disabled="locked" />
+          <Input
+            id="waf-webhook-url"
+            v-model:value="form.url"
+            type="url"
+            autocomplete="off"
+            :disabled="locked"
+            :status="hints.url ? 'error' : ''"
+            :aria-invalid="!!hints.url"
+            :aria-describedby="hints.url ? 'waf-webhook-url-hint' : undefined"
+            @blur="touched.url = true"
+          />
+          <p v-if="hints.url" id="waf-webhook-url-hint" class="waf-webhook-hint waf-webhook-url-hint" role="alert">{{ hints.url }}</p>
         </FormItem>
         <div class="waf-webhook-numbers">
           <FormItem :label="t('crowdsecGuardStr.wafWebhookWindow')" html-for="waf-webhook-window">
-            <Input id="waf-webhook-window" v-model:value="form.windowMinutes" inputmode="numeric" autocomplete="off" :disabled="locked" />
+            <Input
+              id="waf-webhook-window"
+              v-model:value="form.windowMinutes"
+              inputmode="numeric"
+              autocomplete="off"
+              :disabled="locked"
+              :status="hints.window ? 'error' : ''"
+              :aria-invalid="!!hints.window"
+              :aria-describedby="hints.window ? 'waf-webhook-window-hint' : undefined"
+              @blur="touched.window = true"
+            />
+            <p v-if="hints.window" id="waf-webhook-window-hint" class="waf-webhook-hint waf-webhook-window-hint" role="alert">{{ hints.window }}</p>
           </FormItem>
           <FormItem :label="t('crowdsecGuardStr.wafWebhookThreshold')" html-for="waf-webhook-threshold">
-            <Input id="waf-webhook-threshold" v-model:value="form.threshold" inputmode="numeric" autocomplete="off" :disabled="locked" />
+            <Input
+              id="waf-webhook-threshold"
+              v-model:value="form.threshold"
+              inputmode="numeric"
+              autocomplete="off"
+              :disabled="locked"
+              :status="hints.threshold ? 'error' : ''"
+              :aria-invalid="!!hints.threshold"
+              :aria-describedby="hints.threshold ? 'waf-webhook-threshold-hint' : undefined"
+              @blur="touched.threshold = true"
+            />
+            <p v-if="hints.threshold" id="waf-webhook-threshold-hint" class="waf-webhook-hint waf-webhook-threshold-hint" role="alert">{{ hints.threshold }}</p>
           </FormItem>
         </div>
       </Form>
@@ -103,8 +262,16 @@ watch(open, (value) => {
       <p v-if="summary" class="waf-webhook-note waf-webhook-summary">
         <Typography.Text type="secondary">{{ summary }}</Typography.Text>
       </p>
-      <!-- 測試傳送與儲存的行為在 E-946，這裡先停用 -->
-      <Button class="waf-webhook-test" disabled>{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
+      <div class="waf-webhook-actions">
+        <Button class="waf-webhook-test" :disabled="!canTest" @click="sendTest">{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
+        <div v-if="result" class="waf-webhook-result">
+          <Alert v-if="result.kind === 'ok' || result.kind === 'error'" :type="result.kind === 'ok' ? 'success' : 'error'" show-icon :message="result.text" />
+          <template v-else>
+            <Spin v-if="result.kind !== 'saved'" size="small" />
+            <span role="status">{{ result.text }}</span>
+          </template>
+        </div>
+      </div>
       <div class="waf-webhook-failure">
         <strong>{{ t('crowdsecGuardStr.wafWebhookLastFailure') }}</strong>
         <Alert v-if="lastFailure" type="warning" show-icon :message="lastFailure" />
@@ -115,7 +282,7 @@ watch(open, (value) => {
     </template>
     <template #footer>
       <Button class="waf-webhook-cancel" @click="open = false">{{ t('crowdsecGuardStr.wafCancel') }}</Button>
-      <Button type="primary" class="waf-webhook-save" disabled>{{ t('crowdsecGuardStr.wafSettingsSave') }}</Button>
+      <Button type="primary" class="waf-webhook-save" :disabled="!canSave" @click="save">{{ t('crowdsecGuardStr.wafSettingsSave') }}</Button>
     </template>
   </Modal>
 </template>
@@ -142,6 +309,19 @@ watch(open, (value) => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 8px;
   align-items: end;
+}
+/* 一行提醒放在欄位原本的下方留白裡，出現時不會把下面的按鈕推走 */
+.waf-webhook-hint {
+  margin: 0 0 -22px;
+  line-height: 22px;
+  color: #b42318;
+}
+.waf-webhook-actions,
+.waf-webhook-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .waf-webhook-note {
   margin: 0 0 8px;
