@@ -26,6 +26,28 @@ class WafRuleCatalogTest {
 	}
 
 	@Test
+	void productOfReadsTextBeforeSeparator() {
+		assertEquals("PHPUnit", WafRuleCatalog.productOf("PHPUnit - RCE"));
+		assertEquals("A", WafRuleCatalog.productOf("A - B - C"));
+		assertEquals("PHPUnit", WafRuleCatalog.productOf(" PHPUnit  - RCE"));
+	}
+
+	@Test
+	void productOfNeedsTextBeforeSeparator() {
+		assertNull(WafRuleCatalog.productOf(" - x"));
+		assertNull(WafRuleCatalog.productOf("   - x"));
+		assertEquals("vpatch:_other", WafRuleCatalog.vpatchCategory(" - x"));
+	}
+
+	@Test
+	void productOfWithoutSeparator() {
+		assertNull(WafRuleCatalog.productOf("Generic .env access"));
+		assertNull(WafRuleCatalog.productOf("Foo-Bar"));
+		assertNull(WafRuleCatalog.productOf(""));
+		assertNull(WafRuleCatalog.productOf(null));
+	}
+
+	@Test
 	void crsCategoryUsesTheFirstThreeDigits() {
 		assertEquals("crs-protocol", WafRuleCatalog.crsCategory("911100"));
 		assertEquals("crs-protocol", WafRuleCatalog.crsCategory("922110"));

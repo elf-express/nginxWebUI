@@ -60,6 +60,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/crowdsecguard/waf/autoban",
 			"/adminpage/crowdsecguard/wafwebhook/settings",
 			"/adminpage/dashboard/snapshot", "/adminpage/dashboard/servers", "/adminpage/dashboard/qps",
+			"/adminpage/dashboard/waftrend",
 			"/adminpage/denyallow/detail",
 			"/adminpage/geo/list", "/adminpage/geo/detail", "/adminpage/geo/hasgeoip2", "/adminpage/geo/countries",
 			"/adminpage/geoip/versions",
