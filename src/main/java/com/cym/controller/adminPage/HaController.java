@@ -96,11 +96,14 @@ public class HaController extends BaseController {
 		if (!RemoteService.isSuperAdmin(getAdmin())) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
-		HaApplyResult result = haSyncService.applyLocal();
 		List<String> categories = HaSyncService.expand(StrUtil.nullToEmpty(clearPending).split(","));
-		if (result.ok() && HaSyncService.isValidId(sourceId) && !categories.isEmpty()) {
-			haSyncService.clearPending(sourceId, categories);
-		}
+		HaApplyResult result = haSyncService.exclusively(() -> {
+			HaApplyResult applied = haSyncService.applyLocal();
+			if (applied.ok() && HaSyncService.isValidId(sourceId) && !categories.isEmpty()) {
+				haSyncService.clearPending(sourceId, categories);
+			}
+			return applied;
+		});
 		return writeWithNulls(renderSuccess(result.toMap()));
 	}
 

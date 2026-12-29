@@ -27,6 +27,11 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.AfterEach;
@@ -56,6 +61,7 @@ import com.cym.model.Stream;
 import com.cym.model.Template;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
+import com.cym.service.AsycPackWriteException;
 import com.cym.service.CertService;
 import com.cym.service.ConfService;
 import com.cym.service.HaService;
@@ -158,6 +164,7 @@ class RemoteControllerSyncIdTest {
 		@Override
 		public JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
 			steps.add("reload");
+			atReload.run();
 			return renderSuccess(messages.get("confStr.reloadSuccess") + "<br>");
 		}
 	}
@@ -173,13 +180,17 @@ class RemoteControllerSyncIdTest {
 	private Node b;
 	private SettingService store;
 	private MessageUtils messages;
-	private final List<String> steps = new ArrayList<>();
+	private final List<String> steps = Collections.synchronizedList(new ArrayList<>());
 	private Runnable atCheck = () -> {
+	};
+	private Runnable atReload = () -> {
 	};
 	/** 封包寫入完成後執行，用來模擬憑證檔沒有換掉 */
 	private Runnable afterWrite = () -> {
 	};
 	private boolean checkOk = true;
+	/** 憑證目錄打包失敗：CertService 只記 log 並回 null */
+	private boolean zipLost;
 	private int packs;
 	private boolean baselineFails;
 	private boolean fingerprintFails;
@@ -213,7 +224,12 @@ class RemoteControllerSyncIdTest {
 			@Override
 			public AsycPack getAsycPack(String[] asycData) {
 				packs++;
-				return super.getAsycPack(asycData);
+				AsycPack pack = super.getAsycPack(asycData);
+				if (zipLost) {
+					pack.setAcmeZip(null);
+					pack.setCertZip(null);
+				}
+				return pack;
 			}
 
 			@Override
@@ -655,10 +671,18 @@ class RemoteControllerSyncIdTest {
 		assertEquals(true, obj.get("filesOk"));
 		assertEquals(baselines(SYNC_ID, NINE), settings("ha.sync.self."));
 		assertEquals(Map.of(), settings(PENDING));
+
+		// 套用成功但記不下基準：結果照回，不帶編號，主機就不會提交
+		baselineFails = true;
+		obj = receive(haParams(SOURCE_ID, "basic", "cert"));
+		assertNotNull(obj);
+		assertFalse(obj.containsKey("syncId"));
+		assertEquals(receipt(true, null, null), obj.get("apply"));
+		assertEquals(true, obj.get("filesOk"));
 	}
 
 	@Test
-	void haApply_checkFails_marksFailed() {
+	void haApply_checkFails_marksFailed() throws Exception {
 		pairAsBackup();
 		receive(syncParams(SOURCE_ID, "basic"));
 		Map<String, String> before = settings("ha.sync.");
@@ -678,10 +702,98 @@ class RemoteControllerSyncIdTest {
 		assertEquals(List.of("check"), steps);
 		assertEquals(before, settings("ha.sync."), "基準維持上一次的");
 		assertEquals(Map.of(SOURCE_ID, "basic=failed,http=failed,stream=resynced"), settings(PENDING));
+
+		// 標不了待套用時，失敗的原因仍要回給主機
+		store.set(PENDING + SOURCE_ID, "basic=resynced,stream=failed");
+		baselineFails = true;
+		Map<?, ?> unsaved = receive(haParams(SOURCE_ID, "basic"));
+		assertNotNull(unsaved);
+		assertFalse(unsaved.containsKey("syncId"));
+		assertEquals(receipt(false, "check", fill("haCheck", messages.get("confStr.verifyFail") + " [emerg] <x>")), unsaved.get("apply"));
+
+		// 寫入中途失敗：錯誤回應不變；驗過是配對的主機才標，標不了也不蓋掉錯誤
+		afterWrite = () -> {
+			throw new AsycPackWriteException("certZip", new IllegalStateException("detail"));
+		};
+		assertWriteFails(haParams(SOURCE_ID, "basic"));
+		baselineFails = false;
+		for (Map<String, String> params : List.of(with(haParams(SOURCE_ID, "basic"), "haToken", "bad"), haParams(OTHER_ID, "basic"),
+				syncParams(SOURCE_ID, "basic"), Map.<String, String>of())) {
+			assertWriteFails(params);
+			assertEquals(Map.of(SOURCE_ID, "basic=resynced,stream=failed"), settings(PENDING), params.toString());
+		}
+		// 封包只有 basic，沒帶的 http 不標
+		assertWriteFails(haParams(SOURCE_ID, "basic", "http"));
+		assertEquals(Map.of(SOURCE_ID, "basic=failed,stream=failed"), settings(PENDING));
+	}
+
+	private void assertWriteFails(Map<String, String> params) {
+		request(params);
+		JsonResult<?> result = controller.setAsycPack(basicPack(7), "admin");
+		assertFalse(result.isSuccess());
+		assertEquals(fillArgs(messages.get("exportStr.packWriteFail"), "certZip"), result.getMsg());
+		assertNull(result.getObj());
+	}
+
+	/** applyConf 重新載入途中送來的同步要等它做完，後來的失敗標記才不會被它清掉 */
+	private void applyConfThenReceiveFailure() throws Exception {
+		CountDownLatch reloading = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		CountDownLatch receiving = new CountDownLatch(1);
+		CountDownLatch written = new CountDownLatch(1);
+		store.set(PENDING + SOURCE_ID, "basic=failed,http=failed");
+		steps.clear();
+		atReload = () -> {
+			reloading.countDown();
+			await(release);
+			steps.add("reloaded");
+		};
+		afterWrite = () -> {
+			steps.add("write");
+			written.countDown();
+		};
+		HaController haController = new HaController();
+		haController.haSyncService = sync;
+		ReflectUtil.setFieldValue(haController, "m", messages);
+		ExecutorService threads = Executors.newFixedThreadPool(2);
+		try {
+			Future<JsonResult<?>> applying = threads.submit(() -> {
+				request(Map.of());
+				return haController.applyConf(SOURCE_ID, "all");
+			});
+			assertTrue(await(reloading));
+			checkOk = false;
+			Future<JsonResult<?>> received = threads.submit(() -> {
+				request(haParams(SOURCE_ID, "basic"));
+				receiving.countDown();
+				return controller.setAsycPack(basicPack(8), "admin");
+			});
+			assertTrue(await(receiving));
+			assertFalse(written.await(1, TimeUnit.SECONDS), "applyConf 還沒做完就寫入了");
+			release.countDown();
+			assertSuccess(applying.get(10, TimeUnit.SECONDS));
+			assertSuccess(received.get(10, TimeUnit.SECONDS));
+		} finally {
+			release.countDown();
+			threads.shutdown();
+			threads.awaitTermination(10, TimeUnit.SECONDS);
+		}
+		assertEquals(List.of("check", "replace", "reload", "reloaded", "write", "check"), steps);
+		assertEquals("basic=failed", store.get(PENDING + SOURCE_ID), "applyConf 先清完，後來的失敗要留著");
+	}
+
+	/** 最多等 10 秒，等不到回 false */
+	private static boolean await(CountDownLatch latch) {
+		try {
+			return latch.await(10, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		}
 	}
 
 	@Test
-	void haApply_ok_clearsThoseOnly() {
+	void haApply_ok_clearsThoseOnly() throws Exception {
 		pairAsBackup();
 		store.set(PENDING + SOURCE_ID, "basic=failed,http=resynced,server=failed");
 		store.set(PENDING + OTHER_ID, "basic=failed");
@@ -702,6 +814,8 @@ class RemoteControllerSyncIdTest {
 
 		receive(haParams(SOURCE_ID, "server", "http"));
 		assertEquals(Map.of(OTHER_ID, "basic=failed"), settings(PENDING), "一類都不剩時連鍵也刪掉");
+
+		applyConfThenReceiveFailure();
 	}
 
 	@Test
@@ -799,7 +913,7 @@ class RemoteControllerSyncIdTest {
 	}
 
 	@Test
-	void asyc_ordinary_filesNotOk_certStaysFailed() {
+	void asyc_ordinary_filesNotOk_certStaysFailed() throws Exception {
 		String pending = "basic=failed,cert=failed";
 		for (String filesOk : List.of("false", "null", "\"true\"")) {
 			store.set(PENDING + b.id(), pending);
@@ -808,6 +922,19 @@ class RemoteControllerSyncIdTest {
 			assertEquals(baselines(b.last().get("syncId"), List.of("basic")), settings("ha.sync." + b.id() + "."), filesOk);
 			assertEquals(Map.of(b.id(), "basic=resynced,cert=failed"), settings(PENDING), filesOk);
 		}
+
+		// 來源有憑證目錄卻打包失敗：對方沒有東西可比，回相符也不算
+		zipLost = true;
+		b.reply = form -> echo(form.get("syncId"), categories(form));
+		for (String dir : List.of("cert", ".acme.sh")) {
+			Files.createDirectories(home.resolve(dir));
+			store.set(PENDING + b.id(), pending);
+			assertSuccess(controller.asyc("local", new String[] { b.id() }, new String[] { "basic", "cert" }));
+			assertEquals(baselines(b.last().get("syncId"), List.of("basic")), settings("ha.sync." + b.id() + "."), dir);
+			assertEquals(Map.of(b.id(), "basic=resynced,cert=failed"), settings(PENDING), dir);
+			Files.delete(home.resolve(dir));
+		}
+		zipLost = false;
 		store.remove(PENDING + b.id());
 
 		// 接收端也一樣
@@ -862,7 +989,7 @@ class RemoteControllerSyncIdTest {
 	}
 
 	@Test
-	void asyc_haApplyOkButNoFilesOk_certFailedNoCommit() {
+	void asyc_haApplyOkButNoFilesOk_certFailedNoCommit() throws Exception {
 		pairAsMaster(b);
 		for (String filesOk : List.of("null", "false", "\"true\"", "missing")) {
 			sql.findAll(Setting.class).stream().map(Setting::getKey).filter(key -> key.startsWith("ha.sync.")).forEach(store::remove);
@@ -875,6 +1002,16 @@ class RemoteControllerSyncIdTest {
 			assertEquals(baselines(b.last().get("syncId"), List.of("basic")), settings("ha.sync." + b.id() + "."), filesOk);
 			assertEquals(Map.of(b.id(), "http=failed,cert=failed"), settings(PENDING), filesOk);
 		}
+
+		// 來源的憑證目錄打包失敗：備機回相符也一樣
+		zipLost = true;
+		Files.createDirectories(home.resolve("cert"));
+		store.set(PENDING + b.id(), "basic=failed,cert=resynced");
+		b.reply = RemoteControllerSyncIdTest::applied;
+		assertNodeFailed(controller.asyc("local", new String[] { b.id() }, new String[] { "basic", "cert" }), b,
+				fill("haSyncReason", messages.get("remoteStr.haFiles")));
+		assertEquals(baselines(b.last().get("syncId"), List.of("basic")), settings("ha.sync." + b.id() + "."));
+		assertEquals(Map.of(b.id(), "cert=failed"), settings(PENDING));
 	}
 
 	@Test
@@ -919,10 +1056,10 @@ class RemoteControllerSyncIdTest {
 		assertEquals(before, settings("ha.sync."));
 		assertEquals(Map.of(b.id(), "basic=failed,http=failed"), settings(PENDING));
 
-		// 沒有原因時不留空括號
+		// 沒有原因時寫尚未確認，不留空括號
 		for (String reason : List.of("null", "\"\"", "\" \"")) {
 			b.reply = form -> echo(form.get("syncId"), categories(form), "{\"ok\":false,\"unknown\":true,\"reason\":" + reason + "}", "null");
-			assertNodeFailed(asyc("basic", b), b, "");
+			assertNodeFailed(asyc("basic", b), b, unconfirmed());
 		}
 	}
 
@@ -1018,11 +1155,13 @@ class RemoteControllerSyncIdTest {
 				form -> echo(form.get("syncId"), categories(form)),
 				form -> echo(form.get("syncId"), categories(form), "{\"ok\":\"true\",\"unknown\":false}", "null"),
 				form -> echo(SYNC_ID, categories(form), APPLY_OK, "null"),
-				form -> echo(form.get("syncId"), List.of("basic", "http"), APPLY_OK, "null"));
+				form -> echo(form.get("syncId"), List.of("basic", "http"), APPLY_OK, "null"),
+				// 套用成功，但備機記不下基準
+				form -> "{\"success\":true,\"obj\":{\"categories\":[\"basic\"],\"apply\":" + APPLY_OK + "}}");
 		for (int i = 0; i < replies.size(); i++) {
 			store.remove(PENDING + b.id());
 			b.reply = replies.get(i);
-			assertNodeFailed(asyc("basic", b), b, "");
+			assertNodeFailed(asyc("basic", b), b, unconfirmed());
 			assertEquals(Map.of(b.id(), "basic=failed"), settings(PENDING), "回應 " + i);
 			assertEquals(Map.of(), settings("ha.sync."), "回應 " + i);
 		}
@@ -1031,8 +1170,16 @@ class RemoteControllerSyncIdTest {
 		store.remove(PENDING + b.id());
 		fingerprintFails = true;
 		b.reply = form -> "{\"success\":true}";
-		assertNodeFailed(asyc("basic", b), b, "");
+		assertNodeFailed(asyc("basic", b), b, unconfirmed());
 		assertEquals(PLAIN_FIELDS, b.last().keySet());
+		assertEquals(Map.of(b.id(), "basic=failed"), settings(PENDING));
+		assertEquals(Map.of(), settings("ha.sync."));
+
+		// 備機套用成功，但主機自己記不下基準：待套用還在，不可顯示成功
+		fingerprintFails = false;
+		baselineFails = true;
+		b.reply = RemoteControllerSyncIdTest::applied;
+		assertNodeFailed(asyc("basic", b), b, unconfirmed());
 		assertEquals(Map.of(b.id(), "basic=failed"), settings(PENDING));
 		assertEquals(Map.of(), settings("ha.sync."));
 	}
@@ -1163,6 +1310,11 @@ class RemoteControllerSyncIdTest {
 
 	private String fill(String key, String detail) {
 		return fillArgs(messages.get("remoteStr." + key), detail);
+	}
+
+	/** 備機沒有給原因時顯示的內容 */
+	private String unconfirmed() {
+		return fill("haSyncReason", messages.get("remoteStr.haUnknown"));
 	}
 
 	/** 這一台失敗，而且只有這個原因；原因是空的時候只列位址 */

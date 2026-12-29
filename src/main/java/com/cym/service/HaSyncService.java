@@ -104,6 +104,8 @@ public class HaSyncService {
 			"could not open error log file");
 
 	private final Logger logger = LoggerFactory.getLogger(HaSyncService.class);
+	/** 見 {@link #exclusively}；不可以和 this 共用，否則套用的幾分鐘內連讀寫待套用都會卡住 */
+	private final Object applyLock = new Object();
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -181,6 +183,16 @@ public class HaSyncService {
 		Map<String, String> settings = new LinkedHashMap<>();
 		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
 		settingService.applyChanges(settings, Set.of());
+	}
+
+	/**
+	 * 收封包（寫入、套用、記錄）與 applyConf（套用、清除）一次只做一個：交錯的話，記下的結果會對不上實際的資料，
+	 * 後來的失敗標記也會被前一個清掉。鎖的順序：這把鎖 → ConfWriteLock → 這個物件的 synchronized 方法，反過來不行。
+	 */
+	public <T> T exclusively(Supplier<T> action) {
+		synchronized (applyLock) {
+			return action.get();
+		}
 	}
 
 	public static boolean isValidId(String id) {
@@ -333,6 +345,12 @@ public class HaSyncService {
 			text = text.substring(0, text.offsetByCodePoints(0, room));
 		}
 		return MessageArgs.fillArgs(pattern, text);
+	}
+
+	/** 來源端：憑證目錄都打包進去了。目錄存在卻沒有壓縮檔是打包失敗，對方沒有東西可比，回相符也不能相信 */
+	public boolean certFilesPacked(AsycPack pack) {
+		return (pack.getAcmeZip() != null || !Files.exists(Path.of(homeConfig.home + ".acme.sh")))
+				&& (pack.getCertZip() != null || !Files.exists(Path.of(homeConfig.home + "cert")));
 	}
 
 	/** 封包裡的憑證檔是不是都已經換到這一台；封包沒有帶的那個目錄不比。只讀取，不建立目錄 */
