@@ -55,21 +55,32 @@ class ScheduleTaskHaHeartbeatTest {
 		task.haHeartbeat();
 		assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
 
-		// 上一輪還在查 nginx 時，這一輪直接略過
-		Files.delete(heartbeat);
-		int[] checks = { 0 };
-		boolean[] wroteWhileRunning = { false };
-		task.nginxRunning = () -> {
-			if (++checks[0] == 1) {
+		// 上一輪還在查 nginx 時直接略過；連續幾輪都很慢也只記一次略過，等到有一輪期間沒有略過才記一次恢復
+		String skipped = "ha heartbeat skipped, the previous one is still running";
+		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
+			for (int round = 1; round <= 2; round++) {
+				Files.delete(heartbeat);
+				int[] checks = { 0 };
+				boolean[] wroteWhileRunning = { false };
+				task.nginxRunning = () -> {
+					if (++checks[0] == 1) {
+						task.haHeartbeat();
+						task.haHeartbeat();
+						wroteWhileRunning[0] = Files.exists(heartbeat);
+					}
+					return false;
+				};
 				task.haHeartbeat();
-				wroteWhileRunning[0] = Files.exists(heartbeat);
+				assertEquals(1, checks[0]);
+				assertFalse(wroteWhileRunning[0]);
+				assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
+				assertEquals(List.of(skipped), log.messages());
 			}
-			return false;
-		};
-		task.haHeartbeat();
-		assertEquals(1, checks[0]);
-		assertFalse(wroteWhileRunning[0]);
-		assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
+			task.nginxRunning = () -> false;
+			task.haHeartbeat();
+			task.haHeartbeat();
+			assertEquals(List.of(skipped, "ha heartbeat recovered"), log.messages());
+		}
 
 		// 查 nginx 丟例外之後，下一輪照常寫
 		Files.delete(heartbeat);
