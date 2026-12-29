@@ -5,10 +5,11 @@ import { SessionExpiredError } from '../../shared/http'
 import { createCountryLabel } from '../../shared/country'
 import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type WafPage, type WafStatus } from './api'
+import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type WafEventRule, type WafPage, type WafStatus } from './api'
 import {
   WAF_DAYS,
   createLatest,
+  formatMinute,
   formatTime,
   retentionValid,
   wafActionColor,
@@ -18,6 +19,7 @@ import {
   wafStatusNotices,
   wafSyncMessage,
 } from './view'
+import { plainCategory, plainRule } from './wafPlain'
 
 const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
@@ -40,14 +42,40 @@ const columns = [
   { title: t('crowdsecGuardStr.site'), key: 'host' },
   { title: t('crowdsecGuardStr.wafUri'), key: 'uri' },
   { title: t('crowdsecGuardStr.wafRules'), key: 'rules' },
+  { title: t('crowdsecGuardStr.wafExplanation'), key: 'explanation' },
   { title: t('crowdsecGuardStr.wafAction'), key: 'result' },
   { title: t('crowdsecGuardStr.action'), key: 'ops' },
 ]
 
 const notices = computed(() => (status.value ? wafStatusNotices(status.value, t) : []))
+/** 每筆事件「發生什麼事」欄的名稱與解釋，以事件 id 查 */
+const explanations = computed(() => new Map((data.value?.records ?? []).map((e) => [e.id, explanationOf(e.rules)])))
 
 // 連續換篩選或換頁時，只採用最後一次請求的結果
 const latest = createLatest()
+
+/** 一條命中規則的白話名稱與一句說明；舊版回應沒有 product、cves，用通用句 */
+function plainEventRule(r: WafEventRule): { title: string; text: string } {
+  return plainRule({ id: r.ruleName, source: r.ruleSource, category: r.category, product: r.product ?? null, cves: r.cves ?? [] }, t, getLang())
+}
+
+/** 用第一條規則的類別說明事件；類別不在 13 類內時改用規則的備援文案，沒有規則時只有一句說明 */
+function explanationOf(rules: WafEventRule[]): { name: string; help: string } {
+  if (rules.length === 0) {
+    return { name: '', help: t('crowdsecWafStr.plainNoRule') }
+  }
+  const category = plainCategory(rules[0].category, t)
+  if (category) {
+    return category
+  }
+  const rule = plainEventRule(rules[0])
+  return { name: rule.title, help: rule.text }
+}
+
+/** 第一條以外還有幾條規則 */
+function moreRulesText(count: number): string {
+  return count === 1 ? t('crowdsecGuardStr.wafMoreRuleOne') : t('crowdsecGuardStr.wafMoreRules', count)
+}
 
 async function load() {
   loading.value = true
@@ -194,10 +222,13 @@ onMounted(async () => {
       :loading="loading"
       row-key="id"
       size="small"
+      :scroll="{ x: 1050 }"
       :pagination="{ current: page, pageSize: PAGE_SIZE, total: data?.count ?? 0, onChange: onPage }"
     >
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'eventTime'">{{ formatTime(record.eventTime) }}</template>
+        <template v-if="column.key === 'eventTime'">
+          <span class="waf-time">{{ formatMinute(record.eventTime) }}</span>
+        </template>
         <template v-else-if="column.key === 'ip'">
           <div>{{ record.ip }}</div>
           <div class="waf-ip-country">{{ countryLabel(record.country) }}</div>
@@ -207,15 +238,25 @@ onMounted(async () => {
           <span class="waf-uri" :title="record.uri">{{ record.uri || '—' }}</span>
         </template>
         <template v-else-if="column.key === 'rules'">
-          <Space :size="4">
-            <Tag v-for="(r, i) in record.rules" :key="i" class="waf-rule">{{ wafRuleLabel(r) }}</Tag>
+          <Space v-if="record.rules.length > 0" :size="4">
+            <Tag class="waf-rule">{{ wafRuleLabel(record.rules[0]) }}</Tag>
+            <Tag v-if="record.rules.length > 1" class="waf-rule-more">{{ moreRulesText(record.rules.length - 1) }}</Tag>
           </Space>
+          <template v-else>—</template>
+        </template>
+        <template v-else-if="column.key === 'explanation'">
+          <div class="waf-explain">
+            <div v-if="explanations.get(record.id)?.name" class="waf-explain-name">{{ explanations.get(record.id)?.name }}</div>
+            <div class="waf-explain-help">{{ explanations.get(record.id)?.help }}</div>
+          </div>
         </template>
         <template v-else-if="column.key === 'result'">
           <Tag :color="wafActionColor(record.action)" class="waf-action" :data-action="record.action">{{ t(wafActionKey(record.action)) }}</Tag>
         </template>
         <template v-else-if="column.key === 'ops'">
-          <Button size="small" class="waf-lookup" @click="lookupIp(record.ip)">{{ t('crowdsecGuardStr.lookupThis') }}</Button>
+          <Button size="small" class="waf-lookup" :aria-label="`${t('crowdsecGuardStr.wafLookupIp')} ${record.ip}`" @click="lookupIp(record.ip)">
+            {{ t('crowdsecGuardStr.wafLookupIp') }}
+          </Button>
         </template>
       </template>
       <template #expandedRowRender="{ record }">
@@ -259,6 +300,18 @@ onMounted(async () => {
 .waf-ip-country {
   color: #666;
   font-size: 12px;
+}
+.waf-time {
+  white-space: nowrap;
+}
+.waf-explain {
+  min-width: 160px;
+}
+.waf-explain-name {
+  font-weight: 500;
+}
+.waf-explain-help {
+  color: #595959;
 }
 .waf-uri {
   display: inline-block;

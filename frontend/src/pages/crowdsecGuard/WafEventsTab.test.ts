@@ -2,10 +2,31 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { SessionExpiredError } from '../../shared/http'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../shared/i18n', () => ({
-  t: (k: string) => (k === 'crowdsecGuardStr.country' ? '國家' : k),
-  getLang: () => 'zh_TW',
-}))
+// 字典有的 key 用繁中文案並代入 {0}、{1}…；沒有的回「key(參數)」，參數都驗得到
+vi.mock('../../shared/i18n', () => {
+  const texts: Record<string, string> = {
+    'crowdsecGuardStr.country': '國家',
+    'crowdsecGuardStr.wafExplanation': '發生什麼事',
+    'crowdsecGuardStr.wafLastSync': '上次同步：{0}',
+    'crowdsecGuardStr.wafLookupIp': '查IP',
+    'crowdsecGuardStr.wafMoreRuleOne': '另有 1 條規則',
+    'crowdsecGuardStr.wafMoreRules': '另有 {0} 條規則',
+    'crowdsecWafStr.plainCatCrsSqli': '竄改資料庫查詢',
+    'crowdsecWafStr.plainCatCrsSqliHelp': '辨識可能改變網站讀寫資料庫內容的輸入',
+    'crowdsecWafStr.plainNoRule': '這筆事件沒有可顯示的規則明細',
+    'crowdsecWafStr.plainUnknown': '辨識這條規則標記的異常網頁請求',
+    'crowdsecWafStr.plainUnknownTitle': '其他 WAF 規則 {0}',
+  }
+  return {
+    t: (k: string, ...a: (string | number)[]) => {
+      if (texts[k]) {
+        return texts[k].replace(/\{(\d+)\}/g, (_, i: string) => String(a[Number(i)]))
+      }
+      return a.length ? `${k}(${a.join(',')})` : k
+    },
+    getLang: () => 'zh_TW',
+  }
+})
 
 const { fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention, notifyError } = vi.hoisted(() => ({
   fetchWafEvents: vi.fn(),
@@ -172,5 +193,90 @@ describe('WafEventsTab behaviour', () => {
     mount(WafEventsTab)
     await flushPromises()
     expect(notifyError).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('WafEventsTab plain columns', () => {
+  const SQLI = { ruleName: '942100', ruleSource: 'crs', category: 'crs-sqli', message: 'SQL Injection Attack' }
+  const ENV = { ruleName: 'crowdsecurity/vpatch-env-access', ruleSource: 'vpatch', category: 'vpatch', message: 'env' }
+  const LFI = { ruleName: '930130', ruleSource: 'crs', category: 'crs-lfi', message: 'Restricted File Access Attempt' }
+
+  async function mountRows(...rules: (typeof SQLI)[][]) {
+    const records = rules.map((r, i) => ({ ...ev(String(i + 1), `198.51.100.${i + 1}`, 'TW'), rules: r }))
+    fetchWafEvents.mockResolvedValue({ records, count: records.length })
+    const w = mount(WafEventsTab, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+  type Wrapper = Awaited<ReturnType<typeof mountRows>>
+
+  /** 依欄名取儲存格，之後加欄位時不用改位置 */
+  function cell(w: Wrapper, row: number, title: string) {
+    const i = w.findAll('thead th').findIndex((th) => th.text() === title)
+    expect(i, title).toBeGreaterThanOrEqual(0)
+    return w.findAll('tbody tr.ant-table-row')[row].findAll('td')[i]
+  }
+
+  it('summarises the rules column', async () => {
+    const w = await mountRows([SQLI], [ENV, LFI], [ENV, LFI, SQLI], [])
+    const tags = [0, 1, 2, 3].map((i) => {
+      const c = cell(w, i, 'crowdsecGuardStr.wafRules')
+      return [c.findAll('.waf-rule').map((x) => x.text()), c.findAll('.waf-rule-more').map((x) => x.text())]
+    })
+    expect(tags).toEqual([
+      [['CRS 942100'], []],
+      [['vpatch-env-access'], ['另有 1 條規則']],
+      [['vpatch-env-access'], ['另有 2 條規則']],
+      [[], []],
+    ])
+    expect(cell(w, 3, 'crowdsecGuardStr.wafRules').text()).toBe('—')
+    w.unmount()
+  })
+
+  it('shows the plain explanation of the first rule', async () => {
+    const w = await mountRows([SQLI, LFI], [ENV, SQLI])
+    const titles = w.findAll('thead th').map((th) => th.text())
+    expect(titles.indexOf('發生什麼事')).toBe(titles.indexOf('crowdsecGuardStr.wafRules') + 1)
+    expect(titles.indexOf('crowdsecGuardStr.wafAction')).toBe(titles.indexOf('發生什麼事') + 1)
+    const sqli = cell(w, 0, '發生什麼事')
+    expect(sqli.get('.waf-explain-name').text()).toBe('竄改資料庫查詢')
+    expect(sqli.get('.waf-explain-help').text()).toBe('辨識可能改變網站讀寫資料庫內容的輸入')
+    const env = cell(w, 1, '發生什麼事')
+    expect(env.get('.waf-explain-name').text()).toBe('crowdsecWafStr.plainCatVpatch')
+    expect(env.get('.waf-explain-help').text()).toBe('crowdsecWafStr.plainCatVpatchHelp')
+    w.unmount()
+  })
+
+  it('falls back to the generic explanation for an unknown category', async () => {
+    const w = await mountRows([{ ...SQLI, ruleName: '999900', category: 'crs-new' }])
+    const c = cell(w, 0, '發生什麼事')
+    expect(c.get('.waf-explain-name').text()).toBe('其他 WAF 規則 999900')
+    expect(c.get('.waf-explain-help').text()).toBe('辨識這條規則標記的異常網頁請求')
+    w.unmount()
+  })
+
+  it('shows the no-rule text', async () => {
+    const w = await mountRows([])
+    expect(cell(w, 0, '發生什麼事').text()).toBe('這筆事件沒有可顯示的規則明細')
+    w.unmount()
+  })
+
+  it('labels the lookup button 查IP', async () => {
+    const w = await mountRows([SQLI], [ENV])
+    const buttons = w.findAll('.waf-lookup')
+    expect(buttons.map((b) => b.text())).toEqual(['查IP', '查IP'])
+    expect(buttons.map((b) => b.attributes('aria-label'))).toEqual(['查IP 198.51.100.1', '查IP 198.51.100.2'])
+    w.unmount()
+  })
+
+  it('shows event time to the minute', async () => {
+    const at = new Date(2026, 11, 29, 14, 52, 37).getTime()
+    fetchWafStatus.mockResolvedValue({ ...okStatus, lastSyncAt: at })
+    fetchWafEvents.mockResolvedValue({ records: [{ ...ev('1', '198.51.100.1', 'TW'), eventTime: at }], count: 1 })
+    const w = mount(WafEventsTab, { attachTo: document.body })
+    await flushPromises()
+    expect(cell(w, 0, 'crowdsecGuardStr.wafTime').text()).toBe('2026-12-29 14:52')
+    expect(w.get('.waf-last-sync').text()).toBe('上次同步：2026-12-29 14:52:37')
+    w.unmount()
   })
 })
