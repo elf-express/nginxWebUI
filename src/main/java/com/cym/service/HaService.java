@@ -1,15 +1,19 @@
 package com.cym.service;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -487,6 +491,33 @@ public class HaService {
 		}
 		writeAtomic(haDir().resolve("heartbeat.json"),
 				"{\"time\":" + time + ",\"nginx\":" + nginxRunning.getAsBoolean() + "}\n");
+	}
+
+	/**
+	 * 還沒處理的切換事件，依檔名排序（毫秒時間接補零的序號，字串順序就是先後）；沒有用 keepalived 服務時資料夾不存在，回空清單。
+	 * 讀不到資料夾丟 UncheckedIOException，不可以當成沒有事件。
+	 */
+	public List<Path> pollEvents() {
+		List<Path> events = new ArrayList<>();
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(eventsDir(), "*.json")) {
+			for (Path file : files) {
+				if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+					events.add(file);
+				}
+			}
+		} catch (NoSuchFileException e) {
+			return List.of();
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		} catch (DirectoryIteratorException e) {
+			throw new UncheckedIOException(e.getCause());
+		}
+		events.sort(Comparator.comparing(file -> file.getFileName().toString()));
+		return events;
+	}
+
+	private Path eventsDir() {
+		return haDir().resolve("events");
 	}
 
 	private Path confFile() {

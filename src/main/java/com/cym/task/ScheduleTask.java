@@ -1,9 +1,13 @@
 package com.cym.task;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -46,12 +50,18 @@ import com.cym.service.UpstreamService;
 import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.IpMatch;
+import com.cym.utils.MessageArgs;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.NginxUtils;
 import com.cym.utils.SendMailUtils;
 import com.cym.utils.TelnetUtils;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.date.DateUtil;
+import cn.hutool.core.exceptions.ExceptionUtil;
 import cn.hutool.core.lang.TypeReference;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpUtil;
@@ -445,6 +455,112 @@ public class ScheduleTask {
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
+	}
+
+	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
+	private static final ObjectMapper HA_EVENT_JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+	private static final Set<String> HA_EVENT_STATES = Set.of("MASTER", "BACKUP", "FAULT");
+	private final AtomicBoolean haEventsRunning = new AtomicBoolean();
+	/** 各自只在開始時記一次 log，不會每 5 秒一筆 */
+	private final AtomicBoolean haEventsSkipLogged = new AtomicBoolean();
+	private final AtomicBoolean haEventsFailed = new AtomicBoolean();
+	/** 處理過但還沒刪掉、讀不到而記過 log 的事件檔名；只在取得 haEventsRunning 時存取 */
+	private final Set<String> haEventsHandled = new HashSet<>();
+	private final Set<String> haEventsUnreadable = new HashSet<>();
+
+	// 切換通知信（E-960）：每次取得或失去 VIP 寄一封。只看事件檔，不看現在的主備設定：停用或換了 VIP 之後，先前的切換仍要照當時的值通知
+	@Scheduled(cron = "0/5 * * * * ?")
+	public void haEvents() {
+		// 排程器不等上一輪結束，SMTP 很慢時同一筆會被兩輪各寄一次
+		if (!haEventsRunning.compareAndSet(false, true)) {
+			if (haEventsSkipLogged.compareAndSet(false, true)) {
+				logger.warn("ha events skipped, the previous round is still running");
+			}
+			return;
+		}
+		try {
+			List<Path> events = haService.pollEvents();
+			if (!events.isEmpty()) {
+				// 讀不到設定時整輪放棄、事件留著：這時還沒試著寄，刪掉就沒有人知道切換過
+				String mail = settingService.get("mail");
+				for (Path event : events) {
+					handleHaEvent(event, mail);
+				}
+			}
+			haEventsFailed.set(false);
+		} catch (RuntimeException e) {
+			if (haEventsFailed.compareAndSet(false, true)) {
+				logger.error("ha events failed, trying again", e);
+			}
+		} finally {
+			haEventsSkipLogged.set(false);
+			haEventsRunning.set(false);
+		}
+	}
+
+	private void handleHaEvent(Path file, String mail) {
+		String name = file.getFileName().toString();
+		boolean firstTime = !haEventsHandled.contains(name);
+		if (firstTime) {
+			byte[] content;
+			try {
+				content = Files.readAllBytes(file);
+			} catch (NoSuchFileException e) {
+				return;
+			} catch (IOException e) {
+				if (haEventsUnreadable.add(name)) {
+					logger.warn("cannot read ha event {}, trying again", name, e);
+				}
+				return;
+			}
+			// 寄之前就記下：之後不管哪一步出錯，這一筆都不會再寄
+			haEventsHandled.add(name);
+			mailHaEvent(name, content, mail);
+		}
+		try {
+			Files.deleteIfExists(file);
+			haEventsHandled.remove(name);
+		} catch (IOException e) {
+			if (firstTime) {
+				logger.warn("cannot delete ha event {}, trying again", name, e);
+			}
+		}
+	}
+
+	private void mailHaEvent(String name, byte[] content, String mail) {
+		try {
+			JsonNode event = HA_EVENT_JSON.readTree(content);
+			String to = event.path("to").textValue();
+			String vip = haEventAddress(event.path("vip"));
+			String address = haEventAddress(event.path("address"));
+			// Set.of 的 contains 不收 null
+			if (to == null || !HA_EVENT_STATES.contains(to) || vip == null || address == null) {
+				logger.warn("ha event {} is damaged, skipped", name);
+				return;
+			}
+			boolean before = "MASTER".equals(event.path("from").textValue());
+			boolean after = "MASTER".equals(to);
+			if (before == after || StrUtil.isBlank(mail)) {
+				return;
+			}
+			sendMailUtils.sendMailSmtp(mail,
+					MessageArgs.fillArgs(m.get(after ? "remoteStr.haMailGain" : "remoteStr.haMailLoss"), vip, address),
+					MessageArgs.fillArgs(m.get("remoteStr.haMailBody"), vip, address, to));
+		} catch (IOException e) {
+			logger.warn("ha event {} is damaged, skipped", name);
+		} catch (RuntimeException e) {
+			// 只記類別名：SMTP 的例外訊息可能帶帳號或伺服器回的內容
+			logger.error("ha event {}: cannot send the mail ({})", name, ExceptionUtil.getRootCause(e).getClass().getSimpleName());
+		}
+	}
+
+	/** keepalived 容器查不到這一組時是 null，VIP 仍真的搬了，用「-」代替照樣通知；有值但不是 IPv4 回 null，代表事件壞了 */
+	private static String haEventAddress(JsonNode node) {
+		if (node.isNull() || node.isMissingNode()) {
+			return "-";
+		}
+		String value = node.textValue();
+		return value != null && value.equals(value.trim()) && value.indexOf(':') < 0 && IpMatch.isSingleIp(value) ? value : null;
 	}
 
 }
