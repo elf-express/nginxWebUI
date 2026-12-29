@@ -58,6 +58,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/crowdsecguard/wafrules/list", "/adminpage/crowdsecguard/wafrules/status",
 			"/adminpage/crowdsecguard/waf/events", "/adminpage/crowdsecguard/waf/status",
 			"/adminpage/crowdsecguard/waf/autoban",
+			"/adminpage/crowdsecguard/wafwebhook/settings",
 			"/adminpage/dashboard/snapshot", "/adminpage/dashboard/servers", "/adminpage/dashboard/qps",
 			"/adminpage/dashboard/waftrend",
 			"/adminpage/denyallow/detail",
