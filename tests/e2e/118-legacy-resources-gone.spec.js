@@ -112,6 +112,13 @@ test('dashboard works without its entry', async ({ page }) => {
   page.on('request', (request) => {
     if (new URL(request.url()).pathname === '/js/spa/dashboard.js') entryRequests.push(request.url());
   });
+  const stylesheets = [];
+  page.on('response', (response) => {
+    const { pathname } = new URL(response.url());
+    if (pathname.startsWith('/js/spa/') && pathname.endsWith('.css')) {
+      stylesheets.push({ path: pathname, status: response.status() });
+    }
+  });
   await login(page);
 
   await page.goto('/adminPage/monitor');
@@ -119,7 +126,9 @@ test('dashboard works without its entry', async ({ page }) => {
   const title = page.locator('#dashboardApp #dashboard-title');
   await expect(title).toBeVisible();
   await expect(title).toHaveJSProperty('tagName', 'H2');
-  expect(await statusesOf(page.request, ['/js/spa/dashboard.css'])).toEqual({ '/js/spa/dashboard.css': 200 });
+  await expect.poll(() => stylesheets).toContainEqual({ path: '/js/spa/DashboardPage.css', status: 200 });
+  expect(stylesheets.map(({ path }) => path)).not.toContain('/js/spa/dashboard.css');
+  expect(await statusesOf(page.request, ['/js/spa/dashboard.css'])).toEqual({ '/js/spa/dashboard.css': 404 });
   expect(entryRequests).toEqual([]);
 });
 

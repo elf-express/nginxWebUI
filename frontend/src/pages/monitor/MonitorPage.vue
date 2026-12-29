@@ -17,7 +17,7 @@ import { useSystemLoad } from './useSystemLoad'
 /** 儀表板分塊載入失敗：統計卡與錯誤列都看不到 */
 const dashboardFailed = ref(false)
 
-/** 與 dashboard 入口一樣動態載入，儀表板樣式才會跟著 chunk 載入（兩頁都看得到） */
+/** 動態載入才會帶入儀表板樣式 */
 const DashboardPage = defineAsyncComponent({
   loader: () => import('../dashboard/DashboardPage.vue'),
   errorComponent: DashboardLoadFailed,

@@ -10,7 +10,7 @@
   - Scheduling：`solon-scheduling-simple` 的 `@Scheduled`
 - **Frontend:** Layui + jQuery + Freemarker（伺服器端渲染 —— **不是 SPA**）
 - **Frontend（Vue）：** 主要管理頁面已遷到 Vue 3 + ant-design-vue + Pinia（Vite 7 多入口，`frontend/`，E-206 起）。
-  19 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 18 個頁面：整頁 SPA 的 admin、basic、conf、export、http、log、logTail、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream（`?legacy=1` 回舊版），以及內嵌在 Layui 頁裡的 crowdsecGuard、dashboard（無 legacy 逃生口）。
+  21 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 20 個頁面：admin、basic、conf、crowdsecGuard、export、http、log、logTail、login、monitor、noServer、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream。`src/pages/dashboard/` 是監控頁引用的元件，本身不是 entry。
   `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。其餘頁仍是 Layui（cert、denyAllow、password、www、login，以及 monitor 外殼）。
 - **DB:** SQLite（預設）/ PostgreSQL / MySQL —— 用 `--spring.database.type` 切換
 - **GeoIP:** `com.maxmind.db:maxmind-db` **4.1.0** 讀 MMDB 的 `build_epoch` 作為版本徽章。
@@ -68,16 +68,14 @@ SqlHelper (home-grown ORM) — ConditionAndWrapper / Page / Sort → JDBC
 SQLite / PostgreSQL / MySQL
 ```
 
-**Vue 頁的流程（各已遷移頁共用）：** Controller `index()` 預設渲染 `WEB-INF/view/adminPage/<page>/spa.html`（common/header/menu includes + `<div id="app">` +
-`<script type="module" src="/js/spa/<entry>.js" onerror→?legacy=1>`），帶 `legacy=1` 才渲染舊模板。`basic/spa.html` 是手寫的殼，其餘整頁 SPA 一律
-`<#assign spaEntry='<entry>'>` + `<#include '/adminPage/spa_mount.html'>`（共用回落邏輯：保留既有 query、只轉址一次）。分頁型頁面（admin、log、operateLog、server）
-另有 `legacyPaging` 例外 —— 沒有帶 `legacy` 參數、且 `curr` + `limit` + `_csrf` 都有的舊頁 laypage 分頁 POST 不被導向 SPA（`legacy` 是空字串或 `0` 都算帶了，不走這個例外）。
-`protectionCert` 另外只要帶 `certKeywords`（舊頁的憑證搜尋表單，空字串也算）就渲染舊模板。頁面載入後 `GET /adminPage/i18n`（目前語言字典）
-+ `GET /adminPage/<page>/pageData`，寫入走既有 JSON 端點。`/js/spa/*` 落在 `AppFilter` 既有的 `/js/` 靜態排除內。舊模板與 `static/js/adminPage/<page>/`
-都保留（舊版遠端節點會用本機舊 JS 渲染自己的舊頁）。
+**Vue 頁的流程（各頁共用）：** Controller `index()` 渲染 `WEB-INF/view/adminPage/<page>/spa.html`（common 與外框 includes + `<div id="app">` +
+entry 的 `<script type="module">`）。`basic/spa.html` 與 `log/tailSpa.html`（entry `logTail`，即時追蹤 `/adminPage/log/tail`）是手寫的殼，其餘整頁 SPA 是
+`<#assign spaEntry='<entry>'>` + `<#include '/adminPage/spa_mount.html'>`。entry 或相依模組載入失敗時留在原頁，顯示訊息與重新載入鈕。頁面載入後
+`GET /adminPage/i18n`（目前語言字典；未登入的 `login`、`noServer` 改隨 pageData 取得）+ `GET /adminPage/<page>/pageData`，寫入走既有 JSON 端點。`/js/spa/*` 落在
+`AppFilter` 既有的 `/js/` 靜態排除內。
 
-**不走上面這套的 Vue 頁：** crowdsecGuard（`/adminPage/crowdsecGuard`）與 dashboard（`/adminPage/monitor` 的 `#dashboardApp`）是內嵌在 Layui 頁的容器裡，
-bundle 載入失敗只把 `data-load-failed` 的文字放進容器，沒有 `?legacy=1`；log 的即時追蹤是 `/adminPage/log/tail` → `log/tailSpa.html`（entry `logTail`，殼內自帶 import 回落）。
+**掛載點不同的 Vue 頁：** crowdsecGuard（`/adminPage/crowdsecGuard`）掛在 `crowdsecGuard/index.html` 的 `#crowdsecGuardApp`，失敗時在掛載點顯示 `data-load-failed`
+訊息與重新載入鈕（入口載不到時由模板行內程式畫同一區塊）。儀表板不是獨立入口，由監控頁的 `MonitorPage.vue` 動態 import。
 
 **新增 CRUD 頁最短路徑：**
 

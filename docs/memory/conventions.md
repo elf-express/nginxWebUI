@@ -12,8 +12,8 @@
 ### Vue 頁（`frontend/`）
 
 - 所有使用者可見字串一律走 `t()`（`src/shared/i18n.ts`），字典來源仍是三份 `messages*.properties`。`t()` 只支援 `{0}`/`{1}` 取代；不用 vue-i18n，因為它的編譯器把 `@ | {` 當語法，而既有 property 值含這些字元。
-- 整頁 SPA（`admin`、`basic`、`conf`、`export`、`http`、`log`、`operateLog`、`protectionCert`、`remote`、`server`、`siteResource`、`sso`、`stream`、`template`、`upstream`，加上 `log/tail` 的 `logTail`）都保留 `?legacy=1` 逃生口，舊模板與舊 `static/js/adminPage/<page>/` 也都留著；`bootstrap.ts` 在字典載入或掛載失敗時自動退回 `?legacy=1`，殼（共用的 `spa_mount.html`；`basic/spa.html` 與 `log/tailSpa.html` 是各自手寫的）在 entry 載入失敗時也退回。分頁型頁面（`admin`、`log`、`operateLog`、`server`）另放行舊頁 laypage 的分頁 POST（controller 裡的 `legacyPaging`）：只限沒有帶 `legacy` 參數、且 `curr`、`limit`、`_csrf` 都有的 POST，`legacy` 是空字串或 `0` 都算帶了，不走這個例外。`protectionCert` 另外只要帶 `certKeywords`（舊頁的憑證搜尋表單，空字串也算）就回舊頁。
-- 嵌在 Layui 舊頁裡的 Vue 頁沒有 legacy 可退（整頁不是 SPA）：「CrowdSec 防護」頁 `/adminPage/crowdsecGuard`（入口 `crowdsecGuard`）用 `bootstrap(GuardPage, '#crowdsecGuardApp')`，失敗時和整頁 SPA 一樣在掛載點顯示訊息與重新載入鈕（入口載不到時由模板行內程式畫同一區塊），分頁內用 `<h2>`（頁面已有 `<h1>`）；監控頁 `/adminPage/monitor` 的儀表板（入口 `dashboard`）不用共用 `bootstrap`，自帶 `mountDashboard()`。CSS 一律以 `<link href="/js/spa/<entry>.css">` 掛在 head。
+- 整頁 SPA（`admin`、`basic`、`conf`、`export`、`http`、`log`、`monitor`、`login`、`noServer`、`operateLog`、`protectionCert`、`remote`、`server`、`siteResource`、`sso`、`stream`、`template`、`upstream`，加上 `log/tail` 的 `logTail`）只有 Vue 一版：Controller 一律渲染 `spa.html`（`login/noServerSpa.html`、`log/tailSpa.html` 檔名不同）。字典載入或掛載失敗時 `bootstrap.ts` 在原頁顯示 `data-load-failed` 訊息與重新載入鈕；entry 載入失敗時由殼（共用的 `spa_mount.html`；`basic/spa.html` 與 `log/tailSpa.html` 是各自手寫的）顯示相同結構的訊息。
+- 「CrowdSec 防護」頁 `/adminPage/crowdsecGuard`（入口 `crowdsecGuard`）用 `bootstrap(GuardPage, '#crowdsecGuardApp')`，失敗時和整頁 SPA 一樣在掛載點顯示 `data-load-failed` 訊息與重新載入鈕（入口載不到時由模板行內程式畫同一區塊），分頁內用 `<h2>`（頁面已有 `<h1>`）。監控頁 `/adminPage/monitor` 的儀表板由 `MonitorPage.vue` 動態 import `DashboardPage.vue`，載入失敗時顯示 `DashboardLoadFailed.vue`。入口的 CSS 以 `<link href="/js/spa/<entry>.css">` 掛在 head，動態 import 的元件樣式由 Vite 隨 chunk 帶入。
 - `#app` 內要有 `<h1>`；純圖示按鈕要有文字或 `aria-label`（A11y 底線）。
 - antd 會在兩個 CJK 字之間插空格（「提交」的 accessible name 是「提 交」），Playwright 用 `/提\s*交/`。antd `Space` 換行模式會用 CSS-in-JS 給 `margin-bottom:-8px`，蓋掉 scoped 的 margin，間距放在外層 wrapper div。
 
@@ -66,7 +66,7 @@
 ## Parameter templates / 參數模板（`Template.def`）
 
 - **多選自動套用的 context** 存在 `Template.def`，格式是小寫逗號分隔的標籤（由 `TemplateDefUtils` 正規化）。
-- **UI：** [adminPage/template](../../src/main/resources/WEB-INF/view/adminPage/template/index.html) 上的標籤晶片 —— 人類標籤 + 灰色內部代碼。
+- **UI：** [adminPage/template](../../src/main/resources/WEB-INF/view/adminPage/template/spa.html) 上的標籤晶片 —— 人類標籤 + 灰色內部代碼。
 - **鍵值對照（內部 → 意義）：**
 
   | key | meaning |

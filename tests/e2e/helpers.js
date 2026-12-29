@@ -199,7 +199,7 @@ async function login(page) {
 
   // 等待跳轉到首頁：標題出現才算落地；Vue 頁載入失敗會留在原頁顯示失敗訊息，沒有標題（見 fixtures/load-failure.js）
   await page.waitForURL((url) => url.pathname === '/adminPage/monitor', { timeout: 10000 });
-  await page.locator('#netDiv, #app h1').first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#app h1').first().waitFor({ state: 'visible', timeout: 10000 });
 }
 
 /** 網址是不是監控首頁（不看 query） */
@@ -212,16 +212,10 @@ function isVueMonitorUrl(value) {
  * 關掉監控首頁的初始化引導（nginx 路徑未設定時超管會看到），遮罩消失才返回。
  * 監控首頁：以伺服器實值（page.request 不經 page.route）判斷引導會不會開，會開才等它出現並關閉；
  * 同一次載入只關一次，重新載入後可以再關。沒掛載或資料讀取失敗都會失敗。
- * 其他頁關 layui 彈窗。不等外框啟用，外框啟用前也能呼叫。
+ * 其他頁直接返回。不等外框啟用，外框啟用前也能呼叫。
  */
 async function closeNginxGuide(page) {
-  if (!isVueMonitorUrl(page.url())) {
-    await expect.poll(async () => {
-      await page.evaluate(() => window.layer?.closeAll?.());
-      return page.locator('.layui-layer-shade:visible').count();
-    }, { message: 'layui shade should disappear' }).toBe(0);
-    return;
-  }
+  if (!isVueMonitorUrl(page.url())) return;
 
   await expect(page.locator('#app h1'), 'Vue monitor should be mounted').toBeVisible({ timeout: 15000 });
   if (await page.evaluate(() => window.__nginxGuideClosed === true)) return;
@@ -240,7 +234,7 @@ async function closeNginxGuide(page) {
     await guide.locator('.ant-modal-close').click();
     await expect(page.locator('.ant-modal-mask:visible')).toHaveCount(0);
   }
-  expect(isVueMonitorUrl(page.url()), `Vue monitor fell back to ${page.url()}`).toBe(true);
+  expect(isVueMonitorUrl(page.url()), `Vue monitor should stay at its url, got ${page.url()}`).toBe(true);
   await page.evaluate(() => { window.__nginxGuideClosed = true; });
 }
 

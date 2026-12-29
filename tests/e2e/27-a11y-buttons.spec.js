@@ -28,11 +28,9 @@ async function gotoSettled(page, path) {
   }
 }
 
-// 外框啟用時只排除被隱藏的舊版 header／選單；外框回退時沿用舊版側欄 nav-tree 群組標題的例外
+// 全頁的 javascript: 連結數
 function countJavascriptLinks() {
-  const shellActive = document.body.dataset.adminShell === 'active';
-  return Array.from(document.querySelectorAll('a[href^="javascript:"]'))
-    .filter((a) => !a.closest('[data-admin-shell-hidden]') && (shellActive || !a.closest('.layui-nav-tree'))).length;
+  return document.querySelectorAll('a[href^="javascript:"]').length;
 }
 
 async function expectLabeledIconButtons(buttons, path) {

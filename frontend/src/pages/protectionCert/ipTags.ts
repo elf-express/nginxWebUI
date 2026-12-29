@@ -3,7 +3,7 @@ export interface IpTag {
   valid: boolean
 }
 
-// 判斷與切分規則照搬舊頁 static/js/adminPage/protectionCert/denyAllow.js（IPv6 很寬鬆，連 `:` 都算有效）
+// IP 的判斷與切分規則（IPv6 很寬鬆，連 `:` 都算有效）
 const IPV4 = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/
 const IPV6 = /^([0-9a-fA-F]{0,4}:){1,7}[0-9a-fA-F]{0,4}(\/\d{1,3})?$/
 

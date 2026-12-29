@@ -40,10 +40,9 @@ Entry point: [com.cym.NginxWebUI](src/main/java/com/cym/NginxWebUI.java) — `@S
 
 > 注意：啟動時會先殺掉同名舊 jar process 再 `Solon.start()`。
 
-**Stack in one line:** Java 17 + **Solon 3.10.7（不是 Spring Boot）** · Layui + jQuery + Freemarker
-（伺服器端渲染）；主要管理頁面已改 Vue 3 + ant-design-vue（`frontend/`，E-206 起）—— 19 個 Vite 入口＝外框 `adminShell`
-＋ admin／basic／conf／crowdsecGuard／dashboard／export／http／log／logTail／operateLog／protectionCert／remote／server／siteResource／sso／stream／template／upstream，
-其餘頁（cert、denyAllow、password、www…）仍是 Layui · SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
+**Stack in one line:** Java 17 + **Solon 3.10.7（不是 Spring Boot）** · 前端只有 Vue 3 + ant-design-vue 一套（`frontend/`，E-206 起）——
+21 個 Vite 入口＝外框 `adminShell` ＋ admin／basic／conf／crowdsecGuard／export／http／log／logTail／login／monitor／noServer／operateLog／protectionCert／remote／server／siteResource／sso／stream／template／upstream；
+Freemarker 只輸出頁面外殼（版型沿用 layui.css）· SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
 Maven fat jar · Playwright E2E + JUnit 5 單元測試 · Docker Compose（PG + 可選 CrowdSec）。
 細節見 [stack-and-layout.md](docs/memory/stack-and-layout.md)。
 
