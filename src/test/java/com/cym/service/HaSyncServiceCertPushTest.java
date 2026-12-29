@@ -184,7 +184,19 @@ class HaSyncServiceCertPushTest {
 	private static final class Machine {
 		final Path home;
 		final SqlHelper sql;
-		final SettingService settings = new SettingService();
+		/** 下一次寫入待推清單之前先做這件事，只做一次：模擬停用剛好落在檢查與寫入之間 */
+		volatile Runnable beforeIdsWrite;
+		final SettingService settings = new SettingService() {
+			@Override
+			public void applyChanges(Map<String, String> set, Set<String> remove) {
+				Runnable action = beforeIdsWrite;
+				if (action != null && set.containsKey(IDS)) {
+					beforeIdsWrite = null;
+					action.run();
+				}
+				super.applyChanges(set, remove);
+			}
+		};
 		final MessageUtils messages = TestMessages.load();
 		/** 設定檔一刪掉就回執 VIP 已放掉，代替 keepalived 服務；停用時不必等 */
 		final HaService haService = new HaService() {
@@ -477,6 +489,35 @@ class HaSyncServiceCertPushTest {
 		assertEquals(packs, primary.certs.packs);
 	}
 
+	/** 清單清空之後，新的清單就算因為同樣的原因失敗也要記 log */
+	@Test
+	void retry_listEmptied_sameReasonLoggedAgain() {
+		String message = "Certificate push to the standby not confirmed (the peer is unreachable)";
+		Cert x = failedPush("x.test");
+		Cert y = cert("y.test");
+		b.down = true;
+		try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
+			assertFalse(retry());
+			assertFalse(retry());
+			assertEquals(List.of(message), log.messages());
+
+			delete(x);
+			assertFalse(retry());
+			assertCleared();
+			queued(y);
+			assertFalse(retry());
+			assertEquals(List.of(message, message), log.messages(), "憑證全刪之後");
+
+			primary.haService.clear();
+			b.pairWith(primary);
+			assertFalse(retry());
+			queued(y);
+			assertFalse(retry());
+			assertFalse(retry());
+			assertEquals(List.of(message, message, message), log.messages(), "停用之後");
+		}
+	}
+
 	@Test
 	void retry_afterDisableAndRepair_onlyNewTarget() throws IOException {
 		Cert x = failedPush("x.test");
@@ -678,7 +719,9 @@ class HaSyncServiceCertPushTest {
 		for (String obj : List.of("{\"syncId\":\"other\",\"categories\":[\"cert\"],\"apply\":" + APPLY_OK + ",\"filesOk\":true}",
 				"{\"syncId\":\"%s\",\"categories\":[\"cert\",\"basic\"],\"apply\":" + APPLY_OK + ",\"filesOk\":true}")) {
 			b.reply = form -> "{\"success\":true,\"obj\":" + obj.replace("%s", form.get("syncId")) + "}";
+			int sent = b.forms.size();
 			assertFalse(retry(), obj);
+			assertEquals(sent + 1, b.forms.size(), obj);
 			assertEquals("true", primary.settings.get(FLAG), obj);
 			assertEquals(Map.of(), primary.settings(BASELINE), obj);
 		}
@@ -756,6 +799,62 @@ class HaSyncServiceCertPushTest {
 			}
 		}
 		assertEquals(4, b.forms.size());
+	}
+
+	/** 停用落在檢查與記錄之間：不可以留下兩鍵給下一組配對 */
+	@Test
+	void pushCert_disabledAtRecordWrite_leavesNothing() {
+		Cert cert = cert("a.test");
+		for (boolean repaired : List.of(false, true)) {
+			b.pairWith(primary);
+			primary.beforeIdsWrite = () -> leavePair(repaired);
+			assertFalse(push(cert));
+			assertNull(primary.beforeIdsWrite, "真的在寫入那一刻停用");
+			assertCleared();
+		}
+		assertEquals(0, b.forms.size());
+
+		// 新配對自己記下的照常留著
+		assertFalse(push(cert));
+		assertPending(cert);
+	}
+
+	/** 停用落在檢查與推送完成的寫入之間；還有別張待推，所以寫的是剩下的清單 */
+	@Test
+	void pushCert_disabledAtResultWrite_leavesNothing() {
+		Cert cert = cert("a.test");
+		Cert other = cert("b.test");
+		for (boolean repaired : List.of(false, true)) {
+			b.pairWith(primary);
+			b.reply = form -> {
+				push(other);
+				primary.beforeIdsWrite = () -> leavePair(repaired);
+				return receipt(form, APPLY_OK, "true");
+			};
+			assertFalse(push(cert));
+			assertNull(primary.beforeIdsWrite, "真的在寫入那一刻停用");
+			assertCleared();
+		}
+		assertEquals(2, b.forms.size());
+	}
+
+	/** 推送途中換了配對，新配對也已經記下自己的清單：舊推送回來時不可以刪掉它 */
+	@Test
+	void pushCert_repairedAndRecordedWhilePushing_keepsNewList() {
+		Cert cert = cert("a.test");
+		Cert other = cert("b.test");
+		for (String apply : List.of(APPLY_OK, "null")) {
+			primary.haService.clear();
+			b.pairWith(primary);
+			b.reply = form -> {
+				leavePair(true);
+				push(other);
+				return receipt(form, apply, "true");
+			};
+			assertFalse(push(cert), apply);
+			assertPending(other);
+		}
+		assertEquals(2, b.forms.size());
 	}
 
 	/** 備機收到的是舊的那一次；途中又續期的，以及途中新加的都要留著 */
@@ -935,6 +1034,19 @@ class HaSyncServiceCertPushTest {
 
 	private boolean retry() {
 		return primary.sync.pushCertToPeer(null);
+	}
+
+	/** 停用；repaired 時接著和另一台配對 */
+	private void leavePair(boolean repaired) {
+		primary.haService.clear();
+		if (repaired) {
+			primary.enable("master", "another-node");
+		}
+	}
+
+	/** 已經記進清單、但還沒試著推過，等同續期時另一個推送還在進行 */
+	private void queued(Cert cert) {
+		primary.settings.applyChanges(Map.of(FLAG, "true", IDS, cert.getId()), Set.of());
 	}
 
 	private boolean pushWhileDown(Cert cert) {

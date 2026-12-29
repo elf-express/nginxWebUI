@@ -12,7 +12,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -467,6 +469,8 @@ public class ScheduleTask {
 	/** 處理過但還沒刪掉、讀不到而記過 log 的事件檔名；只在取得 haEventsRunning 時存取 */
 	private final Set<String> haEventsHandled = new HashSet<>();
 	private final Set<String> haEventsUnreadable = new HashSet<>();
+	/** 寄一封切換通知信的上限；不是常數，測試才能縮短 */
+	long haMailWaitMs = TimeUnit.MINUTES.toMillis(2);
 
 	// 切換通知信（E-960）：每次取得或失去 VIP 寄一封。只看事件檔，不看現在的主備設定：停用或換了 VIP 之後，先前的切換仍要照當時的值通知
 	@Scheduled(cron = "0/5 * * * * ?")
@@ -543,12 +547,21 @@ public class ScheduleTask {
 			if (before == after || StrUtil.isBlank(mail)) {
 				return;
 			}
-			sendMailUtils.sendMailSmtp(mail,
-					MessageArgs.fillArgs(m.get(after ? "remoteStr.haMailGain" : "remoteStr.haMailLoss"), vip, address),
-					MessageArgs.fillArgs(m.get("remoteStr.haMailBody"), vip, address, to));
+			String title = MessageArgs.fillArgs(m.get(after ? "remoteStr.haMailGain" : "remoteStr.haMailLoss"), vip, address);
+			String body = MessageArgs.fillArgs(m.get("remoteStr.haMailBody"), vip, address, to);
+			// SMTP 沒有逾時：連線卡住時這一輪不會結束，之後的切換信全都寄不出去
+			HaSyncService.callInTime("ha-event-mail", haMailWaitMs, () -> {
+				sendMailUtils.sendMailSmtp(mail, title, body);
+				return null;
+			});
 		} catch (IOException e) {
 			logger.warn("ha event {} is damaged, skipped", name);
-		} catch (RuntimeException e) {
+		} catch (TimeoutException e) {
+			logger.error("ha event {}: the mail was not sent in time", name);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			logger.error("ha event {}: interrupted while sending the mail", name);
+		} catch (ExecutionException | RuntimeException e) {
 			// 只記類別名：SMTP 的例外訊息可能帶帳號或伺服器回的內容
 			logger.error("ha event {}: cannot send the mail ({})", name, ExceptionUtil.getRootCause(e).getClass().getSimpleName());
 		}

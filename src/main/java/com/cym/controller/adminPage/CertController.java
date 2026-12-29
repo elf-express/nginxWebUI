@@ -583,8 +583,12 @@ public class CertController extends BaseController {
 			cert.setMakeTime(System.currentTimeMillis());
 			sqlHelper.updateById(cert);
 			if ("renew".equals(type)) {
-				confController.reload(null, null, null);
-				pushRenewedCert(cert.getId());
+				try {
+					confController.reload(null, null, null);
+				} finally {
+					// 重新載入出錯也要推：憑證已經換新，60 天內不會再續期，這次不推就沒有下一次
+					pushRenewedCert(cert.getId());
+				}
 			} else {
 				markFirstCertPending();
 			}
