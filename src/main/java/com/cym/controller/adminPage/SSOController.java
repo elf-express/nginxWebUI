@@ -77,6 +77,7 @@ public class SSOController extends BaseController {
 		if (!validUrl(codeUrl, false)) return renderError(urlError("ssoStr.codeAddr"));
 		if (!validUrl(tokenUrl, true)) return renderError(urlError("ssoStr.tokenAddr"));
 		if (!validUrl(userinfoUrl, true)) return renderError(urlError("ssoStr.userinfoAddr"));
+		if (StrUtil.isBlank(callbackUrl)) return renderError(m.get("ssoStr.callbackRequired"));
 		if (!validUrl(callbackUrl, false)) return renderError(urlError("ssoStr.callbackAddr"));
 
 		settingService.set("sso_codeUrl", codeUrl);

@@ -58,7 +58,7 @@ class SSOControllerTest {
 	void saveKeepsSecretWhenBlank() {
 		controller.settingService.set("sso_clientSecret", "s3cr3t");
 		for (String secret : new String[] { "", null }) {
-			controller.save(AUTH, TOKEN, USER, "$.name", "id", secret, CALLBACK);
+			assertTrue(controller.save(AUTH, TOKEN, USER, "$.name", "id", secret, CALLBACK).isSuccess());
 			assertEquals("s3cr3t", controller.settingService.get("sso_clientSecret"));
 			assertEquals(TOKEN, controller.settingService.get("sso_tokenUrl"));
 		}
@@ -108,6 +108,31 @@ class SSOControllerTest {
 	}
 
 	@Test
+	void saveRejectsBlankCallback() {
+		controller.save(AUTH, TOKEN, USER, "$.name", "id", "secret", CALLBACK);
+		controller.settingService.set("sso_needsResave", "1");
+		String required = messages.get("ssoStr.callbackRequired");
+		String tokenInvalid = messages.get("ssoStr.urlInvalid").replace("{0}", messages.get("ssoStr.tokenAddr"));
+		String[][] cases = {
+				{TOKEN + "2", "", required},
+				{TOKEN + "2", "   ", required},
+				{TOKEN + "2", null, required},
+				{"http://0.0.0.0/t", "", tokenInvalid}};
+		String[] keys = {"codeUrl", "tokenUrl", "userinfoUrl", "jsonpath", "clientID", "clientSecret", "callbackUrl"};
+		String[] expected = {AUTH, TOKEN, USER, "$.name", "id", "secret", CALLBACK};
+		for (String[] c : cases) {
+			String label = c[0] + " [" + c[1] + "]";
+			var result = controller.save(AUTH + "2", c[0], USER + "2", "$.other", "new", "changed", c[1]);
+			assertFalse(result.isSuccess(), label);
+			assertEquals(c[2], result.getMsg(), label);
+			for (int i = 0; i < keys.length; i++) {
+				assertEquals(expected[i], controller.settingService.get("sso_" + keys[i]), label + " " + keys[i]);
+			}
+			assertEquals("1", controller.settingService.get("sso_needsResave"), label);
+		}
+	}
+
+	@Test
 	void saveAllowsPrivateAndLoopback() {
 		assertTrue(controller.save("http://10.0.0.5/auth", TOKEN, USER, "", "", "",
 				"http://10.0.0.6/adminPage/sso/code").isSuccess());
@@ -119,13 +144,16 @@ class SSOControllerTest {
 	}
 
 	@Test
-	void saveAllowsBlank() {
+	void saveAllowsBlankFieldsExceptCallback() {
 		assertTrue(controller.save(AUTH, TOKEN, USER, "$.name", "id", "existing", CALLBACK).isSuccess());
-		assertTrue(controller.save("", "", "", "", "", "", "").isSuccess());
-		for (String key : new String[] {"codeUrl", "tokenUrl", "userinfoUrl", "jsonpath", "clientID", "callbackUrl"}) {
+		assertTrue(SSOController.configured(controller.settingService));
+		assertTrue(controller.save("", "", "", "", "", "", CALLBACK + "2").isSuccess());
+		for (String key : new String[] {"codeUrl", "tokenUrl", "userinfoUrl", "jsonpath", "clientID"}) {
 			assertEquals("", controller.settingService.get("sso_" + key), key);
 		}
+		assertEquals(CALLBACK + "2", controller.settingService.get("sso_callbackUrl"));
 		assertEquals("existing", controller.settingService.get("sso_clientSecret"));
+		assertFalse(SSOController.configured(controller.settingService));
 	}
 
 	@Test
@@ -167,7 +195,7 @@ class SSOControllerTest {
 			try (var input = getClass().getResourceAsStream("/messages" + suffix + ".properties")) {
 				properties.load(input);
 			}
-			for (String key : new String[] {"urlInvalid", "notConfigured", "stateInvalid", "loginFailed", "needsResave"}) {
+			for (String key : new String[] {"urlInvalid", "notConfigured", "stateInvalid", "loginFailed", "needsResave", "callbackRequired"}) {
 				String value = properties.getProperty("ssoStr." + key);
 				assertNotNull(value, suffix + " " + key);
 				if ("_en_US".equals(suffix)) {
