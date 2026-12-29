@@ -155,7 +155,20 @@ class DashboardWafTrendTest {
 	@Test
 	void retentionDaysComesFromSource() {
 		assertEquals(WafEventSyncService.DEFAULT_RETENTION_DAYS, service.wafRetentionDays());
-		service.retentionDays = () -> 7;
+		int[] days = { 7 };
+		// init() 建立方法參照時這三個不能是 null，其餘 @Inject 欄位呼叫時才用到
+		service.geoLookup = new GeoLookup();
+		service.wafEventService = new WafEventService();
+		service.wafEventSyncService = new WafEventSyncService() {
+			@Override
+			public int retentionDays() {
+				return days[0];
+			}
+		};
+		service.init();
 		assertEquals(7, service.wafRetentionDays());
+		// 改設定後不必重啟
+		days[0] = 45;
+		assertEquals(45, service.wafRetentionDays());
 	}
 }
