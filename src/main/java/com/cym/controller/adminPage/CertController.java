@@ -40,9 +40,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.cym.ext.CertView;
+import com.cym.ext.HaConfig;
 import com.cym.model.Cert;
 import com.cym.model.CertCode;
 import com.cym.service.CertService;
+import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
@@ -72,6 +75,11 @@ public class CertController extends BaseController {
 	TimeExeUtils timeExeUtils;
 	@Inject
 	ConfController confController;
+	@Inject
+	HaService haService;
+	/** E-960 才會用到 */
+	@Inject
+	HaSyncService haSyncService;
 
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -575,12 +583,27 @@ public class CertController extends BaseController {
 			cert.setKey(getKey(output));
 			cert.setMakeTime(System.currentTimeMillis());
 			sqlHelper.updateById(cert);
-			if ("renew".equals(type)) confController.reload(null, null, null);
+			if ("renew".equals(type)) {
+				confController.reload(null, null, null);
+			} else {
+				markFirstCertPending();
+			}
 			return renderSuccess();
 		} catch (RuntimeException e) {
 			return renderError(m.get("commonStr.error"));
 		} finally {
 			isInApply.set(false);
+		}
+	}
+
+	/** 主機首次申請成功後記下來，提醒把憑證同步給備機。憑證已經拿到，這裡失敗不可以讓申請變成失敗 */
+	private void markFirstCertPending() {
+		try {
+			HaConfig config = haService.load();
+			if (config != null && "master".equals(config.role())) settingService.set("ha.firstCertPending", "true");
+		} catch (RuntimeException e) {
+			// 例外訊息可能帶到設定內容，只記類別名
+			logger.warn("First certificate flag not saved ({})", e.getClass().getSimpleName());
 		}
 	}
 

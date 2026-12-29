@@ -160,6 +160,7 @@ public class HaController extends BaseController {
 		status.put("applyPending", applyPending);
 		status.put("changed", changed);
 		status.put("localChanged", localChanged);
+		status.put("firstCertPending", (master || backup) && "true".equals(settingService.get("ha.firstCertPending")));
 	}
 
 	/**

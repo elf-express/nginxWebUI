@@ -12,6 +12,7 @@ import org.junit.jupiter.api.condition.OS;
 import cn.hutool.core.util.ReflectUtil;
 import com.cym.config.HomeConfig;
 import com.cym.model.Cert;
+import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
@@ -57,6 +58,9 @@ class CertControllerAcmeTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		ReflectUtil.setFieldValue(controller, "homeConfig", config);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		controller.haService = new HaService();
+		ReflectUtil.setFieldValue(controller.haService, "homeConfig", config);
+		ReflectUtil.setFieldValue(controller.haService, "settingService", controller.settingService);
 		controller.timeExeUtils = executor;
 		cert.setDomain("first.example,*.second.example");
 		cert.setType(0);
