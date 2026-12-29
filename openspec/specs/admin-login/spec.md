@@ -2,13 +2,13 @@
 
 ## Purpose
 
-記錄後台登入頁與 noServer 頁改成 Vue 版並設為預設，加 ?legacy=1 或載入失敗時回舊頁，修好登入、兩步驗證、初始化、登出與切換語言的缺陷，以及台灣用語與英文文案。
+記錄後台登入頁與 noServer 頁的行為：兩頁都是 Vue 版，網址帶 `legacy=1` 也一樣，載入失敗時留在原頁顯示訊息；登入、兩步驗證、初始化、登出與切換語言的規則，noServer 頁的切回本機與登出，以及台灣用語與英文文案。
 
 ## Requirements
 
 ### Requirement: 登入頁與 noServer 有 Vue 版並預設顯示
 
-網址沒有 `legacy=1` 時，`/adminPage/login` 與登入後的 `/adminPage/login/noServer` MUST 顯示 Vue 版。登入頁載入 login 入口，有 `#name`、`#pass`、`#code`、`#codeImg`，沒有 `#windowDiv`；noServer 在 `.ant-result` 內顯示 h1 `commonStr.error` 與內文 `loginStr.remoteError`，`#app` 沒有按鈕，保留舊 header 與選單、不載入 `adminShell`。
+`/adminPage/login` 與登入後的 `/adminPage/login/noServer` MUST 一律顯示 Vue 版，網址帶 `legacy=1` 也一樣、該參數不起作用；登入頁載入 login 入口，有 `#name`、`#pass`、`#code`、`#codeImg`，沒有 `#windowDiv`；noServer 在 `.ant-result` 內顯示 h1 `commonStr.error` 與內文 `loginStr.remoteError`，頁面 MUST NOT 含舊 header `.layui-header` 與舊選單 `.layui-side`，不載入 `adminShell`。
 
 #### Scenario: 未登入開登入頁
 
@@ -18,35 +18,31 @@
 #### Scenario: 登入後開 noServer
 
 - **WHEN** 登入後開 `/adminPage/login/noServer`
-- **THEN** `.ant-result` 內 h1 為 `commonStr.error`、內文為 `loginStr.remoteError`；`#app` 沒有按鈕；有舊 header 與選單，沒有載入 `adminShell`（`#adminShellApp` 隱藏）。
+- **THEN** `.ant-result` 內 h1 為 `commonStr.error`、內文為 `loginStr.remoteError`；沒有載入 `adminShell`（頁面沒有 `#adminShellApp` 或它是隱藏的）。
 
-### Requirement: 登入頁與 noServer 能回舊頁
+#### Scenario: 帶 `legacy=1` 仍是 Vue 版
 
-`/adminPage/login` 與 `/adminPage/login/noServer` 帶 `?legacy=1` 時，系統 MUST 顯示舊頁；舊登入頁 MUST 能登入。
+- **WHEN** 未登入 GET `/adminPage/login?legacy=1`；登入後開 `/adminPage/login/noServer?legacy=1`
+- **THEN** 前者回 HTTP 200，HTML 含 `id="app"` 與 `/js/spa/login.js`，`id="windowDiv"` 與 `/js/adminPage/` 各出現 0 次；後者 `#app .ant-result h1` 為 `commonStr.error`，`.layui-header`、`.layui-side` 數量都是 0。
 
-#### Scenario: 舊登入頁
+### Requirement: 登入頁與 noServer 載入失敗顯示訊息
 
-- **WHEN** 開 `/adminPage/login?legacy=1`，填對帳號、密碼與驗證碼登入
-- **THEN** 顯示舊頁（有 `#windowDiv`、沒有 `#app`），登入成功。
-
-#### Scenario: 舊 noServer 頁
-
-- **WHEN** 登入後開 `/adminPage/login/noServer?legacy=1`
-- **THEN** 顯示舊 noServer 頁，沒有 `#app`。
-
-### Requirement: 登入頁與 noServer 載入失敗自動回舊頁
-
-Vue 登入頁的 `login.js`、`/adminPage/login/pageData` 或 noServer 頁的 `noServer.js` 載入失敗時，系統 MUST 在網址加上 `legacy=1` 轉到舊頁，只轉一次；Vue 登入頁 MUST NOT 請求 `/adminPage/i18n`。
+Vue 登入頁的 `login.js`、`/adminPage/login/pageData`，或 noServer 頁的 `noServer.js`、`/adminPage/login/pageData` 載入失敗時，系統 MUST 在原頁顯示載入失敗訊息與重新載入鈕，網址不變，MUST NOT 加 `legacy=1`、不自動重新載入；訊息與按鈕在字典可用時取自字典（三語），拿不到字典時為內建英文句 `Failed to load the page.` 與 `Reload`；Vue 登入頁 MUST NOT 請求 `/adminPage/i18n`。noServer 頁載入失敗時頁面 MUST 另有不靠 Vue 的登出鈕（頁面殼裡的表單，送帶有效 `_csrf` 的 POST `loginOut`）。
 
 #### Scenario: 登入頁載入失敗
 
 - **WHEN** 開 `/adminPage/login`，分別讓 `login.js` 回 404、`login/pageData` 回 500
-- **THEN** 兩次都在網址加上 `legacy=1`、只轉一次，最後是舊頁；過程沒有請求 `/adminPage/i18n`。
+- **THEN** 兩次都有載入失敗訊息與重新載入鈕，網址仍是 `/adminPage/login`、不含 `legacy=1`，`#windowDiv` 數量 0；`/adminPage/i18n` 請求 0 次，失敗的那個資源只請求 1 次。
 
 #### Scenario: noServer 載入失敗
 
 - **WHEN** 登入後開 `/adminPage/login/noServer`，`noServer.js` 回 404
-- **THEN** 網址加上 `legacy=1`、只轉一次，最後是舊頁。
+- **THEN** 有載入失敗訊息與重新載入鈕，網址不變。
+
+#### Scenario: noServer 的 `pageData` 失敗
+
+- **WHEN** `noServer.js` 正常、`login/pageData` 回 500，登入後開 `/adminPage/login/noServer`
+- **THEN** 有載入失敗訊息、重新載入鈕與登出鈕，網址不含 `legacy=1`；按登出鈕後到 `/adminPage/login`。
 
 ### Requirement: 登入頁公開資料端點
 
@@ -216,7 +212,7 @@ Vue 登入表單的帳號、密碼、驗證碼三欄按 Enter MUST 送出；輸�
 
 ### Requirement: 記住我只在勾選時保存
 
-`login` MUST 只在帶 `remember=1` 且登入成功時回 `autoKey`。Vue 登入頁有勾「記住我」時把 `autoKey` 與 `time` 存進 localStorage，沒勾時兩個都移除；舊登入頁依 `#remember` 是否勾選決定送不送 `remember=1`。
+`login` MUST 只在帶 `remember=1` 且登入成功時回 `autoKey`。Vue 登入頁有勾「記住我」時把 `autoKey` 與 `time` 存進 localStorage，沒勾時兩個都移除。
 
 #### Scenario: 沒勾記住我
 
@@ -226,12 +222,7 @@ Vue 登入表單的帳號、密碼、驗證碼三欄按 Enter MUST 送出；輸�
 #### Scenario: 有勾記住我
 
 - **WHEN** 在 Vue 登入頁勾 `#remember` 登入成功
-- **THEN** 回應有 `autoKey`，localStorage 有 `autoKey` 與 `time`。
-
-#### Scenario: 舊登入頁有勾
-
-- **WHEN** 在舊登入頁勾 `#remember` 登入
-- **THEN** `login` 的參數有 `remember=1`。
+- **THEN** `login` 的參數有 `remember=1`；回應有 `autoKey`，localStorage 有 `autoKey` 與 `time`。
 
 ### Requirement: 自動登入時不顯示登入表單
 
@@ -249,7 +240,7 @@ localStorage 有 7 天內的 `autoKey` 時，Vue 登入頁 MUST 只顯示 loadin
 
 ### Requirement: SSO 按鈕只在已設定時顯示
 
-Vue 登入頁 MUST 只在 `login/pageData` 的 `ssoConfigured=true` 時顯示 SSO 按鈕，文字 `loginStr.ssoLogin`，連到同源的 `/adminPage/sso/redirect`；舊登入頁不論是否已設定都顯示 SSO 按鈕，文字 `menuStr.sso`。
+Vue 登入頁 MUST 只在 `login/pageData` 的 `ssoConfigured=true` 時顯示 SSO 按鈕，文字 `loginStr.ssoLogin`，連到同源的 `/adminPage/sso/redirect`。
 
 #### Scenario: SSO 未設定
 
@@ -286,7 +277,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 初始化需要驗證碼
 
-`addAdmin` MUST 帶正確的圖形驗證碼 `code`，否則回 `loginStr.backError1`、不建立管理員；驗證碼比對後 MUST 銷毀。Vue 版與舊版的初始化表單都 MUST 有驗證碼欄。
+`addAdmin` MUST 帶正確的圖形驗證碼 `code`，否則回 `loginStr.backError1`、不建立管理員；驗證碼比對後 MUST 銷毀。初始化表單 MUST 有驗證碼欄。
 
 #### Scenario: 不帶驗證碼
 
@@ -297,16 +288,6 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 - **WHEN** 還沒有管理員，呼叫 `addAdmin` 帶正確的 `code` 與合格的名稱、密碼
 - **THEN** 初始化成功。
-
-#### Scenario: 舊初始化表單有驗證碼欄
-
-- **WHEN** 以 `adminCount=0` 渲染舊登入頁 `login/index.html`
-- **THEN** 有 `#adminCode` 與驗證碼圖。
-
-#### Scenario: 舊初始化表單送出驗證碼
-
-- **WHEN** 在 `/adminPage/login?legacy=1` 開出初始化表單 `#addUserDiv`，填好送出
-- **THEN** `addAdmin` 帶使用者輸入的原值 `code`。
 
 ### Requirement: 登入失敗次數限制
 
@@ -448,11 +429,6 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 - **WHEN** 後台已切到遠端節點，帶有效 token POST `loginOut`
 - **THEN** 遠端節點收到 0 個請求。
 
-#### Scenario: 舊外框登出
-
-- **WHEN** `adminShell.js` 回 404 而顯示舊外框，按登出
-- **THEN** 送出帶 `_csrf` 的 POST，停在登入頁。
-
 ### Requirement: 管理員名稱格式檢查
 
 `admin/addOver` 與 `login/addAdmin` MUST 只接受去前後空白後 1–64 字、沒有控制字元、不含 `<>"'&\` 的名稱，否則回 `success:false`、`adminStr.nameInvalid`。只在新增或名稱有改時檢查與去空白；既有資料不遷移，既有的不合格名稱 MUST 仍能登入。
@@ -551,9 +527,9 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 靜態資源網址 `?v=` 用的 `jsrandom` MUST 是啟動時產生的隨機字串，不是版號；`getLocalType` 在沒有登入 session 時 MUST 回 `success:false`，不回節點名稱。
 
-#### Scenario: 匿名開舊登入頁
+#### Scenario: 匿名開登入頁
 
-- **WHEN** 未登入 GET `/adminPage/login?legacy=1`
+- **WHEN** 未登入 GET `/adminPage/login`
 - **THEN** 回應不含目前版號。
 
 #### Scenario: 重新啟動
@@ -568,7 +544,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 未登入開 noServer 導向登入頁
 
-沒有登入 session 時，`/adminPage/login/noServer`（含 `?legacy=1`）MUST 302 到 `/adminPage/login`。
+沒有登入 session 時，`/adminPage/login/noServer` MUST 302 到 `/adminPage/login`，帶 `legacy=1` 也一樣（該參數不起作用）。
 
 #### Scenario: 未登入
 
@@ -582,7 +558,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 登入頁的台灣用語與英文文案
 
-`loginStr` 的 zh_TW 11 個鍵與 en_US 5 個鍵 MUST 逐字等於下列情境所列的值；Vue 版與舊版登入頁共用這些值，簡中不改。
+`loginStr` 的 zh_TW 11 個鍵與 en_US 5 個鍵 MUST 逐字等於下列情境所列的值，簡中不改。
 
 #### Scenario: 繁體中文字典
 
@@ -598,3 +574,22 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 - **WHEN** 語言為 zh_TW，開登入頁
 - **THEN** 有 label「帳號」與「記住我」。
+
+### Requirement: noServer 頁有切回本機與登出
+
+登入後的 `/adminPage/login/noServer` MUST 在 `#app` 內提供「切回本機」與「登出」兩個按鈕（三語），頁面 MUST NOT 載入 Vue 外框 `adminShell`。「切回本機」按下後 session 回到本機模式並離開 noServer 頁；「登出」送帶有效 `_csrf` 的 POST `/adminPage/login/loginOut`，成功後到 `/adminPage/login`。
+
+#### Scenario: 節點連不上
+
+- **WHEN** 已切到節點 N，N 連不上，開 `/adminPage/server`
+- **THEN** 轉到 `/adminPage/login/noServer`，`#app` 內有 2 個按鈕，網址含 `adminShell` 的請求 0 次。
+
+#### Scenario: 按切回本機
+
+- **WHEN** 在 noServer 頁按「切回本機」，再開 `/adminPage/server`
+- **THEN** 回 HTTP 200、顯示本機的列表。
+
+#### Scenario: 按登出
+
+- **WHEN** 在 noServer 頁按「登出」
+- **THEN** `loginOut` 是 POST、帶 `_csrf`、回 302，之後開 `/adminPage/server` 被導到 `/adminPage/login`。

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { buildTree, descendantIds, toPickerNodes, fromPickerValue, toPickerValue, collectServers, NO_GROUP_VALUE } from './tree'
+import { buildTree, descendantIds, toPickerNodes, fromPickerValue, toPickerValue, collectServers, keepTickOrder, NO_GROUP_VALUE } from './tree'
 
 const rows = [{ id: 'B', parentId: 'G' }, { id: 'G' }, { id: 'A', parentId: 'G' }, { id: 'C', parentId: 'A' }]
 const cycle = [{ id: 'G3', parentId: 'G4' }, { id: 'G4', parentId: 'G3' }]
@@ -76,4 +76,16 @@ it('collectServers empty group returns empty', () => {
 
 it('collectServers dedupes', () => {
   expect(collectServers(['B', 'G', 'A', 'B'], picker)).toEqual(['A', 'B'])
+})
+
+it('keepTickOrder drops unticked servers', () => {
+  expect(keepTickOrder(['B', 'local', 'A'], ['A', 'B'])).toEqual(['B', 'A'])
+})
+
+it('keepTickOrder re-tick moves to the end', () => {
+  expect(keepTickOrder(keepTickOrder(['local', 'A'], ['A']), ['local', 'A'])).toEqual(['A', 'local'])
+})
+
+it('keepTickOrder keeps group servers in tree order', () => {
+  expect(keepTickOrder(['A'], ['local', 'G1', 'G2', 'A'])).toEqual(['A', 'local', 'G1', 'G2'])
 })

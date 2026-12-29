@@ -147,11 +147,9 @@ test.describe('e626 monitor at the default url', () => {
       await expect(breadcrumb).toContainText(msg('menuStr.monitor'));
       await expect(page.locator('#netDiv')).toHaveCount(0);
       await expect(page.locator('#nginxGuideDiv')).toHaveCount(0);
-      const card = page.getByTestId('system-card');
-      await expect(card).toBeVisible();
-      const dash = await page.locator('#app #dashboardApp').boundingBox();
-      const cardBox = await card.boundingBox();
-      expect(dash.y + dash.height).toBeLessThanOrEqual(cardBox.y + 1);
+      await expect(page.locator('#app #dashboardApp').getByTestId('stat-cpu')).toBeVisible();
+      await expect(page.locator('#app #dashboardApp [data-testid^="stat-"]')).toHaveCount(8);
+      await expect(page.getByTestId('monitor-grid')).toHaveCount(0);
     });
   });
 
@@ -225,6 +223,7 @@ test.describe('e626 monitor at the default url', () => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       await routePageDataObj(page, {
         disks: [{ path: '<b>d</b>', used: '1G', total: '2G', percent: 50 }],
+        diskSummary: { used: '1G', total: '2G', percent: 50 },
         isInit: false,
         nginxExe: '<i>e</i>',
         nginxDir: '"><img src=x onerror=window.__x=1>',
@@ -236,7 +235,9 @@ test.describe('e626 monitor at the default url', () => {
       });
       await page.goto(VUE_URL);
       await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
-      await expect(page.getByTestId('disk-row').getByTestId('disk-label')).toContainText('<b>d</b>');
+      const disk = page.getByTestId('stat-disk');
+      await expect(disk.locator('.stat-value')).toHaveText('50.00%');
+      await expect(disk).not.toContainText('<b>d</b>');
 
       const guide = guideDialog(page);
       await expect(guide).toBeVisible();
@@ -256,17 +257,6 @@ test.describe('e626 monitor at the default url', () => {
           await expect(page.locator(scope).locator(tag), `${scope} ${tag}`).toHaveCount(0);
         }
       }
-    });
-  });
-
-  test('disk path with markup is literal', async ({ browser }) => {
-    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      await routePageData(page, { isInit: true, disks: [{ path: XSS, used: '1G', total: '2G', percent: 50 }] });
-      await page.goto(VUE_URL);
-      await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
-      await expect(page.locator('[data-testid="disk-row"] [data-testid="disk-label"]')).toContainText(XSS);
-      await expect(page.locator('img[src="x"]')).toHaveCount(0);
-      expect(await page.evaluate(() => window.__x)).toBeUndefined();
     });
   });
 
@@ -297,7 +287,7 @@ test.describe('e626 monitor at the default url', () => {
           await expect(panel.getByTestId('qps-retry'), name).toHaveCount(0);
           await expect(panel.getByTestId('qps-disable'), name).toHaveCount(0);
           // 3 秒內 CPU 卡數字更新過（第二次 load 才回 LOAD_B）
-          await expect(page.getByTestId('cpu-progress'), name).toHaveAttribute('aria-valuenow', '56.78', { timeout: 3000 });
+          await expect(page.getByTestId('stat-cpu').locator('.stat-value'), name).toHaveText('56.78%', { timeout: 3000 });
         }
       });
     }
@@ -345,7 +335,7 @@ test.describe('e626 monitor at the default url', () => {
       await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
       expect(entry.length).toBeGreaterThan(0);
       await expect(page.locator('#netDiv')).toHaveCount(0);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(page.getByTestId('stat-cpu')).toBeVisible();
     });
   });
 });

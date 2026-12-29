@@ -18,12 +18,7 @@
 #### Scenario: 受限帳號呼叫照舊可讀的端點
 
 - **WHEN** 受限帳號呼叫照舊可讀的端點
-- **THEN** 三頁網址（含 `?legacy=1`）回 HTML；`/adminPage/conf/` 的 `pageData`、`nginxStatus`、`loadConf`、`loadOrg`、`getLastCmd`、`testConnectivity`，`/adminPage/bak/` 的 `pageData`、`content`、`getCompare`，`/adminPage/http/` 的 `pageData`、`detail`、`mapDetail`、`parseBlock`，`/adminPage/ai/status`、`/adminPage/remote/readContent`，`/api/nginx/` 的 `nginxStatus`、`getNginxStartCmd`、`getNginxStopCmd`，以及 `/api/basic/getHttp`，都與超管得到相同結構的成功回應。
-
-#### Scenario: 受限帳號開 `/adminPage/conf?legacy=1` 按校驗
-
-- **WHEN** 受限帳號開 `/adminPage/conf?legacy=1` 按校驗
-- **THEN** 顯示 `loginStr.notPermission`，沒有接著送 `conf/check`；按替換、重載、啟動，開 `/adminPage/bak` 按還原，開 `/adminPage/http?legacy=1` 新增與批量輸入，都顯示同一句並停止，資料不變。
+- **THEN** http、conf 兩頁帶不帶 `?legacy=1` 都回 Vue 頁（HTTP 200），conf 頁首有 `spaStr.readOnlyConf`；GET `/adminPage/bak` 回 302，`Location` 是 `/adminPage/conf`；`/adminPage/conf/` 的 `pageData`、`nginxStatus`、`loadConf`、`loadOrg`、`getLastCmd`、`testConnectivity`，`/adminPage/bak/` 的 `pageData`、`content`、`getCompare`，`/adminPage/http/` 的 `pageData`、`detail`、`mapDetail`、`parseBlock`，`/adminPage/ai/status`、`/adminPage/remote/readContent`，`/api/nginx/` 的 `nginxStatus`、`getNginxStartCmd`、`getNginxStopCmd`，以及 `/api/basic/getHttp`，都與超管得到相同結構的成功回應；例外是 nginx 沒在執行時，`/api/nginx/nginxStatus` 對兩者都回 `success:false` 與 `confStr.stopped`。
 
 #### Scenario: 受限帳號已用 `remote/change` 切到遠端節點，POST `conf/replace`
 
@@ -35,9 +30,9 @@
 - **WHEN** 沒有 session，以受限帳號的 creditKey 直接 POST 節點的 `conf/checkBase`
 - **THEN** 被拒。
 
-#### Scenario: 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次），並開 `/adminPage/conf?legacy=1` 按校驗、替換、重載、啟動，開 `/adminPage/bak` 按還原，開 `/adminPage/http?legacy=1` 新增與批量輸入
+#### Scenario: 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次）
 
-- **WHEN** 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次），並開 `/adminPage/conf?legacy=1` 按校驗、替換、重載、啟動，開 `/adminPage/bak` 按還原，開 `/adminPage/http?legacy=1` 新增與批量輸入
+- **WHEN** 超管帶合法的 CSRF 與有效參數逐一 POST 這 20 個端點（路徑大小寫混用、結尾加 `/` 各試一次）
 - **THEN** 與修改前相同。
 
 ### Requirement: 受限帳號的 API token 不能寫入

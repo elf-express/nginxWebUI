@@ -1,7 +1,6 @@
 package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.List;
@@ -13,15 +12,12 @@ import org.noear.solon.core.handle.ContextHolder;
 import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.model.Admin;
-import com.cym.model.Remote;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
-import com.cym.utils.JsonResult;
 
 import cn.hutool.core.util.ReflectUtil;
-import cn.hutool.json.JSONUtil;
 
-/** E-625：登出清掉記住我與整個 session；noServer、getLocalType 沒登入時不給內容。 */
+/** E-625：登出清掉記住我與整個 session；noServer 沒登入時不給內容。 */
 class LoginControllerLogoutTest {
 	private InMemorySqlHelper sqlHelper;
 	private LoginController controller;
@@ -96,20 +92,5 @@ class LoginControllerLogoutTest {
 		FakeContext loggedIn = request("noServer").session("isLogin", true);
 		assertEquals("/adminPage/login/noServerSpa.html", controller.noServer(new ModelAndView()).view());
 		assertNull(loggedIn.redirectUrl());
-	}
-
-	@Test
-	void localTypeRequiresLogin() {
-		request("getLocalType");
-		JsonResult<?> anonymous = controller.getLocalType();
-		assertFalse(anonymous.isSuccess());
-		assertNull(anonymous.getObj());
-
-		Remote remote = new Remote();
-		remote.setDescr("node-a");
-		request("getLocalType").session("localType", "remote").session("remote", remote);
-		JsonResult<?> leftover = controller.getLocalType();
-		assertFalse(leftover.isSuccess());
-		assertFalse(JSONUtil.toJsonStr(leftover).contains("node-a"));
 	}
 }

@@ -11,7 +11,6 @@ import org.noear.solon.core.handle.ModelAndView;
 
 import com.cym.model.Stream;
 import com.cym.service.ConfService;
-import com.cym.service.SettingService;
 import com.cym.service.StreamService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
@@ -27,8 +26,6 @@ public class StreamController extends BaseController {
 	StreamService streamService;
 	@Inject
 	ConfService confService;
-	@Inject
-	SettingService settingService;
 
 	@Mapping("")
 	public ModelAndView index(ModelAndView modelAndView) {

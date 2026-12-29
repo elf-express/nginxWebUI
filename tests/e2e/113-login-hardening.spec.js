@@ -153,7 +153,7 @@ test('missing code returns captcha error', async () => {
   expect(JSON.parse(text)).toMatchObject({ success: false, msg: messages['loginStr.backError1'] });
 });
 
-// 舊登入頁同時送 autoLogin、getCode、getLocalType：後兩個較晚回來時不能把剛換掉的識別碼蓋回去
+// 舊登入頁同時送 autoLogin、getCode：後一個較晚回來時不能把剛換掉的識別碼蓋回去
 test('side requests do not resend session id', async () => {
   const sessionCookies = (res) => res.headersArray()
     .filter((h) => h.name.toLowerCase() === 'set-cookie' && h.value.startsWith('SOLONID='));
@@ -165,9 +165,6 @@ test('side requests do not resend session id', async () => {
   const code = await api.get(`${LOGIN}/getCode`);
   expect(code.status()).toBe(200);
   expect(sessionCookies(code)).toEqual([]);
-  const localType = await api.post(`${LOGIN}/getLocalType`);
-  expect(localType.status()).toBe(200);
-  expect(sessionCookies(localType)).toEqual([]);
   expect((await cookie(api, 'SOLONID')).value).toBe(issued.value);
 
   // 識別碼沒重發，驗證碼仍記在同一個 session

@@ -257,14 +257,6 @@ test('noServer load failure offers reload and logout', async ({ browser }) => {
   await test.step('pageData 500, then logout', async () => {
     const page = await adminPage(browser);
     const reads = recordRequests(page, '/adminPage/login/pageData');
-    // 舊外框的 base.js 載入時與送出時都會替所有 POST 表單填 _csrf；讓它失效，才驗得到表單自己的 script
-    await page.route('**/js/adminPage/base.js*', async (route) => {
-      const response = await route.fetch();
-      const source = await response.text();
-      const body = source.replace('function addCsrfField(form) {', '$& return;');
-      expect(body !== source, 'addCsrfField disabled').toBe(true);
-      await route.fulfill({ response, body });
-    });
     await page.route('**/adminPage/login/pageData*', (route) => route.fulfill({ status: 500, body: '' }));
     // 內含：開頁前就記錄主框架導覽，等 1000ms 後只有開頁那一次，所以沒有轉去 legacy=1
     await expectStaysOnLoadFailure(page, NO_SERVER, BUILT_IN, oldPage);
@@ -732,9 +724,12 @@ test('vue init form', async ({ page }) => {
   await page.locator('#app .init-head button').click();
   await page.locator('.ant-modal .ant-radio-wrapper').filter({ hasText: 'English' }).click();
   const posted = page.waitForRequest((req) => new URL(req.url()).pathname === '/adminPage/login/changeLang');
+  // 換語言成功後頁面重載；測試結束前要等重載後的 pageData 回來，否則 mockPageData 的 route.fetch 會被頁面關閉打斷
+  const reloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/adminPage/login/pageData');
   await page.locator('.ant-modal').getByRole('button', { name: messages['commonStr.submit'], exact: true }).click();
   expect((await posted).method()).toBe('POST');
   await page.waitForFunction(() => window.__e764 === undefined);
+  await reloaded;
   expect(langs.map((form) => form.get('lang'))).toEqual(['en_US']);
 });
 
@@ -861,11 +856,10 @@ test('vue login wording', async ({ browser }) => {
     zh_TW: {
       name: '帳號', error1: '帳號未填寫', backError2: '帳號或密碼錯誤', backError5: '帳號不存在', remember: '記住我',
       authCode: '兩步驟驗證碼', backError6: '兩步驟驗證碼不正確', googleAuth: 'Google 兩步驟驗證',
-      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼', error4: '密碼複雜度太低',
+      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼',
     },
     en_US: {
       backError2: 'Incorrect username or password.', remember: 'Remember me', repeatPass: 'Confirm password',
-      error4: 'The password is not complex enough.',
       tips: 'The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers.',
     },
   };

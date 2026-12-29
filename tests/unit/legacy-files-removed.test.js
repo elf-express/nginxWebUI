@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '../..');
@@ -32,6 +33,7 @@ const SKIPPED_DIRS = new Set(['node_modules', 'test-data', 'test-results', 'play
 /** 資料夾底下所有檔案的絕對路徑 */
 function filesUnder(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name.startsWith('.')) return [];
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) return SKIPPED_DIRS.has(entry.name) ? [] : filesUnder(full);
     return entry.isFile() ? [full] : [];
@@ -39,6 +41,22 @@ function filesUnder(dir) {
 }
 
 const relative = (from, file) => path.relative(from, file).split(path.sep).join('/');
+
+test('filesUnder skips dot entries', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e887-'));
+  try {
+    for (const name of ['a.txt', '.DS_Store', '.hidden/b.txt', 'sub/c.txt', 'sub/.DS_Store']) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), '');
+    }
+
+    const actual = filesUnder(dir).map(file => relative(dir, file)).sort();
+
+    assert.deepEqual(actual, ['a.txt', 'sub/c.txt']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function messageKeys(file) {
   const lines = fs.readFileSync(path.join(resources, file), 'latin1').split(/\r?\n/);

@@ -13,7 +13,6 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.model.DenyAllow;
 import com.cym.model.Server;
-import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.OutboundUrlGuard;
@@ -31,12 +30,6 @@ public class DenyAllowService {
 
 	@Inject
 	SqlHelper sqlHelper;
-
-	public Page search(Page page) {
-		page = sqlHelper.findPage(page, DenyAllow.class);
-
-		return page;
-	}
 
 	/**
 	 * 檢查 csv 字串（"id1,id2,id3"）內是否包含目標 id。供 server.denyId / allowId 多選 CSV

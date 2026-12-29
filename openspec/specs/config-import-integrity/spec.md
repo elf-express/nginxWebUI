@@ -8,7 +8,7 @@
 
 ### Requirement: 匯入前檢查 upstream 資料
 
-系統 MUST 讓 `export/dataImport`（`format=json` 與舊頁兩種送法）在寫入任何資料之前，依「逐欄規則」檢查 `upstreamList`、`upstreamServerList`；任一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packUpstreamInvalid`，指出清單名、第幾筆（從 1 起算）、欄位名（舊頁的回應形式見「舊匯入頁回呼帶失敗訊息」）。
+系統 MUST 讓 `export/dataImport` 只接受 `format=json`；不帶或不是 `json` 時回 JSON `success:false`、不寫入任何資料、沒有 `<script>` 回呼。`format=json` 時 MUST 在寫入任何資料之前，依「逐欄規則」檢查 `upstreamList`、`upstreamServerList`；任一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packUpstreamInvalid`，指出清單名、第幾筆（從 1 起算）、欄位名。
 
 #### Scenario: 節點 port 不合格
 
@@ -35,6 +35,11 @@
 - **WHEN** 同上，`upstreamList` 改為 `[1]`
 - **THEN** `msg` 指出 `upstreamList`、`1`、`name`；資料不變。
 - **AND** `upstreamList` 改為 `[[1]]` 時同樣被拒。
+
+#### Scenario: 不帶 format=json
+
+- **WHEN** 本機有 1 筆 basic，超管不帶 `format` POST `dataImport`，檔案為 `{"basicList":[]}`
+- **THEN** 回應是 JSON，`success:false`，不含 `finisheUpload`，basic 仍是 1 筆。
 
 ### Requirement: 同步接收端檢查 upstream 資料
 
@@ -213,7 +218,7 @@
 
 ### Requirement: 匯入寫入失敗回報段落
 
-系統 MUST 在 `export/dataImport` 呼叫 `ConfService.setAsycPack` 時，任何一段寫入向外拋出例外，`format=json` 都回 `success:false`、`msg` 為 `exportStr.packWriteFail`，`{0}` 為失敗段落的 AsycPack 欄位名；舊頁的回應形式見「舊匯入頁回呼帶失敗訊息」。已寫入的前段 MUST NOT 復原。`serverList` 段 pem／key 寫檔在內層自己吞掉的錯誤（`ConfService.java:2020-2031`，`E-602`）不在此列，照舊回成功。
+系統 MUST 在 `export/dataImport` 呼叫 `ConfService.setAsycPack` 時，任何一段寫入向外拋出例外，`format=json` 都回 `success:false`、`msg` 為 `exportStr.packWriteFail`，`{0}` 為失敗段落的 AsycPack 欄位名。已寫入的前段 MUST NOT 復原。`serverList` 段 pem／key 寫檔在內層自己吞掉的錯誤（`E-602`）不在此列，照舊回成功。
 
 #### Scenario: stream 段寫入失敗
 
@@ -276,30 +281,6 @@
 
 - **WHEN** E2E，stub 節點的 `setAsycPack` 回 `{"success":false,"msg":"stub-reason"}`
 - **THEN** Vue 同步視窗的錯誤 Alert 顯示 `<stub 位址> (stub-reason)`。
-
-### Requirement: 舊匯入頁回呼帶失敗訊息
-
-系統 MUST 讓舊頁（`dataImport` 不帶 `format`）被拒或寫入向外拋出例外時，回 `<script>window.parent.finisheUpload(<訊息>);</script>`，訊息 MUST 是 JS 字串常值且 `<` 換成 `\u003c`；舊匯出頁的 `finisheUpload(msg)` 有訊息時 MUST 以 `layer.alert` 顯示。成功時的回應 MUST 逐字不變。
-
-#### Scenario: 舊頁上傳不合格檔案
-
-- **WHEN** 超管以 multipart、不帶 `format` 上傳含 `port: "80abc"` 的檔案
-- **THEN** `content-type` 為 `text/html;charset=utf-8`，內容符合 `<script>window.parent.finisheUpload("…upstreamServerList…port…");</script>`；資料不變。
-
-#### Scenario: 訊息中的 script 結尾被跳脫
-
-- **WHEN** JUnit，以注入的測試翻譯讓訊息含 `</script><b>`
-- **THEN** 原始回應字串不含字面的 `</script><b>`，含跳脫後的 `\u003c/script>\u003cb>`（以原始字串比對，不經 JS 或 JSON 解碼）。
-
-#### Scenario: 舊匯出頁顯示失敗訊息
-
-- **WHEN** `?legacy=1` 舊頁選同一份檔案並確認
-- **THEN** 出現 `layer.alert`，內容含 `upstreamServerList`，沒有 `exportStr.importSuccess` 的提示。
-
-#### Scenario: 成功時回應不變
-
-- **WHEN** `62-spa-export.spec.js` 的「legacy multipart import keeps the HTML iframe callback」上傳 `{}`
-- **THEN** 內容 `trim()` 後仍是 `<script>window.parent.finisheUpload();</script>`。
 
 ### Requirement: 同步接收端拒絕無法解析的資料
 
@@ -570,7 +551,7 @@
 
 ### Requirement: 匯入前檢查 server 與 location 資料
 
-系統 MUST 讓 `export/dataImport`（`format=json` 與舊頁兩種送法）在寫入任何資料之前，依下列「檢查順序」與「欄位檢查的規則」情境檢查 `serverList`、`locationList` 的每一筆（location 含 `descr`）。整理後仍有一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packServerInvalid`，只指出清單名、第幾筆（從 1 起算）、欄位名，MUST NOT 回顯輸入值。`paramList` 不檢查。
+系統 MUST 讓 `export/dataImport`（`format=json`）在寫入任何資料之前，依下列「檢查順序」與「欄位檢查的規則」情境檢查 `serverList`、`locationList` 的每一筆（location 含 `descr`）。整理後仍有一筆不合格就 MUST 整包拒絕、不呼叫 `ConfService.setAsycPack`，回 `exportStr.packServerInvalid`，只指出清單名、第幾筆（從 1 起算）、欄位名，MUST NOT 回顯輸入值。`paramList` 不檢查。
 
 本 capability 中 server 與 location 各需求的「基本包」是 `{"basicList":[],"serverList":[{"id":"1001","serverName":"a.test","listen":"80"}],"locationList":[{"id":"2001","serverId":"1001","path":"/","value":"http://10.0.0.1:80"}]}`。
 
@@ -606,11 +587,6 @@
 - **WHEN** location 的 `descr` 含 `\u0000`
 - **THEN** 被拒 `[locationList, 1, descr]`
 - **AND** 拿掉 `path` 時被拒 `[locationList, 1, path]`
-
-#### Scenario: 舊頁匯入
-
-- **WHEN** 舊頁（multipart、不帶 `format`）上傳 `serverName` 為 `a.test; error_log /tmp/x` 的基本包
-- **THEN** 回 `<script>window.parent.finisheUpload("…");</script>`，內容含 `serverList`、`serverName`，basic 仍是 1 筆
 
 #### Scenario: 不檢查參數清單
 

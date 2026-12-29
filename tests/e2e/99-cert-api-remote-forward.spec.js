@@ -543,7 +543,7 @@ test.describe('remote forwarding', () => {
   async function expectHubPointsAtNode(row) {
     const target = {};
     row.target = target;
-    target.localType = (await hubJson(await csrfPost(hub, '/adminPage/login/getLocalType'))).obj;
+    target.localType = (await hubJson(await hub.request.get('/adminPage/shell/bootstrap'))).obj.node.label;
     const listed = (await allTable()).find((n) => n.id === nodeRemoteId);
     target.registered = listed ? { ip: listed.ip, port: String(listed.port), descr: listed.descr } : null;
     const detail = await hubJson(await hub.request.get('/adminPage/cert/detail', { params: { id: nodeCertId } }));
