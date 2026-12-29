@@ -39,6 +39,8 @@ public class CrowdSecTargetService {
 	public static final String TOO_MANY_TARGETS = "WAF_TOO_MANY_TARGETS";
 	/** action 不是 ban／allow：同樣顯示 crowdsecStr.error */
 	private static final String INVALID_ACTION = "invalid_action";
+	/** 不是超級管理員而放行網段：找不到 loginStr.notPermission 的文字時顯示 */
+	private static final String NOT_PERMITTED = "not_permitted";
 
 	@Inject
 	CrowdSecClient crowdSecClient;
@@ -163,9 +165,10 @@ public class CrowdSecTargetService {
 
 	/**
 	 * 逐項執行，一項失敗不影響其他項；每項執行前各自重讀名單、照預覽的判準重查，已不需變更的不執行也不寫紀錄。
-	 * 封鎖照 CrowdSecController.addDecision，放行照 CrowdSecWhitelistService.whitelist（紀錄由它寫）。
+	 * 封鎖照 CrowdSecController.addDecision，放行照 CrowdSecWhitelistService 的 whitelist（IP）與
+	 * whitelistRange（網段），紀錄由它寫。
 	 *
-	 * @param superAdmin 操作者是不是超級管理員；放行網段（E-954）才會用到
+	 * @param superAdmin 操作者是不是超級管理員；放行網段只有超級管理員能做，其他人這一項直接失敗、不重查
 	 * @throws IllegalArgumentException action 不是 ban／allow，或輸入有無效行、超過 MAX_TARGETS；此時整批都沒有執行
 	 */
 	public Applied apply(String action, String targets, String duration, String reason, String adminName,
@@ -182,9 +185,9 @@ public class CrowdSecTargetService {
 		List<Failed> failed = new ArrayList<>();
 		for (Target t : parsed.items()) {
 			String value = t.value();
-			if (!ban && KIND_RANGE.equals(t.kind())) {
-				// 放行網段由 E-954 實作，在那之前一律失敗
-				failed.add(new Failed(value, NetGuard.ERR_INVALID_CIDR));
+			boolean range = KIND_RANGE.equals(t.kind());
+			if (!ban && range && !superAdmin) {
+				failed.add(new Failed(value, msgOr("loginStr.notPermission", NOT_PERMITTED)));
 				continue;
 			}
 			try {
@@ -199,7 +202,8 @@ public class CrowdSecTargetService {
 						failed.add(new Failed(value, r.getMsg()));
 					}
 				} else {
-					CrowdSecWhitelistService.Outcome o = crowdSecWhitelistService.whitelist(value, adminName);
+					CrowdSecWhitelistService.Outcome o = range ? crowdSecWhitelistService.whitelistRange(value, adminName)
+							: crowdSecWhitelistService.whitelist(value, adminName);
 					if ("failed".equals(o.crowdsec())) {
 						failed.add(new Failed(value, textOf(o.error())));
 					} else {
@@ -245,7 +249,7 @@ public class CrowdSecTargetService {
 		}
 		boolean hasDecision = KIND_RANGE.equals(t.kind()) ? localBans.ips().stream().anyMatch(ip -> covers(value, ip))
 				: hasIpDecision(value);
-		return hasDecision || !allowlisted(value);
+		return hasDecision || !allowlisted(denyAllowService.listByType("allow"), value);
 	}
 
 	/** 封鎖與放行網段才需要本機名單，其他情況不查、回空的 */
@@ -278,9 +282,12 @@ public class CrowdSecTargetService {
 		return keys;
 	}
 
-	/** 白名單有沒有一行涵蓋整個 target；只算 nginx 會寫入的行，與 CrowdSecWhitelistService.alreadyAllowed 一致 */
-	private boolean allowlisted(String target) {
-		for (DenyAllow a : denyAllowService.listByType("allow")) {
+	/**
+	 * 白名單有沒有一行涵蓋整個 target；只算 nginx 會寫入的行（all、非法 token 與 /0 都略過），
+	 * 與 CrowdSecWhitelistService.alreadyAllowed 一致
+	 */
+	static boolean allowlisted(List<DenyAllow> allowLists, String target) {
+		for (DenyAllow a : allowLists) {
 			if (a.getIp() == null) {
 				continue;
 			}
