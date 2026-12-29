@@ -23,8 +23,7 @@ export function plainCategoryKey(code: string): string | null {
   return `crowdsecWafStr.plainCat${suffix}`
 }
 
-/** 同後端 WafRuleCatalog.vpatchCategory，取 vpatch label 中「 - 」之前的文字並 trim；沒有產品回 null。
- *  trim 後為空也算沒有產品，這點和後端不同（後端會得到空產品） */
+/** 同後端 WafRuleCatalog.productOf：取 vpatch label 中「 - 」之前的文字並 trim；沒有產品或 trim 後為空回 null */
 export function productOf(label: string | null | undefined): string | null {
   const i = label ? label.indexOf(' - ') : -1
   return label && i > 0 ? label.slice(0, i).trim() || null : null
