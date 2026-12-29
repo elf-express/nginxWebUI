@@ -324,6 +324,29 @@ test('replace sends collapsed sub edit', async ({ page }) => {
   expect(body.success, body.msg).toBe(true);
   await expect.poll(() => fs.readFileSync(path.join(dir, 'conf.d', name), 'utf8')).toBe('# collapsed edit');
 });
+test('replace saves a changed path first', async ({ page }) => {
+  const otherPath = path.join(dir, 'e897-other.conf');
+  try {
+    fs.writeFileSync(otherPath, '# e897 other target\n');
+    await open(page);
+    const requests = [];
+    page.on('request', r => requests.push(r));
+    const paths = () => requests.map(r => new URL(r.url()).pathname);
+    await page.locator('#conf-nginxPath').fill(otherPath);
+    await replace(page, true);
+    await expect(page.locator('.ant-message')).toContainText(messages['confStr.replaceSuccess']);
+    const saved = paths().indexOf('/adminPage/conf/saveCmd');
+    const replaced = paths().indexOf('/adminPage/conf/replace');
+    expect(saved, 'saveCmd sent').toBeGreaterThanOrEqual(0);
+    expect(replaced, 'replace sent').toBeGreaterThanOrEqual(0);
+    expect(saved, 'saveCmd before replace').toBeLessThan(replaced);
+    expect(JSON.parse(new URLSearchParams(requests[replaced].postData()).get('json')).nginxPath).toBe(otherPath);
+    const edited = await value(main(page));
+    await expect.poll(() => fs.readFileSync(otherPath, 'utf8')).toBe(edited);
+  } finally {
+    fs.rmSync(otherPath, { force: true });
+  }
+});
 test('replace in edit mode exits', async ({ page }) => {
   await open(page);
   await confirm(page, 'edit-mode');

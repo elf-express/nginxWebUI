@@ -37,6 +37,19 @@ it('rewrite only for http', () => {
   expect(open().find('#server-rewrite').exists()).toBe(true)
   expect(open({ proxyType: 1 }).find('#server-rewrite').exists()).toBe(false)
 })
+it('rewrite label and options', () => {
+  const page = open({ proxyType: 0 })
+  expect(page.get('label[for="server-rewrite"]').text()).toBe('serverStr.httpToHttps')
+  const select = page.findAllComponents(Select).find(item => item.find('#server-rewrite').exists())!
+  expect(select.props('options')).toEqual([{ value: 1, label: 'commonStr.yes' }, { value: 0, label: 'commonStr.no' }])
+})
+it('udp hides rewrite fields', () => {
+  const page = open({ proxyType: 2 })
+  expect(page.find('#server-http2').exists()).toBe(true)
+  for (const id of ['server-rewrite', 'server-rewriteIp', 'server-rewritePort']) {
+    expect(page.find('#' + id).exists(), id).toBe(false)
+  }
+})
 it('rewrite no hides port', () => {
   expect(open({ rewrite: 0 }).find('#server-rewritePort').exists()).toBe(false)
 })
