@@ -49,6 +49,7 @@ const loading = ref(true)
 const error = ref('')
 // 只有按「重試」後載入成功才為 true，給讀屏宣布用
 const recovered = ref(false)
+// 最外層不要加 tabindex：WafTargetDialog 關閉後會把焦點還給最近的可聚焦容器，要的是外層的分頁面板
 const rootRef = ref<HTMLElement | null>(null)
 const data = ref<WafPage | null>(null)
 const syncing = ref(false)
@@ -184,8 +185,8 @@ async function load(): Promise<boolean> {
 }
 
 async function retry() {
-  // 重試鈕會跟著錯誤區消失，先把鍵盤焦點移到分頁本身，才不會掉回 body
-  rootRef.value?.focus({ preventScroll: true })
+  // 重試鈕會跟著錯誤區消失，先把鍵盤焦點移到外層的分頁面板，才不會掉回 body
+  rootRef.value?.closest<HTMLElement>('[tabindex]')?.focus({ preventScroll: true })
   if (await load()) {
     recovered.value = true
   }
@@ -267,7 +268,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section ref="rootRef" class="waf" tabindex="-1" aria-labelledby="waf-title">
+  <section ref="rootRef" class="waf" aria-labelledby="waf-title">
     <h2 id="waf-title" class="sub-title">{{ t('crowdsecGuardStr.tabWaf') }}</h2>
     <div class="waf-status">
       <Space>
@@ -456,10 +457,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-/* 焦點只會由重試或滑鼠點擊移到這裡，Tab 鍵到不了，不需要外框 */
-.waf:focus {
-  outline: none;
-}
 /* 只給讀屏念，畫面上由事件表格出現表示已載入 */
 .waf-live {
   position: absolute;

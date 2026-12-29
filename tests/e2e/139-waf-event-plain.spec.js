@@ -253,6 +253,8 @@ test.describe('WAF 事件頁的白話說明', () => {
     await expect(rowOf(app, 'one')).toBeVisible();
     await expect(error).toHaveCount(0);
     await expect(app.locator('.waf-live')).toHaveText(t('crowdsecGuardStr.wafListRecovered'));
+    // 重試鈕已消失，焦點要留在分頁面板，不能掉到 body
+    await expect(app.locator('[role="tabpanel"]').filter({ visible: true })).toBeFocused();
     expect(requests).toHaveLength(3);
     expect(new URLSearchParams(requests[2]).get('category')).toBe('crs-sqli');
     expect(requests[2]).toBe(requests[1]);

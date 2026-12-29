@@ -532,8 +532,8 @@ describe('WafEventsTab load states', () => {
   const rowCount = (w: VueWrapper) => w.findAll('tbody tr.ant-table-row').length
   const announced = (w: VueWrapper) => w.get('.waf-live').text()
 
-  async function mountTab() {
-    const w = mount(WafEventsTab, { attachTo: document.body })
+  async function mountTab(host: HTMLElement = document.body) {
+    const w = mount(WafEventsTab, { attachTo: host })
     await flushPromises()
     return w
   }
@@ -669,17 +669,21 @@ describe('WafEventsTab load states', () => {
   it.each([
     ['succeeds', () => fetchWafEvents.mockResolvedValueOnce(PAGE), false],
     ['fails again', () => fetchWafEvents.mockRejectedValueOnce(new Error('second')), true],
-  ])('keeps keyboard focus in the tab when the retry %s', async (_, nextReply, failed) => {
+  ])('keeps keyboard focus in the tab panel when the retry %s', async (_, nextReply, failed) => {
     fetchWafEvents.mockRejectedValueOnce(new Error('first'))
     nextReply()
-    const w = await mountTab()
+    // 頁面上分頁面板是可聚焦的外層；分頁自己可聚焦的話，會攔走 WafTargetDialog 還給面板的焦點
+    const panel = document.body.appendChild(document.createElement('div'))
+    panel.tabIndex = 0
+    const w = await mountTab(panel)
     const button = w.get('button.waf-retry').element as HTMLButtonElement
     button.focus()
     expect(document.activeElement).toBe(button)
     await retry(w)
     expect(w.find('.waf-error').exists()).toBe(failed)
-    expect(document.activeElement).toBe(w.get('section.waf').element)
+    expect(document.activeElement).toBe(panel)
     w.unmount()
+    panel.remove()
   })
 
   it.each([['before', true], ['after', false]])('ignores an outdated failure arriving %s the latest reply', async (_, failsFirst) => {
