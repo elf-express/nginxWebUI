@@ -122,8 +122,11 @@ test.describe('WAF 事件頁的白話說明', () => {
       await expect(rowOf(app, id).locator('.waf-explain-help')).toHaveText(t(`crowdsecWafStr.${key}Help`));
     }
     await expect(rowOf(app, 'none').locator('.waf-rule')).toHaveCount(0);
-    // 第 0 格是展開鈕，規則欄是第 5 格
-    await expect(rowOf(app, 'none').locator('td').nth(5)).toHaveText('—');
+    // 前面有展開鈕與勾選框，用欄名找規則欄的位置
+    const heads = (await app.locator('.waf-table thead th').allInnerTexts()).map((h) => h.trim());
+    const rulesColumn = heads.indexOf(t('crowdsecGuardStr.wafRules'));
+    expect(rulesColumn, '表格要有規則欄').toBeGreaterThan(0);
+    await expect(rowOf(app, 'none').locator('td').nth(rulesColumn)).toHaveText('—');
     await expect(rowOf(app, 'none').locator('.waf-explain-name')).toHaveCount(0);
     await expect(rowOf(app, 'none').locator('.waf-explain-help')).toHaveText(t('crowdsecWafStr.plainNoRule'));
 
