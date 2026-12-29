@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
-import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
@@ -23,7 +22,7 @@ import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 
 /**
- * 「加入白名單」：刪除該 IP（或網段內 IP）的 CrowdSec decisions，並一律寫入 nginxWebUI 白名單（DenyAllow type=allow）。
+ * 「加入白名單」：刪除該 IP 的 CrowdSec decisions，並一律寫入 nginxWebUI 白名單（DenyAllow type=allow）。
  * 不再新增 type=whitelist 的 decision；舊版留下的由 cleanupLegacyWhitelistDecisions 清掉一次。
  */
 @Component
@@ -58,7 +57,6 @@ public class CrowdSecWhitelistService {
 	 * denyConflicts：有一行剛好是這個 IP 的黑名單名稱（白名單優先生效）；
 	 * allowExact：白名單有一行剛好是這個 IP。為 true 時之後編輯 denyConflicts 的黑名單會因黑白衝突被擋，要先移除此 IP；
 	 * 為 false（只被白名單網段涵蓋）時不會被擋。
-	 * 放行網段時，後兩項比對的是 {@link CrowdSecTargetService#rangeKey} 的寫法。
 	 */
 	public record Outcome(String denyAllow, String crowdsec, int deleted, int rangesKept, String error,
 			List<String> denyConflicts, boolean allowExact) {
@@ -69,32 +67,13 @@ public class CrowdSecWhitelistService {
 			throw new IllegalArgumentException("invalid_ip");
 		}
 		String target = ip.trim();
-		return addToAllowlist(target, () -> deleteIp.apply(target), adminName);
-	}
-
-	/**
-	 * 放行整個網段：刪除本機名單中 scope=Ip 且在網段內的封鎖，與它重疊的網段封鎖保留並計數，社群名單不查也不刪；
-	 * 白名單寫入 {@link CrowdSecTargetService#rangeKey} 的寫法，已有一行涵蓋整個網段時不新增。
-	 *
-	 * @throws IllegalArgumentException 不是帶前綴的有效網段（含 /0）
-	 */
-	public Outcome whitelistRange(String cidr, String adminName) {
-		String target = CrowdSecTargetService.rangeKey(cidr);
-		if (target == null || !ConfService.isValidIpOrCidr(cidr.trim())) {
-			throw new IllegalArgumentException(NetGuard.ERR_INVALID_CIDR);
-		}
-		return addToAllowlist(target, () -> deleteLocalBansInside(target), adminName);
-	}
-
-	/** 刪 decisions（失敗只回報，不中斷）、寫白名單、寫操作紀錄；target 是單一 IP 或 rangeKey */
-	private Outcome addToAllowlist(String target, Supplier<CrowdSecClient.DeleteResult> deleteDecisions, String adminName) {
 		String crowdsec = "notConfigured";
 		int deleted = 0;
 		int ranges = 0;
 		String error = null;
 		if (crowdsecReady.getAsBoolean()) {
 			try {
-				CrowdSecClient.DeleteResult r = deleteDecisions.get();
+				CrowdSecClient.DeleteResult r = deleteIp.apply(target);
 				deleted = r.deleted();
 				ranges = r.rangesKept();
 				crowdsec = "ok";
@@ -118,8 +97,51 @@ public class CrowdSecWhitelistService {
 				!exactListsOf("allow", target).isEmpty());
 	}
 
+	/**
+	 * 放行整個網段：刪除本機名單中 scope=Ip 且在網段內的封鎖（值帶前綴的也算），與它重疊的網段封鎖保留並計數，社群名單不查也不刪；
+	 * 白名單寫入 {@link CrowdSecTargetService#rangeKey} 的寫法，已有一行涵蓋整個網段時不新增。
+	 * Outcome 的 denyConflicts、allowExact 比對的也是這個寫法。
+	 *
+	 * @throws IllegalArgumentException 不是帶前綴的有效網段（含 /0）
+	 */
+	public Outcome whitelistRange(String cidr, String adminName) {
+		String target = CrowdSecTargetService.rangeKey(cidr);
+		if (target == null || !ConfService.isValidIpOrCidr(cidr.trim())) {
+			throw new IllegalArgumentException(NetGuard.ERR_INVALID_CIDR);
+		}
+		// 以下流程與 whitelist 相同但不共用：單一 IP 的流程不因網段而變動
+		String crowdsec = "notConfigured";
+		int deleted = 0;
+		int ranges = 0;
+		String error = null;
+		if (crowdsecReady.getAsBoolean()) {
+			try {
+				CrowdSecClient.DeleteResult r = deleteLocalBansInside(target);
+				deleted = r.deleted();
+				ranges = r.rangesKept();
+				crowdsec = "ok";
+			} catch (RuntimeException e) {
+				crowdsec = "failed";
+				Throwable cause = e;
+				if (e instanceof CrowdSecClient.PartialDeleteException partial) {
+					deleted = partial.deleted();
+					cause = partial.getCause();
+				}
+				error = cause instanceof CrowdSecClient.MachineAuthException ? CrowdSecClient.MachineAuthException.CODE
+						: cause instanceof CrowdSecClient.LapiUnavailableException ? CrowdSecClient.LapiUnavailableException.CODE
+						: "crowdsec_error";
+				logger.warn("whitelist {}: crowdsec delete failed after {} deleted: {}", target, deleted, cause.getMessage());
+			}
+		}
+		String denyAllow = rangeAlreadyAllowed(target) ? "exists" : addAllow(target);
+		operateLogService.addLog("", "[CrowdSec] whitelist " + target + " (decisions deleted: " + deleted
+				+ ", ranges kept: " + ranges + ", allowlist: " + denyAllow + ", crowdsec: " + crowdsec + ")", adminName);
+		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, exactListsOf("deny", target),
+				!exactListsOf("allow", target).isEmpty());
+	}
+
 	/** 已刪除至少一筆之後才失敗時丟 PartialDeleteException，與 CrowdSecClient.deleteIpDecisions 相同 */
-	private CrowdSecClient.DeleteResult deleteLocalBansInside(String cidr) {
+	private CrowdSecClient.DeleteResult deleteLocalBansInside(String rangeKey) {
 		JSONArray bans = CrowdSecGuardController.parseBans(crowdSecClient.listBansRaw(false));
 		int deleted = 0;
 		int ranges = 0;
@@ -131,12 +153,12 @@ public class CrowdSecWhitelistService {
 			String scope = o.getStr("scope");
 			String value = o.getStr("value");
 			if ("range".equalsIgnoreCase(scope)) {
-				if (CrowdSecTargetService.covers(cidr, value) || CrowdSecTargetService.covers(value, cidr)) {
+				if (CrowdSecTargetService.covers(rangeKey, value) || CrowdSecTargetService.covers(value, rangeKey)) {
 					ranges++;
 				}
 				continue;
 			}
-			if (!"ip".equalsIgnoreCase(scope) || !IpMatch.contains(cidr, value)) {
+			if (!"ip".equalsIgnoreCase(scope) || !CrowdSecTargetService.covers(rangeKey, value)) {
 				continue;
 			}
 			try {
@@ -152,15 +174,31 @@ public class CrowdSecWhitelistService {
 		return new CrowdSecClient.DeleteResult(deleted, ranges);
 	}
 
-	/** 這個類型的名單中，有一行（去掉前後空白後）等於 target（IP 或網段）的名單名稱；只讀，不改使用者的名單 */
-	private List<String> exactListsOf(String type, String target) {
+	/** 白名單有沒有一行涵蓋整個網段；只算 nginx 實際會寫進白名單的行，all、非法 token 與 /0 都略過 */
+	private boolean rangeAlreadyAllowed(String rangeKey) {
+		for (DenyAllow a : denyAllowService.listByType("allow")) {
+			if (a.getIp() == null) {
+				continue;
+			}
+			for (String line : a.getIp().split("\n")) {
+				String entry = line.trim();
+				if (ConfService.isValidIpOrCidr(entry) && CrowdSecTargetService.covers(entry, rangeKey)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** 這個類型的名單中，有一行（去掉前後空白後）等於這個 IP 的名單名稱；只讀，不改使用者的名單 */
+	private List<String> exactListsOf(String type, String ip) {
 		List<String> names = new ArrayList<>();
 		for (DenyAllow d : denyAllowService.listByType(type)) {
 			if (d.getIp() == null) {
 				continue;
 			}
 			for (String line : d.getIp().split("\n")) {
-				if (target.equals(line.trim())) {
+				if (ip.equals(line.trim())) {
 					names.add(d.getName());
 					break;
 				}
@@ -169,18 +207,15 @@ public class CrowdSecWhitelistService {
 		return names;
 	}
 
-	/**
-	 * 有沒有一行涵蓋整個 target（IP 或網段）。
-	 * 只算 nginx 實際會寫進白名單的行：與 ConfService.collectIps 相同，all、非法 token 與 /0 都略過
-	 */
-	private boolean alreadyAllowed(String target) {
+	/** 只算 nginx 實際會寫進白名單的行：與 ConfService.collectIps 相同，all、非法 token 與 /0 都略過 */
+	private boolean alreadyAllowed(String ip) {
 		for (DenyAllow a : denyAllowService.listByType("allow")) {
 			if (a.getIp() == null) {
 				continue;
 			}
 			for (String line : a.getIp().split("\n")) {
 				String entry = line.trim();
-				if (ConfService.isValidIpOrCidr(entry) && CrowdSecTargetService.covers(entry, target)) {
+				if (ConfService.isValidIpOrCidr(entry) && IpMatch.contains(entry, ip)) {
 					return true;
 				}
 			}
@@ -188,10 +223,10 @@ public class CrowdSecWhitelistService {
 		return false;
 	}
 
-	private String addAllow(String target) {
+	private String addAllow(String ip) {
 		DenyAllow da = new DenyAllow();
-		da.setName("CrowdSec FP " + target);
-		da.setIp(target);
+		da.setName("CrowdSec FP " + ip);
+		da.setIp(ip);
 		da.setType("allow");
 		sqlHelper.insertOrUpdate(da);
 		return "added";

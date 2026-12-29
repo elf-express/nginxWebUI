@@ -338,8 +338,8 @@ class CrowdSecWhitelistServiceTest {
 				// 緊鄰網段的第一個段外位址
 				decision(16, "crowdsec", "Ip", "203.0.113.16"),
 				decision(5, "crowdsec", "Ip", "203.0.113.5"),
-				// 舊資料：scope 是 Ip、value 帶前綴，不是單一 IP 所以不刪，也不算網段封鎖
-				decision(8, "cscli", "Ip", "203.0.113.8/30"),
+				// scope 是 Ip 但值比放行的網段大：不刪，也不算網段封鎖
+				decision(8, "cscli", "Ip", "203.0.113.0/24"),
 				// 涵蓋網段的、段內的網段封鎖都保留並計數
 				decision(24, "cscli", "Range", "203.0.113.0/24"), decision(30, "cscli", "Range", "203.0.113.0/30"),
 				// 不重疊的網段封鎖不計
@@ -368,6 +368,17 @@ class CrowdSecWhitelistServiceTest {
 		assertEquals(0, o.rangesKept());
 		assertEquals(List.of("/v1/decisions/61", "/v1/decisions/62"), lapi.deletes);
 		assertEquals(List.of("203.0.113.0/28", "2001:db8:0:0:0:0:0:0/64"), allowIps());
+	}
+
+	@Test
+	void whitelistRangeDeletesPrefixedIpScope() throws Exception {
+		useLapi();
+		// 舊資料：scope 是 Ip、value 帶前綴；預覽會列出它，放行時也要刪掉
+		lapiHas(decision(8, "cscli", "Ip", "203.0.113.4/30"));
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("203.0.113.0/28", "admin");
+		assertEquals(1, o.deleted());
+		assertEquals(0, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/8"), lapi.deletes);
 	}
 
 	@Test
