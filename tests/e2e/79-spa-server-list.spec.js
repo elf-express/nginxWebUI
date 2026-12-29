@@ -221,6 +221,22 @@ test('conf builds with valid listen', async ({ page }) => {
   expect(conf).toContain('listen 8080;');
 });
 
+// E-906（E-828 條件 42）：轉址埠留空時，產生的設定只有站台自己的監聽行，不會多出 listen 80; 或 listen ;
+test('empty rewrite port writes no rewrite listen', async ({ page }) => {
+  const name = 'e897-rewrite.test';
+  const fields = { listen: '443', ssl: 1, rewrite: 1, ipv6: 0, rewriteListen: '' };
+  const listenLines = async id => (await post(page, 'main/preview', { id, type: 'server' }))
+    .split('\n').map(line => line.trim()).filter(line => line.startsWith('listen'));
+  const siteListen = expect.stringMatching(/^listen 443 ssl/);
+
+  const { id } = await save(page, name, fields);
+  expect(await listenLines(id)).toEqual([siteListen]);
+
+  // 對照：同一筆填了轉址埠就會多一行，證明上面看的是對的地方
+  expect((await save(page, name, { ...fields, id, rewriteListen: '80-90' })).id).toBe(id);
+  expect(await listenLines(id)).toEqual([siteListen, 'listen 80-90;']);
+});
+
 const buttonLabel = key => new RegExp('^' + [...messages[key]].join('\\s*') + '$');
 const rows = page => page.locator('#app tbody tr.ant-table-row');
 const rowById = (page, id) => page.locator('#app [data-row-key="' + id + '"]');
