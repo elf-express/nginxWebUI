@@ -408,6 +408,37 @@ it('successful enable rereads only once', async () => {
   expect(dialog.props('open')).toBe(false)
   expect(reads()).toBe(2)
 })
+it.each(['before', 'after'])('closing rereads even if an earlier read is pending, which is dropped when it arrives %s the new one', async order => {
+  const { panel, openEntry } = await showHa(off)
+  await openEntry('s2')
+  const finishOld = pendingRead()
+  panel.vm.$emit('changed')
+  const finishNew = pendingRead()
+  modalButton('.ant-btn:not(.ant-btn-primary)').click()
+  await flushPromises()
+  expect(reads()).toBe(3)
+  if (order === 'after') await finishNew(on)
+  await finishOld(off)
+  if (order === 'before') await finishNew(on)
+  expect(panel.props('status')).toEqual(on)
+})
+it.each([
+  ['succeeds', () => vi.mocked(enableHa).mockResolvedValue({ mailMissing: false })],
+  ['times out', () => vi.mocked(enableHa).mockRejectedValue(new DOMException('timed out', 'TimeoutError'))],
+])('sync mark from before enabling is dropped when enabling %s', async (_, arrange) => {
+  const { w, panel, dialog, openEntry, submitVip } = await showHa(off)
+  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
+  w.getComponent(AsycModal).vm.$emit('done')
+  await flushPromises()
+  expect(panel.props('loadError')).toBe(true)
+  vi.mocked(fetchHaStatus).mockResolvedValue(different)
+  arrange()
+  await openEntry('s2')
+  await submitVip()
+  if (dialog.props('open')) modalButton('.ant-btn:not(.ant-btn-primary)').click()
+  await flushPromises()
+  expect(panel.props()).toMatchObject({ status: different, afterSync: false })
+})
 it('sync done rereads while the sync dialog stays open and marks only that read', async () => {
   const { w, panel, wait } = await showHa(different)
   const sync = w.getComponent(AsycModal)

@@ -88,7 +88,7 @@ function cancel() {
 
 <template>
   <Modal
-    :open="open" :title="t('remoteStr.haEnableFor', row?.descr || row?.ip || '')" :width="520"
+    :open="open" :title="t('remoteStr.haEnableFor', row?.descr || row?.ip || '')" :width="520" :focus-trigger-after-close="false"
     :ok-text="t('remoteStr.haEnable')" :cancel-text="t('remoteStr.haCancel')"
     :confirm-loading="busy" :cancel-button-props="{ disabled: busy }" @ok="submit" @cancel="cancel"
   >
@@ -105,9 +105,11 @@ function cancel() {
       <p id="ha-vip-hint" class="ha-hint">{{ t('remoteStr.haHint') }}</p>
       <p v-if="invalid" id="ha-vip-error" class="ha-error" role="alert">{{ t('remoteStr.haFormat') }}</p>
       <div v-if="error" ref="errorBox" tabindex="-1"><Alert type="error" show-icon role="alert" :message="error" /></div>
-      <div v-if="busy" ref="progressBox" tabindex="-1"><Alert type="info" show-icon role="status" :message="t('remoteStr.haChecking')" /></div>
-      <!-- 常駐：報讀器只唸已存在的 live region 裡的變動 -->
-      <div class="ha-live" role="status"><Alert v-if="cleared" type="info" show-icon role="presentation" :message="t('remoteStr.haCleared')" /></div>
+    </div>
+    <!-- 常駐：報讀器只唸已存在的 live region 裡的變動；放在 aria-busy 外面，否則可能等到結束才唸 -->
+    <div ref="progressBox" class="ha-live" role="status" tabindex="-1">
+      <Alert v-if="busy" type="info" show-icon role="presentation" :message="t('remoteStr.haChecking')" />
+      <Alert v-else-if="cleared" type="info" show-icon role="presentation" :message="t('remoteStr.haCleared')" />
     </div>
   </Modal>
 </template>
@@ -118,6 +120,7 @@ function cancel() {
 .ha-node dt, .ha-hint { color: rgba(0, 0, 0, .65); }
 .ha-node dd, .ha-hint, .ha-error { margin: 0; }
 .ha-error { color: #cf1322; }
-/* 沒有內容時不佔 grid 間距；display: none 會讓它離開無障礙樹 */
+.ha-live { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); margin-top: 8px; }
+/* 沒有內容時不佔高度與間距；display: none 會讓它離開無障礙樹 */
 .ha-live:empty { position: absolute; }
 </style>
