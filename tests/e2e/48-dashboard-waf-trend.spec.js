@@ -51,7 +51,7 @@ function parseProperties(file) {
   return result;
 }
 
-/** 目前語系（以後端字典端點為準）與對應 properties 檔的字串 */
+/** 目前語系（以後端字典端點為準）與對應 properties 檔的字串；照計畫 3.1 比對磁碟上的語系檔，不拿伺服器回的字典當預期值 */
 async function loadMessages(page) {
   const body = await (await page.request.get('/adminPage/i18n')).json();
   const lang = body.obj.lang;
@@ -331,6 +331,7 @@ test.describe('dashboard custom WAF trend (E-937)', () => {
     await chooseUnit(page, msg, 'dashboardStr.wafTrendDays');
     await applyAmount(page, '3');
     await expectCustomChart(page, msg, msg('dashboardStr.wafTrendDaySpan', 3));
+    // 點距（每 6 小時一點）在 canvas 裡讀不到，由 DashboardPage.wafTrend.test.ts 與後端 DashboardWafTrendTest 驗
     expect(state.trendCalls.at(-1)).toEqual({ serverId: '', seconds: 3 * DAY });
     await expectNumbers(page, msg, DAY);
 
@@ -517,13 +518,28 @@ test.describe('dashboard custom WAF trend (E-937)', () => {
     await chooseCustom(page, msg);
     await applyAmount(page, '12');
     await expectCustomChart(page, msg, hours);
-    await page.reload({ waitUntil: 'commit' });
-    const trendCount = state.trendCalls.length;
+    // init script 只在之後載入的頁面執行：有標頭的才是新頁面的請求，舊頁面晚到的輪詢不會混進來
+    await page.addInitScript(() => {
+      const { fetch } = window;
+      window.fetch = (input, init) => {
+        const request = new Request(input, init);
+        request.headers.set('X-E2E-Reloaded', '1');
+        return fetch(request);
+      };
+    });
+    const reloadedPaths = [];
+    page.on('request', (request) => {
+      if (request.headers()['x-e2e-reloaded']) reloadedPaths.push(new URL(request.url()).pathname);
+    });
+    await page.reload();
     await waitDashboard(page);
     await expectNumbers(page, msg, DAY);
     await expectPreset(page, msg, DAY);
     expect(state.snapshotCalls.at(-1)).toEqual({ serverId: '', seconds: DAY });
-    await expectNoTrendQuery(page, state, trendCount);
+    await expectNoTrendQuery(page, state, state.trendCalls.length);
+    // 從載入到按過重新整理都沒查自訂；有 SNAPSHOT 才證明標頭有作用
+    expect(reloadedPaths).toContain(SNAPSHOT);
+    expect(reloadedPaths).not.toContain(WAF_TREND);
   });
 
   test('three languages', async ({ page }) => {
