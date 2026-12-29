@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -17,12 +19,18 @@ import org.junit.jupiter.api.io.TempDir;
 import com.cym.controller.adminPage.BakControllerRestoreLockTest.Saved;
 import com.cym.model.Bak;
 import com.cym.model.BakSub;
+import com.cym.model.OperateLog;
+import com.cym.sqlhelper.bean.Sort;
+import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.utils.ConfDirWriter;
 import com.cym.utils.ConfDirWriter.Event;
 import com.cym.utils.ConfDirWriter.FileOps;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import cn.hutool.core.util.ReflectUtil;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 
 /** E-844：還原回 commonStr.errorInfo 時，伺服器日誌恰有一行 WARN 寫出停在哪個階段 */
@@ -110,6 +118,116 @@ class BakControllerRestoreFailureLogTest {
         restore.check.failure = new RuntimeException("simulated check failure");
         restore.stopped(restore.text("commonStr.errorInfo"), restore.restore(), before);
         failedAt("check", restore.source, "simulated check failure");
+    }
+
+    /** 只在沒有持鎖時動手：子項查詢丟例外，或查到的最後一筆轉換失敗 */
+    static class OutsideDb extends BakControllerRestoreLockTest.HookedDb {
+        volatile boolean throwOnSubs, brokenSub;
+
+        OutsideDb() throws Exception {}
+
+        @Override public <T> List<T> findListByQuery(ConditionWrapper where, Sort sort, Class<T> type) {
+            if (throwOnSubs && type == BakSub.class && !ConfWriteLock.isHeldByCurrentThread()) {
+                throw new RuntimeException("simulated sub read failure");
+            }
+            return super.findListByQuery(where, sort, type);
+        }
+
+        @Override public <T> List<T> buildObjects(List<Map<String, Object>> rows, Class<T> type) {
+            if (!brokenSub || type != BakSub.class || ConfWriteLock.isHeldByCurrentThread()) {
+                return super.buildObjects(rows, type);
+            }
+            List<Map<String, Object>> broken = new ArrayList<>(rows);
+            Map<String, Object> last = new HashMap<>(rows.get(rows.size() - 1));
+            last.put("content", new Object() {
+                @Override public String toString() {
+                    throw new IllegalStateException("simulated conversion failure");
+                }
+            });
+            broken.set(rows.size() - 1, last);
+            return super.buildObjects(broken, type);
+        }
+    }
+
+    /** 底座的資料庫換成 OutsideDb，備份來源重新寫入 */
+    OutsideDb outsideDb() throws Exception {
+        // 先關舊的再建新的：SqliteSqlHelper 關閉時會還原全域 SQL 方言
+        restore.db.close();
+        OutsideDb db = new OutsideDb();
+        restore.db = db;
+        ReflectUtil.setFieldValue(restore.base.confService, "sqlHelper", db);
+        ReflectUtil.setFieldValue(restore.base.logs, "sqlHelper", db);
+        ReflectUtil.setFieldValue(restore.controller.bakService, "sqlHelper", db);
+        ReflectUtil.setFieldValue(restore.controller, "sqlHelper", db);
+        restore.source = restore.insert(BakControllerRestoreLockTest.SOURCE);
+        return db;
+    }
+
+    @Test void subReadFailureLogsStageReadBackup() throws Exception {
+        OutsideDb db = outsideDb();
+        var before = restore.live();
+        db.throwOnSubs = true;
+
+        JsonResult result = restore.restore();
+
+        db.throwOnSubs = false;
+        restore.stopped(restore.text("commonStr.errorInfo"), result, before);
+        failedAt("read-backup", restore.source, "simulated sub read failure");
+        assertEquals(0, restore.check.calls);
+    }
+
+    @Test void shortSubReadLogsStageReadBackup() throws Exception {
+        OutsideDb db = outsideDb();
+        String id = restore.insert(BakControllerRestoreLockTest.X);
+        var before = restore.live();
+        db.brokenSub = true;
+
+        JsonResult result = restore.restore(id);
+
+        db.brokenSub = false;
+        restore.stopped(restore.text("commonStr.errorInfo"), result, before);
+        failedAt("read-backup", id, "Read 1 of 2 files");
+        assertEquals(0, restore.check.calls);
+    }
+
+    /** 只有寫操作日誌會失敗 */
+    void failOperateLog() {
+        restore.db.beforeInsert = row -> {
+            if (row instanceof OperateLog) {
+                throw new RuntimeException("simulated log failure");
+            }
+        };
+    }
+
+    @Test void logFailureStillReportsRestored() throws Exception {
+        String id = restore.insert(BakControllerRestoreLockTest.X);
+        int earlier = restore.backups().size();
+        failOperateLog();
+
+        JsonResult result = restore.restore(id);
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        assertEquals(restore.text("bakStr.restoreLogMissing"), result.getObj());
+        assertEquals(BakControllerRestoreLockTest.X.main(), restore.disk().main());
+        assertEquals(earlier + 1, restore.backups().size());
+        assertEquals(List.of(), restore.db.findAll(OperateLog.class));
+        ILoggingEvent event = logs.onlyWarn("stage=", "stage=operate-log", "bak=" + id);
+        assertEquals(Level.WARN, event.getLevel());
+        assertNotNull(event.getThrowableProxy());
+        String line = text(event);
+        assertTrue(line.contains("Restored backup") && line.contains("simulated log failure"), line);
+        assertFalse(line.contains("Restore failed"), line);
+    }
+
+    @Test void logFailureWithoutCheckJoinsBothNotices() throws Exception {
+        restore.base.settings.set("nginxExe", "");
+        failOperateLog();
+
+        JsonResult result = restore.restore();
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        assertEquals(restore.text("bakStr.restoreCheckSkipped") + " " + restore.text("bakStr.restoreLogMissing"),
+                result.getObj());
     }
 
     @Test void successfulRestoreHasNoStageWarn() throws Exception {

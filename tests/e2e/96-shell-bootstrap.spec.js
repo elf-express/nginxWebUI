@@ -438,7 +438,7 @@ test('menu equals bootstrap items', async ({ page }) => {
 test('unknown icon falls back to appstore', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => {
-    itemsOf(obj).find((item) => item.key === 'basic').icon = 'layui-icon-unknown';
+    itemsOf(obj).find((item) => item.key === 'basic').icon = 'unknown';
   });
   await openShell(page, '/adminPage/basic');
   const rows = page.locator('#adminShellApp nav li.ant-menu-item');

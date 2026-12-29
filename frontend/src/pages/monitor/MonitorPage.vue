@@ -10,7 +10,6 @@ import { fetchShellBootstrap, type ShellBootstrap } from '../../shared/shellBoot
 import { fetchMonitorPageData } from './api'
 import DashboardLoadFailed from './DashboardLoadFailed.vue'
 import InitGuideModal from './InitGuideModal.vue'
-import NetChart from './NetChart.vue'
 import SystemCard from './SystemCard.vue'
 import type { MonitorPageData } from './types'
 
@@ -82,7 +81,6 @@ onMounted(load)
       <p v-if="nodeNote" class="monitor-node" data-testid="node-note">{{ nodeNote }}</p>
       <div class="monitor-grid" data-testid="monitor-grid">
         <SystemCard :disks="data.disks" />
-        <NetChart />
       </div>
       <InitGuideModal
         v-if="canManage"
@@ -110,11 +108,5 @@ onMounted(load)
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
-}
-@media (min-width: 992px) {
-  .monitor-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-  }
 }
 </style>

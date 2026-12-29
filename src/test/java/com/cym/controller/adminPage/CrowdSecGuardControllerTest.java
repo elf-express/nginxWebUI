@@ -152,6 +152,16 @@ class CrowdSecGuardControllerTest {
 	}
 
 	@Test
+	void singleTrailingFieldRowsStayOutWhenSiteSelected() throws Exception {
+		writeLog("203.0.113.9 - - [23/Oct/2026:10:00:00 +0000] \"GET /a HTTP/1.1\" 444 0 \"-\" \"curl/8.0\" \"198.51.100.9\"");
+		server("a", "a.example.com", null).setDef(1);
+
+		assertEquals(List.of(), siteIps("a"));
+		assertEquals(List.of("203.0.113.9"), CrowdSecGuardController.readBlocked(log, null, SINCE).rows().stream()
+				.map(BlockedRequestLogReader.Row::ip).toList());
+	}
+
+	@Test
 	void noHostRowsListedWithoutSiteFilter() throws Exception {
 		writeLog(lineWithoutHostField("203.0.113.1", 444), line("203.0.113.1", 444, "-"),
 				lineWithoutHostField("203.0.113.2", 444));

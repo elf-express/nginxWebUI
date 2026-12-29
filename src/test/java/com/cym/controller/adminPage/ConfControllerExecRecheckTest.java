@@ -23,6 +23,7 @@ import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
 import com.cym.service.ConfService;
 import com.cym.service.NginxTestLockTest;
+import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
@@ -282,6 +283,38 @@ class ConfControllerExecRecheckTest {
         assertEquals("<span class='blue'> -t -c " + tempConf + "</span><br>"
                 + messages.get("confStr.verifyFail") + "<br>", result.getMsg());
         assertTrue(commands.isEmpty());
+    }
+
+    @Test void checkBaseWithoutExeRowShowsNoNull() {
+        values.put("nginxExe", "");
+        recordCheckBase();
+        String withEmpty = controller.checkBase().getMsg();
+        values.remove("nginxExe");
+
+        JsonResult result = controller.checkBase();
+
+        assertFalse(result.isSuccess());
+        assertFalse(result.getMsg().contains("null"), result.getMsg());
+        assertTrue(result.getMsg().contains(messages.get("confStr.verifyFail")), result.getMsg());
+        assertEquals(withEmpty, result.getMsg());
+        assertTrue(commands.isEmpty());
+    }
+
+    @Test void checkDetailWithoutExeRowShowsNoNull() {
+        values.remove("nginxExe");
+        prepareCheckBase();
+        NginxTestService service = new NginxTestService();
+        ReflectUtil.setFieldValue(service, "confService", controller.confService);
+        ReflectUtil.setFieldValue(service, "homeConfig", ReflectUtil.getFieldValue(controller, "homeConfig"));
+        controller.nginxTestService = service;
+
+        JsonResult result = controller.checkDetail(null, null, null,
+                "{\"nginxContent\":\"\",\"subContent\":[],\"subName\":[]}");
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        Map<?, ?> detail = (Map<?, ?>) result.getObj();
+        assertFalse(((String) detail.get("html")).contains("null"), detail.get("html").toString());
+        assertEquals(false, detail.get("passed"));
     }
 
     @Test void checkBaseBadDirNotExecuted() throws Exception {

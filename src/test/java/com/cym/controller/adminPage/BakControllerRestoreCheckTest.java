@@ -43,6 +43,10 @@ class BakControllerRestoreCheckTest {
         Function<ConfPayload, NginxTestResult> reply = p -> new NginxTestResult(true, "c", "ok", false);
         RuntimeException failure;
 
+        @Override public NginxTestResult testRestore(String nginxExe, String nginxDir, ConfPayload p) {
+            return test(nginxExe, nginxDir, p);
+        }
+
         @Override public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload p) {
             calls++;
             exe = nginxExe;
@@ -228,6 +232,71 @@ class BakControllerRestoreCheckTest {
         ReflectUtil.setFieldValue(real, "m", messages);
         ReflectUtil.setFieldValue(controller, "nginxTestService", real);
         return real;
+    }
+
+    /** 真的 NginxTestService 配假執行：暫存校驗照原樣寫到 {home}temp/，執行時只看那裡的檔案 */
+    NginxTestService realServiceWithExec(Function<Path, String> exec) throws Exception {
+        NginxTestService real = realService();
+        NginxPathGuard.configure(null, List.of());
+        Path exe = Files.writeString(Files.createDirectory(tmp.resolve("bin")).resolve("nginx"), "#!/bin/sh\n");
+        assertTrue(exe.toFile().setExecutable(true));
+        settings.set("nginxExe", exe.toString());
+        Function<String, String> fake = cmd -> exec.apply(tmp.resolve("temp/conf.d"));
+        ReflectUtil.setFieldValue(real, "exec", fake);
+        return real;
+    }
+
+    static List<String> fileNames(Path dir) {
+        String[] names = dir.toFile().list();
+        assertNotNull(names, dir.toString());
+        return java.util.Arrays.stream(names).sorted().toList();
+    }
+
+    BakSub addSub(String name, String content) {
+        BakSub extra = new BakSub();
+        extra.setBakId(bak.getId());
+        extra.setName(name);
+        extra.setContent(content);
+        db.insert(extra);
+        return extra;
+    }
+
+    @Test void restoreCheckWritesTempUnderBackupNames() throws Exception {
+        addSub("my site.conf", "S1");
+        List<List<String>> checked = new java.util.ArrayList<>();
+        realServiceWithExec(dir -> {
+            checked.add(fileNames(dir));
+            return "nginx: configuration file test is successful";
+        });
+
+        JsonResult result = controller.replace(bak.getId());
+
+        assertTrue(result.isSuccess(), result.getMsg());
+        assertEquals(List.of(List.of("a.conf", "my site.conf")), checked);
+        assertEquals(List.of("a.conf", "my site.conf"), fileNames(tmp.resolve("conf.d")));
+    }
+
+    @Test void spacedNameFailsWhenMainIncludesUnderscore() throws Exception {
+        bak.setContent("include conf.d/my_site.conf;");
+        bakSub.setName("my site.conf");
+        realServiceWithExec(dir -> Files.exists(dir.resolve("my_site.conf"))
+                ? "nginx: configuration file test is successful"
+                : "nginx: [emerg] open() \"conf.d/my_site.conf\" failed (2: No such file or directory)");
+
+        JsonResult result = controller.replace(bak.getId());
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getMsg().startsWith(msg("bakStr.restoreCheckFail")), result.getMsg());
+        nothingChanged();
+        assertEquals(List.of("a.conf"), fileNames(tmp.resolve("conf.d")));
+    }
+
+    @Test void replaceStillWritesUnderscoreName() {
+        String home = tmp.toString().replace('\\', '/') + "/";
+
+        new ConfService().writeTempConf(home, "events {}", List.of("S1"), List.of("my site.conf"));
+
+        assertEquals(List.of("my_site.conf"), fileNames(tmp.resolve("temp/conf.d")));
     }
 
     @Test void storedExeUnderCertDirRejected() throws Exception {
