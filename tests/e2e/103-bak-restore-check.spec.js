@@ -5,9 +5,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
 const { login, csrfPost, BASE_URL, TEST_DATA_DIR, TEST_ADMIN } = require('./helpers');
 
+const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
 const FAKE_DIR = path.join(__dirname, 'fixtures', 'e599-bad-nginx');
 const FAKE_EXE = path.join(FAKE_DIR, process.platform === 'win32' ? 'nginx.cmd' : 'nginx').replace(/\\/g, '/');
 
@@ -15,6 +17,15 @@ let original;
 let root;
 let nginxPath;
 let confd;
+
+function withDb(fn) {
+  const db = new DatabaseSync(DB_FILE, { timeout: 5000 });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
 
 async function result(response) {
   expect(response.status()).toBe(200);
@@ -63,6 +74,16 @@ async function seed(page, main, subs) {
 
 async function counts(page) {
   return [(await listData(page)).count, (await listData(page, 'operateLog')).count];
+}
+
+// 備份裡的子項名稱含空格（E-844 之前建立的備份），主檔卻引用底線名。conf/replace 會改名，所以直接改資料表。
+async function seedSpacedSub(page) {
+  const id = await seed(page, 'GOOD', [['my_site.conf', 'S1']]);
+  withDb(db => {
+    expect(db.prepare('UPDATE bak_sub SET name = ? WHERE bak_id = ?').run('my site.conf', id).changes).toBe(1);
+    expect(db.prepare('UPDATE bak SET content = ? WHERE id = ?').run('include conf.d/my_site.conf;', id).changes).toBe(1);
+  });
+  return id;
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -128,6 +149,44 @@ test('restore api sub file BAD is refused', async ({ page }) => {
   await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
   const id = await seed(page, 'GOOD', [['a.conf', 'x BAD']]);
   await expectRefused(page, id, await counts(page));
+});
+
+test('restore api spaced sub name is checked under its own name', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seedSpacedSub(page);
+  const before = await counts(page);
+  const response = await csrfPost(page, '/adminPage/bak/replace', { form: { id } });
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  const messages = await translations(page);
+  expect(body.success, body.obj).toBe(false);
+  expect(messages['bakStr.restoreCheckFail']).toBeTruthy();
+  expect(body.msg.startsWith(messages['bakStr.restoreCheckFail'])).toBe(true);
+  expect(body.msg).toContain('my_site.conf');
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+  expect(fs.readdirSync(confd)).toEqual(['a.conf']);
+  expect(fs.readFileSync(confd + '/a.conf', 'utf8')).toBe('subA');
+  expect(await counts(page)).toEqual(before);
+});
+
+test('restore api unreadable subs returns error json', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const messages = await translations(page);
+  expect(messages['commonStr.errorInfo']).toBeTruthy();
+  withDb(db => db.exec('ALTER TABLE bak_sub RENAME TO bak_sub_hidden'));
+  try {
+    const response = await csrfPost(page, '/adminPage/bak/replace', { form: { id } });
+    expect(response.status()).toBe(200);
+    const body = await response.json();
+    expect(body.success).toBe(false);
+    expect(body.msg).toBe(messages['commonStr.errorInfo']);
+    expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+  } finally {
+    withDb(db => db.exec('ALTER TABLE bak_sub_hidden RENAME TO bak_sub'));
+  }
+  await post(page, 'bak/replace', { id });
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
 });
 
 test('restore api clean backup restores without obj', async ({ page }) => {
@@ -223,6 +282,38 @@ test('restore ui vue lists failed check lines as text', async ({ page }) => {
   await expect(buttons).toHaveCount(buttonCount);
   expect(await counts(page)).toEqual(before);
   expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+});
+
+test('restore ui vue shows missing include for spaced sub name', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seedSpacedSub(page);
+  const m = await translations(page);
+  expect(m['bakStr.restoreCheckFail']).toBeTruthy();
+  await openVueBackups(page);
+  await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+  const box = page.locator('[data-role="bak-restore-error"]');
+  await expect(box).toContainText(m['bakStr.restoreCheckFail']);
+  await expect(box).toContainText('my_site.conf');
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('A');
+});
+
+test('restore ui vue warns when operation log is not written', async ({ page }) => {
+  await setPaths(page, { nginxPath, nginxExe: FAKE_EXE, nginxDir: original.nginxDir });
+  const id = await seed(page, 'GOOD', [['a.conf', 'ok']]);
+  const m = await translations(page);
+  expect(m['bakStr.restoreLogMissing']).toBeTruthy();
+  await openVueBackups(page);
+  withDb(db => db.exec('ALTER TABLE operate_log RENAME TO operate_log_hidden'));
+  try {
+    await page.locator('[data-action="bak-restore"][data-row-id="' + id + '"]').click();
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await expect(page.getByText(m['bakStr.operationSuccess'], { exact: true })).toBeVisible();
+    await expect(page.locator('.ant-message-warning')).toHaveText(m['bakStr.restoreLogMissing']);
+  } finally {
+    withDb(db => db.exec('ALTER TABLE operate_log_hidden RENAME TO operate_log'));
+  }
+  expect(fs.readFileSync(nginxPath, 'utf8')).toBe('GOOD');
 });
 
 test('restore ui vue failure after closing the dialog is still shown', async ({ page }) => {

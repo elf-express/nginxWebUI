@@ -21,7 +21,6 @@ import com.cym.service.ConfService;
 import com.cym.service.HttpService;
 import com.cym.service.NginxService;
 import com.cym.utils.SystemTool;
-import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.JsonResult;
@@ -37,8 +36,6 @@ import cn.hutool.json.JSONUtil;
 public class HttpController extends BaseController {
 	@Inject
 	HttpService httpService;
-	@Inject
-	SettingService settingService;
 	@Inject
 	MessageUtils m;
 	@Inject

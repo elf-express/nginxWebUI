@@ -41,7 +41,6 @@ import com.cym.mcp.NginxDocMcpServer;
 import com.cym.model.Admin;
 import com.cym.model.Message;
 import com.cym.model.Remote;
-import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
@@ -148,8 +147,8 @@ public class AppFilter implements Filter {
 		//
 		// === 這一段必須留在 doFilterDo 的最前面,不要為了「過濾器分類整齊」把它往下搬 ===
 		// 理由不是「早點擋比較快」,而是:未通過認證的請求不得觸發任何 DB 讀取與 i18n 建表。
-		// 下面第一件事 frontInterceptor 就會做 4 次 settingService.get()、跑
-		// geoipService.getDbInfos()、再把整份 properties 組成 messages/messageHeaders 表。
+		// 下面第一件事 frontInterceptor 就會做 1 次 settingService.get()、
+		// 再把整份 properties 組成 messages/messageHeaders 表。
 		// 搬到它後面等於讓任何人未經認證就能靠打 /mcp 逼出這些 DB 查詢。
 		//
 		// 讀取方式必須與 NginxDocMcpServer 的 @Condition 一致(同一個常數、同一個 getByExpr)。
@@ -236,7 +235,7 @@ public class AppFilter implements Filter {
 		}
 
 		// 管理员过滤器：只看 session 裡的帳號類型，只有超管（type=0）放行。
-		// 節點間轉發仍會帶請求參數 showAdmin（buildUrl），接收端不採用，也不參與授權。
+		// 接收端不採用請求參數 showAdmin，也不參與授權。
 		if (requiresSuperAdmin(path) && !isPublicLogoRead(ctx.method(), path)) {
 			Admin admin = (Admin) ctx.session("admin");
 
@@ -261,6 +260,12 @@ public class AppFilter implements Filter {
 	/** 品牌 logo 的唯讀請求：所有登入帳號都要能載入外框，只放行這一條精確路徑的 GET／HEAD */
 	static boolean isPublicLogoRead(String method, String path) {
 		return AdminCsrfGuard.isSafeMethod(method) && "/adminpage/admin/logo".equals(AdminCsrfGuard.normalize(path));
+	}
+
+	/** API 說明頁的唯讀請求（E-900）：登入後由本機處理，只放行這兩條精確路徑的 GET／HEAD */
+	static boolean isApiDocRead(String method, String path) {
+		String normalized = AdminCsrfGuard.normalize(path);
+		return AdminCsrfGuard.isSafeMethod(method) && ("/doc/api.html".equals(normalized) || "/doc.html".equals(normalized));
 	}
 
 	static boolean requiresSuperAdmin(String lowerPath) {
@@ -474,6 +479,11 @@ public class AppFilter implements Filter {
 			return false;
 		}
 
+		// E-900：說明頁是主控端 jar 裡的靜態檔，不套 GET 白名單，遠端模式也不轉發（轉發會變成 POST）
+		if (isApiDocRead(ctx.method(), ctx.path())) {
+			return true;
+		}
+
 		// 方法與 CSRF 檢查要在下面轉發遠端之前：轉發一律以 POST 送出，遠端節點分不出原本是不是 GET
 		if (!csrfInterceptor(ctx, isCredit)) {
 			return false;
@@ -674,34 +684,13 @@ public class AppFilter implements Filter {
 		ctx.attrSet("ctx", ctxStr);
 
 		ctx.attrSet("jsrandom", jsrandom);
-		ctx.attrSet("currentVersion", versionConfig.currentVersion);
 		ctx.attrSet("projectName", projectName);
-
-		// 品牌 logo — 若已上傳則注入 URL（含 timestamp cache-bust）給 header.html 條件渲染
-		String logoExt = settingService.get("brandLogoExt");
-		if (StrUtil.isNotBlank(logoExt)) {
-			ctx.attrSet("brandLogoUrl", ctxStr + "/adminPage/admin/logo?v=" + System.currentTimeMillis());
-		}
-
-		// GeoIP 三個資料庫版本（header 下拉顯示）；build date 以 (檔名,lastModified) 為 key 快取，
-		// 背景/手動更新改 mtime 自動失效重讀，避免每 request 讀整個 mmdb。
-		ctx.attrSet("geoipDbInfos", geoipService.getDbInfos());
-
-		ctx.attrSet("admin", ctx.session("admin"));
-
-		// 显示版本更新
-		Version version = versionConfig.getNewVersion();
-		if (version != null) {
-			ctx.attrSet("newVersion", version);
-			ctx.attrSet("hasNewVersion", 1);
-		}
 
 		// 读取配置文件
 		Properties properties = null;
 		String lang = settingService.get("lang");
 		if (StrUtil.isEmpty(lang)) {
 			properties = m.getProperties();
-			lang = "zh";
 		}
 		if ("en_US".equals(lang)) {
 			properties = m.getPropertiesEN();
@@ -711,9 +700,7 @@ public class AppFilter implements Filter {
 		}
 		if (properties == null) {
 			properties = m.getProperties();
-			lang = "zh";
 		}
-		ctx.attrSet("lang", lang);
 
 		// js国际化
 		Set<String> messageHeaders = new HashSet<>();
@@ -765,14 +752,8 @@ public class AppFilter implements Filter {
 	String buildUrl(String ctxStr, Context ctx, Remote remote) {
 		String url = remote.getProtocol() + "://" + remote.getIp() + ":" + remote.getPort() + URI.create(ctx.url()).getRawPath();
 
-		Admin admin = (Admin) ctx.session("admin");
-		String showAdmin = "false";
-		if (admin != null && admin.getType() == 0) {
-			showAdmin = "true";
-		}
 		return url + "?jsrandom=" + System.currentTimeMillis() + //
 				"&protocol=" + remote.getProtocol() + //
-				"&showAdmin=" + showAdmin + //
 				"&ctx=" + Base64.encode(ctxStr);
 	}
 

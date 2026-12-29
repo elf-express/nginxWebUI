@@ -49,7 +49,6 @@ class DenyAllowControllerAddOverTest {
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		ReflectUtil.setFieldValue(controller, "denyAllowService", service);
-		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 		source = new FakeSource();
 	}
 

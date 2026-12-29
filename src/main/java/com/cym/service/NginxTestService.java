@@ -235,7 +235,12 @@ public class NginxTestService {
 	};
 
 	public NginxTestResult test(String nginxExe, String nginxDir, ConfPayload payload) {
-		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload));
+		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload, false));
+	}
+
+	/** E-883：校驗備份內容；子檔以原名寫進 temp/，與還原寫回的檔名相同。 */
+	public NginxTestResult testRestore(String nginxExe, String nginxDir, ConfPayload payload) {
+		return withTempLock(() -> testLocked(nginxExe, nginxDir, payload, true));
 	}
 
 	/** 重新檢查目前的路徑；空執行檔保留原指令顯示格式，呼叫端只顯示、不執行。 */
@@ -250,20 +255,27 @@ public class NginxTestService {
 		if (dir == null) {
 			return null;
 		}
-		return nginxExe + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
+		return StrUtil.nullToEmpty(nginxExe) + " -t -c " + fileTemp + (dir.isEmpty() ? "" : " -p " + dir);
 	}
 
 	/** 在共用鎖內使用。重建 temp 可能移除已驗過的 exe 或 prefix，執行前需再次檢查。 */
 	public static String prepareTestCommand(String nginxExe, String nginxDir, ConfService confService, String home, ConfPayload payload) {
+		return prepareTestCommand(nginxExe, nginxDir, confService, home, payload, false);
+	}
+
+	private static String prepareTestCommand(String nginxExe, String nginxDir, ConfService confService, String home, ConfPayload payload,
+			boolean keepNames) {
 		if (checkedTestCommand(nginxExe, nginxDir, home + "temp/nginx.conf") == null) {
 			return null;
 		}
-		String file = confService.writeTempConf(home, payload.nginxContent(), payload.subContent(), payload.subName());
+		String file = keepNames
+				? confService.writeTempConfKeepingNames(home, payload.nginxContent(), payload.subContent(), payload.subName())
+				: confService.writeTempConf(home, payload.nginxContent(), payload.subContent(), payload.subName());
 		return checkedTestCommand(nginxExe, nginxDir, file);
 	}
 
-	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload) {
-		String cmd = prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home, payload);
+	private NginxTestResult testLocked(String nginxExe, String nginxDir, ConfPayload payload, boolean keepNames) {
+		String cmd = prepareTestCommand(nginxExe, nginxDir, confService, homeConfig.home, payload, keepNames);
 		if (cmd == null) {
 			return new NginxTestResult(false, "", m.get("confStr.nginxPathInvalid"), false);
 		}
