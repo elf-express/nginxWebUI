@@ -175,8 +175,8 @@ public class LoginController extends BaseController {
 	}
 
 	/**
-	 * 不重發請求帶來的 session 識別碼。Solon 在 handler 之前就把它放進每個回應；舊登入頁同時送 autoLogin、getCode、getLocalType，
-	 * 後兩個較晚回來時會把剛換掉的識別碼蓋回去，使用者又變成未登入。第一次進來由 Solon 新發的識別碼照舊送出。
+	 * 不重發請求帶來的 session 識別碼。Solon 在 handler 之前就把它放進每個回應；舊登入頁同時送 autoLogin、getCode，
+	 * 後一個較晚回來時會把剛換掉的識別碼蓋回去，使用者又變成未登入。第一次進來由 Solon 新發的識別碼照舊送出。
 	 */
 	private static void keepSessionCookie(Context ctx) {
 		if (!(ctx.request() instanceof HttpServletRequestImpl request)) {
@@ -447,29 +447,6 @@ public class LoginController extends BaseController {
 			}
 		}
 		return false;
-	}
-
-	@Mapping("getLocalType")
-	public JsonResult getLocalType() {
-		keepSessionCookie(Context.current());
-		if (!isLoggedIn()) {
-			return renderError();
-		}
-		String localType = (String) Context.current().session("localType");
-		if (StrUtil.isNotEmpty(localType)) {
-			if ("local".equals(localType)) {
-				return renderSuccess(m.get("remoteStr.local"));
-			} else {
-				Remote remote = (Remote) Context.current().session("remote");
-				if (StrUtil.isNotEmpty(remote.getDescr())) {
-					return renderSuccess(remote.getDescr());
-				}
-
-				return renderSuccess(remote.getIp() + ":" + remote.getPort());
-			}
-		}
-
-		return renderSuccess("");
 	}
 
 	@Mapping("addAdmin")

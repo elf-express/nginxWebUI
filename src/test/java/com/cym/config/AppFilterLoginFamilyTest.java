@@ -162,7 +162,7 @@ class AppFilterLoginFamilyTest {
 
 	@Test
 	void readOnlyLoginEndpointsAllowGet() throws Throwable {
-		for (String suffix : List.of("", "/getCode", "/getRemoteCode", "/getLocalType", "/pageData", "/noServer")) {
+		for (String suffix : List.of("", "/getCode", "/getRemoteCode", "/pageData", "/noServer")) {
 			FakeContext ctx = new FakeContext("/adminPage/login" + suffix);
 			assertEquals(1, run(ctx), suffix);
 			assertEquals(200, ctx.status(), suffix);
