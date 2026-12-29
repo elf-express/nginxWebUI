@@ -24,13 +24,16 @@ class NodeVersionGateTest {
 
 	@Test
 	void pagePathsAreTheVueNodePages() {
-		assertEquals(Set.of("/adminpage/basic", "/adminpage/conf", "/adminpage/export", "/adminpage/http", "/adminpage/log",
+		assertEquals(Set.of(
+				"/adminpage/crowdsecguard",
+				"/adminpage/basic", "/adminpage/conf", "/adminpage/export", "/adminpage/http", "/adminpage/log",
 				"/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog", "/adminpage/protectioncert",
 				"/adminpage/server", "/adminpage/siteresource", "/adminpage/stream", "/adminpage/template",
 				"/adminpage/upstream"), NodeVersionGate.PAGE_PATHS);
 		assertTrue(NodeVersionGate.isNodePage("/adminPage/log/tail"));
 		assertFalse(NodeVersionGate.isNodePage("/adminPage/server/pageData"));
-		assertFalse(NodeVersionGate.isNodePage("/adminPage/crowdsecGuard"));
+		assertTrue(NodeVersionGate.isNodePage("/adminPage/crowdsecGuard"));
+		assertFalse(NodeVersionGate.isNodePage("/adminPage/crowdsecGuard/servers"));
 		assertFalse(NodeVersionGate.isNodePage(null));
 	}
 
