@@ -13,6 +13,7 @@ import cn.hutool.core.util.ReflectUtil;
 import com.cym.config.HomeConfig;
 import com.cym.model.Cert;
 import com.cym.service.CertService;
+import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.PartialUpdateSqlHelper;
 import com.cym.testsupport.TestMessages;
@@ -56,6 +57,9 @@ class CertControllerSecretApplyTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		ReflectUtil.setFieldValue(controller, "homeConfig", config);
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		controller.haService = new HaService();
+		ReflectUtil.setFieldValue(controller.haService, "homeConfig", config);
+		ReflectUtil.setFieldValue(controller.haService, "settingService", settings);
 		controller.timeExeUtils = executor;
 		controller.confController = new ConfController() {
 			@Override

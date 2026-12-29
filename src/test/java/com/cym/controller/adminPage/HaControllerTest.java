@@ -204,6 +204,7 @@ class HaControllerTest {
 				+ "\"hostFresh\":true,\"vipHere\":true,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":\"different\",\"certPushPending\":false,\"applyPending\":[],\"changed\":[\"basic\",\"http\","
 				+ "\"server\",\"password\",\"upstream\",\"stream\",\"param\",\"cert\",\"denyAllow\"],\"localChanged\":true,"
+				+ "\"firstCertPending\":false,"
 				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
 				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
@@ -270,7 +271,8 @@ class HaControllerTest {
 		service.clear();
 		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
 				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true,"
-				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false}"),
+				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false,"
+				+ "\"firstCertPending\":false}"),
 				obj(output(as(superAdmin), controller::status)));
 		assertEquals(List.of(), calls);
 	}
@@ -516,6 +518,29 @@ class HaControllerTest {
 		syncReads = 0;
 		assertStatusReadsOnly(config(null, false, List.of(), List.of(), false));
 		assertEquals(0, syncReads);
+	}
+
+	@Test
+	void status_reportsFirstCertPending() throws Exception {
+		for (String role : List.of("master", "backup")) {
+			enable(role);
+			settings.remove("ha.firstCertPending");
+			assertFirstCertPending(false, role + " 沒有設過");
+			settings.set("ha.firstCertPending", "true");
+			assertFirstCertPending(true, role);
+			settings.set("ha.firstCertPending", "false");
+			assertFirstCertPending(false, role + " 不是 true");
+		}
+
+		service.clear();
+		settings.set("ha.firstCertPending", "true");
+		assertFirstCertPending(false, "停用後");
+	}
+
+	/** 和 JSON 的布林值比，少了這個鍵也會失敗 */
+	private void assertFirstCertPending(boolean expected, String reason) throws IOException {
+		assertEquals(JSON.readTree(String.valueOf(expected)), obj(output(as(superAdmin), controller::status)).get("firstCertPending"),
+				reason);
 	}
 
 	/** 9 類都同步給備機過，兩端之後都沒改、沒有待套用 */

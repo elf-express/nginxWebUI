@@ -126,6 +126,8 @@ public class HaSyncService {
 	private static final String RESYNCED = "resynced";
 	/** 值是 true 時，主機有續期過的憑證還沒推給備機 */
 	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
+	/** 值是 true 時，主機有首次申請的憑證還沒同步給備機 */
+	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
 	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
 	private static final String ID_REGEX = "[A-Za-z0-9-]{1,64}";
 	/** 基準的值；對不上的當成沒有基準 */
@@ -212,9 +214,10 @@ public class HaSyncService {
 		return id;
 	}
 
-	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋 */
+	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋。憑證給了配對的備機就清掉首次申請的旗標 */
 	public void commitSource(String remoteId, String syncId, Map<String, String> snapshot) {
-		commit(remoteId, syncId, snapshot);
+		boolean certToPeer = snapshot.containsKey("cert") && remoteId.equals(settingService.get("ha.peerId"));
+		commit(remoteId, syncId, snapshot, certToPeer ? Set.of(FIRST_CERT_PENDING) : Set.of());
 	}
 
 	/** 別人同步進本機、寫入完成後，記下這次各類的基準；指紋取自現在的資料庫，因為匯入會改寫部分欄位 */
@@ -224,7 +227,7 @@ public class HaSyncService {
 
 	/** 同上，但用先前取好的指紋：寫入後還要套用時，中間改過的資料不可以算進基準 */
 	public void commitSelf(String syncId, Map<String, String> snapshot) {
-		commit(SELF, syncId, snapshot);
+		commit(SELF, syncId, snapshot, Set.of());
 	}
 
 	/** 這一類寫進來了卻不能記成同步過：舊的基準也不能留，資料列沒變時會和它相符 */
@@ -235,11 +238,11 @@ public class HaSyncService {
 		}
 	}
 
-	/** 在同一個交易寫入，不會只記一半 */
-	private void commit(String owner, String syncId, Map<String, String> fingerprints) {
+	/** 在同一個交易寫入基準並刪除 remove 的設定，不會只做一半 */
+	private void commit(String owner, String syncId, Map<String, String> fingerprints, Set<String> remove) {
 		Map<String, String> settings = new LinkedHashMap<>();
 		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
-		settingService.applyChanges(settings, Set.of());
+		settingService.applyChanges(settings, remove);
 	}
 
 	/** 一類現在的資料和 owner 這組基準比對的結果 */
