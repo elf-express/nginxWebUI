@@ -76,10 +76,19 @@ class ScheduleTaskHaHeartbeatTest {
 				assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
 				assertEquals(List.of(skipped), log.messages());
 			}
+
+			// 還沒恢復就丟例外：記過略過，仍要記得到真正的原因
+			task.nginxRunning = () -> {
+				throw new IllegalStateException("ps");
+			};
+			task.haHeartbeat();
+			task.haHeartbeat();
+			assertEquals(List.of(skipped, "ha heartbeat failed"), log.messages());
+
 			task.nginxRunning = () -> false;
 			task.haHeartbeat();
 			task.haHeartbeat();
-			assertEquals(List.of(skipped, "ha heartbeat recovered"), log.messages());
+			assertEquals(List.of(skipped, "ha heartbeat failed", "ha heartbeat recovered"), log.messages());
 		}
 
 		// 查 nginx 丟例外之後，下一輪照常寫
