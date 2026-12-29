@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchPostEffect } from 'vue'
-import { Alert, Button, ConfigProvider, Input, RadioButton, RadioGroup, Select, Tag } from 'ant-design-vue'
+import { Alert, Button, ConfigProvider, Input, RadioButton, RadioGroup, Select, Spin, Tag } from 'ant-design-vue'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { init, use, type EChartsType } from 'echarts/core'
@@ -70,6 +70,7 @@ const errorText = ref('')
 const loading = ref(false)
 const trafficEl = ref<HTMLElement | null>(null)
 const wafEl = ref<HTMLElement | null>(null)
+const wafTitleEl = ref<HTMLElement | null>(null)
 const rootEl = ref<HTMLElement | null>(null)
 // 量不到寬度（沒有 ResizeObserver）時用 4 欄
 const columns = ref<8 | 4 | 2>(4)
@@ -199,6 +200,17 @@ function selectRange(value: Span | 'custom'): void {
 function applyCustom(): void {
   if (!canApply.value) return
   applied.value = { amount: Number(amount.value), unit: unit.value }
+  void loadCustom(true)
+}
+
+/** 重試鈕會跟著錯誤訊息消失，先把焦點移到一直存在的標題，鍵盤使用者才不會掉回頁首 */
+function retryCustom(): void {
+  const title = wafTitleEl.value
+  if (title) {
+    // 只在需要時加：-1 可用程式聚焦，但不進 Tab 順序
+    title.tabIndex = -1
+    title.focus()
+  }
   void loadCustom(true)
 }
 
@@ -503,7 +515,7 @@ onBeforeUnmount(() => {
           <p v-if="wafData" class="section-meta">{{ t('dashboardStr.attackIps', formatNumber(wafData.attackIps)) }}</p>
 
           <div class="trend-header">
-            <h3 class="block-title">{{ t('dashboardStr.wafTrend') }}</h3>
+            <h3 ref="wafTitleEl" class="block-title">{{ t('dashboardStr.wafTrend') }}</h3>
             <RadioGroup
               :value="customRange ? 'custom' : span"
               data-testid="waf-trend-range"
@@ -548,7 +560,10 @@ onBeforeUnmount(() => {
           <!-- 標籤描述畫面上的圖：載入或失敗而留著舊圖時，仍是舊圖的區間 -->
           <p v-if="wafTrend?.text" data-testid="waf-trend-active" class="section-meta" role="status">{{ wafTrend.text }}</p>
           <p class="visually-hidden" role="status">{{ trendLoadedText }}</p>
-          <p v-if="trendState === 'loading'" class="empty" role="status">{{ t('dashboardStr.wafTrendLoading') }}</p>
+          <div v-if="trendState === 'loading'" class="trend-busy" aria-busy="true">
+            <div aria-hidden="true"><Spin size="small" /></div>
+            <span role="status">{{ t('dashboardStr.wafTrendLoading') }}</span>
+          </div>
           <p v-else-if="trendState === 'empty'" class="empty">{{ t('dashboardStr.wafTrendEmpty') }}</p>
           <!-- snapshot 的 WAF 也不可用時，上面的提示已經說過同一句 -->
           <div v-else-if="trendState === 'unavailable' && !rangeUnavailable" class="range-notice">
@@ -557,7 +572,7 @@ onBeforeUnmount(() => {
           <div v-else-if="trendState === 'failed'" class="range-notice">
             <Alert type="error" show-icon role="alert" :message="t('dashboardStr.wafTrendFailed')">
               <template #action>
-                <Button size="small" @click="loadCustom(true)">{{ t('commonStr.wafRetry') }}</Button>
+                <Button size="small" @click="retryCustom">{{ t('commonStr.wafRetry') }}</Button>
               </template>
             </Alert>
           </div>
@@ -808,6 +823,13 @@ onBeforeUnmount(() => {
 .empty {
   margin: 4px 0;
   color: #999;
+}
+.trend-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: #666;
 }
 .bar-list {
   margin: 0;

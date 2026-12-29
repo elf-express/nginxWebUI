@@ -387,7 +387,7 @@ describe('DashboardPage custom WAF trend', () => {
     expect(chart().isVisible()).toBe(true)
     expect(drawn()).toEqual(SNAPSHOT_POINTS)
     expect(chartLabel()).toBe('WAF block trend')
-    expect(activeText()).not.toContain('Last 12 h')
+    expect(activeText()).toBe('')
 
     // 重試的是套用過的區間，不是欄位目前的值
     await amount().setValue('5')
@@ -399,6 +399,85 @@ describe('DashboardPage custom WAF trend', () => {
     expect(drawn()).toEqual(FIRST_POINTS)
     expect(activeText()).toBe('Last 12 h')
     expect(fetchDashboard).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the last custom chart when another range fails', async () => {
+    await render()
+    await applyCustom('12')
+    fetchWafTrend.mockRejectedValueOnce(new ApiError(''))
+
+    await applyCustom('3', 'day')
+    expect(section().text()).toContain(FAILED)
+    expect(chart().isVisible()).toBe(true)
+    expect(drawn()).toEqual(FIRST_POINTS)
+    expect(activeText()).toBe('Last 12 h')
+    expect(chartLabel()).toBe('WAF blocks over time, Last 12 h')
+
+    fetchWafTrend.mockResolvedValueOnce(trend(customWaf(NEXT), 259200))
+    await retryButton()!.trigger('click')
+    await flushPromises()
+    expect(fetchWafTrend.mock.calls).toEqual([['', 43200], ['', 259200], ['', 259200]])
+    expect(section().text()).not.toContain(FAILED)
+    expect(drawn()).toEqual(NEXT_POINTS)
+    expect(activeText()).toBe('Last 3 d')
+    expect(chartLabel()).toBe('WAF blocks over time, Last 3 d')
+  })
+
+  it('moves focus to the trend title on retry and leaves it alone afterwards', async () => {
+    fetchWafTrend.mockRejectedValueOnce(new ApiError(''))
+    await render()
+    await applyCustom('12')
+    const title = section().findAll('h3').find((el) => el.text() === 'WAF block trend')!.element
+    async function retryWith(response: Promise<WafTrend>) {
+      fetchWafTrend.mockReturnValueOnce(response)
+      const button = retryButton()!
+      ;(button.element as HTMLElement).focus()
+      await button.trigger('click')
+      await flushPromises()
+    }
+
+    // 重試鈕會跟著錯誤訊息消失，焦點先移到一直存在的標題
+    const failing = deferred<void>()
+    await retryWith(failing.promise.then(() => { throw new ApiError('') }))
+    expect(retryButton()).toBeUndefined()
+    expect(document.activeElement).toBe(title)
+
+    // 等待時使用者移到別處，失敗或成功都不搶焦點
+    amount().element.focus()
+    failing.resolve()
+    await flushPromises()
+    expect(section().text()).toContain(FAILED)
+    expect(document.activeElement).toBe(amount().element)
+
+    const succeeding = deferred<WafTrend>()
+    await retryWith(succeeding.promise)
+    expect(document.activeElement).toBe(title)
+    amount().element.focus()
+    succeeding.resolve(trend(customWaf(FIRST)))
+    await flushPromises()
+    expect(activeText()).toBe('Last 12 h')
+    expect(document.activeElement).toBe(amount().element)
+  })
+
+  it('shows a busy indicator while loading', async () => {
+    const pending = deferred<WafTrend>()
+    fetchWafTrend.mockReturnValueOnce(pending.promise)
+    await render()
+
+    await applyCustom('12')
+    const message = section().findAll('[role="status"]').find((el) => el.text() === LOADING)!.element
+    const busy = message.closest('[aria-busy="true"]')
+    expect(busy).not.toBeNull()
+    // 轉圈只給眼睛看，讀屏念文字
+    const spinner = busy!.querySelector('.ant-spin-spinning')
+    expect(spinner).not.toBeNull()
+    expect(spinner!.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(message.closest('[aria-hidden="true"]')).toBeNull()
+
+    pending.resolve(trend(customWaf(FIRST)))
+    await flushPromises()
+    expect(section().find('[aria-busy="true"]').exists()).toBe(false)
+    expect(section().find('.ant-spin-spinning').exists()).toBe(false)
   })
 
   it('shows an empty custom range', async () => {
@@ -420,10 +499,12 @@ describe('DashboardPage custom WAF trend', () => {
   it('shows unavailable custom data', async () => {
     await render()
 
-    fetchWafTrend.mockResolvedValueOnce(trend({ status: 'unavailable', reason: 'not_configured' }))
+    // 不可用時就算帶了 data 也不採用
+    fetchWafTrend.mockResolvedValueOnce(trend({ ...customWaf(FIRST), status: 'unavailable', reason: 'not_configured' }))
     await applyCustom('12')
     expect(section().text()).toContain(UNAVAILABLE)
     expect(chart().isVisible()).toBe(false)
+    expect(drawn()).toEqual(SNAPSHOT_POINTS)
     expect(section().text()).not.toContain(EMPTY)
     expect(section().text()).not.toContain(FAILED)
 
