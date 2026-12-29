@@ -267,6 +267,12 @@ class CrowdSecTargetServiceTest {
 		assertEquals(NO_CHANGE, svc.preview("ban", " \n"));
 		assertEquals(5, lapi.decisionQueries.size());
 		assertTrue(lapi.alertBodies.isEmpty());
+
+		// 舊版把網段封鎖存成 scope=ip 帶前綴，bouncer 不處理，不算已封鎖
+		lapiHas(decision(9, "cscli", "ip", "203.0.113.0/28"));
+		assertEquals(new Preview(List.of(range("203.0.113.0/28")), 0, 1, null), svc.preview("ban", "203.0.113.0/28"));
+		lapiHas(decision(9, "cscli", "range", "203.0.113.0/28"));
+		assertEquals(NO_CHANGE, svc.preview("ban", "203.0.113.0/28"));
 	}
 
 	@Test
@@ -410,6 +416,17 @@ class CrowdSecTargetServiceTest {
 		assertThrows(IllegalArgumentException.class, () -> svc.apply("allow", "10.0.0.0/0", null, null, "boss", true));
 		assertThrows(IllegalArgumentException.class, () -> svc.apply("delete", "198.51.100.24", null, null, "boss", true));
 		assertThrows(IllegalArgumentException.class, () -> svc.apply(null, "198.51.100.24", null, null, "boss", true));
+
+		// 過量與 action 不對沒有專用文字，顯示通用文字
+		RuntimeException tooManyPreview = assertThrows(IllegalStateException.class,
+				() -> svc.preview("ban", distinctIps(201)));
+		RuntimeException tooManyApply = assertThrows(IllegalArgumentException.class,
+				() -> svc.apply("ban", distinctIps(201), null, null, "boss", true));
+		RuntimeException badAction = assertThrows(IllegalArgumentException.class,
+				() -> svc.preview("delete", "198.51.100.24"));
+		for (RuntimeException e : List.of(tooManyPreview, tooManyApply, badAction)) {
+			assertEquals("CrowdSec 請求失敗", svc.errorText(e));
+		}
 
 		// 整批不做：沒有送出任何請求，也沒有紀錄與白名單
 		assertTrue(lapi.userAgents.isEmpty());

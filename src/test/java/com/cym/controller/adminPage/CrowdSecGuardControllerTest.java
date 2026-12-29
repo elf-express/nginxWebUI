@@ -961,4 +961,37 @@ class CrowdSecGuardControllerTest {
 			assertEquals(List.of(), sql.findAll(OperateLog.class));
 		}
 	}
+
+	/** 超過 200 項時兩個端點都回專用的 status，呼叫端才能和其他錯誤分開；其他錯誤維持 500 */
+	@Test
+	void targetsReportTooManyStatus() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		Admin admin = new Admin();
+		admin.setName("boss");
+		admin.setType(0);
+		StringBuilder over = new StringBuilder();
+		for (int i = 1; i <= 201; i++) {
+			over.append("10.0.0.").append(i).append('\n');
+		}
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, admin, new ArrayList<>());
+
+			for (JsonResult tooMany : List.of(controller.targetsPreview("ban", over.toString()),
+					controller.targetsApply("ban", over.toString(), null, null))) {
+				assertFalse(tooMany.isSuccess());
+				assertEquals("WAF_TOO_MANY_TARGETS", tooMany.getStatus());
+				assertEquals("CrowdSec 請求失敗", tooMany.getMsg());
+			}
+			for (JsonResult badAction : List.of(controller.targetsPreview("delete", "198.51.100.24"),
+					controller.targetsApply("delete", "198.51.100.24", null, null))) {
+				assertFalse(badAction.isSuccess());
+				assertEquals("500", badAction.getStatus());
+			}
+
+			// 沒有封鎖任何一項，也沒有紀錄
+			assertTrue(lapi.alertBodies.isEmpty());
+			assertEquals(List.of(), sql.findAll(OperateLog.class));
+		}
+	}
 }
