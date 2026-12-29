@@ -3,6 +3,7 @@ package com.cym.service;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -325,12 +326,20 @@ class HaSyncServiceBaselineTest {
 		replyEdit = obj -> master.sync.markFailed(BACKUP_ID, List.of("http"));
 		assertEquals(Map.of("http", "failed", "server", "failed"), pair().localPending());
 
-		// 備機多回的類別與狀態不收，順序照 CATEGORIES
-		replyEdit = obj -> obj.putObject("pending").put("cert", "resynced").put("nope", "failed").put("http", "done")
-				.put("server", true).put("basic", "failed");
+		// 順序照 CATEGORIES，不照備機回的順序
+		replyEdit = obj -> obj.putObject("pending").put("cert", "resynced").put("basic", "failed");
 		PairState edited = pair();
 		assertEquals(Map.of("basic", "failed", "cert", "resynced"), edited.peerPending());
 		assertEquals(List.of("basic", "cert"), new ArrayList<>(edited.peerPending().keySet()));
+
+		// 有看不懂的類別或狀態時不可以略過，否則會把對方的失敗當成沒有
+		for (Consumer<ObjectNode> edit : List.<Consumer<ObjectNode>>of(pending -> pending.put("http", "done"),
+				pending -> pending.put("server", true), pending -> pending.putNull("cert"), pending -> pending.put("nope", "failed"))) {
+			replyEdit = obj -> edit.accept(obj.putObject("pending").put("basic", "failed"));
+			PairState unreadable = pair();
+			assertFalse(unreadable.reachable());
+			assertNull(unreadable.peerPending());
+		}
 	}
 
 	@Test

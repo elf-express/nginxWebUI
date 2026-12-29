@@ -283,12 +283,13 @@ public class HaSyncService {
 			return new PairState(true, DIFFERENT, pending(peer.getId()), Map.of());
 		}
 		JsonNode reply = postPeer(peer, "/adminPage/remote/ha/syncState", Map.of("sourceId", nodeId));
-		if (reply == null || !reply.path("categories").isArray() || !reply.path("pending").isObject()) {
+		Map<String, String> peerPending = reply == null ? null : peerPending(reply.path("pending"));
+		if (peerPending == null || !reply.path("categories").isArray()) {
 			return new PairState(false, null, pending(peer.getId()), null);
 		}
 		String baseline = sameBaseline(peer.getId(), reply.path("categories")) ? SAME : DIFFERENT;
 		// 本機的待套用最後讀：等對方回應時才標記的失敗也要看得到
-		return new PairState(true, baseline, pending(peer.getId()), peerPending(reply.path("pending")));
+		return new PairState(true, baseline, pending(peer.getId()), peerPending);
 	}
 
 	/** 判斷主機和這個節點的設定是否一致；最多問對方一次，只判斷不寫設定。結果與待套用類別出自同一次查詢 */
@@ -326,8 +327,11 @@ public class HaSyncService {
 				.allMatch(local -> !local.changed() && local.syncId().equals(peerIds.get(local.category())));
 	}
 
-	/** 對方回的待套用，只收認得的類別與狀態 */
+	/** 對方回的待套用，照 {@link #CATEGORIES} 的順序；有看不懂的類別或狀態就回 null，略過會把對方的失敗當成沒有 */
 	private static Map<String, String> peerPending(JsonNode reply) {
+		if (!reply.isObject()) {
+			return null;
+		}
 		Map<String, String> pending = new LinkedHashMap<>();
 		for (String category : CATEGORIES) {
 			String value = reply.path(category).textValue();
@@ -335,7 +339,7 @@ public class HaSyncService {
 				pending.put(category, value);
 			}
 		}
-		return pending;
+		return pending.size() == reply.size() ? pending : null;
 	}
 
 	/**
