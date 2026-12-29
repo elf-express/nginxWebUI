@@ -51,6 +51,15 @@ export interface DashboardSnapshot {
   waf: Section<Waf>
 }
 
+/** 自訂區間的 WAF 趨勢（E-939）：只有 WAF 區段，時間同樣是 epoch 毫秒 */
+export interface WafTrend {
+  generatedAt: number
+  from: number
+  to: number
+  serverId: string
+  waf: Section<Waf>
+}
+
 export type Span = 3600 | 86400 | 604800
 export const SPANS: Span[] = [3600, 86400, 604800]
 export const DEFAULT_SPAN: Span = 86400
@@ -183,11 +192,31 @@ export function shareOf(count: number, total: number): number {
   return total > 0 ? Math.min(100, (count / total) * 100) : 0
 }
 
-/** 時間桶寬度（毫秒），與後端 DashboardService.bucketMs 相同：1 小時 → 1 分鐘、24 小時 → 1 小時、7 天 → 6 小時 */
+export type TrendUnit = 'hour' | 'day'
+
+/** 自訂區間的上限（以該單位計），不超過事件保留天數 */
+export function customLimit(unit: TrendUnit, retentionDays: number): number {
+  return unit === 'hour' ? retentionDays * 24 : retentionDays
+}
+
+/** 檢查使用者輸入的原字串；可以套用時回 null */
+export function checkCustom(raw: string, unit: TrendUnit, retentionDays: number): 'empty' | 'invalid' | 'tooLong' | null {
+  const text = raw.trim()
+  if (text === '') return 'empty'
+  // 只收十進位數字；Number() 會把 1e2、0x10 也當成數字
+  if (!/^\d+$/.test(text) || Number(text) === 0) return 'invalid'
+  return Number(text) > customLimit(unit, retentionDays) ? 'tooLong' : null
+}
+
+export function customSeconds(amount: number, unit: TrendUnit): number {
+  return amount * (unit === 'hour' ? 3600 : 86400)
+}
+
+/** 時間桶寬度（毫秒），與後端 DashboardService.trendBucketMs 相同：1 小時內 → 1 分鐘、24 小時內 → 1 小時、7 天內 → 6 小時、更長 → 1 天 */
 export function bucketWidthOf(spanMs: number): number {
   if (spanMs <= 3_600_000) return 60_000
   if (spanMs <= 86_400_000) return 3_600_000
-  return 21_600_000
+  return spanMs <= 604_800_000 ? 21_600_000 : 86_400_000
 }
 
 /**
