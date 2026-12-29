@@ -36,15 +36,21 @@
 #   probe_in_use_true                 somebody answers -> inUse true; at most 4 at the same time, and they do not hold up the launcher
 #   probe_free_false                  nobody answers -> inUse false; unclear output -> no answer; a restart drops the unfinished one
 #   probe_unsafe_input_ignored        a bad ip, interface, id or file -> no arping and no answer, the request is removed
+# Only with NWU_REPO_CHECKS=1 (not in CI: they compare with origin/dev, which a checkout does not always have; they need git,
+# docker compose and jq on the host):
+#   compose_ha_profile_has_keepalived   the profile ha has the service keepalived, with the image of nginxwebui
+#   compose_default_profile_unchanged   without a profile, docker compose sees the same as on origin/dev
+#   compose_existing_services_untouched no line of docker-compose.yml on origin/dev was changed or removed
 # The run_*, check_*, notify_*, health_* and probe_* cases each have their own container with fakes first in PATH (/fake) and
 # /ha as the data directory; most are started like the compose service (tini, then "run"). They mostly wait, so they run at the
 # same time, in two groups.
 # Prints "ok <name>" or "FAIL <name>" (reason indented below) per case, then "passed=N failed=M"; exits 1 on any failure.
-# Usage: sh docker/test/keepalived-unit.sh <image>
+# Usage: [NWU_REPO_CHECKS=1] sh docker/test/keepalived-unit.sh <image>
 set -u
 export MSYS_NO_PATHCONV=1
 IMAGE="${1:?usage: keepalived-unit.sh <image>}"
 SCRIPT=/usr/local/bin/nwu-keepalived.sh
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
 PASS_N=0
 FAIL_N=0
 W="$(mktemp -d)" || exit 1
@@ -885,6 +891,58 @@ probe_unsafe_input_ignored() {
   x 'test -s /fake/target.json' || { echo "the target of the symbolic link was removed"; return 1; }
 }
 
+# ---- compose: helpers ----
+# compose_config <output file> <docker compose arguments...> : the resolved config, for the project directory docker/.
+# It does not depend on docker/.env or on a profile set in the environment. The version is not the default one, so that an image
+# with a fixed tag is noticed.
+compose_config() {
+  to="$1"; shift
+  : > "$W/empty.env"
+  ( cd "$ROOT" && unset COMPOSE_PROFILES &&
+    POSTGRES_PASSWORD=x NGINX_WEBUI_VERSION=0.0.0-unit \
+      docker compose --env-file "$(native "$W/empty.env")" --project-directory docker "$@" ) > "$to" 2> "$to.err" ||
+    { echo "docker compose $* failed:"; cat "$to.err"; return 1; }
+  [ -s "$to" ] || { echo "docker compose $*: no output"; return 1; }
+}
+# keepalived_has <jq filter on the service> <expected JSON>
+keepalived_has() {
+  actual="$(jq -c ".services.keepalived | $1" "$W/ha.json" 2>&1)"
+  [ "$actual" = "$2" ] || { echo "keepalived, $1:"; echo "  expected $2"; echo "  actual   $actual"; return 1; }
+}
+
+compose_ha_profile_has_keepalived() {
+  command -v jq >/dev/null 2>&1 || { echo "jq is needed for this case"; return 1; }
+  compose_config "$W/ha.json" -f docker/docker-compose.yml --profile ha config --format json || return 1
+  jq -e '.services.keepalived' "$W/ha.json" >/dev/null || { echo "no service keepalived in the profile ha"; return 1; }
+  image="$(jq -ce '.services.nginxwebui.image' "$W/ha.json")" || { echo "nginxwebui has no image"; return 1; }
+  rc=0
+  keepalived_has .profiles '["ha"]' || rc=1
+  keepalived_has .image "$image" || rc=1
+  keepalived_has .network_mode '"host"' || rc=1
+  keepalived_has '.cap_add // [] | sort' '["NET_ADMIN","NET_BROADCAST","NET_RAW"]' || rc=1
+  keepalived_has '.volumes // [] | map([.type, .source, .target, .read_only // false])' \
+    '[["volume","nginxwebui_data","/home/nginxWebUI",false]]' || rc=1
+  keepalived_has .entrypoint "[\"tini\",\"--\",\"$SCRIPT\",\"run\"]" || rc=1
+  keepalived_has .restart '"unless-stopped"' || rc=1
+  keepalived_has .healthcheck.test "[\"CMD\",\"$SCRIPT\",\"health\"]" || rc=1
+  return "$rc"
+}
+
+compose_default_profile_unchanged() {
+  git -C "$ROOT" show origin/dev:docker/docker-compose.yml > "$W/compose-dev.yml" || { echo "git show failed"; return 1; }
+  compose_config "$W/default-dev" -f "$(native "$W/compose-dev.yml")" config || return 1
+  compose_config "$W/default-now" -f docker/docker-compose.yml config || return 1
+  diff "$W/default-dev" "$W/default-now" || { echo "the config without a profile differs from origin/dev"; return 1; }
+}
+
+# Only lines after the first "@@" are content; "--- a/..." comes before it.
+compose_existing_services_untouched() {
+  git -C "$ROOT" diff --no-color --no-ext-diff origin/dev -- docker/docker-compose.yml > "$W/compose.diff" ||
+    { echo "git diff failed"; return 1; }
+  removed="$(awk '/^@@/ { content = 1 } content && /^-/' "$W/compose.diff")" || { echo "awk failed"; return 1; }
+  [ -z "$removed" ] || { echo "lines of origin/dev that were changed or removed:"; echo "$removed"; return 1; }
+}
+
 docker run --rm --network none --entrypoint true "$IMAGE" || { echo "cannot run image $IMAGE" >&2; exit 1; }
 
 t image_has_tools
@@ -897,6 +955,13 @@ t_parallel check_fresh_running_0 check_stale_1 check_nginx_false_1 check_missing
   notify_writes_state_and_event notify_two_transitions_two_events notify_same_ms_two_events \
   notify_after_conf_removed_has_vip notify_after_repair_keeps_old_address health_ok_0 health_stale_host_1 \
   probe_in_use_true probe_free_false probe_unsafe_input_ignored
+if [ "${NWU_REPO_CHECKS:-}" = 1 ]; then
+  t compose_ha_profile_has_keepalived
+  t compose_default_profile_unchanged
+  t compose_existing_services_untouched
+else
+  echo "skipped 3 compose_* cases (NWU_REPO_CHECKS is not 1)"
+fi
 
 echo "passed=$PASS_N failed=$FAIL_N"
 [ "$FAIL_N" -eq 0 ]
