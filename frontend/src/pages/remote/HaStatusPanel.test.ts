@@ -245,6 +245,34 @@ it('expired session shows nothing', async () => {
   await disable(p)
   expect(p.w.find('.ant-alert').exists()).toBe(false)
   expect(isOpen(p)).toBe(false)
+  expect(p.w.emitted('changed')).toHaveLength(1)
+})
+it.each<[string, () => void, string]>([
+  ['failure', () => vi.mocked(disableHa).mockRejectedValue(new TypeError('Failed to fetch')), 'remoteStr.haDisableError'],
+  ['partial', () => vi.mocked(disableHa).mockResolvedValue({ partial: true, reason: 'unconfirmed' }), 'remoteStr.haPartial'],
+])('readings are unconfirmed after %s until the next status', async (_, arrange, text) => {
+  arrange()
+  const p = panel({ status: different })
+  await disable(p)
+  expect(p.value('vip')).toBe(VIP)
+  expect(p.value('holder')).toBe('remoteStr.haUnknown')
+  expect(p.value('config')).toBe('remoteStr.haUnknown')
+  expect(p.w.get('.ant-tag').classes()).not.toContain('ant-tag-success')
+  // 舊提示不顯示，也不是讀取失敗
+  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual([text])
+  await p.w.setProps({ status: { ...different } })
+  expect(p.value('holder')).toBe(`remoteStr.haPrimary ${SELF}`)
+  expect(p.value('config')).toBe('remoteStr.haDifferent')
+  expect(p.w.get('.ant-tag').classes()).toContain('ant-tag-success')
+  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual([text, 'haSync <remoteStr.asycSelect>'])
+})
+it('standby readings are unconfirmed after failure until the next status', async () => {
+  vi.mocked(disableHa).mockRejectedValue(new TypeError('Failed to fetch'))
+  const p = panel({ status: standby })
+  await disable(p)
+  expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haUnknown', 'remoteStr.haUnknown'])
+  await p.w.setProps({ status: { ...standby } })
+  expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haNo', 'remoteStr.haNo'])
 })
 it('results appear inside live regions that already exist, without nesting', async () => {
   vi.mocked(disableHa).mockResolvedValue({ partial: true, reason: 'unreachable' })
@@ -316,7 +344,10 @@ it('open confirmation follows the status until submitted', async () => {
   await p.w.setProps({ status: detached })
   expect(title()).toBe('remoteStr.haDetachedConfirm')
   await p.w.setProps({ status: off })
+  await flushPromises()
   expect(isOpen(p)).toBe(false)
+  // 停用鈕已經不在，也沒有結果
+  expect(document.activeElement).toBe(p.w.element)
 })
 
 it('old result is cleared by the next click on disable', async () => {
@@ -362,12 +393,23 @@ it.each<[string, (request: ReturnType<typeof pending>) => void]>([
   await flushPromises()
   expect(p.notices('status')).toEqual([['haPrimaryOnly <192.0.2.13>', 'info']])
 })
-it('result after unmount is ignored', async () => {
+it('editing the standby address while disabling keeps the late result', async () => {
   const request = pending()
   const p = panel()
   await disable(p)
-  p.w.unmount()
-  request.resolve()
+  await p.w.setProps({ status: { ...primary, peerIp: '192.0.2.13' } })
+  expect(isOpen(p)).toBe(true)
+  request.resolve({ partial: true, reason: 'unconfirmed' })
   await flushPromises()
-  expect(p.w.emitted('changed')).toBeUndefined()
+  expect(p.notices('alert')).toEqual([['remoteStr.haPartial', 'error']])
+})
+it('standby tells pairs apart by the primary address', async () => {
+  const request = pending()
+  const p = panel({ status: standby })
+  await disable(p)
+  await p.w.setProps({ status: { ...standby, peerIp: '192.0.2.13' } })
+  expect(isOpen(p)).toBe(false)
+  request.resolve({ localOnly: true })
+  await flushPromises()
+  expect(p.w.find('.ant-alert').exists()).toBe(false)
 })

@@ -16,6 +16,10 @@ interface Field { name: string; label: string; value: string; ok?: boolean }
 /** 確認視窗針對的配對 */
 interface Target { standby: boolean; detached: boolean; vip: string; peerIp: string }
 
+/** 停用已結束、還沒讀到新狀態；手上的讀數是停用前的 */
+const outdated = ref(false)
+const unconfirmed = computed(() => props.loadError || outdated.value)
+
 const isUrgent = ({ type }: Notice) => type === 'error' || type === 'warning'
 
 const view = computed(() => {
@@ -25,13 +29,12 @@ const view = computed(() => {
 })
 const isStandby = computed(() => view.value?.mode === 'standby')
 const isDetached = computed(() => !!view.value?.warningKeys.includes('remoteStr.haDetached'))
-const healthy = computed(() => !props.loadError && view.value?.holderKey !== 'remoteStr.haUnknown' && !view.value?.warningKeys.length)
+const healthy = computed(() => !unconfirmed.value && view.value?.holderKey !== 'remoteStr.haUnknown' && !view.value?.warningKeys.length)
 
 const fields = computed<Field[]>(() => {
-  const { status, loadError } = props
+  const { status } = props
   if (!status || !view.value) return []
-  // 讀取失敗時上一次的讀數不能當真
-  const reading = (text: string) => loadError ? t('remoteStr.haUnknown') : text
+  const reading = (text: string) => unconfirmed.value ? t('remoteStr.haUnknown') : text
   const yesNo = (value: boolean | null) => t(value ? 'remoteStr.haYes' : 'remoteStr.haNo')
   const vip = { name: 'vip', label: t('remoteStr.haVip'), value: status.vip ?? '' }
   if (isStandby.value) {
@@ -49,7 +52,7 @@ const fields = computed<Field[]>(() => {
     { name: 'holder', label: t('remoteStr.haHolder'), value: reading(address ? `${t(holderKey)} ${address}` : t(holderKey)) },
     { name: 'primary', label: t('remoteStr.haPrimary'), value: status.selfIp ?? '' },
     { name: 'standby', label: t(isDetached.value ? 'remoteStr.haFormer' : 'remoteStr.haStandby'), value: status.peerIp ?? '' },
-    { name: 'config', label: t('remoteStr.haConfig'), value: reading(t(configKey)), ok: !loadError && configKey === 'remoteStr.haMatch' },
+    { name: 'config', label: t('remoteStr.haConfig'), value: reading(t(configKey)), ok: !unconfirmed.value && configKey === 'remoteStr.haMatch' },
   ]
 })
 
@@ -61,7 +64,7 @@ function hintText(key: string) {
 }
 const notices = computed<Notice[]>(() => {
   if (props.loadError) return [{ type: 'error', text: t('remoteStr.haLoadError') }]
-  if (!view.value) return []
+  if (!view.value || outdated.value) return []
   return [
     ...view.value.warningKeys.map((key): Notice => (
       { type: key === 'remoteStr.haLost' || key === 'remoteStr.haDual' ? 'error' : 'warning', text: t(key) })),
@@ -74,6 +77,7 @@ const result = ref<Notice[]>([])
 const target = shallowRef<Target>()
 const open = ref(false)
 const busy = ref(false)
+const root = ref<HTMLElement | null>(null)
 const stopButton = ref<InstanceType<typeof Button> | null>(null)
 const resultBox = ref<HTMLElement | null>(null)
 const progressBox = ref<HTMLElement | null>(null)
@@ -96,13 +100,16 @@ function aim(status: HaStatus) {
 
 // ant 會在淡出後把焦點還給停用鈕，但停用成功後那顆鈕會消失，所以自己移
 const focusAfterClose = () => nextTick(() => {
-  const box = result.value.length > 0 ? resultBox.value : stopButton.value?.$el as HTMLElement | undefined
+  const stop = stopButton.value?.$el as HTMLElement | undefined
+  const box = result.value.length > 0 ? resultBox.value : stop?.isConnected ? stop : root.value
   box?.focus()
 })
 
 watch(() => props.status, status => {
   if (!status) return
-  const next = status.enabled ? [status.role, status.peerId, status.peerIp, status.vip].join() : ''
+  outdated.value = false
+  // 備機的 peerId 是空字串，只能靠主機位址分辨；主機上改備機位址還是同一組
+  const next = status.enabled ? [status.role, status.peerId, status.vip, status.role === 'backup' ? status.peerIp : ''].join() : ''
   if (next && pair !== undefined && next !== pair) {
     session++
     result.value = []
@@ -113,8 +120,9 @@ watch(() => props.status, status => {
   pair = next
   // 送出後文字固定成送出時的那一組；停用途中會先讀到備機已解除
   if (!open.value || busy.value) return
-  if (next) aim(status)
-  else open.value = false
+  if (next) return aim(status)
+  open.value = false
+  void focusAfterClose()
 }, { immediate: true })
 
 function openDialog() {
@@ -152,6 +160,7 @@ async function submit() {
     busy.value = false
     open.value = false
     result.value = shown
+    outdated.value = true
     void focusAfterClose()
   }
   // 失敗也要重讀：逾時的時候後端可能已經停用
@@ -167,8 +176,8 @@ function cancel() {
 </script>
 
 <template>
-  <!-- role 容器都是常駐：報讀器只唸已存在的 live region 裡的變動 -->
-  <div>
+  <div ref="root" tabindex="-1">
+    <!-- role 容器都是常駐：報讀器只唸已存在的 live region 裡的變動 -->
     <div ref="resultBox" tabindex="-1" :class="{ 'ha-block': result.length }">
       <div class="ha-live" role="status">
         <Alert v-for="n in result.filter(n => !isUrgent(n))" :key="n.text" :type="n.type" show-icon role="presentation" :message="n.text" />
