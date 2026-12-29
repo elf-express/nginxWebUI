@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -380,10 +381,15 @@ public class ScheduleTask {
 	BooleanSupplier nginxRunning = NginxUtils::isRun;
 	/** 上一次心跳是否失敗：只在開始失敗與恢復時各記一次 log，不會每 2 秒一筆 */
 	private volatile boolean haHeartbeatFailed;
+	private final AtomicBoolean haHeartbeatRunning = new AtomicBoolean();
 
 	// 主備心跳（E-957）：超過 10 秒沒有新的心跳，keepalived 就讓出 VIP。這裡不可讀資料庫，連線被占住時會跟著停
 	@Scheduled(cron = "0/2 * * * * ?")
 	public void haHeartbeat() {
+		// 排程器不等上一輪結束：ps 很慢時，晚回來的舊結果會蓋掉新的，卡住的輪次還會占滿所有排程共用的執行緒
+		if (!haHeartbeatRunning.compareAndSet(false, true)) {
+			return;
+		}
 		try {
 			haService.writeHeartbeat(now.get().getTime(), nginxRunning);
 			if (haHeartbeatFailed) {
@@ -395,6 +401,8 @@ public class ScheduleTask {
 				haHeartbeatFailed = true;
 				logger.error("ha heartbeat failed", e);
 			}
+		} finally {
+			haHeartbeatRunning.set(false);
 		}
 	}
 
