@@ -48,6 +48,8 @@ RUN    apk add --update --no-cache \
        logrotate \
        tini \
        acme.sh \
+       keepalived \
+       iputils-arping \
     # Alpine loads Lua at 30_; its upstream module must follow it.
     && mv /etc/nginx/modules/20_http_lua_upstream.conf /etc/nginx/modules/40_http_lua_upstream.conf \
     && fc-cache -f -v \
@@ -105,7 +107,8 @@ COPY docker/lua/protection-paused.html /usr/local/lib/nginxwebui/html/protection
 COPY target/nginxWebUI-*.jar /home/nginxWebUI.jar
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY scripts/update-geoip-cf.sh /usr/local/bin/update-geoip-cf.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/update-geoip-cf.sh \
+COPY docker/keepalived/nwu-keepalived.sh /usr/local/bin/nwu-keepalived.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/update-geoip-cf.sh /usr/local/bin/nwu-keepalived.sh \
     && mkdir -p /etc/nginx/geoip /etc/nginx/conf.d \
     && echo "0 3 * * 3,6 /usr/local/bin/update-geoip-cf.sh >> /var/log/update-geoip-cf.log 2>&1" > /etc/crontabs/root
 # Bake GeoLite2 MMDB at build time so geoip works offline out-of-box
