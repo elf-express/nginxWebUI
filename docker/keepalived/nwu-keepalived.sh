@@ -19,6 +19,10 @@
 #   heartbeat.json   {"time":ms,"nginx":true|false}, written by nginxWebUI for "check"
 #   probe/<id>.req   {"ip","interface"}, written by nginxWebUI: is that address in use
 #   probe/<id>.res   {"inUse":true|false}; a request that is refused or has no clear answer just goes away
+#   release.req      {"id","vip","time"}, written by nginxWebUI before it removes keepalived.conf and kept until it has the receipt:
+#                    is that VIP off the interfaces
+#   released.json    {"id","vip","time":ms,"held":false}, the receipt: keepalived is stopped and the VIP of that request is on no
+#                    interface; one left from an earlier run is deleted at start and the request is checked again
 #   .lock            flock around active.json and what "notify" does
 set -u
 
@@ -31,6 +35,8 @@ HEARTBEAT="$HA_DIR/heartbeat.json"
 EVENTS_DIR="$HA_DIR/events"
 EVENT_SEQ="$HA_DIR/.event-seq"
 PROBE_DIR="$HA_DIR/probe"
+RELEASE_REQ="$HA_DIR/release.req"
+RELEASED="$HA_DIR/released.json"
 LOCK="$HA_DIR/.lock"
 # keepalived reads this private copy, so what it loads is exactly what was recorded in active.json
 LOADED=/run/nwu-keepalived.conf
@@ -87,6 +93,9 @@ read_json() {
 
 # json_field <key> : prints the value in $json as it is written there, a string with its quotes; nothing when there is none
 json_field() { printf '%s\n' "$json" | sed -nE "s/.*\"$1\" *: *(\"[^\"]*\"|[a-z0-9]+) *[,}].*/\1/p"; }
+
+# json_text <key> : prints the string in $json without its quotes; nothing when the value is not a string
+json_text() { json_field "$1" | sed -n 's/^"\(.*\)"$/\1/p'; }
 
 # recent <file> <ms> : the "time" in the file is at most that far from now; one in the future means that a clock is wrong.
 # busybox gives whole seconds, so the file can be up to a second older than that.
@@ -413,6 +422,33 @@ supervise() {
   if [ "$phase" = stopped ] && [ -n "$vips" ]; then phase=stopping; fi
 }
 
+is_release_id() { case "$1" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
+
+# answer_release : one round, never waits. Writes the receipt for release.req once keepalived is stopped and stays stopped (no
+# keepalived.conf) and the VIP of the request is on no interface; until then the next round looks again.
+answer_release() {
+  [ "$phase" = stopped ] && [ ! -e "$CONF" ] && [ -e "$RELEASE_REQ" ] || return
+  q_id=""
+  q_vip=""
+  q_time=""
+  if read_json "$RELEASE_REQ"; then q_id="$(json_text id)"; q_vip="$(json_text vip)"; q_time="$(json_field time)"; fi
+  is_release_id "$q_id" && is_ipv4 "$q_vip" && is_ms "$q_time" || { note "release.req is refused, no usable id, vip and time"; return; }
+  # answered already
+  if read_json "$RELEASED" && [ "$(json_text id)" = "$q_id" ] && [ "$(json_text vip)" = "$q_vip" ] &&
+    [ "$(json_field held)" = false ]; then
+    r_time="$(json_field time)"
+    if is_ms "$r_time" && [ "$r_time" -ge "$q_time" ]; then return; fi
+  fi
+  q_held="$(vips="$q_vip"; held_vips)" || { note "cannot list the addresses, so release request $q_id is not answered yet"; return; }
+  [ -z "$q_held" ] || { note "release request $q_id: VIP $q_vip is still on an interface"; return; }
+  # busybox gives whole seconds: a receipt of the same second must not look older than its request
+  at="$(now_ms)"
+  [ "$at" -ge "$q_time" ] || at="$q_time"
+  echo "{\"id\":\"$q_id\",\"vip\":\"$q_vip\",\"time\":$at,\"held\":false}" | write_file "$RELEASED" 2>/dev/null ||
+    { note "cannot write $RELEASED"; return; }
+  log "release request $q_id: VIP $q_vip is on no interface, receipt written"
+}
+
 is_probe_id() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
 is_interface() { case "$1" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac; [ "${#1}" -le 15 ]; }
 
@@ -479,10 +515,12 @@ pause() {
 run() {
   mkdir -p "$HA_DIR" || exit 1
   trap 'terminating=1' TERM INT
-  # left from the previous run; its pid files are removed before each start of keepalived
-  rm -f "$STATE" "$LOADED"
+  # left from the previous run; its pid files are removed before each start of keepalived. released.json says nothing about now;
+  # release.req stays, so it is answered again.
+  rm -f "$STATE" "$LOADED" "$RELEASED"
   # temp files of write_file (.event-seq has a dot of its own) and probes that were not finished; .event-seq and .lock stay
-  rm -f "$HA_DIR"/.event.* "$HA_DIR"/..event-seq.* "$HA_DIR"/.state.json.* "$HA_DIR"/.host.json.* "$HA_DIR"/.active.json.*
+  rm -f "$HA_DIR"/.event.* "$HA_DIR"/..event-seq.* "$HA_DIR"/.state.json.* "$HA_DIR"/.host.json.* "$HA_DIR"/.active.json.* \
+    "$HA_DIR"/.released.json.*
   rm -rf "$PROBE_DIR"/.*.taken "$PROBE_DIR"/.*.res.*
   read_active
   host_next=0
@@ -494,6 +532,7 @@ run() {
       host_next=$((now + HOST_INTERVAL))
     fi
     supervise
+    answer_release
     if [ "$terminating" -eq 0 ]; then take_probes; elif [ "$phase" = stopped ]; then break; fi
     pause
   done
