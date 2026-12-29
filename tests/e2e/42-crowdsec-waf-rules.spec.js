@@ -18,7 +18,7 @@ const LOG_ONLY = /只記錄|仅记录|Log only/;
 // 類別的白話名稱（簡／繁／英，取自三份 messages*.properties）：共用 server 的語系不固定
 const SQLI_NAME = /^(篡改数据库查询|竄改資料庫查詢|Tampering with database queries)$/;
 const XSS_NAME = /^(在浏览器执行脚本|在瀏覽器執行指令碼|Running scripts in a browser)$/;
-const EMPTY_HITS = /近 7 天没有命中的规则|近 7 天沒有命中的規則|No rules were hit in the last 7 days/;
+const EMPTY_HITS = /近 7 天没有命中的规则，可开启“显示全部规则”。|近 7 天沒有命中的規則，可開啟「顯示全部規則」。|No rules were hit in the last 7 days\. Turn on "Show all rules" to see them\./;
 const WAF_DIR = path.join(TEST_DATA_DIR, 'crowdsec-waf');
 const CATALOG = path.join(WAF_DIR, 'catalog');
 
