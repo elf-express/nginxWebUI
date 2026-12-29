@@ -37,13 +37,14 @@ docker compose up -d          # image defaults to :latest, always tracks latest 
 
 Open browser → **http://localhost:12300** → first launch walks you through the admin-setup wizard (no built-in default password)
 
-Only the core two services start by default; CrowdSec is opt-in via the compose `security` profile:
+Only the core two services start by default; CrowdSec and the primary/backup pair are opt-in via the compose profiles `security` and `ha`:
 
 | Service | Port | Purpose | Default |
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | Main app | ✅ |
 | postgres | 5432 | Database | ✅ |
 | crowdsec | — (internal only) | Intrusion detection + AppSec WAF (v1.8.2); blocking is done by the Lua bouncer inside nginx | profile `security` |
+| keepalived | — (host network) | VIP shared by a primary and a backup host (see [Two hosts with a VIP](#two-hosts-with-a-vip)) | profile `ha` |
 
 ### Stack architecture
 
@@ -150,6 +151,70 @@ Then apply the configuration once in the web UI so nginx picks up the bouncer. K
 
 > To build the nginxwebui image from source: after clone, inside `docker/` (run `mvn clean package -DskipTests` first):
 > `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`
+
+#### Two hosts with a VIP
+
+Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the primary goes offline or its nginx stops, the VIP moves to the backup within 30 seconds, and it moves back once the primary has recovered. A notification mail is sent on each switch (set up the notification mailbox first). The VIP is held by the compose service `keepalived`, which belongs to the `ha` profile and does not start by default.
+
+**Requirements:**
+
+- Both hosts and the VIP must be in the same subnet. Cloud hosts that do not let you move an IP yourself cannot be used.
+- The firewalls of both hosts must allow VRRP (IP protocol 112) from each other, otherwise both hosts will hold the VIP.
+- Both hosts must run the same nginxWebUI version. Set `NGINX_WEBUI_VERSION` to the same version number in `.env` on both, not to `latest`.
+- The backup node on the "Remote Server" page must be set up with its IP, not with a domain name.
+- The VIP must be an IPv4 address that nobody uses yet.
+- There can be only one pair at a time: one primary and one backup.
+
+**Deploy and enable:**
+
+1. On both hosts, update `docker-compose.yml`, then start again with the `ha` profile:
+
+   ```bash
+   docker compose --profile ha pull
+   docker compose --profile ha up -d
+   # or set COMPOSE_PROFILES=ha in .env, then docker compose up -d
+   ```
+
+   If you already use the `security` profile, pass both: `docker compose --profile security --profile ha up -d`, or set `COMPOSE_PROFILES=security,ha` in `.env`.
+2. Sign in as a super administrator on the host that will be the primary, and synchronize all items to the backup node on the "Remote Server" page.
+3. On the same page, choose "Enable HA" for that node and enter only the VIP. The host you do this on becomes the primary, the selected node the backup. If a check fails, nothing is enabled and the page shows the reason.
+
+**Disable:** disable it in the status area of the "Remote Server" page on the primary; both hosts then release the VIP. If the primary cannot reach the backup, only the primary is released and the backup may still take over the VIP, so disable it on the same page of the backup as well. If you disable it only on the backup, the primary keeps the VIP; to enable it again, first disable it on the primary.
+
+**Limits and what is not supported:**
+
+- When the two hosts cannot reach each other, both may hold the VIP. A setup with only two hosts cannot prevent this; the page only shows a warning.
+- The configuration is not synchronized automatically. After a change, synchronize it by hand on the "Remote Server" page; the backup then checks and applies it and reloads nginx by itself. Certificates are the only exception: while the pair is enabled only the primary renews them, and a renewed certificate is pushed to the backup automatically. A certificate issued for the first time still has to be synchronized by hand.
+- The CrowdSec ban list, WAF tuning, logs and statistics do not move to the backup.
+- There is no button to switch by hand, and the backup's web UI has no extra "this is the backup" notice.
+- More than two hosts, a VIP across subnets and an IPv6 VIP are not supported.
+- Installing keepalived on the host itself, or moving the `nginxwebui` container to the host network, is not supported.
+- Deployments without Docker Compose (running the jar directly) do not have this feature.
+
+**Stopping the `keepalived` container:** stop it normally, so that it releases the VIP before it ends:
+
+```bash
+docker stop nginxwebui-keepalived
+```
+
+A forced end (`docker kill`, `docker rm -f`) can leave the VIP on the network interface, so that both hosts hold it. To fix that:
+
+```bash
+docker restart nginxwebui-keepalived              # the container still exists: restart it
+docker compose --profile ha up -d keepalived      # the container was removed: recreate it in the deployment directory
+```
+
+Then run this on both hosts (with your VIP). Only one of them may list the VIP:
+
+```bash
+ip -4 -o addr | grep -F ' 192.0.2.100/'
+```
+
+If the pair was changed or disabled after a forced end, the VIP that was left has to be removed by hand; the `keepalived` service waits until it is gone before it starts. Use the address, prefix and interface name from the output above:
+
+```bash
+sudo ip addr del 192.0.2.100/24 dev eth0
+```
 
 ### B. Pure jar (minimal, development)
 

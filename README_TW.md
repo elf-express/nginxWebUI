@@ -37,13 +37,14 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 
 打開瀏覽器 → **http://localhost:12300** → 首次啟動依畫面精靈設定管理員帳密（不再內建預設密碼）
 
-預設只起核心兩個 service；CrowdSec 透過 compose `security` profile 視需要開啟：
+預設只起核心兩個 service；CrowdSec 與主備分別透過 compose `security`、`ha` profile 視需要開啟：
 
 | Service | Port | 用途 | 預設 |
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | 主應用 | ✅ |
 | postgres | 5432 | 資料庫 | ✅ |
 | crowdsec | —（僅內部網路）| 入侵偵測 + AppSec WAF（v1.8.2）；封鎖由 nginx 內的 Lua bouncer 執行 | profile `security` |
+| keepalived | —（主機網路）| 兩台主備共用 VIP（見[兩台主備與 VIP](#兩台主備與-vip)） | profile `ha` |
 
 ### Stack 架構
 
@@ -150,6 +151,70 @@ docker compose --profile security up -d
 
 > 從原始碼自建 nginxwebui image：clone 後在 `docker/` 跑（先 `mvn clean package -DskipTests`）：
 > `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`
+
+#### 兩台主備與 VIP
+
+兩台 nginxWebUI 可以共用一個 VIP。平常由主機持有；主機斷線或主機上的 nginx 停止時，VIP 在 30 秒內搬到備機，主機恢復後自動搬回，切換時會寄通知信（需先設定通知信箱）。VIP 由 compose 的 `keepalived` 服務持有，它屬於 `ha` profile，預設不啟動。
+
+**啟用前的條件：**
+
+- 兩台與 VIP 必須在同一個網段。不准自行搬 IP 的雲主機不能用。
+- 兩台主機的防火牆要互相放行 VRRP（IP protocol 112），否則兩台會同時持有 VIP。
+- 兩台的 nginxWebUI 必須是同一版。請在兩台的 `.env` 把 `NGINX_WEBUI_VERSION` 設成同一個版號，不要用 `latest`。
+- 「遠端伺服器」頁裡的備機節點要用 IP 設定，不能用網域名稱。
+- VIP 必須是還沒有人使用的 IPv4 位址。
+- 同時只能有一組主備：一台主機、一台備機。
+
+**部署與啟用：**
+
+1. 兩台都更新 `docker-compose.yml`，再以 `ha` profile 重新啟動：
+
+   ```bash
+   docker compose --profile ha pull
+   docker compose --profile ha up -d
+   # 或在 .env 設 COMPOSE_PROFILES=ha 後直接 docker compose up -d
+   ```
+
+   已經啟用 `security` profile 的話，兩個要一起帶：`docker compose --profile security --profile ha up -d`，或在 `.env` 設 `COMPOSE_PROFILES=security,ha`。
+2. 用超級管理員登入要當主機的那一台，在「遠端伺服器」頁把全部項目同步到備機節點。
+3. 在同一頁對該節點按「啟用主備」，只填 VIP。按下的這台是主機，被選的節點是備機。檢查沒過就不會啟用，畫面會顯示原因。
+
+**停用：** 在主機「遠端伺服器」頁的狀態區停用，兩台都會放掉 VIP。主機連不到備機時只會解除主機，備機仍可能接手 VIP，要再到備機的同一頁停用。只在備機停用時，主機會繼續持有 VIP；要重新啟用，先在主機停用。
+
+**限制與不支援的項目：**
+
+- 兩台互相連不到時，可能同時持有 VIP。只有兩台的架構無法避免，畫面只會顯示警告。
+- 設定不會自動同步，改完要在「遠端伺服器」頁手動同步；備機收到後會自動檢查、套用並重新載入 nginx。唯一的例外是憑證：主備啟用期間只有主機續期，續期成功後自動推給備機；首次申請的憑證仍要手動同步。
+- CrowdSec 封鎖名單、WAF 調整、日誌與統計不會跟著切到備機。
+- 沒有手動切換按鈕，備機後台也不會另外提示「這台是備機」。
+- 不支援三台以上、跨網段、IPv6 的 VIP。
+- 不支援把 keepalived 裝在主機上，或把 `nginxwebui` 容器改成主機網路。
+- 不用 Docker Compose 的部署（直接跑 jar）不提供主備。
+
+**停止 `keepalived` 容器：** 請用正常停止，它會先放掉 VIP 再結束：
+
+```bash
+docker stop nginxwebui-keepalived
+```
+
+強制結束（`docker kill`、`docker rm -f`）可能讓 VIP 殘留在網卡上，變成兩台同時持有。處理方式：
+
+```bash
+docker restart nginxwebui-keepalived              # 容器還在：重啟它
+docker compose --profile ha up -d keepalived      # 容器已刪掉：在部署目錄重建
+```
+
+之後在兩台主機上各執行一次以下指令（換成你的 VIP），只有一台會列出 VIP 才正常：
+
+```bash
+ip -4 -o addr | grep -F ' 192.0.2.100/'
+```
+
+如果強制結束後主備設定已經變更或停用，殘留的 VIP 要人工移除，`keepalived` 服務會等它放掉才啟動。位址、遮罩與網卡名稱照上面指令列出的填：
+
+```bash
+sudo ip addr del 192.0.2.100/24 dev eth0
+```
 
 ### B. 純 jar 部署（最小化、開發環境）
 
