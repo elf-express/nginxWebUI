@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import org.noear.snack4.Feature;
 import org.noear.snack4.ONode;
@@ -11,9 +12,12 @@ import org.noear.solon.core.handle.Context;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.model.WafEvent;
 import com.cym.model.WafEventRule;
+import com.cym.service.CrowdSecClient;
 import com.cym.service.OperateLogService;
 import com.cym.service.ServerService;
 import com.cym.service.WafCategories;
@@ -21,14 +25,18 @@ import com.cym.service.WafEventService;
 import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.WafSiteQuery.QueryLimit;
 import com.cym.utils.BaseController;
+import com.cym.utils.IpMatch;
 import com.cym.utils.JsonResult;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONObject;
 
 /** 「CrowdSec 防護」頁的 WAF 事件分頁（E-394）：事件列表、同步狀態、立即同步、保留天數 */
 @Controller
 @Mapping("/adminPage/crowdsecGuard/waf")
 public class WafEventController extends BaseController {
+	private static final Logger logger = LoggerFactory.getLogger(WafEventController.class);
 	static final int DEFAULT_LIMIT = 20;
 	static final int MAX_LIMIT = 200;
 
@@ -40,6 +48,8 @@ public class WafEventController extends BaseController {
 	ServerService serverService;
 	@Inject
 	OperateLogService operateLogService;
+	@Inject
+	CrowdSecClient crowdSecClient;
 
 	/** serverId、category、action、ip 篩選；days 為 0 或空白表示保留期內全部 */
 	@Mapping("events")
@@ -93,6 +103,26 @@ public class WafEventController extends BaseController {
 		wafEventSyncService.setRetentionDays(n);
 		operateLogService.addLog("", "[CrowdSec] WAF retention " + n + " days", getAdmin().getName());
 		return renderSuccess();
+	}
+
+	/** 本機封鎖名單的判斷；null 表示讀不到。沒設定 bouncer 金鑰是固定狀態，不記 log；例外只記類別名稱，訊息可能帶網址或回應內容 */
+	Predicate<String> readBanned() {
+		if (crowdSecClient == null) {
+			return null;
+		}
+		try {
+			return crowdSecClient.canRead() ? bannedOf(CrowdSecGuardController.parseBans(crowdSecClient.listBansRaw(false))) : null;
+		} catch (RuntimeException e) {
+			logger.warn("waf hints: ban list unreadable: {}", e.getClass().getSimpleName());
+			return null;
+		}
+	}
+
+	/** IP 是否在名單內：與某筆的 value 相同，或在它的網段內；沒有 value 的項目略過 */
+	static Predicate<String> bannedOf(JSONArray localBans) {
+		List<String> values = localBans.stream().filter(JSONObject.class::isInstance)
+				.map(o -> ((JSONObject) o).getStr("value")).filter(StrUtil::isNotBlank).distinct().toList();
+		return ip -> values.stream().anyMatch(value -> IpMatch.contains(value, ip));
 	}
 
 	/** 只接受 WafCategories.ALL 內的類別，其他當成不篩 */
