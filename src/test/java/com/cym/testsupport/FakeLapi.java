@@ -55,6 +55,12 @@ public class FakeLapi implements AutoCloseable {
 	public volatile java.util.function.Function<String, String> alertsResponder = null;
 	/** 非 0 時 GET /v1/alerts 通過 JWT 檢查後一律回這個狀態碼（模擬 LAPI 錯誤） */
 	public volatile int alertsStatus = 0;
+	/** 非 0 時 POST /v1/alerts 通過 JWT 檢查、記下內容後一律回這個狀態碼 */
+	public volatile int postAlertsStatus = 0;
+	/** 非 0 時 GET /v1/decisions 通過金鑰檢查、記下查詢後一律回這個狀態碼 */
+	public volatile int decisionsStatus = 0;
+	/** 非 0 時 DELETE /v1/decisions 與 /v1/decisions/{id} 通過 JWT 檢查、記下路徑後一律回這個狀態碼 */
+	public volatile int deleteStatus = 0;
 	/** 登入回應的 expire（RFC 3339） */
 	public volatile String expire = "2099-01-01T00:00:00Z";
 	/** 為 true 時登入照常成功，但所有需要 JWT 的端點一律回 401 */
@@ -136,6 +142,10 @@ public class FakeLapi implements AutoCloseable {
 		}
 		if ("POST".equals(ex.getRequestMethod())) {
 			alertBodies.add(text);
+			if (postAlertsStatus != 0) {
+				send(ex, postAlertsStatus, "{\"message\":\"error\"}");
+				return;
+			}
 			send(ex, 201, "[\"1\"]");
 			return;
 		}
@@ -161,6 +171,10 @@ public class FakeLapi implements AutoCloseable {
 				return;
 			}
 			decisionQueries.add(query);
+			if (decisionsStatus != 0) {
+				send(ex, decisionsStatus, "{\"message\":\"error\"}");
+				return;
+			}
 			send(ex, 200, decisionsJson);
 			return;
 		}
@@ -169,6 +183,10 @@ public class FakeLapi implements AutoCloseable {
 			return;
 		}
 		deletes.add(query.isEmpty() ? path : path + "?" + query);
+		if (deleteStatus != 0) {
+			send(ex, deleteStatus, "{\"message\":\"error\"}");
+			return;
+		}
 		send(ex, 200, "/v1/decisions".equals(path) ? "{\"nbDeleted\":\"2\"}" : "{\"nbDeleted\":\"1\"}");
 	}
 
