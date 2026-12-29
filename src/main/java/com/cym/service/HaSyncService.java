@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 
 import org.noear.solon.annotation.Component;
@@ -35,7 +36,7 @@ import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
 
-/** 主備同步：每一類同步項目的資料指紋，用來判斷上次同步之後有沒有再改過（E-959） */
+/** 主備同步：每一類同步項目的資料指紋，以及上次同步的基準，用來判斷同步之後有沒有再改過（E-959） */
 @Component
 public class HaSyncService {
 	/** 一張表，以及它在封包裡對應的清單 */
@@ -58,8 +59,17 @@ public class HaSyncService {
 	private static final Comparator<BaseModel> BY_ID = Comparator.comparing(BaseModel::getId,
 			Comparator.nullsFirst(Comparator.naturalOrder()));
 
+	/** 這一台的識別，隨同步封包帶給對方；停用主備時不清 */
+	private static final String NODE_ID = "ha.nodeId";
+	/** 同步基準：ha.sync.<對象>.<類別>，值是 <同步編號>:<指紋> */
+	private static final String BASELINE = "ha.sync.";
+	/** 別人同步進本機時記的對象；其他對象都是節點 id */
+	private static final String SELF = "self";
+
 	@Inject
 	SqlHelper sqlHelper;
+	@Inject
+	SettingService settingService;
 
 	/** 把畫面送來的項目展開成類別，照 {@link #CATEGORIES} 的順序、不重複；all 是全部，不認得的略過 */
 	public static List<String> expand(String[] asycData) {
@@ -82,6 +92,42 @@ public class HaSyncService {
 			values.put(category, digest(category, source -> source.rows().apply(pack)));
 		}
 		return values;
+	}
+
+	/** 這一台的識別，還沒產生過回 null；只讀，不會建立 */
+	public String nodeId() {
+		return settingService.get(NODE_ID);
+	}
+
+	/** 這一台的識別，沒有才產生並存下。只用隨機值，不帶位址等連線資訊 */
+	public synchronized String ensureNodeId() {
+		String id = nodeId();
+		if (StrUtil.isBlank(id)) {
+			id = UUID.randomUUID().toString();
+			settingService.set(NODE_ID, id);
+		}
+		return id;
+	}
+
+	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋 */
+	public void commitSource(String remoteId, String syncId, Map<String, String> snapshot) {
+		commit(remoteId, syncId, snapshot);
+	}
+
+	/** 別人同步進本機、寫入完成後，記下這次各類的基準；指紋取自現在的資料庫，因為匯入會改寫部分欄位 */
+	public void commitSelf(String syncId, List<String> categories) {
+		Map<String, String> values = new LinkedHashMap<>();
+		for (String category : categories) {
+			values.put(category, fingerprint(category));
+		}
+		commit(SELF, syncId, values);
+	}
+
+	/** 在同一個交易寫入，不會只記一半 */
+	private void commit(String owner, String syncId, Map<String, String> fingerprints) {
+		Map<String, String> settings = new LinkedHashMap<>();
+		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
+		settingService.applyChanges(settings, Set.of());
 	}
 
 	private static String digest(String category, Function<Source, List<? extends BaseModel>> reader) {

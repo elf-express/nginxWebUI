@@ -29,6 +29,7 @@ import com.cym.model.Server;
 import com.cym.model.UpstreamServer;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -90,6 +91,12 @@ class RemoteControllerAsycReportTest {
 				if (localFailure != null) throw localFailure;
 			}
 		});
+		SettingService syncSettings = new SettingService();
+		ReflectUtil.setFieldValue(syncSettings, "sqlHelper", db);
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", syncSettings);
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		Admin admin = new Admin();
 		admin.setName("admin");
 		admin.setType(0);

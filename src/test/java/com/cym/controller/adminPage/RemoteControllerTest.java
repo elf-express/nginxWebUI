@@ -24,6 +24,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GroupService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -92,6 +93,10 @@ class RemoteControllerTest {
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 		ReflectUtil.setFieldValue(controller, "versionConfig", versionConfig);
 		ReflectUtil.setFieldValue(controller, "port", 8080);
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", settingService);
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 
 		groupA = group("A");
 		groupB = group("B");
