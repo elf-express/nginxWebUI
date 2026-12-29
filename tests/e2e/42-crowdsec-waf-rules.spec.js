@@ -115,6 +115,52 @@ async function expandCategory(page, source, key) {
   await icon.click();
 }
 
+/** 開啟分頁並停在請求失敗的畫面（list API 第一次回 500，之後回固定資料），回傳重試鈕 */
+async function withFailedRules(page, run) {
+  let calls = 0;
+  const handler = async (route) => {
+    calls += 1;
+    await (calls > 1 ? fulfillRules(route) : route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+  };
+  await withPlainRules(page, handler, async () => {
+    await page.goto('/adminPage/crowdsecGuard#rules');
+    const retry = page.locator('.waf-error button.waf-retry');
+    await expect(retry, '請求失敗的重試鈕').toBeVisible();
+    await run(retry);
+  });
+}
+
+/** 重試成功：錯誤區消失、規則列出、讀屏宣布，焦點在分頁本身 */
+async function expectRecovered(page) {
+  await expect(page.locator('.waf-error'), '重試後錯誤區消失').toHaveCount(0);
+  await expect(categoryRow(page, 'crs', 'crs-sqli'), '重試後 CRS 區的類別列').toBeVisible();
+  await expect(page.locator('.waf-live'), '重試成功的讀屏宣布').toHaveText('WAF 規則已載入');
+  await expect(page.locator('.waf-rules'), '重試後焦點在分頁本身').toBeFocused();
+}
+
+/** 外框真的畫在畫面上：分頁上緣同一小條，有外框和拿掉外框的截圖必須不同（被外層 overflow 裁掉時會相同） */
+async function expectRingPainted(page, root) {
+  const shoot = async () => {
+    const box = await root.boundingBox();
+    // 左右各內縮 20px，只看上緣，不會拍到左右兩邊的外框
+    const clip = { x: Math.ceil(box.x) + 20, y: Math.floor(box.y) - 4, width: Math.floor(box.width) - 40, height: 6 };
+    return (await page.screenshot({ clip, animations: 'disabled' })).toString('base64');
+  };
+  // 連續兩張相同才算版面穩定
+  let ring = await shoot();
+  await expect.poll(async () => {
+    const previous = ring;
+    ring = await shoot();
+    return ring === previous;
+  }, { message: '截圖前版面要先穩定' }).toBe(true);
+
+  await root.evaluate((el) => { el.style.outline = 'none'; });
+  const plain = await shoot();
+  await root.evaluate((el) => { el.style.outline = ''; });
+  expect(await shoot(), '還原外框後畫面和原本相同，差異只來自外框').toBe(ring);
+  expect(plain === ring, '分頁上緣拿掉外框後畫面沒有變化，外框沒有畫出來').toBe(false);
+}
+
 // 操作日誌列表只有按鈕，內容要逐筆讀 detail
 async function operateLogHas(page, text) {
   for (const { id } of await pageRecords(page, '/adminPage/operateLog')) {
@@ -441,6 +487,35 @@ test.describe.serial('WAF 規則分頁（共用 server，規則目錄與結果�
       for (const source of ['crs', 'vpatch']) {
         await expect(section(page, source), `${source} 區的空表格`).toContainText('目前沒有符合顯示條件的規則');
       }
+    });
+  });
+
+  for (const key of ['Enter', 'Space']) {
+    test(`keeps a visible focus ring in the tab after retrying with ${key}`, async ({ page }) => {
+      await withFailedRules(page, async (retry) => {
+        // 用 Tab 移到重試鈕，瀏覽器才會當成鍵盤操作
+        await retry.focus();
+        await page.keyboard.press('Shift+Tab');
+        await expect(retry, 'Shift+Tab 後離開重試鈕').not.toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(retry, 'Tab 回到重試鈕').toBeFocused();
+        await page.keyboard.press(key);
+
+        await expectRecovered(page);
+        const root = page.locator('.waf-rules');
+        await expect(root, '鍵盤重試後要有焦點外框').not.toHaveCSS('outline-style', 'none');
+        expect(await root.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth)), '焦點外框的寬度').toBeGreaterThan(0);
+        await expectRingPainted(page, root);
+      });
+    });
+  }
+
+  test('hides the focus ring when retrying with the mouse', async ({ page }) => {
+    await withFailedRules(page, async (retry) => {
+      await retry.click();
+
+      await expectRecovered(page);
+      await expect(page.locator('.waf-rules'), '滑鼠重試後不顯示焦點外框').toHaveCSS('outline-style', 'none');
     });
   });
 });
