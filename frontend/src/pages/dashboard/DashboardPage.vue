@@ -733,6 +733,7 @@ onBeforeUnmount(() => {
 }
 .stat-node {
   align-self: flex-start;
+  box-sizing: border-box;
   max-width: 100%;
   overflow: hidden;
   padding: 0 5px;

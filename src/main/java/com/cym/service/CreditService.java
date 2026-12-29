@@ -40,6 +40,18 @@ public class CreditService {
 		return credit.getKey();
 	}
 
+	/**
+	 * 在作廢鎖內確認剛驗過的密碼雜湊仍是已存的那一個才發 key；帳號已刪除或密碼已改就回 null、不寫資料。
+	 * 驗密碼與發 key 之間改了密碼時，少了這一步，key 會在作廢之後才寫入。
+	 */
+	public synchronized String makeIfPassUnchanged(String adminId, String verifiedPassHash) {
+		Admin admin = sqlHelper.findById(adminId, Admin.class);
+		if (admin == null || StrUtil.isEmpty(verifiedPassHash) || !verifiedPassHash.equals(admin.getPass())) {
+			return null;
+		}
+		return make(adminId);
+	}
+
 	public boolean check(String key) {
 		return findValidAdmin(key) != null;
 	}
@@ -91,6 +103,14 @@ public class CreditService {
 		}
 		// ConditionWrapper 只把 List 展開成 IN 的多個參數
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().in("adminId", new ArrayList<>(adminIds)), Credit.class);
+	}
+
+	/**
+	 * 帳號變更與作廢 key 要一起成功或一起復原時用：work 在同一個交易裡執行，鎖到提交之後才放。
+	 * 先取鎖再開交易，與 renew 的順序相同，否則兩邊會互等。
+	 */
+	public synchronized void runWithRevocation(Runnable work) {
+		sqlHelper.runInTx(work);
 	}
 
 	/** 作廢全部帳號的 key */

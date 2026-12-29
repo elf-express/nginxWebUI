@@ -3,6 +3,8 @@ package com.cym.controller.adminPage;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -10,12 +12,17 @@ import org.junit.jupiter.api.Test;
 
 import com.cym.model.Admin;
 import com.cym.model.Server;
+import com.cym.service.CrowdSecClient;
 import com.cym.service.OperateLogService;
 import com.cym.service.ServerService;
 import com.cym.service.SettingService;
+import com.cym.service.WafAutoBanService;
 import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.WafSiteQuery;
+import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.TestEnv;
 import com.cym.testsupport.TestMessages;
+import com.cym.utils.CrowdSecCredentials;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import cn.hutool.core.util.ReflectUtil;
@@ -160,6 +167,111 @@ class WafEventControllerTest {
 		List<Integer> saved = new ArrayList<>();
 		assertTrue(retention(" 30 ", "zh_TW", saved).isSuccess());
 		assertEquals(List.of(30), saved);
+	}
+
+	/** 三種 CrowdSec 連線資訊都有值（自動封鎖可用）；測試再拿掉其中一種 */
+	private static Map<String, String> crowdSecEnv() {
+		Map<String, String> env = new HashMap<>();
+		env.put(CrowdSecCredentials.LAPI_URL_ENV, "http://crowdsec.example.test:8080");
+		env.put(CrowdSecCredentials.MACHINE_PASSWORD_ENV, TestEnv.fixturePass("crowdsec-machine"));
+		env.put(CrowdSecCredentials.KEY_ENV, TestEnv.fixturePass("crowdsec-bouncer"));
+		return env;
+	}
+
+	/** 真的 WafAutoBanService、SettingService 與 CrowdSecClient（憑證讀 env）；設定存在記憶體，語系是 lang */
+	private static WafEventController autoBanController(String lang, Map<String, String> env) {
+		var settings = new SettingService();
+		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
+		settings.set("lang", lang);
+		var service = new WafAutoBanService();
+		ReflectUtil.setFieldValue(service, "settingService", settings);
+		var client = new CrowdSecClient();
+		ReflectUtil.setFieldValue(client, "credentials", new CrowdSecCredentials(env::get, null));
+		MessageUtils messages = TestMessages.load();
+		messages.setSettingService(settings);
+
+		var controller = new WafEventController() {
+			@Override public Admin getAdmin() {
+				Admin admin = new Admin();
+				admin.setName("tester");
+				return admin;
+			}
+		};
+		ReflectUtil.setFieldValue(controller, "m", messages);
+		controller.wafAutoBanService = service;
+		controller.crowdSecClient = client;
+		controller.operateLogService = new OperateLogService() {
+			@Override public void addLog(String before, String after, String adminName) { }
+		};
+		return controller;
+	}
+
+	private static Map<String, Object> autoBanBody(boolean enabled, int windowMinutes, int threshold, int hours,
+			boolean saved, boolean available) {
+		return Map.of("enabled", enabled, "windowMinutes", windowMinutes, "threshold", threshold, "hours", hours, "saved",
+				saved, "available", available);
+	}
+
+	private static void assertAutoBan(Map<String, Object> expected, WafEventController controller, String label) {
+		JsonResult r = controller.autoBan();
+		assertTrue(r.isSuccess(), label);
+		assertEquals(expected, r.getObj(), label);
+	}
+
+	/** machine 憑證與 bouncer 金鑰都有才可用；不可用時設定照樣讀得到 */
+	@Test
+	void autoBanReportsAvailability() {
+		assertAutoBan(autoBanBody(false, 10, 20, 4, false, true), autoBanController("zh_TW", crowdSecEnv()), "all set");
+		for (String missing : List.of(CrowdSecCredentials.MACHINE_PASSWORD_ENV, CrowdSecCredentials.KEY_ENV,
+				CrowdSecCredentials.LAPI_URL_ENV)) {
+			Map<String, String> env = crowdSecEnv();
+			env.remove(missing);
+			var controller = autoBanController("zh_TW", env);
+			assertEquals(CrowdSecCredentials.KEY_ENV.equals(missing), controller.crowdSecClient.isConfigured(), missing);
+			assertAutoBan(autoBanBody(false, 10, 20, 4, false, false), controller, missing);
+		}
+	}
+
+	/** 開與關都驗：0 與不是整數的值不存，訊息依語系；enabled 只有 true 算開 */
+	@Test
+	void autoBanSaveRejectsZeroInEveryLocale() {
+		Map<String, String> texts = Map.of("zh_CN", "请输入大于 0 的整数", "zh_TW", "請輸入大於 0 的整數", "en_US",
+				"Enter a whole number greater than 0");
+		texts.forEach((lang, text) -> {
+			MessageUtils bundle = TestMessages.load();
+			String keyed = switch (lang) {
+				case "zh_TW" -> bundle.getPropertiesTW().getProperty("crowdsecGuardStr.wafPositiveInteger", "");
+				case "en_US" -> bundle.getPropertiesEN().getProperty("crowdsecGuardStr.wafPositiveInteger", "");
+				default -> bundle.getProperties().getProperty("crowdsecGuardStr.wafPositiveInteger", "");
+			};
+			assertFalse(keyed.isBlank(), lang);
+			assertEquals(text, keyed, lang);
+
+			var controller = autoBanController(lang, crowdSecEnv());
+			for (String off : new String[] { "false", "1", "on", "", null }) {
+				assertTrue(controller.autoBanSave("true", "30", "5", "12").isSuccess(), lang);
+				assertAutoBan(autoBanBody(true, 30, 5, 12, true, true), controller, lang);
+				// 數字前後的空白不算錯；值與上一次不同，確認真的存了
+				assertTrue(controller.autoBanSave(off, " 31 ", " 6", "13 ").isSuccess(), lang + " enabled=" + off);
+				assertAutoBan(autoBanBody(false, 31, 6, 13, true, true), controller, lang + " enabled=" + off);
+			}
+
+			for (boolean old : new boolean[] { true, false }) {
+				assertTrue(controller.autoBanSave(String.valueOf(old), "30", "5", "12").isSuccess(), lang);
+				for (String enabled : new String[] { "true", "false" }) {
+					for (String bad : new String[] { "0", "abc", "1.5", "", " ", "2147483648", null }) {
+						// 另外兩欄都與舊值不同：只要存了任何一欄，再讀就會不同
+						for (String[] row : new String[][] { { bad, "6", "24" }, { "60", bad, "24" }, { "60", "6", bad } }) {
+							String label = lang + " old=" + old + " enabled=" + enabled + " " + Arrays.toString(row);
+							JsonResult r = controller.autoBanSave(enabled, row[0], row[1], row[2]);
+							assertFalse(r.isSuccess(), label);
+							assertEquals(keyed, r.getMsg(), label);
+							assertAutoBan(autoBanBody(old, 30, 5, 12, true, true), controller, label);
+						}
+					}
+				}
+			}
+		});
 	}
 
 	@Test
