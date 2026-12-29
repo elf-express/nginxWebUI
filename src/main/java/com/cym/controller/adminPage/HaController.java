@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.noear.snack4.Feature;
 import org.noear.snack4.ONode;
@@ -141,7 +142,7 @@ public class HaController extends BaseController {
 			String peerId = (String) status.get("peerId");
 			HaSyncService.Judgement judgement = haSyncService.snapshot(sqlHelper.findById(peerId, Remote.class));
 			configSame = judgement.result();
-			settingService.set("ha.configSame", configSame);
+			settingService.applyChanges(Map.of("ha.configSame", configSame), Set.of());
 			applyPending = judgement.applyPending();
 			changed = haSyncService.changedSince(peerId);
 			localChanged = haSyncService.localChanged();
@@ -151,8 +152,7 @@ public class HaController extends BaseController {
 				applyPending = List.copyOf(haSyncService.pending(sourceId).keySet());
 			}
 			// 備機的基準就是別人同步進來的那組，和 localChanged() 相同，不必再算一次指紋
-			changed = haSyncService.selfStates().stream().filter(HaSyncService.CategoryState::changed)
-					.map(HaSyncService.CategoryState::category).toList();
+			changed = haSyncService.selfChanged();
 			localChanged = !changed.isEmpty();
 		}
 		status.put("configSame", configSame);

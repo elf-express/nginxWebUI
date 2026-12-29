@@ -259,6 +259,11 @@ public class HaSyncService {
 		return CATEGORIES.stream().anyMatch(category -> state(SELF, category).changed());
 	}
 
+	/** 上次同步進來之後，本機改過的類別，照 {@link #CATEGORIES} 的順序；沒有同步過也算 */
+	public List<String> selfChanged() {
+		return changedSince(SELF);
+	}
+
 	/** 上次同步給這個節點之後，本機改過的類別，照 {@link #CATEGORIES} 的順序；沒有同步過也算 */
 	public List<String> changedSince(String remoteId) {
 		return CATEGORIES.stream().filter(category -> state(remoteId, category).changed()).toList();
