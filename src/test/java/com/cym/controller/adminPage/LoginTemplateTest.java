@@ -30,7 +30,7 @@ class LoginTemplateTest {
 		String html = TemplateRenderer.render("adminPage/" + template, model);
 
 		assertFalse(html.contains("'\"<b>"), "ctx 未跳脫");
-		// jsrandom 只看這一行：noServerSpa.html include 的 script.html、select_lang.html 另有自己的 ?v=
+		// jsrandom 先看樣式這一行：spa_mount.html 的入口腳本另有自己的 ?v=，在最後一行驗
 		String link = find(html.substring(0, html.indexOf("</head>")), "<link[^>]*/js/spa/[^>]*>");
 		assertTrue(link.contains("/js/spa/" + entry + ".css?v=1&quot;x\""), link);
 		assertFalse(html.contains(".css?v=1\"x"), "jsrandom 未跳脫");

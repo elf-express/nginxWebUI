@@ -8,6 +8,7 @@ const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrf
 const { startFakeLapi: startSharedFakeLapi } = require('./fixtures/fake-lapi');
 
 // 沒有 Host 的請求與 WAF 事件算進預設站台（E-880）：「最近被擋下的 IP」與首頁儀表板。
+// 另含 E-889：使用者代理後只多一個欄位的行沒有站台欄位。
 // 本檔另起一個 server（18103）與假 LAPI，日誌由測試寫進該 server 的 log/access.log；
 // 站台判斷的細節由 JUnit（BlockedRequestLogReaderTest、CrowdSecGuardControllerTest、DashboardServiceTest）驗證。
 
@@ -21,6 +22,7 @@ const BOUNCER_KEY = crypto.randomBytes(16).toString('hex');
 const IP_DASH_HOST = '203.0.113.31'; // host 欄位是 "-"
 const IP_NO_FIELD = '203.0.113.32'; // 舊格式，沒有 host 欄位
 const IP_SITE_B = '203.0.113.33'; // host 是 B 的名稱
+const IP_ONE_FIELD = '203.0.113.34'; // 使用者代理後只多一個欄位
 const SITE_A = 'default.nohost.e2e.test'; // 標為預設
 const SITE_B = 'b.nohost.e2e.test';
 const MESSAGE_FILES = { zh: 'messages.properties', zh_TW: 'messages_zh_TW.properties', en_US: 'messages_en_US.properties' };
@@ -57,6 +59,11 @@ function logLine(ip, host) {
   const line = `${ip} - - [${timeLocal(new Date(Date.now() - 30 * 1000))}] "GET /a HTTP/1.1" 444 0 "-" "curl/8.0"`
     + ' "TW" "Taipei" "3462" "Chunghwa Telecom"';
   return host === null ? line : `${line} "${host}"`;
+}
+
+/** 自訂 log_format：使用者代理後只接一個引號欄位（沒有 GeoIP 欄位） */
+function oneFieldLine(ip, field) {
+  return `${ip} - - [${timeLocal(new Date(Date.now() - 30 * 1000))}] "GET /a HTTP/1.1" 444 0 "-" "curl/8.0" "${field}"`;
 }
 
 function writeAccessLog(lines) {
@@ -241,5 +248,18 @@ test.describe('沒有 Host 的請求與 WAF 事件算進預設站台（假 LAPI�
 
     await chooseSite(page.locator('.dash-site'), SITE_B);
     await expect(card('wafBlocks')).toHaveText('0');
+  });
+
+  test('最近被擋下的 IP：使用者代理後只多一個欄位時不當站台', async () => {
+    writeAccessLog([oneFieldLine(IP_ONE_FIELD, '198.51.100.9')]);
+    await page.goto(`/adminPage/crowdsecGuard?t=${Date.now()}#ip`);
+    const blocked = page.locator('#crowdsecGuardApp .blocked');
+    const rows = blocked.locator('tbody tr.ant-table-row');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(IP_ONE_FIELD);
+
+    await expect(blocked).toContainText(await message(page, 'crowdsecGuardStr.noHostColumn'));
+    // 第三欄是站台
+    await expect(rows.first().locator('td').nth(2)).toHaveText('—');
   });
 });

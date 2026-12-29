@@ -28,6 +28,7 @@ class DashboardTrafficReaderTest {
 
 	private static String line(String ip, Instant at, int status, String host) {
 		return ip + " - - [" + TIME.format(at) + "] \"GET /secret?token=1 HTTP/1.1\" " + status + " 12 \"-\" \"UA\""
+				+ " \"TW\" \"Taipei\" \"3462\" \"Chunghwa Telecom\""
 				+ (host == null ? "" : " \"" + host + "\"") + "\n";
 	}
 
@@ -72,6 +73,17 @@ class DashboardTrafficReaderTest {
 		DashboardTrafficReader.Scan scan = read(log(line("198.51.100.1", FROM, 200, null)));
 		assertEquals(1, scan.lines().size());
 		assertNull(scan.lines().get(0).host());
+	}
+
+	@Test
+	void singleTrailingFieldLineKeptWithoutHost() throws IOException {
+		// 自訂格式：User-Agent 後只有一個欄位（X-Forwarded-For），不是站台欄位
+		DashboardTrafficReader.Scan scan = read(log("198.51.100.1 - - [" + TIME.format(FROM)
+				+ "] \"GET / HTTP/1.1\" 200 12 \"-\" \"UA\" \"198.51.100.9\"\n"));
+		assertEquals(1, scan.lines().size());
+		assertNull(scan.lines().get(0).host());
+		assertFalse(scan.lines().get(0).hostLogged());
+		assertEquals(0, scan.invalidLines());
 	}
 
 	@Test
