@@ -139,3 +139,35 @@ test.describe('page stylesheets', () => {
     });
   }
 });
+
+test.describe('measure button', () => {
+  for (const { name, path, anonymous } of COMMON_PAGES) {
+    test(`measure icon on ${name}`, async ({ page }) => {
+      if (!anonymous) await login(page);
+      await openPage(page, path);
+      const button = page.locator('#specsnap-fab');
+      await expect(button).toBeVisible();
+
+      const icon = await button.evaluate((el) => {
+        const [child] = el.children;
+        const outer = el.getBoundingClientRect();
+        const inner = child.getBoundingClientRect();
+        return {
+          children: [...el.children].map((node) => node.tagName.toLowerCase()),
+          ariaHidden: child.getAttribute('aria-hidden'),
+          size: [inner.width, inner.height],
+          offset: Math.max(
+            Math.abs((inner.left + inner.right) - (outer.left + outer.right)) / 2,
+            Math.abs((inner.top + inner.bottom) - (outer.top + outer.bottom)) / 2,
+          ),
+          fill: getComputedStyle(child).fill,
+        };
+      });
+
+      const { offset, ...rest } = icon;
+      expect(rest).toEqual({ children: ['svg'], ariaHidden: 'true', size: [16, 16], fill: 'rgb(255, 255, 255)' });
+      expect(offset).toBeLessThan(1);
+      await expect(page.locator('.layui-icon')).toHaveCount(0);
+    });
+  }
+});
