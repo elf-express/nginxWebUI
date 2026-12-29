@@ -19,9 +19,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +77,10 @@ class HaControllerTest {
 	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
 	private static final List<String> CONFIG_FIELDS = List.of("configSame", "certPushPending", "applyPending", "changed",
 			"localChanged");
+	private static final String PENDING = "ha.releasePending";
+	private static final String CONF = "keepalived.conf";
+	private static final String REQUEST = "release.req";
+	private static final String RECEIPT = "released.json";
 
 	private record Call(String method, String uri, String body) {
 	}
@@ -95,7 +101,21 @@ class HaControllerTest {
 	private HttpServer server;
 
 	private final InMemorySqlHelper sql = new InMemorySqlHelper();
-	private final SettingService settings = new SettingService();
+	/** 寫過或刪過的 key；測試沒有 JdbcTemplate，整批寫入也會逐筆走到 set、remove */
+	private final List<String> settingWrites = new ArrayList<>();
+	private final SettingService settings = new SettingService() {
+		@Override
+		public void set(String key, String value) {
+			settingWrites.add(key);
+			super.set(key, value);
+		}
+
+		@Override
+		public void remove(String key) {
+			settingWrites.add(key);
+			super.remove(key);
+		}
+	};
 	private final CreditService credits = new CreditService();
 	private final MessageUtils messages = TestMessages.load();
 	private final Remote remote = new Remote();
@@ -103,7 +123,16 @@ class HaControllerTest {
 	private final Admin limitedAdmin = new Admin();
 	private final HaController controller = new HaController();
 	private int hostReads;
+	private int requestsWritten;
 	private final HaService service = new HaService() {
+		@Override
+		public void writeAtomic(Path target, String content) throws IOException {
+			super.writeAtomic(target, content);
+			if (REQUEST.equals(target.getFileName().toString())) {
+				requestsWritten++;
+			}
+		}
+
 		@Override
 		public HaHost readHost() {
 			hostReads++;
@@ -204,7 +233,7 @@ class HaControllerTest {
 				+ "\"hostFresh\":true,\"vipHere\":true,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":\"different\",\"certPushPending\":false,\"applyPending\":[],\"changed\":[\"basic\",\"http\","
 				+ "\"server\",\"password\",\"upstream\",\"stream\",\"param\",\"cert\",\"denyAllow\"],\"localChanged\":true,"
-				+ "\"firstCertPending\":false,"
+				+ "\"firstCertPending\":false,\"releasePending\":false,"
 				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
 				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
@@ -272,7 +301,7 @@ class HaControllerTest {
 		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
 				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false,"
-				+ "\"firstCertPending\":false}"),
+				+ "\"firstCertPending\":false,\"releasePending\":false}"),
 				obj(output(as(superAdmin), controller::status)));
 		assertEquals(List.of(), calls);
 	}
@@ -331,7 +360,8 @@ class HaControllerTest {
 		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
 		putHost(System.currentTimeMillis());
 		String enabled = "{\"hostExists\":true,\"hostFresh\":true,\"interfaces\":" + INTERFACES
-				+ ",\"enabled\":true,\"role\":\"backup\",\"state\":\"MASTER\",\"vipHere\":true,\"version\":\"9.9.9\"}";
+				+ ",\"enabled\":true,\"role\":\"backup\",\"state\":\"MASTER\",\"vipHere\":true,\"version\":\"9.9.9\","
+				+ "\"releasePending\":false}";
 		// 主機帶 creditKey 來查，沒有 session
 		for (FakeContext context : List.of(as(superAdmin), withKey(credits.make(superAdmin.getId())))) {
 			hostReads = 0;
@@ -345,7 +375,8 @@ class HaControllerTest {
 
 		// 啟用前檢查要用：沒有啟用也要算出 hostFresh
 		service.clear();
-		String disabled = "\"enabled\":false,\"role\":null,\"state\":null,\"vipHere\":null,\"version\":\"9.9.9\"}";
+		String disabled = "\"enabled\":false,\"role\":null,\"state\":null,\"vipHere\":null,\"version\":\"9.9.9\","
+				+ "\"releasePending\":false}";
 		assertEquals(JSON.readTree("{\"hostExists\":true,\"hostFresh\":false,\"interfaces\":" + INTERFACES + "," + disabled),
 				obj(output(as(superAdmin), controller::host)));
 		putHost(System.currentTimeMillis());
@@ -537,6 +568,244 @@ class HaControllerTest {
 		assertFirstCertPending(false, "停用後");
 	}
 
+	@Test
+	void release_superAdmin_releasesAndClears() throws Exception {
+		int round = 0;
+		// 主機帶 creditKey 來呼叫，沒有 session
+		for (FakeContext context : List.of(as(superAdmin), withKey(credits.make(superAdmin.getId())))) {
+			enableWithConf("backup");
+			Future<Void> keepalived = answerWhenRequested();
+			assertReleased(true, context);
+			assertEquals(++round, requestsWritten, "先清設定就不會發請求");
+			keepalived.get(10, TimeUnit.SECONDS);
+			assertEquals(List.of(), settingRows());
+			assertEquals(List.of(), haFiles());
+		}
+	}
+
+	@Test
+	void release_twice_ok() throws Exception {
+		assertReleased(true, as(superAdmin));
+		assertEquals(0, requestsWritten, "沒有啟用過");
+
+		enableWithConf("backup");
+		Future<Void> keepalived = answerWhenRequested();
+		assertReleased(true, as(superAdmin));
+		keepalived.get(10, TimeUnit.SECONDS);
+		assertReleased(true, as(superAdmin));
+		assertEquals(1, requestsWritten);
+		assertEquals(List.of(), settingRows());
+		assertEquals(List.of(), haFiles());
+	}
+
+	@Test
+	void release_twiceWhileHeld_stillFalse() throws Exception {
+		enableWithConf("backup");
+		shortWait();
+		List<String> before = settingRows();
+		// 有內容的資料夾不能被檔案取代，請求寫不出去；這時清掉設定，下一次會當成沒啟用過而回 true
+		Path child = file(REQUEST).resolve("child");
+		Files.createDirectories(child);
+		for (int i = 0; i < 2; i++) {
+			assertReleased(false, as(superAdmin));
+			assertEquals(before, settingRows());
+			assertEquals(List.of(CONF, REQUEST), haFiles());
+		}
+		Files.delete(child);
+		Files.delete(file(REQUEST));
+
+		assertReleased(false, as(superAdmin));
+		List<String> onlyPending = List.of(PENDING + "=" + requestId());
+		assertEquals(onlyPending, settingRows(), "沒確認也要解除，只留請求的 id");
+		assertEquals(List.of(REQUEST), haFiles());
+
+		answer(true);
+		List<String> evidence = evidence();
+		assertReleased(false, as(superAdmin));
+		assertEquals(evidence, evidence());
+		assertEquals(onlyPending, settingRows());
+		assertEquals(1, requestsWritten);
+	}
+
+	@Test
+	void release_lateReceipt_thenTrue() throws Exception {
+		enableWithConf("backup");
+		shortWait();
+		assertReleased(false, as(superAdmin));
+		answer(false);
+		assertReleased(true, as(superAdmin));
+		assertEquals(1, requestsWritten);
+		assertEquals(List.of(), settingRows());
+		assertEquals(List.of(), haFiles());
+	}
+
+	@Test
+	void release_limitedAdmin_denied() throws Exception {
+		enableWithConf("master");
+		shortWait();
+		String denied = messages.get("remoteStr.noPermission");
+		assertNotNull(denied);
+		settingWrites.clear();
+		for (FakeContext context : List.of(as(limitedAdmin), withKey(credits.make(limitedAdmin.getId())), withKey("unknown"))) {
+			ContextHolder.currentSet(context);
+			JsonResult<?> result = controller.release();
+			assertFalse(result.isSuccess());
+			assertEquals(denied, result.getMsg());
+			assertNull(result.getObj());
+			assertEquals("", context.outputText());
+		}
+		assertEquals(List.of(), settingWrites);
+		assertEquals(List.of(CONF), haFiles());
+	}
+
+	@Test
+	void host_reportsReleasePending() throws Exception {
+		// 沒有等待確認的請求：狀態會定時查，不可每次都寫資料庫或刪檔
+		put(REQUEST, "{}");
+		put(RECEIPT, "{}");
+		assertHostAndStatusPending(false);
+		assertEquals(List.of(), settingWrites);
+		assertEquals(List.of(REQUEST, RECEIPT), haFiles());
+
+		// 停用沒完成：備機的 releasePending 不可混進 peer
+		enableWithConf("master");
+		shortWait();
+		assertFalse(service.releaseVip());
+		replyBody = PEER_OK.replace("\"version\"", "\"releasePending\":true,\"version\"");
+		assertHostAndStatusPending(true);
+		JsonNode peer = obj(output(as(superAdmin), controller::status)).path("peer");
+		assertTrue(peer.path("reachable").booleanValue());
+		assertFalse(peer.has("releasePending"));
+
+		// 已解除、VIP 還在網卡上
+		service.clear();
+		answer(true);
+		List<String> evidence = evidence();
+		settingWrites.clear();
+		assertHostAndStatusPending(true);
+		assertEquals(evidence, evidence());
+		assertEquals(List.of(), settingWrites);
+	}
+
+	@Test
+	void host_recheckClearsAfterLateReceipt() throws Exception {
+		shortWait();
+		int round = 0;
+		// status 走 localStatus()，同樣要收尾
+		for (Supplier<JsonResult> query : List.<Supplier<JsonResult>>of(controller::host, controller::status)) {
+			enableWithConf("backup");
+			assertReleased(false, as(superAdmin));
+			String id = settings.get(PENDING);
+			assertNotNull(id);
+			assertEquals(id, requestId());
+			List<String> evidence = evidence();
+			assertPending(true, query);
+			assertEquals(evidence, evidence());
+
+			answer(false);
+			assertPending(false, query);
+			assertEquals(List.of(), settingRows());
+			assertEquals(List.of(), haFiles());
+			assertEquals(++round, requestsWritten);
+
+			settingWrites.clear();
+			assertPending(false, query);
+			assertEquals(List.of(), settingWrites, "收尾只做一次");
+		}
+	}
+
+	@Test
+	void localStatus_whileEnabled_keepsEvidence() throws Exception {
+		enableWithConf("master");
+		shortWait();
+		assertFalse(service.releaseVip());
+		String id = settings.get(PENDING);
+		assertNotNull(id);
+		assertEquals(id, requestId());
+		assertEquals(Boolean.TRUE, service.localStatus().get("releasePending"));
+
+		answer(false);
+		List<String> evidence = evidence();
+		settingWrites.clear();
+		assertEquals(Boolean.FALSE, service.localStatus().get("releasePending"));
+		assertPending(false, controller::host);
+		assertEquals(evidence, evidence());
+		assertEquals(List.of(), settingWrites);
+
+		// 證據還在，重按停用才不會重發
+		assertTrue(service.releaseVip());
+		assertEquals(id, requestId());
+		assertEquals(1, requestsWritten);
+	}
+
+	private void assertReleased(boolean expected, FakeContext context) throws IOException {
+		assertEquals(JSON.readTree("{\"released\":" + expected + "}"), obj(output(context, controller::release)));
+	}
+
+	private void assertHostAndStatusPending(boolean expected) throws IOException {
+		assertPending(expected, controller::host);
+		assertPending(expected, controller::status);
+	}
+
+	/** 和 JSON 的布林值比，少了這個鍵也會失敗 */
+	private void assertPending(boolean expected, Supplier<JsonResult> query) throws IOException {
+		assertEquals(JSON.readTree(String.valueOf(expected)), obj(output(as(superAdmin), query)).get("releasePending"));
+	}
+
+	/** 預期等不到回執的案例用 */
+	private void shortWait() {
+		ReflectUtil.setFieldValue(service, "releaseWaitMs", 200L);
+	}
+
+	private void enableWithConf(String role) throws IOException {
+		enable(role);
+		service.writeConf(haConfig(role));
+	}
+
+	/** 代替 keepalived 服務：等請求出現、設定檔刪掉才回執 */
+	private Future<Void> answerWhenRequested() {
+		return executor.submit(() -> {
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+			while (!Files.exists(file(REQUEST)) || Files.exists(file(CONF))) {
+				assertTrue(System.nanoTime() < deadline, "等不到請求");
+				Thread.sleep(5);
+			}
+			answer(false);
+			return null;
+		});
+	}
+
+	/** 依現在的請求寫回執；held 是 VIP 還在網卡上 */
+	private void answer(boolean held) throws IOException {
+		ObjectNode receipt = (ObjectNode) JSON.readTree(Files.readString(file(REQUEST)));
+		receipt.put("held", held);
+		put(RECEIPT, receipt.toString());
+	}
+
+	private String requestId() throws IOException {
+		return JSON.readTree(Files.readString(file(REQUEST))).path("id").textValue();
+	}
+
+	/** ha.releasePending、請求與回執的內容，沒有的是 null */
+	private List<String> evidence() throws IOException {
+		List<String> evidence = new ArrayList<>();
+		evidence.add(settings.get(PENDING));
+		for (String name : List.of(REQUEST, RECEIPT)) {
+			evidence.add(Files.exists(file(name)) ? Files.readString(file(name)) : null);
+		}
+		return evidence;
+	}
+
+	private List<String> haFiles() throws IOException {
+		try (Stream<Path> files = Files.list(home.resolve("ha"))) {
+			return files.map(p -> p.getFileName().toString()).sorted().toList();
+		}
+	}
+
+	private Path file(String name) {
+		return home.resolve("ha").resolve(name);
+	}
+
 	/** 和 JSON 的布林值比，少了這個鍵也會失敗 */
 	private void assertFirstCertPending(boolean expected, String reason) throws IOException {
 		assertEquals(JSON.readTree(String.valueOf(expected)), obj(output(as(superAdmin), controller::status)).get("firstCertPending"),
@@ -614,7 +883,11 @@ class HaControllerTest {
 	}
 
 	private void enable(String role) {
-		service.save(new HaConfig(role, VIP, remote.getId(), PEER_IP, SELF_IP, "eth1", 24, ROUTER_ID, AUTH_PASS));
+		service.save(haConfig(role));
+	}
+
+	private HaConfig haConfig(String role) {
+		return new HaConfig(role, VIP, remote.getId(), PEER_IP, SELF_IP, "eth1", 24, ROUTER_ID, AUTH_PASS);
 	}
 
 	private static FakeContext as(Admin admin) {

@@ -143,6 +143,7 @@ class HaServiceSettingTest {
 		expected.put("enabled", false);
 		expected.put("mailMissing", true);
 		expected.put("version", "9.9.9");
+		expected.put("releasePending", false);
 		assertEquals(expected, service.localStatus());
 
 		settings.set("mail", " ");
@@ -176,6 +177,7 @@ class HaServiceSettingTest {
 		Map<String, Object> expected = new HashMap<>(Map.of("enabled", true, "role", "master", "vip", VIP, "peerId", "7",
 				"peerIp", PEER_IP, "selfIp", SELF_IP, "mailMissing", true, "state", "MASTER", "hostFresh", true, "vipHere", true));
 		expected.put("version", "9.9.9");
+		expected.put("releasePending", false);
 		assertEquals(expected, service.localStatus());
 
 		putHost(System.currentTimeMillis() - 60_000, ETH0, ETH1);
