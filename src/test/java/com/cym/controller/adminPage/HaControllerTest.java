@@ -13,12 +13,14 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,10 +33,12 @@ import com.cym.config.VersionConfig;
 import com.cym.ext.HaConfig;
 import com.cym.ext.HaHost;
 import com.cym.model.Admin;
+import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -55,6 +59,8 @@ class HaControllerTest {
 	private static final String PEER_IP = "192.0.2.13";
 	private static final String AUTH_PASS = "Ha957Xyz";
 	private static final int ROUTER_ID = 251;
+	private static final String SOURCE_A = "99999999-8888-7777-6666-555555555555";
+	private static final String SOURCE_C = "11111111-2222-3333-4444-555555555555";
 	private static final String INTERFACES = "[{\"name\":\"eth0\",\"address\":\"192.0.2.11\",\"prefix\":25},"
 			+ "{\"name\":\"eth1\",\"address\":\"" + SELF_IP + "\",\"prefix\":24}]";
 	/** 多帶 authPass、routerId：對方就算回了也不可轉出去 */
@@ -93,6 +99,20 @@ class HaControllerTest {
 		public HaHost readHost() {
 			hostReads++;
 			return super.readHost();
+		}
+	};
+	private int syncReads;
+	private final HaSyncService syncService = new HaSyncService() {
+		@Override
+		public String fingerprint(String category) {
+			syncReads++;
+			return super.fingerprint(category);
+		}
+
+		@Override
+		public Map<String, String> pending(String owner) {
+			syncReads++;
+			return super.pending(owner);
 		}
 	};
 
@@ -135,7 +155,10 @@ class HaControllerTest {
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "m", messages);
+		ReflectUtil.setFieldValue(syncService, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(syncService, "settingService", settings);
 		controller.haService = service;
+		controller.haSyncService = syncService;
 		controller.settingService = settings;
 		controller.versionConfig = versionConfig;
 
@@ -316,6 +339,78 @@ class HaControllerTest {
 		Files.delete(home.resolve("ha").resolve("host.json"));
 		assertEquals(JSON.readTree("{\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[]," + disabled),
 				obj(output(as(superAdmin), controller::host)));
+	}
+
+	@Test
+	void syncState_limitedAdmin_denied() throws Exception {
+		syncService.commitSelf("sync-1", HaSyncService.CATEGORIES);
+		syncService.markFailed(SOURCE_A, List.of("cert"));
+		String denied = messages.get("remoteStr.noPermission");
+		assertNotNull(denied);
+		syncReads = 0;
+		for (FakeContext context : List.of(as(limitedAdmin), withKey(credits.make(limitedAdmin.getId())), withKey("unknown"))) {
+			ContextHolder.currentSet(context);
+			JsonResult<?> result = controller.syncState(SOURCE_A);
+			assertFalse(result.isSuccess());
+			assertEquals(denied, result.getMsg());
+			assertNull(result.getObj());
+			assertEquals("", context.outputText());
+		}
+		assertEquals(0, syncReads);
+
+		output(as(superAdmin), () -> controller.syncState(SOURCE_A));
+		assertEquals(10, syncReads, "超管才會讀 9 類的指紋與待套用");
+	}
+
+	@Test
+	void syncState_reportsChanged() throws Exception {
+		// 沒有同步過：syncId 是 null，不是少了鍵
+		assertEquals(JSON.readTree(expected(null, HaSyncService.CATEGORIES)), syncState(as(superAdmin), SOURCE_A));
+
+		// 主機帶 creditKey 來查，沒有 session
+		syncService.commitSelf("sync-1", HaSyncService.CATEGORIES);
+		String creditKey = credits.make(superAdmin.getId());
+		assertEquals(JSON.readTree(expected("sync-1", List.of())), syncState(withKey(creditKey), SOURCE_A));
+
+		Basic basic = new Basic("worker_processes", "auto", 1L);
+		sql.insertOrUpdate(basic);
+		assertEquals(JSON.readTree(expected("sync-1", List.of("basic"))), syncState(as(superAdmin), SOURCE_A));
+		sql.deleteById(basic.getId(), Basic.class);
+		assertEquals(JSON.readTree(expected("sync-1", List.of())), syncState(as(superAdmin), SOURCE_A));
+
+		enable("backup");
+		String output = output(withKey(creditKey), () -> controller.syncState(SOURCE_A));
+		for (String secret : List.of(AUTH_PASS, "authPass", "routerId", creditKey, "creditKey")) {
+			assertFalse(output.contains(secret), secret);
+		}
+	}
+
+	@Test
+	void syncState_otherSource_notMixed() throws Exception {
+		settings.set("ha.applyPending." + SOURCE_A, "http=resynced,cert=failed");
+		settings.set("ha.applyPending." + SOURCE_C, "basic=failed");
+		assertEquals(JSON.readTree("{\"http\":\"resynced\",\"cert\":\"failed\"}"),
+				syncState(as(superAdmin), SOURCE_A).get("pending"));
+		assertEquals(JSON.readTree("{\"basic\":\"failed\"}"), syncState(as(superAdmin), SOURCE_C).get("pending"));
+
+		assertEquals(JSON.readTree("{}"), syncState(as(superAdmin), "never-seen").get("pending"));
+		// 不合格的來源就算設定裡剛好有同名的鍵也不回
+		for (String source : new String[] { null, "", " ", "a.b", "a".repeat(65) }) {
+			settings.set("ha.applyPending." + source, "basic=failed");
+			assertEquals(JSON.readTree("{}"), syncState(as(superAdmin), source).get("pending"), source);
+		}
+	}
+
+	/** 預期的 obj：每一類都是同一個同步編號，changed 裡的類別改過，沒有待套用 */
+	private static String expected(String syncId, List<String> changed) {
+		return HaSyncService.CATEGORIES.stream()
+				.map(category -> "{\"category\":\"" + category + "\",\"syncId\":" + (syncId == null ? "null" : "\"" + syncId + "\"")
+						+ ",\"changed\":" + changed.contains(category) + "}")
+				.collect(Collectors.joining(",", "{\"categories\":[", "],\"pending\":{}}"));
+	}
+
+	private JsonNode syncState(FakeContext context, String sourceId) throws IOException {
+		return obj(output(context, () -> controller.syncState(sourceId)));
 	}
 
 	private void awaitRelease() {
