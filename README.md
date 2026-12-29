@@ -160,7 +160,7 @@ Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the 
 
 - Both hosts and the VIP must be in the same subnet. Cloud hosts that do not let you move an IP yourself cannot be used.
 - The firewalls of both hosts must allow VRRP (IP protocol 112) from each other, otherwise both hosts will hold the VIP.
-- Both hosts must run the same nginxWebUI version. Set `NGINX_WEBUI_VERSION` to the same version number in `.env` on both, not to `latest`.
+- Both hosts must run the same nginxWebUI version, and it must be one that includes this feature. Set `NGINX_WEBUI_VERSION` to the same version number in `.env` on both, not to `latest`.
 - The backup node on the "Remote Server" page must be set up with its IP, not with a domain name.
 - The VIP must be an IPv4 address that nobody uses yet.
 - There can be only one pair at a time: one primary and one backup.

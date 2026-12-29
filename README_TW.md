@@ -160,7 +160,7 @@ docker compose --profile security up -d
 
 - 兩台與 VIP 必須在同一個網段。不准自行搬 IP 的雲主機不能用。
 - 兩台主機的防火牆要互相放行 VRRP（IP protocol 112），否則兩台會同時持有 VIP。
-- 兩台的 nginxWebUI 必須是同一版。請在兩台的 `.env` 把 `NGINX_WEBUI_VERSION` 設成同一個版號，不要用 `latest`。
+- 兩台的 nginxWebUI 必須是同一版，而且是含主備功能的版本。請在兩台的 `.env` 把 `NGINX_WEBUI_VERSION` 設成同一個版號，不要用 `latest`。
 - 「遠端伺服器」頁裡的備機節點要用 IP 設定，不能用網域名稱。
 - VIP 必須是還沒有人使用的 IPv4 位址。
 - 同時只能有一組主備：一台主機、一台備機。

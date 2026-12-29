@@ -14,8 +14,9 @@
 # Usage: [NWU_CONF_DIR=<dir>] sh docker/test/keepalived-failover.sh <image>
 #   NWU_CONF_DIR  use <dir>/a/keepalived.conf and <dir>/b/keepalived.conf instead of the ones written here. They have to fit
 #                 this network: A 198.18.56.11 with the higher priority and without nopreempt, B 198.18.56.12,
-#                 VIP 198.18.56.100, interface eth0, and call "check" and "notify <version>" of the launcher. Names, version
-#                 and priority numbers are free.
+#                 VIP 198.18.56.100, interface eth0. They have to call "check" and "notify <version>" of the launcher and to
+#                 set unicast_src_ip: without version, VIP and unicast_src_ip there is no active.json, and step 1 fails.
+#                 Names, version and priority numbers are free.
 set -u
 export MSYS_NO_PATHCONV=1
 IMAGE="${1:?usage: keepalived-failover.sh <image>}"
@@ -39,7 +40,7 @@ cleanup() {
   docker network rm "$NAME" >/dev/null 2>&1
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' HUP INT TERM
 
 die() { echo "$*" >&2; exit 1; }
 
