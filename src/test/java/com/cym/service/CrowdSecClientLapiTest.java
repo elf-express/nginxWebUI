@@ -557,4 +557,17 @@ class CrowdSecClientLapiTest {
 		lapi.decisionsStatus = 499;
 		assertPlainFailure(499, () -> c.decisionsForIpRaw("203.0.113.5"));
 	}
+
+	/** 每一筆 DELETE 都回 503：第一筆就停，不把剩下的當成部分失敗繼續刪 */
+	@Test
+	void deleteByReasonPrefixStopsAtFirstServerError() {
+		lapi.decisionsJson = "[{\"id\":1,\"scenario\":\"nginxwebui:as-ban:AS64500\"},"
+				+ "{\"id\":2,\"scenario\":\"nginxwebui:as-ban:AS64501\"}]";
+		lapi.deleteStatus = 503;
+
+		assertThrows(CrowdSecClient.LapiUnavailableException.class,
+				() -> client().deleteDecisionsByReasonPrefix("nginxwebui:as-ban:AS"));
+
+		assertEquals(List.of("/v1/decisions/1"), lapi.deletes);
+	}
 }

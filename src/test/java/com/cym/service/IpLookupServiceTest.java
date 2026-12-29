@@ -473,6 +473,27 @@ class IpLookupServiceTest {
 	}
 
 	@Test
+	void serverErrorLapiGivesLapiUnavailableReason() throws Exception {
+		// LAPI 開著但回 500：同樣歸為 crowdsec_lapi_unavailable
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", "machine-pass-0123456789", "bouncer-key-0123456789")) {
+			lapi.decisionsStatus = 500;
+			Map<String, String> env = new HashMap<>();
+			env.put("CROWDSEC_LAPI_URL", lapi.url());
+			env.put("CROWDSEC_BOUNCER_KEY", "bouncer-key-0123456789");
+			CrowdSecClient client = new CrowdSecClient();
+			client.credentials = new CrowdSecCredentials(env::get, Path.of("target", "no-secrets-ip-lookup"));
+			svc.canReadCrowdSec = client::canRead;
+			svc.decisionsOf = client::decisionsForIpRaw;
+
+			IpLookupService.Layer c = layer(svc.lookup("203.0.113.5"), "crowdsec");
+
+			assertEquals("unavailable", c.state());
+			assertEquals(CrowdSecClient.LapiUnavailableException.CODE, c.reason());
+			assertEquals(1, lapi.decisionQueries.size());
+		}
+	}
+
+	@Test
 	void crowdsecUnavailableKeepsOtherLayers() {
 		canRead = false;
 		list("deny", "bad", "203.0.113.5");
