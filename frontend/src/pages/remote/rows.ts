@@ -28,6 +28,15 @@ export function rowActions(row: RemoteRow, ctx: { projectVersion: string; superA
   return { change: online && row.version === ctx.projectVersion, seeConf: online, edit: editable, del: editable }
 }
 
+/** 主備的列狀態；haPeerId 是空字串代表沒有備機可標 */
+export function haRowState(row: RemoteRow, ctx: { superAdmin: boolean; haEnabled: boolean; haPeerId: string }) {
+  return {
+    ha: ctx.superAdmin && row.type === 0 && row.id !== 'local',
+    haDisabled: ctx.haEnabled,
+    haStandby: ctx.haPeerId !== '' && row.id === ctx.haPeerId,
+  }
+}
+
 export function directCounts(rows: RemoteRow[], groupId: string) {
   let servers = 0
   let groups = 0

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { directCounts, nginxState, rowActions, statusState } from './rows'
+import { directCounts, haRowState, nginxState, rowActions, statusState } from './rows'
 import type { RemoteRow } from './types'
 
 const row: RemoteRow = { id: 's', type: 0, parentId: 'g', protocol: 'http', ip: 'localhost',
@@ -36,4 +36,23 @@ it('group actions only for super admin', () => {
 it('directCounts counts direct children only', () => {
   expect(directCounts([row, { ...row, id: 'g2', type: 1 }, { ...row, id: 's2', parentId: 'g2' }], 'g'))
     .toEqual({ servers: 1, groups: 1 })
+})
+const haCtx = { superAdmin: true, haEnabled: false, haPeerId: '' }
+it('failover entry needs super admin, a server row and a remote node', () => {
+  expect(haRowState(row, haCtx)).toEqual({ ha: true, haDisabled: false, haStandby: false })
+  expect(haRowState(row, { ...haCtx, superAdmin: false }).ha).toBe(false)
+  expect(haRowState({ ...row, type: 1 }, haCtx).ha).toBe(false)
+  expect(haRowState({ ...row, id: 'local' }, haCtx).ha).toBe(false)
+})
+it('failover entry stays on offline nodes', () => {
+  expect(haRowState({ ...row, status: 0 }, haCtx).ha).toBe(true)
+})
+it('failover entry is disabled, not hidden, while a pair is active', () => {
+  expect(haRowState(row, { ...haCtx, haEnabled: true })).toMatchObject({ ha: true, haDisabled: true })
+})
+it('only the peer row is the standby', () => {
+  const ctx = { ...haCtx, haEnabled: true, haPeerId: 's' }
+  expect(haRowState(row, ctx).haStandby).toBe(true)
+  expect(haRowState({ ...row, id: 's2' }, ctx).haStandby).toBe(false)
+  expect(haRowState({ ...row, id: '' }, { ...ctx, haPeerId: '' }).haStandby).toBe(false)
 })

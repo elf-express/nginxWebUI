@@ -9,7 +9,7 @@ import { collectServers, toPickerNodes, type TreeNode } from '../../shared/tree'
 import { ASYC_DATA, ASYC_DATA_LABEL, fetchCmdTree, runAsyc, type AsycData, type AsycResult } from './opsApi'
 
 const props = defineProps<{ open: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; done: [] }>()
 const tree = ref<TreeNode[]>()
 const sources = computed(() => toPickerNodes(tree.value ?? [], { groupSelectable: false }))
 const targets = computed(() => toPickerNodes(tree.value ?? [], { groupSelectable: true }))
@@ -62,6 +62,8 @@ function submit() {
       notifyError(e)
     } finally {
       busy.value = false
+      // 失敗也要通知：可能已有部分節點同步完
+      emit('done')
     }
   }, [names, servers.length])
 }

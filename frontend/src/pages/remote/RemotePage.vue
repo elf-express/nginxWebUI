@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Button, Switch, Typography } from 'ant-design-vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { Button, Switch, Tag, Typography } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
@@ -13,12 +13,15 @@ import AsycModal from './AsycModal.vue'
 import NginxMonitorModal from './NginxMonitorModal.vue'
 import GroupFormModal from './GroupFormModal.vue'
 import ServerFormModal from './ServerFormModal.vue'
+import HaEnableModal from './HaEnableModal.vue'
+import HaStatusPanel from './HaStatusPanel.vue'
 import {
   changeTo, delGroup, delRemote, fetchDetail, fetchGroupDetail, fetchGroupTree, fetchPageData,
   fetchRows, readLocalConf, readRemoteConf, setMonitor,
 } from './api'
-import { directCounts, nginxState, rowActions, statusState } from './rows'
-import type { GroupForm, RemotePageData, RemoteRow, ServerForm } from './types'
+import { fetchHaStatus } from './haApi'
+import { directCounts, haRowState, nginxState, rowActions, statusState } from './rows'
+import type { GroupForm, HaStatus, RemotePageData, RemoteRow, ServerForm } from './types'
 
 const page = ref<RemotePageData>()
 const cmdOpen = ref(false)
@@ -36,6 +39,7 @@ const opening = ref(false)
 const pending = ref(new Set<string>())
 
 async function load() {
+  void readHa()
   try {
     const [data, list] = await Promise.all([fetchPageData(), fetchRows()])
     page.value = data
@@ -55,6 +59,72 @@ async function refreshRows() {
     notifyError(error)
     loadError.value = true
   }
+}
+
+const HA_POLL_MS = 30_000
+const haStatus = shallowRef<HaStatus | null>(null)
+/** 再上一次成功讀到的狀態 */
+const haPrev = shallowRef<HaStatus | null>(null)
+const haAfterSync = ref(false)
+const haLoadError = ref(false)
+const haOpen = ref(false)
+const haRow = shallowRef<RemoteRow | null>(null)
+const haPanel = ref<InstanceType<typeof HaStatusPanel> | null>(null)
+const haEnabled = computed(() => !!haStatus.value?.enabled)
+const haPeerId = computed(() => {
+  const status = haStatus.value
+  return status?.enabled && status.peer?.enabled !== false ? status.peerId ?? '' : ''
+})
+// 不放進 records：records 一重算，表格就會把收合的分組全部展開
+const haState = (record: Record<string, unknown>) => haRowState(record as unknown as RemoteRow, {
+  superAdmin: !!page.value?.superAdmin, haEnabled: haEnabled.value, haPeerId: haPeerId.value,
+})
+
+/** 只採用最後發出的那一次；停用前發出的讀取晚回來時是舊狀態 */
+let haRequest = 0
+let haReading = false
+async function readHa(afterSync = false) {
+  const request = ++haRequest
+  haReading = true
+  try {
+    const status = await fetchHaStatus()
+    if (request !== haRequest) return
+    haPrev.value = haStatus.value
+    haStatus.value = status ?? null
+    haAfterSync.value = afterSync
+    haLoadError.value = false
+  } catch {
+    if (request === haRequest) haLoadError.value = true
+  } finally {
+    if (request === haRequest) haReading = false
+  }
+}
+
+let haTimer: ReturnType<typeof setInterval> | undefined
+watch(haEnabled, enabled => {
+  clearInterval(haTimer)
+  if (!enabled) return
+  haTimer = setInterval(() => {
+    if (!haReading) void readHa()
+  }, HA_POLL_MS)
+  // 入口鈕即將停用，焦點留在上面會掉到 body
+  if ((document.activeElement as HTMLElement | null)?.dataset.action === 'ha-enable') void nextTick(focusHaPanel)
+})
+onBeforeUnmount(() => {
+  clearInterval(haTimer)
+  haRequest++
+})
+
+const focusHaPanel = () => haPanel.value?.$el.focus()
+let haEntry: HTMLButtonElement | undefined
+function openHa(id: string, event: MouseEvent) {
+  haRow.value = rows.value.find(row => row.id === id) ?? null
+  haEntry = event.currentTarget as HTMLButtonElement
+  haOpen.value = true
+}
+function closeHa() {
+  haOpen.value = false
+  void nextTick(() => haEntry?.isConnected && !haEntry.disabled ? haEntry.focus() : focusHaPanel())
 }
 
 const columns = [
@@ -164,9 +234,16 @@ function remove(id: string) {
       <Button v-if="page?.superAdmin" data-action="monitor" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
       <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
     </template>
+    <HaStatusPanel
+      ref="haPanel" :status="haStatus" :prev="haPrev" :after-sync="haAfterSync" :load-error="haLoadError"
+      @changed="readHa()"
+    />
     <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'addr'">
+        <template v-if="column.dataIndex === 'descr' && haState(record).haStandby">
+          {{ record.descr }} <Tag>{{ t('remoteStr.haStandby') }}</Tag>
+        </template>
+        <template v-else-if="column.key === 'addr'">
           <template v-if="record.type === 0 && record.id !== 'local'">{{ record.protocol }}://{{ record.ip }}:{{ record.port }}</template>
         </template>
         <template v-else-if="column.key === 'nginx' || column.key === 'status'">
@@ -202,6 +279,13 @@ function remove(id: string) {
           <Button v-if="record.actions.del" danger size="small" :data-row-id="record.id" data-action="del" @click="remove(record.id)">
             {{ t('commonStr.del') }}
           </Button>
+          <Button
+            v-if="haState(record).ha" size="small" :data-row-id="record.id" data-action="ha-enable"
+            :disabled="haState(record).haDisabled" :aria-label="t('remoteStr.haEnableFor', record.descr || record.ip)"
+            @click="openHa(record.id, $event)"
+          >
+            {{ t('remoteStr.haEnable') }}
+          </Button>
         </div>
       </template>
     </PlainTable>
@@ -216,7 +300,10 @@ function remove(id: string) {
     <CmdModal
       v-if="page" :open="cmdOpen" :start-cmds="page.startCmds" :stop-cmds="page.stopCmds" @close="cmdOpen = false"
     />
-    <AsycModal :open="asycOpen" @close="asycOpen = false" />
+    <AsycModal :open="asycOpen" @close="asycOpen = false" @done="readHa(true)" />
+    <HaEnableModal
+      :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="readHa()" @close="closeHa"
+    />
     <NginxMonitorModal :open="monitorOpen" @close="monitorOpen = false" />
     <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
   </PageFrame>
