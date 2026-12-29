@@ -36,7 +36,7 @@ GET /adminPage/conf/pageData MUST 允許不帶 CSRF header 讀取，且不修改
 
 ### Requirement: conf 有 Vue 版並預設顯示
 
-系統 MUST 預設顯示 Vue 啟用配置頁，並保留舊版入口。
+系統 MUST 一律顯示 Vue 啟用配置頁；網址帶 `legacy=1` 時也是 Vue 頁，沒有舊版入口。
 
 #### Scenario: 開啟 /adminPage/conf
 
@@ -46,26 +46,21 @@ GET /adminPage/conf/pageData MUST 允許不帶 CSRF header 讀取，且不修改
 #### Scenario: 開啟 /adminPage/conf?legacy=1
 
 - **WHEN** 開啟 /adminPage/conf?legacy=1
-- **THEN** 舊頁包含 #nginxContent 與 #cmdForm。
+- **THEN** `#app h1` 顯示 `menuStr.conf`，`#cmdForm`、`#nginxContent` 數量都是 0。
 
 ### Requirement: conf 讀取失敗的處理
 
-conf 頁 MUST 依失敗的資源與狀態選擇回到舊版或提供重試。
-
-#### Scenario: 開啟 /adminPage/conf，conf bundle 回 404 或 /adminPage/i18n 回 500
-
-- **WHEN** 開啟 /adminPage/conf，conf bundle 回 404 或 /adminPage/i18n 回 500
-- **THEN** 顯示舊頁，網址含 legacy=1。
+conf 頁 MUST 依失敗的資源顯示訊息，不轉到別頁、網址不加 `legacy=1`：頁面程式、分塊或 `/adminPage/i18n` 載入失敗顯示載入失敗訊息與重新載入按鈕（字典可用時取自字典，字典失敗時是內建英文句）；已切到遠端節點而 `conf/pageData` 回 404 顯示「節點版本過舊，請先升級」（三語），不自動重新載入（畫面有手動的重新載入鈕）；其他讀取失敗（含本機 404）顯示 `spaStr.loadFailed` 並可按 `spaStr.reload`。
 
 #### Scenario: conf/pageData 回 500
 
 - **WHEN** conf/pageData 回 500
 - **THEN** 顯示 spaStr.loadFailed，服務恢復後按 spaStr.reload 即可正常顯示。
 
-#### Scenario: conf/pageData 回 404
+#### Scenario: 已切到遠端節點，conf/pageData 回 404
 
-- **WHEN** conf/pageData 回 404
-- **THEN** 自動回舊頁。
+- **WHEN** 已切到遠端節點，`conf/pageData` 回 404，開啟 `/adminPage/conf`
+- **THEN** 顯示「節點版本過舊，請先升級」，`#cmdForm` 數量 0。
 
 ### Requirement: 英文語系沒有中文殘留（conf）
 
@@ -83,7 +78,7 @@ Vue conf 頁 MUST 依語系顯示介面文字。簡中、繁中與英文 propert
 
 ### Requirement: 路徑設定
 
-/adminPage/conf MUST 依 conf/pageData 顯示 confStr.nginxExe（必填星號）、confStr.nginxDir、confStr.target（必填星號）。POST saveCmd 時一次送 nginxExe、nginxDir、nginxPath。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
+/adminPage/conf MUST 依 conf/pageData 顯示 confStr.nginxExe（必填星號）、confStr.nginxDir、confStr.target（必填星號）。三個路徑欄位的值以文字放進輸入框，不當成 HTML。POST saveCmd 時一次送 nginxExe、nginxDir、nginxPath。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 輸入存在的 nginxDir 並停止輸入約 500 毫秒
 
@@ -105,9 +100,14 @@ Vue conf 頁 MUST 依語系顯示介面文字。簡中、繁中與英文 propert
 - **WHEN** 變更 nginxPath 後 300 毫秒內開啟備份對話框並還原
 - **THEN** 先送 saveCmd 並等回應，再送 bak/replace，不顯示 confStr.nginxPathInvalid。
 
+#### Scenario: 路徑值含標記
+
+- **WHEN** setting `nginxDir` 直接存成 `"><i id=p1>`，超管開 `/adminPage/conf`
+- **THEN** 頁面沒有 `#p1`，`#conf-nginxDir` 仍是一個輸入框。
+
 ### Requirement: 右側目標檔案與拆分子檔
 
-/adminPage/conf 右側 MUST 在 confStr.target 下以灰底唯讀編輯器顯示 loadOrg 的目標檔案。
+/adminPage/conf 右側 MUST 在 confStr.target 下以灰底唯讀編輯器顯示 loadOrg 的目標檔案。子檔檔名以文字顯示，收合展開不執行檔名裡的字串。
 
 #### Scenario: nginxPath 指向存在的檔案
 
@@ -128,6 +128,11 @@ Vue conf 頁 MUST 依語系顯示介面文字。簡中、繁中與英文 propert
 
 - **WHEN** decompose 為 true 且有三個子檔
 - **THEN** 主檔下列出三個檔名，初始收合。點標題或按 Enter 只展開該檔並 refresh 編輯器，唯讀顯示 conf.d 內文，再點即收合。即使內容含結束標籤和 img 標記也照字面顯示，window.__x 保持未定義。
+
+#### Scenario: 子檔檔名含標記或引號
+
+- **WHEN** 攔截 `conf/loadConf` 與 `conf/loadOrg`，子檔清單含 `<i id=n1>.conf` 與 `a');window.__q=1;('.conf`，超管開 `/adminPage/conf`，點第二個子檔標題收合再展開
+- **THEN** 兩側子檔標題的文字含原檔名，頁面沒有 `#n1`，`window.__q` 是 undefined。
 
 ### Requirement: 左側生成設定與拆分子檔
 
@@ -211,7 +216,7 @@ confStr.verifyFile MUST 先檢查三個路徑，通過才 POST checkDetail，送
 
 ### Requirement: 替換
 
-confStr.replaceFile MUST 在 nginxPath 為空時提示 confStr.jserror2，有路徑時先以 confStr.replaceConfirm 確認。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
+confStr.replaceFile MUST 在 nginxPath 為空時提示 confStr.jserror2，有路徑時先以 confStr.replaceConfirm 確認。路徑存檔還沒回來時按替換並確認，MUST 等 `conf/saveCmd` 的回應回來後才送 `conf/replace`。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 取消或確認替換
 
@@ -227,6 +232,11 @@ confStr.replaceFile MUST 在 nginxPath 為空時提示 confStr.jserror2，有路
 
 - **WHEN** 替換失敗
 - **THEN** 對話框照字面顯示 msg。
+
+#### Scenario: 改完設定檔欄位後直接按替換
+
+- **WHEN** 超管在 `/adminPage/conf` 改完設定檔欄位後不等 500 毫秒就按替換並確認
+- **THEN** `conf/saveCmd` 的回應先回來，之後才送 `conf/replace`。
 
 ### Requirement: 重載
 
@@ -310,7 +320,7 @@ confStr.start／confStr.stop MUST 先 POST getLastCmd，type 分別為 cmdStart�
 
 ### Requirement: 備份對話框的入口與列表
 
-/adminPage/conf 的 bakStr.bakFile 按鈕 MUST 開啟標題為 bakStr.bakFile 的對話框。上方有紅色 bakStr.clear，表格欄位為 commonStr.createTime、commonStr.operation，時間由新至舊。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
+/adminPage/conf 的 bakStr.bakFile 按鈕 MUST 開啟標題為 bakStr.bakFile 的對話框。上方有紅色 bakStr.clear，表格欄位為 commonStr.createTime、commonStr.operation，時間由新至舊。備份時間以文字顯示，不當成 HTML。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 共有 12 份備份時開啟對話框
 
@@ -321,6 +331,11 @@ confStr.start／confStr.stop MUST 先 POST getLastCmd，type 分別為 cmdStart�
 
 - **WHEN** 讀取失敗
 - **THEN** 顯示 commonStr.errorInfo 與重新載入按鈕。
+
+#### Scenario: 備份時間含標記
+
+- **WHEN** 資料庫有一筆備份，`time` 是 `<i id=t1>x</i>`，超管在 `/adminPage/conf` 開備份對話框
+- **THEN** 時間欄顯示這串文字，頁面沒有 `#t1`。
 
 ### Requirement: 指令與 nginx 輸出在後端跳脫
 
@@ -343,17 +358,12 @@ confStr.start／confStr.stop MUST 先 POST getLastCmd，type 分別為 cmdStart�
 
 ### Requirement: 畫面把已跳脫的輸出還原成原字元
 
-Vue 與舊頁顯示指令結果時，使用者看到的 MUST 是原本的字元，不是字元實體，也不會被當成 HTML；診斷卡片照舊出現。
+頁面顯示指令結果時，使用者看到的 MUST 是原本的字元，不是字元實體，也不會被當成 HTML；診斷卡片照舊出現。
 
 #### Scenario: `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf` 按校驗
 
 - **WHEN** `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf` 按校驗
 - **THEN** 結果對話框的輸出文字含 `unknown directive "foo" <img src=x onerror=window.__x=1>`，不含 `&lt;`、`&quot;`，出現片段為 `foo` 的診斷卡片，`window.__x` 是 undefined。
-
-#### Scenario: `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf?legacy=1` 按校驗
-
-- **WHEN** `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 `/adminPage/conf?legacy=1` 按校驗
-- **THEN** 彈窗的文字含 `unknown directive "foo" <img src=x onerror=window.__x=1>`，不含 `&lt;`、`&quot;`，出現片段為 `foo` 的診斷卡片，彈窗裡沒有 `img` 元素，`window.__x` 是 undefined。
 
 #### Scenario: `nginxExe` 指到假 nginx，它輸出 `nginx: [emerg] unknown directive "foo" <img src=x onerror=window.__x=1>` 並以 1 結束，超管在 Vue http 頁的參數啟用面板存檔
 
@@ -517,39 +527,6 @@ Vue 與舊頁顯示指令結果時，使用者看到的 MUST 是原本的字元�
 
 - **WHEN** 語系切到 `en_US`，在 Vue 的設定檔欄輸入存在的 `x.txt`
 - **THEN** 欄位下顯示新的英文句子。
-
-### Requirement: 移除舊版路徑欄位的逐字存檔
-
-舊版生成設定頁的三個路徑欄位 MUST NOT 每打一個字就送一次 `conf/saveCmd`。舊值：每打一個字就送一次。原因：每個字元都存檔，中途的不完整路徑必然不合格，既沒辦法顯示錯誤，也白送請求。遷移方式：欄位內容變更並離開欄位時存一次，不合格時顯示後端的 `msg`；存檔還沒回來時，替換與選完檔案後的重新載入會等它回來；校驗、重載、啟停照舊直接用欄位上的值，不依賴存檔。
-
-#### Scenario: 超管在 `/adminPage/conf?legacy=1` 的設定檔欄逐字輸入一個存在的 `.conf` 路徑
-
-- **WHEN** 超管在 `/adminPage/conf?legacy=1` 的設定檔欄逐字輸入一個存在的 `.conf` 路徑
-- **THEN** 輸入過程沒有 `conf/saveCmd` 請求，離開欄位後只送一次並存入。
-
-#### Scenario: 超管在 `/adminPage/conf?legacy=1` 的設定檔欄改成輸入存在的 `x.txt` 後離開欄位
-
-- **WHEN** 超管在 `/adminPage/conf?legacy=1` 的設定檔欄改成輸入存在的 `x.txt` 後離開欄位
-- **THEN** 顯示 `confStr.nginxPathInvalid`，setting 不變。
-
-#### Scenario: 超管在 `/adminPage/conf?legacy=1` 改完設定檔欄位後直接按替換並確認
-
-- **WHEN** 超管在 `/adminPage/conf?legacy=1` 改完設定檔欄位後直接按替換並確認
-- **THEN** `conf/saveCmd` 的回應先回來，之後才送 `conf/replace`；若存檔回應沒有 `nginxPath` 的值，不送 `conf/replace`。
-
-#### Scenario: 超管在 `/adminPage/conf?legacy=1` 用選擇檔案選一個合格的設定檔，而當時 `nginxExe` 欄位的值不合格
-
-- **WHEN** 超管在 `/adminPage/conf?legacy=1` 用選擇檔案選一個合格的設定檔，而當時 `nginxExe` 欄位的值不合格
-- **THEN** 存一次（`success:false`、`obj.nginxPath` 有值），右側照樣重新載入。
-
-### Requirement: 舊版生成設定頁開頁不寫設定
-
-GET `/adminPage/conf?legacy=1` MUST 只讀。舊值：把 `nginxPath`、`nginxExe`、`nginxDir` 經 `ToolUtils.handleConf` 整理後寫回 setting。原因：若寫回，開一次舊頁就會把不合格的值改寫掉，和「不改值」衝突。遷移方式：不需要，既有資料不動。
-
-#### Scenario: setting `nginxPath` 是 `/tmp/conf};/nginx.conf`，開 `/adminPage/conf?legacy=1`
-
-- **WHEN** setting `nginxPath` 是 `/tmp/conf};/nginx.conf`，開 `/adminPage/conf?legacy=1`
-- **THEN** 欄位顯示整理後的值，setting 仍是原字串。
 
 ### Requirement: 替換的操作人以驗證過的帳號為準
 
@@ -886,3 +863,22 @@ GET `/adminPage/conf?legacy=1` MUST 只讀。舊值：把 `nginxPath`、`nginxEx
 
 - **WHEN** 例外訊息是 `boom`；超管 POST `/adminPage/conf/checkDetail`，再 POST `/adminPage/conf/check`。
 - **THEN** 輸出含 `boom`（照舊）。
+
+### Requirement: 沒有執行檔設定時校驗指令不顯示 null
+
+資料庫沒有 `nginxExe` 設定列時，`conf/checkBase`，以及不帶 `nginxExe` 的 `conf/check`、`conf/checkDetail`，回應裡的指令 MUST 與 `nginxExe` 為空字串時相同，MUST NOT 含字面 `null`；照舊不執行、回校驗失敗。
+
+#### Scenario: 設定表沒有 `nginxExe` 這列，超管 POST `/adminPage/conf/checkBase`
+
+- **WHEN** 設定表沒有 `nginxExe` 這列，超管 POST `/adminPage/conf/checkBase`
+- **THEN** `success:false`，`msg` 含 `confStr.verifyFail`、不含 `null`、不含 `confStr.nginxPathInvalid`，指令與 `nginxExe` 存空字串時逐字相同。
+
+#### Scenario: 同上，超管 POST `/adminPage/conf/checkDetail`（不帶 `nginxExe`，帶合法 `json`）
+
+- **WHEN** 同上，超管 POST `/adminPage/conf/checkDetail`（不帶 `nginxExe`，帶合法 `json`）
+- **THEN** `obj.passed` 是 false，`obj.html` 不含 `null`。
+
+#### Scenario: `nginxExe` 存空字串，POST `checkBase`
+
+- **WHEN** `nginxExe` 存空字串，POST `checkBase`
+- **THEN** 與現在相同（`78` 的既有測試照舊通過）。

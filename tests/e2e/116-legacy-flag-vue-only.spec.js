@@ -20,11 +20,17 @@ test.afterEach(async ({ page }, testInfo) => {
       const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       for (let n = w.nextNode(); n; n = w.nextNode()) if (/[A-Z2-7]{32}/.test(n.nodeValue) && n.parentElement) n.parentElement.setAttribute('data-e613-mask', '');
     });
-    const png = testInfo.outputPath('masked-failure.png');
-    await page.screenshot({ path: png, mask: SECRET_MASKS.map((s) => page.locator(s)), maskColor: '#FF00FF', animations: 'disabled' });
-    await testInfo.attach('masked-failure', { path: png, contentType: 'image/png' });
+    const mask = SECRET_MASKS.map((s) => page.locator(s));
+    const boxes = [];
+    for (const sel of SECRET_MASKS) for (const el of await page.locator(sel).all()) { const b = await el.boundingBox(); if (b) boxes.push({ sel, ...b }); }
+    const png = testInfo.outputPath('e613-masked-failure.png');
+    const json = testInfo.outputPath('e613-mask-boxes.json');
+    await page.screenshot({ path: png, mask, maskColor: '#FF00FF', scale: 'css', animations: 'disabled' });
+    fs.writeFileSync(json, JSON.stringify(boxes));
+    await testInfo.attach('e613-masked-failure', { path: png, contentType: 'image/png' });
+    await testInfo.attach('e613-mask-boxes', { path: json, contentType: 'application/json' });
   } catch (e) {
-    await testInfo.attach('masked-failure-error', { body: String(e && e.name), contentType: 'text/plain' });
+    await testInfo.attach('e613-masked-failure-error', { body: String(e && e.name), contentType: 'text/plain' });
   }
 });
 
@@ -367,7 +373,7 @@ test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
     // 監聽先掛好再開頁；basic 不管回哪一版都等內容畫出來
     for (const [target, ready] of [
       ['/adminPage/basic?legacy=1', '#app h1, .layui-body .layui-table'],
-      [url, '#app [data-testid="net-chart"][role="img"] canvas'],
+      [url, '#app [data-testid="system-card"]'],
     ]) {
       const tab = await page.context().newPage();
       const echarts = [];

@@ -128,7 +128,7 @@ public class ShellController extends BaseController {
 		return messages;
 	}
 
-	/** 首頁加四組，項目與 menu.html 相同；superAdmin=false 不含管理員與 SSO */
+	/** 首頁加四組；superAdmin=false 不含管理員與 SSO */
 	static Map<String, Object> menu(boolean superAdmin) {
 		List<Map<String, Object>> config = new ArrayList<>();
 		config.add(item("basic", "/adminPage/basic", "set", null));
@@ -173,7 +173,7 @@ public class ShellController extends BaseController {
 		Map<String, Object> group = new LinkedHashMap<>();
 		group.put("key", key);
 		group.put("labelKey", labelKey);
-		group.put("icon", "layui-icon-" + icon);
+		group.put("icon", icon);
 		group.put("items", items);
 		return group;
 	}
@@ -183,7 +183,7 @@ public class ShellController extends BaseController {
 		item.put("key", key);
 		item.put("labelKey", "menuStr." + key);
 		item.put("path", path);
-		item.put("icon", "layui-icon-" + icon);
+		item.put("icon", icon);
 		item.put("target", target);
 		item.put("activePaths", List.of(activePaths));
 		return item;

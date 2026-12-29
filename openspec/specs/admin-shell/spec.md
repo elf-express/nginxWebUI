@@ -2,7 +2,7 @@
 
 ## Purpose
 
-記錄後台 Vue 外框的資料端點、選單、header、失敗回退與照字面顯示，也就是後台各頁共用的外框在 Vue 版的行為。
+記錄後台外框的資料端點、選單、header、載入失敗時顯示的訊息與照字面顯示，也就是後台各頁共用的外框的行為；後台只有 Vue 外框，沒有舊外框可以退回。
 
 ## Requirements
 
@@ -23,7 +23,7 @@
 #### Scenario: 選單項目的欄位與連結
 
 - **WHEN** 超管登入後 GET `/adminPage/shell/bootstrap`
-- **THEN** `home` 與每個項目都恰有 `key`、`labelKey`、`path`、`icon`、`target`、`activePaths`；`path` 都以 `/` 開頭、不以 `//` 開頭、不含主機；API 文件項目為 `/doc/api.html`、`target` 為 `_blank`；`home` 加各組項目與 `menu.html` 對超管輸出的連結（href 去掉開頭的 `ctx`）是同一組 18 項，不比順序。
+- **THEN** `home` 與每個項目都恰有 `key`、`labelKey`、`path`、`icon`、`target`、`activePaths`；`path` 都以 `/` 開頭、不以 `//` 開頭、不含主機；API 文件項目為 `/doc/api.html`、`target` 為 `_blank`；`home` 加各組項目共 18 項，各組項目與需求「選單分組與順序」所列相同，不比順序。
 
 #### Scenario: 受限帳號的選單
 
@@ -147,12 +147,12 @@ Vue 外框的選單與 header 文字 MUST 使用主控端字典的翻譯，不�
 
 ### Requirement: 教學在 Vue 外框內開啟
 
-Vue 外框 MUST 以自己的對話框顯示教學，不依賴頁面的 `window.showHelp`：圖片網址依需求「教學圖依語言顯示」，`img` 的 `alt` 為 `commonStr.userTutorial`；按 Esc MUST 關閉對話框，焦點回到教學鈕。
+Vue 外框 MUST 以自己的對話框顯示教學：圖片網址依需求「教學圖依語言顯示」，`img` 的 `alt` 為 `commonStr.userTutorial`；按 Esc MUST 關閉對話框，焦點回到教學鈕。
 
 #### Scenario: 打開教學
 
-- **WHEN** 頁面的 `window.showHelp` 是會丟錯的函式，按 `commonStr.userTutorial`
-- **THEN** 對話框顯示教學圖（網址依需求「教學圖依語言顯示」），`img` 的 `alt` 為 `commonStr.userTutorial`，頁面沒有 pageerror。
+- **WHEN** 登入後開 `/adminPage/basic`，按 `commonStr.userTutorial`
+- **THEN** 對話框顯示教學圖（網址依需求「教學圖依語言顯示」），`img` 的 `alt` 為 `commonStr.userTutorial`，頁面沒有 pageerror，`typeof window.showHelp` 為 `undefined`。
 
 #### Scenario: 按 Esc 關閉
 
@@ -161,17 +161,17 @@ Vue 外框 MUST 以自己的對話框顯示教學，不依賴頁面的 `window.s
 
 ### Requirement: 語言對話框由 Vue 外框提供
 
-Vue 外框 MUST 以自己的對話框切換語言，不依賴頁面的 `window.changeLang`：標題為 `commonStr.changeLang`，三個選項為 `简体中文`、`繁體中文`、`English`，目前語言已選取；送出時 POST `login/changeLang` 後整頁重新載入；回 `success:false` 時 MUST 顯示 `msg`，對話框保持開啟。
+Vue 外框 MUST 以自己的對話框切換語言：標題為 `commonStr.changeLang`，三個選項為 `简体中文`、`繁體中文`、`English`，目前語言已選取；送出時 POST `login/changeLang` 後整頁重新載入；回 `success:false` 時 MUST 顯示 `msg`，對話框保持開啟。
 
 #### Scenario: 打開語言對話框
 
-- **WHEN** 頁面的 `window.changeLang` 是會丟錯的函式，超管按語言鈕
+- **WHEN** 超管開 `/adminPage/basic`，按語言鈕
 - **THEN** 對話框標題為 `commonStr.changeLang`，三個選項文字為 `简体中文`、`繁體中文`、`English`，目前語言已選取。
 
 #### Scenario: 切換成英文
 
-- **WHEN** 頁面的 `window.changeLang` 是會丟錯的函式，超管按語言鈕，選 `English` 按 `commonStr.submit`
-- **THEN** 送出 POST `login/changeLang`、`lang=en_US`；整頁重新載入後外框文字為英文。
+- **WHEN** 超管開 `/adminPage/basic`，按語言鈕，選 `English` 按 `commonStr.submit`
+- **THEN** 送出 POST `login/changeLang`、`lang=en_US`；整頁重新載入後外框文字為英文，`typeof window.changeLang` 為 `undefined`。
 
 #### Scenario: 關閉不送出
 
@@ -185,16 +185,16 @@ Vue 外框 MUST 以自己的對話框切換語言，不依賴頁面的 `window.c
 
 ### Requirement: 登出由 Vue 外框處理
 
-Vue 外框 MUST 自己處理登出，不依賴頁面的 `window.loginOut`：先以 `baseStr.exit` 確認；確定後清掉 localStorage 的 `autoKey`、`time`，送出帶 CSRF token 的 POST `login/loginOut`，最後停在 `/adminPage/login`；取消時 MUST NOT 送出請求。
+Vue 外框 MUST 自己處理登出：先以 `baseStr.exit` 確認；確定後清掉 localStorage 的 `autoKey`、`time`，送出帶 CSRF token 的 POST `login/loginOut`，最後停在 `/adminPage/login`；取消時 MUST NOT 送出請求。
 
 #### Scenario: 取消登出
 
-- **WHEN** 頁面的 `window.loginOut` 是會丟錯的函式，localStorage 有 `autoKey`、`time`，按 `commonStr.exit` 後在確認框按取消
+- **WHEN** `typeof window.loginOut` 為 `undefined`，localStorage 有 `autoKey`、`time`，按 `commonStr.exit` 後在確認框按取消
 - **THEN** 確認框顯示 `baseStr.exit`；沒有請求，仍在原頁、仍登入。
 
 #### Scenario: 確定登出
 
-- **WHEN** 頁面的 `window.loginOut` 是會丟錯的函式，localStorage 有 `autoKey`、`time`，按 `commonStr.exit` 後在確認框按確定
+- **WHEN** `typeof window.loginOut` 為 `undefined`，localStorage 有 `autoKey`、`time`，按 `commonStr.exit` 後在確認框按確定
 - **THEN** localStorage 沒有 `autoKey`、`time`；送出的是帶 CSRF token 的 POST `login/loginOut`；最後停在 `/adminPage/login`。
 
 #### Scenario: 登出後再開後台頁
@@ -202,14 +202,14 @@ Vue 外框 MUST 自己處理登出，不依賴頁面的 `window.loginOut`：先�
 - **WHEN** 登出後再開 `/adminPage/basic`
 - **THEN** 被導回 `/adminPage/login`。
 
-### Requirement: Vue 外框載入失敗回到舊外框
+### Requirement: Vue 外框載入失敗顯示訊息
 
-`/adminPage/shell/bootstrap` 失敗、`adminShell.js` 載入失敗或 `menu.groups` 為空陣列時，系統 MUST 顯示舊 header 與 `.layui-side`，`body` 沒有 `data-admin-shell="active"`；`#nginxVersionLink` 由舊程式填入，舊 header 的教學、語言、登出 MUST 可用。
+`/adminPage/shell/bootstrap` 失敗、`adminShell.js` 載入失敗或 `menu.groups` 為空陣列時，系統 MUST 在外框的位置顯示外框載入失敗訊息與重新載入鈕，頁面內容區照常顯示，`body` 沒有 `data-admin-shell="active"`，MUST NOT 換頁或在網址加 `legacy=1`；訊息取自字典（三語），拿不到字典時為內建英文句。
 
 #### Scenario: 三種失敗
 
 - **WHEN** 分別讓 `shell/bootstrap` 回 500、`adminShell.js` 回 404、`shell/bootstrap` 回 `menu.groups` 為空陣列，開 `/adminPage/basic`
-- **THEN** 三種都顯示舊 header 與 `.layui-side`，`body` 沒有 `data-admin-shell="active"`；`#nginxVersionLink` 由舊程式填入；舊 header 的教學、語言、登出都可用。
+- **THEN** 三種都有外框載入失敗訊息與重新載入鈕，`#app` 裡的基礎參數頁內容照常顯示，`body` 沒有 `data-admin-shell="active"`；`.layui-header`、`.layui-side` 數量為 0，網址不變。
 
 ### Requirement: 受限帳號看不到語言切換
 
@@ -227,26 +227,17 @@ Vue 外框 MUST 只對超管顯示語言鈕；受限帳號在寬版與窄版（�
 
 ### Requirement: 外框照字面顯示資料
 
-Vue 外框 MUST 照字面顯示管理員名稱、Nginx 模組與節點名稱，MUST NOT 渲染或執行其中的 HTML。
+Vue 外框 MUST 照字面顯示管理員名稱、Nginx 模組、節點名稱與字典文字，MUST NOT 渲染或執行其中的 HTML；字典值含 `'`、`</script>` 時頁面 MUST NOT 產生 pageerror。
 
 #### Scenario: 名稱、模組與節點名稱含標記
 
 - **WHEN** DB 裡一個管理員名稱為 `<img src=x onerror=window.__x=1>`；stub 節點的 `nginxInfo` 回模組 `<b>m</b>`、描述為 `<i>n</i>`；以該帳號登入、切到 stub、打開模組清單
 - **THEN** 名稱、模組、節點名稱都照字面顯示，`window.__x` 仍為 undefined，頁面沒有被渲染出來的 `<b>`、`<i>`、`<img>`。
 
-### Requirement: 舊外框照字面顯示資料
-
-外框回退時，舊 header MUST 照字面顯示目前使用者與模組清單，MUST NOT 執行其中的 HTML；字典值含 `'`、`</script>` 時舊頁 MUST NOT 產生 pageerror。
-
-#### Scenario: 回退後的名稱與模組含標記
-
-- **WHEN** DB 裡一個管理員名稱為 `<img src=x onerror=window.__x=1>`；stub 節點的 `nginxInfo` 回模組 `<b>m</b>`、描述為 `<i>n</i>`；`adminShell.js` 回 404 讓外框回退；以該帳號登入、切到 stub、打開模組清單
-- **THEN** 舊 header 的目前使用者與模組清單對話框照字面顯示，`window.__x` 仍為 undefined。
-
 #### Scenario: 字典值含引號與結束標籤
 
-- **WHEN** 某個 `nginxStr` 字典值含 `'`、`</script>`，`adminShell.js` 回 404 讓外框回退
-- **THEN** 舊頁沒有 pageerror。
+- **WHEN** `nginxStr.moduleCount` 的字典值為 `'</script><b>x</b>`，登入後開 `/adminPage/basic`
+- **THEN** 頁面沒有 pageerror，Nginx 版本鈕照字面顯示該值，頁面沒有被渲染出來的 `<b>`。
 
 ### Requirement: 模板照字面輸出網址來源
 
@@ -254,8 +245,18 @@ Vue 外框 MUST 照字面顯示管理員名稱、Nginx 模組與節點名稱，M
 
 #### Scenario: ctx 含引號與角括號
 
-- **WHEN** 以 ctx `//a'"<b>` 渲染 `common.html`、`script.html`、`header.html`、`menu.html`、`select_lang.html`、`shell.html`、`spa_mount.html`、`login/index.html`、`monitor/index.html`、監控首頁殼 `monitor/spa.html`（含 head 的 CSS `<link>`）
-- **THEN** 輸出沒有未跳脫的 `'"<b>`。
+- **WHEN** ctx 為 `//a'"<b>`，逐一渲染 `adminPage/` 底下的每一個模板（`spa_mount.html` 另給 `spaEntry`）
+- **THEN** 每一份輸出都沒有未跳脫的 `'"<b>`。
+
+#### Scenario: 一般的網址來源照常輸出
+
+- **WHEN** ctx 為 `//a.test:8080`，逐一渲染 `adminPage/` 底下的每一個模板
+- **THEN** 除了不輸出網址來源的 `index.html`、`shell.html`，每一份輸出都含 `//a.test:8080/`。
+
+#### Scenario: 一般網址下各頁的資源照常載入
+
+- **WHEN** 以一般網址登入後，逐一開 18 個登入後的後台頁（`/adminPage/` 下的 `monitor`、`basic`、`http`、`stream`、`upstream`、`server`、`conf`、`template`、`protectionCert`、`crowdsecGuard`、`siteResource`、`log`、`operateLog`、`export`、`remote`、`admin`、`sso`，以及 `/adminPage/log/tail?id=<任意值>`；登入殼與 noServer 殼除外）
+- **THEN** 每一頁都向同源的 `/js/spa/<入口>.css` 與 `/js/spa/<入口>.js` 各發出請求，入口腳本回 200。
 
 #### Scenario: spaEntry 含雙引號
 
@@ -302,8 +303,8 @@ Vue 外框的選單 MUST 任一時刻恰有一組展開；每次載入頁面 MUS
 
 #### Scenario: 開子頁
 
-- **WHEN** 開子頁 `/adminPage/cert`
-- **THEN** 只有「安全與資源」展開。
+- **WHEN** 開舊網址 `/adminPage/cert`
+- **THEN** 網址變成 `/adminPage/protectionCert`，只有「安全與資源」展開。
 
 #### Scenario: 開監控首頁
 
@@ -340,8 +341,8 @@ Vue 外框 MUST 依各選單項目的 `path` 與 `activePaths` 比對網址路�
 
 #### Scenario: 憑證子頁
 
-- **WHEN** 打開 `/adminPage/cert`
-- **THEN** 「防護與憑證」高亮。
+- **WHEN** 打開舊網址 `/adminPage/cert`
+- **THEN** 網址變成 `/adminPage/protectionCert`，「防護與憑證」高亮。
 
 #### Scenario: 日誌即時檢視
 
@@ -355,11 +356,11 @@ Vue 外框 MUST 依各選單項目的 `path` 與 `activePaths` 比對網址路�
 
 ### Requirement: 反向代理改了主機或埠時外框照常載入
 
-Vue 外框 MUST 以同源相對路徑載入入口與組選單連結，與 `ctx` 的主機無關。頁面內容與舊靜態檔使用 `ctx` 的部分不在本需求範圍。
+Vue 外框 MUST 以同源相對路徑載入入口與組選單連結，與 `ctx` 的主機無關。頁面內容使用 `ctx` 的部分不在本需求範圍。
 
 #### Scenario: 經反向代理改了主機與埠
 
-- **WHEN** 請求帶 `X-Forwarded-Host: proxy.test:8443`（瀏覽器網址的主機是 `127.0.0.1`），開 `/adminPage/basic?legacy=1`
+- **WHEN** 請求帶 `X-Forwarded-Host: proxy.test:8443`（瀏覽器網址的主機是 `127.0.0.1`），開 `/adminPage/basic`
 - **THEN** `body[data-admin-shell="active"]`；`adminShell.css` 從同源載入；header 國旗圖的 `src` 以 `/img/` 開頭；選單連結都是同源相對路徑，點第一項會到該頁。
 
 ### Requirement: 外框不另外查節點名稱
@@ -369,11 +370,11 @@ Vue 外框的節點名稱 MUST 取自 `/adminPage/shell/bootstrap` 的 `node.lab
 #### Scenario: 開後台頁
 
 - **WHEN** 開 `/adminPage/basic`
-- **THEN** 只有舊 `base.js` 送出 1 次 `getLocalType`，Vue 外框送出 0 次；頂端列的名稱（不含遠端前綴）是 `node.label` 依需求「頂端列顯示目前節點」處理後的文字：去掉前後空白，空字串或全是空白時本機為 `shellStr.nodeLocal`、遠端為 `shellStr.nodeUnnamed` 的翻譯。
+- **THEN** 整頁送出 0 次 `login/getLocalType`；頂端列的名稱（不含遠端前綴）是 `node.label` 依需求「頂端列顯示目前節點」處理後的文字：去掉前後空白，空字串或全是空白時本機為 `shellStr.nodeLocal`、遠端為 `shellStr.nodeUnnamed` 的翻譯。
 
 ### Requirement: 外框啟用後圖表寬度配合內容區
 
-Vue 外框每次成功啟用、版面生效後，MUST 恰發出一次 window `resize`，讓依視窗大小重算的圖表改用新的內容區寬度；沒有啟用或回退時 MUST NOT 發出。
+Vue 外框每次成功啟用、版面生效後，MUST 恰發出一次 window `resize`，讓依視窗大小重算的圖表改用新的內容區寬度；啟用失敗時 MUST NOT 發出。
 
 #### Scenario: 圖表比外框先畫好
 
@@ -393,7 +394,7 @@ Vue 外框每次成功啟用、版面生效後，MUST 恰發出一次 window `re
 #### Scenario: 啟用失敗
 
 - **WHEN** 端點失敗、樣式載入失敗、沒有選單項目或掛載丟錯
-- **THEN** 發出 0 次 `resize`，舊外框可用。
+- **THEN** 發出 0 次 `resize`，看得到外框載入失敗訊息，`.layui-side` 數量為 0。
 
 ### Requirement: 受限帳號看得到品牌 logo
 
@@ -409,27 +410,13 @@ Vue 外框每次成功啟用、版面生效後，MUST 恰發出一次 window `re
 - **WHEN** 受限帳號 POST `admin/uploadLogo`
 - **THEN** 被擋下。
 
-### Requirement: 選單權限不看網址參數
-
-舊選單 `menu.html` MUST 只在請求以有效 `creditKey` 認證時採用 `showAdmin` 參數，否則依 session 帳號判斷。
-
-#### Scenario: 受限帳號帶 showAdmin
-
-- **WHEN** 受限帳號開 `/adminPage/basic?showAdmin=true&legacy=1`，並讓外框回退
-- **THEN** 舊選單沒有管理員與 SSO。
-
-#### Scenario: 主控端轉發到節點
-
-- **WHEN** 主控端超管轉發到 stub 的頁面
-- **THEN** stub 回的舊選單有管理員與 SSO。
-
 ### Requirement: 網址來源參數只接受節點轉發
 
 `?ctx=` MUST 只在請求以有效 `creditKey` 認證、而且解碼後符合 `//host[:port]` 格式時採用，否則忽略。
 
 #### Scenario: 未登入帶 ctx
 
-- **WHEN** 未登入 GET `/adminPage/login?legacy=1&ctx=Ly9ldmlsLmV4YW1wbGU=`（`//evil.example`）
+- **WHEN** 未登入 GET `/adminPage/login?ctx=Ly9ldmlsLmV4YW1wbGU=`（`//evil.example`）
 - **THEN** 回應 HTML 不含 `evil.example`。
 
 #### Scenario: 已登入帶格式不合的 ctx
@@ -490,15 +477,6 @@ Vue 外框每次成功啟用、版面生效後，MUST 恰發出一次 window `re
 - **WHEN** `ctx` 為空字串時以 `buildUrl` 組出轉發網址
 - **THEN** 網址是節點的 protocol、ip、port 加 `/adminPage/basic` 與四個參數。
 
-### Requirement: 繁體中文的語系名稱
-
-zh_TW 時頁面變數 `langType` MUST 為「繁體中文」。
-
-#### Scenario: 舊 header 的語言鈕
-
-- **WHEN** 切成 zh_TW，讓外框回退
-- **THEN** 舊 header 的語言鈕顯示「繁體中文」。
-
 ### Requirement: 外框的可存取名稱與互動元件
 
 Vue 外框的每個按鈕，可存取名稱 MUST 包含它的可見文字；MUST NOT 有巢狀的互動元件；切換鈕 MUST 帶狀態；選單與抽屜的名稱不重複讀出。
@@ -525,7 +503,7 @@ Vue 外框的每個按鈕，可存取名稱 MUST 包含它的可見文字；MUST
 
 ### Requirement: 教學圖依語言顯示
 
-Vue 外框的教學對話框 MUST 依目前語言顯示 `/img/help/zh.svg`、`/img/help/zh_TW.svg` 或 `/img/help/en_US.svg`。三份是本機 SVG，內容照 `/img/向导.png` 的四個分支與各項說明翻成該語言（zh_TW 台灣用語、en_US 沒有 CJK 字），用系統字型、不引用外部資源。舊 header 仍顯示 png。
+Vue 外框的教學對話框 MUST 依目前語言顯示 `/img/help/zh.svg`、`/img/help/zh_TW.svg` 或 `/img/help/en_US.svg`。三份是本機 SVG，內容照 `/img/向导.png` 的四個分支與各項說明翻成該語言（zh_TW 台灣用語、en_US 沒有 CJK 字），用系統字型、不引用外部資源。
 
 #### Scenario: 繁體中文
 
@@ -539,7 +517,7 @@ Vue 外框的教學對話框 MUST 依目前語言顯示 `/img/help/zh.svg`、`/i
 
 ### Requirement: GeoIP 徽章沒有版本時顯示翻譯文字
 
-Vue 外框的 GeoIP 徽章在資料庫存在但沒有版本時 MUST 顯示 `geoipStr.statusOk`（zh_TW「正常」、en_US `OK`）；舊 header 的顯示不變。
+Vue 外框的 GeoIP 徽章在資料庫存在但沒有版本時 MUST 顯示 `geoipStr.statusOk`（zh_TW「正常」、en_US `OK`）。
 
 #### Scenario: 資料庫存在但沒有版本
 
@@ -555,19 +533,14 @@ zh_TW 的 `menuStr.monitor` MUST 為「系統執行狀態」、`menuStr.sso` MUS
 - **WHEN** 切成 zh_TW，超管開 `/adminPage/basic`
 - **THEN** 選單有「系統執行狀態」與「SSO 登入設定」，沒有「運行」「登錄」。
 
-### Requirement: Vue 外框不讀頁面種子與舊選單 DOM
+### Requirement: 不提供頁面種子與舊選單
 
-系統 MUST NOT 提供 `#adminShellSeed` 頁面種子，Vue 外框 MUST NOT 解析 `menu.html` 的 DOM。原因：遠端模式下種子與舊選單由節點產生，外框資料會錯位；舊選單也預定刪除。遷移方式：外框改讀 `GET /adminPage/shell/bootstrap`；`menu.html` 只留給回退用的舊外框。
+系統 MUST NOT 提供 `#adminShellSeed` 頁面種子，後台頁的 HTML MUST NOT 含舊選單 `.layui-side`。原因：遠端模式下種子與舊選單由節點產生，外框資料會錯位。遷移方式：外框改讀 `GET /adminPage/shell/bootstrap`。
 
 #### Scenario: 頁面沒有種子
 
 - **WHEN** 開 `/adminPage/basic`
-- **THEN** HTML 沒有 `#adminShellSeed`。
-
-#### Scenario: 舊選單被清空
-
-- **WHEN** 開 `/adminPage/basic`，`.layui-side` 的連結在 `DOMContentLoaded` 時被清空
-- **THEN** Vue 外框選單仍然完整。
+- **THEN** HTML 沒有 `#adminShellSeed`，也沒有 `.layui-side`。
 
 ### Requirement: 登入失效時外框不顯示載入失敗訊息
 Vue 外框取 `/adminPage/shell/bootstrap` 的請求被轉到 `/adminPage/login` 開頭的網址時，這不算外框載入失敗，系統 MUST NOT 在外框的位置顯示外框載入失敗訊息與重新載入鈕；`#adminShellApp` MUST 維持隱藏、沒有 `data-shell-failed`，`body` 沒有 `data-admin-shell="active"`，瀏覽器轉到登入頁。其他原因的外框失敗仍顯示訊息。

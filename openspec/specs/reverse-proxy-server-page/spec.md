@@ -2,23 +2,28 @@
 
 ## Purpose
 
-記錄後台反向代理頁（`/adminPage/server`）的列表、搜尋與分頁、各列操作、新增／編輯／複製表單、SSL 與轉址設定、location 編輯、額外參數與批量輸入的行為，以及 Vue 版載入失敗或使用者指定時回到舊頁的方式。
+記錄後台反向代理頁（`/adminPage/server`）的列表、搜尋與分頁、各列操作、新增／編輯／複製表單、SSL 與轉址設定、location 編輯、額外參數與批量輸入的行為，以及頁面載入失敗時顯示訊息與重新載入按鈕、遠端節點缺少資料端點時提示節點版本過舊的方式。
 
 ## Requirements
 
 ### Requirement: 列表讀取失敗的處理
 
-從 `/adminPage/server` 讀取 `pageData` 失敗時，頁面 MUST 在 HTTP 404 時自動回舊頁，其他錯誤提供提示及重新載入。
+從 `/adminPage/server` 讀取 `pageData` 失敗時，頁面 MUST 顯示錯誤並可重新載入；session 已切到遠端節點且回 404 時，改顯示「節點版本過舊，請先升級」（三語），不轉址、不自動重新載入（畫面有手動的重新載入鈕）。
 
 #### Scenario: 服務恢復
 
 - **WHEN** `pageData` 回 500
 - **THEN** 顯示錯誤，服務恢復後按重新載入可正常顯示列表
 
-#### Scenario: 端點不存在
+#### Scenario: 遠端節點沒有端點
 
-- **WHEN** `pageData` 回 404
-- **THEN** 自動顯示舊頁，網址含 `legacy=1`
+- **WHEN** 已切到遠端節點，`pageData` 回 404，開啟 `/adminPage/server`
+- **THEN** 顯示「節點版本過舊，請先升級」，網址不含 `legacy=1`，`#searchForm` 數量 0
+
+#### Scenario: 本機沒有端點
+
+- **WHEN** 本機模式，`pageData` 回 404，開啟 `/adminPage/server`
+- **THEN** 顯示 `spaStr.loadFailed` 與 `spaStr.reload` 按鈕
 
 ### Requirement: pageData 可讀，結構固定
 
@@ -57,30 +62,36 @@ Vue 列表 MUST 僅在 `listenValid=false` 的列於監聽欄標示 `serverStr.l
 
 ### Requirement: server 有 Vue 版並預設顯示
 
-`/adminPage/server` MUST 預設顯示 Vue 版。
+`/adminPage/server` MUST 一律顯示 Vue 版；網址帶 `legacy=1`，或以表單 POST 帶 `curr`、`limit`、`_csrf` 時也是 Vue 版，這些參數不起作用。
 
 #### Scenario: 直接開啟
 
 - **WHEN** 開啟 `/adminPage/server`
 - **THEN** `#app h1` 顯示 `menuStr.server`，沒有 `#searchForm`
 
-### Requirement: 能回舊頁，舊頁的搜尋與分頁仍留在舊頁
+#### Scenario: 帶 legacy=1 開啟
 
-頁面 MUST 在 `legacy=1` 或無 `legacy` 參數且 POST 帶 `curr`、`limit`、`_csrf` 時顯示舊頁。
+- **WHEN** 已登入，開啟 `/adminPage/server?legacy=1`
+- **THEN** `#app h1` 顯示 `menuStr.server`，`#searchForm`、`#windowDiv` 數量都是 0
 
-#### Scenario: 搜尋與換頁
+#### Scenario: 表單 POST
 
-- **WHEN** 開啟 `/adminPage/server?legacy=1`
-- **THEN** 有 `#searchForm`、`#windowDiv`，無 `#app`，輸入關鍵字搜尋後再換到第 2 頁，每次均保留 `#searchForm`、`.layui-table` 並顯示正確結果
+- **WHEN** 已登入，以表單 POST `/adminPage/server`（`curr=2`、`limit=10`、`_csrf`）
+- **THEN** `#app h1` 顯示 `menuStr.server`，`#searchForm`、`#windowDiv` 數量都是 0
 
-### Requirement: 載入失敗自動回舊頁
+### Requirement: 載入失敗顯示訊息
 
-Vue 入口或語系載入失敗時 MUST 自動回舊頁。
+頁面程式（bundle）、分塊或 `/adminPage/i18n` 載入失敗時，頁面區 MUST 顯示載入失敗訊息與重新載入按鈕；網址不加 `legacy=1`，不轉到別頁。字典可用時訊息取自字典（三語），字典本身載入失敗時顯示內建英文句。
 
-#### Scenario: 入口或語系錯誤
+#### Scenario: 程式載入失敗
 
-- **WHEN** 開啟 `/adminPage/server` 時 server bundle 回 404 或 `/adminPage/i18n` 回 500
-- **THEN** 網址加入 `legacy=1` 並顯示舊頁
+- **WHEN** server bundle 回 404，開啟 `/adminPage/server`
+- **THEN** 頁面區有載入失敗訊息與重新載入按鈕，網址仍是 `/adminPage/server`，`#searchForm` 數量 0
+
+#### Scenario: 字典載入失敗
+
+- **WHEN** `/adminPage/i18n` 回 500，開啟 `/adminPage/server`
+- **THEN** 頁面區的載入失敗訊息是內建英文句，網址仍是 `/adminPage/server`
 
 ### Requirement: 英文語系沒有中文殘留
 
@@ -93,7 +104,7 @@ Vue 入口或語系載入失敗時 MUST 自動回舊頁。
 
 ### Requirement: 列表工具列與欄位齊全
 
-可寫時，工具列與表格如下。工具列 MUST 提供新增反向代理、匯入、測試埠、批次刪除、搜尋框與搜尋鈕。表格 MUST 有勾選、代理類型、監聽、server 名稱、SSL、代理目標、狀態、描述、操作九欄。唯讀時，工具列 MUST 只有測試埠、搜尋框與搜尋鈕，表格沒有勾選欄、其餘八欄仍在。可寫與唯讀的判斷見「新舊頁對受限帳號唯讀」。本 capability 其他需求裡的寫入操作都以可寫為前提。
+可寫時，工具列與表格如下。工具列 MUST 提供新增反向代理、匯入、測試埠、批次刪除、搜尋框與搜尋鈕。表格 MUST 有勾選、代理類型、監聽、server 名稱、SSL、代理目標、狀態、描述、操作九欄。唯讀時，工具列 MUST 只有測試埠、搜尋框與搜尋鈕，表格沒有勾選欄、其餘八欄仍在。可寫與唯讀的判斷見「反向代理頁對受限帳號唯讀」。本 capability 其他需求裡的寫入操作都以可寫為前提。
 
 #### Scenario: 列表有無資料
 
@@ -265,11 +276,6 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 - **WHEN** 被略過的 server 有三行 `listen`
 - **THEN** 未匯入的 `listen` 不因它增加
 
-#### Scenario: 舊頁匯入
-
-- **WHEN** 在舊頁匯入成功
-- **THEN** 先看到結果文字，關閉後列表更新
-
 #### Scenario: HTTPS 與轉址
 
 - **WHEN** server 為 `listen 80; listen 443 ssl;` 加 `if ($scheme = http) { return 301 https://$host$request_uri; }`
@@ -423,7 +429,7 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 
 ### Requirement: server SSL 區塊
 
-只有 SSL 選是才顯示 SSL 區塊。區塊 MUST 提供 `serverStr.selectCert` 可搜尋憑證下拉，空清單只有 `commonStr.pleaseSelect`。pem、key 各有路徑顯示、`commonStr.selectPath` 及各自的 `serverStr.uploadPem`、`serverStr.uploadKey`，上傳走 POST `/adminPage/main/upload`。系統 MUST 不提供 POST `/adminPage/server/upload`。HTTP/2 三選一為新寫法、舊寫法、否，TLS 可勾 1.2、1.3。
+只有 SSL 選是才顯示 SSL 區塊。區塊 MUST 提供 `serverStr.selectCert` 可搜尋憑證下拉，空清單只有 `commonStr.pleaseSelect`。pem、key 各有路徑顯示、`commonStr.selectPath` 及各自的 `serverStr.uploadPem`、`serverStr.uploadKey`，上傳走 POST `/adminPage/main/upload`。系統 MUST 不提供 POST `/adminPage/server/upload`。HTTP/2 三選一為新寫法、舊寫法、否，TLS 可勾 1.2、1.3。pem、key 路徑（編輯帶入、選憑證帶入、檔案樹選到的）與憑證下拉的網域 MUST 照字面顯示，不執行其中的 HTML。
 
 #### Scenario: 取得憑證路徑
 
@@ -439,6 +445,11 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 
 - **WHEN** 超管登入、帶 CSRF，POST `/adminPage/server/upload` 帶一個檔
 - **THEN** 回 HTTP 404，`<home>/cert/` 沒有新檔
+
+#### Scenario: 路徑與網域含標記
+
+- **WHEN** 一筆憑證的網域與 pem、key 檔名都含 `<img src=x onerror=window.__x=1>`，在 `/adminPage/server` 開新增表單、SSL 選是、選這筆憑證並確定，另開一筆以這兩個路徑存檔的 server 的編輯表單
+- **THEN** 下拉選項文字等於該網域，pem、key 路徑顯示的文字等於完整路徑，表單內沒有 `img` 元素，`window.__x` 是 undefined
 
 ### Requirement: 編輯與複製不改變設定
 
@@ -469,15 +480,15 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 - **WHEN** 帶的 `id` 屬於另一個 server 的 location（描述 `x`）
 - **THEN** 不會拿到 `x`，另一個 server 的 location 不變
 
-#### Scenario: 新舊頁送出的 id
+#### Scenario: 編輯送出的 id
 
-- **WHEN** 在新頁或舊頁編輯後存檔
+- **WHEN** 在 `/adminPage/server` 編輯後存檔
 - **THEN** `locationJson` 原有的每筆含原本的 `id`，複製則不含 `id`
 
 #### Scenario: 舊資料沒有路徑
 
-- **WHEN** 既有一筆 `path` 為 null 的 location，在新頁或舊頁開啟編輯
-- **THEN** 都打得開編輯表單，改成 `/x` 送出成功，送出空的 `path` 時 `msg` 結尾是 `location[N].path`
+- **WHEN** 既有一筆 `path` 為 null 的 location，在 `/adminPage/server` 開啟編輯
+- **THEN** 打得開編輯表單，改成 `/x` 送出成功，`path` 留空時頁面提示 `serverStr.noFill`、不送出；直接呼叫 `addOver` 送空的 `path` 時，`msg` 結尾是 `location[N].path`
 
 ### Requirement: server 額外參數
 
@@ -559,11 +570,11 @@ server 和 location 摘要的描述鈕 MUST 開多行編輯視窗，讀取失敗
 
 ### Requirement: websocket／CORS 原值保留
 
-Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複製時逐列送回 `detail` 的 `websocket`、`cros` 原值，改路徑或類型亦保留，缺鍵或新增列各送 0。
+頁面 MUST 隱藏 websocket／CORS 勾選框，編輯或複製時逐列送回 `detail` 的 `websocket`、`cros` 原值，改路徑或類型亦保留，缺鍵或新增列各送 0。
 
 #### Scenario: 保留啟用設定
 
-- **WHEN** 以 API 建立 `websocket=1`、`cros=1` 的 location，在 Vue 或舊頁改路徑存檔並複製
+- **WHEN** 以 API 建立 `websocket=1`、`cros=1` 的 location，在 `/adminPage/server` 改路徑存檔並複製
 - **THEN** 原筆及副本 `detail` 兩欄仍為 1，預覽保留對應設定，新增列兩欄為 0
 
 ### Requirement: location 參數與批量輸入
@@ -579,44 +590,6 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 
 - **WHEN** 在單列批量貼入一般行與多行區塊
 - **THEN** 一般行各成一列，配對區塊各成一列，預覽保留區塊換行及內部分號
-
-### Requirement: 舊頁搜尋框不再執行注入的內容
-
-舊頁搜尋框 MUST 跳脫 `keywords` 的屬性輸出，保留搜尋原文且不執行。
-
-#### Scenario: 搜尋字串含標記
-
-- **WHEN** 開啟 `/adminPage/server?legacy=1&keywords="><img src=x onerror=window.__x=1>`
-- **THEN** `window.__x` 未定義，搜尋框值為 `"><img src=x onerror=window.__x=1>`
-
-### Requirement: 舊頁照字面顯示憑證路徑與選單
-
-`/adminPage/server?legacy=1` MUST 照字面顯示 server 的 pem、key 路徑、選憑證帶入的路徑、檔案選擇器選到的路徑，以及憑證選單的 id 與網域，不執行其中的 HTML。「沒有執行」＝操作後 `window.__x` 仍是 undefined。
-
-#### Scenario: 憑證選單的 id 與網域含標記
-
-- **WHEN** 一筆 `type=1` 憑證，id 是 `f">` 接 `<img src=x onerror=window.__x=1>`、網域是 `</option></select>` 接 `<img src=x onerror=window.__x=1>`，開頁
-- **THEN** 沒有執行；`#certId` 有一個選項，`value` 等於那個 id、文字等於那個網域。
-
-#### Scenario: 選憑證帶入的路徑含標記
-
-- **WHEN** 手動憑證的檔名是 `<img src=x onerror=window.__x=1>` 接 `.pem`、`<img src=x onerror=window.__x=1>` 接 `.key`，在 server 表單選擇憑證、選這筆、確定
-- **THEN** `#pemPath`、`#keyPath` 的文字是完整路徑；沒有執行。
-
-#### Scenario: 編輯時的路徑含標記
-
-- **WHEN** 一筆 server 的 `pem`、`key` 是上一例的兩個路徑，按編輯
-- **THEN** 兩個文字是這兩個路徑；沒有執行。
-
-#### Scenario: 檔案選擇器選到的路徑含標記
-
-- **WHEN** 伺服器上有檔名 `<img src=x onerror=window.__x=1>` 接 `.pem` 的檔，用 pem 的選擇路徑選它、再用 key 的選擇路徑選它
-- **THEN** `#pemPath`、`#keyPath` 的文字依序是完整路徑；沒有執行。
-
-#### Scenario: 路徑都空
-
-- **WHEN** server 的 `pem`、`key` 都空，按編輯
-- **THEN** 表單打開，兩個文字是空的。
 
 ### Requirement: 憑證上傳走上傳代號
 
@@ -642,14 +615,14 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** 上傳的檔名是 `a b.pem`
 - **THEN** `msg` 結尾是 `pem`，`<home>/cert/` 沒有新檔，代號仍然有效
 
-#### Scenario: 新舊頁上傳
+#### Scenario: 頁面上傳
 
-- **WHEN** 在新頁或舊頁上傳 `a.pem`
+- **WHEN** 在 `/adminPage/server` 上傳 `a.pem`
 - **THEN** 存檔前路徑欄顯示 `a.pem`，不顯示暫存路徑，存檔後預覽的 `ssl_certificate` 指向 `<home>/cert/` 底下的檔
 
 #### Scenario: 遠端模式
 
-- **WHEN** 主控端切到節點後，在新頁上傳並存檔
+- **WHEN** 主控端切到節點後，在 `/adminPage/server` 上傳並存檔
 - **THEN** 節點收到帶檔案與 `creditKey` 的 `main/upload`，接著收到 `pem` 等於節點回傳代號的 `server/addOver`，主控端的 `<home>/cert/` 沒有新檔
 
 ### Requirement: 上傳存檔失敗不留下半套
@@ -743,11 +716,11 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** 受限帳號預覽某個 server
 - **THEN** 回該 server 的設定文字
 
-### Requirement: 新舊頁對受限帳號唯讀
+### Requirement: 反向代理頁對受限帳號唯讀
 
 「可寫」是 `server/pageData` 與主控端本機 `export/pageData` 的 `superAdmin` 都為 true。其他情形都是唯讀，包含本機角色還沒取得、請求失敗或欄位不存在。
 
-唯讀時新舊頁 MUST 沒有新增、匯入、批次刪除、勾選欄、編輯、複製、刪除、上移下移、描述按鈕，這些控制項不在頁面上，不是存在但隱藏。啟用開關 MUST 顯示但停用。搜尋、預覽、測試埠可用，Vue 頁顯示 `spaStr.readOnly`。
+唯讀時頁面 MUST 沒有新增、匯入、批次刪除、勾選欄、編輯、複製、刪除、上移下移、描述按鈕，這些控制項不在頁面上，不是存在但隱藏。啟用開關 MUST 顯示但停用。搜尋、預覽、測試埠可用，並顯示 `spaStr.readOnly`。
 
 #### Scenario: 受限帳號開 Vue 頁
 
@@ -759,19 +732,14 @@ Vue 與 `?legacy=1` 舊頁 MUST 隱藏 websocket／CORS 勾選框，編輯或複
 - **WHEN** `server/pageData` 的 `superAdmin` 為 true、`export/pageData` 的為 false，或 `superAdmin` 欄位不存在，或 `export/pageData` 請求失敗
 - **THEN** 都是唯讀，兩個都是 true 時顯示全部控制項
 
-#### Scenario: 受限帳號開舊頁
-
-- **WHEN** 受限帳號開 `/adminPage/server?legacy=1`
-- **THEN** 新增、匯入、編輯、複製、刪除、描述按鈕的數量都是 0，啟用開關是停用的
-
 #### Scenario: 遠端模式
 
 - **WHEN** 主控端登入受限帳號，切到以超管帳號登記的節點
-- **THEN** Vue 頁與舊頁都和上面兩個受限帳號的情境相同
+- **THEN** 和「受限帳號開 Vue 頁」的情境相同
 
 #### Scenario: 超管
 
-- **WHEN** 非遠端模式，超管開新頁與舊頁
+- **WHEN** 非遠端模式，超管開 `/adminPage/server`
 - **THEN** 寫入按鈕都在
 
 ### Requirement: server 參數的位置生效

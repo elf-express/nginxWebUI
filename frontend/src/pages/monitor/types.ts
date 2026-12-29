@@ -31,10 +31,3 @@ export interface MonitorLoad {
   usedMemory: string
   totalMemorySize: string
 }
-
-/** POST monitor/network：kB/s；time 是伺服器時間，圖表改用瀏覽器收到回應的時間 */
-export interface NetworkSample {
-  send: number
-  receive: number
-  time: string
-}

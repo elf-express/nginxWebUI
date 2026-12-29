@@ -257,14 +257,6 @@ test('noServer load failure offers reload and logout', async ({ browser }) => {
   await test.step('pageData 500, then logout', async () => {
     const page = await adminPage(browser);
     const reads = recordRequests(page, '/adminPage/login/pageData');
-    // 舊外框的 base.js 載入時與送出時都會替所有 POST 表單填 _csrf；讓它失效，才驗得到表單自己的 script
-    await page.route('**/js/adminPage/base.js*', async (route) => {
-      const response = await route.fetch();
-      const source = await response.text();
-      const body = source.replace('function addCsrfField(form) {', '$& return;');
-      expect(body !== source, 'addCsrfField disabled').toBe(true);
-      await route.fulfill({ response, body });
-    });
     await page.route('**/adminPage/login/pageData*', (route) => route.fulfill({ status: 500, body: '' }));
     // 內含：開頁前就記錄主框架導覽，等 1000ms 後只有開頁那一次，所以沒有轉去 legacy=1
     await expectStaysOnLoadFailure(page, NO_SERVER, BUILT_IN, oldPage);
@@ -864,11 +856,10 @@ test('vue login wording', async ({ browser }) => {
     zh_TW: {
       name: '帳號', error1: '帳號未填寫', backError2: '帳號或密碼錯誤', backError5: '帳號不存在', remember: '記住我',
       authCode: '兩步驟驗證碼', backError6: '兩步驟驗證碼不正確', googleAuth: 'Google 兩步驟驗證',
-      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼', error4: '密碼複雜度太低',
+      remoteError: '無法連線到遠端服務', repeatPass: '再次輸入密碼',
     },
     en_US: {
       backError2: 'Incorrect username or password.', remember: 'Remember me', repeatPass: 'Confirm password',
-      error4: 'The password is not complex enough.',
       tips: 'The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers.',
     },
   };

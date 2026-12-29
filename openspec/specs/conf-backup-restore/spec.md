@@ -57,19 +57,14 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 - **WHEN** 操作者是超管，且備份通過校驗或沒有設定執行檔；在對話框還原內容不同的備份
 - **THEN** 顯示 bakStr.operationSuccess；保持對話框開啟即可看到右側已是還原後內容，列表重讀後多出還原前的備份，頁面無 JavaScript 錯誤。
 
-### Requirement: 舊版備份頁照舊可用
+### Requirement: 舊備份網址轉到啟用配置頁
 
-系統 MUST 保留 /adminPage/bak 的舊版入口及舊 conf 頁的備份 iframe。
-
-#### Scenario: 開啟 /adminPage/conf?legacy=1 並按 bakStr.bakFile
-
-- **WHEN** 操作者是超管，且備份通過校驗或沒有設定執行檔；開啟 /adminPage/conf?legacy=1 並按 bakStr.bakFile
-- **THEN** iframe 載入 /adminPage/bak，可讀列表、內容、對比、還原及刪除。還原後右側重載，列表多一份還原前備份，操作日誌多一筆。
+GET 或帶有效 `_csrf` 的 POST `/adminPage/bak`（已切到遠端節點時由主控端轉址、不轉發給節點）MUST 回 302 到 `/adminPage/conf`，不帶 hash，不自動開備份對話框；`/adminPage/bak/pageData` 等資料端點不變。
 
 #### Scenario: 直接開啟 /adminPage/bak
 
-- **WHEN** 直接開啟 /adminPage/bak
-- **THEN** 顯示舊版備份頁。
+- **WHEN** 已登入，直接開啟 `/adminPage/bak`
+- **THEN** 回 302，網址變成 `/adminPage/conf`（沒有 hash），備份對話框沒有開；GET `bak/pageData` 仍回 `success:true`。
 
 ### Requirement: 備份列表與操作
 
@@ -92,7 +87,7 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 
 ### Requirement: 還原前校驗備份內容
 
-已存的 `nginxExe` 非空時，`bak/replace` 寫檔前 MUST 先對備份的主檔與子檔做一次與 `conf/checkDetail` 相同的暫存校驗，沒通過就什麼都不動；`nginxExe` 是空的就略過並註明。新鍵：`bakStr.restoreCheckFail`＝「這份備份沒有通過 nginx -t 校驗，未還原：／这份备份没有通过 nginx -t 校验，未还原：／This backup did not pass nginx -t. Nothing was restored:」；`bakStr.restoreCheckSkipped`＝「未設定 nginx 執行檔，這次還原沒有做語法校驗。／未设置 nginx 执行文件，这次还原没有做语法校验。／The nginx executable is not set, so this restore was not syntax-checked.」。
+已存的 `nginxExe` 非空時，`bak/replace` 寫檔前 MUST 先對備份的主檔與子檔做一次暫存校驗（子項照備份裡的名稱寫入，與還原寫回的名稱相同），沒通過就什麼都不動；`nginxExe` 是空的就略過並註明。新鍵：`bakStr.restoreCheckFail`＝「這份備份沒有通過 nginx -t 校驗，未還原：／这份备份没有通过 nginx -t 校验，未还原：／This backup did not pass nginx -t. Nothing was restored:」；`bakStr.restoreCheckSkipped`＝「未設定 nginx 執行檔，這次還原沒有做語法校驗。／未设置 nginx 执行文件，这次还原没有做语法校验。／The nginx executable is not set, so this restore was not syntax-checked.」。
 
 #### Scenario: 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，有一份主檔為 `BAD` 的備份，超管 POST `bak/replace`
 
@@ -142,16 +137,6 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 
 - **WHEN** 假 nginx 會讀它被指定的設定檔與同層 `conf.d`，任一個含 `BAD` 就輸出 `[emerg] <b>bad</b>` 並以 1 結束，否則輸出 `test is successful`；`nginxExe` 指到假 nginx，目前主檔是 `A`，超管在 Vue 備份對話框還原主檔為 `BAD` 的備份
 - **THEN** 對話框逐行顯示 `bakStr.restoreCheckFail` 與 `[emerg] <b>bad</b>`（文字），畫面沒有 `<br>`、`&lt;` 字樣，列表筆數不變。
-
-#### Scenario: 從 `/adminPage/conf?legacy=1` 的備份視窗（iframe）還原
-
-- **WHEN** 從 `/adminPage/conf?legacy=1` 的備份視窗（iframe）還原
-- **THEN** 還原成功時外層右側重新載入；略過時訊息同時含 `bakStr.operationSuccess` 與 `bakStr.restoreCheckSkipped`；失敗時以 `layer.alert` 顯示，彈窗裡沒有 `b` 元素。
-
-#### Scenario: 單獨開 `/adminPage/bak` 還原成功
-
-- **WHEN** 單獨開 `/adminPage/bak` 還原成功
-- **THEN** 顯示成功訊息，頁面沒有 JavaScript 錯誤。
 
 ### Requirement: 備份端點對不存在的 id 回明確錯誤
 
@@ -423,3 +408,70 @@ GET /adminPage/bak/pageData MUST 允許不帶 CSRF header 讀取，依 time 由�
 
 - **WHEN** 目前主檔是 `A`，`nginxExe` 非空，`NginxTestService` 的執行換成丟 `new RuntimeException()`；超管 POST `/adminPage/bak/replace`。
 - **THEN** `success:false`，`msg` 以 `bakStr.restoreCheckFail` 開頭、不含 `null`；主檔仍是 `A`，備份筆數與操作日誌筆數不變。
+
+### Requirement: 還原前校驗用寫回的檔名
+
+已存的 `nginxExe` 非空時，`bak/replace` 的還原前校驗 MUST 把每個子項照備份裡的名稱寫進暫存 `conf.d`，與還原寫回的名稱相同；主檔引用的檔對不上時照校驗沒通過處理，什麼都不動。替換與 `conf/check*` 的暫存校驗照舊把空格換成底線。
+
+#### Scenario: 假 nginx 對主檔 `include conf.d/<名稱>;` 指到不存在的檔回報失敗；目前主檔是 `A`，備份主檔是 `include conf.d/my_site.conf;`、子項只有 `my site.conf`（內容 `S1`），超管 POST `/adminPage/bak/replace`
+
+- **WHEN** 假 nginx 對主檔 `include conf.d/<名稱>;` 指到不存在的檔回報失敗；目前主檔是 `A`，備份主檔是 `include conf.d/my_site.conf;`、子項只有 `my site.conf`（內容 `S1`），超管 POST `/adminPage/bak/replace`
+- **THEN** `success:false`，`msg` 以 `bakStr.restoreCheckFail` 開頭、含 `my_site.conf`；主檔仍是 `A`，`conf.d` 不變，備份筆數與操作日誌筆數不變。
+
+#### Scenario: 同一個假 nginx；備份主檔是 `include conf.d/*.conf;`、子項 `my site.conf`，還原
+
+- **WHEN** 同一個假 nginx；備份主檔是 `include conf.d/*.conf;`、子項 `my site.conf`，還原
+- **THEN** `success:true`；暫存校驗時 `{home}temp/conf.d` 的檔名是 `my site.conf`，還原後 `conf.d` 只有 `my site.conf`。
+
+#### Scenario: Vue 版 `/adminPage/conf` 的備份對話框，還原第一個情境那份備份
+
+- **WHEN** Vue 版 `/adminPage/conf` 的備份對話框，還原第一個情境那份備份
+- **THEN** 對話框錯誤區顯示 `bakStr.restoreCheckFail` 的文字與含 `my_site.conf` 的輸出行；主檔仍是 `A`。
+
+#### Scenario: 超管 POST `/adminPage/conf/replace`，清單是 `my site.conf`
+
+- **WHEN** 超管 POST `/adminPage/conf/replace`，清單是 `my site.conf`
+- **THEN** 磁碟與新備份的子項都是 `my_site.conf`（照舊）。
+
+### Requirement: 讀備份子項失敗時留下紀錄
+
+`bak/replace` 讀備份子項丟例外或讀到的筆數少於資料表裡的筆數時 MUST 回 `success:false`、`msg` 等於 `commonStr.errorInfo`，伺服器日誌 MUST 有一行 WARN，含 `bak=<備份 id>`、`stage=read-backup` 並帶例外；主檔、`conf.d`、備份與操作日誌都不變。
+
+#### Scenario: 讀備份 X 的子項時丟 `RuntimeException`，超管 POST `/adminPage/bak/replace`
+
+- **WHEN** 讀備份 X 的子項時丟 `RuntimeException`，超管 POST `/adminPage/bak/replace`
+- **THEN** `success:false`、`msg` 等於 `commonStr.errorInfo`；日誌恰有一行 WARN 含 `bak=<X 的 id>`、`stage=read-backup` 並帶該例外；沒有新快照，主檔與 `conf.d` 沒有變。
+
+#### Scenario: 備份 X 有 2 筆子項，讀子項只回 1 筆，同樣的請求
+
+- **WHEN** 備份 X 有 2 筆子項，讀子項只回 1 筆，同樣的請求
+- **THEN** 同上的回應與一行 `stage=read-backup` 的 WARN；沒有跑校驗。
+
+#### Scenario: E2E 暫時讓 `bak_sub` 表讀不到，同樣的請求
+
+- **WHEN** E2E 暫時讓 `bak_sub` 表讀不到，同樣的請求
+- **THEN** HTTP 200、JSON `success:false`、`msg` 等於 `commonStr.errorInfo` 的文字；改回後還原同一份備份成功。
+
+### Requirement: 操作日誌寫不進去時照實回報還原結果
+
+還原已寫回、寫操作日誌丟例外時 MUST 回 `success:true`，`obj` 等於 `bakStr.restoreLogMissing`（`nginxExe` 是空的時為 `bakStr.restoreCheckSkipped`、空格、`bakStr.restoreLogMissing`），伺服器日誌 MUST 有一行以 `Restored backup` 開頭的 WARN，含 `bak=<備份 id>`、`stage=operate-log` 並帶例外，MUST NOT 含 `Restore failed`；快照與寫回的結果保留。
+
+#### Scenario: 目前主檔是 `A`，備份 X 主檔是 `B` 且校驗通過，寫操作日誌時丟 `RuntimeException`，超管還原 X
+
+- **WHEN** 目前主檔是 `A`，備份 X 主檔是 `B` 且校驗通過，寫操作日誌時丟 `RuntimeException`，超管還原 X
+- **THEN** `success:true`、`obj` 等於 `bakStr.restoreLogMissing`；主檔是 `B`，多一份快照，操作日誌筆數不變；日誌恰有一行 WARN 含 `bak=<X 的 id>`、`stage=operate-log`。
+
+#### Scenario: 同上但 `nginxExe` 是空的
+
+- **WHEN** 同上但 `nginxExe` 是空的
+- **THEN** `obj` 等於 `bakStr.restoreCheckSkipped + " " + bakStr.restoreLogMissing`。
+
+#### Scenario: 寫操作日誌成功
+
+- **WHEN** 寫操作日誌成功
+- **THEN** 回應與現在相同，日誌沒有含 `stage=operate-log` 的 WARN。
+
+#### Scenario: E2E 暫時讓 `operate_log` 表寫不進去，在 Vue 備份對話框還原
+
+- **WHEN** E2E 暫時讓 `operate_log` 表寫不進去，在 Vue 備份對話框還原
+- **THEN** 出現「成功」與 `bakStr.restoreLogMissing` 的警告；主檔變成備份內容。

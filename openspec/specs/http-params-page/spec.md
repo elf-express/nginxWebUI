@@ -2,36 +2,32 @@
 
 ## Purpose
 
-記錄後台 http 參數頁（/adminPage/http）的分組表格、啟用開關、排序、新增與編輯、精靈、參數啟用面板與預檢、map 區塊與預覽，以及 Vue 載入失敗或使用者指定回到舊頁時的行為。
+記錄後台 http 參數頁（/adminPage/http）的分組表格、啟用開關、排序、新增與編輯、精靈、參數啟用面板與預檢、map 區塊與預覽，以及頁面載入失敗或節點版本過舊時畫面顯示的訊息。
 
 ## Requirements
 
 ### Requirement: http 有 Vue 版並預設顯示
 
-伺服器 MUST 預設提供 Vue http 頁，並載入 /js/spa/ 下的 http 入口。
+伺服器 MUST 對 `/adminPage/http` 提供 Vue http 頁並載入 /js/spa/ 下的 http 入口，網址帶 `legacy=1` 時也一樣。
 
 #### Scenario: 開啟 /adminPage/http
 
 - **WHEN** 開啟 /adminPage/http
 - **THEN** #app h1 顯示 menuStr.http，麵包屑顯示 commonStr.home / menuStr.http，頁內沒有 .layui-collapse 或 #windowDiv。
 
-### Requirement: http 能回舊頁
-
-使用者以 legacy=1 指定舊版時，系統 MUST 提供舊 http 頁。
-
 #### Scenario: 開啟 /adminPage/http?legacy=1
 
-- **WHEN** 開啟 /adminPage/http?legacy=1
-- **THEN** 頁面包含 .layui-collapse 和 #guideDiv，沒有 #app。
+- **WHEN** 已登入，開啟 `/adminPage/http?legacy=1`
+- **THEN** `#app h1` 顯示 `menuStr.http`，麵包屑顯示 `commonStr.home` / `menuStr.http`，`.layui-collapse`、`#windowDiv` 各 0 個。
 
-### Requirement: http 載入失敗自動回舊頁
+### Requirement: http 載入失敗顯示訊息
 
-http 頁 MUST 依載入失敗的資源和狀態碼選擇舊頁或提供重試。
+http bundle、chunk 或 `/adminPage/i18n` 載入失敗時，頁面區 MUST 顯示失敗訊息與重新載入鈕（字典三語；字典失敗用內建英文句）；`http/pageData` 在遠端模式回 404 MUST 顯示「節點版本過舊，請先升級」、不自動重新載入（畫面有手動的重新載入鈕），其餘失敗顯示 `spaStr.loadFailed` 與 `spaStr.reload`；都不加 `legacy=1`、不轉頁。
 
 #### Scenario: 開啟 /adminPage/http，http bundle 回 404 或 /adminPage/i18n 回 500
 
 - **WHEN** 開啟 /adminPage/http，http bundle 回 404 或 /adminPage/i18n 回 500
-- **THEN** 只重新導向一次，網址含 legacy=1 並顯示舊頁。
+- **THEN** 頁面區顯示失敗訊息與重新載入鈕（字典失敗時是內建英文句），不轉頁，網址不含 legacy=1。
 
 #### Scenario: http/pageData 回 500
 
@@ -41,7 +37,12 @@ http 頁 MUST 依載入失敗的資源和狀態碼選擇舊頁或提供重試。
 #### Scenario: http/pageData 回 404
 
 - **WHEN** http/pageData 回 404
-- **THEN** 自動導向含 legacy=1 的舊頁。
+- **THEN** 遠端模式下顯示「節點版本過舊，請先升級」，有手動的重新載入鈕、不自動重新載入，網址不含 legacy=1。
+
+#### Scenario: 本機 pageData 回 404
+
+- **WHEN** 本機模式，http/pageData 回 404
+- **THEN** 顯示 spaStr.loadFailed 與 spaStr.reload，網址不含 legacy=1。
 
 ### Requirement: http/pageData 可讀，結構固定
 
@@ -66,11 +67,6 @@ http/saveBlock 與 http/parseBlock MUST 為語法錯誤回傳格式化的 blockE
 - **WHEN** 使用保留變數 $nwu_allowlist
 - **THEN** msg 為 httpMapStr.reservedVariable 的文字，沒有 obj.line。
 
-#### Scenario: 在 ?legacy=1 的 map 編輯器送出錯誤內容
-
-- **WHEN** 在 ?legacy=1 的 map 編輯器送出錯誤內容
-- **THEN** 舊頁顯示錯誤文字。
-
 ### Requirement: 英文語系沒有中文殘留（http）
 
 Vue http 頁 MUST 依語系顯示介面文字，模板提供的動態組名稱除外。
@@ -91,7 +87,7 @@ http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。寫入
 
 ### Requirement: http 分組表格
 
-表格 MUST 依序顯示非空的 base、realip、geoip、gzip、brotli、headers、proxy、logging、自訂組、模板動態組，初始全部展開。每組顯示 displayName、筆數、灰字說明及適用的 moduleNote（geoip 用 httpGroup.moduleGeoip2，brotli 用 httpGroup.moduleBrotli）。表頭為 commonStr.name、commonStr.value、serverStr.status、commonStr.operation。
+表格 MUST 依序顯示非空的 base、realip、geoip、gzip、brotli、headers、proxy、logging、自訂組、模板動態組，初始全部展開。組名以文字顯示，不當成 HTML。每組顯示 displayName、筆數、灰字說明及適用的 moduleNote（geoip 用 httpGroup.moduleGeoip2，brotli 用 httpGroup.moduleBrotli）。表頭為 commonStr.name、commonStr.value、serverStr.status、commonStr.operation。
 
 #### Scenario: 載入預設參數、自訂參數及模板動態組參數
 
@@ -102,6 +98,11 @@ http 工具列 MUST 提供新增、精靈、參數啟用面板與預覽。寫入
 
 - **WHEN** 名稱或值含標記
 - **THEN** 以純文字顯示；含 script 標記的值不執行程式，window.__x 保持未定義。
+
+#### Scenario: 組名含標記
+
+- **WHEN** 資料庫有一筆參數的 `groupName` 是 `"><b id=g1>`，超管開 `/adminPage/http`
+- **THEN** 該組標題的文字等於原組名，頁面沒有 `#g1`。
 
 ### Requirement: http 參數啟用開關
 
@@ -138,7 +139,7 @@ httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MU
 
 ### Requirement: http 參數刪除
 
-刪除參數前 MUST 顯示 commonStr.confirmDel 確認框。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
+刪除參數前 MUST 顯示 commonStr.confirmDel 確認框。送出的 `id` MUST 與資料庫裡的 id 逐字相同，不執行其中的內容。寫入與執行以超管為前提，受限帳號的畫面見 `conf-write-permission`。
 
 #### Scenario: 確認刪除
 
@@ -149,6 +150,11 @@ httpStr.add MUST 開啟標題為 httpStr.add 的空白表單，commonStr.edit MU
 
 - **WHEN** 取消刪除
 - **THEN** 不送出請求。
+
+#### Scenario: id 含引號
+
+- **WHEN** 有一筆 id 為 `e773q');window.__e773q=1;('` 的參數，超管在 `/adminPage/http` 按它的刪除並確認
+- **THEN** `http/del` 送出的 `id` 等於這個字串，`window.__e773q` 未定義。
 
 ### Requirement: http 參數上移下移
 
@@ -299,44 +305,6 @@ map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.ad
 - **WHEN** 解析時標題衝突
 - **THEN** 顯示 blockEditorStr.titleConflict，取消則保留原標題。
 
-### Requirement: 舊版 http 頁的 id 照字面輸出
-
-開啟 `/adminPage/http?legacy=1` 時，參數列、map 區與參數啟用面板輸出的 id MUST 都只當成文字，不產生新的 HTML 元素，也不執行其中的 JS。
-
-#### Scenario: 參數列與啟用面板
-
-- **WHEN** `http` 表有一筆 id 為 `e773a"><img src=x onerror=window.__e773a=1>` 的一般參數，超管開啟舊頁並等頁面載入完成
-- **THEN** `window.__e773a` 未定義；頁面沒有 `src="x"` 的 `img`；該列的勾選框、啟用開關與啟用面板項目的 `value` 都等於原 id。
-
-#### Scenario: map 區
-
-- **WHEN** `http` 表有一筆 id 為 `e773m"><img src=x onerror=window.__e773m=1>` 的 map，超管開啟舊頁並等頁面載入完成
-- **THEN** `window.__e773m` 未定義；頁面沒有 `src="x"` 的 `img`；該列的 `data-map-id` 與啟用開關的 `value` 都等於原 id。
-
-#### Scenario: 按鈕裡的 JS
-
-- **WHEN** `http` 表有一筆 id 為 `e773q');window.__e773q=1;('` 的一般參數，與一筆 id 為 `e773n');window.__e773n=1;('` 的 map，超管在舊頁依序按參數列的編輯、上移、下移、刪除，以及 map 列的編輯、刪除（刪除的確認框都按取消），每按一次就檢查一次
-- **THEN** 每次檢查 `window.__e773q` 與 `window.__e773n` 都未定義。
-
-### Requirement: 舊版 http 頁的操作送出原本的 id
-
-舊版 http 頁的每個操作送出的 id MUST 都與資料庫裡的 id 逐字相同，一般數字 id 與含 HTML 或引號的 id 都一樣。
-
-#### Scenario: 參數列
-
-- **WHEN** 有一筆一般數字 id 與一筆 id 為 `e773q');window.__e773q=1;('` 的參數，超管分別對兩筆按編輯、上移、下移、切換啟用開關，最後按刪除並確認
-- **THEN** `http/detail`、`http/setOrder`（上移 `count=-1`、下移 `count=1`）、`http/setEnable`、`http/del` 送出的 `id` 都等於該筆原 id；編輯視窗顯示該筆的名稱與值；刪除後該筆從資料庫消失，其他筆還在。
-
-#### Scenario: map 列
-
-- **WHEN** 有一筆一般數字 id 與一筆 id 為 `e773n');window.__e773n=1;('` 的區塊模式 map，超管分別對兩筆按編輯並關閉編輯器、切換啟用開關，最後按刪除並確認
-- **THEN** `http/mapDetail`、`http/setEnable`、`http/del` 送出的 `id` 都等於該筆原 id；編輯器顯示該筆的標題；刪除後該筆從資料庫消失，其他筆還在。
-
-#### Scenario: 啟用面板
-
-- **WHEN** 有一筆 id 為 `e773q');window.__e773q=1;('` 且已啟用的參數，超管開啟參數啟用面板直接存檔
-- **THEN** `http/saveEnable` 送出的 `checkedIds` 以逗號切開後含有該筆原 id。
-
 ### Requirement: http 端點缺參數或資料不存在時回明確錯誤
 
 `http/addGiudeOver` 沒帶 `logStatus`、`mimeTypes` 時 MUST 視為 false；沒帶 `json` MUST 回 `commonStr.IncompleteEntry`；`http/detail` 的 id 查不到 MUST 回新鍵 `httpStr.paramNotExist`＝「找不到這筆參數，可能已被刪除。／找不到这条参数，可能已被删除。／This parameter no longer exists.」。舊值：`addGiudeOver` 丟 NullPointerException、回應內容是空的；`detail` 回 `success:true` 但沒有 `obj`。原因：錯誤要有明確訊息，與實際行為一致。遷移方式：不需要，既有資料不動。
@@ -354,7 +322,7 @@ map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.ad
 #### Scenario: GET `http/detail?id=nope`
 
 - **WHEN** GET `http/detail?id=nope`
-- **THEN** `success:false`、`httpStr.paramNotExist`；Vue 與舊頁按編輯時顯示這句、不開表單。
+- **THEN** `success:false`、`httpStr.paramNotExist`；Vue 頁按編輯時顯示這句、不開表單。
 
 ### Requirement: 移除由請求指定 http 參數的分組與排序
 
@@ -384,17 +352,3 @@ map 區 MUST 顯示 httpMapStr.title 與筆數、httpMapStr.desc、httpMapStr.ad
 
 - **WHEN** 對區塊模式的紀錄送 `http/addOver`
 - **THEN** 照舊回 `blockEditorStr.legacyOverwriteBlocked`。
-
-### Requirement: 舊版 http 頁批次刪除失敗訊息有三語
-
-舊版 http 頁（`src/main/resources/static/js/adminPage/http/index.js`）的批次刪除在回應 `success:false` 且沒有 `msg`、以及連線失敗時 MUST 都顯示 `commonStr.errorInfo`；有 `msg` 照舊顯示 `msg`。舊值：前者顯示空的訊息，後者寫死「请求失败，请刷新重试」。原因：錯誤訊息三種語言都要有。遷移方式：不需要，只換訊息文字。
-
-#### Scenario: 語系 `en_US`，攔截 `http/del` 回 HTTP 200 的 `{success:false}`，在舊頁批次刪除
-
-- **WHEN** 語系 `en_US`，攔截 `http/del` 回 HTTP 200 的 `{success:false}`，在舊頁批次刪除
-- **THEN** 顯示 `commonStr.errorInfo` 的英文。
-
-#### Scenario: 語系 `en_US`，攔截 `http/del` 使連線中斷，在舊頁批次刪除
-
-- **WHEN** 語系 `en_US`，攔截 `http/del` 使連線中斷，在舊頁批次刪除
-- **THEN** 顯示 `commonStr.errorInfo` 的英文。

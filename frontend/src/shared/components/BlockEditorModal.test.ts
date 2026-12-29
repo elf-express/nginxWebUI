@@ -551,6 +551,13 @@ const addButton = (id: string, parent: HTMLElement = document.body) => {
 const outside: HTMLElement[] = []
 const track = <T extends HTMLElement>(el: T) => { outside.push(el); return el }
 afterEach(() => outside.splice(0).forEach(el => el.remove()))
+// 動畫跑完才卸載：Vue 卸載時不會取消已排的進場計時器，jsdom 拆掉後才觸發會丟 document is not defined。
+// afterEach 後註冊的先跑，所以會在 enableAutoUnmount 卸載之前等完
+const settled = () => {
+  const dialog = document.querySelector<HTMLElement>('.ant-modal')
+  return !dialog || dialog.closest<HTMLElement>('.ant-modal-wrap')!.style.display === 'none' || !dialog.className.includes('ant-zoom-')
+}
+afterEach(() => until(() => expect(settled()).toBe(true)))
 
 it('focuses the title on every open', async () => {
   const wrapper = await mountIt(upstream)
