@@ -22,6 +22,7 @@ const row: RemoteRow = {
   id: 'n2', parentId: '', type: 0, descr: 'Edge 12', protocol: 'https', ip: '192.0.2.12', port: 12300, status: 1,
   version: '5.10.19', system: 'Linux', nginx: 1, monitor: 0, select: false,
 }
+const other: RemoteRow = { ...row, id: 'n3', descr: 'Edge 13', ip: '192.0.2.13' }
 const VIP = '192.0.2.100'
 const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>('.ant-modal ' + selector)
 const field = () => find<HTMLInputElement>('#ha-vip')!
@@ -35,6 +36,11 @@ async function open(props: Partial<{ row: RemoteRow; mailMissing: boolean }> = {
   await w.setProps({ open: true })
   await flushPromises()
   return w
+}
+async function reopen(w: Awaited<ReturnType<typeof open>>, next = row) {
+  await w.setProps({ open: false })
+  await w.setProps({ open: true, row: next })
+  await flushPromises()
 }
 async function type(value: string) {
   field().value = value
@@ -118,6 +124,71 @@ it('checking blocks resend and edits', async () => {
   expect(text()).not.toContain('remoteStr.haChecking')
   expect(field().readOnly).toBe(false)
 })
+it('focus moves to the progress message, then to the error', async () => {
+  const request = pending()
+  await open()
+  await submit(VIP)
+  expect(document.activeElement!.textContent).toBe('remoteStr.haChecking')
+  request.reject(new ApiError('佔用'))
+  await flushPromises()
+  expect(document.activeElement!.textContent).toBe('佔用')
+})
+it('success ends checking even if the parent keeps the dialog open', async () => {
+  const w = await open()
+  await submit(VIP)
+  expect(w.emitted('close')).toHaveLength(1)
+  expect(text()).not.toContain('remoteStr.haChecking')
+  expect(field().readOnly).toBe(false)
+  expect(cancel().disabled).toBe(false)
+  await submit(VIP)
+  expect(enableHa).toHaveBeenCalledTimes(2)
+})
+it('reopening after success allows another submit', async () => {
+  const w = await open()
+  await submit(VIP)
+  await reopen(w)
+  expect(field().readOnly).toBe(false)
+  expect(cancel().disabled).toBe(false)
+  await submit(VIP)
+  expect(enableHa).toHaveBeenCalledTimes(2)
+})
+it.each([['succeeds', 1], ['fails', undefined]])('request from a closed dialog %s without touching the new one', async (_, enabled) => {
+  const old = pending()
+  const w = await open()
+  await submit(VIP)
+  await reopen(w, other)
+  expect(text()).not.toContain('remoteStr.haChecking')
+  expect(field().readOnly).toBe(false)
+  await type('192.0.2.10')
+  if (enabled) old.resolve()
+  else old.reject(new ApiError('佔用'))
+  await flushPromises()
+  expect(w.emitted('enabled')?.length).toBe(enabled)
+  expect(w.emitted('close')).toBeUndefined()
+  expect(find('.ant-alert')).toBeNull()
+  expect(field().value).toBe('192.0.2.10')
+  expect(document.activeElement).toBe(field())
+})
+it.each([['succeeds', 1], ['fails', undefined]])('new request keeps checking when the old one %s', async (_, enabled) => {
+  const old = pending()
+  const w = await open()
+  await submit(VIP)
+  await reopen(w, other)
+  const current = pending()
+  await submit('192.0.2.101')
+  expect(enableHa).toHaveBeenLastCalledWith('n3', '192.0.2.101')
+  if (enabled) old.resolve()
+  else old.reject(new ApiError('佔用'))
+  await flushPromises()
+  expect(w.emitted('enabled')?.length).toBe(enabled)
+  expect(w.emitted('close')).toBeUndefined()
+  expect(alertText()).toBeUndefined()
+  expect(field().readOnly).toBe(true)
+  expect(document.activeElement!.textContent).toBe('remoteStr.haChecking')
+  current.resolve()
+  await flushPromises()
+  expect(w.emitted('close')).toHaveLength(1)
+})
 it.each([
   ['cancel button', () => cancel().click()],
   ['corner X', () => find('.ant-modal-close')!.click()],
@@ -169,7 +240,8 @@ it('expired session shows nothing', async () => {
 })
 it.each([['format error', '1.2.3', 'remoteStr.haFormat'], ['backend error', VIP, '佔用']])(
   'editing clears %s, resubmitting clears the notice', async (_, value, shown) => {
-    vi.mocked(enableHa).mockRejectedValueOnce(new ApiError('佔用'))
+    // 格式錯誤不會送出，多排的結果會被後面的 pending() 拿走
+    if (value === VIP) vi.mocked(enableHa).mockRejectedValueOnce(new ApiError('佔用'))
     await open()
     await submit(value)
     expect(text()).toContain(shown)
@@ -183,7 +255,20 @@ it.each([['format error', '1.2.3', 'remoteStr.haFormat'], ['backend error', VIP,
     ok().click()
     await flushPromises()
     expect(text()).not.toContain('remoteStr.haCleared')
+    expect(text()).toContain('remoteStr.haChecking')
+    expect(field().readOnly).toBe(true)
   })
+it('cleared notice appears inside a live region that already exists', async () => {
+  await open()
+  const region = find('[role="status"]')!
+  expect(region.textContent).toBe('')
+  await submit('1.2.3')
+  await type('192.0.2.10')
+  expect(region.isConnected).toBe(true)
+  expect(region.textContent).toBe('remoteStr.haCleared')
+  expect(region.querySelector('[role="alert"], [role="status"]')).toBeNull()
+  expect(document.activeElement).toBe(field())
+})
 it('editing without an error shows no notice', async () => {
   await open()
   await type(VIP)

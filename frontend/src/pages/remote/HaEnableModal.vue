@@ -18,6 +18,9 @@ const cleared = ref(false)
 const busy = ref(false)
 const composing = ref(false)
 const errorBox = ref<HTMLElement | null>(null)
+const progressBox = ref<HTMLElement | null>(null)
+/** 每次開窗或關窗遞增；請求回來時不同，代表送出它的視窗已經不在 */
+let session = 0
 
 const focusField = () => nextTick(() => document.getElementById('ha-vip')?.focus())
 
@@ -28,6 +31,8 @@ function clearNotices() {
 }
 
 watch(() => props.open, open => {
+  session++
+  busy.value = false
   if (!open) return
   vip.value = ''
   composing.value = false
@@ -50,18 +55,21 @@ async function submit() {
     invalid.value = true
     return focusField()
   }
+  const current = session
   busy.value = true
+  void nextTick(() => progressBox.value?.focus())
   try {
     await enableHa(props.row.id, address)
+    // 視窗換了也要通知：後端狀態已變，父層要重讀
     emit('enabled')
-    emit('close')
+    if (current === session) emit('close')
   } catch (e) {
     // 登入過期時頁面正在轉到登入頁
-    if (e instanceof SessionExpiredError) return
+    if (current !== session || e instanceof SessionExpiredError) return
     error.value = (e instanceof ApiError && e.message) || t('remoteStr.haFailed')
     void nextTick(() => errorBox.value?.focus())
   } finally {
-    busy.value = false
+    if (current === session) busy.value = false
   }
 }
 
@@ -97,8 +105,9 @@ function cancel() {
       <p id="ha-vip-hint" class="ha-hint">{{ t('remoteStr.haHint') }}</p>
       <p v-if="invalid" id="ha-vip-error" class="ha-error" role="alert">{{ t('remoteStr.haFormat') }}</p>
       <div v-if="error" ref="errorBox" tabindex="-1"><Alert type="error" show-icon role="alert" :message="error" /></div>
-      <Alert v-if="cleared" type="info" show-icon role="status" :message="t('remoteStr.haCleared')" />
-      <Alert v-if="busy" type="info" show-icon role="status" :message="t('remoteStr.haChecking')" />
+      <div v-if="busy" ref="progressBox" tabindex="-1"><Alert type="info" show-icon role="status" :message="t('remoteStr.haChecking')" /></div>
+      <!-- 常駐：報讀器只唸已存在的 live region 裡的變動 -->
+      <div class="ha-live" role="status"><Alert v-if="cleared" type="info" show-icon role="presentation" :message="t('remoteStr.haCleared')" /></div>
     </div>
   </Modal>
 </template>
@@ -109,4 +118,6 @@ function cancel() {
 .ha-node dt, .ha-hint { color: rgba(0, 0, 0, .65); }
 .ha-node dd, .ha-hint, .ha-error { margin: 0; }
 .ha-error { color: #cf1322; }
+/* 沒有內容時不佔 grid 間距；display: none 會讓它離開無障礙樹 */
+.ha-live:empty { position: absolute; }
 </style>
