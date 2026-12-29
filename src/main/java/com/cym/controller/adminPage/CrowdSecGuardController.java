@@ -12,16 +12,21 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import org.noear.snack4.Feature;
+import org.noear.snack4.ONode;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.model.Admin;
 import com.cym.model.Server;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
+import com.cym.service.CrowdSecTargetService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.GeoLookup;
 import com.cym.service.HttpServerSelector;
@@ -66,6 +71,8 @@ public class CrowdSecGuardController extends BaseController {
 	CrowdSecWhitelistService crowdSecWhitelistService;
 	@Inject
 	CrowdSecController crowdSecController;
+	@Inject
+	CrowdSecTargetService crowdSecTargetService;
 	@Inject
 	OperateLogService operateLogService;
 	@Inject
@@ -263,7 +270,7 @@ public class CrowdSecGuardController extends BaseController {
 	}
 
 	/** LAPI 的 decisions 回應轉陣列：空白或 null（沒有任何 decision）為空陣列；不是 JSON 陣列丟 IllegalStateException */
-	static JSONArray parseBans(String body) {
+	public static JSONArray parseBans(String body) {
 		if (StrUtil.isBlank(body) || "null".equalsIgnoreCase(body.trim())) {
 			return new JSONArray();
 		}
@@ -370,12 +377,45 @@ public class CrowdSecGuardController extends BaseController {
 	public JsonResult ban(String ip, String duration, String reason) {
 		JsonResult r = crowdSecController.addDecision(ip, duration, reason);
 		if (r.isSuccess()) {
-			String why = logText(reason, LOG_REASON_MAX);
-			operateLogService.addLog("", "[CrowdSec] ban " + logText(ip, LOG_VALUE_MAX) + " "
-					+ logText(StrUtil.blankToDefault(duration, "4h"), LOG_VALUE_MAX) + (why.isEmpty() ? "" : " (" + why + ")"),
-					getAdmin().getName());
+			operateLogService.addLog("", banLogText(ip, duration, reason), getAdmin().getName());
 		}
 		return r;
+	}
+
+	/** 封鎖成功的操作日誌文字，單筆封鎖與 CrowdSecTargetService 共用 */
+	public static String banLogText(String value, String duration, String reason) {
+		String why = logText(reason, LOG_REASON_MAX);
+		return "[CrowdSec] ban " + logText(value, LOG_VALUE_MAX) + " "
+				+ logText(StrUtil.blankToDefault(duration, "4h"), LOG_VALUE_MAX) + (why.isEmpty() ? "" : " (" + why + ")");
+	}
+
+	/** 批次封鎖／放行的預覽：action 為 ban／allow，targets 一行一個 IP 或網段；只列會變更的項目，不寫入 */
+	@Mapping("targets/preview")
+	public JsonResult targetsPreview(String action, String targets) {
+		try {
+			JsonResult result = renderSuccess(crowdSecTargetService.preview(action, targets));
+			// snack4 預設丟掉值為 null 的鍵；invalidLine 要保留鍵，所以自己寫出 null
+			Context ctx = Context.current();
+			if (ctx != null) {
+				ctx.outputAsJson(ONode.serialize(result, Feature.Write_Nulls));
+				ctx.setRendered(true);
+			}
+			return result;
+		} catch (RuntimeException e) {
+			return renderError(crowdSecTargetService.errorText(e));
+		}
+	}
+
+	/** 批次封鎖／放行：逐項執行，回成功與失敗的項目；輸入有誤時整批不做 */
+	@Mapping("targets/apply")
+	public JsonResult targetsApply(String action, String targets, String duration, String reason) {
+		Admin admin = getAdmin();
+		try {
+			return renderSuccess(crowdSecTargetService.apply(action, targets, duration, reason, admin.getName(),
+					Integer.valueOf(0).equals(admin.getType())));
+		} catch (RuntimeException e) {
+			return renderError(crowdSecTargetService.errorText(e));
+		}
 	}
 
 	/** 解除封鎖；操作日誌的 IP／網段是刪除前依 decision id 從 LAPI 查到的值，查不到時留空 */
