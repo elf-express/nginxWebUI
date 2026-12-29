@@ -123,15 +123,23 @@ onBeforeUnmount(() => {
 
 const focusHaPanel = () => haPanel.value?.$el.focus()
 let haEntry: HTMLButtonElement | undefined
+/** 啟用成功觸發的那次讀取 */
+let haEnabledRequest = 0
 function openHa(id: string, event: MouseEvent) {
   haRow.value = rows.value.find(row => row.id === id) ?? null
   haEntry = event.currentTarget as HTMLButtonElement
+  // 啟用前的同步與接下來這一組配對無關
+  haSynced = false
   haOpen.value = true
+}
+function onHaEnabled() {
+  void readHa()
+  haEnabledRequest = haRequest
 }
 function closeHa() {
   haOpen.value = false
-  // 啟用逾時或斷線時後端可能已經啟用；啟用成功時 enabled 已經在讀了
-  if (!haReading) void readHa()
+  // 啟用逾時或斷線時後端可能已經啟用，更早發出的讀取可能是舊狀態；只有啟用成功後的那次還在讀才不必重讀
+  if (!(haReading && haRequest === haEnabledRequest)) void readHa()
   void nextTick(() => haEntry?.isConnected && !haEntry.disabled ? haEntry.focus() : focusHaPanel())
 }
 
@@ -321,7 +329,7 @@ function remove(id: string) {
     <!-- 送出中也可能遇到清單載入失敗，要留著才收得到結果 -->
     <AsycModal :open="asycOpen" @close="asycOpen = false" @done="readHa(true)" />
     <HaEnableModal
-      :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="readHa()" @close="closeHa"
+      :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="onHaEnabled" @close="closeHa"
     />
   </PageFrame>
 </template>

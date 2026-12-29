@@ -133,6 +133,22 @@ it('focus moves to the progress message, then to the error', async () => {
   await flushPromises()
   expect(document.activeElement!.textContent).toBe('佔用')
 })
+it('progress is announced and focused outside the busy form, in a region that already exists', async () => {
+  pending()
+  await open()
+  const region = find('[role="status"]')!
+  await submit(VIP)
+  expect(find('[aria-busy="true"]')!.contains(field())).toBe(true)
+  expect(region.isConnected).toBe(true)
+  expect(region.textContent).toBe('remoteStr.haChecking')
+  expect(region.closest('[aria-busy]')).toBeNull()
+  expect(region.querySelector('[role="alert"], [role="status"]')).toBeNull()
+  expect(document.activeElement).toBe(region)
+})
+it('leaves focus after closing to the page', async () => {
+  const w = await open()
+  expect(w.findComponent({ name: 'AModal' }).props('focusTriggerAfterClose')).toBe(false)
+})
 it('success ends checking even if the parent keeps the dialog open', async () => {
   const w = await open()
   await submit(VIP)
