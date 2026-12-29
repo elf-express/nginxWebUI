@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref } from 'vue'
-import { Alert, Button, InputNumber, InputSearch, Select, Space, Table, Tag, message } from 'ant-design-vue'
+import { computed, inject, onMounted, ref, shallowRef } from 'vue'
+import { Alert, Button, InputNumber, InputSearch, Select, Space, Table, Tag, message, type CheckboxProps } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { createCountryLabel } from '../../shared/country'
 import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
-import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type WafPage, type WafStatus } from './api'
+import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type TargetAction, type WafPage, type WafStatus } from './api'
 import {
   WAF_DAYS,
   createLatest,
   formatTime,
   retentionValid,
+  uniqueIps,
   wafActionColor,
   wafActionKey,
   wafCategoryKey,
@@ -18,6 +19,7 @@ import {
   wafStatusNotices,
   wafSyncMessage,
 } from './view'
+import WafTargetDialog from './WafTargetDialog.vue'
 
 const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
@@ -25,6 +27,8 @@ const tuneRule = inject<(rule: string) => void>('tuneRule', () => {})
 const PAGE_SIZE = 20
 const servers = ref<{ id: string; name: string }[]>([])
 const status = ref<WafStatus | null>(null)
+/** 最近一次讀狀態的結果；null 表示還沒讀過 */
+const statusOk = ref<boolean | null>(null)
 const filters = ref({ serverId: '', category: '', action: '', ip: '', days: 7 })
 const page = ref(1)
 const loading = ref(false)
@@ -33,6 +37,10 @@ const data = ref<WafPage | null>(null)
 const syncing = ref(false)
 const retention = ref<number | undefined>(undefined)
 const savingRetention = ref(false)
+/** 只存本頁的事件 id */
+const selectedRowKeys = ref<string[]>([])
+const dialogOpen = ref(false)
+const dialog = shallowRef<{ action: TargetAction; targets: string; trigger?: HTMLElement }>({ action: 'ban', targets: '' })
 
 const columns = [
   { title: t('crowdsecGuardStr.wafTime'), key: 'eventTime' },
@@ -45,6 +53,43 @@ const columns = [
 ]
 
 const notices = computed(() => (status.value ? wafStatusNotices(status.value, t) : []))
+// 讀取失敗時 status 還留著舊值（上次同步時間照常顯示），不能拿來判斷可用
+const actionsReady = computed(() => statusOk.value === true && status.value?.configured === true)
+const actionsUnavailable = computed(() => statusOk.value !== null && !actionsReady.value)
+
+const selectedText = computed(() => {
+  const n = selectedRowKeys.value.length
+  return n === 1 ? t('crowdsecGuardStr.wafSelectedOne') : t('crowdsecGuardStr.wafSelected', n)
+})
+const rowSelection = computed(() => ({
+  selectedRowKeys: selectedRowKeys.value,
+  onChange: (keys: (string | number)[]) => { selectedRowKeys.value = keys.map(String) },
+  getCheckboxProps: (record: { ip: string; eventTime: number }): CheckboxProps & { 'aria-label': string } => ({
+    'aria-label': t('crowdsecGuardStr.wafSelectEvent', record.ip, formatTime(record.eventTime)),
+  }),
+}))
+
+// 同 PagedTable：getCheckboxProps 只套用到資料列，表頭沿用內建的全選框再補上名稱
+function vSelectPageLabel(root: HTMLElement) {
+  root.querySelector('thead .ant-table-selection-column input[type=checkbox]')?.setAttribute('aria-label', t('crowdsecGuardStr.wafSelectPage'))
+}
+
+function openDialog(action: TargetAction, targets: string, e: MouseEvent) {
+  dialog.value = { action, targets, trigger: e.currentTarget as HTMLElement }
+  dialogOpen.value = true
+}
+
+function openSelected(action: TargetAction, e: MouseEvent) {
+  const keys = new Set(selectedRowKeys.value)
+  const ips = (data.value?.records ?? []).filter((r) => keys.has(r.id)).map((r) => r.ip)
+  openDialog(action, uniqueIps(ips).join('\n'), e)
+}
+
+// 看不到的事件不能留在選取裡，否則會成為批次操作的對象
+function keepVisibleSelection() {
+  const ids = new Set(data.value?.records.map((r) => r.id))
+  selectedRowKeys.value = selectedRowKeys.value.filter((id) => ids.has(id))
+}
 
 // 連續換篩選或換頁時，只採用最後一次請求的結果
 const latest = createLatest()
@@ -58,9 +103,11 @@ async function load() {
       loading.value = false
       if (o.ok) {
         data.value = o.value
+        keepVisibleSelection()
         return
       }
       data.value = null
+      keepVisibleSelection()
       if (!(o.error instanceof SessionExpiredError)) {
         error.value = o.error instanceof Error && o.error.message ? o.error.message : t('commonStr.errorInfo')
       }
@@ -70,21 +117,25 @@ async function load() {
 
 function search() {
   page.value = 1
+  selectedRowKeys.value = []
   void load()
 }
 
 function onPage(p: number) {
   page.value = p
+  selectedRowKeys.value = []
   void load()
 }
 
 async function loadStatus() {
   try {
     status.value = await fetchWafStatus()
+    statusOk.value = true
     if (retention.value === undefined) {
       retention.value = status.value.retentionDays
     }
   } catch (err) {
+    statusOk.value = false
     notifyError(err)
   }
 }
@@ -185,14 +236,25 @@ onMounted(async () => {
         />
       </Space>
     </div>
+    <Alert v-if="actionsUnavailable" type="warning" show-icon :message="t('crowdsecGuardStr.wafActionsUnavailable')" class="waf-actions-unavailable" />
+    <div class="waf-actions">
+      <Space>
+        <span v-if="selectedRowKeys.length" class="waf-selected-count">{{ selectedText }}</span>
+        <Button danger class="waf-ban-selected" :disabled="!actionsReady || !selectedRowKeys.length" @click="openSelected('ban', $event)">{{ t('crowdsecGuardStr.wafBanTargets') }}</Button>
+        <Button class="waf-allow-selected" :disabled="!actionsReady || !selectedRowKeys.length" @click="openSelected('allow', $event)">{{ t('crowdsecGuardStr.wafAllowTargets') }}</Button>
+        <Button class="waf-paste" :disabled="!actionsReady" @click="openDialog('ban', '', $event)">{{ t('crowdsecGuardStr.wafPasteTargets') }}</Button>
+      </Space>
+    </div>
     <Alert v-if="error" type="error" show-icon :message="error" class="waf-error" />
     <Table
       v-else
+      v-select-page-label
       class="waf-table"
       :columns="columns"
       :data-source="data?.records ?? []"
       :loading="loading"
       row-key="id"
+      :row-selection="rowSelection"
       size="small"
       :pagination="{ current: page, pageSize: PAGE_SIZE, total: data?.count ?? 0, onChange: onPage }"
     >
@@ -215,7 +277,11 @@ onMounted(async () => {
           <Tag :color="wafActionColor(record.action)" class="waf-action" :data-action="record.action">{{ t(wafActionKey(record.action)) }}</Tag>
         </template>
         <template v-else-if="column.key === 'ops'">
-          <Button size="small" class="waf-lookup" @click="lookupIp(record.ip)">{{ t('crowdsecGuardStr.lookupThis') }}</Button>
+          <Space :size="4">
+            <Button size="small" class="waf-lookup" @click="lookupIp(record.ip)">{{ t('crowdsecGuardStr.lookupThis') }}</Button>
+            <Button danger size="small" class="waf-ban-ip" :disabled="!actionsReady" @click="openDialog('ban', record.ip, $event)">{{ t('crowdsecGuardStr.wafBanIp') }}</Button>
+            <Button size="small" class="waf-allow-ip" :disabled="!actionsReady" @click="openDialog('allow', record.ip, $event)">{{ t('crowdsecGuardStr.wafAllowIp') }}</Button>
+          </Space>
         </template>
       </template>
       <template #expandedRowRender="{ record }">
@@ -243,12 +309,15 @@ onMounted(async () => {
         </dl>
       </template>
     </Table>
+    <WafTargetDialog v-model:open="dialogOpen" :action="dialog.action" :targets="dialog.targets" :trigger="dialog.trigger" />
   </section>
 </template>
 
 <style scoped>
 .waf-status,
 .waf-filters,
+.waf-actions,
+.waf-actions-unavailable,
 .waf-notice,
 .waf-error {
   margin-bottom: 8px;

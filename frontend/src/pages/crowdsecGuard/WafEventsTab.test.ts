@@ -1,9 +1,12 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { SessionExpiredError } from '../../shared/http'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../shared/i18n', () => ({
-  t: (k: string) => (k === 'crowdsecGuardStr.country' ? '國家' : k),
+  t: (k: string, ...args: unknown[]) => {
+    if (k === 'crowdsecGuardStr.wafSelectEvent' || k === 'crowdsecGuardStr.wafSelected') return [k, ...args].join('|')
+    return k === 'crowdsecGuardStr.country' ? '國家' : k
+  },
   getLang: () => 'zh_TW',
 }))
 
@@ -16,9 +19,11 @@ const { fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention,
   notifyError: vi.fn(),
 }))
 vi.mock('../../shared/notify', () => ({ notifyError }))
-vi.mock('./api', () => ({ fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention }))
+vi.mock('./api', () => ({ fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention, previewTargets: vi.fn(), applyTargets: vi.fn() }))
 
 import WafEventsTab from './WafEventsTab.vue'
+import WafTargetDialog from './WafTargetDialog.vue'
+import { formatTime } from './view'
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} })) as never
@@ -45,8 +50,8 @@ describe('WafEventsTab country', () => {
     const w = mount(WafEventsTab, { attachTo: document.body })
     await flushPromises()
     const rows = w.findAll('tbody tr.ant-table-row')
-    expect(rows[0].findAll('td')[2].find('.waf-ip-country').text()).toBe('TW 台灣')
-    expect(rows[1].findAll('td')[2].find('.waf-ip-country').text()).toBe('—')
+    expect(rows[0].findAll('td')[3].find('.waf-ip-country').text()).toBe('TW 台灣')
+    expect(rows[1].findAll('td')[3].find('.waf-ip-country').text()).toBe('—')
 
     const expanders = w.findAll('.ant-table-row-expand-icon')
     await expanders[0].trigger('click')
@@ -172,5 +177,155 @@ describe('WafEventsTab behaviour', () => {
     mount(WafEventsTab)
     await flushPromises()
     expect(notifyError).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('WafEventsTab ip actions', () => {
+  const A = '198.51.100.1'
+  const B = '198.51.100.2'
+  const ENTRIES = ['waf-ban-selected', 'waf-allow-selected', 'waf-paste', 'waf-ban-ip', 'waf-allow-ip']
+
+  // 視窗本身由 WafTargetDialog.test.ts 驗，這裡只看它收到什麼
+  async function mountRows() {
+    fetchWafEvents.mockResolvedValue({ records: [ev('1', A, 'TW'), ev('2', B, null), ev('3', A, 'TW')], count: 60 })
+    const w = mount(WafEventsTab, { attachTo: document.body, global: { stubs: { WafTargetDialog: true } } })
+    await flushPromises()
+    return w
+  }
+  function button(w: VueWrapper, name: string, row = 0) {
+    const found = w.findAll<HTMLButtonElement>(`button.${name}`)
+    expect(found.length, name).toBeGreaterThan(row)
+    return found[row]
+  }
+  function dialog(w: VueWrapper) {
+    const found = w.findComponent(WafTargetDialog)
+    expect(found.exists(), 'WafTargetDialog').toBe(true)
+    return found.props()
+  }
+  const boxes = (w: VueWrapper) => w.findAll<HTMLInputElement>('tbody .ant-table-selection-column input')
+  const checkedRows = (w: VueWrapper) => boxes(w).map((b) => b.element.checked)
+  const disabledEntries = (w: VueWrapper) => ENTRIES.filter((name) => button(w, name).element.disabled)
+  async function check(w: VueWrapper, ...rows: number[]) {
+    expect(boxes(w)).toHaveLength(3)
+    for (const row of rows) await boxes(w)[row].setValue(true)
+  }
+
+  it('row buttons open dialog with that ip', async () => {
+    const w = await mountRows()
+    const allow = button(w, 'waf-allow-ip', 1)
+    await allow.trigger('click')
+    expect(dialog(w)).toMatchObject({ open: true, action: 'allow', targets: B })
+    expect(dialog(w).trigger).toBe(allow.element)
+    await button(w, 'waf-ban-ip', 0).trigger('click')
+    expect(dialog(w)).toMatchObject({ open: true, action: 'ban', targets: A })
+    w.unmount()
+  })
+
+  it('batch dedupes selected ips', async () => {
+    const w = await mountRows()
+    // 勾選順序刻意與列的順序相反
+    await check(w, 2, 1, 0)
+    expect(w.find('.waf-selected-count').text()).toBe('crowdsecGuardStr.wafSelected|3')
+    const ban = button(w, 'waf-ban-selected')
+    await ban.trigger('click')
+    expect(dialog(w)).toMatchObject({ open: true, action: 'ban', targets: `${A}\n${B}` })
+    expect(dialog(w).trigger).toBe(ban.element)
+    await button(w, 'waf-allow-selected').trigger('click')
+    expect(dialog(w)).toMatchObject({ open: true, action: 'allow', targets: `${A}\n${B}` })
+    w.unmount()
+  })
+
+  it('paste opens an empty block dialog without a selection', async () => {
+    const w = await mountRows()
+    expect(w.find('.waf-selected-count').exists()).toBe(false)
+    expect(disabledEntries(w)).toEqual(['waf-ban-selected', 'waf-allow-selected'])
+    await button(w, 'waf-paste').trigger('click')
+    expect(dialog(w)).toMatchObject({ open: true, action: 'ban', targets: '' })
+    w.unmount()
+  })
+
+  // 每一頁都回同樣的列：要靠換頁或搜尋本身清空，不是因為那些列不見了
+  async function expectCleared(w: VueWrapper, act: () => unknown) {
+    await check(w, 0, 1)
+    expect(disabledEntries(w)).toEqual([])
+    await act()
+    await flushPromises()
+    expect(checkedRows(w)).toEqual([false, false, false])
+    expect(w.find('.waf-selected-count').exists()).toBe(false)
+    expect(disabledEntries(w)).toEqual(['waf-ban-selected', 'waf-allow-selected'])
+    w.unmount()
+  }
+
+  it('clearsSelectionOnPageChange', async () => {
+    const w = await mountRows()
+    await expectCleared(w, () => w.find('.ant-pagination-item-2').trigger('click'))
+    expect(fetchWafEvents).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }))
+  })
+
+  it('clears selection on search', async () => {
+    const w = await mountRows()
+    await expectCleared(w, () => w.find('.waf-ip input').trigger('keydown.enter'))
+    expect(fetchWafEvents).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops selected events that are gone after a reload', async () => {
+    const w = await mountRows()
+    await check(w, 0, 1)
+    fetchWafEvents.mockResolvedValue({ records: [ev('4', '198.51.100.4', null), ev('2', B, null)], count: 60 })
+    await w.find('.waf-sync').trigger('click')
+    await flushPromises()
+    expect(checkedRows(w)).toEqual([false, true])
+    expect(w.find('.waf-selected-count').text()).toBe('crowdsecGuardStr.wafSelectedOne')
+    await button(w, 'waf-ban-selected').trigger('click')
+    expect(dialog(w).targets).toBe(B)
+    w.unmount()
+  })
+
+  it('names the checkboxes and keeps the three header states', async () => {
+    const w = await mountRows()
+    await check(w)
+    const all = w.find<HTMLInputElement>('thead .ant-table-selection-column input')
+    const partial = () => w.find('thead .ant-checkbox-indeterminate').exists()
+    expect(boxes(w)[1].attributes('aria-label')).toBe(`crowdsecGuardStr.wafSelectEvent|${B}|${formatTime(1)}`)
+    expect([all.element.checked, partial()]).toEqual([false, false])
+    await check(w, 1)
+    expect([all.element.checked, partial()]).toEqual([false, true])
+    await all.setValue(true)
+    expect(checkedRows(w)).toEqual([true, true, true])
+    expect([all.element.checked, partial()]).toEqual([true, false])
+    expect(all.attributes('aria-label')).toBe('crowdsecGuardStr.wafSelectPage')
+    w.unmount()
+  })
+
+  it('disables five entries when not configured', async () => {
+    fetchWafStatus.mockResolvedValue({ ...okStatus, configured: false })
+    const w = await mountRows()
+    await check(w, 0, 1)
+    expect(disabledEntries(w)).toEqual(ENTRIES)
+    expect(w.find('.waf-actions-unavailable').text()).toBe('crowdsecGuardStr.wafActionsUnavailable')
+    w.unmount()
+  })
+
+  it('disables five entries when status reload fails', async () => {
+    const w = await mountRows()
+    await check(w, 0, 1)
+    expect(disabledEntries(w)).toEqual([])
+    expect(w.find('.waf-actions-unavailable').exists()).toBe(false)
+    fetchWafStatus.mockRejectedValueOnce(new Error('st'))
+    await w.find('.waf-retention-save').trigger('click')
+    await flushPromises()
+    expect(disabledEntries(w)).toEqual(ENTRIES)
+    expect(w.find('.waf-actions-unavailable').text()).toBe('crowdsecGuardStr.wafActionsUnavailable')
+    expect(notifyError).toHaveBeenCalledTimes(1)
+    w.unmount()
+  })
+
+  it('waits for the first status without a warning', async () => {
+    fetchWafStatus.mockReturnValue(new Promise(() => {}))
+    const w = await mountRows()
+    await check(w, 0)
+    expect(disabledEntries(w)).toEqual(ENTRIES)
+    expect(w.find('.waf-actions-unavailable').exists()).toBe(false)
+    w.unmount()
   })
 })
