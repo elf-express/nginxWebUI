@@ -84,6 +84,9 @@ public class WafEventSyncService {
 	/** 這次啟動後連續失敗中、上次記 warn 的錯誤碼；成功後清掉。存在設定裡的錯誤碼會跨重啟，不能拿來判斷 */
 	private volatile String lastLoggedError;
 
+	/** 自動封鎖連續失敗中、上次記 warn 的原因；run 成功後清掉。與同步的 lastLoggedError 各記各的 */
+	private volatile String lastLoggedAutoBanError;
+
 	/** outcome：ok／notConfigured／busy／failed；error 是失敗時的錯誤碼 */
 	public record SyncResult(String outcome, int added, String error) {
 		public Map<String, Object> toMap() {
@@ -176,8 +179,16 @@ public class WafEventSyncService {
 		}
 		try {
 			wafAutoBanService.run(now);
+			lastLoggedAutoBanError = null;
 		} catch (RuntimeException e) {
-			logger.warn("waf auto-ban failed: {}", loggable(e));
+			String reason = loggable(e);
+			// 每分鐘同步一次：同樣原因連續失敗只有第一次記 warn
+			if (reason.equals(lastLoggedAutoBanError)) {
+				logger.debug("waf auto-ban failed: {}", reason);
+			} else {
+				logger.warn("waf auto-ban failed: {}", reason);
+				lastLoggedAutoBanError = reason;
+			}
 		}
 	}
 

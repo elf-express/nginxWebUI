@@ -946,6 +946,59 @@ class WafEventSyncServiceTest {
 		assertEquals(now, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
 	}
 
+	/** 自動封鎖同樣原因連續失敗只有第一次記 warn，其餘 debug；換原因或成功過後再記 warn，中間同步自己失敗不影響 */
+	@Test
+	void repeatedAutoBanFailureWarnsOnce() {
+		RuntimeException[] failure = { null };
+		WafEventSyncService s = sync();
+		s.wafAutoBanService = new WafAutoBanService() {
+			@Override
+			public void run(long at) {
+				if (failure[0] != null) {
+					throw failure[0];
+				}
+			}
+		};
+		String unavailable = "crowdsec decisions HTTP 503";
+
+		failure[0] = new CrowdSecClient.LapiUnavailableException(unavailable);
+		assertEquals(List.of("WARN waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+		failure[0] = new CrowdSecClient.LapiUnavailableException(unavailable);
+		assertEquals(List.of("DEBUG waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+		lapi.alertsStatus = 500;
+		assertEquals(WafEventSyncService.FAILED, s.sync(now).outcome());
+		lapi.alertsStatus = 0;
+		assertEquals(List.of("DEBUG waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+
+		failure[0] = new IllegalStateException("private body");
+		assertEquals(List.of("WARN waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+		assertEquals(List.of("DEBUG waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+
+		failure[0] = null;
+		assertEquals(List.of(), autoBanLogOfOneSync(s));
+		failure[0] = new IllegalStateException("private body");
+		assertEquals(List.of("WARN waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+	}
+
+	/** 過一分鐘成功同步一次，回這次自動封鎖失敗的「等級 內容」 */
+	private List<String> autoBanLogOfOneSync(WafEventSyncService s) {
+		Logger logger = (Logger) LoggerFactory.getLogger(WafEventSyncService.class);
+		Level old = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.setLevel(Level.DEBUG);
+		logger.addAppender(appender);
+		try {
+			now += MIN;
+			assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+			return appender.list.stream().map(e -> e.getLevel() + " " + e.getFormattedMessage()).filter(m -> m.contains("waf auto-ban failed"))
+					.toList();
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(old);
+		}
+	}
+
 	/** 只有成功發布之後才跑自動封鎖；沒設定、另一個同步進行中、拉取或發布失敗都不跑 */
 	@Test
 	void syncRunsAutoBanOnlyWhenOk() {

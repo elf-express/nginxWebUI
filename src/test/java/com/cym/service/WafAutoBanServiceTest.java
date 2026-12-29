@@ -11,6 +11,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -234,8 +235,12 @@ class WafAutoBanServiceTest {
 
 		/** count 筆被 WAF 擋下的請求，每秒一筆，最新一筆在 newest */
 		void blocks(String ip, int count, long newest) {
-			store(IntStream.range(0, count).mapToObj(i -> at(WafAlertFixtures.vpatch(nextAlertId++, ip, Instant.EPOCH, SHOP), newest - i * SEC))
-					.toList());
+			store(blockAlerts(ip, count, newest));
+		}
+
+		List<JSONObject> blockAlerts(String ip, int count, long newest) {
+			return IntStream.range(0, count).mapToObj(i -> at(WafAlertFixtures.vpatch(nextAlertId++, ip, Instant.EPOCH, SHOP), newest - i * SEC))
+					.toList();
 		}
 
 		/** count 筆只記錄、沒有擋下的請求 */
@@ -528,6 +533,43 @@ class WafAutoBanServiceTest {
 			rig.service.run(NOW + 2 * MIN);
 			assertEquals(List.of(), rig.crowdSec.bans);
 			assertEquals(List.of(false, false, false), rig.crowdSec.listCalls);
+		}
+	}
+
+	/** 期間內封鎖過的 IP 超過兩批：每批都用各自的封鎖時間重算，不漏、不互相覆蓋 */
+	@Test
+	void blockCountsSinceCoversEveryChunk() throws Exception {
+		int banned = 450;
+		assertTrue(banned > 2 * WafEventService.BANNED_CHUNK);
+		try (Rig rig = new Rig()) {
+			Map<String, Long> lastBans = new HashMap<>();
+			Map<String, Long> expected = new HashMap<>();
+			List<JSONObject> alerts = new ArrayList<>();
+			for (int i = 0; i < banned; i++) {
+				String ip = "10.1." + (i / 250) + "." + (i % 250);
+				// 封鎖時間兩種交錯：拿到別的 IP 的時間，封鎖那一刻的舊事件就會被算進來
+				long lastBan = NOW - (i % 2 == 0 ? 5 : 3) * MIN;
+				lastBans.put(ip, lastBan);
+				alerts.addAll(rig.blockAlerts(ip, 1, lastBan));
+				// 0、1 或 2 筆新事件；沒有新事件的 IP 不在結果裡
+				int fresh = i % 3;
+				alerts.addAll(rig.blockAlerts(ip, fresh, NOW));
+				if (fresh > 0) {
+					expected.put(ip, (long) fresh);
+				}
+			}
+			for (int i = 1; i <= 3; i++) {
+				String neverBanned = "198.51.100." + i;
+				alerts.addAll(rig.blockAlerts(neverBanned, i + 2, NOW));
+				expected.put(neverBanned, i + 2L);
+			}
+			// 封鎖時間早於這段期間：期間內的事件全算
+			alerts.addAll(rig.blockAlerts("203.0.113.9", 4, NOW));
+			lastBans.put("203.0.113.9", NOW - 11 * MIN);
+			expected.put("203.0.113.9", 4L);
+			rig.store(alerts);
+
+			assertEquals(expected, rig.events.blockCountsSince(lastBans, NOW - 10 * MIN, NOW));
 		}
 	}
 
