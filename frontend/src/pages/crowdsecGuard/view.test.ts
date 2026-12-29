@@ -454,10 +454,11 @@ describe('WAF 事件的批次封鎖與放行', () => {
       text: 'crowdsecGuardStr.wafAppliedTargets(2)',
     })
     expect(targetResultMessage({ done: [done('a'), done('b')], failed: [failed('c')] }, 'ban', tr)).toEqual({
-      type: 'warning',
+      type: 'error',
       text: 'crowdsecGuardStr.wafApplyPartial(2,1)',
     })
     expect(targetResultMessage({ done: [], failed: [failed('a')] }, 'ban', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
+    expect(targetResultMessage({ done: [], failed: [] }, 'ban', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
 
     // 放行：有成功的項目時最後一句是「要套用設定」，全失敗時沒有
     expect(targetResultMessage({ done: [done('a'), done('b')], failed: [] }, 'allow', tr)).toEqual({
@@ -465,7 +466,7 @@ describe('WAF 事件的批次封鎖與放行', () => {
       text: `crowdsecGuardStr.wafAppliedTargets(2) ${need}`,
     })
     expect(targetResultMessage({ done: [done('a')], failed: [failed('b')] }, 'allow', tr)).toEqual({
-      type: 'warning',
+      type: 'error',
       text: `crowdsecGuardStr.wafApplyPartial(1,1) ${need}`,
     })
     expect(targetResultMessage({ done: [], failed: [failed('a')] }, 'allow', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
@@ -484,6 +485,11 @@ describe('WAF 事件的批次封鎖與放行', () => {
     expect(targetResultMessage(conflicts, 'allow', tr)).toEqual({
       type: 'warning',
       text: `crowdsecGuardStr.wafAppliedTargets(5) crowdsecGuardStr.wlDenyConflict(xcrowdsecGuardStr.listSeparatory) crowdsecGuardStr.wlDenyOverlap(z) ${need}`,
+    })
+    // 部分失敗又有衝突：仍是錯誤樣式
+    expect(targetResultMessage({ done: [done('a', { denyConflicts: ['x'] })], failed: [failed('b')] }, 'allow', tr)).toEqual({
+      type: 'error',
+      text: `crowdsecGuardStr.wafApplyPartial(1,1) crowdsecGuardStr.wlDenyConflict(x) ${need}`,
     })
   })
 })

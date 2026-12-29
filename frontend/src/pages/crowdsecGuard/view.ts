@@ -301,7 +301,7 @@ export function uniqueIps(ips: string[]): string[] {
 }
 
 /**
- * 批次封鎖或放行的結果訊息：全部成功、部分成功、全部失敗。
+ * 批次封鎖或放行的結果訊息：全部成功、部分成功、全部失敗（沒有任何結果也算）。有失敗的項目時一律是錯誤樣式。
  * 放行有成功的項目時，後面接黑名單衝突（各項目的名單合併去重）與要套用設定的提示。
  */
 export function targetResultMessage(
@@ -309,7 +309,7 @@ export function targetResultMessage(
   action: TargetAction,
   tr: Translate,
 ): { type: 'success' | 'warning' | 'error'; text: string } {
-  if (r.done.length === 0 && r.failed.length > 0) {
+  if (r.done.length === 0) {
     return { type: 'error', text: tr('crowdsecGuardStr.wafApplyError') }
   }
   const partial = r.failed.length > 0
@@ -317,7 +317,7 @@ export function targetResultMessage(
     partial ? tr('crowdsecGuardStr.wafApplyPartial', r.done.length, r.failed.length) : tr('crowdsecGuardStr.wafAppliedTargets', r.done.length),
   ]
   let conflicted = false
-  if (action === 'allow' && r.done.length > 0) {
+  if (action === 'allow') {
     for (const exact of [true, false]) {
       const names = [...new Set(r.done.filter((d) => (d.allowExact !== false) === exact).flatMap((d) => d.denyConflicts ?? []))]
       if (names.length > 0) {
@@ -327,5 +327,5 @@ export function targetResultMessage(
     }
     parts.push(tr('crowdsecGuardStr.wlNeedApply'))
   }
-  return { type: partial || conflicted ? 'warning' : 'success', text: parts.join(' ') }
+  return { type: partial ? 'error' : conflicted ? 'warning' : 'success', text: parts.join(' ') }
 }
