@@ -255,10 +255,13 @@ class HaSyncServiceBaselineTest {
 		for (Node node : List.of(master, backup)) {
 			UpstreamServer row = node.sql.findById("row1", UpstreamServer.class);
 			row.setMonitorStatus(0);
+			node.sql.insertOrUpdate(row);
 			assertBaseline("same", "monitorStatus 由各台自己更新");
 			row.setWeight(5);
+			node.sql.insertOrUpdate(row);
 			assertBaseline("different", "同一列的其他欄位要算");
 			row.setWeight(null);
+			node.sql.insertOrUpdate(row);
 			assertBaseline("same", "改回來");
 		}
 	}
@@ -317,6 +320,10 @@ class HaSyncServiceBaselineTest {
 
 		PairState state = pair();
 		assertEquals(new PairState(true, "same", Map.of("server", "failed"), Map.of("http", "resynced", "cert", "failed")), state);
+
+		// 等備機回應時本機才標記的失敗也要看得到
+		replyEdit = obj -> master.sync.markFailed(BACKUP_ID, List.of("http"));
+		assertEquals(Map.of("http", "failed", "server", "failed"), pair().localPending());
 
 		// 備機多回的類別與狀態不收，順序照 CATEGORIES
 		replyEdit = obj -> obj.putObject("pending").put("cert", "resynced").put("nope", "failed").put("http", "done")
