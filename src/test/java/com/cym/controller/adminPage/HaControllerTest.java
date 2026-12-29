@@ -14,6 +14,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -68,6 +72,11 @@ class HaControllerTest {
 	private final List<Call> calls = new CopyOnWriteArrayList<>();
 	private volatile int replyStatus = 200;
 	private volatile String replyBody = PEER_OK;
+	/** 開著時備機要等 4 秒才回，超過 3 秒的逾時；tearDown 會提早放開 */
+	private volatile boolean slowReply;
+	private final CountDownLatch release = new CountDownLatch(1);
+	/** 預設的 HttpServer 只有一條執行緒，慢的那次會擋住後面的請求 */
+	private final ExecutorService executor = Executors.newCachedThreadPool();
 	private HttpServer server;
 
 	private final InMemorySqlHelper sql = new InMemorySqlHelper();
@@ -94,6 +103,9 @@ class HaControllerTest {
 			try (exchange) {
 				calls.add(new Call(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
 						new String(exchange.getRequestBody().readAllBytes(), UTF_8)));
+				if (slowReply) {
+					awaitRelease();
+				}
 				// 轉址的目的地一律回成功：跟著轉址就會被當成連得到
 				boolean moved = "/moved".equals(exchange.getRequestURI().getPath());
 				byte[] bytes = (moved ? PEER_OK : replyBody).getBytes(UTF_8);
@@ -104,6 +116,7 @@ class HaControllerTest {
 				exchange.getResponseBody().write(bytes);
 			}
 		});
+		server.setExecutor(executor);
 		server.start();
 
 		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
@@ -140,7 +153,9 @@ class HaControllerTest {
 	@AfterEach
 	void tearDown() {
 		ContextHolder.currentRemove();
+		release.countDown();
 		server.stop(0);
+		executor.shutdownNow();
 	}
 
 	@Test
@@ -188,7 +203,13 @@ class HaControllerTest {
 		}
 		assertEquals(8, calls.size());
 
+		// 內容是成功的回應，只是太慢：沒有設逾時就會等到它，變成連得到
 		replyBody = PEER_OK;
+		slowReply = true;
+		assertPeerUnreachable("超過 3 秒才回");
+		slowReply = false;
+		assertEquals(9, calls.size());
+
 		try (ServerSocket closed = new ServerSocket(0)) {
 			remote.setPort(closed.getLocalPort());
 		}
@@ -196,7 +217,7 @@ class HaControllerTest {
 
 		sql.deleteById(remote.getId(), Remote.class);
 		assertPeerUnreachable("節點已刪除");
-		assertEquals(8, calls.size());
+		assertEquals(9, calls.size());
 	}
 
 	@Test
@@ -240,6 +261,9 @@ class HaControllerTest {
 		JsonNode status = obj(output);
 		assertEquals("master", status.path("role").textValue());
 		assertEquals(JSON.readTree("false"), status.get("superAdmin"));
+		// 逐欄相符：對方有回 interfaces，受限帳號不可看到
+		assertEquals(JSON.readTree("{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,\"enabled\":true,"
+				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}"), status.get("peer"));
 		for (String secret : List.of(AUTH_PASS, "authPass", String.valueOf(ROUTER_ID), "routerId", "Peer957X", "k1")) {
 			assertFalse(output.contains(secret), secret);
 		}
@@ -292,6 +316,14 @@ class HaControllerTest {
 		Files.delete(home.resolve("ha").resolve("host.json"));
 		assertEquals(JSON.readTree("{\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[]," + disabled),
 				obj(output(as(superAdmin), controller::host)));
+	}
+
+	private void awaitRelease() {
+		try {
+			release.await(4, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	private void assertPeerUnreachable(String reason) throws Exception {

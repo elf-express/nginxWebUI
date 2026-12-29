@@ -50,10 +50,11 @@ public class HaController extends BaseController {
 	@Mapping("status")
 	public JsonResult status() {
 		Map<String, Object> status = haService.localStatus();
-		status.put("superAdmin", RemoteService.isSuperAdmin(getAdmin()));
+		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
+		status.put("superAdmin", superAdmin);
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
-			status.put("peer", peer((String) status.get("peerId")));
+			status.put("peer", peer((String) status.get("peerId"), superAdmin));
 		}
 		return writeWithNulls(renderSuccess(status));
 	}
@@ -81,14 +82,19 @@ public class HaController extends BaseController {
 		return writeWithNulls(renderSuccess(obj));
 	}
 
-	/** 向備機查狀態；任何失敗都是 reachable=false。前端定時查詢，失敗不寫 log，否則備機關機時會一直重複 */
-	private Map<String, Object> peer(String peerId) {
+	/**
+	 * 向備機查狀態；任何失敗都是 reachable=false。前端定時查詢，失敗不寫 log，否則備機關機時會一直重複。
+	 * 網卡清單只給超管：host() 本身就限超管，不能經 status 讓受限帳號讀到。
+	 */
+	private Map<String, Object> peer(String peerId, boolean superAdmin) {
 		Map<String, Object> peer = new LinkedHashMap<>();
 		JsonNode host = fetchHost(sqlHelper.findById(peerId, Remote.class));
 		peer.put("reachable", host != null);
 		if (host != null) {
 			for (String field : HOST_FIELDS) {
-				peer.put(field, JSON.convertValue(host.get(field), Object.class));
+				if (superAdmin || !"interfaces".equals(field)) {
+					peer.put(field, JSON.convertValue(host.get(field), Object.class));
+				}
 			}
 		}
 		return peer;
