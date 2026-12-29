@@ -80,6 +80,9 @@ public class WafWebhookService {
 	/** 有一次判斷已交給 executor、還沒結束 */
 	private final AtomicBoolean evaluating = new AtomicBoolean();
 
+	/** 判斷連續失敗中、上次記 warn 的例外類別名稱；判斷正常完成後清掉。背景與同步執行緒都會讀寫 */
+	private volatile String lastLoggedFailure;
+
 	/** 讓儲存設定與寫回傳送結果不交錯；傳送期間不持有 */
 	private final Object settingsLock = new Object();
 	/** 每次儲存設定加一，由 settingsLock 保護；傳送途中變了，那次的結果就不寫回 */
@@ -222,31 +225,43 @@ public class WafWebhookService {
 				null, null, System.currentTimeMillis()));
 	}
 
-	/** 同步結果是 ok 時呼叫：把判斷交給背景執行緒就回來；上一次還沒結束就略過，任何例外都不外拋 */
+	/** 同步結果是 ok 時呼叫：把判斷交給背景執行緒就回來；上一次還沒結束就略過，例外不外拋（Error 照樣外拋） */
 	void onSyncOk(long now) {
 		if (!evaluating.compareAndSet(false, true)) {
 			return;
 		}
+		boolean handedOver = false;
 		try {
 			executor.execute(() -> {
 				try {
 					evaluate(now);
+					lastLoggedFailure = null;
 				} catch (RuntimeException e) {
 					logFailure(e);
 				} finally {
 					evaluating.set(false);
 				}
 			});
+			handedOver = true;
 		} catch (RuntimeException e) {
-			// 被拒收，工作不會執行，要在這裡放開
-			evaluating.set(false);
 			logFailure(e);
+		} finally {
+			if (!handedOver) {
+				// 被拒收或執行緒建不出來，工作不會執行，要在這裡放開
+				evaluating.set(false);
+			}
 		}
 	}
 
-	/** 例外訊息可能帶網址，只記類別名稱 */
-	private static void logFailure(RuntimeException e) {
-		logger.warn("WAF webhook evaluation failed: {}", e.getClass().getSimpleName());
+	/** 例外訊息可能帶網址，只記類別名稱。每分鐘同步一次：同樣原因連續失敗只有第一次記 warn */
+	private void logFailure(RuntimeException e) {
+		String reason = e.getClass().getSimpleName();
+		if (reason.equals(lastLoggedFailure)) {
+			logger.debug("WAF webhook evaluation failed: {}", reason);
+		} else {
+			logger.warn("WAF webhook evaluation failed: {}", reason);
+			lastLoggedFailure = reason;
+		}
 	}
 
 	/**

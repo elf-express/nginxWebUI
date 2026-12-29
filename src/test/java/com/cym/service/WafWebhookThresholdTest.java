@@ -37,6 +37,7 @@ import com.cym.testsupport.TestEnv;
 import com.cym.utils.CrowdSecCredentials;
 import com.sun.net.httpserver.HttpServer;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
@@ -122,6 +123,13 @@ class WafWebhookThresholdTest {
 		/** Webhook 服務自己記的訊息 */
 		List<String> webhookMessages() {
 			return appender.list.stream().filter(e -> WafWebhookService.class.getName().equals(e.getLoggerName()))
+					.map(ILoggingEvent::getFormattedMessage).toList();
+		}
+
+		/** 其中的 warn */
+		List<String> webhookWarnings() {
+			return appender.list.stream()
+					.filter(e -> WafWebhookService.class.getName().equals(e.getLoggerName()) && e.getLevel() == Level.WARN)
 					.map(ILoggingEvent::getFormattedMessage).toList();
 		}
 
@@ -530,6 +538,52 @@ class WafWebhookThresholdTest {
 
 			assertEquals(List.of("WAF webhook evaluation failed: RejectedExecutionException",
 					"WAF webhook evaluation failed: IllegalStateException"), log.webhookMessages());
+			log.assertNoSecrets();
+		}
+	}
+
+	@Test
+	void handOverErrorDoesNotBlockNextEvaluation() {
+		enable(receiver.url("/hook"));
+		addEvents(26, now - MIN, WafEventService.ACTION_BLOCK);
+
+		// 背景執行緒建不出來：Error 照樣往外丟
+		webhook.executor = task -> {
+			throw new OutOfMemoryError("unable to create native thread");
+		};
+		assertThrows(OutOfMemoryError.class, () -> webhook.onSyncOk(now));
+		assertBlockedCounts();
+
+		webhook.executor = Runnable::run;
+		webhook.onSyncOk(now);
+		assertBlockedCounts(26);
+	}
+
+	@Test
+	void repeatedEvaluationFailureWarnsOnce() {
+		AtomicInteger evaluations = new AtomicInteger();
+		webhook = wired(new WafWebhookService() {
+			@Override
+			void evaluate(long at) {
+				// 只有第 3 次正常完成
+				if (evaluations.incrementAndGet() != 3) {
+					throw new IllegalStateException(receiver.url(TOKEN_PATH));
+				}
+			}
+		});
+		webhook.executor = Runnable::run;
+		String warning = "WAF webhook evaluation failed: IllegalStateException";
+
+		try (CymLog log = new CymLog()) {
+			webhook.onSyncOk(now);
+			webhook.onSyncOk(now);
+			assertEquals(2, evaluations.get());
+			assertEquals(List.of(warning), log.webhookWarnings());
+
+			webhook.onSyncOk(now);
+			webhook.onSyncOk(now);
+			assertEquals(4, evaluations.get());
+			assertEquals(List.of(warning, warning), log.webhookWarnings());
 			log.assertNoSecrets();
 		}
 	}
