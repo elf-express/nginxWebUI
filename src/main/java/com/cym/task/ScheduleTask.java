@@ -274,6 +274,12 @@ public class ScheduleTask {
 	// 续签证书
 	@Scheduled(cron = "0 0 0/2 * * ?")
 	public void certTasks() {
+		// 備機不自動續期（E-960）：否則兩台會各簽一張，備機的憑證由主機推送過來
+		HaConfig config = haService.load();
+		if (config != null && "backup".equals(config.role())) {
+			return;
+		}
+
 		List<Cert> certList = sqlHelper.findListByQuery(new ConditionAndWrapper().in(Cert::getType, new Integer[] { 0, 2 }), Cert.class);
 
 		// 检查需要续签的证书
