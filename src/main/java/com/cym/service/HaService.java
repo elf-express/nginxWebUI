@@ -14,6 +14,7 @@ import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.config.HomeConfig;
+import com.cym.ext.HaConfig;
 import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.utils.IpMatch;
@@ -22,6 +23,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 
 /** 主備：經 home/ha/ 的檔案和 keepalived 容器交換資料，檔案格式見 docker/keepalived/nwu-keepalived.sh（E-957） */
 @Component
@@ -32,6 +34,12 @@ public class HaService {
 	private static final Set<String> STATES = Set.of("MASTER", "BACKUP", "FAULT");
 	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+	private static final String KEEPALIVED_SCRIPT = "/usr/local/bin/nwu-keepalived.sh";
+	/** 值沒有引號直接寫進設定檔，只收不會改變語法的字元；15 是 Linux 網卡名的上限 */
+	private static final String IFACE_REGEX = "[A-Za-z0-9_.-]{1,15}";
+	/** keepalived 只用 auth_pass 的前 8 個字元 */
+	private static final String AUTH_PASS_REGEX = "[A-Za-z0-9]{8}";
 
 	@Inject
 	HomeConfig homeConfig;
@@ -105,6 +113,68 @@ public class HaService {
 			}
 		}
 		return null;
+	}
+
+	/** 產生 keepalived.conf；任何一個值不合格就丟 IllegalArgumentException，訊息只寫欄位名，不帶值（authPass 是密碼） */
+	public String buildConf(HaConfig c) {
+		boolean master = "master".equals(c.role());
+		require(master || "backup".equals(c.role()), "role");
+		require(isIpv4(c.vip()), "vip");
+		require(isIpv4(c.peerIp()), "peerIp");
+		require(isIpv4(c.selfIp()), "selfIp");
+		require(c.iface() != null && c.iface().matches(IFACE_REGEX), "iface");
+		require(c.prefix() != null && c.prefix() >= 1 && c.prefix() <= 32, "prefix");
+		require(c.routerId() >= 1 && c.routerId() <= 255, "routerId");
+		require(c.authPass() != null && c.authPass().matches(AUTH_PASS_REGEX), "authPass");
+		// 兩邊都是 state BACKUP、都不設 nopreempt：由 priority 決定誰持有，主機恢復後 VIP 才會搬回
+		return """
+				global_defs {
+				  router_id nwu_%s
+				  script_user root
+				  enable_script_security
+				}
+				vrrp_script chk_nwu {
+				  script "%s check"
+				  interval 2
+				  fall 2
+				  rise 2
+				}
+				vrrp_instance VI_1 {
+				  state BACKUP
+				  interface %s
+				  virtual_router_id %s
+				  priority %s
+				  advert_int 1
+				  unicast_src_ip %s
+				  unicast_peer {
+				    %s
+				  }
+				  authentication {
+				    auth_type PASS
+				    auth_pass %s
+				  }
+				  virtual_ipaddress {
+				    %s/%s dev %s
+				  }
+				  track_script {
+				    chk_nwu
+				  }
+				  notify "%s notify %s"
+				}
+				""".formatted(c.role(), KEEPALIVED_SCRIPT, c.iface(), c.routerId(), master ? 150 : 100, c.selfIp(), c.peerIp(),
+				c.authPass(), c.vip(), c.prefix(), c.iface(), KEEPALIVED_SCRIPT, confVersion(c.vip(), c.selfIp()));
+	}
+
+	/** 寫在 notify 命令裡的版本，keepalived 容器用它查出回呼屬於哪一組 VIP 與本機位址（address 是 selfIp） */
+	public static String confVersion(String vip, String address) {
+		// 要有分隔：1.1.1.1 接 21.1.1.1 和 1.1.1.12 接 1.1.1.1 直接相連是同一串
+		return DigestUtil.sha256Hex(vip + "|" + address).substring(0, 12);
+	}
+
+	private static void require(boolean valid, String field) {
+		if (!valid) {
+			throw new IllegalArgumentException("invalid ha config: " + field);
+		}
 	}
 
 	/** 遮罩 0 會把任何 VIP 都當成同網段，不採用 */
