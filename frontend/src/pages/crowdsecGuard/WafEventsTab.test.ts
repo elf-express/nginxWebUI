@@ -15,8 +15,13 @@ const { fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention,
   saveWafRetention: vi.fn(),
   notifyError: vi.fn(),
 }))
+const { fetchWafWebhook, saveWafWebhook, testWafWebhook } = vi.hoisted(() => ({
+  fetchWafWebhook: vi.fn(),
+  saveWafWebhook: vi.fn(),
+  testWafWebhook: vi.fn(),
+}))
 vi.mock('../../shared/notify', () => ({ notifyError }))
-vi.mock('./api', () => ({ fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention }))
+vi.mock('./api', () => ({ fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention, fetchWafWebhook, saveWafWebhook, testWafWebhook }))
 
 import WafEventsTab from './WafEventsTab.vue'
 
@@ -164,6 +169,18 @@ describe('WafEventsTab behaviour', () => {
     await w.find('.waf-ip input').trigger('keydown.enter')
     await flushPromises()
     expect(w.find('.waf-error').text()).toContain('commonStr.errorInfo')
+  })
+
+  it('webhook button opens the dialog', async () => {
+    fetchWafWebhook.mockReset().mockResolvedValue({ enabled: false })
+    const w = await mountWith()
+    expect(w.get('.waf-webhook-open').text()).toBe('crowdsecGuardStr.wafWebhookSettings')
+    expect(fetchWafWebhook).not.toHaveBeenCalled()
+    await w.get('.waf-webhook-open').trigger('click')
+    await flushPromises()
+    expect(fetchWafWebhook).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('#waf-webhook-url')).not.toBeNull()
+    w.unmount()
   })
 
   it('reports status and site list failures', async () => {

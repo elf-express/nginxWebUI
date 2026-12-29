@@ -18,6 +18,7 @@ import {
   wafStatusNotices,
   wafSyncMessage,
 } from './view'
+import WafWebhookDialog from './WafWebhookDialog.vue'
 
 const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
@@ -33,6 +34,7 @@ const data = ref<WafPage | null>(null)
 const syncing = ref(false)
 const retention = ref<number | undefined>(undefined)
 const savingRetention = ref(false)
+const webhookOpen = ref(false)
 
 const columns = [
   { title: t('crowdsecGuardStr.wafTime'), key: 'eventTime' },
@@ -155,8 +157,10 @@ onMounted(async () => {
           :aria-label="t('crowdsecGuardStr.wafRetention')"
         />
         <Button class="waf-retention-save" :loading="savingRetention" @click="doRetention">{{ t('crowdsecGuardStr.wafRetentionSave') }}</Button>
+        <Button class="waf-webhook-open" @click="webhookOpen = true">{{ t('crowdsecGuardStr.wafWebhookSettings') }}</Button>
       </Space>
     </div>
+    <WafWebhookDialog v-model:open="webhookOpen" />
     <Alert v-for="n in notices" :key="n.key" :type="n.type" show-icon :message="n.text" :class="['waf-notice', `waf-notice-${n.kind}`]" />
     <div class="waf-filters">
       <Space>
