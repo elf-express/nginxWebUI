@@ -7,7 +7,9 @@ vi.mock('../../shared/i18n', () => ({
   getLang: () => 'zh_TW',
 }))
 
-const { fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention, notifyError } = vi.hoisted(() => ({
+const { fetchAutoBan, fetchWafEvents, fetchServers, fetchWafStatus, saveAutoBan, syncWaf, saveWafRetention, notifyError } = vi.hoisted(() => ({
+  fetchAutoBan: vi.fn(),
+  saveAutoBan: vi.fn(),
   fetchWafEvents: vi.fn(),
   fetchServers: vi.fn(),
   fetchWafStatus: vi.fn(),
@@ -16,7 +18,7 @@ const { fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention,
   notifyError: vi.fn(),
 }))
 vi.mock('../../shared/notify', () => ({ notifyError }))
-vi.mock('./api', () => ({ fetchWafEvents, fetchServers, fetchWafStatus, syncWaf, saveWafRetention }))
+vi.mock('./api', () => ({ fetchAutoBan, fetchWafEvents, fetchServers, fetchWafStatus, saveAutoBan, syncWaf, saveWafRetention }))
 
 import WafEventsTab from './WafEventsTab.vue'
 
@@ -27,6 +29,7 @@ beforeAll(() => {
 const okStatus = { configured: true, retentionDays: 7, categories: ['vpatch'] }
 
 beforeEach(() => {
+  fetchAutoBan.mockReset().mockResolvedValue({ enabled: false, windowMinutes: 10, threshold: 20, hours: 4, saved: false, available: true })
   fetchWafEvents.mockReset().mockResolvedValue({ records: [], count: 0 })
   fetchServers.mockReset().mockResolvedValue([{ id: 's1', name: 'site1' }])
   fetchWafStatus.mockReset().mockResolvedValue(okStatus)
@@ -164,6 +167,23 @@ describe('WafEventsTab behaviour', () => {
     await w.find('.waf-ip input').trigger('keydown.enter')
     await flushPromises()
     expect(w.find('.waf-error').text()).toContain('commonStr.errorInfo')
+  })
+
+  it('auto-ban button opens panel', async () => {
+    const w = await mountWith()
+    expect(w.findComponent({ name: 'AModal' }).props('open')).toBe(false)
+    // 沒開面板前不讀設定
+    expect(fetchAutoBan).not.toHaveBeenCalled()
+    const button = w.find('.waf-filters button.waf-auto-ban')
+    expect(button.text()).toBe('crowdsecGuardStr.wafAutoBanSettings')
+    await button.trigger('click')
+    await flushPromises()
+    expect(w.findComponent({ name: 'AModal' }).props('open')).toBe(true)
+    expect(fetchAutoBan).toHaveBeenCalledTimes(1)
+    w.findComponent({ name: 'AModal' }).vm.$emit('cancel')
+    await flushPromises()
+    expect(w.findComponent({ name: 'AModal' }).props('open')).toBe(false)
+    w.unmount()
   })
 
   it('reports status and site list failures', async () => {
