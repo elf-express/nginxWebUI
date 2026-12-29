@@ -158,6 +158,7 @@ class HaServiceSettingTest {
 		service.save(MASTER);
 		Map<String, String> others = Map.of("ha.sync.7.http", "a", "ha.sync.self.cert", "b", "ha.nodeId", "c", "mail", "a@example.com");
 		others.forEach(settings::set);
+		settings.set("ha.peerNodeId", "d");
 		applied = 0;
 
 		service.clear();

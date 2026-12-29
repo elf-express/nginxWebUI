@@ -55,6 +55,33 @@ class ScheduleTaskHaHeartbeatTest {
 		task.haHeartbeat();
 		assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
 
+		// 上一輪還在查 nginx 時，這一輪直接略過
+		Files.delete(heartbeat);
+		int[] checks = { 0 };
+		boolean[] wroteWhileRunning = { false };
+		task.nginxRunning = () -> {
+			if (++checks[0] == 1) {
+				task.haHeartbeat();
+				wroteWhileRunning[0] = Files.exists(heartbeat);
+			}
+			return false;
+		};
+		task.haHeartbeat();
+		assertEquals(1, checks[0]);
+		assertFalse(wroteWhileRunning[0]);
+		assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
+
+		// 查 nginx 丟例外之後，下一輪照常寫
+		Files.delete(heartbeat);
+		task.nginxRunning = () -> {
+			throw new IllegalStateException("ps");
+		};
+		task.haHeartbeat();
+		assertFalse(Files.exists(heartbeat));
+		task.nginxRunning = () -> false;
+		task.haHeartbeat();
+		assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
+
 		// 有內容的資料夾換不掉：寫檔失敗不往外丟，連續失敗只記一次，恢復後再失敗才再記
 		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
 			for (int round = 1; round <= 2; round++) {

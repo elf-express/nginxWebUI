@@ -52,6 +52,8 @@ public class HaService {
 	private static final String VIP = "ha.vip";
 	private static final String PEER_ID = "ha.peerId";
 	private static final String PEER_IP = "ha.peerIp";
+	/** 備機記主機的識別；不由 save 寫，但屬於這一組配對，停用時一起清掉 */
+	private static final String PEER_NODE_ID = "ha.peerNodeId";
 	private static final String SELF_IP = "ha.selfIp";
 	private static final String INTERFACE = "ha.interface";
 	private static final String ROUTER_ID = "ha.routerId";
@@ -207,13 +209,17 @@ public class HaService {
 	 * 推不出的值是 null 或 0，buildConf 會拒絕。
 	 */
 	public HaConfig load() {
+		return load(readHost());
+	}
+
+	private HaConfig load(HaHost host) {
 		if (!"true".equals(settingService.get(ENABLED))) {
 			return null;
 		}
 		String vip = settingService.get(VIP);
 		String selfIp = settingService.get(SELF_IP);
 		// nicFor 的 expectIp 是 null 時不比對位址，會拿到別張網卡
-		HaNic nic = selfIp == null ? null : nicFor(readHost(), vip, selfIp);
+		HaNic nic = selfIp == null ? null : nicFor(host, vip, selfIp);
 		return new HaConfig(settingService.get(ROLE), vip, settingService.get(PEER_ID), settingService.get(PEER_IP), selfIp,
 				nic == null ? null : nic.name(), nic == null ? null : nic.prefix(), parseRouterId(settingService.get(ROUTER_ID)),
 				settingService.get(AUTH_PASS));
@@ -235,10 +241,10 @@ public class HaService {
 		settingService.applyChanges(settings, Set.of());
 	}
 
-	/** 只移除 save 寫的鍵；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
+	/** 移除這一組配對的設定；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
 	public void clear() {
 		settingService.applyChanges(Map.of(),
-				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
+				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
 	}
 
 	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
@@ -254,11 +260,13 @@ public class HaService {
 
 	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
 	public Map<String, Object> localStatus() {
-		HaConfig config = load();
+		// 只讀一次，網卡與是否過期才會來自同一份內容
+		HaHost host = readHost();
+		HaConfig config = load(host);
 		boolean enabled = config != null;
 		String state = enabled ? readState() : null;
 		// 服務沒在執行時 state.json 停在最後一次的狀態，不能當真
-		Boolean hostFresh = enabled ? isFresh(readHost(), System.currentTimeMillis()) : null;
+		Boolean hostFresh = enabled ? isFresh(host, System.currentTimeMillis()) : null;
 		Map<String, Object> status = new LinkedHashMap<>();
 		status.put("enabled", enabled);
 		status.put("role", enabled ? config.role() : null);
