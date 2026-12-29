@@ -19,6 +19,7 @@ const loading = ref(false)
 const error = ref('')
 // 只有按「重試」後載入成功才為 true，給讀屏宣布用
 const recovered = ref(false)
+const rootRef = ref<HTMLElement | null>(null)
 const q = ref('')
 const showAll = ref(false)
 const expanded = ref<string[]>([])
@@ -113,6 +114,8 @@ async function load(): Promise<boolean> {
 }
 
 async function retry() {
+  // 重試鈕會跟著錯誤區消失，先把鍵盤焦點移到分頁本身，才不會掉回 body
+  rootRef.value?.focus({ preventScroll: true })
   recovered.value = await load()
 }
 
@@ -251,7 +254,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="waf-rules" aria-labelledby="waf-rules-title">
+  <section ref="rootRef" class="waf-rules" tabindex="-1" aria-labelledby="waf-rules-title">
     <h2 id="waf-rules-title" class="sub-title">{{ t('crowdsecGuardStr.tabRules') }}</h2>
     <p class="waf-intro">{{ t('crowdsecWafStr.intro') }}</p>
     <p class="waf-help">{{ t('crowdsecWafStr.actionHelp') }}</p>
@@ -356,6 +359,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 焦點只會由重試或滑鼠點擊移到這裡，Tab 鍵到不了，不需要外框 */
+.waf-rules:focus {
+  outline: none;
+}
 /* 只給讀屏念，畫面上由規則表格出現表示已載入 */
 .waf-live {
   position: absolute;

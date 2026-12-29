@@ -241,6 +241,24 @@ describe('WafRulesTab load states', () => {
     w.unmount()
   })
 
+  it.each([
+    ['succeeds', () => fetchWafRules.mockResolvedValueOnce(DATA), false],
+    ['fails again', () => fetchWafRules.mockRejectedValueOnce(new Error('second')), true],
+  ])('keeps keyboard focus in the tab when the retry %s', async (_, nextReply, failed) => {
+    fetchWafRules.mockRejectedValueOnce(new Error('first'))
+    nextReply()
+    const w = await mountTab()
+    const button = w.get('button.waf-retry').element as HTMLButtonElement
+    button.focus()
+    expect(document.activeElement).toBe(button)
+
+    await retry(w)
+
+    expect(w.find('.waf-error').exists()).toBe(failed)
+    expect(document.activeElement).toBe(w.get('section.waf-rules').element)
+    w.unmount()
+  })
+
   it('switches the empty text with the view mode', async () => {
     fetchWafRules.mockResolvedValue({ ...DATA, rules: DATA.rules.map((r) => ({ ...r, hits: 0 })) })
     const w = await mountTab()
