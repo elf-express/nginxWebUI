@@ -21,6 +21,7 @@ import com.cym.model.WafEventRule;
 import com.cym.service.CrowdSecClient;
 import com.cym.service.OperateLogService;
 import com.cym.service.ServerService;
+import com.cym.service.WafAutoBanService;
 import com.cym.service.WafCategories;
 import com.cym.service.WafEventService;
 import com.cym.service.WafEventSyncService;
@@ -35,7 +36,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 
-/** 「CrowdSec 防護」頁的 WAF 事件分頁（E-394）：事件列表、同步狀態、立即同步、保留天數 */
+/** 「CrowdSec 防護」頁的 WAF 事件分頁（E-394）：事件列表、同步狀態、立即同步、保留天數、自動封鎖設定（E-941） */
 @Controller
 @Mapping("/adminPage/crowdsecGuard/waf")
 public class WafEventController extends BaseController {
@@ -55,6 +56,8 @@ public class WafEventController extends BaseController {
 	CrowdSecClient crowdSecClient;
 	@Inject
 	WafTuningService wafTuningService;
+	@Inject
+	WafAutoBanService wafAutoBanService;
 
 	/** serverId、category、action、ip 篩選；days 為 0 或空白表示保留期內全部 */
 	@Mapping("events")
@@ -134,6 +137,32 @@ public class WafEventController extends BaseController {
 		}
 		wafEventSyncService.setRetentionDays(n);
 		operateLogService.addLog("", "[CrowdSec] WAF retention " + n + " days", getAdmin().getName());
+		return renderSuccess();
+	}
+
+	/** 自動封鎖設定；available 為 false 表示缺 machine 憑證或 bouncer 金鑰，自動封鎖不能用 */
+	@Mapping("autoBan")
+	public JsonResult autoBan() {
+		WafAutoBanService.Settings s = wafAutoBanService.settings();
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("enabled", s.enabled());
+		obj.put("windowMinutes", s.windowMinutes());
+		obj.put("threshold", s.threshold());
+		obj.put("hours", s.hours());
+		obj.put("saved", s.saved());
+		obj.put("available", crowdSecClient.isConfigured() && crowdSecClient.canRead());
+		return renderSuccess(obj);
+	}
+
+	/** 數字欄收字串：不是整數時回 wafPositiveInteger，不會先被框架的型別轉換擋掉；enabled 只有 true 算開 */
+	@Mapping("autoBanSave")
+	public JsonResult autoBanSave(String enabled, String windowMinutes, String threshold, String hours) {
+		try {
+			wafAutoBanService.save("true".equals(enabled), WafAutoBanService.parseNumber(windowMinutes),
+					WafAutoBanService.parseNumber(threshold), WafAutoBanService.parseNumber(hours));
+		} catch (IllegalArgumentException e) {
+			return renderError(m.get("crowdsecGuardStr.wafPositiveInteger"));
+		}
 		return renderSuccess();
 	}
 

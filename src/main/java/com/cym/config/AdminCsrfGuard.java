@@ -57,6 +57,7 @@ public final class AdminCsrfGuard {
 			"/adminpage/crowdsecguard/bans",
 			"/adminpage/crowdsecguard/wafrules/list", "/adminpage/crowdsecguard/wafrules/status",
 			"/adminpage/crowdsecguard/waf/events", "/adminpage/crowdsecguard/waf/status",
+			"/adminpage/crowdsecguard/waf/autoban",
 			"/adminpage/dashboard/snapshot", "/adminpage/dashboard/servers", "/adminpage/dashboard/qps",
 			"/adminpage/denyallow/detail",
 			"/adminpage/geo/list", "/adminpage/geo/detail", "/adminpage/geo/hasgeoip2", "/adminpage/geo/countries",

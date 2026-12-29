@@ -66,6 +66,8 @@ public class WafEventService {
 	private static final int FALSE_POSITIVE_IPS = 5;
 	static final long DAY_MS = 86_400_000L;
 	static final int ID_CHUNK = 500;
+	/** blockCountsSince 一次查幾個封鎖過的 IP；每個 IP 是一段 OR 條件，SQLite 的運算式深度上限是 1000 */
+	static final int BANNED_CHUNK = 200;
 	static final int MAX_LIMIT = 200;
 	static final int MAX_DAYS = 3650;
 	static final int MAX_PAGE = 100_000;
@@ -766,6 +768,54 @@ public class WafEventService {
 		}
 		Collections.reverse(rows);
 		return new DashboardEvents(rows, truncated);
+	}
+
+	/**
+	 * 各 IP（ipKey）在 [from, now]（epoch 毫秒）內被 WAF 擋下（block）的事件數；沒有事件的 IP 不在結果裡。
+	 * lastBanByIpKey 是各 ipKey 上次自動封鎖的時間，有的話只算那之後（不含那一刻）的事件（E-941）。
+	 */
+	public Map<String, Long> blockCountsSince(Map<String, Long> lastBanByIpKey, long from, long now) {
+		return jdbcTemplate.withConnection(conn -> {
+			Map<String, Long> counts = new HashMap<>();
+			addBlockCounts(conn, counts, from, now, "", List.of());
+			// 封鎖時間落在這段期間內的 IP 才需要用自己的起點重算
+			List<String> banned = counts.keySet().stream().filter(ip -> lastBanByIpKey.getOrDefault(ip, Long.MIN_VALUE) >= from).toList();
+			banned.forEach(counts::remove);
+			String q = SQLConstants.SUFFIX;
+			String afterBan = "(" + q + "ip_key" + q + "=? AND " + q + "event_time" + q + ">?)";
+			for (int i = 0; i < banned.size(); i += BANNED_CHUNK) {
+				List<String> chunk = banned.subList(i, Math.min(i + BANNED_CHUNK, banned.size()));
+				List<String> params = new ArrayList<>();
+				for (String ip : chunk) {
+					params.add(ip);
+					params.add(String.valueOf(lastBanByIpKey.get(ip)));
+				}
+				addBlockCounts(conn, counts, from, now, " AND (" + String.join(" OR ", Collections.nCopies(chunk.size(), afterBan)) + ")", params);
+			}
+			return counts;
+		});
+	}
+
+	/** 依 ip_key 分組計數，加進 counts；extra 是接在後面的條件，extraParams 是它的參數 */
+	private static void addBlockCounts(Connection conn, Map<String, Long> counts, long from, long now, String extra, List<String> extraParams)
+			throws SQLException {
+		String q = SQLConstants.SUFFIX;
+		String ipKey = q + "ip_key" + q;
+		String time = q + "event_time" + q;
+		String sql = "SELECT " + ipKey + ", COUNT(*) FROM " + q + "waf_event" + q + " WHERE " + q + "action" + q + "=? AND " + time + ">=? AND "
+				+ time + "<=? AND " + ipKey + " IS NOT NULL" + extra + " GROUP BY " + ipKey;
+		List<String> params = new ArrayList<>(List.of(ACTION_BLOCK, String.valueOf(from), String.valueOf(now)));
+		params.addAll(extraParams);
+		try (PreparedStatement ps = conn.prepareStatement(sql)) {
+			for (int i = 0; i < params.size(); i++) {
+				ps.setString(i + 1, params.get(i));
+			}
+			try (ResultSet rs = ps.executeQuery()) {
+				while (rs.next()) {
+					counts.put(rs.getString(1), rs.getLong(2));
+				}
+			}
+		}
 	}
 
 	/**
