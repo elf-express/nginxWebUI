@@ -359,8 +359,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 焦點只會由重試或滑鼠點擊移到這裡，Tab 鍵到不了，不需要外框 */
-.waf-rules:focus {
+/* 焦點只會由重試或滑鼠點擊移到這裡：滑鼠造成的不顯示外框，鍵盤重試後保留瀏覽器的焦點外框 */
+.waf-rules:focus:not(:focus-visible) {
   outline: none;
 }
 /* 只給讀屏念，畫面上由規則表格出現表示已載入 */
