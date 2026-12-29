@@ -200,6 +200,8 @@ start_after=0
 noted=""
 # "<pid>:<id>" of the ARP probes that were started and not cleared away yet
 probes=""
+# "<release.req>|<released.json>" as they were when nothing was left to do: answered, or refused
+release_done=""
 
 # note <text> : logs it once until noted is emptied, for what is looked at again every round
 note() { case "$noted" in *"|$1|"*) ;; *) log "$1"; noted="$noted|$1|" ;; esac; }
@@ -428,16 +430,25 @@ is_release_id() { case "$1" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac; [ "${#1}" -
 # keepalived.conf) and the VIP of the request is on no interface; until then the next round looks again.
 answer_release() {
   [ "$phase" = stopped ] && [ ! -e "$CONF" ] && [ -e "$RELEASE_REQ" ] || return
-  q_id=""
-  q_vip=""
-  q_time=""
-  if read_json "$RELEASE_REQ"; then q_id="$(json_text id)"; q_vip="$(json_text vip)"; q_time="$(json_field time)"; fi
-  is_release_id "$q_id" && is_ipv4 "$q_vip" && is_ms "$q_time" || { note "release.req is refused, no usable id, vip and time"; return; }
+  read_json "$RELEASED" || json=""
+  r_text="$json"
+  # one that is over 4 KB is cut off here and refused below
+  read_json "$RELEASE_REQ"
+  q_text="$json"
+  [ "$q_text|$r_text" != "$release_done" ] || return
+  q_id="$(json_text id)"
+  q_vip="$(json_text vip)"
+  q_time="$(json_field time)"
+  if ! { [ "${#q_text}" -le 4096 ] && is_release_id "$q_id" && is_ipv4 "$q_vip" && is_ms "$q_time"; }; then
+    log "release.req is refused, no usable id, vip and time"
+    release_done="$q_text|$r_text"
+    return
+  fi
   # answered already
-  if read_json "$RELEASED" && [ "$(json_text id)" = "$q_id" ] && [ "$(json_text vip)" = "$q_vip" ] &&
-    [ "$(json_field held)" = false ]; then
+  json="$r_text"
+  if [ "$(json_text id)" = "$q_id" ] && [ "$(json_text vip)" = "$q_vip" ] && [ "$(json_field held)" = false ]; then
     r_time="$(json_field time)"
-    if is_ms "$r_time" && [ "$r_time" -ge "$q_time" ]; then return; fi
+    if is_ms "$r_time" && [ "$r_time" -ge "$q_time" ]; then release_done="$q_text|$r_text"; return; fi
   fi
   q_held="$(vips="$q_vip"; held_vips)" || { note "cannot list the addresses, so release request $q_id is not answered yet"; return; }
   [ -z "$q_held" ] || { note "release request $q_id: VIP $q_vip is still on an interface"; return; }
