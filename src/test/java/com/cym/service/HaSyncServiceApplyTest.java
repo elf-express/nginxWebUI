@@ -34,6 +34,7 @@ import com.cym.ext.AsycPack;
 import com.cym.ext.ConfExt;
 import com.cym.ext.HaApplyResult;
 import com.cym.model.Admin;
+import com.cym.model.Credit;
 import com.cym.model.Setting;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.SqliteSqlHelper;
@@ -85,6 +86,7 @@ class HaSyncServiceApplyTest {
 	private final MessageUtils messages = TestMessages.load();
 	private final HaSyncService service = new HaSyncService();
 	private final CertService certs = new CertService();
+	private final CreditService credits = new CreditService();
 	private final HaController controller = new HaController();
 	private Function<String, String> checkOutput = cmd -> CHECK_OK;
 	private Function<String, String> reloadOutput = cmd -> "";
@@ -101,7 +103,7 @@ class HaSyncServiceApplyTest {
 		homeConfig.home = root;
 		certs.homeConfig = homeConfig;
 
-		sql = new SqliteSqlHelper(Setting.class);
+		sql = new SqliteSqlHelper(Setting.class, Admin.class, Credit.class);
 		settings.sqlHelper = sql;
 		ReflectUtil.setFieldValue(settings, "jdbcTemplate", ReflectUtil.getFieldValue(sql, "jdbcTemplate"));
 		settings.set("nginxExe", "nginx");
@@ -131,6 +133,11 @@ class HaSyncServiceApplyTest {
 		ConfController conf = new Conf();
 		ReflectUtil.setFieldValue(conf, "settingService", settings);
 		ReflectUtil.setFieldValue(conf, "confService", confService);
+		credits.sqlHelper = sql;
+		AdminService adminService = new AdminService();
+		adminService.sqlHelper = sql;
+		adminService.creditService = credits;
+		ReflectUtil.setFieldValue(conf, "adminService", adminService);
 		ReflectUtil.setFieldValue(conf, "homeConfig", homeConfig);
 		ReflectUtil.setFieldValue(conf, "m", messages);
 		Function<String, String> check = cmd -> checkOutput.apply(cmd);
@@ -256,6 +263,23 @@ class HaSyncServiceApplyTest {
 			settings.set("lang", lang);
 			assertEquals(OK, service.applyLocal(), lang);
 		}
+
+		// 主機推送時只帶 creditKey、沒有 session：操作人是那把 key 的管理者
+		Admin node = new Admin();
+		node.setName("node-admin");
+		node.setType(0);
+		sql.insertOrUpdate(node);
+		replaced = null;
+		requestWithKey(credits.make(node.getId()));
+		assertEquals(OK, service.applyLocal());
+		assertEquals(home.toString().replace('\\', '/') + "/nginx.conf|events {}|node-admin", replaced);
+		requestWithKey("unknown");
+		assertEquals(failed("replace", "haApplyStep", messages.get("confStr.error3")), service.applyLocal());
+	}
+
+	private void requestWithKey(String creditKey) {
+		context = new FakeContext("/adminPage/remote/setAsycPack").method("POST").param("creditKey", creditKey);
+		ContextHolder.currentSet(context);
 	}
 
 	@Test
