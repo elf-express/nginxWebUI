@@ -1,8 +1,15 @@
 package com.cym.service;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
@@ -11,11 +18,13 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.config.VersionConfig;
 import com.cym.ext.HaCheckFail;
+import com.cym.ext.HaConfig;
 import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.HaSyncService.PairState;
+import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.IpMatch;
 import com.cym.utils.MessageUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -24,6 +33,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
 
+import cn.hutool.core.exceptions.ExceptionUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
@@ -35,7 +45,38 @@ public class HaEnableService {
 	/** 對方給的原因最多顯示幾個字（code point） */
 	private static final int REASON_LIMIT = 200;
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+	private static final SecureRandom RANDOM = new SecureRandom();
+	private static final String AUTH_PASS_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+	/** 主機斷線時只有備機能寄信，而這些設定不在同步項目內，所以啟用時一起帶給備機 */
+	public static final List<String> MAIL_KEYS = List.of("mail", "mail_host", "mail_port", "mail_from", "mail_user", "mail_pass",
+			"mail_ssl");
+	private static final String PEER_NODE_ID = "ha.peerNodeId";
+	/** 有值代表有人請這一台放掉 VIP；這裡只讀，還原時也不可以動 */
+	private static final String RELEASE_PENDING = "ha.releasePending";
+	/** 說的是上一組配對；停用當下剛好在做定期判斷的話，清掉之後還會再寫回來 */
+	private static final Set<String> STALE_KEYS = Set.of("ha.configSame", "ha.configCheckTime");
+	/** HaService.save 會寫的鍵；中途失敗時要還原 */
+	private static final List<String> SAVED_KEYS = List.of("ha.enabled", "ha.role", "ha.vip", "ha.peerId", "ha.peerIp", "ha.selfIp",
+			"ha.interface", "ha.routerId", "ha.authPass");
 
+	/** 沒有啟用的原因；key 是訊息鍵，由控制器翻譯，arg 是訊息裡的 {0}，沒有時是 null */
+	public record Failure(String key, String arg) {
+		/** arg 可能是對方節點給的文字，可能帶到機密，不印內容 */
+		@Override
+		public String toString() {
+			return "Failure[key=" + key + "]";
+		}
+	}
+
+	/** 寫本機的結果：PAIRED 是已在一組主備中、NODE_GONE 是備機節點已刪除，都沒有寫；RESTORED 是沒寫成、已還原 */
+	private enum Commit {
+		DONE, PAIRED, NODE_GONE, RESTORED
+	}
+
+	@Inject
+	SqlHelper sqlHelper;
+	@Inject
+	SettingService settingService;
 	@Inject
 	HaService haService;
 	@Inject
@@ -53,6 +94,289 @@ public class HaEnableService {
 	int probeReadTimeoutMs = 15_000;
 	/** 對方要檢查、替換、重新載入 nginx，可能要幾分鐘 */
 	int applyReadTimeoutMs = 300_000;
+	/** 請對方寫入主備設定 */
+	int pairReadTimeoutMs = 15_000;
+	/** 要比對方等釋放回執的上限（HaService.releaseWaitMs，10 秒）長 */
+	int releaseReadTimeoutMs = 15_000;
+
+	/** 同時只啟用一個 */
+	private final ReentrantLock enabling = new ReentrantLock();
+	/**
+	 * 包住「再核對沒有主備」到寫完。等對方回應時不可以持有，否則兩台互相啟用會互等。
+	 * 解除（ha/release、disable）不拿這把鎖：它要等回執最多 10 秒，會卡住 apply；改由 commit 寫完後再核對有沒有人請求解除。
+	 */
+	private final Object commitLock = new Object();
+
+	/**
+	 * 在這一台（主機）對一台節點啟用主備，成功回 null。備機先寫，確認成功後主機才寫。
+	 * 一般最久約 5 分半（探測 10＋15 秒、備機套用 nginx 設定 5 分鐘）；備機寫入主備設定與解除時都等不到回應的話，再多 30 秒。
+	 */
+	public Failure enable(Admin admin, String remoteId, String vip) {
+		if (!enabling.tryLock()) {
+			return new Failure("remoteStr.haChecking", null);
+		}
+		try {
+			Remote checked = sqlHelper.findById(remoteId, Remote.class);
+			HaCheckFail fail = precheck(admin, checked, vip);
+			if (fail != null) {
+				return new Failure(fail.key(), fail.arg());
+			}
+			// 檢查可能花了好幾分鐘，這時節點還可以刪除或改位址
+			Remote b = sqlHelper.findById(remoteId, Remote.class);
+			if (b == null || !checked.getIp().equals(b.getIp()) || !checked.getPort().equals(b.getPort())) {
+				logger.warn("the standby node was changed during the checks");
+				return new Failure("remoteStr.haFailed", null);
+			}
+			return pair(b, vip);
+		} finally {
+			enabling.unlock();
+		}
+	}
+
+	private Failure pair(Remote b, String vip) {
+		String local = m.get("remoteStr.local");
+		// 第 10 項可能等了好幾分鐘，keepalived 服務這時可能已經停了
+		HaHost host = haService.readHost();
+		if (host == null) {
+			return new Failure("remoteStr.haMissing", local);
+		}
+		if (!haService.isFresh(host, System.currentTimeMillis())) {
+			return new Failure("remoteStr.haStale", local);
+		}
+		HaNic nic = haService.nicFor(host, vip, null);
+		if (nic == null) {
+			return new Failure("remoteStr.haInterface", local);
+		}
+		HaConfig config = new HaConfig("master", vip, b.getId(), b.getIp(), nic.address(), nic.name(), nic.prefix(),
+				RANDOM.nextInt(255) + 1, newAuthPass());
+		// 在請備機寫入之前就要知道這一台寫得成
+		if (!isValid(config)) {
+			return new Failure("remoteStr.haInterface", local);
+		}
+
+		JsonNode reply = postPeer(b, "/adminPage/remote/ha/apply", applyForm(config), pairReadTimeoutMs);
+		JsonNode success = reply == null ? MissingNode.getInstance() : reply.path("success");
+		if (success.isBoolean() && !success.booleanValue()) {
+			// 明確拒絕代表備機沒有寫，不可以請它解除：它可能正和別台配對
+			return new Failure("remoteStr.haApply", null);
+		}
+		if (!success.booleanValue() || !reply.path("obj").path("applied").booleanValue()) {
+			// 備機可能已經寫了
+			releaseStandby(b);
+			return new Failure("remoteStr.haFailed", null);
+		}
+
+		Commit commit = null;
+		try {
+			commit = commit(config, Map.of(), Set.of());
+		} catch (RuntimeException e) {
+			// 這一台的狀態不明，備機放掉了也不能說已復原
+			logFailure("cannot tell whether failover is enabled on this node", e);
+		}
+		if (commit == Commit.DONE) {
+			return null;
+		}
+		boolean released = releaseStandby(b);
+		return new Failure(released && commit != null ? "remoteStr.haRollback" : "remoteStr.haFailed", null);
+	}
+
+	private Map<String, Object> applyForm(HaConfig config) {
+		Map<String, Object> form = new HashMap<>();
+		form.put("role", "backup");
+		form.put("vip", config.vip());
+		form.put("peerIp", config.selfIp());
+		form.put("selfIp", config.peerIp());
+		form.put("peerNodeId", haSyncService.nodeId());
+		form.put("routerId", String.valueOf(config.routerId()));
+		form.put("authPass", config.authPass());
+		for (String key : MAIL_KEYS) {
+			String value = settingService.get(key);
+			if (value != null) {
+				form.put(key, value);
+			}
+		}
+		return form;
+	}
+
+	/** 請備機解除，回傳是否已確認放掉；只做一次，不論結果 */
+	private boolean releaseStandby(Remote b) {
+		JsonNode reply = postPeer(b, "/adminPage/remote/ha/release", Map.of(), releaseReadTimeoutMs);
+		// 不是布林時 booleanValue 回 false，字串的 "true" 不算
+		return reply != null && reply.path("success").booleanValue() && reply.path("obj").path("released").booleanValue();
+	}
+
+	/**
+	 * 主機請這一台當備機，寫入成功回 null；回 Failure 代表什麼都沒改。寫到一半又還原不了時丟例外，主機會當成無法確認。
+	 * selfIp 是主機登記的這一台的位址；mail 沒有的鍵會從這一台移除，讓兩台的信箱設定相同。
+	 */
+	public Failure apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId, String authPass,
+			Map<String, String> mail) {
+		// 整段都在鎖裡：重送的請求可能在第一次寫到一半時就到
+		synchronized (commitLock) {
+			HaConfig request = new HaConfig(role, vip, null, peerIp, selfIp, null, null, parseRouterId(routerId), authPass);
+			HaConfig current = haService.load();
+			if (current != null && isSameRequest(current, request, peerNodeId)) {
+				return null;
+			}
+			if (current != null || haService.recheckRelease()) {
+				return new Failure("remoteStr.haExists", null);
+			}
+			if (!"backup".equals(role) || !HaSyncService.isValidId(peerNodeId)) {
+				return new Failure("remoteStr.haApply", null);
+			}
+			if (!isIpv4(vip)) {
+				return new Failure("remoteStr.haFormat", null);
+			}
+			String local = m.get("remoteStr.local");
+			HaHost host = haService.readHost();
+			if (host == null) {
+				return new Failure("remoteStr.haMissing", local);
+			}
+			if (!haService.isFresh(host, System.currentTimeMillis())) {
+				return new Failure("remoteStr.haStale", local);
+			}
+			// nicFor 的 expectIp 是 null 時不比對位址，會選到別張網卡
+			HaNic nic = selfIp == null ? null : haService.nicFor(host, vip, selfIp);
+			if (nic == null) {
+				return new Failure("remoteStr.haInterface", local);
+			}
+			HaConfig config = new HaConfig(role, vip, null, peerIp, selfIp, nic.name(), nic.prefix(), request.routerId(), authPass);
+			if (!isValid(config)) {
+				return new Failure("remoteStr.haApply", null);
+			}
+
+			Map<String, String> extra = new HashMap<>();
+			extra.put(PEER_NODE_ID, peerNodeId);
+			Set<String> remove = new HashSet<>();
+			for (String key : MAIL_KEYS) {
+				String value = mail.get(key);
+				if (value == null) {
+					remove.add(key);
+				} else {
+					extra.put(key, value);
+				}
+			}
+			return switch (commit(config, extra, remove)) {
+				case DONE -> null;
+				case PAIRED -> new Failure("remoteStr.haExists", null);
+				case NODE_GONE, RESTORED -> new Failure("remoteStr.haApply", null);
+			};
+		}
+	}
+
+	/** JDK 在連線中斷時會自動重送一次 POST：第一次已寫入的話，拒絕第二次會讓主機以為這一台沒有寫 */
+	private boolean isSameRequest(HaConfig current, HaConfig request, String peerNodeId) {
+		return "backup".equals(request.role()) && "backup".equals(current.role()) && StrUtil.equals(current.vip(), request.vip())
+				&& StrUtil.equals(current.peerIp(), request.peerIp()) && StrUtil.equals(current.selfIp(), request.selfIp())
+				&& peerNodeId != null && peerNodeId.equals(settingService.get(PEER_NODE_ID))
+				&& current.routerId() == request.routerId() && request.authPass() != null
+				&& request.authPass().equals(current.authPass()) && Files.exists(haService.haDir().resolve("keepalived.conf"));
+	}
+
+	/**
+	 * 寫這一台的設定與 keepalived.conf；已在一組主備中就不寫。失敗時還原，還原不了丟 IllegalStateException。
+	 * 先存設定再寫檔：反過來的話中斷後 keepalived 已持有 VIP，畫面卻是未啟用，停不掉。
+	 * 存好設定之後就可能有人請求解除，這時才寫的設定檔不會有人刪，所以寫完要再核對一次。
+	 */
+	private Commit commit(HaConfig config, Map<String, String> extra, Set<String> remove) {
+		synchronized (commitLock) {
+			if (haService.load() != null || haService.recheckRelease()) {
+				return Commit.PAIRED;
+			}
+			// 等備機回應時節點還可以刪除；刪掉後就沒有辦法請它放掉 VIP
+			if ("master".equals(config.role()) && sqlHelper.findById(config.peerId(), Remote.class) == null) {
+				logger.warn("the standby node was deleted while it was being paired");
+				return Commit.NODE_GONE;
+			}
+			Set<String> removed = new HashSet<>(remove);
+			removed.addAll(STALE_KEYS);
+			Set<String> touched = new HashSet<>(SAVED_KEYS);
+			touched.addAll(extra.keySet());
+			touched.addAll(removed);
+			// 值是 null 代表原本沒有
+			Map<String, String> before = new HashMap<>();
+			for (String key : touched) {
+				before.put(key, settingService.get(key));
+			}
+			try {
+				settingService.applyChanges(extra, removed);
+				haService.save(config);
+				haService.writeConf(config);
+				// 一開始沒有請求，現在有就是剛發出的；已確認的也算：解除的那一邊可能還沒清設定
+				if (haService.load() != null && StrUtil.isEmpty(settingService.get(RELEASE_PENDING))) {
+					return Commit.DONE;
+				}
+				logger.warn("failover was released while it was being enabled");
+			} catch (IOException | RuntimeException e) {
+				logFailure("cannot save the failover settings", e);
+			}
+			restore(before);
+			return Commit.RESTORED;
+		}
+	}
+
+	private void restore(Map<String, String> before) {
+		boolean restored = true;
+		try {
+			haService.removeConf();
+		} catch (IOException | RuntimeException e) {
+			logFailure("cannot remove keepalived.conf", e);
+			restored = false;
+		}
+		// 設定檔刪不掉也要還原設定
+		Map<String, String> set = new HashMap<>();
+		Set<String> absent = new HashSet<>();
+		before.forEach((key, value) -> {
+			if (value == null) {
+				absent.add(key);
+			} else {
+				set.put(key, value);
+			}
+		});
+		try {
+			settingService.applyChanges(set, absent);
+		} catch (RuntimeException e) {
+			logFailure("cannot restore the settings", e);
+			restored = false;
+		}
+		if (!restored) {
+			// 不帶原因：這個例外會被 AppFilter 整個記進 log
+			throw new IllegalStateException("cannot undo the failover settings");
+		}
+	}
+
+	/** 資料庫的例外訊息可能帶到寫入的值（密碼），只記類別；檔案的例外只有路徑 */
+	private static void logFailure(String action, Exception e) {
+		if (e instanceof IOException) {
+			logger.error(action, e);
+		} else {
+			logger.error("{} ({})", action, ExceptionUtil.getRootCause(e).getClass().getSimpleName());
+		}
+	}
+
+	private boolean isValid(HaConfig config) {
+		try {
+			haService.buildConf(config);
+			return true;
+		} catch (IllegalArgumentException e) {
+			// 訊息只有欄位名
+			logger.warn("cannot build keepalived.conf: {}", e.getMessage());
+			return false;
+		}
+	}
+
+	private static String newAuthPass() {
+		StringBuilder pass = new StringBuilder();
+		for (int i = 0; i < 8; i++) {
+			pass.append(AUTH_PASS_CHARS.charAt(RANDOM.nextInt(AUTH_PASS_CHARS.length())));
+		}
+		return pass.toString();
+	}
+
+	/** 看不懂的回 0，buildConf 會拒絕 */
+	private static int parseRouterId(String value) {
+		return value != null && value.matches("[0-9]{1,3}") ? Integer.parseInt(value) : 0;
+	}
 
 	/**
 	 * 啟用前的檢查，停在第一個不過的項目，全過回 null。順序照 Spec「錯誤處理」，第 1 到 4 項不必問對方，
