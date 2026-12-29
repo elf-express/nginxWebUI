@@ -151,6 +151,8 @@ public class HaService {
 		require(isIpv4(c.vip()), "vip");
 		require(isIpv4(c.peerIp()), "peerIp");
 		require(isIpv4(c.selfIp()), "selfIp");
+		// VIP 不能是主機自己的位址：停用時 keepalived 會把 VIP 從網卡移除，主機就斷線了
+		require(!c.vip().equals(c.selfIp()) && !c.vip().equals(c.peerIp()), "vip");
 		require(c.iface() != null && c.iface().matches(IFACE_REGEX), "iface");
 		require(c.prefix() != null && c.prefix() >= 1 && c.prefix() <= 32, "prefix");
 		require(c.routerId() >= 1 && c.routerId() <= 255, "routerId");

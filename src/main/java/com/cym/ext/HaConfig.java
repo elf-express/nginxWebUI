@@ -6,4 +6,10 @@ package com.cym.ext;
  */
 public record HaConfig(String role, String vip, String peerId, String peerIp, String selfIp, String iface, Integer prefix,
 		int routerId, String authPass) {
+	/** 預設的 toString 會印出 authPass，寫進 log 或例外就外洩；沒有設定時也印一樣的，不透露有沒有值 */
+	@Override
+	public String toString() {
+		return "HaConfig[role=" + role + ", vip=" + vip + ", peerId=" + peerId + ", peerIp=" + peerIp + ", selfIp=" + selfIp
+				+ ", iface=" + iface + ", prefix=" + prefix + ", routerId=" + routerId + ", authPass=***]";
+	}
 }
