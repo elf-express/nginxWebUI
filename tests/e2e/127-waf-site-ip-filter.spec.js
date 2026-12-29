@@ -5,6 +5,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost, syncWafEvents } = require('./helpers');
+const { startFakeLapi: startSharedFakeLapi } = require('./fixtures/fake-lapi');
 
 // 「CrowdSec 防護」頁 WAF 事件的站台與 IP 篩選（E-867）：
 // 本檔另起一個 server（18102）與假 LAPI，事件經過真的同步、存入與查詢，驗證使用者在畫面上篩得到對的列；
@@ -60,34 +61,8 @@ function vpatchAlert(id, ip, at, fqdn) {
 }
 
 function startFakeLapi(alerts) {
-  const tokens = new Set();
-  const server = http.createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const send = (code, body) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(body));
-      };
-      if (url.pathname === '/v1/watchers/login') {
-        const token = crypto.randomBytes(8).toString('hex');
-        tokens.add(token);
-        return send(200, { code: 200, expire: '2099-01-01T00:00:00Z', token });
-      }
-      if (url.pathname === '/v1/alerts') {
-        if (!tokens.has(String(req.headers.authorization || '').replace(/^Bearer /, ''))) {
-          return send(401, { message: 'Token is expired' });
-        }
-        // 缺口探測（limit=1）回空陣列；其他回固定的 alert（重複拉取由 alert id 去重）
-        return send(200, url.searchParams.get('limit') === '1' ? [] : alerts);
-      }
-      if (url.pathname === '/v1/decisions') {
-        return send(200, null);
-      }
-      return send(404, { message: 'not found' });
-    });
-  });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+  // 缺口探測（limit=1）回空陣列；其他回固定的 alert（重複拉取由 alert id 去重）
+  return startSharedFakeLapi({ alerts: (url) => (url.searchParams.get('limit') === '1' ? '[]' : alerts) });
 }
 
 function waitForReady(base, timeoutMs = 90000) {
