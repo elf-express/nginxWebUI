@@ -43,6 +43,18 @@ class SSOControllerTest {
 	}
 
 	@Test
+	void pageDataReturnsSavedCallback() {
+		assertEquals("", JSONUtil.parseObj(controller.pageData().getObj()).getStr("callbackUrl"));
+		assertTrue(controller.save(AUTH, TOKEN, USER, "$.name", "id", "", CALLBACK).isSuccess());
+		assertEquals(CALLBACK, JSONUtil.parseObj(controller.pageData().getObj()).getStr("callbackUrl"));
+		String padded = " " + CALLBACK + " ";
+		controller.settingService.set("sso_callbackUrl", padded);
+		JSONObject obj = JSONUtil.parseObj(controller.pageData().getObj());
+		assertEquals(padded, obj.getStr("callbackUrl"));
+		assertFalse(obj.containsKey("clientSecret"));
+	}
+
+	@Test
 	void saveKeepsSecretWhenBlank() {
 		controller.settingService.set("sso_clientSecret", "s3cr3t");
 		for (String secret : new String[] { "", null }) {

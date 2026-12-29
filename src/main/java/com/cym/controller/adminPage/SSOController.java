@@ -66,6 +66,7 @@ public class SSOController extends BaseController {
 				"userinfoUrl", StrUtil.nullToEmpty(settingService.get("sso_userinfoUrl")),
 				"jsonpath", StrUtil.nullToEmpty(settingService.get("sso_jsonpath")),
 				"clientID", StrUtil.nullToEmpty(settingService.get("sso_clientID")),
+				"callbackUrl", StrUtil.nullToEmpty(settingService.get("sso_callbackUrl")),
 				"needsResave", "1".equals(settingService.get(SsoReconfirmMigration.NEEDS_RESAVE)),
 				"clientSecretSet", StrUtil.isNotEmpty(settingService.get("sso_clientSecret"))));
 	}
