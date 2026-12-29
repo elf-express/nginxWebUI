@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Alert, Button, InputSearch, Select, Space, Switch, Table, Tag, message } from 'ant-design-vue'
+import { Alert, Button, InputSearch, Select, Space, Spin, Switch, Table, Tag, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
-import { t } from '../../shared/i18n'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { applyWaf, fetchServers, fetchWafApplyStatus, fetchWafRules, type WafApplyStatus, type WafCategory, type WafRule, type WafRules } from './api'
+import { plainCategory, plainRule, productOf } from './wafPlain'
 import { actionLabelKey, actionOptions, categoryName, changesOf, currentOf, editKey, canApply, notApplied, onlyHitsMode, resumeRequestId, statusMessage, visibleCategories, visibleRules, visibleStatusMessage, type Edit, type WafScope } from './wafRules'
 
 const props = defineProps<{ focus: string; focusSeq: number }>()
@@ -16,6 +17,9 @@ const data = ref<WafRules | null>(null)
 const servers = ref<{ id: string; name: string }[]>([])
 const loading = ref(false)
 const error = ref('')
+// 只有按「重試」後載入成功才為 true，給讀屏宣布用
+const recovered = ref(false)
+const rootRef = ref<HTMLElement | null>(null)
 const q = ref('')
 const showAll = ref(false)
 const expanded = ref<string[]>([])
@@ -38,9 +42,24 @@ const sections = computed(() => {
     categories: visibleCategories(d.categories.filter((c) => c.source === source), d.rules, q.value, showAll.value),
   }))
 })
+/** 類別解釋，以類別 key 查；vpatch:<產品> 都用已知漏洞的解釋，不在 13 類內的代碼沒有解釋 */
+const categoryHelps = computed(() => new Map((data.value?.categories ?? []).map((c) => [
+  c.key,
+  plainCategory(c.key.startsWith('vpatch:') ? 'vpatch' : c.key, t)?.help,
+])))
+/** 每條規則的白話名稱、一句說明與英文原文，以規則編號查 */
+const plainRules = computed(() => new Map((data.value?.rules ?? []).map((r) => [
+  r.key,
+  {
+    ...plainRule({ id: r.key, source: r.source, category: r.category, product: productOf(r.label), cves: r.cves }, t, getLang()),
+    original: originalFields(r),
+  },
+])))
 const statusMsg = computed(() => visibleStatusMessage(status.value ? statusMessage(status.value, t) : null, data.value, applying.value))
-// 只列命中且沒有搜尋字時才用「近 7 天沒有命中」的空狀態，其餘用 ant 預設
-const tableLocale = computed(() => (onlyHitsMode(q.value, showAll.value) ? { emptyText: t('crowdsecWafStr.emptyHits') } : undefined))
+// 只列命中且沒有搜尋字時用「近 7 天沒有命中」的空狀態，其餘是「沒有符合顯示條件的規則」
+const tableLocale = computed(() => ({ emptyText: t(onlyHitsMode(q.value, showAll.value) ? 'crowdsecWafStr.emptyHits' : 'crowdsecWafStr.plainListEmpty') }))
+// 重新載入時表格留在畫面上，轉圈下方附載入文字
+const tableLoading = computed(() => ({ spinning: loading.value, tip: t('crowdsecWafStr.plainListLoading') }))
 
 const categoryColumns = [
   { title: t('crowdsecWafStr.category'), key: 'name' },
@@ -56,14 +75,17 @@ const ruleColumns = [
   { title: t('crowdsecWafStr.exclude'), key: 'exclude', width: 260 },
 ]
 
-async function load() {
+/** 載入規則，回傳是否成功 */
+async function load(): Promise<boolean> {
   loading.value = true
   error.value = ''
+  recovered.value = false
   try {
     const [rules, list] = await Promise.all([fetchWafRules(), fetchServers()])
     if (disposed) {
-      return
+      return false
     }
+    const first = !data.value
     data.value = rules
     servers.value = list
     edits.value = new Map()
@@ -76,13 +98,25 @@ async function load() {
       applying.value = true
       poll(resumeId, 0)
     }
+    // 聚焦只在第一次載入成功（含重試才成功）與 focusSeq 變動時執行，套用後重新載入不重設搜尋與展開
+    if (first) {
+      applyFocus()
+    }
+    return true
   } catch (err) {
-    if (!(err instanceof SessionExpiredError)) {
+    if (!disposed && !(err instanceof SessionExpiredError)) {
       error.value = err instanceof Error && err.message ? err.message : t('commonStr.errorInfo')
     }
+    return false
   } finally {
     loading.value = false
   }
+}
+
+async function retry() {
+  // 重試鈕會跟著錯誤區消失，先把鍵盤焦點移到分頁本身，才不會掉回 body
+  rootRef.value?.focus({ preventScroll: true })
+  recovered.value = await load()
 }
 
 /** 「誤判？調整規則」或網址 #rules=<規則>：搜尋這條規則、顯示全部、展開它的分類 */
@@ -137,6 +171,14 @@ function skippedOf(ids: string[]): string[] {
 function rowName(row: unknown, scope: WafScope): string {
   const key = (row as Row).key
   return scope === 'rule' ? key : categoryName(key, t)
+}
+
+/** 英文原文只列非空白的欄位 */
+function originalFields(rule: WafRule): { name: string; value: string }[] {
+  return [
+    { name: t('crowdsecWafStr.originalName'), value: rule.label },
+    { name: t('crowdsecWafStr.originalDescription'), value: rule.description },
+  ].filter((f) => f.value?.trim())
 }
 
 async function doApply() {
@@ -204,13 +246,7 @@ function poll(requestId: string, n: number) {
 }
 
 watch(() => props.focusSeq, applyFocus)
-// 聚焦只在第一次載入完成與 focusSeq 變動時執行，套用後重新載入不重設搜尋與展開
-onMounted(async () => {
-  await load()
-  if (!disposed) {
-    applyFocus()
-  }
-})
+onMounted(load)
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(timer)
@@ -218,11 +254,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="waf-rules" aria-labelledby="waf-rules-title">
+  <section ref="rootRef" class="waf-rules" tabindex="-1" aria-labelledby="waf-rules-title">
     <h2 id="waf-rules-title" class="sub-title">{{ t('crowdsecGuardStr.tabRules') }}</h2>
     <p class="waf-intro">{{ t('crowdsecWafStr.intro') }}</p>
     <p class="waf-help">{{ t('crowdsecWafStr.actionHelp') }}</p>
-    <Alert v-if="error" type="error" show-icon :message="error" class="waf-error" />
+    <div class="waf-live" aria-live="polite">{{ recovered ? t('crowdsecWafStr.plainListRecovered') : '' }}</div>
+    <Alert v-if="error" type="error" show-icon class="waf-error" :message="t('crowdsecWafStr.plainListError')" :description="error">
+      <template #action>
+        <Button html-type="button" class="waf-retry" @click="retry">{{ t('commonStr.wafRetry') }}</Button>
+      </template>
+    </Alert>
     <Alert v-else-if="data && !data.available" type="warning" show-icon class="waf-no-catalog"
       :message="t('crowdsecWafStr.noCatalog')" :description="t('crowdsecWafStr.noCatalogHint')" />
     <template v-else-if="data">
@@ -242,9 +283,21 @@ onBeforeUnmount(() => {
       <div v-for="sec in sections" :key="sec.source" class="waf-section" :data-source="sec.source">
         <h3 class="waf-section-title">{{ t(sec.source === 'vpatch' ? 'crowdsecWafStr.sourceVpatch' : 'crowdsecWafStr.sourceCrs') }}</h3>
         <Table v-model:expanded-row-keys="expanded" :columns="categoryColumns" :data-source="sec.categories" row-key="key"
-          size="small" :pagination="false" :loading="loading" :locale="tableLocale">
+          size="small" :pagination="false" :loading="tableLoading" :locale="tableLocale">
+          <!-- 樣式沿用 ant 的 class，只把讀屏名稱換成帶類別名稱；v-if 是因為 ant 把插槽參數宣告成可能沒有 -->
+          <template #expandIcon="icon">
+            <button v-if="icon" type="button" :class="[
+              `${icon.prefixCls}-row-expand-icon`,
+              `${icon.prefixCls}-row-expand-icon-${icon.expanded ? 'expanded' : 'collapsed'}`,
+            ]" :aria-expanded="icon.expanded"
+              :aria-label="t(icon.expanded ? 'crowdsecWafStr.collapseCategory' : 'crowdsecWafStr.expandCategory', rowName(icon.record, 'category'))"
+              @click.stop="icon.onExpand(icon.record, $event)" />
+          </template>
           <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">{{ categoryName(record.key, t) }}</template>
+            <template v-if="column.key === 'name'">
+              <div class="waf-cat-name">{{ categoryName(record.key, t) }}</div>
+              <div v-if="categoryHelps.get(record.key)" class="waf-cat-help">{{ categoryHelps.get(record.key) }}</div>
+            </template>
             <template v-else-if="column.key === 'action'">
               <Select class="waf-cat-action" size="small" style="width: 190px" :value="current('category', record).action"
                 :options="options('category', record)" :aria-label="t('crowdsecWafStr.actionOf', rowName(record, 'category'))"
@@ -265,9 +318,19 @@ onBeforeUnmount(() => {
               <template #bodyCell="{ column, record: rule }">
                 <template v-if="column.key === 'rule'">
                   <div class="waf-rule-key">{{ rule.key }}</div>
-                  <div class="waf-rule-label">{{ rule.label }}</div>
-                  <div v-if="rule.description" class="waf-rule-desc">{{ rule.description }}</div>
+                  <div class="waf-rule-title">{{ plainRules.get(rule.key)?.title }}</div>
+                  <div class="waf-rule-text">{{ plainRules.get(rule.key)?.text }}</div>
                   <Tag v-for="c in rule.cves" :key="c" class="waf-cve">{{ c }}</Tag>
+                  <details class="waf-rule-original">
+                    <summary :aria-label="t('crowdsecWafStr.originalEnglishRule', rule.key)">{{ t('crowdsecWafStr.originalEnglish') }}</summary>
+                    <dl v-if="plainRules.get(rule.key)?.original.length">
+                      <template v-for="f in plainRules.get(rule.key)?.original" :key="f.name">
+                        <dt>{{ f.name }}</dt>
+                        <dd lang="en">{{ f.value }}</dd>
+                      </template>
+                    </dl>
+                    <p v-else>{{ t('crowdsecWafStr.originalMissing') }}</p>
+                  </details>
                 </template>
                 <template v-else-if="column.key === 'action'">
                   <Select class="waf-rule-action" size="small" style="width: 190px" :value="current('rule', rule).action"
@@ -288,10 +351,35 @@ onBeforeUnmount(() => {
         </Table>
       </div>
     </template>
+    <div v-else-if="loading" class="waf-loading" aria-busy="true">
+      <Spin size="small" />
+      <span role="status">{{ t('crowdsecWafStr.plainListLoading') }}</span>
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* 焦點只會由重試或滑鼠點擊移到這裡：滑鼠造成的不顯示外框，鍵盤重試後保留瀏覽器的焦點外框 */
+.waf-rules:focus:not(:focus-visible) {
+  outline: none;
+}
+/* 只給讀屏念，畫面上由規則表格出現表示已載入 */
+.waf-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.waf-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .waf-section-title {
   font-size: 14px;
   font-weight: 500;
@@ -311,12 +399,36 @@ onBeforeUnmount(() => {
 .waf-help,
 .waf-catalog,
 .waf-only-hits,
-.waf-rule-desc,
+.waf-cat-help,
+.waf-rule-text,
 .waf-skipped {
   color: #595959;
   margin: 0 0 6px;
 }
 .waf-rule-key {
   font-family: monospace;
+}
+.waf-cat-name,
+.waf-rule-title {
+  font-weight: 500;
+}
+.waf-rule-original {
+  margin-top: 4px;
+}
+.waf-rule-original summary {
+  width: fit-content;
+  color: #595959;
+  cursor: pointer;
+}
+.waf-rule-original dl,
+.waf-rule-original p {
+  margin: 4px 0 0;
+}
+.waf-rule-original dt {
+  color: #595959;
+}
+.waf-rule-original dd {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
 }
 </style>

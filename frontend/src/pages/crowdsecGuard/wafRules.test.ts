@@ -26,11 +26,15 @@ describe('wafRules', () => {
     expect(actionLabelKey('count')).toBe('crowdsecWafStr.actionCount')
   })
 
-  it('分類名稱：產品直接顯示，CRS 類別與其他走翻譯', () => {
+  it('分類名稱：產品直接顯示，CRS 類別用白話名稱，其他走翻譯', () => {
     expect(categoryName('vpatch:Atlassian Confluence', tr)).toBe('Atlassian Confluence')
     expect(categoryName('vpatch:_other', tr)).toBe('crowdsecWafStr.catOther')
-    expect(categoryName('crs-sqli', tr)).toBe('crowdsecGuardStr.wafCat_crs_sqli')
-    expect(categoryName('crs-other', tr)).toBe('crowdsecGuardStr.wafCat_crs_other')
+    expect(categoryName('crs-sqli', tr)).toBe('crowdsecWafStr.plainCatCrsSqli')
+    expect(categoryName('crs-other', tr)).toBe('crowdsecWafStr.plainCatCrsOther')
+  })
+
+  it.each(['crs-x', ''])('不在 13 類內的類別代碼顯示「其他」：%j', (code) => {
+    expect(categoryName(code, tr)).toBe('crowdsecWafStr.catOther')
   })
 
   it('預設只列有命中的規則；搜尋或顯示全部時不看命中數', () => {
