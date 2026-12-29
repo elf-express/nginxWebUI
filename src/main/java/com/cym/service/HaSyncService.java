@@ -1,21 +1,41 @@
 package com.cym.service;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import com.cym.config.HomeConfig;
+import com.cym.controller.adminPage.ConfController;
 import com.cym.ext.AsycPack;
+import com.cym.ext.HaApplyResult;
+import com.cym.ext.HaConfig;
 import com.cym.model.Basic;
 import com.cym.model.Cert;
 import com.cym.model.CertCode;
@@ -31,12 +51,18 @@ import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.sqlhelper.bean.BaseModel;
 import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.JsonResult;
+import com.cym.utils.MessageArgs;
+import com.cym.utils.MessageUtils;
 
+import cn.hutool.core.codec.Base64;
+import cn.hutool.core.util.CharsetUtil;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
+import cn.hutool.http.HtmlUtil;
 
-/** 主備同步：每一類同步項目的資料指紋，以及上次同步的基準，用來判斷同步之後有沒有再改過（E-959） */
+/** 主備同步：每一類同步項目的資料指紋、上次同步的基準、還沒確認套用的類別，以及備機的自動套用（E-959） */
 @Component
 public class HaSyncService {
 	/** 一張表，以及它在封包裡對應的清單 */
@@ -65,11 +91,32 @@ public class HaSyncService {
 	private static final String BASELINE = "ha.sync.";
 	/** 別人同步進本機時記的對象；其他對象都是節點 id */
 	private static final String SELF = "self";
+	/** 待套用：ha.applyPending.<對方的識別>，值是逗號分隔的 <類別>=failed|resynced；停用主備時不清 */
+	private static final String PENDING = "ha.applyPending.";
+	private static final String FAILED = "failed";
+	private static final String RESYNCED = "resynced";
+	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
+	private static final String ID_REGEX = "[A-Za-z0-9-]{1,64}";
+	/** 給人看的原因最多幾個字（code point） */
+	private static final int REASON_LIMIT = 200;
+	/** 重新載入成功時可能出現的輸出；其他輸出（例如 [alert] kill 失敗、找不到指令）看不出 nginx 有沒有收到訊號 */
+	private static final List<String> RELOAD_HARMLESS = List.of("signal process started", "[notice]", "[info]", "[warn]",
+			"could not open error log file");
+
+	private final Logger logger = LoggerFactory.getLogger(HaSyncService.class);
 
 	@Inject
 	SqlHelper sqlHelper;
 	@Inject
 	SettingService settingService;
+	@Inject
+	HaService haService;
+	@Inject
+	HomeConfig homeConfig;
+	@Inject
+	ConfController confController;
+	@Inject
+	MessageUtils m;
 
 	/** 把畫面送來的項目展開成類別，照 {@link #CATEGORIES} 的順序、不重複；all 是全部，不認得的略過 */
 	public static List<String> expand(String[] asycData) {
@@ -128,6 +175,198 @@ public class HaSyncService {
 		Map<String, String> settings = new LinkedHashMap<>();
 		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
 		settingService.applyChanges(settings, Set.of());
+	}
+
+	public static boolean isValidId(String id) {
+		return id != null && id.matches(ID_REGEX);
+	}
+
+	/** 主機請備機套用時附的權杖，兩台各自用同一組密碼算出；這一台沒有密碼時回 null，不可以拿來比對 */
+	public String haToken(String syncId) {
+		String authPass = settingService.get("ha.authPass");
+		return StrUtil.isBlank(authPass) || StrUtil.isBlank(syncId) ? null : DigestUtil.sha256Hex(syncId + ":" + authPass);
+	}
+
+	/** 這一台是啟用中的主機，而且這個節點就是配對的備機 */
+	public boolean isPairedBackup(String remoteId) {
+		HaConfig config = haService.load();
+		return config != null && "master".equals(config.role()) && StrUtil.isNotBlank(remoteId) && remoteId.equals(config.peerId())
+				&& StrUtil.isNotBlank(config.authPass());
+	}
+
+	/** 這一台是啟用中的備機，而且這次同步確實來自配對的主機 */
+	public boolean isFromPairedMaster(String sourceId, String syncId, String token) {
+		HaConfig config = haService.load();
+		String expected = haToken(syncId);
+		return config != null && "backup".equals(config.role()) && isPeerNode(sourceId) && expected != null && token != null
+				&& MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** 備機登記的主機就是這個來源；只比識別，不代表已經驗過 */
+	public boolean isPeerNode(String sourceId) {
+		return StrUtil.isNotBlank(sourceId) && sourceId.equals(settingService.get("ha.peerNodeId"));
+	}
+
+	/** 這個配對還沒確認套用的類別：類別 → failed 或 resynced，照 {@link #CATEGORIES} 的順序；認不得的略過 */
+	public Map<String, String> pending(String owner) {
+		return parsePending(settingService.get(PENDING + owner));
+	}
+
+	/** 套用失敗或無法確認，要重新同步並套用成功才清 */
+	public void markFailed(String owner, List<String> cats) {
+		updatePending(owner, pending -> cats.forEach(category -> pending.put(category, FAILED)));
+	}
+
+	/** 普通同步成功，但沒有套用過：只改已經在裡面的類別，不清除 */
+	public void markResynced(String owner, List<String> cats) {
+		updatePending(owner, pending -> cats.forEach(category -> pending.replace(category, RESYNCED)));
+	}
+
+	/** 確認套用成功後才可以呼叫 */
+	public void clearPending(String owner, List<String> cats) {
+		updatePending(owner, pending -> pending.keySet().removeAll(cats));
+	}
+
+	/** 只讀寫 owner 這一組；讀改寫要連在一起，同時進行的兩次同步才不會互相蓋掉 */
+	private synchronized void updatePending(String owner, Consumer<Map<String, String>> change) {
+		String key = PENDING + owner;
+		String before = settingService.get(key);
+		Map<String, String> pending = parsePending(before);
+		change.accept(pending);
+		String after = CATEGORIES.stream().filter(pending::containsKey).map(category -> category + "=" + pending.get(category))
+				.collect(Collectors.joining(","));
+		if (after.equals(StrUtil.nullToEmpty(before))) {
+			return;
+		}
+		if (after.isEmpty()) {
+			settingService.applyChanges(Map.of(), Set.of(key));
+		} else {
+			settingService.applyChanges(Map.of(key, after), Set.of());
+		}
+	}
+
+	private static Map<String, String> parsePending(String value) {
+		Map<String, String> read = new HashMap<>();
+		for (String item : StrUtil.nullToEmpty(value).split(",")) {
+			String[] parts = item.split("=", -1);
+			if (parts.length == 2 && (FAILED.equals(parts[1]) || RESYNCED.equals(parts[1]))) {
+				read.put(parts[0], parts[1]);
+			}
+		}
+		Map<String, String> pending = new LinkedHashMap<>();
+		CATEGORIES.stream().filter(read::containsKey).forEach(category -> pending.put(category, read.get(category)));
+		return pending;
+	}
+
+	/**
+	 * 在這一台依序檢查、替換、重新載入，和遠端指令 check、replace、reload 相同；前一步確認成功才做下一步。
+	 * 要從回應裡找到成功的訊息才算成功：重新載入失敗時 ConfController 仍回 success。
+	 */
+	public HaApplyResult applyLocal() {
+		HaApplyResult result = step("check", "haCheck", "haCheckUnknown", confController::checkBase, "confStr.verifySuccess",
+				"confStr.verifyFail", "confStr.verifyTimeout");
+		if (result.ok()) {
+			// 替換沒有逾時未知的情況：等不到鎖時確定沒有寫入
+			result = step("replace", "haApplyStep", "haApplyUnknown",
+					() -> confController.replace(confController.getReplaceJson(), null), "confStr.replaceSuccess", "confStr.error3", null);
+		}
+		if (result.ok()) {
+			result = step("reload", "haReload", "haReloadUnknown", () -> confController.reload(null, null, null),
+					"confStr.reloadSuccess", "confStr.reloadFail", "confStr.reloadTimeout");
+		}
+		return result;
+	}
+
+	/** success、fail、timeout 是那一步各種結果的訊息鍵；都對不上就是無法確認 */
+	private HaApplyResult step(String step, String failedKey, String unknownKey, Supplier<JsonResult<?>> action, String success,
+			String fail, String timeout) {
+		JsonResult<?> result;
+		try {
+			result = action.get();
+		} catch (Exception e) {
+			logger.warn("Local apply stopped at {} ({})", step, e.getClass().getSimpleName());
+			return new HaApplyResult(false, step, true, reason(unknownKey, e.getClass().getSimpleName()));
+		}
+		boolean accepted = result != null && result.isSuccess();
+		Object body = result == null ? null : accepted ? result.getObj() : result.getMsg();
+		String html = body == null ? "" : body.toString();
+		boolean failed = accepted ? says(html, fail) : result != null && !says(html, timeout);
+		if (accepted && !failed && says(html, success)) {
+			String message = m.get(success);
+			String output = html.substring(html.indexOf(message) + message.length());
+			if (!"reload".equals(step) || isReloadOutputHarmless(output)) {
+				return new HaApplyResult(true, null, false, null);
+			}
+			html = output;
+		}
+		return new HaApplyResult(false, step, !failed, reason(failed ? failedKey : unknownKey, plainText(html)));
+	}
+
+	private boolean says(String html, String key) {
+		String message = key == null ? null : m.get(key);
+		return StrUtil.isNotBlank(message) && html.contains(message);
+	}
+
+	private static boolean isReloadOutputHarmless(String html) {
+		return Arrays.stream(html.split("<br>")).allMatch(line -> line.isBlank() || RELOAD_HARMLESS.stream().anyMatch(line::contains));
+	}
+
+	/** 去掉指令那一段與標籤，換行改成空白 */
+	private static String plainText(String html) {
+		String text = html.replaceAll("(?s)<span class='blue'>.*?</span>", " ").replaceAll("<[^>]*>", " ");
+		return HtmlUtil.unescape(text).replaceAll("\\s+", " ").trim();
+	}
+
+	/** 整句不超過 {@link #REASON_LIMIT} 個字；太長時截短 detail，句子本身保持完整 */
+	private String reason(String key, String detail) {
+		String pattern = m.get("remoteStr." + key);
+		String text = StrUtil.blankToDefault(detail, "-");
+		String frame = MessageArgs.fillArgs(pattern, "");
+		int room = Math.max(0, REASON_LIMIT - frame.codePointCount(0, frame.length()));
+		if (text.codePointCount(0, text.length()) > room) {
+			text = text.substring(0, text.offsetByCodePoints(0, room));
+		}
+		return MessageArgs.fillArgs(pattern, text);
+	}
+
+	/** 封包裡的憑證檔是不是都已經換到這一台；封包沒有帶的那個目錄不比。只讀取，不建立目錄 */
+	public boolean certFilesMatch(AsycPack pack) {
+		return zipMatches(pack.getAcmeZip(), ".acme.sh/") && zipMatches(pack.getCertZip(), "cert/");
+	}
+
+	/** 格式與字元集同 CertService：項目名稱是目錄內的相對路徑，目錄項以 / 結尾 */
+	private boolean zipMatches(String base64, String dir) {
+		if (base64 == null) {
+			return true;
+		}
+		try {
+			byte[] bytes = Base64.decode(base64);
+			Path base = Path.of(homeConfig.home + dir).toAbsolutePath().normalize();
+			int count = 0;
+			try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes), CharsetUtil.defaultCharset())) {
+				for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+					count++;
+					if (entry.isDirectory()) {
+						continue;
+					}
+					Path file = base.resolve(entry.getName()).normalize();
+					if (!file.startsWith(base) || !Files.isRegularFile(file)
+							|| !DigestUtil.sha256Hex(zip.readAllBytes()).equals(DigestUtil.sha256Hex(file.toFile()))) {
+						return false;
+					}
+				}
+			}
+			return count == entryCount(bytes);
+		} catch (IOException | RuntimeException e) {
+			return false;
+		}
+	}
+
+	/** 檔尾記錄的項目數；ZipInputStream 遇到不是 zip 或被截斷的內容不一定丟例外，要靠它發現。讀不到回 -1 */
+	private static int entryCount(byte[] zip) {
+		int end = zip.length - 22;
+		ByteBuffer buffer = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+		return end >= 0 && buffer.getInt(end) == 0x06054b50 ? Short.toUnsignedInt(buffer.getShort(end + 10)) : -1;
 	}
 
 	private static String digest(String category, Function<Source, List<? extends BaseModel>> reader) {
