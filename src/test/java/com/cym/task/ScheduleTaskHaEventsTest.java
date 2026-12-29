@@ -12,6 +12,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -50,7 +53,8 @@ class ScheduleTaskHaEventsTest {
 	@TempDir
 	Path home;
 
-	private final List<Mail> mails = new ArrayList<>();
+	/** 寄信在另一個執行緒 */
+	private final List<Mail> mails = new CopyOnWriteArrayList<>();
 	/** 寄信當下要做的事；丟例外就是寄信失敗 */
 	private Runnable onSend = () -> {
 	};
@@ -193,6 +197,37 @@ class ScheduleTaskHaEventsTest {
 
 		task.haEvents();
 		assertEquals(expected, mails, "失敗的不重寄");
+	}
+
+	/** SMTP 連線卡住：不可以擋住後面的事件，也不重寄 */
+	@Test
+	void sendNeverReturns_nextStillSent() throws Exception {
+		Path first = event(1, "MASTER", "BACKUP");
+		event(2, "BACKUP", "MASTER");
+		CountDownLatch release = new CountDownLatch(1);
+		CountDownLatch released = new CountDownLatch(1);
+		onSend = () -> {
+			if (mails.size() == 1) {
+				await(release);
+				released.countDown();
+			}
+		};
+		task.haMailWaitMs = 1_000;
+		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
+			task.haEvents();
+			assertEquals(List.of("ha event " + first.getFileName() + ": the mail was not sent in time"), log.messages());
+			List<Mail> expected = List.of(mail(LOSS, VIP, ADDRESS, "BACKUP"), mail(GAIN, VIP, ADDRESS, "MASTER"));
+			assertEquals(expected, mails);
+			assertNoEvents();
+
+			task.haEvents();
+			assertEquals(expected, mails, "逾時的不重寄");
+			assertEquals(1, log.messages().size());
+			assertEquals(1, released.getCount(), "第一筆到這時都還沒返回");
+		} finally {
+			release.countDown();
+		}
+		assertTrue(released.await(20, TimeUnit.SECONDS));
 	}
 
 	@Test
@@ -384,6 +419,14 @@ class ScheduleTaskHaEventsTest {
 			assertNotNull(value, key);
 			assertEquals(placeholders(en.getProperty(key)), placeholders(value), key);
 			assertEquals(placeholders(en.getProperty(key)), placeholders(tw.getProperty(key)), key);
+		}
+	}
+
+	private static void await(CountDownLatch latch) {
+		try {
+			latch.await(60, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
 		}
 	}
 

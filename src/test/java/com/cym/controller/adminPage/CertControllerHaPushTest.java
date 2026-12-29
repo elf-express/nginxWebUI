@@ -54,6 +54,7 @@ class CertControllerHaPushTest {
 	private final List<String> steps = new ArrayList<>();
 	private String output = ISSUED;
 	private boolean pushThrows;
+	private boolean reloadThrows;
 
 	@BeforeEach
 	void setUp() {
@@ -90,6 +91,9 @@ class CertControllerHaPushTest {
 			@Override
 			public JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
 				steps.add("reload");
+				if (reloadThrows) {
+					throw new IllegalStateException("cannot reload");
+				}
 				return renderSuccess();
 			}
 		};
@@ -152,6 +156,22 @@ class CertControllerHaPushTest {
 		assertEquals("/fixture/fullchain.pem", stored().getPem());
 		// 申請的鎖已經放掉
 		assertTrue(apply("renew").isSuccess());
+	}
+
+	/** 憑證已經換新，60 天內不會再續期；這次不推就不會有下一次。回應照舊是失敗 */
+	@Test
+	void apply_reloadThrows_stillPushes() {
+		reloadThrows = true;
+		// 推送也失敗時，回應同樣不變
+		for (boolean throwing : List.of(false, true)) {
+			pushThrows = throwing;
+			steps.clear();
+			JsonResult<?> result = apply("renew");
+			assertFalse(result.isSuccess());
+			assertEquals(TestMessages.load().getProperties().getProperty("commonStr.error"), result.getMsg());
+			assertEquals(List.of("reload", "push " + cert.getId()), steps);
+			assertEquals("/fixture/fullchain.pem", stored().getPem());
+		}
 	}
 
 	private JsonResult<?> apply(String type) {

@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -581,7 +582,12 @@ public class HaSyncService {
 	 */
 	public boolean pushCertToPeer(String certId) {
 		try {
-			if (certId == null ? certPushIds().isEmpty() : !recordRenewed(certId)) {
+			if (certId == null && certPushIds().isEmpty()) {
+				// 停用時清單是別處清掉的；之後新的清單就算因為同樣的原因失敗也要記 log
+				certPushFailure = null;
+				return false;
+			}
+			if (certId != null && !recordRenewed(certId)) {
 				return false;
 			}
 			// 不排隊：排程每 30 秒一次，等鎖會占滿執行緒。已經記在清單裡，下一輪會推
@@ -652,15 +658,18 @@ public class HaSyncService {
 		if (problem != null) {
 			return notConfirmed(pair, certId, problem);
 		}
+		boolean failedBefore = certPushFailure != null;
 		// 待推清單最後才清：前面任何一步寫不進去都還會重試
 		boolean saved = ifStillPaired(pair, () -> {
 			commitSource(peer.getId(), syncId, snapshot);
 			clearPending(peer.getId(), List.of(CERT));
 			dropRecorded(recorded);
 		});
-		if (saved && certPushFailure != null) {
+		if (saved) {
 			certPushFailure = null;
-			logger.info("Certificate push recovered");
+			if (failedBefore) {
+				logger.info("Certificate push recovered");
+			}
 		}
 		return saved;
 	}
@@ -687,25 +696,44 @@ public class HaSyncService {
 		return config != null && "master".equals(config.role()) && StrUtil.isNotBlank(config.peerId()) ? config : null;
 	}
 
-	/** 推送可能要幾分鐘，途中停用或換了配對時，結果不屬於現在這一組：什麼都不寫，回 false */
+	/**
+	 * 推送可能要幾分鐘，途中停用或換了配對時，結果不屬於現在這一組：什麼都不寫，回 false。
+	 * 停用（HaService.clear）不拿這個物件的鎖，可能剛好落在檢查與寫入之間，所以寫完再核一次，見 {@link #keptByPair}。
+	 */
 	private synchronized boolean ifStillPaired(HaConfig pair, Runnable write) {
 		if (!samePair(pair, activeMaster())) {
+			// 這時的清單可能是新配對記的，不可以動
 			return false;
 		}
 		write.run();
-		return true;
+		return keptByPair(pair);
+	}
+
+	/**
+	 * 寫完待推兩鍵之後再核一次；已經不是同一組就刪掉，否則下一組配對會沿用，回 false。
+	 * 只能在通過寫入前的檢查之後、同一段 synchronized 裡呼叫：新配對要記清單也得拿這把鎖，所以這時的內容一定是剛寫的，不會誤刪。
+	 * 核對之後才停用的，由停用自己清掉。
+	 */
+	private synchronized boolean keptByPair(HaConfig pair) {
+		if (samePair(pair, activeMaster())) {
+			return true;
+		}
+		saveCertPushIds(Set.of());
+		certRenewals.clear();
+		return false;
 	}
 
 	/** 記進待推清單；不是啟用中的主機時不記，回 false */
 	private synchronized boolean recordRenewed(String certId) {
-		if (activeMaster() == null) {
+		HaConfig pair = activeMaster();
+		if (pair == null) {
 			return false;
 		}
 		Set<String> ids = certPushIds();
 		ids.add(certId);
 		saveCertPushIds(ids);
 		certRenewals.put(certId, ++certRenewalCount);
-		return true;
+		return keptByPair(pair);
 	}
 
 	/** 待推清單與各自的續期序號；重新啟動前記下的沒有序號，值是 null */
@@ -731,6 +759,7 @@ public class HaSyncService {
 	private void saveCertPushIds(Collection<String> ids) {
 		if (ids.isEmpty()) {
 			settingService.applyChanges(Map.of(), Set.of(CERT_PUSH_PENDING, CERT_PUSH_IDS));
+			certPushFailure = null;
 		} else {
 			settingService.applyChanges(Map.of(CERT_PUSH_PENDING, "true", CERT_PUSH_IDS, String.join(",", ids)), Set.of());
 		}
@@ -773,22 +802,31 @@ public class HaSyncService {
 
 	/**
 	 * 送出封包，最多等 {@link #certPushWaitMs}；沒有等到回 null。推送本身沒有讀取逾時，備機途中斷電會永遠等下去，
-	 * 連帶憑證申請一直鎖住，所以放到另一個執行緒；逾時後它會留到連線結束，daemon 不會擋住程式結束。
+	 * 連帶憑證申請一直鎖住，所以要限時。
 	 */
 	private AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra) {
 		// adminName 是既有的表單欄位，接收端沒有用到；這裡不是哪個管理者按的，留空
-		FutureTask<AsycPushResult> task = new FutureTask<>(() -> remoteController.pushAsycPackResult(peer, json, "", extra));
-		Thread thread = new Thread(task, "ha-cert-push");
-		thread.setDaemon(true);
-		thread.start();
 		try {
-			return task.get(certPushWaitMs, TimeUnit.MILLISECONDS);
+			return callInTime("ha-cert-push", certPushWaitMs, () -> remoteController.pushAsycPackResult(peer, json, "", extra));
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			return null;
 		} catch (ExecutionException | TimeoutException e) {
 			return null;
 		}
+	}
+
+	/**
+	 * 在另一個執行緒做 work，最多等 waitMs，給自己沒有逾時的網路呼叫用；work 丟的例外包在 ExecutionException 裡。
+	 * 逾時後那個執行緒會留到 work 結束，是 daemon，不會擋住程式結束。
+	 */
+	public static <T> T callInTime(String threadName, long waitMs, Callable<T> work)
+			throws InterruptedException, ExecutionException, TimeoutException {
+		FutureTask<T> task = new FutureTask<>(work);
+		Thread thread = new Thread(task, threadName);
+		thread.setDaemon(true);
+		thread.start();
+		return task.get(waitMs, TimeUnit.MILLISECONDS);
 	}
 
 	/** 備機確認了收到、換掉檔案並套用成功時回 null，否則是哪裡沒有確認；對方給的文字不印 */
