@@ -500,7 +500,7 @@ test('remote page data flag is the role of the node account', () => inWorkspace(
   const viewer = await sessionOf(await work.account('remote', '1', groupId));
 
   await ok(await post(viewer, '/adminPage/remote/change', { id: nodeId }));
-  expect(await ok(await post(viewer, '/adminPage/login/getLocalType'))).toBe(`${stem}-node`);
+  expect((await ok(await viewer.get('/adminPage/shell/bootstrap'))).node.label).toBe(`${stem}-node`);
 
   const node = (await pageData(viewer, servers.name)).superAdmin;
   const local = (await ok(await viewer.get('/adminPage/export/pageData'))).superAdmin;

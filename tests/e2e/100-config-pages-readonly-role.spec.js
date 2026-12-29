@@ -541,9 +541,9 @@ function spaced(text) {
   return new RegExp(`(?:^|\\s)${escaped}$`);
 }
 
-// The frame around every page sends these two at its own pace. Both only read: AiFixController.status()
-// tells whether AI is configured, LoginController.getLocalType() tells the node chosen in the session.
-const FRAME_READS = ['POST /adminPage/ai/status', 'POST /adminPage/login/getLocalType'];
+// The frame around every page sends this one at its own pace. It only reads: AiFixController.status()
+// tells whether AI is configured.
+const FRAME_READS = ['POST /adminPage/ai/status'];
 
 /**
  * Requests as `METHOD path` in order: every GET of the four pages (without the page itself) and of previews,
