@@ -206,6 +206,29 @@ class AppFilterTest {
 		assertNull(ctx.redirectUrl());
 	}
 
+	/** E-906（E-828 條件 25）：節點間轉發（key 有效）時，頁面的網址來源是轉發來的 ctx */
+	@Test
+	void creditForwardUsesForwardedCtx() throws Throwable {
+		String key = creditService.make(storedAdmin("credit", 0).getId());
+		FakeContext ctx = new FakeContext(ADMIN_PAGE).param("creditKey", key)
+				.param("ctx", Base64.encode("//master.test:8080"));
+
+		assertEquals(1, run(ctx), "key 有效才會送到 handler");
+		assertEquals("//master.test:8080", ctx.attr("ctx"));
+	}
+
+	/** E-906（E-828 條件 25）：key 有效但 ctx 格式不符或不是 Base64 時，改用請求標頭的 Host */
+	@Test
+	void creditForwardWithBadCtxFallsBackToHeaders() throws Throwable {
+		String key = creditService.make(storedAdmin("credit", 0).getId());
+		for (String param : List.of(Base64.encode("not a ctx"), "%%%")) {
+			FakeContext ctx = new FakeContext(ADMIN_PAGE).param("creditKey", key).param("ctx", param);
+
+			assertEquals(1, run(ctx), param);
+			assertEquals("//localhost:8080", ctx.attr("ctx"), param);
+		}
+	}
+
 	@Test
 	void adminPageWithLoginSessionReachesHandler() throws Throwable {
 		FakeContext ctx = new FakeContext(ADMIN_PAGE).session("isLogin", true);
