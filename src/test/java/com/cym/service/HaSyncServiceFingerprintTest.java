@@ -249,6 +249,22 @@ class HaSyncServiceFingerprintTest {
 		assertEquals(9, new HashSet<>(packed.values()).size(), "每一類各有自己的值");
 		packed.values().forEach(value -> assertTrue(value.matches("[0-9a-f]{64}"), value));
 
+		// AsycPack 之後多一個清單而指紋沒跟上時，兩台會誤報一致：逐一清空，剛好要有一類改變
+		List<String> lists = new ArrayList<>();
+		for (Field field : fields(AsycPack.class)) {
+			if (!List.class.isAssignableFrom(field.getType())) {
+				continue;
+			}
+			lists.add(field.getName());
+			Object rows = ReflectUtil.getFieldValue(pack, field);
+			ReflectUtil.setFieldValue(pack, field, List.of());
+			Set<String> changed = differing(packed, service.fingerprints(pack, NINE));
+			assertEquals(1, changed.size(), "AsycPack." + field.getName() + " 要剛好算進一類，實際：" + changed);
+			ReflectUtil.setFieldValue(pack, field, rows);
+		}
+		assertEquals(allTables().size(), lists.size(), "TABLES 要和 AsycPack 的清單一致：" + lists);
+		assertEquals(packed, service.fingerprints(pack, NINE), "清單都放回來了");
+
 		AsycPack partial = confService.getAsycPack(new String[] { "param", "upstream" });
 		assertEquals(Map.of("param", packed.get("param"), "upstream", packed.get("upstream")),
 				service.fingerprints(partial, List.of("param", "upstream")));
@@ -353,8 +369,12 @@ class HaSyncServiceFingerprintTest {
 	}
 
 	private Set<String> changedSince(Map<String, String> before) {
+		return differing(before, database(service));
+	}
+
+	private static Set<String> differing(Map<String, String> before, Map<String, String> after) {
 		Set<String> changed = new HashSet<>();
-		database(service).forEach((category, value) -> {
+		after.forEach((category, value) -> {
 			if (!value.equals(before.get(category))) {
 				changed.add(category);
 			}
