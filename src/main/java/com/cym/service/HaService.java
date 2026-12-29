@@ -63,6 +63,12 @@ public class HaService {
 	private static final String INTERFACE = "ha.interface";
 	private static final String ROUTER_ID = "ha.routerId";
 	private static final String AUTH_PASS = "ha.authPass";
+	/** 這幾個不由 save 寫，說的是和這一組備機的一致狀態與待推的憑證；換一組配對時不可沿用 */
+	private static final String CONFIG_SAME = "ha.configSame";
+	private static final String CONFIG_CHECK_TIME = "ha.configCheckTime";
+	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
+	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
+	private static final String CERT_PUSH_IDS = "ha.certPushIds";
 	/** 還沒確認的釋放請求的 id；解除之後仍要能確認，所以 clear 不清它 */
 	private static final String RELEASE_PENDING = "ha.releasePending";
 
@@ -254,10 +260,11 @@ public class HaService {
 		settingService.applyChanges(settings, Set.of());
 	}
 
-	/** 移除這一組配對的設定；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
+	/** 移除這一組配對的設定；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
 	public void clear() {
 		settingService.applyChanges(Map.of(),
-				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
+				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
+						CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS));
 	}
 
 	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
