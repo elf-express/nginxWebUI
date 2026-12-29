@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+// 先在這裡載入 echarts，磁碟慢時載入時間才不會算進 beforeEach 的 10 秒上限
+import 'echarts/charts'
+import 'echarts/components'
+import 'echarts/renderers'
 
 // GlobePanel 在模組層快取 國界資料，每個測試重新載入模組（i18n 也要跟著重新取得同一份）
 let GlobePanel: typeof import('./GlobePanel.vue').default
