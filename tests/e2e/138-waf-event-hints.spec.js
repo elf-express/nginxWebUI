@@ -152,11 +152,13 @@ test.describe('WAF 事件的處理提示（假 LAPI）', () => {
         } catch (e) {
           // 已經自己結束了
         }
-      } else if (proc.exitCode === null) {
-        // 等它結束：測試失敗後 Playwright 會換 worker 重跑 beforeAll，用同一個埠與 DATA_DIR
+      } else if (proc.exitCode === null && proc.signalCode === null) {
+        // 等它結束（10 秒後強制）：測試失敗後 Playwright 會換 worker 重跑 beforeAll，用同一個埠與 DATA_DIR
         const exited = new Promise((resolve) => proc.once('exit', resolve));
+        const timer = setTimeout(() => proc.kill('SIGKILL'), 10000);
         proc.kill('SIGTERM');
         await exited;
+        clearTimeout(timer);
       }
       proc = null;
     }
