@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Constructor;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -194,6 +195,8 @@ class RemoteControllerSyncIdTest {
 	private int packs;
 	private boolean baselineFails;
 	private boolean fingerprintFails;
+	/** 算不出本機資料庫現在的指紋 */
+	private boolean ownFingerprintFails;
 	private boolean nodeIdFails;
 
 	@BeforeEach
@@ -250,6 +253,14 @@ class RemoteControllerSyncIdTest {
 					throw new IllegalStateException("detail " + pack.getBasicList());
 				}
 				return super.fingerprints(pack, categories);
+			}
+
+			@Override
+			public String fingerprint(String category) {
+				if (ownFingerprintFails) {
+					throw new IllegalStateException("detail");
+				}
+				return super.fingerprint(category);
 			}
 
 			@Override
@@ -672,6 +683,38 @@ class RemoteControllerSyncIdTest {
 		assertEquals(baselines(SYNC_ID, NINE), settings("ha.sync.self."));
 		assertEquals(Map.of(), settings(PENDING));
 
+		// 套用途中有人改了備機的資料：基準是寫入當下的，之後會判斷成有差異
+		for (boolean atFirstStep : List.of(true, false)) {
+			String imported = sync.fingerprint("basic");
+			Runnable edit = () -> setBasic(atFirstStep ? "5" : "6");
+			atCheck = atFirstStep ? edit : () -> {
+			};
+			atReload = atFirstStep ? () -> {
+			} : edit;
+			assertEquals(SYNC_ID, receive(haParams(SOURCE_ID, "basic")).get("syncId"));
+			assertEquals(SYNC_ID + ":" + imported, settings("ha.sync.self.").get("basic"));
+			assertNotEquals(imported, sync.fingerprint("basic"));
+		}
+		atReload = () -> {
+		};
+
+		// 算不出指紋也要套用，結果照回，只是不帶編號
+		Map<String, String> before = settings("ha.sync.");
+		ownFingerprintFails = true;
+		for (boolean ok : List.of(true, false)) {
+			checkOk = ok;
+			steps.clear();
+			obj = receive(haParams(SOURCE_ID, "basic"));
+			assertNotNull(obj);
+			assertFalse(obj.containsKey("syncId"));
+			assertEquals(ok, ((Map<?, ?>) obj.get("apply")).get("ok"));
+			assertEquals(ok ? List.of("check", "replace", "reload") : List.of("check"), steps);
+			assertEquals(before, settings("ha.sync."));
+		}
+		assertEquals(Map.of(SOURCE_ID, "basic=failed"), settings(PENDING));
+		ownFingerprintFails = false;
+		checkOk = true;
+
 		// 套用成功但記不下基準：結果照回，不帶編號，主機就不會提交
 		baselineFails = true;
 		obj = receive(haParams(SOURCE_ID, "basic", "cert"));
@@ -842,7 +885,7 @@ class RemoteControllerSyncIdTest {
 	}
 
 	@Test
-	void haApply_wrongToken_notApplied() {
+	void haApply_wrongToken_notApplied() throws Exception {
 		pairAsBackup();
 		store.set(PENDING + SOURCE_ID, "basic=failed,http=resynced");
 		Map<String, String> pairing = settings("ha.");
@@ -862,6 +905,15 @@ class RemoteControllerSyncIdTest {
 		}
 		assertEquals(List.of(), steps);
 		assertEquals(Map.of(SOURCE_ID, "basic=failed,http=resynced"), settings(PENDING));
+
+		// 收到的同步欄位就算被寫進 log，也不帶出權杖
+		Class<?> type = Arrays.stream(RemoteController.class.getDeclaredClasses()).filter(each -> "SyncRequest".equals(each.getSimpleName()))
+				.findFirst().orElseThrow();
+		Constructor<?> constructor = type.getDeclaredConstructors()[0];
+		constructor.setAccessible(true);
+		String printed = constructor.newInstance(SYNC_ID, SOURCE_ID, List.of("basic"), true, token(SYNC_ID)).toString();
+		assertTrue(printed.contains(SYNC_ID));
+		assertFalse(printed.contains(token(SYNC_ID)));
 	}
 
 	@Test
@@ -941,6 +993,8 @@ class RemoteControllerSyncIdTest {
 		certFiles("new");
 		store.set(PENDING + SOURCE_ID, pending);
 		afterWrite = () -> certFiles("old");
+		// 上次的 cert 基準也不能留：資料列沒變的話，之後會誤判成一致
+		store.set("ha.sync.self.cert", "old:" + sync.fingerprint("cert"));
 		Map<?, ?> obj = receive(syncParams(SOURCE_ID, "basic", "cert"));
 		assertEquals(false, obj.get("filesOk"));
 		assertNull(obj.get("apply"));

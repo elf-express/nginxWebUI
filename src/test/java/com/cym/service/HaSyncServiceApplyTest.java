@@ -314,6 +314,14 @@ class HaSyncServiceApplyTest {
 		assertTrue(service.certFilesMatch(pack));
 		pack.setCertZip(zip(Map.of("/", "")));
 		assertTrue(service.certFilesMatch(pack));
+
+		// 比讀取緩衝區大的檔案，而且不只一個
+		String large = "0123456789".repeat(10_000);
+		Files.writeString(home.resolve("cert/large.pem"), large);
+		pack.setCertZip(zip(Map.of("large.pem", large, "b.pem", "new-b")));
+		assertTrue(service.certFilesMatch(pack));
+		pack.setCertZip(zip(Map.of("large.pem", large + "0", "b.pem", "new-b")));
+		assertFalse(service.certFilesMatch(pack));
 	}
 
 	@Test
