@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Alert, Button, InputSearch, Select, Space, Switch, Table, Tag, message } from 'ant-design-vue'
+import { Alert, Button, InputSearch, Select, Space, Spin, Switch, Table, Tag, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
@@ -17,6 +17,8 @@ const data = ref<WafRules | null>(null)
 const servers = ref<{ id: string; name: string }[]>([])
 const loading = ref(false)
 const error = ref('')
+// 只有按「重試」後載入成功才為 true，給讀屏宣布用
+const recovered = ref(false)
 const q = ref('')
 const showAll = ref(false)
 const expanded = ref<string[]>([])
@@ -53,8 +55,10 @@ const plainRules = computed(() => new Map((data.value?.rules ?? []).map((r) => [
   },
 ])))
 const statusMsg = computed(() => visibleStatusMessage(status.value ? statusMessage(status.value, t) : null, data.value, applying.value))
-// 只列命中且沒有搜尋字時才用「近 7 天沒有命中」的空狀態，其餘用 ant 預設
-const tableLocale = computed(() => (onlyHitsMode(q.value, showAll.value) ? { emptyText: t('crowdsecWafStr.emptyHits') } : undefined))
+// 只列命中且沒有搜尋字時用「近 7 天沒有命中」的空狀態，其餘是「沒有符合顯示條件的規則」
+const tableLocale = computed(() => ({ emptyText: t(onlyHitsMode(q.value, showAll.value) ? 'crowdsecWafStr.emptyHits' : 'crowdsecWafStr.plainListEmpty') }))
+// 重新載入時表格留在畫面上，轉圈下方附載入文字
+const tableLoading = computed(() => ({ spinning: loading.value, tip: t('crowdsecWafStr.plainListLoading') }))
 
 const categoryColumns = [
   { title: t('crowdsecWafStr.category'), key: 'name' },
@@ -70,14 +74,17 @@ const ruleColumns = [
   { title: t('crowdsecWafStr.exclude'), key: 'exclude', width: 260 },
 ]
 
-async function load() {
+/** 載入規則，回傳是否成功 */
+async function load(): Promise<boolean> {
   loading.value = true
   error.value = ''
+  recovered.value = false
   try {
     const [rules, list] = await Promise.all([fetchWafRules(), fetchServers()])
     if (disposed) {
-      return
+      return false
     }
+    const first = !data.value
     data.value = rules
     servers.value = list
     edits.value = new Map()
@@ -90,13 +97,23 @@ async function load() {
       applying.value = true
       poll(resumeId, 0)
     }
+    // 聚焦只在第一次載入成功（含重試才成功）與 focusSeq 變動時執行，套用後重新載入不重設搜尋與展開
+    if (first) {
+      applyFocus()
+    }
+    return true
   } catch (err) {
-    if (!(err instanceof SessionExpiredError)) {
+    if (!disposed && !(err instanceof SessionExpiredError)) {
       error.value = err instanceof Error && err.message ? err.message : t('commonStr.errorInfo')
     }
+    return false
   } finally {
     loading.value = false
   }
+}
+
+async function retry() {
+  recovered.value = await load()
 }
 
 /** 「誤判？調整規則」或網址 #rules=<規則>：搜尋這條規則、顯示全部、展開它的分類 */
@@ -226,13 +243,7 @@ function poll(requestId: string, n: number) {
 }
 
 watch(() => props.focusSeq, applyFocus)
-// 聚焦只在第一次載入完成與 focusSeq 變動時執行，套用後重新載入不重設搜尋與展開
-onMounted(async () => {
-  await load()
-  if (!disposed) {
-    applyFocus()
-  }
-})
+onMounted(load)
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(timer)
@@ -244,7 +255,12 @@ onBeforeUnmount(() => {
     <h2 id="waf-rules-title" class="sub-title">{{ t('crowdsecGuardStr.tabRules') }}</h2>
     <p class="waf-intro">{{ t('crowdsecWafStr.intro') }}</p>
     <p class="waf-help">{{ t('crowdsecWafStr.actionHelp') }}</p>
-    <Alert v-if="error" type="error" show-icon :message="error" class="waf-error" />
+    <div class="waf-live" aria-live="polite">{{ recovered ? t('crowdsecWafStr.plainListRecovered') : '' }}</div>
+    <Alert v-if="error" type="error" show-icon class="waf-error" :message="t('crowdsecWafStr.plainListError')" :description="error">
+      <template #action>
+        <Button html-type="button" class="waf-retry" @click="retry">{{ t('commonStr.wafRetry') }}</Button>
+      </template>
+    </Alert>
     <Alert v-else-if="data && !data.available" type="warning" show-icon class="waf-no-catalog"
       :message="t('crowdsecWafStr.noCatalog')" :description="t('crowdsecWafStr.noCatalogHint')" />
     <template v-else-if="data">
@@ -264,7 +280,16 @@ onBeforeUnmount(() => {
       <div v-for="sec in sections" :key="sec.source" class="waf-section" :data-source="sec.source">
         <h3 class="waf-section-title">{{ t(sec.source === 'vpatch' ? 'crowdsecWafStr.sourceVpatch' : 'crowdsecWafStr.sourceCrs') }}</h3>
         <Table v-model:expanded-row-keys="expanded" :columns="categoryColumns" :data-source="sec.categories" row-key="key"
-          size="small" :pagination="false" :loading="loading" :locale="tableLocale">
+          size="small" :pagination="false" :loading="tableLoading" :locale="tableLocale">
+          <!-- 樣式沿用 ant 的 class，只把讀屏名稱換成帶類別名稱；v-if 是因為 ant 把插槽參數宣告成可能沒有 -->
+          <template #expandIcon="icon">
+            <button v-if="icon" type="button" :class="[
+              `${icon.prefixCls}-row-expand-icon`,
+              `${icon.prefixCls}-row-expand-icon-${icon.expanded ? 'expanded' : 'collapsed'}`,
+            ]" :aria-expanded="icon.expanded"
+              :aria-label="t(icon.expanded ? 'crowdsecWafStr.collapseCategory' : 'crowdsecWafStr.expandCategory', rowName(icon.record, 'category'))"
+              @click.stop="icon.onExpand(icon.record, $event)" />
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <div class="waf-cat-name">{{ categoryName(record.key, t) }}</div>
@@ -323,10 +348,31 @@ onBeforeUnmount(() => {
         </Table>
       </div>
     </template>
+    <div v-else-if="loading" class="waf-loading" aria-busy="true">
+      <Spin size="small" />
+      <span role="status">{{ t('crowdsecWafStr.plainListLoading') }}</span>
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* 只給讀屏念，畫面上由規則表格出現表示已載入 */
+.waf-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.waf-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .waf-section-title {
   font-size: 14px;
   font-weight: 500;
