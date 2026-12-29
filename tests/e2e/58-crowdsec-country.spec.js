@@ -127,9 +127,9 @@ test.describe('CrowdSec 防護頁：國家顯示', () => {
     const table = page.locator('.waf-table');
     await expect(table.locator('tbody tr.ant-table-row')).toHaveCount(2);
     const first = table.locator('tbody tr.ant-table-row').nth(0);
-    await expect(first.locator('td').nth(2)).toContainText('198.51.100.1');
-    await expect(first.locator('td').nth(2).locator('.waf-ip-country')).toHaveText('TW 台灣');
-    await expect(table.locator('tbody tr.ant-table-row').nth(1).locator('td').nth(2).locator('.waf-ip-country')).toHaveText('—');
+    await expect(first.locator('td').nth(3)).toContainText('198.51.100.1');
+    await expect(first.locator('td').nth(3).locator('.waf-ip-country')).toHaveText('TW 台灣');
+    await expect(table.locator('tbody tr.ant-table-row').nth(1).locator('td').nth(3).locator('.waf-ip-country')).toHaveText('—');
     await first.locator('.ant-table-row-expand-icon').click();
     await expect(table.locator('.waf-detail-country')).toHaveText('TW 台灣');
   });

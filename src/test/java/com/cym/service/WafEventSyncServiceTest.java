@@ -892,4 +892,163 @@ class WafEventSyncServiceTest {
 		WafEventService.merge(e, WafAlertParser.parseBatch(array(vpatch(1, "198.51.100.9", BASE, SHOP))).hits().get(0), effective);
 		return e.getAction();
 	}
+
+	// ---- E-941：同步後自動封鎖 ----
+
+	/** 跑 body 期間 WafEventSyncService 記的 warn，依先後 */
+	private static List<String> warnings(Runnable body) {
+		Logger logger = (Logger) LoggerFactory.getLogger(WafEventSyncService.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try {
+			body.run();
+			return appender.list.stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
+		} finally {
+			logger.detachAppender(appender);
+		}
+	}
+
+	/** 自動封鎖讀本機名單失敗：真的 client 打假 LAPI，同步的回傳、水位與 lastError 都照成功，warn 不含 LAPI 回應內容 */
+	@Test
+	void syncIgnoresAutoBanFailure() {
+		WafEventSyncService s = sync();
+		WafAutoBanService autoBan = new WafAutoBanService();
+		autoBan.settingService = settings;
+		autoBan.crowdSecClient = s.crowdSecClient;
+		autoBan.wafEventService = events;
+		autoBan.denyAllowService = new DenyAllowService();
+		autoBan.denyAllowService.sqlHelper = sql;
+		autoBan.operateLogService = new OperateLogService();
+		autoBan.operateLogService.sqlHelper = sql;
+		autoBan.save(true, 10, 20, 4);
+		s.wafAutoBanService = autoBan;
+
+		lapi.decisionsStatus = 503;
+		assertSyncedDespiteAutoBan(s, 1, "crowdsec decisions HTTP 503");
+		lapi.decisionsStatus = 0;
+		lapi.decisionsJson = "{\"message\":\"private body\"}";
+		assertSyncedDespiteAutoBan(s, 2, "IllegalStateException");
+		assertEquals(List.of(), lapi.alertBodies);
+	}
+
+	/** 第 round 次同步存入一個新事件、讀一次名單失敗，只多記一則含 reason 的 warn */
+	private void assertSyncedDespiteAutoBan(WafEventSyncService s, int round, String reason) {
+		now += MIN;
+		lapi.alertsJson = array(vpatch(round, "198.51.100.9", ago(1000), SHOP));
+		List<String> warnings = warnings(() -> assertEquals(new WafEventSyncService.SyncResult(WafEventSyncService.OK, 1, null), s.sync(now)));
+		assertEquals(round, lapi.decisionQueries.size());
+		assertEquals(1, warnings.size(), warnings.toString());
+		assertTrue(warnings.get(0).contains(reason), warnings.get(0));
+		assertFalse(warnings.get(0).contains("private body"), warnings.get(0));
+		assertNull(settings.get(WafEventSyncService.KEY_LAST_ERROR));
+		assertNull(settings.get(WafEventSyncService.KEY_LAST_ERROR_AT));
+		assertEquals(now, setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+	}
+
+	/** 自動封鎖同樣原因連續失敗只有第一次記 warn，其餘 debug；換原因或成功過後再記 warn，中間同步自己失敗不影響 */
+	@Test
+	void repeatedAutoBanFailureWarnsOnce() {
+		RuntimeException[] failure = { null };
+		WafEventSyncService s = sync();
+		s.wafAutoBanService = new WafAutoBanService() {
+			@Override
+			public void run(long at) {
+				if (failure[0] != null) {
+					throw failure[0];
+				}
+			}
+		};
+		String unavailable = "crowdsec decisions HTTP 503";
+
+		failure[0] = new CrowdSecClient.LapiUnavailableException(unavailable);
+		assertEquals(List.of("WARN waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+		failure[0] = new CrowdSecClient.LapiUnavailableException(unavailable);
+		assertEquals(List.of("DEBUG waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+		lapi.alertsStatus = 500;
+		assertEquals(WafEventSyncService.FAILED, s.sync(now).outcome());
+		lapi.alertsStatus = 0;
+		assertEquals(List.of("DEBUG waf auto-ban failed: " + unavailable), autoBanLogOfOneSync(s));
+
+		failure[0] = new IllegalStateException("private body");
+		assertEquals(List.of("WARN waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+		assertEquals(List.of("DEBUG waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+
+		failure[0] = null;
+		assertEquals(List.of(), autoBanLogOfOneSync(s));
+		failure[0] = new IllegalStateException("private body");
+		assertEquals(List.of("WARN waf auto-ban failed: IllegalStateException"), autoBanLogOfOneSync(s));
+	}
+
+	/** 過一分鐘成功同步一次，回這次自動封鎖失敗的「等級 內容」 */
+	private List<String> autoBanLogOfOneSync(WafEventSyncService s) {
+		Logger logger = (Logger) LoggerFactory.getLogger(WafEventSyncService.class);
+		Level old = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.setLevel(Level.DEBUG);
+		logger.addAppender(appender);
+		try {
+			now += MIN;
+			assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+			return appender.list.stream().map(e -> e.getLevel() + " " + e.getFormattedMessage()).filter(m -> m.contains("waf auto-ban failed"))
+					.toList();
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(old);
+		}
+	}
+
+	/** 只有成功發布之後才跑自動封鎖；沒設定、另一個同步進行中、拉取或發布失敗都不跑 */
+	@Test
+	void syncRunsAutoBanOnlyWhenOk() {
+		List<Long> runs = new ArrayList<>();
+		List<Long> publishedAtRun = new ArrayList<>();
+		List<Integer> eventsAtRun = new ArrayList<>();
+		WafEventSyncService s = sync();
+		s.wafAutoBanService = new WafAutoBanService() {
+			@Override
+			public void run(long at) {
+				runs.add(at);
+				publishedAtRun.add(setting(WafEventSyncService.KEY_SYNCED_UNTIL));
+				eventsAtRun.add(sql.findAll(WafEvent.class).size());
+			}
+		};
+
+		env.remove("CROWDSEC_MACHINE_PASSWORD");
+		assertEquals(WafEventSyncService.NOT_CONFIGURED, s.sync(now).outcome());
+		assertEquals(List.of(), runs);
+		env.put("CROWDSEC_MACHINE_PASSWORD", PASSWORD);
+
+		lapi.alertsStatus = 500;
+		assertEquals(WafEventSyncService.FAILED, s.sync(now).outcome());
+		assertEquals(List.of(), runs);
+		lapi.alertsStatus = 0;
+
+		s.settingService = new SettingService() {
+			@Override
+			public void applyChanges(Map<String, String> set, java.util.Set<String> remove) {
+				throw new IllegalStateException("publish failed");
+			}
+		};
+		s.settingService.sqlHelper = sql;
+		assertEquals(WafEventSyncService.FAILED, s.sync(now).outcome());
+		assertEquals(List.of(), runs);
+		s.settingService = settings;
+
+		// 外層同步拉取途中再同步一次：內層 busy 不跑，外層成功後才跑一次，那時事件與水位都已寫入
+		AtomicReference<WafEventSyncService.SyncResult> inner = new AtomicReference<>();
+		List<Long> runsWhileBusy = new ArrayList<>();
+		lapi.alertsResponder = q -> {
+			inner.set(s.sync(now));
+			runsWhileBusy.addAll(runs);
+			return array(vpatch(1, "198.51.100.9", ago(MIN), SHOP));
+		};
+		assertEquals(WafEventSyncService.OK, s.sync(now).outcome());
+		assertEquals(WafEventSyncService.BUSY, inner.get().outcome());
+		assertEquals(List.of(), runsWhileBusy);
+		assertEquals(List.of(now), runs);
+		assertEquals(List.of(now), publishedAtRun);
+		assertEquals(List.of(1), eventsAtRun);
+	}
 }

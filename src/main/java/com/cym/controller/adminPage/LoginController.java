@@ -411,8 +411,14 @@ public class LoginController extends BaseController {
 			return renderError(check.error());
 		}
 
+		// 驗完密碼後密碼又被改掉，就不發 key；密碼當時是對的，不計入登入失敗次數
+		String creditKey = creditService.makeIfPassUnchanged(check.admin().getId(), check.admin().getPass());
+		if (creditKey == null) {
+			return renderError(m.get("loginStr.backError2"));
+		}
+
 		Map<String, String> map = new HashMap<String, String>();
-		map.put("creditKey", creditService.make(check.admin().getId()));
+		map.put("creditKey", creditKey);
 		map.put("system", SystemTool.getSystem());
 		return renderSuccess(map);
 
