@@ -17,9 +17,14 @@ const SQLI = { ruleName: '942100', ruleSource: 'crs', category: 'crs-sqli', mess
 const ok = (obj) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, status: '200', obj }) });
 const failed = (msg) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg }) });
 
+async function currentLang(page) {
+  return (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
+}
+
 async function setLang(page, lang) {
   const res = await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } });
   expect((await res.json()).success).toBe(true);
+  expect(await currentLang(page)).toBe(lang);
 }
 
 /** 瀏覽器時區的 2026-12-28 14:52:37 */
@@ -73,13 +78,23 @@ const detailOf = (app, id) => app.locator(`.waf-table tr.ant-table-row[data-row-
 
 test.describe('WAF 事件頁的白話說明', () => {
   let time;
+  let originalLang;
 
   test.beforeEach(async ({ page }) => {
+    originalLang = undefined;
     await login(page);
+    originalLang = await currentLang(page);
     await setLang(page, 'zh_TW');
     await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
     time = await localTime(page);
     await mockGuard(page, time);
+  });
+
+  // 語系是共用 server 的設定，測試成功或失敗都還原，才不會影響後面的 spec
+  test.afterEach(async ({ page }) => {
+    if (originalLang) {
+      await setLang(page, originalLang);
+    }
   });
 
   test('plain explanation and rule summary', async ({ page }) => {
@@ -107,6 +122,8 @@ test.describe('WAF 事件頁的白話說明', () => {
       await expect(rowOf(app, id).locator('.waf-explain-help')).toHaveText(t(`crowdsecWafStr.${key}Help`));
     }
     await expect(rowOf(app, 'none').locator('.waf-rule')).toHaveCount(0);
+    // 第 0 格是展開鈕，規則欄是第 5 格
+    await expect(rowOf(app, 'none').locator('td').nth(5)).toHaveText('—');
     await expect(rowOf(app, 'none').locator('.waf-explain-name')).toHaveCount(0);
     await expect(rowOf(app, 'none').locator('.waf-explain-help')).toHaveText(t('crowdsecWafStr.plainNoRule'));
 
@@ -134,7 +151,6 @@ test.describe('WAF 事件頁的白話說明', () => {
   });
 
   test('hints and their explanations', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
     const cases = [
       { id: 'ban', action: 'block', hints: ['suggestBan', 'falsePositive'], keys: ['wafSuggestBan', 'wafFalsePositive'] },
       { id: 'logged', action: 'log', hints: ['logged', 'alreadyBanned'], keys: ['wafLogged', 'wafAlreadyBanned'] },
@@ -158,6 +174,17 @@ test.describe('WAF 事件頁的白話說明', () => {
     }
     await expect(app.locator('.waf-hint-unknown')).toHaveCount(0);
     await expect(app.locator('.waf-notice-ban-unknown')).toHaveCount(0);
+  });
+
+  test('layout: the table scrolls inside itself without widening the page', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockEvents(page, [
+      event('ban', time, { hints: ['suggestBan', 'falsePositive'], rules: [VPATCH, SQLI] }),
+      event('logged', time, { action: 'log', hints: ['logged', 'alreadyBanned'] }),
+    ]);
+    const app = await openTab(page, '#waf');
+    await rowOf(app, 'ban').locator('.ant-table-row-expand-icon').click();
+    await expect(detailOf(app, 'ban').locator('.waf-detail-rules li')).toHaveCount(2);
 
     const shoot = async (name) => {
       const file = test.info().outputPath(`${name}.png`);
@@ -179,11 +206,8 @@ test.describe('WAF 事件頁的白話說明', () => {
   });
 
   test('unknown hints and blocklist notice', async ({ page }) => {
-    await mockEvents(
-      page,
-      [event('block', time, { hints: [] }), event('log', time, { action: 'log', hints: [] })],
-      { hintsKnown: false, banStatusKnown: false },
-    );
+    // 舊版回應的形狀：沒有 hints 與 hintsKnown 欄位
+    await mockEvents(page, [event('block', time), event('log', time, { action: 'log' })], { banStatusKnown: false });
     const app = await openTab(page, '#waf');
     const t = await translator(page);
     const notice = app.locator('.waf-notice-ban-unknown');
@@ -249,7 +273,7 @@ test.describe('WAF 事件頁的白話說明', () => {
       await expect(app.locator('.waf-last-sync')).toHaveText(t('crowdsecGuardStr.wafLastSync', '2026-12-28 14:52:37'));
     });
     await test.step('新：事件時間只到分鐘', async () => {
-      await expect(rowOf(app, 'one').getByText(/14:52/)).toHaveText('2026-12-28 14:52');
+      await expect(rowOf(app, 'one').locator('.waf-time')).toHaveText('2026-12-28 14:52');
     });
     await test.step('新：事件列的按鈕是「查IP」，讀屏名稱帶 IP', async () => {
       const button = rowOf(app, 'one').locator('.waf-lookup');
