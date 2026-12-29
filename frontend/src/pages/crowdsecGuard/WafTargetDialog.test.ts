@@ -42,7 +42,7 @@ beforeAll(() => {
     'crowdsecGuardStr.wafAppliedTargets': '已處理 {0} 個項目',
     'crowdsecGuardStr.wafApplyPartial': '已處理 {0} 個項目，有 {1} 個項目無法處理',
     'crowdsecGuardStr.wafApplyError': '無法處理選取的項目',
-    'crowdsecGuardStr.wlNeedApply': '請到啟用配置頁套用。',
+    'crowdsecGuardStr.wlNeedApply': '白名單要到「設定檔」套用後才對國家封鎖與黑名單生效。',
   })
 })
 
@@ -50,7 +50,7 @@ beforeAll(() => {
 // afterEach 後註冊的先跑，所以會在 enableAutoUnmount 卸載之前等完
 const until = (check: () => void) => vi.waitFor(check, { timeout: 5000 })
 const wrap = () => document.querySelector<HTMLElement>('.waf-target-dialog')
-const settled = () => !wrap() || wrap()!.style.display === 'none' || !wrap()!.querySelector('.ant-modal')!.className.includes('ant-zoom-')
+const settled = () => !wrap() || wrap()!.style.display === 'none' || !wrap()!.querySelector('.ant-modal')?.className.includes('ant-zoom-')
 const outside: HTMLElement[] = []
 enableAutoUnmount(afterEach)
 afterEach(async () => {
@@ -113,6 +113,7 @@ describe('WafTargetDialog', () => {
     const field = el('lines')
     expect(document.getElementById(field.getAttribute('aria-describedby')!)!.textContent).toBe('每行輸入一個 IP 位址或 CIDR 網段')
 
+    el('review').focus()
     await click('review')
 
     expect(previewTargets).not.toHaveBeenCalled()
@@ -121,6 +122,8 @@ describe('WafTargetDialog', () => {
     expect(field.getAttribute('aria-invalid')).toBe('true')
     expect(field.getAttribute('aria-describedby')!.split(' ')).toContain(el('error').id)
     expect(disabled('review')).toBe(true)
+    // 按鈕停用後焦點不能掉出視窗
+    expect(document.activeElement).toBe(field)
 
     await type('lines', IP)
     expect(has('error')).toBe(false)
@@ -147,6 +150,7 @@ describe('WafTargetDialog', () => {
     await click('review')
     expect(title()).toBe('確認封鎖')
     expect(text('busy')).toBe('正在檢查受影響的 IP 與網段…')
+    expect(el('busy').querySelector('.ant-spin')?.getAttribute('aria-hidden')).toBe('true')
     expect(disabled('confirm')).toBe(true)
 
     request.resolve(mixed)
@@ -228,12 +232,13 @@ describe('WafTargetDialog', () => {
     expect(has('reason')).toBe(false)
     await click('review')
     expect(title()).toBe('確認放行')
-    expect(text('alert')).toBe('放行會將這些項目加入既有白名單')
+    expect(text('impact')).toBe('放行會將這些項目加入既有白名單')
+    expect(has('alert')).toBe(false)
 
     await click('confirm')
 
     expect(applyTargets).toHaveBeenCalledWith('allow', `${IP}\n${RANGE}`, '4h', '')
-    await until(() => expect(document.querySelector('.ant-message')?.textContent).toContain('已處理 2 個項目 請到啟用配置頁套用。'))
+    await until(() => expect(document.querySelector('.ant-message')?.textContent).toContain('已處理 2 個項目 白名單要到「設定檔」套用後才對國家封鎖與黑名單生效。'))
     expect(success).toHaveBeenCalledWith(expect.any(String), 8)
     expect(w.emitted('applied')).toHaveLength(1)
     expect(w.emitted('update:open')).toEqual([[false]])

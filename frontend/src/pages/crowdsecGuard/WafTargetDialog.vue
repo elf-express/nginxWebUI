@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Select, Textarea, message } from 'ant-design-vue'
+import { Alert, Button, Form, FormItem, Input, Modal, Select, Spin, Textarea, message } from 'ant-design-vue'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
 import { applyTargets, previewTargets, type TargetAction, type TargetPreview } from './api'
@@ -45,6 +45,7 @@ const busyText = computed(() => {
   if (reviewing.value) return t('crowdsecGuardStr.wafReviewLoading')
   return applying.value ? t('crowdsecGuardStr.wafApplyingTargets') : ''
 })
+// 刻意從清單算，不讀預覽回的 ips、ranges：部分失敗後要依剩下的項目重算
 const countsText = computed(() => {
   const list = items.value ?? []
   const ranges = list.filter((i) => i.kind === 'range').length
@@ -95,6 +96,7 @@ const latest = createLatest()
 async function review() {
   if (!lines.value.trim()) {
     fieldError.value = t('crowdsecGuardStr.wafTargetEmpty')
+    focusStep()
     return
   }
   step.value = 'confirm'
@@ -174,7 +176,7 @@ function restoreFocus() {
           id="waf-target-lines"
           v-model:value="lines"
           class="waf-target-lines"
-          :rows="5"
+          :rows="3"
           spellcheck="false"
           :aria-invalid="fieldError ? 'true' : undefined"
           :aria-describedby="fieldError ? 'waf-target-help waf-target-error' : 'waf-target-help'"
@@ -209,10 +211,10 @@ function restoreFocus() {
             <p v-if="i.msg" class="waf-target-note">{{ i.msg }}</p>
           </li>
         </ul>
-        <Alert v-if="action === 'allow'" type="info" show-icon class="waf-target-alert" :message="t('crowdsecGuardStr.wafAllowImpact')" />
+        <Alert v-if="action === 'allow'" type="info" show-icon class="waf-target-impact" :message="t('crowdsecGuardStr.wafAllowImpact')" />
       </template>
       <p v-else-if="items" class="waf-target-none">{{ t('crowdsecGuardStr.wafNoAffected') }}</p>
-      <p v-if="busyText" class="waf-target-busy" role="status">{{ busyText }}</p>
+      <div v-if="busyText" class="waf-target-busy" role="status"><Spin size="small" aria-hidden="true" /> {{ busyText }}</div>
     </div>
 
     <template #footer>
@@ -246,6 +248,7 @@ function restoreFocus() {
 }
 .waf-target-counts,
 .waf-target-alert,
+.waf-target-impact,
 .waf-target-items {
   margin: 0 0 8px;
 }
