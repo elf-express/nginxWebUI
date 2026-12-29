@@ -262,6 +262,12 @@ public class AppFilter implements Filter {
 		return AdminCsrfGuard.isSafeMethod(method) && "/adminpage/admin/logo".equals(AdminCsrfGuard.normalize(path));
 	}
 
+	/** API 說明頁的唯讀請求（E-900）：登入後由本機處理，只放行這兩條精確路徑的 GET／HEAD */
+	static boolean isApiDocRead(String method, String path) {
+		String normalized = AdminCsrfGuard.normalize(path);
+		return AdminCsrfGuard.isSafeMethod(method) && ("/doc/api.html".equals(normalized) || "/doc.html".equals(normalized));
+	}
+
 	static boolean requiresSuperAdmin(String lowerPath) {
 		if (lowerPath.contains("/adminpage/admin")) {
 			return true;
@@ -471,6 +477,11 @@ public class AppFilter implements Filter {
 		if (!((isLogin != null && isLogin) || isCredit)) {
 			ctx.redirect("/adminPage/login");
 			return false;
+		}
+
+		// E-900：說明頁是主控端 jar 裡的靜態檔，不套 GET 白名單，遠端模式也不轉發（轉發會變成 POST）
+		if (isApiDocRead(ctx.method(), ctx.path())) {
+			return true;
 		}
 
 		// 方法與 CSRF 檢查要在下面轉發遠端之前：轉發一律以 POST 送出，遠端節點分不出原本是不是 GET
