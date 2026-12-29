@@ -9,7 +9,7 @@ import { antLocaleOf } from '../../shared/antLocale'
 import { SessionExpiredError } from '../../shared/http'
 import { getLang, t, te } from '../../shared/i18n'
 import { formatTime, wafCategoryKey } from '../crowdsecGuard/view'
-import { abortDashboard, fetchDashboard, fetchServers } from './api'
+import { abortDashboard, abortWafTrend, fetchDashboard, fetchServers, fetchWafTrend } from './api'
 import GlobePanel from './GlobePanel.vue'
 import QpsPanel from './QpsPanel.vue'
 import {
@@ -21,6 +21,7 @@ import {
   checkCustom,
   countryText,
   customLimit,
+  customSeconds,
   errorKey,
   formatCount,
   isAbortError,
@@ -131,10 +132,110 @@ const amountNoteId = computed(() => {
   return customHint.value ? 'dashboard-waf-hint' : undefined
 })
 
+interface CustomRange {
+  amount: number
+  unit: TrendUnit
+}
+/** 已套用的自訂區間，重查都用它，不看欄位目前的值；沒套用過或已離開自訂時是 null */
+const applied = ref<CustomRange | null>(null)
+/** 畫面上的 WAF 圖：preset 是 snapshot 的桶，none 是沒有可留的圖，其餘是自訂查詢的結果 */
+const trendView = ref<'preset' | 'none' | { range: CustomRange; buckets: Bucket[] }>('preset')
+/** 自訂查詢的狀態；輪詢的重查不進 loading，避免閃爍 */
+const trendState = ref<'' | 'loading' | 'empty' | 'unavailable' | 'failed'>('')
+/** 讀屏訊息：只在使用者動作成功後更新 */
+const trendLoadedText = ref('')
+const trendLatest = makeLatest()
+let trendPending = false
+
+const rangeText = (range: CustomRange) =>
+  t(range.unit === 'hour' ? 'dashboardStr.wafTrendHourSpan' : 'dashboardStr.wafTrendDaySpan', range.amount)
+/** 畫面上那張圖的桶、桶寬與區間文字；沒有圖時是 null */
+const wafTrend = computed(() => {
+  const view = trendView.value
+  if (view === 'none') return null
+  if (view === 'preset') {
+    const buckets = wafData.value?.buckets
+    return buckets?.length ? { buckets, width: snapshotBucketWidth(), text: '' } : null
+  }
+  const seconds = customSeconds(view.range.amount, view.range.unit)
+  return { buckets: view.buckets, width: bucketWidthOf(seconds * 1000), text: rangeText(view.range) }
+})
+const wafTrendLabel = computed(() =>
+  wafTrend.value?.text ? t('dashboardStr.wafTrendChartLabel', wafTrend.value.text) : t('dashboardStr.wafTrend'),
+)
+const presetEmpty = computed(
+  () => trendView.value === 'preset' && !trendState.value && !!wafData.value && !wafData.value.buckets.length,
+)
+
+/** 停用自訂查詢並換回 snapshot 的圖；之後才回來的回應不處理 */
+function leaveCustom(): void {
+  customRange.value = false
+  applied.value = null
+  trendState.value = ''
+  trendLoadedText.value = ''
+  cancelCustom()
+  if (trendView.value === 'preset') return
+  trendView.value = 'preset'
+  void redrawWaf()
+}
+
+function cancelCustom(): void {
+  trendLatest.next()
+  if (!trendPending) return
+  trendPending = false
+  abortWafTrend()
+}
+
 /** 頁首與 WAF 趨勢共用：選預設就換整個儀表板並離開自訂 */
 function selectRange(value: Span | 'custom'): void {
-  customRange.value = value === 'custom'
-  if (value !== 'custom') span.value = value
+  if (value === 'custom') {
+    customRange.value = true
+    return
+  }
+  leaveCustom()
+  span.value = value
+}
+
+function applyCustom(): void {
+  if (!canApply.value) return
+  applied.value = { amount: Number(amount.value), unit: unit.value }
+  void loadCustom(true)
+}
+
+/** 以已套用的區間查 WAF 趨勢；byUser 為 false 是背景重查，不顯示載入也不念讀屏訊息 */
+async function loadCustom(byUser: boolean): Promise<void> {
+  const range = applied.value
+  if (!range) return
+  const id = trendLatest.next()
+  trendPending = true
+  if (byUser) {
+    trendState.value = 'loading'
+    trendLoadedText.value = ''
+  }
+  let section: Section<Waf>
+  try {
+    section = (await fetchWafTrend(serverId.value, customSeconds(range.amount, range.unit))).waf
+  } catch (error) {
+    if (!trendLatest.isCurrent(id)) return
+    trendPending = false
+    if (!isAbortError(error) && !(error instanceof SessionExpiredError)) trendState.value = 'failed'
+    else if (trendState.value === 'loading') trendState.value = ''
+    return
+  }
+  if (!trendLatest.isCurrent(id)) return
+  trendPending = false
+  // 使用者的查詢可能被輪詢接手，所以看狀態，不看這次的 byUser
+  const announce = trendState.value === 'loading'
+  const buckets = section.status === 'unavailable' ? undefined : section.data?.buckets
+  if (!buckets?.some((b) => b.count > 0)) {
+    trendView.value = 'none'
+    trendState.value = buckets ? 'empty' : 'unavailable'
+    return
+  }
+  trendView.value = { range, buckets }
+  trendState.value = ''
+  if (announce) trendLoadedText.value = t('dashboardStr.wafTrendLoaded', rangeText(range))
+  await redrawWaf()
 }
 
 const recent = computed(() => (wafData.value?.recent ?? []).slice(0, RECENT_LIMIT))
@@ -155,8 +256,21 @@ function categoryLabel(key: string): string {
 
 const formatNumber = (n: number) => n.toLocaleString('en-US')
 
+/** snapshot 的桶寬；還沒有 snapshot 時依所選區間 */
+function snapshotBucketWidth(): number {
+  const snap = snapshot.value
+  return bucketWidthOf(snap ? snap.to - snap.from : span.value * 1000)
+}
+
 /** 有資料就畫；圖表在第一次有資料時才建立，避免在隱藏的容器上初始化 */
-function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[] | undefined, label: string, color: string): void {
+function plot(
+  name: 'traffic' | 'waf',
+  el: HTMLElement | null,
+  buckets: Bucket[] | undefined,
+  label: string,
+  color: string,
+  width: number,
+): void {
   if (!el || !buckets?.length) return
   let chart = charts[name]
   if (chart) {
@@ -172,8 +286,6 @@ function plot(name: 'traffic' | 'waf', el: HTMLElement | null, buckets: Bucket[]
       trendObservers.push(observer)
     }
   }
-  const snap = snapshot.value
-  const width = bucketWidthOf(snap ? snap.to - snap.from : span.value * 1000)
   chart.setOption(trendOption(buckets, label, color, width), true)
 }
 
@@ -186,9 +298,20 @@ function safePlot(...args: Parameters<typeof plot>): void {
   }
 }
 
+function plotWaf(): void {
+  const trend = wafTrend.value
+  if (trend) safePlot('waf', wafEl.value, trend.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR, trend.width)
+}
+
 function plotAll(): void {
-  safePlot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR)
-  safePlot('waf', wafEl.value, wafData.value?.buckets, t('dashboardStr.wafBlocks'), WAF_COLOR)
+  safePlot('traffic', trafficEl.value, trafficData.value?.buckets, t('dashboardStr.requests'), TRAFFIC_COLOR, snapshotBucketWidth())
+  plotWaf()
+}
+
+/** 只換 WAF 圖；等容器顯示後再畫 */
+async function redrawWaf(): Promise<void> {
+  await nextTick()
+  if (alive) plotWaf()
 }
 
 async function load(): Promise<void> {
@@ -215,14 +338,20 @@ async function load(): Promise<void> {
   plotAll()
 }
 
+/** snapshot 與已套用的自訂趨勢一起更新 */
+function reload(byUser: boolean): void {
+  void load()
+  void loadCustom(byUser)
+}
+
 /** 輪詢：頁面在背景時略過這一次 */
 function poll(): void {
-  if (!document.hidden) void load()
+  if (!document.hidden) reload(false)
 }
 
 /** 分頁回到可見時，距上次載入已達一個輪詢週期就立刻更新，不等下一次輪詢 */
 function onVisibilityChange(): void {
-  if (!document.hidden && Date.now() - lastLoadAt >= POLL_MS) void load()
+  if (!document.hidden && Date.now() - lastLoadAt >= POLL_MS) reload(false)
 }
 
 async function loadServers(): Promise<void> {
@@ -253,7 +382,8 @@ watchPostEffect((onCleanup) => {
 watch([serverId, span], () => {
   snapshot.value = null
   errorText.value = ''
-  void load()
+  if (applied.value) trendView.value = 'none'
+  reload(true)
 })
 
 onMounted(() => {
@@ -268,6 +398,7 @@ onBeforeUnmount(() => {
   alive = false
   clearInterval(timer)
   abortDashboard()
+  cancelCustom()
   window.removeEventListener('resize', onResize)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   for (const observer of trendObservers) observer.disconnect()
@@ -295,9 +426,9 @@ onBeforeUnmount(() => {
           <Select id="dashboard-site" v-model:value="serverId" class="dash-site" :options="siteOptions" />
           <!-- 再點一次目前的預設不會觸發 change，用 click 離開自訂 -->
           <RadioGroup :value="span" class="dash-span" role="radiogroup" :aria-label="t('dashboardStr.span')" @update:value="selectRange">
-            <RadioButton v-for="s in SPANS" :key="s" :value="s" @click="customRange = false">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
+            <RadioButton v-for="s in SPANS" :key="s" :value="s" @click="leaveCustom">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
           </RadioGroup>
-          <Button data-testid="refresh" :loading="loading" @click="load">{{ t('dashboardStr.refresh') }}</Button>
+          <Button data-testid="refresh" :loading="loading" @click="reload(true)">{{ t('dashboardStr.refresh') }}</Button>
         </div>
       </header>
 
@@ -388,7 +519,7 @@ onBeforeUnmount(() => {
           <div v-if="rangeNotice" data-testid="waf-trend-notice" class="range-notice">
             <Alert type="warning" show-icon role="status" :message="rangeNotice" />
           </div>
-          <template v-if="customRange">
+          <template v-if="customRange && !rangeUnavailable">
             <div class="range-form">
               <div class="range-field">
                 <label for="dashboard-waf-amount">{{ t('dashboardStr.wafTrendAmount') }}</label>
@@ -407,22 +538,38 @@ onBeforeUnmount(() => {
                 <label for="dashboard-waf-unit">{{ t('dashboardStr.wafTrendUnit') }}</label>
                 <Select id="dashboard-waf-unit" v-model:value="unit" data-testid="waf-trend-unit" :options="unitOptions" />
               </div>
-              <Button type="primary" class="range-apply" data-testid="waf-trend-apply" :disabled="!canApply">
+              <Button type="primary" class="range-apply" data-testid="waf-trend-apply" :disabled="!canApply" @click="applyCustom">
                 {{ t('dashboardStr.wafTrendApply') }}
               </Button>
             </div>
             <p v-if="customError" id="dashboard-waf-error" class="range-error" role="alert">{{ customError }}</p>
             <p v-else-if="customHint" id="dashboard-waf-hint" class="section-meta">{{ customHint }}</p>
           </template>
+          <!-- 標籤描述畫面上的圖：載入或失敗而留著舊圖時，仍是舊圖的區間 -->
+          <p v-if="wafTrend?.text" data-testid="waf-trend-active" class="section-meta" role="status">{{ wafTrend.text }}</p>
+          <p class="visually-hidden" role="status">{{ trendLoadedText }}</p>
+          <p v-if="trendState === 'loading'" class="empty" role="status">{{ t('dashboardStr.wafTrendLoading') }}</p>
+          <p v-else-if="trendState === 'empty'" class="empty">{{ t('dashboardStr.wafTrendEmpty') }}</p>
+          <!-- snapshot 的 WAF 也不可用時，上面的提示已經說過同一句 -->
+          <div v-else-if="trendState === 'unavailable' && !rangeUnavailable" class="range-notice">
+            <Alert type="warning" show-icon role="status" :message="t('dashboardStr.wafTrendUnavailable')" />
+          </div>
+          <div v-else-if="trendState === 'failed'" class="range-notice">
+            <Alert type="error" show-icon role="alert" :message="t('dashboardStr.wafTrendFailed')">
+              <template #action>
+                <Button size="small" @click="loadCustom(true)">{{ t('commonStr.wafRetry') }}</Button>
+              </template>
+            </Alert>
+          </div>
           <div
-            v-show="!!wafData?.buckets.length"
+            v-show="!!wafTrend"
             ref="wafEl"
             data-testid="trend-waf"
             class="trend"
             role="img"
-            :aria-label="t('dashboardStr.wafTrend')"
+            :aria-label="wafTrendLabel"
           />
-          <p v-if="wafData && !wafData.buckets.length" class="empty">{{ t('dashboardStr.noData') }}</p>
+          <p v-if="presetEmpty" class="empty">{{ t('dashboardStr.noData') }}</p>
 
           <template v-if="wafData">
             <h3 class="block-title">{{ t('dashboardStr.categories') }}</h3>
