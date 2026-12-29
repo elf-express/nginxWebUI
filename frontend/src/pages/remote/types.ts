@@ -43,7 +43,7 @@ export interface HaStatus {
   enabled: boolean
   role: 'master' | 'backup' | null
   vip: string | null
-  /** 備機沒有這個值，也是 null */
+  /** 主機記備機的節點 id；備機是空字串，沒有啟用才是 null */
   peerId: string | null
   peerIp: string | null
   selfIp: string | null

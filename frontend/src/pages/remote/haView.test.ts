@@ -13,7 +13,7 @@ const disabled: HaStatus = {
   ...base, enabled: false, role: null, vip: null, peerId: null, peerIp: null, selfIp: null,
   state: null, hostFresh: null, vipHere: null, configSame: null, peer: undefined,
 }
-const backup: HaStatus = { ...base, role: 'backup', peerId: null, state: 'BACKUP', vipHere: false, configSame: null, peer: undefined }
+const backup: HaStatus = { ...base, role: 'backup', peerId: '', state: 'BACKUP', vipHere: false, configSame: null, peer: undefined }
 
 type Case = [name: string, change: Partial<HaStatus>]
 
@@ -106,6 +106,11 @@ describe('haView config comparison', () => {
       'remoteStr.haDifferent', ['remoteStr.haCertPending']],
     ['peer lost beats changes waiting', { configSame: 'unknown', applyPending: ['http'], peer: peerLost },
       'remoteStr.haUndetermined', ['remoteStr.haPeerOffline']],
+    // 備機連得到，但問不到它的同步狀態；applyPending 只有本機的
+    ['unknown beats changes waiting', { configSame: 'unknown', applyPending: ['http'], peer: peerIdle },
+      'remoteStr.haUndetermined', ['remoteStr.haPeerOffline']],
+    ['certificate waiting beats unknown', { configSame: 'unknown', certPushPending: true, peer: peerIdle },
+      'remoteStr.haDifferent', ['remoteStr.haCertPending']],
     ['changes waiting beats first certificate', { configSame: 'different', applyPending: ['http'], firstCertPending: true },
       'remoteStr.haDifferent', ['remoteStr.haApplyPending']],
     ['detached beats different', { configSame: 'different', peer: peerDetached }, 'remoteStr.haNotPaired', []],
