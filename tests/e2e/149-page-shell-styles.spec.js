@@ -171,3 +171,9 @@ test.describe('measure button', () => {
     });
   }
 });
+
+test('base.css answers 404', async ({ page }) => {
+  await login(page);
+  const response = await page.request.get('/css/adminPage/base.css', { maxRedirects: 0 });
+  expect(response.status()).toBe(404);
+});

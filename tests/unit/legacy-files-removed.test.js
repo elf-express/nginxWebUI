@@ -21,7 +21,7 @@ const KEPT_TEMPLATES = [
 ];
 const REMOVED_STATIC = [
   'js/adminPage', 'lib/ztree', 'lib/auto-line-number', 'lib/echarts', 'lib/vue', 'lib/base64',
-  'lib/layui/layui.js', 'lib/layui/exts',
+  'lib/layui', 'css/adminPage/base.css',
 ];
 // 只有舊監控頁在用的 Vue 入口；儀表板本身由監控頁以分塊載入
 const REMOVED_ENTRY = 'frontend/src/pages/dashboard/main.ts';
