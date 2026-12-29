@@ -9,7 +9,10 @@ import static com.cym.service.WafEventService.HINT_NO_ACTION;
 import static com.cym.service.WafEventService.HINT_SUGGEST_BAN;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -322,6 +325,91 @@ class WafEventHintsTest {
 		assertEquals(List.of(HINT_NO_ACTION), hints(ip -> {
 			assertNotNull(ip);
 			return true;
+		}).get("e10"));
+	}
+
+	/** 頁面上兩筆相隔 20 天：各看自己的 24 小時，中間的事件不讀（時間改成不是數字，讀到就會丟例外） */
+	@Test
+	void eventsBetweenDistantWindowsAreNotRead() throws Exception {
+		long early = T - 20 * DAY;
+		for (int i = 1; i <= 4; i++) {
+			event("early" + i, early + i * MINUTE, "203.0.113." + i, SHOP, "/login", ACTION_BLOCK, SQLI);
+		}
+		for (int i = 1; i <= 5; i++) {
+			login(i, "203.0.113." + i);
+		}
+		List<WafEventService.Row> rows = newest(200).stream()
+				.filter(r -> List.of("early4", "e5").contains(r.event().getEventKey())).toList();
+		for (int day : new int[] { 5, 10, 15 }) {
+			for (String ip : List.of("203.0.113.4", "203.0.113.5", "203.0.113.6")) {
+				event("between", early + day * DAY, ip, SHOP, "/login", ACTION_BLOCK, SQLI);
+			}
+			db.execute("UPDATE waf_event SET event_time = '" + (early + day * DAY) + "x' WHERE event_key = 'between'");
+		}
+		assertEquals(List.of(List.of(HINT_FALSE_POSITIVE), List.of(HINT_NO_ACTION)), service.hintsOf(rows, NONE));
+	}
+
+	/** 符合的事件比一批多，且同一毫秒的事件跨過批次交界：後面幾批的 IP 照樣計入，每次讀事件都有筆數上限 */
+	@Test
+	void countsAcrossBatches() {
+		int many = WafEventService.ID_CHUNK + 100;
+		int tie = WafEventService.ID_CHUNK - 50;
+		db.jdbcTemplate.inTransaction(c -> {
+			try (PreparedStatement e = c.prepareStatement(
+					"INSERT INTO waf_event(id,event_key,event_time,ip,ip_key,host,uri,action) VALUES(?,?,?,?,?,?,?,?)");
+					PreparedStatement r = c.prepareStatement("INSERT INTO waf_event_rule(id,event_id,rule_name) VALUES(?,?,?)")) {
+				for (int i = 1; i <= many + 3; i++) {
+					String id = String.format("%06d", i);
+					String ip = i <= many ? ATTACKER : "203.0.113." + (100 + i - many);
+					String[] event = { id, id, String.valueOf(T + Math.min(i, tie)), ip, ip, SHOP, "/login?a=" + i, ACTION_BLOCK };
+					for (int k = 0; k < event.length; k++) {
+						e.setString(k + 1, event[k]);
+					}
+					e.addBatch();
+					r.setString(1, id);
+					r.setString(2, id);
+					r.setString(3, SQLI);
+					r.addBatch();
+				}
+				e.executeBatch();
+				r.executeBatch();
+			}
+			return null;
+		});
+		login(1, "203.0.113.200");
+		List<WafEventService.Row> last = newest(1);
+		assertEquals("e1", last.get(0).event().getEventKey());
+		List<String> reads = new ArrayList<>();
+		db.observe((physical, operation, sql, hostBinds) -> {
+			if (sql.contains("from waf_event ")) {
+				reads.add(sql);
+			}
+		});
+		assertEquals(List.of(List.of(HINT_FALSE_POSITIVE)), service.hintsOf(last, NONE));
+		assertFalse(reads.isEmpty());
+		reads.forEach(sql -> assertTrue(sql.contains(" limit "), sql));
+	}
+
+	/** 沒有時間的事件算不出窗口：只有它不判斷門檻，其他事件照常 */
+	@Test
+	void eventWithoutTimeHasNoThresholdHints() {
+		blocks(ATTACKER, 1, 11);
+		List<WafEventService.Row> rows = newest(2);
+		rows.get(0).event().setEventTime(null);
+		assertEquals(List.of(List.of(HINT_NO_ACTION), List.of(HINT_SUGGEST_BAN)), service.hintsOf(rows, NONE));
+		assertEquals(List.of(List.of(HINT_ALREADY_BANNED), List.of(HINT_ALREADY_BANNED)), service.hintsOf(rows, ip -> true));
+	}
+
+	/** 連線池只有 1 條：名單判斷自己查資料庫時，提示不能正佔著連線 */
+	@Test
+	void banCheckMayQueryTheDatabase() {
+		blocks(ATTACKER, 1, 10);
+		assertEquals(List.of(HINT_ALREADY_BANNED), hints(ip -> {
+			try {
+				return !db.rows("SELECT id FROM waf_event WHERE ip_key = ?", ip).isEmpty();
+			} catch (SQLException e) {
+				throw new IllegalStateException(e);
+			}
 		}).get("e10"));
 	}
 
