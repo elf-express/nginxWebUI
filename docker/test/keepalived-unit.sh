@@ -36,9 +36,10 @@
 #   probe_in_use_true                 somebody answers -> inUse true; at most 4 at the same time, and they do not hold up the launcher
 #   probe_free_false                  nobody answers -> inUse false; unclear output -> no answer; a restart drops the unfinished one
 #   probe_unsafe_input_ignored        a bad ip, interface, id or file -> no arping and no answer, the request is removed
-#   release_writes_receipt_after_vip_gone release.req is answered with released.json once keepalived stopped and the VIP is gone; written
-#                                     once per request, again when it is damaged or for another request; an unusable request gets none
-#   release_held_writes_nothing       no receipt while keepalived has not stopped, the VIP is on an interface or ip fails
+#   release_writes_receipt_after_vip_gone release.req is answered with released.json once keepalived.conf is removed, keepalived and its
+#                                     callbacks have ended and the VIP is gone; written once per request, again when it is lost, damaged
+#                                     or for another request; an unusable request gets none and is logged once
+#   release_held_writes_nothing       keepalived has ended: no receipt while the VIP is on an interface (left there, or there again) or ip fails
 #   release_restart_still_held_no_receipt a restart with the VIP still on an interface -> no receipt, with or without active.json
 #   release_restart_invalidates_old_receipt a restart removes a receipt that is already there, and the VIP is still held -> no new one
 #   release_restart_released_reconfirms after a restart the request that is still there is checked and answered again
@@ -903,11 +904,12 @@ probe_unsafe_input_ignored() {
 CLOCK_1=1798556376000
 CLOCK_2=1798556380000
 REQUESTED=1798556376123
+REQUESTED_LATER=1798556385123
 # put_release_text : stdin -> release.req, through a rename as nginxWebUI does it
 put_release_text() { docker exec -i "$BOX" sh -c 'cat > /ha/.release.tmp && mv -f /ha/.release.tmp /ha/release.req'; }
-release_text() { echo "{\"id\":\"$1\",\"vip\":\"$2\",\"time\":$REQUESTED}"; }
-# put_release <id> <vip>
-put_release() { release_text "$1" "$2" | put_release_text; }
+release_text() { echo "{\"id\":\"$1\",\"vip\":\"$2\",\"time\":${3:-$REQUESTED}}"; }
+# put_release <id> <vip> [time]
+put_release() { release_text "$@" | put_release_text; }
 receipt() { echo "{\"id\":\"$1\",\"vip\":\"$2\",\"time\":$3,\"held\":false}"; }
 # receipt_is <what> <id> <vip> <time> : waits until released.json is exactly that receipt
 receipt_is() {
@@ -931,11 +933,30 @@ restart() {
 
 # ---- release: cases ----
 release_writes_receipt_after_vip_gone() {
-  start_a release_writes_receipt_after_vip_gone && cp_in "$CLOCK_1" /fake/now && put_release rel-1 198.18.56.100 || return 1
-  sleep 2
-  no_receipt "while keepalived runs" || return 1
-  # the VIP goes away 1 second after keepalived ended; the receipt must not look older than the request of the same second
+  up release_writes_receipt_after_vip_gone && cp_in "$CLOCK_1" /fake/now || return 1
+  # keepalived.conf is there but keepalived cannot start: it is stopped and the VIP of the request is nowhere, still no receipt
+  x 'rm -f /ha/.lock && mkdir /ha/.lock' || return 1
+  conf verA 198.18.56.100 | put_conf
+  logged 'cannot write .*active\.json' && put_release rel-0 198.18.56.99 || return 1
+  sleep 3
+  no_receipt "keepalived.conf waits for its start" || return 1
+  same "events before the start" "" "$(events)" || return 1
+  x 'rmdir /ha/.lock'
+  wait_for 10 "keepalived started" 'grep -q start /fake/log' || return 1
+  sleep 3
+  no_receipt "keepalived runs, the VIP of the request is on no interface" || return 1
+  # stopping: keepalived has ended and its VIP is gone, but a callback runs until this case lets it end
+  put_release rel-1 198.18.56.100 || return 1
+  docker exec -d "$BOX" /fake/nwu-keepalived.sh notify verA INSTANCE VI_1 FAULT 150
+  wait_for 5 "callback running" 'pgrep -f "/fake/nwu-keepalived.s[h] notify"' || return 1
   x 'touch /fake/late-release; rm /ha/keepalived.conf'
+  wait_for 10 "VIP gone after keepalived ended" 'grep -q released /fake/log && ! grep -q 198.18.56.100 /fake/vip' || return 1
+  logged 'waiting for .*callback' || return 1
+  sleep 3
+  no_receipt "a callback is still running" || return 1
+  same "active.json while a callback runs" "{$ACTIVE_A}" "$(active)" || return 1
+  x 'touch /fake/notify-done'
+  # the receipt must not look older than the request of the same second
   receipt_is "receipt once the VIP is gone" rel-1 198.18.56.100 "$REQUESTED" || return 1
   same events "${START_A}TERM;exit;released;" "$(events)" || return 1
   same "release.req after the receipt" "$(release_text rel-1 198.18.56.100)" "$(x 'cat /ha/release.req')" || return 1
@@ -943,24 +964,34 @@ release_writes_receipt_after_vip_gone() {
   cp_in "$CLOCK_2" /fake/now || return 1
   sleep 3
   same "receipt a few rounds later" "$(receipt rel-1 198.18.56.100 "$REQUESTED")" "$(x 'cat /ha/released.json')" || return 1
+  x 'rm /ha/released.json'
+  receipt_is "lost receipt written again" rel-1 198.18.56.100 "$CLOCK_2" || return 1
   # another request; an address that only begins like the VIP is not the VIP
   x 'echo "2: eth0    inet 198.18.56.100/24 scope global secondary eth0" >> /fake/vip'
   put_release rel-2 198.18.56.10
   receipt_is "receipt for another id" rel-2 198.18.56.10 "$CLOCK_2" || return 1
   put_release rel-2 198.18.56.99
   receipt_is "receipt for another VIP" rel-2 198.18.56.99 "$CLOCK_2" || return 1
+  put_release rel-2 198.18.56.99 "$REQUESTED_LATER"
+  receipt_is "receipt for the same id and VIP, requested later" rel-2 198.18.56.99 "$REQUESTED_LATER" || return 1
+  cp_in "$(receipt rel-2 198.18.56.99 "$REQUESTED_LATER" | sed 's/false/true/')" /ha/released.json || return 1
+  receipt_is "receipt with held true replaced" rel-2 198.18.56.99 "$REQUESTED_LATER" || return 1
   cp_in '{"id":"rel-2","vip":"198.18.56.99","time":' /ha/released.json || return 1
-  receipt_is "damaged receipt replaced" rel-2 198.18.56.99 "$CLOCK_2" || return 1
-  # requests that cannot be used: the receipt stays as it is, and the reason is logged once, not every round
+  receipt_is "damaged receipt replaced" rel-2 198.18.56.99 "$REQUESTED_LATER" || return 1
+  # requests that cannot be used: the receipt stays as it is, and each of them is logged once, not every round
+  n=0
   for bad in "$(release_text '' 198.18.56.98)" "$(release_text a_b 198.18.56.98)" "$(release_text "$(printf '%065d' 1)" 198.18.56.98)" \
     "$(release_text '$(touch /fake/executed)' 198.18.56.98)" "$(release_text rel-3 198.18.56.256)" "$(release_text rel-3 '198.18.56.98;id')" \
     '{"id":"rel-3","vip":"198.18.56.98"}' '{"id":"rel-3","vip":"198.18.56.98","time":1}' 'rel-3 198.18.56.98' \
     "{\"id\":\"rel-3\",$(printf '%5000s' '')\"vip\":\"198.18.56.98\",\"time\":$REQUESTED}"; do
     printf '%s\n' "$bad" | put_release_text || return 1
-    sleep 2
+    n=$((n + 1))
+    logged 'release\.req.*refused' "$n" || { echo "the request was: $(printf '%.200s' "$bad")"; return 1; }
   done
-  same "receipt after unusable requests" "$(receipt rel-2 198.18.56.99 "$CLOCK_2")" "$(x 'cat /ha/released.json')" || return 1
-  same "how often release.req was refused in the log" 1 "$(docker logs "$BOX" 2>&1 | grep -c 'release\.req.*refused')" || return 1
+  sleep 3
+  same "receipt after unusable requests" "$(receipt rel-2 198.18.56.99 "$REQUESTED_LATER")" "$(x 'cat /ha/released.json')" || return 1
+  same "how often release.req was refused in the log" "$n" "$(docker logs "$BOX" 2>&1 | grep -c 'release\.req.*refused')" || return 1
+  same "text of an unsafe id in the log" 0 "$(docker logs "$BOX" 2>&1 | grep -c 'touch')" || return 1
   x 'test ! -e /fake/executed' || { echo "text of a request was executed"; return 1; }
   # the launcher is still well: a good request with the longest id is answered
   longest="$(printf '%064d' 1)"
