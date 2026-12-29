@@ -141,6 +141,12 @@ public class HaSyncService {
 		return values;
 	}
 
+	/** 封包真的帶了的類別；清單是 null 的表 ConfService.setAsycPack 不會寫入，一類有多張表時全部都要有 */
+	public static List<String> present(AsycPack pack, List<String> categories) {
+		return categories.stream().filter(category -> SOURCES.get(category).stream().allMatch(source -> source.rows().apply(pack) != null))
+				.toList();
+	}
+
 	/** 這一台的識別，還沒產生過回 null；只讀，不會建立 */
 	public String nodeId() {
 		return settingService.get(NODE_ID);
