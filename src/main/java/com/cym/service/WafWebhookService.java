@@ -16,8 +16,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.noear.snack4.Feature;
 import org.noear.snack4.ONode;
@@ -26,6 +29,9 @@ import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.model.WafEvent;
+import com.cym.sqlhelper.utils.ConditionAndWrapper;
+import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.OutboundUrlGuard;
 import com.cym.utils.OutboundUrlGuard.Parser;
 import com.cym.utils.OutboundUrlGuard.Verdict;
@@ -33,7 +39,7 @@ import com.cym.utils.OutboundUrlGuard.Verdict;
 import cn.hutool.core.convert.Convert;
 import cn.hutool.core.util.StrUtil;
 
-/** WAF Webhook 通知的設定與傳送（E-952），設定存在 Setting 表。網址可能帶權杖，不寫進日誌、操作紀錄與例外訊息 */
+/** WAF Webhook 通知的設定、傳送（E-952）與同步後的門檻判斷（E-945），設定存在 Setting 表。網址可能帶權杖，不寫進日誌、操作紀錄與例外訊息 */
 @Component
 public class WafWebhookService {
 	public static final String KEY_ENABLED = "crowdsecWafWebhookEnabled";
@@ -58,9 +64,26 @@ public class WafWebhookService {
 
 	@Inject
 	SettingService settingService;
+	@Inject
+	SqlHelper sqlHelper;
 
 	/** 連線加等待回應合計的上限，每次傳送時讀取 */
 	int timeoutMs = 5000;
+
+	/** 判斷與正式傳送用的單一背景執行緒；daemon，不擋住 JVM 結束 */
+	Executor executor = Executors.newSingleThreadExecutor(task -> {
+		Thread thread = new Thread(task, "waf-webhook");
+		thread.setDaemon(true);
+		return thread;
+	});
+
+	/** 有一次判斷已交給 executor、還沒結束 */
+	private final AtomicBoolean evaluating = new AtomicBoolean();
+
+	/** 讓儲存設定與寫回傳送結果不交錯；傳送期間不持有 */
+	private final Object settingsLock = new Object();
+	/** 每次儲存設定加一，由 settingsLock 保護；傳送途中變了，那次的結果就不寫回 */
+	private long settingsVersion;
 
 	private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
 			.followRedirects(HttpClient.Redirect.NEVER).build();
@@ -136,7 +159,10 @@ public class WafWebhookService {
 		putOrRemove(set, remove, KEY_URL, address.isEmpty() ? null : address);
 		putOrRemove(set, remove, KEY_WINDOW, window);
 		putOrRemove(set, remove, KEY_THRESHOLD, limit);
-		settingService.applyChanges(set, remove);
+		synchronized (settingsLock) {
+			settingService.applyChanges(set, remove);
+			settingsVersion++;
+		}
 		return true;
 	}
 
@@ -194,6 +220,86 @@ public class WafWebhookService {
 		}
 		return send(address, payload(true, 0, parseBounded(threshold, MAX_THRESHOLD), parseBounded(windowMinutes, MAX_WINDOW),
 				null, null, System.currentTimeMillis()));
+	}
+
+	/** 同步結果是 ok 時呼叫：把判斷交給背景執行緒就回來；上一次還沒結束就略過，任何例外都不外拋 */
+	void onSyncOk(long now) {
+		if (!evaluating.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			executor.execute(() -> {
+				try {
+					evaluate(now);
+				} catch (RuntimeException e) {
+					logFailure(e);
+				} finally {
+					evaluating.set(false);
+				}
+			});
+		} catch (RuntimeException e) {
+			// 被拒收，工作不會執行，要在這裡放開
+			evaluating.set(false);
+			logFailure(e);
+		}
+	}
+
+	/** 例外訊息可能帶網址，只記類別名稱 */
+	private static void logFailure(RuntimeException e) {
+		logger.warn("WAF webhook evaluation failed: {}", e.getClass().getSimpleName());
+	}
+
+	/**
+	 * 已開啟、三欄有效且不在冷卻中時，數 [now − 時間窗, now] 內被擋下的事件列，大於門檻就送一則。
+	 * 成功才開始冷卻（起點是 now）；失敗只留紀錄，下一次同步再試。成功不清舊的失敗紀錄，儲存設定才清。
+	 * 傳送途中設定被重新儲存時，這次的結果不寫回，新設定重新計時。
+	 */
+	void evaluate(long now) {
+		long version;
+		Settings settings;
+		Long notifiedAt;
+		synchronized (settingsLock) {
+			version = settingsVersion;
+			settings = settings();
+			notifiedAt = Convert.toLong(settingService.get(KEY_NOTIFIED_AT), null);
+		}
+		String url = settings.url();
+		Integer windowMinutes = settings.windowMinutes();
+		Integer threshold = settings.threshold();
+		if (!settings.enabled() || url == null || !isValidUrl(url) || windowMinutes == null || threshold == null) {
+			return;
+		}
+		long windowMs = TimeUnit.MINUTES.toMillis(windowMinutes);
+		if (notifiedAt != null && now - notifiedAt < windowMs) {
+			return;
+		}
+		long windowStart = now - windowMs;
+		long blocked = sqlHelper.findCountByQuery(new ConditionAndWrapper().gte("eventTime", windowStart).lte("eventTime", now)
+				.eq("action", WafEventService.ACTION_BLOCK), WafEvent.class);
+		if (blocked <= threshold) {
+			return;
+		}
+		Delivery delivery = send(url,
+				payload(false, blocked, threshold, windowMinutes, windowStart, now, System.currentTimeMillis()));
+		synchronized (settingsLock) {
+			if (version != settingsVersion) {
+				return;
+			}
+			if (delivery.ok()) {
+				settingService.set(KEY_NOTIFIED_AT, String.valueOf(now));
+			} else {
+				recordFailure(delivery);
+			}
+		}
+	}
+
+	private void recordFailure(Delivery delivery) {
+		Map<String, String> set = new LinkedHashMap<>();
+		Set<String> remove = new HashSet<>();
+		set.put(KEY_FAILURE_AT, String.valueOf(System.currentTimeMillis()));
+		set.put(KEY_FAILURE, delivery.reason());
+		putOrRemove(set, remove, KEY_FAILURE_STATUS, delivery.httpStatus());
+		settingService.applyChanges(set, remove);
 	}
 
 	/** 先檢查位址再送出，不重試、不外拋；失敗時日誌只寫原因碼與狀態碼 */
