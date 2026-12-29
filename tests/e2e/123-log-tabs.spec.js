@@ -487,7 +487,7 @@ test('error log shows four columns with level colours', async ({ page }) => {
   await expectTable(page, ERROR_COLUMNS);
   await expect(rows(page)).toHaveCount(4);
   for (const [i, level] of levels.entries()) {
-    expect(await cellsOf(rows(page).nth(i))).toEqual(['2026/12/27 10:52:16', level, '31#31', 'invalid PID number "" in "/run/nginx/nginx.pid"']);
+    expect(await cellsOf(rows(page).nth(i))).toEqual(['2026-12-27 10:52', level, '31#31', 'invalid PID number "" in "/run/nginx/nginx.pid"']);
   }
   expect(await Promise.all(levels.map((_, i) => toneOf(rows(page).nth(i), 1)))).toEqual([
     { tone: 'error', color: 'rgb(207, 19, 34)' },
@@ -504,9 +504,9 @@ test('access log shows nine columns with status colours and host', async ({ page
   await openFullPage(page, log);
   await expectTable(page, ACCESS_COLUMNS);
   await expect(rows(page)).toHaveCount(5);
-  expect(await cellsOf(rows(page).nth(0))).toEqual(['27/Dec/2026:16:07:56 +0800', '192.168.25.23', 'POST', '/register', '404', '18 B', '-',
+  expect(await cellsOf(rows(page).nth(0))).toEqual(['2026-12-27 16:07', '192.168.25.23', 'POST', '/register', '404', '18 B', '-',
     'claude-code/2.1.358', 'mcp.8591.cc.cd']);
-  expect(await cellsOf(rows(page).nth(1))).toEqual(['27/Dec/2026:16:07:58 +0800', '10.0.0.5', 'GET', '/health', '200', '2 B', '-', 'curl/8.7.1', '—']);
+  expect(await cellsOf(rows(page).nth(1))).toEqual(['2026-12-27 16:07', '10.0.0.5', 'GET', '/health', '200', '2 B', '-', 'curl/8.7.1', '—']);
   expect((await cellsOf(rows(page).nth(2))).slice(4, 6)).toEqual(['301', '-']);
   expect(await Promise.all([0, 1, 2, 3].map(i => toneOf(rows(page).nth(i), 4)))).toEqual([
     { tone: '4xx', color: 'rgb(212, 107, 8)' },
@@ -518,6 +518,35 @@ test('access log shows nine columns with status colours and host', async ({ page
   await expect(raw).toHaveAttribute('data-kind', 'raw');
   await expect(raw.locator('td')).toHaveAttribute('colspan', '9');
   await expect(raw.getByTestId('raw-text')).toHaveText(oneTail);
+});
+
+test('access log shows the country after the IP and the time to the minute', async ({ page }) => {
+  const geo = ACCESS_LINE.replace('192.168.25.23', '203.0.113.7').replace('"claude-code/2.1.358" "-"', '"claude-code/2.1.358" "TW"');
+  const log = await add(page, 'access.log', [geo, COMBINED_LINE, ''].join('\n'));
+  await openFullPage(page, log);
+  await expect(rows(page)).toHaveCount(2);
+  const first = await cellsOf(rows(page).nth(0));
+  const second = await cellsOf(rows(page).nth(1));
+  expect(first[0]).toBe('2026-12-27 16:07');
+  expect(first[1]).toBe('203.0.113.7 TW Taiwan');
+  expect(second[1]).toBe('10.0.0.5');
+  expect([first.length, second.length]).toEqual([9, 9]);
+});
+
+test('a long IPv6 address with its country is cut off in a narrow table and kept in the title', async ({ page }) => {
+  const ip = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+  const line = ACCESS_LINE.replace('192.168.25.23', ip).replace('"claude-code/2.1.358" "-"', '"claude-code/2.1.358" "TW"');
+  const log = await add(page, 'access.log', line + '\n');
+  await page.setViewportSize({ width: 910, height: 800 });
+  await openFullPage(page, log);
+  await expectTable(page, ACCESS_COLUMNS);
+  await expect(wrap(page)).not.toBeChecked();
+  const cell = rows(page).nth(0).locator('td.cell').nth(1);
+  await expect(cell).toHaveAttribute('title', `${ip} TW Taiwan`);
+  expect(await cell.evaluate(el => el.scrollWidth > el.clientWidth), 'the address is cut off').toBe(true);
+  // 檢視器是固定定位，撐不寬 document，所以連它自己一起量
+  expect(await page.evaluate(() => [document.documentElement, document.querySelector('.log-tail-page')]
+    .map(el => el.scrollWidth - el.clientWidth))).toEqual([0, 0]);
 });
 
 test('raw rows are counted and copied as raw lines', async ({ page, context }) => {
