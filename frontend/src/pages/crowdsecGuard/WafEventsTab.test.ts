@@ -498,6 +498,7 @@ describe('WafEventsTab handling hints', () => {
     const notices = w.findAll('.waf-notice-ban-unknown')
     expect(notices.map((n) => n.text())).toEqual(['目前無法確認封鎖狀態'])
     expect(notices[0].attributes('role')).toBe('status')
+    expect(notices[0].classes()).toContain('ant-alert-info')
 
     // 事件載入失敗後不留著上一次的封鎖狀態
     fetchWafEvents.mockRejectedValueOnce(new Error('lapi down'))
@@ -555,15 +556,18 @@ describe('WafEventsTab load states', () => {
 
     // 站台清單還沒回來、事件請求還沒送出時就要顯示，不能先閃過「沒有事件」
     expect(text().exists()).toBe(true)
+    expect(w.find('.waf-table').exists()).toBe(false)
     sites.resolve([])
     await flushPromises()
     expect(w.get('.waf-loading').attributes('aria-busy')).toBe('true')
     expect(text().text()).toBe('正在載入 WAF 事件…')
+    expect(w.find('.waf-table').exists()).toBe(false)
     expect(w.text()).not.toContain('沒有符合目前篩選條件的 WAF 事件')
 
     events.resolve(PAGE)
     await flushPromises()
     expect(w.find('.waf-loading').exists()).toBe(false)
+    expect(w.find('.waf-table').exists()).toBe(true)
     expect(w.text()).not.toContain('正在載入 WAF 事件…')
     expect(rowCount(w)).toBe(1)
     expect(w.get('.waf-live').attributes('aria-live')).toBe('polite')
