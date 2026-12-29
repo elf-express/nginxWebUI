@@ -75,6 +75,45 @@ async function translator(page) {
 
 const rowOf = (app, id) => app.locator(`.waf-table tr.ant-table-row[data-row-key="${id}"]`);
 const detailOf = (app, id) => app.locator(`.waf-table tr.ant-table-row[data-row-key="${id}"] + tr.ant-table-expanded-row`);
+const activePanel = (app) => app.locator('[role="tabpanel"]').filter({ visible: true });
+
+/** 開頁第一個請求失敗、停在錯誤區，回傳重試鈕 */
+async function openFailedTab(page, time) {
+  let calls = 0;
+  await page.route('**/adminPage/crowdsecGuard/waf/events*', (r) => {
+    calls += 1;
+    return r.fulfill(calls === 1
+      ? failed('e950 database is busy')
+      : ok({ records: [event('one', time, { hints: ['noAction'] })], count: 1, hintsKnown: true, banStatusKnown: true }));
+  });
+  const app = await openTab(page, '#waf');
+  const retry = app.locator('.waf-error .waf-retry');
+  await expect(retry).toBeVisible();
+  return { app, retry };
+}
+
+/** 外框真的畫在畫面上（同 42 號）：上緣同一小條，有外框和拿掉外框的截圖必須不同 */
+async function expectRingPainted(page, root) {
+  const shoot = async () => {
+    const box = await root.boundingBox();
+    // 左右各內縮 20px，只看上緣，不會拍到左右兩邊的外框
+    const clip = { x: Math.ceil(box.x) + 20, y: Math.floor(box.y) - 4, width: Math.floor(box.width) - 40, height: 8 };
+    return (await page.screenshot({ clip, animations: 'disabled' })).toString('base64');
+  };
+  // 連續兩張相同才算版面穩定
+  let ring = await shoot();
+  await expect.poll(async () => {
+    const previous = ring;
+    ring = await shoot();
+    return ring === previous;
+  }, { message: '截圖前版面要先穩定' }).toBe(true);
+
+  await root.evaluate((el) => { el.style.outline = 'none'; });
+  const plain = await shoot();
+  await root.evaluate((el) => { el.style.outline = ''; });
+  expect(await shoot(), '還原外框後畫面和原本相同，差異只來自外框').toBe(ring);
+  expect(plain === ring, '拿掉外框後畫面沒有變化，外框沒有畫出來').toBe(false);
+}
 
 test.describe('WAF 事件頁的白話說明', () => {
   let time;
@@ -254,10 +293,38 @@ test.describe('WAF 事件頁的白話說明', () => {
     await expect(error).toHaveCount(0);
     await expect(app.locator('.waf-live')).toHaveText(t('crowdsecGuardStr.wafListRecovered'));
     // 重試鈕已消失，焦點要留在分頁面板，不能掉到 body
-    await expect(app.locator('[role="tabpanel"]').filter({ visible: true })).toBeFocused();
+    await expect(activePanel(app)).toBeFocused();
     expect(requests).toHaveLength(3);
     expect(new URLSearchParams(requests[2]).get('category')).toBe('crs-sqli');
     expect(requests[2]).toBe(requests[1]);
+  });
+
+  for (const key of ['Enter', 'Space']) {
+    test(`keeps a visible focus ring after retrying with ${key}`, async ({ page }) => {
+      const { app, retry } = await openFailedTab(page, time);
+      // 用 Tab 移到重試鈕，瀏覽器才會當成鍵盤操作
+      await retry.focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(retry).not.toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(retry).toBeFocused();
+      await page.keyboard.press(key);
+
+      await expect(rowOf(app, 'one')).toBeVisible();
+      await expect(activePanel(app)).toBeFocused();
+      const root = app.locator('section.waf');
+      await expect(root, '鍵盤重試後要有焦點外框').not.toHaveCSS('outline-style', 'none');
+      expect(await root.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth)), '焦點外框的寬度').toBeGreaterThan(0);
+      await expectRingPainted(page, root);
+    });
+  }
+
+  test('hides the focus ring when retrying with the mouse', async ({ page }) => {
+    const { app, retry } = await openFailedTab(page, time);
+    await retry.click();
+    await expect(rowOf(app, 'one')).toBeVisible();
+    await expect(activePanel(app)).toBeFocused();
+    await expect(app.locator('section.waf'), '滑鼠重試後不顯示焦點外框').toHaveCSS('outline-style', 'none');
   });
 
   test('lookup button and minute time', async ({ page }) => {

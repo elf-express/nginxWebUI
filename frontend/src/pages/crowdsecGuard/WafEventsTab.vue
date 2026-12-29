@@ -457,6 +457,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* 重試後焦點在外層的分頁面板，ant-design-vue 拿掉了面板的外框；鍵盤操作時改畫在這裡 */
+[role='tabpanel']:focus-visible > .waf {
+  outline: 2px solid #1e9fff;
+  outline-offset: -2px;
+}
 /* 只給讀屏念，畫面上由事件表格出現表示已載入 */
 .waf-live {
   position: absolute;
