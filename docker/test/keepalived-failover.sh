@@ -36,11 +36,14 @@ STEP=0
 NAME="e956-drill-$$"
 
 cleanup() {
+  # a second signal must not end this halfway
+  trap '' HUP INT PIPE TERM
   docker rm -f -v "$NAME-a" "$NAME-b" >/dev/null 2>&1
   docker network rm "$NAME" >/dev/null 2>&1
 }
 trap cleanup EXIT
-trap 'exit 130' HUP INT TERM
+# PIPE: nobody reads the output any more (a lost SSH session, "| head"); without a trap the shell would end without cleanup
+trap 'exit 130' HUP INT PIPE TERM
 
 die() { echo "$*" >&2; exit 1; }
 
