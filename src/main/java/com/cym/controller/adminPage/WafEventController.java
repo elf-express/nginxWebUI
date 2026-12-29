@@ -1,6 +1,7 @@
 package com.cym.controller.adminPage;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,8 @@ import com.cym.service.ServerService;
 import com.cym.service.WafCategories;
 import com.cym.service.WafEventService;
 import com.cym.service.WafEventSyncService;
+import com.cym.service.WafRuleCatalog;
+import com.cym.service.WafTuningService;
 import com.cym.sqlhelper.utils.WafSiteQuery.QueryLimit;
 import com.cym.utils.BaseController;
 import com.cym.utils.IpMatch;
@@ -50,6 +53,8 @@ public class WafEventController extends BaseController {
 	OperateLogService operateLogService;
 	@Inject
 	CrowdSecClient crowdSecClient;
+	@Inject
+	WafTuningService wafTuningService;
 
 	/** serverId、category、action、ip 篩選；days 為 0 或空白表示保留期內全部 */
 	@Mapping("events")
@@ -63,7 +68,7 @@ public class WafEventController extends BaseController {
 		try {
 			WafEventService.Result r = wafEventService.list(q, System.currentTimeMillis(),
 					serverService.getListByProxyType(new String[] { "0" }));
-			obj.put("records", rows(r.rows()));
+			obj.put("records", withProducts(rows(r.rows())));
 			obj.put("count", r.count());
 		} catch (QueryLimit limitReached) {
 			JsonResult result = renderError(m.get("crowdsecGuardStr.wafSiteQueryLimit"));
@@ -107,9 +112,6 @@ public class WafEventController extends BaseController {
 
 	/** 本機封鎖名單的判斷；null 表示讀不到。沒設定 bouncer 金鑰是固定狀態，不記 log；例外只記類別名稱，訊息可能帶網址或回應內容 */
 	Predicate<String> readBanned() {
-		if (crowdSecClient == null) {
-			return null;
-		}
 		try {
 			return crowdSecClient.canRead() ? bannedOf(CrowdSecGuardController.parseBans(crowdSecClient.listBansRaw(false))) : null;
 		} catch (RuntimeException e) {
@@ -123,6 +125,32 @@ public class WafEventController extends BaseController {
 		List<String> values = localBans.stream().filter(JSONObject.class::isInstance)
 				.map(o -> ((JSONObject) o).getStr("value")).filter(StrUtil::isNotBlank).distinct().toList();
 		return ip -> values.stream().anyMatch(value -> IpMatch.contains(value, ip));
+	}
+
+	/** 每條規則補上產品與 CVE；只有規則目錄裡的 vpatch 規則有值。rows 與 IP 查詢共用，所以在這裡補 */
+	@SuppressWarnings("unchecked")
+	private List<Map<String, Object>> withProducts(List<Map<String, Object>> records) {
+		Map<String, WafRuleCatalog.Rule> catalog = readCatalog();
+		for (Map<String, Object> record : records) {
+			for (Map<String, Object> rule : (List<Map<String, Object>>) record.get("rules")) {
+				WafRuleCatalog.Rule known = catalog.get(rule.get("ruleName"));
+				boolean vpatch = known != null && WafRuleCatalog.SOURCE_VPATCH.equals(known.source());
+				rule.put("product", vpatch ? WafRuleCatalog.productOf(known.label()) : null);
+				rule.put("cves", vpatch && known.cves() != null ? known.cves() : List.of());
+			}
+		}
+		return records;
+	}
+
+	/** 規則目錄，以規則名稱為 key；讀不到時是空的 */
+	private Map<String, WafRuleCatalog.Rule> readCatalog() {
+		try {
+			WafRuleCatalog.Catalog catalog = wafTuningService.catalog();
+			return catalog == null ? Collections.emptyMap() : catalog.byKey();
+		} catch (RuntimeException e) {
+			logger.warn("waf hints: rule catalog unreadable: {}", e.getClass().getSimpleName());
+			return Collections.emptyMap();
+		}
 	}
 
 	/** 只接受 WafCategories.ALL 內的類別，其他當成不篩 */
