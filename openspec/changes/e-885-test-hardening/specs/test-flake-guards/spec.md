@@ -25,13 +25,13 @@
 
 #### Scenario: 反向檢查修改前失敗
 
-- **WHEN** 暫時在 `mockPageData` 的 `route.fetch()` 前加 1500ms 延遲、還沒修改測試，跑「vue init form」
-- **THEN** 失敗，錯誤含 `route.fetch: Target page, context or browser has been closed`（反向檢查，不提交）
+- **WHEN** 暫時在 `mockPageData` 的 `route.fetch()` 前加 100ms 延遲、還沒修改測試，「vue init form」`--repeat-each=10` 跑滿十次
+- **THEN** 至少一次失敗，每次失敗的錯誤都含 `route.fetch: Test ended.` 或 `route.fetch: Target page, context or browser has been closed`；同一次失敗裡另外列出、訊息結尾是 `Test ended.` 或 `Target page, context or browser has been closed` 的錯誤照樣計入並記下原文；十次全過、有一次失敗不含前面兩種錯誤、出現這兩種結尾以外的錯誤、漏跑或跳過都停下回報（反向檢查，不提交）。只有錯誤是 `App failed to start within timeout` 且一則都沒執行的批次不計，留輸出與負載後重跑，同一個批次連續兩次就停下回報
 
 #### Scenario: 同樣延遲下修改後通過
 
-- **WHEN** 同樣的延遲、修改後，跑這則
-- **THEN** 通過
+- **WHEN** 同樣的 100ms 延遲、修改後，同一個篩選 `--repeat-each=10` 跑滿十次
+- **THEN** exit 0、10 passed、0 failed、0 skipped（不計的批次同上一個情境）
 
 #### Scenario: 拿掉延遲後重跑
 
