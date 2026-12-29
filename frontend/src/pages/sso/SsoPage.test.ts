@@ -97,3 +97,57 @@ it.each([['false', { needsResave: false }], ['missing', {}]])('hides notice when
   expect(error).not.toHaveBeenCalled()
   wrapper.unmount()
 })
+
+const savedCallback = 'https://saved.example.test/adminPage/sso/code'
+const typedCallback = 'https://typed.example.test/adminPage/sso/code'
+const missingCallbacks: [string, { callbackUrl?: string }][] = [
+  ['empty', { callbackUrl: '' }],
+  ['blank', { callbackUrl: '   ' }],
+  ['missing', {}],
+]
+
+it('prefills the saved callback url', async () => {
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, callbackUrl: savedCallback }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(savedCallback)
+  wrapper.unmount()
+})
+
+it.each(missingCallbacks)('prefills the current origin when the saved callback is %s', async (_, saved) => {
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, ...saved }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(callbackUrlOf(location.origin))
+  wrapper.unmount()
+})
+
+it('shows the saved callback after saving', async () => {
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  const next = 'https://next.example.test/adminPage/sso/code'
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, callbackUrl: savedCallback }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, callbackUrl: next }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  await wrapper.get<HTMLInputElement>('#callbackUrl').setValue(typedCallback)
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(next)
+  wrapper.unmount()
+})
+
+it.each(missingCallbacks)('keeps the typed callback when the reload has none: %s', async (_, reloaded) => {
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, callbackUrl: savedCallback }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true, ...reloaded }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+  await wrapper.get<HTMLInputElement>('#callbackUrl').setValue(typedCallback)
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(typedCallback)
+  wrapper.unmount()
+})

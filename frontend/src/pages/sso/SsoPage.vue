@@ -23,6 +23,7 @@ async function load() {
   loadError.value = false
   try {
     setting.value = await fetchSso()
+    if (setting.value.callbackUrl?.trim()) callbackUrl.value = setting.value.callbackUrl
   } catch {
     setting.value = undefined
     loadError.value = true

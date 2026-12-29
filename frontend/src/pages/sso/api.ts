@@ -8,6 +8,7 @@ export interface SsoSetting {
   clientID: string
   needsResave?: boolean
   clientSecretSet: boolean
+  callbackUrl?: string
 }
 
 export function fetchSso(): Promise<SsoSetting> {
