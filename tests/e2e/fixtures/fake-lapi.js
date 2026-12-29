@@ -1,11 +1,11 @@
-// E-921 E2E 共用的假 CrowdSec LAPI：登入發 token、/v1/alerts 驗 token、/v1/decisions 回 null、其他 404。
-// 各 spec 只提供 alerts(url, req)：token 通過後 /v1/alerts 回什麼。
-// 回傳 { status, body }（status 是數字的非陣列物件）時用那個狀態碼，否則當 200 的 body；各 spec 的 alert 資料都是陣列。
+// E-921 E2E 共用的假 CrowdSec LAPI：登入發 token、/v1/alerts 驗 token、/v1/decisions 預設回 null、其他 404。
+// 各 spec 提供 alerts(url, req)：token 通過後 /v1/alerts 回什麼；需要封鎖名單時再給 decisions(url, req)：/v1/decisions 以 200 回它的值。
+// alerts 回傳 { status, body }（status 是數字的非陣列物件）時用那個狀態碼，否則當 200 的 body；各 spec 的 alert 資料都是陣列。
 // body 是字串時原樣送出，其他用 JSON.stringify。
 const crypto = require('crypto');
 const http = require('http');
 
-async function startFakeLapi({ alerts }) {
+async function startFakeLapi({ alerts, decisions }) {
   const tokens = new Set();
   const server = http.createServer((req, res) => {
     req.resume();
@@ -31,7 +31,7 @@ async function startFakeLapi({ alerts }) {
         return send(200, value);
       }
       if (url.pathname === '/v1/decisions') {
-        return send(200, 'null');
+        return send(200, decisions ? decisions(url, req) : 'null');
       }
       return send(404, { message: 'not found' });
     });
