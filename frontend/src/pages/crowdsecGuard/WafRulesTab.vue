@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Alert, Button, InputSearch, Select, Space, Switch, Table, Tag, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
-import { t } from '../../shared/i18n'
+import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { applyWaf, fetchServers, fetchWafApplyStatus, fetchWafRules, type WafApplyStatus, type WafCategory, type WafRule, type WafRules } from './api'
+import { plainCategory, plainRule, productOf } from './wafPlain'
 import { actionLabelKey, actionOptions, categoryName, changesOf, currentOf, editKey, canApply, notApplied, onlyHitsMode, resumeRequestId, statusMessage, visibleCategories, visibleRules, visibleStatusMessage, type Edit, type WafScope } from './wafRules'
 
 const props = defineProps<{ focus: string; focusSeq: number }>()
@@ -38,6 +39,11 @@ const sections = computed(() => {
     categories: visibleCategories(d.categories.filter((c) => c.source === source), d.rules, q.value, showAll.value),
   }))
 })
+/** 每條規則的白話名稱與一句說明，以規則編號查 */
+const plainRules = computed(() => new Map((data.value?.rules ?? []).map((r) => [
+  r.key,
+  plainRule({ id: r.key, source: r.source, category: r.category, product: productOf(r.label), cves: r.cves }, t, getLang()),
+])))
 const statusMsg = computed(() => visibleStatusMessage(status.value ? statusMessage(status.value, t) : null, data.value, applying.value))
 // 只列命中且沒有搜尋字時才用「近 7 天沒有命中」的空狀態，其餘用 ant 預設
 const tableLocale = computed(() => (onlyHitsMode(q.value, showAll.value) ? { emptyText: t('crowdsecWafStr.emptyHits') } : undefined))
@@ -137,6 +143,20 @@ function skippedOf(ids: string[]): string[] {
 function rowName(row: unknown, scope: WafScope): string {
   const key = (row as Row).key
   return scope === 'rule' ? key : categoryName(key, t)
+}
+
+/** 類別解釋；vpatch:<產品> 都用已知漏洞的解釋，不在 13 類內的代碼沒有解釋 */
+function categoryHelp(key: string): string | undefined {
+  return plainCategory(key.startsWith('vpatch:') ? 'vpatch' : key, t)?.help
+}
+
+/** 英文原文只列非空白的欄位 */
+function originalFields(row: unknown): { name: string; value: string }[] {
+  const rule = row as WafRule
+  return [
+    { name: t('crowdsecWafStr.originalName'), value: rule.label },
+    { name: t('crowdsecWafStr.originalDescription'), value: rule.description },
+  ].filter((f) => f.value?.trim())
 }
 
 async function doApply() {
@@ -244,7 +264,10 @@ onBeforeUnmount(() => {
         <Table v-model:expanded-row-keys="expanded" :columns="categoryColumns" :data-source="sec.categories" row-key="key"
           size="small" :pagination="false" :loading="loading" :locale="tableLocale">
           <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">{{ categoryName(record.key, t) }}</template>
+            <template v-if="column.key === 'name'">
+              <div class="waf-cat-name">{{ categoryName(record.key, t) }}</div>
+              <div v-if="categoryHelp(record.key)" class="waf-cat-help">{{ categoryHelp(record.key) }}</div>
+            </template>
             <template v-else-if="column.key === 'action'">
               <Select class="waf-cat-action" size="small" style="width: 190px" :value="current('category', record).action"
                 :options="options('category', record)" :aria-label="t('crowdsecWafStr.actionOf', rowName(record, 'category'))"
@@ -265,9 +288,19 @@ onBeforeUnmount(() => {
               <template #bodyCell="{ column, record: rule }">
                 <template v-if="column.key === 'rule'">
                   <div class="waf-rule-key">{{ rule.key }}</div>
-                  <div class="waf-rule-label">{{ rule.label }}</div>
-                  <div v-if="rule.description" class="waf-rule-desc">{{ rule.description }}</div>
+                  <div class="waf-rule-title">{{ plainRules.get(rule.key)?.title }}</div>
+                  <div class="waf-rule-text">{{ plainRules.get(rule.key)?.text }}</div>
                   <Tag v-for="c in rule.cves" :key="c" class="waf-cve">{{ c }}</Tag>
+                  <details class="waf-rule-original">
+                    <summary :aria-label="t('crowdsecWafStr.originalEnglishRule', rule.key)">{{ t('crowdsecWafStr.originalEnglish') }}</summary>
+                    <dl v-if="originalFields(rule).length > 0">
+                      <template v-for="f in originalFields(rule)" :key="f.name">
+                        <dt>{{ f.name }}</dt>
+                        <dd lang="en">{{ f.value }}</dd>
+                      </template>
+                    </dl>
+                    <p v-else>{{ t('crowdsecWafStr.originalMissing') }}</p>
+                  </details>
                 </template>
                 <template v-else-if="column.key === 'action'">
                   <Select class="waf-rule-action" size="small" style="width: 190px" :value="current('rule', rule).action"
@@ -311,12 +344,36 @@ onBeforeUnmount(() => {
 .waf-help,
 .waf-catalog,
 .waf-only-hits,
-.waf-rule-desc,
+.waf-cat-help,
+.waf-rule-text,
 .waf-skipped {
   color: #595959;
   margin: 0 0 6px;
 }
 .waf-rule-key {
   font-family: monospace;
+}
+.waf-cat-name,
+.waf-rule-title {
+  font-weight: 500;
+}
+.waf-rule-original {
+  margin-top: 4px;
+}
+.waf-rule-original summary {
+  width: fit-content;
+  color: #595959;
+  cursor: pointer;
+}
+.waf-rule-original dl,
+.waf-rule-original p {
+  margin: 4px 0 0;
+}
+.waf-rule-original dt {
+  color: #595959;
+}
+.waf-rule-original dd {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
 }
 </style>
