@@ -27,7 +27,6 @@ import com.cym.service.ParamService;
 import com.cym.service.RemoteService;
 import com.cym.service.ServerCertFiles;
 import com.cym.service.ServerService;
-import com.cym.service.SettingService;
 import com.cym.service.UpstreamService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
@@ -56,8 +55,6 @@ public class ServerController extends BaseController {
 	UpstreamService upstreamService;
 	@Inject
 	ParamService paramService;
-	@Inject
-	SettingService settingService;
 	@Inject
 	ConfService confService;
 

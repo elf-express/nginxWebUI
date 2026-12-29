@@ -28,8 +28,7 @@ public class NodeVersionGate {
 			"/adminpage/basic", "/adminpage/conf", "/adminpage/export", "/adminpage/http", "/adminpage/log",
 			"/adminpage/log/tail", "/adminpage/monitor", "/adminpage/operatelog", "/adminpage/protectioncert",
 			"/adminpage/server", "/adminpage/siteresource", "/adminpage/stream", "/adminpage/template",
-			"/adminpage/upstream", "/adminpage/www", "/adminpage/password", "/adminpage/cert", "/adminpage/denyallow",
-			"/adminpage/bak");
+			"/adminpage/upstream");
 
 	// 不載入任何外部檔：節點版本不同時，不能依賴前端資源。%1$s 是提示（標題共用），%2$s 是按鈕文字
 	private static final String NOTICE_HTML = """
