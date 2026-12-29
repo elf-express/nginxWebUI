@@ -273,7 +273,16 @@ test.describe.serial('WAF Webhook 通知（假 LAPI 與假收件端）', () => {
 
     // 仍存成關閉：開啟留給下一則，排程才不會先送出
     await save({ enabled: 'false', url: receiver.url, windowMinutes: '60', threshold: '2' });
-    expect(await settings()).toMatchObject({ enabled: false, url: receiver.url, windowMinutes: 60, threshold: 2 });
+    const saved = await settings();
+    expect(saved).toMatchObject({ enabled: false, url: receiver.url, windowMinutes: 60, threshold: 2 });
+
+    // 關閉時也能測試傳送，而且不會因此開啟
+    const count = receiver.requests.length;
+    const result = await post('test', { url: receiver.url, windowMinutes: '60', threshold: '2' });
+    expect(result.obj?.ok, JSON.stringify(result)).toBe(true);
+    expect(received().slice(count).map((r) => r.json.test)).toEqual([true]);
+    expect(await settings()).toEqual(saved);
+    expect(formal()).toHaveLength(0);
   });
 
   test('over threshold delivers one fixed JSON', async () => {
@@ -339,7 +348,8 @@ test.describe.serial('WAF Webhook 通知（假 LAPI 與假收件端）', () => {
     expect(accepted()).toHaveLength(acceptedBefore);
 
     // 失敗已寫入才切回 200、不重存。排程那一輪若還在送，它拿到 500 就不算在內，拿到 200 就是要等的那 1 個；
-    // 它還沒結束時這次同步的判斷會被略過，所以沒等到就再同步一次。成功後進入冷卻，多同步也不會變成 2 個
+    // 它還沒結束時這次同步的判斷會被略過，所以沒等到就再同步一次。成功後進入冷卻，多同步也不會變成 2 個。
+    // 「失敗後只同步一次就重送」由 JUnit WafWebhookThresholdTest.failureRetriesNextSyncWithoutCooldown 守
     receiver.status = 200;
     await expect(async () => {
       expect(await syncWafEvents(page)).toBe('ok');
@@ -350,6 +360,13 @@ test.describe.serial('WAF Webhook 通知（假 LAPI 與假收件端）', () => {
     await quiet();
     expect(accepted()).toHaveLength(acceptedBefore + 1);
     // 成功不清掉舊的失敗紀錄
+    expect(await failure()).toEqual(http500);
+
+    // 測試傳送成功也不動失敗紀錄（連同失敗時間）
+    const before = await settings();
+    const result = await post('test', { url: receiver.url, windowMinutes: '60', threshold: '2' });
+    expect(result.obj?.ok, JSON.stringify(result)).toBe(true);
+    expect(await settings()).toEqual(before);
     expect(await failure()).toEqual(http500);
 
     // 先確認真的收得到這次失敗的日誌，下面的「不含」才有意義；只列出現的字串，不印整段輸出
