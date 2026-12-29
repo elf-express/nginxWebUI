@@ -814,6 +814,8 @@ test.describe('Vue remote management', () => {
   });
 
   test('offline remote still opens and returns to local', async ({ page }) => {
+    // 先離開監控頁：它每秒輪詢，節點離線後會被轉到 noServer，打斷下面的 page.goto
+    await open(page);
     const a = await node(page);
     expect((await post(page, 'change', { id: a.id })).success).toBe(true);
     await stop(a.server);

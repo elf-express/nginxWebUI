@@ -50,9 +50,19 @@ const test = base.extend({
     try {
       await use({ add, group });
     } finally {
+      // 每一筆都試著刪，失敗的最後一起報；本體的錯誤由 Playwright 另外記錄，不會被蓋掉
+      const errors = [];
+      const remove = async (path, id) => {
+        try {
+          expect((await post(page, path, { id })).success).toBe(true);
+        } catch (error) {
+          errors.push(new Error(path + ' ' + id + ': ' + error.message, { cause: error }));
+        }
+      };
       try {
-        for (const id of ids) expect((await post(page, 'del', { id })).success).toBe(true);
-        for (const id of groups) expect((await post(page, 'delGroup', { id })).success).toBe(true);
+        for (const id of ids) await remove('del', id);
+        for (const id of groups) await remove('delGroup', id);
+        if (errors.length) throw new AggregateError(errors, 'cleanup failed: ' + errors.map(error => error.message).join(' | '));
       } finally {
         await Promise.all([...servers].map(server => server.close()));
       }
