@@ -1,18 +1,21 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref, type Ref } from 'vue'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
 import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import type { ShellBootstrap } from '../../shared/shellBootstrap'
+import type { StatCard } from '../dashboard/model'
 import InitGuideModal from './InitGuideModal.vue'
 import MonitorPage from './MonitorPage.vue'
-import SystemCard from './SystemCard.vue'
-import type { MonitorPageData } from './types'
+import type { MonitorLoad, MonitorPageData } from './types'
 
 const { fetchMonitorPageData } = vi.hoisted(() => ({ fetchMonitorPageData: vi.fn() }))
 vi.mock('./api', () => ({ fetchMonitorPageData }))
 const { fetchShellBootstrap } = vi.hoisted(() => ({ fetchShellBootstrap: vi.fn() }))
 vi.mock('../../shared/shellBootstrap', () => ({ fetchShellBootstrap }))
+const { useSystemLoad } = vi.hoisted(() => ({ useSystemLoad: vi.fn() }))
+vi.mock('./useSystemLoad', () => ({ useSystemLoad }))
 vi.mock('../../shared/loadFailure')
 
 const labels: Record<string, string> = {
@@ -22,15 +25,18 @@ const labels: Record<string, string> = {
   'monitorStr.initPending': 'Nginx paths are not set',
   'monitorStr.initPendingReadOnly': 'Nginx paths are not set; contact a super administrator',
   'monitorStr.nodeNote': 'The data below is from node {0}',
+  'monitorStr.nodeTag': 'Node {0}',
 }
 
 /** DashboardPage 是 defineAsyncComponent 動態載入，用 stub 本身找元件 */
-const DashboardPage = { props: ['canManage', 'headingLevel'], template: '<div data-testid="dashboard-stub"></div>' }
+const DashboardPage = {
+  props: ['canManage', 'headingLevel', 'extraCards'],
+  template: '<div data-testid="dashboard-stub"><slot name="below-stats" /></div>',
+}
 
 /** 子元件各有自己的測試；這裡只看傳進去的 props 與排列 */
 const stubs = {
   DashboardPage,
-  SystemCard: { props: ['disks'], template: '<div data-testid="system-stub"></div>' },
   InitGuideModal: { props: ['open', 'nginxExe', 'nginxDir'], emits: ['close'], template: '<div></div>' },
 }
 
@@ -41,6 +47,8 @@ const pageData = (patch: Partial<MonitorPageData> = {}): MonitorPageData => ({
   nginxDir: '/etc/nginx',
   ...patch,
 })
+const load: MonitorLoad = { cpuRatio: '12.34%', memRatio: '45.60%', cpuCount: 4, threadCount: 8, usedMemory: '1.00G', totalMemorySize: '8.00G' }
+const second: MonitorLoad = { cpuRatio: '56.78%', memRatio: '67.89%', cpuCount: 4, threadCount: 9, usedMemory: '2.00G', totalMemorySize: '8.00G' }
 const shell = (type: 0 | 1, node: ShellBootstrap['node'] = { kind: 'local', label: '' }) =>
   ({ admin: { name: 'e624', type }, node }) as unknown as ShellBootstrap
 
@@ -48,6 +56,10 @@ enableAutoUnmount(afterEach)
 
 let wrapper: VueWrapper
 let replace: ReturnType<typeof vi.fn>
+/** useSystemLoad 替身的回傳值，測試直接改 */
+let info: Ref<MonitorLoad | null>
+let failed: Ref<boolean>
+let reload: ReturnType<typeof vi.fn>
 
 async function render() {
   wrapper = mount(MonitorPage, { attachTo: document.body, global: { stubs } })
@@ -56,6 +68,8 @@ async function render() {
 const guide = () => wrapper.getComponent(InitGuideModal)
 const loadAlert = () => wrapper.find('.ant-alert-error')
 const notice = () => wrapper.find('[data-testid="init-notice"]')
+const cards = () => (wrapper.getComponent(DashboardPage).props('extraCards') ?? []) as StatCard[]
+const card = (name: string) => cards().find((item) => item.name === name)
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -68,6 +82,10 @@ beforeEach(() => {
   fetchMonitorPageData.mockResolvedValue(pageData())
   fetchShellBootstrap.mockResolvedValue(shell(0))
   vi.mocked(nodeOutdatedMessage).mockResolvedValue(null)
+  info = ref(load)
+  failed = ref(false)
+  reload = vi.fn()
+  useSystemLoad.mockReturnValue({ info, failed, reload })
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -94,14 +112,14 @@ describe('MonitorPage', () => {
     expect(fetchShellBootstrap).toHaveBeenCalledTimes(1)
   })
 
-  it('dashboard section sits above the system card', async () => {
+  it('dashboard gets the three system cards and the page has no monitor grid', async () => {
     await render()
 
-    const section = wrapper.get('section#dashboardApp')
-    expect(section.find('[data-testid="dashboard-stub"]').exists()).toBe(true)
-    const system = wrapper.get('[data-testid="system-stub"]').element
-    expect(section.element.compareDocumentPosition(system) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(wrapper.get('[data-testid="monitor-grid"]').element.contains(system)).toBe(true)
+    expect(wrapper.find('section#dashboardApp [data-testid="dashboard-stub"]').exists()).toBe(true)
+    expect(cards().map((item) => item.name)).toEqual(['cpu', 'mem', 'disk'])
+    expect(card('cpu')?.value).toBe('12.34%')
+    expect(card('mem')?.value).toBe('45.60%')
+    expect(wrapper.findAll('[data-testid="monitor-grid"]')).toHaveLength(0)
   })
 
   it('dashboard gets heading level two and the role from the shell', async () => {
@@ -117,10 +135,91 @@ describe('MonitorPage', () => {
     expect(wrapper.getComponent(DashboardPage).props('canManage')).toBe(false)
   })
 
-  it('system card gets the disks from page data', async () => {
+  it('disk card comes from diskSummary', async () => {
+    fetchMonitorPageData.mockResolvedValue(pageData({
+      diskSummary: { used: '6.6 GiB', total: '26.7 GiB', percent: 24.81 },
+      disks: [
+        { path: '/etc/hosts', used: '1G', total: '2G', percent: 50 },
+        { path: '/home/nginxWebUI', used: '1G', total: '4G', percent: 25 },
+      ],
+    }))
     await render()
 
-    expect(wrapper.getComponent(SystemCard).props('disks')).toEqual(pageData().disks)
+    expect(card('disk')).toMatchObject({ value: '24.81%', sub: '( monitorStr.used:6.6 GiB / monitorStr.total:26.7 GiB )' })
+    expect(wrapper.text()).not.toContain('/etc/hosts')
+    expect(wrapper.text()).not.toContain('/home/nginxWebUI')
+    // 替身不顯示卡片內容，另外看傳進去的資料
+    const passed = JSON.stringify(cards())
+    expect(passed).not.toContain('/etc/hosts')
+    expect(passed).not.toContain('/home/nginxWebUI')
+  })
+
+  it('load failure shows the error row below the cards and keeps the last values', async () => {
+    await render()
+    expect(wrapper.find('[data-testid="system-load-error"]').exists()).toBe(false)
+
+    failed.value = true
+    await flushPromises()
+
+    // 替身只有 below-stats 插槽，找得到就代表放在統計卡列下方
+    const error = wrapper.get('[data-testid="dashboard-stub"] [data-testid="system-load-error"]')
+    expect(error.attributes('role')).toBe('alert')
+    expect(error.text()).toContain('spaStr.loadFailed')
+    expect(card('cpu')?.value).toBe('12.34%')
+    const button = error.get('[data-testid="load-reload"]')
+    expect(button.text()).toBe('spaStr.reload')
+    await button.trigger('click')
+
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovery hides the error row and updates the cards to the next load', async () => {
+    failed.value = true
+    await render()
+    expect(wrapper.find('[data-testid="system-load-error"]').exists()).toBe(true)
+    expect(card('cpu')?.value).toBe('12.34%')
+
+    failed.value = false
+    info.value = second
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="system-load-error"]').exists()).toBe(false)
+    expect(card('cpu')).toMatchObject({ value: '56.78%', sub: '( monitorStr.coreCount:4 / monitorStr.threadCount:9 )' })
+    expect(card('mem')).toMatchObject({ value: '67.89%', sub: '( monitorStr.used:2.00G / monitorStr.total:8.00G )' })
+  })
+
+  it('cards are not busy after the first load fails and busy again while reloading', async () => {
+    info.value = null
+    failed.value = true
+    await render()
+
+    for (const name of ['cpu', 'mem']) {
+      expect(card(name)?.value, name).toBe('—')
+      expect(card(name)?.busy, name).not.toBe(true)
+    }
+
+    failed.value = false
+    await flushPromises()
+
+    for (const name of ['cpu', 'mem']) expect(card(name)?.busy, name).toBe(true)
+  })
+
+  it('system load is active only after page data is read', async () => {
+    let fail!: (error: unknown) => void
+    fetchMonitorPageData.mockReturnValueOnce(new Promise<MonitorPageData>((_resolve, reject) => { fail = reject }))
+    await render()
+    expect(useSystemLoad).toHaveBeenCalledTimes(1)
+    const active = useSystemLoad.mock.calls[0][0] as Ref<boolean>
+    expect(active.value).toBe(false)
+
+    fail(new ApiError('', 500))
+    await flushPromises()
+    expect(loadAlert().exists()).toBe(true)
+    expect(active.value).toBe(false)
+
+    await loadAlert().get('button').trigger('click')
+    await flushPromises()
+    expect(active.value).toBe(true)
   })
 
   it('initialised page shows no notice and keeps the guide closed', async () => {
@@ -162,21 +261,23 @@ describe('MonitorPage', () => {
     expect(wrapper.findComponent(InitGuideModal).exists() && guide().props('open')).toBe(false)
   })
 
-  it('remote node shows the node note literally above the system card', async () => {
+  it('remote node shows the note above the cards and tags the three cards', async () => {
     fetchShellBootstrap.mockResolvedValue(shell(0, { kind: 'remote', label: '<b>n1</b>' }))
     await render()
 
     const note = wrapper.get('[data-testid="node-note"]')
     expect(note.text()).toBe('The data below is from node <b>n1</b>')
     expect(note.find('b').exists()).toBe(false)
-    const system = wrapper.get('[data-testid="system-stub"]').element
-    expect(note.element.compareDocumentPosition(system) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const section = wrapper.get('#dashboardApp').element
+    expect(note.element.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(cards().map((item) => item.tag)).toEqual(Array(3).fill('Node <b>n1</b>'))
   })
 
   it('local node has no node note', async () => {
     await render()
 
     expect(wrapper.find('[data-testid="node-note"]').exists()).toBe(false)
+    expect(cards().map((item) => item.tag)).toEqual([undefined, undefined, undefined])
   })
 
   it.each([
@@ -197,7 +298,7 @@ describe('MonitorPage', () => {
 
     expect(fetchMonitorPageData).toHaveBeenCalledTimes(2)
     expect(loadAlert().exists()).toBe(false)
-    expect(wrapper.findComponent(SystemCard).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dashboard-stub"]').exists()).toBe(true)
   })
 
   it('pageData 404 on a remote node shows node outdated', async () => {
@@ -221,7 +322,7 @@ describe('MonitorPage', () => {
 
     expect(fetchMonitorPageData).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).not.toContain('OUTDATED')
-    expect(wrapper.findComponent(SystemCard).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dashboard-stub"]').exists()).toBe(true)
   })
 
   it('page data session expiry does not go legacy', async () => {
@@ -242,6 +343,6 @@ describe('MonitorPage', () => {
     expect(notice().text()).toBe('Nginx paths are not set; contact a super administrator')
     expect(wrapper.find('[data-testid="init-open"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="node-note"]').exists()).toBe(false)
-    expect(wrapper.findComponent(SystemCard).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dashboard-stub"]').exists()).toBe(true)
   })
 })

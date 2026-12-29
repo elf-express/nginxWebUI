@@ -2,6 +2,7 @@
  * E-814：Vue 頁的入口程式載不到時留在原頁，由頁面殼的行內程式顯示訊息與重新載入鈕，
  * 不轉去 ?legacy=1、也不自己重新載入。入口沒載到、模組載入與導覽都要真的瀏覽器，單元測試測不到。
  * E-815：遠端節點沒有資料端點（404）時同樣留在原頁，顯示主控字典的「節點版本過舊」。
+ * E-902：CrowdSec 防護頁（自己的殼 crowdsecGuard/index.html）也一樣，入口載不到與掛載前失敗都有重新載入鈕。
  */
 const { test, expect } = require('@playwright/test');
 const { login } = require('./helpers');
@@ -11,6 +12,7 @@ const {
 
 const SITE = '/adminPage/siteResource';
 const TAIL = ['/adminPage/log/tail', 'logTail', '#logTailApp'];
+const GUARD = ['/adminPage/crowdsecGuard', 'crowdsecGuard', '#crowdsecGuardApp'];
 const entryGlob = entry => `**/js/spa/${entry}.js*`;
 
 /** 改寫 path 那一頁的 HTML：common.html 輸出的 spaStr.<key> = "…"; 換成 replacement；同一頁後設的蓋過先設的 */
@@ -27,13 +29,29 @@ async function rewriteDictionary(page, path, replacements) {
   });
 }
 
+const MAX_TABS = 30;
+
+/** 從目前的焦點按 Tab，直到 target 取得焦點 */
+async function tabTo(page, target) {
+  for (let i = 0; i < MAX_TABS; i++) {
+    await page.keyboard.press('Tab');
+    if (await target.evaluate(el => el === document.activeElement)) break;
+  }
+  await expect(target).toBeFocused();
+}
+
+const focusStyle = target => target.evaluate(el => {
+  const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(el);
+  return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineColor, outlineOffset };
+});
+
 test.describe('Vue page load failure', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
   });
 
   test('entry failure shows a message on every page', async ({ page }) => {
-    test.setTimeout(240000); // 17 頁逐一開，每頁再等 1 秒
+    test.setTimeout(240000); // 18 頁逐一開，每頁再等 1 秒
     const text = await dictionaryText(page);
     const navigations = [];
     page.on('request', request => {
@@ -65,7 +83,7 @@ test.describe('Vue page load failure', () => {
 
   test('entry failure without dictionary shows built-in English', async ({ page }) => {
     const text = await dictionaryText(page);
-    for (const [url, entry, mount] of [[SITE, 'siteResource', '#app'], TAIL]) {
+    for (const [url, entry, mount] of [[SITE, 'siteResource', '#app'], TAIL, GUARD]) {
       await test.step(url, async () => {
         await page.route(entryGlob(entry), route => route.abort());
 
@@ -82,8 +100,14 @@ test.describe('Vue page load failure', () => {
   });
 
   test('entry failure shows dictionary text literally', async ({ page }) => {
-    // 三個殼各有一份：siteResource 走 spa_mount.html，basic 走自己的 basic/spa.html，即時日誌頁走 log/tailSpa.html
-    for (const [url, entry, mount] of [[SITE, 'siteResource', '#app'], ['/adminPage/basic', 'basic', '#app'], TAIL]) {
+    // 四個殼各有一份：siteResource 走 spa_mount.html，basic 走自己的 basic/spa.html，即時日誌頁走 log/tailSpa.html，
+    // CrowdSec 防護頁走 crowdsecGuard/index.html
+    for (const [url, entry, mount] of [
+      [SITE, 'siteResource', '#app'],
+      ['/adminPage/basic', 'basic', '#app'],
+      TAIL,
+      GUARD,
+    ]) {
       await test.step(url, async () => {
         await page.route(entryGlob(entry), route => route.abort());
         await rewriteDictionary(page, url, {
@@ -121,23 +145,11 @@ test.describe('Vue page load failure', () => {
   });
 
   test('reload button shows a focus outline when reached by keyboard', async ({ page }) => {
-    const MAX_TABS = 30;
-    const tabTo = async (target) => {
-      for (let i = 0; i < MAX_TABS; i++) {
-        await page.keyboard.press('Tab');
-        if (await target.evaluate(el => el === document.activeElement)) break;
-      }
-      await expect(target).toBeFocused();
-    };
-    const style = (target) => target.evaluate(el => {
-      const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(el);
-      return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineColor, outlineOffset };
-    });
     const expectOutline = async (mount) => {
       const button = page.locator(`${mount} [data-load-failed][role="alert"] button`);
       await expect(button).toBeVisible();
-      await tabTo(button);
-      const actual = await style(button);
+      await tabTo(page, button);
+      const actual = await focusStyle(button);
       expect(actual.focusVisible, ':focus-visible').toBe(true);
       expect(actual.outlineStyle, 'outline-style').toBe('solid');
       expect(actual.outlineWidth, 'outline-width').toBe('2px');
@@ -149,6 +161,7 @@ test.describe('Vue page load failure', () => {
       ['/adminPage/server', 'server', '#app'],
       ['/adminPage/basic', 'basic', '#app'],
       TAIL,
+      GUARD,
     ]) {
       await test.step(`entry ${url}`, async () => {
         await page.route(entryGlob(entry), route => route.abort());
@@ -165,24 +178,63 @@ test.describe('Vue page load failure', () => {
       await expectOutline('#app');
       await page.unroute(i18n);
     });
+  });
 
-    // 對照：掛載點平常就帶 data-load-failed（沒有 role="alert"），裡面的按鈕不套用
-    await test.step('mount that always carries data-load-failed', async () => {
-      await page.goto('/adminPage/crowdsecGuard');
-      await expect(page.locator('h1')).toHaveText(/CrowdSec/);
-      await page.locator('#crowdsecGuardApp').evaluate(app => {
-        const extra = document.createElement('button');
-        extra.type = 'button';
-        extra.id = 'e875-extra';
-        extra.textContent = 'x';
-        app.prepend(extra);
-      });
-      const button = page.locator('#e875-extra');
-      await tabTo(button);
-      const actual = await style(button);
-      expect(actual.focusVisible, ':focus-visible').toBe(true);
-      expect(actual.outlineStyle, 'outline-style').toBe('none');
+  // 對照：外框只套同時帶 role="alert" 的失敗區塊；只帶 data-load-failed 的區塊，裡面的按鈕不套用
+  test('data-load-failed without role gets no focus outline', async ({ page }) => {
+    const [url, , mount] = GUARD;
+    await page.goto(url);
+    await expect(page.locator('h1')).toHaveText(/CrowdSec/);
+    await page.locator(mount).evaluate(app => {
+      const block = document.createElement('div');
+      block.setAttribute('data-load-failed', '');
+      const extra = document.createElement('button');
+      extra.type = 'button';
+      extra.id = 'e902-extra';
+      extra.textContent = 'x';
+      block.append(extra);
+      app.prepend(block);
     });
+
+    const button = page.locator(`${mount} [data-load-failed]:not([role]) #e902-extra`);
+    await tabTo(page, button);
+    const actual = await focusStyle(button);
+    expect(actual.focusVisible, ':focus-visible').toBe(true);
+    expect(actual.outlineStyle, 'outline-style').toBe('none');
+  });
+
+  test('crowdsecGuard entry failure reload recovers', async ({ page }) => {
+    const [path, entry, mount] = GUARD;
+    const url = `${path}?x=1`;
+    const text = await dictionaryText(page);
+    await page.route(entryGlob(entry), route => route.abort());
+    await page.goto(url);
+    await expectLoadFailed(page, text, mount);
+    const failedUrl = page.url();
+    expect(new URL(failedUrl).search, 'query string').toBe('?x=1');
+
+    await page.unroute(entryGlob(entry));
+    await page.locator(`${mount} [data-load-failed] button`).click();
+    // h1 由入口程式畫出：看得到就代表真的重新載入過
+    await expect(page.locator('h1')).toHaveText(/CrowdSec/);
+    await expect(page.locator(`${mount} [data-load-failed]`)).toHaveCount(0);
+    expect(page.url(), 'URL after reload').toBe(failedUrl);
+  });
+
+  test('crowdsecGuard mount failure shows the reload screen', async ({ page }) => {
+    const [url, , mount] = GUARD;
+    const i18n = '**/adminPage/i18n*';
+    await page.route(i18n, route => route.fulfill({ status: 500 }));
+    await page.goto(url);
+    await expectLoadFailed(page, BUILT_IN, mount);
+    // 給自動重新載入或轉址發生的時間：這裡驗的是「沒有發生」，沒有可等的事件
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(url);
+
+    await page.unroute(i18n);
+    await page.locator(`${mount} [data-load-failed] button`).click();
+    await expect(page.locator('h1')).toHaveText(/CrowdSec/);
+    await expect(page.locator(`${mount} [data-load-failed]`)).toHaveCount(0);
   });
 
   // 遠端模式由攔截造出（asRemoteNode）；經替身節點真的轉發的是 79 的 remote node without pageData shows node outdated

@@ -5,6 +5,10 @@ const { DatabaseSync } = require('node:sqlite');
 const { BASE_URL, TEST_ADMIN, TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 
 const sso = '/adminPage/sso';
+const form = {
+  codeUrl: BASE_URL + '/auth', tokenUrl: BASE_URL + '/token', userinfoUrl: BASE_URL + '/user',
+  jsonpath: '$.user', clientID: 'e905', clientSecret: '', callbackUrl: BASE_URL + sso + '/code',
+};
 let page;
 let original;
 let messages;
@@ -13,8 +17,8 @@ async function pageData() {
   return (await (await page.request.get(sso + '/pageData')).json()).obj;
 }
 
-async function save(form) {
-  expect((await (await csrfPost(page, sso + '/save', { form })).json()).success).toBe(true);
+async function save(values) {
+  expect((await (await csrfPost(page, sso + '/save', { form: values })).json()).success).toBe(true);
 }
 
 test.describe.configure({ mode: 'serial' });
@@ -23,14 +27,8 @@ test.beforeAll(async ({ browser }) => {
   page = await browser.newPage({ baseURL: BASE_URL });
   await login(page);
   const { clientSecretSet, ...fields } = await pageData();
-  // pageData omits the stored callback URL; the form always displays the current origin.
-  const db = new DatabaseSync(path.join(TEST_DATA_DIR, 'sqlite.db'), { readOnly: true, timeout: 5000 });
-  try {
-    const row = db.prepare('SELECT value FROM setting WHERE key = ?').get('sso_callbackUrl');
-    original = { ...fields, callbackUrl: row?.value ?? '', clientSecret: '' };
-  } finally {
-    db.close();
-  }
+  const callbackUrl = (fields.callbackUrl ?? '').trim() ? fields.callbackUrl : BASE_URL + sso + '/code';
+  original = { ...fields, callbackUrl, clientSecret: '' };
   messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
 });
 
@@ -64,9 +62,35 @@ test('saving blocked token url shows urlInvalid', async () => {
 
 test('incomplete settings reject callback', async ({ request }) => {
   await save({ codeUrl: BASE_URL + '/auth', clientID: 'incomplete', tokenUrl: '',
-    userinfoUrl: '', jsonpath: '', clientSecret: '', callbackUrl: '' });
+    userinfoUrl: '', jsonpath: '', clientSecret: '', callbackUrl: BASE_URL + sso + '/code' });
   const response = await request.get(sso + '/code?code=x&state=y');
   expect(await response.json()).toMatchObject({ success: false, msg: messages['ssoStr.notConfigured'] });
+});
+
+test('blank callback is rejected and keeps the saved one', async () => {
+  await save(form);
+  const before = await pageData();
+  const urlInvalid = messages['ssoStr.urlInvalid'].replace('{0}', messages['ssoStr.codeAddr']);
+  for (const [rejected, msg] of [
+    [{ ...form, callbackUrl: '' }, messages['ssoStr.callbackRequired']],
+    [{ ...form, callbackUrl: '   ' }, messages['ssoStr.callbackRequired']],
+    [{ ...form, codeUrl: 'not-a-url', callbackUrl: '' }, urlInvalid],
+  ]) {
+    const result = await (await csrfPost(page, sso + '/save', { form: rejected })).json();
+    expect(result.success).toBe(false);
+    expect(result.msg).toBe(msg);
+    expect(await pageData()).toEqual(before);
+  }
+  expect(before.callbackUrl).toBe(form.callbackUrl);
+});
+
+test('clearing five fields disables sso on the login page', async () => {
+  const ssoConfigured = async () =>
+    (await (await page.request.get('/adminPage/login/pageData')).json()).obj.ssoConfigured;
+  await save(form);
+  expect(await ssoConfigured()).toBe(true);
+  await save({ ...form, codeUrl: '', tokenUrl: '', userinfoUrl: '', jsonpath: '', clientID: '' });
+  expect(await ssoConfigured()).toBe(false);
 });
 
 test.describe('configured callback', () => {

@@ -5,6 +5,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, syncWafEvents } = require('./helpers');
+const { startFakeLapi: startSharedFakeLapi } = require('./fixtures/fake-lapi');
 
 // WAF 事件同步狀態（E-866）：本檔另起一個 server（18099），CROWDSEC_LAPI_URL 指向本檔的假 LAPI，
 // 由 lapi.alertsStatus 決定 /v1/alerts 的回應。背景排程（每分鐘第 30 秒）可能先同步一次，不論誰先跑結果都相同。
@@ -38,38 +39,19 @@ function burst(at) {
 // burstAt：這個時間（整秒的 epoch 毫秒）在拉取範圍內時，回那一秒的 500 筆
 function startFakeLapi() {
   const state = { alertsStatus: 503, burstAt: null, server: null };
-  const tokens = new Set();
-  state.server = http.createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const send = (code, body) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(typeof body === 'string' ? body : JSON.stringify(body));
-      };
-      if (url.pathname === '/v1/watchers/login') {
-        const token = crypto.randomBytes(8).toString('hex');
-        tokens.add(token);
-        return send(200, { code: 200, expire: '2099-01-01T00:00:00Z', token });
+  return startSharedFakeLapi({
+    alerts: (url) => {
+      if (state.alertsStatus !== 200) {
+        return { status: state.alertsStatus, body: { message: 'error' } };
       }
-      if (url.pathname === '/v1/alerts') {
-        if (!tokens.has(String(req.headers.authorization || '').replace(/^Bearer /, ''))) {
-          return send(401, { message: 'Token is expired' });
-        }
-        if (state.alertsStatus !== 200) {
-          return send(state.alertsStatus, { message: 'error' });
-        }
-        const since = parseInt(url.searchParams.get('since'), 10) * 1000;
-        const inRange = state.burstAt !== null && Date.now() - since <= state.burstAt;
-        return send(200, inRange && url.searchParams.get('limit') !== '1' ? burst(state.burstAt) : []);
-      }
-      if (url.pathname === '/v1/decisions') {
-        return send(200, 'null');
-      }
-      return send(404, { message: 'not found' });
-    });
+      const since = parseInt(url.searchParams.get('since'), 10) * 1000;
+      const inRange = state.burstAt !== null && Date.now() - since <= state.burstAt;
+      return inRange && url.searchParams.get('limit') !== '1' ? burst(state.burstAt) : [];
+    },
+  }).then((server) => {
+    state.server = server;
+    return state;
   });
-  return new Promise((resolve) => state.server.listen(0, '127.0.0.1', () => resolve(state)));
 }
 
 function waitForReady(base, timeoutMs = 90000) {

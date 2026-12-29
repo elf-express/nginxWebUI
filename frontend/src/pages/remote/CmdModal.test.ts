@@ -125,3 +125,20 @@ it('escape before focus reaches the result closes only the result', async () => 
   expect(w.emitted('close')).toBeUndefined()
   expect(picker.props('value')).toEqual(['A'])
 })
+
+it('servers run in tick order', async () => {
+  vi.mocked(fetchCmdTree).mockResolvedValue([
+    { name: 'local', value: 'local' },
+    { name: 'G', value: 'G', children: [{ name: 'B', value: 'B' }, { name: 'C', value: 'C' }] },
+    { name: 'A', value: 'A' },
+  ])
+  const { picker, submit } = await show([])
+  // TreePicker always emits tree order: tick A, local and group G, then untick and re-tick local.
+  for (const ids of [['A'], ['local', 'A'], ['local', 'B', 'C', 'A'], ['B', 'C', 'A'], ['local', 'B', 'C', 'A']]) {
+    picker.vm.$emit('update:value', ids)
+  }
+  await flushPromises()
+  await submit()
+  expect(vi.mocked(runCmd).mock.calls).toEqual([[['A', 'B', 'C', 'local'], 'check', undefined]])
+  expect(picker.props('value')).toEqual(['local', 'B', 'C', 'A'])
+})

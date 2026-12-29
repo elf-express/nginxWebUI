@@ -2,10 +2,10 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
-<link href="${ctx}/js/spa/operateLog.css?v=${jsrandom}" rel="stylesheet" />
-<link href="${ctx}/lib/jsdifflib/diffview.css" rel="stylesheet" />
-<script src="${ctx}/lib/jsdifflib/difflib.js"></script>
-<script src="${ctx}/lib/jsdifflib/diffview.js"></script>
+<link href="${(ctx!'')?html}/js/spa/operateLog.css?v=${jsrandom}" rel="stylesheet" />
+<link href="${(ctx!'')?html}/lib/jsdifflib/diffview.css" rel="stylesheet" />
+<script src="${(ctx!'')?html}/lib/jsdifflib/difflib.js"></script>
+<script src="${(ctx!'')?html}/lib/jsdifflib/diffview.js"></script>
 </head>
 <body class="layui-layout-body">
 	<div class="layui-layout layui-layout-admin">

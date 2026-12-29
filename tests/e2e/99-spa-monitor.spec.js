@@ -70,10 +70,19 @@ const SAVE = '/adminPage/monitor/addNginxGiudeOver';
 const LOAD_A = { cpuRatio: '12.34%', memRatio: '45.60%', cpuCount: 4, threadCount: 8, usedMemory: '1.00G', totalMemorySize: '8.00G' };
 const LOAD_B = { cpuRatio: '56.78%', memRatio: '67.89%', cpuCount: 4, threadCount: 8, usedMemory: '2.00G', totalMemorySize: '8.00G' };
 
+const STATS = ['requests', 'uniqueIps', 'status4xx', 'status5xx', 'wafBlocks', 'cpu', 'mem', 'disk'];
+const DISK_SUMMARY = { used: '3.00G', total: '12.00G', percent: 25 };
+const XSS = '<img src=x onerror=window.__x=1>';
+
 /** 字典值的 {0}、{1} 位置替換，同 shared/i18n.ts 的 t() */
 function fmt(key, ...args) {
   return msg(key).replace(/\{(\d+)\}/g, (whole, index) => (args[index] === undefined ? whole : String(args[index])));
 }
+
+/** 上排統計卡（E-838）；label、value、sub、node 是卡片裡的四段文字 */
+const stat = (page, name) => page.locator('#dashboardApp').getByTestId(`stat-${name}`);
+const statPart = (page, name, part) => stat(page, name).locator(`.stat-${part}`);
+const usageText = (used, total) => `( ${msg('monitorStr.used')}:${used} / ${msg('monitorStr.total')}:${total} )`;
 
 const okJson = (obj) => ({ json: { success: true, status: '200', obj } });
 const pathOf = (req) => new URL(req.url()).pathname;
@@ -169,13 +178,13 @@ test.describe('e624 vue monitor entry', () => {
       await expect(breadcrumb).toContainText(msg('menuStr.monitor'));
       await expect(page.locator('#netDiv')).toHaveCount(0);
       await expect(page.locator('#nginxGuideDiv')).toHaveCount(0);
-      const card = page.getByTestId('system-card');
-      await expect(card).toBeVisible();
+      await expect(stat(page, 'cpu')).toBeVisible();
+      const cards = page.locator('#dashboardApp [data-testid^="stat-"]');
+      await expect(cards).toHaveCount(8);
+      expect(await cards.evaluateAll((els) => els.map((el) => el.dataset.testid))).toEqual(STATS.map((name) => `stat-${name}`));
+      await expect(page.getByTestId('monitor-grid')).toHaveCount(0);
       await expect(page.locator('[data-testid="net-chart"]')).toHaveCount(0);
       await expect(page.locator('[data-testid="net-card"]')).toHaveCount(0);
-      const dash = await page.locator('#dashboardApp').boundingBox();
-      const cardBox = await card.boundingBox();
-      expect(dash.y + dash.height).toBeLessThanOrEqual(cardBox.y + 1);
     });
   });
 
@@ -208,48 +217,39 @@ test.describe('e624 vue monitor cards', () => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       const release = await routeLoadSequence(page);
       await openVue(page);
-      const cpu = page.getByTestId('cpu-progress');
-      const mem = page.getByTestId('mem-progress');
-      await expect(cpu).toHaveAttribute('aria-valuenow', '12.34', { timeout: 3000 });
-      for (const bar of [cpu, mem]) {
-        await expect(bar).toHaveAttribute('role', 'progressbar');
-        await expect(bar).toHaveAttribute('aria-valuemin', '0');
-        await expect(bar).toHaveAttribute('aria-valuemax', '100');
-      }
-      await expect(page.getByTestId('cpu-section')).toContainText(msg('monitorStr.cpuRatio'));
-      await expect(page.getByTestId('cpu-detail'))
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('12.34%', { timeout: 3000 });
+      await expect(statPart(page, 'cpu', 'label')).toHaveText(msg('monitorStr.cpuRatio'));
+      await expect(statPart(page, 'cpu', 'sub'))
         .toHaveText(`( ${msg('monitorStr.coreCount')}:4 / ${msg('monitorStr.threadCount')}:8 )`);
-      await expect(page.getByTestId('mem-section')).toContainText(msg('monitorStr.memUse'));
-      await expect(mem).toHaveAttribute('aria-valuenow', '45.6');
-      await expect(page.getByTestId('mem-detail')).toHaveText(`( ${msg('monitorStr.used')}:1.00G / ${msg('monitorStr.total')}:8.00G )`);
+      await expect(statPart(page, 'mem', 'label')).toHaveText(msg('monitorStr.memUse'));
+      await expect(statPart(page, 'mem', 'value')).toHaveText('45.60%');
+      await expect(statPart(page, 'mem', 'sub')).toHaveText(usageText('1.00G', '8.00G'));
       release();
-      await expect(cpu).toHaveAttribute('aria-valuenow', '56.78');
-      await expect(mem).toHaveAttribute('aria-valuenow', '67.89');
-      await expect(page.getByTestId('mem-detail')).toHaveText(`( ${msg('monitorStr.used')}:2.00G / ${msg('monitorStr.total')}:8.00G )`);
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('56.78%');
+      await expect(statPart(page, 'mem', 'value')).toHaveText('67.89%');
+      await expect(statPart(page, 'mem', 'sub')).toHaveText(usageText('2.00G', '8.00G'));
     });
   });
 
-  test('disk rows and empty state', async ({ browser }) => {
+  test('disk card and empty state', async ({ browser }) => {
     const disks = [
-      { path: '<b>e624-a</b>', used: '1.00G', total: '2.00G', percent: 50 },
-      { path: '/e624-b', used: '3.00G', total: '8.00G', percent: 37.5 },
+      { path: XSS, used: '1.00G', total: '4.00G', percent: 25 },
+      { path: '/e624-b', used: '2.00G', total: '8.00G', percent: 25 },
     ];
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      await openVue(page, { isInit: true, disks });
-      const rows = page.getByTestId('disk-row');
-      await expect(rows).toHaveCount(2);
-      await expect(rows.nth(0).getByTestId('disk-label')).toHaveText('<b>e624-a</b> (1.00G / 2.00G)');
-      await expect(rows.nth(1).getByTestId('disk-label')).toHaveText('/e624-b (3.00G / 8.00G)');
-      await expect(rows.nth(0).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
-      await expect(rows.nth(1).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37.5');
-      await expect(page.getByTestId('disk-header')).toHaveText(msg('monitorStr.diskUse'));
-      await expect(page.locator('[data-testid="disk-section"] b')).toHaveCount(0);
-      await expect(page.getByTestId('disk-empty')).toHaveCount(0);
+      await openVue(page, { isInit: true, disks, diskSummary: DISK_SUMMARY });
+      await expect(statPart(page, 'disk', 'label')).toHaveText(msg('monitorStr.diskUse'));
+      await expect(statPart(page, 'disk', 'value')).toHaveText('25.00%');
+      await expect(statPart(page, 'disk', 'sub')).toHaveText(usageText('3.00G', '12.00G'));
+      // 掛載點路徑不顯示，也不會被當成 HTML
+      for (const { path } of disks) await expect(page.locator('#app')).not.toContainText(path);
+      await expect(page.locator('img[src="x"]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.__x)).toBeUndefined();
 
       await page.unroute(PAGE_DATA);
-      await openVue(page, { isInit: true, disks: [] });
-      await expect(page.getByTestId('disk-empty')).toHaveText(msg('commonStr.noData'));
-      await expect(rows).toHaveCount(0);
+      await openVue(page, { isInit: true, disks: [], diskSummary: null });
+      await expect(statPart(page, 'disk', 'value')).toHaveText('—');
+      await expect(statPart(page, 'disk', 'sub')).toHaveText(msg('commonStr.noData'));
     });
   });
 });
@@ -304,7 +304,7 @@ test.describe('e624 vue net chart', () => {
         if (pathOf(req) === NETWORK) network.push(req.url());
       });
       await openVue(page);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(page.getByTestId('stat-cpu')).toBeVisible();
       await page.waitForTimeout(10000);
       expect(network).toEqual([]);
       const text = await page.locator('body').innerText();
@@ -317,17 +317,58 @@ test.describe('e624 vue net chart', () => {
   test('load failure shows reload', async ({ browser }) => {
     test.setTimeout(90000);
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      const failure = { json: { success: false, status: '500', msg: 'e624' } };
+      let reply = okJson(LOAD_A);
+      let loads = 0;
+      await page.route('**' + LOAD, (route) => {
+        loads += 1;
+        return route.fulfill(reply);
+      });
       await openVue(page);
-      await page.route('**' + LOAD, (route) => route.fulfill({ json: { success: false, status: '500', msg: 'e624' } }));
-      const loadError = page.getByTestId('load-error');
+      const cpu = statPart(page, 'cpu', 'value');
+      const mem = statPart(page, 'mem', 'value');
+      await expect(cpu).toHaveText('12.34%');
+
+      reply = failure;
+      const loadError = page.getByTestId('system-load-error');
       await expect(loadError).toContainText(msg('spaStr.loadFailed'));
       await expect(loadError).toHaveAttribute('role', 'alert');
-      await page.unroute('**' + LOAD);
-      await page.route('**' + LOAD, (route) => route.fulfill(okJson(LOAD_B)));
-      await expect(page.getByTestId('load-reload')).toHaveText(msg('spaStr.reload'));
-      await page.getByTestId('load-reload').click();
+      expect(await loadError.evaluate((el) => {
+        const stats = document.querySelector('#dashboardApp .dash-stats');
+        return {
+          follows: (stats.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+          below: el.getBoundingClientRect().top >= stats.getBoundingClientRect().bottom,
+        };
+      })).toEqual({ follows: true, below: true });
+      const stopped = loads;
+      // 這裡驗的是「沒有新的請求」，沒有可等的事件；輪詢間隔 1 秒，6 秒足夠看出沒停
+      await page.waitForTimeout(6000);
+      expect(loads).toBe(stopped);
+      await expect(cpu).toHaveText('12.34%');
+      await expect(mem).toHaveText('45.60%');
+
+      reply = okJson(LOAD_B);
+      const reload = loadError.getByTestId('load-reload');
+      await expect(reload).toHaveText(msg('spaStr.reload'));
+      await reload.click();
       await expect(loadError).toHaveCount(0);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '56.78');
+      await expect(cpu).toHaveText('56.78%');
+      await expect(mem).toHaveText('67.89%');
+
+      // 第一次就失敗：沒有上次的值可留。先等錯誤列出現，才不會把載入中的「—」當成結果
+      reply = failure;
+      await page.goto(VUE_URL);
+      await expect(loadError).toBeVisible();
+      for (const name of ['cpu', 'mem']) {
+        await expect(statPart(page, name, 'value'), name).toHaveText('—');
+        await expect(statPart(page, name, 'sub'), name).toHaveCount(0);
+        await expect(stat(page, name), name).not.toHaveAttribute('aria-busy', 'true');
+      }
+      reply = okJson(LOAD_A);
+      await reload.click();
+      await expect(loadError).toHaveCount(0);
+      await expect(cpu).toHaveText('12.34%');
+      await expect(mem).toHaveText('45.60%');
     });
   });
 });
@@ -555,7 +596,8 @@ test.describe('e624 vue roles and dashboard', () => {
       await expect(page.locator('.ant-modal')).toHaveCount(0);
       await expect(page.getByRole('button', { name: msg('monitorStr.init'), exact: true })).toHaveCount(0);
       await expect(page.getByTestId('init-open')).toHaveCount(0);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '56.78');
+      // 3 秒內 CPU 卡數字更新過（第二次 load 才回 LOAD_B）
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('56.78%', { timeout: 3000 });
       await page.locator('#adminShellApp nav a[href$="/adminPage/basic"]').click();
       await expect(page).toHaveURL(/\/adminPage\/basic(\?|$)/);
     });
@@ -581,6 +623,11 @@ test.describe('e624 vue roles and dashboard', () => {
       page.on('request', (req) => {
         if (pathOf(req).includes('/js/spa/chunks/DashboardPage-')) chunks.push(pathOf(req));
       });
+      let loads = 0;
+      await page.route('**' + LOAD, (route) => {
+        loads += 1;
+        return route.fulfill(okJson(LOAD_A));
+      });
       // 檔名帶 hash，先正常開一次才知道；也確認攔的真的是儀表板分塊
       await openVue(page);
       await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
@@ -589,16 +636,24 @@ test.describe('e624 vue roles and dashboard', () => {
       const text = await dictionaryText(page);
 
       await page.route((url) => url.pathname === chunk, (route) => route.fulfill({ status: 404, body: '' }));
+      // 先離開舊頁再歸零，舊頁的 load 才不會算進來
+      await page.goto('about:blank');
       chunks.length = 0;
+      loads = 0;
       await page.goto(VUE_URL);
       await expectLoadFailed(page, text, '#dashboardApp');
       await expect(page.locator('#dashboardApp [data-load-failed] button')).toBeVisible();
-      await expect(page.getByTestId('monitor-grid')).toBeVisible();
       // 給重試或自動重新載入發生的時間：這裡驗的是「沒有發生」，沒有可等的事件
       await page.waitForTimeout(1000);
 
       await expect(page).toHaveURL(VUE_URL);
       expect(chunks, 'dashboard chunk requests after the 404').toEqual([chunk]);
+
+      // 卡片都看不到了，不再輪詢 load；輪詢間隔 1 秒，3 秒足夠看出沒停
+      const stopped = loads;
+      expect(stopped, 'load requests before the failure').toBeGreaterThan(0);
+      await page.waitForTimeout(3000);
+      expect(loads, 'load requests after the failure').toBe(stopped);
     });
   });
 
@@ -645,7 +700,7 @@ test.describe('e624 vue node and wording', () => {
         res.setHeader('Content-Type', 'text/html;charset=utf-8');
         res.end(html);
       });
-      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], isInit: true, nginxExe: 'nginx', nginxDir: '' }));
+      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], diskSummary: DISK_SUMMARY, isInit: true, nginxExe: 'nginx', nginxDir: '' }));
       stub.set(LOAD, sendJson(LOAD_A));
       stub.set(NETWORK, sendJson({ send: 1, receive: 2, time: '00:00:00' }));
       stub.set('/adminPage/i18n', sendJson(stripped));
@@ -671,8 +726,12 @@ test.describe('e624 vue node and wording', () => {
       const note = page.getByTestId('node-note');
       await expect(note).toHaveText(fmt('monitorStr.nodeNote', descr));
       const noteBox = await note.boundingBox();
-      expect(noteBox.y).toBeLessThan((await page.getByTestId('system-card').boundingBox()).y);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '12.34');
+      expect(noteBox.y + noteBox.height).toBeLessThanOrEqual((await page.locator('#dashboardApp .dash-stats').boundingBox()).y);
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('12.34%');
+      await expect(statPart(page, 'disk', 'value')).toHaveText('25.00%');
+      // 前五張是本機資料，不標節點
+      for (const name of STATS.slice(0, 5)) await expect(statPart(page, name, 'node'), name).toHaveCount(0);
+      for (const name of STATS.slice(5)) await expect(statPart(page, name, 'node'), name).toHaveText(fmt('monitorStr.nodeTag', descr));
       expect(dictionaryHeaders).toContain('monitor');
       expect(stub.calls.filter((call) => call.path === '/adminPage/i18n')).toHaveLength(0);
       const text = await page.locator('#app').innerText();
@@ -681,8 +740,9 @@ test.describe('e624 vue node and wording', () => {
 
       expect((await (await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } })).json()).success).toBe(true);
       await openVue(page);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(stat(page, 'cpu')).toBeVisible();
       await expect(page.getByTestId('node-note')).toHaveCount(0);
+      await expect(page.locator('#dashboardApp .stat-node')).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       // 每一步各自 finally：前一步失敗也照樣切回本機、關 context、刪節點、關 stub
@@ -717,10 +777,11 @@ test.describe('e624 vue node and wording', () => {
         await routePageData(page, { isInit: true });
         await page.goto(VUE_URL);
         await expect(page.locator('#app h1')).toHaveText(tw['menuStr.monitor']);
-        await expect(page.getByTestId('cpu-detail')).toContainText(':');
+        await expect(statPart(page, 'cpu', 'sub')).toContainText(':');
         const text = await page.locator('#app').innerText();
         expect(text).toContain('CPU 使用率');
         expect(text).toContain('記憶體使用');
+        expect(text).toContain('磁碟使用');
         for (const word of ['內存', '線程', '磁盤']) expect(text).not.toContain(word);
       });
     } finally {
@@ -849,7 +910,7 @@ test.describe.serial('e624 closeNginxGuide', () => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       await page.goto(VUE_URL);
       await closeNginxGuide(page);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(stat(page, 'cpu')).toBeVisible();
       await expect(page.getByRole('dialog')).toHaveCount(0);
     });
   });
