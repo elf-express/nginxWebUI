@@ -48,7 +48,7 @@ class KeywordSearchSqliteTest {
 
 	@Test
 	void doubleUnderscoreIsLiteral() throws Exception {
-		assertEquals(List.of("a__b"), searchServers("a__b", "a__b", "axyb", "a_xb"));
+		assertEquals(List.of("a__b"), searchServers("a__b", "a__b", "axyb", "a_xb", "ax_b"));
 	}
 
 	@Test
