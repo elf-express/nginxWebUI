@@ -1,5 +1,7 @@
 package com.cym.controller.adminPage;
 
+import static com.cym.utils.MessageArgs.fillArgs;
+
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
@@ -25,7 +27,9 @@ import com.cym.config.VersionConfig;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
+import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaEnableService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
@@ -58,6 +62,8 @@ public class HaController extends BaseController {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaEnableService haEnableService;
 	@Inject
 	SettingService settingService;
 	@Inject
@@ -119,6 +125,41 @@ public class HaController extends BaseController {
 		Map<String, Object> obj = new LinkedHashMap<>();
 		obj.put("inUse", nic == null ? null : haService.probe(ip, nic.name()));
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 在這一台對一台節點啟用主備，這一台是主機；只限超管。mailMissing 是沒有設定通知信箱。
+	 * 要等備機套用 nginx 設定，最久可能 6 分鐘，見 {@link HaEnableService#enable}；呼叫端的逾時要比它長。
+	 */
+	@Mapping("enable")
+	public JsonResult enable(String remoteId, String vip) {
+		Admin admin = getAdmin();
+		if (!RemoteService.isSuperAdmin(admin)) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		HaEnableService.Failure failure = haEnableService.enable(admin, remoteId, vip);
+		return failure != null ? renderFailure(failure)
+				: writeWithNulls(renderSuccess(Map.of("mailMissing", StrUtil.isBlank(settingService.get("mail")))));
+	}
+
+	/** 主機啟用時請這一台當備機；只限超管。拒絕時什麼都沒改；內容相同的重送也回 applied */
+	@Mapping("apply")
+	public JsonResult apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId,
+			String authPass) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		Map<String, String> mail = new LinkedHashMap<>();
+		for (String key : HaEnableService.MAIL_KEYS) {
+			mail.put(key, Context.current().param(key));
+		}
+		HaEnableService.Failure failure = haEnableService.apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail);
+		return failure != null ? renderFailure(failure) : writeWithNulls(renderSuccess(Map.of("applied", true)));
+	}
+
+	/** arg 可能是對方節點給的純文字，前端也當純文字顯示，所以不跳脫 */
+	private JsonResult renderFailure(HaEnableService.Failure failure) {
+		return renderError(fillArgs(m.get(failure.key()), failure.arg()));
 	}
 
 	/**

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
@@ -24,6 +25,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GroupService;
+import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -97,6 +99,12 @@ class RemoteControllerTest {
 		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(haSyncService, "settingService", settingService);
 		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = "target/no-ha-home/";
+		HaService haService = new HaService();
+		ReflectUtil.setFieldValue(haService, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(haService, "settingService", settingService);
+		ReflectUtil.setFieldValue(controller, "haService", haService);
 
 		groupA = group("A");
 		groupB = group("B");

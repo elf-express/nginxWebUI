@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.controller.api.NginxApiController;
 import com.cym.model.Admin;
@@ -22,6 +23,7 @@ import com.cym.model.Group;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.GroupService;
+import com.cym.service.HaService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -58,6 +60,11 @@ class RemoteControllerPageTest {
 		controller.remoteService = new RemoteService();
 		controller.groupService = new GroupService();
 		ReflectUtil.setFieldValue(controller.groupService, "sqlHelper", db);
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = "target/no-ha-home/";
+		controller.haService = new HaService();
+		ReflectUtil.setFieldValue(controller.haService, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(controller.haService, "settingService", settings);
 		controller.versionConfig = new VersionConfig();
 		controller.versionConfig.currentVersion = "test";
 		controller.nginxApiController = new NginxApiController() {
