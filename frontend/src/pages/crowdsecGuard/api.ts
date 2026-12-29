@@ -111,6 +111,10 @@ export interface WafEventRule {
   ruleSource: 'vpatch' | 'crs' | string
   category: string
   message?: string | null
+  /** vpatch 規則的產品名稱；舊版回應沒有這個欄位 */
+  product?: string | null
+  /** vpatch 規則的 CVE 編號；舊版回應沒有這個欄位 */
+  cves?: string[]
 }
 
 export interface WafEvent {
@@ -126,11 +130,17 @@ export interface WafEvent {
   action: 'block' | 'log' | string
   message?: string | null
   rules: WafEventRule[]
+  /** 處理提示代碼，依後端給的順序顯示；舊版回應沒有這個欄位 */
+  hints?: string[]
 }
 
 export interface WafPage {
   records: WafEvent[]
   count: number
+  /** false 表示處理提示算不出來；舊版回應沒有這個欄位，一樣當作無法判斷 */
+  hintsKnown?: boolean
+  /** false 表示讀不到封鎖名單；舊版回應沒有這個欄位時視同 true */
+  banStatusKnown?: boolean
 }
 
 export interface WafStatus {
