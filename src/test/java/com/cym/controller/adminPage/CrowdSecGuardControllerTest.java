@@ -586,6 +586,54 @@ class CrowdSecGuardControllerTest {
 		assertEquals("TW", records.get(0).get("country"));
 	}
 
+	/** 補封鎖時間的 alert 查詢回 5xx：封鎖名單照列，封鎖時間顯示「—」 */
+	@Test
+	@SuppressWarnings("unchecked")
+	void bansKeepDashWhenActiveAlertsUnavailable() {
+		AtomicInteger alertCalls = new AtomicInteger();
+		CrowdSecGuardController controller = new CrowdSecGuardController();
+		ReflectUtil.setFieldValue(controller, "crowdSecClient", new CrowdSecClient() {
+			@Override
+			public boolean canRead() {
+				return true;
+			}
+
+			@Override
+			public boolean isConfigured() {
+				return true;
+			}
+
+			@Override
+			public String listBansRaw(boolean community) {
+				return "[{\"id\":1,\"scope\":\"Ip\",\"value\":\"1.2.3.4\"}]";
+			}
+
+			@Override
+			public String activeDecisionAlertsRaw() {
+				alertCalls.incrementAndGet();
+				throw new LapiUnavailableException("crowdsec activeDecisionAlerts HTTP 503");
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "geoLookup", new GeoLookup() {
+			@Override
+			public Country country(String ip) {
+				return Country.of("TW");
+			}
+		});
+
+		JsonResult result = controller.bans("local", "", 1, 20);
+
+		assertEquals(1, alertCalls.get());
+		assertTrue(result.isSuccess());
+		Map<String, Object> obj = (Map<String, Object>) result.getObj();
+		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
+		assertEquals(1, records.size());
+		assertEquals("1.2.3.4", records.get(0).get("value"));
+		assertTrue(records.get(0).containsKey("createdAt"));
+		assertEquals(null, records.get(0).get("createdAt"));
+		assertEquals(false, obj.get("createdAvailable"));
+	}
+
 	@Test
 	void requestCountryStopsAfterFirstUnavailable() {
 		AtomicInteger calls = new AtomicInteger();
