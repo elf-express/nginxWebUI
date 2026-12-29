@@ -39,10 +39,18 @@ const sections = computed(() => {
     categories: visibleCategories(d.categories.filter((c) => c.source === source), d.rules, q.value, showAll.value),
   }))
 })
-/** 每條規則的白話名稱與一句說明，以規則編號查 */
+/** 類別解釋，以類別 key 查；vpatch:<產品> 都用已知漏洞的解釋，不在 13 類內的代碼沒有解釋 */
+const categoryHelps = computed(() => new Map((data.value?.categories ?? []).map((c) => [
+  c.key,
+  plainCategory(c.key.startsWith('vpatch:') ? 'vpatch' : c.key, t)?.help,
+])))
+/** 每條規則的白話名稱、一句說明與英文原文，以規則編號查 */
 const plainRules = computed(() => new Map((data.value?.rules ?? []).map((r) => [
   r.key,
-  plainRule({ id: r.key, source: r.source, category: r.category, product: productOf(r.label), cves: r.cves }, t, getLang()),
+  {
+    ...plainRule({ id: r.key, source: r.source, category: r.category, product: productOf(r.label), cves: r.cves }, t, getLang()),
+    original: originalFields(r),
+  },
 ])))
 const statusMsg = computed(() => visibleStatusMessage(status.value ? statusMessage(status.value, t) : null, data.value, applying.value))
 // 只列命中且沒有搜尋字時才用「近 7 天沒有命中」的空狀態，其餘用 ant 預設
@@ -145,14 +153,8 @@ function rowName(row: unknown, scope: WafScope): string {
   return scope === 'rule' ? key : categoryName(key, t)
 }
 
-/** 類別解釋；vpatch:<產品> 都用已知漏洞的解釋，不在 13 類內的代碼沒有解釋 */
-function categoryHelp(key: string): string | undefined {
-  return plainCategory(key.startsWith('vpatch:') ? 'vpatch' : key, t)?.help
-}
-
 /** 英文原文只列非空白的欄位 */
-function originalFields(row: unknown): { name: string; value: string }[] {
-  const rule = row as WafRule
+function originalFields(rule: WafRule): { name: string; value: string }[] {
   return [
     { name: t('crowdsecWafStr.originalName'), value: rule.label },
     { name: t('crowdsecWafStr.originalDescription'), value: rule.description },
@@ -266,7 +268,7 @@ onBeforeUnmount(() => {
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <div class="waf-cat-name">{{ categoryName(record.key, t) }}</div>
-              <div v-if="categoryHelp(record.key)" class="waf-cat-help">{{ categoryHelp(record.key) }}</div>
+              <div v-if="categoryHelps.get(record.key)" class="waf-cat-help">{{ categoryHelps.get(record.key) }}</div>
             </template>
             <template v-else-if="column.key === 'action'">
               <Select class="waf-cat-action" size="small" style="width: 190px" :value="current('category', record).action"
@@ -293,8 +295,8 @@ onBeforeUnmount(() => {
                   <Tag v-for="c in rule.cves" :key="c" class="waf-cve">{{ c }}</Tag>
                   <details class="waf-rule-original">
                     <summary :aria-label="t('crowdsecWafStr.originalEnglishRule', rule.key)">{{ t('crowdsecWafStr.originalEnglish') }}</summary>
-                    <dl v-if="originalFields(rule).length > 0">
-                      <template v-for="f in originalFields(rule)" :key="f.name">
+                    <dl v-if="plainRules.get(rule.key)?.original.length">
+                      <template v-for="f in plainRules.get(rule.key)?.original" :key="f.name">
                         <dt>{{ f.name }}</dt>
                         <dd lang="en">{{ f.value }}</dd>
                       </template>
