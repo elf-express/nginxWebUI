@@ -188,6 +188,22 @@ describe('MonitorPage', () => {
     expect(card('mem')).toMatchObject({ value: '67.89%', sub: '( monitorStr.used:2.00G / monitorStr.total:8.00G )' })
   })
 
+  it('cards are not busy after the first load fails and busy again while reloading', async () => {
+    info.value = null
+    failed.value = true
+    await render()
+
+    for (const name of ['cpu', 'mem']) {
+      expect(card(name)?.value, name).toBe('—')
+      expect(card(name)?.busy, name).not.toBe(true)
+    }
+
+    failed.value = false
+    await flushPromises()
+
+    for (const name of ['cpu', 'mem']) expect(card(name)?.busy, name).toBe(true)
+  })
+
   it('system load is active only after page data is read', async () => {
     let fail!: (error: unknown) => void
     fetchMonitorPageData.mockReturnValueOnce(new Promise<MonitorPageData>((_resolve, reject) => { fail = reject }))

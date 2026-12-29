@@ -15,18 +15,19 @@ export function memDetail(info: Pick<MonitorLoad, 'usedMemory' | 'totalMemorySiz
   return `( ${t('monitorStr.used')}:${info.usedMemory} / ${t('monitorStr.total')}:${info.totalMemorySize} )`
 }
 
-/** 監控首頁的 CPU、記憶體、磁碟三張統計卡（E-833）；nodeLabel 非空字串代表遠端節點 */
+/** 監控首頁的 CPU、記憶體、磁碟三張統計卡（E-833）；nodeLabel 非空字串代表遠端節點，failed 是 load 失敗已停止 */
 export function systemCards(
   load: MonitorLoad | null,
   disk: DiskSummary | null | undefined,
   nodeLabel: string,
   t: Translate,
+  failed = false,
 ): StatCard[] {
   const node = nodeLabel ? { tag: t('monitorStr.nodeTag', nodeLabel) } : {}
   const ratio = (name: 'cpu' | 'mem', label: string, shown: { value: string; sub: string } | null): StatCard => ({
     name,
     label,
-    ...(shown ?? { value: DASH, busy: true }),
+    ...(shown ?? { value: DASH, busy: !failed }),
     ...node,
   })
   const usage = disk && Number.isFinite(disk.percent) ? disk : null

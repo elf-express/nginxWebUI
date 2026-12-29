@@ -55,6 +55,15 @@ describe('systemCards', () => {
     }
   })
 
+  it('cards show a dash and are not busy when the first load fails', () => {
+    const [cpu, mem] = systemCards(null, disk, '', key, true)
+    for (const card of [cpu, mem]) {
+      expect(card.value).toBe('—')
+      expect(card.sub).toBeUndefined()
+      expect(card.busy).not.toBe(true)
+    }
+  })
+
   it.each([
     [24.81, '24.81%'],
     [24.8, '24.80%'],

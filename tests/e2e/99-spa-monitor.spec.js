@@ -362,6 +362,7 @@ test.describe('e624 vue net chart', () => {
       for (const name of ['cpu', 'mem']) {
         await expect(statPart(page, name, 'value'), name).toHaveText('—');
         await expect(statPart(page, name, 'sub'), name).toHaveCount(0);
+        await expect(stat(page, name), name).not.toHaveAttribute('aria-busy', 'true');
       }
       reply = okJson(LOAD_A);
       await reload.click();
@@ -622,6 +623,11 @@ test.describe('e624 vue roles and dashboard', () => {
       page.on('request', (req) => {
         if (pathOf(req).includes('/js/spa/chunks/DashboardPage-')) chunks.push(pathOf(req));
       });
+      let loads = 0;
+      await page.route('**' + LOAD, (route) => {
+        loads += 1;
+        return route.fulfill(okJson(LOAD_A));
+      });
       // 檔名帶 hash，先正常開一次才知道；也確認攔的真的是儀表板分塊
       await openVue(page);
       await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
@@ -630,7 +636,10 @@ test.describe('e624 vue roles and dashboard', () => {
       const text = await dictionaryText(page);
 
       await page.route((url) => url.pathname === chunk, (route) => route.fulfill({ status: 404, body: '' }));
+      // 先離開舊頁再歸零，舊頁的 load 才不會算進來
+      await page.goto('about:blank');
       chunks.length = 0;
+      loads = 0;
       await page.goto(VUE_URL);
       await expectLoadFailed(page, text, '#dashboardApp');
       await expect(page.locator('#dashboardApp [data-load-failed] button')).toBeVisible();
@@ -639,6 +648,12 @@ test.describe('e624 vue roles and dashboard', () => {
 
       await expect(page).toHaveURL(VUE_URL);
       expect(chunks, 'dashboard chunk requests after the 404').toEqual([chunk]);
+
+      // 卡片都看不到了，不再輪詢 load；輪詢間隔 1 秒，3 秒足夠看出沒停
+      const stopped = loads;
+      expect(stopped, 'load requests before the failure').toBeGreaterThan(0);
+      await page.waitForTimeout(3000);
+      expect(loads, 'load requests after the failure').toBe(stopped);
     });
   });
 
