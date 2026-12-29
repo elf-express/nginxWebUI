@@ -39,7 +39,6 @@ import com.cym.service.UpstreamService;
 import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
-import com.cym.utils.BLogFileTailer;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.SendMailUtils;
 import com.cym.utils.TelnetUtils;
@@ -87,8 +86,6 @@ public class ScheduleTask {
 	MessageUtils m;
 	@Inject
 	HomeConfig homeConfig;
-	@Inject
-	BLogFileTailer bLogFileTailer;
 	@Inject
 	VersionConfig versionConfig;
 	@Inject

@@ -310,7 +310,7 @@ test('forward uses request path and master ctx', async ({ page }) => {
     }
     const query = new URL(received()[0].url, 'http://localhost').searchParams;
     expect(Buffer.from(query.get('ctx'), 'base64').toString()).toBe(LOCAL_CTX);
-    expect(query.get('showAdmin')).toBe('true');
+    expect(query.has('showAdmin')).toBe(false);
     expect(errors).toEqual([]);
   } finally {
     await page.setExtraHTTPHeaders({});
@@ -438,7 +438,7 @@ test('menu equals bootstrap items', async ({ page }) => {
 test('unknown icon falls back to appstore', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => {
-    itemsOf(obj).find((item) => item.key === 'basic').icon = 'layui-icon-unknown';
+    itemsOf(obj).find((item) => item.key === 'basic').icon = 'unknown';
   });
   await openShell(page, '/adminPage/basic');
   const rows = page.locator('#adminShellApp nav li.ant-menu-item');

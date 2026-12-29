@@ -6,8 +6,6 @@ public class DiskInfo {
 	String useSpace;
 	String totalSpace;
 
-	String percent;
-
 	/** 0–100 的使用率數字，給監控首頁 pageData（E-739） */
 	Double percentValue;
 
@@ -17,16 +15,6 @@ public class DiskInfo {
 
 	public void setPercentValue(Double percentValue) {
 		this.percentValue = percentValue;
-	}
-	
-	
-	
-	public String getPercent() {
-		return percent;
-	}
-
-	public void setPercent(String percent) {
-		this.percent = percent;
 	}
 
 	public String getPath() {

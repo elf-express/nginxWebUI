@@ -12,6 +12,7 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.testsupport.FakeLapi;
@@ -444,5 +445,116 @@ class CrowdSecClientLapiTest {
 		} finally {
 			other.close();
 		}
+	}
+
+	/** 5xx 當成連不上；訊息只有端點名與狀態碼，不含密碼、金鑰與 LAPI 回應內容 */
+	private static void assertLapiUnavailable(String message, Executable call) {
+		CrowdSecClient.LapiUnavailableException e = assertThrows(CrowdSecClient.LapiUnavailableException.class, call);
+		assertEquals(message, e.getMessage());
+		assertFalse(e.getMessage().contains(PASSWORD), e.getMessage());
+		assertFalse(e.getMessage().contains(KEY), e.getMessage());
+		assertFalse(e.getMessage().contains("error"), e.getMessage());
+	}
+
+	/** 5xx 以外的非 2xx 仍是一般失敗，不能被當成連不上 */
+	private static void assertPlainFailure(int status, Executable call) {
+		IllegalStateException e = assertThrows(IllegalStateException.class, call);
+		assertFalse(e instanceof CrowdSecClient.LapiUnavailableException, "status " + status);
+		assertTrue(e.getMessage().contains("HTTP " + status), e.getMessage());
+	}
+
+	@Test
+	void postAlertServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+
+		lapi.postAlertsStatus = 502;
+		assertLapiUnavailable("crowdsec ban range HTTP 502", () -> c.banRange("198.51.100.0/24", "4h", "nginxwebui:t"));
+
+		lapi.postAlertsStatus = 400;
+		assertPlainFailure(400, () -> c.banRange("198.51.100.0/24", "4h", "nginxwebui:t"));
+		assertEquals(2, lapi.alertBodies.size());
+	}
+
+	@Test
+	void postAlertServerErrorAfterReloginIsLapiUnavailable() {
+		CrowdSecClient c = client();
+		c.banIp("192.0.2.1", "4h", "nginxwebui:t");
+		assertEquals(1, lapi.logins.get());
+		assertEquals(1, lapi.alertBodies.size());
+
+		// 快取的 token 失效：第一次送出回 401，重新登入後第二次才回 503
+		lapi.revokeTokens();
+		lapi.postAlertsStatus = 503;
+		assertLapiUnavailable("crowdsec ban ip HTTP 503", () -> c.banIp("192.0.2.2", "4h", "nginxwebui:t"));
+		assertEquals(2, lapi.logins.get());
+		assertEquals(2, lapi.alertBodies.size());
+
+		lapi.revokeTokens();
+		lapi.postAlertsStatus = 400;
+		assertPlainFailure(400, () -> c.banIp("192.0.2.3", "4h", "nginxwebui:t"));
+		assertEquals(3, lapi.logins.get());
+	}
+
+	@Test
+	void deleteByReasonEqualsServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+
+		lapi.deleteStatus = 500;
+		assertLapiUnavailable("crowdsec deleteDecisions HTTP 500",
+				() -> c.deleteDecisionsByReasonEquals("nginxwebui:as-ban:AS64500"));
+
+		lapi.deleteStatus = 400;
+		assertPlainFailure(400, () -> c.deleteDecisionsByReasonEquals("nginxwebui:as-ban:AS64500"));
+		assertEquals(2, lapi.deletes.size());
+	}
+
+	@Test
+	void deleteDecisionServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+
+		lapi.deleteStatus = 503;
+		assertLapiUnavailable("crowdsec deleteDecision HTTP 503", () -> c.deleteDecision("42"));
+
+		lapi.deleteStatus = 400;
+		assertPlainFailure(400, () -> c.deleteDecision("42"));
+		assertEquals(List.of("/v1/decisions/42", "/v1/decisions/42"), lapi.deletes);
+	}
+
+	@Test
+	void listDecisionsServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+
+		lapi.decisionsStatus = 503;
+		assertLapiUnavailable("crowdsec listDecisions HTTP 503",
+				() -> c.deleteDecisionsByReasonPrefix("nginxwebui:as-ban:AS"));
+
+		lapi.decisionsStatus = 400;
+		assertPlainFailure(400, () -> c.deleteDecisionsByReasonPrefix("nginxwebui:as-ban:AS"));
+		assertEquals(2, lapi.decisionQueries.size());
+		assertTrue(lapi.deletes.isEmpty());
+	}
+
+	@Test
+	void listAlertsServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+
+		lapi.alertsStatus = 503;
+		assertLapiUnavailable("crowdsec listAlerts HTTP 503", () -> c.listAlertsRaw(5));
+
+		lapi.alertsStatus = 400;
+		assertPlainFailure(400, () -> c.listAlertsRaw(5));
+	}
+
+	@Test
+	void serverErrorBoundaries() {
+		CrowdSecClient c = client();
+
+		for (int status : new int[] { 500, 599 }) {
+			lapi.decisionsStatus = status;
+			assertLapiUnavailable("crowdsec decisions HTTP " + status, () -> c.decisionsForIpRaw("203.0.113.5"));
+		}
+
+		lapi.decisionsStatus = 499;
+		assertPlainFailure(499, () -> c.decisionsForIpRaw("203.0.113.5"));
 	}
 }

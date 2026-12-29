@@ -509,6 +509,16 @@ class DashboardServiceTest {
 	}
 
 	@Test
+	void singleTrailingFieldLineIsAmbiguousWhenSiteSelected() {
+		lines.add(BlockedRequestLogReader.parse("198.51.100.1 - - [04/Dec/2026:09:30:00 +0000] "
+				+ "\"GET /a HTTP/1.1\" 200 0 \"-\" \"curl/8.0\" \"shop.example.test\""));
+		Map<String, Object> shop = section("s-shop", 3600, "traffic");
+		assertEquals(0L, data(shop).get("requests"));
+		assertTrue(reasons(shop).contains("ambiguous_host"));
+		assertEquals(1L, data(section("", 3600, "traffic")).get("requests"));
+	}
+
+	@Test
 	void wafNoHostCountsForDefaultSite() {
 		defaultSiteAndOther();
 		event("198.51.100.9", "2026-12-04T09:10:00Z", null, ",vpatch,");

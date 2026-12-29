@@ -249,7 +249,7 @@ test.describe('e810 vue monitor', () => {
   test('vue pages do not request echarts.min.js', async ({ browser }) => {
     const ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
     try {
-      for (const [url, ready] of [['/adminPage/basic', '#app h1'], ['/adminPage/monitor', '[data-testid="system-card"]']]) {
+      for (const [url, ready] of [['/adminPage/basic', '#app h1'], ['/adminPage/monitor', '[data-testid="stat-cpu"]']]) {
         const page = await ctx.newPage();
         const errors = trackPageErrors(page);
         const echarts = [];

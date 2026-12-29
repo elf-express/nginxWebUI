@@ -1,14 +1,9 @@
-import { DASH, type StatCard } from '../dashboard/model'
-import type { DiskSummary, MonitorDisk, MonitorLoad } from './types'
+import type { StatCard } from '../dashboard/model'
+import type { DiskSummary, MonitorLoad } from './types'
+
+const DASH = '—'
 
 type Translate = (key: string, ...args: (string | number)[]) => string
-
-/** 進度條的值：去掉 %、夾在 0–100；讀不到時為 0 */
-export function ratioValue(value: string | number | null | undefined): number {
-  const n = typeof value === 'number' ? value : Number.parseFloat(String(value ?? '').replace('%', ''))
-  if (!Number.isFinite(n)) return 0
-  return Math.min(100, Math.max(0, n))
-}
 
 /** CPU 卡的說明，格式同舊頁：( 核心數:N / 執行緒數:M ) */
 export function cpuDetail(info: Pick<MonitorLoad, 'cpuCount' | 'threadCount'>, t: Translate): string {
@@ -20,18 +15,19 @@ export function memDetail(info: Pick<MonitorLoad, 'usedMemory' | 'totalMemorySiz
   return `( ${t('monitorStr.used')}:${info.usedMemory} / ${t('monitorStr.total')}:${info.totalMemorySize} )`
 }
 
-/** 監控首頁的 CPU、記憶體、磁碟三張統計卡（E-833）；nodeLabel 非空字串代表遠端節點 */
+/** 監控首頁的 CPU、記憶體、磁碟三張統計卡（E-833）；nodeLabel 非空字串代表遠端節點，failed 是 load 失敗已停止 */
 export function systemCards(
   load: MonitorLoad | null,
   disk: DiskSummary | null | undefined,
   nodeLabel: string,
   t: Translate,
+  failed = false,
 ): StatCard[] {
   const node = nodeLabel ? { tag: t('monitorStr.nodeTag', nodeLabel) } : {}
   const ratio = (name: 'cpu' | 'mem', label: string, shown: { value: string; sub: string } | null): StatCard => ({
     name,
     label,
-    ...(shown ?? { value: DASH, busy: true }),
+    ...(shown ?? { value: DASH, busy: !failed }),
     ...node,
   })
   const usage = disk && Number.isFinite(disk.percent) ? disk : null
@@ -46,9 +42,4 @@ export function systemCards(
       ...node,
     },
   ]
-}
-
-/** 磁碟一列：路徑 (已用 / 總共)；路徑原樣回傳，由 Vue 文字插值顯示 */
-export function diskLabel(disk: MonitorDisk): string {
-  return `${disk.path} (${disk.used} / ${disk.total})`
 }

@@ -245,8 +245,18 @@ Vue 外框 MUST 照字面顯示管理員名稱、Nginx 模組、節點名稱與�
 
 #### Scenario: ctx 含引號與角括號
 
-- **WHEN** 以 ctx `//a'"<b>` 渲染 `common.html`、`shell.html`、`spa_mount.html`、監控首頁殼 `monitor/spa.html`（含 head 的 CSS `<link>`）這 4 個模板
-- **THEN** 輸出沒有未跳脫的 `'"<b>`。
+- **WHEN** ctx 為 `//a'"<b>`，逐一渲染 `adminPage/` 底下的每一個模板（`spa_mount.html` 另給 `spaEntry`）
+- **THEN** 每一份輸出都沒有未跳脫的 `'"<b>`。
+
+#### Scenario: 一般的網址來源照常輸出
+
+- **WHEN** ctx 為 `//a.test:8080`，逐一渲染 `adminPage/` 底下的每一個模板
+- **THEN** 除了不輸出網址來源的 `index.html`、`shell.html`，每一份輸出都含 `//a.test:8080/`。
+
+#### Scenario: 一般網址下各頁的資源照常載入
+
+- **WHEN** 以一般網址登入後，逐一開 18 個登入後的後台頁（`/adminPage/` 下的 `monitor`、`basic`、`http`、`stream`、`upstream`、`server`、`conf`、`template`、`protectionCert`、`crowdsecGuard`、`siteResource`、`log`、`operateLog`、`export`、`remote`、`admin`、`sso`，以及 `/adminPage/log/tail?id=<任意值>`；登入殼與 noServer 殼除外）
+- **THEN** 每一頁都向同源的 `/js/spa/<入口>.css` 與 `/js/spa/<入口>.js` 各發出請求，入口腳本回 200。
 
 #### Scenario: spaEntry 含雙引號
 
