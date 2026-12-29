@@ -32,6 +32,10 @@ async function load() {
 
 async function submit() {
   if (saving.value || !setting.value) return
+  if (!callbackUrl.value.trim()) {
+    message.error(t('ssoStr.callbackRequired'))
+    return
+  }
   saving.value = true
   try {
     await saveSso({ ...setting.value, callbackUrl: callbackUrl.value, clientSecret: clientSecret.value })

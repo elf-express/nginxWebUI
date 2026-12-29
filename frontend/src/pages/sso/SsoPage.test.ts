@@ -151,3 +151,49 @@ it.each(missingCallbacks)('keeps the typed callback when the reload has none: %s
   expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(typedCallback)
   wrapper.unmount()
 })
+
+it.each([['empty', ''], ['blank', '   ']])('refuses a blank callback url: %s', async (_, blank) => {
+  const error = vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  const success = vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+
+  await wrapper.get<HTMLInputElement>('#callbackUrl').setValue(blank)
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request).toHaveBeenLastCalledWith('/adminPage/sso/pageData', expect.anything())
+  expect(request.mock.calls.map(([url]) => url)).not.toContain('/adminPage/sso/save')
+  expect(error.mock.calls).toEqual([['ssoStr.callbackRequired']])
+  expect(success).toHaveBeenCalledTimes(0)
+  expect(wrapper.get('button').classes()).not.toContain('ant-btn-loading')
+  expect(wrapper.get<HTMLInputElement>('#callbackUrl').element.value).toBe(blank)
+  expect(Object.fromEntries(
+    Object.keys(fields).map((key) => [key, wrapper.get<HTMLInputElement>(`#${key}`).element.value]),
+  )).toEqual(fields)
+  wrapper.unmount()
+})
+
+it('saves with other fields cleared', async () => {
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  request.mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+    .mockResolvedValueOnce(response(null))
+    .mockResolvedValueOnce(response({ ...fields, clientSecretSet: true }))
+  const cleared = { codeUrl: '', tokenUrl: '', userinfoUrl: '', jsonpath: '', clientID: '' }
+  const wrapper = mount(SsoPage)
+  await flushPromises()
+
+  for (const key of Object.keys(cleared)) await wrapper.get<HTMLInputElement>(`#${key}`).setValue('')
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+
+  expect(request).toHaveBeenNthCalledWith(2, '/adminPage/sso/save', expect.objectContaining({ method: 'POST' }))
+  expect(Object.fromEntries(request.mock.calls[1][1].body)).toEqual({
+    ...cleared, clientSecret: '', callbackUrl: callbackUrlOf(location.origin),
+  })
+  wrapper.unmount()
+})
