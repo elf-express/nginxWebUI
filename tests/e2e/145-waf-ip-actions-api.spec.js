@@ -9,9 +9,9 @@ const path = require('path');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost } = require('./helpers');
 
 // WAF 事件頁一次封鎖或放行多個 IP 與網段的後端（E-940）：targets/preview 與 targets/apply。
-// 本檔另起一個 server（18104）與假 LAPI；解析與判準的細節由 JUnit（CrowdSecTargetServiceTest）驗證。
+// 本檔另起一個 server（18145）與假 LAPI；解析與判準的細節由 JUnit（CrowdSecTargetServiceTest）驗證。
 
-const PORT = 18104;
+const PORT = 18145;
 const BASE = `http://localhost:${PORT}`;
 // 放在已被 .gitignore 的 test-data/ 底下
 const DATA_DIR = path.join(__dirname, 'test-data', 'waf-ip-actions').replace(/\\/g, '/');
