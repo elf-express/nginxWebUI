@@ -86,6 +86,12 @@ public class RemoteController extends BaseController {
 
 	/** 節點送來的同步欄位；categories 只有封包真的帶了的類別 */
 	private record SyncRequest(String syncId, String sourceId, List<String> categories, boolean haApply, String haToken) {
+		/** 預設的 toString 會印出 haToken，寫進 log 或例外就外洩 */
+		@Override
+		public String toString() {
+			return "SyncRequest[syncId=" + syncId + ", sourceId=" + sourceId + ", categories=" + categories + ", haApply=" + haApply
+					+ ", haToken=***]";
+		}
 	}
 
 	Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -894,6 +900,16 @@ public class RemoteController extends BaseController {
 		return request.haApply() && haSyncService.isFromPairedMaster(request.sourceId(), request.syncId(), request.haToken());
 	}
 
+	/** 剛寫入的各類指紋；算不出來回 null：照樣要套用，只是記不了基準 */
+	private Map<String, String> writtenFingerprints(SyncRequest request) {
+		try {
+			return haSyncService.fingerprints(request.categories());
+		} catch (Exception e) {
+			logger.warn("Sync baseline from node {} not prepared ({})", request.sourceId(), e.getClass().getSimpleName());
+			return null;
+		}
+	}
+
 	/** 前面的類別可能已經換掉了，所以備機這端也要記；記不了時仍回原本的錯誤 */
 	private void markWriteFailed(SyncRequest request) {
 		try {
@@ -916,22 +932,26 @@ public class RemoteController extends BaseController {
 		boolean saved = false;
 		try {
 			if (isFromPairedMaster(request)) {
+				// 套用要等 nginx，途中備機的資料可能又被改，所以指紋先取好
+				Map<String, String> snapshot = writtenFingerprints(request);
 				apply = Boolean.FALSE.equals(filesOk) ? new HaApplyResult(false, "files", false, m.get("remoteStr.haFiles"))
 						: haSyncService.applyLocal();
-				if (apply.ok()) {
-					haSyncService.commitSelf(syncId, categories);
-					haSyncService.clearPending(sourceId, categories);
-				} else {
+				if (!apply.ok()) {
 					haSyncService.markFailed(sourceId, categories);
+				} else if (snapshot != null) {
+					haSyncService.commitSelf(syncId, snapshot);
+					haSyncService.clearPending(sourceId, categories);
 				}
+				saved = snapshot != null;
 			} else {
 				List<String> synced = Boolean.FALSE.equals(filesOk) ? categories.stream().filter(name -> !CERT.equals(name)).toList()
 						: categories;
+				if (Boolean.FALSE.equals(filesOk)) haSyncService.forgetSelf(CERT);
 				haSyncService.commitSelf(syncId, synced);
 				// 自稱是配對的主機卻驗不過：可能是別人冒用識別，不動原配對那一組
 				if (!request.haApply() || !haSyncService.isPeerNode(sourceId)) haSyncService.markResynced(sourceId, synced);
+				saved = true;
 			}
-			saved = true;
 		} catch (Exception e) {
 			// 資料已經寫入，仍回成功；不回編號，來源就不會提交基準。有套用過時結果還是要讓主機知道
 			logger.warn("Sync baseline from node {} not saved ({})", sourceId, e.getClass().getSimpleName());

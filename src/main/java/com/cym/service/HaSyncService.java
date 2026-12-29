@@ -2,6 +2,7 @@ package com.cym.service;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -134,6 +136,15 @@ public class HaSyncService {
 		return digest(category, source -> sqlHelper.findAll(source.type()));
 	}
 
+	/** 本機資料庫現在這幾類的指紋 */
+	public Map<String, String> fingerprints(List<String> categories) {
+		Map<String, String> values = new LinkedHashMap<>();
+		for (String category : categories) {
+			values.put(category, fingerprint(category));
+		}
+		return values;
+	}
+
 	/** 封包裡各類的指紋；和打包當下的資料庫相同。封包沒有帶的類別不會和任何資料庫的指紋相同 */
 	public Map<String, String> fingerprints(AsycPack pack, List<String> categories) {
 		Map<String, String> values = new LinkedHashMap<>();
@@ -171,11 +182,20 @@ public class HaSyncService {
 
 	/** 別人同步進本機、寫入完成後，記下這次各類的基準；指紋取自現在的資料庫，因為匯入會改寫部分欄位 */
 	public void commitSelf(String syncId, List<String> categories) {
-		Map<String, String> values = new LinkedHashMap<>();
-		for (String category : categories) {
-			values.put(category, fingerprint(category));
+		commitSelf(syncId, fingerprints(categories));
+	}
+
+	/** 同上，但用先前取好的指紋：寫入後還要套用時，中間改過的資料不可以算進基準 */
+	public void commitSelf(String syncId, Map<String, String> snapshot) {
+		commit(SELF, syncId, snapshot);
+	}
+
+	/** 這一類寫進來了卻不能記成同步過：舊的基準也不能留，資料列沒變時會和它相符 */
+	public void forgetSelf(String category) {
+		String key = BASELINE + SELF + "." + category;
+		if (settingService.get(key) != null) {
+			settingService.applyChanges(Map.of(), Set.of(key));
 		}
-		commit(SELF, syncId, values);
 	}
 
 	/** 在同一個交易寫入，不會只記一半 */
@@ -375,15 +395,31 @@ public class HaSyncService {
 					}
 					Path file = base.resolve(entry.getName()).normalize();
 					if (!file.startsWith(base) || !Files.isRegularFile(file)
-							|| !DigestUtil.sha256Hex(zip.readAllBytes()).equals(DigestUtil.sha256Hex(file.toFile()))) {
+							|| !Arrays.equals(sha256(zip), sha256(file))) {
 						return false;
 					}
 				}
 			}
 			return count == entryCount(bytes);
-		} catch (IOException | RuntimeException e) {
+		} catch (IOException | NoSuchAlgorithmException | RuntimeException e) {
 			return false;
 		}
+	}
+
+	private static byte[] sha256(Path file) throws IOException, NoSuchAlgorithmException {
+		try (InputStream in = Files.newInputStream(file)) {
+			return sha256(in);
+		}
+	}
+
+	/** 分段讀，不把整個檔案放進記憶體；讀完不關閉 in，zip 還要接著讀下一項 */
+	private static byte[] sha256(InputStream in) throws IOException, NoSuchAlgorithmException {
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		byte[] buffer = new byte[8192];
+		for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
+			digest.update(buffer, 0, read);
+		}
+		return digest.digest();
 	}
 
 	/** 檔尾記錄的項目數；ZipInputStream 遇到不是 zip 或被截斷的內容不一定丟例外，要靠它發現。讀不到回 -1 */
