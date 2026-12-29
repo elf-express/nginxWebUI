@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { confirmAction, confirmDelete } from '../../shared/confirm'
 import { Modal, message } from 'ant-design-vue'
-import { ApiError } from '../../shared/http'
+import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
@@ -13,7 +13,7 @@ import HaEnableModal from './HaEnableModal.vue'
 import HaStatusPanel from './HaStatusPanel.vue'
 import RemotePage from './RemotePage.vue'
 import * as api from './api'
-import { enableHa, fetchHaStatus } from './haApi'
+import { disableHa, enableHa, fetchHaStatus, type HaDisableResult } from './haApi'
 import { fetchCmdTree } from './opsApi'
 import type { HaStatus, RemoteRow } from './types'
 
@@ -247,6 +247,14 @@ async function showHa(status: HaStatus, superAdmin = true) {
       await entry(id).trigger('click')
       await flushPromises()
     },
+    async submitVip() {
+      const field = document.querySelector<HTMLInputElement>('#ha-vip')!
+      field.value = '192.0.2.100'
+      field.dispatchEvent(new Event('input'))
+      await flushPromises()
+      modalButton('.ant-btn-primary').click()
+      await flushPromises()
+    },
     async wait(seconds: number) {
       vi.advanceTimersByTime(seconds * 1000)
       await flushPromises()
@@ -262,6 +270,12 @@ function pendingRead() {
     resolve(status)
     await flushPromises()
   }
+}
+async function failRows(w: Awaited<ReturnType<typeof showHa>>['w']) {
+  vi.mocked(api.fetchRows).mockRejectedValueOnce('failed')
+  w.getComponent(GroupFormModal).vm.$emit('saved')
+  await flushPromises()
+  expect(w.text()).toContain('spaStr.loadFailed')
 }
 const modalButton = (selector: string) => document.querySelector<HTMLButtonElement>('.ant-modal-footer ' + selector)!
 
@@ -307,10 +321,57 @@ it.each([
   expect(w.find('tbody .ant-tag').exists()).toBe(false)
   expect(entry('s').attributes('disabled')).toBeDefined()
 })
-it('status panel comes before the table', async () => {
+it('status panel, toolbar and table come in this order', async () => {
   const { w, panel } = await showHa(on)
-  const position = panel.element.compareDocumentPosition(w.get('.ant-table').element)
-  expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const order = [panel.element, w.get('.spa-toolbar').element, w.get('.ant-table').element]
+  for (const [i, next] of order.slice(1).entries()) {
+    expect(order[i].compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  }
+})
+
+it('failed node list keeps the status panel and offers a reload', async () => {
+  vi.mocked(api.fetchRows).mockRejectedValueOnce('failed')
+  const { w, panel } = await showHa(on)
+  expect(panel.text()).toContain('192.0.2.100')
+  expect(w.find('.spa-toolbar').exists()).toBe(false)
+  expect(w.find('.ant-table').exists()).toBe(false)
+  const alert = w.get('.ant-alert-error')
+  expect(alert.get('.ant-alert-message').text()).toBe('spaStr.loadFailed')
+  expect(alert.get('button').text()).toBe('spaStr.reload')
+  await alert.get('button').trigger('click')
+  await flushPromises()
+  expect(w.find('.ant-alert-error').exists()).toBe(false)
+  expect(w.find('.spa-toolbar').exists()).toBe(true)
+  expect(w.get('.ant-table').text()).toContain('Local')
+})
+it('node list failing while disabling keeps the panel, its result and the reread', async () => {
+  const { w, panel } = await showHa(on)
+  let finish!: (result: HaDisableResult) => void
+  vi.mocked(disableHa).mockReturnValue(new Promise(resolve => { finish = resolve }))
+  await w.get('[data-action="ha-disable"]').trigger('click')
+  await flushPromises()
+  modalButton('.ant-btn-primary').click()
+  await flushPromises()
+  expect(disableHa).toHaveBeenCalledOnce()
+  const before = panel.element
+  await failRows(w)
+  vi.mocked(fetchHaStatus).mockResolvedValue(off)
+  finish({})
+  await flushPromises()
+  expect(w.getComponent(HaStatusPanel).element).toBe(before)
+  expect(panel.text()).toContain('remoteStr.haDisabled')
+  expect(reads()).toBe(2)
+  expect(panel.props('status')).toEqual(off)
+})
+it('node list failing keeps running sync and enable dialogs reporting back', async () => {
+  const { w } = await showHa(off)
+  await failRows(w)
+  w.getComponent(AsycModal).vm.$emit('done')
+  await flushPromises()
+  expect(reads()).toBe(2)
+  w.getComponent(HaEnableModal).vm.$emit('enabled')
+  await flushPromises()
+  expect(reads()).toBe(3)
 })
 
 it('enabled rereads the status without closing the dialog', async () => {
@@ -322,6 +383,28 @@ it('enabled rereads the status without closing the dialog', async () => {
   expect(dialog.props('open')).toBe(true)
   dialog.vm.$emit('close')
   await flushPromises()
+  expect(dialog.props('open')).toBe(false)
+  expect(reads()).toBe(3)
+})
+it('closing after a failed enable rereads the status', async () => {
+  const { panel, openEntry, submitVip } = await showHa(off)
+  await openEntry('s2')
+  vi.mocked(enableHa).mockRejectedValue(new Error('timeout'))
+  await submitVip()
+  expect(enableHa).toHaveBeenCalledOnce()
+  expect(reads()).toBe(1)
+  vi.mocked(fetchHaStatus).mockResolvedValue(on)
+  modalButton('.ant-btn:not(.ant-btn-primary)').click()
+  await flushPromises()
+  expect(reads()).toBe(2)
+  expect(panel.props('status')).toEqual(on)
+  expect(document.activeElement).toBe(panel.element)
+})
+it('successful enable rereads only once', async () => {
+  const { dialog, openEntry, submitVip } = await showHa(off)
+  await openEntry('s2')
+  vi.mocked(enableHa).mockResolvedValue({ mailMissing: false })
+  await submitVip()
   expect(dialog.props('open')).toBe(false)
   expect(reads()).toBe(2)
 })
@@ -341,6 +424,27 @@ it('sync done rereads while the sync dialog stays open and marks only that read'
   await wait(30)
   expect(reads()).toBe(3)
   expect(panel.props('afterSync')).toBe(false)
+})
+it('sync mark survives a failed read until the next successful one', async () => {
+  const { w, panel, wait } = await showHa(different)
+  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
+  w.getComponent(AsycModal).vm.$emit('done')
+  await flushPromises()
+  expect(panel.props()).toMatchObject({ loadError: true, afterSync: false })
+  await wait(30)
+  expect(panel.props()).toMatchObject({ loadError: false, afterSync: true })
+  await wait(30)
+  expect(panel.props('afterSync')).toBe(false)
+})
+it('sync mark survives a replaced read', async () => {
+  const { w, panel } = await showHa(different)
+  const finish = pendingRead()
+  w.getComponent(AsycModal).vm.$emit('done')
+  panel.vm.$emit('changed')
+  await flushPromises()
+  expect(panel.props('afterSync')).toBe(true)
+  await finish(on)
+  expect(panel.props()).toMatchObject({ status: different, afterSync: true })
 })
 it('previous status only advances on success', async () => {
   const { panel, wait } = await showHa(different)
@@ -451,6 +555,13 @@ it('failed poll keeps the last status, keeps polling and clears the error only o
   await finish(on)
   expect(panel.props('loadError')).toBe(false)
 })
+it('expired session does not show a status error', async () => {
+  const { panel, wait } = await showHa(on)
+  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new SessionExpiredError())
+  await wait(30)
+  expect(reads()).toBe(2)
+  expect(panel.props()).toMatchObject({ status: on, loadError: false })
+})
 it('page reload reads the status again', async () => {
   vi.mocked(api.fetchRows).mockRejectedValueOnce('failed')
   const { w } = await show()
@@ -460,25 +571,23 @@ it('page reload reads the status again', async () => {
   expect(fetchHaStatus).toHaveBeenCalledTimes(2)
 })
 
-it('cancelling returns focus to the entry', async () => {
-  const { entry, openEntry } = await showHa(off)
-  await openEntry('s2')
+// Safari 點按鈕不會給它焦點，ant 就沒有地方可還
+it.each([true, false])('cancelling returns focus to the entry (focused by click=%s)', async focused => {
+  const { entry } = await showHa(off)
+  if (focused) entry('s2').element.focus()
+  await entry('s2').trigger('click')
+  await flushPromises()
   expect(document.activeElement!.id).toBe('ha-vip')
   modalButton('.ant-btn:not(.ant-btn-primary)').click()
   await flushPromises()
   expect(document.activeElement).toBe(entry('s2').element)
 })
 it('focus moves to the status panel once enabling disables the entry', async () => {
-  const { panel, dialog, entry, openEntry } = await showHa(off)
+  const { panel, dialog, entry, openEntry, submitVip } = await showHa(off)
   await openEntry('s2')
   vi.mocked(enableHa).mockResolvedValue({ mailMissing: false })
   const finish = pendingRead()
-  const field = document.querySelector<HTMLInputElement>('#ha-vip')!
-  field.value = '192.0.2.100'
-  field.dispatchEvent(new Event('input'))
-  await flushPromises()
-  modalButton('.ant-btn-primary').click()
-  await flushPromises()
+  await submitVip()
   expect(enableHa).toHaveBeenCalledWith('s2', '192.0.2.100')
   expect(dialog.props('open')).toBe(false)
   expect(document.activeElement).not.toBe(document.body)

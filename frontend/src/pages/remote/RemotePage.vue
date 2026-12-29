@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Button, Switch, Tag, Typography } from 'ant-design-vue'
+import { Alert, Button, Switch, Tag, Typography } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import { confirmAction, confirmDelete } from '../../shared/confirm'
+import { SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { buildTree, descendantIds, toPickerNodes, type PickerNode } from '../../shared/tree'
@@ -83,18 +84,23 @@ const haState = (record: Record<string, unknown>) => haRowState(record as unknow
 /** 只採用最後發出的那一次；停用前發出的讀取晚回來時是舊狀態 */
 let haRequest = 0
 let haReading = false
+/** 同步完還沒有成功讀到狀態 */
+let haSynced = false
 async function readHa(afterSync = false) {
   const request = ++haRequest
   haReading = true
+  if (afterSync) haSynced = true
   try {
     const status = await fetchHaStatus()
     if (request !== haRequest) return
     haPrev.value = haStatus.value
     haStatus.value = status ?? null
-    haAfterSync.value = afterSync
+    haAfterSync.value = haSynced
+    haSynced = false
     haLoadError.value = false
-  } catch {
-    if (request === haRequest) haLoadError.value = true
+  } catch (e) {
+    // 登入過期時頁面正在轉到登入頁
+    if (request === haRequest && !(e instanceof SessionExpiredError)) haLoadError.value = true
   } finally {
     if (request === haRequest) haReading = false
   }
@@ -124,6 +130,8 @@ function openHa(id: string, event: MouseEvent) {
 }
 function closeHa() {
   haOpen.value = false
+  // 啟用逾時或斷線時後端可能已經啟用；啟用成功時 enabled 已經在讀了
+  if (!haReading) void readHa()
   void nextTick(() => haEntry?.isConnected && !haEntry.disabled ? haEntry.focus() : focusHaPanel())
 }
 
@@ -221,91 +229,100 @@ function remove(id: string) {
 </script>
 
 <template>
-  <PageFrame title-key="menuStr.remote" :load-error="loadError" @reload="load">
-    <template #toolbar>
-      <Button type="primary" data-action="add-remote" :disabled="!page" @click="openForm('server')">
-        {{ t('remoteStr.add') }}
-      </Button>
-      <Button v-if="page?.superAdmin" data-action="add-group" @click="openForm('group')">
-        {{ t('remoteStr.addGroup') }}
-      </Button>
-      <Button data-action="cmd" :disabled="!page" @click="cmdOpen = true">{{ t('remoteStr.cmdGroup') }}</Button>
-      <Button data-action="asyc" :disabled="!page" @click="asycOpen = true">{{ t('remoteStr.asycSelect') }}</Button>
-      <Button v-if="page?.superAdmin" data-action="monitor" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
-      <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
-    </template>
+  <PageFrame title-key="menuStr.remote">
+    <!-- 不用 PageFrame 的 loadError 與 toolbar：前者會卸載狀態區，停用結果就不見了；後者排在狀態區前面 -->
     <HaStatusPanel
       ref="haPanel" :status="haStatus" :prev="haPrev" :after-sync="haAfterSync" :load-error="haLoadError"
       @changed="readHa()"
     />
-    <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.dataIndex === 'descr' && haState(record).haStandby">
-          {{ record.descr }} <Tag>{{ t('remoteStr.haStandby') }}</Tag>
-        </template>
-        <template v-else-if="column.key === 'addr'">
-          <template v-if="record.type === 0 && record.id !== 'local'">{{ record.protocol }}://{{ record.ip }}:{{ record.port }}</template>
-        </template>
-        <template v-else-if="column.key === 'nginx' || column.key === 'status'">
-          <Typography.Text v-if="record.states[column.key]" :type="record.states[column.key].tone">
-            {{ t(record.states[column.key].key) }}
-          </Typography.Text>
-        </template>
-        <template v-else-if="column.key === 'monitor'">
-          <Switch
-            v-if="record.type === 0" :aria-label="t('remoteStr.mailNotice')" :data-row-id="record.id"
-            :disabled="record.id === 'local' && !page?.superAdmin"
-            :checked="record.monitor === 1" :loading="pending.has(record.id)"
-            :checked-children="t('commonStr.open')" :un-checked-children="t('commonStr.close')"
-            @change="toggleMonitor(record.id, $event === true)"
-          />
-        </template>
-        <template v-else-if="column.key === 'select'">
-          <Typography.Text v-if="record.select" type="success">{{ t('remoteStr.yes') }}</Typography.Text>
-        </template>
-        <div v-else-if="column.key === 'actions'" class="actions">
-          <Button v-if="record.actions.change" size="small" :data-row-id="record.id" data-action="change" @click="change(record.id)">
-            {{ t('remoteStr.changeTo') }}
-          </Button>
-          <Button v-if="record.actions.seeConf" size="small" :data-row-id="record.id" data-action="see-conf" @click="seeConf(record.id)">
-            {{ t('remoteStr.seeConf') }}
-          </Button>
-          <Button
-            v-if="record.actions.edit" size="small" :data-row-id="record.id" data-action="edit"
-            @click="openForm(record.type === 1 ? 'group' : 'server', record.id)"
-          >
-            {{ t('commonStr.edit') }}
-          </Button>
-          <Button v-if="record.actions.del" danger size="small" :data-row-id="record.id" data-action="del" @click="remove(record.id)">
-            {{ t('commonStr.del') }}
-          </Button>
-          <Button
-            v-if="haState(record).ha" size="small" :data-row-id="record.id" data-action="ha-enable"
-            :disabled="haState(record).haDisabled" :aria-label="t('remoteStr.haEnableFor', record.descr || record.ip)"
-            @click="openHa(record.id, $event)"
-          >
-            {{ t('remoteStr.haEnable') }}
-          </Button>
-        </div>
+    <Alert v-if="loadError" type="error" show-icon :message="t('spaStr.loadFailed')">
+      <template #action>
+        <Button size="small" @click="load">{{ t('spaStr.reload') }}</Button>
       </template>
-    </PlainTable>
-    <ServerFormModal
-      :open="dialog === 'server'" :initial="server" :group-tree="groupTree" :super-admin="!!page?.superAdmin"
-      @saved="refreshRows" @cancel="dialog = undefined"
-    />
-    <GroupFormModal
-      :open="dialog === 'group'" :initial="group" :group-tree="groupTree" :disabled-values="disabledValues"
-      @saved="refreshRows" @cancel="dialog = undefined"
-    />
-    <CmdModal
-      v-if="page" :open="cmdOpen" :start-cmds="page.startCmds" :stop-cmds="page.stopCmds" @close="cmdOpen = false"
-    />
+    </Alert>
+    <template v-else>
+      <div class="spa-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px">
+        <Button type="primary" data-action="add-remote" :disabled="!page" @click="openForm('server')">
+          {{ t('remoteStr.add') }}
+        </Button>
+        <Button v-if="page?.superAdmin" data-action="add-group" @click="openForm('group')">
+          {{ t('remoteStr.addGroup') }}
+        </Button>
+        <Button data-action="cmd" :disabled="!page" @click="cmdOpen = true">{{ t('remoteStr.cmdGroup') }}</Button>
+        <Button data-action="asyc" :disabled="!page" @click="asycOpen = true">{{ t('remoteStr.asycSelect') }}</Button>
+        <Button v-if="page?.superAdmin" data-action="monitor" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
+        <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
+      </div>
+      <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.dataIndex === 'descr' && haState(record).haStandby">
+            {{ record.descr }} <Tag>{{ t('remoteStr.haStandby') }}</Tag>
+          </template>
+          <template v-else-if="column.key === 'addr'">
+            <template v-if="record.type === 0 && record.id !== 'local'">{{ record.protocol }}://{{ record.ip }}:{{ record.port }}</template>
+          </template>
+          <template v-else-if="column.key === 'nginx' || column.key === 'status'">
+            <Typography.Text v-if="record.states[column.key]" :type="record.states[column.key].tone">
+              {{ t(record.states[column.key].key) }}
+            </Typography.Text>
+          </template>
+          <template v-else-if="column.key === 'monitor'">
+            <Switch
+              v-if="record.type === 0" :aria-label="t('remoteStr.mailNotice')" :data-row-id="record.id"
+              :disabled="record.id === 'local' && !page?.superAdmin"
+              :checked="record.monitor === 1" :loading="pending.has(record.id)"
+              :checked-children="t('commonStr.open')" :un-checked-children="t('commonStr.close')"
+              @change="toggleMonitor(record.id, $event === true)"
+            />
+          </template>
+          <template v-else-if="column.key === 'select'">
+            <Typography.Text v-if="record.select" type="success">{{ t('remoteStr.yes') }}</Typography.Text>
+          </template>
+          <div v-else-if="column.key === 'actions'" class="actions">
+            <Button v-if="record.actions.change" size="small" :data-row-id="record.id" data-action="change" @click="change(record.id)">
+              {{ t('remoteStr.changeTo') }}
+            </Button>
+            <Button v-if="record.actions.seeConf" size="small" :data-row-id="record.id" data-action="see-conf" @click="seeConf(record.id)">
+              {{ t('remoteStr.seeConf') }}
+            </Button>
+            <Button
+              v-if="record.actions.edit" size="small" :data-row-id="record.id" data-action="edit"
+              @click="openForm(record.type === 1 ? 'group' : 'server', record.id)"
+            >
+              {{ t('commonStr.edit') }}
+            </Button>
+            <Button v-if="record.actions.del" danger size="small" :data-row-id="record.id" data-action="del" @click="remove(record.id)">
+              {{ t('commonStr.del') }}
+            </Button>
+            <Button
+              v-if="haState(record).ha" size="small" :data-row-id="record.id" data-action="ha-enable"
+              :disabled="haState(record).haDisabled" :aria-label="t('remoteStr.haEnableFor', record.descr || record.ip)"
+              @click="openHa(record.id, $event)"
+            >
+              {{ t('remoteStr.haEnable') }}
+            </Button>
+          </div>
+        </template>
+      </PlainTable>
+      <ServerFormModal
+        :open="dialog === 'server'" :initial="server" :group-tree="groupTree" :super-admin="!!page?.superAdmin"
+        @saved="refreshRows" @cancel="dialog = undefined"
+      />
+      <GroupFormModal
+        :open="dialog === 'group'" :initial="group" :group-tree="groupTree" :disabled-values="disabledValues"
+        @saved="refreshRows" @cancel="dialog = undefined"
+      />
+      <CmdModal
+        v-if="page" :open="cmdOpen" :start-cmds="page.startCmds" :stop-cmds="page.stopCmds" @close="cmdOpen = false"
+      />
+      <NginxMonitorModal :open="monitorOpen" @close="monitorOpen = false" />
+      <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
+    </template>
+    <!-- 送出中也可能遇到清單載入失敗，要留著才收得到結果 -->
     <AsycModal :open="asycOpen" @close="asycOpen = false" @done="readHa(true)" />
     <HaEnableModal
       :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="readHa()" @close="closeHa"
     />
-    <NginxMonitorModal :open="monitorOpen" @close="monitorOpen = false" />
-    <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
   </PageFrame>
 </template>
 
