@@ -50,58 +50,58 @@ import com.sun.net.httpserver.HttpServer;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** E-964：主機與備機的配對狀態。備機是另一個資料庫加上真的 HaController，經本機 HttpServer 呼叫 */
+/** E-964：主機與備機的配對狀態。備機是另一個資料庫加上真的 HaController，經本機 HttpServer 呼叫；HaSyncServiceJudgeTest 共用這組環境 */
 class HaSyncServiceBaselineTest {
 	private static final ObjectMapper JSON = new ObjectMapper();
 	private static final List<String> ALL = HaSyncService.CATEGORIES;
 	/** 主機資料庫裡備機那個節點的 id */
-	private static final String BACKUP_ID = "backup-node";
-	private static final String OTHER = "11111111-2222-3333-4444-555555555555";
+	static final String BACKUP_ID = "backup-node";
+	static final String OTHER = "11111111-2222-3333-4444-555555555555";
 	/** 每一類拿一張表來改 */
 	private static final Map<String, Class<? extends BaseModel>> TYPES = Map.of("basic", Basic.class, "http", Http.class, "server",
 			Server.class, "password", Password.class, "upstream", UpstreamServer.class, "stream", Stream.class, "param", Param.class,
 			"cert", Cert.class, "denyAllow", DenyAllow.class);
 
-	private record Call(String method, String uri, Map<String, String> form) {
+	record Call(String method, String uri, Map<String, String> form) {
 	}
 
 	/** 一台 nginxWebUI：自己的資料庫、設定與同步服務 */
-	private static final class Node {
+	static final class Node {
 		private final InMemorySqlHelper sql = new InMemorySqlHelper();
-		private final SettingService settings = new SettingService();
-		private final HaSyncService sync = new HaSyncService();
+		final SettingService settings = new SettingService();
+		final HaSyncService sync = new HaSyncService();
 
-		private Node() {
+		Node() {
 			settings.sqlHelper = sql;
 			sync.sqlHelper = sql;
 			sync.settingService = settings;
 		}
 
-		private void add(String category, String id) {
+		void add(String category, String id) {
 			BaseModel row = ReflectUtil.newInstance(TYPES.get(category));
 			row.setId(id);
 			sql.insertOrUpdate(row);
 		}
 
 		/** 整張 setting 表；轉成字串，之後改了資料列也不會跟著變 */
-		private List<String> settingRows() {
+		List<String> settingRows() {
 			return sql.findAll(Setting.class).stream().map(row -> row.getKey() + "=" + row.getValue()).toList();
 		}
 	}
 
-	private final Node master = new Node();
-	private final Node backup = new Node();
-	private final Remote remote = new Remote();
+	final Node master = new Node();
+	final Node backup = new Node();
+	final Remote remote = new Remote();
 	private final HaController backupController = new HaController();
-	private final List<Call> calls = new CopyOnWriteArrayList<>();
-	private volatile int replyStatus = 200;
+	final List<Call> calls = new CopyOnWriteArrayList<>();
+	volatile int replyStatus = 200;
 	/** 不是 null 時直接回這個內容，不經過備機的 HaController */
 	private volatile String replyBody;
 	/** 送出前改備機的 obj */
 	private volatile Consumer<ObjectNode> replyEdit = obj -> {
 	};
 	private HttpServer server;
-	private String masterId;
+	String masterId;
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -399,7 +399,7 @@ class HaSyncServiceBaselineTest {
 	}
 
 	/** 一次成功的同步在兩端留下的基準；資料本身由各測試準備 */
-	private void sync(List<String> categories) {
+	void sync(List<String> categories) {
 		String syncId = UUID.randomUUID().toString();
 		backup.sync.commitSelf(syncId, categories);
 		master.sync.commitSource(BACKUP_ID, syncId, master.sync.fingerprints(categories));
