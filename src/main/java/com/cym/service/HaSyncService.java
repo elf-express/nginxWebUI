@@ -259,6 +259,11 @@ public class HaSyncService {
 		return CATEGORIES.stream().anyMatch(category -> state(SELF, category).changed());
 	}
 
+	/** 上次同步給這個節點之後，本機改過的類別，照 {@link #CATEGORIES} 的順序；沒有同步過也算 */
+	public List<String> changedSince(String remoteId) {
+		return CATEGORIES.stream().filter(category -> state(remoteId, category).changed()).toList();
+	}
+
 	/** 主機和這個節點的配對狀態；向對方問一次，只讀不寫。不可以放進 {@link #exclusively}，套用可能要幾分鐘 */
 	public PairState pairState(Remote peer) {
 		if (peer == null) {

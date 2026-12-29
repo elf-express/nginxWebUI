@@ -1,0 +1,216 @@
+package com.cym.task;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.Date;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.ContextHolder;
+
+import com.cym.config.HomeConfig;
+import com.cym.config.VersionConfig;
+import com.cym.controller.adminPage.HaController;
+import com.cym.ext.HaConfig;
+import com.cym.model.Admin;
+import com.cym.model.Basic;
+import com.cym.model.Remote;
+import com.cym.model.Setting;
+import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
+import com.cym.service.SettingService;
+import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.LogCapture;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+
+import cn.hutool.core.util.ReflectUtil;
+
+/** E-964：定期判斷設定是否一致。每個測試開始時 9 類都同步過，備機用本機 HttpServer 代替 */
+class ScheduleTaskHaConfigCheckTest {
+	private static final long TIME = 1_790_000_000_000L;
+	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
+	private static final String PEER_SYNCED = HaSyncService.CATEGORIES.stream()
+			.map(category -> "{\"category\":\"" + category + "\",\"syncId\":\"sync-1\",\"changed\":false}")
+			.collect(Collectors.joining(",", "{\"success\":true,\"obj\":{\"categories\":[", "],\"pending\":{}}}"));
+
+	@TempDir
+	Path home;
+
+	private final List<String> calls = new CopyOnWriteArrayList<>();
+	private volatile int replyStatus = 200;
+	private HttpServer server;
+
+	private final InMemorySqlHelper sql = new InMemorySqlHelper();
+	private final SettingService settings = new SettingService();
+	private final HaService haService = new HaService();
+	private final HaSyncService syncService = new HaSyncService();
+	private final VersionConfig versionConfig = new VersionConfig();
+	private final Remote remote = new Remote();
+	private final ScheduleTask task = new ScheduleTask();
+
+	@BeforeEach
+	void setUp() throws IOException {
+		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/", exchange -> {
+			try (exchange) {
+				calls.add(exchange.getRequestURI().getPath());
+				exchange.getRequestBody().readAllBytes();
+				// 內容都是正確的回應，連不到時只有狀態碼不對
+				byte[] bytes = PEER_SYNCED.getBytes(UTF_8);
+				exchange.sendResponseHeaders(replyStatus, bytes.length);
+				exchange.getResponseBody().write(bytes);
+			}
+		});
+		server.start();
+
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home + "/";
+		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(haService, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(haService, "settingService", settings);
+		ReflectUtil.setFieldValue(haService, "versionConfig", versionConfig);
+		ReflectUtil.setFieldValue(syncService, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(syncService, "settingService", settings);
+		task.sqlHelper = sql;
+		task.settingService = settings;
+		task.haService = haService;
+		task.haSyncService = syncService;
+		task.now = () -> new Date(TIME);
+
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(server.getAddress().getPort());
+		remote.setCreditKey("k1");
+		sql.insertOrUpdate(remote);
+		syncService.ensureNodeId();
+		syncService.commitSource(remote.getId(), "sync-1", syncService.fingerprints(HaSyncService.CATEGORIES));
+	}
+
+	@AfterEach
+	void tearDown() {
+		ContextHolder.currentRemove();
+		server.stop(0);
+	}
+
+	@Test
+	void haConfigCheck_master_writesResultAndTime() {
+		enable("master");
+		task.haConfigCheck();
+		assertStored("same", TIME);
+		assertEquals(List.of(SYNC_STATE), calls);
+
+		sql.insertOrUpdate(new Basic("worker_processes", "auto", 1L));
+		task.now = () -> new Date(TIME + 30_000);
+		task.haConfigCheck();
+		assertStored("different", TIME + 30_000);
+		assertEquals(List.of(SYNC_STATE, SYNC_STATE), calls);
+	}
+
+	@Test
+	void haConfigCheck_backup_doesNothing() {
+		enable("backup");
+		// 就算留著節點 id 也不查對方
+		settings.set("ha.peerId", remote.getId());
+		assertDoesNothing();
+	}
+
+	@Test
+	void haConfigCheck_notEnabled_doesNothing() {
+		assertDoesNothing();
+
+		// 其他欄位都像主機，只有沒啟用
+		enable("master");
+		settings.set("ha.enabled", "false");
+		assertDoesNothing();
+	}
+
+	@Test
+	void haConfigCheck_peerDown_writesUnknown() {
+		enable("master");
+		task.haConfigCheck();
+		assertStored("same", TIME);
+
+		replyStatus = 404;
+		task.now = () -> new Date(TIME + 30_000);
+		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
+			task.haConfigCheck();
+			assertStored("unknown", TIME + 30_000);
+			assertEquals(List.of(), log.messages(), "每 30 秒一次，不可以每次都記");
+		}
+
+		replyStatus = 200;
+		task.haConfigCheck();
+		assertStored("same", TIME + 30_000);
+		sql.deleteById(remote.getId(), Remote.class);
+		task.haConfigCheck();
+		assertStored("unknown", TIME + 30_000);
+	}
+
+	@Test
+	void haConfigCheck_localFailedPeerDown_sameAsStatus() throws Exception {
+		enable("master");
+		syncService.markFailed(remote.getId(), List.of("cert"));
+		replyStatus = 404;
+		assertCheckAndStatus("unknown");
+
+		settings.set("ha.certPushPending", "true");
+		assertCheckAndStatus("different");
+	}
+
+	/** 排程寫的與 status() 回的都是 expected；各自開始前先存別的值，不會拿到對方寫的 */
+	private void assertCheckAndStatus(String expected) throws IOException {
+		settings.set("ha.configSame", "same");
+		task.haConfigCheck();
+		assertEquals(expected, settings.get("ha.configSame"));
+
+		settings.set("ha.configSame", "same");
+		HaController controller = new HaController();
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(controller, "haService", haService);
+		ReflectUtil.setFieldValue(controller, "haSyncService", syncService);
+		ReflectUtil.setFieldValue(controller, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "versionConfig", versionConfig);
+		Admin admin = new Admin();
+		admin.setType(0);
+		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);
+		ContextHolder.currentSet(context);
+		controller.status();
+		assertEquals(expected, new ObjectMapper().readTree(context.outputText()).path("obj").path("configSame").textValue());
+	}
+
+	private void assertDoesNothing() {
+		settings.set("ha.configSame", "old");
+		settings.set("ha.configCheckTime", "1");
+		List<String> before = settingRows();
+		assertFalse(before.isEmpty());
+		task.haConfigCheck();
+		assertEquals(before, settingRows());
+		assertEquals(List.of(), calls);
+	}
+
+	private void assertStored(String result, long time) {
+		assertEquals(result, settings.get("ha.configSame"));
+		assertEquals(String.valueOf(time), settings.get("ha.configCheckTime"));
+	}
+
+	private void enable(String role) {
+		haService.save(new HaConfig(role, "192.0.2.100", remote.getId(), "192.0.2.13", "192.0.2.12", "eth1", 24, 251, "Ha964Xyz"));
+	}
+
+	/** 整張 setting 表；轉成字串，之後改了資料列也不會跟著變 */
+	private List<String> settingRows() {
+		return sql.findAll(Setting.class).stream().map(row -> row.getKey() + "=" + row.getValue()).toList();
+	}
+}

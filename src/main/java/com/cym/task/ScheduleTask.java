@@ -7,6 +7,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -23,6 +24,7 @@ import com.cym.config.VersionConfig;
 import com.cym.controller.adminPage.CertController;
 import com.cym.controller.adminPage.ConfController;
 import com.cym.controller.adminPage.RemoteController;
+import com.cym.ext.HaConfig;
 import com.cym.model.Cert;
 import com.cym.model.DenyAllow;
 import com.cym.model.Remote;
@@ -35,6 +37,7 @@ import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
 import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.HttpService;
 import com.cym.service.LogService;
 import com.cym.service.RemoteService;
@@ -103,6 +106,8 @@ public class ScheduleTask {
 	CreditService creditService;
 	@Inject
 	HaService haService;
+	@Inject
+	HaSyncService haSyncService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -240,7 +245,7 @@ public class ScheduleTask {
 		return nowHHmm.equals(time);
 	}
 
-	/** syncAsMeta、haHeartbeat 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	/** syncAsMeta、haHeartbeat、haConfigCheck 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
 	Supplier<Date> now = Date::new;
 
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
@@ -416,6 +421,18 @@ public class ScheduleTask {
 			haHeartbeatSkipped = false;
 			haHeartbeatRunning.set(false);
 		}
+	}
+
+	// 主備設定是否一致（E-964）：只有啟用中的主機才判斷。連不到備機不寫 log，否則備機關機時每 30 秒重複一筆
+	@Scheduled(cron = "0/30 * * * * ?")
+	public void haConfigCheck() {
+		HaConfig config = haService.load();
+		if (config == null || !"master".equals(config.role())) {
+			return;
+		}
+		String result = haSyncService.judge(sqlHelper.findById(config.peerId(), Remote.class));
+		settingService.applyChanges(
+				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
 	}
 
 }
