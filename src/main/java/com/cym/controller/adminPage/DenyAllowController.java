@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.model.DenyAllow;
 import com.cym.service.DenyAllowService;
-import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -22,9 +21,6 @@ public class DenyAllowController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	DenyAllowService denyAllowService;
-
-	@Inject
-	SettingService settingService;
 
 	@Mapping("addOver")
 	public JsonResult addOver(DenyAllow denyAllow) {

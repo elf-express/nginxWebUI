@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setMessages } from '../../shared/i18n'
 import { loadLoginPage, loginState } from '../login/state'
@@ -40,6 +40,17 @@ function reply(body: object) {
 /** 伺服器回 302，fetch 跟著轉到登入頁後的回應 */
 function loginRedirect() {
   return { ok: true, status: 200, redirected: true, url: 'http://localhost/adminPage/login' }
+}
+/** 瀏覽器顯示這一頁；persisted 為 true 代表從 bfcache 還原 */
+async function pageShow(persisted: boolean) {
+  globalThis.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+  await flushPromises()
+}
+function expectBothReady(wrapper: VueWrapper) {
+  for (const button of [wrapper.get(LOCAL), wrapper.get(LOGOUT)]) {
+    expect(button.classes()).not.toContain('ant-btn-loading')
+    expect(button.attributes('disabled')).toBeUndefined()
+  }
 }
 
 it('renders two buttons', () => {
@@ -158,6 +169,70 @@ it('buttons stay busy while the browser leaves the page', async () => {
   await wrapper.get(LOGOUT).trigger('click')
 
   expect(fetcher.mock.calls.length).toBe(1)
+})
+
+it.each([
+  ['back to local', LOCAL, () => fetcher.mockResolvedValueOnce(reply({ success: true })).mockResolvedValueOnce(loginRedirect())],
+  ['logout', LOGOUT, () => fetcher.mockResolvedValue(loginRedirect())],
+])('buttons recover when the page comes back from bfcache: %s', async (_name, pressed, respond) => {
+  respond()
+  const wrapper = mount(NoServerPage)
+  await wrapper.get(pressed).trigger('click')
+  await flushPromises()
+
+  await pageShow(true)
+
+  expectBothReady(wrapper)
+
+  await wrapper.get(LOGOUT).trigger('click')
+  await flushPromises()
+
+  expect(fetcher.mock.calls.length).toBe(2)
+})
+
+it('bfcache restore clears the error', async () => {
+  fetcher.mockRejectedValue(new TypeError('Failed to fetch'))
+  const wrapper = mount(NoServerPage)
+  await wrapper.get(LOGOUT).trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.ant-alert-error').exists()).toBe(true)
+
+  await pageShow(true)
+
+  expect(wrapper.find('.ant-alert').exists()).toBe(false)
+  expectBothReady(wrapper)
+})
+
+it('a plain pageshow keeps the buttons busy', async () => {
+  fetcher.mockReturnValue(new Promise(() => {}))
+  const wrapper = mount(NoServerPage)
+  await wrapper.get(LOCAL).trigger('click')
+
+  await pageShow(false)
+
+  expect(wrapper.get(LOCAL).classes()).toContain('ant-btn-loading')
+  expect(wrapper.get(LOGOUT).attributes('disabled')).toBeDefined()
+
+  await wrapper.get(LOCAL).trigger('click')
+  await wrapper.get(LOGOUT).trigger('click')
+
+  expect(fetcher.mock.calls.length).toBe(1)
+})
+
+it('unmount removes the pageshow listener', () => {
+  const add = vi.spyOn(globalThis, 'addEventListener')
+  const remove = vi.spyOn(globalThis, 'removeEventListener')
+  const pageshowHandlers = (calls: unknown[][]) => calls.filter(([type]) => type === 'pageshow').map(call => call[1])
+
+  mount(NoServerPage).unmount()
+
+  const added = pageshowHandlers(add.mock.calls)
+  const removed = pageshowHandlers(remove.mock.calls)
+  add.mockRestore()
+  remove.mockRestore()
+  expect(added).toEqual([expect.any(Function)])
+  expect(removed).toHaveLength(1)
+  expect(removed[0]).toBe(added[0])
 })
 
 it('entry mounts the page with the page data loader', async () => {

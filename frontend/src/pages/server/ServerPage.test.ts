@@ -89,6 +89,19 @@ it('empty shows noData', async () => {
   expect((await show()).text()).toContain('commonStr.noData')
 })
 
+it('read-only empty list shows noData', async () => {
+  vi.mocked(fetchPage).mockResolvedValue({ ...data([]), superAdmin: false })
+  const page = await show()
+  expect(page.text()).toContain('commonStr.noData')
+  expect(page.text()).toContain('spaStr.readOnly')
+  for (const selector of ['[data-action="test-port"]', '#server-keywords', '[data-action="search"]']) {
+    expect(page.find(selector).exists(), selector).toBe(true)
+  }
+  for (const action of ['add-server', 'import', 'del-all']) {
+    expect(page.find('[data-action="' + action + '"]').exists(), action).toBe(false)
+  }
+})
+
 it('listen invalid tag only on invalid row', async () => {
   const page = await show()
   expect(page.findAll('.listen-invalid')).toHaveLength(1)

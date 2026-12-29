@@ -370,10 +370,10 @@ test('monitor legacy flag keeps vue behaviour', async ({ page, browser }) => {
     await expect(limitedPage.locator('#nginxGuideDiv')).toHaveCount(0);
     await expect(limitedPage.locator('.ant-modal, .layui-layer')).toHaveCount(0);
 
-    // 監聽先掛好再開頁；basic 不管回哪一版都等內容畫出來
+    // 監聽先掛好再開頁；basic 等內容畫出來
     for (const [target, ready] of [
       ['/adminPage/basic?legacy=1', '#app h1, .layui-body .layui-table'],
-      [url, '#app [data-testid="system-card"]'],
+      [url, '#app [data-testid="stat-cpu"]'],
     ]) {
       const tab = await page.context().newPage();
       const echarts = [];

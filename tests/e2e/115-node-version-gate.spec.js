@@ -192,6 +192,38 @@ test('same version forwards, upgraded node recovers', async ({ page, env }) => {
   expect(changes).toEqual([]);
 });
 
+test('crowdsecGuard page is compared too', async ({ page, env }) => {
+  const guard = '/adminPage/crowdsecGuard';
+  const { id, stub } = await env.addNode('crowdsec');
+  stub.set(guard, (_, res) => {
+    res.setHeader('Content-Type', 'text/html;charset=utf-8');
+    res.end(`<!DOCTYPE html><title>node</title><p>${NODE_PAGE}</p>`);
+  });
+  await env.switchTo(page, id);
+
+  await page.goto(guard);
+  await expect(page.locator('body')).toContainText(NODE_PAGE);
+
+  setVersion(stub, OLD_VERSION);
+  let start = stub.calls.length;
+  const response = await page.goto(guard);
+  expect(response.status()).toBe(200);
+  await expectNotice(page);
+  expect(pathsSince(stub, start)).toEqual([VERSION]);
+  for (const selector of ['#adminShellApp', 'script[src]', 'link']) {
+    await expect(page.locator(selector)).toHaveCount(0);
+  }
+
+  // 等本機頁面的字典也由主控回來，之後才適合檢查 stub 沒有新請求
+  start = stub.calls.length;
+  const dictionary = page.waitForResponse((res) => new URL(res.url()).pathname === '/adminPage/i18n');
+  await clickBackToLocal(page);
+  expect((await dictionary).status()).toBe(200);
+  await expect(page.locator('h1')).toHaveText(/CrowdSec/);
+  expect(new URL(page.url()).pathname).toBe(guard);
+  expect(pathsSince(stub, start)).toEqual([]);
+});
+
 test('dead or versionless node goes to noServer', async ({ page, env }) => {
   const { id, stub } = await env.addNode('dead');
   await env.switchTo(page, id);

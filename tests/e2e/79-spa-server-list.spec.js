@@ -221,6 +221,22 @@ test('conf builds with valid listen', async ({ page }) => {
   expect(conf).toContain('listen 8080;');
 });
 
+// E-906（E-828 條件 42）：轉址埠留空時，產生的設定只有站台自己的監聽行，不會多出 listen 80; 或 listen ;
+test('empty rewrite port writes no rewrite listen', async ({ page }) => {
+  const name = 'e897-rewrite.test';
+  const fields = { listen: '443', ssl: 1, rewrite: 1, ipv6: 0, rewriteListen: '' };
+  const listenLines = async id => (await post(page, 'main/preview', { id, type: 'server' }))
+    .split('\n').map(line => line.trim()).filter(line => line.startsWith('listen'));
+  const siteListen = expect.stringMatching(/^listen 443 ssl/);
+
+  const { id } = await save(page, name, fields);
+  expect(await listenLines(id)).toEqual([siteListen]);
+
+  // 對照：同一筆填了轉址埠就會多一行，證明上面看的是對的地方
+  expect((await save(page, name, { ...fields, id, rewriteListen: '80-90' })).id).toBe(id);
+  expect(await listenLines(id)).toEqual([siteListen, 'listen 80-90;']);
+});
+
 const buttonLabel = key => new RegExp('^' + [...messages[key]].join('\\s*') + '$');
 const rows = page => page.locator('#app tbody tr.ant-table-row');
 const rowById = (page, id) => page.locator('#app [data-row-key="' + id + '"]');
@@ -468,6 +484,27 @@ test('search with spaces matches stored counts', async ({ page }) => {
     await search(page, keywords);
     await expect(rows(page)).toHaveCount(count);
   }
+});
+
+// E-890：_ 與 % 照字面比對。舊版把 _ 當萬用字元，第二筆會一起列出；SQLite 搜 % 則一筆都找不到
+test('keyword search treats underscore and percent literally', async ({ page }) => {
+  const a = await save(page, 'e890a.test', { descr: 'e890_a1' });
+  const b = await save(page, 'e890b.test', { descr: 'e890xa1' });
+  const descr = server => action(rowById(page, server.id), 'descr');
+  const listed = action(rows(page), 'descr');
+  await load(page);
+  await expect(descr(a)).toHaveText('e890_a1');
+  await expect(descr(b)).toHaveText('e890xa1');
+  await search(page, 'e890_a1');
+  await expect(listed).toHaveText(['e890_a1']);
+
+  await post(page, 'server/editDescr', { id: a.id, descr: 'e890-100%off' });
+  await post(page, 'server/editDescr', { id: b.id, descr: 'e890-100off' });
+  await load(page);
+  await expect(descr(a)).toHaveText('e890-100%off');
+  await expect(descr(b)).toHaveText('e890-100off');
+  await search(page, '0%o');
+  await expect(listed).toHaveText(['e890-100%off']);
 });
 
 test('select all toggles page', async ({ page }) => {

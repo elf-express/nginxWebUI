@@ -23,13 +23,11 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.cym.config.AppFilter;
 import com.cym.ext.LogEntry;
 import com.cym.ext.LogTailData;
 import com.cym.model.Log;
 import com.cym.service.LogDiscoveryService;
 import com.cym.service.LogService;
-import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.BLogFileTailer;
 import com.cym.utils.BaseController;
@@ -43,13 +41,9 @@ import cn.hutool.core.util.StrUtil;
 public class LogController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
-	SettingService settingService;
-	@Inject
 	LogService logService;
 	@Inject
 	LogDiscoveryService logDiscoveryService;
-	@Inject
-	AppFilter appFilter;
 	@Inject
 	BLogFileTailer bLogFileTailer;
 

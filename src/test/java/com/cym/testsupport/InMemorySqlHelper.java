@@ -19,7 +19,7 @@ import cn.hutool.core.util.ReflectUtil;
 
 /**
  * 測試用的記憶體 SqlHelper：讓 ConfService 等服務不經資料庫就能跑，
- * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（照 SQLite 規則）、LIKE_LITERAL_CI、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
+ * 只支援 =、&lt;&gt;、&lt;、&lt;=、&gt;、&gt;=、LIKE（欄位含這段文字，只有 ASCII 字母不分大小寫）、LIKE_LITERAL_CI、IN、IS NULL、IS NOT NULL 條件（同一層 AND 串接，巢狀的 ConditionWrapper 依它自己的 AND／OR）。
  */
 public class InMemorySqlHelper extends SqlHelper {
 	private final Map<Class<?>, LinkedHashMap<String, Object>> rows = new LinkedHashMap<>();
@@ -208,26 +208,13 @@ public class InMemorySqlHelper extends SqlHelper {
 		return !counted || (andLink ? all : any);
 	}
 
-	/** SQLite 沒有 ESCAPE 的 LIKE：% 是任意字串，_ 是任一字元，ASCII 字母不分大小寫，反斜線是一般字元 */
-	private static boolean sqliteLike(String text, String pattern) {
-		int[] t = text.codePoints().map(InMemorySqlHelper::asciiLower).toArray();
-		int[] p = pattern.codePoints().map(InMemorySqlHelper::asciiLower).toArray();
-		// matched[i]：到目前為止的樣式能否比對 text 的前 i 個字元
-		boolean[] matched = new boolean[t.length + 1];
-		matched[0] = true;
-		for (int c : p) {
-			boolean[] next = new boolean[t.length + 1];
-			next[0] = c == '%' && matched[0];
-			for (int i = 1; i <= t.length; i++) {
-				next[i] = c == '%' ? next[i - 1] || matched[i] : matched[i - 1] && (c == '_' || c == t[i - 1]);
-			}
-			matched = next;
+	/** 只把 ASCII 字母轉小寫，與 SQLite 的 LIKE 相同；toLowerCase 會連 É、Kelvin 符號一起轉 */
+	private static String asciiLower(String text) {
+		StringBuilder lower = new StringBuilder(text.length());
+		for (char c : text.toCharArray()) {
+			lower.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
 		}
-		return matched[t.length];
-	}
-
-	private static int asciiLower(int c) {
-		return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+		return lower.toString();
 	}
 
 	private boolean matchesCondition(Object row, Condition condition) {
@@ -257,7 +244,7 @@ public class InMemorySqlHelper extends SqlHelper {
 			return false;
 		}
 		if ("LIKE".equals(op) && (actual == null || expected == null
-				|| !sqliteLike(String.valueOf(actual), "%" + String.valueOf(expected).replace("%", "\\%") + "%"))) {
+				|| !asciiLower(String.valueOf(actual)).contains(asciiLower(String.valueOf(expected))))) {
 			return false;
 		}
 		return true;

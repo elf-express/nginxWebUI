@@ -182,6 +182,33 @@ class AppFilterNodeVersionTest {
 		assertEquals("remote", ctx.session("localType"));
 	}
 
+	/** E-913：CrowdSec 防護頁和其他頁一樣先比對版本；底下的資料端點不比對 */
+	@Test
+	void crowdsecGuardPageIsCompared() throws Throwable {
+		assertNotice("GET", "/adminPage/crowdsecGuard");
+		assertNotice("GET", "/adminPage/CrowdSecGuard/");
+
+		try (TestNode same = new TestNode("5.8.9")) {
+			FakeContext ctx = viewing("GET", "/adminPage/crowdsecGuard", same);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals("from-node", ctx.outputText());
+			assertEquals(List.of(PROBE, "POST /adminPage/crowdsecGuard"), same.requests);
+		}
+
+		try (TestNode blank = new TestNode("")) {
+			FakeContext ctx = viewing("GET", "/adminPage/crowdsecGuard", blank);
+			assertEquals(0, run(ctx));
+			assertEquals(NO_SERVER, ctx.redirectUrl());
+			assertEquals(List.of(PROBE), blank.requests);
+		}
+
+		try (TestNode outdated = new TestNode("5.8.8")) {
+			assertEquals(0, run(viewing("GET", "/adminPage/crowdsecGuard/servers", outdated)));
+			assertEquals(List.of("POST /adminPage/crowdsecGuard/servers"), outdated.requests);
+		}
+	}
+
 	@Test
 	void otherRequestsAreNotProbed() throws Throwable {
 		try (TestNode node = new TestNode("5.8.8")) {

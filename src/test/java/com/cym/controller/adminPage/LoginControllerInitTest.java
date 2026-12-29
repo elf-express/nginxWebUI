@@ -124,6 +124,32 @@ class LoginControllerInitTest {
 		assertEquals(0, adminCount());
 	}
 
+	/** E-906（E-828 條件 91）：已有管理員時仍先比驗證碼；兩種都被擋，原本那一位不變 */
+	@Test
+	void addAdminChecksCaptchaBeforeExistingAdmin() {
+		String hash = EncodePassUtils.encode(TestEnv.fixturePass("e897-root"));
+		Admin existing = new Admin();
+		existing.setName("e897-root");
+		existing.setPass(hash);
+		existing.setType(0);
+		sqlHelper.insertOrUpdate(existing);
+
+		assertRejected("loginStr.backError1", controller.addAdmin("bob", PASS, null));
+		assertOnlyAdminIs("e897-root", hash);
+
+		// 上一次比對後驗證碼已銷毀，重新放才走得到「已有管理員」的檢查
+		ctx.session("captcha", CAPTCHA);
+		assertRejected("loginStr.backError4", controller.addAdmin("bob", PASS, CAPTCHA));
+		assertOnlyAdminIs("e897-root", hash);
+	}
+
+	private void assertOnlyAdminIs(String name, String hash) {
+		assertEquals(1, adminCount());
+		Admin admin = sqlHelper.findAll(Admin.class).get(0);
+		assertEquals(name, admin.getName());
+		assertEquals(hash, admin.getPass());
+	}
+
 	/**
 	 * 查完筆數就等另一條執行緒也查完：查詢若在鎖外，兩邊都會看到 0 筆而各建一個；在鎖內時另一條進不來，等到逾時就繼續。
 	 * 逾時只影響「鎖壞掉時抓不抓得到」，不影響正確程式的結果。

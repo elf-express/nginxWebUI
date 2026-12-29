@@ -5,7 +5,7 @@ import {
   SecurityScanOutlined, SettingOutlined, ShareAltOutlined, SwapOutlined, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons-vue'
 
-/** menu.html 的 layui 圖示名稱 → ant-design 圖示；沒列到的一律用預設圖示 */
+/** shell/bootstrap 回的 icon 名稱 → ant-design 圖示；沒列到的一律用預設圖示 */
 export const MENU_ICONS: Record<string, Component> = {
   'chart-screen': DashboardOutlined, set: SettingOutlined, website: GlobalOutlined, transfer: SwapOutlined,
   share: ShareAltOutlined, cols: ClusterOutlined, 'ok-circle': CheckCircleOutlined, template: LayoutOutlined,

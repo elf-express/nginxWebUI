@@ -147,7 +147,7 @@ test.describe('Vue remote management', () => {
   const picker = (page, id) => page.locator('.ant-select:has(#' + id + ')');
   const options = page => page.locator('.ant-select-dropdown:visible .ant-select-tree-title');
   const image = page => modal(page, 'remote-captcha').locator('img');
-  const localType = async page => (await (await apiPost(page.request, '/adminPage/login/getLocalType')).json()).obj;
+  const localType = async page => (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.node.label;
   const respond = json => (_, res) => res.end(JSON.stringify(json));
 
   test.beforeEach(async ({ page }) => {
