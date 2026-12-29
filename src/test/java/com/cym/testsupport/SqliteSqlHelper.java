@@ -25,6 +25,11 @@ public class SqliteSqlHelper extends SqlHelper implements AutoCloseable {
 	private final HikariDataSource dataSource;
 
 	public SqliteSqlHelper() throws Exception {
+		this(new Class<?>[0]);
+	}
+
+	/** 三張表之外，另外建 extraTables 的表 */
+	public SqliteSqlHelper(Class<?>... extraTables) throws Exception {
 		HikariConfig config = new HikariConfig();
 		config.setJdbcUrl("jdbc:sqlite::memory:");
 		config.setDriverClassName("org.sqlite.JDBC");
@@ -49,6 +54,9 @@ public class SqliteSqlHelper extends SqlHelper implements AutoCloseable {
 		ReflectUtil.setFieldValue(this, "tableUtils", tableUtils);
 		ReflectUtil.setFieldValue(this, "print", false);
 		for (Class<?> type : new Class<?>[]{Bak.class, BakSub.class, OperateLog.class}) {
+			tableUtils.initTable(type);
+		}
+		for (Class<?> type : extraTables) {
 			tableUtils.initTable(type);
 		}
 	}

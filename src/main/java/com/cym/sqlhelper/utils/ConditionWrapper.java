@@ -55,13 +55,14 @@ public abstract class ConditionWrapper {
 						} else if (LIKE_LITERAL_CI.equals(condition.getOperation())) {
 							block = "LOWER(" + buildColumn(condition.getColumn(), String.class) + ") LIKE ? ESCAPE '!'";
 							String literal = condition.getValue().toString().toLowerCase(Locale.ROOT);
-							values.add("%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+							values.add(literalPattern(literal));
 						} else {
 							block = buildColumn(condition.getColumn(), condition.getValue().getClass()) + " " + condition.getOperation() + " ?";
 							if (!condition.getOperation().equals("LIKE")) {
 								values.add((String) JdbcTemplate.normalize(condition.getValue()));
 							} else {
-								values.add("%" + ((String) JdbcTemplate.normalize(condition.getValue())).replace("%", "\\%") + "%");
+								block += " ESCAPE '!'";
+								values.add(literalPattern((String) JdbcTemplate.normalize(condition.getValue())));
 							}
 						}
 					}
@@ -84,6 +85,11 @@ public abstract class ConditionWrapper {
 
 		}
 		return sql;
+	}
+
+	/** 含這段文字的 LIKE 樣式，搭配 ESCAPE '!'；{@code %}、{@code _}、{@code \} 都是一般字元 */
+	private static String literalPattern(String text) {
+		return "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
 	}
 
 	public String buildColumn(String column, Class<?> clazz) {

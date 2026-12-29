@@ -486,6 +486,27 @@ test('search with spaces matches stored counts', async ({ page }) => {
   }
 });
 
+// E-890：_ 與 % 照字面比對。舊版把 _ 當萬用字元，第二筆會一起列出；SQLite 搜 % 則一筆都找不到
+test('keyword search treats underscore and percent literally', async ({ page }) => {
+  const a = await save(page, 'e890a.test', { descr: 'e890_a1' });
+  const b = await save(page, 'e890b.test', { descr: 'e890xa1' });
+  const descr = server => action(rowById(page, server.id), 'descr');
+  const listed = action(rows(page), 'descr');
+  await load(page);
+  await expect(descr(a)).toHaveText('e890_a1');
+  await expect(descr(b)).toHaveText('e890xa1');
+  await search(page, 'e890_a1');
+  await expect(listed).toHaveText(['e890_a1']);
+
+  await post(page, 'server/editDescr', { id: a.id, descr: 'e890-100%off' });
+  await post(page, 'server/editDescr', { id: b.id, descr: 'e890-100off' });
+  await load(page);
+  await expect(descr(a)).toHaveText('e890-100%off');
+  await expect(descr(b)).toHaveText('e890-100off');
+  await search(page, '0%o');
+  await expect(listed).toHaveText(['e890-100%off']);
+});
+
 test('select all toggles page', async ({ page }) => {
   await save(page, 'e549-s1', { listen: '18981' });
   await save(page, 'e549-s2', { listen: '18982' });
