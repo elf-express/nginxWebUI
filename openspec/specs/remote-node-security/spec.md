@@ -333,7 +333,7 @@ Vue remote 頁的新增／編輯節點表單，協定為 `http` 時 MUST 在協�
 #### Scenario: 節點離線
 
 - **WHEN** 節點 A 的 stub 已關閉，目前在本機，`change`（`id=A`）
-- **THEN** 回 `remoteStr.changeOffline`，`getLocalType` 仍顯示本機。
+- **THEN** 回 `remoteStr.changeOffline`，`shell/bootstrap` 的 `node.kind` 仍為 `local`。
 
 #### Scenario: 節點版本不同
 

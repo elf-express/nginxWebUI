@@ -492,7 +492,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 登入相關端點只接受 POST
 
-`/adminPage/login/` 底下的 `login`、`getAuth`、`getCredit`、`autoLogin`、`addAdmin`、`changeLang`、`loginOut` MUST 只接受 POST，GET 回 405；`getCode`、`getRemoteCode`、`getLocalType`、`pageData`，以及登入頁與 noServer 兩頁，MUST 可以 GET。
+`/adminPage/login/` 底下的 `login`、`getAuth`、`getCredit`、`autoLogin`、`addAdmin`、`changeLang`、`loginOut` MUST 只接受 POST，GET 回 405；`getCode`、`getRemoteCode`、`pageData`，以及登入頁與 noServer 兩頁，MUST 可以 GET。
 
 #### Scenario: 以 GET 登入
 
@@ -525,7 +525,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 匿名頁不洩漏版本號與節點名稱
 
-靜態資源網址 `?v=` 用的 `jsrandom` MUST 是啟動時產生的隨機字串，不是版號；`getLocalType` 在沒有登入 session 時 MUST 回 `success:false`，不回節點名稱。
+靜態資源網址 `?v=` 用的 `jsrandom` MUST 是啟動時產生的隨機字串，不是版號。
 
 #### Scenario: 匿名開登入頁
 
@@ -540,7 +540,7 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 #### Scenario: 匿名查節點
 
 - **WHEN** 未登入 POST `/adminPage/login/getLocalType`
-- **THEN** 回 `success:false`，沒有節點描述。
+- **THEN** 回 HTTP 404，沒有節點描述。
 
 ### Requirement: 未登入開 noServer 導向登入頁
 
@@ -558,17 +558,17 @@ Vue 初始化表單的密碼 MUST 有大寫字母、小寫字母與數字，長�
 
 ### Requirement: 登入頁的台灣用語與英文文案
 
-`loginStr` 的 zh_TW 11 個鍵與 en_US 5 個鍵 MUST 逐字等於下列情境所列的值，簡中不改。
+`loginStr` 的 zh_TW 10 個鍵與 en_US 4 個鍵 MUST 逐字等於下列情境所列的值，簡中不改。
 
 #### Scenario: 繁體中文字典
 
 - **WHEN** 讀 zh_TW 的 properties
-- **THEN** `loginStr.name` 為「帳號」、`loginStr.error1` 為「帳號未填寫」、`loginStr.backError2` 為「帳號或密碼錯誤」、`loginStr.backError5` 為「帳號不存在」、`loginStr.remember` 為「記住我」、`loginStr.authCode` 為「兩步驟驗證碼」、`loginStr.backError6` 為「兩步驟驗證碼不正確」、`loginStr.googleAuth` 為「Google 兩步驟驗證」、`loginStr.remoteError` 為「無法連線到遠端服務」、`loginStr.repeatPass` 為「再次輸入密碼」、`loginStr.error4` 為「密碼複雜度太低」。
+- **THEN** `loginStr.name` 為「帳號」、`loginStr.error1` 為「帳號未填寫」、`loginStr.backError2` 為「帳號或密碼錯誤」、`loginStr.backError5` 為「帳號不存在」、`loginStr.remember` 為「記住我」、`loginStr.authCode` 為「兩步驟驗證碼」、`loginStr.backError6` 為「兩步驟驗證碼不正確」、`loginStr.googleAuth` 為「Google 兩步驟驗證」、`loginStr.remoteError` 為「無法連線到遠端服務」、`loginStr.repeatPass` 為「再次輸入密碼」。
 
 #### Scenario: 英文字典
 
 - **WHEN** 讀 en_US 的 properties
-- **THEN** `loginStr.backError2` 為 `Incorrect username or password.`、`loginStr.remember` 為 `Remember me`、`loginStr.repeatPass` 為 `Confirm password`、`loginStr.error4` 為 `The password is not complex enough.`、`loginStr.tips` 為 `The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers.`。
+- **THEN** `loginStr.backError2` 為 `Incorrect username or password.`、`loginStr.remember` 為 `Remember me`、`loginStr.repeatPass` 為 `Confirm password`、`loginStr.tips` 為 `The password must be at least 8 characters and include uppercase letters, lowercase letters, and numbers.`。
 
 #### Scenario: 繁體中文畫面
 
