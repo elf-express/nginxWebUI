@@ -1,13 +1,30 @@
 package com.cym.service;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+import org.noear.snack4.Feature;
+import org.noear.snack4.ONode;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.utils.OutboundUrlGuard;
 import com.cym.utils.OutboundUrlGuard.Parser;
@@ -16,7 +33,7 @@ import com.cym.utils.OutboundUrlGuard.Verdict;
 import cn.hutool.core.convert.Convert;
 import cn.hutool.core.util.StrUtil;
 
-/** WAF Webhook 通知的設定（E-952），存在 Setting 表。網址可能帶權杖，不寫進日誌、操作紀錄與例外訊息 */
+/** WAF Webhook 通知的設定與傳送（E-952），設定存在 Setting 表。網址可能帶權杖，不寫進日誌、操作紀錄與例外訊息 */
 @Component
 public class WafWebhookService {
 	public static final String KEY_ENABLED = "crowdsecWafWebhookEnabled";
@@ -37,8 +54,16 @@ public class WafWebhookService {
 	/** HTTP 狀態碼最多三位數 */
 	private static final int MAX_HTTP_STATUS = 999;
 
+	private static final Logger logger = LoggerFactory.getLogger(WafWebhookService.class);
+
 	@Inject
 	SettingService settingService;
+
+	/** 連線加等待回應合計的上限，每次傳送時讀取 */
+	int timeoutMs = 5000;
+
+	private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+			.followRedirects(HttpClient.Redirect.NEVER).build();
 
 	/** 沒設定的欄位是 null；lastFailureAt 是 epoch 毫秒 */
 	public record Settings(boolean enabled, String url, Integer windowMinutes, Integer threshold, Long lastFailureAt,
@@ -64,6 +89,17 @@ public class WafWebhookService {
 		}
 	}
 
+	/** reason 是 timeout、unreachable、blocked、http 之一，成功時是 null；只有 http 帶 httpStatus */
+	public record Delivery(boolean ok, String reason, Integer httpStatus) {
+		public Map<String, Object> toMap() {
+			Map<String, Object> map = new LinkedHashMap<>();
+			map.put("ok", ok);
+			map.put("reason", reason);
+			map.put("httpStatus", httpStatus);
+			return map;
+		}
+	}
+
 	public Settings settings() {
 		return new Settings("true".equals(settingService.get(KEY_ENABLED)), settingService.get(KEY_URL),
 				parseBounded(settingService.get(KEY_WINDOW), MAX_WINDOW),
@@ -82,8 +118,7 @@ public class WafWebhookService {
 			return false;
 		}
 		String address = url == null ? "" : url.strip();
-		if (!address.isEmpty() && (address.length() > MAX_URL
-				|| OutboundUrlGuard.checkSyntax(address, Parser.URI) != Verdict.OK)) {
+		if (!address.isEmpty() && !isValidUrl(address)) {
 			return false;
 		}
 		Integer window = parseBounded(windowMinutes, MAX_WINDOW);
@@ -103,6 +138,10 @@ public class WafWebhookService {
 		putOrRemove(set, remove, KEY_THRESHOLD, limit);
 		settingService.applyChanges(set, remove);
 		return true;
+	}
+
+	private static boolean isValidUrl(String address) {
+		return address.length() <= MAX_URL && OutboundUrlGuard.checkSyntax(address, Parser.URI) == Verdict.OK;
 	}
 
 	private static void putOrRemove(Map<String, String> set, Set<String> remove, String key, Object value) {
@@ -126,5 +165,90 @@ public class WafWebhookService {
 			// 超過 int 範圍
 			return null;
 		}
+	}
+
+	/** 通知的固定 JSON：恰好 8 個鍵、順序固定，值為 null 的鍵也送出。時間參數是 epoch 毫秒，輸出 UTC 到秒 */
+	static String payload(boolean test, long blockedCount, Integer threshold, Integer windowMinutes, Long windowStart,
+			Long windowEnd, long sentAt) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("event", test ? "waf.test" : "waf.threshold_exceeded");
+		map.put("test", test);
+		map.put("blockedCount", blockedCount);
+		map.put("threshold", threshold);
+		map.put("windowMinutes", windowMinutes);
+		map.put("windowStart", isoSeconds(windowStart));
+		map.put("windowEnd", isoSeconds(windowEnd));
+		map.put("sentAt", isoSeconds(sentAt));
+		return ONode.serialize(map, Feature.Write_Nulls);
+	}
+
+	private static String isoSeconds(Long epochMillis) {
+		return epochMillis == null ? null : Instant.ofEpochMilli(epochMillis).truncatedTo(ChronoUnit.SECONDS).toString();
+	}
+
+	/** 用請求帶來的值送測試通知，不讀寫任何設定。網址不合格回 null、不送；數字不合格的各自當 null */
+	public Delivery test(String url, String windowMinutes, String threshold) {
+		String address = url == null ? "" : url.strip();
+		if (!isValidUrl(address)) {
+			return null;
+		}
+		return send(address, payload(true, 0, parseBounded(threshold, MAX_THRESHOLD), parseBounded(windowMinutes, MAX_WINDOW),
+				null, null, System.currentTimeMillis()));
+	}
+
+	/** 先檢查位址再送出，不重試、不外拋；失敗時日誌只寫原因碼與狀態碼 */
+	Delivery send(String url, String json) {
+		Delivery delivery = switch (OutboundUrlGuard.check(url, Parser.URI)) {
+		case OK -> post(url, json);
+		case BLOCKED_ADDRESS, INVALID_SYNTAX -> failed("blocked");
+		case UNRESOLVABLE -> failed("unreachable");
+		};
+		if (!delivery.ok()) {
+			logger.warn("WAF webhook delivery failed: reason={}, httpStatus={}", delivery.reason(), delivery.httpStatus());
+		}
+		return delivery;
+	}
+
+	/** 真的發出 HTTP 請求，只由 send 在位址合格後呼叫；例外訊息可能帶網址，一律只轉成原因碼 */
+	Delivery post(String url, String json) {
+		CompletableFuture<Integer> pending;
+		try {
+			HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "application/json; charset=utf-8")
+					.header("User-Agent", "nginxWebUI/WAF-webhook")
+					.POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8)).build();
+			pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+					.thenApply(WafWebhookService::statusWithoutBody);
+		} catch (RuntimeException e) {
+			return failed("unreachable");
+		}
+		int status;
+		try {
+			// 不用 HttpRequest.timeout：連線失敗時 HttpClient 會自動重連一次並重新計時，合計會超過上限
+			status = pending.get(timeoutMs, TimeUnit.MILLISECONDS);
+		} catch (TimeoutException e) {
+			pending.cancel(true);
+			return failed("timeout");
+		} catch (ExecutionException e) {
+			return failed("unreachable");
+		} catch (InterruptedException e) {
+			pending.cancel(true);
+			Thread.currentThread().interrupt();
+			return failed("unreachable");
+		}
+		return status >= 200 && status < 300 ? new Delivery(true, null, null) : new Delivery(false, "http", status);
+	}
+
+	/** 收到標頭就有結果；不讀本文，直接關掉，收件端慢慢吐本文也不會拖住 */
+	private static int statusWithoutBody(HttpResponse<InputStream> response) {
+		try {
+			response.body().close();
+		} catch (IOException ignored) {
+			// 狀態碼已經拿到，關閉失敗不影響結果
+		}
+		return response.statusCode();
+	}
+
+	private static Delivery failed(String reason) {
+		return new Delivery(false, reason, null);
 	}
 }

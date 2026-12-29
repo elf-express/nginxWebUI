@@ -2,8 +2,12 @@ package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +22,7 @@ import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
+import com.sun.net.httpserver.HttpServer;
 
 import cn.hutool.core.util.ReflectUtil;
 
@@ -105,6 +110,69 @@ class WafWebhookControllerTest {
 		assertTrue(r.isSuccess());
 		assertEquals(Map.of("enabled", true, "url", URL, "windowMinutes", 10, "threshold", 25, "lastFailureAt",
 				1798531260000L, "lastFailure", "http", "httpStatus", 500), r.getObj());
+		assertEquals(settingsBefore, settingRows());
+		assertEquals(logsBefore, operateLogRows());
+	}
+
+	/** 綁 127.0.0.1 隨機埠的收件端：記下請求路徑，固定回 status */
+	private static HttpServer receiver(int status, List<String> paths) throws IOException {
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/", ex -> {
+			ex.getRequestBody().readAllBytes();
+			paths.add(ex.getRequestURI().getPath());
+			ex.sendResponseHeaders(status, -1);
+		});
+		server.start();
+		return server;
+	}
+
+	private static Map<String, Object> delivery(boolean ok, String reason, Integer httpStatus) {
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("ok", ok);
+		obj.put("reason", reason);
+		obj.put("httpStatus", httpStatus);
+		return obj;
+	}
+
+	@Test
+	void testUrlLengthLimit() throws IOException {
+		List<String> paths = new CopyOnWriteArrayList<>();
+		HttpServer server = receiver(200, paths);
+		try {
+			String prefix = "http://127.0.0.1:" + server.getAddress().getPort();
+			String longestPath = "/" + "a".repeat(2048 - prefix.length() - 1);
+
+			for (String url : new String[] { prefix + longestPath + "a", "ftp://x", " ", null }) {
+				JsonResult rejected = controller.test(url, "10", "25");
+				assertFalse(rejected.isSuccess());
+				assertEquals("WAF_WEBHOOK_INVALID", rejected.getStatus());
+				assertEquals(messages.get("commonStr.error"), rejected.getMsg());
+			}
+			assertEquals(List.of(), paths);
+
+			JsonResult sent = controller.test("  " + prefix + longestPath + " ", "10", "25");
+			assertTrue(sent.isSuccess());
+			assertEquals(delivery(true, null, null), sent.getObj());
+			assertEquals(List.of(longestPath), paths);
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	@Test
+	void testFailureIsSuccessTrueWithOkFalse() throws IOException {
+		assertTrue(controller.save("false", URL, "10", "25").isSuccess());
+		List<String> settingsBefore = settingRows();
+		List<String> logsBefore = operateLogRows();
+		HttpServer server = receiver(503, new CopyOnWriteArrayList<>());
+		try {
+			JsonResult r = controller.test("http://127.0.0.1:" + server.getAddress().getPort() + "/hook", null, null);
+
+			assertTrue(r.isSuccess());
+			assertEquals(delivery(false, "http", 503), r.getObj());
+		} finally {
+			server.stop(0);
+		}
 		assertEquals(settingsBefore, settingRows());
 		assertEquals(logsBefore, operateLogRows());
 	}
