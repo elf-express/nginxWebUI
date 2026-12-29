@@ -18,7 +18,6 @@ const labels = { 'spaStr.loadFailed': 'dictionary message', 'spaStr.reload': 'di
 
 const stubs = {
   SystemCard: { template: '<div data-testid="system-stub"></div>' },
-  NetChart: { template: '<div data-testid="net-stub"></div>' },
 }
 
 enableAutoUnmount(afterEach)
@@ -50,5 +49,4 @@ it('dashboard chunk failure shows the message in its place', async () => {
   const attributes = blocks[0].element.parentElement!.getAttributeNames()
   expect(attributes.filter((name) => ['error', 'can-manage', 'heading-level'].includes(name))).toEqual([])
   expect(wrapper.find('[data-testid="system-stub"]').exists()).toBe(true)
-  expect(wrapper.find('[data-testid="net-stub"]').exists()).toBe(true)
 })

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('../../shared/http', () => ({ get, post }))
 
-import { fetchLoad, fetchMonitorPageData, fetchNetwork, reloadPage, saveNginxGuide } from './api'
+import { fetchLoad, fetchMonitorPageData, reloadPage, saveNginxGuide } from './api'
 
 beforeEach(() => {
   get.mockReset()
@@ -26,14 +26,6 @@ describe('monitor api', () => {
 
     await expect(fetchLoad()).resolves.toEqual(info)
     expect(post.mock.calls).toEqual([['/adminPage/monitor/load']])
-  })
-
-  it('reads network with a POST without parameters, like the legacy page', async () => {
-    const sample = { send: 1.5, receive: 2, time: '10:00:00' }
-    post.mockResolvedValue(sample)
-
-    await expect(fetchNetwork()).resolves.toEqual(sample)
-    expect(post.mock.calls).toEqual([['/adminPage/monitor/network']])
   })
 
   it('saves the nginx guide with exactly nginxExe and nginxDir', async () => {

@@ -2,7 +2,7 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
-<link href="${ctx}/js/spa/basic.css?v=${jsrandom}" rel="stylesheet" />
+<link href="${(ctx!'')?html}/js/spa/basic.css?v=${jsrandom}" rel="stylesheet" />
 </head>
 <body class="layui-layout-body">
 	<div class="layui-layout layui-layout-admin">
@@ -44,6 +44,6 @@
 			spaLoadFailed();
 		});
 	</script>
-	<script type="module" src="${ctx}/js/spa/basic.js?v=${jsrandom}" onerror="spaLoadFailed()"></script>
+	<script type="module" src="${(ctx!'')?html}/js/spa/basic.js?v=${jsrandom}" onerror="spaLoadFailed()"></script>
 </body>
 </html>
