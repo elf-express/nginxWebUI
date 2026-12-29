@@ -33,6 +33,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.snack4.ONode;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.HomeConfig;
@@ -181,6 +182,8 @@ class RemoteControllerSyncIdTest {
 	private boolean checkOk = true;
 	private int packs;
 	private boolean baselineFails;
+	private boolean fingerprintFails;
+	private boolean nodeIdFails;
 
 	@BeforeEach
 	void setUp() throws Exception {
@@ -224,7 +227,23 @@ class RemoteControllerSyncIdTest {
 		ReflectUtil.setFieldValue(confService, "certService", certService);
 		RemoteService remoteService = new RemoteService();
 		ReflectUtil.setFieldValue(remoteService, "sqlHelper", sql);
-		sync = new HaSyncService();
+		sync = new HaSyncService() {
+			@Override
+			public Map<String, String> fingerprints(AsycPack pack, List<String> categories) {
+				if (fingerprintFails) {
+					throw new IllegalStateException("detail " + pack.getBasicList());
+				}
+				return super.fingerprints(pack, categories);
+			}
+
+			@Override
+			public synchronized String ensureNodeId() {
+				if (nodeIdFails) {
+					throw new IllegalArgumentException("detail");
+				}
+				return super.ensureNodeId();
+			}
+		};
 		ReflectUtil.setFieldValue(sync, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(sync, "settingService", store);
 		HaService haService = new HaService();
@@ -290,6 +309,22 @@ class RemoteControllerSyncIdTest {
 			assertEquals(List.of("Sync baseline of node " + b.id() + " not saved (IllegalStateException)"), log.messages());
 		}
 		assertEquals(committed, settings("ha.sync." + b.id() + "."));
+
+		// 算不出指紋或拿不到本機的識別時照樣同步，只是不記基準
+		baselineFails = false;
+		b.reply = plain -> "{\"success\":true}";
+		for (boolean fingerprint : List.of(true, false)) {
+			fingerprintFails = fingerprint;
+			nodeIdFails = !fingerprint;
+			try (LogCapture log = LogCapture.attach(RemoteController.class)) {
+				assertSuccess(asyc("all", b));
+				assertEquals(List.of("Sync baseline not prepared (" + (fingerprint ? "IllegalStateException" : "IllegalArgumentException") + ")"),
+						log.messages());
+			}
+			assertEquals(PLAIN_FIELDS, b.last().keySet());
+			assertEquals(pack.getStr("basicList"), JSONUtil.parseObj(b.last().get("json")).getStr("basicList"), "封包照常送出");
+			assertEquals(committed, settings("ha.sync." + b.id() + "."));
+		}
 	}
 
 	@Test
@@ -473,6 +508,50 @@ class RemoteControllerSyncIdTest {
 		Map<String, String> self = baselines(SYNC_ID, NINE);
 		self.putAll(baselines(next, List.of("basic")));
 		assertEquals(self, settings("ha.sync.self."));
+
+		// 說有、封包卻沒有清單的類別沒有寫入，不記也不回；cert 有兩張表，少一張也不算
+		request(Map.of("syncId", SOURCE_ID, "syncCategories", "basic,http,cert", "sourceId", SOURCE_ID));
+		result = controller.setAsycPack("{\"basicList\":[],\"certList\":[]}", "admin");
+		assertSuccess(result);
+		assertEquals(List.of("basic"), ((Map<?, ?>) result.getObj()).get("categories"));
+		assertNull(((Map<?, ?>) result.getObj()).get("filesOk"));
+		self.putAll(baselines(SOURCE_ID, List.of("basic")));
+		assertEquals(self, settings("ha.sync.self."));
+		request(Map.of("syncId", SYNC_ID, "syncCategories", "http", "sourceId", SOURCE_ID));
+		assertPlain(controller.setAsycPack("{\"basicList\":[]}", "admin"), "一類都不剩");
+		assertEquals(self, settings("ha.sync.self."));
+
+		// 兩端接起來：假節點用真的接收端處理收到的表單，回應是它實際回的內容（框架預設丟掉 null 的鍵）
+		b.reply = form -> {
+			request(form);
+			try {
+				return ONode.serialize(controller.setAsycPack(form.get("json"), form.get("adminName")));
+			} finally {
+				ContextHolder.currentRemove();
+			}
+		};
+		request(Map.of());
+		assertSuccess(asyc("all", b));
+		String id = b.last().get("syncId");
+		for (String owner : List.of(b.id(), "self")) {
+			Map<String, String> recorded = settings("ha.sync." + owner + ".");
+			assertEquals(Set.copyOf(NINE), recorded.keySet(), owner);
+			recorded.forEach((category, value) -> assertTrue(value.startsWith(id + ":"), owner + " " + category));
+		}
+
+		// 配對的備機：兩端共用一個資料庫，收的時候換成備機的角色
+		Function<Map<String, String>, String> receiver = b.reply;
+		pairAsMaster(b);
+		store.set(PENDING + b.id(), "basic=failed");
+		b.reply = form -> {
+			pairAsBackup();
+			store.set("ha.peerNodeId", form.get("sourceId"));
+			return receiver.apply(form);
+		};
+		assertSuccess(asyc("basic", b));
+		assertEquals(List.of("check", "replace", "reload"), steps);
+		assertEquals(Map.of(), settings(PENDING));
+		assertTrue(settings("ha.sync." + b.id() + ".").get("basic").startsWith(b.last().get("syncId") + ":"));
 	}
 
 	@Test
@@ -611,7 +690,17 @@ class RemoteControllerSyncIdTest {
 		assertEquals(Map.of(SOURCE_ID, "server=failed", OTHER_ID, "basic=failed"), settings(PENDING));
 		assertEquals(Set.of("basic", "http"), settings("ha.sync.self.").keySet());
 
-		receive(haParams(SOURCE_ID, "server"));
+		// 封包沒有帶的類別不清，套用失敗時也不標
+		store.set(PENDING + SOURCE_ID, "http=failed,server=failed");
+		assertEquals(List.of("server"), receive(controller.getAsycPack(new String[] { "server" }), haParams(SOURCE_ID, "server", "http", "stream"))
+				.get("categories"));
+		assertEquals("http=failed", store.get(PENDING + SOURCE_ID));
+		checkOk = false;
+		receive(controller.getAsycPack(new String[] { "server" }), haParams(SOURCE_ID, "server", "stream"));
+		assertEquals("http=failed,server=failed", store.get(PENDING + SOURCE_ID));
+		checkOk = true;
+
+		receive(haParams(SOURCE_ID, "server", "http"));
 		assertEquals(Map.of(OTHER_ID, "basic=failed"), settings(PENDING), "一類都不剩時連鍵也刪掉");
 	}
 
@@ -937,6 +1026,15 @@ class RemoteControllerSyncIdTest {
 			assertEquals(Map.of(b.id(), "basic=failed"), settings(PENDING), "回應 " + i);
 			assertEquals(Map.of(), settings("ha.sync."), "回應 " + i);
 		}
+
+		// 算不出指紋時退回普通推送，備機不會套用，不可顯示成功
+		store.remove(PENDING + b.id());
+		fingerprintFails = true;
+		b.reply = form -> "{\"success\":true}";
+		assertNodeFailed(asyc("basic", b), b, "");
+		assertEquals(PLAIN_FIELDS, b.last().keySet());
+		assertEquals(Map.of(b.id(), "basic=failed"), settings(PENDING));
+		assertEquals(Map.of(), settings("ha.sync."));
 	}
 
 	private void assertNoCertDirs() {
@@ -1043,7 +1141,10 @@ class RemoteControllerSyncIdTest {
 
 	/** 收下帶 params 的封包；資料寫入一定成功，回 obj */
 	private Map<?, ?> receive(Map<String, String> params) {
-		String json = controller.getAsycPack(params.get("syncCategories").split(","));
+		return receive(controller.getAsycPack(params.get("syncCategories").split(",")), params);
+	}
+
+	private Map<?, ?> receive(String json, Map<String, String> params) {
 		request(params);
 		JsonResult<?> result = controller.setAsycPack(json, "admin");
 		assertSuccess(result);
