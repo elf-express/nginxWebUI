@@ -33,7 +33,7 @@ function page(options: { root?: boolean } = {}): void {
   const { root = true } = options
   document.body.innerHTML = `
     ${root ? '<div id="adminShellApp" hidden data-css="/js/spa/adminShell.css"></div>' : ''}
-    <div class="layui-body"><div id="app"><input id="unsaved" value="initial"></div></div>`
+    <div class="page-shell-body"><div id="app"><input id="unsaved" value="initial"></div></div>`
 }
 
 /** 外框的位置只有一組訊息與按鈕，外框沒有啟用，頁面內容與網址都沒動 */

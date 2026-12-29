@@ -123,7 +123,7 @@ for (const [name, pattern, response, textOf] of [
   test('shows load failure on ' + name, async ({ page }) => {
     const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table');
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table, .page-shell-body .layui-table');
   });
 }
 
@@ -196,7 +196,7 @@ test('long block line scrolls inside the table', async ({ page }) => {
   const tableWidth = await page.locator('#app .ant-table').evaluate(el => el.getBoundingClientRect().width);
   const appWidth = await page.locator('#app').evaluate(el => el.clientWidth);
   expect(tableWidth).toBeLessThanOrEqual(appWidth);
-  expect(await page.locator('.layui-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.locator('.page-shell-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 /** 新開的區塊編輯器：內文空白、沒有錯誤與預覽輸出 */
