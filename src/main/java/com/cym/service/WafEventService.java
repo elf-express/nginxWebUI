@@ -673,19 +673,27 @@ public class WafEventService {
 				List.of(t.ipKey(), String.valueOf(t.to() - HINT_WINDOW_MS), String.valueOf(t.to()), ACTION_BLOCK)).size() >= SUGGEST_BAN_EVENTS;
 	}
 
-	/** 一個站台（空字串表示沒有 Host）的誤擋計數：重疊的窗口併成一段，段與段之間的事件不讀 */
+	/** 一個站台（空字串表示沒有 Host）的誤擋計數：重疊的窗口併成一段，段與段之間的事件不讀；每段只帶窗口落在其中的計數，數滿就停 */
 	private void countIpsOfHost(Connection conn, String host, Map<PathRule, List<IpTally>> targets) throws SQLException {
 		List<Long> ends = targets.values().stream().flatMap(List::stream).map(t -> t.to).distinct().sorted().toList();
 		long from = ends.get(0) - HINT_WINDOW_MS;
 		long to = ends.get(0);
 		for (long end : ends) {
 			if (end - HINT_WINDOW_MS > to) {
-				countIpsBetween(conn, host, from, to, targets);
+				countIpsBetween(conn, host, from, to, endingBetween(targets, from, to));
 				from = end - HINT_WINDOW_MS;
 			}
 			to = end;
 		}
-		countIpsBetween(conn, host, from, to, targets);
+		countIpsBetween(conn, host, from, to, endingBetween(targets, from, to));
+	}
+
+	/** 窗口結束在 [from, to] 的計數；回傳新的 Map 與 List，計數本身共用 */
+	private static Map<PathRule, List<IpTally>> endingBetween(Map<PathRule, List<IpTally>> targets, long from, long to) {
+		Map<PathRule, List<IpTally>> selected = new HashMap<>();
+		targets.forEach((key, tallies) -> tallies.stream().filter(t -> t.to >= from && t.to <= to)
+				.forEach(t -> selected.computeIfAbsent(key, k -> new ArrayList<>()).add(t)));
+		return selected;
 	}
 
 	/**

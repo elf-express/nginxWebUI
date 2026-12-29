@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
+import java.util.function.IntToLongFunction;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.AfterEach;
@@ -91,6 +93,32 @@ class WafEventHintsTest {
 	/** /login?a=N 被 SQLI 擋下 */
 	private void login(int n, String ip) {
 		event("e" + n, T + n * MINUTE, ip, SHOP, "/login?a=" + n, ACTION_BLOCK, SQLI);
+	}
+
+	/** 一次寫入 count 筆 /login?a=i 被 SQLI 擋下，i 從 1 起 */
+	private void logins(int count, IntToLongFunction time, IntFunction<String> ipOf) {
+		db.jdbcTemplate.inTransaction(c -> {
+			try (PreparedStatement e = c.prepareStatement(
+					"INSERT INTO waf_event(id,event_key,event_time,ip,ip_key,host,uri,action) VALUES(?,?,?,?,?,?,?,?)");
+					PreparedStatement r = c.prepareStatement("INSERT INTO waf_event_rule(id,event_id,rule_name) VALUES(?,?,?)")) {
+				for (int i = 1; i <= count; i++) {
+					String id = String.format("%06d", i);
+					String ip = ipOf.apply(i);
+					String[] event = { id, id, String.valueOf(time.applyAsLong(i)), ip, ip, SHOP, "/login?a=" + i, ACTION_BLOCK };
+					for (int k = 0; k < event.length; k++) {
+						e.setString(k + 1, event[k]);
+					}
+					e.addBatch();
+					r.setString(1, id);
+					r.setString(2, id);
+					r.setString(3, SQLI);
+					r.addBatch();
+				}
+				e.executeBatch();
+				r.executeBatch();
+			}
+			return null;
+		});
 	}
 
 	private List<WafEventService.Row> newest(int limit) {
@@ -354,28 +382,7 @@ class WafEventHintsTest {
 	void countsAcrossBatches() {
 		int many = WafEventService.ID_CHUNK + 100;
 		int tie = WafEventService.ID_CHUNK - 50;
-		db.jdbcTemplate.inTransaction(c -> {
-			try (PreparedStatement e = c.prepareStatement(
-					"INSERT INTO waf_event(id,event_key,event_time,ip,ip_key,host,uri,action) VALUES(?,?,?,?,?,?,?,?)");
-					PreparedStatement r = c.prepareStatement("INSERT INTO waf_event_rule(id,event_id,rule_name) VALUES(?,?,?)")) {
-				for (int i = 1; i <= many + 3; i++) {
-					String id = String.format("%06d", i);
-					String ip = i <= many ? ATTACKER : "203.0.113." + (100 + i - many);
-					String[] event = { id, id, String.valueOf(T + Math.min(i, tie)), ip, ip, SHOP, "/login?a=" + i, ACTION_BLOCK };
-					for (int k = 0; k < event.length; k++) {
-						e.setString(k + 1, event[k]);
-					}
-					e.addBatch();
-					r.setString(1, id);
-					r.setString(2, id);
-					r.setString(3, SQLI);
-					r.addBatch();
-				}
-				e.executeBatch();
-				r.executeBatch();
-			}
-			return null;
-		});
+		logins(many + 3, i -> T + Math.min(i, tie), i -> i <= many ? ATTACKER : "203.0.113." + (100 + i - many));
 		login(1, "203.0.113.200");
 		List<WafEventService.Row> last = newest(1);
 		assertEquals("e1", last.get(0).event().getEventKey());
@@ -388,6 +395,22 @@ class WafEventHintsTest {
 		assertEquals(List.of(List.of(HINT_FALSE_POSITIVE)), service.hintsOf(last, NONE));
 		assertFalse(reads.isEmpty());
 		reads.forEach(sql -> assertTrue(sql.contains(" limit "), sql));
+	}
+
+	/** 兩段各自提早停：早的那段第一批就數滿，不因另一段還沒數滿而讀到底 */
+	@Test
+	void eachWindowRangeStopsOnItsOwn() {
+		logins(WafEventService.ID_CHUNK + 100, i -> T - 20 * DAY + i, i -> "203.0.113." + (1 + i % 5));
+		login(1, "203.0.113.200");
+		List<WafEventService.Row> rows = newest(2);
+		List<String> hostReads = new ArrayList<>();
+		db.observe((physical, operation, sql, hostBinds) -> {
+			if (sql.contains("from waf_event ") && sql.contains("host = ?")) {
+				hostReads.add(sql);
+			}
+		});
+		assertEquals(List.of(List.of(HINT_NO_ACTION), List.of(HINT_SUGGEST_BAN, HINT_FALSE_POSITIVE)), service.hintsOf(rows, NONE));
+		assertEquals(2, hostReads.size());
 	}
 
 	/** 沒有時間的事件算不出窗口：只有它不判斷門檻，其他事件照常 */
