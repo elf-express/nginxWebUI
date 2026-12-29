@@ -15,6 +15,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +36,7 @@ import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 
@@ -155,13 +157,14 @@ class AppFilterSuperAdminWriteTest {
 	}
 
 	/**
-	 * 假的遠端節點：記錄收到幾個請求。轉發網址是 {@code //127.0.0.1:port//adminPage/...}（路徑開頭兩個斜線），
-	 * JDK HttpServer 會直接回 400 而不進 handler，所以用 ServerSocket 收到連線就算一次。
+	 * 假的遠端節點：用 ServerSocket 收到連線就算一次，並記下每個請求的方法與路徑（不含查詢字串）。
 	 * 前提：目前每次轉發只開一條連線、不重試也不 keep-alive；轉發改成重用連線或重試時，這裡的計數要改成數請求行。
 	 */
 	private static class TestNode implements AutoCloseable {
 		final Remote remote = new Remote();
 		final AtomicInteger calls = new AtomicInteger();
+		/** 依收到的順序，例如 {@code POST /adminPage/geo/addOver} */
+		final List<String> requests = new CopyOnWriteArrayList<>();
 		final ServerSocket server;
 		final Thread acceptor;
 
@@ -172,6 +175,10 @@ class AppFilterSuperAdminWriteTest {
 					try (Socket socket = server.accept()) {
 						calls.incrementAndGet();
 						BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+						String requestLine = in.readLine();
+						if (requestLine != null) {
+							requests.add(StrUtil.subBefore(StrUtil.subBefore(requestLine, " HTTP/", true), "?", false));
+						}
 						int length = 0;
 						for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
 							if (line.toLowerCase().startsWith("content-length:")) {
@@ -235,7 +242,8 @@ class AppFilterSuperAdminWriteTest {
 	@Test
 	void writePathsAreTheFourGeoEndpoints() {
 		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條、E-739 的 monitor／dashboard 三條、
-		// E-746 的 server 十一條與 root 兩條、E-743 的 conf／bak／http／ai 二十條與 /api/nginx、/api/basic 六條（方法名稱沿用 E-554）；加路徑時同步擴充
+		// E-746 的 server 十一條與 root 兩條、E-743 的 conf／bak／http／ai 二十條與 /api/nginx、/api/basic 六條、
+		// E-952 的 wafWebhook 三條（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
 				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
 				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
@@ -270,7 +278,9 @@ class AppFilterSuperAdminWriteTest {
 				"/adminpage/http/addgiudeover", "/adminpage/http/setorder", "/adminpage/http/setenable",
 				"/adminpage/http/saveenable", "/adminpage/http/saveblock", "/adminpage/ai/fixconf",
 				"/adminpage/ai/applyfix", "/api/nginx/replace", "/api/nginx/check", "/api/nginx/reload",
-				"/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp", "/api/basic/delhttp"),
+				"/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp", "/api/basic/delhttp",
+				"/adminpage/crowdsecguard/wafwebhook/settings", "/adminpage/crowdsecguard/wafwebhook/save",
+				"/adminpage/crowdsecguard/wafwebhook/test"),
 				AppFilter.SUPER_ADMIN_WRITE_PATHS);
 	}
 
@@ -1157,5 +1167,66 @@ class AppFilterSuperAdminWriteTest {
 		for (String path : CONF_API_READ_PATHS) {
 			assertEquals(1, run(new FakeContext(path).method("POST").header("token", "e743-limited-read-token")), path);
 		}
+	}
+
+	// ───────────── E-952：WAF Webhook 設定，讀取也限超管（網址可能帶權杖） ─────────────
+
+	private static final String WAF_WEBHOOK_SETTINGS = "/adminPage/crowdsecGuard/wafWebhook/settings";
+	private static final List<String> WAF_WEBHOOK_PATHS = List.of(WAF_WEBHOOK_SETTINGS,
+			"/adminPage/crowdsecGuard/wafWebhook/save", "/adminPage/crowdsecGuard/wafWebhook/test");
+
+	@Test
+	void wafWebhookBlocksLimitedSession() throws Throwable {
+		Admin restricted = storedAdmin("e952-limited-session", 1);
+		assertDenied(loggedIn(WAF_WEBHOOK_SETTINGS, restricted).method("GET"));
+		for (String path : WAF_WEBHOOK_PATHS) {
+			assertDenied(loggedIn(path, restricted));
+		}
+	}
+
+	@Test
+	void wafWebhookAllowsSuperAdmin() throws Throwable {
+		Admin root = storedAdmin("e952-root-session", 0);
+		assertEquals(1, run(loggedIn(WAF_WEBHOOK_SETTINGS, root).method("GET")));
+		for (String path : WAF_WEBHOOK_PATHS) {
+			assertEquals(1, run(loggedIn(path, root)), path);
+		}
+	}
+
+	@Test
+	void wafWebhookRemoteBlocksLimitedBeforeForward() throws Throwable {
+		Admin restricted = storedAdmin("e952-limited-remote", 1);
+		Admin root = storedAdmin("e952-root-remote-key", 0);
+		try (TestNode node = new TestNode()) {
+			// 節點憑證設成超管：主控端若照樣轉發，受限帳號就會讀到網址
+			node.remote.setCreditKey(creditService.make(root.getId()));
+			assertDenied(viewingRemoteNode(loggedIn(WAF_WEBHOOK_SETTINGS, restricted).method("GET"), node.remote));
+			for (String path : WAF_WEBHOOK_PATHS) {
+				assertDenied(viewingRemoteNode(loggedIn(path, restricted), node.remote));
+			}
+			assertEquals(0, node.calls.get());
+			assertEquals(List.of(), node.requests);
+		}
+	}
+
+	@Test
+	void wafWebhookRemoteForwardsSuperAdminRead() throws Throwable {
+		Admin root = storedAdmin("e952-root-remote", 0);
+		try (TestNode node = new TestNode()) {
+			FakeContext ctx = viewingRemoteNode(loggedIn(WAF_WEBHOOK_SETTINGS, root).method("GET"), node.remote);
+			assertEquals(0, run(ctx));
+			assertNull(ctx.redirectUrl());
+			assertEquals(1, node.calls.get());
+			assertEquals(List.of("POST " + WAF_WEBHOOK_SETTINGS), node.requests);
+		}
+	}
+
+	/** 節點端：轉發來的請求沒有 session，看 creditKey 對應的帳號 */
+	@Test
+	void wafWebhookNodeChecksCreditKeyAccount() throws Throwable {
+		Admin root = storedAdmin("e952-root-credit", 0);
+		Admin restricted = storedAdmin("e952-limited-credit", 1);
+		assertEquals(1, run(creditPost(WAF_WEBHOOK_SETTINGS, creditService.make(root.getId()), null)));
+		assertDenied(creditPost(WAF_WEBHOOK_SETTINGS, creditService.make(restricted.getId()), null));
 	}
 }
