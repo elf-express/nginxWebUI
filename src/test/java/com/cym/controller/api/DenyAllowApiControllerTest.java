@@ -43,7 +43,6 @@ class DenyAllowApiControllerTest {
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		ReflectUtil.setFieldValue(controller, "denyAllowService", service);
-		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 
 		api = new DenyAllowApiController();
 		ReflectUtil.setFieldValue(api, "sqlHelper", sql);

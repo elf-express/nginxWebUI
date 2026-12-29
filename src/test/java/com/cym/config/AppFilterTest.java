@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -24,6 +23,7 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.controller.adminPage.AdminController;
 import com.cym.ext.GeoipDbInfo;
 import com.cym.model.Admin;
+import com.cym.model.Message;
 import com.cym.model.Remote;
 import com.cym.model.Version;
 import com.sun.net.httpserver.HttpServer;
@@ -99,8 +99,19 @@ class AppFilterTest {
 		filter.settingService.set("lang", "xx");
 		FakeContext ctx = new FakeContext("/adminPage/login");
 		assertEquals(1, run(ctx));
-		assertEquals("zh", ctx.attr("lang"));
+		assertEquals(filter.m.getProperties().getProperty(LANG_KEY), pageMessage(ctx, LANG_KEY));
+		assertNull(ctx.attr("lang"));
 		assertEquals("xx", filter.settingService.findSetting("lang").getValue());
+	}
+
+	/** 三份字典的值都不同的鍵，用來分辨頁面拿到哪一份 */
+	private static final String LANG_KEY = "loginStr.repeatPass";
+
+	/** frontInterceptor 放進 messages 的字典裡，某個鍵的值 */
+	private static String pageMessage(FakeContext ctx, String key) {
+		List<Message> messages = ctx.attr("messages");
+		assertNotNull(messages, "frontInterceptor 沒有執行");
+		return messages.stream().filter(message -> key.equals(message.getKey())).findFirst().orElseThrow().getValue();
 	}
 
 	private Admin apiAdmin(String token, long tokenTimeout, boolean api) {
@@ -669,13 +680,18 @@ class AppFilterTest {
 	}
 
 	@Test
-	void frontInterceptorSetsNoShowAdminOrLangType() throws Throwable {
-		String key = creditService.make(storedAdmin("credit", 0).getId());
+	void frontInterceptorSetsNoUnreadAttrs() throws Throwable {
+		Admin admin = storedAdmin("credit", 0);
+		String key = creditService.make(admin.getId());
 		filter.settingService.set("lang", "zh_TW");
-		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true");
+		filter.settingService.set("brandLogoExt", "png");
+		FakeContext ctx = new FakeContext(ADMIN_PAGE).method("POST").param("creditKey", key).param("showAdmin", "true")
+				.session("admin", admin);
 
 		assertEquals(1, run(ctx));
-		assertEquals("zh_TW", ctx.attr("lang"), "frontInterceptor 有執行");
+		assertEquals(filter.m.getPropertiesTW().getProperty(LANG_KEY), pageMessage(ctx, LANG_KEY), "frontInterceptor 有執行");
+		assertAll(List.of("currentVersion", "brandLogoUrl", "geoipDbInfos", "admin", "newVersion", "hasNewVersion", "lang")
+				.stream().map(name -> () -> assertNull(ctx.attr(name), name)));
 		assertAll(() -> assertNull(ctx.attr("showAdmin"), "showAdmin"), () -> assertNull(ctx.attr("langType"), "langType"));
 	}
 
@@ -808,7 +824,7 @@ class AppFilterTest {
 		FakeContext ctx = new FakeContext("/adminPage/basic");
 
 		String url = filter.buildUrl("", ctx, remote);
-		assertTrue(url.matches("^http://127\\.0\\.0\\.1:9/adminPage/basic\\?jsrandom=\\d+&protocol=http&showAdmin=false&ctx=$"), url);
+		assertTrue(url.matches("^http://127\\.0\\.0\\.1:9/adminPage/basic\\?jsrandom=\\d+&protocol=http&ctx=$"), url);
 		String proxied = filter.buildUrl("//proxy.test", ctx, remote);
 		assertTrue(proxied.startsWith("http://127.0.0.1:9/adminPage/basic?jsrandom="), proxied);
 		assertTrue(proxied.endsWith("&ctx=" + Base64.encode("//proxy.test")), proxied);
@@ -849,13 +865,16 @@ class AppFilterTest {
 	}
 
 	@Test
-	void showAdminAndCtxForwardedForSuperAdmin() throws Throwable {
+	void ctxForwardedWithoutShowAdminForSuperAdmin() throws Throwable {
 		Admin root = storedAdmin("root-forward-ctx", 0);
 		try (TestNode node = new TestNode()) {
 			assertEquals(0, runForward(forwardGet("/adminPage/basic", root, node)));
 			assertEquals(1, node.calls.get());
 			String query = node.paths.get(0).getQuery();
-			assertTrue(query.contains("showAdmin=true"), query);
+			for (String part : List.of("jsrandom=", "protocol=", "&ctx=")) {
+				assertTrue(query.contains(part), query);
+			}
+			assertFalse(query.contains("showAdmin"), query);
 			assertEquals(LOCAL_CTX, Base64.decodeStr(query.substring(query.indexOf("&ctx=") + 5)));
 		}
 	}
@@ -1228,12 +1247,12 @@ class AppFilterTest {
 	}
 
 	@Test
-	void newVersionAttrsWhenResult() throws Throwable {
+	void noNewVersionAttrsWhenResult() throws Throwable {
 		Version version = new Version("9.9.9", VersionConfigCheckTest.URL);
 		filter.versionConfig.newVersion = version;
 		FakeContext ctx = versionPage();
-		assertEquals(Integer.valueOf(1), ctx.attr("hasNewVersion"));
-		assertSame(version, ctx.attr("newVersion"));
+		assertNull(ctx.attr("hasNewVersion"));
+		assertNull(ctx.attr("newVersion"));
 	}
 
 	private void assertNoHint() throws Throwable {
@@ -1264,11 +1283,11 @@ class AppFilterTest {
 	}
 
 	@Test
-	void failedCheckKeepsHint() throws Throwable {
+	void failedCheckSetsNoHint() throws Throwable {
 		var config = new VersionConfigCheckTest.FakeConfig();
 		filter.versionConfig = config;
 		config.checkAgain(null);
-		assertEquals(Integer.valueOf(1), versionPage().attr("hasNewVersion"));
+		assertNoHint();
 	}
 
 	// ───────────── E-825：五個舊頁網址由主控轉到 Vue 頁 ─────────────

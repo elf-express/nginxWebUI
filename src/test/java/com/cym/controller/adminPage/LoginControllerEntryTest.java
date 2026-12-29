@@ -37,7 +37,7 @@ class LoginControllerEntryTest {
 	}
 
 	@Test
-	void adminDefaultReturnsShell() {
+	void adminReturnsShell() {
 		// controller 沒有 sqlHelper 也要能回殼：不可以查管理員筆數
 		FakeContext ctx = request(LOGIN).param("legacy", "1");
 		ModelAndView page = controller.admin(new ModelAndView());
@@ -47,7 +47,7 @@ class LoginControllerEntryTest {
 	}
 
 	@Test
-	void noServerDefaultReturnsShell() {
+	void noServerReturnsShell() {
 		FakeContext ctx = request(LOGIN + "/noServer").session("isLogin", true).param("legacy", "1");
 		assertEquals("/adminPage/login/noServerSpa.html", controller.noServer(new ModelAndView()).view());
 		assertNull(ctx.redirectUrl());
