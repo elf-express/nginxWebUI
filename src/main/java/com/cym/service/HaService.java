@@ -361,6 +361,19 @@ public class HaService {
 		}
 	}
 
+	/** 重新核對後回傳是否還有未確認的釋放。本機已經 clear 又確認了就順手收尾；啟用中只回報，停用還要靠那份證據完成 */
+	public boolean recheckRelease() {
+		synchronized (releaseLock) {
+			boolean confirmed = releaseConfirmed();
+			// 沒有請求時也算確認，但狀態會定時查，不可每次都寫資料庫
+			if (confirmed && StrUtil.isNotEmpty(settingService.get(RELEASE_PENDING))
+					&& !"true".equals(settingService.get(ENABLED))) {
+				completeRelease();
+			}
+			return !confirmed;
+		}
+	}
+
 	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
 	public Map<String, Object> localStatus() {
 		// 只讀一次，網卡與是否過期才會來自同一份內容
@@ -382,6 +395,7 @@ public class HaService {
 		status.put("hostFresh", hostFresh);
 		status.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
 		status.put("version", versionConfig.currentVersion);
+		status.put("releasePending", recheckRelease());
 		return status;
 	}
 

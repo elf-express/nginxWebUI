@@ -1,5 +1,6 @@
 package com.cym.controller.adminPage;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +13,8 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.config.VersionConfig;
 import com.cym.ext.HaApplyResult;
@@ -33,7 +36,9 @@ import cn.hutool.core.util.StrUtil;
 @Controller
 @Mapping("/adminPage/remote/ha")
 public class HaController extends BaseController {
-	/** {@link #host} 回的欄位；對方多回的不轉給前端 */
+	private static final Logger logger = LoggerFactory.getLogger(HaController.class);
+
+	/** {@link #host} 回的欄位裡轉給前端的；releasePending 與對方多回的都不轉 */
 	private static final List<String> HOST_FIELDS = List.of("hostExists", "hostFresh", "interfaces", "enabled", "role", "state",
 			"vipHere", "version");
 	private static final ObjectMapper JSON = new ObjectMapper();
@@ -81,7 +86,31 @@ public class HaController extends BaseController {
 		obj.put("state", state);
 		obj.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
 		obj.put("version", versionConfig.currentVersion);
+		obj.put("releasePending", haService.recheckRelease());
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 解除這一台的主備；released 是否已確認 VIP 不在網卡上。可重複呼叫，回執晚到時再呼叫一次就會是 true。
+	 * 只限超管。沒確認也回 success，看 obj.released。
+	 */
+	@Mapping("release")
+	public JsonResult release() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		boolean released = false;
+		try {
+			released = haService.releaseVip();
+			haService.clear();
+			if (released) {
+				haService.completeRelease();
+			}
+		} catch (IOException e) {
+			// 設定要留著：請求可能沒發出去，清掉的話下一次會當成沒啟用過而回 true
+			logger.error("cannot release the VIP", e);
+		}
+		return writeWithNulls(renderSuccess(Map.of("released", released)));
 	}
 
 	/**
