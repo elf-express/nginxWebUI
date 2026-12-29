@@ -1,16 +1,24 @@
 #!/bin/sh
 # Launcher of the "keepalived" compose service (profile ha): holds and moves the VIP from the files in <home>/ha/ (E-956).
-#   run     supervise keepalived and report the host interfaces
-#   check   vrrp_script: is the local nginxWebUI fit to hold the VIP
-#   notify  called by keepalived on a state change
-#   health  container health check
+#   run     supervise keepalived, report the host interfaces and answer the ARP probes
+#   check   vrrp_script: is the local nginxWebUI fit to hold the VIP (0) or not (1); writes nothing
+#   notify  <version> INSTANCE <name> <state> <priority>: called by keepalived on a state change
+#   health  container health check: "run" is there and host.json is fresh (0) or not (1)
 # Exit code 2: unknown or missing subcommand.
-# Files in <home>/ha/ (NWU_HA_DIR) used by "run"; all of them are written to a temp file in the same directory, then renamed:
+# Files in <home>/ha/ (NWU_HA_DIR); all of them are written to a temp file in the same directory (events: in <home>/ha/), then
+# renamed:
 #   keepalived.conf  written by nginxWebUI: present -> keepalived runs, changed -> reloaded in place, removed -> stopped
 #   host.json        {"time":ms,"interfaces":[{"name","address","prefix"}]}, rewritten every 10 seconds
 #   active.json      {"<version>":{"vip","address"}}: every version the running keepalived has loaded, for "notify"; one left
 #                    from an earlier run names the VIPs that must be off the interfaces before it is removed
-#   state.json       written by "notify"; one left from an earlier run is deleted at start
+#   state.json       {"time":ms,"state":"MASTER"|"BACKUP"|"FAULT"}, written by "notify"; one left from an earlier run is
+#                    deleted at start
+#   events/<ms>-<sequence>.json  {"time","from","to","vip","address"}, one per state change, written by "notify" and removed by
+#                    nginxWebUI; "from" is null without a state before, "vip" and "address" when the version is not known
+#   .event-seq       the last sequence, which goes on over restarts
+#   heartbeat.json   {"time":ms,"nginx":true|false}, written by nginxWebUI for "check"
+#   probe/<id>.req   {"ip","interface"}, written by nginxWebUI: is that address in use
+#   probe/<id>.res   {"inUse":true|false}; a request that is refused or has no clear answer just goes away
 #   .lock            flock around active.json and what "notify" does
 set -u
 
@@ -19,15 +27,20 @@ CONF="$HA_DIR/keepalived.conf"
 HOST="$HA_DIR/host.json"
 STATE="$HA_DIR/state.json"
 ACTIVE="$HA_DIR/active.json"
+HEARTBEAT="$HA_DIR/heartbeat.json"
+EVENTS_DIR="$HA_DIR/events"
+EVENT_SEQ="$HA_DIR/.event-seq"
+PROBE_DIR="$HA_DIR/probe"
 LOCK="$HA_DIR/.lock"
 # keepalived reads this private copy, so what it loads is exactly what was recorded in active.json
 LOADED=/run/nwu-keepalived.conf
 HOST_INTERVAL=10
 # seconds between an unexpected exit of keepalived and the next start
 RESTART_DELAY=5
+# ARP probes at the same time
+MAX_PROBES=4
 
 log() { echo "nwu-keepalived: $*" >&2; }
-not_implemented() { echo "nwu-keepalived.sh: '$1' is not implemented yet" >&2; exit 1; }
 
 # ---- shared by the subcommands ----
 
@@ -41,9 +54,9 @@ now_ms() {
   echo "$(date +%s)000"
 }
 
-# write_file <dest> : stdin -> temp file next to <dest> -> rename
+# write_file <dest> [temp file] : stdin -> temp file, next to <dest> unless given -> rename
 write_file() {
-  tmp="${1%/*}/.${1##*/}.$$"
+  tmp="${2:-${1%/*}/.${1##*/}.$$}"
   cat > "$tmp" && mv -f "$tmp" "$1" && return 0
   rm -f "$tmp"
   return 1
@@ -60,10 +73,106 @@ is_ipv4() {
 
 is_version() { case "$1" in ''|-|*[!A-Za-z0-9_.:-]*) return 1 ;; esac; }
 
+# is_ms <text> : a time in milliseconds, safe to calculate with
+is_ms() { case "$1" in 0*|*[!0-9]*) return 1 ;; ?????????????) ;; *) return 1 ;; esac; }
+
+# read_json <file> : sets json to the text of a small flat JSON object, control characters as blanks; fails when the file is
+# missing, not a regular one, empty or over 4 KB. There is no jq in the image: the text is only searched, never evaluated.
+read_json() {
+  json=""
+  [ -f "$1" ] || return 1
+  json="$(head -c 4097 "$1" 2>/dev/null | tr '[:cntrl:]' ' ')"
+  [ -n "$json" ] && [ "${#json}" -le 4096 ]
+}
+
+# json_field <key> : prints the value in $json as it is written there, a string with its quotes; nothing when there is none
+json_field() { printf '%s\n' "$json" | sed -nE "s/.*\"$1\" *: *(\"[^\"]*\"|[a-z0-9]+) *[,}].*/\1/p"; }
+
+# recent <file> <ms> : the "time" in the file is at most that far from now; one in the future means that a clock is wrong.
+# busybox gives whole seconds, so the file can be up to a second older than that.
+recent() {
+  read_json "$1" || return 1
+  stamp="$(json_field time)"
+  is_ms "$stamp" || return 1
+  age=$(($(now_ms) - stamp))
+  [ "$age" -le "$2" ] && [ "$age" -ge "-$2" ]
+}
+
+# active_text : active.json without white space; nothing when it is not there
+active_text() { [ ! -f "$ACTIVE" ] || head -c 65536 "$ACTIVE" 2>/dev/null | tr -d ' \t\r\n'; }
+
+# active_entries <text of active.json> : prints "<version> <vip> <address>" per entry, not checked yet
+active_entries() {
+  printf '%s\n' "$1" | grep -o '"[^"]*":{"vip":"[^"]*","address":"[^"]*"}' \
+    | sed 's/^"\([^"]*\)":{"vip":"\([^"]*\)","address":"\([^"]*\)"}$/\1 \2 \3/'
+}
+
+# ---- check, health ----
+check() { recent "$HEARTBEAT" 10000 && [ "$(json_field nginx)" = true ]; }
+
+# The pattern is the command line of the launcher itself: tini has the same words behind its own name, and a zombie has none.
+health() { pgrep -f '^[^ ]*sh [^ ]*nwu-keepalived\.sh run' >/dev/null && recent "$HOST" 30000; }
+
+# ---- notify ----
+# next_seq : prints the sequence of the next event, 8 digits. The events that are still there count as well, so a counter that
+# was lost or damaged cannot lead to a file that exists.
+next_seq() {
+  last="$(head -c 16 "$EVENT_SEQ" 2>/dev/null)"
+  case "$last" in *[!0-9]*|?????????*) last=0 ;; esac
+  ls "$EVENTS_DIR" | awk -v last="$last" '
+    BEGIN { sub(/^0+/, "", last) }
+    /^[0-9]+-[0-9]+\.json$/ { split($0, part, /[-.]/); sub(/^0+/, "", part[2]); if (part[2] + 0 > last + 0) last = part[2] }
+    END { printf "%08d\n", last + 1 }
+  '
+}
+
+# record_transition <version> <new state> : event and state.json, with the lock held. The event goes first: when this ends in
+# between, the change itself is on record. When the event cannot be written, state.json stays as it is, so the "from" of the
+# next event still is the last state that was reported.
+record_transition() {
+  from=null
+  if [ -e "$STATE" ]; then
+    if read_json "$STATE" && is_ms "$(json_field time)"; then from="$(json_field state)"; fi
+    case "$from" in
+      '"MASTER"'|'"BACKUP"'|'"FAULT"') ;;
+      *) log "state.json is damaged, the state before is not known"; from=null ;;
+    esac
+  fi
+  vip=null
+  address=null
+  while read -r a_version a_vip a_address; do
+    [ "$a_version" = "$1" ] && is_ipv4 "$a_vip" && is_ipv4 "$a_address" || continue
+    vip="\"$a_vip\""
+    address="\"$a_address\""
+  done <<EOF
+$(active_entries "$(active_text)")
+EOF
+  [ "$vip" != null ] || log "version $1 is not in active.json, the event has no VIP and address"
+  at="$(now_ms)"
+  seq="$(next_seq)"
+  echo "$seq" | write_file "$EVENT_SEQ" || log "cannot write $EVENT_SEQ"
+  # the temp file is not in events/, where nginxWebUI could read half of it
+  echo "{\"time\":$at,\"from\":$from,\"to\":\"$2\",\"vip\":$vip,\"address\":$address}" \
+    | write_file "$EVENTS_DIR/$at-$seq.json" "$HA_DIR/.event.$$" || return 1
+  echo "{\"time\":$at,\"state\":\"$2\"}" | write_file "$STATE"
+}
+
+notify() {
+  case "${4:-}" in
+    MASTER|BACKUP|FAULT) to="$4" ;;
+    # keepalived stops, or the instance is gone after a reload: the VIP is given up as well
+    STOP|DELETED) to=FAULT ;;
+    *) log "notify: unknown state '${4:-}', nothing is recorded"; return 1 ;;
+  esac
+  # nginxWebUI has to be able to read the files, whatever umask keepalived runs with
+  umask 022
+  mkdir -p "$EVENTS_DIR" && with_lock record_transition "$1" "$to" || { log "cannot record the change to $to completely"; return 1; }
+}
+
 # ---- run ----
 # phase     running   keepalived was started and is not known to have ended
 #           stopping  it was told to stop, or it ended by itself; not yet certain that everything about it is over
-#           stopped   no keepalived process, no callback, active.json removed
+#           stopped   no keepalived process, no callback, active.json removed (it stays when a VIP is left to the next start)
 # ka_pid    pid of the keepalived main process, empty once it was reaped
 # versions  the content of active.json, one "<version> <vip> <address>" per line
 # vips      every VIP keepalived may have put on an interface, also those of configs that could not go to active.json
@@ -75,9 +184,11 @@ terminating=0
 now=0
 start_after=0
 noted=""
+# "<pid>:<id>" of the ARP probes that were started and not cleared away yet
+probes=""
 
-# note <text> : logs it unless it was the last note, for what is looked at again every round
-note() { [ "$1" = "$noted" ] || { log "$1"; noted="$1"; }; }
+# note <text> : logs it once until noted is emptied, for what is looked at again every round
+note() { case "$noted" in *"|$1|"*) ;; *) log "$1"; noted="$noted|$1|" ;; esac; }
 
 write_host() {
   addrs="$(ip -4 -o addr)" || return 1
@@ -143,10 +254,7 @@ record_version() {
 read_active() {
   [ -e "$ACTIVE" ] || return
   phase=stopping
-  raw=""
-  [ ! -f "$ACTIVE" ] || raw="$(head -c 65536 "$ACTIVE" 2>/dev/null | tr -d ' \t\r\n')"
-  entries="$(printf '%s\n' "$raw" | grep -o '"[^"]*":{"vip":"[^"]*","address":"[^"]*"}' \
-    | sed 's/^"\([^"]*\)":{"vip":"\([^"]*\)","address":"\([^"]*\)"}$/\1 \2 \3/')"
+  raw="$(active_text)"
   while read -r r_version r_vip r_address; do
     is_ipv4 "$r_vip" || continue
     add_vip "$r_vip"
@@ -154,7 +262,7 @@ read_active() {
       versions="$(printf '%s\n' "$versions"; echo "$r_version $r_vip $r_address")"
     fi
   done <<EOF
-$entries
+$(active_entries "$raw")
 EOF
   [ "$raw" = "$(render_active "$versions")" ] || log "active.json of the previous run is damaged, VIPs found in it: ${vips:-none}"
 }
@@ -187,8 +295,8 @@ proc_stat() {
   p_state="${p_state%% *}"
 }
 
-# main_alive : the keepalived main process has not ended (a zombie has)
-main_alive() { proc_stat "$ka_pid" && [ "$p_state" != Z ] && [ "$p_state" != X ]; }
+# alive <pid> : the process has not ended (a zombie has)
+alive() { proc_stat "$1" && [ "$p_state" != Z ] && [ "$p_state" != X ]; }
 
 # keepalived_gone : no keepalived process at all, so no new callback can start (a callback that was forked but not yet
 # executed still has the name keepalived)
@@ -250,10 +358,11 @@ stop_keepalived() {
 
 # settle : stopping -> stopped, once the main process was reaped, no other keepalived process and then no callback is left,
 # and the VIPs are off the interfaces. A VIP left by a killed keepalived is accepted only when keepalived is about to start
-# again with that same VIP: it removes the address itself at start.
+# again with that same VIP: it removes the address itself at start. active.json then stays until load_conf writes it again, so
+# there is a record of the VIP at any time.
 settle() {
   if [ -n "$ka_pid" ]; then
-    if main_alive; then note "waiting for keepalived to end"; return; fi
+    if alive "$ka_pid"; then note "waiting for keepalived to end"; return; fi
     wait "$ka_pid"
     ka_pid=""
   fi
@@ -261,27 +370,29 @@ settle() {
   callbacks_done || { note "waiting for the running notify callback to end"; return; }
   held="$(held_vips)" || { note "cannot list the addresses, so it is not known whether the VIP was released"; return; }
   if [ -n "$held" ]; then
-    note "keepalived is not running, but VIP $held is still on an interface"
-    wanted && [ "$now" -ge "$start_after" ] || return
-    parse_conf "$CONF"
-    [ "$held" = "$c_vip" ] || return
+    c_vip=""
+    if wanted && [ "$now" -ge "$start_after" ]; then parse_conf "$CONF"; fi
+    if [ "$held" != "$c_vip" ]; then note "keepalived is not running, but VIP $held is still on an interface"; return; fi
+    note "VIP $held is left to the next keepalived"
+    phase=stopped
+    vips="$held"
+    return
   fi
   clear_active || { note "cannot remove $ACTIVE"; return; }
   phase=stopped
-  if [ -n "$held" ]; then
-    log "VIP $held is left to the next keepalived"
-  elif [ -n "$vips" ]; then
+  if [ -n "$vips" ]; then
     # only here is it confirmed that keepalived stopped and the VIP was released
     log "keepalived stopped, VIP released: $vips"
   else
     log "keepalived stopped, its VIP is not known"
   fi
-  vips="$held"
+  vips=""
+  noted=""
 }
 
 # supervise : one round, never waits
 supervise() {
-  if [ "$phase" = running ] && ! main_alive; then
+  if [ "$phase" = running ] && ! alive "$ka_pid"; then
     wait "$ka_pid"
     log "keepalived ended by itself (exit code $?)"
     ka_pid=""
@@ -299,6 +410,62 @@ supervise() {
   if [ "$phase" = stopped ] && wanted && [ "$now" -ge "$start_after" ]; then start_keepalived; fi
 }
 
+is_probe_id() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
+is_interface() { case "$1" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac; [ "${#1}" -le 15 ]; }
+
+# answer_probe <id> : checks the request that was taken over and asks for the address; takes up to 4 seconds. The exit code of
+# arping alone is not enough: it is also 0 on an interface without ARP.
+answer_probe() {
+  request="$PROBE_DIR/.$1.taken"
+  { [ ! -L "$request" ] && read_json "$request"; } || { log "probe $1: refused, not a regular file of up to 4 KB"; return; }
+  p_ip="$(json_field ip)"; p_ip="${p_ip#\"}"; p_ip="${p_ip%\"}"
+  p_interface="$(json_field interface)"; p_interface="${p_interface#\"}"; p_interface="${p_interface%\"}"
+  is_ipv4 "$p_ip" && is_interface "$p_interface" || { log "probe $1: refused, no usable ip and interface"; return; }
+  output="$(arping -D -c 3 -w 4 -I "$p_interface" "$p_ip" 2>&1)"
+  code=$?
+  replies="$(printf '%s\n' "$output" | sed -n 's/^Received \([0-9][0-9]*\) response.*/\1/p')"
+  case "$code:$replies" in
+    0:0) in_use=false ;;
+    1:[1-9]*) in_use=true ;;
+    *) log "probe $1: no clear answer from arping for $p_ip on $p_interface (exit code $code)"; return ;;
+  esac
+  echo "{\"inUse\":$in_use}" | write_file "$PROBE_DIR/$1.res" || log "probe $1: cannot write the answer"
+}
+
+# take_probes : one round, never waits. A request is renamed to .<id>.taken before it is answered in the background, so it is
+# started only once; it is cleared away here when that process has ended, however it ended. What is over the limit stays for a
+# later round.
+take_probes() {
+  left=""
+  count=0
+  for entry in $probes; do
+    if alive "${entry%%:*}"; then
+      left="$left $entry"
+      count=$((count + 1))
+    else
+      wait "${entry%%:*}"
+      rm -rf "$PROBE_DIR/.${entry#*:}.taken"
+    fi
+  done
+  for request in "$PROBE_DIR"/*.req; do
+    [ -e "$request" ] || [ -L "$request" ] || continue
+    id="${request##*/}"
+    id="${id%.req}"
+    if ! is_probe_id "$id"; then
+      rm -rf "$request"
+      log "a probe request with an unusable name was removed"
+      continue
+    fi
+    taken="$PROBE_DIR/.$id.taken"
+    [ "$count" -lt "$MAX_PROBES" ] && [ ! -e "$taken" ] && [ ! -L "$taken" ] || continue
+    mv "$request" "$taken" 2>/dev/null || { note "cannot take probe request $id"; continue; }
+    answer_probe "$id" &
+    left="$left $!:$id"
+    count=$((count + 1))
+  done
+  probes="$left"
+}
+
 # pause : until the next round; "wait" lets the TERM trap run at once, a plain sleep would delay it
 pause() {
   if [ "$terminating" -eq 1 ]; then sleep 0.2; return; fi
@@ -310,7 +477,8 @@ run() {
   mkdir -p "$HA_DIR" || exit 1
   trap 'terminating=1' TERM INT
   # left from the previous run; its pid files are removed before each start of keepalived
-  rm -f "$STATE" "$LOADED"
+  rm -f "$STATE" "$LOADED" "$HA_DIR"/.event.*
+  rm -rf "$PROBE_DIR"/.*.taken "$PROBE_DIR"/.*.res.*
   read_active
   host_next=0
   while :; do
@@ -321,7 +489,7 @@ run() {
       host_next=$((now + HOST_INTERVAL))
     fi
     supervise
-    if [ "$terminating" -eq 1 ] && [ "$phase" = stopped ]; then break; fi
+    if [ "$terminating" -eq 0 ]; then take_probes; elif [ "$phase" = stopped ]; then break; fi
     pause
   done
   log "stopped"
@@ -329,6 +497,8 @@ run() {
 
 case "${1:-}" in
   run) run ;;
-  check|notify|health) not_implemented "$1" ;;
+  check) check || exit 1 ;;
+  notify) shift; notify "$@" || exit 1 ;;
+  health) health || exit 1 ;;
   *) echo "usage: nwu-keepalived.sh run|check|notify|health" >&2; exit 2 ;;
 esac
