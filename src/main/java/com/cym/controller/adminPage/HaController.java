@@ -107,6 +107,21 @@ public class HaController extends BaseController {
 	}
 
 	/**
+	 * 從這一台問 ip 有沒有人在用，主機啟用前用它；只限超管。inUse 是 null 代表沒有明確的答案（也包含沒有同網段的網卡），
+	 * 不可以當成沒有人用。
+	 */
+	@Mapping("probe")
+	public JsonResult probe(String ip) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		HaNic nic = haService.nicFor(haService.readHost(), ip, null);
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("inUse", nic == null ? null : haService.probe(ip, nic.name()));
+		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
 	 * 解除這一台的主備；released 是否已確認 VIP 不在網卡上。可重複呼叫，回執晚到時再呼叫一次就會是 true。
 	 * 只限超管。沒確認也回 success，看 obj.released。
 	 */

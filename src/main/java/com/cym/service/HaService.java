@@ -2,6 +2,8 @@ package com.cym.service;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -73,6 +75,9 @@ public class HaService {
 	private static final String RELEASE_PENDING = "ha.releasePending";
 
 	private static final long RELEASE_POLL_MS = 200;
+	private static final long PROBE_POLL_MS = 200;
+	/** 比等答案的上限長得多，不會刪到還有人在等的 */
+	private static final long LATE_ANSWER_MS = 60_000;
 
 	@Inject
 	HomeConfig homeConfig;
@@ -83,6 +88,8 @@ public class HaService {
 
 	/** 等釋放回執的上限；不是常數，測試才能縮短 */
 	long releaseWaitMs = 10_000;
+	/** 等位址探測的上限；keepalived 服務查一次最多 4 秒，被拒絕或沒有明確答案時不會回 */
+	long probeWaitMs = 10_000;
 	/** 請求檔與 ha.releasePending 要一起變動，交錯時兩邊的 id 對不上，就永遠確認不了 */
 	private final Object releaseLock = new Object();
 
@@ -381,6 +388,73 @@ public class HaService {
 		}
 	}
 
+	/**
+	 * 請 keepalived 服務從 iface 問網路上有沒有人在用 ip。沒有明確的答案（服務沒在執行、逾時、請求寫不進去、被中斷）回 null，
+	 * 不可以當成沒有人用。
+	 */
+	public Boolean probe(String ip, String iface) {
+		deleteLateAnswers();
+		String id = UUID.randomUUID().toString();
+		String answer = "probe/" + id + ".res";
+		Path request = probeDir().resolve(id + ".req");
+		try {
+			writeAtomic(request, JSON.createObjectNode().put("ip", ip).put("interface", iface) + "\n");
+			return awaitAnswer(answer);
+		} catch (IOException e) {
+			logger.warn("cannot request the address probe", e);
+			return null;
+		} finally {
+			deleteOrWarn(request);
+			deleteOrWarn(haDir().resolve(answer));
+		}
+	}
+
+	private Boolean awaitAnswer(String name) {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(probeWaitMs);
+		while (true) {
+			JsonNode answer = readJson(name);
+			// 不是布林時 booleanValue 回 false，會變成沒有人用
+			if (answer != null && answer.path("inUse").isBoolean()) {
+				return answer.path("inUse").booleanValue();
+			}
+			long left = deadline - System.nanoTime();
+			if (left <= 0) {
+				return null;
+			}
+			try {
+				TimeUnit.NANOSECONDS.sleep(Math.min(left, TimeUnit.MILLISECONDS.toNanos(PROBE_POLL_MS)));
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return null;
+			}
+		}
+	}
+
+	/** 不再等之後才到的答案沒有人會刪，在下一次探測時清掉 */
+	private void deleteLateAnswers() {
+		if (!Files.isDirectory(probeDir())) {
+			return;
+		}
+		long oldest = System.currentTimeMillis() - LATE_ANSWER_MS;
+		try (DirectoryStream<Path> answers = Files.newDirectoryStream(probeDir(), "*.res")) {
+			for (Path answer : answers) {
+				if (Files.getLastModifiedTime(answer).toMillis() < oldest) {
+					deleteOrWarn(answer);
+				}
+			}
+		} catch (IOException | DirectoryIteratorException e) {
+			logger.warn("cannot clean up {}", probeDir(), e);
+		}
+	}
+
+	private static void deleteOrWarn(Path file) {
+		try {
+			Files.deleteIfExists(file);
+		} catch (IOException e) {
+			logger.warn("cannot delete {}", file, e);
+		}
+	}
+
 	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
 	public Map<String, Object> localStatus() {
 		// 只讀一次，網卡與是否過期才會來自同一份內容
@@ -421,6 +495,10 @@ public class HaService {
 
 	private Path releaseRequestFile() {
 		return haDir().resolve("release.req");
+	}
+
+	private Path probeDir() {
+		return haDir().resolve("probe");
 	}
 
 	private Path releasedFile() {

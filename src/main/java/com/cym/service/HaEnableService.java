@@ -15,6 +15,7 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaSyncService.PairState;
 import com.cym.utils.IpMatch;
 import com.cym.utils.MessageUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -31,10 +32,14 @@ import cn.hutool.http.HttpResponse;
 @Component
 public class HaEnableService {
 	private static final Logger logger = LoggerFactory.getLogger(HaEnableService.class);
+	/** 對方給的原因最多顯示幾個字（code point） */
+	private static final int REASON_LIMIT = 200;
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
 	@Inject
 	HaService haService;
+	@Inject
+	HaSyncService haSyncService;
 	@Inject
 	VersionConfig versionConfig;
 	@Inject
@@ -44,11 +49,16 @@ public class HaEnableService {
 	int connectTimeoutMs = 3_000;
 	/** 查版本與網卡的讀取逾時 */
 	int queryReadTimeoutMs = 5_000;
+	/** 要比對方等探測的上限（HaService.probeWaitMs，10 秒）長 */
+	int probeReadTimeoutMs = 15_000;
+	/** 對方要檢查、替換、重新載入 nginx，可能要幾分鐘 */
+	int applyReadTimeoutMs = 300_000;
 
 	/**
 	 * 啟用前的檢查，停在第一個不過的項目，全過回 null。順序照 Spec「錯誤處理」，第 1 到 4 項不必問對方，
 	 * 只有第 3 項的「等於對方其他網卡的位址」要等第 5 項拿到對方的網卡才能查。
-	 * 不寫任何設定與檔案；唯一例外是第 2 項會收掉已確認的舊釋放請求。
+	 * 不寫主備設定與 keepalived.conf。會動到的只有：第 2 項收掉已確認的舊釋放請求、第 8 項探測用的暫時檔案，
+	 * 以及第 10 項請對方套用 nginx 設定，成功時清掉兩端這一組的待套用。
 	 */
 	public HaCheckFail precheck(Admin admin, Remote b, String vip) {
 		if (!RemoteService.isSuperAdmin(admin) || b == null) {
@@ -125,7 +135,8 @@ public class HaEnableService {
 			return new HaCheckFail(6, "remoteStr.haStale", peer);
 		}
 
-		if (haService.nicFor(host, vip, null) == null) {
+		HaNic nic = haService.nicFor(host, vip, null);
+		if (nic == null) {
 			return new HaCheckFail(7, "remoteStr.haInterface", local);
 		}
 		if (haService.nicFor(peerHost, vip, null) == null) {
@@ -134,6 +145,80 @@ public class HaEnableService {
 		// 有同網段的網卡，但節點登記的位址不在上面
 		if (haService.nicFor(peerHost, vip, b.getIp()) == null) {
 			return new HaCheckFail(7, "remoteStr.haSubnet", peer);
+		}
+
+		HaCheckFail used = checkVipUnused(b, vip, nic.name());
+		return used != null ? used : checkConfigApplied(b);
+	}
+
+	/** 第 8 項：兩台都要問，只有其中一台碰得到的機器也算有人用。沒有明確的答案不可以當成沒有人用 */
+	private HaCheckFail checkVipUnused(Remote b, String vip, String iface) {
+		Boolean inUse = haService.probe(vip, iface);
+		if (inUse == null) {
+			logger.warn("no clear answer to the VIP probe on this node");
+		} else if (!inUse) {
+			inUse = probeOnPeer(b, vip);
+			if (inUse == null) {
+				logger.warn("no clear answer to the VIP probe on the standby");
+			}
+		}
+		if (inUse == null) {
+			return new HaCheckFail(8, "remoteStr.haFailed", null);
+		}
+		return inUse ? new HaCheckFail(8, "remoteStr.haUsed", null) : null;
+	}
+
+	private Boolean probeOnPeer(Remote b, String vip) {
+		JsonNode reply = postPeer(b, "/adminPage/remote/ha/probe", Map.of("ip", vip), probeReadTimeoutMs);
+		if (reply == null || !reply.path("success").booleanValue()) {
+			return null;
+		}
+		JsonNode inUse = reply.path("obj").path("inUse");
+		return inUse.isBoolean() ? inUse.booleanValue() : null;
+	}
+
+	/** 第 9、10 項：兩台設定一致、兩端都沒有套用失敗的類別，再請對方實際套用一次；確認成功才清主機這一組的待套用 */
+	private HaCheckFail checkConfigApplied(Remote b) {
+		PairState state = haSyncService.pairState(b);
+		if (!state.reachable()) {
+			return new HaCheckFail(9, "remoteStr.haSyncUnknown", null);
+		}
+		if (!"same".equals(state.baseline()) || state.anyFailed()) {
+			return new HaCheckFail(9, "remoteStr.haSyncFirst", null);
+		}
+		// 沒有失敗的，剩下的都是已重新同步
+		List<String> resynced = HaSyncService.CATEGORIES.stream()
+				.filter(category -> state.localPending().containsKey(category) || state.peerPending().containsKey(category)).toList();
+
+		JsonNode reply = postPeer(b, "/adminPage/remote/ha/applyConf",
+				Map.of("sourceId", haSyncService.nodeId(), "clearPending", String.join(",", resynced)), applyReadTimeoutMs);
+		HaCheckFail unconfirmed = new HaCheckFail(10, "remoteStr.haFailed", null);
+		if (reply == null) {
+			return unconfirmed;
+		}
+		JsonNode success = reply.path("success");
+		if (success.isBoolean() && !success.booleanValue()) {
+			return new HaCheckFail(10, "remoteStr.haPreflight", shorten(StrUtil.blankToDefault(reply.path("msg").textValue(), "-")));
+		}
+		// 套用失敗時 success 仍是 true，只能看 obj.ok
+		JsonNode ok = reply.path("obj").path("ok");
+		if (!success.booleanValue() || !ok.isBoolean()) {
+			return unconfirmed;
+		}
+		if (!ok.booleanValue()) {
+			// 對方的原因已經是完整的句子，包含停在哪一步
+			String reason = reply.path("obj").path("reason").textValue();
+			return StrUtil.isBlank(reason) ? unconfirmed : new HaCheckFail(10, "remoteStr.haPreflight", shorten(reason));
+		}
+
+		// 等對方時同一組可能又有套用失敗。推送端標記失敗時不在 exclusively 裡，所以用 HaSyncService 讀寫待套用的那把鎖
+		synchronized (haSyncService) {
+			if (haSyncService.pending(b.getId()).containsValue("failed")) {
+				return new HaCheckFail(9, "remoteStr.haSyncFirst", null);
+			}
+			if (!resynced.isEmpty()) {
+				haSyncService.clearPending(b.getId(), resynced);
+			}
 		}
 		return null;
 	}
@@ -167,6 +252,11 @@ public class HaEnableService {
 		}
 		logger.warn("the standby replied HTTP {}, {}", status, path);
 		return MissingNode.getInstance();
+	}
+
+	private static String shorten(String reason) {
+		return reason.codePointCount(0, reason.length()) > REASON_LIMIT
+				? reason.substring(0, reason.offsetByCodePoints(0, REASON_LIMIT)) : reason;
 	}
 
 	/** 對方回的網卡清單，格式不對的項目當成沒有。time 沒有意義，不可以拿來判斷是否過期 */

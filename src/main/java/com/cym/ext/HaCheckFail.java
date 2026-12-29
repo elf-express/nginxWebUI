@@ -5,4 +5,9 @@ package com.cym.ext;
  * arg 是訊息裡的 {0}，和單獨一台無關時是 null。
  */
 public record HaCheckFail(int item, String key, String arg) {
+	/** arg 可能是對方節點給的文字，可能帶到機密，不印內容 */
+	@Override
+	public String toString() {
+		return "HaCheckFail[item=" + item + ", key=" + key + "]";
+	}
 }
