@@ -46,12 +46,13 @@ public class HaController extends BaseController {
 	@Inject
 	VersionConfig versionConfig;
 
-	/** 這一台的主備狀態，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
+	/** 這一台的主備狀態與設定是否一致，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
 	@Mapping("status")
 	public JsonResult status() {
 		Map<String, Object> status = haService.localStatus();
 		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
 		status.put("superAdmin", superAdmin);
+		putConfigFields(status);
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
 			status.put("peer", peer((String) status.get("peerId"), superAdmin));
@@ -123,6 +124,42 @@ public class HaController extends BaseController {
 		obj.put("categories", categories);
 		obj.put("pending", HaSyncService.isValidId(sourceId) ? haSyncService.pending(sourceId) : Map.of());
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 設定是否一致的欄位，每次都有；沒有啟用時不算指紋。只有主機會問備機，這次的結果存回 ha.configSame。
+	 * changed 是和配對的那一台同步之後改過的類別，localChanged 是別人同步進來之後這一台有沒有改過。
+	 */
+	private void putConfigFields(Map<String, Object> status) {
+		boolean master = "master".equals(status.get("role"));
+		boolean backup = "backup".equals(status.get("role"));
+		String configSame = null;
+		List<String> applyPending = List.of();
+		List<String> changed = List.of();
+		boolean localChanged = false;
+		if (master) {
+			String peerId = (String) status.get("peerId");
+			HaSyncService.Judgement judgement = haSyncService.snapshot(sqlHelper.findById(peerId, Remote.class));
+			configSame = judgement.result();
+			settingService.set("ha.configSame", configSame);
+			applyPending = judgement.applyPending();
+			changed = haSyncService.changedSince(peerId);
+			localChanged = haSyncService.localChanged();
+		} else if (backup) {
+			String sourceId = settingService.get("ha.peerNodeId");
+			if (HaSyncService.isValidId(sourceId)) {
+				applyPending = List.copyOf(haSyncService.pending(sourceId).keySet());
+			}
+			// 備機的基準就是別人同步進來的那組，和 localChanged() 相同，不必再算一次指紋
+			changed = haSyncService.selfStates().stream().filter(HaSyncService.CategoryState::changed)
+					.map(HaSyncService.CategoryState::category).toList();
+			localChanged = !changed.isEmpty();
+		}
+		status.put("configSame", configSame);
+		status.put("certPushPending", (master || backup) && "true".equals(settingService.get("ha.certPushPending")));
+		status.put("applyPending", applyPending);
+		status.put("changed", changed);
+		status.put("localChanged", localChanged);
 	}
 
 	/**
