@@ -15,6 +15,8 @@ import {
   wafActionColor,
   wafActionKey,
   wafCategoryKey,
+  wafHintHelpKey,
+  wafHintKey,
   wafRuleLabel,
   wafStatusNotices,
   wafSyncMessage,
@@ -27,6 +29,13 @@ const tuneRule = inject<(rule: string) => void>('tuneRule', () => {})
 const PAGE_SIZE = 20
 // 設計稿的表格最小寬度（px）；畫面放不下全部欄位時改成橫向捲動
 const TABLE_MIN_WIDTH = 1050
+/** 處理提示標籤的顏色；沒列到的（只記錄）用預設灰色 */
+const HINT_COLORS = new Map([
+  ['suggestBan', 'warning'],
+  ['falsePositive', 'purple'],
+  ['alreadyBanned', 'blue'],
+  ['noAction', 'success'],
+])
 const servers = ref<{ id: string; name: string }[]>([])
 const status = ref<WafStatus | null>(null)
 const filters = ref({ serverId: '', category: '', action: '', ip: '', days: 7 })
@@ -72,6 +81,20 @@ function explanationOf(rules: WafEventRule[]): { name: string; help: string } {
   }
   const rule = plainEventRule(rules[0])
   return { name: rule.title, help: rule.text }
+}
+
+/** 展開區每條規則的名稱、類別說明與一句說明；類別不在 13 類內，或類別說明和一句說明相同時，沒有類別說明 */
+function ruleDetails(rules: WafEventRule[]) {
+  return rules.map((rule) => {
+    const { title, text } = plainEventRule(rule)
+    const help = plainCategory(rule.category, t)?.help
+    return { rule, title, text, help: help === text ? undefined : help }
+  })
+}
+
+/** 事件的處理提示代碼；後端沒有明確說算得出來時不採用 */
+function knownHints(hints: string[] | undefined): string[] {
+  return data.value?.hintsKnown === true ? (hints ?? []) : []
 }
 
 /** 第一條以外還有幾條規則 */
@@ -227,6 +250,15 @@ onMounted(async () => {
       :scroll="{ x: TABLE_MIN_WIDTH }"
       :pagination="{ current: page, pageSize: PAGE_SIZE, total: data?.count ?? 0, onChange: onPage }"
     >
+      <!-- 樣式沿用 ant 的 class，只把讀屏名稱換成帶 IP 與時間；v-if 是因為 ant 把插槽參數宣告成可能沒有 -->
+      <template #expandIcon="icon">
+        <button v-if="icon" type="button" :class="[
+          `${icon.prefixCls}-row-expand-icon`,
+          `${icon.prefixCls}-row-expand-icon-${icon.expanded ? 'expanded' : 'collapsed'}`,
+        ]" :aria-expanded="icon.expanded"
+          :aria-label="t(icon.expanded ? 'crowdsecGuardStr.wafCollapseEvent' : 'crowdsecGuardStr.wafExpandEvent', icon.record.ip, formatMinute(icon.record.eventTime))"
+          @click.stop="icon.onExpand(icon.record, $event)" />
+      </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'eventTime'">
           <span class="waf-time">{{ formatMinute(record.eventTime) }}</span>
@@ -273,15 +305,36 @@ onMounted(async () => {
           <dd class="waf-detail-ua">{{ record.userAgent || '—' }}</dd>
           <dt>{{ t('crowdsecGuardStr.country') }}</dt>
           <dd class="waf-detail-country">{{ countryLabel(record.country) }}</dd>
+          <template v-if="knownHints(record.hints).length > 0">
+            <dt>{{ t('crowdsecGuardStr.wafHandling') }}</dt>
+            <dd>
+              <ul class="waf-detail-hints">
+                <li v-for="h in knownHints(record.hints)" :key="h">
+                  <Tag :color="HINT_COLORS.get(h)">{{ t(wafHintKey(h)) }}</Tag>
+                  <span class="waf-hint-help">{{ t(wafHintHelpKey(h)) }}</span>
+                </li>
+              </ul>
+            </dd>
+          </template>
           <dt>{{ t('crowdsecGuardStr.wafRules') }}</dt>
           <dd>
-            <ul class="waf-detail-rules">
-              <li v-for="(r, i) in record.rules" :key="i">
-                <strong>{{ t('crowdsecGuardStr.wafRuleLine', wafRuleLabel(r), t(wafCategoryKey(r.category))) }}</strong>
-                <span v-if="r.message"> — {{ r.message }}</span>
-                <Button size="small" class="waf-tune" @click="tuneRule(r.ruleName)">{{ t('crowdsecWafStr.tuneRule') }}</Button>
+            <ul v-if="record.rules.length > 0" class="waf-detail-rules">
+              <li v-for="(d, i) in ruleDetails(record.rules)" :key="i">
+                <div class="waf-rule-title">{{ d.title }}</div>
+                <div v-if="d.help" class="waf-rule-help">{{ d.help }}</div>
+                <div class="waf-rule-text">{{ d.text }}</div>
+                <details class="waf-rule-original">
+                  <summary :aria-label="t('crowdsecWafStr.originalEnglishRule', wafRuleLabel(d.rule))">{{ t('crowdsecWafStr.originalEnglish') }}</summary>
+                  <dl v-if="d.rule.message?.trim()">
+                    <dt>{{ t('crowdsecWafStr.originalMessage') }}</dt>
+                    <dd lang="en">{{ d.rule.message }}</dd>
+                  </dl>
+                  <p v-else>{{ t('crowdsecWafStr.originalMissing') }}</p>
+                </details>
+                <Button size="small" class="waf-tune" @click="tuneRule(d.rule.ruleName)">{{ t('crowdsecWafStr.tuneRule') }}</Button>
               </li>
             </ul>
+            <template v-else>{{ t('crowdsecWafStr.plainNoRule') }}</template>
           </dd>
         </dl>
       </template>
@@ -336,11 +389,52 @@ onMounted(async () => {
   margin: 0;
   word-break: break-all;
 }
+.waf-detail-hints,
 .waf-detail-rules {
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
+  list-style: none;
+  /* 外層的 break-all 是給網址用的，說明文字照一般斷行 */
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.waf-detail-hints li + li {
+  margin-top: 4px;
+}
+.waf-detail-rules li {
+  padding-bottom: 8px;
+}
+.waf-detail-rules li + li {
+  padding-top: 8px;
+  border-top: 1px solid #e8e8e8;
+}
+.waf-rule-title {
+  font-weight: 500;
+}
+.waf-rule-help,
+.waf-rule-text {
+  color: #595959;
+}
+.waf-rule-original {
+  margin-top: 4px;
+}
+.waf-rule-original summary {
+  width: fit-content;
+  color: #595959;
+  cursor: pointer;
+}
+.waf-rule-original dl,
+.waf-rule-original p {
+  margin: 4px 0 0;
+}
+.waf-detail .waf-rule-original dt {
+  color: #595959;
+}
+.waf-detail .waf-rule-original dd {
+  margin: 0 0 4px;
+  word-break: normal;
 }
 .waf-tune {
-  margin-left: 8px;
+  margin-top: 4px;
 }
 </style>

@@ -6,11 +6,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../shared/i18n', () => {
   const texts: Record<string, string> = {
     'crowdsecGuardStr.country': '國家',
+    'crowdsecGuardStr.wafCollapseEvent': '收合 {0} 在 {1} 的事件',
+    'crowdsecGuardStr.wafExpandEvent': '展開 {0} 在 {1} 的事件',
     'crowdsecGuardStr.wafExplanation': '發生什麼事',
     'crowdsecGuardStr.wafLastSync': '上次同步：{0}',
     'crowdsecGuardStr.wafLookupIp': '查IP',
     'crowdsecGuardStr.wafMoreRuleOne': '另有 1 條規則',
     'crowdsecGuardStr.wafMoreRules': '另有 {0} 條規則',
+    'crowdsecWafStr.originalEnglishRule': '查看 {0} 的英文原文',
     'crowdsecWafStr.plainCatCrsSqli': '竄改資料庫查詢',
     'crowdsecWafStr.plainCatCrsSqliHelp': '辨識可能改變網站讀寫資料庫內容的輸入',
     'crowdsecWafStr.plainNoRule': '這筆事件沒有可顯示的規則明細',
@@ -278,6 +281,139 @@ describe('WafEventsTab plain columns', () => {
     await flushPromises()
     expect(cell(w, 0, 'crowdsecGuardStr.wafTime').text()).toBe('2026-12-29 14:52')
     expect(w.get('.waf-last-sync').text()).toBe('上次同步：2026-12-29 14:52:37')
+    w.unmount()
+  })
+})
+
+describe('WafEventsTab expanded row', () => {
+  const ENV = { ruleName: 'crowdsecurity/vpatch-env-access', ruleSource: 'vpatch', category: 'vpatch', message: 'Detect access to .env files' }
+  const LFI = { ruleName: '930130', ruleSource: 'crs', category: 'crs-lfi', message: 'Restricted File Access Attempt' }
+  const PHPUNIT = { ruleName: 'crowdsecurity/vpatch-CVE-2017-9841', ruleSource: 'vpatch', category: 'vpatch', message: 'PHPUnit RCE', product: 'PHPUnit', cves: ['CVE-2017-9841'] }
+  const AT = new Date(2026, 11, 29, 14, 52, 37).getTime()
+
+  /** 開事件頁並展開唯一一筆事件；event、page 補上事件與回應的其他欄位 */
+  async function mountExpanded(rules: object[], event: object = {}, page: object = {}) {
+    fetchWafEvents.mockResolvedValue({ records: [{ ...ev('1', '198.51.100.24', 'TW'), eventTime: AT, rules, ...event }], count: 1, ...page })
+    const w = mount(WafEventsTab, { attachTo: document.body })
+    await flushPromises()
+    await w.get('.ant-table-row-expand-icon').trigger('click')
+    return w
+  }
+
+  it('lists each rule in order with plain text', async () => {
+    const w = await mountExpanded([ENV, LFI])
+    const items = w.findAll('.waf-detail-rules li')
+    const parts = ['waf-rule-title', 'waf-rule-help', 'waf-rule-text', 'waf-rule-original', 'waf-tune']
+    const order = items.map((li) => [...li.element.children].map((e) => parts.find((c) => e.classList.contains(c))))
+    // 第一條的類別說明與規則說明是同一句，只列一次
+    expect(order).toEqual([parts.filter((c) => c !== 'waf-rule-help'), parts])
+    expect(items.map((li) => li.get('.waf-rule-title').text())).toEqual([
+      'crowdsecWafStr.plainCatVpatch',
+      'crowdsecWafStr.plainFamilyTitle(crowdsecWafStr.plainCatCrsLfi,930130)',
+    ])
+    expect(items.map((li) => li.get('.waf-rule-text').text())).toEqual(['crowdsecWafStr.plainCatVpatchHelp', 'crowdsecWafStr.plainCatCrsLfiRule'])
+    expect(items[1].get('.waf-rule-help').text()).toBe('crowdsecWafStr.plainCatCrsLfiHelp')
+    w.unmount()
+  })
+
+  it('uses product and cves for vpatch rules', async () => {
+    const w = await mountExpanded([PHPUNIT])
+    const li = w.get('.waf-detail-rules li')
+    expect(li.get('.waf-rule-title').text()).toBe('crowdsecWafStr.plainTitleWithProduct(PHPUnit)')
+    expect(li.get('.waf-rule-help').text()).toBe('crowdsecWafStr.plainCatVpatchHelp')
+    expect(li.get('.waf-rule-text').text()).toBe('crowdsecWafStr.plainTextWithProductCve(PHPUnit,CVE-2017-9841)')
+    w.unmount()
+  })
+
+  it('leaves out the category help for an unknown category', async () => {
+    const w = await mountExpanded([{ ...LFI, ruleName: '999900', category: 'crs-new' }])
+    const li = w.get('.waf-detail-rules li')
+    expect(li.get('.waf-rule-title').text()).toBe('其他 WAF 規則 999900')
+    expect(li.find('.waf-rule-help').exists()).toBe(false)
+    expect(li.get('.waf-rule-text').text()).toBe('辨識這條規則標記的異常網頁請求')
+    w.unmount()
+  })
+
+  it('shows the no-rule text when expanded', async () => {
+    const w = await mountExpanded([])
+    expect(w.get('.waf-detail').text()).toContain('這筆事件沒有可顯示的規則明細')
+    expect(w.find('.waf-detail-rules').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('keeps the English message in the DOM', async () => {
+    const w = await mountExpanded([ENV, LFI])
+    expect(w.get('.waf-detail-rules').text()).toContain('Detect access to .env files')
+    expect(w.get('.waf-detail-rules').text()).toContain('Restricted File Access Attempt')
+    w.unmount()
+  })
+
+  it.each([['null', null], ['blank', '  ']])('says the original is missing when the message is %s', async (_, message) => {
+    const w = await mountExpanded([{ ...LFI, message }])
+    const original = w.get('details.waf-rule-original')
+    expect(original.find('dl').exists()).toBe(false)
+    expect(original.get('p').text()).toBe('crowdsecWafStr.originalMissing')
+    w.unmount()
+  })
+
+  it('shows hint explanations when expanded', async () => {
+    const w = await mountExpanded([LFI], { hints: ['suggestBan', 'falsePositive'] }, { hintsKnown: true })
+    const items = w.findAll('.waf-detail-hints li')
+    expect(items.map((li) => li.get('.ant-tag').text())).toEqual(['crowdsecGuardStr.wafSuggestBan', 'crowdsecGuardStr.wafFalsePositive'])
+    expect(items.map((li) => li.get('.waf-hint-help').text())).toEqual(['crowdsecGuardStr.wafSuggestBanHint', 'crowdsecGuardStr.wafFalsePositiveHint'])
+    w.unmount()
+  })
+
+  it.each([
+    ['suggestBan', 'ant-tag-warning'],
+    ['falsePositive', 'ant-tag-purple'],
+    ['alreadyBanned', 'ant-tag-blue'],
+    ['noAction', 'ant-tag-success'],
+    ['logged', null],
+  ])('colours the %s hint', async (code, expected) => {
+    const w = await mountExpanded([LFI], { hints: [code] }, { hintsKnown: true })
+    const colour = w.get('.waf-detail-hints .ant-tag').classes().find((c) => /^ant-tag-(warning|purple|blue|success|error)$/.test(c))
+    expect(colour ?? null).toBe(expected)
+    w.unmount()
+  })
+
+  it.each([
+    ['hints is missing', {}, { hintsKnown: true }],
+    ['hintsKnown is missing', { hints: ['suggestBan'] }, {}],
+    ['hintsKnown is false', { hints: [] }, { hintsKnown: false }],
+  ])('shows no hint explanations when %s', async (_, event, page) => {
+    const w = await mountExpanded([LFI], event, page)
+    expect(w.findAll('.waf-detail-rules li')).toHaveLength(1)
+    expect(w.find('.waf-detail-hints').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('names the expand button with IP and minute', async () => {
+    const w = await mountExpanded([LFI])
+    const button = w.get('button.ant-table-row-expand-icon')
+    expect(button.attributes('type')).toBe('button')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(button.attributes('aria-label')).toBe('收合 198.51.100.24 在 2026-12-29 14:52 的事件')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(button.attributes('aria-label')).toBe('展開 198.51.100.24 在 2026-12-29 14:52 的事件')
+    w.unmount()
+  })
+
+  it('toggles the English original', async () => {
+    const w = await mountExpanded([LFI])
+    const original = w.get('details.waf-rule-original')
+    const summary = original.get('summary')
+    expect(summary.text()).toBe('crowdsecWafStr.originalEnglish')
+    expect(summary.attributes('aria-label')).toBe('查看 CRS 930130 的英文原文')
+    expect(original.get('dt').text()).toBe('crowdsecWafStr.originalMessage')
+    expect(original.get('dd').text()).toBe('Restricted File Access Attempt')
+    const open = () => (original.element as HTMLDetailsElement).open
+    expect(open()).toBe(false)
+    await summary.trigger('click')
+    expect(open()).toBe(true)
+    await summary.trigger('click')
+    expect(open()).toBe(false)
     w.unmount()
   })
 })
