@@ -14,7 +14,7 @@ import NetChart from './NetChart.vue'
 import SystemCard from './SystemCard.vue'
 import type { MonitorPageData } from './types'
 
-/** 與 dashboard 入口一樣動態載入，儀表板樣式才會跟著 chunk 載入（兩頁都看得到） */
+/** 動態載入才會帶入儀表板樣式 */
 const DashboardPage = defineAsyncComponent({
   loader: () => import('../dashboard/DashboardPage.vue'),
   errorComponent: DashboardLoadFailed,
