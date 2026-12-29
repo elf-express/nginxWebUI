@@ -402,7 +402,7 @@ public class CrowdSecGuardController extends BaseController {
 			}
 			return result;
 		} catch (RuntimeException e) {
-			return renderError(crowdSecTargetService.errorText(e));
+			return targetsError(e);
 		}
 	}
 
@@ -414,8 +414,17 @@ public class CrowdSecGuardController extends BaseController {
 			return renderSuccess(crowdSecTargetService.apply(action, targets, duration, reason, admin.getName(),
 					Integer.valueOf(0).equals(admin.getType())));
 		} catch (RuntimeException e) {
-			return renderError(crowdSecTargetService.errorText(e));
+			return targetsError(e);
 		}
+	}
+
+	/** targets 兩個端點的錯誤回應；過量時 status 是專用代碼，呼叫端才能和其他錯誤分開 */
+	private JsonResult targetsError(RuntimeException e) {
+		JsonResult result = renderError(crowdSecTargetService.errorText(e));
+		if (CrowdSecTargetService.TOO_MANY_TARGETS.equals(e.getMessage())) {
+			result.setStatus(CrowdSecTargetService.TOO_MANY_TARGETS);
+		}
+		return result;
 	}
 
 	/** 解除封鎖；操作日誌的 IP／網段是刪除前依 decision id 從 LAPI 查到的值，查不到時留空 */

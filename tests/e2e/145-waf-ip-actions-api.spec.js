@@ -1,9 +1,10 @@
 const { test, expect } = require('@playwright/test');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const crypto = require('crypto');
 const { once } = require('events');
 const fs = require('fs');
 const http = require('http');
+const { BlockList } = require('net');
 const path = require('path');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost } = require('./helpers');
 
@@ -22,6 +23,14 @@ const IP = '198.51.100.24';
 const RANGE = '203.0.113.0/28';
 
 // ---------- 假 LAPI ----------
+
+/** 決定的值（IPv4 位址或網段）是否涵蓋這個 IP */
+function coversIp(value, ip) {
+  const [address, prefix = '32'] = value.split('/');
+  const list = new BlockList();
+  list.addSubnet(address, Number(prefix));
+  return list.check(ip);
+}
 
 /**
  * decisions、deleteStatus 由測試設定；requests 依到達順序記下每則請求。
@@ -56,7 +65,7 @@ async function startFakeLapi() {
       const type = url.searchParams.get('type');
       const ip = url.searchParams.get('ip');
       const origins = url.searchParams.get('origins')?.split(',');
-      const found = lapi.decisions.filter((d) => (!type || d.type === type) && (!ip || d.value === ip)
+      const found = lapi.decisions.filter((d) => (!type || d.type === type) && (!ip || coversIp(d.value, ip))
         && (!origins || origins.includes(d.origin)));
       // 沒有決定時真的 LAPI 回 null
       return send(200, found.length ? found : null);
@@ -102,7 +111,9 @@ async function startFakeLapi() {
   return lapi;
 }
 
-const ban = (id, origin, value) => ({ id, origin, type: 'ban', scope: 'Ip', value, scenario: 'e2e', duration: '4h' });
+const ban = (id, origin, value) => ({
+  id, origin, type: 'ban', scope: value.includes('/') ? 'Range' : 'Ip', value, scenario: 'e2e', duration: '4h',
+});
 
 // ---------- 端點 ----------
 
@@ -120,6 +131,21 @@ async function expectAllowlisted(api, value) {
   expect(row, `白名單沒有 CrowdSec FP ${value}`).toBeTruthy();
   const detail = await objOf(await api.get(`/adminPage/denyAllow/detail?id=${encodeURIComponent(row.id)}`));
   expect(detail).toMatchObject({ ip: value, type: 'allow' });
+}
+
+/** 結束 server 並等它真的結束；10 秒不理 SIGTERM 就強制結束，再等不到就丟例外 */
+async function endProcess(proc) {
+  if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  const exited = once(proc, 'exit', { signal: AbortSignal.timeout(15000) });
+  const force = setTimeout(() => proc.kill('SIGKILL'), 10000);
+  try {
+    proc.kill('SIGTERM');
+    await exited;
+  } finally {
+    clearTimeout(force);
+  }
 }
 
 test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () => {
@@ -184,19 +210,17 @@ test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () =>
   });
 
   test.afterAll(async () => {
-    await context?.close();
-    if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
-      // 等它結束再離開：測試失敗時 Playwright 會重跑 beforeAll，同一個埠與資料目錄要先放掉
-      const exited = once(proc, 'exit');
-      if (process.platform === 'win32') {
-        execFileSync('taskkill', ['/F', '/PID', String(proc.pid), '/T'], { stdio: 'ignore' });
-      } else {
-        proc.kill('SIGTERM');
+    try {
+      await context?.close();
+    } finally {
+      try {
+        // 等它結束再離開：測試失敗時 Playwright 會重跑 beforeAll，同一個埠與資料目錄要先放掉
+        await endProcess(proc);
+        fs.rmSync(DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      } finally {
+        lapi?.close();
       }
-      await exited;
     }
-    lapi?.close();
-    fs.rmSync(DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
   test.beforeEach(() => {
@@ -229,8 +253,8 @@ test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () =>
 
   test('allowRetryDeletesSameId', async () => {
     const deletedIds = () => lapi.sent('DELETE', /^\/v1\/decisions/).map((r) => r.path.split('/').pop());
-    // 只有社群名單封鎖這個 IP；8 是別的 IP，不能被刪
-    lapi.decisions = [ban(7, 'CAPI', IP), ban(8, 'CAPI', '198.51.100.25')];
+    // 只有社群名單封鎖這個 IP；8 是涵蓋它的網段，查這個 IP 也會回，但放行單一 IP 不能刪它
+    lapi.decisions = [ban(7, 'CAPI', IP), ban(8, 'CAPI', '198.51.100.0/24')];
 
     // 刪除失敗：白名單已寫入，但這一項算失敗，再預覽仍列出
     lapi.deleteStatus = 503;

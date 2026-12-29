@@ -35,8 +35,9 @@ public class CrowdSecTargetService {
 	private static final String KIND_RANGE = "range";
 	/** CrowdSecWhitelistService 對其他錯誤也用這個代碼 */
 	private static final String UNKNOWN_ERROR = "crowdsec_error";
-	/** 使用者輸入錯誤，畫面沒有專用文字，顯示 crowdsecStr.error */
-	private static final String TOO_MANY_TARGETS = "too_many_targets";
+	/** 超過 MAX_TARGETS：例外訊息，也是端點回應的 status；沒有專用文字，顯示 crowdsecStr.error */
+	public static final String TOO_MANY_TARGETS = "WAF_TOO_MANY_TARGETS";
+	/** action 不是 ban／allow：同樣顯示 crowdsecStr.error */
 	private static final String INVALID_ACTION = "invalid_action";
 
 	@Inject
@@ -232,14 +233,15 @@ public class CrowdSecTargetService {
 	}
 
 	/**
-	 * 這一項執行後會不會有變更，預覽與執行共用。封鎖：本機名單沒有同值封鎖；放行：白名單沒有涵蓋它，或還有放行時會刪的決定。
+	 * 這一項執行後會不會有變更，預覽與執行共用。封鎖：本機名單沒有同值封鎖（網段只認 scope=Range，
+	 * 舊版存成 scope=ip 帶前綴的 bouncer 不處理，等於沒擋）；放行：白名單沒有涵蓋它，或還有放行時會刪的決定。
 	 * 放行 IP 一律先查 LAPI 再看白名單：查詢失敗就算失敗，不能因為不在白名單而略過查詢。
 	 */
 	private boolean needsChange(boolean ban, Target t, LocalBans localBans) {
 		String value = t.value();
 		if (ban) {
 			String key = keyOf(value);
-			return !localBans.ips().contains(key) && !localBans.ranges().contains(key);
+			return !localBans.ranges().contains(key) && (KIND_RANGE.equals(t.kind()) || !localBans.ips().contains(key));
 		}
 		boolean hasDecision = KIND_RANGE.equals(t.kind()) ? localBans.ips().stream().anyMatch(ip -> covers(value, ip))
 				: hasIpDecision(value);
