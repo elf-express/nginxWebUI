@@ -310,7 +310,7 @@ test('forward uses request path and master ctx', async ({ page }) => {
     }
     const query = new URL(received()[0].url, 'http://localhost').searchParams;
     expect(Buffer.from(query.get('ctx'), 'base64').toString()).toBe(LOCAL_CTX);
-    expect(query.get('showAdmin')).toBe('true');
+    expect(query.has('showAdmin')).toBe(false);
     expect(errors).toEqual([]);
   } finally {
     await page.setExtraHTTPHeaders({});
