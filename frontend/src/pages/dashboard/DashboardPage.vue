@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchPostEffect } from 'vue'
-import { Alert, Button, ConfigProvider, RadioButton, RadioGroup, Select, Tag } from 'ant-design-vue'
+import { Alert, Button, ConfigProvider, Input, RadioButton, RadioGroup, Select, Tag } from 'ant-design-vue'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { init, use, type EChartsType } from 'echarts/core'
@@ -18,7 +18,9 @@ import {
   RECENT_LIMIT,
   SPANS,
   bucketWidthOf,
+  checkCustom,
   countryText,
+  customLimit,
   errorKey,
   formatCount,
   isAbortError,
@@ -35,6 +37,7 @@ import {
   type Span,
   type StatCard,
   type Traffic,
+  type TrendUnit,
   type Waf,
 } from './model'
 
@@ -98,6 +101,41 @@ const cards = computed<StatCard[]>(() => [
   { name: 'wafBlocks', label: t('dashboardStr.wafBlocks'), value: formatCount(waf.value, (d) => d.blocks) },
   ...(props.extraCards ?? []),
 ])
+
+// WAF 趨勢的區間：預設與頁首共用 span，自訂只留在這次瀏覽
+const customRange = ref(false)
+const amount = ref('')
+const unit = ref<TrendUnit>('hour')
+const unitOptions = computed<{ value: TrendUnit; label: string }[]>(() => [
+  { value: 'hour', label: t('dashboardStr.wafTrendHours') },
+  { value: 'day', label: t('dashboardStr.wafTrendDays') },
+])
+const retentionDays = computed(() => wafData.value?.retentionDays ?? null)
+const rangeUnavailable = computed(() => snapshot.value !== null && !wafData.value)
+const rangeNotice = computed(() => {
+  if (rangeUnavailable.value) return t('dashboardStr.wafTrendUnavailable')
+  return retentionDays.value === null ? t('dashboardStr.wafTrendRetentionUnknown') : ''
+})
+// 讀不到保留天數時不判斷上限，由 canApply 擋下套用
+const customCheck = computed(() => checkCustom(amount.value, unit.value, retentionDays.value ?? Infinity))
+const canApply = computed(() => retentionDays.value !== null && customCheck.value === null)
+const customError = computed(() => {
+  if (customCheck.value === 'invalid') return t('dashboardStr.wafTrendInvalid')
+  if (customCheck.value !== 'tooLong' || retentionDays.value === null) return ''
+  const unitText = t(unit.value === 'hour' ? 'dashboardStr.wafTrendHours' : 'dashboardStr.wafTrendDays')
+  return t('dashboardStr.wafTrendTooLong', customLimit(unit.value, retentionDays.value), unitText)
+})
+const customHint = computed(() => (retentionDays.value === null ? '' : t('dashboardStr.wafTrendLimit', retentionDays.value)))
+const amountNoteId = computed(() => {
+  if (customError.value) return 'dashboard-waf-error'
+  return customHint.value ? 'dashboard-waf-hint' : undefined
+})
+
+/** 頁首與 WAF 趨勢共用：選預設就換整個儀表板並離開自訂 */
+function selectRange(value: Span | 'custom'): void {
+  customRange.value = value === 'custom'
+  if (value !== 'custom') span.value = value
+}
 
 const recent = computed(() => (wafData.value?.recent ?? []).slice(0, RECENT_LIMIT))
 
@@ -255,8 +293,9 @@ onBeforeUnmount(() => {
           <!-- Select 的 aria-label 不會落到 combobox input 上；id 會，所以用 label for 命名 -->
           <label for="dashboard-site" class="visually-hidden">{{ t('dashboardStr.site') }}</label>
           <Select id="dashboard-site" v-model:value="serverId" class="dash-site" :options="siteOptions" />
-          <RadioGroup v-model:value="span" class="dash-span" role="radiogroup" :aria-label="t('dashboardStr.span')">
-            <RadioButton v-for="s in SPANS" :key="s" :value="s">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
+          <!-- 再點一次目前的預設不會觸發 change，用 click 離開自訂 -->
+          <RadioGroup :value="span" class="dash-span" role="radiogroup" :aria-label="t('dashboardStr.span')" @update:value="selectRange">
+            <RadioButton v-for="s in SPANS" :key="s" :value="s" @click="customRange = false">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
           </RadioGroup>
           <Button data-testid="refresh" :loading="loading" @click="load">{{ t('dashboardStr.refresh') }}</Button>
         </div>
@@ -332,7 +371,49 @@ onBeforeUnmount(() => {
           <p class="section-note">{{ t('dashboardStr.wafNote') }}</p>
           <p v-if="wafData" class="section-meta">{{ t('dashboardStr.attackIps', formatNumber(wafData.attackIps)) }}</p>
 
-          <h3 class="block-title">{{ t('dashboardStr.wafTrend') }}</h3>
+          <div class="trend-header">
+            <h3 class="block-title">{{ t('dashboardStr.wafTrend') }}</h3>
+            <RadioGroup
+              :value="customRange ? 'custom' : span"
+              data-testid="waf-trend-range"
+              role="radiogroup"
+              :aria-label="t('dashboardStr.wafTrendRange')"
+              :disabled="rangeUnavailable"
+              @update:value="selectRange"
+            >
+              <RadioButton v-for="s in SPANS" :key="s" :value="s">{{ t(`dashboardStr.span_${s}`) }}</RadioButton>
+              <RadioButton value="custom" :disabled="retentionDays === null">{{ t('dashboardStr.wafTrendCustom') }}</RadioButton>
+            </RadioGroup>
+          </div>
+          <div v-if="rangeNotice" data-testid="waf-trend-notice" class="range-notice">
+            <Alert type="warning" show-icon role="status" :message="rangeNotice" />
+          </div>
+          <template v-if="customRange">
+            <div class="range-form">
+              <div class="range-field">
+                <label for="dashboard-waf-amount">{{ t('dashboardStr.wafTrendAmount') }}</label>
+                <!-- type="number" 遇到非數字會給空字串，分不出空白與打錯，所以用文字欄位 -->
+                <Input
+                  id="dashboard-waf-amount"
+                  v-model:value="amount"
+                  data-testid="waf-trend-amount"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  :aria-invalid="customError ? 'true' : undefined"
+                  :aria-describedby="amountNoteId"
+                />
+              </div>
+              <div class="range-field">
+                <label for="dashboard-waf-unit">{{ t('dashboardStr.wafTrendUnit') }}</label>
+                <Select id="dashboard-waf-unit" v-model:value="unit" data-testid="waf-trend-unit" :options="unitOptions" />
+              </div>
+              <Button type="primary" class="range-apply" data-testid="waf-trend-apply" :disabled="!canApply">
+                {{ t('dashboardStr.wafTrendApply') }}
+              </Button>
+            </div>
+            <p v-if="customError" id="dashboard-waf-error" class="range-error" role="alert">{{ customError }}</p>
+            <p v-else-if="customHint" id="dashboard-waf-hint" class="section-meta">{{ customHint }}</p>
+          </template>
           <div
             v-show="!!wafData?.buckets.length"
             ref="wafEl"
@@ -542,6 +623,37 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 500;
 }
+.trend-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 12px 0 4px;
+}
+.trend-header .block-title {
+  margin: 0;
+}
+.range-notice {
+  margin: 8px 0;
+}
+.range-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.range-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.range-error {
+  margin: 4px 0 0;
+  color: #cf1322;
+  overflow-wrap: anywhere;
+}
 .trend {
   width: 100%;
   height: 220px;
@@ -609,6 +721,12 @@ onBeforeUnmount(() => {
   .stat,
   .dash-section {
     padding: 8px 12px;
+  }
+  .range-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .range-apply {
+    justify-self: start;
   }
 }
 </style>
