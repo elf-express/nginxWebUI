@@ -132,45 +132,50 @@ public class AdminService {
 	}
 
 	public void addOver(Admin admin, String[] groupIds) {
-		Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
-		boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
-		sqlHelper.insertOrUpdate(admin);
-		if (typeChanged) {
-			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
-		}
-
-		sqlHelper.deleteByQuery(new ConditionAndWrapper().eq(AdminGroup::getAdminId, admin.getId()), AdminGroup.class);
-		if (admin.getType() != null && admin.getType() == 1 && groupIds != null) {
-			for (String id : groupIds) {
-				AdminGroup adminGroup = new AdminGroup();
-				adminGroup.setAdminId(admin.getId());
-				adminGroup.setGroupId(id);
-				sqlHelper.insert(adminGroup);
+		creditService.runWithRevocation(() -> {
+			Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
+			boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
+			sqlHelper.insertOrUpdate(admin);
+			if (typeChanged) {
+				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
 			}
-		}
+
+			sqlHelper.deleteByQuery(new ConditionAndWrapper().eq(AdminGroup::getAdminId, admin.getId()), AdminGroup.class);
+			if (admin.getType() != null && admin.getType() == 1 && groupIds != null) {
+				for (String id : groupIds) {
+					AdminGroup adminGroup = new AdminGroup();
+					adminGroup.setAdminId(admin.getId());
+					adminGroup.setGroupId(id);
+					sqlHelper.insert(adminGroup);
+				}
+			}
+		});
 	}
 
 	public void changePassOver(Admin admin) {
-		if (admin.getAuth()) {
-			Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
-			if (StrUtil.isEmpty(adminOrg.getKey())) {
-				admin.setKey(authUtils.makeKey());
-			}
-		} else {
-			admin.setKey("");
-		}
-
+		// 雜湊很慢，先算好再取鎖
 		if (StrUtil.isNotEmpty(admin.getPass())) {
 			admin.setPass(EncodePassUtils.encode(admin.getPass()));
 		} else {
 			admin.setPass(null);
 		}
-		sqlHelper.updateById(admin);
-		// 只改兩步驗證時 pass 是 null，不作廢
-		if (admin.getPass() != null) {
-			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
-		}
 
+		creditService.runWithRevocation(() -> {
+			if (admin.getAuth()) {
+				Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
+				if (StrUtil.isEmpty(adminOrg.getKey())) {
+					admin.setKey(authUtils.makeKey());
+				}
+			} else {
+				admin.setKey("");
+			}
+
+			sqlHelper.updateById(admin);
+			// 只改兩步驗證時 pass 是 null，不作廢
+			if (admin.getPass() != null) {
+				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
+			}
+		});
 	}
 
 }
