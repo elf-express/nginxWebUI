@@ -2,9 +2,14 @@
  * E-625：login 家族的免登入範圍、方法與 CSRF 檢查，以及語言、登出、noServer 與匿名頁。
  * 用真的 HTTP 跑：轉址狀態碼、session 失效與轉發到節點與否，JUnit 的 FakeContext 看不到。
  */
+const { spawn } = require('node:child_process');
+const net = require('node:net');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, expect, request } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, projectVersion, loginAs, newSessionAs, apiPost,
   adminIdByName, createLimitedAdmin } = require('./helpers');
+const { JAR_PATH, TEST_DATA_DIR } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 
 const LOGIN = '/adminPage/login';
@@ -209,4 +214,74 @@ test('anonymous pages hide version and node', async () => {
   expect(html).not.toContain(projectVersion());
 
   expect((await api.post(`${LOGIN}/getLocalType`, NO_FOLLOW)).status()).toBe(404);
+});
+
+// 另起一個獨立實例（照 102-conf-path-rules.spec.js 的同名函式）：home 由呼叫端建立與清除，stdout 寫到 logFile。
+// 回傳 { baseURL, stop }；啟動失敗時自己停掉子程序再丟錯。
+async function startSecondInstance(home, logFile) {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const jdk = (name) => (process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', name) : name);
+  const fd = fs.openSync(logFile, 'a');
+  const app = spawn(jdk('java'), [
+    '-Dfile.encoding=UTF-8', `-Dgeoip.dir=${home}/geoip/`, '-jar', JAR_PATH,
+    '--server.host=127.0.0.1', `--server.port=${port}`, `--project.home=${home}/`,
+    `--init.admin=${TEST_ADMIN}`, `--init.pass=${TEST_PASS}`, `--project.testCaptcha=${TEST_CAPTCHA}`,
+    '--project.skipSeedFetch=true', '--project.skipGeoipFetch=true', '--project.skipKillSelf=true',
+  ], { stdio: ['ignore', fd, fd], cwd: home });
+  fs.closeSync(fd);
+  const stop = async () => {
+    if (app.exitCode === null && !app.signalCode) {
+      const exited = new Promise((resolve) => app.once('exit', resolve));
+      app.kill();
+      await exited;
+    }
+  };
+  try {
+    let ready = false;
+    // 總期限 30 秒：一次測試最多啟動兩次，加總要遠小於測試逾時（120 秒）；fetch 自己也要有逾時
+    const deadline = Date.now() + 30000;
+    while (!ready && Date.now() < deadline) {
+      if (app.exitCode !== null || app.signalCode) throw new Error('second instance exited early');
+      try {
+        ready = (await fetch(`http://127.0.0.1:${port}/adminPage/login`, { signal: AbortSignal.timeout(2000) })).ok;
+      } catch { /* 尚未可連線或逾時 */ }
+      if (!ready) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (!ready) throw new Error('second instance did not start in time');
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { baseURL: `http://127.0.0.1:${port}`, stop };
+}
+
+// E-906（E-828 條件 93）：?v= 每次啟動換一個，不能是版號；真的重新啟動才看得到
+test('restart changes asset version', async () => {
+  test.setTimeout(120000);
+  const home = fs.mkdtempSync(path.join(TEST_DATA_DIR, 'e897-home-'));
+  let instance;
+  // 用同一個 home 起服務、匿名讀登入頁的 ?v=、停掉
+  const assetVersionOfOneRun = async () => {
+    instance = await startSecondInstance(home, path.join(home, 'second-instance.log'));
+    const api = await request.newContext({ baseURL: instance.baseURL });
+    contexts.push(api);
+    const page = await api.get(LOGIN, NO_FOLLOW);
+    expect(page.status()).toBe(200);
+    const html = await page.text();
+    expect(html).not.toContain(projectVersion());
+    const version = html.match(/login\.css\?v=([0-9a-f]{8})"/)?.[1];
+    expect(version, 'login.css ?v=').toBeTruthy();
+    await instance.stop();
+    return version;
+  };
+  try {
+    const first = await assetVersionOfOneRun();
+    expect(await assetVersionOfOneRun()).not.toBe(first);
+  } finally {
+    await instance?.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
