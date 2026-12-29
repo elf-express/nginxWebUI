@@ -767,6 +767,92 @@ test.describe('e624 vue node and wording', () => {
     }
   });
 
+  test('long node tag stays inside the card', async ({ browser }) => {
+    const descr = 'e833-node-Taipei-datacenter-A-rack-12';
+    const html = await (await root.get(VUE_URL)).text();
+    const sendJson = (obj) => (req, res) => {
+      res.setHeader('Content-Type', 'application/json;charset=utf-8');
+      res.end(JSON.stringify({ success: true, status: '200', obj }));
+    };
+    const stub = await startRemoteStub();
+    let nodeId;
+    let ctx;
+    try {
+      stub.set(VUE_URL, (req, res) => {
+        res.setHeader('Content-Type', 'text/html;charset=utf-8');
+        res.end(html);
+      });
+      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], diskSummary: DISK_SUMMARY, isInit: true, nginxExe: 'nginx', nginxDir: '' }));
+      stub.set(LOAD, sendJson(LOAD_A));
+      stub.set(NETWORK, sendJson({ send: 1, receive: 2, time: '00:00:00' }));
+      ctx = await newSessionAs(browser, TEST_ADMIN, TEST_PASS);
+      const added = await (await apiPost(root, '/adminPage/remote/addOver', {
+        form: { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), descr, code: TEST_CAPTCHA, ip: stub.host, port: String(stub.port), parentId: '' },
+      })).json();
+      expect(added.success, JSON.stringify(added)).toBe(true);
+      const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data;
+      nodeId = rows.find((row) => row.ip === stub.host && row.port === stub.port)?.id;
+      expect(nodeId).toBeTruthy();
+      expect((await (await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: nodeId } })).json()).success).toBe(true);
+
+      const page = await ctx.newPage();
+      const errors = trackPageErrors(page);
+      for (const width of [1440, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(VUE_URL);
+        await expect(page.locator('#app h1')).toHaveText(msg('menuStr.monitor'));
+        await expect(statPart(page, 'cpu', 'value')).toHaveText('12.34%');
+        await expect(statPart(page, 'disk', 'value')).toHaveText('25.00%');
+        for (const name of ['cpu', 'mem', 'disk']) {
+          const where = `${width} ${name}`;
+          await expect(statPart(page, name, 'node'), where).toHaveAttribute('title', fmt('monitorStr.nodeTag', descr));
+          const tag = await stat(page, name).evaluate(async (card) => {
+            // 等欄寬連續 5 個畫格不變再量
+            for (let last = -1, same = 0; same < 5;) {
+              await new Promise(requestAnimationFrame);
+              const { width: now } = card.getBoundingClientRect();
+              same = now === last ? same + 1 : 0;
+              last = now;
+            }
+            const el = card.querySelector('.stat-node');
+            const style = getComputedStyle(card);
+            const contentRight = card.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
+            return {
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+              textOverflow: getComputedStyle(el).textOverflow,
+              overshoot: el.getBoundingClientRect().right - contentRight,
+            };
+          });
+          expect(tag.scrollWidth, `${where} clipped`).toBeGreaterThan(tag.clientWidth);
+          expect(tag.textOverflow, `${where} text-overflow`).toBe('ellipsis');
+          expect(tag.overshoot, `${where} right edge past the card content`).toBeLessThanOrEqual(0.5);
+        }
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      // 每一步各自 finally：前一步失敗也照樣切回本機、關 context、刪節點、關 stub
+      try {
+        if (ctx) await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } });
+      } finally {
+        try {
+          await ctx?.close();
+        } finally {
+          try {
+            // addOver 成功但還沒查到 id 就失敗時，用 stub 的位址補查
+            if (!nodeId) {
+              const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data ?? [];
+              nodeId = rows.find((row) => row.ip === stub.host && row.port === stub.port)?.id;
+            }
+            if (nodeId) expect((await (await apiPost(root, '/adminPage/remote/del', { form: { id: nodeId } })).json()).success).toBe(true);
+          } finally {
+            await stub.close();
+          }
+        }
+      }
+    }
+  });
+
   test('zh_TW wording on Vue page', async ({ browser }) => {
     const original = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
     try {
