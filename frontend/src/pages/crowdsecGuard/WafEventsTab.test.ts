@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { SessionExpiredError } from '../../shared/http'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,13 +6,21 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../shared/i18n', () => {
   const texts: Record<string, string> = {
     'crowdsecGuardStr.country': '國家',
+    'crowdsecGuardStr.wafBanStatusUnknown': '目前無法確認封鎖狀態',
     'crowdsecGuardStr.wafCollapseEvent': '收合 {0} 在 {1} 的事件',
     'crowdsecGuardStr.wafExpandEvent': '展開 {0} 在 {1} 的事件',
     'crowdsecGuardStr.wafExplanation': '發生什麼事',
+    'crowdsecGuardStr.wafHandling': '需要處理嗎',
+    'crowdsecGuardStr.wafHandlingUnknown': '無法判斷',
     'crowdsecGuardStr.wafLastSync': '上次同步：{0}',
+    'crowdsecGuardStr.wafListEmpty': '沒有符合目前篩選條件的 WAF 事件',
+    'crowdsecGuardStr.wafListError': '無法載入 WAF 事件',
+    'crowdsecGuardStr.wafListLoading': '正在載入 WAF 事件…',
+    'crowdsecGuardStr.wafListRecovered': 'WAF 事件已載入',
     'crowdsecGuardStr.wafLookupIp': '查IP',
     'crowdsecGuardStr.wafMoreRuleOne': '另有 1 條規則',
     'crowdsecGuardStr.wafMoreRules': '另有 {0} 條規則',
+    'crowdsecGuardStr.wafNoAction': '已擋下，不用處理',
     'crowdsecWafStr.originalEnglishRule': '查看 {0} 的英文原文',
     'crowdsecWafStr.plainCatCrsSqli': '竄改資料庫查詢',
     'crowdsecWafStr.plainCatCrsSqliHelp': '辨識可能改變網站讀寫資料庫內容的輸入',
@@ -62,6 +70,13 @@ beforeEach(() => {
 const ev = (id: string, ip: string, country: string | null) => ({
   id, eventTime: 1, ip, country, host: 'a.test', method: 'GET', uri: '/x', userAgent: 'ua', ruleSource: 'crs', action: 'block', message: null, rules: [],
 })
+
+/** 依欄名取儲存格，之後加欄位時不用改位置 */
+function cell(w: VueWrapper, row: number, title: string) {
+  const i = w.findAll('thead th').findIndex((th) => th.text() === title)
+  expect(i, title).toBeGreaterThanOrEqual(0)
+  return w.findAll('tbody tr.ant-table-row')[row].findAll('td')[i]
+}
 
 describe('WafEventsTab country', () => {
   it('showsCountryUnderIpAndInExpandedRow', async () => {
@@ -210,14 +225,6 @@ describe('WafEventsTab plain columns', () => {
     const w = mount(WafEventsTab, { attachTo: document.body })
     await flushPromises()
     return w
-  }
-  type Wrapper = Awaited<ReturnType<typeof mountRows>>
-
-  /** 依欄名取儲存格，之後加欄位時不用改位置 */
-  function cell(w: Wrapper, row: number, title: string) {
-    const i = w.findAll('thead th').findIndex((th) => th.text() === title)
-    expect(i, title).toBeGreaterThanOrEqual(0)
-    return w.findAll('tbody tr.ant-table-row')[row].findAll('td')[i]
   }
 
   it('summarises the rules column', async () => {
@@ -381,10 +388,12 @@ describe('WafEventsTab expanded row', () => {
     ['hints is missing', {}, { hintsKnown: true }],
     ['hintsKnown is missing', { hints: ['suggestBan'] }, {}],
     ['hintsKnown is false', { hints: [] }, { hintsKnown: false }],
-  ])('shows no hint explanations when %s', async (_, event, page) => {
+  ])('shows the hints as unknown when expanded and %s', async (_, event, page) => {
     const w = await mountExpanded([LFI], event, page)
     expect(w.findAll('.waf-detail-rules li')).toHaveLength(1)
     expect(w.find('.waf-detail-hints').exists()).toBe(false)
+    expect(w.findAll('.waf-detail > dt').map((dt) => dt.text())).toContain('需要處理嗎')
+    expect(w.get('.waf-detail-hint-unknown').text()).toBe('無法判斷')
     w.unmount()
   })
 
@@ -414,6 +423,271 @@ describe('WafEventsTab expanded row', () => {
     expect(open()).toBe(true)
     await summary.trigger('click')
     expect(open()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('WafEventsTab handling hints', () => {
+  const PHPUNIT = { ruleName: 'crowdsecurity/vpatch-CVE-2017-9841', ruleSource: 'vpatch', category: 'vpatch', message: 'PHPUnit RCE' }
+  const PRODUCT = { product: 'PHPUnit', cves: ['CVE-2017-9841'] }
+  const HANDLING = '需要處理嗎'
+  const RESULT = 'crowdsecGuardStr.wafAction'
+
+  /** 每個 event 一筆事件，補上要測的欄位；page 補上回應的其他欄位 */
+  async function mountPage(events: object[], page: object = {}) {
+    const records = events.map((e, i) => ({ ...ev(String(i + 1), `198.51.100.${i + 1}`, 'TW'), ...e }))
+    fetchWafEvents.mockResolvedValue({ records, count: records.length, ...page })
+    const w = mount(WafEventsTab, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+  const codes = (w: VueWrapper, row: number) => cell(w, row, HANDLING).findAll('.waf-hint').map((h) => h.attributes('data-hint'))
+
+  it('shows hints in API order', async () => {
+    const hints = [['suggestBan', 'falsePositive'], ['falsePositive', 'alreadyBanned'], ['logged', 'alreadyBanned'], ['noAction']]
+    const w = await mountPage(hints.map((h) => ({ hints: h })), { hintsKnown: true })
+    const titles = w.findAll('thead th').map((th) => th.text())
+    expect(titles.slice(titles.indexOf(RESULT))).toEqual([RESULT, HANDLING, 'crowdsecGuardStr.action'])
+    expect(hints.map((_, i) => codes(w, i))).toEqual(hints)
+    expect(cell(w, 0, HANDLING).findAll('.waf-hint').map((h) => h.text())).toEqual(['crowdsecGuardStr.wafSuggestBan', 'crowdsecGuardStr.wafFalsePositive'])
+    expect(cell(w, 3, HANDLING).text()).toBe('已擋下，不用處理')
+    // 只有「不用處理」用成功的綠色
+    const success = w.findAll('.waf-hint').filter((h) => h.classes().includes('ant-tag-success'))
+    expect(success.map((h) => h.attributes('data-hint'))).toEqual(['noAction'])
+    expect(w.find('.waf-hint-unknown').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('shows unknown for every row when hints are unknown', async () => {
+    const w = await mountPage([{ hints: [] }, { hints: [], action: 'log' }, { hints: ['noAction'] }], { hintsKnown: false })
+    expect([0, 1, 2].map((i) => cell(w, i, HANDLING).findAll('.waf-hint-unknown').map((x) => x.text()))).toEqual([['無法判斷'], ['無法判斷'], ['無法判斷']])
+    expect(w.find('.waf-hint').exists()).toBe(false)
+    expect([0, 1, 2].map((i) => cell(w, i, RESULT).text())).toEqual(['crowdsecGuardStr.wafActionBlock', 'crowdsecGuardStr.wafActionLog', 'crowdsecGuardStr.wafActionBlock'])
+    w.unmount()
+  })
+
+  const PRODUCT_TEXT = 'crowdsecWafStr.plainTextWithProductCve(PHPUnit,CVE-2017-9841)'
+  const GENERIC_TEXT = 'crowdsecWafStr.plainCatVpatchHelp'
+  it.each([
+    ['only hintsKnown is missing', { hints: ['noAction'] }, PRODUCT, {}, null, PRODUCT_TEXT],
+    ['only hints is missing', {}, PRODUCT, { hintsKnown: true }, null, PRODUCT_TEXT],
+    ['only product and cves are missing', { hints: ['suggestBan', 'falsePositive'] }, {}, { hintsKnown: true }, ['suggestBan', 'falsePositive'], GENERIC_TEXT],
+    ['all of them are missing', {}, {}, {}, null, GENERIC_TEXT],
+  ])('treats a missing hints field as unknown: %s', async (_, event, rule, page, expected, text) => {
+    const w = await mountPage([{ ...event, rules: [{ ...PHPUNIT, ...rule }] }], page)
+    await w.get('.ant-table-row-expand-icon').trigger('click')
+    expect(codes(w, 0)).toEqual(expected ?? [])
+    expect(cell(w, 0, HANDLING).findAll('.waf-hint-unknown').map((x) => x.text())).toEqual(expected ? [] : ['無法判斷'])
+    expect(w.findAll('.waf-detail-hint-unknown')).toHaveLength(expected ? 0 : 1)
+    expect(w.get('.waf-rule-text').text()).toBe(text)
+    expect(w.text()).not.toContain('已擋下，不用處理')
+    w.unmount()
+  })
+
+  it('shows a dash when the hints are known but empty', async () => {
+    const w = await mountPage([{ hints: [] }], { hintsKnown: true })
+    await w.get('.ant-table-row-expand-icon').trigger('click')
+    expect(cell(w, 0, HANDLING).text()).toBe('—')
+    expect(w.text()).not.toContain('無法判斷')
+    w.unmount()
+  })
+
+  it('shows the blocklist notice once', async () => {
+    const w = await mountPage(Array.from({ length: 20 }, () => ({ hints: ['noAction'] })), { hintsKnown: true, banStatusKnown: false })
+    expect(w.findAll('tbody tr.ant-table-row')).toHaveLength(20)
+    const notices = w.findAll('.waf-notice-ban-unknown')
+    expect(notices.map((n) => n.text())).toEqual(['目前無法確認封鎖狀態'])
+    expect(notices[0].attributes('role')).toBe('status')
+
+    // 事件載入失敗後不留著上一次的封鎖狀態
+    fetchWafEvents.mockRejectedValueOnce(new Error('lapi down'))
+    await w.get('.waf-ip input').trigger('keydown.enter')
+    await flushPromises()
+    expect(w.find('.waf-notice-ban-unknown').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it.each([['true', { banStatusKnown: true }], ['missing', {}]])('shows no blocklist notice when banStatusKnown is %s', async (_, page) => {
+    const w = await mountPage([{ hints: ['noAction'] }], { hintsKnown: true, ...page })
+    expect(w.find('.waf-notice-ban-unknown').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+/** 自己決定何時回應的請求 */
+function deferred<T>() {
+  let resolve = (_: T) => {}
+  let reject = (_: Error) => {}
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail })
+  return { promise, resolve, reject }
+}
+
+describe('WafEventsTab load states', () => {
+  const PAGE = { records: [ev('1', '198.51.100.1', 'TW')], count: 1 }
+  const rowCount = (w: VueWrapper) => w.findAll('tbody tr.ant-table-row').length
+  const announced = (w: VueWrapper) => w.get('.waf-live').text()
+
+  async function mountTab() {
+    const w = mount(WafEventsTab, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+
+  async function retry(w: VueWrapper) {
+    await w.get('button.waf-retry').trigger('click')
+    await flushPromises()
+  }
+
+  /** 換類別篩選；不等回應 */
+  function chooseCategory(w: VueWrapper, category: string) {
+    const select = w.findAllComponents({ name: 'ASelect' }).find((s) => s.classes().includes('waf-category'))
+    select?.vm.$emit('update:value', category)
+    select?.vm.$emit('change', category)
+  }
+
+  it('shows loading until events resolve', async () => {
+    const sites = deferred<object[]>()
+    const events = deferred<object>()
+    fetchServers.mockReturnValueOnce(sites.promise)
+    fetchWafEvents.mockReturnValueOnce(events.promise)
+    const w = await mountTab()
+    const text = () => w.find('.waf-loading [role="status"]')
+
+    // 站台清單還沒回來、事件請求還沒送出時就要顯示，不能先閃過「沒有事件」
+    expect(text().exists()).toBe(true)
+    sites.resolve([])
+    await flushPromises()
+    expect(w.get('.waf-loading').attributes('aria-busy')).toBe('true')
+    expect(text().text()).toBe('正在載入 WAF 事件…')
+    expect(w.text()).not.toContain('沒有符合目前篩選條件的 WAF 事件')
+
+    events.resolve(PAGE)
+    await flushPromises()
+    expect(w.find('.waf-loading').exists()).toBe(false)
+    expect(w.text()).not.toContain('正在載入 WAF 事件…')
+    expect(rowCount(w)).toBe(1)
+    expect(w.get('.waf-live').attributes('aria-live')).toBe('polite')
+    expect(announced(w)).toBe('')
+    w.unmount()
+  })
+
+  it('keeps the rows with a loading text while reloading', async () => {
+    fetchWafEvents.mockResolvedValue(PAGE)
+    const w = await mountTab()
+    const events = deferred<object>()
+    fetchWafEvents.mockReturnValueOnce(events.promise)
+    chooseCategory(w, 'vpatch')
+    await flushPromises()
+    // ant 的轉圈延後一拍才切換
+    await vi.waitFor(() => expect(w.get('.waf-table .ant-spin-text').text()).toBe('正在載入 WAF 事件…'))
+    expect(rowCount(w)).toBe(1)
+
+    events.resolve(PAGE)
+    await vi.waitFor(() => expect(w.text()).not.toContain('正在載入 WAF 事件…'))
+    expect(rowCount(w)).toBe(1)
+    w.unmount()
+  })
+
+  it('shows the empty text', async () => {
+    const w = await mountTab()
+    expect(w.get('.ant-table-placeholder').text()).toBe('沒有符合目前篩選條件的 WAF 事件')
+    w.unmount()
+  })
+
+  it('keeps the backend message in the error', async () => {
+    fetchWafEvents.mockRejectedValueOnce(new Error('lapi down'))
+    const w = await mountTab()
+    expect(w.get('.waf-error').text()).toContain('lapi down')
+    w.unmount()
+  })
+
+  it('retries with the same filters and announces recovery', async () => {
+    fetchWafEvents.mockResolvedValue(PAGE)
+    const w = await mountTab()
+    const live = w.get('.waf-live').element
+    fetchWafEvents.mockRejectedValueOnce(new Error('lapi down'))
+    chooseCategory(w, 'crs-sqli')
+    await flushPromises()
+    expect(w.get('.waf-error .ant-alert-message').text()).toBe('無法載入 WAF 事件')
+    expect(w.get('.waf-error .ant-alert-description').text()).toBe('lapi down')
+    expect(w.get('button.waf-retry').attributes('type')).toBe('button')
+    expect(w.get('button.waf-retry').text()).toBe('commonStr.wafRetry')
+    expect(announced(w)).toBe('')
+
+    fetchWafEvents.mockClear()
+    await retry(w)
+    expect(fetchWafEvents).toHaveBeenCalledTimes(1)
+    expect(fetchWafEvents).toHaveBeenCalledWith(expect.objectContaining({ category: 'crs-sqli', page: 1 }))
+    expect(w.find('.waf-error').exists()).toBe(false)
+    expect(rowCount(w)).toBe(1)
+    expect(announced(w)).toBe('WAF 事件已載入')
+    // 宣布區要一直是同一個節點，讀屏才會念出變動
+    expect(w.get('.waf-live').element).toBe(live)
+
+    // 之後一般換篩選不再宣布
+    chooseCategory(w, 'vpatch')
+    await flushPromises()
+    expect(announced(w)).toBe('')
+    w.unmount()
+  })
+
+  it('does not announce when a filter change replaces the retry', async () => {
+    fetchWafEvents.mockRejectedValueOnce(new Error('lapi down'))
+    const w = await mountTab()
+    const first = deferred<object>()
+    fetchWafEvents.mockReturnValueOnce(first.promise).mockResolvedValueOnce(PAGE)
+    await retry(w)
+    chooseCategory(w, 'vpatch')
+    await flushPromises()
+    first.resolve({ records: [], count: 0 })
+    await flushPromises()
+    expect(rowCount(w)).toBe(1)
+    expect(announced(w)).toBe('')
+    w.unmount()
+  })
+
+  it.each([
+    ['fails again', new Error('second'), true],
+    ['finds the session expired', new SessionExpiredError(), false],
+  ])('does not announce when the retry %s', async (_, failure, shown) => {
+    fetchWafEvents.mockRejectedValueOnce(new Error('first')).mockRejectedValueOnce(failure)
+    const w = await mountTab()
+    await retry(w)
+    expect(w.find('.waf-error').exists()).toBe(shown)
+    expect(announced(w)).toBe('')
+    w.unmount()
+  })
+
+  it.each([
+    ['succeeds', () => fetchWafEvents.mockResolvedValueOnce(PAGE), false],
+    ['fails again', () => fetchWafEvents.mockRejectedValueOnce(new Error('second')), true],
+  ])('keeps keyboard focus in the tab when the retry %s', async (_, nextReply, failed) => {
+    fetchWafEvents.mockRejectedValueOnce(new Error('first'))
+    nextReply()
+    const w = await mountTab()
+    const button = w.get('button.waf-retry').element as HTMLButtonElement
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    await retry(w)
+    expect(w.find('.waf-error').exists()).toBe(failed)
+    expect(document.activeElement).toBe(w.get('section.waf').element)
+    w.unmount()
+  })
+
+  it.each([['before', true], ['after', false]])('ignores an outdated failure arriving %s the latest reply', async (_, failsFirst) => {
+    const w = await mountTab()
+    const first = deferred<object>()
+    const second = deferred<object>()
+    fetchWafEvents.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    chooseCategory(w, 'vpatch')
+    chooseCategory(w, 'crs-sqli')
+    const replies = [() => first.reject(new Error('outdated')), () => second.resolve(PAGE)]
+    for (const reply of failsFirst ? replies : replies.reverse()) {
+      reply()
+      await flushPromises()
+      expect(w.find('.waf-error').exists()).toBe(false)
+    }
+    expect(rowCount(w)).toBe(1)
     w.unmount()
   })
 })

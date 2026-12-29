@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from 'vue'
-import { Alert, Button, InputNumber, InputSearch, Select, Space, Table, Tag, message } from 'ant-design-vue'
+import { Alert, Button, InputNumber, InputSearch, Select, Space, Spin, Table, Tag, message } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { createCountryLabel } from '../../shared/country'
 import { getLang, t } from '../../shared/i18n'
@@ -40,8 +40,12 @@ const servers = ref<{ id: string; name: string }[]>([])
 const status = ref<WafStatus | null>(null)
 const filters = ref({ serverId: '', category: '', action: '', ip: '', days: 7 })
 const page = ref(1)
-const loading = ref(false)
+// 進分頁就算載入中：事件請求要等站台清單回來才送出，這段時間不能先顯示「沒有事件」
+const loading = ref(true)
 const error = ref('')
+// 只有按「重試」後載入成功才為 true，給讀屏宣布用
+const recovered = ref(false)
+const rootRef = ref<HTMLElement | null>(null)
 const data = ref<WafPage | null>(null)
 const syncing = ref(false)
 const retention = ref<number | undefined>(undefined)
@@ -55,12 +59,16 @@ const columns = [
   { title: t('crowdsecGuardStr.wafRules'), key: 'rules' },
   { title: t('crowdsecGuardStr.wafExplanation'), key: 'explanation' },
   { title: t('crowdsecGuardStr.wafAction'), key: 'result' },
+  { title: t('crowdsecGuardStr.wafHandling'), key: 'handling' },
   { title: t('crowdsecGuardStr.action'), key: 'ops' },
 ]
 
 const notices = computed(() => (status.value ? wafStatusNotices(status.value, t) : []))
 /** 每筆事件「發生什麼事」欄的名稱與解釋，以事件 id 查 */
 const explanations = computed(() => new Map((data.value?.records ?? []).map((e) => [e.id, explanationOf(e.rules)])))
+// 重新載入時表格留在畫面上，轉圈下方附載入文字
+const tableLoading = computed(() => ({ spinning: loading.value, tip: t('crowdsecGuardStr.wafListLoading') }))
+const tableLocale = { emptyText: t('crowdsecGuardStr.wafListEmpty') }
 
 // 連續換篩選或換頁時，只採用最後一次請求的結果
 const latest = createLatest()
@@ -92,9 +100,9 @@ function ruleDetails(rules: WafEventRule[]) {
   })
 }
 
-/** 事件的處理提示代碼；後端沒有明確說算得出來時不採用 */
-function knownHints(hints: string[] | undefined): string[] {
-  return data.value?.hintsKnown === true ? (hints ?? []) : []
+/** 事件的處理提示代碼；後端沒有明確說算得出來、或沒給代碼時是 null（無法判斷） */
+function knownHints(hints: string[] | undefined): string[] | null {
+  return data.value?.hintsKnown === true ? (hints ?? null) : null
 }
 
 /** 第一條以外還有幾條規則 */
@@ -102,15 +110,19 @@ function moreRulesText(count: number): string {
   return count === 1 ? t('crowdsecGuardStr.wafMoreRuleOne') : t('crowdsecGuardStr.wafMoreRules', count)
 }
 
-async function load() {
+/** 載入事件，回傳是否成功；被後來的請求取代時算沒有成功 */
+async function load(): Promise<boolean> {
   loading.value = true
   error.value = ''
+  recovered.value = false
+  let ok = false
   await latest(
     () => fetchWafEvents({ ...filters.value, page: page.value, limit: PAGE_SIZE }),
     (o) => {
       loading.value = false
       if (o.ok) {
         data.value = o.value
+        ok = true
         return
       }
       data.value = null
@@ -119,6 +131,15 @@ async function load() {
       }
     },
   )
+  return ok
+}
+
+async function retry() {
+  // 重試鈕會跟著錯誤區消失，先把鍵盤焦點移到分頁本身，才不會掉回 body
+  rootRef.value?.focus({ preventScroll: true })
+  if (await load()) {
+    recovered.value = true
+  }
 }
 
 function search() {
@@ -189,7 +210,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="waf" aria-labelledby="waf-title">
+  <section ref="rootRef" class="waf" tabindex="-1" aria-labelledby="waf-title">
     <h2 id="waf-title" class="sub-title">{{ t('crowdsecGuardStr.tabWaf') }}</h2>
     <div class="waf-status">
       <Space>
@@ -211,6 +232,8 @@ onMounted(async () => {
       </Space>
     </div>
     <Alert v-for="n in notices" :key="n.key" :type="n.type" show-icon :message="n.text" :class="['waf-notice', `waf-notice-${n.kind}`]" />
+    <Alert v-if="data?.banStatusKnown === false" role="status" type="info" show-icon class="waf-notice waf-notice-ban-unknown"
+      :message="t('crowdsecGuardStr.wafBanStatusUnknown')" />
     <div class="waf-filters">
       <Space>
         <Select v-model:value="filters.serverId" class="waf-site" :aria-label="t('crowdsecGuardStr.site')" style="min-width: 200px" @change="search">
@@ -238,17 +261,23 @@ onMounted(async () => {
         />
       </Space>
     </div>
-    <Alert v-if="error" type="error" show-icon :message="error" class="waf-error" />
+    <div class="waf-live" aria-live="polite">{{ recovered ? t('crowdsecGuardStr.wafListRecovered') : '' }}</div>
+    <Alert v-if="error" type="error" show-icon class="waf-error" :message="t('crowdsecGuardStr.wafListError')" :description="error">
+      <template #action>
+        <Button html-type="button" class="waf-retry" @click="retry">{{ t('commonStr.wafRetry') }}</Button>
+      </template>
+    </Alert>
     <Table
-      v-else
+      v-else-if="data"
       class="waf-table"
       :columns="columns"
-      :data-source="data?.records ?? []"
-      :loading="loading"
+      :data-source="data.records"
+      :loading="tableLoading"
+      :locale="tableLocale"
       row-key="id"
       size="small"
       :scroll="{ x: TABLE_MIN_WIDTH }"
-      :pagination="{ current: page, pageSize: PAGE_SIZE, total: data?.count ?? 0, onChange: onPage }"
+      :pagination="{ current: page, pageSize: PAGE_SIZE, total: data.count, onChange: onPage }"
     >
       <!-- 樣式沿用 ant 的 class，只把讀屏名稱換成帶 IP 與時間；v-if 是因為 ant 把插槽參數宣告成可能沒有 -->
       <template #expandIcon="icon">
@@ -287,6 +316,13 @@ onMounted(async () => {
         <template v-else-if="column.key === 'result'">
           <Tag :color="wafActionColor(record.action)" class="waf-action" :data-action="record.action">{{ t(wafActionKey(record.action)) }}</Tag>
         </template>
+        <template v-else-if="column.key === 'handling'">
+          <Space v-if="knownHints(record.hints)?.length" :size="4">
+            <Tag v-for="h in knownHints(record.hints)" :key="h" :color="HINT_COLORS.get(h)" class="waf-hint" :data-hint="h">{{ t(wafHintKey(h)) }}</Tag>
+          </Space>
+          <span v-else-if="!knownHints(record.hints)" class="waf-hint-unknown">{{ t('crowdsecGuardStr.wafHandlingUnknown') }}</span>
+          <template v-else>—</template>
+        </template>
         <template v-else-if="column.key === 'ops'">
           <Button size="small" class="waf-lookup" :aria-label="`${t('crowdsecGuardStr.wafLookupIp')} ${record.ip}`" @click="lookupIp(record.ip)">
             {{ t('crowdsecGuardStr.wafLookupIp') }}
@@ -305,17 +341,17 @@ onMounted(async () => {
           <dd class="waf-detail-ua">{{ record.userAgent || '—' }}</dd>
           <dt>{{ t('crowdsecGuardStr.country') }}</dt>
           <dd class="waf-detail-country">{{ countryLabel(record.country) }}</dd>
-          <template v-if="knownHints(record.hints).length > 0">
-            <dt>{{ t('crowdsecGuardStr.wafHandling') }}</dt>
-            <dd>
-              <ul class="waf-detail-hints">
-                <li v-for="h in knownHints(record.hints)" :key="h">
-                  <Tag :color="HINT_COLORS.get(h)">{{ t(wafHintKey(h)) }}</Tag>
-                  <span class="waf-hint-help">{{ t(wafHintHelpKey(h)) }}</span>
-                </li>
-              </ul>
-            </dd>
-          </template>
+          <dt>{{ t('crowdsecGuardStr.wafHandling') }}</dt>
+          <dd>
+            <ul v-if="knownHints(record.hints)?.length" class="waf-detail-hints">
+              <li v-for="h in knownHints(record.hints)" :key="h">
+                <Tag :color="HINT_COLORS.get(h)">{{ t(wafHintKey(h)) }}</Tag>
+                <span class="waf-hint-help">{{ t(wafHintHelpKey(h)) }}</span>
+              </li>
+            </ul>
+            <span v-else-if="!knownHints(record.hints)" class="waf-detail-hint-unknown">{{ t('crowdsecGuardStr.wafHandlingUnknown') }}</span>
+            <template v-else>—</template>
+          </dd>
           <dt>{{ t('crowdsecGuardStr.wafRules') }}</dt>
           <dd>
             <ul v-if="record.rules.length > 0" class="waf-detail-rules">
@@ -339,10 +375,35 @@ onMounted(async () => {
         </dl>
       </template>
     </Table>
+    <div v-else-if="loading" class="waf-loading" aria-busy="true">
+      <Spin size="small" />
+      <span role="status">{{ t('crowdsecGuardStr.wafListLoading') }}</span>
+    </div>
   </section>
 </template>
 
 <style scoped>
+/* 焦點只會由重試或滑鼠點擊移到這裡，Tab 鍵到不了，不需要外框 */
+.waf:focus {
+  outline: none;
+}
+/* 只給讀屏念，畫面上由事件表格出現表示已載入 */
+.waf-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.waf-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .waf-status,
 .waf-filters,
 .waf-notice,
