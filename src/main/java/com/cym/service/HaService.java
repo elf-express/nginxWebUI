@@ -5,15 +5,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 
 import com.cym.config.HomeConfig;
+import com.cym.config.VersionConfig;
 import com.cym.ext.HaConfig;
 import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
@@ -41,8 +47,22 @@ public class HaService {
 	/** keepalived 只用 auth_pass 的前 8 個字元 */
 	private static final String AUTH_PASS_REGEX = "[A-Za-z0-9]{8}";
 
+	private static final String ENABLED = "ha.enabled";
+	private static final String ROLE = "ha.role";
+	private static final String VIP = "ha.vip";
+	private static final String PEER_ID = "ha.peerId";
+	private static final String PEER_IP = "ha.peerIp";
+	private static final String SELF_IP = "ha.selfIp";
+	private static final String INTERFACE = "ha.interface";
+	private static final String ROUTER_ID = "ha.routerId";
+	private static final String AUTH_PASS = "ha.authPass";
+
 	@Inject
 	HomeConfig homeConfig;
+	@Inject
+	SettingService settingService;
+	@Inject
+	VersionConfig versionConfig;
 
 	public Path haDir() {
 		return Path.of(homeConfig.home + "ha/");
@@ -50,9 +70,18 @@ public class HaService {
 
 	/** 先寫同目錄的暫存檔再改名，keepalived 容器不會讀到寫一半的內容；失敗時目標維持原狀 */
 	public void writeAtomic(Path target, String content) throws IOException {
+		replaceFile(target, content, false);
+	}
+
+	private static void replaceFile(Path target, String content, boolean ownerOnly) throws IOException {
 		Files.createDirectories(target.toAbsolutePath().getParent());
+		// 權限在建立時就給：先寫好再收緊，中間會有一段時間別人讀得到
+		FileAttribute<?>[] attributes = ownerOnly && target.getFileSystem().supportedFileAttributeViews().contains("posix")
+				? new FileAttribute<?>[] { PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")) }
+				: new FileAttribute<?>[0];
 		// 不用 createTempFile：它固定是 0600，另一個容器的使用者可能不同，會讀不到
-		Path temp = Files.createFile(target.resolveSibling("." + target.getFileName() + "." + UUID.randomUUID() + ".tmp"));
+		Path temp = Files.createFile(target.resolveSibling("." + target.getFileName() + "." + UUID.randomUUID() + ".tmp"),
+				attributes);
 		try {
 			Files.writeString(temp, content, StandardCharsets.UTF_8);
 			Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -169,6 +198,99 @@ public class HaService {
 	public static String confVersion(String vip, String address) {
 		// 要有分隔：1.1.1.1 接 21.1.1.1 和 1.1.1.12 接 1.1.1.1 直接相連是同一串
 		return DigestUtil.sha256Hex(vip + "|" + address).substring(0, 12);
+	}
+
+	/**
+	 * 這一台的主備設定，沒有啟用回 null。host.json 不見或過期、routerId 壞掉都不當成未啟用，否則無法停用；
+	 * 推不出的值是 null 或 0，buildConf 會拒絕。
+	 */
+	public HaConfig load() {
+		if (!"true".equals(settingService.get(ENABLED))) {
+			return null;
+		}
+		String vip = settingService.get(VIP);
+		String selfIp = settingService.get(SELF_IP);
+		// nicFor 的 expectIp 是 null 時不比對位址，會拿到別張網卡
+		HaNic nic = selfIp == null ? null : nicFor(readHost(), vip, selfIp);
+		return new HaConfig(settingService.get(ROLE), vip, settingService.get(PEER_ID), settingService.get(PEER_IP), selfIp,
+				nic == null ? null : nic.name(), nic == null ? null : nic.prefix(), parseRouterId(settingService.get(ROUTER_ID)),
+				settingService.get(AUTH_PASS));
+	}
+
+	/** 在同一個交易寫入，不會只啟用一半 */
+	public void save(HaConfig c) {
+		Map<String, String> settings = new LinkedHashMap<>();
+		settings.put(ENABLED, "true");
+		settings.put(ROLE, c.role());
+		settings.put(VIP, c.vip());
+		// 節點 id 只在主機的資料庫裡有意義
+		settings.put(PEER_ID, "backup".equals(c.role()) ? "" : c.peerId());
+		settings.put(PEER_IP, c.peerIp());
+		settings.put(SELF_IP, c.selfIp());
+		settings.put(INTERFACE, c.iface());
+		settings.put(ROUTER_ID, String.valueOf(c.routerId()));
+		settings.put(AUTH_PASS, c.authPass());
+		settingService.applyChanges(settings, Set.of());
+	}
+
+	/** 只移除 save 寫的鍵；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
+	public void clear() {
+		settingService.applyChanges(Map.of(),
+				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
+	}
+
+	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
+	public void writeConf(HaConfig c) throws IOException {
+		// 內容有 auth_pass。keepalived 容器以 root 執行，讀得到
+		replaceFile(confFile(), buildConf(c), true);
+	}
+
+	/** 只刪檔案，檔案不存在也算成功；VIP 要等 keepalived 容器停掉服務才會放掉 */
+	public void removeConf() throws IOException {
+		Files.deleteIfExists(confFile());
+	}
+
+	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
+	public Map<String, Object> localStatus() {
+		HaConfig config = load();
+		boolean enabled = config != null;
+		String state = enabled ? readState() : null;
+		// 服務沒在執行時 state.json 停在最後一次的狀態，不能當真
+		Boolean hostFresh = enabled ? isFresh(readHost(), System.currentTimeMillis()) : null;
+		Map<String, Object> status = new LinkedHashMap<>();
+		status.put("enabled", enabled);
+		status.put("role", enabled ? config.role() : null);
+		status.put("vip", enabled ? config.vip() : null);
+		status.put("peerId", enabled ? config.peerId() : null);
+		status.put("peerIp", enabled ? config.peerIp() : null);
+		status.put("selfIp", enabled ? config.selfIp() : null);
+		status.put("mailMissing", StrUtil.isBlank(settingService.get("mail")));
+		status.put("state", state);
+		status.put("hostFresh", hostFresh);
+		status.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
+		status.put("version", versionConfig.currentVersion);
+		return status;
+	}
+
+	/** 寫 heartbeat.json；沒有 host.json 代表沒有用 keepalived 服務，不寫也不查 nginx */
+	public void writeHeartbeat(long time, BooleanSupplier nginxRunning) throws IOException {
+		if (!Files.exists(haDir().resolve("host.json"))) {
+			return;
+		}
+		writeAtomic(haDir().resolve("heartbeat.json"),
+				"{\"time\":" + time + ",\"nginx\":" + nginxRunning.getAsBoolean() + "}\n");
+	}
+
+	private Path confFile() {
+		return haDir().resolve("keepalived.conf");
+	}
+
+	private static int parseRouterId(String value) {
+		try {
+			return Integer.parseInt(value);
+		} catch (NumberFormatException e) {
+			return 0;
+		}
 	}
 
 	private static void require(boolean valid, String field) {
