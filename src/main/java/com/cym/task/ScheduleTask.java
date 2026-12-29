@@ -436,7 +436,13 @@ public class ScheduleTask {
 		if (config == null || !"master".equals(config.role())) {
 			return;
 		}
+		// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
+		haSyncService.pushCertToPeer(null);
 		String result = haSyncService.judge(sqlHelper.findById(config.peerId(), Remote.class));
+		// 推送可能要幾分鐘，途中停用或換了配對時，這個結果不屬於現在這一組
+		if (!HaSyncService.samePair(config, haService.load())) {
+			return;
+		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
 	}
