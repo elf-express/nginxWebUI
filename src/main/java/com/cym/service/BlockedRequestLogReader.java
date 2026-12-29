@@ -36,9 +36,10 @@ public final class BlockedRequestLogReader {
 	public static final int MAX_ROWS = 200;
 	public static final Set<Integer> BLOCKED = Set.of(444, 403, 503);
 
-	// $remote_addr - $remote_user [$time_local] "$request" $status $bytes "$referer" "$ua" 4 個 GeoIP 欄位 [ "$host" ]
+	// $remote_addr - $remote_user [$time_local] "$request" $status $bytes "$referer" "$ua" 之後的引號欄位數只認 0、1、4、5：
+	// 5 = 內建格式（4 個 GeoIP + "$host"），只有這種的第 5 個是站台；0、1、4 沒有站台欄位（單一欄位可能是自訂的 X-Forwarded-For）
 	private static final Pattern MAIN = Pattern.compile("^(\\S+) \\S+ \\S+ \\[([^\\]]+)\\] \"([^\"]*)\" (\\d{3}) \\S+ \"[^\"]*\" \"([^\"]*)\""
-			+ "(?: \"[^\"]*\" \"[^\"]*\" \"[^\"]*\" \"[^\"]*\")?(?: \"([^\"]*)\")?\\s*$");
+			+ "(?:(?: \"[^\"]*\"){4}(?: \"([^\"]*)\")?| \"[^\"]*\")?\\s*$");
 	private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH);
 
 	private BlockedRequestLogReader() {

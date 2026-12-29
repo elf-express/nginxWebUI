@@ -2,12 +2,12 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
-<link href="${ctx}/js/spa/logTail.css?v=${jsrandom}" rel="stylesheet" />
+<link href="${(ctx!'')?html}/js/spa/logTail.css?v=${jsrandom}" rel="stylesheet" />
 </head>
 <body>
   <div id="logTailApp" data-log-id="${(id!'')?html}"></div>
   <script type="module">
-    import('${ctx}/js/spa/logTail.js?v=${jsrandom}')
+    import('${ctx?js_string}/js/spa/logTail.js?v=${jsrandom}')
       .catch(function () {
         // The entry never ran, so draw the same block as frontend/src/shared/loadFailure.ts here.
         // Text comes from the dictionary in common.html, each missing entry falls back to English; always plain text.
