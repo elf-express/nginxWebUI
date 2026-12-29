@@ -13,7 +13,7 @@ class SettingServiceSecretKeysTest {
 	@Test
 	void secretKeysExact() {
 		assertEquals(Set.of("mail_pass", "ai.apiKey", "sso_clientSecret", "password", "username",
-				"qpsMonitorToken", "remoteCode"), SettingService.SECRET_KEYS);
+				"qpsMonitorToken", "remoteCode", "crowdsecWafWebhookUrl"), SettingService.SECRET_KEYS);
 	}
 
 	@Test
