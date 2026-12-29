@@ -335,9 +335,29 @@ describe('WafEventsTab ip actions', () => {
     w.unmount()
   })
 
+  it('ignores an older status success that arrives late', async () => {
+    let finishOlder!: (value: typeof okStatus) => void
+    fetchWafStatus
+      .mockReturnValueOnce(new Promise((resolve) => { finishOlder = resolve }))
+      .mockRejectedValueOnce(new Error('st'))
+    const w = await mountRows()
+    await w.find('.waf-sync').trigger('click')
+    await flushPromises()
+    await check(w, 0, 1)
+    expect(disabledEntries(w)).toEqual(ENTRIES)
+    finishOlder(okStatus)
+    await flushPromises()
+    expect(disabledEntries(w)).toEqual(ENTRIES)
+    expect(w.find('.waf-actions-unavailable').exists()).toBe(true)
+    w.unmount()
+  })
+
   it('drops the selection when a reload fails', async () => {
     const w = await mountRows()
     await check(w, 0, 1)
+    expect(w.find('.waf-selected-count').exists()).toBe(true)
+    expect(button(w, 'waf-ban-selected').element.disabled).toBe(false)
+    expect(button(w, 'waf-allow-selected').element.disabled).toBe(false)
     fetchWafEvents.mockRejectedValueOnce(new Error('lapi'))
     await w.find('.waf-sync').trigger('click')
     await flushPromises()
