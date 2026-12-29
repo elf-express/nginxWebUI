@@ -6,10 +6,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
+import org.noear.snack4.ONode;
+import org.noear.solon.core.handle.Context;
 
 import com.cym.model.Server;
 import com.cym.model.WafEvent;
@@ -20,11 +23,12 @@ import com.cym.service.WafEventService;
 import com.cym.service.WafRuleCatalog.Catalog;
 import com.cym.service.WafRuleCatalog.Rule;
 import com.cym.service.WafTuningService;
+import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.LogCapture;
 
 import cn.hutool.json.JSONUtil;
 
-/** WAF 事件處理提示的資料來源（E-947）：本機封鎖名單、規則目錄 */
+/** WAF 事件處理提示（E-947）：本機封鎖名單、規則目錄，以及事件 API 的組裝 */
 class WafEventHintsControllerTest {
 
 	/** 名單只有這些 value 時的判斷 */
@@ -122,10 +126,9 @@ class WafEventHintsControllerTest {
 		}).toList());
 	}
 
-	/** 查詢這些事件，回每筆事件的規則 */
-	@SuppressWarnings("unchecked")
-	private static List<List<Map<String, Object>>> rules(Supplier<Catalog> catalog, WafEventService.Row... rows) {
-		WafEventController controller = new WafEventController();
+	/** 讓 controller 查到這些事件；處理提示由 hints 決定 */
+	private static WafEventController withEvents(WafEventController controller, Supplier<Catalog> catalog,
+			BiFunction<List<WafEventService.Row>, Predicate<String>, List<List<String>>> hints, WafEventService.Row... rows) {
 		controller.serverService = new ServerService() {
 			@Override
 			public List<Server> getListByProxyType(String[] types) {
@@ -137,6 +140,11 @@ class WafEventHintsControllerTest {
 			public Result list(Query q, long now, List<Server> sites) {
 				return new Result(List.of(rows), rows.length);
 			}
+
+			@Override
+			public List<List<String>> hintsOf(List<Row> rows, Predicate<String> banned) {
+				return hints.apply(rows, banned);
+			}
 		};
 		controller.wafTuningService = new WafTuningService() {
 			@Override
@@ -144,11 +152,29 @@ class WafEventHintsControllerTest {
 				return catalog.get();
 			}
 		};
+		return controller;
+	}
+
+	/** 查詢成功的 obj */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> query(WafEventController controller) {
 		var response = controller.events(null, null, null, null, null, 1, 20);
 		assertTrue(response.isSuccess());
-		Map<String, Object> obj = (Map<String, Object>) response.getObj();
+		return (Map<String, Object>) response.getObj();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> records(Map<String, Object> obj) {
+		return (List<Map<String, Object>>) obj.get("records");
+	}
+
+	/** 查詢這些事件，回每筆事件的規則 */
+	@SuppressWarnings("unchecked")
+	private static List<List<Map<String, Object>>> rules(Supplier<Catalog> catalog, WafEventService.Row... rows) {
+		Map<String, Object> obj = query(withEvents(controller(true, () -> "[]"), catalog,
+				(list, banned) -> list.stream().map(r -> List.of("noAction")).toList(), rows));
 		assertEquals((long) rows.length, obj.get("count"));
-		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
+		List<Map<String, Object>> records = records(obj);
 		assertEquals("198.51.100.9", records.get(0).get("ip"));
 		return records.stream().map(r -> (List<Map<String, Object>>) r.get("rules")).toList();
 	}
@@ -196,5 +222,96 @@ class WafEventHintsControllerTest {
 		Catalog catalog = new Catalog(
 				List.of(new Rule("942100", "crs", "crs-sqli", "SQL Injection - libinjection", "", List.of("CVE-2000-0001"))), null, null);
 		assertProduct(null, List.of(), rules(() -> catalog, event("942100")).get(0).get(0));
+	}
+
+	/** 只記錄的一筆事件 */
+	private static WafEventService.Row logged(String ruleName) {
+		WafEventService.Row row = event(ruleName);
+		row.event().setAction("log");
+		return row;
+	}
+
+	/** 每筆事件的 hints */
+	private static List<Object> hints(Map<String, Object> obj) {
+		return records(obj).stream().map(r -> r.get("hints")).toList();
+	}
+
+	/** 用真的 hintsOf：事件沒有時間就不查資料庫 */
+	@Test
+	void eventsAddHintsAndFlags() {
+		WafEventService.Row blocked = event("942100");
+		blocked.event().setIpKey("198.51.100.9");
+		Map<String, Object> obj = query(
+				withEvents(controller(true, () -> "[]"), () -> null, new WafEventService()::hintsOf, blocked, logged("942100")));
+		assertEquals(List.of(List.of("noAction"), List.of("logged")), hints(obj));
+		assertEquals(true, obj.get("hintsKnown"));
+		assertEquals(true, obj.get("banStatusKnown"));
+
+		// 讀到的名單有交給 hintsOf
+		obj = query(withEvents(controller(true, () -> "[{\"value\":\"198.51.100.0/24\"}]"), () -> null,
+				new WafEventService()::hintsOf, blocked));
+		assertEquals(List.of(List.of("alreadyBanned")), hints(obj));
+	}
+
+	/** rows 與 IP 查詢共用：不帶提示、產品與 CVE */
+	@Test
+	@SuppressWarnings("unchecked")
+	void eventsKeepRowsFields() {
+		Map<String, Object> row = WafEventController.rows(List.of(event("942100"))).get(0);
+		assertEquals(List.of("id", "eventTime", "ip", "country", "host", "method", "uri", "userAgent", "ruleSource", "action",
+				"message", "rules"), new ArrayList<>(row.keySet()));
+		assertEquals(List.of("ruleName", "ruleSource", "category", "message"),
+				new ArrayList<>(((List<Map<String, Object>>) row.get("rules")).get(0).keySet()));
+	}
+
+	@Test
+	void eventsWithoutBlocklistStillSucceed() {
+		List<Predicate<String>> seen = new ArrayList<>();
+		Map<String, Object> obj = query(withEvents(controller(false, () -> fail("不該讀名單")), () -> null, (list, banned) -> {
+			seen.add(banned);
+			return List.of(List.of("suggestBan"));
+		}, event("942100")));
+		assertEquals(false, obj.get("banStatusKnown"));
+		assertEquals(true, obj.get("hintsKnown"));
+		assertEquals(List.of(List.of("suggestBan")), hints(obj));
+		assertEquals(1, seen.size());
+		assertNull(seen.get(0));
+	}
+
+	/** 計數失敗：事件照常回傳、封鎖狀態不受影響，log 只記例外類別名稱 */
+	@Test
+	void eventsWithFailingCountsReturnEmptyHints() {
+		try (LogCapture log = LogCapture.attach(WafEventController.class)) {
+			Map<String, Object> obj = query(withEvents(controller(true, () -> "[]"), () -> null, (list, banned) -> {
+				throw new IllegalStateException("select secret");
+			}, event("942100"), logged("942100")));
+			assertEquals(false, obj.get("hintsKnown"));
+			assertEquals(true, obj.get("banStatusKnown"));
+			assertEquals(List.of(List.of(), List.of()), hints(obj));
+			assertEquals(2L, obj.get("count"));
+			assertEquals(List.of("waf hints: counts unreadable: IllegalStateException"), log.messages());
+		}
+	}
+
+	/** 框架預設省略 null；畫面要分得出「沒有產品」與「沒有這個欄位」 */
+	@Test
+	void eventsRenderNullProductKey() throws Throwable {
+		WafEventController controller = withEvents(controller(true, () -> "[]"), () -> null,
+				(list, banned) -> List.of(List.of("noAction")), event("942100"));
+		FakeContext ctx = new FakeContext("/adminPage/crowdsecGuard/waf/events");
+		Context.currentWith(ctx, () -> query(controller));
+		assertTrue(ctx.getRendered());
+		assertFalse(ctx.outputText().isEmpty());
+		assertTrue(ctx.contentType().startsWith("application/json"));
+		ONode body = ONode.ofJson(ctx.outputText());
+		assertTrue(body.get("success").getBoolean());
+		assertTrue(body.get("obj").get("hintsKnown").getBoolean());
+		ONode record = body.get("obj").get("records").get(0);
+		assertEquals("noAction", record.get("hints").get(0).getString());
+		ONode rule = record.get("rules").get(0);
+		assertTrue(rule.hasKey("product"));
+		assertTrue(rule.get("product").isNull());
+		assertTrue(rule.get("cves").isArray());
+		assertEquals(0, rule.get("cves").size());
 	}
 }

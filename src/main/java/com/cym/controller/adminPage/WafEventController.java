@@ -68,23 +68,50 @@ public class WafEventController extends BaseController {
 		try {
 			WafEventService.Result r = wafEventService.list(q, System.currentTimeMillis(),
 					serverService.getListByProxyType(new String[] { "0" }));
-			obj.put("records", withProducts(rows(r.rows())));
+			List<Map<String, Object>> records = withProducts(rows(r.rows()));
+			obj.put("records", records);
 			obj.put("count", r.count());
+			putHints(obj, records, r.rows());
 		} catch (QueryLimit limitReached) {
 			JsonResult result = renderError(m.get("crowdsecGuardStr.wafSiteQueryLimit"));
 			result.setStatus("WAF_SITE_QUERY_LIMIT");
 			obj.put("records", List.of());
 			obj.put("count", limitReached.count());
 			result.setObj(obj);
-			// Solon's default JSON renderer omits null map entries. Preserve the API's explicit unknown count.
-			Context ctx = Context.current();
-			if (limitReached.count() == null && ctx != null) {
-				ctx.outputAsJson(ONode.serialize(result, Feature.Write_Nulls));
-				ctx.setRendered(true);
+			// Preserve the API's explicit unknown count.
+			if (limitReached.count() == null) {
+				writeWithNulls(result);
 			}
 			return result;
 		}
-		return renderSuccess(obj);
+		JsonResult result = renderSuccess(obj);
+		writeWithNulls(result);
+		return result;
+	}
+
+	/** Solon's default JSON renderer omits null map entries; write them out here instead. */
+	private static void writeWithNulls(JsonResult result) {
+		Context ctx = Context.current();
+		if (ctx != null) {
+			ctx.outputAsJson(ONode.serialize(result, Feature.Write_Nulls));
+			ctx.setRendered(true);
+		}
+	}
+
+	/** 每筆加上處理提示 hints；計數失敗時都是空的，事件照常回傳 */
+	private void putHints(Map<String, Object> obj, List<Map<String, Object>> records, List<WafEventService.Row> rows) {
+		Predicate<String> banned = readBanned();
+		List<List<String>> hints = null;
+		try {
+			hints = wafEventService.hintsOf(rows, banned);
+		} catch (RuntimeException e) {
+			logger.warn("waf hints: counts unreadable: {}", e.getClass().getSimpleName());
+		}
+		for (int i = 0; i < records.size(); i++) {
+			records.get(i).put("hints", hints == null ? List.of() : hints.get(i));
+		}
+		obj.put("hintsKnown", hints != null);
+		obj.put("banStatusKnown", banned != null);
 	}
 
 	@Mapping("status")
