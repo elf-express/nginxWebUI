@@ -106,6 +106,35 @@ export const banIp = (ip: string, duration: string, reason: string) => post(`${B
 export const unban = (decisionId: number) => post(`${BASE}/unban`, { decisionId })
 export const whitelistIp = (ip: string) => post<WhitelistOutcome>(`${BASE}/whitelist`, { ip })
 
+export type TargetAction = 'ban' | 'allow'
+
+/** 批次封鎖或放行的預覽：只列會變更的項目 */
+export interface TargetPreview {
+  items: { value: string; kind: 'ip' | 'range' }[]
+  ips: number
+  ranges: number
+  /** 第一個無效行的行號（從 1 起算）；都有效時後端省略 */
+  invalidLine?: number | null
+}
+
+export interface TargetApplied {
+  done: {
+    value: string
+    /** 執行前已不需變更，沒有動作也沒有操作紀錄 */
+    skipped: boolean
+    /** 有一行剛好是這個項目的黑名單名稱；沒有時後端省略 */
+    denyConflicts?: string[] | null
+    /** 與 WhitelistOutcome.allowExact 相同 */
+    allowExact: boolean
+  }[]
+  failed: { value: string; msg: string }[]
+}
+
+/** targets 一行一個 IP 或網段 */
+export const previewTargets = (action: TargetAction, targets: string) => post<TargetPreview>(`${BASE}/targets/preview`, { action, targets })
+export const applyTargets = (action: TargetAction, targets: string, duration: string, reason: string) =>
+  post<TargetApplied>(`${BASE}/targets/apply`, { action, targets, duration, reason })
+
 export interface WafEventRule {
   ruleName: string
   ruleSource: 'vpatch' | 'crs' | string
