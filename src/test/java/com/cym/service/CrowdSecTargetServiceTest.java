@@ -50,6 +50,8 @@ class CrowdSecTargetServiceTest {
 	private CrowdSecTargetService svc;
 	/** 封鎖這個值時假 LAPI 回 503，其他值照常 */
 	private String failBanFor;
+	/** 為 true 時寫操作紀錄丟例外（資料庫出錯） */
+	private boolean failLog;
 
 	/** 真的 client、封鎖與白名單程式，只有 LAPI 與資料庫是替身 */
 	@BeforeEach
@@ -76,7 +78,15 @@ class CrowdSecTargetServiceTest {
 		sql = new InMemorySqlHelper();
 		DenyAllowService denyAllow = new DenyAllowService();
 		denyAllow.sqlHelper = sql;
-		OperateLogService operateLog = new OperateLogService();
+		OperateLogService operateLog = new OperateLogService() {
+			@Override
+			public void addLog(String beforeConf, String afterConf, String adminName) {
+				if (failLog) {
+					throw new IllegalStateException("database unavailable");
+				}
+				super.addLog(beforeConf, afterConf, adminName);
+			}
+		};
 		operateLog.sqlHelper = sql;
 		CrowdSecWhitelistService whitelist = new CrowdSecWhitelistService();
 		whitelist.sqlHelper = sql;
@@ -304,7 +314,8 @@ class CrowdSecTargetServiceTest {
 		// 段外的 IP 與段內的網段封鎖都不算
 		lapiHas(decision(2, "cscli", "Ip", "203.0.113.200"), decision(3, "cscli", "Range", "203.0.113.0/30"));
 		assertEquals(NO_CHANGE, svc.preview("allow", "203.0.113.0/28"));
-		// 白名單只涵蓋一部分時要列
+		// 白名單只涵蓋一部分時要列；先清空名單，結果只看白名單涵蓋
+		lapiHas();
 		assertEquals(new Preview(List.of(range("203.0.112.0/23")), 0, 1, null), svc.preview("allow", "203.0.112.0/23"));
 	}
 
@@ -380,6 +391,13 @@ class CrowdSecTargetServiceTest {
 		assertEquals("[CrowdSec] ban 192.0.2.7 2h (scan [CrowdSec] ban 192.0.2.8 4h)", logs().get(2));
 		assertEquals(List.of(new Failed("192.0.2.9", "無效的時長（例如 4h）")),
 				svc.apply("ban", "192.0.2.9", "soon", null, "boss", true).failed());
+		assertEquals(3, logs().size());
+
+		// 封鎖成功但寫不進紀錄：IP 已封鎖，仍算成功
+		failLog = true;
+		assertEquals(new Applied(List.of(new Done("192.0.2.10", false, List.of(), false)), List.of()),
+				svc.apply("ban", "192.0.2.10", null, null, "boss", true));
+		assertEquals("192.0.2.10", sentBan(4).getStr("value"));
 		assertEquals(3, logs().size());
 	}
 

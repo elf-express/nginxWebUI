@@ -35,6 +35,9 @@ public class CrowdSecTargetService {
 	private static final String KIND_RANGE = "range";
 	/** CrowdSecWhitelistService 對其他錯誤也用這個代碼 */
 	private static final String UNKNOWN_ERROR = "crowdsec_error";
+	/** 使用者輸入錯誤，畫面沒有專用文字，顯示 crowdsecStr.error */
+	private static final String TOO_MANY_TARGETS = "too_many_targets";
+	private static final String INVALID_ACTION = "invalid_action";
 
 	@Inject
 	CrowdSecClient crowdSecClient;
@@ -149,7 +152,7 @@ public class CrowdSecTargetService {
 			return new Preview(List.of(), 0, 0, parsed.invalidLine());
 		}
 		if (parsed.tooMany()) {
-			throw new IllegalStateException("too_many_targets");
+			throw new IllegalStateException(TOO_MANY_TARGETS);
 		}
 		LocalBans localBans = localBansFor(ban, parsed.items());
 		List<Target> items = parsed.items().stream().filter(t -> needsChange(ban, t, localBans)).toList();
@@ -172,7 +175,7 @@ public class CrowdSecTargetService {
 			throw new IllegalArgumentException(NetGuard.ERR_INVALID_CIDR);
 		}
 		if (parsed.tooMany()) {
-			throw new IllegalArgumentException("too_many_targets");
+			throw new IllegalArgumentException(TOO_MANY_TARGETS);
 		}
 		List<Done> done = new ArrayList<>();
 		List<Failed> failed = new ArrayList<>();
@@ -189,7 +192,7 @@ public class CrowdSecTargetService {
 				} else if (ban) {
 					JsonResult<?> r = crowdSecController.addDecision(value, duration, reason);
 					if (r.isSuccess()) {
-						operateLogService.addLog("", CrowdSecGuardController.banLogText(value, duration, reason), adminName);
+						logBan(value, duration, reason, adminName);
 						done.add(new Done(value, false, List.of(), false));
 					} else {
 						failed.add(new Failed(value, r.getMsg()));
@@ -209,6 +212,15 @@ public class CrowdSecTargetService {
 		return new Applied(done, failed);
 	}
 
+	/** 封鎖已生效，寫不進操作紀錄時只記錯誤，不能讓這一項變成失敗 */
+	private void logBan(String value, String duration, String reason, String adminName) {
+		try {
+			operateLogService.addLog("", CrowdSecGuardController.banLogText(value, duration, reason), adminName);
+		} catch (RuntimeException e) {
+			logger.error("crowdsec targets: banned {} but failed to save operate log", value, e);
+		}
+	}
+
 	private static boolean isBan(String action) {
 		if ("ban".equals(action)) {
 			return true;
@@ -216,7 +228,7 @@ public class CrowdSecTargetService {
 		if ("allow".equals(action)) {
 			return false;
 		}
-		throw new IllegalArgumentException("invalid_action");
+		throw new IllegalArgumentException(INVALID_ACTION);
 	}
 
 	/**
@@ -280,7 +292,7 @@ public class CrowdSecTargetService {
 		return false;
 	}
 
-	/** 例外轉成給使用者看的文字，與 CrowdSecController.fail 的對應相同；不回傳未知例外的訊息 */
+	/** 例外轉成給使用者看的文字，與 CrowdSecController.fail 的對應相同；不回傳未知例外的訊息，只有未知例外記堆疊 */
 	public String errorText(RuntimeException e) {
 		String code = codeOf(e);
 		if (UNKNOWN_ERROR.equals(code)) {
@@ -298,9 +310,11 @@ public class CrowdSecTargetService {
 		if (e instanceof CrowdSecClient.LapiUnavailableException) {
 			return CrowdSecClient.LapiUnavailableException.CODE;
 		}
+		String message = e.getMessage();
 		if (e instanceof CrowdSecClient.NotConfiguredException
-				|| e instanceof IllegalArgumentException && NetGuard.ERR_INVALID_CIDR.equals(e.getMessage())) {
-			return e.getMessage();
+				|| e instanceof IllegalArgumentException && NetGuard.ERR_INVALID_CIDR.equals(message)
+				|| TOO_MANY_TARGETS.equals(message) || INVALID_ACTION.equals(message)) {
+			return message;
 		}
 		return UNKNOWN_ERROR;
 	}
