@@ -379,8 +379,9 @@ public class ScheduleTask {
 	}
 
 	BooleanSupplier nginxRunning = NginxUtils::isRun;
-	/** 心跳失敗或被略過：只在開始與恢復時各記一次 log，不會每 2 秒一筆。略過的那一輪和執行中的會同時改它 */
+	/** 已記過失敗、已記過略過：各自只在開始時記一次 log，不會每 2 秒一筆。分開記，略過之後的例外才查得到原因 */
 	private final AtomicBoolean haHeartbeatFailed = new AtomicBoolean();
+	private final AtomicBoolean haHeartbeatSkipLogged = new AtomicBoolean();
 	private final AtomicBoolean haHeartbeatRunning = new AtomicBoolean();
 	/** 執行中的這一輪期間有沒有略過別的輪次 */
 	private volatile boolean haHeartbeatSkipped;
@@ -391,23 +392,28 @@ public class ScheduleTask {
 		// 排程器不等上一輪結束：ps 很慢時，晚回來的舊結果會蓋掉新的，卡住的輪次還會占滿所有排程共用的執行緒
 		if (!haHeartbeatRunning.compareAndSet(false, true)) {
 			haHeartbeatSkipped = true;
-			if (haHeartbeatFailed.compareAndSet(false, true)) {
+			if (haHeartbeatSkipLogged.compareAndSet(false, true)) {
 				logger.warn("ha heartbeat skipped, the previous one is still running");
 			}
 			return;
 		}
-		haHeartbeatSkipped = false;
 		try {
 			haService.writeHeartbeat(now.get().getTime(), nginxRunning);
 			// 期間有略過就還不算恢復，否則 ps 一直很慢時會輪流記略過與恢復
-			if (!haHeartbeatSkipped && haHeartbeatFailed.compareAndSet(true, false)) {
-				logger.info("ha heartbeat recovered");
+			if (!haHeartbeatSkipped) {
+				boolean failed = haHeartbeatFailed.getAndSet(false);
+				boolean skipped = haHeartbeatSkipLogged.getAndSet(false);
+				if (failed || skipped) {
+					logger.info("ha heartbeat recovered");
+				}
 			}
 		} catch (IOException | RuntimeException e) {
 			if (haHeartbeatFailed.compareAndSet(false, true)) {
 				logger.error("ha heartbeat failed", e);
 			}
 		} finally {
+			// 在釋放前清掉，不在取得後清：剛取得時別的輪次可能已經記了略過，會被蓋掉
+			haHeartbeatSkipped = false;
 			haHeartbeatRunning.set(false);
 		}
 	}
