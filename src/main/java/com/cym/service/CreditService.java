@@ -93,6 +93,14 @@ public class CreditService {
 		sqlHelper.deleteByQuery(new ConditionAndWrapper().in("adminId", new ArrayList<>(adminIds)), Credit.class);
 	}
 
+	/**
+	 * 帳號變更與作廢 key 要一起成功或一起復原時用：work 在同一個交易裡執行，鎖到提交之後才放。
+	 * 先取鎖再開交易，與 renew 的順序相同，否則兩邊會互等。
+	 */
+	public synchronized void runWithRevocation(Runnable work) {
+		sqlHelper.runInTx(work);
+	}
+
 	/** 作廢全部帳號的 key */
 	public synchronized void revokeAll() {
 		sqlHelper.deleteByQuery(null, Credit.class);
