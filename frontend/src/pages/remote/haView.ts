@@ -39,23 +39,22 @@ function holderOf(status: HaStatus): Holder {
 function configOf(status: HaStatus, prev: HaStatus | undefined, afterSync: boolean): Config {
   if (isDetached(status)) return { configKey: 'remoteStr.haNotPaired', hintKeys: [] }
   if (status.certPushPending) return { configKey: 'remoteStr.haDifferent', hintKeys: ['remoteStr.haCertPending'] }
-  // 後端只有問不到備機時才回 unknown
-  const undetermined: Config = { configKey: 'remoteStr.haUndetermined', hintKeys: ['remoteStr.haPeerOffline'] }
-  if (!status.peer?.reachable) return undetermined
+  // 備機連得到也可能問不到同步狀態（unknown），這時 applyPending 只有本機的，不能拿來判斷
+  if (!status.peer?.reachable || status.configSame === 'unknown' || status.configSame === null) {
+    return { configKey: 'remoteStr.haUndetermined', hintKeys: ['remoteStr.haPeerOffline'] }
+  }
   if (status.applyPending.length > 0) return { configKey: 'remoteStr.haDifferent', hintKeys: ['remoteStr.haApplyPending'] }
 
   if (status.configSame === 'same') {
     const wasDifferent = prev && (prev.certPushPending || prev.applyPending.length > 0 || prev.configSame === 'different')
     return { configKey: 'remoteStr.haMatch', hintKeys: wasDifferent ? ['remoteStr.haRestored'] : [] }
   }
-  if (status.configSame === 'different') {
-    const hintKeys: string[] = []
-    if (status.firstCertPending) hintKeys.push('remoteStr.haFirstCert')
-    if (prev?.certPushPending) hintKeys.push('remoteStr.haRetryDiff')
-    else if (afterSync) hintKeys.push('remoteStr.haPartialSync')
-    return { configKey: 'remoteStr.haDifferent', hintKeys: hintKeys.length > 0 ? hintKeys : ['remoteStr.haSync'] }
-  }
-  return undetermined
+
+  const hintKeys: string[] = []
+  if (status.firstCertPending) hintKeys.push('remoteStr.haFirstCert')
+  if (prev?.certPushPending) hintKeys.push('remoteStr.haRetryDiff')
+  else if (afterSync) hintKeys.push('remoteStr.haPartialSync')
+  return { configKey: 'remoteStr.haDifferent', hintKeys: hintKeys.length > 0 ? hintKeys : ['remoteStr.haSync'] }
 }
 
 /** 把 ha/status 轉成要顯示的字串鍵；prev 是上一次的狀態，afterSync 是剛同步完 */
