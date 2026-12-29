@@ -1,5 +1,6 @@
 package com.cym.task;
 
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -7,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
@@ -31,6 +33,7 @@ import com.cym.service.CrowdSecClient;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaService;
 import com.cym.service.HttpService;
 import com.cym.service.LogService;
 import com.cym.service.RemoteService;
@@ -40,6 +43,7 @@ import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxUtils;
 import com.cym.utils.SendMailUtils;
 import com.cym.utils.TelnetUtils;
 
@@ -96,6 +100,8 @@ public class ScheduleTask {
 	WafEventSyncService wafEventSyncService;
 	@Inject
 	CreditService creditService;
+	@Inject
+	HaService haService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -233,7 +239,7 @@ public class ScheduleTask {
 		return nowHHmm.equals(time);
 	}
 
-	/** syncAsMeta 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	/** syncAsMeta、haHeartbeat 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
 	Supplier<Date> now = Date::new;
 
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
@@ -367,6 +373,27 @@ public class ScheduleTask {
 
 				sendMailUtils.sendMailSmtp(mail, m.get("mailStr.upstreamFail"), m.get("mailStr.upstreamTips") + StrUtil.join(" ", ips) + "\r\n" + dateStr);
 				settingService.set("lastUpstreamSend", String.valueOf(System.currentTimeMillis()));
+			}
+		}
+	}
+
+	BooleanSupplier nginxRunning = NginxUtils::isRun;
+	/** 上一次心跳是否失敗：只在開始失敗與恢復時各記一次 log，不會每 2 秒一筆 */
+	private volatile boolean haHeartbeatFailed;
+
+	// 主備心跳（E-957）：超過 10 秒沒有新的心跳，keepalived 就讓出 VIP。這裡不可讀資料庫，連線被占住時會跟著停
+	@Scheduled(cron = "0/2 * * * * ?")
+	public void haHeartbeat() {
+		try {
+			haService.writeHeartbeat(now.get().getTime(), nginxRunning);
+			if (haHeartbeatFailed) {
+				haHeartbeatFailed = false;
+				logger.info("ha heartbeat recovered");
+			}
+		} catch (IOException | RuntimeException e) {
+			if (!haHeartbeatFailed) {
+				haHeartbeatFailed = true;
+				logger.error("ha heartbeat failed", e);
 			}
 		}
 	}
