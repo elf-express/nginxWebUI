@@ -12,9 +12,14 @@ import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.controller.adminPage.CrowdSecGuardController;
 import com.cym.model.DenyAllow;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.IpMatch;
+import com.cym.utils.NetGuard;
+
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONObject;
 
 /**
  * 「加入白名單」：刪除該 IP 的 CrowdSec decisions，並一律寫入 nginxWebUI 白名單（DenyAllow type=allow）。
@@ -90,6 +95,84 @@ public class CrowdSecWhitelistService {
 				+ ", ranges kept: " + ranges + ", allowlist: " + denyAllow + ", crowdsec: " + crowdsec + ")", adminName);
 		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, exactListsOf("deny", target),
 				!exactListsOf("allow", target).isEmpty());
+	}
+
+	/**
+	 * 放行整個網段：刪除本機名單中 scope=Ip 且在網段內的封鎖（值帶前綴的也算），與它重疊的網段封鎖保留並計數，社群名單不查也不刪；
+	 * 白名單寫入 {@link CrowdSecTargetService#rangeKey} 的寫法，已有一行涵蓋整個網段時不新增。
+	 * Outcome 的 denyConflicts、allowExact 比對的也是這個寫法。
+	 *
+	 * @throws IllegalArgumentException 不是帶前綴的有效網段（含 /0）
+	 */
+	public Outcome whitelistRange(String cidr, String adminName) {
+		String target = CrowdSecTargetService.rangeKey(cidr);
+		if (target == null || !ConfService.isValidIpOrCidr(cidr.trim())) {
+			throw new IllegalArgumentException(NetGuard.ERR_INVALID_CIDR);
+		}
+		// 以下流程與 whitelist 相同但不共用：單一 IP 的流程不因網段而變動
+		String crowdsec = "notConfigured";
+		int deleted = 0;
+		int ranges = 0;
+		String error = null;
+		if (crowdsecReady.getAsBoolean()) {
+			try {
+				CrowdSecClient.DeleteResult r = deleteLocalBansInside(target);
+				deleted = r.deleted();
+				ranges = r.rangesKept();
+				crowdsec = "ok";
+			} catch (RuntimeException e) {
+				crowdsec = "failed";
+				Throwable cause = e;
+				if (e instanceof CrowdSecClient.PartialDeleteException partial) {
+					deleted = partial.deleted();
+					cause = partial.getCause();
+				}
+				error = cause instanceof CrowdSecClient.MachineAuthException ? CrowdSecClient.MachineAuthException.CODE
+						: cause instanceof CrowdSecClient.LapiUnavailableException ? CrowdSecClient.LapiUnavailableException.CODE
+						: "crowdsec_error";
+				logger.warn("whitelist {}: crowdsec delete failed after {} deleted: {}", target, deleted, cause.getMessage());
+			}
+		}
+		String denyAllow = CrowdSecTargetService.allowlisted(denyAllowService.listByType("allow"), target) ? "exists"
+				: addAllow(target);
+		operateLogService.addLog("", "[CrowdSec] whitelist " + target + " (decisions deleted: " + deleted
+				+ ", ranges kept: " + ranges + ", allowlist: " + denyAllow + ", crowdsec: " + crowdsec + ")", adminName);
+		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, exactListsOf("deny", target),
+				!exactListsOf("allow", target).isEmpty());
+	}
+
+	/** 已刪除至少一筆之後才失敗時丟 PartialDeleteException，與 CrowdSecClient.deleteIpDecisions 相同 */
+	private CrowdSecClient.DeleteResult deleteLocalBansInside(String rangeKey) {
+		JSONArray bans = CrowdSecGuardController.parseBans(crowdSecClient.listBansRaw(false));
+		int deleted = 0;
+		int ranges = 0;
+		for (int i = 0; i < bans.size(); i++) {
+			JSONObject o = bans.getJSONObject(i);
+			if (o == null) {
+				continue;
+			}
+			String scope = o.getStr("scope");
+			String value = o.getStr("value");
+			if ("range".equalsIgnoreCase(scope)) {
+				if (CrowdSecTargetService.covers(rangeKey, value) || CrowdSecTargetService.covers(value, rangeKey)) {
+					ranges++;
+				}
+				continue;
+			}
+			if (!"ip".equalsIgnoreCase(scope) || !CrowdSecTargetService.covers(rangeKey, value)) {
+				continue;
+			}
+			try {
+				crowdSecClient.deleteDecision(String.valueOf(o.get("id")));
+			} catch (RuntimeException e) {
+				if (deleted == 0) {
+					throw e;
+				}
+				throw new CrowdSecClient.PartialDeleteException(deleted, e);
+			}
+			deleted++;
+		}
+		return new CrowdSecClient.DeleteResult(deleted, ranges);
 	}
 
 	/** 這個類型的名單中，有一行（去掉前後空白後）等於這個 IP 的名單名稱；只讀，不改使用者的名單 */

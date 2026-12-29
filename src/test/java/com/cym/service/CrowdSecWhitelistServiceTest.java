@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +22,9 @@ import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestEnv;
 import com.cym.utils.CrowdSecCredentials;
 
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONObject;
+
 class CrowdSecWhitelistServiceTest {
 	private InMemorySqlHelper sql;
 	private CrowdSecWhitelistService svc;
@@ -28,6 +32,10 @@ class CrowdSecWhitelistServiceTest {
 	private final Map<String, String> settingStore = new HashMap<>();
 	private boolean configured = true;
 	private RuntimeException failure;
+	/** 網段放行測試用，由 useLapi 建立 */
+	private FakeLapi lapi;
+	/** 刪這個 id 時假 LAPI 回 503，其他 id 照常 */
+	private String failDeleteId;
 
 	@BeforeEach
 	void setUp() {
@@ -60,6 +68,13 @@ class CrowdSecWhitelistServiceTest {
 			deletedFor.add(ip);
 			return new CrowdSecClient.DeleteResult(1, 1);
 		};
+	}
+
+	@AfterEach
+	void closeLapi() {
+		if (lapi != null) {
+			lapi.close();
+		}
 	}
 
 	private List<DenyAllow> allows() {
@@ -224,6 +239,218 @@ class CrowdSecWhitelistServiceTest {
 		assertThrows(IllegalArgumentException.class, () -> svc.whitelist("203.0.113.0/24", "admin"));
 		assertThrows(IllegalArgumentException.class, () -> svc.whitelist("example.com", "admin"));
 		assertTrue(allows().isEmpty());
+	}
+
+	/** 網段放行走真的 client 與假 LAPI；假 LAPI 不看 origins，這裡照真的 LAPI 依來源篩選，沒有資料時回 null */
+	private void useLapi() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789");
+		Map<String, String> env = Map.of("CROWDSEC_LAPI_URL", lapi.url(), "CROWDSEC_MACHINE_PASSWORD", password,
+				"CROWDSEC_BOUNCER_KEY", "bouncer-key-0123456789");
+		CrowdSecClient client = new CrowdSecClient() {
+			@Override
+			public String listBansRaw(boolean community) {
+				JSONArray all = parseArray(super.listBansRaw(community));
+				List<String> origins = List.of((community ? COMMUNITY_ORIGINS : LOCAL_ORIGINS).split(","));
+				JSONArray kept = new JSONArray();
+				for (int i = 0; i < all.size(); i++) {
+					if (origins.contains(all.getJSONObject(i).getStr("origin"))) {
+						kept.add(all.getJSONObject(i));
+					}
+				}
+				return kept.isEmpty() ? "null" : kept.toString();
+			}
+
+			@Override
+			public void deleteDecision(String decisionId) {
+				lapi.deleteStatus = decisionId.equals(failDeleteId) ? 503 : 0;
+				super.deleteDecision(decisionId);
+			}
+		};
+		client.credentials = new CrowdSecCredentials(env::get, Path.of("target", "no-secrets-whitelist"));
+		svc.crowdSecClient = client;
+	}
+
+	private static String decision(int id, String origin, String scope, String value) {
+		return new JSONObject().set("id", id).set("origin", origin).set("type", "ban").set("scope", scope).set("value", value)
+				.toString();
+	}
+
+	private void lapiHas(String... decisions) {
+		lapi.decisionsJson = "[" + String.join(",", decisions) + "]";
+	}
+
+	/** 本機名單：段內、段外各一個 IP，加一筆涵蓋兩者的網段封鎖 */
+	private void lapiHasLocalBans() {
+		lapiHas(decision(5, "crowdsec", "Ip", "203.0.113.5"), decision(200, "cscli", "Ip", "203.0.113.200"),
+				decision(24, "cscli", "Range", "203.0.113.0/24"));
+	}
+
+	private List<String> allowIps() {
+		return allows().stream().map(DenyAllow::getIp).toList();
+	}
+
+	private List<String> logs() {
+		return sql.findAll(OperateLog.class).stream().map(OperateLog::getAfterConf).toList();
+	}
+
+	@Test
+	void whitelistRangeDeletesIpsInside() throws Exception {
+		useLapi();
+		lapiHasLocalBans();
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("203.0.113.0/28", "admin");
+		assertEquals("ok", o.crowdsec());
+		assertEquals("added", o.denyAllow());
+		assertEquals(1, o.deleted());
+		assertEquals(1, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/5"), lapi.deletes);
+		assertEquals(List.of("203.0.113.0/28"), allowIps());
+		assertEquals("CrowdSec FP 203.0.113.0/28", allows().get(0).getName());
+
+		// 刪到一半失敗：回報已刪的筆數，白名單照樣寫入
+		lapi.deletes.clear();
+		lapiHas(decision(1, "crowdsec", "Ip", "198.51.100.1"), decision(2, "crowdsec", "Ip", "198.51.100.2"),
+				decision(3, "crowdsec", "Ip", "198.51.100.3"));
+		failDeleteId = "2";
+		o = svc.whitelistRange("198.51.100.0/28", "admin");
+		assertEquals("failed", o.crowdsec());
+		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, o.error());
+		assertEquals(1, o.deleted());
+		assertEquals("added", o.denyAllow());
+		assertEquals(List.of("/v1/decisions/1", "/v1/decisions/2"), lapi.deletes);
+		assertEquals(List.of("203.0.113.0/28", "198.51.100.0/28"), allowIps());
+
+		// 讀不到本機名單算失敗，不當成零筆
+		lapi.deletes.clear();
+		lapi.decisionsStatus = 503;
+		o = svc.whitelistRange("192.0.2.0/28", "admin");
+		assertEquals("failed", o.crowdsec());
+		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, o.error());
+		assertEquals(0, o.deleted());
+		assertEquals("added", o.denyAllow());
+		assertTrue(lapi.deletes.isEmpty());
+	}
+
+	@Test
+	void whitelistRangeKeepsOutsideIps() throws Exception {
+		useLapi();
+		lapiHas(decision(200, "crowdsec", "Ip", "203.0.113.200"),
+				// 緊鄰網段的第一個段外位址
+				decision(16, "crowdsec", "Ip", "203.0.113.16"),
+				decision(5, "crowdsec", "Ip", "203.0.113.5"),
+				// scope 是 Ip 但值比放行的網段大：不刪，也不算網段封鎖
+				decision(8, "cscli", "Ip", "203.0.113.0/24"),
+				// 涵蓋網段的、段內的網段封鎖都保留並計數
+				decision(24, "cscli", "Range", "203.0.113.0/24"), decision(30, "cscli", "Range", "203.0.113.0/30"),
+				// 不重疊的網段封鎖不計
+				decision(28, "cscli", "Range", "203.0.113.16/28"), decision(51, "cscli", "Range", "198.51.100.0/24"));
+		deny("same range", "198.51.100.1\n203.0.113.0/28");
+		deny("bigger range", "203.0.113.0/24");
+		// 主機位元不是 0 的寫法轉成網路位址，黑名單衝突也用轉換後的寫法比對
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("203.0.113.5/28", "admin");
+		assertEquals("ok", o.crowdsec());
+		assertEquals(1, o.deleted());
+		assertEquals(2, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/5"), lapi.deletes);
+		assertEquals(List.of("203.0.113.0/28"), allowIps());
+		assertEquals("CrowdSec FP 203.0.113.0/28", allows().get(0).getName());
+		assertEquals(List.of("same range"), o.denyConflicts());
+		assertTrue(o.allowExact());
+
+		// IPv6：壓縮、大寫寫法都算段內；白名單寫入 rangeKey 的完整寫法
+		lapi.deletes.clear();
+		lapiHas(decision(61, "crowdsec", "Ip", "2001:db8::1"), decision(62, "crowdsec", "Ip", "2001:DB8:0:0:A::5"),
+				decision(63, "crowdsec", "Ip", "2001:db8:0:1::1"));
+		o = svc.whitelistRange("2001:DB8::/64", "admin");
+		assertEquals("ok", o.crowdsec());
+		assertEquals("added", o.denyAllow());
+		assertEquals(2, o.deleted());
+		assertEquals(0, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/61", "/v1/decisions/62"), lapi.deletes);
+		assertEquals(List.of("203.0.113.0/28", "2001:db8:0:0:0:0:0:0/64"), allowIps());
+	}
+
+	@Test
+	void whitelistRangeDeletesPrefixedIpScope() throws Exception {
+		useLapi();
+		// 舊資料：scope 是 Ip、value 帶前綴；預覽會列出它，放行時也要刪掉
+		lapiHas(decision(8, "cscli", "Ip", "203.0.113.4/30"));
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("203.0.113.0/28", "admin");
+		assertEquals(1, o.deleted());
+		assertEquals(0, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/8"), lapi.deletes);
+	}
+
+	@Test
+	void whitelistRangeExistsWhenCovered() throws Exception {
+		useLapi();
+		// /0 與 all 不會寫進 nginx 白名單，/30 只涵蓋一部分，都不算已放行
+		allow("not covering", "0.0.0.0/0\nall\n198.51.100.0/30");
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("198.51.100.0/28", "admin");
+		assertEquals("added", o.denyAllow());
+		assertEquals("ok", o.crowdsec());
+		assertEquals(0, o.deleted());
+		assertEquals(2, allows().size());
+		assertTrue(allowIps().contains("198.51.100.0/28"));
+
+		// 已被較大的網段涵蓋：不重複新增，段內的封鎖照刪
+		allow("office", "203.0.113.0/24");
+		lapiHasLocalBans();
+		o = svc.whitelistRange("203.0.113.0/28", "admin");
+		assertEquals("exists", o.denyAllow());
+		assertFalse(o.allowExact());
+		assertEquals(1, o.deleted());
+		assertEquals(3, allows().size());
+	}
+
+	@Test
+	void whitelistRangeLogsLikeSingleIp() throws Exception {
+		useLapi();
+		lapiHasLocalBans();
+		// 單一 IP、/0、垃圾值，以及 ConfService 收但 rangeKey 不收的 /+24
+		for (String bad : List.of("203.0.113.5", "203.0.113.0/0", "::/0", "203.0.113.0/33", "203.0.113.999/24",
+				"203.0.113.0/abc", "203.0.113.0/+24", "example.com/24", "example.com", "")) {
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> svc.whitelistRange(bad, "admin"),
+					bad);
+			assertEquals("invalid_cidr", e.getMessage(), bad);
+		}
+		assertTrue(logs().isEmpty());
+		assertTrue(allows().isEmpty());
+		assertTrue(lapi.decisionQueries.isEmpty());
+		assertTrue(lapi.deletes.isEmpty());
+
+		svc.whitelistRange("203.0.113.0/28", "admin");
+		assertEquals(List.of("[CrowdSec] whitelist 203.0.113.0/28 (decisions deleted: 1, ranges kept: 1, "
+				+ "allowlist: added, crowdsec: ok)"), logs());
+		assertEquals("admin", sql.findAll(OperateLog.class).get(0).getAdminName());
+
+		// CrowdSec 沒設定：不連 LAPI，仍寫白名單與紀錄
+		configured = false;
+		lapi.decisionQueries.clear();
+		lapi.deletes.clear();
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("198.51.100.0/28", "admin");
+		assertEquals("notConfigured", o.crowdsec());
+		assertEquals("added", o.denyAllow());
+		assertEquals(List.of("203.0.113.0/28", "198.51.100.0/28"), allowIps());
+		assertTrue(lapi.decisionQueries.isEmpty());
+		assertTrue(lapi.deletes.isEmpty());
+		assertEquals("[CrowdSec] whitelist 198.51.100.0/28 (decisions deleted: 0, ranges kept: 0, "
+				+ "allowlist: added, crowdsec: notConfigured)", logs().get(1));
+	}
+
+	@Test
+	void whitelistRangeIgnoresCommunity() throws Exception {
+		useLapi();
+		// 段內的社群決定與一筆本機決定放在一起：只刪本機那筆，證明真的掃過名單
+		lapiHas(decision(24, "CAPI", "Ip", "198.51.100.24"), decision(25, "lists", "Ip", "198.51.100.25"),
+				decision(26, "CAPI", "Range", "198.51.100.0/25"), decision(7, "crowdsec", "Ip", "198.51.100.7"));
+		CrowdSecWhitelistService.Outcome o = svc.whitelistRange("198.51.100.0/24", "admin");
+		assertEquals("ok", o.crowdsec());
+		assertEquals(1, o.deleted());
+		assertEquals(0, o.rangesKept());
+		assertEquals(List.of("/v1/decisions/7"), lapi.deletes);
+		// 只查一次本機來源，沒有 ip= 查詢（decisionsForIpRaw 不分來源）
+		assertEquals(List.of("type=ban&origins=" + CrowdSecClient.LOCAL_ORIGINS), lapi.decisionQueries);
 	}
 
 	@Test
