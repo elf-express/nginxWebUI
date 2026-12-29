@@ -24,6 +24,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.ConfService;
 import com.cym.service.CreditService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -80,6 +81,10 @@ class RemoteControllerSyncPermissionTest {
 				writes++;
 			}
 		});
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", settings);
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		admin("root", 0);
 		admin("limited", 1);
 		AdminGroup membership = new AdminGroup();

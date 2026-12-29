@@ -17,8 +17,10 @@ import com.cym.model.Location;
 import com.cym.model.Server;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
+import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -48,6 +50,13 @@ class RemoteControllerSetAsycPackGuardTest {
 				return "en_US";
 			}
 		});
+		InMemorySqlHelper db = new InMemorySqlHelper();
+		SettingService syncSettings = new SettingService();
+		ReflectUtil.setFieldValue(syncSettings, "sqlHelper", db);
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", syncSettings);
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		ReflectUtil.setFieldValue(controller, "confService", new ConfService() {
 			@Override
