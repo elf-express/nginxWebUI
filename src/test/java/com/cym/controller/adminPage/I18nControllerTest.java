@@ -1,6 +1,8 @@
 package com.cym.controller.adminPage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -62,6 +64,21 @@ public class I18nControllerTest {
 		Map<String, String> zh = I18nController.toMessages(load(FILES[0]));
 		for (String file : FILES) {
 			assertEquals(zh.keySet(), I18nController.toMessages(load(file)).keySet(), file);
+		}
+	}
+
+	/** E-895: keys only the removed legacy pages used are gone; look-alike keys still in use stay. */
+	@Test
+	void legacyOnlyKeysAreGone() throws IOException {
+		for (String file : FILES) {
+			Properties properties = load(file);
+			for (String key : new String[] { "commonStr.moduleList", "commonStr.selectTemplate", "loginStr.continue",
+					"loginStr.error4", "loginStr.pause", "templateStr.noSelect", "upstreamStr.edit" }) {
+				assertNull(properties.getProperty(key), file + ": " + key);
+			}
+			for (String key : new String[] { "certStr.error4", "remoteStr.noSelect", "upstreamStr.selectTemplateAsParam" }) {
+				assertNotNull(properties.getProperty(key), file + ": " + key);
+			}
 		}
 	}
 
