@@ -8,7 +8,8 @@
 # Files in <home>/ha/ (NWU_HA_DIR) used by "run"; all of them are written to a temp file in the same directory, then renamed:
 #   keepalived.conf  written by nginxWebUI: present -> keepalived runs, changed -> reloaded in place, removed -> stopped
 #   host.json        {"time":ms,"interfaces":[{"name","address","prefix"}]}, rewritten every 10 seconds
-#   active.json      {"<version>":{"vip","address"}}: every version the running keepalived has loaded, for "notify"
+#   active.json      {"<version>":{"vip","address"}}: every version the running keepalived has loaded, for "notify"; one left
+#                    from an earlier run names the VIPs that must be off the interfaces before it is removed
 #   state.json       written by "notify"; one left from an earlier run is deleted at start
 #   .lock            flock around active.json and what "notify" does
 set -u
@@ -57,19 +58,26 @@ is_ipv4() {
   echo "$1" | grep -Eq "^($octet\.){3}$octet\$"
 }
 
+is_version() { case "$1" in ''|-|*[!A-Za-z0-9_.:-]*) return 1 ;; esac; }
+
 # ---- run ----
 # phase     running   keepalived was started and is not known to have ended
 #           stopping  it was told to stop, or it ended by itself; not yet certain that everything about it is over
 #           stopped   no keepalived process, no callback, active.json removed
 # ka_pid    pid of the keepalived main process, empty once it was reaped
 # versions  the content of active.json, one "<version> <vip> <address>" per line
+# vips      every VIP keepalived may have put on an interface, also those of configs that could not go to active.json
 phase=stopped
 ka_pid=""
 versions=""
+vips=""
 terminating=0
 now=0
 start_after=0
-held_logged=""
+noted=""
+
+# note <text> : logs it unless it was the last note, for what is looked at again every round
+note() { [ "$1" = "$noted" ] || { log "$1"; noted="$1"; }; }
 
 write_host() {
   addrs="$(ip -4 -o addr)" || return 1
@@ -113,34 +121,61 @@ $parsed
 EOF
 }
 
-# record_version <version> <vip> <address> : adds it to active.json
-record_version() {
-  versions="$(printf '%s\n' "$versions" | awk -v v="$1" 'NF && $1 "" != v ""'; echo "$1 $2 $3")"
-  printf '%s\n' "$versions" | awk '
+add_vip() { case " $vips " in *" $1 "*) ;; *) vips="${vips:+$vips }$1" ;; esac; }
+
+# render_active <versions> : the text of active.json
+render_active() {
+  printf '%s\n' "$1" | awk '
     NF { list = list (list == "" ? "" : ",") "\"" $1 "\":{\"vip\":\"" $2 "\",\"address\":\"" $3 "\"}" }
     END { print "{" list "}" }
-  ' | with_lock write_file "$ACTIVE"
+  '
+}
+
+# record_version <version> <vip> <address> : adds it to active.json
+record_version() {
+  added="$(printf '%s\n' "$versions" | awk -v v="$1" 'NF && $1 "" != v ""'; echo "$1 $2 $3")"
+  render_active "$added" | with_lock write_file "$ACTIVE" 2>/dev/null || return 1
+  versions="$added"
+}
+
+# read_active : takes over the active.json of a run that was killed. Its keepalived is gone, but the VIP can still be on an
+# interface, so settle has to confirm the release. The file is only read as text and every field is checked.
+read_active() {
+  [ -e "$ACTIVE" ] || return
+  phase=stopping
+  raw=""
+  [ ! -f "$ACTIVE" ] || raw="$(head -c 65536 "$ACTIVE" 2>/dev/null | tr -d ' \t\r\n')"
+  entries="$(printf '%s\n' "$raw" | grep -o '"[^"]*":{"vip":"[^"]*","address":"[^"]*"}' \
+    | sed 's/^"\([^"]*\)":{"vip":"\([^"]*\)","address":"\([^"]*\)"}$/\1 \2 \3/')"
+  while read -r r_version r_vip r_address; do
+    is_ipv4 "$r_vip" || continue
+    add_vip "$r_vip"
+    if is_version "$r_version" && is_ipv4 "$r_address"; then
+      versions="$(printf '%s\n' "$versions"; echo "$r_version $r_vip $r_address")"
+    fi
+  done <<EOF
+$entries
+EOF
+  [ "$raw" = "$(render_active "$versions")" ] || log "active.json of the previous run is damaged, VIPs found in it: ${vips:-none}"
 }
 
 clear_active() {
-  with_lock rm -f "$ACTIVE" || return 1
+  with_lock rm -f "$ACTIVE" 2>/dev/null || return 1
   versions=""
 }
 
-# load_conf : copies keepalived.conf for the next start or reload and records its version first
+# load_conf : copies keepalived.conf for the next start or reload. The version is recorded before the copy takes effect; when
+# that fails, the copy is not used and the next round tries again.
 load_conf() {
-  ( umask 077; write_file "$LOADED" < "$CONF" ) 2>/dev/null || { log "cannot copy $CONF"; return 1; }
-  parse_conf "$LOADED"
-  case "$c_version" in
-    -|*[!A-Za-z0-9_.:-]*) ;;
-    *)
-      if is_ipv4 "$c_vip" && is_ipv4 "$c_address"; then
-        record_version "$c_version" "$c_vip" "$c_address" || log "cannot write $ACTIVE"
-        return 0
-      fi
-      ;;
-  esac
-  log "no usable version, VIP or address in keepalived.conf (notify, virtual_ipaddress, unicast_src_ip): not added to active.json"
+  ( umask 077; cat "$CONF" > "$LOADED.new" ) 2>/dev/null || { note "cannot copy $CONF"; return 1; }
+  parse_conf "$LOADED.new"
+  if is_version "$c_version" && is_ipv4 "$c_vip" && is_ipv4 "$c_address"; then
+    record_version "$c_version" "$c_vip" "$c_address" || { note "cannot write $ACTIVE, keepalived.conf is not loaded yet"; return 1; }
+  else
+    log "no usable version, VIP or address in keepalived.conf (notify, virtual_ipaddress, unicast_src_ip): not added to active.json"
+  fi
+  if is_ipv4 "$c_vip"; then add_vip "$c_vip"; fi
+  mv -f "$LOADED.new" "$LOADED"
 }
 
 # proc_stat <pid> : sets p_comm and p_state; fails when there is no such process
@@ -171,33 +206,38 @@ keepalived_gone() {
 # callbacks_done : no "notify" is running; a zombie has no command line any more and does not match
 callbacks_done() { ! pgrep -f 'nwu-keepalived\.sh notify' >/dev/null; }
 
-# held_vips : prints the VIPs of active.json that are on an interface; fails when that cannot be told
+# held_vips : prints those of $vips that are on an interface; fails when that cannot be told
 held_vips() {
   addrs="$(ip -4 -o addr)" || return 1
-  { printf '%s\n' "$versions"; echo "--"; printf '%s\n' "$addrs"; } | awk '
-    $1 == "--" { listing = 1; next }
-    !listing { if (NF) vip[$2] = 1; next }
-    { split($4, a, "/"); if (a[1] in vip) { print a[1]; delete vip[a[1]] } }
-  ' | sort | tr '\n' ' ' | sed 's/ $//'
+  printf '%s\n' "$addrs" | awk -v vips="$vips" '
+    BEGIN { n = split(vips, v, " "); for (i = 1; i <= n; i++) left[v[i]] = 1 }
+    { split($4, a, "/"); if (a[1] in left) { held = held (held == "" ? "" : " ") a[1]; delete left[a[1]] } }
+    END { print held }
+  '
 }
 
 # wanted : keepalived should be running
 wanted() { [ "$terminating" -eq 0 ] && [ -f "$CONF" ]; }
 
 start_keepalived() {
-  load_conf || return
+  if ! load_conf; then
+    # a VIP that was left for this start still has to be watched
+    [ -z "$vips" ] || phase=stopping
+    return
+  fi
   # nothing of an earlier keepalived is running here, so its pid file is stale
   rm -f /run/keepalived/*.pid
   keepalived -n -l -f "$LOADED" &
   ka_pid=$!
   phase=running
-  held_logged=""
+  noted=""
   log "keepalived started"
 }
 
 reload_keepalived() {
   load_conf || return
   kill -HUP "$ka_pid" 2>/dev/null
+  noted=""
   log "keepalived.conf changed, keepalived reloaded"
 }
 
@@ -213,25 +253,30 @@ stop_keepalived() {
 # again with that same VIP: it removes the address itself at start.
 settle() {
   if [ -n "$ka_pid" ]; then
-    main_alive && return
+    if main_alive; then note "waiting for keepalived to end"; return; fi
     wait "$ka_pid"
     ka_pid=""
   fi
-  keepalived_gone && callbacks_done || return
-  held="$(held_vips)" || return
+  keepalived_gone || { note "waiting for the other keepalived processes to end"; return; }
+  callbacks_done || { note "waiting for the running notify callback to end"; return; }
+  held="$(held_vips)" || { note "cannot list the addresses, so it is not known whether the VIP was released"; return; }
   if [ -n "$held" ]; then
-    if [ "$held" != "$held_logged" ]; then
-      log "keepalived ended, but VIP $held is still on an interface"
-      held_logged="$held"
-    fi
+    note "keepalived is not running, but VIP $held is still on an interface"
     wanted && [ "$now" -ge "$start_after" ] || return
     parse_conf "$CONF"
     [ "$held" = "$c_vip" ] || return
   fi
-  clear_active || return
+  clear_active || { note "cannot remove $ACTIVE"; return; }
   phase=stopped
-  # only here is it confirmed that keepalived stopped and the VIP was released
-  [ -n "$held" ] || log "keepalived stopped, VIP released"
+  if [ -n "$held" ]; then
+    log "VIP $held is left to the next keepalived"
+  elif [ -n "$vips" ]; then
+    # only here is it confirmed that keepalived stopped and the VIP was released
+    log "keepalived stopped, VIP released: $vips"
+  else
+    log "keepalived stopped, its VIP is not known"
+  fi
+  vips="$held"
 }
 
 # supervise : one round, never waits
@@ -264,9 +309,9 @@ pause() {
 run() {
   mkdir -p "$HA_DIR" || exit 1
   trap 'terminating=1' TERM INT
-  # left from the previous run of this container
+  # left from the previous run; its pid files are removed before each start of keepalived
   rm -f "$STATE" "$LOADED"
-  clear_active || log "cannot remove $ACTIVE"
+  read_active
   host_next=0
   while :; do
     read -r now _ < /proc/uptime

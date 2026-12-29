@@ -5,11 +5,13 @@
 #   script_unknown_subcommand_exits_2 an unknown or missing subcommand exits 2
 #   run_writes_host_json              host.json lists the IPv4 addresses, without lo
 #   run_rewrites_host_json            host.json is written again every 10 seconds
-#   run_removes_stale_state_on_start  a restarted container drops the old state.json, active.json and pid files
+#   run_removes_stale_state_on_start  a restarted container drops the old state.json and pid files, and active.json (even a
+#                                     damaged one) when its VIP is gone or is the one keepalived starts with
 #   run_starts_on_conf                keepalived starts once keepalived.conf appears, and again (not at once) after a crash
-#   run_reloads_in_place              changed content -> one HUP to the same process; same content -> nothing
+#   run_reloads_in_place              changed content -> one HUP to the same process, not before active.json is written; same content -> nothing
 #   run_stops_on_removal              keepalived.conf removed -> keepalived stopped; it can start again later
-#   run_removal_waits_for_vip_release not stopped as long as the VIP is on an interface
+#   run_removal_waits_for_vip_release not stopped, and no start with another VIP, as long as the VIP is on an interface;
+#                                     a container that was killed in between still knows about it
 #   run_keeps_active_until_stopped    active.json stays until the last notify process ended, and no new start before that
 #   run_reload_keeps_old_version      active.json keeps every version the running keepalived has loaded
 #   run_term_stops_keepalived_first   TERM -> keepalived stopped and VIP released, then the launcher exits
@@ -24,7 +26,7 @@ SCRIPT=/usr/local/bin/nwu-keepalived.sh
 PASS_N=0
 FAIL_N=0
 W="$(mktemp -d)" || exit 1
-BOX_PREFIX=e956-unit-
+BOX_PREFIX="e956-unit-$$-"
 cleanup() {
   for c in $(docker ps -aq --filter "name=$BOX_PREFIX"); do docker rm -f -v "$c" >/dev/null 2>&1; done
   rm -rf "$W"
@@ -79,7 +81,8 @@ script_unknown_subcommand_exits_2() {
 
 # ---- run: fakes ----
 mkdir "$W/fake"
-# Logs start/HUP with the VIP of the loaded file, then TERM and exit, to /fake/log; keeps the VIP in /fake/vip for the fake ip.
+# Logs start/HUP with the VIP of the loaded file, then TERM and exit, to /fake/log; its VIP is a line in /fake/vip for the fake
+# ip. Like the real one it only ever removes the VIP of its own config: another address that was left there stays.
 # Refuses to start when a pid file is left over, as the real one does when that pid is alive.
 #   /fake/seen           what active.json held at each start and HUP
 #   /fake/start-times    uptime in seconds at each start
@@ -94,8 +97,10 @@ ev() { echo "$*" >> /fake/log; }
 load() {
   echo "$(cat /ha/active.json)" >> /fake/seen
   cp "$conf" /fake/loaded
+  [ -z "$vip" ] || /fake/del-vip "$vip"
   vip="$(awk '$1 == "virtual_ipaddress" { getline; print $1; exit }' "$conf")"
-  echo "2: eth0    inet $vip scope global secondary eth0\       valid_lft forever preferred_lft forever" > /fake/vip
+  /fake/del-vip "$vip"
+  echo "2: eth0    inet $vip scope global secondary eth0\       valid_lft forever preferred_lft forever" >> /fake/vip
   ev "$1 $vip"
 }
 stop() {
@@ -103,9 +108,9 @@ stop() {
   kill "$idle"
   sleep 1
   if [ -e /fake/late-release ]; then
-    sh -c 'sleep 1; rm -f /fake/vip; echo released >> /fake/log' &
+    sh -c 'sleep 1; /fake/del-vip "$1"; echo released >> /fake/log' sh "$vip" &
   elif [ ! -e /fake/stuck-vip ]; then
-    rm -f /fake/vip
+    /fake/del-vip "$vip"
   fi
   rm -f "$pidfile"
   ev exit
@@ -115,6 +120,7 @@ if [ -e "$pidfile" ]; then ev "refused: stale pid file"; exit 1; fi
 mkdir -p "${pidfile%/*}"
 echo $$ > "$pidfile"
 idle=""
+vip=""
 trap 'load HUP' HUP
 trap stop TERM
 cut -d. -f1 /proc/uptime >> /fake/start-times
@@ -124,8 +130,13 @@ EOF
 cat > "$W/fake/ip" <<'EOF'
 #!/bin/sh
 [ "$*" = "-4 -o addr" ] || { echo "fake ip: unexpected arguments: $*" >&2; exit 1; }
-cat /fake/addrs
-[ ! -e /fake/vip ] || cat /fake/vip
+cat /fake/addrs /fake/vip
+EOF
+: > "$W/fake/vip"
+cat > "$W/fake/del-vip" <<'EOF'
+#!/bin/sh
+grep -vF " $1 " /fake/vip > /fake/vip.new
+mv -f /fake/vip.new /fake/vip
 EOF
 # A notify callback that keeps running until /fake/notify-done exists; named like the launcher, as a real callback is.
 cat > "$W/fake/nwu-keepalived.sh" <<'EOF'
@@ -137,7 +148,7 @@ cat > "$W/fake/addrs" <<'EOF'
 2: eth0    inet 198.18.56.11/24 brd 198.18.56.255 scope global eth0\       valid_lft forever preferred_lft forever
 3: eth1    inet 198.18.56.201/28 brd 198.18.56.207 scope global eth1\       valid_lft forever preferred_lft forever
 EOF
-chmod +x "$W/fake/keepalived" "$W/fake/ip" "$W/fake/nwu-keepalived.sh"
+chmod +x "$W/fake/keepalived" "$W/fake/ip" "$W/fake/del-vip" "$W/fake/nwu-keepalived.sh"
 
 # ---- run: helpers (BOX = the container of the case) ----
 ACTIVE_A='"verA":{"vip":"198.18.56.100","address":"198.18.56.11"}'
@@ -163,13 +174,24 @@ wait_for() {
   done
 }
 # up <case> : starts the launcher and waits for its first host.json
+# containerd sometimes hands its own ignored SIGHUP down to a new container. A POSIX shell cannot trap a signal that was ignored
+# when it started, so the fake keepalived would never see a HUP (the real one resets it): such a container is made again.
 up() {
   BOX="$BOX_PREFIX$1"
-  docker create --name "$BOX" --network none -e NWU_HA_DIR=/ha \
-    -e PATH=/fake:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    --entrypoint tini "$IMAGE" -- "$SCRIPT" run >/dev/null || return 1
-  docker cp "$(native "$W/fake")" "$BOX:/" >/dev/null 2>&1 || { echo "docker cp failed"; return 1; }
-  docker start "$BOX" >/dev/null || return 1
+  tries=0
+  while :; do
+    docker create --name "$BOX" --network none -e NWU_HA_DIR=/ha \
+      -e PATH=/fake:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      --entrypoint tini "$IMAGE" -- "$SCRIPT" run >/dev/null || return 1
+    docker cp "$(native "$W/fake")" "$BOX:/" >/dev/null 2>&1 || { echo "docker cp failed"; return 1; }
+    docker start "$BOX" >/dev/null || return 1
+    ignored="$(x 'sed -n "s/^SigIgn:[^0-9a-f]*//p" /proc/1/status' 2>/dev/null)"
+    # HUP is signal 1, the lowest bit of the hexadecimal mask
+    case "$ignored" in *[13579bdf]) ;; *) break ;; esac
+    tries=$((tries + 1))
+    [ "$tries" -le 10 ] || { echo "the container still starts with SIGHUP ignored after 10 retries (SigIgn $ignored)"; return 1; }
+    docker rm -f -v "$BOX" >/dev/null || return 1
+  done
   wait_for 15 "host.json written after the start" 'test -s /ha/host.json'
 }
 # conf <version> <vip> [priority] : a config as nginxWebUI writes it; the comment would show up as a file if it were executed
@@ -210,6 +232,20 @@ EOF
 put_conf() { docker exec -i "$BOX" sh -c 'cat > /ha/.conf.tmp && mv -f /ha/.conf.tmp /ha/keepalived.conf'; }
 events() { x 'cat /fake/log 2>/dev/null' | tr '\n' ';'; }
 active() { x 'cat /ha/active.json 2>/dev/null'; }
+# cp_in <text> <path> : writes a file into the container, also while it is down
+cp_in() {
+  printf '%s' "$1" > "$W/$BOX.in"
+  docker cp "$(native "$W/$BOX.in")" "$BOX:$2" >/dev/null 2>&1 || { echo "docker cp to $2 failed"; return 1; }
+}
+# logged <pattern> [count] : waits up to 10 seconds until the container log has at least <count> (1) matching lines
+logged() {
+  left=20
+  while [ "$(docker logs "$BOX" 2>&1 | grep -c "$1")" -lt "${2:-1}" ]; do
+    left=$((left - 1))
+    [ "$left" -gt 0 ] || { echo "not logged ${2:-1} time(s): $1"; diag; return 1; }
+    sleep 0.5
+  done
+}
 host_json() { x 'cat /ha/host.json' | sed 's/"time":[0-9]\{13\},/"time":T,/'; }
 host_time() { x 'cat /ha/host.json' | sed 's/.*"time":\([0-9]*\).*/\1/'; }
 # start_a <case> : up, then config A and wait for its start
@@ -239,15 +275,27 @@ run_rewrites_host_json() {
 
 run_removes_stale_state_on_start() {
   start_a run_removes_stale_state_on_start || return 1
-  x 'echo "{\"time\":1,\"state\":\"MASTER\"}" > /ha/state.json; test -e /run/keepalived/keepalived.pid' || { echo "setup failed"; return 1; }
-  docker kill "$BOX" >/dev/null || return 1
-  conf verB 198.18.56.101 > "$W/stale.conf"
-  docker cp "$(native "$W/stale.conf")" "$BOX:/ha/keepalived.conf" >/dev/null 2>&1 || return 1
-  docker start "$BOX" >/dev/null || return 1
-  wait_for 15 "keepalived started after the restart" 'grep -q "start 198.18.56.101" /fake/log' || return 1
-  same events "${START_A}start 198.18.56.101/24;" "$(events)" || return 1
-  same active.json "{$ACTIVE_B}" "$(active)" || return 1
+  # killed while it holds the VIP, same config: keepalived gets the VIP back
+  x 'echo "{\"time\":1,\"state\":\"MASTER\"}" > /ha/state.json; test -e /run/keepalived/keepalived.pid && grep -q 198.18.56.100 /fake/vip' \
+    || { echo "setup failed"; return 1; }
+  docker kill "$BOX" >/dev/null && docker start "$BOX" >/dev/null || return 1
+  wait_for 15 "keepalived started again with the same VIP" '[ "$(grep -c start /fake/log)" -ge 2 ]' || return 1
+  same "events with the same VIP" "$START_A$START_A" "$(events)" || return 1
+  same "active.json with the same VIP" "{$ACTIVE_A}" "$(active)" || return 1
   x 'test ! -e /ha/state.json' || { echo "state.json of the previous run is still there"; return 1; }
+  # killed, the VIP is gone and the config has another one
+  docker kill "$BOX" >/dev/null && cp_in '' /fake/vip && cp_in "$(conf verB 198.18.56.101)" /ha/keepalived.conf || return 1
+  docker start "$BOX" >/dev/null || return 1
+  wait_for 15 "keepalived started with another VIP" 'grep -q "start 198.18.56.101" /fake/log' || return 1
+  same "events with another VIP" "$START_A${START_A}start 198.18.56.101/24;" "$(events)" || return 1
+  same "active.json with another VIP" "{$ACTIVE_B}" "$(active)" || return 1
+  # a damaged active.json is reported, not executed, and does not keep keepalived from starting
+  docker kill "$BOX" >/dev/null && cp_in '' /fake/vip && cp_in '{"verB":{"vip":"$(touch /fake/executed)","addr' /ha/active.json || return 1
+  docker start "$BOX" >/dev/null || return 1
+  wait_for 15 "keepalived started with a damaged active.json" '[ "$(grep -c "start 198.18.56.101" /fake/log)" -ge 2 ]' || return 1
+  logged 'active\.json.*damaged' || return 1
+  same "active.json after a damaged one" "{$ACTIVE_B}" "$(active)" || return 1
+  x 'test ! -e /fake/executed' || { echo "text of active.json was executed"; return 1; }
 }
 
 run_starts_on_conf() {
@@ -260,6 +308,7 @@ run_starts_on_conf() {
   same "active.json at the start" "{$ACTIVE_A}" "$(x 'cat /fake/seen')" || return 1
   x 'test ! -e /fake/executed' || { echo "text of keepalived.conf was executed"; return 1; }
   x 'kill -9 "$(cat /run/keepalived/keepalived.pid)"'
+  x 'grep -q 198.18.56.100 /fake/vip' || { echo "setup failed: the VIP is gone"; return 1; }
   wait_for 20 "keepalived started again after a crash" '[ "$(grep -c start /fake/log)" -ge 2 ]' || return 1
   same "events after the crash" "$START_A$START_A" "$(events)" || return 1
   gap="$(x 'cat /fake/start-times' | tr '\n' ' ' | { read -r a b; echo $((b - a)); })"
@@ -273,7 +322,13 @@ run_reloads_in_place() {
   sleep 3
   same "events after writing the same content" "$START_A" "$(events)" || return 1
   before="$(x 'ls /ha/events 2>/dev/null')"
+  # a lock that cannot be opened keeps active.json from being written: no reload until it can be
+  x 'rm -f /ha/.lock && mkdir /ha/.lock' || return 1
   conf verA 198.18.56.100 140 | put_conf
+  sleep 3
+  same "events while active.json cannot be written" "$START_A" "$(events)" || return 1
+  logged 'cannot write .*active\.json' || return 1
+  x 'rmdir /ha/.lock' || return 1
   wait_for 10 "reload" 'grep -q HUP /fake/log' || return 1
   sleep 3
   same events "${START_A}HUP 198.18.56.100/24;" "$(events)" || return 1
@@ -295,14 +350,31 @@ run_stops_on_removal() {
 
 run_removal_waits_for_vip_release() {
   start_a run_removal_waits_for_vip_release || return 1
+  still='198\.18\.56\.100.*still'
+  stopped="${START_A}TERM;exit;"
   x 'touch /fake/stuck-vip; rm /ha/keepalived.conf'
   wait_for 10 "keepalived stopped" 'grep -q exit /fake/log' || return 1
   sleep 3
   same "active.json while the VIP is still there" "{$ACTIVE_A}" "$(active)" || return 1
-  docker logs "$BOX" 2>&1 | grep -q '198\.18\.56\.100.*still' || { echo "nothing logged about the VIP that is still there"; diag; return 1; }
-  x 'rm /fake/vip'
+  logged "$still" || return 1
+  conf verB 198.18.56.101 | put_conf
+  sleep 3
+  same "events with another VIP in a new config" "$stopped" "$(events)" || return 1
+  same "active.json with another VIP in a new config" "{$ACTIVE_A}" "$(active)" || return 1
+  # the container is killed: first with the other VIP in keepalived.conf, then without the file
+  docker kill "$BOX" >/dev/null && docker start "$BOX" >/dev/null || return 1
+  logged "$still" 2 || return 1
+  sleep 2
+  same "events after a restart with another VIP" "$stopped" "$(events)" || return 1
+  same "active.json after a restart with another VIP" "{$ACTIVE_A}" "$(active)" || return 1
+  x 'rm /ha/keepalived.conf'
+  docker kill "$BOX" >/dev/null && docker start "$BOX" >/dev/null || return 1
+  logged "$still" 3 || return 1
+  sleep 2
+  same "active.json after a restart without a config" "{$ACTIVE_A}" "$(active)" || return 1
+  x '/fake/del-vip 198.18.56.100/24'
   wait_for 10 "active.json removed once the VIP is gone" 'test ! -e /ha/active.json' || return 1
-  same events "${START_A}TERM;exit;" "$(events)" || return 1
+  same events "$stopped" "$(events)" || return 1
 }
 
 run_keeps_active_until_stopped() {
@@ -314,6 +386,7 @@ run_keeps_active_until_stopped() {
   wait_for 10 "keepalived stopped" 'grep -q exit /fake/log' || return 1
   sleep 2
   same "active.json while a callback runs" "{$ACTIVE_A}" "$(active)" || return 1
+  logged 'waiting for .*callback' || return 1
   conf verB 198.18.56.101 | put_conf
   sleep 3
   same "events while a callback runs" "${START_A}TERM;exit;" "$(events)" || return 1
@@ -336,7 +409,13 @@ run_reload_keeps_old_version() {
   same events "${START_A}HUP 198.18.56.101/24;HUP 198.18.56.102/24;" "$(events)" || return 1
   same "active.json seen at the start and at each reload" "{$ACTIVE_A};{$ACTIVE_A,$ACTIVE_B};{$ACTIVE_A,$ACTIVE_B};" \
     "$(x 'cat /fake/seen' | tr '\n' ';')" || return 1
-  x 'rm /ha/keepalived.conf'
+  # its VIP still counts: not stopped as long as it is on an interface
+  x 'touch /fake/stuck-vip; rm /ha/keepalived.conf'
+  wait_for 10 "keepalived stopped" 'grep -q exit /fake/log' || return 1
+  logged '198\.18\.56\.102.*still' || return 1
+  sleep 2
+  same "active.json while the unrecorded VIP is still there" "{$ACTIVE_A,$ACTIVE_B}" "$(active)" || return 1
+  x '/fake/del-vip 198.18.56.102/24'
   wait_for 10 "active.json removed after the stop" 'test ! -e /ha/active.json' || return 1
 }
 
