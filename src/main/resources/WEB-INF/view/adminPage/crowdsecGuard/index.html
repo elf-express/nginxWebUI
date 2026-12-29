@@ -10,11 +10,29 @@
 		<#include '/adminPage/shell.html'/>
 
 		<div class="layui-body">
-			<!-- 內容由 Vue 掛載（frontend/src/pages/crowdsecGuard/）；載入失敗時顯示 data-load-failed -->
-			<div id="crowdsecGuardApp" data-load-failed="${spaStr.loadFailed}"></div>
+			<!-- 內容由 Vue 掛載（frontend/src/pages/crowdsecGuard/）；載入失敗時換成訊息與重新載入鈕 -->
+			<div id="crowdsecGuardApp"></div>
 		</div>
 	</div>
 
-	<script type="module" src="${(ctx!'')?html}/js/spa/crowdsecGuard.js?v=${jsrandom}" onerror="var el=document.getElementById('crowdsecGuardApp');el.textContent=el.getAttribute('data-load-failed');"></script>
+	<script type="module">
+		import('${ctx?js_string}/js/spa/crowdsecGuard.js?v=${jsrandom?js_string}')
+			.catch(function () {
+				// The entry never ran, so draw the same block as frontend/src/shared/loadFailure.ts here.
+				// Text comes from the dictionary in common.html, each missing entry falls back to English; always plain text.
+				var text = window.spaStr || {};
+				var message = document.createElement('p');
+				message.textContent = text.loadFailed || 'Failed to load the page.';
+				var button = document.createElement('button');
+				button.type = 'button';
+				button.textContent = text.reload || 'Reload';
+				button.addEventListener('click', function () { location.reload(); });
+				var block = document.createElement('div');
+				block.setAttribute('data-load-failed', '');
+				block.setAttribute('role', 'alert');
+				block.append(message, button);
+				document.getElementById('crowdsecGuardApp').replaceChildren(block);
+			});
+	</script>
 </body>
 </html>
