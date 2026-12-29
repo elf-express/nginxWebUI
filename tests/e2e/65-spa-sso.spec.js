@@ -102,7 +102,7 @@ test('loads saved values and editable callback', async ({ page }) => {
     await expect(page.locator('#app #' + key)).toHaveValue(value);
   }
   await expect(page.locator('#app #clientSecret')).toHaveValue('');
-  await expect(page.locator('#app #callbackUrl')).toHaveValue(new URL(BASE_URL).origin + url + '/code');
+  await expect(page.locator('#app #callbackUrl')).toHaveValue('https://old.example.org/callback');
   await expect(page.locator('#app #callbackUrl')).toBeEditable();
 });
 
@@ -147,8 +147,9 @@ test('clientSecret masked, retained and replaced', async ({ page }) => {
   expect(await (await data).text()).not.toContain('e544-secret');
   expect((await (await data).json()).obj).toEqual({ ...fields, clientSecretSet: true, needsResave: false, callbackUrl: 'https://old.example.org/callback' });
   await save(page);
-  const redirect = await page.request.get(url + '/redirect', { maxRedirects: 0 });
+  const redirect = await page.request.get(url + '/redirect?hop=1', { maxRedirects: 0 });
   expect(new URL(redirect.headers().location).searchParams.get('client_id')).toBe(fields.clientID);
+  expect(new URL(redirect.headers().location).searchParams.get('redirect_uri')).toBe('https://old.example.org/callback');
   await secret.fill('replacement');
   const saving = page.waitForRequest('**/adminPage/sso/save');
   await save(page);
@@ -296,9 +297,8 @@ test('callback url is saved as typed', async ({ page }) => {
   await seed(page);
   await open(page);
   const callback = page.locator('#app #callbackUrl');
-  const prefilled = new URL(BASE_URL).origin + url + '/code';
   const typed = 'https://sso.example.test/adminPage/sso/code';
-  await expect(callback).toHaveValue(prefilled);
+  await expect(callback).toHaveValue('https://old.example.org/callback');
   await expect(callback).not.toHaveAttribute('readonly');
   await callback.fill(typed);
   const saving = page.waitForRequest('**/adminPage/sso/save');
@@ -306,12 +306,50 @@ test('callback url is saved as typed', async ({ page }) => {
   expect(Object.fromEntries(new URLSearchParams((await saving).postData())))
     .toEqual({ ...fields, clientSecret: '', callbackUrl: typed });
   await expect(callback).toHaveValue(typed);
-  // pageData 不回傳已存的回呼位址，改由登入轉址的 redirect_uri 確認真的存進去
+  // 再由登入轉址的 redirect_uri 確認伺服器真的存進去
   const redirect = await page.request.get(url + '/redirect?hop=1', { maxRedirects: 0 });
   expect(new URL(redirect.headers().location).searchParams.get('redirect_uri')).toBe(typed);
   await page.reload();
-  await expect(callback).toHaveValue(prefilled);
+  await expect(callback).toHaveValue(typed);
   await expect(callback).not.toHaveAttribute('readonly');
+});
+
+test('blank callback is refused on the page', async ({ page }) => {
+  await seed(page);
+  const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+  const saves = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.endsWith(url + '/save')) saves.push(req);
+  });
+  for (const value of ['', '   ']) {
+    await open(page);
+    await page.locator('#app #callbackUrl').fill(value);
+    await submit(page).click();
+    // 先等訊息出現再數請求，否則送出前就數會誤判通過
+    await expect(page.locator('.ant-message-error')).toHaveText(messages['ssoStr.callbackRequired']);
+    expect(saves).toHaveLength(0);
+    await expect(page.locator('#app #callbackUrl')).toHaveValue(value);
+    await expect(submit(page)).toBeEnabled();
+    await expect(submit(page)).not.toHaveClass(/ant-btn-loading/);
+    for (const [key, expected] of Object.entries(fields)) {
+      await expect(page.locator('#app #' + key)).toHaveValue(expected);
+    }
+  }
+  const redirect = await page.request.get(url + '/redirect?hop=1', { maxRedirects: 0 });
+  expect(new URL(redirect.headers().location).searchParams.get('redirect_uri')).toBe('https://old.example.org/callback');
+});
+
+test('never saved callback prefills the current origin', async ({ page }) => {
+  await seed(page);
+  // 空白存不進去，改寫真的 pageData 回應來模擬沒存過
+  await page.route('**/adminPage/sso/pageData*', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.obj.callbackUrl = '';
+    await route.fulfill({ response, json });
+  });
+  await open(page);
+  await expect(page.locator('#app #callbackUrl')).toHaveValue(new URL(BASE_URL).origin + url + '/code');
 });
 
 test('invalid callback url keeps the input', async ({ page }) => {
