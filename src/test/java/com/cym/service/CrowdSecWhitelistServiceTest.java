@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,7 +16,10 @@ import org.junit.jupiter.api.Test;
 
 import com.cym.model.DenyAllow;
 import com.cym.model.OperateLog;
+import com.cym.testsupport.FakeLapi;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.TestEnv;
+import com.cym.utils.CrowdSecCredentials;
 
 class CrowdSecWhitelistServiceTest {
 	private InMemorySqlHelper sql;
@@ -135,6 +139,26 @@ class CrowdSecWhitelistServiceTest {
 		CrowdSecWhitelistService.Outcome o = svc.whitelist("203.0.113.5", "admin");
 		assertEquals("failed", o.crowdsec());
 		assertEquals(CrowdSecClient.LapiUnavailableException.CODE, o.error());
+	}
+
+	@Test
+	void serverErrorOnDecisionDeleteReportsLapiUnavailable() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			lapi.decisionsJson = "[{\"id\":7,\"scope\":\"Ip\",\"value\":\"203.0.113.5\"}]";
+			lapi.deleteStatus = 503;
+			Map<String, String> env = Map.of("CROWDSEC_LAPI_URL", lapi.url(), "CROWDSEC_MACHINE_PASSWORD", password,
+					"CROWDSEC_BOUNCER_KEY", "bouncer-key-0123456789");
+			CrowdSecClient client = new CrowdSecClient();
+			client.credentials = new CrowdSecCredentials(env::get, Path.of("target", "no-secrets-whitelist"));
+			svc.deleteIp = client::deleteIpDecisions;
+
+			CrowdSecWhitelistService.Outcome o = svc.whitelist("203.0.113.5", "admin");
+
+			assertEquals("failed", o.crowdsec());
+			assertEquals(CrowdSecClient.LapiUnavailableException.CODE, o.error());
+			assertEquals(List.of("/v1/decisions/7"), lapi.deletes);
+		}
 	}
 
 	private void deny(String name, String ips) {
