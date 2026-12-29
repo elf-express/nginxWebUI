@@ -257,18 +257,18 @@ public class HaSyncService {
 		if (peer == null) {
 			return new PairState(false, null, Map.of(), null);
 		}
-		Map<String, String> localPending = pending(peer.getId());
 		String nodeId = nodeId();
 		if (StrUtil.isBlank(nodeId)) {
 			// 沒有識別就是從來沒有同步過；不必問對方，也不可以看起來像連不到
-			return new PairState(true, DIFFERENT, localPending, Map.of());
+			return new PairState(true, DIFFERENT, pending(peer.getId()), Map.of());
 		}
 		JsonNode reply = postPeer(peer, "/adminPage/remote/ha/syncState", Map.of("sourceId", nodeId));
 		if (reply == null || !reply.path("categories").isArray() || !reply.path("pending").isObject()) {
-			return new PairState(false, null, localPending, null);
+			return new PairState(false, null, pending(peer.getId()), null);
 		}
-		return new PairState(true, sameBaseline(peer.getId(), reply.path("categories")) ? SAME : DIFFERENT, localPending,
-				peerPending(reply.path("pending")));
+		String baseline = sameBaseline(peer.getId(), reply.path("categories")) ? SAME : DIFFERENT;
+		// 本機的待套用最後讀：等對方回應時才標記的失敗也要看得到
+		return new PairState(true, baseline, pending(peer.getId()), peerPending(reply.path("pending")));
 	}
 
 	/** 9 類都有基準、兩端編號相同、兩端都沒改過；對方少回、重複或格式不對都不算相符 */
