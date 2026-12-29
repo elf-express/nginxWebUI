@@ -8,10 +8,10 @@
   - DI：`@Component`（services）/ `@Controller`（controllers）/ `@Inject`（不是 `@Service` / `@Autowired`）
   - Routing：`@Mapping("/path")` 類別層與方法層都要
   - Scheduling：`solon-scheduling-simple` 的 `@Scheduled`
-- **Frontend:** Layui + jQuery + Freemarker（伺服器端渲染 —— **不是 SPA**）
+- **Frontend:** 只有 Vue 一套；Freemarker 只輸出頁面外殼，版型沿用 `layui.css`（只有 CSS 與字型）
 - **Frontend（Vue）：** 主要管理頁面已遷到 Vue 3 + ant-design-vue + Pinia（Vite 7 多入口，`frontend/`，E-206 起）。
   21 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 20 個頁面：admin、basic、conf、crowdsecGuard、export、http、log、logTail、login、monitor、noServer、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream。`src/pages/dashboard/` 是監控頁引用的元件，本身不是 entry。
-  `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。其餘頁仍是 Layui（cert、denyAllow、password、www、login，以及 monitor 外殼）。
+  `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。
 - **DB:** SQLite（預設）/ PostgreSQL / MySQL —— 用 `--spring.database.type` 切換
 - **GeoIP:** `com.maxmind.db:maxmind-db` **4.1.0** 讀 MMDB 的 `build_epoch` 作為版本徽章。
   > 注意：4.1.0 起 `Metadata` 改為 Java **record**（需 Java 16+），`getBuildDate()` 已移除 → 改用 `buildTime()`（Instant）。此版由 dependabot 於 2026-07-05 升級（同批帶動 Java 8→17 地基升級）；讀取邏輯見 `GeoipService.readBuildDate`。
@@ -35,7 +35,7 @@ src/main/java/com/cym/
 
 src/main/resources/
 ├── WEB-INF/view/adminPage/   # Freemarker templates (HTML)
-├── static/js/adminPage/      # frontend JS (one dir per page)
+├── static/js/                # 原始碼只有 specsnap-launcher.js；Vue 產物建置時輸出到 target/classes/static/js/spa/
 ├── static/lib/               # third-party libs (layui, codemirror...)
 ├── messages.properties       # i18n 简体中文
 ├── messages_zh_TW.properties # i18n 繁體中文
@@ -57,8 +57,8 @@ tests/e2e/                    # Playwright specs
 一個典型的「使用者編輯 HTTP 參數」請求會穿過這幾層：
 
 ```
-Freemarker view (WEB-INF/view/adminPage/*.html)
-   ↓ Layui submit / jQuery ajax
+Vue 頁 (frontend/src/pages/<page>/)
+   ↓ shared/http.ts 的 get() / post()
 Controller — @Controller @Mapping  → routed by Solon, @Inject Service
    ↓
 Service (@Component) — @Inject SqlHelper
@@ -82,7 +82,7 @@ entry 的 `<script type="module">`）。`basic/spa.html` 與 `log/tailSpa.html`�
 1. `model/Xxx.java`，加 `@Table`、用包裝型別（`Long`/`Boolean`）、主鍵來自 `BaseModel`。
 2. `service/XxxService.java` —— `@Component` + 注入 `SqlHelper`。
 3. `controller/adminPage/XxxController.java` —— `@Controller @Mapping("/adminPage/xxx")`。
-4. View `WEB-INF/view/adminPage/xxx/index.html` + JS `static/js/adminPage/xxx/index.js`。
+4. View `WEB-INF/view/adminPage/xxx/spa.html`（`<#assign spaEntry='xxx'>` + `<#include '/adminPage/spa_mount.html'/>`，照 `server/spa.html`）+ 入口 `frontend/src/pages/xxx/main.ts`（`bootstrap(XxxPage)`），並在 `frontend/vite.config.ts` 的 `input` 加這個入口。
 5. **三份 `messages*.properties` 都要加 i18n key。**
 6. 加 `tests/e2e/NN-xxx.spec.js`（下一個編號）。
 

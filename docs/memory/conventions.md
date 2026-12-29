@@ -4,8 +4,8 @@
 
 ## Frontend
 
-- Use Layui components; refresh `select` / `checkbox` with `form.render()`.
-- JS lives per page (e.g. `static/js/adminPage/server/index.js`); reachable at URL `/js/...` (not `/static/js/...`).
+- Use ant-design-vue components; follow the existing Vue pages.
+- Page code lives in `frontend/src/pages/<page>/`; the built entry is reachable at URL `/js/spa/<entry>.js` (not `/static/js/...`).
 - **i18n key convention:** `<page>Str.<field>`（例如 `serverStr.add`、`geoipStr.download`）。Controller 注入 `MessageUtils m`；template 用 `${serverStr.xxx}`。
 - JS i18n globals（`commonStr`、`geoipStr` 等）在 [common.html](../../src/main/resources/WEB-INF/view/adminPage/common.html) 由 `messageHeaders` 自動產生 —— 新前綴只要加進 properties 就會自動出現。
 
@@ -23,7 +23,7 @@
 
 ## Backend
 
-- **後台請求的方法與 CSRF 規則（E-161，`AppFilter` → `AdminCsrfGuard`）：** `/adminPage/**` 的 GET/HEAD 只放行 `AdminCsrfGuard.SAFE_GET_PATHS` 列的唯讀端點，其餘回 405；非 GET 一律要帶與 session 綁定的 token（header `X-CSRF-Token` 或表單欄位 `_csrf`），否則 403。新端點預設只收 POST；要開放 GET 必須確認它不改資料、不觸發動作，再加進白名單（`AdminCsrfGuardTest` 會檢查白名單都是真路由、名稱不像變更動作）。前端不用自己處理：舊頁由 `base.js` 自動帶（jQuery AJAX、POST 表單），Vue 頁由 `shared/http.ts` 的 `post()` 帶；自己寫 `fetch` 才要加 `csrfToken()`。session cookie 與 `NWUI_CSRF` 都是 `SameSite=Strict`。
+- **後台請求的方法與 CSRF 規則（E-161，`AppFilter` → `AdminCsrfGuard`）：** `/adminPage/**` 的 GET/HEAD 只放行 `AdminCsrfGuard.SAFE_GET_PATHS` 列的唯讀端點，其餘回 405；非 GET 一律要帶與 session 綁定的 token（header `X-CSRF-Token` 或表單欄位 `_csrf`），否則 403。新端點預設只收 POST；要開放 GET 必須確認它不改資料、不觸發動作，再加進白名單（`AdminCsrfGuardTest` 會檢查白名單都是真路由、名稱不像變更動作）。前端用 `shared/http.ts` 的 `post()` 會帶 token；自己寫 `fetch` 時在 header `X-CSRF-Token` 帶 cookie `NWUI_CSRF` 的值。session cookie 與 `NWUI_CSRF` 都是 `SameSite=Strict`。
 
 - Controllers 分兩處：`controller/adminPage/`（頁面控制器，含 CrowdSec / Geo / Asn / ProtectionCert / SiteResource / Geoip）與 `controller/api/`（REST API：basic/cert/denyAllow/nginx/param/password/server/upstream/www 的 `*Api` 加上 `Token` / `Upload`）—— `controller/` 根目錄不放東西。
 - Services：`@Component` + `@Inject SqlHelper sqlHelper;`。持久化一律走 `SqlHelper`（自寫 ORM，不是 JPA —— 見 [stack-and-layout.md](stack-and-layout.md) 的 cheatsheet）。
@@ -41,7 +41,6 @@
 - **PG smoke：** `npm run test:pg` —— docker 起 postgres:18-alpine（port 15432），跑 01+33 驗證 PostgreSQL 上的登入與 server 儲存（主套件只跑 SQLite，跨 DB 行為差異靠這層抓）。
 - **部署容器檢查：** `npm run test:realip` —— 只跑 09-realip（docker exec 檢查 realip.conf、mmdb、cron），要先有名為 `nginxwebui` 的容器；`test:fast` 不含這支。CI 的 image job 用剛建的映像起容器並設 `E2E_REQUIRE_CONTAINER=1`，容器沒起來就失敗而不是 skip。
 - 簡/繁按鈕文字用 regex 比對：`/批量輸入|批量输入/`。
-- Layui 元件用 `page.evaluate()` 驅動。
 - 日常只跑相關 spec，例如 `npm run test:fast -- 82-spa-http`（headless），push 後由 CI 跑全套。`npm test` 僅供展示錄影（headed + slowMo 1200 ms），速度較慢。用 `npm run report` 檢視報告（http://localhost:9400）。
   > 注意：設定檔在 `tests/e2e/playwright.config.js`，根目錄沒有 —— 裸跑 `npx playwright test <file>` 不帶 `--config`，globalSetup 不會起 server。一律走 npm script 或自己加 `--config=`。
 - **JUnit 5 單元測試**（`src/test/java`，走 `solon-test`）：`NginxConfChecker`、`NginxDocParser`、`TemplateDefUtils`、`NetGuard`、ASN／GeoIP／CrowdSec 服務等純邏輯。`mvn test`（全部）· `mvn test -Dtest=NetGuardTest`（單一類別）；注意 mvn 現在也會跑前端的 npm ci／build／Vitest，只想跑 Java 測試時加 `-Dskip.npm` 略過 npm ci／build／test 三步（install-node 仍會執行，已裝過則秒過）；但 `clean` 之後略過 build 產出的 jar 不含 Vue bundle，各整頁 SPA 會自動回舊版，要跑 E2E 不可加。CI 在 PR 與 push 時都會跑：`build.yml` 的 Build & Test job 跑這層與 Node 單元測試；E2E job 把 Playwright SQLite 全套依耗時表 `tests/e2e/shard-weights.json` 分 12 片（`E2E_SHARD=<k>/12`）、PostgreSQL smoke 另一片並行跑，任一失敗即中斷。CI 用的 `playwright.fast.config.js` 與 `playwright.pg.config.js` 只在失敗時留 screenshot／trace／video，本機 `npm test` 仍全程錄。新 spec 不可依賴其他 spec 檔留下的資料：分片後同一片裡只有部分檔案。最慢的片比最快的片多超過 2 分鐘時重產耗時表：每次 CI 用 `gh run view <id> --log > <紀錄檔>` 存紀錄，再跑 `node scripts/e2e-shard-weights.js <紀錄檔…> > tests/e2e/shard-weights.json`；腳本失敗時表已被 `>` 清空，先 `git restore tests/e2e/shard-weights.json` 再重跑。
