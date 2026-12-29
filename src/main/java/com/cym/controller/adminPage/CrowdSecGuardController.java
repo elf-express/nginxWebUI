@@ -32,6 +32,7 @@ import com.cym.service.GeoLookup;
 import com.cym.service.HttpServerSelector;
 import com.cym.service.IpLookupService;
 import com.cym.service.OperateLogService;
+import com.cym.service.RemoteService;
 import com.cym.service.ServerService;
 import com.cym.service.WafEventService;
 import com.cym.utils.BaseController;
@@ -412,10 +413,20 @@ public class CrowdSecGuardController extends BaseController {
 		Admin admin = getAdmin();
 		try {
 			return renderSuccess(crowdSecTargetService.apply(action, targets, duration, reason, admin.getName(),
-					Integer.valueOf(0).equals(admin.getType())));
+					superAdmin(admin)));
 		} catch (RuntimeException e) {
 			return targetsError(e);
 		}
+	}
+
+	/** session 有 admin 時看它是不是超管；沒有時，請求帶 creditKey 參數就是 false，其餘照 getAdmin()（沒有 Context 時同） */
+	private static boolean superAdmin(Admin current) {
+		Context ctx = Context.current();
+		Admin login = ctx == null ? null : (Admin) ctx.session("admin");
+		if (login != null) {
+			return RemoteService.isSuperAdmin(login);
+		}
+		return (ctx == null || ctx.param("creditKey") == null) && RemoteService.isSuperAdmin(current);
 	}
 
 	/** targets 兩個端點的錯誤回應；過量時 status 是專用代碼，呼叫端才能和其他錯誤分開 */

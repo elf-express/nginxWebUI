@@ -7,15 +7,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.cym.controller.adminPage.CrowdSecController;
 import com.cym.model.DenyAllow;
@@ -52,6 +57,8 @@ class CrowdSecTargetServiceTest {
 	private String failBanFor;
 	/** 為 true 時寫操作紀錄丟例外（資料庫出錯） */
 	private boolean failLog;
+	/** 每次 whitelistRange 收到的「網段 操作者」 */
+	private final List<String> rangeCalls = new ArrayList<>();
 
 	/** 真的 client、封鎖與白名單程式，只有 LAPI 與資料庫是替身 */
 	@BeforeEach
@@ -88,7 +95,13 @@ class CrowdSecTargetServiceTest {
 			}
 		};
 		operateLog.sqlHelper = sql;
-		CrowdSecWhitelistService whitelist = new CrowdSecWhitelistService();
+		CrowdSecWhitelistService whitelist = new CrowdSecWhitelistService() {
+			@Override
+			public Outcome whitelistRange(String cidr, String adminName) {
+				rangeCalls.add(cidr + " " + adminName);
+				return super.whitelistRange(cidr, adminName);
+			}
+		};
 		whitelist.sqlHelper = sql;
 		whitelist.denyAllowService = denyAllow;
 		whitelist.operateLogService = operateLog;
@@ -479,5 +492,61 @@ class CrowdSecTargetServiceTest {
 		assertEquals(new Applied(List.of(new Done("192.0.2.9", false, List.of(), true)), List.of()),
 				svc.apply("allow", "192.0.2.9", null, null, "boss", true));
 		assertEquals(List.of(target, "192.0.2.9"), allowIps());
+	}
+
+	@Test
+	void applyRangeAllowUsesWhitelistRange() {
+		String target = "203.0.113.0/28";
+		addList("deny", "bad nets", target);
+		lapiHas(decision(7, "cscli", "Ip", "203.0.113.9"), decision(8, "cscli", "Ip", "203.0.113.200"));
+
+		assertEquals(new Applied(List.of(new Done(target, false, List.of("bad nets"), true)), List.of()),
+				svc.apply("allow", target, null, null, "boss", true));
+		assertEquals(List.of("203.0.113.0/28 boss"), rangeCalls);
+		assertEquals(List.of("/v1/decisions/7"), lapi.deletes);
+		assertEquals(List.of(target), allowIps());
+		assertEquals(List.of("[CrowdSec] whitelist 203.0.113.0/28 (decisions deleted: 1, ranges kept: 0, allowlist: added, crowdsec: ok)"),
+				logs());
+		assertEquals("boss", sql.findAll(OperateLog.class).get(0).getAdminName());
+
+		// 已在白名單、段內也沒有封鎖：略過
+		lapi.decisionsJson = "null";
+		assertEquals(new Applied(List.of(new Done(target, true, List.of(), false)), List.of()),
+				svc.apply("allow", target, null, null, "boss", true));
+		// 讀不到本機名單：失敗，不當成零筆
+		lapi.decisionsStatus = 503;
+		List<Failed> unreachable = List.of(new Failed("192.0.2.0/28", UNREACHABLE));
+		assertEquals(new Applied(List.of(), unreachable), svc.apply("allow", "192.0.2.5/28", null, null, "boss", true));
+		assertEquals(1, rangeCalls.size());
+		assertEquals(1, logs().size());
+		assertEquals(List.of(target), allowIps());
+
+		// 刪除封鎖失敗：這項算失敗；傳進去的是 rangeKey，不是使用者的寫法
+		lapi.decisionsStatus = 0;
+		lapi.deleteStatus = 503;
+		lapiHas(decision(9, "cscli", "Ip", "192.0.2.9"));
+		assertEquals(new Applied(List.of(), unreachable), svc.apply("allow", "192.0.2.5/28", null, null, "boss", true));
+		assertEquals(List.of("203.0.113.0/28 boss", "192.0.2.0/28 boss"), rangeCalls);
+	}
+
+	/** 依序為：原本不需變更的網段、讀不到本機名單、和單一 IP 一起送 */
+	@ParameterizedTest
+	@CsvSource({ "203.0.113.0/24, 0, 203.0.113.0/28,", ", 503, 203.0.113.0/28,",
+			", 0, 203.0.113.0/28 198.51.100.24, 198.51.100.24" })
+	void applyRangeAllowNeedsSuperAdmin(String allowlist, int decisionsStatus, String targets, String allowedIp) {
+		if (allowlist != null) {
+			addList("allow", "office", allowlist);
+		}
+		lapi.decisionsStatus = decisionsStatus;
+
+		Applied r = svc.apply("allow", targets.replace(' ', '\n'), null, null, "limited", false);
+
+		assertEquals(List.of(new Failed("203.0.113.0/28", "無接口權限")), r.failed());
+		assertEquals(allowedIp == null ? List.of() : List.of(new Done(allowedIp, false, List.of(), true)), r.done());
+		assertEquals(List.of(), rangeCalls);
+		assertEquals(Stream.of(allowlist, allowedIp).filter(Objects::nonNull).toList(), allowIps());
+		assertEquals(allowedIp == null ? 0 : 1, logs().size());
+		// 先判權限：網段那項不查本機名單
+		assertFalse(lapi.decisionQueries.contains(LOCAL_QUERY));
 	}
 }

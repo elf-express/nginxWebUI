@@ -10,6 +10,7 @@ const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiP
 
 // WAF 事件頁一次封鎖或放行多個 IP 與網段的後端（E-940）：targets/preview 與 targets/apply。
 // 本檔另起一個 server（18145）與假 LAPI；解析與判準的細節由 JUnit（CrowdSecTargetServiceTest）驗證。
+// 放行網段（E-954）：只刪本機名單裡段內的 IP 封鎖；經節點放行網段會失敗。
 
 const PORT = 18145;
 const BASE = `http://localhost:${PORT}`;
@@ -181,6 +182,8 @@ test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () =>
       '--project.skipSeedFetch=true',
       '--project.skipGeoipFetch=true',
       '--project.skipAsnMetaSync=true',
+      // 節點的 creditKey 不在測試途中換新（同 helpers.js）
+      '--project.skipCreditRenew=true',
       // 不終止已在執行的共用 server
       '--project.skipKillSelf=true',
     ], {
@@ -275,5 +278,79 @@ test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () =>
     expect(deletedIds()).toEqual(['7', '7']);
     expect(lapi.decisions.map((d) => d.id)).toEqual([8]);
     expect(await preview('allow', [IP])).toEqual({ items: [], ips: 0, ranges: 0, invalidLine: null });
+  });
+
+  test('allowRangeDeletesOnlyLocalIds', async () => {
+    // 兩個 IP 都在段內，只有 11 是本機名單的
+    lapi.decisions = [ban(11, 'cscli', '203.0.113.5'), ban(12, 'CAPI', '203.0.113.6')];
+
+    const { done, failed } = await apply('allow', [RANGE]);
+    expect(failed).toEqual([]);
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ value: RANGE, skipped: false });
+
+    // 排程清理舊 whitelist 時也會不帶 ip 查 /v1/decisions（type=whitelist），要排除；
+    // 其他不帶 ip 的查詢都算名單請求，去重後剛好一種，表示至少有一則而且每一則都只查本機來源
+    const origins = lapi.sent('GET', /^\/v1\/decisions$/)
+      .map((r) => new URLSearchParams(r.query))
+      .filter((query) => !query.has('ip') && query.get('type') !== 'whitelist')
+      .map((query) => query.get('origins'));
+    expect([...new Set(origins)]).toEqual(['crowdsec,cscli,cscli-import,console,appsec']);
+
+    expect(lapi.sent('DELETE', /^\/v1\/decisions/).map((r) => r.path)).toEqual(['/v1/decisions/11']);
+    expect(lapi.decisions.map((d) => d.id)).toEqual([12]);
+    await expectAllowlisted(api, RANGE);
+    // 社群名單的 12 還在，但放行網段不處理它，所以沒有要變更的項目
+    expect(await preview('allow', [RANGE])).toEqual({ items: [], ips: 0, ranges: 0, invalidLine: null });
+  });
+
+  test('rangeAllowFailsViaNode', async () => {
+    const range = '198.18.0.0/28';
+    const ip = '198.18.1.9';
+    const descr = 'e954-node';
+    const remote = async (action, form) => objOf(await apiPost(api, `/adminPage/remote/${action}`, { form }));
+    // remote 底下的端點不轉發，切到節點後讀到的仍是這個 session 目前選的節點
+    const nodes = async () => (await (await api.get('/adminPage/remote/allTable')).json()).data;
+    const selectedIds = async () => (await nodes()).filter((r) => r.select).map((r) => r.id);
+
+    // 切換後 i18n 會轉發到節點，所以先讀；toMatch 遇到不是字串的值也會失敗
+    const { messages } = await objOf(await api.get('/adminPage/i18n'));
+    const notPermission = messages['loginStr.notPermission'];
+    expect(notPermission, '語系檔的 loginStr.notPermission').toMatch(/\S/);
+
+    let nodeId = null;
+    try {
+      // 以本服務自己當節點：先產生節點用的驗證碼，新增時才能取得授權
+      await api.get('/adminPage/login/getRemoteCode');
+      await remote('addOver', {
+        protocol: 'http', ip: '127.0.0.1', port: PORT, descr, parentId: '',
+        name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
+      });
+      nodeId = (await nodes()).find((r) => r.descr === descr)?.id;
+      expect(nodeId, '新增的節點不在清單裡').toBeTruthy();
+      await remote('change', { id: nodeId });
+      // 確認真的切過去了，下面的結果才是經節點得到的
+      expect(await selectedIds()).toEqual([nodeId]);
+
+      const { done, failed } = await apply('allow', [range, ip]);
+      expect(failed).toEqual([{ value: range, msg: notPermission }]);
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatchObject({ value: ip, skipped: false });
+    } finally {
+      // 其他測試共用這個 session，一定要還原。還原失敗用 expect.soft 記錄：
+      // 這一則仍算失敗，但不會丟例外蓋掉上面原本的失敗原因，也不會略過下一步
+      for (const [action, id] of [['change', 'local'], ['del', nodeId]]) {
+        if (id) {
+          const error = await remote(action, { id }).then(() => '', (e) => e.message);
+          expect.soft(error, `還原：remote/${action}`).toBe('');
+        }
+      }
+    }
+
+    // 回到本機再看白名單；IP 那一項查得到，才表示網段那一項是真的沒有寫入
+    expect(await selectedIds()).toEqual(['local']);
+    await expectAllowlisted(api, ip);
+    const { whiteList } = await objOf(await api.get('/adminPage/protectionCert/pageData'));
+    expect(whiteList.map((r) => r.name)).not.toContain(`CrowdSec FP ${range}`);
   });
 });

@@ -25,6 +25,8 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.noear.snack4.ONode;
 import org.noear.solon.core.handle.Context;
 
@@ -918,6 +920,40 @@ class CrowdSecGuardControllerTest {
 			assertEquals("無效的 IP 或 CIDR", invalid.getMsg());
 			assertEquals(3, sql.findAll(OperateLog.class).size());
 			assertEquals(List.of(true, false, false), superAdmins);
+		}
+	}
+
+	/** sessionType：session 帳號的類型，空白表示沒有 session；currentType：getAdmin() 帳號的類型；0 是超級管理員 */
+	@ParameterizedTest
+	@CsvSource({ "1, true, 0, false", ", true, 0, false", ", false, 0, true", "0, true, 1, true" })
+	void applyRoleComesFromSession(Integer sessionType, boolean withCreditKey, int currentType, boolean expected)
+			throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		Admin current = new Admin();
+		current.setName("boss");
+		current.setType(currentType);
+		var ctx = new FakeContext("/adminPage/crowdsecGuard/targets/apply");
+		if (sessionType != null) {
+			Admin login = new Admin();
+			login.setName("login");
+			login.setType(sessionType);
+			ctx.session("admin", login);
+		}
+		if (withCreditKey) {
+			ctx.param("creditKey", "node");
+		}
+		List<Boolean> superAdmins = new ArrayList<>();
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, current, superAdmins);
+
+			JsonResult result = Context.currentWith(ctx,
+					() -> controller.targetsApply("ban", "198.51.100.24", null, null));
+
+			assertTrue(result.isSuccess());
+			assertEquals(List.of(expected), superAdmins);
+			// 操作紀錄的名字仍照 getAdmin()
+			assertEquals(List.of("boss"), sql.findAll(OperateLog.class).stream().map(OperateLog::getAdminName).toList());
 		}
 	}
 
