@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -17,6 +18,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -50,6 +52,18 @@ import cn.hutool.core.util.StrUtil;
 public class WafEventService {
 	public static final String ACTION_BLOCK = "block";
 	public static final String ACTION_LOG = "log";
+	/** 處理提示的代碼（E-947） */
+	public static final String HINT_SUGGEST_BAN = "suggestBan";
+	public static final String HINT_FALSE_POSITIVE = "falsePositive";
+	public static final String HINT_ALREADY_BANNED = "alreadyBanned";
+	public static final String HINT_NO_ACTION = "noAction";
+	public static final String HINT_LOGGED = "logged";
+	/** 兩個門檻的計數窗口：事件時間往前 24 小時，含兩端 */
+	public static final long HINT_WINDOW_MS = 86_400_000L;
+	/** 同一個 IP 在窗口內被擋下幾筆就建議封鎖 */
+	private static final int SUGGEST_BAN_EVENTS = 10;
+	/** 同一條規則在同一網址擋下幾個不同 IP 就可能是誤擋 */
+	private static final int FALSE_POSITIVE_IPS = 5;
 	static final long DAY_MS = 86_400_000L;
 	static final int ID_CHUNK = 500;
 	static final int MAX_LIMIT = 200;
@@ -549,6 +563,162 @@ public class WafEventService {
 		page.setLimit(Math.max(1, Math.min(limit, MAX_LIMIT)));
 		page = sqlHelper.findPage(new ConditionAndWrapper().eq("ipKey", key), newestFirst(), page, WafEvent.class);
 		return withRules((List<WafEvent>) page.getRecords());
+	}
+
+	/** 一個門檻的計數：窗口 [to - HINT_WINDOW_MS, to] 內不重複的值，數到 threshold 就停 */
+	private static final class Tally {
+		private final long to;
+		private final int threshold;
+		private final Set<String> seen = new HashSet<>();
+
+		Tally(long to, int threshold) {
+			this.to = to;
+			this.threshold = threshold;
+		}
+
+		void add(long time, String value) {
+			if (!reached() && time >= to - HINT_WINDOW_MS && time <= to) {
+				seen.add(value);
+			}
+		}
+
+		boolean reached() {
+			return seen.size() >= threshold;
+		}
+	}
+
+	/** 誤擋的計數單位（同一個站台內）：同路徑、同規則 */
+	private record PathRule(String path, String ruleName) {
+	}
+
+	/**
+	 * 每筆事件的處理提示（E-947），順序與 rows 相同。擋下的事件依序放 suggestBan、falsePositive、alreadyBanned，都沒有才是 noAction；
+	 * 只記錄的事件是 logged，IP 在名單時再加 alreadyBanned。門檻以全表擋下的事件計算，與 rows 怎麼篩選、分頁無關。
+	 * banned 判斷 IP（傳入 ipKey，不會是 null）現在是否在封鎖名單；banned 為 null 表示讀不到名單。計數查詢失敗丟 RuntimeException。
+	 */
+	public List<List<String>> hintsOf(List<Row> rows, Predicate<String> banned) {
+		// 先問完名單才借資料庫連線：連線池只有 1 條
+		Set<String> bannedIps = banned == null ? Set.of()
+				: rows.stream().map(r -> r.event().getIpKey()).filter(Objects::nonNull).distinct().filter(banned).collect(Collectors.toSet());
+		Map<String, List<Tally>> byIp = new HashMap<>();
+		Map<String, Map<PathRule, List<Tally>>> byHost = new HashMap<>();
+		List<Tally> ipTallies = new ArrayList<>();
+		List<List<Tally>> ruleTallies = new ArrayList<>();
+		for (Row row : rows) {
+			WafEvent e = row.event();
+			boolean blocked = ACTION_BLOCK.equals(e.getAction());
+			Tally ip = null;
+			if (blocked && e.getIpKey() != null && !bannedIps.contains(e.getIpKey())) {
+				ip = new Tally(e.getEventTime(), SUGGEST_BAN_EVENTS);
+				byIp.computeIfAbsent(e.getIpKey(), k -> new ArrayList<>()).add(ip);
+			}
+			ipTallies.add(ip);
+			List<Tally> perRule = new ArrayList<>();
+			for (WafEventRule rule : blocked ? row.rules() : List.<WafEventRule>of()) {
+				Tally ips = new Tally(e.getEventTime(), FALSE_POSITIVE_IPS);
+				byHost.computeIfAbsent(StrUtil.nullToEmpty(e.getHost()), k -> new HashMap<>())
+						.computeIfAbsent(new PathRule(pathOf(e.getUri()), rule.getRuleName()), k -> new ArrayList<>()).add(ips);
+				perRule.add(ips);
+			}
+			ruleTallies.add(perRule);
+		}
+		if (!byIp.isEmpty() || !byHost.isEmpty()) {
+			jdbcTemplate.withConnection(conn -> {
+				for (Map.Entry<String, List<Tally>> e : byIp.entrySet()) {
+					countBlocksOfIp(conn, e.getKey(), e.getValue());
+				}
+				for (Map.Entry<String, Map<PathRule, List<Tally>>> e : byHost.entrySet()) {
+					countIpsOfHost(conn, e.getKey(), e.getValue());
+				}
+				return null;
+			});
+		}
+		List<List<String>> hints = new ArrayList<>();
+		for (int i = 0; i < rows.size(); i++) {
+			WafEvent e = rows.get(i).event();
+			List<String> codes = new ArrayList<>();
+			if (!ACTION_BLOCK.equals(e.getAction())) {
+				codes.add(HINT_LOGGED);
+			}
+			if (ipTallies.get(i) != null && ipTallies.get(i).reached()) {
+				codes.add(HINT_SUGGEST_BAN);
+			}
+			if (ruleTallies.get(i).stream().anyMatch(Tally::reached)) {
+				codes.add(HINT_FALSE_POSITIVE);
+			}
+			if (e.getIpKey() != null && bannedIps.contains(e.getIpKey())) {
+				codes.add(HINT_ALREADY_BANNED);
+			}
+			hints.add(codes.isEmpty() ? List.of(HINT_NO_ACTION) : codes);
+		}
+		return hints;
+	}
+
+	/** 網址去掉查詢字串（第一個 ? 起）；null 視為空字串 */
+	static String pathOf(String uri) {
+		return StrUtil.subBefore(StrUtil.nullToEmpty(uri), '?', false);
+	}
+
+	/** 一個 IP 擋下的事件數，計入 tallies；數滿的移出，全部數滿就不再往下讀 */
+	private static void countBlocksOfIp(Connection conn, String ipKey, List<Tally> tallies) throws SQLException {
+		String sql = "SELECT id,event_time FROM waf_event WHERE ip_key = ? AND event_time >= ? AND event_time <= ? AND action = ?";
+		List<String> values = new ArrayList<>(List.of(ipKey));
+		addWindow(values, tallies);
+		try (PreparedStatement stmt = prepare(conn, sql, values); ResultSet found = stmt.executeQuery()) {
+			while (!tallies.isEmpty() && found.next()) {
+				String id = found.getString(1);
+				long time = Long.parseLong(found.getString(2));
+				tallies.forEach(t -> t.add(time, id));
+				tallies.removeIf(Tally::reached);
+			}
+		}
+	}
+
+	/** 一個站台（空字串表示沒有 Host）各路徑、規則擋下的不同 IP，計入 targets；每個站台只掃一次，路徑、站台與規則在這裡精確比對 */
+	private static void countIpsOfHost(Connection conn, String host, Map<PathRule, List<Tally>> targets) throws SQLException {
+		List<String> ruleNames = targets.keySet().stream().map(PathRule::ruleName).distinct().toList();
+		String sql = "SELECT e.host,e.uri,e.event_time,e.ip_key,r.rule_name FROM waf_event e JOIN waf_event_rule r ON r.event_id = e.id WHERE "
+				+ (host.isEmpty() ? "(e.host IS NULL OR e.host = '')" : "e.host = ?")
+				+ " AND e.event_time >= ? AND e.event_time <= ? AND e.action = ? AND e.ip_key IS NOT NULL AND r.rule_name IN ("
+				+ String.join(",", Collections.nCopies(ruleNames.size(), "?")) + ")";
+		List<String> values = new ArrayList<>();
+		if (!host.isEmpty()) {
+			values.add(host);
+		}
+		addWindow(values, targets.values().stream().flatMap(List::stream).toList());
+		values.addAll(ruleNames);
+		try (PreparedStatement stmt = prepare(conn, sql, values); ResultSet found = stmt.executeQuery()) {
+			while (!targets.isEmpty() && found.next()) {
+				PathRule key = new PathRule(pathOf(found.getString(2)), found.getString(5));
+				List<Tally> tallies = targets.get(key);
+				// MySQL 的字串比對可能不分大小寫
+				if (tallies == null || !host.equals(StrUtil.nullToEmpty(found.getString(1)))) {
+					continue;
+				}
+				long time = Long.parseLong(found.getString(3));
+				String ipKey = found.getString(4);
+				tallies.forEach(t -> t.add(time, ipKey));
+				tallies.removeIf(Tally::reached);
+				if (tallies.isEmpty()) {
+					targets.remove(key);
+				}
+			}
+		}
+	}
+
+	/** 加上涵蓋所有窗口的起訖時間與「擋下」三個參數 */
+	private static void addWindow(List<String> values, List<Tally> tallies) {
+		values.add(String.valueOf(tallies.stream().mapToLong(t -> t.to).min().orElseThrow() - HINT_WINDOW_MS));
+		values.add(String.valueOf(tallies.stream().mapToLong(t -> t.to).max().orElseThrow()));
+		values.add(ACTION_BLOCK);
+	}
+
+	private static PreparedStatement prepare(Connection conn, String sql, List<String> values) throws SQLException {
+		PreparedStatement stmt = conn.prepareStatement(sql);
+		for (int i = 0; i < values.size(); i++) {
+			stmt.setString(i + 1, values.get(i));
+		}
+		return stmt;
 	}
 
 	/** 首頁儀表板用的事件；truncated 表示超過上限、只留了最新的 */
