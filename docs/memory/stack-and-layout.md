@@ -74,8 +74,8 @@ entry 的 `<script type="module">`）。`basic/spa.html` 與 `log/tailSpa.html`�
 `GET /adminPage/i18n`（目前語言字典；未登入的 `login`、`noServer` 改隨 pageData 取得）+ `GET /adminPage/<page>/pageData`，寫入走既有 JSON 端點。`/js/spa/*` 落在
 `AppFilter` 既有的 `/js/` 靜態排除內。
 
-**掛載點不同的 Vue 頁：** crowdsecGuard（`/adminPage/crowdsecGuard`）掛在 `crowdsecGuard/index.html` 的 `#crowdsecGuardApp`，bundle 載入失敗只把 `data-load-failed`
-的文字放進容器。儀表板不是獨立入口，由監控頁的 `MonitorPage.vue` 動態 import。
+**掛載點不同的 Vue 頁：** crowdsecGuard（`/adminPage/crowdsecGuard`）掛在 `crowdsecGuard/index.html` 的 `#crowdsecGuardApp`，失敗時在掛載點顯示 `data-load-failed`
+訊息與重新載入鈕（入口載不到時由模板行內程式畫同一區塊）。儀表板不是獨立入口，由監控頁的 `MonitorPage.vue` 動態 import。
 
 **新增 CRUD 頁最短路徑：**
 
