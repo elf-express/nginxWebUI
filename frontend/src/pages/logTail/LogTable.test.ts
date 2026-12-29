@@ -1,15 +1,17 @@
 import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setMessages } from '../../shared/i18n'
+import { loadMessages, setMessages } from '../../shared/i18n'
 import LogTable from './LogTable.vue'
 
+vi.mock('../../shared/http', () => ({ get: vi.fn(async () => ({ lang: 'zh_TW', messages: {} })) }))
+
 const ERROR_LINE = '2026/12/27 10:52:16 [error] 31#31: invalid PID number "" in "/run/nginx/nginx.pid"'
-const ERROR_CELLS = ['2026/12/27 10:52:16', 'error', '31#31', 'invalid PID number "" in "/run/nginx/nginx.pid"']
+const ERROR_CELLS = ['2026-12-27 10:52', 'error', '31#31', 'invalid PID number "" in "/run/nginx/nginx.pid"']
 const ACCESS_LINE =
   '192.168.25.23 - - [27/Dec/2026:16:07:56 +0800] "POST /register HTTP/1.1" 404 18 "-" "claude-code/2.1.358" "-" "-" "-" "-" "mcp.8591.cc.cd"'
 const ACCESS_CELLS = [
-  '27/Dec/2026:16:07:56 +0800', '192.168.25.23', 'POST', '/register', '404', '18 logStr.unitByte', '-',
+  '2026-12-27 16:07', '192.168.25.23', 'POST', '/register', '404', '18 logStr.unitByte', '-',
   'claude-code/2.1.358', 'mcp.8591.cc.cd',
 ]
 const COMBINED_LINE = '10.0.0.5 - - [27/Dec/2026:16:07:56 +0800] "GET / HTTP/1.1" 200 612 "-" "curl/8.7.1"'
@@ -50,6 +52,25 @@ describe('LogTable', () => {
     expect(rows()[0].get('[data-tone]').text()).toBe('error')
     expect(rows()[1].get('[data-tone]').attributes('data-tone')).toBe('other')
     expect(rows()[1].get('[data-tone]').text()).toBe('trace')
+  })
+
+  it('shows the time to the minute', () => {
+    render('error', [ERROR_LINE])
+
+    expect(cells(rows()[0])[0]).toBe('2026-12-27 10:52')
+  })
+
+  it('shows the country after the IP', async () => {
+    await loadMessages()
+
+    render('access', [
+      '203.0.113.7 - - [27/Dec/2026:16:07:56 +0800] "GET / HTTP/1.1" 200 612 "-" "curl/8.7.1" "TW" "-" "-" "-" "a.test"',
+    ])
+
+    const shown = cells(rows()[0])
+    expect(shown[0]).toBe('2026-12-27 16:07')
+    expect(shown[1]).toBe('203.0.113.7 TW 台灣')
+    expect(shown).toHaveLength(9)
   })
 
   it('access role renders nine column headers', () => {
@@ -136,7 +157,7 @@ describe('LogTable', () => {
 
     expect(kinds()).toEqual(['raw', 'parsed'])
     expect(rawTexts()).toEqual(['first raw line'])
-    expect(cells(rows()[1])).toEqual(['2026/12/28 01:02:03', 'warn', '7#7', 'second'])
+    expect(cells(rows()[1])).toEqual(['2026-12-28 01:02', 'warn', '7#7', 'second'])
   })
 
   it.each([
