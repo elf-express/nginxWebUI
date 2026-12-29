@@ -17,6 +17,7 @@ import java.util.function.Function;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -24,20 +25,35 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.snack4.ONode;
+import org.noear.solon.core.handle.Context;
 
 import com.cym.config.HomeConfig;
+import com.cym.model.Admin;
+import com.cym.model.OperateLog;
 import com.cym.model.Server;
 import com.cym.service.ServerService;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
+import com.cym.service.CrowdSecTargetService;
+import com.cym.service.DenyAllowService;
 import com.cym.service.GeoLookup;
 import com.cym.service.IpLookupService;
+import com.cym.service.OperateLogService;
+import com.cym.service.SettingService;
 import com.cym.service.WafEventService;
+import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.FakeLapi;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.TestEnv;
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.CrowdSecCredentials;
 import com.cym.utils.JsonResult;
+import com.cym.utils.MessageUtils;
 
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 
 /**
@@ -801,5 +817,181 @@ class CrowdSecGuardControllerTest {
 			rows.forEach(row -> assertEquals("Country".equals(row.get("scope")) ? "JP" : null, row.get("country")));
 		}
 		assertEquals(List.of(1, 2), counts);
+	}
+
+	/** targets 端點接上真的 client、封鎖與解析程式；superAdmins 記下每次 apply 收到的 superAdmin */
+	private CrowdSecGuardController targetsController(FakeLapi lapi, String password, InMemorySqlHelper sql, Admin admin,
+			List<Boolean> superAdmins) {
+		Map<String, String> env = Map.of("CROWDSEC_LAPI_URL", lapi.url(), "CROWDSEC_MACHINE_PASSWORD", password,
+				"CROWDSEC_BOUNCER_KEY", "bouncer-key-0123456789");
+		CrowdSecClient client = new CrowdSecClient();
+		ReflectUtil.setFieldValue(client, "credentials", new CrowdSecCredentials(env::get, tmp.resolve("no-secrets")));
+		MessageUtils messages = TestMessages.load();
+		messages.setSettingService(new SettingService() {
+			@Override
+			public String get(String key) {
+				return "lang".equals(key) ? "zh_TW" : null;
+			}
+		});
+		DenyAllowService denyAllow = new DenyAllowService();
+		ReflectUtil.setFieldValue(denyAllow, "sqlHelper", sql);
+		OperateLogService operateLog = new OperateLogService();
+		ReflectUtil.setFieldValue(operateLog, "sqlHelper", sql);
+		CrowdSecController bans = new CrowdSecController();
+		ReflectUtil.setFieldValue(bans, "crowdSecClient", client);
+		ReflectUtil.setFieldValue(bans, "m", messages);
+		CrowdSecTargetService targets = new CrowdSecTargetService() {
+			@Override
+			public Applied apply(String action, String lines, String duration, String reason, String adminName,
+					boolean superAdmin) {
+				superAdmins.add(superAdmin);
+				return super.apply(action, lines, duration, reason, adminName, superAdmin);
+			}
+		};
+		ReflectUtil.setFieldValue(targets, "crowdSecClient", client);
+		ReflectUtil.setFieldValue(targets, "crowdSecController", bans);
+		ReflectUtil.setFieldValue(targets, "denyAllowService", denyAllow);
+		ReflectUtil.setFieldValue(targets, "operateLogService", operateLog);
+		ReflectUtil.setFieldValue(targets, "m", messages);
+		var controller = new CrowdSecGuardController() {
+			@Override
+			public Admin getAdmin() {
+				return admin;
+			}
+		};
+		controller.crowdSecController = bans;
+		controller.operateLogService = operateLog;
+		controller.crowdSecTargetService = targets;
+		return controller;
+	}
+
+	/** 實際輸出的 JSON 裡的 obj */
+	private static JSONObject jsonObj(JsonResult result) {
+		return JSONUtil.parseObj(ONode.serialize(result)).getJSONObject("obj");
+	}
+
+	@Test
+	void targetsApplyLogsEachSuccess() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		Admin admin = new Admin();
+		admin.setName("boss");
+		admin.setType(0);
+		List<Boolean> superAdmins = new ArrayList<>();
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, admin, superAdmins);
+			lapi.decisionsJson = "[{\"id\":1,\"scope\":\"Ip\",\"value\":\"192.0.2.7\"}]";
+
+			JsonResult result = controller.targetsApply("ban", "198.51.100.24\n203.0.113.0/28\n192.0.2.7", "", "scan");
+
+			assertTrue(result.isSuccess());
+			JSONObject obj = jsonObj(result);
+			assertEquals(Set.of("done", "failed"), obj.keySet());
+			assertEquals(0, obj.getJSONArray("failed").size());
+			JSONArray done = obj.getJSONArray("done");
+			assertEquals(3, done.size());
+			assertEquals(Set.of("value", "skipped", "denyConflicts", "allowExact"), done.getJSONObject(0).keySet());
+			assertEquals("198.51.100.24", done.getJSONObject(0).getStr("value"));
+			assertEquals(false, done.getJSONObject(0).getBool("skipped"));
+			assertEquals("203.0.113.0/28", done.getJSONObject(1).getStr("value"));
+			assertEquals("192.0.2.7", done.getJSONObject(2).getStr("value"));
+			assertEquals(true, done.getJSONObject(2).getBool("skipped"));
+			List<OperateLog> logs = sql.findAll(OperateLog.class);
+			assertEquals(List.of("[CrowdSec] ban 198.51.100.24 4h (scan)", "[CrowdSec] ban 203.0.113.0/28 4h (scan)"),
+					logs.stream().map(OperateLog::getAfterConf).toList());
+			assertTrue(logs.stream().allMatch(l -> "boss".equals(l.getAdminName())));
+
+			// 單筆封鎖端點的紀錄與批次的相同
+			assertTrue(controller.ban("198.51.100.24", "", "scan").isSuccess());
+			assertEquals(logs.get(0).getAfterConf(), sql.findAll(OperateLog.class).get(2).getAfterConf());
+
+			lapi.postAlertsStatus = 503;
+			admin.setType(1);
+			JSONObject failed = jsonObj(controller.targetsApply("ban", "198.51.100.30", null, null));
+			assertEquals(0, failed.getJSONArray("done").size());
+			assertEquals(Set.of("value", "msg"), failed.getJSONArray("failed").getJSONObject(0).keySet());
+			assertEquals("198.51.100.30", failed.getJSONArray("failed").getJSONObject(0).getStr("value"));
+			assertEquals("連不到 CrowdSec", failed.getJSONArray("failed").getJSONObject(0).getStr("msg"));
+
+			JsonResult invalid = controller.targetsApply("ban", "198.51.100.31\nexample.com", null, null);
+			assertFalse(invalid.isSuccess());
+			assertEquals("無效的 IP 或 CIDR", invalid.getMsg());
+			assertEquals(3, sql.findAll(OperateLog.class).size());
+			assertEquals(List.of(true, false, false), superAdmins);
+		}
+	}
+
+	@Test
+	void targetsPreviewReturnsCounts() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, new Admin(), new ArrayList<>());
+
+			var ctx = new FakeContext("/adminPage/crowdsecGuard/targets/preview");
+			JsonResult result = Context.currentWith(ctx,
+					() -> controller.targetsPreview("ban", "198.51.100.24\n\n203.0.113.0/28\n198.51.100.24/32"));
+			assertTrue(result.isSuccess());
+			assertTrue(ctx.getRendered());
+			JSONObject obj = JSONUtil.parseObj(ctx.outputText()).getJSONObject("obj");
+			assertEquals(1, obj.getInt("ips"));
+			assertEquals(1, obj.getInt("ranges"));
+			assertEquals(2, obj.getJSONArray("items").size());
+			assertEquals("198.51.100.24", obj.getJSONArray("items").getJSONObject(0).getStr("value"));
+			assertEquals("ip", obj.getJSONArray("items").getJSONObject(0).getStr("kind"));
+			assertEquals("203.0.113.0/28", obj.getJSONArray("items").getJSONObject(1).getStr("value"));
+			assertEquals("range", obj.getJSONArray("items").getJSONObject(1).getStr("kind"));
+			// 沒有無效行時 invalidLine 是 null，欄位仍在
+			var node = ONode.ofJson(ctx.outputText()).get("obj");
+			assertTrue(node.hasKey("invalidLine"));
+			assertTrue(node.get("invalidLine").isNull());
+
+			var invalidCtx = new FakeContext("/adminPage/crowdsecGuard/targets/preview");
+			Context.currentWith(invalidCtx, () -> controller.targetsPreview("ban", "198.51.100.24\n203.0.113.999"));
+			JSONObject invalid = JSONUtil.parseObj(invalidCtx.outputText()).getJSONObject("obj");
+			assertEquals(2, invalid.getInt("invalidLine"));
+			assertEquals(0, invalid.getJSONArray("items").size());
+
+			lapi.decisionsStatus = 503;
+			var failedCtx = new FakeContext("/adminPage/crowdsecGuard/targets/preview");
+			JsonResult failed = Context.currentWith(failedCtx, () -> controller.targetsPreview("ban", "198.51.100.24"));
+			assertFalse(failed.isSuccess());
+			assertEquals("連不到 CrowdSec", failed.getMsg());
+			assertFalse(failedCtx.getRendered());
+			assertEquals(List.of(), sql.findAll(OperateLog.class));
+		}
+	}
+
+	/** 超過 200 項時兩個端點都回專用的 status，呼叫端才能和其他錯誤分開；其他錯誤維持 500 */
+	@Test
+	void targetsReportTooManyStatus() throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		Admin admin = new Admin();
+		admin.setName("boss");
+		admin.setType(0);
+		StringBuilder over = new StringBuilder();
+		for (int i = 1; i <= 201; i++) {
+			over.append("10.0.0.").append(i).append('\n');
+		}
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, admin, new ArrayList<>());
+
+			for (JsonResult tooMany : List.of(controller.targetsPreview("ban", over.toString()),
+					controller.targetsApply("ban", over.toString(), null, null))) {
+				assertFalse(tooMany.isSuccess());
+				assertEquals("WAF_TOO_MANY_TARGETS", tooMany.getStatus());
+				assertEquals("CrowdSec 請求失敗", tooMany.getMsg());
+			}
+			for (JsonResult badAction : List.of(controller.targetsPreview("delete", "198.51.100.24"),
+					controller.targetsApply("delete", "198.51.100.24", null, null))) {
+				assertFalse(badAction.isSuccess());
+				assertEquals("500", badAction.getStatus());
+			}
+
+			// 沒有封鎖任何一項，也沒有紀錄
+			assertTrue(lapi.alertBodies.isEmpty());
+			assertEquals(List.of(), sql.findAll(OperateLog.class));
+		}
 	}
 }
