@@ -1,0 +1,335 @@
+package com.cym.controller.adminPage;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.ContextHolder;
+
+import com.cym.config.HomeConfig;
+import com.cym.config.VersionConfig;
+import com.cym.ext.HaConfig;
+import com.cym.ext.HaHost;
+import com.cym.model.Admin;
+import com.cym.model.Remote;
+import com.cym.service.AdminService;
+import com.cym.service.CreditService;
+import com.cym.service.HaService;
+import com.cym.service.SettingService;
+import com.cym.testsupport.FakeContext;
+import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.JsonResult;
+import com.cym.utils.MessageUtils;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+
+import cn.hutool.core.util.ReflectUtil;
+
+/** E-957：主備狀態與主機資訊端點。備機用本機 HttpServer 代替，斷言看實際送出的 JSON */
+class HaControllerTest {
+	private static final ObjectMapper JSON = new ObjectMapper();
+	private static final String VIP = "192.0.2.100";
+	private static final String SELF_IP = "192.0.2.12";
+	private static final String PEER_IP = "192.0.2.13";
+	private static final String AUTH_PASS = "Ha957Xyz";
+	private static final int ROUTER_ID = 251;
+	private static final String INTERFACES = "[{\"name\":\"eth0\",\"address\":\"192.0.2.11\",\"prefix\":25},"
+			+ "{\"name\":\"eth1\",\"address\":\"" + SELF_IP + "\",\"prefix\":24}]";
+	/** 多帶 authPass、routerId：對方就算回了也不可轉出去 */
+	private static final String PEER_OK = "{\"success\":true,\"status\":\"200\",\"obj\":{\"hostExists\":true,\"hostFresh\":true,"
+			+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
+			+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\","
+			+ "\"authPass\":\"Peer957X\",\"routerId\":252}}";
+
+	private record Call(String method, String uri, String body) {
+	}
+
+	@TempDir
+	Path home;
+
+	private final List<Call> calls = new CopyOnWriteArrayList<>();
+	private volatile int replyStatus = 200;
+	private volatile String replyBody = PEER_OK;
+	private HttpServer server;
+
+	private final InMemorySqlHelper sql = new InMemorySqlHelper();
+	private final SettingService settings = new SettingService();
+	private final CreditService credits = new CreditService();
+	private final MessageUtils messages = TestMessages.load();
+	private final Remote remote = new Remote();
+	private final Admin superAdmin = new Admin();
+	private final Admin limitedAdmin = new Admin();
+	private final HaController controller = new HaController();
+	private int hostReads;
+	private final HaService service = new HaService() {
+		@Override
+		public HaHost readHost() {
+			hostReads++;
+			return super.readHost();
+		}
+	};
+
+	@BeforeEach
+	void setUp() throws IOException {
+		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/", exchange -> {
+			try (exchange) {
+				calls.add(new Call(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
+						new String(exchange.getRequestBody().readAllBytes(), UTF_8)));
+				// 轉址的目的地一律回成功：跟著轉址就會被當成連得到
+				boolean moved = "/moved".equals(exchange.getRequestURI().getPath());
+				byte[] bytes = (moved ? PEER_OK : replyBody).getBytes(UTF_8);
+				if (replyStatus == 302) {
+					exchange.getResponseHeaders().set("Location", "/moved");
+				}
+				exchange.sendResponseHeaders(moved ? 200 : replyStatus, bytes.length);
+				exchange.getResponseBody().write(bytes);
+			}
+		});
+		server.start();
+
+		ReflectUtil.setFieldValue(settings, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(credits, "sqlHelper", sql);
+		messages.setSettingService(settings);
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = home + "/";
+		VersionConfig versionConfig = new VersionConfig();
+		versionConfig.currentVersion = "9.9.9";
+		ReflectUtil.setFieldValue(service, "homeConfig", homeConfig);
+		ReflectUtil.setFieldValue(service, "settingService", settings);
+		ReflectUtil.setFieldValue(service, "versionConfig", versionConfig);
+		AdminService adminService = new AdminService();
+		ReflectUtil.setFieldValue(adminService, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(adminService, "creditService", credits);
+		ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(controller, "adminService", adminService);
+		ReflectUtil.setFieldValue(controller, "m", messages);
+		controller.haService = service;
+		controller.settingService = settings;
+		controller.versionConfig = versionConfig;
+
+		superAdmin.setType(0);
+		limitedAdmin.setType(1);
+		sql.insertOrUpdate(superAdmin);
+		sql.insertOrUpdate(limitedAdmin);
+		remote.setProtocol("http");
+		remote.setIp("127.0.0.1");
+		remote.setPort(server.getAddress().getPort());
+		remote.setCreditKey("k1");
+		sql.insertOrUpdate(remote);
+	}
+
+	@AfterEach
+	void tearDown() {
+		ContextHolder.currentRemove();
+		server.stop(0);
+	}
+
+	@Test
+	void status_master_includesPeer() throws Exception {
+		enable("master");
+		putHost(System.currentTimeMillis());
+		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
+
+		String output = output(as(superAdmin), controller::status);
+		// 整份相符：多出任何欄位都會失敗
+		assertEquals(JSON.readTree("{\"enabled\":true,\"role\":\"master\",\"vip\":\"" + VIP + "\",\"peerId\":\"" + remote.getId()
+				+ "\",\"peerIp\":\"" + PEER_IP + "\",\"selfIp\":\"" + SELF_IP + "\",\"mailMissing\":true,\"state\":\"MASTER\","
+				+ "\"hostFresh\":true,\"vipHere\":true,\"version\":\"9.9.9\",\"superAdmin\":true,"
+				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
+				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
+				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
+		assertFalse(output.contains("Peer957X"));
+		assertEquals(List.of(new Call("POST", "/adminPage/remote/ha/host", "creditKey=k1")), calls);
+
+		// 備機還沒啟用：沒有值的欄位是 null，不是少了鍵
+		replyBody = "{\"success\":true,\"obj\":{\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[],\"enabled\":false,"
+				+ "\"role\":null,\"version\":\"9.9.8\"}}";
+		assertEquals(JSON.readTree("{\"reachable\":true,\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[],"
+				+ "\"enabled\":false,\"role\":null,\"state\":null,\"vipHere\":null,\"version\":\"9.9.8\"}"),
+				obj(output(as(superAdmin), controller::status)).get("peer"));
+	}
+
+	@Test
+	void status_peerDown_reachableFalse() throws Exception {
+		enable("master");
+		putHost(System.currentTimeMillis());
+
+		// 內容都是成功的回應，只有狀態碼不對
+		replyStatus = 404;
+		assertPeerUnreachable("舊版沒有這個端點");
+		replyStatus = 302;
+		assertPeerUnreachable("creditKey 失效會轉址到登入頁");
+		assertEquals(2, calls.size(), "不可跟隨轉址");
+
+		replyStatus = 200;
+		for (String body : List.of("", "<html>login</html>", "[]", PEER_OK + "x", PEER_OK.replace("true,\"status\"", "false,\"status\""),
+				"{\"success\":true}")) {
+			replyBody = body;
+			assertPeerUnreachable(body);
+		}
+		assertEquals(8, calls.size());
+
+		replyBody = PEER_OK;
+		try (ServerSocket closed = new ServerSocket(0)) {
+			remote.setPort(closed.getLocalPort());
+		}
+		assertPeerUnreachable("沒有服務在聽的埠");
+
+		sql.deleteById(remote.getId(), Remote.class);
+		assertPeerUnreachable("節點已刪除");
+		assertEquals(8, calls.size());
+	}
+
+	@Test
+	void status_backup_noPeer() throws Exception {
+		enable("backup");
+		// 就算留著節點 id，備機也不查對方
+		settings.set("ha.peerId", remote.getId());
+		putHost(System.currentTimeMillis());
+		JsonNode backup = obj(output(as(superAdmin), controller::status));
+		assertEquals("backup", backup.path("role").textValue());
+		assertEquals(SELF_IP, backup.path("selfIp").textValue());
+		assertFalse(backup.has("peer"));
+
+		service.clear();
+		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
+				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true}"),
+				obj(output(as(superAdmin), controller::status)));
+		assertEquals(List.of(), calls);
+	}
+
+	@Test
+	void status_staleHost_flagsNotFresh() throws Exception {
+		enable("master");
+		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
+		putHost(System.currentTimeMillis() - 60_000);
+		JsonNode status = obj(output(as(superAdmin), controller::status));
+		assertEquals(JSON.readTree("false"), status.get("hostFresh"));
+		assertEquals(JSON.readTree("false"), status.get("vipHere"));
+		assertEquals("MASTER", status.path("state").textValue());
+		assertTrue(status.path("peer").path("reachable").booleanValue(), "本機服務停了仍要看得到備機");
+	}
+
+	@Test
+	void status_limitedAdmin_readsWithoutSecrets() throws Exception {
+		enable("master");
+		putHost(System.currentTimeMillis());
+		assertEquals(AUTH_PASS, settings.get("ha.authPass"));
+		assertEquals(String.valueOf(ROUTER_ID), settings.get("ha.routerId"));
+
+		String output = output(as(limitedAdmin), controller::status);
+		JsonNode status = obj(output);
+		assertEquals("master", status.path("role").textValue());
+		assertEquals(JSON.readTree("false"), status.get("superAdmin"));
+		for (String secret : List.of(AUTH_PASS, "authPass", String.valueOf(ROUTER_ID), "routerId", "Peer957X", "k1")) {
+			assertFalse(output.contains(secret), secret);
+		}
+	}
+
+	@Test
+	void host_limitedAdmin_denied() throws Exception {
+		enable("master");
+		putHost(System.currentTimeMillis());
+		String denied = messages.get("remoteStr.noPermission");
+		assertNotNull(denied);
+		for (FakeContext context : List.of(as(limitedAdmin), withKey(credits.make(limitedAdmin.getId())), withKey("unknown"))) {
+			ContextHolder.currentSet(context);
+			JsonResult<?> result = controller.host();
+			assertFalse(result.isSuccess());
+			assertEquals(denied, result.getMsg());
+			assertNull(result.getObj());
+			assertEquals("", context.outputText());
+		}
+		assertEquals(0, hostReads);
+	}
+
+	@Test
+	void host_superAdmin_returnsInterfaces() throws Exception {
+		enable("backup");
+		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
+		putHost(System.currentTimeMillis());
+		String enabled = "{\"hostExists\":true,\"hostFresh\":true,\"interfaces\":" + INTERFACES
+				+ ",\"enabled\":true,\"role\":\"backup\",\"state\":\"MASTER\",\"vipHere\":true,\"version\":\"9.9.9\"}";
+		// 主機帶 creditKey 來查，沒有 session
+		for (FakeContext context : List.of(as(superAdmin), withKey(credits.make(superAdmin.getId())))) {
+			hostReads = 0;
+			assertEquals(JSON.readTree(enabled), obj(output(context, controller::host)));
+			assertEquals(1, hostReads, "網卡與是否過期要來自同一份內容");
+		}
+
+		putHost(System.currentTimeMillis() - 60_000);
+		assertEquals(JSON.readTree(enabled.replace("\"hostFresh\":true", "\"hostFresh\":false").replace("\"vipHere\":true",
+				"\"vipHere\":false")), obj(output(as(superAdmin), controller::host)));
+
+		// 啟用前檢查要用：沒有啟用也要算出 hostFresh
+		service.clear();
+		String disabled = "\"enabled\":false,\"role\":null,\"state\":null,\"vipHere\":null,\"version\":\"9.9.9\"}";
+		assertEquals(JSON.readTree("{\"hostExists\":true,\"hostFresh\":false,\"interfaces\":" + INTERFACES + "," + disabled),
+				obj(output(as(superAdmin), controller::host)));
+		putHost(System.currentTimeMillis());
+		assertEquals(JSON.readTree("{\"hostExists\":true,\"hostFresh\":true,\"interfaces\":" + INTERFACES + "," + disabled),
+				obj(output(as(superAdmin), controller::host)));
+
+		Files.delete(home.resolve("ha").resolve("host.json"));
+		assertEquals(JSON.readTree("{\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[]," + disabled),
+				obj(output(as(superAdmin), controller::host)));
+	}
+
+	private void assertPeerUnreachable(String reason) throws Exception {
+		assertEquals(JSON.readTree("{\"reachable\":false}"), obj(output(as(superAdmin), controller::status)).get("peer"), reason);
+	}
+
+	private void enable(String role) {
+		service.save(new HaConfig(role, VIP, remote.getId(), PEER_IP, SELF_IP, "eth1", 24, ROUTER_ID, AUTH_PASS));
+	}
+
+	private static FakeContext as(Admin admin) {
+		return new FakeContext("/adminPage/remote/ha").method("POST").session("admin", admin);
+	}
+
+	private static FakeContext withKey(String creditKey) {
+		return new FakeContext("/adminPage/remote/ha").method("POST").param("creditKey", creditKey);
+	}
+
+	/** 實際送給前端的內容；框架預設丟掉 null，所以不看回傳的物件 */
+	private static String output(FakeContext context, Supplier<JsonResult> action) {
+		ContextHolder.currentSet(context);
+		action.get();
+		assertTrue(context.getRendered());
+		return context.outputText();
+	}
+
+	private static JsonNode obj(String output) throws IOException {
+		JsonNode json = JSON.readTree(output);
+		assertTrue(json.path("success").booleanValue(), output);
+		return json.path("obj");
+	}
+
+	private void putHost(long time) throws IOException {
+		put("host.json", "{\"time\":" + time + ",\"interfaces\":" + INTERFACES + "}\n");
+	}
+
+	private void put(String name, String content) throws IOException {
+		Files.createDirectories(home.resolve("ha"));
+		Files.writeString(home.resolve("ha").resolve(name), content);
+	}
+}
