@@ -73,12 +73,8 @@ test.describe('CrowdSec 防護頁', () => {
     await page.goto('/adminPage/crowdsecGuard#ip=203.0.113.5');
     await expect(page.locator('.ip-layer')).toHaveCount(4);
     await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
-    // 與 27-a11y-buttons 相同：外框啟用時只排除被隱藏的舊版選單，回退時沿用舊版 nav-tree 群組標題的例外
-    const bad = await page.evaluate(() => {
-      const shellActive = document.body.dataset.adminShell === 'active';
-      return Array.from(document.querySelectorAll('a[href^="javascript:"]'))
-        .filter((a) => !a.closest('[data-admin-shell-hidden]') && (shellActive || !a.closest('.layui-nav-tree'))).length;
-    });
+    // 與 27-a11y-buttons 相同：數全頁的 javascript: 連結
+    const bad = await page.evaluate(() => document.querySelectorAll('a[href^="javascript:"]').length);
     expect(bad).toBe(0);
     expect(await page.locator('#adminShellApp nav a[href^="javascript:"]').count()).toBe(0);
   });
