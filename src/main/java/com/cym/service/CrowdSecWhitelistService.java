@@ -133,7 +133,8 @@ public class CrowdSecWhitelistService {
 				logger.warn("whitelist {}: crowdsec delete failed after {} deleted: {}", target, deleted, cause.getMessage());
 			}
 		}
-		String denyAllow = rangeAlreadyAllowed(target) ? "exists" : addAllow(target);
+		String denyAllow = CrowdSecTargetService.allowlisted(denyAllowService.listByType("allow"), target) ? "exists"
+				: addAllow(target);
 		operateLogService.addLog("", "[CrowdSec] whitelist " + target + " (decisions deleted: " + deleted
 				+ ", ranges kept: " + ranges + ", allowlist: " + denyAllow + ", crowdsec: " + crowdsec + ")", adminName);
 		return new Outcome(denyAllow, crowdsec, deleted, ranges, error, exactListsOf("deny", target),
@@ -172,22 +173,6 @@ public class CrowdSecWhitelistService {
 			deleted++;
 		}
 		return new CrowdSecClient.DeleteResult(deleted, ranges);
-	}
-
-	/** 白名單有沒有一行涵蓋整個網段；只算 nginx 實際會寫進白名單的行，all、非法 token 與 /0 都略過 */
-	private boolean rangeAlreadyAllowed(String rangeKey) {
-		for (DenyAllow a : denyAllowService.listByType("allow")) {
-			if (a.getIp() == null) {
-				continue;
-			}
-			for (String line : a.getIp().split("\n")) {
-				String entry = line.trim();
-				if (ConfService.isValidIpOrCidr(entry) && CrowdSecTargetService.covers(entry, rangeKey)) {
-					return true;
-				}
-			}
-		}
-		return false;
 	}
 
 	/** 這個類型的名單中，有一行（去掉前後空白後）等於這個 IP 的名單名稱；只讀，不改使用者的名單 */
