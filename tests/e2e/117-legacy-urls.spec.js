@@ -5,6 +5,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const { createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
 const {
@@ -316,6 +319,76 @@ test('import without format answers json failure', async () => {
     // 被接受時 basic 已清空，匯回備份才不會影響後面的測試
     if ((await basicCount()) !== before) {
       const restored = await (await dataImport({ format: 'json', file: fileFor(backup) })).json();
+      expect(restored.success, restored.msg).toBe(true);
+    }
+  }
+});
+
+/** 解 zip 的中央目錄：回原始項目數 total 與逐項的名稱、位元組（同名項目不會互相覆蓋） */
+function zipEntries(bytes) {
+  const end = bytes.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1'));
+  if (end < 0) throw new Error('not a zip (length ' + bytes.length + ')');
+  const total = bytes.readUInt16LE(end + 10);
+  const entries = [];
+  let at = bytes.readUInt32LE(end + 16);
+  for (let i = 0; i < total; i++) {
+    const nameLength = bytes.readUInt16LE(at + 28);
+    const name = bytes.toString('utf8', at + 46, at + 46 + nameLength);
+    const local = bytes.readUInt32LE(at + 42);
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    const data = bytes.subarray(start, start + bytes.readUInt32LE(at + 20));
+    entries.push({ name, bytes: Buffer.from(bytes.readUInt16LE(at + 10) === 8 ? zlib.inflateRawSync(data) : data) });
+    at += 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+  }
+  return { total, entries };
+}
+
+/** zip 欄位每次匯出都重新壓縮，位元組可能不同：比項目名稱與內容（內容取 SHA-256，失敗訊息才不會印出金鑰） */
+function zipContent(base64) {
+  if (base64 == null) return null;
+  return zipEntries(Buffer.from(base64, 'base64')).entries
+    .map(({ name, bytes }) => ({ name, sha256: createHash('sha256').update(bytes).digest('hex') }))
+    .sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
+}
+
+/** 匯出一次：text 是原文（匯回用），data 是可以比對的內容 */
+async function exportAll() {
+  const response = await root.get('/adminPage/export/dataExport');
+  expect(response.status()).toBe(200);
+  const text = await response.text();
+  const { acmeZip, certZip, ...rest } = JSON.parse(text);
+  return { text, data: { ...rest, acmeZip: zipContent(acmeZip), certZip: zipContent(certZip) } };
+}
+
+// E-906（E-828 條件 119）：上一則只看 basic 的筆數，這則比整份匯出
+test('failed imports keep the whole export', async () => {
+  const fileFor = (text) => ({ name: 'e897-backup.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+  const dataImport = (multipart) => apiPost(root, '/adminPage/export/dataImport', { multipart });
+  // 和上一則相同的 4 種失敗匯入；emptyBasic 以 format=json 送會被接受並清空 basic
+  const emptyBasic = '{"basicList":[]}';
+  const badNode = JSON.stringify({
+    basicList: [],
+    upstreamList: [{ id: 'e897-up', name: 'e897_api', proxyType: 0 }],
+    upstreamServerList: [{ id: 'e897-node', upstreamId: 'e897-up', server: '10.0.0.1', port: '80abc' }],
+  });
+  const before = await exportAll();
+  // 真的匯出了資料，「沒有變」才算數
+  expect(before.data.basicList.length).toBeGreaterThan(0);
+  try {
+    for (const [name, multipart] of [
+      ['no format', { file: fileFor(emptyBasic) }],
+      ['no format, bad node', { file: fileFor(badNode) }],
+      ['format=xml', { format: 'xml', file: fileFor(emptyBasic) }],
+      ['format=JSON', { format: 'JSON', file: fileFor(emptyBasic) }],
+    ]) {
+      const result = await (await dataImport(multipart)).json();
+      expect(result.success, name).toBe(false);
+    }
+    expect((await exportAll()).data).toEqual(before.data);
+  } finally {
+    // 資料變了就匯回第一次的匯出，才不會影響後面的測試
+    if (!isDeepStrictEqual((await exportAll()).data, before.data)) {
+      const restored = await (await dataImport({ format: 'json', file: fileFor(before.text) })).json();
       expect(restored.success, restored.msg).toBe(true);
     }
   }
