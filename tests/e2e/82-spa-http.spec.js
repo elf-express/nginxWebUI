@@ -95,6 +95,7 @@ test('default is Vue', async ({ page }) => {
 
 for (const [name, url, status, textOf] of [
   ['bundle 404 shows load failure', '**/js/spa/http.js*', 404, dictionaryText],
+  ['chunk 404 shows load failure', '**/js/spa/chunks/**', 404, dictionaryText],
   ['i18n 500 shows load failure', '**/adminPage/i18n*', 500, builtInText],
 ]) {
   test(name, async ({ page }) => {

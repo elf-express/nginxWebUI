@@ -950,6 +950,39 @@ test('shell failure text in three languages', async ({ page }) => {
   }
 });
 
+for (const [kind, asset] of [['js', '**/js/spa/adminShell.js*'], ['css', '**/js/spa/adminShell.css*']]) {
+  test(`remote node without shell key keeps master failure text (${kind})`, async ({ page }) => {
+    await loginWide(page);
+    try {
+      await setLang(page, 'zh_TW');
+      const serveBasic = await nodeBasicPage(page.request);
+      const html = await (await page.request.get('/adminPage/basic')).text();
+      const dictionary = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+      const stripped = html.replace(/^[ \t]*shellStr\.shellLoadFailed = .*\n/m, '');
+      expect(stripped, 'inline dictionary key removed').not.toBe(html);
+      expect(stripped).not.toContain('shellStr.shellLoadFailed =');
+      expect(dictionary.messages['shellStr.shellLoadFailed']).toBeTruthy();
+      delete dictionary.messages['shellStr.shellLoadFailed'];
+      const { stub, id } = await addStubNode(`e897-shell-${kind}`);
+      serveBasic(stub);
+      stub.set('/adminPage/basic', sendHtml(stripped));
+      stub.set('/adminPage/i18n', sendJson(dictionary));
+      await changeNode(page.request, id);
+      await page.route(asset, (route) => route.fulfill({ status: 404, body: '' }));
+      await page.goto('/adminPage/basic');
+      await expect(shellFailure(page)).toContainText('選單與頁首載入失敗');
+      expect(stub.calls.map((call) => call.path)).toContain('/adminPage/basic');
+      expect(stub.calls.map((call) => call.path)).not.toContain('/adminPage/shell/bootstrap');
+    } finally {
+      try {
+        await changeNode(page.request, 'local');
+      } finally {
+        await setLang(page, 'zh');
+      }
+    }
+  });
+}
+
 test('unsafe update url shows no link', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'javascript:alert(1)' }; });
