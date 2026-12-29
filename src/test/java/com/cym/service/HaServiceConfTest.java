@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,6 +61,8 @@ class HaServiceConfTest {
 	void buildConf_hasHealthAndNotify() {
 		for (HaConfig config : List.of(MASTER, BACKUP)) {
 			String conf = service.buildConf(config);
+			assertEquals(List.of("router_id nwu_" + config.role(), "script_user root", "enable_script_security"),
+					block(conf, "global_defs"), config.role());
 			List<String> tracked = block(conf, "track_script");
 			assertEquals(1, tracked.size(), config.role());
 			assertEquals(List.of("script \"" + SCRIPT + " check\"", "interval 2", "fall 2", "rise 2"),
@@ -88,6 +91,8 @@ class HaServiceConfTest {
 			assertRejected("peerIp", new HaConfig("master", VIP, "1", ip, MASTER_IP, "eth0", 24, 56, AUTH_PASS));
 			assertRejected("selfIp", new HaConfig("master", VIP, "1", BACKUP_IP, ip, "eth0", 24, 56, AUTH_PASS));
 		}
+		assertRejected("vip", new HaConfig("master", MASTER_IP, "1", BACKUP_IP, MASTER_IP, "eth0", 24, 56, AUTH_PASS));
+		assertRejected("vip", new HaConfig("master", BACKUP_IP, "1", BACKUP_IP, MASTER_IP, "eth0", 24, 56, AUTH_PASS));
 		for (String iface : new String[] { null, "", "eth0\n}", "eth0\n", "eth0}", "eth 0", "eth0\"", "網卡", "abcdefghijklmnop" }) {
 			assertRejected("iface", with(iface, 24, 56, AUTH_PASS));
 		}
@@ -101,6 +106,10 @@ class HaServiceConfTest {
 				"Ha957abc\n" }) {
 			assertRejected("authPass", with("eth0", 24, 56, authPass));
 		}
+
+		assertFalse(MASTER.toString().contains(AUTH_PASS));
+		assertTrue(MASTER.toString().contains(VIP));
+		assertEquals(MASTER.toString(), with("eth0", 24, 56, null).toString(), "沒有密碼也不透露");
 
 		// 剛好在範圍內的值要收，上面的拒絕才有意義
 		String lowest = service.buildConf(with("abcdefghijklmno", 1, 1, AUTH_PASS));
