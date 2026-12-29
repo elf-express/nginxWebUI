@@ -25,6 +25,8 @@ const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
 const tuneRule = inject<(rule: string) => void>('tuneRule', () => {})
 const PAGE_SIZE = 20
+// 設計稿的表格最小寬度（px）；畫面放不下全部欄位時改成橫向捲動
+const TABLE_MIN_WIDTH = 1050
 const servers = ref<{ id: string; name: string }[]>([])
 const status = ref<WafStatus | null>(null)
 const filters = ref({ serverId: '', category: '', action: '', ip: '', days: 7 })
@@ -222,7 +224,7 @@ onMounted(async () => {
       :loading="loading"
       row-key="id"
       size="small"
-      :scroll="{ x: 1050 }"
+      :scroll="{ x: TABLE_MIN_WIDTH }"
       :pagination="{ current: page, pageSize: PAGE_SIZE, total: data?.count ?? 0, onChange: onPage }"
     >
       <template #bodyCell="{ column, record }">

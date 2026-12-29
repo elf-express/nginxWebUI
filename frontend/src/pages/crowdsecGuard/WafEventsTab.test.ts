@@ -258,6 +258,7 @@ describe('WafEventsTab plain columns', () => {
   it('shows the no-rule text', async () => {
     const w = await mountRows([])
     expect(cell(w, 0, '發生什麼事').text()).toBe('這筆事件沒有可顯示的規則明細')
+    expect(cell(w, 0, '發生什麼事').find('.waf-explain-name').exists()).toBe(false)
     w.unmount()
   })
 
