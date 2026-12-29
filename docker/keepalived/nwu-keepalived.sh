@@ -157,7 +157,12 @@ EOF
   echo "{\"time\":$at,\"state\":\"$2\"}" | write_file "$STATE"
 }
 
+# The lock keeps callbacks from mixing, it does not put them in order: keepalived does not wait for them, so two changes within a
+# very short time can be recorded the wrong way round. Whoever reads the events must not take their order for certain.
 notify() {
+  # keepalived gives its scripts /dev/null for stderr, so messages go to that of PID 1, the container log; appended, and only
+  # when it can be opened (not without root)
+  if ( : >> /proc/1/fd/2 ) 2>/dev/null; then exec 2>> /proc/1/fd/2; fi
   case "${4:-}" in
     MASTER|BACKUP|FAULT) to="$4" ;;
     # keepalived stops, or the instance is gone after a reload: the VIP is given up as well
@@ -328,11 +333,7 @@ held_vips() {
 wanted() { [ "$terminating" -eq 0 ] && [ -f "$CONF" ]; }
 
 start_keepalived() {
-  if ! load_conf; then
-    # a VIP that was left for this start still has to be watched
-    [ -z "$vips" ] || phase=stopping
-    return
-  fi
+  load_conf || return
   # nothing of an earlier keepalived is running here, so its pid file is stale
   rm -f /run/keepalived/*.pid
   keepalived -n -l -f "$LOADED" &
@@ -408,6 +409,8 @@ supervise() {
   fi
   [ "$phase" != stopping ] || settle
   if [ "$phase" = stopped ] && wanted && [ "$now" -ge "$start_after" ]; then start_keepalived; fi
+  # a VIP was left for a start that did not happen (it failed, keepalived.conf was just removed, or TERM came): keep watching it
+  if [ "$phase" = stopped ] && [ -n "$vips" ]; then phase=stopping; fi
 }
 
 is_probe_id() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
@@ -477,7 +480,9 @@ run() {
   mkdir -p "$HA_DIR" || exit 1
   trap 'terminating=1' TERM INT
   # left from the previous run; its pid files are removed before each start of keepalived
-  rm -f "$STATE" "$LOADED" "$HA_DIR"/.event.*
+  rm -f "$STATE" "$LOADED"
+  # temp files of write_file (.event-seq has a dot of its own) and probes that were not finished; .event-seq and .lock stay
+  rm -f "$HA_DIR"/.event.* "$HA_DIR"/..event-seq.* "$HA_DIR"/.state.json.* "$HA_DIR"/.host.json.* "$HA_DIR"/.active.json.*
   rm -rf "$PROBE_DIR"/.*.taken "$PROBE_DIR"/.*.res.*
   read_active
   host_next=0

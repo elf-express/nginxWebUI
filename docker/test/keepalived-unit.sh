@@ -5,13 +5,14 @@
 #   script_unknown_subcommand_exits_2 an unknown or missing subcommand exits 2
 #   run_writes_host_json              host.json lists the IPv4 addresses, without lo
 #   run_rewrites_host_json            host.json is written again every 10 seconds
-#   run_removes_stale_state_on_start  a restarted container drops the old state.json and pid files, and active.json (even a
+#   run_removes_stale_state_on_start  a restarted container drops the old state.json, temp and pid files, and active.json (even a
 #                                     damaged one) when its VIP is gone or is the one keepalived starts with
 #   run_starts_on_conf                keepalived starts once keepalived.conf appears, and again (not at once) after a crash; active.json
 #                                     stays when it cannot be written for that start
 #   run_reloads_in_place              changed content -> one HUP to the same process, not before active.json is written; same content
 #                                     -> nothing; a reload is no transition, so it adds no event
-#   run_stops_on_removal              keepalived.conf removed -> keepalived stopped; it can start again later
+#   run_stops_on_removal              keepalived.conf removed -> keepalived stopped; it can start again later. A VIP that was left for
+#                                     a start is still watched when the file is removed or TERM comes right before that start
 #   run_removal_waits_for_vip_release not stopped, and no start with another VIP, as long as the VIP is on an interface;
 #                                     a container that was killed in between still knows about it
 #   run_keeps_active_until_stopped    active.json stays until the last notify process ended, and no new start before that
@@ -22,7 +23,8 @@
 #   check_nginx_false_1               nginx is not exactly true -> 1
 #   check_missing_1                   no heartbeat.json, or a damaged one -> 1
 #   notify_writes_state_and_event     one state.json and one event per transition; STOP and DELETED count as FAULT; an unknown
-#                                     state writes nothing; a damaged state.json is no previous state
+#                                     state writes nothing; a damaged state.json is no previous state; messages are in the
+#                                     container log
 #   notify_two_transitions_two_events "from" is the state before; the sequence goes on after a restart, and a lost or damaged
 #                                     counter never overwrites an event
 #   notify_same_ms_two_events         same millisecond -> separate files with increasing sequence, also with many at the same time
@@ -31,7 +33,7 @@
 #                                     null once active.json is gone
 #   health_ok_0                       launcher running and host.json within 30 seconds -> 0
 #   health_stale_host_1               host.json too old, missing or damaged, or no launcher (a zombie is none) -> 1
-#   probe_in_use_true                 somebody answers -> inUse true; slow probes are limited and do not hold up the launcher
+#   probe_in_use_true                 somebody answers -> inUse true; at most 4 at the same time, and they do not hold up the launcher
 #   probe_free_false                  nobody answers -> inUse false; unclear output -> no answer; a restart drops the unfinished one
 #   probe_unsafe_input_ignored        a bad ip, interface, id or file -> no arping and no answer, the request is removed
 # The run_*, check_*, notify_*, health_* and probe_* cases each have their own container with fakes first in PATH (/fake) and
@@ -180,8 +182,13 @@ if [ "$*" = +%s%3N ] && [ -e /fake/now ]; then cat /fake/now; else exec /bin/dat
 EOF
 # Output and exit codes as seen from the real iputils arping. The arguments go to /fake/arping.log; it does not end while
 # /fake/arping-hold exists. .60 answers; .61 and .62 give an exit code and an output that do not fit together.
+# /fake/arping-running has a file for each one that runs, /fake/arping-peak how many these were at each start.
 cat > "$W/fake/arping" <<'EOF'
 #!/bin/sh
+mkdir -p /fake/arping-running
+: > "/fake/arping-running/$$"
+trap 'rm -f "/fake/arping-running/$$"' EXIT
+ls /fake/arping-running | wc -l >> /fake/arping-peak
 echo "$*" >> /fake/arping.log
 while [ -e /fake/arping-hold ]; do sleep 0.2; done
 received() { echo "ARPING from 0.0.0.0"; echo "Sent 3 probes (3 broadcast(s))"; echo "Received $1 response(s)"; }
@@ -194,7 +201,19 @@ case "$*" in
 esac
 received 0
 EOF
-chmod +x "$W/fake/keepalived" "$W/fake/ip" "$W/fake/del-vip" "$W/fake/nwu-keepalived.sh" "$W/fake/date" "$W/fake/arping"
+# The real awk. When it has read /ha/keepalived.conf (the launcher does that right before it starts keepalived although a VIP is
+# left), the commands in /fake/on-parse are run, once: the file is renamed to /fake/parsed.
+cat > "$W/fake/awk" <<'EOF'
+#!/bin/sh
+for last in "$@"; do :; done
+if [ "$last" != /ha/keepalived.conf ] || [ ! -e /fake/on-parse ]; then exec /usr/bin/awk "$@"; fi
+/usr/bin/awk "$@"
+code=$?
+mv /fake/on-parse /fake/parsed
+sh /fake/parsed >/dev/null 2>&1
+exit "$code"
+EOF
+for f in keepalived ip del-vip nwu-keepalived.sh date arping awk; do chmod +x "$W/fake/$f"; done
 
 # ---- run: helpers (BOX = the container of the case) ----
 ACTIVE_A='"verA":{"vip":"198.18.56.100","address":"198.18.56.11"}'
@@ -331,6 +350,9 @@ run_rewrites_host_json() {
 
 run_removes_stale_state_on_start() {
   start_a run_removes_stale_state_on_start || return 1
+  # .event-seq and .lock are no temp files; .lock would come back with another mode
+  x 'mkdir -p /ha/probe && cd /ha && for f in .event ..event-seq .state.json .host.json .active.json probe/.a.res; do echo x > "$f.99999"; done
+    echo x > probe/.a.taken; echo 00000041 > .event-seq; chmod 600 .lock' || { echo "setup failed"; return 1; }
   # killed while it holds the VIP, same config: keepalived gets the VIP back
   x 'echo "{\"time\":1,\"state\":\"MASTER\"}" > /ha/state.json; test -e /run/keepalived/keepalived.pid && grep -q 198.18.56.100 /fake/vip' \
     || { echo "setup failed"; return 1; }
@@ -339,6 +361,8 @@ run_removes_stale_state_on_start() {
   same "events with the same VIP" "$START_A$START_A" "$(events)" || return 1
   same "active.json with the same VIP" "{$ACTIVE_A}" "$(active)" || return 1
   x 'test ! -e /ha/state.json' || { echo "state.json of the previous run is still there"; return 1; }
+  same "temp files of the previous run" "" "$(x 'find /ha -name "*.99999" -o -name "*.taken" | sort' | tr '\n' ' ')" || return 1
+  same "mode of .lock and content of .event-seq" "600 00000041" "$(x 'echo "$(stat -c %a /ha/.lock) $(cat /ha/.event-seq)"')" || return 1
   # killed, the VIP is gone and the config has another one
   docker kill "$BOX" >/dev/null && cp_in '' /fake/vip && cp_in "$(conf verB 198.18.56.101)" /ha/keepalived.conf || return 1
   docker start "$BOX" >/dev/null || return 1
@@ -418,6 +442,29 @@ run_stops_on_removal() {
   conf verB 198.18.56.101 | put_conf
   wait_for 10 "started again with a new config" 'grep -q "start 198.18.56.101" /fake/log' || return 1
   same active.json "{$ACTIVE_B}" "$(active)" || return 1
+  # killed with the VIP left, and keepalived.conf is removed right before keepalived starts: the VIP still counts
+  so_far="${START_A}TERM;exit;start 198.18.56.101/24;"
+  x 'echo "rm /ha/keepalived.conf" > /fake/on-parse'
+  docker kill "$BOX" >/dev/null && docker start "$BOX" >/dev/null || return 1
+  wait_for 15 "keepalived.conf removed right before the start" 'test -e /fake/parsed && test ! -e /ha/keepalived.conf' || return 1
+  logged '198\.18\.56\.101 is still' || return 1
+  conf verA 198.18.56.100 | put_conf
+  sleep 3
+  same "events while the VIP is left" "$so_far" "$(events)" || return 1
+  same "active.json while the VIP is left" "{$ACTIVE_B}" "$(active)" || return 1
+  # TERM right before the start: the launcher only ends once the VIP is gone
+  x 'rm /ha/keepalived.conf; sleep 1; rm /fake/parsed; echo "kill -TERM 1; sleep 1" > /fake/on-parse'
+  conf verB 198.18.56.101 | put_conf
+  wait_for 10 "TERM right before the start" 'test -e /fake/parsed' || return 1
+  sleep 4
+  same "container is running after TERM" true "$(docker inspect -f '{{.State.Running}}' "$BOX")" || return 1
+  same "events after TERM" "$so_far" "$(events)" || return 1
+  same "active.json after TERM" "{$ACTIVE_B}" "$(active)" || return 1
+  same "how often the VIP was reported" 1 "$(docker logs "$BOX" 2>&1 | grep -c '198\.18\.56\.101 is still')" || return 1
+  x '/fake/del-vip 198.18.56.101/24'
+  logged 'nwu-keepalived: stopped' || return 1
+  sleep 1
+  same "state of the container" "false 0" "$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$BOX")" || return 1
 }
 
 run_removal_waits_for_vip_release() {
@@ -509,8 +556,10 @@ nwu() { docker exec "$BOX" "$SCRIPT" "$@"; }
 exits() {
   want="$1"; what="$2"; shift 2
   said="$(nwu "$@" 2>&1)"; code=$?
-  [ "$code" -eq "$want" ] || { echo "$what: '$*' exited $code, expected $want"; echo "$said"; return 1; }
+  [ "$code" -eq "$want" ] || { echo "$what: '$*' exited $code, expected $want"; echo "$said"; diag; return 1; }
 }
+# silent <args> : "notify" as keepalived starts it, with nothing but /dev/null
+silent() { docker exec "$BOX" sh -c 'exec "$0" notify "$@" < /dev/null > /dev/null 2>&1' "$SCRIPT" "$@"; }
 # beat <age in seconds> <value of nginx> : heartbeat.json; a negative age is in the future
 beat() { x "echo '{\"time\":'\$((\$(date +%s) - $1))'000,\"nginx\":$2}' > /ha/heartbeat.json"; }
 # host_aged <seconds> : a host.json of that age
@@ -615,9 +664,12 @@ notify_writes_state_and_event() {
   same "visible files" "active.json events state.json " "$(x 'ls /ha' | tr '\n' ' ')" || return 1
   # not a state: nothing changes
   for arg in BOGUS master ''; do
-    if said="$(nwu notify verA INSTANCE VI_1 "$arg" 150 2>&1)"; then echo "state '$arg' was accepted"; return 1; fi
-    [ -n "$said" ] || { echo "nothing logged about state '$arg'"; return 1; }
+    if silent verA INSTANCE VI_1 "$arg" 150; then echo "state '$arg' was accepted"; return 1; fi
+    logged "state '$arg'" || return 1
   done
+  # without root the container log cannot be opened: the message stays on stderr, without an error of its own
+  said="$(docker exec -u 65534 "$BOX" "$SCRIPT" notify verA INSTANCE VI_1 BOGUS 150 2>&1)"
+  same "message without root" "nwu-keepalived: notify: unknown state 'BOGUS', nothing is recorded" "$said" || return 1
   same "state.json after unknown states" '{"time":T,"state":"BACKUP"}' "$(state)" || return 1
   same "events after unknown states" "$first" "$(event_files)" || return 1
   # what keepalived sends when it stops, or when an instance is gone after a reload
@@ -627,8 +679,9 @@ notify_writes_state_and_event() {
   exits 0 "the instance is gone" notify verA INSTANCE VI_1 DELETED 150 || return 1
   same "state.json after DELETED" '{"time":T,"state":"FAULT"}' "$(state)" || return 1
   x 'echo "{\"time\":1,\"state\":\"MASTER" > /ha/state.json'
-  exits 0 "state.json is damaged" notify verA INSTANCE VI_1 BACKUP 150 || return 1
-  case "$said" in *state.json*) ;; *) echo "nothing logged about the damaged state.json: $said"; return 1 ;; esac
+  same "messages about state.json so far" 0 "$(docker logs "$BOX" 2>&1 | grep -c 'state\.json')" || return 1
+  silent verA INSTANCE VI_1 BACKUP 150 || { echo "notify failed with a damaged state.json"; diag; return 1; }
+  logged 'state\.json' || return 1
   same events "$first
 00000002 {\"time\":T,\"from\":\"BACKUP\",\"to\":\"FAULT\",$VALUES_A}
 00000003 {\"time\":T,\"from\":\"FAULT\",\"to\":\"MASTER\",$VALUES_A}
@@ -713,8 +766,9 @@ notify_after_repair_keeps_old_address() {
   x 'touch /fake/notify-done'
   wait_for 10 "active.json removed" 'test ! -e /ha/active.json' || return 1
   # nothing is known about the version any more: the transition is still recorded
-  exits 0 "callback of an unknown version" notify verB INSTANCE VI_1 STOP 150 || return 1
-  case "$said" in *verB*) ;; *) echo "nothing logged about the unknown version: $said"; return 1 ;; esac
+  same "messages about verB so far" 0 "$(docker logs "$BOX" 2>&1 | grep -c verB)" || return 1
+  silent verB INSTANCE VI_1 STOP 150 || { echo "notify failed with an unknown version"; diag; return 1; }
+  logged 'verB.*active\.json' || return 1
   same "events with an unknown version" "$events_ab
 00000003 {\"time\":T,\"from\":\"BACKUP\",\"to\":\"FAULT\",\"vip\":null,\"address\":null}" "$(event_files)" || return 1
   same state.json '{"time":T,"state":"FAULT"}' "$(state)" || return 1
@@ -759,16 +813,15 @@ probe_in_use_true() {
   same used.res '{"inUse":true}' "$(res used)" || return 1
   only_answers "used.res " || return 1
   same "arping calls" "-D -c 3 -w 4 -I eth0 198.18.56.60" "$(x 'cat /fake/arping.log')" || return 1
-  # six probes that do not end: not all are started, and the launcher goes on with everything else
+  # six probes that do not end: exactly 4 are started, and the launcher goes on with everything else
   x 'touch /fake/arping-hold; rm /fake/arping.log'
   for i in 1 2 3 4 5 6; do put_req "slow$i" "$(req "198.18.56.5$i" eth0)"; done
-  wait_for 10 "slow probes started" '[ "$(wc -l < /fake/arping.log)" -ge 2 ]' || return 1
+  wait_for 10 "4 slow probes started" '[ "$(ls /fake/arping-running | wc -l)" -ge 4 ]' || return 1
   t1="$(host_time)"
   conf verA 198.18.56.100 | put_conf
   wait_for 10 "keepalived started during the probes" 'grep -q start /fake/log' || return 1
   wait_for 16 "host.json written again during the probes" "! grep -q $t1 /ha/host.json" || return 1
-  running="$(x 'wc -l < /fake/arping.log')"
-  [ "$running" -ge 2 ] && [ "$running" -le 4 ] || { echo "$running probes at the same time, expected 2 to 4"; return 1; }
+  same "probes that are running" 4 "$(x 'ls /fake/arping-running | wc -l')" || return 1
   same "answers during the probes" "used.res " "$(x 'cd /ha/probe && ls *.res' | tr '\n' ' ')" || return 1
   x 'rm /fake/arping-hold'
   for i in 1 2 3 4 5 6; do
@@ -776,6 +829,7 @@ probe_in_use_true() {
     same "slow$i.res" '{"inUse":false}' "$(res "slow$i")" || return 1
   done
   only_answers "slow1.res slow2.res slow3.res slow4.res slow5.res slow6.res used.res " || return 1
+  same "most probes at the same time" 4 "$(x 'sort -n /fake/arping-peak | tail -n 1')" || return 1
   same "addresses asked for, once each" "51 52 53 54 55 56 " "$(x 'sed "s/.*\.//" /fake/arping.log | sort' | tr '\n' ' ')" || return 1
 }
 
