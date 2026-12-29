@@ -320,6 +320,36 @@ describe('WafEventsTab ip actions', () => {
     w.unmount()
   })
 
+  it('ignores an older status failure that arrives late', async () => {
+    let failOlder!: (err: Error) => void
+    fetchWafStatus.mockReturnValueOnce(new Promise((_, reject) => { failOlder = reject }))
+    const w = await mountRows()
+    await w.find('.waf-sync').trigger('click')
+    await flushPromises()
+    await check(w, 0, 1)
+    expect(disabledEntries(w)).toEqual([])
+    failOlder(new Error('st'))
+    await flushPromises()
+    expect(disabledEntries(w)).toEqual([])
+    expect(notifyError).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('drops the selection when a reload fails', async () => {
+    const w = await mountRows()
+    await check(w, 0, 1)
+    fetchWafEvents.mockRejectedValueOnce(new Error('lapi'))
+    await w.find('.waf-sync').trigger('click')
+    await flushPromises()
+    expect(w.find('.waf-error').exists()).toBe(true)
+    expect(w.find('.waf-selected-count').exists()).toBe(false)
+    expect(button(w, 'waf-ban-selected').element.disabled).toBe(true)
+    expect(button(w, 'waf-allow-selected').element.disabled).toBe(true)
+    // 貼上仍可用：批次停用是因為沒有選取，不是狀態不可用
+    expect(button(w, 'waf-paste').element.disabled).toBe(false)
+    w.unmount()
+  })
+
   it('waits for the first status without a warning', async () => {
     fetchWafStatus.mockReturnValue(new Promise(() => {}))
     const w = await mountRows()

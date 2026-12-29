@@ -127,17 +127,21 @@ function onPage(p: number) {
   void load()
 }
 
+// 立即同步、儲存保留天數會和前一次讀狀態重疊；另開一個，才不會和事件列互相取消
+const latestStatus = createLatest()
+
 async function loadStatus() {
-  try {
-    status.value = await fetchWafStatus()
-    statusOk.value = true
-    if (retention.value === undefined) {
-      retention.value = status.value.retentionDays
+  await latestStatus(fetchWafStatus, (o) => {
+    statusOk.value = o.ok
+    if (!o.ok) {
+      notifyError(o.error)
+      return
     }
-  } catch (err) {
-    statusOk.value = false
-    notifyError(err)
-  }
+    status.value = o.value
+    if (retention.value === undefined) {
+      retention.value = o.value.retentionDays
+    }
+  })
 }
 
 async function doSync() {

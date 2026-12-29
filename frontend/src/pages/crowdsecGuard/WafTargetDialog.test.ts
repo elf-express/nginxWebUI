@@ -259,6 +259,24 @@ describe('WafTargetDialog', () => {
     await until(() => expect(document.activeElement).toBe(trigger))
   })
 
+  it.each([
+    { state: 'disabled', lands: 'the container' },
+    { state: 'enabled', lands: 'the trigger' },
+  ])('focuses $lands on close when the trigger is $state', async ({ state }) => {
+    const panel = document.body.appendChild(document.createElement('div'))
+    panel.tabIndex = 0
+    const trigger = panel.appendChild(document.createElement('button'))
+    const other = document.body.appendChild(document.createElement('button'))
+    outside.push(panel, other)
+    other.focus()
+    const w = await show({ open: false, trigger }, true)
+    await w.setProps({ open: true })
+    await until(() => expect(wrap()?.contains(document.activeElement)).toBe(true))
+    trigger.disabled = state === 'disabled'
+    await click('cancel')
+    await until(() => expect(document.activeElement).toBe(trigger.disabled ? panel : trigger))
+  })
+
   it('uses the action picked in the dialog', async () => {
     const w = await show()
     el('action').querySelector('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))

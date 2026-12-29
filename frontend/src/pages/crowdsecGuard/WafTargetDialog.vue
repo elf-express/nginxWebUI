@@ -152,7 +152,11 @@ async function confirm() {
 
 // Modal 還的是開啟當下的焦點；有指定觸發按鈕時改還給它（已不在頁面上時 focus 沒有作用，維持 Modal 還的）
 function restoreFocus() {
-  props.trigger?.focus({ preventScroll: true })
+  const trigger = props.trigger
+  if (!trigger) return
+  trigger.focus({ preventScroll: true })
+  // 視窗開著時觸發按鈕可能變成停用而無法聚焦，改放到它所在的可聚焦容器（頁面上是分頁面板）
+  if (document.activeElement !== trigger) trigger.closest<HTMLElement>('[tabindex]')?.focus({ preventScroll: true })
 }
 </script>
 
