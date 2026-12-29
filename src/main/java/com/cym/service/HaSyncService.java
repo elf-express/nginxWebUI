@@ -94,6 +94,10 @@ public class HaSyncService {
 		}
 	}
 
+	/** 設定是否一致的判斷：result 是 same、different 或 unknown；applyPending 是還沒確認套用的類別，照 {@link #CATEGORIES} 的順序 */
+	public record Judgement(String result, List<String> applyPending) {
+	}
+
 	/** 每一類涵蓋的表，要和 ConfService.getAsycPack 一致 */
 	private static final Map<String, List<Source>> SOURCES = sources();
 
@@ -120,12 +124,15 @@ public class HaSyncService {
 	private static final String PENDING = "ha.applyPending.";
 	private static final String FAILED = "failed";
 	private static final String RESYNCED = "resynced";
+	/** 值是 true 時，主機有續期過的憑證還沒推給備機 */
+	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
 	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
 	private static final String ID_REGEX = "[A-Za-z0-9-]{1,64}";
 	/** 基準的值；對不上的當成沒有基準 */
 	private static final Pattern BASELINE_VALUE = Pattern.compile("(" + ID_REGEX + "):([0-9a-f]{64})");
 	private static final String SAME = "same";
 	private static final String DIFFERENT = "different";
+	private static final String UNKNOWN = "unknown";
 	private static final int PEER_TIMEOUT_MILLIS = 3000;
 	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -269,6 +276,26 @@ public class HaSyncService {
 		String baseline = sameBaseline(peer.getId(), reply.path("categories")) ? SAME : DIFFERENT;
 		// 本機的待套用最後讀：等對方回應時才標記的失敗也要看得到
 		return new PairState(true, baseline, pending(peer.getId()), peerPending(reply.path("pending")));
+	}
+
+	/** 判斷主機和這個節點的設定是否一致；最多問對方一次，只判斷不寫設定。結果與待套用類別出自同一次查詢 */
+	public Judgement snapshot(Remote peer) {
+		if ("true".equals(settingService.get(CERT_PUSH_PENDING))) {
+			// 憑證還沒推過去就一定不一致，不必問對方
+			return new Judgement(DIFFERENT, peer == null ? List.of() : List.copyOf(pending(peer.getId()).keySet()));
+		}
+		PairState state = pairState(peer);
+		if (!state.reachable()) {
+			return new Judgement(UNKNOWN, List.copyOf(state.localPending().keySet()));
+		}
+		List<String> applyPending = CATEGORIES.stream()
+				.filter(category -> state.localPending().containsKey(category) || state.peerPending().containsKey(category)).toList();
+		return new Judgement(applyPending.isEmpty() ? state.baseline() : DIFFERENT, applyPending);
+	}
+
+	/** 只要結果時用；同時要待套用類別就用 {@link #snapshot}，不要兩個都呼叫 */
+	public String judge(Remote peer) {
+		return snapshot(peer).result();
 	}
 
 	/** 9 類都有基準、兩端編號相同、兩端都沒改過；對方少回、重複或格式不對都不算相符 */
