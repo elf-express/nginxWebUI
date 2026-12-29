@@ -319,6 +319,19 @@ test('paging search and order match pageData', async ({ page }) => {
   expect(requests).toBe(1);
 });
 
+// E-890：_ 照字面比對；當成萬用字元時 upx1 會一起列出
+test('keyword search treats underscore literally', async ({ page }) => {
+  const name = PREFIX + 'e890-up_1';
+  const other = PREFIX + 'e890-upx1';
+  for (const item of [name, other]) await createUpstream(page, item, [{ server: '10.3.0.1', port: 80 }]);
+  await open(page);
+  await expect(rowOf(page, name)).toBeVisible();
+  await expect(rowOf(page, other)).toBeVisible();
+  await page.locator('#upstream-keywords').fill(name);
+  await button(toolbar(page), 'commonStr.search').click();
+  await expect.poll(() => names(page)).toEqual([name]);
+});
+
 test('columns show servers literally', async ({ page }) => {
   // E-586：name 不再接受 < > /，HTML 原樣顯示的檢查改用允許這些字元的 descr
   const name = PREFIX + 'col';

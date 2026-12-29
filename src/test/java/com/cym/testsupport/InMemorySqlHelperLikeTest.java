@@ -9,7 +9,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
@@ -30,7 +33,11 @@ class InMemorySqlHelperLikeTest {
 	private record Case(String text, String value) {
 	}
 
-	/** 一般 LIKE：各資料庫的大小寫與跳脫規則不同，結果不要求相同 */
+	/** 表裡只有 id 1 這一列時，預期命中的 id */
+	private record LiteralCase(Case input, List<String> expected) {
+	}
+
+	/** 一般 LIKE：各資料庫的大小寫規則不同，結果不要求相同 */
 	private static final List<Case> LIKE_CASES = List.of(
 			new Case("203.0.113.15", ".113.1"),
 			new Case("203.0.113.5", ".113.1"),
@@ -70,6 +77,19 @@ class InMemorySqlHelperLikeTest {
 			new Case("fe80::1%eth0_1", "!"),
 			new Case(null, "null"));
 
+	/** 一般 LIKE 照字面比對：只含 ASCII、大小寫相同，每種資料庫都要等於預期（E-890） */
+	private static final List<LiteralCase> LITERAL_CASES = List.of(
+			new LiteralCase(new Case("a_b", "a_b"), List.of("1")),
+			new LiteralCase(new Case("axb", "a_b"), List.of()),
+			new LiteralCase(new Case("100%", "0%"), List.of("1")),
+			new LiteralCase(new Case("100", "%"), List.of()),
+			new LiteralCase(new Case("a\\b", "a\\b"), List.of("1")),
+			new LiteralCase(new Case("ab", "a\\b"), List.of()),
+			new LiteralCase(new Case("a!b", "!"), List.of("1")),
+			new LiteralCase(new Case("a%b", "!%"), List.of()),
+			new LiteralCase(new Case("abc", ""), List.of("1")),
+			new LiteralCase(new Case(null, ""), List.of()));
+
 	private static ConditionAndWrapper like(Case c) {
 		return new ConditionAndWrapper().like("ip", c.value());
 	}
@@ -78,16 +98,21 @@ class InMemorySqlHelperLikeTest {
 		return new ConditionAndWrapper().likeLiteralIgnoreCase("ip", c.value());
 	}
 
-	private static boolean inMemory(Case c, ConditionAndWrapper condition) {
+	private static List<String> inMemoryIds(Case c, ConditionAndWrapper condition) {
 		InMemorySqlHelper helper = new InMemorySqlHelper();
 		WafEvent event = new WafEvent();
+		event.setId("1");
 		event.setIp(c.text());
 		helper.insert(event);
-		return helper.findCountByQuery(condition, WafEvent.class) == 1;
+		return helper.findListByQuery(condition, WafEvent.class).stream().map(WafEvent::getId).toList();
+	}
+
+	private static boolean inMemory(Case c, ConditionAndWrapper condition) {
+		return inMemoryIds(c, condition).size() == 1;
 	}
 
 	/** SQL 由正式的 ConditionWrapper 產生，每次只放一列 */
-	private static boolean matches(Connection conn, Case c, ConditionAndWrapper condition) throws SQLException {
+	private static List<String> matchedIds(Connection conn, Case c, ConditionAndWrapper condition) throws SQLException {
 		try (Statement s = conn.createStatement()) {
 			s.executeUpdate("DELETE FROM waf_event");
 		}
@@ -97,13 +122,16 @@ class InMemorySqlHelperLikeTest {
 		}
 		List<String> values = new ArrayList<>();
 		String where = condition.build(values);
-		try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM waf_event WHERE " + where)) {
+		try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM waf_event WHERE " + where)) {
 			for (int i = 0; i < values.size(); i++) {
 				ps.setString(i + 1, values.get(i));
 			}
 			try (ResultSet rs = ps.executeQuery()) {
-				rs.next();
-				return rs.getInt(1) == 1;
+				List<String> ids = new ArrayList<>();
+				while (rs.next()) {
+					ids.add(rs.getString(1));
+				}
+				return ids;
 			}
 		}
 	}
@@ -117,14 +145,18 @@ class InMemorySqlHelperLikeTest {
 	}
 
 	/** 欄位引號由 SQLConstants 決定；沒有 fixture 時用 SQLite 的設定，結束後還原 */
-	private static boolean sqlite(Connection conn, Case c, Function<Case, ConditionAndWrapper> condition) throws SQLException {
+	private static List<String> sqliteIds(Connection conn, Case c, Function<Case, ConditionAndWrapper> condition) throws SQLException {
 		String old = SQLConstants.SUFFIX;
 		SQLConstants.SUFFIX = "`";
 		try {
-			return matches(conn, c, condition.apply(c));
+			return matchedIds(conn, c, condition.apply(c));
 		} finally {
 			SQLConstants.SUFFIX = old;
 		}
+	}
+
+	private static boolean sqlite(Connection conn, Case c, Function<Case, ConditionAndWrapper> condition) throws SQLException {
+		return sqliteIds(conn, c, condition).size() == 1;
 	}
 
 	private static String show(String s) {
@@ -172,10 +204,64 @@ class InMemorySqlHelperLikeTest {
 		assertEquals(List.of(), differences);
 	}
 
-	private static boolean real(WafDatabaseFixture f, Case c, ConditionAndWrapper condition) throws SQLException {
-		try (Connection conn = f.dataSource.getConnection()) {
-			return matches(conn, c, condition);
+	@Test
+	void literalLikeFollowsSqlite() throws Exception {
+		List<String> differences = new ArrayList<>();
+		try (Connection lite = openSqlite()) {
+			for (LiteralCase c : LITERAL_CASES) {
+				compare(c, localIds(lite, c.input()), differences);
+			}
 		}
+		assertEquals(List.of(), differences);
+	}
+
+	@Test
+	@EnabledIfEnvironmentVariable(named = WafDatabaseFixture.ACCEPTANCE, matches = "1")
+	void literalLikeMatchesRealDatabases() throws Exception {
+		List<String> differences = new ArrayList<>();
+		try (var f = WafDatabaseFixture.open(); Connection lite = openSqlite()) {
+			f.createBaselineTables();
+			System.out.println("LIKE-TABLE | 種類 | 字串 | 條件 | 預期 | InMemory | SQLite | " + f.type + " |");
+			for (LiteralCase c : LITERAL_CASES) {
+				Map<String, List<String>> actual = localIds(lite, c.input());
+				actual.put(f.type, realIds(f, c.input(), like(c.input())));
+				System.out.println("LIKE-TABLE | LITERAL | " + show(c.input().text()) + " | " + show(c.input().value()) + " | " + c.expected()
+						+ " | " + actual.get("InMemory") + " | " + actual.get("SQLite") + " | " + actual.get(f.type) + " |");
+				compare(c, actual, differences);
+			}
+		}
+		assertEquals(List.of(), differences);
+	}
+
+	/** InMemory 與 SQLite 兩端命中的 id，依端名分開 */
+	private static Map<String, List<String>> localIds(Connection lite, Case c) throws SQLException {
+		Map<String, List<String>> actual = new LinkedHashMap<>();
+		actual.put("InMemory", inMemoryIds(c, like(c)));
+		actual.put("SQLite", sqliteIds(lite, c, InMemorySqlHelperLikeTest::like));
+		return actual;
+	}
+
+	/** 每一端先各自對預期，再比各端是否相同；不符的都記下來，跑完全部的列才斷言 */
+	private static void compare(LiteralCase c, Map<String, List<String>> actual, List<String> differences) {
+		String row = show(c.input().text()) + " LIKE " + show(c.input().value());
+		actual.forEach((side, ids) -> {
+			if (!c.expected().equals(ids)) {
+				differences.add(row + " 預期=" + c.expected() + " " + side + "=" + ids);
+			}
+		});
+		if (new HashSet<>(actual.values()).size() != 1) {
+			differences.add(row + " 各端不同 " + actual);
+		}
+	}
+
+	private static List<String> realIds(WafDatabaseFixture f, Case c, ConditionAndWrapper condition) throws SQLException {
+		try (Connection conn = f.dataSource.getConnection()) {
+			return matchedIds(conn, c, condition);
+		}
+	}
+
+	private static boolean real(WafDatabaseFixture f, Case c, ConditionAndWrapper condition) throws SQLException {
+		return realIds(f, c, condition).size() == 1;
 	}
 
 	private static void print(String kind, Case c, boolean memory, boolean sqlite, boolean real) {

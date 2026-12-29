@@ -175,6 +175,17 @@ class ServerControllerAddOverTest {
 		ReflectUtil.setFieldValue(controller, "serverService", real);
 	}
 
+	/** E-906（E-828 條件 42）：listen 是 null 也算不合規，擋下且不存檔 */
+	@Test
+	void nullListenIsRejected() {
+		JsonResult result = save(http(null));
+
+		assertFalse(result.isSuccess());
+		assertEquals(m.get("serverStr.listenInvalid"), result.getMsg());
+		assertEquals(0, httpSaves);
+		assertEquals(0L, sql.findAllCount(Server.class));
+	}
+
 	@Test
 	void rejectsInvalidServerFields() {
 		for (String name : new String[] { "a.test; error_log /tmp/x", "\"><img src=x onerror=alert(1)>" }) {

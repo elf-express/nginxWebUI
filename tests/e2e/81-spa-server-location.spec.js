@@ -409,6 +409,15 @@ test('websocket and cors kept in Vue', async ({ page }) => {
   expect((await detail(page, copy)).locationList).toMatchObject(flags);
 });
 
+test('no websocket or cors checkbox in Vue edit', async ({ page }) => {
+  await editFlagged(page);
+  await expect(inputFor(rows(page), 'listenPath')).toHaveValue('/original');
+  for (const key of ['websocket', 'cros']) {
+    expect(msg(key), key).toBeTruthy();
+    await expect(form(page).getByRole('checkbox', { name: msg(key), exact: true }), key).toHaveCount(0);
+  }
+});
+
 test('websocket and cors kept on passthrough', async ({ page }) => {
   const id = await editFlagged(page);
   await setType(rows(page), 4);

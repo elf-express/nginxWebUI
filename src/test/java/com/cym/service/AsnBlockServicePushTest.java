@@ -152,6 +152,73 @@ class AsnBlockServicePushTest {
 		assertEquals("lapi_unavailable", saved.getLastError());
 	}
 
+	private static final List<String> THREE_CIDRS = List.of("198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32");
+
+	@Test
+	void lapiUnavailableDuringBanStopsPush() {
+		String id = intent();
+		lapi.postAlertsStatus = 503;
+
+		assertThrows(CrowdSecClient.LapiUnavailableException.class,
+				() -> service(PASSWORD, THREE_CIDRS).pushIntent(id));
+
+		assertEquals(1, lapi.alertBodies.size());
+		AsBlockIntent saved = sql.findById(id, AsBlockIntent.class);
+		assertEquals(AsBlockIntent.STATUS_FAILED, saved.getStatus());
+		assertEquals("lapi_unavailable", saved.getLastError());
+	}
+
+	/** 第一個網段已寫進 LAPI，第二個回 503：停下來，不再送第三個 */
+	@Test
+	void lapiUnavailableMidPushStopsAndKeepsEarlierBans() {
+		String id = intent();
+		AtomicInteger bans = new AtomicInteger();
+		CrowdSecClient client = new CrowdSecClient() {
+			@Override
+			public void banRange(String cidr, String duration, String reason) {
+				if (bans.getAndIncrement() == 1) {
+					lapi.postAlertsStatus = 503;
+				}
+				super.banRange(cidr, duration, reason);
+			}
+		};
+		AsnBlockService service = service(PASSWORD, THREE_CIDRS);
+		client.credentials = service.crowdSecClient.credentials;
+		ReflectUtil.setFieldValue(service, "crowdSecClient", client);
+
+		assertThrows(CrowdSecClient.LapiUnavailableException.class, () -> service.pushIntent(id));
+
+		assertEquals(2, lapi.alertBodies.size());
+		AsBlockIntent saved = sql.findById(id, AsBlockIntent.class);
+		assertEquals(AsBlockIntent.STATUS_FAILED, saved.getStatus());
+		assertEquals("lapi_unavailable", saved.getLastError());
+	}
+
+	/** 4xx 只算那一段失敗，其餘網段照送 */
+	@Test
+	void plainHttpErrorDuringBanContinuesPush() {
+		String id = intent();
+		lapi.postAlertsStatus = 400;
+
+		service(PASSWORD, THREE_CIDRS).pushIntent(id);
+
+		assertEquals(3, lapi.alertBodies.size());
+		AsBlockIntent saved = sql.findById(id, AsBlockIntent.class);
+		assertEquals(AsBlockIntent.STATUS_FAILED, saved.getStatus());
+		assertEquals("all_failed", saved.getLastError());
+	}
+
+	@Test
+	void revokeStopsOnLapiServerError() {
+		String id = intent();
+		lapi.deleteStatus = 503;
+
+		assertThrows(CrowdSecClient.LapiUnavailableException.class, () -> service(PASSWORD).revokeByReasonTag(TAG));
+
+		assertEquals(1, lapi.deletes.size());
+		assertEquals(AsBlockIntent.STATUS_CANDIDATE, sql.findById(id, AsBlockIntent.class).getStatus());
+	}
+
 	@Test
 	void revokeByReasonTagDeletesByScenario() {
 		String id = intent();

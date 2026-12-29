@@ -405,8 +405,8 @@ test('cmd check runs every node', async ({ page, nodes }) => {
   await expect(lines).toHaveCount(2);
   await expect(lines.filter({ hasText: a.address })).toHaveText(a.address + '> ok');
   await expect(lines.filter({ hasText: ui.t('local') })).toHaveText(/>\s*\S+/);
-  // 依清單順序執行：先勾遠端節點，本機仍排第一
-  await expect(lines).toHaveText([new RegExp('^\\s*' + ui.t('local') + '>\\s*\\S+'), a.address + '> ok']);
+  // 照勾選的先後執行
+  await expect(lines).toHaveText([a.address + '> ok', new RegExp('^\\s*' + ui.t('local') + '>\\s*\\S+')]);
   await ui.result.locator('.ant-modal-close').click();
   await expect(ui.result).toBeHidden();
   await expect(ui.picker('cmd-servers')).toContainText(a.descr);

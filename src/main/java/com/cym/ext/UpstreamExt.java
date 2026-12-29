@@ -8,7 +8,6 @@ import com.cym.model.UpstreamServer;
 public class UpstreamExt {
 	Upstream upstream;
 	List<UpstreamServer> upstreamServerList;
-	String serverStr;
 	String paramJson;
 	
 	
@@ -18,14 +17,6 @@ public class UpstreamExt {
 
 	public void setParamJson(String paramJson) {
 		this.paramJson = paramJson;
-	}
-
-	public String getServerStr() {
-		return serverStr;
-	}
-
-	public void setServerStr(String serverStr) {
-		this.serverStr = serverStr;
 	}
 
 	public Upstream getUpstream() {

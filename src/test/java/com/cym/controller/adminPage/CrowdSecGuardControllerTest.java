@@ -152,6 +152,16 @@ class CrowdSecGuardControllerTest {
 	}
 
 	@Test
+	void singleTrailingFieldRowsStayOutWhenSiteSelected() throws Exception {
+		writeLog("203.0.113.9 - - [23/Oct/2026:10:00:00 +0000] \"GET /a HTTP/1.1\" 444 0 \"-\" \"curl/8.0\" \"198.51.100.9\"");
+		server("a", "a.example.com", null).setDef(1);
+
+		assertEquals(List.of(), siteIps("a"));
+		assertEquals(List.of("203.0.113.9"), CrowdSecGuardController.readBlocked(log, null, SINCE).rows().stream()
+				.map(BlockedRequestLogReader.Row::ip).toList());
+	}
+
+	@Test
 	void noHostRowsListedWithoutSiteFilter() throws Exception {
 		writeLog(lineWithoutHostField("203.0.113.1", 444), line("203.0.113.1", 444, "-"),
 				lineWithoutHostField("203.0.113.2", 444));
@@ -584,6 +594,54 @@ class CrowdSecGuardControllerTest {
 		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
 		assertEquals(1, records.size());
 		assertEquals("TW", records.get(0).get("country"));
+	}
+
+	/** 補封鎖時間的 alert 查詢回 5xx：封鎖名單照列，封鎖時間顯示「—」 */
+	@Test
+	@SuppressWarnings("unchecked")
+	void bansKeepDashWhenActiveAlertsUnavailable() {
+		AtomicInteger alertCalls = new AtomicInteger();
+		CrowdSecGuardController controller = new CrowdSecGuardController();
+		ReflectUtil.setFieldValue(controller, "crowdSecClient", new CrowdSecClient() {
+			@Override
+			public boolean canRead() {
+				return true;
+			}
+
+			@Override
+			public boolean isConfigured() {
+				return true;
+			}
+
+			@Override
+			public String listBansRaw(boolean community) {
+				return "[{\"id\":1,\"scope\":\"Ip\",\"value\":\"1.2.3.4\"}]";
+			}
+
+			@Override
+			public String activeDecisionAlertsRaw() {
+				alertCalls.incrementAndGet();
+				throw new LapiUnavailableException("crowdsec activeDecisionAlerts HTTP 503");
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "geoLookup", new GeoLookup() {
+			@Override
+			public Country country(String ip) {
+				return Country.of("TW");
+			}
+		});
+
+		JsonResult result = controller.bans("local", "", 1, 20);
+
+		assertEquals(1, alertCalls.get());
+		assertTrue(result.isSuccess());
+		Map<String, Object> obj = (Map<String, Object>) result.getObj();
+		List<Map<String, Object>> records = (List<Map<String, Object>>) obj.get("records");
+		assertEquals(1, records.size());
+		assertEquals("1.2.3.4", records.get(0).get("value"));
+		assertTrue(records.get(0).containsKey("createdAt"));
+		assertEquals(null, records.get(0).get("createdAt"));
+		assertEquals(false, obj.get("createdAvailable"));
 	}
 
 	@Test

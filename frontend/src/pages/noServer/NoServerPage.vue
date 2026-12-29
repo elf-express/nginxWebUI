@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Alert, Button, ConfigProvider, Result } from 'ant-design-vue'
 import { antLocaleOf } from '../../shared/antLocale'
 import { ApiError, SessionExpiredError } from '../../shared/http'
@@ -9,7 +9,7 @@ import { backToLocal, logout } from './api'
 
 const theme = { token: { colorPrimary: '#1e9fff' } }
 const locale = antLocaleOf(loginState.data!.lang)
-// 兩個按鈕共用：一個送出後另一個也不能送。離開頁面時不清掉，免得換頁前又按一次
+// 兩個按鈕共用：一個送出後另一個也不能送。離開頁面時不清掉，免得換頁前又按一次；從 bfcache 回來時重設
 const busy = ref<'local' | 'logout' | null>(null)
 const error = ref('')
 
@@ -39,6 +39,16 @@ async function onLogout() {
     busy.value = null
   }
 }
+
+// 從 bfcache 回來時頁面狀態還在，兩個按鈕會停在離開時的忙碌狀態，要重設才能再按
+function onPageShow(event: PageTransitionEvent): void {
+  if (!event.persisted) return
+  busy.value = null
+  error.value = ''
+}
+
+onMounted(() => addEventListener('pageshow', onPageShow))
+onBeforeUnmount(() => removeEventListener('pageshow', onPageShow))
 </script>
 
 <template>

@@ -27,9 +27,7 @@ import com.cym.model.Admin;
 import com.cym.model.Setting;
 import com.cym.service.ConfService;
 import com.cym.service.NginxTestService;
-import com.cym.service.ServerService;
 import com.cym.service.SettingService;
-import com.cym.service.UpstreamService;
 import com.cym.utils.BaseController;
 import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.ConfWriteLock;
@@ -52,17 +50,11 @@ import cn.hutool.json.JSONObject;
 public class ConfController extends BaseController {
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
-	UpstreamService upstreamService;
-	@Inject
 	SettingService settingService;
-	@Inject
-	ServerService serverService;
 	@Inject
 	ConfService confService;
 	@Inject
 	NginxTestService nginxTestService;
-
-	String aesKey = "aes";
 
 	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
 	public static class LockTimeout extends JsonResult {

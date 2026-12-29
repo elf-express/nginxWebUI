@@ -214,6 +214,23 @@ class CrowdSecControllerTest {
 	}
 
 	@Test
+	void addDecisionKeepsMachineUnauthorizedWhenReloginStillRejected() throws Exception {
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", PASS, KEY)) {
+			useLapi(lapi, PASS);
+			lapi.rejectAllJwt = true;
+
+			JsonResult result = controller.addDecision("192.0.2.1", "4h", "nginxwebui:t");
+
+			assertFalse(result.isSuccess());
+			assertEquals(CrowdSecClient.MachineAuthException.CODE, result.getMsg());
+			assertEquals("crowdsec_machine_unauthorized", result.getMsg());
+			assertEquals(2, lapi.loginAttempts.get());
+			assertTrue(lapi.alertBodies.isEmpty());
+			assertFalse(JSONUtil.toJsonStr(result).contains(PASS));
+		}
+	}
+
+	@Test
 	void decisionsAndDeleteByReasonWithoutBouncerKeyReportBouncerKeyNotConfigured() throws Exception {
 		try (FakeLapi lapi = new FakeLapi("nginxwebui", PASS, KEY)) {
 			useLapi(lapi, PASS);
@@ -323,6 +340,34 @@ class CrowdSecControllerTest {
 			assertFalse(result.isSuccess());
 			assertEquals(CrowdSecClient.LapiUnavailableException.CODE, result.getMsg());
 			assertFalse(JSONUtil.toJsonStr(result).contains(PASS));
+		}
+	}
+
+	@Test
+	void addDecisionReportsLapiUnavailableWhenAlertPostFailsServerSide() throws Exception {
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", PASS, KEY)) {
+			useLapi(lapi, PASS);
+			lapi.postAlertsStatus = 502;
+
+			JsonResult result = controller.addDecision("192.0.2.1", "4h", "nginxwebui:t");
+
+			assertFalse(result.isSuccess());
+			assertEquals(CrowdSecClient.LapiUnavailableException.CODE, result.getMsg());
+			assertFalse(JSONUtil.toJsonStr(result).contains(PASS));
+			assertEquals(1, lapi.alertBodies.size());
+		}
+	}
+
+	@Test
+	void alertsReportLapiUnavailableOnServerError() throws Exception {
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", PASS, KEY)) {
+			useLapi(lapi, PASS);
+			lapi.alertsStatus = 503;
+
+			JsonResult result = controller.alerts(5, 1);
+
+			assertFalse(result.isSuccess());
+			assertEquals(CrowdSecClient.LapiUnavailableException.CODE, result.getMsg());
 		}
 	}
 

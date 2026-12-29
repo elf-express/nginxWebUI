@@ -97,7 +97,6 @@ export default defineConfig({
         chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: (asset) => {
           if (asset.names.includes('LogTailPage.css')) return 'logTail[extname]'
-          if (asset.names.includes('DashboardPage.css')) return 'dashboard[extname]'
           return asset.names.some((name) => name.endsWith('.css')) ? '[name][extname]' : '[name]-[hash][extname]'
         },
         // echarts／zrender 拆成獨立 chunk：各頁共用圖表函式庫，避免 chunk 回頭 import 入口

@@ -96,3 +96,9 @@ export function collectServers(checked: string[], nodes: PickerNode[], disabled?
   visit(nodes, false)
   return [...servers]
 }
+
+export function keepTickOrder(previous: readonly string[], next: readonly string[]): string[] {
+  const ticked = new Set(next)
+  // A Set keeps first-insertion order, so servers already ticked stay ahead of new ones.
+  return [...new Set([...previous.filter(id => ticked.has(id)), ...next])]
+}

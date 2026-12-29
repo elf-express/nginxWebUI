@@ -40,7 +40,7 @@ import {
 
 /**
  * canManage：超管才有 QPS 重試與停用（E-624），預設 false；
- * headingLevel：嵌在 Vue 監控首頁時是 2（整頁只有一個 h1），舊頁照舊是 1；
+ * headingLevel：嵌在 Vue 監控首頁時是 2（整頁只有一個 h1），未指定時是 1；
  * extraCards：接在原有統計卡之後的卡片（E-833）；沒給時標記與樣式不變。
  */
 const props = withDefaults(defineProps<{ canManage?: boolean; headingLevel?: 1 | 2; extraCards?: StatCard[] }>(), {

@@ -70,7 +70,7 @@ async function switchToNewNode(stub, label) {
 }
 
 async function localType() {
-  return (await (await apiPost(root, '/adminPage/login/getLocalType')).json()).obj;
+  return (await (await root.get('/adminPage/shell/bootstrap')).json()).obj.node.label;
 }
 
 /** 以同一個 session 送一個會轉發的請求，不跟隨轉址 */
