@@ -5,6 +5,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
 const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, syncWafEvents } = require('./helpers');
+const { startFakeLapi: startSharedFakeLapi } = require('./fixtures/fake-lapi');
 
 // E-865「WAF 事件」分頁：同一個請求的 vpatch 與 CRS alert 差一秒也只列一列；同一列的同名規則只列一次。
 // 要經過真的同步、資料庫交易與畫面，單元測試看不到最後列出的列數與規則。
@@ -57,34 +58,8 @@ function alerts() {
 }
 
 function startFakeLapi(body) {
-  const tokens = new Set();
-  const server = http.createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const send = (code, value) => {
-        res.writeHead(code, { 'Content-Type': 'application/json' });
-        res.end(typeof value === 'string' ? value : JSON.stringify(value));
-      };
-      if (url.pathname === '/v1/watchers/login') {
-        const token = crypto.randomBytes(8).toString('hex');
-        tokens.add(token);
-        return send(200, { code: 200, expire: '2099-01-01T00:00:00Z', token });
-      }
-      if (url.pathname === '/v1/alerts') {
-        if (!tokens.has(String(req.headers.authorization || '').replace(/^Bearer /, ''))) {
-          return send(401, { message: 'Token is expired' });
-        }
-        // 缺口探測（limit=1）回空陣列；其他回固定的 alert（重複拉取由 alert id 去重）
-        return send(200, url.searchParams.get('limit') === '1' ? '[]' : body);
-      }
-      if (url.pathname === '/v1/decisions') {
-        return send(200, 'null');
-      }
-      return send(404, { message: 'not found' });
-    });
-  });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+  // 缺口探測（limit=1）回空陣列；其他回固定的 alert（重複拉取由 alert id 去重）
+  return startSharedFakeLapi({ alerts: (url) => (url.searchParams.get('limit') === '1' ? '[]' : body) });
 }
 
 function waitForReady(timeoutMs = 90000) {

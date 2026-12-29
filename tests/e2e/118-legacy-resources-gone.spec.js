@@ -131,3 +131,16 @@ test('dashboard works without its entry', async ({ page }) => {
   expect(await statusesOf(page.request, ['/js/spa/dashboard.css'])).toEqual({ '/js/spa/dashboard.css': 404 });
   expect(entryRequests).toEqual([]);
 });
+
+test('getLocalType answers 404', async ({ page }) => {
+  await login(page);
+  const url = '/adminPage/login/getLocalType';
+  expect(await statusesOf(page.request, [url])).toEqual({ [url]: 404 });
+  expect((await csrfPost(page, url, { maxRedirects: 0 })).status()).toBe(404);
+});
+
+test('legacy help image answers 404', async ({ page }) => {
+  await login(page);
+  const url = encodeURI('/img/向导.png');
+  expect(await statusesOf(page.request, [url])).toEqual({ [url]: 404 });
+});

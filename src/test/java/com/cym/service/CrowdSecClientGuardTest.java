@@ -8,10 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntConsumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.testsupport.FakeLapi;
@@ -207,6 +209,38 @@ class CrowdSecClientGuardTest {
 		CrowdSecClient.LapiUnavailableException e = assertThrows(CrowdSecClient.LapiUnavailableException.class,
 				c::activeDecisionAlertsRaw);
 		assertTrue(e.getMessage() != null && !e.getMessage().contains(PASSWORD));
+	}
+
+	/** 5xx 當成連不上（訊息不含密碼、金鑰與回應內容）；同一個呼叫回 400 時仍是一般失敗 */
+	private void assertServerErrorIsLapiUnavailable(String message, IntConsumer setStatus, Executable call) {
+		setStatus.accept(503);
+		CrowdSecClient.LapiUnavailableException e = assertThrows(CrowdSecClient.LapiUnavailableException.class, call);
+		assertEquals(message + " HTTP 503", e.getMessage());
+		assertFalse(e.getMessage().contains(PASSWORD), e.getMessage());
+		assertFalse(e.getMessage().contains(KEY), e.getMessage());
+		assertFalse(e.getMessage().contains("error"), e.getMessage());
+
+		setStatus.accept(400);
+		IllegalStateException plain = assertThrows(IllegalStateException.class, call);
+		assertFalse(plain instanceof CrowdSecClient.LapiUnavailableException);
+		assertEquals(message + " HTTP 400", plain.getMessage());
+	}
+
+	@Test
+	void activeDecisionAlertsServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+		assertServerErrorIsLapiUnavailable("crowdsec activeDecisionAlerts", status -> lapi.alertsStatus = status,
+				c::activeDecisionAlertsRaw);
+	}
+
+	@Test
+	void decisionsForIpServerErrorIsLapiUnavailable() {
+		CrowdSecClient c = client();
+		assertServerErrorIsLapiUnavailable("crowdsec decisions", status -> lapi.decisionsStatus = status,
+				() -> c.decisionsForIpRaw("203.0.113.5"));
+		// 封鎖名單走同一個 GET /v1/decisions
+		assertServerErrorIsLapiUnavailable("crowdsec decisions", status -> lapi.decisionsStatus = status,
+				() -> c.listBansRaw(false));
 	}
 
 	@Test

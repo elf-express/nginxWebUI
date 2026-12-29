@@ -77,7 +77,7 @@ public class CrowdSecClient {
 		}
 	}
 
-	/** LAPI 暫時無法使用：登入回 401／403 以外的狀態碼（5xx、429 等）或連線失敗。訊息只含狀態碼，不含密碼與回應內容 */
+	/** LAPI 暫時無法使用：連線失敗、各端點回 5xx，或登入回 401／403 以外的狀態碼（5xx、429 等）。訊息只含狀態碼，不含密碼與回應內容 */
 	public static class LapiUnavailableException extends IllegalStateException {
 		private static final long serialVersionUID = 1L;
 		public static final String CODE = "crowdsec_lapi_unavailable";
@@ -442,9 +442,13 @@ public class CrowdSecClient {
 				.header("Content-Type", "application/json")
 				.body(jsonBody)
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec " + type + " " + scope + " HTTP " + status);
+			}
 			if (!resp.isOk()) {
 				throw new IllegalStateException(
-						"crowdsec " + type + " " + scope + " HTTP " + resp.getStatus() + " " + resp.body());
+						"crowdsec " + type + " " + scope + " HTTP " + status + " " + resp.body());
 			}
 		}
 	}
@@ -476,8 +480,12 @@ public class CrowdSecClient {
 				.header("User-Agent", USER_AGENT)
 				.bearerAuth(t)
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec deleteDecisions HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec deleteDecisions HTTP " + resp.getStatus() + " " + resp.body());
+				throw new IllegalStateException("crowdsec deleteDecisions HTTP " + status + " " + resp.body());
 			}
 			return parseDeleted(resp.body());
 		}
@@ -496,9 +504,13 @@ public class CrowdSecClient {
 				.header("User-Agent", USER_AGENT)
 				.bearerAuth(t)
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec deleteDecision HTTP " + status);
+			}
 			if (!resp.isOk()) {
 				throw new IllegalStateException(
-						"crowdsec deleteDecision HTTP " + resp.getStatus() + " " + resp.body());
+						"crowdsec deleteDecision HTTP " + status + " " + resp.body());
 			}
 		}
 	}
@@ -528,8 +540,12 @@ public class CrowdSecClient {
 				.header("User-Agent", USER_AGENT)
 				.header("X-Api-Key", credentials.bouncerKey().value())
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec listDecisions HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec listDecisions HTTP " + resp.getStatus() + " " + resp.body());
+				throw new IllegalStateException("crowdsec listDecisions HTTP " + status + " " + resp.body());
 			}
 			return resp.body();
 		}
@@ -543,8 +559,12 @@ public class CrowdSecClient {
 				.header("User-Agent", USER_AGENT)
 				.bearerAuth(t)
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec listAlerts HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec listAlerts HTTP " + resp.getStatus() + " " + resp.body());
+				throw new IllegalStateException("crowdsec listAlerts HTTP " + status + " " + resp.body());
 			}
 			return resp.body();
 		}
@@ -610,8 +630,12 @@ public class CrowdSecClient {
 				.header("User-Agent", USER_AGENT)
 				.bearerAuth(t)
 				.timeout(DEFAULT_TIMEOUT_MS))) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec activeDecisionAlerts HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec activeDecisionAlerts HTTP " + resp.getStatus());
+				throw new IllegalStateException("crowdsec activeDecisionAlerts HTTP " + status);
 			}
 			return resp.body();
 		}
@@ -669,7 +693,7 @@ public class CrowdSecClient {
 		return deleted;
 	}
 
-	/** 連線失敗（連不上、逾時）丟 LapiUnavailableException，訊息不含金鑰；LAPI 有回應但狀態碼不是 2xx 仍丟 IllegalStateException */
+	/** 連不上、逾時或 LAPI 回 5xx 丟 LapiUnavailableException，訊息不含金鑰；其他非 2xx 仍丟 IllegalStateException */
 	private String getDecisions(String query) {
 		HttpResponse response;
 		try {
@@ -682,8 +706,12 @@ public class CrowdSecClient {
 			throw new LapiUnavailableException("crowdsec decisions unreachable", e);
 		}
 		try (HttpResponse resp = response) {
+			int status = resp.getStatus();
+			if (status >= 500 && status <= 599) {
+				throw new LapiUnavailableException("crowdsec decisions HTTP " + status);
+			}
 			if (!resp.isOk()) {
-				throw new IllegalStateException("crowdsec decisions HTTP " + resp.getStatus());
+				throw new IllegalStateException("crowdsec decisions HTTP " + status);
 			}
 			return resp.body();
 		}

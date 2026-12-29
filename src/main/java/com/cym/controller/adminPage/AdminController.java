@@ -340,7 +340,7 @@ public class AdminController extends BaseController {
 
 	// ───────────── 品牌 Logo 上傳 ─────────────
 	// 上傳 logo（png/jpg/jpeg/svg、上限 200 KB），存到 homeConfig.home + "brand-logo.<ext>"
-	// 副檔名記在 setting key="brandLogoExt"，AppFilter 讀取注入 ${brandLogoUrl} 給 header.html
+	// 副檔名記在 setting key="brandLogoExt"，由 shell/bootstrap 的 brand.logoUrl 回給外框
 	@Mapping("uploadLogo")
 	public JsonResult uploadLogo(UploadedFile file) {
 		if (file == null) {

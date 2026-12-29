@@ -150,10 +150,10 @@ class ShellControllerTest {
 
 	/** v4 四組：key、labelKey、icon，以及超管的項目順序（Plan Task 7「產出」的表） */
 	private static final List<List<String>> V4_GROUPS = List.of(
-			List.of("config", "menuStr.groupConfig", "layui-icon-set-fill"),
-			List.of("security", "menuStr.groupSecurity", "layui-icon-auz"),
-			List.of("observability", "menuStr.groupObservability", "layui-icon-log"),
-			List.of("system", "menuStr.remoteTitle", "layui-icon-engine"));
+			List.of("config", "menuStr.groupConfig", "set-fill"),
+			List.of("security", "menuStr.groupSecurity", "auz"),
+			List.of("observability", "menuStr.groupObservability", "log"),
+			List.of("system", "menuStr.remoteTitle", "engine"));
 	private static final List<List<String>> V4_ITEMS = List.of(
 			List.of("basic", "http", "stream", "upstream", "server", "conf", "template"),
 			List.of("protectionCert", "crowdsecGuard", "siteResource"),
@@ -220,24 +220,24 @@ class ShellControllerTest {
 
 	/** 超管選單的全部項目，依顯示順序；首頁在最前 */
 	private static final List<MenuItem> MENU_ITEMS = List.of(
-			new MenuItem("/adminPage/monitor", null, "layui-icon-chart-screen", "menuStr.monitor"),
-			new MenuItem("/adminPage/basic", null, "layui-icon-set", "menuStr.basic"),
-			new MenuItem("/adminPage/http", null, "layui-icon-website", "menuStr.http"),
-			new MenuItem("/adminPage/stream", null, "layui-icon-share", "menuStr.stream"),
-			new MenuItem("/adminPage/upstream", null, "layui-icon-cols", "menuStr.upstream"),
-			new MenuItem("/adminPage/server", null, "layui-icon-transfer", "menuStr.server"),
-			new MenuItem("/adminPage/conf", null, "layui-icon-ok-circle", "menuStr.conf"),
-			new MenuItem("/adminPage/template", null, "layui-icon-template", "menuStr.template"),
-			new MenuItem("/adminPage/protectionCert", null, "layui-icon-auz", "menuStr.protectionCert"),
-			new MenuItem("/adminPage/crowdsecGuard", null, "layui-icon-vercode", "menuStr.crowdsecGuard"),
-			new MenuItem("/adminPage/siteResource", null, "layui-icon-folder", "menuStr.siteResource"),
-			new MenuItem("/adminPage/log", null, "layui-icon-log", "menuStr.log"),
-			new MenuItem("/adminPage/operateLog", null, "layui-icon-list", "menuStr.operateLog"),
-			new MenuItem("/adminPage/export", null, "layui-icon-export", "menuStr.export"),
-			new MenuItem("/adminPage/remote", null, "layui-icon-console", "menuStr.remote"),
-			new MenuItem("/adminPage/admin", null, "layui-icon-group", "menuStr.admin"),
-			new MenuItem("/adminPage/sso", null, "layui-icon-key", "menuStr.sso"),
-			new MenuItem("/doc/api.html", "_blank", "layui-icon-read", "menuStr.doc"));
+			new MenuItem("/adminPage/monitor", null, "chart-screen", "menuStr.monitor"),
+			new MenuItem("/adminPage/basic", null, "set", "menuStr.basic"),
+			new MenuItem("/adminPage/http", null, "website", "menuStr.http"),
+			new MenuItem("/adminPage/stream", null, "share", "menuStr.stream"),
+			new MenuItem("/adminPage/upstream", null, "cols", "menuStr.upstream"),
+			new MenuItem("/adminPage/server", null, "transfer", "menuStr.server"),
+			new MenuItem("/adminPage/conf", null, "ok-circle", "menuStr.conf"),
+			new MenuItem("/adminPage/template", null, "template", "menuStr.template"),
+			new MenuItem("/adminPage/protectionCert", null, "auz", "menuStr.protectionCert"),
+			new MenuItem("/adminPage/crowdsecGuard", null, "vercode", "menuStr.crowdsecGuard"),
+			new MenuItem("/adminPage/siteResource", null, "folder", "menuStr.siteResource"),
+			new MenuItem("/adminPage/log", null, "log", "menuStr.log"),
+			new MenuItem("/adminPage/operateLog", null, "list", "menuStr.operateLog"),
+			new MenuItem("/adminPage/export", null, "export", "menuStr.export"),
+			new MenuItem("/adminPage/remote", null, "console", "menuStr.remote"),
+			new MenuItem("/adminPage/admin", null, "group", "menuStr.admin"),
+			new MenuItem("/adminPage/sso", null, "key", "menuStr.sso"),
+			new MenuItem("/doc/api.html", "_blank", "read", "menuStr.doc"));
 
 	@Test
 	void menuItemsMatchFixedTable() {
@@ -278,7 +278,7 @@ class ShellControllerTest {
 	}
 
 	@Test
-	void nodeLabelFollowsGetLocalType() {
+	void nodeLabelFollowsSessionLocalType() {
 		assertEquals(Map.of("kind", "local", "label", "本機"), ShellController.node("local", null, "本機"));
 		Remote remote = new Remote();
 		remote.setIp("127.0.0.1");

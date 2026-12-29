@@ -208,7 +208,5 @@ test('anonymous pages hide version and node', async () => {
   expect(html).toContain('id="app"');
   expect(html).not.toContain(projectVersion());
 
-  const localType = await (await api.post(`${LOGIN}/getLocalType`)).json();
-  expect(localType.success).toBe(false);
-  expect(localType.obj ?? null).toBeNull();
+  expect((await api.post(`${LOGIN}/getLocalType`, NO_FOLLOW)).status()).toBe(404);
 });

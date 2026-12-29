@@ -70,10 +70,19 @@ const SAVE = '/adminPage/monitor/addNginxGiudeOver';
 const LOAD_A = { cpuRatio: '12.34%', memRatio: '45.60%', cpuCount: 4, threadCount: 8, usedMemory: '1.00G', totalMemorySize: '8.00G' };
 const LOAD_B = { cpuRatio: '56.78%', memRatio: '67.89%', cpuCount: 4, threadCount: 8, usedMemory: '2.00G', totalMemorySize: '8.00G' };
 
+const STATS = ['requests', 'uniqueIps', 'status4xx', 'status5xx', 'wafBlocks', 'cpu', 'mem', 'disk'];
+const DISK_SUMMARY = { used: '3.00G', total: '12.00G', percent: 25 };
+const XSS = '<img src=x onerror=window.__x=1>';
+
 /** 字典值的 {0}、{1} 位置替換，同 shared/i18n.ts 的 t() */
 function fmt(key, ...args) {
   return msg(key).replace(/\{(\d+)\}/g, (whole, index) => (args[index] === undefined ? whole : String(args[index])));
 }
+
+/** 上排統計卡（E-838）；label、value、sub、node 是卡片裡的四段文字 */
+const stat = (page, name) => page.locator('#dashboardApp').getByTestId(`stat-${name}`);
+const statPart = (page, name, part) => stat(page, name).locator(`.stat-${part}`);
+const usageText = (used, total) => `( ${msg('monitorStr.used')}:${used} / ${msg('monitorStr.total')}:${total} )`;
 
 const okJson = (obj) => ({ json: { success: true, status: '200', obj } });
 const pathOf = (req) => new URL(req.url()).pathname;
@@ -146,42 +155,6 @@ function formOf(req) {
   return Object.fromEntries(params);
 }
 
-/**
- * 在畫布上找系列顏色的像素：legend 是 grid 上方（y < 72）那一區的外框。
- * 版面見 netChart.ts 的 NET_CHART_LAYOUT：標題 4–32、圖例 40–65、grid top 80；72 落在圖例底與 grid 之間，
- * 與舊版（圖例在第一列、y < 56、grid top 64）同樣留 8px，線條最高在 grid 上緣附近也不會被算進圖例；
- * count 是整張圖不透明像素的數量（填色透明度 0.3 不算）
- */
-async function seriesPixels(chart) {
-  return chart.locator('canvas').first().evaluate((canvas) => {
-    const ctx = canvas.getContext('2d');
-    const { width, height } = canvas;
-    const data = ctx.getImageData(0, 0, width, height).data;
-    const ratio = width / canvas.getBoundingClientRect().width;
-    const targets = { send: [108, 80, 243], receive: [0, 202, 149] };
-    const out = {};
-    for (const [name, [r, g, b]] of Object.entries(targets)) {
-      let count = 0;
-      let box = null;
-      for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-          const i = (y * width + x) * 4;
-          if (data[i + 3] < 240 || Math.abs(data[i] - r) > 10 || Math.abs(data[i + 1] - g) > 10 || Math.abs(data[i + 2] - b) > 10) continue;
-          count += 1;
-          const px = x / ratio;
-          const py = y / ratio;
-          if (py >= 72) continue;
-          box = box
-            ? { x1: Math.min(box.x1, px), y1: Math.min(box.y1, py), x2: Math.max(box.x2, px), y2: Math.max(box.y2, py) }
-            : { x1: px, y1: py, x2: px, y2: py };
-        }
-      }
-      out[name] = { count, legend: box && { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 } };
-    }
-    return out;
-  });
-}
-
 async function setHidden(page, hidden) {
   await page.evaluate((value) => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
@@ -205,20 +178,13 @@ test.describe('e624 vue monitor entry', () => {
       await expect(breadcrumb).toContainText(msg('menuStr.monitor'));
       await expect(page.locator('#netDiv')).toHaveCount(0);
       await expect(page.locator('#nginxGuideDiv')).toHaveCount(0);
-      const card = page.getByTestId('system-card');
-      const chart = page.getByTestId('net-chart');
-      await expect(card).toBeVisible();
-      await expect(chart).toBeVisible();
-      const dash = await page.locator('#dashboardApp').boundingBox();
-      const cardBox = await card.boundingBox();
-      expect(dash.y + dash.height).toBeLessThanOrEqual(cardBox.y + 1);
-      // 寬版兩欄：網速圖在系統監控卡右邊；窄版一欄：在下面
-      expect((await chart.boundingBox()).x).toBeGreaterThanOrEqual(cardBox.x + cardBox.width - 1);
-      await page.setViewportSize({ width: 800, height: 900 });
-      await expect.poll(async () => {
-        const [c, n] = [await card.boundingBox(), await chart.boundingBox()];
-        return n.y >= c.y + c.height - 1;
-      }).toBe(true);
+      await expect(stat(page, 'cpu')).toBeVisible();
+      const cards = page.locator('#dashboardApp [data-testid^="stat-"]');
+      await expect(cards).toHaveCount(8);
+      expect(await cards.evaluateAll((els) => els.map((el) => el.dataset.testid))).toEqual(STATS.map((name) => `stat-${name}`));
+      await expect(page.getByTestId('monitor-grid')).toHaveCount(0);
+      await expect(page.locator('[data-testid="net-chart"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="net-card"]')).toHaveCount(0);
     });
   });
 
@@ -251,160 +217,44 @@ test.describe('e624 vue monitor cards', () => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       const release = await routeLoadSequence(page);
       await openVue(page);
-      const cpu = page.getByTestId('cpu-progress');
-      const mem = page.getByTestId('mem-progress');
-      await expect(cpu).toHaveAttribute('aria-valuenow', '12.34', { timeout: 3000 });
-      for (const bar of [cpu, mem]) {
-        await expect(bar).toHaveAttribute('role', 'progressbar');
-        await expect(bar).toHaveAttribute('aria-valuemin', '0');
-        await expect(bar).toHaveAttribute('aria-valuemax', '100');
-      }
-      await expect(page.getByTestId('cpu-section')).toContainText(msg('monitorStr.cpuRatio'));
-      await expect(page.getByTestId('cpu-detail'))
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('12.34%', { timeout: 3000 });
+      await expect(statPart(page, 'cpu', 'label')).toHaveText(msg('monitorStr.cpuRatio'));
+      await expect(statPart(page, 'cpu', 'sub'))
         .toHaveText(`( ${msg('monitorStr.coreCount')}:4 / ${msg('monitorStr.threadCount')}:8 )`);
-      await expect(page.getByTestId('mem-section')).toContainText(msg('monitorStr.memUse'));
-      await expect(mem).toHaveAttribute('aria-valuenow', '45.6');
-      await expect(page.getByTestId('mem-detail')).toHaveText(`( ${msg('monitorStr.used')}:1.00G / ${msg('monitorStr.total')}:8.00G )`);
+      await expect(statPart(page, 'mem', 'label')).toHaveText(msg('monitorStr.memUse'));
+      await expect(statPart(page, 'mem', 'value')).toHaveText('45.60%');
+      await expect(statPart(page, 'mem', 'sub')).toHaveText(usageText('1.00G', '8.00G'));
       release();
-      await expect(cpu).toHaveAttribute('aria-valuenow', '56.78');
-      await expect(mem).toHaveAttribute('aria-valuenow', '67.89');
-      await expect(page.getByTestId('mem-detail')).toHaveText(`( ${msg('monitorStr.used')}:2.00G / ${msg('monitorStr.total')}:8.00G )`);
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('56.78%');
+      await expect(statPart(page, 'mem', 'value')).toHaveText('67.89%');
+      await expect(statPart(page, 'mem', 'sub')).toHaveText(usageText('2.00G', '8.00G'));
     });
   });
 
-  test('disk rows and empty state', async ({ browser }) => {
+  test('disk card and empty state', async ({ browser }) => {
     const disks = [
-      { path: '<b>e624-a</b>', used: '1.00G', total: '2.00G', percent: 50 },
-      { path: '/e624-b', used: '3.00G', total: '8.00G', percent: 37.5 },
+      { path: XSS, used: '1.00G', total: '4.00G', percent: 25 },
+      { path: '/e624-b', used: '2.00G', total: '8.00G', percent: 25 },
     ];
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      await openVue(page, { isInit: true, disks });
-      const rows = page.getByTestId('disk-row');
-      await expect(rows).toHaveCount(2);
-      await expect(rows.nth(0).getByTestId('disk-label')).toHaveText('<b>e624-a</b> (1.00G / 2.00G)');
-      await expect(rows.nth(1).getByTestId('disk-label')).toHaveText('/e624-b (3.00G / 8.00G)');
-      await expect(rows.nth(0).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
-      await expect(rows.nth(1).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '37.5');
-      await expect(page.getByTestId('disk-header')).toHaveText(msg('monitorStr.diskUse'));
-      await expect(page.locator('[data-testid="disk-section"] b')).toHaveCount(0);
-      await expect(page.getByTestId('disk-empty')).toHaveCount(0);
+      await openVue(page, { isInit: true, disks, diskSummary: DISK_SUMMARY });
+      await expect(statPart(page, 'disk', 'label')).toHaveText(msg('monitorStr.diskUse'));
+      await expect(statPart(page, 'disk', 'value')).toHaveText('25.00%');
+      await expect(statPart(page, 'disk', 'sub')).toHaveText(usageText('3.00G', '12.00G'));
+      // 掛載點路徑不顯示，也不會被當成 HTML
+      for (const { path } of disks) await expect(page.locator('#app')).not.toContainText(path);
+      await expect(page.locator('img[src="x"]')).toHaveCount(0);
+      expect(await page.evaluate(() => window.__x)).toBeUndefined();
 
       await page.unroute(PAGE_DATA);
-      await openVue(page, { isInit: true, disks: [] });
-      await expect(page.getByTestId('disk-empty')).toHaveText(msg('commonStr.noData'));
-      await expect(rows).toHaveCount(0);
+      await openVue(page, { isInit: true, disks: [], diskSummary: null });
+      await expect(statPart(page, 'disk', 'value')).toHaveText('—');
+      await expect(statPart(page, 'disk', 'sub')).toHaveText(msg('commonStr.noData'));
     });
-  });
-});
-
-test.describe('e624 vue net chart in another time zone', () => {
-  test.use({ timezoneId: 'Pacific/Kiritimati' });
-
-  test('net chart title legend axis and last ten points', async ({ page }) => {
-    test.setTimeout(90000);
-    // 標題、圖例與 y 軸的 kB/s 畫在 canvas 上讀不到，由 NetChart.test.ts 驗 setOption 的內容
-    await sessionPage(page, TEST_ADMIN, TEST_PASS);
-    const errors = trackPageErrors(page);
-    let responses = 0;
-    await page.route('**' + NETWORK, async (route) => {
-      const value = Math.min(responses + 1, 12);
-      await route.fulfill(okJson({ send: value, receive: value + 0.5, time: '00:00:00' }));
-      responses += 1;
-    });
-    await openVue(page);
-    const chart = page.getByTestId('net-chart');
-    await expect(chart).toHaveAttribute('role', 'img');
-    await expect.poll(() => responses, { timeout: 45000 }).toBeGreaterThanOrEqual(12);
-    await expect(chart).toHaveAttribute('data-point-count', '10');
-    const last = await chart.getAttribute('data-last-time');
-    expect(last).toMatch(/^\d\d:\d\d:\d\d$/);
-    expect(last).not.toBe('00:00:00');
-    const hour = await page.evaluate(() => new Date().getHours());
-    expect(Number(last.slice(0, 2))).toBe(hour);
-    await expect(chart).toHaveAttribute('aria-label', fmt('monitorStr.netChartLabel', 12, 12.5));
-    expect(errors).toEqual([]);
   });
 });
 
 test.describe('e624 vue net chart', () => {
-  test('net chart tooltip colors and resize', async ({ browser }, info) => {
-    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-      // 版面寬度看視窗與外框面板：明確設成 1440、左選單與 AI 面板都展開
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.addInitScript(() => {
-        try {
-          localStorage.setItem('nwu.shell.leftCollapsed', 'false');
-          localStorage.setItem('nwu.shell.rightCollapsed', 'false');
-        } catch { /* about:blank */ }
-      });
-      const shellReady = (left, right) => page.waitForFunction(([l, r]) => document.body?.dataset.adminShell === 'active'
-        && document.body.style.getPropertyValue('--admin-shell-left') === l
-        && document.body.style.getPropertyValue('--admin-shell-right') === r, [left, right]);
-      await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
-      await openVue(page);
-      await shellReady('200px', '300px');
-      const chart = page.getByTestId('net-chart');
-      const canvas = chart.locator('canvas').first();
-      // canvas 與容器同一刻的寬度，加上版面欄數
-      const measure = () => chart.evaluate((el) => ({
-        canvas: el.querySelector('canvas').getBoundingClientRect().width,
-        container: el.clientWidth,
-        columns: getComputedStyle(el.closest('[data-testid="monitor-grid"]')).gridTemplateColumns.split(' ').length,
-      }));
-      const fits = async () => {
-        const { canvas: width, container } = await measure();
-        return Math.abs(width - container) <= 2;
-      };
-      await expect(canvas).toBeVisible();
-      await expect.poll(fits).toBe(true);
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count'))).toBeGreaterThanOrEqual(2);
-      // 兩條線的顏色有套用（舊頁沒有）
-      const before = await seriesPixels(chart);
-      expect(before.send.count).toBeGreaterThan(0);
-      expect(before.receive.count).toBeGreaterThan(0);
-      expect(before.send.legend).not.toBeNull();
-
-      const box = await canvas.boundingBox();
-      const center = { x: box.width / 2, y: box.height / 2 };
-      await canvas.hover({ position: center });
-      const tooltip = chart.locator('div').filter({ hasText: 'kB/s' }).last();
-      await expect(tooltip).toContainText(`${msg('monitorStr.send')}: 3 kB/s`);
-      await expect(tooltip).toContainText(`${msg('monitorStr.receive')}: 7.25 kB/s`);
-
-      // 關掉發送：圖例點一下，再 hover 只剩接收一列
-      await canvas.click({ position: before.send.legend });
-      await expect.poll(async () => (await seriesPixels(chart)).send.count).toBe(0);
-      await page.mouse.move(0, 0);
-      await canvas.hover({ position: { x: center.x + 5, y: center.y } });
-      await expect(tooltip).toContainText(`${msg('monitorStr.receive')}: 7.25 kB/s`);
-      await expect(tooltip).not.toContainText(msg('monitorStr.send'));
-
-      // 1440 改 1000：都是兩欄，容器變窄，canvas 跟著變窄（ResizeObserver → resize()）
-      await expect.poll(fits).toBe(true);
-      const widths = { 1440: await measure() };
-      expect(widths[1440].columns).toBe(2);
-      await page.setViewportSize({ width: 1000, height: 900 });
-      await shellReady('200px', '0px');
-      await expect.poll(async () => (await fits()) && (await measure()).canvas < widths[1440].canvas).toBe(true);
-      widths[1000] = await measure();
-      expect(widths[1000].columns).toBe(2);
-
-      // 900 變一欄，容器反而變寬：canvas 仍等於容器寬，而且和 1440 時不同
-      await page.setViewportSize({ width: 900, height: 900 });
-      await expect.poll(async () => {
-        const width = (await canvas.boundingBox()).width;
-        const container = await chart.evaluate((el) => el.clientWidth);
-        return Math.abs(width - container) <= 2 && Math.abs(width - box.width) > 2;
-      }).toBe(true);
-      widths[900] = await measure();
-      console.log(info.title, JSON.stringify(widths));
-      info.annotations.push({ type: 'net-chart-widths', description: JSON.stringify(widths) });
-      const wide = (await canvas.boundingBox()).width;
-      await chart.evaluate((el) => { el.parentElement.style.width = '300px'; });
-      await expect.poll(async () => (await canvas.boundingBox()).width).toBeLessThan(wide);
-    });
-  });
-
   test('polling does not overlap and pauses when hidden', async ({ browser }) => {
     test.setTimeout(90000);
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
@@ -413,9 +263,9 @@ test.describe('e624 vue net chart', () => {
       let maxInFlight = 0;
       page.on('request', (req) => {
         const path = pathOf(req);
-        if (path !== LOAD && path !== NETWORK) return;
+        if (path !== LOAD) return;
         log.push({ path, at: Date.now() });
-        if (path === LOAD) maxInFlight = Math.max(maxInFlight, ++inFlight);
+        maxInFlight = Math.max(maxInFlight, ++inFlight);
       });
       const done = (req) => {
         if (pathOf(req) === LOAD) inFlight -= 1;
@@ -430,7 +280,7 @@ test.describe('e624 vue net chart', () => {
       await openVue(page);
       await page.waitForTimeout(8000);
       expect(maxInFlight).toBe(1);
-      expect(log.filter((e) => e.path === LOAD).length).toBeGreaterThanOrEqual(2);
+      expect(log.length).toBeGreaterThanOrEqual(2);
 
       await setHidden(page, true);
       // 事件回報有延遲：隱藏前一刻送出的請求可能晚一點才收到
@@ -441,47 +291,84 @@ test.describe('e624 vue net chart', () => {
       // 回前景的請求在 setHidden 的 evaluate 裡同步送出，可能比 evaluate 回傳更早被記錄：先記長度，只算之後新增的
       const before = log.length;
       await setHidden(page, false);
-      await expect.poll(() => [LOAD, NETWORK].map((p) => log.slice(before).filter((e) => e.path === p).length), { timeout: 1000 })
-        .toEqual([1, 1]);
+      await expect.poll(() => log.slice(before).length, { timeout: 1000 }).toBe(1);
       await page.waitForTimeout(1000);
       expect(maxInFlight).toBe(1);
     });
   });
 
-  test('load or network failure shows reload', async ({ browser }) => {
-    test.setTimeout(90000);
+  test('network is never requested and the page has no net chart', async ({ browser }) => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       const network = [];
       page.on('request', (req) => {
-        if (pathOf(req) === NETWORK) network.push(Date.now());
+        if (pathOf(req) === NETWORK) network.push(req.url());
       });
-      await page.route('**' + NETWORK, (route) => route.fulfill({ status: 500, body: '' }));
       await openVue(page);
-      const netError = page.getByTestId('network-error');
-      await expect(netError).toContainText(msg('spaStr.loadFailed'));
-      await expect(netError).toHaveAttribute('role', 'alert');
-      const failedAt = Date.now();
-      await page.waitForTimeout(6000);
-      expect(network.filter((at) => at > failedAt)).toEqual([]);
+      await expect(page.getByTestId('stat-cpu')).toBeVisible();
+      await page.waitForTimeout(10000);
+      expect(network).toEqual([]);
+      const text = await page.locator('body').innerText();
+      // 字典鍵已刪，三種語言的舊標題寫死在這裡
+      for (const title of ['网速统计', 'Network statistics', '網速統計']) expect(text).not.toContain(title);
+      await expect(page.locator('[data-testid="net-chart"]')).toHaveCount(0);
+    });
+  });
 
-      await page.unroute('**' + NETWORK);
-      await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 1, receive: 2, time: '00:00:00' })));
-      const chart = page.getByTestId('net-chart');
-      await expect(page.getByTestId('network-reload')).toHaveText(msg('spaStr.reload'));
-      await page.getByTestId('network-reload').click();
-      await expect(netError).toHaveCount(0);
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { timeout: 8000 }).toBeGreaterThanOrEqual(2);
+  test('load failure shows reload', async ({ browser }) => {
+    test.setTimeout(90000);
+    await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
+      const failure = { json: { success: false, status: '500', msg: 'e624' } };
+      let reply = okJson(LOAD_A);
+      let loads = 0;
+      await page.route('**' + LOAD, (route) => {
+        loads += 1;
+        return route.fulfill(reply);
+      });
+      await openVue(page);
+      const cpu = statPart(page, 'cpu', 'value');
+      const mem = statPart(page, 'mem', 'value');
+      await expect(cpu).toHaveText('12.34%');
 
-      await page.route('**' + LOAD, (route) => route.fulfill({ json: { success: false, status: '500', msg: 'e624' } }));
-      const loadError = page.getByTestId('load-error');
+      reply = failure;
+      const loadError = page.getByTestId('system-load-error');
       await expect(loadError).toContainText(msg('spaStr.loadFailed'));
       await expect(loadError).toHaveAttribute('role', 'alert');
-      await page.unroute('**' + LOAD);
-      await page.route('**' + LOAD, (route) => route.fulfill(okJson(LOAD_B)));
-      await expect(page.getByTestId('load-reload')).toHaveText(msg('spaStr.reload'));
-      await page.getByTestId('load-reload').click();
+      expect(await loadError.evaluate((el) => {
+        const stats = document.querySelector('#dashboardApp .dash-stats');
+        return {
+          follows: (stats.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+          below: el.getBoundingClientRect().top >= stats.getBoundingClientRect().bottom,
+        };
+      })).toEqual({ follows: true, below: true });
+      const stopped = loads;
+      // 這裡驗的是「沒有新的請求」，沒有可等的事件；輪詢間隔 1 秒，6 秒足夠看出沒停
+      await page.waitForTimeout(6000);
+      expect(loads).toBe(stopped);
+      await expect(cpu).toHaveText('12.34%');
+      await expect(mem).toHaveText('45.60%');
+
+      reply = okJson(LOAD_B);
+      const reload = loadError.getByTestId('load-reload');
+      await expect(reload).toHaveText(msg('spaStr.reload'));
+      await reload.click();
       await expect(loadError).toHaveCount(0);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '56.78');
+      await expect(cpu).toHaveText('56.78%');
+      await expect(mem).toHaveText('67.89%');
+
+      // 第一次就失敗：沒有上次的值可留。先等錯誤列出現，才不會把載入中的「—」當成結果
+      reply = failure;
+      await page.goto(VUE_URL);
+      await expect(loadError).toBeVisible();
+      for (const name of ['cpu', 'mem']) {
+        await expect(statPart(page, name, 'value'), name).toHaveText('—');
+        await expect(statPart(page, name, 'sub'), name).toHaveCount(0);
+        await expect(stat(page, name), name).not.toHaveAttribute('aria-busy', 'true');
+      }
+      reply = okJson(LOAD_A);
+      await reload.click();
+      await expect(loadError).toHaveCount(0);
+      await expect(cpu).toHaveText('12.34%');
+      await expect(mem).toHaveText('45.60%');
     });
   });
 });
@@ -709,11 +596,8 @@ test.describe('e624 vue roles and dashboard', () => {
       await expect(page.locator('.ant-modal')).toHaveCount(0);
       await expect(page.getByRole('button', { name: msg('monitorStr.init'), exact: true })).toHaveCount(0);
       await expect(page.getByTestId('init-open')).toHaveCount(0);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '56.78');
-      const chart = page.getByTestId('net-chart');
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count'))).toBeGreaterThanOrEqual(1);
-      const points = Number(await chart.getAttribute('data-point-count'));
-      await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { timeout: 8000 }).toBeGreaterThan(points);
+      // 3 秒內 CPU 卡數字更新過（第二次 load 才回 LOAD_B）
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('56.78%', { timeout: 3000 });
       await page.locator('#adminShellApp nav a[href$="/adminPage/basic"]').click();
       await expect(page).toHaveURL(/\/adminPage\/basic(\?|$)/);
     });
@@ -739,6 +623,11 @@ test.describe('e624 vue roles and dashboard', () => {
       page.on('request', (req) => {
         if (pathOf(req).includes('/js/spa/chunks/DashboardPage-')) chunks.push(pathOf(req));
       });
+      let loads = 0;
+      await page.route('**' + LOAD, (route) => {
+        loads += 1;
+        return route.fulfill(okJson(LOAD_A));
+      });
       // 檔名帶 hash，先正常開一次才知道；也確認攔的真的是儀表板分塊
       await openVue(page);
       await expect(page.locator('#dashboardApp .dashboard')).toBeVisible();
@@ -747,16 +636,24 @@ test.describe('e624 vue roles and dashboard', () => {
       const text = await dictionaryText(page);
 
       await page.route((url) => url.pathname === chunk, (route) => route.fulfill({ status: 404, body: '' }));
+      // 先離開舊頁再歸零，舊頁的 load 才不會算進來
+      await page.goto('about:blank');
       chunks.length = 0;
+      loads = 0;
       await page.goto(VUE_URL);
       await expectLoadFailed(page, text, '#dashboardApp');
       await expect(page.locator('#dashboardApp [data-load-failed] button')).toBeVisible();
-      await expect(page.getByTestId('monitor-grid')).toBeVisible();
       // 給重試或自動重新載入發生的時間：這裡驗的是「沒有發生」，沒有可等的事件
       await page.waitForTimeout(1000);
 
       await expect(page).toHaveURL(VUE_URL);
       expect(chunks, 'dashboard chunk requests after the 404').toEqual([chunk]);
+
+      // 卡片都看不到了，不再輪詢 load；輪詢間隔 1 秒，3 秒足夠看出沒停
+      const stopped = loads;
+      expect(stopped, 'load requests before the failure').toBeGreaterThan(0);
+      await page.waitForTimeout(3000);
+      expect(loads, 'load requests after the failure').toBe(stopped);
     });
   });
 
@@ -803,7 +700,7 @@ test.describe('e624 vue node and wording', () => {
         res.setHeader('Content-Type', 'text/html;charset=utf-8');
         res.end(html);
       });
-      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], isInit: true, nginxExe: 'nginx', nginxDir: '' }));
+      stub.set('/adminPage/monitor/pageData', sendJson({ disks: [], diskSummary: DISK_SUMMARY, isInit: true, nginxExe: 'nginx', nginxDir: '' }));
       stub.set(LOAD, sendJson(LOAD_A));
       stub.set(NETWORK, sendJson({ send: 1, receive: 2, time: '00:00:00' }));
       stub.set('/adminPage/i18n', sendJson(stripped));
@@ -829,8 +726,12 @@ test.describe('e624 vue node and wording', () => {
       const note = page.getByTestId('node-note');
       await expect(note).toHaveText(fmt('monitorStr.nodeNote', descr));
       const noteBox = await note.boundingBox();
-      expect(noteBox.y).toBeLessThan((await page.getByTestId('system-card').boundingBox()).y);
-      await expect(page.getByTestId('cpu-progress')).toHaveAttribute('aria-valuenow', '12.34');
+      expect(noteBox.y + noteBox.height).toBeLessThanOrEqual((await page.locator('#dashboardApp .dash-stats').boundingBox()).y);
+      await expect(statPart(page, 'cpu', 'value')).toHaveText('12.34%');
+      await expect(statPart(page, 'disk', 'value')).toHaveText('25.00%');
+      // 前五張是本機資料，不標節點
+      for (const name of STATS.slice(0, 5)) await expect(statPart(page, name, 'node'), name).toHaveCount(0);
+      for (const name of STATS.slice(5)) await expect(statPart(page, name, 'node'), name).toHaveText(fmt('monitorStr.nodeTag', descr));
       expect(dictionaryHeaders).toContain('monitor');
       expect(stub.calls.filter((call) => call.path === '/adminPage/i18n')).toHaveLength(0);
       const text = await page.locator('#app').innerText();
@@ -839,8 +740,9 @@ test.describe('e624 vue node and wording', () => {
 
       expect((await (await apiPost(ctx.request, '/adminPage/remote/change', { form: { id: 'local' } })).json()).success).toBe(true);
       await openVue(page);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(stat(page, 'cpu')).toBeVisible();
       await expect(page.getByTestId('node-note')).toHaveCount(0);
+      await expect(page.locator('#dashboardApp .stat-node')).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       // 每一步各自 finally：前一步失敗也照樣切回本機、關 context、刪節點、關 stub
@@ -875,49 +777,13 @@ test.describe('e624 vue node and wording', () => {
         await routePageData(page, { isInit: true });
         await page.goto(VUE_URL);
         await expect(page.locator('#app h1')).toHaveText(tw['menuStr.monitor']);
-        await expect(page.getByTestId('cpu-detail')).toContainText(':');
+        await expect(statPart(page, 'cpu', 'sub')).toContainText(':');
         const text = await page.locator('#app').innerText();
         expect(text).toContain('CPU 使用率');
         expect(text).toContain('記憶體使用');
+        expect(text).toContain('磁碟使用');
         for (const word of ['內存', '線程', '磁盤']) expect(text).not.toContain(word);
       });
-    } finally {
-      expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
-    }
-  });
-
-  test('net chart legend clickable in en_US 1440, en_US 360 and zh_TW 360', async ({ browser }, info) => {
-    test.setTimeout(120000);
-    const original = (await (await root.get('/adminPage/i18n')).json()).obj.lang;
-    try {
-      for (const [lang, width] of [['en_US', 1440], ['en_US', 360], ['zh_TW', 360]]) {
-        const label = `${lang} ${width}`;
-        expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang } })).json()).success, label).toBe(true);
-        const dictionary = (await (await root.get('/adminPage/i18n')).json()).obj;
-        expect(dictionary.lang, label).toBe(lang);
-        await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
-          await page.setViewportSize({ width, height: 900 });
-          await routePageData(page, { isInit: true });
-          await page.route('**' + NETWORK, (route) => route.fulfill(okJson({ send: 3, receive: 7.25, time: '00:00:00' })));
-          await page.goto(VUE_URL);
-          await expect(page.locator('#app h1'), label).toHaveText(dictionary.messages['menuStr.monitor']);
-          const chart = page.getByTestId('net-chart');
-          const canvas = chart.locator('canvas').first();
-          await expect.poll(async () => Number(await chart.getAttribute('data-point-count')), { message: label }).toBeGreaterThanOrEqual(2);
-          const before = await seriesPixels(chart);
-          expect(before.send.count, label).toBeGreaterThan(0);
-          expect(before.send.legend, label).not.toBeNull();
-          expect(before.receive.legend, label).not.toBeNull();
-          await chart.scrollIntoViewIfNeeded();
-          await info.attach(`net-chart-${lang}-${width}.png`, { body: await chart.screenshot(), contentType: 'image/png' });
-
-          // 點「發送」圖例：該線像素變 0；再點一次恢復
-          await canvas.click({ position: before.send.legend });
-          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBe(0);
-          await canvas.click({ position: before.send.legend });
-          await expect.poll(async () => (await seriesPixels(chart)).send.count, { message: label }).toBeGreaterThan(0);
-        });
-      }
     } finally {
       expect((await (await apiPost(root, '/adminPage/login/changeLang', { form: { lang: original } })).json()).success).toBe(true);
     }
@@ -938,8 +804,8 @@ test.describe('e624 vue against legacy', () => {
           const path = pathOf(req);
           if ([SAVE, LOAD, NETWORK].includes(path)) list.push({ path, method: req.method(), params: formOf(req) });
         };
-        /** 三個路徑都出現過 */
-        const allSeen = (list) => [SAVE, LOAD, NETWORK].every((p) => list.some((e) => e.path === p));
+        /** SAVE 與 LOAD 都出現過 */
+        const allSeen = (list) => [SAVE, LOAD].every((p) => list.some((e) => e.path === p));
         await page.route('**' + SAVE, (route) => route.fulfill({ json: { success: true, status: '200' } }));
         const saves = (list) => list.filter((e) => e.path === SAVE).map((e) => e.params);
 
@@ -963,14 +829,15 @@ test.describe('e624 vue against legacy', () => {
         await expect.poll(() => allSeen(seen.vue)).toBe(true);
 
         expect(saves(seen.vue)).toEqual([{ nginxExe: 'nginx', nginxDir: '' }, { nginxExe: 'nginx', nginxDir: TEST_DATA_DIR }]);
-        for (const path of [SAVE, LOAD, NETWORK]) {
+        for (const path of [SAVE, LOAD]) {
           const calls = seen.vue.filter((e) => e.path === path);
           expect(calls.length, path).toBeGreaterThan(0);
           expect(new Set(calls.map((e) => e.method)), path).toEqual(new Set(['POST']));
         }
-        for (const path of [LOAD, NETWORK]) {
+        for (const path of [LOAD]) {
           expect(seen.vue.filter((e) => e.path === path).every((e) => Object.keys(e.params).length === 0), path).toBe(true);
         }
+        expect(seen.vue.filter((e) => e.path === NETWORK)).toEqual([]);
       });
     } finally {
       expect((await (await apiPost(root, SAVE, { form: { nginxExe: original.nginxExe, nginxDir: original.nginxDir } })).json()).success).toBe(true);
@@ -1043,7 +910,7 @@ test.describe.serial('e624 closeNginxGuide', () => {
     await withSession(browser, TEST_ADMIN, TEST_PASS, async (page) => {
       await page.goto(VUE_URL);
       await closeNginxGuide(page);
-      await expect(page.getByTestId('system-card')).toBeVisible();
+      await expect(stat(page, 'cpu')).toBeVisible();
       await expect(page.getByRole('dialog')).toHaveCount(0);
     });
   });

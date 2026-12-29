@@ -317,23 +317,25 @@ test('api change checks online and version', async ({ page, roles }) => {
   const different = await node('different', own, { version: '0.0.1' });
   const same = await node('same', own);
   const change = id => post(page, remote + '/change', { id });
-  const localType = async () => (await post(page, '/adminPage/login/getLocalType')).obj;
+  const localType = async () => (await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.node;
   await offline.server.close();
   expect(await change(offline.id)).toMatchObject({ success: false, msg: messages['remoteStr.changeOffline'] });
-  expect(await localType()).toBe(messages['remoteStr.local']);
+  expect((await localType()).label).toBe(messages['remoteStr.local']);
+  expect((await localType()).kind).toBe('local');
   const result = await change(different.id);
   expect(result.success).toBe(false);
   expect(result.msg).toContain('0.0.1');
   expect(result.msg).toContain(projectVersion());
-  expect(await localType()).toBe(messages['remoteStr.local']);
+  expect((await localType()).label).toBe(messages['remoteStr.local']);
   expect((await change(same.id)).success).toBe(true);
   try {
-    expect(await localType()).toBe('e566-same');
+    expect((await localType()).label).toBe('e566-same');
+    expect((await localType()).kind).toBe('remote');
     await same.server.close();
   } finally {
     expect((await change('local')).success).toBe(true);
   }
-  expect(await localType()).toBe(messages['remoteStr.local']);
+  expect((await localType()).label).toBe(messages['remoteStr.local']);
 });
 
 test('english change messages', async ({ page, roles }) => {

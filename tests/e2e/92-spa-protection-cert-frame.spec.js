@@ -523,6 +523,8 @@ async function openGeo(page) {
 async function expand(page, key) {
   await panelOf(page, key).locator('.ant-collapse-header').click();
   await expect(panelOf(page, key)).toHaveClass(/ant-collapse-item-active/);
+  // 展開的高度動畫結束前點國家，面板內部捲動被夾回會讓點擊落空
+  await expect(panelOf(page, key).locator('.ant-collapse-content')).not.toHaveClass(/ant-motion-collapse/);
 }
 
 /** 把全域國家規則設成指定值（第一次呼叫記下原規則給 afterEach 還原），回傳規則 id */

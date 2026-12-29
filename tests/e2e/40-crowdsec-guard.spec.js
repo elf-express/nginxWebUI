@@ -528,6 +528,8 @@ test.describe('封鎖名單 IP 篩選（假 LAPI）', () => {
   let lapi;
   let proc;
   let context;
+  // 假 LAPI 的 /v1/decisions 回這個狀態碼；改過的測試要在 finally 設回 200
+  let decisionsStatus = 200;
   const port = 18086;
   const home = path.join(__dirname, 'test-data', 'bans-search');
   const values = [
@@ -542,8 +544,14 @@ test.describe('封鎖名單 IP 篩選（假 LAPI）', () => {
       value, origin: 'cscli', scenario: 'e503', duration: '4h',
     }));
     lapi = http.createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(new URL(req.url, 'http://localhost').pathname === '/v1/decisions' ? decisions : []));
+      const isDecisions = new URL(req.url, 'http://localhost').pathname === '/v1/decisions';
+      const status = isDecisions ? decisionsStatus : 200;
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      if (status !== 200) {
+        res.end(JSON.stringify({ message: 'error' }));
+        return;
+      }
+      res.end(JSON.stringify(isDecisions ? decisions : []));
     });
     await new Promise((resolve) => lapi.listen(0, '127.0.0.1', resolve));
     fs.rmSync(home, { recursive: true, force: true });
@@ -602,5 +610,37 @@ test.describe('封鎖名單 IP 篩選（假 LAPI）', () => {
       }
     }
     await page.close();
+  });
+
+  /** 目前語系的文案（properties 是 ISO-8859-1，中文以 \uXXXX 存放） */
+  async function message(page, key) {
+    const { lang } = await api(page, '/adminPage/i18n');
+    const name = { zh: 'messages.properties', zh_TW: 'messages_zh_TW.properties', en_US: 'messages_en_US.properties' }[lang];
+    const file = path.join(PROJECT_ROOT, 'src/main/resources', name);
+    const line = fs.readFileSync(file, 'latin1').split(/\r?\n/).find((l) => l.startsWith(`${key}=`));
+    expect(line, `${name} 缺少 ${key}`).toBeTruthy();
+    return line.slice(key.length + 1).replace(/\\u([0-9a-fA-F]{4})/g, (whole, hex) => String.fromCharCode(parseInt(hex, 16)));
+  }
+
+  test('封鎖名單：LAPI 回 5xx 顯示 statusUnreachable，4xx 顯示一般錯誤', async () => {
+    const page = await context.newPage();
+    try {
+      await login(page);
+      const unreachable = await message(page, 'crowdsecStr.statusUnreachable');
+      const failed = await message(page, 'crowdsecStr.error');
+      const bans = page.locator('.bans');
+
+      decisionsStatus = 503;
+      await page.goto('/adminPage/crowdsecGuard#bans');
+      await expect(bans).toContainText(unreachable);
+
+      decisionsStatus = 400;
+      await page.reload();
+      await expect(bans).toContainText(failed);
+      await expect(bans).not.toContainText(unreachable);
+    } finally {
+      decisionsStatus = 200;
+      await page.close();
+    }
   });
 });
