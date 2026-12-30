@@ -5,6 +5,7 @@ import { SessionExpiredError } from '../../shared/http'
 import { createCountryLabel } from '../../shared/country'
 import { getLang, t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
+import WafAutoBanPanel from './WafAutoBanPanel.vue'
 import { fetchServers, fetchWafEvents, fetchWafStatus, saveWafRetention, syncWaf, type TargetAction, type WafEventRule, type WafPage, type WafStatus } from './api'
 import {
   WAF_DAYS,
@@ -55,6 +56,7 @@ const data = ref<WafPage | null>(null)
 const syncing = ref(false)
 const retention = ref<number | undefined>(undefined)
 const savingRetention = ref(false)
+const autoBanOpen = ref(false)
 /** 只存本頁的事件 id */
 const selectedRowKeys = ref<string[]>([])
 const dialogOpen = ref(false)
@@ -317,8 +319,10 @@ onMounted(async () => {
           :aria-label="t('crowdsecGuardStr.searchIp')"
           @search="search"
         />
+        <Button class="waf-auto-ban" @click="autoBanOpen = true">{{ t('crowdsecGuardStr.wafAutoBanSettings') }}</Button>
       </Space>
     </div>
+    <WafAutoBanPanel v-model:open="autoBanOpen" />
     <div class="waf-live" aria-live="polite">{{ recovered ? t('crowdsecGuardStr.wafListRecovered') : '' }}</div>
     <Alert v-if="actionsUnavailable" type="warning" show-icon :message="t('crowdsecGuardStr.wafActionsUnavailable')" class="waf-actions-unavailable" />
     <div class="waf-actions">

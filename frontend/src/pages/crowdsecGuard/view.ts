@@ -60,6 +60,10 @@ export function sourceKeyOf(d: DecisionLike): string {
   if (scenario.startsWith('nginxwebui:as-ban:')) {
     return 'crowdsecGuardStr.sourceAsn'
   }
+  // 只認完全相等：加了尾碼的值照下面的判斷
+  if (scenario === 'nginxwebui:waf-auto-ban') {
+    return 'crowdsecGuardStr.wafAutoBanSource'
+  }
   if (scenario.includes('appsec')) {
     return 'crowdsecGuardStr.sourceWaf'
   }

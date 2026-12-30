@@ -108,6 +108,16 @@ describe('封鎖來源', () => {
     expect(sourceKeyOf({ origin: 'crowdsec', scenario: 'crowdsecurity/http-probing' })).toBe('crowdsecGuardStr.sourceBehavior')
     expect(sourceKeyOf({ origin: 'CAPI', scenario: 'http:scan' })).toBe('crowdsecGuardStr.sourceCommunity')
   })
+  it('sourceKeyOf marks waf auto-ban', () => {
+    expect(sourceKeyOf({ origin: 'cscli', scenario: 'nginxwebui:waf-auto-ban' })).toBe('crowdsecGuardStr.wafAutoBanSource')
+  })
+  it('sourceKeyOf keeps existing order', () => {
+    expect(sourceKeyOf({ origin: 'cscli', scenario: 'nginxwebui:as-ban:123' })).toBe('crowdsecGuardStr.sourceAsn')
+    expect(sourceKeyOf({ origin: 'cscli', scenario: 'nginxwebui:manual:appsec' })).toBe('crowdsecGuardStr.sourceWaf')
+    expect(sourceKeyOf({ origin: 'cscli', scenario: 'nginxwebui:manual' })).toBe('crowdsecGuardStr.sourceManual')
+    expect(sourceKeyOf({ origin: 'cscli', scenario: 'nginxwebui:waf-auto-ban:x' })).toBe('crowdsecGuardStr.sourceManual')
+    expect(sourceKeyOf({ origin: 'CAPI', scenario: 'nginxwebui:waf-auto-ban' })).toBe('crowdsecGuardStr.sourceCommunity')
+  })
 })
 
 describe('層狀態文字', () => {

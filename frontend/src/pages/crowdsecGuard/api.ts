@@ -210,6 +210,20 @@ export const fetchWafStatus = () => get<WafStatus>(`${WAF}/status`)
 export const syncWaf = () => post<WafSyncResult>(`${WAF}/sync`)
 export const saveWafRetention = (days: number) => post(`${WAF}/retention`, { days })
 
+/** 依 WAF 事件自動封鎖的設定；`saved` 為 false 表示從沒存過，`available` 為 false 表示缺 CrowdSec 憑證、不能設定 */
+export interface AutoBanSettings {
+  enabled: boolean
+  windowMinutes: number
+  threshold: number
+  hours: number
+  saved: boolean
+  available: boolean
+}
+
+export const fetchAutoBan = () => get<AutoBanSettings>(`${WAF}/autoBan`)
+export const saveAutoBan = (s: Pick<AutoBanSettings, 'enabled' | 'windowMinutes' | 'threshold' | 'hours'>) =>
+  post(`${WAF}/autoBanSave`, { enabled: String(s.enabled), windowMinutes: s.windowMinutes, threshold: s.threshold, hours: s.hours })
+
 export type WafSource = 'vpatch' | 'crs'
 
 /** WAF 規則分頁的一條規則 */
