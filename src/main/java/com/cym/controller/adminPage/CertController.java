@@ -77,7 +77,6 @@ public class CertController extends BaseController {
 	ConfController confController;
 	@Inject
 	HaService haService;
-	/** E-960 才會用到 */
 	@Inject
 	HaSyncService haSyncService;
 
@@ -584,7 +583,12 @@ public class CertController extends BaseController {
 			cert.setMakeTime(System.currentTimeMillis());
 			sqlHelper.updateById(cert);
 			if ("renew".equals(type)) {
-				confController.reload(null, null, null);
+				try {
+					confController.reload(null, null, null);
+				} finally {
+					// 重新載入出錯也要推：憑證已經換新，60 天內不會再續期，這次不推就沒有下一次
+					pushRenewedCert(cert.getId());
+				}
 			} else {
 				markFirstCertPending();
 			}
@@ -604,6 +608,17 @@ public class CertController extends BaseController {
 		} catch (RuntimeException e) {
 			// 例外訊息可能帶到設定內容，只記類別名
 			logger.warn("First certificate flag not saved ({})", e.getClass().getSimpleName());
+		}
+	}
+
+	/** 主機續期成功後把憑證推給備機，要等備機套用完。憑證已經拿到，這裡失敗不可以讓續期變成失敗 */
+	private void pushRenewedCert(String certId) {
+		try {
+			HaConfig config = haService.load();
+			if (config != null && "master".equals(config.role())) haSyncService.pushCertToPeer(certId);
+		} catch (RuntimeException e) {
+			// 例外訊息可能帶到設定內容，只記類別名
+			logger.warn("Renewed certificate not pushed ({})", e.getClass().getSimpleName());
 		}
 	}
 

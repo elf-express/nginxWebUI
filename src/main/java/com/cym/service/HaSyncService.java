@@ -14,13 +14,23 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -37,7 +47,9 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.config.HomeConfig;
 import com.cym.controller.adminPage.ConfController;
+import com.cym.controller.adminPage.RemoteController;
 import com.cym.ext.AsycPack;
+import com.cym.ext.AsycPushResult;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
 import com.cym.model.Basic;
@@ -50,11 +62,13 @@ import com.cym.model.Param;
 import com.cym.model.Password;
 import com.cym.model.Remote;
 import com.cym.model.Server;
+import com.cym.model.Setting;
 import com.cym.model.Stream;
 import com.cym.model.Template;
 import com.cym.model.Upstream;
 import com.cym.model.UpstreamServer;
 import com.cym.sqlhelper.bean.BaseModel;
+import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageArgs;
@@ -71,6 +85,7 @@ import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.http.HtmlUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
+import cn.hutool.json.JSONUtil;
 
 /** 主備同步：每一類同步項目的資料指紋、上次同步的基準、還沒確認套用的類別，以及備機的自動套用（E-959） */
 @Component
@@ -96,6 +111,12 @@ public class HaSyncService {
 
 	/** 設定是否一致的判斷：result 是 same、different 或 unknown；applyPending 是還沒確認套用的類別，照 {@link #CATEGORIES} 的順序 */
 	public record Judgement(String result, List<String> applyPending) {
+	}
+
+	/** 看壓縮檔裡的一個檔案：file 是它解開後在這一台的位置，content 是壓縮檔裡的內容，不看就不必讀 */
+	@FunctionalInterface
+	private interface ZipFileCheck {
+		boolean test(Path file, InputStream content) throws IOException, NoSuchAlgorithmException;
 	}
 
 	/** 每一類涵蓋的表，要和 ConfService.getAsycPack 一致 */
@@ -126,6 +147,12 @@ public class HaSyncService {
 	private static final String RESYNCED = "resynced";
 	/** 值是 true 時，主機有續期過的憑證還沒推給備機 */
 	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
+	/** 還沒推成功的憑證 id，逗號分隔；只屬於現在這組配對，和 CERT_PUSH_PENDING 一定在同一個交易寫入或刪除 */
+	private static final String CERT_PUSH_IDS = "ha.certPushIds";
+	private static final String CERT = "cert";
+	/** 封包裡 acmeZip、certZip 各自對應的目錄，在 home 之下 */
+	private static final String ACME_DIR = ".acme.sh/";
+	private static final String CERT_DIR = "cert/";
 	/** 值是 true 時，主機有首次申請的憑證還沒同步給備機 */
 	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
 	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
@@ -147,6 +174,15 @@ public class HaSyncService {
 	private final Logger logger = LoggerFactory.getLogger(HaSyncService.class);
 	/** 見 {@link #exclusively}；不可以和 this 共用，否則套用的幾分鐘內連讀寫待套用都會卡住 */
 	private final Object applyLock = new Object();
+	/** 同時只推送一次憑證。先拿它再拿 this，反過來不行；要等備機幾分鐘，所以拿不到的一律不等 */
+	private final ReentrantLock certPushLock = new ReentrantLock();
+	/** 憑證 id → 最近一次續期的序號，由 this 保護；推送途中又續期時序號會變，那一張就不能算推過了 */
+	private final Map<String, Long> certRenewals = new HashMap<>();
+	private long certRenewalCount;
+	/** 上一次推送失敗的原因，成功後是 null；定期重試只在它改變時才記 log */
+	private volatile String certPushFailure;
+	/** 等備機回覆的上限；不是常數，測試才能縮短 */
+	long certPushWaitMs = TimeUnit.MINUTES.toMillis(10);
 
 	@Inject
 	SqlHelper sqlHelper;
@@ -160,6 +196,11 @@ public class HaSyncService {
 	ConfController confController;
 	@Inject
 	MessageUtils m;
+	@Inject
+	ConfService confService;
+	/** RemoteController 也注入這個類別；兩邊都沒有 @Init，Solon 的欄位注入允許互相依賴 */
+	@Inject
+	RemoteController remoteController;
 
 	/** 把畫面送來的項目展開成類別，照 {@link #CATEGORIES} 的順序、不重複；all 是全部，不認得的略過 */
 	public static List<String> expand(String[] asycData) {
@@ -529,6 +570,282 @@ public class HaSyncService {
 		return MessageArgs.fillArgs(pattern, text);
 	}
 
+	/** 兩份設定是同一組配對；網卡等推算出來的欄位會隨 keepalived 服務的回報變動，不比 */
+	public static boolean samePair(HaConfig a, HaConfig b) {
+		return a != null && b != null && Objects.equals(a.role(), b.role()) && Objects.equals(a.peerId(), b.peerId())
+				&& Objects.equals(a.vip(), b.vip()) && Objects.equals(a.authPass(), b.authPass());
+	}
+
+	/**
+	 * 把憑證一類推給配對的備機並請它套用，全部確認成功才回 true；不會丟例外。certId 是剛續期的憑證，先記進待推清單，
+	 * 所以沒推成功也會由定期判斷重試；null 是只重試清單裡的，清單是空的就什麼都不做。這一台不是啟用中的主機時不推也不記。
+	 */
+	public boolean pushCertToPeer(String certId) {
+		try {
+			if (certId == null && certPushIds().isEmpty()) {
+				// 停用時清單是別處清掉的；之後新的清單就算因為同樣的原因失敗也要記 log
+				certPushFailure = null;
+				return false;
+			}
+			if (certId != null && !recordRenewed(certId)) {
+				return false;
+			}
+			// 不排隊：排程每 30 秒一次，等鎖會占滿執行緒。已經記在清單裡，下一輪會推
+			if (!certPushLock.tryLock()) {
+				if (certId != null) {
+					logger.info("Certificate push queued, another one is still running");
+				}
+				return false;
+			}
+			try {
+				return pushRecorded(certId);
+			} finally {
+				certPushLock.unlock();
+			}
+		} catch (Exception e) {
+			// 例外訊息可能帶到設定內容，只記類別名
+			certPushFailed(certId, e.getClass().getSimpleName());
+			return false;
+		}
+	}
+
+	/** 只在拿到 certPushLock 時呼叫 */
+	private boolean pushRecorded(String certId) {
+		HaConfig pair = activeMaster();
+		Map<String, Long> recorded = recordedRenewals();
+		// 記下之後、拿到鎖之前，可能已經被另一個推送送出，或主備已經停用
+		if (pair == null || recorded.isEmpty() || certId != null && !recorded.containsKey(certId)) {
+			return false;
+		}
+		List<Cert> certs = new ArrayList<>();
+		Map<String, Long> deleted = new HashMap<>();
+		for (Map.Entry<String, Long> entry : recorded.entrySet()) {
+			Cert cert = sqlHelper.findById(entry.getKey(), Cert.class);
+			if (cert != null) {
+				certs.add(cert);
+			} else if (isCertDeleted(entry.getKey())) {
+				deleted.put(entry.getKey(), entry.getValue());
+			} else {
+				certPushFailed(certId, "certificate lookup is not reliable");
+				return false;
+			}
+		}
+		if (!deleted.isEmpty() && !ifStillPaired(pair, () -> dropRecorded(deleted)) || certs.isEmpty()) {
+			return false;
+		}
+		Remote peer = sqlHelper.findById(pair.peerId(), Remote.class);
+		String syncId = UUID.randomUUID().toString();
+		String token = haToken(syncId);
+		if (peer == null || token == null) {
+			certPushFailed(certId, peer == null ? "the peer node is missing" : "no shared password");
+			return false;
+		}
+		String sourceId = ensureNodeId();
+		// 重試前先問一聲：備機關機時不必每 30 秒打包一次，RemoteController 也不會每次都記一筆連不到
+		if (certId == null && postPeer(peer, "/adminPage/remote/ha/syncState", Map.of("sourceId", sourceId)) == null) {
+			return notConfirmed(pair, null, "the peer is unreachable");
+		}
+		AsycPack pack = confService.getAsycPack(new String[] { CERT });
+		if (!certFilesPacked(pack) || !hasCurrentFiles(pack, certs)) {
+			certPushFailed(certId, "certificate files are not completely packed");
+			return false;
+		}
+		// 指紋取自送出的那個封包，之後再改的資料才會被判斷為有差異
+		Map<String, String> snapshot = fingerprints(pack, List.of(CERT));
+		AsycPushResult result = sendInTime(peer, JSONUtil.toJsonPrettyStr(pack), Map.of("syncId", syncId, "syncCategories", CERT,
+				"sourceId", sourceId, "haApply", "true", "haToken", token));
+		String problem = certPushProblem(result, syncId);
+		if (problem != null) {
+			return notConfirmed(pair, certId, problem);
+		}
+		boolean failedBefore = certPushFailure != null;
+		// 待推清單最後才清：前面任何一步寫不進去都還會重試
+		boolean saved = ifStillPaired(pair, () -> {
+			commitSource(peer.getId(), syncId, snapshot);
+			clearPending(peer.getId(), List.of(CERT));
+			dropRecorded(recorded);
+		});
+		if (saved) {
+			certPushFailure = null;
+			if (failedBefore) {
+				logger.info("Certificate push recovered");
+			}
+		}
+		return saved;
+	}
+
+	/** 送出了卻沒有確認成功：備機可能已經寫入一部分，要重新同步並套用成功才算數 */
+	private boolean notConfirmed(HaConfig pair, String certId, String reason) {
+		if (ifStillPaired(pair, () -> markFailed(pair.peerId(), List.of(CERT)))) {
+			certPushFailed(certId, reason);
+		}
+		return false;
+	}
+
+	/** 剛續期的那一次（certId 不是 null）一定記；重試每 30 秒一次，原因和上次不同才記 */
+	private void certPushFailed(String certId, String reason) {
+		if (certId != null || !reason.equals(certPushFailure)) {
+			logger.warn("Certificate push to the standby not confirmed ({})", reason);
+		}
+		certPushFailure = reason;
+	}
+
+	/** 這一台是啟用中的主機時回它的設定，否則回 null */
+	private HaConfig activeMaster() {
+		HaConfig config = haService.load();
+		return config != null && "master".equals(config.role()) && StrUtil.isNotBlank(config.peerId()) ? config : null;
+	}
+
+	/**
+	 * 推送可能要幾分鐘，途中停用或換了配對時，結果不屬於現在這一組：什麼都不寫，回 false。
+	 * 停用（HaService.clear）不拿這個物件的鎖，可能剛好落在檢查與寫入之間，所以寫完再核一次，見 {@link #keptByPair}。
+	 */
+	private synchronized boolean ifStillPaired(HaConfig pair, Runnable write) {
+		if (!samePair(pair, activeMaster())) {
+			// 這時的清單可能是新配對記的，不可以動
+			return false;
+		}
+		write.run();
+		return keptByPair(pair);
+	}
+
+	/**
+	 * 寫完待推兩鍵之後再核一次；已經不是同一組就刪掉，否則下一組配對會沿用，回 false。
+	 * 只能在通過寫入前的檢查之後、同一段 synchronized 裡呼叫：新配對要記清單也得拿這把鎖，所以這時的內容一定是剛寫的，不會誤刪。
+	 * 核對之後才停用的，由停用自己清掉。
+	 */
+	private synchronized boolean keptByPair(HaConfig pair) {
+		if (samePair(pair, activeMaster())) {
+			return true;
+		}
+		saveCertPushIds(Set.of());
+		certRenewals.clear();
+		return false;
+	}
+
+	/** 記進待推清單；不是啟用中的主機時不記，回 false */
+	private synchronized boolean recordRenewed(String certId) {
+		HaConfig pair = activeMaster();
+		if (pair == null) {
+			return false;
+		}
+		Set<String> ids = certPushIds();
+		ids.add(certId);
+		saveCertPushIds(ids);
+		certRenewals.put(certId, ++certRenewalCount);
+		return keptByPair(pair);
+	}
+
+	/** 待推清單與各自的續期序號；重新啟動前記下的沒有序號，值是 null */
+	private synchronized Map<String, Long> recordedRenewals() {
+		Map<String, Long> recorded = new LinkedHashMap<>();
+		certPushIds().forEach(id -> recorded.put(id, certRenewals.get(id)));
+		return recorded;
+	}
+
+	/** 從清單拿掉 done；途中新加的，或又續期過（序號不同）的留著 */
+	private synchronized void dropRecorded(Map<String, Long> done) {
+		Set<String> ids = certPushIds();
+		ids.removeIf(id -> done.containsKey(id) && Objects.equals(done.get(id), certRenewals.get(id)));
+		saveCertPushIds(ids);
+		certRenewals.keySet().retainAll(ids);
+	}
+
+	private Set<String> certPushIds() {
+		return Arrays.stream(StrUtil.nullToEmpty(settingService.get(CERT_PUSH_IDS)).split(",")).filter(id -> !id.isBlank())
+				.collect(Collectors.toCollection(LinkedHashSet::new));
+	}
+
+	private void saveCertPushIds(Collection<String> ids) {
+		if (ids.isEmpty()) {
+			settingService.applyChanges(Map.of(), Set.of(CERT_PUSH_PENDING, CERT_PUSH_IDS));
+			certPushFailure = null;
+		} else {
+			settingService.applyChanges(Map.of(CERT_PUSH_PENDING, "true", CERT_PUSH_IDS, String.join(",", ids)), Set.of());
+		}
+	}
+
+	/**
+	 * findById 回 null 之後，再確認資料列真的不在。計數讀不出來時也是回 0，所以先數一筆一定存在的（清單自己那一列）；
+	 * 數不到就是無法確認，不可以當成已刪除。
+	 */
+	private boolean isCertDeleted(String certId) {
+		Long known = sqlHelper.findCountByQuery(new ConditionAndWrapper().eq("key", CERT_PUSH_IDS), Setting.class);
+		if (known == null || known < 1) {
+			return false;
+		}
+		Long rows = sqlHelper.findCountByQuery(new ConditionAndWrapper().eq("id", certId), Cert.class);
+		return rows != null && rows == 0;
+	}
+
+	/** 每張憑證的 pem 與 key 都在封包裡，內容也是現在的；路徑在兩個憑證目錄以外的送不過去，不算完整 */
+	private boolean hasCurrentFiles(AsycPack pack, List<Cert> certs) {
+		Set<Path> acme = new HashSet<>();
+		Set<Path> uploaded = new HashSet<>();
+		for (Cert cert : certs) {
+			for (String name : Arrays.asList(cert.getPem(), cert.getKey())) {
+				if (StrUtil.isBlank(name)) {
+					return false;
+				}
+				Path file = Path.of(name).toAbsolutePath().normalize();
+				if (file.startsWith(homePath(ACME_DIR))) {
+					acme.add(file);
+				} else if (file.startsWith(homePath(CERT_DIR))) {
+					uploaded.add(file);
+				} else {
+					return false;
+				}
+			}
+		}
+		return zipHasCurrent(pack.getAcmeZip(), ACME_DIR, acme) && zipHasCurrent(pack.getCertZip(), CERT_DIR, uploaded);
+	}
+
+	/**
+	 * 送出封包，最多等 {@link #certPushWaitMs}；沒有等到回 null。推送本身沒有讀取逾時，備機途中斷電會永遠等下去，
+	 * 連帶憑證申請一直鎖住，所以要限時。
+	 */
+	private AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra) {
+		// adminName 是既有的表單欄位，接收端沒有用到；這裡不是哪個管理者按的，留空
+		try {
+			return callInTime("ha-cert-push", certPushWaitMs, () -> remoteController.pushAsycPackResult(peer, json, "", extra));
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return null;
+		} catch (ExecutionException | TimeoutException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * 在另一個執行緒做 work，最多等 waitMs，給自己沒有逾時的網路呼叫用；work 丟的例外包在 ExecutionException 裡。
+	 * 逾時後那個執行緒會留到 work 結束，是 daemon，不會擋住程式結束。
+	 */
+	public static <T> T callInTime(String threadName, long waitMs, Callable<T> work)
+			throws InterruptedException, ExecutionException, TimeoutException {
+		FutureTask<T> task = new FutureTask<>(work);
+		Thread thread = new Thread(task, threadName);
+		thread.setDaemon(true);
+		thread.start();
+		return task.get(waitMs, TimeUnit.MILLISECONDS);
+	}
+
+	/** 備機確認了收到、換掉檔案並套用成功時回 null，否則是哪裡沒有確認；對方給的文字不印 */
+	private static String certPushProblem(AsycPushResult result, String syncId) {
+		if (result == null) {
+			return "no reply";
+		}
+		if (!result.ok()) {
+			return "not delivered or rejected";
+		}
+		if (!syncId.equals(result.syncId()) || !List.of(CERT).equals(result.categories())) {
+			return "the receipt does not match";
+		}
+		if (!Boolean.TRUE.equals(result.filesOk())) {
+			return "certificate files not replaced";
+		}
+		return result.apply() != null && result.apply().ok() ? null : "configuration not applied";
+	}
+
 	/** 來源端：憑證目錄都打包進去了。目錄存在卻沒有壓縮檔是打包失敗，對方沒有東西可比，回相符也不能相信 */
 	public boolean certFilesPacked(AsycPack pack) {
 		return (pack.getAcmeZip() != null || !Files.exists(Path.of(homeConfig.home + ".acme.sh")))
@@ -537,17 +854,40 @@ public class HaSyncService {
 
 	/** 封包裡的憑證檔是不是都已經換到這一台；封包沒有帶的那個目錄不比。只讀取，不建立目錄 */
 	public boolean certFilesMatch(AsycPack pack) {
-		return zipMatches(pack.getAcmeZip(), ".acme.sh/") && zipMatches(pack.getCertZip(), "cert/");
+		return zipMatches(pack.getAcmeZip(), ACME_DIR) && zipMatches(pack.getCertZip(), CERT_DIR);
 	}
 
-	/** 格式與字元集同 CertService：項目名稱是目錄內的相對路徑，目錄項以 / 結尾 */
 	private boolean zipMatches(String base64, String dir) {
-		if (base64 == null) {
+		return base64 == null || everyZipFile(base64, dir, HaSyncService::sameAsDisk);
+	}
+
+	private static boolean sameAsDisk(Path file, InputStream content) throws IOException, NoSuchAlgorithmException {
+		return Files.isRegularFile(file) && Arrays.equals(sha256(content), sha256(file));
+	}
+
+	/** wanted 每一個都在壓縮檔裡，內容也和這一台現在的檔案相同；其他檔案不比，也不讀進記憶體 */
+	private boolean zipHasCurrent(String base64, String dir, Set<Path> wanted) {
+		if (wanted.isEmpty()) {
 			return true;
 		}
+		Set<Path> found = new HashSet<>();
+		return base64 != null && everyZipFile(base64, dir, (file, content) -> {
+			if (!wanted.contains(file)) {
+				return true;
+			}
+			found.add(file);
+			return sameAsDisk(file, content);
+		}) && found.equals(wanted);
+	}
+
+	/**
+	 * 壓縮檔完整，而且裡面每個檔案都通過 check；目錄項不看，解開後會跑到目錄外的不通過。
+	 * 格式與字元集同 CertService：項目名稱是目錄內的相對路徑，目錄項以 / 結尾。
+	 */
+	private boolean everyZipFile(String base64, String dir, ZipFileCheck check) {
 		try {
 			byte[] bytes = Base64.decode(base64);
-			Path base = Path.of(homeConfig.home + dir).toAbsolutePath().normalize();
+			Path base = homePath(dir);
 			int count = 0;
 			try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes), CharsetUtil.defaultCharset())) {
 				for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
@@ -556,8 +896,7 @@ public class HaSyncService {
 						continue;
 					}
 					Path file = base.resolve(entry.getName()).normalize();
-					if (!file.startsWith(base) || !Files.isRegularFile(file)
-							|| !Arrays.equals(sha256(zip), sha256(file))) {
+					if (!file.startsWith(base) || !check.test(file, zip)) {
 						return false;
 					}
 				}
@@ -566,6 +905,10 @@ public class HaSyncService {
 		} catch (IOException | NoSuchAlgorithmException | RuntimeException e) {
 			return false;
 		}
+	}
+
+	private Path homePath(String dir) {
+		return Path.of(homeConfig.home + dir).toAbsolutePath().normalize();
 	}
 
 	private static byte[] sha256(Path file) throws IOException, NoSuchAlgorithmException {
