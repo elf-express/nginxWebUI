@@ -24,6 +24,8 @@ test('legacy static files answer 404', async ({ page }) => {
     '/lib/vue/vue.esm-browser.prod.js',
     '/lib/base64/base64.js',
     '/lib/layui/layui.js',
+    '/lib/layui/css/layui.css',
+    '/lib/layui/font/iconfont.woff2',
     '/js/spa/dashboard.js',
   ];
   expect(await statusesOf(page.request, urls)).toEqual(allOf(urls, 404));
@@ -42,8 +44,6 @@ test('kept libraries are still served', async ({ page }) => {
   const urls = [
     '/lib/jsdifflib/difflib.js',
     '/lib/codemirror/codemirror.min.js',
-    '/lib/layui/css/layui.css',
-    '/lib/layui/font/iconfont.woff2',
     '/doc/AllInOne.css',
   ];
   expect(await statusesOf(page.request, urls)).toEqual(allOf(urls, 200));
@@ -54,7 +54,7 @@ test('conf page loads codemirror and no layui script', async ({ page }) => {
   const layuiScripts = [];
   const codemirror = [];
   page.on('request', (request) => {
-    if (request.resourceType() === 'script' && request.url().includes('layui')) layuiScripts.push(request.url());
+    if (request.url().includes('layui')) layuiScripts.push(request.url());
   });
   page.on('response', (response) => {
     if (response.url().includes('lib/codemirror')) codemirror.push({ url: response.url(), status: response.status() });

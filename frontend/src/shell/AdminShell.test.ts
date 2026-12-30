@@ -44,12 +44,12 @@ enableAutoUnmount(afterEach)
 describe('admin shell', () => {
   it('keeps the original form and renders a disabled placeholder at desktop widths', async () => {
     width(1440)
-    document.body.innerHTML = '<main class="layui-body"><input value="initial"></main><div id="adminShellApp"></div>'
+    document.body.innerHTML = '<main class="page-shell-body"><input value="initial"></main><div id="adminShellApp"></div>'
     const input = document.querySelector('input')!
     input.value = 'unsaved'
     const wrapper = mount(AdminShell, { attachTo: '#adminShellApp', props: { data } })
     await nextTick()
-    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(document.querySelector('.page-shell-body input')).toBe(input)
     expect(input.value).toBe('unsaved')
     expect(wrapper.text()).toContain('AI chat is not enabled')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).disabled).toBe(true)
@@ -59,7 +59,7 @@ describe('admin shell', () => {
     expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('300px')
     await wrapper.get('[aria-label="Toggle AI panel"]').trigger('click')
     expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('0px')
-    expect(document.querySelector('.layui-body input')).toBe(input)
+    expect(document.querySelector('.page-shell-body input')).toBe(input)
     expect(input.value).toBe('unsaved')
     wrapper.unmount()
     expect(document.body.style.getPropertyValue('--admin-shell-right')).toBe('')
