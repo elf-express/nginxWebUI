@@ -1,0 +1,501 @@
+package com.cym.service;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import org.noear.solon.annotation.Component;
+import org.noear.solon.annotation.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.cym.config.HomeConfig;
+import com.cym.controller.adminPage.ConfController;
+import com.cym.ext.AsycPack;
+import com.cym.ext.HaApplyResult;
+import com.cym.ext.HaConfig;
+import com.cym.model.Basic;
+import com.cym.model.Cert;
+import com.cym.model.CertCode;
+import com.cym.model.DenyAllow;
+import com.cym.model.Http;
+import com.cym.model.Location;
+import com.cym.model.Param;
+import com.cym.model.Password;
+import com.cym.model.Server;
+import com.cym.model.Stream;
+import com.cym.model.Template;
+import com.cym.model.Upstream;
+import com.cym.model.UpstreamServer;
+import com.cym.sqlhelper.bean.BaseModel;
+import com.cym.sqlhelper.utils.SqlHelper;
+import com.cym.utils.JsonResult;
+import com.cym.utils.MessageArgs;
+import com.cym.utils.MessageUtils;
+
+import cn.hutool.core.codec.Base64;
+import cn.hutool.core.util.CharsetUtil;
+import cn.hutool.core.util.ReflectUtil;
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
+import cn.hutool.http.HtmlUtil;
+
+/** 主備同步：每一類同步項目的資料指紋、上次同步的基準、還沒確認套用的類別，以及備機的自動套用（E-959） */
+@Component
+public class HaSyncService {
+	/** 一張表，以及它在封包裡對應的清單 */
+	private record Source(Class<? extends BaseModel> type, Function<AsycPack, List<? extends BaseModel>> rows) {
+	}
+
+	/** 每一類涵蓋的表，要和 ConfService.getAsycPack 一致 */
+	private static final Map<String, List<Source>> SOURCES = sources();
+
+	/** 9 類同步項目，名稱與 asycData 相同 */
+	public static final List<String> CATEGORIES = List.copyOf(SOURCES.keySet());
+
+	/**
+	 * 不算進指紋的欄位：每次匯入都會重寫的時間、各台自己更新的狀態，以及暫存檔案內容的欄位。
+	 * 沒列在這裡的都算，新增欄位時不必改這裡；不看 @JsonIgnore，seq、path 等欄位雖有標記仍是設定的一部分。
+	 */
+	private static final Set<String> EXCLUDED = Set.of("createTime", "updateTime", "UpstreamServer.monitorStatus",
+			"DenyAllow.lastFetchAt", "Server.pemStr", "Server.keyStr", "Password.pathStr");
+
+	private static final Comparator<BaseModel> BY_ID = Comparator.comparing(BaseModel::getId,
+			Comparator.nullsFirst(Comparator.naturalOrder()));
+
+	/** 這一台的識別，隨同步封包帶給對方；停用主備時不清 */
+	private static final String NODE_ID = "ha.nodeId";
+	/** 同步基準：ha.sync.<對象>.<類別>，值是 <同步編號>:<指紋> */
+	private static final String BASELINE = "ha.sync.";
+	/** 別人同步進本機時記的對象；其他對象都是節點 id */
+	private static final String SELF = "self";
+	/** 待套用：ha.applyPending.<對方的識別>，值是逗號分隔的 <類別>=failed|resynced；停用主備時不清 */
+	private static final String PENDING = "ha.applyPending.";
+	private static final String FAILED = "failed";
+	private static final String RESYNCED = "resynced";
+	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
+	private static final String ID_REGEX = "[A-Za-z0-9-]{1,64}";
+	/** 給人看的原因最多幾個字（code point） */
+	private static final int REASON_LIMIT = 200;
+	/** 重新載入成功時可能出現的輸出；其他輸出（例如 [alert] kill 失敗、找不到指令）看不出 nginx 有沒有收到訊號 */
+	private static final List<String> RELOAD_HARMLESS = List.of("signal process started", "[notice]", "[info]", "[warn]",
+			"could not open error log file");
+
+	private final Logger logger = LoggerFactory.getLogger(HaSyncService.class);
+	/** 見 {@link #exclusively}；不可以和 this 共用，否則套用的幾分鐘內連讀寫待套用都會卡住 */
+	private final Object applyLock = new Object();
+
+	@Inject
+	SqlHelper sqlHelper;
+	@Inject
+	SettingService settingService;
+	@Inject
+	HaService haService;
+	@Inject
+	HomeConfig homeConfig;
+	@Inject
+	ConfController confController;
+	@Inject
+	MessageUtils m;
+
+	/** 把畫面送來的項目展開成類別，照 {@link #CATEGORIES} 的順序、不重複；all 是全部，不認得的略過 */
+	public static List<String> expand(String[] asycData) {
+		List<String> wanted = asycData == null ? List.of() : Arrays.asList(asycData);
+		if (wanted.contains("all")) {
+			return CATEGORIES;
+		}
+		return CATEGORIES.stream().filter(wanted::contains).toList();
+	}
+
+	/** 本機資料庫現在這一類的指紋 */
+	public String fingerprint(String category) {
+		return digest(category, source -> sqlHelper.findAll(source.type()));
+	}
+
+	/** 本機資料庫現在這幾類的指紋 */
+	public Map<String, String> fingerprints(List<String> categories) {
+		Map<String, String> values = new LinkedHashMap<>();
+		for (String category : categories) {
+			values.put(category, fingerprint(category));
+		}
+		return values;
+	}
+
+	/** 封包裡各類的指紋；和打包當下的資料庫相同。封包沒有帶的類別不會和任何資料庫的指紋相同 */
+	public Map<String, String> fingerprints(AsycPack pack, List<String> categories) {
+		Map<String, String> values = new LinkedHashMap<>();
+		for (String category : categories) {
+			values.put(category, digest(category, source -> source.rows().apply(pack)));
+		}
+		return values;
+	}
+
+	/** 封包真的帶了的類別；清單是 null 的表 ConfService.setAsycPack 不會寫入，一類有多張表時全部都要有 */
+	public static List<String> present(AsycPack pack, List<String> categories) {
+		return categories.stream().filter(category -> SOURCES.get(category).stream().allMatch(source -> source.rows().apply(pack) != null))
+				.toList();
+	}
+
+	/** 這一台的識別，還沒產生過回 null；只讀，不會建立 */
+	public String nodeId() {
+		return settingService.get(NODE_ID);
+	}
+
+	/** 這一台的識別，沒有才產生並存下。只用隨機值，不帶位址等連線資訊 */
+	public synchronized String ensureNodeId() {
+		String id = nodeId();
+		if (StrUtil.isBlank(id)) {
+			id = UUID.randomUUID().toString();
+			settingService.set(NODE_ID, id);
+		}
+		return id;
+	}
+
+	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋 */
+	public void commitSource(String remoteId, String syncId, Map<String, String> snapshot) {
+		commit(remoteId, syncId, snapshot);
+	}
+
+	/** 別人同步進本機、寫入完成後，記下這次各類的基準；指紋取自現在的資料庫，因為匯入會改寫部分欄位 */
+	public void commitSelf(String syncId, List<String> categories) {
+		commitSelf(syncId, fingerprints(categories));
+	}
+
+	/** 同上，但用先前取好的指紋：寫入後還要套用時，中間改過的資料不可以算進基準 */
+	public void commitSelf(String syncId, Map<String, String> snapshot) {
+		commit(SELF, syncId, snapshot);
+	}
+
+	/** 這一類寫進來了卻不能記成同步過：舊的基準也不能留，資料列沒變時會和它相符 */
+	public void forgetSelf(String category) {
+		String key = BASELINE + SELF + "." + category;
+		if (settingService.get(key) != null) {
+			settingService.applyChanges(Map.of(), Set.of(key));
+		}
+	}
+
+	/** 在同一個交易寫入，不會只記一半 */
+	private void commit(String owner, String syncId, Map<String, String> fingerprints) {
+		Map<String, String> settings = new LinkedHashMap<>();
+		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
+		settingService.applyChanges(settings, Set.of());
+	}
+
+	/**
+	 * 收封包（寫入、套用、記錄）與 applyConf（套用、清除）一次只做一個：交錯的話，記下的結果會對不上實際的資料，
+	 * 後來的失敗標記也會被前一個清掉。鎖的順序：這把鎖 → ConfWriteLock → 這個物件的 synchronized 方法，反過來不行。
+	 */
+	public <T> T exclusively(Supplier<T> action) {
+		synchronized (applyLock) {
+			return action.get();
+		}
+	}
+
+	public static boolean isValidId(String id) {
+		return id != null && id.matches(ID_REGEX);
+	}
+
+	/** 主機請備機套用時附的權杖，兩台各自用同一組密碼算出；這一台沒有密碼時回 null，不可以拿來比對 */
+	public String haToken(String syncId) {
+		String authPass = settingService.get("ha.authPass");
+		return StrUtil.isBlank(authPass) || StrUtil.isBlank(syncId) ? null : DigestUtil.sha256Hex(syncId + ":" + authPass);
+	}
+
+	/** 這一台是啟用中的主機，而且這個節點就是配對的備機 */
+	public boolean isPairedBackup(String remoteId) {
+		HaConfig config = haService.load();
+		return config != null && "master".equals(config.role()) && StrUtil.isNotBlank(remoteId) && remoteId.equals(config.peerId())
+				&& StrUtil.isNotBlank(config.authPass());
+	}
+
+	/** 這一台是啟用中的備機，而且這次同步確實來自配對的主機 */
+	public boolean isFromPairedMaster(String sourceId, String syncId, String token) {
+		HaConfig config = haService.load();
+		String expected = haToken(syncId);
+		return config != null && "backup".equals(config.role()) && isPeerNode(sourceId) && expected != null && token != null
+				&& MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** 備機登記的主機就是這個來源；只比識別，不代表已經驗過 */
+	public boolean isPeerNode(String sourceId) {
+		return StrUtil.isNotBlank(sourceId) && sourceId.equals(settingService.get("ha.peerNodeId"));
+	}
+
+	/** 這個配對還沒確認套用的類別：類別 → failed 或 resynced，照 {@link #CATEGORIES} 的順序；認不得的略過 */
+	public Map<String, String> pending(String owner) {
+		return parsePending(settingService.get(PENDING + owner));
+	}
+
+	/** 套用失敗或無法確認，要重新同步並套用成功才清 */
+	public void markFailed(String owner, List<String> cats) {
+		updatePending(owner, pending -> cats.forEach(category -> pending.put(category, FAILED)));
+	}
+
+	/** 普通同步成功，但沒有套用過：只改已經在裡面的類別，不清除 */
+	public void markResynced(String owner, List<String> cats) {
+		updatePending(owner, pending -> cats.forEach(category -> pending.replace(category, RESYNCED)));
+	}
+
+	/** 確認套用成功後才可以呼叫 */
+	public void clearPending(String owner, List<String> cats) {
+		updatePending(owner, pending -> pending.keySet().removeAll(cats));
+	}
+
+	/** 只讀寫 owner 這一組；讀改寫要連在一起，同時進行的兩次同步才不會互相蓋掉 */
+	private synchronized void updatePending(String owner, Consumer<Map<String, String>> change) {
+		String key = PENDING + owner;
+		String before = settingService.get(key);
+		Map<String, String> pending = parsePending(before);
+		change.accept(pending);
+		String after = CATEGORIES.stream().filter(pending::containsKey).map(category -> category + "=" + pending.get(category))
+				.collect(Collectors.joining(","));
+		if (after.equals(StrUtil.nullToEmpty(before))) {
+			return;
+		}
+		if (after.isEmpty()) {
+			settingService.applyChanges(Map.of(), Set.of(key));
+		} else {
+			settingService.applyChanges(Map.of(key, after), Set.of());
+		}
+	}
+
+	private static Map<String, String> parsePending(String value) {
+		Map<String, String> read = new HashMap<>();
+		for (String item : StrUtil.nullToEmpty(value).split(",")) {
+			String[] parts = item.split("=", -1);
+			if (parts.length == 2 && (FAILED.equals(parts[1]) || RESYNCED.equals(parts[1]))) {
+				read.put(parts[0], parts[1]);
+			}
+		}
+		Map<String, String> pending = new LinkedHashMap<>();
+		CATEGORIES.stream().filter(read::containsKey).forEach(category -> pending.put(category, read.get(category)));
+		return pending;
+	}
+
+	/**
+	 * 在這一台依序檢查、替換、重新載入，和遠端指令 check、replace、reload 相同；前一步確認成功才做下一步。
+	 * 要從回應裡找到成功的訊息才算成功：重新載入失敗時 ConfController 仍回 success。
+	 */
+	public HaApplyResult applyLocal() {
+		HaApplyResult result = step("check", "haCheck", "haCheckUnknown", confController::checkBase, "confStr.verifySuccess",
+				"confStr.verifyFail", "confStr.verifyTimeout");
+		if (result.ok()) {
+			// 替換沒有逾時未知的情況：等不到鎖時確定沒有寫入
+			result = step("replace", "haApplyStep", "haApplyUnknown",
+					() -> confController.replace(confController.getReplaceJson(), null), "confStr.replaceSuccess", "confStr.error3", null);
+		}
+		if (result.ok()) {
+			result = step("reload", "haReload", "haReloadUnknown", () -> confController.reload(null, null, null),
+					"confStr.reloadSuccess", "confStr.reloadFail", "confStr.reloadTimeout");
+		}
+		return result;
+	}
+
+	/** success、fail、timeout 是那一步各種結果的訊息鍵；都對不上就是無法確認 */
+	private HaApplyResult step(String step, String failedKey, String unknownKey, Supplier<JsonResult<?>> action, String success,
+			String fail, String timeout) {
+		JsonResult<?> result;
+		try {
+			result = action.get();
+		} catch (Exception e) {
+			logger.warn("Local apply stopped at {} ({})", step, e.getClass().getSimpleName());
+			return new HaApplyResult(false, step, true, reason(unknownKey, e.getClass().getSimpleName()));
+		}
+		boolean accepted = result != null && result.isSuccess();
+		Object body = result == null ? null : accepted ? result.getObj() : result.getMsg();
+		String html = body == null ? "" : body.toString();
+		boolean failed = accepted ? says(html, fail) : result != null && !says(html, timeout);
+		if (accepted && !failed && says(html, success)) {
+			String message = m.get(success);
+			String output = html.substring(html.indexOf(message) + message.length());
+			if (!"reload".equals(step) || isReloadOutputHarmless(output)) {
+				return new HaApplyResult(true, null, false, null);
+			}
+			html = output;
+		}
+		return new HaApplyResult(false, step, !failed, reason(failed ? failedKey : unknownKey, plainText(html)));
+	}
+
+	private boolean says(String html, String key) {
+		String message = key == null ? null : m.get(key);
+		return StrUtil.isNotBlank(message) && html.contains(message);
+	}
+
+	private static boolean isReloadOutputHarmless(String html) {
+		return Arrays.stream(html.split("<br>")).allMatch(line -> line.isBlank() || RELOAD_HARMLESS.stream().anyMatch(line::contains));
+	}
+
+	/** 去掉指令那一段與標籤，換行改成空白 */
+	private static String plainText(String html) {
+		String text = html.replaceAll("(?s)<span class='blue'>.*?</span>", " ").replaceAll("<[^>]*>", " ");
+		return HtmlUtil.unescape(text).replaceAll("\\s+", " ").trim();
+	}
+
+	/** 整句不超過 {@link #REASON_LIMIT} 個字；太長時截短 detail，句子本身保持完整 */
+	private String reason(String key, String detail) {
+		String pattern = m.get("remoteStr." + key);
+		String text = StrUtil.blankToDefault(detail, "-");
+		String frame = MessageArgs.fillArgs(pattern, "");
+		int room = Math.max(0, REASON_LIMIT - frame.codePointCount(0, frame.length()));
+		if (text.codePointCount(0, text.length()) > room) {
+			text = text.substring(0, text.offsetByCodePoints(0, room));
+		}
+		return MessageArgs.fillArgs(pattern, text);
+	}
+
+	/** 來源端：憑證目錄都打包進去了。目錄存在卻沒有壓縮檔是打包失敗，對方沒有東西可比，回相符也不能相信 */
+	public boolean certFilesPacked(AsycPack pack) {
+		return (pack.getAcmeZip() != null || !Files.exists(Path.of(homeConfig.home + ".acme.sh")))
+				&& (pack.getCertZip() != null || !Files.exists(Path.of(homeConfig.home + "cert")));
+	}
+
+	/** 封包裡的憑證檔是不是都已經換到這一台；封包沒有帶的那個目錄不比。只讀取，不建立目錄 */
+	public boolean certFilesMatch(AsycPack pack) {
+		return zipMatches(pack.getAcmeZip(), ".acme.sh/") && zipMatches(pack.getCertZip(), "cert/");
+	}
+
+	/** 格式與字元集同 CertService：項目名稱是目錄內的相對路徑，目錄項以 / 結尾 */
+	private boolean zipMatches(String base64, String dir) {
+		if (base64 == null) {
+			return true;
+		}
+		try {
+			byte[] bytes = Base64.decode(base64);
+			Path base = Path.of(homeConfig.home + dir).toAbsolutePath().normalize();
+			int count = 0;
+			try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes), CharsetUtil.defaultCharset())) {
+				for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+					count++;
+					if (entry.isDirectory()) {
+						continue;
+					}
+					Path file = base.resolve(entry.getName()).normalize();
+					if (!file.startsWith(base) || !Files.isRegularFile(file)
+							|| !Arrays.equals(sha256(zip), sha256(file))) {
+						return false;
+					}
+				}
+			}
+			return count == entryCount(bytes);
+		} catch (IOException | NoSuchAlgorithmException | RuntimeException e) {
+			return false;
+		}
+	}
+
+	private static byte[] sha256(Path file) throws IOException, NoSuchAlgorithmException {
+		try (InputStream in = Files.newInputStream(file)) {
+			return sha256(in);
+		}
+	}
+
+	/** 分段讀，不把整個檔案放進記憶體；讀完不關閉 in，zip 還要接著讀下一項 */
+	private static byte[] sha256(InputStream in) throws IOException, NoSuchAlgorithmException {
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		byte[] buffer = new byte[8192];
+		for (int read = in.read(buffer); read != -1; read = in.read(buffer)) {
+			digest.update(buffer, 0, read);
+		}
+		return digest.digest();
+	}
+
+	/** 檔尾記錄的項目數；ZipInputStream 遇到不是 zip 或被截斷的內容不一定丟例外，要靠它發現。讀不到回 -1 */
+	private static int entryCount(byte[] zip) {
+		int end = zip.length - 22;
+		ByteBuffer buffer = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
+		return end >= 0 && buffer.getInt(end) == 0x06054b50 ? Short.toUnsignedInt(buffer.getShort(end + 10)) : -1;
+	}
+
+	private static String digest(String category, Function<Source, List<? extends BaseModel>> reader) {
+		List<Source> sources = SOURCES.get(category);
+		if (sources == null) {
+			throw new IllegalArgumentException("unknown sync category");
+		}
+		StringBuilder text = new StringBuilder();
+		for (Source source : sources) {
+			append(text, source.type().getSimpleName());
+			List<? extends BaseModel> rows = reader.apply(source);
+			if (rows == null) {
+				text.append("-;");
+				continue;
+			}
+			text.append(rows.size()).append(';');
+			List<BaseModel> sorted = new ArrayList<>(rows);
+			sorted.sort(BY_ID);
+			List<Field> fields = fields(source.type());
+			for (BaseModel row : sorted) {
+				append(text, encode(row, fields));
+			}
+		}
+		return DigestUtil.sha256Hex(text.toString());
+	}
+
+	private static List<Field> fields(Class<? extends BaseModel> type) {
+		return Arrays.stream(ReflectUtil.getFields(type))
+				.filter(field -> !Modifier.isStatic(field.getModifiers()) && !EXCLUDED.contains(field.getName())
+						&& !EXCLUDED.contains(type.getSimpleName() + "." + field.getName()))
+				.sorted(Comparator.comparing(Field::getName)).toList();
+	}
+
+	/** 欄位名與值成對寫入；null 的欄位整對不寫，所以和空字串分得開 */
+	private static String encode(BaseModel row, List<Field> fields) {
+		// 有來源網址的名單由兩台各自依排程抓，ip 會自己變
+		boolean fetched = row instanceof DenyAllow denyAllow && StrUtil.isNotBlank(denyAllow.getSourceUrl());
+		StringBuilder text = new StringBuilder();
+		for (Field field : fields) {
+			Object value = ReflectUtil.getFieldValue(row, field);
+			if (value == null || fetched && "ip".equals(field.getName())) {
+				continue;
+			}
+			append(text, field.getName());
+			append(text, value.toString());
+		}
+		return text.toString();
+	}
+
+	/** 前面加長度，內容含什麼字元都不會和下一段混在一起 */
+	private static void append(StringBuilder text, String value) {
+		text.append(value.length()).append(':').append(value);
+	}
+
+	private static Map<String, List<Source>> sources() {
+		Map<String, List<Source>> sources = new LinkedHashMap<>();
+		sources.put("basic", List.of(new Source(Basic.class, AsycPack::getBasicList)));
+		sources.put("http", List.of(new Source(Http.class, AsycPack::getHttpList)));
+		sources.put("server", List.of(new Source(Server.class, AsycPack::getServerList),
+				new Source(Location.class, AsycPack::getLocationList)));
+		sources.put("password", List.of(new Source(Password.class, AsycPack::getPasswordList)));
+		sources.put("upstream", List.of(new Source(Upstream.class, AsycPack::getUpstreamList),
+				new Source(UpstreamServer.class, AsycPack::getUpstreamServerList)));
+		sources.put("stream", List.of(new Source(Stream.class, AsycPack::getStreamList)));
+		sources.put("param", List.of(new Source(Template.class, AsycPack::getTemplateList),
+				new Source(Param.class, AsycPack::getParamList)));
+		sources.put("cert", List.of(new Source(Cert.class, AsycPack::getCertList),
+				new Source(CertCode.class, AsycPack::getCertCodeList)));
+		sources.put("denyAllow", List.of(new Source(DenyAllow.class, AsycPack::getDenyAllowList)));
+		return sources;
+	}
+}

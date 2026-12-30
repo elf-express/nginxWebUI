@@ -20,6 +20,7 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
+import com.cym.ext.HaConfig;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
 import com.cym.model.Location;
@@ -29,6 +30,8 @@ import com.cym.model.Server;
 import com.cym.model.UpstreamServer;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
+import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -90,6 +93,18 @@ class RemoteControllerAsycReportTest {
 				if (localFailure != null) throw localFailure;
 			}
 		});
+		SettingService syncSettings = new SettingService();
+		ReflectUtil.setFieldValue(syncSettings, "sqlHelper", db);
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", syncSettings);
+		ReflectUtil.setFieldValue(haSyncService, "haService", new HaService() {
+			@Override
+			public HaConfig load() {
+				return null;
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		Admin admin = new Admin();
 		admin.setName("admin");
 		admin.setType(0);

@@ -26,6 +26,7 @@ import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.ConfService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -99,6 +100,11 @@ class RemoteControllerAsycTest {
 				applied = asycPack;
 			}
 		});
+
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", settingService);
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 
 		source = new Remote();
 		source.setProtocol("http");

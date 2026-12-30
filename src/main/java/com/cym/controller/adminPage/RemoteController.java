@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -27,6 +28,8 @@ import org.slf4j.LoggerFactory;
 import com.cym.config.VersionConfig;
 import com.cym.controller.api.NginxApiController;
 import com.cym.ext.AsycPack;
+import com.cym.ext.AsycPushResult;
+import com.cym.ext.HaApplyResult;
 import com.cym.ext.RemoteView;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
@@ -35,6 +38,7 @@ import com.cym.model.Remote;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.service.GroupService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
@@ -51,7 +55,9 @@ import com.cym.utils.SystemTool;
 import com.cym.utils.UpstreamPackValidator;
 import com.cym.utils.UpstreamPackValidator.Rejection;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.io.FileUtil;
@@ -71,6 +77,23 @@ public class RemoteController extends BaseController {
 	static final String CODE_ID_SESSION = "remoteCodeId";
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+	private static final String CERT = "cert";
+
+	/** 要記基準的內容；snapshot（各類的指紋）是空的代表這次不記，certPacked 是憑證目錄都有打包進去 */
+	private record Baseline(List<String> categories, String sourceId, Map<String, String> snapshot, boolean certPacked) {
+		static final Baseline NONE = new Baseline(List.of(), null, Map.of(), true);
+	}
+
+	/** 節點送來的同步欄位；categories 只有封包真的帶了的類別 */
+	private record SyncRequest(String syncId, String sourceId, List<String> categories, boolean haApply, String haToken) {
+		/** 預設的 toString 會印出 haToken，寫進 log 或例外就外洩 */
+		@Override
+		public String toString() {
+			return "SyncRequest[syncId=" + syncId + ", sourceId=" + sourceId + ", categories=" + categories + ", haApply=" + haApply
+					+ ", haToken=***]";
+		}
+	}
+
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	RemoteService remoteService;
@@ -78,6 +101,8 @@ public class RemoteController extends BaseController {
 	SettingService settingService;
 	@Inject
 	ConfService confService;
+	@Inject
+	HaSyncService haSyncService;
 	@Inject
 	GroupService groupService;
 	@Inject
@@ -556,9 +581,12 @@ public class RemoteController extends BaseController {
 		}
 
 		String json;
+		Baseline baseline = Baseline.NONE;
 		if (remoteFrom == null) {
-			// 本地
-			json = getAsycPack(asycData);
+			// 本地。指紋和送出的內容取自同一個封包，打包後再改的資料才會被判斷為有差異
+			AsycPack pack = confService.getAsycPack(asycData);
+			if (!authorized.isEmpty()) baseline = prepareBaseline(pack, HaSyncService.expand(asycData));
+			json = JSONUtil.toJsonPrettyStr(pack);
 		} else {
 			// 远程
 			json = fetchRemoteAsycPack(remoteFrom, asycData);
@@ -574,7 +602,7 @@ public class RemoteController extends BaseController {
 		String localFailure = null;
 		for (String remoteToId : remoteId) {
 			if (remoteToId.equals("local") || remoteToId.equals("本地")) {
-				JsonResult<?> local = setAsycPack(json, adminName);
+				JsonResult<?> local = receiveAsycPack(json, false);
 				if (!local.isSuccess()) {
 					localFailure = fillArgs(m.get("remoteStr.asycLocalFail"), HtmlUtil.escape(local.getMsg()));
 				}
@@ -584,7 +612,7 @@ public class RemoteController extends BaseController {
 			// Targets can be deleted or moved while the source or earlier targets are busy.
 			Remote current = sqlHelper.findById(remoteToId, Remote.class);
 			boolean accessible = current != null && remoteService.canAccess(admin, current);
-			String reason = accessible ? pushAsycPack(current, json, adminName) : "";
+			String reason = accessible ? pushAndCommit(current, json, adminName, baseline) : "";
 			if (reason == null) continue;
 
 			Remote target = accessible ? current : authorized.get(remoteToId);
@@ -608,32 +636,161 @@ public class RemoteController extends BaseController {
 		return result;
 	}
 
+	private Baseline prepareBaseline(AsycPack pack, List<String> categories) {
+		if (categories.isEmpty()) return Baseline.NONE;
+		try {
+			Map<String, String> snapshot = haSyncService.fingerprints(pack, categories);
+			return new Baseline(categories, haSyncService.ensureNodeId(), snapshot,
+					!categories.contains(CERT) || haSyncService.certFilesPacked(pack));
+		} catch (Exception e) {
+			// 記不了基準也照樣同步；例外訊息可能帶到資料內容，只記類別名
+			logger.warn("Sync baseline not prepared ({})", e.getClass().getSimpleName());
+			return new Baseline(categories, null, Map.of(), false);
+		}
+	}
+
+	/**
+	 * 推送給一個節點，對方確認收到同一個編號與同一組類別才記下它的基準；回傳值同 {@link #pushAsycPack}。
+	 * 配對的備機還要確認套用成功，否則不記基準、這幾類記成待套用，這個節點算失敗。
+	 * snapshot 是空的時候只做普通推送：來源是別的節點（categories 也是空的），或指紋、識別準備失敗。
+	 */
+	private String pushAndCommit(Remote remoteTo, String json, String adminName, Baseline baseline) {
+		List<String> categories = baseline.categories();
+		Map<String, String> snapshot = baseline.snapshot();
+		boolean haApply = !categories.isEmpty() && haSyncService.isPairedBackup(remoteTo.getId());
+		if (snapshot.isEmpty() && !haApply) return pushAsycPack(remoteTo, json, adminName);
+		String syncId = UUID.randomUUID().toString();
+		Map<String, String> extra = new HashMap<>();
+		if (!snapshot.isEmpty()) {
+			extra.put("syncId", syncId);
+			extra.put("syncCategories", String.join(",", categories));
+			extra.put("sourceId", baseline.sourceId());
+			if (haApply) {
+				extra.put("haApply", "true");
+				extra.put("haToken", haSyncService.haToken(syncId));
+			}
+		}
+		AsycPushResult result = pushAsycPackResult(remoteTo, json, adminName, extra);
+		HaApplyResult apply = result.apply();
+		boolean confirmed = result.ok() && syncId.equals(result.syncId()) && sameCategories(categories, result.categories())
+				&& (!haApply || apply != null && apply.ok());
+		// 憑證檔沒有完整送出，或對方沒有確認已經換掉時，cert 不能記成同步過
+		boolean certUnconfirmed = categories.contains(CERT) && !(baseline.certPacked() && Boolean.TRUE.equals(result.filesOk()));
+		boolean saved = false;
+		try {
+			if (confirmed) {
+				recordConfirmed(remoteTo.getId(), syncId, snapshot, haApply, certUnconfirmed);
+			} else if (haApply) {
+				haSyncService.markFailed(remoteTo.getId(), categories);
+			}
+			saved = true;
+		} catch (Exception e) {
+			// 對方已經寫入；基準沒更新，之後只會判斷成有差異
+			logger.warn("Sync baseline of node {} not saved ({})", remoteTo.getId(), e.getClass().getSimpleName());
+		}
+		if (!result.ok()) return result.reason();
+		if (!haApply) return null;
+		if (confirmed && saved && !certUnconfirmed) return null;
+		String detail = m.get("remoteStr.haUnknown");
+		if (confirmed && certUnconfirmed) {
+			detail = m.get("remoteStr.haFiles");
+		} else if (apply != null && !apply.ok() && StrUtil.isNotBlank(apply.reason())) {
+			detail = apply.reason();
+		}
+		return fillArgs(m.get("remoteStr.haSyncReason"), detail);
+	}
+
+	private void recordConfirmed(String remoteId, String syncId, Map<String, String> snapshot, boolean haApply, boolean certUnconfirmed) {
+		Map<String, String> synced = new LinkedHashMap<>(snapshot);
+		if (certUnconfirmed) synced.remove(CERT);
+		if (haApply && certUnconfirmed) haSyncService.markFailed(remoteId, List.of(CERT));
+		haSyncService.commitSource(remoteId, syncId, synced);
+		if (haApply) {
+			haSyncService.clearPending(remoteId, List.copyOf(synced.keySet()));
+		} else {
+			haSyncService.markResynced(remoteId, List.copyOf(synced.keySet()));
+		}
+	}
+
+	/** 不看順序；多一類、少一類或有重複都算不同 */
+	private static boolean sameCategories(List<String> sent, List<String> echoed) {
+		return echoed != null && echoed.size() == sent.size() && Set.copyOf(sent).equals(Set.copyOf(echoed));
+	}
+
 	/** Returns null on success, otherwise a receiver reason or an empty string. */
 	String pushAsycPack(Remote remoteTo, String json, String adminName) {
+		return pushAsycPackResult(remoteTo, json, adminName, Map.of()).reason();
+	}
+
+	/** 推送同步封包並讀回執，extra 是另外帶給 setAsycPack 的表單欄位 */
+	public AsycPushResult pushAsycPackResult(Remote remoteTo, String json, String adminName, Map<String, String> extra) {
 		String versionUrl = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/version");
 		try {
 			Map<String, Object> form = RemoteService.creditForm(remoteTo);
 			try (HttpResponse version = HttpRequest.post(versionUrl).form(form).timeout(1000).execute()) {
-				if (!version.isOk() || StrUtil.isEmpty(version.body())) return "";
+				if (!version.isOk() || StrUtil.isEmpty(version.body())) return AsycPushResult.failed();
 			}
 
+			form.putAll(extra);
 			form.put("adminName", adminName);
 			form.put("json", json);
 			String url = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/setAsycPack");
 			try (HttpResponse response = HttpRequest.post(url).form(form).execute()) {
-				if (!response.isOk()) return "";
+				if (!response.isOk()) return AsycPushResult.failed();
 				String body = response.body();
-				if (!JSONUtil.isTypeJSONObject(body)) return "";
+				if (!JSONUtil.isTypeJSONObject(body)) return AsycPushResult.failed();
 				JSONObject result = JSONUtil.parseObj(body);
-				if (Boolean.TRUE.equals(result.get("success"))) return null;
-				if (!(result.get("msg") instanceof String reason)) return "";
-				return reason.codePointCount(0, reason.length()) > 200
-						? reason.substring(0, reason.offsetByCodePoints(0, 200)) : reason;
+				boolean ok = Boolean.TRUE.equals(result.get("success"));
+				String reason = ok ? null : result.get("msg") instanceof String msg ? shorten(msg) : "";
+				JsonNode receipt = receipt(body);
+				JsonNode filesOk = receipt.path("filesOk");
+				return new AsycPushResult(ok, reason, receipt.path("syncId").textValue(), textList(receipt.path("categories")),
+						applyResult(receipt.path("apply")), filesOk.isBoolean() ? filesOk.booleanValue() : null);
 			}
 		} catch (Exception e) {
 			logger.warn("Sync to node {} failed ({})", remoteTo.getId(), e.getClass().getSimpleName());
-			return "";
+			return AsycPushResult.failed();
 		}
+	}
+
+	private static String shorten(String reason) {
+		return reason.codePointCount(0, reason.length()) > 200
+				? reason.substring(0, reason.offsetByCodePoints(0, 200)) : reason;
+	}
+
+	/** 回應的 obj。不用 hutool：它對型別與不合格的 JSON 很寬鬆。讀不懂時當成沒有回執，不影響成功與否 */
+	private static JsonNode receipt(String body) {
+		try {
+			return JSON.readTree(body).path("obj");
+		} catch (Exception e) {
+			return MissingNode.getInstance();
+		}
+	}
+
+	/** 不是清單，或有任何一項不是字串，回 null */
+	private static List<String> textList(JsonNode node) {
+		if (!node.isArray()) return null;
+		List<String> values = new ArrayList<>();
+		for (JsonNode item : node) {
+			if (!item.isTextual()) return null;
+			values.add(item.textValue());
+		}
+		return values;
+	}
+
+	/** ok 與 unknown 一定要有；任一欄型別不對就回 null，不會被當成套用成功 */
+	private static HaApplyResult applyResult(JsonNode node) {
+		JsonNode step = node.path("step");
+		JsonNode reason = node.path("reason");
+		if (!node.path("ok").isBoolean() || !node.path("unknown").isBoolean() || !isTextOrAbsent(step) || !isTextOrAbsent(reason)) {
+			return null;
+		}
+		return new HaApplyResult(node.path("ok").booleanValue(), step.textValue(), node.path("unknown").booleanValue(),
+				reason.isTextual() ? shorten(reason.textValue()) : null);
+	}
+
+	private static boolean isTextOrAbsent(JsonNode node) {
+		return node.isTextual() || node.isNull() || node.isMissingNode();
 	}
 
 	@Mapping("getAsycPack")
@@ -688,6 +845,11 @@ public class RemoteController extends BaseController {
 
 	@Mapping("setAsycPack")
 	public JsonResult setAsycPack(String json, String adminName) {
+		return receiveAsycPack(json, true);
+	}
+
+	/** fromNode：由別的節點經 HTTP 送來才讀同步欄位；asyc 寫本機時，請求上的同名參數不算 */
+	private JsonResult receiveAsycPack(String json, boolean fromNode) {
 		if (!RemoteService.isSuperAdmin(getAdmin())) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
@@ -709,13 +871,98 @@ public class RemoteController extends BaseController {
 		if (file != null) return renderError(ImportFileGuard.message(m, file));
 		invalid = ServerPackValidator.checkBeans(homeConfig.home, pack);
 		if (invalid != null) return renderError(ServerPackValidator.message(m, invalid));
-		try {
-			confService.setAsycPack(pack);
-		} catch (AsycPackWriteException e) {
-			return renderError(fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
-		}
+		SyncRequest request = fromNode ? syncRequest(pack) : null;
+		return haSyncService.exclusively(() -> {
+			try {
+				confService.setAsycPack(pack);
+			} catch (AsycPackWriteException e) {
+				if (request != null) markWriteFailed(request);
+				return renderError(fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
+			}
+			return request == null ? renderSuccess() : commitReceived(pack, request);
+		});
+	}
 
-		return renderSuccess();
+	/** 沒帶同步欄位（舊版來源）、格式不合，或封包沒有帶任何一類時回 null，照舊只寫入 */
+	private static SyncRequest syncRequest(AsycPack pack) {
+		Context ctx = Context.current();
+		String syncId = ctx.param("syncId");
+		String sourceId = ctx.param("sourceId");
+		String names = ctx.param("syncCategories");
+		if (!HaSyncService.isValidId(syncId) || !HaSyncService.isValidId(sourceId) || names == null) return null;
+		// 少回的類別會讓來源核對不符，不記這次的基準
+		List<String> categories = HaSyncService.present(pack, HaSyncService.expand(names.split(",")));
+		return categories.isEmpty() ? null
+				: new SyncRequest(syncId, sourceId, categories, "true".equals(ctx.param("haApply")), ctx.param("haToken"));
+	}
+
+	private boolean isFromPairedMaster(SyncRequest request) {
+		return request.haApply() && haSyncService.isFromPairedMaster(request.sourceId(), request.syncId(), request.haToken());
+	}
+
+	/** 剛寫入的各類指紋；算不出來回 null：照樣要套用，只是記不了基準 */
+	private Map<String, String> writtenFingerprints(SyncRequest request) {
+		try {
+			return haSyncService.fingerprints(request.categories());
+		} catch (Exception e) {
+			logger.warn("Sync baseline from node {} not prepared ({})", request.sourceId(), e.getClass().getSimpleName());
+			return null;
+		}
+	}
+
+	/** 前面的類別可能已經換掉了，所以備機這端也要記；記不了時仍回原本的錯誤 */
+	private void markWriteFailed(SyncRequest request) {
+		try {
+			if (isFromPairedMaster(request)) haSyncService.markFailed(request.sourceId(), request.categories());
+		} catch (Exception e) {
+			logger.warn("Failed write from node {} not marked ({})", request.sourceId(), e.getClass().getSimpleName());
+		}
+	}
+
+	/**
+	 * 寫入完成後記下本機的基準並回傳編號。
+	 * 配對的主機要求套用時，套用成功才記；套用失敗仍回 success（資料已經寫入），結果放在 obj.apply。
+	 */
+	private JsonResult commitReceived(AsycPack pack, SyncRequest request) {
+		String syncId = request.syncId();
+		String sourceId = request.sourceId();
+		List<String> categories = request.categories();
+		Boolean filesOk = categories.contains(CERT) ? haSyncService.certFilesMatch(pack) : null;
+		HaApplyResult apply = null;
+		boolean saved = false;
+		try {
+			if (isFromPairedMaster(request)) {
+				// 套用要等 nginx，途中備機的資料可能又被改，所以指紋先取好
+				Map<String, String> snapshot = writtenFingerprints(request);
+				apply = Boolean.FALSE.equals(filesOk) ? new HaApplyResult(false, "files", false, m.get("remoteStr.haFiles"))
+						: haSyncService.applyLocal();
+				if (!apply.ok()) {
+					haSyncService.markFailed(sourceId, categories);
+				} else if (snapshot != null) {
+					haSyncService.commitSelf(syncId, snapshot);
+					haSyncService.clearPending(sourceId, categories);
+				}
+				saved = snapshot != null;
+			} else {
+				List<String> synced = Boolean.FALSE.equals(filesOk) ? categories.stream().filter(name -> !CERT.equals(name)).toList()
+						: categories;
+				if (Boolean.FALSE.equals(filesOk)) haSyncService.forgetSelf(CERT);
+				haSyncService.commitSelf(syncId, synced);
+				// 自稱是配對的主機卻驗不過：可能是別人冒用識別，不動原配對那一組
+				if (!request.haApply() || !haSyncService.isPeerNode(sourceId)) haSyncService.markResynced(sourceId, synced);
+				saved = true;
+			}
+		} catch (Exception e) {
+			// 資料已經寫入，仍回成功；不回編號，來源就不會提交基準。有套用過時結果還是要讓主機知道
+			logger.warn("Sync baseline from node {} not saved ({})", sourceId, e.getClass().getSimpleName());
+			if (apply == null) return renderSuccess();
+		}
+		Map<String, Object> receipt = new LinkedHashMap<>();
+		if (saved) receipt.put("syncId", syncId);
+		receipt.put("categories", categories);
+		receipt.put("apply", apply == null ? null : apply.toMap());
+		receipt.put("filesOk", filesOk);
+		return renderSuccess(receipt);
 	}
 
 	static String rawPort(Remote remote) {

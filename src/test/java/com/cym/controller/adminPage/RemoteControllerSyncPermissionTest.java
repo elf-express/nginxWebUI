@@ -17,6 +17,7 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.HomeConfig;
 import com.cym.ext.AsycPack;
+import com.cym.ext.HaConfig;
 import com.cym.model.Admin;
 import com.cym.model.AdminGroup;
 import com.cym.model.Credit;
@@ -24,6 +25,8 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.ConfService;
 import com.cym.service.CreditService;
+import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -80,6 +83,16 @@ class RemoteControllerSyncPermissionTest {
 				writes++;
 			}
 		});
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", settings);
+		ReflectUtil.setFieldValue(haSyncService, "haService", new HaService() {
+			@Override
+			public HaConfig load() {
+				return null;
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		admin("root", 0);
 		admin("limited", 1);
 		AdminGroup membership = new AdminGroup();

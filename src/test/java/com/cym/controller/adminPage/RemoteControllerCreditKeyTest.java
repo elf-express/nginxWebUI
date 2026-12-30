@@ -20,10 +20,13 @@ import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.ext.AsycPack;
+import com.cym.ext.HaConfig;
 import com.cym.ext.RemoteView;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.ConfService;
+import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -98,6 +101,18 @@ class RemoteControllerCreditKeyTest {
 			@Override
 			public AsycPack getAsycPack(String[] data) { return new AsycPack(); }
 		});
+		SettingService syncSettings = new SettingService();
+		ReflectUtil.setFieldValue(syncSettings, "sqlHelper", db);
+		HaSyncService haSyncService = new HaSyncService();
+		ReflectUtil.setFieldValue(haSyncService, "sqlHelper", db);
+		ReflectUtil.setFieldValue(haSyncService, "settingService", syncSettings);
+		ReflectUtil.setFieldValue(haSyncService, "haService", new HaService() {
+			@Override
+			public HaConfig load() {
+				return null;
+			}
+		});
+		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
 		admin.setType(0);
 		admin.setName("admin");
 		ContextHolder.currentSet(context);

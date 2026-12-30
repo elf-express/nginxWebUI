@@ -13,10 +13,12 @@ import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
 
 import com.cym.config.VersionConfig;
+import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Remote;
 import com.cym.service.HaService;
+import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
@@ -25,6 +27,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
 
@@ -41,6 +44,8 @@ public class HaController extends BaseController {
 
 	@Inject
 	HaService haService;
+	@Inject
+	HaSyncService haSyncService;
 	@Inject
 	SettingService settingService;
 	@Inject
@@ -80,6 +85,26 @@ public class HaController extends BaseController {
 		obj.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
 		obj.put("version", versionConfig.currentVersion);
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 在這一台檢查、替換、重新載入；三步都確認成功才清 sourceId 這一組裡 clearPending 列出的類別（逗號分隔，all 是全部）。
+	 * 只限超管。套用失敗也回 success，看 obj.ok。
+	 */
+	@Mapping("applyConf")
+	public JsonResult applyConf(String sourceId, String clearPending) {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		List<String> categories = HaSyncService.expand(StrUtil.nullToEmpty(clearPending).split(","));
+		HaApplyResult result = haSyncService.exclusively(() -> {
+			HaApplyResult applied = haSyncService.applyLocal();
+			if (applied.ok() && HaSyncService.isValidId(sourceId) && !categories.isEmpty()) {
+				haSyncService.clearPending(sourceId, categories);
+			}
+			return applied;
+		});
+		return writeWithNulls(renderSuccess(result.toMap()));
 	}
 
 	/**
