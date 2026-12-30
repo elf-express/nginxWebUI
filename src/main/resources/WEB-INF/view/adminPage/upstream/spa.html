@@ -4,12 +4,12 @@
 <#include "/adminPage/common.html"/>
 <link href="${(ctx!'')?html}/js/spa/upstream.css?v=${jsrandom}" rel="stylesheet" />
 </head>
-<body class="layui-layout-body">
-	<div class="layui-layout layui-layout-admin">
+<body class="page-shell">
+	<div class="page-shell-frame">
 
 		<#include '/adminPage/shell.html'/>
 
-		<div class="layui-body">
+		<div class="page-shell-body">
 			<#assign spaEntry='upstream'>
 			<#include '/adminPage/spa_mount.html'/>
 		</div>

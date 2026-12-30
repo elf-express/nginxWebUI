@@ -80,13 +80,14 @@ describe('parseAccessLine', () => {
       referer: '-',
       userAgent: 'claude-code/2.1.358',
       host: 'mcp.8591.cc.cd',
+      country: '-',
     })
   })
 
   it.each([
-    ['no trailing field', ''],
-    ['four trailing fields', ' "TW" "Taiwan" "Taipei" "-"'],
-  ])('host is a dash for combined and for four trailing fields: %s', (_name, trailing) => {
+    ['no trailing field', '', ''],
+    ['four trailing fields', ' "TW" "Taiwan" "Taipei" "-"', 'TW'],
+  ])('host is a dash for combined and for four trailing fields: %s', (_name, trailing, country) => {
     const result = parseAccessLine(COMBINED + trailing)
 
     expect(result).toEqual({
@@ -99,7 +100,16 @@ describe('parseAccessLine', () => {
       referer: '-',
       userAgent: 'curl/8.7.1',
       host: '\u2014',
+      country,
     })
+  })
+
+  it('accessLineCarriesCountryCode', () => {
+    expect(parseAccessLine(`${COMBINED} "TW" "-" "-" "-" "a.test"`)?.country).toBe('TW')
+  })
+
+  it('accessLineWithoutGeoHasEmptyCountry', () => {
+    expect(parseAccessLine(COMBINED)?.country).toBe('')
   })
 
   it.each([

@@ -471,7 +471,7 @@ test.describe('首頁 QPS 曲線跟隨容器寬度（E-728）', () => {
       const diff = el => el ? el.scrollWidth - el.clientWidth : 0;
       return {
         page: diff(document.documentElement), body: diff(document.body),
-        layuiBody: diff(document.querySelector('.layui-body')), dashboard: diff(document.getElementById('dashboardApp')),
+        shellBody: diff(document.querySelector('.page-shell-body')), dashboard: diff(document.getElementById('dashboardApp')),
       };
     });
     console.log(info.title, overflow);

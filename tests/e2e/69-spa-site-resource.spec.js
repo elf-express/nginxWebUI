@@ -141,7 +141,7 @@ for (const [name, pattern, response, textOf] of [
   test('shows load failure on ' + name, async ({ page }) => {
     const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-tab');
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-tab, .page-shell-body .layui-tab');
   });
 }
 

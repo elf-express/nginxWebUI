@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { t } from '../../shared/i18n'
+import { createCountryLabel } from '../../shared/country'
+import { getLang, t } from '../../shared/i18n'
 import { levelTone, parseAccessLine, parseErrorLine, statusTone, type LevelTone, type StatusTone } from './logParse'
-import { formatSize, layoutFor } from './logView'
+import { formatLogTime, formatSize, ipWithCountry, layoutFor } from './logView'
 
 type Role = 'access' | 'error'
 interface Column {
@@ -19,18 +20,20 @@ interface Cell {
 }
 
 const props = defineProps<{ lines: string[]; role: Role; wrap: boolean }>()
+// Per instance: the dictionary, and with it the language, has arrived only once a page is mounted.
+const countryLabel = createCountryLabel(getLang())
 
 // Same order as the cells built below.
 const COLUMNS: Record<Role, Column[]> = {
   error: [
-    { label: 'logStr.colTime', kind: 'time', width: 178 },
+    { label: 'logStr.colTime', kind: 'time', width: 130 },
     { label: 'logStr.colLevel', kind: 'level', width: 94 },
     { label: 'logStr.colProcess', kind: 'code', width: 112 },
     { label: 'logStr.colMessage', kind: 'mono' },
   ],
   access: [
-    { label: 'logStr.colTime', kind: 'time', width: 200 },
-    { label: 'logStr.colIp', kind: 'mono', width: 120 },
+    { label: 'logStr.colTime', kind: 'time', width: 130 },
+    { label: 'logStr.colIp', kind: 'mono', width: 190 },
     { label: 'logStr.colMethod', kind: 'method', width: 60 },
     { label: 'logStr.colPath', kind: 'mono' },
     { label: 'logStr.colStatus', kind: 'status', width: 64 },
@@ -65,7 +68,7 @@ function errorCells(line: string): Cell[] | null {
   const parsed = parseErrorLine(line)
   if (!parsed) return null
   return [
-    { text: parsed.time },
+    { text: formatLogTime(parsed.time) },
     { text: parsed.level, tone: levelTone(parsed.level) },
     { text: parsed.process },
     { text: parsed.message },
@@ -76,8 +79,8 @@ function accessCells(line: string): Cell[] | null {
   const parsed = parseAccessLine(line)
   if (!parsed) return null
   return [
-    { text: parsed.time },
-    { text: parsed.ip },
+    { text: formatLogTime(parsed.time) },
+    { text: ipWithCountry(parsed.ip, parsed.country, countryLabel) },
     { text: parsed.method },
     { text: parsed.path },
     { text: parsed.status, tone: statusTone(parsed.status) },
