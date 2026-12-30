@@ -3,6 +3,7 @@ package com.cym.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,6 +59,24 @@ class HaMessagesTest {
 			List<String> expected = placeholders(messages.getProperties().getProperty(key));
 			files.forEach((file, dict) -> assertEquals(expected, placeholders(dict.getProperty(key)),
 					file + " 的 {n} 與 messages.properties 不同 " + key));
+		}
+	}
+
+	@Test
+	void zhTwSyncHints_nameTheStandby() {
+		MessageUtils messages = TestMessages.load();
+		Properties zhTw = messages.getPropertiesTW();
+
+		assertEquals("請用「{0}」把有差異的項目同步到備機節點（不確定就選全部）", zhTw.getProperty("remoteStr.haSync"));
+		assertEquals("仍有項目不一致，請用「{0}」把有差異的項目同步到備機節點（不確定就選全部）",
+				zhTw.getProperty("remoteStr.haPartialSync"));
+		// 這兩句指被啟用的那台節點，不改
+		for (String key : List.of("remoteStr.haSyncFirst", "remoteStr.haSyncUnknown")) {
+			assertTrue(zhTw.getProperty(key).contains("這台節點"), key);
+		}
+		for (String key : List.of("remoteStr.haSync", "remoteStr.haPartialSync")) {
+			assertTrue(messages.getProperties().getProperty(key).contains("备机节点"), key);
+			assertTrue(messages.getPropertiesEN().getProperty(key).contains("the standby node"), key);
 		}
 	}
 
