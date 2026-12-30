@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Spin, Switch, Typography } from 'ant-design-vue'
 import { SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
@@ -50,6 +50,12 @@ const canSave = computed(
 const canTest = computed(
   () => !locked.value && !saving.value && result.value?.kind !== 'testing' && !!form.value.url.trim() && checks.value.url === 'ok',
 )
+
+type Focusable = { focus: () => void }
+const panel = ref<HTMLElement | null>(null)
+const retryButton = ref<Focusable | null>(null)
+const enableSwitch = ref<Focusable | null>(null)
+const cancelButton = ref<Focusable | null>(null)
 
 const summary = computed(() => {
   const { enabled, windowMinutes, threshold } = form.value
@@ -119,11 +125,12 @@ function onToggle(enabled: unknown) {
 // 載入、儲存與測試共用：關掉再開或連按重試時，只採用最後一次請求的結果
 const latest = createLatest()
 
-async function load() {
+/** 回傳結果是否被採用：關掉再開之後才回來的舊結果不算 */
+async function load(): Promise<boolean> {
   state.value = 'loading'
   result.value = null
   touched.value = allTouched(false)
-  await latest(fetchWafWebhook, (o) => {
+  return latest(fetchWafWebhook, (o) => {
     if (o.ok) {
       settings.value = o.value
       form.value = toForm(o.value)
@@ -191,109 +198,143 @@ watch(open, (value) => {
     void load()
   }
 }, { immediate: true })
+
+/** 按下的按鈕會消失或停用時，先呼叫這個：焦點掉到頁面上，對話框就收不到 Esc，所以等待時放在內容區 */
+function holdFocus() {
+  panel.value?.focus({ preventScroll: true })
+}
+
+/** 有結果後把焦點移到可用的控制項；對話框已關閉，或使用者已移到別的控制項就不動 */
+async function settleFocus(target: () => Focusable | null) {
+  await nextTick()
+  const active = document.activeElement
+  if (open.value && (active === panel.value || active === document.body)) {
+    target()?.focus()
+  }
+}
+
+async function retry() {
+  holdFocus()
+  if (!(await load())) {
+    return
+  }
+  await settleFocus(() => {
+    if (state.value === 'error') {
+      return retryButton.value
+    }
+    // 無法設定時開關與欄位都停用，只剩取消
+    return state.value === 'unavailable' ? cancelButton.value : enableSwitch.value
+  })
+}
 </script>
 
 <template>
   <Modal v-model:open="open" :title="t('crowdsecGuardStr.wafWebhookSettings')">
-    <div v-if="state === 'loading'" class="waf-webhook-loading" aria-busy="true">
-      <Spin size="small" />
-      <span role="status">{{ t('crowdsecGuardStr.wafWebhookLoading') }}</span>
-    </div>
-    <Alert v-else-if="state === 'error'" type="error" show-icon class="waf-webhook-load-error" :message="t('crowdsecGuardStr.wafWebhookLoadError')">
-      <template #action>
-        <Button size="small" class="waf-webhook-retry" @click="load">{{ t('commonStr.wafRetry') }}</Button>
-      </template>
-    </Alert>
-    <template v-else>
-      <Alert v-if="state === 'unavailable'" type="warning" show-icon class="waf-webhook-unavailable" :message="t('crowdsecGuardStr.wafWebhookUnavailable')" />
-      <Form layout="vertical">
-        <div class="waf-webhook-switch">
-          <Switch id="waf-webhook-enabled" v-model:checked="form.enabled" :disabled="locked" @change="onToggle" />
-          <label for="waf-webhook-enabled">{{ t('crowdsecGuardStr.wafWebhookEnable') }}</label>
-        </div>
-        <FormItem :label="t('crowdsecGuardStr.wafWebhookUrl')" html-for="waf-webhook-url">
-          <Input
-            id="waf-webhook-url"
-            v-model:value="form.url"
-            type="url"
-            autocomplete="off"
-            :disabled="locked"
-            :status="hints.url ? 'error' : ''"
-            :aria-invalid="!!hints.url"
-            :aria-describedby="hints.url ? 'waf-webhook-url-hint' : undefined"
-            @blur="touched.url = true"
-          />
-          <div class="waf-webhook-hint-slot" :data-hint-a="urlHint('required')" :data-hint-b="urlHint('invalid')">
-            <p v-if="hints.url" id="waf-webhook-url-hint" class="waf-webhook-hint waf-webhook-url-hint" role="alert">{{ hints.url }}</p>
+    <div ref="panel" class="waf-webhook-panel" tabindex="-1">
+      <div v-if="state === 'loading'" class="waf-webhook-loading" aria-busy="true">
+        <Spin size="small" />
+        <span role="status">{{ t('crowdsecGuardStr.wafWebhookLoading') }}</span>
+      </div>
+      <Alert v-else-if="state === 'error'" type="error" show-icon class="waf-webhook-load-error" :message="t('crowdsecGuardStr.wafWebhookLoadError')">
+        <template #action>
+          <Button ref="retryButton" size="small" class="waf-webhook-retry" @click="retry">{{ t('commonStr.wafRetry') }}</Button>
+        </template>
+      </Alert>
+      <template v-else>
+        <Alert v-if="state === 'unavailable'" type="warning" show-icon class="waf-webhook-unavailable" :message="t('crowdsecGuardStr.wafWebhookUnavailable')" />
+        <Form layout="vertical">
+          <div class="waf-webhook-switch">
+            <Switch id="waf-webhook-enabled" ref="enableSwitch" v-model:checked="form.enabled" :disabled="locked" @change="onToggle" />
+            <label for="waf-webhook-enabled">{{ t('crowdsecGuardStr.wafWebhookEnable') }}</label>
           </div>
-        </FormItem>
-        <div class="waf-webhook-numbers">
-          <FormItem :label="t('crowdsecGuardStr.wafWebhookWindow')" html-for="waf-webhook-window">
+          <FormItem :label="t('crowdsecGuardStr.wafWebhookUrl')" html-for="waf-webhook-url">
             <Input
-              id="waf-webhook-window"
-              v-model:value="form.windowMinutes"
-              inputmode="numeric"
+              id="waf-webhook-url"
+              v-model:value="form.url"
+              type="url"
               autocomplete="off"
               :disabled="locked"
-              :status="hints.window ? 'error' : ''"
-              :aria-invalid="!!hints.window"
-              :aria-describedby="hints.window ? 'waf-webhook-window-hint' : undefined"
-              @blur="touched.window = true"
+              :status="hints.url ? 'error' : ''"
+              :aria-invalid="!!hints.url"
+              :aria-describedby="hints.url ? 'waf-webhook-url-hint' : undefined"
+              @blur="touched.url = true"
             />
-            <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
-              <p v-if="hints.window" id="waf-webhook-window-hint" class="waf-webhook-hint waf-webhook-window-hint" role="alert">{{ hints.window }}</p>
+            <div class="waf-webhook-hint-slot" :data-hint-a="urlHint('required')" :data-hint-b="urlHint('invalid')">
+              <p v-if="hints.url" id="waf-webhook-url-hint" class="waf-webhook-hint waf-webhook-url-hint" role="alert">{{ hints.url }}</p>
             </div>
           </FormItem>
-          <FormItem :label="t('crowdsecGuardStr.wafWebhookThreshold')" html-for="waf-webhook-threshold">
-            <Input
-              id="waf-webhook-threshold"
-              v-model:value="form.threshold"
-              inputmode="numeric"
-              autocomplete="off"
-              :disabled="locked"
-              :status="hints.threshold ? 'error' : ''"
-              :aria-invalid="!!hints.threshold"
-              :aria-describedby="hints.threshold ? 'waf-webhook-threshold-hint' : undefined"
-              @blur="touched.threshold = true"
-            />
-            <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
-              <p v-if="hints.threshold" id="waf-webhook-threshold-hint" class="waf-webhook-hint waf-webhook-threshold-hint" role="alert">{{ hints.threshold }}</p>
-            </div>
-          </FormItem>
-        </div>
-      </Form>
-      <p class="waf-webhook-note">
-        <Typography.Text type="secondary">{{ t('crowdsecGuardStr.wafWebhookJson') }}</Typography.Text>
-      </p>
-      <p v-if="summary" class="waf-webhook-note waf-webhook-summary">
-        <Typography.Text type="secondary">{{ summary }}</Typography.Text>
-      </p>
-      <div class="waf-webhook-actions">
-        <Button class="waf-webhook-test" :disabled="!canTest" @click="sendTest">{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
-        <div v-if="result" class="waf-webhook-result">
-          <Alert v-if="result.kind === 'ok' || result.kind === 'error'" :type="result.kind === 'ok' ? 'success' : 'error'" show-icon :message="result.text" />
-          <template v-else>
-            <Spin v-if="result.kind !== 'saved'" size="small" />
-            <span role="status">{{ result.text }}</span>
-          </template>
-        </div>
-      </div>
-      <div class="waf-webhook-failure">
-        <strong>{{ t('crowdsecGuardStr.wafWebhookLastFailure') }}</strong>
-        <Alert v-if="lastFailure" type="warning" show-icon :message="lastFailure" />
-        <p v-else class="waf-webhook-note">
-          <Typography.Text type="secondary">{{ t('crowdsecGuardStr.wafWebhookNoFailure') }}</Typography.Text>
+          <div class="waf-webhook-numbers">
+            <FormItem :label="t('crowdsecGuardStr.wafWebhookWindow')" html-for="waf-webhook-window">
+              <Input
+                id="waf-webhook-window"
+                v-model:value="form.windowMinutes"
+                inputmode="numeric"
+                autocomplete="off"
+                :disabled="locked"
+                :status="hints.window ? 'error' : ''"
+                :aria-invalid="!!hints.window"
+                :aria-describedby="hints.window ? 'waf-webhook-window-hint' : undefined"
+                @blur="touched.window = true"
+              />
+              <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
+                <p v-if="hints.window" id="waf-webhook-window-hint" class="waf-webhook-hint waf-webhook-window-hint" role="alert">{{ hints.window }}</p>
+              </div>
+            </FormItem>
+            <FormItem :label="t('crowdsecGuardStr.wafWebhookThreshold')" html-for="waf-webhook-threshold">
+              <Input
+                id="waf-webhook-threshold"
+                v-model:value="form.threshold"
+                inputmode="numeric"
+                autocomplete="off"
+                :disabled="locked"
+                :status="hints.threshold ? 'error' : ''"
+                :aria-invalid="!!hints.threshold"
+                :aria-describedby="hints.threshold ? 'waf-webhook-threshold-hint' : undefined"
+                @blur="touched.threshold = true"
+              />
+              <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
+                <p v-if="hints.threshold" id="waf-webhook-threshold-hint" class="waf-webhook-hint waf-webhook-threshold-hint" role="alert">{{ hints.threshold }}</p>
+              </div>
+            </FormItem>
+          </div>
+        </Form>
+        <p class="waf-webhook-note">
+          <Typography.Text type="secondary">{{ t('crowdsecGuardStr.wafWebhookJson') }}</Typography.Text>
         </p>
-      </div>
-    </template>
+        <p v-if="summary" class="waf-webhook-note waf-webhook-summary">
+          <Typography.Text type="secondary">{{ summary }}</Typography.Text>
+        </p>
+        <div class="waf-webhook-actions">
+          <Button class="waf-webhook-test" :disabled="!canTest" @click="sendTest">{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
+          <div v-if="result" class="waf-webhook-result">
+            <Alert v-if="result.kind === 'ok' || result.kind === 'error'" :type="result.kind === 'ok' ? 'success' : 'error'" show-icon :message="result.text" />
+            <template v-else>
+              <Spin v-if="result.kind !== 'saved'" size="small" />
+              <span role="status">{{ result.text }}</span>
+            </template>
+          </div>
+        </div>
+        <div class="waf-webhook-failure">
+          <strong>{{ t('crowdsecGuardStr.wafWebhookLastFailure') }}</strong>
+          <Alert v-if="lastFailure" type="warning" show-icon :message="lastFailure" />
+          <p v-else class="waf-webhook-note">
+            <Typography.Text type="secondary">{{ t('crowdsecGuardStr.wafWebhookNoFailure') }}</Typography.Text>
+          </p>
+        </div>
+      </template>
+    </div>
     <template #footer>
-      <Button class="waf-webhook-cancel" @click="open = false">{{ t('crowdsecGuardStr.wafCancel') }}</Button>
+      <Button ref="cancelButton" class="waf-webhook-cancel" @click="open = false">{{ t('crowdsecGuardStr.wafCancel') }}</Button>
       <Button type="primary" class="waf-webhook-save" :disabled="!canSave" @click="save">{{ t('crowdsecGuardStr.wafSettingsSave') }}</Button>
     </template>
   </Modal>
 </template>
 
 <style scoped>
+/* 焦點只會由重試或滑鼠點擊移到這裡：滑鼠造成的不顯示外框，鍵盤操作保留瀏覽器的焦點外框 */
+.waf-webhook-panel:focus:not(:focus-visible) {
+  outline: none;
+}
 .waf-webhook-loading {
   display: flex;
   align-items: center;
