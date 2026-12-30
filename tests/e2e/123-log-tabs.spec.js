@@ -114,7 +114,7 @@ async function open(page) {
 
 /** 外框內容區與它的直接子元素，內容比自己寬多少；固定定位的外框不會撐寬 document，要量內容區 */
 const sideways = page => page.evaluate(() => {
-  const body = document.querySelector('.layui-body');
+  const body = document.querySelector('.page-shell-body');
   return [document.documentElement, body, ...body.children]
     .map(el => ({ el: el.id || el.className || el.tagName, extra: el.scrollWidth - el.clientWidth }))
     .filter(({ extra }) => extra !== 0);
@@ -402,7 +402,7 @@ test('no sideways scroll in the four window and panel combinations', async ({ pa
       await page.setViewportSize({ width, height: 900 });
       await open(page);
       // 確認 AI 面板真的是這個狀態：展開時內容區右邊留 300
-      await expect.poll(() => page.locator('.layui-body').evaluate(el => innerWidth - el.getBoundingClientRect().right))
+      await expect.poll(() => page.locator('.page-shell-body').evaluate(el => innerWidth - el.getBoundingClientRect().right))
         .toBe(panel === 'expanded' ? 300 : 0);
       for (const [log, minimum] of [[access, 900], [error, 700]]) {
         await openTab(page, log);
