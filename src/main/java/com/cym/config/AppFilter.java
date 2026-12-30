@@ -327,7 +327,10 @@ public class AppFilter implements Filter {
 			"/adminpage/http/setorder", "/adminpage/http/setenable", "/adminpage/http/saveenable",
 			"/adminpage/http/saveblock", "/adminpage/ai/fixconf", "/adminpage/ai/applyfix", "/api/nginx/replace",
 			"/api/nginx/check", "/api/nginx/reload", "/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp",
-			"/api/basic/delhttp");
+			"/api/basic/delhttp",
+			// E-952：WAF Webhook 設定與測試傳送；網址可能帶權杖，讀取也限超管
+			"/adminpage/crowdsecguard/wafwebhook/settings", "/adminpage/crowdsecguard/wafwebhook/save",
+			"/adminpage/crowdsecguard/wafwebhook/test");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));

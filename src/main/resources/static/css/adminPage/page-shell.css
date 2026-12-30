@@ -1,0 +1,158 @@
+/* 全域基礎樣式（E-970）：原本由 layui.css 提供，規則、值與順序照原檔。body 的 font 簡寫要在 line-height 之後，行高才是 normal。 */
+blockquote,
+body,
+button,
+dd,
+div,
+dl,
+dt,
+form,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+input,
+li,
+ol,
+p,
+pre,
+td,
+textarea,
+th,
+ul {
+	margin: 0;
+	padding: 0;
+	-webkit-tap-highlight-color: rgba(0,0,0,0);
+}
+
+a:active,
+a:hover {
+	outline: 0;
+}
+
+img {
+	display: inline-block;
+	border: none;
+	vertical-align: middle;
+}
+
+li {
+	list-style: none;
+}
+
+table {
+	border-collapse: collapse;
+	border-spacing: 0;
+}
+
+h1,
+h2,
+h3,
+h4 {
+	font-weight: 700;
+}
+
+h5,
+h6 {
+	font-weight: 500;
+	font-size: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+	font-size: 100%;
+}
+
+button,
+input,
+optgroup,
+option,
+select,
+textarea {
+	font-family: inherit;
+	font-size: inherit;
+	font-style: inherit;
+	font-weight: inherit;
+	outline: 0;
+}
+
+pre {
+	white-space: pre-wrap;
+	white-space: -moz-pre-wrap;
+	white-space: -pre-wrap;
+	white-space: -o-pre-wrap;
+	word-wrap: break-word;
+}
+
+body {
+	line-height: 1.6;
+	color: #333;
+	color: rgba(0,0,0,.85);
+	font: 14px Helvetica Neue,Helvetica,PingFang SC,Tahoma,Arial,sans-serif;
+}
+
+hr {
+	height: 0;
+	line-height: 0;
+	margin: 10px 0;
+	padding: 0;
+	border: none;
+	border-bottom: 1px solid #eee;
+	clear: both;
+	overflow: hidden;
+	background: 0 0;
+}
+
+a {
+	color: #333;
+	text-decoration: none;
+}
+
+a:hover {
+	color: #777;
+}
+
+a cite {
+	font-style: normal;
+	*cursor: pointer;
+}
+
+/* 頁面殼的版面（E-969）。外框啟用後的上、左、右邊界由 shell.css 覆寫，外框載入失敗時由 shell.html 覆寫。 */
+.page-shell {
+	overflow-x: hidden;
+}
+
+.page-shell-body {
+	position: relative;
+	left: 200px;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	z-index: 900;
+	width: auto;
+	box-sizing: border-box;
+}
+
+.page-shell-frame .page-shell-body {
+	position: absolute;
+	top: 60px;
+	bottom: 0;
+	padding-bottom: 44px;
+}
+
+/* 輸入框（E-970）：原本由 base.css 提供。 */
+textarea {
+	resize: none !important;
+}
+
+::-webkit-input-placeholder {
+	color: #bbbbbb;
+}
+
+:-moz-placeholder {
+	color: #bbbbbb;
+}

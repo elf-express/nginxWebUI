@@ -308,7 +308,8 @@ test.describe('WAF 事件分頁（假 LAPI）', () => {
     const rows = app.locator('.waf-table tbody tr.ant-table-row');
     await expect(rows).toHaveCount(2);
     const envRow = rows.filter({ hasText: IP_ENV });
-    await expect(envRow.locator('.waf-rule')).toHaveText(['vpatch-env-access', 'CRS 930130']);
+    await expect(envRow.locator('.waf-rule')).toHaveText(['vpatch-env-access']);
+    await expect(envRow.locator('.waf-rule-more')).toHaveText(/另有 1 條規則|另有 1 条规则|1 more rule/);
     await expect(envRow.locator('.waf-action')).toHaveAttribute('data-action', 'block');
     await expect(envRow).toContainText('blog.e2e.test');
     await expect(rows.filter({ hasText: IP_SQLI }).locator('.waf-action')).toHaveAttribute('data-action', 'log');

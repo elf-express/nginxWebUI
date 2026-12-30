@@ -36,7 +36,7 @@ test.describe('E-497 外框顯示', () => {
     const header = page.locator('#adminShellApp header');
     const sider = page.locator('#adminShellApp .shell-left');
     const toggle = header.getByRole('button', { name: m['shellStr.toggleLeft'], exact: true });
-    const body = page.locator('.layui-body');
+    const body = page.locator('.page-shell-body');
     const headerTop = async () => header.evaluate((el) => el.getBoundingClientRect().top);
     await expect(sider).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
