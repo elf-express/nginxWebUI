@@ -170,6 +170,11 @@ CrowdSec「連線」區 MUST 顯示「規則版本」「規則上次更新」「
 - **WHEN** 修補套不上
 - **THEN** 是草稿 PR，說明有「修補套不上，需要人工改」
 
+#### Scenario: 已有舊版號相近的 bouncer PR
+
+- **WHEN** 已有 v1.2.10 的 PR、最新是 v1.21.0
+- **THEN** 照開新的 PR
+
 ### Requirement: CRS 新版自動開 PR
 
 排程工作發現官方有比我們用的更新的一支 CRS 時 MUST 開一張草稿 PR 到 `dev`，只改 `docker/crowdsec/crs-upstream.txt`，說明有「要人工改過、測過才能換，這張 PR 不能直接合併」；不改 `Dockerfile` 與規則，同一支不重開，不合併。
@@ -177,7 +182,7 @@ CrowdSec「連線」區 MUST 顯示「規則版本」「規則上次更新」「
 #### Scenario: 索引裡有新的一支
 
 - **WHEN** 索引裡有 `crowdsecurity/crs-4.31`，手動觸發
-- **THEN** 有一張草稿 PR，分支 `chore/e-984-crs-431`，變更只有 `crs-upstream.txt`
+- **THEN** 有一張草稿 PR，分支 `chore/e-984-crs-4.31`，變更只有 `crs-upstream.txt`
 
 #### Scenario: 關閉那張 PR 後再觸發
 
@@ -188,6 +193,11 @@ CrowdSec「連線」區 MUST 顯示「規則版本」「規則上次更新」「
 
 - **WHEN** 索引裡沒有比 4.0 新的一支，執行觸發
 - **THEN** 沒有 PR
+
+#### Scenario: 已有版號相近的 CRS PR
+
+- **WHEN** 已有 4.31 的 PR、最新是 43.1
+- **THEN** 照開新的 PR
 
 ### Requirement: 新增字串三語同步
 
