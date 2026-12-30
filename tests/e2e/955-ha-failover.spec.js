@@ -430,6 +430,66 @@ test('shows holder and config states', async ({ page }) => {
   expect(added(callsBefore)).toEqual(NO_CALLS);
 });
 
+test('names the standby node in zh-TW sync hints', async ({ page }) => {
+  // 完整啟用、切換語言、開頁與從畫面同步各一次；冷啟動時預設的 60 秒不夠
+  test.setTimeout(120_000);
+  await login(page);
+  await openRemotePage(page);
+  await syncAll();
+  await enable();
+
+  // 語言是整台主機的設定，其他案例讀的是簡中訊息，一定要切回
+  undo.push(async () => {
+    const restored = await pair.a.post('/adminPage/login/changeLang', { lang: 'zh' });
+    expect(restored.success, `restore the language: ${restored.msg}`).toBe(true);
+  });
+  await page.getByRole('button', { name: /^(切换语言|切換語言|Change language)/ }).click();
+  const langDialog = page.getByRole('dialog', { name: /^(切换语言|切換語言|Change language)$/ });
+  await langDialog.locator('label').filter({ has: page.getByRole('radio', { name: '繁體中文' }) }).click();
+  // antd 會在兩個中文字的按鈕文字間插入空白
+  await langDialog.getByRole('button', { name: /^(提\s*交|Submit)$/ }).click();
+  const region = page.getByRole('region', { name: '主備狀態', exact: true });
+  await expect(region).toBeVisible({ timeout: 15_000 });
+
+  const serverName = `e972-${Date.now()}.invalid`;
+  const serverIn = (node) => withDb(node.dataDir, (db) => db.prepare('SELECT id FROM server WHERE server_name = ?').get(serverName));
+  undo.push(async () => {
+    const row = serverIn(pair.a);
+    // 新增失敗時沒有這一筆
+    if (!row) return;
+    const deleted = await pair.a.post('/adminPage/server/del', { id: row.id });
+    expect(deleted.success, `delete the added reverse proxy: ${deleted.msg}`).toBe(true);
+  });
+  const saved = await pair.a.post('/adminPage/server/addOver', {
+    serverJson: JSON.stringify({ proxyType: 0, serverName, listen: '18994', enable: true }), serverParamJson: '[]', locationJson: '[]',
+  });
+  expect(saved.success, `add a reverse proxy on the primary: ${saved.msg}`).toBe(true);
+  await page.reload();
+  await expect(region).toContainText('把有差異的項目同步到備機節點', { timeout: 15_000 });
+  await expect(region).not.toContainText('這台節點');
+
+  // 只同步沒有差異的 upstream：兩台仍不一致，提示改成部分同步那一句
+  await page.locator('.spa-toolbar [data-action="asyc"]').click();
+  const dialog = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#asyc-from') });
+  const dropdown = page.locator('.ant-select-dropdown:visible');
+  await dialog.locator('.ant-select:has(#asyc-from) .ant-select-selector').click();
+  await dropdown.getByText('本地', { exact: true }).click();
+  await expect(dropdown).toHaveCount(0);
+  await dialog.locator('.ant-select:has(#asyc-to) .ant-select-selector').click();
+  await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: pair.b.address }).locator('.ant-select-tree-checkbox').click();
+  // 多選的下拉選完不會自己收起來
+  await dialog.locator('.ant-modal-title').click();
+  await expect(dropdown).toHaveCount(0);
+  await dialog.getByRole('checkbox', { name: '負載均衡upstream', exact: true }).check();
+  await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
+  await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+
+  await expect(region).toContainText('仍有項目不一致', { timeout: 15_000 });
+  await expect(region).toContainText('同步到備機節點');
+  await expect(region).not.toContainText('這台節點');
+  await expect(dialog).toBeVisible();
+});
+
 test('retries a pending certificate push', async ({ page }) => {
   // 等提示、等重試、等提示消失各可能跨過一輪 30 秒的排程或頁面重讀，再加啟用
   test.setTimeout(180_000);
