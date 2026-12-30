@@ -33,6 +33,64 @@ async function openPanel(page) {
   return { dialog, saves };
 }
 
+const SETTINGS = { enabled: false, windowMinutes: 10, threshold: 20, hours: 4, saved: true, available: true };
+const LOADED = ok(SETTINGS);
+const UNAVAILABLE = ok({ ...SETTINGS, available: false });
+const FAILED = { status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, status: '500', msg: 'failed' }) };
+
+/**
+ * 只用鍵盤開面板；results 是每次讀取依序的回應，儲存一律失敗。
+ * 第一次讀取直接回，之後的讀取與儲存等到 release() 才回，才看得到等待中的焦點。
+ */
+async function openByKeyboard(page, key, results) {
+  let release;
+  const released = new Promise((resolve) => { release = resolve; });
+  let loads = 0;
+  await page.route(`${API}/waf/autoBan`, async (route) => {
+    const result = results[loads];
+    loads += 1;
+    if (loads > 1) await released;
+    await route.fulfill(result);
+  });
+  await page.route(`${API}/waf/autoBanSave*`, async (route) => {
+    await released;
+    await route.fulfill(FAILED);
+  });
+  await page.goto('/adminPage/crowdsecGuard#waf');
+  const cancelText = (await translator(page))('crowdsecGuardStr.wafCancel');
+  const trigger = page.locator('.waf-auto-ban');
+  await trigger.focus();
+  await page.keyboard.press(key);
+  const dialog = page.getByRole('dialog');
+  const expectFocusInside = (when) => expect.soft(page.locator('[role="dialog"]:focus-within'), `${when}焦點在視窗裡`).toHaveCount(1);
+  await expect(dialog.locator(results[0] === FAILED ? '.waf-auto-ban-retry' : '#waf-auto-ban-threshold')).toBeVisible();
+  await expectFocusInside('開啟後');
+  return {
+    dialog,
+    trigger,
+    retry: dialog.locator('.waf-auto-ban-retry'),
+    saveButton: dialog.locator('.waf-auto-ban-save'),
+    // antd 會在兩個中文字之間插空格，比對時忽略
+    cancel: dialog.getByRole('button', { name: new RegExp(`^${[...cancelText].join('\\s*')}$`) }),
+    release,
+    loads: () => loads,
+    expectFocusInside,
+    /** 用 Tab 走到視窗裡的控制項 */
+    async tabTo(target) {
+      const focused = () => target.evaluate((el) => el === document.activeElement);
+      for (let i = 0; i < 12 && !(await focused()); i += 1) await page.keyboard.press('Tab');
+      await expect(target).toBeFocused();
+    },
+    /** 不先按 Tab，直接按 Esc 就要關掉，焦點回到觸發按鈕 */
+    async closeByEscape() {
+      await expectFocusInside('按 Esc 前');
+      await page.keyboard.press('Escape');
+      await expect.soft(dialog, 'Esc 關閉視窗').toBeHidden();
+      await expect(trigger, '焦點回到觸發按鈕').toBeFocused();
+    },
+  };
+}
+
 test.describe('WAF 自動封鎖面板', () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -94,5 +152,88 @@ test.describe('WAF 自動封鎖面板', () => {
     for (const [i, source] of expected.entries()) {
       await expect(rows.nth(i).locator('td').nth(2)).toHaveText(source);
     }
+  });
+
+  // 焦點行為 jsdom 觀察不到：按下的按鈕會跟著重試消失、跟著儲存停用，焦點掉到頁面上後 Esc 就關不掉視窗。
+  // 焦點與 Esc 用 expect.soft，失敗時兩個都看得到。
+  for (const key of ['Enter', 'Space']) {
+    test(`retry with ${key} keeps focus when settings load`, async ({ page }) => {
+      const panel = await openByKeyboard(page, key, [FAILED, LOADED]);
+      await panel.tabTo(panel.retry);
+      await page.keyboard.press(key);
+      await expect(panel.dialog.getByRole('status')).toBeVisible();
+      await panel.expectFocusInside('重試等待中');
+      panel.release();
+      await expect(panel.dialog.locator('#waf-auto-ban-threshold')).toHaveValue('20');
+      await expect.soft(panel.dialog.getByRole('switch'), '焦點在開關').toBeFocused();
+      await panel.closeByEscape();
+    });
+
+    test(`retry with ${key} keeps focus when it fails again`, async ({ page }) => {
+      const panel = await openByKeyboard(page, key, [FAILED, FAILED, LOADED]);
+      await panel.tabTo(panel.retry);
+      await page.keyboard.press(key);
+      await expect(panel.dialog.getByRole('status')).toBeVisible();
+      await expect(panel.retry).toHaveCount(0);
+      panel.release();
+      await expect(panel.retry).toBeVisible();
+      await expect.soft(panel.retry, '焦點在新的重試鈕').toBeFocused();
+      await panel.closeByEscape();
+      expect(panel.loads()).toBe(2);
+    });
+
+    test(`retry with ${key} keeps focus when blocking is unavailable`, async ({ page }) => {
+      const panel = await openByKeyboard(page, key, [FAILED, UNAVAILABLE]);
+      const t = await translator(page);
+      await panel.tabTo(panel.retry);
+      await page.keyboard.press(key);
+      await expect(panel.dialog.getByRole('status')).toBeVisible();
+      panel.release();
+      await expect(panel.dialog).toContainText(t('crowdsecGuardStr.wafAutoBanUnavailable'));
+      await expect(panel.dialog.getByRole('switch')).toBeDisabled();
+      await expect(panel.saveButton).toBeDisabled();
+      await expect.soft(panel.cancel, '開關與儲存都停用，焦點在取消鈕').toBeFocused();
+      await panel.closeByEscape();
+    });
+
+    test(`save with ${key} keeps focus when it fails`, async ({ page }) => {
+      const panel = await openByKeyboard(page, key, [LOADED]);
+      const t = await translator(page);
+      await panel.tabTo(panel.saveButton);
+      await page.keyboard.press(key);
+      await expect(panel.saveButton).toBeDisabled();
+      await panel.expectFocusInside('儲存中');
+      panel.release();
+      await expect(panel.dialog).toContainText(t('crowdsecGuardStr.wafAutoBanSaveError'));
+      await expect(panel.saveButton).toBeEnabled();
+      await expect.soft(panel.saveButton, '焦點回到儲存鈕').toBeFocused();
+      await panel.closeByEscape();
+    });
+  }
+
+  test('retry result does not take focus from another control', async ({ page }) => {
+    const panel = await openByKeyboard(page, 'Enter', [FAILED, LOADED]);
+    await panel.tabTo(panel.retry);
+    await page.keyboard.press('Enter');
+    await expect(panel.dialog.getByRole('status')).toBeVisible();
+    await panel.tabTo(panel.cancel);
+    panel.release();
+    await expect(panel.dialog.locator('#waf-auto-ban-threshold')).toHaveValue('20');
+    await expect(panel.cancel).toBeFocused();
+    await panel.closeByEscape();
+  });
+
+  test('retry result after closing does not take focus', async ({ page }) => {
+    const panel = await openByKeyboard(page, 'Enter', [FAILED, LOADED]);
+    await panel.tabTo(panel.retry);
+    await page.keyboard.press('Enter');
+    await expect(panel.dialog.getByRole('status')).toBeVisible();
+    await panel.closeByEscape();
+    const response = page.waitForResponse(`${API}/waf/autoBan`);
+    panel.release();
+    await (await response).finished();
+    // 結果已寫進關著的視窗，焦點仍在觸發按鈕
+    await expect(page.locator('#waf-auto-ban-threshold')).toHaveValue('20');
+    await expect(panel.trigger).toBeFocused();
   });
 });

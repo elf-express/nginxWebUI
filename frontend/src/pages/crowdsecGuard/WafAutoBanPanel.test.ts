@@ -141,6 +141,72 @@ it('shows load error with retry', async () => {
   expect(values()).toEqual(['10', '20', '4'])
 })
 
+// 真鍵盤的焦點與 Esc 在 tests/e2e/148；這裡只測每種結果把焦點放到哪裡、哪些情況不可以動
+async function openFailed() {
+  vi.mocked(fetchAutoBan).mockRejectedValueOnce(new Error('x'))
+  const wrapper = mount(WafAutoBanPanel, { props: { open: true }, attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+const retryButton = () => dialog().querySelector<HTMLButtonElement>('.waf-auto-ban-retry')!
+const cancelButton = () => [...dialog().querySelectorAll('button')].find((b) => b.textContent!.includes(`${G}wafCancel`))!
+const contentArea = () => dialog().querySelector<HTMLElement>('.auto-ban-panel')!
+
+it.each([
+  ['the switch', () => Promise.resolve(settings()), enable],
+  ['cancel when unavailable', () => Promise.resolve(settings({ available: false })), cancelButton],
+  ['the new retry button', () => Promise.reject(new Error('x')), retryButton],
+  // 登入過期時頁面會跳轉，維持載入中，沒有可以移過去的控制項
+  ['the content area when the session expired', () => Promise.reject(new SessionExpiredError()), contentArea],
+])('retry moves focus to %s', async (_, result, target) => {
+  await openFailed()
+  vi.mocked(fetchAutoBan).mockImplementationOnce(result)
+  await click(retryButton())
+  expect(document.activeElement).toBe(target())
+})
+
+it('retry leaves focus on another control', async () => {
+  await openFailed()
+  let resolve!: (value: AutoBanSettings) => void
+  vi.mocked(fetchAutoBan).mockReturnValueOnce(new Promise((r) => { resolve = r }))
+  await click(retryButton())
+  cancelButton().focus()
+  resolve(settings())
+  await flushPromises()
+  expect(values()).toEqual(['10', '20', '4'])
+  expect(document.activeElement).toBe(cancelButton())
+})
+
+it('failed save moves focus back to save', async () => {
+  await open()
+  let reject!: (reason: unknown) => void
+  vi.mocked(saveAutoBan).mockReturnValueOnce(new Promise((_, r) => { reject = r }))
+  await click(saveButton())
+  expect(document.activeElement).toBe(contentArea())
+  reject(new Error('x'))
+  await flushPromises()
+  expect(document.activeElement).toBe(saveButton())
+})
+
+it('ignores a stale retry result after reopening', async () => {
+  const wrapper = await openFailed()
+  let resolveStale!: (value: AutoBanSettings) => void
+  vi.mocked(fetchAutoBan).mockReturnValueOnce(new Promise((r) => { resolveStale = r }))
+  await click(retryButton())
+  const waiting = contentArea()
+  expect(document.activeElement).toBe(waiting)
+
+  await wrapper.setProps({ open: false })
+  await wrapper.setProps({ open: true })
+  await flushPromises()
+  expect(values()).toEqual(['10', '20', '4'])
+  waiting.focus()
+  resolveStale(settings({ threshold: 99 }))
+  await flushPromises()
+  expect(values()).toEqual(['10', '20', '4'])
+  expect(document.activeElement).toBe(waiting)
+})
+
 it('shows save error', async () => {
   const wrapper = await open()
   let reject!: (reason: unknown) => void
