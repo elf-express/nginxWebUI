@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { compareVersions, bouncerPlan, patchApplies, applyBouncer, taken } = require('../../scripts/dependency-pins');
+const { compareVersions, bouncerPlan, patchApplies, applyBouncer, taken, crsPlan } = require('../../scripts/dependency-pins');
 
 const root = path.resolve(__dirname, '../..');
 const cli = path.join(root, 'scripts/dependency-pins.js');
@@ -226,6 +226,7 @@ test('taken treats only exit 2 as no branch', t => {
     assert.ok(reply, `不該呼叫 ${cmd}`);
     return { status: 0, stdout: '', stderr: '', ...reply };
   };
+  // 假 PR 沒有 state 欄位，因為程式不讀它；已關閉的也算，由下面檢查 --state all 參數那段把關
   const pull = fields => ({ number: 7, headRefName: BRANCH, isCrossRepository: false, ...fields });
   const fork = pull({ number: 8, isCrossRepository: true });
   const takenWith = pulls => taken(BRANCH, fake({ status: 2 }, { stdout: JSON.stringify(pulls) }));
@@ -285,4 +286,94 @@ test('taken treats only exit 2 as no branch', t => {
   assertPrints(runCli(args, envWith(t, { git: 'exit 2', gh: "echo '[]'" })), { taken: false });
   assertPrints(runCli(args, envWith(t, { git: 'exit 0', gh: 'exit 1' })), { taken: true });
   assertUndecided(runCli(args, envWith(t, { git: 'echo "fatal: no network" >&2; exit 128', gh: "echo '[]'" })));
+});
+
+// CRS 提醒：hub 索引的 fixture 是官方索引的節錄，每次重新讀一份，在記憶體裡改
+const hubFile = path.join(fixtures, 'hub-index.json');
+const CRS = 'crowdsecurity/crs-4.31';
+
+// added：{ collection 名稱: hub 版本 }，接在官方的後面
+function hubIndex({ removed = [], added = {} } = {}) {
+  const index = JSON.parse(read(hubFile));
+  for (const name of removed) {
+    assert.ok(Object.hasOwn(index.collections, name), `fixture 要有 ${name}`);
+    delete index.collections[name];
+  }
+  for (const [name, version] of Object.entries(added)) index.collections[name] = { version };
+  return index;
+}
+
+test('crs newer collection gives a draft reminder', () => {
+  const { title, body, ...plan } = crsPlan(hubIndex());
+  assert.deepEqual(plan, {
+    action: 'remind', name: CRS, hubVersion: '0.1', branch: 'chore/e-984-crs-4.31', file: `${CRS} 0.1\n`,
+  });
+  assert.match(title, /^chore\(deps\): .*crowdsecurity\/crs-4\.31/);
+  assert.ok(body.includes(`官方出了新的 CRS：${CRS}。要人工改過、測過才能換，這張 PR 不能直接合併`), body);
+
+  // hub 版本會寫進檔案與 PR，只收數字與點
+  for (const version of [undefined, null, 0.1, '', 'latest', ' 0.1', '0.1\n', '0.1\nRUN id', '0.1;id', '$(id)']) {
+    assert.throws(() => crsPlan(hubIndex({ added: { [CRS]: version } })), `hub 版本 ${JSON.stringify(version)}`);
+  }
+  const empty = hubIndex();
+  empty.collections[CRS] = null;
+  assert.throws(() => crsPlan(empty));
+});
+
+test('crs inband suffix only gives nothing', () => {
+  const index = hubIndex({ removed: [CRS] });
+  assert.ok(Object.hasOwn(index.collections, `${CRS}-inband`), 'fixture 要留著 -inband');
+  assert.deepEqual(crsPlan(index), { action: 'none' });
+
+  // 全名要整個符合：別的作者、少一段、多一段、尾巴有換行都不算
+  const added = {
+    'someone/crs-9.9': '0.1', 'crowdsecurity/crs-9': '0.1', 'crowdsecurity/crs-9.9.9': '0.1', 'crowdsecurity/crs-9.9\n': '0.1',
+  };
+  assert.deepEqual(crsPlan(hubIndex({ removed: [CRS], added })), { action: 'none' });
+});
+
+test('crs nothing newer than 4.0 gives nothing', () => {
+  const removed = [CRS, `${CRS}-inband`];
+  assert.deepEqual(crsPlan(hubIndex({ removed, added: { 'crowdsecurity/crs-4.0': '0.1' } })), { action: 'none' });
+  assert.deepEqual(crsPlan(hubIndex({ removed, added: { 'crowdsecurity/crs-3.3': '0.1' } })), { action: 'none' }, '不可降版');
+  assert.deepEqual(crsPlan(hubIndex({ removed })), { action: 'none' });
+  assert.deepEqual(crsPlan({ collections: {} }), { action: 'none' }, '格式正確、只是沒有項目');
+
+  // 沒有 collections 的索引是壞的，不可當成「沒有新版」
+  for (const index of [null, [], {}, { collections: null }, { collections: [] }, { collections: 'x' }]) {
+    assert.throws(() => crsPlan(index), JSON.stringify(index));
+  }
+});
+
+test('crs picks the highest by number', () => {
+  // 4.4 排在 4.31 後面與前面各試一次，才不會剛好是「取第一支」或「取最後一支」
+  const after = hubIndex({ added: { 'crowdsecurity/crs-4.4': '0.7' } });
+  const before = { collections: { 'crowdsecurity/crs-4.4': { version: '0.7' }, ...hubIndex().collections } };
+  for (const index of [after, before]) {
+    const { name, hubVersion, branch } = crsPlan(index);
+    assert.deepEqual({ name, hubVersion, branch }, { name: CRS, hubVersion: '0.1', branch: 'chore/e-984-crs-4.31' });
+  }
+
+  // 去掉點的話 4.31 與 43.1 會是同一個分支名稱，後出的那支就開不了 PR
+  const later = crsPlan(hubIndex({ added: { 'crowdsecurity/crs-4.4': '0.7', 'crowdsecurity/crs-43.1': '0.1' } }));
+  assert.equal(later.branch, 'chore/e-984-crs-43.1');
+  assert.notEqual(later.branch, crsPlan(after).branch);
+
+  // 主版號先比；名稱、hub 版本與檔案都要跟著選到的那一支
+  const { name, branch, file } = crsPlan(hubIndex({ added: { 'crowdsecurity/crs-5.0': '1.10' } }));
+  assert.deepEqual({ name, branch, file }, {
+    name: 'crowdsecurity/crs-5.0', branch: 'chore/e-984-crs-5.0', file: 'crowdsecurity/crs-5.0 1.10\n',
+  });
+});
+
+test('crs-plan cli prints the plan and exits 2 on bad input', t => {
+  // 先驗 fixture 印得出來：不認得的子指令也是 exit 2、stdout 空，只驗壞輸入會碰巧通過
+  const result = runCli(['crs-plan', '--index', hubFile]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).action, 'remind');
+  assertPrints(result, crsPlan(hubIndex()));
+
+  const dir = tempDir(t);
+  const files = [write(dir, 'text.json', 'not json'), write(dir, 'empty.json', '{}'), path.join(dir, 'missing.json')];
+  for (const file of files) assertUndecided(runCli(['crs-plan', '--index', file]));
 });

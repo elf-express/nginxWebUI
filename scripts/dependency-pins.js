@@ -18,6 +18,8 @@ const VERSION_LINE = 'ARG CS_NGINX_BOUNCER_VERSION=';
 const SHA256_LINE = 'ARG CS_NGINX_BOUNCER_SHA256=';
 const EXPECTED_LINE = 'EXPECTED_VERSION=';
 const PULL_LIMIT = 1000;
+// 映像裝的 crowdsecurity/crs 當作 4.0
+const CURRENT_CRS = '4.0';
 
 function versionParts(version) {
   const [, digits] = /^\D*(\d+(?:\.\d+)*)$/.exec(version) ?? [];
@@ -119,6 +121,39 @@ function applyBouncer({ dockerfile, patchScript, version, sha256, patched }) {
   };
 }
 
+// index：CrowdSec hub 的 .index.json。官方每出一版 CRS 就另開一支 collection，換過去要人工改，所以只提醒。
+function crsPlan(index) {
+  const collections = index?.collections;
+  if (collections === null || typeof collections !== 'object' || Array.isArray(collections)) {
+    throw new Error('hub 索引沒有 collections');
+  }
+  // 名稱要整個符合：-inband 是同一版 CRS 的另一種裝法，不另外提醒
+  const [newest] = Object.keys(collections)
+    .map(name => /^crowdsecurity\/crs-(\d+\.\d+)$/.exec(name))
+    .filter(Boolean)
+    .sort((a, b) => compareVersions(b[1], a[1]));
+  if (!newest || compareVersions(newest[1], CURRENT_CRS) <= 0) return { action: 'none' };
+
+  const [name, version] = newest;
+  const hubVersion = collections[name]?.version;
+  // hub 版本會寫進檔案與 PR，只收數字與點
+  if (typeof hubVersion !== 'string' || !/^\d+(\.\d+)*$/.test(hubVersion)) {
+    throw new Error(`${name} 的 hub 版本不對：${JSON.stringify(hubVersion)}`);
+  }
+  return {
+    action: 'remind',
+    name,
+    hubVersion,
+    branch: `chore/e-984-crs-${version}`,
+    file: `${name} ${hubVersion}\n`,
+    title: `chore(deps): remind about ${name}`,
+    body: [
+      `官方出了新的 CRS：${name}。要人工改過、測過才能換，這張 PR 不能直接合併。`,
+      `這張 PR 只在 \`docker/crowdsec/crs-upstream.txt\` 記下名稱與 hub 版本（${hubVersion}），沒有換 CRS。`,
+    ].join('\n\n'),
+  };
+}
+
 function runCommand(cmd, args) {
   return spawnSync(cmd, args, { encoding: 'utf8' });
 }
@@ -172,6 +207,10 @@ const COMMANDS = {
       return { version, draft: result.draft, title: result.title, body: result.body };
     },
   },
+  'crs-plan': {
+    flags: ['index'],
+    run: ({ index }) => crsPlan(JSON.parse(readFile(index))),
+  },
   taken: {
     flags: ['branch'],
     run: ({ branch }) => ({ taken: taken(branch, runCommand) }),
@@ -196,4 +235,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { compareVersions, bouncerPlan, patchApplies, applyBouncer, taken };
+module.exports = { compareVersions, bouncerPlan, patchApplies, applyBouncer, crsPlan, taken };

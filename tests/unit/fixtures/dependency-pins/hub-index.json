@@ -1,0 +1,176 @@
+{
+  "collections": {
+    "crowdsecurity/appsec-crs": {
+      "appsec-configs": [
+        "crowdsecurity/crs"
+      ],
+      "appsec-rules": [
+        "crowdsecurity/crs"
+      ],
+      "author": "crowdsecurity",
+      "content": "bmFtZTogY3Jvd2RzZWN1cml0eS9hcHBzZWMtY3JzCnBhcnNlcnM6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlYy1sb2dzCmFwcHNlYy1jb25maWdzOgogIC0gY3Jvd2RzZWN1cml0eS9jcnMKYXBwc2VjLXJ1bGVzOgogIC0gY3Jvd2RzZWN1cml0eS9jcnMKc2NlbmFyaW9zOgogIC0gY3Jvd2RzZWN1cml0eS9jcm93ZHNlYy1hcHBzZWMtb3V0b2ZiYW5kCmRlc2NyaXB0aW9uOiAiV0FGOiBOb24tQmxvY2tpbmcgT1dBU1AgQ29yZSBSdWxlIFNldCIKbGFiZWxzOgogIGxhYmVsOiAiV0FGIC0gT1dBU1AgQ29yZSBSdWxlIFNldCIKY29udGV4dHM6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlY19iYXNlCmF1dGhvcjogY3Jvd2RzZWN1cml0eQp0YWdzOgogIC0gd2FmCiAgLSBsaW51eAogIC0gaHR0cAogIC0gYXBwc2VjCiAgLSBtb2RzZWN1cml0eQo=",
+      "contexts": [
+        "crowdsecurity/appsec_base"
+      ],
+      "description": "WAF: Non-Blocking OWASP Core Rule Set",
+      "labels": {
+        "label": "WAF - OWASP Core Rule Set"
+      },
+      "long_description": "IyBNb2RTZWN1cml0eSBDUlMKClRoaXMgY29sbGVjdGlvbiBlbmFibGVzIG5vbiBibG9ja2luZyBbT1dBU1AgQ1JTXShodHRwczovL293YXNwLm9yZy93d3ctcHJvamVjdC1tb2RzZWN1cml0eS1jb3JlLXJ1bGUtc2V0Lyk6IAoKPiBUaGUgT1dBU1AgQ1JTIGlzIGEgc2V0IG9mIGdlbmVyaWMgYXR0YWNrIGRldGVjdGlvbiBydWxlcyBmb3IgdXNlIHdpdGggTW9kU2VjdXJpdHkgb3IgY29tcGF0aWJsZSB3ZWIgYXBwbGljYXRpb24gZmlyZXdhbGxzLiBJdCBhaW1zIHRvIHByb3RlY3Qgd2ViIGFwcGxpY2F0aW9ucyBmcm9tIGEgd2lkZSByYW5nZSBvZiBhdHRhY2tzLCBpbmNsdWRpbmcgdGhlIE9XQVNQIFRvcCBUZW4sIHdpdGggYSBtaW5pbXVtIG9mIGZhbHNlIGFsZXJ0cy4gQ1JTIHByb3ZpZGVzIHByb3RlY3Rpb24gYWdhaW5zdCBtYW55IGNvbW1vbiBhdHRhY2sgY2F0ZWdvcmllcywgaW5jbHVkaW5nIFNRTCBJbmplY3Rpb24sIENyb3NzIFNpdGUgU2NyaXB0aW5nLCBMb2NhbCBGaWxlIEluY2x1c2lvbiwgZXRjLgoKIC0gVGhlIE9XQVNQIENSUyBhcmUgbG9hZGVkIGluIFtvdXQtb2YtYmFuZF0oaHR0cHM6Ly9hcHAuY3Jvd2RzZWMubmV0L2h1Yi9hdXRob3IvY3Jvd2RzZWN1cml0eS9hcHBzZWMtY29uZmlndXJhdGlvbnMvY3JzKS4gUmVxdWVzdHMgbWF0Y2hpbmcgQ1JTIHJ1bGVzIHdvbid0IGJlIGJsb2NrZWQgYnV0IHdpbGwgZ2VuZXJhdGUgYWxlcnRzLgoKIC0gVGhlIGNvbGxlY3Rpb24gY29udGFpbnMgYSBzY2VuYXJpbyB0aGF0IHdpbGwgW2JhbiBJUHMgdGhhdCB0cmlnZ2VycyBtb3JlIHRoYW4gNSBydWxlc10oaHR0cHM6Ly9hcHAuY3Jvd2RzZWMubmV0L2h1Yi9hdXRob3IvY3Jvd2RzZWN1cml0eS9zY2VuYXJpb3MvY3Jvd2RzZWMtYXBwc2VjLW91dG9mYmFuZCkuCgpUaGlzIGNvbGxlY3Rpb24gaW50ZW5kcyB0byBvZmZlciBhIGJhbGFuY2UgYmV0d2VlbiByaXNrIG9mIGZhbHNlIHBvc2l0aXZlcyBhbmQgc2VjdXJpdHk6IFN1c3BpY2lvdXMgcmVxdWVzdHMgYXJlbid0IGJsb2NrZWQgaW1tZWRpYXRlbHksIGJ1dCByZXBlYXRpbmcgb2ZmZW5kZXJzIHdpbGwgYmUgYmFubmVkLgoKIyMgRW5hYmxpbmcgT1dBU1AgQ1JTCgpBZGQgdGhlIGBjcm93ZHNlY3VyaXR5L2Nyc2AgYXBwc2VjLWNvbmZpZyB0byB5b3VyIFdBRiBhY3F1aXNpdGlvbjoKCmBgYHlhbWwKYXBwc2VjX2NvbmZpZ3M6CiAtIC4uLgogLSBjcm93ZHNlY3VyaXR5L2NycwpsYWJlbHM6CiAgdHlwZTogYXBwc2VjCmxpc3Rlbl9hZGRyOiAxMjcuMC4wLjE6NzQyMgpzb3VyY2U6IGFwcHNlYwoKYGBgCgojIyBSZXN0cmljdGluZyBnZW5lcmF0ZWQgYWxlcnRzCgpZb3UgY2FuIHJlc3RyaWN0IG91dC1vZi1iYW5kIGFsZXJ0cyB0byBPV0FTUCBDUlMsIGJ5IGFkZGluZyB0aGUgZm9sbG93aW5nIGBhcHBzZWMtY29uZmlnYDoKCmBgYHlhbWwKb25fbWF0Y2g6CiAtIGZpbHRlcjogSXNPdXRCYW5kID09IHRydWUgYW5kIGxlbihldnQuQXBwc2VjLk1hdGNoZWRSdWxlcy5CeUlEKDk4MDE3MCkpID09IDAKICAgYXBwbHk6CiAgICAgLSBDYW5jZWxBbGVydCgpCmBgYAoK",
+      "parsers": [
+        "crowdsecurity/appsec-logs"
+      ],
+      "path": "collections/crowdsecurity/appsec-crs.yaml",
+      "scenarios": [
+        "crowdsecurity/crowdsec-appsec-outofband"
+      ],
+      "version": "0.8",
+      "versions": {
+        "0.1": {
+          "deprecated": false,
+          "digest": "61d5e358aa86b872300e540be39b066c278567c4948bb74d4e4f339bbb126154"
+        },
+        "0.2": {
+          "deprecated": false,
+          "digest": "a9f36fac18d19edcb0c3a2a4ff3d58570fc407ac39fb9447e9dac7510184fd47"
+        },
+        "0.3": {
+          "deprecated": false,
+          "digest": "7f56cb3fa217f983d1648e6aea36d399be444e09046c0b5b23e7eb55480eaf89"
+        },
+        "0.4": {
+          "deprecated": false,
+          "digest": "a9f36fac18d19edcb0c3a2a4ff3d58570fc407ac39fb9447e9dac7510184fd47"
+        },
+        "0.5": {
+          "deprecated": false,
+          "digest": "be79c745b92be435cdb23856701ab5894b769e4a560184c8c22ab1eaeb64cbe8"
+        },
+        "0.6": {
+          "deprecated": false,
+          "digest": "6ad8a174d727ac0d16fd8b65a3cdd963c9d6f645a43911523e1930d70cf71c49"
+        },
+        "0.7": {
+          "deprecated": false,
+          "digest": "fe419d9318319bef6e295b358ad19627247b713914739b0ff916ae1f328b7a1e"
+        },
+        "0.8": {
+          "deprecated": false,
+          "digest": "d2a534b3001048f0105ec6cc78568056cf870e6714daa83eacd816cdecdd1ad4"
+        },
+        "0.9": {
+          "deprecated": false,
+          "digest": "ce8307abaf87d9550aff86ce5655148407cb882422652c188d4e33ae720728eb"
+        }
+      }
+    },
+    "crowdsecurity/appsec-crs-inband": {
+      "appsec-configs": [
+        "crowdsecurity/crs-inband"
+      ],
+      "appsec-rules": [
+        "crowdsecurity/crs"
+      ],
+      "author": "crowdsecurity",
+      "content": "bmFtZTogY3Jvd2RzZWN1cml0eS9hcHBzZWMtY3JzLWluYmFuZApwYXJzZXJzOgogIC0gY3Jvd2RzZWN1cml0eS9hcHBzZWMtbG9ncwphcHBzZWMtY29uZmlnczoKICAtIGNyb3dkc2VjdXJpdHkvY3JzLWluYmFuZAphcHBzZWMtcnVsZXM6CiAgLSBjcm93ZHNlY3VyaXR5L2NycwpzY2VuYXJpb3M6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlYy1uYXRpdmUKZGVzY3JpcHRpb246ICJXQUY6IEJsb2NraW5nIE9XQVNQIENvcmUgUnVsZSBTZXQiCmxhYmVsczoKICBsYWJlbDogIldBRiAtIE9XQVNQIENvcmUgUnVsZSBTZXQgKEJsb2NraW5nKSIKY29udGV4dHM6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlY19iYXNlCmF1dGhvcjogY3Jvd2RzZWN1cml0eQp0YWdzOgogIC0gd2FmCiAgLSBsaW51eAogIC0gaHR0cAogIC0gYXBwc2VjCiAgLSBtb2RzZWN1cml0eQo=",
+      "contexts": [
+        "crowdsecurity/appsec_base"
+      ],
+      "description": "WAF: Blocking OWASP Core Rule Set",
+      "labels": {
+        "label": "WAF - OWASP Core Rule Set (Blocking)"
+      },
+      "long_description": "IyBNb2RTZWN1cml0eSBDUlMKClRoaXMgY29sbGVjdGlvbiBlbmFibGVzICoqQkxPQ0tJTkcqKiBbT1dBU1AgQ1JTXShodHRwczovL293YXNwLm9yZy93d3ctcHJvamVjdC1tb2RzZWN1cml0eS1jb3JlLXJ1bGUtc2V0Lyk6IAoKPiBUaGUgT1dBU1AgQ1JTIGlzIGEgc2V0IG9mIGdlbmVyaWMgYXR0YWNrIGRldGVjdGlvbiBydWxlcyBmb3IgdXNlIHdpdGggTW9kU2VjdXJpdHkgb3IgY29tcGF0aWJsZSB3ZWIgYXBwbGljYXRpb24gZmlyZXdhbGxzLiBJdCBhaW1zIHRvIHByb3RlY3Qgd2ViIGFwcGxpY2F0aW9ucyBmcm9tIGEgd2lkZSByYW5nZSBvZiBhdHRhY2tzLCBpbmNsdWRpbmcgdGhlIE9XQVNQIFRvcCBUZW4sIHdpdGggYSBtaW5pbXVtIG9mIGZhbHNlIGFsZXJ0cy4gQ1JTIHByb3ZpZGVzIHByb3RlY3Rpb24gYWdhaW5zdCBtYW55IGNvbW1vbiBhdHRhY2sgY2F0ZWdvcmllcywgaW5jbHVkaW5nIFNRTCBJbmplY3Rpb24sIENyb3NzIFNpdGUgU2NyaXB0aW5nLCBMb2NhbCBGaWxlIEluY2x1c2lvbiwgZXRjLgoKIC0gUmVxdWVzdHMgdHJpZ2dlcmluZyBDUlMgcnVsZXMgd2lsbCBiZSBibG9ja2VkLCBhbGVydCBnZW5lcmF0ZWQuCiAtIElQIGdldCBiYW5uZWQgYWZ0ZXIgMyByZXF1ZXN0cyBibG9ja2VkIChsZWFrc3BlZWQgMTBzKQoKIyMgRW5hYmxpbmcgT1dBU1AgQ1JTCgpBZGQgdGhlIGBjcm93ZHNlY3VyaXR5L2Nyc2AgYXBwc2VjLWNvbmZpZyB0byB5b3VyIFdBRiBhY3F1aXNpdGlvbjoKCmBgYHlhbWwKYXBwc2VjX2NvbmZpZ3M6CiAtIC4uLgogLSBjcm93ZHNlY3VyaXR5L2Nycy1pbmJhbmQKbGFiZWxzOgogIHR5cGU6IGFwcHNlYwpsaXN0ZW5fYWRkcjogMTI3LjAuMC4xOjc0MjIKc291cmNlOiBhcHBzZWMKCmBgYAo=",
+      "parsers": [
+        "crowdsecurity/appsec-logs"
+      ],
+      "path": "collections/crowdsecurity/appsec-crs-inband.yaml",
+      "scenarios": [
+        "crowdsecurity/appsec-native"
+      ],
+      "version": "0.3",
+      "versions": {
+        "0.1": {
+          "deprecated": false,
+          "digest": "ba52868e80ef035d84db76252c6ca50dcb49ca9a6737d0ac76ca49700433a601"
+        },
+        "0.2": {
+          "deprecated": false,
+          "digest": "f1a56a5adefedd37deea4617b7a95e91e2b6da44d133f941038c410c3b53d4b1"
+        },
+        "0.3": {
+          "deprecated": false,
+          "digest": "ed46b564dc35284affb0e4e8ad13f78a39e20b732451d07b8260666b1de88fda"
+        },
+        "0.4": {
+          "deprecated": false,
+          "digest": "e12ae10e28569ffe8b020972255e73923c7df8216fd3f7e5c5023cef9a08388f"
+        }
+      }
+    },
+    "crowdsecurity/crs-4.31": {
+      "appsec-configs": [
+        "crowdsecurity/crs-4.31"
+      ],
+      "appsec-rules": [
+        "crowdsecurity/crs-4.31"
+      ],
+      "author": "crowdsecurity",
+      "content": "bmFtZTogY3Jvd2RzZWN1cml0eS9jcnMtNC4zMQpwYXJzZXJzOgogIC0gY3Jvd2RzZWN1cml0eS9hcHBzZWMtbG9ncwphcHBzZWMtY29uZmlnczoKICAtIGNyb3dkc2VjdXJpdHkvY3JzLTQuMzEKYXBwc2VjLXJ1bGVzOgogIC0gY3Jvd2RzZWN1cml0eS9jcnMtNC4zMQpzY2VuYXJpb3M6CiAgLSBjcm93ZHNlY3VyaXR5L2Nyb3dkc2VjLWFwcHNlYy1vdXRvZmJhbmQKZGVzY3JpcHRpb246ICJXQUY6IE5vbi1CbG9ja2luZyBPV0FTUCBDb3JlIFJ1bGUgU2V0IDQuMzEiCmxhYmVsczoKICBsYWJlbDogIldBRiAtIE9XQVNQIENvcmUgUnVsZSBTZXQgNC4zMSIKY29udGV4dHM6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlY19iYXNlCmF1dGhvcjogY3Jvd2RzZWN1cml0eQp0YWdzOgogIC0gd2FmCiAgLSBsaW51eAogIC0gaHR0cAogIC0gYXBwc2VjCiAgLSBtb2RzZWN1cml0eQogIC0gY3JzCg==",
+      "contexts": [
+        "crowdsecurity/appsec_base"
+      ],
+      "description": "WAF: Non-Blocking OWASP Core Rule Set 4.31",
+      "labels": {
+        "label": "WAF - OWASP Core Rule Set 4.31"
+      },
+      "long_description": "IyBPV0FTUCBDUlMgNC4zMQoKVGhpcyBjb2xsZWN0aW9uIGVuYWJsZXMgbm9uIGJsb2NraW5nIFtPV0FTUCBDUlMgNC4zMV0oaHR0cHM6Ly9naXRodWIuY29tL2NvcmVydWxlc2V0L2NvcmVydWxlc2V0L3JlbGVhc2VzKToKCiAtIFRoZSBPV0FTUCBDUlMgcnVsZXMgYXJlIGxvYWRlZCBvdXQtb2YtYmFuZC4gUmVxdWVzdHMgbWF0Y2hpbmcgQ1JTIHJ1bGVzIHdvbid0IGJlIGJsb2NrZWQgYnV0IHdpbGwgZ2VuZXJhdGUgYWxlcnRzLgogLSBJUHMgZ2V0IGJhbm5lZCB3aGVuIHRoZXkgbWFrZSBtb3JlIHRoYW4gNSByZXF1ZXN0cyBtYXRjaGluZyBDUlMgcnVsZXMgaW4gYSBzaG9ydCB0aW1lICh0aGUgY291bnQgZ29lcyBkb3duIGJ5IG9uZSBldmVyeSAzMCBzZWNvbmRzKS4gU2V2ZXJhbCBydWxlcyBtYXRjaGluZyB0aGUgc2FtZSByZXF1ZXN0IGNvdW50IGFzIG9uZS4KCj4gVGhlIE9XQVNQIENSUyBpcyBhIHNldCBvZiBnZW5lcmljIGF0dGFjayBkZXRlY3Rpb24gcnVsZXMgZm9yIHVzZSB3aXRoIE1vZFNlY3VyaXR5IG9yIGNvbXBhdGlibGUgd2ViIGFwcGxpY2F0aW9uIGZpcmV3YWxscy4gSXQgYWltcyB0byBwcm90ZWN0IHdlYiBhcHBsaWNhdGlvbnMgZnJvbSBhIHdpZGUgcmFuZ2Ugb2YgYXR0YWNrcywgaW5jbHVkaW5nIHRoZSBPV0FTUCBUb3AgVGVuLCB3aXRoIGEgbWluaW11bSBvZiBmYWxzZSBhbGVydHMuCgojIyBWZXJzaW9uaW5nCgpUaGlzIGNvbGxlY3Rpb24gaXMgcGlubmVkIHRvIHRoZSBDUlMgNC4zMS54IHJlbGVhc2UgbGluZToKCiAtIFBhdGNoIHJlbGVhc2VzICg0LjMxLngpIGFyZSBkZWxpdmVyZWQgdGhyb3VnaCBgY3NjbGkgaHViIHVwZ3JhZGVgLgogLSBOZXdlciBDUlMgdmVyc2lvbnMgYXJlIHB1Ymxpc2hlZCBhcyBzZXBhcmF0ZSBjb2xsZWN0aW9ucyAoYGNyb3dkc2VjdXJpdHkvY3JzLTx2ZXJzaW9uPmApLCBhcyB0aGV5IGNhbiBjb250YWluIGJyZWFraW5nIGNoYW5nZXMgKGZvciBleGFtcGxlIGEgZGlmZmVyZW50IGZvcm1hdCBmb3IgdmFyaWFibGVzIHlvdSBtYXkgb3ZlcnJpZGUsIHN1Y2ggYXMgYHR4LmFsbG93ZWRfbWV0aG9kc2ApLiBZb3Ugb25seSBnZXQgdGhlbSBieSBpbnN0YWxsaW5nIHRoZW0uCgpPbmx5IGxvYWQgb25lIENSUyB2ZXJzaW9uIHBlciBtb2RlOiB0aGlzIGNvbGxlY3Rpb24gbG9hZHMgQ1JTIG91dC1vZi1iYW5kLCBzbyBkbyBub3QgYWxzbyBsb2FkIGFub3RoZXIgb3V0LW9mLWJhbmQgQ1JTIGFwcHNlYy1jb25maWcgKHN1Y2ggYXMgYGNyb3dkc2VjdXJpdHkvY3JzYCBvciBhbm90aGVyIGBjcnMtPHZlcnNpb24+YCkgaW4geW91ciBXQUYgYWNxdWlzaXRpb24uIEFsbCBDUlMgdmVyc2lvbnMgc2hhcmUgdGhlIHNhbWUgcnVsZSBJRHMsIGFuZCB0aGUgV0FGIGZhaWxzIHRvIHN0YXJ0IHdpdGggYSBgZHVwbGljYXRlZCBydWxlIGlkYCBlcnJvci4gQ29tYmluaW5nIHRoZSBpbi1iYW5kIGFuZCBvdXQtb2YtYmFuZCBjb2xsZWN0aW9ucyBpcyBwb3NzaWJsZSwgYnV0IENSUyB0aGVuIGV2YWx1YXRlcyBlYWNoIHJlcXVlc3QgdHdpY2UuCgpUbyBtb3ZlIHRvIHRoaXMgdmVyc2lvbiBmcm9tIGFub3RoZXIgQ1JTIGNvbGxlY3Rpb24sIHJlYWQgdGhlIFtDUlMgcmVsZWFzZSBub3Rlc10oaHR0cHM6Ly9naXRodWIuY29tL2NvcmVydWxlc2V0L2NvcmVydWxlc2V0L3JlbGVhc2VzKSwgYWRhcHQgeW91ciBjdXN0b21pemF0aW9ucywgdGhlbjoKCmBgYGJhc2gKY3NjbGkgY29sbGVjdGlvbnMgaW5zdGFsbCBjcm93ZHNlY3VyaXR5L2Nycy00LjMxCmNzY2xpIGNvbGxlY3Rpb25zIHJlbW92ZSA8cHJldmlvdXMgQ1JTIGNvbGxlY3Rpb24+CmBgYAoKYW5kIHJlcGxhY2UgdGhlIHByZXZpb3VzIGFwcHNlYy1jb25maWcgYnkgYGNyb3dkc2VjdXJpdHkvY3JzLTQuMzFgIGluIHlvdXIgV0FGIGFjcXVpc2l0aW9uLgoKIyMgRW5hYmxpbmcgT1dBU1AgQ1JTCgpBZGQgdGhlIGBjcm93ZHNlY3VyaXR5L2Nycy00LjMxYCBhcHBzZWMtY29uZmlnIHRvIHlvdXIgV0FGIGFjcXVpc2l0aW9uOgoKYGBgeWFtbAphcHBzZWNfY29uZmlnczoKIC0gLi4uCiAtIGNyb3dkc2VjdXJpdHkvY3JzLTQuMzEKbGFiZWxzOgogIHR5cGU6IGFwcHNlYwpsaXN0ZW5fYWRkcjogMTI3LjAuMC4xOjc0MjIKc291cmNlOiBhcHBzZWMKYGBgCg==",
+      "parsers": [
+        "crowdsecurity/appsec-logs"
+      ],
+      "path": "collections/crowdsecurity/crs-4.31.yaml",
+      "scenarios": [
+        "crowdsecurity/crowdsec-appsec-outofband"
+      ],
+      "version": "0.1",
+      "versions": {
+        "0.1": {
+          "deprecated": false,
+          "digest": "16cf97f3bfe34427cffae4251ab5c5da02204b987a9e8105521340513f4d9139"
+        }
+      }
+    },
+    "crowdsecurity/crs-4.31-inband": {
+      "appsec-configs": [
+        "crowdsecurity/crs-4.31-inband"
+      ],
+      "appsec-rules": [
+        "crowdsecurity/crs-4.31"
+      ],
+      "author": "crowdsecurity",
+      "content": "bmFtZTogY3Jvd2RzZWN1cml0eS9jcnMtNC4zMS1pbmJhbmQKcGFyc2VyczoKICAtIGNyb3dkc2VjdXJpdHkvYXBwc2VjLWxvZ3MKYXBwc2VjLWNvbmZpZ3M6CiAgLSBjcm93ZHNlY3VyaXR5L2Nycy00LjMxLWluYmFuZAphcHBzZWMtcnVsZXM6CiAgLSBjcm93ZHNlY3VyaXR5L2Nycy00LjMxCnNjZW5hcmlvczoKICAtIGNyb3dkc2VjdXJpdHkvYXBwc2VjLW5hdGl2ZQpkZXNjcmlwdGlvbjogIldBRjogQmxvY2tpbmcgT1dBU1AgQ29yZSBSdWxlIFNldCA0LjMxIgpsYWJlbHM6CiAgbGFiZWw6ICJXQUYgLSBPV0FTUCBDb3JlIFJ1bGUgU2V0IDQuMzEgKEJsb2NraW5nKSIKY29udGV4dHM6CiAgLSBjcm93ZHNlY3VyaXR5L2FwcHNlY19iYXNlCmF1dGhvcjogY3Jvd2RzZWN1cml0eQp0YWdzOgogIC0gd2FmCiAgLSBsaW51eAogIC0gaHR0cAogIC0gYXBwc2VjCiAgLSBtb2RzZWN1cml0eQogIC0gY3JzCg==",
+      "contexts": [
+        "crowdsecurity/appsec_base"
+      ],
+      "description": "WAF: Blocking OWASP Core Rule Set 4.31",
+      "labels": {
+        "label": "WAF - OWASP Core Rule Set 4.31 (Blocking)"
+      },
+      "long_description": "IyBPV0FTUCBDUlMgNC4zMQoKVGhpcyBjb2xsZWN0aW9uIGVuYWJsZXMgKipCTE9DS0lORyoqIFtPV0FTUCBDUlMgNC4zMV0oaHR0cHM6Ly9naXRodWIuY29tL2NvcmVydWxlc2V0L2NvcmVydWxlc2V0L3JlbGVhc2VzKToKCiAtIFJlcXVlc3RzIHRyaWdnZXJpbmcgQ1JTIHJ1bGVzIHdpbGwgYmUgYmxvY2tlZCwgYW5kIGFuIGFsZXJ0IGdlbmVyYXRlZC4KIC0gSVBzIGdldCBiYW5uZWQgd2hlbiB0aGV5IG1ha2UgbW9yZSB0aGFuIDMgYmxvY2tlZCByZXF1ZXN0cyBpbiBhIHNob3J0IHRpbWUgKHRoZSBjb3VudCBnb2VzIGRvd24gYnkgb25lIGV2ZXJ5IDMwIHNlY29uZHMpLgoKPiBUaGUgT1dBU1AgQ1JTIGlzIGEgc2V0IG9mIGdlbmVyaWMgYXR0YWNrIGRldGVjdGlvbiBydWxlcyBmb3IgdXNlIHdpdGggTW9kU2VjdXJpdHkgb3IgY29tcGF0aWJsZSB3ZWIgYXBwbGljYXRpb24gZmlyZXdhbGxzLiBJdCBhaW1zIHRvIHByb3RlY3Qgd2ViIGFwcGxpY2F0aW9ucyBmcm9tIGEgd2lkZSByYW5nZSBvZiBhdHRhY2tzLCBpbmNsdWRpbmcgdGhlIE9XQVNQIFRvcCBUZW4sIHdpdGggYSBtaW5pbXVtIG9mIGZhbHNlIGFsZXJ0cy4KCiMjIFZlcnNpb25pbmcKClRoaXMgY29sbGVjdGlvbiBpcyBwaW5uZWQgdG8gdGhlIENSUyA0LjMxLnggcmVsZWFzZSBsaW5lOgoKIC0gUGF0Y2ggcmVsZWFzZXMgKDQuMzEueCkgYXJlIGRlbGl2ZXJlZCB0aHJvdWdoIGBjc2NsaSBodWIgdXBncmFkZWAuCiAtIE5ld2VyIENSUyB2ZXJzaW9ucyBhcmUgcHVibGlzaGVkIGFzIHNlcGFyYXRlIGNvbGxlY3Rpb25zIChgY3Jvd2RzZWN1cml0eS9jcnMtPHZlcnNpb24+YCksIGFzIHRoZXkgY2FuIGNvbnRhaW4gYnJlYWtpbmcgY2hhbmdlcyAoZm9yIGV4YW1wbGUgYSBkaWZmZXJlbnQgZm9ybWF0IGZvciB2YXJpYWJsZXMgeW91IG1heSBvdmVycmlkZSwgc3VjaCBhcyBgdHguYWxsb3dlZF9tZXRob2RzYCkuIFlvdSBvbmx5IGdldCB0aGVtIGJ5IGluc3RhbGxpbmcgdGhlbS4KCk9ubHkgbG9hZCBvbmUgQ1JTIHZlcnNpb24gcGVyIG1vZGU6IHRoaXMgY29sbGVjdGlvbiBsb2FkcyBDUlMgaW4tYmFuZCwgc28gZG8gbm90IGFsc28gbG9hZCBhbm90aGVyIGluLWJhbmQgQ1JTIGFwcHNlYy1jb25maWcgKHN1Y2ggYXMgYGNyb3dkc2VjdXJpdHkvY3JzLWluYmFuZGAgb3IgYW5vdGhlciBgY3JzLTx2ZXJzaW9uPmApIGluIHlvdXIgV0FGIGFjcXVpc2l0aW9uLiBBbGwgQ1JTIHZlcnNpb25zIHNoYXJlIHRoZSBzYW1lIHJ1bGUgSURzLCBhbmQgdGhlIFdBRiBmYWlscyB0byBzdGFydCB3aXRoIGEgYGR1cGxpY2F0ZWQgcnVsZSBpZGAgZXJyb3IuIENvbWJpbmluZyB0aGUgaW4tYmFuZCBhbmQgb3V0LW9mLWJhbmQgY29sbGVjdGlvbnMgaXMgcG9zc2libGUsIGJ1dCBDUlMgdGhlbiBldmFsdWF0ZXMgZWFjaCByZXF1ZXN0IHR3aWNlLgoKVG8gbW92ZSB0byB0aGlzIHZlcnNpb24gZnJvbSBhbm90aGVyIENSUyBjb2xsZWN0aW9uLCByZWFkIHRoZSBbQ1JTIHJlbGVhc2Ugbm90ZXNdKGh0dHBzOi8vZ2l0aHViLmNvbS9jb3JlcnVsZXNldC9jb3JlcnVsZXNldC9yZWxlYXNlcyksIGFkYXB0IHlvdXIgY3VzdG9taXphdGlvbnMsIHRoZW46CgpgYGBiYXNoCmNzY2xpIGNvbGxlY3Rpb25zIGluc3RhbGwgY3Jvd2RzZWN1cml0eS9jcnMtNC4zMS1pbmJhbmQKY3NjbGkgY29sbGVjdGlvbnMgcmVtb3ZlIDxwcmV2aW91cyBDUlMgY29sbGVjdGlvbj4KYGBgCgphbmQgcmVwbGFjZSB0aGUgcHJldmlvdXMgYXBwc2VjLWNvbmZpZyBieSBgY3Jvd2RzZWN1cml0eS9jcnMtNC4zMS1pbmJhbmRgIGluIHlvdXIgV0FGIGFjcXVpc2l0aW9uLgoKIyMgRW5hYmxpbmcgT1dBU1AgQ1JTCgpBZGQgdGhlIGBjcm93ZHNlY3VyaXR5L2Nycy00LjMxLWluYmFuZGAgYXBwc2VjLWNvbmZpZyB0byB5b3VyIFdBRiBhY3F1aXNpdGlvbjoKCmBgYHlhbWwKYXBwc2VjX2NvbmZpZ3M6CiAtIC4uLgogLSBjcm93ZHNlY3VyaXR5L2Nycy00LjMxLWluYmFuZApsYWJlbHM6CiAgdHlwZTogYXBwc2VjCmxpc3Rlbl9hZGRyOiAxMjcuMC4wLjE6NzQyMgpzb3VyY2U6IGFwcHNlYwpgYGAK",
+      "parsers": [
+        "crowdsecurity/appsec-logs"
+      ],
+      "path": "collections/crowdsecurity/crs-4.31-inband.yaml",
+      "scenarios": [
+        "crowdsecurity/appsec-native"
+      ],
+      "version": "0.1",
+      "versions": {
+        "0.1": {
+          "deprecated": false,
+          "digest": "222ea083c9abfc0028662c3f40ac62539fef29531cc2519f83fa38efe16daf99"
+        }
+      }
+    }
+  }
+}
