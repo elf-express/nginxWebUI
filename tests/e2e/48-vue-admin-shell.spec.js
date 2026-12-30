@@ -49,7 +49,7 @@ function expectedLayout(width, collapsed) {
 }
 
 async function bodyBox(page) {
-  return page.locator('.layui-body').evaluate((el) => {
+  return page.locator('.page-shell-body').evaluate((el) => {
     const r = el.getBoundingClientRect();
     return { top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), pageWidth: document.documentElement.scrollWidth };
   });
@@ -213,7 +213,7 @@ test.describe('Vue 後台外框', () => {
             const box = await bodyBox(page);
             expect(box, label).toMatchObject({ top: 60, left: expected.left, right: width - expected.right });
             expect(await shellRight(page), label).toBeLessThanOrEqual(width);
-            // 比內容區寬的頁面內容在 .layui-body 內捲動，文件本身不會左右捲動
+            // 比內容區寬的頁面內容在 .page-shell-body 內捲動，文件本身不會左右捲動
             expect(box.pageWidth, label).toBeLessThanOrEqual(width);
             const header = page.locator('#adminShellApp header');
             expect(Math.round((await header.boundingBox()).height), label).toBe(60);
@@ -254,7 +254,7 @@ test.describe('Vue 後台外框', () => {
     await field.fill('unsaved-e379');
     const handle = await field.elementHandle();
     // 直向由文件捲動；把內容拉長後捲到中段
-    await page.locator('.layui-body').evaluate((el) => { el.firstElementChild.style.minHeight = '2000px'; });
+    await page.locator('.page-shell-body').evaluate((el) => { el.firstElementChild.style.minHeight = '2000px'; });
     await page.evaluate(() => window.scrollTo(0, 120));
     const scrollBefore = await page.evaluate(() => window.scrollY);
     expect(scrollBefore).toBeGreaterThan(0);
@@ -276,7 +276,7 @@ test.describe('Vue 後台外框', () => {
     await setCollapsed(page, false);
     await page.reload();
     await pageReady(page);
-    const content = page.locator('.layui-body > *').first();
+    const content = page.locator('.page-shell-body > *').first();
     await content.evaluate((el) => {
       const wide = document.createElement('div');
       wide.id = 'e379-wide';
@@ -302,7 +302,7 @@ test.describe('Vue 後台外框', () => {
     await setCollapsed(page, false);
     await page.reload();
     await pageReady(page);
-    const content = page.locator('.layui-body > *').first();
+    const content = page.locator('.page-shell-body > *').first();
     // basic 的模組表比視窗長；藏起頁面內容，才驗得到內容短時容器仍撐到視窗底部
     await content.evaluate((el) => { for (const child of el.children) child.style.display = 'none'; });
     // 單一內容容器至少撐到視窗底部
@@ -493,7 +493,7 @@ test.describe('Vue 後台外框', () => {
       for (const width of [1440, 360]) {
         await page.setViewportSize({ width, height: 900 });
         const [bar, text, action, body, fab, block] = await page.evaluate(() => (
-          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.layui-body', '#specsnap-fab', '#adminShellApp [data-load-failed]'].map((selector) => {
+          ['#adminShellApp', '#adminShellApp [data-load-failed] p', '#adminShellApp [data-load-failed] button', '.page-shell-body', '#specsnap-fab', '#adminShellApp [data-load-failed]'].map((selector) => {
             const { top, right, bottom, left } = document.querySelector(selector).getBoundingClientRect();
             return { top, right, bottom, left };
           })));
@@ -523,7 +523,7 @@ test.describe('Vue 後台外框', () => {
         expect(body.left, `content left at ${width}`).toBe(0);
         expect(body.right, `content right at ${width}`).toBe(width);
         if (width === 360) {
-          expect(await page.evaluate(() => !!document.elementFromPoint(100, 300)?.closest('.layui-body')),
+          expect(await page.evaluate(() => !!document.elementFromPoint(100, 300)?.closest('.page-shell-body')),
             'content reachable at 360').toBe(true);
         }
 
@@ -547,14 +547,14 @@ test.describe('Vue 後台外框', () => {
         expect(scrolled.covered, `covered after scrolling at ${width}`).toEqual([]);
       }
 
-      // 還有舊側欄的舊頁：內容區維持在側欄右邊
-      const contentLeft = () => page.locator('.layui-body').evaluate((el) => getComputedStyle(el).left);
+      // 同層就算有舊側欄的元素，內容區仍貼齊左緣，不讓出位置
+      const contentLeft = () => page.locator('.page-shell-body').evaluate((el) => getComputedStyle(el).left);
       await page.evaluate(() => {
         const side = document.createElement('div');
         side.className = 'layui-side';
-        document.querySelector('.layui-body').before(side);
+        document.querySelector('.page-shell-body').before(side);
       });
-      expect(await contentLeft(), 'content left with a legacy sidebar').toBe('200px');
+      expect(await contentLeft(), 'content left ignores a legacy sidebar').toBe('0px');
       await page.evaluate(() => document.querySelector('.layui-side').remove());
       expect(await contentLeft(), 'content left without the sidebar').toBe('0px');
     } finally {

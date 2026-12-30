@@ -137,7 +137,7 @@ async function openMocked(page, patch = {}) {
 
 /** 確認 AI 面板真的是這個狀態：展開時內容區右邊留 300 */
 async function expectAiPanel(page, state) {
-  await expect.poll(() => page.locator('.layui-body').evaluate((el) => window.innerWidth - el.getBoundingClientRect().right))
+  await expect.poll(() => page.locator('.page-shell-body').evaluate((el) => window.innerWidth - el.getBoundingClientRect().right))
     .toBe(state === 'expanded' ? 300 : 0);
 }
 
@@ -153,13 +153,13 @@ const rowSizes = (page) => page.locator('#dashboardApp [data-testid^="stat-"]').
   return [...rows.entries()].sort(([a], [b]) => a - b).map(([, count]) => count);
 });
 
-/** 捲動容器（.layui-body 的直接子元素 #app，見 shell.css）與儀表板的橫向溢出 */
+/** 捲動容器（.page-shell-body 的直接子元素 #app，見 shell.css）與儀表板的橫向溢出 */
 const overflow = (page) => page.evaluate(() => {
   const extra = (selector) => {
     const el = document.querySelector(selector);
     return el.scrollWidth - el.clientWidth;
   };
-  return { container: extra('.layui-body > #app'), dashboard: extra('#dashboardApp .dashboard') };
+  return { container: extra('.page-shell-body > #app'), dashboard: extra('#dashboardApp .dashboard') };
 });
 
 /** 兩個 requestAnimationFrame：讓 ResizeObserver 與它引起的 Vue 更新跑完 */

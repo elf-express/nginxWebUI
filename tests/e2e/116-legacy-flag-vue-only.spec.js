@@ -123,13 +123,13 @@ const PAGES = [
   { page: 'remote', legacyOnly: '#tree-table, #windowDiv' },
   { page: 'siteResource', legacyOnly: '.layui-tab' },
   { page: 'sso', legacyOnly: '#addForm' },
-  { page: 'log', legacyOnly: '.layui-body .layui-table' },
-  { page: 'operateLog', legacyOnly: '.layui-body .layui-table' },
+  { page: 'log', legacyOnly: '.layui-body .layui-table, .page-shell-body .layui-table' },
+  { page: 'operateLog', legacyOnly: '.layui-body .layui-table, .page-shell-body .layui-table' },
   { page: 'upstream', legacyOnly: '#windowDiv, .layui-table' },
   { page: 'stream', legacyOnly: '#windowDiv, .layui-table' },
   { page: 'basic', legacyOnly: '#windowDiv, .layui-table' },
   { page: 'template', legacyOnly: '.layui-collapse' },
-  { page: 'admin', legacyOnly: '.layui-body .layui-table' },
+  { page: 'admin', legacyOnly: '.layui-body .layui-table, .page-shell-body .layui-table' },
 ];
 
 for (const row of PAGES) {

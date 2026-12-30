@@ -180,14 +180,18 @@ class AdminCsrfGuardTest {
 		}
 	}
 
+	/** 名稱看起來會改資料的路徑 */
+	private static final Pattern MUTATION_VERB = Pattern.compile(
+			"/(add|del|save|set|update|change|replace|apply|sync|push|revoke|upload|reset|clean|import|run|reload|unban|whitelist|retention|mkdir|test|cmd|asyc|copy|login|logout)[a-z]*$");
+	/** E-952：settings 命中動詞 set，但只讀取設定；只略過這一條完整路徑 */
+	private static final Set<String> READ_ONLY_DESPITE_NAME = Set.of("/adminpage/crowdsecguard/wafwebhook/settings");
+
 	/** 名稱看起來會改資料的端點不得出現在 GET 白名單 */
 	@Test
 	void safeGetPathsDoNotLookLikeMutations() {
-		Pattern verb = Pattern.compile(
-				"/(add|del|save|set|update|change|replace|apply|sync|push|revoke|upload|reset|clean|import|run|reload|unban|whitelist|retention|mkdir|test|cmd|asyc|copy|login|logout)[a-z]*$");
 		List<String> bad = new ArrayList<>();
 		for (String safe : AdminCsrfGuard.SAFE_GET_PATHS) {
-			if (verb.matcher(safe).find()) {
+			if (!READ_ONLY_DESPITE_NAME.contains(safe) && MUTATION_VERB.matcher(safe).find()) {
 				bad.add(safe);
 			}
 		}
@@ -209,6 +213,18 @@ class AdminCsrfGuardTest {
 		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/dashboard/qpsDisable", false, TOKEN, null));
 		assertEquals(Verdict.TOKEN_REJECTED, AdminCsrfGuard.check("POST", "/adminPage/dashboard/qpsRetry", false, TOKEN, null));
 		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("POST", "/adminPage/dashboard/qpsDisable", false, TOKEN, TOKEN));
+	}
+
+	@Test
+	void wafWebhookSettingsIsReadOnlyButSaveAndTestNeedPost() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/crowdsecGuard/wafWebhook/settings", false, TOKEN, null));
+		for (String path : List.of("/adminPage/crowdsecGuard/wafWebhook/save", "/adminPage/crowdsecGuard/wafWebhook/test")) {
+			assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", path, false, TOKEN, null), path);
+			// 略過名單只放行 settings，這兩條若誤加進白名單仍會被動詞樣式抓到
+			String normalized = AdminCsrfGuard.normalize(path);
+			assertTrue(MUTATION_VERB.matcher(normalized).find(), path);
+			assertFalse(READ_ONLY_DESPITE_NAME.contains(normalized), path);
+		}
 	}
 
 	/** 以反射列出 adminPage 控制器的全部路由（小寫、無結尾斜線） */

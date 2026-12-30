@@ -188,7 +188,7 @@ test('shows load failure on login and noServer', async ({ browser }) => {
   const cases = [
     { pattern: '**/js/spa/login.js*', status: 404, path: '/adminPage/login', old: '#windowDiv', make: freshPage, text: dictionary },
     { pattern: '**/adminPage/login/pageData*', status: 500, path: '/adminPage/login', old: '#windowDiv', make: freshPage, text: BUILT_IN },
-    { pattern: '**/js/spa/noServer.js*', status: 404, path: '/adminPage/login/noServer', old: '.layui-body legend', make: adminPage, text: dictionary },
+    { pattern: '**/js/spa/noServer.js*', status: 404, path: '/adminPage/login/noServer', old: '.layui-body legend, .page-shell-body legend', make: adminPage, text: dictionary },
   ];
   for (const { pattern, status, path, old, make, text } of cases) {
     await test.step(pattern, async () => {
@@ -208,7 +208,7 @@ test('shows load failure on login and noServer', async ({ browser }) => {
 
 test('noServer load failure offers reload and logout', async ({ browser }) => {
   const logoutForm = (page) => page.locator('form[data-noserver-logout]');
-  const oldPage = '.layui-body legend';
+  const oldPage = '.layui-body legend, .page-shell-body legend';
 
   await test.step('normal load keeps the form hidden', async () => {
     const page = await adminPage(browser);
