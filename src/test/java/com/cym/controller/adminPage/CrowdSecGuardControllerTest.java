@@ -1012,13 +1012,9 @@ class CrowdSecGuardControllerTest {
 
 			assertTrue(result.isSuccess());
 			assertEquals(List.of(expected), superAdmins);
-			if (expected) {
-				assertEquals(List.of("node"), keys);
-			}
-			// 有 session、沒帶 creditKey 或值不是精確的 true 時，不查 creditKey 的帳號
-			if (sessionType != null || !withCreditKey || !"true".equals(operator)) {
-				assertEquals(List.of(), keys);
-			}
+			// 沒有 session、帶 creditKey 而且值是精確的 true 時才查 creditKey 的帳號
+			boolean looksUp = sessionType == null && withCreditKey && "true".equals(operator);
+			assertEquals(looksUp ? List.of("node") : List.of(), keys);
 		}
 	}
 
