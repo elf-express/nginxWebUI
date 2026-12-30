@@ -1,5 +1,6 @@
 package com.cym.task;
 
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -7,6 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.noear.solon.annotation.Component;
@@ -31,6 +34,7 @@ import com.cym.service.CrowdSecClient;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaService;
 import com.cym.service.HttpService;
 import com.cym.service.LogService;
 import com.cym.service.RemoteService;
@@ -40,6 +44,7 @@ import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.MessageUtils;
+import com.cym.utils.NginxUtils;
 import com.cym.utils.SendMailUtils;
 import com.cym.utils.TelnetUtils;
 
@@ -96,6 +101,8 @@ public class ScheduleTask {
 	WafEventSyncService wafEventSyncService;
 	@Inject
 	CreditService creditService;
+	@Inject
+	HaService haService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -233,7 +240,7 @@ public class ScheduleTask {
 		return nowHHmm.equals(time);
 	}
 
-	/** syncAsMeta 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
+	/** syncAsMeta、haHeartbeat 用的時鐘；測試換成固定時間，避免跨分鐘界線時結果不穩 */
 	Supplier<Date> now = Date::new;
 
 	// AsMeta (ipverse as-metadata) daily sync at asn.meta.syncTime (default 04:15).
@@ -368,6 +375,46 @@ public class ScheduleTask {
 				sendMailUtils.sendMailSmtp(mail, m.get("mailStr.upstreamFail"), m.get("mailStr.upstreamTips") + StrUtil.join(" ", ips) + "\r\n" + dateStr);
 				settingService.set("lastUpstreamSend", String.valueOf(System.currentTimeMillis()));
 			}
+		}
+	}
+
+	BooleanSupplier nginxRunning = NginxUtils::isRun;
+	/** 已記過失敗、已記過略過：各自只在開始時記一次 log，不會每 2 秒一筆。分開記，略過之後的例外才查得到原因 */
+	private final AtomicBoolean haHeartbeatFailed = new AtomicBoolean();
+	private final AtomicBoolean haHeartbeatSkipLogged = new AtomicBoolean();
+	private final AtomicBoolean haHeartbeatRunning = new AtomicBoolean();
+	/** 執行中的這一輪期間有沒有略過別的輪次 */
+	private volatile boolean haHeartbeatSkipped;
+
+	// 主備心跳（E-957）：超過 10 秒沒有新的心跳，keepalived 就讓出 VIP。這裡不可讀資料庫，連線被占住時會跟著停
+	@Scheduled(cron = "0/2 * * * * ?")
+	public void haHeartbeat() {
+		// 排程器不等上一輪結束：ps 很慢時，晚回來的舊結果會蓋掉新的，卡住的輪次還會占滿所有排程共用的執行緒
+		if (!haHeartbeatRunning.compareAndSet(false, true)) {
+			haHeartbeatSkipped = true;
+			if (haHeartbeatSkipLogged.compareAndSet(false, true)) {
+				logger.warn("ha heartbeat skipped, the previous one is still running");
+			}
+			return;
+		}
+		try {
+			haService.writeHeartbeat(now.get().getTime(), nginxRunning);
+			// 期間有略過就還不算恢復，否則 ps 一直很慢時會輪流記略過與恢復
+			if (!haHeartbeatSkipped) {
+				boolean failed = haHeartbeatFailed.getAndSet(false);
+				boolean skipped = haHeartbeatSkipLogged.getAndSet(false);
+				if (failed || skipped) {
+					logger.info("ha heartbeat recovered");
+				}
+			}
+		} catch (IOException | RuntimeException e) {
+			if (haHeartbeatFailed.compareAndSet(false, true)) {
+				logger.error("ha heartbeat failed", e);
+			}
+		} finally {
+			// 在釋放前清掉，不在取得後清：剛取得時別的輪次可能已經記了略過，會被蓋掉
+			haHeartbeatSkipped = false;
+			haHeartbeatRunning.set(false);
 		}
 	}
 

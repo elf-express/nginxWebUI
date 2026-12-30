@@ -1,0 +1,340 @@
+package com.cym.service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+
+import org.noear.solon.annotation.Component;
+import org.noear.solon.annotation.Inject;
+
+import com.cym.config.HomeConfig;
+import com.cym.config.VersionConfig;
+import com.cym.ext.HaConfig;
+import com.cym.ext.HaHost;
+import com.cym.ext.HaNic;
+import com.cym.utils.IpMatch;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
+
+/** 主備：經 home/ha/ 的檔案和 keepalived 容器交換資料，檔案格式見 docker/keepalived/nwu-keepalived.sh（E-957） */
+@Component
+public class HaService {
+	/** keepalived 容器每 10 秒寫一次 host.json，超過這個差距當成服務沒在執行 */
+	static final long HOST_MAX_AGE_MS = 30_000;
+
+	private static final Set<String> STATES = Set.of("MASTER", "BACKUP", "FAULT");
+	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+	private static final String KEEPALIVED_SCRIPT = "/usr/local/bin/nwu-keepalived.sh";
+	/** 值沒有引號直接寫進設定檔，只收不會改變語法的字元；15 是 Linux 網卡名的上限 */
+	private static final String IFACE_REGEX = "[A-Za-z0-9_.-]{1,15}";
+	/** keepalived 只用 auth_pass 的前 8 個字元 */
+	private static final String AUTH_PASS_REGEX = "[A-Za-z0-9]{8}";
+
+	private static final String ENABLED = "ha.enabled";
+	private static final String ROLE = "ha.role";
+	private static final String VIP = "ha.vip";
+	private static final String PEER_ID = "ha.peerId";
+	private static final String PEER_IP = "ha.peerIp";
+	/** 備機記主機的識別；不由 save 寫，但屬於這一組配對，停用時一起清掉 */
+	private static final String PEER_NODE_ID = "ha.peerNodeId";
+	private static final String SELF_IP = "ha.selfIp";
+	private static final String INTERFACE = "ha.interface";
+	private static final String ROUTER_ID = "ha.routerId";
+	private static final String AUTH_PASS = "ha.authPass";
+
+	@Inject
+	HomeConfig homeConfig;
+	@Inject
+	SettingService settingService;
+	@Inject
+	VersionConfig versionConfig;
+
+	public Path haDir() {
+		return Path.of(homeConfig.home + "ha/");
+	}
+
+	/** 先寫同目錄的暫存檔再改名，keepalived 容器不會讀到寫一半的內容；失敗時目標維持原狀 */
+	public void writeAtomic(Path target, String content) throws IOException {
+		replaceFile(target, content, false);
+	}
+
+	private static void replaceFile(Path target, String content, boolean ownerOnly) throws IOException {
+		Files.createDirectories(target.toAbsolutePath().getParent());
+		// 權限在建立時就給：先寫好再收緊，中間會有一段時間別人讀得到
+		FileAttribute<?>[] attributes = ownerOnly && target.getFileSystem().supportedFileAttributeViews().contains("posix")
+				? new FileAttribute<?>[] { PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")) }
+				: new FileAttribute<?>[0];
+		// 不用 createTempFile：它固定是 0600，另一個容器的使用者可能不同，會讀不到
+		Path temp = Files.createFile(target.resolveSibling("." + target.getFileName() + "." + UUID.randomUUID() + ".tmp"),
+				attributes);
+		try {
+			Files.writeString(temp, content, StandardCharsets.UTF_8);
+			Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (IOException | RuntimeException e) {
+			try {
+				Files.deleteIfExists(temp);
+			} catch (IOException deleteFailure) {
+				e.addSuppressed(deleteFailure);
+			}
+			throw e;
+		}
+	}
+
+	/** 讀 host.json；不存在、不是完整的 JSON、欄位缺漏或型別不對都回 null。不檢查是否過期，見 {@link #isFresh} */
+	public HaHost readHost() {
+		JsonNode json = readJson("host.json");
+		if (json == null || !json.path("time").isIntegralNumber() || !json.path("time").canConvertToLong()
+				|| !json.path("interfaces").isArray()) {
+			return null;
+		}
+		List<HaNic> interfaces = new ArrayList<>();
+		for (JsonNode item : json.path("interfaces")) {
+			HaNic nic = toNic(item);
+			if (nic == null) {
+				return null;
+			}
+			interfaces.add(nic);
+		}
+		return new HaHost(json.path("time").longValue(), interfaces);
+	}
+
+	/** 時間在未來代表有一邊的時鐘不準，差距同樣不能超過 30 秒 */
+	public boolean isFresh(HaHost host, long now) {
+		if (host == null) {
+			return false;
+		}
+		long age = now - host.time();
+		return age <= HOST_MAX_AGE_MS && age >= -HOST_MAX_AGE_MS;
+	}
+
+	/** keepalived 最近一次回報的狀態：MASTER、BACKUP 或 FAULT；沒有或讀不懂回 null */
+	public String readState() {
+		JsonNode json = readJson("state.json");
+		// 不是字串時 textValue 回 null，而 Set.of 的 contains 不收 null
+		String state = json == null ? null : json.path("state").textValue();
+		return state != null && STATES.contains(state) ? state : null;
+	}
+
+	/** 和 vip 同網段的網卡，沒有回 null；expectIp 不是 null 時位址還要等於它。本機持有 VIP 時清單裡也有 VIP，要略過 */
+	public HaNic nicFor(HaHost host, String vip, String expectIp) {
+		if (host == null || host.interfaces() == null || !isIpv4(vip)) {
+			return null;
+		}
+		for (HaNic nic : host.interfaces()) {
+			if (isUsable(nic) && !nic.address().equals(vip) && (expectIp == null || nic.address().equals(expectIp))
+					&& IpMatch.contains(nic.address() + "/" + nic.prefix(), vip)) {
+				return nic;
+			}
+		}
+		return null;
+	}
+
+	/** 產生 keepalived.conf；任何一個值不合格就丟 IllegalArgumentException，訊息只寫欄位名，不帶值（authPass 是密碼） */
+	public String buildConf(HaConfig c) {
+		boolean master = "master".equals(c.role());
+		require(master || "backup".equals(c.role()), "role");
+		require(isIpv4(c.vip()), "vip");
+		require(isIpv4(c.peerIp()), "peerIp");
+		require(isIpv4(c.selfIp()), "selfIp");
+		// VIP 不能是主機自己的位址：停用時 keepalived 會把 VIP 從網卡移除，主機就斷線了
+		require(!c.vip().equals(c.selfIp()) && !c.vip().equals(c.peerIp()), "vip");
+		require(c.iface() != null && c.iface().matches(IFACE_REGEX), "iface");
+		require(c.prefix() != null && c.prefix() >= 1 && c.prefix() <= 32, "prefix");
+		require(c.routerId() >= 1 && c.routerId() <= 255, "routerId");
+		require(c.authPass() != null && c.authPass().matches(AUTH_PASS_REGEX), "authPass");
+		// 兩邊都是 state BACKUP、都不設 nopreempt：由 priority 決定誰持有，主機恢復後 VIP 才會搬回
+		return """
+				global_defs {
+				  router_id nwu_%s
+				  script_user root
+				  enable_script_security
+				}
+				vrrp_script chk_nwu {
+				  script "%s check"
+				  interval 2
+				  fall 2
+				  rise 2
+				}
+				vrrp_instance VI_1 {
+				  state BACKUP
+				  interface %s
+				  virtual_router_id %s
+				  priority %s
+				  advert_int 1
+				  unicast_src_ip %s
+				  unicast_peer {
+				    %s
+				  }
+				  authentication {
+				    auth_type PASS
+				    auth_pass %s
+				  }
+				  virtual_ipaddress {
+				    %s/%s dev %s
+				  }
+				  track_script {
+				    chk_nwu
+				  }
+				  notify "%s notify %s"
+				}
+				""".formatted(c.role(), KEEPALIVED_SCRIPT, c.iface(), c.routerId(), master ? 150 : 100, c.selfIp(), c.peerIp(),
+				c.authPass(), c.vip(), c.prefix(), c.iface(), KEEPALIVED_SCRIPT, confVersion(c.vip(), c.selfIp()));
+	}
+
+	/** 寫在 notify 命令裡的版本，keepalived 容器用它查出回呼屬於哪一組 VIP 與本機位址（address 是 selfIp） */
+	public static String confVersion(String vip, String address) {
+		// 要有分隔：1.1.1.1 接 21.1.1.1 和 1.1.1.12 接 1.1.1.1 直接相連是同一串
+		return DigestUtil.sha256Hex(vip + "|" + address).substring(0, 12);
+	}
+
+	/**
+	 * 這一台的主備設定，沒有啟用回 null。host.json 不見或過期、routerId 壞掉都不當成未啟用，否則無法停用；
+	 * 推不出的值是 null 或 0，buildConf 會拒絕。
+	 */
+	public HaConfig load() {
+		return load(readHost());
+	}
+
+	private HaConfig load(HaHost host) {
+		if (!"true".equals(settingService.get(ENABLED))) {
+			return null;
+		}
+		String vip = settingService.get(VIP);
+		String selfIp = settingService.get(SELF_IP);
+		// nicFor 的 expectIp 是 null 時不比對位址，會拿到別張網卡
+		HaNic nic = selfIp == null ? null : nicFor(host, vip, selfIp);
+		return new HaConfig(settingService.get(ROLE), vip, settingService.get(PEER_ID), settingService.get(PEER_IP), selfIp,
+				nic == null ? null : nic.name(), nic == null ? null : nic.prefix(), parseRouterId(settingService.get(ROUTER_ID)),
+				settingService.get(AUTH_PASS));
+	}
+
+	/** 在同一個交易寫入，不會只啟用一半 */
+	public void save(HaConfig c) {
+		Map<String, String> settings = new LinkedHashMap<>();
+		settings.put(ENABLED, "true");
+		settings.put(ROLE, c.role());
+		settings.put(VIP, c.vip());
+		// 節點 id 只在主機的資料庫裡有意義
+		settings.put(PEER_ID, "backup".equals(c.role()) ? "" : c.peerId());
+		settings.put(PEER_IP, c.peerIp());
+		settings.put(SELF_IP, c.selfIp());
+		settings.put(INTERFACE, c.iface());
+		settings.put(ROUTER_ID, String.valueOf(c.routerId()));
+		settings.put(AUTH_PASS, c.authPass());
+		settingService.applyChanges(settings, Set.of());
+	}
+
+	/** 移除這一組配對的設定；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
+	public void clear() {
+		settingService.applyChanges(Map.of(),
+				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
+	}
+
+	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
+	public void writeConf(HaConfig c) throws IOException {
+		// 內容有 auth_pass。keepalived 容器以 root 執行，讀得到
+		replaceFile(confFile(), buildConf(c), true);
+	}
+
+	/** 只刪檔案，檔案不存在也算成功；VIP 要等 keepalived 容器停掉服務才會放掉 */
+	public void removeConf() throws IOException {
+		Files.deleteIfExists(confFile());
+	}
+
+	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
+	public Map<String, Object> localStatus() {
+		// 只讀一次，網卡與是否過期才會來自同一份內容
+		HaHost host = readHost();
+		HaConfig config = load(host);
+		boolean enabled = config != null;
+		String state = enabled ? readState() : null;
+		// 服務沒在執行時 state.json 停在最後一次的狀態，不能當真
+		Boolean hostFresh = enabled ? isFresh(host, System.currentTimeMillis()) : null;
+		Map<String, Object> status = new LinkedHashMap<>();
+		status.put("enabled", enabled);
+		status.put("role", enabled ? config.role() : null);
+		status.put("vip", enabled ? config.vip() : null);
+		status.put("peerId", enabled ? config.peerId() : null);
+		status.put("peerIp", enabled ? config.peerIp() : null);
+		status.put("selfIp", enabled ? config.selfIp() : null);
+		status.put("mailMissing", StrUtil.isBlank(settingService.get("mail")));
+		status.put("state", state);
+		status.put("hostFresh", hostFresh);
+		status.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
+		status.put("version", versionConfig.currentVersion);
+		return status;
+	}
+
+	/** 寫 heartbeat.json；沒有 host.json 代表沒有用 keepalived 服務，不寫也不查 nginx */
+	public void writeHeartbeat(long time, BooleanSupplier nginxRunning) throws IOException {
+		if (!Files.exists(haDir().resolve("host.json"))) {
+			return;
+		}
+		writeAtomic(haDir().resolve("heartbeat.json"),
+				"{\"time\":" + time + ",\"nginx\":" + nginxRunning.getAsBoolean() + "}\n");
+	}
+
+	private Path confFile() {
+		return haDir().resolve("keepalived.conf");
+	}
+
+	private static int parseRouterId(String value) {
+		try {
+			return Integer.parseInt(value);
+		} catch (NumberFormatException e) {
+			return 0;
+		}
+	}
+
+	private static void require(boolean valid, String field) {
+		if (!valid) {
+			throw new IllegalArgumentException("invalid ha config: " + field);
+		}
+	}
+
+	/** 遮罩 0 會把任何 VIP 都當成同網段，不採用 */
+	private static boolean isUsable(HaNic nic) {
+		return nic != null && StrUtil.isNotBlank(nic.name()) && isIpv4(nic.address()) && nic.prefix() >= 1 && nic.prefix() <= 32;
+	}
+
+	/** 只認 IPv4 字面值，不做 DNS 查詢；IpMatch 會先去掉前後空白，這裡不接受，否則和 VIP 的字串比對會失準 */
+	private static boolean isIpv4(String s) {
+		return s != null && s.equals(s.trim()) && s.indexOf(':') < 0 && IpMatch.isSingleIp(s);
+	}
+
+	private static HaNic toNic(JsonNode item) {
+		JsonNode name = item.path("name");
+		JsonNode address = item.path("address");
+		JsonNode prefix = item.path("prefix");
+		if (!name.isTextual() || !address.isTextual() || !prefix.isIntegralNumber() || !prefix.canConvertToInt()) {
+			return null;
+		}
+		return new HaNic(name.textValue(), address.textValue(), prefix.intValue());
+	}
+
+	/** 讀 home/ha/ 裡的 JSON；不存在、讀不到或不是完整的 JSON 回 null */
+	private JsonNode readJson(String name) {
+		try {
+			return JSON.readTree(Files.readString(haDir().resolve(name), StandardCharsets.UTF_8));
+		} catch (IOException e) {
+			return null;
+		}
+	}
+}
