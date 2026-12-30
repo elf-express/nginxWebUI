@@ -30,6 +30,7 @@ import com.cym.controller.api.NginxApiController;
 import com.cym.ext.AsycPack;
 import com.cym.ext.AsycPushResult;
 import com.cym.ext.HaApplyResult;
+import com.cym.ext.HaConfig;
 import com.cym.ext.RemoteView;
 import com.cym.ext.Tree;
 import com.cym.model.Admin;
@@ -38,6 +39,7 @@ import com.cym.model.Remote;
 import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.service.GroupService;
+import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -101,6 +103,8 @@ public class RemoteController extends BaseController {
 	SettingService settingService;
 	@Inject
 	ConfService confService;
+	@Inject
+	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
 	@Inject
@@ -1103,13 +1107,21 @@ public class RemoteController extends BaseController {
 
 	@Mapping("del")
 	public JsonResult del(String id) {
-		if (!remoteService.canAccess(getAdmin(), sqlHelper.findById(id, Remote.class))) {
+		Remote remote = sqlHelper.findById(id, Remote.class);
+		if (!remoteService.canAccess(getAdmin(), remote)) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
-		sqlHelper.deleteById(id, Remote.class);
+		// 之後都用資料列自己的 id：資料庫比對時可能忽略尾端空白，直接比輸入的 id 會漏掉
+		String nodeId = remote.getId();
+		// 刪掉配對的備機就沒有辦法請它放掉 VIP
+		HaConfig config = haService.load();
+		if (config != null && nodeId.equals(config.peerId())) {
+			return renderError(m.get("remoteStr.haBlocked"));
+		}
+		sqlHelper.deleteById(nodeId, Remote.class);
 		Context ctx = Context.current();
 		if ("remote".equals(ctx.session("localType")) && ctx.session("remote") instanceof Remote current
-				&& id.equals(current.getId())) {
+				&& nodeId.equals(current.getId())) {
 			ctx.sessionSet("localType", "local");
 			ctx.sessionRemove("remote");
 		}
