@@ -1,5 +1,6 @@
 import type { WafApplyStatus, WafCategory, WafRule, WafRules, WafSource } from './api'
-import { wafCategoryKey, type Translate } from './view'
+import type { Translate } from './view'
+import { plainCategoryKey } from './wafPlain'
 
 export type WafScope = 'rule' | 'category'
 
@@ -27,13 +28,13 @@ export function actionLabelKey(action: string): string {
   return `crowdsecWafStr.action${action.charAt(0).toUpperCase()}${action.slice(1)}`
 }
 
-/** vpatch:<產品> 顯示產品（_other 顯示「其他」）；CRS 類別（crs-sqli…）沿用 WAF 事件分頁的翻譯 */
+/** vpatch:<產品> 顯示產品（_other 顯示「其他」）；CRS 類別（crs-sqli…）顯示白話名稱，不在 13 類內的代碼顯示「其他」 */
 export function categoryName(key: string, tr: Translate): string {
   if (key.startsWith('vpatch:')) {
     const product = key.slice('vpatch:'.length)
     return product === '_other' ? tr('crowdsecWafStr.catOther') : product
   }
-  return tr(wafCategoryKey(key))
+  return tr(plainCategoryKey(key) ?? 'crowdsecWafStr.catOther')
 }
 
 export function matches(rule: WafRule, q: string): boolean {

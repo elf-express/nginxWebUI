@@ -1,4 +1,4 @@
-import type { BlockedRow, GeoSite, WafStatus, WafSyncResult, WhitelistOutcome } from './api'
+import type { BlockedRow, GeoSite, TargetAction, TargetApplied, WafStatus, WafSyncResult, WhitelistOutcome } from './api'
 
 export type TabKey = 'ip' | 'bans' | 'waf' | 'rules' | 'conn'
 export const TABS: TabKey[] = ['ip', 'bans', 'waf', 'rules', 'conn']
@@ -59,6 +59,10 @@ export function sourceKeyOf(d: DecisionLike): string {
   }
   if (scenario.startsWith('nginxwebui:as-ban:')) {
     return 'crowdsecGuardStr.sourceAsn'
+  }
+  // 只認完全相等：加了尾碼的值照下面的判斷
+  if (scenario === 'nginxwebui:waf-auto-ban') {
+    return 'crowdsecGuardStr.wafAutoBanSource'
   }
   if (scenario.includes('appsec')) {
     return 'crowdsecGuardStr.sourceWaf'
@@ -123,6 +127,13 @@ export function crowdsecErrorKey(error: string | null | undefined): string {
 
 export type Translate = (key: string, ...args: (string | number)[]) => string
 
+/** 放行的 IP 也在黑名單 names 的提示句 */
+function denyConflictText(names: string[], allowExact: boolean, tr: Translate): string {
+  // 白名單只有網段涵蓋這個 IP 時，黑白衝突檢查（逐行比對）不會擋住之後編輯黑名單
+  const key = allowExact === false ? 'crowdsecGuardStr.wlDenyOverlap' : 'crowdsecGuardStr.wlDenyConflict'
+  return tr(key, names.join(tr('crowdsecGuardStr.listSeparator')))
+}
+
 /**
  * 「加入白名單」成功後的訊息：IP 查詢與封鎖名單兩個分頁共用。
  * CrowdSec 刪除失敗時一律以「刪除失敗」開頭，已知原因接在後面；失敗前已刪除的筆數另列一句。
@@ -145,9 +156,7 @@ export function whitelistMessage(o: WhitelistOutcome, tr: Translate): { type: 's
   }
   const conflicts = o.denyConflicts ?? []
   if (conflicts.length > 0) {
-    // 白名單只有網段涵蓋這個 IP 時，黑白衝突檢查（逐行比對）不會擋住之後編輯黑名單
-    const key = o.allowExact === false ? 'crowdsecGuardStr.wlDenyOverlap' : 'crowdsecGuardStr.wlDenyConflict'
-    parts.push(tr(key, conflicts.join(tr('crowdsecGuardStr.listSeparator'))))
+    parts.push(denyConflictText(conflicts, o.allowExact, tr))
   }
   parts.push(tr('crowdsecGuardStr.wlNeedApply'))
   return { type: o.crowdsec === 'failed' || conflicts.length > 0 ? 'warning' : 'success', text: parts.join(' ') }
@@ -212,6 +221,11 @@ export function formatTime(ms: number | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** 時間只到分鐘（直接截掉秒數，不進位）；空值同 formatTime 顯示「—」 */
+export function formatMinute(ms: number | null | undefined): string {
+  return formatTime(ms).replace(/:\d{2}$/, '')
+}
+
 /** WAF 事件分頁的期間選項（天）；0 表示保留期內全部 */
 export const WAF_DAYS = [1, 7, 30, 0]
 /** IP 查詢列出的最近 WAF 事件筆數（與後端 CrowdSecGuardController.RECENT_WAF_EVENTS 相同） */
@@ -227,6 +241,16 @@ export function wafActionKey(action: string): string {
 
 export function wafActionColor(action: string): string {
   return action === 'block' ? 'error' : 'default'
+}
+
+/** 處理提示代碼（suggestBan、falsePositive、alreadyBanned、noAction、logged）對應的標籤文案 */
+export function wafHintKey(code: string): string {
+  return `crowdsecGuardStr.waf${code.charAt(0).toUpperCase()}${code.slice(1)}`
+}
+
+/** 處理提示代碼對應的說明句文案 */
+export function wafHintHelpKey(code: string): string {
+  return `${wafHintKey(code)}Hint`
 }
 
 /** 規則顯示名稱：CRS 規則編號前加 CRS，vpatch 去掉 crowdsecurity/ 前綴 */
@@ -288,4 +312,39 @@ export function wafSyncMessage(r: WafSyncResult, tr: Translate): { type: 'succes
     return { type: 'warning', text: tr('crowdsecGuardStr.wafNotConfigured') }
   }
   return { type: 'warning', text: tr(wafErrorKey(r.error)) }
+}
+
+/** 去掉重複的 IP，保留第一次出現的順序 */
+export function uniqueIps(ips: string[]): string[] {
+  return [...new Set(ips)]
+}
+
+/**
+ * 批次封鎖或放行的結果訊息：全部成功、部分成功、全部失敗（沒有任何結果也算）。有失敗的項目時一律是錯誤樣式。
+ * 放行有成功的項目時，後面接黑名單衝突（各項目的名單合併去重）與要套用設定的提示。
+ */
+export function targetResultMessage(
+  r: TargetApplied,
+  action: TargetAction,
+  tr: Translate,
+): { type: 'success' | 'warning' | 'error'; text: string } {
+  if (r.done.length === 0) {
+    return { type: 'error', text: tr('crowdsecGuardStr.wafApplyError') }
+  }
+  const partial = r.failed.length > 0
+  const parts = [
+    partial ? tr('crowdsecGuardStr.wafApplyPartial', r.done.length, r.failed.length) : tr('crowdsecGuardStr.wafAppliedTargets', r.done.length),
+  ]
+  let conflicted = false
+  if (action === 'allow') {
+    for (const exact of [true, false]) {
+      const names = [...new Set(r.done.filter((d) => (d.allowExact !== false) === exact).flatMap((d) => d.denyConflicts ?? []))]
+      if (names.length > 0) {
+        conflicted = true
+        parts.push(denyConflictText(names, exact, tr))
+      }
+    }
+    parts.push(tr('crowdsecGuardStr.wlNeedApply'))
+  }
+  return { type: partial ? 'error' : conflicted ? 'warning' : 'success', text: parts.join(' ') }
 }

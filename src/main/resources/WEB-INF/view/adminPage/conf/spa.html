@@ -11,12 +11,12 @@
 <script src="${(ctx!'')?html}/lib/jsdifflib/difflib.js"></script>
 <script src="${(ctx!'')?html}/lib/jsdifflib/diffview.js"></script>
 </head>
-<body class="layui-layout-body">
-	<div class="layui-layout layui-layout-admin">
+<body class="page-shell">
+	<div class="page-shell-frame">
 
 		<#include '/adminPage/shell.html'/>
 
-		<div class="layui-body">
+		<div class="page-shell-body">
 			<#assign spaEntry='conf'>
 			<#include '/adminPage/spa_mount.html'/>
 		</div>

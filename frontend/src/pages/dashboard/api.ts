@@ -1,8 +1,9 @@
 import { get, post } from '../../shared/http'
-import type { DashboardSnapshot, QpsSection, Span } from './model'
+import type { DashboardSnapshot, QpsSection, Span, WafTrend } from './model'
 
 let inFlight: AbortController | null = null
 let qpsInFlight: AbortController | null = null
+let wafTrendInFlight: AbortController | null = null
 
 /** 一次只留一個 snapshot 請求：發新請求時中止尚未回來的上一個（輪詢、切換篩選、重新整理都適用） */
 export function fetchDashboard(serverId: string, seconds: Span): Promise<DashboardSnapshot> {
@@ -18,6 +19,22 @@ export function fetchDashboard(serverId: string, seconds: Span): Promise<Dashboa
 export function abortDashboard(): void {
   inFlight?.abort()
   inFlight = null
+}
+
+/** 自訂區間的 WAF 趨勢（E-939）；一次只留一個請求，和 snapshot 互不中止 */
+export function fetchWafTrend(serverId: string, seconds: number): Promise<WafTrend> {
+  wafTrendInFlight?.abort()
+  const controller = new AbortController()
+  wafTrendInFlight = controller
+  return get<WafTrend>('/adminPage/dashboard/wafTrend', { serverId, seconds }, { signal: controller.signal }).finally(() => {
+    if (wafTrendInFlight === controller) wafTrendInFlight = null
+  })
+}
+
+/** 中止尚未回來的自訂 WAF 趨勢請求；不影響 snapshot 請求 */
+export function abortWafTrend(): void {
+  wafTrendInFlight?.abort()
+  wafTrendInFlight = null
 }
 
 /** 儀表板可選的站台：與 snapshot 驗證 serverId 相同的本機啟用 HTTP 站台 */

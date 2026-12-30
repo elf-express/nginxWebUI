@@ -47,7 +47,7 @@ public class SettingService {
 	 * sso_clientID 是公開識別碼。
 	 */
 	public static final Set<String> SECRET_KEYS = Set.of("mail_pass", "ai.apiKey", "sso_clientSecret",
-			"password", "username", "qpsMonitorToken", "remoteCode");
+			"password", "username", "qpsMonitorToken", "remoteCode", "crowdsecWafWebhookUrl");
 
 	public static boolean isSecretKey(String key) {
 		return key != null && SECRET_KEYS.stream().anyMatch(key.trim()::equalsIgnoreCase);

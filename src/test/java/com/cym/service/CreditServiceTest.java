@@ -340,6 +340,24 @@ class CreditServiceTest {
 		assertEquals(1, store.findAllCount(Admin.class));
 	}
 
+	@Test
+	void makeIfPassUnchangedIssuesOnlyForTheCurrentHash() {
+		Admin admin = new Admin();
+		admin.setId("1");
+		admin.setPass("current-hash");
+		store.updateById(admin);
+
+		String key = service.makeIfPassUnchanged("1", "current-hash");
+		assertTrue(service.check(key));
+		assertEquals(1, store.findAllCount(Credit.class));
+
+		assertNull(service.makeIfPassUnchanged("1", "previous-hash"));
+		assertNull(service.makeIfPassUnchanged("1", null));
+		assertNull(service.makeIfPassUnchanged("1", ""));
+		assertNull(service.makeIfPassUnchanged("deleted", "current-hash"));
+		assertEquals(1, store.findAllCount(Credit.class));
+	}
+
 	/** 換新進行到一半時作廢：少了同步，換新會在刪除之後才存進新 key */
 	@Test
 	void revokeDuringRenewLeavesNoKey() throws Exception {

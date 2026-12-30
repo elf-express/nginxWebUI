@@ -8,7 +8,7 @@
   - DI：`@Component`（services）/ `@Controller`（controllers）/ `@Inject`（不是 `@Service` / `@Autowired`）
   - Routing：`@Mapping("/path")` 類別層與方法層都要
   - Scheduling：`solon-scheduling-simple` 的 `@Scheduled`
-- **Frontend:** 只有 Vue 一套；Freemarker 只輸出頁面外殼，版型沿用 `layui.css`（只有 CSS 與字型）
+- **Frontend:** 只有 Vue 一套；Freemarker 只輸出頁面外殼，版面與基礎樣式在 `static/css/adminPage/page-shell.css`
 - **Frontend（Vue）：** 主要管理頁面已遷到 Vue 3 + ant-design-vue + Pinia（Vite 7 多入口，`frontend/`，E-206 起）。
   21 個 entry ＝ 外框 `adminShell`（`src/shell/`）＋ 20 個頁面：admin、basic、conf、crowdsecGuard、export、http、log、logTail、login、monitor、noServer、operateLog、protectionCert、remote、server、siteResource、sso、stream、template、upstream。`src/pages/dashboard/` 是監控頁引用的元件，本身不是 entry。
   `src/pages/crowdsec/` 是 crowdsecGuard 共用的 tab 元件，本身不是 entry。
@@ -36,7 +36,7 @@ src/main/java/com/cym/
 src/main/resources/
 ├── WEB-INF/view/adminPage/   # Freemarker templates (HTML)
 ├── static/js/                # 原始碼只有 specsnap-launcher.js；Vue 產物建置時輸出到 target/classes/static/js/spa/
-├── static/lib/               # third-party libs (layui, codemirror...)
+├── static/lib/               # third-party libs (codemirror, jsdifflib...)
 ├── messages.properties       # i18n 简体中文
 ├── messages_zh_TW.properties # i18n 繁體中文
 ├── messages_en_US.properties # i18n English

@@ -79,7 +79,7 @@ for (const [name, pattern, response, textOf] of [
   test('shows load failure on ' + name, async ({ page }) => {
     const text = await textOf(page);
     await page.route(pattern, route => route.fulfill(response));
-    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table');
+    await expectStaysOnLoadFailure(page, url, text, '.layui-body .layui-table, .page-shell-body .layui-table');
   });
 }
 
@@ -285,7 +285,7 @@ test('embedded viewer scrolls inside the tab and freezes when scrolled up', asyn
   await expect(viewer(page).getByText('while-scrolled-up', { exact: true })).toHaveCount(0);
   await expect(follow).toHaveAttribute('aria-pressed', 'false');
 
-  const wider = await page.evaluate(() => [document.documentElement, document.querySelector('.layui-body')]
+  const wider = await page.evaluate(() => [document.documentElement, document.querySelector('.page-shell-body')]
     .filter(el => el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
   expect(wider).toEqual([]);
 });
