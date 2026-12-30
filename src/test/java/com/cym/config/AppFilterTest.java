@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -1453,5 +1454,64 @@ class AppFilterTest {
 	@Test
 	void apiDocPostWithoutTokenIsRejected() throws Throwable {
 		assertCsrfRejected(loggedIn(API_DOC).method("POST"));
+	}
+
+	// ───────────── E-974：轉發 targets/apply 時帶上操作者是不是超管 ─────────────
+
+	private static final String TARGETS_APPLY = "/adminPage/crowdsecGuard/targets/apply";
+
+	/** 在節點檢視下以 POST 送出請求（keyValues 為鍵值交錯），回傳節點收到的本文欄位 */
+	private List<String> forwardedFields(String path, Admin admin, String... keyValues) throws Throwable {
+		try (TestNode node = new TestNode()) {
+			sqlHelper.insertOrUpdate(node.remote);
+			FakeContext ctx = loggedIn(path, admin).session("localType", "remote").session("remote", node.remote);
+			for (int i = 0; i < keyValues.length; i += 2) {
+				ctx.paramMap().put(keyValues[i], keyValues[i + 1]);
+			}
+			assertEquals(0, runForward(ctx), path);
+			assertEquals(1, node.calls.get(), path);
+			return List.of(node.bodies.get(0).split("&"));
+		}
+	}
+
+	private static List<String> operatorFields(List<String> fields) {
+		return fields.stream().filter(field -> field.startsWith("operatorSuperAdmin=")).toList();
+	}
+
+	@Test
+	void forwardCarriesOperatorRole() throws Throwable {
+		Admin root = storedAdmin("root-operator", 0);
+		Admin limited = storedAdmin("limited-operator", 1);
+		assertAll(
+				() -> assertEquals(List.of("operatorSuperAdmin=true"), operatorFields(forwardedFields(TARGETS_APPLY, root))),
+				() -> assertEquals(List.of("operatorSuperAdmin=false"), operatorFields(forwardedFields(TARGETS_APPLY, limited))),
+				() -> assertEquals(List.of("operatorSuperAdmin=true"),
+						operatorFields(forwardedFields("/adminPage/CrowdsecGuard/Targets/Apply/", root))));
+	}
+
+	@Test
+	void forwardDropsClientOperatorRole() throws Throwable {
+		Admin limited = storedAdmin("limited-spoof", 1);
+		List<String> fields = forwardedFields(TARGETS_APPLY, limited, "operatorSuperAdmin", "true", "targets", "198.18.0.0/28");
+		assertEquals(List.of("operatorSuperAdmin=false"), operatorFields(fields));
+		assertTrue(fields.contains("targets=198.18.0.0%2F28"), fields.toString());
+
+		// 節點會先解碼鍵名，所以用解碼後的名稱比對
+		for (String key : List.of("x&operatorSuperAdmin", "operator%53uperAdmin", "OPERATORSUPERADMIN")) {
+			List<String> received = forwardedFields(TARGETS_APPLY, limited, key, "true");
+			List<String> matched = received.stream()
+					.filter(field -> URLDecoder.decode(field.split("=", 2)[0], StandardCharsets.UTF_8).equalsIgnoreCase("operatorSuperAdmin"))
+					.toList();
+			assertEquals(List.of("operatorSuperAdmin=false"), matched, key);
+			assertEquals("operatorSuperAdmin=false", received.get(received.size() - 1), key);
+		}
+	}
+
+	@Test
+	void forwardLeavesOtherPathsAlone() throws Throwable {
+		Admin root = storedAdmin("root-other-paths", 0);
+		for (String path : List.of("/adminPage/crowdsecGuard/targets/preview", "/adminPage/basic")) {
+			assertEquals(List.of(), operatorFields(forwardedFields(path, root)), path);
+		}
 	}
 }

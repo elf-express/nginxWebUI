@@ -72,6 +72,9 @@ public class AppFilter implements Filter {
 	 */
 	private static final String MCP_PATH_PREFIX = NginxDocMcpServer.ENDPOINT.toLowerCase();
 
+	/** 主控端轉發時附上的欄位：操作者在主控端是不是超管（E-974） */
+	public static final String OPERATOR_SUPER_PARAM = "operatorSuperAdmin";
+
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -336,6 +339,11 @@ public class AppFilter implements Filter {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
 	}
 
+	/** 轉發時要帶上操作者角色的端點：節點要靠它判斷能不能放行網段（E-974） */
+	static boolean carriesOperatorRole(String path) {
+		return "/adminpage/crowdsecguard/targets/apply".equals(normalizedPath(path));
+	}
+
 	/** 回 401 loginStr.notPermission，並回 false 讓呼叫端結束這個請求 */
 	private boolean rejectNotPermission(Context ctx) {
 		JsonResult result = new JsonResult();
@@ -591,7 +599,10 @@ public class AppFilter implements Filter {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();
 					// todo: ctx.paramsMap() 已取消，复用 ctx.paramMap()
-					String body = buldBody(ctx.paramMap(), remote, admin);
+					Boolean operatorSuperAdmin = carriesOperatorRole(ctx.path())
+							? RemoteService.isSuperAdmin((Admin) ctx.session("admin"))
+							: null;
+					String body = buldBody(ctx.paramMap(), remote, admin, operatorSuperAdmin);
 
 					httpResponse = HttpRequest.post(url).body(body).execute();
 				}
@@ -734,7 +745,12 @@ public class AppFilter implements Filter {
 
 	}
 
-	private String buldBody(MultiMap<String> parameterMap, Remote remote, Admin admin) throws UnsupportedEncodingException {
+	/**
+	 * 轉發的表單本文。operatorSuperAdmin 不是 null 時由主控端決定這一欄：請求自己帶的同名參數不轉發，
+	 * 鍵名也編碼，讓節點解碼後只會看到一個；null 時照原樣轉發。
+	 */
+	private String buldBody(MultiMap<String> parameterMap, Remote remote, Admin admin, Boolean operatorSuperAdmin)
+			throws UnsupportedEncodingException {
 		List<String> body = new ArrayList<>();
 		body.add("creditKey=" + remote.getCreditKey());
 		if (admin != null) {
@@ -742,10 +758,20 @@ public class AppFilter implements Filter {
 		}
 
 		for (KeyValues<String> kv : parameterMap) {
+			String key = kv.getKey();
+			if (operatorSuperAdmin != null) {
+				if (OPERATOR_SUPER_PARAM.equalsIgnoreCase(key)) {
+					continue;
+				}
+				key = URLEncoder.encode(key, "UTF-8");
+			}
 			for (String value : kv.getValues()) {
-				body.add(kv.getKey() + "=" + URLEncoder.encode(value, "UTF-8"));
+				body.add(key + "=" + URLEncoder.encode(value, "UTF-8"));
 			}
 
+		}
+		if (operatorSuperAdmin != null) {
+			body.add(OPERATOR_SUPER_PARAM + "=" + operatorSuperAdmin);
 		}
 
 		return StrUtil.join("&", body);
