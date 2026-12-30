@@ -179,6 +179,26 @@ class CrowdSecHubServiceTest {
 	}
 
 	@Test
+	void withoutACatalogTimeNothingIsReapplied(@TempDir Path home) throws Exception {
+		HubEnv env = new HubEnv(home);
+		env.catalog("");
+		env.service.apply(List.of(WafTuningServiceTest.s("category", "vpatch:_other", "off", "")), "admin");
+		String request = env.request();
+		assertFalse(env.service.inSync());
+		assertFalse(env.hub.recheckCatalog(), "blank generatedAt");
+		assertEquals(request, env.request());
+
+		Files.delete(env.wafDir.resolve("catalog/meta.json"));
+		assertFalse(env.hub.recheckCatalog(), "no meta.json");
+		assertEquals(request, env.request());
+
+		Files.delete(env.wafDir.resolve("catalog/vpatch.json"));
+		assertNull(env.service.catalog());
+		assertFalse(env.hub.recheckCatalog(), "no catalog");
+		assertEquals(request, env.request());
+	}
+
+	@Test
 	void aNewCatalogIsReappliedOnlyWhenTheRenderDiffers(@TempDir Path home) throws Exception {
 		HubEnv env = HubEnv.tunedAtT1(home);
 		int logs = env.db.findAll(OperateLog.class).size();
@@ -198,6 +218,12 @@ class CrowdSecHubServiceTest {
 		env.sync();
 		assertFalse(env.hub.recheckCatalog(), "confirmed");
 		assertFalse(env.hub.recheckCatalog(), "already done");
+		assertEquals(id, env.request());
+
+		// 不同步但目錄沒有換新：這時只有「這一版已完成」擋得住重套
+		env.db.insert(WafTuningServiceTest.s("category", "crs-sqli", "log", ""));
+		assertFalse(env.service.inSync());
+		assertFalse(env.hub.recheckCatalog(), "this catalog is already done");
 		assertEquals(id, env.request());
 	}
 
