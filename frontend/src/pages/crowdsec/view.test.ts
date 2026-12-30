@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   challengeProblemKey,
   formatEpochSeconds,
+  formatIsoTime,
   isValidExternalUrl,
   lightOf,
   parseGrace,
@@ -158,5 +159,20 @@ describe('challengeProblemKey', () => {
 describe('sourceKey GENERATED', () => {
   it('自動產生的金鑰顯示來源', () => {
     expect(sourceKey('GENERATED')).toBe('crowdsecStr.sourceGenerated')
+  })
+})
+
+describe('formatIsoTime', () => {
+  it('formats an ISO time as local yyyy-MM-dd HH:mm:ss', () => {
+    const iso = new Date(2026, 11, 31, 3, 4, 5).toISOString()
+
+    expect(formatIsoTime(iso)).toBe('2026-12-31 03:04:05')
+  })
+
+  it('returns an empty string for an empty or invalid value', () => {
+    expect(formatIsoTime('')).toBe('')
+    expect(formatIsoTime('abc')).toBe('')
+    expect(formatIsoTime(null)).toBe('')
+    expect(formatIsoTime(undefined)).toBe('')
   })
 })
