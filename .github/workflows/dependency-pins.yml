@@ -122,7 +122,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.plan.outputs.branch }}
-        run: gh workflow run build.yml --ref "$BRANCH" --repo "$GITHUB_REPOSITORY"
+        run: |
+          if ! gh workflow run build.yml --ref "$BRANCH" --repo "$GITHUB_REPOSITORY"; then
+            echo "::error::The pull request for $BRANCH is open, but CI was not confirmed as started. Check the runs of build.yml on $BRANCH first; only if there is none, start it by hand: gh workflow run build.yml --ref $BRANCH"
+            exit 1
+          fi
 
   crs:
     name: CrowdSec CRS
