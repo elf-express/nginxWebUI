@@ -1,4 +1,5 @@
-import { get, post } from '../../shared/http'
+import { ApiError, get, getJson, post, postRaw, type JsonResult } from '../../shared/http'
+import type { WafWebhookForm, WafWebhookTestParams } from './wafWebhook'
 
 const BASE = '/adminPage/crowdsecGuard'
 
@@ -276,3 +277,54 @@ const WAF_RULES = `${BASE}/wafRules`
 export const fetchWafRules = () => get<WafRules>(`${WAF_RULES}/list`)
 export const applyWaf = (changes: string) => post<{ requestId: string }>(`${WAF_RULES}/apply`, { changes })
 export const fetchWafApplyStatus = (requestId: string) => get<WafApplyStatus>(`${WAF_RULES}/status`, { requestId })
+
+/** Webhook 通知的設定與最近一次正式傳送失敗；lastFailure 是原因碼，只有 http 帶 httpStatus */
+export interface WafWebhookSettings {
+  enabled: boolean
+  url?: string | null
+  windowMinutes?: number | null
+  threshold?: number | null
+  lastFailureAt?: number | null
+  lastFailure?: string | null
+  httpStatus?: number | null
+}
+
+export interface WafWebhookTestResult {
+  ok: boolean
+  reason?: string
+  httpStatus?: number
+}
+
+const WAF_WEBHOOK = `${BASE}/wafWebhook`
+
+/** 非超管回 null（AppFilter 回 status "401"），畫面顯示設定不可用而不是讀取失敗 */
+export async function fetchWafWebhook(): Promise<WafWebhookSettings | null> {
+  const res = await getJson<JsonResult<WafWebhookSettings>>(`${WAF_WEBHOOK}/settings`)
+  if (res.success) {
+    return res.obj as WafWebhookSettings
+  }
+  if (res.status === '401') {
+    return null
+  }
+  throw new ApiError(res.msg ?? '')
+}
+
+/** 照給的值送出，去空白由呼叫端做 */
+export async function saveWafWebhook(form: WafWebhookForm): Promise<void> {
+  const res = await postRaw<JsonResult<void>>(`${WAF_WEBHOOK}/save`, { ...form, enabled: String(form.enabled) })
+  if (!res.success) {
+    throw new ApiError(res.msg ?? '')
+  }
+}
+
+/** 送不出去時 success 仍是 true、原因放在 obj；只有網址語法不合格是 success=false */
+export async function testWafWebhook(params: WafWebhookTestParams): Promise<WafWebhookTestResult> {
+  const res = await postRaw<JsonResult<WafWebhookTestResult>>(`${WAF_WEBHOOK}/test`, params)
+  if (res.success) {
+    return res.obj as WafWebhookTestResult
+  }
+  if (res.status === 'WAF_WEBHOOK_INVALID') {
+    return { ok: false, reason: 'invalid' }
+  }
+  throw new ApiError(res.msg ?? '')
+}

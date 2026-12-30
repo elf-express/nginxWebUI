@@ -25,6 +25,7 @@ import {
 } from './view'
 import { plainCategory, plainRule } from './wafPlain'
 import WafTargetDialog from './WafTargetDialog.vue'
+import WafWebhookDialog from './WafWebhookDialog.vue'
 
 const countryLabel = createCountryLabel(getLang())
 const lookupIp = inject<(ip: string) => void>('lookupIp', () => {})
@@ -61,6 +62,7 @@ const autoBanOpen = ref(false)
 const selectedRowKeys = ref<string[]>([])
 const dialogOpen = ref(false)
 const dialog = shallowRef<{ action: TargetAction; targets: string; trigger?: HTMLElement }>({ action: 'ban', targets: '' })
+const webhookOpen = ref(false)
 
 const columns = [
   { title: t('crowdsecGuardStr.wafTime'), key: 'eventTime' },
@@ -289,6 +291,7 @@ onMounted(async () => {
           :aria-label="t('crowdsecGuardStr.wafRetention')"
         />
         <Button class="waf-retention-save" :loading="savingRetention" @click="doRetention">{{ t('crowdsecGuardStr.wafRetentionSave') }}</Button>
+        <Button class="waf-webhook-open" @click="webhookOpen = true">{{ t('crowdsecGuardStr.wafWebhookSettings') }}</Button>
       </Space>
     </div>
     <Alert v-for="n in notices" :key="n.key" :type="n.type" show-icon :message="n.text" :class="['waf-notice', `waf-notice-${n.kind}`]" />
@@ -457,6 +460,7 @@ onMounted(async () => {
       <span role="status">{{ t('crowdsecGuardStr.wafListLoading') }}</span>
     </div>
     <WafTargetDialog v-model:open="dialogOpen" :action="dialog.action" :targets="dialog.targets" :trigger="dialog.trigger" />
+    <WafWebhookDialog v-model:open="webhookOpen" />
   </section>
 </template>
 
