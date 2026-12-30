@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { apiPost, createLimitedAdmin, fixturePass, login, loginAs } = require('./helpers');
+const { adminIdByName, apiPost, createLimitedAdmin, fixturePass, login, loginAs } = require('./helpers');
 const { VIP, startPair, settingsBoth, counts, withDb } = require('./e955-ha-helpers');
 
 const HA = '/adminPage/remote/ha/';
@@ -93,10 +93,13 @@ async function syncAll() {
 
 /** 先停主機，它會連備機一起解除；再停備機一次，只有備機寫成的時候也收得乾淨。沒有啟用時呼叫也會成功 */
 async function disableBoth() {
+  const failed = [];
   for (const node of [pair.a, pair.b]) {
-    const body = await node.post(`${HA}disable`);
-    expect(body.success, `ha/disable on ${node.address}: ${body.msg}`).toBe(true);
+    // 主機失敗時備機仍要停用，所以兩台都呼叫完才斷言
+    const { success, msg } = await node.post(`${HA}disable`).catch((err) => ({ success: false, msg: err.message }));
+    if (success !== true) failed.push(`${node.address}: ${msg}`);
   }
+  expect(failed, 'ha/disable').toEqual([]);
 }
 
 /** 不經畫面啟用，給只需要「已啟用」當前置的地方 */
@@ -153,7 +156,16 @@ test('enables failover with only a VIP', async ({ page }) => {
   expect(added(callsBefore)).toEqual({ apply: 1, release: 0, applyConf: 1 });
 
   // 啟用後才選出持有者，和真的 keepalived 一樣。重新啟動服務會清掉 state.json，不留給下一案
-  undo.push(() => [pair.a, pair.b].forEach(({ ha }) => { ha.stop(); ha.start(); }));
+  for (const { ha } of [pair.a, pair.b]) {
+    undo.push(() => {
+      // stop 會丟出服務先前的錯誤，這時也要重新啟動，之後的停用才等得到回執
+      try {
+        ha.stop();
+      } finally {
+        ha.start();
+      }
+    });
+  }
   pair.a.ha.setState('MASTER');
   pair.b.ha.setState('BACKUP');
   // 頁面 30 秒才重讀一次，不等它
@@ -209,11 +221,14 @@ test('blocks each of the ten checks and writes nothing', async ({ page }) => {
 
   // 1 操作者不是超管。找不到節點也是同一個訊息，但第 2 項用同一個節點與 VIP 啟用成功，所以只可能是帳號
   const account = { name: `e955limited${Date.now()}`, pass: fixturePass('limited1234') };
-  const accountId = await createLimitedAdmin(pair.a.root, account);
+  // 建立分成幾個請求，做到一半失敗時帳號也可能已經在了，所以先登記、還原時才查 id
   undo.push(async () => {
-    const deleted = await pair.a.post('/adminPage/admin/del', { id: accountId });
+    const id = await adminIdByName(pair.a.root, account.name);
+    if (!id) return;
+    const deleted = await pair.a.post('/adminPage/admin/del', { id });
     expect(deleted.success, `delete the limited account: ${deleted.msg}`).toBe(true);
   });
+  await createLimitedAdmin(pair.a.root, account);
   const limited = await loginAs(account.name, account.pass);
   expect(limited, 'login as the limited account').not.toBeNull();
   undo.push(() => limited.dispose());
@@ -226,6 +241,7 @@ test('blocks each of the ten checks and writes nothing', async ({ page }) => {
   // 3 VIP 等於主機自己的位址
   await blocked(3, viaPage(pair.a.address, text('haSamePrimary')));
 
+  // 第 4、5 項的計數一定是 0（節點位址不指向代理、代理沒在聽），擋不住多呼叫；這兩項靠訊息與兩端快照把關
   // 4 節點登記的是網域。改位址要重新向節點授權，代理只聽 127.0.0.2，所以直接改資料列
   const setNodeIp = (ip) => withDb(pair.a.dataDir, (db) => db.prepare('UPDATE remote SET ip = ? WHERE id = ?')
     .run(ip, pair.b.remoteId));
@@ -255,8 +271,10 @@ test('blocks each of the ten checks and writes nothing', async ({ page }) => {
   // 9 全部同步之後主機又改過。套用之後也會用這個訊息，applyConf 沒有增加就不是那一次。刪掉這一筆就和同步時相同，不必重新同步
   const rule = `e955-check-9-${Date.now()}`;
   undo.push(async () => {
-    const { id } = withDb(pair.a.dataDir, (db) => db.prepare('SELECT id FROM deny_allow WHERE name = ?').get(rule));
-    const deleted = await pair.a.post('/adminPage/denyAllow/del', { id });
+    const row = withDb(pair.a.dataDir, (db) => db.prepare('SELECT id FROM deny_allow WHERE name = ?').get(rule));
+    // 新增失敗時沒有這一筆
+    if (!row) return;
+    const deleted = await pair.a.post('/adminPage/denyAllow/del', { id: row.id });
     expect(deleted.success, `delete the added rule: ${deleted.msg}`).toBe(true);
   });
   const saved = await pair.a.post('/adminPage/denyAllow/addOver', { name: rule, ip: '192.0.2.9', type: 'deny' });
