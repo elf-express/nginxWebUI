@@ -7,8 +7,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
-const { adminIdByName, apiPost, createLimitedAdmin, fixturePass, login, loginAs } = require('./helpers');
-const { VIP, startPair, settingsBoth, counts, withDb } = require('./e955-ha-helpers');
+const {
+  adminIdByName, apiPost, createLimitedAdmin, csrfPost, fixturePass, login, loginAs, newSessionAs,
+} = require('./helpers');
+const { VIP, startPair, settingsBoth, counts, withDb, readIfExists } = require('./e955-ha-helpers');
+const { copyPemPair } = require('./fixtures/e553-pem');
 
 const HA = '/adminPage/remote/ha/';
 const NO_CALLS = { apply: 0, release: 0, applyConf: 0 };
@@ -74,6 +77,10 @@ async function openRemotePage(page) {
   return button;
 }
 
+const statusRegion = (page) => page.getByRole('region', { name: text('haStatus'), exact: true });
+/** 狀態區裡一欄的值：vip、holder、primary、standby、config */
+const statusField = (page, name) => statusRegion(page).locator(`[data-field="${name}"]`);
+
 async function openEnableDialog(page, button) {
   await button.click();
   const dialog = page.getByRole('dialog').filter({ has: page.locator('#ha-vip') });
@@ -112,6 +119,33 @@ async function enable() {
   expect([a.conf.exists, b.conf.exists]).toEqual([true, true]);
 }
 
+/** 還原時重新啟動兩端的 keepalived 服務，會清掉 state.json，持有者不留給下一案。用 setState 之前呼叫 */
+function resetStatesOnUndo() {
+  for (const { ha } of [pair.a, pair.b]) {
+    undo.push(() => {
+      // stop 會丟出服務先前的錯誤，這時也要重新啟動，之後的停用才等得到回執
+      try {
+        ha.stop();
+      } finally {
+        ha.start();
+      }
+    });
+  }
+}
+
+/** 在主機建一個受限帳號，回傳 { id, name, pass } */
+async function limitedAccount() {
+  const account = { name: `e955limited${Date.now()}`, pass: fixturePass('limited1234') };
+  // 建立分成幾個請求，做到一半失敗時帳號也可能已經在了，所以先登記、還原時才查 id
+  undo.push(async () => {
+    const id = await adminIdByName(pair.a.root, account.name);
+    if (!id) return;
+    const deleted = await pair.a.post('/adminPage/admin/del', { id });
+    expect(deleted.success, `delete the limited account: ${deleted.msg}`).toBe(true);
+  });
+  return { ...account, id: await createLimitedAdmin(pair.a.root, account) };
+}
+
 test('pair starts and both report host info', async () => {
   const countsBefore = counts(pair);
   const settingsBefore = settingsBoth(pair);
@@ -142,12 +176,10 @@ test('enables failover with only a VIP', async ({ page }) => {
   await submitVip(dialog, VIP);
   await expect(dialog).toBeHidden({ timeout: 30_000 });
 
-  const status = page.getByRole('region', { name: text('haStatus'), exact: true });
-  const field = (name) => status.locator(`[data-field="${name}"]`);
-  await expect(status).toContainText(text('haEnabled'));
-  await expect(field('vip')).toHaveText(VIP);
-  await expect(field('primary')).toHaveText(pair.a.address);
-  await expect(field('standby')).toHaveText(pair.b.address);
+  await expect(statusRegion(page)).toContainText(text('haEnabled'));
+  await expect(statusField(page, 'vip')).toHaveText(VIP);
+  await expect(statusField(page, 'primary')).toHaveText(pair.a.address);
+  await expect(statusField(page, 'standby')).toHaveText(pair.b.address);
   await expect(button).toBeDisabled();
 
   const after = settingsBoth(pair);
@@ -155,22 +187,13 @@ test('enables failover with only a VIP', async ({ page }) => {
   expect(after.b).toMatchObject({ settings: { 'ha.enabled': 'true', 'ha.role': 'backup', 'ha.vip': VIP }, conf: { exists: true } });
   expect(added(callsBefore)).toEqual({ apply: 1, release: 0, applyConf: 1 });
 
-  // 啟用後才選出持有者，和真的 keepalived 一樣。重新啟動服務會清掉 state.json，不留給下一案
-  for (const { ha } of [pair.a, pair.b]) {
-    undo.push(() => {
-      // stop 會丟出服務先前的錯誤，這時也要重新啟動，之後的停用才等得到回執
-      try {
-        ha.stop();
-      } finally {
-        ha.start();
-      }
-    });
-  }
+  // 啟用後才選出持有者，和真的 keepalived 一樣
+  resetStatesOnUndo();
   pair.a.ha.setState('MASTER');
   pair.b.ha.setState('BACKUP');
   // 頁面 30 秒才重讀一次，不等它
   await page.reload();
-  await expect(field('holder')).toHaveText(`${text('haPrimary')} ${pair.a.address}`, { timeout: 15_000 });
+  await expect(statusField(page, 'holder')).toHaveText(`${text('haPrimary')} ${pair.a.address}`, { timeout: 15_000 });
 });
 
 test('blocks each of the ten checks and writes nothing', async ({ page }) => {
@@ -220,15 +243,7 @@ test('blocks each of the ten checks and writes nothing', async ({ page }) => {
   };
 
   // 1 操作者不是超管。找不到節點也是同一個訊息，但第 2 項用同一個節點與 VIP 啟用成功，所以只可能是帳號
-  const account = { name: `e955limited${Date.now()}`, pass: fixturePass('limited1234') };
-  // 建立分成幾個請求，做到一半失敗時帳號也可能已經在了，所以先登記、還原時才查 id
-  undo.push(async () => {
-    const id = await adminIdByName(pair.a.root, account.name);
-    if (!id) return;
-    const deleted = await pair.a.post('/adminPage/admin/del', { id });
-    expect(deleted.success, `delete the limited account: ${deleted.msg}`).toBe(true);
-  });
-  await createLimitedAdmin(pair.a.root, account);
+  const account = await limitedAccount();
   const limited = await loginAs(account.name, account.pass);
   expect(limited, 'login as the limited account').not.toBeNull();
   undo.push(() => limited.dispose());
@@ -319,4 +334,301 @@ test('snapshot catches a write and an extra call', async ({ page }) => {
   expect(await res.json()).toMatchObject({ success: true, obj: { ok: true } });
   expect(added(callsBefore)).toEqual({ ...NO_CALLS, applyConf: 1 });
   expect(settingsBoth(pair)).toEqual(before);
+});
+
+test('shows holder and config states', async ({ page }) => {
+  // 開頁四次，另外完整啟用、從畫面同步與停用各一次；冷啟動時預設的 60 秒不夠
+  test.setTimeout(120_000);
+  await login(page);
+  await openRemotePage(page);
+  await syncAll();
+  await enable();
+  const before = settingsBoth(pair);
+  const callsBefore = counts(pair);
+
+  // 頁面 30 秒才重讀一次，每次改完都重新載入，不等它
+  resetStatesOnUndo();
+  pair.a.ha.setState('MASTER');
+  pair.b.ha.setState('BACKUP');
+  await page.reload();
+  await expect(statusField(page, 'holder')).toHaveText(`${text('haPrimary')} ${pair.a.address}`, { timeout: 15_000 });
+  await expect(statusField(page, 'config')).toHaveText(text('haMatch'));
+
+  pair.a.ha.setState('BACKUP');
+  pair.b.ha.setState('MASTER');
+  await page.reload();
+  await expect(statusField(page, 'holder')).toHaveText(`${text('haStandby')} ${pair.b.address}`, { timeout: 15_000 });
+
+  const serverName = `e955-${Date.now()}.invalid`;
+  const serverIn = (node) => withDb(node.dataDir, (db) => db.prepare('SELECT id FROM server WHERE server_name = ?').get(serverName));
+  undo.push(async () => {
+    const row = serverIn(pair.a);
+    // 新增失敗時沒有這一筆
+    if (!row) return;
+    const deleted = await pair.a.post('/adminPage/server/del', { id: row.id });
+    expect(deleted.success, `delete the added reverse proxy: ${deleted.msg}`).toBe(true);
+  });
+  const saved = await pair.a.post('/adminPage/server/addOver', {
+    serverJson: JSON.stringify({ proxyType: 0, serverName, listen: '18993', enable: true }), serverParamJson: '[]', locationJson: '[]',
+  });
+  expect(saved.success, `add a reverse proxy on the primary: ${saved.msg}`).toBe(true);
+  await page.reload();
+  const hint = text('haSync', text('asycSelect'));
+  await expect(statusField(page, 'config')).toHaveText(text('haDifferent'), { timeout: 15_000 });
+  await expect(statusRegion(page)).toContainText(hint);
+  expect(serverIn(pair.b), 'the standby does not have it yet').toBeUndefined();
+
+  // 只同步反向代理那一類，由本機到備機
+  await page.locator('.spa-toolbar [data-action="asyc"]').click();
+  const dialog = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#asyc-from') });
+  const dropdown = page.locator('.ant-select-dropdown:visible');
+  await dialog.locator('.ant-select:has(#asyc-from) .ant-select-selector').click();
+  await dropdown.getByText(text('local'), { exact: true }).click();
+  await expect(dropdown).toHaveCount(0);
+  await dialog.locator('.ant-select:has(#asyc-to) .ant-select-selector').click();
+  await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: pair.b.address }).locator('.ant-select-tree-checkbox').click();
+  // 多選的下拉選完不會自己收起來
+  await dialog.locator('.ant-modal-title').click();
+  await expect(dropdown).toHaveCount(0);
+  await dialog.getByRole('checkbox', { name: text('dataServer'), exact: true }).check();
+  await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
+  await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+
+  // 同步視窗還開著，也沒有重新載入：同步完狀態區就要更新。逾時比 30 秒的定期重讀短，不是等它
+  await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 15_000 });
+  await expect(statusRegion(page)).not.toContainText(hint);
+  await expect(dialog).toBeVisible();
+  expect(serverIn(pair.b), 'the standby received it').toBeDefined();
+
+  // 切換持有者與同步都不可以動到配對
+  expect(settingsBoth(pair)).toEqual(before);
+  expect(added(callsBefore)).toEqual(NO_CALLS);
+});
+
+test('retries a pending certificate push', async ({ page }) => {
+  // 等提示、等重試、等提示消失各可能跨過一輪 30 秒的排程或頁面重讀，再加啟用
+  test.setTimeout(180_000);
+  await login(page);
+  await openRemotePage(page);
+
+  // 先把舊的檔案同步給備機，再把主機的換成新的，路徑不變，和續期之後一樣
+  const certId = `e955cert${Date.now()}`;
+  const domain = `${certId}.invalid`;
+  const names = ['e955.pem', 'e955.key'];
+  const certRoot = path.join(pair.a.dataDir, 'cert');
+  const dir = path.join(certRoot, domain);
+  // 主機原本沒有 cert/ 就整個刪掉
+  const leftover = fs.existsSync(certRoot) ? dir : certRoot;
+  undo.push(() => fs.rmSync(leftover, { recursive: true, force: true }));
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of names) fs.writeFileSync(path.join(dir, name), `e955 old ${name}\n`);
+  undo.push(() => withDb(pair.a.dataDir, (db) => db.prepare('DELETE FROM cert WHERE id = ?').run(certId)));
+  const now = String(Date.now());
+  // type 1 是手動上傳：續期排程只看 0 與 2，不會動到它
+  withDb(pair.a.dataDir, (db) => db.prepare(`INSERT INTO cert(id, domain, pem, key, type, encryption, auto_renew, create_time, update_time)
+    VALUES(?, ?, ?, ?, '1', 'RSA', '0', ?, ?)`).run(certId, domain, ...names.map((name) => path.join(dir, name)), now, now));
+  await syncAll();
+  await enable();
+
+  /** 一台在同一個相對路徑的 pem 與 key；都是 ASCII，字串相同就是位元組相同。備機換檔時會先刪目錄，讀不到的是 null */
+  const certFiles = (node) => JSON.stringify(names.map((name) => readIfExists(path.join(node.dataDir, 'cert', domain, name))));
+  const oldFiles = certFiles(pair.b);
+  expect(oldFiles).toBe(JSON.stringify(names.map((name) => `e955 old ${name}\n`)));
+  copyPemPair(dir, ...names);
+  const newFiles = certFiles(pair.a);
+  expect(newFiles === oldFiles, 'the primary must have other files than the standby').toBe(false);
+  /** 只回哪一份，失敗訊息才不會印出私鑰 */
+  const standbyFiles = () => {
+    const files = certFiles(pair.b);
+    if (files === oldFiles) return 'old';
+    return files === newFiles ? 'new' : 'other';
+  };
+
+  const setting = (node, key) => withDb(node.dataDir, (db) => db
+    .prepare('SELECT value FROM setting WHERE key = ?').get(key))?.value ?? null;
+  /** 兩端 cert 的同步編號；基準的值是 <編號>:<指紋>。備機的由它自己在套用成功後寫入，就是對端的回執 */
+  const syncIds = () => ({
+    a: setting(pair.a, `ha.sync.${pair.b.remoteId}.cert`)?.split(':')[0],
+    b: setting(pair.b, 'ha.sync.self.cert')?.split(':')[0],
+  });
+  const reloads = () => pair.b.nginx.calls().filter(({ step }) => step === 'reload');
+
+  // 頁面讀到已啟用才會開始每 30 秒重讀，所以啟用後重開一次；之後都不重新整理
+  await openRemotePage(page);
+  await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 15_000 });
+  const before = settingsBoth(pair);
+  const callsBefore = counts(pair);
+
+  undo.push(() => pair.proxy.down(false));
+  await pair.proxy.down(true);
+  // 產品也是在同一個交易寫這兩鍵；停用時會清掉，不必另外還原
+  withDb(pair.a.dataDir, (db) => {
+    const insert = db.prepare('INSERT INTO setting(id, key, value, create_time, update_time) VALUES(?, ?, ?, ?, ?)');
+    db.exec('BEGIN IMMEDIATE');
+    insert.run(`${certId}-ids`, 'ha.certPushIds', certId, now, now);
+    insert.run(`${certId}-pending`, 'ha.certPushPending', 'true', now, now);
+    db.exec('COMMIT');
+  });
+  await expect(statusRegion(page)).toContainText(text('haCertPending'), { timeout: 90_000 });
+  await expect(statusField(page, 'config')).toHaveText(text('haDifferent'));
+  await expect(statusRegion(page)).not.toContainText(text('haUndetermined'));
+
+  // 恢復連線之前的樣子；舊編號與舊檔要真的在，之後的「換成新的」才有意義
+  const oldIds = syncIds();
+  expect(oldIds.b).toMatch(/^[0-9a-f-]{36}$/);
+  expect(oldIds.a).toBe(oldIds.b);
+  expect(standbyFiles()).toBe('old');
+  const reloadsBefore = reloads().length;
+
+  await pair.proxy.down(false);
+
+  // 1 備機有新的回執。逾時的訊息會帶出最後一次看到的編號與檔案，沒有重試時兩個都是 old
+  const receipt = () => {
+    const id = syncIds().b;
+    if (!id) return 'no';
+    return id === oldIds.b ? 'old' : 'new';
+  };
+  await expect.poll(() => `${receipt()} receipt, ${standbyFiles()} files`, {
+    message: 'the standby must confirm the retried push with a new sync id', timeout: 90_000,
+  }).toMatch(/^new receipt/);
+  // 2 備機的檔案和主機的相同
+  expect(standbyFiles()).toBe('new');
+  // 3 剛好重新載入一次，而且成功
+  expect(reloads().slice(reloadsBefore)).toEqual([{ step: 'reload', ok: true }]);
+  // 4 主機收到回執之後才清，比備機晚一點
+  await expect.poll(() => [setting(pair.a, 'ha.certPushIds'), setting(pair.a, 'ha.certPushPending')], { timeout: 15_000 })
+    .toEqual([null, null]);
+  const newIds = syncIds();
+  expect(newIds.a).toBe(newIds.b);
+  // 5 頁面自己重讀之後提示消失；同時要是一致，才不是因為讀取失敗而沒有提示
+  await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 45_000 });
+  await expect(statusRegion(page)).not.toContainText(text('haCertPending'));
+
+  // 推送不可以動到配對，也不走啟用與解除的端點
+  expect(settingsBoth(pair)).toEqual(before);
+  expect(added(callsBefore)).toEqual(NO_CALLS);
+});
+
+test('disables on both nodes', async ({ page }) => {
+  // 啟用與停用各三次，其中一次要等滿備機 10 秒的回執上限；預設的 60 秒不夠
+  test.setTimeout(150_000);
+  await login(page);
+  await openRemotePage(page);
+  await syncAll();
+  const idle = settingsBoth(pair);
+  expect([idle.a.conf.exists, idle.b.conf.exists]).toEqual([false, false]);
+  const results = { haDisabled: text('haDisabled'), haPrimaryOnly: text('haPrimaryOnly', pair.b.address), haPartial: text('haPartial') };
+
+  /**
+   * 從已啟用開始，arrange 造好備機的狀況後從畫面停用；shown 是要顯示的結果，沒列的不可以出現。
+   * 主機每次都要解除。standby 是備機停用後的樣子：left 還在配對裡、releasePending 還沒確認放掉 VIP
+   */
+  const disables = (title, { arrange, shown, calls, standby }) => test.step(title, async () => {
+    await enable();
+    await openRemotePage(page);
+    const stop = page.locator('button[data-action="ha-disable"]');
+    await expect(stop).toBeVisible({ timeout: 15_000 });
+    const enabled = settingsBoth(pair);
+    const callsBefore = counts(pair);
+    await arrange?.();
+
+    await stop.click();
+    const dialog = page.getByRole('dialog').filter({ has: page.locator('#ha-disable-impact') });
+    await dialog.getByRole('button', { name: text('haDisable'), exact: true }).click();
+    // 結果和關窗是同一次更新，視窗關了就看得到全部的結果
+    await expect(dialog).toBeHidden({ timeout: 40_000 });
+    for (const [key, message] of Object.entries(results)) {
+      await expect(page.getByText(message, { exact: true }), `${title}: remoteStr.${key}`).toHaveCount(shown.includes(key) ? 1 : 0);
+    }
+    await expect(statusRegion(page), `${title}: the status region goes away`).toHaveCount(0, { timeout: 15_000 });
+
+    expect(settingsBoth(pair), title).toEqual({ a: idle.a, b: standby.left ? enabled.b : idle.b });
+    expect(added(callsBefore), title).toEqual({ ...NO_CALLS, ...calls });
+    expect((await hostInfo(pair.a)).releasePending, title).toBe(false);
+    expect((await hostInfo(pair.b)).releasePending, title).toBe(standby.releasePending);
+
+    // 還原之後兩端都要真的回到未啟用，下一種情形才是從頭開始
+    await undoAll();
+    expect(settingsBoth(pair), `${title}: undone`).toEqual(idle);
+    for (const node of [pair.a, pair.b]) {
+      expect(await hostInfo(node), `${title}: undone`).toMatchObject({ enabled: false, releasePending: false });
+    }
+  });
+
+  await disables('both nodes confirm', {
+    shown: ['haDisabled'], calls: { release: 1 }, standby: { left: false, releasePending: false },
+  });
+
+  await disables('the standby answers but keeps the VIP', {
+    arrange: () => {
+      undo.push(async () => {
+        pair.b.ha.holdVip(false);
+        // 要等到回執確認，之後的停用才會成功
+        await expect.poll(async () => (await hostInfo(pair.b)).releasePending, { timeout: 15_000 }).toBe(false);
+      });
+      pair.b.ha.holdVip(true);
+    },
+    shown: ['haPartial'], calls: { release: 1 }, standby: { left: false, releasePending: true },
+  });
+
+  // 代理沒在聽，計數一定是 0；沒有碰到備機是靠它的設定與設定檔都沒變來確認
+  await disables('the standby is unreachable', {
+    arrange: async () => {
+      undo.push(() => pair.proxy.down(false));
+      await pair.proxy.down(true);
+    },
+    shown: ['haPrimaryOnly', 'haPartial'], calls: {}, standby: { left: true, releasePending: false },
+  });
+});
+
+test('limited admin reads status but cannot operate', async ({ browser }) => {
+  // 受限帳號只看得到自己群組的節點：把備機放進它的群組，那一列有出現，「沒有啟用鈕」才有意義
+  const account = await limitedAccount();
+  const groupName = `e955-group-${Date.now()}`;
+  const groupId = async () => {
+    const { data } = await (await pair.a.root.get('/adminPage/remote/allTable')).json();
+    return data.find(({ type, descr }) => type === 1 && descr === groupName)?.id;
+  };
+  undo.push(async () => {
+    const id = await groupId();
+    if (!id) return;
+    // 刪群組時產品會把裡面的節點移回未分組
+    const deleted = await pair.a.post('/adminPage/remote/delGroup', { id });
+    expect(deleted.success, `delete the group: ${deleted.msg}`).toBe(true);
+  });
+  const grouped = await pair.a.post('/adminPage/remote/addGroupOver', { name: groupName, parentId: '' });
+  expect(grouped.success, `add a group: ${grouped.msg}`).toBe(true);
+  const parentId = await groupId();
+  expect(parentId, 'the added group').toBeTruthy();
+  const assigned = await pair.a.post('/adminPage/admin/addOver', { id: account.id, name: account.name, api: 'false', type: '1', parentId });
+  expect(assigned.success, `assign the group: ${assigned.msg}`).toBe(true);
+  // 從端點改節點要重新授權，所以直接改資料列
+  withDb(pair.a.dataDir, (db) => db.prepare('UPDATE remote SET parent_id = ? WHERE id = ?').run(parentId, pair.b.remoteId));
+
+  await syncAll();
+  await enable();
+  const before = settingsBoth(pair);
+  const callsBefore = counts(pair);
+
+  const context = await newSessionAs(browser, account.name, account.pass);
+  undo.push(() => context.close());
+  const page = await context.newPage();
+  await page.goto('/adminPage/remote');
+  await expect(statusRegion(page), `${test.info().title}: the page needs the failover status region (remoteStr.haStatus)`)
+    .toBeVisible({ timeout: 15_000 });
+  await expect(statusRegion(page)).toContainText(text('haEnabled'));
+  await expect(statusField(page, 'vip')).toHaveText(VIP);
+  await expect(statusField(page, 'primary')).toHaveText(pair.a.address);
+  await expect(statusField(page, 'standby')).toHaveText(pair.b.address);
+  await expect(statusField(page, 'config')).toHaveText(text('haMatch'));
+
+  await expect(page.locator(`button[data-action="edit"][data-row-id="${pair.b.remoteId}"]`), 'the standby row').toBeVisible();
+  await expect(page.locator('[data-action="ha-enable"], [data-action="ha-disable"]')).toHaveCount(0);
+
+  for (const [action, form] of [['enable', { remoteId: pair.b.remoteId, vip: VIP }], ['disable', {}]]) {
+    const res = await csrfPost(page, `${HA}${action}`, { form, timeout: 60_000 });
+    expect(await res.json(), `ha/${action}`).toMatchObject({ success: false, msg: text('noPermission') });
+  }
+  expect(settingsBoth(pair)).toEqual(before);
+  expect(added(callsBefore)).toEqual(NO_CALLS);
 });

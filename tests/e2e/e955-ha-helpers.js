@@ -438,4 +438,4 @@ async function observed(pair) {
   return { a: await read(pair.a), b: await read(pair.b) };
 }
 
-module.exports = { VIP, startPair, haService, countingProxy, settingsBoth, counts, observed, withDb };
+module.exports = { VIP, startPair, haService, countingProxy, settingsBoth, counts, observed, withDb, readIfExists };
