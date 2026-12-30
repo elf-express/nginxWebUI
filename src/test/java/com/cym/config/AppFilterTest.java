@@ -1508,8 +1508,9 @@ class AppFilterTest {
 					"operatorSuperAdmin", "true", "targets", "198.18.0.0/28");
 
 			assertEquals(List.of("false"), node.operatorHeaders.get(0));
-			String body = node.bodies.get(0);
-			assertTrue(List.of(body.split("&")).contains("targets=198.18.0.0%2F28"), body);
+			List<String> fields = List.of(node.bodies.get(0).split("&"));
+			assertTrue(fields.contains("targets=198.18.0.0%2F28"), fields.toString());
+			assertTrue(fields.contains("operatorSuperAdmin=true"), fields.toString());
 		}
 	}
 
