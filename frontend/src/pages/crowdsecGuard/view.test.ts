@@ -5,6 +5,7 @@ import {
   createLatest,
   crowdsecErrorKey,
   geoSiteKeys,
+  formatMinute,
   formatTime,
   ipHash,
   layerColor,
@@ -23,6 +24,8 @@ import {
   wafActionKey,
   wafCategoryKey,
   wafErrorKey,
+  wafHintHelpKey,
+  wafHintKey,
   wafRuleLabel,
   wafStatusNotices,
   wafSyncMessage,
@@ -433,6 +436,29 @@ describe('wafStatusNotices 缺口與上次失敗', () => {
     expect(failed[0].text).toContain('crowdsecGuardStr.wafSyncFailed')
     const notConfigured = wafStatusNotices(wafStatus({ configured: false, lastError: 'crowdsec_lapi_unavailable' }), tr)
     expect(notConfigured.map((n) => n.kind)).toEqual(['notConfigured'])
+  })
+})
+
+describe('WAF 事件的時間與處理提示', () => {
+  it('formats to the minute without rounding', () => {
+    // 用本地時間建構，結果不受執行環境的時區影響
+    expect(formatMinute(new Date(2026, 0, 2, 23, 59, 59).getTime())).toBe('2026-01-02 23:59')
+    expect(formatMinute(new Date(2026, 10, 12, 3, 4, 0).getTime())).toBe('2026-11-12 03:04')
+  })
+
+  it.each([null, undefined, 0])('shows a dash for an empty time (%s)', (ms) => {
+    expect(formatMinute(ms)).toBe('—')
+  })
+
+  it.each([
+    ['suggestBan', 'crowdsecGuardStr.wafSuggestBan', 'crowdsecGuardStr.wafSuggestBanHint'],
+    ['falsePositive', 'crowdsecGuardStr.wafFalsePositive', 'crowdsecGuardStr.wafFalsePositiveHint'],
+    ['alreadyBanned', 'crowdsecGuardStr.wafAlreadyBanned', 'crowdsecGuardStr.wafAlreadyBannedHint'],
+    ['noAction', 'crowdsecGuardStr.wafNoAction', 'crowdsecGuardStr.wafNoActionHint'],
+    ['logged', 'crowdsecGuardStr.wafLogged', 'crowdsecGuardStr.wafLoggedHint'],
+  ])('maps each hint code to its keys (%s)', (code, label, help) => {
+    expect(wafHintKey(code)).toBe(label)
+    expect(wafHintHelpKey(code)).toBe(help)
   })
 })
 

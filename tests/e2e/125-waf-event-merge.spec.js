@@ -163,7 +163,8 @@ test.describe('WAF 事件合併（假 LAPI）', () => {
   test('vpatch 與 CRS 差一秒顯示成一列', async () => {
     const { app, rows } = await rowsOf(IP_MERGE);
     await expect(rows).toHaveCount(1);
-    await expect(rows.locator('.waf-rule')).toHaveText(['vpatch-env-access', 'CRS 930130']);
+    await expect(rows.locator('.waf-rule')).toHaveText(['vpatch-env-access']);
+    await expect(rows.locator('.waf-rule-more')).toHaveText(/另有 1 條規則|另有 1 条规则|1 more rule/);
     await expect(rows.locator('.waf-action')).toHaveAttribute('data-action', 'block');
     await rows.locator('.ant-table-row-expand-icon').click();
     await expect(app.locator('.waf-detail-rules li')).toHaveCount(2);
