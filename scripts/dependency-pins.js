@@ -17,6 +17,7 @@ const { parseArgs } = require('node:util');
 const VERSION_LINE = 'ARG CS_NGINX_BOUNCER_VERSION=';
 const SHA256_LINE = 'ARG CS_NGINX_BOUNCER_SHA256=';
 const EXPECTED_LINE = 'EXPECTED_VERSION=';
+const PULL_LIMIT = 1000;
 
 function versionParts(version) {
   const [, digits] = /^\D*(\d+(?:\.\d+)*)$/.exec(version) ?? [];
@@ -64,7 +65,8 @@ function bouncerPlan(release, dockerfile) {
   const version = checkVersion(release?.tag_name, 'release 的 tag_name ');
   const current = checkVersion(readValue(dockerfile, VERSION_LINE), 'Dockerfile 的 bouncer 版本');
   if (compareVersions(version, current) <= 0) return { action: 'none' };
-  return { action: 'update', version, branch: `chore/e-984-bouncer-${version.replaceAll('.', '')}` };
+  // 版本的點要留著：去掉的話 v1.2.10 與 v1.21.0 會是同一個分支
+  return { action: 'update', version, branch: `chore/e-984-bouncer-${version}` };
 }
 
 function failure(result) {
@@ -121,7 +123,7 @@ function runCommand(cmd, args) {
   return spawnSync(cmd, args, { encoding: 'utf8' });
 }
 
-// 這個分支是不是已經有了，或開過 PR（含已關閉的）。查詢失敗一律丟錯，不可當成「沒有」，否則會重複開 PR。
+// 這個分支是不是已經有了，或從本倉庫開過 PR（含已關閉的）。查詢失敗一律丟錯，不可當成「沒有」，否則會重複開 PR。
 function taken(branch, run) {
   // 分支名稱會當成 ls-remote 的樣式，不收萬用字元與空字串
   if (!/^\w[\w./-]*$/.test(branch)) throw new Error(`分支名稱不對：${JSON.stringify(branch)}`);
@@ -133,11 +135,17 @@ function taken(branch, run) {
   if (remote.status === 0) return true;
   if (remote.status !== 2) throw new Error(`查遠端分支失敗（${failure(remote)}）`);
 
-  const list = run('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--head', branch, '--json', 'number']);
+  const list = run('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--head', branch,
+    '--limit', String(PULL_LIMIT), '--json', 'number,headRefName,isCrossRepository']);
   if (list.status !== 0) throw new Error(`查 PR 失敗（${failure(list)}）`);
   const pulls = JSON.parse(list.stdout);
   if (!Array.isArray(pulls)) throw new Error('gh pr list 的結果不是清單');
-  return pulls.length > 0;
+  if (pulls.length >= PULL_LIMIT) throw new Error(`gh pr list 回傳滿 ${PULL_LIMIT} 筆，可能沒有列完`);
+  if (!pulls.every(pull => typeof pull?.headRefName === 'string' && typeof pull.isCrossRepository === 'boolean')) {
+    throw new Error('gh pr list 的結果缺少 headRefName 或 isCrossRepository');
+  }
+  // --head 只比分支名稱，fork 的同名分支也會列出來；任何人都開得了，所以不算
+  return pulls.some(pull => !pull.isCrossRepository && pull.headRefName === branch);
 }
 
 function readFile(file) {

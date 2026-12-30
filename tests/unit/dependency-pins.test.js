@@ -18,7 +18,7 @@ const streamFile = path.join(fixtures, 'stream-v1.2.3.lua');
 
 const OLD_SHA = '1'.repeat(64);
 const NEW_SHA = 'ab'.repeat(32);
-const BRANCH = 'chore/e-984-bouncer-v126';
+const BRANCH = 'chore/e-984-bouncer-v1.2.6';
 const REPO = 'example/project';
 const DELETE_LINE = '        self:delete(key)\n';
 
@@ -102,6 +102,13 @@ test('bouncer newer release gives the update branch', t => {
   const dir = tempDir(t);
   const file = write(dir, 'Dockerfile', dockerfile());
   assertPrints(runCli(['bouncer-plan', '--release', releaseFile, '--dockerfile', file]), expected);
+
+  // 去掉點的話這兩版會變成同一個分支名稱，後出的那版就開不了 PR
+  for (const [version, branch] of [
+    ['v1.2.10', 'chore/e-984-bouncer-v1.2.10'], ['v1.21.0', 'chore/e-984-bouncer-v1.21.0'],
+  ]) {
+    assert.deepEqual(bouncerPlan({ tag_name: version }, dockerfile()), { action: 'update', version, branch });
+  }
 
   // 讀不到或不是 JSON：不可當成「沒有新版」
   const broken = write(dir, 'broken.json', '<html>502</html>');
@@ -191,6 +198,9 @@ test('patch that does not apply opens a draft with version and checksum only', t
   const noLuajit = envWithoutCommands(t);
   assert.throws(() => patchApplies({ ...input, env: noLuajit }), /luajit/);
   assert.throws(() => patchApplies({ ...input, streamLua: `${files.stream}.missing` }), /stream\.lua/);
+  // 0 與 1 以外的結束碼（例如 sh 讀不到腳本是 2）也是無法判斷
+  const oddExit = write(tempDir(t), 'patch.sh', 'exit 2\n');
+  assert.throws(() => patchApplies({ ...input, script: oddExit }), /exit 2/);
   assertUndecided(runCli(args, noLuajit));
   assert.equal(read(files.dockerfile), dockerfile(), '無法判斷時兩個檔都不可動');
   assert.equal(read(files.patch), patchScript());
@@ -216,13 +226,20 @@ test('taken treats only exit 2 as no branch', t => {
     assert.ok(reply, `不該呼叫 ${cmd}`);
     return { status: 0, stdout: '', stderr: '', ...reply };
   };
-  const closed = JSON.stringify([{ number: 7, state: 'CLOSED' }]);
+  const pull = fields => ({ number: 7, headRefName: BRANCH, isCrossRepository: false, ...fields });
+  const fork = pull({ number: 8, isCrossRepository: true });
+  const takenWith = pulls => taken(BRANCH, fake({ status: 2 }, { stdout: JSON.stringify(pulls) }));
 
   assert.equal(taken(BRANCH, fake({ status: 0 })), true);
   assert.equal(taken(BRANCH, fake({ status: 2 }, { stdout: '[]\n' })), false);
-  assert.equal(taken(BRANCH, fake({ status: 2 }, { stdout: closed })), true);
+  assert.equal(takenWith([pull()]), true, '分支刪了、PR 關了也算');
   assert.throws(() => taken(BRANCH, fake({ status: 128, stderr: 'fatal: unable to access' })), /unable to access/);
   assert.throws(() => taken(BRANCH, fake({ status: null })));
+
+  // 任何人都能從 fork 開同名分支的 PR，算進去的話別人就能擋掉更新
+  assert.equal(takenWith([fork]), false, '只有 fork 的 PR');
+  assert.equal(takenWith([fork, pull()]), true, 'fork 與本倉庫的 PR 都有');
+  assert.equal(takenWith([pull({ headRefName: `${BRANCH}0` })]), false, '別的分支的 PR');
 
   // 只給短名稱會連 refs/heads/x/<branch> 也算中
   const git = calls.find(([cmd]) => cmd === 'git');
@@ -231,8 +248,30 @@ test('taken treats only exit 2 as no branch', t => {
   assert.equal(git.at(-1), `refs/heads/${BRANCH}`);
   const gh = calls.find(([cmd]) => cmd === 'gh');
   assert.deepEqual(gh.slice(1, 3), ['pr', 'list']);
-  for (const [flag, value] of [['--repo', REPO], ['--state', 'all'], ['--head', BRANCH]]) {
+  for (const [flag, value] of [['--repo', REPO], ['--state', 'all'], ['--head', BRANCH],
+    ['--limit', '1000'], ['--json', 'number,headRefName,isCrossRepository']]) {
     assert.equal(gh[gh.indexOf(flag) + 1], value, flag);
+  }
+
+  // 缺欄位就分不出是不是 fork；一頁滿了代表後面可能還有：都不可當成「沒有 PR」
+  for (const broken of [pull({ headRefName: undefined }), pull({ isCrossRepository: undefined }), null]) {
+    assert.throws(() => takenWith([broken]), JSON.stringify(broken));
+    assert.throws(() => takenWith([pull(), broken]), `前面有一筆正常的：${JSON.stringify(broken)}`);
+  }
+  assert.equal(takenWith(Array(999).fill(fork)), false);
+  assert.throws(() => takenWith(Array(1000).fill(fork)), '一頁滿了');
+
+  // 舊版 v1.2.10 留著分支與 PR 時，不可擋住 v1.21.0；依被問到的分支名稱回答
+  const branchOf = version => bouncerPlan({ tag_name: version }, dockerfile()).branch;
+  const old = branchOf('v1.2.10');
+  for (const branchExists of [true, false]) {
+    const remote = (cmd, args) => {
+      if (cmd === 'git') return { status: branchExists && args.at(-1) === `refs/heads/${old}` ? 0 : 2, stdout: '', stderr: '' };
+      const pulls = args[args.indexOf('--head') + 1] === old ? [pull({ headRefName: old })] : [];
+      return { status: 0, stdout: JSON.stringify(pulls), stderr: '' };
+    };
+    assert.equal(taken(old, remote), true, `v1.2.10，分支${branchExists ? '還在' : '已刪'}`);
+    assert.equal(taken(branchOf('v1.21.0'), remote), false, `v1.21.0，舊分支${branchExists ? '還在' : '已刪'}`);
   }
 
   // gh 失敗、回傳看不懂、不知道是哪個倉庫：都不可當成「沒有 PR」
