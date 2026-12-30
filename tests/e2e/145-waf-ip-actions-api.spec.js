@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect, request } = require('@playwright/test');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const { once } = require('events');
@@ -6,11 +6,13 @@ const fs = require('fs');
 const http = require('http');
 const { BlockList } = require('net');
 const path = require('path');
-const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, apiPost } = require('./helpers');
+const {
+  PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, fixturePass, login, apiPost, adminIdByName,
+} = require('./helpers');
 
 // WAF 事件頁一次封鎖或放行多個 IP 與網段的後端（E-940）：targets/preview 與 targets/apply。
 // 本檔另起一個 server（18145）與假 LAPI；解析與判準的細節由 JUnit（CrowdSecTargetServiceTest）驗證。
-// 放行網段（E-954）：只刪本機名單裡段內的 IP 封鎖；經節點放行網段會失敗。
+// 放行網段（E-954）：只刪本機名單裡段內的 IP 封鎖；經節點放行時，主控端的操作者與節點 creditKey 的帳號都是超管才會成功（E-974）。
 
 const PORT = 18145;
 const BASE = `http://localhost:${PORT}`;
@@ -304,53 +306,174 @@ test.describe('WAF 事件頁批次封鎖與放行的端點（假 LAPI）', () =>
     expect(await preview('allow', [RANGE])).toEqual({ items: [], ips: 0, ranges: 0, invalidLine: null });
   });
 
-  test('rangeAllowFailsViaNode', async () => {
+  test('rangeAllowViaNodeFollowsOperator', async () => {
     const range = '198.18.0.0/28';
     const ip = '198.18.1.9';
-    const descr = 'e954-node';
-    const remote = async (action, form) => objOf(await apiPost(api, `/adminPage/remote/${action}`, { form }));
+    const limitedRange = '198.18.2.0/28';
+    const localRange = '198.18.3.0/28';
+    const directNoHeaderRange = '198.18.4.0/28';
+    const directNoHeaderIp = '198.18.4.9';
+    const directSuperRange = '198.18.5.0/28';
+    const directLimitedRange = '198.18.6.0/28';
+    const operatorSuper = { 'X-NWUI-Operator-Super': 'true' };
+    // 受限帳號自己帶的欄位與標頭都不能算數；每個鍵名用不同的 IP，才不會因為已經放行過而略過
+    const forgedKeys = [
+      ['operatorSuperAdmin', '198.18.2.9'],
+      ['x&operatorSuperAdmin', '198.18.2.10'],
+      ['operator%53uperAdmin', '198.18.2.11'],
+      ['OPERATORSUPERADMIN', '198.18.2.12'],
+    ];
+    const descr = 'e974-node';
+    const groupName = 'e974-group';
+    const limitedName = 'e974-limited';
+    const limitedPass = fixturePass(limitedName);
+    const post = async (session, route, form, headers = {}) => objOf(
+      await apiPost(session, `/adminPage/${route}`, { form, headers }),
+    );
     // remote 底下的端點不轉發，切到節點後讀到的仍是這個 session 目前選的節點
-    const nodes = async () => (await (await api.get('/adminPage/remote/allTable')).json()).data;
-    const selectedIds = async () => (await nodes()).filter((r) => r.select).map((r) => r.id);
+    const nodes = async (session) => (await (await session.get('/adminPage/remote/allTable')).json()).data;
+    const selectedIds = async (session) => (await nodes(session)).filter((r) => r.select).map((r) => r.id);
+    const allowlistNames = async () => (await objOf(await api.get('/adminPage/protectionCert/pageData')))
+      .whiteList.map((r) => r.name);
+    const twice = (text) => Buffer.from(Buffer.from(text).toString('base64')).toString('base64');
 
     // 切換後 i18n 會轉發到節點，所以先讀；toMatch 遇到不是字串的值也會失敗
     const { messages } = await objOf(await api.get('/adminPage/i18n'));
     const notPermission = messages['loginStr.notPermission'];
     expect(notPermission, '語系檔的 loginStr.notPermission').toMatch(/\S/);
 
+    let groupId = null;
     let nodeId = null;
+    let limitedId = null;
+    let limitedContext = null;
+    let limited = null; // 登入成功才設
+    let direct = null; // 沒登入的 context，只用 creditKey 認證
     try {
+      await post(api, 'remote/addGroupOver', { name: groupName, parentId: '' });
+      groupId = (await nodes(api)).find((r) => r.type === 1 && r.descr === groupName)?.id;
+      expect(groupId, '新增的群組不在清單裡').toBeTruthy();
       // 以本服務自己當節點：先產生節點用的驗證碼，新增時才能取得授權
       await api.get('/adminPage/login/getRemoteCode');
-      await remote('addOver', {
-        protocol: 'http', ip: '127.0.0.1', port: PORT, descr, parentId: '',
+      await post(api, 'remote/addOver', {
+        protocol: 'http', ip: '127.0.0.1', port: PORT, descr, parentId: groupId,
         name: TEST_ADMIN, pass: TEST_PASS, code: TEST_CAPTCHA, auth: '', monitor: '0',
       });
-      nodeId = (await nodes()).find((r) => r.descr === descr)?.id;
+      nodeId = (await nodes(api)).find((r) => r.descr === descr)?.id;
       expect(nodeId, '新增的節點不在清單裡').toBeTruthy();
-      await remote('change', { id: nodeId });
-      // 確認真的切過去了，下面的結果才是經節點得到的
-      expect(await selectedIds()).toEqual([nodeId]);
+      await post(api, 'admin/addOver', { name: limitedName, type: '1', api: 'false', parentId: groupId });
+      limitedId = await adminIdByName(api, limitedName);
+      expect(limitedId, '新增的受限帳號不在清單裡').toBeTruthy();
+      await post(api, 'admin/changePassOver', { id: limitedId, pass: limitedPass, auth: 'false' });
 
-      const { done, failed } = await apply('allow', [range, ip]);
-      expect(failed).toEqual([{ value: range, msg: notPermission }]);
-      expect(done).toHaveLength(1);
-      expect(done[0]).toMatchObject({ value: ip, skipped: false });
+      // 超管經節點：網段與 IP 都放行
+      await post(api, 'remote/change', { id: nodeId });
+      // 確認真的切過去了，下面的結果才是經節點得到的
+      expect(await selectedIds(api)).toEqual([nodeId]);
+      const bySuper = await apply('allow', [range, ip]);
+      expect(bySuper.failed, '超管經節點放行').toEqual([]);
+      expect(bySuper.done).toMatchObject([{ value: range, skipped: false }, { value: ip, skipped: false }]);
+      await post(api, 'remote/change', { id: 'local' });
+      expect(await selectedIds(api)).toEqual(['local']);
+      await expectAllowlisted(api, range);
+      await expectAllowlisted(api, ip);
+
+      // 受限帳號用自己的 session；helpers 的 loginAs 連的是共用 server，這裡照它的表單登入
+      limitedContext = await request.newContext({ baseURL: BASE });
+      await limitedContext.get('/adminPage/login/getCode');
+      await objOf(await limitedContext.post('/adminPage/login/login', {
+        form: { name: twice(limitedName), pass: twice(limitedPass), code: twice(TEST_CAPTCHA), authCode: '' },
+      }));
+      limited = limitedContext;
+      const allowByLimited = (targets, key) => post(limited, 'crowdsecGuard/targets/apply', {
+        action: 'allow', targets: targets.join('\n'), duration: '', reason: '', [key]: 'true',
+      }, operatorSuper);
+
+      // 受限帳號經節點：只有 IP 放行
+      await post(limited, 'remote/change', { id: nodeId });
+      expect(await selectedIds(limited)).toEqual([nodeId]);
+      for (const [key, limitedIp] of forgedKeys) {
+        const { done, failed } = await allowByLimited([limitedRange, limitedIp], key);
+        expect(failed, `受限帳號經節點，另帶 ${key}`).toEqual([{ value: limitedRange, msg: notPermission }]);
+        expect(done, `受限帳號經節點，另帶 ${key}`).toMatchObject([{ value: limitedIp, skipped: false }]);
+      }
+
+      // 受限帳號在本機：網段一樣失敗
+      await post(limited, 'remote/change', { id: 'local' });
+      expect(await selectedIds(limited)).toEqual(['local']);
+      expect(await allowByLimited([localRange], 'operatorSuperAdmin')).toEqual({
+        done: [], failed: [{ value: localRange, msg: notPermission }],
+      });
+
+      // IP 那幾項查得到，才表示網段是真的沒有寫入
+      for (const [, limitedIp] of forgedKeys) {
+        await expectAllowlisted(api, limitedIp);
+      }
+      const names = await allowlistNames();
+      expect(names).not.toContain(`CrowdSec FP ${limitedRange}`);
+      expect(names).not.toContain(`CrowdSec FP ${localRange}`);
+
+      // 直接呼叫節點：沒有 session，只帶 creditKey。這種請求不檢查 CSRF token，所以不用 apiPost
+      direct = await request.newContext({ baseURL: BASE });
+      // 每次都是新的一把，節點登記時拿到的那把不受影響
+      const creditKeyFor = async (name, pass) => {
+        await direct.get('/adminPage/login/getRemoteCode');
+        const { creditKey } = await objOf(await direct.post('/adminPage/login/getCredit', {
+          form: { name: twice(name), pass: twice(pass), code: twice(TEST_CAPTCHA), auth: '' },
+        }));
+        expect(creditKey, `${name} 的 creditKey`).toMatch(/\S/);
+        return creditKey;
+      };
+      const superKey = await creditKeyFor(TEST_ADMIN, TEST_PASS);
+      const limitedKey = await creditKeyFor(limitedName, limitedPass);
+      const allowDirectly = async (creditKey, targets, { fields = {}, headers = {} }) => objOf(
+        await direct.post('/adminPage/crowdsecGuard/targets/apply', {
+          form: { creditKey, action: 'allow', targets: targets.join('\n'), duration: '', reason: '', ...fields },
+          headers,
+        }),
+      );
+
+      const noHeader = await allowDirectly(superKey, [directNoHeaderRange, directNoHeaderIp], {
+        fields: { operatorSuperAdmin: 'true' },
+      });
+      expect(noHeader.failed, '直接呼叫 1：超管的鍵、沒有標頭，網段要失敗')
+        .toEqual([{ value: directNoHeaderRange, msg: notPermission }]);
+      expect(noHeader.done, '直接呼叫 1：超管的鍵、沒有標頭，IP 要成功')
+        .toMatchObject([{ value: directNoHeaderIp, skipped: false }]);
+
+      const superHeader = await allowDirectly(superKey, [directSuperRange], { headers: operatorSuper });
+      expect(superHeader.failed, '直接呼叫 2：超管的鍵、標頭 true，網段要成功').toEqual([]);
+      expect(superHeader.done, '直接呼叫 2：超管的鍵、標頭 true，網段要成功')
+        .toMatchObject([{ value: directSuperRange, skipped: false }]);
+      await expectAllowlisted(api, directSuperRange);
+
+      expect(
+        await allowDirectly(limitedKey, [directLimitedRange], { headers: operatorSuper }),
+        '直接呼叫 3：受限帳號的鍵、標頭 true，網段要失敗',
+      ).toEqual({ done: [], failed: [{ value: directLimitedRange, msg: notPermission }] });
+
+      // 同批的 IP 查得到，才表示失敗的網段是真的沒有寫入
+      await expectAllowlisted(api, directNoHeaderIp);
+      const namesAfterDirect = await allowlistNames();
+      expect(namesAfterDirect).not.toContain(`CrowdSec FP ${directNoHeaderRange}`);
+      expect(namesAfterDirect).not.toContain(`CrowdSec FP ${directLimitedRange}`);
     } finally {
-      // 其他測試共用這個 session，一定要還原。還原失敗用 expect.soft 記錄：
+      // 其他測試共用超管的 session，一定要還原，而且要先切回本機再刪。還原失敗用 expect.soft 記錄：
       // 這一則仍算失敗，但不會丟例外蓋掉上面原本的失敗原因，也不會略過下一步
-      for (const [action, id] of [['change', 'local'], ['del', nodeId]]) {
-        if (id) {
-          const error = await remote(action, { id }).then(() => '', (e) => e.message);
-          expect.soft(error, `還原：remote/${action}`).toBe('');
+      for (const [step, created, run] of [
+        ['超管切回本機', api, () => post(api, 'remote/change', { id: 'local' })],
+        ['受限帳號切回本機', limited, () => post(limited, 'remote/change', { id: 'local' })],
+        ['刪受限帳號', limitedId, () => post(api, 'admin/del', { id: limitedId })],
+        ['刪節點', nodeId, () => post(api, 'remote/del', { id: nodeId })],
+        ['刪群組', groupId, () => post(api, 'remote/delGroup', { id: groupId })],
+        ['關閉受限帳號的 context', limitedContext, () => limitedContext.dispose()],
+        ['關閉直接呼叫的 context', direct, () => direct.dispose()],
+      ]) {
+        if (created) {
+          const error = await run().then(() => '', (e) => e.message);
+          expect.soft(error, `還原：${step}`).toBe('');
         }
       }
     }
-
-    // 回到本機再看白名單；IP 那一項查得到，才表示網段那一項是真的沒有寫入
-    expect(await selectedIds()).toEqual(['local']);
-    await expectAllowlisted(api, ip);
-    const { whiteList } = await objOf(await api.get('/adminPage/protectionCert/pageData'));
-    expect(whiteList.map((r) => r.name)).not.toContain(`CrowdSec FP ${range}`);
+    expect(await selectedIds(api)).toEqual(['local']);
   });
 });

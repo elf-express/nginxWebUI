@@ -30,10 +30,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.noear.snack4.ONode;
 import org.noear.solon.core.handle.Context;
 
+import com.cym.config.AppFilter;
 import com.cym.config.HomeConfig;
 import com.cym.model.Admin;
 import com.cym.model.OperateLog;
 import com.cym.model.Server;
+import com.cym.service.AdminService;
 import com.cym.service.ServerService;
 import com.cym.service.BlockedRequestLogReader;
 import com.cym.service.CrowdSecClient;
@@ -954,6 +956,67 @@ class CrowdSecGuardControllerTest {
 			assertEquals(List.of(expected), superAdmins);
 			// 操作紀錄的名字仍照 getAdmin()
 			assertEquals(List.of("boss"), sql.findAll(OperateLog.class).stream().map(OperateLog::getAdminName).toList());
+		}
+	}
+
+	/** 替身：每把 creditKey 都對到 owner，並把收到的鍵記進 keys */
+	private static AdminService creditKeyOwner(Admin owner, List<String> keys) {
+		return new AdminService() {
+			@Override
+			public Admin getByCreditKey(String creditKey) {
+				keys.add(creditKey);
+				return owner;
+			}
+		};
+	}
+
+	/**
+	 * header：操作者角色標頭；body：本文的 operatorSuperAdmin；兩欄空白都表示不帶。
+	 * ownerType：creditKey 帳號的類型，空白表示查無帳號；其餘欄位同 applyRoleComesFromSession。
+	 * getAdmin() 會先看 token 標頭，可能是另一個帳號；第 2 到 8 例它都是超管而預期 false，退回去看它就會失敗
+	 */
+	@ParameterizedTest
+	@CsvSource({ ", true, true, , 0, 1, true", ", true, true, , 1, 0, false", ", true, true, , , 0, false",
+			", true, , true, 0, 0, false", ", true, , , 0, 0, false", ", true, false, true, 0, 0, false",
+			", true, TRUE, , 0, 0, false", "1, true, true, , 0, 0, false", ", false, true, , 0, 1, false" })
+	void applyRoleFromForwardedOperator(Integer sessionType, boolean withCreditKey, String header, String body,
+			Integer ownerType, int currentType, boolean expected) throws Exception {
+		String password = TestEnv.fixturePass("crowdsec-machine");
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		Admin current = new Admin();
+		current.setName("boss");
+		current.setType(currentType);
+		Admin owner = null;
+		if (ownerType != null) {
+			owner = new Admin();
+			owner.setName("owner");
+			owner.setType(ownerType);
+		}
+		var ctx = new FakeContext("/adminPage/crowdsecGuard/targets/apply")
+				.header(AppFilter.OPERATOR_SUPER_HEADER, header).param("operatorSuperAdmin", body);
+		if (sessionType != null) {
+			Admin login = new Admin();
+			login.setName("login");
+			login.setType(sessionType);
+			ctx.session("admin", login);
+		}
+		if (withCreditKey) {
+			ctx.param("creditKey", "node");
+		}
+		List<Boolean> superAdmins = new ArrayList<>();
+		List<String> keys = new ArrayList<>();
+		try (FakeLapi lapi = new FakeLapi("nginxwebui", password, "bouncer-key-0123456789")) {
+			var controller = targetsController(lapi, password, sql, current, superAdmins);
+			ReflectUtil.setFieldValue(controller, "adminService", creditKeyOwner(owner, keys));
+
+			JsonResult result = Context.currentWith(ctx,
+					() -> controller.targetsApply("ban", "198.51.100.24", null, null));
+
+			assertTrue(result.isSuccess());
+			assertEquals(List.of(expected), superAdmins);
+			// 沒有 session、帶 creditKey 而且標頭是精確的 true 時才查 creditKey 的帳號
+			boolean looksUp = sessionType == null && withCreditKey && "true".equals(header);
+			assertEquals(looksUp ? List.of("node") : List.of(), keys);
 		}
 	}
 

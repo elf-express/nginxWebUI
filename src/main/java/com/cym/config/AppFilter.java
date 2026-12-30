@@ -72,6 +72,9 @@ public class AppFilter implements Filter {
 	 */
 	private static final String MCP_PATH_PREFIX = NginxDocMcpServer.ENDPOINT.toLowerCase();
 
+	/** 主控端轉發時附上的標頭：操作者在主控端是不是超管，值是 true 或 false（E-974） */
+	public static final String OPERATOR_SUPER_HEADER = "X-NWUI-Operator-Super";
+
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;
@@ -336,6 +339,11 @@ public class AppFilter implements Filter {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
 	}
 
+	/** 轉發時要帶上操作者角色的端點：節點要靠它判斷能不能放行網段（E-974） */
+	static boolean carriesOperatorRole(String path) {
+		return "/adminpage/crowdsecguard/targets/apply".equals(normalizedPath(path));
+	}
+
 	/** 回 401 loginStr.notPermission，並回 false 讓呼叫端結束這個請求 */
 	private boolean rejectNotPermission(Context ctx) {
 		JsonResult result = new JsonResult();
@@ -593,7 +601,11 @@ public class AppFilter implements Filter {
 					// todo: ctx.paramsMap() 已取消，复用 ctx.paramMap()
 					String body = buldBody(ctx.paramMap(), remote, admin);
 
-					httpResponse = HttpRequest.post(url).body(body).execute();
+					HttpRequest request = HttpRequest.post(url).body(body);
+					if (carriesOperatorRole(ctx.path())) {
+						request.header(OPERATOR_SUPER_HEADER, String.valueOf(RemoteService.isSuperAdmin((Admin) ctx.session("admin"))));
+					}
+					httpResponse = request.execute();
 				}
 
 				ctx.charset("utf-8");

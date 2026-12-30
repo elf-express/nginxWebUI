@@ -343,6 +343,8 @@ class AppFilterTest {
 		final AtomicInteger calls = new AtomicInteger();
 		final List<URI> paths = new CopyOnWriteArrayList<>();
 		final List<String> bodies = new CopyOnWriteArrayList<>();
+		/** 每次請求帶的操作者角色標頭，沒有時是空 List */
+		final List<List<String>> operatorHeaders = new CopyOnWriteArrayList<>();
 		final HttpServer server;
 
 		TestNode() throws java.io.IOException {
@@ -351,6 +353,8 @@ class AppFilterTest {
 				calls.incrementAndGet();
 				paths.add(exchange.getRequestURI());
 				bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+				List<String> operatorHeader = exchange.getRequestHeaders().get(AppFilter.OPERATOR_SUPER_HEADER);
+				operatorHeaders.add(operatorHeader == null ? List.of() : List.copyOf(operatorHeader));
 				exchange.sendResponseHeaders(200, -1);
 				exchange.close();
 			});
@@ -1453,5 +1457,75 @@ class AppFilterTest {
 	@Test
 	void apiDocPostWithoutTokenIsRejected() throws Throwable {
 		assertCsrfRejected(loggedIn(API_DOC).method("POST"));
+	}
+
+	// ───────────── E-974：轉發 targets/apply 時帶上操作者是不是超管 ─────────────
+
+	private static final String TARGETS_APPLY = "/adminPage/crowdsecGuard/targets/apply";
+
+	/** 在節點檢視下送出請求（keyValues 為參數的鍵值交錯），節點剛好收到一次 */
+	private void forwardOnce(TestNode node, FakeContext ctx, String... keyValues) throws Throwable {
+		sqlHelper.insertOrUpdate(node.remote);
+		ctx.session("localType", "remote").session("remote", node.remote);
+		for (int i = 0; i < keyValues.length; i += 2) {
+			ctx.paramMap().put(keyValues[i], keyValues[i + 1]);
+		}
+		assertEquals(0, runForward(ctx), ctx.path());
+		assertEquals(1, node.calls.get(), ctx.path());
+	}
+
+	/** 以 POST 轉發後，節點收到的本文欄位 */
+	private List<String> forwardedFields(String path, Admin admin, String... keyValues) throws Throwable {
+		try (TestNode node = new TestNode()) {
+			forwardOnce(node, loggedIn(path, admin), keyValues);
+			return List.of(node.bodies.get(0).split("&"));
+		}
+	}
+
+	/** 以 POST 轉發後，節點收到的操作者角色標頭 */
+	private List<String> forwardedOperatorHeader(String path, Admin admin) throws Throwable {
+		try (TestNode node = new TestNode()) {
+			forwardOnce(node, loggedIn(path, admin));
+			return node.operatorHeaders.get(0);
+		}
+	}
+
+	@Test
+	void forwardCarriesOperatorRole() throws Throwable {
+		Admin root = storedAdmin("root-operator", 0);
+		Admin limited = storedAdmin("limited-operator", 1);
+		assertAll(
+				() -> assertEquals(List.of("true"), forwardedOperatorHeader(TARGETS_APPLY, root)),
+				() -> assertEquals(List.of("false"), forwardedOperatorHeader(TARGETS_APPLY, limited)),
+				() -> assertEquals(List.of("true"), forwardedOperatorHeader("/adminPage/CrowdsecGuard/Targets/Apply/", root)));
+	}
+
+	@Test
+	void forwardIgnoresClientOperatorRole() throws Throwable {
+		Admin limited = storedAdmin("limited-spoof", 1);
+		try (TestNode node = new TestNode()) {
+			forwardOnce(node, loggedIn(TARGETS_APPLY, limited).header(AppFilter.OPERATOR_SUPER_HEADER, "true"),
+					"operatorSuperAdmin", "true", "targets", "198.18.0.0/28");
+
+			assertEquals(List.of("false"), node.operatorHeaders.get(0));
+			List<String> fields = List.of(node.bodies.get(0).split("&"));
+			assertTrue(fields.contains("targets=198.18.0.0%2F28"), fields.toString());
+			assertTrue(fields.contains("operatorSuperAdmin=true"), fields.toString());
+		}
+	}
+
+	@Test
+	void forwardLeavesOtherPathsAlone() throws Throwable {
+		Admin root = storedAdmin("root-other-paths", 0);
+		for (String path : List.of("/adminPage/crowdsecGuard/targets/preview", "/adminPage/basic")) {
+			assertEquals(List.of(), forwardedOperatorHeader(path, root), path);
+		}
+
+		// 本文格式每個路徑都一樣：帳號名與鍵名照原樣，只有值編碼
+		Admin spaced = storedAdmin("root other/paths", 0);
+		for (String path : List.of("/adminPage/basic", TARGETS_APPLY)) {
+			assertEquals(List.of("creditKey=k", "adminName=root other/paths", "a b/c[0]=1%2F2+3"),
+					forwardedFields(path, spaced, "a b/c[0]", "1/2 3"), path);
+		}
 	}
 }

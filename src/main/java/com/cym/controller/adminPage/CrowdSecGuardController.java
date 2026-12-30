@@ -22,6 +22,7 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.AppFilter;
 import com.cym.model.Admin;
 import com.cym.model.Server;
 import com.cym.service.BlockedRequestLogReader;
@@ -419,14 +420,23 @@ public class CrowdSecGuardController extends BaseController {
 		}
 	}
 
-	/** session 有 admin 時看它是不是超管；沒有時，請求帶 creditKey 參數就是 false，其餘照 getAdmin()（沒有 Context 時同） */
-	private static boolean superAdmin(Admin current) {
+	/**
+	 * session 有 admin 時看它是不是超管。沒有時，請求帶 creditKey 參數就要操作者角色標頭是 true、
+	 * 這把 creditKey 的帳號也是超管；角色只看標頭，不看其他請求參數，也不用 getAdmin()，它會先看 token 標頭。
+	 * 其餘照 getAdmin()（沒有 Context 時同）
+	 */
+	private boolean superAdmin(Admin current) {
 		Context ctx = Context.current();
 		Admin login = ctx == null ? null : (Admin) ctx.session("admin");
 		if (login != null) {
 			return RemoteService.isSuperAdmin(login);
 		}
-		return (ctx == null || ctx.param("creditKey") == null) && RemoteService.isSuperAdmin(current);
+		String creditKey = ctx == null ? null : ctx.param("creditKey");
+		if (creditKey != null) {
+			return "true".equals(ctx.header(AppFilter.OPERATOR_SUPER_HEADER))
+					&& RemoteService.isSuperAdmin(adminService.getByCreditKey(creditKey));
+		}
+		return RemoteService.isSuperAdmin(current);
 	}
 
 	/** targets 兩個端點的錯誤回應；過量時 status 是專用代碼，呼叫端才能和其他錯誤分開 */
