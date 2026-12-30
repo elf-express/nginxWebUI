@@ -2,10 +2,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 import {
   applyTargets,
   fetchActiveHttpServers,
+  fetchAutoBan,
   fetchBans,
   fetchWafEvents,
   lookupIp,
   previewTargets,
+  saveAutoBan,
   saveWafRetention,
   syncWaf,
   unban,
@@ -75,6 +77,23 @@ it('立即同步與保留天數用 POST', async () => {
   expect(fetchMock.mock.calls[0][1].method).toBe('POST')
   expect(fetchMock.mock.calls[1][0]).toBe('/adminPage/crowdsecGuard/waf/retention')
   expect(String(fetchMock.mock.calls[1][1].body)).toBe('days=14')
+})
+
+it('fetchAutoBan gets settings', async () => {
+  const settings = { enabled: false, windowMinutes: 10, threshold: 20, hours: 4, saved: false, available: true }
+  const fetchMock = vi.fn().mockResolvedValue(ok(settings))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await fetchAutoBan()).toEqual(settings)
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/waf/autoBan')
+})
+
+it('saveAutoBan posts four fields', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(ok(null))
+  vi.stubGlobal('fetch', fetchMock)
+  await saveAutoBan({ enabled: true, windowMinutes: 10, threshold: 30, hours: 4 })
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/waf/autoBanSave')
+  expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  expect(String(fetchMock.mock.calls[0][1].body)).toBe('enabled=true&windowMinutes=10&threshold=30&hours=4')
 })
 
 it('previewTargets posts action and lines', async () => {

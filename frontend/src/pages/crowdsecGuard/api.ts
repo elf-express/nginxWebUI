@@ -140,6 +140,10 @@ export interface WafEventRule {
   ruleSource: 'vpatch' | 'crs' | string
   category: string
   message?: string | null
+  /** vpatch 規則的產品名稱；舊版回應沒有這個欄位 */
+  product?: string | null
+  /** vpatch 規則的 CVE 編號；舊版回應沒有這個欄位 */
+  cves?: string[]
 }
 
 export interface WafEvent {
@@ -155,11 +159,17 @@ export interface WafEvent {
   action: 'block' | 'log' | string
   message?: string | null
   rules: WafEventRule[]
+  /** 處理提示代碼，依後端給的順序顯示；舊版回應沒有這個欄位 */
+  hints?: string[]
 }
 
 export interface WafPage {
   records: WafEvent[]
   count: number
+  /** false 表示處理提示算不出來；舊版回應沒有這個欄位，一樣當作無法判斷 */
+  hintsKnown?: boolean
+  /** false 表示讀不到封鎖名單；舊版回應沒有這個欄位時視同 true */
+  banStatusKnown?: boolean
 }
 
 export interface WafStatus {
@@ -199,6 +209,20 @@ export const fetchWafEvents = (q: WafQuery) => get<WafPage>(`${WAF}/events`, q)
 export const fetchWafStatus = () => get<WafStatus>(`${WAF}/status`)
 export const syncWaf = () => post<WafSyncResult>(`${WAF}/sync`)
 export const saveWafRetention = (days: number) => post(`${WAF}/retention`, { days })
+
+/** 依 WAF 事件自動封鎖的設定；`saved` 為 false 表示從沒存過，`available` 為 false 表示缺 CrowdSec 憑證、不能設定 */
+export interface AutoBanSettings {
+  enabled: boolean
+  windowMinutes: number
+  threshold: number
+  hours: number
+  saved: boolean
+  available: boolean
+}
+
+export const fetchAutoBan = () => get<AutoBanSettings>(`${WAF}/autoBan`)
+export const saveAutoBan = (s: Pick<AutoBanSettings, 'enabled' | 'windowMinutes' | 'threshold' | 'hours'>) =>
+  post(`${WAF}/autoBanSave`, { enabled: String(s.enabled), windowMinutes: s.windowMinutes, threshold: s.threshold, hours: s.hours })
 
 export type WafSource = 'vpatch' | 'crs'
 
