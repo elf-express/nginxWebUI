@@ -12,6 +12,7 @@ const { fetchWafWebhook, saveWafWebhook, testWafWebhook } = vi.hoisted(() => ({
 }))
 vi.mock('./api', () => ({ fetchWafWebhook, saveWafWebhook, testWafWebhook }))
 
+import { SessionExpiredError } from '../../shared/http'
 import WafWebhookDialog from './WafWebhookDialog.vue'
 
 enableAutoUnmount(afterEach)
@@ -154,5 +155,172 @@ describe('WafWebhookDialog', () => {
 
     expect(fetchWafWebhook).toHaveBeenCalledTimes(2)
     expect(valueOf(w, '#waf-webhook-url')).toBe('https://second.example.test/')
+  })
+})
+
+// 用真的 Modal 驗焦點與 Esc。jsdom 不會把按鍵轉成 click，也不做滑鼠的預設聚焦，所以 PRESS 照瀏覽器的順序自己送；
+// 真鍵盤、真滑鼠的結果要在瀏覽器試
+describe('WafWebhookDialog focus', () => {
+  const until = (check: () => void) => vi.waitFor(check, { timeout: 5000 })
+  const wrap = () => document.querySelector<HTMLElement>('.ant-modal-wrap')!
+  const el = (selector: string) => wrap().querySelector<HTMLElement>(selector)
+  const inDialog = () => wrap().contains(document.activeElement)
+  const send = (target: Element, type: string, key: string, keyCode: number) =>
+    target.dispatchEvent(new KeyboardEvent(type, { key, keyCode, bubbles: true, cancelable: true }))
+
+  const PRESS: Record<string, (button: HTMLElement) => void> = {
+    Enter: (button) => {
+      button.focus()
+      if (send(button, 'keydown', 'Enter', 13)) button.click()
+    },
+    Space: (button) => {
+      button.focus()
+      const down = send(button, 'keydown', ' ', 32)
+      if (send(button, 'keyup', ' ', 32) && down) button.click()
+    },
+    mouse: (button) => {
+      if (button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))) button.focus()
+      button.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+      button.click()
+    },
+  }
+  const WAYS = Object.keys(PRESS)
+
+  let trigger: HTMLButtonElement
+  beforeEach(() => {
+    trigger = document.body.appendChild(document.createElement('button'))
+    trigger.focus()
+  })
+  afterEach(() => trigger.remove())
+
+  /** 第一次讀取失敗、對話框已接手焦點；transition 不用替身，Modal 才會在動畫結束後處理焦點 */
+  async function openFailed() {
+    fetchWafWebhook.mockRejectedValueOnce(new Error('first'))
+    const w = mount(WafWebhookDialog, {
+      props: { open: true, 'onUpdate:open': (open: boolean) => { void w.setProps({ open }) } },
+      global: { stubs: { transition: false } },
+      attachTo: document.body,
+    })
+    await until(() => expect([inDialog(), !!el('.waf-webhook-retry')]).toEqual([true, true]))
+    return w
+  }
+
+  function pendingLoad() {
+    let resolve!: (settings: unknown) => void
+    let reject!: (error: unknown) => void
+    fetchWafWebhook.mockReturnValueOnce(new Promise((ok, fail) => { resolve = ok; reject = fail }))
+    return { resolve, reject }
+  }
+
+  async function retry(way = 'Enter') {
+    PRESS[way](el('.waf-webhook-retry')!)
+    await flushPromises()
+    expect(el('.waf-webhook-loading')).not.toBeNull()
+  }
+
+  /** 不先按 Tab：按鍵從目前的焦點送出，焦點掉到 body 時對話框收不到 */
+  async function escape() {
+    send(document.activeElement!, 'keydown', 'Escape', 27)
+    await until(() => expect([wrap().style.display, document.activeElement === trigger]).toEqual(['none', true]))
+  }
+
+  it.each(WAYS)('Escape closes while a retry pressed with %s is loading', async (way) => {
+    await openFailed()
+    pendingLoad()
+    await retry(way)
+    expect(inDialog()).toBe(true)
+    await escape()
+  })
+
+  it.each(WAYS)('focuses the switch after a retry pressed with %s loads', async (way) => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry(way)
+    load.resolve(saved)
+    await flushPromises()
+    expect(document.activeElement).toBe(el('#waf-webhook-enabled'))
+    await escape()
+  })
+
+  it.each(WAYS)('focuses the new retry button after a retry pressed with %s fails', async (way) => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry(way)
+    load.reject(new Error('second'))
+    await flushPromises()
+    expect(el('.waf-webhook-retry')).not.toBeNull()
+    expect(document.activeElement).toBe(el('.waf-webhook-retry'))
+    await escape()
+  })
+
+  it('focuses cancel when the settings are unavailable', async () => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry()
+    load.resolve(null)
+    await flushPromises()
+    expect(document.activeElement).toBe(el('.waf-webhook-cancel'))
+    await escape()
+  })
+
+  it('stays in the dialog when the session expired', async () => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry()
+    load.reject(new SessionExpiredError())
+    await flushPromises()
+    expect(el('.waf-webhook-loading')).not.toBeNull()
+    expect(inDialog()).toBe(true)
+    await escape()
+  })
+
+  it.each([
+    ['loads', (load: ReturnType<typeof pendingLoad>) => load.resolve(saved)],
+    ['fails', (load: ReturnType<typeof pendingLoad>) => load.reject(new Error('second'))],
+  ])('leaves focus where the user moved it when the retry %s', async (_, finish) => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry()
+    el('.waf-webhook-cancel')!.focus()
+    finish(load)
+    await flushPromises()
+    expect(el('.waf-webhook-loading')).toBeNull()
+    expect(document.activeElement).toBe(el('.waf-webhook-cancel'))
+    await escape()
+  })
+
+  it('does not take focus back after closing', async () => {
+    await openFailed()
+    const load = pendingLoad()
+    await retry()
+    await escape()
+    // 焦點不在任何控制項上時最容易被搶走
+    trigger.blur()
+    const focused = vi.spyOn(HTMLElement.prototype, 'focus')
+    load.resolve(saved)
+    await flushPromises()
+    expect(focused).not.toHaveBeenCalled()
+    focused.mockRestore()
+  })
+
+  it('ignores a stale retry and does not move focus after reopening', async () => {
+    const w = await openFailed()
+    const stale = pendingLoad()
+    await retry()
+    await escape()
+
+    const current = pendingLoad()
+    await w.setProps({ open: true })
+    await until(() => expect(inDialog()).toBe(true))
+    const focused = document.activeElement
+    stale.resolve({ ...saved, url: 'https://stale.example.test/' })
+    await flushPromises()
+    expect(el('.waf-webhook-loading')).not.toBeNull()
+    expect(document.activeElement).toBe(focused)
+    current.resolve(saved)
+    await flushPromises()
+    expect(el('#waf-webhook-url')).toHaveProperty('value', saved.url)
+    expect(document.activeElement).toBe(focused)
+    await escape()
   })
 })

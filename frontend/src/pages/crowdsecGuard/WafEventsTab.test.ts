@@ -246,6 +246,36 @@ describe('WafEventsTab behaviour', () => {
     w.unmount()
   })
 
+  it.each([
+    ['loads', () => fetchWafWebhook.mockResolvedValueOnce({ enabled: false }), '#waf-webhook-url'],
+    ['fails again', () => fetchWafWebhook.mockRejectedValueOnce(new Error('second')), '.waf-webhook-retry'],
+  ])('Escape returns focus to the webhook button after a retry %s', async (_, nextReply, shown) => {
+    fetchWafWebhook.mockReset().mockRejectedValueOnce(new Error('first'))
+    nextReply()
+    // transition 不用替身，Modal 才會在關閉後還焦點
+    const w = mount(WafEventsTab, { attachTo: document.body, global: { stubs: { transition: false } } })
+    await flushPromises()
+    const until = (check: () => void) => vi.waitFor(check, { timeout: 5000 })
+    const inDialog = (selector: string) => document.querySelector<HTMLElement>(`.ant-modal-wrap ${selector}`)
+    const trigger = w.get('.waf-webhook-open').element as HTMLButtonElement
+    trigger.focus()
+    trigger.click()
+    await until(() => {
+      expect(inDialog('.waf-webhook-retry')).not.toBeNull()
+      expect(document.activeElement!.closest('.ant-modal-wrap')).not.toBeNull()
+    })
+    const retry = inDialog('.waf-webhook-retry')!
+    retry.focus()
+    retry.click()
+    await flushPromises()
+    expect(fetchWafWebhook).toHaveBeenCalledTimes(2)
+    expect(inDialog(shown)).not.toBeNull()
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+    await until(() => expect(document.activeElement).toBe(trigger))
+    w.unmount()
+  })
+
   it('reports status and site list failures', async () => {
     fetchServers.mockRejectedValue(new Error('s'))
     fetchWafStatus.mockRejectedValue(new Error('st'))
