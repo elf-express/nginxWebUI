@@ -122,3 +122,36 @@ it('reopen prunes vanished values', async () => {
   expect(source.props('value')).toBeUndefined()
   expect(dest.props('value')).toEqual(['B'])
 })
+it.each([
+  ['success', () => Promise.resolve({ ok: true as const })],
+  ['partial failure', () => Promise.resolve({ ok: false as const, msg: 'oops', failed: [] })],
+  ['request error', () => Promise.reject(new Error('failed'))],
+])('%s emits done once and keeps the dialog open', async (_, result) => {
+  vi.spyOn(message, 'error').mockImplementation(vi.fn())
+  vi.spyOn(console, 'error').mockImplementation(vi.fn())
+  vi.mocked(runAsyc).mockImplementation(result)
+  const { submit, run, w } = await show()
+  await submit()
+  expect(w.emitted('done')).toBeUndefined()
+  await run()
+  expect(w.emitted('done')).toHaveLength(1)
+  expect(w.emitted('close')).toBeUndefined()
+})
+it('done waits for the sync to finish', async () => {
+  let finish!: () => void
+  vi.mocked(runAsyc).mockReturnValue(new Promise(resolve => { finish = () => resolve({ ok: true }) }))
+  const { submit, run, w } = await show()
+  await submit()
+  const running = run()
+  await flushPromises()
+  expect(w.emitted('done')).toBeUndefined()
+  finish()
+  await running
+  expect(w.emitted('done')).toHaveLength(1)
+})
+it('failed checks do not emit done', async () => {
+  const { submit, w } = await show(['A'], [])
+  await submit()
+  expect(message.warning).toHaveBeenCalled()
+  expect(w.emitted('done')).toBeUndefined()
+})
