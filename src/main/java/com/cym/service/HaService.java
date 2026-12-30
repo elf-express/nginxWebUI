@@ -48,6 +48,9 @@ public class HaService {
 	/** keepalived 容器每 10 秒寫一次 host.json，超過這個差距當成服務沒在執行 */
 	static final long HOST_MAX_AGE_MS = 30_000;
 
+	/** crowdsec 容器依它延後更新規則的分鐘數；放在與 crowdsec 共用的資料夾 */
+	static final String HUB_SLOT_FILE = "hub-slot";
+
 	private static final Set<String> STATES = Set.of("MASTER", "BACKUP", "FAULT");
 	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -269,6 +272,7 @@ public class HaService {
 		settings.put(ROUTER_ID, String.valueOf(c.routerId()));
 		settings.put(AUTH_PASS, c.authPass());
 		settingService.applyChanges(settings, Set.of());
+		writeHubSlot();
 	}
 
 	/** 移除這一組配對的設定；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
@@ -276,6 +280,27 @@ public class HaService {
 		settingService.applyChanges(Map.of(),
 				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
 						CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS));
+		writeHubSlot();
+	}
+
+	/** 備機晚一小時，兩台的 crowdsec 才不會同時重新載入；沒有啟用主備時和主機一樣 */
+	static String hubSlotOf(String enabled, String role) {
+		return "true".equals(enabled) && "backup".equals(role) ? "60" : "0";
+	}
+
+	/** 內容已相同就不重寫。寫不進去只記 warn 並回 false：錯開更新是輔助，不可以擋下主備的啟用與停用 */
+	public boolean writeHubSlot() {
+		try {
+			Path target = Path.of(homeConfig.home, WafTuningService.DIR, HUB_SLOT_FILE);
+			String content = hubSlotOf(settingService.get(ENABLED), settingService.get(ROLE)) + "\n";
+			if (!content.equals(WafTuningService.readRegular(target))) {
+				replaceFile(target, content, false);
+			}
+			return true;
+		} catch (IOException | RuntimeException e) {
+			logger.warn("cannot write {}", HUB_SLOT_FILE, e);
+			return false;
+		}
 	}
 
 	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
