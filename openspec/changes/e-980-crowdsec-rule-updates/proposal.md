@@ -1,0 +1,7 @@
+- [Linear Spec E-980](https://linear.app/elf-express/issue/E-980)
+- [Linear Plan E-981](https://linear.app/elf-express/issue/E-981)
+- [Linear Plan E-982](https://linear.app/elf-express/issue/E-982)
+- [Linear Plan E-983](https://linear.app/elf-express/issue/E-983)
+- [Linear Plan E-984](https://linear.app/elf-express/issue/E-984)
+- [Linear Plan E-985](https://linear.app/elf-express/issue/E-985)
+- [Linear Plan E-986](https://linear.app/elf-express/issue/E-986)
