@@ -3,6 +3,9 @@
  * 主機是 helpers.js 的共用實例（18080），其他 spec 也在用，所以 stop() 會把它的 ha.* 設定、節點與 ha/ 資料夾還原；
  * 備機是自己起的實例（18091），主機經計數代理（127.0.0.2:18092）連到它。
  * 兩台都沒有 keepalived 容器，由 haService 照 docker/keepalived/nwu-keepalived.sh 的檔案格式代替它。
+ * 只能在 Linux 跑：要能綁 127.0.0.2（整段 127/8 都在 loopback），假 nginx 是 sh 腳本。
+ * 18091、18092 和 100-config-pages-readonly-role.spec.js 共用。workers: 1 只保證單次執行內循序；
+ * 同一個網路命名空間同時跑兩份時，startPair 會明確失敗，不接用也不終止別人的行程。
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -14,7 +17,7 @@ const { DatabaseSync } = require('node:sqlite');
 const {
   BASE_URL, TEST_ADMIN, TEST_CAPTCHA, TEST_DATA_DIR, TEST_PASS, apiPost, loginAs,
 } = require('./helpers');
-const { startInstance } = require('./fixtures/e647-instance');
+const { PREFIX: INSTANCE_PREFIX, startInstance } = require('./fixtures/e647-instance');
 
 const PRIMARY_ADDRESS = '127.0.0.1';
 const STANDBY_ADDRESS = '127.0.0.2';
@@ -320,12 +323,61 @@ async function registerStandby(a, b) {
   return row.id;
 }
 
+/** 綁一次就關掉；綁不了就丟原本的錯誤 */
+function tryListen(port, host) {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen({ port, host }, () => probe.close((err) => (err ? reject(err) : resolve())));
+  });
+}
+
+/** 兩個埠都沒有人在聽才能開始。只看不動：占用的可能是另一份正在跑的測試 */
+async function assertPortsFree() {
+  const probes = [
+    // 備機綁所有位址，測試經 localhost 連它：0.0.0.0 抓得到任何 IPv4 上的監聽，:: 再抓只聽 IPv6 的
+    [STANDBY_PORT, '0.0.0.0'],
+    [STANDBY_PORT, '::'],
+    [PROXY_PORT, STANDBY_ADDRESS],
+  ];
+  for (const [port, host] of probes) {
+    try {
+      await tryListen(port, host);
+    } catch (err) {
+      // 沒有 IPv6 的環境，也就不會有人在 :: 上聽
+      if (host === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(err.code)) continue;
+      if (err.code !== 'EADDRINUSE') throw err;
+      throw new Error(`port ${port} is already in use (checked on ${host}). 100-config-pages-readonly-role.spec.js uses the same port: `
+        + 'two test runs cannot share one network namespace. Nothing was stopped or changed.', { cause: err });
+    }
+  }
+}
+
+/**
+ * 檢查埠之後、備機起來之前，埠仍可能被搶走；startInstance 只要有人回應就當成就緒。
+ * 自己的行程還活著不代表回應的是它，所以再看 startInstance 經 HTTP 建的帳號有沒有落在自己的資料庫。
+ */
+function assertOwnInstance({ proc, dataDir }) {
+  const taken = `port ${STANDBY_PORT} was taken by another process while the standby was starting`;
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    throw new Error(`the standby has ended (exit code ${proc.exitCode}, signal ${proc.signalCode}): ${taken}?`);
+  }
+  let account;
+  try {
+    account = withDb(dataDir, (db) => db.prepare('SELECT id FROM admin WHERE name = ?').get(`${INSTANCE_PREFIX}limited`));
+  } catch (err) {
+    throw new Error(`cannot read the standby database (${err.message}): ${taken}?`, { cause: err });
+  }
+  if (!account) throw new Error(`the server that answered is not the standby: ${taken}`);
+}
+
 /**
  * 起一對實例，還沒有啟用主備；放在 beforeAll，整支 spec 共用。中途失敗時先收掉已經起來的，再丟原本的錯誤。
  * a、b 各有 address、baseURL、dataDir、root、messages、ha（haService）、post(path, form, timeout)；
  * b 另有 instance（startInstance 的結果）、nginx（假 nginx：dir、fail、calls）、remoteId（在主機登記的節點 id）。
  */
 async function startPair() {
+  await assertPortsFree();
   const undo = [];
   /** 倒著收，一步失敗仍做完其餘的；可重複呼叫 */
   async function stop() {
@@ -352,6 +404,7 @@ async function startPair() {
 
     const instance = await startInstance(STANDBY_PORT);
     undo.push(() => instance.stop());
+    assertOwnInstance(instance);
 
     const a = makeNode({ address: PRIMARY_ADDRESS, baseURL: BASE_URL, dataDir: TEST_DATA_DIR, root, messages });
     const b = makeNode({
@@ -421,10 +474,14 @@ function counts(pair) {
   return pair.proxy.counts();
 }
 
-/** 兩端會自己變的值，只記進報告，不拿來比相等；密碼不在裡面（ha.authPass 屬於 PAIR_KEYS） */
+/**
+ * 兩端會自己變的值，只記進報告，不拿來比相等。密碼不在裡面：ha.authPass 屬於 PAIR_KEYS，
+ * 其餘的 ha.* 是識別碼、同步編號與指紋、時間與旗標。
+ * 案例失敗後才讀，所以不丟錯也不久等：讀不到的那一台放 error，另一台照樣留著。
+ */
 async function observed(pair) {
   const read = async (node) => {
-    const { success, msg, obj } = await node.post(`${HA_PATH}status`);
+    const { success, msg, obj } = await node.post(`${HA_PATH}status`, {}, 15_000);
     if (!success) throw new Error(`ha/status on ${node.address}: ${msg}`);
     const rows = withDb(node.dataDir, (db) => db.prepare("SELECT key, value FROM setting WHERE key LIKE 'ha.%' ORDER BY key").all());
     return {
@@ -435,7 +492,10 @@ async function observed(pair) {
       settings: Object.fromEntries(rows.filter((row) => !PAIR_KEYS.includes(row.key)).map((row) => [row.key, row.value])),
     };
   };
-  return { a: await read(pair.a), b: await read(pair.b) };
+  // Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie
+  const settle = (node) => read(node).catch((err) => ({ error: String(err?.message ?? err).split('\n')[0] }));
+  const [a, b] = await Promise.all([settle(pair.a), settle(pair.b)]);
+  return { a, b };
 }
 
 module.exports = { VIP, startPair, haService, countingProxy, settingsBoth, counts, observed, withDb, readIfExists };

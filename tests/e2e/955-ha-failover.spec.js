@@ -10,13 +10,16 @@ const { test, expect } = require('@playwright/test');
 const {
   adminIdByName, apiPost, createLimitedAdmin, csrfPost, fixturePass, login, loginAs, newSessionAs,
 } = require('./helpers');
-const { VIP, startPair, settingsBoth, counts, withDb, readIfExists } = require('./e955-ha-helpers');
+const {
+  VIP, startPair, settingsBoth, counts, observed, withDb, readIfExists,
+} = require('./e955-ha-helpers');
 const { copyPemPair } = require('./fixtures/e553-pem');
 
 const HA = '/adminPage/remote/ha/';
 const NO_CALLS = { apply: 0, release: 0, applyConf: 0 };
 
-test.skip(process.platform === 'win32', '假 nginx 用 sh 腳本');
+test.skip(process.platform !== 'linux',
+  '只在 Linux 跑：計數代理聽 127.0.0.2，需要整段 127/8 都在 loopback（macOS 預設只有 127.0.0.1）；假 nginx 是 sh 腳本');
 
 /** startPair() 的結果；beforeAll 失敗時是 undefined */
 let pair;
@@ -29,7 +32,18 @@ test.beforeAll(async () => {
   pair = await startPair();
 });
 
-test.afterEach(undoAll);
+test.afterEach(async ({}, testInfo) => {
+  try {
+    // 要在還原之前讀，還原後就不是失敗當時的樣子
+    if (pair && testInfo.status !== testInfo.expectedStatus) {
+      await testInfo.attach('ha-observed', {
+        body: JSON.stringify(await observed(pair), null, 2), contentType: 'application/json',
+      });
+    }
+  } finally {
+    await undoAll();
+  }
+});
 
 test.afterAll(async () => {
   test.setTimeout(60_000);
@@ -536,9 +550,10 @@ test('disables on both nodes', async ({ page }) => {
    */
   const disables = (title, { arrange, shown, calls, standby }) => test.step(title, async () => {
     await enable();
-    await openRemotePage(page);
+    const start = await openRemotePage(page);
     const stop = page.locator('button[data-action="ha-disable"]');
     await expect(stop).toBeVisible({ timeout: 15_000 });
+    await expect(start, `${title}: already enabled`).toBeDisabled();
     const enabled = settingsBoth(pair);
     const callsBefore = counts(pair);
     await arrange?.();
@@ -552,6 +567,8 @@ test('disables on both nodes', async ({ page }) => {
       await expect(page.getByText(message, { exact: true }), `${title}: remoteStr.${key}`).toHaveCount(shown.includes(key) ? 1 : 0);
     }
     await expect(statusRegion(page), `${title}: the status region goes away`).toHaveCount(0, { timeout: 15_000 });
+    // 同一頁、不重新載入。備機沒解除或沒放掉 VIP 時也可以按：Spec 是由啟用前檢查擋下並說明原因，不是讓按鈕失效
+    await expect(start, `${title}: can be enabled again`).toBeEnabled();
 
     expect(settingsBoth(pair), title).toEqual({ a: idle.a, b: standby.left ? enabled.b : idle.b });
     expect(added(callsBefore), title).toEqual({ ...NO_CALLS, ...calls });
