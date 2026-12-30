@@ -32,6 +32,7 @@ import cn.hutool.json.JSONUtil;
  * 缺口逐段存在 KEY_GAPS（E-866），重疊或相接的合成一段，最多 {@link #MAX_GAPS} 段；KEY_GAP_FROM／KEY_GAP_TO 是最新一段。
  * <p>
  * 每次同步成功後跑一次自動封鎖（E-941，{@link WafAutoBanService#run(long)}）；它失敗只記 warn，不影響同步結果。
+ * 接著把 Webhook 的門檻判斷交給背景執行緒（E-945，{@link WafWebhookService#onSyncOk(long)}），不等結果。
  */
 @Component
 public class WafEventSyncService {
@@ -75,6 +76,8 @@ public class WafEventSyncService {
 	WafEventService wafEventService;
 	@Inject
 	WafAutoBanService wafAutoBanService;
+	@Inject
+	WafWebhookService wafWebhookService;
 
 	/** 翻頁時換算 since、until 用，每頁送出前讀取 */
 	java.util.function.LongSupplier clock = System::currentTimeMillis;
@@ -154,6 +157,9 @@ public class WafEventSyncService {
 			settingService.applyChanges(changes, Set.of(KEY_LAST_ERROR, KEY_LAST_ERROR_AT));
 			lastLoggedError = null;
 			autoBan(now);
+			if (wafWebhookService != null) {
+				wafWebhookService.onSyncOk(now);
+			}
 			return new SyncResult(OK, added[0], null);
 		} catch (RuntimeException e) {
 			String code = errorCode(e);

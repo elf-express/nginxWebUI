@@ -26,9 +26,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -115,6 +117,10 @@ class HaEnableServiceCheckTest {
 	private volatile String droppedPath;
 	/** 對方收到 ha/host 時，在回應之前寫進本機 host.json 的時間 */
 	private volatile Long hostTimeOnCall;
+	/** 同上，寫進去的網卡 */
+	private volatile String hostNicsOnCall = LOCAL_NICS;
+	/** 對方的 ha/host 前幾次回的內容，用完才回 replies 裡的 */
+	private final Queue<String> firstHostReplies = new ConcurrentLinkedQueue<>();
 	private final CountDownLatch replyNow = new CountDownLatch(1);
 	private final ExecutorService executor = Executors.newCachedThreadPool();
 	private HttpServer server;
@@ -172,7 +178,7 @@ class HaEnableServiceCheckTest {
 					awaitReplyNow();
 				}
 				if (path.equals(HOST_PATH) && hostTimeOnCall != null) {
-					writeHost(hostTimeOnCall, LOCAL_NICS);
+					writeHost(hostTimeOnCall, hostNicsOnCall);
 				}
 				// 轉址的目的地一律回合格的內容：跟著轉址就會被當成正常的回應
 				boolean moved = path.startsWith("/moved");
@@ -181,7 +187,8 @@ class HaEnableServiceCheckTest {
 				if (status == 302) {
 					exchange.getResponseHeaders().set("Location", "/moved" + path);
 				}
-				byte[] bytes = (real ? realReply : replies.getOrDefault(target, "")).getBytes(UTF_8);
+				String first = path.equals(HOST_PATH) ? firstHostReplies.poll() : null;
+				byte[] bytes = (real ? realReply : first != null ? first : replies.getOrDefault(target, "")).getBytes(UTF_8);
 				// 長度 0 在 HttpServer 代表分塊傳送，沒有內容要給 -1
 				exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
 				if (bytes.length > 0) {
@@ -205,6 +212,9 @@ class HaEnableServiceCheckTest {
 		service.versionConfig = new VersionConfig();
 		service.versionConfig.currentVersion = "9.9.9";
 		service.m = messages;
+		// 多數案例的 host.json 不會重寫，不必真的等
+		service.hostWaitMs = 200;
+		service.hostPollMs = 20;
 
 		superAdmin.setType(0);
 		remote.setId("7");
@@ -346,6 +356,76 @@ class HaEnableServiceCheckTest {
 		peerHost("\"interfaces\":" + PEER_NICS + ",\"enabled\":false",
 				"\"interfaces\":[" + nic("eth1", VIP, 8) + "],\"enabled\":true");
 		assertFails(5, "haPeerActive", peer());
+	}
+
+	/** 要比 keepalived 服務兩次寫 host.json 的間隔（10 秒，加上每輪停 1 秒）長 */
+	@Test
+	void item3_waitCoversHostInterval() {
+		assertEquals(15_000, new HaEnableService().hostWaitMs);
+	}
+
+	/** 停用剛完成時，host.json 還是放掉 VIP 之前寫的那份，最多約 10 秒後才重寫 */
+	@Test
+	void item3_vipLeftFromDisable_waitsForNextHostJson() throws Exception {
+		service.hostWaitMs = 10_000;
+		writeHost(System.currentTimeMillis() - 5_000, withVip(LOCAL_NICS));
+		Future<?> rewritten = rewriteHostSoon(LOCAL_NICS);
+		assertNull(service.precheck(superAdmin, remote, VIP));
+		rewritten.get(10, TimeUnit.SECONDS);
+		assertEquals(List.of(VIP + " eth1"), localProbes);
+	}
+
+	@Test
+	void item3_vipStillInNextHostJson_sameAsPrimary() throws Exception {
+		service.hostWaitMs = 10_000;
+		writeHost(System.currentTimeMillis() - 5_000, withVip(LOCAL_NICS));
+		Future<?> rewritten = rewriteHostSoon(withVip(LOCAL_NICS));
+		assertEquals(new HaCheckFail(3, "remoteStr.haSamePrimary", null), service.precheck(superAdmin, remote, VIP));
+		rewritten.get(10, TimeUnit.SECONDS);
+		assertNoCalls();
+	}
+
+	/** 過期的 host.json 不能證明 VIP 還在這一台 */
+	@Test
+	void item3_vipInStaleHostJson_isItem6() throws IOException {
+		writeHost(System.currentTimeMillis() - 60_000, withVip(LOCAL_NICS));
+		assertFails(6, "haStale", local);
+	}
+
+	@Test
+	void item3_vipInHostJsonWrittenAfterPeerReplied_sameAsPrimary() throws IOException {
+		hostNicsOnCall = withVip(LOCAL_NICS);
+		// 一開始看不出來的兩種：沒有 VIP、已過期。第 7、8 項都看不出 VIP 就在這一台，放過去會啟用
+		for (long age : new long[] { 5_000, 60_000 }) {
+			writeHost(System.currentTimeMillis() - age, age == 5_000 ? LOCAL_NICS : withVip(LOCAL_NICS));
+			hostTimeOnCall = System.currentTimeMillis();
+			assertEquals(new HaCheckFail(3, "remoteStr.haSamePrimary", null), service.precheck(superAdmin, remote, VIP));
+		}
+		assertEquals(List.of(), localProbes);
+	}
+
+	@Test
+	void item3_vipInStalePeerHost_isItem6() throws IOException {
+		String stale = HOST.replace(PEER_NICS, withVip(PEER_NICS)).replace("\"hostFresh\":true", "\"hostFresh\":false");
+		replies.put(HOST_PATH, stale);
+		assertFails(6, "haStale", peer());
+	}
+
+	@Test
+	void item3_vipLeftOnPeer_asksAgain() throws IOException {
+		service.hostWaitMs = 10_000;
+		String left = HOST.replace(PEER_NICS, withVip(PEER_NICS));
+		firstHostReplies.addAll(List.of(left, left));
+		assertPasses("對方重寫之後就沒有 VIP");
+		assertEquals(3, calls.stream().filter(call -> HOST_PATH.equals(call.path())).count());
+
+		// 重問時對方的狀態可能變了，要用最後一次的回應
+		firstHostReplies.add(left);
+		peerHost("\"enabled\":false", "\"enabled\":true");
+		assertFails(5, "haPeerActive", peer());
+		firstHostReplies.add(left);
+		peerHost("\"hostFresh\":true", "\"hostFresh\":false");
+		assertFails(6, "haStale", peer());
 	}
 
 	@Test
@@ -1042,6 +1122,22 @@ class HaEnableServiceCheckTest {
 
 	private void writeHost(long time, String interfaces) throws IOException {
 		Files.writeString(hostFile(), "{\"time\":" + time + ",\"interfaces\":" + interfaces + "}");
+	}
+
+	/** 網卡清單另外加上 VIP，像 keepalived 加在同一張網卡上那樣 */
+	private static String withVip(String nics) {
+		String iface = nics.contains("eth1") ? "eth1" : "eth0";
+		return nics.substring(0, nics.length() - 1) + "," + nic(iface, VIP, 8) + "]";
+	}
+
+	/** 檢查開始之後 keepalived 服務才重寫 host.json；換檔和真的一樣是 rename */
+	private Future<?> rewriteHostSoon(String nics) {
+		return executor.submit(() -> {
+			TimeUnit.MILLISECONDS.sleep(500);
+			Path next = home.resolve("ha/.host.json.next");
+			Files.writeString(next, "{\"time\":" + System.currentTimeMillis() + ",\"interfaces\":" + nics + "}");
+			return Files.move(next, hostFile(), StandardCopyOption.ATOMIC_MOVE);
+		});
 	}
 
 	private Path hostFile() {

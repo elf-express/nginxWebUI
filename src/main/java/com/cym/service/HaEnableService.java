@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.noear.solon.annotation.Component;
@@ -99,6 +100,10 @@ public class HaEnableService {
 	/** 要比對方等釋放回執的上限（HaService.releaseWaitMs，10 秒）長 */
 	int releaseReadTimeoutMs = 15_000;
 
+	/** 等 host.json 換成新的一份的上限；keepalived 服務每 10 秒寫一次，另加每輪與寫檔的時間 */
+	long hostWaitMs = 15_000;
+	long hostPollMs = 500;
+
 	/** 同時只啟用一個 */
 	private final ReentrantLock enabling = new ReentrantLock();
 	/**
@@ -110,6 +115,7 @@ public class HaEnableService {
 	/**
 	 * 在這一台（主機）對一台節點啟用主備，成功回 null。備機先寫，確認成功後主機才寫。
 	 * 一般最久約 5 分半（探測 10＋15 秒、備機套用 nginx 設定 5 分鐘）；備機寫入主備設定與解除時都等不到回應的話，再多 30 秒。
+	 * 網卡清單裡已經有這個 VIP 時，每台另外最多等 hostWaitMs，備機再加最後一次查詢的逾時。
 	 */
 	public Failure enable(Admin admin, String remoteId, String vip) {
 		if (!enabling.tryLock()) {
@@ -381,6 +387,8 @@ public class HaEnableService {
 	/**
 	 * 啟用前的檢查，停在第一個不過的項目，全過回 null。順序照 Spec「錯誤處理」，第 1 到 4 項不必問對方，
 	 * 只有第 3 項的「等於對方其他網卡的位址」要等第 5 項拿到對方的網卡才能查。
+	 * 剛停用時 host.json 還是放掉 VIP 之前寫的那份，所以網卡上有這個 VIP 時要等到下一份才算數；過期的不算，由第 6 項擋。
+	 * 本機在第 6 項重讀的那份有這個 VIP 時，也回第 3 項。
 	 * 不寫主備設定與 keepalived.conf。會動到的只有：第 2 項收掉已確認的舊釋放請求、第 8 項探測用的暫時檔案，
 	 * 以及第 10 項請對方套用 nginx 設定，成功時清掉兩端這一組的待套用。
 	 */
@@ -395,9 +403,7 @@ public class HaEnableService {
 		if (!isIpv4(vip)) {
 			return new HaCheckFail(3, "remoteStr.haFormat", null);
 		}
-		// 沒有 host.json 就先略過，第 6 項會擋
-		HaHost known = haService.readHost();
-		if (known != null && known.interfaces().stream().anyMatch(nic -> vip.equals(nic.address()))) {
+		if (isStillOnThisNode(vip)) {
 			return new HaCheckFail(3, "remoteStr.haSamePrimary", null);
 		}
 		if (vip.equals(b.getIp())) {
@@ -417,29 +423,24 @@ public class HaEnableService {
 		if (!peerVersion.equals(versionConfig.currentVersion)) {
 			return new HaCheckFail(5, "remoteStr.haVersion", peer);
 		}
-		JsonNode reply = postPeer(b, "/adminPage/remote/ha/host", Map.of(), queryReadTimeoutMs);
-		if (reply == null) {
-			return new HaCheckFail(5, "remoteStr.haUnreachable", peer);
-		}
-		JsonNode success = reply.path("success");
-		if (success.isBoolean() && !success.booleanValue()) {
-			// 節點的 creditKey 屬於對方的受限帳號
-			return new HaCheckFail(5, "remoteStr.noPermission", peer);
-		}
-		JsonNode peerStatus = reply.path("obj");
-		JsonNode peerEnabled = peerStatus.path("enabled");
-		JsonNode peerReleasePending = peerStatus.path("releasePending");
-		// 不是布林時 booleanValue 回 false，會把看不懂的回應當成沒有主備
-		if (!success.booleanValue() || !peerEnabled.isBoolean() || !peerReleasePending.isBoolean()) {
-			return new HaCheckFail(5, "remoteStr.haVersion", peer);
-		}
-		if (peerEnabled.booleanValue() || peerReleasePending.booleanValue()) {
-			return new HaCheckFail(5, "remoteStr.haPeerActive", peer);
-		}
-
-		HaHost peerHost = peerHost(peerStatus.path("interfaces"));
-		if (peerHost.interfaces().stream().anyMatch(nic -> vip.equals(nic.address()))) {
-			return new HaCheckFail(3, "remoteStr.haSameStandby", null);
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(hostWaitMs);
+		JsonNode peerStatus;
+		HaHost peerHost;
+		while (true) {
+			JsonNode reply = postPeer(b, "/adminPage/remote/ha/host", Map.of(), queryReadTimeoutMs);
+			HaCheckFail fail = checkPeerStatus(reply, peer);
+			if (fail != null) {
+				return fail;
+			}
+			peerStatus = reply.path("obj");
+			peerHost = peerHost(peerStatus.path("interfaces"));
+			if (!peerStatus.path("hostFresh").booleanValue() || !hasAddress(peerHost, vip)) {
+				break;
+			}
+			// 對方沒有回 host.json 的時間，分不出是不是新的一份，只能等到 VIP 不見或時間到
+			if (!pauseUntil(deadline)) {
+				return new HaCheckFail(3, "remoteStr.haSameStandby", null);
+			}
 		}
 
 		String local = m.get("remoteStr.local");
@@ -450,6 +451,10 @@ public class HaEnableService {
 		}
 		if (!haService.isFresh(host, System.currentTimeMillis())) {
 			return new HaCheckFail(6, "remoteStr.haStale", local);
+		}
+		// 第 3 項看的那份沒有 VIP 或已過期，這份有就是真的在這一台。後面的 nicFor 會略過 VIP，ARP 也問不到自己，不擋就漏掉了
+		if (hasAddress(host, vip)) {
+			return new HaCheckFail(3, "remoteStr.haSamePrimary", null);
 		}
 		if (!peerStatus.path("hostExists").booleanValue()) {
 			return new HaCheckFail(6, "remoteStr.haMissing", peer);
@@ -473,6 +478,58 @@ public class HaEnableService {
 
 		HaCheckFail used = checkVipUnused(b, vip, nic.name());
 		return used != null ? used : checkConfigApplied(b);
+	}
+
+	/** 本機的 host.json 有這個 VIP 時，等到下一份還有才回 true；等不到下一份也當成還在。過期的回 false，由第 6 項擋 */
+	private boolean isStillOnThisNode(String vip) {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(hostWaitMs);
+		HaHost first = haService.readHost();
+		HaHost host = first;
+		while (host != null && hasAddress(host, vip) && haService.isFresh(host, System.currentTimeMillis())) {
+			if (host.time() != first.time() || !pauseUntil(deadline)) {
+				return true;
+			}
+			host = haService.readHost();
+		}
+		return false;
+	}
+
+	/** 第 5 項裡看對方 ha/host 的部分 */
+	private static HaCheckFail checkPeerStatus(JsonNode reply, String peer) {
+		if (reply == null) {
+			return new HaCheckFail(5, "remoteStr.haUnreachable", peer);
+		}
+		JsonNode success = reply.path("success");
+		if (success.isBoolean() && !success.booleanValue()) {
+			// 節點的 creditKey 屬於對方的受限帳號
+			return new HaCheckFail(5, "remoteStr.noPermission", peer);
+		}
+		JsonNode enabled = reply.path("obj").path("enabled");
+		JsonNode releasePending = reply.path("obj").path("releasePending");
+		// 不是布林時 booleanValue 回 false，會把看不懂的回應當成沒有主備
+		if (!success.booleanValue() || !enabled.isBoolean() || !releasePending.isBoolean()) {
+			return new HaCheckFail(5, "remoteStr.haVersion", peer);
+		}
+		return enabled.booleanValue() || releasePending.booleanValue() ? new HaCheckFail(5, "remoteStr.haPeerActive", peer) : null;
+	}
+
+	private static boolean hasAddress(HaHost host, String address) {
+		return host.interfaces().stream().anyMatch(nic -> address.equals(nic.address()));
+	}
+
+	/** 停一下再重看；時間已到或執行緒被中斷時不等，回 false */
+	private boolean pauseUntil(long deadline) {
+		long left = deadline - System.nanoTime();
+		if (left <= 0) {
+			return false;
+		}
+		try {
+			TimeUnit.NANOSECONDS.sleep(Math.min(left, TimeUnit.MILLISECONDS.toNanos(hostPollMs)));
+			return true;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		}
 	}
 
 	/** 第 8 項：兩台都要問，只有其中一台碰得到的機器也算有人用。沒有明確的答案不可以當成沒有人用 */

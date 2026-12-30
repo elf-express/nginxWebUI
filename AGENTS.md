@@ -42,7 +42,7 @@ Entry point: [com.cym.NginxWebUI](src/main/java/com/cym/NginxWebUI.java) — `@S
 
 **Stack in one line:** Java 17 + **Solon 3.10.7（不是 Spring Boot）** · 前端只有 Vue 3 + ant-design-vue 一套（`frontend/`，E-206 起）——
 21 個 Vite 入口＝外框 `adminShell` ＋ admin／basic／conf／crowdsecGuard／export／http／log／logTail／login／monitor／noServer／operateLog／protectionCert／remote／server／siteResource／sso／stream／template／upstream；
-Freemarker 只輸出頁面外殼（版型沿用 layui.css）· SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
+Freemarker 只輸出頁面外殼（版面與基礎樣式在 `static/css/adminPage/page-shell.css`）· SQLite／PostgreSQL／MySQL 走自寫的 `SqlHelper`（不是 JPA）·
 Maven fat jar · Playwright E2E + JUnit 5 單元測試 · Docker Compose（PG + 可選 CrowdSec）。
 細節見 [stack-and-layout.md](docs/memory/stack-and-layout.md)。
 

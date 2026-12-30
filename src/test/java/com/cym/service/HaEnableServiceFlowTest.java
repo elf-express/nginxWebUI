@@ -15,6 +15,7 @@ import java.net.ServerSocket;
 import java.net.URLDecoder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -94,6 +96,8 @@ class HaEnableServiceFlowTest {
 	/** 一台完整的 nginxWebUI，不含 HTTP */
 	private static final class Node {
 		final Path ha;
+		private final String nic;
+		private final String ip;
 		final InMemorySqlHelper sql = new InMemorySqlHelper();
 		/** 寫這個鍵就失敗，例外訊息帶著要寫的值 */
 		volatile String failKey;
@@ -146,8 +150,9 @@ class HaEnableServiceFlowTest {
 
 		Node(Path home, String nic, String ip) throws IOException {
 			ha = Files.createDirectories(home.resolve("ha"));
-			Files.writeString(ha.resolve("host.json"), "{\"time\":" + System.currentTimeMillis() + ",\"interfaces\":[{\"name\":\"" + nic
-					+ "\",\"address\":\"" + ip + "\",\"prefix\":8}]}");
+			this.nic = nic;
+			this.ip = ip;
+			writeHost(System.currentTimeMillis(), false);
 			settings.sqlHelper = sql;
 			messages.setSettingService(settings);
 			VersionConfig version = new VersionConfig();
@@ -165,6 +170,8 @@ class HaEnableServiceFlowTest {
 			enabler.haSyncService = sync;
 			enabler.versionConfig = version;
 			enabler.m = messages;
+			enabler.hostWaitMs = 2_000;
+			enabler.hostPollMs = 20;
 
 			admin.setType(0);
 			sql.insertOrUpdate(admin);
@@ -186,6 +193,15 @@ class HaEnableServiceFlowTest {
 			ReflectUtil.setFieldValue(controller, "haEnableService", enabler);
 			ReflectUtil.setFieldValue(controller, "settingService", settings);
 			ReflectUtil.setFieldValue(controller, "versionConfig", version);
+		}
+
+		/** keepalived 服務每 10 秒寫一次的網卡清單；用 rename 換檔 */
+		void writeHost(long time, boolean vipHere) throws IOException {
+			String own = "{\"name\":\"" + nic + "\",\"address\":\"" + ip + "\",\"prefix\":8}";
+			String vip = ",{\"name\":\"" + nic + "\",\"address\":\"" + VIP + "\",\"prefix\":8}";
+			Path next = ha.resolveSibling("host.json.next");
+			Files.writeString(next, "{\"time\":" + time + ",\"interfaces\":[" + own + (vipHere ? vip : "") + "]}");
+			Files.move(next, ha.resolve("host.json"), StandardCopyOption.ATOMIC_MOVE);
 		}
 
 		/** 依現在的請求寫回執：VIP 已不在網卡上 */
@@ -757,6 +773,55 @@ class HaEnableServiceFlowTest {
 			assertFalse(node.service.recheckRelease());
 		}
 		assertEnabled();
+	}
+
+	@Test
+	void reenable_rightAfterDisable_vipLeftOnPrimary() throws Exception {
+		assertReenabledWhileVipLeft(primary);
+	}
+
+	@Test
+	void reenable_rightAfterDisable_vipLeftOnStandby() throws Exception {
+		assertReenabledWhileVipLeft(standby);
+	}
+
+	/** 停用一完成就用同一個 VIP 再啟用：這一台的 host.json 還是放掉 VIP 之前寫的，稍後才重寫 */
+	private void assertReenabledWhileVipLeft(Node holder) throws Exception {
+		primary.enabler.hostWaitMs = 10_000;
+		assertEnabled();
+		holder.writeHost(System.currentTimeMillis() - 5_000, true);
+		assertDisabled();
+		assertReleased(holder);
+		Future<?> rewritten = executor.submit(() -> {
+			TimeUnit.MILLISECONDS.sleep(500);
+			holder.writeHost(System.currentTimeMillis(), false);
+			return null;
+		});
+		assertEnabled();
+		rewritten.get(10, TimeUnit.SECONDS);
+		assertPaired();
+	}
+
+	/** 停用後 VIP 還在網卡上（別人加的）就不能再啟用 */
+	@Test
+	void reenable_vipStillOnNode_refused() throws Exception {
+		for (Node holder : List.of(primary, standby)) {
+			assertEnabled();
+			assertDisabled();
+			long applied = count(APPLY);
+			holder.writeHost(System.currentTimeMillis() - 5_000, true);
+			Future<?> rewritten = executor.submit(() -> {
+				TimeUnit.MILLISECONDS.sleep(500);
+				holder.writeHost(System.currentTimeMillis(), true);
+				return null;
+			});
+			assertFailed(holder == primary ? "haSamePrimary" : "haSameStandby");
+			rewritten.get(10, TimeUnit.SECONDS);
+			assertEquals(applied, count(APPLY));
+			assertReleased(primary);
+			assertReleased(standby);
+			holder.writeHost(System.currentTimeMillis(), false);
+		}
 	}
 
 	/** 新的釋放請求不可以被當成已確認的舊請求收掉 */
