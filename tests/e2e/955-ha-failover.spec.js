@@ -372,10 +372,21 @@ test('shows holder and config states', async ({ page }) => {
     serverJson: JSON.stringify({ proxyType: 0, serverName, listen: '18993', enable: true }), serverParamJson: '[]', locationJson: '[]',
   });
   expect(saved.success, `add a reverse proxy on the primary: ${saved.msg}`).toBe(true);
+  // 從這次載入起不排頁面的 30 秒定期重讀（RemotePage.vue 的 HA_POLL_MS），之後狀態區只能靠同步完的那次重讀更新
+  await page.addInitScript(() => {
+    const { setInterval } = window;
+    window.e955SkippedPolls = 0;
+    window.setInterval = (handler, ms, ...args) => {
+      if (ms !== 30_000) return setInterval.call(window, handler, ms, ...args);
+      window.e955SkippedPolls += 1;
+      return 0;
+    };
+  });
   await page.reload();
   const hint = text('haSync', text('asycSelect'));
   await expect(statusField(page, 'config')).toHaveText(text('haDifferent'), { timeout: 15_000 });
   await expect(statusRegion(page)).toContainText(hint);
+  expect(await page.evaluate(() => window.e955SkippedPolls), 'the 30-second status poll must be off').toBe(1);
   expect(serverIn(pair.b), 'the standby does not have it yet').toBeUndefined();
 
   // 只同步反向代理那一類，由本機到備機
@@ -394,7 +405,7 @@ test('shows holder and config states', async ({ page }) => {
   await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
   await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
 
-  // 同步視窗還開著，也沒有重新載入：同步完狀態區就要更新。逾時比 30 秒的定期重讀短，不是等它
+  // 同步視窗還開著，沒有重新載入，定期重讀也關了：同步完狀態區要自己更新
   await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 15_000 });
   await expect(statusRegion(page)).not.toContainText(hint);
   await expect(dialog).toBeVisible();
@@ -582,6 +593,8 @@ test('disables on both nodes', async ({ page }) => {
 });
 
 test('limited admin reads status but cannot operate', async ({ browser }) => {
+  // 要建帳號與群組、全部同步、啟用，再另開一個登入；光是啟用一個請求的上限就有 60 秒，和預設相同
+  test.setTimeout(120_000);
   // 受限帳號只看得到自己群組的節點：把備機放進它的群組，那一列有出現，「沒有啟用鈕」才有意義
   const account = await limitedAccount();
   const groupName = `e955-group-${Date.now()}`;
