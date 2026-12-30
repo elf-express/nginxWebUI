@@ -7,6 +7,8 @@
 const { test, expect } = require('@playwright/test');
 const { startPair, settingsBoth, counts } = require('./e955-ha-helpers');
 
+test.skip(process.platform === 'win32', '假 nginx 用 sh 腳本');
+
 /** startPair() 的結果；beforeAll 失敗時是 undefined */
 let pair;
 

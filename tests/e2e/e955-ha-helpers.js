@@ -390,10 +390,10 @@ function confSnapshot(node) {
     throw err;
   }
   try {
-    // 從同一個 fd 讀，內容與修改時間才屬於同一份檔案；毫秒分不出很快的重寫
+    // 從同一個 fd 讀，內容與修改時間才屬於同一份檔案；毫秒分不出很快的重寫，所以用奈秒
     const { mtimeNs } = fs.fstatSync(fd, { bigint: true });
     const content = fs.readFileSync(fd, 'utf8').replace(/(auth_pass\s+)(\S+)/g, (_, head, pass) => head + digest(pass));
-    return { exists: true, content, mtimeNs };
+    return { exists: true, content, mtimeNs: String(mtimeNs) };
   } finally {
     fs.closeSync(fd);
   }
@@ -408,7 +408,10 @@ function pairSettings(node) {
   return { settings, conf: confSnapshot(node) };
 }
 
-/** 兩端不該變的部分：配對設定與 keepalived.conf。同步執行，不必 await */
+/**
+ * 兩端不該變的部分：配對設定與 keepalived.conf（內容與修改時間）。同步執行，不必 await。
+ * mtimeNs 是奈秒的十進位字串：BigInt 不能 JSON.stringify，會蓋掉真正的失敗原因。
+ */
 function settingsBoth(pair) {
   return { a: pairSettings(pair.a), b: pairSettings(pair.b) };
 }
