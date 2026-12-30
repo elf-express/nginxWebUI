@@ -18,7 +18,7 @@ const VERSION_LINE = 'ARG CS_NGINX_BOUNCER_VERSION=';
 const SHA256_LINE = 'ARG CS_NGINX_BOUNCER_SHA256=';
 const EXPECTED_LINE = 'EXPECTED_VERSION=';
 const PULL_LIMIT = 1000;
-// 映像裝的 crowdsecurity/crs 當作 4.0
+// 映像裝的 crowdsecurity/crs 當作 4.0；映像換成較新的 CRS collection 時，這個值要人工跟著調高
 const CURRENT_CRS = '4.0';
 
 function versionParts(version) {
