@@ -553,4 +553,101 @@ describe('WafWebhookDialog focus', () => {
     expect(document.activeElement).toBe(focused)
     await escape()
   })
+
+  const SEND = {
+    save: { button: '.waf-webhook-save', request: saveWafWebhook, busy: 'crowdsecGuardStr.wafSaving' },
+    test: { button: '.waf-webhook-test', request: testWafWebhook, busy: 'crowdsecGuardStr.wafWebhookTesting' },
+  }
+  type Send = keyof typeof SEND
+  const SENDS = Object.keys(SEND) as Send[]
+  const resultText = () => el('.waf-webhook-result')?.textContent ?? ''
+
+  /** 開好對話框、改一個值，按下「儲存」或「測試傳送」後停在等待回應；等待時焦點要在內容區 */
+  async function pressSend(name: Send, way = 'Enter') {
+    fetchWafWebhook.mockResolvedValueOnce(saved)
+    const w = mount(WafWebhookDialog, {
+      props: { open: true, 'onUpdate:open': (open: boolean) => { void w.setProps({ open }) } },
+      global: { stubs: { transition: false } },
+      attachTo: document.body,
+    })
+    await until(() => expect([inDialog(), !!el('.waf-webhook-save')]).toEqual([true, true]))
+    const threshold = el('#waf-webhook-threshold') as HTMLInputElement
+    threshold.value = '30'
+    threshold.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    const answer = deferred()
+    SEND[name].request.mockReturnValueOnce(answer.promise)
+    PRESS[way](el(SEND[name].button)!)
+    await flushPromises()
+    expect(resultText()).toContain(SEND[name].busy)
+    expect(document.activeElement).toBe(el('.waf-webhook-panel'))
+    return { w, answer }
+  }
+
+  it.each(SENDS)('Escape closes while %s is waiting', async (name) => {
+    await pressSend(name)
+    await escape()
+  })
+
+  it.each([
+    ['save', 'succeeds', '.waf-webhook-cancel'],
+    ['save', 'fails', '.waf-webhook-save'],
+    ['test', 'succeeds', '.waf-webhook-test'],
+    ['test', 'fails', '.waf-webhook-test'],
+  ].flatMap((row) => WAYS.map((way) => [...row, way])))('after %s %s focus moves to %s (%s)', async (name, outcome, target, way) => {
+    const { answer } = await pressSend(name as Send, way)
+    fetchWafWebhook.mockResolvedValueOnce({ ...saved, threshold: 30 })
+    if (outcome === 'succeeds') answer.resolve({ ok: true })
+    else answer.reject(new ApiError('boom'))
+    await flushPromises()
+    expect(document.activeElement).toBe(el(target))
+    await escape()
+  })
+
+  it('focuses cancel when the settings become unavailable after saving', async () => {
+    const { answer } = await pressSend('save')
+    fetchWafWebhook.mockResolvedValueOnce(null)
+    answer.resolve()
+    await flushPromises()
+    expect(el('.waf-webhook-unavailable')).not.toBeNull()
+    expect(document.activeElement).toBe(el('.waf-webhook-cancel'))
+    await escape()
+  })
+
+  it.each(SENDS)('leaves focus where the user moved it while %s was waiting', async (name) => {
+    const { answer } = await pressSend(name)
+    el('#waf-webhook-url')!.focus()
+    answer.reject(new ApiError('boom'))
+    await flushPromises()
+    expect(resultText()).not.toContain(SEND[name].busy)
+    expect(document.activeElement).toBe(el('#waf-webhook-url'))
+    await escape()
+  })
+
+  it.each(SENDS)('does not take focus back when %s answers after closing', async (name) => {
+    const { answer } = await pressSend(name)
+    await escape()
+    trigger.blur()
+    const focused = vi.spyOn(HTMLElement.prototype, 'focus')
+    answer.reject(new ApiError('boom'))
+    await flushPromises()
+    expect(focused).not.toHaveBeenCalled()
+    focused.mockRestore()
+  })
+
+  it.each(SENDS)('ignores a stale %s answer after reopening', async (name) => {
+    const { w, answer } = await pressSend(name)
+    await escape()
+    fetchWafWebhook.mockResolvedValueOnce(saved)
+    await w.setProps({ open: true })
+    await until(() => expect(inDialog()).toBe(true))
+    // 放在內容區：沒有擋掉舊回應時，焦點就會被移走
+    el('.waf-webhook-panel')!.focus()
+    answer.reject(new ApiError('boom'))
+    await flushPromises()
+    expect(resultText()).toBe('')
+    expect(document.activeElement).toBe(el('.waf-webhook-panel'))
+    await escape()
+  })
 })

@@ -494,4 +494,84 @@ test.describe('WAF Webhook 通知對話框', () => {
       }
     });
   }
+
+  // 按下後「重試」會消失，「儲存」「測試傳送」會停用；焦點要是掉到 body，對話框就收不到 Esc
+  const FOCUS_PRESS = {
+    Enter: async (page, button) => {
+      await button.focus();
+      await page.keyboard.press('Enter');
+    },
+    Space: async (page, button) => {
+      await button.focus();
+      await page.keyboard.press('Space');
+    },
+    mouse: (page, button) => button.click(),
+  };
+  const RETRY = { button: '.waf-webhook-retry', reply: 'settings', busy: 'wafWebhookLoading' };
+  const SAVE = { button: '.waf-webhook-save', reply: 'save', busy: 'wafSaving' };
+  const TEST = { button: '.waf-webhook-test', reply: 'test', busy: 'wafWebhookTesting' };
+  // done 是有結果後才出現的文字；lands 是焦點該到的控制項，存好後「儲存」沒有內容可存，所以到「取消」
+  const FOCUS_CASES = [
+    { name: 'retry loads', ...RETRY, response: ok(SAVED), done: 'wafWebhookJson', lands: '#waf-webhook-enabled' },
+    { name: 'retry fails again', ...RETRY, response: fail('500'), done: 'wafWebhookLoadError', lands: '.waf-webhook-retry' },
+    { name: 'save succeeds', ...SAVE, response: ok(), done: 'wafWebhookSaved', lands: '.waf-webhook-cancel' },
+    { name: 'save fails', ...SAVE, response: fail('WAF_WEBHOOK_INVALID'), done: 'wafWebhookSaveError', lands: '.waf-webhook-save' },
+    { name: 'test succeeds', ...TEST, response: ok({ ok: true }), done: 'wafWebhookTestOk', lands: '.waf-webhook-test' },
+    { name: 'test fails', ...TEST, response: ok({ ok: false, reason: 'timeout' }), done: 'wafWebhookTimeout', lands: '.waf-webhook-test' },
+  ];
+
+  /** 開對話框、按下按鈕，停在等待回應的畫面；finish 放行回應並等結果出現 */
+  async function pressAndWait(page, way, { button, reply, busy, response, done }) {
+    const server = await stubWebhook(page);
+    await openWafTab(page);
+    const t = await translator(page);
+    const d = parts(page);
+    if (reply === 'settings') server.settings = fail('500');
+    await openDialog(page);
+    // Modal 開啟動畫結束、接手焦點時才記住關閉後要還焦給誰；太早按，它就記不到入口按鈕
+    await expect.poll(() => d.dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    if (reply !== 'settings') await expectForm(d);
+    if (reply === 'save') {
+      await fillAndLeave(d.threshold, '30');
+      server.settings = ok({ ...SAVED, threshold: 30 });
+    }
+    const waiting = held(response);
+    server[reply] = waiting.response;
+    await FOCUS_PRESS[way](page, d.dialog.locator(button));
+    await expect(d.dialog).toContainText(t(`crowdsecGuardStr.${busy}`));
+    const finish = async () => {
+      waiting.release();
+      await expect(d.dialog).toContainText(t(`crowdsecGuardStr.${done}`));
+      await expect(d.dialog).not.toContainText(t(`crowdsecGuardStr.${busy}`));
+    };
+    return { d, finish };
+  }
+
+  /** 不先按 Tab，直接按 Esc 就要關閉，焦點回到開啟對話框的按鈕 */
+  async function expectEscapeCloses(page, d) {
+    await page.keyboard.press('Escape');
+    await expect(d.dialog, '直接按 Esc 就要關閉').toBeHidden();
+    await expect(page.locator('#crowdsecGuardApp .waf-webhook-open')).toBeFocused();
+  }
+
+  for (const c of FOCUS_CASES) {
+    for (const way of Object.keys(FOCUS_PRESS)) {
+      test(`keeps focus in the dialog after ${c.name} (${way})`, async ({ page }) => {
+        const { d, finish } = await pressAndWait(page, way, c);
+        await finish();
+        await expect(d.dialog.locator(c.lands)).toBeFocused();
+        await expectEscapeCloses(page, d);
+      });
+    }
+  }
+
+  for (const [c, moveTo] of [[FOCUS_CASES[0], '.waf-webhook-cancel'], [FOCUS_CASES[3], '#waf-webhook-url'], [FOCUS_CASES[5], '#waf-webhook-url']]) {
+    test(`leaves focus where the user moved it while waiting (${c.name})`, async ({ page }) => {
+      const { d, finish } = await pressAndWait(page, 'Enter', c);
+      await d.dialog.locator(moveTo).focus();
+      await finish();
+      await expect(d.dialog.locator(moveTo)).toBeFocused();
+      await expectEscapeCloses(page, d);
+    });
+  }
 });

@@ -55,6 +55,8 @@ type Focusable = { focus: () => void }
 const panel = ref<HTMLElement | null>(null)
 const retryButton = ref<Focusable | null>(null)
 const enableSwitch = ref<Focusable | null>(null)
+const testButton = ref<Focusable | null>(null)
+const saveButton = ref<Focusable | null>(null)
 const cancelButton = ref<Focusable | null>(null)
 
 const summary = computed(() => {
@@ -147,8 +149,9 @@ async function save() {
     return
   }
   const sent = trimmed(form.value)
+  holdFocus()
   result.value = { kind: 'saving', text: t('crowdsecGuardStr.wafSaving') }
-  await latest(
+  const applied = await latest(
     async () => {
       await saveWafWebhook(sent)
       // 已經存好了，重讀失敗不算儲存失敗，改以送出的值為準
@@ -171,14 +174,19 @@ async function save() {
       }
     },
   )
+  if (applied) {
+    // 存好後表單沒有改動，「儲存」仍停用，改到「取消」
+    await settleFocus(() => (canSave.value ? saveButton.value : cancelButton.value))
+  }
 }
 
 async function sendTest() {
   if (!canTest.value) {
     return
   }
+  holdFocus()
   result.value = { kind: 'testing', text: t('crowdsecGuardStr.wafWebhookTesting') }
-  await latest(
+  const applied = await latest(
     () => testWafWebhook(testParams(form.value)),
     (o) => {
       if (o.ok && o.value.ok) {
@@ -191,6 +199,9 @@ async function sendTest() {
       }
     },
   )
+  if (applied) {
+    await settleFocus(() => testButton.value)
+  }
 }
 
 watch(open, (value) => {
@@ -305,7 +316,7 @@ async function retry() {
           <Typography.Text type="secondary">{{ summary }}</Typography.Text>
         </p>
         <div class="waf-webhook-actions">
-          <Button class="waf-webhook-test" :disabled="!canTest" @click="sendTest">{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
+          <Button ref="testButton" class="waf-webhook-test" :disabled="!canTest" @click="sendTest">{{ t('crowdsecGuardStr.wafWebhookTest') }}</Button>
           <div v-if="result" class="waf-webhook-result">
             <Alert v-if="result.kind === 'ok' || result.kind === 'error'" :type="result.kind === 'ok' ? 'success' : 'error'" show-icon :message="result.text" />
             <template v-else>
@@ -325,13 +336,13 @@ async function retry() {
     </div>
     <template #footer>
       <Button ref="cancelButton" class="waf-webhook-cancel" @click="open = false">{{ t('crowdsecGuardStr.wafCancel') }}</Button>
-      <Button type="primary" class="waf-webhook-save" :disabled="!canSave" @click="save">{{ t('crowdsecGuardStr.wafSettingsSave') }}</Button>
+      <Button ref="saveButton" type="primary" class="waf-webhook-save" :disabled="!canSave" @click="save">{{ t('crowdsecGuardStr.wafSettingsSave') }}</Button>
     </template>
   </Modal>
 </template>
 
 <style scoped>
-/* 焦點只會由重試或滑鼠點擊移到這裡：滑鼠造成的不顯示外框，鍵盤操作保留瀏覽器的焦點外框 */
+/* 焦點只會由重試、儲存、測試傳送或滑鼠點擊移到這裡：滑鼠造成的不顯示外框，鍵盤操作保留瀏覽器的焦點外框 */
 .waf-webhook-panel:focus:not(:focus-visible) {
   outline: none;
 }
