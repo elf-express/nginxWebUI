@@ -223,7 +223,9 @@ watch(open, (value) => {
             :aria-describedby="hints.url ? 'waf-webhook-url-hint' : undefined"
             @blur="touched.url = true"
           />
-          <p v-if="hints.url" id="waf-webhook-url-hint" class="waf-webhook-hint waf-webhook-url-hint" role="alert">{{ hints.url }}</p>
+          <div class="waf-webhook-hint-slot" :data-hint-a="urlHint('required')" :data-hint-b="urlHint('invalid')">
+            <p v-if="hints.url" id="waf-webhook-url-hint" class="waf-webhook-hint waf-webhook-url-hint" role="alert">{{ hints.url }}</p>
+          </div>
         </FormItem>
         <div class="waf-webhook-numbers">
           <FormItem :label="t('crowdsecGuardStr.wafWebhookWindow')" html-for="waf-webhook-window">
@@ -238,7 +240,9 @@ watch(open, (value) => {
               :aria-describedby="hints.window ? 'waf-webhook-window-hint' : undefined"
               @blur="touched.window = true"
             />
-            <p v-if="hints.window" id="waf-webhook-window-hint" class="waf-webhook-hint waf-webhook-window-hint" role="alert">{{ hints.window }}</p>
+            <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
+              <p v-if="hints.window" id="waf-webhook-window-hint" class="waf-webhook-hint waf-webhook-window-hint" role="alert">{{ hints.window }}</p>
+            </div>
           </FormItem>
           <FormItem :label="t('crowdsecGuardStr.wafWebhookThreshold')" html-for="waf-webhook-threshold">
             <Input
@@ -252,7 +256,9 @@ watch(open, (value) => {
               :aria-describedby="hints.threshold ? 'waf-webhook-threshold-hint' : undefined"
               @blur="touched.threshold = true"
             />
-            <p v-if="hints.threshold" id="waf-webhook-threshold-hint" class="waf-webhook-hint waf-webhook-threshold-hint" role="alert">{{ hints.threshold }}</p>
+            <div class="waf-webhook-hint-slot" :data-hint-a="numberHint('positive', MAX_THRESHOLD)" :data-hint-b="numberHint('range', MAX_THRESHOLD)">
+              <p v-if="hints.threshold" id="waf-webhook-threshold-hint" class="waf-webhook-hint waf-webhook-threshold-hint" role="alert">{{ hints.threshold }}</p>
+            </div>
           </FormItem>
         </div>
       </Form>
@@ -310,10 +316,34 @@ watch(open, (value) => {
   gap: 0 8px;
   align-items: end;
 }
-/* 一行提醒放在欄位原本的下方留白裡，出現時不會把下面的按鈕推走 */
-.waf-webhook-hint {
-  margin: 0 0 -22px;
+/*
+ * 提醒在欄位失焦時才出現；高度一變，下面的按鈕就會在滑鼠按下與放開之間移走，第一下不算點擊。
+ * 所以把可能出現的兩句隱形疊在同一格，先留好目前語言與寬度需要的行數。第一行用欄位原本的下方留白。
+ * 兩個數字欄都用上限較長的那句，留的行數相同，輸入框才會對齊。
+ */
+.waf-webhook-hint-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: -22px;
   line-height: 22px;
+}
+.waf-webhook-hint-slot::before,
+.waf-webhook-hint-slot::after,
+.waf-webhook-hint {
+  grid-area: 1 / 1;
+}
+.waf-webhook-hint-slot::before,
+.waf-webhook-hint-slot::after {
+  visibility: hidden;
+}
+.waf-webhook-hint-slot::before {
+  content: attr(data-hint-a);
+}
+.waf-webhook-hint-slot::after {
+  content: attr(data-hint-b);
+}
+.waf-webhook-hint {
+  margin: 0;
   color: #b42318;
 }
 .waf-webhook-actions,

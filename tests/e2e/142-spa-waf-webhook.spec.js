@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { login } = require('./helpers');
+const { csrfPost, login } = require('./helpers');
 
 // 「CrowdSec 防護」WAF 事件分頁的 Webhook 通知對話框（E-936）：載入、行內提醒、儲存、測試傳送與非超管。
 // 三個端點都用 page.route 替身：這裡只驗畫面與送出的參數，真實的收件、權限與儲存由後端測試驗。
@@ -103,6 +103,20 @@ async function expectForm(d, { enabled = true, url = URL_OK, window = '10', thre
 async function expectButtons(d, { save, test: send }) {
   await expect(d.save).toBeEnabled({ enabled: save });
   await expect(d.test).toBeEnabled({ enabled: send });
+}
+
+/**
+ * 照真人的按法：游標先移到按鈕上，按下與放開之間不再找按鈕；欄位到按下時才失焦。
+ * locator.click() 按下和放開太快，提醒不一定來得及出現，所以分開按，中間等 whilePressed。
+ */
+async function press(page, button, whilePressed) {
+  await button.hover();
+  const before = await button.boundingBox();
+  await page.mouse.down();
+  await whilePressed();
+  const after = await button.boundingBox();
+  await page.mouse.up();
+  return { before, after };
 }
 
 test.describe('WAF Webhook 通知對話框', () => {
@@ -400,4 +414,84 @@ test.describe('WAF Webhook 通知對話框', () => {
     await expect(d.dialog.locator('.waf-webhook-retry')).toHaveCount(0);
     expect(server.calls).toEqual({ settings: 1, save: [], test: [] });
   });
+
+  // 英文提醒較長，窄畫面折更多行，多跑一個 360
+  for (const [lang, width] of [['en_US', 1440], ['zh_TW', 1440], ['zh', 1440], ['en_US', 360]]) {
+    test(`first press works while a wrong field still has focus (${lang}, ${width})`, async ({ page }) => {
+      const setLang = async (value) =>
+        expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: value } })).json()).success).toBe(true);
+      const { lang: original } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
+      await setLang(lang);
+      try {
+        const server = await stubWebhook(page);
+        const d = parts(page);
+
+        /** 重新開啟、填錯一欄，焦點留在欄位裡，提醒還沒出現 */
+        const openAndFill = async (field, value) => {
+          await openDialog(page);
+          await expectForm(d);
+          await d[field].fill(value);
+          await expect(d[field]).toBeFocused();
+          await expect(d.hint(field)).toHaveCount(0);
+        };
+
+        await page.setViewportSize({ width, height: 900 });
+        await openWafTab(page);
+        const t = await translator(page);
+        const REQUIRED = t('crowdsecGuardStr.wafWebhookUrlRequired');
+        const INVALID = t('crowdsecGuardStr.wafWebhookUrlInvalid');
+        const POSITIVE = t('crowdsecGuardStr.wafPositiveInteger');
+        const range = (max) => t('crowdsecGuardStr.wafWebhookRange', 1, max);
+
+        // sent 是按測試該帶的參數；null 表示網址不合格，測試傳送必須停用
+        for (const [field, value, hint, sent] of [
+          ['threshold', '0', POSITIVE, { url: URL_OK, windowMinutes: '10' }],
+          ['threshold', '1000001', range(1000000), { url: URL_OK, windowMinutes: '10' }],
+          ['threshold', '', POSITIVE, { url: URL_OK, windowMinutes: '10' }],
+          ['window', '0', POSITIVE, { url: URL_OK, threshold: '25' }],
+          ['window', '1440.5', POSITIVE, { url: URL_OK, threshold: '25' }],
+          ['window', '1441', range(1440), { url: URL_OK, threshold: '25' }],
+          ['window', '', POSITIVE, { url: URL_OK, threshold: '25' }],
+          ['url', '', REQUIRED, null],
+          ['url', 'https://', INVALID, null],
+        ]) {
+          await test.step(`${field} = ${JSON.stringify(value)}`, async () => {
+            server.calls.test.length = 0;
+            const hintShown = () => expect(d.hint(field)).toHaveText(hint);
+
+            await openAndFill(field, value);
+            if (sent) {
+              const { before, after } = await press(page, d.test, hintShown);
+              await expect.poll(() => server.calls.test, '第一下就要送出').toEqual([sent]);
+              await expect(d.result).toContainText(t('crowdsecGuardStr.wafWebhookTestOk'));
+              expect(after).toEqual(before);
+              await expectForm(d, { [field]: value });
+
+              // 只有一欄有提醒時，兩個輸入框仍對齊，提醒也不蓋到下面的說明
+              const [windowBox, thresholdBox, hintBox, noteBox] = await Promise.all(
+                [d.window, d.threshold, d.hint(field), d.dialog.locator('.waf-webhook-note').first()].map((el) => el.boundingBox()),
+              );
+              expect(thresholdBox.y).toBeCloseTo(windowBox.y, 0);
+              expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(noteBox.y);
+            } else {
+              await expect(d.test).toBeDisabled();
+              await press(page, d.test, () => expect(d.test).toBeDisabled());
+              await expect(d.dialog).toBeVisible();
+              await expect(d.result).toHaveCount(0);
+            }
+            await closeDialog(page);
+
+            await openAndFill(field, value);
+            const { before, after } = await press(page, d.dialog.locator('.waf-webhook-cancel'), hintShown);
+            await expect(d.dialog, '第一下就要關閉').toBeHidden();
+            expect(after).toEqual(before);
+            expect(server.calls.test).toEqual(sent ? [sent] : []);
+            expect(server.calls.save).toEqual([]);
+          });
+        }
+      } finally {
+        await setLang(original);
+      }
+    });
+  }
 });
