@@ -747,14 +747,15 @@ public class AppFilter implements Filter {
 
 	/**
 	 * 轉發的表單本文。operatorSuperAdmin 不是 null 時由主控端決定這一欄：請求自己帶的同名參數不轉發，
-	 * 鍵名也編碼，讓節點解碼後只會看到一個；null 時照原樣轉發。
+	 * 帳號名與鍵名也編碼，讓節點解碼後只會看到一個；null 時照原樣轉發。
 	 */
 	private String buldBody(MultiMap<String> parameterMap, Remote remote, Admin admin, Boolean operatorSuperAdmin)
 			throws UnsupportedEncodingException {
 		List<String> body = new ArrayList<>();
 		body.add("creditKey=" + remote.getCreditKey());
 		if (admin != null) {
-			body.add("adminName=" + admin.getName());
+			String name = admin.getName();
+			body.add("adminName=" + (operatorSuperAdmin != null && name != null ? URLEncoder.encode(name, "UTF-8") : name));
 		}
 
 		for (KeyValues<String> kv : parameterMap) {

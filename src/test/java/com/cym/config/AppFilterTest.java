@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.controller.adminPage.AdminController;
@@ -1478,6 +1479,15 @@ class AppFilterTest {
 		return fields.stream().filter(field -> field.startsWith("operatorSuperAdmin=")).toList();
 	}
 
+	/** 節點會先解碼鍵名，所以用解碼後的名稱比對：只能有一個，值是 false，而且在最後 */
+	private static void assertOnlyForwardedRole(List<String> fields, String label) {
+		List<String> matched = fields.stream()
+				.filter(field -> URLDecoder.decode(field.split("=", 2)[0], StandardCharsets.UTF_8).equalsIgnoreCase("operatorSuperAdmin"))
+				.toList();
+		assertEquals(List.of("operatorSuperAdmin=false"), matched, label);
+		assertEquals("operatorSuperAdmin=false", fields.get(fields.size() - 1), label);
+	}
+
 	@Test
 	void forwardCarriesOperatorRole() throws Throwable {
 		Admin root = storedAdmin("root-operator", 0);
@@ -1496,15 +1506,14 @@ class AppFilterTest {
 		assertEquals(List.of("operatorSuperAdmin=false"), operatorFields(fields));
 		assertTrue(fields.contains("targets=198.18.0.0%2F28"), fields.toString());
 
-		// 節點會先解碼鍵名，所以用解碼後的名稱比對
-		for (String key : List.of("x&operatorSuperAdmin", "operator%53uperAdmin", "OPERATORSUPERADMIN")) {
-			List<String> received = forwardedFields(TARGETS_APPLY, limited, key, "true");
-			List<String> matched = received.stream()
-					.filter(field -> URLDecoder.decode(field.split("=", 2)[0], StandardCharsets.UTF_8).equalsIgnoreCase("operatorSuperAdmin"))
-					.toList();
-			assertEquals(List.of("operatorSuperAdmin=false"), matched, key);
-			assertEquals("operatorSuperAdmin=false", received.get(received.size() - 1), key);
-		}
+		assertAll(List.of("x&operatorSuperAdmin", "operator%53uperAdmin", "OPERATORSUPERADMIN").stream()
+				.map(key -> (Executable) () -> assertOnlyForwardedRole(forwardedFields(TARGETS_APPLY, limited, key, "true"), key)));
+
+		String name = "limited&operatorSuperAdmin=true";
+		List<String> named = forwardedFields(TARGETS_APPLY, storedAdmin(name, 1));
+		assertOnlyForwardedRole(named, name);
+		assertEquals(List.of(name), named.stream().filter(field -> field.startsWith("adminName="))
+				.map(field -> URLDecoder.decode(field.substring("adminName=".length()), StandardCharsets.UTF_8)).toList());
 	}
 
 	@Test
@@ -1513,5 +1522,10 @@ class AppFilterTest {
 		for (String path : List.of("/adminPage/crowdsecGuard/targets/preview", "/adminPage/basic")) {
 			assertEquals(List.of(), operatorFields(forwardedFields(path, root)), path);
 		}
+
+		// 其他路徑的本文格式不變：帳號名與鍵名照原樣，只有值編碼
+		Admin spaced = storedAdmin("root other/paths", 0);
+		assertEquals(List.of("creditKey=k", "adminName=root other/paths", "a b/c[0]=1%2F2+3"),
+				forwardedFields("/adminPage/basic", spaced, "a b/c[0]", "1/2 3"));
 	}
 }
