@@ -4,8 +4,9 @@
  * 備機是自己起的實例（18091），主機經計數代理（127.0.0.2:18092）連到它。
  * 兩台都沒有 keepalived 容器，由 haService 照 docker/keepalived/nwu-keepalived.sh 的檔案格式代替它。
  * 只能在 Linux 跑：要能綁 127.0.0.2（整段 127/8 都在 loopback），假 nginx 是 sh 腳本。
- * 18091、18092 和 100-config-pages-readonly-role.spec.js 共用。workers: 1 只保證單次執行內循序；
- * 同一個網路命名空間同時跑兩份時，startPair 會明確失敗，不接用也不終止別人的行程。
+ * 18091、18092 和 100-config-pages-readonly-role.spec.js 共用。workers: 1 只保證單次執行內循序，
+ * 同一個網路命名空間不要同時跑兩份：啟動前發現埠被占用會明確失敗，不終止別人的行程；
+ * 檢查後、備機綁埠前才被另一份搶走時，可能由 startInstance 先報出不明確的錯誤。
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
