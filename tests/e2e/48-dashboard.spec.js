@@ -622,11 +622,11 @@ test.describe('首頁防護儀表板（E-381）', () => {
         const overflow = () => page.evaluate(() => ({
           page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           body: document.body.scrollWidth - document.body.clientWidth,
-          layuiBody: (() => { const el = document.querySelector('.layui-body'); return el ? el.scrollWidth - el.clientWidth : 0; })(),
+          shellBody: (() => { const el = document.querySelector('.page-shell-body'); return el ? el.scrollWidth - el.clientWidth : 0; })(),
           dashboard: (() => { const el = document.getElementById('dashboardApp'); return el.scrollWidth - el.clientWidth; })(),
         }));
-        await expect(page.locator('.layui-body')).toHaveCount(1); // 容器不見時 overflow() 的 layuiBody 會是 0
-        expect(await overflow(), `width ${width} 不應橫向溢出`).toEqual({ page: 0, body: 0, layuiBody: 0, dashboard: 0 });
+        await expect(page.locator('.page-shell-body')).toHaveCount(1); // 容器不見時 overflow() 的 shellBody 會是 0
+        expect(await overflow(), `width ${width} 不應橫向溢出`).toEqual({ page: 0, body: 0, shellBody: 0, dashboard: 0 });
 
         // 捲到排行：後台外殼的固定／浮動控制項不遮住數值欄與佔比欄
         const rank = page.getByTestId('country-rank');
@@ -806,7 +806,7 @@ test.describe('首頁趨勢圖跟隨容器寬度（E-728）', () => {
       const diff = el => el ? el.scrollWidth - el.clientWidth : 0;
       return {
         page: diff(document.documentElement), body: diff(document.body),
-        layuiBody: diff(document.querySelector('.layui-body')), dashboard: diff(document.getElementById('dashboardApp')),
+        shellBody: diff(document.querySelector('.page-shell-body')), dashboard: diff(document.getElementById('dashboardApp')),
       };
     });
     console.log(info.title, overflow);

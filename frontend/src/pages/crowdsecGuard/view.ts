@@ -217,6 +217,11 @@ export function formatTime(ms: number | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** 時間只到分鐘（直接截掉秒數，不進位）；空值同 formatTime 顯示「—」 */
+export function formatMinute(ms: number | null | undefined): string {
+  return formatTime(ms).replace(/:\d{2}$/, '')
+}
+
 /** WAF 事件分頁的期間選項（天）；0 表示保留期內全部 */
 export const WAF_DAYS = [1, 7, 30, 0]
 /** IP 查詢列出的最近 WAF 事件筆數（與後端 CrowdSecGuardController.RECENT_WAF_EVENTS 相同） */
@@ -232,6 +237,16 @@ export function wafActionKey(action: string): string {
 
 export function wafActionColor(action: string): string {
   return action === 'block' ? 'error' : 'default'
+}
+
+/** 處理提示代碼（suggestBan、falsePositive、alreadyBanned、noAction、logged）對應的標籤文案 */
+export function wafHintKey(code: string): string {
+  return `crowdsecGuardStr.waf${code.charAt(0).toUpperCase()}${code.slice(1)}`
+}
+
+/** 處理提示代碼對應的說明句文案 */
+export function wafHintHelpKey(code: string): string {
+  return `${wafHintKey(code)}Hint`
 }
 
 /** 規則顯示名稱：CRS 規則編號前加 CRS，vpatch 去掉 crowdsecurity/ 前綴 */

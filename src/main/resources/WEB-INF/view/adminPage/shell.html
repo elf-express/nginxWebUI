@@ -2,15 +2,13 @@
      入口載不到時由這裡在外框的位置顯示訊息與重新載入鈕，其他失敗由入口自己顯示（E-818）。 -->
 <div id="adminShellApp" hidden data-css="/js/spa/adminShell.css?v=${(jsrandom!'')?html}"></div>
 <#-- 外框樣式可能正是失敗的原因，失敗畫面的樣式不能放 adminShell.css。
-     z-index 要高於 .layui-body（900），內容往下捲時才不會蓋住訊息；低於舊選單（999）與舊頁首（1000），
-     舊頁（到 E-827 前）的舊外框仍可以操作。 -->
+     z-index 要高於 .page-shell-body（900），內容往下捲時才不會蓋住訊息。 -->
 <style>
 	#adminShellApp[data-shell-failed] { position: fixed; top: 0; left: 0; right: 0; z-index: 950; height: 60px; box-sizing: border-box; overflow: hidden; background: #fff; border-bottom: 1px solid #e8e8e8; }
 	#adminShellApp[data-shell-failed] > [data-load-failed] { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 16px; }
 	#adminShellApp[data-shell-failed] button { flex: none; min-height: 32px; padding: 0 12px; cursor: pointer; }
 	#adminShellApp[data-shell-failed] button:focus-visible { outline: 2px solid #1677ff; outline-offset: 2px; }
-	<#-- class 名稱裡的連字號要跳脫：Vue 頁面的 HTML 不得出現舊側欄的字樣（48-vue-admin-shell 的 LEGACY_MARKS） -->
-	#adminShellApp[data-shell-failed] ~ .layui-body:not(.layui\-side ~ .layui-body) { left: 0; }
+	#adminShellApp[data-shell-failed] ~ .page-shell-body { left: 0; }
 	body:has(#adminShellApp[data-shell-failed]) #specsnap-fab { top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; }
 </style>
 <script type="module">

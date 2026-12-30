@@ -1,0 +1,22 @@
+/* 頁面殼的版面（E-969）。外框啟用後的上、左、右邊界由 shell.css 覆寫，外框載入失敗時由 shell.html 覆寫。 */
+.page-shell {
+	overflow-x: hidden;
+}
+
+.page-shell-body {
+	position: relative;
+	left: 200px;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	z-index: 900;
+	width: auto;
+	box-sizing: border-box;
+}
+
+.page-shell-frame .page-shell-body {
+	position: absolute;
+	top: 60px;
+	bottom: 0;
+	padding-bottom: 44px;
+}

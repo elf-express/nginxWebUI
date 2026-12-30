@@ -47,6 +47,8 @@ export interface AccessLine {
   referer: string
   userAgent: string
   host: string
+  /** The GeoIP country code, as written; empty when the line has no GeoIP fields. */
+  country: string
 }
 
 export type StatusTone = '2xx' | '3xx' | '4xx' | '5xx' | 'other'
@@ -124,6 +126,7 @@ export function parseAccessLine(line: string): AccessLine | null {
     referer,
     userAgent,
     host: trailing[MAX_TRAILING_FIELDS - 1] ?? MISSING,
+    country: trailing[0] ?? '',
   }
 }
 
