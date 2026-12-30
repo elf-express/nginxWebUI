@@ -1,0 +1,67 @@
+package com.cym.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+
+import com.cym.testsupport.TestMessages;
+import com.cym.utils.MessageUtils;
+
+/** E-957：主備功能的 83 個新字串三份語系檔都要有 */
+class HaMessagesTest {
+	private static final List<String> KEYS = List.of(
+			"remoteStr.haEnable", "remoteStr.haEnableFor", "remoteStr.haPrimary", "remoteStr.haStandby", "remoteStr.haVip",
+			"remoteStr.haHint", "remoteStr.haPlaceholder", "remoteStr.haMail", "remoteStr.haCancel",
+			"remoteStr.haChecking", "remoteStr.haPermission", "remoteStr.haExists", "remoteStr.haFormat",
+			"remoteStr.haSamePrimary", "remoteStr.haSameStandby", "remoteStr.haDomain", "remoteStr.haUnreachable",
+			"remoteStr.haVersion", "remoteStr.haMissing", "remoteStr.haStale", "remoteStr.haInterface",
+			"remoteStr.haSubnet", "remoteStr.haUsed", "remoteStr.haSyncFirst", "remoteStr.haCleared", "remoteStr.haApply",
+			"remoteStr.haRollback", "remoteStr.haFailed", "remoteStr.haEnabled", "remoteStr.haStatus",
+			"remoteStr.haHolder", "remoteStr.haConfig", "remoteStr.haMatch", "remoteStr.haDifferent", "remoteStr.haSync",
+			"remoteStr.haUnknown", "remoteStr.haLost", "remoteStr.haDual", "remoteStr.haLoading", "remoteStr.haLoadError",
+			"remoteStr.haEmpty", "remoteStr.haBlocked", "remoteStr.haDisable", "remoteStr.haConfirm", "remoteStr.haImpact",
+			"remoteStr.haLocalConfirm", "remoteStr.haLocalImpact", "remoteStr.haDisabling", "remoteStr.haPartial",
+			"remoteStr.haDisableError", "remoteStr.haDisabled", "remoteStr.haLocalDone", "remoteStr.haRestored",
+			"remoteStr.haPeerActive", "remoteStr.haSyncUnknown", "remoteStr.haPartialSync", "remoteStr.haUndetermined",
+			"remoteStr.haPeerOffline", "remoteStr.haExpired", "remoteStr.haLocalError", "remoteStr.haDetached",
+			"remoteStr.haDetachedConfirm", "remoteStr.haDetachedImpact", "remoteStr.haFormer", "remoteStr.haNotPaired",
+			"remoteStr.haRole", "remoteStr.haHere", "remoteStr.haChanged", "remoteStr.haYes", "remoteStr.haNo",
+			"remoteStr.haPreflight", "remoteStr.haSyncReason", "remoteStr.haCertPending", "remoteStr.haPrimaryOnly",
+			"remoteStr.haCheck", "remoteStr.haApplyStep", "remoteStr.haReload", "remoteStr.haCheckUnknown",
+			"remoteStr.haApplyUnknown", "remoteStr.haReloadUnknown", "remoteStr.haApplyPending", "remoteStr.haRetryDiff",
+			"remoteStr.haFirstCert");
+	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+}");
+
+	@Test
+	void copyTableKeys_inThreeFiles() {
+		MessageUtils messages = TestMessages.load();
+		Map<String, Properties> files = new LinkedHashMap<>();
+		files.put("messages.properties", messages.getProperties());
+		files.put("messages_zh_TW.properties", messages.getPropertiesTW());
+		files.put("messages_en_US.properties", messages.getPropertiesEN());
+
+		assertEquals(83, KEYS.size());
+		for (String key : KEYS) {
+			files.forEach((file, dict) -> {
+				String value = dict.getProperty(key);
+				assertNotNull(value, file + " 缺 " + key);
+				assertFalse(value.isBlank(), file + " 空值 " + key);
+			});
+			List<String> expected = placeholders(messages.getProperties().getProperty(key));
+			files.forEach((file, dict) -> assertEquals(expected, placeholders(dict.getProperty(key)),
+					file + " 的 {n} 與 messages.properties 不同 " + key));
+		}
+	}
+
+	private static List<String> placeholders(String value) {
+		return PLACEHOLDER.matcher(value).results().map(r -> r.group()).sorted().toList();
+	}
+}
