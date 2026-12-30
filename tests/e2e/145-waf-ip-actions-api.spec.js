@@ -12,7 +12,7 @@ const {
 
 // WAF 事件頁一次封鎖或放行多個 IP 與網段的後端（E-940）：targets/preview 與 targets/apply。
 // 本檔另起一個 server（18145）與假 LAPI；解析與判準的細節由 JUnit（CrowdSecTargetServiceTest）驗證。
-// 放行網段（E-954）：只刪本機名單裡段內的 IP 封鎖；經節點放行時，主控端的操作者是超管才會成功（E-974）。
+// 放行網段（E-954）：只刪本機名單裡段內的 IP 封鎖；經節點放行時，主控端的操作者與節點 creditKey 的帳號都是超管才會成功（E-974）。
 
 const PORT = 18145;
 const BASE = `http://localhost:${PORT}`;
