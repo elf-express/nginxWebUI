@@ -24,6 +24,8 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -46,6 +48,7 @@ import com.cym.model.Http;
 import com.cym.model.Location;
 import com.cym.model.Param;
 import com.cym.model.Password;
+import com.cym.model.Remote;
 import com.cym.model.Server;
 import com.cym.model.Stream;
 import com.cym.model.Template;
@@ -56,6 +59,9 @@ import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageArgs;
 import com.cym.utils.MessageUtils;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.util.CharsetUtil;
@@ -63,12 +69,33 @@ import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.http.HtmlUtil;
+import cn.hutool.http.HttpRequest;
+import cn.hutool.http.HttpResponse;
 
 /** 主備同步：每一類同步項目的資料指紋、上次同步的基準、還沒確認套用的類別，以及備機的自動套用（E-959） */
 @Component
 public class HaSyncService {
 	/** 一張表，以及它在封包裡對應的清單 */
 	private record Source(Class<? extends BaseModel> type, Function<AsycPack, List<? extends BaseModel>> rows) {
+	}
+
+	/** 一類現在的狀態：同步編號（沒有基準是 null），以及資料是不是和基準不同（沒有基準也算） */
+	public record CategoryState(String category, String syncId, boolean changed) {
+	}
+
+	/**
+	 * 主機與一個節點的配對狀態。baseline 是 same 或 different，只看基準，不看待套用；
+	 * 連不到時 baseline 與 peerPending 是 null，localPending 照樣有值。
+	 */
+	public record PairState(boolean reachable, String baseline, Map<String, String> localPending, Map<String, String> peerPending) {
+		/** 任一端有類別套用失敗 */
+		public boolean anyFailed() {
+			return localPending.containsValue(FAILED) || peerPending != null && peerPending.containsValue(FAILED);
+		}
+	}
+
+	/** 設定是否一致的判斷：result 是 same、different 或 unknown；applyPending 是還沒確認套用的類別，照 {@link #CATEGORIES} 的順序 */
+	public record Judgement(String result, List<String> applyPending) {
 	}
 
 	/** 每一類涵蓋的表，要和 ConfService.getAsycPack 一致 */
@@ -97,8 +124,20 @@ public class HaSyncService {
 	private static final String PENDING = "ha.applyPending.";
 	private static final String FAILED = "failed";
 	private static final String RESYNCED = "resynced";
+	/** 值是 true 時，主機有續期過的憑證還沒推給備機 */
+	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
+	/** 值是 true 時，主機有首次申請的憑證還沒同步給備機 */
+	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
 	/** 同步編號與來源識別會寫進設定的鍵與值，只收這些字元 */
 	private static final String ID_REGEX = "[A-Za-z0-9-]{1,64}";
+	/** 基準的值；對不上的當成沒有基準 */
+	private static final Pattern BASELINE_VALUE = Pattern.compile("(" + ID_REGEX + "):([0-9a-f]{64})");
+	private static final String SAME = "same";
+	private static final String DIFFERENT = "different";
+	private static final String UNKNOWN = "unknown";
+	private static final int PEER_TIMEOUT_MILLIS = 3000;
+	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 	/** 給人看的原因最多幾個字（code point） */
 	private static final int REASON_LIMIT = 200;
 	/** 重新載入成功時可能出現的輸出；其他輸出（例如 [alert] kill 失敗、找不到指令）看不出 nginx 有沒有收到訊號 */
@@ -175,9 +214,10 @@ public class HaSyncService {
 		return id;
 	}
 
-	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋 */
+	/** 本機同步給一個節點、對方確認後，記下這次各類的基準；snapshot 是打包當下的指紋。憑證給了配對的備機就清掉首次申請的旗標 */
 	public void commitSource(String remoteId, String syncId, Map<String, String> snapshot) {
-		commit(remoteId, syncId, snapshot);
+		boolean certToPeer = snapshot.containsKey("cert") && remoteId.equals(settingService.get("ha.peerId"));
+		commit(remoteId, syncId, snapshot, certToPeer ? Set.of(FIRST_CERT_PENDING) : Set.of());
 	}
 
 	/** 別人同步進本機、寫入完成後，記下這次各類的基準；指紋取自現在的資料庫，因為匯入會改寫部分欄位 */
@@ -187,7 +227,7 @@ public class HaSyncService {
 
 	/** 同上，但用先前取好的指紋：寫入後還要套用時，中間改過的資料不可以算進基準 */
 	public void commitSelf(String syncId, Map<String, String> snapshot) {
-		commit(SELF, syncId, snapshot);
+		commit(SELF, syncId, snapshot, Set.of());
 	}
 
 	/** 這一類寫進來了卻不能記成同步過：舊的基準也不能留，資料列沒變時會和它相符 */
@@ -198,11 +238,133 @@ public class HaSyncService {
 		}
 	}
 
-	/** 在同一個交易寫入，不會只記一半 */
-	private void commit(String owner, String syncId, Map<String, String> fingerprints) {
+	/** 在同一個交易寫入基準並刪除 remove 的設定，不會只做一半 */
+	private void commit(String owner, String syncId, Map<String, String> fingerprints, Set<String> remove) {
 		Map<String, String> settings = new LinkedHashMap<>();
 		fingerprints.forEach((category, value) -> settings.put(BASELINE + owner + "." + category, syncId + ":" + value));
-		settingService.applyChanges(settings, Set.of());
+		settingService.applyChanges(settings, remove);
+	}
+
+	/** 一類現在的資料和 owner 這組基準比對的結果 */
+	private CategoryState state(String owner, String category) {
+		Matcher baseline = BASELINE_VALUE.matcher(StrUtil.nullToEmpty(settingService.get(BASELINE + owner + "." + category)));
+		return baseline.matches() ? new CategoryState(category, baseline.group(1), !baseline.group(2).equals(fingerprint(category)))
+				: new CategoryState(category, null, true);
+	}
+
+	/** 別人同步進本機的 9 類現在的狀態，照 {@link #CATEGORIES} 的順序 */
+	public List<CategoryState> selfStates() {
+		return CATEGORIES.stream().map(category -> state(SELF, category)).toList();
+	}
+
+	/** 上次同步進來之後，本機有沒有任何一類改過；沒有同步過也算 */
+	public boolean localChanged() {
+		return CATEGORIES.stream().anyMatch(category -> state(SELF, category).changed());
+	}
+
+	/** 上次同步進來之後，本機改過的類別，照 {@link #CATEGORIES} 的順序；沒有同步過也算 */
+	public List<String> selfChanged() {
+		return changedSince(SELF);
+	}
+
+	/** 上次同步給這個節點之後，本機改過的類別，照 {@link #CATEGORIES} 的順序；沒有同步過也算 */
+	public List<String> changedSince(String remoteId) {
+		return CATEGORIES.stream().filter(category -> state(remoteId, category).changed()).toList();
+	}
+
+	/** 主機和這個節點的配對狀態；向對方問一次，只讀不寫。不可以放進 {@link #exclusively}，套用可能要幾分鐘 */
+	public PairState pairState(Remote peer) {
+		if (peer == null) {
+			return new PairState(false, null, Map.of(), null);
+		}
+		String nodeId = nodeId();
+		if (StrUtil.isBlank(nodeId)) {
+			// 沒有識別就是從來沒有同步過；不必問對方，也不可以看起來像連不到
+			return new PairState(true, DIFFERENT, pending(peer.getId()), Map.of());
+		}
+		JsonNode reply = postPeer(peer, "/adminPage/remote/ha/syncState", Map.of("sourceId", nodeId));
+		Map<String, String> peerPending = reply == null ? null : peerPending(reply.path("pending"));
+		if (peerPending == null || !reply.path("categories").isArray()) {
+			return new PairState(false, null, pending(peer.getId()), null);
+		}
+		String baseline = sameBaseline(peer.getId(), reply.path("categories")) ? SAME : DIFFERENT;
+		// 本機的待套用最後讀：等對方回應時才標記的失敗也要看得到
+		return new PairState(true, baseline, pending(peer.getId()), peerPending);
+	}
+
+	/** 判斷主機和這個節點的設定是否一致；最多問對方一次，只判斷不寫設定。結果與待套用類別出自同一次查詢 */
+	public Judgement snapshot(Remote peer) {
+		if ("true".equals(settingService.get(CERT_PUSH_PENDING))) {
+			// 憑證還沒推過去就一定不一致，不必問對方
+			return new Judgement(DIFFERENT, peer == null ? List.of() : List.copyOf(pending(peer.getId()).keySet()));
+		}
+		PairState state = pairState(peer);
+		if (!state.reachable()) {
+			return new Judgement(UNKNOWN, List.copyOf(state.localPending().keySet()));
+		}
+		List<String> applyPending = CATEGORIES.stream()
+				.filter(category -> state.localPending().containsKey(category) || state.peerPending().containsKey(category)).toList();
+		return new Judgement(applyPending.isEmpty() ? state.baseline() : DIFFERENT, applyPending);
+	}
+
+	/** 只要結果時用；同時要待套用類別就用 {@link #snapshot}，不要兩個都呼叫 */
+	public String judge(Remote peer) {
+		return snapshot(peer).result();
+	}
+
+	/** 9 類都有基準、兩端編號相同、兩端都沒改過；對方少回、重複或格式不對都不算相符 */
+	private boolean sameBaseline(String owner, JsonNode peerCategories) {
+		Map<String, String> peerIds = new HashMap<>();
+		for (JsonNode item : peerCategories) {
+			String syncId = item.path("syncId").textValue();
+			JsonNode changed = item.path("changed");
+			if (syncId == null || !changed.isBoolean() || changed.booleanValue()
+					|| peerIds.put(item.path("category").textValue(), syncId) != null) {
+				return false;
+			}
+		}
+		return CATEGORIES.stream().map(category -> state(owner, category))
+				.allMatch(local -> !local.changed() && local.syncId().equals(peerIds.get(local.category())));
+	}
+
+	/** 對方回的待套用，照 {@link #CATEGORIES} 的順序；有看不懂的類別或狀態就回 null，略過會把對方的失敗當成沒有 */
+	private static Map<String, String> peerPending(JsonNode reply) {
+		if (!reply.isObject()) {
+			return null;
+		}
+		Map<String, String> pending = new LinkedHashMap<>();
+		for (String category : CATEGORIES) {
+			String value = reply.path(category).textValue();
+			if (FAILED.equals(value) || RESYNCED.equals(value)) {
+				pending.put(category, value);
+			}
+		}
+		return pending.size() == reply.size() ? pending : null;
+	}
+
+	/**
+	 * 向節點的端點查詢，回它的 obj；連不到、舊版沒有這個端點（404）、creditKey 失效（轉址到登入頁）等都回 null。
+	 * 會定時查詢，失敗不寫 log，否則對方關機時會一直重複。
+	 */
+	public static JsonNode postPeer(Remote remote, String path, Map<String, Object> params) {
+		if (remote == null) {
+			return null;
+		}
+		Map<String, Object> form = RemoteService.creditForm(remote);
+		form.putAll(params);
+		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form).timeout(PEER_TIMEOUT_MILLIS)
+				.setMaxRedirectCount(0).execute()) {
+			if (response.getStatus() != 200) {
+				return null;
+			}
+			JsonNode json = JSON.readTree(response.body());
+			// 不是物件時 path 回空節點，兩個條件都不成立
+			return json.path("success").isBoolean() && json.path("success").booleanValue() && json.path("obj").isObject()
+					? json.path("obj")
+					: null;
+		} catch (Exception e) {
+			return null;
+		}
 	}
 
 	/**
