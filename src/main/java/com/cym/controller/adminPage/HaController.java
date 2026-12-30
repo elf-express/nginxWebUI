@@ -1,5 +1,11 @@
 package com.cym.controller.adminPage;
 
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,6 +18,8 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
 import org.noear.solon.core.handle.Context;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.config.VersionConfig;
 import com.cym.ext.HaApplyResult;
@@ -24,19 +32,27 @@ import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.http.HttpRequest;
+import cn.hutool.http.HttpResponse;
 
 /** 主備（E-957）。路徑在 adminPage/remote 底下，AppFilter 不會把它轉發到遠端節點；回應不可放進 authPass、routerId */
 @Controller
 @Mapping("/adminPage/remote/ha")
 public class HaController extends BaseController {
-	/** {@link #host} 回的欄位；對方多回的不轉給前端 */
+	private static final Logger logger = LoggerFactory.getLogger(HaController.class);
+
+	/** {@link #host} 回的欄位裡轉給前端的；releasePending 與對方多回的都不轉 */
 	private static final List<String> HOST_FIELDS = List.of("hostExists", "hostFresh", "interfaces", "enabled", "role", "state",
 			"vipHere", "version");
-	private static final ObjectMapper JSON = new ObjectMapper();
+	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+	/** 備機沒確認放掉 VIP 的兩種原因，前端依它顯示不同的警告 */
+	private static final String UNREACHABLE = "unreachable";
+	private static final String UNCONFIRMED = "unconfirmed";
 
 	@Inject
 	HaService haService;
@@ -46,6 +62,11 @@ public class HaController extends BaseController {
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
+
+	/** 請備機解除的逾時；不是常數，測試才能縮短 */
+	int releaseConnectTimeoutMs = 3_000;
+	/** 要比備機等回執的上限（HaService.releaseWaitMs，10 秒）長 */
+	int releaseReadTimeoutMs = 15_000;
 
 	/** 這一台的主備狀態與設定是否一致，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
 	@Mapping("status")
@@ -81,6 +102,65 @@ public class HaController extends BaseController {
 		obj.put("state", state);
 		obj.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
 		obj.put("version", versionConfig.currentVersion);
+		obj.put("releasePending", haService.recheckRelease());
+		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 解除這一台的主備；released 是否已確認 VIP 不在網卡上。可重複呼叫，回執晚到時再呼叫一次就會是 true。
+	 * 只限超管。沒確認也回 success，看 obj.released。
+	 */
+	@Mapping("release")
+	public JsonResult release() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		boolean released = false;
+		try {
+			released = haService.releaseVip();
+			haService.clear();
+			if (released) {
+				haService.completeRelease();
+			}
+		} catch (IOException e) {
+			// 設定要留著：請求可能沒發出去，清掉的話下一次會當成沒啟用過而回 true
+			logger.error("cannot release the VIP", e);
+		}
+		return writeWithNulls(renderSuccess(Map.of("released", released)));
+	}
+
+	/**
+	 * 停用主備；只限超管。主機連備機一起解除，備機沒確認時回 partial 與 reason；備機只解除自己。
+	 * 這一台沒確認放掉 VIP 就回錯誤、設定留著，再按一次會接著確認。
+	 */
+	@Mapping("disable")
+	public JsonResult disable() {
+		if (!RemoteService.isSuperAdmin(getAdmin())) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		boolean master = "master".equals(settingService.get("ha.role"));
+		// 先請備機放掉：主機先放的話，備機會接手 VIP
+		String reason = master ? releasePeer(sqlHelper.findById(settingService.get("ha.peerId"), Remote.class)) : null;
+		boolean released = false;
+		try {
+			released = haService.releaseVip();
+		} catch (IOException e) {
+			logger.error("cannot release the VIP", e);
+		}
+		if (!released) {
+			return renderError(m.get(master ? "remoteStr.haDisableError" : "remoteStr.haLocalError"));
+		}
+		haService.clear();
+		haService.completeRelease();
+		Map<String, Object> obj = new LinkedHashMap<>();
+		if (master) {
+			obj.put("partial", reason != null);
+			if (reason != null) {
+				obj.put("reason", reason);
+			}
+		} else {
+			obj.put("localOnly", true);
+		}
 		return writeWithNulls(renderSuccess(obj));
 	}
 
@@ -184,6 +264,48 @@ public class HaController extends BaseController {
 	/** 對方 host() 的 obj；任何失敗都回 null */
 	private static JsonNode fetchHost(Remote remote) {
 		return HaSyncService.postPeer(remote, "/adminPage/remote/ha/host", Map.of());
+	}
+
+	/** 請備機解除；確認放掉回 null，否則回原因。不用 postPeer：它等不到備機的上限，也分不出兩種原因 */
+	private String releasePeer(Remote remote) {
+		if (remote == null) {
+			return UNREACHABLE;
+		}
+		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, "/adminPage/remote/ha/release"))
+				.form(RemoteService.creditForm(remote)).setConnectionTimeout(releaseConnectTimeoutMs)
+				.setReadTimeout(releaseReadTimeoutMs).setMaxRedirectCount(0).execute()) {
+			if (response.getStatus() == 200) {
+				JsonNode json = JSON.readTree(response.body());
+				// 不是布林時 booleanValue 回 false，字串的 "true" 不算
+				if (json.path("success").booleanValue() && json.path("obj").path("released").booleanValue()) {
+					return null;
+				}
+			}
+			logger.warn("the standby did not confirm the VIP release, HTTP {}", response.getStatus());
+			return UNCONFIRMED;
+		} catch (Exception e) {
+			logger.warn("cannot confirm the VIP release on the standby", e);
+			return isConnectFailure(e) ? UNREACHABLE : UNCONFIRMED;
+		}
+	}
+
+	/** 是不是連線就沒建立起來；連上之後才失敗的不算，備機可能已經收到請求 */
+	static boolean isConnectFailure(Throwable e) {
+		for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+			if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof NoRouteToHostException) {
+				return true;
+			}
+			// 連線與讀取逾時是同一個類別，JDK 只在訊息裡區分
+			if (cause instanceof SocketTimeoutException && StrUtil.startWithIgnoreCase(cause.getMessage(), "connect timed out")) {
+				return true;
+			}
+			// 沒有路由時 JDK 只丟一般的 SocketException，訊息來自系統：glibc 有 is，image 用的 musl 沒有
+			if (cause instanceof SocketException && (StrUtil.startWithIgnoreCase(cause.getMessage(), "network is unreachable")
+					|| StrUtil.startWithIgnoreCase(cause.getMessage(), "network unreachable"))) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static List<Map<String, Object>> interfaces(HaHost host) {

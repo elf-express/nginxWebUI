@@ -13,10 +13,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
@@ -34,6 +37,8 @@ import cn.hutool.crypto.digest.DigestUtil;
 /** 主備：經 home/ha/ 的檔案和 keepalived 容器交換資料，檔案格式見 docker/keepalived/nwu-keepalived.sh（E-957） */
 @Component
 public class HaService {
+	private static final Logger logger = LoggerFactory.getLogger(HaService.class);
+
 	/** keepalived 容器每 10 秒寫一次 host.json，超過這個差距當成服務沒在執行 */
 	static final long HOST_MAX_AGE_MS = 30_000;
 
@@ -58,6 +63,16 @@ public class HaService {
 	private static final String INTERFACE = "ha.interface";
 	private static final String ROUTER_ID = "ha.routerId";
 	private static final String AUTH_PASS = "ha.authPass";
+	/** 這幾個不由 save 寫，說的是和這一組備機的一致狀態與待推的憑證；換一組配對時不可沿用 */
+	private static final String CONFIG_SAME = "ha.configSame";
+	private static final String CONFIG_CHECK_TIME = "ha.configCheckTime";
+	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
+	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
+	private static final String CERT_PUSH_IDS = "ha.certPushIds";
+	/** 還沒確認的釋放請求的 id；解除之後仍要能確認，所以 clear 不清它 */
+	private static final String RELEASE_PENDING = "ha.releasePending";
+
+	private static final long RELEASE_POLL_MS = 200;
 
 	@Inject
 	HomeConfig homeConfig;
@@ -65,6 +80,11 @@ public class HaService {
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
+
+	/** 等釋放回執的上限；不是常數，測試才能縮短 */
+	long releaseWaitMs = 10_000;
+	/** 請求檔與 ha.releasePending 要一起變動，交錯時兩邊的 id 對不上，就永遠確認不了 */
+	private final Object releaseLock = new Object();
 
 	public Path haDir() {
 		return Path.of(homeConfig.home + "ha/");
@@ -100,8 +120,7 @@ public class HaService {
 	/** 讀 host.json；不存在、不是完整的 JSON、欄位缺漏或型別不對都回 null。不檢查是否過期，見 {@link #isFresh} */
 	public HaHost readHost() {
 		JsonNode json = readJson("host.json");
-		if (json == null || !json.path("time").isIntegralNumber() || !json.path("time").canConvertToLong()
-				|| !json.path("interfaces").isArray()) {
+		if (json == null || !isLong(json.path("time")) || !json.path("interfaces").isArray()) {
 			return null;
 		}
 		List<HaNic> interfaces = new ArrayList<>();
@@ -241,10 +260,11 @@ public class HaService {
 		settingService.applyChanges(settings, Set.of());
 	}
 
-	/** 移除這一組配對的設定；同步基準（ha.sync.*）等停用後還要用的鍵留著 */
+	/** 移除這一組配對的設定；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
 	public void clear() {
 		settingService.applyChanges(Map.of(),
-				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS));
+				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
+						CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS));
 	}
 
 	/** 不合格的設定丟 IllegalArgumentException，寫不進去丟 IOException，兩種都不動到既有的檔案 */
@@ -256,6 +276,109 @@ public class HaService {
 	/** 只刪檔案，檔案不存在也算成功；VIP 要等 keepalived 容器停掉服務才會放掉 */
 	public void removeConf() throws IOException {
 		Files.deleteIfExists(confFile());
+	}
+
+	/**
+	 * 停掉本機的 keepalived，回傳是否已確認 VIP 不在網卡上。上次的請求還沒確認時沿用它，不重發也不等待，晚到的回執才有效。
+	 * 檔案寫不進去或刪不掉就丟 IOException，再呼叫一次會接著做。
+	 */
+	public boolean releaseVip() throws IOException {
+		synchronized (releaseLock) {
+			if (StrUtil.isNotEmpty(settingService.get(RELEASE_PENDING))) {
+				// 設定檔還在（上次沒刪成，或之後又寫回）就可能正持有 VIP，手上的回執不算數，等 keepalived 容器重新核對。
+				// 不在時不可刪：那是晚到的回執
+				if (Files.exists(confFile())) {
+					Files.deleteIfExists(releasedFile());
+				}
+				removeConf();
+				return releaseConfirmed();
+			}
+			// 只看設定：設定檔意外不見時 VIP 可能還在網卡上
+			if (!"true".equals(settingService.get(ENABLED))) {
+				return true;
+			}
+			String id = UUID.randomUUID().toString();
+			Files.deleteIfExists(releasedFile());
+			writeAtomic(releaseRequestFile(), JSON.createObjectNode().put("id", id).put("vip", settingService.get(VIP))
+					.put("time", System.currentTimeMillis()) + "\n");
+			// 要在刪設定檔之前記下：刪完才中斷的話，下次仍知道有一個請求等著確認
+			settingService.set(RELEASE_PENDING, id);
+			removeConf();
+		}
+		// 等待時不持鎖，否則其他呼叫會跟著卡住
+		return awaitRelease();
+	}
+
+	private boolean awaitRelease() {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(releaseWaitMs);
+		while (!releaseConfirmed()) {
+			long left = deadline - System.nanoTime();
+			if (left <= 0) {
+				return false;
+			}
+			try {
+				TimeUnit.NANOSECONDS.sleep(Math.min(left, TimeUnit.MILLISECONDS.toNanos(RELEASE_POLL_MS)));
+			} catch (InterruptedException e) {
+				try {
+					return releaseConfirmed();
+				} finally {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		return true;
+	}
+
+	/** 沒有等待確認的請求，或回執證明那個請求的 VIP 已不在網卡上。只讀，不清任何東西，見 {@link #completeRelease} */
+	public boolean releaseConfirmed() {
+		String pending = settingService.get(RELEASE_PENDING);
+		if (StrUtil.isEmpty(pending)) {
+			return true;
+		}
+		JsonNode request = readJson("release.req");
+		JsonNode receipt = readJson("released.json");
+		if (request == null || receipt == null) {
+			return false;
+		}
+		// textValue 對不是字串的值回 null，數字的 id、vip 不會被當成相符
+		String vip = request.path("vip").textValue();
+		return pending.equals(request.path("id").textValue()) && pending.equals(receipt.path("id").textValue())
+				&& vip != null && vip.equals(receipt.path("vip").textValue())
+				&& isLong(request.path("time")) && isLong(receipt.path("time"))
+				// 可以相等：keepalived 容器的時鐘只有整秒，它會把較早的時間補成請求的時間
+				&& receipt.path("time").longValue() >= request.path("time").longValue()
+				// 不是布林時 booleanValue 也回 false，要先看型別
+				&& receipt.path("held").isBoolean() && !receipt.path("held").booleanValue();
+	}
+
+	/** 結束已確認的釋放，只在本機已經 clear 之後呼叫：仍是啟用中時，下一次 releaseVip 會重新發請求 */
+	public void completeRelease() {
+		synchronized (releaseLock) {
+			// 先清設定：先刪檔的話，中斷後 id 還在、證據卻沒了，就永遠確認不了
+			settingService.remove(RELEASE_PENDING);
+			// 請求先刪：只剩請求時 keepalived 容器會再寫一次回執
+			for (Path file : List.of(releaseRequestFile(), releasedFile())) {
+				try {
+					Files.deleteIfExists(file);
+				} catch (IOException e) {
+					// 留下的檔案不影響判斷，下一次請求會先清掉
+					logger.warn("cannot delete {}", file, e);
+				}
+			}
+		}
+	}
+
+	/** 重新核對後回傳是否還有未確認的釋放。本機已經 clear 又確認了就順手收尾；啟用中只回報，停用還要靠那份證據完成 */
+	public boolean recheckRelease() {
+		synchronized (releaseLock) {
+			boolean confirmed = releaseConfirmed();
+			// 沒有請求時也算確認，但狀態會定時查，不可每次都寫資料庫
+			if (confirmed && StrUtil.isNotEmpty(settingService.get(RELEASE_PENDING))
+					&& !"true".equals(settingService.get(ENABLED))) {
+				completeRelease();
+			}
+			return !confirmed;
+		}
 	}
 
 	/** 這一台的主備狀態，會回給前端與對方節點，不可放進 authPass、routerId；沒有啟用時主備欄位都是 null */
@@ -279,6 +402,7 @@ public class HaService {
 		status.put("hostFresh", hostFresh);
 		status.put("vipHere", enabled ? hostFresh && "MASTER".equals(state) : null);
 		status.put("version", versionConfig.currentVersion);
+		status.put("releasePending", recheckRelease());
 		return status;
 	}
 
@@ -293,6 +417,18 @@ public class HaService {
 
 	private Path confFile() {
 		return haDir().resolve("keepalived.conf");
+	}
+
+	private Path releaseRequestFile() {
+		return haDir().resolve("release.req");
+	}
+
+	private Path releasedFile() {
+		return haDir().resolve("released.json");
+	}
+
+	private static boolean isLong(JsonNode node) {
+		return node.isIntegralNumber() && node.canConvertToLong();
 	}
 
 	private static int parseRouterId(String value) {
