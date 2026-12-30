@@ -15,6 +15,7 @@ import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
@@ -71,6 +72,8 @@ public class DashboardService {
 	/** [from, to)（epoch 毫秒）內被擋下的 WAF 事件 */
 	BiFunction<Long, Long, WafEventService.DashboardEvents> wafEvents;
 	LongFunction<WafEventSyncService.Status> wafStatus;
+	/** WAF 事件保留天數；@Init 之前回預設值 */
+	IntSupplier retentionDays = () -> WafEventSyncService.DEFAULT_RETENTION_DAYS;
 	@Inject
 	StatusEndpointApplier statusEndpointApplier;
 	@Inject
@@ -88,6 +91,7 @@ public class DashboardService {
 		httpServers = () -> serverService.getListByProxyType(new String[] { "0" });
 		wafEvents = wafEventService::dashboardEvents;
 		wafStatus = wafEventSyncService::status;
+		retentionDays = wafEventSyncService::retentionDays;
 		qpsSource = () -> qpsSection(statusEndpointApplier.state(), statusEndpointApplier.pendingReason(),
 				dashboardQpsCollector.current());
 	}
@@ -100,6 +104,20 @@ public class DashboardService {
 		case 604800 -> 21_600_000L;
 		default -> throw new IllegalArgumentException("seconds");
 		};
+	}
+
+	/** 任意區間的時間桶寬度（毫秒）：1 小時內 → 1 分鐘、24 小時內 → 1 小時、7 天內 → 6 小時、更長 → 1 天 */
+	static long trendBucketMs(int seconds) {
+		if (seconds <= 0) {
+			throw new IllegalArgumentException("seconds");
+		}
+		if (seconds <= 3600) {
+			return 60_000L;
+		}
+		if (seconds <= 86400) {
+			return 3_600_000L;
+		}
+		return seconds <= 604800 ? 21_600_000L : DAY_MS;
 	}
 
 	/** 單一站台可選：有 id 且啟用中（傳入的必須是 {@link #servers()} 的 HTTP 站台） */
@@ -144,6 +162,32 @@ public class DashboardService {
 		obj.put("traffic", guarded("traffic", () -> traffic(id, from, to, width, servers)));
 		obj.put("waf", guarded("waf", () -> waf(id, from, to, width, servers)));
 		obj.put("qps", qpsSection());
+		return obj;
+	}
+
+	/** WAF 事件保留天數，也是 {@link #wafTrend} 區間的上限 */
+	public int wafRetentionDays() {
+		return retentionDays.getAsInt();
+	}
+
+	/**
+	 * 只算 WAF 區段的趨勢（E-939）；不讀 access.log，長區間才不會掃整個檔案。
+	 *
+	 * @param serverId 空白表示全部站台；否則必須是 {@link #isSelectable} 的站台
+	 * @param seconds  任意正秒數；上限由呼叫端依 {@link #wafRetentionDays()} 檢查
+	 * @param servers  {@link #servers()} 取得的站台清單
+	 */
+	public Map<String, Object> wafTrend(String serverId, int seconds, Instant now, List<Server> servers) {
+		long width = trendBucketMs(seconds);
+		String id = StrUtil.trimToEmpty(serverId);
+		long to = now.toEpochMilli();
+		long from = to - seconds * 1000L;
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("generatedAt", to);
+		obj.put("from", from);
+		obj.put("to", to);
+		obj.put("serverId", id);
+		obj.put("waf", guarded("waf", () -> waf(id, from, to, width, servers)));
 		return obj;
 	}
 

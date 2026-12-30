@@ -1,5 +1,18 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { fetchActiveHttpServers, fetchAutoBan, fetchBans, fetchWafEvents, lookupIp, saveAutoBan, saveWafRetention, syncWaf, unban, whitelistIp } from './api'
+import {
+  applyTargets,
+  fetchActiveHttpServers,
+  fetchAutoBan,
+  fetchBans,
+  fetchWafEvents,
+  lookupIp,
+  previewTargets,
+  saveAutoBan,
+  saveWafRetention,
+  syncWaf,
+  unban,
+  whitelistIp,
+} from './api'
 
 function ok(obj: unknown): Response {
   return { ok: true, status: 200, redirected: false, url: 'http://localhost/x', json: async () => ({ success: true, status: '200', obj }) } as Response
@@ -81,4 +94,39 @@ it('saveAutoBan posts four fields', async () => {
   expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/waf/autoBanSave')
   expect(fetchMock.mock.calls[0][1].method).toBe('POST')
   expect(String(fetchMock.mock.calls[0][1].body)).toBe('enabled=true&windowMinutes=10&threshold=30&hours=4')
+})
+
+it('previewTargets posts action and lines', async () => {
+  // 沒有無效行時後端省略 invalidLine（值為 null 的欄位不輸出）
+  const preview = {
+    items: [
+      { value: '198.51.100.24', kind: 'ip' },
+      { value: '203.0.113.0/28', kind: 'range' },
+    ],
+    ips: 1,
+    ranges: 1,
+  }
+  const fetchMock = vi.fn().mockResolvedValue(ok(preview))
+  vi.stubGlobal('fetch', fetchMock)
+  const r = await previewTargets('ban', '198.51.100.24\n203.0.113.0/28')
+  expect(r).toEqual(preview)
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/targets/preview')
+  expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  expect(String(fetchMock.mock.calls[0][1].body)).toBe('action=ban&targets=198.51.100.24%0A203.0.113.0%2F28')
+})
+
+it('applyTargets posts action, lines, duration and reason', async () => {
+  const applied = {
+    done: [{ value: '198.51.100.24', skipped: false, denyConflicts: [], allowExact: true }],
+    failed: [{ value: '203.0.113.0/28', msg: 'CrowdSec' }],
+  }
+  const fetchMock = vi.fn().mockResolvedValue(ok(applied))
+  vi.stubGlobal('fetch', fetchMock)
+  const r = await applyTargets('allow', '198.51.100.24\n203.0.113.0/28', '4h', 'false positive')
+  expect(r).toEqual(applied)
+  expect(fetchMock.mock.calls[0][0]).toBe('/adminPage/crowdsecGuard/targets/apply')
+  expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  expect(String(fetchMock.mock.calls[0][1].body)).toBe(
+    'action=allow&targets=198.51.100.24%0A203.0.113.0%2F28&duration=4h&reason=false+positive',
+  )
 })

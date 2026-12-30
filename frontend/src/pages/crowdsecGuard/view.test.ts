@@ -5,6 +5,7 @@ import {
   createLatest,
   crowdsecErrorKey,
   geoSiteKeys,
+  formatMinute,
   formatTime,
   ipHash,
   layerColor,
@@ -16,18 +17,22 @@ import {
   shouldLookup,
   sourceKeyOf,
   TABS,
+  targetResultMessage,
+  uniqueIps,
   verdictType,
   wafActionColor,
   wafActionKey,
   wafCategoryKey,
   wafErrorKey,
+  wafHintHelpKey,
+  wafHintKey,
   wafRuleLabel,
   wafStatusNotices,
   wafSyncMessage,
   whitelistMessage,
   type Outcome,
 } from './view'
-import type { WafStatus, WhitelistOutcome } from './api'
+import type { TargetApplied, WafStatus, WhitelistOutcome } from './api'
 
 // 測試用的翻譯：key 加參數，方便斷言用到哪一句
 const tr = (key: string, ...args: (string | number)[]) => (args.length ? `${key}(${args.join(',')})` : key)
@@ -441,5 +446,86 @@ describe('wafStatusNotices 缺口與上次失敗', () => {
     expect(failed[0].text).toContain('crowdsecGuardStr.wafSyncFailed')
     const notConfigured = wafStatusNotices(wafStatus({ configured: false, lastError: 'crowdsec_lapi_unavailable' }), tr)
     expect(notConfigured.map((n) => n.kind)).toEqual(['notConfigured'])
+  })
+})
+
+describe('WAF 事件的時間與處理提示', () => {
+  it('formats to the minute without rounding', () => {
+    // 用本地時間建構，結果不受執行環境的時區影響
+    expect(formatMinute(new Date(2026, 0, 2, 23, 59, 59).getTime())).toBe('2026-01-02 23:59')
+    expect(formatMinute(new Date(2026, 10, 12, 3, 4, 0).getTime())).toBe('2026-11-12 03:04')
+  })
+
+  it.each([null, undefined, 0])('shows a dash for an empty time (%s)', (ms) => {
+    expect(formatMinute(ms)).toBe('—')
+  })
+
+  it.each([
+    ['suggestBan', 'crowdsecGuardStr.wafSuggestBan', 'crowdsecGuardStr.wafSuggestBanHint'],
+    ['falsePositive', 'crowdsecGuardStr.wafFalsePositive', 'crowdsecGuardStr.wafFalsePositiveHint'],
+    ['alreadyBanned', 'crowdsecGuardStr.wafAlreadyBanned', 'crowdsecGuardStr.wafAlreadyBannedHint'],
+    ['noAction', 'crowdsecGuardStr.wafNoAction', 'crowdsecGuardStr.wafNoActionHint'],
+    ['logged', 'crowdsecGuardStr.wafLogged', 'crowdsecGuardStr.wafLoggedHint'],
+  ])('maps each hint code to its keys (%s)', (code, label, help) => {
+    expect(wafHintKey(code)).toBe(label)
+    expect(wafHintHelpKey(code)).toBe(help)
+  })
+})
+
+describe('WAF 事件的批次封鎖與放行', () => {
+  const done = (value: string, patch: Partial<TargetApplied['done'][number]> = {}) => ({ value, skipped: false, allowExact: true, ...patch })
+  const failed = (value: string) => ({ value, msg: 'CrowdSec' })
+
+  it('uniqueIps keeps first order and drops duplicates', () => {
+    expect(uniqueIps(['a', 'b', 'a'])).toEqual(['a', 'b'])
+    expect(uniqueIps(['b', 'a', 'b', 'c'])).toEqual(['b', 'a', 'c'])
+    expect(uniqueIps([])).toEqual([])
+  })
+
+  it('targetResultMessage reports all, partial and none', () => {
+    const need = 'crowdsecGuardStr.wlNeedApply'
+    // 封鎖：只有結果句，不提白名單
+    expect(targetResultMessage({ done: [done('a'), done('b', { skipped: true })], failed: [] }, 'ban', tr)).toEqual({
+      type: 'success',
+      text: 'crowdsecGuardStr.wafAppliedTargets(2)',
+    })
+    expect(targetResultMessage({ done: [done('a'), done('b')], failed: [failed('c')] }, 'ban', tr)).toEqual({
+      type: 'error',
+      text: 'crowdsecGuardStr.wafApplyPartial(2,1)',
+    })
+    expect(targetResultMessage({ done: [], failed: [failed('a')] }, 'ban', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
+    expect(targetResultMessage({ done: [], failed: [] }, 'ban', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
+
+    // 放行：有成功的項目時最後一句是「要套用設定」，全失敗時沒有
+    expect(targetResultMessage({ done: [done('a'), done('b')], failed: [] }, 'allow', tr)).toEqual({
+      type: 'success',
+      text: `crowdsecGuardStr.wafAppliedTargets(2) ${need}`,
+    })
+    expect(targetResultMessage({ done: [done('a')], failed: [failed('b')] }, 'allow', tr)).toEqual({
+      type: 'error',
+      text: `crowdsecGuardStr.wafApplyPartial(1,1) ${need}`,
+    })
+    expect(targetResultMessage({ done: [], failed: [failed('a')] }, 'allow', tr)).toEqual({ type: 'error', text: 'crowdsecGuardStr.wafApplyError' })
+
+    // 放行的黑名單衝突：名單合併去重，精確行與只被網段涵蓋的各一句，樣式是警告
+    const conflicts: TargetApplied = {
+      done: [
+        done('a', { denyConflicts: ['x', 'y'] }),
+        done('b', { denyConflicts: ['y'] }),
+        done('c', { denyConflicts: ['z'], allowExact: false }),
+        done('d', { denyConflicts: ['z'], allowExact: false }),
+        done('e', { denyConflicts: null }),
+      ],
+      failed: [],
+    }
+    expect(targetResultMessage(conflicts, 'allow', tr)).toEqual({
+      type: 'warning',
+      text: `crowdsecGuardStr.wafAppliedTargets(5) crowdsecGuardStr.wlDenyConflict(xcrowdsecGuardStr.listSeparatory) crowdsecGuardStr.wlDenyOverlap(z) ${need}`,
+    })
+    // 部分失敗又有衝突：仍是錯誤樣式
+    expect(targetResultMessage({ done: [done('a', { denyConflicts: ['x'] })], failed: [failed('b')] }, 'allow', tr)).toEqual({
+      type: 'error',
+      text: `crowdsecGuardStr.wafApplyPartial(1,1) crowdsecGuardStr.wlDenyConflict(x) ${need}`,
+    })
   })
 })

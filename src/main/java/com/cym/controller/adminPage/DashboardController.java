@@ -49,6 +49,21 @@ public class DashboardController extends BaseController {
 		return renderSuccess(dashboardService.snapshot(id, span, Instant.now(), servers));
 	}
 
+	/** 只有 WAF 區段的趨勢（E-939）；serverId 規則同 snapshot，seconds 規則見 {@link #customSpan}，沒有預設值 */
+	@Mapping("wafTrend")
+	public JsonResult wafTrend(String serverId, Integer seconds) {
+		Integer span = customSpan(seconds, dashboardService.wafRetentionDays());
+		if (span == null) {
+			return renderError(INVALID_SECONDS);
+		}
+		String id = StrUtil.trimToEmpty(serverId);
+		List<Server> servers = id.isEmpty() ? List.of() : dashboardService.servers();
+		if (!id.isEmpty() && !DashboardService.isSelectable(servers, id)) {
+			return renderError(INVALID_SERVER);
+		}
+		return renderSuccess(dashboardService.wafTrend(id, span, Instant.now(), servers));
+	}
+
 	/** 可選站台：與 snapshot 驗證 serverId 用同一份清單與 {@link DashboardService#isSelectable(Server)} 判定 */
 	@Mapping("servers")
 	public JsonResult servers() {
@@ -76,6 +91,14 @@ public class DashboardController extends BaseController {
 			return DashboardService.DEFAULT_SPAN;
 		}
 		return DashboardService.SPANS.contains(seconds) ? seconds : null;
+	}
+
+	/** 自訂期間（秒）：3600 的正整數倍，最長到保留天數；其餘（含 null）回 null */
+	static Integer customSpan(Integer seconds, int retentionDays) {
+		if (seconds == null || seconds < 3600 || seconds % 3600 != 0 || seconds > retentionDays * 86400L) {
+			return null;
+		}
+		return seconds;
 	}
 
 	/** 首頁全站 QPS（E-485）：唯讀，前端每 5 秒輪詢 */

@@ -55,10 +55,17 @@ public final class WafRuleCatalog {
 		}
 	}
 
-	/** label 中「 - 」之前的文字是產品；沒有分隔符號歸「其他」 */
-	static String vpatchCategory(String label) {
+	/** label 中「 - 」之前的文字是產品；沒有分隔符號或前面沒有文字時回 null */
+	public static String productOf(String label) {
 		int i = label == null ? -1 : label.indexOf(" - ");
-		return SOURCE_VPATCH + ":" + (i > 0 ? label.substring(0, i).trim() : OTHER);
+		String product = i > 0 ? label.substring(0, i).trim() : "";
+		return product.isEmpty() ? null : product;
+	}
+
+	/** 以產品分類；沒有產品歸「其他」 */
+	static String vpatchCategory(String label) {
+		String product = productOf(label);
+		return SOURCE_VPATCH + ":" + (product == null ? OTHER : product);
 	}
 
 	static String crsCategory(String id) {

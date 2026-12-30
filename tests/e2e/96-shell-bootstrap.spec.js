@@ -1379,7 +1379,7 @@ test('dashboard charts fit after the shell activates late', async ({ page }) => 
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   await page.route('**/js/spa/adminShell.js*', async (route) => { await gate; await route.continue(); });
-  const bodyWidth = () => page.locator('.layui-body').evaluate((el) => el.clientWidth);
+  const bodyWidth = () => page.locator('.page-shell-body').evaluate((el) => el.clientWidth);
   try {
     await page.goto('/adminPage/monitor', { waitUntil: 'domcontentloaded' });
     await closeNginxGuide(page);

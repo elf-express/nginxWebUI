@@ -40,6 +40,18 @@ public class CreditService {
 		return credit.getKey();
 	}
 
+	/**
+	 * 在作廢鎖內確認剛驗過的密碼雜湊仍是已存的那一個才發 key；帳號已刪除或密碼已改就回 null、不寫資料。
+	 * 驗密碼與發 key 之間改了密碼時，少了這一步，key 會在作廢之後才寫入。
+	 */
+	public synchronized String makeIfPassUnchanged(String adminId, String verifiedPassHash) {
+		Admin admin = sqlHelper.findById(adminId, Admin.class);
+		if (admin == null || StrUtil.isEmpty(verifiedPassHash) || !verifiedPassHash.equals(admin.getPass())) {
+			return null;
+		}
+		return make(adminId);
+	}
+
 	public boolean check(String key) {
 		return findValidAdmin(key) != null;
 	}

@@ -30,6 +30,9 @@ import cn.hutool.json.JSONUtil;
  * 以上兩種缺口都要求先前看過 alert（KEY_LAST_ALERT_AT）；另外頁數用完或同一秒的 alert 超過一頁而沒抓完時，記缺口 [本次拉取起點, 已抓到的最舊 alert]。
  * <p>
  * 缺口逐段存在 KEY_GAPS（E-866），重疊或相接的合成一段，最多 {@link #MAX_GAPS} 段；KEY_GAP_FROM／KEY_GAP_TO 是最新一段。
+ * <p>
+ * 每次同步成功後跑一次自動封鎖（E-941，{@link WafAutoBanService#run(long)}）；它失敗只記 warn，不影響同步結果。
+ * 接著把 Webhook 的門檻判斷交給背景執行緒（E-945，{@link WafWebhookService#onSyncOk(long)}），不等結果。
  */
 @Component
 public class WafEventSyncService {
@@ -71,6 +74,10 @@ public class WafEventSyncService {
 	CrowdSecClient crowdSecClient;
 	@Inject
 	WafEventService wafEventService;
+	@Inject
+	WafAutoBanService wafAutoBanService;
+	@Inject
+	WafWebhookService wafWebhookService;
 
 	/** 翻頁時換算 since、until 用，每頁送出前讀取 */
 	java.util.function.LongSupplier clock = System::currentTimeMillis;
@@ -79,6 +86,9 @@ public class WafEventSyncService {
 
 	/** 這次啟動後連續失敗中、上次記 warn 的錯誤碼；成功後清掉。存在設定裡的錯誤碼會跨重啟，不能拿來判斷 */
 	private volatile String lastLoggedError;
+
+	/** 自動封鎖連續失敗中、上次記 warn 的原因；run 成功後清掉。與同步的 lastLoggedError 各記各的 */
+	private volatile String lastLoggedAutoBanError;
 
 	/** outcome：ok／notConfigured／busy／failed；error 是失敗時的錯誤碼 */
 	public record SyncResult(String outcome, int added, String error) {
@@ -146,6 +156,10 @@ public class WafEventSyncService {
 			// 整輪與缺口檢查都完成後，成功水位、同步時間、最新 alert、缺口與清除錯誤一起發布
 			settingService.applyChanges(changes, Set.of(KEY_LAST_ERROR, KEY_LAST_ERROR_AT));
 			lastLoggedError = null;
+			autoBan(now);
+			if (wafWebhookService != null) {
+				wafWebhookService.onSyncOk(now);
+			}
 			return new SyncResult(OK, added[0], null);
 		} catch (RuntimeException e) {
 			String code = errorCode(e);
@@ -161,6 +175,26 @@ public class WafEventSyncService {
 			return new SyncResult(FAILED, 0, code);
 		} finally {
 			running.set(false);
+		}
+	}
+
+	/** 同步已成功發布，自動封鎖的任何失敗都不改同步的結果 */
+	private void autoBan(long now) {
+		if (wafAutoBanService == null) {
+			return;
+		}
+		try {
+			wafAutoBanService.run(now);
+			lastLoggedAutoBanError = null;
+		} catch (RuntimeException e) {
+			String reason = loggable(e);
+			// 每分鐘同步一次：同樣原因連續失敗只有第一次記 warn
+			if (reason.equals(lastLoggedAutoBanError)) {
+				logger.debug("waf auto-ban failed: {}", reason);
+			} else {
+				logger.warn("waf auto-ban failed: {}", reason);
+				lastLoggedAutoBanError = reason;
+			}
 		}
 	}
 
