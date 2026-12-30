@@ -72,7 +72,10 @@ public class AppFilter implements Filter {
 	 */
 	private static final String MCP_PATH_PREFIX = NginxDocMcpServer.ENDPOINT.toLowerCase();
 
-	/** 主控端轉發時附上的欄位：操作者在主控端是不是超管（E-974） */
+	/** 主控端轉發時附上的標頭：操作者在主控端是不是超管，值是 true 或 false（E-974） */
+	public static final String OPERATOR_SUPER_HEADER = "X-NWUI-Operator-Super";
+
+	/** 節點讀取操作者角色的欄位（E-974） */
 	public static final String OPERATOR_SUPER_PARAM = "operatorSuperAdmin";
 
 	Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -599,12 +602,13 @@ public class AppFilter implements Filter {
 					// 普通请求
 					Admin admin = new BaseController().getAdmin();
 					// todo: ctx.paramsMap() 已取消，复用 ctx.paramMap()
-					Boolean operatorSuperAdmin = carriesOperatorRole(ctx.path())
-							? RemoteService.isSuperAdmin((Admin) ctx.session("admin"))
-							: null;
-					String body = buldBody(ctx.paramMap(), remote, admin, operatorSuperAdmin);
+					String body = buldBody(ctx.paramMap(), remote, admin);
 
-					httpResponse = HttpRequest.post(url).body(body).execute();
+					HttpRequest request = HttpRequest.post(url).body(body);
+					if (carriesOperatorRole(ctx.path())) {
+						request.header(OPERATOR_SUPER_HEADER, String.valueOf(RemoteService.isSuperAdmin((Admin) ctx.session("admin"))));
+					}
+					httpResponse = request.execute();
 				}
 
 				ctx.charset("utf-8");
@@ -745,34 +749,18 @@ public class AppFilter implements Filter {
 
 	}
 
-	/**
-	 * 轉發的表單本文。operatorSuperAdmin 不是 null 時由主控端決定這一欄：請求自己帶的同名參數不轉發，
-	 * 帳號名與鍵名也編碼，讓節點解碼後只會看到一個；null 時照原樣轉發。
-	 */
-	private String buldBody(MultiMap<String> parameterMap, Remote remote, Admin admin, Boolean operatorSuperAdmin)
-			throws UnsupportedEncodingException {
+	private String buldBody(MultiMap<String> parameterMap, Remote remote, Admin admin) throws UnsupportedEncodingException {
 		List<String> body = new ArrayList<>();
 		body.add("creditKey=" + remote.getCreditKey());
 		if (admin != null) {
-			String name = admin.getName();
-			body.add("adminName=" + (operatorSuperAdmin != null && name != null ? URLEncoder.encode(name, "UTF-8") : name));
+			body.add("adminName=" + admin.getName());
 		}
 
 		for (KeyValues<String> kv : parameterMap) {
-			String key = kv.getKey();
-			if (operatorSuperAdmin != null) {
-				if (OPERATOR_SUPER_PARAM.equalsIgnoreCase(key)) {
-					continue;
-				}
-				key = URLEncoder.encode(key, "UTF-8");
-			}
 			for (String value : kv.getValues()) {
-				body.add(key + "=" + URLEncoder.encode(value, "UTF-8"));
+				body.add(kv.getKey() + "=" + URLEncoder.encode(value, "UTF-8"));
 			}
 
-		}
-		if (operatorSuperAdmin != null) {
-			body.add(OPERATOR_SUPER_PARAM + "=" + operatorSuperAdmin);
 		}
 
 		return StrUtil.join("&", body);

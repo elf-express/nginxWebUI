@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +18,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.controller.adminPage.AdminController;
@@ -345,6 +343,8 @@ class AppFilterTest {
 		final AtomicInteger calls = new AtomicInteger();
 		final List<URI> paths = new CopyOnWriteArrayList<>();
 		final List<String> bodies = new CopyOnWriteArrayList<>();
+		/** 每次請求帶的操作者角色標頭，沒有時是空 List */
+		final List<List<String>> operatorHeaders = new CopyOnWriteArrayList<>();
 		final HttpServer server;
 
 		TestNode() throws java.io.IOException {
@@ -353,6 +353,8 @@ class AppFilterTest {
 				calls.incrementAndGet();
 				paths.add(exchange.getRequestURI());
 				bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+				List<String> operatorHeader = exchange.getRequestHeaders().get(AppFilter.OPERATOR_SUPER_HEADER);
+				operatorHeaders.add(operatorHeader == null ? List.of() : List.copyOf(operatorHeader));
 				exchange.sendResponseHeaders(200, -1);
 				exchange.close();
 			});
@@ -1461,31 +1463,31 @@ class AppFilterTest {
 
 	private static final String TARGETS_APPLY = "/adminPage/crowdsecGuard/targets/apply";
 
-	/** 在節點檢視下以 POST 送出請求（keyValues 為鍵值交錯），回傳節點收到的本文欄位 */
+	/** 在節點檢視下送出請求（keyValues 為參數的鍵值交錯），節點剛好收到一次 */
+	private void forwardOnce(TestNode node, FakeContext ctx, String... keyValues) throws Throwable {
+		sqlHelper.insertOrUpdate(node.remote);
+		ctx.session("localType", "remote").session("remote", node.remote);
+		for (int i = 0; i < keyValues.length; i += 2) {
+			ctx.paramMap().put(keyValues[i], keyValues[i + 1]);
+		}
+		assertEquals(0, runForward(ctx), ctx.path());
+		assertEquals(1, node.calls.get(), ctx.path());
+	}
+
+	/** 以 POST 轉發後，節點收到的本文欄位 */
 	private List<String> forwardedFields(String path, Admin admin, String... keyValues) throws Throwable {
 		try (TestNode node = new TestNode()) {
-			sqlHelper.insertOrUpdate(node.remote);
-			FakeContext ctx = loggedIn(path, admin).session("localType", "remote").session("remote", node.remote);
-			for (int i = 0; i < keyValues.length; i += 2) {
-				ctx.paramMap().put(keyValues[i], keyValues[i + 1]);
-			}
-			assertEquals(0, runForward(ctx), path);
-			assertEquals(1, node.calls.get(), path);
+			forwardOnce(node, loggedIn(path, admin), keyValues);
 			return List.of(node.bodies.get(0).split("&"));
 		}
 	}
 
-	private static List<String> operatorFields(List<String> fields) {
-		return fields.stream().filter(field -> field.startsWith("operatorSuperAdmin=")).toList();
-	}
-
-	/** 節點會先解碼鍵名，所以用解碼後的名稱比對：只能有一個，值是 false，而且在最後 */
-	private static void assertOnlyForwardedRole(List<String> fields, String label) {
-		List<String> matched = fields.stream()
-				.filter(field -> URLDecoder.decode(field.split("=", 2)[0], StandardCharsets.UTF_8).equalsIgnoreCase("operatorSuperAdmin"))
-				.toList();
-		assertEquals(List.of("operatorSuperAdmin=false"), matched, label);
-		assertEquals("operatorSuperAdmin=false", fields.get(fields.size() - 1), label);
+	/** 以 POST 轉發後，節點收到的操作者角色標頭 */
+	private List<String> forwardedOperatorHeader(String path, Admin admin) throws Throwable {
+		try (TestNode node = new TestNode()) {
+			forwardOnce(node, loggedIn(path, admin));
+			return node.operatorHeaders.get(0);
+		}
 	}
 
 	@Test
@@ -1493,39 +1495,36 @@ class AppFilterTest {
 		Admin root = storedAdmin("root-operator", 0);
 		Admin limited = storedAdmin("limited-operator", 1);
 		assertAll(
-				() -> assertEquals(List.of("operatorSuperAdmin=true"), operatorFields(forwardedFields(TARGETS_APPLY, root))),
-				() -> assertEquals(List.of("operatorSuperAdmin=false"), operatorFields(forwardedFields(TARGETS_APPLY, limited))),
-				() -> assertEquals(List.of("operatorSuperAdmin=true"),
-						operatorFields(forwardedFields("/adminPage/CrowdsecGuard/Targets/Apply/", root))));
+				() -> assertEquals(List.of("true"), forwardedOperatorHeader(TARGETS_APPLY, root)),
+				() -> assertEquals(List.of("false"), forwardedOperatorHeader(TARGETS_APPLY, limited)),
+				() -> assertEquals(List.of("true"), forwardedOperatorHeader("/adminPage/CrowdsecGuard/Targets/Apply/", root)));
 	}
 
 	@Test
-	void forwardDropsClientOperatorRole() throws Throwable {
+	void forwardIgnoresClientOperatorRole() throws Throwable {
 		Admin limited = storedAdmin("limited-spoof", 1);
-		List<String> fields = forwardedFields(TARGETS_APPLY, limited, "operatorSuperAdmin", "true", "targets", "198.18.0.0/28");
-		assertEquals(List.of("operatorSuperAdmin=false"), operatorFields(fields));
-		assertTrue(fields.contains("targets=198.18.0.0%2F28"), fields.toString());
+		try (TestNode node = new TestNode()) {
+			forwardOnce(node, loggedIn(TARGETS_APPLY, limited).header(AppFilter.OPERATOR_SUPER_HEADER, "true"),
+					"operatorSuperAdmin", "true", "targets", "198.18.0.0/28");
 
-		assertAll(List.of("x&operatorSuperAdmin", "operator%53uperAdmin", "OPERATORSUPERADMIN").stream()
-				.map(key -> (Executable) () -> assertOnlyForwardedRole(forwardedFields(TARGETS_APPLY, limited, key, "true"), key)));
-
-		String name = "limited&operatorSuperAdmin=true";
-		List<String> named = forwardedFields(TARGETS_APPLY, storedAdmin(name, 1));
-		assertOnlyForwardedRole(named, name);
-		assertEquals(List.of(name), named.stream().filter(field -> field.startsWith("adminName="))
-				.map(field -> URLDecoder.decode(field.substring("adminName=".length()), StandardCharsets.UTF_8)).toList());
+			assertEquals(List.of("false"), node.operatorHeaders.get(0));
+			String body = node.bodies.get(0);
+			assertTrue(List.of(body.split("&")).contains("targets=198.18.0.0%2F28"), body);
+		}
 	}
 
 	@Test
 	void forwardLeavesOtherPathsAlone() throws Throwable {
 		Admin root = storedAdmin("root-other-paths", 0);
 		for (String path : List.of("/adminPage/crowdsecGuard/targets/preview", "/adminPage/basic")) {
-			assertEquals(List.of(), operatorFields(forwardedFields(path, root)), path);
+			assertEquals(List.of(), forwardedOperatorHeader(path, root), path);
 		}
 
-		// 其他路徑的本文格式不變：帳號名與鍵名照原樣，只有值編碼
+		// 本文格式每個路徑都一樣：帳號名與鍵名照原樣，只有值編碼
 		Admin spaced = storedAdmin("root other/paths", 0);
-		assertEquals(List.of("creditKey=k", "adminName=root other/paths", "a b/c[0]=1%2F2+3"),
-				forwardedFields("/adminPage/basic", spaced, "a b/c[0]", "1/2 3"));
+		for (String path : List.of("/adminPage/basic", TARGETS_APPLY)) {
+			assertEquals(List.of("creditKey=k", "adminName=root other/paths", "a b/c[0]=1%2F2+3"),
+					forwardedFields(path, spaced, "a b/c[0]", "1/2 3"), path);
+		}
 	}
 }
