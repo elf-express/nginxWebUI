@@ -75,9 +75,6 @@ public class AppFilter implements Filter {
 	/** 主控端轉發時附上的標頭：操作者在主控端是不是超管，值是 true 或 false（E-974） */
 	public static final String OPERATOR_SUPER_HEADER = "X-NWUI-Operator-Super";
 
-	/** 節點讀取操作者角色的欄位（E-974） */
-	public static final String OPERATOR_SUPER_PARAM = "operatorSuperAdmin";
-
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 	@Inject
 	AdminService adminService;

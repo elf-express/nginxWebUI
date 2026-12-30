@@ -971,15 +971,16 @@ class CrowdSecGuardControllerTest {
 	}
 
 	/**
-	 * operator：請求帶的 operatorSuperAdmin；ownerType：creditKey 帳號的類型，空白表示查無帳號；其餘欄位同 applyRoleComesFromSession。
-	 * getAdmin() 會先看 token 標頭，可能是另一個帳號；預期 false 的前 5 例它都是超管，退回去看它就會失敗
+	 * header：操作者角色標頭；body：本文的 operatorSuperAdmin；兩欄空白都表示不帶。
+	 * ownerType：creditKey 帳號的類型，空白表示查無帳號；其餘欄位同 applyRoleComesFromSession。
+	 * getAdmin() 會先看 token 標頭，可能是另一個帳號；第 2 到 8 例它都是超管而預期 false，退回去看它就會失敗
 	 */
 	@ParameterizedTest
-	@CsvSource({ ", true, true, 0, 1, true", ", true, true, 1, 0, false", ", true, true, , 0, false",
-			", true, false, 0, 0, false", ", true, TRUE, 0, 0, false", "1, true, true, 0, 0, false",
-			", false, true, 0, 1, false" })
-	void applyRoleFromForwardedOperator(Integer sessionType, boolean withCreditKey, String operator, Integer ownerType,
-			int currentType, boolean expected) throws Exception {
+	@CsvSource({ ", true, true, , 0, 1, true", ", true, true, , 1, 0, false", ", true, true, , , 0, false",
+			", true, , true, 0, 0, false", ", true, , , 0, 0, false", ", true, false, true, 0, 0, false",
+			", true, TRUE, , 0, 0, false", "1, true, true, , 0, 0, false", ", false, true, , 0, 1, false" })
+	void applyRoleFromForwardedOperator(Integer sessionType, boolean withCreditKey, String header, String body,
+			Integer ownerType, int currentType, boolean expected) throws Exception {
 		String password = TestEnv.fixturePass("crowdsec-machine");
 		InMemorySqlHelper sql = new InMemorySqlHelper();
 		Admin current = new Admin();
@@ -991,7 +992,8 @@ class CrowdSecGuardControllerTest {
 			owner.setName("owner");
 			owner.setType(ownerType);
 		}
-		var ctx = new FakeContext("/adminPage/crowdsecGuard/targets/apply").param(AppFilter.OPERATOR_SUPER_PARAM, operator);
+		var ctx = new FakeContext("/adminPage/crowdsecGuard/targets/apply")
+				.header(AppFilter.OPERATOR_SUPER_HEADER, header).param("operatorSuperAdmin", body);
 		if (sessionType != null) {
 			Admin login = new Admin();
 			login.setName("login");
@@ -1012,8 +1014,8 @@ class CrowdSecGuardControllerTest {
 
 			assertTrue(result.isSuccess());
 			assertEquals(List.of(expected), superAdmins);
-			// 沒有 session、帶 creditKey 而且值是精確的 true 時才查 creditKey 的帳號
-			boolean looksUp = sessionType == null && withCreditKey && "true".equals(operator);
+			// 沒有 session、帶 creditKey 而且標頭是精確的 true 時才查 creditKey 的帳號
+			boolean looksUp = sessionType == null && withCreditKey && "true".equals(header);
 			assertEquals(looksUp ? List.of("node") : List.of(), keys);
 		}
 	}

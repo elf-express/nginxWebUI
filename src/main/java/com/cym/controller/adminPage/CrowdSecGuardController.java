@@ -421,8 +421,9 @@ public class CrowdSecGuardController extends BaseController {
 	}
 
 	/**
-	 * session 有 admin 時看它是不是超管。沒有時，請求帶 creditKey 參數就要主控端轉發的操作者是超管、
-	 * 這把 creditKey 的帳號也是超管；不用 getAdmin()，它會先看 token 標頭。其餘照 getAdmin()（沒有 Context 時同）
+	 * session 有 admin 時看它是不是超管。沒有時，請求帶 creditKey 參數就要操作者角色標頭是 true、
+	 * 這把 creditKey 的帳號也是超管；角色只看標頭，不看其他請求參數，也不用 getAdmin()，它會先看 token 標頭。
+	 * 其餘照 getAdmin()（沒有 Context 時同）
 	 */
 	private boolean superAdmin(Admin current) {
 		Context ctx = Context.current();
@@ -432,7 +433,7 @@ public class CrowdSecGuardController extends BaseController {
 		}
 		String creditKey = ctx == null ? null : ctx.param("creditKey");
 		if (creditKey != null) {
-			return "true".equals(ctx.param(AppFilter.OPERATOR_SUPER_PARAM))
+			return "true".equals(ctx.header(AppFilter.OPERATOR_SUPER_HEADER))
 					&& RemoteService.isSuperAdmin(adminService.getByCreditKey(creditKey));
 		}
 		return RemoteService.isSuperAdmin(current);
