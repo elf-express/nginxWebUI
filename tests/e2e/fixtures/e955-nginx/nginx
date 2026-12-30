@@ -1,0 +1,23 @@
+#!/bin/sh
+# E-963 E2E 用的假 nginx，不要直接執行這一份：它會在自己旁邊寫 calls.log，由 e955-ha-helpers.js 複製到備機的資料夾再用。
+# 步驟：-t 是 test，-s <訊號> 是那個訊號（reload、stop…），-v／-V 是 version，其他是 start。
+# 旁邊有 fail-<步驟> 時那一步失敗；每次呼叫在 calls.log 留一行「<步驟> ok」或「<步驟> fail」。
+dir=$(dirname "$0")
+step=start
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t) step=test ;;
+    -v|-V) step=version ;;
+    -s) step=${2:-signal} ;;
+  esac
+  shift
+done
+
+if [ -e "$dir/fail-$step" ]; then
+  echo "$step fail" >> "$dir/calls.log"
+  echo "nginx: [emerg] e955 forced failure at $step"
+  exit 1
+fi
+echo "$step ok" >> "$dir/calls.log"
+# 「test is successful」是檢查的成功字樣；[notice] 讓 HaSyncService 把重新載入的這一行當成無害的輸出
+echo "nginx: [notice] e955 $step is successful, signal process started"
