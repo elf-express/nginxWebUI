@@ -80,6 +80,9 @@ const ALLOWED = new Set([...PALETTE, ...EXCEPTIONS].map(normalize));
 /** 把符合 pattern 的片段換成等長空白（保留換行，行號不變） */
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
+/** 腳本區塊：標籤不分大小寫、結尾標籤可以有空白；`<script-note>`、`<scripted>` 這類標籤不算 */
+const SCRIPT = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script(?:\s[^>]*)?>/gi;
+
 /** 有效 IP 標籤底在 source 裡可以留的位置；同一條規則的字不是白色就不算 */
 function validIpTagBackgrounds(source, file) {
   const allowed = new Set();
@@ -122,7 +125,7 @@ function strayColors(source, file) {
     const css = style[1].replace(/\/\*[\s\S]*?\*\//g, blank);
     for (const decl of css.matchAll(/(?<=[{;]\s*[\w-]+\s*:)[^;{}]+(?=[;}])/g)) named(decl[0], base + decl.index);
   }
-  const markup = source.replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/g, blank);
+  const markup = source.replace(SCRIPT, blank).replace(/<style[^>]*>[\s\S]*?<\/style>/g, blank);
   for (const tag of markup.matchAll(/<([\w-]+)((?:\s+[^\s=>"]+(?:="[^"]*")?)*)\s*\/?>/g)) {
     const base = tag.index + 1 + tag[1].length;
     for (const attr of tag[2].matchAll(/([^\s=]+)="([^"]*)"/g)) {
@@ -139,7 +142,7 @@ function strayColors(source, file) {
   }
   // 腳本裡整個字串就是色名；只有給 `<Tag :color>` 用的 antd 色名可以留
   const bindsTagColor = /<Tag\b[^>]*\s(?::|v-bind:)color=/.test(markup);
-  for (const script of source.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
+  for (const script of source.matchAll(SCRIPT)) {
     const base = script.index + script[0].indexOf('>') + 1;
     for (const literal of script[1].matchAll(/(['"`])([a-z]+)\1/gi)) {
       const name = literal[2].toLowerCase();
@@ -170,6 +173,37 @@ test('the scanner finds colours in styles, attributes and scripts', () => {
   assert.deepStrictEqual(strayColors(sample).map(({ line, color }) => `${line} ${color}`), [
     '2 red', '5 gray', '6 tomato', '6 blue', '7 #FF5722', '10 #666', '11 green', '12 RGBA(0, 0, 0, .45)',
   ]);
+});
+
+test('the scanner reads script blocks whatever the tag case and end tag spacing', () => {
+  const tags = [
+    ['<script setup lang="ts">', '</script>'],
+    ['<SCRIPT setup>', '</SCRIPT>'],
+    ['<sCrIpT>', '</ScRiPt>'],
+    ['<script\tsetup>', '</script >'],
+    ['<script>', '</script\t\n>'],
+  ];
+  const scan = (code) => tags.map(([open, close]) => [open, strayColors([open, code, close].join('\n')).map(({ line, color }) => `${line} ${color}`)]);
+  const expected = (colors) => tags.map(([open]) => [open, colors]);
+
+  assert.deepStrictEqual(scan("const tone = 'red'"), expected(['2 red']));
+  // 腳本字串裡的標籤不是模板，不看它的 style
+  assert.deepStrictEqual(scan(`const cell = '<p style="color: red">x</p>'`), expected([]));
+});
+
+test('the scanner does not take tags that only start with "script" for script blocks', () => {
+  const scan = (...lines) => strayColors(lines.join('\n')).map(({ line, color }) => `${line} ${color}`);
+  const script = ['<script setup>', "const label = 'x'", '</script>'];
+
+  assert.deepStrictEqual({
+    'hyphenated tag keeps its style': scan('<script-note style="color: red">x</script-note>', ...script),
+    'longer tag text is not code': scan("<scripted>'red'</scripted>", ...script),
+    'longer end tag does not close the block': scan('<script setup>', "const html = '</scripted>'", "const tone = 'red'", '</script>'),
+  }, {
+    'hyphenated tag keeps its style': ['1 red'],
+    'longer tag text is not code': [],
+    'longer end tag does not close the block': ['3 red'],
+  });
 });
 
 test('the valid IP tag blue is only allowed as the background of its white-text rule', () => {
