@@ -315,8 +315,8 @@ test.describe('Vue remote management', () => {
     await expect(row(page, a.id).locator('td').nth(1)).toHaveText(a.base);
     for (const id of ['local', g]) await expect(row(page, id).locator('td').nth(1)).toBeEmpty();
     await expect(row(page, g).getByRole('switch')).toHaveCount(0);
-    for (const [id, key, color] of [[a.id, 'online', '82, 196, 26'], [b.id, 'offline', '255, 77, 79'],
-      ['local', 'yes', '82, 196, 26'], [a.id, 'running', '82, 196, 26']]) {
+    for (const [id, key, color] of [[a.id, 'online', '93, 112, 68'], [b.id, 'offline', '199, 62, 62'],
+      ['local', 'yes', '93, 112, 68'], [a.id, 'running', '93, 112, 68']]) {
       await expect(row(page, id).getByText(messages['remoteStr.' + key], { exact: true })).toHaveCSS('color', 'rgb(' + color + ')');
     }
     await expect(page.locator('#app img')).toHaveCount(0);
