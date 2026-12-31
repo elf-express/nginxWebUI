@@ -18,6 +18,18 @@ export interface CrowdSecState {
   appsecOk: boolean
 }
 
+export type RuleUpdateReason =
+  '' | 'unreachable' | 'upgrade_failed' | 'config_invalid' | 'reload_failed' | 'restarted'
+
+export interface RuleUpdate {
+  checkedAt: string
+  result: 'ok' | 'failed'
+  reason: RuleUpdateReason
+  changed: boolean
+  lastSuccessAt: string | null
+  rulesChangedAt: string
+}
+
 export interface CrowdSecConfig {
   lapiUrl: string
   lapiUrlEnv: string
@@ -27,6 +39,7 @@ export interface CrowdSecConfig {
   graceSeconds: number
   state?: CrowdSecState | null
   configured: boolean
+  ruleUpdate?: RuleUpdate | null
 }
 
 export type ChallengeMode = 'builtin' | 'external'

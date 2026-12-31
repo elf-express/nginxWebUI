@@ -129,3 +129,9 @@ export function formatEpochSeconds(seconds: number | null | undefined): string {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
+
+/** ISO 時間字串轉本地時間 yyyy-MM-dd HH:mm:ss；解析不了或空值回空字串 */
+export function formatIsoTime(iso: string | null | undefined): string {
+  const ms = iso ? Date.parse(iso) : Number.NaN
+  return Number.isNaN(ms) ? '' : formatEpochSeconds(Math.floor(ms / 1000))
+}
