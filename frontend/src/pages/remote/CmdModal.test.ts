@@ -194,6 +194,16 @@ it('escape or x on the result closes the whole dialog', async () => {
   expect(w.emitted('close')).toHaveLength(2)
 })
 
+it('mouse cancel on the result closes the dialog once without resending', async () => {
+  const { w, submit } = await show()
+  await submit()
+  await flushPromises()
+  w.getComponent(Modal).vm.$emit('cancel', new MouseEvent('click'))
+  await flushPromises()
+  expect(w.emitted('close')).toHaveLength(1)
+  expect(runCmd).toHaveBeenCalledTimes(1)
+})
+
 it('a reply from before reopening does not replace step 1', async () => {
   let reply!: (outcome: CmdOutcome) => void
   vi.mocked(runCmd).mockReturnValue(new Promise(resolve => { reply = resolve }))
