@@ -1,0 +1,196 @@
+name: Dependency pins
+
+# 每週一（UTC 02:17）或手動：Dependabot 管不到的兩個上游有沒有新版（E-984）。
+# bouncer = cs-nginx-bouncer 有新版就開更新 PR 並觸發 build.yml；修補套不上時開草稿。
+# crs = CrowdSec hub 出了新的一支 CRS 就開草稿 PR 提醒，不換 CRS、不觸發 CI。
+# 判斷與改檔在 scripts/dependency-pins.js；查不到或格式錯時它 exit 2，job 失敗，不開 PR。
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+# 兩個 run 同時查到「還沒有 PR」會重複開，所以排隊；不取消進行中的 run。
+concurrency:
+  group: dependency-pins
+  cancel-in-progress: false
+
+# shell: bash 是 bash -eo pipefail；沒寫時是 bash -e，pipe 前段失敗會被後面的指令蓋掉。
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bouncer:
+    name: cs-nginx-bouncer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      # 程式用這次 run 的提交；要改的檔案一律用 dev 的。預設分支不一定是 dev，所以先把程式複製出去再換過去。
+      - name: Keep the script and switch to dev
+        run: |
+          cp scripts/dependency-pins.js "$RUNNER_TEMP/dependency-pins.js"
+          git fetch --no-tags --depth=1 origin +refs/heads/dev:refs/remotes/origin/dev
+          git checkout --detach refs/remotes/origin/dev
+
+      - name: Look for a newer release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/crowdsecurity/cs-nginx-bouncer/releases/latest > "$RUNNER_TEMP/release.json"
+          node "$RUNNER_TEMP/dependency-pins.js" bouncer-plan \
+            --release "$RUNNER_TEMP/release.json" --dockerfile Dockerfile > "$RUNNER_TEMP/plan.json"
+          cat "$RUNNER_TEMP/plan.json"
+          action=$(jq -er .action "$RUNNER_TEMP/plan.json")
+          if [ "$action" = none ]; then exit 0; fi
+
+          version=$(jq -er .version "$RUNNER_TEMP/plan.json")
+          branch=$(jq -er .branch "$RUNNER_TEMP/plan.json")
+          node "$RUNNER_TEMP/dependency-pins.js" taken --branch "$branch" > "$RUNNER_TEMP/taken.json"
+          # 不加 -e：jq -e 遇到 false 會 exit 1
+          taken=$(jq -r .taken "$RUNNER_TEMP/taken.json")
+          if [ "$taken" != false ]; then
+            echo "::notice::$branch already has a branch or a pull request, skipping"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      # 試套修補時用它編譯改過的 stream.lua
+      - name: Install luajit
+        if: steps.plan.outputs.branch != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq luajit
+
+      - name: Update the pins
+        if: steps.plan.outputs.branch != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/bouncer.tgz" \
+            "https://github.com/crowdsecurity/cs-nginx-bouncer/releases/download/$VERSION/crowdsec-nginx-bouncer.tgz"
+          sha256=$(sha256sum "$RUNNER_TEMP/bouncer.tgz" | cut -d ' ' -f 1)
+          mkdir "$RUNNER_TEMP/bouncer"
+          tar xzf "$RUNNER_TEMP/bouncer.tgz" -C "$RUNNER_TEMP/bouncer" --strip-components=1
+          node "$RUNNER_TEMP/dependency-pins.js" bouncer-apply \
+            --dockerfile Dockerfile --patch docker/lua/patches/cs-stream-delete-by-type.sh \
+            --version "$VERSION" --sha256 "$sha256" \
+            --stream "$RUNNER_TEMP/bouncer/lua-mod/lib/plugins/crowdsec/stream.lua" > "$RUNNER_TEMP/pr.json"
+          cat "$RUNNER_TEMP/pr.json"
+
+      - name: Open the pull request
+        if: steps.plan.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+        run: |
+          title=$(jq -er .title "$RUNNER_TEMP/pr.json")
+          body=$(jq -er .body "$RUNNER_TEMP/pr.json")
+          draft=$(jq -r .draft "$RUNNER_TEMP/pr.json")
+          options=()
+          if [ "$draft" != false ]; then options+=(--draft); fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add Dockerfile docker/lua/patches/cs-stream-delete-by-type.sh
+          git commit -m "$title"
+          git push origin "$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head "$BRANCH" \
+            --title "$title" --body "$body" "${options[@]}"
+
+      # 用 github.token 開的 PR 不會自己觸發 build.yml，要另外叫它跑
+      - name: Start CI on the new branch
+        if: steps.plan.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+        run: |
+          if ! gh workflow run build.yml --ref "$BRANCH" --repo "$GITHUB_REPOSITORY"; then
+            echo "::error::The pull request for $BRANCH is open, but CI was not confirmed as started. Check the runs of build.yml on $BRANCH first; only if there is none, start it by hand: gh workflow run build.yml --ref $BRANCH"
+            exit 1
+          fi
+
+  crs:
+    name: CrowdSec CRS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      # 同 bouncer：程式用這次 run 的提交，新分支從 dev 開
+      - name: Keep the script and switch to dev
+        run: |
+          cp scripts/dependency-pins.js "$RUNNER_TEMP/dependency-pins.js"
+          git fetch --no-tags --depth=1 origin +refs/heads/dev:refs/remotes/origin/dev
+          git checkout --detach refs/remotes/origin/dev
+
+      - name: Look for a newer CRS collection
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/index.json" \
+            https://cdn-hub.crowdsec.net/crowdsecurity/master/.index.json
+          node "$RUNNER_TEMP/dependency-pins.js" crs-plan --index "$RUNNER_TEMP/index.json" > "$RUNNER_TEMP/plan.json"
+          cat "$RUNNER_TEMP/plan.json"
+          action=$(jq -er .action "$RUNNER_TEMP/plan.json")
+          if [ "$action" = none ]; then exit 0; fi
+
+          branch=$(jq -er .branch "$RUNNER_TEMP/plan.json")
+          node "$RUNNER_TEMP/dependency-pins.js" taken --branch "$branch" > "$RUNNER_TEMP/taken.json"
+          # 不加 -e：jq -e 遇到 false 會 exit 1
+          taken=$(jq -r .taken "$RUNNER_TEMP/taken.json")
+          if [ "$taken" != false ]; then
+            echo "::notice::$branch already has a branch or a pull request, skipping"
+            exit 0
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Open the reminder pull request
+        if: steps.plan.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+        run: |
+          title=$(jq -er .title "$RUNNER_TEMP/plan.json")
+          body=$(jq -er .body "$RUNNER_TEMP/plan.json")
+          # -j 不另外加換行：內容本身已經有結尾換行
+          jq -ej .file "$RUNNER_TEMP/plan.json" > docker/crowdsec/crs-upstream.txt
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add docker/crowdsec/crs-upstream.txt
+          git commit -m "$title"
+          git push origin "$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --draft --base dev --head "$BRANCH" \
+            --title "$title" --body "$body"

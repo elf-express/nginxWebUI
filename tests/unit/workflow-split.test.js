@@ -142,7 +142,8 @@ const GROUPS = ['build', 'e2e', 'image'];
 test('build workflow runs only on dev, hotfix and pull requests', () => {
   assert.deepEqual(mapping(build, 0).on, {
     push: { branches: ['dev', 'hotfix/**'] },
-    pull_request: { branches: ['dev', 'release'] }
+    pull_request: { branches: ['dev', 'release'] },
+    workflow_dispatch: null
   });
 });
 
