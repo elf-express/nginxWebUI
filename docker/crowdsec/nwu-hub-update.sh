@@ -12,6 +12,11 @@
 # Files in /nwu-waf (shared with nginxWebUI):
 #   hub-slot         minutes (0-120) that keep primary and backup apart; anything else counts as 0
 #   hub-update.json  result of the last check; checkedAt, lastSuccessAt and rulesChangedAt are read here
+#   catalog/         rule catalog (nwu-waf-catalog.sh), written again after new rules are loaded and after a rollback, see
+#                    share_catalog. /nwu/catalog is the container's own copy, from which nwu-start.sh fills it at every start.
+# The rules that were loaded successfully are also kept in /var/lib/crowdsec/data/nwu-hub, for a new container. Only
+# nwu-hub-snapshot.sh (E-986, skipped when the image does not have it) writes there: `save` makes nwu-hub.next, `commit` puts it
+# in place, `discard` deletes it. All three run while the marker is there, so a rollback can put the earlier nwu-hub back.
 # State before an update, in /var/lib/crowdsec/data/nwu-hub-pending (see backup):
 #   updating         written last, with the content of /nwu/hub-built-at: the backup is complete and the live files may be
 #                    changed. Without it the folder is an unfinished backup or a leftover, and nothing was changed.
@@ -20,11 +25,13 @@
 #   data/            the data folder without crs, crowdsec.db* and nwu-hub*, links kept as links. A path that is not in here
 #                    did not exist before the update.
 #   linked/          for every link in data/, what it pointed to (file or folder), at the same relative path
+#   slot             copy of the folder nwu-hub, or a file with the word none when there was no such folder
 #   files.txt        hash or link target of everything above, to tell a complete backup from a damaged one
 #   data-names.txt   the data files that new or changed hub items name, without CRS. Written while the update runs and again
 #                    before the hub is put back, because only the new items tell which data files came with them.
 # Tests only: NWU_HUB_NOW (epoch) and NWU_HUB_JITTER (0-600) replace the clock and the random seconds;
-# NWU_HUB_FAIL_AT=recover-links makes `recover` fail after the hub folder and before the links are put back.
+# NWU_HUB_FAIL_AT=recover-links makes `recover` fail after the hub folder and before the links are put back;
+# NWU_HUB_PAUSE_AT=clearing makes `once` wait for ever right before a successful update removes the marker.
 set -u
 export LC_ALL=C   # one sort order everywhere, the lists are compared
 dir=/nwu-waf
@@ -33,9 +40,12 @@ cfg=/etc/crowdsec/config.yaml
 hub=/etc/crowdsec/hub
 data=/var/lib/crowdsec/data
 pending=$data/nwu-hub-pending
+slot=$data/nwu-hub                       # the last successful snapshot
 staging=/staging/var/lib/crowdsec/data   # the data files of the image; /docker_start.sh links them into $data
 hub_image=/nwu/hub-image                 # hub/ and links.txt of the image, when it has them (E-986)
 snapshot=/nwu/nwu-hub-snapshot.sh        # E-986, when the image has it
+catalog=/nwu/catalog
+catalog_files="vpatch.json crs.tsv meta.json"   # meta.json last: nginxWebUI reads the others when its generatedAt is newer
 types="parsers postoverflows scenarios contexts appsec-configs appsec-rules collections"
 reload_min="${NWU_WAF_RELOAD_MIN:-3}"
 reload_max="${NWU_WAF_RELOAD_MAX:-60}"
@@ -224,14 +234,24 @@ backup_data() {
   done < "$work/data-links"
 }
 
+# backup_slot : the snapshot of the last successful update, or the fact that there is none
+backup_slot() {
+  if [ -d "$slot" ] && [ ! -L "$slot" ]; then "$CP" -a -- "$slot" "$pending/slot"; return; fi
+  if [ -e "$slot" ] || [ -L "$slot" ]; then log "$slot is not a folder"; return 1; fi
+  echo none > "$pending/slot"
+}
+
+# list_backup : list_tree of everything files.txt covers
+list_backup() { list_tree "$pending" hub data linked slot links.txt; }
+
 # backup : stores the state before the update in $pending. The marker comes last and only after a sync, so a kill or a power
 # loss leaves either no marker or a complete backup.
 backup() {
   rm -rf "$pending" && mkdir -p "$pending/hub" "$pending/data" "$pending/linked" || return 1
   "$CP" -a -- "$hub/." "$pending/hub/" || return 1
   list_links > "$pending/links.txt" && [ -s "$pending/links.txt" ] || return 1
-  backup_data || return 1
-  list_tree "$pending" hub data linked links.txt > "$pending/files.txt" && [ -s "$pending/files.txt" ] || return 1
+  backup_data && backup_slot || return 1
+  list_backup > "$pending/files.txt" && [ -s "$pending/files.txt" ] || return 1
   sync -f "$pending" || return 1
   put "$pending/updating" < /nwu/hub-built-at && sync -f "$pending"
 }
@@ -255,7 +275,11 @@ check_backup() {
   for d in links.txt files.txt; do
     [ -s "$pending/$d" ] || { log "the backup is incomplete, $d is missing"; return 1; }
   done
-  list_tree "$pending" hub data linked links.txt | cmp -s - "$pending/files.txt" && return 0
+  if [ ! -d "$pending/slot" ] && [ "$(cat "$pending/slot" 2>/dev/null)" != none ]; then
+    log "the backup is incomplete, slot is missing"
+    return 1
+  fi
+  list_backup | cmp -s - "$pending/files.txt" && return 0
   log "the backup is damaged, it does not match its files.txt"
   return 1
 }
@@ -420,7 +444,8 @@ check_rules() {
 
 # put_back [step to fail at] : hub, links and data files as they were before the update (or those of the image, see $FROM),
 # checked afterwards. Only what differs is written, and every step can be repeated, so after a kill it is simply run again.
-# The marker and the backup stay, removing them is up to the caller.
+# The marker and the backup stay, removing them is up to the caller, after put_back_rest. The caller also runs
+# `snapshot_step discard` first: a nwu-hub.next that has filled the disk would leave no room to put anything back.
 put_back() {
   local src="$pending" out p
   check_backup || return 1
@@ -446,8 +471,106 @@ put_back() {
   while read -r p; do
     put_data "$p" || { log "could not put back $data/$p"; return 1; }
   done < "$work/files"
-  check_rules "$src" || return 1
-  sync_rules
+  check_rules "$src"
+}
+
+# snapshot_step <save|commit|discard> : runs nwu-hub-snapshot.sh, if there is one
+snapshot_step() {
+  [ -e "$snapshot" ] || return 0
+  /bin/bash "$snapshot" "$1" 9>&- && return 0
+  log "nwu-hub-snapshot.sh $1 failed"
+  return 1
+}
+
+# put_slot : the snapshot is the one from before the update again, or gone when there was none
+put_slot() {
+  local out
+  if [ ! -d "$pending/slot" ]; then
+    rm -rf -- "$slot" && [ ! -e "$slot" ] && [ ! -L "$slot" ]
+    return
+  fi
+  if [ -L "$slot" ] || [ ! -d "$slot" ]; then rm -f -- "$slot" || return 1; fi
+  if ! out="$(rsync -a --checksum --delete "$pending/slot/" "$slot/" 2>&1)"; then log "rsync: $(last_lines "$out")"; return 1; fi
+  list_tree "$pending/slot" > "$work/slot-want"
+  list_tree "$slot" | cmp -s - "$work/slot-want"
+}
+
+# make_catalog : writes the catalog of the installed rules to $work/catalog. Needs neither crowdsec nor LAPI.
+make_catalog() {
+  local out f
+  rm -rf "$work/catalog"
+  if ! out="$(/bin/sh /nwu/nwu-waf-catalog.sh "$work/catalog" 2>&1)"; then
+    log "could not make the rule catalog: $(last_lines "$out")"
+    return 1
+  fi
+  for f in $catalog_files; do
+    [ -s "$work/catalog/$f" ] || { log "the rule catalog has no $f"; return 1; }
+  done
+}
+
+# share_catalog <folder> : publishes the catalog in that folder in /nwu-waf, the same way as nwu-start.sh, and checks it. Not
+# `put`, whose mv would move the file into a folder that has the name of the destination. Anything but a folder in the place
+# of catalog/ is removed, a folder never is.
+share_catalog() {
+  local f t to="$dir/catalog"
+  [ -d "$dir" ] || return 0
+  if [ -L "$to" ] || [ ! -d "$to" ]; then rm -f "$to" || return 1; fi
+  mkdir -p "$to" || return 1
+  for f in $catalog_files; do
+    t="$(mktemp -u "$to/.nwu.XXXXXX")" || return 1
+    if ( umask 022; "$TIMEOUT" 10 "$DD" if="$1/$f" of="$t" conv=excl oflag=nofollow status=none ) \
+      && [ -f "$t" ] && [ ! -L "$t" ] && mv -fT "$t" "$to/$f"; then continue; fi
+    rm -f "$t"
+    log "could not write $to/$f"
+    return 1
+  done
+  for f in $catalog_files; do
+    if snap "$to/$f" && cmp -s "$SNAP" "$1/$f"; then rm -f "$SNAP"; continue; fi
+    log "$to/$f is not what was written"
+    return 1
+  done
+}
+
+# keep_catalog : $work/catalog replaces /nwu/catalog. A kill in between leaves it without meta.json, so it is never taken for a
+# complete one, see put_catalog.
+keep_catalog() {
+  local f
+  rm -f "$catalog/meta.json" || return 1
+  for f in $catalog_files; do
+    if "$CP" -- "$work/catalog/$f" "$catalog/.new" && mv -fT "$catalog/.new" "$catalog/$f" \
+      && cmp -s "$work/catalog/$f" "$catalog/$f"; then continue; fi
+    rm -f "$catalog/.new"
+    log "could not write $catalog/$f"
+    return 1
+  done
+}
+
+# put_catalog : publishes the catalog of the rules that were put back. While /nwu/catalog still fits them it is published as it
+# is, so its generatedAt stays; the candidate's or a half replaced one is replaced by a new one.
+put_catalog() {
+  make_catalog || return 1
+  if [ -s "$catalog/meta.json" ] && cmp -s "$work/catalog/vpatch.json" "$catalog/vpatch.json" \
+    && cmp -s "$work/catalog/crs.tsv" "$catalog/crs.tsv"; then
+    share_catalog "$catalog"
+    return
+  fi
+  share_catalog "$work/catalog" && keep_catalog
+}
+
+# put_back_rest : after put_back, what depends on the rules: the snapshot and the catalogs. One that fails does not keep the
+# others from being put back. Can be repeated too.
+put_back_rest() {
+  local rc=0
+  put_slot || { log "could not put back $slot"; rc=1; }
+  put_catalog || { log "could not put back the rule catalog"; rc=1; }
+  sync_rules || rc=1
+  return "$rc"
+}
+
+# publish : after crowdsec has loaded the new rules: their snapshot and their catalog. /nwu/catalog follows only when the shared
+# copy worked, and `commit` comes last, when nothing but the marker is left to do.
+publish() {
+  snapshot_step save && make_catalog && share_catalog "$work/catalog" && keep_catalog && snapshot_step commit
 }
 
 # read_graph : writes "<collection> <type> <item>... <type> <item>..." per collection of the hub index to $work/graph
@@ -570,22 +693,39 @@ write_result() {
   return 1
 }
 
-# take_back <reason> [reload] : ends a failed update: the rules as before, crowdsec reloaded when it was already told to use the
-# new ones, result file. The marker and the backup go last; when something does not work they stay, the reason is reload_failed
-# and `recover` goes on with them at the next start.
+# take_back <reason> [reload] : ends a failed update: rules, snapshot and catalog as before, crowdsec reloaded when it was already
+# told to use the new rules, result file. The marker and the backup go last; when something does not work they stay, the reason
+# is reload_failed and `recover` goes on with them at the next start.
 take_back() {
+  local complete=true
   log "update failed ($1), putting the previous rules back"
-  if put_back && { [ -z "${2:-}" ] || { test_config && reload; }; }; then
+  snapshot_step discard || complete=false
+  if put_back; then
+    put_back_rest || complete=false
+    # also when the rest did not work: crowdsec must not go on with the new rules until the next start
+    if [ -n "${2:-}" ]; then { test_config && reload; } || complete=false; fi
+  else
+    complete=false
+  fi
+  if [ "$complete" = true ]; then
     write_result failed "$1" false
     clear_pending || log "could not remove $pending"
     return
   fi
-  log "the previous rules are not back in use, keeping $pending for the next start"
+  log "the rollback is not complete, keeping $pending for the next start"
   write_result failed reload_failed false
 }
 
-# once : backup, new index, upgrade, reload when an installed item changed, result file. The lock is on fd 9, which is open
-# only while this function runs, and everything it starts ends before it does. A failure takes everything back, see take_back.
+# pause_at <step> : for tests, waits there until it is killed. The sleep does not get the lock, it may outlive a kill.
+pause_at() {
+  [ "${NWU_HUB_PAUSE_AT:-}" = "$1" ] || return 0
+  log "paused at $1"
+  while :; do sleep 1 9>&-; done
+}
+
+# once : backup, new index, upgrade; when an installed item changed also reload, snapshot and catalog; result file. The lock is on
+# fd 9, which is open only while this function runs. What it starts ends before it does, except for the plugins of a failed
+# `crowdsec -t`, which do not get the lock (see test_config). A failure takes everything back, see take_back.
 # While the marker of an earlier update is there no other one starts: its backup would be made from half-updated files.
 once() {
   local changed=false
@@ -612,22 +752,25 @@ once() {
       2) take_back reload_failed; return 1 ;;
       *) log "the next start puts the previous rules back"; return 1 ;;
     esac
+    publish || { take_back reload_failed reload; return 1; }
   fi
   if ! sync_rules; then
     if [ "$changed" = true ]; then take_back reload_failed reload; else take_back upgrade_failed; fi
     return 1
   fi
+  log "clearing"
+  pause_at clearing
   clear_pending || { log "could not remove $pending"; return 1; }
   write_result ok "" "$changed" || return 1
   log "update done, changed: $changed"
 } 9>"$lock"
 
-# recover : puts the rules back when an update did not finish; runs before crowdsec, so without LAPI. A backup of this image is
-# restored. The backup of another image does not fit, then the rules are those of the image, if it has a copy of them. When
-# that does not work the marker and the backup stay and the exit code is not 0. Without a marker nothing but leftovers in
-# $pending is touched.
+# recover : puts rules, snapshot and catalog back when an update did not finish; runs before crowdsec, so without LAPI. A backup
+# of this image is restored. The backup of another image does not fit, then the rules are those of the image, if it has a copy
+# of them. When that does not work the marker and the backup stay and the exit code is not 0. Without a marker nothing but
+# leftovers in $pending is touched.
 recover() {
-  local built
+  local built complete=true
   flock 9 || { log "could not lock $lock"; return 1; }
   if [ ! -e "$pending/updating" ]; then
     rm -rf "$pending" || log "could not remove $pending"
@@ -635,9 +778,6 @@ recover() {
   fi
   log "the last update did not finish, putting the previous rules back"
   work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
-  if [ -e "$snapshot" ]; then
-    /bin/bash "$snapshot" discard 9>&- || { log "could not discard the unfinished snapshot"; return 1; }
-  fi
   built="$(cat /nwu/hub-built-at 2>/dev/null)"
   if [ -n "$built" ] && [ "$(cat "$pending/updating")" = "$built" ]; then
     FROM=backup
@@ -648,7 +788,11 @@ recover() {
     log "the backup is from another image and this one has no copy of its own rules, keeping $pending"
     return 1
   fi
-  put_back "${NWU_HUB_FAIL_AT:-}" || { log "the previous rules are not back, keeping $pending"; return 1; }
+  snapshot_step discard || complete=false
+  if ! put_back "${NWU_HUB_FAIL_AT:-}" || ! put_back_rest || [ "$complete" = false ]; then
+    log "the rollback is not complete, keeping $pending"
+    return 1
+  fi
   write_result failed restarted false   # the rules are right even if this fails
   clear_pending || { log "could not remove $pending"; return 1; }
   log "the previous rules are back"

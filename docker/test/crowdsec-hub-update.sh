@@ -24,13 +24,24 @@
 #   midway    recover_midway_fail_blocks_start a recovery that fails half way stops the container and can be run again
 #   otherimage recover_other_image_stops       an image that cannot undo another image's update does not start crowdsec, nor does
 #                                             the right image when a part of the backup is gone
+#   catalog   catalog_follows_update  the rule catalog has the new rule and a newer generatedAt after an update, and keeps them
+#   hook      snapshot_hook           an update calls nwu-hub-snapshot.sh save and commit once, a check without changes and a
+#                                     refused update do not
+#                                     (and: when the refused update cannot be taken back completely, the reason is reload_failed)
+#   savefail  save_fail_restores      a snapshot that cannot be saved takes the update back: `reload_failed`
+#   catold    candidate_never_survives_catalog_old    the catalog cannot be published, an older snapshot is there
+#   catfirst  candidate_never_survives_catalog_first  the same without an older snapshot
+#   killold   candidate_never_survives_kill_old       killed after commit, before the marker goes, an older snapshot is there
+#   killfirst candidate_never_survives_kill_first     the same without an older snapshot
+# The last six use a stand-in for nwu-hub-snapshot.sh (E-986).
 # Nothing here reaches crowdsec.net: containers have no network, or only an internal one with an offline hub sample.
 # Usage: sh docker/test/crowdsec-hub-update.sh <nginxwebui-crowdsec image> [group...]
 set -u
 export MSYS_NO_PATHCONV=1
 CS_IMAGE="${1:?usage: crowdsec-hub-update.sh <crowdsec image> [group...]}"
 shift
-ALL_GROUPS="build schedule start update share restart invalid badhash killed midway otherimage"
+ALL_GROUPS="build schedule start update share restart invalid badhash killed midway otherimage
+  catalog hook savefail catold catfirst killold killfirst"
 JOBS="${HUT_JOBS:-2}"
 case "$JOBS" in ''|*[!0-9]*|0) echo "HUT_JOBS must be a positive integer" >&2; exit 2 ;; esac
 
@@ -48,6 +59,13 @@ tests_of() {
     killed) echo "first_reload_exit_recovered" ;;
     midway) echo "recover_midway_fail_blocks_start" ;;
     otherimage) echo "recover_other_image_stops" ;;
+    catalog) echo "catalog_follows_update" ;;
+    hook) echo "snapshot_hook" ;;
+    savefail) echo "save_fail_restores" ;;
+    catold) echo "candidate_never_survives_catalog_old" ;;
+    catfirst) echo "candidate_never_survives_catalog_first" ;;
+    killold) echo "candidate_never_survives_kill_old" ;;
+    killfirst) echo "candidate_never_survives_kill_first" ;;
     *) return 1 ;;
   esac
 }
@@ -94,6 +112,28 @@ group_cleanup() {
   docker image rm "$C-img2" "$C-img" >/dev/null 2>&1
   docker volume rm "$C-waf" "$C-sample" >/dev/null 2>&1
   docker network rm "$C-net" >/dev/null 2>&1
+}
+
+# diagnose : for a group with a test that did not pass, what its crowdsec containers looked like, before they are removed. No
+# passwords or keys. The lines are indented, so nothing in them counts as a result.
+diagnose() {
+  for t in $(tests_of "$GRP"); do
+    grep -q "^PASS \[$t\]" "$LOGS/$GRP.log" && continue
+    base="nwui-e981-hut-$GRP-$$"
+    for c in "$base" "$base-2" "$base-3"; do
+      state="$(docker inspect -f '{{.State.Status}}, exit code {{.State.ExitCode}}' "$c" 2>/dev/null)" || continue
+      echo "$c: $state"
+      docker exec "$c" /usr/bin/timeout 10 /bin/bash -c 'ps -o pid,ppid,args
+        for f in /proc/[0-9]*/fd/*; do
+          [ "$(readlink "$f")" = /var/run/nwu-reload.lock ] || [ "$(readlink "$f")" = /run/nwu-reload.lock ] && echo "has the lock file open: $f"
+        done
+        ls -lA /var/lib/crowdsec/data/nwu-hub-pending /nwu-waf
+        head -c 600 /nwu-waf/hub-update.json /nwu-waf/result.json' 2>&1
+      docker logs --tail 40 "$c" 2>&1
+    done | sed -E -e "s/$KEY/<masked>/g" \
+      -e 's/(([Pp]assword|[Pp]asswd|[Tt]oken|[Ss]ecret|[Aa]pi_?-?[Kk]ey|BOUNCER_KEY_[a-z]*)["]?[=: ]+)[^ ,]+/\1<masked>/g' -e 's/^/    | /' | cut -c1-300
+    return 0
+  done
 }
 
 # idle_container : $C runs only `sleep`, without crowdsec and without a network
@@ -232,6 +272,7 @@ once() {
   T0="$(x 'date +%s')"
   ONCE_OUT="$(docker exec "$C" /usr/bin/timeout 180 /bin/bash /nwu/nwu-hub-update.sh once 2>&1)"
   ONCE_RC=$?
+  echo "    once: exit $ONCE_RC"
   T1="$(x 'date +%s')"
 }
 res() { x "yq -p=json -oy -r '$1' /nwu-waf/hub-update.json" 2>/dev/null; }
@@ -241,12 +282,25 @@ once_ok() {
   bad "once did not succeed (exit $ONCE_RC, result '$(res .result)' '$(res .reason)'): $(echo "$ONCE_OUT" | tail -n 2)"
   return 1
 }
+# lock_free <after what> : the test itself gets the lock /var/run/nwu-reload.lock, which a holder may still need a moment to let
+# go. A lock that stays held (timeout, exit code 124) and a check that does not work are reported as what they are.
+lock_free() {
+  x 'timeout 5 flock /var/run/nwu-reload.lock true'
+  lock_rc=$?
+  echo "    lock check after $1: exit $lock_rc"
+  case "$lock_rc" in
+    0) ;;
+    124) bad "the lock is still held 5 s after $1 (exit $lock_rc)" ;;
+    *) bad "the lock check itself failed after $1 (exit $lock_rc)" ;;
+  esac
+}
 # check_once <true|false> <YYYY-MM-DD|today> : the last `once` succeeded, its result file has exactly the six keys of the
 # Spec with that `changed` and `rulesChangedAt`, and neither the marker nor the backup is left
 check_once() {
   once_ok || return 1
   check_result "" "$1" checkedAt "$2"
   eq "left of the update" "$(left)" ""
+  lock_free "an update that worked"
 }
 # check_failed <reason> <lastSuccessAt|null> <rulesChangedAt> : the result file says failed for that reason, and neither the
 # marker nor the backup is left
@@ -257,6 +311,8 @@ check_failed() {
   fi
   check_result "$1" false "$2" "$3"
   eq "left of the update" "$(left)" ""
+  # `crowdsec -t` leaves its notification plugins behind when it refuses the rules; they must not keep the lock
+  lock_free "an update that failed"
 }
 # check_result <reason> <changed> <lastSuccessAt|checkedAt|null> <rulesChangedAt|today> : the result file apart from `result`
 check_result() {
@@ -580,6 +636,17 @@ EOF
   check_once false "$BUILT"
   eq "WAF apply" "$(x "yq -p=json -oy -r '.id + \" \" + .status' /nwu-waf/result.json" 2>/dev/null)" "2001 ok"
   x 'grep -q vpatch-git-config /etc/crowdsec/appsec-configs/nwu-custom.yaml' || bad "the WAF config was not applied"
+  lock_free "a WAF config that was applied"
+
+  # A WAF config that crowdsec refuses: the processes that `crowdsec -t` leaves behind then must not keep the lock, or the next
+  # apply and the next update would wait for ever.
+  x 'printf "name: nginxwebui/custom\ninband_rules: [\n" > /nwu-waf/custom.yaml
+    echo 2003 > /nwu-waf/.request.new && mv /nwu-waf/.request.new /nwu-waf/request' || bad "the bad WAF request could not be made"
+  n=0
+  while ! x 'grep -q "\"id\":\"2003\"" /nwu-waf/result.json' 2>/dev/null && [ "$n" -lt 30 ]; do n=$((n + 1)); sleep 1; done
+  eq "WAF apply of a bad config" "$(x "yq -p=json -oy -r '.id + \" \" + .status' /nwu-waf/result.json" 2>/dev/null)" "2003 failed"
+  docker logs "$C" 2>&1 | grep -q 'nwu-waf: config test failed, previous config restored' || bad "it was not crowdsec -t that refused the bad WAF config"
+  lock_free "a WAF config that was refused"
   verdict reload_lock_shared "once and the WAF apply waited 15 s for the lock and were both done $((T1 - released)) s after it"
 }
 
@@ -943,13 +1010,310 @@ EOF
   verdict recover_other_image_stops "exit 1 before crowdsec, marker and backup kept; the same without data/ and with only the marker"
 }
 
+# ---- groups catalog, hook, savefail, catold, catfirst, killold, killfirst: rule catalog and snapshot slot ----
+
+# The shared catalog (/nwu-waf/catalog, read by nginxWebUI) and the image's own one, which nwu-start.sh copies there.
+# new_rule_listed : how often the new rule is in vpatch.json of the one and of the other, e.g. "1 1"
+new_rule_listed() {
+  echo $(for d in /nwu-waf/catalog /nwu/catalog; do
+    x "yq -p=json -oy -r '[.[] | select(.name == \"$NEW_RULE\")] | length' $d/vpatch.json" 2>/dev/null || echo unreadable
+  done)
+}
+# catalogs : every file in both catalogs with its form and hash
+catalogs() {
+  x 'for d in /nwu-waf/catalog /nwu/catalog; do
+      cd "$d" || continue
+      for f in $(ls -A); do echo "$d/$f $(stat -c %F "$f") $(sha256sum < "$f" 2>&1 | cut -d " " -f 1)"; done
+    done' 2>&1
+}
+# generated : generatedAt of the shared catalog as epoch seconds
+generated() { x 'at="$(yq -p=json -oy -r .generatedAt /nwu-waf/catalog/meta.json)" && [ -n "$at" ] && date -u -d "$at" +%s' 2>/dev/null; }
+# meta_last : nginxWebUI looks for a newer generatedAt, so meta.json must not be there before the files it stands for
+meta_last() {
+  x 'cd /nwu-waf/catalog && test -f meta.json && ! test vpatch.json -nt meta.json && ! test crs.tsv -nt meta.json' \
+    || bad "$1: meta.json was not written last"
+}
+
+group_catalog() {
+  vpatch_sample && hub_serve && crowdsec_up || return 1
+
+  rules='yq -p=json -oy -r length /nwu-waf/catalog/vpatch.json'
+  n0="$(x "$rules" 2>/dev/null)"
+  g0="$(generated)"
+  crs0="$(x 'sha256sum < /nwu-waf/catalog/crs.tsv' 2>&1)"
+  eq "new rule in the catalogs before the update" "$(new_rule_listed)" "0 0"
+  once
+  check_once true today
+  eq "new rule in the shared and the image's catalog" "$(new_rule_listed)" "1 1"
+  eq "rules in vpatch.json" "$(x "$rules" 2>/dev/null)" "$((n0 + 1))"
+  g1="$(generated)"
+  { [ "$g1" -gt "$g0" ] && [ "$g1" -ge "$T0" ] && [ "$g1" -le "$T1" ]; } 2>/dev/null \
+    || bad "generatedAt is '$g1' (before: '$g0'), not a time during the update ($T0 to $T1)"
+  eq "crs.tsv" "$(x 'sha256sum < /nwu-waf/catalog/crs.tsv' 2>&1)" "$crs0"
+  eq "files in the shared catalog" "$(x 'echo $(ls -A /nwu-waf/catalog)')" "crs.tsv meta.json vpatch.json"
+  meta_last "after the update"
+
+  if [ -z "$BAD" ]; then
+    cats1="$(catalogs)"
+    sleep 2   # generatedAt has whole seconds: a catalog written again would get another one
+    once
+    check_once false today
+    eq "catalogs after a check without changes" "$(catalogs)" "$cats1"
+
+    docker restart "$C" >/dev/null
+    serving
+    eq "new rule in the catalogs after a restart" "$(new_rule_listed)" "1 1"
+    g2="$(generated)"
+    [ "$g2" -ge "$g1" ] 2>/dev/null || bad "generatedAt is '$g2' after a restart, older than '$g1'"
+    meta_last "after a restart"
+  fi
+  verdict catalog_follows_update "the new rule is listed, generatedAt is newer; the same after a check without changes and a restart"
+}
+
+# stub_snapshot : from now on crowdsec_up puts a stand-in for nwu-hub-snapshot.sh (E-986) into the container before it starts.
+# It keeps the interface: save writes only nwu-hub.next/, commit makes that nwu-hub/, discard deletes nwu-hub.next/, restore
+# reads only nwu-hub/ and refuses while the marker is there. A snapshot holds the installed appsec-virtual-patching, the list
+# of rule links and the time, so any two snapshots differ. Every call is one line in $CALLS, with " updating" behind it when
+# the marker was there. While $SAVE_FAILS exists, save stops half way.
+CALLS=/tmp/nwu-snapshot-calls
+SAVE_FAILS=/tmp/nwu-snapshot-fails
+stub_snapshot() {
+  STUB="$LOGS/$GRP.snapshot.sh"
+  cat > "$STUB" <<'EOF' && chmod 755 "$STUB"
+#!/bin/bash
+cd /var/lib/crowdsec/data || exit 1
+m=""
+[ ! -e nwu-hub-pending/updating ] || m=" updating"
+echo "${1:-}$m" >> /tmp/nwu-snapshot-calls
+case "${1:-}" in
+  save)
+    rm -rf nwu-hub.next && mkdir -p nwu-hub.next/hub || exit 1
+    cp /etc/crowdsec/hub/collections/crowdsecurity/appsec-virtual-patching.yaml nwu-hub.next/hub/ || exit 1
+    [ ! -e /tmp/nwu-snapshot-fails ] || { echo "snapshot stand-in: save fails" >&2; exit 1; }
+    ls /etc/crowdsec/appsec-rules > nwu-hub.next/links.txt && date +%s.%N > nwu-hub.next/saved-at ;;
+  commit) [ -d nwu-hub.next ] && rm -rf nwu-hub && mv nwu-hub.next nwu-hub ;;
+  discard) rm -rf nwu-hub.next ;;
+  restore)
+    [ -z "$m" ] || { echo "snapshot stand-in: restore refused, an update is unfinished" >&2; exit 1; }
+    [ ! -d nwu-hub ] || cat nwu-hub/links.txt nwu-hub/saved-at > /dev/null ;;
+  *) exit 2 ;;
+esac
+EOF
+}
+# saves : the calls of save and commit so far, e.g. "save updating,commit updating,"; forget_calls starts anew
+saves() { x "grep -E '^(save|commit)' $CALLS | tr '\n' ','" 2>/dev/null; }
+forget_calls() { x ": > $CALLS"; }
+# snapshot : every file of nwu-hub/ with its hash, or "none"; a left nwu-hub.next is a line of its own
+snapshot() {
+  x 'cd /var/lib/crowdsec/data || exit 1
+    ls -d nwu-hub.next 2>/dev/null
+    if [ ! -e nwu-hub ]; then echo none; else find nwu-hub -type f -exec sha256sum {} + | sort -k 2; fi' 2>&1
+}
+# snapshot_end : the last line of appsec-virtual-patching in nwu-hub/, "# sample version ..." when that is the candidate
+snapshot_end() { x 'tail -n 1 /var/lib/crowdsec/data/nwu-hub/hub/appsec-virtual-patching.yaml' 2>&1; }
+
+group_hook() {
+  stub_snapshot && vpatch_sample && hub_serve && crowdsec_up && forget_calls || return 1
+
+  once
+  check_once true today
+  # commit has to come before the marker goes: a crash in between would leave new rules without their snapshot
+  eq "calls in an update" "$(saves)" "save updating,commit updating,"
+  eq "end of the saved appsec-virtual-patching" "$(snapshot_end)" "# sample version $SAMPLE_V"
+  if [ -z "$BAD" ]; then
+    snap1="$(snapshot)"
+    forget_calls
+    once
+    check_once false today
+    eq "calls in a check without changes" "$(saves)" ""
+    ok_at="$(res .lastSuccessAt)"
+    day="$(res .rulesChangedAt)"
+
+    hub_bump appsec-rules "$BROKEN_RULE" "$SAMPLE_V" '.rules[0].match.type = "nwu-no-such-match"' || bad "the broken rule could not be published"
+    forget_calls
+    once
+    hub_sent "appsec-rules/$BROKEN_RULE.yaml" || bad "the broken rule was never downloaded"
+    eq "exit code of once with a broken rule" "$ONCE_RC" 1
+    check_failed config_invalid "$ok_at" "$day"
+    eq "calls in an update that is refused" "$(saves)" ""
+    eq "snapshot afterwards" "$(snapshot)" "$snap1"
+
+    # The same again while the shared catalog cannot be written: now the old rules cannot be put back completely, and that is
+    # what the result has to say (reload_failed), not what went wrong first (config_invalid).
+    x 'cd /nwu-waf/catalog && mv crs.tsv /tmp/crs.tsv.kept && mkdir crs.tsv' || bad "the catalog fault could not be made"
+    forget_calls
+    once
+    echo "$ONCE_OUT" | grep -qF 'nwu-hub: update failed (config_invalid)' || bad "the first failure of the last once was not config_invalid"
+    eq "exit code of once when it cannot put everything back" "$ONCE_RC" 1
+    lock_free "an update that could not be put back"
+    eq "result then" "$(res .result)" failed
+    check_result reload_failed false "$ok_at" "$day"
+    eq "marker then" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+    x 'cd /var/lib/crowdsec/data/nwu-hub-pending && test -s links.txt && test -d data && test -n "$(ls -A hub)"' \
+      || bad "the backup is gone although the old rules are not back"
+    eq "calls then" "$(saves)" ""
+    eq "snapshot then" "$(snapshot)" "$snap1"
+
+    # Until the next start has put the rest back, nobody may make crowdsec load what is there: the watcher has to refuse a WAF
+    # request, although nothing is wrong with it (reload_lock_shared shows that it applies one at any other time).
+    hups1="$(hups)"
+    pending1="$(x 'cd /var/lib/crowdsec/data/nwu-hub-pending && find . -type f -exec sha256sum {} + | sort -k 2')"
+    active='sha256sum < /etc/crowdsec/appsec-configs/nwu-custom.yaml'
+    active1="$(x "$active")"
+    x 'cp /etc/crowdsec/appsec-configs/nwu-custom.yaml /nwu-waf/custom.yaml && echo "# nwu-sample 2002" >> /nwu-waf/custom.yaml
+      echo 2002 > /nwu-waf/.request.new && mv /nwu-waf/.request.new /nwu-waf/request' || bad "the WAF request could not be made"
+    n=0
+    while ! x 'grep -q "\"id\":\"2002\"" /nwu-waf/result.json && grep -qx 2002 /nwu-waf/processed' 2>/dev/null && [ "$n" -lt 30 ]; do
+      n=$((n + 1)); sleep 1
+    done
+    eq "WAF request during an unfinished update" "$(x "yq -p=json -oy -r '.id + \" \" + .status' /nwu-waf/result.json" 2>/dev/null)" "2002 failed"
+    x 'grep -q "hub update did not finish" /nwu-waf/result.json' || bad "the WAF request did not fail because of the unfinished update"
+    sleep 2   # a SIGHUP sent in spite of that would be in the log by now
+    eq "SIGHUPs for that WAF request" "$(($(hups) - hups1))" 0
+    eq "active WAF config after that request" "$(x "$active")" "$active1"
+    eq "backup after that request" "$(x 'cd /var/lib/crowdsec/data/nwu-hub-pending && find . -type f -exec sha256sum {} + | sort -k 2')" "$pending1"
+    eq "marker after that request" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+  fi
+  verdict snapshot_hook "one save and one commit in an update, none without changes and none for config_invalid; an unfinished rollback is reload_failed"
+}
+
+# slot_before <old|first> : crowdsec with the stand-in and a candidate in the sample. With `old` there is an earlier result
+# and a snapshot of the present rules; with `first` there is neither. Sets what has to be there again in the end.
+slot_before() {
+  stub_snapshot && candidate_sample && before_failure || return 1
+  if [ "$1" = old ]; then
+    x '/bin/bash /nwu/nwu-hub-snapshot.sh save && /bin/bash /nwu/nwu-hub-snapshot.sh commit' || return 1
+    ok0="$SEED_AT"; day0="$SEED_DAY"
+  else
+    x 'rm -f /nwu-waf/hub-update.json'
+    ok0=null; day0="$BUILT"
+  fi
+  forget_calls
+  snap0="$(snapshot)"
+  # three files, or the word none
+  eq "lines of the snapshot before the update" "$(echo "$snap0" | grep -c '  nwu-hub/') $(echo "$snap0" | grep -cx none)" \
+    "$([ "$1" = old ] && echo "3 0" || echo "0 1")"
+  cats0="$(catalogs)"
+  result0="$(x 'cat /nwu-waf/hub-update.json' 2>/dev/null)"
+  eq "new rule in the catalogs before the update" "$(new_rule_listed)" "0 0"
+}
+# as_before <when> : nothing of the candidate is left. The catalogs are compared without meta.json, whose generatedAt changes
+# when they are generated again.
+as_before() {
+  serving
+  same_state
+  eq "appsec-virtual-patching $1" "$(item collections crowdsecurity/appsec-virtual-patching .local_version)" "$vp0"
+  eq "snapshot $1" "$(snapshot)" "$snap0"
+  eq "new rule in the catalogs $1" "$(new_rule_listed)" "0 0"
+  eq "catalogs $1" "$(catalogs | grep -v '/meta\.json ')" "$(echo "$cats0" | grep -v '/meta\.json ')"
+  eq "WAF status for the new rule's URI $1" "$(appsec /nwu-sample-probe)" 200
+}
+
+group_savefail() {
+  slot_before old || return 1
+  meta='cat /nwu-waf/catalog/meta.json'
+  meta0="$(x "$meta" 2>&1)"
+  x ": > $SAVE_FAILS"
+  once
+  eq "exit code of once" "$ONCE_RC" 1
+  eq "calls" "$(saves)" "save updating,"
+  check_failed reload_failed "$SEED_AT" "$SEED_DAY"
+  if [ -z "$BAD" ]; then
+    eq "SIGHUPs (one for the candidate, one for the rules put back)" "$(hups)" "$((hup0 + 2))"
+    as_before "after the failure"
+    eq "meta.json after the failure" "$(x "$meta" 2>&1)" "$meta0"
+    docker restart "$C" >/dev/null
+    as_before "after a restart"
+    eq "meta.json after a restart" "$(x "$meta" 2>&1)" "$meta0"
+    eq "result after a restart" "$(res .result)" failed
+    eq "left after a restart" "$(left)" ""
+  fi
+  verdict save_fail_restores "failed/reload_failed, rules, snapshot and catalog as before, after a restart too"
+}
+
+# start_after <docker command> : starts $C again after a broken update; the start has to take the candidate back
+start_after() {
+  T0="$(date +%s)"
+  docker "$1" "$C" >/dev/null
+  serving
+  T1="$(date +%s)"
+  check_failed restarted "$ok0" "$day0"
+  as_before "after the start"
+}
+
+# catalog_fault <test> <old|first> : the shared catalog cannot be written after `save`, because crs.tsv is a directory. `once`
+# cannot publish the catalog of the old rules either then, so it leaves the rest to the next start, without the fault.
+catalog_fault() {
+  slot_before "$2" || return 1
+  x 'cd /nwu-waf/catalog && mv crs.tsv /tmp/crs.tsv.kept && mkdir crs.tsv' || return 1
+  once
+  x 'test -d /nwu-waf/catalog/crs.tsv' || bad "crs.tsv is no directory any more"
+  eq "exit code of once" "$ONCE_RC" 1
+  # marker and backup have to stay here, but the result file is complete already
+  eq "result" "$(res .result)" failed
+  check_result reload_failed false "$ok0" "$day0"
+  eq "calls" "$(saves)" "save updating,"
+  eq "snapshot after the failure" "$(snapshot)" "$snap0"   # nwu-hub/ is the old one and there is no nwu-hub.next
+  eq "marker after the failure" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+  if [ -z "$BAD" ]; then
+    x 'cd /nwu-waf/catalog && rm -rf crs.tsv && mv /tmp/crs.tsv.kept crs.tsv && test -f crs.tsv' || bad "the fault could not be removed"
+    start_after restart
+  fi
+  verdict "$1" "not committed, and after the fault is gone the next start has the old rules, snapshot and catalog"
+}
+
+# paused_wrong : what is not as it has to be while `once` is paused after commit and before the marker goes; empty when all is
+paused_wrong() {
+  (
+    BAD=""
+    eq "marker" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+    eq "calls" "$(saves)" "save updating,commit updating,"
+    eq "end of appsec-virtual-patching in nwu-hub/" "$(snapshot_end)" "# sample version $SAMPLE_V"
+    eq "nwu-hub.next" "$(snapshot | grep -x nwu-hub.next)" ""
+    eq "new rule in the catalogs" "$(new_rule_listed)" "1 1"
+    eq "result file" "$(x 'cat /nwu-waf/hub-update.json' 2>/dev/null)" "$result0"
+    printf '%s' "$BAD"
+  )
+}
+# killed_at_clearing <test> <old|first> : killed at the last moment at which the update can still be lost. The log line and the
+# removal of the marker are too close together to hit, so `once` waits there (NWU_HUB_PAUSE_AT, for tests only). The kill
+# counts only when the paused state was right; otherwise it just ends the wait.
+killed_at_clearing() {
+  slot_before "$2" || return 1
+  docker exec -e NWU_HUB_PAUSE_AT=clearing "$C" /usr/bin/timeout 180 /bin/bash /nwu/nwu-hub-update.sh once 2>&1 \
+    | while IFS= read -r line; do
+        case "$line" in *'nwu-hub: paused at clearing'*)
+          paused_wrong > "$LOGS/$GRP.paused" </dev/null
+          docker kill "$C" </dev/null >/dev/null ;;
+        esac
+        printf '%s\n' "$line"
+      done > "$LOGS/$GRP.once"
+  ONCE_OUT="$(cat "$LOGS/$GRP.once")"
+  if [ ! -e "$LOGS/$GRP.paused" ]; then
+    bad "once did not pause at clearing (last line: $(echo "$ONCE_OUT" | tail -n 1))"
+  else
+    [ ! -s "$LOGS/$GRP.paused" ] || bad "while paused: $(cat "$LOGS/$GRP.paused")"
+    eq "lines at the pause" "$(echo "$ONCE_OUT" | grep -E '^nwu-hub: (paused at )?clearing$' | tr '\n' ',')" \
+      "nwu-hub: clearing,nwu-hub: paused at clearing,"
+    eq "container after the kill" "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$C")" "exited 137"
+    eq "marker after the kill" "$(dead_cat "$C" "$MARKER")" "${BUILT}T06:07:08Z"
+  fi
+  [ -n "$BAD" ] || start_after start
+  verdict "$1" "killed after commit with the marker there, the next start has the old rules, snapshot and catalog"
+}
+
+group_catold() { catalog_fault candidate_never_survives_catalog_old old; }
+group_catfirst() { catalog_fault candidate_never_survives_catalog_first first; }
+group_killold() { killed_at_clearing candidate_never_survives_kill_old old; }
+group_killfirst() { killed_at_clearing candidate_never_survives_kill_first first; }
+
 # ---- runner ----
 
 # run_group <group> : runs in a subshell, writes $LOGS/<group>.log and, last, $LOGS/<group>.done
 run_group() {
   GRP="$1"   # the EXIT trap runs after this function, where $1 is an argument of the script
   C="nwui-e981-hut-$GRP-$$"
-  trap 'group_cleanup; : > "$LOGS/$GRP.done"' EXIT
+  trap 'diagnose; group_cleanup; : > "$LOGS/$GRP.done"' EXIT
   trap 'exit 143' INT TERM
   "group_$GRP" || echo "group $GRP stopped early"
 }

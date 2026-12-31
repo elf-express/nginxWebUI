@@ -45,10 +45,15 @@ fi
 cp -f /nwu/nwu-custom.default.yaml /etc/crowdsec/appsec-configs/nwu-custom.yaml
 if [ -d /nwu-waf ]; then
     (
-        # catalog 若是 symlink 先刪掉；每個檔案先寫到 catalog 內的暫存檔再 mv -f，不跟著 symlink 寫
-        if [ -L /nwu-waf/catalog ]; then rm -f /nwu-waf/catalog; fi
+        # catalog 若是 symlink 或不是資料夾先刪掉；每個檔案先寫到 catalog 內的暫存檔再 mv -f，不跟著 symlink 寫
+        if [ -L /nwu-waf/catalog ] || [ ! -d /nwu-waf/catalog ]; then rm -f /nwu-waf/catalog; fi
         mkdir -p /nwu-waf/catalog
+        # meta.json 最後複製：nginxWebUI 看到它的 generatedAt 變新時，其他檔案必須已經換好
+        files=()
         for f in /nwu/catalog/*; do
+            if [ "${f##*/}" != meta.json ]; then files+=("$f"); fi
+        done
+        for f in "${files[@]}" /nwu/catalog/meta.json; do
             t="$(mktemp -u /nwu-waf/catalog/.nwu.XXXXXX)" || exit 1
             if ( umask 022; /usr/bin/timeout 10 /bin/dd if="$f" of="$t" conv=excl oflag=nofollow status=none ) && [ -f "$t" ] && [ ! -L "$t" ] && mv -fT "$t" "/nwu-waf/catalog/$(basename "$f")"; then :; else rm -f "$t"; exit 1; fi
         done
