@@ -50,7 +50,7 @@ it('toolbar order before backup', async () => {
   const w = await show()
   expect(w.get('h1').text()).toBe('menuStr.conf')
   expect(w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action')))
-    .toEqual(['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'start', 'stop', 'bak-open'])
+    .toEqual(['compare', 'verify', 'test-conn', 'edit-mode', 'start', 'reload', 'stop', 'replace', 'bak-open'])
 })
 it('left loaded from loadConf', async () => {
   expect((await show()).getComponent(GeneratedPanel).props('main')).toBe('generated')
@@ -650,7 +650,7 @@ it.each([true, false])('defers persisted AI changes while busy, original exists 
   expect(api.checkDetail).toHaveBeenCalledTimes(2)
 })
 
-const allActions = ['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'start', 'stop', 'bak-open']
+const allActions = ['compare', 'verify', 'test-conn', 'edit-mode', 'start', 'reload', 'stop', 'replace', 'bak-open']
 const readActions = ['compare', 'test-conn', 'bak-open']
 function toolbar(w: Page) {
   return w.findAll('.spa-toolbar [data-action]').map(el => el.attributes('data-action'))
@@ -717,6 +717,42 @@ it.each([false, true])('apply event is ignored when read only', async writtenBac
   await flushPromises()
   expect(api.checkDetail).not.toHaveBeenCalled()
   expect(w.getComponent(GeneratedPanel).props('main')).toBe('generated')
+})
+
+const groups = (w: Page) => w.findAll('.spa-toolbar .conf-tool-group[role=group]')
+const actionsOf = (el: { findAll: Page['findAll'] }) => el.findAll('[data-action]').map(b => b.attributes('data-action'))
+const actionsWith = (w: Page, className: string) =>
+  w.findAll('.spa-toolbar [data-action]').filter(b => b.classes(className)).map(b => b.attributes('data-action'))
+it('toolbar groups have labels and kinds', async () => {
+  const w = await show()
+  expect(groups(w).map(g => g.attributes('aria-label')))
+    .toEqual(['confStr.groupView', 'confStr.groupEdit', 'confStr.groupService', 'confStr.groupFile'])
+  expect(groups(w).map(actionsOf))
+    .toEqual([['compare', 'verify', 'test-conn'], ['edit-mode'], ['start', 'reload', 'stop'], ['replace', 'bak-open']])
+  expect(actionsWith(w, 'ant-btn-primary')).toEqual(['edit-mode'])
+  expect(actionsWith(w, 'ant-btn-dangerous')).toEqual(['stop', 'replace'])
+})
+it.each(['limited', 'failed', 'pending'])('read only shows two groups (%s role)', async role => {
+  if (role === 'limited') vi.mocked(fetchCanWrite).mockResolvedValue(false)
+  if (role === 'failed') vi.mocked(fetchCanWrite).mockRejectedValue(new Error())
+  if (role === 'pending') vi.mocked(fetchCanWrite).mockReturnValue(new Promise(() => {}))
+  const w = await show()
+  expect(groups(w).map(g => g.attributes('aria-label'))).toEqual(['confStr.groupView', 'confStr.groupFile'])
+  expect(groups(w).map(actionsOf)).toEqual([['compare', 'test-conn'], ['bak-open']])
+})
+it('read only shows two groups: none without data', async () => {
+  vi.mocked(api.fetchPageData).mockReturnValue(new Promise(() => {}))
+  const w = await show()
+  expect(w.find('.spa-toolbar').exists()).toBe(true)
+  expect(groups(w)).toHaveLength(0)
+  expect(toolbar(w)).toEqual([])
+})
+it('exit edit keeps the slot', async () => {
+  const w = await show()
+  expect(toolbar(w)[3]).toBe('edit-mode')
+  await clickAction(w, 'edit-mode')
+  expect(toolbar(w)[3]).toBe('exit-edit')
+  expect(w.get('[data-action=exit-edit]').classes()).toContain('ant-btn-primary')
 })
 
 const styleOf = (file: string) =>
