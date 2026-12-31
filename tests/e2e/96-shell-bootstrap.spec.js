@@ -856,6 +856,13 @@ test('header link hover keeps no underline', async ({ page }) => {
   await link.hover();
   await expect(link).toHaveCSS('color', 'rgb(156, 74, 44)');
   await expect(link).toHaveCSS('text-decoration-line', 'none');
+  // 窄畫面的更新連結只在「更多」下拉裡
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const narrowLink = (await openMore(page)).locator('a[data-shell-update-link]');
+  await expect(narrowLink).toBeVisible();
+  await narrowLink.hover();
+  await expect(narrowLink).toHaveCSS('color', 'rgb(156, 74, 44)');
+  await expect(narrowLink).toHaveCSS('text-decoration-line', 'none');
   expect(errors).toEqual([]);
 });
 
