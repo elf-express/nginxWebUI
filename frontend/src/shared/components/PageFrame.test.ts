@@ -1,6 +1,8 @@
 import { mount } from '@vue/test-utils'
+import { ConfigProvider } from 'ant-design-vue'
 import { expect, it } from 'vitest'
 import { setMessages } from '../i18n'
+import { adminTheme } from '../theme'
 import PageFrame from './PageFrame.vue'
 
 it('renders the translated heading, toolbar and content, then offers reload on error', async () => {
@@ -34,5 +36,11 @@ it('loadMessage replaces the default text', async () => {
   expect(wrapper.get('.ant-alert-message').text()).toBe('Load failed')
   await wrapper.setProps({ loadMessage: undefined })
   expect(wrapper.get('.ant-alert-message').text()).toBe('Load failed')
+  wrapper.unmount()
+})
+
+it('uses the shared admin theme', () => {
+  const wrapper = mount(PageFrame, { props: { titleKey: 'menuStr.log' } })
+  expect(wrapper.getComponent(ConfigProvider).props('theme')).toEqual(adminTheme)
   wrapper.unmount()
 })
