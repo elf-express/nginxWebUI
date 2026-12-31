@@ -570,6 +570,27 @@ test('raw rows are counted and copied as raw lines', async ({ page, context }) =
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(lines.join('\n'));
 });
 
+test('copy button keeps the focus while polling', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const log = await add(page, 'access.log', ACCESS_LINE + '\n');
+  await openFullPage(page, log);
+  await expect(rows(page)).toHaveCount(1);
+  // 讀取要花一點時間，輪詢期間的停用才會落在瀏覽器移走焦點的時間內
+  await page.route(TAIL, async route => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await route.continue();
+  });
+
+  const copy = button(page, messages['logStr.copyVisible']);
+  await copy.focus();
+  for (let i = 0; i < 3; i++) {
+    await page.waitForResponse(response => isTail(response.request()));
+    await expect(copy).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('status')).toHaveText(messages['logStr.copied']);
+});
+
 test('tab never stops on a cell with 500 access lines', async ({ page }) => {
   const log = await add(page, 'access.log', LONG_ACCESS_LINE + '\n');
   await openFullPage(page, log);

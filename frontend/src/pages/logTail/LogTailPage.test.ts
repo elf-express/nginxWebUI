@@ -301,6 +301,29 @@ describe('LogTailPage', () => {
     expect(wrapper.text()).toContain('Loading log')
   })
 
+  it('keeps copying available while polling', async () => {
+    await render()
+    loadTail.mockReturnValue(new Promise(() => {}))
+
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(loadTail).toHaveBeenCalledTimes(2)
+    expect(button('Copy visible lines').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps retry available while polling', async () => {
+    await render()
+    loadTail.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button('Retry').attributes('disabled')).toBeUndefined()
+    loadTail.mockReturnValue(new Promise(() => {}))
+
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(loadTail).toHaveBeenCalledTimes(3)
+    expect(button('Retry').attributes('disabled')).toBeUndefined()
+  })
+
   it.each([
     ['error', true], ['access', false],
   ])('wrap defaults to on for error and off for access: %s', async (role, expected) => {

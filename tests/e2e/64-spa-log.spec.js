@@ -64,7 +64,7 @@ test('loads Vue version by default', async ({ page }) => {
   await expect(page.locator('#app .layui-table')).toHaveCount(0);
 });
 
-test('POST with forwarded paging parameters and no legacy form field still returns Vue', async ({ page }) => {
+test('POST with forwarded paging parameters still returns Vue', async ({ page }) => {
   // 遠端節點收到的 GET 會轉成 POST；以 header 驗證，保留與轉發相同的分頁欄位。
   const response = await csrfPost(page, url, { form: { curr: '2', limit: '10' } });
   expect(response.ok()).toBe(true);
