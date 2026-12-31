@@ -17,7 +17,7 @@
 | **Database** | SQLite (single file) | **PostgreSQL 18-alpine** (multi-container, backup-ready) |
 | **Security** | IP allow/deny lists only | + **CrowdSec** IDS, + **GeoIP2** country blocking, + **ASN** blocking, + **auto-fetch from URL** for multiple lists |
 | **Locale** | Simplified Chinese primary | **Traditional Chinese primary** (zh-CN / zh-TW / en-US) |
-| **Frontend** | Pure Layui + jQuery | + **Vue 3 + ant-design-vue** for the main admin pages (dashboard, parameter templates, upstream, stream, remote nodes, logs, export/import, SSO, admins); the remaining pages stay Layui |
+| **Frontend** | Pure Layui + jQuery | + **Vue 3 + ant-design-vue** for all admin pages |
 | **CI/Release** | Manual jar build | **GitHub Actions** human-pushed `v*` tag → `release.yml` first confirms the tagged commit's tests (`ci`) already passed → version-gated image build (linux/amd64) → ghcr.io |
 | **Dev workflow** | Original author’s workflow | **dev → release → main**, version PRs, human-created annotated tags on release; `scripts/release.sh` bump + commit |
 
@@ -51,7 +51,7 @@ Only the core two services start by default; CrowdSec and the primary/backup pai
 ```
 ┌─ nginxwebui (Solon 3.10.7 + Java 17) ────────────────┐
 │                                                       │
-│  ┌─ Web UI (Vue 3 admin pages + Layui) ─────────────┐ │
+│  ┌─ Web UI (Vue 3 admin pages) ─────────────────────┐ │
 │  │  Protection / Reverse Proxy / Stream / Upstream  │ │
 │  └──────────────────────────────────────────────────┘ │
 │                       ↓ SqlHelper (custom ORM)        │
@@ -327,9 +327,12 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 420s;
     }
 }
 ```
+
+Keep `proxy_read_timeout 420s;` from the example: enabling the primary/backup pair can take longer than the nginx default of 60 seconds, and with a shorter timeout the page first reports that it cannot confirm whether it is enabled.
 
 #### 4. Choose one HSTS owner
 
