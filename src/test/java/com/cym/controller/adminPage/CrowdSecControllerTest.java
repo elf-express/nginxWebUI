@@ -13,12 +13,17 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HomeConfig;
 import com.cym.model.Admin;
 import com.cym.service.CrowdSecClient;
+import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecNginxConf;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.SettingService;
+import com.cym.service.WafTuningService;
+import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.FakeLapi;
 import com.cym.utils.CrowdSecCredentials;
 import com.cym.utils.JsonResult;
@@ -40,12 +45,19 @@ class CrowdSecControllerTest {
 	private final Map<String, String> settings = new HashMap<>();
 	private Map<String, Object> state;
 	private CrowdSecController controller;
+	private WafTuningService wafTuningService;
+	private int catalogChecks;
+	private RuntimeException catalogError;
+	private RuntimeException ruleUpdateError;
 
 	@BeforeEach
 	void setUp() {
 		env.clear();
 		settings.clear();
 		state = null;
+		catalogChecks = 0;
+		catalogError = null;
+		ruleUpdateError = null;
 		SettingService settingService = new SettingService() {
 			@Override
 			public String get(String key) {
@@ -67,12 +79,36 @@ class CrowdSecControllerTest {
 		ReflectUtil.setFieldValue(nginxConf, "settingService", settingService);
 		CrowdSecClient client = new CrowdSecClient();
 		ReflectUtil.setFieldValue(client, "credentials", creds);
+		HomeConfig homeConfig = new HomeConfig();
+		homeConfig.home = tmp.toString();
+		wafTuningService = new WafTuningService();
+		ReflectUtil.setFieldValue(wafTuningService, "homeConfig", homeConfig);
+		CrowdSecHubService hubService = new CrowdSecHubService() {
+			@Override
+			public synchronized boolean recheckCatalog() {
+				catalogChecks++;
+				if (catalogError != null) {
+					throw catalogError;
+				}
+				return false;
+			}
+
+			@Override
+			public Map<String, Object> ruleUpdate() {
+				if (ruleUpdateError != null) {
+					throw ruleUpdateError;
+				}
+				return super.ruleUpdate();
+			}
+		};
+		ReflectUtil.setFieldValue(hubService, "wafTuningService", wafTuningService);
 
 		controller = new CrowdSecController();
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 		ReflectUtil.setFieldValue(controller, "crowdSecNginxConf", nginxConf);
 		ReflectUtil.setFieldValue(controller, "crowdSecClient", client);
 		ReflectUtil.setFieldValue(controller, "credentials", creds);
+		ReflectUtil.setFieldValue(controller, "crowdSecHubService", hubService);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -145,6 +181,70 @@ class CrowdSecControllerTest {
 		state.put("lapiOk", true);
 
 		assertSame(state, config().get("state"));
+	}
+
+	private static final String RULE_UPDATE = "{\"checkedAt\":\"2026-12-31T19:12:00Z\",\"result\":\"failed\","
+			+ "\"reason\":\"unreachable\",\"changed\":false,\"lastSuccessAt\":null,\"rulesChangedAt\":\"2026-12-30\"}";
+
+	/** 有請求時實際寫出的 JSON */
+	private String configResponse() {
+		FakeContext ctx = new FakeContext("/adminPage/crowdsec/getConfig");
+		ContextHolder.currentSet(ctx);
+		try {
+			config();
+			assertTrue(ctx.getRendered());
+			return ctx.outputText();
+		} finally {
+			ContextHolder.currentRemove();
+		}
+	}
+
+	@Test
+	void getConfigIncludesRuleUpdate() throws Exception {
+		Map<String, Object> noFile = config();
+		assertTrue(noFile.containsKey("ruleUpdate"));
+		assertNull(noFile.get("ruleUpdate"));
+		String response = configResponse();
+		assertTrue(response.contains("\"ruleUpdate\":null"), response);
+		assertTrue(response.contains("\"state\":null"), response);
+
+		Path file = Files.createDirectories(wafTuningService.dir()).resolve("hub-update.json");
+		Files.writeString(file, RULE_UPDATE);
+		Map<String, Object> expected = new HashMap<>();
+		expected.put("checkedAt", "2026-12-31T19:12:00Z");
+		expected.put("result", "failed");
+		expected.put("reason", "unreachable");
+		expected.put("changed", false);
+		expected.put("lastSuccessAt", null);
+		expected.put("rulesChangedAt", "2026-12-30");
+		assertEquals(expected, config().get("ruleUpdate"));
+		response = configResponse();
+		assertTrue(response.contains("\"lastSuccessAt\":null"), response);
+
+		// 連結指向合格的內容：回 null 只可能是因為它是連結
+		Files.delete(file);
+		Files.createSymbolicLink(file, Files.writeString(tmp.resolve("outside.json"), RULE_UPDATE));
+		Map<String, Object> symlink = config();
+		assertTrue(symlink.containsKey("ruleUpdate"));
+		assertNull(symlink.get("ruleUpdate"));
+	}
+
+	@Test
+	void getConfigChecksTheCatalogAndSurvivesAFailure() throws Exception {
+		Files.writeString(Files.createDirectories(wafTuningService.dir()).resolve("hub-update.json"), RULE_UPDATE);
+		config();
+		assertEquals(1, catalogChecks);
+
+		catalogError = new IllegalStateException("catalog check failed");
+		assertNotNull(config().get("ruleUpdate"), "a failed check must not hide the update result");
+		assertEquals(2, catalogChecks);
+
+		catalogError = null;
+		ruleUpdateError = new IllegalStateException("status file failed");
+		Map<String, Object> obj = config();
+		assertTrue(obj.containsKey("ruleUpdate"));
+		assertNull(obj.get("ruleUpdate"));
+		assertEquals(120, obj.get("graceSeconds"));
 	}
 
 	@Test

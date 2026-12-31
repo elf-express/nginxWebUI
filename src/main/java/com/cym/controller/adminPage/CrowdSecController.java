@@ -3,6 +3,8 @@ package com.cym.controller.adminPage;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.noear.snack4.Feature;
+import org.noear.snack4.ONode;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
@@ -12,6 +14,7 @@ import org.slf4j.LoggerFactory;
 
 import com.cym.service.CrowdSecChallenge;
 import com.cym.service.CrowdSecClient;
+import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecNginxConf;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.SettingService;
@@ -41,15 +44,23 @@ public class CrowdSecController extends BaseController {
 	CrowdSecWhitelistService crowdSecWhitelistService;
 	@Inject
 	CrowdSecChallenge crowdSecChallenge;
+	@Inject
+	CrowdSecHubService crowdSecHubService;
 
 	CrowdSecCredentials credentials = CrowdSecCredentials.system();
 
 	/**
-	 * 連線設定：位址（唯讀）、bouncer 金鑰與 machine 密碼（只回遮罩值與來源）、寬限秒數、Lua 包裝寫的狀態檔。
+	 * 連線設定：位址（唯讀）、bouncer 金鑰與 machine 密碼（只回遮罩值與來源）、寬限秒數、Lua 包裝寫的狀態檔、最近一次規則更新的結果。
+	 * 規則目錄換新時順便重套 WAF 調整；檢查或讀結果出錯只記 log，設定照常回傳。
 	 * 不讀資料庫的 crowdsecUrl / crowdsecApiKey。
 	 */
 	@Mapping("getConfig")
 	public JsonResult getConfig() {
+		try {
+			crowdSecHubService.recheckCatalog();
+		} catch (RuntimeException e) {
+			logger.warn("cannot check the CrowdSec rule catalog", e);
+		}
 		Map<String, Object> config = new LinkedHashMap<>();
 		String lapiUrl = credentials.lapiUrl();
 		config.put("lapiUrl", lapiUrl == null ? "" : lapiUrl);
@@ -62,7 +73,25 @@ public class CrowdSecController extends BaseController {
 		config.put("graceSeconds", crowdSecNginxConf.graceSeconds());
 		config.put("state", crowdSecNginxConf.readState());
 		config.put("configured", crowdSecClient.isConfigured());
-		return renderSuccess(config);
+		Map<String, Object> ruleUpdate = null;
+		try {
+			ruleUpdate = crowdSecHubService.ruleUpdate();
+		} catch (RuntimeException e) {
+			logger.warn("cannot read the CrowdSec rule update result", e);
+		}
+		config.put("ruleUpdate", ruleUpdate);
+		JsonResult result = renderSuccess(config);
+		writeWithNulls(result);
+		return result;
+	}
+
+	/** Solon 預設不輸出值為 null 的鍵；前端要分得出 null 與沒有這個鍵，所以自己寫出 */
+	private static void writeWithNulls(JsonResult result) {
+		Context ctx = Context.current();
+		if (ctx != null) {
+			ctx.outputAsJson(ONode.serialize(result, Feature.Write_Nulls));
+			ctx.setRendered(true);
+		}
 	}
 
 	static Map<String, Object> secretView(CrowdSecCredentials.Secret secret, String fileName, String envName) {

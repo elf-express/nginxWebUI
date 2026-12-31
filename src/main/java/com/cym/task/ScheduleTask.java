@@ -39,6 +39,7 @@ import com.cym.model.UpstreamServer;
 import com.cym.service.AsnMetaService;
 import com.cym.service.CreditService;
 import com.cym.service.CrowdSecClient;
+import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
@@ -113,6 +114,8 @@ public class ScheduleTask {
 	@Inject
 	CrowdSecClient crowdSecClient;
 	@Inject
+	CrowdSecHubService crowdSecHubService;
+	@Inject
 	WafEventSyncService wafEventSyncService;
 	@Inject
 	CreditService creditService;
@@ -127,6 +130,12 @@ public class ScheduleTask {
 		if (crowdSecClient.isConfigured() && crowdSecClient.canRead()) {
 			crowdSecWhitelistService.cleanupLegacyWhitelistDecisions();
 		}
+	}
+
+	// 規則更新（E-982）：補寫主備錯開檔；規則目錄換新後重套已存的 WAF 調整
+	@Scheduled(cron = "0 */5 * * * ?")
+	public void crowdSecHubTasks() {
+		crowdSecHubService.tick();
 	}
 
 	// WAF 事件同步（E-394）：每分鐘第 30 秒把 CrowdSec AppSec alert 抄進資料庫；沒有 machine 憑證時直接略過
