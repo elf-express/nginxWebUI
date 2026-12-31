@@ -2,9 +2,11 @@ import { Modal, message } from 'ant-design-vue'
 import { t } from './i18n'
 import { notifyError } from './notify'
 
-// 只有刪除類提示用紅色按鈕
-function isDeleteKey(contentKey: string): boolean {
-  return contentKey === 'commonStr.confirmDel' || contentKey.startsWith('templateStr.confirmDelWithRefs')
+const DANGER_KEYS = ['commonStr.confirmDel', 'bakStr.restoreNotice', 'bakStr.clearNotice', 'confStr.replaceConfirm', 'confStr.confirmStop']
+
+// 刪除類與會覆蓋、清空或停止服務的提示用紅色按鈕
+function isDangerKey(contentKey: string): boolean {
+  return DANGER_KEYS.includes(contentKey) || contentKey.startsWith('templateStr.confirmDelWithRefs')
 }
 
 export function confirmAction(
@@ -17,7 +19,7 @@ export function confirmAction(
     content: translate(contentKey, ...(args ?? [])),
     okText: translate('commonStr.submit'),
     cancelText: translate('commonStr.close'),
-    okButtonProps: { danger: isDeleteKey(contentKey) },
+    okButtonProps: { danger: isDangerKey(contentKey) },
     onOk: async () => {
       try {
         await onOk()

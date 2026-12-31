@@ -54,6 +54,11 @@ it('confirmAction is not danger for non-delete keys', () => {
   expect(vi.mocked(Modal.confirm).mock.calls[0][0].okButtonProps).toEqual({ danger: false })
 })
 
+it.each(['bakStr.restoreNotice', 'bakStr.clearNotice', 'confStr.replaceConfirm', 'confStr.confirmStop'])('confirmAction is danger for %s', key => {
+  confirmAction(key, vi.fn())
+  expect(vi.mocked(Modal.confirm).mock.calls[0][0].okButtonProps).toEqual({ danger: true })
+})
+
 it('confirmBatchDelete uses custom content', async () => {
   setMessages({ 'templateStr.confirmDelWithRefs': 'Used by {0} params. Delete?' })
   const remove = vi.fn()
