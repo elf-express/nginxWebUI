@@ -603,13 +603,18 @@ test('limited batch dialog shows the refusal', async () => {
   await expect(dropdown).toHaveCount(0);
 
   const checks = nodeChecks();
+  let cmdOvers = 0;
+  page.on('request', (req) => { if (new URL(req.url()).pathname === '/adminPage/remote/cmdOver') cmdOvers++; });
   await measure(notRun, async () => {
     const sent = page.waitForRequest('**/adminPage/remote/cmdOver');
     await modal.locator('.ant-modal-footer .ant-btn-primary').click();
     const form = new URLSearchParams((await sent).postData());
     expect(form.getAll('remoteId').sort()).toEqual([nodeId, 'local'].sort());
     expect(form.get('cmd')).toBe('check');
-    await expect(page.locator('.ant-message-error')).toHaveText(messages['remoteStr.noPermission']);
+    const result = page.locator('.ant-modal-content:visible .cmd-result');
+    await expect(result).toHaveText(messages['remoteStr.resultRejected'].replace('{0}', messages['remoteStr.noPermission']));
+    await expect(result).toHaveAttribute('role', 'alert');
+    expect(cmdOvers).toBe(1);
     await expect(page.locator('.command-output')).toHaveCount(0);
   });
   expect(nodeChecks()).toBe(checks);

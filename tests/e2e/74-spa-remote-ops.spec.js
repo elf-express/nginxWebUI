@@ -157,7 +157,7 @@ async function operations(page, action) {
   const dialogs = [];
   page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
   await page.goto(endpoint);
-  const modal = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#asyc-from, #cmd-servers') });
+  const modal = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#asyc-from, #cmd-servers, .cmd-result') });
   const result = page.locator('.ant-modal-content:visible:has(.command-output)');
   const submit = modal.locator('.ant-modal-footer .ant-btn-primary');
   const confirm = page.locator('.ant-modal-confirm:visible');
@@ -381,7 +381,7 @@ test('cmd interval rules', async ({ page, nodes }) => {
   const input = page.locator('#cmd-interval');
   await expect(input).toHaveCount(0);
   await ui.submit.click();
-  await ui.result.locator('.ant-modal-footer button').click();
+  await ui.result.getByRole('button', { name: ui.t('runAgain'), exact: true }).click();
   expect(new URLSearchParams(ui.requests.cmdOver[0].postData()).has('interval')).toBe(false);
   await ui.choose('reload');
   await expect(input).toHaveValue('1');
@@ -400,16 +400,17 @@ test('cmd update rejected by api', async ({ page, nodes }) => {
   expect(a.server.calls.filter(call => call.path === '/adminPage/conf/update')).toHaveLength(0);
 });
 
-test('cmd result literal in separate window', async ({ page, nodes }) => {
+test('cmd result literal in the same dialog', async ({ page, nodes }) => {
   const a = await nodes.add('A');
   a.server.set('/adminPage/conf/checkBase', (_, res) => res.end(JSON.stringify({ success: true, obj: alias + ' ok' })));
   const ui = await operations(page, 'cmd');
   await ui.pick('cmd-servers', a.descr);
   await ui.submit.dblclick();
-  await expect(ui.result.locator('.ant-modal-title')).toHaveText(ui.t('cmdOver'));
+  await expect(ui.result.locator('.ant-modal-title')).toHaveText(ui.t('cmdResult'));
   const buttons = ui.result.locator('.ant-modal-footer button');
-  await expect(buttons).toHaveCount(1);
-  expect((await buttons.innerText()).replace(/\s/g, '')).toBe(ui.messages['commonStr.ok'].replaceAll('&nbsp;', '').trim());
+  await expect(buttons).toHaveCount(2);
+  const plain = text => text.replaceAll('&nbsp;', '').replace(/\s/g, '');
+  expect((await buttons.allInnerTexts()).map(plain)).toEqual([ui.t('runAgain'), ui.messages['commonStr.close']].map(plain));
   const line = ui.result.locator('.command-output > div').first();
   expect(await line.locator('.command-output-em').textContent()).toBe(a.address + '> ');
   expect(await line.textContent()).toBe(a.address + '> ' + alias + ' ok');
@@ -418,7 +419,7 @@ test('cmd result literal in separate window', async ({ page, nodes }) => {
   expect(ui.requests.cmdOver).toHaveLength(1);
   await page.keyboard.press('Escape');
   await expect(ui.result).toBeHidden();
-  await expect(ui.picker('cmd-servers')).toContainText(a.descr);
+  await expect(ui.modal).toBeHidden();
 });
 
 test('cmd check runs every node', async ({ page, nodes }) => {
@@ -434,8 +435,7 @@ test('cmd check runs every node', async ({ page, nodes }) => {
   await expect(lines).toHaveText([a.address + '> ok', new RegExp('^\\s*' + ui.t('local') + '>\\s*\\S+')]);
   await ui.result.locator('.ant-modal-close').click();
   await expect(ui.result).toBeHidden();
-  await expect(ui.picker('cmd-servers')).toContainText(a.descr);
-  await expect(ui.picker('cmd-servers')).toContainText(ui.t('local'));
+  await expect(ui.modal).toBeHidden();
 });
 
 test('english sync and cmd texts', async ({ page, nodes }) => {
