@@ -872,6 +872,25 @@ describe('WafEventsTab ip actions', () => {
     w.unmount()
   })
 
+  it('reloads the events after targets are applied', async () => {
+    const w = await mountRows()
+    await w.find('.waf-ip input').setValue('198.51')
+    await w.find('.waf-ip input').trigger('keydown.enter')
+    await flushPromises()
+    await w.find('.ant-pagination-item-2').trigger('click')
+    await flushPromises()
+    await check(w, 0)
+    const calls = fetchWafEvents.mock.calls.length
+
+    w.findComponent(WafTargetDialog).vm.$emit('applied')
+    await flushPromises()
+
+    expect(fetchWafEvents).toHaveBeenCalledTimes(calls + 1)
+    expect(fetchWafEvents).toHaveBeenLastCalledWith(expect.objectContaining({ ip: '198.51', page: 2 }))
+    expect(checkedRows(w)).toEqual([true, false, false])
+    w.unmount()
+  })
+
   it('names the checkboxes and keeps the three header states', async () => {
     const w = await mountRows()
     await check(w)

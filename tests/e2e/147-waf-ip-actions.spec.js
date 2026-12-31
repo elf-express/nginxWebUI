@@ -150,6 +150,17 @@ async function expectUnavailable(app, t) {
   await expect(notice).toContainText('目前無法封鎖或放行 IP，請檢查 CrowdSec 連線');
 }
 
+/** 從事件列按「封鎖 IP」，走完確認並送出；回傳該列的按鈕 */
+async function banFromRow(page, app, t, event) {
+  const rowBan = button(eventRow(app, event), t('crowdsecGuardStr.wafBanIp'));
+  await rowBan.click();
+  const dialog = page.locator('.waf-target-dialog');
+  await expect(dialog.locator('#waf-target-lines')).toHaveValue(event.ip);
+  await button(dialog, t('crowdsecGuardStr.wafReviewTargets')).click();
+  await button(dialog, t('crowdsecGuardStr.wafConfirmBan')).click();
+  return rowBan;
+}
+
 /** 勾三列後走到確認畫面，回傳視窗 */
 async function reviewSelectedBan(page, app, t) {
   await selectEvents(app, t, EVENTS);
@@ -205,6 +216,31 @@ test.describe('WAF 事件頁封鎖與放行 IP', () => {
 
     await expect(dialog).toBeHidden();
     await expect(button(app, t('crowdsecGuardStr.wafBanTargets'))).toBeFocused();
+  });
+
+  test('refreshes the handling after blocking', async ({ page }) => {
+    await mockTargets(page, (targets) => ({ done: targets.map(done), failed: [] }));
+    const { app, t } = await openWafTab(page, () => status(true));
+    const banned = eventRow(app, EVENTS[2]).locator('.waf-hint[data-hint="alreadyBanned"]');
+    await expect(banned).toHaveCount(0);
+    // 後加的 route 先比對：封鎖之後再讀，後端會說這幾個 IP 已經封鎖
+    await page.route(`${API}/waf/events*`, (route) => route.fulfill(ok({
+      records: EVENTS.map((e) => ({ ...e, hints: ['alreadyBanned'] })), count: EVENTS.length, hintsKnown: true,
+    })));
+
+    const rowBan = await banFromRow(page, app, t, EVENTS[2]);
+    await expect(banned).toBeVisible();
+    await expect(page.locator('.waf-target-dialog')).toBeHidden();
+    await expect(rowBan).toBeFocused();
+  });
+
+  test('english result counts one target', async ({ page }) => {
+    await setLang(page, 'en_US');
+    await mockTargets(page, (targets) => ({ done: targets.map(done), failed: [] }));
+    const { app, t } = await openWafTab(page, () => status(true));
+
+    await banFromRow(page, app, t, EVENTS[2]);
+    await expect(page.locator('.ant-message').getByText('Updated 1 target(s)', { exact: true })).toBeVisible();
   });
 
   test('shows partial result and retries failed only', async ({ page }) => {
