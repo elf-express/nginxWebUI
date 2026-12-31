@@ -88,4 +88,34 @@ class WafRuleCatalogTest {
 		Files.writeString(dir.resolve("crs.tsv"), CRS);
 		assertNull(WafRuleCatalog.load(dir));
 	}
+
+	@Test
+	void loadRejectsSymlinkedRuleFiles(@TempDir Path dir, @TempDir Path outside) throws Exception {
+		Path vpatch = Files.writeString(outside.resolve("vpatch.json"), VPATCH);
+		Path crs = Files.writeString(outside.resolve("crs.tsv"), CRS);
+
+		Path vpatchLinked = Files.createDirectory(dir.resolve("vpatch-linked"));
+		Files.createSymbolicLink(vpatchLinked.resolve("vpatch.json"), vpatch);
+		Files.writeString(vpatchLinked.resolve("crs.tsv"), CRS);
+		assertNull(WafRuleCatalog.load(vpatchLinked));
+
+		Path crsLinked = Files.createDirectory(dir.resolve("crs-linked"));
+		Files.writeString(crsLinked.resolve("vpatch.json"), VPATCH);
+		Files.createSymbolicLink(crsLinked.resolve("crs.tsv"), crs);
+		assertNull(WafRuleCatalog.load(crsLinked));
+	}
+
+	@Test
+	void loadIgnoresASymlinkedMeta(@TempDir Path dir, @TempDir Path outside) throws Exception {
+		Path meta = Files.writeString(outside.resolve("meta.json"), "{\"generatedAt\":\"2026-10-24T00:00:00Z\",\"crowdsec\":\"v1.8.1\"}");
+		Files.writeString(dir.resolve("vpatch.json"), VPATCH);
+		Files.writeString(dir.resolve("crs.tsv"), CRS);
+		Files.createSymbolicLink(dir.resolve("meta.json"), meta);
+
+		WafRuleCatalog.Catalog c = WafRuleCatalog.load(dir);
+
+		assertEquals(6, c.rules().size());
+		assertNull(c.generatedAt());
+		assertNull(c.crowdsec());
+	}
 }

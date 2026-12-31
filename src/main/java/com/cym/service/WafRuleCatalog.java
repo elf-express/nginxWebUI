@@ -1,8 +1,5 @@
 package com.cym.service;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -101,18 +98,19 @@ public final class WafRuleCatalog {
 		return new Catalog(List.copyOf(rules), meta.getStr("generatedAt"), meta.getStr("crowdsec"));
 	}
 
-	/** vpatch.json 或 crs.tsv 不存在、讀不到或格式錯誤時回 null（畫面顯示「CrowdSec 未提供規則清單」） */
+	/**
+	 * vpatch.json 或 crs.tsv 不存在、讀不到或格式錯誤時回 null（畫面顯示「CrowdSec 未提供規則清單」）；meta.json 讀不到當成沒有。
+	 * 共用目錄由 crowdsec 容器寫入，三個檔都用限時讀檔，不跟隨 symlink，檔案被換成 FIFO 也不會一直等（E-988）
+	 */
 	public static Catalog load(Path dir) {
-		Path vpatch = dir.resolve("vpatch.json");
-		Path crs = dir.resolve("crs.tsv");
-		Path meta = dir.resolve("meta.json");
-		if (!Files.isRegularFile(vpatch) || !Files.isRegularFile(crs)) {
+		String vpatch = WafTuningService.readRegular(dir.resolve("vpatch.json"));
+		String crs = WafTuningService.readRegular(dir.resolve("crs.tsv"));
+		if (vpatch == null || crs == null) {
 			return null;
 		}
 		try {
-			return parse(Files.readString(vpatch, StandardCharsets.UTF_8), Files.readString(crs, StandardCharsets.UTF_8),
-					Files.isRegularFile(meta) ? Files.readString(meta, StandardCharsets.UTF_8) : null);
-		} catch (IOException | RuntimeException e) {
+			return parse(vpatch, crs, WafTuningService.readRegular(dir.resolve("meta.json")));
+		} catch (RuntimeException e) {
 			logger.warn("WAF rule catalog unreadable: {}", e.getMessage());
 			return null;
 		}
