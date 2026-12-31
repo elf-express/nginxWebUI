@@ -11,15 +11,17 @@
 #             startup_catchup        a missing, unreadable or older than 24 h last check is caught up after the start
 #   start     started_in_background  nwu-start.sh starts exactly one `run` process next to crowdsec
 #   update    update_changed_reloads a newer appsec-virtual-patching is installed with one SIGHUP and its new rule blocks
-#             crs_untouched          a newer crs in the hub changes neither the CRS items nor a file below crs/
+#             crs_untouched          a newer crs in the hub changes neither the CRS items nor a file below crs/, and an update
+#                                    that changes a CRS item in spite of that fails and puts it back
 #             crs_indirect_skipped   http-cve is not upgraded once it depends on crs through appsec-crs-inband
 #             update_no_change       a second update finds nothing: changed false, no SIGHUP
 #   share     status_file_safe       a symlink in place of hub-update.json is replaced, not read and not followed
 #             reload_lock_shared     `once` and a WAF apply both wait for /var/run/nwu-reload.lock
 #   restart   no_change_restart_not_restarted  a restart after an update without changes is not reported as an interrupted one
-#             unreachable_keeps_rules          without a network: `unreachable`, same rules, LAPI and AppSec answer
+#             unreachable_keeps_rules          without a network, and with a cscli that never gets an answer: `unreachable`, same
+#                                             rules, LAPI and AppSec answer, the lock is free
 #   invalid   config_invalid_restores          rules that `crowdsec -t` refuses are taken back without a SIGHUP
-#   badhash   upgrade_failed_restores          a later item that cannot be upgraded takes the earlier ones back as well
+#   badhash   upgrade_failed_restores          a later item that cannot be upgraded, or hangs, takes the earlier ones back as well
 #   killed    first_reload_exit_recovered      crowdsec dies in the reload of the first update: the next start has the old rules
 #   midway    recover_midway_fail_blocks_start a recovery that fails half way stops the container and can be run again
 #   otherimage recover_other_image_stops       an image that cannot undo another image's update does not start crowdsec, nor does
@@ -27,7 +29,8 @@
 #   catalog   catalog_follows_update  the rule catalog has the new rule and a newer generatedAt after an update, and keeps them
 #   hook      snapshot_hook           an update calls nwu-hub-snapshot.sh save and commit once, a check without changes and a
 #                                     refused update do not
-#                                     (and: when the refused update cannot be taken back completely, the reason is reload_failed)
+#                                     (and: when the refused update cannot be taken back completely, the reason is reload_failed,
+#                                     also for the next check, which leaves the marker and the backup alone)
 #   savefail  save_fail_restores      a snapshot that cannot be saved takes the update back: `reload_failed`
 #   catold    candidate_never_survives_catalog_old    the catalog cannot be published, an older snapshot is there
 #   catfirst  candidate_never_survives_catalog_first  the same without an older snapshot
@@ -267,13 +270,37 @@ appsec() {
 hups() { docker logs "$C" 2>&1 | grep -c 'SIGHUP received, reloading'; }
 # item <type> <name> <yq expression> : reads `cscli <type> inspect`
 item() { x "cscli $1 inspect $2 -o json --no-metrics 2>/dev/null | yq -p=json -oy -r '$3'" 2>/dev/null; }
-# once : runs one update; sets ONCE_RC, ONCE_OUT (stdout and stderr) and T0/T1, the container's time before and after
+# once [docker exec option...] : runs one update; sets ONCE_RC, ONCE_OUT (stdout and stderr) and T0/T1, the container's time
+# before and after
 once() {
   T0="$(x 'date +%s')"
-  ONCE_OUT="$(docker exec "$C" /usr/bin/timeout 180 /bin/bash /nwu/nwu-hub-update.sh once 2>&1)"
+  ONCE_OUT="$(docker exec "$@" "$C" /usr/bin/timeout "${ONCE_MAX:-180}" /bin/bash /nwu/nwu-hub-update.sh once 2>&1)"
   ONCE_RC=$?
   echo "    once: exit $ONCE_RC"
   T1="$(x 'date +%s')"
+}
+# once_with <cscli arguments> <command> : `once` with a stand-in for cscli that runs that command first when it is called with those
+# arguments; every other call, and that one afterwards, goes to the real cscli. Calls are listed in /tmp/standin/calls.
+HANG='trap "" TERM; echo $$ > /tmp/standin/pid; exec sleep 100'   # no answer, and SIGTERM does not end it
+once_with() {
+  x 'rm -rf /tmp/standin && mkdir /tmp/standin && cat > /tmp/standin/cscli <<"EOF" && chmod 755 /tmp/standin/cscli
+#!/bin/bash
+echo "$*" >> /tmp/standin/calls
+if [ "$*" = "$STANDIN_AT" ]; then eval "$STANDIN_DO"; fi
+PATH="${PATH#/tmp/standin:}" exec cscli "$@"
+EOF' || bad "the stand-in for cscli could not be made"
+  ONCE_MAX=90
+  once -e "PATH=/tmp/standin:$(x 'echo "$PATH"')" -e "STANDIN_AT=$1" -e "STANDIN_DO=$2" -e NWU_HUB_CSCLI_MAX=15
+  ONCE_MAX=""
+  x "grep -qxF '$1' /tmp/standin/calls" || bad "cscli $1 was never called"
+}
+# hung_ended : the cscli that did not answer was ended by `once` and not by the 90 s of the test, and nothing of it is left
+hung_ended() {
+  eq "exit code of once with a cscli that hangs" "$ONCE_RC" 1
+  echo "$ONCE_OUT" | grep -q 'did not finish within 15 s' || bad "once does not say that cscli did not finish"
+  x 'test -s /tmp/standin/pid' || bad "the cscli that hangs was never there"
+  # nobody may collect what is left of a killed process, so a zombie counts as ended
+  if x 'grep -q "^State:[[:space:]]*[^ZX[:space:]]" "/proc/$(cat /tmp/standin/pid)/status"' 2>/dev/null; then bad "the cscli that hangs is still running"; fi
 }
 res() { x "yq -p=json -oy -r '$1' /nwu-waf/hub-update.json" 2>/dev/null; }
 # once_ok : the last `once` succeeded; without that, finding something unchanged proves nothing
@@ -557,7 +584,8 @@ nwu-sample.conf"
     crs1="$(crs_state)"
     [ "$crs1" = "$crs0" ] || bad "CRS changed: '$(echo "$crs1" | grep -vxF "$crs0" | head -n 3)' was not there before"
   fi
-  verdict crs_untouched "$(echo "$crs0" | head -n 1 | cut -c1-20)..., $(echo "$crs0" | grep -c '  crs/') files, $SAMPLE_V not installed"
+  CRS_NOTE="$(echo "$crs0" | head -n 1 | cut -c1-20)..., $(echo "$crs0" | grep -c '  crs/') files, $SAMPLE_V not installed"
+  CRS_BAD="$BAD"; BAD=""   # crs_untouched has a second half, at the end
 
   if once_ok; then
     eq "http-cve offered by the hub" "$(item collections crowdsecurity/http-cve .version)" "$SAMPLE_V"
@@ -578,6 +606,20 @@ nwu-sample.conf"
   eq "SIGHUPs" "$(hups)" "$hup1"
   eq "appsec-virtual-patching" "$(item collections crowdsecurity/appsec-virtual-patching .local_version)" "$SAMPLE_V"
   verdict update_no_change "changed false, no SIGHUP, rulesChangedAt kept"
+
+  # The other half of crs_untouched: when an update changes a CRS item in spite of all, it fails and the item is put back.
+  if once_ok; then
+    seed_result
+    crs1="$(crs_state)"
+    once_with "collections upgrade crowdsecurity/appsec-virtual-patching" \
+      'echo "# changed by the test" >> /etc/crowdsec/hub/appsec-rules/crowdsecurity/crs.yaml'
+    eq "exit code of once when a CRS item changes" "$ONCE_RC" 1
+    check_failed upgrade_failed "$SEED_AT" "$SEED_DAY"
+    [ "$(crs_state)" = "$crs1" ] || bad "the changed CRS item was not put back"
+    eq "SIGHUPs when a CRS item changes" "$(hups)" "$hup1"
+  fi
+  BAD="$CRS_BAD${CRS_BAD:+${BAD:+; }}$BAD"
+  verdict crs_untouched "$CRS_NOTE; a changed CRS item is put back"
 }
 
 # ---- group share ----
@@ -787,7 +829,16 @@ group_restart() {
   eq "appsec-virtual-patching" "$(item collections crowdsecurity/appsec-virtual-patching .local_version)" "$vp0"
   eq "SIGHUPs" "$(hups)" "$hup0"
   serving
-  verdict unreachable_keeps_rules "failed/unreachable, same rules and dates, LAPI and AppSec answer"
+
+  # An answer that never comes: cscli has no time limit of its own for the version it asks version.crowdsec.net for first.
+  seed_result
+  once_with "hub update" "$HANG"
+  hung_ended
+  check_failed unreachable "$SEED_AT" "$SEED_DAY"
+  same_state
+  eq "SIGHUPs after a cscli that hangs" "$(hups)" "$hup0"
+  serving
+  verdict unreachable_keeps_rules "failed/unreachable without a network and without an answer, same rules and dates, LAPI and AppSec answer"
 }
 
 # taken_back <reason> : after `once` with a candidate that has to fail before the reload
@@ -833,7 +884,16 @@ group_badhash() {
   once
   hub_sent collections/crowdsecurity/linux.yaml || bad "the item with the wrong digest was never downloaded"
   taken_back upgrade_failed
-  verdict upgrade_failed_restores "failed/upgrade_failed, the earlier items are as before too, no SIGHUP"
+
+  # the same when the later item gets no answer at all
+  seed_result
+  docker exec "$C-hub" /bin/bash -c ': > /tmp/requested' || bad "the list of downloads could not be emptied"
+  once_with "collections upgrade crowdsecurity/linux" "$HANG"
+  hung_ended
+  eq "first and last upgrade of that update" "$(x 'grep " upgrade " /tmp/standin/calls | sed -n "1p;\$p" | cut -d " " -f 3 | tr "\n" " "')" \
+    "crowdsecurity/appsec-virtual-patching crowdsecurity/linux "
+  taken_back upgrade_failed
+  verdict upgrade_failed_restores "failed/upgrade_failed for a wrong digest and for no answer, the earlier items are as before too, no SIGHUP"
 }
 
 # dead_cat <container> <path>, dead_link <container> <path> : content and target of a file or link in a stopped container
@@ -1173,6 +1233,17 @@ group_hook() {
     eq "active WAF config after that request" "$(x "$active")" "$active1"
     eq "backup after that request" "$(x 'cd /var/lib/crowdsec/data/nwu-hub-pending && find . -type f -exec sha256sum {} + | sort -k 2')" "$pending1"
     eq "marker after that request" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+
+    # The next check does nothing but say so: an `ok` from before must not stay, and the marker and the backup have to.
+    seed_result
+    once
+    eq "exit code of once with the marker of an earlier update" "$ONCE_RC" 1
+    eq "result with that marker" "$(res .result)" failed
+    check_result reload_failed false "$SEED_AT" "$SEED_DAY"
+    eq "backup after that check" "$(x 'cd /var/lib/crowdsec/data/nwu-hub-pending && find . -type f -exec sha256sum {} + | sort -k 2')" "$pending1"
+    eq "marker after that check" "$(x "cat $MARKER" 2>&1)" "${BUILT}T06:07:08Z"
+    eq "SIGHUPs for that check" "$(($(hups) - hups1))" 0
+    lock_free "a check that was refused"
   fi
   verdict snapshot_hook "one save and one commit in an update, none without changes and none for config_invalid; an unfinished rollback is reload_failed"
 }

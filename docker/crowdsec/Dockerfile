@@ -5,7 +5,8 @@
 FROM crowdsecurity/crowdsec:v1.8.3
 
 # The official start script runs `cscli hub upgrade` on every start when the data dir is a volume
-# (compose always mounts one); this switch turns that off. Hub content only changes by rebuilding the image.
+# (compose always mounts one); this switch turns that off. nwu-hub-update.sh upgrades the hub once a day instead, without
+# the CRS items (E-981); those only change by rebuilding the image.
 ENV NO_HUB_UPGRADE=true
 
 # The stock image keeps its config in /staging/etc/crowdsec and copies it to /etc/crowdsec on first start.

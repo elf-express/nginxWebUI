@@ -31,7 +31,8 @@
 #                    before the hub is put back, because only the new items tell which data files came with them.
 # Tests only: NWU_HUB_NOW (epoch) and NWU_HUB_JITTER (0-600) replace the clock and the random seconds;
 # NWU_HUB_FAIL_AT=recover-links makes `recover` fail after the hub folder and before the links are put back;
-# NWU_HUB_PAUSE_AT=clearing makes `once` wait for ever right before a successful update removes the marker.
+# NWU_HUB_PAUSE_AT=clearing makes `once` wait for ever right before a successful update removes the marker;
+# NWU_HUB_CSCLI_MAX replaces cscli_max.
 set -u
 export LC_ALL=C   # one sort order everywhere, the lists are compared
 dir=/nwu-waf
@@ -49,6 +50,9 @@ catalog_files="vpatch.json crs.tsv meta.json"   # meta.json last: nginxWebUI rea
 types="parsers postoverflows scenarios contexts appsec-configs appsec-rules collections"
 reload_min="${NWU_WAF_RELOAD_MIN:-3}"
 reload_max="${NWU_WAF_RELOAD_MAX:-60}"
+# Seconds for one cscli call that uses the network. cscli ends a download after 10 minutes by itself, but not the question for
+# the latest version it asks first; the longest upgrade has two larger files (GeoLite2), so 30 minutes only end what hangs.
+cscli_max="${NWU_HUB_CSCLI_MAX:-1800}"
 
 log() { echo "nwu-hub: $*" >&2; }
 
@@ -182,11 +186,17 @@ schedule() {
 # last_lines <text> : its last 2 non-empty lines on one line, for the log
 last_lines() { printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | tail -n 2 | tr '\n' ' '; }
 
-# run_cscli <argument>... : cscli with its output logged only when it fails
+# run_cscli <argument>... : cscli with its output logged only when it fails. One that hangs is ended after $cscli_max seconds,
+# 10 s later with SIGKILL: it has the lock, and it must not change the hub any more once the rollback starts.
 run_cscli() {
-  local out
-  out="$(cscli "$@" 2>&1)" && return 0
-  log "cscli $* failed: $(last_lines "$out")"
+  local out rc
+  out="$("$TIMEOUT" -k 10 "$cscli_max" cscli "$@" 2>&1)"
+  rc=$?
+  case $rc in
+    0) return 0 ;;
+    124|137) log "cscli $* did not finish within $cscli_max s or was killed: $(last_lines "$out")" ;;
+    *) log "cscli $* failed: $(last_lines "$out")" ;;
+  esac
   return 1
 }
 
@@ -285,14 +295,15 @@ check_backup() {
 }
 
 # data_names : reads paths of hub items and prints the data files they name. CRS, the database, our own folders and names that
-# are not a plain relative path are left out. 1 = an item could not be read, the names of the others are printed all the same.
+# are not a plain relative path are left out. 1 = an item could not be read, the names of the others are printed all the same;
+# 3 = $work cannot be written.
 data_names() {
   local f rc=0
-  cat > "$work/items"
+  cat > "$work/items" || return 3
   [ -s "$work/items" ] || return 0
   if ! tr '\n' '\0' < "$work/items" | xargs -0 yq -N -p=yaml -oy -r '.data[].dest_file' > "$work/names" 2>/dev/null; then
     # one of them cannot be read: take them one by one, so that the others still count
-    : > "$work/names"
+    : > "$work/names" || return 3
     while read -r f; do
       yq -N -p=yaml -oy -r '.data[].dest_file' "$f" >> "$work/names" 2>/dev/null < /dev/null \
         || { log "cannot read $f, its data files are not known"; rc=1; }
@@ -303,7 +314,7 @@ data_names() {
       */../*|*/./*|*//*|/null/|/crs/*|/crowdsec.db*|/nwu-hub*) ;;
       *) echo "$f" ;;
     esac
-  done < "$work/names" | sort -u || rc=1
+  done < "$work/names" | sort -u || return 3
   return "$rc"
 }
 
@@ -312,11 +323,11 @@ data_names() {
 # 2 = the list is saved, but one of the items could not be read.
 save_names() {
   local rc=0
-  list_tree "$pending/hub" > "$work/hub-backup"
-  list_tree "$hub" > "$work/hub-now"
+  list_tree "$pending/hub" > "$work/hub-backup" && list_tree "$hub" > "$work/hub-now" || return 1
   [ -s "$work/hub-backup" ] || return 1
   comm -13 "$work/hub-backup" "$work/hub-now" | sed -n "s|^[0-9a-f]\{64\}  \./\(.*\.ya\{0,1\}ml\)\$|$hub/\1|p" \
-    | data_names > "$work/names-new" || rc=2
+    | data_names > "$work/names-new"
+  case $? in 0) ;; 1) rc=2 ;; *) return 1 ;; esac
   if [ -f "$pending/data-names.txt" ]; then cat "$pending/data-names.txt" >> "$work/names-new" || return 1; fi
   sort -u "$work/names-new" > "$work/names-all" || return 1
   if [ -s "$work/names-all" ] && ! cmp -s "$work/names-all" "$pending/data-names.txt"; then
@@ -422,7 +433,7 @@ drop_downloads() {
 # put_links : the links into the hub are those of $work/links again; other files and links are not touched
 put_links() {
   local l target
-  list_links | sort -u > "$work/links-now"
+  list_links | sort -u > "$work/links-now" || return 1
   comm -13 "$work/links" "$work/links-now" | while read -r l target; do rm -f -- "$l" || exit 1; done || return 1
   comm -23 "$work/links" "$work/links-now" | while read -r l target; do
     if [ -e "$l" ] && [ ! -L "$l" ]; then log "$l is not a link any more"; exit 1; fi
@@ -433,8 +444,7 @@ put_links() {
 # check_rules <folder with hub/> : every hub file, link and data file is what it has to be
 check_rules() {
   local p
-  list_tree "$1/hub" > "$work/hub-want"
-  list_tree "$hub" > "$work/hub-now"
+  list_tree "$1/hub" > "$work/hub-want" && list_tree "$hub" > "$work/hub-now" || return 1
   if [ ! -s "$work/hub-want" ] || ! cmp -s "$work/hub-want" "$work/hub-now"; then log "$hub is not what it was"; return 1; fi
   list_links | sort -u | cmp -s - "$work/links" || { log "the links to the hub items are not what they were"; return 1; }
   while read -r p; do
@@ -450,6 +460,11 @@ put_back() {
   local src="$pending" out p
   check_backup || return 1
   if [ "$FROM" = image ]; then src="$hub_image"; fi
+  # first, they may fill the disk; again below, for the names that are only added now
+  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }
+  if [ -z "$work" ]; then   # in `recover`; only now, for the same reason
+    work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
+  fi
   # An unreadable item of the update must not block its own removal, and cscli cannot have downloaded data files for it: it takes
   # their names from the same file. One of the backup means that the old data files cannot be checked.
   save_names
@@ -467,7 +482,7 @@ put_back() {
   fi
   if [ "${1:-}" = recover-links ]; then log "failing at recover-links"; return 1; fi
   put_links || { log "could not put back the links to the hub items"; return 1; }
-  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }   # first, they may fill the disk
+  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }
   while read -r p; do
     put_data "$p" || { log "could not put back $data/$p"; return 1; }
   done < "$work/files"
@@ -607,7 +622,7 @@ upgrade_items() {
   local type name
   [ -s /nwu/hub-items.txt ] || { log "/nwu/hub-items.txt is missing or empty"; return 1; }
   read_graph || { log "cannot read the hub index"; return 1; }
-  : > "$work/upgraded"
+  : > "$work/upgraded" || return 1
   while read -r type name; do
     expand "$type" "$name" > "$work/closure" && [ -s "$work/closure" ] || { log "cannot expand $name"; return 1; }
     if grep -qxE '(appsec-rules|appsec-configs):crowdsecurity/crs' "$work/closure"; then
@@ -616,9 +631,18 @@ upgrade_items() {
     fi
     run_cscli "$type" upgrade "$name" < /dev/null || return 1
     save_names || { log "could not list the data files of the update"; return 1; }
-    cat "$work/closure" >> "$work/upgraded"
+    cat "$work/closure" >> "$work/upgraded" || return 1
   done < /nwu/hub-items.txt
   all_current
+}
+
+# same_crs : no CRS item was changed, installed or removed, compared with $work/before
+same_crs() {
+  local p='/crowdsecurity/crs\.yaml$'
+  grep "$p" "$work/before" > "$work/crs-before"
+  grep "$p" "$work/after" | cmp -s - "$work/crs-before" && return 0
+  log "the update changed crowdsecurity/crs"
+  return 1
 }
 
 # all_current : cscli exits 0 when it skipped a modified item or refused a file with a wrong hash, so check that nothing
@@ -726,11 +750,16 @@ pause_at() {
 # once : backup, new index, upgrade; when an installed item changed also reload, snapshot and catalog; result file. The lock is on
 # fd 9, which is open only while this function runs. What it starts ends before it does, except for the plugins of a failed
 # `crowdsec -t`, which do not get the lock (see test_config). A failure takes everything back, see take_back.
-# While the marker of an earlier update is there no other one starts: its backup would be made from half-updated files.
+# While the marker of an earlier update is there no other one starts: its backup would be made from half-updated files. The
+# result says so, or an `ok` from before that update would stay.
 once() {
   local changed=false
   flock 9 || { log "could not lock $lock"; return 1; }
-  if [ -e "$pending/updating" ]; then log "an earlier update did not finish, not starting another one"; return 1; fi
+  if [ -e "$pending/updating" ]; then
+    log "an earlier update did not finish, not starting another one"
+    write_result failed reload_failed false   # touches neither the marker nor the backup
+    return 1
+  fi
   work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
   if ! backup; then
     clear_pending
@@ -739,9 +768,16 @@ once() {
     return 1
   fi
   installed_state > "$work/before"
+  if [ ! -s "$work/before" ]; then
+    clear_pending
+    log "could not list the installed rules, nothing was changed"
+    write_result failed upgrade_failed false
+    return 1
+  fi
   run_cscli hub update || { take_back unreachable; return 1; }
   upgrade_items || { take_back upgrade_failed; return 1; }
   installed_state > "$work/after"
+  same_crs || { take_back upgrade_failed; return 1; }
   if ! cmp -s "$work/before" "$work/after"; then
     changed=true
     test_config || { take_back config_invalid; return 1; }
@@ -777,7 +813,6 @@ recover() {
     return 0
   fi
   log "the last update did not finish, putting the previous rules back"
-  work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
   built="$(cat /nwu/hub-built-at 2>/dev/null)"
   if [ -n "$built" ] && [ "$(cat "$pending/updating")" = "$built" ]; then
     FROM=backup
