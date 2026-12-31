@@ -42,12 +42,13 @@ const PALETTE = [
   // tint：底、框、字
   '#EFF1E9', '#CBD2B8', '#5D7044', '#FAF3E3', '#E8CF9A', '#8A6516', '#FBEDEC', '#EBC3C0', '#A83A3A',
   '#EDF2F8', '#C3D4E7', '#3E6690', '#F7ECF0', '#E5C9D4', '#8E4660',
-  // 有效 IP 標籤底（稿 §0 二-5）
-  '#4A77A3',
   // §6 維持不變的區域
   '#272822', '#303030', '#FD8', '#E99', '#9E9', '#DDD', '#A8DEDB', '#075456', '#18807F', '#D8D2C4', '#BFB9AA',
 ];
 const EXCEPTIONS = ['transparent', 'currentColor', 'inherit', '#fff', '#444'];
+
+/** 有效 IP 標籤底（稿 §0 二-5）。不進名單：它只准當這一條白字規則的背景，用在別處（例如 info 的字）仍要列出 */
+const VALID_IP_TAG = { file: 'protectionCert/components/IpTagEditor.vue', selector: '.ip-tag-valid', background: '#4A77A3' };
 
 /** antd 的 Tag 色名：只在 `<Tag color>`（含腳本裡給它用的對照表）允許，顏色由共用主題的 CSS 對映 */
 const TAG_COLORS = ['pink', 'red', 'yellow', 'orange', 'cyan', 'green', 'blue', 'purple', 'geekblue', 'magenta', 'volcano', 'gold', 'lime'];
@@ -79,12 +80,36 @@ const ALLOWED = new Set([...PALETTE, ...EXCEPTIONS].map(normalize));
 /** 把符合 pattern 的片段換成等長空白（保留換行，行號不變） */
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
-/** 抽出不在名單的色值，回傳 [{ line, color }] */
-function strayColors(source) {
+/** 有效 IP 標籤底在 source 裡可以留的位置；同一條規則的字不是白色就不算 */
+function validIpTagBackgrounds(source, file) {
+  const allowed = new Set();
+  if (file !== VALID_IP_TAG.file) return allowed;
+  for (const style of source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) {
+    const base = style.index + style[0].indexOf('>') + 1;
+    const css = style[1].replace(/\/\*[\s\S]*?\*\//g, blank);
+    for (const rule of css.matchAll(/([^{};]*)\{([^{}]*)\}/g)) {
+      if (rule[1].trim() !== VALID_IP_TAG.selector) continue;
+      const body = base + rule.index + rule[1].length + 1;
+      const decls = [...rule[2].matchAll(/([\w-]+)\s*:\s*([^;]+)/g)]
+        .map((decl) => ({ prop: decl[1], value: normalize(decl[2]), index: body + decl.index + decl[0].length - decl[2].length }));
+      const text = decls.filter(({ prop }) => prop === 'color');
+      if (!text.length || text.some(({ value }) => value !== normalize('#fff'))) continue;
+      for (const { prop, value, index } of decls) {
+        if (prop === 'background' && value === normalize(VALID_IP_TAG.background)) allowed.add(index);
+      }
+    }
+  }
+  return allowed;
+}
+
+/** 抽出不在名單的色值，回傳 [{ line, color }]；file 是相對 PAGES 的路徑 */
+function strayColors(source, file) {
   const found = [];
+  const validIpTag = validIpTagBackgrounds(source, file);
   const collect = (pattern, text, base) => {
     for (const match of text.matchAll(pattern)) {
-      if (!ALLOWED.has(normalize(match[0]))) found.push({ index: base + match.index, color: match[0] });
+      const index = base + match.index;
+      if (!ALLOWED.has(normalize(match[0])) && !validIpTag.has(index)) found.push({ index, color: match[0] });
     }
   };
   collect(LITERAL, source, 0);
@@ -147,9 +172,31 @@ test('the scanner finds colours in styles, attributes and scripts', () => {
   ]);
 });
 
+test('the valid IP tag blue is only allowed as the background of its white-text rule', () => {
+  const { file } = VALID_IP_TAG;
+  const css = (rule) => `<style scoped>\n${rule}\n</style>`;
+  const scan = (source, where) => strayColors(source, where).map(({ line, color }) => `${line} ${color}`);
+
+  assert.deepStrictEqual(scan(css('.ip-tag-valid { color: #fff; background: #4A77A3; }'), file), []);
+
+  const rejected = {
+    'another file': ['protectionCert/tabs/GeoipTab.vue', css('.ip-tag-valid { color: #fff; background: #4A77A3; }')],
+    'text in the tag editor': [file, css('.ip-tag-stats { color: #4A77A3; }')],
+    'border of the valid tag': [file, css('.ip-tag-valid { color: #fff; border-color: #4A77A3; }')],
+    'valid tag with dark text': [file, css('.ip-tag-valid { color: #141413; background: #4A77A3; }')],
+    'valid tag without its own text colour': [file, css('.ip-tag-valid { background: #4A77A3; }')],
+    'another selector': [file, css('.ip-tag-invalid { color: #fff; background: #4A77A3; }')],
+    'info badge text': ['login/LoginForm.vue', css('.badge { color: #4A77A3; background: #EDF2F8; }')],
+    'inline style': [file, '<template>\n<b style="color: #fff; background: #4A77A3">x</b>\n</template>'],
+  };
+  for (const [name, [where, source]] of Object.entries(rejected)) {
+    assert.deepStrictEqual(scan(source, where), ['2 #4A77A3'], name);
+  }
+});
+
 test('log and protection pages only use palette colours', () => {
   assert.strictEqual(FILES.length, 31);
-  const stray = FILES.flatMap((file) => strayColors(fs.readFileSync(path.join(PAGES, file), 'utf8'))
+  const stray = FILES.flatMap((file) => strayColors(fs.readFileSync(path.join(PAGES, file), 'utf8'), file)
     .map(({ line, color }) => `${file}:${line} ${color}`));
   assert.deepStrictEqual(stray, [], `${stray.length} 筆不在名單的色值`);
 });
