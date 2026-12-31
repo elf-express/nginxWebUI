@@ -55,12 +55,35 @@ COPY nwu-waf-catalog.sh nwu-waf-watch.sh /nwu/
 # CRS version the WAF catalog is built from (hub files in /staging/var/lib/crowdsec/data/crs/<version>/).
 # The build stops when the hub installs a different version; update this value after reviewing the new rules.
 ARG CRS_VERSION=4.0.0-rc1
+ENV CRS_VERSION=${CRS_VERSION}
 RUN set -eux; \
     export CRS_VERSION; \
     chmod 755 /nwu/nwu-waf-catalog.sh /nwu/nwu-waf-watch.sh; \
     cp /nwu/nwu-custom.default.yaml /etc/crowdsec/appsec-configs/nwu-custom.yaml; \
     sh /nwu/nwu-waf-catalog.sh /nwu/catalog; \
     test -s /nwu/catalog/vpatch.json; test -s /nwu/catalog/crs.tsv; test -s /nwu/catalog/meta.json
+
+# Daily hub update (E-981). hub-items.txt lists what it upgrades, one "<type> <name>" per line: every installed collection
+# except the CRS one, then the installed parsers that no installed collection contains. hub-built-at is the time the hub
+# index was downloaded, not the time of this step, so a cached hub layer does not look newer than it is.
+COPY nwu-hub-update.sh /nwu/
+RUN set -eux; \
+    chmod 755 /nwu/nwu-hub-update.sh; \
+    index=/etc/crowdsec/hub/.index.json; \
+    t="$(mktemp -d)"; \
+    cscli collections list -o json > "$t/collections.json"; \
+    cscli parsers list -o json > "$t/parsers.json"; \
+    yq -p=json -oy -r '.collections[].name' "$t/collections.json" > "$t/collections"; \
+    yq -p=json -oy -r '.parsers[].name' "$t/parsers.json" > "$t/parsers"; \
+    for c in $(cat "$t/collections"); do \
+        NAME="$c" yq -p=json -oy -r '(.collections[strenv(NAME)].parsers // []) | .[]' "$index"; \
+    done > "$t/contained"; \
+    test -s "$t/contained"; \
+    { grep -vxF crowdsecurity/appsec-crs "$t/collections" | sed 's/^/collections /'; \
+      grep -vxFf "$t/contained" "$t/parsers" | sed 's/^/parsers /'; } > /nwu/hub-items.txt; \
+    rm -rf "$t"; \
+    grep -q '^collections ' /nwu/hub-items.txt; grep -q '^parsers ' /nwu/hub-items.txt; \
+    date -u -r "$index" +%Y-%m-%dT%H:%M:%SZ > /nwu/hub-built-at
 
 # Start wrapper: hands the nginxWebUI machine password (secrets file or env) to the official start script,
 # which registers the machine with `cscli machines add --force` on every start.

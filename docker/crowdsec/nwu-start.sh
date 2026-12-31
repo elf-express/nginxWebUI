@@ -38,6 +38,8 @@ if [ -d /nwu-waf ]; then
         done
     ) || echo "nwu-waf: catalog copy failed" >&2
     /bin/bash /nwu/nwu-waf-watch.sh &
+    # 每天更新 hub 規則（E-981）
+    /bin/bash /nwu/nwu-hub-update.sh run &
 fi
 
 exec /bin/bash /docker_start.sh "$@"
