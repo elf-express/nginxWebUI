@@ -760,6 +760,27 @@ test('blank node label falls back', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+/** 選單選中列：底色、連結字色、圖示色、左側線與盒子尺寸 */
+const selectedStyle = (row) => row.evaluate((li) => {
+  const style = getComputedStyle(li);
+  const { width, height } = li.getBoundingClientRect();
+  return {
+    background: style.backgroundColor,
+    color: getComputedStyle(li.querySelector('a')).color,
+    icon: getComputedStyle(li.querySelector('.ant-menu-item-icon')).color,
+    shadow: style.boxShadow,
+    width,
+    height,
+    paddingLeft: style.paddingLeft,
+  };
+});
+const SELECTED_STYLE = {
+  background: 'rgb(240, 238, 230)', color: 'rgb(20, 20, 19)', icon: 'rgb(198, 97, 63)',
+  shadow: 'rgb(198, 97, 63) 3px 0px 0px 0px inset',
+};
+/** 改色前（起點 4852da46）在 1440px 量到的盒子：左側線不能改它 */
+const SELECTED_BOX = { width: 191, height: 40, paddingLeft: '24px' };
+
 test('menu groups follow v4 order', async ({ page, browser }) => {
   const errors = await loginWide(page);
   try {
@@ -769,7 +790,8 @@ test('menu groups follow v4 order', async ({ page, browser }) => {
     await expect(first).toHaveAttribute('aria-current', 'page');
     expect(await first.evaluate((a) => a.closest('.ant-menu-sub, .ant-menu-submenu') === null)).toBe(true);
     const homeRow = page.locator('#adminShellApp nav ul.ant-menu-root > li.ant-menu-item').first();
-    await expect(homeRow).toHaveCSS('background-color', 'rgb(230, 244, 255)');
+    await expect(homeRow).toHaveCSS('background-color', 'rgb(240, 238, 230)');
+    await expect.poll(() => selectedStyle(homeRow)).toEqual({ ...SELECTED_STYLE, ...SELECTED_BOX });
     await expect(groupTitles(page).filter({ hasText: messages['remoteStr.local'] })).toHaveCount(0);
     expect(await groupHrefs(page)).toEqual(V4_GROUPS.map(([, keys]) => keys.map(pathOf)));
 
@@ -796,6 +818,44 @@ test('menu groups follow v4 order', async ({ page, browser }) => {
   } finally {
     await context.close();
   }
+  expect(errors).toEqual([]);
+});
+
+test('selected item keeps the indicator in the drawer and when collapsed', async ({ page }) => {
+  const errors = await loginWide(page);
+  const selected = (scope) => page.locator(`${scope} nav li.ant-menu-item-selected`);
+  const expectIndicator = (scope, what) => expect.poll(async () => {
+    const { width, height, paddingLeft, ...style } = await selectedStyle(selected(scope));
+    return style;
+  }, what).toEqual(SELECTED_STYLE);
+  const toggle = shellHeader(page).getByRole('button', { name: messages['shellStr.toggleLeft'], exact: true });
+
+  await openShell(page, '/adminPage/monitor');
+  await closeNginxGuide(page);
+  await expectIndicator('#adminShellApp', 'desktop');
+  for (const title of await groupTitles(page).all()) await expect(title).toHaveCSS('box-shadow', 'none');
+  await toggle.click();
+  await expect(page.locator('#adminShellApp nav')).toBeHidden();
+  await toggle.click();
+  await expectIndicator('#adminShellApp', 'expanded again');
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openShell(page, '/adminPage/monitor');
+  await closeNginxGuide(page);
+  await toggle.click();
+  await expect(page.locator('.ant-drawer-open #shell-nav')).toBeVisible();
+  await expectIndicator('.ant-drawer-open', 'drawer');
+  expect(errors).toEqual([]);
+});
+
+test('header link hover keeps no underline', async ({ page }) => {
+  const errors = await loginWide(page);
+  await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9' }; });
+  await openShell(page, '/adminPage/basic');
+  const link = shellHeader(page).locator('a[data-shell-update-link]');
+  await link.hover();
+  await expect(link).toHaveCSS('color', 'rgb(156, 74, 44)');
+  await expect(link).toHaveCSS('text-decoration-line', 'none');
   expect(errors).toEqual([]);
 });
 

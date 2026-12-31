@@ -175,5 +175,7 @@ onMounted(() => { void reload(); void reloadGeoip() })
 .shell-geoip { display: inline-flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
 .shell-geoip-badge { white-space: nowrap; }
 .shell-header-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; min-width: 0; }
-:global(.shell-more-dropdown .ant-dropdown-menu) { border: 1px solid rgba(0, 0, 0, 0.12); box-shadow: none; }
+:global(.shell-more-dropdown .ant-dropdown-menu) { border: 1px solid #E3DFD5; box-shadow: none; }
+/* 導覽例外：頂欄連結 hover 換色但不加底線 */
+.shell-header a:hover, :global(.shell-more-dropdown a:hover) { color: #9C4A2C; text-decoration: none; }
 </style>
