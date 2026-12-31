@@ -41,8 +41,8 @@ async function tabTo(page, target) {
 }
 
 const focusStyle = target => target.evaluate(el => {
-  const { outlineStyle, outlineWidth, outlineColor, outlineOffset } = getComputedStyle(el);
-  return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineColor, outlineOffset };
+  const { outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow } = getComputedStyle(el);
+  return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow };
 });
 
 test.describe('Vue page load failure', () => {
@@ -152,9 +152,10 @@ test.describe('Vue page load failure', () => {
       const actual = await focusStyle(button);
       expect(actual.focusVisible, ':focus-visible').toBe(true);
       expect(actual.outlineStyle, 'outline-style').toBe('solid');
-      expect(actual.outlineWidth, 'outline-width').toBe('2px');
-      expect(actual.outlineColor, 'outline-color').toBe('rgb(22, 119, 255)');
+      expect(actual.outlineWidth, 'outline-width').toBe('1px');
+      expect(actual.outlineColor, 'outline-color').toBe('rgb(198, 97, 63)');
       expect(actual.outlineOffset, 'outline-offset').toBe('2px');
+      expect(actual.boxShadow, 'box-shadow').toContain('rgba(198, 97, 63, 0.28)');
     };
 
     for (const [url, entry, mount] of [

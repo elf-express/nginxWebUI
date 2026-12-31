@@ -89,7 +89,7 @@ test.describe('page base styles', () => {
           return Object.fromEntries(props.map((prop) => [prop, computed.getPropertyValue(prop)]));
         };
         return {
-          body: read(document.body, ['font-size', 'line-height', 'color', 'margin', 'font-family']),
+          body: read(document.body, ['font-size', 'line-height', 'color', 'background-color', 'margin', 'font-family']),
           a: read(a, ['color', 'text-decoration-line']),
           li: read(ul.firstElementChild, ['list-style-type']),
           h1: read(h1, ['font-weight', 'margin']),
@@ -101,15 +101,15 @@ test.describe('page base styles', () => {
 
       expect(styles).toEqual({
         body: {
-          'font-size': '14px', 'line-height': 'normal', color: 'rgba(0, 0, 0, 0.85)', margin: '0px',
+          'font-size': '14px', 'line-height': 'normal', color: 'rgb(20, 20, 19)', 'background-color': 'rgb(250, 249, 245)', margin: '0px',
           'font-family': BODY_FONT_FAMILY,
         },
-        a: { color: 'rgb(51, 51, 51)', 'text-decoration-line': 'none' },
+        a: { color: 'rgb(20, 20, 19)', 'text-decoration-line': 'none' },
         li: { 'list-style-type': 'none' },
         h1: { 'font-weight': '700', margin: '0px' },
         p: { margin: '0px' },
         textarea: { resize: 'none' },
-        placeholder: { color: 'rgb(187, 187, 187)' },
+        placeholder: { color: 'rgb(110, 108, 102)' },
       });
     });
   }

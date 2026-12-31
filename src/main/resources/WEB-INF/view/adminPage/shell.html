@@ -4,10 +4,10 @@
 <#-- 外框樣式可能正是失敗的原因，失敗畫面的樣式不能放 adminShell.css。
      z-index 要高於 .page-shell-body（900），內容往下捲時才不會蓋住訊息。 -->
 <style>
-	#adminShellApp[data-shell-failed] { position: fixed; top: 0; left: 0; right: 0; z-index: 950; height: 60px; box-sizing: border-box; overflow: hidden; background: #fff; border-bottom: 1px solid #e8e8e8; }
+	#adminShellApp[data-shell-failed] { position: fixed; top: 0; left: 0; right: 0; z-index: 950; height: 60px; box-sizing: border-box; overflow: hidden; background: #fff; border-bottom: 1px solid #EDEAE1; }
 	#adminShellApp[data-shell-failed] > [data-load-failed] { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 16px; }
 	#adminShellApp[data-shell-failed] button { flex: none; min-height: 32px; padding: 0 12px; cursor: pointer; }
-	#adminShellApp[data-shell-failed] button:focus-visible { outline: 2px solid #1677ff; outline-offset: 2px; }
+	#adminShellApp[data-shell-failed] button:focus-visible { outline: 1px solid #C6613F; outline-offset: 2px; box-shadow: 0 0 0 2px rgba(198, 97, 63, 0.28); }
 	#adminShellApp[data-shell-failed] ~ .page-shell-body { left: 0; }
 	body:has(#adminShellApp[data-shell-failed]) #specsnap-fab { top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; }
 </style>
