@@ -222,6 +222,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .asn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-.asn-status { color: #666; }
-.asn-status-failed { color: #cf1322; }
+.asn-status { color: #52514E; }
+.asn-status-failed { color: #C73E3E; }
 </style>

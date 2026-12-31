@@ -115,7 +115,7 @@ async function remove(ids: string[]): Promise<void> {
       </template>
     </Alert>
     <details v-if="rows.length || (superAdmin && !loadError)">
-      <summary style="cursor: pointer; color: #666">{{ t('asnStr.legacyTitle') }}</summary>
+      <summary style="cursor: pointer; color: #52514E">{{ t('asnStr.legacyTitle') }}</summary>
       <div v-if="superAdmin" style="display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0">
         <Button type="primary" size="small" data-action="asn-rule-add" @click="add">{{ t('commonStr.add') }}</Button>
         <Button danger size="small" data-action="asn-rule-del-many" @click="askRemove(selected)">{{ t('commonStr.delAll') }}</Button>

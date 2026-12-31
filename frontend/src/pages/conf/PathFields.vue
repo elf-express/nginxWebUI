@@ -58,7 +58,7 @@ function pick(value: string) {
 .path-field { min-width: 0; }
 .path-field label { font-size: 12.5px; font-weight: 500; }
 .path-input { display: flex; gap: 4px; }
-.required, .field-error { color: #b42318; }
+.required, .field-error { color: #C73E3E; }
 @media (max-width: 999px) {
   .path-fields { grid-template-columns: 1fr 1fr; }
   .path-field:last-child { grid-column: 1 / -1; }

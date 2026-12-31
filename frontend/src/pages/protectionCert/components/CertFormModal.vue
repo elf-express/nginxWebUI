@@ -230,5 +230,5 @@ defineExpose({ submitting, reading })
 .cert-label { display: block; margin-bottom: 4px; }
 .cert-select { width: 260px; max-width: 100%; }
 .cert-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pem-path, .key-path { color: #666; overflow-wrap: anywhere; }
+.pem-path, .key-path { color: #52514E; overflow-wrap: anywhere; }
 </style>

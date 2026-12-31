@@ -130,7 +130,7 @@ onMounted(load)
 }
 .monitor-node {
   margin: 0 0 8px;
-  color: rgba(0, 0, 0, 0.65);
+  color: #52514E;
 }
 .system-error {
   margin-bottom: 12px;

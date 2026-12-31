@@ -129,7 +129,7 @@ test('edit mode enter and exit', async ({ page }) => {
     await expect.poll(() => value(sub.locator('.CodeMirror'))).toBe(file.conf);
   }
   await expect(main(page)).toHaveCSS('border-top-width', '2px');
-  await expect(main(page)).toHaveCSS('border-top-color', 'rgb(255, 87, 34)');
+  await expect(main(page)).toHaveCSS('border-top-color', 'rgb(198, 97, 63)');
   await confirm(page, 'exit-edit');
   await expect(main(page)).toHaveCSS('border-top-width', '1px');
   await expect.poll(() => value(main(page))).toBe((await post(page, 'conf/loadConf')).conf);
@@ -273,7 +273,7 @@ test('test connectivity table', async ({ page }) => {
   await action(page, 'test-conn').click();
   const modal = page.locator('.ant-modal:visible');
   await expect(modal.locator('tr.ant-table-row')).toHaveCount(2);
-  await expect(modal.locator('.conn-fail td').first()).toHaveCSS('background-color', 'rgb(255, 243, 224)');
+  await expect(modal.locator('.conn-fail td').first()).toHaveCSS('background-color', 'rgb(250, 243, 227)');
   await expect(modal).toContainText('1 OK / 1 FAIL');
   await expect(modal.locator('.conn-fail td').first()).toHaveText('<b>s</b>');
 });

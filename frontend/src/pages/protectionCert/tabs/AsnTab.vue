@@ -137,7 +137,7 @@ onMounted(loadProfile)
 
 <style scoped>
 .asn-tab { display: flex; flex-direction: column; gap: 12px; padding-top: 10px; }
-.asn-profile { padding: 12px 14px; border: 1px solid #eee; border-radius: 6px; background: #fafafa; }
-.asn-profile-tip { margin-top: 4px; color: #666; }
-.asn-sources { padding: 10px 12px; border: 1px solid #eee; border-radius: 4px; background: #f8f9fa; color: #666; font-size: 12px; }
+.asn-profile { padding: 12px 14px; border: 1px solid #EDEAE1; border-radius: 6px; background: #F5F3EC; }
+.asn-profile-tip { margin-top: 4px; color: #52514E; }
+.asn-sources { padding: 10px 12px; border: 1px solid #EDEAE1; border-radius: 4px; background: #F5F3EC; color: #52514E; font-size: 12px; }
 </style>

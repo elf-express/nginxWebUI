@@ -14,7 +14,7 @@ function show(editMode = false, decompose = true) {
 it('title has build and tmp', () => { expect(show().text()).toContain('confStr.build：/tmp/conf') })
 it('editor editable', () => { expect(show().getComponent(CodeEditor).props('readonly')).toBe(false) })
 it('orange border in edit mode', () => {
-  expect(show(true).getComponent(CodeEditor).props()).toMatchObject({ borderColor: '#FF5722', borderWidth: '2px' })
+  expect(show(true).getComponent(CodeEditor).props()).toMatchObject({ borderColor: '#C6613F', borderWidth: '2px' })
   expect(show().getComponent(CodeEditor).props()).toMatchObject({ borderColor: '#444', borderWidth: '1px' })
 })
 it('sub files only when decompose', async () => {

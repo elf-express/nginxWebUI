@@ -159,6 +159,6 @@ watch(
 }
 .guide-error {
   margin: 12px 0 0;
-  color: #ff4d4f;
+  color: #C73E3E;
 }
 </style>

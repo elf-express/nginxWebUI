@@ -117,9 +117,9 @@ function cancel() {
 <style scoped>
 .ha-fields { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .ha-node { display: flex; gap: 12px; margin: 0; }
-.ha-node dt, .ha-hint { color: rgba(0, 0, 0, .65); }
+.ha-node dt, .ha-hint { color: #52514E; }
 .ha-node dd, .ha-hint, .ha-error { margin: 0; }
-.ha-error { color: #cf1322; }
+.ha-error { color: #C73E3E; }
 .ha-live { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); margin-top: 8px; }
 /* 沒有內容時不佔高度與間距；display: none 會讓它離開無障礙樹 */
 .ha-live:empty { position: absolute; }

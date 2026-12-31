@@ -165,15 +165,15 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style scoped>
-.unparsed-note { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: #ad6800; }
+.unparsed-note { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: #8A6516; }
 /* Separate borders: collapsed ones do not move with a sticky header. */
 .log-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
-th { position: sticky; top: 0; z-index: 2; padding: 8px; border-bottom: 1px solid #f0f0f0; background: #fafafa; text-align: left; font-size: 12px; font-weight: 600; white-space: nowrap; }
-td { padding: 6px 8px; border-bottom: 1px solid #f6f7f9; vertical-align: top; }
+th { position: sticky; top: 0; z-index: 2; padding: 8px; border-bottom: 1px solid #EDEAE1; background: #F5F3EC; text-align: left; font-size: 12px; font-weight: 600; white-space: nowrap; }
+td { padding: 6px 8px; border-bottom: 1px solid #EDEAE1; vertical-align: top; }
 /* The neighbour's padding is gap enough here, and OPTIONS or a seven digit size needs the room. */
 th.code, td.code, th.method, td.method { padding-right: 0; }
 th.number, td.number { padding-left: 0; text-align: right; }
-tbody tr:hover td { background: #fafcff; }
+tbody tr:hover td { background: #F7F5EE; }
 .cell { overflow: hidden; text-overflow: ellipsis; white-space: pre; tab-size: 4; }
 .wrap-lines .cell { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Never cut, whatever the wrap switch says: a longer value folds, and PROPPATCH may use the padding of the next cell. */
@@ -182,25 +182,25 @@ td.method span { display: block; width: max-content; max-width: calc(100% + 8px)
 .cell.time, .cell.mono, .cell.code, .cell.method { font-family: var(--font-mono, monospace); font-size: 11px; }
 .cell.time { line-height: 1.45; }
 .cell.time, .cell.number { font-variant-numeric: tabular-nums; }
-.cell.muted { color: rgba(0, 0, 0, .45); }
-.tone { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid #d9d9d9; border-radius: 4px; background: #f5f5f5; color: #595959; font-family: var(--font-mono, monospace); font-size: 11.5px; font-weight: 600; line-height: 20px; }
-.tone[data-tone='error'], .tone[data-tone='5xx'] { border-color: #ffa39e; background: #fff1f0; color: #cf1322; }
-.tone[data-tone='warn'], .tone[data-tone='4xx'] { border-color: #ffd591; background: #fff7e6; color: #d46b08; }
-.tone[data-tone='notice'], .tone[data-tone='3xx'] { border-color: #91caff; background: #e6f4ff; color: #1677cc; }
-.tone[data-tone='2xx'] { border-color: #b7eb8f; background: #f6ffed; color: #237804; }
-.tone[data-tone='debug'] { border-color: #f0f0f0; background: #fafafa; color: #8c8c8c; }
+.cell.muted { color: #6E6C66; }
+.tone { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid #E3DFD5; border-radius: 4px; background: #F5F3EC; color: #52514E; font-family: var(--font-mono, monospace); font-size: 11.5px; font-weight: 600; line-height: 20px; }
+.tone[data-tone='error'], .tone[data-tone='5xx'] { border-color: #EBC3C0; background: #FBEDEC; color: #A83A3A; }
+.tone[data-tone='warn'], .tone[data-tone='4xx'] { border-color: #E8CF9A; background: #FAF3E3; color: #8A6516; }
+.tone[data-tone='notice'], .tone[data-tone='3xx'] { border-color: #C3D4E7; background: #EDF2F8; color: #3E6690; }
+.tone[data-tone='2xx'] { border-color: #CBD2B8; background: #EFF1E9; color: #5D7044; }
+.tone[data-tone='debug'] { border-color: #EDEAE1; background: #F5F3EC; color: #6E6C66; }
 .status .tone { justify-content: center; min-width: 42px; padding: 0; font-family: inherit; font-weight: 700; font-variant-numeric: tabular-nums; }
-.log-card { box-sizing: border-box; margin-bottom: 8px; padding: 8px 10px; border: 1px solid #edf0f4; border-radius: 8px; background: #fff; }
+.log-card { box-sizing: border-box; margin-bottom: 8px; padding: 8px 10px; border: 1px solid #EDEAE1; border-radius: 8px; background: #fff; }
 dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: baseline; gap: 2px 8px; margin: 0; font-size: 11.5px; }
-dt { margin: 0; color: rgba(0, 0, 0, .45); font-weight: 400; }
+dt { margin: 0; color: #6E6C66; font-weight: 400; }
 dd { margin: 0; }
 /* An unwrapped raw line is never cut: it grows, background included, and the viewport around it scrolls. */
-.raw-line { box-sizing: border-box; width: max-content; min-width: 100%; background: #fffdf5; color: #614700; font-size: 11.5px; }
+.raw-line { box-sizing: border-box; width: max-content; min-width: 100%; background: #FAF3E3; color: #8A6516; font-size: 11.5px; }
 .wrap-lines .raw-line { width: auto; }
 .raw-row td { padding: 0; }
 .raw-row .raw-line { padding: 6px 8px; }
-.log-card.raw-line { border-color: #ffe58f; }
-.raw-tag { display: inline-flex; align-items: center; margin-right: 6px; padding: 0 6px; border: 1px solid #ffe58f; border-radius: 4px; background: #fffbe6; color: #ad6800; font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px; }
+.log-card.raw-line { border-color: #E8CF9A; }
+.raw-tag { display: inline-flex; align-items: center; margin-right: 6px; padding: 0 6px; border: 1px solid #E8CF9A; border-radius: 4px; background: #FAF3E3; color: #8A6516; font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px; }
 .raw-text { font-family: var(--font-mono, monospace); white-space: pre; tab-size: 4; }
 .wrap-lines .raw-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

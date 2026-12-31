@@ -136,18 +136,18 @@ defineExpose({ commitInput })
 </template>
 
 <style scoped>
-.ip-tag-wrap { border: 1px solid #e6e6e6; border-radius: 8px; background: #fff; overflow: hidden; }
-.ip-tag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #f0f0f0; }
+.ip-tag-wrap { border: 1px solid #E3DFD5; border-radius: 8px; background: #fff; overflow: hidden; }
+.ip-tag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #EDEAE1; }
 .ip-tag-search { width: 200px; }
-.ip-tag-stats { color: #666; font-size: 12px; }
-.ip-tag-invalid-count { color: #d4380d; }
+.ip-tag-stats { color: #52514E; font-size: 12px; }
+.ip-tag-invalid-count { color: #C73E3E; }
 .ip-tag-import { margin-inline-start: auto; }
-.ip-tag-container { min-height: 60px; max-height: 330px; padding: 10px; overflow-y: auto; background: #fafafa; }
-.ip-tag-empty { padding: 20px 15px; color: #666; text-align: center; }
+.ip-tag-container { min-height: 60px; max-height: 330px; padding: 10px; overflow-y: auto; background: #F5F3EC; }
+.ip-tag-empty { padding: 20px 15px; color: #52514E; text-align: center; }
 .ip-tag { display: inline-block; max-width: 100%; margin: 3px; padding: 4px 10px; border: 1px solid transparent; border-radius: 12px; font-size: 12px; word-break: break-all; transition: transform 0.2s; }
-.ip-tag-valid { color: #fff; background: #0958d9; }
-.ip-tag-invalid { color: #d4380d; background: #fff; border-color: #d4380d; }
+.ip-tag-valid { color: #fff; background: #4A77A3; }
+.ip-tag-invalid { color: #C73E3E; background: #fff; border-color: #C73E3E; }
 .ip-tag-flash { transform: scale(1.15); }
 .ip-tag-remove { margin-inline-start: 4px; padding: 0 2px; border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; }
-.ip-tag-entry { padding: 6px 10px; border-top: 1px solid #f0f0f0; }
+.ip-tag-entry { padding: 6px 10px; border-top: 1px solid #EDEAE1; }
 </style>

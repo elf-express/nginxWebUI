@@ -109,13 +109,13 @@ onMounted(async () => {
 .blocked-note {
   margin-bottom: 8px;
 }
-/* 白底上的對比：#666 為 5.7:1、#874d00 為 6.8:1（WCAG AA 要 4.5:1） */
+/* 白底上的對比：#52514E 為 7.9:1、#8A6516 為 5.3:1（WCAG AA 要 4.5:1） */
 .blocked-cover {
-  color: #666;
+  color: #52514E;
   font-size: 12px;
 }
 .blocked-ambiguous {
-  color: #874d00;
+  color: #8A6516;
   font-size: 12px;
 }
 </style>

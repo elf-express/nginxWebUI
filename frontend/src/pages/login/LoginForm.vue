@@ -142,16 +142,16 @@ function onEnter(event: KeyboardEvent, submit: () => Promise<void>) {
 <style scoped>
 .login-step {
   position: absolute; top: -13px; left: 36px; max-width: calc(100% - 72px); box-sizing: border-box; padding: 4px 12px;
-  background: #e6f4ff; border-radius: 12px; color: #0958d9; font-size: 12px;
+  background: #EDF2F8; border-radius: 12px; color: #3E6690; font-size: 12px;
 }
 .login-title { margin: 0 0 26px; font-size: 20px; font-weight: 600; line-height: 1.3; }
 .login-alert { margin-bottom: 18px; }
-.login-icon { color: rgba(0, 0, 0, .25); }
-.login-toggle { padding: 0 4px; border: 0; background: transparent; color: rgba(0, 0, 0, .45); cursor: pointer; }
+.login-icon { color: #898781; }
+.login-toggle { padding: 0 4px; border: 0; background: transparent; color: #898781; cursor: pointer; }
 .login-captcha { display: flex; gap: 10px; }
-.login-captcha-refresh { flex: none; width: 112px; height: 40px; padding: 0; overflow: hidden; border: 1px solid #d9d9d9; border-radius: 6px; background: #fff; cursor: pointer; }
+.login-captcha-refresh { flex: none; width: 112px; height: 40px; padding: 0; overflow: hidden; border: 1px solid #E3DFD5; border-radius: 6px; background: #fff; cursor: pointer; }
 .login-captcha-refresh img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.login-toggle:focus-visible, .login-captcha-refresh:focus-visible { outline: 2px solid #1e9fff; outline-offset: 2px; }
+.login-toggle:focus-visible, .login-captcha-refresh:focus-visible { outline: 2px solid #C6613F; outline-offset: 2px; }
 .login-remember { margin-bottom: 22px; }
 .login-second-button { margin-top: 12px; }
 </style>
