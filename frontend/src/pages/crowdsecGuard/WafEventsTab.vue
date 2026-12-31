@@ -459,7 +459,7 @@ onMounted(async () => {
       <Spin size="small" />
       <span role="status">{{ t('crowdsecGuardStr.wafListLoading') }}</span>
     </div>
-    <WafTargetDialog v-model:open="dialogOpen" :action="dialog.action" :targets="dialog.targets" :trigger="dialog.trigger" />
+    <WafTargetDialog v-model:open="dialogOpen" :action="dialog.action" :targets="dialog.targets" :trigger="dialog.trigger" @applied="load()" />
     <WafWebhookDialog v-model:open="webhookOpen" />
   </section>
 </template>

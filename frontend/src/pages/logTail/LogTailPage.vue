@@ -130,7 +130,7 @@ defineExpose({ copyVisible })
           <Space class="toolbar-space" :size="[8, 8]">
             <Button :aria-label="pauseLabel" :aria-pressed="paused" @click="setPaused(!paused)">{{ pauseLabel }}</Button>
             <Button :aria-label="t('logStr.followLatest')" :aria-pressed="following" @click="toggleFollowing">{{ t('logStr.followLatest') }}</Button>
-            <Button :aria-label="t('logStr.copyVisible')" :disabled="loading" @click="copyVisible(visibleLines)">{{ t('logStr.copyVisible') }}</Button>
+            <Button :aria-label="t('logStr.copyVisible')" :disabled="!latest" @click="copyVisible(visibleLines)">{{ t('logStr.copyVisible') }}</Button>
             <label class="wrap-control">
               <Switch v-model:checked="wrap" :aria-label="t('logStr.wrapLines')" />
               <span>{{ t('logStr.wrapLines') }}</span>
@@ -142,7 +142,7 @@ defineExpose({ copyVisible })
         <Alert v-if="error" type="error" show-icon role="alert" :message="error">
           <template #action>
             <Button v-if="outdated" @click="reloadPage">{{ t('spaStr.reload') }}</Button>
-            <Button v-else :aria-label="t('logStr.retry')" :disabled="loading" @click="retry">{{ t('logStr.retry') }}</Button>
+            <Button v-else :aria-label="t('logStr.retry')" @click="retry">{{ t('logStr.retry') }}</Button>
           </template>
         </Alert>
         <div v-if="manualText !== null" class="manual-copy">

@@ -108,6 +108,15 @@ it('failure shows alert with literal alias', async () => {
   expect(w.find('img').exists()).toBe(false)
   expect(w.emitted('close')).toBeUndefined()
 })
+it('failure shows the reason as plain characters', async () => {
+  const msg = 'a:80 (unexpected &quot;}&quot; in &lt;b&gt;x&lt;/b&gt; &amp;lt;)'
+  vi.mocked(runAsyc).mockResolvedValue({ ok: false, msg, failed: [] })
+  const { submit, run, w } = await show()
+  await submit()
+  await run()
+  expect(w.get('.ant-alert-error').text()).toContain('a:80 (unexpected "}" in <b>x</b> &lt;)')
+  expect(w.find('b').exists()).toBe(false)
+})
 it('double submit sends once', async () => {
   const { submit, run } = await show()
   await submit()

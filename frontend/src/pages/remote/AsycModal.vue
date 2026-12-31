@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, CheckboxGroup, Modal, message } from 'ant-design-vue'
 import TreePicker from '../../shared/components/TreePicker.vue'
 import { confirmAction } from '../../shared/confirm'
+import { decodeEntities } from '../../shared/htmlEntities'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { collectServers, toPickerNodes, type TreeNode } from '../../shared/tree'
@@ -78,7 +79,7 @@ function submit() {
       <TreePicker id="asyc-to" multiple :tree-data="targets" :value="to" @update:value="v => to = Array.isArray(v) ? v : [v]" />
       <span id="asyc-data-label">{{ t('remoteStr.asycData') }}</span>
       <CheckboxGroup v-model:value="data" aria-labelledby="asyc-data-label" :options="options" />
-      <Alert v-if="error" type="error" :message="error.msg">
+      <Alert v-if="error" type="error" :message="decodeEntities(error.msg)">
         <template #description>
           <ul v-if="error.failed.length">
             <li v-for="node in error.failed" :key="node.id">{{ node.ip }}:{{ node.port }} {{ node.descr }}</li>
