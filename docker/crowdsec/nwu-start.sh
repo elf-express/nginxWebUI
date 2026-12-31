@@ -24,6 +24,22 @@ else
     unset AGENT_USERNAME AGENT_PASSWORD
 fi
 
+# hub 規則（E-981）：上次更新沒做完（重新載入時 crowdsec 結束、容器被砍）就先換回更新前的規則，換不回來就不啟動。
+# 沒有 /nwu-waf 也要做；標記與備份在資料卷裡，下次啟動會再試。
+if ! /bin/bash /nwu/nwu-hub-update.sh recover; then
+    echo "nwu-hub: recover failed" >&2
+    exit 1
+fi
+# 換上另存的規則（E-986 的腳本，映像裡有才跑）
+if [ -e /nwu/nwu-hub-snapshot.sh ]; then
+    if ! /bin/bash /nwu/nwu-hub-snapshot.sh restore; then
+        echo "nwu-hub: restore failed" >&2
+        exit 1
+    fi
+else
+    echo "nwu-hub: restore skipped, no snapshot script" >&2
+fi
+
 # WAF 規則調整（E-395）：每次啟動都先用預設的自訂 appsec-config，crowdsec 起來後由監看程式套用上一份成功的設定。
 # 沒有共用 volume 時不做其他事；複製規則目錄失敗只印警告，不讓 crowdsec 起不來。
 cp -f /nwu/nwu-custom.default.yaml /etc/crowdsec/appsec-configs/nwu-custom.yaml

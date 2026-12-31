@@ -2,6 +2,8 @@
 # Daily CrowdSec hub update (E-981). nwu-start.sh starts `run` in the background.
 #   run            waits for LAPI, then runs `once` at every scheduled time
 #   once           one update, see once(); exit 0 when it succeeded, with or without new rules
+#   recover        undoes an update that did not finish, see recover(); nwu-start.sh runs it before crowdsec starts, which it
+#                  must not do unless this exits 0
 #   next <epoch>   prints the schedule for a LAPI that was ready at <epoch>: `startup <epoch|none>` and `daily <epoch>`
 #   anything else  exit 2
 # daily:   UTC 19:00 + slot minutes + 0-600 random seconds; today's when it is still ahead and nothing was checked since
@@ -9,7 +11,7 @@
 # startup: LAPI ready + 900 s + slot minutes, only when no check within the last 24 hours is known.
 # Files in /nwu-waf (shared with nginxWebUI):
 #   hub-slot         minutes (0-120) that keep primary and backup apart; anything else counts as 0
-#   hub-update.json  result of the last check; checkedAt and rulesChangedAt are read here
+#   hub-update.json  result of the last check; checkedAt, lastSuccessAt and rulesChangedAt are read here
 # State before an update, in /var/lib/crowdsec/data/nwu-hub-pending (see backup):
 #   updating         written last, with the content of /nwu/hub-built-at: the backup is complete and the live files may be
 #                    changed. Without it the folder is an unfinished backup or a leftover, and nothing was changed.
@@ -18,14 +20,22 @@
 #   data/            the data folder without crs, crowdsec.db* and nwu-hub*, links kept as links. A path that is not in here
 #                    did not exist before the update.
 #   linked/          for every link in data/, what it pointed to (file or folder), at the same relative path
-# Tests only: NWU_HUB_NOW (epoch) and NWU_HUB_JITTER (0-600) replace the clock and the random seconds.
+#   files.txt        hash or link target of everything above, to tell a complete backup from a damaged one
+#   data-names.txt   the data files that new or changed hub items name, without CRS. Written while the update runs and again
+#                    before the hub is put back, because only the new items tell which data files came with them.
+# Tests only: NWU_HUB_NOW (epoch) and NWU_HUB_JITTER (0-600) replace the clock and the random seconds;
+# NWU_HUB_FAIL_AT=recover-links makes `recover` fail after the hub folder and before the links are put back.
 set -u
+export LC_ALL=C   # one sort order everywhere, the lists are compared
 dir=/nwu-waf
 lock=/var/run/nwu-reload.lock   # shared with the apply of nwu-waf-watch.sh
 cfg=/etc/crowdsec/config.yaml
 hub=/etc/crowdsec/hub
 data=/var/lib/crowdsec/data
 pending=$data/nwu-hub-pending
+staging=/staging/var/lib/crowdsec/data   # the data files of the image; /docker_start.sh links them into $data
+hub_image=/nwu/hub-image                 # hub/ and links.txt of the image, when it has them (E-986)
+snapshot=/nwu/nwu-hub-snapshot.sh        # E-986, when the image has it
 types="parsers postoverflows scenarios contexts appsec-configs appsec-rules collections"
 reload_min="${NWU_WAF_RELOAD_MIN:-3}"
 reload_max="${NWU_WAF_RELOAD_MAX:-60}"
@@ -187,6 +197,17 @@ installed_state() {
   list_links | cut -d ' ' -f 2 | xargs -r sha256sum 2>/dev/null
 }
 
+# list_tree <folder> [path...] : one line for every file (hash) and link (target) in it, or in those paths of it
+list_tree() {
+  local top="$1" l
+  shift
+  (
+    cd "$top" || exit 1
+    find "${@:-.}" -type f -exec sha256sum {} +
+    find "${@:-.}" -type l | while read -r l; do echo "link $l -> $(readlink "$l")"; done
+  ) 2>/dev/null | sort
+}
+
 # backup_data : the whole data folder except CRS, the database and our own folders. Which data files an upgrade writes is
 # only known once the new items are downloaded, so nothing is left out. cscli replaces a data file by a rename: a link becomes
 # a file and its target stays, but below a linked folder it writes into the target, hence linked/.
@@ -210,12 +231,209 @@ backup() {
   "$CP" -a -- "$hub/." "$pending/hub/" || return 1
   list_links > "$pending/links.txt" && [ -s "$pending/links.txt" ] || return 1
   backup_data || return 1
+  list_tree "$pending" hub data linked links.txt > "$pending/files.txt" && [ -s "$pending/files.txt" ] || return 1
   sync -f "$pending" || return 1
   put "$pending/updating" < /nwu/hub-built-at && sync -f "$pending"
 }
 
 # clear_pending : the marker goes first, a backup without it is never used
 clear_pending() { rm -f "$pending/updating" && rm -rf "$pending"; }
+
+# check_backup : the backup is all there and unchanged. Looks only, so a damaged backup stays as it is.
+check_backup() {
+  local d
+  for d in hub data linked; do
+    [ -d "$pending/$d" ] || { log "the backup is incomplete, $d/ is missing"; return 1; }
+  done
+  for d in links.txt files.txt; do
+    [ -s "$pending/$d" ] || { log "the backup is incomplete, $d is missing"; return 1; }
+  done
+  list_tree "$pending" hub data linked links.txt | cmp -s - "$pending/files.txt" && return 0
+  log "the backup is damaged, it does not match its files.txt"
+  return 1
+}
+
+# data_names : reads paths of hub items and prints the data files they name. CRS, the database, our own folders and names that
+# are not a plain relative path are left out.
+data_names() {
+  local f
+  cat > "$work/items"
+  [ -s "$work/items" ] || return 0
+  if ! tr '\n' '\0' < "$work/items" | xargs -0 yq -N -p=yaml -oy -r '.data[].dest_file' > "$work/names" 2>/dev/null; then
+    # one of them cannot be read: take them one by one, so that the others still count
+    : > "$work/names"
+    while read -r f; do
+      yq -N -p=yaml -oy -r '.data[].dest_file' "$f" >> "$work/names" 2>/dev/null < /dev/null \
+        || log "cannot read $f, its data files are not known"
+    done < "$work/items"
+  fi
+  while read -r f; do
+    case "/$f/" in
+      */../*|*/./*|*//*|/null/|/crs/*|/crowdsec.db*|/nwu-hub*) ;;
+      *) echo "$f" ;;
+    esac
+  done < "$work/names" | sort -u
+}
+
+# save_names : adds the data files of all hub items that differ from the backup to data-names.txt. Names are only added, so it
+# can run at any time: once the hub is put back nothing differs any more and the list stays what it was.
+save_names() {
+  list_tree "$pending/hub" > "$work/hub-backup"
+  list_tree "$hub" > "$work/hub-now"
+  [ -s "$work/hub-backup" ] || return 1
+  comm -13 "$work/hub-backup" "$work/hub-now" | sed -n "s|^[0-9a-f]\{64\}  \./\(.*\.ya\{0,1\}ml\)\$|$hub/\1|p" \
+    | data_names > "$work/names-new"
+  if [ -f "$pending/data-names.txt" ]; then cat "$pending/data-names.txt" >> "$work/names-new" || return 1; fi
+  sort -u "$work/names-new" > "$work/names-all" || return 1
+  [ -s "$work/names-all" ] || return 0
+  cmp -s "$work/names-all" "$pending/data-names.txt" && return 0
+  put "$pending/data-names.txt" < "$work/names-all" && sync -f "$pending"
+}
+
+# What the rules are put back from: `backup`, or `image` when the backup was made by another image
+FROM=backup
+
+# wanted <data file> : what it has to be again. 1 = it was not there; else $SRC has its content (empty: unknown, not compared),
+# $LINK is its target when it was a link, and $ABOVE is the linked folder it was in, if any.
+wanted() {
+  local rest="$1"
+  SRC="" LINK="" ABOVE=""
+  if [ "$FROM" = image ] && [ -f "$staging/$1" ]; then
+    SRC="$staging/$1"
+    case "$1" in */*) ;; *) LINK="$staging/$1" ;; esac
+    return 0
+  fi
+  # A path through a linked folder would lead out of the backup, to the live file
+  while [ "$rest" != "${rest#*/}" ]; do
+    rest="${rest#*/}"
+    ABOVE="${1%"/$rest"}"
+    if [ -L "$pending/data/$ABOVE" ]; then
+      if [ "$FROM" = image ] && [ ! -e "$data/$ABOVE" ]; then return 1; fi   # a folder this image does not have
+      [ -f "$pending/linked/$1" ] || return 1
+      SRC="$pending/linked/$1"
+      return 0
+    fi
+  done
+  ABOVE=""
+  if [ -L "$pending/data/$1" ]; then
+    LINK="$(readlink "$pending/data/$1")"
+    if [ -f "$pending/linked/$1" ]; then SRC="$pending/linked/$1"; fi
+    # the target belongs to the other image; without it the link dangles, as after any change of the image
+    if [ "$FROM" = image ] && [[ "$LINK" = /* ]] && [ ! -e "$LINK" ]; then SRC=""; fi
+    return 0
+  fi
+  [ -e "$pending/data/$1" ] || return 1
+  SRC="$pending/data/$1"
+}
+
+# is_new <data file> : an item of the update names it, so when it was not there before, the update has made it
+is_new() { [ -f "$pending/data-names.txt" ] && grep -qxF -e "$1" "$pending/data-names.txt"; }
+
+# same_data <data file> : it is what it was, in form and content. One that was not there and that no new item names is
+# somebody else's, whatever it is.
+same_data() {
+  local live="$data/$1"
+  if ! wanted "$1"; then
+    is_new "$1" || return 0
+    [ ! -e "$live" ] && [ ! -L "$live" ]
+    return
+  fi
+  if [ -n "$ABOVE" ] && [ "$(readlink "$data/$ABOVE")" != "$(readlink "$pending/data/$ABOVE")" ]; then return 1; fi
+  if [ -n "$LINK" ]; then
+    [ -L "$live" ] && [ "$(readlink "$live")" = "$LINK" ] || return 1
+  elif [ -z "$ABOVE" ] && [ -L "$live" ]; then
+    return 1
+  fi
+  [ -z "$SRC" ] || cmp -s "$SRC" "$live"
+}
+
+# put_data <data file> : makes it what it was. A link is replaced, never written through.
+put_data() {
+  local live="$data/$1" d="$1"
+  same_data "$1" && return 0
+  if ! wanted "$1"; then
+    rm -f -- "$live" || return 1
+    # folders that came with it, when they are empty
+    while [ "$d" != "${d%/*}" ]; do
+      d="${d%/*}"
+      if [ -e "$pending/data/$d" ] || [ -L "$pending/data/$d" ]; then break; fi
+      rmdir "$data/$d" 2>/dev/null || break
+    done
+    return 0
+  fi
+  mkdir -p "$(dirname "$live")" || return 1
+  if [ -n "$LINK" ]; then
+    ln -sfT -- "$LINK" "$live"
+  else
+    rm -rf "$pending/tmp" && "$CP" -a -- "$SRC" "$pending/tmp" && mv -fT -- "$pending/tmp" "$live"
+  fi
+}
+
+# drop_downloads : cscli downloads <data file> as <data file>.<digits>.download; removes what a kill has left of the update's
+drop_downloads() {
+  local name f n
+  [ -f "$pending/data-names.txt" ] || return 0
+  while read -r name; do
+    for f in "$data/$name".*.download; do
+      n="${f#"$data/$name."}"
+      n="${n%.download}"
+      case "$n" in ''|*[!0-9]*) continue ;; esac
+      if [ -L "$f" ] || [ ! -f "$f" ] || wanted "$name.$n.download"; then continue; fi
+      rm -f -- "$f" || return 1
+    done
+  done < "$pending/data-names.txt"
+}
+
+# put_links : the links into the hub are those of $work/links again; other files and links are not touched
+put_links() {
+  local l target
+  list_links | sort -u > "$work/links-now"
+  comm -13 "$work/links" "$work/links-now" | while read -r l target; do rm -f -- "$l" || exit 1; done || return 1
+  comm -23 "$work/links" "$work/links-now" | while read -r l target; do
+    if [ -e "$l" ] && [ ! -L "$l" ]; then log "$l is not a link any more"; exit 1; fi
+    mkdir -p "$(dirname "$l")" && ln -sfT -- "$target" "$l" || exit 1
+  done
+}
+
+# check_rules <folder with hub/> : every hub file, link and data file is what it has to be
+check_rules() {
+  local p
+  list_tree "$1/hub" > "$work/hub-want"
+  list_tree "$hub" > "$work/hub-now"
+  if [ ! -s "$work/hub-want" ] || ! cmp -s "$work/hub-want" "$work/hub-now"; then log "$hub is not what it was"; return 1; fi
+  list_links | sort -u | cmp -s - "$work/links" || { log "the links to the hub items are not what they were"; return 1; }
+  while read -r p; do
+    same_data "$p" || { log "$data/$p is not what it was"; return 1; }
+  done < "$work/files"
+}
+
+# put_back [step to fail at] : hub, links and data files as they were before the update (or those of the image, see $FROM),
+# checked afterwards. Only what differs is written, and every step can be repeated, so after a kill it is simply run again.
+# The marker and the backup stay, removing them is up to the caller.
+put_back() {
+  local src="$pending" out p
+  check_backup || return 1
+  if [ "$FROM" = image ]; then src="$hub_image"; fi
+  save_names || { log "could not list the data files of the update"; return 1; }
+  sort -u "$src/links.txt" > "$work/links" && [ -s "$work/links" ] || return 1
+  # everything cscli may have written: the data files of the old items and those of the new ones
+  find "$src/hub" "$pending/hub" -type f \( -name '*.yaml' -o -name '*.yml' \) | data_names > "$work/files-old"
+  if [ -f "$pending/data-names.txt" ]; then cat "$pending/data-names.txt" >> "$work/files-old" || return 1; fi
+  sort -u "$work/files-old" > "$work/files" || return 1
+
+  if ! out="$(rsync -a --checksum --delete "$src/hub/" "$hub/" 2>&1)"; then
+    log "could not put back $hub: $(last_lines "$out")"
+    return 1
+  fi
+  if [ "${1:-}" = recover-links ]; then log "failing at recover-links"; return 1; fi
+  put_links || { log "could not put back the links to the hub items"; return 1; }
+  while read -r p; do
+    put_data "$p" || { log "could not put back $data/$p"; return 1; }
+  done < "$work/files"
+  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }
+  check_rules "$src" || return 1
+  sync -f "$hub" && sync -f "$data"
+}
 
 # read_graph : writes "<collection> <type> <item>... <type> <item>..." per collection of the hub index to $work/graph
 read_graph() {
@@ -249,6 +467,7 @@ expand() {
 # upgrade_items : upgrades the items of hub-items.txt one by one, without those that depend on CRS in the new index
 upgrade_items() {
   local type name
+  [ -s /nwu/hub-items.txt ] || { log "/nwu/hub-items.txt is missing or empty"; return 1; }
   read_graph || { log "cannot read the hub index"; return 1; }
   : > "$work/upgraded"
   while read -r type name; do
@@ -258,6 +477,7 @@ upgrade_items() {
       continue
     fi
     run_cscli "$type" upgrade "$name" < /dev/null || return 1
+    save_names || { log "could not list the data files of the update"; return 1; }
     cat "$work/closure" >> "$work/upgraded"
   done < /nwu/hub-items.txt
   all_current
@@ -279,51 +499,78 @@ all_current() {
   return 1
 }
 
-# reload : makes crowdsec use the new rules once its config test accepts them
+# test_config : crowdsec accepts the installed rules
+test_config() {
+  local out
+  out="$(crowdsec -c "$cfg" -t 2>&1)" && return 0
+  log "config test failed: $(last_lines "$out")"
+  return 1
+}
+
+# reload : makes crowdsec use the installed rules. 1 = it runs but did not come back in time; 2 = there is no crowdsec, nothing
+# was sent; 3 = it ended, and the container ends with it.
 reload() {
-  local out pid
-  if ! out="$(crowdsec -c "$cfg" -t 2>&1)"; then
-    log "config test failed: $(last_lines "$out")"
-    return 1
-  fi
+  local pid
   pid="$(pgrep -o -x crowdsec)"
-  [ -n "$pid" ] || { log "crowdsec process not found"; return 1; }
+  [ -n "$pid" ] || { log "crowdsec process not found"; return 2; }
   log "reloading"
-  kill -HUP "$pid"
+  kill -HUP "$pid" || return 2
   reloaded "$pid" && return 0
+  if ! kill -0 "$pid" 2>/dev/null; then log "crowdsec ended during the reload"; return 3; fi
   log "crowdsec did not come back within ${reload_max}s after the reload"
   return 1
 }
 
-# read_rules_day : sets RULES_DAY to rulesChangedAt in hub-update.json, or to the day the image was built when it is unknown
-read_rules_day() {
+# read_last : sets LAST_OK to lastSuccessAt in hub-update.json, empty when it is unknown, and RULES_DAY to rulesChangedAt, the day
+# the image was built when it is unknown
+read_last() {
+  LAST_OK=""
   RULES_DAY=""
   if snap "$dir/hub-update.json"; then
+    LAST_OK="$(yq -p=json -oy -r '.lastSuccessAt // ""' "$SNAP" 2>/dev/null)"
     RULES_DAY="$(yq -p=json -oy -r '.rulesChangedAt // ""' "$SNAP" 2>/dev/null)"
     rm -f "$SNAP"
   elif [ -n "$SNAP_WHY" ]; then
     log "hub-update.json is $SNAP_WHY, ignored"
   fi
+  [[ "$LAST_OK" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || LAST_OK=""
   [[ "$RULES_DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || RULES_DAY="$(cut -c 1-10 /nwu/hub-built-at)"
 }
 
-# write_ok <true|false> : the result file of a successful check; the argument is `changed`
-write_ok() {
-  local at json
+# write_result <ok|failed> <reason> <true|false> : the result file of a check; the last argument is `changed`
+write_result() {
+  local at json last=null
   if [ ! -d "$dir" ]; then log "no $dir, the result is not written"; return 0; fi
-  read_rules_day
+  read_last
   at="$(date -u -d "@$(now)" +%Y-%m-%dT%H:%M:%SZ)"
-  if [ "$1" = true ]; then RULES_DAY="${at%%T*}"; fi
-  json="$(AT="$at" CHANGED="$1" DAY="$RULES_DAY" yq -n -o=json -I=0 '.checkedAt = strenv(AT) | .result = "ok" | .reason = ""
-    | .changed = env(CHANGED) | .lastSuccessAt = strenv(AT) | .rulesChangedAt = strenv(DAY)')" \
+  if [ "$1" = ok ]; then LAST_OK="$at"; fi
+  if [ "$3" = true ]; then RULES_DAY="${at%%T*}"; fi
+  if [ -n "$LAST_OK" ]; then last='strenv(LAST)'; fi
+  json="$(AT="$at" RESULT="$1" REASON="$2" CHANGED="$3" LAST="$LAST_OK" DAY="$RULES_DAY" yq -n -o=json -I=0 \
+    '.checkedAt = strenv(AT) | .result = strenv(RESULT) | .reason = strenv(REASON) | .changed = env(CHANGED)
+    | .lastSuccessAt = '"$last"' | .rulesChangedAt = strenv(DAY)')" \
     && printf '%s\n' "$json" | put "$dir/hub-update.json" && return 0
   log "could not write hub-update.json"
   return 1
 }
 
+# take_back <reason> [reload] : ends a failed update: the rules as before, crowdsec reloaded when it was already told to use the
+# new ones, result file. The marker and the backup go last; when something does not work they stay, and `recover` goes on with
+# them at the next start.
+take_back() {
+  log "update failed ($1), putting the previous rules back"
+  if put_back && { [ -z "${2:-}" ] || { test_config && reload; }; }; then
+    write_result failed "$1" false
+    clear_pending || log "could not remove $pending"
+    return
+  fi
+  log "the previous rules are not back in use, keeping $pending for the next start"
+  write_result failed "$1" false
+}
+
 # once : backup, new index, upgrade, reload when an installed item changed, result file. The lock is on fd 9, which is open
-# only while this function runs, and everything it starts ends before it does. After a failure the marker and the backup
-# stay, and no further update starts while the marker is there: its backup would be made from half-updated files.
+# only while this function runs, and everything it starts ends before it does. A failure takes everything back, see take_back.
+# While the marker of an earlier update is there no other one starts: its backup would be made from half-updated files.
 once() {
   local changed=false
   flock 9 || { log "could not lock $lock"; return 1; }
@@ -332,19 +579,59 @@ once() {
   if ! backup; then
     clear_pending
     log "backup failed, nothing was changed"
+    write_result failed upgrade_failed false
     return 1
   fi
   installed_state > "$work/before"
-  run_cscli hub update || return 1
-  upgrade_items || return 1
+  run_cscli hub update || { take_back unreachable; return 1; }
+  upgrade_items || { take_back upgrade_failed; return 1; }
   installed_state > "$work/after"
   if ! cmp -s "$work/before" "$work/after"; then
     changed=true
-    reload || return 1
+    test_config || { take_back config_invalid; return 1; }
+    reload
+    case $? in
+      0) ;;
+      1) take_back reload_failed reload; return 1 ;;
+      2) take_back reload_failed; return 1 ;;
+      *) log "the next start puts the previous rules back"; return 1 ;;
+    esac
   fi
   clear_pending || { log "could not remove $pending"; return 1; }
-  write_ok "$changed" || return 1
+  write_result ok "" "$changed" || return 1
   log "update done, changed: $changed"
+} 9>"$lock"
+
+# recover : puts the rules back when an update did not finish; runs before crowdsec, so without LAPI. A backup of this image is
+# restored. The backup of another image does not fit, then the rules are those of the image, if it has a copy of them. When
+# that does not work the marker and the backup stay and the exit code is not 0. Without a marker nothing but leftovers in
+# $pending is touched.
+recover() {
+  local built
+  flock 9 || { log "could not lock $lock"; return 1; }
+  if [ ! -e "$pending/updating" ]; then
+    rm -rf "$pending" || log "could not remove $pending"
+    return 0
+  fi
+  log "the last update did not finish, putting the previous rules back"
+  work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
+  if [ -e "$snapshot" ]; then
+    /bin/bash "$snapshot" discard || { log "could not discard the unfinished snapshot"; return 1; }
+  fi
+  built="$(cat /nwu/hub-built-at 2>/dev/null)"
+  if [ -n "$built" ] && [ "$(cat "$pending/updating")" = "$built" ]; then
+    FROM=backup
+  elif [ -d "$hub_image/hub" ] && [ -s "$hub_image/links.txt" ]; then
+    FROM=image
+    log "the backup is from another image, using the rules of this one"
+  else
+    log "the backup is from another image and this one has no copy of its own rules, keeping $pending"
+    return 1
+  fi
+  put_back "${NWU_HUB_FAIL_AT:-}" || { log "the previous rules are not back, keeping $pending"; return 1; }
+  write_result failed restarted false   # the rules are right even if this fails
+  clear_pending || { log "could not remove $pending"; return 1; }
+  log "the previous rules are back"
 } 9>"$lock"
 
 run() {
@@ -364,13 +651,14 @@ run() {
 }
 
 usage() {
-  echo "usage: nwu-hub-update.sh run | once | next <epoch>" >&2
+  echo "usage: nwu-hub-update.sh run | once | recover | next <epoch>" >&2
   exit 2
 }
 
 case "${1:-}" in
   run) run ;;
   once) once ;;
+  recover) recover ;;
   next)
     [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage
     schedule "$2"

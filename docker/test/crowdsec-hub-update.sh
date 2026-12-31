@@ -16,13 +16,21 @@
 #             update_no_change       a second update finds nothing: changed false, no SIGHUP
 #   share     status_file_safe       a symlink in place of hub-update.json is replaced, not read and not followed
 #             reload_lock_shared     `once` and a WAF apply both wait for /var/run/nwu-reload.lock
+#   restart   no_change_restart_not_restarted  a restart after an update without changes is not reported as an interrupted one
+#             unreachable_keeps_rules          without a network: `unreachable`, same rules, LAPI and AppSec answer
+#   invalid   config_invalid_restores          rules that `crowdsec -t` refuses are taken back without a SIGHUP
+#   badhash   upgrade_failed_restores          a later item that cannot be upgraded takes the earlier ones back as well
+#   killed    first_reload_exit_recovered      crowdsec dies in the reload of the first update: the next start has the old rules
+#   midway    recover_midway_fail_blocks_start a recovery that fails half way stops the container and can be run again
+#   otherimage recover_other_image_stops       an image that cannot undo another image's update does not start crowdsec, nor does
+#                                             the right image when a part of the backup is gone
 # Nothing here reaches crowdsec.net: containers have no network, or only an internal one with an offline hub sample.
 # Usage: sh docker/test/crowdsec-hub-update.sh <nginxwebui-crowdsec image> [group...]
 set -u
 export MSYS_NO_PATHCONV=1
 CS_IMAGE="${1:?usage: crowdsec-hub-update.sh <crowdsec image> [group...]}"
 shift
-ALL_GROUPS="build schedule start update share"
+ALL_GROUPS="build schedule start update share restart invalid badhash killed midway otherimage"
 JOBS="${HUT_JOBS:-2}"
 case "$JOBS" in ''|*[!0-9]*|0) echo "HUT_JOBS must be a positive integer" >&2; exit 2 ;; esac
 
@@ -34,6 +42,12 @@ tests_of() {
     start) echo "started_in_background" ;;
     update) echo "update_changed_reloads crs_untouched crs_indirect_skipped update_no_change" ;;
     share) echo "status_file_safe reload_lock_shared" ;;
+    restart) echo "no_change_restart_not_restarted unreachable_keeps_rules" ;;
+    invalid) echo "config_invalid_restores" ;;
+    badhash) echo "upgrade_failed_restores" ;;
+    killed) echo "first_reload_exit_recovered" ;;
+    midway) echo "recover_midway_fail_blocks_start" ;;
+    otherimage) echo "recover_other_image_stops" ;;
     *) return 1 ;;
   esac
 }
@@ -45,9 +59,12 @@ done
 
 LOGS="$(mktemp -d)" || exit 1
 PIDS=""
+SINGLE_TAG="nwui-e981-hut-single-$$"
 stop_all() {
   for p in $PIDS; do kill "$p" 2>/dev/null; done
   wait
+  docker rm -f "$SINGLE_TAG" >/dev/null 2>&1
+  docker image rm "$SINGLE_TAG" >/dev/null 2>&1
   rm -rf "$LOGS"
 }
 trap stop_all EXIT
@@ -566,6 +583,366 @@ EOF
   verdict reload_lock_shared "once and the WAF apply waited 15 s for the lock and were both done $((T1 - released)) s after it"
 }
 
+# ---- groups restart, invalid, badhash, killed, midway, otherimage: failed and interrupted updates ----
+
+# candidate_sample : the update that has to be taken back. It changes all three things a backup holds: hub files and one more
+# link (vpatch_sample), and data files, through a new version of an installed scenario. That version brings
+#   $CAND_DATA   other content for the file it already has (a link into /staging until then)
+#   $NEW_DATA    a file that did not exist before; the only one that has to be gone afterwards
+#   $KEPT_FILE, $KEPT_LINK  files that no installed item had, but whose names exist already: a file, and a link to $UNRELATED
+CAND_DATA=bad_user_agents.regex.txt
+CAND_LINE=nwu-sample-agent
+NEW_DATA=nwu-sample-new.txt
+KEPT_FILE=nwu-sample-kept-file.txt
+KEPT_LINK=nwu-sample-kept-link.txt
+UNRELATED=nwu-sample-unrelated.txt      # in no item at all
+DURING="nwu-sample-during.txt crs/nwu-sample-during.txt"   # in no item either, and made while the update runs
+candidate_sample() {
+  url="http://$C-hub/$HUB_BRANCH"
+  more=""
+  for f in $NEW_DATA $KEPT_FILE $KEPT_LINK; do
+    more="$more${more:+, }{\"source_url\": \"$url/$f\", \"dest_file\": \"$f\", \"type\": \"string\"}"
+  done
+  vpatch_sample \
+    && tool "sed '\$a $CAND_LINE' /staging/var/lib/crowdsec/data/$CAND_DATA > \"\$B/$CAND_DATA\"
+      for f in $NEW_DATA $KEPT_FILE $KEPT_LINK; do echo \"candidate \$f\" > \"\$B/\$f\"; done" \
+    && hub_bump scenarios crowdsecurity/http-bad-user-agent "$SAMPLE_V" \
+      ".data[0].source_url = \"$url/$CAND_DATA\" | .data += [$more]" \
+    && hub_bump collections crowdsecurity/base-http-scenarios "$SAMPLE_V"
+}
+# crowdsec_old_data : crowdsec_up, then the files the candidate must not take away. cscli downloads a data file only when there
+# is none or when it is older than 7 days, so those that it has to replace are made old.
+GUARDED=""
+crowdsec_old_data() {
+  crowdsec_up || return 1
+  GUARDED="$KEPT_FILE $KEPT_LINK $UNRELATED"
+  x "cd /var/lib/crowdsec/data && echo 'kept from before' > $KEPT_FILE && echo 'nobody owns this' > $UNRELATED \
+    && ln -s $UNRELATED $KEPT_LINK && touch -d 2020-01-01 $CAND_DATA $KEPT_FILE $UNRELATED"
+}
+# make_during : waits in the background for the marker, so for the end of the backup, and then makes the files $DURING
+make_during() {
+  docker exec -d "$C" /bin/bash -c "cd /var/lib/crowdsec/data || exit 1
+    for i in {1..3600}; do
+      if [ -e $MARKER ]; then
+        for f in $DURING; do echo \"made during the update\" > \"\$f\"; done
+        exit 0
+      fi
+      sleep 0.05
+    done"
+}
+
+# seed_result : an earlier, successful check with dates of its own, so keeping them can be told from writing new ones
+SEED_AT=2026-12-20T19:05:00Z
+SEED_DAY=2026-12-01
+seed_result() {
+  x "echo '{\"checkedAt\":\"$SEED_AT\",\"result\":\"ok\",\"reason\":\"\",\"changed\":false,\"lastSuccessAt\":\"$SEED_AT\",\"rulesChangedAt\":\"$SEED_DAY\"}' > /nwu-waf/hub-update.json"
+}
+
+# state : what the rules in $C consist of, one line each: every file in the hub directory with its hash, every link with its
+# target, every data file in $DATA_FILES with its hash and its form (a link with its target, or a file), every file below crs/
+state() {
+  docker exec -e D="$DATA_FILES" "$C" /bin/bash -c 'cd /etc/crowdsec || exit 1
+    find hub -type f -exec sha256sum {} + | sort -k 2
+    find hub parsers scenarios postoverflows contexts appsec-configs appsec-rules collections -type l | sort \
+      | while read -r l; do echo "link $l -> $(readlink "$l")"; done
+    cd /var/lib/crowdsec/data || exit 1
+    for f in $D; do
+      if [ -L "$f" ]; then form="link to $(readlink "$f")"; else form="$(stat -c %F "$f")"; fi
+      echo "data $f $(sha256sum < "$f" | cut -d " " -f 1) $form"
+    done
+    echo "link crs -> $(readlink crs)"
+    find -L crs -type f ! -path crs/nwu-sample-during.txt -exec sha256sum {} + | sort -k 2' 2>&1
+}
+# remember : keeps the state before the update. $DATA_FILES are the data files of the installed items, without the CRS ones, and
+# those of crowdsec_old_data.
+remember() {
+  DATA_FILES="$(x 'cd /etc/crowdsec && find parsers scenarios postoverflows contexts appsec-configs appsec-rules collections -type l \
+    -exec yq -N -p=yaml -oy -r ".data[].dest_file" {} + | grep -v "^crs/" | sort -u' 2>/dev/null) $GUARDED"
+  state > "$LOGS/$GRP.before"
+  # an empty or broken list would be equal to itself afterwards
+  [ "$(grep -c '^[0-9a-f]\{64\}  hub/' "$LOGS/$GRP.before")" -ge 200 ] || bad "fewer than 200 hub files before the update"
+  [ "$(grep -c '^link .* -> /etc/crowdsec/hub/' "$LOGS/$GRP.before")" -ge 200 ] || bad "fewer than 200 links before the update"
+  [ "$(grep -c '^[0-9a-f]\{64\}  crs/' "$LOGS/$GRP.before")" -ge 10 ] || bad "fewer than 10 files below crs/ before the update"
+  grep -q "^data $CAND_DATA [0-9a-f]\{64\} link to /staging/" "$LOGS/$GRP.before" || bad "$CAND_DATA is not a link before the update"
+}
+# same_state : the rules are those of `remember` again. After a candidate also: its new data file is gone, and the files that
+# came up while it was being installed are still there.
+same_state() {
+  state > "$LOGS/$GRP.after"
+  cmp -s "$LOGS/$GRP.before" "$LOGS/$GRP.after" \
+    || bad "rules differ from before the update: $({ grep -vxFf "$LOGS/$GRP.before" "$LOGS/$GRP.after" | sed 's/^/now /'
+    grep -vxFf "$LOGS/$GRP.after" "$LOGS/$GRP.before" | sed 's/^/before /'; } | cut -c1-150 | head -n 4)"
+  [ -n "$GUARDED" ] || return 0
+  eq "$NEW_DATA, which only the candidate has," \
+    "$(x "cd /var/lib/crowdsec/data && if [ -e $NEW_DATA ] || [ -L $NEW_DATA ]; then echo there; else echo gone; fi" 2>&1)" gone
+  for f in $DURING; do eq "$f" "$(x "cat /var/lib/crowdsec/data/$f" 2>&1)" "made during the update"; done
+}
+running() { [ "$(docker inspect -f '{{.State.Running}}' "$1")" = true ]; }
+# serving : LAPI and AppSec of $C answer within 60 s
+serving() {
+  i=0
+  while [ "$i" -lt 60 ] && running "$C"; do
+    x 'cscli lapi status' >/dev/null 2>&1 && [ "$(appsec /)" = 200 ] && return 0
+    i=$((i + 1)); sleep 1
+  done
+  bad "LAPI and AppSec do not answer: $(docker logs "$C" 2>&1 | tail -n 2)"
+  return 1
+}
+
+group_restart() {
+  # nothing newer in the sample
+  hub_sample && hub_serve && crowdsec_up || return 1
+
+  once
+  check_once false "$BUILT"
+  result0="$(x 'cat /nwu-waf/hub-update.json' 2>&1)"
+  started0="$(docker inspect -f '{{.State.StartedAt}}' "$C")"
+  docker restart "$C" >/dev/null
+  serving
+  [ "$(docker inspect -f '{{.State.StartedAt}}' "$C")" != "$started0" ] || bad "the container was not restarted"
+  eq "hub-update.json after the restart" "$(x 'cat /nwu-waf/hub-update.json' 2>&1)" "$result0"
+  eq "left after the restart" "$(left)" ""
+  verdict no_change_restart_not_restarted "still ok after the restart, no marker"
+
+  seed_result
+  remember
+  reach="wget -q -T 5 -O /dev/null http://$C-hub/$HUB_BRANCH/.index.json"
+  x "$reach" 2>/dev/null || bad "the hub sample was not reachable before either"
+  vp0="$(item collections crowdsecurity/appsec-virtual-patching .local_version)"
+  hup0="$(hups)"
+  docker network disconnect "$C-net" "$C"
+  if x "$reach" 2>/dev/null; then bad "the hub sample is still reachable"; fi
+  once
+  eq "exit code of once" "$ONCE_RC" 1
+  check_failed unreachable "$SEED_AT" "$SEED_DAY"
+  same_state
+  [ -n "$vp0" ] || bad "no version of appsec-virtual-patching before the update"
+  eq "appsec-virtual-patching" "$(item collections crowdsecurity/appsec-virtual-patching .local_version)" "$vp0"
+  eq "SIGHUPs" "$(hups)" "$hup0"
+  serving
+  verdict unreachable_keeps_rules "failed/unreachable, same rules and dates, LAPI and AppSec answer"
+}
+
+# taken_back <reason> : after `once` with a candidate that has to fail before the reload
+taken_back() {
+  eq "exit code of once" "$ONCE_RC" 1
+  check_failed "$1" "$SEED_AT" "$SEED_DAY"
+  # the candidate was really on its way in, otherwise unchanged rules prove nothing
+  for f in collections/crowdsecurity/appsec-virtual-patching.yaml "appsec-rules/$NEW_RULE.yaml" \
+    "$CAND_DATA" "$NEW_DATA" "$KEPT_FILE" "$KEPT_LINK"; do
+    hub_sent "$f" || bad "$f was never downloaded"
+  done
+  same_state
+  eq "appsec-virtual-patching" "$(item collections crowdsecurity/appsec-virtual-patching .local_version)" "$vp0"
+  eq "SIGHUPs" "$(hups)" "$hup0"
+  serving
+  eq "WAF status for the new rule's URI" "$(appsec /nwu-sample-probe)" 200
+}
+# before_failure : crowdsec with the sample, an earlier result, and the state to come back to
+before_failure() {
+  hub_serve && crowdsec_old_data && seed_result || return 1
+  remember
+  vp0="$(item collections crowdsecurity/appsec-virtual-patching .local_version)"
+  [ -n "$vp0" ] && [ "$vp0" != "$SAMPLE_V" ] || bad "version before the update is '$vp0'"
+  hup0="$(hups)"
+  make_during
+}
+
+BROKEN_RULE=crowdsecurity/vpatch-git-config
+group_invalid() {
+  candidate_sample && hub_bump appsec-rules "$BROKEN_RULE" "$SAMPLE_V" '.rules[0].match.type = "nwu-no-such-match"' \
+    && before_failure || return 1
+  once
+  hub_sent "appsec-rules/$BROKEN_RULE.yaml" || bad "the broken rule was never downloaded"
+  taken_back config_invalid
+  verdict config_invalid_restores "failed/config_invalid, everything as before, no SIGHUP"
+}
+
+# linux comes after appsec-virtual-patching and base-http-scenarios in hub-items.txt
+group_badhash() {
+  candidate_sample && hub_bump collections crowdsecurity/linux "$SAMPLE_V" \
+    && hub_index ".collections[\"crowdsecurity/linux\"].versions[\"$SAMPLE_V\"].digest = \"$(printf '%064d' 0)\"" \
+    && before_failure || return 1
+  once
+  hub_sent collections/crowdsecurity/linux.yaml || bad "the item with the wrong digest was never downloaded"
+  taken_back upgrade_failed
+  verdict upgrade_failed_restores "failed/upgrade_failed, the earlier items are as before too, no SIGHUP"
+}
+
+# dead_cat <container> <path>, dead_link <container> <path> : content and target of a file or link in a stopped container
+dead_cat() { docker cp -L "$1:$2" - 2>/dev/null | tar -xO 2>/dev/null; }
+dead_link() { docker cp "$1:$2" - 2>/dev/null | tar -tv 2>/dev/null | sed -n 's/^.* -> //p'; }
+VP_FILE=/etc/crowdsec/hub/collections/crowdsecurity/appsec-virtual-patching.yaml
+NEW_LINK=/etc/crowdsec/appsec-rules/vpatch-nwu-sample.yaml
+NEW_TARGET=/etc/crowdsec/hub/appsec-rules/crowdsecurity/vpatch-nwu-sample.yaml
+MARKER=/var/lib/crowdsec/data/nwu-hub-pending/updating
+
+# single_image <group...> : the groups killed and otherimage are about an image without the parts of E-986. The main process
+# calls this once before the groups start and sets $SINGLE_IMAGE for both: $CS_IMAGE itself when it does not have those parts,
+# else one image without them, which stop_all removes. $SINGLE_IMAGE stays empty when that fails.
+SINGLE_IMAGE=""
+single_image() {
+  case " $* " in *" killed "*|*" otherimage "*) ;; *) return 0 ;; esac
+  docker run --rm --name "$SINGLE_TAG" --network none --entrypoint /bin/bash "$CS_IMAGE" -c \
+    'if [ -e /nwu/nwu-hub-snapshot.sh ] || [ -e /nwu/hub-image ]; then exit 3; fi'
+  case $? in
+    0) SINGLE_IMAGE="$CS_IMAGE" ;;
+    3)
+      docker build -q --network none -t "$SINGLE_TAG" - >/dev/null <<EOF && SINGLE_IMAGE="$SINGLE_TAG" ;;
+FROM $CS_IMAGE
+RUN rm -rf /nwu/nwu-hub-snapshot.sh /nwu/hub-image
+EOF
+  esac
+}
+use_single_image() {
+  [ -n "$SINGLE_IMAGE" ] || { echo "there is no image without the parts of E-986"; return 1; }
+  CS_IMAGE="$SINGLE_IMAGE"
+}
+
+# killed_in_reload : the first update ever in new volumes, killed at the moment it says that it reloads crowdsec. The output
+# of `once` is read line by line here, so the kill follows the line at once; the wait after the SIGHUP (at least 3 s, longer
+# with NWU_WAF_RELOAD_MIN) is what it has to hit. What the stopped container holds is checked before anything builds on it.
+killed_in_reload() {
+  candidate_sample && hub_serve && crowdsec_old_data || return 1
+  eq "result file before the first update" "$(x 'ls /nwu-waf/hub-update.json' 2>/dev/null)" ""
+  remember
+  make_during
+  docker exec -e NWU_WAF_RELOAD_MIN=20 "$C" /usr/bin/timeout 180 /bin/bash /nwu/nwu-hub-update.sh once 2>&1 \
+    | while IFS= read -r line; do
+        case "$line" in *'nwu-hub: reloading'*) docker kill "$C" </dev/null >/dev/null ;; esac
+        printf '%s\n' "$line"
+      done > "$LOGS/$GRP.once"
+  ONCE_OUT="$(cat "$LOGS/$GRP.once")"
+  eq "container after the kill (last line of once: $(echo "$ONCE_OUT" | tail -n 1))" \
+    "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$C")" "exited 137"
+  eq "end of the installed appsec-virtual-patching" "$(dead_cat "$C" "$VP_FILE" | tail -n 1)" "# sample version $SAMPLE_V"
+  eq "link of the new rule" "$(dead_link "$C" "$NEW_LINK")" "$NEW_TARGET"
+  eq "end of $CAND_DATA" "$(dead_cat "$C" "/var/lib/crowdsec/data/$CAND_DATA" | tail -n 1)" "$CAND_LINE"
+  for f in $NEW_DATA $KEPT_FILE $KEPT_LINK; do
+    eq "$f at the kill" "$(dead_cat "$C" "/var/lib/crowdsec/data/$f")" "candidate $f"
+  done
+  eq "marker" "$(dead_cat "$C" "$MARKER")" "${BUILT}T06:07:08Z"
+  return 0
+}
+
+group_killed() {
+  use_single_image && killed_in_reload || return 1
+  # everything below is about the start after a kill that hit the right moment
+  if [ -z "$BAD" ]; then
+    x0="$(docker logs "$C" 2>&1 | grep -c '')"
+    T0="$(date +%s)"
+    docker start "$C" >/dev/null
+    serving
+    T1="$(date +%s)"
+    check_failed restarted null "$BUILT"
+    same_state
+    eq "WAF status for the new rule's URI" "$(appsec /nwu-sample-probe)" 200
+    if x 'test -e /nwu/nwu-hub-snapshot.sh'; then bad "this test is for an image without nwu-hub-snapshot.sh"; fi
+    docker logs "$C" 2>&1 | tail -n "+$((x0 + 1))" | grep -qx 'nwu-hub: restore skipped, no snapshot script' \
+      || bad "no 'nwu-hub: restore skipped, no snapshot script' line in the log of the start"
+  fi
+  verdict first_reload_exit_recovered "the start after the kill has the old rules, failed/restarted, no marker"
+}
+
+# log_after <container> <lines> : its log without the first <lines> lines, which are from earlier starts
+log_after() { docker logs "$1" 2>&1 | tail -n "+$(($2 + 1))"; }
+# started <container> <lines> : /docker_start.sh was reached; it prints this line on every start, before it executes crowdsec
+started() { log_after "$1" "$2" | grep -q 'Check if lapi needs to register an additional agent'; }
+# pending : every file and link in the backup folder of $C, which is stopped
+pending() {
+  docker run --rm --name "$C-peek" --network none --volumes-from "$C" --entrypoint /bin/bash "$CS_IMAGE" -c \
+    'cd /var/lib/crowdsec/data/nwu-hub-pending || exit 1
+    find . -type f -exec sha256sum {} +
+    find . -type l | while read -r l; do echo "$l -> $(readlink "$l")"; done' 2>/dev/null | sort
+}
+# stops <container> [lines] : the start of that container on the volumes of $C ends with exit code 1 before crowdsec runs, says
+# why, and leaves the marker and the backup ($LOGS/$GRP.pending) as they are. [lines] is the length of its log before that start.
+stops() {
+  n0="${2:-0}"
+  started "$C" 0 || bad "the line that shows a start of crowdsec is missing in a normal start too"
+  i=0
+  while running "$1" && ! started "$1" "$n0" && [ "$i" -lt 60 ]; do i=$((i + 1)); sleep 1; done
+  eq "container $1" "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$1")" "exited 1"
+  if started "$1" "$n0"; then bad "crowdsec was started"; fi
+  log_after "$1" "$n0" | grep -q '^nwu-hub: ' || bad "no 'nwu-hub: ' line says why"
+  # a container that went on is of no use any more and must not change the volumes under the checks
+  docker stop -t 2 "$1" >/dev/null
+  eq "marker afterwards" "$(dead_cat "$1" "$MARKER")" "${BUILT}T06:07:08Z"
+  pending > "$LOGS/$GRP.pending2"
+  lost="$(grep -vxFf "$LOGS/$GRP.pending2" "$LOGS/$GRP.pending")"
+  [ -z "$lost" ] || bad "lost from the backup: $(echo "$lost" | head -n 2)"
+}
+backup_kept() {
+  pending > "$LOGS/$GRP.pending"
+  grep -qv '  \./updating$' "$LOGS/$GRP.pending" || bad "there is no backup besides the marker"
+}
+
+# stops_without <command> : runs that command in the backup folder of $C, which is stopped, and then starts $C again
+stops_without() {
+  docker run --rm --name "$C-peek" --network none --volumes-from "$C" --entrypoint /bin/bash "$CS_IMAGE" -c \
+    "cd /var/lib/crowdsec/data/nwu-hub-pending && $1" || bad "could not run '$1' on the backup"
+  pending > "$LOGS/$GRP.pending"
+  x0="$(docker logs "$C" 2>&1 | grep -c '')"
+  docker start "$C" >/dev/null || bad "the killed container could not be started again"
+  stops "$C" "$x0"
+}
+
+group_midway() {
+  killed_in_reload && backup_kept || return 1
+  if [ -z "$BAD" ]; then
+    # The environment of a container cannot be changed, so the killed one is saved as an image: it keeps the candidate in
+    # its layer, and the volumes come along with --volumes-from.
+    docker commit "$C" "$C-img" >/dev/null \
+      && docker run -d --name "$C-2" --network "$C-net" --volumes-from "$C" -e NWU_HUB_FAIL_AT=recover-links "$C-img" >/dev/null \
+      || { bad "the killed container could not be started again as an image"; verdict recover_midway_fail_blocks_start; return 0; }
+    stops "$C-2"
+    docker logs "$C-2" 2>&1 | grep -qx 'nwu-hub: failing at recover-links' || bad "no 'nwu-hub: failing at recover-links' line"
+    # it did stop half way: the hub directory is back, the links are not
+    vp="$(dead_cat "$C-2" "$VP_FILE" | tail -n 1)"
+    if [ -z "$vp" ] || [ "$vp" = "# sample version $SAMPLE_V" ]; then bad "the hub directory was not put back before the failure"; fi
+    eq "link of the new rule after the failure" "$(dead_link "$C-2" "$NEW_LINK")" "$NEW_TARGET"
+  fi
+  if [ -z "$BAD" ]; then
+    T0="$(date +%s)"
+    docker commit "$C-2" "$C-img2" >/dev/null \
+      && docker run -d --name "$C-3" --network "$C-net" --volumes-from "$C" -e NWU_HUB_FAIL_AT= "$C-img2" >/dev/null \
+      || bad "the container that failed could not be started again as an image"
+    # the hub in this container is the old one from the start, so it no longer tells what the candidate brought
+    C="$C-3"
+    serving
+    T1="$(date +%s)"
+    check_failed restarted null "$BUILT"
+    same_state
+  fi
+  verdict recover_midway_fail_blocks_start "exit 1 with marker and backup kept, the next start recovers"
+}
+
+group_otherimage() {
+  use_single_image && killed_in_reload && backup_kept || return 1
+  docker build -q --network none -t "$C-img" - >/dev/null <<EOF || return 1
+FROM $CS_IMAGE
+RUN echo 2026-11-06T06:07:08Z > /nwu/hub-built-at
+EOF
+  eq "hub-built-at and hub-image of the other image" \
+    "$(docker run --rm --name "$C-peek" --network none --entrypoint /bin/bash "$C-img" -c 'cat /nwu/hub-built-at; ls -d /nwu/hub-image 2>/dev/null')" \
+    2026-11-06T06:07:08Z
+  if [ -z "$BAD" ]; then
+    docker run -d --name "$C-2" --network "$C-net" --volumes-from "$C" -e DISABLE_ONLINE_API=true "$C-img" >/dev/null || return 1
+    stops "$C-2"
+  fi
+  # The right image, but a part of the backup is missing, so the old rules cannot be put back and checked: first only data/,
+  # which says what files there were before the update, then everything but the marker.
+  if [ -z "$BAD" ]; then
+    stops_without 'test -d data && rm -rf data'
+    grep -q '  \./hub/' "$LOGS/$GRP.pending" || bad "the rest of the backup was not there"
+  fi
+  if [ -z "$BAD" ]; then
+    stops_without 'find . -mindepth 1 -maxdepth 1 ! -name updating -exec rm -rf {} +'
+    eq "files in the backup folder" "$(grep -c '' "$LOGS/$GRP.pending")" 1
+  fi
+  verdict recover_other_image_stops "exit 1 before crowdsec, marker and backup kept; the same without data/ and with only the marker"
+}
+
 # ---- runner ----
 
 # run_group <group> : runs in a subshell, writes $LOGS/<group>.log and, last, $LOGS/<group>.done
@@ -577,6 +954,7 @@ run_group() {
   "group_$GRP" || echo "group $GRP stopped early"
 }
 
+single_image "$@"
 started=0
 for g in "$@"; do
   while [ $((started - $(ls "$LOGS" | grep -c '\.done$'))) -ge "$JOBS" ]; do sleep 1; done

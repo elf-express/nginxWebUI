@@ -141,7 +141,10 @@ reloaded() {
 # apply <file> <id> : makes <file> the active config. Empty id = start-up reapply of last-good.yaml (no result.json).
 # Waits for the lock on fd 9, which is open only while this function runs: the sleeps of the main loop do not inherit it.
 apply() {
-  flock 9 || { log "could not lock $lock"; return 1; }
+  if ! flock -n 9; then
+    log "waiting for the hub update to finish"
+    flock 9 || { log "could not lock $lock"; return 1; }
+  fi
   src="$1"
   id="$2"
   cp -f "$active" /tmp/nwu-prev.yaml
