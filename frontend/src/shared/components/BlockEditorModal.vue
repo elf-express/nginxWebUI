@@ -289,12 +289,12 @@ function syncScroll(event: Event): void {
 .block-label { display: block; margin: 10px 0 5px; }
 .block-context { width: 100%; }
 .block-header-row { display: flex; align-items: center; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.block-frame { margin-bottom: 8px; border: 1px solid #d9d9d9; border-radius: 6px; background: #fafafa; overflow: hidden; }
-.block-frame:focus-within { border-color: #1e9fff; box-shadow: 0 0 0 2px rgba(30, 159, 255, 0.16); }
-.block-brace { padding: 4px 12px; color: #666; user-select: none; font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.block-frame { margin-bottom: 8px; border: 1px solid #E3DFD5; border-radius: 6px; background: #F5F3EC; overflow: hidden; }
+.block-frame:focus-within { border-color: #C6613F; box-shadow: 0 0 0 2px rgba(198, 97, 63, 0.28); }
+.block-brace { padding: 4px 12px; color: #52514E; user-select: none; font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .block-body-wrap { display: flex; }
 #blockLines {
-  margin: 0; padding: 8px; background: #f2f2f2; color: #666; overflow: hidden; text-align: right;
+  margin: 0; padding: 8px; background: #F5F3EC; color: #52514E; overflow: hidden; text-align: right;
   font: 14px/21px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; height: 32vh; box-sizing: border-box; min-width: 40px;
 }
 .block-body {
@@ -304,8 +304,8 @@ function syncScroll(event: Event): void {
 }
 /* focus 樣式畫在外框上，內層不再畫一圈 */
 .block-body:focus { box-shadow: none; }
-.block-error { color: #b42318; white-space: pre-wrap; }
-.block-output { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: #f2f2f2; }
+.block-error { color: #C73E3E; white-space: pre-wrap; }
+.block-output { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: #F5F3EC; }
 @media (max-width: 560px) {
   .block-row { grid-template-columns: 1fr; gap: 0; }
 }

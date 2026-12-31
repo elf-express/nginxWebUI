@@ -90,6 +90,6 @@ function remove(index: number) {
 </template>
 
 <style scoped>
-.required { color: #ff4d4f; }
+.required { color: #C73E3E; }
 .number-input, .status-select { width: 100%; }
 </style>

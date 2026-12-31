@@ -63,6 +63,7 @@ function sharedComponentCss(files: string[]): Plugin {
 export default defineConfig({
   plugins: [vue(), noEntryImports(), sharedComponentCss([
     'LanguageDialog.css', 'BlockEditorModal.css', 'PreviewModal.css', 'IconAction.css', 'DiffModal.css',
+    'TemplatePicker.css', 'CommandOutput.css', 'NginxResultView.css', 'MailSettingModal.css',
   ])],
   base: './',
   build: {

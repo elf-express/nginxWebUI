@@ -26,7 +26,7 @@ const lines = computed(() => parseCommandOutput(props.text))
 }
 
 .command-output-em {
-  color: #1e9fff;
+  color: #AD5233;
   font-weight: bold;
 }
 </style>

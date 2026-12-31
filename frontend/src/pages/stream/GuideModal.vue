@@ -66,5 +66,5 @@ async function sendUnchecked() {
 </template>
 
 <style scoped>
-.guide-tips { margin-top: 8px; color: rgba(0, 0, 0, 0.45); }
+.guide-tips { margin-top: 8px; color: #6E6C66; }
 </style>

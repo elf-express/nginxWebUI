@@ -161,7 +161,7 @@ onMounted(load)
   margin-left: 8px;
 }
 .group-desc {
-  color: #666;
+  color: #52514E;
 }
 .literal {
   white-space: pre-wrap;

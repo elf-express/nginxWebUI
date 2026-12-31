@@ -180,8 +180,8 @@ onMounted(() => {
 <style scoped>
 .group-title { font-weight: 500; }
 .group-count { margin-left: 8px; }
-.group-desc { margin-left: 10px; font-size: 12px; color: #737373; }
-.def-none { color: #737373; }
+.group-desc { margin-left: 10px; font-size: 12px; color: #52514E; }
+.def-none { color: #52514E; }
 .actions { display: flex; flex-wrap: nowrap; gap: 4px; }
 :deep(.ant-tag) { margin-inline-end: 4px; }
 </style>

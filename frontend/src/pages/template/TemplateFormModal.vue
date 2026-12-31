@@ -194,18 +194,18 @@ onMounted(refreshAllowed)
 .form-label { line-height: 32px; text-align: right; }
 .group-select { width: 100%; }
 .group-custom { margin-top: 8px; }
-.form-tip { margin-top: 6px; font-size: 12px; color: #737373; line-height: 1.5; }
+.form-tip { margin-top: 6px; font-size: 12px; color: #52514E; line-height: 1.5; }
 .def-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .def-tag {
   position: relative;
   margin: 0;
   padding: 4px 12px;
-  border: 1px solid #d0d5dd;
+  border: 1px solid #E3DFD5;
   border-radius: 16px;
   font-size: 13px;
   user-select: none;
 }
-.def-tag:has(.def-input:focus-visible) { outline: 2px solid #1e9fff; outline-offset: 1px; }
+.def-tag:has(.def-input:focus-visible) { outline: 2px solid #C6613F; outline-offset: 1px; }
 .def-tag-disabled { opacity: 0.45; cursor: not-allowed; }
 .def-tag-code { margin-left: 4px; font-family: Consolas, Monaco, "Courier New", monospace; font-size: 11px; opacity: 0.7; }
 /* 隱藏但可用鍵盤聚焦；點擊冒泡到標籤，由標籤統一切換 */
@@ -221,10 +221,10 @@ onMounted(refreshAllowed)
 .def-legend {
   margin-top: 8px;
   padding: 8px 10px;
-  background: #f8fafc;
+  background: #F5F3EC;
   border-radius: 6px;
   font-size: 12px;
-  color: #595959;
+  color: #52514E;
   line-height: 1.65;
 }
 

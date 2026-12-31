@@ -92,6 +92,6 @@ async function submit() {
 .field { margin-bottom: 12px; }
 .field > label, .field-label { display: block; margin-bottom: 4px; }
 .inline { display: flex; align-items: center; gap: 8px; }
-.www-file-name { color: #595959; overflow-wrap: anywhere; }
-.tips { margin: 8px 0 0; color: #737373; }
+.www-file-name { color: #52514E; overflow-wrap: anywhere; }
+.tips { margin: 8px 0 0; color: #52514E; }
 </style>

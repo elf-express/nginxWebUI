@@ -65,7 +65,7 @@ function confirmReset() {
 </template>
 
 <style scoped>
-.setting-tip { margin: 0 0 12px; color: #666; font-size: 12px; line-height: 1.6; }
+.setting-tip { margin: 0 0 12px; color: #52514E; font-size: 12px; line-height: 1.6; }
 .logo-preview {
   box-sizing: border-box;
   display: flex;
@@ -75,8 +75,8 @@ function confirmReset() {
   height: 40px;
   margin-bottom: 12px;
   overflow: hidden;
-  background: #23292e;
-  color: #16baaa;
+  background: #FFFFFF;
+  color: #141413;
   font-size: 16px;
 }
 .logo-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }

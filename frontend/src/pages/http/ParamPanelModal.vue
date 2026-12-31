@@ -51,7 +51,7 @@ function submit() {
 <template>
   <Modal :open="open" :title="t('serverStr.httpParm')" width="85vw" @cancel="emit('close')">
     <p>{{ t('serverStr.httpParamDesc') }}</p>
-    <p style="color: #cf1322">{{ t('serverStr.httpParamGlobalHint') }}</p>
+    <p style="color: #C73E3E">{{ t('serverStr.httpParamGlobalHint') }}</p>
     <div class="panel">
       <div class="list">
         <label
@@ -112,7 +112,7 @@ function submit() {
   align-items: center;
   gap: 8px;
   padding: 8px;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid #EDEAE1;
 }
 code {
   white-space: pre-wrap;

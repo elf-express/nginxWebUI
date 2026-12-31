@@ -169,7 +169,7 @@ async function submit() {
 }
 .upstream-form > label { line-height: 32px; text-align: right; }
 .field { width: 100%; }
-.required { color: #ff4d4f; }
-.form-tip { margin-top: 4px; font-size: 12px; color: #737373; }
+.required { color: #C73E3E; }
+.form-tip { margin-top: 4px; font-size: 12px; color: #52514E; }
 .upstream-toolbar { margin-bottom: 8px; }
 </style>
