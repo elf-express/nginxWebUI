@@ -555,8 +555,8 @@ write_result() {
 }
 
 # take_back <reason> [reload] : ends a failed update: the rules as before, crowdsec reloaded when it was already told to use the
-# new ones, result file. The marker and the backup go last; when something does not work they stay, and `recover` goes on with
-# them at the next start.
+# new ones, result file. The marker and the backup go last; when something does not work they stay, the reason is reload_failed
+# and `recover` goes on with them at the next start.
 take_back() {
   log "update failed ($1), putting the previous rules back"
   if put_back && { [ -z "${2:-}" ] || { test_config && reload; }; }; then
@@ -565,7 +565,7 @@ take_back() {
     return
   fi
   log "the previous rules are not back in use, keeping $pending for the next start"
-  write_result failed "$1" false
+  write_result failed reload_failed false
 }
 
 # once : backup, new index, upgrade, reload when an installed item changed, result file. The lock is on fd 9, which is open
