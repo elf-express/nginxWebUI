@@ -37,7 +37,10 @@ const test = base.extend({
       const rows = (await (await page.request.get(endpoint + '/allTable')).json()).data;
       id = rows.find(row => row.ip === ip && row.port === port).id;
       await setLanguage(page, 'zh_TW');
-      await use({ descr });
+      // 監聽每個測試只註冊一次；submit 用起點索引切出自己那一輪
+      const cmdOvers = [];
+      page.on('request', req => { if (new URL(req.url()).pathname === endpoint + '/cmdOver') cmdOvers.push(req); });
+      await use({ descr, cmdOvers });
     } finally {
       try {
         await setLanguage(page, original);
@@ -62,10 +65,9 @@ function dialog(page) {
   };
 }
 
-/** 開框、勾節點、用預設的 check 送出；回傳的 sent 是 cmdOver 的請求紀錄 */
+/** 開框、勾節點、用預設的 check 送出；回傳的 sent() 是這次呼叫起的 cmdOver 請求 */
 async function submit(page, node, { visit = true } = {}) {
-  const sent = [];
-  page.on('request', req => { if (new URL(req.url()).pathname === endpoint + '/cmdOver') sent.push(req); });
+  const from = node.cmdOvers.length;
   if (visit) await page.goto(endpoint);
   const ui = dialog(page);
   const loaded = page.waitForResponse('**/adminPage/remote/getCmdRemote');
@@ -80,14 +82,16 @@ async function submit(page, node, { visit = true } = {}) {
   await expect(dropdown).toHaveCount(0);
   await expect(ui.modal.locator('.ant-select:has(#cmd-select) .ant-select-selection-item')).toContainText(/\S/);
   await ui.buttons.first().click();
-  return { ...ui, sent };
+  return { ...ui, sent: () => node.cmdOvers.slice(from) };
 }
 
 async function expectSentOnce(page, sent) {
-  // 多等一下，重送的請求才看得到
+  // 「沒有第二次請求」沒有事件可等（送出路徑沒有重試或計時器），只能固定觀察一段時間：
+  // 抓得到呼叫前與這 1 秒內送出的重送，抓不到更晚的，或之後的操作才觸發的
   await page.waitForTimeout(1000);
-  expect(sent).toHaveLength(1);
-  expect(new URLSearchParams(sent[0].postData()).get('cmd')).toBe('check');
+  const requests = sent();
+  expect(requests).toHaveLength(1);
+  expect(new URLSearchParams(requests[0].postData()).get('cmd')).toBe('check');
 }
 
 async function expectResult(ui, text, role) {

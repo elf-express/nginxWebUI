@@ -184,7 +184,7 @@ it('focus moves to the dialog title after sending and after run again', async ()
   expect(document.activeElement).toBe(title().element)
 })
 
-it('escape or x on the result closes the whole dialog', async () => {
+it('escape or the footer close button on the result closes the whole dialog', async () => {
   const { w, submit, press } = await show()
   await submit()
   await flushPromises()
