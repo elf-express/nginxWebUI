@@ -237,13 +237,13 @@ function restoreFocus() {
 <style scoped>
 .waf-target-note {
   margin: 4px 0 0;
-  color: #666;
+  color: #52514E;
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 .waf-target-error {
   margin: 4px 0 0;
-  color: #cf1322;
+  color: #C73E3E;
 }
 .waf-target-heading {
   margin: 0 0 4px;
@@ -269,6 +269,6 @@ function restoreFocus() {
 .waf-target-none,
 .waf-target-busy {
   margin: 0;
-  color: #666;
+  color: #52514E;
 }
 </style>

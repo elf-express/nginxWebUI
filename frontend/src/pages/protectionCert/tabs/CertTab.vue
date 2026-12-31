@@ -301,7 +301,7 @@ function rowButtons(row: CertRow, superAdmin: boolean) {
 
 <style scoped>
 .cert-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
-.cert-tips { color: #666; }
+.cert-tips { color: #52514E; }
 .cert-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 </style>

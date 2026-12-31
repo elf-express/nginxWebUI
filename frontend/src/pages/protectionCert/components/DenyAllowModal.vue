@@ -139,6 +139,6 @@ defineExpose({ submitting })
 <style scoped>
 .da-field { margin-bottom: 12px; }
 .da-label { display: block; margin-bottom: 4px; }
-.da-hint { margin-bottom: 6px; color: #666; font-size: 12px; }
-.da-fetch-time-error { margin-top: 2px; color: #cf1322; font-size: 12px; }
+.da-hint { margin-bottom: 6px; color: #52514E; font-size: 12px; }
+.da-fetch-time-error { margin-top: 2px; color: #C73E3E; font-size: 12px; }
 </style>

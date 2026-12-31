@@ -98,7 +98,7 @@ function onSaved(): void {
         <Button type="primary" size="small" data-action="da-add" @click="add">{{ t('commonStr.add') }}</Button>
         <Button danger size="small" data-action="da-del-many" @click="askRemove(selected)">{{ t('commonStr.delAll') }}</Button>
       </template>
-      <span style="color: #666">{{ t('denyAllowStr.globalNote') }}</span>
+      <span style="color: #52514E">{{ t('denyAllowStr.globalNote') }}</span>
     </div>
     <PlainTable
       v-model:selected="selected"
@@ -110,7 +110,7 @@ function onSaved(): void {
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">{{ asRow(record).name }}</template>
         <template v-else-if="column.key === 'lastFetchAt'">
-          <span style="color: #666">{{ asRow(record).lastFetchAtStr || t('denyAllowStr.neverFetched') }}</span>
+          <span style="color: #52514E">{{ asRow(record).lastFetchAtStr || t('denyAllowStr.neverFetched') }}</span>
         </template>
         <Tag v-else-if="column.key === 'scope'" color="green">{{ t('denyAllowStr.globalScope') }}</Tag>
         <div v-else-if="column.key === 'operation'" style="display: flex; flex-wrap: wrap; gap: 8px">

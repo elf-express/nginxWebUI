@@ -63,5 +63,5 @@ async function submit(): Promise<void> {
 
 <style scoped>
 .ip-batch-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.ip-batch-note { color: #666; font-size: 12px; }
+.ip-batch-note { color: #52514E; font-size: 12px; }
 </style>

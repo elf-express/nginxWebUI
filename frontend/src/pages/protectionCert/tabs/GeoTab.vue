@@ -135,7 +135,7 @@ onMounted(load)
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px">
           <span style="margin-right: 6px">{{ t('geoStr.selected') }}</span>
           <span class="geo-selected-box" style="display: inline-flex; flex-wrap: wrap; gap: 6px">
-            <span v-if="!selected.length" style="color: #999">--</span>
+            <span v-if="!selected.length" style="color: #6E6C66">--</span>
             <template v-else-if="superAdmin">
               <Button v-for="code in selected" :key="code" size="small" class="geo-selected" @click="toggle(code, false)">{{ `${code} ×` }}</Button>
             </template>

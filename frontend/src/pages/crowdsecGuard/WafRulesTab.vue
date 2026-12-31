@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
 .waf-cat-help,
 .waf-rule-text,
 .waf-skipped {
-  color: #595959;
+  color: #52514E;
   margin: 0 0 6px;
 }
 .waf-rule-key {
@@ -417,7 +417,7 @@ onBeforeUnmount(() => {
 }
 .waf-rule-original summary {
   width: fit-content;
-  color: #595959;
+  color: #52514E;
   cursor: pointer;
 }
 .waf-rule-original dl,
@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
 }
 .waf-rule-original dt {
-  color: #595959;
+  color: #52514E;
 }
 .waf-rule-original dd {
   margin: 0 0 4px;

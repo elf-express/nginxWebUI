@@ -197,11 +197,11 @@ async function save() {
 }
 .auto-ban-field-error {
   margin: 4px 0 0;
-  color: #cf1322;
+  color: #C73E3E;
   font-size: 12px;
 }
 .auto-ban-quiet {
   margin: 0;
-  color: #666;
+  color: #52514E;
 }
 </style>

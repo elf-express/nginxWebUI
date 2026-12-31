@@ -70,29 +70,29 @@ async function reverify(): Promise<void> {
     <PlainTable :columns="columns" :records="rows" row-key="key">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'buildDate'">
-          <span v-if="asInfo(record).cloudflare === true" style="color: #bbb">--</span>
-          <span v-else-if="asInfo(record).version" style="color: #666">{{ asInfo(record).version }}</span>
-          <span v-else style="color: #bbb">{{ t('geoipStr.notDownloaded') }}</span>
+          <span v-if="asInfo(record).cloudflare === true" style="color: #6E6C66">--</span>
+          <span v-else-if="asInfo(record).version" style="color: #52514E">{{ asInfo(record).version }}</span>
+          <span v-else style="color: #6E6C66">{{ t('geoipStr.notDownloaded') }}</span>
         </template>
         <template v-else-if="column.key === 'filePath'">
-          <span style="color: #999; font-size: 12px; word-break: break-all">{{ asInfo(record).filePath }}</span>
+          <span style="color: #6E6C66; font-size: 12px; word-break: break-all">{{ asInfo(record).filePath }}</span>
         </template>
         <template v-else-if="column.key === 'fileSize'">
           <span v-if="asInfo(record).sizeStr">{{ asInfo(record).sizeStr }}</span>
-          <span v-else style="color: #bbb">--</span>
+          <span v-else style="color: #6E6C66">--</span>
         </template>
         <template v-else-if="column.key === 'lastModified'">
-          <span v-if="asInfo(record).lastModifiedStr" style="color: #666">{{ asInfo(record).lastModifiedStr }}</span>
-          <span v-else style="color: #bbb">--</span>
+          <span v-if="asInfo(record).lastModifiedStr" style="color: #52514E">{{ asInfo(record).lastModifiedStr }}</span>
+          <span v-else style="color: #6E6C66">--</span>
         </template>
         <template v-else-if="column.key === 'updateWay'">
-          <span style="color: #666">{{ t('geoipStr.scheduleValue').replace('{time}', asInfo(record).scheduleTime) }}</span>
+          <span style="color: #52514E">{{ t('geoipStr.scheduleValue').replace('{time}', asInfo(record).scheduleTime) }}</span>
         </template>
         <template v-else-if="column.key === 'status'">
           <Tag v-if="!asInfo(record).exists" class="geoip-status">{{ t('geoipStr.notDownloaded') }}</Tag>
           <template v-else-if="asInfo(record).status === 'warn'">
             <Tag class="geoip-status" color="orange">{{ t('geoipStr.statusWarn') }}</Tag>
-            <div style="color: #ff5722; font-size: 12px; margin-top: 4px">
+            <div style="color: #8A6516; font-size: 12px; margin-top: 4px">
               <div v-for="(reason, i) in asInfo(record).statusReasons ?? []" :key="i" class="geoip-reason">· {{ reason }}</div>
             </div>
           </template>

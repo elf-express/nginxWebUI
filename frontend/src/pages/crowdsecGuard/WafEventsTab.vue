@@ -467,7 +467,7 @@ onMounted(async () => {
 <style scoped>
 /* 重試後焦點在外層的分頁面板，ant-design-vue 拿掉了面板的外框；鍵盤操作時改畫在這裡 */
 [role='tabpanel']:focus-visible > .waf {
-  outline: 2px solid #1e9fff;
+  outline: 2px solid #C6613F;
   outline-offset: -2px;
 }
 /* 只給讀屏念，畫面上由事件表格出現表示已載入 */
@@ -499,7 +499,7 @@ onMounted(async () => {
   width: 220px;
 }
 .waf-ip-country {
-  color: #666;
+  color: #52514E;
   font-size: 12px;
 }
 .waf-time {
@@ -512,7 +512,7 @@ onMounted(async () => {
   font-weight: 500;
 }
 .waf-explain-help {
-  color: #595959;
+  color: #52514E;
 }
 .waf-uri {
   display: inline-block;
@@ -529,7 +529,7 @@ onMounted(async () => {
   margin: 0;
 }
 .waf-detail dt {
-  color: #666;
+  color: #52514E;
 }
 .waf-detail dd {
   margin: 0;
@@ -552,21 +552,21 @@ onMounted(async () => {
 }
 .waf-detail-rules li + li {
   padding-top: 8px;
-  border-top: 1px solid #e8e8e8;
+  border-top: 1px solid #EDEAE1;
 }
 .waf-rule-title {
   font-weight: 500;
 }
 .waf-rule-help,
 .waf-rule-text {
-  color: #595959;
+  color: #52514E;
 }
 .waf-rule-original {
   margin-top: 4px;
 }
 .waf-rule-original summary {
   width: fit-content;
-  color: #595959;
+  color: #52514E;
   cursor: pointer;
 }
 .waf-rule-original dl,
@@ -574,7 +574,7 @@ onMounted(async () => {
   margin: 4px 0 0;
 }
 .waf-detail .waf-rule-original dt {
-  color: #595959;
+  color: #52514E;
 }
 .waf-detail .waf-rule-original dd {
   margin: 0 0 4px;

@@ -396,7 +396,7 @@ async function retry() {
 }
 .waf-webhook-hint {
   margin: 0;
-  color: #b42318;
+  color: #C73E3E;
 }
 .waf-webhook-actions,
 .waf-webhook-result {

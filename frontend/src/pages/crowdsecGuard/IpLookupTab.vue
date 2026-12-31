@@ -208,11 +208,11 @@ watch(
   margin-bottom: 8px;
 }
 .ip-detail {
-  color: #555;
+  color: #52514E;
   margin: 4px 0 0;
 }
 .ip-order-note {
-  color: #888;
+  color: #6E6C66;
   font-size: 12px;
 }
 .ip-waf-title {
@@ -228,9 +228,9 @@ watch(
   word-break: break-all;
 }
 .ip-waf-none {
-  color: #888;
+  color: #6E6C66;
 }
 .ip-waf-failed {
-  color: #cf1322;
+  color: #C73E3E;
 }
 </style>
