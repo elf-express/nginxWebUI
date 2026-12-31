@@ -90,8 +90,8 @@ pre {
 
 body {
 	line-height: 1.6;
-	color: #333;
-	color: rgba(0,0,0,.85);
+	color: #141413;
+	background: #FAF9F5;
 	font: 14px Helvetica Neue,Helvetica,PingFang SC,Tahoma,Arial,sans-serif;
 }
 
@@ -101,19 +101,19 @@ hr {
 	margin: 10px 0;
 	padding: 0;
 	border: none;
-	border-bottom: 1px solid #eee;
+	border-bottom: 1px solid #EDEAE1;
 	clear: both;
 	overflow: hidden;
 	background: 0 0;
 }
 
 a {
-	color: #333;
+	color: #141413;
 	text-decoration: none;
 }
 
 a:hover {
-	color: #777;
+	color: #52514E;
 }
 
 a cite {
@@ -150,9 +150,9 @@ textarea {
 }
 
 ::-webkit-input-placeholder {
-	color: #bbbbbb;
+	color: #6E6C66;
 }
 
 :-moz-placeholder {
-	color: #bbbbbb;
+	color: #6E6C66;
 }

@@ -62,5 +62,8 @@ const selectedKeys = computed(() => [props.menu.home, ...props.menu.groups.flatM
 .shell-group-title { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
 .shell-group-icon { font-size: 16px; }
 .shell-group-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#shell-nav :deep(.ant-menu-item-selected) { background-color: #e6f4ff; }
+/* 選中項：暖灰底、墨字、陶土橘圖示與左側線。線用 inset 陰影，不佔寬度、不推開文字 */
+#shell-nav :deep(.ant-menu-item-selected) { background-color: #F0EEE6; color: #141413; box-shadow: inset 3px 0 0 #C6613F; }
+#shell-nav :deep(.ant-menu-item-selected a) { color: #141413; }
+#shell-nav :deep(.ant-menu-item-selected .ant-menu-item-icon) { color: #C6613F; }
 </style>

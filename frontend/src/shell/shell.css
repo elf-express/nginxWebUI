@@ -10,7 +10,7 @@ body[data-admin-shell=active] #specsnap-fab { top: auto !important; left: auto !
 body[data-admin-shell=active] .page-shell-body > :only-child { min-height: 100%; box-sizing: border-box; }
 #adminShellApp .ai-panel-title { font-size: 16px; margin: 0 0 8px; }
 #adminShellApp .ai-panel-label { font-size: 13px; margin: 8px 0 4px; }
-#adminShellApp .ai-panel-code { white-space: pre-wrap; word-break: break-all; background: rgba(0, 0, 0, 0.04); padding: 6px 8px; border-radius: 4px; font-size: 12px; margin: 0; }
+#adminShellApp .ai-panel-code { white-space: pre-wrap; word-break: break-all; background: #F5F3EC; padding: 6px 8px; border-radius: 4px; font-size: 12px; margin: 0; }
 #adminShellApp .ai-panel-actions { display: flex; gap: 8px; margin-top: 12px; }
 #adminShellApp .ai-panel-candidates { padding-left: 1.2em; margin: 4px 0; }
 @media (prefers-reduced-motion: reduce) {

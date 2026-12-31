@@ -45,7 +45,7 @@ Object.assign(btn.style, {
 	height: '32px',
 	borderRadius: '50%',
 	border: '0',
-	background: '#1E9FFF',
+	background: '#141413',
 	color: '#fff',
 	fontSize: '16px',
 	cursor: 'pointer',
@@ -56,6 +56,8 @@ Object.assign(btn.style, {
 	justifyContent: 'center'
 });
 
+btn.addEventListener('mouseenter', () => { btn.style.background = '#35342F'; });
+btn.addEventListener('mouseleave', () => { btn.style.background = '#141413'; });
 btn.addEventListener('click', () => inspector.toggle());
 
 // Robust mount: wait for window.load so the page scripts have finished building body,
