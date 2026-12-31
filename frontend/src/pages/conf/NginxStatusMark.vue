@@ -11,6 +11,6 @@ const status = computed(() => toNginxStatus(props.raw))
 
 <style scoped>
 .nginx-status { margin-inline-start: auto; align-self: center; }
-.nginx-state-red { color: #FF5722; }
-.nginx-state-green { color: #5FB878; }
+.nginx-state-red { color: #C73E3E; }
+.nginx-state-green { color: #5D7044; }
 </style>

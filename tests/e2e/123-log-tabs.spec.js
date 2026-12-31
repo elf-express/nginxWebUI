@@ -490,10 +490,10 @@ test('error log shows four columns with level colours', async ({ page }) => {
     expect(await cellsOf(rows(page).nth(i))).toEqual(['2026-12-27 10:52', level, '31#31', 'invalid PID number "" in "/run/nginx/nginx.pid"']);
   }
   expect(await Promise.all(levels.map((_, i) => toneOf(rows(page).nth(i), 1)))).toEqual([
-    { tone: 'error', color: 'rgb(207, 19, 34)' },
-    { tone: 'warn', color: 'rgb(212, 107, 8)' },
-    { tone: 'notice', color: 'rgb(22, 119, 204)' },
-    { tone: 'other', color: 'rgb(89, 89, 89)' },
+    { tone: 'error', color: 'rgb(168, 58, 58)' },
+    { tone: 'warn', color: 'rgb(138, 101, 22)' },
+    { tone: 'notice', color: 'rgb(62, 102, 144)' },
+    { tone: 'other', color: 'rgb(82, 81, 78)' },
   ]);
 });
 
@@ -509,10 +509,10 @@ test('access log shows nine columns with status colours and host', async ({ page
   expect(await cellsOf(rows(page).nth(1))).toEqual(['2026-12-27 16:07', '10.0.0.5', 'GET', '/health', '200', '2 B', '-', 'curl/8.7.1', '—']);
   expect((await cellsOf(rows(page).nth(2))).slice(4, 6)).toEqual(['301', '-']);
   expect(await Promise.all([0, 1, 2, 3].map(i => toneOf(rows(page).nth(i), 4)))).toEqual([
-    { tone: '4xx', color: 'rgb(212, 107, 8)' },
-    { tone: '2xx', color: 'rgb(35, 120, 4)' },
-    { tone: '3xx', color: 'rgb(22, 119, 204)' },
-    { tone: '5xx', color: 'rgb(207, 19, 34)' },
+    { tone: '4xx', color: 'rgb(138, 101, 22)' },
+    { tone: '2xx', color: 'rgb(93, 112, 68)' },
+    { tone: '3xx', color: 'rgb(62, 102, 144)' },
+    { tone: '5xx', color: 'rgb(168, 58, 58)' },
   ]);
   const raw = rows(page).nth(4);
   await expect(raw).toHaveAttribute('data-kind', 'raw');

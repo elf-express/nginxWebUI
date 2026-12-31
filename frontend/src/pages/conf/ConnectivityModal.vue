@@ -31,11 +31,11 @@ const rows = computed(() => props.results.map((row, key) => ({ ...row, key })))
   </Modal>
 </template>
 <style scoped>
-:deep(.conn-fail > td) { background: #fff3e0; }
+:deep(.conn-fail > td) { background: #FAF3E3; }
 :deep(.ant-table-cell) { white-space: nowrap; }
 .conn-text { overflow: hidden; text-overflow: ellipsis; }
 .conn-server { font-weight: 500; }
 .conn-location, .conn-destination { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.ok { color: green; }
-.fail { color: red; }
+.ok { color: #5D7044; }
+.fail { color: #C73E3E; }
 </style>

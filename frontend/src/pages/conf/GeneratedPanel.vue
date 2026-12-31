@@ -16,7 +16,7 @@ const subs = defineModel<ConfFile[]>('subs', { required: true })
       <h2 :ref="setEl" class="panel-title" :tabindex="tabindex">{{ t('confStr.build') }}：{{ tmp }}</h2>
     </TruncatedTip>
     <CodeEditor v-model="main" class="generated-main main-editor" :aria-label="t('confStr.build')"
-      :border-color="editMode ? '#FF5722' : '#444'" :border-width="editMode ? '2px' : '1px'" />
+      :border-color="editMode ? '#C6613F' : '#444'" :border-width="editMode ? '2px' : '1px'" />
     <SubFileList v-if="decompose && subs.length" v-model:files="subs" class="generated-subs" :readonly="false" />
   </section>
 </template>

@@ -177,7 +177,7 @@ async function remove(id: string) {
   height: max(420px, calc(100vh - 210px));
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #edf0f4;
+  border: 1px solid #EDEAE1;
   border-top: 0;
   border-radius: 0 0 8px 8px;
 }

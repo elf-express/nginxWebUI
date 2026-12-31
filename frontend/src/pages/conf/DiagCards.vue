@@ -14,6 +14,6 @@ defineProps<{ matches: DiagMatch[] }>()
   </section>
 </template>
 <style scoped>
-.diag-card { padding: 0.75rem; margin-block: 0.5rem; border-inline-start: 3px solid #faad14; }
+.diag-card { padding: 0.75rem; margin-block: 0.5rem; border-inline-start: 3px solid #D9A441; }
 code { margin-inline-start: 0.5rem; overflow-wrap: anywhere; }
 </style>

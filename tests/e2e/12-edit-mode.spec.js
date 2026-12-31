@@ -51,10 +51,10 @@ test.describe('啟用配置 - 編輯模式', () => {
     await page.locator('[data-action="edit-mode"]').click();
     await page.locator('.ant-modal-confirm .ant-btn-primary').click();
 
-    // 左側 CodeMirror 的邊框應為 2px solid #FF5722 (瀏覽器轉為 rgb)
+    // 左側 CodeMirror 的邊框應為 2px solid #C6613F (瀏覽器轉為 rgb)
     const cmWrap = page.locator('.generated-main .CodeMirror');
     await expect(cmWrap).toHaveCSS('border-top-width', '2px');
-    await expect(cmWrap).toHaveCSS('border-top-color', 'rgb(255, 87, 34)');
+    await expect(cmWrap).toHaveCSS('border-top-color', 'rgb(198, 97, 63)');
   });
 
 });

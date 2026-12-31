@@ -224,7 +224,7 @@ function cancel() {
 
 <style scoped>
 .ha-block { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); margin-bottom: 16px; overflow-wrap: anywhere; }
-.ha-panel { padding: 16px; border: 1px solid #d9d9d9; border-radius: 8px; }
+.ha-panel { padding: 16px; border: 1px solid #E3DFD5; border-radius: 8px; }
 .ha-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ha-head h2 { margin: 0; font-size: 16px; }
 .ha-stop { margin-left: auto; }
@@ -232,8 +232,8 @@ function cancel() {
 /* 沒有內容時不佔 grid 間距；display: none 會讓它離開無障礙樹 */
 .ha-live:empty { position: absolute; }
 .ha-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); margin: 0; }
-.ha-list dt { color: rgba(0, 0, 0, .65); }
+.ha-list dt { color: #52514E; }
 .ha-list dd { margin: 0; overflow-wrap: anywhere; }
-.ha-ok { color: #237804; }
+.ha-ok { color: #5D7044; }
 .ha-impact { margin: 0 0 8px; overflow-wrap: anywhere; }
 </style>

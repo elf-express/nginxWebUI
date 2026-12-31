@@ -103,9 +103,9 @@ async function submit() {
 .init-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
 .init-flag { width: 18px; margin-right: 6px; vertical-align: -2px; }
 .init-alert { margin-bottom: 18px; }
-.init-icon { color: rgba(0, 0, 0, .25); }
+.init-icon { color: #898781; }
 .init-captcha { display: flex; gap: 10px; }
-.init-captcha-refresh { flex: none; width: 112px; height: 40px; padding: 0; overflow: hidden; border: 1px solid #d9d9d9; border-radius: 6px; background: #fff; cursor: pointer; }
-.init-captcha-refresh:focus-visible { outline: 2px solid #1e9fff; outline-offset: 2px; }
+.init-captcha-refresh { flex: none; width: 112px; height: 40px; padding: 0; overflow: hidden; border: 1px solid #E3DFD5; border-radius: 6px; background: #fff; cursor: pointer; }
+.init-captcha-refresh:focus-visible { outline: 2px solid #C6613F; outline-offset: 2px; }
 .init-captcha-refresh img { display: block; width: 100%; height: 100%; object-fit: contain; }
 </style>
