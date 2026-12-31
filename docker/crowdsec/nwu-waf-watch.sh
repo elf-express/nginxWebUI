@@ -10,7 +10,9 @@
 #   applying         apply id being reloaded; a failed reload makes crowdsec exit, the next start reports it
 #   startup-applying set while last-good.yaml is reloaded at start; if crowdsec dies then, last-good.yaml is dropped
 # A config is only reloaded after `crowdsec -t` accepts it; otherwise the previous one is restored.
-# An apply holds /var/run/nwu-reload.lock from start to end, so it never runs during a hub update (nwu-hub-update.sh).
+# An apply holds /var/run/nwu-reload.lock from start to end, so it never runs during a hub update (nwu-hub-update.sh). When an
+# update could not take its rules back it leaves its marker for the next start; until then every apply fails, because crowdsec
+# would load the unfinished rules together with the config.
 # Files in /nwu-waf are written through a temp file in the same directory plus mv -f, so a symlink planted there is replaced
 # instead of followed; symlinks and other non-regular files are never read (such a request/custom.yaml fails that apply,
 # other ones are deleted).
@@ -24,6 +26,7 @@ reload_min="${NWU_WAF_RELOAD_MIN:-3}"
 reload_max="${NWU_WAF_RELOAD_MAX:-60}"
 appsec_acquis=/etc/crowdsec/acquis.d/appsec.yaml
 lock=/var/run/nwu-reload.lock
+hub_updating=/var/lib/crowdsec/data/nwu-hub-pending/updating   # the marker of nwu-hub-update.sh
 
 log() { echo "nwu-waf: $*" >&2; }
 
@@ -147,6 +150,11 @@ apply() {
   fi
   src="$1"
   id="$2"
+  if [ -e "$hub_updating" ]; then
+    log "a hub update did not finish, not reloading crowdsec before the next start"
+    [ -n "$id" ] && write_result "$id" failed "a hub update did not finish; restart the crowdsec container, then apply again"
+    return 1
+  fi
   cp -f "$active" /tmp/nwu-prev.yaml
   cp -f "$src" "$active"
   if ! out="$(crowdsec -c "$cfg" -t 2>&1)"; then

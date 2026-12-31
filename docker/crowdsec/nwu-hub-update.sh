@@ -236,6 +236,13 @@ backup() {
   put "$pending/updating" < /nwu/hub-built-at && sync -f "$pending"
 }
 
+# sync_rules : the installed rules are on the disk. Without that a power loss could leave neither them nor the backup.
+sync_rules() {
+  sync -f "$hub" && sync -f "$data" && return 0
+  log "could not write everything to the disk"
+  return 1
+}
+
 # clear_pending : the marker goes first, a backup without it is never used
 clear_pending() { rm -f "$pending/updating" && rm -rf "$pending"; }
 
@@ -254,9 +261,9 @@ check_backup() {
 }
 
 # data_names : reads paths of hub items and prints the data files they name. CRS, the database, our own folders and names that
-# are not a plain relative path are left out.
+# are not a plain relative path are left out. 1 = an item could not be read, the names of the others are printed all the same.
 data_names() {
-  local f
+  local f rc=0
   cat > "$work/items"
   [ -s "$work/items" ] || return 0
   if ! tr '\n' '\0' < "$work/items" | xargs -0 yq -N -p=yaml -oy -r '.data[].dest_file' > "$work/names" 2>/dev/null; then
@@ -264,7 +271,7 @@ data_names() {
     : > "$work/names"
     while read -r f; do
       yq -N -p=yaml -oy -r '.data[].dest_file' "$f" >> "$work/names" 2>/dev/null < /dev/null \
-        || log "cannot read $f, its data files are not known"
+        || { log "cannot read $f, its data files are not known"; rc=1; }
     done < "$work/items"
   fi
   while read -r f; do
@@ -272,22 +279,26 @@ data_names() {
       */../*|*/./*|*//*|/null/|/crs/*|/crowdsec.db*|/nwu-hub*) ;;
       *) echo "$f" ;;
     esac
-  done < "$work/names" | sort -u
+  done < "$work/names" | sort -u || rc=1
+  return "$rc"
 }
 
 # save_names : adds the data files of all hub items that differ from the backup to data-names.txt. Names are only added, so it
-# can run at any time: once the hub is put back nothing differs any more and the list stays what it was.
+# can run at any time: once the hub is put back nothing differs any more and the list stays what it was. 1 = it failed;
+# 2 = the list is saved, but one of the items could not be read.
 save_names() {
+  local rc=0
   list_tree "$pending/hub" > "$work/hub-backup"
   list_tree "$hub" > "$work/hub-now"
   [ -s "$work/hub-backup" ] || return 1
   comm -13 "$work/hub-backup" "$work/hub-now" | sed -n "s|^[0-9a-f]\{64\}  \./\(.*\.ya\{0,1\}ml\)\$|$hub/\1|p" \
-    | data_names > "$work/names-new"
+    | data_names > "$work/names-new" || rc=2
   if [ -f "$pending/data-names.txt" ]; then cat "$pending/data-names.txt" >> "$work/names-new" || return 1; fi
   sort -u "$work/names-new" > "$work/names-all" || return 1
-  [ -s "$work/names-all" ] || return 0
-  cmp -s "$work/names-all" "$pending/data-names.txt" && return 0
-  put "$pending/data-names.txt" < "$work/names-all" && sync -f "$pending"
+  if [ -s "$work/names-all" ] && ! cmp -s "$work/names-all" "$pending/data-names.txt"; then
+    put "$pending/data-names.txt" < "$work/names-all" && sync -f "$pending" || return 1
+  fi
+  return "$rc"
 }
 
 # What the rules are put back from: `backup`, or `image` when the backup was made by another image
@@ -414,10 +425,14 @@ put_back() {
   local src="$pending" out p
   check_backup || return 1
   if [ "$FROM" = image ]; then src="$hub_image"; fi
-  save_names || { log "could not list the data files of the update"; return 1; }
+  # An unreadable item of the update must not block its own removal, and cscli cannot have downloaded data files for it: it takes
+  # their names from the same file. One of the backup means that the old data files cannot be checked.
+  save_names
+  [ $? -ne 1 ] || { log "could not list the data files of the update"; return 1; }
   sort -u "$src/links.txt" > "$work/links" && [ -s "$work/links" ] || return 1
   # everything cscli may have written: the data files of the old items and those of the new ones
-  find "$src/hub" "$pending/hub" -type f \( -name '*.yaml' -o -name '*.yml' \) | data_names > "$work/files-old"
+  find "$src/hub" "$pending/hub" -type f \( -name '*.yaml' -o -name '*.yml' \) | data_names > "$work/files-old" \
+    || { log "could not list the data files of the previous rules"; return 1; }
   if [ -f "$pending/data-names.txt" ]; then cat "$pending/data-names.txt" >> "$work/files-old" || return 1; fi
   sort -u "$work/files-old" > "$work/files" || return 1
 
@@ -427,12 +442,12 @@ put_back() {
   fi
   if [ "${1:-}" = recover-links ]; then log "failing at recover-links"; return 1; fi
   put_links || { log "could not put back the links to the hub items"; return 1; }
+  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }   # first, they may fill the disk
   while read -r p; do
     put_data "$p" || { log "could not put back $data/$p"; return 1; }
   done < "$work/files"
-  drop_downloads || { log "could not remove an unfinished download in $data"; return 1; }
   check_rules "$src" || return 1
-  sync -f "$hub" && sync -f "$data"
+  sync_rules
 }
 
 # read_graph : writes "<collection> <type> <item>... <type> <item>..." per collection of the hub index to $work/graph
@@ -596,6 +611,10 @@ once() {
       2) take_back reload_failed; return 1 ;;
       *) log "the next start puts the previous rules back"; return 1 ;;
     esac
+  fi
+  if ! sync_rules; then
+    if [ "$changed" = true ]; then take_back reload_failed reload; else take_back upgrade_failed; fi
+    return 1
   fi
   clear_pending || { log "could not remove $pending"; return 1; }
   write_result ok "" "$changed" || return 1
