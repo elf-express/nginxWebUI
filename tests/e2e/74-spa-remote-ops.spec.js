@@ -327,6 +327,21 @@ test('asyc failure alias literal', async ({ page, nodes }) => {
   expect(ui.dialogs).toEqual([]);
 });
 
+test('sync failure shows the reason as plain characters', async ({ page, nodes }) => {
+  const a = await nodes.add('A');
+  // 後端把接收端的原因跳脫過再回傳
+  const msg = 'a:80 (unexpected &quot;}&quot; in &lt;b&gt;x&lt;/b&gt; &amp;lt;)';
+  await page.route('**/adminPage/remote/asyc', route => route.fulfill({ json: { success: false, msg, obj: { failed: [] } } }));
+  const ui = await operations(page, 'asyc');
+  await ui.setup(a.descr);
+  await ui.submit.click();
+  await ui.ok.click();
+  const alert = ui.modal.locator('.ant-alert-error');
+  await expect(alert).toContainText('a:80 (unexpected "}" in <b>x</b> &lt;)');
+  await expect(alert).not.toContainText('&quot;');
+  await expect(alert.locator('b')).toHaveCount(0);
+});
+
 test('node label literal in picker', async ({ page, nodes }) => {
   const a = await nodes.add('<b>test</b>');
   const ui = await operations(page, 'cmd');
