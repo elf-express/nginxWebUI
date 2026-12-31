@@ -1,5 +1,6 @@
-import { get, post, postRaw, type JsonResult, type Params } from '../../shared/http'
+import { get, post, postRaw, SessionExpiredError, type JsonResult, type Params } from '../../shared/http'
 import type { TreeNode } from '../../shared/tree'
+import { classifyCmd, type CmdOutcome } from './cmdOutcome'
 
 export interface FailedNode {
   id: string
@@ -35,10 +36,16 @@ export async function runAsyc(fromId: string, remoteIds: string[], data: string[
   return result.success ? { ok: true } : { ok: false, msg: result.msg ?? '', failed: result.obj?.failed ?? [] }
 }
 
-export function runCmd(remoteIds: string[], cmd: string, interval?: string): Promise<string> {
+/** 除了登入逾期以外不拋錯：拿不到合格式的回應就是「無法確認是否已執行」，不重送 */
+export async function runCmd(remoteIds: string[], cmd: string, interval?: string): Promise<CmdOutcome> {
   const params: Params = { remoteId: remoteIds, cmd }
   if (interval !== undefined) params.interval = interval
-  return post<string>('/adminPage/remote/cmdOver', params)
+  try {
+    return classifyCmd(await postRaw<unknown>('/adminPage/remote/cmdOver', params))
+  } catch (e) {
+    if (e instanceof SessionExpiredError) throw e
+    return { kind: 'unknown', msg: '' }
+  }
 }
 
 export async function fetchNginxStatus(): Promise<{ mail: string; monitor: boolean }> {

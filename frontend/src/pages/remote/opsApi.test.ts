@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { post, postRaw } from '../../shared/http'
+import { ApiError, postRaw, SessionExpiredError } from '../../shared/http'
 import { runAsyc, runCmd } from './opsApi'
 
 vi.mock('../../shared/http')
@@ -17,11 +17,30 @@ it('runAsyc returns failed list', async () => {
   expect(await runAsyc('local', ['B'], ['http'])).toEqual({ ok: false, msg: 'err', failed })
   expect(await runAsyc('local', ['B'], ['http'])).toEqual({ ok: false, msg: '', failed: [] })
 })
-it('runCmd omits interval unless given', async () => {
-  await runCmd(['A'], 'check')
+it('runCmd posts cmdOver and omits interval unless given', async () => {
+  vi.mocked(postRaw).mockReset().mockResolvedValue({ success: true, obj: 'out' })
+  expect(await runCmd(['A'], 'check')).toEqual({ kind: 'received', text: 'out' })
   await runCmd(['B'], 'reload', '0')
-  expect(vi.mocked(post).mock.calls).toStrictEqual([
+  expect(vi.mocked(postRaw).mock.calls).toStrictEqual([
     ['/adminPage/remote/cmdOver', { remoteId: ['A'], cmd: 'check' }],
     ['/adminPage/remote/cmdOver', { remoteId: ['B'], cmd: 'reload', interval: '0' }],
   ])
+})
+it('runCmd reports a refused batch', async () => {
+  vi.mocked(postRaw).mockReset().mockResolvedValue({ success: false, msg: 'no' })
+  expect(await runCmd(['A'], 'check')).toEqual({ kind: 'rejected', msg: 'no' })
+})
+it.each([
+  ['HTTP 500', new ApiError('', 500)],
+  ['unreadable body', new ApiError('')],
+  ['fetch failure', new TypeError('Failed to fetch')],
+])('runCmd cannot confirm after %s and does not resend', async (_, error) => {
+  vi.mocked(postRaw).mockReset().mockRejectedValue(error)
+  expect(await runCmd(['A'], 'check')).toEqual({ kind: 'unknown', msg: '' })
+  expect(postRaw).toHaveBeenCalledTimes(1)
+})
+it('runCmd passes an expired session through', async () => {
+  const expired = new SessionExpiredError()
+  vi.mocked(postRaw).mockReset().mockRejectedValue(expired)
+  await expect(runCmd(['A'], 'check')).rejects.toBe(expired)
 })
