@@ -348,7 +348,7 @@ test('columns show servers literally', async ({ page }) => {
 
   await setMonitorSetting(root, 'x@e561.test', 'true');
   await open(page);
-  expect(await headerTexts(page)).toContain(messages['upstreamStr.mailNotice']);
+  await expect.poll(() => headerTexts(page)).toContain(messages['upstreamStr.mailNotice']);
   const status = new RegExp([messages['upstreamStr.gray'], messages['upstreamStr.green'], messages['upstreamStr.red']].map(escapeRe).join('|'));
   const lines = rowOf(page, name).locator('.upstream-server');
   await expect(lines).toHaveCount(2);
@@ -436,6 +436,8 @@ test('order up and down', async ({ page }) => {
   await createUpstream(page, a, [{ server: '10.0.0.6', port: 80 }]);
   await createUpstream(page, b, [{ server: '10.0.0.7', port: 80 }]);
   await open(page);
+  await expect(rowOf(page, a)).toBeVisible();
+  await expect(rowOf(page, b)).toBeVisible();
   const mine = async () => (await names(page)).filter(n => n === a || n === b);
   const [first, second] = await mine();
 
@@ -647,6 +649,7 @@ test('edit block row shows monitor note', async ({ page }) => {
 test('clone block upstream', async ({ page }) => {
   await createBlock(page, PREFIX + 'blk-src', 'server 127.0.0.1:18563;');
   await open(page);
+  await expect(rowOf(page, PREFIX + 'blk-src')).toBeVisible();
   const before = await rows(page).count();
   await button(actions(page, PREFIX + 'blk-src'), 'commonStr.clone').click();
   await expect(confirmBox(page).locator('.ant-modal-confirm-content')).toHaveText(messages['serverStr.confirmClone']);
