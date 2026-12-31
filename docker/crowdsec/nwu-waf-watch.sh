@@ -10,6 +10,7 @@
 #   applying         apply id being reloaded; a failed reload makes crowdsec exit, the next start reports it
 #   startup-applying set while last-good.yaml is reloaded at start; if crowdsec dies then, last-good.yaml is dropped
 # A config is only reloaded after `crowdsec -t` accepts it; otherwise the previous one is restored.
+# An apply holds /var/run/nwu-reload.lock from start to end, so it never runs during a hub update (nwu-hub-update.sh).
 # Files in /nwu-waf are written through a temp file in the same directory plus mv -f, so a symlink planted there is replaced
 # instead of followed; symlinks and other non-regular files are never read (such a request/custom.yaml fails that apply,
 # other ones are deleted).
@@ -22,6 +23,7 @@ poll="${NWU_WAF_POLL:-3}"
 reload_min="${NWU_WAF_RELOAD_MIN:-3}"
 reload_max="${NWU_WAF_RELOAD_MAX:-60}"
 appsec_acquis=/etc/crowdsec/acquis.d/appsec.yaml
+lock=/var/run/nwu-reload.lock
 
 log() { echo "nwu-waf: $*" >&2; }
 
@@ -137,7 +139,9 @@ reloaded() {
 }
 
 # apply <file> <id> : makes <file> the active config. Empty id = start-up reapply of last-good.yaml (no result.json).
+# Waits for the lock on fd 9, which is open only while this function runs: the sleeps of the main loop do not inherit it.
 apply() {
+  flock 9 || { log "could not lock $lock"; return 1; }
   src="$1"
   id="$2"
   cp -f "$active" /tmp/nwu-prev.yaml
@@ -175,7 +179,7 @@ apply() {
   [ -n "$id" ] && write_result "$id" ok ""
   log "applied ${id:-last-good.yaml}"
   return 0
-}
+} 9>"$lock"
 
 wait_lapi() {
   i=0
