@@ -51,7 +51,7 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 ```
 ┌─ nginxwebui (Solon 3.10.7 + Java 17) ────────────────┐
 │                                                       │
-│  ┌─ Web UI (Vue 3 管理頁) ─────────────────────────┐ │
+│  ┌─ Web UI (Vue 3 管理頁) ──────────────────────────┐ │
 │  │  防護與憑證 / 反向代理 / Stream / Upstream / ...│ │
 │  └──────────────────────────────────────────────────┘ │
 │                       ↓ SqlHelper (自製 ORM)          │
