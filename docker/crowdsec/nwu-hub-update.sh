@@ -514,10 +514,11 @@ all_current() {
   return 1
 }
 
-# test_config : crowdsec accepts the installed rules
+# test_config : crowdsec accepts the installed rules. It does not get the lock (9>&-): it starts its notification plugins first
+# and leaves them behind when it refuses the rules, and they would hold the lock as long as the container runs.
 test_config() {
   local out
-  out="$(crowdsec -c "$cfg" -t 2>&1)" && return 0
+  out="$(crowdsec -c "$cfg" -t 2>&1 9>&-)" && return 0
   log "config test failed: $(last_lines "$out")"
   return 1
 }
@@ -635,7 +636,7 @@ recover() {
   log "the last update did not finish, putting the previous rules back"
   work="$(mktemp -d /tmp/nwu-hub.XXXXXX)" || { work=""; log "mktemp failed"; return 1; }
   if [ -e "$snapshot" ]; then
-    /bin/bash "$snapshot" discard || { log "could not discard the unfinished snapshot"; return 1; }
+    /bin/bash "$snapshot" discard 9>&- || { log "could not discard the unfinished snapshot"; return 1; }
   fi
   built="$(cat /nwu/hub-built-at 2>/dev/null)"
   if [ -n "$built" ] && [ "$(cat "$pending/updating")" = "$built" ]; then

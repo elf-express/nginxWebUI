@@ -157,7 +157,8 @@ apply() {
   fi
   cp -f "$active" /tmp/nwu-prev.yaml
   cp -f "$src" "$active"
-  if ! out="$(crowdsec -c "$cfg" -t 2>&1)"; then
+  # without the lock (9>&-): the notification plugins that a failed test leaves behind would hold it for ever
+  if ! out="$(crowdsec -c "$cfg" -t 2>&1 9>&-)"; then
     cp -f /tmp/nwu-prev.yaml "$active"
     msg="$(fail_reason "$out")"
     log "config test failed, previous config restored: $msg"
