@@ -302,7 +302,8 @@ fi
 # ---------- 4. WAF rule list ----------
 r="$(api /adminPage/crowdsecGuard/wafRules/list)"
 if ok "$r" && echo "$r" | grep -q '"available":true'; then
-  pass 4 "WAF rule list available ($(echo "$r" | grep -o '"key":"' | wc -l | tr -d ' ') entries)"
+  # only the rows of "rules" have a "category" field, the rows of "categories" do not
+  pass 4 "WAF rule list available ($(echo "$r" | grep -o '"category":"' | wc -l | tr -d ' ') rules)"
 else
   fail 4 "wafRules/list: $(echo "$r" | cut -c1-500)"
 fi
