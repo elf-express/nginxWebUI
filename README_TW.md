@@ -17,7 +17,7 @@
 | **資料庫** | SQLite（單檔） | **PostgreSQL 18-alpine**（多容器、可備援） |
 | **安全防護** | 純 IP 黑白名單 | + **CrowdSec** 入侵偵測、+ **GeoIP2** 國家封鎖、+ **ASN** 封鎖、+ **多 list 自動 fetch** |
 | **語系** | 簡中為主 | **繁中為主**（簡 / 繁 / 英三份）|
-| **前端** | 純 Layui + jQuery | + 主要管理頁面改用 **Vue 3 + ant-design-vue** 全新介面（儀表板、參數模板、負載平衡、Stream、遠端節點、日誌、匯入匯出、SSO、管理員）；其餘頁面維持 Layui |
+| **前端** | 純 Layui + jQuery | + 後台頁面全部改用 **Vue 3 + ant-design-vue** 全新介面 |
 | **CI/Release** | 手動打 jar | **GitHub Actions** 人工 `v*` tag → `release.yml` 先確認該提交的測試（`ci`）已通過 → 版本閘控 build image (linux/amd64) push 到 ghcr.io |
 | **開發流程** | 原作者的開發流程 | **dev → release → main**、版號 PR、人在 release 建 annotated tag；`scripts/release.sh` 改版號＋commit |
 
@@ -51,8 +51,8 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 ```
 ┌─ nginxwebui (Solon 3.10.7 + Java 17) ────────────────┐
 │                                                       │
-│  ┌─ Web UI (Vue 3 管理頁 + Layui) ─────────────────┐ │
-│  │  防護與憑證 / 反向代理 / Stream / Upstream / ...│ │
+│  ┌─ Web UI (Vue 3 管理頁) ──────────────────────────┐ │
+│  │  防護與憑證 / 反向代理 / Stream / Upstream / ... │ │
 │  └──────────────────────────────────────────────────┘ │
 │                       ↓ SqlHelper (自製 ORM)          │
 │            PostgreSQL ← cert / server / denyAllow     │
@@ -330,9 +330,12 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 420s;
     }
 }
 ```
+
+上例的 `proxy_read_timeout 420s;` 不要省略：啟用主備可能超過 nginx 預設的 60 秒，時間太短時畫面會先顯示無法確認是否已啟用。
 
 #### 4. 只由一層送出 HSTS
 

@@ -15,7 +15,8 @@
 #   8. two restarts on the same database: the log_format "$host" migration and the legacy whitelist decision cleanup
 #      run exactly once, and "$host" is in the log_format only once
 # Nothing of an existing deployment is touched: project nwu-e385-e2e, own container names, own volumes, own network,
-# no published ports. Everything is removed on exit (also on failure). Takes about 4 minutes.
+# no published ports. Everything is removed on exit (also on failure). Takes 1 to 6 minutes: check 8 waits for a task
+# that runs every 5 minutes.
 # Usage: sh docker/test/crowdsec-guard-e2e.sh <nginxwebui image> <nginxwebui-crowdsec image>
 #   e.g. sh docker/test/crowdsec-guard-e2e.sh nginxwebui:e385 nginxwebui-crowdsec:e390
 set -u
@@ -143,11 +144,18 @@ EOF
 
 # ---------- helpers ----------
 
-# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar)
+# csrf_token : the token the backend handed out in the NWUI_CSRF cookie; empty before the first admin page is read
+csrf_token() {
+  docker exec "$NWU" awk '$6 == "NWUI_CSRF" { print $7 }' /tmp/e2e.cookie 2>/dev/null
+}
+
+# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar).
+# Every admin POST needs the CSRF token in the X-CSRF-Token header.
 api() {
   p="$1"
   shift
-  docker exec "$NWU" curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie "$@" "http://127.0.0.1:8080$p"
+  docker exec "$NWU" curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie -H "X-CSRF-Token: $(csrf_token)" "$@" \
+    "http://127.0.0.1:8080$p"
 }
 
 b64twice() { printf '%s' "$1" | base64 | tr -d '\n' | base64 | tr -d '\n'; }
@@ -170,7 +178,11 @@ login() {
   r="$(api /adminPage/login/login --data-urlencode "name=$(b64twice "$ADMIN")" \
     --data-urlencode "pass=$(b64twice "$ADMIN_PASS")" --data-urlencode "code=$(b64twice "$CAPTCHA")")"
   case "$r" in
-  *'"success":true'*) return 0 ;;
+  *'"success":true'*)
+    # the first read after login puts the CSRF token in the cookie jar, so the next request may be a POST
+    api /adminPage/crowdsec/status -o /dev/null
+    return 0
+    ;;
   esac
   echo "login failed: $r"
   return 1
@@ -205,11 +217,11 @@ cscli() { docker exec "$CS" cscli "$@"; }
 decision_lines() { cscli decisions list -o raw 2>/dev/null | grep -F "$1"; }
 ok() { case "$1" in *'"success":true'*) return 0 ;; esac; return 1; }
 
-# oplog_has <text> : the operation log has an entry containing <text> (the list page only shows buttons, so read
+# oplog_has <text> : the operation log has an entry containing <text> (the list only has id, user and time, so read
 # each entry through its detail endpoint)
 oplog_has() {
-  for oid in $(api /adminPage/operateLog -d curr=1 -d limit=100 | grep -o "detail('[0-9]*')" | grep -o '[0-9][0-9]*'); do
-    api "/adminPage/operateLog/detail?id=$oid" | grep -qF "$1" && return 0
+  for oid in $(api "/adminPage/operateLog/pageData?curr=1&limit=100" | grep -o '"id":"[^"]*"' | cut -d '"' -f 4); do
+    api /adminPage/operateLog/detail -d "id=$oid" | grep -qF "$1" && return 0
   done
   return 1
 }
@@ -374,6 +386,13 @@ fi
 # ---------- 8. startup migrations run once ----------
 # Two restarts on the same database: the log_format "$host" migration and the legacy whitelist decision cleanup
 # are gated by setting flags, so each logs exactly once over all three starts and "$host" is appended only once.
+# The decision cleanup is a scheduled task that runs every 5 minutes on the clock, so wait for its first run.
+T8=$(now)
+while [ $(($(now) - T8)) -lt 330 ]; do
+  docker logs "$NWU" 2>&1 | grep -q 'Migration: deleted .* legacy nginxwebui whitelist' && break
+  sleep 3
+done
+info "first legacy cleanup after $(($(now) - T8))s"
 docker restart "$NWU" >/dev/null && wait_nwu && login || fail 8 "nginxwebui not ready after the first restart"
 docker restart "$NWU" >/dev/null && wait_nwu && login || fail 8 "nginxwebui not ready after the second restart"
 nwu_log="$(docker logs "$NWU" 2>&1)"

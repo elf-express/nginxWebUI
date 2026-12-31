@@ -128,11 +128,18 @@ volumes:
     name: ${PROJECT}_waf
 EOF
 
-# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar)
+# csrf_token : the token the backend handed out in the NWUI_CSRF cookie; empty before the first admin page is read
+csrf_token() {
+  docker exec "$NWU" awk '$6 == "NWUI_CSRF" { print $7 }' /tmp/e2e.cookie 2>/dev/null
+}
+
+# api <path> [curl args...] : admin API call from inside the nginxwebui container (session kept in a cookie jar).
+# Every admin POST needs the CSRF token in the X-CSRF-Token header.
 api() {
   p="$1"
   shift
-  docker exec "$NWU" curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie "$@" "http://127.0.0.1:8080$p"
+  docker exec "$NWU" curl -s -m 60 -b /tmp/e2e.cookie -c /tmp/e2e.cookie -H "X-CSRF-Token: $(csrf_token)" "$@" \
+    "http://127.0.0.1:8080$p"
 }
 
 b64twice() { printf '%s' "$1" | base64 | tr -d '\n' | base64 | tr -d '\n'; }
@@ -155,7 +162,11 @@ login() {
   r="$(api /adminPage/login/login --data-urlencode "name=$(b64twice "$ADMIN")" \
     --data-urlencode "pass=$(b64twice "$ADMIN_PASS")" --data-urlencode "code=$(b64twice "$CAPTCHA")")"
   case "$r" in
-  *'"success":true'*) return 0 ;;
+  *'"success":true'*)
+    # the first read after login puts the CSRF token in the cookie jar, so the next request may be a POST
+    api /adminPage/crowdsec/status -o /dev/null
+    return 0
+    ;;
   esac
   echo "login failed: $r"
   return 1

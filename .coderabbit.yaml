@@ -24,4 +24,4 @@ reviews:
         只有圖示的控制項要有 aria-label。第三方 lib 從 static/lib/ 載入，不可引用外網 CDN。
     - path: "tests/e2e/**/*.spec.js"
       instructions: |
-        Playwright E2E。Layui 元件用 page.evaluate() 驅動；簡繁按鈕文字用 regex 同時比對。
+        Playwright E2E。簡繁按鈕文字用 regex 同時比對。
