@@ -23,6 +23,7 @@ import {
   BADGE,
   challengeProblemKey,
   formatEpochSeconds,
+  formatIsoTime,
   isValidExternalUrl,
   lightOf,
   parseGrace,
@@ -54,6 +55,20 @@ const statusText = computed(() =>
     .join(' / '),
 )
 const lastOkText = computed(() => formatEpochSeconds(store.config?.state?.lastOk) || t('crowdsecStr.never'))
+const ruleUpdate = computed(() => store.config?.ruleUpdate ?? null)
+const ruleTexts = computed(() => {
+  const u = ruleUpdate.value
+  if (!u) {
+    const none = t('crowdsecStr.ruleNoRecord')
+    return { version: none, checked: none, result: none }
+  }
+  return {
+    version: u.rulesChangedAt,
+    checked: formatIsoTime(u.checkedAt) || u.checkedAt,
+    result:
+      u.result === 'ok' ? t('crowdsecStr.ruleUpdateOk') : t('crowdsecStr.ruleUpdateFailed', u.rulesChangedAt),
+  }
+})
 const challengeOff = computed(() => !store.challenge?.enabled)
 // 上次套用的失敗原因在前，目前設定的問題在後；都沒有時顯示「可以套用」
 const challengeStatus = computed(() => {
@@ -202,6 +217,18 @@ onMounted(reload)
 
         <DescriptionsItem :label="t('crowdsecStr.lastOk')">
           <span class="crowdsec-last-ok">{{ lastOkText }}</span>
+        </DescriptionsItem>
+
+        <DescriptionsItem :label="t('crowdsecStr.ruleVersion')">
+          <span class="crowdsec-rule-version">{{ ruleTexts.version }}</span>
+        </DescriptionsItem>
+
+        <DescriptionsItem :label="t('crowdsecStr.ruleChecked')">
+          <span class="crowdsec-rule-checked">{{ ruleTexts.checked }}</span>
+        </DescriptionsItem>
+
+        <DescriptionsItem :label="t('crowdsecStr.ruleResult')">
+          <span class="crowdsec-rule-result">{{ ruleTexts.result }}</span>
         </DescriptionsItem>
 
         <DescriptionsItem :label="t('crowdsecStr.lapiUrl')">
