@@ -161,6 +161,7 @@ test('restricted admin can read pageData', async () => {
 
 test('groups show count and description', async ({ page }) => {
   await open(page);
+  await expect(items(page).first()).toBeVisible();
   const count = await items(page).count();
   expect(count).toBeGreaterThanOrEqual(2);
   await expect(page.locator('#app .ant-collapse-item-active')).toHaveCount(count);

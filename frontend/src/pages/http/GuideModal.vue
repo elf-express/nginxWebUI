@@ -78,7 +78,7 @@ async function submit() {
   overflow-wrap: anywhere;
 }
 .guide-row > span {
-  color: #666;
+  color: #52514E;
 }
 @media (max-width: 620px) {
   .guide-row {

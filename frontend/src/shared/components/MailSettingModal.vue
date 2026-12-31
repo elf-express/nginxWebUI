@@ -105,6 +105,6 @@ const sslOptions = () => [
 <style scoped>
 .mail-field { margin-bottom: 12px; }
 .mail-field label { display: block; margin-bottom: 4px; }
-.mail-hint { color: rgba(0, 0, 0, 0.45); font-size: 12px; margin-top: 2px; }
+.mail-hint { color: #6E6C66; font-size: 12px; margin-top: 2px; }
 .mail-number { width: 100%; }
 </style>

@@ -103,7 +103,7 @@ const upstreams = computed(() => props.upstreamList.length
 <style scoped>
 .locations { overflow-x: auto; }
 table { width: 100%; min-width: 760px; table-layout: fixed; }
-th, td { padding: 6px; text-align: left; vertical-align: top; border-bottom: 1px solid #eee; }
+th, td { padding: 6px; text-align: left; vertical-align: top; border-bottom: 1px solid #EDEAE1; }
 th:first-child { width: 76px; }
 th:nth-child(3) { width: 155px; }
 th:nth-child(4) { width: 34%; }

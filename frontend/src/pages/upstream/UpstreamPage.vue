@@ -265,8 +265,8 @@ onMounted(() => {
 .upstream-descr { white-space: pre-line; overflow-wrap: anywhere; }
 .upstream-server { white-space: nowrap; }
 .server-text { margin-right: 8px; }
-.gray { color: #8c8c8c; }
-.green { color: #389e0d; }
-.red { color: #cf1322; }
+.gray { color: #6E6C66; }
+.green { color: #5D7044; }
+.red { color: #C73E3E; }
 .actions { display: flex; flex-wrap: nowrap; gap: 4px; }
 </style>

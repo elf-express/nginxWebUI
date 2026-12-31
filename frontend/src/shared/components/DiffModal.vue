@@ -105,8 +105,8 @@ watchPostEffect(() => {
 }
 /* thead 改成 display: contents 後不再畫底色與框線，改由儲存格畫。 */
 .diff-output :deep(table.diff:not(.inlinediff) thead th) {
-  border-bottom: 1px solid #BBC;
-  background: #EFEFEF;
+  border-bottom: 1px solid #E3DFD5;
+  background: #F0EEE6;
 }
 /* grid 不會合併框線，只留不會重疊的邊，免得變成 2px。 */
 .diff-output :deep(table.diff:not(.inlinediff) tbody tr th) {

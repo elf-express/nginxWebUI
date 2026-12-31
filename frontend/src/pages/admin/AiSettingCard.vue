@@ -90,9 +90,9 @@ onMounted(load)
 </template>
 
 <style scoped>
-.setting-tip { margin: 0 0 12px; color: #666; font-size: 12px; line-height: 1.6; }
+.setting-tip { margin: 0 0 12px; color: #52514E; font-size: 12px; line-height: 1.6; }
 .ai-fields { display: grid; gap: 4px; }
 .ai-fields label:not(:first-child) { margin-top: 4px; }
-.key-state { color: #666; }
+.key-state { color: #52514E; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 </style>

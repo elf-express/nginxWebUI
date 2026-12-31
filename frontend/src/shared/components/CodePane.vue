@@ -43,7 +43,7 @@ function copyExact(event: ClipboardEvent): void {
 </template>
 
 <style scoped>
-.code-pane { flex: 1; min-height: 0; display: flex; border: 1px solid #d9d9d9; border-radius: 6px; overflow: hidden; }
+.code-pane { flex: 1; min-height: 0; display: flex; border: 1px solid #E3DFD5; border-radius: 6px; overflow: hidden; }
 .code-lines, .code-text {
   margin: 0; padding: 8px 10px; white-space: pre;
   font: 12px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -51,9 +51,9 @@ function copyExact(event: ClipboardEvent): void {
 /* 下方多留空間：內容有水平捲軸時可捲得比行號多，少了這段捲到底會對不齊 */
 .code-lines {
   flex: none; box-sizing: border-box; min-width: 42px; padding: 8px 10px 40px 0; overflow: hidden;
-  background: #fafafa; color: #666; text-align: right; user-select: none;
+  background: #F0EEE6; color: #52514E; text-align: right; user-select: none;
 }
 .code-text { flex: 1; min-width: 0; overflow: auto; }
 /* 往內畫，才不會被外框裁掉 */
-.code-text:focus-visible { outline: 2px solid #1e9fff; outline-offset: -2px; border-radius: 0 6px 6px 0; }
+.code-text:focus-visible { outline: 2px solid #C6613F; outline-offset: -2px; border-radius: 0 6px 6px 0; }
 </style>

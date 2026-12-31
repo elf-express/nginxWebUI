@@ -92,5 +92,5 @@ onBeforeUnmount(() => { active = false })
 .template-summary { margin-bottom: 16px; }
 .view-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reference-tag { margin-inline-start: 8px; }
-.def-none { color: #737373; }
+.def-none { color: #52514E; }
 </style>

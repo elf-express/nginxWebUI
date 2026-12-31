@@ -159,7 +159,7 @@ test('list matches pageData and shows literal text', async ({ page }) => {
   const expected = await apiNames(page);
 
   await open(page);
-  expect(await names(page)).toEqual(expected);
+  await expect.poll(() => names(page)).toEqual(expected);
   await expect(rowOf(page, name)).toContainText('<b>off</b>');
   const pre = rowWith(page, '# ' + PREFIX + 'list').locator('pre');
   await expect(pre).toHaveText(raw);
@@ -332,7 +332,7 @@ test('order up and down', async ({ page }) => {
   await addDirective(page, b);
   await open(page);
   const mine = async () => (await names(page)).filter(n => n === a || n === b);
-  expect(await mine()).toEqual([a, b]);
+  await expect.poll(mine).toEqual([a, b]);
 
   let reload = listed(page);
   await button(rowOf(page, b), 'commonStr.up').click();

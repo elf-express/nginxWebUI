@@ -157,12 +157,12 @@ function onKeydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.template-picker-state { padding: 24px 0; text-align: center; color: rgba(0, 0, 0, 0.45); }
+.template-picker-state { padding: 24px 0; text-align: center; color: #6E6C66; }
 .template-picker-reload { margin-top: 12px; }
 .template-picker-list { margin-top: 12px; max-height: 50vh; overflow: auto; }
-.template-picker-group { padding: 8px 8px 4px; font-size: 12px; font-weight: 600; color: rgba(0, 0, 0, 0.45); }
+.template-picker-group { padding: 8px 8px 4px; font-size: 12px; font-weight: 600; color: #6E6C66; }
 .template-picker-option { padding: 6px 12px; border-radius: 4px; cursor: pointer; }
-.template-picker-option:hover { background: rgba(0, 0, 0, 0.04); }
-.template-picker-option.is-selected { background: #e6f4ff; }
-.template-picker-option:focus-visible { outline: 2px solid #1677ff; outline-offset: -2px; }
+.template-picker-option:hover { background: #F5F3EC; }
+.template-picker-option.is-selected { background: #F0EEE6; }
+.template-picker-option:focus-visible { outline: 2px solid #C6613F; outline-offset: -2px; }
 </style>

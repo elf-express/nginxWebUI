@@ -13,7 +13,7 @@ const result = computed(() => toResultText(props.raw))
 
 <style scoped>
 .nginx-result-cmd {
-  color: #1677ff;
+  color: #AD5233;
 }
 
 .nginx-result-cmd,

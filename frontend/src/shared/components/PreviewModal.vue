@@ -51,7 +51,7 @@ watch([() => props.open, () => props.text], async ([open, text], _, onCleanup) =
 .preview-modal .ant-modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 標題列下方有 8px，往上收到離標題 2px */
 .preview-modal .preview-subtitle {
-  flex: none; margin: -6px 0 10px; color: #666; font-size: 12px; line-height: 20px;
+  flex: none; margin: -6px 0 10px; color: #52514E; font-size: 12px; line-height: 20px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 </style>
