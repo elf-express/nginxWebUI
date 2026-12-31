@@ -29,7 +29,7 @@ const LIMITED = 'e636-limited';
 const HTTP_READ = ['panel', 'preview'];
 const HTTP_ALL = ['add', 'guide', ...HTTP_READ];
 const CONF_READ = ['compare', 'test-conn', 'bak-open'];
-const CONF_ALL = ['compare', 'verify', 'replace', 'reload', 'test-conn', 'edit-mode', 'start', 'stop', 'bak-open'];
+const CONF_ALL = ['compare', 'verify', 'test-conn', 'edit-mode', 'start', 'reload', 'stop', 'replace', 'bak-open'];
 
 let root, rootCtx, limitedCtx, limitedId;
 let messages, lang, savedSettings, initialBackupIds;
