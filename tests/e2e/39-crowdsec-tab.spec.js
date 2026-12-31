@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
-const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, csrfPost } = require('./helpers');
+const { PROJECT_ROOT, JAR_PATH, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, TEST_DATA_DIR, login, csrfPost } = require('./helpers');
 
 // 「CrowdSec 防護」頁的「連線設定」分頁（E-390 起在「防護與憑證」頁，E-385 搬到獨立頁面，Vue）：
 //   1) 共用測試 server（18080，沒有任何 CROWDSEC_* 環境變數）→「未設定」提示、寬限秒數保存與後端驗證、
@@ -27,6 +27,7 @@ const BUILTIN_MODE = /內建|内置|Built-in/;
 const CHECKBOX_STYLE = /勾選「我不是機器人」|勾选「我不是机器人」|Tick "I'm not a robot"/;
 const WILL_GENERATE = /尚未產生|尚未生成|Not generated yet/;
 const CHALLENGE_HEADING = /正在確認您不是機器人|正在确认您不是机器人|Checking that you are not a robot/;
+const NO_RECORD = /尚無紀錄|暂无记录|No record yet/;
 const CHALLENGE_DEFAULTS = { mode: 'builtin', style: 'auto', externalUrl: '', ttlMinutes: '60' };
 
 const ENV_PORT = 18082;
@@ -86,6 +87,25 @@ async function getConfig(page) {
   const json = await res.json();
   expect(json.success).toBe(true);
   return json.obj;
+}
+
+/** getConfig 照真回應，只在 obj 加 ruleUpdate（模擬：本單沒有產生結果檔的後端） */
+async function mockRuleUpdate(page, ruleUpdate) {
+  await page.route('**/adminPage/crowdsec/getConfig', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    Object.assign(body.obj, { ruleUpdate });
+    await route.fulfill({ response, json: body });
+  });
+}
+
+/** 與畫面同一格式（瀏覽器時區）的 yyyy-MM-dd HH:mm:ss */
+function localTime(page, iso) {
+  return page.evaluate((value) => {
+    const d = new Date(value);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }, iso);
 }
 
 function waitForReady(base, timeoutMs = 90000) {
@@ -167,6 +187,40 @@ test.describe('CrowdSec 分頁（共用 server，沒有 CrowdSec 變數）', () 
   test('ASN 分頁在未設定 CrowdSec 時顯示「請先設定 CrowdSec」橫幅（對照組）', async ({ page }) => {
     const banner = await openAsnTab(page);
     await expect(banner('asnStr.crowdsecRequired')).toBeVisible();
+  });
+
+  test('rule update rows show no record without a result', async ({ page }) => {
+    fs.rmSync(path.join(TEST_DATA_DIR, 'crowdsec-waf', 'hub-update.json'), { force: true });
+    const app = await openTab(page);
+    for (const row of ['.crowdsec-rule-version', '.crowdsec-rule-checked', '.crowdsec-rule-result']) {
+      await expect(app.locator(row)).toHaveText(NO_RECORD);
+    }
+  });
+
+  test('rule update rows show an ok result (mocked)', async ({ page }) => {
+    const checkedAt = '2026-12-31T19:04:05Z';
+    await mockRuleUpdate(page, {
+      checkedAt, result: 'ok', reason: '', changed: true, lastSuccessAt: checkedAt, rulesChangedAt: '2026-12-31',
+    });
+    const app = await openTab(page);
+    await expect(app.locator('.crowdsec-rule-version')).toHaveText('2026-12-31');
+    await expect(app.locator('.crowdsec-rule-checked')).toHaveText(await localTime(page, checkedAt));
+    await expect(app.locator('.crowdsec-rule-result')).toHaveText(/^(成功|Succeeded)$/);
+  });
+
+  test('rule update rows show a failed result and keep the rest (mocked)', async ({ page }) => {
+    const checkedAt = '2026-12-31T19:04:05Z';
+    await mockRuleUpdate(page, {
+      checkedAt, result: 'failed', reason: 'unreachable', changed: false,
+      lastSuccessAt: '2026-12-29T19:03:00Z', rulesChangedAt: '2026-12-30',
+    });
+    const app = await openTab(page);
+    await expect(app.locator('.crowdsec-rule-version')).toHaveText('2026-12-30');
+    await expect(app.locator('.crowdsec-rule-checked')).toHaveText(await localTime(page, checkedAt));
+    await expect(app.locator('.crowdsec-rule-result'))
+      .toHaveText(/(更新失敗，規則停在|更新失败，规则停在|Update failed, rules stay at) 2026-12-30/);
+    await expect(app.locator('.crowdsec-last-ok')).toBeVisible();
+    await expect(app.getByRole('button', { name: TEST_CONN })).toBeEnabled();
   });
 
   test('A11y：按鈕都是 type=button 且有名稱、頁面有 h1、沒有 javascript: 連結', async ({ page }) => {
