@@ -99,14 +99,14 @@ class AdminNameRuleTest {
 
 	@Test
 	void addOverRejectsInvalidName() {
-		assertRejected("adminStr.nameInvalid", controller.addOver(null, "<img src=x>", false, 1, null));
+		assertRejected("adminStr.nameInvalid", controller.addOver(null, "<img src=x>", false, 1, null, null));
 
 		assertEquals(List.of(), names());
 	}
 
 	@Test
 	void addOverStoresTrimmedName() {
-		assertTrue(controller.addOver(null, "  bob  ", false, 1, null).isSuccess());
+		assertTrue(controller.addOver(null, "  bob  ", false, 1, null, null).isSuccess());
 
 		assertEquals(List.of("bob"), names());
 	}
@@ -117,8 +117,8 @@ class AdminNameRuleTest {
 		insert("bob");
 		Admin other = insert("carol");
 
-		assertRejected("adminStr.nameRepetition", controller.addOver(null, " bob ", false, 1, null));
-		assertRejected("adminStr.nameRepetition", controller.addOver(other.getId(), " bob ", false, 1, null));
+		assertRejected("adminStr.nameRepetition", controller.addOver(null, " bob ", false, 1, null, null));
+		assertRejected("adminStr.nameRepetition", controller.addOver(other.getId(), " bob ", false, 1, null, null));
 
 		assertEquals(List.of("bob", "carol"), names());
 	}
@@ -127,10 +127,10 @@ class AdminNameRuleTest {
 	void renameIsCheckedAndTrimmed() {
 		Admin admin = insert("bob");
 
-		assertRejected("adminStr.nameInvalid", controller.addOver(admin.getId(), "bob<b>", false, 1, null));
+		assertRejected("adminStr.nameInvalid", controller.addOver(admin.getId(), "bob<b>", false, 1, null, null));
 		assertEquals(List.of("bob"), names());
 
-		assertTrue(controller.addOver(admin.getId(), " carol ", false, 1, null).isSuccess());
+		assertTrue(controller.addOver(admin.getId(), " carol ", false, 1, null, null).isSuccess());
 		assertEquals(List.of("carol"), names());
 	}
 
@@ -138,7 +138,7 @@ class AdminNameRuleTest {
 	void unchangedLegacyNameStillSaves() {
 		Admin legacy = insert("a<b");
 
-		JsonResult<?> result = controller.addOver(legacy.getId(), "a<b", true, 1, null);
+		JsonResult<?> result = controller.addOver(legacy.getId(), "a<b", true, 1, null, null);
 
 		assertTrue(result.isSuccess(), result.getMsg());
 		Admin stored = sql.findById(legacy.getId(), Admin.class);

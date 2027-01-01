@@ -135,6 +135,10 @@ public class AdminService {
 		creditService.runWithRevocation(() -> {
 			Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
 			boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
+			if (adminOrg != null) {
+				// 密碼只在真的新增這一列時寫入，編輯要走 changePassOver
+				admin.setPass(null);
+			}
 			sqlHelper.insertOrUpdate(admin);
 			if (typeChanged) {
 				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
@@ -152,29 +156,20 @@ public class AdminService {
 		});
 	}
 
-	public void changePassOver(Admin admin) {
+	/** 改密碼並作廢 creditKey；只取 id 與 pass，兩步驗證不動。空白密碼由呼叫端先擋下 */
+	public void changePassOver(Admin form) {
+		Admin admin = new Admin();
+		admin.setId(form.getId());
 		// 雜湊很慢，先算好再取鎖
-		if (StrUtil.isNotEmpty(admin.getPass())) {
-			admin.setPass(EncodePassUtils.encode(admin.getPass()));
-		} else {
-			admin.setPass(null);
-		}
+		admin.setPass(EncodePassUtils.encode(form.getPass()));
 
 		creditService.runWithRevocation(() -> {
-			if (admin.getAuth()) {
-				Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
-				if (StrUtil.isEmpty(adminOrg.getKey())) {
-					admin.setKey(authUtils.makeKey());
-				}
-			} else {
-				admin.setKey("");
+			// updateById 查不到那一列時會新增一列，帳號已不存在就什麼都不寫
+			if (sqlHelper.findById(admin.getId(), Admin.class) == null) {
+				return;
 			}
-
 			sqlHelper.updateById(admin);
-			// 只改兩步驗證時 pass 是 null，不作廢
-			if (admin.getPass() != null) {
-				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
-			}
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
 		});
 	}
 

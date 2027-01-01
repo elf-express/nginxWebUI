@@ -39,6 +39,7 @@ import com.cym.sqlhelper.bean.Page;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.utils.AuthUtils;
+import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import com.cym.utils.PropertiesUtils;
@@ -108,14 +109,14 @@ class AdminControllerTest {
 
 	@Test
 	void toRowsHidesSecrets() {
-		var row = AdminController.toRows(List.of(account("A", true))).get(0);
-		assertEquals(Set.of("id", "name", "auth", "keySet", "api", "type"), row.keySet());
+		var row = AdminController.toRows(List.of(account("A", true)), "A").get(0);
+		assertEquals(Set.of("id", "name", "auth", "keySet", "api", "type", "self"), row.keySet());
 		assertEquals(Boolean.TRUE, row.get("keySet"));
 	}
 
 	@Test
 	void toRowsHidesKeyWhenAuthOff() {
-		var row = AdminController.toRows(List.of(account("B", false))).get(0);
+		var row = AdminController.toRows(List.of(account("B", false)), null).get(0);
 		assertFalse(row.containsKey("key"));
 		assertEquals(Boolean.FALSE, row.get("keySet"));
 	}
@@ -129,10 +130,42 @@ class AdminControllerTest {
 
 	@Test
 	void toRowsKeySetFalseForBlankKey() {
-		var rows = AdminController.toRows(List.of(stored("B1", true, ""), stored("B2", true, "  \t ")));
+		var rows = AdminController.toRows(List.of(stored("B1", true, ""), stored("B2", true, "  \t ")), null);
 		assertEquals(2, rows.size());
 		for (var row : rows) {
 			assertEquals(Boolean.FALSE, row.get("keySet"));
+		}
+	}
+
+	private static List<Object> selfColumn(List<?> rows) {
+		return rows.stream().<Object>map(row -> ((Map<?, ?>) row).get("self")).toList();
+	}
+
+	@Test
+	void onlyTheSignedInRowIsSelf() {
+		// 沒有 id 的列不會被當成「沒有登入身分」的自己
+		var admins = List.of(account("A", true), account("B", false), account(null, false));
+		assertEquals(List.of(false, true, false), selfColumn(AdminController.toRows(admins, "B")));
+		assertEquals(List.of(false, false, false), selfColumn(AdminController.toRows(admins, "nope")));
+		assertEquals(List.of(false, false, false), selfColumn(AdminController.toRows(admins, null)));
+	}
+
+	@Test
+	void changePassRefusesBlank() {
+		Admin admin = stored("P", true, controller.authUtils.makeKey());
+		String pass = admin.getPass();
+		String key = admin.getKey();
+		for (String blank : new String[] { null, "", "  " }) {
+			JsonResult<?> result = controller.changePassOver("P", blank, false);
+			assertFalse(result.isSuccess());
+			assertEquals("500", result.getStatus());
+			assertNotNull(messages.get("loginStr.error2"));
+			assertEquals(messages.get("loginStr.error2"), result.getMsg());
+
+			Admin after = sql.findById("P", Admin.class);
+			assertTrue(pass.equals(after.getPass()));
+			assertEquals(Boolean.TRUE, after.getAuth());
+			assertTrue(key.equals(after.getKey()));
 		}
 	}
 
@@ -395,7 +428,8 @@ class AdminControllerTest {
 
 	@Test
 	void pageDataReturnsRowsCountAndBrand() {
-		ContextHolder.currentSet(new FakeContext("/adminPage/admin/pageData").session("limit", "20"));
+		ContextHolder.currentSet(new FakeContext("/adminPage/admin/pageData").session("limit", "20")
+				.session("admin", account("A", true)));
 		ReflectUtil.setFieldValue(controller, "projectName", "P");
 		ReflectUtil.setFieldValue(controller, "adminService", new AdminService() {
 			@Override
@@ -419,12 +453,43 @@ class AdminControllerTest {
 		for (Object row : rows) {
 			assertFalse(((Map<?, ?>) row).containsKey("pass"));
 		}
+		assertEquals(List.of(true, false), selfColumn(rows));
 		assertEquals(true, data.get("brandLogoSet"));
 		assertEquals("P", data.get("projectName"));
 
 		settings.set("brandLogoExt", "");
 		Map<?, ?> noLogo = (Map<?, ?>) controller.pageData(new Page<>()).getObj();
 		assertEquals(false, noLogo.get("brandLogoSet"));
+	}
+
+	/** 判斷不出登入身分時照樣列出，只是沒有一列是自己 */
+	@Test
+	void pageDataWithoutIdentityMarksNoRow() {
+		AdminService service = new AdminService() {
+			@Override
+			public Page search(Page page) {
+				page.setRecords(List.of(account("A", true)));
+				return page;
+			}
+
+			@Override
+			public Admin getByToken(String token) {
+				return null;
+			}
+
+			@Override
+			public Admin getByCreditKey(String creditKey) {
+				return null;
+			}
+		};
+		controller.adminService = service;
+		// getAdmin() 用的是父類別自己的那個欄位
+		ReflectUtil.setFieldValue(controller, ReflectUtil.getField(BaseController.class, "adminService"), service);
+
+		JsonResult<?> result = controller.pageData(new Page<>());
+
+		assertTrue(result.isSuccess());
+		assertEquals(List.of(false), selfColumn((List<?>) ((Map<?, ?>) result.getObj()).get("records")));
 	}
 
 	@Test
@@ -467,7 +532,7 @@ class AdminControllerTest {
 
 		assertTrue(controller.del(target.getId()).isSuccess());
 		assertNull(sql.findById(target.getId(), Admin.class));
-		assertTrue(controller.addOver(edited.getId(), edited.getName(), edited.getApi(), 1, null).isSuccess());
+		assertTrue(controller.addOver(edited.getId(), edited.getName(), edited.getApi(), 1, null, null).isSuccess());
 		assertEquals(1, sql.findById(edited.getId(), Admin.class).getType());
 	}
 

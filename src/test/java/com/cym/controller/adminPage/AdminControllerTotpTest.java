@@ -513,6 +513,80 @@ class AdminControllerTotpTest {
 		assertTrue(second.get("key").equals(stored(other).getKey()));
 	}
 
+	// ───────────── 密碼與兩步驗證互不影響 ─────────────
+
+	/** 每次隨機的密碼 */
+	private static String newPass() {
+		return "Aa1" + UUID.randomUUID();
+	}
+
+	private Admin login(String name, String pass) {
+		return controller.adminService.login(name, pass);
+	}
+
+	@Test
+	void changePassIgnoresAuth() throws Exception {
+		Admin on = account("on", controller.authUtils.makeKey());
+		for (Admin admin : new Admin[] { on, other }) {
+			for (Boolean auth : new Boolean[] { false, true, null }) {
+				Map<String, Object> before = new HashMap<>(row(admin));
+				String pass = newPass();
+
+				assertSuccess(controller.changePassOver(admin.getId(), pass, auth));
+
+				assertNotNull(login(admin.getName(), pass), "新密碼應該可以登入");
+				Map<String, Object> after = new HashMap<>(row(admin));
+				for (String changed : new String[] { "pass", "update_time" }) {
+					assertTrue(before.containsKey(changed), changed);
+					before.remove(changed);
+					after.remove(changed);
+				}
+				assertTrue(before.equals(after), admin.getName() + " auth=" + auth + "：只有密碼該變");
+			}
+		}
+	}
+
+	@Test
+	void changePassOfAMissingAccountWritesNothing() {
+		for (boolean auth : new boolean[] { true, false }) {
+			assertSuccess(controller.changePassOver("nope", newPass(), auth));
+
+			assertEquals(2L, db.sqlHelper.findAllCount(Admin.class), "auth=" + auth);
+		}
+	}
+
+	@Test
+	void addOverStoresPasswordOnlyWhenCreating() throws Exception {
+		String pass = newPass();
+		assertSuccess(controller.addOver(null, "with-pass", false, 0, null, pass));
+		assertNotNull(login("with-pass", pass), "新帳號應該可以用這個密碼登入");
+
+		// 空白當作沒帶：建得起來，但不能登入
+		for (String blank : new String[] { null, "", "  " }) {
+			String name = "no-pass-" + (blank == null ? "null" : blank.length());
+			assertSuccess(controller.addOver(null, name, false, 0, null, blank));
+			assertEquals(1L, controller.adminService.getCountByName(name));
+			assertTrue(login(name, blank) == null, name);
+		}
+
+		Object before = row(other).get("pass");
+		assertSuccess(controller.addOver(other.getId(), "renamed", false, 0, null, pass));
+		assertEquals("renamed", stored(other).getName());
+		assertTrue(before.equals(row(other).get("pass")), "編輯不應改到密碼");
+	}
+
+	/** 帶了資料庫沒有的 id 時，實際上會新增一列（換新 id），所以密碼要存 */
+	@Test
+	void addOverWithAnUnknownIdCreatesTheAccountWithItsPassword() {
+		String pass = newPass();
+
+		assertSuccess(controller.addOver("nope", "unknown-id", false, 0, null, pass));
+
+		assertTrue(db.sqlHelper.findById("nope", Admin.class) == null);
+		assertEquals(3L, db.sqlHelper.findAllCount(Admin.class));
+		assertNotNull(login("unknown-id", pass), "新帳號應該可以用這個密碼登入");
+	}
+
 	/** 設定時用過的碼不記錄，同一窗內可以馬上拿來關閉；開關都不作廢 creditKey */
 	@Test
 	void togglingKeepsTheCreditKeyAndDoesNotConsumeTheCode() {

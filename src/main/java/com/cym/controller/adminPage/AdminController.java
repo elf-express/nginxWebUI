@@ -42,6 +42,7 @@ import com.cym.service.TotpSetupStore;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.BaseController;
+import com.cym.utils.EncodePassUtils;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SendMailUtils;
 import com.google.zxing.BarcodeFormat;
@@ -96,7 +97,8 @@ public class AdminController extends BaseController {
 		setPage(page);
 		page = adminService.search(page);
 		Map<String, Object> data = new HashMap<>();
-		data.put("records", toRows(page.getRecords()));
+		Admin current = getAdmin();
+		data.put("records", toRows(page.getRecords(), current == null ? null : current.getId()));
 		data.put("count", page.getCount());
 		data.put("curr", page.getCurr());
 		data.put("limit", page.getLimit());
@@ -119,18 +121,21 @@ public class AdminController extends BaseController {
 		return fields;
 	}
 
-	static List<Map<String, Object>> toRows(List<Admin> admins) {
+	/** selfId 是目前登入的帳號；判斷不出來時傳 null，每列的 self 都是 false */
+	static List<Map<String, Object>> toRows(List<Admin> admins, String selfId) {
 		List<Map<String, Object>> rows = new ArrayList<>();
 		for (Admin admin : admins) {
 			Map<String, Object> row = adminFields(admin);
 			row.put("keySet", keySet(admin));
+			row.put("self", selfId != null && selfId.equals(admin.getId()));
 			rows.add(row);
 		}
 		return rows;
 	}
 
+	/** pass 只在新增帳號時有效，空白當作沒帶 */
 	@Mapping("addOver")
-	public JsonResult addOver(String id, String name, Boolean api, Integer type, String[] parentId) {
+	public JsonResult addOver(String id, String name, Boolean api, Integer type, String[] parentId, String pass) {
 		// 只在新增或改名時檢查，規則上線前就有的名稱照樣能存；編輯沒送 name 時不會改到名稱
 		Admin adminOrg = StrUtil.isEmpty(id) ? null : sqlHelper.findById(id, Admin.class);
 		if (adminOrg == null || (name != null && !name.equals(adminOrg.getName()))) {
@@ -157,6 +162,10 @@ public class AdminController extends BaseController {
 		admin.setName(name);
 		admin.setApi(api);
 		admin.setType(type);
+		if (StrUtil.isNotBlank(pass)) {
+			// 雜湊很慢，先算好再取鎖
+			admin.setPass(EncodePassUtils.encode(pass));
+		}
 
 		synchronized (adminService) {
 			adminService.addOver(admin, parentId);
@@ -165,12 +174,15 @@ public class AdminController extends BaseController {
 		return renderSuccess();
 	}
 
+	/** 只改密碼；auth 照收但不作用，兩步驗證改由 totpEnable、totpDisable 開關 */
 	@Mapping("changePassOver")
 	public JsonResult changePassOver(String id, String pass, Boolean auth) {
+		if (StrUtil.isBlank(pass)) {
+			return renderError(m.get("loginStr.error2"));
+		}
 		Admin admin = new Admin();
 		admin.setId(id);
 		admin.setPass(pass);
-		admin.setAuth(auth);
 
 		adminService.changePassOver(admin);
 
