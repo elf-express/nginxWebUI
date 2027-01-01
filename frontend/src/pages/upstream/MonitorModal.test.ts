@@ -193,6 +193,22 @@ it.each(CLOSERS)('cannot be closed with %s while saving', async (_name, press) =
   expect(wrapper.emitted('close')).toHaveLength(1)
 })
 
+it('marks the fields and the submit button busy only while saving', async () => {
+  let finish!: () => void
+  vi.mocked(saveMonitorSetting).mockReturnValue(new Promise(resolve => { finish = resolve }))
+  await open()
+  const busy = () => [...document.querySelectorAll('.ant-modal [aria-busy="true"]')]
+  expect(busy()).toEqual([])
+  await submit()
+  expect(busy()).toHaveLength(2)
+  expect(busy()[0].contains(mail())).toBe(true)
+  expect(busy()[0].contains(document.getElementById('monitor-switch'))).toBe(true)
+  expect(busy()[1]).toBe(submitButton())
+  finish()
+  await flushPromises()
+  expect(busy()).toEqual([])
+})
+
 it.each([0, 400])('returns the focus to the button that opened it (%i ms after opening)', async wait => {
   const trigger = document.body.appendChild(document.createElement('button'))
   trigger.focus()

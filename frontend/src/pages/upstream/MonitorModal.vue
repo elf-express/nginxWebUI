@@ -91,24 +91,26 @@ const options = () => [
 
 <template>
   <Modal :open="visible" :title="t('upstreamStr.upstreamMonitor')" :width="450" :after-close="restoreFocus" @cancel="close">
-    <div class="monitor-field">
-      <label for="monitor-mail">{{ t('mailStr.recipient') }}</label>
-      <Input id="monitor-mail" class="monitor-mail" :value="mail" readonly />
-    </div>
-    <div v-if="noRecipient" class="monitor-goto">
-      <Button id="up-goto" type="link" class="monitor-link" :href="SMTP_CARD_URL" :disabled="submitting">
-        <template #icon><LinkOutlined aria-hidden="true" /></template>{{ t('mailStr.goToCard') }}
-      </Button>
-    </div>
-    <Alert id="up-hint" class="monitor-field" :type="noRecipient ? 'warning' : 'info'" show-icon role="status" :message="hint" />
-    <div class="monitor-field">
-      <label for="monitor-switch">{{ t('upstreamStr.upstreamMonitor') }}</label>
-      <Select id="monitor-switch" v-model:value="monitor" :options="options()" :disabled="submitting" class="monitor-select" />
+    <div :aria-busy="submitting ? 'true' : undefined">
+      <div class="monitor-field">
+        <label for="monitor-mail">{{ t('mailStr.recipient') }}</label>
+        <Input id="monitor-mail" class="monitor-mail" :value="mail" readonly />
+      </div>
+      <div v-if="noRecipient" class="monitor-goto">
+        <Button id="up-goto" type="link" class="monitor-link" :href="SMTP_CARD_URL" :disabled="submitting">
+          <template #icon><LinkOutlined aria-hidden="true" /></template>{{ t('mailStr.goToCard') }}
+        </Button>
+      </div>
+      <Alert id="up-hint" class="monitor-field" :type="noRecipient ? 'warning' : 'info'" show-icon role="status" :message="hint" />
+      <div class="monitor-field">
+        <label for="monitor-switch">{{ t('upstreamStr.upstreamMonitor') }}</label>
+        <Select id="monitor-switch" v-model:value="monitor" :options="options()" :disabled="submitting" class="monitor-select" />
+      </div>
     </div>
     <template #footer>
       <Button :disabled="submitting" @click="close">{{ t('commonStr.close') }}</Button>
       <Button id="up-test" :disabled="submitting" @click="testMail">{{ t('remoteStr.testMail') }}</Button>
-      <Button type="primary" :loading="submitting" @click="submit">{{ t('commonStr.submit') }}</Button>
+      <Button type="primary" :loading="submitting" :aria-busy="submitting ? 'true' : undefined" @click="submit">{{ t('commonStr.submit') }}</Button>
     </template>
   </Modal>
 </template>
