@@ -162,7 +162,7 @@ public class AdminController extends BaseController {
 		admin.setName(name);
 		admin.setApi(api);
 		admin.setType(type);
-		if (StrUtil.isNotBlank(pass)) {
+		if (adminOrg == null && StrUtil.isNotBlank(pass)) {
 			// 雜湊很慢，先算好再取鎖
 			admin.setPass(EncodePassUtils.encode(pass));
 		}
@@ -184,7 +184,10 @@ public class AdminController extends BaseController {
 		admin.setId(id);
 		admin.setPass(pass);
 
-		adminService.changePassOver(admin);
+		// 與刪除帳號同一把鎖，確認帳號還在之後、寫入之前不會被刪掉
+		synchronized (adminService) {
+			adminService.changePassOver(admin);
+		}
 
 		return renderSuccess();
 	}

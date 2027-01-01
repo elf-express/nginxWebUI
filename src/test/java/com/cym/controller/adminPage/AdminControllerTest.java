@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 
 import javax.imageio.ImageIO;
 
@@ -534,6 +535,22 @@ class AdminControllerTest {
 		assertNull(sql.findById(target.getId(), Admin.class));
 		assertTrue(controller.addOver(edited.getId(), edited.getName(), edited.getApi(), 1, null, null).isSuccess());
 		assertEquals(1, sql.findById(edited.getId(), Admin.class).getType());
+	}
+
+	@Test
+	void changePassUsesTheSameLock() {
+		int[] calls = { 0 };
+		AdminService service = new AdminService() {
+			@Override
+			public void changePassOver(Admin form) {
+				assertTrue(Thread.holdsLock(this), "Password changes must hold the admin mutation lock");
+				calls[0]++;
+			}
+		};
+		controller.adminService = service;
+
+		assertTrue(controller.changePassOver("A", UUID.randomUUID().toString(), null).isSuccess());
+		assertEquals(1, calls[0]);
 	}
 
 	private UploadedFile file(String name, int size) {
