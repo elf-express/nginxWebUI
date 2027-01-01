@@ -1,6 +1,8 @@
 import { get, post, postRaw, type JsonResult, type Params } from '../../shared/http'
 import type { TreeNode } from '../../shared/tree'
 
+export { fetchNginxStatus, saveNginxStatus } from '../../shared/mail'
+
 export interface FailedNode {
   id: string
   ip: string
@@ -39,13 +41,4 @@ export function runCmd(remoteIds: string[], cmd: string, interval?: string): Pro
   const params: Params = { remoteId: remoteIds, cmd }
   if (interval !== undefined) params.interval = interval
   return post<string>('/adminPage/remote/cmdOver', params)
-}
-
-export async function fetchNginxStatus(): Promise<{ mail: string; monitor: boolean }> {
-  const data = await post<{ mail: string | null; nginxMonitor: string }>('/adminPage/remote/nginxStatus')
-  return { mail: data.mail ?? '', monitor: data.nginxMonitor === 'true' }
-}
-
-export function saveNginxStatus(mail: string, monitor: boolean): Promise<void> {
-  return post('/adminPage/remote/nginxOver', { mail, nginxMonitor: monitor ? 'true' : 'false' })
 }

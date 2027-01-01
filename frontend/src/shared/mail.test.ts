@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { post } from './http'
-import { fetchMailSetting, isMailLike, saveMailSetting, sendTestMail, validateMail, type MailForm } from './mail'
+import {
+  fetchMailSetting, fetchNginxStatus, isMailLike, isRecipientList, saveMailSetting, saveNginxStatus, sendTestMail, SMTP_CARD_URL,
+  validateMail, type MailForm,
+} from './mail'
 
 vi.mock('./http', () => ({ post: vi.fn() }))
 
@@ -47,4 +50,35 @@ it('saveMailSetting forwards every form field including mail_pass', async () => 
 it('sendTestMail posts the mail address', async () => {
   await sendTestMail('a@b.c')
   expect(post).toHaveBeenLastCalledWith('/adminPage/admin/testMail', { mail: 'a@b.c' })
+})
+
+it.each(['a@b.c', 'a@b.c, d@e.f', 'a@b.c;d@e.f'])('isRecipientList accepts %s', list => {
+  expect(isRecipientList(list)).toBe(true)
+})
+
+it.each(['', 'abc', 'a@b.c,,d@e.f', 'a@b.c,', 'a@b@c', 'a @b.c', 'a@'])('isRecipientList rejects "%s"', list => {
+  expect(isRecipientList(list)).toBe(false)
+})
+
+it.each([
+  [{ mail: 'a@b.c', nginxMonitor: 'true' }, { mail: 'a@b.c', monitor: true }],
+  [{ mail: null, nginxMonitor: 'false' }, { mail: '', monitor: false }],
+  [{ mail: null, nginxMonitor: '' }, { mail: '', monitor: false }],
+  [{ mail: null, nginxMonitor: null }, { mail: '', monitor: false }],
+  [{ mail: null, nginxMonitor: 'TRUE' }, { mail: '', monitor: false }],
+])('fetchNginxStatus reads %o', async (data, expected) => {
+  vi.mocked(post).mockResolvedValueOnce(data)
+  expect(await fetchNginxStatus()).toEqual(expected)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/remote/nginxStatus')
+})
+
+it('saveNginxStatus sends the recipients and the switch', async () => {
+  await saveNginxStatus('a@b.c', true)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/remote/nginxOver', { mail: 'a@b.c', nginxMonitor: 'true' })
+  await saveNginxStatus('', false)
+  expect(post).toHaveBeenLastCalledWith('/adminPage/remote/nginxOver', { mail: '', nginxMonitor: 'false' })
+})
+
+it('links to the SMTP card on the administrator page', () => {
+  expect(SMTP_CARD_URL).toBe('/adminPage/admin#smtp-card')
 })
