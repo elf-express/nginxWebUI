@@ -4,12 +4,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import com.cym.upgrade.UpgradeProgress.Phase;
 import com.cym.upgrade.UpgradeProgress.Result;
@@ -20,7 +20,6 @@ import com.cym.utils.ReleaseVersion;
  * 升版作業的狀態。要求先把新階段寫進檔並回應，再由單一背景執行緒做事；兩邊改狀態都要經過 {@link #update}。
  */
 public class UpgradeJob {
-	private static final Pattern VERSION = Pattern.compile("\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}");
 	private static final Map<Phase, Set<Op>> LEGAL = Map.of(
 			Phase.idle, Set.of(Op.prepare, Op.status),
 			Phase.preparing, Set.of(Op.status),
@@ -90,7 +89,7 @@ public class UpgradeJob {
 	/** 查版號要連 docker 與 GitHub，不能佔著鎖；查完再檢查一次階段。 */
 	private UpgradeProgress prepare(UpgradeRequest request) throws IOException {
 		String refused = check(request);
-		if (refused == null && (request.version() == null || !VERSION.matcher(request.version()).matches())) {
+		if (refused == null && (request.version() == null || !UpgradeRequest.VERSION.matcher(request.version()).matches())) {
 			refused = "version";
 		}
 		if (refused != null) {
@@ -132,24 +131,27 @@ public class UpgradeJob {
 			});
 			case execute -> start(next -> next.phase = Phase.executing);
 			case confirm -> replaced ? start(next -> next.phase = Phase.selfReplacing)
-					: finish(progress.to.equals(progress.from) ? Result.success : Result.stopped);
+					: finish(progress.to != null && Objects.equals(progress.to, progress.from) ? Result.success : Result.stopped);
 			case rollback -> replaced ? start(next -> next.phase = Phase.rollingBack) : finish(Result.stopped);
 		};
 	}
 
 	/** 不合法時回拒絕代碼，合法回 null。 */
 	private synchronized String check(UpgradeRequest request) {
+		String jobId = request.jobId();
+		if (jobId == null && request.op() != Op.status) {
+			return "request";
+		}
 		if (!LEGAL.get(progress.phase).contains(request.op())) {
 			return "phase";
 		}
-		String jobId = request.jobId();
 		if (request.op() == Op.prepare) {
-			return jobId.equals(progress.jobId) ? "jobId" : null;
+			return Objects.equals(jobId, progress.jobId) ? "jobId" : null;
 		}
-		if (jobId != null && !jobId.equals(progress.jobId)) {
+		if (jobId != null && !Objects.equals(jobId, progress.jobId)) {
 			return "jobId";
 		}
-		return request.version() == null || request.version().equals(progress.to) ? null : "version";
+		return request.version() == null || Objects.equals(request.version(), progress.to) ? null : "version";
 	}
 
 	private UpgradeProgress finish(Result result) throws IOException {

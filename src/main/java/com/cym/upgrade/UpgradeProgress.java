@@ -1,16 +1,21 @@
 package com.cym.upgrade;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
@@ -18,6 +23,7 @@ import cn.hutool.json.JSONUtil;
 /** 升版進度，也是 socket 的回應。refused 與 healthy 只在回應出現，不寫進檔案。 */
 public class UpgradeProgress {
 	public static final String FILE = "progress.json";
+	private static final int MAX_BYTES = 65536;
 
 	public enum Phase {
 		idle, preparing, prepared, executing, executed, rollingBack, selfReplacing, done
@@ -43,10 +49,16 @@ public class UpgradeProgress {
 	public String refused;
 	public Boolean healthy;
 
-	/** 沒有檔案回 idle；檔案壞掉丟例外，不當成沒有作業。 */
+	/** 沒有檔案回 idle；檔案壞掉丟例外，不當成沒有作業。資料夾與 nginxwebui 共用，所以不跟隨符號連結。 */
 	public static UpgradeProgress read(Path dir) throws IOException {
+		Path file = dir.resolve(FILE);
 		try {
-			return parse(Files.readString(dir.resolve(FILE)));
+			if (!Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+				throw new IOException("upgrade progress is not a regular file");
+			}
+			try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+				return parse(new String(input.readNBytes(MAX_BYTES), StandardCharsets.UTF_8));
+			}
 		} catch (NoSuchFileException e) {
 			return new UpgradeProgress();
 		}
@@ -57,9 +69,9 @@ public class UpgradeProgress {
 			JSONObject object = JSONUtil.parseObj(json);
 			UpgradeProgress progress = new UpgradeProgress();
 			progress.phase = Phase.valueOf(object.getStr("phase"));
-			progress.jobId = object.getStr("jobId");
-			progress.from = object.getStr("from");
-			progress.to = object.getStr("to");
+			progress.jobId = matching(UpgradeRequest.JOB_ID, object.getStr("jobId"));
+			progress.from = matching(UpgradeRequest.VERSION, object.getStr("from"));
+			progress.to = matching(UpgradeRequest.VERSION, object.getStr("to"));
 			progress.result = object.getStr("result") == null ? null : Result.valueOf(object.getStr("result"));
 			progress.failedStep = object.getStr("failedStep");
 			progress.reason = object.getStr("reason");
@@ -76,17 +88,34 @@ public class UpgradeProgress {
 		}
 	}
 
-	/** 先寫暫存檔再改名，讀的人不會看到寫一半的檔。 */
-	void write(Path dir) throws IOException {
-		Path temp = dir.resolve(FILE + ".tmp");
-		try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-			ByteBuffer buffer = ByteBuffer.wrap(fields().toString().getBytes(StandardCharsets.UTF_8));
-			while (buffer.hasRemaining()) {
-				channel.write(buffer);
-			}
-			channel.force(true);
+	private static String matching(Pattern format, String value) {
+		if (value != null && !format.matcher(value).matches()) {
+			throw new IllegalArgumentException("unexpected format");
 		}
-		Files.move(temp, dir.resolve(FILE), StandardCopyOption.ATOMIC_MOVE);
+		return value;
+	}
+
+	/** 先寫暫存檔再改名，讀的人不會看到寫一半的檔。暫存檔一定是自己新建的，不會寫進別人預先放的連結。 */
+	void write(Path dir) throws IOException {
+		Path temp = temporary(dir, FILE);
+		try {
+			try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+				ByteBuffer buffer = ByteBuffer.wrap(fields().toString().getBytes(StandardCharsets.UTF_8));
+				while (buffer.hasRemaining()) {
+					channel.write(buffer);
+				}
+				channel.force(true);
+			}
+			Files.move(temp, dir.resolve(FILE), StandardCopyOption.ATOMIC_MOVE);
+		} catch (IOException e) {
+			Files.deleteIfExists(temp);
+			throw e;
+		}
+	}
+
+	/** 同資料夾裡猜不到的暫存名。 */
+	static Path temporary(Path dir, String name) {
+		return dir.resolve(name + "." + UUID.randomUUID() + ".tmp");
 	}
 
 	/** 回應用的一行 JSON。 */

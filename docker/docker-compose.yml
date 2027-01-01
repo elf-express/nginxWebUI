@@ -162,6 +162,8 @@ services:
     environment:
       # 這份 Compose 檔的版次；新版 image 的 compose-revision 標籤比它大時，要先照發版說明更新 Compose 檔
       NWU_COMPOSE_REVISION: "1"
+      # 只給測試與試車用：改查別的新版來源；留空是團隊正式 Release
+      NWU_RELEASE_URL: "${NWU_RELEASE_URL:-}"
     entrypoint: ["tini", "--", "java", "-Xmx64m", "-cp", "/home/nginxWebUI.jar", "com.cym.upgrade.UpgraderMain"]
     healthcheck:
       test: ["CMD", "java", "-Xmx64m", "-cp", "/home/nginxWebUI.jar", "com.cym.upgrade.UpgraderMain", "health"]

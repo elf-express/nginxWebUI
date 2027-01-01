@@ -8,8 +8,10 @@ import java.util.regex.Pattern;
 
 /** socket 收到的一行要求。只認得固定的幾個欄位，其他一律拒絕。 */
 public record UpgradeRequest(Op op, String jobId, String version, boolean health) {
+	/** 一行的上限，不含換行。 */
 	public static final int MAX_BYTES = 4096;
-	private static final Pattern JOB_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
+	static final Pattern JOB_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
+	static final Pattern VERSION = Pattern.compile("\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}");
 	// 一般 JSON 函式庫會放過重複欄位與結尾多餘的字，所以自己比對這種單層格式。
 	private static final Pattern FIELD = Pattern.compile("\\s*+\"([A-Za-z]++)\"\\s*+:\\s*+(\"[^\"\\\\\\p{Cntrl}]*+\"|[a-z0-9]++)\\s*+");
 

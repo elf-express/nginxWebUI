@@ -63,9 +63,9 @@ public class UpgradeClient {
 		}
 	}
 
-	/** 在期限內讀完一行（非阻塞的 channel）；太長或一行之後還有資料丟 ProtocolException。 */
+	/** 在期限內讀完一行（非阻塞的 channel），max 不含換行；太長或一行之後還有資料丟 ProtocolException。 */
 	static String readLine(SocketChannel channel, int max, Duration timeout) throws IOException {
-		ByteBuffer buffer = ByteBuffer.allocate(max);
+		ByteBuffer buffer = ByteBuffer.allocate(max + 1);
 		long deadline = System.nanoTime() + timeout.toNanos();
 		boolean tooLong = false;
 		try (Selector selector = Selector.open()) {

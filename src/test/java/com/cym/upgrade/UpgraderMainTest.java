@@ -76,8 +76,27 @@ class UpgraderMainTest {
 	}
 
 	@Test
+	void theLimitCountsTheLineWithoutItsNewline() throws Exception {
+		String line = "{\"v\":1,\"op\":\"status\"}";
+		String biggest = line + " ".repeat(UpgradeRequest.MAX_BYTES - line.length());
+		assertNull(raw(biggest + "\n").refused);
+		assertEquals("request", raw(biggest + " \n").refused);
+	}
+
+	@Test
+	void leftoversInTheSharedFolderDoNotBlockTheStart() throws Exception {
+		server.close();
+		Path victim = Files.writeString(dir.resolve("victim"), "secret");
+		Files.createDirectories(dir.resolve(UpgradeClient.SOCKET + ".tmp").resolve("child"));
+		Files.createSymbolicLink(dir.resolve(UpgradeClient.SOCKET), victim);
+		server = serve(Duration.ofSeconds(10));
+		assertEquals(Phase.idle, client.call("status", null, null, false).phase);
+		assertEquals("secret", Files.readString(victim));
+	}
+
+	@Test
 	void aBrokenProgressWriteDropsOnlyThatConnection() throws Exception {
-		Files.createDirectory(dir.resolve(UpgradeProgress.FILE + ".tmp"));
+		Files.createDirectories(dir.resolve(UpgradeProgress.FILE).resolve("child"));
 		assertThrows(IOException.class, () -> client.call("prepare", "job-1", "5.10.23", false));
 		assertEquals(Phase.idle, client.call("status", null, null, false).phase);
 	}

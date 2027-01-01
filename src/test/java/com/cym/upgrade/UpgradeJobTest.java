@@ -75,7 +75,7 @@ class UpgradeJobTest {
 		byte[] before = Files.readAllBytes(dir.resolve(UpgradeProgress.FILE));
 		Phase next = LEGAL.get(phase).get(op);
 
-		UpgradeProgress answer = job().handle(request(op, op == Op.prepare ? "job-2" : phase == Phase.idle ? null : "job-1"));
+		UpgradeProgress answer = job().handle(request(op, op == Op.prepare ? "job-2" : op == Op.status && phase == Phase.idle ? null : "job-1"));
 
 		if (next == null) {
 			assertRefused("phase", phase, answer, before);
@@ -152,6 +152,24 @@ class UpgradeJobTest {
 	}
 
 	@Test
+	void requestsBuiltWithoutAJobIdAreRefused() throws Exception {
+		save(Phase.prepared, "5.10.22");
+		byte[] before = Files.readAllBytes(dir.resolve(UpgradeProgress.FILE));
+		for (Op op : List.of(Op.prepare, Op.execute, Op.confirm, Op.rollback)) {
+			assertRefused("request", Phase.prepared, job().handle(request(op, null)), before);
+		}
+	}
+
+	@Test
+	void confirmWithoutRecordedVersionsIsNotASuccess() throws Exception {
+		UpgradeProgress progress = save(Phase.prepared, null);
+		assertEquals(Result.stopped, job().handle(request(Op.confirm, "job-1")).result);
+		progress.to = null;
+		progress.write(dir);
+		assertEquals(Result.stopped, job().handle(request(Op.confirm, "job-1")).result);
+	}
+
+	@Test
 	void statusChecksHealthOnlyWhenAsked() throws Exception {
 		UpgradeJob job = job();
 		assertNull(job.handle(new UpgradeRequest(Op.status, null, null, false)).healthy);
@@ -164,7 +182,8 @@ class UpgradeJobTest {
 	void aFailedWriteLeavesTheJobUnchanged() throws Exception {
 		save(Phase.prepared, "5.10.22");
 		UpgradeJob job = job();
-		Files.createDirectory(dir.resolve(UpgradeProgress.FILE + ".tmp"));
+		Files.delete(dir.resolve(UpgradeProgress.FILE));
+		Files.createDirectories(dir.resolve(UpgradeProgress.FILE).resolve("child"));
 		assertThrows(IOException.class, () -> job.handle(request(Op.execute, "job-1")));
 		assertEquals(Phase.prepared, job.handle(request(Op.status, null)).phase);
 		assertEquals(List.of(), tasks);

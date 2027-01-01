@@ -102,8 +102,7 @@ public final class UpgraderMain {
 			this.job = job;
 			this.readTimeout = readTimeout;
 			// 權限設好才改成正式名稱，也順便換掉上次留下的檔案
-			Path temp = dir.resolve(UpgradeClient.SOCKET + ".tmp");
-			Files.deleteIfExists(temp);
+			Path temp = UpgradeProgress.temporary(dir, UpgradeClient.SOCKET);
 			channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
 			try {
 				channel.bind(UnixDomainSocketAddress.of(temp));
@@ -111,6 +110,7 @@ public final class UpgraderMain {
 				Files.move(temp, socket, StandardCopyOption.ATOMIC_MOVE);
 			} catch (IOException e) {
 				channel.close();
+				Files.deleteIfExists(temp);
 				throw e;
 			}
 		}

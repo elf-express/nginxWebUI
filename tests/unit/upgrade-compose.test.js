@@ -62,6 +62,11 @@ test('the image carries the Docker CLI and its Compose plugin', () => {
   assert.match(dockerfile, /^ +docker-cli-compose \\$/m);
 });
 
+test('the release url can be replaced for tests and defaults to the team release', () => {
+  assert.deepEqual(servicesWith('NWU_RELEASE_URL'), ['upgrader']);
+  assert.match(service('upgrader'), /^ {6}NWU_RELEASE_URL: "\$\{NWU_RELEASE_URL:-\}"$/m);
+});
+
 test('nginxwebui carries the install mark', () => {
   assert.deepEqual(servicesWith('project.upgraderInstalled'), ['nginxwebui']);
   assert.match(service('nginxwebui'), /^ {6}project\.upgraderInstalled: "true"$/m);

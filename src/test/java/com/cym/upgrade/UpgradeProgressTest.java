@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -64,6 +66,57 @@ class UpgradeProgressTest {
 			Files.writeString(dir.resolve(UpgradeProgress.FILE), text);
 			assertThrows(IOException.class, () -> UpgradeProgress.read(dir), text);
 		}
+	}
+
+	@Test
+	void writeNeverFollowsLinksOthersLeftInTheSharedFolder() throws Exception {
+		Path victim = Files.writeString(dir.resolve("victim"), "secret");
+		Path shared = Files.createDirectory(dir.resolve("upgrade"));
+		Files.createSymbolicLink(shared.resolve(UpgradeProgress.FILE + ".tmp"), victim);
+		Files.createSymbolicLink(shared.resolve(UpgradeProgress.FILE), victim);
+
+		full().write(shared);
+
+		assertEquals("secret", Files.readString(victim));
+		assertTrue(Files.isRegularFile(shared.resolve(UpgradeProgress.FILE), LinkOption.NOFOLLOW_LINKS));
+		assertEquals("job-1", UpgradeProgress.read(shared).jobId);
+	}
+
+	@Test
+	void writtenFileIsReadableByTheOtherContainer() throws Exception {
+		full().write(dir);
+		assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve(UpgradeProgress.FILE))));
+	}
+
+	@Test
+	void failedWriteLeavesNoTemporaryFile() throws Exception {
+		Files.createDirectories(dir.resolve(UpgradeProgress.FILE).resolve("child"));
+		assertThrows(IOException.class, () -> full().write(dir));
+		assertEquals(1, Files.list(dir).count());
+	}
+
+	@Test
+	void readRefusesAnythingButARegularFile() throws Exception {
+		full().write(dir);
+		Path real = Files.move(dir.resolve(UpgradeProgress.FILE), dir.resolve("real"));
+		Path file = dir.resolve(UpgradeProgress.FILE);
+		Files.createSymbolicLink(file, real);
+		assertThrows(IOException.class, () -> UpgradeProgress.read(dir));
+		Files.delete(real);
+		assertThrows(IOException.class, () -> UpgradeProgress.read(dir), "dangling link");
+		Files.delete(file);
+		Files.createDirectory(file);
+		assertThrows(IOException.class, () -> UpgradeProgress.read(dir), "directory");
+	}
+
+	@Test
+	void readRefusesFieldsWithAnotherFormat() throws Exception {
+		for (String field : List.of("\"jobId\":\"../../etc\"", "\"jobId\":\"\"", "\"from\":\"latest\"", "\"to\":\"5.10.23 --privileged\"")) {
+			Files.writeString(dir.resolve(UpgradeProgress.FILE), "{\"phase\":\"prepared\"," + field + "}");
+			assertThrows(IOException.class, () -> UpgradeProgress.read(dir), field);
+		}
+		Files.writeString(dir.resolve(UpgradeProgress.FILE), "{\"phase\":\"idle\",\"jobId\":null}");
+		assertNull(UpgradeProgress.read(dir).jobId);
 	}
 
 	private static UpgradeProgress full() {
