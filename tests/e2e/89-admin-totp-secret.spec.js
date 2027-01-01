@@ -54,6 +54,13 @@ async function validCode(key, avoid = []) {
 
 const wrongCode = (key) => WRONG.find((code) => !nearby(key).includes(code));
 
+async function ok(res) {
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  expect(body.success).toBe(true);
+  return body.obj;
+}
+
 test.describe('admin TOTP secret', () => {
   test.describe.configure({ mode: 'serial' });
 
@@ -77,12 +84,6 @@ test.describe('admin TOTP secret', () => {
   let messages;
   // E-768: a code is accepted once per time window, so the next login of A needs a later window
   let lastWindowOfA;
-
-  async function ok(res) {
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    return body.obj;
-  }
 
   async function secretOf(id) {
     return (await ok(await apiPost(root, url + '/totpSecret', { form: { id } }))).key;
@@ -421,13 +422,6 @@ test.describe('two-step verification endpoints', () => {
     if (previousNoCopyPrompt === undefined) delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
     else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
   });
-
-  async function ok(res) {
-    expect(res.status()).toBe(200);
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    return body.obj;
-  }
 
   /** 業務失敗：HTTP 200、不快取、訊息與 status 照介面表 */
   async function expectRefused(res, key, status = '500') {

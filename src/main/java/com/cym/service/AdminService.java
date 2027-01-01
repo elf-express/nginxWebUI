@@ -160,7 +160,7 @@ public class AdminService {
 	public void changePassOver(Admin form) {
 		Admin admin = new Admin();
 		admin.setId(form.getId());
-		// 雜湊很慢，先算好再取鎖
+		// 雜湊很慢，先算好再取 creditService 的鎖
 		admin.setPass(EncodePassUtils.encode(form.getPass()));
 
 		creditService.runWithRevocation(() -> {
