@@ -365,23 +365,27 @@ onBeforeUnmount(() => {
 <template>
   <PageFrame title-key="menuStr.conf" :load-error="loadError" :load-message="outdated" @reload="load">
     <template #toolbar>
-      <template v-if="data">
-        <Button data-action="compare" @click="compare">{{ t('confStr.compare') }}</Button>
-        <template v-if="canWrite">
-          <Button data-action="verify" :disabled="busy || !documentReady" @click="runCheck">{{ t('confStr.verifyFile') }}</Button>
-          <Button data-action="replace" :disabled="busy || !documentReady" @click="runReplace">{{ t('confStr.replaceFile') }}</Button>
-          <Button data-action="reload" :disabled="busy || switching" @click="runReload">{{ t('confStr.reload') }}</Button>
-        </template>
-        <Button data-action="test-conn" :disabled="busy || switching" @click="runConnectivity">{{ t('confStr.testConn') }}</Button>
-        <template v-if="canWrite">
-          <Button v-if="!editMode" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
-          <Button v-else data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
+      <div v-if="data" class="conf-tools">
+        <div class="conf-tool-group" role="group" :aria-label="t('confStr.groupView')">
+          <Button data-action="compare" @click="compare">{{ t('confStr.compare') }}</Button>
+          <Button v-if="canWrite" data-action="verify" :disabled="busy || !documentReady" @click="runCheck">{{ t('confStr.verifyFile') }}</Button>
+          <Button data-action="test-conn" :disabled="busy || switching" @click="runConnectivity">{{ t('confStr.testConn') }}</Button>
+        </div>
+        <div v-if="canWrite" class="conf-tool-group" role="group" :aria-label="t('confStr.groupEdit')">
+          <Button v-if="!editMode" type="primary" data-action="edit-mode" :disabled="busy || !canEnterEdit" @click="enterEdit">{{ t('confStr.editMode') }}</Button>
+          <Button v-else type="primary" data-action="exit-edit" :disabled="busy" @click="exitEdit">{{ t('confStr.exitEdit') }}</Button>
+        </div>
+        <div v-if="canWrite" class="conf-tool-group" role="group" :aria-label="t('confStr.groupService')">
           <Button data-action="start" :disabled="busy || switching" @click="openCommand('cmdStart')">{{ t('confStr.start') }}</Button>
-          <Button data-action="stop" :disabled="busy || switching" @click="openCommand('cmdStop')">{{ t('confStr.stop') }}</Button>
-        </template>
-      </template>
-      <Button v-if="data" data-action="bak-open" @click="openBackups">{{ t('bakStr.bakFile') }}</Button>
-      <NginxStatusMark v-if="data" :raw="statusRaw" />
+          <Button data-action="reload" :disabled="busy || switching" @click="runReload">{{ t('confStr.reload') }}</Button>
+          <Button danger data-action="stop" :disabled="busy || switching" @click="openCommand('cmdStop')">{{ t('confStr.stop') }}</Button>
+        </div>
+        <div class="conf-tool-group" role="group" :aria-label="t('confStr.groupFile')">
+          <Button v-if="canWrite" danger data-action="replace" :disabled="busy || !documentReady" @click="runReplace">{{ t('confStr.replaceFile') }}</Button>
+          <Button data-action="bak-open" @click="openBackups">{{ t('bakStr.bakFile') }}</Button>
+        </div>
+        <NginxStatusMark :raw="statusRaw" />
+      </div>
     </template>
     <template v-if="data">
       <Alert v-if="roleSettled && !canWrite" type="info" show-icon class="conf-readonly" :message="t('spaStr.readOnlyConf')" />
@@ -411,6 +415,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.conf-tools { display: flex; flex: 1; flex-wrap: wrap; gap: 8px 16px; }
+.conf-tool-group { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 619px) {
+  .conf-tool-group { flex-basis: 100%; }
+}
 .conf-readonly { margin-bottom: 12px; }
 .conf-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .conf-columns :deep(.panel-title) {

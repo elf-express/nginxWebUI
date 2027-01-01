@@ -44,6 +44,7 @@ function act(w: Awaited<ReturnType<typeof show>>, action: string) {
 async function confirm(key: string) {
   const args = vi.mocked(Modal.confirm).mock.lastCall![0]
   expect(args.content).toBe(key)
+  expect(args.okButtonProps?.danger).toBe(true)
   await args.onOk!()
   await flushPromises()
 }
