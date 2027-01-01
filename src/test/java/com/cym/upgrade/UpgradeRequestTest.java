@@ -109,7 +109,7 @@ class UpgradeRequestTest {
 	}
 
 	private UpgradeProgress prepare(String version, Supplier<String> current, Supplier<String> latest) throws Exception {
-		UpgradeJob job = new UpgradeJob(dir, UpgradeJobTest.NO_DOCKER, current, latest, () -> true, UpgradeJobTest.CLOCK, task -> {
+		UpgradeJob job = new UpgradeJob(dir, new ComposeCommand(UpgradeJobTest.NO_DOCKER, "self", 1), null, current, latest, () -> true, UpgradeJobTest.CLOCK, task -> {
 		});
 		return job.handle(new UpgradeRequest(Op.prepare, "job-1", version, false));
 	}

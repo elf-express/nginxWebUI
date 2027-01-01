@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -12,6 +13,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -24,6 +27,8 @@ import cn.hutool.json.JSONUtil;
 public class UpgradeProgress {
 	public static final String FILE = "progress.json";
 	private static final int MAX_BYTES = 65536;
+	private static final Pattern TEMPORARY = Pattern
+			.compile("(?:" + Pattern.quote(FILE) + "|" + Pattern.quote(UpgradeClient.SOCKET) + ")\\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.tmp");
 
 	public enum Phase {
 		idle, preparing, prepared, executing, executed, rollingBack, selfReplacing, done
@@ -57,7 +62,11 @@ public class UpgradeProgress {
 				throw new IOException("upgrade progress is not a regular file");
 			}
 			try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-				return parse(new String(input.readNBytes(MAX_BYTES), StandardCharsets.UTF_8));
+				byte[] bytes = input.readNBytes(MAX_BYTES + 1);
+				if (bytes.length > MAX_BYTES) {
+					throw new IOException("upgrade progress is too big");
+				}
+				return parse(new String(bytes, StandardCharsets.UTF_8));
 			}
 		} catch (NoSuchFileException e) {
 			return new UpgradeProgress();
@@ -106,10 +115,28 @@ public class UpgradeProgress {
 				}
 				channel.force(true);
 			}
+			// nginxwebui 要讀得到，不靠 umask；暫存檔被換成連結時不能改到別的檔
+			Files.getFileAttributeView(temp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+					.setPermissions(PosixFilePermissions.fromString("rw-r--r--"));
 			Files.move(temp, dir.resolve(FILE), StandardCopyOption.ATOMIC_MOVE);
 		} catch (IOException e) {
 			Files.deleteIfExists(temp);
 			throw e;
+		}
+	}
+
+	/** 啟動時清掉上次中斷留下的暫存檔：名稱要完全符合 {@link #temporary}，而且只刪一般檔與 socket。 */
+	static void removeTemporary(Path dir) throws IOException {
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(dir)) {
+			for (Path file : files) {
+				if (!TEMPORARY.matcher(file.getFileName().toString()).matches()) {
+					continue;
+				}
+				BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+				if (attributes.isRegularFile() || attributes.isOther()) {
+					Files.deleteIfExists(file);
+				}
+			}
 		}
 	}
 

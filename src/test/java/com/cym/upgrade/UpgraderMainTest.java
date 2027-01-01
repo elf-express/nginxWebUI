@@ -149,7 +149,7 @@ class UpgraderMainTest {
 	}
 
 	private UpgraderMain.Server serve(Duration readTimeout) throws IOException {
-		UpgradeJob job = new UpgradeJob(dir, UpgradeJobTest.NO_DOCKER, () -> "5.10.22",
+		UpgradeJob job = new UpgradeJob(dir, new ComposeCommand(UpgradeJobTest.NO_DOCKER, "self", 1), null, () -> "5.10.22",
 				() -> "{\"tag_name\":\"v5.10.23\",\"html_url\":\"https://github.com/elf-express/nginxWebUI/releases/tag/v5.10.23\"}", () -> true,
 				UpgradeJobTest.CLOCK, task -> {
 				});

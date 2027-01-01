@@ -3,11 +3,19 @@ package com.cym.upgrade;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -86,6 +94,55 @@ class UpgradeProgressTest {
 	void writtenFileIsReadableByTheOtherContainer() throws Exception {
 		full().write(dir);
 		assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve(UpgradeProgress.FILE))));
+	}
+
+	@Test
+	void writtenFileDoesNotDependOnTheUmask() throws Exception {
+		Process process = new ProcessBuilder("sh", "-c", "umask 077; exec \"$@\"", "sh", ProcessHandle.current().info().command().orElseThrow(), "-cp",
+				System.getProperty("java.class.path"), UpgradeProgressTest.class.getName(), dir.toString()).inheritIO().start();
+		assertEquals(0, process.waitFor());
+		assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve(UpgradeProgress.FILE))));
+	}
+
+	/** 給上一個測試用：在另一個 umask 的行程裡寫一次。 */
+	public static void main(String[] args) throws Exception {
+		full().write(Path.of(args[0]));
+	}
+
+	@Test
+	void readRefusesAFileThatIsTooBig() throws Exception {
+		full().write(dir);
+		Path file = dir.resolve(UpgradeProgress.FILE);
+		String json = Files.readString(file);
+		Files.writeString(file, json + " ".repeat(65536 - json.length()));
+		assertEquals("job-1", UpgradeProgress.read(dir).jobId);
+		Files.writeString(file, json + " ".repeat(65537 - json.length()));
+		assertThrows(IOException.class, () -> UpgradeProgress.read(dir));
+	}
+
+	@Test
+	void removesOnlyItsOwnTemporaryFiles() throws Exception {
+		String id = "." + UUID.randomUUID() + ".tmp";
+		Path victim = Files.writeString(dir.resolve("victim"), "secret");
+		Files.writeString(dir.resolve(UpgradeProgress.FILE + id), "x");
+		try (ServerSocketChannel socket = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+			socket.bind(UnixDomainSocketAddress.of(dir.resolve(UpgradeClient.SOCKET + id)));
+		}
+		Set<String> kept = Set.of("victim", "web.json" + id, UpgradeProgress.FILE, UpgradeProgress.FILE + ".tmp", UpgradeClient.SOCKET + ".link.tmp");
+		for (String name : kept) {
+			Files.writeString(dir.resolve(name), "x");
+		}
+		Path folder = Files.createDirectory(dir.resolve(UpgradeProgress.FILE + "." + UUID.randomUUID() + ".tmp"));
+		Path link = Files.createSymbolicLink(dir.resolve(UpgradeProgress.FILE + "." + UUID.randomUUID() + ".tmp"), victim);
+
+		UpgradeProgress.removeTemporary(dir);
+
+		try (Stream<Path> files = Files.list(dir)) {
+			Set<String> expected = new HashSet<>(kept);
+			expected.add(folder.getFileName().toString());
+			expected.add(link.getFileName().toString());
+			assertEquals(expected, files.map(file -> file.getFileName().toString()).collect(Collectors.toSet()));
+		}
 	}
 
 	@Test

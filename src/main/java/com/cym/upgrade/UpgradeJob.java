@@ -3,6 +3,9 @@ package com.cym.upgrade;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -30,8 +33,13 @@ public class UpgradeJob {
 			Phase.selfReplacing, Set.of(Op.status),
 			Phase.done, Set.of(Op.prepare, Op.status));
 
+	/** 等對方下一個要求的期限（Spec 第 22 項）。 */
+	private static final Duration WAIT_LIMIT = Duration.ofMinutes(30);
+	private static final int KEPT_BACKUPS = 3;
+
 	private final Path dir;
-	private final DockerCli docker;
+	private final ComposeCommand compose;
+	private final BackupStore backups;
 	private final Supplier<String> currentVersion;
 	private final Supplier<String> latestRelease;
 	private final BooleanSupplier health;
@@ -41,15 +49,18 @@ public class UpgradeJob {
 
 	/**
 	 * @param dir            放進度檔的資料夾
+	 * @param compose        這台的 Compose 專案
+	 * @param backups        升版前備份
 	 * @param currentVersion 執行中的 nginxwebui 版號，查不到回 null
 	 * @param latestRelease  GitHub 最新正式版的回應內容，查不到回 null
 	 * @param health         這台是否正常（Spec 第 17 項）
 	 * @param worker         單一背景執行緒
 	 */
-	public UpgradeJob(Path dir, DockerCli docker, Supplier<String> currentVersion, Supplier<String> latestRelease, BooleanSupplier health, Clock clock,
-			Executor worker) throws IOException {
+	public UpgradeJob(Path dir, ComposeCommand compose, BackupStore backups, Supplier<String> currentVersion, Supplier<String> latestRelease,
+			BooleanSupplier health, Clock clock, Executor worker) throws IOException {
 		this.dir = dir;
-		this.docker = docker;
+		this.compose = compose;
+		this.backups = backups;
 		this.currentVersion = currentVersion;
 		this.latestRelease = latestRelease;
 		this.health = health;
@@ -59,6 +70,7 @@ public class UpgradeJob {
 	}
 
 	public UpgradeProgress handle(UpgradeRequest request) throws IOException {
+		expire();
 		if (request.op() == Op.prepare) {
 			return prepare(request);
 		}
@@ -74,6 +86,17 @@ public class UpgradeJob {
 		UpgradeProgress answer = progress.copy();
 		answer.refused = code;
 		return answer;
+	}
+
+	/** 已備妥太久沒收到下一個要求就中止，沒有動過任何容器。由服務定時呼叫；時間從 updatedAt 算，重啟後照樣算。 */
+	synchronized void expire() throws IOException {
+		if (progress.phase == Phase.prepared && clock.millis() - progress.updatedAt >= WAIT_LIMIT.toMillis()) {
+			update(next -> {
+				next.phase = Phase.done;
+				next.result = Result.stopped;
+				next.reason = "timeout";
+			});
+		}
 	}
 
 	/** 改進度並寫檔；寫檔失敗時記憶體裡的進度也不變。 */
@@ -164,12 +187,90 @@ public class UpgradeJob {
 	/** 進入要背景做事的階段。 */
 	private UpgradeProgress start(Consumer<UpgradeProgress> change) throws IOException {
 		UpgradeProgress started = update(change);
-		worker.execute(() -> work(started.phase));
+		worker.execute(() -> work(started));
 		return started;
 	}
 
-	/** 在背景執行緒做該階段的步驟；E-1013 Task 2–4 接上各階段。 */
-	private void work(Phase phase) {
-		UpgraderMain.log("phase " + phase);
+	/** 在背景執行緒做該階段的步驟；E-1013 Task 3、4 接上其他階段。 */
+	private void work(UpgradeProgress job) {
+		UpgraderMain.log("phase " + job.phase);
+		try {
+			if (job.phase == Phase.preparing) {
+				prepare(job.jobId, job.from, job.to);
+			}
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("phase " + job.phase + " could not be finished: " + e);
+		}
+	}
+
+	/** 空間 → 映像 → Compose 檔 → 備份，停在已備妥；任何一步失敗就中止，不更換容器。 */
+	private void prepare(String jobId, String from, String to) throws IOException {
+		String step = "compose";
+		String backup;
+		try {
+			Map<String, ComposeCommand.Running> running = compose.running();
+			step = "backup";
+			long needed = backups.requiredSpace();
+			step = "space";
+			if (backups.freeSpace() < needed) {
+				throw new IOException(needed + " bytes needed, " + backups.freeSpace() + " available");
+			}
+			step = "compose";
+			Map<String, String> repositories = new LinkedHashMap<>();
+			for (Map.Entry<String, ComposeCommand.Running> service : running.entrySet()) {
+				repositories.put(service.getKey(), ComposeCommand.repository(service.getValue().image()));
+			}
+			step = "pull";
+			for (String repository : new LinkedHashSet<>(repositories.values())) {
+				compose.pull(repository + ":" + to);
+			}
+			step = "compose";
+			compose.requireRevision(repositories.get(ComposeCommand.WEB) + ":" + to);
+			step = "pull";
+			tagOldImages(running, repositories, from);
+			step = "compose";
+			for (Map.Entry<String, String> service : repositories.entrySet()) {
+				compose.requireImage(running.get(service.getKey()).labels(), service.getKey(), to, service.getValue() + ":" + to);
+			}
+			step = "backup";
+			Map<String, BackupStore.Service> services = new LinkedHashMap<>();
+			running.forEach((name, now) -> services.put(name, new BackupStore.Service(repositories.get(name) + ":" + from, now.labels())));
+			BackupStore.Nginx nginx = backups.nginx(compose.nginxRunning(running.get(ComposeCommand.WEB).id()));
+			backup = backups.create(jobId, new BackupStore.Context(from, to, services, nginx)).toString();
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("prepare stopped at " + step + ": " + e.getMessage());
+			String failed = step;
+			update(next -> {
+				next.phase = Phase.done;
+				next.result = Result.stopped;
+				next.failedStep = failed;
+				next.reason = failed;
+			});
+			return;
+		}
+		try {
+			backups.prune(KEPT_BACKUPS);
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("old backups were not removed: " + e);
+		}
+		update(next -> {
+			next.phase = Phase.prepared;
+			next.backupPath = backup;
+		});
+	}
+
+	/** 退回不靠網路：把正在執行的映像標成舊版號。同名映像只標一次，不讓較舊的升版服務蓋掉 nginxwebui 的。 */
+	private void tagOldImages(Map<String, ComposeCommand.Running> running, Map<String, String> repositories, String from) throws IOException {
+		Map<String, String> tagged = new LinkedHashMap<>();
+		for (Map.Entry<String, ComposeCommand.Running> service : running.entrySet()) {
+			String repository = repositories.get(service.getKey());
+			String image = service.getValue().imageId();
+			String first = tagged.putIfAbsent(repository, image);
+			if (first == null) {
+				compose.tag(image, repository + ":" + from);
+			} else if (!first.equals(image)) {
+				UpgraderMain.log(service.getKey() + " runs another build of " + repository + ", it would return to " + from);
+			}
+		}
 	}
 }

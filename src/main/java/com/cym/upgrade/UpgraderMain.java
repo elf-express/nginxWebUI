@@ -7,6 +7,7 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -28,6 +29,9 @@ import com.cym.utils.GithubReleaseFetcher;
 /** upgrader 容器的入口。不帶參數是服務，只聽 Unix socket；health 給 healthcheck 用。 */
 public final class UpgraderMain {
 	private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+	private static final Duration EXPIRY_CHECK = Duration.ofSeconds(30);
+	private static final Path BACKUP = Path.of("/backup");
+	private static final Path HOME = Path.of("/home/nginxWebUI");
 	private static final Duration HEALTH_TIMEOUT = Duration.ofSeconds(5);
 
 	private UpgraderMain() {
@@ -42,7 +46,10 @@ public final class UpgraderMain {
 
 	static int run(String[] args, Path dir) throws IOException {
 		if (args.length == 0) {
-			try (Server server = new Server(dir, job(dir), READ_TIMEOUT)) {
+			UpgradeJob job = job(dir);
+			Executors.newSingleThreadScheduledExecutor(daemon("upgrade-timer")).scheduleWithFixedDelay(() -> expire(job), EXPIRY_CHECK.toSeconds(),
+					EXPIRY_CHECK.toSeconds(), TimeUnit.SECONDS);
+			try (Server server = new Server(dir, job, READ_TIMEOUT)) {
 				log("listening");
 				server.serve();
 			}
@@ -59,10 +66,32 @@ public final class UpgraderMain {
 		DockerCli docker = DockerCli.system();
 		String url = System.getenv("NWU_RELEASE_URL");
 		String releaseUrl = url == null || url.isBlank() ? VersionConfig.LATEST_URL : url;
+		ComposeCommand compose = new ComposeCommand(docker, System.getenv().getOrDefault("HOSTNAME", ""), installedRevision());
+		BackupStore backups = new BackupStore(BACKUP, HOME, docker, compose, BACKUP.toFile()::getUsableSpace, Clock.systemUTC());
+		try {
+			UpgradeProgress.removeTemporary(dir);
+			backups.removePartial();
+		} catch (IOException | DirectoryIteratorException e) {
+			log("leftovers were not removed: " + e);
+		}
 		ExecutorService worker = Executors.newSingleThreadExecutor(daemon("upgrade-job"));
 		// 第 17 項檢查由 E-1013 Task 3 接上；接上前一律回不正常
-		return new UpgradeJob(dir, docker, new ComposeCommand(docker, System.getenv().getOrDefault("HOSTNAME", ""))::runningVersion,
-				() -> GithubReleaseFetcher.fetch(releaseUrl), () -> false, Clock.systemUTC(), worker);
+		return new UpgradeJob(dir, compose, backups, compose::runningVersion, () -> GithubReleaseFetcher.fetch(releaseUrl), () -> false,
+				Clock.systemUTC(), worker);
+	}
+
+	/** Compose 檔寫的版次；沒有或看不懂當成 0，任何新映像都會要求先更新 Compose 檔。 */
+	private static int installedRevision() {
+		String revision = System.getenv().getOrDefault("NWU_COMPOSE_REVISION", "");
+		return revision.matches("[0-9]{1,9}") ? Integer.parseInt(revision) : 0;
+	}
+
+	private static void expire(UpgradeJob job) {
+		try {
+			job.expire();
+		} catch (IOException | RuntimeException e) {
+			log("the expiry check failed: " + e);
+		}
 	}
 
 	private static boolean healthy(Path dir) {
