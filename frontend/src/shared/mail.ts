@@ -33,11 +33,6 @@ export function missingMailFields(form: MailForm, passSet: boolean): (typeof REQ
   return REQUIRED.filter(key => !(key === 'mail_pass' && passSet) && form[key].trim() === '')
 }
 
-/** 回傳錯誤訊息的 i18n 鍵；通過回 null */
-export function validateMail(form: MailForm, passSet: boolean): string | null {
-  return missingMailFields(form, passSet).length ? 'mailStr.noFill' : null
-}
-
 export function sendTestMail(mail: string): Promise<void> {
   return post(`${base}/testMail`, { mail })
 }

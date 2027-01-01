@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { Alert, Input, Modal } from 'ant-design-vue'
+import { LinkOutlined } from '@ant-design/icons-vue'
+import { Alert, Button, Input, Modal } from 'ant-design-vue'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
+import { fetchNginxStatus, SMTP_CARD_URL } from '../../shared/mail'
 import { enableHa } from './haApi'
 import type { RemoteRow } from './types'
 
@@ -17,6 +19,7 @@ const error = ref('')
 const cleared = ref(false)
 const busy = ref(false)
 const composing = ref(false)
+const recipients = ref('')
 const errorBox = ref<HTMLElement | null>(null)
 const progressBox = ref<HTMLElement | null>(null)
 /** 每次開窗或關窗遞增；請求回來時不同，代表送出它的視窗已經不在 */
@@ -38,6 +41,18 @@ watch(() => props.open, open => {
   composing.value = false
   clearNotices()
   void focusField()
+}, { immediate: true })
+
+watch(() => props.open && !props.mailMissing, async wanted => {
+  recipients.value = ''
+  if (!wanted) return
+  const current = session
+  try {
+    const { mail } = await fetchNginxStatus()
+    if (current === session) recipients.value = mail.trim()
+  } catch {
+    // 收件人只供參考，讀不到就不顯示，照樣可以啟用
+  }
 }, { immediate: true })
 
 function edit(value: string) {
@@ -93,8 +108,15 @@ function cancel() {
     :confirm-loading="busy" :cancel-button-props="{ disabled: busy }" @ok="submit" @cancel="cancel"
   >
     <div class="ha-fields" :aria-busy="busy" @compositionstart="composing = true" @compositionend="composing = false">
+      <Alert v-if="mailMissing" id="ha-mail" type="warning" show-icon role="status" :message="t('remoteStr.haMail')">
+        <template #action>
+          <Button id="ha-goto" type="link" class="ha-goto" :href="SMTP_CARD_URL" :disabled="busy">
+            <template #icon><LinkOutlined aria-hidden="true" /></template>{{ t('mailStr.goToCard') }}
+          </Button>
+        </template>
+      </Alert>
+      <Alert v-else-if="recipients" id="ha-mail" type="info" show-icon role="status" :message="t('mailStr.recipientIs', recipients)" />
       <dl class="ha-node"><dt>{{ t('remoteStr.haStandby') }}</dt><dd>{{ row?.ip }}</dd></dl>
-      <Alert v-if="mailMissing" type="info" show-icon role="note" :message="t('remoteStr.haMail')" />
       <label for="ha-vip">{{ t('remoteStr.haVip') }}</label>
       <Input
         id="ha-vip" :value="vip" :readonly="busy" autocomplete="off" :placeholder="t('remoteStr.haPlaceholder')"
@@ -119,6 +141,7 @@ function cancel() {
 .ha-node { display: flex; gap: 12px; margin: 0; }
 .ha-node dt, .ha-hint { color: #52514E; }
 .ha-node dd, .ha-hint, .ha-error { margin: 0; }
+.ha-goto { height: auto; min-height: 22px; padding: 0 4px; }
 .ha-error { color: #C73E3E; }
 .ha-live { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); margin-top: 8px; }
 /* 沒有內容時不佔高度與間距；display: none 會讓它離開無障礙樹 */

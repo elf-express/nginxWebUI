@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { post } from './http'
 import {
-  fetchMailSetting, fetchNginxStatus, isMailLike, isRecipientList, saveMailSetting, saveNginxStatus, sendTestMail, SMTP_CARD_URL,
-  validateMail, type MailForm,
+  fetchMailSetting, fetchNginxStatus, isMailLike, isRecipientList, missingMailFields, saveMailSetting, saveNginxStatus, sendTestMail,
+  SMTP_CARD_URL, type MailForm,
 } from './mail'
 
 vi.mock('./http', () => ({ post: vi.fn() }))
@@ -13,20 +13,20 @@ const full: MailForm = {
   mail_host: 'smtp.local', mail_port: '25', mail_from: 'a@b.c', mail_user: 'u', mail_ssl: 'true', mail_interval: '5', mail_pass: 'p',
 }
 
-it('validateMail requires five fields', () => {
-  expect(validateMail(full, true)).toBeNull()
+it('missingMailFields requires five fields', () => {
+  expect(missingMailFields(full, true)).toEqual([])
   for (const key of ['mail_host', 'mail_port', 'mail_from', 'mail_user', 'mail_interval'] as const) {
-    expect(validateMail({ ...full, [key]: '' }, true), key).toBe('mailStr.noFill')
-    expect(validateMail({ ...full, [key]: '   ' }, true), key).toBe('mailStr.noFill')
+    expect(missingMailFields({ ...full, [key]: '' }, true)).toEqual([key])
+    expect(missingMailFields({ ...full, [key]: '   ' }, true)).toEqual([key])
   }
 })
 
 it('password required only when not set', () => {
-  expect(validateMail({ ...full, mail_pass: '   ' }, false)).toBe('mailStr.noFill')
-  expect(validateMail({ ...full, mail_pass: '' }, false)).toBe('mailStr.noFill')
-  expect(validateMail({ ...full, mail_pass: '' }, true)).toBeNull()
-  expect(validateMail({ ...full, mail_pass: '   ' }, true)).toBeNull()
-  expect(validateMail({ ...full, mail_pass: 'x' }, false)).toBeNull()
+  expect(missingMailFields({ ...full, mail_pass: '   ' }, false)).toEqual(['mail_pass'])
+  expect(missingMailFields({ ...full, mail_pass: '' }, false)).toEqual(['mail_pass'])
+  expect(missingMailFields({ ...full, mail_pass: '' }, true)).toEqual([])
+  expect(missingMailFields({ ...full, mail_pass: '   ' }, true)).toEqual([])
+  expect(missingMailFields({ ...full, mail_pass: 'x' }, false)).toEqual([])
 })
 
 it('isMailLike checks at sign', () => {

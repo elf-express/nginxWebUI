@@ -1,8 +1,6 @@
 import { get, post, postRaw, type JsonResult, type Params } from '../../shared/http'
 import type { TreeNode } from '../../shared/tree'
 
-export { fetchNginxStatus, saveNginxStatus } from '../../shared/mail'
-
 export interface FailedNode {
   id: string
   ip: string

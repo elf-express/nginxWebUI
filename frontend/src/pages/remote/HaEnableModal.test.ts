@@ -2,11 +2,13 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { fetchNginxStatus } from '../../shared/mail'
 import { enableHa } from './haApi'
 import type { RemoteRow } from './types'
 import HaEnableModal from './HaEnableModal.vue'
 
 vi.mock('./haApi', () => ({ enableHa: vi.fn() }))
+vi.mock('../../shared/mail', async original => ({ ...await original<typeof import('../../shared/mail')>(), fetchNginxStatus: vi.fn() }))
 enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
 beforeEach(() => {
@@ -14,8 +16,9 @@ beforeEach(() => {
   document.body.innerHTML = ''
   const style = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (e: Element) => style(e))
-  setMessages({ 'remoteStr.haEnableFor': '將 {0} 設為備機' })
+  setMessages({ 'remoteStr.haEnableFor': '將 {0} 設為備機', 'mailStr.recipientIs': '收件人：{0}' })
   vi.mocked(enableHa).mockResolvedValue({ mailMissing: false })
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: '', monitor: false })
 })
 
 const row: RemoteRow = {
@@ -29,6 +32,8 @@ const field = () => find<HTMLInputElement>('#ha-vip')!
 const ok = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!
 const cancel = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn:not(.ant-btn-primary)')!
 const text = () => document.querySelector('.ant-modal-body')!.textContent!
+const notice = () => find('#ha-mail')
+const link = () => find<HTMLAnchorElement>('#ha-goto')
 const alertText = () => find('.ant-alert-error')?.textContent
 
 async function open(props: Partial<{ row: RemoteRow; mailMissing: boolean }> = {}) {
@@ -290,11 +295,77 @@ it('editing without an error shows no notice', async () => {
   await type(VIP)
   expect(text()).not.toContain('remoteStr.haCleared')
 })
-it('mail notice shows on open only when missing', async () => {
+it('warns and links to the SMTP card only when no recipient is set', async () => {
   const w = await open({ mailMissing: true })
-  expect(find('.ant-alert-info')!.textContent).toBe('remoteStr.haMail')
+  expect(notice()!.classList).toContain('ant-alert-warning')
+  expect(notice()!.getAttribute('role')).toBe('status')
+  expect(notice()!.textContent).toBe('remoteStr.haMailmailStr.goToCard')
+  expect(link()!.textContent).toBe('mailStr.goToCard')
+  expect(link()!.getAttribute('href')).toBe('/adminPage/admin#smtp-card')
+  expect(fetchNginxStatus).not.toHaveBeenCalled()
   await w.setProps({ mailMissing: false })
-  expect(find('.ant-alert-info')).toBeNull()
+  expect(notice()).toBeNull()
+  expect(link()).toBeNull()
+})
+it('shows the recipients when they are set', async () => {
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'a@b.c, d@e.f', monitor: false })
+  await open()
+  expect(notice()!.textContent).toBe('收件人：a@b.c, d@e.f')
+  expect(notice()!.classList).toContain('ant-alert-info')
+  expect(notice()!.getAttribute('role')).toBe('status')
+  expect(link()).toBeNull()
+  expect(document.activeElement).toBe(field())
+})
+it.each([
+  ['cannot be read', () => vi.mocked(fetchNginxStatus).mockRejectedValue(new ApiError('boom'))],
+  ['are blank', () => vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: '  ', monitor: false })],
+  ['are still loading', () => vi.mocked(fetchNginxStatus).mockReturnValue(new Promise(() => {}))],
+])('can still be enabled without a notice when the recipients %s', async (_, arrange) => {
+  arrange()
+  const w = await open()
+  expect(fetchNginxStatus).toHaveBeenCalledOnce()
+  expect(find('.ant-alert')).toBeNull()
+  await submit(VIP)
+  expect(enableHa).toHaveBeenCalledExactlyOnceWith('n2', VIP)
+  expect(w.emitted('close')).toHaveLength(1)
+})
+it('recipients requested by a closed dialog are dropped', async () => {
+  let finish!: (status: { mail: string; monitor: boolean }) => void
+  vi.mocked(fetchNginxStatus).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const w = await open()
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'new@b.c', monitor: false })
+  await reopen(w, other)
+  finish({ mail: 'old@b.c', monitor: false })
+  await flushPromises()
+  expect(notice()!.textContent).toBe('收件人：new@b.c')
+})
+it('reopening does not show the recipients read last time', async () => {
+  vi.mocked(fetchNginxStatus).mockResolvedValueOnce({ mail: 'old@b.c', monitor: false })
+  const w = await open()
+  expect(notice()).not.toBeNull()
+  await reopen(w)
+  expect(notice()).toBeNull()
+})
+it('the link cannot leave the page while checking', async () => {
+  const request = pending()
+  await open({ mailMissing: true })
+  const clicked = () => {
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    // jsdom 不會換頁；先記下元件有沒有擋，再自己擋掉
+    let blocked = false
+    document.addEventListener('click', e => {
+      blocked = e.defaultPrevented
+      e.preventDefault()
+    }, { once: true })
+    link()!.dispatchEvent(event)
+    return blocked
+  }
+  expect(clicked()).toBe(false)
+  await submit(VIP)
+  expect(clicked()).toBe(true)
+  request.reject(new ApiError('佔用'))
+  await flushPromises()
+  expect(clicked()).toBe(false)
 })
 it('offline node can still be submitted', async () => {
   await open({ row: { ...row, status: 0, nginx: null, version: null } })

@@ -4,6 +4,7 @@ import { confirmAction, confirmDelete } from '../../shared/confirm'
 import { Modal, message } from 'ant-design-vue'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
+import { fetchNginxStatus } from '../../shared/mail'
 import { notifyError } from '../../shared/notify'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import GroupFormModal from './GroupFormModal.vue'
@@ -21,6 +22,7 @@ vi.mock('./api')
 vi.mock('./haApi')
 vi.mock('./opsApi', { spy: true })
 vi.mock('../../shared/confirm', () => ({ confirmAction: vi.fn(), confirmDelete: vi.fn() }))
+vi.mock('../../shared/mail', async original => ({ ...await original<typeof import('../../shared/mail')>(), fetchNginxStatus: vi.fn() }))
 vi.mock('../../shared/notify', () => ({ notifyError: vi.fn() }))
 const alias = '<img src=x onerror=alert(1)>'
 const server: RemoteRow = { id: 's', parentId: 'g', type: 0, descr: alias, protocol: 'http', ip: 'localhost',
@@ -38,6 +40,7 @@ beforeEach(() => {
     { ...group, id: 'g2', descr: 'G2', parentId: 'g' }, { ...server, id: 's2', parentId: 'g2', select: false },
   ])
   vi.mocked(api.fetchGroupTree).mockResolvedValue([{ name: 'none', value: '' }])
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: '', monitor: false })
 })
 async function show(superAdmin = true) {
   vi.mocked(api.fetchPageData).mockResolvedValue({ superAdmin, projectVersion: 'v', startCmds: [], stopCmds: [] })
@@ -49,12 +52,11 @@ async function show(superAdmin = true) {
   }
   return { w, click }
 }
-it('super admin keeps monitor button', async () => {
+it('super admin has no monitor button either', async () => {
   const { w } = await show()
   const bar = w.get('.spa-toolbar')
-  expect(bar.findAll('button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'add-group', 'cmd', 'asyc', 'monitor'])
+  expect(bar.findAll('button').map(b => b.attributes('data-action'))).toEqual(['add-remote', 'add-group', 'cmd', 'asyc'])
   expect(bar.text()).toContain('remoteStr.tips')
-  expect(bar.text()).toContain('remoteStr.nginxMonitor')
 })
 it('restricted admin has no monitor button', async () => {
   const { w } = await show(false)
@@ -636,6 +638,21 @@ it('cancelling after another pair became active moves focus to the status panel'
   modalButton('.ant-btn:not(.ant-btn-primary)').click()
   await flushPromises()
   expect(document.activeElement).toBe(panel.element)
+})
+it('the failover dialog links to the SMTP card until a recipient is set', async () => {
+  const { dialog, openEntry, w } = await showHa(off)
+  await openEntry('s2')
+  const link = document.querySelector<HTMLAnchorElement>('#ha-goto')!
+  expect(link.getAttribute('href')).toBe('/adminPage/admin#smtp-card')
+  link.focus()
+  expect(document.activeElement).toBe(link)
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'a@b.c', monitor: false })
+  vi.mocked(fetchHaStatus).mockResolvedValue({ ...off, mailMissing: false })
+  w.getComponent(HaStatusPanel).vm.$emit('changed')
+  await flushPromises()
+  expect(dialog.props('open')).toBe(true)
+  expect(document.querySelector('#ha-goto')).toBeNull()
+  expect(document.querySelector('#ha-mail')!.textContent).toBe('mailStr.recipientIs')
 })
 
 it('blocked standby deletion shows the backend message', async () => {

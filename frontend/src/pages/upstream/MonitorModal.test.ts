@@ -22,7 +22,7 @@ beforeEach(() => {
   setMessages({
     'commonStr.ok': '確定', 'commonStr.close': '關閉', 'commonStr.submit': '提交', 'remoteStr.testMail': 'TESTMAIL',
     'remoteStr.emailTips': 'EMAILTIPS', 'remoteStr.sendSuccess': 'SENT', 'commonStr.errorInfo': '發生錯誤',
-    'remoteStr.setSmtp': 'SETSMTP', 'commonStr.success': 'SAVED', 'mailStr.recipient': '收件人', 'mailStr.goToCard': 'GOTOCARD',
+    'commonStr.success': 'SAVED', 'mailStr.recipient': '收件人', 'mailStr.goToCard': 'GOTOCARD',
     'mailStr.noRecipientHint': 'NORECIPIENT', 'mailStr.monitorOffHint': 'MONITOROFF', 'mailStr.upstreamHint': 'WILLSEND',
   })
   vi.mocked(fetchMonitorSetting).mockResolvedValue({ mail: 'a@b.c', upstreamMonitor: 'true' })
@@ -63,7 +63,7 @@ it('shows the recipients read-only and has no SMTP button', async () => {
   expect(mail().value).toBe('a@b.c')
   expect(mail().readOnly).toBe(true)
   expect(document.querySelector('label[for="monitor-mail"]')!.textContent).toBe('收件人')
-  expect(document.querySelector('.ant-modal')!.textContent).not.toContain('SETSMTP')
+  expect(document.querySelectorAll('.ant-modal-body button, .ant-modal-body a')).toHaveLength(0)
 })
 
 it.each([null, '', ' '])('without recipients shows one hint and one link (%j)', async value => {

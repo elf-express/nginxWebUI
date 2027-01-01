@@ -15,7 +15,7 @@ const FILES = [
   `${PAGES}/stream/GuideModal.vue`,
   `${PAGES}/server/LocationRowsEditor.vue`,
   ...['AiSettingCard', 'BrandLogoCard', 'SmtpSettingCard'].map(name => `${PAGES}/admin/${name}.vue`),
-  ...['BlockEditorModal', 'CodePane', 'CommandOutput', 'DiffModal', 'MailSettingModal', 'NginxResultView', 'PreviewModal', 'TemplatePicker']
+  ...['BlockEditorModal', 'CodePane', 'CommandOutput', 'DiffModal', 'NginxResultView', 'PreviewModal', 'TemplatePicker']
     .map(name => `${SHARED}/${name}.vue`),
 ];
 
@@ -127,7 +127,7 @@ test('scanner finds colours in styles, inline styles and attributes', () => {
 });
 
 test('config pages and shared components only use palette colours', () => {
-  assert.equal(FILES.length, 24);
+  assert.equal(FILES.length, 23);
   const bad = FILES.flatMap(file => violations(file, fs.readFileSync(path.join(repoRoot, file), 'utf8')));
   assert.deepEqual(bad, [], `名單外的色值 ${bad.length} 筆：\n${bad.join('\n')}`);
 });
