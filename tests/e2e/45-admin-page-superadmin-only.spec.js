@@ -38,6 +38,9 @@ test.describe('管理員管理端點只給超管（E-64）', () => {
       const attempts = [
         ['addOver', { id: limitedId, name: LIMITED.name, api: 'false', type: '0' }],
         ['changePassOver', { id: victimId, pass: fixturePass('hacked-pass'), auth: 'false' }],
+        ['totpSetup', { id: victimId }],
+        ['totpEnable', { id: victimId, setupId: 'e1007-no-such-setup', code: '000000' }],
+        ['totpDisable', { id: victimId }],
         ['del', { id: victimId }],
         ['getMailSetting', {}],
       ];
