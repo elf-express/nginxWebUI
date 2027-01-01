@@ -61,9 +61,9 @@ function close() {
   if (!submitting.value) emit('close')
 }
 
-// 開啟動畫還沒跑完就關閉時 antd 不會還焦點
+// 開啟動畫還沒跑完就關閉時 antd 不會還焦點；原按鈕已停用或不在畫面上就不還
 function restoreFocus() {
-  if (opener instanceof HTMLElement) opener.focus()
+  if (opener instanceof HTMLElement && opener.isConnected && !opener.matches(':disabled')) opener.focus()
 }
 
 async function submit() {

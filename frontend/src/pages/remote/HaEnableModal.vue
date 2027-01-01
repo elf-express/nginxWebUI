@@ -43,13 +43,14 @@ watch(() => props.open, open => {
   void focusField()
 }, { immediate: true })
 
-watch(() => props.open && !props.mailMissing, async wanted => {
+watch(() => props.open && !props.mailMissing, async (wanted, _, onCleanup) => {
   recipients.value = ''
   if (!wanted) return
-  const current = session
+  let active = true
+  onCleanup(() => { active = false })
   try {
     const { mail } = await fetchNginxStatus()
-    if (current === session) recipients.value = mail.trim()
+    if (active) recipients.value = mail.trim()
   } catch {
     // 收件人只供參考，讀不到就不顯示，照樣可以啟用
   }

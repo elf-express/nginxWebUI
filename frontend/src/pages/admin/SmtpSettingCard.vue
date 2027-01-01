@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { Alert, Button, Card, ConfigProvider, Input, InputNumber, Modal, Select, Spin, Switch } from 'ant-design-vue'
 import {
   CheckCircleOutlined, EyeInvisibleOutlined, EyeOutlined, InfoCircleOutlined, WarningOutlined,
@@ -51,7 +51,8 @@ const result = ref<Result | null>(null)
 
 const busy = computed(() => saving.value || testing.value)
 const incomplete = computed(() => Object.values(errors.value).includes('mailStr.noFill'))
-const shownResult = computed<Result | null>(() => (incomplete.value ? { type: 'warning', text: t('mailStr.noFill') } : result.value))
+/** 有缺漏時仍可測試發送，那時先顯示測試結果 */
+const shownResult = computed<Result | null>(() => result.value ?? (incomplete.value ? { type: 'warning', text: t('mailStr.noFill') } : null))
 const hint = computed<keyof typeof HINTS>(() => {
   if (!fields.mail_recipient.trim()) return 'info'
   return master.value ? 'success' : 'warning'
@@ -83,8 +84,12 @@ function edit(id: FieldId, value: string) {
 function describe(id: FieldId, hintId?: string): string | undefined {
   const error = errors.value[id]
   if (!error) return hintId
-  return error === 'mailStr.noFill' ? `${id}-help smtp-alert` : `${id}-help`
+  return error === 'mailStr.noFill' && !result.value ? `${id}-help smtp-alert` : `${id}-help`
 }
+
+watch(master, on => {
+  if (!on && errors.value.mail_recipient === 'mailStr.needRecipient') delete errors.value.mail_recipient
+})
 
 async function load() {
   state.value = 'loading'
@@ -155,6 +160,7 @@ async function save() {
     const smtpSaved = await succeeds(saveMailSetting(smtp))
     if (smtpSaved) {
       fields.mail_pass = ''
+      showPass.value = false
       passSet.value = true
     }
     const recipientsSaved = await succeeds(saveNginxStatus(recipients.trim(), master.value))
@@ -188,10 +194,10 @@ function failReason(error: unknown): string {
 async function sendTest() {
   if (busy.value) return
   result.value = null
-  errors.value = {}
+  delete errors.value.mail_recipient
   const recipients = fields.mail_recipient.trim()
   if (!isRecipientList(recipients)) {
-    errors.value = { mail_recipient: 'remoteStr.emailTips' }
+    errors.value.mail_recipient = 'remoteStr.emailTips'
     void focusOn('mail_recipient')
     return
   }

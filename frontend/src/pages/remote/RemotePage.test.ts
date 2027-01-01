@@ -644,8 +644,14 @@ it('the failover dialog links to the SMTP card until a recipient is set', async 
   await openEntry('s2')
   const link = document.querySelector<HTMLAnchorElement>('#ha-goto')!
   expect(link.getAttribute('href')).toBe('/adminPage/admin#smtp-card')
-  link.focus()
-  expect(document.activeElement).toBe(link)
+  // jsdom 不會換頁；先記下有沒有被擋，再自己擋掉
+  let blocked = true
+  document.addEventListener('click', e => {
+    blocked = e.defaultPrevented
+    e.preventDefault()
+  }, { once: true })
+  link.click()
+  expect(blocked).toBe(false)
   vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'a@b.c', monitor: false })
   vi.mocked(fetchHaStatus).mockResolvedValue({ ...off, mailMissing: false })
   w.getComponent(HaStatusPanel).vm.$emit('changed')

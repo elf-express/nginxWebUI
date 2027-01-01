@@ -1,4 +1,4 @@
-import { config, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
@@ -11,8 +11,6 @@ vi.mock('../../shared/mail', async original => ({
   fetchMailSetting: vi.fn(), fetchNginxStatus: vi.fn(), saveMailSetting: vi.fn(), saveNginxStatus: vi.fn(), sendTestMail: vi.fn(),
 }))
 enableAutoUnmount(afterEach)
-// 確認視窗要真的跑完收起的流程
-config.global.stubs = { ...config.global.stubs, transition: false }
 
 const setting = {
   mail_host: 'smtp.local', mail_port: '25', mail_from: 'a@b.c', mail_user: 'u', mail_ssl: 'true', mail_interval: '5', mail_passSet: true,
@@ -39,7 +37,8 @@ afterEach(() => {
 })
 
 async function open() {
-  const wrapper = mount(SmtpSettingCard, { attachTo: document.body })
+  // 確認視窗要真的跑完收起的流程
+  const wrapper = mount(SmtpSettingCard, { attachTo: document.body, global: { stubs: { transition: false } } })
   await flushPromises()
   return wrapper
 }
@@ -187,6 +186,20 @@ it('clears a new password after saving and shows it as set', async () => {
   expect(describedBy('mail_pass')).toEqual(['mailStr.passSet'])
 })
 
+it('hides the password again once it is saved', async () => {
+  const wrapper = await open()
+  const toggle = wrapper.get('button[aria-label="loginStr.showPass"]')
+  await toggle.trigger('click')
+  await type('mail_pass', 'secret')
+  vi.mocked(saveMailSetting).mockRejectedValueOnce(new ApiError('boom'))
+  await click('smtp-save')
+  expect(byId('mail_pass').type).toBe('text')
+  await click('smtp-save')
+  expect(byId('mail_pass').value).toBe('')
+  expect(byId('mail_pass').type).toBe('password')
+  expect(toggle.attributes('aria-pressed')).toBe('false')
+})
+
 it.each(['', '   '])('a blank password is kept and the result says so ("%s")', async pass => {
   await open()
   await type('mail_pass', pass)
@@ -300,6 +313,19 @@ it('needs recipients before the switch can be saved as on', async () => {
   expect(document.activeElement).toBe(byId('mail_recipient'))
   await type('mail_recipient', 'a@b.c')
   expect(invalidFields()).toEqual([])
+})
+
+it.each([
+  ['', []],
+  ['abc', ['mail_recipient']],
+])('turning the switch off only clears the need for recipients ("%s")', async (recipient, left) => {
+  await open()
+  await type('mail_recipient', recipient)
+  await click('smtp-save')
+  expect(invalidFields()).toEqual(['mail_recipient'])
+  await click('mail_master')
+  expect(byId('mail_master').getAttribute('aria-checked')).toBe('false')
+  expect(invalidFields()).toEqual(left)
 })
 
 it.each([true, false])('rejects malformed recipients with the switch %s', async monitor => {
@@ -416,6 +442,37 @@ it.each(['', 'abc'])('does not test with the recipients "%s"', async recipient =
   expect(describedBy('mail_recipient')).toEqual(['remoteStr.emailTips'])
   await confirmClosed()
   expect(document.activeElement).toBe(byId('mail_recipient'))
+})
+
+it.each([
+  ['succeeds', () => vi.mocked(sendTestMail).mockResolvedValue(), 'remoteStr.sendSuccess'],
+  ['fails', () => vi.mocked(sendTestMail).mockRejectedValue(new ApiError('boom')), 'FAILED boom'],
+])('a test mail that %s keeps the errors of the other fields', async (_, arrange, text) => {
+  arrange()
+  await open()
+  await type('mail_from', '')
+  await type('mail_recipient', 'abc')
+  await click('smtp-save')
+  expect(invalidFields()).toEqual(['mail_from', 'mail_recipient'])
+  await confirmTest()
+  expect(invalidFields()).toEqual(['mail_from', 'mail_recipient'])
+  await confirmClosed()
+  await type('mail_recipient', 'a@b.c')
+  await confirmTest()
+  expect(sendTestMail).toHaveBeenCalledExactlyOnceWith('a@b.c')
+  expect(invalidFields()).toEqual(['mail_from'])
+  // 提示框只有一個：顯示測試結果，缺漏仍寫在欄位下
+  expect(result().textContent).toBe(text)
+  expect(describedBy('mail_from')).toEqual(['mailStr.noFill'])
+})
+
+it('a test mail clears the old error of the recipients', async () => {
+  vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: '', monitor: true })
+  await open()
+  await click('smtp-save')
+  expect(describedBy('mail_recipient')).toEqual(['mailStr.needRecipient'])
+  await confirmTest()
+  expect(describedBy('mail_recipient')).toEqual(['remoteStr.emailTips'])
 })
 
 it.each([

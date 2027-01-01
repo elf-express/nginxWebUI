@@ -12,6 +12,8 @@ vi.mock('../../shared/mail', async original => ({
 enableAutoUnmount(afterEach)
 afterEach(() => {
   vi.unstubAllGlobals()
+  // jsdom 沒有這個函式，由個別測試補上
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
   window.location.hash = ''
 })
 

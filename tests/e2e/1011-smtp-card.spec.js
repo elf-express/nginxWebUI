@@ -65,14 +65,19 @@ const saveRecipients = (page, mail, nginxMonitor) => post(page, `${REMOTE}/nginx
 const readRecipients = (page) => post(page, `${REMOTE}/nginxStatus`);
 const readUpstream = (page) => post(page, `${UPSTREAM}/upstreamStatus`);
 
+async function findNode(page) {
+  const { data } = await (await page.request.get(`${REMOTE}/allTable`)).json();
+  return data.find((row) => row.ip === stub.host && row.port === stub.port)?.id;
+}
+
 async function addNode(page) {
   stub = await startRemoteStub();
   await post(page, `${REMOTE}/addOver`, {
     protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA,
     descr: 'e1011-standby', ip: stub.host, port: stub.port, parentId: '',
   });
-  const { data } = await (await page.request.get(`${REMOTE}/allTable`)).json();
-  nodeId = data.find((row) => row.ip === stub.host && row.port === stub.port).id;
+  nodeId = await findNode(page);
+  expect(nodeId, 'the node was added').toBeTruthy();
 }
 
 const cardOf = (page) => page.locator('#smtp-card');
@@ -156,7 +161,7 @@ async function expectTranslated(scope, lang, where) {
 /** 頁面沒有橫向捲軸，scope 在畫面內，裡面的元素也沒有超出 scope */
 async function expectNoOverflow(page, scope, where) {
   await expect(scope).toBeVisible();
-  const found = await scope.evaluate((root) => {
+  const measure = () => scope.evaluate((root) => {
     const box = root.getBoundingClientRect();
     const outside = [...root.querySelectorAll('*')].filter((el) => {
       const rect = el.getBoundingClientRect();
@@ -168,7 +173,8 @@ async function expectNoOverflow(page, scope, where) {
       inside: outside.map((el) => `${el.tagName}#${el.id}.${el.getAttribute('class')}`),
     };
   });
-  expect(found, where).toEqual({ page: false, scope: false, inside: [] });
+  // 開關剛切換時，裡面的文字還在從左外側滑進來（被開關裁掉，看不到），等它停
+  await expect.poll(measure, { message: where }).toEqual({ page: false, scope: false, inside: [] });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -179,6 +185,8 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => {
   try {
+    // 新增成功但查編號失敗時，節點還是要刪
+    if (stub && !nodeId) nodeId = await findNode(page);
     if (nodeId) await post(page, `${REMOTE}/del`, { id: nodeId });
   } finally {
     nodeId = undefined;
@@ -342,8 +350,11 @@ test.describe('links to the card', () => {
     const dialog = await openMonitor(page);
     await expect(dialog.locator('#monitor-mail')).toHaveValue(MAIL);
     await expect(dialog.locator('#monitor-mail')).not.toBeEditable();
-    // 舊視窗的「設置SMTP」按鈕
-    await expect(dialog).not.toContainText('SMTP');
+    // 舊視窗有「設置SMTP」按鈕；antd 會在兩個中文字的按鈕裡插空白
+    const labels = await dialog.locator('.ant-modal-footer button').allTextContents();
+    expect(labels.map((label) => label.replace(/\s/g, '')))
+      .toEqual(['commonStr.close', 'remoteStr.testMail', 'commonStr.submit'].map((key) => t(key).replace(/\s/g, '')));
+    await expect(dialog.getByRole('button', { name: /SMTP/i })).toHaveCount(0);
     await expect(dialog.locator('#up-goto')).toHaveCount(0);
 
     await pick(page, dialog, 'monitor-switch', t('commonStr.open'));
@@ -389,7 +400,18 @@ test.describe('texts and narrow screens', () => {
       await addNode(page);
       await withLang(page, lang, async () => {
         replaceRows([]);
-        const card = await openCard(page);
+        let release;
+        const held = new Promise((resolve) => { release = resolve; });
+        await page.route(`**${ADMIN}/getMailSetting`, async (route) => {
+          await held;
+          await route.continue();
+        }, { times: 1 });
+        await page.goto(ADMIN);
+        const card = cardOf(page);
+        await expect(card.locator('#smtp-loading')).toHaveText(t('mailStr.loading'));
+        await expectTranslated(card, lang, 'loading');
+        release();
+        await expect(card.locator('#mail_host')).toBeVisible();
         await expect(card.locator('#smtp-title')).toHaveText(title);
         await expectTranslated(card, lang, 'not set');
 
@@ -434,7 +456,7 @@ test.describe('texts and narrow screens', () => {
     });
   }
 
-  for (const lang of ['zh_TW', 'en_US']) {
+  for (const lang of ['zh', 'zh_TW', 'en_US']) {
     test(`nothing overflows at 360px (${lang})`, async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width: 360, height: 800 });

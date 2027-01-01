@@ -209,6 +209,43 @@ it('marks the fields and the submit button busy only while saving', async () => 
   expect(busy()).toEqual([])
 })
 
+it('locks the monitor select only while saving', async () => {
+  let fail!: (error: Error) => void
+  vi.mocked(saveMonitorSetting).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+  const wrapper = await open()
+  const select = () => wrapper.getComponent(Select).element as HTMLElement
+  expect(select().classList).not.toContain('ant-select-disabled')
+  await submit()
+  expect(select().classList).toContain('ant-select-disabled')
+  expect((document.getElementById('monitor-switch') as HTMLInputElement).disabled).toBe(true)
+  fail(new ApiError('壞了'))
+  await flushPromises()
+  expect(select().classList).not.toContain('ant-select-disabled')
+})
+
+it('the link cannot leave the page while saving', async () => {
+  let fail!: (error: Error) => void
+  vi.mocked(fetchMonitorSetting).mockResolvedValue({ mail: '', upstreamMonitor: 'false' })
+  vi.mocked(saveMonitorSetting).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+  await open()
+  const blocked = () => {
+    // jsdom 不會換頁；先記下元件有沒有擋，再自己擋掉
+    let prevented = false
+    document.addEventListener('click', e => {
+      prevented = e.defaultPrevented
+      e.preventDefault()
+    }, { once: true })
+    links()[0].click()
+    return prevented
+  }
+  expect(blocked()).toBe(false)
+  await submit()
+  expect(blocked()).toBe(true)
+  fail(new ApiError('壞了'))
+  await flushPromises()
+  expect(blocked()).toBe(false)
+})
+
 it.each([0, 400])('returns the focus to the button that opened it (%i ms after opening)', async wait => {
   const trigger = document.body.appendChild(document.createElement('button'))
   trigger.focus()
@@ -219,6 +256,22 @@ it.each([0, 400])('returns the focus to the button that opened it (%i ms after o
   closeButton().focus()
   await wrapper.setProps({ open: false })
   await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+})
+
+it.each<[string, (trigger: HTMLButtonElement) => void]>([
+  ['disabled', trigger => { trigger.disabled = true }],
+  ['gone', trigger => trigger.remove()],
+])('leaves the focus alone when the button that opened it is %s', async (_, change) => {
+  const trigger = document.body.appendChild(document.createElement('button'))
+  trigger.focus()
+  const wrapper = mount(MonitorModal, { props: { open: true }, attachTo: document.body, global: { stubs: { transition: false } } })
+  await flushPromises()
+  change(trigger)
+  const focus = vi.spyOn(trigger, 'focus')
+  await wrapper.setProps({ open: false })
+  await vi.waitFor(() => expect(wrap().style.display).toBe('none'))
+  await flushPromises()
+  expect(focus).not.toHaveBeenCalled()
 })
 
 it('test mail network error shows generic error, not no-permission', async () => {
