@@ -92,10 +92,8 @@ test('config pages and shared parts use the palette', async ({ page }) => {
 
   await part('mail setting hint', async () => {
     await page.route('**/adminPage/admin/getMailSetting', route => route.fulfill({ json: { success: true, obj: { mail_passSet: false } } }));
-    await page.goto('/adminPage/upstream');
-    await action(page, 'monitor').click();
-    await modalWith(page, '#monitor-mail').getByRole('button', { name: messages['remoteStr.setSmtp'], exact: true }).click();
-    await expectStyle(page.locator('.mail-hint'), 'color', 'rgb(110, 108, 102)');
+    await page.goto('/adminPage/admin');
+    await expectStyle(page.locator('#mail_pass-hint'), 'color', 'rgb(110, 108, 102)');
   });
 
   await part('template group description', async () => {
@@ -179,10 +177,9 @@ test('shared component styles reach every page that uses them', async ({ page })
     'template-picker-option': ['server', 'upstream', 'stream', 'template'],
     'command-output-em': ['conf', 'remote'],
     'nginx-result-cmd': ['conf', 'http'],
-    'mail-hint': ['upstream', 'remote'],
   };
   const pairs = Object.entries(users).flatMap(([name, entries]) => entries.map(entry => [entry, name]));
-  expect(pairs).toHaveLength(10);
+  expect(pairs).toHaveLength(8);
   for (const [entry, name] of pairs) {
     const response = await page.request.get('/js/spa/' + entry + '.css');
     expect.soft(response.status(), entry + '.css').toBe(200);
