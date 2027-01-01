@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setShellMessages } from './i18n'
 import { setMessages } from '../shared/i18n'
 import { Dropdown, Modal, message } from 'ant-design-vue'
+import { ApiError } from '../shared/http'
 import ShellHeader from './ShellHeader.vue'
 import type { HeaderAction } from './actions'
 import type { ShellData, UpgradeStatus } from './types'
@@ -28,7 +29,7 @@ const messages = {
   'shellStr.upgradeNew': 'Target version', 'shellStr.upgradeIntroHa': 'Pair introduction', 'shellStr.upgradeIntroVip': 'VIP warning',
   'shellStr.upgradeIntroSingle': 'Single introduction', 'shellStr.upgradeNotes': 'View what is new', 'shellStr.upgradeLater': 'Later',
   'shellStr.upgradeStart': 'Start upgrade', 'shellStr.upgradeInstall': 'Update the Compose file first', 'shellStr.upgradeInstructions': 'View upgrade instructions',
-  'shellStr.upgradeSuperOnly': 'Super administrators only', 'shellStr.upgradeClose': 'Close window',
+  'shellStr.upgradeSuperOnly': 'Super administrators only', 'shellStr.upgradeClose': 'Close window', 'shellStr.upgradeConfirmTitle': 'Confirm upgrade to {0}', 'shellStr.upgradeConfirm': 'Confirm',
 }
 const runHandler = (action: HeaderAction, handlers: Record<HeaderAction, () => void>) => handlers[action]()
 const idle: UpgradeStatus = {
@@ -387,12 +388,49 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
-  it('start only reports the choice and sends nothing', async () => {
-    const wrapper = await openUpgrade()
+  const sendUpgrade = async (wrapper: Awaited<ReturnType<typeof openUpgrade>>) => {
     upgradeButton(upgradeDialog(), 'Start upgrade')!.click()
     await flushPromises()
-    expect(wrapper.getComponent({ name: 'UpgradeDialog' }).emitted('start')).toHaveLength(1)
     expect(mocks.startUpgrade).not.toHaveBeenCalled()
+    const dialog = wrapper.getComponent({ name: 'UpgradeDialog' }).findComponent(Modal)
+    expect(dialog.props('title')).toBe('Confirm upgrade to 2.0')
+    const password = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="password"]')!
+    password.value = 'fake-password-for-test'
+    password.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    upgradeButton(password.closest<HTMLElement>('[role="dialog"]')!, 'Confirm')!.click()
+    await flushPromises()
+    return dialog
+  }
+
+  it('starts only after the password and then reads the status again', async () => {
+    mocks.startUpgrade.mockResolvedValue('job-1')
+    const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockResolvedValue(pair)
+    await sendUpgrade(wrapper)
+    expect(mocks.startUpgrade.mock.calls).toEqual([['2.0', 'fake-password-for-test', '']])
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(2)
+    expect(upgradeDialog().textContent).toContain('Pair introduction')
+    wrapper.unmount()
+  })
+
+  it('a started upgrade whose status cannot be read is unknown, not a failed start', async () => {
+    mocks.startUpgrade.mockResolvedValue('job-1')
+    const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockRejectedValue(new Error('offline'))
+    await sendUpgrade(wrapper)
+    expect(upgradeDialog().querySelector('[role="alert"]')).toBeNull()
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('a refused start stays on the password screen and does not read the status again', async () => {
+    mocks.startUpgrade.mockRejectedValue(new ApiError('Refused by the server'))
+    const wrapper = await openUpgrade()
+    const dialog = await sendUpgrade(wrapper)
+    expect(dialog.props('title')).toBe('Confirm upgrade to 2.0')
+    expect(document.querySelector('[role="dialog"] [role="alert"]')!.textContent).toBe('Refused by the server')
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

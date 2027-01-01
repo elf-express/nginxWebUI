@@ -7,7 +7,7 @@ import { flagOf } from '../shared/components/languageDialog'
 import { confirmAction } from '../shared/confirm'
 import { ApiError } from '../shared/http'
 import { t } from './i18n'
-import { loadGeoipBadges, loadNginxInfo, loadUpgradeStatus, logout } from './api'
+import { loadGeoipBadges, loadNginxInfo, loadUpgradeStatus, logout, startUpgrade } from './api'
 import { runHeaderAction, type HeaderAction } from './actions'
 import HelpDialog from './HelpDialog.vue'
 import NginxModulesModal from './NginxModulesModal.vue'
@@ -76,6 +76,11 @@ async function readUpgradeStatus(): Promise<void> {
   if (!props.data.update || props.data.admin.type !== 0 || upgradeStatus.value || upgradeStatusPending) return
   upgradeStatusPending = true
   try { upgradeStatus.value = await loadUpgradeStatus() } catch { /* 維持未知，視窗裡不能開始升級 */ } finally { upgradeStatusPending = false }
+}
+/** 被拒絕時往外丟，由視窗顯示原因；已經開始後讀不到狀態不算送出失敗，改成未知，不能再按一次 */
+async function sendUpgrade(version: string, password: string, code: string): Promise<void> {
+  await startUpgrade(version, password, code)
+  try { upgradeStatus.value = await loadUpgradeStatus() } catch { upgradeStatus.value = null }
 }
 function openUpgrade(): void {
   upgradeOpen.value = true
@@ -159,7 +164,7 @@ onMounted(() => { void reload(); void reloadGeoip(); void readUpgradeStatus() })
     <HelpDialog v-model:open="helpOpen" :lang="data.lang" />
     <LanguageDialog v-model:open="languageOpen" :current="data.lang" :t="t" />
     <NginxModulesModal v-model:open="moduleOpen" :modules="nginx?.modules || []" />
-    <UpgradeDialog v-if="data.update" v-model:open="upgradeOpen" :update="data.update" :status="upgradeStatus" :admin="data.admin" :current-version="data.currentVersion" />
+    <UpgradeDialog v-if="data.update" v-model:open="upgradeOpen" :update="data.update" :status="upgradeStatus" :admin="data.admin" :current-version="data.currentVersion" :start="sendUpgrade" />
   </header>
 </template>
 
