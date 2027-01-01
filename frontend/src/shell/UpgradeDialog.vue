@@ -3,50 +3,63 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Alert, Button, Input, Modal } from 'ant-design-vue'
 import { ApiError, SessionExpiredError } from '../shared/http'
 import { t } from './i18n'
-import type { ShellData, UpdateInfo, UpgradeNode, UpgradeStatus } from './types'
+import { pairOf, upgradeView } from './upgradeJob'
+import type { ShellData, UpdateInfo, UpgradeStatus } from './types'
 
 const props = defineProps<{
   open: boolean
-  update: UpdateInfo
+  /** 沒有新版資料但有作業要接回時是 null，這時沒有 Release 連結 */
+  update: UpdateInfo | null
   /** null 代表還不知道（還沒回來，或讀取失敗）：看得到版號與更新內容，但不能開始 */
   status: UpgradeStatus | null
+  /** 正在追蹤的作業；有的時候顯示它的進度或結果 */
+  jobId: string | null
+  /** 有作業但連不到伺服器 */
+  offline: boolean
+  lang: ShellData['lang']
   admin: ShellData['admin']
   currentVersion: string
   /** 送出升版；被拒絕時 reject，ApiError 的 message 是後端已翻譯的原因 */
   start: (version: string, password: string, code: string) => Promise<void>
 }>()
-const emit = defineEmits<{ 'update:open': [boolean] }>()
+/** dismiss：看過結果而關窗，可以忘掉這次的作業 */
+const emit = defineEmits<{ 'update:open': [boolean]; dismiss: [] }>()
 
 const confirming = ref(false)
 const password = ref('')
 const code = ref('')
 const error = ref('')
 const sending = ref(false)
+const composing = ref(false)
 const passwordInput = ref<{ focus: () => void } | null>(null)
 const startButton = ref<{ focus: () => void } | null>(null)
+const jobPanel = ref<HTMLElement | null>(null)
 
-type Screen = 'limited' | 'missing' | 'unknown' | 'password' | 'mixed' | 'single' | 'pair'
-/** 主備兩台，依 role 找，不看陣列順序；單機是 null */
-const nodes = computed(() => {
-  const find = (role: UpgradeNode['role']) => props.status?.nodes?.find(node => node.role === role)
-  const primary = find('primary')
-  const standby = find('standby')
-  return primary && standby ? { primary, standby } : null
-})
+type Screen = 'limited' | 'job' | 'missing' | 'unknown' | 'password' | 'mixed' | 'single' | 'pair'
+const nodes = computed(() => pairOf(props.status))
+const newVersion = computed(() => props.update?.version ?? '')
+/** 關窗時維持原本的畫面，免得關閉動畫中從結果閃回開始畫面 */
+const followed = computed<string | null>(previous => props.open ? props.jobId : previous ?? null)
 const screen = computed<Screen>(() => {
   if (props.admin.type !== 0) return 'limited'
-  if (!props.status) return 'unknown'
+  if (followed.value !== null) return 'job'
+  if (!props.status || !props.update) return 'unknown'
   if (!props.status.installed) return 'missing'
   if (confirming.value) return 'password'
   if (props.status.syncPaused && nodes.value && nodes.value.primary.version !== nodes.value.standby.version) return 'mixed'
   return props.status.nodes ? 'pair' : 'single'
 })
+const view = computed(() => screen.value === 'job' && followed.value !== null
+  ? upgradeView({ status: props.status, jobId: followed.value, offline: props.offline, version: newVersion.value, currentVersion: props.currentVersion, lang: props.lang })
+  : null)
 const title = computed(() => {
-  if (screen.value === 'password') return t('shellStr.upgradeConfirmTitle', props.update.version)
+  if (view.value) return view.value.title
+  if (screen.value === 'password') return t('shellStr.upgradeConfirmTitle', newVersion.value)
   return t(screen.value === 'mixed' ? 'shellStr.upgradeMixedTitle' : 'shellStr.upgradeTitle')
 })
 const versions = computed(() => {
-  if (screen.value === 'mixed' && nodes.value) {
+  if (view.value && !view.value.showNodes) return []
+  if ((view.value || screen.value === 'mixed') && nodes.value) {
     const { primary, standby } = nodes.value
     return [
       { label: t('shellStr.upgradePrimaryNode', primary.ip), version: primary.version ?? t('shellStr.upgradeVersionUnknown') },
@@ -55,7 +68,7 @@ const versions = computed(() => {
   }
   return [
     { label: t('shellStr.upgradeCurrent'), version: props.currentVersion },
-    { label: t('shellStr.upgradeNew'), version: props.update.version },
+    { label: t('shellStr.upgradeNew'), version: newVersion.value },
   ]
 })
 const readOnly = computed(() => screen.value === 'limited' || screen.value === 'missing')
@@ -69,17 +82,22 @@ const introKeys: Partial<Record<Screen, string>> = {
 const introKey = computed(() => introKeys[screen.value])
 const warningKeys: Partial<Record<Screen, string>> = { mixed: 'shellStr.upgradeMixedHow', pair: 'shellStr.upgradeIntroVip' }
 const warningKey = computed(() => warningKeys[screen.value])
-const linkText = computed(() => t(screen.value === 'missing' ? 'shellStr.upgradeInstructions' : 'shellStr.upgradeNotes'))
-const release = computed(() => ({ href: props.update.url, target: '_blank', rel: 'noopener noreferrer', 'data-shell-update-link': '' }))
+const linkText = computed(() => t(screen.value === 'missing' || view.value?.kind === 'compose' ? 'shellStr.upgradeInstructions' : 'shellStr.upgradeNotes'))
+const release = computed(() => props.update?.url ? ({ href: props.update.url, target: '_blank', rel: 'noopener noreferrer', 'data-shell-update-link': '' }) : null)
 const codeRequired = computed(() => props.status?.codeRequired === true)
 const canSend = computed(() => !sending.value && password.value !== '' && (!codeRequired.value || code.value !== ''))
 
-function close(): void { emit('update:open', false) }
+function close(): void {
+  // 升級還在進行時關窗不算看過結果
+  if (view.value && view.value.kind !== 'progress') emit('dismiss')
+  emit('update:open', false)
+}
 
 function clearFields(): void { password.value = code.value = error.value = '' }
 
 async function confirm(): Promise<void> {
   clearFields()
+  composing.value = false
   confirming.value = true
   await nextTick()
   passwordInput.value?.focus()
@@ -100,7 +118,7 @@ async function send(): Promise<void> {
   clearFields()
   sending.value = true
   try {
-    await props.start(props.update.version, sent.password, sent.code)
+    await props.start(newVersion.value, sent.password, sent.code)
     clearFields()
     confirming.value = false
   } catch (err) {
@@ -116,11 +134,23 @@ async function send(): Promise<void> {
 
 function onEnter(event: KeyboardEvent): void {
   // 輸入法組字中的 Enter 是選字；Safari 的 isComposing 已是 false，只剩 keyCode 229
-  if (event.isComposing || event.keyCode === 229) return
+  if (composing.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   void send()
 }
 
+// 重新輸入就清掉上一次的錯誤；送出時的清空不算
+watch([password, code], values => { if (values.some(Boolean)) error.value = '' })
+// 作業接手畫面（自己送出的，或背景查到別人開始的）：密碼不留著
+watch(() => props.jobId, id => {
+  if (id === null) return
+  clearFields()
+  confirming.value = false
+})
+// 原本有焦點的按鈕或輸入框隨畫面消失，焦點不接回視窗的話 Esc 會失效；剛打開時由 antd 接，關窗後才回得到提示
+watch([screen, () => props.open] as const, ([value, open], [, wasOpen]) => {
+  if (open && wasOpen && value === 'job' && !jobPanel.value?.closest('[role="dialog"]')?.contains(document.activeElement)) jobPanel.value?.focus()
+}, { flush: 'post' })
 // 關窗當下清掉密碼；畫面等下次打開才換回，免得關閉動畫中閃一下
 watch(() => props.open, open => {
   clearFields()
@@ -130,7 +160,28 @@ watch(() => props.open, open => {
 
 <template>
   <Modal :open="open" :title="title" :footer="null" :closable="false" :width="500" @cancel="close">
-    <template v-if="screen === 'password'">
+    <div v-if="view" ref="jobPanel" class="shell-upgrade-job" tabindex="-1">
+      <p v-if="view.intro" class="shell-upgrade-text">{{ view.intro }}</p>
+      <div v-if="versions.length" class="shell-upgrade-versions">
+        <div v-for="item in versions" :key="item.label"><span>{{ item.label }}</span><b>{{ item.version }}</b></div>
+      </div>
+      <!-- 每 2 秒更新一次狀態，內容沒變就不會動到 DOM，也就不會重報 -->
+      <div aria-live="polite">
+        <ul v-if="view.rows.length" class="shell-upgrade-steps" role="list">
+          <li v-for="(row, index) in view.rows" :key="index"><span :class="row.tone">{{ row.state }}</span><span :class="{ now: row.tone === 'now' }">{{ row.text }}</span></li>
+        </ul>
+        <Alert v-for="(notice, index) in view.notices" :key="index" class="shell-upgrade-notice" :type="notice.type" role="note" :message="notice.text" />
+      </div>
+      <div v-if="view.kind === 'compose'" class="shell-upgrade-foot">
+        <Button @click="close">{{ t('shellStr.upgradeClose') }}</Button>
+        <Button v-if="release" type="primary" v-bind="release">{{ linkText }}</Button>
+      </div>
+      <div v-else-if="view.kind !== 'progress'" class="shell-upgrade-foot">
+        <Button v-if="view.showLog" href="/adminPage/operateLog" @click="close">{{ t('shellStr.upgradeLog') }}</Button>
+        <Button type="primary" @click="close">{{ t('shellStr.upgradeClose') }}</Button>
+      </div>
+    </div>
+    <div v-else-if="screen === 'password'" @compositionstart="composing = true" @compositionend="composing = false">
       <p class="shell-upgrade-text">{{ t('shellStr.upgradePasswordFor', admin.name) }}</p>
       <label class="shell-upgrade-label" for="shell-upgrade-password">{{ t('shellStr.upgradePassword') }}</label>
       <Input id="shell-upgrade-password" ref="passwordInput" v-model:value="password" type="password" autocomplete="current-password"
@@ -147,21 +198,21 @@ watch(() => props.open, open => {
         <Button :disabled="sending" @click="cancel">{{ t('shellStr.upgradeCancel') }}</Button>
         <Button type="primary" :loading="sending" :disabled="!canSend" @click="send">{{ t('shellStr.upgradeConfirm') }}</Button>
       </div>
-    </template>
+    </div>
     <template v-else>
       <div class="shell-upgrade-versions">
         <div v-for="item in versions" :key="item.label"><span>{{ item.label }}</span><b>{{ item.version }}</b></div>
       </div>
       <p v-if="introKey" class="shell-upgrade-text">{{ t(introKey) }}</p>
-      <p v-if="screen === 'single'" class="shell-upgrade-text"><a class="shell-upgrade-link" v-bind="release">{{ linkText }}</a></p>
+      <p v-if="screen === 'single' && release" class="shell-upgrade-text"><a class="shell-upgrade-link" v-bind="release">{{ linkText }}</a></p>
       <Alert v-if="warningKey" type="warning" role="note" :message="t(warningKey)" />
       <div class="shell-upgrade-foot">
         <template v-if="readOnly">
           <Button @click="close">{{ t('shellStr.upgradeClose') }}</Button>
-          <Button type="primary" v-bind="release">{{ linkText }}</Button>
+          <Button v-if="release" type="primary" v-bind="release">{{ linkText }}</Button>
         </template>
         <template v-else>
-          <Button v-if="screen === 'pair' || screen === 'unknown'" v-bind="release">{{ linkText }}</Button>
+          <Button v-if="release && (screen === 'pair' || screen === 'unknown')" v-bind="release">{{ linkText }}</Button>
           <Button @click="close">{{ t('shellStr.upgradeLater') }}</Button>
           <Button ref="startButton" type="primary" :disabled="screen === 'unknown'" @click="confirm">{{ t(screen === 'mixed' ? 'shellStr.upgradePrimaryOnly' : 'shellStr.upgradeStart') }}</Button>
         </template>
@@ -178,5 +229,17 @@ watch(() => props.open, open => {
 .shell-upgrade-link { color: #9C4A2C; text-decoration: underline; }
 .shell-upgrade-label { display: block; margin: 10px 0 4px; }
 .shell-upgrade-error { margin-top: 2px; color: #CF1322; font-size: 13px; }
+/* 只接程式給的焦點，本身不能操作 */
+.shell-upgrade-job:focus { outline: none; }
+/* 用表格排，英文較長的狀態會把整欄一起撐寬 */
+.shell-upgrade-steps { display: table; width: 100%; margin: 0; padding: 0; list-style: none; }
+.shell-upgrade-steps li { display: table-row; }
+.shell-upgrade-steps span { display: table-cell; padding: 7px 0; border-bottom: 1px solid #F0F0F0; overflow-wrap: anywhere; }
+.shell-upgrade-steps span:first-child { width: 56px; padding-right: 10px; white-space: nowrap; }
+.shell-upgrade-steps .ok { color: #50613A; }
+.shell-upgrade-steps .bad { color: #A83A3A; }
+.shell-upgrade-steps .mut { color: rgba(0, 0, 0, 0.6); }
+.shell-upgrade-steps .now { font-weight: 600; }
+.shell-upgrade-notice { margin-top: 12px; }
 .shell-upgrade-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 </style>

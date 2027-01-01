@@ -30,6 +30,11 @@ const messages = {
   'shellStr.upgradeIntroSingle': 'Single introduction', 'shellStr.upgradeNotes': 'View what is new', 'shellStr.upgradeLater': 'Later',
   'shellStr.upgradeStart': 'Start upgrade', 'shellStr.upgradeInstall': 'Update the Compose file first', 'shellStr.upgradeInstructions': 'View upgrade instructions',
   'shellStr.upgradeSuperOnly': 'Super administrators only', 'shellStr.upgradeClose': 'Close window', 'shellStr.upgradeConfirmTitle': 'Confirm upgrade to {0}', 'shellStr.upgradeConfirm': 'Confirm',
+  'shellStr.upgradePasswordFor': 'Enter the password of {0}.', 'shellStr.upgradePassword': 'Password', 'shellStr.upgradeCancel': 'Cancel',
+  'shellStr.upgradeRunning': 'Upgrading to {0}', 'shellStr.upgradeKeepsGoing': 'The upgrade keeps going', 'shellStr.upgradeReconnect': 'Waiting to reconnect',
+  'shellStr.upgradeDone': 'Upgraded to {0}', 'shellStr.upgradeStoppedSingle': 'Not upgraded, still on {0}', 'shellStr.upgradeNoChange': 'Nothing was changed', 'shellStr.upgradeLog': 'View log',
+  'shellStr.upgradeStateRunning': 'In progress', 'shellStr.upgradeStateDone': 'Done', 'shellStr.upgradeStateFailed': 'Failed',
+  'shellStr.upgradeStepUpgradeSelf': 'Upgrade this host', 'shellStr.upgradeReasonPull': 'download failed',
 }
 const runHandler = (action: HeaderAction, handlers: Record<HeaderAction, () => void>) => handlers[action]()
 const idle: UpgradeStatus = {
@@ -229,7 +234,7 @@ describe('ShellHeader', () => {
   }
   const labels = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll<HTMLElement>('.shell-upgrade-foot > *')).map(element => element.textContent!.trim())
   const upgradeButton = (dialog: HTMLElement, name: string) => Array.from(dialog.querySelectorAll('button')).find(button => button.textContent === name)
-  /** 視窗不論哪一種畫面都有兩個版號與一個 Release 連結 */
+  /** 開始、沒裝、受限與未知的畫面有兩個版號與一個 Release 連結；異版、密碼與作業的畫面不適用 */
   const expectVersionsAndLink = (dialog: HTMLElement, linkText: string) => {
     expect(Array.from(dialog.querySelectorAll('.shell-upgrade-versions > div')).map(cell => cell.textContent)).toEqual(['Current version1.0', 'Target version2.0'])
     const links = dialog.querySelectorAll('a')
@@ -314,7 +319,8 @@ describe('ShellHeader', () => {
     expect(link.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(dialog.textContent).not.toContain('Pair introduction')
     expect(dialog.textContent).not.toContain('VIP warning')
-    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    // 載入外框與開窗各查一次
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
 
@@ -357,10 +363,17 @@ describe('ShellHeader', () => {
     expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(3)
     expect(upgradeDialog().textContent).toContain('Single introduction')
     expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
-    // 已經知道狀態就不再查
+    // 已經知道狀態：先用已有的畫面，在背景再查一次；查不到也不變回未知
+    let fail!: (reason: unknown) => void
+    mocks.loadUpgradeStatus.mockReturnValue(new Promise((_, reject) => { fail = reject }))
     await wrapper.get('button[data-shell-update]').trigger('click')
     await flushPromises()
-    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(3)
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(4)
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
+    fail(new Error('offline'))
+    await flushPromises()
+    expect(upgradeDialog().textContent).toContain('Single introduction')
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
     wrapper.unmount()
   })
 
@@ -403,34 +416,136 @@ describe('ShellHeader', () => {
     return dialog
   }
 
+  const running: UpgradeStatus = { ...idle, jobId: 'job-1', state: 'running', from: '1.0', to: '2.0', steps: [{ key: 'upgradeSelf', node: null, state: 'running', message: null }] }
+  const success: UpgradeStatus = { ...running, state: 'success', steps: [{ key: 'upgradeSelf', node: null, state: 'done', message: null }] }
+  const currentTitle = () => document.querySelector('[role="dialog"] .ant-modal-title')?.textContent
+  const windowOpen = (wrapper: Awaited<ReturnType<typeof openUpgrade>>) => wrapper.findComponent({ name: 'UpgradeDialog' }).exists() && wrapper.getComponent({ name: 'UpgradeDialog' }).props('open')
+  const mountShell = async (shell: ShellData = data) => {
+    const wrapper = mount(ShellHeader, { props: { data: shell, compact: false, leftOpen: true, rightOpen: false }, attachTo: document.body })
+    await flushPromises()
+    return wrapper
+  }
+
   it('starts only after the password and then reads the status again', async () => {
     mocks.startUpgrade.mockResolvedValue('job-1')
     const wrapper = await openUpgrade()
-    mocks.loadUpgradeStatus.mockResolvedValue(pair)
+    mocks.loadUpgradeStatus.mockClear()
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
     await sendUpgrade(wrapper)
     expect(mocks.startUpgrade.mock.calls).toEqual([['2.0', 'fake-password-for-test', '']])
-    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(2)
-    expect(upgradeDialog().textContent).toContain('Pair introduction')
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Upgrade this host')
     wrapper.unmount()
   })
 
-  it('a started upgrade whose status cannot be read is unknown, not a failed start', async () => {
+  it.each([['offline', new Error('offline')], ['405', new ApiError('', 405)], ['404', new ApiError('', 404)]] as const)('a started upgrade whose status cannot be read is still running, not a failed start: %s', async (_, reason) => {
     mocks.startUpgrade.mockResolvedValue('job-1')
     const wrapper = await openUpgrade()
-    mocks.loadUpgradeStatus.mockRejectedValue(new Error('offline'))
+    mocks.loadUpgradeStatus.mockClear()
+    mocks.loadUpgradeStatus.mockRejectedValue(reason)
     await sendUpgrade(wrapper)
-    expect(upgradeDialog().querySelector('[role="alert"]')).toBeNull()
-    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(true)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(dialog.textContent).toContain('Waiting to reconnect')
+    expect(dialog.textContent).not.toContain('Update the Compose file first')
+    expect(upgradeButton(dialog, 'Start upgrade')).toBeUndefined()
+    // 405、404 不得當成沒有裝升版服務
+    expect(mocks.loadUpgradeStatus.mock.calls.map(([options]) => (options as { missingMeansNotInstalled: boolean }).missingMeansNotInstalled)).toEqual([false])
     wrapper.unmount()
   })
 
   it('a refused start stays on the password screen and does not read the status again', async () => {
     mocks.startUpgrade.mockRejectedValue(new ApiError('Refused by the server'))
     const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockClear()
     const dialog = await sendUpgrade(wrapper)
     expect(dialog.props('title')).toBe('Confirm upgrade to 2.0')
     expect(document.querySelector('[role="dialog"] [role="alert"]')!.textContent).toBe('Refused by the server')
+    expect(mocks.loadUpgradeStatus).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([['with an update', data], ['without an update', { ...data, update: null }]] as const)('opens the window by itself for the remembered job %s', async (_, shell) => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
+    const wrapper = await mountShell(shell)
+    expect(windowOpen(wrapper)).toBe(true)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('The upgrade keeps going')
+    wrapper.unmount()
+  })
+
+  it('stays closed when the remembered job is gone', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-0')
+    mocks.loadUpgradeStatus.mockResolvedValue(success)
+    const wrapper = await mountShell({ ...data, update: null })
+    expect(windowOpen(wrapper)).toBe(false)
+    expect(localStorage.getItem('nwu-upgrade-job')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('a closed window comes back with the notice while the upgrade runs', async () => {
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
+    const wrapper = await mountShell()
+    document.querySelector<HTMLElement>('.ant-modal-wrap')!.click()
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(false)
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(true)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
     expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('a closed result is not shown again', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue({ ...running, state: 'stopped', reason: 'pull', steps: [{ key: 'upgradeSelf', node: null, state: 'failed', message: 'pull' }] })
+    const wrapper = await mountShell()
+    expect(currentTitle()).toBe('Not upgraded, still on 1.0')
+    upgradeButton(document.querySelector<HTMLElement>('[role="dialog"]')!, 'Close window')!.click()
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(false)
+    expect(localStorage.getItem('nwu-upgrade-job')).toBeNull()
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(upgradeDialog().textContent).toContain('Single introduction')
+    wrapper.unmount()
+  })
+
+  const shellWithUpdate = (version: string): ShellData => ({ ...data, update: { ...data.update!, version } })
+  it.each([['2.0', false], ['3.0', true]] as const)('shows the new version in the header once the upgrade finished (notice for %s stays: %s)', async (version, stays) => {
+    vi.useFakeTimers()
+    try {
+      mocks.loadUpgradeStatus.mockResolvedValue(running)
+      const wrapper = await mountShell(shellWithUpdate(version))
+      expect(wrapper.get('.shell-brand').text()).toBe('Product 1.0')
+      expect(wrapper.find('[data-shell-update]').exists()).toBe(true)
+      mocks.loadUpgradeStatus.mockResolvedValue(success)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(wrapper.get('.shell-brand').text()).toBe('Product 2.0')
+      expect(wrapper.find('[data-shell-update]').exists()).toBe(stays)
+      expect(currentTitle()).toBe('Upgraded to 2.0')
+      await wrapper.setProps({ compact: true })
+      await wrapper.get('button[aria-label="More options"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(moreRows().length).toBeGreaterThan(0)
+      expect(document.querySelector('.ant-dropdown [data-shell-update]') !== null).toBe(stays)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a result read right after loading keeps the version the page came with', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue(success)
+    const wrapper = await mountShell()
+    expect(currentTitle()).toBe('Upgraded to 2.0')
+    expect(wrapper.get('.shell-brand').text()).toBe('Product 1.0')
+    expect(wrapper.find('[data-shell-update]').exists()).toBe(true)
     wrapper.unmount()
   })
 
