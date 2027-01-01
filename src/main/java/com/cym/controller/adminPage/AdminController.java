@@ -360,9 +360,10 @@ public class AdminController extends BaseController {
 		}
 	}
 
-	/** 6 位數字且符合當期或前後一窗；不用 testKey（它排除 000000），也不記錄用過的碼 */
+	/** 有金鑰、6 位數字且符合當期或前後一窗；不用 testKey（它排除 000000），也不記錄用過的碼 */
 	private boolean codeMatches(String key, String code) {
-		return code != null && code.matches("[0-9]{6}") && authUtils.matchedWindow(key, code, clock.getAsLong()) != null;
+		return StrUtil.isNotBlank(key) && code != null && code.matches("[0-9]{6}")
+				&& authUtils.matchedWindow(key, code, clock.getAsLong()) != null;
 	}
 
 	/** 驗證器用的二維碼（data URI）；產圖失敗回 null，日誌不帶例外內容以免寫出金鑰 */

@@ -403,6 +403,25 @@ class AdminControllerTotpTest {
 		}
 	}
 
+	/** 開啟了卻沒有金鑰的自己：任何碼都不對，也不拿空白金鑰去比對（比對會記一行 ERROR） */
+	@Test
+	void disableOwnAccountWithABlankKeyIsRejectedQuietly() throws Exception {
+		Admin me = account("me", "");
+
+		try (LogCapture log = LogCapture.attach(AuthUtils.class)) {
+			for (String blank : new String[] { null, "", "  " }) {
+				me.setKey(blank);
+				// updateById 會略過 null，要寫進 null 只能整列更新
+				db.sqlHelper.updateAllColumnById(me);
+				assertEquals(Boolean.TRUE, stored(me).getAuth());
+
+				assertRejectedUnchanged("500", "loginStr.backError6", me,
+						() -> call(me, () -> controller.totpDisable(me.getId(), "123456")));
+			}
+			assertEquals(0, log.messages().size());
+		}
+	}
+
 	/** 判斷不出是誰送的就當成自己，寧可多要一次碼 */
 	@Test
 	void disableWithoutIdentityNeedsTheCode() throws Exception {

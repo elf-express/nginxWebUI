@@ -693,13 +693,11 @@ class AppFilterTest {
 
 	private static final String[] TOTP_ACTIONS = { "totpSetup", "totpEnable", "totpDisable" };
 
-	/** 請求進得來就會成功的對象：關閉用已開啟的帳號，另外兩個用未開啟的 */
+	/** 請求進得來就會成功的對象：關閉用已開啟的帳號，另外兩個用未開啟的；都有金鑰，才驗得到回應不含金鑰 */
 	private Admin totpTarget(String action, String label) {
 		Admin target = storedAdmin("target-" + label, 0);
-		if ("totpDisable".equals(action)) {
-			target.setAuth(true);
-			target.setKey(authUtils.makeKey());
-		}
+		target.setAuth("totpDisable".equals(action));
+		target.setKey(authUtils.makeKey());
 		return target;
 	}
 
@@ -715,7 +713,7 @@ class AppFilterTest {
 		assertEquals(auth, stored.getAuth(), label);
 		assertTrue(Objects.equals(key, stored.getKey()), label + "：金鑰不應被改");
 		assertEquals(ORIGINAL_HASH, stored.getPass(), label);
-		assertTrue(key == null || !ctx.outputText().contains(key), label + "：回應不應含金鑰");
+		assertFalse(ctx.outputText().contains(key), label + "：回應不應含金鑰");
 	}
 
 	@Test
