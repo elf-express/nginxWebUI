@@ -11,6 +11,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Inject;
@@ -37,6 +38,7 @@ import com.cym.service.ai.AiSettingService;
 import com.cym.service.ai.OpenAiCompatClient;
 import com.cym.service.ai.OpenAiCompatClient.ChatMessage;
 import com.cym.service.SettingService;
+import com.cym.service.TotpSetupStore;
 import com.cym.sqlhelper.bean.Page;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.BaseController;
@@ -66,6 +68,8 @@ public class AdminController extends BaseController {
 	@Inject
 	AuthUtils authUtils;
 	@Inject
+	TotpSetupStore totpSetupStore;
+	@Inject
 	GroupService groupService;
 	@Inject
 	RemoteController remoteController;
@@ -77,6 +81,9 @@ public class AdminController extends BaseController {
 	OpenAiCompatClient aiClient;
 	@Inject("${solon.app.name}")
 	String projectName;
+
+	/** 目前時間（毫秒）；測試會換掉 */
+	private LongSupplier clock = System::currentTimeMillis;
 
 	@Mapping("")
 	public ModelAndView index(ModelAndView modelAndView) {
@@ -260,8 +267,12 @@ public class AdminController extends BaseController {
 		}
 	}
 
+	private Admin findAdmin(String id) {
+		return StrUtil.isBlank(id) ? null : sqlHelper.findById(id, Admin.class);
+	}
+
 	private Admin totpAccount(String id) {
-		Admin admin = StrUtil.isBlank(id) ? null : sqlHelper.findById(id, Admin.class);
+		Admin admin = findAdmin(id);
 		return admin != null && keySet(admin) ? admin : null;
 	}
 
@@ -273,16 +284,97 @@ public class AdminController extends BaseController {
 		if (admin == null) {
 			return renderError(m.get("adminStr.totpNotEnabled"));
 		}
-		String key = admin.getKey();
+		String qr = totpQr(admin.getName(), admin.getKey());
+		if (qr == null) {
+			return renderError(m.get("commonStr.errorInfo"));
+		}
+		return renderSuccess(Map.of("key", admin.getKey(), "qr", qr));
+	}
+
+	/** 開一批待驗證的金鑰；帳號要等 totpEnable 驗過碼才會改 */
+	@Post
+	@Mapping("totpSetup")
+	public JsonResult totpSetup(String id) {
+		Context.current().headerSet("Cache-Control", "no-store");
+		// 與刪除帳號同一把鎖，查到的帳號在寫入之前不會被刪掉；下面兩個端點相同
+		synchronized (adminService) {
+			Admin admin = findAdmin(id);
+			if (admin == null || Boolean.TRUE.equals(admin.getAuth())) {
+				return renderError(m.get("commonStr.requestFailed"));
+			}
+			String key = authUtils.makeKey();
+			// 先產圖再開批次，產圖失敗時舊的那批還能用
+			String qr = totpQr(admin.getName(), key);
+			if (qr == null) {
+				return renderError(m.get("commonStr.errorInfo"));
+			}
+			return renderSuccess(Map.of("setupId", totpSetupStore.open(admin.getId(), key), "key", key, "qr", qr));
+		}
+	}
+
+	/** 驗證碼符合這一批的金鑰才開啟；碼錯時批次保留，可以再試 */
+	@Post
+	@Mapping("totpEnable")
+	public JsonResult totpEnable(String id, String setupId, String code) {
+		Context.current().headerSet("Cache-Control", "no-store");
+		synchronized (adminService) {
+			Admin admin = findAdmin(id);
+			if (admin == null || Boolean.TRUE.equals(admin.getAuth())) {
+				return renderError(m.get("commonStr.requestFailed"));
+			}
+			String key = totpSetupStore.key(admin.getId(), setupId);
+			if (key == null) {
+				// 前端看 410 分辨批次失效，顯示重試
+				JsonResult result = renderError(m.get("adminStr.totpLoadFailed"));
+				result.setStatus("410");
+				return result;
+			}
+			if (!codeMatches(key, code)) {
+				return renderError(m.get("loginStr.backError6"));
+			}
+			adminService.enableTotp(admin.getId(), key);
+			totpSetupStore.remove(admin.getId());
+			return renderSuccess();
+		}
+	}
+
+	/** 關閉自己的要驗碼；別人的不用 */
+	@Post
+	@Mapping("totpDisable")
+	public JsonResult totpDisable(String id, String code) {
+		Context.current().headerSet("Cache-Control", "no-store");
+		synchronized (adminService) {
+			Admin admin = findAdmin(id);
+			if (admin == null || !Boolean.TRUE.equals(admin.getAuth())) {
+				return renderError(m.get("adminStr.totpNotEnabled"));
+			}
+			// 判斷不出登入身分時當成自己；比對資料庫的 id，不用請求送來的值
+			Admin current = getAdmin();
+			boolean self = current == null || current.getId() == null || admin.getId().equals(current.getId());
+			if (self && !codeMatches(admin.getKey(), code)) {
+				return renderError(m.get("loginStr.backError6"));
+			}
+			adminService.disableTotp(admin.getId());
+			totpSetupStore.remove(admin.getId());
+			return renderSuccess();
+		}
+	}
+
+	/** 6 位數字且符合當期或前後一窗；不用 testKey（它排除 000000），也不記錄用過的碼 */
+	private boolean codeMatches(String key, String code) {
+		return code != null && code.matches("[0-9]{6}") && authUtils.matchedWindow(key, code, clock.getAsLong()) != null;
+	}
+
+	/** 驗證器用的二維碼（data URI）；產圖失敗回 null，日誌不帶例外內容以免寫出金鑰 */
+	private String totpQr(String name, String key) {
 		try {
-			BitMatrix matrix = encodeQr(otpauthUri(admin.getName(), key), 300, 300);
+			BitMatrix matrix = encodeQr(otpauthUri(name, key), 300, 300);
 			ByteArrayOutputStream png = new ByteArrayOutputStream();
 			MatrixToImageWriter.writeToStream(matrix, "png", png);
-			String qr = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
-			return renderSuccess(Map.of("key", key, "qr", qr));
+			return "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
 		} catch (WriterException | IOException | IllegalArgumentException e) {
 			logger.error("TOTP QR encode failed");
-			return renderError(m.get("commonStr.errorInfo"));
+			return null;
 		}
 	}
 

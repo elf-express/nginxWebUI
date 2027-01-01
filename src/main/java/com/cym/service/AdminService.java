@@ -178,4 +178,23 @@ public class AdminService {
 		});
 	}
 
+	/** 開啟兩步驗證；呼叫端要先確認帳號還在，否則 updateById 會新增一列。不動密碼，所以不作廢 creditKey */
+	public void enableTotp(String id, String key) {
+		updateTotp(id, true, key);
+	}
+
+	/** 關閉兩步驗證並清空金鑰；前提與 enableTotp 相同 */
+	public void disableTotp(String id) {
+		// updateById 會略過 null，要清空只能寫空字串
+		updateTotp(id, false, "");
+	}
+
+	private void updateTotp(String id, boolean auth, String key) {
+		Admin admin = new Admin();
+		admin.setId(id);
+		admin.setAuth(auth);
+		admin.setKey(key);
+		sqlHelper.updateById(admin);
+	}
+
 }

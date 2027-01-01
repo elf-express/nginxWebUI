@@ -348,13 +348,13 @@ class AdminControllerTest {
 
 	@Test
 	void totpMessagesInAllLanguages() throws IOException {
-		assertMessages("/messages.properties", "已设定，点「二维码」查看", "该账号未开启两步验证");
-		assertMessages("/messages_zh_TW.properties", "已設定，按「二維碼」查看", "該帳號未開啟兩步驗證");
+		assertMessages("/messages.properties", "已设定，点「二维码」查看", "该账号未开启两步验证", "取不到这个账号的密钥");
+		assertMessages("/messages_zh_TW.properties", "已設定，按「二維碼」查看", "該帳號未開啟兩步驗證", "取不到這個帳號的金鑰");
 		assertMessages("/messages_en_US.properties", "Set; open QRcode to view",
-				"Two-step verification is not enabled for this account.");
+				"Two-step verification is not enabled for this account.", "Cannot get the key for this account");
 	}
 
-	private void assertMessages(String file, String hidden, String disabled) throws IOException {
+	private void assertMessages(String file, String hidden, String disabled, String loadFailed) throws IOException {
 		byte[] bytes;
 		try (var input = getClass().getResourceAsStream(file)) {
 			bytes = input.readAllBytes();
@@ -362,7 +362,8 @@ class AdminControllerTest {
 		String raw = new String(bytes, StandardCharsets.ISO_8859_1);
 		Properties messages = new Properties();
 		messages.load(new ByteArrayInputStream(bytes));
-		for (var entry : Map.of("adminStr.totpKeyHidden", hidden, "adminStr.totpNotEnabled", disabled).entrySet()) {
+		for (var entry : Map.of("adminStr.totpKeyHidden", hidden, "adminStr.totpNotEnabled", disabled,
+				"adminStr.totpLoadFailed", loadFailed).entrySet()) {
 			String key = entry.getKey();
 			var lines = raw.lines().filter(line -> line.startsWith(key + " = ")).toList();
 			assertEquals(1, lines.size());
