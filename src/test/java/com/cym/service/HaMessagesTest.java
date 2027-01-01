@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
-/** E-957：主備功能的 83 個新字串三份語系檔都要有 */
+/** E-957、E-1004：主備功能的 93 個字串三份語系檔都要有 */
 class HaMessagesTest {
 	private static final List<String> KEYS = List.of(
 			"remoteStr.haEnable", "remoteStr.haEnableFor", "remoteStr.haPrimary", "remoteStr.haStandby", "remoteStr.haVip",
@@ -38,7 +38,11 @@ class HaMessagesTest {
 			"remoteStr.haPreflight", "remoteStr.haSyncReason", "remoteStr.haCertPending", "remoteStr.haPrimaryOnly",
 			"remoteStr.haCheck", "remoteStr.haApplyStep", "remoteStr.haReload", "remoteStr.haCheckUnknown",
 			"remoteStr.haApplyUnknown", "remoteStr.haReloadUnknown", "remoteStr.haApplyPending", "remoteStr.haRetryDiff",
-			"remoteStr.haFirstCert");
+			"remoteStr.haFirstCert",
+			// 兩台確認相同的三個 IP（E-1004）
+			"remoteStr.haPrimaryIpInvalid", "remoteStr.haStandbyIpInvalid", "remoteStr.haPrimaryIpSeen", "remoteStr.haStandbyIpSeen",
+			"remoteStr.haMismatchField", "remoteStr.haMismatchSummary", "remoteStr.haRequestCancelled", "remoteStr.haRequestExpired",
+			"remoteStr.haConfirmPermission", "remoteStr.haCancelError");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+}");
 
 	@Test
@@ -49,7 +53,7 @@ class HaMessagesTest {
 		files.put("messages_zh_TW.properties", messages.getPropertiesTW());
 		files.put("messages_en_US.properties", messages.getPropertiesEN());
 
-		assertEquals(83, KEYS.size());
+		assertEquals(93, KEYS.size());
 		for (String key : KEYS) {
 			files.forEach((file, dict) -> {
 				String value = dict.getProperty(key);

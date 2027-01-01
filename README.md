@@ -37,14 +37,14 @@ docker compose up -d          # image defaults to :latest, always tracks latest 
 
 Open browser → **http://localhost:12300** → first launch walks you through the admin-setup wizard (no built-in default password)
 
-Only the core two services start by default; CrowdSec and the primary/backup pair are opt-in via the compose profiles `security` and `ha`:
+The core services start by default, together with `keepalived`, which stays idle until you set up a primary/backup pair. CrowdSec is opt-in via the compose profile `security`:
 
 | Service | Port | Purpose | Default |
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | Main app | ✅ |
 | postgres | 5432 | Database | ✅ |
 | crowdsec | — (internal only) | Intrusion detection + AppSec WAF (v1.8.2); blocking is done by the Lua bouncer inside nginx | profile `security` |
-| keepalived | — (host network) | VIP shared by a primary and a backup host (see [Two hosts with a VIP](#two-hosts-with-a-vip)) | profile `ha` |
+| keepalived | — (host network) | VIP shared by a primary and a backup host (see [Two hosts with a VIP](#two-hosts-with-a-vip)); idle until a pair is set up | ✅ |
 
 ### Stack architecture
 
@@ -122,9 +122,9 @@ Only the core two services start by default; CrowdSec and the primary/backup pai
 
 ### A. Docker Compose (recommended, production)
 
-**Both images are self-built**: `nginxwebui` and `nginxwebui-crowdsec` (official CrowdSec base with config baked in — no bind-mounts). Only the core two services start by default; the IDS is opt-in via the compose `security` **profile**.
+**Both images are self-built**: `nginxwebui` and `nginxwebui-crowdsec` (official CrowdSec base with config baked in — no bind-mounts). The core services and the idle `keepalived` service start by default; the IDS is opt-in via the compose `security` **profile**.
 
-**Core only (nginxwebui + postgres) — only two files on the server:**
+**Default services (nginxwebui + postgres + idle keepalived) — only two files on the server:**
 
 ```bash
 mkdir nginxwebui && cd nginxwebui
@@ -132,7 +132,7 @@ curl -O https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/
 curl -o .env https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/.env.example
 # Edit .env: image defaults to :latest, pin via NGINX_WEBUI_VERSION=x.y.z
 openssl rand -hex 24                       # required: paste the output into POSTGRES_PASSWORD= in .env
-docker compose up -d                      # starts only nginxwebui + postgres
+docker compose up -d                      # starts nginxwebui + postgres + keepalived (idle)
 ```
 
 **With CrowdSec IDS — add the compose `security` profile (config is baked into the `nginxwebui-crowdsec` image, no bind-mount needed):**
@@ -154,30 +154,30 @@ Then apply the configuration once in the web UI so nginx picks up the bouncer. K
 
 #### Two hosts with a VIP
 
-Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the primary goes offline or its nginx stops, the VIP moves to the backup within 30 seconds, and it moves back once the primary has recovered. A notification mail is sent on each switch (set up the notification mailbox first). The VIP is held by the compose service `keepalived`, which belongs to the `ha` profile and does not start by default.
+Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the primary goes offline or its nginx stops, the VIP moves to the backup within 30 seconds, and it moves back once the primary has recovered. A notification mail is sent on each switch (set up the notification mailbox first). The VIP is held by the compose service `keepalived`. It starts with the other services and stays idle: until a pair is enabled it adds no address to the network interfaces of the host.
 
 **Requirements:**
 
 - Both hosts and the VIP must be in the same subnet. Cloud hosts that do not let you move an IP yourself cannot be used.
 - The firewalls of both hosts must allow VRRP (IP protocol 112) from each other, otherwise both hosts will hold the VIP.
 - Both hosts must run the same nginxWebUI version, and it must be one that includes this feature. Set `NGINX_WEBUI_VERSION` to the same version number in `.env` on both, not to `latest`.
-- The backup node on the "Remote Server" page must be set up with its IP, not with a domain name.
+- Open the web UI of each host directly at that host's own IP, with the same protocol and port on both (for example `http://192.0.2.11:12300` and `http://192.0.2.12:12300`). Setting up the pair through a reverse proxy URL is not supported.
+- The two hosts send configuration, certificate private keys and the credential of the pair to each other. Use HTTPS, or keep the traffic between them on an isolated network segment; with plain HTTP all of this is sent unencrypted.
 - The VIP must be an IPv4 address that nobody uses yet.
 - There can be only one pair at a time: one primary and one backup.
 
 **Deploy and enable:**
 
-1. On both hosts, update `docker-compose.yml`, then start again with the `ha` profile:
+1. Deploy both hosts with the current `docker-compose.yml`; `keepalived` starts with the other services. On a host deployed with an older version, update `docker-compose.yml` once (see [Upgrade](#upgrade)), then run:
 
    ```bash
-   docker compose --profile ha pull
-   docker compose --profile ha up -d
-   # or set COMPOSE_PROFILES=ha in .env, then docker compose up -d
+   docker compose pull
+   docker compose up -d
    ```
 
-   If you already use the `security` profile, pass both: `docker compose --profile security --profile ha up -d`, or set `COMPOSE_PROFILES=security,ha` in `.env`.
-2. Sign in as a super administrator on the host that will be the primary, and synchronize all items to the backup node on the "Remote Server" page.
-3. On the same page, choose "Enable HA" for that node and enter only the VIP. The host you do this on becomes the primary, the selected node the backup. If a check fails, nothing is enabled and the page shows the reason.
+   If you use the `security` profile, keep passing it: `docker compose --profile security up -d`, or keep `COMPOSE_PROFILES=security` in `.env`.
+2. Sign in as a super administrator on the first host, the one that will be the primary. Enter the IP of the primary, the IP of the backup and the VIP, and submit. Nothing is enabled yet: the request waits for the second host. It expires after 30 minutes, and you can cancel it on the first host until then.
+3. Sign in as a super administrator on the second host, the backup, and enter the same three IPs to confirm. The pair is enabled only when all three match. You do not have to register the other host or enter its account first. If a check fails or an address differs, the pair is not enabled and the page shows the reason.
 
 **Disable:** disable it in the status area of the "Remote Server" page on the primary; both hosts then release the VIP. If the primary cannot reach the backup, only the primary is released and the backup may still take over the VIP, so disable it on the same page of the backup as well. If you disable it only on the backup, the primary keeps the VIP; to enable it again, first disable it on the primary.
 
@@ -201,7 +201,7 @@ A forced end (`docker kill`, `docker rm -f`) can leave the VIP on the network in
 
 ```bash
 docker restart nginxwebui-keepalived              # the container still exists: restart it
-docker compose --profile ha up -d keepalived      # the container was removed: recreate it in the deployment directory
+docker compose up -d keepalived                   # the container was removed: recreate it in the deployment directory
 ```
 
 Then run this on both hosts (with your VIP). Only one of them may list the VIP:
@@ -332,7 +332,7 @@ server {
 }
 ```
 
-Keep `proxy_read_timeout 420s;` from the example: enabling the primary/backup pair can take longer than the nginx default of 60 seconds, and with a shorter timeout the page first reports that it cannot confirm whether it is enabled.
+Keep `proxy_read_timeout 420s;` from the example, so that a long-running operation is not cut off at the nginx default of 60 seconds. Do not set up a primary/backup pair through this proxy URL; open each host directly instead (see [Two hosts with a VIP](#two-hosts-with-a-vip)).
 
 #### 4. Choose one HSTS owner
 
@@ -588,6 +588,10 @@ cd docker
 docker compose pull
 docker compose up -d
 ```
+
+> **`keepalived` now starts by default:** if your deployment directory holds its own copy of `docker-compose.yml`, replace it once
+> with the current file, then run `docker compose up -d`. Pulling new images alone does not add the service. It stays idle until you
+> set up [two hosts with a VIP](#two-hosts-with-a-vip), and no longer needs a compose profile.
 
 > **2026-06-30 behavior change (monitoring removed):** Loki / Promtail / Grafana have been completely removed from the project (nginx's built-in access/error log is sufficient; CrowdSec reads the nginx log volume directly, no Loki intermediary). If you were running the monitoring profile: after upgrade `docker compose up -d` no longer starts these three services, and the now-orphaned `nginxwebui_loki_data` / `nginxwebui_grafana_data` volumes can be removed with `docker volume rm`. CrowdSec activation via `--profile security` is unchanged.
 
