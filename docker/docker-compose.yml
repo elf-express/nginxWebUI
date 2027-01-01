@@ -17,6 +17,7 @@ services:
       - nginxwebui_log:/home/nginxWebUI/log
       - nginxwebui_geoip:/etc/nginx/geoip  # MMDB ~80 MB，restart 不重抓；crontab 每週三六自動更新
       - nginxwebui_waf:/home/nginxWebUI/crowdsec-waf  # WAF 規則調整：與 crowdsec 共用（規則目錄、自訂 appsec-config、套用結果）
+      - nginxwebui_upgrade:/upgrade  # 線上升版：只放 upgrader 的 socket 與進度檔
     environment:
       JVM_XMX: 256m
       # 直接傳給 Solon，避免由 entrypoint.sh 展開 BOOT_OPTIONS 時把值拆成多個參數。
@@ -28,6 +29,8 @@ services:
       # 多層回源、重建與驗收步驟見 README_TW.md「管理端 HTTPS 與 TLS 終止代理」。
       project.trustedTlsProxies: "${TRUSTED_TLS_PROXIES:-}"
       project.hstsMaxAge: "${HSTS_MAX_AGE:-31536000}"
+      # 部署標記：這份 Compose 檔裝有 upgrader 服務，後台才開放線上升版。
+      project.upgraderInstalled: "true"
       # CrowdSec（profile security）：nginx 內的 Lua bouncer 直接問 crowdsec 容器，不經第三方 bouncer。
       # CROWDSEC_BOUNCER_KEY 留空 = 不載入 bouncer；有值時務必同時啟用 security profile（見 .env.example）。
       # 金鑰也可改走 secrets 檔（docker-compose.secrets.yml），nginxWebUI 優先讀 /run/secrets/crowdsec_bouncer_key。
@@ -141,6 +144,32 @@ services:
       start_period: 15s
       retries: 3
 
+  # ── 線上升版 ──────────────────────────────────
+
+  upgrader:
+    # 與 nginxwebui 同一個 image、同一個版本，只換入口。
+    # 能連 docker.sock 等於有主機的最高權限，所以只掛給這個容器，而且不開任何網路埠：
+    # 只用 nginxwebui_upgrade 裡的 Unix socket 收 nginxwebui 的要求，也不接受映像名稱或網址。
+    image: ghcr.io/elf-express/nginxwebui:${NGINX_WEBUI_VERSION:-latest}
+    container_name: nginxwebui-upgrader
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - nginxwebui_upgrade:/upgrade
+      # 升版前備份，內有密碼雜湊與私鑰，不可掛給其他服務
+      - nginxwebui_backup:/backup
+      - nginxwebui_data:/home/nginxWebUI
+    environment:
+      # 這份 Compose 檔的版次；新版 image 的 compose-revision 標籤比它大時，要先照發版說明更新 Compose 檔
+      NWU_COMPOSE_REVISION: "1"
+    entrypoint: ["tini", "--", "java", "-Xmx64m", "-cp", "/home/nginxWebUI.jar", "com.cym.upgrade.UpgraderMain"]
+    healthcheck:
+      test: ["CMD", "java", "-Xmx64m", "-cp", "/home/nginxWebUI.jar", "com.cym.upgrade.UpgraderMain", "health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+
 volumes:
   nginxwebui_data:
     name: nginxwebui_data
@@ -154,3 +183,7 @@ volumes:
     name: nginxwebui_geoip
   nginxwebui_waf:
     name: nginxwebui_waf
+  nginxwebui_upgrade:
+    name: nginxwebui_upgrade
+  nginxwebui_backup:
+    name: nginxwebui_backup

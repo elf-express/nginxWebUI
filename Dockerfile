@@ -50,6 +50,8 @@ RUN    apk add --update --no-cache \
        acme.sh \
        keepalived \
        iputils-arping \
+       docker-cli \
+       docker-cli-compose \
     # Alpine loads Lua at 30_; its upstream module must follow it.
     && mv /etc/nginx/modules/20_http_lua_upstream.conf /etc/nginx/modules/40_http_lua_upstream.conf \
     && fc-cache -f -v \
@@ -116,6 +118,9 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/update-geoip-cf.sh /usr
 RUN curl -fL --retry 3 -o /etc/nginx/geoip/GeoLite2-Country.mmdb https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb \
     && curl -fL --retry 3 -o /etc/nginx/geoip/GeoLite2-City.mmdb    https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb \
     && curl -fL --retry 3 -o /etc/nginx/geoip/GeoLite2-ASN.mmdb     https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb
+# Revision of docker/docker-compose.yml this image needs. The upgrader refuses an image that needs a newer compose
+# file than the installed one. Raise it together with NWU_COMPOSE_REVISION in docker/docker-compose.yml.
+LABEL com.elf-express.nginxwebui.compose-revision="1"
 VOLUME ["/home/nginxWebUI"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -sf http://localhost:8080 || exit 1
