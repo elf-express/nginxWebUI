@@ -307,6 +307,10 @@ describe('ShellHeader', () => {
     const wrapper = await openUpgrade()
     const dialog = upgradeDialog()
     expect(labels(dialog)).toEqual(['Later', 'Start upgrade'])
+    const link = dialog.querySelector('a[data-shell-update-link]')!
+    const foot = dialog.querySelector('.shell-upgrade-foot')!
+    expect(foot.contains(link)).toBe(false)
+    expect(link.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(dialog.textContent).not.toContain('Pair introduction')
     expect(dialog.textContent).not.toContain('VIP warning')
     expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
@@ -393,7 +397,7 @@ describe('ShellHeader', () => {
   })
 
   it.each([
-    ['messages.properties', '\u6709\u65b0\u7248 2.0', '\u5728\u7ebf\u5347\u7ea7'],
+    ['messages.properties', '\u6709\u65b0\u7248 2.0', '\u7ebf\u4e0a\u5347\u7248'],
     ['messages_zh_TW.properties', '\u6709\u65b0\u7248 2.0', '\u7dda\u4e0a\u5347\u7248'],
     ['messages_en_US.properties', 'New version 2.0', 'Online upgrade'],
   ] as const)('%s has every upgrade text', async (filename, notice, title) => {
@@ -404,6 +408,8 @@ describe('ShellHeader', () => {
     expect(upgradeKeys(dict)).toEqual(upgradeKeys(english))
     const slots = (text: string) => text.match(/\{\d+\}/g) ?? []
     for (const key of upgradeKeys(dict)) {
+      // common.html 把鍵原樣輸出成 shellStr.xxx = "..."，多一個點整段字典都會中斷
+      expect(key.split('.'), key).toHaveLength(2)
       expect(dict[key]!.trim(), key).not.toBe('')
       expect(slots(dict[key]!), key).toEqual(slots(english[key]!))
       if (filename === 'messages_en_US.properties') expect(dict[key], key).toMatch(/^[\x20-\x7e]+$/)
@@ -418,6 +424,17 @@ describe('ShellHeader', () => {
     expect(document.querySelector('[role="dialog"] .ant-modal-title')!.textContent).toBe(title)
     expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('shellStr.')
     wrapper.unmount()
+  })
+
+  it('simplified upgrade texts follow the traditional ones character by character', async () => {
+    const simplified = await realMessages('messages.properties')
+    const traditional = await realMessages('messages_zh_TW.properties')
+    const keys = Object.keys(traditional).filter(key => key.startsWith('shellStr.upgrade'))
+    expect(keys).toHaveLength(84)
+    // 漢字換成同一個符號後要完全相同：字數、標點、空白、英文與 {0} 的位置都一樣
+    const shape = (text: string) => text.replace(/[\u3400-\u9fff]/g, '#')
+    const shapes = (dict: Record<string, string>) => Object.fromEntries(keys.map(key => [key, shape(dict[key] ?? '')]))
+    expect(shapes(simplified)).toEqual(shapes(traditional))
   })
 
   const mountWide = () => mount(ShellHeader, { props: { data, compact: false, leftOpen: true, rightOpen: false } })
