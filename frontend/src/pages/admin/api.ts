@@ -1,4 +1,4 @@
-import { fileForm, get, post, upload } from '../../shared/http'
+import { fileForm, get, post, postRaw, upload, type JsonResult, type Params } from '../../shared/http'
 import type { PageResult } from '../../shared/list/pagination'
 import type { GroupTreeNode } from './form'
 
@@ -14,6 +14,8 @@ export interface AdminDetail {
 
 export interface AdminRow extends AdminDetail {
   keySet: boolean
+  /** 是不是目前登入的帳號 */
+  self: boolean
 }
 
 export interface AdminPageData extends PageResult<AdminRow> {
@@ -28,6 +30,9 @@ export interface AdminForm {
   type: 0 | 1
   parentId: string[]
 }
+
+/** expired：這次設定已失效，要重新取得金鑰 */
+export type TotpResult = { ok: true } | { ok: false; expired: boolean; msg: string }
 
 export interface AiSetting {
   baseUrl: string
@@ -52,8 +57,11 @@ export function fetchDetail(id: string): Promise<{ admin: AdminDetail; groupIds:
   return get(base + '/detail', { id })
 }
 
-export function saveAdmin({ id, name, api, type, parentId }: AdminForm): Promise<void> {
-  return post(base + '/addOver', { id, name, api: String(api), type, parentId: type === 0 ? '' : parentId.join(',') })
+/** pass 只在新增時送出；改密碼走 changePass */
+export function saveAdmin({ id, name, api, type, parentId }: AdminForm, pass?: string): Promise<void> {
+  const params: Params = { id, name, api: String(api), type, parentId: type === 0 ? '' : parentId.join(',') }
+  if (!id && pass) params.pass = pass
+  return post(base + '/addOver', params)
 }
 
 export function changePass(id: string, pass: string, auth: boolean): Promise<void> {
@@ -70,6 +78,25 @@ export function fetchGroupTree(): Promise<GroupTreeNode[]> {
 
 export function fetchTotpSecret(id: string): Promise<{ key: string; qr: string }> {
   return post(base + '/totpSecret', { id })
+}
+
+export function setupTotp(id: string): Promise<{ setupId: string; key: string; qr: string }> {
+  return post(base + '/totpSetup', { id })
+}
+
+// post 失敗時只留訊息，這裡要看 status 才分得出設定已失效
+async function changeTotp(action: string, params: Params): Promise<TotpResult> {
+  const { success, status, msg } = await postRaw<JsonResult<void>>(`${base}/${action}`, params)
+  return success ? { ok: true } : { ok: false, expired: status === '410', msg: msg ?? '' }
+}
+
+export function enableTotp(id: string, setupId: string, code: string): Promise<TotpResult> {
+  return changeTotp('totpEnable', { id, setupId, code })
+}
+
+/** 關閉自己的要帶 code，關閉別人的不用 */
+export function disableTotp(id: string, code?: string): Promise<TotpResult> {
+  return changeTotp('totpDisable', code === undefined ? { id } : { id, code })
 }
 
 export function testAuth(id: string, code: string): Promise<boolean> {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Modal } from 'ant-design-vue'
+import { Modal, type ButtonProps } from 'ant-design-vue'
 import { t } from '../i18n'
 
 withDefaults(defineProps<{
@@ -7,6 +7,10 @@ withDefaults(defineProps<{
   title: string
   submitting: boolean
   width?: number
+  okText?: string
+  cancelText?: string
+  okButtonProps?: ButtonProps
+  cancelButtonProps?: ButtonProps
 }>(), { width: 520 })
 defineEmits<{ submit: []; cancel: [] }>()
 </script>
@@ -17,8 +21,10 @@ defineEmits<{ submit: []; cancel: [] }>()
     :title="title"
     :width="width"
     :confirm-loading="submitting"
-    :ok-text="t('commonStr.submit')"
-    :cancel-text="t('commonStr.close')"
+    :ok-text="okText ?? t('commonStr.submit')"
+    :cancel-text="cancelText ?? t('commonStr.close')"
+    :ok-button-props="okButtonProps"
+    :cancel-button-props="cancelButtonProps"
     @ok="$emit('submit')"
     @cancel="$emit('cancel')"
   >

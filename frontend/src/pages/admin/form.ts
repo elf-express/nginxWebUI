@@ -1,3 +1,4 @@
+import { isStrongPassword } from '../login/form'
 import type { AdminForm } from './api'
 
 export interface GroupTreeNode {
@@ -15,6 +16,15 @@ export interface AdminTreeNode {
 
 export function validateAdmin(form: AdminForm): string | null {
   return form.name.trim() ? null : 'loginStr.error1'
+}
+
+/** 順序與第一次建立管理員的表單相同，只回第一個不合的欄位 */
+export function checkPasswords(pass: string, repeat: string): { field: 'pass' | 'repeat'; key: string } | null {
+  if (pass === '') return { field: 'pass', key: 'loginStr.error2' }
+  if (repeat === '') return { field: 'repeat', key: 'loginStr.error2' }
+  if (pass !== repeat) return { field: 'repeat', key: 'loginStr.error3' }
+  if (!isStrongPassword(pass)) return { field: 'pass', key: 'loginStr.tips' }
+  return null
 }
 
 export function toTreeData(nodes: GroupTreeNode[]): AdminTreeNode[] {

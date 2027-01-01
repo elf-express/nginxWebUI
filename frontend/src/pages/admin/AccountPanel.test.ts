@@ -19,9 +19,9 @@ enableAutoUnmount(afterEach)
 
 const detail: AdminDetail = { id: '1', name: '<b>x</b>', auth: true, api: false, type: 0 }
 const records: AdminRow[] = [
-  { id: '1', name: '<b>x</b>', auth: true, keySet: true, api: false, type: 0 },
-  { id: '2', name: 'limited', auth: false, keySet: false, api: true, type: 1 },
-  { id: '3', name: 'missing', auth: true, keySet: false, api: false, type: 1 },
+  { id: '1', name: '<b>x</b>', auth: true, keySet: true, self: true, api: false, type: 0 },
+  { id: '2', name: 'limited', auth: false, keySet: false, self: false, api: true, type: 1 },
+  { id: '3', name: 'missing', auth: true, keySet: false, self: false, api: false, type: 1 },
 ]
 
 function mountPanel() {
