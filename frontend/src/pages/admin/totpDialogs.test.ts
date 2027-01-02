@@ -164,7 +164,7 @@ describe('setup dialog', () => {
     expect(body()).not.toContain('adminStr.totpLoadFailed')
     expect(retry().textContent).toBe('commonStr.retry')
     expect([ok().disabled, left().disabled]).toEqual([true, false])
-    expect(document.activeElement!.contains(find('.ant-alert-error'))).toBe(true)
+    expect(document.activeElement).toBe(find('.ant-modal-body [tabindex="-1"]'))
     expect(notifyError).not.toHaveBeenCalled()
   })
 

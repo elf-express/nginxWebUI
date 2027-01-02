@@ -77,6 +77,7 @@ it('binds wrapProps to the modal wrap', async () => {
   const plain = mount(FormModal, { props: { open: true, submitting: false, title: 'Edit' } })
   await flushPromises()
   expect(described()).toBeNull()
+  expect(plain.props('wrapProps')).toBeUndefined()
   plain.unmount()
 
   const wrapProps = { 'aria-describedby': 'help' }
