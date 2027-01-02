@@ -4,6 +4,10 @@
 const { test, expect, request } = require('@playwright/test');
 const { BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, projectVersion, loginAs, apiPost, adminIdByName,
   createLimitedAdmin } = require('./helpers');
+const { enableTotp } = require('./fixtures/e1007-totp');
+
+// 會經手兩步驗證金鑰，失敗時不留 trace 與錄影
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 
 const VERSION = '/adminPage/remote/version';
 const RENEW = '/adminPage/login/renewCredit';
@@ -174,8 +178,10 @@ test('api password change revokes key', async () => {
   const account = await createAccount('pass');
   const oldKey = await getKey(account);
 
-  // 密碼留空只改兩步驗證，不作廢
-  await editAdmin('changePassOver', { id: account.id, pass: '', auth: 'false' });
+  // 只開關兩步驗證，不作廢
+  await enableTotp(root, account.id);
+  await expectKeyAccepted(oldKey);
+  await editAdmin('totpDisable', { id: account.id });
   await expectKeyAccepted(oldKey);
 
   const pass = 'Changed1234';

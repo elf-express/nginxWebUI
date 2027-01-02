@@ -11,6 +11,8 @@ import { loadGeoipBadges, loadNginxInfo, logout } from './api'
 import { runHeaderAction, type HeaderAction } from './actions'
 import HelpDialog from './HelpDialog.vue'
 import NginxModulesModal from './NginxModulesModal.vue'
+import UpgradeDialog from './UpgradeDialog.vue'
+import { useUpgradeJob } from './upgradeJob'
 import type { GeoipBadge, ShellData } from './types'
 
 const props = defineProps<{ data: ShellData; compact: boolean; leftOpen: boolean; rightOpen: boolean }>()
@@ -25,6 +27,19 @@ const moreOpen = ref(false)
 const moreButton = ref<{ focus: () => void } | null>(null)
 const helpOpen = ref(false)
 const languageOpen = ref(false)
+const upgradeOpen = ref(false)
+/** 沒有新版、只有作業要接回時也要能開；開過就留著，關閉動畫才做得完 */
+const upgradeShown = ref(false)
+const { status: upgradeStatus, offline: upgradeOffline, jobId: upgradeJobId, upgradedTo, start: startUpgrade, dismiss: dismissUpgrade, refresh: refreshUpgrade } = useUpgradeJob({
+  enabled: () => props.data.admin.type === 0,
+  hasUpdate: () => props.data.update !== null,
+  onFound: () => { upgradeShown.value = upgradeOpen.value = true },
+})
+// 頁面資料在升級後還是舊的，看著升完時由這裡換成新版號
+const version = computed(() => upgradedTo.value ?? props.data.currentVersion)
+const update = computed(() => props.data.update?.version === upgradedTo.value ? null : props.data.update)
+// 沒有新版也沒有作業，視窗就沒有內容可顯示
+watch(upgradeJobId, id => { if (id === null && !props.data.update) upgradeOpen.value = false })
 const logoFailed = ref(false)
 watch(() => props.data.brand.logoUrl, () => { logoFailed.value = false })
 const flag = computed(() => flagOf(props.data.lang))
@@ -67,9 +82,9 @@ function action(name: HeaderAction): void {
   failedAction.value = null
   try { runHeaderAction(name, handlers) } catch { failedAction.value = name }
 }
-function openRelease(url: string): void {
-  moreOpen.value = false
-  window.open(url, '_blank', 'noopener,noreferrer')
+function openUpgrade(): void {
+  upgradeOpen.value = true
+  refreshUpgrade()
 }
 /** antd 的選單列 Tab 走不到，補成可聚焦；ref 執行時外層 li 可能還沒接上，等這輪更新完再找 */
 function rowRef(content: unknown): void {
@@ -88,13 +103,14 @@ function pressRow(event: Event): void {
   event.preventDefault()
   if (event.key === ' ' && event.currentTarget instanceof HTMLElement) event.currentTarget.click()
 }
-function selectMore(name: 'help' | 'logout' | 'nginx' | 'retry' | 'retryGeoip'): void {
+function selectMore(name: 'help' | 'logout' | 'nginx' | 'retry' | 'retryGeoip' | 'upgrade'): void {
   // 選單列隨選單隱藏，先把焦點交回「更多」鈕，對話框關閉後才回得來
   moreButton.value?.focus()
   moreOpen.value = false
   if (name === 'nginx') moduleOpen.value = true
   else if (name === 'retry') void reload()
   else if (name === 'retryGeoip') void reloadGeoip()
+  else if (name === 'upgrade') openUpgrade()
   else action(name)
 }
 onMounted(() => { void reload(); void reloadGeoip() })
@@ -103,7 +119,7 @@ onMounted(() => { void reload(); void reloadGeoip() })
 <template>
   <header class="shell-header">
     <Button type="text" :aria-label="t('shellStr.toggleLeft')" aria-controls="shell-nav" :aria-expanded="leftOpen" @click="emit('toggleLeft')"><MenuFoldOutlined aria-hidden="true" /></Button>
-    <span class="shell-brand"><img v-if="data.brand.logoUrl && !logoFailed" :src="data.brand.logoUrl" :alt="t('shellStr.logo')" @error="logoFailed = true" /><span v-else>{{ data.projectName }} {{ data.currentVersion }}</span></span>
+    <span class="shell-brand"><img v-if="data.brand.logoUrl && !logoFailed" :src="data.brand.logoUrl" :alt="t('shellStr.logo')" @error="logoFailed = true" /><span v-else>{{ data.projectName }} {{ version }}</span></span>
     <Tooltip :title="nodeAria" :trigger="['hover', 'focus']">
       <span class="shell-node" role="note" tabindex="0" :aria-label="nodeAria" :style="nodeStyle">
         <CloudServerOutlined v-if="isRemote" class="shell-node-icon" aria-hidden="true" :style="nodeMuted" />
@@ -129,11 +145,7 @@ onMounted(() => { void reload(); void reloadGeoip() })
           <MenuItem v-if="nginx?.version" key="nginx" @click="selectMore('nginx')" @keydown="pressRow"><span :ref="rowRef">Nginx {{ nginx.version }} ({{ nginx.modules.length }} {{ t('nginxStr.moduleCount') }})</span></MenuItem>
           <MenuItem key="help" @click="selectMore('help')" @keydown="pressRow"><span :ref="rowRef">{{ t('commonStr.userTutorial') }}</span></MenuItem>
           <MenuItem key="logout" @click="selectMore('logout')" @keydown="pressRow"><span :ref="rowRef">{{ t('commonStr.exit') }}</span></MenuItem>
-          <MenuItem v-if="data.update" key="update" @click="openRelease(data.update.url)">
-            <a data-shell-update-link :href="data.update.url" target="_blank" rel="noopener noreferrer" @keydown.enter.stop @click.prevent>
-              {{ t('commonStr.newVersion') }} {{ data.update.version }} {{ t('commonStr.goDownload') }}
-            </a>
-          </MenuItem>
+          <MenuItem v-if="update" key="update" @click="selectMore('upgrade')" @keydown="pressRow"><span :ref="rowRef" class="shell-update" data-shell-update>{{ t('shellStr.upgradeNotice', update.version) }}</span></MenuItem>
           <MenuItem v-if="error" key="error" @click="selectMore('retry')" @keydown="pressRow"><span :ref="rowRef" role="alert">{{ t('shellStr.loadError') }} {{ t('shellStr.retry') }}</span></MenuItem>
         </Menu>
       </template>
@@ -146,14 +158,14 @@ onMounted(() => { void reload(); void reloadGeoip() })
       <Button type="text" @click="action('help')">{{ t('commonStr.userTutorial') }}</Button>
       <Button v-if="canChangeLanguage" type="text" data-shell-language :aria-label="languageName" @click="action('language')"><img :src="`/img/${flag}.svg`" alt="" aria-hidden="true" /> {{ t(`shellStr.lang${data.lang}`) }}</Button>
       <Button type="text" @click="action('logout')">{{ t('commonStr.exit') }}</Button>
-      <a v-if="data.update" data-shell-update-link :href="data.update.url" target="_blank" rel="noopener noreferrer">
-        {{ t('commonStr.newVersion') }} {{ data.update.version }} {{ t('commonStr.goDownload') }}
-      </a>
+      <Button v-if="update" size="small" class="shell-update" data-shell-update @click="openUpgrade">{{ t('shellStr.upgradeNotice', update.version) }}</Button>
     </div>
     <span v-if="failedAction" role="alert">{{ t('shellStr.loadError') }} <Button type="text" :aria-label="t('shellStr.retry')" @click="action(failedAction)">{{ t('shellStr.retry') }}</Button></span>
     <HelpDialog v-model:open="helpOpen" :lang="data.lang" />
     <LanguageDialog v-model:open="languageOpen" :current="data.lang" :t="t" />
     <NginxModulesModal v-model:open="moduleOpen" :modules="nginx?.modules || []" />
+    <UpgradeDialog v-if="data.update || upgradeShown" v-model:open="upgradeOpen" :update="data.update" :status="upgradeStatus" :job-id="upgradeJobId" :offline="upgradeOffline" :lang="data.lang"
+      :admin="data.admin" :current-version="version" :start="startUpgrade" @dismiss="dismissUpgrade" />
   </header>
 </template>
 
@@ -176,8 +188,9 @@ onMounted(() => { void reload(); void reloadGeoip() })
 .shell-geoip-badge { white-space: nowrap; }
 .shell-header-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem; min-width: 0; }
 :global(.shell-more-dropdown .ant-dropdown-menu) { border: 1px solid #E3DFD5; box-shadow: none; }
-/* 導覽例外：頂欄連結 hover 換色但不加底線 */
-.shell-header a:hover,
-/* antd 下拉的 a:hover 是 color: inherit（三個 class＋:hover），選擇器要比它多一個 class */
-:global(.shell-more-dropdown.ant-dropdown .ant-dropdown-menu .ant-dropdown-menu-title-content > a:hover) { color: #9C4A2C; text-decoration: none; }
+/* antd 按鈕的預設與 :not():hover 樣式較具體，選擇器要比它多幾個 class */
+span.shell-update,
+.shell-header .shell-update.ant-btn { display: inline-block; padding: 0 8px; border: 1px solid #E8CF9A; border-radius: 4px; background: #FAF3E3; color: #8A6516; box-shadow: none; }
+.shell-header .shell-update.ant-btn:not(:disabled):hover,
+span.shell-update:hover { border-color: #C6613F; color: #9C4A2C; }
 </style>
