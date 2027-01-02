@@ -64,9 +64,11 @@ jobs:
         run: npm run test:unit
 
       # E-1003 試車套件（deploy/block/unblock/check-env）的參數層測試：只測參數解析
-      # 負例、防誤連守衛與 dry-run 版面（不連任何主機、不需要 docker daemon）
+      # 負例、防誤連守衛和 dry-run 版面（不連任何主機、不需要 docker daemon）。
+      # 逐檔明列（e63937）：node --test 帶目錄在 runner 上當模組解析會失敗
+      #（Cannot find module）；*.test.js 模式全挑、不挑綠，之後加測試檔自動納入。
       - name: Trial kit tests (E-1003)
-        run: node --test docker/trial/tests/
+        run: node --test "docker/trial/tests/*.test.js"
 
   # Playwright E2E 依檔案分片並行；每片各自打 jar、起獨立 server 與 SQLite／PG，互不共用狀態。
   e2e:
