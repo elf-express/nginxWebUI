@@ -46,9 +46,10 @@
 #   release_no_request_no_receipt     stopped without a request -> no receipt
 # Only with NWU_REPO_CHECKS=1 (not in CI: they compare with origin/dev, which a checkout does not always have; they need git,
 # docker compose and jq on the host):
-#   compose_ha_profile_has_keepalived   the profile ha has the service keepalived, with the image of nginxwebui
-#   compose_default_profile_unchanged   without a profile, docker compose sees the same as on origin/dev
-#   compose_existing_services_untouched no line of docker-compose.yml on origin/dev was changed or removed
+#   compose_default_has_keepalived      without a profile there is the service keepalived, with the image of nginxwebui
+#   compose_other_config_unchanged      without a profile, docker compose sees the same as on origin/dev apart from keepalived; with
+#                                       the profiles ha and security only the "profiles" of keepalived may differ
+#   compose_existing_services_untouched no line of docker-compose.yml on origin/dev was changed or removed, except profiles: ["ha"]
 # The run_*, check_*, notify_*, health_*, probe_* and release_* cases each have their own container with fakes first in PATH (/fake) and
 # /ha as the data directory; most are started like the compose service (tini, then "run"). They mostly wait, so they run at the
 # same time, in three groups.
@@ -1088,17 +1089,17 @@ compose_config() {
 }
 # keepalived_has <jq filter on the service> <expected JSON>
 keepalived_has() {
-  actual="$(jq -c ".services.keepalived | $1" "$W/ha.json" 2>&1)"
+  actual="$(jq -c ".services.keepalived | $1" "$W/default.json" 2>&1)"
   [ "$actual" = "$2" ] || { echo "keepalived, $1:"; echo "  expected $2"; echo "  actual   $actual"; return 1; }
 }
 
-compose_ha_profile_has_keepalived() {
+compose_default_has_keepalived() {
   command -v jq >/dev/null 2>&1 || { echo "jq is needed for this case"; return 1; }
-  compose_config "$W/ha.json" -f docker/docker-compose.yml --profile ha config --format json || return 1
-  jq -e '.services.keepalived' "$W/ha.json" >/dev/null || { echo "no service keepalived in the profile ha"; return 1; }
-  image="$(jq -ce '.services.nginxwebui.image' "$W/ha.json")" || { echo "nginxwebui has no image"; return 1; }
+  compose_config "$W/default.json" -f docker/docker-compose.yml config --format json || return 1
+  jq -e '.services.keepalived' "$W/default.json" >/dev/null || { echo "no service keepalived without a profile"; return 1; }
+  image="$(jq -ce '.services.nginxwebui.image' "$W/default.json")" || { echo "nginxwebui has no image"; return 1; }
   rc=0
-  keepalived_has .profiles '["ha"]' || rc=1
+  keepalived_has .profiles null || rc=1
   keepalived_has .image "$image" || rc=1
   keepalived_has .network_mode '"host"' || rc=1
   keepalived_has '.cap_add // [] | sort' '["NET_ADMIN","NET_BROADCAST","NET_RAW"]' || rc=1
@@ -1110,18 +1111,34 @@ compose_ha_profile_has_keepalived() {
   return "$rc"
 }
 
-compose_default_profile_unchanged() {
-  git -C "$ROOT" show origin/dev:docker/docker-compose.yml > "$W/compose-dev.yml" || { echo "git show failed"; return 1; }
-  compose_config "$W/default-dev" -f "$(native "$W/compose-dev.yml")" config || return 1
-  compose_config "$W/default-now" -f docker/docker-compose.yml config || return 1
-  diff "$W/default-dev" "$W/default-now" || { echo "the config without a profile differs from origin/dev"; return 1; }
+# same_as_dev <name> <jq filter that removes what may differ> <docker compose arguments...> : compares the resolved config with the
+# one of $W/compose-dev.yml
+same_as_dev() {
+  name="$1"; filter="$2"; shift 2
+  compose_config "$W/$name-dev.json" -f "$(native "$W/compose-dev.yml")" "$@" config --format json || return 1
+  compose_config "$W/$name-now.json" -f docker/docker-compose.yml "$@" config --format json || return 1
+  for side in dev now; do
+    jq -S "$filter" "$W/$name-$side.json" > "$W/$name-$side.cmp" || { echo "jq failed"; return 1; }
+  done
+  diff "$W/$name-dev.cmp" "$W/$name-now.cmp"
 }
 
-# Only lines after the first "@@" are content; "--- a/..." comes before it.
+compose_other_config_unchanged() {
+  command -v jq >/dev/null 2>&1 || { echo "jq is needed for this case"; return 1; }
+  git -C "$ROOT" show origin/dev:docker/docker-compose.yml > "$W/compose-dev.yml" || { echo "git show failed"; return 1; }
+  rc=0
+  same_as_dev default 'del(.services.keepalived)' ||
+    { echo "the config without a profile differs from origin/dev in more than keepalived"; rc=1; }
+  same_as_dev all 'del(.services.keepalived.profiles)' --profile ha --profile security ||
+    { echo "the config with ha and security differs from origin/dev in more than the profiles of keepalived"; rc=1; }
+  return "$rc"
+}
+
+# Only lines after the first "@@" are content; "--- a/..." comes before it. keepalived starts by default, so its profiles line may go.
 compose_existing_services_untouched() {
   git -C "$ROOT" diff --no-color --no-ext-diff origin/dev -- docker/docker-compose.yml > "$W/compose.diff" ||
     { echo "git diff failed"; return 1; }
-  removed="$(awk '/^@@/ { content = 1 } content && /^-/' "$W/compose.diff")" || { echo "awk failed"; return 1; }
+  removed="$(awk '/^@@/ { content = 1 } content && /^-/ && !/^- *profiles: \["ha"\]$/' "$W/compose.diff")" || { echo "awk failed"; return 1; }
   [ -z "$removed" ] || { echo "lines of origin/dev that were changed or removed:"; echo "$removed"; return 1; }
 }
 
@@ -1140,8 +1157,8 @@ t_parallel check_fresh_running_0 check_stale_1 check_nginx_false_1 check_missing
 t_parallel release_writes_receipt_after_vip_gone release_held_writes_nothing release_restart_still_held_no_receipt \
   release_restart_invalidates_old_receipt release_restart_released_reconfirms release_no_request_no_receipt
 if [ "${NWU_REPO_CHECKS:-}" = 1 ]; then
-  t compose_ha_profile_has_keepalived
-  t compose_default_profile_unchanged
+  t compose_default_has_keepalived
+  t compose_other_config_unchanged
   t compose_existing_services_untouched
 else
   echo "skipped 3 compose_* cases (NWU_REPO_CHECKS is not 1)"
