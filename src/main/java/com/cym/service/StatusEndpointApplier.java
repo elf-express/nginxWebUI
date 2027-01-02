@@ -129,8 +129,6 @@ public class StatusEndpointApplier {
 	private volatile String pendingReason;
 	/** 本次交易中執行緒被中斷過；交易結束、狀態寫入後重新設定中斷旗標。只在持有 ConfWriteLock 時存取 */
 	private boolean interruptedDuringTransaction;
-	/** 本次交易確認成功時，重新載入前一刻的指紋；沒有成功或取不到是 null。只在持有 ConfWriteLock 時存取 */
-	private Map<String, String> loadedFingerprints;
 	/** 上一次候選比對不符的 key（動作、種類與說明）；比對相符時清掉。只在持有 ConfWriteLock 時存取 */
 	private String lastMismatch;
 
@@ -145,9 +143,10 @@ public class StatusEndpointApplier {
 		void sync(FileChannel channel) throws IOException;
 	}
 
-	/** 本次交易是否已改寫主檔，以及重新載入前一刻的指紋 */
+	/** 本次交易是否已改寫主檔、是否確認成功，以及重新載入前一刻的指紋 */
 	private static final class Progress {
 		boolean written;
+		boolean confirmed;
 		Map<String, String> beforeReload;
 	}
 
@@ -255,16 +254,18 @@ public class StatusEndpointApplier {
 		}
 		// 不論 apply 怎麼結束都寫入最終狀態，不會停在 applying
 		String result = null;
-		loadedFingerprints = null;
+		Progress progress = new Progress();
 		try {
-			result = apply(target, endpoint, enable);
+			result = apply(target, endpoint, enable, progress);
 		} catch (RuntimeException e) {
 			logger.error("qps monitor transaction stopped unexpectedly: {}", e.getClass().getSimpleName());
 		} finally {
 			setState(result != null ? result : abort(enable, UNEXPECTED_ERROR));
 		}
-		// 產生的設定帶不帶監控區塊要看狀態，所以寫入最終狀態之後才能比對
-		haAppliedConf.recordAfterReload(loadedFingerprints);
+		if (progress.confirmed) {
+			// 產生的設定帶不帶監控區塊要看狀態，所以寫入最終狀態之後才能比對
+			haAppliedConf.recordAfterReload(progress.beforeReload);
+		}
 	}
 
 	private String precheck(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable) {
@@ -296,7 +297,7 @@ public class StatusEndpointApplier {
 	}
 
 	/** 回傳交易結束後的狀態 */
-	private String apply(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable) {
+	private String apply(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable, Progress progress) {
 		ConfExt candidate = confService.buildConf(decompose(), false, enable);
 		if (candidate == null || candidate.getConf() == null || candidate.getConf().contains(QpsMonitorConf.PATH) != enable) {
 			return abort(enable, BUILD_FAILED);
@@ -332,7 +333,6 @@ public class StatusEndpointApplier {
 		}
 		byte[] written = candidate.getConf().getBytes(StandardCharsets.UTF_8);
 		String writtenSha256 = sha256(written);
-		Progress progress = new Progress();
 		String failure;
 		try {
 			failure = writeAndReload(target, main, backup, current, written, endpoint, enable, progress);
@@ -346,7 +346,7 @@ public class StatusEndpointApplier {
 			return changedOnDisk(enable);
 		}
 		if (failure == null) {
-			loadedFingerprints = progress.beforeReload;
+			progress.confirmed = true;
 			record(new String(backup.bytes(), StandardCharsets.UTF_8), candidate);
 			return enable ? QpsMonitorConf.APPLIED : QpsMonitorConf.DISABLED;
 		}

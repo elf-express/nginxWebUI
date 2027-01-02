@@ -554,6 +554,19 @@ public class HaSyncService {
 		return StrUtil.isNotBlank(message) && html.contains(message);
 	}
 
+	/**
+	 * ConfController.reload 的回應能不能確認 nginx 已重新載入：要有成功的訊息，後面的輸出也要看得出 nginx 收到了訊號。
+	 * 收不到訊號時 ConfController 仍回成功的訊息。successMessage 是 confStr.reloadSuccess 現在語系的文字。
+	 */
+	public static boolean isReloadConfirmed(JsonResult<?> result, String successMessage) {
+		if (result == null || !result.isSuccess() || result.getObj() == null || StrUtil.isBlank(successMessage)) {
+			return false;
+		}
+		String html = result.getObj().toString();
+		int at = html.indexOf(successMessage);
+		return at >= 0 && isReloadOutputHarmless(html.substring(at + successMessage.length()));
+	}
+
 	private static boolean isReloadOutputHarmless(String html) {
 		return Arrays.stream(html.split("<br>")).allMatch(line -> line.isBlank() || RELOAD_HARMLESS.stream().anyMatch(line::contains));
 	}

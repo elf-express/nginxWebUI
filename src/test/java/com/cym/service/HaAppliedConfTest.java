@@ -36,6 +36,7 @@ import com.cym.model.Upstream;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
 import com.cym.testsupport.TestMessages;
+import com.cym.utils.CmdOutputHtml;
 import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
@@ -50,6 +51,12 @@ import cn.hutool.json.JSONUtil;
 class HaAppliedConfTest {
 	private static final String RENEWED = "Your cert is in: /fixture/cert.pem\nYour cert key is in: /fixture/cert.key\n"
 			+ "And the full-chain cert is in: /fixture/fullchain.pem\n";
+
+	/** ConfController 仍回重新載入成功，但 nginx 其實沒收到訊號的輸出 */
+	private static final String KILL_FAILED = "nginx: [alert] kill(9, 1) failed (3: No such process)";
+	private static final String NOT_FOUND = "sh: nginx: not found";
+	private static final String WARN = "nginx: [warn] conflicting server name \"www.example.test\" on 0.0.0.0:80, ignored\n";
+	private static final String SIGNALLED = "signal process started";
 
 	@TempDir
 	Path tmp;
@@ -290,6 +297,43 @@ class HaAppliedConfTest {
 		assertFalse(isCurrent());
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { KILL_FAILED, NOT_FOUND, WARN + KILL_FAILED })
+	void unconfirmedReload_keepsTheRecord(String output) {
+		apply();
+		Map<String, String> first = record();
+		save("2");
+		replace(controller.getReplaceJson());
+		onReload(cmd -> output);
+
+		assertReloadResponse(output);
+
+		assertRecorded(first);
+		assertFalse(isCurrent());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { SIGNALLED, WARN, WARN + SIGNALLED + "\n" })
+	void harmlessReloadOutput_isRecorded(String output) {
+		apply();
+		save("2");
+		replace(controller.getReplaceJson());
+		onReload(cmd -> output);
+
+		assertReloadResponse(output);
+
+		assertRecorded(database());
+		assertTrue(isCurrent());
+	}
+
+	/** 記不記錄都不影響給使用者看的回應 */
+	private void assertReloadResponse(String output) {
+		JsonResult<?> result = reload();
+		assertTrue(result.isSuccess());
+		assertTrue(result.getObj().toString()
+				.endsWith("</span><br>" + messages.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(output)));
+	}
+
 	@Test
 	void onlyLineEndingsDiffer_isTheSame() throws Exception {
 		settings.set("decompose", "true");
@@ -458,6 +502,39 @@ class HaAppliedConfTest {
 		assertRecorded(expected);
 		assertFalse(isCurrent());
 		assertFalse(usedWithoutLock);
+	}
+
+	/** 有別的修改還沒套用，所以這裡記不記只看續期自己的判斷 */
+	@ParameterizedTest
+	@ValueSource(strings = { KILL_FAILED, NOT_FOUND, WARN + KILL_FAILED })
+	@EnabledOnOs(OS.LINUX)
+	void renewal_unconfirmedReload_keepsTheRecord(String output) {
+		Cert cert = cert("www.example.test");
+		apply();
+		Map<String, String> first = record();
+		save("2");
+		onReload(cmd -> output);
+
+		assertTrue(renew(cert).isSuccess());
+
+		assertFalse(first.get("cert").equals(database().get("cert")));
+		assertRecorded(first);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { SIGNALLED, WARN, WARN + SIGNALLED + "\n" })
+	@EnabledOnOs(OS.LINUX)
+	void renewal_harmlessReloadOutput_isRecorded(String output) {
+		Cert cert = cert("www.example.test");
+		apply();
+		Map<String, String> expected = new LinkedHashMap<>(record());
+		save("2");
+		onReload(cmd -> output);
+
+		assertTrue(renew(cert).isSuccess());
+
+		expected.put("cert", database().get("cert"));
+		assertRecorded(expected);
 	}
 
 	/** 沒有其他未套用的修改時，續期後整份都是已套用 */

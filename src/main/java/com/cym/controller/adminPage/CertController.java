@@ -621,8 +621,7 @@ public class CertController extends BaseController {
 		try {
 			String loaded = haAppliedConf.certFingerprint();
 			JsonResult<?> result = confController.reload(null, null, null);
-			// 重新載入失敗也回 success，要看有沒有成功的訊息
-			if (result.isSuccess() && String.valueOf(result.getObj()).contains(m.get("confStr.reloadSuccess"))) {
+			if (HaSyncService.isReloadConfirmed(result, m.get("confStr.reloadSuccess"))) {
 				haAppliedConf.recordCert(loaded);
 			}
 		} finally {
