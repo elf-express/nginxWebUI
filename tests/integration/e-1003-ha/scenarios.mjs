@@ -908,7 +908,7 @@ export const SCENARIOS = [
         t.assert(obj.enabled === true && obj.phase === 'enabled', `重啟備機後主機狀態異常：${obj.phase}/${obj.enabled}`);
         return `重啟後仍關閉、:80 仍服務 ${M.v1}`;
         },
-        { needs: ['E-1018'] },
+        { needs: ['E-1010', 'E-1018'] },
       );
     },
   },
@@ -1275,7 +1275,9 @@ export const SCENARIOS = [
           typeof retry.value.sync.reason === 'string' && retry.value.sync.reason.length > 0,
           `同步失敗應顯示原因：${JSON.stringify(retry.value.sync)}`,
         );
-        t.assert(retry.value.enabled === true && retry.value.vipAt === 'primary', '備機離線時主機應仍 enabled、VIP 在主機');
+        t.assert(retry.value.enabled === true && retry.value.phase === 'enabled', '備機離線時主機應仍 enabled');
+        const [pv, sv] = await Promise.all([vipPresent(cfg, cfg.primary), vipPresent(cfg, cfg.standby)]);
+        t.assert(pv.ok && pv.present && sv.ok && !sv.present, '備機離線時 VIP 應仍在主機');
         const vip = await vipServes(cfg, M.v1);
         t.assert(vip, '備機離線時 VIP:80 仍應由主機服務');
         ctx.state.retrySeen = retry.value.sync;
@@ -1471,6 +1473,7 @@ export const SCENARIOS = [
           obj = await statusOf(primary);
         }
         t.assert(obj.phase === 'off' && obj.enabled === false, `再啟用前主機應 off，實際 ${obj.phase}/${obj.enabled}`);
+        await waitMgmtOpen(t, cfg, cfg.standby, '再啟用前的備機', 20000);
         const standby = await loginKnown(cfg, cfg.standby, `${cfg.standby}(reenable)`, ctx);
         const b = await statusOf(standby);
         t.assert(b.phase === 'off' && b.enabled === false, `再啟用前備機應 off，實際 ${b.phase}/${b.enabled}`);
