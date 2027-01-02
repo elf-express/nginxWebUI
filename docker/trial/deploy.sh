@@ -26,22 +26,30 @@
 #       兩台的版本行、模組清單、-T 輸出 SHA-256 互相核對一致。
 #       控制端需 python3（解析交付 manifest.json 的 snapshot 欄位）。
 #   sh deploy.sh up [env檔]
-#       段3「起服務」：逐台決定綁定位址（.env 的 TRIAL_BIND_IP，留空＝該台管理 IP）
-#       → 先在台上以該位址跑 docker compose config（--format json）核對 80/443/12300
-#       只綁該位址（0.0.0.0／:: 一律不允許；也順帶驗證 compose 支援 !override，≥v2.24）
-#       → compose up -d（pull_policy: never，映像不存在直接報錯，不連 registry）→
-#       等容器健康（最多 240 秒）→ docker inspect／docker port／主機監聽逐項硬核對：
-#       容器實際 image ID／digest、entrypoint／Cmd 與 compose 預期一致、掛載全是本批
-#       named volume（無 host bind）、env 鍵（project.testCaptcha 只能來自測試覆寫檔）、
-#       埠綁定集合恰為該位址三埠（compose config／docker port／inspect PortBindings／
-#       主機 ss 四源一致，多一條別的位址或 [::] 都 FAIL）。
-#       任何不符非零停，不是印完繼續。不啟用主備：不動 VIP、iptables、網卡。
+#       段3「起服務」：三埠（12300/80/443）照正式同構全介面發佈——試車與正式在埠發佈
+#       的差別只有多了 DOCKER-USER 來源限制：先在兩台掛本批「來源限制鏈」
+#       （NWU_TSRC_<批次>，與 block 的 NWU_TRIAL_* 不同名、互不影響；冪等重建），
+#       只放行 TRIAL_MGMT_IPS＋TRIAL_ALLOW_NETS 的來源連這三埠（conntrack 原始目的
+#       埠比對——DOCKER-USER 在 DNAT 之後；22 不在清單＝不碰 SSH 管理連線），其餘丟棄。
+#       鏈就位後 → 台上跑 docker compose config（--format json）核對 ports 全介面、
+#       無綁定位址（也順帶驗證 compose 支援 !override，≥v2.24）→ compose up -d
+#       （pull_policy: never，映像不存在直接報錯，不連 registry）→ 等容器健康（最多
+#       240 秒）→ docker inspect／docker port／主機監聽逐項硬核對：容器實際 image
+#       ID／digest、entrypoint／Cmd 與 compose 預期一致、掛載全是本批 named volume
+#       （無 host bind）、env 鍵（project.testCaptcha 只能來自測試覆寫檔）、埠發佈必須
+#       全介面（compose config／docker port／inspect PortBindings／主機 ss 四源一致，
+#       出現特定位址綁定或額外 target 都 FAIL）→ 自驗：從允許來源（控制端屬管理機
+#       清單）連該台 12300 要通、鏈 RETURN 規則計數>0；驗不過＝停掉這輪已起的堆疊
+#       再非零退出。
+#       任何不符非零停，不是印完繼續。不啟用主備：不動 VIP、網卡；iptables 只掛本批
+#       來源限制鏈（不動既有規則、不碰 22）。
 #       只有在兩台 verify 通過、Dispatcher 核對後才跑這段。
 #   sh deploy.sh cleanup [env檔] [--apply] [--volumes]
 #       段4「清場」：預設 dry-run，只印本批專屬資源清單（容器、資料卷、映像 tar、
-#       部署檔案、映像、block 演練殘留）；加 --apply 才真的移除——映像 tar、
-#       compose 複本／.env／測試覆寫檔／block 紀錄檔、部署目錄、block 演練殘留
-#       （專屬鏈與計時器容器，需 .env 的 TRIAL_TOOL_REF），以及「本批新增（load
+#       部署檔案、映像、block 演練殘留、來源限制鏈）；加 --apply 才真的移除——映像
+#       tar、compose 複本／.env／測試覆寫檔／block 紀錄檔、部署目錄、block 演練殘留
+#       （專屬鏈與計時器容器）與來源限制鏈 NWU_TSRC_<批次>（兩者都需要 .env 的
+#       TRIAL_TOOL_REF），以及「本批新增（load
 #       前紀錄為無）且 compose down 後沒有其他容器使用」的映像（部署前已存在或
 #       無紀錄可證明的一律保守保留並記原因）。
 #       資料卷「預設保留」（試車第 7 步保卷換映像：同一批 up 換映像不要求先 cleanup，
@@ -50,7 +58,7 @@
 #       全主機 _<批次> 後綴匹配（主機上其他應用剛好同名後綴的卷不可被列入）。
 #       最後輸出「零殘留核對」證據（容器用 compose project label 核對、卷（未加
 #       --volumes 時保留＝[KEEP]）、映像、目錄、80/443/12300 監聽、block 鏈與計時器
-#       容器；本批新增的映像殘留＝FAIL）。不動無批次標記的既有資料。
+#       容器、來源限制鏈；本批新增的映像殘留＝FAIL）。不動無批次標記的既有資料。
 #
 # 【部署紀錄】每個模式都把批次、主機、時間、SHA、映像身分、offline 標記、基準
 #   （TRIAL_BUILD_COMMIT）與差異、指令、exit code、結果與清理紀錄，逐行附加在
@@ -166,7 +174,10 @@ done
 TRIAL_NODES=$(env_val TRIAL_NODES)
 TRIAL_VIP=$(env_val TRIAL_VIP)
 TRIAL_IFACE=$(env_val TRIAL_IFACE)
-TRIAL_BIND_IP=$(env_val TRIAL_BIND_IP)
+# I 點定案（Docs upkeep）：埠發佈照正式同構（全介面），試車差別只在 DOCKER-USER
+# 的來源限制鏈——只放行 TRIAL_ALLOW_NETS 網段與 TRIAL_MGMT_IPS 管理機，其餘丟棄
+TRIAL_ALLOW_NETS=$(env_val TRIAL_ALLOW_NETS)
+TRIAL_MGMT_IPS=$(env_val TRIAL_MGMT_IPS)
 TRIAL_BATCH=$(env_val TRIAL_BATCH)
 TRIAL_DIR=$(env_val TRIAL_DIR)
 TRIAL_SRC_HOST=$(env_val TRIAL_SRC_HOST)
@@ -222,7 +233,7 @@ LOG="$KDIR/deploy-${TRIAL_BATCH}.log"
 PROJECT_NAME=$(basename "$TRIAL_DIR")
 
 for pair in "TRIAL_NODES:$TRIAL_NODES" "TRIAL_VIP:$TRIAL_VIP" "TRIAL_IFACE:$TRIAL_IFACE" \
-            "TRIAL_BIND_IP:$TRIAL_BIND_IP" "TRIAL_BATCH:$TRIAL_BATCH" "TRIAL_DIR:$TRIAL_DIR" \
+            "TRIAL_ALLOW_NETS:$TRIAL_ALLOW_NETS" "TRIAL_MGMT_IPS:$TRIAL_MGMT_IPS" "TRIAL_BATCH:$TRIAL_BATCH" "TRIAL_DIR:$TRIAL_DIR" \
             "TRIAL_SRC_HOST:$TRIAL_SRC_HOST" "TRIAL_SRC_TAR:$TRIAL_SRC_TAR" \
             "TRIAL_TAR_SHA256:$TRIAL_TAR_SHA256" "TRIAL_IMAGE_ID:$TRIAL_IMAGE_ID" \
             "TRIAL_POSTGRES_DIGEST:$TRIAL_POSTGRES_DIGEST" "TRIAL_BUILD_COMMIT:$TRIAL_BUILD_COMMIT" \
@@ -280,13 +291,11 @@ guard_real_nodes() {
 }
 guard_real_nodes
 
-# 逐台綁定位址：.env 的 TRIAL_BIND_IP 有值用它（兩台同值），否則用該台的管理 IP
-bind_ip_of() {
-  if [ -n "$TRIAL_BIND_IP" ]; then printf '%s' "$TRIAL_BIND_IP"; else host_of "$1"; fi
-}
+# I 點定案：埠照正式同構全介面發佈，限制移到 DOCKER-USER 來源限制鏈
+#（NWU_TSRC_<批次>，與 block 的 NWU_TRIAL_* 不同名、互不影響）
+SRC_CHAIN="NWU_TSRC_$(printf '%s' "$TRIAL_BATCH" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z')"
 
-# is_ipv4 <text>：純 IPv4 字面值（與 check-env 的 --bind-ip 同規則；up 前先驗，
-# 拒 ::／::0（IPv6 與全介面）、非 IPv4、0.0.0.0）
+# is_ipv4 <text>：純 IPv4 字面值（拒 ::／非 IPv4、0.0.0.0）
 is_ipv4() {
   case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   oldifs=$IFS
@@ -300,8 +309,31 @@ is_ipv4() {
   done
   return 0
 }
-is_bind_ip() {
-  is_ipv4 "$1" && [ "$1" != "0.0.0.0" ]
+# is_ip_or_cidr <text>：IPv4 或 IPv4 CIDR（/0–32）；0.0.0.0 與 0.0.0.0/0 一律拒
+#（全介面來源＝沒有限制，等於把試車埠開給所有人）
+is_ip_or_cidr() {
+  _ip=$1; _plen=""
+  case "$_ip" in */*) _plen=${_ip#*/}; _ip=${_ip%%/*} ;; esac
+  is_ipv4 "$_ip" && [ "$_ip" != "0.0.0.0" ] || return 1
+  if [ -n "$_plen" ]; then
+    case "$_plen" in ""|*[!0-9]*) return 1 ;; esac
+    [ "$_plen" -le 32 ] 2>/dev/null || return 1
+  fi
+  return 0
+}
+# src_allowed <ip>：在 TRIAL_MGMT_IPS 內，或落於 TRIAL_ALLOW_NETS 任一網段
+src_allowed() {
+  python3 - "$1" "$TRIAL_MGMT_IPS" "$TRIAL_ALLOW_NETS" <<'SAP'
+import ipaddress, sys
+ip = sys.argv[1]
+for x in (sys.argv[2] + " " + sys.argv[3]).replace(",", " ").split():
+    try:
+        if ipaddress.ip_address(ip) in ipaddress.ip_network(x, strict=False):
+            print("yes"); sys.exit(0)
+    except ValueError:
+        pass
+print("no")
+SAP
 }
 
 # ---- compose 檔清單 ----
@@ -352,16 +384,18 @@ log_line() {
   printf '[log] %s\n' "$*"
 }
 
-# ---- 本機 config 驗證（僅驗語法與合併結果；TRIAL_BIND_IP 用 127.0.0.1 代值，不代表真綁定）----
+# ---- 本機 config 驗證（僅驗語法與合併結果；埠照正式同構，不需要任何代值）----
 local_compose_config() {
-  TRIAL_BIND_IP=127.0.0.1 eval docker compose "$(compose_files_local)" --env-file "'$ENV_FILE'" config
+  # eval：compose_files_local 是多個 -f 參數的字串、ENV_FILE 路徑含引號跳脫，
+  # 靠二次解析展開（ports 全介面後不再需要任何代值）
+  eval docker compose "$(compose_files_local)" --env-file "'$ENV_FILE'" config
 }
 
 echo "== nginxWebUI E-1003 部署（mode: ${MODE}）=="
 echo "env 檔：$ENV_FILE"
 echo "節點：${TRIAL_NODES}（部署目錄 \$HOME/${TRIAL_DIR}，批次 ${TRIAL_BATCH}）"
 [ -n "$TRIAL_VIP" ] && echo "VIP：${TRIAL_VIP}（部署不會動它）"
-echo "綁定位址：$(if [ -n "$TRIAL_BIND_IP" ]; then printf '%s（兩台同值）' "$TRIAL_BIND_IP"; else printf '逐台＝各自的管理 IP（.env 的 TRIAL_BIND_IP 留空）'; fi)"
+echo "來源限制：鏈 ${SRC_CHAIN}（DOCKER-USER；只放行 TRIAL_ALLOW_NETS=${TRIAL_ALLOW_NETS:-（未填）} 與 TRIAL_MGMT_IPS=${TRIAL_MGMT_IPS:-（未填）}，22 不在清單＝不碰管理連線）"
 echo "紀錄：$LOG"
 
 # ================================================================
@@ -390,13 +424,13 @@ if [ "$MODE" = load ]; then
   command -v python3 >/dev/null 2>&1 || { echo "deploy: 控制端需要 python3（解析 manifest.json 的 images[]／snapshot 欄位）" >&2; exit 2; }
   log_line "mode=load 開始 hosts='$TRIAL_NODES' offline=true baseline_build_commit=${TRIAL_BUILD_COMMIT:-未填} tar_sha256=$TRIAL_TAR_SHA256 app_ref=$APP_REF pg_ref=$PG_REF"
 
-  # 0a. 本機 compose 驗證（不需要 daemon；TRIAL_BIND_IP 用 127.0.0.1 代值僅驗語法）
+  # 0a. 本機 compose 驗證（不需要 daemon；ports 照正式同構全介面，不需代值）
   if ! local_compose_config >/dev/null 2>&1; then
     echo "deploy: docker compose config 驗證失敗（.env 必填值沒填好？）" >&2
     local_compose_config 2>&1 | head -10 >&2
     exit 1
   fi
-  echo "0/7 本機 compose config 驗證 OK（綁定位址以 up 段逐台核對）"
+  echo "0/7 本機 compose config 驗證 OK（埠發佈與來源限制以 up 段逐台核對）"
   log_line "step=local-compose-config exit=0"
 
   # 0b. 固定驗證碼不進正式檔（部署端第二道擋；Test driver 的 TRIAL_EXTRA_COMPOSE 是核准的測試覆寫，不在此限）。
@@ -903,7 +937,7 @@ EOF2
     [ -n "$TRIAL_VIP" ] && check_args="$check_args --vip '$TRIAL_VIP'"
     [ -n "$node_peer" ] && check_args="$check_args --peer '$node_peer'"
     check_args="$check_args --self '$node_self'"
-    [ -n "$(bind_ip_of "$entry")" ] && check_args="$check_args --bind-ip '$(bind_ip_of "$entry")'"
+    :
     [ -n "$TRIAL_IFACE" ] && check_args="$check_args --iface '$TRIAL_IFACE'"
     [ -n "$node_peer_hn" ] && check_args="$check_args --peer-hostname '$node_peer_hn'"
     check_args="$check_args --ref-time $(now_ms) --image '$APP_REF' --image '$PG_REF'"
@@ -1694,17 +1728,27 @@ if [ "$MODE" = up ]; then
   [ -n "$NGINX_WEBUI_VERSION" ] || { echo "deploy: .env 的 NGINX_WEBUI_VERSION 是空的" >&2; exit 2; }
   log_line "mode=up 開始 hosts='$TRIAL_NODES' app_ref=$APP_REF"
 
-  # 0. up 前先驗全部台的綁定位址（H：在發任何 ssh 之前——拒非 IPv4、0.0.0.0、::／::0，
-  #    .env 的 TRIAL_BIND_IP 與 check-env 的 --bind-ip 同規則）
+  # 0. up 前先驗來源限制參數（H 隨 I 點定案調整：在發任何 ssh 之前——
+  #    TRIAL_ALLOW_NETS／TRIAL_MGMT_IPS 全部要是 IPv4／CIDR，拒 ::、0.0.0.0、0.0.0.0/0；
+  #    各台的管理 IP 必須在允許集合內（up 後的自驗以外部管理機為來源，節點自己也屬管理機）
+  [ -n "$TRIAL_ALLOW_NETS$TRIAL_MGMT_IPS" ] || { echo "deploy: .env 的 TRIAL_ALLOW_NETS／TRIAL_MGMT_IPS 至少一個要填（I 點：來源限制鏈只放行這些來源）" >&2; exit 2; }
+  for x in $(printf '%s' "$TRIAL_MGMT_IPS" | tr ',' ' '); do
+    is_ip_or_cidr "$x" || { echo "deploy: TRIAL_MGMT_IPS 的 ${x} 不可用（要是 IPv4 位址；::／0.0.0.0 一律不允許）" >&2; exit 2; }
+  done
+  for x in $(printf '%s' "$TRIAL_ALLOW_NETS" | tr ',' ' '); do
+    is_ip_or_cidr "$x" || { echo "deploy: TRIAL_ALLOW_NETS 的 ${x} 不可用（要是 IPv4 網段 CIDR；::／0.0.0.0／0.0.0.0/0 一律不允許——全介面來源等於沒有限制）" >&2; exit 2; }
+  done
   for entry in $TRIAL_NODES; do
-    bip=$(bind_ip_of "$entry")
-    if ! is_bind_ip "$bip"; then
-      echo "deploy: ${entry} 的綁定位址 ${bip} 不可用（.env 的 TRIAL_BIND_IP 或該台管理 IP 要是 IPv4；0.0.0.0／:: 一律不允許）" >&2
-      log_line "host=${entry} step=bind-ip-validate exit=1 bind_ip='${bip}'"
+    nip=$(host_of "$entry")
+    if [ "$(src_allowed "$nip")" != yes ]; then
+      echo "deploy: ${entry} 的管理 IP ${nip} 不在 TRIAL_ALLOW_NETS／TRIAL_MGMT_IPS 內（up 後自驗以允許來源連 12300；請把它加進 .env 的管理機清單）" >&2
+      log_line "host=${entry} step=src-restrict-validate exit=1 self_ip='$nip'"
       exit 2
     fi
   done
-  log_line "step=bind-ip-validate exit=0 bind_ip='${TRIAL_BIND_IP:-逐台管理IP}'"
+  log_line "step=src-restrict-validate exit=0 allow_nets='$TRIAL_ALLOW_NETS' mgmt_ips='$TRIAL_MGMT_IPS' chain=$SRC_CHAIN"
+  # 來源限制鏈就位需要工具映像（iptables；主映像 alpine 基底沒有）
+  [ -n "$TRIAL_TOOL_REF" ] || { echo "deploy: .env 的 TRIAL_TOOL_REF 是空的（I 點：up 前掛來源限制鏈需要工具映像；照交付 manifest 的 tool 角色填）" >&2; exit 2; }
 
   # up 任一步失敗：先把「這輪已起來的堆疊」停掉再退出（H；compose down 不動資料卷，
   # 保卷換映像／重跑不受影響）。UP_HOSTS＝這輪 compose up 已成功的台
@@ -1723,10 +1767,10 @@ if [ "$MODE" = up ]; then
   sanitize_logs() {
     sed -E "s/(PASSWORD|PASSWD|password|passwd|SECRET|secret|TOKEN|token|APIKEY|apiKey)[=:][^[:space:]\"']*/\1=***/g"
   }
-  # config 綁定核對的 python 碼（-c 帶入，stdin 留給 config JSON）
+  # config 核對的 python 碼（-c 帶入，stdin 留給 config JSON）——I 點定案：
+  # 三埠照正式同構發佈（不帶 host_ip＝全介面），任何帶位址的條目都算偏離
   CFG_PY=$(cat <<'PYEOF'
 import json, sys
-bind = sys.argv[1]
 c = json.load(sys.stdin)
 svcs = c.get("services", {})
 if "keepalived" not in svcs or "nginxwebui" not in svcs or "postgres" not in svcs:
@@ -1743,8 +1787,8 @@ for p in ports:
     hip = p.get("host_ip", "")
     pub = str(p.get("published", ""))
     tgt = str(p.get("target", ""))
-    if hip in ("", "0.0.0.0", "::") or hip != bind:
-        bad.append(f"{tgt}->{pub}@{hip or 'all'}")
+    if hip != "":
+        bad.append(f"{tgt}->{pub}@{hip}")
     else:
         got[tgt] = pub
 for tgt, pub in want.items():
@@ -1780,9 +1824,32 @@ for name in ("nginxwebui", "keepalived", "postgres"):
 PYEOF
 )
   for entry in $TRIAL_NODES; do
-    bind_ip=$(bind_ip_of "$entry")
     echo
-    echo "[$entry] 綁定位址：${bind_ip}（80/443/12300 只開在它上面；0.0.0.0/:: 一律不允許）"
+    echo "[$entry] 來源限制：鏈 ${SRC_CHAIN}（先就位再 up；只放行 ${TRIAL_ALLOW_NETS:-} ${TRIAL_MGMT_IPS:-}）"
+
+    # 0/4 來源限制鏈先就位（I 點：up 之前掛好規則並記 log）。以工具映像跑（主映像
+    # 沒有 iptables）；冪等——先拔既有 jump／清空鏈再重建。DOCKER-USER 只插自己的
+    # jump（-I 第 1），不動其他規則；22 不在 ctorigdstport 清單內＝不碰管理連線。
+    # 鏈規則：每個發佈埠（80/443/12300）先放行（RETURN）允許來源，其餘 DROP——
+    # 比對用 conntrack 原始目的埠（DOCKER-USER 在 DNAT 之後，--dport 對不上，同 E 點）
+    src_all=$(printf '%s %s' "$TRIAL_MGMT_IPS" "$TRIAL_ALLOW_NETS" | tr ',' ' ')
+    # 冪等清理段（|| true 容忍「本來就不在」）；從 -N 起的規則段用 && 全連——
+    # 任一規則裝失敗整體就失敗（不留半套規則的鏈）
+    SRC_INSTALL="iptables -D DOCKER-USER -j ${SRC_CHAIN} 2>/dev/null || true; iptables -F ${SRC_CHAIN} 2>/dev/null || true; iptables -X ${SRC_CHAIN} 2>/dev/null || true; iptables -L DOCKER-USER -n >/dev/null || exit 10; iptables -N ${SRC_CHAIN}"
+    for rp in 80 443 12300; do
+      for rs in $src_all; do
+        SRC_INSTALL="$SRC_INSTALL && iptables -A ${SRC_CHAIN} -p tcp -m conntrack --ctorigdstport $rp -s $rs -j RETURN"
+      done
+      SRC_INSTALL="$SRC_INSTALL && iptables -A ${SRC_CHAIN} -p tcp -m conntrack --ctorigdstport $rp -j DROP"
+    done
+    SRC_INSTALL="$SRC_INSTALL && iptables -I DOCKER-USER 1 -j ${SRC_CHAIN} && { iptables -C DOCKER-USER -j ${SRC_CHAIN} || exit 11; }"
+    if ! $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$SRC_INSTALL'"; then
+      echo "[$entry] FAILED：來源限制鏈就位失敗（工具容器跑不動或 DOCKER-USER 不在——docker daemon 沒起／iptables 被停用？）——不會繼續 up" >&2
+      log_line "host=${entry} step=src-restrict exit=1 chain=$SRC_CHAIN"
+      exit 1
+    fi
+    echo "[$entry] 0/4 來源限制鏈已就位：${SRC_CHAIN}（DOCKER-USER；80/443/12300 只放行允許來源）"
+    log_line "host=${entry} step=src-restrict exit=0 chain=$SRC_CHAIN allow='$src_all' ports='80 443 12300'"
 
     # 0. 設了測試覆寫檔時，核對它確實在這台的部署目錄上（Test driver 的 deploy.mjs
     #    負責寫入；不在就停，不能悄悄少疊一層讓固定碼沒生效）
@@ -1799,17 +1866,18 @@ PYEOF
       log_line "host=${entry} step=extra-compose-check exit=0 file=$obn"
     fi
 
-    # 1. compose config 核對（順帶驗證該台 compose 支援 !override；≥v2.24）
-    cfg_json=$($SSH "$entry" "cd '$TRIAL_DIR' && TRIAL_BIND_IP='$bind_ip' docker compose $(remote_compose_files) config --format json" 2>/dev/null || true)
-    cfg_rc=$(printf '%s' "$cfg_json" | python3 -c "$CFG_PY" "$bind_ip" 2>/dev/null || true)
+    # 1. compose config 核對（順帶驗證該台 compose 支援 !override；≥v2.24）——
+    #    I 點：三埠照正式同構發佈（全介面），限制在 DOCKER-USER 鏈不在 ports
+    cfg_json=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) config --format json" 2>/dev/null || true)
+    cfg_rc=$(printf '%s' "$cfg_json" | python3 -c "$CFG_PY" 2>/dev/null || true)
     if [ "$cfg_rc" != "CFG_OK" ]; then
-      echo "[$entry] FAILED：compose config 綁定核對沒過：${cfg_rc:-（config 跑不動：compose 太舊不支援 !override？或 .env 值缺）}" >&2
-      log_line "host=${entry} step=config-bind exit=1 bind_ip=$bind_ip result='${cfg_rc:-no-config}'"
+      echo "[$entry] FAILED：compose config 核對沒過：${cfg_rc:-（config 跑不動：compose 太舊不支援 !override？或 .env 值缺）}" >&2
+      log_line "host=${entry} step=config-bind exit=1 result='${cfg_rc:-no-config}'"
       stop_started_stacks
       exit 1
     fi
-    echo "[$entry] 1/4 compose config 綁定核對 OK（三埠全綁 ${bind_ip}，無 0.0.0.0/::）"
-    log_line "host=${entry} step=config-bind exit=0 bind_ip=$bind_ip"
+    echo "[$entry] 1/4 compose config 核對 OK（三埠照正式同構發佈：8080→12300、80、443；不帶 host_ip）"
+    log_line "host=${entry} step=config-bind exit=0 ports=prod-identical"
     # 各服務 entrypoint/command／掛載預期（同一份 config JSON；空＝映像預設不比對）
     expect_out=$(printf '%s' "$cfg_json" | python3 -c "$EXPECT_PY" 2>/dev/null || true)
     # 預期行必須齊全（三服務 × ep/cmd/vols＝9 行）：取不到或行數不符＝比對沒有依據，
@@ -1824,7 +1892,7 @@ PYEOF
 
     # 2. compose up -d（pull_policy never；映像不存在會直接報錯，不連 registry）
     echo "[$entry] 2/4 compose up -d"
-    if ! $SSH "$entry" "cd '$TRIAL_DIR' && TRIAL_BIND_IP='$bind_ip' docker compose $(remote_compose_files) up -d"; then
+    if ! $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) up -d"; then
       echo "[$entry] FAILED：compose up 失敗（收尾：停掉這輪已起的堆疊）" >&2
       $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) logs --tail 30" 2>&1 | sanitize_logs || true
       log_line "host=${entry} step=up exit=1"
@@ -1833,7 +1901,7 @@ PYEOF
       exit 1
     fi
     UP_HOSTS="$UP_HOSTS $entry"
-    log_line "host=${entry} step=up exit=0 bind_ip=$bind_ip"
+    log_line "host=${entry} step=up exit=0"
 
     # 3. 等容器健康：每 5 秒查一次，最多 240 秒
     healthy=0
@@ -1871,8 +1939,8 @@ PYEOF
     echo "[$entry] 3/4 容器全部健康"
     log_line "host=${entry} step=wait-healthy exit=0"
 
-    # 4. 啟動後核對（docker inspect／docker port／主機監聽；綁定集合必須「恰為」${bind_ip} 的三埠，
-    #    多一條別的位址、少一條、[::] 全介面都算 FAIL）
+    # 4. 啟動後核對（docker inspect／docker port／主機監聽；三埠必須全介面發佈，
+    #    出現特定位址綁定、少一條、多一條額外 target 都算 FAIL）
     inspect_fail=""
     for svc in nginxwebui keepalived postgres; do
       cid=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps -q '$svc'" 2>/dev/null | tr -d '\r\n' || true)
@@ -1987,53 +2055,76 @@ PYEOF
       log_line "host=${entry} step=inspect item=$svc image='${img_id:-?}' entrypoint_sha256=$ep_sha cmd_sha256=$cmd_sha env_keys='$envkeys' mounts='$mounts' result=去敏記錄"
       [ -n "$inspect_fail" ] && break
     done
-    # 埠綁定「恰為」核對：compose config（1/4 已核對）＋docker port＋docker inspect PortBindings＋主機 ss 四源一致
+    # 埠核對（I 點：照正式同構＝全介面發佈）＋docker port／PortBindings／主機監聽三方一致，
+    # 再加「沒有其他 target 被發佈」的全域檢查（多發佈第 4 埠只會在這裡現形）
     if [ -z "$inspect_fail" ]; then
-      app_cid=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps -q nginxwebui" 2>/dev/null | tr -d '\r\n' || true)
+      app_cid=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps -q nginxwebui" 2>/dev/null | tr -d '
+' || true)
       mapped=$($SSH "$entry" "docker port '$app_cid'" 2>/dev/null || true)
       pb=$($SSH "$entry" "docker inspect --format '{{range \$k, \$v := .HostConfig.PortBindings}}{{\$k}}={{json \$v}}
 {{end}}' '$app_cid'" 2>/dev/null || true)
       for pair in 8080:12300 80:80 443:443; do
         tgt=${pair%%:*}
         pub=${pair#*:}
-        # docker port：該 target 的行必須恰 1 行且是 bind_ip:pub（多一條別的位址／[::]／0.0.0.0 都會抓到）
-        plines=$(printf '%s\n' "$mapped" | grep -E "^${tgt}/tcp -> " || true)
-        pcount=$(printf '%s\n' "$plines" | grep -c .)
+        # docker port：該 target 的行必須非空，且全部落在全介面（0.0.0.0／[::]；正式同構），
+        # 出現任何特定位址＝偏離（試車與正式的差別只有 DOCKER-USER 來源限制，不在 ports）
+        plines=$(printf '%s
+' "$mapped" | grep -E "^${tgt}/tcp -> " || true)
+        pcount=$(printf '%s
+' "$plines" | grep -c .)
+        pbad=$(printf '%s
+' "$plines" | grep -vE "^${tgt}/tcp -> (0\.0\.0\.0|\[::\]):${pub}\$" || true)
         port_ok=0
-        if [ "$pcount" = 1 ] && printf '%s\n' "$plines" | grep -qE "^${tgt}/tcp -> ${bind_ip}:${pub}\$"; then
+        if [ "${pcount:-0}" -ge 1 ] && [ -z "$pbad" ]; then
           port_ok=1
         fi
-        # docker inspect PortBindings：該 key 恰一個 HostIp=bind_ip／HostPort=pub（多元素＝多綁定）
-        if ! printf '%s\n' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"${bind_ip}\",\"HostPort\":\"${pub}\"}]"; then
+        # docker inspect PortBindings：該 key 恰一個元素且 HostIp 空（全介面）／HostPort=pub
+        if ! printf '%s
+' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"\",\"HostPort\":\"${pub}\"}]"; then
           port_ok=0
         fi
         if [ "$port_ok" = 1 ]; then
-          echo "[$entry]   埠 ${bind_ip}:${pub}（target ${tgt}）綁定 OK（docker port 與 inspect PortBindings 一致）"
-          log_line "host=${entry} step=port-check item=${tgt} exit=0 bind=$bind_ip pub=$pub"
+          echo "[$entry]   埠 ${tgt}→${pub} 發佈 OK（全介面＝正式同構；外來過濾由 ${SRC_CHAIN} 鏈把關）"
+          log_line "host=${entry} step=port-check item=${tgt} exit=0 pub=$pub bind=all-interfaces"
         else
-          echo "[$entry] FAILED：埠 ${tgt}→${pub} 綁定不符（docker port：$(printf '%s' "$plines" | tr '\n' ' ' )；PortBindings：$(printf '%s' "$pb" | tr '\n' ' ' )）" >&2
-          log_line "host=${entry} step=port-check item=${tgt} exit=1 docker_port='$(printf '%s' "$plines" | tr '\n' ' ')' portbindings='$(printf '%s' "$pb" | tr '\n' ' ')'"
+          echo "[$entry] FAILED：埠 ${tgt}→${pub} 發佈不符（docker port：$(printf '%s' "$plines" | tr '
+' ' ')；PortBindings：$(printf '%s' "$pb" | tr '
+' ' ')——應全介面發佈，特定位址屬偏離）" >&2
+          log_line "host=${entry} step=port-check item=${tgt} exit=1 docker_port='$(printf '%s' "$plines" | tr '
+' ' ')' portbindings='$(printf '%s' "$pb" | tr '
+' ' ')'"
           inspect_fail=1
         fi
       done
-      # docker port 總行數恰 3（多出任何 target 也算 FAIL）＋ PortBindings 非空行恰 3
-      m_total=$(printf '%s\n' "$mapped" | grep -c .)
-      pb_total=$(printf '%s\n' "$pb" | grep -c .)
-      if [ "$m_total" != 3 ] || [ "$pb_total" != 3 ]; then
-        echo "[$entry] FAILED：發佈埠總數不符（docker port ${m_total} 行／PortBindings ${pb_total} 行，應各恰 3）" >&2
-        log_line "host=${entry} step=port-check item=total exit=1 docker_port_lines=$m_total portbinding_lines=$pb_total"
+      # 全域：docker port 的行必須全屬這三個 target 的全介面發佈（多出任何 target／特定位址都算）
+      extra_map=$(printf '%s
+' "$mapped" | grep -vE "^(8080|80|443)/tcp -> (0\.0\.0\.0|\[::\]):(12300|80|443)\$" || true)
+      # PortBindings 非空行必須恰 3（多一個 key＝偷開）
+      pb_total=$(printf '%s
+' "$pb" | grep -c .)
+      if [ -n "$extra_map" ] || [ "$pb_total" != 3 ]; then
+        echo "[$entry] FAILED：發佈埠全域核對不符（額外發佈：$(printf '%s' "$extra_map" | tr '
+' ' ')；PortBindings ${pb_total} 行，應恰 3）" >&2
+        log_line "host=${entry} step=port-check item=total exit=1 extra='$(printf '%s' "$extra_map" | tr '
+' ' ')' portbinding_lines=$pb_total"
         inspect_fail=1
       fi
       listen=$($SSH "$entry" "ss -ltn 2>/dev/null | awk '{print \$4}'" 2>/dev/null || true)
       for port in 12300 80 443; do
-        # 主機監聽「恰為」：該埠的監聽行集合必須只有 bind_ip:port 一條（0.0.0.0、[::]、*、其他位址都算 FAIL）
-        l_all=$(printf '%s\n' "$listen" | grep -E ":${port}\$" || true)
-        l_cnt=$(printf '%s\n' "$l_all" | grep -c .)
-        if [ "$l_cnt" = 1 ] && printf '%s\n' "$l_all" | grep -q "^${bind_ip}:${port}\$"; then
-          echo "[$entry]   主機監聽 ${bind_ip}:${port} OK（無其他位址／全介面監聽）"
+        # 主機監聽：該埠至少一條全介面監聽（0.0.0.0／[::]／*＝正式同構）；出現特定位址＝偏離
+        l_all=$(printf '%s
+' "$listen" | grep -E ":${port}\$" || true)
+        l_wild=$(printf '%s
+' "$l_all" | grep -cE "^(0\.0\.0\.0|\[::\]|\*):${port}\$")
+        l_bad=$(printf '%s
+' "$l_all" | grep -vE "^(0\.0\.0\.0|\[::\]|\*):${port}\$" || true)
+        if [ "${l_wild:-0}" -ge 1 ] && [ -z "$l_bad" ]; then
+          echo "[$entry]   主機監聽 :${port} OK（全介面＝正式同構）"
         else
-          echo "[$entry] FAILED：主機埠 $port 監聽不符（該埠的監聽行：$(printf '%s' "$l_all" | tr '\n' ' ')，應恰為 ${bind_ip}:${port}）" >&2
-          log_line "host=${entry} step=listen-check item=$port exit=1 listen='$(printf '%s' "$l_all" | tr '\n' ' ')'"
+          echo "[$entry] FAILED：主機埠 $port 監聽不符（該埠的監聽行：$(printf '%s' "$l_all" | tr '
+' ' ')，應為全介面監聽、不可有特定位址）" >&2
+          log_line "host=${entry} step=listen-check item=$port exit=1 listen='$(printf '%s' "$l_all" | tr '
+' ' ')'"
           inspect_fail=1
         fi
       done
@@ -2047,12 +2138,32 @@ PYEOF
     # 取證，不再做全主機的 _<批次> 後綴匹配）
     up_vols=$($SSH "$entry" "docker volume ls --filter label=com.docker.compose.project='${PROJECT_NAME}' --format '{{.Name}}' | tr '\n' ' '" 2>/dev/null || true)
     log_line "host=${entry} step=up-volumes volumes='${up_vols:-none}'"
-    echo "[$entry] 4/4 啟動後核對通過（映像身分、埠綁定、去敏設定紀錄）；本批卷已記錄在案（cleanup 依此清）"
-    echo "[$entry]   keepalived 隨堆疊起來＝待命；主備要在兩台畫面各輸入主 IP／備 IP／VIP 才會啟用（部署腳本不會動 VIP／iptables／網卡）"
+    # 自驗（I 點）：從「允許來源」實測 12300 可連（部署腳本在管理機上跑，控制端
+    # 連節點的 12300 會經過 DOCKER-USER 來源限制鏈——來源必屬管理機清單），再驗
+    # 鏈計數有命中（iptables -L -v 的 RETURN 規則 pkts>0）；驗不過＝停掉這輪已起
+    # 的堆疊再退出（非零）
+    nip=$(host_of "$entry")
+    if ! curl -fsS --max-time 5 -o /dev/null "http://${nip}:12300/adminPage/login"; then
+      echo "[$entry] FAILED：自驗——允許來源連不上 http://${nip}:12300/adminPage/login（來源限制鏈規則或堆疊服務有問題；收尾：停掉這輪已起的堆疊）" >&2
+      log_line "host=${entry} step=self-verify exit=1 item=probe url=http://${nip}:12300/adminPage/login"
+      stop_started_stacks
+      exit 1
+    fi
+    src_pkts=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -L ${SRC_CHAIN} -v -n'" 2>/dev/null \
+      | awk '$1 ~ /^[0-9]+$/ && $3 == "RETURN" { s += $1 } END { print s + 0 }' || true)
+    if [ "${src_pkts:-0}" -lt 1 ]; then
+      echo "[$entry] FAILED：自驗——來源限制鏈 ${SRC_CHAIN} 計數未命中（RETURN 規則 pkts=0：上面的連通探測沒經過鏈＝限制沒生效，或探測來源不在允許清單；收尾：停掉這輪已起的堆疊）" >&2
+      log_line "host=${entry} step=self-verify exit=1 item=chain-counter pkts='${src_pkts:-0}'"
+      stop_started_stacks
+      exit 1
+    fi
+    echo "[$entry] 4/4 啟動後核對與自驗通過（映像身分、全介面發佈、允許來源可連 12300、${SRC_CHAIN} 鏈計數命中=${src_pkts}）；本批卷已記錄在案（cleanup 依此清）"
+    log_line "host=${entry} step=self-verify exit=0 probe=ok chain_pkts=$src_pkts"
+    echo "[$entry]   keepalived 隨堆疊起來＝待命；主備要在兩台畫面各輸入主 IP／備 IP／VIP 才會啟用（部署腳本不會動 VIP／網卡；DOCKER-USER 只掛本批來源限制鏈）"
   done
   echo
   echo "== up 段完成 =="
-  echo "   下一步：兩台各跑 sh check-env.sh --phase post --bind-ip …（或由 Test driver 的 env-check 接手），再照 Spec 在畫面操作。"
+  echo "   下一步：兩台各跑 sh check-env.sh --phase post --restrict-chain ${SRC_CHAIN} --tool-image <工具映像 ref> …（或由 Test driver 的 env-check 接手），再照 Spec 在畫面操作。"
   exit 0
 fi
 
@@ -2091,6 +2202,7 @@ if [ "$MODE" = cleanup ]; then
     echo "[$entry]   容器：${cont:-（無）}"
     echo "[$entry]   資料卷（本批證據＝compose 標籤＋up 記錄）：${vols:-（無）}"
     echo "[$entry]   block 演練：鏈 ${BLOCK_CHAIN}／計時器容器 ${BLOCK_CONT}（--apply 一併收走）"
+    echo "[$entry]   來源限制鏈（up 段掛的 DOCKER-USER 鏈）：${SRC_CHAIN}（--apply 一併收走）"
     echo "[$entry]   映像 tar（\$HOME/${REMOTE_TAR_REL}）：${tar_exists:-?}"
     echo "[$entry]   部署檔案（\$HOME/${TRIAL_DIR}）：${dir_files:-（無／目錄不存在）}"
     if [ "$img_app_has" = yes ]; then
@@ -2106,7 +2218,7 @@ if [ "$MODE" = cleanup ]; then
     [ -n "$pre_line" ] && echo "[$entry]   load 前紀錄：app=${pre_app:-（本批新增）}、pg=${pre_pg:-（本批新增）}" || echo "[$entry]   load 前紀錄：無（--apply 時映像只能保守保留）"
     log_line "host=${entry} step=cleanup-list containers='${cont:-none}' volumes='${vols:-none}' tar=${tar_exists:-?} dir_files='${dir_files:-none}' pre_images='${pre_line:-none}'"
     if [ "$APPLY" != 1 ]; then
-      echo "[$entry]   （dry-run：加 --apply 才會移除本批項目——容器、tar、部署檔案含 block 紀錄檔、block 演練殘留（專屬鏈與計時器），與「本批新增且未共用」的映像（以 compose down 後重查＋load 前紀錄判定）；資料卷預設保留（保卷換映像），要連卷一起清加 --volumes——並做零殘留核對）"
+      echo "[$entry]   （dry-run：加 --apply 才會移除本批項目——容器、tar、部署檔案含 block 紀錄檔、block 演練殘留（專屬鏈與計時器）、來源限制鏈 ${SRC_CHAIN}，與「本批新增且未共用」的映像（以 compose down 後重查＋load 前紀錄判定）；資料卷預設保留（保卷換映像），要連卷一起清加 --volumes——並做零殘留核對）"
       continue
     fi
 
@@ -2200,17 +2312,22 @@ PYEOF
     $SSH "$entry" "docker rm -f '$BLOCK_CONT'" >/dev/null 2>&1 || true
     if [ -n "$TRIAL_TOOL_REF" ]; then
       BLOCK_CLEAN="i=0; while iptables -D INPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D DOCKER-USER -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D OUTPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F $BLOCK_CHAIN 2>/dev/null; iptables -X $BLOCK_CHAIN 2>/dev/null; true"
-      if $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$BLOCK_CLEAN'"; then
-        echo "[$entry]   已清 block 演練殘留（鏈 $BLOCK_CHAIN 與計時器 ${BLOCK_CONT}）"
+      # I 點：up 段掛的來源限制鏈也一併收走（jump 只在 DOCKER-USER 一處）
+      SRC_CLEAN="i=0; while iptables -D DOCKER-USER -j $SRC_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F $SRC_CHAIN 2>/dev/null; iptables -X $SRC_CHAIN 2>/dev/null; true"
+      if $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$BLOCK_CLEAN; $SRC_CLEAN'"; then
+        echo "[$entry]   已清 block 演練殘留（鏈 $BLOCK_CHAIN 與計時器 ${BLOCK_CONT}）與來源限制鏈 $SRC_CHAIN"
         log_line "host=${entry} step=cleanup-apply item=block-chain exit=0 chain=$BLOCK_CHAIN"
+        log_line "host=${entry} step=cleanup-apply item=src-chain exit=0 chain=$SRC_CHAIN"
       else
-        echo "[$entry]   清 block 演練殘留失敗（工具容器跑不動？）" >&2
+        echo "[$entry]   清 iptables 專屬鏈失敗（block=${BLOCK_CHAIN}／來源限制=${SRC_CHAIN}；工具容器跑不動？）" >&2
         log_line "host=${entry} step=cleanup-apply item=block-chain exit=1"
+        log_line "host=${entry} step=cleanup-apply item=src-chain exit=1"
         cleanup_rc=1
       fi
     else
-      echo "[$entry]   未設 TRIAL_TOOL_REF：跳過 iptables 專屬鏈清理（零殘留核對會記 WARN）"
+      echo "[$entry]   未設 TRIAL_TOOL_REF：跳過 iptables 專屬鏈清理（block 演練鏈與來源限制鏈都清不了，零殘留核對會記 WARN）"
       log_line "host=${entry} step=cleanup-apply item=block-chain result=skip-no-tool-ref"
+      log_line "host=${entry} step=cleanup-apply item=src-chain result=skip-no-tool-ref"
     fi
     # 映像：compose down 之後重查——只刪「本批新增（load 前紀錄為無）且沒有其他容器使用」的；
     # 部署前已存在、沒有 load 前紀錄可證明、或仍有其他容器使用的一律保留並記原因
@@ -2355,6 +2472,21 @@ PYEOF
     else
       echo "[$entry]   [WARN] 未設 TRIAL_TOOL_REF：無法核對 iptables 專屬鏈與計時器容器殘留（block 演練後才需要）"
       log_line "host=${entry} step=teardown-check item=block-chain result=skip-no-tool-ref"
+    fi
+    # 7 來源限制鏈（I 點）：up 段掛的 NWU_TSRC_<批次> 必須已移除（與 block 鏈同段核對）
+    if [ -n "$TRIAL_TOOL_REF" ]; then
+      r_src=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $SRC_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
+      if [ "$r_src" != yes ]; then
+        echo "[$entry]   [PASS] 無來源限制鏈殘留（$SRC_CHAIN 不在）"
+        log_line "host=${entry} step=teardown-check item=src-chain exit=0 chain=$SRC_CHAIN"
+      else
+        echo "[$entry]   [FAIL] 來源限制鏈殘留：$SRC_CHAIN 還在（up 段掛的，cleanup 沒收走）" >&2
+        log_line "host=${entry} step=teardown-check item=src-chain exit=1 chain=$SRC_CHAIN"
+        cleanup_rc=1
+      fi
+    else
+      echo "[$entry]   [WARN] 未設 TRIAL_TOOL_REF：無法核對來源限制鏈殘留"
+      log_line "host=${entry} step=teardown-check item=src-chain result=skip-no-tool-ref"
     fi
     fi
   done

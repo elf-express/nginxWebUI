@@ -67,10 +67,11 @@
 #     --vip <IP>              試車 VIP（省略時 VIP 相關項略過）
 #     --peer <IP>             對端那台的管理 IP（省略時對端相關項略過）
 #     --self <IP>             本台的管理 IP，即 ssh 進來用的位址（省略時相關項略過）
-#     --bind-ip <IP>          服務埠綁定位址（80/443/12300 只開在它上面；0.0.0.0/:: 不允許）。
-#                             host 階段：埠佔用只看這個位址與全介面（兩台各帶各的）；
-#                             post 階段：docker port／docker inspect／主機監聽三方比對，
-#                             出現 0.0.0.0、:: 或其他位址都算 FAIL
+#     --restrict-chain <名>    來源限制鏈名（NWU_TSRC_<批次>；deploy.sh up 掛的 DOCKER-USER
+#                             鏈）。給了它 post 階段就驗「鏈就位＋RETURN 規則計數>0」
+#                             （要併給 --tool-image 才驗得了 iptables）。
+#     --tool-image <ref>       跑 iptables 的工具映像 ref（同 .env 的 TRIAL_TOOL_REF；
+#                             --restrict-chain 的驗證用它起一次性工具容器）
 #     --baseline <路徑>       模組基準檔（P2 用）；預設本腳本同目錄的 nginx-baseline.json
 #                             （load 段隨 nodeFiles 送到部署目錄）
 #     --iface <名>            試車網卡（例 ens18；給了就檢查它帶著 --self 且與 --vip 同網段）
@@ -82,20 +83,22 @@
 #
 # 範例（位址照試車環境的實際值帶入；deploy.sh 會自動代跑）：
 #   主機： sh check-env.sh --phase host --vip <VIP> --peer <備機IP> \
-#            --self <主機IP> --bind-ip <主機IP> --iface ens18 \
+#            --self <主機IP> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
 #   備機： sh check-env.sh --phase host --vip <VIP> --peer <主機IP> \
-#            --self <備機IP> --bind-ip <備機IP> --iface ens18 \
+#            --self <備機IP> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
-#   部署後： sh check-env.sh --phase post --vip <VIP> --peer <備機IP> \
-#            --self <主機IP> --bind-ip <主機IP> --iface ens18 \
+#   部署後（<批次>同 TRIAL_BATCH；工具映像同 .env 的 TRIAL_TOOL_REF）：
+#          sh check-env.sh --phase post --vip <VIP> --peer <備機IP> --self <主機IP> \
+#            --restrict-chain NWU_TSRC_<批次> --tool-image <工具映像 ref> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
 set -u
 
 VIP=""
 PEER=""
 SELF=""
-BIND_IP=""
+RESTRICT_CHAIN=""
+TOOL_IMAGE=""
 BASELINE=""
 IFACE=""
 IMAGES=""
@@ -128,9 +131,13 @@ while [ $# -gt 0 ]; do
       need_value "$@"
       SELF=$2
       shift 2 ;;
-    --bind-ip)
+    --restrict-chain)
       need_value "$@"
-      BIND_IP=$2
+      RESTRICT_CHAIN=$2
+      shift 2 ;;
+    --tool-image)
+      need_value "$@"
+      TOOL_IMAGE=$2
       shift 2 ;;
     --baseline)
       need_value "$@"
@@ -199,14 +206,18 @@ is_ipv4() {
   return 0
 }
 
-# --bind-ip 先驗（要在 is_ipv4 定義之後）：綁定位址必須是 IPv4 且不可 0.0.0.0
-BIND_IP_RE=""
-if [ -n "$BIND_IP" ]; then
-  if ! is_ipv4 "$BIND_IP" || [ "$BIND_IP" = "0.0.0.0" ]; then
-    echo "check-env: --bind-ip 要是 IPv4 位址，且不可為 0.0.0.0（服務不得全介面開放）" >&2
+# --restrict-chain 先驗（I 點定案）：鏈名必須是 NWU_TSRC_<批次> 形狀（部署腳本 up 掛的
+# 來源限制鏈；名稱直接進 iptables 命令，格式先限縮擋注入），驗它需要 --tool-image
+#（台上跑一次性工具容器）；只給 --restrict-chain 沒給 --tool-image 直接擋。
+if [ -n "$RESTRICT_CHAIN" ]; then
+  case "$RESTRICT_CHAIN" in
+    NWU_TSRC_[A-Z0-9_]*) : ;;
+    *) echo "check-env: --restrict-chain 要是 NWU_TSRC_<批次>（deploy.sh up 掛的來源限制鏈名，英文大寫與數字底線）" >&2; exit 2 ;;
+  esac
+  if [ -z "$TOOL_IMAGE" ]; then
+    echo "check-env: --restrict-chain 要併 --tool-image（驗 iptables 鏈就位與計數的工具映像 ref）" >&2
     exit 2
   fi
-  BIND_IP_RE=$(printf '%s' "$BIND_IP" | sed 's/\./\\./g')
 fi
 
 # 模組基準檔（P2 用）：預設＝本腳本同目錄的 nginx-baseline.json（load 段會把它隨
@@ -353,29 +364,15 @@ if [ -z "$LISTEN_LOCALS" ]; then
   item_fail "6. 埠 12300/80/443 未被佔用" "查不到 TCP 監聽（ss/netstat 不可用），請先安裝 iproute2 或 net-tools"
 else
   for port in 12300 80 443; do
-    if [ -n "$BIND_IP" ]; then
-      # 有 --bind-ip：會擋住綁定的是「全介面」與「綁定位址本身」兩類監聽；
-      # 其他具名位址上的監聽不影響綁定位址（提示即可）。
-      wild=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$" || true)
-      own=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E "^${BIND_IP_RE}:${port}\$" || true)
-      others=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" | grep -vE "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$|^${BIND_IP_RE}:${port}\$" || true)
-      if [ -z "$wild" ] && [ -z "$own" ]; then
-        item_ok "6. 埠 $port 在 $BIND_IP 上未被佔用"
-        [ -n "$others" ] && item_warn "6. 埠 $port 其他位址有人監聽" "不影響綁定位址（$(printf '%s' "$others" | head -1)）"
-      elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
-        item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
-      else
-        item_fail "6. 埠 $port 在 $BIND_IP 上未被佔用" "會擋住綁定：$(printf '%s\n' "$wild$own" | sed '/^$/d' | head -1)"
-      fi
+    # I 點定案：三埠照正式同構「全介面」發佈，任何介面上的監聽都會擋住 up
+    #（不再有 --bind-ip 的「其他位址不影響」分類）
+    hit=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" || true)
+    if [ -z "$hit" ]; then
+      item_ok "6. 埠 $port 未被佔用"
+    elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
+      item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
     else
-      hit=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" || true)
-      if [ -z "$hit" ]; then
-        item_ok "6. 埠 $port 未被佔用"
-      elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
-        item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
-      else
-        item_fail "6. 埠 $port 未被佔用" "已被佔用：$(printf '%s' "$hit" | head -1)"
-      fi
+      item_fail "6. 埠 $port 未被佔用" "已被佔用：$(printf '%s' "$hit" | head -1)"
     fi
   done
 fi
@@ -734,51 +731,44 @@ else
   item_skip "P2. nginx 模組" "容器 $APP_C 不存在（先部署）"
 fi
 
-# ---- [P3] 發佈埠（有 --bind-ip 時：docker port、docker inspect PortBindings、主機監聽三方，
-#      綁定集合必須「恰為」該位址——多一條別的位址／[::]／0.0.0.0 都算 FAIL）----
+# ---- [P3] 發佈埠（I 點定案：三埠照正式同構「全介面」發佈——docker port、docker inspect
+#      PortBindings、主機監聽三方都必須全介面；出現特定位址綁定＝偏離（試車與正式的
+#      差別只有 DOCKER-USER 來源限制鏈，不在 ports）----
 if docker inspect "$APP_C" >/dev/null 2>&1; then
   mapped=$(docker port "$APP_C" 2>/dev/null || true)
   pb=$(docker inspect --format '{{range $k, $v := .HostConfig.PortBindings}}{{$k}}={{json $v}}
 {{end}}' "$APP_C" 2>/dev/null || true)
-  if [ -n "$BIND_IP" ]; then
-    # 全域總數（up 段同款）：docker port 全部行數與 PortBindings 非空行數必須各恰 3——
-    # 逐埠「恰為」檢查之外，偷開第 4 個 target（如 9999）時 80/443/12300 都正常，只有總數會抓到
-    m_total=$(printf '%s\n' "$mapped" | grep -c .)
-    pb_total=$(printf '%s\n' "$pb" | grep -c .)
-    if [ "$m_total" != 3 ] || [ "$pb_total" != 3 ]; then
-      item_fail "P3. 發佈埠總數" "docker port ${m_total} 行／PortBindings 非空 ${pb_total} 行（應各恰 3：8080→12300、443、80；多偷開任何 target 都算）"
-    else
-      item_ok "P3. 發佈埠總數" "docker port 與 PortBindings 各恰 3 個 target（8080→12300、443、80），無其他發佈"
-    fi
+  # 全域（up 段同款）：docker port 的行必須全屬三 target 的全介面（0.0.0.0 與 [::] 兩行
+  # 都算正常，所以不驗總行數，只驗「沒有行落在三 target 全介面之外」）；PortBindings
+  # 非空行數必須恰 3（多一個 key＝偷開）
+  pb_total=$(printf '%s\n' "$pb" | grep -c .)
+  extra_map=$(printf '%s\n' "$mapped" | grep -vE "^(8080|80|443)/tcp -> (0\.0\.0\.0|\[::\]):(12300|80|443)\$" || true)
+  if [ "$pb_total" = 3 ] && [ -z "$extra_map" ]; then
+    item_ok "P3. 發佈埠總數" "docker port 全部行都屬 8080→12300、443、80 的全介面發佈；PortBindings 恰 3 個 target，無其他發佈"
+  else
+    item_fail "P3. 發佈埠總數" "PortBindings 非空 ${pb_total} 行（應恰 3）；額外發佈：$(printf '%s' "$extra_map" | tr '\n' ' ')"
   fi
   for port in 12300 443 80; do
-    if [ -n "$BIND_IP" ]; then
-      case "$port" in
-        12300) tgt=8080 ;;
-        443) tgt=443 ;;
-        80) tgt=80 ;;
-      esac
-      # docker port：該埠的行集合必須恰為 bind_ip 一條（其他位址／全介面都會讓行數不符）
-      pall=$(printf '%s\n' "$mapped" | grep -E "^[0-9]+/tcp -> .*:${port}\$" || true)
-      pcnt=$(printf '%s\n' "$pall" | grep -c .)
-      # PortBindings：該 target 恰一個 HostIp=bind／HostPort=port（多元素＝多綁定）
-      pbok=0
-      printf '%s\n' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"${BIND_IP}\",\"HostPort\":\"${port}\"}]" && pbok=1
-      if [ "$pcnt" = 1 ] && printf '%s\n' "$pall" | grep -qE "^${tgt}/tcp -> ${BIND_IP_RE}:${port}\$" && [ "$pbok" = 1 ]; then
-        item_ok "P3. 容器有發佈埠 $port" "只綁 ${BIND_IP}（docker port 與 inspect PortBindings 一致，無其他位址）"
-      elif [ "$pcnt" != 1 ]; then
-        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 有 ${pcnt} 條（應恰 1 條 ${BIND_IP}:${port}）：$(printf '%s' "$pall" | tr '\n' ' ')"
-      elif [ "$pbok" != 1 ]; then
-        item_fail "P3. 容器發佈埠 $port 綁定" "inspect PortBindings 沒有恰一組 HostIp=${BIND_IP}／HostPort=${port}：$(printf '%s' "$pb" | tr '\n' ' ')"
-      else
-        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 的綁定位址不符：$(printf '%s' "$pall" | tr '\n' ' ')"
-      fi
+    case "$port" in
+      12300) tgt=8080 ;;
+      443) tgt=443 ;;
+      80) tgt=80 ;;
+    esac
+    # docker port：該 target 的行必須非空且全部落在全介面（0.0.0.0／[::]）；特定位址＝偏離
+    plines=$(printf '%s\n' "$mapped" | grep -E "^${tgt}/tcp -> " || true)
+    pcount=$(printf '%s\n' "$plines" | grep -c .)
+    pbad=$(printf '%s\n' "$plines" | grep -vE "^${tgt}/tcp -> (0\.0\.0\.0|\[::\]):${port}\$" || true)
+    # PortBindings：該 key 恰一個元素且 HostIp 空（全介面）／HostPort=port
+    pbok=0
+    printf '%s\n' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"\",\"HostPort\":\"${port}\"}]" && pbok=1
+    if [ "${pcount:-0}" -ge 1 ] && [ -z "$pbad" ] && [ "$pbok" = 1 ]; then
+      item_ok "P3. 容器發佈埠 $port" "全介面（docker port 與 inspect PortBindings 一致，與正式同構）"
+    elif [ "${pcount:-0}" -lt 1 ]; then
+      item_fail "P3. 容器發佈埠 $port" "docker port 沒有它：$(printf '%s' "$mapped" | tr '\n' ' ')"
+    elif [ -n "$pbad" ]; then
+      item_fail "P3. 容器發佈埠 $port" "docker port 出現特定位址綁定（應全介面）：$(printf '%s' "$pbad" | tr '\n' ' ')"
     else
-      if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> .*:${port}\$"; then
-        item_ok "P3. 容器有發佈埠 $port"
-      else
-        item_fail "P3. 容器有發佈埠 $port" "docker port 沒有它：$(printf '%s' "$mapped" | tr '\n' ' ')"
-      fi
+      item_fail "P3. 容器發佈埠 $port" "inspect PortBindings 沒有恰一組 HostIp 空（全介面）／HostPort=${port}：$(printf '%s' "$pb" | tr '\n' ' ')"
     fi
   done
 else
@@ -805,23 +795,14 @@ if [ -z "$POST_LISTEN" ]; then
   item_fail "P3. 主機監聽 80/443/12300" "查不到 TCP 監聽（ss/netstat 不可用）"
 else
   for port in 12300 443 80; do
-    if [ -n "$BIND_IP" ]; then
-      # 主機監聽「恰為」：該埠的監聽行集合必須只有 bind_ip:port 一條（0.0.0.0、[::]、*、其他位址都算 FAIL）
-      lall=$(printf '%s\n' "$POST_LISTEN" | grep -E ":${port}\$" || true)
-      lcnt=$(printf '%s\n' "$lall" | grep -c .)
-      if [ "$lcnt" = 1 ] && printf '%s\n' "$lall" | grep -q "^${BIND_IP_RE}:${port}\$"; then
-        item_ok "P3. 主機監聽 $port" "只在 $BIND_IP 上（該埠的監聽行恰為一條）"
-      elif [ "$lcnt" != 1 ]; then
-        item_fail "P3. 主機監聽 $port 綁定" "該埠有 ${lcnt} 條監聽（應恰 1 條 ${BIND_IP}:${port}）：$(printf '%s' "$lall" | tr '\n' ' ')"
-      else
-        item_fail "P3. 主機監聽 $port 綁定" "監聽位址不符：$(printf '%s' "$lall" | tr '\n' ' ')"
-      fi
+    # 主機監聽：該埠至少一條全介面監聽（0.0.0.0／[::]／*＝正式同構）；特定位址＝偏離
+    lall=$(printf '%s\n' "$POST_LISTEN" | grep -E ":${port}\$" || true)
+    l_wild=$(printf '%s\n' "$lall" | grep -cE "^(0\.0\.0\.0|\[::\]|\*):${port}\$")
+    l_bad=$(printf '%s\n' "$lall" | grep -vE "^(0\.0\.0\.0|\[::\]|\*):${port}\$" || true)
+    if [ "${l_wild:-0}" -ge 1 ] && [ -z "$l_bad" ]; then
+      item_ok "P3. 主機監聽 $port" "全介面（與正式同構）"
     else
-      if printf '%s\n' "$POST_LISTEN" | grep -qE ":${port}\$"; then
-        item_ok "P3. 主機監聽 $port"
-      else
-        item_fail "P3. 主機監聽 $port" "沒有監聽"
-      fi
+      item_fail "P3. 主機監聽 $port" "該埠的監聽不是全介面：$(printf '%s' "$lall" | tr '\n' ' ')（應至少一條 0.0.0.0/\[::\]/\* 且無特定位址）"
     fi
   done
   if printf '%s\n' "$POST_LISTEN" | grep -qE ':5432$'; then
@@ -831,10 +812,36 @@ else
   fi
 fi
 
+# ---- [P3] 來源限制鏈（I 點定案；--restrict-chain＋--tool-image 給了才驗）----
+# 這是「試車與正式在埠發佈上的唯一差別」：up 段掛的 DOCKER-USER 鏈（NWU_TSRC_<批次>）
+# 必須還在（部署腳本 cleanup 才會收走），且 RETURN 規則計數>0＝限制真的在過濾路徑上
+if [ -n "$RESTRICT_CHAIN" ]; then
+  if ! docker inspect "$APP_C" >/dev/null 2>&1; then
+    item_skip "P3. 來源限制鏈" "容器 $APP_C 不存在（先部署）"
+  else
+    chain_probe=$(docker run --rm --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
+      sh -c "iptables -S $RESTRICT_CHAIN >/dev/null 2>&1 && echo present || echo absent" 2>/dev/null | tr -d '\r\n' || true)
+    if [ "$chain_probe" != present ]; then
+      item_fail "P3. 來源限制鏈就位" "iptables -S $RESTRICT_CHAIN 失敗（鏈不在——被清掉或 up 沒掛成）"
+    else
+      item_ok "P3. 來源限制鏈就位" "$RESTRICT_CHAIN 存在（iptables -S exit 0）"
+      src_pkts=$(docker run --rm --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
+        sh -c "iptables -L $RESTRICT_CHAIN -v -n 2>/dev/null" 2>/dev/null \
+        | awk '$1 ~ /^[0-9]+$/ && $3 == "RETURN" { s += $1 } END { print s + 0 }' || true)
+      if [ "${src_pkts:-0}" -ge 1 ]; then
+        item_ok "P3. 來源限制鏈計數" "RETURN 規則命中 ${src_pkts} 次（允許來源的流量確實經過鏈）"
+      else
+        item_fail "P3. 來源限制鏈計數" "RETURN 規則計數 0（鏈掛了但沒有命中——up 自驗過後有人清計數？或流量沒走 DOCKER-USER）"
+      fi
+    fi
+  fi
+else
+  item_skip "P3. 來源限制鏈" "未提供 --restrict-chain（部署腳本提示的 NWU_TSRC_<批次>；給了才驗就位與計數）"
+fi
+
 # ---- [P4] 網路與 VIP 未佔用 ----
-# 本機管理埠（有 --bind-ip 時服務只綁該位址，探它；否則探 loopback）
+# 本機管理埠（全介面發佈＝loopback 也通；DOCKER-USER 在 FORWARD 路徑，不擋本機 loopback）
 PROBE_IP=127.0.0.1
-[ -n "$BIND_IP" ] && PROBE_IP=$BIND_IP
 code=$(http_code "http://$PROBE_IP:12300/adminPage/login")
 case "$code" in
   [23][0-9][0-9]) item_ok "P4. 本機 12300 /adminPage/login" "HTTP $code" ;;
@@ -919,7 +926,7 @@ echo "HOSTNAME=${MY_HOSTNAME}"
 echo "EPOCH_MS=${EPOCH_MS}"
 [ -n "$NGINX_VERSION_LINE" ] && echo "NGINX_VERSION=${NGINX_VERSION_LINE}"
 [ -n "$MODULES_SHA" ] && echo "MODULES_COUNT=${MODULES_COUNT} MODULES_SHA256=${MODULES_SHA}"
-[ -n "$BIND_IP" ] && echo "BIND_IP=${BIND_IP}"
+[ -n "$RESTRICT_CHAIN" ] && echo "RESTRICT_CHAIN=${RESTRICT_CHAIN}"
 if [ "$fail_n" -gt 0 ]; then
   echo "RESULT=FAIL"
   exit 1

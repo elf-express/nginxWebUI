@@ -140,16 +140,19 @@ runCase('unblock.sh 缺 --host → exit 2', unblock, ['--peer', '192.0.2.11', '-
   status: 2, stderr: [/--host 必填/],
 });
 
-// ── check-env.sh：--bind-ip 參數層先驗（與 deploy.sh up 的同規則）─────────────
-runCase('check-env.sh --bind-ip :: → exit 2（服務不得全介面開放）', checkEnv, ['--bind-ip', '::'], {
-  status: 2, stderr: [/--bind-ip 要是 IPv4 位址/],
-});
-runCase('check-env.sh --bind-ip 0.0.0.0 → exit 2', checkEnv, ['--bind-ip', '0.0.0.0'], {
-  status: 2, stderr: [/--bind-ip 要是 IPv4 位址/],
-});
-runCase('check-env.sh --bind-ip 非 IPv4（abc）→ exit 2', checkEnv, ['--bind-ip', 'abc'], {
-  status: 2, stderr: [/--bind-ip 要是 IPv4 位址/],
-});
+// ── check-env.sh：--restrict-chain 參數層先驗（I 點定案；與 deploy.sh up 的鏈同名規則）──
+runCase('check-env.sh --restrict-chain 名稱形狀不對（小寫）→ exit 2', checkEnv,
+  ['--restrict-chain', 'nwu_tsrc_tst1', '--tool-image', 'e1003-iptables:1'], {
+    status: 2, stderr: [/--restrict-chain 要是 NWU_TSRC_<批次>/],
+  });
+runCase('check-env.sh --restrict-chain 非 NWU_TSRC 前綴 → exit 2', checkEnv,
+  ['--restrict-chain', 'NWU_TRIAL_TST1', '--tool-image', 'e1003-iptables:1'], {
+    status: 2, stderr: [/--restrict-chain 要是 NWU_TSRC_<批次>/],
+  });
+runCase('check-env.sh --restrict-chain 沒併 --tool-image → exit 2', checkEnv,
+  ['--restrict-chain', 'NWU_TSRC_TST1'], {
+    status: 2, stderr: [/--restrict-chain 要併 --tool-image/],
+  });
 runCase('check-env.sh --help 印用法（exit 0）', checkEnv, ['--help'], {
-  status: 0, stdout: [/--phase host\|post\|all/],
+  status: 0, stdout: [/--phase host\|post\|all/, /--restrict-chain/],
 });
