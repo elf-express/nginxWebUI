@@ -89,6 +89,9 @@ runCase('deploy.sh 防誤連：建置機非 TEST-NET → exit 2（不發 ssh）'
     'TRIAL_NODES="t@192.0.2.11 t@192.0.2.12"', 'TRIAL_BATCH=tst1', 'TRIAL_SRC_HOST=t@172.16.9.9',
   ])],
   { status: 2, stderr: [/建置機 t@172\.16\.9\.9 不是 TEST-NET/] });
+runCase('deploy.sh 防誤連：192.0.2.attacker.example（glob 會放過的網域名）→ exit 2', deploy,
+  ['load', writeEnv('attacker.env', ['TRIAL_NODES="t@192.0.2.attacker.example"', 'TRIAL_BATCH=tst1'])],
+  { status: 2, stderr: [/目標 t@192\.0\.2\.attacker\.example 不是 TEST-NET/] });
 
 // ── block.sh：必填／埠／計時分鐘的參數層負例 ────────────────────────────────
 const TOOL_ID = '4444444444444444444444444444444444444444444444444444444444444444';
@@ -157,6 +160,20 @@ runCase('block.sh --peer 非 TEST-NET → exit 2', block,
 runCase('unblock.sh --host 非 TEST-NET → exit 2（dry-run 也擋）', unblock,
   ['--host', 't@172.16.9.9', '--peer', '192.0.2.11', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--dry-run'], {
     status: 2, stderr: [/拒絕執行——目標 t@172\.16\.9\.9 不是 TEST-NET\/loopback/],
+  });
+// 嚴格 IPv4 守衛（第五輪複查 5122449862）：先驗成四段 0–255 數字再比保留網段——
+// 192.0.2.attacker.example 會被 ssh 當網域名解析、192.0.2.999 是無效位址，glob 都會放過
+runCase('block.sh --host 192.0.2.attacker.example → exit 2（網域名不算 TEST-NET）', block,
+  ['--host', 't@192.0.2.attacker.example', ...blockCommon, '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 t@192\.0\.2\.attacker\.example 不是 TEST-NET\/loopback/],
+  });
+runCase('block.sh --peer 192.0.2.999 → exit 2（段值超過 255 不算 TEST-NET）', block,
+  ['--host', 't@192.0.2.12', '--peer', '192.0.2.999', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--tool-image-id', TOOL_ID, '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 192\.0\.2\.999 不是 TEST-NET\/loopback/],
+  });
+runCase('unblock.sh --host 192.0.2.attacker.example → exit 2', unblock,
+  ['--host', 't@192.0.2.attacker.example', '--peer', '192.0.2.11', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 t@192\.0\.2\.attacker\.example 不是 TEST-NET\/loopback/],
   });
 runCase('block.sh 防誤連放行：TRIAL_ALLOW_REAL_NODES=1 過守衛（dry-run 正常印版面）', block,
   ['--host', 't@172.16.9.9', ...blockCommon, '--dry-run'], {

@@ -247,6 +247,14 @@ for pair in "TRIAL_NODES:$TRIAL_NODES" "TRIAL_VIP:$TRIAL_VIP" "TRIAL_IFACE:$TRIA
   check_safe "${pair%%:*}" "${pair#*:}"
 done
 
+# TRIAL_DIR 形狀（5122449662）：它是遠端工作目錄與送檔／清理的前綴，白名單字元
+# 仍放行 "."／".."/絕對路徑／"foo/../bar"——驗成「單段相對目錄名」（首字英數、
+# 無斜線、僅英數與 . _ -），traversal 與家目錄外目標在參數層就擋下。
+case "$TRIAL_DIR" in
+  [A-Za-z0-9][A-Za-z0-9._-]*) : ;;
+  *) echo "deploy: .env 的 TRIAL_DIR 要是單段相對目錄名（例 e1003-trial；不可用絕對路徑、. 或 ..、斜線或頂層點開頭）：$TRIAL_DIR" >&2; exit 2 ;;
+esac
+
 APP_REF="ghcr.io/elf-express/nginxwebui:${NGINX_WEBUI_VERSION}"
 PG_REF=postgres:18-alpine
 REMOTE_TAR_REL="$TRIAL_DIR/nginxwebui.tar"
@@ -270,11 +278,33 @@ host_of() { printf '%s' "$1" | sed 's/^.*@//'; }
 
 # ---- 防誤連（Dispatcher e62504）：目標不是 TEST-NET/loopback 位址時，必須明確設
 #      TRIAL_ALLOW_REAL_NODES=1 才連——在參數解析層直接擋，不發起任何 ssh。------
+# 複查修正（留言 5122449673）：殼層 glob 會放行 192.0.2.attacker.example（ssh 會把它
+# 當主機名解析成真實主機）與 192.0.2.999——先驗成嚴格四段數字 IPv4（各段 0–255、
+# 拒前導零），再逐段比對 TEST-NET 保留網段；loopback 只接受字面 127.0.0.1/localhost。
+is_strict_ipv4() {
+  case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  [ $# -eq 4 ] || return 1
+  for o in "$1" "$2" "$3" "$4"; do
+    case "$o" in ""|*[!0-9]*|0?*) return 1 ;; esac
+    [ "$o" -le 255 ] 2>/dev/null || return 1
+  done
+  return 0
+}
 is_testnet_ip() {
-  case "$1" in
-    192.0.2.*|198.51.100.*|203.0.113.*|127.0.0.1|localhost) return 0 ;;
-    *) return 1 ;;
-  esac
+  case "$1" in 127.0.0.1|localhost) return 0 ;; esac
+  is_strict_ipv4 "$1" || return 1
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  { [ "$1" = 192 ] && [ "$2" = 0 ] && [ "$3" = 2 ]; } && return 0
+  { [ "$1" = 198 ] && [ "$2" = 51 ] && [ "$3" = 100 ]; } && return 0
+  { [ "$1" = 203 ] && [ "$2" = 0 ] && [ "$3" = 113 ]; } && return 0
+  return 1
 }
 guard_real_nodes() {
   [ "${TRIAL_ALLOW_REAL_NODES:-}" = 1 ] && return 0
@@ -295,7 +325,7 @@ guard_real_nodes
 #（NWU_TSRC_<批次>，與 block 的 NWU_TRIAL_* 不同名、互不影響）
 SRC_CHAIN="NWU_TSRC_$(printf '%s' "$TRIAL_BATCH" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z')"
 
-# is_ipv4 <text>：純 IPv4 字面值（拒 ::／非 IPv4、0.0.0.0）
+# is_ipv4 <text>：純 IPv4 字面值（拒 ::／非 IPv4、0.0.0.0、前導零）
 is_ipv4() {
   case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
   oldifs=$IFS
@@ -304,19 +334,20 @@ is_ipv4() {
   IFS=$oldifs
   [ $# -eq 4 ] || return 1
   for o in "$1" "$2" "$3" "$4"; do
-    case "$o" in ""|*[!0-9]*) return 1 ;; esac
+    case "$o" in ""|*[!0-9]*|0?*) return 1 ;; esac
     [ "$o" -le 255 ] 2>/dev/null || return 1
   done
   return 0
 }
-# is_ip_or_cidr <text>：IPv4 或 IPv4 CIDR（/0–32）；0.0.0.0 與 0.0.0.0/0 一律拒
-#（全介面來源＝沒有限制，等於把試車埠開給所有人）
+# is_ip_or_cidr <text>：IPv4 或 IPv4 CIDR（/1–32）；0.0.0.0 與任何 /0 一律拒
+#（5122449689：src_allowed 的 ipaddress.ip_network(..., strict=False) 會把任何 /0
+# 正規化成 0.0.0.0/0＝放行所有來源——前綴 0 直接在驗證層擋下）
 is_ip_or_cidr() {
   _ip=$1; _plen=""
   case "$_ip" in */*) _plen=${_ip#*/}; _ip=${_ip%%/*} ;; esac
   is_ipv4 "$_ip" && [ "$_ip" != "0.0.0.0" ] || return 1
   if [ -n "$_plen" ]; then
-    case "$_plen" in ""|*[!0-9]*) return 1 ;; esac
+    case "$_plen" in ""|*[!0-9]*|0) return 1 ;; esac
     [ "$_plen" -le 32 ] 2>/dev/null || return 1
   fi
   return 0
@@ -386,9 +417,15 @@ log_line() {
 
 # ---- 本機 config 驗證（僅驗語法與合併結果；埠照正式同構，不需要任何代值）----
 local_compose_config() {
-  # eval：compose_files_local 是多個 -f 參數的字串、ENV_FILE 路徑含引號跳脫，
-  # 靠二次解析展開（ports 全介面後不再需要任何代值）
-  eval docker compose "$(compose_files_local)" --env-file "'$ENV_FILE'" config
+  # 5122449703：不再用 eval——ENV_FILE／TRIAL_EXTRA_COMPOSE 是外部路徑，進 eval
+  # 可挾帶 shell metacharacter 執行任意命令。先過字元白名單，再以 set -- 就地
+  # 展開多個 -f 參數（路徑均不含空白，白名單保證）。
+  case "$ENV_FILE" in *[!A-Za-z0-9_@.,/:-]*)
+    echo "deploy: ENV_FILE 路徑含不允許的字元：$ENV_FILE" >&2; return 2 ;; esac
+  case "${TRIAL_EXTRA_COMPOSE:-}" in *[!A-Za-z0-9_@.,/:\ -]*)
+    echo "deploy: TRIAL_EXTRA_COMPOSE 路徑含不允許的字元：$TRIAL_EXTRA_COMPOSE" >&2; return 2 ;; esac
+  set -- $(compose_files_local) --env-file "$ENV_FILE" config
+  docker compose "$@"
 }
 
 echo "== nginxWebUI E-1003 部署（mode: ${MODE}）=="
@@ -505,6 +542,14 @@ for it in imgs:
     else:
         member = ""
     config_digest = opt_sha(it.get("configDigest"), "configDigest")
+    # 角色必填欄位（交付合約；5122449722）——在 idt 身分檢查之前：postgres／ha 系
+    # 角色的 repo_digest 必填（load 段的 RepoDigests 逐角色核對以它為依據，缺了＝
+    # 該項核對靜默跳過）；ha 系角色以 platformManifest 為身分時 platformManifestDigest
+    # 也要填（不可只靠 repo_digest 兜）
+    if role in ("postgres", "keepalived", "ha") and not repo_digest:
+        die(f"images.repo_digest-missing:{role}")
+    if role in ("keepalived", "ha") and idt == "platformManifest" and not plat:
+        die(f"images.platformManifestDigest-missing:{role}")
     if idt == "config" and not image_id:
         die(f"images.image_id-missing:{role}")
     if idt == "platformManifest" and not (plat or repo_digest):
@@ -887,6 +932,8 @@ EOF2
       log_line "step=nodefiles file=$f note=tar-stream-not-nodefile"
       continue
     fi
+    # 子目錄路徑（例 offline/in-box.json）先建父目錄，落地才不會 No such file or directory
+    mkdir -p "$(dirname "$NODE_TMP/$f")" || { echo "deploy FAILED：控制端建 nodeFiles 暫存父目錄失敗（${NODE_TMP}/${f}）" >&2; log_line "step=nodefiles exit=1 file=$f note=mkdir-local-failed"; exit 1; }
     if ! $SSH "$TRIAL_SRC_HOST" "cat '$nf_src'" > "$NODE_TMP/$f" 2>/dev/null || [ ! -s "$NODE_TMP/$f" ]; then
       echo "deploy FAILED：建置機取不到 nodeFiles 的 ${f}（$TRIAL_SRC_HOST:${nf_src}；缺件即停）" >&2
       log_line "step=nodefiles exit=1 missing=$f src=$nf_src"
@@ -896,7 +943,8 @@ EOF2
     NF_PAIRS="${NF_PAIRS}${f} ${nf_sha}
 "
     if [ -n "$nf_listed" ] && [ "$nf_listed" != none ]; then
-      nf_expect=$(printf '%s\n' "$IMG_INFO" | sed -n "s/^NODEFILE=${f}|//p" | head -1)
+      # awk 比對（不用 sed：子目錄路徑的「/」會打斷 sed 的 s// 分隔符）
+      nf_expect=$(printf '%s\n' "$IMG_INFO" | awk -F'|' -v n="$f" '$1 == "NODEFILE=" n { print $2; exit }')
       if [ "$f" = "$MF_BN" ]; then
         echo "   manifest.json 的列表雜湊＝自我引用，核對豁免（傳輸一致性：原件雜湊 ${nf_sha}＝落地雜湊；完整性另由 SHA256SUMS 把關）"
         log_line "step=nodefiles file=$f sha256=$nf_sha note=self-hash-exempt"
@@ -986,7 +1034,8 @@ EOF2
     # 實送清單＝已落地核對的（NF_PAIRS）；被 skip 的映像 tar 不在裡面（3/7 串流自己落地節點）
     NF_SENT_LIST=$(printf '%s' "$NF_PAIRS" | awk 'NF {print $1}' | tr '\n' ' ')
     for nf_name in $NF_SENT_LIST; do
-      if ! $SSH "$entry" "umask 077 && cat > '$TRIAL_DIR/$nf_name'" < "$NODE_TMP/$nf_name"; then
+      nf_dd=$(dirname "${TRIAL_DIR}/${nf_name}")
+      if ! $SSH "$entry" "umask 077 && mkdir -p '$nf_dd' && cat > '$TRIAL_DIR/$nf_name'" < "$NODE_TMP/$nf_name"; then
         echo "[$entry] FAILED：第 2 步（送 nodeFiles 的 ${nf_name}）失敗" >&2
         exit 1
       fi
@@ -1553,7 +1602,7 @@ stream {}
     v_index=$((v_index + 1))
     echo
     echo "[$entry] a) 預檢容器（--network none、無掛載、--rm）：nginx -V、模組清單與逐檔 SHA、-T load_module 順序、mmdb 雜湊、臨時設定 -t"
-    out=$($SSH "$entry" "docker run --rm -i --network none --entrypoint sh '$APP_REF' -c '$VSCRIPT'" <<EOF 2>&1 || true
+    out=$($SSH "$entry" "docker run --rm --pull=never -i --network none --entrypoint sh '$APP_REF' -c '$VSCRIPT'" <<EOF 2>&1 || true
 $CONF_TEXT
 EOF
 )
@@ -1651,7 +1700,7 @@ EOF
       log_line "host=${entry} step=verify-inbox exit=0 result=field-shape-ok ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA"
     else
     echo "[$entry] b) 快照驗證容器（stdin 串流 $TRIAL_SRC_HOST:${TRIAL_SNAPSHOT_TAR}，不落地）"
-    s_out=$($SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SNAPSHOT_TAR'" | $SSH "$entry" "docker run --rm -i --network none --entrypoint sh --tmpfs /home/nginxWebUI '$APP_REF' -c '$SNAP_RUNNER_ESC' snaprun '$SNAP_SHA' '$SNAP_CONFIG' '$SNAP_PREFIX' '$SNAP_INC_ARG'$SNAP_SPECS" 2>&1 || true)
+    s_out=$($SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SNAPSHOT_TAR'" | $SSH "$entry" "docker run --rm --pull=never -i --network none --entrypoint sh --tmpfs /home/nginxWebUI '$APP_REF' -c '$SNAP_RUNNER_ESC' snaprun '$SNAP_SHA' '$SNAP_CONFIG' '$SNAP_PREFIX' '$SNAP_INC_ARG'$SNAP_SPECS" 2>&1 || true)
     eval "S_OUT_${v_index}=\$s_out"
     snap_ok=$(printf '%s\n' "$s_out" | sed -n 's/^SNAP_SHA=OK$/OK/p')
     snap_result=$(printf '%s\n' "$s_out" | sed -n 's/^SNAP_RESULT=//p' | head -1)
@@ -1733,10 +1782,10 @@ if [ "$MODE" = up ]; then
   #    各台的管理 IP 必須在允許集合內（up 後的自驗以外部管理機為來源，節點自己也屬管理機）
   [ -n "$TRIAL_ALLOW_NETS$TRIAL_MGMT_IPS" ] || { echo "deploy: .env 的 TRIAL_ALLOW_NETS／TRIAL_MGMT_IPS 至少一個要填（I 點：來源限制鏈只放行這些來源）" >&2; exit 2; }
   for x in $(printf '%s' "$TRIAL_MGMT_IPS" | tr ',' ' '); do
-    is_ip_or_cidr "$x" || { echo "deploy: TRIAL_MGMT_IPS 的 ${x} 不可用（要是 IPv4 位址；::／0.0.0.0 一律不允許）" >&2; exit 2; }
+    is_ipv4 "$x" && [ "$x" != "0.0.0.0" ] || { echo "deploy: TRIAL_MGMT_IPS 的 ${x} 不可用（要是純 IPv4 位址，不可用 CIDR；::／0.0.0.0 一律不允許）" >&2; exit 2; }
   done
   for x in $(printf '%s' "$TRIAL_ALLOW_NETS" | tr ',' ' '); do
-    is_ip_or_cidr "$x" || { echo "deploy: TRIAL_ALLOW_NETS 的 ${x} 不可用（要是 IPv4 網段 CIDR；::／0.0.0.0／0.0.0.0/0 一律不允許——全介面來源等於沒有限制）" >&2; exit 2; }
+    is_ip_or_cidr "$x" || { echo "deploy: TRIAL_ALLOW_NETS 的 ${x} 不可用（要是 IPv4 網段 CIDR；::／0.0.0.0／任何 /0 前綴一律不允許——全介面來源等於沒有限制）" >&2; exit 2; }
   done
   for entry in $TRIAL_NODES; do
     nip=$(host_of "$entry")
@@ -1751,8 +1800,26 @@ if [ "$MODE" = up ]; then
   [ -n "$TRIAL_TOOL_REF" ] || { echo "deploy: .env 的 TRIAL_TOOL_REF 是空的（I 點：up 前掛來源限制鏈需要工具映像；照交付 manifest 的 tool 角色填）" >&2; exit 2; }
 
   # up 任一步失敗：先把「這輪已起來的堆疊」停掉再退出（H；compose down 不動資料卷，
-  # 保卷換映像／重跑不受影響）。UP_HOSTS＝這輪 compose up 已成功的台
+  # 保卷換映像／重跑不受影響）。UP_HOSTS＝這輪 compose up 已成功的台；
+  # SRC_HOSTS＝這輪「碰過來源限制鏈」的台（掛上前就記名——裝到一半的半套也算碰過，
+  # 失敗收尾一律連半套一起拔，不留殘留）
   UP_HOSTS=""
+  SRC_HOSTS=""
+  # 拔鏈遠端指令：迴圈拔光 DOCKER-USER 的 jump，再清空並刪除鏈本體；收尾驗證
+  # （fail-closed）——`iptables -S` 還查得到鏈＝沒拔乾淨，exit 12
+  SRC_TEARDOWN="i=0; while iptables -D DOCKER-USER -j ${SRC_CHAIN} 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F ${SRC_CHAIN} 2>/dev/null; iptables -X ${SRC_CHAIN} 2>/dev/null; iptables -S ${SRC_CHAIN} >/dev/null 2>&1 && exit 12 || true"
+  # 對 SRC_HOSTS 每台拔來源限制鏈（jump＋鏈本體＋驗證消失）並逐台回報結果
+  src_chain_teardown() {
+    for h in $SRC_HOSTS; do
+      if $SSH "$h" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$SRC_TEARDOWN'" >/dev/null 2>&1; then
+        echo "[$h] up 失敗收尾：來源限制鏈 ${SRC_CHAIN} 已移除（jump 與鏈本體，並驗證已消失）" >&2
+        log_line "host=$h step=up-rollback item=src-chain exit=0 chain=$SRC_CHAIN"
+      else
+        echo "[$h] up 失敗收尾：來源限制鏈 ${SRC_CHAIN} 移除失敗或未能驗證消失——請用 cleanup --apply 收（零殘留核對會擋下）" >&2
+        log_line "host=$h step=up-rollback item=src-chain exit=1 chain=$SRC_CHAIN"
+      fi
+    done
+  }
   stop_started_stacks() {
     for h in $UP_HOSTS; do
       echo "[$h] up 失敗收尾：停掉這輪已起的堆疊（compose down；資料卷保留）" >&2
@@ -1762,6 +1829,7 @@ if [ "$MODE" = up ]; then
         log_line "host=$h step=up-rollback item=compose-down exit=1"
       fi
     done
+    src_chain_teardown
   }
   # 失敗容器日誌的去敏（一併修：密碼／金鑰類鍵值只留鍵名，值遮成 ***；BSD/GNU sed 的 -E 同通）
   sanitize_logs() {
@@ -1830,12 +1898,16 @@ PYEOF
     # 0/4 來源限制鏈先就位（I 點：up 之前掛好規則並記 log）。以工具映像跑（主映像
     # 沒有 iptables）；冪等——先拔既有 jump／清空鏈再重建。DOCKER-USER 只插自己的
     # jump（-I 第 1），不動其他規則；22 不在 ctorigdstport 清單內＝不碰管理連線。
-    # 鏈規則：每個發佈埠（80/443/12300）先放行（RETURN）允許來源，其餘 DROP——
-    # 比對用 conntrack 原始目的埠（DOCKER-USER 在 DNAT 之後，--dport 對不上，同 E 點）
+    # 鏈規則：鏈首先放行既有連線（ESTABLISHED,RELATED RETURN）——回程封包的來源是
+    # 容器／NAT 側，不在 -s 允許清單內，沒有這條會命中每埠 DROP 收尾而全斷；
+    # 其後每個發佈埠（80/443/12300）放行（RETURN）允許來源、其餘 DROP——比對用
+    # conntrack 原始目的埠（DOCKER-USER 在 DNAT 之後，--dport 對不上，同 E 點）
     src_all=$(printf '%s %s' "$TRIAL_MGMT_IPS" "$TRIAL_ALLOW_NETS" | tr ',' ' ')
+    # 記名在先：這台從嘗試掛鏈起就算「碰過」——裝到一半失敗的半套也要收尾拔除
+    SRC_HOSTS="$SRC_HOSTS $entry"
     # 冪等清理段（|| true 容忍「本來就不在」）；從 -N 起的規則段用 && 全連——
-    # 任一規則裝失敗整體就失敗（不留半套規則的鏈）
-    SRC_INSTALL="iptables -D DOCKER-USER -j ${SRC_CHAIN} 2>/dev/null || true; iptables -F ${SRC_CHAIN} 2>/dev/null || true; iptables -X ${SRC_CHAIN} 2>/dev/null || true; iptables -L DOCKER-USER -n >/dev/null || exit 10; iptables -N ${SRC_CHAIN}"
+    # 任一規則裝失敗整體就失敗；失敗分支走 stop_started_stacks 把半套與前台一起收
+    SRC_INSTALL="iptables -D DOCKER-USER -j ${SRC_CHAIN} 2>/dev/null || true; iptables -F ${SRC_CHAIN} 2>/dev/null || true; iptables -X ${SRC_CHAIN} 2>/dev/null || true; iptables -L DOCKER-USER -n >/dev/null || exit 10; iptables -N ${SRC_CHAIN} && iptables -A ${SRC_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
     for rp in 80 443 12300; do
       for rs in $src_all; do
         SRC_INSTALL="$SRC_INSTALL && iptables -A ${SRC_CHAIN} -p tcp -m conntrack --ctorigdstport $rp -s $rs -j RETURN"
@@ -1843,9 +1915,10 @@ PYEOF
       SRC_INSTALL="$SRC_INSTALL && iptables -A ${SRC_CHAIN} -p tcp -m conntrack --ctorigdstport $rp -j DROP"
     done
     SRC_INSTALL="$SRC_INSTALL && iptables -I DOCKER-USER 1 -j ${SRC_CHAIN} && { iptables -C DOCKER-USER -j ${SRC_CHAIN} || exit 11; }"
-    if ! $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$SRC_INSTALL'"; then
-      echo "[$entry] FAILED：來源限制鏈就位失敗（工具容器跑不動或 DOCKER-USER 不在——docker daemon 沒起／iptables 被停用？）——不會繼續 up" >&2
+    if ! $SSH "$entry" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$SRC_INSTALL'"; then
+      echo "[$entry] FAILED：來源限制鏈就位失敗（工具容器跑不動或 DOCKER-USER 不在——docker daemon 沒起／iptables 被停用？）——收尾（拔本台半套鏈與已起堆疊）後退出" >&2
       log_line "host=${entry} step=src-restrict exit=1 chain=$SRC_CHAIN"
+      stop_started_stacks
       exit 1
     fi
     echo "[$entry] 0/4 來源限制鏈已就位：${SRC_CHAIN}（DOCKER-USER；80/443/12300 只放行允許來源）"
@@ -2149,7 +2222,7 @@ PYEOF
       stop_started_stacks
       exit 1
     fi
-    src_pkts=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -L ${SRC_CHAIN} -v -n'" 2>/dev/null \
+    src_pkts=$($SSH "$entry" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -L ${SRC_CHAIN} -v -n'" 2>/dev/null \
       | awk '$1 ~ /^[0-9]+$/ && $3 == "RETURN" { s += $1 } END { print s + 0 }' || true)
     if [ "${src_pkts:-0}" -lt 1 ]; then
       echo "[$entry] FAILED：自驗——來源限制鏈 ${SRC_CHAIN} 計數未命中（RETURN 規則 pkts=0：上面的連通探測沒經過鏈＝限制沒生效，或探測來源不在允許清單；收尾：停掉這輪已起的堆疊）" >&2
@@ -2314,7 +2387,7 @@ PYEOF
       BLOCK_CLEAN="i=0; while iptables -D INPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D DOCKER-USER -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D OUTPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F $BLOCK_CHAIN 2>/dev/null; iptables -X $BLOCK_CHAIN 2>/dev/null; true"
       # I 點：up 段掛的來源限制鏈也一併收走（jump 只在 DOCKER-USER 一處）
       SRC_CLEAN="i=0; while iptables -D DOCKER-USER -j $SRC_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F $SRC_CHAIN 2>/dev/null; iptables -X $SRC_CHAIN 2>/dev/null; true"
-      if $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$BLOCK_CLEAN; $SRC_CLEAN'"; then
+      if $SSH "$entry" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$BLOCK_CLEAN; $SRC_CLEAN'"; then
         echo "[$entry]   已清 block 演練殘留（鏈 $BLOCK_CHAIN 與計時器 ${BLOCK_CONT}）與來源限制鏈 $SRC_CHAIN"
         log_line "host=${entry} step=cleanup-apply item=block-chain exit=0 chain=$BLOCK_CHAIN"
         log_line "host=${entry} step=cleanup-apply item=src-chain exit=0 chain=$SRC_CHAIN"
@@ -2460,7 +2533,7 @@ PYEOF
     #（nwu-trial-block-<批次>）都要不在；沒設 TRIAL_TOOL_REF 就無法核 iptables，記 WARN
     if [ -n "$TRIAL_TOOL_REF" ]; then
       r_timer=$($SSH "$entry" "docker ps -a --filter name='^${BLOCK_CONT}\$' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
-      r_chain=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $BLOCK_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
+      r_chain=$($SSH "$entry" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $BLOCK_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
       if [ -z "$r_timer" ] && [ "$r_chain" != yes ]; then
         echo "[$entry]   [PASS] 無 block 演練殘留（鏈 $BLOCK_CHAIN 不在、計時器 $BLOCK_CONT 不在）"
         log_line "host=${entry} step=teardown-check item=block-chain exit=0 chain=$BLOCK_CHAIN"
@@ -2475,7 +2548,7 @@ PYEOF
     fi
     # 7 來源限制鏈（I 點）：up 段掛的 NWU_TSRC_<批次> 必須已移除（與 block 鏈同段核對）
     if [ -n "$TRIAL_TOOL_REF" ]; then
-      r_src=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $SRC_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
+      r_src=$($SSH "$entry" "docker run --rm --pull=never --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $SRC_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
       if [ "$r_src" != yes ]; then
         echo "[$entry]   [PASS] 無來源限制鏈殘留（$SRC_CHAIN 不在）"
         log_line "host=${entry} step=teardown-check item=src-chain exit=0 chain=$SRC_CHAIN"

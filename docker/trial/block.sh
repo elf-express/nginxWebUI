@@ -148,11 +148,30 @@ fi
 # ---- 防誤連（與 deploy.sh:260–281 同一守衛）：--host／--peer 不是 TEST-NET/loopback
 #      位址時，必須明確 TRIAL_ALLOW_REAL_NODES=1 才連——在參數解析層直接擋，
 #      不發起任何 ssh；--dry-run 也先驗（演練版面同樣不得對真實位址出現）。----
+is_strict_ipv4() {
+  case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  [ $# -eq 4 ] || return 1
+  for o in "$1" "$2" "$3" "$4"; do
+    case "$o" in ""|*[!0-9]*|0?*) return 1 ;; esac
+    [ "$o" -le 255 ] 2>/dev/null || return 1
+  done
+  return 0
+}
 is_testnet_ip() {
-  case "$1" in
-    192.0.2.*|198.51.100.*|203.0.113.*|127.0.0.1|localhost) return 0 ;;
-    *) return 1 ;;
-  esac
+  case "$1" in 127.0.0.1|localhost) return 0 ;; esac
+  is_strict_ipv4 "$1" || return 1
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  { [ "$1" = 192 ] && [ "$2" = 0 ] && [ "$3" = 2 ]; } && return 0
+  { [ "$1" = 198 ] && [ "$2" = 51 ] && [ "$3" = 100 ]; } && return 0
+  { [ "$1" = 203 ] && [ "$2" = 0 ] && [ "$3" = 113 ]; } && return 0
+  return 1
 }
 guard_real_nodes() {
   [ "${TRIAL_ALLOW_REAL_NODES:-}" = 1 ] && return 0
@@ -178,7 +197,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  2. 清殘留（冪等，只有真的有殘留才記一筆 REMOVE rerun）："
   echo "     iptables -D INPUT -j ${CHAIN}；-D DOCKER-USER -j ${CHAIN}；-D OUTPUT -j ${CHAIN}（重複刪到沒有，上限 20 次）；"
   echo "     -F ${CHAIN}；-X ${CHAIN}"
-  echo "  3. 計時器「先就位」：docker run -d --rm --name ${CONT_NAME} --network host --cap-add NET_ADMIN ${TOOL_IMAGE} \\"
+  echo "  3. 計時器「先就位」：docker run -d --pull=never --rm --name ${CONT_NAME} --network host --cap-add NET_ADMIN ${TOOL_IMAGE} \\"
   echo "       sh -c '<sleep ${SECONDS_TOTAL}; 清殘留同上；紀錄檔記 REMOVE auto>'（起不來＝乾淨退出，規則未套）"
   echo "  4. 套用（工具容器內逐條執行，set -e：任一條失敗就整段失敗）："
   echo "     iptables -N ${CHAIN}；-F ${CHAIN}；-A ${CHAIN} -p 112 -s ${PEER} -j DROP；-A ${CHAIN} -p 112 -d ${PEER} -j DROP"
@@ -230,12 +249,15 @@ RM_DEL="i=0; while iptables -D INPUT -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$
 RM_DEL="$RM_DEL; i=0; while iptables -D DOCKER-USER -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
 RM_DEL="$RM_DEL; i=0; while iptables -D OUTPUT -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
 RM_DEL="$RM_DEL; iptables -F $CHAIN 2>/dev/null; iptables -X $CHAIN 2>/dev/null"
-# 重跑前清殘留：只有鏈真的存在才清＋記 REMOVE rerun（第一次跑不會多出這一行）
-RM_RERUN="iptables -S $CHAIN >/dev/null 2>&1 && { $RM_DEL; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE rerun host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\"; } || true"
-# 計時器到期：一定記 REMOVE auto；工具映像裡沒有 iptables 時直接失敗、不寫假的復原紀錄
-RM_AUTO="command -v iptables >/dev/null 2>&1 || { echo iptables-missing-in-tool-image >&2; exit 9; }; sleep $SECS; $RM_DEL; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE auto host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\""
-# 套用失敗的當場回復：清已套部分＋記 REMOVE rollback（容器由外層再停）
-RM_ROLLBACK="command -v iptables >/dev/null 2>&1 || { echo iptables-missing-in-tool-image >&2; exit 9; }; iptables -S $CHAIN 2>/dev/null; $RM_DEL; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE rollback host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\""
+# 清完必須驗證鏈已消失（fail-closed）：`iptables -S` 還查得到＝沒清乾淨，
+# exit 9 且不記 REMOVE——紀錄檔只寫「確實清乾淨」的事件，壓規則壓失敗也不會有假復原
+RM_VERIFY="iptables -S $CHAIN >/dev/null 2>&1 && { echo cleanup-verify-failed chain-still-present >&2; exit 9; }"
+# 重跑前清殘留：只有鏈真的存在才清＋驗證乾淨才記 REMOVE rerun（第一次跑不會多出這一行）
+RM_RERUN="iptables -S $CHAIN >/dev/null 2>&1 && { $RM_DEL; $RM_VERIFY; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE rerun host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\"; } || true"
+# 計時器到期：驗證乾淨才記 REMOVE auto；工具映像裡沒有 iptables 時直接失敗、不寫假的復原紀錄
+RM_AUTO="command -v iptables >/dev/null 2>&1 || { echo iptables-missing-in-tool-image >&2; exit 9; }; sleep $SECS; $RM_DEL; $RM_VERIFY; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE auto host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\""
+# 套用失敗的當場回復：清已套部分＋驗證乾淨才記 REMOVE rollback（容器由外層再停）
+RM_ROLLBACK="command -v iptables >/dev/null 2>&1 || { echo iptables-missing-in-tool-image >&2; exit 9; }; iptables -S $CHAIN 2>/dev/null; $RM_DEL; $RM_VERIFY; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') REMOVE rollback host=\$(hostname) chain=$CHAIN peer=$PEER\" >> \"\$BLOCK_LOG\""
 
 # 套用腳本（set -e：任一條規則下不成，整段失敗；最後印鏈內容當證據＋記 APPLY）
 # 入站發佈埠用 conntrack 原始目的埠：DOCKER-USER 在 DNAT 之後，--dport 已被改寫成
@@ -255,12 +277,12 @@ APPLY_RULES="$APPLY_RULES; echo \"\$(date -u '+%Y-%m-%dT%H:%M:%SZ') APPLY host=\
 
 # 1. 停掉上一輪計時器（避免它到期把新一輪的規則清掉），再清殘留（可重跑）
 docker rm -f "$CONT" >/dev/null 2>&1 || true
-docker run --rm --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
+docker run --rm --pull=never --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
   "$TOOL" sh -c "$RM_RERUN" >/dev/null 2>&1 || true
 
 # 2. 計時器「先就位」再套規則：起不來＝規則還沒套、乾淨退出（無殘留）；
 #    就位後控制端斷線，規則照樣會在到期時自動消失
-if ! docker run -d --rm --name "$CONT" --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
+if ! docker run -d --pull=never --rm --name "$CONT" --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
   "$TOOL" sh -c "$RM_AUTO" >/dev/null; then
   docker rm -f "$CONT" >/dev/null 2>&1 || true
   echo "block FAILED：計時器容器沒起來——規則未套用，無殘留，可直接重試" >&2
@@ -268,10 +290,10 @@ if ! docker run -d --rm --name "$CONT" --network host --cap-add NET_ADMIN -v "$L
 fi
 
 # 3. 套用（set -e）：途中任一條失敗＝整段失敗——當場回復已套部分、停計時器再退出
-if ! docker run --rm --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
+if ! docker run --rm --pull=never --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
   "$TOOL" sh -c "$APPLY_RULES"; then
   echo "block FAILED：套用規則失敗（鏈 ${CHAIN}；上面的容器輸出是原因）——當場回復已套部分" >&2
-  if docker run --rm --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
+  if docker run --rm --pull=never --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
     "$TOOL" sh -c "$RM_ROLLBACK"; then
     docker rm -f "$CONT" >/dev/null 2>&1 || true
     echo "block FAILED：已回復已套部分並停掉計時器（紀錄檔記 REMOVE rollback）" >&2

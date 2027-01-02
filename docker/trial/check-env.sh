@@ -562,7 +562,7 @@ fi
 
 # host 階段的模組檢查：映像已在這台上才做（--network none、--rm，不碰主機網路）
 if [ -n "$first_image" ] && docker image inspect "$first_image" >/dev/null 2>&1; then
-  mod_out=$(docker run --rm --network none --entrypoint sh "$first_image" -c '
+  mod_out=$(docker run --rm --pull=never --network none --entrypoint sh "$first_image" -c '
     nginx -V 2>&1
     echo ===MODULES===
     ls -1 /usr/lib/nginx/modules/*.so 2>/dev/null
@@ -575,7 +575,9 @@ if [ -n "$first_image" ] && docker image inspect "$first_image" >/dev/null 2>&1;
   for pair in "nginx 本體:nginx version" "stream 模組:ngx_stream_module.so" \
               "lua 模組:ngx_http_lua_module.so" "keepalived:Keepalived" "ip 指令:^ip=/." "arping 指令:^arping=/."; do
     label=${pair%%:*}; marker=${pair#*:}
-    if printf '%s\n' "$mod_out" | grep -q -- "$marker"; then
+    # marker 是 regex（^ip=/. 這類帶錨點的形式），用 grep -E——字面 grep 會把元字元當
+    # 一般字元，有效映像反而恆 FAIL 第 12 項
+    if printf '%s\n' "$mod_out" | grep -Eq -- "$marker"; then
       item_ok "12. 映像內 $label"
     else
       item_fail "12. 映像內 $label" "$first_image 裡找不到（映像 ref 指錯？）"
@@ -821,13 +823,13 @@ if [ -n "$RESTRICT_CHAIN" ]; then
   if ! docker inspect "$APP_C" >/dev/null 2>&1; then
     item_skip "P3. 來源限制鏈" "容器 $APP_C 不存在（先部署）"
   else
-    chain_probe=$(docker run --rm --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
+    chain_probe=$(docker run --rm --pull=never --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
       sh -c "iptables -S $RESTRICT_CHAIN >/dev/null 2>&1 && echo present || echo absent" 2>/dev/null | tr -d '\r\n' || true)
     if [ "$chain_probe" != present ]; then
       item_fail "P3. 來源限制鏈就位" "iptables -S $RESTRICT_CHAIN 失敗（鏈不在——被清掉或 up 沒掛成）"
     else
       item_ok "P3. 來源限制鏈就位" "$RESTRICT_CHAIN 存在（iptables -S exit 0）"
-      src_pkts=$(docker run --rm --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
+      src_pkts=$(docker run --rm --pull=never --network host --cap-add NET_ADMIN "$TOOL_IMAGE" \
         sh -c "iptables -L $RESTRICT_CHAIN -v -n 2>/dev/null" 2>/dev/null \
         | awk '$1 ~ /^[0-9]+$/ && $3 == "RETURN" { s += $1 } END { print s + 0 }' || true)
       if [ "${src_pkts:-0}" -ge 1 ]; then

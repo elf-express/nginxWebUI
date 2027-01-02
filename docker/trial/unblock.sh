@@ -104,11 +104,30 @@ fi
 # ---- 防誤連（與 deploy.sh:260–281 同一守衛）：--host／--peer 不是 TEST-NET/loopback
 #      位址時，必須明確 TRIAL_ALLOW_REAL_NODES=1 才連——在參數解析層直接擋，
 #      不發起任何 ssh；--dry-run 也先驗（演練版面同樣不得對真實位址出現）。----
+is_strict_ipv4() {
+  case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  [ $# -eq 4 ] || return 1
+  for o in "$1" "$2" "$3" "$4"; do
+    case "$o" in ""|*[!0-9]*|0?*) return 1 ;; esac
+    [ "$o" -le 255 ] 2>/dev/null || return 1
+  done
+  return 0
+}
 is_testnet_ip() {
-  case "$1" in
-    192.0.2.*|198.51.100.*|203.0.113.*|127.0.0.1|localhost) return 0 ;;
-    *) return 1 ;;
-  esac
+  case "$1" in 127.0.0.1|localhost) return 0 ;; esac
+  is_strict_ipv4 "$1" || return 1
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  { [ "$1" = 192 ] && [ "$2" = 0 ] && [ "$3" = 2 ]; } && return 0
+  { [ "$1" = 198 ] && [ "$2" = 51 ] && [ "$3" = 100 ]; } && return 0
+  { [ "$1" = 203 ] && [ "$2" = 0 ] && [ "$3" = 113 ]; } && return 0
+  return 1
 }
 guard_real_nodes() {
   [ "${TRIAL_ALLOW_REAL_NODES:-}" = 1 ] && return 0
@@ -187,7 +206,7 @@ CLEAN_SCRIPT="$CLEAN_SCRIPT; [ \"\$POST\" = no ]"
 docker rm -f "$CONT" >/dev/null 2>&1 || true
 
 # 2. 移除＋驗證
-if ! docker run --rm --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
+if ! docker run --rm --pull=never --network host --cap-add NET_ADMIN -v "$LOG_DIR":"$LOG_DIR" -e BLOCK_LOG="$ABS_PATH" \
   "$TOOL" sh -c "$CLEAN_SCRIPT"; then
   echo "unblock FAILED：移除後鏈 ${CHAIN} 還在，或工具容器跑不動；把上面的輸出與紀錄檔帶回報告" >&2
   exit 1
