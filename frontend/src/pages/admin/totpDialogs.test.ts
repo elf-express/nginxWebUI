@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { message } from 'ant-design-vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SessionExpiredError } from '../../shared/http'
+import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { disableTotp, enableTotp, setupTotp, type TotpResult } from './api'
@@ -43,6 +43,8 @@ const left = () => find<HTMLButtonElement>('.ant-modal-footer button:first-child
 const title = () => find('.ant-modal-title')!.textContent
 const body = () => find('.ant-modal-body')!.textContent!
 const retry = () => find<HTMLButtonElement>('.ant-alert-error button')!
+/** 失敗訊息的文字，不含「重試」鈕 */
+const failedText = () => find('.ant-alert-error .ant-alert-message')?.textContent
 /** 常駐的狀態區，不含「還沒開啟」那則提示 */
 const live = () => find('[role="status"]:not(.ant-alert)')!
 const describedText = () => document.getElementById(wrap().getAttribute('aria-describedby') ?? '')?.textContent
@@ -153,6 +155,51 @@ describe('setup dialog', () => {
     expect(setupTotp).toHaveBeenCalledTimes(2)
     expect(document.activeElement).toBe(field('totp-code'))
     expect(ok().disabled).toBe(false)
+  })
+
+  it.each(['請求失敗', '出錯了'])('shows the server message when the setup is refused: %s', async text => {
+    vi.mocked(setupTotp).mockRejectedValueOnce(new ApiError(text))
+    await openSetup()
+    expect(failedText()).toBe(text)
+    expect(body()).not.toContain('adminStr.totpLoadFailed')
+    expect(retry().textContent).toBe('commonStr.retry')
+    expect([ok().disabled, left().disabled]).toEqual([true, false])
+    expect(document.activeElement!.contains(find('.ant-alert-error'))).toBe(true)
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an empty message', new ApiError('')],
+    ['a blank message', new ApiError(' ')],
+    ['a connection failure', new TypeError('Failed to fetch')],
+  ])('falls back when there is no server message: %s', async (_, error) => {
+    vi.mocked(setupTotp).mockRejectedValueOnce(error)
+    await openSetup()
+    expect(failedText()).toBe('adminStr.totpLoadFailed')
+    expect(body()).not.toContain('Failed to fetch')
+    expect(retry().textContent).toBe('commonStr.retry')
+    expect(ok().disabled).toBe(true)
+  })
+
+  it('drops the refusal on retry and ignores the message of an expired setup', async () => {
+    const second = deferred<ReturnType<typeof batch>>()
+    vi.mocked(setupTotp).mockRejectedValueOnce(new ApiError('請求失敗')).mockReturnValueOnce(second.promise)
+    vi.mocked(enableTotp).mockResolvedValueOnce(expired)
+    await openSetup()
+    expect(failedText()).toBe('請求失敗')
+
+    await press(retry())
+    expect(body()).toContain('adminStr.totpLoading')
+    expect(body()).not.toContain('請求失敗')
+    expect(ok().disabled).toBe(true)
+
+    second.resolve(batch(2))
+    await flushPromises()
+    await type('totp-code', '308144')
+    await press(ok())
+    expect(failedText()).toBe('adminStr.totpLoadFailed')
+    expect(body()).not.toContain('請求失敗')
+    expect(body()).not.toContain('取不到金鑰')
   })
 
   it('keeps focus in the dialog while retrying', async () => {

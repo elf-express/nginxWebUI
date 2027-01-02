@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Spin, message } from 'ant-design-vue'
 import FormModal from '../../shared/components/FormModal.vue'
-import { SessionExpiredError } from '../../shared/http'
+import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { enableTotp, setupTotp } from './api'
@@ -11,6 +11,8 @@ const props = defineProps<{ id: string }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 
 const state = ref<'loading' | 'failed' | 'ready'>('loading')
+/** 取金鑰被拒時的後端訊息；空字串就顯示通用文字 */
+const refusal = ref('')
 const secret = ref<{ setupId: string; key: string; qr: string }>()
 const code = ref('')
 const error = ref('')
@@ -29,7 +31,8 @@ const liveText = computed(() => {
 const focusBox = () => nextTick(() => box.value?.focus())
 const focusCode = () => nextTick(() => document.getElementById('totp-code')?.focus())
 
-function fail() {
+function fail(text = '') {
+  refusal.value = text
   secret.value = undefined
   state.value = 'failed'
   void focusBox()
@@ -38,6 +41,7 @@ function fail() {
 async function load() {
   const current = ++session
   state.value = 'loading'
+  refusal.value = ''
   secret.value = undefined
   code.value = ''
   error.value = ''
@@ -51,7 +55,9 @@ async function load() {
     void focusCode()
   } catch (e) {
     // 登入過期時頁面正在轉到登入頁
-    if (current === session && !(e instanceof SessionExpiredError)) fail()
+    if (current !== session || e instanceof SessionExpiredError) return
+    // 只有 ApiError 的訊息來自後端；瀏覽器的連線錯誤不顯示原文
+    fail(e instanceof ApiError && e.message.trim() ? e.message : '')
   }
 }
 
@@ -124,7 +130,7 @@ onBeforeUnmount(() => { session++ })
       @compositionend="composing = false"
     >
       <div v-if="state === 'loading'" class="totp-loading"><Spin /> {{ t('adminStr.totpLoading') }}</div>
-      <Alert v-else-if="state === 'failed'" type="error" show-icon :message="t('adminStr.totpLoadFailed')">
+      <Alert v-else-if="state === 'failed'" type="error" show-icon :message="refusal || t('adminStr.totpLoadFailed')">
         <template #action><Button size="small" @click="load">{{ t('commonStr.retry') }}</Button></template>
       </Alert>
       <template v-else-if="secret">

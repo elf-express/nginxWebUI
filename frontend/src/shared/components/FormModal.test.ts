@@ -71,3 +71,18 @@ it('keeps one hidden status region for live text, and has none without it', asyn
   expect(first?.textContent).toBe('Cleared')
   wrapper.unmount()
 })
+
+it('binds wrapProps to the modal wrap', async () => {
+  const described = () => document.querySelector('.ant-modal-wrap')!.getAttribute('aria-describedby')
+  const plain = mount(FormModal, { props: { open: true, submitting: false, title: 'Edit' } })
+  await flushPromises()
+  expect(described()).toBeNull()
+  plain.unmount()
+
+  const wrapProps = { 'aria-describedby': 'help' }
+  const wrapper = mount(FormModal, { props: { open: true, submitting: false, title: 'Edit', wrapProps } })
+  await flushPromises()
+  expect(described()).toBe('help')
+  expect(wrapper.props('wrapProps')).toEqual(wrapProps)
+  wrapper.unmount()
+})
