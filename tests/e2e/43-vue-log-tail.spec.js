@@ -553,7 +553,7 @@ test.describe('Vue log viewer through the real list iframe', () => {
     expect(later).toBe(0);
   });
 
-  test('loopback remote proxy forwards the viewer and POST identity, then preserves noServer redirect', async ({ logApp }) => {
+  test('loopback remote proxy forwards the viewer and POST identity, then noServer returns the whole window to local', async ({ logApp }) => {
     const record = await logApp.create('local-only\n');
     const dictionary = await (await logApp.page.request.get('/adminPage/i18n')).text();
     const template = await (await logApp.page.request.get(`/adminPage/log/tail?id=${record.id}`)).text();
@@ -595,9 +595,20 @@ test.describe('Vue log viewer through the real list iframe', () => {
       expect(form.has('path')).toBe(false);
       expect(forwarded.query.get('protocol')).toBe('http');
       expect(forwarded.query.get('ctx')).toBeTruthy();
+      const { page } = logApp;
+      const noServer = [];
+      page.on('request', (req) => {
+        if (req.isNavigationRequest() && req.frame() !== page.mainFrame() && new URL(req.url()).pathname === '/adminPage/login/noServer') noServer.push(req.url());
+      });
+      // 標記只存在這一份外層文件：換成新文件就沒了
+      await page.evaluate(() => { window.__e1010 = 1; });
       disconnected = true;
-      await expect.poll(() => iframe.evaluate((el) => el.contentWindow.location.pathname), { timeout: 15000 }).toBe('/adminPage/login/noServer');
-      expect(await iframe.evaluate((el) => el.contentWindow.location.search)).not.toContain('legacy=1');
+      await page.waitForFunction(() => window.__e1010 === undefined && location.pathname === '/adminPage/monitor', null, { timeout: 15000 });
+      expect(noServer.length).toBeGreaterThan(0);
+      for (const url of noServer) expect(url).not.toContain('legacy=1');
+      await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+      await expect(page.locator('iframe[src*="/adminPage/log/tail?"]')).toHaveCount(0);
+      expect((await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.node.kind).toBe('local');
     } finally {
       await csrfPost(logApp.page, '/adminPage/remote/change', { form: { id: 'local' } });
       if (remoteId) await csrfPost(logApp.page, '/adminPage/remote/del', { form: { id: remoteId } });

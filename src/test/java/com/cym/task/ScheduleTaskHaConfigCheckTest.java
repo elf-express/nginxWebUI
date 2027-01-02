@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -26,6 +27,7 @@ import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -62,6 +64,14 @@ class ScheduleTaskHaConfigCheckTest {
 	private final Remote remote = new Remote();
 	private final ScheduleTask task = new ScheduleTask();
 	private HaPeerService peers;
+	/** 每次補送檢查時已經存下的判斷結果 */
+	private final List<String> retries = new CopyOnWriteArrayList<>();
+	private final HaAutoSyncService autoSync = new HaAutoSyncService() {
+		@Override
+		public void retry() {
+			retries.add(settings.get("ha.configSame"));
+		}
+	};
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -95,6 +105,7 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(syncService, "haPeerService", peers);
 		task.haService = haService;
 		task.haSyncService = syncService;
+		task.haAutoSyncService = autoSync;
 		task.now = () -> new Date(TIME);
 
 		remote.setProtocol("http");
@@ -124,6 +135,7 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haConfigCheck();
 		assertStored("different", TIME + 30_000);
 		assertEquals(List.of(SYNC_STATE, SYNC_STATE), calls);
+		assertEquals(List.of("same", "different"), retries);
 	}
 
 	@Test
@@ -225,6 +237,12 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(requestService, "haService", haService);
 		ReflectUtil.setFieldValue(controller, "haRequestService", requestService);
 		ReflectUtil.setFieldValue(controller, "haPeerService", peers);
+		ReflectUtil.setFieldValue(controller, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public Map<String, Object> state() {
+				return null;
+			}
+		});
 		Admin admin = new Admin();
 		admin.setType(0);
 		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);
@@ -241,6 +259,7 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haConfigCheck();
 		assertEquals(before, settingRows());
 		assertEquals(List.of(), calls);
+		assertEquals(List.of(), retries);
 	}
 
 	private void assertStored(String result, long time) {

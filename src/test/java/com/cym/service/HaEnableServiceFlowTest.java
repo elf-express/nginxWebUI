@@ -186,6 +186,24 @@ class HaEnableServiceFlowTest {
 			enabler.settingService = settings;
 			enabler.haService = service;
 			enabler.haSyncService = sync;
+			// 這裡不看同步的傳送：9 類、帳號與郵件設定都當作已經送到
+			enabler.haAutoSyncService = new HaAutoSyncService() {
+				@Override
+				AppliedPack packApplied() {
+					return new AppliedPack(PackStatus.READY, "{}", sync.fingerprints(ALL));
+				}
+
+				@Override
+				Problem deliver(Remote peer, AppliedPack pack, String syncId, Map<String, String> apply, long waitMs) {
+					return null;
+				}
+			};
+			enabler.haAccountSync = new HaAccountSync() {
+				@Override
+				public HaAutoSyncService.SyncResult push(Remote peer) {
+					return new HaAutoSyncService.SyncResult(true, null, null);
+				}
+			};
 			enabler.versionConfig = version;
 			enabler.m = messages;
 			enabler.hostWaitMs = 2_000;
@@ -1045,15 +1063,16 @@ class HaEnableServiceFlowTest {
 		assertPaired();
 	}
 
+	/** 9 類、帳號與郵件設定的傳送在 HaRequestServiceTest */
 	@Test
-	void prepareStandby_onlyAppliesTheStandbyConfiguration() throws IOException {
+	void prepareStandby_appliesTheStandbyConfiguration() throws IOException {
 		Remote peer = confirmPair();
 		assertNull(primary.enabler.prepareStandby(peer));
 		assertEquals(List.of(APPLY_CONF), calls.stream().map(Call::path).toList());
 		standby.applied = new HaApplyResult(false, "reload", false, "reload failed");
-		assertEquals(new HaEnableService.Failure("remoteStr.haPreflight", "reload failed"), primary.enabler.prepareStandby(peer));
+		assertEquals(new HaEnableService.Failure("remoteStr.haPreflight", "reload failed", true), primary.enabler.prepareStandby(peer));
 		statuses.put(APPLY_CONF, 500);
-		assertEquals(new HaEnableService.Failure("remoteStr.haFailed", null), primary.enabler.prepareStandby(peer));
+		assertEquals(new HaEnableService.Failure("remoteStr.haReloadUnknown", "-", true), primary.enabler.prepareStandby(peer));
 		for (Node node : List.of(primary, standby)) {
 			assertNull(node.service.load());
 		}

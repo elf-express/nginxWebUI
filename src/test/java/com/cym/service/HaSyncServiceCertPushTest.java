@@ -84,6 +84,7 @@ class HaSyncServiceCertPushTest {
 	/** keepalived 只收 8 個英數字，fixturePass 的值不合格，所以取它的雜湊 */
 	private static final String AUTH_PASS = "Ha" + DigestUtil.sha256Hex(TestEnv.fixturePass("ha-auth")).substring(0, 6);
 	private static final String CREDIT_KEY = TestEnv.fixturePass("credit");
+	private static final String PAIR_KEY = DigestUtil.sha256Hex(TestEnv.fixturePass("pair"));
 	private static final String APPLY_OK = "{\"ok\":true,\"step\":null,\"unknown\":false,\"reason\":null}";
 	private static final List<String> STEPS = List.of("check", "replace", "reload");
 
@@ -119,10 +120,13 @@ class HaSyncServiceCertPushTest {
 		volatile boolean skipWrite;
 		volatile boolean zipLost;
 		volatile int packs;
+		volatile Runnable onPack = () -> {
+		};
 
 		@Override
 		public String getAcmeZipBase64() {
 			packs++;
+			onPack.run();
 			return zipLost ? null : super.getAcmeZipBase64();
 		}
 
@@ -311,6 +315,15 @@ class HaSyncServiceCertPushTest {
 			machine.enable("backup", null);
 			machine.settings.set("ha.peerNodeId", master.sync.ensureNodeId());
 			master.enable("master", id());
+			usePairKey(master);
+		}
+
+		/** 啟用中的新配對：主機存著備機的位址與專用授權 */
+		void usePairKey(Machine master) {
+			master.settings.set("ha.peerIp", remote.getIp());
+			master.settings.set("ha.peerProtocol", remote.getProtocol());
+			master.settings.set("ha.peerPort", String.valueOf(remote.getPort()));
+			master.settings.set("ha.pairKey", PAIR_KEY);
 		}
 
 		String id() {
@@ -390,6 +403,12 @@ class HaSyncServiceCertPushTest {
 		ReflectUtil.setFieldValue(task, "haService", primary.haService);
 		ReflectUtil.setFieldValue(task, "haSyncService", primary.sync);
 		ReflectUtil.setFieldValue(task, "haPeerService", primary.peers);
+		// 這裡只看續期推送；9 類的補送在 HaAutoSyncServiceTest
+		ReflectUtil.setFieldValue(task, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public void retry() {
+			}
+		});
 	}
 
 	@AfterEach
@@ -432,6 +451,64 @@ class HaSyncServiceCertPushTest {
 		assertFalse(b.forms.get(0).containsKey("creditKey"));
 	}
 
+	/** E-1010：沒有專用授權，或授權還沒換完：續期當下與重試都不推，清單留著，也不算失敗；放行後推 */
+	@Test
+	void push_notReady_keptUntilReady() {
+		Cert x = cert("x.test");
+		for (String key : List.of("ha.pairKey", "ha.rekey")) {
+			b.forms.clear();
+			if ("ha.rekey".equals(key)) {
+				primary.settings.set(key, "unconfirmed");
+			} else {
+				primary.settings.remove(key);
+			}
+			try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
+				assertFalse(push(x), key);
+				assertFalse(retry(), key);
+				assertEquals(List.of(), log.messages(), key);
+			}
+			assertPending(x);
+			assertEquals(0, b.forms.size(), key);
+			assertEquals(Map.of(), primary.settings(APPLY_PENDING), key);
+
+			primary.settings.remove("ha.rekey");
+			b.usePairKey(primary);
+			assertTrue(retry(), key);
+			assertCleared();
+			assertEquals(1, b.forms.size(), key);
+		}
+	}
+
+	/** 還不能推時不管備機連不連得到，都不算失敗 */
+	@Test
+	void push_notReady_unreachableIsNotAFailure() throws IOException {
+		try (ServerSocket closed = new ServerSocket(0)) {
+			primary.settings.set("ha.peerPort", String.valueOf(closed.getLocalPort()));
+		}
+		primary.settings.set("ha.rekey", "unconfirmed");
+		Cert cert = cert("a.test");
+		try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
+			assertFalse(push(cert));
+			assertFalse(retry());
+			assertEquals(List.of(), log.messages());
+		}
+		assertPending(cert);
+		assertEquals(Map.of(), primary.settings(APPLY_PENDING));
+	}
+
+	/** 問過備機、還沒送出之前條件變了也不送 */
+	@Test
+	void push_notReadyMeanwhile_notSent() {
+		Cert x = cert("x.test");
+		primary.certs.onPack = () -> primary.settings.set("ha.rekey", "unconfirmed");
+		assertNotSent(x);
+		primary.certs.onPack = () -> {
+		};
+		primary.settings.remove("ha.rekey");
+		assertTrue(retry());
+		assertStandbyHas(x);
+	}
+
 	/** E-1004：讀完主備設定之後換了配對，不可以送給新的對方 */
 	@Test
 	void push_peerChangedMeanwhile_notSent() {
@@ -445,6 +522,11 @@ class HaSyncServiceCertPushTest {
 			@Override
 			public Remote peer() {
 				return other;
+			}
+
+			@Override
+			public boolean syncReady() {
+				return true;
 			}
 		};
 		assertNotSent(cert("x.test"));
@@ -617,6 +699,7 @@ class HaSyncServiceCertPushTest {
 			b.remote.setId(null);
 			sqlite.insertOrUpdate(b.remote);
 			real.enable("master", b.id());
+			b.usePairKey(real);
 			Cert gone = cert(real, "gone.test", ".acme.sh/gone.test/");
 			Cert kept = cert(real, "kept.test", ".acme.sh/kept.test/");
 			for (Cert cert : List.of(gone, kept)) {
@@ -664,7 +747,7 @@ class HaSyncServiceCertPushTest {
 
 		assertCleared();
 		Map<String, String> form = b.forms.get(1);
-		assertTrue(form.keySet().containsAll(Set.of("creditKey", "json", "syncId", "sourceId", "haToken")), form.keySet().toString());
+		assertTrue(form.keySet().containsAll(Set.of("haKey", "json", "syncId", "sourceId", "haToken")), form.keySet().toString());
 		assertEquals("cert", form.get("syncCategories"));
 		assertEquals("true", form.get("haApply"));
 		assertEquals(primary.sync.nodeId(), form.get("sourceId"));
@@ -777,7 +860,7 @@ class HaSyncServiceCertPushTest {
 	@Test
 	void pushCert_unreachable_pending() throws IOException {
 		try (ServerSocket closed = new ServerSocket(0)) {
-			b.remote.setPort(closed.getLocalPort());
+			primary.settings.set("ha.peerPort", String.valueOf(closed.getLocalPort()));
 		}
 		Cert cert = cert("a.test");
 		try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
@@ -785,7 +868,7 @@ class HaSyncServiceCertPushTest {
 			assertFalse(push(cert));
 			assertEquals(2, log.messages().size(), "每次續期的失敗都要記");
 			String text = log.messages().toString();
-			assertFalse(text.contains(AUTH_PASS) || text.contains(CREDIT_KEY), text);
+			assertFalse(text.contains(AUTH_PASS) || text.contains(CREDIT_KEY) || text.contains(PAIR_KEY), text);
 		}
 		assertPending(cert);
 		assertEquals(Map.of(b.id(), "cert=failed"), primary.settings(APPLY_PENDING));

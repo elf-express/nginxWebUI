@@ -13,6 +13,7 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -42,6 +43,7 @@ import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -145,6 +147,8 @@ class HaControllerTest {
 			return super.readHost();
 		}
 	};
+	/** HaAutoSyncService 回的狀態 */
+	private Map<String, Object> autoSyncState;
 	private int syncReads;
 	private final HaSyncService syncService = new HaSyncService() {
 		@Override
@@ -206,6 +210,12 @@ class HaControllerTest {
 		ReflectUtil.setFieldValue(peers, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(peers, "settingService", settings);
 		controller.haPeerService = peers;
+		controller.haAutoSyncService = new HaAutoSyncService() {
+			@Override
+			public Map<String, Object> state() {
+				return autoSyncState;
+			}
+		};
 		controller.haService = service;
 		controller.haSyncService = syncService;
 		HaRequestService requestService = new HaRequestService();
@@ -239,6 +249,7 @@ class HaControllerTest {
 		enable("master");
 		putHost(System.currentTimeMillis());
 		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
+		autoSyncState = autoSyncState("retrying", "sync detail");
 
 		String output = output(as(superAdmin), controller::status);
 		// 整份相符：多出任何欄位都會失敗
@@ -248,6 +259,7 @@ class HaControllerTest {
 				+ "\"configSame\":\"different\",\"certPushPending\":false,\"applyPending\":[],\"changed\":[\"basic\",\"http\","
 				+ "\"server\",\"password\",\"upstream\",\"stream\",\"param\",\"cert\",\"denyAllow\"],\"localChanged\":true,"
 				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"enabled\"," + REQUEST_FIELDS + ","
+				+ "\"sync\":{\"state\":\"retrying\",\"reason\":\"sync detail\",\"mailPending\":false},"
 				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
 				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
@@ -315,7 +327,7 @@ class HaControllerTest {
 		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
 				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false,"
-				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"off\"," + REQUEST_FIELDS + "}"),
+				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"off\"," + REQUEST_FIELDS + ",\"sync\":null}"),
 				obj(output(as(superAdmin), controller::status)));
 		assertEquals(List.of(), calls);
 	}
@@ -338,8 +350,13 @@ class HaControllerTest {
 		putHost(System.currentTimeMillis());
 		assertEquals(AUTH_PASS, settings.get("ha.authPass"));
 		assertEquals(String.valueOf(ROUTER_ID), settings.get("ha.routerId"));
+		// 原因可能帶備機 nginx 的輸出，和 lastResult 一樣只給超管；狀態照給
+		autoSyncState = autoSyncState("retrying", "sync detail");
 
 		String output = output(as(limitedAdmin), controller::status);
+		assertEquals(JSON.readTree("{\"state\":\"retrying\",\"reason\":null,\"mailPending\":false}"), obj(output).get("sync"));
+		assertFalse(output.contains("sync detail"));
+		assertEquals("sync detail", autoSyncState.get("reason"));
 		JsonNode status = obj(output);
 		assertEquals("master", status.path("role").textValue());
 		assertEquals(JSON.readTree("false"), status.get("superAdmin"));
@@ -349,6 +366,14 @@ class HaControllerTest {
 		for (String secret : List.of(AUTH_PASS, "authPass", String.valueOf(ROUTER_ID), "routerId", "Peer957X", "k1")) {
 			assertFalse(output.contains(secret), secret);
 		}
+	}
+
+	private static Map<String, Object> autoSyncState(String state, String reason) {
+		Map<String, Object> value = new LinkedHashMap<>();
+		value.put("state", state);
+		value.put("reason", reason);
+		value.put("mailPending", false);
+		return value;
 	}
 
 	@Test

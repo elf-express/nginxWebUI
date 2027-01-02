@@ -46,6 +46,7 @@ import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -207,6 +208,11 @@ class HaControllerDisableTest {
 		ReflectUtil.setFieldValue(requests, "settingService", settings);
 		controller.haRequestService = requests;
 		ReflectUtil.setFieldValue(task, "haPeerService", peers);
+		ReflectUtil.setFieldValue(task, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public void retry() {
+			}
+		});
 		controller.haService = service;
 		controller.haSyncService = syncService;
 		controller.settingService = settings;

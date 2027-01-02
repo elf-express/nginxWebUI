@@ -38,6 +38,8 @@ import com.cym.service.AdminService;
 import com.cym.service.CommandRunner;
 import com.cym.service.ConfService;
 import com.cym.service.DashboardStatusClient;
+import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.OperateLogService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.StatusEndpointApplier;
@@ -84,6 +86,12 @@ class ConfControllerReplaceLockTest {
     final OperateLogService logs = new OperateLogService();
     final HomeConfig homeConfig = new HomeConfig();
     final NginxApiController api = new NginxApiController();
+    /** 記錄已套用的資料見 HaAppliedConfTest，這裡不做 */
+    final HaAppliedConf applied = new HaAppliedConf() {
+        @Override public Map<String, String> beforeReload() {
+            return null;
+        }
+    };
     /** 每次執行重載指令時的主檔內容 */
     final List<String> reloads = new CopyOnWriteArrayList<>();
     /** 只固定產生的內容；寫檔走真的 ConfService */
@@ -130,6 +138,11 @@ class ConfControllerReplaceLockTest {
         ReflectUtil.setFieldValue(controller, "m", messages);
         controller.settingService = settings;
         controller.confService = confService;
+        controller.haAppliedConf = applied;
+        controller.haAutoSyncService = new HaAutoSyncService() {
+            @Override public void trigger() {
+            }
+        };
         controller.reloadExec = cmd -> reloaded();
         ReflectUtil.setFieldValue(controller, "adminService", new AdminService() {
             @Override public Admin getByToken(String token) {
@@ -158,6 +171,8 @@ class ConfControllerReplaceLockTest {
         ReflectUtil.setFieldValue(applier, "sqlHelper", db);
         ReflectUtil.setFieldValue(applier, "operateLogService", logs);
         ReflectUtil.setFieldValue(applier, "confController", controller);
+        ReflectUtil.setFieldValue(applier, "haAppliedConf", applied);
+        ReflectUtil.setFieldValue(applier, "haAutoSyncService", controller.haAutoSyncService);
         ReflectUtil.setFieldValue(applier, "nginxRunning", (BooleanSupplier) () -> true);
         ReflectUtil.setFieldValue(applier, "portFree", (IntPredicate) port -> true);
         ReflectUtil.setFieldValue(applier, "probe", (BiFunction<Integer, String, DashboardStatusClient.Probe>) (port,

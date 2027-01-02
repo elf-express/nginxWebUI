@@ -138,6 +138,8 @@ public class HaRequestService {
 	@Inject
 	HaEnableService haEnableService;
 	@Inject
+	HaAutoSyncService haAutoSyncService;
+	@Inject
 	VersionConfig versionConfig;
 	@Inject
 	MessageUtils m;
@@ -243,7 +245,8 @@ public class HaRequestService {
 
 	/**
 	 * 第一台送出要求；protocol 與 port 是管理者開這一頁用的，兩台要相同。失敗時不留下要求。
-	 * 最久約 1 分鐘：本機等 host.json 15 秒、探測 10 秒，再等第二台 30 秒。
+	 * 啟用時會先把這一台的設定同步給第二台，只送已經套用的，所以有未套用的修改時不送出。
+	 * 最久約 1 分半：本機等 host.json 15 秒、探測 10 秒、等 ConfWriteLock 30 秒，再等第二台 30 秒。
 	 */
 	public Result request(String primaryIp, String standbyIp, String vip, String protocol, int port) {
 		if (!requesting.tryLock()) {
@@ -259,6 +262,9 @@ public class HaRequestService {
 				return fail("haFailed", null);
 			}
 			refused = checkLocal(primaryIp, standbyIp, vip);
+			if (refused == null) {
+				refused = checkApplied();
+			}
 			if (refused != null) {
 				return refused;
 			}
@@ -266,6 +272,15 @@ public class HaRequestService {
 		} finally {
 			requesting.unlock();
 		}
+	}
+
+	/** 這一台存的修改都套用了回 null；不知道時也不送出。第二台確認之後才改的，由啟用時再擋一次 */
+	private Result checkApplied() {
+		return switch (haAutoSyncService.checkApplied()) {
+			case READY -> null;
+			case BUSY -> new Result("confStr.busyRetry", null, Map.of());
+			default -> fail("haSyncPendingApply", null);
+		};
 	}
 
 	private Result send(HaRequest request) {

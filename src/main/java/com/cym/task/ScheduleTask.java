@@ -43,6 +43,7 @@ import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -125,6 +126,8 @@ public class ScheduleTask {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaAutoSyncService haAutoSyncService;
 	@Inject
 	HaPeerService haPeerService;
 	@Inject
@@ -472,6 +475,8 @@ public class ScheduleTask {
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
+		// 還沒送到的 9 類、登入帳號與郵件設定由背景執行緒補送（E-1010），這裡不等
+		haAutoSyncService.retry();
 	}
 
 	// 啟動之後收掉上次執行到一半的啟用（E-1004）；只有第一次會檢查，之後直接返回

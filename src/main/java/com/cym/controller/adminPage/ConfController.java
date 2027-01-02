@@ -26,6 +26,9 @@ import com.cym.ext.NginxTestResult;
 import com.cym.model.Admin;
 import com.cym.model.Setting;
 import com.cym.service.ConfService;
+import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
+import com.cym.service.HaSyncService;
 import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
@@ -55,6 +58,10 @@ public class ConfController extends BaseController {
 	ConfService confService;
 	@Inject
 	NginxTestService nginxTestService;
+	@Inject
+	HaAppliedConf haAppliedConf;
+	@Inject
+	HaAutoSyncService haAutoSyncService;
 
 	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
 	public static class LockTimeout extends JsonResult {
@@ -431,6 +438,7 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "reload")
 	public JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
+		boolean applied = false;
 		ConfWriteLock.lock();
 		try {
 			String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
@@ -454,11 +462,19 @@ public class ConfController extends BaseController {
 				cmd += " -p " + dir;
 			}
 			try {
+				Map<String, String> before = haAppliedConf.beforeReload();
 				String rs = execReload(cmd);
 
 				cmd = CmdOutputHtml.blue(cmd);
 				if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
-					return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
+					JsonResult result = renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
+					// 請求可以指定別的主檔；載入的不是設定裡的那一份時，和線上檔案的比對無關
+					if (HaSyncService.isReloadConfirmed(result, m.get("confStr.reloadSuccess"))
+							&& Objects.equals(ToolUtils.handlePath(path), ToolUtils.handlePath(settingService.get("nginxPath")))) {
+						haAppliedConf.recordAfterReload(before);
+						applied = true;
+					}
+					return result;
 				} else {
 					String tail = "";
 					if (rs.contains("The system cannot find the file specified") || rs.contains("nginx.pid") || rs.contains("PID")) {
@@ -477,6 +493,10 @@ public class ConfController extends BaseController {
 			}
 		} finally {
 			ConfWriteLock.unlock();
+			// 續期時外層還持有鎖，憑證由它自己推，不送 9 類
+			if (applied && !ConfWriteLock.isHeldByCurrentThread()) {
+				haAutoSyncService.trigger();
+			}
 		}
 	}
 

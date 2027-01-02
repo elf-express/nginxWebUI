@@ -22,6 +22,8 @@ import com.cym.config.HomeConfig;
 import com.cym.ext.ConfExt;
 import com.cym.ext.ConfFile;
 import com.cym.service.ConfService;
+import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.NginxTestLockTest;
 import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
@@ -55,6 +57,15 @@ class ConfControllerExecRecheckTest {
         ReflectUtil.setFieldValue(controller, "m", messages);
         controller.cmdExec = cmd -> { commands.add(cmd); return ""; };
         controller.reloadExec = controller.cmdExec;
+        controller.haAutoSyncService = new HaAutoSyncService() {
+            @Override public void trigger() {
+            }
+        };
+        controller.haAppliedConf = new HaAppliedConf() {
+            @Override public Map<String, String> beforeReload() {
+                return null;
+            }
+        };
     }
 
     @org.junit.jupiter.api.AfterEach void resetPathGuard() { com.cym.utils.NginxPathGuard.resetDefaults(); }
