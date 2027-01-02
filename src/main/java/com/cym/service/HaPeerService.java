@@ -33,6 +33,9 @@ public class HaPeerService {
 	private static final String PEER_PROTOCOL = "ha.peerProtocol";
 	private static final String PEER_PORT = "ha.peerPort";
 	static final Set<String> PAIR_KEYS = Set.of(PAIR_KEY, PEER_ID, PEER_IP, PEER_PROTOCOL, PEER_PORT);
+	/** 換授權還沒完成：新的授權與做到哪一步，見 {@link Rekey}。確認兩台同版才刪，在那之前不可以送資料 */
+	static final String REKEY = "ha.rekey";
+	private static final String REKEY_PATH = "/adminpage/remote/ha/rekey";
 
 	private static final String KEY_PARAM = "haKey";
 	/** 授權只在這些路徑有用（{@link AppFilter#normalizedPath} 之後的小寫路徑） */
@@ -56,6 +59,52 @@ public class HaPeerService {
 		}
 	}
 
+	/** 新的授權已經送出過的節點：備機可能存下了，只是回應沒有送到，所以兩種授權都帶 */
+	private static final class RekeyingPeer extends Remote {
+		private final String haKey;
+
+		private RekeyingPeer(Remote node, String haKey) {
+			setId(node.getId());
+			setProtocol(node.getProtocol());
+			setIp(node.getIp());
+			setPort(node.getPort());
+			setCreditKey(node.getCreditKey());
+			this.haKey = haKey;
+		}
+	}
+
+	/** 升級前用節點啟用的配對換成專用授權的進度（E-1018）；交給備機之前就先存，沒收到回應或重新啟動後才能用同一把接著做 */
+	record Rekey(Step step, String key) {
+		/** NEW 還沒送出；SENT 送出了，還不知道備機收下沒有；CHECK 備機收下了，還沒用它確認兩台同版 */
+		enum Step {
+			NEW, SENT, CHECK
+		}
+
+		private static Rekey parse(String value) {
+			for (Step step : Step.values()) {
+				if (StrUtil.startWith(value, step + ":")) {
+					return new Rekey(step, value.substring(step.name().length() + 1));
+				}
+			}
+			return null;
+		}
+
+		/** 存進設定的內容 */
+		String stored() {
+			return step + ":" + key;
+		}
+
+		Rekey at(Step next) {
+			return new Rekey(next, key);
+		}
+
+		/** 不印授權 */
+		@Override
+		public String toString() {
+			return "Rekey[step=" + step + "]";
+		}
+	}
+
 	@Inject
 	SqlHelper sqlHelper;
 	@Inject
@@ -72,10 +121,17 @@ public class HaPeerService {
 		}
 		String nodeId = settingService.get(PEER_ID);
 		if (StrUtil.isNotEmpty(nodeId)) {
-			return sqlHelper.findById(nodeId, Remote.class);
+			Remote node = sqlHelper.findById(nodeId, Remote.class);
+			Rekey rekey = node == null ? null : rekey();
+			return rekey == null || rekey.step() == Rekey.Step.NEW ? node : new RekeyingPeer(node, rekey.key());
 		}
 		HaRequest request = haRequestService.enablingRequest();
 		return request == null ? null : peer(request);
+	}
+
+	/** 換授權的進度，沒有在換回 null */
+	Rekey rekey() {
+		return Rekey.parse(settingService.get(REKEY));
 	}
 
 	/**
@@ -98,10 +154,13 @@ public class HaPeerService {
 		return peer == null ? new HashMap<>(params) : form(peer, params);
 	}
 
-	/** 送給 remote 的表單：配對的另一台帶 haKey，節點帶 creditKey */
+	/** 送給 remote 的表單：配對的另一台帶 haKey，節點帶 creditKey，正在換授權的節點兩種都帶 */
 	public static Map<String, Object> form(Remote remote, Map<String, ?> params) {
 		Map<String, Object> form = remote instanceof PairedPeer peer ? new HashMap<>(Map.of(KEY_PARAM, peer.haKey))
 				: RemoteService.creditForm(remote);
+		if (remote instanceof RekeyingPeer node) {
+			form.put(KEY_PARAM, node.haKey);
+		}
 		form.putAll(params);
 		return form;
 	}
@@ -142,6 +201,18 @@ public class HaPeerService {
 		}
 		return isSameKey(expectedKey, key) && StrUtil.isNotEmpty(expectedIp)
 				&& expectedIp.equals(HaRequestService.ipv4Of(ctx.remoteIp()));
+	}
+
+	/** 是不是主機對這一台備機換授權。只看路徑與連線的來源位址，授權由 {@link HaRekeyService#accept} 驗 */
+	public boolean isRekeyCall(Context ctx) {
+		return REKEY_PATH.equals(AppFilter.normalizedPath(ctx.path())) && isFromPrimary(ctx.remoteIp());
+	}
+
+	/** 這一台是啟用中的備機，而且 sourceIp（連線的來源，不可以取自標頭）是它的主機 */
+	boolean isFromPrimary(String sourceIp) {
+		String primaryIp = settingService.get(PEER_IP);
+		return "true".equals(settingService.get("ha.enabled")) && "backup".equals(settingService.get("ha.role"))
+				&& StrUtil.isNotEmpty(primaryIp) && primaryIp.equals(HaRequestService.ipv4Of(sourceIp));
 	}
 
 	/** 固定時間比較；沒有授權的一律不同 */

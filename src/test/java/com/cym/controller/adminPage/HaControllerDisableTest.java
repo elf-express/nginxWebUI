@@ -49,6 +49,7 @@ import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRekeyService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -230,6 +231,10 @@ class HaControllerDisableTest {
 		ReflectUtil.setFieldValue(task, "settingService", settings);
 		ReflectUtil.setFieldValue(task, "haService", service);
 		ReflectUtil.setFieldValue(task, "haSyncService", syncService);
+		HaRekeyService rekeyService = new HaRekeyService();
+		Map.of("sqlHelper", sql, "settingService", settings, "haService", service, "haPeerService", peers, "versionConfig",
+				versionConfig).forEach((field, value) -> ReflectUtil.setFieldValue(rekeyService, field, value));
+		ReflectUtil.setFieldValue(task, "haRekeyService", rekeyService);
 
 		superAdmin.setType(0);
 		limitedAdmin.setType(1);
@@ -534,6 +539,24 @@ class HaControllerDisableTest {
 
 		assertDisabled(BOTH, "停用");
 		assertSameContent(kept, withoutResult(), "設定不符");
+	}
+
+	/** E-1018：新的授權送出過，備機可能已經存下，就只認它；還沒送出過的不可以拿出來用。取消後進度也要清掉 */
+	@Test
+	void disable_whileRekeying_sendsTheNewKeyOnceItWasSent() throws Exception {
+		String key = "0123456789abcdef".repeat(4);
+		for (String step : List.of("NEW", "SENT")) {
+			calls.clear();
+			enableWithConf("master");
+			settings.set("ha.rekey", step + ":" + key);
+			settings.set("ha.firstSync", "true");
+			assertDisabled(BOTH, step);
+			assertOnlyResultLeft(BOTH, step);
+			List<String> expected = "NEW".equals(step) ? List.of("creditKey=k1") : List.of("creditKey=k1", "haKey=" + key);
+			assertSameContent(expected, Stream.of(calls.get(0).body().split("&")).sorted().toList(), step + " 送出的授權不符");
+			assertEquals(1, calls.size());
+			settings.remove(RESULT);
+		}
 	}
 
 	/** E-1004：正在背景啟用時不能停用，回目前的階段 */

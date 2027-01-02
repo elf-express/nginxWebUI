@@ -2,6 +2,7 @@ package com.cym.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -186,6 +187,28 @@ class HaPortGuardTest {
 		assertEquals(Verdict.PEER, guard.check(PRIMARY, "/adminPage/remote/ha/host"));
 		assertEquals(Verdict.DROP, guard.check(PRIMARY, "/adminPage/login/renewCredit"));
 		assertEquals(epoch, guard.sessionEpoch());
+	}
+
+	/** AppFilter 靠這個屬性決定節點的 creditKey 還算不算；換好授權的那一刻就不算 */
+	@Test
+	void onlyThePairKeyCountsAfterRekey() throws Throwable {
+		pair("backup", PRIMARY, true);
+		guard.refresh();
+		FakeContext before = from(PRIMARY, "/adminPage/remote/version");
+		assertTrue(guard.admit(before));
+		assertEquals(Boolean.FALSE, before.attr(HaPortGuard.PAIR_KEY_ONLY));
+
+		settings.set("ha.pairKey", "test-pair-key");
+		guard.refresh();
+		FakeContext after = from(PRIMARY, "/adminPage/remote/version");
+		assertTrue(guard.admit(after));
+		assertEquals(Boolean.TRUE, after.attr(HaPortGuard.PAIR_KEY_ONLY));
+
+		release();
+		guard.refresh();
+		FakeContext open = from(PRIMARY, "/adminPage/remote/version");
+		assertTrue(guard.admit(open));
+		assertNull(open.attr(HaPortGuard.PAIR_KEY_ONLY));
 	}
 
 	@Test

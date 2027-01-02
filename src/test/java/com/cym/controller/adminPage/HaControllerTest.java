@@ -48,6 +48,7 @@ import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRekeyService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -140,6 +141,8 @@ class HaControllerTest {
 	private final Admin limitedAdmin = new Admin();
 	private final HaController controller = new HaController();
 	private final HaHeartbeat heartbeat = new HaHeartbeat();
+	/** 換授權暫停的原因，null 是沒有暫停 */
+	private String paused;
 	private int hostReads;
 	private int requestsWritten;
 	private final HaService service = new HaService() {
@@ -231,6 +234,12 @@ class HaControllerTest {
 		ReflectUtil.setFieldValue(heartbeat, "haPeerService", peers);
 		ReflectUtil.setFieldValue(heartbeat, "nginxRunning", (BooleanSupplier) () -> true);
 		controller.haHeartbeat = heartbeat;
+		controller.haRekeyService = new HaRekeyService() {
+			@Override
+			public String pausedReason() {
+				return paused;
+			}
+		};
 
 		superAdmin.setType(0);
 		limitedAdmin.setType(1);
@@ -352,6 +361,19 @@ class HaControllerTest {
 		assertEquals("BACKUP", status.path("peer").path("state").textValue());
 		assertEquals(JSON.readTree("true"), status.path("nodes").path(1).get("keepalived"));
 		assertEquals(JSON.readTree("false"), status.path("nodes").path(1).get("vipHere"));
+	}
+
+	/** E-1018：授權還沒換好時說明同步為什麼暫停；只有主機有 */
+	@Test
+	void status_rekeyPaused_showsTheReason() throws Exception {
+		enable("master");
+		paused = messages.get("remoteStr.haRekeyExpired");
+		assertEquals(JSON.createObjectNode().put("mailPending", false).put("state", "paused").put("reason", paused),
+				obj(output(as(superAdmin), controller::status)).get("sync"));
+
+		enable("backup");
+		JsonNode sync = obj(output(as(superAdmin), controller::status)).path("sync");
+		assertTrue(sync.isMissingNode() || sync.isNull());
 	}
 
 	@Test

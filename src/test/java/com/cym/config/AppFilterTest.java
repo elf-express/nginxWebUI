@@ -1681,4 +1681,48 @@ class AppFilterTest {
 			assertRedirectedToLogin(from("192.0.2.12", path + "2"));
 		}
 	}
+
+	// ---- 換授權（E-1018） ----
+
+	/** creditKey 可能已經過期，所以免登入；但只有備機收，而且只收主機送來的 POST */
+	@Test
+	void rekeyIsOnlyOpenToThePrimaryOfThisStandby() throws Throwable {
+		String path = "/adminPage/remote/ha/rekey";
+		pairAsStandby();
+		FakeContext post = from(PRIMARY_IP, path);
+		assertEquals(1, run(post));
+		assertNull(post.redirectUrl());
+		for (String method : List.of("GET", "HEAD", "PUT", "DELETE")) {
+			FakeContext other = from(PRIMARY_IP, path).method(method);
+			assertEquals(0, run(other), method);
+			assertEquals(405, other.status(), method);
+		}
+		for (String source : Arrays.asList("192.0.2.12", "127.0.0.1", "", null)) {
+			assertRedirectedToLogin(from(source, path).header("X-Forwarded-For", PRIMARY_IP).header("X-Real-IP", PRIMARY_IP));
+		}
+		assertRedirectedToLogin(from(PRIMARY_IP, path + "2"));
+
+		filter.settingService.set("ha.role", "master");
+		assertRedirectedToLogin(from(PRIMARY_IP, path));
+		filter.settingService.applyChanges(Map.of(), Set.of("ha.enabled", "ha.role"));
+		assertRedirectedToLogin(from(PRIMARY_IP, path));
+	}
+
+	/** 換好授權之後，節點的 creditKey 與關閉前登入的 session 都不可以再用；換好之前 creditKey 照舊 */
+	@Test
+	void pairedStandbyOnlyAcceptsThePairKey() throws Throwable {
+		pairAsStandby();
+		filter.settingService.remove("ha.pairKey");
+		HaPortGuard guard = guardPort();
+		Admin root = storedAdmin("root-rekey", 0);
+		String creditKey = creditService.make(root.getId());
+		String version = "/adminPage/remote/version";
+		assertEquals(1, run(from(PRIMARY_IP, version).param("creditKey", creditKey)));
+
+		filter.settingService.set("ha.pairKey", PAIR_KEY);
+		guard.refresh();
+		assertRedirectedToLogin(from(PRIMARY_IP, version).param("creditKey", creditKey));
+		assertRedirectedToLogin(from(PRIMARY_IP, version).session("isLogin", true).session("admin", root));
+		assertEquals(1, run(from(PRIMARY_IP, version).param("haKey", PAIR_KEY)));
+	}
 }

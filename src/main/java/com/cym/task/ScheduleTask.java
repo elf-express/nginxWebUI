@@ -46,6 +46,7 @@ import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRekeyService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -129,6 +130,8 @@ public class ScheduleTask {
 	HaSyncService haSyncService;
 	@Inject
 	HaPeerService haPeerService;
+	@Inject
+	HaRekeyService haRekeyService;
 	@Inject
 	HaRequestService haRequestService;
 	@Inject
@@ -508,9 +511,14 @@ public class ScheduleTask {
 		if (config == null || !"master".equals(config.role())) {
 			return;
 		}
-		// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
-		haSyncService.pushCertToPeer(null);
-		String result = haSyncService.judge(haPeerService.peer());
+		// 授權還沒換好、或還沒確認兩台同版時，不可以送任何資料（E-1018）；它不丟例外
+		if (haRekeyService.run() != HaRekeyService.Round.WAITING) {
+			// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
+			haSyncService.pushCertToPeer(null);
+		}
+		// 還沒換成主備授權的節點不問：備機換好之後不收節點的 creditKey
+		Remote peer = haPeerService.peer();
+		String result = haSyncService.judge(HaPeerService.hasPairKey(peer) ? peer : null);
 		// 推送可能要幾分鐘，途中停用或換了配對時，這個結果不屬於現在這一組
 		if (!HaSyncService.samePair(config, haService.load())) {
 			return;

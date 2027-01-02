@@ -290,7 +290,7 @@ public class HaService {
 	}
 
 	/** 備機的連接埠立刻關閉或開放（E-1018）。設定已經寫好，這裡失敗不算啟用或解除失敗，由排程補上 */
-	private void refreshPort() {
+	void refreshPort() {
 		// 只有單元測試會沒有注入
 		if (haPortGuard == null) {
 			return;
@@ -313,7 +313,7 @@ public class HaService {
 		Set<String> keys = new HashSet<>(HaPeerService.PAIR_KEYS);
 		keys.addAll(List.of(ENABLED, ROLE, VIP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
 				CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS, HaRequestService.REQUEST_KEY,
-				HaRequestService.INCOMING_KEY, DISABLING, PEER_RELEASED));
+				HaRequestService.INCOMING_KEY, DISABLING, PEER_RELEASED, HaPeerService.REKEY, HaRekeyService.FIRST_SYNC));
 		settingService.applyChanges(extra, keys);
 		refreshPort();
 		writeHubSlot();

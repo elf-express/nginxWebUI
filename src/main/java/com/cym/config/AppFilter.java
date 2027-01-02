@@ -497,16 +497,19 @@ public class AppFilter implements Filter {
 			return verdict == AdminCsrfGuard.Verdict.ALLOW || rejectByCsrfGuard(ctx, verdict);
 		}
 
-		// 對方沒有這一台的 session，所以不檢查 token；同樣不往下走，不會轉發到遠端節點
-		if (HA_PUBLIC_PATHS.contains(normalized)) {
+		// 對方沒有這一台的 session，所以不檢查 token；同樣不往下走，不會轉發到遠端節點。
+		// 主機換授權時 creditKey 可能已經過期（E-1018），由 HaRekeyService 驗
+		if (HA_PUBLIC_PATHS.contains(normalized) || haPeerService.isRekeyCall(ctx)) {
 			return "POST".equalsIgnoreCase(ctx.method()) || rejectByCsrfGuard(ctx, AdminCsrfGuard.Verdict.METHOD_NOT_ALLOWED);
 		}
 
 		String creditKey = ctx.param("creditKey");
+		// 有專用授權的備機只認那一把；節點的 creditKey、關閉前登入的 session 都不算（E-1018）
+		boolean pairKeyOnly = Boolean.TRUE.equals(ctx.attr(HaPortGuard.PAIR_KEY_ONLY));
 		// 配對的主機沒有帳號，比照 creditKey；授權只在 HaPeerService 列的路徑有用
-		boolean isCredit = creditService.check(creditKey) || haPeerService.isPeerCall(ctx);
+		boolean isCredit = !pairKeyOnly && creditService.check(creditKey) || haPeerService.isPeerCall(ctx);
 
-		Boolean isLogin = (Boolean) ctx.session("isLogin");
+		Boolean isLogin = pairKeyOnly ? null : (Boolean) ctx.session("isLogin");
 		if (!((isLogin != null && isLogin) || isCredit)) {
 			ctx.redirect("/adminPage/login");
 			return false;

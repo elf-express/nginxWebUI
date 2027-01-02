@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
@@ -29,6 +30,7 @@ import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRekeyService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -45,6 +47,7 @@ import cn.hutool.core.util.ReflectUtil;
 class ScheduleTaskHaConfigCheckTest {
 	private static final long TIME = 1_790_000_000_000L;
 	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
+	private static final String VERSION = "/adminPage/remote/version";
 	private static final String PEER_SYNCED = HaSyncService.CATEGORIES.stream()
 			.map(category -> "{\"category\":\"" + category + "\",\"syncId\":\"sync-1\",\"changed\":false}")
 			.collect(Collectors.joining(",", "{\"success\":true,\"obj\":{\"categories\":[", "],\"pending\":{}}}"));
@@ -63,6 +66,7 @@ class ScheduleTaskHaConfigCheckTest {
 	private final VersionConfig versionConfig = new VersionConfig();
 	private final Remote remote = new Remote();
 	private final ScheduleTask task = new ScheduleTask();
+	private final HaRekeyService rekeyService = new HaRekeyService();
 	private HaPeerService peers;
 
 	@BeforeEach
@@ -95,6 +99,10 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(peers, "settingService", settings);
 		task.haPeerService = peers;
 		ReflectUtil.setFieldValue(syncService, "haPeerService", peers);
+		versionConfig.currentVersion = "9.9.9";
+		Map.of("sqlHelper", sql, "settingService", settings, "haService", haService, "haPeerService", peers, "versionConfig",
+				versionConfig).forEach((field, value) -> ReflectUtil.setFieldValue(rekeyService, field, value));
+		task.haRekeyService = rekeyService;
 		task.haService = haService;
 		task.haSyncService = syncService;
 		task.now = () -> new Date(TIME);
@@ -163,19 +171,36 @@ class ScheduleTaskHaConfigCheckTest {
 		replyStatus = 200;
 		task.haConfigCheck();
 		assertStored("same", TIME + 30_000);
+	}
+
+	/** E-1018：升級前用節點啟用的配對還沒換授權：只問版本，不問設定，也不推待推的憑證；節點刪了也一樣是未知 */
+	@Test
+	void haConfigCheck_oldPair_onlyAsksTheVersion() {
+		enable("master");
+		settings.remove("ha.pairKey");
+		task.haConfigCheck();
+		assertEquals(List.of(VERSION), calls);
+		assertStored("unknown", TIME);
+
+		settings.set("ha.certPushPending", "true");
+		settings.set("ha.certPushIds", "cert-1");
+		task.haConfigCheck();
+		assertEquals(List.of(VERSION, VERSION), calls);
+		assertStored("different", TIME);
+		assertEquals("cert-1", settings.get("ha.certPushIds"));
+
+		settings.remove("ha.certPushPending");
+		settings.remove("ha.certPushIds");
 		sql.deleteById(remote.getId(), Remote.class);
 		task.haConfigCheck();
-		assertStored("unknown", TIME + 30_000);
+		assertEquals(2, calls.size());
+		assertStored("unknown", TIME);
 	}
 
 	/** E-1004：新配對沒有節點那一列，排程與狀態照樣問得到備機 */
 	@Test
 	void haConfigCheck_newPair_needsNoRemoteRow() throws Exception {
 		enable("master");
-		settings.set("ha.peerIp", "127.0.0.1");
-		settings.set("ha.peerProtocol", "http");
-		settings.set("ha.peerPort", String.valueOf(remote.getPort()));
-		settings.set("ha.pairKey", "pair-key-1004");
 		sql.deleteById(remote.getId(), Remote.class);
 		task.haConfigCheck();
 		assertStored("same", TIME);
@@ -227,6 +252,7 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(requestService, "haService", haService);
 		ReflectUtil.setFieldValue(controller, "haRequestService", requestService);
 		ReflectUtil.setFieldValue(controller, "haPeerService", peers);
+		ReflectUtil.setFieldValue(controller, "haRekeyService", rekeyService);
 		HaHeartbeat heartbeat = new HaHeartbeat();
 		ReflectUtil.setFieldValue(heartbeat, "haService", haService);
 		ReflectUtil.setFieldValue(heartbeat, "nginxRunning", (BooleanSupplier) () -> true);
@@ -254,8 +280,12 @@ class ScheduleTaskHaConfigCheckTest {
 		assertEquals(String.valueOf(time), settings.get("ha.configCheckTime"));
 	}
 
+	/** 有專用授權的配對；備機是本機的 HttpServer */
 	private void enable(String role) {
-		haService.save(new HaConfig(role, "192.0.2.100", remote.getId(), "192.0.2.13", "192.0.2.12", "eth1", 24, 251, "Ha964Xyz"));
+		haService.save(new HaConfig(role, "192.0.2.100", remote.getId(), "127.0.0.1", "192.0.2.12", "eth1", 24, 251, "Ha964Xyz"));
+		settings.set("ha.peerProtocol", "http");
+		settings.set("ha.peerPort", String.valueOf(remote.getPort()));
+		settings.set("ha.pairKey", "pair-key-1004");
 	}
 
 	/** 整張 setting 表；轉成字串，之後改了資料列也不會跟著變 */

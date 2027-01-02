@@ -35,6 +35,7 @@ import com.cym.model.Remote;
 import com.cym.service.HaEnableService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRekeyService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -72,6 +73,8 @@ public class HaController extends BaseController {
 	@Inject
 	HaPeerService haPeerService;
 	@Inject
+	HaRekeyService haRekeyService;
+	@Inject
 	HaHeartbeat haHeartbeat;
 	@Inject
 	SettingService settingService;
@@ -98,8 +101,24 @@ public class HaController extends BaseController {
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
 			status.put("peer", peer(superAdmin, heartbeat));
+			String paused = haRekeyService.pausedReason();
+			if (paused != null) {
+				status.put("sync", pausedSync(status.get("sync"), paused));
+			}
 		}
 		return writeWithNulls(renderSuccess(status));
+	}
+
+	/** 授權還沒換好，同步暫停；自動同步（E-1010）自己的狀態這時沒有意義，只留它的其他欄位 */
+	private static Map<String, Object> pausedSync(Object sync, String reason) {
+		Map<String, Object> paused = new LinkedHashMap<>();
+		paused.put("mailPending", false);
+		if (sync instanceof Map<?, ?> fields) {
+			fields.forEach((name, value) -> paused.put(String.valueOf(name), value));
+		}
+		paused.put("state", "paused");
+		paused.put("reason", reason);
+		return paused;
 	}
 
 	/** 這一台的網卡與主備狀態，啟用前檢查與主機查備機都用它；只限超管與配對的主機 */
@@ -217,6 +236,13 @@ public class HaController extends BaseController {
 	public JsonResult withdraw(String id) {
 		haRequestService.withdraw(id, Context.current().remoteIp());
 		return writeWithNulls(renderSuccess());
+	}
+
+	/** 主機把升級前的配對換成專用授權（E-1018）；不用登入，AppFilter 只放行主機送來的 POST，授權由 HaRekeyService 驗 */
+	@Mapping("rekey")
+	public JsonResult rekey(String key, String protocol, String port, String creditKey) {
+		boolean accepted = haRekeyService.accept(key, protocol, port, creditKey, Context.current().remoteIp());
+		return writeWithNulls(accepted ? renderSuccess() : renderError(m.get("remoteStr.noPermission")));
 	}
 
 	/** 不用 getAdmin()：它也收 token 與 creditKey。帶了 creditKey 的一律拒絕，有效的 creditKey 會讓 AppFilter 略過 CSRF 檢查 */

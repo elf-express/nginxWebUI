@@ -42,6 +42,8 @@ public class HaPortGuard {
 
 	/** 設定、session 與 request 屬性都用這個鍵 */
 	public static final String SESSION_EPOCH = "ha.sessionEpoch";
+	/** request 屬性：這一台是已經有專用授權的備機，節點的 creditKey 與關閉前登入的 session 都不可以再用 */
+	static final String PAIR_KEY_ONLY = "ha.pairKeyOnly";
 
 	/** legacy 是還沒有專用授權；授權本身不留在這裡 */
 	private record Rule(boolean closed, String primaryIp, boolean legacy) {
@@ -85,6 +87,8 @@ public class HaPortGuard {
 			ctx.attrSet(SESSION_EPOCH, StrUtil.nullToEmpty(admitted));
 			return true;
 		case PEER:
+			Rule closed = rule;
+			ctx.attrSet(PAIR_KEY_ONLY, closed != null && !closed.legacy());
 			return true;
 		case HEALTH:
 			ctx.status(200);

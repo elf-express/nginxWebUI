@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -87,6 +88,76 @@ class HaPeerServiceTest {
 
 		sql.deleteById("7", Remote.class);
 		assertNull(peers.peer());
+	}
+
+	/** E-1018：新的授權送出之後，備機可能已經改用它，也可能還沒收到，所以兩種都帶；還沒送出過的不帶 */
+	@Test
+	void whileRekeying_theNodeCarriesBothKeysOnceSent() {
+		Remote node = new Remote();
+		node.setId("7");
+		node.setProtocol("http");
+		node.setIp(STANDBY);
+		node.setPort(8080);
+		node.setCreditKey("credit");
+		sql.insertOrUpdate(node);
+		settings.set("ha.peerId", "7");
+
+		settings.set("ha.rekey", "NEW:" + KEY);
+		assertForm(peers.form(Map.of("ip", VIP)), "creditKey", "credit");
+
+		for (String step : List.of("SENT", "CHECK")) {
+			settings.set("ha.rekey", step + ":" + KEY);
+			Map<String, Object> form = peers.form(Map.of("ip", VIP));
+			assertEquals(Set.of("creditKey", "haKey", "ip"), form.keySet(), step);
+			assertTrue("credit".equals(form.get("creditKey")), step);
+			assertTrue(KEY.equals(form.get("haKey")), step);
+			assertEquals("http://192.0.2.12:8080/x", RemoteService.nodeUrl(peers.peer(), "/x"));
+			assertFalse(HaPeerService.hasPairKey(peers.peer()), "還沒換好，不可以當成新配對");
+		}
+	}
+
+	@Test
+	void rekeyProgress_isReadBackWithoutShowingTheKey() {
+		assertNull(peers.rekey());
+		for (HaPeerService.Rekey.Step step : HaPeerService.Rekey.Step.values()) {
+			HaPeerService.Rekey rekey = new HaPeerService.Rekey(step, KEY);
+			settings.set("ha.rekey", rekey.stored());
+			assertTrue(rekey.equals(peers.rekey()), step.name());
+			assertFalse(rekey.toString().contains(KEY), step.name());
+		}
+		for (String broken : List.of("", KEY, "OTHER:" + KEY)) {
+			settings.set("ha.rekey", broken);
+			assertNull(peers.rekey());
+		}
+	}
+
+	/** 只看連線的來源位址與這一台的角色，授權由 HaRekeyService 驗 */
+	@Test
+	void rekeyCall_onlyComesFromThePrimaryOfThisStandby() {
+		settings.set("ha.enabled", "true");
+		settings.set("ha.role", "backup");
+		settings.set("ha.peerIp", PRIMARY);
+		String path = "/adminPage/remote/ha/rekey";
+		assertTrue(peers.isRekeyCall(from(path, PRIMARY)));
+		assertTrue(peers.isRekeyCall(from(path, "::ffff:" + PRIMARY)));
+		for (String source : Arrays.asList(STANDBY, "127.0.0.1", "", null)) {
+			FakeContext ctx = from(path, source);
+			ctx.header("X-Forwarded-For", PRIMARY).header("X-Real-IP", PRIMARY);
+			assertFalse(peers.isRekeyCall(ctx));
+		}
+		for (String other : List.of(path + "x", path + "/x", "/adminPage/remote/ha/host", "/adminPage/remote/ha")) {
+			assertFalse(peers.isRekeyCall(from(other, PRIMARY)), other);
+		}
+
+		settings.set("ha.role", "master");
+		assertFalse(peers.isRekeyCall(from(path, PRIMARY)));
+		settings.set("ha.role", "backup");
+		settings.remove("ha.enabled");
+		assertFalse(peers.isRekeyCall(from(path, PRIMARY)));
+		settings.set("ha.enabled", "true");
+		settings.remove("ha.peerIp");
+		assertFalse(peers.isRekeyCall(from(path, PRIMARY)));
+		assertFalse(peers.isFromPrimary(null));
 	}
 
 	private static void assertForm(Map<String, Object> form, String field, String value) {

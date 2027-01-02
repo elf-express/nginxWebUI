@@ -202,6 +202,8 @@ class HaServiceSettingTest {
 		Map<String, String> others = Map.of("ha.sync.7.http", "a", "ha.sync.self.cert", "b", "ha.nodeId", "c", "mail", "a@example.com");
 		others.forEach(settings::set);
 		settings.set("ha.peerNodeId", "d");
+		settings.set("ha.rekey", "SENT:e");
+		settings.set("ha.firstSync", "true");
 		applied = 0;
 
 		service.clear();

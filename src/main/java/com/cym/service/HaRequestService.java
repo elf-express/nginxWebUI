@@ -398,7 +398,7 @@ public class HaRequestService {
 					return refused;
 				}
 				confirmed = new HaRequest(incoming.id(), CONFIRMED, clock.getAsLong(), primaryIp, standbyIp, vip, incoming.protocol(),
-						incoming.port(), randomHex(32), null);
+						incoming.port(), newPairKey(), null);
 				// 要先存：第一台一收下就會開始呼叫這一台
 				write(INCOMING_KEY, confirmed);
 			}
@@ -535,7 +535,7 @@ public class HaRequestService {
 	 * 同一把授權重送回成功，不會再啟動一次。sourceIp 是連線的來源位址，不可以取自標頭。
 	 */
 	public Result accept(String id, String primaryIp, String standbyIp, String vip, String key, String sourceIp) {
-		if (!isId(id) || key == null || !key.matches("[0-9a-f]{64}") || !HaEnableService.isIpv4(primaryIp)
+		if (!isId(id) || !isPairKey(key) || !HaEnableService.isIpv4(primaryIp)
 				|| !HaEnableService.isIpv4(standbyIp) || !HaEnableService.isIpv4(vip)) {
 			return fail("haFormat", null);
 		}
@@ -979,15 +979,24 @@ public class HaRequestService {
 		return HexFormat.of().formatHex(bytes);
 	}
 
+	/** 兩台互相呼叫的授權 */
+	static String newPairKey() {
+		return randomHex(32);
+	}
+
+	static boolean isPairKey(String key) {
+		return key != null && key.matches("[0-9a-f]{64}");
+	}
+
 	private static boolean isId(String id) {
 		return id != null && id.matches("[0-9a-f]{32}");
 	}
 
-	private static boolean isProtocol(String protocol) {
+	static boolean isProtocol(String protocol) {
 		return "http".equals(protocol) || "https".equals(protocol);
 	}
 
-	private static boolean isPort(int port) {
+	static boolean isPort(int port) {
 		return port >= 1 && port <= 65535;
 	}
 

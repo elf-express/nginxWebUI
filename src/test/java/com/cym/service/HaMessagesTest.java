@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
-/** E-957、E-1004、E-1018：主備功能的 97 個字串三份語系檔都要有 */
+/** E-957、E-1004、E-1018：主備功能的 98 個字串三份語系檔都要有 */
 class HaMessagesTest {
 	private static final List<String> KEYS = List.of(
 			"remoteStr.haEnable", "remoteStr.haEnableFor", "remoteStr.haPrimary", "remoteStr.haStandby", "remoteStr.haVip",
@@ -44,7 +44,8 @@ class HaMessagesTest {
 			"remoteStr.haMismatchField", "remoteStr.haMismatchSummary", "remoteStr.haRequestCancelled", "remoteStr.haRequestExpired",
 			"remoteStr.haConfirmPermission", "remoteStr.haCancelError", "remoteStr.haStandbyIpLocal",
 			// 只能在主機取消，備機用啟動參數解除（E-1018）
-			"remoteStr.haPrimaryDisables", "remoteStr.haReleaseDone", "remoteStr.haReleaseFailed");
+			"remoteStr.haPrimaryDisables", "remoteStr.haReleaseDone", "remoteStr.haReleaseFailed",
+			"remoteStr.haRekeyExpired");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+}");
 
 	@Test
@@ -55,7 +56,7 @@ class HaMessagesTest {
 		files.put("messages_zh_TW.properties", messages.getPropertiesTW());
 		files.put("messages_en_US.properties", messages.getPropertiesEN());
 
-		assertEquals(97, KEYS.size());
+		assertEquals(98, KEYS.size());
 		for (String key : KEYS) {
 			files.forEach((file, dict) -> {
 				String value = dict.getProperty(key);
