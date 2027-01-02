@@ -12,6 +12,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -42,6 +46,7 @@ import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -64,7 +69,9 @@ class HaControllerTest {
 	private static final ObjectMapper JSON = new ObjectMapper();
 	private static final String VIP = "192.0.2.100";
 	private static final String SELF_IP = "192.0.2.12";
-	private static final String PEER_IP = "192.0.2.13";
+	/** 配對的備機就是本機的 HttpServer */
+	private static final String PEER_IP = "127.0.0.1";
+	private static final String PAIR_KEY = "test-pair-key";
 	private static final String AUTH_PASS = UUID.randomUUID().toString().substring(0, 8);
 	private static final int ROUTER_ID = 251;
 	private static final String SOURCE_A = "99999999-8888-7777-6666-555555555555";
@@ -77,7 +84,11 @@ class HaControllerTest {
 			+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\","
 			+ "\"authPass\":\"Peer957X\",\"routerId\":252}}";
 
+	private static final String VERSION = "/adminPage/remote/version";
+	private static final String HOST = "/adminPage/remote/ha/host";
 	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
+	/** 不是啟用中的主機時的心跳三欄（E-1018） */
+	private static final String NO_HEARTBEAT = "\"vipAt\":\"unknown\",\"heartbeat\":null,\"nodes\":[]";
 	private static final List<String> CONFIG_FIELDS = List.of("configSame", "certPushPending", "applyPending", "changed",
 			"localChanged");
 	/** 沒有主備要求時，超管看到的另外三個欄位（E-1004） */
@@ -128,6 +139,7 @@ class HaControllerTest {
 	private final Admin superAdmin = new Admin();
 	private final Admin limitedAdmin = new Admin();
 	private final HaController controller = new HaController();
+	private final HaHeartbeat heartbeat = new HaHeartbeat();
 	private int hostReads;
 	private int requestsWritten;
 	private final HaService service = new HaService() {
@@ -173,7 +185,8 @@ class HaControllerTest {
 				// 轉址的目的地一律回成功：跟著轉址就會被當成連得到
 				String path = exchange.getRequestURI().getPath();
 				boolean moved = "/moved".equals(path);
-				byte[] bytes = (moved ? PEER_OK : SYNC_STATE.equals(path) ? syncReply : replyBody).getBytes(UTF_8);
+				byte[] bytes = (moved ? PEER_OK : SYNC_STATE.equals(path) ? syncReply
+						: VERSION.equals(path) ? "{\"version\":\"9.9.8\",\"nginx\":1}" : replyBody).getBytes(UTF_8);
 				if (replyStatus == 302) {
 					exchange.getResponseHeaders().set("Location", "/moved");
 				}
@@ -214,6 +227,10 @@ class HaControllerTest {
 		controller.haRequestService = requestService;
 		controller.settingService = settings;
 		controller.versionConfig = versionConfig;
+		ReflectUtil.setFieldValue(heartbeat, "haService", service);
+		ReflectUtil.setFieldValue(heartbeat, "haPeerService", peers);
+		ReflectUtil.setFieldValue(heartbeat, "nginxRunning", (BooleanSupplier) () -> true);
+		controller.haHeartbeat = heartbeat;
 
 		superAdmin.setType(0);
 		limitedAdmin.setType(1);
@@ -237,7 +254,9 @@ class HaControllerTest {
 	@Test
 	void status_master_includesPeer() throws Exception {
 		enable("master");
-		putHost(System.currentTimeMillis());
+		long now = System.currentTimeMillis();
+		ReflectUtil.setFieldValue(heartbeat, "clock", (LongSupplier) () -> now);
+		putHost(now);
 		put("state.json", "{\"time\":1790000000000,\"state\":\"MASTER\"}\n");
 
 		String output = output(as(superAdmin), controller::status);
@@ -248,11 +267,15 @@ class HaControllerTest {
 				+ "\"configSame\":\"different\",\"certPushPending\":false,\"applyPending\":[],\"changed\":[\"basic\",\"http\","
 				+ "\"server\",\"password\",\"upstream\",\"stream\",\"param\",\"cert\",\"denyAllow\"],\"localChanged\":true,"
 				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"enabled\"," + REQUEST_FIELDS + ","
+				// 還沒量過備機：只列自己
+				+ "\"vipAt\":\"primary\",\"heartbeat\":null,\"nodes\":[{\"ip\":\"" + SELF_IP + "\",\"local\":true,"
+				+ "\"reachable\":true,\"nginx\":true,\"keepalived\":true,\"vipHere\":true,\"updatedAt\":\""
+				+ Instant.ofEpochMilli(now).truncatedTo(ChronoUnit.SECONDS) + "\"}],"
 				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
 				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
 		assertFalse(output.contains("Peer957X"));
-		assertEquals(List.of(new Call("POST", "/adminPage/remote/ha/host", "creditKey=k1")), calls);
+		assertEquals(List.of(new Call("POST", HOST, "haKey=" + PAIR_KEY)), calls);
 
 		// 備機還沒啟用：沒有值的欄位是 null，不是少了鍵
 		replyBody = "{\"success\":true,\"obj\":{\"hostExists\":false,\"hostFresh\":false,\"interfaces\":[],\"enabled\":false,"
@@ -290,13 +313,45 @@ class HaControllerTest {
 		assertEquals(9, calls.size());
 
 		try (ServerSocket closed = new ServerSocket(0)) {
-			remote.setPort(closed.getLocalPort());
+			settings.set("ha.peerPort", String.valueOf(closed.getLocalPort()));
 		}
 		assertPeerUnreachable("沒有服務在聽的埠");
 
+		settings.remove("ha.pairKey");
 		sql.deleteById(remote.getId(), Remote.class);
-		assertPeerUnreachable("節點已刪除");
+		assertPeerUnreachable("升級前的配對，節點已刪除");
 		assertEquals(9, calls.size());
+	}
+
+	/** E-1018：升級前用節點啟用的配對，換好授權前備機只放行 version；狀態頁也不可以問 host、syncState */
+	@Test
+	void status_oldPair_onlyTheVersionIsAsked() throws Exception {
+		enable("master");
+		pairSynced();
+		settings.remove("ha.pairKey");
+		syncService.markFailed(remote.getId(), List.of("server"));
+		assertPeerUnreachable("還沒量到備機");
+
+		heartbeat.run();
+		JsonNode status = obj(output(as(superAdmin), controller::status));
+		assertEquals(List.of(new Call("POST", VERSION, "creditKey=k1")), calls);
+		assertEquals(JSON.readTree("{\"reachable\":true,\"hostExists\":null,\"hostFresh\":null,\"interfaces\":null,\"enabled\":null,"
+				+ "\"role\":null,\"state\":null,\"vipHere\":null,\"version\":null}"), status.get("peer"));
+		assertEquals("unknown", status.path("configSame").textValue());
+		assertEquals(JSON.readTree("[\"server\"]"), status.get("applyPending"));
+		assertTrue(status.path("heartbeat").path("connected").booleanValue());
+		assertEquals(JSON.readTree("true"), status.path("nodes").path(1).get("nginx"));
+		assertEquals(JSON.readTree("null"), status.path("nodes").path(1).get("keepalived"));
+		assertEquals(JSON.readTree("null"), status.path("nodes").path(1).get("vipHere"));
+
+		calls.clear();
+		settings.set("ha.pairKey", PAIR_KEY);
+		heartbeat.run();
+		status = obj(output(as(superAdmin), controller::status));
+		assertEquals(List.of(VERSION, HOST, SYNC_STATE, HOST), calls.stream().map(Call::uri).toList());
+		assertEquals("BACKUP", status.path("peer").path("state").textValue());
+		assertEquals(JSON.readTree("true"), status.path("nodes").path(1).get("keepalived"));
+		assertEquals(JSON.readTree("false"), status.path("nodes").path(1).get("vipHere"));
 	}
 
 	@Test
@@ -310,12 +365,14 @@ class HaControllerTest {
 		assertEquals(SELF_IP, backup.path("selfIp").textValue());
 		assertFalse(backup.has("peer"));
 		assertEquals(JSON.readTree("null"), backup.get("configSame"), "是 null，不是少了鍵");
+		assertEquals(JSON.readTree("{" + NO_HEARTBEAT + "}"), ((ObjectNode) backup).retain("vipAt", "heartbeat", "nodes"));
 
 		service.clear();
 		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
 				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false,"
-				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"off\"," + REQUEST_FIELDS + "}"),
+				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"off\"," + REQUEST_FIELDS + ","
+				+ NO_HEARTBEAT + "}"),
 				obj(output(as(superAdmin), controller::status)));
 		assertEquals(List.of(), calls);
 	}
@@ -338,6 +395,9 @@ class HaControllerTest {
 		putHost(System.currentTimeMillis());
 		assertEquals(AUTH_PASS, settings.get("ha.authPass"));
 		assertEquals(String.valueOf(ROUTER_ID), settings.get("ha.routerId"));
+		// 毫秒固定是 0，不會剛好和 routerId 相同
+		ReflectUtil.setFieldValue(heartbeat, "nanos", (LongSupplier) () -> 0L);
+		heartbeat.run();
 
 		String output = output(as(limitedAdmin), controller::status);
 		JsonNode status = obj(output);
@@ -346,7 +406,12 @@ class HaControllerTest {
 		// 逐欄相符：對方有回 interfaces，受限帳號不可看到
 		assertEquals(JSON.readTree("{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}"), status.get("peer"));
-		for (String secret : List.of(AUTH_PASS, "authPass", String.valueOf(ROUTER_ID), "routerId", "Peer957X", "k1")) {
+		// 心跳與兩台的服務看得到（E-1018），整份回應都沒有網卡清單
+		assertTrue(status.path("heartbeat").path("connected").booleanValue());
+		assertEquals(2, status.path("nodes").size());
+		assertEquals(JSON.readTree("true"), status.path("nodes").path(1).get("keepalived"));
+		assertFalse(output.contains("interfaces"));
+		for (String secret : List.of(AUTH_PASS, "authPass", String.valueOf(ROUTER_ID), "routerId", "Peer957X", "k1", PAIR_KEY)) {
 			assertFalse(output.contains(secret), secret);
 		}
 	}
@@ -896,8 +961,12 @@ class HaControllerTest {
 		assertEquals(JSON.readTree("{\"reachable\":false}"), obj(output(as(superAdmin), controller::status)).get("peer"), reason);
 	}
 
+	/** 有專用授權的配對；拿掉 ha.pairKey 就是升級前用節點啟用的 */
 	private void enable(String role) {
 		service.save(haConfig(role));
+		settings.set("ha.peerProtocol", "http");
+		settings.set("ha.peerPort", String.valueOf(server.getAddress().getPort()));
+		settings.set("ha.pairKey", PAIR_KEY);
 	}
 
 	private HaConfig haConfig(String role) {

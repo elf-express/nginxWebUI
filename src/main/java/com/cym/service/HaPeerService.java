@@ -78,6 +78,14 @@ public class HaPeerService {
 		return request == null ? null : peer(request);
 	}
 
+	/**
+	 * 這一台是不是用專用授權。升級前用節點啟用、還沒換授權的不是：備機的埠這時只放行 version 與換授權用的路徑，
+	 * 不可以向它問 host、syncState，也不可以送資料（E-1018）。
+	 */
+	public static boolean hasPairKey(Remote peer) {
+		return peer instanceof PairedPeer;
+	}
+
 	/** 第一台正在啟用的要求裡的備機 */
 	static Remote peer(HaRequest request) {
 		return new PairedPeer(request.peerId(), request.protocol(), request.standbyIp(), request.port(), request.key(),

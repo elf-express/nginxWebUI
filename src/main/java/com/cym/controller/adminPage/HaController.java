@@ -32,6 +32,7 @@ import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.HaEnableService;
+import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -73,6 +74,8 @@ public class HaController extends BaseController {
 	@Inject
 	HaPeerService haPeerService;
 	@Inject
+	HaHeartbeat haHeartbeat;
+	@Inject
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
@@ -82,7 +85,7 @@ public class HaController extends BaseController {
 	/** 要比備機等回執的上限（HaService.releaseWaitMs，10 秒）長 */
 	int releaseReadTimeoutMs = 15_000;
 
-	/** 這一台的主備狀態與設定是否一致，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
+	/** 這一台的主備狀態、設定是否一致、心跳與兩台的服務，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
 	@Mapping("status")
 	public JsonResult status() {
 		Map<String, Object> status = haService.localStatus();
@@ -90,9 +93,11 @@ public class HaController extends BaseController {
 		status.put("superAdmin", superAdmin);
 		putConfigFields(status);
 		status.putAll(haRequestService.status(superAdmin));
+		Map<String, Object> heartbeat = haHeartbeat.status();
+		status.putAll(heartbeat);
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
-			status.put("peer", peer(superAdmin));
+			status.put("peer", peer(superAdmin, heartbeat));
 		}
 		return writeWithNulls(renderSuccess(status));
 	}
@@ -392,10 +397,13 @@ public class HaController extends BaseController {
 		boolean localChanged = false;
 		if (master) {
 			String peerId = (String) status.get("peerId");
-			HaSyncService.Judgement judgement = haSyncService.snapshot(haPeerService.peer());
+			Remote peer = haPeerService.peer();
+			// 還沒換授權的舊配對不問備機：給 null 就只看本機，待套用也只有本機記的
+			boolean askPeer = HaPeerService.hasPairKey(peer);
+			HaSyncService.Judgement judgement = haSyncService.snapshot(askPeer ? peer : null);
 			configSame = judgement.result();
 			settingService.applyChanges(Map.of("ha.configSame", configSame), Set.of());
-			applyPending = judgement.applyPending();
+			applyPending = askPeer ? judgement.applyPending() : List.copyOf(haSyncService.pending(peerId).keySet());
 			changed = haSyncService.changedSince(peerId);
 			localChanged = haSyncService.localChanged();
 		} else if (backup) {
@@ -418,15 +426,20 @@ public class HaController extends BaseController {
 	/**
 	 * 向備機查狀態；任何失敗都是 reachable=false。前端定時查詢，失敗不寫 log，否則備機關機時會一直重複。
 	 * 網卡清單只給超管：host() 本身就限超管，不能經 status 讓受限帳號讀到。
+	 * 還沒換授權的舊配對不問備機：連不連得到看心跳，其他欄位都是 null（未知）。
 	 */
-	private Map<String, Object> peer(boolean superAdmin) {
+	private Map<String, Object> peer(boolean superAdmin, Map<String, Object> heartbeat) {
 		Map<String, Object> peer = new LinkedHashMap<>();
-		JsonNode host = fetchHost(haPeerService.peer());
-		peer.put("reachable", host != null);
-		if (host != null) {
+		Remote remote = haPeerService.peer();
+		boolean askPeer = HaPeerService.hasPairKey(remote);
+		JsonNode host = askPeer ? fetchHost(remote) : null;
+		boolean reachable = askPeer ? host != null
+				: heartbeat.get("heartbeat") instanceof Map<?, ?> beat && Boolean.TRUE.equals(beat.get("connected"));
+		peer.put("reachable", reachable);
+		if (reachable) {
 			for (String field : HOST_FIELDS) {
 				if (superAdmin || !"interfaces".equals(field)) {
-					peer.put(field, JSON.convertValue(host.get(field), Object.class));
+					peer.put(field, host == null ? null : JSON.convertValue(host.get(field), Object.class));
 				}
 			}
 		}

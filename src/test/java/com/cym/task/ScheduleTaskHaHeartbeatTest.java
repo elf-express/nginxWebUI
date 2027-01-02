@@ -2,6 +2,7 @@ package com.cym.task;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Files;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.noear.solon.scheduling.annotation.Scheduled;
 
 import com.cym.config.HaPortGuard;
+import com.cym.service.HaHeartbeat;
 import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -186,6 +188,36 @@ class ScheduleTaskHaHeartbeatTest {
 		assertEquals(1, reads[0]);
 		task.refreshHaPort();
 		assertEquals(2, reads[0]);
+	}
+
+	/** E-1018：每 5 秒量一次備機；讀不到設定時不往外丟，連續失敗只記一次，而且不記例外的訊息 */
+	@Test
+	void measureHaPeer_runsEveryFiveSeconds() throws Exception {
+		Scheduled scheduled = ScheduleTask.class.getMethod("measureHaPeer").getAnnotation(Scheduled.class);
+		assertNotNull(scheduled, "沒有排程");
+		assertEquals("3/5 * * * * ?", scheduled.cron());
+		int[] runs = { 0 };
+		boolean[] broken = { false };
+		task.haPeerHeartbeat = new HaHeartbeat() {
+			@Override
+			public void run() {
+				runs[0]++;
+				if (broken[0]) {
+					throw new IllegalStateException("db-secret-in-message");
+				}
+			}
+		};
+		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
+			for (int round = 1; round <= 2; round++) {
+				broken[0] = true;
+				task.measureHaPeer();
+				task.measureHaPeer();
+				broken[0] = false;
+				task.measureHaPeer();
+				assertEquals(Collections.nCopies(round, "cannot measure the standby (IllegalStateException)"), log.messages());
+			}
+		}
+		assertEquals(6, runs[0]);
 	}
 
 	@Test

@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,7 @@ import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
+import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -225,6 +227,10 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(requestService, "haService", haService);
 		ReflectUtil.setFieldValue(controller, "haRequestService", requestService);
 		ReflectUtil.setFieldValue(controller, "haPeerService", peers);
+		HaHeartbeat heartbeat = new HaHeartbeat();
+		ReflectUtil.setFieldValue(heartbeat, "haService", haService);
+		ReflectUtil.setFieldValue(heartbeat, "nginxRunning", (BooleanSupplier) () -> true);
+		ReflectUtil.setFieldValue(controller, "haHeartbeat", heartbeat);
 		Admin admin = new Admin();
 		admin.setType(0);
 		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);

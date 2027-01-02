@@ -44,6 +44,7 @@ import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
@@ -132,6 +133,8 @@ public class ScheduleTask {
 	HaRequestService haRequestService;
 	@Inject
 	HaPortGuard haPortGuard;
+	@Inject
+	HaHeartbeat haPeerHeartbeat;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -479,6 +482,22 @@ public class ScheduleTask {
 			}
 		} finally {
 			haPortRefreshing.set(false);
+		}
+	}
+
+	private final AtomicBoolean haPeerFailed = new AtomicBoolean();
+
+	// 主機量到備機的來回時間與兩台的服務，只給畫面看（E-1018）；上一輪沒做完時它自己略過，連不到備機不算失敗
+	@Scheduled(cron = "3/5 * * * * ?")
+	public void measureHaPeer() {
+		try {
+			haPeerHeartbeat.run();
+			haPeerFailed.set(false);
+		} catch (RuntimeException e) {
+			// 資料庫的例外訊息可能帶到設定的值，只記類別；連續失敗只記一次
+			if (haPeerFailed.compareAndSet(false, true)) {
+				logger.error("cannot measure the standby ({})", e.getClass().getSimpleName());
+			}
 		}
 	}
 
