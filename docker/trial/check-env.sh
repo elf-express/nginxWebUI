@@ -685,22 +685,33 @@ else
   item_skip "P2. nginx 模組" "容器 $APP_C 不存在（先部署）"
 fi
 
-# ---- [P3] 發佈埠（有 --bind-ip 時：docker port、docker inspect、主機監聽三方只認綁定位址）----
+# ---- [P3] 發佈埠（有 --bind-ip 時：docker port、docker inspect PortBindings、主機監聽三方，
+#      綁定集合必須「恰為」該位址——多一條別的位址／[::]／0.0.0.0 都算 FAIL）----
 if docker inspect "$APP_C" >/dev/null 2>&1; then
   mapped=$(docker port "$APP_C" 2>/dev/null || true)
-  pb=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$APP_C" 2>/dev/null || true)
+  pb=$(docker inspect --format '{{range $k, $v := .HostConfig.PortBindings}}{{$k}}={{json $v}}
+{{end}}' "$APP_C" 2>/dev/null || true)
   for port in 12300 443 80; do
     if [ -n "$BIND_IP" ]; then
-      wild=$(printf '%s\n' "$mapped" | grep -E "(0\\.0\\.0\\.0|\\[::\\]):${port}\$" || true)
-      own=$(printf '%s\n' "$mapped" | grep -E "^[0-9]+/tcp -> ${BIND_IP_RE}:${port}\$" || true)
-      if [ -n "$own" ] && [ -z "$wild" ] && printf '%s' "$pb" | grep -q "\"HostIp\":\"${BIND_IP}\""; then
-        item_ok "P3. 容器有發佈埠 $port" "只綁 ${BIND_IP}（docker port 與 inspect 一致）"
-      elif [ -n "$wild" ]; then
-        item_fail "P3. 容器發佈埠 $port 綁定" "出現全介面綁定：$(printf '%s' "$wild" | head -1)（0.0.0.0/:: 不允許）"
-      elif [ -z "$own" ]; then
-        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 沒有 ${BIND_IP}:${port}：$(printf '%s' "$mapped" | tr '\n' ' ')"
+      case "$port" in
+        12300) tgt=8080 ;;
+        443) tgt=443 ;;
+        80) tgt=80 ;;
+      esac
+      # docker port：該埠的行集合必須恰為 bind_ip 一條（其他位址／全介面都會讓行數不符）
+      pall=$(printf '%s\n' "$mapped" | grep -E "^[0-9]+/tcp -> .*:${port}\$" || true)
+      pcnt=$(printf '%s\n' "$pall" | grep -c .)
+      # PortBindings：該 target 恰一個 HostIp=bind／HostPort=port（多元素＝多綁定）
+      pbok=0
+      printf '%s\n' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"${BIND_IP}\",\"HostPort\":\"${port}\"}]" && pbok=1
+      if [ "$pcnt" = 1 ] && printf '%s\n' "$pall" | grep -qE "^${tgt}/tcp -> ${BIND_IP_RE}:${port}\$" && [ "$pbok" = 1 ]; then
+        item_ok "P3. 容器有發佈埠 $port" "只綁 ${BIND_IP}（docker port 與 inspect PortBindings 一致，無其他位址）"
+      elif [ "$pcnt" != 1 ]; then
+        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 有 ${pcnt} 條（應恰 1 條 ${BIND_IP}:${port}）：$(printf '%s' "$pall" | tr '\n' ' ')"
+      elif [ "$pbok" != 1 ]; then
+        item_fail "P3. 容器發佈埠 $port 綁定" "inspect PortBindings 沒有恰一組 HostIp=${BIND_IP}／HostPort=${port}：$(printf '%s' "$pb" | tr '\n' ' ')"
       else
-        item_fail "P3. 容器發佈埠 $port 綁定" "docker inspect 的 PortBindings 沒有 HostIp=${BIND_IP}：$pb"
+        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 的綁定位址不符：$(printf '%s' "$pall" | tr '\n' ' ')"
       fi
     else
       if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> .*:${port}\$"; then
@@ -735,14 +746,15 @@ if [ -z "$POST_LISTEN" ]; then
 else
   for port in 12300 443 80; do
     if [ -n "$BIND_IP" ]; then
-      wild=$(printf '%s\n' "$POST_LISTEN" | grep -E "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$" || true)
-      own=$(printf '%s\n' "$POST_LISTEN" | grep -E "^${BIND_IP_RE}:${port}\$" || true)
-      if [ -n "$own" ] && [ -z "$wild" ]; then
-        item_ok "P3. 主機監聽 $port" "只在 $BIND_IP 上（無全介面監聽）"
-      elif [ -n "$wild" ]; then
-        item_fail "P3. 主機監聽 $port 綁定" "出現全介面監聽：$(printf '%s' "$wild" | head -1)"
+      # 主機監聽「恰為」：該埠的監聽行集合必須只有 bind_ip:port 一條（0.0.0.0、[::]、*、其他位址都算 FAIL）
+      lall=$(printf '%s\n' "$POST_LISTEN" | grep -E ":${port}\$" || true)
+      lcnt=$(printf '%s\n' "$lall" | grep -c .)
+      if [ "$lcnt" = 1 ] && printf '%s\n' "$lall" | grep -q "^${BIND_IP_RE}:${port}\$"; then
+        item_ok "P3. 主機監聽 $port" "只在 $BIND_IP 上（該埠的監聽行恰為一條）"
+      elif [ "$lcnt" != 1 ]; then
+        item_fail "P3. 主機監聽 $port 綁定" "該埠有 ${lcnt} 條監聽（應恰 1 條 ${BIND_IP}:${port}）：$(printf '%s' "$lall" | tr '\n' ' ')"
       else
-        item_fail "P3. 主機監聽 $port 綁定" "沒有監聽在 $BIND_IP 上"
+        item_fail "P3. 主機監聽 $port 綁定" "監聽位址不符：$(printf '%s' "$lall" | tr '\n' ' ')"
       fi
     else
       if printf '%s\n' "$POST_LISTEN" | grep -qE ":${port}\$"; then

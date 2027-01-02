@@ -30,16 +30,22 @@
 #       → 先在台上以該位址跑 docker compose config（--format json）核對 80/443/12300
 #       只綁該位址（0.0.0.0／:: 一律不允許；也順帶驗證 compose 支援 !override，≥v2.24）
 #       → compose up -d（pull_policy: never，映像不存在直接報錯，不連 registry）→
-#       等容器健康（最多 240 秒）→ docker inspect／docker port 逐項核對：容器實際
-#       image ID／digest、埠綁定位址、去敏的 CMD／entrypoint／env 鍵／掛載紀錄。
+#       等容器健康（最多 240 秒）→ docker inspect／docker port／主機監聽逐項硬核對：
+#       容器實際 image ID／digest、entrypoint／Cmd 與 compose 預期一致、掛載全是本批
+#       named volume（無 host bind）、env 鍵（project.testCaptcha 只能來自測試覆寫檔）、
+#       埠綁定集合恰為該位址三埠（compose config／docker port／inspect PortBindings／
+#       主機 ss 四源一致，多一條別的位址或 [::] 都 FAIL）。
 #       任何不符非零停，不是印完繼續。不啟用主備：不動 VIP、iptables、網卡。
 #       只有在兩台 verify 通過、Dispatcher 核對後才跑這段。
 #   sh deploy.sh cleanup [env檔] [--apply]
 #       段4「清場」：預設 dry-run，只印本批專屬資源清單（容器、資料卷、映像 tar、
-#       部署檔案、可刪的載入映像）；加 --apply 才真的移除——本批資料卷（名稱帶
-#       TRIAL_BATCH 標記）、映像 tar、compose 複本／.env／測試覆寫檔、部署目錄、
-#       本批載入且沒有其他容器使用的映像；最後輸出「零殘留核對」證據（容器、卷、
-#       目錄、80/443/12300 監聽、帳號資料隨卷移除）。不動無批次標記的既有資料。
+#       部署檔案、映像）；加 --apply 才真的移除——本批資料卷（名稱帶 TRIAL_BATCH
+#       標記）、映像 tar、compose 複本／.env／測試覆寫檔／block 紀錄檔、部署目錄，
+#       以及「本批新增（load 前紀錄為無）且 compose down 後沒有其他容器使用」的
+#       映像（部署前已存在或無紀錄可證明的一律保守保留並記原因）；最後輸出
+#       「零殘留核對」證據（容器用 compose project label 核對、卷、映像、目錄、
+#       80/443/12300 監聽、帳號資料隨卷移除；本批新增的映像殘留＝FAIL）。
+#       不動無批次標記的既有資料。
 #
 # 【部署紀錄】每個模式都把批次、主機、時間、SHA、映像身分、offline 標記、基準
 #   （TRIAL_BUILD_COMMIT）與差異、指令、exit code、結果與清理紀錄，逐行附加在
@@ -282,11 +288,12 @@ if [ "$MODE" = load ]; then
   echo "0/6 本機 compose config 驗證 OK（綁定位址以 up 段逐台核對）"
   log_line "step=local-compose-config exit=0"
 
-  # 0b. 固定驗證碼不進正式檔（部署端第二道擋；Test driver 的 TRIAL_EXTRA_COMPOSE 是核准的測試覆寫，不在此限）
+  # 0b. 固定驗證碼不進正式檔（部署端第二道擋；Test driver 的 TRIAL_EXTRA_COMPOSE 是核准的測試覆寫，不在此限）。
+  #     只掃非註解行（行首 # 含縮排的註解行排除）——檔內說明文字可以提 testCaptcha，但實際鍵/值出現就擋
   for f in "$PRODUCT_COMPOSE" "$TRIAL_COMPOSE" "$ENV_FILE"; do
-    if grep -qiE 'testcaptcha' "$f" 2>/dev/null; then
+    if grep -vE '^[[:space:]]*#' "$f" 2>/dev/null | grep -qiE 'testcaptcha'; then
       echo "deploy FAILED：$f 內含 testCaptcha（固定驗證碼只能存在 Test driver 的測試覆寫檔，不進正式 compose 與 .env）" >&2
-      log_line "step=captcha-check exit=1 file=$f result=含 testCaptcha"
+      log_line "step=captcha-check exit=1 file=$f result=非註解行含 testCaptcha"
       exit 1
     fi
   done
@@ -398,7 +405,13 @@ if [ "$MODE" = load ]; then
         ;;
     esac
 
-    # 4. docker load（絕不 pull）
+    # 4. docker load（絕不 pull）——先記錄「本批第一次 load 前」主機上已有的 image Id
+    #    （cleanup 段據此證明「本批新增」；同批重跑沿用第一次的紀錄，不覆寫）
+    if ! grep -q "host=${entry} step=pre-images " "$LOG" 2>/dev/null; then
+      pre_app=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$APP_REF' 2>/dev/null" | tr -d '\r\n' || true)
+      pre_pg=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$PG_REF' 2>/dev/null" | tr -d '\r\n' || true)
+      log_line "host=${entry} step=pre-images app_ref='$APP_REF' app_id='${pre_app:-無（本批新增）}' pg_ref='$PG_REF' pg_id='${pre_pg:-無（本批新增）}'"
+    fi
     load_out=$($SSH "$entry" "docker load -i '$REMOTE_TAR_REL'" 2>&1)
     load_rc=$?
     printf '%s\n' "$load_out" | sed "s/^/[$entry]   /"
@@ -736,6 +749,24 @@ if bad:
 print("CFG_OK")
 PYEOF
 )
+  # 各服務 entrypoint/command 的預期值（從同一份 config JSON 取；config 字串形式照 shlex 切成陣列，
+  # 與 docker inspect 的 JSON 同型才能比對；config 沒覆寫＝null＝映像預設，身分由 image ID 保證，不比對）
+  EXPECT_PY=$(cat <<'PYEOF'
+import json, shlex, sys
+c = json.load(sys.stdin)
+for name in ("nginxwebui", "keepalived", "postgres"):
+    svc = c.get("services", {}).get(name, {})
+    ep = svc.get("entrypoint")
+    cmd = svc.get("command")
+    if isinstance(ep, str):
+        ep = shlex.split(ep)
+    if isinstance(cmd, str):
+        cmd = shlex.split(cmd)
+    # json.dumps 用緊湊分隔符（與 docker inspect 的 {{json}} 同格式，字串可直接相等比對）
+    print(f"EXPECT_ep_{name}={json.dumps(ep, separators=(',', ':'))}")
+    print(f"EXPECT_cmd_{name}={json.dumps(cmd, separators=(',', ':'))}")
+PYEOF
+)
   for entry in $TRIAL_NODES; do
     bind_ip=$(bind_ip_of "$entry")
     echo
@@ -765,6 +796,8 @@ PYEOF
     fi
     echo "[$entry] 1/4 compose config 綁定核對 OK（三埠全綁 ${bind_ip}，無 0.0.0.0/::）"
     log_line "host=${entry} step=config-bind exit=0 bind_ip=$bind_ip"
+    # 各服務 entrypoint/command 預期（同一份 config JSON；空＝映像預設不比對）
+    expect_out=$(printf '%s' "$cfg_json" | python3 -c "$EXPECT_PY" 2>/dev/null || true)
 
     # 2. compose up -d（pull_policy never；映像不存在會直接報錯，不連 registry）
     echo "[$entry] 2/4 compose up -d"
@@ -810,7 +843,8 @@ PYEOF
     echo "[$entry] 3/4 容器全部健康"
     log_line "host=${entry} step=wait-healthy exit=0"
 
-    # 4. docker inspect／docker port 逐項核對（實際狀態、映像身分、綁定、去敏記錄）
+    # 4. 啟動後核對（docker inspect／docker port／主機監聽；綁定集合必須「恰為」${bind_ip} 的三埠，
+    #    多一條別的位址、少一條、[::] 全介面都算 FAIL）
     inspect_fail=""
     for svc in nginxwebui keepalived postgres; do
       cid=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps -q '$svc'" 2>/dev/null | tr -d '\r\n' || true)
@@ -821,9 +855,11 @@ PYEOF
         break
       fi
       img_id=$($SSH "$entry" "docker inspect --format '{{.Image}}' '$cid'" 2>/dev/null || true)
-      meta=$($SSH "$entry" "docker inspect --format '{{json .Config.Cmd}} {{json .Config.Entrypoint}}' '$cid'" 2>/dev/null || true)
+      ep_out=$($SSH "$entry" "docker inspect --format '{{json .Config.Entrypoint}}' '$cid'" 2>/dev/null | tr -d '\r\n' || true)
+      cmd_out=$($SSH "$entry" "docker inspect --format '{{json .Config.Cmd}}' '$cid'" 2>/dev/null | tr -d '\r\n' || true)
       envkeys=$($SSH "$entry" "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' '$cid'" 2>/dev/null | cut -d= -f1 | tr '\n' ',' | sed 's/,$//' || true)
-      mounts=$($SSH "$entry" "docker inspect --format '{{range .Mounts}}{{.Name}}:{{.Destination}} {{end}}' '$cid'" 2>/dev/null || true)
+      mounts=$($SSH "$entry" "docker inspect --format '{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}} {{end}}' '$cid'" 2>/dev/null || true)
+      meta="ep=${ep_out:-?} cmd=${cmd_out:-?}"
       case "$svc" in
         nginxwebui|keepalived)
           if [ "$img_id" != "$TRIAL_IMAGE_ID" ]; then
@@ -841,33 +877,99 @@ PYEOF
           fi
           ;;
       esac
-      echo "[$entry]   ${svc}：image=${img_id:0:19}… cmd/entrypoint=$meta env_keys=$envkeys mounts=$mounts"
-      log_line "host=${entry} step=inspect item=$svc image='${img_id:-?}' cmd_entrypoint='$meta' env_keys='$envkeys' mounts='$mounts' result=去敏記錄"
+      # entrypoint/command 與 compose 預期一致（config 有覆寫才比對；null＝映像預設）
+      exp_ep=$(printf '%s\n' "$expect_out" | sed -n "s/^EXPECT_ep_${svc}=//p")
+      exp_cmd=$(printf '%s\n' "$expect_out" | sed -n "s/^EXPECT_cmd_${svc}=//p")
+      if [ -n "$exp_ep" ] && [ "$exp_ep" != null ] && [ "$exp_ep" != "$ep_out" ]; then
+        echo "[$entry] FAILED：$svc 的 Entrypoint 與 compose 預期不符：期望 ${exp_ep}，實際 ${ep_out:-?}" >&2
+        log_line "host=${entry} step=inspect exit=1 item=$svc entrypoint_expect='$exp_ep' entrypoint_actual='${ep_out:-?}' diff=不符"
+        inspect_fail=1
+      fi
+      if [ -n "$exp_cmd" ] && [ "$exp_cmd" != null ] && [ "$exp_cmd" != "$cmd_out" ]; then
+        echo "[$entry] FAILED：$svc 的 Cmd 與 compose 預期不符：期望 ${exp_cmd}，實際 ${cmd_out:-?}" >&2
+        log_line "host=${entry} step=inspect exit=1 item=$svc cmd_expect='$exp_cmd' cmd_actual='${cmd_out:-?}' diff=不符"
+        inspect_fail=1
+      fi
+      # mounts：每一條都必須是本批 named volume（Type=volume、名稱帶 _${TRIAL_BATCH} 後綴）——
+      # host bind mount、匿名卷、非本批卷都算 FAIL
+      m_bad=""
+      for m in $mounts; do
+        mtype=${m%%:*}
+        mrest=${m#*:}
+        mname=${mrest%%:*}
+        if [ "$mtype" != volume ] || ! printf '%s' "$mname" | grep -qE "_${TRIAL_BATCH}\$"; then
+          m_bad="${m_bad}${m} "
+        fi
+      done
+      if [ -n "$m_bad" ]; then
+        echo "[$entry] FAILED：$svc 有非本批的掛載（應全是 nginxwebui_*_${TRIAL_BATCH} named volume，不得有 host bind 或其他卷）：${m_bad}" >&2
+        log_line "host=${entry} step=inspect exit=1 item=$svc mounts_bad='$m_bad'"
+        inspect_fail=1
+      fi
+      # env 鍵歸因：project.testCaptcha 只能來自 TRIAL_EXTRA_COMPOSE 的覆寫檔（值不記錄）
+      case ",${envkeys}," in
+        *",project.testCaptcha,"*)
+          if [ -z "$TRIAL_EXTRA_COMPOSE" ]; then
+            echo "[$entry] FAILED：$svc 的 env 出現 project.testCaptcha 但沒設 TRIAL_EXTRA_COMPOSE（固定碼只能來自 Test driver 的測試覆寫檔）" >&2
+            log_line "host=${entry} step=inspect exit=1 item=$svc env_key=project.testCaptcha source=unknown"
+            inspect_fail=1
+          else
+            echo "[$entry]   ${svc}：env 有 project.testCaptcha（來自 0/4 已核對存在的測試覆寫檔，值不記錄）"
+            log_line "host=${entry} step=inspect item=$svc env_key=project.testCaptcha source=extra-compose"
+          fi
+          ;;
+      esac
+      echo "[$entry]   ${svc}：image=${img_id:0:19}… ${meta} env_keys=$envkeys mounts=$mounts"
+      log_line "host=${entry} step=inspect item=$svc image='${img_id:-?}' entrypoint='${ep_out:-?}' cmd='${cmd_out:-?}' env_keys='$envkeys' mounts='$mounts' result=去敏記錄"
       [ -n "$inspect_fail" ] && break
     done
-    # 埠綁定實際核對（docker port ＋ 主機監聽；只允許 ${bind_ip}）
+    # 埠綁定「恰為」核對：compose config（1/4 已核對）＋docker port＋docker inspect PortBindings＋主機 ss 四源一致
     if [ -z "$inspect_fail" ]; then
       app_cid=$($SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps -q nginxwebui" 2>/dev/null | tr -d '\r\n' || true)
       mapped=$($SSH "$entry" "docker port '$app_cid'" 2>/dev/null || true)
-      for port in 12300 80 443; do
-        if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> ${bind_ip}:${port}\$" && \
-           ! printf '%s\n' "$mapped" | grep -Eq "(0\.0\.0\.0|\[::\]):${port}"; then
-          echo "[$entry]   埠 ${bind_ip}:${port} 綁定 OK"
-          log_line "host=${entry} step=port-check item=$port exit=0 bind=$bind_ip"
+      pb=$($SSH "$entry" "docker inspect --format '{{range \$k, \$v := .HostConfig.PortBindings}}{{\$k}}={{json \$v}}
+{{end}}' '$app_cid'" 2>/dev/null || true)
+      for pair in 8080:12300 80:80 443:443; do
+        tgt=${pair%%:*}
+        pub=${pair#*:}
+        # docker port：該 target 的行必須恰 1 行且是 bind_ip:pub（多一條別的位址／[::]／0.0.0.0 都會抓到）
+        plines=$(printf '%s\n' "$mapped" | grep -E "^${tgt}/tcp -> " || true)
+        pcount=$(printf '%s\n' "$plines" | grep -c .)
+        port_ok=0
+        if [ "$pcount" = 1 ] && printf '%s\n' "$plines" | grep -qE "^${tgt}/tcp -> ${bind_ip}:${pub}\$"; then
+          port_ok=1
+        fi
+        # docker inspect PortBindings：該 key 恰一個 HostIp=bind_ip／HostPort=pub（多元素＝多綁定）
+        if ! printf '%s\n' "$pb" | grep -qxF "${tgt}/tcp=[{\"HostIp\":\"${bind_ip}\",\"HostPort\":\"${pub}\"}]"; then
+          port_ok=0
+        fi
+        if [ "$port_ok" = 1 ]; then
+          echo "[$entry]   埠 ${bind_ip}:${pub}（target ${tgt}）綁定 OK（docker port 與 inspect PortBindings 一致）"
+          log_line "host=${entry} step=port-check item=${tgt} exit=0 bind=$bind_ip pub=$pub"
         else
-          echo "[$entry] FAILED：埠 $port 綁定不符（docker port 全輸出：$(printf '%s' "$mapped" | tr '\n' ' '))" >&2
-          log_line "host=${entry} step=port-check item=$port exit=1 result=非預期綁定"
+          echo "[$entry] FAILED：埠 ${tgt}→${pub} 綁定不符（docker port：$(printf '%s' "$plines" | tr '\n' ' ' )；PortBindings：$(printf '%s' "$pb" | tr '\n' ' ' )）" >&2
+          log_line "host=${entry} step=port-check item=${tgt} exit=1 docker_port='$(printf '%s' "$plines" | tr '\n' ' ')' portbindings='$(printf '%s' "$pb" | tr '\n' ' ')'"
           inspect_fail=1
         fi
       done
+      # docker port 總行數恰 3（多出任何 target 也算 FAIL）＋ PortBindings 非空行恰 3
+      m_total=$(printf '%s\n' "$mapped" | grep -c .)
+      pb_total=$(printf '%s\n' "$pb" | grep -c .)
+      if [ "$m_total" != 3 ] || [ "$pb_total" != 3 ]; then
+        echo "[$entry] FAILED：發佈埠總數不符（docker port ${m_total} 行／PortBindings ${pb_total} 行，應各恰 3）" >&2
+        log_line "host=${entry} step=port-check item=total exit=1 docker_port_lines=$m_total portbinding_lines=$pb_total"
+        inspect_fail=1
+      fi
       listen=$($SSH "$entry" "ss -ltn 2>/dev/null | awk '{print \$4}'" 2>/dev/null || true)
       for port in 12300 80 443; do
-        if printf '%s\n' "$listen" | grep -q "^${bind_ip}:${port}\$" && \
-           ! printf '%s\n' "$listen" | grep -qE "(0\.0\.0\.0|\[|\*):${port}\$"; then
-          echo "[$entry]   主機監聽 ${bind_ip}:${port} OK"
+        # 主機監聽「恰為」：該埠的監聽行集合必須只有 bind_ip:port 一條（0.0.0.0、[::]、*、其他位址都算 FAIL）
+        l_all=$(printf '%s\n' "$listen" | grep -E ":${port}\$" || true)
+        l_cnt=$(printf '%s\n' "$l_all" | grep -c .)
+        if [ "$l_cnt" = 1 ] && printf '%s\n' "$l_all" | grep -q "^${bind_ip}:${port}\$"; then
+          echo "[$entry]   主機監聽 ${bind_ip}:${port} OK（無其他位址／全介面監聽）"
         else
-          echo "[$entry] FAILED：主機埠 $port 監聽不符（應只在 $bind_ip 上）" >&2
-          log_line "host=${entry} step=listen-check item=$port exit=1 result=非預期監聽"
+          echo "[$entry] FAILED：主機埠 $port 監聽不符（該埠的監聽行：$(printf '%s' "$l_all" | tr '\n' ' ')，應恰為 ${bind_ip}:${port}）" >&2
+          log_line "host=${entry} step=listen-check item=$port exit=1 listen='$(printf '%s' "$l_all" | tr '\n' ' ')'"
           inspect_fail=1
         fi
       done
@@ -902,27 +1004,28 @@ if [ "$MODE" = cleanup ]; then
     img_pg_used=$($SSH "$entry" "docker ps -aq --filter ancestor='$PG_REF' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
     img_app_has=$($SSH "$entry" "docker image inspect --format 'yes' '$APP_REF' 2>/dev/null || true")
     img_pg_has=$($SSH "$entry" "docker image inspect --format 'yes' '$PG_REF' 2>/dev/null || true")
+    # 「本批第一次 load 前」的映像紀錄（load 段寫進 log；沒有紀錄＝沒證據證明本批新增，cleanup 只能保守保留）
+    pre_line=$(grep -m1 "host=${entry} step=pre-images " "$LOG" 2>/dev/null || true)
+    pre_app=$(printf '%s' "$pre_line" | sed -n "s/.* app_id='\([^']*\)'.*/\1/p")
+    pre_pg=$(printf '%s' "$pre_line" | sed -n "s/.* pg_id='\([^']*\)'.*/\1/p")
     echo "[$entry]   容器：${cont:-（無）}"
     echo "[$entry]   資料卷：${vols:-（無）}"
     echo "[$entry]   映像 tar（\$HOME/${REMOTE_TAR_REL}）：${tar_exists:-?}"
     echo "[$entry]   部署檔案（\$HOME/${TRIAL_DIR}）：${dir_files:-（無／目錄不存在）}"
-    if [ "$img_app_has" = yes ] && [ -z "$img_app_used" ]; then
-      echo "[$entry]   映像 ${APP_REF}：本批載入、沒有其他容器使用 → 可刪"
-    elif [ "$img_app_has" = yes ]; then
-      echo "[$entry]   映像 ${APP_REF}：仍有容器使用（${img_app_used}）→ 保留"
+    if [ "$img_app_has" = yes ]; then
+      echo "[$entry]   映像 ${APP_REF}：在（--apply 時以 compose down 後重查＋load 前紀錄決定：本批新增且未共用才刪）"
     else
       echo "[$entry]   映像 ${APP_REF}：不在（已刪或未載入）"
     fi
-    if [ "$img_pg_has" = yes ] && [ -z "$img_pg_used" ]; then
-      echo "[$entry]   映像 ${PG_REF}：沒有其他容器使用 → 可刪"
-    elif [ "$img_pg_has" = yes ]; then
-      echo "[$entry]   映像 ${PG_REF}：仍有容器使用（${img_pg_used}）→ 保留"
+    if [ "$img_pg_has" = yes ]; then
+      echo "[$entry]   映像 ${PG_REF}：在（--apply 時以 compose down 後重查＋load 前紀錄決定：本批新增且未共用才刪）"
     else
       echo "[$entry]   映像 ${PG_REF}：不在（已刪或未載入）"
     fi
-    log_line "host=${entry} step=cleanup-list containers='${cont:-none}' volumes='${vols:-none}' tar=${tar_exists:-?} dir_files='${dir_files:-none}'"
+    [ -n "$pre_line" ] && echo "[$entry]   load 前紀錄：app=${pre_app:-（本批新增）}、pg=${pre_pg:-（本批新增）}" || echo "[$entry]   load 前紀錄：無（--apply 時映像只能保守保留）"
+    log_line "host=${entry} step=cleanup-list containers='${cont:-none}' volumes='${vols:-none}' tar=${tar_exists:-?} dir_files='${dir_files:-none}' pre_images='${pre_line:-none}'"
     if [ "$APPLY" != 1 ]; then
-      echo "[$entry]   （dry-run：加 --apply 才會移除以上本批項目——容器、卷、tar、部署檔案，與沒有其他容器使用的載入映像——並做零殘留核對）"
+      echo "[$entry]   （dry-run：加 --apply 才會移除以上本批項目——容器、卷、tar、部署檔案含 block 紀錄檔，與「本批新增且未共用」的映像（以 compose down 後重查＋load 前紀錄判定）——並做零殘留核對）"
       continue
     fi
 
@@ -958,8 +1061,8 @@ if [ "$MODE" = cleanup ]; then
         cleanup_rc=1
       fi
     fi
-    # 部署檔案（compose 複本、.env、測試覆寫檔）與部署目錄
-    rm_files=".env $(remote_deploy_files)"
+    # 部署檔案（compose 複本、.env、測試覆寫檔、block/unblock 紀錄檔）與部署目錄
+    rm_files=".env $(remote_deploy_files) block-${TRIAL_BATCH}.log"
     if $SSH "$entry" "cd '$TRIAL_DIR' && rm -f $rm_files && cd '$HOME' && rmdir '$TRIAL_DIR' 2>/dev/null || true"; then
       echo "[$entry]   已移除部署檔案（${rm_files}）與空的部署目錄"
       log_line "host=${entry} step=cleanup-apply item=deploy-files exit=0 files='$rm_files'"
@@ -968,33 +1071,34 @@ if [ "$MODE" = cleanup ]; then
       log_line "host=${entry} step=cleanup-apply item=deploy-files exit=1"
       cleanup_rc=1
     fi
-    # 映像：本批載入且沒有其他容器使用才刪（可證明未共用；共用中就保留並記錄）
-    if [ "$img_app_has" = yes ] && [ -z "$img_app_used" ]; then
-      if $SSH "$entry" "docker rmi '$APP_REF' >/dev/null"; then
-        echo "[$entry]   已移除映像 ${APP_REF}（沒有其他容器使用）"
-        log_line "host=${entry} step=cleanup-apply item=image-app exit=0"
+    # 映像：compose down 之後重查——只刪「本批新增（load 前紀錄為無）且沒有其他容器使用」的；
+    # 部署前已存在、沒有 load 前紀錄可證明、或仍有其他容器使用的一律保留並記原因
+    for img in APP PG; do
+      if [ "$img" = APP ]; then img_ref=$APP_REF; img_pre=$pre_app; img_item=image-app; else img_ref=$PG_REF; img_pre=$pre_pg; img_item=image-pg; fi
+      img_has=$($SSH "$entry" "docker image inspect --format 'yes' '$img_ref' 2>/dev/null || true")
+      [ "$img_has" = yes ] || continue
+      img_id_now=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$img_ref'" 2>/dev/null | tr -d '\r\n' || true)
+      img_used2=$($SSH "$entry" "docker ps -aq --filter ancestor='$img_ref' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
+      if [ -n "$img_used2" ]; then
+        echo "[$entry]   映像 $img_ref 保留（仍有其他容器使用：${img_used2}）"
+        log_line "host=${entry} step=cleanup-apply item=$img_item result=keep used='${img_used2}'"
+      elif [ -z "$pre_line" ]; then
+        echo "[$entry]   映像 $img_ref 保留（沒有本批 load 前紀錄，無法證明是本批新增——保守不刪）"
+        log_line "host=${entry} step=cleanup-apply item=$img_item result=keep reason=no-pre-images-record"
+      elif [ -n "$img_pre" ] && [ "$img_pre" = "$img_id_now" ]; then
+        echo "[$entry]   映像 $img_ref 保留（load 前已存在同一映像 ${img_pre}，非本批新增）"
+        log_line "host=${entry} step=cleanup-apply item=$img_item result=keep reason=pre-existing id='$img_pre'"
       else
-        echo "[$entry]   移除映像 $APP_REF 失敗" >&2
-        log_line "host=${entry} step=cleanup-apply item=image-app exit=1"
-        cleanup_rc=1
+        if $SSH "$entry" "docker rmi '$img_ref' >/dev/null"; then
+          echo "[$entry]   已移除映像 ${img_ref}（本批新增且沒有其他容器使用）"
+          log_line "host=${entry} step=cleanup-apply item=$img_item exit=0 result=removed"
+        else
+          echo "[$entry]   移除映像 $img_ref 失敗" >&2
+          log_line "host=${entry} step=cleanup-apply item=$img_item exit=1"
+          cleanup_rc=1
+        fi
       fi
-    else
-      echo "[$entry]   映像 $APP_REF 保留（不在或仍有容器使用：${img_app_used:-無}）"
-      log_line "host=${entry} step=cleanup-apply item=image-app result=keep used='${img_app_used:-none}'"
-    fi
-    if [ "$img_pg_has" = yes ] && [ -z "$img_pg_used" ]; then
-      if $SSH "$entry" "docker rmi '$PG_REF' >/dev/null"; then
-        echo "[$entry]   已移除映像 ${PG_REF}（沒有其他容器使用）"
-        log_line "host=${entry} step=cleanup-apply item=image-pg exit=0"
-      else
-        echo "[$entry]   移除映像 $PG_REF 失敗" >&2
-        log_line "host=${entry} step=cleanup-apply item=image-pg exit=1"
-        cleanup_rc=1
-      fi
-    else
-      echo "[$entry]   映像 $PG_REF 保留（不在或仍有容器使用：${img_pg_used:-無}）"
-      log_line "host=${entry} step=cleanup-apply item=image-pg result=keep used='${img_pg_used:-none}'"
-    fi
+    done
 
     # ---- 零殘留核對（逐項證據；任一不符 cleanup_rc=1）----
     echo "[$entry] 零殘留核對："
@@ -1005,13 +1109,14 @@ if [ "$MODE" = cleanup ]; then
       log_line "host=${entry} step=teardown-check item=ssh exit=1 result=unreachable"
       cleanup_rc=1
     else
-    # 1 容器
-    r_cont=$($SSH "$entry" "docker ps -a --format '{{.Names}}' | grep -E '^${PROJECT_NAME}' | tr '\n' ' '" 2>/dev/null || true)
+    # 1 容器（用 compose project label 核對：產品 compose 的 container_name 是固定名稱，
+    #   不帶 project 前綴，用名字前綴會假 PASS；label 才是「本批容器」的可靠證據）
+    r_cont=$($SSH "$entry" "docker ps -a --filter label=com.docker.compose.project='${PROJECT_NAME}' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
     if [ -z "$r_cont" ]; then
-      echo "[$entry]   [PASS] 無本批容器（docker ps -a 無 ${PROJECT_NAME} 前綴）"
-      log_line "host=${entry} step=teardown-check item=containers exit=0"
+      echo "[$entry]   [PASS] 無本批容器（compose project label=${PROJECT_NAME}）"
+      log_line "host=${entry} step=teardown-check item=containers exit=0 label='${PROJECT_NAME}'"
     else
-      echo "[$entry]   [FAIL] 還有容器：$r_cont" >&2
+      echo "[$entry]   [FAIL] 還有本批容器（label=${PROJECT_NAME}）：$r_cont" >&2
       log_line "host=${entry} step=teardown-check item=containers exit=1 names='$r_cont'"
       cleanup_rc=1
     fi
@@ -1025,15 +1130,31 @@ if [ "$MODE" = cleanup ]; then
       log_line "host=${entry} step=teardown-check item=volumes exit=1 names='$r_vols'"
       cleanup_rc=1
     fi
-    # 3 映像
-    r_img=$($SSH "$entry" "docker image inspect --format 'yes' '$APP_REF' 2>/dev/null || true")
-    if [ "$r_img" != yes ]; then
-      echo "[$entry]   [PASS] 映像 $APP_REF 已移除"
-      log_line "host=${entry} step=teardown-check item=image exit=0"
-    else
-      echo "[$entry]   [WARN] 映像 $APP_REF 還在（已記保留原因；證據見 cleanup-apply 記錄）"
-      log_line "host=${entry} step=teardown-check item=image result=kept"
-    fi
+    # 3 映像（app 與 pg 都核對：本批新增且無人使用卻殘留＝FAIL；部署前已存在／仍被其他容器使用／無紀錄可證明＝WARN 並記原因）
+    for img in APP PG; do
+      if [ "$img" = APP ]; then img_ref=$APP_REF; img_pre=$pre_app; img_item=image-app; else img_ref=$PG_REF; img_pre=$pre_pg; img_item=image-pg; fi
+      r_img=$($SSH "$entry" "docker image inspect --format 'yes' '$img_ref' 2>/dev/null || true")
+      if [ "$r_img" != yes ]; then
+        echo "[$entry]   [PASS] 映像 $img_ref 已移除（或從未載入）"
+        log_line "host=${entry} step=teardown-check item=$img_item exit=0"
+        continue
+      fi
+      r_used=$($SSH "$entry" "docker ps -aq --filter ancestor='$img_ref' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
+      if [ -n "$r_used" ]; then
+        echo "[$entry]   [WARN] 映像 $img_ref 還在：仍被其他容器使用（${r_used}），保留"
+        log_line "host=${entry} step=teardown-check item=$img_item result=kept used='$r_used'"
+      elif [ -n "$img_pre" ]; then
+        echo "[$entry]   [WARN] 映像 $img_ref 還在：load 前已存在（非本批新增），保留"
+        log_line "host=${entry} step=teardown-check item=$img_item result=kept reason=pre-existing"
+      elif [ -z "$pre_line" ]; then
+        echo "[$entry]   [WARN] 映像 $img_ref 還在：沒有 load 前紀錄可證明是本批新增，保守保留"
+        log_line "host=${entry} step=teardown-check item=$img_item result=kept reason=no-record"
+      else
+        echo "[$entry]   [FAIL] 映像 $img_ref 是本批新增且無人使用卻還在（移除失敗？）" >&2
+        log_line "host=${entry} step=teardown-check item=$img_item exit=1 result=本批新增未移除"
+        cleanup_rc=1
+      fi
+    done
     # 4 部署目錄
     r_dir=$($SSH "$entry" "ls -A '$TRIAL_DIR' 2>/dev/null | tr '\n' ' '" 2>/dev/null || true)
     if [ -z "$r_dir" ]; then
