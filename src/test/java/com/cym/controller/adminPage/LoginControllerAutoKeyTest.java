@@ -19,6 +19,7 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
+import com.cym.service.PasswordVerifier;
 import com.cym.service.SettingService;
 import com.cym.sqlhelper.bean.Sort;
 import com.cym.testsupport.FakeContext;
@@ -74,6 +75,10 @@ class LoginControllerAutoKeyTest {
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 		ReflectUtil.setFieldValue(controller, "m", m);
+		PasswordVerifier passwordVerifier = new PasswordVerifier();
+		ReflectUtil.setFieldValue(passwordVerifier, "adminService", adminService);
+		ReflectUtil.setFieldValue(passwordVerifier, "m", m);
+		ReflectUtil.setFieldValue(controller, "passwordVerifier", passwordVerifier);
 		LongSupplier fixed = () -> NOW;
 		ReflectUtil.setFieldValue(controller, "clock", fixed);
 
