@@ -137,6 +137,10 @@ volumes:
     name: ${PROJECT}_geoip
   nginxwebui_waf:
     name: ${PROJECT}_waf
+  nginxwebui_upgrade:
+    name: ${PROJECT}_upgrade
+  nginxwebui_backup:
+    name: ${PROJECT}_backup
 EOF
 
 # ---------- helpers ----------
@@ -245,7 +249,7 @@ wait_crowdsec() {
 
 # ---------- setup ----------
 echo "== starting stack (project $PROJECT, $NWU_IMAGE + $CS_IMAGE, security profile)"
-if ! dc --profile security up -d >"$WORK/up.log" 2>&1; then
+if ! dc --profile security up -d nginxwebui postgres crowdsec >"$WORK/up.log" 2>&1; then
   cat "$WORK/up.log"
   fail setup "docker compose up failed"
   exit 1

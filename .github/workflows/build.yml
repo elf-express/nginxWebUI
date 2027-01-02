@@ -4,7 +4,7 @@ name: Build & Test
 # 快轉 release 不重跑測試；推送 v* tag 或手動重跑既有 tag 由 release.yml 確認該提交的 ci 後發布。
 # build = Maven（含 JUnit／前端測試）+ Node 單元測試；
 # e2e = Playwright E2E，SQLite 全套依耗時表分 12 片 + PostgreSQL smoke，13 片並行（E-505 分 8 片，E-859 改 12 片）；
-# image = 建映像後跑 Lua 單元／smoke 與 keepalived 啟動腳本的單元測試，再起 nginxwebui 容器跑 09-realip。
+# image = 建映像後跑 Lua 單元／smoke 與 keepalived 啟動腳本的單元測試、線上升版的真容器測試，再起 nginxwebui 容器跑 09-realip。
 on:
   push:
     branches: [dev, 'hotfix/**']
@@ -179,6 +179,11 @@ jobs:
 
       - name: Keepalived launcher unit tests
         run: sh docker/test/keepalived-unit.sh "$IMAGE"
+
+      # 用這個映像起整個 Compose 專案，真的升版與退回；要在固定名稱 nginxwebui 的容器啟動之前跑
+      - name: Online upgrade (real containers)
+        timeout-minutes: 25
+        run: sh docker/test/upgrade-e2e.sh "$IMAGE"
 
       - name: Lua smoke (CrowdSec bouncer under nginx)
         run: sh docker/test/lua-smoke.sh "$IMAGE"

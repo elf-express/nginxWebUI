@@ -126,6 +126,10 @@ volumes:
     name: ${PROJECT}_geoip
   nginxwebui_waf:
     name: ${PROJECT}_waf
+  nginxwebui_upgrade:
+    name: ${PROJECT}_upgrade
+  nginxwebui_backup:
+    name: ${PROJECT}_backup
 EOF
 
 # csrf_token : the token the backend handed out in the NWUI_CSRF cookie; empty before the first admin page is read
@@ -179,7 +183,7 @@ ok() { case "$1" in *'"success":true'*) return 0 ;; esac; return 1; }
 # ---------- setup ----------
 write_env "$MACHINE_PASS"
 echo "== starting stack (project $PROJECT, $NWU_IMAGE + $CS_IMAGE, security profile)"
-if ! dc --profile security up -d >"$WORK/up.log" 2>&1; then
+if ! dc --profile security up -d nginxwebui postgres crowdsec >"$WORK/up.log" 2>&1; then
   cat "$WORK/up.log"
   fail setup "docker compose up failed"
   exit 1
