@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,6 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -296,6 +299,13 @@ class UpgradeJobTest {
 	}
 
 	@Test
+	void nginxThatWillNotBeRestartedIsNotRequired() throws Exception {
+		host.overrides.put(" check-nginx nginx /home/nginxWebUI/nginx.conf ", new DockerCli.Result(0, "unusable\n", ""));
+		assertEquals(Phase.prepared, prepared().phase);
+		assertEquals(new BackupStore.Nginx(false, "nginx", "/home/nginxWebUI/nginx.conf", null), backups().context("job-2").nginx());
+	}
+
+	@Test
 	void preparedExpiresAfterThirtyMinutes() throws Exception {
 		assertEquals(Phase.prepared, prepared().phase);
 		commands.clear();
@@ -459,11 +469,43 @@ class UpgradeJobTest {
 
 	@Test
 	void theNewUpgraderFinishesTheJobWhenItStarts() throws Exception {
-		save(Phase.selfReplacing, "5.10.22");
+		confirmed();
 		own = "5.10.23";
 		job().resume();
-		assertFinished(List.of());
 		assertEquals(List.of(), commands);
+		tasks.remove(0).run();
+		assertFinished(List.of());
+		// 上次可能在寫 .env 之前就中斷，所以一律補寫；不再換自己一次
+		assertEquals(1, runs().size());
+		assertTrue(runs().get(0).endsWith(" set-env /srv/my app/prod.env 5.10.23"), runs().get(0));
+	}
+
+	@Test
+	void anUpgraderThatWasPutBackAfterwardsIsAWarning() throws Exception {
+		UpgradeProgress finished = save(Phase.done, "5.10.22");
+		finished.result = Result.success;
+		finished.write(dir);
+		own = "5.10.22";
+		job().resume();
+		assertFinished(List.of("upgraderOld"));
+		job().resume();
+		assertFinished(List.of("upgraderOld"));
+
+		// 已是新版、之後又手動升過、版號讀不到，都不是舊的；其他結果不管
+		for (String version : new String[] { "5.10.23", "5.10.30", null }) {
+			finished.write(dir);
+			own = version;
+			job().resume();
+			assertFinished(List.of());
+		}
+		own = "5.10.22";
+		for (Result result : List.of(Result.stopped, Result.rolledBack, Result.failed)) {
+			finished.result = result;
+			finished.write(dir);
+			job().resume();
+			assertEquals(List.of(), UpgradeProgress.read(dir).warnings, result.name());
+		}
+		assertEquals(List.of(), tasks);
 	}
 
 	@Test
@@ -488,11 +530,21 @@ class UpgradeJobTest {
 		assertTrue(host.lines().stream().noneMatch(line -> line.contains("--detach")));
 		// 退回舊版後由舊版自己寫；版號讀不到也不能說換好了
 		for (String version : new String[] { "5.10.22", null }) {
-			save(Phase.selfReplacing, "5.10.22");
+			reset();
+			confirmed();
 			own = version;
 			job().resume();
+			tasks.remove(0).run();
 			assertFinished(List.of("upgraderOld"));
 		}
+		// 重啟後 .env 還是寫不進去
+		reset();
+		confirmed();
+		own = "5.10.23";
+		host.overrides.put(" set-env ", failed);
+		job().resume();
+		tasks.remove(0).run();
+		assertFinished(List.of("upgraderOld"));
 	}
 
 	@Test
@@ -539,6 +591,302 @@ class UpgradeJobTest {
 		assertEquals(1, tasks.size());
 	}
 
+	@Test
+	void rollbackRestoresThenStartsOldImages() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		int before = world.events.size();
+		assertEquals(Phase.rollingBack, world.send(Op.rollback).phase);
+		assertEquals(before, world.events.size());
+		world.work();
+
+		List<String> events = world.events.subList(before, world.events.size());
+		List<Integer> order = new ArrayList<>();
+		for (String step : List.of("docker stop -t 60 nginxwebui-id keepalived-id crowdsec-id", "pg_restore --exit-on-error", BackupStore.SWAP, "tar --numeric-owner",
+				"up -d --no-deps --pull never nginxwebui keepalived crowdsec", "health 5.10.22", "set-env /srv/my app/prod.env 5.10.22", BackupStore.DROP_FAILED)) {
+			order.add(java.util.stream.IntStream.range(0, events.size()).filter(i -> events.get(i).contains(step)).findFirst().orElse(-1));
+		}
+		assertEquals(order.stream().sorted().distinct().toList(), order);
+		assertTrue(order.get(0) >= 0, order.toString());
+		world.assertRolledBack(null, null);
+		// 不連網路
+		assertTrue(events.stream().noneMatch(line -> line.startsWith("docker pull")));
+	}
+
+	@Test
+	void aFailedUpgradeRollsBackByItself() throws Exception {
+		for (String step : List.of("replace", "health")) {
+			World world = new World(Files.createDirectory(dir.resolve(step)));
+			world.prepared();
+			world.useTheNewVersion();
+			world.newVersionWorks = false;
+			world.failUp = step.equals("replace");
+			world.send(Op.execute);
+			world.work();
+			assertEquals(Phase.rollingBack, world.progress().phase);
+			world.work();
+			world.assertRolledBack(step, step.equals("replace") ? "start" : "health");
+		}
+	}
+
+	static List<Arguments> rollbackFailures() {
+		return List.of(
+				Arguments.of("damaged dump", (Breakage) world -> Files.writeString(world.backup().resolve("database.dump"), "damaged")),
+				Arguments.of("damaged settings", (Breakage) world -> Files.writeString(world.backup().resolve("settings.tar"), "damaged")),
+				Arguments.of("containers do not stop", (Breakage) world -> world.host.overrides.put("docker stop", World.FAILED)),
+				Arguments.of("database does not answer", (Breakage) world -> world.databaseReady = false),
+				Arguments.of("database cannot be swapped", (Breakage) world -> world.failSwap = true),
+				Arguments.of("old version does not start", (Breakage) world -> world.failUp = true),
+				Arguments.of("old version is not healthy", (Breakage) world -> world.oldVersionWorks = false),
+				Arguments.of("env file is not written", (Breakage) world -> world.host.overrides.put(" set-env ", World.FAILED)));
+	}
+
+	interface Breakage {
+		void apply(World world) throws IOException;
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("rollbackFailures")
+	void rollbackFailureKeepsTheSceneAndBackupPath(String name, Breakage breakage) throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		breakage.apply(world);
+		world.send(Op.rollback);
+		world.work();
+
+		UpgradeProgress now = world.progress();
+		assertEquals(Phase.done, now.phase);
+		assertEquals(Result.failed, now.result);
+		assertEquals("rollback", now.failedStep);
+		assertEquals("rollback", now.reason);
+		assertEquals(world.backup().toString(), now.backupPath);
+		assertEquals(List.of(), world.tasks);
+		world.assertNothingLost();
+		if (List.of("damaged dump", "containers do not stop", "database does not answer", "database cannot be swapped").contains(name)) {
+			assertEquals("NEW", world.databases.get(World.LIVE));
+			assertFalse(world.databases.containsValue(""));
+			assertEquals(world.newSettings, world.settings());
+		}
+		if (name.equals("damaged settings")) {
+			assertEquals(world.newSettings, world.settings());
+		}
+		// 資料庫與設定沒有都還原之前，不可起舊版
+		if (!name.startsWith("old version") && !name.startsWith("env file")) {
+			assertTrue(world.events.stream().noneMatch(line -> line.contains("NGINX_WEBUI_VERSION=5.10.22 ") && line.contains(" up -d ")));
+		}
+	}
+
+	@Test
+	void withoutAReadableBackupNothingIsTouched() throws Exception {
+		for (Phase phase : List.of(Phase.executing, Phase.rollingBack)) {
+			World world = new World(Files.createDirectory(dir.resolve(phase.name())));
+			world.prepared();
+			if (phase == Phase.rollingBack) {
+				world.send(Op.execute);
+				world.work();
+			}
+			world.send(phase == Phase.executing ? Op.execute : Op.rollback);
+			Files.writeString(world.backup().resolve("context.json"), "{");
+			int before = world.events.size();
+			world.work();
+			assertEquals(List.of(), world.events.subList(before, world.events.size()));
+			assertEquals(Result.failed, world.progress().result);
+			assertEquals(phase == Phase.executing ? "replace/backup" : "rollback/rollback", world.progress().failedStep + "/" + world.progress().reason);
+			assertEquals(world.backup().toString(), world.progress().backupPath);
+			assertEquals(List.of(), world.tasks);
+		}
+	}
+
+	@Test
+	void rollbackOnPreparedOnlyUnlocks() throws Exception {
+		World world = new World(dir);
+		world.prepared();
+		int before = world.events.size();
+		UpgradeProgress answer = world.send(Op.rollback);
+		assertEquals(Phase.done, answer.phase);
+		assertEquals(Result.stopped, answer.result);
+		assertNull(answer.failedStep);
+		assertNull(answer.reason);
+		assertEquals(before, world.events.size());
+		assertEquals(List.of(), world.tasks);
+		assertEquals(Set.of(World.LIVE), world.databases.keySet());
+		// 解除鎖定後可以再開始
+		world.job = "job-2";
+		world.prepared();
+	}
+
+	@Test
+	void everythingIsRefusedWhileRollingBack() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.send(Op.rollback);
+		for (Op op : List.of(Op.prepare, Op.execute, Op.confirm, Op.rollback)) {
+			assertEquals("phase", world.send(op).refused, op.name());
+		}
+		assertEquals(1, world.tasks.size());
+	}
+
+	static List<Arguments> interruptedPhases() {
+		return List.of(
+				Arguments.of("preparing", "done/stopped/null/interrupted"),
+				Arguments.of("executing, replaced", "executed/null/null/null"),
+				Arguments.of("executing, not healthy", "done/rolledBack/health/interrupted"),
+				Arguments.of("executing, half replaced", "done/rolledBack/health/interrupted"),
+				Arguments.of("executing, nothing replaced", "done/rolledBack/health/interrupted"),
+				Arguments.of("rollingBack", "done/rolledBack/null/null"),
+				Arguments.of("selfReplacing", "done/success/null/null"));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("interruptedPhases")
+	void restartResumesByPhase(String name, String expected) throws Exception {
+		World world = new World(dir);
+		if (name.equals("preparing")) {
+			world.send(Op.prepare);
+		} else if (name.startsWith("executing")) {
+			world.prepared();
+			world.send(Op.execute);
+			if (!name.endsWith("nothing replaced")) {
+				world.replace(name.endsWith("half replaced") ? List.of("nginxwebui") : List.of("nginxwebui", "keepalived", "crowdsec"));
+				world.useTheNewVersion();
+			}
+			world.newVersionWorks = !name.endsWith("not healthy");
+		} else {
+			world.executed();
+			world.useTheNewVersion();
+			world.send(name.equals("rollingBack") ? Op.rollback : Op.confirm);
+			world.own = name.equals("selfReplacing") ? "5.10.23" : world.own;
+		}
+		world.tasks.clear();
+		world.clock.advance(Duration.ofMinutes(20));
+		int before = world.events.size();
+
+		world.job().resume();
+		// 不擋住 socket：要花時間的都在背景
+		assertEquals(before, world.events.size());
+		while (!world.tasks.isEmpty()) {
+			world.work();
+		}
+
+		UpgradeProgress now = world.progress();
+		assertEquals(expected, now.phase + "/" + now.result + "/" + now.failedStep + "/" + now.reason);
+		assertEquals(List.of(), now.warnings);
+		if (now.result == Result.rolledBack) {
+			assertEquals("5.10.22", world.env);
+			assertEquals(Map.of(World.LIVE, "OLD"), world.databases);
+			assertEquals(world.oldSettings, world.settings());
+		}
+		if (now.phase == Phase.executed) {
+			assertEquals("NEW", world.databases.get(World.LIVE));
+			// 等確認的 30 分鐘從接續完成時重新算
+			assertEquals(world.clock.millis(), now.updatedAt);
+		}
+	}
+
+	/** 在退回的每一步之前、一半、之後中斷，重啟後再在同樣遠的地方中斷一次，最後都要完整退回，途中不能弄丟任何一份。 */
+	@ParameterizedTest
+	@org.junit.jupiter.params.provider.EnumSource(World.Crashes.class)
+	void rollbackCanBeInterruptedAnywhere(World.Crashes when) throws Exception {
+		World calm = new World(Files.createDirectory(dir.resolve("calm")));
+		calm.executed();
+		calm.useTheNewVersion();
+		calm.send(Op.rollback);
+		int first = calm.steps;
+		calm.work();
+		int steps = calm.steps - first;
+		assertTrue(steps > 25, steps + " steps");
+		for (int step = 1; step <= steps; step++) {
+			String at = when + " step " + step;
+			World world = new World(Files.createDirectory(dir.resolve("step-" + step)));
+			world.executed();
+			world.useTheNewVersion();
+			world.send(Op.rollback);
+			world.crash(when, step);
+			assertThrows(World.Crash.class, world::work, at);
+			world.assertNothingLost();
+			world.tasks.clear();
+
+			world.crash(when, step);
+			world.job().resume();
+			try {
+				world.work();
+			} catch (World.Crash again) {
+				world.assertNothingLost();
+				world.tasks.clear();
+				world.crash(when, -1);
+				world.job().resume();
+				world.work();
+			}
+			try {
+				world.assertRolledBack(null, null);
+			} catch (AssertionError e) {
+				throw new AssertionError(at + ": " + e.getMessage(), e);
+			}
+		}
+	}
+
+	@Test
+	void aRedoneRollbackKeepsWhatTheOldVersionWroteSince() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		world.send(Op.rollback);
+		// 換下來的都刪掉之後、寫完成之前中斷
+		world.crashOn = " set-env ";
+		assertThrows(World.Crash.class, world::work);
+		world.crashOn = null;
+		world.usedAgain = true;
+		world.databases.put(World.LIVE, "OLD and more");
+		Files.writeString(world.home.resolve("nginx.conf"), "changed by the old version");
+		new BackupStore(world.root.resolve("backup"), world.home, world, world.host.compose(1), () -> 0, world.clock).removeReplaced("job-1");
+		world.tasks.clear();
+		world.job().resume();
+		world.work();
+		assertEquals(Result.rolledBack, world.progress().result);
+		assertEquals(Map.of(World.LIVE, "OLD and more"), world.databases);
+		assertEquals("changed by the old version", Files.readString(world.home.resolve("nginx.conf")));
+	}
+
+	@Test
+	void leftoversThatCannotBeRemovedDoNotChangeTheResult() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		world.host.overrides.put(BackupStore.DROP_FAILED, World.FAILED);
+		world.send(Op.rollback);
+		world.work();
+		assertEquals(Result.rolledBack, world.progress().result);
+		assertEquals("OLD", world.databases.get(World.LIVE));
+		assertEquals(world.oldSettings, world.settings());
+	}
+
+	@Test
+	void aSwapThatLosesItsAnswerIsNotRepeated() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		world.loseSwapAnswer = true;
+		world.send(Op.rollback);
+		world.work();
+		world.assertRolledBack(null, null);
+		assertEquals(1, world.events.stream().filter(line -> line.contains(BackupStore.SWAP)).count());
+	}
+
+	@Test
+	void restoredFilesKeepTheirModesAndLinks() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		world.send(Op.rollback);
+		world.work();
+		world.assertRolledBack(null, null);
+		assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(world.home.resolve("cert/site.key"))));
+		assertEquals("rwxr-x---", PosixFilePermissions.toString(Files.getPosixFilePermissions(world.home.resolve("conf.d"))));
+		assertEquals(Path.of("nginx.conf"), Files.readSymbolicLink(world.home.resolve("link.conf")));
+	}
+
 	private void assertFinished(List<String> warnings) throws IOException {
 		UpgradeProgress now = UpgradeProgress.read(dir);
 		assertEquals(Phase.done, now.phase);
@@ -555,6 +903,13 @@ class UpgradeJobTest {
 		tasks.remove(0).run();
 		assertEquals(Phase.executed, readPhase());
 		commands.clear();
+	}
+
+	/** 剛送出確認，背景還沒開始做就中斷。 */
+	private void confirmed() throws IOException {
+		executed();
+		job().handle(request(Op.confirm, "job-2"));
+		tasks.clear();
 	}
 
 	/** 可以用同一個編號再做一次。 */
@@ -699,6 +1054,11 @@ class UpgradeJobTest {
 		}
 
 		@Override
+		boolean databaseReady() {
+			return true;
+		}
+
+		@Override
 		boolean now(UpgradeProgress job) {
 			checks++;
 			return healthy;
@@ -790,6 +1150,12 @@ class UpgradeJobTest {
 			if (line.startsWith("docker wait ")) {
 				return "0\n";
 			}
+			if (line.startsWith("docker stop ") || line.endsWith(" pg_isready -q")) {
+				return "";
+			}
+			if (line.contains(" check-nginx ")) {
+				return "usable\n";
+			}
 			if (line.startsWith("docker run ")) {
 				String version = line.replaceAll(".*NGINX_WEBUI_VERSION=(\\S+).*", "$1");
 				String image = images.get(line.substring(line.lastIndexOf(' ') + 1));
@@ -817,6 +1183,356 @@ class UpgradeJobTest {
 				return "tar";
 			}
 			return line.startsWith("docker pull ") || line.startsWith("docker tag ") || line.contains("pg_restore -l") ? "ok\n" : null;
+		}
+	}
+
+	/** 會記錄狀態的假主機：資料庫、容器版本與設定檔都真的跟著指令改變，而且可以在任何一步中斷。解開設定用真的 tar。 */
+	static final class World implements DockerCli {
+		static final String LIVE = "live";
+		static final Result FAILED = new Result(1, "", "boom");
+
+		enum Crashes {
+			BEFORE, HALFWAY, AFTER
+		}
+
+		/** 升版服務在這裡被停掉；不是 Exception，所以不會被當成失敗處理。 */
+		static final class Crash extends Error {
+			private static final long serialVersionUID = 1L;
+		}
+
+		final Path root;
+		final Path home;
+		final List<String> events = new ArrayList<>();
+		final List<Runnable> tasks = new ArrayList<>();
+		final Map<String, String> databases = new TreeMap<>(Map.of(LIVE, "OLD"));
+		final Set<String> stopped = new TreeSet<>();
+		final Host host = new Host(new ArrayList<>());
+		final Watch clock = new Watch();
+		final Map<String, String> oldSettings;
+		Map<String, String> newSettings;
+		String job = "job-1";
+		String env = "latest";
+		String own = "5.10.22";
+		boolean newVersionWorks = true;
+		boolean oldVersionWorks = true;
+		boolean databaseReady = true;
+		boolean failUp;
+		boolean failSwap;
+		boolean loseSwapAnswer;
+		/** 退回的舊版已經寫過新資料。 */
+		boolean usedAgain;
+		/** 遇到含這段文字的指令就中斷。 */
+		String crashOn;
+		int steps;
+		private int crashAt = -1;
+		private Crashes crash;
+
+		World(Path root) throws IOException {
+			this.root = root;
+			home = Files.createDirectory(root.resolve("home"));
+			Files.createDirectory(root.resolve("backup"));
+			Files.createDirectory(root.resolve("upgrade"));
+			write("nginx.conf", "old");
+			write("conf.d/site.conf", "old");
+			write("cert/site.key", "old");
+			write("removed-by-the-new-version", "old");
+			write("ha/state", "old");
+			write("log/access.log", "old");
+			write("crowdsec-waf/rule.yaml", "old");
+			BackupStoreTest.setMode(home.resolve("cert/site.key"), "rw-------");
+			BackupStoreTest.setMode(home.resolve("conf.d"), "rwxr-x---");
+			Files.createSymbolicLink(home.resolve("link.conf"), Path.of("nginx.conf"));
+			oldSettings = settings();
+		}
+
+		/** 換成新版後，它改了資料庫與設定，也多了、少了檔案。 */
+		void useTheNewVersion() throws IOException {
+			databases.put(LIVE, "NEW");
+			write("nginx.conf", "new");
+			write("conf.d/site.conf", "new");
+			write("conf.d/added.conf", "new");
+			write("added/by-the-new-version", "new");
+			write("ha/state", "new");
+			write("log/access.log", "new");
+			Files.delete(home.resolve("removed-by-the-new-version"));
+			newSettings = settings();
+		}
+
+		private void write(String name, String content) throws IOException {
+			Files.createDirectories(home.resolve(name).getParent());
+			Files.writeString(home.resolve(name), content);
+		}
+
+		/** 升版服務管的設定：檔名 → 內容。 */
+		Map<String, String> settings() throws IOException {
+			Map<String, String> found = new TreeMap<>();
+			for (Path file : all(home)) {
+				String name = home.relativize(file).toString();
+				if (!name.matches("(ha|log|crowdsec-waf)(/.*)?")) {
+					found.put(name, Files.isSymbolicLink(file) ? "link" : Files.readString(file));
+				}
+			}
+			return found;
+		}
+
+		private static List<Path> all(Path folder) throws IOException {
+			try (var files = Files.walk(folder)) {
+				return files.filter(file -> !Files.isDirectory(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)).toList();
+			}
+		}
+
+		Path backup() {
+			return root.resolve("backup").resolve(job);
+		}
+
+		UpgradeProgress progress() throws IOException {
+			return UpgradeProgress.read(root.resolve("upgrade"));
+		}
+
+		/** 每次都是新的，和升版服務重啟一樣，只看得到磁碟上的東西。 */
+		UpgradeJob job() throws IOException {
+			ComposeCommand compose = new ComposeCommand(this, "self", 1);
+			BackupStore backups = new BackupStore(root.resolve("backup"), home, this, compose, () -> 1L << 40, clock) {
+				@Override
+				void move(Path from, Path to) throws IOException {
+					Crashes now = step("move " + from + " " + to);
+					super.move(from, to);
+					after(now);
+				}
+
+				@Override
+				void delete(Path folder) throws IOException {
+					if (!Files.exists(folder)) {
+						return;
+					}
+					Crashes now = step("delete " + folder);
+					if (now == Crashes.HALFWAY && !all(folder).isEmpty()) {
+						Files.delete(all(folder).get(0));
+						throw new Crash();
+					}
+					super.delete(folder);
+					after(now);
+				}
+			};
+			HealthCheck health = new HealthCheck(null, null, null, null) {
+				@Override
+				boolean run(BackupStore.Context context, String version) {
+					after(step("health " + version));
+					return stopped.isEmpty() && version.equals(host.version) && (version.equals("5.10.22") ? oldVersionWorks : newVersionWorks);
+				}
+
+				@Override
+				boolean databaseReady() {
+					return databaseReady;
+				}
+			};
+			return new UpgradeJob(root.resolve("upgrade"), compose, backups, health, compose::runningVersion, () -> own, () -> LATEST, clock, tasks::add);
+		}
+
+		UpgradeProgress send(Op op) throws IOException {
+			return job().handle(request(op, job));
+		}
+
+		void work() {
+			tasks.remove(0).run();
+		}
+
+		void prepared() throws IOException {
+			assertNull(send(Op.prepare).refused);
+			work();
+			assertEquals(Phase.prepared, progress().phase);
+		}
+
+		void executed() throws IOException {
+			prepared();
+			send(Op.execute);
+			work();
+			assertEquals(Phase.executed, progress().phase);
+		}
+
+		/** 從現在起的第幾步中斷。 */
+		void crash(Crashes when, int step) {
+			crash = when;
+			crashAt = step < 0 ? -1 : steps + step;
+		}
+
+		private Crashes step(String event) {
+			steps++;
+			if (steps == crashAt && crash == Crashes.BEFORE) {
+				throw new Crash();
+			}
+			events.add(event);
+			return steps == crashAt ? crash : null;
+		}
+
+		private static void after(Crashes now) {
+			if (now != null) {
+				throw new Crash();
+			}
+		}
+
+		void replace(List<String> services) {
+			replace(services, "5.10.23");
+		}
+
+		private void replace(List<String> services, String version) {
+			for (String service : services) {
+				host.images.put(service, host.images.get(service).replaceAll(":[^:/]+$", ":" + version));
+				stopped.remove(service);
+			}
+			if (services.contains("nginxwebui")) {
+				host.version = version;
+			}
+		}
+
+		@Override
+		public Result run(Command command) {
+			String line = String.join(" ", command.args());
+			Crashes now = step(line);
+			if (crashOn != null && line.contains(crashOn)) {
+				throw new Crash();
+			}
+			Result result = effect(command, line, now == Crashes.HALFWAY);
+			after(now);
+			return result;
+		}
+
+		private Result effect(Command command, String line, boolean half) {
+			try {
+				if (host.overrides.keySet().stream().anyMatch(line::contains)) {
+					return host.run(command);
+				}
+				List<String> args = command.args();
+				if (args.contains(BackupStore.MAINTAIN)) {
+					return sql(args.get(7), args.get(8), args.get(9), half);
+				}
+				if (line.contains(" pg_dump ")) {
+					Files.writeString(command.stdout(), "dump of " + databases.get(LIVE));
+					return new Result(0, "", "");
+				}
+				if (line.contains("pg_restore --exit-on-error")) {
+					String target = args.get(args.size() - 1);
+					String dump = Files.readString(command.stdin());
+					if (!databases.containsKey(target) || !databases.get(target).isEmpty()) {
+						return FAILED;
+					}
+					databases.put(target, half ? "half" : dump.startsWith("dump of ") ? dump.substring(8) : "half");
+					return dump.startsWith("dump of ") ? new Result(0, "", "") : FAILED;
+				}
+				if (args.get(0).equals("tar")) {
+					if (half && line.contains(" -xpf ")) {
+						Files.writeString(Path.of(args.get(3)).resolve("nginx.conf"), "half");
+						return FAILED;
+					}
+					return DockerCli.system().run(command);
+				}
+				if (args.get(0).equals("sync")) {
+					return new Result(0, "", "");
+				}
+				if (line.startsWith("docker ps -q ") && stopped.stream().anyMatch(service -> line.contains("service=" + service + " "))) {
+					return new Result(0, "", "");
+				}
+				if (line.startsWith("docker stop ")) {
+					List<String> ids = args.subList(4, args.size());
+					ids.subList(0, half ? 1 : ids.size()).forEach(id -> stopped.add(id.substring(0, id.length() - 3)));
+					return new Result(0, "", "");
+				}
+				if (line.contains(" up -d --no-deps --pull never ") && !line.contains("--wait")) {
+					String version = line.replaceAll(".*NGINX_WEBUI_VERSION=(\\S+).*", "$1");
+					// 舊版只能在還原好的資料上啟動
+					if (version.equals("5.10.22") && !usedAgain) {
+						assertEquals("OLD", databases.get(LIVE));
+						assertEquals(oldSettings, withoutOwnFolders());
+					}
+					List<String> services = args.subList(args.indexOf("never") + 1, args.size());
+					services = services.subList(services.indexOf("never") + 1, services.size());
+					if (failUp) {
+						failUp = version.equals("5.10.22");
+						return FAILED;
+					}
+					replace(half ? services.subList(0, 1) : services, version);
+					return new Result(0, "", "");
+				}
+				if (line.contains(" set-env ")) {
+					env = args.get(args.size() - 1);
+					return new Result(0, "", "");
+				}
+				return host.run(command);
+			} catch (IOException e) {
+				throw new IllegalStateException(e);
+			}
+		}
+
+		/** 與 PostgreSQL 相同的限制：新名稱已存在、來源不存在都會失敗。 */
+		private Result sql(String sql, String restored, String failed, boolean half) {
+			switch (sql) {
+				case BackupStore.DATABASES -> {
+					return new Result(0, (databases.containsKey(LIVE) ? 1 : 0) + " " + (databases.containsKey(failed) ? 1 : 0) + "\n", "");
+				}
+				case BackupStore.CREATE_RESTORED -> {
+					databases.remove(restored);
+					if (!half) {
+						databases.put(restored, "");
+					}
+				}
+				case BackupStore.DROP_RESTORED -> databases.remove(restored);
+				case BackupStore.DROP_FAILED -> databases.remove(failed);
+				case BackupStore.SWAP -> {
+					if (failSwap || databases.containsKey(failed) || !databases.containsKey(restored)) {
+						return FAILED;
+					}
+					databases.put(failed, databases.remove(LIVE));
+					databases.put(LIVE, databases.remove(restored));
+					if (loseSwapAnswer) {
+						return new Result(DockerCli.TIMED_OUT, "", "");
+					}
+				}
+				default -> throw new AssertionError("unexpected sql: " + sql);
+			}
+			return new Result(0, "", "");
+		}
+
+		private Map<String, String> withoutOwnFolders() throws IOException {
+			Map<String, String> found = settings();
+			found.keySet().removeIf(name -> name.startsWith(BackupStore.OWN));
+			return found;
+		}
+
+		/** 正式的資料庫一定是完整的，備份還在；舊版確認正常之前，換下來的新版資料也都還在。 */
+		void assertNothingLost() throws IOException {
+			assertTrue(Set.of("OLD", "NEW").contains(databases.getOrDefault(LIVE, "gone")), databases.toString());
+			assertTrue(Files.size(backup().resolve("database.dump")) > 0 && Files.size(backup().resolve("settings.tar")) > 0);
+			if (events.stream().noneMatch(line -> line.contains(BackupStore.DROP_FAILED))) {
+				assertTrue(databases.containsValue("NEW"), databases.toString());
+				List<String> contents = new ArrayList<>();
+				for (Map.Entry<String, String> file : settings().entrySet()) {
+					contents.add(file.getKey().replaceFirst("^" + java.util.regex.Pattern.quote(BackupStore.OWN) + "[^/]*/", "") + "=" + file.getValue());
+				}
+				for (Map.Entry<String, String> file : newSettings.entrySet()) {
+					assertTrue(contents.contains(file.getKey() + "=" + file.getValue()), file + " is not in " + contents);
+				}
+			}
+			assertEquals("new", Files.readString(home.resolve("ha/state")));
+		}
+
+		void assertRolledBack(String failedStep, String reason) throws IOException {
+			UpgradeProgress now = progress();
+			assertEquals(Phase.done, now.phase);
+			assertEquals(UpgradeProgress.Result.rolledBack, now.result);
+			assertEquals(failedStep, now.failedStep);
+			assertEquals(reason, now.reason);
+			assertEquals(backup().toString(), now.backupPath);
+			assertEquals(List.of(), now.warnings);
+			assertEquals(Map.of(LIVE, "OLD"), databases);
+			assertEquals(oldSettings, settings());
+			assertEquals("new", Files.readString(home.resolve("ha/state")));
+			assertEquals("new", Files.readString(home.resolve("log/access.log")));
+			assertEquals(Set.of("nginx.conf", "conf.d", "cert", "removed-by-the-new-version", "link.conf", "ha", "log", "crowdsec-waf"),
+					Set.of(home.toFile().list()));
+			assertEquals(Set.of(), stopped);
+			assertEquals("5.10.22", host.version);
+			assertEquals("5.10.22", env);
+			assertEquals(List.of(), tasks);
 		}
 	}
 }

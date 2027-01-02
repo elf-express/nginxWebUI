@@ -5,6 +5,7 @@ import java.io.StringReader;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,8 @@ public class ComposeCommand {
 	private static final String STATE = "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}";
 	private static final Duration PULL_LIMIT = Duration.ofMinutes(30);
 	private static final Duration UP_LIMIT = Duration.ofMinutes(5);
+	/** 停容器時給它自己結束的秒數。 */
+	private static final int STOP_SECONDS = 60;
 	private static final int SELF_HEALTHY_SECONDS = 180;
 	// 換不成新版就換回舊版；後面的參數是 docker compose 整串
 	private static final String REPLACE_SELF = "to=$1; from=$2; shift 2; NGINX_WEBUI_VERSION=\"$to\" \"$@\" || NGINX_WEBUI_VERSION=\"$from\" \"$@\"";
@@ -171,6 +174,21 @@ public class ComposeCommand {
 		return docker.run(DockerCli.Command.of(command)).ok();
 	}
 
+	/** 這個 nginxwebui 啟動時會不會重啟 nginx。在容器裡用它自己的 jar 與檔案判斷；問不到就當成會。 */
+	boolean nginxRestarts(String container, BackupStore.Nginx nginx) {
+		return !UpgraderMain.UNUSABLE.equals(line(docker.run("docker", "exec", container, "java", "-Xmx64m", "-cp", "/home/nginxWebUI.jar",
+				UpgraderMain.class.getName(), UpgraderMain.CHECK_NGINX, nginx.exe(), nginx.conf(), Objects.requireNonNullElse(nginx.dir(), ""))));
+	}
+
+	/** postgres 還不能連線的原因，可以連線回 null。 */
+	String databaseProblem() {
+		String container = container(POSTGRES);
+		if (container == null) {
+			return POSTGRES + " is not running";
+		}
+		return docker.run("docker", "exec", container, "pg_isready", "-q").ok() ? null : POSTGRES + " does not accept connections";
+	}
+
 	/** 去掉版號與 digest 的映像名稱；registry 的連接埠要留著。 */
 	static String repository(String image) throws IOException {
 		if (image == null || image.isEmpty() || image.startsWith("sha256:")) {
@@ -205,11 +223,46 @@ public class ComposeCommand {
 		}
 	}
 
-	/** 換掉這些服務（升版服務自己除外）；由不同檔案起的容器各用自己的那一組，同一組一次換完。 */
+	/** 停掉這些服務（升版服務與 postgres 除外）的每一個容器；已經停的不算錯。 */
+	void stop(Collection<String> services) throws IOException {
+		String project = project();
+		if (project == null) {
+			throw new IOException("the upgrader has no compose project");
+		}
+		List<String> command = new ArrayList<>(List.of("docker", "stop", "-t", String.valueOf(STOP_SECONDS)));
+		int fixed = command.size();
+		for (String service : services) {
+			if (replaceable(service)) {
+				output("docker", "ps", "-a", "-q", "--no-trunc", "--filter", "label=" + PROJECT + "=" + project, "--filter",
+						"label=" + SERVICE + "=" + service, "--filter", "label=" + ONE_OFF + "=False").lines().map(String::strip)
+						.filter(id -> !id.isEmpty()).forEach(command::add);
+			}
+		}
+		if (command.size() > fixed) {
+			output(DockerCli.Command.of(command).withTimeout(Duration.ofSeconds(3L * STOP_SECONDS)));
+		}
+	}
+
+	/** 升版服務重啟時，之前起的一次性容器可能還在換容器；等它做完再接手。換自己的那個不能等，它在等的就是自己。 */
+	void finishThrowaways() throws IOException {
+		String project = project();
+		if (project == null) {
+			throw new IOException("the upgrader has no compose project");
+		}
+		for (String id : output("docker", "ps", "-q", "--no-trunc", "--filter", "name=^" + project + "-upgrade-[0-9a-f]{32}$").lines().toList()) {
+			waitFor(id, UP_LIMIT);
+		}
+	}
+
+	private static boolean replaceable(String service) {
+		return !service.equals(SELF) && !service.equals(POSTGRES);
+	}
+
+	/** 換掉這些服務（升版服務與 postgres 除外）；由不同檔案起的容器各用自己的那一組，同一組一次換完。 */
 	void replace(Map<String, ContainerLabels> services, String version) throws IOException {
 		Map<ContainerLabels, List<String>> groups = new LinkedHashMap<>();
 		services.forEach((service, labels) -> {
-			if (!service.equals(SELF)) {
+			if (replaceable(service)) {
 				groups.computeIfAbsent(labels, key -> new ArrayList<>()).add(service);
 			}
 		});
@@ -255,8 +308,24 @@ public class ComposeCommand {
 		command.addAll(List.of("sh", "-c", REPLACE_SELF, "sh", to, from));
 		command.addAll(composeCli(labels));
 		command.addAll(List.of("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", String.valueOf(SELF_HEALTHY_SECONDS), SELF));
-		output(DockerCli.Command.of(command));
-		docker.run(DockerCli.Command.of("docker", "wait", name).withTimeout(Duration.ofSeconds(4L * SELF_HEALTHY_SECONDS)));
+		if (!runThrowaway(name, command, Duration.ofMinutes(1)).ok()) {
+			throw new IOException("the container that replaces the upgrader did not start");
+		}
+		waitFor(name, Duration.ofSeconds(4L * SELF_HEALTHY_SECONDS));
+	}
+
+	/** 等一次性容器結束；太久就刪掉。 */
+	private void waitFor(String container, Duration limit) {
+		DockerCli.Result result = docker.run(DockerCli.Command.of("docker", "wait", container).withTimeout(limit));
+		if (result.exit() == DockerCli.TIMED_OUT) {
+			remove(container);
+		} else if (result.ok() && !"0".equals(line(result))) {
+			UpgraderMain.log("the one-off container ended with " + line(result));
+		}
+	}
+
+	private void remove(String container) {
+		docker.run("docker", "rm", "--force", "--volumes", container);
 	}
 
 	/**
@@ -294,7 +363,7 @@ public class ComposeCommand {
 	private DockerCli.Result runThrowaway(String name, List<String> command, Duration limit) {
 		DockerCli.Result result = docker.run(DockerCli.Command.of(command).withTimeout(limit));
 		if (result.exit() == DockerCli.TIMED_OUT) {
-			docker.run("docker", "rm", "--force", "--volumes", name);
+			remove(name);
 		}
 		return result;
 	}

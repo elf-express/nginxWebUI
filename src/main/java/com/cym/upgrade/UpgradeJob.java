@@ -37,6 +37,7 @@ public class UpgradeJob {
 	/** 等對方下一個要求的期限（Spec 第 22 項）。 */
 	private static final Duration WAIT_LIMIT = Duration.ofMinutes(30);
 	private static final int KEPT_BACKUPS = 3;
+	private static final String OLD_UPGRADER = "upgraderOld";
 
 	private final Path dir;
 	private final ComposeCommand compose;
@@ -114,10 +115,26 @@ public class UpgradeJob {
 		}
 	}
 
-	/** 服務開始聽之後呼叫一次，接續上次沒做完的。換自己時，由換上來的（或退回的）這個升版服務寫結果。 */
+	/** 服務開始聽之後呼叫一次，接續上次沒做完的（Spec 第 22 項）；要花時間的放背景。 */
 	synchronized void resume() throws IOException {
-		if (progress.phase == Phase.selfReplacing) {
-			finishSelfReplacing(false);
+		switch (progress.phase) {
+			case preparing -> update(next -> {
+				next.phase = Phase.done;
+				next.result = Result.stopped;
+				next.reason = "interrupted";
+			});
+			case executing, rollingBack, selfReplacing -> {
+				UpgradeProgress job = progress.copy();
+				worker.execute(() -> work(job, true));
+			}
+			case done -> {
+				// 新版的升版服務寫了完成之後才被換回舊版
+				if (progress.result == Result.success && !progress.warnings.contains(OLD_UPGRADER) && ReleaseVersion.isNewer(progress.to, ownVersion.get())) {
+					update(next -> next.warnings.add(OLD_UPGRADER));
+				}
+			}
+			default -> {
+			}
 		}
 	}
 
@@ -209,18 +226,19 @@ public class UpgradeJob {
 	/** 進入要背景做事的階段。 */
 	private UpgradeProgress start(Consumer<UpgradeProgress> change) throws IOException {
 		UpgradeProgress started = update(change);
-		worker.execute(() -> work(started));
+		worker.execute(() -> work(started, false));
 		return started;
 	}
 
-	/** 在背景執行緒做該階段的步驟；rollingBack 由 E-1013 Task 4 接上。 */
-	private void work(UpgradeProgress job) {
-		UpgraderMain.log("phase " + job.phase);
+	/** 在背景執行緒做該階段的步驟；resumed 是升版服務重啟後接著做。 */
+	private void work(UpgradeProgress job, boolean resumed) {
+		UpgraderMain.log("phase " + job.phase + (resumed ? ", resumed" : ""));
 		try {
 			switch (job.phase) {
 				case preparing -> prepare(job.jobId, job.from, job.to);
-				case executing -> execute(job.jobId);
-				case selfReplacing -> replaceSelf(job.jobId);
+				case executing -> execute(job.jobId, resumed);
+				case rollingBack -> rollBack(job.jobId);
+				case selfReplacing -> replaceSelf(job.jobId, resumed);
 				default -> {
 				}
 			}
@@ -261,7 +279,7 @@ public class UpgradeJob {
 			step = "backup";
 			Map<String, BackupStore.Service> services = new LinkedHashMap<>();
 			running.forEach((name, now) -> services.put(name, new BackupStore.Service(repositories.get(name) + ":" + from, now.labels())));
-			BackupStore.Nginx nginx = backups.nginx(compose.nginxRunning(running.get(ComposeCommand.WEB).id()));
+			BackupStore.Nginx nginx = nginx(running.get(ComposeCommand.WEB).id());
 			backup = backups.create(jobId, new BackupStore.Context(from, to, services, nginx)).toString();
 		} catch (IOException | RuntimeException e) {
 			UpgraderMain.log("prepare stopped at " + step + ": " + e.getMessage());
@@ -286,17 +304,41 @@ public class UpgradeJob {
 		}
 	}
 
-	/** 換掉升版前在執行的服務（自己除外），正常後等確認；任何一步失敗就退回。 */
-	private void execute(String jobId) throws IOException {
-		String step = "replace";
-		String reason = "start";
+	/** 路徑設定過不了 nginxWebUI 的檢查時，換容器後它不會啟動 nginx，所以不能要求 nginx 在執行。 */
+	private BackupStore.Nginx nginx(String web) throws IOException {
+		BackupStore.Nginx nginx = backups.nginx(compose.nginxRunning(web));
+		if (nginx.running() && !compose.nginxRestarts(web, nginx)) {
+			UpgraderMain.log("nginxWebUI will not restart nginx with the current path settings, nginx is not checked");
+			return new BackupStore.Nginx(false, nginx.exe(), nginx.conf(), nginx.dir());
+		}
+		return nginx;
+	}
+
+	/** 換掉升版前在執行的服務（自己除外），正常後等確認；任何一步失敗就退回。重啟後接著做時不再更換，只看換好了沒有。 */
+	private void execute(String jobId, boolean resumed) throws IOException {
+		BackupStore.Context context;
 		try {
-			BackupStore.Context context = backups.context(jobId);
-			compose.replace(labels(context), context.to());
-			step = "health";
-			reason = "health";
+			context = backups.context(jobId);
+		} catch (IOException e) {
+			UpgraderMain.log("the backup cannot be read, no container is touched: " + e.getMessage());
+			fail(jobId, "replace", "backup");
+			return;
+		}
+		String step = resumed ? "health" : "replace";
+		String reason = resumed ? "interrupted" : "start";
+		try {
+			if (resumed) {
+				compose.finishThrowaways();
+			} else {
+				compose.replace(labels(context), context.to());
+				step = "health";
+				reason = "health";
+			}
 			if (!health.run(context, context.to())) {
 				throw new IOException("the new version is not healthy");
+			}
+			if (resumed) {
+				requireReplaced(context);
 			}
 		} catch (IOException | RuntimeException e) {
 			UpgraderMain.log("execute failed at " + step + ": " + e.getMessage());
@@ -312,13 +354,71 @@ public class UpgradeJob {
 		update(next -> next.phase = Phase.executed);
 	}
 
-	/** 先寫 .env 再換自己。這時新版已在執行，失敗都只是警告（Spec 第 16 項）。 */
-	private void replaceSelf(String jobId) throws IOException {
+	/** 更換到一半就中斷時，可能只有一部分服務是新版。 */
+	private void requireReplaced(BackupStore.Context context) throws IOException {
+		Map<String, ComposeCommand.Running> running = compose.running();
+		for (Map.Entry<String, BackupStore.Service> service : context.services().entrySet()) {
+			String image = ComposeCommand.repository(service.getValue().image()) + ":" + context.to();
+			if (!service.getKey().equals(ComposeCommand.SELF)
+					&& (!running.containsKey(service.getKey()) || !image.equals(running.get(service.getKey()).image()))) {
+				throw new IOException(service.getKey() + " was not replaced");
+			}
+		}
+	}
+
+	/**
+	 * 回到升版前：停容器 → 還原資料庫與設定 → 起舊映像 → 確認正常 → 寫 .env → 刪掉換下來的。
+	 * 每一步都可以重做；失敗就停在那裡，現場與備份都留著。.env 沒寫好也算失敗，否則下次啟動又是壞掉的新版。
+	 */
+	private void rollBack(String jobId) throws IOException {
+		try {
+			BackupStore.Context context = backups.context(jobId);
+			compose.finishThrowaways();
+			if (!backups.restored(jobId)) {
+				compose.stop(context.services().keySet());
+				if (!health.databaseReady()) {
+					throw new IOException("the database is not ready");
+				}
+				backups.restore(jobId);
+			}
+			compose.replace(labels(context), context.from());
+			if (!health.run(context, context.from())) {
+				throw new IOException("the old version is not healthy");
+			}
+			writeEnv(context, context.from());
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("the rollback failed: " + e.getMessage());
+			fail(jobId, "rollback", "rollback");
+			return;
+		}
+		try {
+			backups.removeReplaced(jobId);
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("the replaced database or settings were not removed: " + e);
+		}
+		finish(Result.rolledBack);
+	}
+
+	private void fail(String jobId, String step, String reason) throws IOException {
+		String backup = backups.folder(jobId).toString();
+		update(next -> {
+			next.phase = Phase.done;
+			next.result = Result.failed;
+			next.failedStep = step;
+			next.reason = reason;
+			next.backupPath = backup;
+		});
+	}
+
+	/** 先寫 .env 再換自己。這時新版已在執行，失敗都只是警告（Spec 第 16 項）。重啟後接著做時只補寫 .env。 */
+	private void replaceSelf(String jobId, boolean resumed) throws IOException {
 		boolean failed = false;
 		try {
 			BackupStore.Context context = backups.context(jobId);
 			writeEnv(context, context.to());
-			compose.replaceSelf(context.services().get(ComposeCommand.SELF).labels(), context.to(), context.from());
+			if (!resumed) {
+				compose.replaceSelf(context.services().get(ComposeCommand.SELF).labels(), context.to(), context.from());
+			}
 		} catch (IOException | RuntimeException e) {
 			UpgraderMain.log("the upgrader was not replaced: " + e.getMessage());
 			failed = true;
@@ -330,7 +430,7 @@ public class UpgradeJob {
 		String own = ownVersion.get();
 		update(next -> {
 			if (failed || own == null || !own.equals(next.to)) {
-				next.warnings.add("upgraderOld");
+				next.warnings.add(OLD_UPGRADER);
 			}
 			next.phase = Phase.done;
 			next.result = Result.success;

@@ -158,6 +158,68 @@ class BackupStoreTest {
 	}
 
 	@Test
+	void leavesItsOwnFoldersOutOfTheBackup() throws Exception {
+		Files.write(Files.createDirectory(home.resolve(BackupStore.OWN + "old-job-0")).resolve("nginx.conf"), new byte[5000]);
+		assertEquals((2L << 30) + 2 * (1000 + 9), store(host).requiredSpace());
+		store(host).create("job-1", CONTEXT);
+		assertTrue(host.lines().stream().anyMatch(line -> line.endsWith(" -cf - ./nginx.conf")), host.lines().toString());
+	}
+
+	@Test
+	void pathsKeepTheirSpacesSoThatTheNginxCheckSeesThem() throws Exception {
+		host.overrides.put("nginxPath", new DockerCli.Result(0, "nginxPath=/home/nginxWebUI/nginx.conf \nnginxExe=\n", ""));
+		assertEquals(new BackupStore.Nginx(true, "nginx", "/home/nginxWebUI/nginx.conf ", null), store(host).nginx(true));
+	}
+
+	@Test
+	void databaseNamesFitPostgresAndStayTheSame() throws Exception {
+		List<DockerCli.Command> commands = new ArrayList<>();
+		BackupStore store = store(command -> {
+			commands.add(command);
+			return command.args().contains(BackupStore.DATABASES) ? new DockerCli.Result(0, "0 1\n", "") : host.run(command);
+		});
+		for (String jobId : List.of("a".repeat(64), "a".repeat(63) + "b", "a".repeat(64))) {
+			// 正式的資料庫不見時什麼都不做
+			assertThrows(IOException.class, () -> store.restore(jobId));
+		}
+		List<List<String>> names = commands.stream().filter(command -> command.args().contains(BackupStore.DATABASES))
+				.map(command -> command.args().subList(command.args().size() - 2, command.args().size())).toList();
+		assertEquals(3, names.size());
+		assertEquals(names.get(0), names.get(2));
+		assertNotEquals(names.get(0), names.get(1));
+		assertTrue(names.stream().flatMap(List::stream).allMatch(name -> name.matches("nwui_(restored|failed)_[0-9a-f]{32}")), names.toString());
+		assertTrue(commands.stream().noneMatch(command -> command.args().contains(BackupStore.CREATE_RESTORED) || command.args().contains(BackupStore.SWAP)));
+		assertEquals(Set.of("nginx.conf"), Set.of(home.toFile().list()));
+	}
+
+	@Test
+	void aFailedRestoreDoesNotPrintRows() throws Exception {
+		Path program = Files.writeString(Files.createDirectory(dir.resolve("bin")).resolve("pg_restore"), """
+				#!/bin/sh
+				cat >/dev/null
+				echo "$@" > "$0.args"
+				[ "$FAIL" = yes ] || exit 0
+				cat >&2 <<'E'
+				pg_restore: error: COPY failed for table "admin": ERROR:  invalid input syntax for type bigint: "row-content"
+				CONTEXT:  COPY admin, line 1, column id: "row-content"
+				pg_restore: error: could not read from input file: end of file
+				Command was: INSERT INTO admin VALUES ('row-content');
+				E
+				exit 3
+				""");
+		setMode(program, "rwxr-xr-x");
+		DockerCli.Command command = DockerCli.Command.of("sh", "-c", BackupStore.RESTORE, "sh", "target").withStdin(home.resolve("nginx.conf"))
+				.withEnv("PATH", program.getParent() + ":" + System.getenv("PATH"));
+		assertEquals(new DockerCli.Result(0, "", ""), DockerCli.system().run(command.withEnv("FAIL", "no")));
+		assertEquals("--exit-on-error -w -U postgres -d target\n", Files.readString(dir.resolve("bin/pg_restore.args")));
+
+		DockerCli.Result failed = DockerCli.system().run(command.withEnv("FAIL", "yes"));
+		assertEquals(3, failed.exit());
+		assertEquals("", failed.out());
+		assertEquals("pg_restore: error: COPY failed for table \npg_restore: error: could not read from input file: end of file\n", failed.err());
+	}
+
+	@Test
 	void startRemovesOnlyItsOwnUnfinishedBackups() throws Exception {
 		BackupStore store = store(host);
 		store.create("job-1", CONTEXT);

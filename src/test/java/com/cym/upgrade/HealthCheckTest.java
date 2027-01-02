@@ -108,6 +108,41 @@ class HealthCheckTest {
 	}
 
 	@Test
+	void aConfigurationErrorIsReportedEvenWhenNginxIsDown() throws Exception {
+		host.version = "5.10.23";
+		host.overrides.put("nginxwebui-id ps ", NO_NGINX);
+		host.overrides.put(" nginx -t -c ", FAILED);
+		assertFalse(check().run(context(true), "5.10.23"));
+		assertTrue(host.lines().stream().anyMatch(line -> line.contains(" nginx -t -c ")));
+	}
+
+	@Test
+	void anErrorWithoutAMessageIsNotHealthy() throws Exception {
+		host.before.put("docker ps ", () -> {
+			throw new IllegalStateException();
+		});
+		assertFalse(check().now(new UpgradeProgress()));
+		assertFalse(check().now(job(Phase.done, Result.success)));
+	}
+
+	@Test
+	void waitsForTheDatabase() throws Exception {
+		assertTrue(check().databaseReady());
+		assertEquals(0, waited());
+		host.overrides.put("pg_isready", FAILED);
+		whileWaiting = time -> {
+			if (waited() >= 30) {
+				host.overrides.clear();
+			}
+		};
+		assertTrue(check().databaseReady());
+		assertEquals(30, waited());
+		host.images.remove("postgres");
+		assertFalse(check().databaseReady());
+		assertEquals(210, waited());
+	}
+
+	@Test
 	void anInterruptedWaitIsNotHealthy() throws Exception {
 		host.states.put("nginxwebui", "running starting");
 		whileWaiting = time -> Thread.currentThread().interrupt();

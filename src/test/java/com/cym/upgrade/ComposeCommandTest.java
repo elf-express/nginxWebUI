@@ -112,6 +112,61 @@ class ComposeCommandTest {
 	}
 
 	@Test
+	void neverReplacesOrStopsPostgresAndTheUpgrader() throws Exception {
+		UpgradeJobTest.Host host = new UpgradeJobTest.Host(new ArrayList<>());
+		Map<String, ContainerLabels> services = labels(host.compose(1).running());
+		services.put("postgres", services.get("nginxwebui"));
+		host.compose(1).replace(services, "5.10.23");
+		assertTrue(last(host.lines()).endsWith(" never nginxwebui keepalived crowdsec"), last(host.lines()));
+		host.compose(1).stop(services.keySet());
+		assertEquals("docker stop -t 60 nginxwebui-id keepalived-id crowdsec-id", last(host.lines()));
+		// 已停止的也要找得到，中斷重做時才能再停一次
+		assertEquals(3, host.lines().stream().filter(line -> line.startsWith("docker ps -a -q ")).count());
+	}
+
+	@Test
+	void stoppingFailsWhenDockerDoesNotStopThem() {
+		UpgradeJobTest.Host host = new UpgradeJobTest.Host(new ArrayList<>());
+		host.overrides.put("docker stop", new DockerCli.Result(1, "", "boom"));
+		assertThrows(IOException.class, () -> host.compose(1).stop(List.of("nginxwebui")));
+		host.overrides.put("docker ps -a", new DockerCli.Result(0, "", ""));
+		assertDoesNotThrow(() -> host.compose(1).stop(List.of("nginxwebui")));
+	}
+
+	@Test
+	void waitsForThrowawayContainersOfAnEarlierRun() throws Exception {
+		List<String> sent = new ArrayList<>();
+		ComposeCommand compose = new ComposeCommand(command -> {
+			String line = String.join(" ", command.args());
+			sent.add(line);
+			String out = line.startsWith("docker inspect") ? "nwui\n" : line.startsWith("docker ps") ? "one\ntwo\n" : "0\n";
+			return new DockerCli.Result(line.equals("docker wait two") ? DockerCli.TIMED_OUT : 0, out, "");
+		}, "self", 1);
+		compose.finishThrowaways();
+		assertEquals(List.of("docker ps -q --no-trunc --filter name=^nwui-upgrade-[0-9a-f]{32}$", "docker wait one", "docker wait two",
+				"docker rm --force --volumes two"), sent.subList(1, sent.size()));
+	}
+
+	@Test
+	void removesTheContainerThatCouldNotReplaceTheUpgraderInTime() throws Exception {
+		ContainerLabels labels = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
+		for (String slow : List.of("run", "wait")) {
+			List<List<String>> sent = new ArrayList<>();
+			ComposeCommand compose = new ComposeCommand(command -> {
+				sent.add(command.args());
+				return new DockerCli.Result(command.args().get(1).equals(slow) ? DockerCli.TIMED_OUT : 0, "sha256:self\n", "");
+			}, "self", 1);
+			if (slow.equals("run")) {
+				assertThrows(IOException.class, () -> compose.replaceSelf(labels, "5.10.23", "5.10.22"));
+			} else {
+				compose.replaceSelf(labels, "5.10.23", "5.10.22");
+			}
+			List<String> run = sent.stream().filter(args -> args.get(1).equals("run")).findFirst().orElseThrow();
+			assertEquals(List.of("docker", "rm", "--force", "--volumes", run.get(run.indexOf("--name") + 1)), last(sent), slow);
+		}
+	}
+
+	@Test
 	void aFailedUpIsAnError() {
 		ContainerLabels labels = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
 		assertThrows(IOException.class, () -> compose(Map.of("docker inspect", "sha256:self\n")).up(labels, List.of("nginxwebui"), "5.10.23"));

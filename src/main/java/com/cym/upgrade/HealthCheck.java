@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.function.Supplier;
 
 import com.cym.upgrade.UpgradeProgress.Phase;
 
@@ -31,9 +32,18 @@ public class HealthCheck {
 
 	/** 更換或退回後等到正常為止，最多 180 秒。新版網頁起來後才會重啟 nginx，所以每一項都要重試。 */
 	boolean run(BackupStore.Context context, String version) {
+		return await(() -> problem(context.services().keySet(), version, context.nginx()));
+	}
+
+	/** 主機剛重開機時 postgres 可能比升版服務晚好，還原前先等它能連線，最多也是 180 秒。 */
+	boolean databaseReady() {
+		return await(compose::databaseProblem);
+	}
+
+	private boolean await(Supplier<String> check) {
 		long deadline = clock.millis() + LIMIT.toMillis();
 		while (true) {
-			String problem = problem(context.services().keySet(), version, context.nginx());
+			String problem = check.get();
 			if (problem == null) {
 				return true;
 			}
@@ -61,7 +71,7 @@ public class HealthCheck {
 				case idle, preparing, done -> problem(compose.running().keySet(), null, backups.nginx(!stoppedBefore(job)));
 			};
 		} catch (IOException | RuntimeException e) {
-			problem = e.getMessage();
+			problem = String.valueOf(e.getMessage());
 		}
 		if (problem != null) {
 			UpgraderMain.log("not healthy: " + problem);
@@ -116,10 +126,11 @@ public class HealthCheck {
 			if (!nginx.running()) {
 				return null;
 			}
-			if (!compose.nginxRunning(web)) {
-				return "nginx is not running";
+			// 先檢查設定：設定有錯時 nginx 也起不來，日誌要看得出是哪一種
+			if (!compose.nginxAccepts(web, nginx)) {
+				return "nginx -t failed";
 			}
-			return compose.nginxAccepts(web, nginx) ? null : "nginx -t failed";
+			return compose.nginxRunning(web) ? null : "nginx is not running";
 		} catch (IOException | RuntimeException e) {
 			return String.valueOf(e.getMessage());
 		}

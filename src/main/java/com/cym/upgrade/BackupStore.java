@@ -2,6 +2,7 @@ package com.cym.upgrade;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -12,11 +13,16 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,8 +47,45 @@ public class BackupStore {
 	static final String PARTIAL = ".partial-";
 	/** 設定資料夾最上層不備份的：節點授權與主備狀態、日誌、CrowdSec 規則。 */
 	static final Set<String> SKIPPED = Set.of("ha", "log", "crowdsec-waf");
+	/** 退回時放在設定資料夾裡的自己的資料夾；要在同一個資料卷才能改名。 */
+	static final String OWN = ".nwui-upgrade-";
+	/** 資料庫與設定都還原好之後才有的檔。 */
+	static final String RESTORED = "restored";
 	static final long MARGIN = 2L << 30;
+	private static final int SWAP_ATTEMPTS = 3;
+
+	/** 在維護用的資料庫裡跑 SQL：$1 是 SQL，$2、$3 是還原用與失敗的資料庫名稱；名稱都由 psql 加引號（:"live"、:'live'）。 */
+	static final String MAINTAIN = "live=\"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}\"; other=postgres; [ \"$live\" != postgres ] || other=template1; "
+			+ "printf '%s\\n' \"$1\" | psql -XAtq -w -v ON_ERROR_STOP=1 -v live=\"$live\" -v restored=\"$2\" -v failed=\"$3\" "
+			+ "-U \"${POSTGRES_USER:-postgres}\" -d \"$other\"";
+	/** 正式的、失敗的資料庫各有幾個。 */
+	static final String DATABASES = "SELECT count(*) FILTER (WHERE datname = :'live') || ' ' || count(*) FILTER (WHERE datname = :'failed') FROM pg_database;";
+	static final String DROP_RESTORED = "DROP DATABASE IF EXISTS :\"restored\" WITH (FORCE);";
+	// 擁有者、編碼、locale 照原庫。locale 的欄位名稱各版不同，所以從 to_jsonb 取
+	static final String CREATE_RESTORED = DROP_RESTORED + """
+
+			SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L TABLESPACE %I CONNECTION LIMIT %s',
+				:'restored', pg_get_userbyid(d.datdba), pg_encoding_to_char(d.encoding), d.datcollate, d.datctype, t.spcname, d.datconnlimit)
+				|| CASE j->>'datlocprovider'
+					WHEN 'c' THEN ' LOCALE_PROVIDER libc'
+					WHEN 'i' THEN format(' LOCALE_PROVIDER icu ICU_LOCALE %L', coalesce(j->>'datlocale', j->>'daticulocale'))
+						|| coalesce(' ICU_RULES ' || quote_literal(nullif(j->>'daticurules', '')), '')
+					WHEN 'b' THEN format(' LOCALE_PROVIDER builtin BUILTIN_LOCALE %L', j->>'datlocale')
+					ELSE '' END
+			FROM pg_database d JOIN pg_tablespace t ON t.oid = d.dattablespace, to_jsonb(d) j WHERE d.datname = :'live' \\gexec""";
+	/** 兩個改名在同一個交易，任何時候都有正式的資料庫。 */
+	static final String SWAP = """
+			SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (:'live', :'restored') AND pid <> pg_backend_pid();
+			BEGIN;
+			ALTER DATABASE :"live" RENAME TO :"failed";
+			ALTER DATABASE :"restored" RENAME TO :"live";
+			COMMIT;""";
+	/** 還原到 $1。失敗時只印每個錯誤到第一個引號為止：後面可能是資料列的內容，不可寫進日誌。 */
+	static final String RESTORE = "errors=$(pg_restore --exit-on-error -w -U \"${POSTGRES_USER:-postgres}\" -d \"$1\" 2>&1 >/dev/null) && exit 0; code=$?; "
+			+ "printf '%s\\n' \"$errors\" | sed -n 's/^\\(pg_restore: error: [^\"]*\\).*/\\1/p' >&2; exit $code";
+	static final String DROP_FAILED = "DROP DATABASE IF EXISTS :\"failed\" WITH (FORCE);";
 	private static final Duration LIMIT = Duration.ofMinutes(30);
+	private static final FileAttribute<Set<PosixFilePermission>> PRIVATE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
 	private final Path root;
 	private final Path home;
@@ -94,7 +137,7 @@ public class BackupStore {
 	Nginx nginx(boolean running) throws IOException {
 		Map<String, String> settings = new LinkedHashMap<>();
 		query("SELECT key || '=' || value FROM setting WHERE key IN ('nginxPath', 'nginxExe', 'nginxDir')").lines().map(line -> line.split("=", 2))
-				.filter(pair -> pair.length == 2 && !pair[1].isBlank()).forEach(pair -> settings.putIfAbsent(pair[0], pair[1].strip()));
+				.filter(pair -> pair.length == 2 && !pair[1].isEmpty()).forEach(pair -> settings.putIfAbsent(pair[0], pair[1]));
 		return new Nginx(running, settings.getOrDefault("nginxExe", "nginx"), settings.getOrDefault("nginxPath", "/home/nginxWebUI/nginx.conf"),
 				settings.get("nginxDir"));
 	}
@@ -107,7 +150,7 @@ public class BackupStore {
 		}
 		// 時鐘倒退時也要比既有的新，否則 prune 會刪到剛做好的這份
 		long createdAt = Math.max(clock.millis(), complete().stream().mapToLong(Backup::createdAt).max().orElse(0) + 1);
-		Path partial = Files.createTempDirectory(root, PARTIAL, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+		Path partial = Files.createTempDirectory(root, PARTIAL, PRIVATE);
 		try {
 			Path database = partial.resolve(DATABASE);
 			save(database, inPostgres("exec pg_dump -Fc -w -U \"${POSTGRES_USER:-postgres}\" -d \"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}\""));
@@ -168,6 +211,163 @@ public class BackupStore {
 		}
 	}
 
+	/**
+	 * 還原資料庫與設定，每一步都可以中斷後重做：做到哪裡看資料庫與資料夾的現況。換下來的都留著，由 {@link #removeReplaced} 刪。
+	 * 呼叫前用到它們的容器都要先停。
+	 */
+	void restore(String jobId) throws IOException {
+		restoreDatabase(jobId);
+		restoreSettings(jobId);
+		Path marker = folder(jobId).resolve(RESTORED);
+		if (!Files.exists(marker)) {
+			force(create(marker));
+		}
+	}
+
+	/** 已經還原好；之後重做時不可再還原一次，否則會把舊版新寫的資料換掉。 */
+	boolean restored(String jobId) throws IOException {
+		return Files.exists(folder(jobId).resolve(RESTORED));
+	}
+
+	/** 先還原到另一個名稱，成功才和正式的互換；失敗時正式的資料庫完全沒動。 */
+	private void restoreDatabase(String jobId) throws IOException {
+		if (databaseReplaced(jobId)) {
+			return;
+		}
+		maintain(CREATE_RESTORED, jobId);
+		try {
+			output(DockerCli.Command.of("docker", "exec", "-i", postgres(), "sh", "-c", RESTORE, "sh", database("restored", jobId))
+					.withStdin(folder(jobId).resolve(DATABASE)).withTimeout(LIMIT));
+		} catch (IOException e) {
+			try {
+				maintain(DROP_RESTORED, jobId);
+			} catch (IOException left) {
+				UpgraderMain.log("the unfinished database was not removed: " + left.getMessage());
+			}
+			throw e;
+		}
+		for (int attempt = 1;; attempt++) {
+			try {
+				maintain(SWAP, jobId);
+				return;
+			} catch (IOException e) {
+				// 剛踢掉的連線可能又連回來；也可能已經換好，只是沒收到回應
+				if (databaseReplaced(jobId)) {
+					return;
+				}
+				if (attempt == SWAP_ATTEMPTS) {
+					throw e;
+				}
+			}
+		}
+	}
+
+	/** 失敗名已存在就是互換過了。正式的不見時什麼都不做，留給人處理。 */
+	private boolean databaseReplaced(String jobId) throws IOException {
+		return switch (maintain(DATABASES, jobId).strip()) {
+			case "1 0" -> false;
+			case "1 1" -> true;
+			default -> throw new IOException("the database is missing");
+		};
+	}
+
+	/**
+	 * 最上層逐項改名：unpack（解壓中）→ new（完整的備份）→ 現有的全移到 move → 改名成 old → new 的全移進來。
+	 * 有 old 就表示留在原處的已經是還原的，不會再移走。
+	 */
+	private void restoreSettings(String jobId) throws IOException {
+		Path restored = own("new", jobId);
+		Path old = own("old", jobId);
+		if (!exists(old)) {
+			if (!exists(restored)) {
+				Path unpacking = own("unpack", jobId);
+				delete(unpacking);
+				Files.createDirectory(unpacking, PRIVATE);
+				try {
+					output(DockerCli.Command.of("tar", "--numeric-owner", "-C", unpacking.toString(), "-xpf", folder(jobId).resolve(SETTINGS).toString())
+							.withTimeout(LIMIT));
+					// 改名後就當成完整的，內容要先寫到磁碟
+					output(DockerCli.Command.of("sync", "-f", unpacking.toString()).withTimeout(LIMIT));
+				} catch (IOException e) {
+					delete(unpacking);
+					throw e;
+				}
+				move(unpacking, restored);
+			}
+			Path moving = own("move", jobId);
+			if (!exists(moving)) {
+				Files.createDirectory(moving, PRIVATE);
+			}
+			for (Path file : settings()) {
+				moveAside(file, moving);
+			}
+			move(moving, old);
+		}
+		if (exists(restored)) {
+			for (Path file : children(restored)) {
+				Path target = home.resolve(file.getFileName());
+				if (exists(target)) {
+					moveAside(target, old);
+				}
+				move(file, target);
+			}
+			Files.delete(restored);
+		}
+	}
+
+	/** 中斷期間有人起了容器時，同名的可能又被建出來。 */
+	private void moveAside(Path file, Path folder) throws IOException {
+		Path target = folder.resolve(file.getFileName());
+		move(file, exists(target) ? folder.resolve(OWN + UUID.randomUUID()) : target);
+	}
+
+	/** 退回後確認正常才呼叫：刪掉換下來的資料庫與設定。 */
+	void removeReplaced(String jobId) throws IOException {
+		try {
+			maintain(DROP_FAILED, jobId);
+		} catch (IOException e) {
+			delete(own("old", jobId));
+			throw e;
+		}
+		delete(own("old", jobId));
+	}
+
+	private Path own(String step, String jobId) throws IOException {
+		return home.resolve(OWN + step + "-" + folder(jobId).getFileName());
+	}
+
+	/** 同一個作業每次都一樣，重做時才找得到；雜湊後長度固定，不超過 PostgreSQL 的 63 位元組。 */
+	private static String database(String kind, String jobId) {
+		try {
+			byte[] hash = MessageDigest.getInstance("SHA-256").digest(jobId.getBytes(StandardCharsets.UTF_8));
+			return "nwui_" + kind + "_" + HexFormat.of().formatHex(hash, 0, 16);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private String maintain(String sql, String jobId) throws IOException {
+		// 建立與刪除資料庫可能要等 checkpoint
+		return output(inPostgres(MAINTAIN, sql, database("restored", jobId), database("failed", jobId)).withTimeout(LIMIT));
+	}
+
+	private static boolean exists(Path file) {
+		return Files.exists(file, LinkOption.NOFOLLOW_LINKS);
+	}
+
+	private static List<Path> children(Path folder) throws IOException {
+		List<Path> found = new ArrayList<>();
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
+			files.forEach(found::add);
+		}
+		return found;
+	}
+
+	/** 同一個資料卷裡改名。 */
+	void move(Path from, Path to) throws IOException {
+		Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+	}
+
 	/** 啟動時清掉上次做到一半的。 */
 	void removePartial() throws IOException {
 		try (DirectoryStream<Path> leftovers = Files.newDirectoryStream(root, PARTIAL + "*")) {
@@ -221,11 +421,10 @@ public class BackupStore {
 	}
 
 	private List<Path> settings() throws IOException {
-		List<Path> kept = new ArrayList<>();
-		try (DirectoryStream<Path> files = Files.newDirectoryStream(home, file -> !SKIPPED.contains(file.getFileName().toString()))) {
-			files.forEach(kept::add);
-		}
-		return kept;
+		return children(home).stream().filter(file -> {
+			String name = file.getFileName().toString();
+			return !SKIPPED.contains(name) && !name.startsWith(OWN);
+		}).toList();
 	}
 
 	private long settingsSize() throws IOException {
@@ -297,8 +496,8 @@ public class BackupStore {
 	}
 
 	/** 刪掉自己的資料夾，不跟隨符號連結；不存在就算了。 */
-	private static void delete(Path folder) throws IOException {
-		if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) {
+	void delete(Path folder) throws IOException {
+		if (!exists(folder)) {
 			return;
 		}
 		Files.walkFileTree(folder, new SimpleFileVisitor<>() {

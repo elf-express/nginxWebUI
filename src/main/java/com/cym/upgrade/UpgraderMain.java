@@ -29,11 +29,17 @@ import java.util.concurrent.TimeUnit;
 
 import com.cym.config.VersionConfig;
 import com.cym.utils.GithubReleaseFetcher;
+import com.cym.utils.NginxPathGuard;
 
-/** upgrader 容器的入口。不帶參數是服務，只聽 Unix socket；health 給 healthcheck 用；set-env 在一次性容器裡改 .env。 */
+import cn.hutool.core.io.FileUtil;
+
+/** upgrader 容器的入口。不帶參數是服務，只聽 Unix socket；health 給 healthcheck 用；set-env 在一次性容器裡改 .env，check-nginx 在 nginxwebui 容器裡跑。 */
 public final class UpgraderMain {
 	/** set-env &lt;env 檔&gt;... &lt;版號&gt; */
 	static final String SET_ENV = "set-env";
+	/** check-nginx &lt;執行檔&gt; &lt;設定檔&gt; &lt;資料夾，沒有是空字串&gt; */
+	static final String CHECK_NGINX = "check-nginx";
+	static final String UNUSABLE = "unusable";
 	private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration EXPIRY_CHECK = Duration.ofSeconds(30);
 	private static final Path BACKUP = Path.of("/backup");
@@ -67,6 +73,10 @@ public final class UpgraderMain {
 		}
 		if (args.length > 2 && args[0].equals(SET_ENV)) {
 			return setEnv(Arrays.asList(args).subList(1, args.length - 1), args[args.length - 1]) ? 0 : 1;
+		}
+		if (args.length == 4 && args[0].equals(CHECK_NGINX)) {
+			System.out.println(nginxUsable(args[1], args[2], args[3]) ? "usable" : UNUSABLE);
+			return 0;
 		}
 		log("unknown arguments");
 		return 2;
@@ -104,6 +114,14 @@ public final class UpgraderMain {
 			log("the env file was not changed: " + e);
 			return false;
 		}
+	}
+
+	/** 與 InitConfig.restartNginx 相同的判斷：有一項過不了，nginxWebUI 啟動時就不會重啟 nginx。 */
+	private static boolean nginxUsable(String exe, String conf, String dir) {
+		Path temp = FileUtil.getTmpDir().toPath();
+		NginxPathGuard.configure(HOME.resolve("temp"), List.of(temp, HOME.resolve("cert")));
+		return NginxPathGuard.check(NginxPathGuard.Kind.EXE, exe).isPresent() && NginxPathGuard.check(NginxPathGuard.Kind.CONF, conf).isPresent()
+				&& NginxPathGuard.check(NginxPathGuard.Kind.DIR, dir).isPresent();
 	}
 
 	/** 自己這個 jar 的版號，讀不到回 null。 */

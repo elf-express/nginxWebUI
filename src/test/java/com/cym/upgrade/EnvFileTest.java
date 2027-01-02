@@ -41,6 +41,12 @@ class EnvFileTest {
 	}
 
 	@Test
+	void aLoneCarriageReturnEndsTheValue() throws Exception {
+		assertChanged("NGINX_WEBUI_VERSION=5.10.22\rA=2\nB=3\n", "NGINX_WEBUI_VERSION=5.10.23\rA=2\nB=3\n");
+		assertChanged("NGINX_WEBUI_VERSION=5.10.22 # old\rA=2\r\n", "NGINX_WEBUI_VERSION=5.10.23 # old\rA=2\r\n");
+	}
+
+	@Test
 	void changesTheLineThatCounts() throws Exception {
 		assertChanged("NGINX_WEBUI_VERSION=1.1.1\nA=1\nexport NGINX_WEBUI_VERSION=2.2.2\nB=2\n",
 				"NGINX_WEBUI_VERSION=1.1.1\nA=1\nexport NGINX_WEBUI_VERSION=5.10.23\nB=2\n");

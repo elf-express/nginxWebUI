@@ -149,6 +149,25 @@ class UpgraderMainTest {
 	}
 
 	@Test
+	void checkNginxFollowsTheRulesOfNginxWebUi() throws Exception {
+		Path conf = Files.writeString(dir.resolve("nginx.conf"), "events {}");
+		java.io.PrintStream out = System.out;
+		java.io.ByteArrayOutputStream printed = new java.io.ByteArrayOutputStream();
+		try {
+			System.setOut(new java.io.PrintStream(printed, true));
+			for (String[] paths : new String[][] { { "nginx", conf.toString(), "" }, { "nginx", conf.toString(), dir.toString() },
+					{ "nginx ", conf.toString(), "" }, { "nginx", conf + " ", "" }, { "nginx", dir.resolve("none.conf").toString(), "" },
+					{ "nginx", conf.toString(), dir.resolve("none").toString() } }) {
+				assertEquals(0, UpgraderMain.run(new String[] { "check-nginx", paths[0], paths[1], paths[2] }, dir));
+			}
+		} finally {
+			System.setOut(out);
+			com.cym.utils.NginxPathGuard.resetDefaults();
+		}
+		assertEquals(java.util.List.of("usable", "usable", "unusable", "unusable", "unusable", "unusable"), printed.toString().lines().toList());
+	}
+
+	@Test
 	void setEnvCommandWritesTheVersion() throws Exception {
 		Path first = Files.writeString(dir.resolve("1.env"), "NGINX_WEBUI_VERSION=latest\n");
 		Path second = Files.writeString(dir.resolve("2.env"), "A=1\n");

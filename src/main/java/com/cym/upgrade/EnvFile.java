@@ -26,9 +26,9 @@ final class EnvFile {
 	private static final String KEY = "NGINX_WEBUI_VERSION";
 	// 一個位元組對一個字元，讀進來再寫回去不會變
 	private static final Charset RAW = StandardCharsets.ISO_8859_1;
-	// 1 是值之前（可能有 BOM、export），2 是行尾註解，3 是 CRLF 的 CR。UNIX_LINES：不然中文裡的 0x85 會被當成換行
+	// 1 是值之前（可能有 BOM、export），2 是行尾註解；值到 CR 或 LF 為止。UNIX_LINES：不然中文裡的 0x85 會被當成換行
 	private static final Pattern LINE = Pattern.compile("^((?:\\A\u00EF\u00BB\u00BF)?[ \\t]*(?:export[ \\t]+)?" + KEY
-			+ "[ \\t]*[=:])[^\\n]*?([ \\t]+#[^\\n\\r]*)?(\\r?)$", Pattern.MULTILINE | Pattern.UNIX_LINES);
+			+ "[ \\t]*[=:])[^\\n\\r]*?([ \\t]+#[^\\n\\r]*)?(?=[\\r\\n]|\\z)", Pattern.MULTILINE | Pattern.UNIX_LINES);
 	private static final Set<PosixFilePermission> NEW_FILE = PosixFilePermissions.fromString("rw-r--r--");
 
 	private EnvFile() {
@@ -67,7 +67,7 @@ final class EnvFile {
 		MatchResult line = effective(text);
 		if (line != null) {
 			String comment = line.group(2) == null ? "" : line.group(2);
-			return text.substring(0, line.end(1)) + version + comment + line.group(3) + text.substring(line.end());
+			return text.substring(0, line.end(1)) + version + comment + text.substring(line.end());
 		}
 		String newline = text.contains("\r\n") ? "\r\n" : "\n";
 		return text + (text.isEmpty() || text.endsWith("\n") ? "" : newline) + KEY + "=" + version + newline;
