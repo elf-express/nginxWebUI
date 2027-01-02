@@ -78,9 +78,10 @@ export function useHaIps(options: {
     void nextTick(() => progressBox.value?.focus())
     const result = await options.send(values)
     // 視窗換了也要通知：後端狀態可能已變，父層要重讀
-    options.done(result)
+    if (result.kind !== 'expired') options.done(result)
     if (current !== session) return
     busy.value = false
+    if (result.kind === 'expired') return
     if (result.kind !== 'refused') return options.close()
     for (const key of HA_IP_KEYS) if (result.fields[key]) errors.value[key] = result.fields[key]
     const field = firstError()

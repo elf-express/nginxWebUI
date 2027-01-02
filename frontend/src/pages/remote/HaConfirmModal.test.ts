@@ -104,6 +104,14 @@ it.each<HaResult>([{ kind: 'ok' }, { kind: 'unknown' }, refused({}, '沒有權�
     expect(w.emitted('done')).toEqual([[result]])
     expect(w.emitted('close')).toHaveLength(1)
   })
+it('an expired session shows and reports nothing', async () => {
+  vi.mocked(confirmRequest).mockResolvedValue({ kind: 'expired' })
+  const w = await open()
+  await submit()
+  expect(find('[role="alert"]')).toBeNull()
+  expect(w.emitted('done')).toBeUndefined()
+  expect(w.emitted('close')).toBeUndefined()
+})
 it('the format is checked when sending', async () => {
   await open()
   await submit({ primaryIp: '1.2.3' })

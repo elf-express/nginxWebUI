@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { Alert, Button, Switch, Tag, Typography } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
@@ -12,7 +12,8 @@ import CmdModal from './CmdModal.vue'
 import AsycModal from './AsycModal.vue'
 import GroupFormModal from './GroupFormModal.vue'
 import ServerFormModal from './ServerFormModal.vue'
-import HaEnableModal from './HaEnableModal.vue'
+import HaConfirmModal from './HaConfirmModal.vue'
+import HaRequestModal from './HaRequestModal.vue'
 import HaStatusPanel from './HaStatusPanel.vue'
 import {
   changeTo, delGroup, delRemote, fetchDetail, fetchGroupDetail, fetchGroupTree, fetchPageData,
@@ -63,43 +64,21 @@ async function refreshRows() {
 
 /** 主備區最後一次讀到的狀態 */
 const haStatus = shallowRef<HaStatus | null>(null)
-const haOpen = ref(false)
-const haRow = shallowRef<RemoteRow | null>(null)
+const haDialog = ref<'request' | 'confirm'>()
 const haPanel = ref<InstanceType<typeof HaStatusPanel> | null>(null)
-const haEnabled = computed(() => !!haStatus.value?.enabled)
 const haPeerId = computed(() => {
   const status = haStatus.value
   return status?.enabled && status.peer?.enabled !== false ? status.peerId ?? '' : ''
 })
 // 不放進 records：records 一重算，表格就會把收合的分組全部展開
 const haState = (record: Record<string, unknown>) => haRowState(record as unknown as RemoteRow, {
-  superAdmin: !!page.value?.superAdmin, haEnabled: haEnabled.value, haPeerId: haPeerId.value,
+  superAdmin: !!page.value?.superAdmin, haEnabled: !!haStatus.value?.enabled, haPeerId: haPeerId.value,
 })
 
-watch(haEnabled, enabled => {
-  // 入口鈕即將停用，焦點留在上面會掉到 body
-  if (enabled && (document.activeElement as HTMLElement | null)?.dataset.action === 'ha-enable') void nextTick(focusHaPanel)
-})
-
-const focusHaPanel = () => haPanel.value?.focus()
-let haEntry: HTMLButtonElement | undefined
-/** 啟用成功觸發的那次讀取還沒回來 */
-let haRereading = false
-function openHa(id: string, event: MouseEvent) {
-  haRow.value = rows.value.find(row => row.id === id) ?? null
-  haEntry = event.currentTarget as HTMLButtonElement
-  haOpen.value = true
-}
-async function onHaEnabled() {
-  haRereading = true
-  await haPanel.value?.read()
-  haRereading = false
-}
-function closeHa() {
-  haOpen.value = false
-  // 啟用逾時或斷線時後端可能已經啟用，更早發出的讀取可能是舊狀態；只有啟用成功後的那次還在讀才不必重讀
-  if (!haRereading) void haPanel.value?.read()
-  void nextTick(() => haEntry?.isConnected && !haEntry.disabled ? haEntry.focus() : focusHaPanel())
+function closeHaDialog() {
+  haDialog.value = undefined
+  // 入口可能已經不在，由主備區決定焦點要放哪裡
+  void haPanel.value?.focus()
 }
 
 const columns = [
@@ -198,7 +177,7 @@ function remove(id: string) {
 <template>
   <PageFrame title-key="menuStr.remote">
     <!-- 不用 PageFrame 的 loadError 與 toolbar：前者會卸載狀態區，停用結果就不見了；後者排在狀態區前面 -->
-    <HaStatusPanel ref="haPanel" @read="haStatus = $event" />
+    <HaStatusPanel ref="haPanel" @read="haStatus = $event" @request="haDialog = 'request'" @confirm="haDialog = 'confirm'" />
     <Alert v-if="loadError" type="error" show-icon :message="t('spaStr.loadFailed')">
       <template #action>
         <Button size="small" @click="reload">{{ t('spaStr.reload') }}</Button>
@@ -257,13 +236,6 @@ function remove(id: string) {
             <Button v-if="record.actions.del" danger size="small" :data-row-id="record.id" data-action="del" @click="remove(record.id)">
               {{ t('commonStr.del') }}
             </Button>
-            <Button
-              v-if="haState(record).ha" size="small" :data-row-id="record.id" data-action="ha-enable"
-              :disabled="haState(record).haDisabled" :aria-label="t('remoteStr.haEnableFor', record.descr || record.ip)"
-              @click="openHa(record.id, $event)"
-            >
-              {{ t('remoteStr.haEnable') }}
-            </Button>
           </div>
         </template>
       </PlainTable>
@@ -282,9 +254,11 @@ function remove(id: string) {
     </template>
     <!-- 送出中也可能遇到清單載入失敗，要留著才收得到結果 -->
     <AsycModal :open="asycOpen" @close="asycOpen = false" @done="haPanel?.read()" />
-    <HaEnableModal
-      :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="onHaEnabled" @close="closeHa"
+    <HaRequestModal
+      :open="haDialog === 'request'" :candidates="haStatus?.candidates ?? []" :mail-missing="!!haStatus?.mailMissing"
+      @done="haPanel?.settled('request', $event)" @close="closeHaDialog"
     />
+    <HaConfirmModal :open="haDialog === 'confirm'" @done="haPanel?.settled('confirm', $event)" @close="closeHaDialog" />
   </PageFrame>
 </template>
 

@@ -277,6 +277,23 @@ it('a refused confirmation leaves no entry', async () => {
   expect(p.actions()).toEqual([])
   expect(p.w.text()).toContain('沒有權限')
 })
+it('a confirmation refused without a message still gives a reason', async () => {
+  const p = await panel(incomingStatus)
+  p.w.vm.settled('confirm', refused(''))
+  await flushPromises()
+  expect(p.w.get('[role="alert"]').text()).toBe('remoteStr.haFailed')
+})
+it.each<['ha-cancel-request' | 'ha-disable', HaStatus]>([['ha-cancel-request', pendingStatus], ['ha-disable', enabledStatus]])(
+  'an expired session during %s shows no error', async (action, status) => {
+    vi.mocked(cancelRequest).mockResolvedValue({ kind: 'expired' })
+    vi.mocked(disableHa).mockResolvedValue({ kind: 'expired' })
+    const p = await panel(status)
+    p.next(new SessionExpiredError())
+    if (action === 'ha-disable') await disable(p)
+    else await p.click(action)
+    expect(reads()).toBe(2)
+    expect(p.w.get('[role="alert"]').text()).toBe('')
+  })
 it('after a refused confirmation the entry comes back only when a read still allows it', async () => {
   const p = await panel(incomingStatus)
   p.next(new Error('boom'))

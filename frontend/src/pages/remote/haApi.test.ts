@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, post, postRaw } from '../../shared/http'
+import { ApiError, post, postRaw, SessionExpiredError } from '../../shared/http'
 import * as api from './haApi'
 
 vi.mock('../../shared/http', async original => (
@@ -22,16 +22,6 @@ it('fetchHaStatus posts to status and waits 20 seconds', async () => {
   // GET 不在 AdminCsrfGuard.SAFE_GET_PATHS，會回 405
   expect(vi.mocked(post).mock.calls).toEqual([['/adminPage/remote/ha/status', {}, { signal }]])
   expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[20_000]])
-})
-it('enableHa posts the node and VIP and waits 7 minutes', async () => {
-  vi.mocked(post).mockResolvedValue({ mailMissing: true })
-
-  expect(await api.enableHa('node-1', '192.168.1.100')).toEqual({ mailMissing: true })
-
-  expect(vi.mocked(post).mock.calls).toEqual([
-    ['/adminPage/remote/ha/enable', { remoteId: 'node-1', vip: '192.168.1.100' }, { signal }],
-  ])
-  expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[420_000]])
 })
 
 const ips = { primaryIp: '192.0.2.10', standbyIp: '192.0.2.11', vip: '192.0.2.100' }
@@ -64,6 +54,10 @@ describe.each([
   ])('is refused without field errors: %s', async (_case, reply, msg) => {
     vi.mocked(postRaw).mockResolvedValue(reply)
     expect(await send()).toEqual({ kind: 'refused', msg, fields: {} })
+  })
+  it('is expired when the page is going to the login page', async () => {
+    vi.mocked(postRaw).mockRejectedValue(new SessionExpiredError())
+    expect(await send()).toEqual({ kind: 'expired' })
   })
   it.each([
     ['timeout', () => vi.mocked(postRaw).mockRejectedValue(new DOMException('timed out', 'TimeoutError'))],

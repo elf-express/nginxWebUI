@@ -137,13 +137,13 @@ const focusPanel = () => nextTick(() => {
 function settled(kind: 'request' | 'confirm', result: HaResult) {
   // 送出要求被拒絕時原因在視窗裡、狀態沒有變；確認被拒絕而沒有指出欄位時，可能已經沒有權限或要求已經不在
   if (result.kind === 'refused' && (kind === 'request' || Object.keys(result.fields).length > 0)) return
-  if (result.kind === 'refused') refusal.value = result.msg
+  if (result.kind === 'refused') refusal.value = result.msg || t('remoteStr.haFailed')
   if (result.kind === 'unknown') doubt.value = 'remoteStr.haFailed'
   // 這一台可能馬上就連不到，不等讀取
   if (kind === 'confirm' && result.kind === 'ok' && status.value) status.value = { ...status.value, phase: 'confirmed', request: null }
   reread()
 }
-defineExpose({ read, settled, focus: () => root.value?.focus() })
+defineExpose({ read, settled, focus: focusPanel })
 
 const busy = ref(false)
 const open = ref(false)
