@@ -4,6 +4,7 @@ import {
   dockerExec,
   httpProbe,
   inspectContainer,
+  shq,
   sshExec,
   tcpProbe,
   vipPresent,
@@ -188,6 +189,71 @@ async function ensurePairEnabled(t, ctx) {
   const wait = await waitEnabled(t, primary, cfg.timeouts.enableMs);
   await waitVipOwner(t, cfg, cfg.primary, cfg.standby, 20000);
   return wait.value;
+}
+
+/** 邀請重送競態：在 primary 主機上（來源位址＝主機 IP）並行送出第一個 invite、第二個 invite 與 withdraw。 */
+function inviteRaceScript(cfg, id, version, delaySeconds) {
+  return `set -u
+ID=${shq(id)}
+VERSION=${shq(version)}
+PRIMARY_IP=${shq(cfg.primary)}
+STANDBY_IP=${shq(cfg.standby)}
+VIP=${shq(cfg.vip)}
+PORT=${shq(String(cfg.mgmtPort))}
+INV="http://$STANDBY_IP:$PORT/adminPage/remote/ha/invite"
+WD="http://$STANDBY_IP:$PORT/adminPage/remote/ha/withdraw"
+TMP=$(mktemp -d /tmp/e1003-invite-race.XXXXXX) || { echo TMP_FAIL=1; exit 90; }
+trap 'rm -rf "$TMP"' EXIT INT TERM
+invite_to() {
+  curl -sS --max-time 30 -o "$1" -w '%{http_code}' -X POST \\
+    --data-urlencode "id=$ID" \\
+    --data-urlencode "version=$VERSION" \\
+    --data-urlencode "protocol=http" \\
+    --data-urlencode "port=$PORT" \\
+    --data-urlencode "primaryIp=$PRIMARY_IP" \\
+    --data-urlencode "standbyIp=$STANDBY_IP" \\
+    --data-urlencode "vip=$VIP" \\
+    "$INV" 2>/dev/null
+}
+invite_to "$TMP/first.body" > "$TMP/first.code" &
+PID=$!
+sleep ${shq(delaySeconds)}
+CODE2=$(invite_to "$TMP/second.body" || echo CURL_FAIL)
+curl -sS --max-time 10 -o "$TMP/withdraw.body" -w '%{http_code}' -X POST \\
+  --data-urlencode "id=$ID" "$WD" > "$TMP/withdraw.code" 2>/dev/null || true
+wait "$PID" 2>/dev/null
+FIRST_RC=$?
+flag() { tr -d '[:space:]' < "$1" 2>/dev/null | sed -n 's/.*"success":\\([a-z]*\\).*/\\1/p' | head -1; }
+reason() { tr -d '[:space:]' < "$1" 2>/dev/null | sed -n 's/.*"reason":"\\([^"]*\\)".*/\\1/p' | head -1; }
+printf 'CODE1=%s\\n' "$(cat "$TMP/first.code" 2>/dev/null || true)"
+printf 'CODE2=%s\\n' "$CODE2"
+printf 'CODEWD=%s\\n' "$(cat "$TMP/withdraw.code" 2>/dev/null || true)"
+printf 'FIRST_RC=%s\\n' "$FIRST_RC"
+printf 'SUCCESS1=%s\\n' "$(flag "$TMP/first.body")"
+printf 'REASON1=%s\\n' "$(reason "$TMP/first.body")"
+printf 'SUCCESS2=%s\\n' "$(flag "$TMP/second.body")"
+printf 'REASON2=%s\\n' "$(reason "$TMP/second.body")"
+`;
+}
+
+async function withdrawRemote(cfg, id) {
+  const script = `set -u
+ID=${shq(id)}
+STANDBY_IP=${shq(cfg.standby)}
+PORT=${shq(String(cfg.mgmtPort))}
+curl -sS --max-time 10 -o /dev/null -X POST --data-urlencode "id=$ID" \\
+  "http://$STANDBY_IP:$PORT/adminPage/remote/ha/withdraw" 2>/dev/null || true
+`;
+  return sshExec(cfg, cfg.primary, 'sh -s', { input: script, timeoutMs: 20000 });
+}
+
+function parseKeyValues(text) {
+  const out = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const i = line.indexOf('=');
+    if (i > 0) out[line.slice(0, i)] = line.slice(i + 1);
+  }
+  return out;
 }
 
 async function vipServes(cfg, marker, { timeoutMs = 10000, timeoutProbe = 3000 } = {}) {
@@ -601,6 +667,128 @@ export const SCENARIOS = [
         t.log(`備機拒絕訊息：${retry.body?.msg ?? '(無)'}`);
         return `lastResult=cancelled，取消後再確認被拒（${retry.body?.msg ?? 'msg 無'}）`;
       });
+    },
+  },
+
+  {
+    id: 'invite-retry-race',
+    title: '邀請重送競態：探測期間第二邀請回檢查中、撤回先到時備機不留下待確認紀錄',
+    needs: ['E-1004'],
+    async run(ctx) {
+      const { t, cfg, primary, standby } = ctx;
+      await t.check(
+        'invite-race.withdraw-during-probe',
+        async () => {
+          const beforeP = await statusOf(primary);
+          const beforeS = await statusOf(standby);
+          t.assert(
+            beforeP.phase === 'off' && beforeP.enabled === false,
+            `邀請競態前主機應 off，實際 ${beforeP.phase}/${beforeP.enabled}`,
+          );
+          t.assert(
+            beforeS.phase === 'off' && beforeS.enabled === false,
+            `邀請競態前備機應 off，實際 ${beforeS.phase}/${beforeS.enabled}`,
+          );
+          t.assert(typeof beforeP.version === 'string' && beforeP.version.length > 0, '主機 status 缺 version');
+          const delays = ['0.25', '0.08', '0.02'];
+          let id = null;
+          let lastOut = null;
+          let usedDelay = null;
+          try {
+            for (const delay of delays) {
+              usedDelay = delay;
+              id = crypto.randomBytes(16).toString('hex');
+              const res = await sshExec(cfg, cfg.primary, 'sh -s', {
+                input: inviteRaceScript(cfg, id, beforeP.version, delay),
+                timeoutMs: 45000,
+              });
+              t.assert(
+                res.code === 0,
+                `邀請競態腳本在 primary 執行失敗 exit=${res.code}：${res.err.slice(0, 300)}`,
+              );
+              const out = parseKeyValues(res.out);
+              lastOut = out;
+              if (
+                !(out.CODE2 === '200' && out.SUCCESS2 === 'false' && out.REASON2 === 'remoteStr.haChecking')
+              ) {
+                // 探測可能在第二個邀請前就完成；撤回清掉這輪留下來的東西，換更短間隔再試。
+                await withdrawRemote(cfg, id).catch(() => {});
+                await t.waitFor(
+                  '邀請競態重試前：兩台回到 off',
+                  async () => {
+                    const [p, s] = await Promise.all([statusOf(primary), statusOf(standby)]);
+                    const pOk = p.phase === 'off' && p.enabled === false && (p.request === null || p.request === undefined);
+                    const sOk = s.phase === 'off' && s.enabled === false && (s.request === null || s.request === undefined);
+                    return pOk && sOk ? true : null;
+                  },
+                  { timeoutMs: 10000, intervalMs: 300, required: false },
+                );
+                id = null;
+                continue;
+              }
+            await sleep(300);
+            const pAfter = await statusOf(primary);
+            const sAfter = await statusOf(standby);
+            const pClean =
+              pAfter.phase === 'off' &&
+              pAfter.enabled === false &&
+              (pAfter.request === null || pAfter.request === undefined);
+            const sClean =
+              sAfter.phase === 'off' &&
+              sAfter.enabled === false &&
+              (sAfter.request === null || sAfter.request === undefined);
+            if (!pClean || !sClean) {
+              const requestInfo = sAfter.request
+                ? {
+                    requesterMatchesPrimary: sAfter.request.requesterIp === cfg.primary,
+                    remainingSeconds: sAfter.request.remainingSeconds,
+                    hasStandbyIp: Object.prototype.hasOwnProperty.call(sAfter.request, 'standbyIp'),
+                    hasVip: Object.prototype.hasOwnProperty.call(sAfter.request, 'vip'),
+                  }
+                : null;
+              const err = new Error(
+                `E-1004 邀請重送競態重現：撤回後兩台狀態不一致（primary ${pAfter.phase}/request=${Boolean(pAfter.request)}，standby ${sAfter.phase}/request=${Boolean(sAfter.request)}）`,
+              );
+              err.detail = {
+                steps: [
+                  'primary 來源送出第一個 /ha/invite（隨機 id）',
+                  `約 ${usedDelay}s 後同一來源再送同 id /ha/invite，回 remoteStr.haChecking`,
+                  '探測期間送出 /ha/withdraw 同 id',
+                  '等第一個 invite 完成後讀兩台 status',
+                ],
+                firstInvite: { http: out.CODE1, success: out.SUCCESS1, reason: out.REASON1 },
+                secondInvite: { http: out.CODE2, success: out.SUCCESS2, reason: out.REASON2 },
+                primary: { phase: pAfter.phase, request: Boolean(pAfter.request) },
+                standby: { phase: sAfter.phase, request: requestInfo },
+              };
+              throw err;
+            }
+            return `第二邀請在探測期間回 remoteStr.haChecking；撤回後兩台皆 off 且備機無待確認紀錄（第一個 invite HTTP=${out.CODE1} success=${out.SUCCESS1}）`;
+            }
+            t.assert(
+              false,
+              `重試 ${delays.length} 次都無法在備機探測期間送出第二個邀請取得 remoteStr.haChecking（最後一次 HTTP=${lastOut?.CODE2} success=${lastOut?.SUCCESS2} reason=${lastOut?.REASON2}）`,
+            );
+          } finally {
+            if (id) {
+              await withdrawRemote(cfg, id).catch(() => {});
+              await t.waitFor(
+                '邀請競態清場：兩台回到 off',
+                async () => {
+                  const [p, s] = await Promise.all([statusOf(primary), statusOf(standby)]);
+                  const pOk =
+                    p.phase === 'off' && p.enabled === false && (p.request === null || p.request === undefined);
+                  const sOk =
+                    s.phase === 'off' && s.enabled === false && (s.request === null || s.request === undefined);
+                  return pOk && sOk ? true : null;
+                },
+                { timeoutMs: 10000, intervalMs: 500, required: false },
+              );
+            }
+          }
+        },
+        { required: false },
+      );
     },
   },
 
