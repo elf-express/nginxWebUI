@@ -211,7 +211,11 @@ cleanup() {
 	own_images | xargs -r docker rmi -f >/dev/null 2>&1
 	[ -z "${DIR:-}" ] || rm -rf "$DIR"
 }
-own_images() { docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -e "^$P:" -e "^${REG:-$P}/"; }
+# 標籤移走後，傳統映像庫會留下只有 digest 的參照，要用 repo@sha256 才刪得掉；不能用映像 ID，別的專案可能正在用同一個映像
+own_images() {
+	docker image ls --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' | grep -e "^$P:" -e "^${REG:-$P}/" \
+		| sed -e 's/:<none> \(sha256:.*\)$/@\1/' -e 's/ .*//' | sort -u
+}
 leftovers() {
 	found=$(docker ps -a --filter "name=$P" --format '{{.Names}}' && docker volume ls -q --filter "name=$P" && docker network ls --filter "name=$P" --format '{{.Name}}' && docker image ls >/dev/null) || { echo "docker failed"; return; }
 	found="$found$(own_images)"
