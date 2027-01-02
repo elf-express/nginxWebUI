@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -231,7 +232,7 @@ public class HaAutoSyncService {
 				result = execute(run);
 			} catch (RuntimeException | Error e) {
 				// 這條執行緒停掉的話，之後都不會再同步
-				logger.warn("Automatic sync stopped ({})", e.getClass().getSimpleName());
+				logger.warn("Automatic sync run failed ({})", e.getClass().getSimpleName());
 			}
 			// 先收掉 current 再交出結果，等結果的人接著讀狀態才不會還是同步中
 			synchronized (queue) {
@@ -354,7 +355,7 @@ public class HaAutoSyncService {
 		}
 		HaApplyResult apply = reply.apply();
 		boolean matches = syncId.equals(reply.syncId()) && reply.categories() != null && reply.categories().size() == CATEGORIES.size()
-				&& Set.copyOf(CATEGORIES).equals(Set.copyOf(reply.categories()));
+				&& new HashSet<>(reply.categories()).equals(Set.copyOf(CATEGORIES));
 		if (!matches || apply == null) {
 			return written("receipt", m.get("remoteStr.haUnknown"));
 		}

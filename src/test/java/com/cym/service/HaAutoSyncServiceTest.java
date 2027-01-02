@@ -45,6 +45,8 @@ import com.cym.config.HomeConfig;
 import com.cym.controller.adminPage.ConfController;
 import com.cym.controller.adminPage.RemoteController;
 import com.cym.ext.AsycPack;
+import com.cym.ext.AsycPushResult;
+import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
 import com.cym.model.Basic;
 import com.cym.model.Cert;
@@ -661,6 +663,26 @@ class HaAutoSyncServiceTest {
 		assertEquals(1, standby.packs.size());
 	}
 
+	/** 存下的判斷已經是一致：補送檢查不問備機；整個定期檢查只有判斷那一次 */
+	@Test
+	void retryWhenAlreadySame_doesNotAskThePeer() throws Exception {
+		apply();
+		awaitIdle();
+		assertSame();
+		standby.calls.clear();
+		try (LogCapture log = LogCapture.attach(HaAutoSyncService.class)) {
+			auto.retry();
+			awaitIdle();
+			assertEquals(List.of(), standby.calls);
+			check();
+			assertEquals(List.of(SYNC_STATE), standby.calls, "判斷是否一致時問的");
+			assertEquals(List.of(), log.messages());
+		}
+		assertEquals(1, standby.packs.size());
+		assertEquals(Map.of(), sync.pending(PEER_ID));
+		assertState("same", null);
+	}
+
 	/** 兩台本來就一致，只是那一次連不到：連得到之後確認一致就好，不再送一次讓備機重新載入 */
 	@Test
 	void failedWhileAlreadySame_isNotSentAgain() throws Exception {
@@ -754,11 +776,12 @@ class HaAutoSyncServiceTest {
 
 	/** 回執少了任何一項都不算送達 */
 	@ParameterizedTest
-	@ValueSource(strings = { "syncId", "categories", "apply", "filesOk", "filesOkFalse", "rejected" })
+	@ValueSource(strings = { "syncId", "categories", "nullCategory", "apply", "filesOk", "filesOkFalse", "rejected" })
 	void incompleteReceipt_isNotConfirmed(String missing) throws Exception {
 		standby.reply = form -> switch (missing) {
 			case "syncId" -> receipt("another", HaSyncService.CATEGORIES, APPLY_OK, "true");
 			case "categories" -> receipt(form.get("syncId"), HaSyncService.CATEGORIES.subList(0, 8), APPLY_OK, "true");
+			case "nullCategory" -> receipt(form.get("syncId"), HaSyncService.CATEGORIES, APPLY_OK, "true").replace("\"basic\"", "null");
 			case "apply" -> receipt(form.get("syncId"), HaSyncService.CATEGORIES, "null", "true");
 			case "filesOk" -> receipt(form.get("syncId"), HaSyncService.CATEGORIES, APPLY_OK, "null");
 			case "filesOkFalse" -> receipt(form.get("syncId"), HaSyncService.CATEGORIES, APPLY_OK, "false");
@@ -769,6 +792,8 @@ class HaAutoSyncServiceTest {
 		assertEquals("retrying", auto.state().get("state"));
 		if ("rejected".equals(missing)) {
 			assertEquals("cannot write", auto.state().get("reason"));
+		} else if ("nullCategory".equals(missing)) {
+			assertState("retrying", unknownReceipt());
 		}
 		assertNull(settings.get("ha.sync." + PEER_ID + ".basic"));
 		assertEquals(HaSyncService.CATEGORIES, List.copyOf(sync.pending(PEER_ID).keySet()));
@@ -776,6 +801,30 @@ class HaAutoSyncServiceTest {
 		standby.reply = null;
 		check();
 		assertSame();
+	}
+
+	/** 交來的回執類別裡有 null：算回執不符，不算途中出錯 */
+	@Test
+	void nullCategoryInTheReceipt_isAMismatch() throws Exception {
+		List<String> categories = new ArrayList<>(HaSyncService.CATEGORIES);
+		categories.set(0, null);
+		sync.remoteController = new RemoteController() {
+			@Override
+			public AsycPushResult pushAsycPackResult(Remote remoteTo, String json, String adminName, Map<String, String> extra) {
+				return new AsycPushResult(true, null, extra.get("syncId"), categories, new HaApplyResult(true, null, false, null), true);
+			}
+		};
+		apply();
+		awaitIdle();
+		SyncResult result = auto.syncNow();
+		assertFalse(result.ok());
+		assertEquals("receipt", result.step());
+		assertEquals(unknownReceipt(), result.reason());
+		assertEquals(HaSyncService.CATEGORIES, List.copyOf(sync.pending(PEER_ID).keySet()));
+	}
+
+	private String unknownReceipt() {
+		return MessageArgs.fillArgs(messages.get("remoteStr.haSyncReason"), messages.get("remoteStr.haUnknown"));
 	}
 
 	/** 備機一直不回：有上限，之後照樣重試 */
