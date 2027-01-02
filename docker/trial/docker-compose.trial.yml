@@ -1,0 +1,19 @@
+# E-1003 雙機試車專用 override — 兩台實機各跑「同一套」堆疊（app + postgres + keepalived）。
+# 主備是執行期設定（兩台在畫面各輸入主 IP／備 IP／VIP，三值相同才啟用），compose 不分主備。
+#
+# 用法（一般由同目錄的 deploy.sh 代勞；要手動時在兩台上的部署目錄裡執行）：
+#   docker compose -f docker-compose.yml -f docker-compose.trial.yml up -d
+#   （keepalived 服務：.env 的 COMPOSE_PROFILES=ha 會啟用它；E-1004 拿掉 ha profile 後這行仍然可用）
+#
+# 為什麼需要這個檔（而不是只靠 .env）：
+#   產品 compose 的映像是「固定 registry + NGINX_WEBUI_VERSION 版號」；
+#   試車要能指向任何候選映像（發佈前的候選版、或另推的測試映像），
+#   所以用一個「完整映像 ref」的變數 TRIAL_APP_IMAGE 蓋掉 image。keepalived 服務與
+#   app 用同一個 image（只換 entrypoint），兩個都要一起蓋。除此之外不加任何內容，
+#   其餘試車參數（COMPOSE_PROFILES、POSTGRES_PASSWORD…）全部走 .env，見 .env.example。
+services:
+  nginxwebui:
+    image: ${TRIAL_APP_IMAGE:-ghcr.io/elf-express/nginxwebui:latest}
+
+  keepalived:
+    image: ${TRIAL_APP_IMAGE:-ghcr.io/elf-express/nginxwebui:latest}
