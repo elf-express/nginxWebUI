@@ -11,12 +11,16 @@ const {
   adminIdByName, apiPost, createLimitedAdmin, csrfPost, fixturePass, login, loginAs, newSessionAs,
 } = require('./helpers');
 const {
-  VIP, startPair, settingsBoth, counts, observed, withDb, readIfExists,
+  VIP, startPair, startPairProxies, settingsBoth, counts, observed, withDb, readIfExists, applyNginx, settingOf, reregisterStandby,
+  statusVia, enableByRequest,
 } = require('./e955-ha-helpers');
 const { copyPemPair } = require('./fixtures/e553-pem');
 
 const HA = '/adminPage/remote/ha/';
 const NO_CALLS = { apply: 0, release: 0, applyConf: 0 };
+
+// 登入與登記節點的請求帶有密碼，失敗時也不可以留在 trace 裡；截圖與錄影看不到密碼，照樣保留
+test.use({ trace: 'off' });
 
 test.skip(process.platform !== 'linux',
   '只在 Linux 跑：計數代理聽 127.0.0.2，需要整段 127/8 都在 loopback（macOS 預設只有 127.0.0.1）；假 nginx 是 sh 腳本');
@@ -491,10 +495,18 @@ test('names the standby node in zh-TW sync hints', async ({ page }) => {
 });
 
 test('retries a pending certificate push', async ({ page }) => {
-  // 等提示、等重試、等提示消失各可能跨過一輪 30 秒的排程或頁面重讀，再加啟用
-  test.setTimeout(180_000);
+  // 等失敗、等提示、等重試、等提示消失各可能跨過一輪 30 秒的排程或頁面重讀，再加啟用與兩次登記節點
+  test.setTimeout(300_000);
   await login(page);
   await openRemotePage(page);
+
+  // 續期的憑證只推給用專用授權配對的備機，所以兩台走 request、confirm 啟用，主機經 standby 的代理連備機。
+  // 畫面的啟用鈕要有節點列，所以另外登記一個；其他案例也要用它，結束時再登記一次（帳號同步會讓 creditKey 失效）
+  undo.push(() => reregisterStandby(pair));
+  const proxies = await startPairProxies(pair);
+  undo.push(() => proxies.close());
+  const { primary, standby } = proxies;
+  await reregisterStandby(pair);
 
   // 先把舊的檔案同步給備機，再把主機的換成新的，路徑不變，和續期之後一樣
   const certId = `e955cert${Date.now()}`;
@@ -512,8 +524,10 @@ test('retries a pending certificate push', async ({ page }) => {
   // type 1 是手動上傳：續期排程只看 0 與 2，不會動到它
   withDb(pair.a.dataDir, (db) => db.prepare(`INSERT INTO cert(id, domain, pem, key, type, encryption, auto_renew, create_time, update_time)
     VALUES(?, ?, ?, ?, '1', 'RSA', '0', ?, ?)`).run(certId, domain, ...names.map((name) => path.join(dir, name)), now, now));
-  await syncAll();
-  await enable();
+  // 啟用時送的是已經套用的那一份
+  await applyNginx(pair.a);
+  undo.push(disableBoth);
+  await enableByRequest(proxies);
 
   /** 一台在同一個相對路徑的 pem 與 key；都是 ASCII，字串相同就是位元組相同。備機換檔時會先刪目錄，讀不到的是 null */
   const certFiles = (node) => JSON.stringify(names.map((name) => readIfExists(path.join(node.dataDir, 'cert', domain, name))));
@@ -529,12 +543,10 @@ test('retries a pending certificate push', async ({ page }) => {
     return files === newFiles ? 'new' : 'other';
   };
 
-  const setting = (node, key) => withDb(node.dataDir, (db) => db
-    .prepare('SELECT value FROM setting WHERE key = ?').get(key))?.value ?? null;
   /** 兩端 cert 的同步編號；基準的值是 <編號>:<指紋>。備機的由它自己在套用成功後寫入，就是對端的回執 */
   const syncIds = () => ({
-    a: setting(pair.a, `ha.sync.${pair.b.remoteId}.cert`)?.split(':')[0],
-    b: setting(pair.b, 'ha.sync.self.cert')?.split(':')[0],
+    a: settingOf(pair.a, `ha.sync.${settingOf(pair.a, 'ha.peerId')}.cert`)?.split(':')[0],
+    b: settingOf(pair.b, 'ha.sync.self.cert')?.split(':')[0],
   });
   const reloads = () => pair.b.nginx.calls().filter(({ step }) => step === 'reload');
 
@@ -542,10 +554,13 @@ test('retries a pending certificate push', async ({ page }) => {
   await openRemotePage(page);
   await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 15_000 });
   const before = settingsBoth(pair);
-  const callsBefore = counts(pair);
+  const callsBefore = standby.counts();
+  const pushesBefore = standby.pushes();
+  const applyPending = async () => (await statusVia(primary)).applyPending;
+  expect(await applyPending()).toEqual([]);
 
-  undo.push(() => pair.proxy.down(false));
-  await pair.proxy.down(true);
+  undo.push(() => standby.down(false));
+  await standby.down(true);
   // 產品也是在同一個交易寫這兩鍵；停用時會清掉，不必另外還原
   withDb(pair.a.dataDir, (db) => {
     const insert = db.prepare('INSERT INTO setting(id, key, value, create_time, update_time) VALUES(?, ?, ?, ?, ?)');
@@ -557,6 +572,10 @@ test('retries a pending certificate push', async ({ page }) => {
   await expect(statusRegion(page)).toContainText(text('haCertPending'), { timeout: 90_000 });
   await expect(statusField(page, 'config')).toHaveText(text('haDifferent'));
   await expect(statusRegion(page)).not.toContainText(text('haUndetermined'));
+  // 上面的提示只看清單；排程真的推過而且失敗，才會把 cert 記成還沒確認套用
+  await expect.poll(applyPending, { message: 'the push must fail while the standby is unreachable', timeout: 75_000 })
+    .toEqual(['cert']);
+  expect(standby.pushes(), 'nothing may reach the standby').toBe(pushesBefore);
 
   // 恢復連線之前的樣子；舊編號與舊檔要真的在，之後的「換成新的」才有意義
   const oldIds = syncIds();
@@ -565,7 +584,7 @@ test('retries a pending certificate push', async ({ page }) => {
   expect(standbyFiles()).toBe('old');
   const reloadsBefore = reloads().length;
 
-  await pair.proxy.down(false);
+  await standby.down(false);
 
   // 1 備機有新的回執。逾時的訊息會帶出最後一次看到的編號與檔案，沒有重試時兩個都是 old
   const receipt = () => {
@@ -578,20 +597,23 @@ test('retries a pending certificate push', async ({ page }) => {
   }).toMatch(/^new receipt/);
   // 2 備機的檔案和主機的相同
   expect(standbyFiles()).toBe('new');
-  // 3 剛好重新載入一次，而且成功
+  // 3 剛好重新載入一次，而且成功；主機也只重送一次
   expect(reloads().slice(reloadsBefore)).toEqual([{ step: 'reload', ok: true }]);
-  // 4 主機收到回執之後才清，比備機晚一點
-  await expect.poll(() => [setting(pair.a, 'ha.certPushIds'), setting(pair.a, 'ha.certPushPending')], { timeout: 15_000 })
+  expect(standby.pushes() - pushesBefore, 'the retried push').toBe(1);
+  // 4 主機收到回執之後才清，比備機晚一點；基準也換成新的編號
+  await expect.poll(() => [settingOf(pair.a, 'ha.certPushIds'), settingOf(pair.a, 'ha.certPushPending')], { timeout: 15_000 })
     .toEqual([null, null]);
   const newIds = syncIds();
   expect(newIds.a).toBe(newIds.b);
+  expect(newIds.a).not.toBe(oldIds.a);
+  expect(await applyPending()).toEqual([]);
   // 5 頁面自己重讀之後提示消失；同時要是一致，才不是因為讀取失敗而沒有提示
   await expect(statusField(page, 'config')).toHaveText(text('haMatch'), { timeout: 45_000 });
   await expect(statusRegion(page)).not.toContainText(text('haCertPending'));
 
   // 推送不可以動到配對，也不走啟用與解除的端點
   expect(settingsBoth(pair)).toEqual(before);
-  expect(added(callsBefore)).toEqual(NO_CALLS);
+  expect(standby.counts()).toEqual(callsBefore);
 });
 
 test('disables on both nodes', async ({ page }) => {

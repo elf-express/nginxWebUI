@@ -1,14 +1,16 @@
 /**
  * E-963：主備切換 E2E 的一對實例，給 955-ha-failover.spec.js 用。
- * 主機是 helpers.js 的共用實例（18080），其他 spec 也在用，所以 stop() 會把它的 ha.* 設定、節點與 ha/ 資料夾還原；
+ * 主機是 helpers.js 的共用實例（18080），其他 spec 也在用，所以 stop() 會把它的 ha.* 與 nginx 路徑設定、節點、
+ * 套用留下的備份與操作紀錄、ha/ 資料夾還原；
  * 備機是自己起的實例（18091），主機經計數代理（127.0.0.2:18092）連到它。
- * 兩台都沒有 keepalived 容器，由 haService 照 docker/keepalived/nwu-keepalived.sh 的檔案格式代替它。
+ * 兩台都沒有 keepalived 容器，由 haService 照 docker/keepalived/nwu-keepalived.sh 的檔案格式代替它；nginx 也都是假的。
  * 只能在 Linux 跑：要能綁 127.0.0.2（整段 127/8 都在 loopback），假 nginx 是 sh 腳本。
- * startPairProxies() 給 1004-ha-request.spec.js 用，另外聽 127.0.0.2 與 127.0.0.3 的 18095。
+ * startPairProxies() 給 1004-ha-request、1010-ha-auto-sync 與 955 的憑證重試用，另外聽 127.0.0.2 與 127.0.0.3 的 18095。
  * 18091、18092 和 100-config-pages-readonly-role.spec.js 共用。workers: 1 只保證單次執行內循序，
  * 同一個網路命名空間不要同時跑兩份：啟動前發現埠被占用會明確失敗，不終止別人的行程；
  * 檢查後、備機綁埠前才被另一份搶走時，可能由 startInstance 先報出不明確的錯誤。
  */
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -46,6 +48,14 @@ const PAIR_KEYS = [
 ];
 /** 帶有兩台互相呼叫的授權（E-1004）：不可以進報告，要看就用 pairingOf、sameKey */
 const KEYED_SETTINGS = ['ha.pairKey', 'ha.request', 'ha.incoming'];
+/** 送達的登入帳號與郵件設定的雜湊（E-1010）：報告只放有沒有 */
+const SENT_PREFIX = 'ha.sent.';
+/** 主機是共用實例：除了 ha.*，這些設定與資料表也會被這一對改到，結束時還原 */
+const KEPT_SETTINGS = ['nginxPath', 'nginxExe', 'nginxDir', 'mail', 'upstreamMonitor'];
+const KEPT_TABLES = ['remote', 'bak', 'bak_sub', 'operate_log'];
+const NGINX_DIR = 'e955-nginx';
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const PUSH_PATH = '/adminPage/remote/setAsycPack';
 
 /**
  * dataDir 是哪一台的資料夾：node.dataDir。產品的欄位都是 TEXT，參數一律給字串：
@@ -195,9 +205,11 @@ function haService(dataDir, address) {
 async function countingProxy(target, { address = STANDBY_ADDRESS, port: listenPort = PROXY_PORT, localAddress } = {}) {
   const { hostname, port } = new URL(target);
   const counted = { apply: 0, release: 0, applyConf: 0 };
+  let pushed = 0;
 
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, target);
+    if (pathname === PUSH_PATH) pushed += 1;
     const action = pathname.startsWith(HA_PATH) ? pathname.slice(HA_PATH.length) : '';
     if (Object.hasOwn(counted, action)) counted[action] += 1;
 
@@ -240,6 +252,8 @@ async function countingProxy(target, { address = STANDBY_ADDRESS, port: listenPo
   return {
     url: `http://${address}:${listenPort}`,
     counts: () => ({ ...counted }),
+    /** 收到幾次設定或憑證的封包（setAsycPack） */
+    pushes: () => pushed,
     /** true：連線會被拒絕，進行中的也切斷；false：恢復。要 await，完成後才生效 */
     async down(value) {
       if (value) await close();
@@ -249,9 +263,9 @@ async function countingProxy(target, { address = STANDBY_ADDRESS, port: listenPo
   };
 }
 
-/** 測試用的一台；root 是超管的 APIRequestContext，post 直接打這一台，不經過計數代理 */
+/** 測試用的一台；root 是超管的 APIRequestContext（備機重新啟動後會換一個），post 直接打這一台，不經過計數代理 */
 function makeNode({ address, baseURL, dataDir, root, messages }) {
-  return {
+  const node = {
     address,
     baseURL,
     dataDir,
@@ -259,11 +273,12 @@ function makeNode({ address, baseURL, dataDir, root, messages }) {
     messages,
     ha: haService(dataDir, address),
     async post(url, form = {}, timeout = 60_000) {
-      const res = await apiPost(root, url, { form, timeout, maxRedirects: 0 });
+      const res = await apiPost(node.root, url, { form, timeout, maxRedirects: 0 });
       if (res.status() !== 200) throw new Error(`${url} on ${address}: HTTP ${res.status()}`);
       return res.json();
     },
   };
+  return node;
 }
 
 /** Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie */
@@ -295,21 +310,27 @@ async function setLang(node, lang) {
   }
 }
 
-/** 回傳還原用的函式；共用實例只還原主備會動到的：ha.* 設定，以及這段期間新增的節點 */
+/** 回傳還原用的函式；共用實例只還原主備會動到的：ha.* 與 KEPT_SETTINGS 的設定，以及這段期間 KEPT_TABLES 新增的資料列 */
 function keepPrimaryRows() {
+  const kept = `key LIKE 'ha.%' OR key IN (${KEPT_SETTINGS.map(() => '?').join(',')})`;
   const before = withDb(TEST_DATA_DIR, (db) => ({
-    settings: db.prepare("SELECT * FROM setting WHERE key LIKE 'ha.%'").all(),
-    nodeIds: db.prepare('SELECT id FROM remote').all().map((row) => row.id),
+    settings: db.prepare(`SELECT * FROM setting WHERE ${kept}`).all(...KEPT_SETTINGS),
+    ids: KEPT_TABLES.map((table) => new Set(db.prepare(`SELECT id FROM ${table}`).all().map((row) => row.id))),
   }));
   return () => withDb(TEST_DATA_DIR, (db) => {
     db.exec('BEGIN IMMEDIATE');
-    db.exec("DELETE FROM setting WHERE key LIKE 'ha.%'");
+    db.prepare(`DELETE FROM setting WHERE ${kept}`).run(...KEPT_SETTINGS);
     for (const row of before.settings) {
       const columns = Object.keys(row);
       db.prepare(`INSERT INTO setting(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`)
         .run(...Object.values(row));
     }
-    db.prepare(`DELETE FROM remote WHERE id NOT IN (${before.nodeIds.map(() => '?').join(',')})`).run(...before.nodeIds);
+    KEPT_TABLES.forEach((table, index) => {
+      const remove = db.prepare(`DELETE FROM ${table} WHERE id = ?`);
+      for (const { id } of db.prepare(`SELECT id FROM ${table}`).all()) {
+        if (!before.ids[index].has(id)) remove.run(id);
+      }
+    });
     db.exec('COMMIT');
   });
 }
@@ -326,15 +347,25 @@ function keepPrimaryFiles() {
   };
 }
 
-/** 執行的是備機資料夾裡的副本：假 nginx 會在自己旁邊寫檔，不可弄髒工作樹 */
-async function installFakeNginx(node) {
-  const dir = path.join(node.dataDir, 'e955-nginx');
+/**
+ * 執行的是那一台資料夾裡的副本：假 nginx 會在自己旁邊寫檔，不可弄髒工作樹。
+ * ownConf：設定檔也放在旁邊，套用時才不會寫到共用實例原本的 nginx.conf。
+ */
+async function installFakeNginx(node, { ownConf = false } = {}) {
+  const dir = path.join(node.dataDir, NGINX_DIR);
   const exe = path.join(dir, 'nginx');
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(__dirname, 'fixtures', 'e955-nginx', 'nginx'), exe);
   fs.chmodSync(exe, 0o755);
-  const saved = await node.post('/adminPage/conf/saveCmd', { nginxExe: exe });
-  if (!saved.success) throw new Error(`cannot set nginxExe on the standby: ${saved.msg}`);
+  const form = { nginxExe: exe };
+  if (ownConf) {
+    form.nginxPath = path.join(dir, 'nginx.conf');
+    form.nginxDir = '';
+    // 產品只接受已經存在的檔案
+    fs.writeFileSync(form.nginxPath, '');
+  }
+  const saved = await node.post('/adminPage/conf/saveCmd', form);
+  if (!saved.success) throw new Error(`cannot set the nginx paths on ${node.address}: ${saved.msg}`);
   return {
     dir,
     /** 讓一個步驟（test、reload…）失敗，或恢復 */
@@ -353,6 +384,73 @@ async function installFakeNginx(node) {
   };
 }
 
+/** 管理者在一台套用：替換設定檔，再重新載入；node.nginx 要先裝好。假 nginx 沒有被成功呼叫就丟錯 */
+async function applyNginx(node) {
+  const before = node.nginx.calls().length;
+  // json 空的由產品依資料庫產生，和設定頁按「替換」相同
+  const replaced = await node.post('/adminPage/conf/replace', { json: '' });
+  if (!replaced.success) throw new Error(`conf/replace on ${node.address}: ${replaced.msg}`);
+  const reloaded = await node.post('/adminPage/conf/reload');
+  // 重新載入失敗時 success 也是 true，要看有沒有真的載入
+  const confirmed = node.nginx.calls().slice(before).some(({ step, ok }) => step === 'reload' && ok);
+  if (!reloaded.success || !confirmed) throw new Error(`conf/reload on ${node.address} was not confirmed: ${reloaded.msg}`);
+}
+
+/** 一台現在線上的 nginx 設定：主檔與 conf.d 接在一起。用 includes 比布林，不要整段印出來 */
+function confOf(node) {
+  const main = settingOf(node, 'nginxPath');
+  const confd = path.join(path.dirname(main), 'conf.d');
+  const children = fs.existsSync(confd) ? fs.readdirSync(confd).sort().map((name) => path.join(confd, name)) : [];
+  return [main, ...children].map((file) => readIfExists(file) ?? '').join('\n');
+}
+
+/** 一台的一個設定，沒有是 null */
+function settingOf(node, key) {
+  return withDb(node.dataDir, (db) => db.prepare('SELECT value FROM setting WHERE key = ?').get(key))?.value ?? null;
+}
+
+/** 讓備機能停下再用同一份資料啟動：b.halt()、b.resume()。停著的時候只有資料夾可以讀 */
+function makeRestartable(b) {
+  const { instance } = b;
+  /** resume 之後要重新登入的其他 session，見 startPairProxies */
+  b.onResume = new Set();
+  const ended = (proc) => proc.exitCode !== null || proc.signalCode !== null;
+
+  async function until(done, ms, failure) {
+    const deadline = Date.now() + ms;
+    while (!await done()) {
+      if (Date.now() > deadline) throw new Error(failure);
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+  }
+
+  b.halt = async () => {
+    const { proc } = instance;
+    if (!ended(proc)) proc.kill('SIGTERM');
+    await until(() => ended(proc), 20_000, `the standby process ${proc.pid} did not end`);
+  };
+  /** 已經在跑就什麼都不做 */
+  b.resume = async () => {
+    if (!ended(instance.proc)) return;
+    // 參數裡有密碼，不可以印出來
+    const proc = spawn(instance.proc.spawnfile, instance.proc.spawnargs.slice(1), { cwd: REPO_ROOT, stdio: 'ignore' });
+    // 沒有人聽的話，啟動不了會變成沒接住的例外；下面會逾時
+    proc.on('error', () => {});
+    instance.proc = proc;
+    await until(async () => {
+      if (ended(proc)) throw new Error(`the standby ended while starting (exit code ${proc.exitCode}, signal ${proc.signalCode})`);
+      return fetch(`${b.baseURL}/adminPage/login`, { signal: AbortSignal.timeout(5_000) }).then(({ ok }) => ok, () => false);
+    }, 90_000, 'the standby did not start again');
+    // session 在記憶體裡，重新啟動就沒了
+    const old = b.root;
+    b.root = await loginVia(b.baseURL);
+    // instance.stop() 關的是這一個
+    instance.root = b.root;
+    await old.dispose();
+    for (const login of b.onResume) await login();
+  };
+}
+
 /** 在主機把備機登記成節點，回傳節點的 id */
 async function registerStandby(a, b) {
   // 測試模式的遠端驗證碼是固定的，但要先請備機產生一次
@@ -367,6 +465,35 @@ async function registerStandby(a, b) {
     .get(STANDBY_ADDRESS, String(PROXY_PORT)));
   if (!row) throw new Error('the registered standby is not in the remote table');
   return row.id;
+}
+
+/**
+ * 重新登記備機，換掉 pair.b.remoteId。startPairProxies 會刪掉節點，同步帳號又會讓備機以前發的 creditKey 全部失效，
+ * 之後還要用節點（畫面那一列、舊的 ha/enable）就先呼叫它。備機這時不可以在主備裡。
+ */
+async function reregisterStandby({ a, b }) {
+  withDb(a.dataDir, (db) => db.prepare('DELETE FROM remote WHERE id = ?').run(b.remoteId));
+  b.remoteId = await registerStandby(a, b);
+}
+
+const b64 = (value) => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');
+
+/**
+ * 向還沒啟用的備機要一把新的 creditKey，和主機登記節點時相同；不可以印出來。
+ * 要用時才要：同步帳號會清掉備機以前發的。不用 Playwright 送，它的紀錄會留下密碼與 key。
+ */
+async function newCreditKey({ b }) {
+  const code = await fetch(`${b.baseURL}/adminPage/login/getRemoteCode`);
+  if (!code.ok) throw new Error(`getRemoteCode on the standby: HTTP ${code.status}`);
+  await code.arrayBuffer();
+  const res = await fetch(`${b.baseURL}/adminPage/login/getCredit`, {
+    method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), auth: '' }),
+  });
+  if (res.status !== 200) throw new Error(`getCredit on the standby: HTTP ${res.status}`);
+  const { success, msg, obj } = await res.json();
+  if (!success || !obj?.creditKey) throw new Error(`getCredit on the standby: ${msg}`);
+  return obj.creditKey;
 }
 
 /** 綁一次就關掉；綁不了就丟原本的錯誤 */
@@ -433,7 +560,8 @@ function assertOwnInstance({ proc, dataDir }) {
 /**
  * 起一對實例，還沒有啟用主備；放在 beforeAll，整支 spec 共用。中途失敗時先收掉已經起來的，再丟原本的錯誤。
  * a、b 各有 address、baseURL、dataDir、root、messages、ha（haService）、post(path, form, timeout)；
- * b 另有 instance（startInstance 的結果）、nginx（假 nginx：dir、fail、calls）、remoteId（在主機登記的節點 id）。
+ * 兩台都有 nginx（假 nginx：dir、fail、calls）；主機的設定檔另外放，而且已經套用成功一次，送出主備要求前才不必再套用。
+ * b 另有 instance（startInstance 的結果）、halt 與 resume（保留資料重新啟動）、remoteId（在主機登記的節點 id）。
  * 主機的語言是整台共用的設定，前一支 spec 可能留下別的語言；測試拿 messages 當預期文案，955 也會把語言切回 zh，
  * 所以開始時固定成 zh，stop() 再還原成原本的語言。
  */
@@ -464,8 +592,14 @@ async function startPair() {
     // 先登記再設定，設定途中失敗也會還原；收的時候在設定表與 ha/ 還原之後、root 關閉之前
     undo.push(() => setLang(a, lang));
     a.messages = (await setLang(a, 'zh')).messages;
+    // 中斷的那一次可能留下；要在路徑設定還原之後才刪
+    const removeNginx = () => fs.rmSync(path.join(TEST_DATA_DIR, NGINX_DIR), { recursive: true, force: true });
+    removeNginx();
+    undo.push(removeNginx);
     undo.push(keepPrimaryRows());
     undo.push(keepPrimaryFiles());
+    a.nginx = await installFakeNginx(a, { ownConf: true });
+    await applyNginx(a);
 
     const instance = await startInstance(STANDBY_PORT);
     undo.push(() => instance.stop());
@@ -476,6 +610,7 @@ async function startPair() {
       messages: instance.messages,
     });
     b.instance = instance;
+    makeRestartable(b);
     b.nginx = await installFakeNginx(b);
 
     // 沒有 host.json 之後主機才不再寫 heartbeat.json；先刪它再等備機結束，移除 ha/ 時才不會又被寫回一個
@@ -495,22 +630,36 @@ async function startPair() {
   }
 }
 
-/** 經 baseURL 以超管登入；和 loginAs 相同，只是位址不固定。session 只屬於這個位址 */
-async function loginVia(baseURL) {
-  const b64 = (value) => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');
+/** 經 baseURL 登入，回傳 { success, msg, api }；和 loginAs 相同，只是位址不固定。api 由呼叫端關掉 */
+async function tryLogin(baseURL, name, pass) {
   const api = await request.newContext({ baseURL });
   try {
     await api.get('/adminPage/login/getCode');
     const res = await api.post('/adminPage/login/login', {
-      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), authCode: b64('') },
+      form: { name: b64(name), pass: b64(pass), code: b64(TEST_CAPTCHA), authCode: b64('') },
     });
-    const body = await res.json();
-    if (!body.success) throw new Error(`login via ${baseURL} failed: ${body.msg}`);
-    return api;
+    const { success, msg } = await res.json();
+    return { success: success === true, msg, api };
   } catch (err) {
     await api.dispose();
-    throw err;
+    // 第二行起是請求紀錄，裡面有送出的表單
+    throw new Error(`login via ${baseURL}: ${firstLine(err)}`);
   }
+}
+
+/** 經 baseURL 以超管登入；session 只屬於這個位址 */
+async function loginVia(baseURL) {
+  const { success, msg, api } = await tryLogin(baseURL, TEST_ADMIN, TEST_PASS);
+  if (success) return api;
+  await api.dispose();
+  throw new Error(`login via ${baseURL} failed: ${msg}`);
+}
+
+/** 這組帳號密碼登不登得進 baseURL；只回布林，連不到才丟錯 */
+async function canLogin(baseURL, { name, pass }) {
+  const { success, api } = await tryLogin(baseURL, name, pass);
+  await api.dispose();
+  return success;
 }
 
 /**
@@ -518,9 +667,10 @@ async function loginVia(baseURL) {
  *   主機 http://127.0.0.3:18095 → 18080，來源綁 127.0.0.2：備機呼叫主機時，主機看到的是備機的位址；
  *   備機 http://127.0.0.2:18095 → 18091，來源綁 127.0.0.3：主機呼叫備機時，備機看到的是主機的位址。
  * 不綁的話，連到 127/8 的來源都是 127.0.0.1，兩台會因為來源不符互相拒絕。管理者也經代理操作，產品從網址取得協定與埠。
- * 主機的 host.json 改成 127.0.0.3（備機原本就是 127.0.0.2）；startPair 登記的節點會刪掉，這個流程不需要它。
- * 回傳 primary、standby（address、url、dataDir、messages、counts、send）、creditKey（備機發的，不可以印出來）、close。
- * close 要在 pair.stop() 之前呼叫。
+ * 主機的 host.json 改成 127.0.0.3（備機原本就是 127.0.0.2）；startPair 登記的節點會刪掉，這個流程不需要它，
+ * 還要用節點的話見 reregisterStandby。
+ * 回傳 primary、standby（address、url、dataDir、messages、counts、pushes、down、send）與 close；counts、pushes、down 是它的代理的，
+ * 備機那一個就是主機連備機的路。close 要在 pair.stop() 之前呼叫。
  */
 async function startPairProxies(pair) {
   await assertPairPortFree();
@@ -545,14 +695,25 @@ async function startPairProxies(pair) {
     target.hostname = PRIMARY_ADDRESS;
     const proxy = await countingProxy(target.origin, { address, port: PAIR_PROXY_PORT, localAddress });
     closers.push(() => proxy.close());
-    const api = await loginVia(proxy.url);
+    let api = await loginVia(proxy.url);
     closers.push(() => api.dispose());
+    if (node.onResume) {
+      const login = async () => {
+        const old = api;
+        api = await loginVia(proxy.url);
+        await old.dispose();
+      };
+      closers.push(() => node.onResume.delete(login));
+      node.onResume.add(login);
+    }
     return {
       address,
       url: proxy.url,
       dataDir: node.dataDir,
       messages: node.messages,
       counts: proxy.counts,
+      pushes: proxy.pushes,
+      down: proxy.down,
       /** 以超管送出 ha/ 底下的一個動作；不檢查狀態碼，由測試斷言 */
       send: (action, form = {}, timeout = 90_000) => apiPost(api, `${HA_PATH}${action}`, { form, timeout, maxRedirects: 0 }),
     };
@@ -563,16 +724,41 @@ async function startPairProxies(pair) {
     const standby = await open(b, STANDBY_ADDRESS, PAIR_PRIMARY_ADDRESS);
     closers.push(() => a.ha.setAddress(PRIMARY_ADDRESS));
     a.ha.setAddress(PAIR_PRIMARY_ADDRESS);
-    const creditKey = withDb(a.dataDir, (db) => {
-      const row = db.prepare('SELECT credit_key FROM remote WHERE id = ?').get(b.remoteId);
-      db.prepare('DELETE FROM remote WHERE id = ?').run(b.remoteId);
-      return row?.credit_key;
-    });
-    if (!creditKey) throw new Error('the registered standby has no creditKey');
-    return { primary, standby, creditKey, close };
+    withDb(a.dataDir, (db) => db.prepare('DELETE FROM remote WHERE id = ?').run(b.remoteId));
+    return { primary, standby, close };
   } catch (err) {
     await close().catch((cleanupErr) => console.warn(cleanupErr.message));
     throw err;
+  }
+}
+
+/** 一台的 ha/status；node 是 startPairProxies 給的 */
+async function statusVia(node) {
+  const res = await node.send('status');
+  if (res.status() !== 200) throw new Error(`ha/status on ${node.address}: HTTP ${res.status()}`);
+  const { success, msg, obj } = await res.json();
+  if (!success) throw new Error(`ha/status on ${node.address}: ${msg}`);
+  return obj;
+}
+
+/** 主機送出要求、備機確認，等到兩台都啟用；主機要先套用過。停用由呼叫端負責，中途失敗時也要停用 */
+async function enableByRequest({ primary, standby }) {
+  const entered = { primaryIp: primary.address, standbyIp: standby.address, vip: VIP };
+  for (const [node, action] of [[primary, 'request'], [standby, 'confirm']]) {
+    const res = await node.send(action, entered);
+    if (res.status() !== 200) throw new Error(`ha/${action}: HTTP ${res.status()}`);
+    const { success, msg } = await res.json();
+    if (!success) throw new Error(`ha/${action}: ${msg}`);
+  }
+  const deadline = Date.now() + 90_000;
+  // 主機先存設定才寫設定檔，兩個都有了才算
+  const hasConf = () => fs.existsSync(path.join(primary.dataDir, 'ha', 'keepalived.conf'));
+  for (;;) {
+    const { phase, lastResult } = await statusVia(primary);
+    if (phase === 'enabled' && hasConf()) return;
+    if (phase === 'off') throw new Error(`the primary did not enable failover: ${JSON.stringify(lastResult)}`);
+    if (Date.now() > deadline) throw new Error(`the primary is still ${phase}`);
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
   }
 }
 
@@ -662,7 +848,7 @@ function counts(pair) {
 
 /**
  * 兩端會自己變的值，只記進報告，不拿來比相等。密碼不在裡面：ha.authPass 屬於 PAIR_KEYS，
- * 其餘的 ha.* 是識別碼、同步編號與指紋、時間與旗標。
+ * 帳號與郵件設定的雜湊只放有沒有，其餘的 ha.* 是識別碼、同步編號與指紋、時間與旗標。
  * 案例失敗後才讀，所以不丟錯也不久等：讀不到的那一台放 error，另一台照樣留著。
  */
 async function observed(pair) {
@@ -675,8 +861,9 @@ async function observed(pair) {
       hostFresh: obj.hostFresh,
       configSame: obj.configSame,
       applyPending: obj.applyPending,
+      sync: obj.sync && { state: obj.sync.state, mailPending: obj.sync.mailPending },
       settings: Object.fromEntries(rows.filter((row) => !PAIR_KEYS.includes(row.key) && !KEYED_SETTINGS.includes(row.key))
-        .map((row) => [row.key, row.value])),
+        .map((row) => [row.key, row.key.startsWith(SENT_PREFIX) ? Boolean(row.value) : row.value])),
     };
   };
   const settle = (node) => read(node).catch((err) => ({ error: firstLine(err) }));
@@ -686,5 +873,5 @@ async function observed(pair) {
 
 module.exports = {
   VIP, HA_PATH, startPair, startPairProxies, haService, countingProxy, settingsBoth, counts, observed, pairingOf, sameKey, withDb,
-  readIfExists,
+  readIfExists, applyNginx, confOf, settingOf, reregisterStandby, newCreditKey, canLogin, statusVia, enableByRequest,
 };

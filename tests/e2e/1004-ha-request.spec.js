@@ -5,7 +5,9 @@
  * 整支共用一對實例；每一案自己送出要求，結束時兩台都停用，所以不依賴順序，也可以單獨跑。
  */
 const { test, expect } = require('@playwright/test');
-const { VIP, HA_PATH, startPair, startPairProxies, observed, pairingOf, sameKey, withDb } = require('./e955-ha-helpers');
+const {
+  VIP, HA_PATH, startPair, startPairProxies, newCreditKey, observed, pairingOf, sameKey, withDb,
+} = require('./e955-ha-helpers');
 
 const WRONG_VIP = '127.0.0.101';
 /** 沒有啟用、也沒有留下授權的樣子 */
@@ -13,6 +15,9 @@ const NOT_PAIRED = {
   enabled: false, role: null, vip: null, selfIp: null, peerIp: null, peerProtocol: null, peerPort: null,
   pairKey: false, incomingKey: false, conf: false,
 };
+
+// 登入的請求帶有密碼，失敗時也不可以留在 trace 裡
+test.use({ trace: 'off' });
 
 test.skip(process.platform !== 'linux',
   '只在 Linux 跑：代理聽 127.0.0.2 與 127.0.0.3，需要整段 127/8 都在 loopback（macOS 預設只有 127.0.0.1）；假 nginx 是 sh 腳本');
@@ -223,10 +228,12 @@ test('a cancelled request cannot be confirmed', async () => {
 test('a creditKey cannot confirm a request', async () => {
   await sendRequest();
   const callsBefore = standby.counts();
+  // 備機以前發的可能已經被前面案例的帳號同步清掉，所以現在才要一把
+  const creditKey = await newCreditKey(pair);
 
   // 沒有登入，只帶備機自己發的有效 creditKey；無效的會被轉到登入頁，不是 200。不用 Playwright 送，它的紀錄會留下參數
   const res = await fetch(`${standby.url}${HA_PATH}confirm`, {
-    method: 'POST', body: new URLSearchParams({ ...entered(), creditKey: proxies.creditKey }), redirect: 'manual',
+    method: 'POST', body: new URLSearchParams({ ...entered(), creditKey }), redirect: 'manual',
   });
   expect(res.status, 'ha/confirm with a creditKey: HTTP status').toBe(200);
   expect(await res.json()).toMatchObject({ success: false, msg: text(standby, 'haConfirmPermission') });
