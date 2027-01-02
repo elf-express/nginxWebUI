@@ -13,7 +13,6 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.model.Admin;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
-import com.cym.testsupport.TestEnv;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.AuthUtils;
 import com.cym.utils.EncodePassUtils;

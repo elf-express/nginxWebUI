@@ -16,6 +16,7 @@ import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -47,13 +48,13 @@ import com.cym.model.Version;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaService;
+import com.cym.service.OperateLogService;
 import com.cym.service.PasswordVerifier;
 import com.cym.service.RemoteCodeStore;
 import com.cym.service.SettingService;
 import com.cym.service.UpgradeCoordinator;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
-import com.cym.testsupport.TestEnv;
 import com.cym.testsupport.TestMessages;
 import com.cym.upgrade.UpgradeClient;
 import com.cym.upgrade.UpgradeProgress;
@@ -162,6 +163,9 @@ class UpdateControllerTest {
 		inject(coordinator, "client", upgrader);
 		inject(coordinator, "haService", haService);
 		inject(coordinator, "versionConfig", versionConfig);
+		OperateLogService operateLogService = new OperateLogService();
+		inject(operateLogService, "sqlHelper", sqlHelper);
+		inject(coordinator, "operateLogService", operateLogService);
 		LongSupplier clock = () -> now;
 		inject(coordinator, "clock", clock);
 
@@ -217,9 +221,10 @@ class UpdateControllerTest {
 		return progress;
 	}
 
-	/** 照升版服務的格式寫進度檔 */
+	/** 照升版服務的格式寫進度檔；也和它一樣改名置換，別的執行緒才不會讀到寫一半的 */
 	private void save(UpgradeProgress progress) throws IOException {
-		Files.writeString(dir.resolve(UpgradeProgress.FILE), progress.toJson());
+		Path temp = Files.writeString(dir.resolve("progress.tmp"), progress.toJson());
+		Files.move(temp, dir.resolve(UpgradeProgress.FILE), StandardCopyOption.ATOMIC_MOVE);
 	}
 
 	private static FakeContext request() {
@@ -492,6 +497,8 @@ class UpdateControllerTest {
 		done.result = Result.stopped;
 		done.failedStep = done.reason = "space";
 		save(done);
+		// 先寫好操作記錄，web.json 就不會再變
+		coordinator.tick();
 		String saved = Files.readString(dir.resolve("web.json"));
 
 		upgrader.refuse = "release";
@@ -576,9 +583,9 @@ class UpdateControllerTest {
 	@Test
 	void unreadableProgressIsNotIdle() throws IOException {
 		Files.writeString(dir.resolve(UpgradeProgress.FILE), "{");
-		assertRefused("upgradeStr.unreachable", start(NEW, PASS, ""));
+		assertRefused("upgradeStr.statusFailed", start(NEW, PASS, ""));
 		UpgradeCoordinator.Refused refused = assertThrows(UpgradeCoordinator.Refused.class, () -> coordinator.start(root, NEW));
-		assertEquals("upgradeStr.unreachable", refused.messageKey);
+		assertEquals("upgradeStr.statusFailed", refused.messageKey);
 		signedIn(root);
 		assertRefused("upgradeStr.statusFailed", controller.status());
 		assertNothingStarted();

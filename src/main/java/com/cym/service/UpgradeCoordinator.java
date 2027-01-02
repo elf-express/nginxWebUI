@@ -7,15 +7,18 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
 import org.noear.solon.annotation.Inject;
+import org.noear.solon.scheduling.annotation.Scheduled;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +30,7 @@ import com.cym.upgrade.UpgradeProgress;
 import com.cym.upgrade.UpgradeProgress.Phase;
 import com.cym.upgrade.UpgradeProgress.Result;
 
+import cn.hutool.core.date.DateUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 
@@ -50,12 +54,21 @@ public class UpgradeCoordinator {
 	HaService haService;
 	@Inject
 	VersionConfig versionConfig;
+	@Inject
+	OperateLogService operateLogService;
 
 	private UpgradeClient client;
 	/** 目前時間（毫秒）；測試會換掉 */
 	private LongSupplier clock = System::currentTimeMillis;
+	private final AtomicBoolean ticking = new AtomicBoolean();
+	/** 上一輪推進失敗的原因，成功時是 null；只在取得 ticking 時存取 */
+	private String problem;
+	/** 操作記錄已經寫進資料庫的作業；web.json 一直存不了時，不能每一輪都再寫一筆 */
+	private String loggedJobId;
+	/** 已記過 web.json 壞掉；tick 每 2 秒讀一次，不能每次都記 */
+	private volatile boolean brokenLogged;
 
-	/** web.json 的內容。step 是最後送出的要求；logged 是操作記錄寫過了沒有 */
+	/** web.json 的內容，寫入都要拿著這個物件的鎖。step 是最後送出的要求；logged 是操作記錄寫過了沒有 */
 	record Job(String jobId, String admin, String from, String to, long startedAt, String step, boolean logged) {
 		String toJson() {
 			return new JSONObject().set("jobId", jobId).set("admin", admin).set("from", from).set("to", to).set("startedAt", startedAt)
@@ -69,6 +82,14 @@ public class UpgradeCoordinator {
 			}
 			return new Job(object.getStr("jobId"), object.getStr("admin"), object.getStr("from"), object.getStr("to"),
 					object.getLong("startedAt", 0L), object.getStr("step"), object.getBool("logged", false));
+		}
+
+		Job withStep(String step) {
+			return new Job(jobId, admin, from, to, startedAt, step, logged);
+		}
+
+		Job asLogged() {
+			return new Job(jobId, admin, from, to, startedAt, step, true);
 		}
 	}
 
@@ -117,32 +138,17 @@ public class UpgradeCoordinator {
 	/**
 	 * 送出準備，回作業編號。先存 web.json 再送：反過來的話，送出後當掉就沒有人知道升版服務已經在做。
 	 * 明確被拒絕時還原成上一個作業；送出後沒有收到回應時不知道有沒有被接受，仍算已經開始，之後由 {@link #progress} 判斷。
+	 * 準備最久要等 60 秒，所以在鎖外送；web.json 已經存好，這段時間別人開始不了第二個。
 	 */
-	public synchronized String start(Admin admin, String version) throws Refused {
-		String busy = busy();
-		if (busy != null) {
-			throw new Refused(busy);
-		}
-		// 要在送出前看：socket 檔不在時丟的 SocketException 和送出後斷線是同一個型別，之後就分不開有沒有送出去
-		if (!Files.exists(Path.of(upgradeDir, SOCKET))) {
-			logger.warn("the upgrader socket is missing");
-			throw new Refused("upgradeStr.unreachable");
-		}
+	public String start(Admin admin, String version) throws Refused {
 		String jobId = UUID.randomUUID().toString();
-		String previous;
-		try {
-			previous = read();
-			save(new Job(jobId, admin.getName(), versionConfig.currentVersion, version, clock.getAsLong(), "prepare", false));
-		} catch (IOException e) {
-			logger.error("the upgrade job cannot be saved", e);
-			throw new Refused("upgradeStr.startFailed");
-		}
+		String previous = reserve(jobId, admin, version);
 		String refused;
 		try {
 			refused = client.call("prepare", jobId, version, false).refused;
 		} catch (ConnectException e) {
 			// 連都沒連上，要求沒有送出去
-			restore(previous);
+			restore(jobId, previous);
 			throw new Refused("upgradeStr.unreachable");
 		} catch (IOException e) {
 			logger.warn("no answer to prepare of job {}: {}", jobId, e.toString());
@@ -152,7 +158,7 @@ public class UpgradeCoordinator {
 			return jobId;
 		}
 		logger.warn("the upgrader refused to prepare {}: {}", version, refused);
-		restore(previous);
+		restore(jobId, previous);
 		throw new Refused(switch (refused) {
 			case "phase" -> "upgradeStr.running";
 			case "version" -> "upgradeStr.versionMismatch";
@@ -161,13 +167,131 @@ public class UpgradeCoordinator {
 		});
 	}
 
+	/** 確定沒有別的作業後把這一個存進 web.json，回原本的內容 */
+	private synchronized String reserve(String jobId, Admin admin, String version) throws Refused {
+		String busy = busy();
+		if (busy != null) {
+			throw new Refused(busy);
+		}
+		// 要在送出前看：socket 檔不在時丟的 SocketException 和送出後斷線是同一個型別，之後就分不開有沒有送出去
+		if (!Files.exists(Path.of(upgradeDir, SOCKET))) {
+			logger.warn("the upgrader socket is missing");
+			throw new Refused("upgradeStr.unreachable");
+		}
+		logLast();
+		try {
+			String previous = read();
+			save(new Job(jobId, admin.getName(), versionConfig.currentVersion, version, clock.getAsLong(), "prepare", false));
+			return previous;
+		} catch (IOException e) {
+			logger.error("the upgrade job cannot be saved", e);
+			throw new Refused("upgradeStr.startFailed");
+		}
+	}
+
+	/** web.json 被新作業蓋掉之前，補寫上一個作業的操作記錄；寫不進去不擋升版 */
+	private void logLast() {
+		try {
+			Job last = load();
+			if (last != null) {
+				log(last, progress(last));
+			}
+		} catch (IOException | RuntimeException e) {
+			logger.warn("the last upgrade job is not in the operate log", e);
+		}
+	}
+
+	/** 排程器不等上一輪結束，而一個要求最久等 60 秒，所以自己擋重疊。 */
+	@Scheduled(cron = "0/2 * * * * ?")
+	public void tick() {
+		if (!ticking.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			advance();
+			problem = null;
+		} catch (IOException | RuntimeException e) {
+			// 下一輪再試；同一個原因只記一次
+			if (!e.toString().equals(problem)) {
+				problem = e.toString();
+				logger.warn("the upgrade job cannot go on yet: {}", problem);
+			}
+		} finally {
+			ticking.set(false);
+		}
+	}
+
+	/** 下一步只看進度檔，所以重啟後照樣接得上。這裡跑得到就代表 nginxWebUI 已經起來，更換完可以直接確認。 */
+	private void advance() throws IOException {
+		Job job = load();
+		if (job == null || job.logged()) {
+			return;
+		}
+		UpgradeProgress progress = progress(job);
+		if (!job.jobId().equals(progress.jobId)) {
+			return;
+		}
+		switch (progress.phase) {
+			case prepared -> send(job, "execute");
+			case executed -> send(job, "confirm");
+			case done -> log(job, progress);
+			default -> {
+			}
+		}
+	}
+
+	/** 沒送到時階段不會變，下一輪會再送；已經送到的，升版服務用 phase 拒絕，不算錯。 */
+	private void send(Job job, String op) throws IOException {
+		synchronized (this) {
+			Job saved = current(job.jobId());
+			if (saved == null) {
+				return;
+			}
+			if (!op.equals(saved.step())) {
+				save(saved.withStep(op));
+			}
+		}
+		String refused = client.call(op, job.jobId(), null, false).refused;
+		if (refused != null && !refused.equals("phase")) {
+			throw new IOException("the upgrader refused to " + op + ": " + refused);
+		}
+	}
+
+	/** 作業結束後才寫：退回會把資料庫還原成升版前的樣子。先寫資料庫再存檔，中間當掉寧可重複也不漏。 */
+	private synchronized void log(Job job, UpgradeProgress progress) throws IOException {
+		// 等鎖的期間 start 可能已經補寫過，不能看傳進來的那一份
+		Job saved = current(job.jobId());
+		if (saved == null || saved.logged()) {
+			return;
+		}
+		if (!saved.jobId().equals(loggedJobId)) {
+			long endedAt = progress.updatedAt > 0 ? progress.updatedAt : clock.getAsLong();
+			operateLogService.addLog("[Upgrade] from " + saved.from() + ", started " + time(saved.startedAt()),
+					"[Upgrade] to " + saved.to() + ", ended " + time(endedAt) + ", result " + progress.result
+							+ (progress.reason == null ? "" : ", reason " + progress.reason),
+					saved.admin());
+			loggedJobId = saved.jobId();
+		}
+		save(saved.asLogged());
+	}
+
+	private static String time(long millis) {
+		return DateUtil.formatDateTime(new Date(millis));
+	}
+
+	/** 重讀 web.json，已經不是這個作業時回 null */
+	private Job current(String jobId) throws IOException {
+		Job job = load();
+		return job != null && job.jobId().equals(jobId) ? job : null;
+	}
+
 	/** 有作業進行中、或不知道有沒有時回訊息的鍵，確定沒有才回 null */
 	private String busy() {
 		try {
 			return running() ? "upgradeStr.running" : null;
 		} catch (IOException e) {
 			logger.warn("the upgrade progress cannot be read: {}", e.toString());
-			return "upgradeStr.unreachable";
+			return "upgradeStr.statusFailed";
 		}
 	}
 
@@ -194,9 +318,13 @@ public class UpgradeCoordinator {
 		return view;
 	}
 
-	/** 目前或上一個作業的進度。升版服務還不認得 web.json 的作業時，先當成準備中；過了它可能接受的時間才算沒有開始。 */
+	/** 目前或上一個作業的進度 */
 	private UpgradeProgress progress() throws IOException {
-		Job job = load();
+		return progress(load());
+	}
+
+	/** 升版服務還不認得 web.json 的作業時，先當成準備中；過了它可能接受的時間才算沒有開始。 */
+	private UpgradeProgress progress(Job job) throws IOException {
 		UpgradeProgress progress = UpgradeProgress.read(Path.of(upgradeDir));
 		if (job == null || job.jobId().equals(progress.jobId)) {
 			return progress;
@@ -279,9 +407,14 @@ public class UpgradeCoordinator {
 	private Job load() throws IOException {
 		String json = read();
 		try {
-			return json == null ? null : Job.parse(json);
+			Job job = json == null ? null : Job.parse(json);
+			brokenLogged = false;
+			return job;
 		} catch (RuntimeException e) {
-			logger.warn("{} is broken and ignored", FILE);
+			if (!brokenLogged) {
+				brokenLogged = true;
+				logger.warn("{} is broken and ignored", FILE);
+			}
 			return null;
 		}
 	}
@@ -290,8 +423,11 @@ public class UpgradeCoordinator {
 		haService.writeAtomic(file(), job.toJson());
 	}
 
-	private void restore(String previous) {
+	private synchronized void restore(String jobId, String previous) {
 		try {
+			if (current(jobId) == null) {
+				return;
+			}
 			if (previous == null) {
 				Files.deleteIfExists(file());
 			} else {
