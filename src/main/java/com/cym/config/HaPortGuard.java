@@ -55,6 +55,8 @@ public class HaPortGuard {
 	private volatile String epoch;
 	/** epoch 已經寫進資料庫；只在持有鎖時存取 */
 	private boolean epochSaved = true;
+	/** 只在持有鎖時存取；讀到一次之後就不會再用到 */
+	private boolean readFailureLogged;
 
 	/** 先比主機再比本機：主機的位址就是這一台時（測試環境），兩台之間的端點仍要能用 */
 	public Verdict check(String ip, String path) {
@@ -100,14 +102,16 @@ public class HaPortGuard {
 	 */
 	public synchronized void refresh() {
 		Rule next = read();
-		if (next.closed() && (rule == null || !rule.closed())) {
+		boolean closing = next.closed() && (rule == null || !rule.closed());
+		if (next.closed()) {
+			// 先關閉再換識別：反過來的話，中間進來的登入會拿到新的識別，重新開放後還能用
+			rule = next;
+		}
+		if (closing) {
 			epoch = UUID.randomUUID().toString();
 			epochSaved = false;
 		} else if (rule == null) {
 			epoch = settingService.get(SESSION_EPOCH);
-		}
-		if (next.closed()) {
-			rule = next;
 		}
 		if (!epochSaved) {
 			settingService.set(SESSION_EPOCH, epoch);
@@ -147,8 +151,11 @@ public class HaPortGuard {
 					try {
 						refresh();
 					} catch (RuntimeException e) {
-						// 資料庫的例外訊息可能帶到設定的值，只記類別
-						logger.error("cannot read the failover settings, the port stays closed ({})", e.getClass().getSimpleName());
+						// 資料庫的例外訊息可能帶到設定的值，只記類別；讀到之前每個請求都會再試，只記第一次
+						if (!readFailureLogged) {
+							readFailureLogged = true;
+							logger.error("cannot read the failover settings, the port stays closed ({})", e.getClass().getSimpleName());
+						}
 					}
 				}
 			}

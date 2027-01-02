@@ -390,9 +390,10 @@ class HaPortGuardTest {
 			assertEquals(Verdict.DROP, guard.check(OTHER, "/"));
 			assertEquals(Verdict.DROP, guard.check(PRIMARY, "/adminPage/remote/ha/host"));
 			assertEquals(Verdict.HEALTH, guard.check("127.0.0.1", "/"));
-			assertFalse(log.messages().isEmpty());
-			assertTrue(log.messages().stream().noneMatch(message -> message.contains(SECRET)));
-			assertTrue(log.messages().stream().allMatch(message -> message.contains("IllegalStateException")));
+			// 每個請求都會再試一次，只記第一次
+			assertEquals(1, log.messages().size());
+			assertFalse(log.messages().get(0).contains(SECRET));
+			assertTrue(log.messages().get(0).contains("IllegalStateException"));
 		}
 
 		settings.failGet = false;
