@@ -61,8 +61,10 @@
 # 管理端初始狀態（admin 登入 /adminPage/remote/ha/status）需要帳密，由 Test driver 的
 #   env-check.mjs 檢查；本腳本不碰任何帳號密碼。
 #
-# 執行位置：這台節點本機（ssh 進去後 stdin 餵入腳本本體跑），只查本機狀態、
-#   沒有對外連線——deploy.sh 的 TEST-NET 防誤連守衛不適用（也沒有 --host 參數）。
+# 執行位置：這台節點本機（ssh 進去後 stdin 餵入腳本本體跑），查的是本機狀態；
+#   唯一發出的封包是試車網段內的探測——對 --vip／--peer 發 ping（與 keepalived
+#   容器內 arping -D）、curl 本機與對端的 12300——此外沒有對外連線，也不出網段。
+#   deploy.sh 的 TEST-NET 防誤連守衛不適用（也沒有 --host 參數，不 ssh 任何主機）。
 # 用法（在任一台、任何目錄都能跑；不需要 repo 或 compose 檔）：
 #   sh check-env.sh [選項]
 #     --phase host|post|all   檢查階段，預設 host

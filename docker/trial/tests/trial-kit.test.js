@@ -39,6 +39,28 @@ function runCase(name, script, args, expect) {
   });
 }
 
+// noSshCase：跑不帶 --dry-run 的守衛負例，PATH 前端放「會記錄呼叫並 exit 99」的
+// ssh 替身——拒絕必須發生在任何 ssh 之前（紀錄檔不存在＝零連線），不是靠位址連不上
+function noSshCase(name, script, args, expect) {
+  test(name, () => {
+    const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trial-kit-nossh-'));
+    const marker = path.join(stubDir, 'ssh-called');
+    fs.writeFileSync(path.join(stubDir, 'ssh'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${marker}'\nexit 99\n`);
+    fs.chmodSync(path.join(stubDir, 'ssh'), 0o755);
+    try {
+      const r = sh(script, args, { env: { PATH: `${stubDir}:${process.env.PATH}` } });
+      assert.notStrictEqual(r.status, null, `sh 沒跑起來：${r.error}`);
+      assert.strictEqual(r.status, expect.status, `exit=${r.status}（stderr=${r.stderr}）`);
+      assert.match(r.stderr, expect.stderr, `stderr 缺「${expect.stderr}」：${r.stderr}`);
+      assert.strictEqual(fs.existsSync(marker), false,
+        '守衛未先擋下：替身 ssh 被呼叫了（＝發起連線）');
+    } finally {
+      fs.rmSync(stubDir, { recursive: true, force: true });
+    }
+  });
+}
+
 // 臨時 .env（每筆測試自寫自清；不碰真實 .env）
 let envTmpDir;
 function writeEnv(name, lines) {
@@ -175,6 +197,24 @@ runCase('unblock.sh --host 192.0.2.attacker.example → exit 2', unblock,
   ['--host', 't@192.0.2.attacker.example', '--peer', '192.0.2.11', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--dry-run'], {
     status: 2, stderr: [/拒絕執行——目標 t@192\.0\.2\.attacker\.example 不是 TEST-NET\/loopback/],
   });
+// ── 守衛嚴格化（第五輪複查）：@ 提取／埠後綴／偽裝網域名——替身 ssh 證明零連線 ──
+noSshCase('block.sh --host x@192.0.2.5@192.168.25.153 → exit 2（取最後一個 @＝ssh 的實際目標）',
+  block, ['--host', 'x@192.0.2.5@192.168.25.153', ...blockCommon, '--ports', '12300'],
+  { status: 2, stderr: /目標 x@192\.0\.2\.5@192\.168\.25\.153 不是 TEST-NET\/loopback/ });
+noSshCase('block.sh --host 192.0.2.5:22 → exit 2（埠後綴不是嚴格 IPv4）',
+  block, ['--host', 't@192.0.2.5:22', ...blockCommon, '--ports', '12300'],
+  { status: 2, stderr: /目標 t@192\.0\.2\.5:22 不是 TEST-NET\/loopback/ });
+noSshCase('block.sh --peer 192.0.2.1.evil.example → exit 2（偽裝網域名）',
+  block, ['--host', 't@192.0.2.12', '--peer', '192.0.2.1.evil.example',
+    '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--tool-image-id', TOOL_ID, '--ports', '12300'],
+  { status: 2, stderr: /目標 192\.0\.2\.1\.evil\.example 不是 TEST-NET\/loopback/ });
+noSshCase('unblock.sh --host x@192.0.2.5@192.168.25.153 → exit 2（同款取最後 @）',
+  unblock, ['--host', 'x@192.0.2.5@192.168.25.153', '--peer', '192.0.2.11',
+    '--batch', 'tst1', '--tool-image', 'e1003-iptables:1'],
+  { status: 2, stderr: /目標 x@192\.0\.2\.5@192\.168\.25\.153 不是 TEST-NET\/loopback/ });
+noSshCase('deploy.sh TRIAL_NODES 帶雙 @（末段真實位址）→ exit 2（host_of 取最後 @；不發 ssh）',
+  deploy, ['load', writeEnv('double-at.env', ['TRIAL_NODES="t@192.0.2.5@192.168.25.153"', 'TRIAL_BATCH=tst1'])],
+  { status: 2, stderr: /目標 t@192\.0\.2\.5@192\.168\.25\.153 不是 TEST-NET/ });
 runCase('block.sh 防誤連放行：TRIAL_ALLOW_REAL_NODES=1 過守衛（dry-run 正常印版面）', block,
   ['--host', 't@172.16.9.9', ...blockCommon, '--dry-run'], {
     status: 0,

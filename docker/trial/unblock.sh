@@ -134,7 +134,10 @@ guard_real_nodes() {
   for t in "$HOST_TARGET" "$PEER"; do
     [ -n "$t" ] || continue
     [ "$t" = "-" ] && continue
-    th=${t#*@}
+    # 與 deploy.sh 的 host_of／OpenSSH 的 strrchr 一致取「最後一個 @」之後：
+    # ssh 以最後一個 @ 切使用者與主機，取第一個 @ 會讓 x@192.0.2.5@192.168.25.153
+    # 這種輸入以 192.168.25.153 為實際目標卻騙過守衛
+    th=${t##*@}
     if ! is_testnet_ip "$th"; then
       echo "unblock: 拒絕執行——目標 ${t} 不是 TEST-NET/loopback 位址而未設 TRIAL_ALLOW_REAL_NODES=1（防誤連真實主機；確認是 Dispatcher 放行的試車時段後，以環境變數 TRIAL_ALLOW_REAL_NODES=1 執行）" >&2
       exit 2
