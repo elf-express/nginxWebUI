@@ -95,7 +95,8 @@ node tests/integration/e-1003-ha/run.mjs --continue-on-failure
 `run.mjs` 會寫 `run.log`、`events.jsonl`、`summary.json` 與環境快照，結束碼 0 表示全部
 通過（含環境檢查；`PENDING` 不算失敗，`summary.json` 的 `pending` 會列出）。預設遇到
 第一個失敗情境就停；`--continue-on-failure` 可繼續。情境原則上依序執行（後面的情境
-沿用前面建立的站台、密碼與同步結果）；只跑單一情境時，部分情境會自行把主備重新啟用。
+沿用前面建立的站台、密碼與同步結果）；只跑單一情境時，部分情境會自行把主備重新啟用，
+但用到前面才建立的密碼／站台（例如 P2、v2/v3 站台）的檢查仍需先跑過前面的情境。
 
 ## 待上游（`PENDING`）一覽
 

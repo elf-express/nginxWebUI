@@ -85,7 +85,7 @@ async function main() {
 
   const primary = new NodeClient(cfg, cfg.primary, { label: '主機' });
   const standby = new NodeClient(cfg, cfg.standby, { label: '備機' });
-  const ctx = { t, cfg, primary, standby, state: { currentPass: cfg.adminPass } };
+  const ctx = { t, cfg, primary, standby, state: { currentPass: cfg.adminPass, p0: cfg.adminPass } };
 
   const summaryFile = path.join(cfg.evidenceDir, 'summary.json');
   let envFailed = false;
