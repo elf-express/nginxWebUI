@@ -370,6 +370,19 @@ async function assertPortsFree() {
   }
 }
 
+/** 兩個代理要聽的位址都沒有人在聽才能開始；和 assertPortsFree 一樣只看不動，只有 startPairProxies 用到這個埠 */
+async function assertPairPortFree() {
+  for (const host of [PAIR_PRIMARY_ADDRESS, STANDBY_ADDRESS]) {
+    try {
+      await tryListen(PAIR_PROXY_PORT, host);
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE') throw err;
+      throw new Error(`port ${PAIR_PROXY_PORT} is already in use (checked on ${host}), so the pair proxies were not started: `
+        + 'two test runs cannot share one network namespace. Whatever is using the port was not stopped.', { cause: err });
+    }
+  }
+}
+
 /**
  * 檢查埠之後、備機起來之前，埠仍可能被搶走；startInstance 只要有人回應就當成就緒。
  * 自己的行程還活著不代表回應的是它，所以再看 startInstance 經 HTTP 建的帳號有沒有落在自己的資料庫。
@@ -476,6 +489,7 @@ async function loginVia(baseURL) {
  * close 要在 pair.stop() 之前呼叫。
  */
 async function startPairProxies(pair) {
+  await assertPairPortFree();
   const { a, b } = pair;
   const closers = [];
   /** 倒著收，一步失敗仍做完其餘的；可重複呼叫 */
@@ -528,7 +542,22 @@ async function startPairProxies(pair) {
   }
 }
 
-/** 一台的配對；授權只回有沒有。incomingKey 是收到的要求裡有沒有授權 */
+/**
+ * 收到的要求裡有沒有授權；沒有要求是 false。內容讀不懂時回 'unreadable'，才不會被斷言當成沒有授權。
+ * 不把例外往外丟：它的訊息帶有內容的片段。
+ */
+function hasIncomingKey(json) {
+  if (json === null) return false;
+  try {
+    const incoming = JSON.parse(json);
+    if (incoming !== null && typeof incoming === 'object' && !Array.isArray(incoming)) return Boolean(incoming.key);
+  } catch {
+    // 和不是物件的內容一樣處理
+  }
+  return 'unreadable';
+}
+
+/** 一台的配對；授權只回有沒有。incomingKey 見 hasIncomingKey */
 function pairingOf(node) {
   return withDb(node.dataDir, (db) => {
     const get = (key) => db.prepare('SELECT value FROM setting WHERE key = ?').get(key)?.value ?? null;
@@ -541,7 +570,7 @@ function pairingOf(node) {
       peerProtocol: get('ha.peerProtocol'),
       peerPort: get('ha.peerPort'),
       pairKey: Boolean(get('ha.pairKey')),
-      incomingKey: Boolean(JSON.parse(get('ha.incoming') ?? '{}').key),
+      incomingKey: hasIncomingKey(get('ha.incoming')),
       conf: fs.existsSync(path.join(node.dataDir, 'ha', 'keepalived.conf')),
     };
   });

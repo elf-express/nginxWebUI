@@ -1056,6 +1056,7 @@ class HaRequestServiceTest {
 		HaEnableService real = first.requests.haEnableService;
 		int withdrawn = 0;
 		for (boolean error : List.of(false, true)) {
+			AtomicInteger releases = new AtomicInteger();
 			requested();
 			first.requests.haEnableService = new HaEnableService() {
 				@Override
@@ -1065,6 +1066,7 @@ class HaRequestServiceTest {
 
 				@Override
 				boolean releaseStandby(Remote b) {
+					releases.incrementAndGet();
 					if (error) {
 						throw new StackOverflowError("forced error");
 					}
@@ -1073,8 +1075,50 @@ class HaRequestServiceTest {
 			};
 			assertEndsAsFailed("haUsed", null, false);
 			first.requests.haEnableService = real;
+			assertEquals(1, releases.get(), "有請備機解除");
 			assertEquals(++withdrawn, second.received(WITHDRAW).size());
 			assertEquals(0, second.received(RELEASE).size());
+		}
+	}
+
+	/** 撤回時出錯也要記下結果，否則第一台會停在「啟用中」；備機的授權會自己過期 */
+	@Test
+	void withdrawFails_primaryStillEndsAsFailed() throws Exception {
+		useBackground(new CountDownLatch(0));
+		HaEnableService real = first.requests.haEnableService;
+		for (boolean error : List.of(false, true)) {
+			List<String> posts = new CopyOnWriteArrayList<>();
+			requested();
+			first.requests.haEnableService = new HaEnableService() {
+				@Override
+				public Failure enablePair(HaRequest request) {
+					return new Failure("remoteStr.haUsed", null);
+				}
+
+				@Override
+				boolean releaseStandby(Remote b) {
+					return true;
+				}
+
+				@Override
+				JsonNode post(String base, String path, Map<String, Object> form, int readTimeoutMs) {
+					posts.add(path);
+					if (error) {
+						throw new StackOverflowError("forced error");
+					}
+					throw new IllegalStateException("forced failure");
+				}
+			};
+			assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+			finishBackground();
+			first.requests.haEnableService = real;
+			assertEquals(List.of(WITHDRAW), posts);
+			assertEquals("off", first.requests.phase());
+			assertLastResult("enable", "haUsed", null, false);
+			assertEquals("confirmed", second.requests.phase());
+
+			now.addAndGet(TimeUnit.MINUTES.toMillis(15));
+			assertBothOff();
 		}
 	}
 

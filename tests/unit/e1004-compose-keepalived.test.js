@@ -53,13 +53,20 @@ test('no product text mentions profile ha', () => {
   assert.deepEqual(found, []);
 });
 
+/**
+ * 行內註解：前面有空白、不在引號裡的 #，所以 $#、${x#y} 不算。
+ * 一行裡的引號不成對，或 # 後面還有引號時可能其實在字串裡，就不剝除：寧可多抓，不可漏抓。
+ */
+const INLINE_COMMENT = /^((?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s\\'"]|\s(?!#))*)\s#[^'"`]*$/;
+
 /** 腳本的指令行；結尾是反斜線的和下一行接成一行，index 是第一行的位置。不含註解 */
 function commandLines(file) {
   const commands = [];
   let open = null;
-  for (const [index, line] of read(file).split(/\r?\n/).entries()) {
+  for (const [index, raw] of read(file).split(/\r?\n/).entries()) {
     // 註解不會續行，結尾的反斜線不算
-    if (!open && /^\s*#/.test(line)) continue;
+    if (!open && /^\s*#/.test(raw)) continue;
+    const line = raw.replace(INLINE_COMMENT, '$1');
     const continues = /(?<!\\)(?:\\\\)*\\$/.test(line);
     const part = continues ? line.slice(0, -1) : line;
     if (open) open.text += ` ${part}`;

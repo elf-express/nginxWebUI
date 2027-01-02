@@ -39,17 +39,20 @@ test.beforeEach(() => {
 
 test.afterEach(async ({}, testInfo) => {
   if (!proxies) return;
-  try {
-    // 要在還原之前讀，還原後就不是失敗當時的樣子
-    if (testInfo.status !== testInfo.expectedStatus) {
+  // 要在還原之前讀，還原後就不是失敗當時的樣子
+  if (testInfo.status !== testInfo.expectedStatus) {
+    try {
+      const pairing = { primary: pairingOrError(primary), standby: pairingOrError(standby) };
       await testInfo.attach('ha-observed', {
-        body: JSON.stringify({ ...await observed(pair), pairing: { primary: pairingOf(primary), standby: pairingOf(standby) } }, null, 2),
+        body: JSON.stringify({ ...await observed(pair), pairing }, null, 2),
         contentType: 'application/json',
       });
+    } catch (err) {
+      // 診斷只是附帶的：不可以多報一個錯，也不可以擋住下面的停用
+      console.warn(`cannot attach ha-observed: ${firstLine(err)}`);
     }
-  } finally {
-    await disableBoth();
   }
+  await disableBoth();
 });
 
 test.afterAll(async () => {
@@ -60,6 +63,18 @@ test.afterAll(async () => {
     await pair?.stop();
   }
 });
+
+/** 第二行起可能是請求紀錄，裡面有 cookie */
+const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
+
+/** 只給診斷用：讀不到的那一台放 error，另一台照樣留著 */
+function pairingOrError(node) {
+  try {
+    return pairingOf(node);
+  } catch (err) {
+    return { error: firstLine(err) };
+  }
+}
 
 /** 送出一個動作並回傳 JSON；沒有這個端點的版本要失敗在這裡（HTTP 404） */
 async function call(node, action, form) {
@@ -108,16 +123,20 @@ function expectNotPaired() {
 
 /** 停用會一起清掉還沒完成的要求；沒有啟用時呼叫也會成功。啟用中不能停用，所以先等它收尾 */
 async function disableBoth() {
-  await expect.poll(async () => (await statusOf(primary)).phase, { timeout: 60_000 }).not.toBe('enabling');
   const failed = [];
+  // 主機等不到收尾或停用失敗時備機仍要停用，所以兩台都呼叫完才斷言
+  try {
+    await expect.poll(async () => (await statusOf(primary)).phase, { message: 'the primary must stop enabling', timeout: 60_000 })
+      .not.toBe('enabling');
+  } catch (err) {
+    failed.push(`${primary.address}: ${firstLine(err)}`);
+  }
   for (const node of [primary, standby]) {
-    // 主機失敗時備機仍要停用，所以兩台都呼叫完才斷言
     try {
       const { success, msg } = await call(node, 'disable');
       if (success !== true) failed.push(`${node.address}: ${msg}`);
     } catch (err) {
-      // 第二行起可能是請求紀錄，裡面有 cookie
-      failed.push(`${node.address}: ${String(err?.message ?? err).split('\n')[0]}`);
+      failed.push(`${node.address}: ${firstLine(err)}`);
     }
   }
   expect(failed, 'ha/disable').toEqual([]);
