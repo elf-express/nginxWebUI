@@ -72,7 +72,8 @@ export function loadConfig() {
     timeouts: {
       // 契約：request 現況可能約 1 分鐘、confirm 約 36 秒，保留餘裕。
       requestMs: Number(env.HA_REQUEST_TIMEOUT_MS || 200000),
-      enableMs: Number(env.HA_ENABLE_TIMEOUT_MS || 240000),
+      // E-1004 啟用最久約 6 分鐘（等備機套用 nginx），E-1010 先在啟用前同步與套用可能再加時間
+      enableMs: Number(env.HA_ENABLE_TIMEOUT_MS || 420000),
       pollMs: Number(env.HA_POLL_TIMEOUT_MS || 120000),
       failoverMs: Number(env.HA_FAILOVER_TIMEOUT_MS || 40000),
     },

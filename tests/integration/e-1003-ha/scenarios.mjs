@@ -19,6 +19,7 @@ const M = {
   oldStandby: 'e1003-standby-old',
   v2: 'e1003-primary-v2',
   v3: 'e1003-primary-v3',
+  pendingSync: 'e1003-pending-sync-b',
   rpHost: 'rp.test',
 };
 
@@ -1214,6 +1215,69 @@ export const SCENARIOS = [
         );
         t.assert(wait.value.enabled === true && wait.value.phase === 'enabled', '等待同步期間主備狀態不應改變');
         return `等待 40s＋輪詢 ${wait.elapsedMs}ms 後 same、mailPending=false`;
+      });
+    },
+  },
+
+  {
+    id: 'pending-apply-blocks-sync',
+    title: '主機有未套用修改時 sync 顯示 pendingApply、備機沒有新設定，套用後才同步',
+    needs: ['E-1004', 'E-1010'],
+    async run(ctx) {
+      const { t, cfg, primary, standby } = ctx;
+      await ensurePairEnabled(t, ctx);
+
+      await t.check('pending-add-without-apply', async () => {
+        await primary.addServer({
+          listen: '80',
+          serverName: 'v2b.test',
+          def: 0,
+          returnValue: markerReturn(M.pendingSync),
+          descr: 'E-1003 未套用不同步',
+        });
+        const wait = await t.waitFor(
+          '主機 sync.state 進入 pendingApply',
+          async () => {
+            const obj = await statusOf(primary);
+            return obj.sync?.state === 'pendingApply' ? obj : null;
+          },
+          { timeoutMs: 30000, intervalMs: 1000 },
+        );
+        t.assert(
+          typeof wait.value.sync.reason === 'string' && wait.value.sync.reason.length > 0,
+          `pendingApply 應有原因：${JSON.stringify(wait.value.sync)}`,
+        );
+        const [pSite, sSite] = await Promise.all([
+          hostServes(cfg, cfg.primary, M.pendingSync, { headers: { Host: 'v2b.test' } }),
+          hostServes(cfg, cfg.standby, M.pendingSync, { headers: { Host: 'v2b.test' } }),
+        ]);
+        t.assert(!pSite.ok, '尚未套用時主機 v2b.test 不應生效');
+        t.assert(!sSite.ok, '尚未套用時備機 v2b.test 不應被同步');
+        return `sync.state=pendingApply（${wait.value.sync.reason.slice(0, 60)}），兩台都尚未套用 v2b.test`;
+      });
+
+      await t.check('pending-apply-then-sync', async () => {
+        await primary.applyConfig();
+        await waitHostServes(t, cfg, cfg.primary, M.pendingSync, {
+          path: '/',
+          headers: { Host: 'v2b.test' },
+          timeoutMs: 15000,
+        });
+        const wait = await t.waitFor(
+          '套用後 sync.state 回到 same',
+          async () => {
+            const obj = await statusOf(primary);
+            return obj.sync?.state === 'same' ? obj : null;
+          },
+          { timeoutMs: 90000, intervalMs: 1500 },
+        );
+        const served = await waitHostServes(t, cfg, cfg.standby, M.pendingSync, {
+          path: '/',
+          headers: { Host: 'v2b.test' },
+          timeoutMs: 60000,
+        });
+        t.assert(wait.value.enabled === true && wait.value.phase === 'enabled', '同步後主備應仍 enabled');
+        return `套用後 sync.state=same，備機 v2b.test 於 ${served.elapsedMs}ms 生效`;
       });
     },
   },
