@@ -266,6 +266,35 @@ function makeNode({ address, baseURL, dataDir, root, messages }) {
   };
 }
 
+/** Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie */
+const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
+
+/** 一台現在的 { lang, messages } */
+async function readI18n(node) {
+  try {
+    const res = await node.root.get('/adminPage/i18n', { maxRedirects: 0 });
+    if (res.status() !== 200) throw new Error(`HTTP ${res.status()}`);
+    const { success, msg, obj } = await res.json();
+    if (!success) throw new Error(msg);
+    return obj;
+  } catch (err) {
+    throw new Error(`cannot read the language of ${node.address}: ${firstLine(err)}`);
+  }
+}
+
+/** 換一台的語言，回傳換好之後的 { lang, messages }。不認得的語言產品也回成功，所以要讀回來確認 */
+async function setLang(node, lang) {
+  try {
+    const { success, msg } = await node.post('/adminPage/login/changeLang', { lang });
+    if (!success) throw new Error(msg);
+    const current = await readI18n(node);
+    if (current.lang !== lang) throw new Error(`it is still ${current.lang}`);
+    return current;
+  } catch (err) {
+    throw new Error(`cannot change the language of ${node.address} to ${lang}: ${firstLine(err)}`);
+  }
+}
+
 /** 回傳還原用的函式；共用實例只還原主備會動到的：ha.* 設定，以及這段期間新增的節點 */
 function keepPrimaryRows() {
   const before = withDb(TEST_DATA_DIR, (db) => ({
@@ -405,6 +434,8 @@ function assertOwnInstance({ proc, dataDir }) {
  * 起一對實例，還沒有啟用主備；放在 beforeAll，整支 spec 共用。中途失敗時先收掉已經起來的，再丟原本的錯誤。
  * a、b 各有 address、baseURL、dataDir、root、messages、ha（haService）、post(path, form, timeout)；
  * b 另有 instance（startInstance 的結果）、nginx（假 nginx：dir、fail、calls）、remoteId（在主機登記的節點 id）。
+ * 主機的語言是整台共用的設定，前一支 spec 可能留下別的語言；測試拿 messages 當預期文案，955 也會把語言切回 zh，
+ * 所以開始時固定成 zh，stop() 再還原成原本的語言。
  */
 async function startPair() {
   await assertPortsFree();
@@ -428,7 +459,11 @@ async function startPair() {
     const root = await loginAs(TEST_ADMIN, TEST_PASS);
     if (!root) throw new Error('login on the primary failed');
     undo.push(() => root.dispose());
-    const messages = (await (await root.get('/adminPage/i18n')).json()).obj.messages;
+    const a = makeNode({ address: PRIMARY_ADDRESS, baseURL: BASE_URL, dataDir: TEST_DATA_DIR, root });
+    const { lang } = await readI18n(a);
+    // 先登記再設定，設定途中失敗也會還原；收的時候在設定表與 ha/ 還原之後、root 關閉之前
+    undo.push(() => setLang(a, lang));
+    a.messages = (await setLang(a, 'zh')).messages;
     undo.push(keepPrimaryRows());
     undo.push(keepPrimaryFiles());
 
@@ -436,7 +471,6 @@ async function startPair() {
     undo.push(() => instance.stop());
     assertOwnInstance(instance);
 
-    const a = makeNode({ address: PRIMARY_ADDRESS, baseURL: BASE_URL, dataDir: TEST_DATA_DIR, root, messages });
     const b = makeNode({
       address: STANDBY_ADDRESS, baseURL: instance.baseURL, dataDir: instance.dataDir, root: instance.root,
       messages: instance.messages,
@@ -645,8 +679,7 @@ async function observed(pair) {
         .map((row) => [row.key, row.value])),
     };
   };
-  // Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie
-  const settle = (node) => read(node).catch((err) => ({ error: String(err?.message ?? err).split('\n')[0] }));
+  const settle = (node) => read(node).catch((err) => ({ error: firstLine(err) }));
   const [a, b] = await Promise.all([settle(pair.a), settle(pair.b)]);
   return { a, b };
 }
