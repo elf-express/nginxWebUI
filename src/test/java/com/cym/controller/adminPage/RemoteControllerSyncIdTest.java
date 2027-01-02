@@ -933,9 +933,9 @@ class RemoteControllerSyncIdTest {
 		for (Properties file : List.of(messages.getProperties(), messages.getPropertiesTW(), messages.getPropertiesEN())) {
 			assertNotNull(file.getProperty("remoteStr.haFiles"));
 		}
-		assertEquals("Standby certificate files do not match the synced package", messages.getPropertiesEN().getProperty("remoteStr.haFiles"));
-		assertEquals("備機憑證檔與同步封包不一致", messages.getPropertiesTW().getProperty("remoteStr.haFiles"));
-		assertEquals("备机证书文件与同步包不一致", messages.getProperties().getProperty("remoteStr.haFiles"));
+		assertEquals("Standby node certificate files do not match the synced package", messages.getPropertiesEN().getProperty("remoteStr.haFiles"));
+		assertEquals("備節點憑證檔與同步封包不一致", messages.getPropertiesTW().getProperty("remoteStr.haFiles"));
+		assertEquals("备节点证书文件与同步包不一致", messages.getProperties().getProperty("remoteStr.haFiles"));
 
 		// 換好檔案重送才套用
 		afterWrite = () -> {

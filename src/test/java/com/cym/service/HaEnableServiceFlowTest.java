@@ -88,6 +88,8 @@ class HaEnableServiceFlowTest {
 	private static final String CONF = "keepalived.conf";
 	private static final String REQUEST = "release.req";
 	private static final List<String> ALL = HaSyncService.CATEGORIES;
+	private static final String KEY = "0123456789abcdef".repeat(4);
+	private static final List<String> PAIR_KEYS = List.of("ha.pairKey", "ha.peerProtocol", "ha.peerPort", "ha.request", "ha.incoming");
 	private static final String OTHER = "11111111-2222-3333-4444-555555555555";
 
 	private record Call(String path, Map<String, String> form) {
@@ -144,7 +146,16 @@ class HaEnableServiceFlowTest {
 			public HaApplyResult applyLocal() {
 				return applied;
 			}
+
+			@Override
+			public HaApplyResult applyLocal(String operator) {
+				operators.add(operator);
+				return applied;
+			}
 		};
+		/** 主備呼叫套用時用的操作人 */
+		final List<String> operators = new CopyOnWriteArrayList<>();
+		final HaPeerService peers = new HaPeerService();
 		final HaEnableService enabler = new HaEnableService();
 		final HaController controller = new HaController();
 
@@ -164,6 +175,13 @@ class HaEnableServiceFlowTest {
 			sync.sqlHelper = sql;
 			sync.settingService = settings;
 			sync.haService = service;
+			HaRequestService requests = new HaRequestService();
+			requests.settingService = settings;
+			requests.haService = service;
+			peers.sqlHelper = sql;
+			peers.settingService = settings;
+			peers.haRequestService = requests;
+			sync.haPeerService = peers;
 			enabler.sqlHelper = sql;
 			enabler.settingService = settings;
 			enabler.haService = service;
@@ -191,6 +209,8 @@ class HaEnableServiceFlowTest {
 			ReflectUtil.setFieldValue(controller, "haService", service);
 			ReflectUtil.setFieldValue(controller, "haSyncService", sync);
 			ReflectUtil.setFieldValue(controller, "haEnableService", enabler);
+			ReflectUtil.setFieldValue(controller, "haRequestService", requests);
+			ReflectUtil.setFieldValue(controller, "haPeerService", peers);
 			ReflectUtil.setFieldValue(controller, "settingService", settings);
 			ReflectUtil.setFieldValue(controller, "versionConfig", version);
 		}
@@ -281,6 +301,8 @@ class HaEnableServiceFlowTest {
 	private Node standby;
 	private String masterId;
 	private final Remote remote = new Remote();
+	/** 備機看到的連線來源 */
+	private volatile String source = PRIMARY_IP;
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -892,6 +914,181 @@ class HaEnableServiceFlowTest {
 		assertEquals(Map.of("server", "failed"), primary.sync.pending(remote.getId()));
 	}
 
+	// ---- E-1004：兩台各自輸入 IP 的新配對，沒有節點 ----
+
+	@Test
+	void newPair_writesTheSameKeyOnBoth() throws IOException {
+		Remote peer = confirmPair();
+		// 第一次的回應沒送到，JDK 重送的那次也要成功
+		drops.put(APPLY, 1);
+		assertNull(primary.enabler.pair(peer, VIP));
+		assertEquals(List.of(APPLY, APPLY), calls.stream().map(Call::path).toList());
+		assertPaired();
+		assertEquals(OTHER, primary.get("ha.peerId"));
+		assertEquals("", standby.get("ha.peerId"));
+		assertEquals(masterId, standby.get("ha.peerNodeId"));
+		for (Node node : List.of(primary, standby)) {
+			assertTrue(KEY.equals(node.get("ha.pairKey")));
+			assertEquals("http", node.get("ha.peerProtocol"));
+			assertEquals(String.valueOf(server.getAddress().getPort()), node.get("ha.peerPort"));
+			assertNull(node.get("ha.request"));
+			assertNull(node.get("ha.incoming"));
+		}
+
+		// 啟用後用存下來的授權找對方，停用後兩台都不再接受
+		assertTrue(host(KEY).path("success").booleanValue());
+		assertFalse(host(KEY.replace('0', '1')).path("success").booleanValue());
+		assertDisabled();
+		calls.forEach(call -> {
+			assertTrue(KEY.equals(call.form().get("haKey")), call.path());
+			assertFalse(call.form().containsKey("creditKey"), call.path());
+		});
+		for (Node node : List.of(primary, standby)) {
+			assertReleased(node);
+			PAIR_KEYS.forEach(key -> assertNull(node.get(key), key));
+			assertNull(node.peers.peer());
+		}
+		assertFalse(host(KEY).path("success").booleanValue());
+		for (String text : replied) {
+			assertFalse(text.contains(KEY));
+		}
+	}
+
+	@Test
+	void newPair_primaryWriteFails_bothForgetTheKey() throws IOException {
+		Remote peer = confirmPair();
+		List<String> before = primary.rows();
+		primary.blockConf(true);
+		assertEquals(new HaEnableService.Failure("remoteStr.haRollback", null, true), primary.enabler.pair(peer, VIP));
+		assertEquals(before, primary.rows());
+		assertReleased(standby);
+		PAIR_KEYS.forEach(key -> assertNull(standby.get(key), key));
+	}
+
+	@Test
+	void newPair_standbyWriteFails_keepsTheConfirmation() throws IOException {
+		Remote peer = confirmPair();
+		List<String> primaryRows = primary.rows();
+		List<String> standbyRows = standby.rows();
+		standby.blockConf(true);
+		assertEquals(new HaEnableService.Failure("remoteStr.haApply", null), primary.enabler.pair(peer, VIP));
+		assertEquals(primaryRows, primary.rows());
+		assertEquals(standbyRows, standby.rows());
+	}
+
+	/** 第二台只接受自己確認過的三個 IP，帶著正確的授權也一樣 */
+	@Test
+	void newPair_applyMustMatchTheConfirmedValues() throws IOException {
+		confirmPair();
+		List<String> before = standby.rows();
+		Map<String, String> form = applyForm();
+		for (String field : List.of("vip", "peerIp", "selfIp")) {
+			Map<String, String> changed = new HashMap<>(form);
+			changed.put(field, "127.0.0.200");
+			assertFalse(JSON.readTree(standbyReply(APPLY, changed)).path("success").booleanValue(), field);
+			changed.remove(field);
+			assertFalse(JSON.readTree(standbyReply(APPLY, changed)).path("success").booleanValue(), field);
+		}
+		source = "127.0.0.3";
+		assertEquals(standby.messages.get("remoteStr.noPermission"),
+				JSON.readTree(standbyReply(APPLY, form)).path("msg").textValue());
+		source = PRIMARY_IP;
+		assertEquals(before, standby.rows());
+		assertNull(standby.service.load());
+		for (int i = 0; i < 2; i++) {
+			assertTrue(JSON.readTree(standbyReply(APPLY, form)).path("obj").path("applied").booleanValue());
+		}
+		form.put("vip", "127.0.0.200");
+		assertFalse(JSON.readTree(standbyReply(APPLY, form)).path("success").booleanValue(), "已經啟用的不能改");
+		assertEquals(VIP, standby.get("ha.vip"));
+	}
+
+	/** 授權和確認過的三個 IP 都對，但確認已經失效、還沒啟用 */
+	@Test
+	void newPair_applyAfterTheConfirmationEnded_isRefused() throws IOException {
+		confirmPair();
+		HaRequestService.HaRequest confirmed = standby.peers.haRequestService.confirmedRequest();
+		assertNotNull(confirmed);
+		Map<String, String> form = applyForm();
+		long now = System.currentTimeMillis();
+		for (HaRequestService.HaRequest ended : List.of(confirmed.withState(HaRequestService.CANCELLED, now),
+				confirmed.withState(HaRequestService.INCOMING, now),
+				confirmed.withState(HaRequestService.CONFIRMED, now - TimeUnit.MINUTES.toMillis(16)))) {
+			standby.settings.set("ha.incoming", JSON.writeValueAsString(ended));
+			assertEquals(standby.messages.get("remoteStr.noPermission"),
+					JSON.readTree(standbyReply(APPLY, form)).path("msg").textValue(), ended.state());
+		}
+		// 通過授權檢查之後才失效的
+		assertEquals(new HaEnableService.Failure("remoteStr.haMismatchSummary", null), standby.enabler.applyFromPeer("backup", VIP,
+				PRIMARY_IP, STANDBY_IP, masterId, form.get("routerId"), form.get("authPass"), Map.of(), null));
+		assertReleased(standby);
+		PAIR_KEYS.forEach(key -> assertNull(standby.get(key), key));
+	}
+
+	/** 等備機寫入時，這一台的要求被清掉了 */
+	@Test
+	void newPair_requestGone_isNotEnabled() throws IOException {
+		Remote peer = confirmPair();
+		beforeReply.put(APPLY, () -> primary.settings.remove("ha.request"));
+		assertEquals(new HaEnableService.Failure("remoteStr.haRollback", null, true), primary.enabler.pair(peer, VIP));
+		assertReleased(primary);
+		assertReleased(standby);
+		assertNull(primary.get("ha.pairKey"));
+	}
+
+	@Test
+	void enablePair_doesNotCompareTheConfiguration() throws IOException {
+		confirmPair();
+		standby.sync.markFailed(masterId, List.of("server"));
+		assertNull(primary.enabler.enablePair(primary.peers.haRequestService.enablingRequest()));
+		assertEquals(List.of(VERSION, HOST, PROBE, APPLY_CONF, APPLY), calls.stream().map(Call::path).toList());
+		assertPaired();
+	}
+
+	@Test
+	void prepareStandby_onlyAppliesTheStandbyConfiguration() throws IOException {
+		Remote peer = confirmPair();
+		assertNull(primary.enabler.prepareStandby(peer));
+		assertEquals(List.of(APPLY_CONF), calls.stream().map(Call::path).toList());
+		standby.applied = new HaApplyResult(false, "reload", false, "reload failed");
+		assertEquals(new HaEnableService.Failure("remoteStr.haPreflight", "reload failed"), primary.enabler.prepareStandby(peer));
+		statuses.put(APPLY_CONF, 500);
+		assertEquals(new HaEnableService.Failure("remoteStr.haFailed", null), primary.enabler.prepareStandby(peer));
+		for (Node node : List.of(primary, standby)) {
+			assertNull(node.service.load());
+		}
+	}
+
+	private Map<String, String> applyForm() {
+		return new HashMap<>(Map.of("haKey", KEY, "role", "backup", "vip", VIP, "peerIp", PRIMARY_IP, "selfIp", STANDBY_IP,
+				"peerNodeId", masterId, "routerId", "9", "authPass", UUID.randomUUID().toString().substring(0, 8)));
+	}
+
+	@Test
+	void newPair_applyConfIsRecordedAsHa() throws IOException {
+		confirmPair();
+		Map<String, String> form = Map.of("haKey", KEY, "sourceId", masterId, "clearPending", "all");
+		assertTrue(JSON.readTree(standbyReply(APPLY_CONF, form)).path("obj").path("ok").booleanValue());
+		assertEquals(List.of("ha"), standby.operators);
+		assertTrue(JSON.readTree(standbyReply(APPLY_CONF, Map.of("creditKey", CREDIT_KEY))).path("success").booleanValue());
+		assertEquals(List.of("ha"), standby.operators, "節點的呼叫照舊用帳號");
+	}
+
+	/** 第二台剛確認、兩台都還沒寫入；回傳第一台要寫入的對方 */
+	private Remote confirmPair() throws IOException {
+		primary.sql.deleteById(remote.getId(), Remote.class);
+		long now = System.currentTimeMillis();
+		HaRequestService.HaRequest request = new HaRequestService.HaRequest("ab".repeat(16), HaRequestService.ENABLING, now, PRIMARY_IP,
+				STANDBY_IP, VIP, "http", server.getAddress().getPort(), KEY, OTHER);
+		primary.settings.set("ha.request", JSON.writeValueAsString(request));
+		standby.settings.set("ha.incoming", JSON.writeValueAsString(request.withState(HaRequestService.CONFIRMED, now)));
+		return primary.peers.peer();
+	}
+
+	private JsonNode host(String key) throws IOException {
+		return JSON.readTree(standbyReply(HOST, Map.of("haKey", key)));
+	}
+
 	@Test
 	void logsAndReplies_haveNoSecrets() throws IOException {
 		primary.settings.set("mail_pass", MAIL_PASS);
@@ -1042,7 +1239,12 @@ class HaEnableServiceFlowTest {
 
 	/** 備機真的端點：creditKey 換成帳號，再照自己的資料庫回答 */
 	private String standbyReply(String path, Map<String, String> form) throws IOException {
-		FakeContext context = new FakeContext(path).method("POST");
+		FakeContext context = new FakeContext(path) {
+			@Override
+			public String remoteIp() {
+				return source;
+			}
+		}.method("POST");
 		form.forEach((name, value) -> context.param(name, value));
 		HaController controller = standby.controller;
 		return switch (path) {

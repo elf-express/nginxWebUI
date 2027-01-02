@@ -4,6 +4,7 @@
  * 備機是自己起的實例（18091），主機經計數代理（127.0.0.2:18092）連到它。
  * 兩台都沒有 keepalived 容器，由 haService 照 docker/keepalived/nwu-keepalived.sh 的檔案格式代替它。
  * 只能在 Linux 跑：要能綁 127.0.0.2（整段 127/8 都在 loopback），假 nginx 是 sh 腳本。
+ * startPairProxies() 給 1004-ha-request.spec.js 用，另外聽 127.0.0.2 與 127.0.0.3 的 18095。
  * 18091、18092 和 100-config-pages-readonly-role.spec.js 共用。workers: 1 只保證單次執行內循序，
  * 同一個網路命名空間不要同時跑兩份：啟動前發現埠被占用會明確失敗，不終止別人的行程；
  * 檢查後、備機綁埠前才被另一份搶走時，可能由 startInstance 先報出不明確的錯誤。
@@ -15,6 +16,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { DatabaseSync } = require('node:sqlite');
+const { request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_CAPTCHA, TEST_DATA_DIR, TEST_PASS, apiPost, loginAs,
 } = require('./helpers');
@@ -24,6 +26,9 @@ const PRIMARY_ADDRESS = '127.0.0.1';
 const STANDBY_ADDRESS = '127.0.0.2';
 const STANDBY_PORT = 18091;
 const PROXY_PORT = 18092;
+/** startPairProxies() 用：主機換成這個位址，兩台的代理聽同一個埠，和正式環境一樣 */
+const PAIR_PRIMARY_ADDRESS = '127.0.0.3';
+const PAIR_PROXY_PORT = 18095;
 const VIP = '127.0.0.100';
 const NIC = 'lo';
 const PREFIX_LENGTH = 8;
@@ -39,6 +44,8 @@ const PAIR_KEYS = [
   'ha.enabled', 'ha.role', 'ha.vip', 'ha.peerId', 'ha.peerIp', 'ha.selfIp', 'ha.interface', 'ha.routerId', 'ha.authPass',
   'ha.peerNodeId',
 ];
+/** 帶有兩台互相呼叫的授權（E-1004）：不可以進報告，要看就用 pairingOf、sameKey */
+const KEYED_SETTINGS = ['ha.pairKey', 'ha.request', 'ha.incoming'];
 
 /**
  * dataDir 是哪一台的資料夾：node.dataDir。產品的欄位都是 TEXT，參數一律給字串：
@@ -150,6 +157,11 @@ function haService(dataDir, address) {
       failure = null;
       if (err) throw err;
     },
+    /** 換這一台網卡的位址，啟動中就立刻重寫 host.json */
+    setAddress(value) {
+      address = value;
+      if (timers.length > 0) writeHost();
+    },
     /** 產品會在 5 秒內把事件檔處理掉並刪除 */
     setState(state) {
       if (!STATES.includes(state)) throw new Error(`unknown state: ${state}`);
@@ -176,8 +188,11 @@ function haService(dataDir, address) {
   };
 }
 
-/** 在 127.0.0.2:18092 轉送到 target，並數 ha/apply、ha/release、ha/applyConf 收到幾次 */
-async function countingProxy(target) {
+/**
+ * 在 127.0.0.2:18092 轉送到 target，並數 ha/apply、ha/release、ha/applyConf 收到幾次。標頭照原樣轉，包含 Host。
+ * address、port 換聽的位址；localAddress 是連到 target 時綁的來源位址，也就是 target 看到的 remoteIp。
+ */
+async function countingProxy(target, { address = STANDBY_ADDRESS, port: listenPort = PROXY_PORT, localAddress } = {}) {
   const { hostname, port } = new URL(target);
   const counted = { apply: 0, release: 0, applyConf: 0 };
 
@@ -188,6 +203,7 @@ async function countingProxy(target) {
 
     const upstream = http.request({
       hostname, port, method: req.method, path: req.url, headers: { ...req.headers, connection: 'close' }, agent: false,
+      localAddress,
     }, (reply) => {
       const headers = { ...reply.headers };
       delete headers['keep-alive'];
@@ -205,7 +221,7 @@ async function countingProxy(target) {
 
   const listen = () => new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(PROXY_PORT, STANDBY_ADDRESS, () => {
+    server.listen(listenPort, address, () => {
       server.off('error', reject);
       resolve();
     });
@@ -222,7 +238,7 @@ async function countingProxy(target) {
 
   await listen();
   return {
-    url: `http://${STANDBY_ADDRESS}:${PROXY_PORT}`,
+    url: `http://${address}:${listenPort}`,
     counts: () => ({ ...counted }),
     /** true：連線會被拒絕，進行中的也切斷；false：恢復。要 await，完成後才生效 */
     async down(value) {
@@ -248,6 +264,35 @@ function makeNode({ address, baseURL, dataDir, root, messages }) {
       return res.json();
     },
   };
+}
+
+/** Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie */
+const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
+
+/** 一台現在的 { lang, messages } */
+async function readI18n(node) {
+  try {
+    const res = await node.root.get('/adminPage/i18n', { maxRedirects: 0 });
+    if (res.status() !== 200) throw new Error(`HTTP ${res.status()}`);
+    const { success, msg, obj } = await res.json();
+    if (!success) throw new Error(msg);
+    return obj;
+  } catch (err) {
+    throw new Error(`cannot read the language of ${node.address}: ${firstLine(err)}`);
+  }
+}
+
+/** 換一台的語言，回傳換好之後的 { lang, messages }。不認得的語言產品也回成功，所以要讀回來確認 */
+async function setLang(node, lang) {
+  try {
+    const { success, msg } = await node.post('/adminPage/login/changeLang', { lang });
+    if (!success) throw new Error(msg);
+    const current = await readI18n(node);
+    if (current.lang !== lang) throw new Error(`it is still ${current.lang}`);
+    return current;
+  } catch (err) {
+    throw new Error(`cannot change the language of ${node.address} to ${lang}: ${firstLine(err)}`);
+  }
 }
 
 /** 回傳還原用的函式；共用實例只還原主備會動到的：ha.* 設定，以及這段期間新增的節點 */
@@ -354,6 +399,19 @@ async function assertPortsFree() {
   }
 }
 
+/** 兩個代理要聽的位址都沒有人在聽才能開始；和 assertPortsFree 一樣只看不動，只有 startPairProxies 用到這個埠 */
+async function assertPairPortFree() {
+  for (const host of [PAIR_PRIMARY_ADDRESS, STANDBY_ADDRESS]) {
+    try {
+      await tryListen(PAIR_PROXY_PORT, host);
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE') throw err;
+      throw new Error(`port ${PAIR_PROXY_PORT} is already in use (checked on ${host}), so the pair proxies were not started: `
+        + 'two test runs cannot share one network namespace. Whatever is using the port was not stopped.', { cause: err });
+    }
+  }
+}
+
 /**
  * 檢查埠之後、備機起來之前，埠仍可能被搶走；startInstance 只要有人回應就當成就緒。
  * 自己的行程還活著不代表回應的是它，所以再看 startInstance 經 HTTP 建的帳號有沒有落在自己的資料庫。
@@ -376,6 +434,8 @@ function assertOwnInstance({ proc, dataDir }) {
  * 起一對實例，還沒有啟用主備；放在 beforeAll，整支 spec 共用。中途失敗時先收掉已經起來的，再丟原本的錯誤。
  * a、b 各有 address、baseURL、dataDir、root、messages、ha（haService）、post(path, form, timeout)；
  * b 另有 instance（startInstance 的結果）、nginx（假 nginx：dir、fail、calls）、remoteId（在主機登記的節點 id）。
+ * 主機的語言是整台共用的設定，前一支 spec 可能留下別的語言；測試拿 messages 當預期文案，955 也會把語言切回 zh，
+ * 所以開始時固定成 zh，stop() 再還原成原本的語言。
  */
 async function startPair() {
   await assertPortsFree();
@@ -399,7 +459,11 @@ async function startPair() {
     const root = await loginAs(TEST_ADMIN, TEST_PASS);
     if (!root) throw new Error('login on the primary failed');
     undo.push(() => root.dispose());
-    const messages = (await (await root.get('/adminPage/i18n')).json()).obj.messages;
+    const a = makeNode({ address: PRIMARY_ADDRESS, baseURL: BASE_URL, dataDir: TEST_DATA_DIR, root });
+    const { lang } = await readI18n(a);
+    // 先登記再設定，設定途中失敗也會還原；收的時候在設定表與 ha/ 還原之後、root 關閉之前
+    undo.push(() => setLang(a, lang));
+    a.messages = (await setLang(a, 'zh')).messages;
     undo.push(keepPrimaryRows());
     undo.push(keepPrimaryFiles());
 
@@ -407,7 +471,6 @@ async function startPair() {
     undo.push(() => instance.stop());
     assertOwnInstance(instance);
 
-    const a = makeNode({ address: PRIMARY_ADDRESS, baseURL: BASE_URL, dataDir: TEST_DATA_DIR, root, messages });
     const b = makeNode({
       address: STANDBY_ADDRESS, baseURL: instance.baseURL, dataDir: instance.dataDir, root: instance.root,
       messages: instance.messages,
@@ -430,6 +493,128 @@ async function startPair() {
     await stop().catch((cleanupErr) => console.warn(cleanupErr.message));
     throw err;
   }
+}
+
+/** 經 baseURL 以超管登入；和 loginAs 相同，只是位址不固定。session 只屬於這個位址 */
+async function loginVia(baseURL) {
+  const b64 = (value) => Buffer.from(Buffer.from(value).toString('base64')).toString('base64');
+  const api = await request.newContext({ baseURL });
+  try {
+    await api.get('/adminPage/login/getCode');
+    const res = await api.post('/adminPage/login/login', {
+      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), authCode: b64('') },
+    });
+    const body = await res.json();
+    if (!body.success) throw new Error(`login via ${baseURL} failed: ${body.msg}`);
+    return api;
+  } catch (err) {
+    await api.dispose();
+    throw err;
+  }
+}
+
+/**
+ * 給「兩台各自輸入 IP」的流程（E-1004）：pair 是 startPair() 的結果。兩台各有一個代理，聽同一個埠：
+ *   主機 http://127.0.0.3:18095 → 18080，來源綁 127.0.0.2：備機呼叫主機時，主機看到的是備機的位址；
+ *   備機 http://127.0.0.2:18095 → 18091，來源綁 127.0.0.3：主機呼叫備機時，備機看到的是主機的位址。
+ * 不綁的話，連到 127/8 的來源都是 127.0.0.1，兩台會因為來源不符互相拒絕。管理者也經代理操作，產品從網址取得協定與埠。
+ * 主機的 host.json 改成 127.0.0.3（備機原本就是 127.0.0.2）；startPair 登記的節點會刪掉，這個流程不需要它。
+ * 回傳 primary、standby（address、url、dataDir、messages、counts、send）、creditKey（備機發的，不可以印出來）、close。
+ * close 要在 pair.stop() 之前呼叫。
+ */
+async function startPairProxies(pair) {
+  await assertPairPortFree();
+  const { a, b } = pair;
+  const closers = [];
+  /** 倒著收，一步失敗仍做完其餘的；可重複呼叫 */
+  async function close() {
+    const errors = [];
+    while (closers.length > 0) {
+      try {
+        await closers.pop()();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, `pair proxies cleanup failed: ${errors.map((err) => err.message).join('; ')}`);
+  }
+
+  async function open(node, address, localAddress) {
+    // 來源綁 IPv4，目標也要是 IPv4：localhost 可能先解析成 ::1
+    const target = new URL(node.baseURL);
+    target.hostname = PRIMARY_ADDRESS;
+    const proxy = await countingProxy(target.origin, { address, port: PAIR_PROXY_PORT, localAddress });
+    closers.push(() => proxy.close());
+    const api = await loginVia(proxy.url);
+    closers.push(() => api.dispose());
+    return {
+      address,
+      url: proxy.url,
+      dataDir: node.dataDir,
+      messages: node.messages,
+      counts: proxy.counts,
+      /** 以超管送出 ha/ 底下的一個動作；不檢查狀態碼，由測試斷言 */
+      send: (action, form = {}, timeout = 90_000) => apiPost(api, `${HA_PATH}${action}`, { form, timeout, maxRedirects: 0 }),
+    };
+  }
+
+  try {
+    const primary = await open(a, PAIR_PRIMARY_ADDRESS, STANDBY_ADDRESS);
+    const standby = await open(b, STANDBY_ADDRESS, PAIR_PRIMARY_ADDRESS);
+    closers.push(() => a.ha.setAddress(PRIMARY_ADDRESS));
+    a.ha.setAddress(PAIR_PRIMARY_ADDRESS);
+    const creditKey = withDb(a.dataDir, (db) => {
+      const row = db.prepare('SELECT credit_key FROM remote WHERE id = ?').get(b.remoteId);
+      db.prepare('DELETE FROM remote WHERE id = ?').run(b.remoteId);
+      return row?.credit_key;
+    });
+    if (!creditKey) throw new Error('the registered standby has no creditKey');
+    return { primary, standby, creditKey, close };
+  } catch (err) {
+    await close().catch((cleanupErr) => console.warn(cleanupErr.message));
+    throw err;
+  }
+}
+
+/**
+ * 收到的要求裡有沒有授權；沒有要求是 false。內容讀不懂時回 'unreadable'，才不會被斷言當成沒有授權。
+ * 不把例外往外丟：它的訊息帶有內容的片段。
+ */
+function hasIncomingKey(json) {
+  if (json === null) return false;
+  try {
+    const incoming = JSON.parse(json);
+    if (incoming !== null && typeof incoming === 'object' && !Array.isArray(incoming)) return Boolean(incoming.key);
+  } catch {
+    // 和不是物件的內容一樣處理
+  }
+  return 'unreadable';
+}
+
+/** 一台的配對；授權只回有沒有。incomingKey 見 hasIncomingKey */
+function pairingOf(node) {
+  return withDb(node.dataDir, (db) => {
+    const get = (key) => db.prepare('SELECT value FROM setting WHERE key = ?').get(key)?.value ?? null;
+    return {
+      enabled: get('ha.enabled') === 'true',
+      role: get('ha.role'),
+      vip: get('ha.vip'),
+      selfIp: get('ha.selfIp'),
+      peerIp: get('ha.peerIp'),
+      peerProtocol: get('ha.peerProtocol'),
+      peerPort: get('ha.peerPort'),
+      pairKey: Boolean(get('ha.pairKey')),
+      incomingKey: hasIncomingKey(get('ha.incoming')),
+      conf: fs.existsSync(path.join(node.dataDir, 'ha', 'keepalived.conf')),
+    };
+  });
+}
+
+/** 兩台存的授權是不是同一把，而且是 32 位元組的十六進位；只回布林 */
+function sameKey(one, other) {
+  const [first, second] = [one, other].map((node) => withDb(node.dataDir, (db) => db
+    .prepare("SELECT value FROM setting WHERE key = 'ha.pairKey'").get())?.value);
+  return /^[0-9a-f]{64}$/.test(first ?? '') && first === second;
 }
 
 /** 快照會印在失敗訊息裡，密碼只放雜湊 */
@@ -490,13 +675,16 @@ async function observed(pair) {
       hostFresh: obj.hostFresh,
       configSame: obj.configSame,
       applyPending: obj.applyPending,
-      settings: Object.fromEntries(rows.filter((row) => !PAIR_KEYS.includes(row.key)).map((row) => [row.key, row.value])),
+      settings: Object.fromEntries(rows.filter((row) => !PAIR_KEYS.includes(row.key) && !KEYED_SETTINGS.includes(row.key))
+        .map((row) => [row.key, row.value])),
     };
   };
-  // Playwright 的錯誤從第二行起是請求紀錄，裡面有 cookie
-  const settle = (node) => read(node).catch((err) => ({ error: String(err?.message ?? err).split('\n')[0] }));
+  const settle = (node) => read(node).catch((err) => ({ error: firstLine(err) }));
   const [a, b] = await Promise.all([settle(pair.a), settle(pair.b)]);
   return { a, b };
 }
 
-module.exports = { VIP, startPair, haService, countingProxy, settingsBoth, counts, observed, withDb, readIfExists };
+module.exports = {
+  VIP, HA_PATH, startPair, startPairProxies, haService, countingProxy, settingsBoth, counts, observed, pairingOf, sameKey, withDb,
+  readIfExists,
+};

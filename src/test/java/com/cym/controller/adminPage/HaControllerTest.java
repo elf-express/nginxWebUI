@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -41,6 +42,8 @@ import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.HaPeerService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -62,7 +65,7 @@ class HaControllerTest {
 	private static final String VIP = "192.0.2.100";
 	private static final String SELF_IP = "192.0.2.12";
 	private static final String PEER_IP = "192.0.2.13";
-	private static final String AUTH_PASS = "Ha957Xyz";
+	private static final String AUTH_PASS = UUID.randomUUID().toString().substring(0, 8);
 	private static final int ROUTER_ID = 251;
 	private static final String SOURCE_A = "99999999-8888-7777-6666-555555555555";
 	private static final String SOURCE_C = "11111111-2222-3333-4444-555555555555";
@@ -77,6 +80,9 @@ class HaControllerTest {
 	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
 	private static final List<String> CONFIG_FIELDS = List.of("configSame", "certPushPending", "applyPending", "changed",
 			"localChanged");
+	/** 沒有主備要求時，超管看到的另外三個欄位（E-1004） */
+	private static final String REQUEST_FIELDS = "\"request\":null,\"candidates\":[{\"address\":\"192.0.2.11\",\"prefix\":25},"
+			+ "{\"address\":\"" + SELF_IP + "\",\"prefix\":24}],\"lastResult\":null";
 	private static final String PENDING = "ha.releasePending";
 	private static final String CONF = "keepalived.conf";
 	private static final String REQUEST = "release.req";
@@ -196,8 +202,16 @@ class HaControllerTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		ReflectUtil.setFieldValue(syncService, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(syncService, "settingService", settings);
+		HaPeerService peers = new HaPeerService();
+		ReflectUtil.setFieldValue(peers, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(peers, "settingService", settings);
+		controller.haPeerService = peers;
 		controller.haService = service;
 		controller.haSyncService = syncService;
+		HaRequestService requestService = new HaRequestService();
+		ReflectUtil.setFieldValue(requestService, "settingService", settings);
+		ReflectUtil.setFieldValue(requestService, "haService", service);
+		controller.haRequestService = requestService;
 		controller.settingService = settings;
 		controller.versionConfig = versionConfig;
 
@@ -233,7 +247,7 @@ class HaControllerTest {
 				+ "\"hostFresh\":true,\"vipHere\":true,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":\"different\",\"certPushPending\":false,\"applyPending\":[],\"changed\":[\"basic\",\"http\","
 				+ "\"server\",\"password\",\"upstream\",\"stream\",\"param\",\"cert\",\"denyAllow\"],\"localChanged\":true,"
-				+ "\"firstCertPending\":false,\"releasePending\":false,"
+				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"enabled\"," + REQUEST_FIELDS + ","
 				+ "\"peer\":{\"reachable\":true,\"hostExists\":true,\"hostFresh\":true,"
 				+ "\"interfaces\":[{\"name\":\"ens3\",\"address\":\"" + PEER_IP + "\",\"prefix\":24}],\"enabled\":true,"
 				+ "\"role\":\"backup\",\"state\":\"BACKUP\",\"vipHere\":false,\"version\":\"9.9.8\"}}"), obj(output));
@@ -301,7 +315,7 @@ class HaControllerTest {
 		assertEquals(JSON.readTree("{\"enabled\":false,\"role\":null,\"vip\":null,\"peerId\":null,\"peerIp\":null,\"selfIp\":null,"
 				+ "\"mailMissing\":true,\"state\":null,\"hostFresh\":null,\"vipHere\":null,\"version\":\"9.9.9\",\"superAdmin\":true,"
 				+ "\"configSame\":null,\"certPushPending\":false,\"applyPending\":[],\"changed\":[],\"localChanged\":false,"
-				+ "\"firstCertPending\":false,\"releasePending\":false}"),
+				+ "\"firstCertPending\":false,\"releasePending\":false,\"phase\":\"off\"," + REQUEST_FIELDS + "}"),
 				obj(output(as(superAdmin), controller::status)));
 		assertEquals(List.of(), calls);
 	}

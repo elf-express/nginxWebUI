@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.HomeConfig;
@@ -25,6 +26,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.ConfService;
 import com.cym.service.CreditService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
@@ -48,6 +50,7 @@ class RemoteControllerSyncPermissionTest {
 	private final AtomicInteger requests = new AtomicInteger();
 	private final AtomicInteger pushes = new AtomicInteger();
 	private int reads, writes;
+	private boolean peerCall;
 	private HttpServer a, b;
 	private volatile String source = "{\"basicList\":[]}";
 
@@ -93,6 +96,12 @@ class RemoteControllerSyncPermissionTest {
 			}
 		});
 		ReflectUtil.setFieldValue(controller, "haSyncService", haSyncService);
+		ReflectUtil.setFieldValue(controller, "haPeerService", new HaPeerService() {
+			@Override
+			public boolean isPeerCall(Context ctx) {
+				return peerCall;
+			}
+		});
 		admin("root", 0);
 		admin("limited", 1);
 		AdminGroup membership = new AdminGroup();
@@ -182,6 +191,16 @@ class RemoteControllerSyncPermissionTest {
 	void limitedSetAsycPackIsRejected() {
 		assertDenied(controller.setAsycPack("{\"upstreamList\":[]}", "root"));
 		assertEquals(0, writes);
+	}
+
+	/** E-1004：主備呼叫沒有帳號，只放行收同步資料 */
+	@Test
+	void pairedPeerMaySetButNotGetAsycPack() {
+		peerCall = true;
+		ContextHolder.currentSet(new FakeContext(PATH));
+		assertTrue(controller.setAsycPack("{\"upstreamList\":[],\"upstreamServerList\":[]}", null).isSuccess());
+		assertEquals(1, writes);
+		assertReadDenied();
 	}
 
 	@Test

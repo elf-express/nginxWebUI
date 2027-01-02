@@ -208,6 +208,7 @@ class HaSyncServiceCertPushTest {
 		};
 		final Certs certs = new Certs();
 		final Conf conf = new Conf(messages);
+		final HaPeerService peers = new HaPeerService();
 		final HaSyncService sync = new HaSyncService();
 		final RemoteController remotes = new RemoteController();
 		final HaController ha = new HaController();
@@ -233,6 +234,13 @@ class HaSyncServiceCertPushTest {
 			sync.sqlHelper = sql;
 			sync.settingService = settings;
 			sync.haService = haService;
+			peers.sqlHelper = sql;
+			peers.settingService = settings;
+			HaRequestService requests = new HaRequestService();
+			requests.settingService = settings;
+			requests.haService = haService;
+			peers.haRequestService = requests;
+			sync.haPeerService = peers;
 			sync.homeConfig = homeConfig;
 			sync.confController = conf;
 			sync.m = messages;
@@ -244,7 +252,9 @@ class HaSyncServiceCertPushTest {
 				ReflectUtil.setFieldValue(controller, "settingService", settings);
 				ReflectUtil.setFieldValue(controller, "haService", haService);
 				ReflectUtil.setFieldValue(controller, "haSyncService", sync);
+				ReflectUtil.setFieldValue(controller, "haPeerService", peers);
 			}
+			ReflectUtil.setFieldValue(ha, "haRequestService", requests);
 			ReflectUtil.setFieldValue(remotes, "homeConfig", homeConfig);
 			ReflectUtil.setFieldValue(remotes, "confService", confService);
 		}
@@ -379,6 +389,7 @@ class HaSyncServiceCertPushTest {
 		ReflectUtil.setFieldValue(task, "settingService", primary.settings);
 		ReflectUtil.setFieldValue(task, "haService", primary.haService);
 		ReflectUtil.setFieldValue(task, "haSyncService", primary.sync);
+		ReflectUtil.setFieldValue(task, "haPeerService", primary.peers);
 	}
 
 	@AfterEach
@@ -401,6 +412,42 @@ class HaSyncServiceCertPushTest {
 		assertCleared();
 		assertEquals(1, b.forms.size());
 		assertStandbyHas(y);
+	}
+
+	/** E-1004：新配對沒有節點那一列，推送帶主備授權 */
+	@Test
+	void push_newPair_usesThePairKey() {
+		String id = b.id();
+		primary.settings.set("ha.peerIp", "127.0.0.1");
+		primary.settings.set("ha.peerProtocol", "http");
+		primary.settings.set("ha.peerPort", String.valueOf(b.remote.getPort()));
+		primary.settings.set("ha.pairKey", "pair-key-1004");
+		primary.sql.deleteById(id, Remote.class);
+
+		Cert x = cert("x.test");
+		assertTrue(push(x));
+		assertCleared();
+		assertStandbyHas(x);
+		assertEquals("pair-key-1004", b.forms.get(0).get("haKey"));
+		assertFalse(b.forms.get(0).containsKey("creditKey"));
+	}
+
+	/** E-1004：讀完主備設定之後換了配對，不可以送給新的對方 */
+	@Test
+	void push_peerChangedMeanwhile_notSent() {
+		Remote other = new Remote();
+		other.setId(UUID.randomUUID().toString());
+		other.setProtocol(b.remote.getProtocol());
+		other.setIp(b.remote.getIp());
+		other.setPort(b.remote.getPort());
+		other.setCreditKey(b.remote.getCreditKey());
+		primary.sync.haPeerService = new HaPeerService() {
+			@Override
+			public Remote peer() {
+				return other;
+			}
+		};
+		assertNotSent(cert("x.test"));
 	}
 
 	@Test

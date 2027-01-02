@@ -26,6 +26,8 @@ import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
+import com.cym.service.HaPeerService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -59,6 +61,7 @@ class ScheduleTaskHaConfigCheckTest {
 	private final VersionConfig versionConfig = new VersionConfig();
 	private final Remote remote = new Remote();
 	private final ScheduleTask task = new ScheduleTask();
+	private HaPeerService peers;
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -85,6 +88,11 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(syncService, "settingService", settings);
 		task.sqlHelper = sql;
 		task.settingService = settings;
+		peers = new HaPeerService();
+		ReflectUtil.setFieldValue(peers, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(peers, "settingService", settings);
+		task.haPeerService = peers;
+		ReflectUtil.setFieldValue(syncService, "haPeerService", peers);
 		task.haService = haService;
 		task.haSyncService = syncService;
 		task.now = () -> new Date(TIME);
@@ -158,6 +166,22 @@ class ScheduleTaskHaConfigCheckTest {
 		assertStored("unknown", TIME + 30_000);
 	}
 
+	/** E-1004：新配對沒有節點那一列，排程與狀態照樣問得到備機 */
+	@Test
+	void haConfigCheck_newPair_needsNoRemoteRow() throws Exception {
+		enable("master");
+		settings.set("ha.peerIp", "127.0.0.1");
+		settings.set("ha.peerProtocol", "http");
+		settings.set("ha.peerPort", String.valueOf(remote.getPort()));
+		settings.set("ha.pairKey", "pair-key-1004");
+		sql.deleteById(remote.getId(), Remote.class);
+		task.haConfigCheck();
+		assertStored("same", TIME);
+
+		sql.insertOrUpdate(new Basic("worker_processes", "auto", 1L));
+		assertCheckAndStatus("different");
+	}
+
 	@Test
 	void haConfigCheck_localFailedPeerDown_sameAsStatus() throws Exception {
 		enable("master");
@@ -167,6 +191,20 @@ class ScheduleTaskHaConfigCheckTest {
 
 		settings.set("ha.certPushPending", "true");
 		assertCheckAndStatus("different");
+	}
+
+	/** E-1004：上次執行到一半的啟用由排程收尾 */
+	@Test
+	void haInterrupted_endsTheRequestLeftByTheLastRun() {
+		int[] ended = { 0 };
+		ReflectUtil.setFieldValue(task, "haRequestService", new HaRequestService() {
+			@Override
+			public void endInterrupted() {
+				ended[0]++;
+			}
+		});
+		task.haInterrupted();
+		assertEquals(1, ended[0]);
 	}
 
 	/** 排程寫的與 status() 回的都是 expected；各自開始前先存別的值，不會拿到對方寫的 */
@@ -182,6 +220,11 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(controller, "haSyncService", syncService);
 		ReflectUtil.setFieldValue(controller, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "versionConfig", versionConfig);
+		HaRequestService requestService = new HaRequestService();
+		ReflectUtil.setFieldValue(requestService, "settingService", settings);
+		ReflectUtil.setFieldValue(requestService, "haService", haService);
+		ReflectUtil.setFieldValue(controller, "haRequestService", requestService);
+		ReflectUtil.setFieldValue(controller, "haPeerService", peers);
 		Admin admin = new Admin();
 		admin.setType(0);
 		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);

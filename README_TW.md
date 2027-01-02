@@ -37,14 +37,14 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 
 打開瀏覽器 → **http://localhost:12300** → 首次啟動依畫面精靈設定管理員帳密（不再內建預設密碼）
 
-預設只起核心兩個 service；CrowdSec 與主備分別透過 compose `security`、`ha` profile 視需要開啟：
+預設起核心服務與待命的 `keepalived`（設定主備之前不做任何事）；CrowdSec 透過 compose `security` profile 視需要開啟：
 
 | Service | Port | 用途 | 預設 |
 |---|---|---|---|
 | **nginxwebui** | 12300:8080 / 80 / 443 | 主應用 | ✅ |
 | postgres | 5432 | 資料庫 | ✅ |
 | crowdsec | —（僅內部網路）| 入侵偵測 + AppSec WAF（v1.8.2）；封鎖由 nginx 內的 Lua bouncer 執行 | profile `security` |
-| keepalived | —（主機網路）| 兩台主備共用 VIP（見[兩台主備與 VIP](#兩台主備與-vip)） | profile `ha` |
+| keepalived | —（主機網路）| 兩台主備共用 VIP（見[兩台主備與 VIP](#兩台主備與-vip)）；設定主備前只待命 | ✅ |
 
 ### Stack 架構
 
@@ -122,9 +122,9 @@ docker compose up -d          # image 預設拉 :latest，永遠跟最新 releas
 
 ### A. Docker Compose（推薦、生產環境）
 
-**兩個 image 都是自建**：`nginxwebui` 與 `nginxwebui-crowdsec`（官方 CrowdSec base、config 烤進 image — 不需 bind-mount）。預設只起核心兩個服務，IDS 用 compose `security` **profile** 視需要開啟。
+**兩個 image 都是自建**：`nginxwebui` 與 `nginxwebui-crowdsec`（官方 CrowdSec base、config 烤進 image — 不需 bind-mount）。預設起核心服務與待命的 `keepalived`，IDS 用 compose `security` **profile** 視需要開啟。
 
-**只跑核心（nginxwebui + postgres）—— 線上只需兩個檔：**
+**預設服務（nginxwebui + postgres + 待命的 keepalived）—— 線上只需兩個檔：**
 
 ```bash
 mkdir nginxwebui && cd nginxwebui
@@ -132,7 +132,7 @@ curl -O https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/
 curl -o .env https://raw.githubusercontent.com/elf-express/nginxWebUI/release/docker/.env.example
 # 編輯 .env：image 預設 :latest，要釘版本就設 NGINX_WEBUI_VERSION=x.y.z
 openssl rand -hex 24                       # 必填：把輸出貼到 .env 的 POSTGRES_PASSWORD=
-docker compose up -d                      # 只起 nginxwebui + postgres
+docker compose up -d                      # 起 nginxwebui + postgres + keepalived（待命）
 ```
 
 **要加 CrowdSec IDS —— 加上 compose `security` profile 即可（config 已烤進 `nginxwebui-crowdsec` image，不需 bind-mount）：**
@@ -154,30 +154,30 @@ docker compose --profile security up -d
 
 #### 兩台主備與 VIP
 
-兩台 nginxWebUI 可以共用一個 VIP。平常由主機持有；主機斷線或主機上的 nginx 停止時，VIP 在 30 秒內搬到備機，主機恢復後自動搬回，切換時會寄通知信（需先設定通知信箱）。VIP 由 compose 的 `keepalived` 服務持有，它屬於 `ha` profile，預設不啟動。
+兩台 nginxWebUI 可以共用一個 VIP。平常由主機持有；主機斷線或主機上的 nginx 停止時，VIP 在 30 秒內搬到備機，主機恢復後自動搬回，切換時會寄通知信（需先設定通知信箱）。VIP 由 compose 的 `keepalived` 服務持有，它隨其他服務一起啟動並待命，啟用主備之前不會在主機的網卡加上任何位址。
 
 **啟用前的條件：**
 
 - 兩台與 VIP 必須在同一個網段。不准自行搬 IP 的雲主機不能用。
 - 兩台主機的防火牆要互相放行 VRRP（IP protocol 112），否則兩台會同時持有 VIP。
 - 兩台的 nginxWebUI 必須是同一版，而且是含主備功能的版本。請在兩台的 `.env` 把 `NGINX_WEBUI_VERSION` 設成同一個版號，不要用 `latest`。
-- 「遠端伺服器」頁裡的備機節點要用 IP 設定，不能用網域名稱。
+- 兩台的管理頁都要直接用該台自己的 IP 開啟，協定與埠要相同（例如 `http://192.0.2.11:12300` 與 `http://192.0.2.12:12300`）。不支援從反向代理的網址設定主備。
+- 兩台之間會傳送設定、憑證私鑰與主備授權。建議使用 HTTPS，或讓兩台之間的流量走隔離網段；用 HTTP 時這些內容都是明文。
 - VIP 必須是還沒有人使用的 IPv4 位址。
 - 同時只能有一組主備：一台主機、一台備機。
 
 **部署與啟用：**
 
-1. 兩台都更新 `docker-compose.yml`，再以 `ha` profile 重新啟動：
+1. 兩台都用目前的 `docker-compose.yml` 部署，`keepalived` 會隨其他服務一起啟動。用舊版部署的主機先更新一次 `docker-compose.yml`（見[升級](#升級)），再執行：
 
    ```bash
-   docker compose --profile ha pull
-   docker compose --profile ha up -d
-   # 或在 .env 設 COMPOSE_PROFILES=ha 後直接 docker compose up -d
+   docker compose pull
+   docker compose up -d
    ```
 
-   已經啟用 `security` profile 的話，兩個要一起帶：`docker compose --profile security --profile ha up -d`，或在 `.env` 設 `COMPOSE_PROFILES=security,ha`。
-2. 用超級管理員登入要當主機的那一台，在「遠端伺服器」頁把全部項目同步到備機節點。
-3. 在同一頁對該節點按「啟用主備」，只填 VIP。按下的這台是主機，被選的節點是備機。檢查沒過就不會啟用，畫面會顯示原因。
+   有使用 `security` profile 的話照舊帶上：`docker compose --profile security up -d`，或在 `.env` 保留 `COMPOSE_PROFILES=security`。
+2. 用超級管理員登入第一台（要當主機的那一台），輸入主機 IP、備機 IP 與 VIP 後送出。這時還沒有啟用，要求會等第二台確認；30 分鐘內沒有確認就作廢，等待期間可以在第一台取消。
+3. 用超級管理員登入第二台（備機），輸入相同的三個 IP 確認，三個都相同才會啟用。不必先登記對方，也不用輸入對方的帳號。檢查沒過或位址不同就不會啟用，畫面會顯示原因。
 
 **停用：** 在主機「遠端伺服器」頁的狀態區停用，兩台都會放掉 VIP。主機連不到備機時只會解除主機，備機仍可能接手 VIP，要再到備機的同一頁停用。只在備機停用時，主機會繼續持有 VIP；要重新啟用，先在主機停用。
 
@@ -201,7 +201,7 @@ docker stop nginxwebui-keepalived
 
 ```bash
 docker restart nginxwebui-keepalived              # 容器還在：重啟它
-docker compose --profile ha up -d keepalived      # 容器已刪掉：在部署目錄重建
+docker compose up -d keepalived                   # 容器已刪掉：在部署目錄重建
 ```
 
 之後在兩台主機上各執行一次以下指令（換成你的 VIP），只有一台會列出 VIP 才正常：
@@ -335,7 +335,7 @@ server {
 }
 ```
 
-上例的 `proxy_read_timeout 420s;` 不要省略：啟用主備可能超過 nginx 預設的 60 秒，時間太短時畫面會先顯示無法確認是否已啟用。
+上例的 `proxy_read_timeout 420s;` 不要省略，避免耗時較長的操作在 nginx 預設的 60 秒被中斷。不要從這個代理的網址設定主備，請直接開啟各台主機（見[兩台主備與 VIP](#兩台主備與-vip)）。
 
 #### 4. 只由一層送出 HSTS
 
@@ -567,6 +567,10 @@ cd docker
 docker compose pull
 docker compose up -d
 ```
+
+> **`keepalived` 改為預設啟動**：部署目錄放的是自己複製的 `docker-compose.yml` 時，要換成目前的檔案一次，再執行
+> `docker compose up -d`；只拉新 image 不會多出這個服務。它在設定[兩台主備與 VIP](#兩台主備與-vip) 之前只待命，
+> 也不再需要 compose profile。
 
 > **2026-06-30 行為變更（monitoring 移除）**：Loki / Promtail / Grafana 三個 sidecar 已從專案完全移除（nginx 內建 access/error log 已足夠排查；CrowdSec 直接讀 nginx log volume，不再經 Loki 中介）。若你原本有跑 monitoring profile：升級後 `docker compose up -d` 不再啟動這三個 service，現存的 `nginxwebui_loki_data` / `nginxwebui_grafana_data` volume 可手動 `docker volume rm` 清理。CrowdSec 從 `--profile security` 啟動的行為不變。
 

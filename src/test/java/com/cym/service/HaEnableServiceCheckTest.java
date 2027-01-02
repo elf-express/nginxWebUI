@@ -252,6 +252,7 @@ class HaEnableServiceCheckTest {
 		MessageUtils standbyMessages = TestMessages.load();
 		standbyMessages.setSettingService(standbySettings);
 		ReflectUtil.setFieldValue(standby, "haSyncService", standbySync);
+		ReflectUtil.setFieldValue(standby, "haPeerService", new HaPeerService());
 		ReflectUtil.setFieldValue(standby, "adminService", admins);
 		ReflectUtil.setFieldValue(standby, "m", standbyMessages);
 	}

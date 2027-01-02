@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -38,6 +39,7 @@ import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaEnableService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -58,9 +60,10 @@ class HaControllerEnableTest {
 	/** eth0 的網段不含 VIP */
 	private static final String INTERFACES = "[{\"name\":\"eth0\",\"address\":\"192.0.2.11\",\"prefix\":32},"
 			+ "{\"name\":\"eth1\",\"address\":\"192.0.2.12\",\"prefix\":24}]";
+	private static final String AUTH_PASS = UUID.randomUUID().toString().substring(0, 8);
 	/** 主機請這一台當備機時帶的欄位，信箱另外加 */
 	private static final Map<String, String> APPLY = Map.of("role", "backup", "vip", VIP, "peerIp", "192.0.2.13", "selfIp",
-			"192.0.2.12", "peerNodeId", "11111111-2222-3333-4444-555555555555", "routerId", "251", "authPass", "Ha958Xyz");
+			"192.0.2.12", "peerNodeId", "11111111-2222-3333-4444-555555555555", "routerId", "251", "authPass", AUTH_PASS);
 
 	@TempDir
 	Path home;
@@ -106,6 +109,7 @@ class HaControllerEnableTest {
 		ReflectUtil.setFieldValue(adminService, "creditService", credits);
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "m", messages);
+		controller.haPeerService = new HaPeerService();
 		controller.haService = service;
 		controller.haEnableService = enabler;
 		controller.settingService = settings;
@@ -227,13 +231,13 @@ class HaControllerEnableTest {
 		settings.set("mail_user", "old");
 		apply(context, APPLY);
 		assertEquals(JSON.readTree("{\"applied\":true}"), JSON.readTree(context.outputText()).path("obj"));
-		assertFalse(context.outputText().contains("Ha958Xyz"));
+		assertFalse(context.outputText().contains(AUTH_PASS));
 
 		HaConfig config = service.load();
 		assertEquals("backup", config.role());
 		assertEquals("eth1", settings.get("ha.interface"));
 		assertEquals(251, config.routerId());
-		assertEquals("Ha958Xyz", config.authPass());
+		assertEquals(AUTH_PASS, config.authPass());
 		assertEquals(APPLY.get("peerNodeId"), settings.get("ha.peerNodeId"));
 		assertEquals("ops@example.test", settings.get("mail"));
 		assertEquals("", settings.get("mail_ssl"));
@@ -280,9 +284,11 @@ class HaControllerEnableTest {
 	@Test
 	void apply_alreadyPaired_refused() throws IOException {
 		assertTrue(apply(as(superAdmin), APPLY).isSuccess());
+		// 只換最後一個字元，一定和 AUTH_PASS 不同
+		String otherPass = AUTH_PASS.substring(0, 7) + (AUTH_PASS.endsWith("0") ? "1" : "0");
 		// 只差一項也不是同一個請求
 		Map<String, String> other = Map.of("role", "master", "vip", "192.0.2.101", "peerIp", "192.0.2.14", "selfIp", "192.0.2.11",
-				"peerNodeId", "99999999-2222-3333-4444-555555555555", "routerId", "250", "authPass", "Ha958Xyw");
+				"peerNodeId", "99999999-2222-3333-4444-555555555555", "routerId", "250", "authPass", otherPass);
 		for (String field : APPLY.keySet()) {
 			assertRefused(field, other.get(field), "haExists", null);
 			assertRefused(field, null, "haExists", null);
@@ -398,7 +404,7 @@ class HaControllerEnableTest {
 	}
 
 	private static HaConfig config(String role, String peerId) {
-		return new HaConfig(role, VIP, peerId, "192.0.2.13", "192.0.2.12", "eth1", 24, 251, "Ha958Xyz");
+		return new HaConfig(role, VIP, peerId, "192.0.2.13", "192.0.2.12", "eth1", 24, 251, AUTH_PASS);
 	}
 
 	private List<FakeContext> deniedContexts() {

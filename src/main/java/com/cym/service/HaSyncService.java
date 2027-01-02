@@ -201,6 +201,8 @@ public class HaSyncService {
 	/** RemoteController 也注入這個類別；兩邊都沒有 @Init，Solon 的欄位注入允許互相依賴 */
 	@Inject
 	RemoteController remoteController;
+	@Inject
+	HaPeerService haPeerService;
 
 	/** 把畫面送來的項目展開成類別，照 {@link #CATEGORIES} 的順序、不重複；all 是全部，不認得的略過 */
 	public static List<String> expand(String[] asycData) {
@@ -391,8 +393,7 @@ public class HaSyncService {
 		if (remote == null) {
 			return null;
 		}
-		Map<String, Object> form = RemoteService.creditForm(remote);
-		form.putAll(params);
+		Map<String, Object> form = HaPeerService.form(remote, params);
 		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form).timeout(PEER_TIMEOUT_MILLIS)
 				.setMaxRedirectCount(0).execute()) {
 			if (response.getStatus() != 200) {
@@ -504,12 +505,17 @@ public class HaSyncService {
 	 * 要從回應裡找到成功的訊息才算成功：重新載入失敗時 ConfController 仍回 success。
 	 */
 	public HaApplyResult applyLocal() {
+		return applyLocal(null);
+	}
+
+	/** 同上；operator 是請求沒有帳號時記在操作紀錄裡的名稱，可以是 null */
+	public HaApplyResult applyLocal(String operator) {
 		HaApplyResult result = step("check", "haCheck", "haCheckUnknown", confController::checkBase, "confStr.verifySuccess",
 				"confStr.verifyFail", "confStr.verifyTimeout");
 		if (result.ok()) {
 			// 替換沒有逾時未知的情況：等不到鎖時確定沒有寫入
 			result = step("replace", "haApplyStep", "haApplyUnknown",
-					() -> confController.replace(confController.getReplaceJson(), null), "confStr.replaceSuccess", "confStr.error3", null);
+					() -> confController.replace(confController.getReplaceJson(), operator), "confStr.replaceSuccess", "confStr.error3", null);
 		}
 		if (result.ok()) {
 			result = step("reload", "haReload", "haReloadUnknown", () -> confController.reload(null, null, null),
@@ -633,7 +639,11 @@ public class HaSyncService {
 		if (!deleted.isEmpty() && !ifStillPaired(pair, () -> dropRecorded(deleted)) || certs.isEmpty()) {
 			return false;
 		}
-		Remote peer = sqlHelper.findById(pair.peerId(), Remote.class);
+		Remote peer = haPeerService.peer();
+		if (peer != null && !StrUtil.equals(peer.getId(), pair.peerId())) {
+			// 讀完 pair 之後換了配對，這些憑證不是要給新的對方的
+			return false;
+		}
 		String syncId = UUID.randomUUID().toString();
 		String token = haToken(syncId);
 		if (peer == null || token == null) {

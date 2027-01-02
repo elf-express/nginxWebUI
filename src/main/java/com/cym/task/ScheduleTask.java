@@ -43,6 +43,8 @@ import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaPeerService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.HttpService;
@@ -123,6 +125,10 @@ public class ScheduleTask {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaPeerService haPeerService;
+	@Inject
+	HaRequestService haRequestService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -459,13 +465,19 @@ public class ScheduleTask {
 		}
 		// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
 		haSyncService.pushCertToPeer(null);
-		String result = haSyncService.judge(sqlHelper.findById(config.peerId(), Remote.class));
+		String result = haSyncService.judge(haPeerService.peer());
 		// 推送可能要幾分鐘，途中停用或換了配對時，這個結果不屬於現在這一組
 		if (!HaSyncService.samePair(config, haService.load())) {
 			return;
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
+	}
+
+	// 啟動之後收掉上次執行到一半的啟用（E-1004）；只有第一次會檢查，之後直接返回
+	@Scheduled(cron = "0/5 * * * * ?")
+	public void haInterrupted() {
+		haRequestService.endInterrupted();
 	}
 
 	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */

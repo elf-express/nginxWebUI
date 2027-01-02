@@ -121,10 +121,10 @@ services:
   keepalived:
     # 與 nginxwebui 同一個 image、同一個版本，只換 entrypoint。
     # 依資料卷 ha/ 裡的檔案持有與搬動 VIP；nginxWebUI 還沒產生 ha/keepalived.conf 時不啟動 keepalived。
+    # 隨 docker compose up -d 一起啟動待命；沒有設定主備時不會動到主機的網卡。
     image: ghcr.io/elf-express/nginxwebui:${NGINX_WEBUI_VERSION:-latest}
     container_name: nginxwebui-keepalived
     restart: unless-stopped
-    profiles: ["ha"]
     # VIP 要加在主機的網卡上，所以用主機網路（不能再設 ports／networks）
     network_mode: host
     cap_add:

@@ -24,6 +24,7 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaRequestService.HaRequest;
 import com.cym.service.HaSyncService.PairState;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.IpMatch;
@@ -60,8 +61,15 @@ public class HaEnableService {
 	private static final List<String> SAVED_KEYS = List.of("ha.enabled", "ha.role", "ha.vip", "ha.peerId", "ha.peerIp", "ha.selfIp",
 			"ha.interface", "ha.routerId", "ha.authPass");
 
-	/** 沒有啟用的原因；key 是訊息鍵，由控制器翻譯，arg 是訊息裡的 {0}，沒有時是 null */
-	public record Failure(String key, String arg) {
+	/**
+	 * 沒有啟用的原因；key 是訊息鍵，由控制器翻譯，arg 是訊息裡的 {0}，沒有時是 null。
+	 * standbyWritten 是備機已經或可能已經寫入這一台送去的設定：解除只還原主備設定，其他的（例如通知信箱）會留著。
+	 */
+	public record Failure(String key, String arg, boolean standbyWritten) {
+		public Failure(String key, String arg) {
+			this(key, arg, false);
+		}
+
 		/** arg 可能是對方節點給的文字，可能帶到機密，不印內容 */
 		@Override
 		public String toString() {
@@ -69,7 +77,7 @@ public class HaEnableService {
 		}
 	}
 
-	/** 寫本機的結果：PAIRED 是已在一組主備中、NODE_GONE 是備機節點已刪除，都沒有寫；RESTORED 是沒寫成、已還原 */
+	/** 寫本機的結果：PAIRED 是已在一組主備中、NODE_GONE 是備機節點或要求已刪除，都沒有寫；RESTORED 是沒寫成、已還原 */
 	private enum Commit {
 		DONE, PAIRED, NODE_GONE, RESTORED
 	}
@@ -139,7 +147,35 @@ public class HaEnableService {
 		}
 	}
 
-	private Failure pair(Remote b, String vip) {
+	/**
+	 * 第一台在背景啟用第二台確認過的要求，成功回 null。位址固定用要求裡的，不比對兩台的設定是否一致。
+	 * 沒有成功時這一台沒有啟用，備機由呼叫端再請它解除一次。最久和 {@link #enable} 一樣，另外要等正在進行的啟用。
+	 */
+	public Failure enablePair(HaRequest request) {
+		enabling.lock();
+		try {
+			Remote peer = HaPeerService.peer(request);
+			// 備機要記下是哪一台寫入的；從來沒有同步過的這時才有識別
+			haSyncService.ensureNodeId();
+			HaCheckFail fail = precheck(peer, request.vip(), request.primaryIp(), false);
+			if (fail != null) {
+				return new Failure(fail.key(), fail.arg());
+			}
+			Failure failure = prepareStandby(peer);
+			return failure != null ? failure : pair(peer, request.vip());
+		} finally {
+			enabling.unlock();
+		}
+	}
+
+	/** 寫入主備設定之前先讓備機準備好，成功回 null：請它檢查、替換並重新載入自己現有的 nginx 設定 */
+	Failure prepareStandby(Remote peer) {
+		HaCheckFail fail = applyOnStandby(peer, List.of());
+		return fail == null ? null : new Failure(fail.key(), fail.arg());
+	}
+
+	/** 請 b 寫入，成功後寫這一台；b 是節點或 {@link HaPeerService#peer} 給的對方，檢查要先做完 */
+	Failure pair(Remote b, String vip) {
 		String local = m.get("remoteStr.local");
 		// 第 10 項可能等了好幾分鐘，keepalived 服務這時可能已經停了
 		HaHost host = haService.readHost();
@@ -149,7 +185,8 @@ public class HaEnableService {
 		if (!haService.isFresh(host, System.currentTimeMillis())) {
 			return new Failure("remoteStr.haStale", local);
 		}
-		HaNic nic = haService.nicFor(host, vip, null);
+		// 第二台確認過的是這個位址，不可以改用別張網卡
+		HaNic nic = haService.nicFor(host, vip, b instanceof HaPeerService.PairedPeer peer ? peer.selfIp : null);
 		if (nic == null) {
 			return new Failure("remoteStr.haInterface", local);
 		}
@@ -169,12 +206,13 @@ public class HaEnableService {
 		if (!success.booleanValue() || !reply.path("obj").path("applied").booleanValue()) {
 			// 備機可能已經寫了
 			releaseStandby(b);
-			return new Failure("remoteStr.haFailed", null);
+			return new Failure("remoteStr.haFailed", null, true);
 		}
 
 		Commit commit = null;
 		try {
-			commit = commit(config, Map.of(), Set.of());
+			Map<String, String> pairSettings = HaPeerService.pairSettings(b);
+			commit = commit(config, pairSettings, pairSettings.isEmpty() ? Set.of() : Set.of(HaRequestService.REQUEST_KEY));
 		} catch (RuntimeException e) {
 			// 這一台的狀態不明，備機放掉了也不能說已復原
 			logFailure("cannot tell whether failover is enabled on this node", e);
@@ -183,7 +221,7 @@ public class HaEnableService {
 			return null;
 		}
 		boolean released = releaseStandby(b);
-		return new Failure(released && commit != null ? "remoteStr.haRollback" : "remoteStr.haFailed", null);
+		return new Failure(released && commit != null ? "remoteStr.haRollback" : "remoteStr.haFailed", null, true);
 	}
 
 	private Map<String, Object> applyForm(HaConfig config) {
@@ -205,7 +243,7 @@ public class HaEnableService {
 	}
 
 	/** 請備機解除，回傳是否已確認放掉；只做一次，不論結果 */
-	private boolean releaseStandby(Remote b) {
+	boolean releaseStandby(Remote b) {
 		JsonNode reply = postPeer(b, "/adminPage/remote/ha/release", Map.of(), releaseReadTimeoutMs);
 		// 不是布林時 booleanValue 回 false，字串的 "true" 不算
 		return reply != null && reply.path("success").booleanValue() && reply.path("obj").path("released").booleanValue();
@@ -217,6 +255,17 @@ public class HaEnableService {
 	 */
 	public Failure apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId, String authPass,
 			Map<String, String> mail) {
+		return apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail, false, null);
+	}
+
+	/** 同上，由帶專用授權的主機送來：只能寫入這一台確認過的三個 IP。confirmed 是 null 時只接受已經寫入過的重送 */
+	public Failure applyFromPeer(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId,
+			String authPass, Map<String, String> mail, HaRequest confirmed) {
+		return apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail, true, confirmed);
+	}
+
+	private Failure apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId, String authPass,
+			Map<String, String> mail, boolean fromPeer, HaRequest confirmed) {
 		// 整段都在鎖裡：重送的請求可能在第一次寫到一半時就到
 		synchronized (commitLock) {
 			HaConfig request = new HaConfig(role, vip, null, peerIp, selfIp, null, null, parseRouterId(routerId), authPass);
@@ -226,6 +275,9 @@ public class HaEnableService {
 			}
 			if (current != null || haService.recheckRelease()) {
 				return new Failure("remoteStr.haExists", null);
+			}
+			if (fromPeer && (confirmed == null || !confirmed.matches(peerIp, selfIp, vip))) {
+				return new Failure("remoteStr.haMismatchSummary", null);
 			}
 			if (!"backup".equals(role) || !HaSyncService.isValidId(peerNodeId)) {
 				return new Failure("remoteStr.haApply", null);
@@ -254,6 +306,10 @@ public class HaEnableService {
 			Map<String, String> extra = new HashMap<>();
 			extra.put(PEER_NODE_ID, peerNodeId);
 			Set<String> remove = new HashSet<>();
+			if (fromPeer) {
+				extra.putAll(HaPeerService.pairSettings(confirmed.key(), confirmed.protocol(), confirmed.port()));
+				remove.add(HaRequestService.INCOMING_KEY);
+			}
 			for (String key : MAIL_KEYS) {
 				String value = mail.get(key);
 				if (value == null) {
@@ -289,9 +345,11 @@ public class HaEnableService {
 			if (haService.load() != null || haService.recheckRelease()) {
 				return Commit.PAIRED;
 			}
-			// 等備機回應時節點還可以刪除；刪掉後就沒有辦法請它放掉 VIP
-			if ("master".equals(config.role()) && sqlHelper.findById(config.peerId(), Remote.class) == null) {
-				logger.warn("the standby node was deleted while it was being paired");
+			// 等備機回應時節點還可以刪除；刪掉後就沒有辦法請它放掉 VIP。兩台各自輸入 IP 的配對沒有節點，看要求還在不在
+			if ("master".equals(config.role()) && (extra.containsKey(HaPeerService.PAIR_KEY)
+					? StrUtil.isEmpty(settingService.get(HaRequestService.REQUEST_KEY))
+					: sqlHelper.findById(config.peerId(), Remote.class) == null)) {
+				logger.warn("the standby node or the request was deleted while it was being paired");
 				return Commit.NODE_GONE;
 			}
 			Set<String> removed = new HashSet<>(remove);
@@ -305,8 +363,8 @@ public class HaEnableService {
 				before.put(key, settingService.get(key));
 			}
 			try {
-				settingService.applyChanges(extra, removed);
-				haService.save(config);
+				// 一起寫：要求先清掉的話，狀態會短暫變成未啟用，這時中斷還會留下授權
+				haService.save(config, extra, removed);
 				haService.writeConf(config);
 				// 一開始沒有請求，現在有就是剛發出的；已確認的也算：解除的那一邊可能還沒清設定
 				if (haService.load() != null && StrUtil.isEmpty(settingService.get(RELEASE_PENDING))) {
@@ -396,6 +454,14 @@ public class HaEnableService {
 		if (!RemoteService.isSuperAdmin(admin) || b == null) {
 			return new HaCheckFail(1, "remoteStr.noPermission", null);
 		}
+		return precheck(b, vip, null, true);
+	}
+
+	/**
+	 * 第 2 項以後。selfIp 是這一台固定要用的位址，null 代表不指定；compareConfig 是 false 時不做第 9、10 項：
+	 * 不比對兩台的設定，套用由 {@link #prepareStandby} 做。
+	 */
+	private HaCheckFail precheck(Remote b, String vip, String selfIp, boolean compareConfig) {
 		// 不用只讀的 releaseConfirmed：已確認的舊請求留到啟用之後，下次停用會沿用它，等不到新 VIP 的回執
 		if (haService.load() != null || haService.recheckRelease()) {
 			return new HaCheckFail(2, "remoteStr.haExists", null);
@@ -464,7 +530,7 @@ public class HaEnableService {
 			return new HaCheckFail(6, "remoteStr.haStale", peer);
 		}
 
-		HaNic nic = haService.nicFor(host, vip, null);
+		HaNic nic = haService.nicFor(host, vip, selfIp);
 		if (nic == null) {
 			return new HaCheckFail(7, "remoteStr.haInterface", local);
 		}
@@ -477,11 +543,11 @@ public class HaEnableService {
 		}
 
 		HaCheckFail used = checkVipUnused(b, vip, nic.name());
-		return used != null ? used : checkConfigApplied(b);
+		return used != null || !compareConfig ? used : checkConfigApplied(b);
 	}
 
 	/** 本機的 host.json 有這個 VIP 時，等到下一份還有才回 true；等不到下一份也當成還在。過期的回 false，由第 6 項擋 */
-	private boolean isStillOnThisNode(String vip) {
+	boolean isStillOnThisNode(String vip) {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(hostWaitMs);
 		HaHost first = haService.readHost();
 		HaHost host = first;
@@ -513,7 +579,7 @@ public class HaEnableService {
 		return enabled.booleanValue() || releasePending.booleanValue() ? new HaCheckFail(5, "remoteStr.haPeerActive", peer) : null;
 	}
 
-	private static boolean hasAddress(HaHost host, String address) {
+	static boolean hasAddress(HaHost host, String address) {
 		return host.interfaces().stream().anyMatch(nic -> address.equals(nic.address()));
 	}
 
@@ -570,7 +636,25 @@ public class HaEnableService {
 		// 沒有失敗的，剩下的都是已重新同步
 		List<String> resynced = HaSyncService.CATEGORIES.stream()
 				.filter(category -> state.localPending().containsKey(category) || state.peerPending().containsKey(category)).toList();
+		HaCheckFail fail = applyOnStandby(b, resynced);
+		if (fail != null) {
+			return fail;
+		}
 
+		// 等對方時同一組可能又有套用失敗。推送端標記失敗時不在 exclusively 裡，所以用 HaSyncService 讀寫待套用的那把鎖
+		synchronized (haSyncService) {
+			if (haSyncService.pending(b.getId()).containsValue("failed")) {
+				return new HaCheckFail(9, "remoteStr.haSyncFirst", null);
+			}
+			if (!resynced.isEmpty()) {
+				haSyncService.clearPending(b.getId(), resynced);
+			}
+		}
+		return null;
+	}
+
+	/** 第 10 項：請對方實際套用一次 nginx 設定，確認成功回 null；成功時對方清掉 resynced 這幾類的待套用 */
+	private HaCheckFail applyOnStandby(Remote b, List<String> resynced) {
 		JsonNode reply = postPeer(b, "/adminPage/remote/ha/applyConf",
 				Map.of("sourceId", haSyncService.nodeId(), "clearPending", String.join(",", resynced)), applyReadTimeoutMs);
 		HaCheckFail unconfirmed = new HaCheckFail(10, "remoteStr.haFailed", null);
@@ -591,16 +675,6 @@ public class HaEnableService {
 			String reason = reply.path("obj").path("reason").textValue();
 			return StrUtil.isBlank(reason) ? unconfirmed : new HaCheckFail(10, "remoteStr.haPreflight", shorten(reason));
 		}
-
-		// 等對方時同一組可能又有套用失敗。推送端標記失敗時不在 exclusively 裡，所以用 HaSyncService 讀寫待套用的那把鎖
-		synchronized (haSyncService) {
-			if (haSyncService.pending(b.getId()).containsValue("failed")) {
-				return new HaCheckFail(9, "remoteStr.haSyncFirst", null);
-			}
-			if (!resynced.isEmpty()) {
-				haSyncService.clearPending(b.getId(), resynced);
-			}
-		}
 		return null;
 	}
 
@@ -610,11 +684,14 @@ public class HaEnableService {
 	 * 只有 JSON 裡明確的 success:false 才是對方拒絕。不用 HaSyncService.postPeer：它分不出這兩種，逾時也是固定的。
 	 */
 	private JsonNode postPeer(Remote remote, String path, Map<String, Object> params, int readTimeoutMs) {
-		Map<String, Object> form = RemoteService.creditForm(remote);
-		form.putAll(params);
+		return post(RemoteService.nodeUrl(remote, ""), path, HaPeerService.form(remote, params), readTimeoutMs);
+	}
+
+	/** 同上，不另外帶授權；base 是協定、位址與埠 */
+	JsonNode post(String base, String path, Map<String, Object> form, int readTimeoutMs) {
 		int status;
 		String body;
-		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form)
+		try (HttpResponse response = HttpRequest.post(base + path).form(form)
 				.setConnectionTimeout(connectTimeoutMs).setReadTimeout(readTimeoutMs).setMaxRedirectCount(0).execute()) {
 			status = response.getStatus();
 			body = response.body();
@@ -655,7 +732,7 @@ public class HaEnableService {
 	}
 
 	/** 只收 IPv4 字面值。IpMatch 會先去掉前後空白，這裡不接受：之後都用字串比對位址 */
-	private static boolean isIpv4(String s) {
+	static boolean isIpv4(String s) {
 		return s != null && s.equals(s.trim()) && s.indexOf(':') < 0 && IpMatch.isSingleIp(s);
 	}
 }

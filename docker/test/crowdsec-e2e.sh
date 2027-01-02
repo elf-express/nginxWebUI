@@ -248,7 +248,7 @@ KEY="$(random_key)"
 write_env "$KEY"
 echo "== starting stack (project $PROJECT, $NWU_IMAGE + $CS_IMAGE, security profile)"
 T_START=$(now)
-if ! dc --profile security up -d >"$WORK/up.log" 2>&1; then
+if ! dc --profile security up -d nginxwebui postgres crowdsec >"$WORK/up.log" 2>&1; then
   cat "$WORK/up.log"
   fail setup "docker compose up failed"
   exit 1
@@ -515,7 +515,7 @@ echo "== restarting without the security profile and with an empty CROWDSEC_BOUN
 write_env ""
 dc --profile security rm -sf crowdsec >/dev/null 2>&1
 T6=$(now)
-dc up -d >"$WORK/up2.log" 2>&1 || cat "$WORK/up2.log"
+dc up -d nginxwebui postgres >"$WORK/up2.log" 2>&1 || cat "$WORK/up2.log"
 wait_nwu || fail 6 "nginxwebui not ready after restart"
 T6r=$(now)
 env_key="$(docker exec "$NWU" sh -c 'printf %s "$CROWDSEC_BOUNCER_KEY"')"

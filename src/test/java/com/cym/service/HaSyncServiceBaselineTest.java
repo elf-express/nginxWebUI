@@ -121,6 +121,7 @@ class HaSyncServiceBaselineTest {
 		MessageUtils messages = TestMessages.load();
 		messages.setSettingService(backup.settings);
 		ReflectUtil.setFieldValue(backupController, "haSyncService", backup.sync);
+		ReflectUtil.setFieldValue(backupController, "haPeerService", new HaPeerService());
 		ReflectUtil.setFieldValue(backupController, "adminService", admins);
 		ReflectUtil.setFieldValue(backupController, "m", messages);
 

@@ -44,6 +44,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaPeerService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
 import com.cym.service.UploadTicketService;
@@ -114,6 +115,8 @@ public class AppFilter implements Filter {
 
 	@Inject
 	NodeVersionGate nodeVersionGate;
+	@Inject
+	HaPeerService haPeerService;
 
 	/** 靜態檔的 ?v=，每次啟動換一個；匿名頁看得到，所以不能是版號 */
 	final String jsrandom = newJsRandom();
@@ -398,8 +401,8 @@ public class AppFilter implements Filter {
 				&& ctx.session("admin") instanceof Admin;
 	}
 
-	// 僅供轉發排除條件比對。ctx.path() 已解碼，轉發仍使用原始網址。
-	static String normalizedPath(String path) {
+	// 僅供轉發排除條件與主備呼叫的路徑比對。ctx.path() 已解碼，轉發仍使用原始網址。
+	public static String normalizedPath(String path) {
 		if (path == null) {
 			return "";
 		}
@@ -470,6 +473,13 @@ public class AppFilter implements Filter {
 				: AdminCsrfGuard.Verdict.TOKEN_REJECTED;
 	}
 
+	/**
+	 * 兩台主備之間免登入的端點（{@link #normalizedPath} 之後的小寫路徑），只收 POST（E-1004）。
+	 * 誰可以呼叫由 HaRequestService 依來源位址與要求編號判斷。
+	 */
+	static final Set<String> HA_PUBLIC_PATHS = Set.of("/adminpage/remote/ha/invite", "/adminpage/remote/ha/withdraw",
+			"/adminpage/remote/ha/accept");
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
@@ -481,8 +491,14 @@ public class AppFilter implements Filter {
 			return verdict == AdminCsrfGuard.Verdict.ALLOW || rejectByCsrfGuard(ctx, verdict);
 		}
 
+		// 對方沒有這一台的 session，所以不檢查 token；同樣不往下走，不會轉發到遠端節點
+		if (HA_PUBLIC_PATHS.contains(normalized)) {
+			return "POST".equalsIgnoreCase(ctx.method()) || rejectByCsrfGuard(ctx, AdminCsrfGuard.Verdict.METHOD_NOT_ALLOWED);
+		}
+
 		String creditKey = ctx.param("creditKey");
-		boolean isCredit = creditService.check(creditKey);
+		// 配對的主機沒有帳號，比照 creditKey；授權只在 HaPeerService 列的路徑有用
+		boolean isCredit = creditService.check(creditKey) || haPeerService.isPeerCall(ctx);
 
 		Boolean isLogin = (Boolean) ctx.session("isLogin");
 		if (!((isLogin != null && isLogin) || isCredit)) {
