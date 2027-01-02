@@ -45,25 +45,38 @@ async function expectLabeledIconButtons(buttons, path) {
 async function checkAdminDialogs(page) {
   const messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
   const name = 'e559-a11y-admin';
-  const id = await createLimitedAdmin(page.request, { name, pass: TEST_PASS });
+  const plainName = 'e1008-a11y-plain';
+  const ids = [];
+  // 這支會留 trace，設定視窗用假的金鑰與圖；enableTotp 走 page.request，不受影響
+  await page.route('**/adminPage/admin/totpSetup', route => route.fulfill({
+    json: { success: true, obj: { setupId: 'fake', key: 'FAKE-KEY', qr: 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' } },
+  }));
   try {
-    await enableTotp(page.request, id);
+    for (const account of [name, plainName]) {
+      ids.push(await createLimitedAdmin(page.request, { name: account, pass: TEST_PASS }));
+    }
+    await enableTotp(page.request, ids[0]);
     await gotoSettled(page, ADMIN_PAGE);
     const panel = page.locator('#account-panel');
     const row = panel.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });
     await expect(row).toBeVisible();
     await expectLabeledIconButtons(page.locator('#app button'), ADMIN_PAGE);
     const dialog = page.getByRole('dialog');
-    for (const [scope, key] of [
+    for (const [scope, key, account] of [
       [panel, 'adminStr.add'],
       [row, 'commonStr.editPass'],
       [row, 'adminStr.qr'],
       [panel, 'adminStr.downApk'],
+      [panel, 'adminStr.totpSetup', plainName],
+      [panel, 'adminStr.totpDisable', name],
     ]) {
       const title = messages[key];
-      const buttonName = /^\p{Script=Han}{2}$/u.test(title) ? new RegExp(title.split('').join('\\s*')) : title;
+      // 兩步驗證按鈕的名稱帶帳號，才分得出是哪一列
+      const label = account ? `${title} · ${account}` : title;
+      const buttonName = /^\p{Script=Han}{2}$/u.test(label) ? new RegExp(label.split('').join('\\s*')) : label;
       await scope.getByRole('button', { name: buttonName, exact: true }).click();
-      await expect(dialog.getByText(title, { exact: true })).toBeVisible();
+      await expect(dialog.locator('.ant-modal-title')).toHaveText(title);
+      if (key === 'adminStr.totpSetup') await expect(dialog.getByLabel(messages['loginStr.authCode'], { exact: true })).toBeVisible();
       const buttons = dialog.getByRole('button');
       await expect(buttons.first()).toBeVisible();
       await expectLabeledIconButtons(buttons, `${ADMIN_PAGE} (${key})`);
@@ -71,7 +84,7 @@ async function checkAdminDialogs(page) {
       await expect(dialog).toBeHidden();
     }
   } finally {
-    const removed = await apiPost(page.request, ADMIN_PAGE + '/del', { form: { id } });
+    const removed = await apiPost(page.request, ADMIN_PAGE + '/del', { form: { id: ids.join(',') } });
     expect((await removed.json()).success).toBe(true);
   }
 }

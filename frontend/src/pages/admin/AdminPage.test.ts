@@ -27,7 +27,7 @@ beforeEach(() => {
   })
   vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'ops@b.c', monitor: true })
   vi.mocked(fetchPage).mockResolvedValue({
-    records: [{ id: 'test', name: 'Test Account', auth: false, keySet: false, api: false, type: 1 }],
+    records: [{ id: 'test', name: 'Test Account', auth: false, keySet: false, self: false, api: false, type: 1 }],
     count: 1,
     curr: 1,
     limit: 10,

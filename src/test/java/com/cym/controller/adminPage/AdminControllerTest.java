@@ -410,6 +410,83 @@ class AdminControllerTest {
 		}
 	}
 
+	/** 兩步驗證視窗的字串：鍵 → 簡、繁、英，照 E-1006 設計稿文案表 */
+	private static final Map<String, List<String>> TWO_STEP_MESSAGES = Map.ofEntries(
+			Map.entry("commonStr.retry", List.of("重试",
+					"重試",
+					"Try again")),
+			Map.entry("commonStr.cancel", List.of("取消",
+					"取消",
+					"Cancel")),
+			Map.entry("commonStr.errorCleared", List.of("先前的错误已清除，请再送出一次",
+					"先前的錯誤已清除，請再送出一次",
+					"Previous error cleared. Submit again")),
+			Map.entry("adminStr.totpNotSet", List.of("未设定",
+					"未設定",
+					"Not set")),
+			Map.entry("adminStr.totpSetup", List.of("设定两步验证",
+					"設定兩步驗證",
+					"Set up two-step verification")),
+			Map.entry("adminStr.totpDisable", List.of("关闭两步验证",
+					"關閉兩步驗證",
+					"Turn off two-step verification")),
+			Map.entry("adminStr.totpSetupHelp", List.of("用验证器 App 扫描二维码，或手动输入密钥，再输入 App 显示的 6 位数",
+					"用驗證器 App 掃描二維碼，或手動輸入金鑰，再輸入 App 顯示的 6 位數",
+					"Scan the QR code with an authenticator app, or enter the key manually, then enter the 6-digit code the app shows")),
+			Map.entry("adminStr.totpPending", List.of("还没开启：验证通过前，这个账号仍只用密码登录",
+					"還沒開啟：驗證通過前，這個帳號仍只用密碼登入",
+					"Not enabled yet: until the code is verified, this account keeps signing in with only its password")),
+			Map.entry("adminStr.totpLoading", List.of("正在生成二维码…",
+					"正在產生二維碼…",
+					"Generating the QR code…")),
+			Map.entry("adminStr.totpCodeIncomplete", List.of("请输入验证器 App 上显示的 6 位数",
+					"請輸入驗證器 App 上顯示的 6 位數",
+					"Enter the 6 digits shown in the authenticator app")),
+			Map.entry("adminStr.totpEnabled", List.of("两步验证已开启，下次登录需要输入验证码",
+					"兩步驗證已開啟，下次登入需要輸入驗證碼",
+					"Two-step verification is on. The code is required at the next sign-in")),
+			Map.entry("adminStr.totpDisableHelp", List.of("输入你的验证器 App 上的 6 位数，才能关闭自己账号的两步验证",
+					"輸入你的驗證器 App 上的 6 位數，才能關閉自己帳號的兩步驗證",
+					"Enter the 6-digit code from your authenticator app to turn off two-step verification for your own account")),
+			Map.entry("adminStr.totpDisabled", List.of("两步验证已关闭",
+					"兩步驗證已關閉",
+					"Two-step verification is off")),
+			Map.entry("adminStr.totpResetImpact", List.of("{0} 在重新设定前，登录不再需要验证码。只有在该账号遗失验证器时才这样做",
+					"{0} 在重新設定前，登入不再需要驗證碼。只有在該帳號遺失驗證器時才這樣做",
+					"{0} will not need a code to sign in until two-step verification is set up again. Only do this if the account has lost its authenticator")),
+			Map.entry("adminStr.totpResetDone", List.of("已关闭 {0} 的两步验证",
+					"已關閉 {0} 的兩步驗證",
+					"Two-step verification was turned off for {0}")),
+			Map.entry("adminStr.passNew", List.of("新密码",
+					"新密碼",
+					"New password")));
+
+	@Test
+	void twoStepDialogMessagesInAllLanguages() throws IOException {
+		List<String> files = List.of("/messages.properties", "/messages_zh_TW.properties", "/messages_en_US.properties");
+		for (int i = 0; i < files.size(); i++) {
+			String file = files.get(i);
+			byte[] bytes;
+			try (var input = getClass().getResourceAsStream(file)) {
+				bytes = input.readAllBytes();
+			}
+			String raw = new String(bytes, StandardCharsets.ISO_8859_1);
+			Properties loaded = new Properties();
+			loaded.load(new ByteArrayInputStream(bytes));
+			for (var entry : TWO_STEP_MESSAGES.entrySet()) {
+				String key = entry.getKey();
+				assertEquals(entry.getValue().get(i), loaded.getProperty(key), file + " " + key);
+				var lines = raw.lines().filter(line -> line.matches(key.replace(".", "\\.") + "\\s*=.*")).toList();
+				assertEquals(1, lines.size(), file + " " + key);
+				// 非 ASCII 字元一律用 unicode 跳脫
+				assertTrue(lines.get(0).matches("\\p{ASCII}+"), file + " " + key);
+				if (file.contains("en_US")) {
+					assertFalse(loaded.getProperty(key).matches(".*[一-鿿].*"), key);
+				}
+			}
+		}
+	}
+
 	@Test
 	void pagingFormAndLegacyFlagReturnShell() {
 		// 進入點不查資料：沒有 adminService 也要回得了頁
