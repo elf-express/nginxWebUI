@@ -128,6 +128,7 @@ class UpgradeCoordinatorTest {
 	private final Admin root = new Admin();
 	private Database database = new Database();
 	private UpgradeCoordinator coordinator;
+	private UpgradeLock lock;
 	private ExecutorService pool;
 	private boolean diskFull;
 	private long now = 1_800_000_000_000L;
@@ -166,9 +167,12 @@ class UpgradeCoordinatorTest {
 		};
 		coordinator.versionConfig = versionConfig;
 		coordinator.operateLogService = operateLogService;
-		ReflectUtil.setFieldValue(coordinator, "client", upgrader);
+		lock = new UpgradeLock();
+		coordinator.upgradeLock = lock;
 		LongSupplier clock = () -> now;
 		ReflectUtil.setFieldValue(coordinator, "clock", clock);
+		coordinator.init();
+		ReflectUtil.setFieldValue(coordinator, "client", upgrader);
 	}
 
 	private static void await(CountDownLatch latch) {
@@ -493,5 +497,92 @@ class UpgradeCoordinatorTest {
 		upgrader.gate.countDown();
 		assertThrows(ExecutionException.class, () -> refused.get(20, TimeUnit.SECONDS));
 		assertEquals(other, Files.readString(dir.resolve("web.json")));
+	}
+
+	/** 重啟後第一個 tick 之前就要鎖住 */
+	@Test
+	void aRestartKeepsWritesLocked() throws Exception {
+		assertFalse(lock.active());
+		start();
+		assertTrue(lock.active());
+		reach(Phase.executing);
+		restart();
+		assertTrue(lock.active());
+
+		finish(Result.success, null);
+		restart();
+		assertFalse(lock.active());
+	}
+
+	@Test
+	void aRefusedStartUnlocks() throws Exception {
+		upgrader.refusesPrepare = true;
+		upgrader.gate = new CountDownLatch(1);
+		Future<String> refused = pool.submit(this::start);
+		await(upgrader.reached);
+		assertTrue(lock.active());
+		coordinator.tick();
+		assertTrue(lock.active());
+
+		upgrader.gate.countDown();
+		assertThrows(ExecutionException.class, () -> refused.get(20, TimeUnit.SECONDS));
+		assertFalse(lock.active());
+	}
+
+	/** 用命令列升版時沒有 web.json，一樣要鎖 */
+	@Test
+	void aJobFromTheCommandLineLocksToo() throws Exception {
+		UpgradeProgress other = new UpgradeProgress();
+		other.jobId = "other";
+		other.phase = Phase.executing;
+		write(other);
+		coordinator.tick();
+		assertTrue(lock.active());
+
+		finish(Result.success, null);
+		coordinator.tick();
+		assertFalse(lock.active());
+	}
+
+	/** 推進失敗不影響解鎖 */
+	@Test
+	void unlocksEvenIfTheLogCannotBeWritten() throws Exception {
+		start();
+		assertTrue(lock.active());
+		finish(Result.success, null);
+		database.down = true;
+		coordinator.tick();
+		assertFalse(saved().getBool("logged"));
+		assertFalse(lock.active());
+	}
+
+	/** 讀不到就是不知道：維持原狀，剛啟動時沒有原狀，先鎖住 */
+	@Test
+	void unreadableProgressKeepsTheLockAsItWas() throws Exception {
+		Files.writeString(dir.resolve(UpgradeProgress.FILE), "{");
+		coordinator.tick();
+		assertFalse(lock.active());
+
+		restart();
+		assertTrue(lock.active());
+		coordinator.tick();
+		assertTrue(lock.active());
+
+		Files.delete(dir.resolve(UpgradeProgress.FILE));
+		coordinator.tick();
+		assertFalse(lock.active());
+	}
+
+	@Test
+	void withoutTheUpgraderNothingIsLocked() throws Exception {
+		Files.writeString(dir.resolve(UpgradeProgress.FILE), "{");
+		coordinator.installed = false;
+		for (Path folder : List.of(dir, dir.resolve("missing"))) {
+			coordinator.upgradeDir = folder.toString();
+			coordinator.init();
+			assertFalse(lock.active(), folder.toString());
+			coordinator.tick();
+			assertFalse(lock.active(), folder.toString());
+		}
 	}
 }

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -135,6 +136,18 @@ class ScheduleTaskCertHaTest {
 		assertNull(haService.load());
 		task.certTasks();
 		assertRenewedOnce();
+	}
+
+	@Test
+	void certTasks_upgrading_skips() {
+		task.upgradeLock.setRunning(true);
+		task.certTasks();
+		assertEquals(List.of(), calls);
+
+		task.upgradeLock.setRunning(false);
+		task.certTasks();
+		assertRenewedOnce();
+		assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 	}
 
 	/** keepalived 服務沒在執行時仍是備機 */

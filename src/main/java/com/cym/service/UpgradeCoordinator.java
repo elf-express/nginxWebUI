@@ -56,6 +56,8 @@ public class UpgradeCoordinator {
 	VersionConfig versionConfig;
 	@Inject
 	OperateLogService operateLogService;
+	@Inject
+	UpgradeLock upgradeLock;
 
 	private UpgradeClient client;
 	/** 目前時間（毫秒）；測試會換掉 */
@@ -106,6 +108,18 @@ public class UpgradeCoordinator {
 	@Init
 	void init() {
 		client = new UpgradeClient(Path.of(upgradeDir));
+		// 重啟後在開始收請求前就要鎖好；讀不到就當成進行中，之後由 tick 更新
+		upgradeLock.setRunning(installed);
+		try {
+			updateLock();
+		} catch (IOException | RuntimeException e) {
+			logger.warn("the upgrade progress cannot be read, configuration changes are refused: {}", e.toString());
+		}
+	}
+
+	/** 依進度更新寫入鎖，讀不到時維持原狀。和 {@link #reserve} 用同一個鎖，才不會拿存檔前讀到的結果蓋掉它。 */
+	private synchronized void updateLock() throws IOException {
+		upgradeLock.setRunning(installed && running());
 	}
 
 	/** 驗密碼之前的檢查，可以開始時回 null，否則回訊息的鍵 */
@@ -182,6 +196,7 @@ public class UpgradeCoordinator {
 		try {
 			String previous = read();
 			save(new Job(jobId, admin.getName(), versionConfig.currentVersion, version, clock.getAsLong(), "prepare", false));
+			upgradeLock.setRunning(true);
 			return previous;
 		} catch (IOException e) {
 			logger.error("the upgrade job cannot be saved", e);
@@ -208,7 +223,12 @@ public class UpgradeCoordinator {
 			return;
 		}
 		try {
-			advance();
+			try {
+				advance();
+			} finally {
+				// 推進失敗或提早結束時也要更新
+				updateLock();
+			}
 			problem = null;
 		} catch (IOException | RuntimeException e) {
 			// 下一輪再試；同一個原因只記一次
@@ -433,6 +453,7 @@ public class UpgradeCoordinator {
 			} else {
 				haService.writeAtomic(file(), previous);
 			}
+			updateLock();
 		} catch (IOException e) {
 			// 留下的作業過了 ACCEPT_LIMIT_MS 會變成沒有開始
 			logger.error("the refused upgrade job cannot be removed", e);

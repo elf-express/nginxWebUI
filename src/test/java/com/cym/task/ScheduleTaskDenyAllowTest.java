@@ -1,7 +1,9 @@
 package com.cym.task;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -68,5 +70,31 @@ class ScheduleTaskDenyAllowTest {
 			return;
 		}
 		throw new AssertionError("minute boundary crossed three times in a row");
+	}
+
+	@Test
+	void fetchWaitsForTheUpgrade() {
+		InMemorySqlHelper sql = new InMemorySqlHelper();
+		CountingService service = new CountingService();
+		ScheduleTask task = new ScheduleTask();
+		ReflectUtil.setFieldValue(task, "sqlHelper", sql);
+		ReflectUtil.setFieldValue(task, "denyAllowService", service);
+		// 這一分鐘與下一分鐘各一筆，執行時跨分鐘也剛好有一筆到時間
+		Date now = new Date();
+		for (int minutes = 0; minutes < 2; minutes++) {
+			DenyAllow due = new DenyAllow();
+			due.setName("e1014-due");
+			due.setFetchTime(DateUtil.format(DateUtil.offsetMinute(now, minutes), "HH:mm"));
+			sql.insertOrUpdate(due);
+		}
+
+		task.upgradeLock.setRunning(true);
+		task.fetchDenyAllowLists();
+		assertEquals(List.of(), service.refreshed);
+
+		task.upgradeLock.setRunning(false);
+		task.fetchDenyAllowLists();
+		assertEquals(List.of("e1014-due"), service.refreshed);
+		assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 	}
 }

@@ -17,6 +17,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -53,6 +54,7 @@ import com.cym.service.PasswordVerifier;
 import com.cym.service.RemoteCodeStore;
 import com.cym.service.SettingService;
 import com.cym.service.UpgradeCoordinator;
+import com.cym.service.UpgradeLock;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
@@ -126,6 +128,7 @@ class UpdateControllerTest {
 	private final Upgrader upgrader = new Upgrader();
 	private final UpdateController controller = new UpdateController();
 	private final UpgradeCoordinator coordinator = new UpgradeCoordinator();
+	private final UpgradeLock lock = new UpgradeLock();
 	private final InMemorySqlHelper sqlHelper = new InMemorySqlHelper();
 	private final AuthUtils authUtils = new AuthUtils();
 	private final SettingService settingService = new SettingService();
@@ -168,12 +171,14 @@ class UpdateControllerTest {
 		inject(coordinator, "operateLogService", operateLogService);
 		LongSupplier clock = () -> now;
 		inject(coordinator, "clock", clock);
+		inject(coordinator, "upgradeLock", lock);
 
 		inject(controller, "sqlHelper", sqlHelper);
 		inject(controller, "adminService", adminService);
 		inject(controller, "m", m);
 		inject(controller, "passwordVerifier", passwordVerifier);
 		inject(controller, "upgradeCoordinator", coordinator);
+		inject(controller, "upgradeLock", lock);
 
 		inject(login, "sqlHelper", sqlHelper);
 		inject(login, "adminService", adminService);
@@ -483,10 +488,12 @@ class UpdateControllerTest {
 		assertEquals(List.of("status", "prepare"), upgrader.ops);
 		assertFalse(Files.exists(dir.resolve("web.json")));
 		assertFalse(coordinator.running());
+		assertFalse(lock.active());
 		assertEquals("idle", status().getStr("state"));
 
 		upgrader.refuse = null;
 		started();
+		assertTrue(lock.active());
 	}
 
 	/** 被拒絕的這一次不算開始，上一次的結果要留著 */
@@ -589,6 +596,22 @@ class UpdateControllerTest {
 		signedIn(root);
 		assertRefused("upgradeStr.statusFailed", controller.status());
 		assertNothingStarted();
+	}
+
+	/** 密碼不對的請求不能讓別人的寫入停下來 */
+	@Test
+	void locksWritesOnlyAfterThePassword() throws Exception {
+		assertTrue(lock.beginWrite());
+		assertRefused("loginStr.backError2", start(NEW, "wrong", ""));
+		assertFalse(lock.active());
+
+		inject(controller, "writeLimit", Duration.ofMillis(20));
+		assertRefused("upgradeStr.busy", start(NEW, PASS, ""));
+		assertFalse(lock.active());
+		assertNothingStarted();
+
+		lock.endWrite();
+		started();
 	}
 
 	@Test

@@ -1,6 +1,7 @@
 package com.cym.controller.adminPage;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 
 import org.noear.snack4.Feature;
@@ -16,6 +17,7 @@ import com.cym.model.Admin;
 import com.cym.service.PasswordVerifier;
 import com.cym.service.RemoteService;
 import com.cym.service.UpgradeCoordinator;
+import com.cym.service.UpgradeLock;
 import com.cym.utils.BaseController;
 import com.cym.utils.JsonResult;
 
@@ -29,6 +31,10 @@ public class UpdateController extends BaseController {
 	PasswordVerifier passwordVerifier;
 	@Inject
 	UpgradeCoordinator upgradeCoordinator;
+	@Inject
+	UpgradeLock upgradeLock;
+	/** 等進行中的寫入結束的上限；不是常數，測試才能縮短 */
+	Duration writeLimit = Duration.ofSeconds(30);
 
 	/** 開始升版，回 jobId；code 是兩步驗證碼，帳號沒開時不看 */
 	@Mapping("start")
@@ -45,10 +51,15 @@ public class UpdateController extends BaseController {
 		if (check.error() != null) {
 			return renderError(check.error());
 		}
+		if (!upgradeLock.awaitIdle(writeLimit)) {
+			return renderError(m.get("upgradeStr.busy"));
+		}
 		try {
 			return renderSuccess(Map.of("jobId", upgradeCoordinator.start(admin, version)));
 		} catch (UpgradeCoordinator.Refused e) {
 			return renderError(m.get(e.messageKey));
+		} finally {
+			upgradeLock.release();
 		}
 	}
 
