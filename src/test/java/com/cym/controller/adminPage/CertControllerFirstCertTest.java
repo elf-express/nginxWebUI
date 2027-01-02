@@ -29,6 +29,7 @@ import com.cym.ext.HaConfig;
 import com.cym.model.Cert;
 import com.cym.model.DenyAllow;
 import com.cym.model.Remote;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -115,6 +116,12 @@ class CertControllerFirstCertTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		controller.settingService = settings;
 		controller.haService = haService;
+		controller.haAppliedConf = new HaAppliedConf() {
+			@Override
+			public String certFingerprint() {
+				return null;
+			}
+		};
 		controller.timeExeUtils = new TimeExeUtils() {
 			@Override
 			public String execCMD(List<String> cmd, String[] envs, long timeout) {

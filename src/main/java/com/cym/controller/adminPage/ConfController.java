@@ -26,6 +26,7 @@ import com.cym.ext.NginxTestResult;
 import com.cym.model.Admin;
 import com.cym.model.Setting;
 import com.cym.service.ConfService;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
 import com.cym.utils.BaseController;
@@ -55,6 +56,8 @@ public class ConfController extends BaseController {
 	ConfService confService;
 	@Inject
 	NginxTestService nginxTestService;
+	@Inject
+	HaAppliedConf haAppliedConf;
 
 	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
 	public static class LockTimeout extends JsonResult {
@@ -454,10 +457,15 @@ public class ConfController extends BaseController {
 				cmd += " -p " + dir;
 			}
 			try {
+				Map<String, String> before = haAppliedConf.beforeReload();
 				String rs = execReload(cmd);
 
 				cmd = CmdOutputHtml.blue(cmd);
 				if (!rs.contains("[error]") && !rs.contains("[emerg]")) {
+					// 請求可以指定別的主檔；載入的不是設定裡的那一份時，和線上檔案的比對無關
+					if (Objects.equals(ToolUtils.handlePath(path), ToolUtils.handlePath(settingService.get("nginxPath")))) {
+						haAppliedConf.recordAfterReload(before);
+					}
 					return renderSuccess(cmd + "<br>" + m.get("confStr.reloadSuccess") + "<br>" + CmdOutputHtml.lines(rs));
 				} else {
 					String tail = "";

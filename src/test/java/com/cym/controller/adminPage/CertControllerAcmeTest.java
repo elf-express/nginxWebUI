@@ -12,6 +12,7 @@ import org.junit.jupiter.api.condition.OS;
 import cn.hutool.core.util.ReflectUtil;
 import com.cym.config.HomeConfig;
 import com.cym.model.Cert;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -62,6 +63,12 @@ class CertControllerAcmeTest {
 		ReflectUtil.setFieldValue(controller.haService, "homeConfig", config);
 		ReflectUtil.setFieldValue(controller.haService, "settingService", controller.settingService);
 		controller.timeExeUtils = executor;
+		controller.haAppliedConf = new HaAppliedConf() {
+			@Override
+			public String certFingerprint() {
+				return null;
+			}
+		};
 		cert.setDomain("first.example,*.second.example");
 		cert.setType(0);
 		cert.setDnsType("cfToken");

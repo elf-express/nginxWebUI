@@ -107,6 +107,8 @@ public class StatusEndpointApplier {
 	/** 程式裡沒有讀它：鎖改用 ConfWriteLock；欄位保留給會設定它的既有測試 */
 	@Inject
 	ConfController confController;
+	@Inject
+	HaAppliedConf haAppliedConf;
 
 	CommandRunner runner = CommandRunner.system();
 	BooleanSupplier nginxRunning = NginxUtils::isRun;
@@ -127,6 +129,8 @@ public class StatusEndpointApplier {
 	private volatile String pendingReason;
 	/** 本次交易中執行緒被中斷過；交易結束、狀態寫入後重新設定中斷旗標。只在持有 ConfWriteLock 時存取 */
 	private boolean interruptedDuringTransaction;
+	/** 本次交易確認成功時，重新載入前一刻的指紋；沒有成功或取不到是 null。只在持有 ConfWriteLock 時存取 */
+	private Map<String, String> loadedFingerprints;
 	/** 上一次候選比對不符的 key（動作、種類與說明）；比對相符時清掉。只在持有 ConfWriteLock 時存取 */
 	private String lastMismatch;
 
@@ -141,9 +145,10 @@ public class StatusEndpointApplier {
 		void sync(FileChannel channel) throws IOException;
 	}
 
-	/** 本次交易是否已改寫主檔 */
+	/** 本次交易是否已改寫主檔，以及重新載入前一刻的指紋 */
 	private static final class Progress {
 		boolean written;
+		Map<String, String> beforeReload;
 	}
 
 	/**
@@ -250,6 +255,7 @@ public class StatusEndpointApplier {
 		}
 		// 不論 apply 怎麼結束都寫入最終狀態，不會停在 applying
 		String result = null;
+		loadedFingerprints = null;
 		try {
 			result = apply(target, endpoint, enable);
 		} catch (RuntimeException e) {
@@ -257,6 +263,8 @@ public class StatusEndpointApplier {
 		} finally {
 			setState(result != null ? result : abort(enable, UNEXPECTED_ERROR));
 		}
+		// 產生的設定帶不帶監控區塊要看狀態，所以寫入最終狀態之後才能比對
+		haAppliedConf.recordAfterReload(loadedFingerprints);
 	}
 
 	private String precheck(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable) {
@@ -338,6 +346,7 @@ public class StatusEndpointApplier {
 			return changedOnDisk(enable);
 		}
 		if (failure == null) {
+			loadedFingerprints = progress.beforeReload;
 			record(new String(backup.bytes(), StandardCharsets.UTF_8), candidate);
 			return enable ? QpsMonitorConf.APPLIED : QpsMonitorConf.DISABLED;
 		}
@@ -474,6 +483,7 @@ public class StatusEndpointApplier {
 		if (!nginxOk(target, endpoint.token(), "-t", "-c", target.nginxPath())) {
 			return TEST_FAILED;
 		}
+		progress.beforeReload = haAppliedConf.beforeReload();
 		if (!nginxOk(target, endpoint.token(), "-s", "reload", "-c", target.nginxPath())) {
 			return RELOAD_FAILED;
 		}

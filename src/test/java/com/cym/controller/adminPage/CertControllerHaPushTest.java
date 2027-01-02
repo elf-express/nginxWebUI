@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import com.cym.config.HomeConfig;
 import com.cym.ext.HaConfig;
 import com.cym.model.Cert;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -71,6 +72,12 @@ class CertControllerHaPushTest {
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		controller.settingService = settings;
 		controller.haService = haService;
+		controller.haAppliedConf = new HaAppliedConf() {
+			@Override
+			public String certFingerprint() {
+				return null;
+			}
+		};
 		controller.haSyncService = new HaSyncService() {
 			@Override
 			public boolean pushCertToPeer(String certId) {
