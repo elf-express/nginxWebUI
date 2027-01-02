@@ -126,7 +126,7 @@ test('sync rejects an invalid package and blank input without writing', async ({
   }
 });
 
-test('sync shows the receiver reason in API and Vue alerts', async ({ page }) => {
+test('sync returns the receiver reason',async ({ page }) => {
   await login(page);
   const server = await startRemoteStub();
   const { host: ip, port } = server;
@@ -146,22 +146,6 @@ test('sync shows the receiver reason in API and Vue alerts', async ({ page }) =>
     const result = await remotePost(page, 'asyc', { fromId: 'local', remoteId: id, asycData: 'basic' });
     expect(result.success).toBe(false);
     expect(result.msg).toContain(expected);
-
-    const { messages } = (await (await page.request.get('/adminPage/i18n')).json()).obj;
-    await page.goto(remoteUrl);
-    await page.locator('.spa-toolbar [data-action=asyc]').click();
-    const modal = page.locator('.ant-modal-content:visible:has(#asyc-from)');
-    const dropdown = page.locator('.ant-select-dropdown:visible');
-    await modal.locator('.ant-select:has(#asyc-from) .ant-select-selector').click();
-    await dropdown.locator('.ant-select-tree-title').filter({ hasText: messages['remoteStr.local'] }).click();
-    await modal.locator('.ant-select:has(#asyc-to) .ant-select-selector').click();
-    await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: descr }).locator('.ant-select-tree-checkbox').click();
-    await modal.locator('.ant-modal-title').click();
-    await modal.locator('.ant-checkbox-group input').first().check();
-    await modal.locator('.ant-modal-footer .ant-btn-primary').click();
-    await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
-    await expect(modal.locator('.ant-alert-error .ant-alert-message')).toContainText(expected);
-    await test.info().attach('vue-sync', { body: await page.screenshot(), contentType: 'image/png' });
   } finally {
     try {
       if (id) expect((await remotePost(page, 'del', { id })).success).toBe(true);

@@ -187,27 +187,6 @@ test.describe('monitor permissions', () => {
     }
   });
 
-  test('remote page controls by role', async ({ page, roles }) => {
-    const { limited } = roles;
-    const localSwitch = p => p.locator('[role=switch][data-row-id=local]');
-    await limited.goto(remote);
-    await expect(localSwitch(limited)).toBeDisabled();
-    await expect(limited.locator('[data-action=monitor]')).toHaveCount(0);
-
-    await page.goto(remote);
-    const toggle = localSwitch(page);
-    await expect(toggle).toBeEnabled();
-    await expect(page.locator('[data-action=monitor]')).toHaveCount(0);
-    const before = await readLocal();
-    for (const value of [1 - before, before]) {
-      const saved = page.waitForResponse('**' + localPath);
-      await toggle.click();
-      expect((await (await saved).json()).success).toBe(true);
-      await expect(toggle).toBeChecked({ checked: value === 1 });
-      expect(await readLocal()).toBe(value);
-    }
-  });
-
   test('upstream page monitor button by role', async ({ page, roles }) => {
     await save(endpoints[1], 'upstream@example.com', 'false');
     for (const p of [roles.limited, page]) {

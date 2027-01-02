@@ -12,7 +12,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_CAPTCHA, TEST_DATA_DIR, TEST_PASS,
-  adminIdByName, apiCsrfHeaders, apiPost, loginAs, newSessionAs,
+  adminIdByName, apiCsrfHeaders, apiPost, loginAs,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
@@ -35,7 +35,7 @@ const NODE_DESCR = 'e743-node';
 const CHECK_PATH = '/adminPage/conf/checkBase';
 
 // root／limited 是後台 session，limitedToken／rootToken 是帶 token 的對外 API context
-let root, limited, limitedCtx, limitedToken, rootToken;
+let root, limited, limitedToken, rootToken;
 let ai, node, nodeId, groupId, limitedAccount;
 let messages, lang, savedSettings, initialBackupIds;
 let keepId, mapId, newerBackupId;
@@ -254,7 +254,7 @@ async function addHttpParams() {
   mapId = (await ok(await post(root, 'http/saveBlock', { header: 'map $http_upgrade $e743_map', rawContent: '\n    default 0;\n' }))).id;
 }
 
-test.beforeAll(async ({ browser }) => {
+test.beforeAll(async () => {
   root = await loginAs(TEST_ADMIN, TEST_PASS);
   expect(root).not.toBeNull();
   ({ messages, lang } = await ok(await root.get('/adminPage/i18n')));
@@ -279,7 +279,6 @@ test.beforeAll(async ({ browser }) => {
   limited = await loginAs(limitedAccount.name, limitedAccount.pass);
   expect(limited).not.toBeNull();
   await apiCsrfHeaders(limited); // 先拿到 token：之後的 apiPost 才不會在量測中多開一次首頁
-  limitedCtx = await newSessionAs(browser, limitedAccount.name, limitedAccount.pass);
   limitedToken = await tokenContext(await addAccount({ name: 'e743-token', type: '1', api: 'true' }));
   rootToken = await tokenContext(await addAccount({ name: 'e743-root-api', type: '0', api: 'true' }));
 
@@ -338,7 +337,6 @@ test.afterAll(async () => {
   await step(() => node?.close());
   await step(() => fs.rmSync(CALL_LOG, { force: true }));
   await step(() => fs.rmSync(WORK_DIR, { recursive: true, force: true }));
-  await step(() => limitedCtx?.close());
   for (const api of [limited, limitedToken, rootToken, root]) await step(() => api?.dispose());
 
   if (errors.length) throw new AggregateError(errors, 'cleanup failed: ' + errors.map((error) => error.message).join(' | '));
@@ -579,38 +577,4 @@ test('root batch command with local unchanged', async () => {
     expect(await batch(root, `${nodeId},local`, 'check')).toMatchObject({ success: true });
   });
   expect(nodeChecks()).toBe(checks + 1);
-});
-
-test('limited batch dialog shows the refusal', async () => {
-  const page = await limitedCtx.newPage();
-  // 外框載入時會查 nginx 版本與模組（執行 -v、-V），等它回來才開始量
-  const shellReady = page.waitForResponse('**/adminPage/monitor/nginxInfo');
-  await page.goto('/adminPage/remote');
-  await shellReady;
-
-  await page.locator('.spa-toolbar [data-action="cmd"]').click();
-  const modal = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#cmd-servers') });
-  // 點選擇框的左上角：點中央可能按到已選標籤的移除鈕（同 74）
-  await modal.locator('.ant-select:has(#cmd-servers) .ant-select-selector').click({ position: { x: 4, y: 4 } });
-  const dropdown = page.locator('.ant-select-dropdown:visible');
-  for (const label of [NODE_DESCR, messages['remoteStr.local']]) {
-    await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: label }).locator('.ant-select-tree-checkbox').click();
-  }
-  await modal.locator('.ant-modal-title').click();
-  await expect(dropdown).toHaveCount(0);
-  await modal.locator('.ant-select:has(#cmd-select)').click();
-  await dropdown.getByText(messages['remoteStr.check'], { exact: true }).click();
-  await expect(dropdown).toHaveCount(0);
-
-  const checks = nodeChecks();
-  await measure(notRun, async () => {
-    const sent = page.waitForRequest('**/adminPage/remote/cmdOver');
-    await modal.locator('.ant-modal-footer .ant-btn-primary').click();
-    const form = new URLSearchParams((await sent).postData());
-    expect(form.getAll('remoteId').sort()).toEqual([nodeId, 'local'].sort());
-    expect(form.get('cmd')).toBe('check');
-    await expect(page.locator('.ant-message-error')).toHaveText(messages['remoteStr.noPermission']);
-    await expect(page.locator('.command-output')).toHaveCount(0);
-  });
-  expect(nodeChecks()).toBe(checks);
 });

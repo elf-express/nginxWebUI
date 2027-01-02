@@ -19,20 +19,12 @@ const test = base.extend({
     await login(page);
     const servers = new Set();
     const ids = [];
-    const groups = [];
-    async function group(name, parentId = '') {
-      expect((await post(page, 'addGroupOver', { name, parentId })).success).toBe(true);
-      const rows = (await (await page.request.get(endpoint + '/allTable')).json()).data;
-      const { id } = rows.find(row => row.type === 1 && row.descr === name);
-      groups.unshift(id);
-      return id;
-    }
-    async function add(label, parentId = '') {
+    async function add(label) {
       const server = await startRemoteStub();
       servers.add(server);
       const { host: ip, port } = server;
       const descr = 'e547-' + label + '-' + port;
-      const form = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA, descr, ip, port, parentId };
+      const form = { protocol: 'http', name: 'stub-user', pass: fixturePass('stub-password'), code: TEST_CAPTCHA, descr, ip, port, parentId: '' };
       expect((await post(page, 'addOver', form)).success).toBe(true);
       const rows = (await (await page.request.get(endpoint + '/allTable')).json()).data;
       const { id } = rows.find(row => row.ip === ip && row.port === port);
@@ -48,7 +40,7 @@ const test = base.extend({
       };
     }
     try {
-      await use({ add, group });
+      await use({ add });
     } finally {
       // 每一筆都試著刪，失敗的最後一起報；本體的錯誤由 Playwright 另外記錄，不會被蓋掉
       const errors = [];
@@ -61,7 +53,6 @@ const test = base.extend({
       };
       try {
         for (const id of ids) await remove('del', id);
-        for (const id of groups) await remove('delGroup', id);
         if (errors.length) throw new AggregateError(errors, 'cleanup failed: ' + errors.map(error => error.message).join(' | '));
       } finally {
         await Promise.all([...servers].map(server => server.close()));
@@ -145,335 +136,30 @@ test('api cmdOver interval out of range', async ({ page, nodes }) => {
   expect(a.server.calls.filter(call => call.path === '/adminPage/conf/reload')).toEqual([]);
 });
 
-async function operations(page, action) {
-  const { messages } = await dictionary(page);
-  const t = (key, ...args) => messages['remoteStr.' + key].replace(/\{(\d+)\}/g, (_, n) => args[n]);
-  const requests = { asyc: [], cmdOver: [], getCmdRemote: [] };
-  page.on('request', req => {
-    for (const key of Object.keys(requests)) {
-      if (new URL(req.url()).pathname === endpoint + '/' + key) requests[key].push(req);
-    }
-  });
-  const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
-  await page.goto(endpoint);
-  const modal = page.locator('.ant-modal-content:visible').filter({ has: page.locator('#asyc-from, #cmd-servers') });
-  const result = page.locator('.ant-modal-content:visible:has(.command-output)');
-  const submit = modal.locator('.ant-modal-footer .ant-btn-primary');
-  const confirm = page.locator('.ant-modal-confirm:visible');
-  const ok = confirm.locator('.ant-btn-primary');
-  const cancel = confirm.locator('.ant-btn-default');
-  const checks = modal.locator('.ant-checkbox-group input');
-  const picker = id => modal.locator('.ant-select:has(#' + id + ')');
-  const dropdown = page.locator('.ant-select-dropdown:visible');
-  const tree = dropdown.locator('.ant-select-tree-title');
-  async function open(which) {
-    const button = page.locator('.spa-toolbar [data-action=' + which + ']');
-    await expect(button).toBeVisible();
-    const loaded = page.waitForResponse(res => new URL(res.url()).pathname === endpoint + '/getCmdRemote');
-    await button.click();
-    expect((await (await loaded).json()).success).toBe(true);
-    await expect(modal.locator('.ant-modal-title')).toHaveText(t(which === 'cmd' ? 'cmdOver' : 'asycSelect'));
-  }
-  async function close() {
-    await modal.locator('.ant-modal-footer .ant-btn-default').click();
-    await expect(modal).toBeHidden();
-  }
-  async function pick(id, ...labels) {
-    // The center can hit a selected tag’s remove button when reopening a multi-select.
-    await picker(id).locator('.ant-select-selector').click({ position: { x: 4, y: 4 } });
-    for (const label of labels) {
-      if (id === 'asyc-from') await tree.filter({ hasText: label }).click();
-      else await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: label })
-        .locator('.ant-select-tree-checkbox').click();
-    }
-    if (id !== 'asyc-from') await modal.locator('.ant-modal-title').click();
-    await expect(dropdown).toHaveCount(0);
-  }
-  async function choose(cmd) {
-    await picker('cmd-select').click();
-    await dropdown.getByText(t(cmd), { exact: true }).click();
-    await expect(dropdown).toHaveCount(0);
-  }
-  async function warn(key) {
-    await submit.click();
-    await expect(page.locator('.ant-message-warning').last()).toHaveText(t(key));
-  }
-  async function setup(...targets) {
-    await pick('asyc-from', t('local'));
-    await pick('asyc-to', ...targets);
-    await checks.first().check();
-  }
-  await open(action);
-  return { t, messages, requests, dialogs, modal, result, submit, confirm, ok, cancel, checks, picker,
-    dropdown, tree, open, close, pick, choose, warn, setup };
-}
-
-test('asyc dialog and select all', async ({ page, nodes }) => {
-  const g = await nodes.group('e547-G');
-  const a = await nodes.add('A', g);
-  const b = await nodes.add('B', await nodes.group('e547-G2', g));
-  const ui = await operations(page, 'asyc');
-  expect(ui.requests.getCmdRemote).toHaveLength(1);
-  const from = ui.picker('asyc-from');
-  await from.click();
-  await ui.dropdown.getByText('e547-G', { exact: true }).click();
-  await expect(from.locator('.ant-select-selection-item')).toHaveCount(0);
-  await ui.dropdown.getByText(ui.t('local'), { exact: true }).click();
-  await expect(ui.dropdown).toHaveCount(0);
-  await expect(from).toContainText(ui.t('local'));
-  const all = ui.modal.locator('.ant-modal-footer input');
-  await all.check();
-  await expect(ui.modal.locator('.ant-checkbox-group input:checked')).toHaveCount(9);
-  await all.uncheck();
-  await expect(ui.modal.locator('.ant-checkbox-group input:checked')).toHaveCount(0);
-  await ui.pick('asyc-to', /^e547-G$/);
-  await ui.checks.first().check();
-  await ui.checks.nth(1).check();
-  await expect(ui.modal.locator('.ant-modal-footer .ant-checkbox-indeterminate')).toHaveCount(1);
-  await ui.submit.click();
-  const sent = page.waitForRequest('**/adminPage/remote/asyc');
-  await ui.ok.click();
-  expect(new URLSearchParams((await sent).postData()).getAll('remoteId').sort()).toEqual([a.id, b.id].sort());
-  await expect(ui.confirm).toBeHidden();
-  await ui.close();
-  const c = await nodes.add('C');
-  await ui.open('asyc');
-  await ui.picker('asyc-to').click();
-  await expect(ui.tree.filter({ hasText: c.descr })).toBeVisible();
-  expect(ui.requests.getCmdRemote).toHaveLength(2);
-});
-
-test('asyc checks and confirm', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  await nodes.group('e547-E');
-  const ui = await operations(page, 'asyc');
-  await ui.warn('noChoice');
-  await ui.pick('asyc-from', ui.t('local'));
-  await ui.pick('asyc-to', 'e547-E');
-  await ui.warn('noChoice');
-  await ui.pick('asyc-to', ui.t('local'));
-  await ui.warn('noData');
-  await ui.checks.first().check();
-  await ui.warn('asycSameServer');
-  await ui.pick('asyc-to', ui.t('local'), a.descr);
-  await ui.checks.nth(1).check();
-  await ui.submit.click();
-  await expect(ui.confirm).toContainText(ui.t('asycConfirm', ui.t('dataBasic') + ', ' + ui.t('dataHttp'), 1));
-  await ui.cancel.click();
-  await expect(ui.confirm).toBeHidden();
-  expect(ui.requests.asyc).toHaveLength(0);
-  await ui.submit.click();
-  await ui.ok.click();
-  await expect(page.locator('.ant-message-success')).toHaveText(ui.t('asycSuccess'));
-  expect(ui.requests.asyc).toHaveLength(1);
-});
-
-test('asyc partial failure in vue', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  const b = await nodes.add('B');
-  const c = await nodes.add('C');
-  failPush(b);
-  await c.stop();
-  const ui = await operations(page, 'asyc');
-  await ui.setup(a.descr, b.descr, c.descr);
-  await ui.submit.click();
-  const response = page.waitForResponse('**/adminPage/remote/asyc');
-  await ui.ok.dblclick();
-  expect((await (await response).json()).obj.failed.map(n => n.id).sort()).toEqual([b.id, c.id].sort());
-  const alert = ui.modal.locator('.ant-alert-error');
-  for (const node of [b, c]) {
-    await expect(alert.locator('.ant-alert-message')).toContainText(node.address);
-    await expect(alert.locator('li').filter({ hasText: node.descr })).toContainText(node.address);
-  }
-  await expect(alert).not.toContainText(a.address);
-  expect(ui.requests.asyc).toHaveLength(1);
-  expect(a.server.calls.filter(c => c.path === pushPath)).toHaveLength(1);
-  await ui.pick('asyc-to', b.descr, c.descr);
-  await ui.submit.click();
-  await ui.ok.click();
-  await expect(page.locator('.ant-message-success')).toHaveText(ui.t('asycSuccess'));
-  await expect(alert).toHaveCount(0);
-  await expect(ui.checks.first()).toBeChecked();
-  await expect(ui.picker('asyc-to')).toContainText(a.descr);
-});
-
-test('asyc source failure shows asycFail in vue', async ({ page, nodes }) => {
-  const pageErrors = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  const c = await nodes.add('C');
-  await c.stop();
-  const ui = await operations(page, 'asyc');
-  await ui.pick('asyc-from', c.descr);
-  await ui.pick('asyc-to', ui.t('local'));
-  await ui.checks.first().check();
-  await ui.submit.click();
-  await ui.ok.click();
-  await expect(ui.modal.locator('.ant-alert-error .ant-alert-message')).toContainText(ui.t('asycFail'));
-  expect(pageErrors).toEqual([]);
-});
-
-test('asyc failure alias literal', async ({ page, nodes }) => {
-  const c = await nodes.add('C');
-  await c.rename(alias);
-  await c.stop();
-  const ui = await operations(page, 'asyc');
-  await ui.setup(alias);
-  await expect(ui.picker('asyc-to')).toContainText(alias);
-  await ui.submit.click();
-  await ui.ok.click();
-  await expect(ui.modal.locator('.ant-alert-error li')).toContainText(alias);
-  await expect(page.locator('.ant-modal img')).toHaveCount(0);
-  expect(ui.dialogs).toEqual([]);
-});
-
-test('sync failure shows the reason as plain characters', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  // 後端把接收端的原因跳脫過再回傳
-  const msg = 'a:80 (unexpected &quot;}&quot; in &lt;b&gt;x&lt;/b&gt; &amp;lt;)';
-  await page.route('**/adminPage/remote/asyc', route => route.fulfill({ json: { success: false, msg, obj: { failed: [] } } }));
-  const ui = await operations(page, 'asyc');
-  await ui.setup(a.descr);
-  await ui.submit.click();
-  await ui.ok.click();
-  const alert = ui.modal.locator('.ant-alert-error');
-  await expect(alert).toContainText('a:80 (unexpected "}" in <b>x</b> &lt;)');
-  await expect(alert).not.toContainText('&quot;');
-  await expect(alert.locator('b')).toHaveCount(0);
-});
-
-test('node label literal in picker', async ({ page, nodes }) => {
-  const a = await nodes.add('<b>test</b>');
-  const ui = await operations(page, 'cmd');
-  await ui.picker('cmd-servers').click();
-  await expect(ui.tree.filter({ hasText: a.descr })).toHaveText(ui.t('nodeLabel', a.server.host, a.descr));
-  await expect(ui.dropdown.locator('b')).toHaveCount(0);
-});
-
-test('cmd dialog options and validation', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  await nodes.group('e547-E');
-  const ui = await operations(page, 'cmd');
-  expect(ui.requests.getCmdRemote).toHaveLength(1);
-  const { startCmds, stopCmds } = (await (await page.request.get(endpoint + '/pageData')).json()).obj;
-  await ui.picker('cmd-select').click();
-  await expect(ui.dropdown.locator('.ant-select-item-group')).toHaveText([ui.t('nginxStart'), ui.t('nginxStop')]);
-  await expect(ui.dropdown.locator('.ant-select-item-option-content')).toHaveText([
-    ...['check', 'replace', 'reload'].map(k => ui.t(k)), ...startCmds, ...stopCmds,
-  ]);
-  await ui.picker('cmd-select').click();
-  await expect(ui.dropdown).toHaveCount(0);
-  await ui.warn('noSelect');
-  await ui.pick('cmd-servers', 'e547-E');
-  await ui.warn('noSelect');
-  expect(ui.requests.cmdOver).toHaveLength(0);
-  await ui.pick('cmd-servers', a.descr);
-  await ui.close();
-  await ui.open('cmd');
-  expect(ui.requests.getCmdRemote).toHaveLength(2);
-  await expect(ui.picker('cmd-servers').locator('.ant-select-selection-item')).toHaveCount(0);
-});
-
-test('cmd interval rules', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  const ui = await operations(page, 'cmd');
-  await ui.pick('cmd-servers', a.descr);
-  const input = page.locator('#cmd-interval');
-  await expect(input).toHaveCount(0);
-  await ui.submit.click();
-  await ui.result.locator('.ant-modal-footer button').click();
-  expect(new URLSearchParams(ui.requests.cmdOver[0].postData()).has('interval')).toBe(false);
-  await ui.choose('reload');
-  await expect(input).toHaveValue('1');
-  for (const value of ['1.5', '-1', '61']) {
-    await input.fill(value);
-    await ui.warn('intervalRange');
-  }
-  expect(ui.requests.cmdOver).toHaveLength(1);
-});
-
 test('cmd update rejected by api', async ({ page, nodes }) => {
   const a = await nodes.add('update');
-  const ui = await operations(page, 'cmd');
+  const { messages } = await dictionary(page);
   const result = await post(page, 'cmdOver', { remoteId: a.id, cmd: 'update' });
-  expect(result).toMatchObject({ success: false, msg: ui.t('cmdInvalid') });
+  expect(result).toMatchObject({ success: false, msg: messages['remoteStr.cmdInvalid'] });
   expect(a.server.calls.filter(call => call.path === '/adminPage/conf/update')).toHaveLength(0);
 });
 
-test('cmd result literal in separate window', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  a.server.set('/adminPage/conf/checkBase', (_, res) => res.end(JSON.stringify({ success: true, obj: alias + ' ok' })));
-  const ui = await operations(page, 'cmd');
-  await ui.pick('cmd-servers', a.descr);
-  await ui.submit.dblclick();
-  await expect(ui.result.locator('.ant-modal-title')).toHaveText(ui.t('cmdOver'));
-  const buttons = ui.result.locator('.ant-modal-footer button');
-  await expect(buttons).toHaveCount(1);
-  expect((await buttons.innerText()).replace(/\s/g, '')).toBe(ui.messages['commonStr.ok'].replaceAll('&nbsp;', '').trim());
-  const line = ui.result.locator('.command-output > div').first();
-  expect(await line.locator('.command-output-em').textContent()).toBe(a.address + '> ');
-  expect(await line.textContent()).toBe(a.address + '> ' + alias + ' ok');
-  await expect(ui.result.locator('img')).toHaveCount(0);
-  expect(ui.dialogs).toEqual([]);
-  expect(ui.requests.cmdOver).toHaveLength(1);
-  await page.keyboard.press('Escape');
-  await expect(ui.result).toBeHidden();
-  await expect(ui.picker('cmd-servers')).toContainText(a.descr);
-});
-
-test('cmd check runs every node', async ({ page, nodes }) => {
-  const a = await nodes.add('A');
-  const ui = await operations(page, 'cmd');
-  await ui.pick('cmd-servers', a.descr, ui.t('local'));
-  await ui.submit.click();
-  const lines = ui.result.locator('.command-output > div:has(.command-output-em)');
-  await expect(lines).toHaveCount(2);
-  await expect(lines.filter({ hasText: a.address })).toHaveText(a.address + '> ok');
-  await expect(lines.filter({ hasText: ui.t('local') })).toHaveText(/>\s*\S+/);
-  // 照勾選的先後執行
-  await expect(lines).toHaveText([a.address + '> ok', new RegExp('^\\s*' + ui.t('local') + '>\\s*\\S+')]);
-  await ui.result.locator('.ant-modal-close').click();
-  await expect(ui.result).toBeHidden();
-  await expect(ui.picker('cmd-servers')).toContainText(a.descr);
-  await expect(ui.picker('cmd-servers')).toContainText(ui.t('local'));
-});
-
-test('english sync and cmd texts', async ({ page, nodes }) => {
+test('english sync and cmd errors', async ({ page, nodes }) => {
   const original = (await dictionary(page)).lang;
   async function setLang(lang) {
     expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
   }
   try {
     await setLang('en_US');
+    const { messages } = await dictionary(page);
     const a = await nodes.add('A');
     await a.stop();
-    const ui = await operations(page, 'asyc');
-    async function english() {
-      for (const text of await page.locator('.ant-modal:visible, .ant-message:visible').allInnerTexts()) {
-        expect(text).not.toMatch(/[㐀-鿿]/);
-      }
-    }
-    await ui.setup(ui.t('local'));
-    await ui.warn('asycSameServer');
-    await english();
-    await ui.pick('asyc-to', ui.t('local'), a.descr);
-    await ui.submit.click();
-    await expect(ui.confirm).toContainText(ui.t('asycConfirm', ui.t('dataBasic'), 1));
-    await english();
-    await ui.ok.click();
-    await expect(ui.modal.locator('.ant-alert-error')).toContainText(ui.t('asycPartialFail', a.address));
-    await english();
-    await ui.close();
-    await ui.open('cmd');
-    await ui.pick('cmd-servers', ui.t('local'));
-    await ui.choose('reload');
-    await page.locator('#cmd-interval').fill('-1');
-    await ui.warn('intervalRange');
-    await english();
+    const failed = await sync(page, a);
+    expect(failed.success).toBe(false);
+    expect(failed.msg).toContain(messages['remoteStr.asycPartialFail'].replace('{0}', a.address));
     const rejected = await post(page, 'cmdOver', { remoteId: 'local', cmd: 'update' });
-    expect(rejected).toMatchObject({ success: false, msg: ui.t('cmdInvalid') });
-    expect(rejected.msg).not.toMatch(/[㐀-鿿]/);
-    await english();
+    expect(rejected).toMatchObject({ success: false, msg: messages['remoteStr.cmdInvalid'] });
+    for (const { msg } of [failed, rejected]) expect(msg).not.toMatch(/[㐀-鿿]/);
   } finally {
     await setLang(original);
   }
@@ -560,19 +246,6 @@ async function smtpCard(page) {
   return { card, mail, master, save, alert, messages, open, toggle };
 }
 
-monitorTest('toolbar opens cmd and asyc for both roles and has no monitor button', async ({ page, limited }) => {
-  for (const p of [page, limited]) {
-    const ui = await operations(p, 'cmd');
-    const bar = p.locator('.spa-toolbar');
-    await expect(bar.locator('[data-action=add-remote]')).toBeVisible();
-    await expect(bar.locator('[data-action=add-group]')).toHaveCount(p === page ? 1 : 0);
-    await ui.close();
-    await ui.open('asyc');
-    await ui.close();
-    await expect(bar.locator('[data-action=monitor]')).toHaveCount(0);
-  }
-});
-
 monitorTest('recipients and the switch load save and error', async ({ page, settings, smtpPassword }) => {
   expect(settings.nginxMonitor).toBe('false');
   await mailApi(page, 'updateMailSetting', { ...SMTP_FORM, mail_ssl: 'false', mail_pass: smtpPassword ?? '' });
@@ -619,8 +292,6 @@ monitorTest('malformed recipients are not sent and blank ones only when off', as
 
 async function expectMailDenied(limited, path, form = {}) {
   await limited.goto(endpoint);
-  await expect(limited.locator('[role=switch][data-row-id=local]')).toBeDisabled();
-  await expect(limited.locator('.spa-toolbar [data-action=monitor]')).toHaveCount(0);
   const { messages } = await dictionary(limited);
   const result = await (await csrfPost(limited, '/adminPage/admin/' + path, { form })).json();
   expect(result).toMatchObject({ success: false, msg: messages['loginStr.notPermission'] });

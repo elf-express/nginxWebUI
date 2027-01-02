@@ -1,7 +1,8 @@
 const http = require('node:http');
 const { test, expect } = require('@playwright/test');
-const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin, projectVersion } = require('./helpers');
+const { BASE_URL, TEST_ADMIN, login, csrfPost, apiPost, loginAs, createLimitedAdmin } = require('./helpers');
 const { fixturePass } = require('./test-env');
+const { withRemoteNode } = require('./e547-remote-stub');
 const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const url = '/adminPage/sso';
@@ -253,44 +254,33 @@ test('sso redirect still public', async ({ page, request }) => {
   expect(cookie?.value).toMatch(/;\s*path=\/(?:;|$)/i);
 });
 
-test('offline remote session can load and save local SSO settings', async ({ page }) => {
+test('remote session loads and saves local SSO settings', async ({ page }) => {
   await seed(page);
-  const remote = http.createServer((req, res) => {
-    res.setHeader('Content-Type', 'application/json');
-    if (req.url.startsWith('/adminPage/remote/version')) return res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
-    res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
-  });
-  await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const port = remote.address().port;
-  const descr = 'sso-offline-' + port;
-  const change = async id => {
-    expect((await (await csrfPost(page, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
-  };
-  let id;
-  try {
-    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: fixturePass('stub'), code: '1234', monitor: '0' };
-    expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
-    const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
-    id = rows.find(row => row.descr === descr).id;
-    // 先離開監控頁，避免切換遠端後的 noServer 轉址中斷 SSO 導覽。
-    await page.goto('about:blank');
-    await change(id);
-    await new Promise(resolve => remote.close(resolve));
-    const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });
-    expect(info.headers().location).toContain('/adminPage/login/noServer');
-
+  await withRemoteNode(page, async ({ stub, change, current }) => {
     await open(page);
     const token = page.locator('#app #tokenUrl');
     await expect(token).toHaveValue(fields.tokenUrl);
     await token.fill(fields.tokenUrl + '-local');
+    const saving = page.waitForRequest('**/adminPage/sso/save');
     await save(page);
+    expect(new URLSearchParams((await saving).postData()).get('tokenUrl')).toBe(fields.tokenUrl + '-local');
+    // 存檔時仍在節點上，節點一個 SSO 請求都沒收到
+    expect((await current()).kind).toBe('remote');
+    expect(stub.calls.filter(call => call.path.startsWith(url))).toEqual([]);
+
     await change('local');
     const local = await (await page.request.get(url + '/pageData')).json();
     expect(local.obj.tokenUrl).toBe(fields.tokenUrl + '-local');
-  } finally {
-    if (remote.listening) await new Promise(resolve => remote.close(resolve));
-    if (id) await csrfPost(page, '/adminPage/remote/del', { form: { id } });
-  }
+  });
+});
+
+test('offline node sends the SSO page back to local', async ({ page }) => {
+  await withRemoteNode(page, async ({ stub, current }) => {
+    await stub.close();
+    await page.goto(url, { waitUntil: 'commit' });
+    await expect(page).toHaveURL(/\/adminPage\/monitor$/, { timeout: 15000 });
+    expect((await current()).kind).toBe('local');
+  });
 });
 
 test('callback url is saved as typed', async ({ page }) => {

@@ -383,8 +383,7 @@ test.describe('links to the card', () => {
 
   test('the remote page has no monitor button', async ({ page }) => {
     await page.goto(REMOTE);
-    await expect(page.locator('.spa-toolbar [data-action=cmd]')).toBeVisible();
-    await expect(page.locator('[role=switch][data-row-id=local]')).toBeEnabled();
+    await expect(page.locator('#app h1')).toHaveText(t('menuStr.remote'));
     await expect(page.locator('[data-action=monitor]')).toHaveCount(0);
   });
 });

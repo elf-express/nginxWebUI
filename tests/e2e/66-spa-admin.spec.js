@@ -1,14 +1,13 @@
 const fs = require('fs');
 const { createHmac } = require('node:crypto');
-const http = require('node:http');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const {
   TEST_ADMIN, TEST_PASS, login, csrfPost, loginAs, apiPost, createLimitedAdmin, newSessionAs,
-  adminIdByName, pageRecords, projectVersion, TEST_CAPTCHA,
+  adminIdByName, pageRecords, TEST_CAPTCHA,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
-const { startRemoteStub } = require('./e547-remote-stub');
+const { startRemoteStub, withRemoteNode } = require('./e547-remote-stub');
 const { enableTotp } = require('./fixtures/e1007-totp');
 const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
@@ -131,52 +130,40 @@ test('session expired redirects to login', async ({ page, context }) => {
   await expect(page).toHaveURL(/\/adminPage\/login\/?$/);
 });
 
-test('offline remote session can load and save local admin settings', async ({ page }) => {
+test('remote session loads and saves local admin settings', async ({ page }) => {
   const original = await getAiSetting(page);
-  const remote = http.createServer((req, res) => {
-    res.setHeader('Content-Type', 'application/json');
-    if (req.url.startsWith('/adminPage/remote/version')) return res.end(JSON.stringify({ version: projectVersion(), nginx: 0 }));
-    res.end(JSON.stringify({ success: true, obj: { system: 'Linux', creditKey: 'test-only' } }));
-  });
-  await new Promise((resolve, reject) => remote.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const port = remote.address().port;
-  const descr = 'admin-offline-' + port;
-  const change = async id => {
-    expect((await (await csrfPost(page, '/adminPage/remote/change', { form: { id } })).json()).success).toBe(true);
-  };
-  let id;
+  const updated = original.timeoutSeconds === 41 ? 42 : 41;
   try {
-    const form = { protocol: 'http', ip: '127.0.0.1', port, descr, name: 'stub', pass: fixturePass('stub'), code: '1234', monitor: '0' };
-    expect((await (await csrfPost(page, '/adminPage/remote/addOver', { form })).json()).success).toBe(true);
-    const rows = (await (await page.request.get('/adminPage/remote/allTable')).json()).data;
-    id = rows.find(row => row.descr === descr).id;
-    await page.goto('about:blank');
-    await change(id);
-    await new Promise(resolve => remote.close(resolve));
-    const info = await page.request.get('/adminPage/monitor/nginxInfo', { maxRedirects: 0 });
-    expect(info.headers().location).toContain('/adminPage/login/noServer');
+    await withRemoteNode(page, async ({ stub, change, current }) => {
+      await open(page);
+      await expect(preview(page)).toBeVisible();
+      const timeout = page.locator('#aiTimeout');
+      await expect(timeout).toHaveValue(String(original.timeoutSeconds));
+      await timeout.fill(String(updated));
+      const saving = page.waitForRequest(`**${url}/updateAiSetting`);
+      await button(ai(page), 'aiStr.save').click();
+      expect(new URLSearchParams((await saving).postData()).get('timeoutSeconds')).toBe(String(updated));
+      await expect(page.locator('.ant-message-success')).toContainText(messages['aiStr.saved']);
+      // 存檔時仍在節點上，節點一個管理員頁的請求都沒收到
+      expect((await current()).kind).toBe('remote');
+      expect(stub.calls.filter(call => call.path.startsWith(url))).toEqual([]);
 
-    await open(page);
-    await expect(page.locator('.shell-header').getByRole('alert')).toHaveText(Array(2).fill(new RegExp(messages['shellStr.loadError'])));
-    await expect(page).toHaveURL(/\/adminPage\/admin$/);
-    await expect(preview(page)).toBeVisible();
-    const timeout = page.locator('#aiTimeout');
-    await expect(timeout).toHaveValue(String(original.timeoutSeconds));
-    const updated = original.timeoutSeconds === 41 ? 42 : 41;
-    await timeout.fill(String(updated));
-    await button(ai(page), 'aiStr.save').click();
-    await expect(page.locator('.ant-message-success')).toContainText(messages['aiStr.saved']);
-    await change('local');
-    expect((await getAiSetting(page)).timeoutSeconds).toBe(updated);
-  } finally {
-    if (remote.listening) await new Promise(resolve => remote.close(resolve));
-    if (id) {
       await change('local');
-      expect((await (await csrfPost(page, '/adminPage/remote/del', { form: { id } })).json()).success).toBe(true);
-    }
+      expect((await getAiSetting(page)).timeoutSeconds).toBe(updated);
+    });
+  } finally {
     const form = { baseUrl: original.baseUrl, model: original.model, timeoutSeconds: String(original.timeoutSeconds) };
     expect((await (await csrfPost(page, url + '/updateAiSetting', { form })).json()).success).toBe(true);
   }
+});
+
+test('offline node sends the admin page back to local', async ({ page }) => {
+  await withRemoteNode(page, async ({ stub, current }) => {
+    await stub.close();
+    await page.goto(url, { waitUntil: 'commit' });
+    await expect(page).toHaveURL(/\/adminPage\/monitor$/, { timeout: 15000 });
+    expect((await current()).kind).toBe('local');
+  });
 });
 
 function nextReload(page) {

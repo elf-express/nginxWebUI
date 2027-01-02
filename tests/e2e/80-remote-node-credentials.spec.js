@@ -146,39 +146,6 @@ test('api src forwards codeId', async ({ page }) => {
   });
 });
 
-test('vue add node still works end to end', async ({ page }) => {
-  await withCaptchaNode(page, async (stub, form) => {
-    await page.goto(remote);
-    await page.locator('[data-action=add-remote]').click();
-    for (const field of ['descr', 'ip', 'port', 'name', 'pass']) {
-      await page.locator('#remote-' + field).fill(form[field]);
-    }
-    const submit = dialog => page.locator('.ant-modal-content:has([data-dialog="' + dialog + '"]) .ant-modal-footer .ant-btn-primary');
-    const image = page.waitForResponse('**/adminPage/remote/src?*');
-    await submit('remote-form').click();
-    expect((await image).status()).toBe(200);
-    const id = latestCodeId(stub);
-    await page.locator('#remote-code').fill(TEST_CAPTCHA);
-    const modal = page.locator('.ant-modal:has([data-dialog="remote-captcha"])');
-    await expect(modal).toBeVisible();
-    await expect(modal).not.toHaveClass(/ant-zoom-(?:enter|appear)/);
-    await expect.poll(() => modal.evaluate(async el => {
-      const frame = async () => {
-        await new Promise(requestAnimationFrame);
-        if (el.getAnimations({ subtree: true }).some(a => a.playState !== 'finished')) return null;
-        const r = el.getBoundingClientRect();
-        return [r.x, r.y, r.width, r.height];
-      };
-      const first = await frame();
-      const second = await frame();
-      return !!first && !!second && first.every((value, index) => value === second[index]);
-    })).toBe(true);
-    await submit('remote-captcha').click();
-    await expect(page.locator('#app')).toContainText(stub.host + ':' + stub.port);
-    expectForwardedId(stub, id);
-  });
-});
-
 test('api remote detail never returns stored pass', async ({ page }) => {
   await withCaptchaNode(page, async (stub, form) => {
     const pass = fixturePass('secret');
@@ -192,54 +159,5 @@ test('api remote detail never returns stored pass', async ({ page }) => {
     expect(detail.success).toBe(true);
     expect(detail.obj.id).toBe(node.id);
     expect(JSON.stringify(detail)).not.toContain(pass);
-  });
-});
-
-async function openHttpWarning(page) {
-  await page.goto(remote);
-  await page.locator('[data-action=add-remote]').click();
-  const warning = page.locator('[data-role=http-warn]');
-  await expect(warning).toBeVisible();
-  return warning;
-}
-
-test('http warning follows protocol', async ({ page }) => {
-  await login(page);
-  const warning = await openHttpWarning(page);
-  await page.locator('.ant-select-selector:has(#remote-protocol)').click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^https$/ }).click();
-  await expect(warning).toHaveCount(0);
-});
-
-const englishWarning = 'HTTP is not encrypted: the account, password and credential are sent in a recoverable form. Use HTTPS if possible.';
-
-async function checkWarnings(page, translations) {
-  await login(page);
-  const original = (await (await page.request.get('/adminPage/i18n')).json()).obj.lang;
-  async function setLang(lang) {
-    const response = await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } });
-    expect((await response.json()).success).toBe(true);
-  }
-  try {
-    for (const [lang, expected] of Object.entries(translations)) {
-      await setLang(lang);
-      const warning = await openHttpWarning(page);
-      await expect(warning).toHaveText(expected);
-      if (lang === 'en_US') await expect(warning).not.toHaveText(/[\u3400-\u9fff]/);
-    }
-  } finally {
-    await setLang(original);
-  }
-}
-
-test('english http warning', async ({ page }) => {
-  await checkWarnings(page, { en_US: englishWarning });
-});
-
-test('http warning in three locales', async ({ page }) => {
-  await checkWarnings(page, {
-    zh: 'http 连接不加密，账号、密码与凭证会以可还原的形式传送，建议改用 https',
-    zh_TW: 'http 連線不加密，帳號、密碼與憑證會以可還原的形式傳送，建議改用 https',
-    en_US: englishWarning,
   });
 });

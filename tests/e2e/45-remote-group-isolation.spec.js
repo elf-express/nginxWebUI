@@ -171,13 +171,4 @@ test.describe('遠端節點群組隔離（E-66）', () => {
     expectNoCredentials(text);
     expect(JSON.parse(text).success).toBe(true);
   });
-
-  test('編輯節點時密碼欄位留空，需重新輸入', async ({ page }) => {
-    await login(page);
-    await page.goto('/adminPage/remote');
-    await expect(page.locator('#app h1')).toBeVisible();
-    await page.locator(`[data-row-id="${ids.nodeA}"][data-action="edit"]`).click();
-    await expect(page.locator('#remote-ip')).toHaveValue('127.0.0.1');
-    await expect(page.locator('#remote-pass')).toHaveValue('');
-  });
 });

@@ -143,22 +143,24 @@ test('config pages and shared parts use the palette', async ({ page }) => {
   });
 
   await part('command output emphasis', async () => {
-    await page.route('**/adminPage/remote/cmdOver', route => route.fulfill({
-      json: { success: true, obj: "<span class='blue'>e996> </span>ok" },
+    // 有存過的目標路徑才能還原備份
+    await page.route('**/adminPage/conf/pageData', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.obj.nginxPath = '/e996/nginx.conf';
+      await route.fulfill({ response, json });
+    });
+    await page.route('**/adminPage/bak/pageData*', route => route.fulfill({
+      json: { success: true, obj: { records: [{ id: 'e996', time: '2026-01-01 00:00:00' }], count: 1, curr: 1, limit: 10 } },
     }));
-    await page.goto('/adminPage/remote');
-    const loaded = page.waitForResponse('**/adminPage/remote/getCmdRemote');
-    await page.locator('.spa-toolbar [data-action="cmd"]').click();
-    await loaded;
-    const dialog = modalWith(page, '#cmd-servers');
-    await dialog.locator('.ant-select:has(#cmd-servers) .ant-select-selector').click({ position: { x: 4, y: 4 } });
-    const dropdown = page.locator('.ant-select-dropdown:visible');
-    await dropdown.locator('.ant-select-tree-treenode').filter({ hasText: messages['remoteStr.local'] })
-      .locator('.ant-select-tree-checkbox').click();
-    await dialog.locator('.ant-modal-title').click();
-    await expect(dropdown).toHaveCount(0);
-    await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
-    await expectStyle(page.locator('.command-output-em'), 'color', 'rgb(173, 82, 51)');
+    await page.route('**/adminPage/bak/replace', route => route.fulfill({
+      json: { success: false, msg: "<span class='blue'>e996> </span>failed" },
+    }));
+    await openConf(page, { target: 'a;\n', generated: 'b;\n' });
+    await action(page, 'bak-open').click();
+    await action(page, 'bak-restore').click();
+    await page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+    await expectStyle(page.locator('[data-role="bak-restore-error"] .command-output-em'), 'color', 'rgb(173, 82, 51)');
   });
 
   await part('brand logo preview', async () => {
@@ -175,11 +177,11 @@ test('shared component styles reach every page that uses them', async ({ page })
   // 頁面只載入自己的 <入口>.css；共用元件的樣式要併進去才看得到
   const users = {
     'template-picker-option': ['server', 'upstream', 'stream', 'template'],
-    'command-output-em': ['conf', 'remote'],
+    'command-output-em': ['conf'],
     'nginx-result-cmd': ['conf', 'http'],
   };
   const pairs = Object.entries(users).flatMap(([name, entries]) => entries.map(entry => [entry, name]));
-  expect(pairs).toHaveLength(8);
+  expect(pairs).toHaveLength(7);
   for (const [entry, name] of pairs) {
     const response = await page.request.get('/js/spa/' + entry + '.css');
     expect.soft(response.status(), entry + '.css').toBe(200);
