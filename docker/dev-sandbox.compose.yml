@@ -10,6 +10,10 @@
 # SANDBOX_WORKTREE（這張單的工作樹，bind mount 進 dev 容器）：
 #   預設 ..＝本 compose 檔的上一層，也就是這張單工作樹的根（在該工作樹的 docker/ 執行即可）；
 #   從其他目錄執行時帶絕對路徑：SANDBOX_WORKTREE=/path/to/<單號>-worktree docker compose ...
+#   ⚠ 工作樹的 .git 必須是「在樹內的目錄」（一般 clone／主 checkout）：
+#   git worktree（.git 是指回主倉庫的 gitdir 檔）只掛工作樹時主倉庫 .git 不在容器內，
+#   容器內 git 會壞（fatal: not a git repository）——要用 Orca worktree 開發時，
+#   沙盒工作樹請用一般 clone，或進沙盒後 git clone。
 #
 # 隔離：每張單一個 project（單號），容器、網路、postgres 資料卷都帶 project 前綴各自獨立，
 #       每單自己的資料庫，不共用；埠一律不 publish 到主機，只在沙盒網路內連
@@ -37,8 +41,10 @@ services:
       # 不用具名 volume：down -v 會把「本 project 使用中」的 volume 一起刪，固定名稱也不例外，
       # 共用快取會被誤刪；bind mount 到 project 外的路徑 down -v 碰不到。
       # 目錄擁有者須為 uid 1000（開發機上一次性：mkdir -p … && chown -R 1000:1000 …）。
-      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/m2:/home/pwuser/.m2
-      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/npm:/home/pwuser/.npm
+      # 掛載點＝映像內 uid 1000 使用者（ubuntu）的 HOME：v1.58.2-noble 的 uid 1000 是
+      # /home/ubuntu（pwuser 是 uid 1001）；Maven/npm 都以該 HOME 讀寫快取，掛錯家目錄快取會完全失效。
+      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/m2:/home/ubuntu/.m2
+      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/npm:/home/ubuntu/.npm
     working_dir: /worktree
     # 沙盒是長駐容器，讓人 exec 進去工作；init: true 幫忙回收殭屍進程。
     init: true

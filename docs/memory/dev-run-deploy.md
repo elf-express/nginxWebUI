@@ -89,23 +89,27 @@ IDE：Main class `com.cym.NginxWebUI` · Program args `--server.port=8080 --proj
   每張單以單號為 compose project 名拉起（`-p <單號>`），內含 dev 服務與 postgres 18.6（elf-stack 釘 minor）。
 - **多張單隔離**：project 名帶單號，每單自己的 postgres 資料卷與資料庫，互不共用；
   埠一律不 publish 到主機，只在沙盒網路內連（dev 裡連 `jdbc:postgresql://postgres:5432/...`）。
-  Maven `~/.m2` 與 npm 快取跨沙盒共用（bind mount 開發機的 `nginxwebui-dev-cache/` 目錄，
-  `down -v` 刪不到，不必重建依賴）。沙盒 dev 以非 root（uid 1000）執行，對齊 CI runner；
-  5 支明寫「要用一般使用者跑」的 JUnit 也因此照常可跑。
+  Maven `~/.m2` 與 npm 快取跨沙盒共用（bind mount 開發機的 `nginxwebui-dev-cache/` 目錄到
+  映像內 uid 1000（ubuntu）使用者的 HOME `/home/ubuntu`，`down -v` 刪不到，不必重建依賴）。
+  沙盒 dev 以非 root（uid 1000）執行，對齊 CI runner；5 支明寫「要用一般使用者跑」的 JUnit
+  也因此照常可跑。
 
-**啟用**（在該單工作樹的 `docker/` 目錄；`SANDBOX_WORKTREE` 預設掛本工作樹，從別處執行時帶絕對路徑）：
+**啟用**（在該單工作樹的 `docker/` 目錄；`SANDBOX_WORKTREE` 預設掛本工作樹，從別處執行時帶絕對路徑。
+`SANDBOX_POSTGRES_PASSWORD` 是必帶環境變數，先在 shell export 一次，後面 `up`／`exec`／`down` 都吃得到）：
 
 ```bash
+export SANDBOX_POSTGRES_PASSWORD=<自訂弱值>   # 沙盒資料庫必帶；不預設在檔案裡（密碼不進版控）
 docker build -t nginxwebui-dev:1.58.2 -f dev.Dockerfile .        # 基礎映像沒建過才需要
-SANDBOX_POSTGRES_PASSWORD=<自訂弱值> \                       # 沙盒資料庫必帶；不預設在檔案裡（密碼不進版控）
 docker compose -f dev-sandbox.compose.yml -p <單號> up -d
 docker compose -f dev-sandbox.compose.yml -p <單號> exec dev bash # 進沙盒
 ```
 
-> `SANDBOX_POSTGRES_PASSWORD` 是必帶環境變數（沙盒資料庫不 publish 埠，只在沙盒網路內連）；
-> 帶什麼值都行（開發用弱值即可），E2E 跑 PostgreSQL 時 `E2E_PG_PASS` 帶同一個值。
-> 預先建好的沙盒腳本與 `.env` 範例（`README.md` 的 `POSTGRES_PASSWORD=nginxwebui123` 升級說明）
-> 沿用既有慣例，沙盒檔案一律不預設值。
+> `SANDBOX_POSTGRES_PASSWORD` 帶什麼值都行（開發用弱值即可，沙盒資料庫不 publish 埠、只在沙盒網路內連）；
+> E2E 跑 PostgreSQL 時 `E2E_PG_PASS` 帶同一個值。
+
+> **沙盒工作樹請用一般 clone**（`.git` 是樹內目錄）：git worktree 的 `.git` 是指回主倉庫的
+> gitdir 檔，只掛工作樹時主倉庫 `.git` 不在容器內，容器內 `git status` 會壞
+> （fatal: not a git repository）。要用 Orca worktree 開發時，沙盒工作樹用一般 clone，或進沙盒後再 clone。
 
 **驗證**（沙盒容器內）：
 
