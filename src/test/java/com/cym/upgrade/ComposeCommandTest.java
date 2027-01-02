@@ -125,6 +125,20 @@ class ComposeCommandTest {
 	}
 
 	@Test
+	void stoppingManyContainersGetsMoreTime() throws Exception {
+		for (int count : List.of(1, 3, 12)) {
+			List<DockerCli.Command> sent = new ArrayList<>();
+			UpgradeJobTest.Host host = new UpgradeJobTest.Host(sent);
+			host.overrides.put("docker ps -a", new DockerCli.Result(0, "id\n".repeat(count), ""));
+			host.compose(1).stop(List.of("nginxwebui"));
+			DockerCli.Command stop = sent.get(sent.size() - 1);
+			assertEquals(4 + count, stop.args().size());
+			// 每個都等滿 60 秒也還有餘裕
+			assertEquals(Duration.ofSeconds(60L * (count + 2)), stop.timeout());
+		}
+	}
+
+	@Test
 	void stoppingFailsWhenDockerDoesNotStopThem() {
 		UpgradeJobTest.Host host = new UpgradeJobTest.Host(new ArrayList<>());
 		host.overrides.put("docker stop", new DockerCli.Result(1, "", "boom"));

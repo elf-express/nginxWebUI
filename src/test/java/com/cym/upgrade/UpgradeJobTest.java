@@ -2,7 +2,10 @@ package com.cym.upgrade;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -29,7 +32,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.cym.upgrade.UpgradeProgress.Phase;
 import com.cym.upgrade.UpgradeProgress.Result;
@@ -603,7 +608,8 @@ class UpgradeJobTest {
 
 		List<String> events = world.events.subList(before, world.events.size());
 		List<Integer> order = new ArrayList<>();
-		for (String step : List.of("docker stop -t 60 nginxwebui-id keepalived-id crowdsec-id", "pg_restore --exit-on-error", BackupStore.SWAP, "tar --numeric-owner",
+		for (String step : List.of("docker stop -t 60 nginxwebui-id keepalived-id crowdsec-id", "tar --numeric-owner", "sync -f", "pg_restore --exit-on-error", BackupStore.SWAP,
+				BackupStore.OWN + "move-",
 				"up -d --no-deps --pull never nginxwebui keepalived crowdsec", "health 5.10.22", "set-env /srv/my app/prod.env 5.10.22", BackupStore.DROP_FAILED)) {
 			order.add(java.util.stream.IntStream.range(0, events.size()).filter(i -> events.get(i).contains(step)).findFirst().orElse(-1));
 		}
@@ -664,16 +670,11 @@ class UpgradeJobTest {
 		assertEquals(world.backup().toString(), now.backupPath);
 		assertEquals(List.of(), world.tasks);
 		world.assertNothingLost();
-		if (List.of("damaged dump", "containers do not stop", "database does not answer", "database cannot be swapped").contains(name)) {
+		if (!name.startsWith("old version") && !name.startsWith("env file")) {
 			assertEquals("NEW", world.databases.get(World.LIVE));
 			assertFalse(world.databases.containsValue(""));
 			assertEquals(world.newSettings, world.settings());
-		}
-		if (name.equals("damaged settings")) {
-			assertEquals(world.newSettings, world.settings());
-		}
-		// 資料庫與設定沒有都還原之前，不可起舊版
-		if (!name.startsWith("old version") && !name.startsWith("env file")) {
+			// 資料庫與設定沒有都還原之前，不可起舊版
 			assertTrue(world.events.stream().noneMatch(line -> line.contains("NGINX_WEBUI_VERSION=5.10.22 ") && line.contains(" up -d ")));
 		}
 	}
@@ -787,7 +788,7 @@ class UpgradeJobTest {
 
 	/** 在退回的每一步之前、一半、之後中斷，重啟後再在同樣遠的地方中斷一次，最後都要完整退回，途中不能弄丟任何一份。 */
 	@ParameterizedTest
-	@org.junit.jupiter.params.provider.EnumSource(World.Crashes.class)
+	@EnumSource(World.Crashes.class)
 	void rollbackCanBeInterruptedAnywhere(World.Crashes when) throws Exception {
 		World calm = new World(Files.createDirectory(dir.resolve("calm")));
 		calm.executed();
@@ -840,7 +841,7 @@ class UpgradeJobTest {
 		world.usedAgain = true;
 		world.databases.put(World.LIVE, "OLD and more");
 		Files.writeString(world.home.resolve("nginx.conf"), "changed by the old version");
-		new BackupStore(world.root.resolve("backup"), world.home, world, world.host.compose(1), () -> 0, world.clock).removeReplaced("job-1");
+		world.backups().removeReplaced("job-1");
 		world.tasks.clear();
 		world.job().resume();
 		world.work();
@@ -849,17 +850,138 @@ class UpgradeJobTest {
 		assertEquals("changed by the old version", Files.readString(world.home.resolve("nginx.conf")));
 	}
 
-	@Test
-	void leftoversThatCannotBeRemovedDoNotChangeTheResult() throws Exception {
+	@ParameterizedTest
+	@ValueSource(strings = { "database", "settings", "database and settings" })
+	void leftoversThatCannotBeRemovedDoNotChangeTheResult(String left) throws Exception {
 		World world = new World(dir);
 		world.executed();
 		world.useTheNewVersion();
-		world.host.overrides.put(BackupStore.DROP_FAILED, World.FAILED);
+		boolean database = left.contains("database");
+		boolean settings = left.contains("settings");
+		if (database) {
+			world.host.overrides.put(BackupStore.DROP_FAILED, World.FAILED);
+		}
+		world.keepOldSettings = settings;
 		world.send(Op.rollback);
-		world.work();
+		PrintStream err = System.err;
+		ByteArrayOutputStream log = new ByteArrayOutputStream();
+		System.setErr(new PrintStream(log, true, StandardCharsets.UTF_8));
+		try {
+			world.work();
+		} finally {
+			System.setErr(err);
+		}
 		assertEquals(Result.rolledBack, world.progress().result);
 		assertEquals("OLD", world.databases.get(World.LIVE));
-		assertEquals(world.oldSettings, world.settings());
+		assertEquals(world.oldSettings, world.withoutOwnFolders());
+		// 一個刪不掉不影響另一個，日誌只寫真的留下來的
+		assertEquals(database ? 2 : 1, world.databases.size());
+		assertEquals(settings, !world.oldSettings.equals(world.settings()));
+		String text = log.toString(StandardCharsets.UTF_8);
+		assertEquals(database, text.contains("the replaced database was not removed"), text);
+		assertEquals(settings, text.contains("the replaced settings were not removed"), text);
+	}
+
+	/** 上次同編號的退回失敗留下的東西，不可當成這次已經還原，也不可刪掉。 */
+	@Test
+	void aReusedJobIdDoesNotMistakeTheLeftoversOfAnEarlierRollback() throws Exception {
+		World world = new World(dir);
+		world.executed();
+		world.useTheNewVersion();
+		world.oldVersionWorks = false;
+		world.send(Op.rollback);
+		world.work();
+		assertEquals(Result.failed, world.progress().result);
+		world.databases.replaceAll((name, content) -> name.equals(World.LIVE) ? content : "left by the first rollback");
+		Map<String, String> databases = new TreeMap<>(world.databases);
+		assertEquals(2, databases.size());
+		Map<String, String> folders = world.settings();
+		folders.keySet().removeIf(name -> !name.startsWith(BackupStore.OWN));
+		assertFalse(folders.isEmpty());
+		// 之後的備份把它擠掉
+		world.backups().delete(world.backup());
+		world.host.images.replaceAll((service, image) -> image.replace(":5.10.22", ":latest"));
+
+		world.oldVersionWorks = true;
+		world.clock.advance(Duration.ofMinutes(1));
+		world.job = "job-2";
+		world.prepared();
+		world.send(Op.rollback);
+		world.clock.advance(Duration.ofMinutes(1));
+		world.job = "job-1";
+		world.executed();
+		world.useTheNewVersion();
+		world.send(Op.rollback);
+		world.work();
+
+		assertEquals(Result.rolledBack, world.progress().result);
+		assertEquals("OLD", world.databases.get(World.LIVE));
+		assertEquals(world.oldSettings, world.withoutOwnFolders());
+		assertEquals(databases, world.databases);
+		Map<String, String> left = world.settings();
+		left.keySet().removeIf(name -> !name.startsWith(BackupStore.OWN));
+		assertEquals(folders, left);
+	}
+
+	/** 資料庫換不了、正在收拾時又中斷：重啟後不可把只剩一半的設定當成完整的。 */
+	@ParameterizedTest
+	@EnumSource(World.Crashes.class)
+	void aFailedSwapCanBeInterruptedAnywhere(World.Crashes when) throws Exception {
+		World calm = new World(Files.createDirectory(dir.resolve("calm")));
+		calm.executed();
+		calm.useTheNewVersion();
+		calm.failSwap = true;
+		calm.send(Op.rollback);
+		int first = calm.steps;
+		calm.work();
+		assertEquals(Result.failed, calm.progress().result);
+		int steps = calm.steps - first;
+		for (int step = 1; step <= steps; step++) {
+			World world = new World(Files.createDirectory(dir.resolve("step-" + step)));
+			world.executed();
+			world.useTheNewVersion();
+			world.failSwap = true;
+			world.send(Op.rollback);
+			world.crash(when, step);
+			assertThrows(World.Crash.class, world::work, when + " step " + step);
+			world.assertNothingLost();
+			world.tasks.clear();
+			world.failSwap = false;
+			world.job().resume();
+			world.work();
+			world.assertRolledBack(null, null);
+		}
+	}
+
+	/** 設定換到一半中斷，重啟後資料庫又沒有回應：兩份設定都要留著。 */
+	@Test
+	void aFailureHalfwayThroughTheSettingsKeepsBothCopies() throws Exception {
+		int halfway = 0;
+		for (int step = 1; step <= 40; step++) {
+			World world = new World(Files.createDirectory(dir.resolve("step-" + step)));
+			world.executed();
+			world.useTheNewVersion();
+			world.send(Op.rollback);
+			world.crash(World.Crashes.AFTER, step);
+			try {
+				world.work();
+				break;
+			} catch (World.Crash e) {
+				world.tasks.clear();
+			}
+			Map<String, String> before = world.settings();
+			if (Files.exists(world.backup().resolve(BackupStore.RESTORED))
+					|| before.keySet().stream().noneMatch(name -> name.startsWith(BackupStore.OWN + "move-") || name.startsWith(BackupStore.OWN + "old-"))) {
+				continue;
+			}
+			halfway++;
+			world.host.overrides.put(BackupStore.DATABASES, World.FAILED);
+			world.job().resume();
+			world.work();
+			assertEquals(Result.failed, world.progress().result);
+			assertEquals(before, world.settings());
+		}
+		assertTrue(halfway > 5, halfway + " steps");
 	}
 
 	@Test
@@ -1219,6 +1341,8 @@ class UpgradeJobTest {
 		boolean failUp;
 		boolean failSwap;
 		boolean loseSwapAnswer;
+		/** 移開的設定刪不掉。 */
+		boolean keepOldSettings;
 		/** 退回的舊版已經寫過新資料。 */
 		boolean usedAgain;
 		/** 遇到含這段文字的指令就中斷。 */
@@ -1292,7 +1416,23 @@ class UpgradeJobTest {
 		/** 每次都是新的，和升版服務重啟一樣，只看得到磁碟上的東西。 */
 		UpgradeJob job() throws IOException {
 			ComposeCommand compose = new ComposeCommand(this, "self", 1);
-			BackupStore backups = new BackupStore(root.resolve("backup"), home, this, compose, () -> 1L << 40, clock) {
+			HealthCheck health = new HealthCheck(null, null, null, null) {
+				@Override
+				boolean run(BackupStore.Context context, String version) {
+					after(step("health " + version));
+					return stopped.isEmpty() && version.equals(host.version) && (version.equals("5.10.22") ? oldVersionWorks : newVersionWorks);
+				}
+
+				@Override
+				boolean databaseReady() {
+					return databaseReady;
+				}
+			};
+			return new UpgradeJob(root.resolve("upgrade"), compose, backups(), health, compose::runningVersion, () -> own, () -> LATEST, clock, tasks::add);
+		}
+
+		BackupStore backups() {
+			return new BackupStore(root.resolve("backup"), home, this, new ComposeCommand(this, "self", 1), () -> 1L << 40, clock) {
 				@Override
 				void move(Path from, Path to) throws IOException {
 					Crashes now = step("move " + from + " " + to);
@@ -1310,23 +1450,13 @@ class UpgradeJobTest {
 						Files.delete(all(folder).get(0));
 						throw new Crash();
 					}
+					if (keepOldSettings && folder.getFileName().toString().startsWith(BackupStore.OWN + "old-")) {
+						throw new IOException("cannot delete");
+					}
 					super.delete(folder);
 					after(now);
 				}
 			};
-			HealthCheck health = new HealthCheck(null, null, null, null) {
-				@Override
-				boolean run(BackupStore.Context context, String version) {
-					after(step("health " + version));
-					return stopped.isEmpty() && version.equals(host.version) && (version.equals("5.10.22") ? oldVersionWorks : newVersionWorks);
-				}
-
-				@Override
-				boolean databaseReady() {
-					return databaseReady;
-				}
-			};
-			return new UpgradeJob(root.resolve("upgrade"), compose, backups, health, compose::runningVersion, () -> own, () -> LATEST, clock, tasks::add);
 		}
 
 		UpgradeProgress send(Op op) throws IOException {

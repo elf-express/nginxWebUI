@@ -394,7 +394,7 @@ public class UpgradeJob {
 		try {
 			backups.removeReplaced(jobId);
 		} catch (IOException | RuntimeException e) {
-			UpgraderMain.log("the replaced database or settings were not removed: " + e);
+			UpgraderMain.log("the replaced database and settings were not removed: " + e);
 		}
 		finish(Result.rolledBack);
 	}

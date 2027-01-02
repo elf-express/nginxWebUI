@@ -172,24 +172,48 @@ class BackupStoreTest {
 	}
 
 	@Test
-	void databaseNamesFitPostgresAndStayTheSame() throws Exception {
+	void leftoversAreNamedAfterTheirOwnBackup() throws Exception {
 		List<DockerCli.Command> commands = new ArrayList<>();
 		BackupStore store = store(command -> {
 			commands.add(command);
+			if (command.args().get(0).equals("sync")) {
+				return new DockerCli.Result(0, "", "");
+			}
 			return command.args().contains(BackupStore.DATABASES) ? new DockerCli.Result(0, "0 1\n", "") : host.run(command);
 		});
-		for (String jobId : List.of("a".repeat(64), "a".repeat(63) + "b", "a".repeat(64))) {
-			// 正式的資料庫不見時什麼都不做
+		String longest = "a".repeat(64);
+		store.create(longest, CONTEXT);
+		store.create("a".repeat(63) + "b", CONTEXT);
+		// 正式的資料庫不見時什麼都不換
+		for (String jobId : List.of(longest, "a".repeat(63) + "b", longest)) {
 			assertThrows(IOException.class, () -> store.restore(jobId));
 		}
+		// 同一個編號的新備份
+		store.delete(root.resolve(longest));
+		store.create(longest, CONTEXT);
+		assertThrows(IOException.class, () -> store.restore(longest));
+
 		List<List<String>> names = commands.stream().filter(command -> command.args().contains(BackupStore.DATABASES))
 				.map(command -> command.args().subList(command.args().size() - 2, command.args().size())).toList();
-		assertEquals(3, names.size());
+		assertEquals(4, names.size());
 		assertEquals(names.get(0), names.get(2));
-		assertNotEquals(names.get(0), names.get(1));
+		assertEquals(3, Set.copyOf(names).size());
 		assertTrue(names.stream().flatMap(List::stream).allMatch(name -> name.matches("nwui_(restored|failed)_[0-9a-f]{32}")), names.toString());
+		// 資料夾與資料庫用同一個雜湊
+		assertEquals(names.stream().map(pair -> BackupStore.OWN + "unpack-" + pair.get(0).substring("nwui_restored_".length())).toList(),
+				commands.stream().filter(command -> command.args().contains("-xpf")).map(command -> Path.of(command.args().get(3)).getFileName().toString()).toList());
 		assertTrue(commands.stream().noneMatch(command -> command.args().contains(BackupStore.CREATE_RESTORED) || command.args().contains(BackupStore.SWAP)));
 		assertEquals(Set.of("nginx.conf"), Set.of(home.toFile().list()));
+	}
+
+	@Test
+	void aBackupWithoutItsTimeIsNotRestored() throws Exception {
+		BackupStore store = store(host);
+		Path context = store.create("job-1", CONTEXT).resolve("context.json");
+		Files.writeString(context, Files.readString(context).replaceAll(",\"createdAt\":\\d+", ""));
+		int before = host.lines().size();
+		assertThrows(IOException.class, () -> store.restore("job-1"));
+		assertEquals(before, host.lines().size());
 	}
 
 	@Test

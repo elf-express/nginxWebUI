@@ -238,8 +238,9 @@ public class ComposeCommand {
 						.filter(id -> !id.isEmpty()).forEach(command::add);
 			}
 		}
-		if (command.size() > fixed) {
-			output(DockerCli.Command.of(command).withTimeout(Duration.ofSeconds(3L * STOP_SECONDS)));
+		int containers = command.size() - fixed;
+		if (containers > 0) {
+			output(DockerCli.Command.of(command).withTimeout(Duration.ofSeconds((2L + containers) * STOP_SECONDS)));
 		}
 	}
 

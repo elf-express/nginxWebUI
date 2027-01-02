@@ -49,6 +49,8 @@ public class BackupStore {
 	static final Set<String> SKIPPED = Set.of("ha", "log", "crowdsec-waf");
 	/** 退回時放在設定資料夾裡的自己的資料夾；要在同一個資料卷才能改名。 */
 	static final String OWN = ".nwui-upgrade-";
+	private static final String RESTORED_DATABASE = "nwui_restored_";
+	private static final String FAILED_DATABASE = "nwui_failed_";
 	/** 資料庫與設定都還原好之後才有的檔。 */
 	static final String RESTORED = "restored";
 	static final long MARGIN = 2L << 30;
@@ -212,12 +214,23 @@ public class BackupStore {
 	}
 
 	/**
-	 * 還原資料庫與設定，每一步都可以中斷後重做：做到哪裡看資料庫與資料夾的現況。換下來的都留著，由 {@link #removeReplaced} 刪。
-	 * 呼叫前用到它們的容器都要先停。
+	 * 解開設定 → 還原並互換資料庫 → 互換設定，所以任何一份備份壞掉時兩邊都沒動。每一步都可以中斷後重做：
+	 * 做到哪裡看資料庫與資料夾的現況。換下來的都留著，由 {@link #removeReplaced} 刪。呼叫前用到它們的容器都要先停。
 	 */
 	void restore(String jobId) throws IOException {
-		restoreDatabase(jobId);
-		restoreSettings(jobId);
+		String key = key(jobId);
+		unpackSettings(jobId, key);
+		try {
+			restoreDatabase(jobId, key);
+		} catch (IOException e) {
+			try {
+				discardUnpacked(key);
+			} catch (IOException left) {
+				UpgraderMain.log("the unpacked settings were not removed: " + left);
+			}
+			throw e;
+		}
+		swapSettings(key);
 		Path marker = folder(jobId).resolve(RESTORED);
 		if (!Files.exists(marker)) {
 			force(create(marker));
@@ -230,17 +243,17 @@ public class BackupStore {
 	}
 
 	/** 先還原到另一個名稱，成功才和正式的互換；失敗時正式的資料庫完全沒動。 */
-	private void restoreDatabase(String jobId) throws IOException {
-		if (databaseReplaced(jobId)) {
+	private void restoreDatabase(String jobId, String key) throws IOException {
+		if (databaseReplaced(key)) {
 			return;
 		}
-		maintain(CREATE_RESTORED, jobId);
+		maintain(CREATE_RESTORED, key);
 		try {
-			output(DockerCli.Command.of("docker", "exec", "-i", postgres(), "sh", "-c", RESTORE, "sh", database("restored", jobId))
+			output(DockerCli.Command.of("docker", "exec", "-i", postgres(), "sh", "-c", RESTORE, "sh", RESTORED_DATABASE + key)
 					.withStdin(folder(jobId).resolve(DATABASE)).withTimeout(LIMIT));
 		} catch (IOException e) {
 			try {
-				maintain(DROP_RESTORED, jobId);
+				maintain(DROP_RESTORED, key);
 			} catch (IOException left) {
 				UpgraderMain.log("the unfinished database was not removed: " + left.getMessage());
 			}
@@ -248,11 +261,11 @@ public class BackupStore {
 		}
 		for (int attempt = 1;; attempt++) {
 			try {
-				maintain(SWAP, jobId);
+				maintain(SWAP, key);
 				return;
 			} catch (IOException e) {
 				// 剛踢掉的連線可能又連回來；也可能已經換好，只是沒收到回應
-				if (databaseReplaced(jobId)) {
+				if (databaseReplaced(key)) {
 					return;
 				}
 				if (attempt == SWAP_ATTEMPTS) {
@@ -263,38 +276,55 @@ public class BackupStore {
 	}
 
 	/** 失敗名已存在就是互換過了。正式的不見時什麼都不做，留給人處理。 */
-	private boolean databaseReplaced(String jobId) throws IOException {
-		return switch (maintain(DATABASES, jobId).strip()) {
+	private boolean databaseReplaced(String key) throws IOException {
+		return switch (maintain(DATABASES, key).strip()) {
 			case "1 0" -> false;
 			case "1 1" -> true;
 			default -> throw new IOException("the database is missing");
 		};
 	}
 
+	/** unpack（解壓中）→ new（完整的備份）。有 old 就表示 new 已經開始移進來，不可再解一次。 */
+	private void unpackSettings(String jobId, String key) throws IOException {
+		Path restored = own("new", key);
+		if (exists(own("old", key)) || exists(restored)) {
+			return;
+		}
+		Path unpacking = own("unpack", key);
+		delete(unpacking);
+		Files.createDirectory(unpacking, PRIVATE);
+		try {
+			output(DockerCli.Command.of("tar", "--numeric-owner", "-C", unpacking.toString(), "-xpf", folder(jobId).resolve(SETTINGS).toString())
+					.withTimeout(LIMIT));
+			// 改名後就當成完整的，內容要先寫到磁碟
+			output(DockerCli.Command.of("sync", "-f", unpacking.toString()).withTimeout(LIMIT));
+		} catch (IOException e) {
+			delete(unpacking);
+			throw e;
+		}
+		move(unpacking, restored);
+	}
+
+	/** 資料庫沒有還原成功，解開的設定用不到了。已經開始互換設定就不能刪；先改名，刪到一半中斷時才不會被當成完整的。 */
+	private void discardUnpacked(String key) throws IOException {
+		Path restored = own("new", key);
+		if (!exists(restored) || exists(own("move", key)) || exists(own("old", key))) {
+			return;
+		}
+		Path unpacking = own("unpack", key);
+		move(restored, unpacking);
+		delete(unpacking);
+	}
+
 	/**
-	 * 最上層逐項改名：unpack（解壓中）→ new（完整的備份）→ 現有的全移到 move → 改名成 old → new 的全移進來。
+	 * 最上層逐項改名：現有的全移到 move → 改名成 old → new 的全移進來。
 	 * 有 old 就表示留在原處的已經是還原的，不會再移走。
 	 */
-	private void restoreSettings(String jobId) throws IOException {
-		Path restored = own("new", jobId);
-		Path old = own("old", jobId);
+	private void swapSettings(String key) throws IOException {
+		Path restored = own("new", key);
+		Path old = own("old", key);
 		if (!exists(old)) {
-			if (!exists(restored)) {
-				Path unpacking = own("unpack", jobId);
-				delete(unpacking);
-				Files.createDirectory(unpacking, PRIVATE);
-				try {
-					output(DockerCli.Command.of("tar", "--numeric-owner", "-C", unpacking.toString(), "-xpf", folder(jobId).resolve(SETTINGS).toString())
-							.withTimeout(LIMIT));
-					// 改名後就當成完整的，內容要先寫到磁碟
-					output(DockerCli.Command.of("sync", "-f", unpacking.toString()).withTimeout(LIMIT));
-				} catch (IOException e) {
-					delete(unpacking);
-					throw e;
-				}
-				move(unpacking, restored);
-			}
-			Path moving = own("move", jobId);
+			Path moving = own("move", key);
 			if (!exists(moving)) {
 				Files.createDirectory(moving, PRIVATE);
 			}
@@ -321,34 +351,46 @@ public class BackupStore {
 		move(file, exists(target) ? folder.resolve(OWN + UUID.randomUUID()) : target);
 	}
 
-	/** 退回後確認正常才呼叫：刪掉換下來的資料庫與設定。 */
+	/** 退回後確認正常才呼叫：刪掉換下來的資料庫與設定。一個刪不掉不影響另一個，只寫日誌。 */
 	void removeReplaced(String jobId) throws IOException {
+		String key = key(jobId);
 		try {
-			maintain(DROP_FAILED, jobId);
-		} catch (IOException e) {
-			delete(own("old", jobId));
-			throw e;
+			maintain(DROP_FAILED, key);
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("the replaced database was not removed: " + FAILED_DATABASE + key + ": " + e);
 		}
-		delete(own("old", jobId));
-	}
-
-	private Path own(String step, String jobId) throws IOException {
-		return home.resolve(OWN + step + "-" + folder(jobId).getFileName());
-	}
-
-	/** 同一個作業每次都一樣，重做時才找得到；雜湊後長度固定，不超過 PostgreSQL 的 63 位元組。 */
-	private static String database(String kind, String jobId) {
+		Path old = own("old", key);
 		try {
-			byte[] hash = MessageDigest.getInstance("SHA-256").digest(jobId.getBytes(StandardCharsets.UTF_8));
-			return "nwui_" + kind + "_" + HexFormat.of().formatHex(hash, 0, 16);
+			delete(old);
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("the replaced settings were not removed: " + old + ": " + e);
+		}
+	}
+
+	private Path own(String step, String key) {
+		return home.resolve(OWN + step + "-" + key);
+	}
+
+	/**
+	 * 還原時用的資料庫與資料夾名稱的結尾。同一份備份每次都一樣，重做時才找得到；編號可能重用，
+	 * 所以加上備份的時間，才不會把別次留下的當成自己的。雜湊後長度固定，不超過 PostgreSQL 的 63 位元組。
+	 */
+	private String key(String jobId) throws IOException {
+		Long createdAt = read(folder(jobId)).getLong("createdAt");
+		if (createdAt == null) {
+			throw new IOException("invalid backup context");
+		}
+		try {
+			byte[] hash = MessageDigest.getInstance("SHA-256").digest((jobId + " " + createdAt).getBytes(StandardCharsets.UTF_8));
+			return HexFormat.of().formatHex(hash, 0, 16);
 		} catch (NoSuchAlgorithmException e) {
 			throw new IllegalStateException(e);
 		}
 	}
 
-	private String maintain(String sql, String jobId) throws IOException {
+	private String maintain(String sql, String key) throws IOException {
 		// 建立與刪除資料庫可能要等 checkpoint
-		return output(inPostgres(MAINTAIN, sql, database("restored", jobId), database("failed", jobId)).withTimeout(LIMIT));
+		return output(inPostgres(MAINTAIN, sql, RESTORED_DATABASE + key, FAILED_DATABASE + key).withTimeout(LIMIT));
 	}
 
 	private static boolean exists(Path file) {
