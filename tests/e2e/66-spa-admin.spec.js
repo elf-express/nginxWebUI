@@ -500,8 +500,9 @@ test.describe('administrator accounts', () => {
       await expect(groupTree(page)).toBeVisible();
     }
 
+    // Playwright may scroll the page behind the dialog, which moves the open dropdown over other fields, so close it by moving focus
     async function closeGroups(page) {
-      await modal(page).getByLabel(messages['adminStr.name'], { exact: true }).click();
+      await modal(page).getByLabel(messages['adminStr.name'], { exact: true }).focus();
       await expect(groupTree(page)).toBeHidden();
     }
 
