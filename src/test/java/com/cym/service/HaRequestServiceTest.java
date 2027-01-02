@@ -43,6 +43,7 @@ import com.cym.config.VersionConfig;
 import com.cym.controller.adminPage.HaController;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
+import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.HaRequestService.HaRequest;
 import com.cym.service.HaRequestService.Result;
@@ -1038,13 +1039,42 @@ class HaRequestServiceTest {
 				@Override
 				public Failure enablePair(HaRequest request) {
 					if (error) {
-						throw new StackOverflowError(request.key());
+						throw new StackOverflowError("forced error");
 					}
-					throw new IllegalStateException(request.key());
+					throw new IllegalStateException("forced failure");
 				}
 			};
 			assertEndsAsFailed("haFailed", null, true);
 			first.requests.haEnableService = real;
+		}
+	}
+
+	/** 請備機解除時出錯也要撤回，否則備機會帶著授權停在「已確認」 */
+	@Test
+	void releaseFails_standbyStillGetsTheWithdraw() throws Exception {
+		useBackground(new CountDownLatch(0));
+		HaEnableService real = first.requests.haEnableService;
+		int withdrawn = 0;
+		for (boolean error : List.of(false, true)) {
+			requested();
+			first.requests.haEnableService = new HaEnableService() {
+				@Override
+				public Failure enablePair(HaRequest request) {
+					return new Failure("remoteStr.haUsed", null);
+				}
+
+				@Override
+				boolean releaseStandby(Remote b) {
+					if (error) {
+						throw new StackOverflowError("forced error");
+					}
+					throw new IllegalStateException("forced failure");
+				}
+			};
+			assertEndsAsFailed("haUsed", null, false);
+			first.requests.haEnableService = real;
+			assertEquals(++withdrawn, second.received(WITHDRAW).size());
+			assertEquals(0, second.received(RELEASE).size());
 		}
 	}
 
@@ -1053,7 +1083,7 @@ class HaRequestServiceTest {
 		CountDownLatch go = new CountDownLatch(1);
 		useBackground(go);
 		first.requests.starter = request -> {
-			throw new IllegalStateException("cannot start " + request.key());
+			throw new IllegalStateException("cannot start");
 		};
 		requested();
 		assertNull(confirm(PRIMARY, STANDBY, VIP).key());

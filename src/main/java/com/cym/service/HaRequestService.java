@@ -601,13 +601,19 @@ public class HaRequestService {
 		});
 	}
 
-	/** 請備機解除、撤回要求，最後才記下結果：階段變成未啟用時備機已經處理過了。沒有送到時備機的授權會自己過期 */
+	/**
+	 * 請備機解除、撤回要求，最後才記下結果：階段變成未啟用時備機已經處理過了。前一步失敗仍做下一步；沒有送到時備機的授權會自己過期。
+	 */
 	private void undoEnabling(HaRequest request, LastResult result) {
 		try {
 			haEnableService.releaseStandby(HaPeerService.peer(request));
+		} catch (RuntimeException | Error e) {
+			logger.warn("cannot release the standby ({})", e.getClass().getSimpleName());
+		}
+		try {
 			withdrawFromPeer(request);
 		} catch (RuntimeException | Error e) {
-			logger.warn("cannot undo the request on the standby ({})", e.getClass().getSimpleName());
+			logger.warn("cannot withdraw the request from the standby ({})", e.getClass().getSimpleName());
 		}
 		try {
 			finishEnabling(request, result);
