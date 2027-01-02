@@ -13,7 +13,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertConfig, loadConfig } from './lib/config.mjs';
+import { ALL_UPSTREAMS, assertConfig, loadConfig, parseTickets } from './lib/config.mjs';
 import { Harness } from './lib/harness.mjs';
 import { NodeClient } from './lib/node-agent.mjs';
 import { runEnvCheck } from './env-check.mjs';
@@ -27,6 +27,7 @@ function parseArgs(argv) {
     continueOnFailure: false,
     only: null,
     from: null,
+    upstream: null,
   };
   for (const arg of argv) {
     if (arg === '--env-only') args.envOnly = true;
@@ -35,9 +36,15 @@ function parseArgs(argv) {
     else if (arg === '--continue-on-failure') args.continueOnFailure = true;
     else if (arg.startsWith('--only=')) args.only = arg.slice('--only='.length).split(',').filter(Boolean);
     else if (arg.startsWith('--from=')) args.from = arg.slice('--from='.length);
+    else if (arg.startsWith('--upstream=')) args.upstream = parseTickets(arg.slice('--upstream='.length));
     else throw new Error(`未知參數 ${arg}`);
   }
   return args;
+}
+
+function scenarioNeeds(scenario) {
+  if (!scenario.needs) return [];
+  return Array.isArray(scenario.needs) ? scenario.needs : [scenario.needs];
 }
 
 function chooseScenarios(args) {
@@ -54,15 +61,20 @@ function chooseScenarios(args) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.list) {
-    for (const s of SCENARIOS) console.log(`${s.id}\t${s.title}`);
+    for (const s of SCENARIOS) {
+      const needs = scenarioNeeds(s);
+      console.log(`${s.id}\t${s.title}${needs.length ? `\tneeds=${needs.join(',')}` : ''}`);
+    }
     return 0;
   }
 
   const cfg = loadConfig();
+  if (args.upstream) cfg.upstreams = args.upstream;
   fs.mkdirSync(cfg.evidenceDir, { recursive: true });
-  const t = new Harness({ evidenceDir: cfg.evidenceDir, title: 'E-1003 主備組雙機整合測試' });
+  const t = new Harness({ evidenceDir: cfg.evidenceDir, title: 'E-1003 主備組雙機整合測試', upstreams: cfg.upstreams });
   t.log(`受測主機 ${cfg.primary}（主） / ${cfg.standby}（備），VIP ${cfg.vip}，SSH ${cfg.sshUser}`);
   t.log(`證據目錄 ${cfg.evidenceDir}`);
+  t.log(`上游單（視為已合併）：${(cfg.upstreams || ALL_UPSTREAMS).join('、')}`);
 
   try {
     assertConfig(cfg);
@@ -73,7 +85,7 @@ async function main() {
 
   const primary = new NodeClient(cfg, cfg.primary, { label: '主機' });
   const standby = new NodeClient(cfg, cfg.standby, { label: '備機' });
-  const ctx = { t, cfg, primary, standby, state: {} };
+  const ctx = { t, cfg, primary, standby, state: { currentPass: cfg.adminPass } };
 
   const summaryFile = path.join(cfg.evidenceDir, 'summary.json');
   let envFailed = false;
@@ -91,6 +103,12 @@ async function main() {
   if (!envFailed && !args.envOnly) {
     const selected = chooseScenarios(args);
     for (const scenario of selected) {
+      const missing = t.missingNeeds(scenarioNeeds(scenario));
+      if (missing.length) {
+        t.pending(`scenario:${scenario.id}`, missing, `待上游 ${missing.join('、')}（整個情境略過）`);
+        t.event('scenario-done', { id: scenario.id, ok: true, pending: true, needs: missing });
+        continue;
+      }
       t.log(`=== 情境 ${scenario.id}：${scenario.title}`);
       t.event('scenario-start', { id: scenario.id });
       try {
@@ -122,6 +140,7 @@ async function main() {
 
   const summary = t.summary();
   summary.envFailed = envFailed;
+  summary.upstreams = cfg.upstreams || ALL_UPSTREAMS;
   summary.scenarios = SCENARIOS.map((s) => s.id);
   fs.writeFileSync(summaryFile, `${JSON.stringify(summary, null, 2)}\n`);
   t.log(`摘要：${summaryFile}`);

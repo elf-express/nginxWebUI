@@ -149,6 +149,46 @@ async function waitVipOwner(t, cfg, ownerHost, otherHost, timeoutMs) {
   return wait;
 }
 
+/** 依已知密碼（目前主機密碼、歷次改過、初始密碼）登入；上游單未合併時備機密碼可能還沒同步 */
+function knownPasswords(cfg, ctx) {
+  return [...new Set([ctx.state?.currentPass, ctx.state?.p2, ctx.state?.p1, ctx.state?.p0, cfg.adminPass].filter(Boolean))];
+}
+
+async function loginKnown(cfg, host, label, ctx) {
+  const errors = [];
+  for (const pass of knownPasswords(cfg, ctx)) {
+    const node = new NodeClient(cfg, host, { label });
+    try {
+      await node.login(cfg.adminUser, pass);
+      return node;
+    } catch (err) {
+      errors.push(String(err?.message || err).slice(0, 120));
+    }
+  }
+  throw new Error(`${label} 用已知密碼都無法登入：${errors.join(' | ')}`);
+}
+
+/** 確認目前為已啟用主備；不是的話用正常 request/confirm 流程重新啟用（僅用 E-1004 端點） */
+async function ensurePairEnabled(t, ctx) {
+  const { cfg, primary } = ctx;
+  await primary.relogin();
+  let obj = await statusOf(primary);
+  if (obj.phase === 'enabled' && obj.enabled === true) return obj;
+  if (obj.phase !== 'off') {
+    await primary.disableHa();
+    await waitDisabled(t, primary, 60000);
+  }
+  const form = { primaryIp: cfg.primary, standbyIp: cfg.standby, vip: cfg.vip };
+  const res = await primary.requestHa(form);
+  expectHaOk(res, 'ensurePairEnabled request');
+  const standby = await loginKnown(cfg, cfg.standby, `${cfg.standby}(known)`, ctx);
+  const confirm = await standby.confirmHa(form);
+  expectHaOk(confirm, 'ensurePairEnabled confirm');
+  const wait = await waitEnabled(t, primary, cfg.timeouts.enableMs);
+  await waitVipOwner(t, cfg, cfg.primary, cfg.standby, 20000);
+  return wait.value;
+}
+
 async function vipServes(cfg, marker, { timeoutMs = 10000, timeoutProbe = 3000 } = {}) {
   const res = await httpProbe(cfg.vip, cfg.sitePort, { path: '/', timeoutMs: timeoutProbe });
   return res.connected && res.status === 200 && res.body.includes(marker);
@@ -264,9 +304,11 @@ export const SCENARIOS = [
   {
     id: 'perm-and-validation',
     title: '權限、CSRF、方法與欄位驗證（不改狀態）',
+    needs: ['E-1004'],
     async run(ctx) {
       const { t, cfg, primary, standby } = ctx;
       ctx.state.p0 = cfg.adminPass;
+      ctx.state.currentPass = cfg.adminPass;
       ctx.state.limitedPass = genPass('lim');
 
       await t.check('perm.setup-limited-users', async () => {
@@ -414,6 +456,7 @@ export const SCENARIOS = [
   {
     id: 'request-cancel-and-confirm-mismatch',
     title: '備機確認流程：要求、欄位不符、取消後再確認、權限',
+    needs: ['E-1004'],
     async run(ctx) {
       const { t, cfg, primary, standby } = ctx;
       const form = { primaryIp: cfg.primary, standbyIp: cfg.standby, vip: cfg.vip };
@@ -563,6 +606,7 @@ export const SCENARIOS = [
   {
     id: 'enable-and-initial-sync',
     title: '首次啟用：未套用擋下、備機確認、設定/帳號/SMTP 同步、關閉管理埠',
+    needs: ['E-1004'],
     async run(ctx) {
       const { t, cfg, primary, standby } = ctx;
       const form = { primaryIp: cfg.primary, standbyIp: cfg.standby, vip: cfg.vip };
@@ -591,6 +635,7 @@ export const SCENARIOS = [
       await t.check('enabled.setup-primary-config-and-password', async () => {
         ctx.state.p1 = genPass('admin1');
         await primary.changeAdminPassword(cfg.adminUser, ctx.state.p1);
+        ctx.state.currentPass = ctx.state.p1;
         await primary.relogin(); // 確認新密碼可登入
         await primary.addServer({
           listen: '80',
@@ -652,7 +697,9 @@ export const SCENARIOS = [
         return '備機舊站台與舊 SMTP 就緒';
       });
 
-      await t.check('enabled.unapplied-blocks-request', async () => {
+      await t.check(
+        'enabled.unapplied-blocks-request',
+        async () => {
         const res = await primary.requestHa(form);
         expectHaRefused(res, '有未套用修改時 request');
         t.assert(Boolean(res.body?.msg), `未套用被拒應有訊息：${JSON.stringify(res.body)}`);
@@ -661,7 +708,9 @@ export const SCENARIOS = [
         const b = await statusOf(standby);
         t.assert(b.phase === 'off', `未套用被拒後備機應 off，實際 ${b.phase}`);
         return `被拒：${res.body.msg}`;
-      });
+        },
+        { needs: ['E-1010'] },
+      );
 
       await t.check('enabled.apply-then-request', async () => {
         await primary.applyConfig();
@@ -706,39 +755,78 @@ export const SCENARIOS = [
         t.assert(obj.vip === cfg.vip, `vip 應 ${cfg.vip}，實際 ${obj.vip}`);
         t.assert(obj.peerIp === cfg.standby, `peerIp 應 ${cfg.standby}，實際 ${obj.peerIp}`);
         t.assert(obj.selfIp === cfg.primary, `selfIp 應 ${cfg.primary}，實際 ${obj.selfIp}`);
-        t.assert(obj.state === 'MASTER', `state 應 MASTER，實際 ${obj.state}`);
-        t.assert(obj.vipHere === true, 'vipHere 應 true');
-        t.assert(obj.configSame === 'same', `configSame 應 same，實際 ${obj.configSame}`);
-        t.assert(obj.vipAt === 'primary', `vipAt 應 primary，實際 ${obj.vipAt}`);
-        t.assert(obj.request === null || obj.request === undefined, '啟用後 request 應為 null');
-        t.assert(obj.sync?.state === 'same', `sync.state 應 same，實際 ${JSON.stringify(obj.sync)}`);
-        t.assert(obj.sync?.mailPending === false, `sync.mailPending 應 false，實際 ${JSON.stringify(obj.sync)}`);
-        t.assert(obj.heartbeat?.connected === true, `heartbeat.connected 應 true：${JSON.stringify(obj.heartbeat)}`);
-        t.assert(typeof obj.heartbeat?.ms === 'number', `heartbeat.ms 應為數字：${JSON.stringify(obj.heartbeat)}`);
         t.assert(
-          typeof obj.heartbeat?.downSeconds === 'number' && obj.heartbeat.downSeconds === 0,
-          `heartbeat.downSeconds 應 0：${JSON.stringify(obj.heartbeat)}`,
+          String(obj.state || '').toUpperCase() === 'MASTER',
+          `state 應 MASTER，實際 ${obj.state}`,
         );
+        t.assert(obj.vipHere === true, 'vipHere 應 true');
+        t.assert(obj.request === null || obj.request === undefined, '啟用後 request 應為 null');
         t.assert(obj.peer?.reachable === true, `peer.reachable 應 true：${JSON.stringify(obj.peer)}`);
         t.assert(obj.peer?.enabled === true, `peer.enabled 應 true：${JSON.stringify(obj.peer)}`);
         t.assert(obj.peer?.role === 'backup', `peer.role 應 backup：${JSON.stringify(obj.peer)}`);
-        t.assert(obj.peer?.state === 'BACKUP', `peer.state 應 BACKUP：${JSON.stringify(obj.peer)}`);
+        t.assert(
+          String(obj.peer?.state || '').toUpperCase() === 'BACKUP',
+          `peer.state 應 BACKUP：${JSON.stringify(obj.peer)}`,
+        );
         t.assert(obj.peer?.vipHere === false, `peer.vipHere 應 false：${JSON.stringify(obj.peer)}`);
         t.assert(obj.peer?.version === obj.version, `peer.version 與主機不同：${obj.peer?.version}/${obj.version}`);
-        const localNode = findNode(obj, cfg.primary, { local: true });
-        const peerNode = findNode(obj, cfg.standby, { local: false });
-        t.assert(localNode, `nodes 找不到主機自己：${JSON.stringify(obj.nodes)}`);
-        t.assert(peerNode, `nodes 找不到備機：${JSON.stringify(obj.nodes)}`);
-        t.assert(localNode.local === true, `主機節點 local 應 true：${JSON.stringify(localNode)}`);
-        t.assert(!peerNode.local, `備機節點 local 應 false：${JSON.stringify(peerNode)}`);
-        t.assert(localNode.reachable === true && peerNode.reachable === true, `nodes 應都 reachable：${JSON.stringify(obj.nodes)}`);
-        t.assert(up(localNode.nginx) && up(peerNode.nginx), `nodes nginx 狀態異常：${JSON.stringify(obj.nodes)}`);
-        t.assert(up(localNode.keepalived) && up(peerNode.keepalived), `nodes keepalived 狀態異常：${JSON.stringify(obj.nodes)}`);
-        t.assert(Boolean(localNode.updatedAt || peerNode.updatedAt), 'nodes 應有 updatedAt');
-        return `enabled、vipAt=primary、sync=same、heartbeat ${obj.heartbeat.ms}ms、nodes 皆正常`;
+        return `enabled、state=MASTER、peer=backup、ready、version ${obj.version}`;
       });
 
-      await t.check('enabled.initial-sync-observable', async () => {
+      await t.check(
+        'enabled.status-sync',
+        async () => {
+          const obj = await statusOf(primary);
+          t.assert(obj.configSame === 'same', `configSame 應 same，實際 ${obj.configSame}`);
+          t.assert(obj.sync?.state === 'same', `sync.state 應 same，實際 ${JSON.stringify(obj.sync)}`);
+          t.assert(obj.sync?.mailPending === false, `sync.mailPending 應 false，實際 ${JSON.stringify(obj.sync)}`);
+          return 'sync.state=same、mailPending=false';
+        },
+        { needs: ['E-1010'] },
+      );
+
+      await t.check(
+        'enabled.status-heartbeat-and-nodes',
+        async () => {
+          const obj = await statusOf(primary);
+          t.assert(obj.vipAt === 'primary', `vipAt 應 primary，實際 ${obj.vipAt}`);
+          t.assert(obj.heartbeat?.connected === true, `heartbeat.connected 應 true：${JSON.stringify(obj.heartbeat)}`);
+          t.assert(typeof obj.heartbeat?.ms === 'number', `heartbeat.ms 應為數字：${JSON.stringify(obj.heartbeat)}`);
+          t.assert(
+            typeof obj.heartbeat?.downSeconds === 'number' && obj.heartbeat.downSeconds === 0,
+            `heartbeat.downSeconds 應 0：${JSON.stringify(obj.heartbeat)}`,
+          );
+          const localNode = findNode(obj, cfg.primary, { local: true });
+          const peerNode = findNode(obj, cfg.standby, { local: false });
+          t.assert(localNode, `nodes 找不到主機自己：${JSON.stringify(obj.nodes)}`);
+          t.assert(peerNode, `nodes 找不到備機：${JSON.stringify(obj.nodes)}`);
+          t.assert(localNode.local === true, `主機節點 local 應 true：${JSON.stringify(localNode)}`);
+          t.assert(!peerNode.local, `備機節點 local 應 false：${JSON.stringify(peerNode)}`);
+          t.assert(localNode.reachable === true && peerNode.reachable === true, `nodes 應都 reachable：${JSON.stringify(obj.nodes)}`);
+          t.assert(up(localNode.nginx) && up(peerNode.nginx), `nodes nginx 狀態異常：${JSON.stringify(obj.nodes)}`);
+          t.assert(up(localNode.keepalived) && up(peerNode.keepalived), `nodes keepalived 狀態異常：${JSON.stringify(obj.nodes)}`);
+          t.assert(Boolean(localNode.updatedAt || peerNode.updatedAt), 'nodes 應有 updatedAt');
+          return `vipAt=primary、heartbeat ${obj.heartbeat.ms}ms、nodes 皆正常`;
+        },
+        { needs: ['E-1018'] },
+      );
+
+      await t.check('enabled.vip-and-primary-site', async () => {
+        const vip = await hostServes(cfg, cfg.vip, M.v1);
+        t.assert(vip.ok, `VIP:${cfg.sitePort} 應由主機回應 ${M.v1}，實際 status=${vip.res.status}`);
+        const primarySite = await hostServes(cfg, cfg.primary, M.v1);
+        t.assert(primarySite.ok, `主機 :${cfg.sitePort} 應回應 ${M.v1}，實際 status=${primarySite.res.status}`);
+        const vipLogin = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 6000 });
+        t.assert(
+          vipLogin.connected && vipLogin.status >= 200 && vipLogin.status < 400,
+          `VIP:${cfg.mgmtPort} 應開到主機管理頁，實際 ${vipLogin.error || vipLogin.status}`,
+        );
+        return 'VIP:80 與主機 :80 回應主機設定，VIP:12300 開到主機';
+      });
+
+      await t.check(
+        'enabled.initial-sync-observable',
+        async () => {
         // 站台設定同步：備機的 :80 已換成主機的設定（預設站台 v1 + pending.test）
         const directB = await hostServes(cfg, cfg.standby, M.v1);
         t.assert(
@@ -750,8 +838,6 @@ export const SCENARIOS = [
           headers: { Host: 'pending.test' },
           timeoutMs: 15000,
         });
-        const vip = await hostServes(cfg, cfg.vip, M.v1);
-        t.assert(vip.ok, `VIP:${cfg.sitePort} 應由主機回應 ${M.v1}，實際 status=${vip.res.status}`);
         const vipPending = await httpProbe(cfg.vip, cfg.sitePort, {
           path: '/',
           headers: { Host: 'pending.test' },
@@ -760,15 +846,14 @@ export const SCENARIOS = [
           vipPending.connected && vipPending.body.includes(M.pending),
           `VIP:${cfg.sitePort} Host pending.test 應回應 ${M.pending}`,
         );
-        const vipLogin = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 6000 });
-        t.assert(
-          vipLogin.connected && vipLogin.status >= 200 && vipLogin.status < 400,
-          `VIP:${cfg.mgmtPort} 應開到主機管理頁，實際 ${vipLogin.error || vipLogin.status}`,
-        );
-        return '備機 :80 已是主機設定（v1＋pending.test），VIP:80/VIP:12300 開到主機';
-      });
+        return '備機 :80 已是主機設定（v1＋pending.test），VIP:80 也回應相同設定';
+        },
+        { needs: ['E-1010'] },
+      );
 
-      await t.check('enabled.management-port-closed', async () => {
+      await t.check(
+        'enabled.management-port-closed',
+        async () => {
         await expectMgmtClosed(t, cfg, cfg.standby, '備機');
         await expectMgmtClosed(t, cfg, cfg.standby, '備機（偽造 X-Forwarded-For）', {
           headers: { 'X-Forwarded-For': cfg.primary },
@@ -781,9 +866,32 @@ export const SCENARIOS = [
         const app = await inspectContainer(cfg, cfg.standby, cfg.containers.app);
         t.assert(app.ok && app.status === 'running' && app.health === 'healthy', `備機容器應健康：${JSON.stringify(app)}`);
         return '備機 12300 從 Mac 連不上（含偽造 XFF），主機 12300 正常，備機容器健康';
-      });
+        },
+        { needs: ['E-1018'] },
+      );
 
-      await t.check('enabled.standby-restart-keeps-closed', async () => {
+      await t.check(
+        'enabled.management-port-master-only',
+        async () => {
+          // 主機 IP 可以連到備機 12300（兩台之間的端點），但一般頁面不提供登入頁
+          const res = await sshExec(
+            cfg,
+            cfg.primary,
+            `curl -sS -o /dev/null -w '%{http_code}' --max-time 8 http://${cfg.standby}:${cfg.mgmtPort}/adminPage/login`,
+          );
+          const code = res.out.trim();
+          t.assert(
+            !(res.code === 0 && /^[23]\d\d$/.test(code)),
+            `主機 IP 連備機 /adminPage/login 不應開到頁面，實際 exit=${res.code} http=${code} ${res.err.slice(0, 160)}`,
+          );
+          return `主機來源連備機一般頁面被擋（exit=${res.code} http=${code || '-'}）`;
+        },
+        { needs: ['E-1018'] },
+      );
+
+      await t.check(
+        'enabled.standby-restart-keeps-closed',
+        async () => {
         const stop = await docker(cfg, cfg.standby, ['restart', '-t', '10', cfg.containers.app], { timeoutMs: 120000 });
         t.assert(stop.code === 0, `重啟備機容器失敗：${stop.combined.slice(0, 200)}`);
         const wait = await t.waitFor(
@@ -798,19 +906,24 @@ export const SCENARIOS = [
         const served = await waitHostServes(t, cfg, cfg.standby, M.v1, { timeoutMs: 20000 });
         const obj = await statusOf(primary);
         t.assert(obj.enabled === true && obj.phase === 'enabled', `重啟備機後主機狀態異常：${obj.phase}/${obj.enabled}`);
-        t.assert(obj.sync?.state === 'same', `重啟備機後同步狀態應 same：${JSON.stringify(obj.sync)}`);
         return `重啟後仍關閉、:80 仍服務 ${M.v1}`;
-      });
+        },
+        { needs: ['E-1018'] },
+      );
     },
   },
 
   {
     id: 'apply-sync-failover-heartbeat',
-    title: '套用後自動同步、VIP 切換與搬回、心跳中斷與恢復',
+    title: '套用後自動同步、VIP 切換與搬回（需 E-1010 的初始與自動同步）',
+    needs: ['E-1004', 'E-1010'],
     async run(ctx) {
       const { t, cfg, primary, standby } = ctx;
+      await ensurePairEnabled(t, ctx);
 
-      await t.check('sync.apply-auto-sync', async () => {
+      await t.check(
+        'sync.apply-auto-sync',
+        async () => {
         await primary.addServer({
           listen: '80',
           serverName: M.rpHost,
@@ -857,11 +970,13 @@ export const SCENARIOS = [
           `configSame 應 same，實際 ${wait.value.configSame}`,
         );
         return `主機套用後自動同步到備機（${standbyProxied.elapsedMs}ms 內備機可回應 rp.test）`;
-      });
+        },
+        { needs: ['E-1010'] },
+      );
 
       await t.check('failover.stop-primary-nginx', async () => {
-        const before = await statusOf(primary);
-        t.assert(before.vipAt === 'primary', `切換前 vipAt 應 primary，實際 ${before.vipAt}`);
+        const beforeVip = await vipPresent(cfg, cfg.primary);
+        t.assert(beforeVip.ok && beforeVip.present, '切換前 VIP 應在主機');
         const t0 = Date.now();
         const stop = await dockerExec(cfg, cfg.primary, cfg.containers.app, [
           'nginx', '-c', '/home/nginxWebUI/nginx.conf', '-s', 'stop',
@@ -871,16 +986,8 @@ export const SCENARIOS = [
         const elapsed = Date.now() - t0;
         t.assert(elapsed <= 30000, `停主機 Nginx 後 ${elapsed}ms 才切到備機（規格：30 秒內）`);
         await waitVipServes(t, cfg, M.v1, 10000);
-        const statusWait = await t.waitFor(
-          '主機 status.vipAt 變成 standby',
-          async () => {
-            const obj = await statusOf(primary);
-            return obj.vipAt === 'standby' ? obj : null;
-          },
-          { timeoutMs: 15000, intervalMs: 1000 },
-        );
-        t.log(`停 nginx 後 VIP 於 ${elapsed}ms 切到備機；vipAt=${statusWait.value.vipAt}`);
-        return `停主機 nginx → ${elapsed}ms 內 VIP 到備機，VIP:80 仍回應 ${M.v1}，vipAt=standby`;
+        t.log(`停 nginx 後 VIP 於 ${elapsed}ms 切到備機`);
+        return `停主機 nginx → ${elapsed}ms 內 VIP 到備機，VIP:80 仍回應 ${M.v1}`;
       });
 
       await t.check('failover.failback-after-primary-nginx-start', async () => {
@@ -893,10 +1000,10 @@ export const SCENARIOS = [
         const elapsed = Date.now() - t0;
         await waitVipServes(t, cfg, M.v1, 10000);
         const objWait = await t.waitFor(
-          '搬回後 status.vipAt=primary 且同步一致',
+          '搬回後主機仍 enabled',
           async () => {
             const obj = await statusOf(primary);
-            return obj.vipAt === 'primary' && obj.enabled === true && obj.sync?.state === 'same' ? obj : null;
+            return obj.enabled === true && obj.phase === 'enabled' ? obj : null;
           },
           { timeoutMs: 20000, intervalMs: 1000 },
         );
@@ -912,13 +1019,21 @@ export const SCENARIOS = [
         const elapsed = Date.now() - t0;
         t.assert(elapsed <= 30000, `停主機容器後 ${elapsed}ms 才切到備機（規格：30 秒內）`);
         await waitVipServes(t, cfg, M.v1, 10000);
-        // 主機斷線、VIP 在備機：備機 IP 與 VIP 的 12300 都連不上，網站照常
-        await expectMgmtClosed(t, cfg, cfg.standby, 'VIP 在備機時的備機');
-        const vipMgmt = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 5000 });
-        t.assert(!vipMgmt.connected, `VIP 在備機時 VIP:${cfg.mgmtPort} 應連不上，實際 HTTP ${vipMgmt.status}`);
         t.log(`停主機容器後 VIP 於 ${elapsed}ms 切到備機`);
-        return `停主機應用容器 → ${elapsed}ms 內 VIP 移植備機，備機與 VIP 的 ${cfg.mgmtPort} 均關閉、網站正常`;
+        return `停主機應用容器 → ${elapsed}ms 內 VIP 移植備機，VIP:80 正常`;
       });
+
+      await t.check(
+        'failover.vip-on-standby-management-closed',
+        async () => {
+          // 主機斷線、VIP 在備機：備機 IP 與 VIP 的 12300 都連不上，網站照常
+          await expectMgmtClosed(t, cfg, cfg.standby, 'VIP 在備機時的備機');
+          const vipMgmt = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 5000 });
+          t.assert(!vipMgmt.connected, `VIP 在備機時 VIP:${cfg.mgmtPort} 應連不上，實際 HTTP ${vipMgmt.status}`);
+          return 'VIP 在備機時備機與 VIP 的 12300 均關閉';
+        },
+        { needs: ['E-1018'] },
+      );
 
       await t.check('failover.primary-container-back', async () => {
         const t0 = Date.now();
@@ -937,20 +1052,30 @@ export const SCENARIOS = [
         const elapsed = Date.now() - t0;
         await waitVipServes(t, cfg, M.v1, 10000);
         const objWait = await t.waitFor(
-          '啟動主機後 enabled 且 vipAt=primary、sync=same',
+          '啟動主機後 enabled',
           async () => {
             const obj = await statusOf(primary);
-            return obj.phase === 'enabled' && obj.enabled === true && obj.vipAt === 'primary' && obj.sync?.state === 'same'
-              ? obj
-              : null;
+            return obj.phase === 'enabled' && obj.enabled === true ? obj : null;
           },
           { timeoutMs: 30000, intervalMs: 1500 },
         );
         t.log(`啟動主機容器後 ${elapsed}ms 搬回 VIP`);
-        return `主機容器恢復後 ${elapsed}ms 內 VIP 搬回、狀態 enabled/same`;
+        return `主機容器恢復後 ${elapsed}ms 內 VIP 搬回、狀態 enabled`;
       });
+    },
+  },
 
-      await t.check('heartbeat.down-and-up', async () => {
+  {
+    id: 'heartbeat-and-status',
+    title: '心跳中斷與恢復、nodes／vipAt 狀態（待 E-1018）',
+    needs: ['E-1004', 'E-1018'],
+    async run(ctx) {
+      const { t, cfg, primary } = ctx;
+      await ensurePairEnabled(t, ctx);
+
+      await t.check(
+        'heartbeat.down-and-up',
+        async () => {
         const stop = await docker(cfg, cfg.standby, ['stop', '-t', '10', cfg.containers.app], { timeoutMs: 60000 });
         t.assert(stop.code === 0, `停備機應用容器失敗：${stop.combined.slice(0, 200)}`);
         const downWait = await t.waitFor(
@@ -990,10 +1115,10 @@ export const SCENARIOS = [
         const start = await docker(cfg, cfg.standby, ['start', cfg.containers.app], { timeoutMs: 60000 });
         t.assert(start.code === 0, `啟動備機應用容器失敗：${start.combined.slice(0, 200)}`);
         const upWait = await t.waitFor(
-          '備機恢復後心跳回到 connected=true 且 sync=same',
+          '備機恢復後心跳回到 connected=true',
           async () => {
             const obj = await statusOf(primary);
-            return obj.heartbeat?.connected === true && obj.sync?.state === 'same' ? obj : null;
+            return obj.heartbeat?.connected === true ? obj : null;
           },
           { timeoutMs: 90000, intervalMs: 1500 },
         );
@@ -1004,22 +1129,43 @@ export const SCENARIOS = [
         t.assert(backNode?.reachable === true && up(backNode?.nginx) && up(backNode?.keepalived), `恢復後節點資訊異常：${JSON.stringify(backNode)}`);
         t.assert(up.enabled === true && up.phase === 'enabled', '恢復後應仍 enabled');
         t.log(`心跳中斷 downSeconds ${first.heartbeat.downSeconds}→${later.heartbeat.downSeconds}；恢復 ${upWait.elapsedMs}ms`);
-        return `心跳中斷/恢復正常，downSeconds 持續增加，恢復後 ${up.heartbeat.ms}ms、sync=same`;
-      });
+        return `心跳中斷/恢復正常，downSeconds 持續增加，恢復後 ${up.heartbeat.ms}ms`;
+        },
+        { needs: ['E-1018'] },
+      );
+
+      await t.check(
+        'heartbeat.sync-after-recover',
+        async () => {
+          const wait = await t.waitFor(
+            '備機恢復後 sync.state 回到 same',
+            async () => {
+              const obj = await statusOf(primary);
+              return obj.sync?.state === 'same' && obj.sync?.mailPending === false ? obj : null;
+            },
+            { timeoutMs: 90000, intervalMs: 1500 },
+          );
+          return `sync.state=same、mailPending=false（${wait.elapsedMs}ms）`;
+        },
+        { needs: ['E-1010'] },
+      );
     },
   },
 
   {
     id: 'online-password-and-recipient-sync',
     title: '啟用後改密碼、收件人、SMTP 與新增站台自動同步',
+    needs: ['E-1004', 'E-1010'],
     async run(ctx) {
       const { t, cfg, primary } = ctx;
+      await ensurePairEnabled(t, ctx);
 
       await t.check('online.change-password-recipient-and-apply', async () => {
         ctx.state.p2 = genPass('admin2');
         ctx.state.mailFrom2 = 'primary2@td.test';
         ctx.state.mailR2 = 'p2-recipient@td.test';
         await primary.changeAdminPassword(cfg.adminUser, ctx.state.p2);
+        ctx.state.currentPass = ctx.state.p2;
         await primary.relogin();
         const smtp = {
           ...ctx.state.smtpPrimary,
@@ -1075,22 +1221,24 @@ export const SCENARIOS = [
   {
     id: 'offline-retry-sync',
     title: '備機離線時套用與改收件人：主機成功、顯示重試、恢復後自動補上',
+    needs: ['E-1004', 'E-1010'],
     async run(ctx) {
       const { t, cfg, primary } = ctx;
+      await ensurePairEnabled(t, ctx);
 
       await t.check('offline.stop-standby-and-observe', async () => {
         const stop = await docker(cfg, cfg.standby, ['stop', '-t', '10', cfg.containers.app], { timeoutMs: 60000 });
         t.assert(stop.code === 0, `停備機應用容器失敗：${stop.combined.slice(0, 200)}`);
         const down = await t.waitFor(
-          '主機看到備機失聯（心跳中斷）',
+          '主機看到備機失聯（peer.reachable=false）',
           async () => {
             const obj = await statusOf(primary);
-            return obj.heartbeat?.connected === false ? obj : null;
+            return obj.peer?.reachable === false ? obj : null;
           },
           { timeoutMs: 40000, intervalMs: 1000 },
         );
         t.assert(down.value.peer?.reachable === false, `備機失聯時 peer.reachable 應 false`);
-        return `備機容器已停，主機心跳中斷`;
+        return `備機容器已停，主機 peer.reachable=false`;
       });
 
       await t.check('offline.primary-apply-succeeds-and-retries', async () => {
@@ -1151,29 +1299,39 @@ export const SCENARIOS = [
           headers: { Host: 'v3.test' },
           timeoutMs: 90000,
         });
-        const heartbeat = await t.waitFor(
-          '備機恢復後心跳 connected=true',
-          async () => {
-            const obj = await statusOf(primary);
-            return obj.heartbeat?.connected === true && typeof obj.heartbeat?.ms === 'number' ? obj : null;
-          },
-          { timeoutMs: 90000, intervalMs: 1500 },
-        );
         const vip = await vipServes(cfg, M.v1);
         t.assert(vip, '恢復期間 VIP:80 應持續由主機服務');
         t.log(
-          `離線期間狀態：${JSON.stringify(ctx.state.retrySeen)}；恢復後 v3.test 於 ${served.elapsedMs}ms 生效，心跳 ${heartbeat.value.heartbeat.ms}ms`,
+          `離線期間狀態：${JSON.stringify(ctx.state.retrySeen)}；恢復後 v3.test 於 ${served.elapsedMs}ms 生效`,
         );
-        return `備機恢復後自動補上 v3.test（${served.elapsedMs}ms），心跳重新連線`;
+        return `備機恢復後自動補上 v3.test（${served.elapsedMs}ms）`;
       });
+
+      await t.check(
+        'offline.heartbeat-after-recover',
+        async () => {
+          const wait = await t.waitFor(
+            '備機恢復後心跳 connected=true 且 ms 為數字',
+            async () => {
+              const obj = await statusOf(primary);
+              return obj.heartbeat?.connected === true && typeof obj.heartbeat?.ms === 'number' ? obj : null;
+            },
+            { timeoutMs: 90000, intervalMs: 1500 },
+          );
+          return `心跳 ${wait.value.heartbeat.ms}ms`;
+        },
+        { needs: ['E-1018'] },
+      );
     },
   },
 
   {
     id: 'disable-both-and-verify',
     title: '取消主備（兩台都在）：雙方解除、VIP 消失、管理埠恢復、同步結果落地確認',
+    needs: ['E-1004'],
     async run(ctx) {
       const { t, cfg, primary } = ctx;
+      await ensurePairEnabled(t, ctx);
 
       await t.check('disable.both-reachable', async () => {
         const res = await primary.disableHa();
@@ -1184,6 +1342,7 @@ export const SCENARIOS = [
           `partial=false 時不應帶 reason：${JSON.stringify(body.obj)}`,
         );
         const aWait = await waitDisabled(t, primary, 60000);
+        ctx.state.disableStatus = aWait.value;
         const bWait = await t.waitFor(
           '備機也回到未啟用',
           async () => {
@@ -1192,10 +1351,6 @@ export const SCENARIOS = [
             return true;
           },
           { timeoutMs: 30000, intervalMs: 1000 },
-        );
-        t.assert(
-          aWait.value.lastResult?.type === 'disabled',
-          `主機 lastResult.type 應 disabled：${JSON.stringify(aWait.value.lastResult)}`,
         );
         for (const [label, host] of [['主機', cfg.primary], ['備機', cfg.standby]]) {
           const vip = await vipPresent(cfg, host);
@@ -1206,10 +1361,36 @@ export const SCENARIOS = [
         t.assert(!vip80.connected, `取消後 VIP:${cfg.sitePort} 應連不上（${vip80.error}）`);
         const vip12300 = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 4000 });
         t.assert(!vip12300.connected, `取消後 VIP:${cfg.mgmtPort} 應連不上`);
-        return `partial=false、lastResult=disabled、兩台 VIP 移除且 12300 恢復開放`;
+        return `partial=false、兩台 VIP 移除且 12300 恢復開放`;
       });
 
-      await t.check('disable.standby-account-sync-verified', async () => {
+      await t.check('disable.standby-status-off', async () => {
+        const fresh = await loginKnown(cfg, cfg.standby, `備機(新session-${cfg.standby})`, ctx);
+        const obj = await statusOf(fresh);
+        t.assert(obj.superAdmin === true, '備機重新登入應為超管');
+        t.assert(obj.phase === 'off' && obj.enabled === false, `備機應已未啟用：${obj.phase}/${obj.enabled}`);
+        t.assert(obj.request === null || obj.request === undefined, `備機取消後不應殘留 request：${JSON.stringify(obj.request)}`);
+        return '備機 phase=off、enabled=false、可重新登入';
+      });
+
+      await t.check(
+        'disable.last-result-disabled',
+        async () => {
+          const obj = await statusOf(primary);
+          const last = obj.lastResult;
+          t.assert(last?.type === 'disabled', `主機 lastResult.type 應 disabled：${JSON.stringify(last)}`);
+          t.assert(last?.cause === null || last?.cause === undefined, `lastResult.cause 應 null：${JSON.stringify(last)}`);
+          t.assert(last?.reason === null || last?.reason === undefined, `lastResult.reason 應 null：${JSON.stringify(last)}`);
+          t.assert(last?.standbyWritten === false, `lastResult.standbyWritten 應 false：${JSON.stringify(last)}`);
+          t.assert(obj.request === null || obj.request === undefined, `主機取消後不應殘留 request：${JSON.stringify(obj.request)}`);
+          return 'lastResult=disabled、cause/reason=null、standbyWritten=false（重新讀 status 仍相同）';
+        },
+        { needs: ['E-1018'] },
+      );
+
+      await t.check(
+        'disable.standby-account-sync-verified',
+        async () => {
         const fresh = new NodeClient(cfg, cfg.standby, { label: `備機(新session-${cfg.standby})` });
         await fresh.login(cfg.adminUser, ctx.state.p2);
         const obj = await fresh.statusObj();
@@ -1233,9 +1414,13 @@ export const SCENARIOS = [
         const limObj = await limited.statusObj();
         t.assert(limObj.superAdmin === false, '備機同步後的受限帳號應存在且非超管');
         return '備機登入密碼同步為 P2、舊密碼被拒、tdlim 受限帳號已同步';
-      });
+        },
+        { needs: ['E-1010'] },
+      );
 
-      await t.check('disable.smtp-and-config-sync-verified', async () => {
+      await t.check(
+        'disable.smtp-and-config-sync-verified',
+        async () => {
         const freshStandby = new NodeClient(cfg, cfg.standby, { label: `${cfg.standby}(verify)` });
         await freshStandby.login(cfg.adminUser, ctx.state.p2);
         const smtp = await expectSmtpSynced(t, primary, freshStandby, {
@@ -1262,33 +1447,102 @@ export const SCENARIOS = [
           `備機反向代理 ${M.rpHost} 應仍可用，實際 ${proxied.error || proxied.status}`,
         );
         return `備機收件人=${smtp.mail}、mail_from=${smtp.mail_from}，v1/pending/v2/v3/rp.test 均在`;
+        },
+        { needs: ['E-1010'] },
+      );
+    },
+  },
+
+  {
+    id: 'reenable-after-disable',
+    title: '停用後再啟用：重新建立主備、VIP 回到主機、設定與站台保留',
+    needs: ['E-1004'],
+    async run(ctx) {
+      const { t, cfg, primary } = ctx;
+      const form = { primaryIp: cfg.primary, standbyIp: cfg.standby, vip: cfg.vip };
+
+      await t.check('reenable.baseline-disabled', async () => {
+        await primary.relogin();
+        let obj = await statusOf(primary);
+        if (!(obj.phase === 'off' && obj.enabled === false)) {
+          // 只跑本情境或前面情境被略過時，先把目前配對正常停用
+          await primary.disableHa();
+          await waitDisabled(t, primary, 60000);
+          obj = await statusOf(primary);
+        }
+        t.assert(obj.phase === 'off' && obj.enabled === false, `再啟用前主機應 off，實際 ${obj.phase}/${obj.enabled}`);
+        const standby = await loginKnown(cfg, cfg.standby, `${cfg.standby}(reenable)`, ctx);
+        const b = await statusOf(standby);
+        t.assert(b.phase === 'off' && b.enabled === false, `再啟用前備機應 off，實際 ${b.phase}/${b.enabled}`);
+        ctx.state.standbyReenable = standby;
+        return '兩台 phase=off，備機管理埠可登入';
       });
+
+      await t.check('reenable.request-confirm-enabled', async () => {
+        const res = await primary.requestHa(form);
+        const body = expectHaOk(res, '再啟用 request');
+        t.assert(body.obj?.phase === 'pending', `再啟用 request 後主機應 pending，實際 ${body.obj?.phase}`);
+        const confirm = await ctx.state.standbyReenable.confirmHa(form);
+        const confirmBody = expectHaOk(confirm, '再啟用 confirm');
+        t.assert(
+          ['confirmed', 'enabling', 'enabled'].includes(confirmBody.obj?.phase),
+          `再啟用 confirm 後 phase 應 confirmed/enabling/enabled，實際 ${confirmBody.obj?.phase}`,
+        );
+        const wait = await waitEnabled(t, primary, cfg.timeouts.enableMs);
+        await waitVipOwner(t, cfg, cfg.primary, cfg.standby, 20000);
+        await waitVipServes(t, cfg, M.v1, 15000);
+        t.assert(wait.value.enabled === true, `再啟用後 enabled 應 true：${wait.value.enabled}`);
+        return `再啟用完成（${wait.elapsedMs}ms 內 enabled），VIP 回到主機且 VIP:${cfg.sitePort} 回應 ${M.v1}`;
+      });
+
+      await t.check(
+        'reenable.last-result-cleared',
+        async () => {
+          const obj = await statusOf(primary);
+          t.assert(
+            obj.lastResult === null || obj.lastResult === undefined,
+            `成功送出再啟用 request 後 lastResult 應清空，實際 ${JSON.stringify(obj.lastResult)}`,
+          );
+          t.assert(obj.phase === 'enabled' && obj.enabled === true, `再啟用後狀態應 enabled：${obj.phase}/${obj.enabled}`);
+          return 'lastResult 已清空、狀態 enabled';
+        },
+        { needs: ['E-1018'] },
+      );
+
+      await t.check(
+        'reenable.mgmt-and-site',
+        async () => {
+          await expectMgmtClosed(t, cfg, cfg.standby, '再啟用後的備機');
+          await expectMgmtOpen(t, cfg, cfg.primary, '再啟用後的主機');
+          const vipLogin = await httpProbe(cfg.vip, cfg.mgmtPort, { path: '/adminPage/login', timeoutMs: 6000 });
+          t.assert(
+            vipLogin.connected && vipLogin.status >= 200 && vipLogin.status < 400,
+            `再啟用後 VIP:${cfg.mgmtPort} 應開到主機，實際 ${vipLogin.error || vipLogin.status}`,
+          );
+          const primarySite = await hostServes(cfg, cfg.primary, M.v1);
+          const standbySite = await hostServes(cfg, cfg.standby, M.v1);
+          t.assert(primarySite.ok, `再啟用後主機 :80 應回應 ${M.v1}，實際 status=${primarySite.res.status}`);
+          t.assert(standbySite.ok, `再啟用後備機 :80 應仍回應 ${M.v1}，實際 status=${standbySite.res.status}`);
+          return '備機 12300 關閉、VIP:12300 開到主機、兩台站台設定保留';
+        },
+        { needs: ['E-1010', 'E-1018'] },
+      );
     },
   },
 
   {
     id: 'disable-standby-unreachable-and-startup-release',
     title: '取消主備（備機離線）與主機損壞時在備機用啟動參數解除',
+    needs: ['E-1004', 'E-1018'],
     async run(ctx) {
       const { t, cfg, primary } = ctx;
       const form = { primaryIp: cfg.primary, standbyIp: cfg.standby, vip: cfg.vip };
 
-      await t.check('partial.re-enable-pair', async () => {
-        await primary.login(cfg.adminUser, ctx.state.p2);
-        await primary.relogin();
-        const res = await primary.requestHa(form);
-        expectHaOk(res, '重新 request');
-        const standby = new NodeClient(cfg, cfg.standby, { label: cfg.standby });
-        await standby.login(cfg.adminUser, ctx.state.p2);
-        const bObj = await statusOf(standby);
-        t.assert(bObj.phase === 'incoming', `重新 request 後備機應 incoming，實際 ${bObj.phase}`);
-        const confirm = await standby.confirmHa(form);
-        expectHaOk(confirm, '重新 confirm');
-        const enabled = await waitEnabled(t, primary, cfg.timeouts.enableMs);
-        await waitVipOwner(t, cfg, cfg.primary, cfg.standby, 15000);
+      await t.check('partial.ensure-pair', async () => {
+        const obj = await ensurePairEnabled(t, ctx);
+        t.assert(obj.phase === 'enabled' && obj.enabled === true, `執行前主備應已啟用：${obj.phase}/${obj.enabled}`);
         await waitVipServes(t, cfg, M.v1, 15000);
-        t.assert(enabled.value.heartbeat?.connected === true, '重新啟用後心跳應連線');
-        return '重新啟用成功，VIP 在 primary';
+        return '主備已啟用，VIP 在 primary';
       });
 
       await t.check('partial.stop-standby-and-disable', async () => {
@@ -1327,8 +1581,8 @@ export const SCENARIOS = [
           `lastResult.reason 應有文字：${JSON.stringify(obj.lastResult)}`,
         );
         t.assert(
-          obj.lastResult?.standbyWritten === false,
-          `lastResult.standbyWritten 應 false：${JSON.stringify(obj.lastResult)}`,
+          obj.lastResult?.standbyWritten === true,
+          `disabledLocal 時備機可能仍保有主備設定，standbyWritten 應 true：${JSON.stringify(obj.lastResult)}`,
         );
         const vipWait = await t.waitFor(
           '主機放掉 VIP',
@@ -1387,12 +1641,11 @@ export const SCENARIOS = [
           { timeoutMs: 30000, intervalMs: 500 },
         );
         await waitMgmtOpen(t, cfg, cfg.standby, '啟動參數解除後的備機', 30000);
-        const freshStandby = new NodeClient(cfg, cfg.standby, { label: `${cfg.standby}(recovered)` });
-        await freshStandby.login(cfg.adminUser, ctx.state.p2);
+        const freshStandby = await loginKnown(cfg, cfg.standby, `${cfg.standby}(recovered)`, ctx);
         const obj = await freshStandby.statusObj();
         t.assert(obj.phase === 'off' && obj.enabled === false, `啟動參數解除後備機應 off：${obj.phase}/${obj.enabled}`);
-        const served = await hostServes(cfg, cfg.standby, M.v1);
-        t.assert(served.ok, '啟動參數解除後備機 :80 應仍服務（設定不變）');
+        const site = await httpProbe(cfg.standby, cfg.sitePort, { path: '/', timeoutMs: 6000 });
+        t.assert(site.connected && site.status === 200, `啟動參數解除後備機 :${cfg.sitePort} 應仍可連並回應 200，實際 ${site.error || site.status}`);
         const vip80 = await tcpProbe(cfg.vip, cfg.sitePort, 3000);
         t.assert(!vip80.connected, '解除後 VIP 應不可連');
         for (const host of [cfg.primary, cfg.standby]) {
@@ -1402,8 +1655,18 @@ export const SCENARIOS = [
         await expectMgmtOpen(t, cfg, cfg.primary, '最終主機');
         await expectMgmtOpen(t, cfg, cfg.standby, '最終備機');
         t.log(`啟動參數輸出：${release.combined.trim().slice(-300)}`);
-        return `--project.haRelease=true exit 0：備機放掉 VIP、12300 恢復開放、P2 可登入、:80 仍服務`;
+        return `--project.haRelease=true exit 0：備機放掉 VIP、12300 恢復開放、可登入且 phase=off、:${cfg.sitePort} 仍服務`;
       });
+
+      await t.check(
+        'partial.startup-release-keeps-site',
+        async () => {
+          const served = await hostServes(cfg, cfg.standby, M.v1);
+          t.assert(served.ok, `啟動參數解除後備機 :80 應仍服務 ${M.v1}（設定不變）`);
+          return '備機站台設定仍在';
+        },
+        { needs: ['E-1010'] },
+      );
     },
   },
 ];

@@ -5,6 +5,11 @@
 真實網卡／埠／容器狀態與服務回應判定，不讀程式碼也不依賴實作內部檔案格式；介面依
 `E-1003` Spec「介面」段與 `E-1003` 的 API 契約 v1 留言。
 
+`E-1004` 可跑的端點與欄位已對照草稿 PR #538（`129ca74e`）實作；`E-1010`、`E-1018`
+等其他單的行為照 Spec／契約寫，尚未合併的項目以 `needs` 標記，執行時記為
+`PENDING`（待上游 `<單號>`）並略過，不算失敗，也不影響後面的情境。整組試車的版本
+（六張齊備）預設全部視為已具備，所有案例都會跑。
+
 ## 第一步永遠是環境檢查
 
 `run.mjs` 先跑 `env-check.mjs`，任何一項不過就停止，不往下跑功能測試：
@@ -36,6 +41,7 @@
 | `HA_EXPECTED_VERSION` | 無 | 設定時核對兩台 `status.version` 等於它 |
 | `HA_REQUEST_TIMEOUT_MS` | `200000` | 單次主備 API 等待上限（契約：request 約 1 分鐘） |
 | `HA_ENABLE_TIMEOUT_MS` | `240000` | 確認後等待啟用上限 |
+| `HA_UPSTREAM_TICKETS` | 六張全部 | 受測版本已含的上游單（逗號分隔）；未列出的單，相關情境／檢查記為 `PENDING` 待上游並略過。CLI `--upstream=E-1004,E-1010` 優先 |
 
 ## 部署受測版本（不在 Eddie 的 Mac 上建置）
 
@@ -79,26 +85,46 @@ node tests/integration/e-1003-ha/deploy.mjs \
 node tests/integration/e-1003-ha/run.mjs --env-only    # 只驗環境
 node tests/integration/e-1003-ha/run.mjs               # 環境→全部情境
 node tests/integration/e-1003-ha/run.mjs --list        # 列出情境
+node tests/integration/e-1003-ha/run.mjs --upstream=E-1004            # 只跑 E-1004 已具備的案例，其餘 PENDING
+node tests/integration/e-1003-ha/run.mjs --upstream=E-1004,E-1010,E-1018
 node tests/integration/e-1003-ha/run.mjs --only=enable-and-initial-sync
 node tests/integration/e-1003-ha/run.mjs --from=apply-sync-failover-heartbeat
 node tests/integration/e-1003-ha/run.mjs --continue-on-failure
 ```
 
 `run.mjs` 會寫 `run.log`、`events.jsonl`、`summary.json` 與環境快照，結束碼 0 表示全部
-通過（含環境檢查）。預設遇到第一個失敗情境就停；`--continue-on-failure` 可繼續。
+通過（含環境檢查；`PENDING` 不算失敗，`summary.json` 的 `pending` 會列出）。預設遇到
+第一個失敗情境就停；`--continue-on-failure` 可繼續。情境原則上依序執行（後面的情境
+沿用前面建立的站台、密碼與同步結果）；只跑單一情境時，部分情境會自行把主備重新啟用。
+
+## 待上游（`PENDING`）一覽
+
+| 上游單 | 待上游的內容 |
+| -- | -- |
+| `E-1004` | 所有功能情境的基本需求（request／confirm／停用、初始同步與 VIP 切換） |
+| `E-1010` | 啟用時先同步 9 類／帳號／郵件（`enabled.initial-sync-observable`、`enabled.status-sync`）、`configSame=same`、套用後自動同步（`sync.apply-auto-sync`）、同步狀態欄位（`heartbeat.sync-after-recover`）、帳號／SMTP 線上同步（`online-password-and-recipient-sync`、`offline-retry-sync`）、停用後登入密碼與設定驗證（`disable.standby-account-sync-verified`、`disable.smtp-and-config-sync-verified`）、啟用時未套用修改擋 request（`enabled.unapplied-blocks-request`）、VIP 切換情境的整段 `apply-sync-failover-heartbeat`（切換後備機提供的主機設定依賴初始同步）、`reenable.mgmt-and-site` 的備機站台、`partial.startup-release-keeps-site` |
+| `E-1018` | 備機管理埠限制（`enabled.management-port-closed`、`enabled.management-port-master-only`、`enabled.standby-restart-keeps-closed`、`failover.vip-on-standby-management-closed`、`reenable.mgmt-and-site`）、心跳與 `nodes`／`vipAt`（`enabled.status-heartbeat-and-nodes`、整段 `heartbeat-and-status`、`offline.heartbeat-after-recover`）、停用結果（`disable.last-result-disabled`、`reenable.last-result-cleared`）、備機離線停用與啟動參數解除（`disable-standby-unreachable-and-startup-release`） |
+| `E-1005`／`E-1019`／`E-1020` | 畫面與舊端點移除（UI 試車、`HTTP 404`）不在這個黑箱腳本；舊端點清單與新開關的 API 相容性待 `E-1020` 實作後再核 |
+
+`enabled.unapplied-blocks-request` 屬 `E-1010` 驗收（目前 `E-1004` 草稿的 `request` 尚未做
+未套用檢查）；`E-1004` 草稿的 `enablePair` 也尚未做首次 9 類／帳號／郵件同步（`E-1010`
+Task 4），所以這些檢查都標 `needs: ['E-1010']`。`E-1004` 單獨可跑的案例包含：權限與欄位
+驗證、要求／取消／欄位不符、首次啟用與 VIP、主機站台、停用兩台與再啟用。
 
 ## 情境
 
 | 情境 id | 驗什麼（全部從外部觀察） |
 | -- | -- |
-| `perm-and-validation` | 受限帳號看不到 request／candidates 且不能 request、cancelRequest、disable；缺 CSRF 回 403；GET 回 405；request／cancelRequest 帶 `creditKey` 被拒；空欄位、主 IP 非本機、備 IP 是本機、VIP 與主機相同、VIP 非 IPv4、三值相同都被拒且不留要求 |
-| `request-cancel-and-confirm-mismatch` | request 後 pending/incoming 欄位與 remainingSeconds 上限、備機 incoming 不揭露備 IP 與 VIP、要求中沒有 VIP；受限帳號與帶 creditKey 的 confirm 被拒；VIP／主 IP／備 IP 不符各指出欄位且要求保留、兩台仍未啟用；取消後 lastResult=cancelled 且再 confirm 被拒 |
-| `enable-and-initial-sync` | 主機有未套用修改時 request 被拒、套用後才送出；主機 admin 密碼、預設站台、pending.test、SMTP/收件人與備機舊資料不同；備機確認後 enabled、VIP 在主機、sync=same、heartbeat、nodes；備機 :80 已是主機設定（v1＋pending.test）；VIP:80/12300 開到主機；備機 12300 從 Mac 與偽造 X-Forwarded-For 都連不上；備機容器重啟後仍關閉 |
-| `apply-sync-failover-heartbeat` | 主機新增反向代理 rp.test 並套用 → 不按同步，備機也回應；停主機 Nginx → 30 秒內 VIP 到備機且 VIP:80 仍服務、vipAt=standby；恢復後搬回；停主機應用容器 → VIP 移植備機，備機 IP 與 VIP 的 12300 都連不上、網站正常；恢復容器後搬回；停備機應用容器 → 心跳中斷、ms=null、downSeconds 持續增加、失聯節點不沿用舊服務狀態，恢復後心跳與同步回正常 |
-| `online-password-and-recipient-sync` | 啟用後改 admin 密碼、SMTP mail_from、收件人並新增 v2.test 站台 → 自動同步到備機、狀態回到 same 且 mailPending=false |
-| `offline-retry-sync` | 備機容器離線時主機新增 v3.test 並套用成功、改收件人 → mailPending=true、sync.state=retrying 且有原因；備機恢復後自動補上 v3.test、mailPending=false、sync=same、心跳恢復 |
-| `disable-both-and-verify` | 兩台都在時 disable：partial=false、lastResult=disabled、兩台 VIP 移除、12300 恢復開放、VIP 連不上；備機可用主機最後密碼 P2 登入、舊密碼 P0/P1 被拒、受限帳號已同步；備機收件人／mail_from／站台 v1、pending.test、v2.test、v3.test、rp.test 都在 |
-| `disable-standby-unreachable-and-startup-release` | 重新啟用後停掉備機容器，主機 disable 回 partial=true／reason=unreachable、lastResult=disabledLocal／cause=unreachable／standbyWritten=false、主機放掉 VIP 且仍可服務；恢復備機容器後用 `java -jar nginxWebUI.jar $BOOT_OPTIONS --project.haRelease=true` 解除備機：exit 0、VIP 移除、12300 開放、P2 可登入、設定仍在 |
+| `perm-and-validation`（E-1004） | 受限帳號看不到 request／candidates 且不能 request、cancelRequest、disable；缺 CSRF 回 403；GET 回 405；request／cancelRequest 帶 `creditKey` 被拒；空欄位、主 IP 非本機、備 IP 是本機、VIP 與主機相同、VIP 非 IPv4、三值相同都被拒且不留要求 |
+| `request-cancel-and-confirm-mismatch`（E-1004） | request 後 pending/incoming 欄位與 remainingSeconds 上限、備機 incoming 不揭露備 IP 與 VIP、要求中沒有 VIP；受限帳號與帶 creditKey 的 confirm 被拒；VIP／主 IP／備 IP 不符各指出欄位且要求保留、兩台仍未啟用；取消後 lastResult=cancelled 且再 confirm 被拒 |
+| `enable-and-initial-sync`（E-1004；未套用擋 request、首次同步、sync／configSame 待 E-1010；heartbeat／nodes／管理埠限制待 E-1018） | 主機有未套用修改時 request 被拒（待 E-1010）、套用後才送出；主機 admin 密碼、預設站台、pending.test、SMTP/收件人與備機舊資料不同；備機確認後 enabled、VIP 在主機、peer 狀態；VIP:80／主機 :80 回應主機設定、VIP:12300 開到主機；configSame=same、sync=same（待 E-1010）；備機 :80 已是主機設定（v1＋pending.test）與 VIP:80 相同設定（待 E-1010）；heartbeat／nodes（待 E-1018）；備機 12300 從 Mac、偽造 X-Forwarded-For、主機來源一般頁面都開不到（待 E-1018）；備機容器重啟後仍關閉（待 E-1018） |
+| `apply-sync-failover-heartbeat`（E-1004, E-1010；備機遠端管理埠待 E-1018） | 主機新增反向代理 rp.test 並套用 → 不按同步，備機也回應；停主機 Nginx → 30 秒內 VIP 到備機且 VIP:80 仍服務；恢復後搬回；停主機應用容器 → VIP 移植備機與 VIP:80 服務；備機 IP 與 VIP 的 12300 都連不上（待 E-1018）、網站正常；恢復容器後搬回 |
+| `heartbeat-and-status`（E-1004, E-1018；同步恢復待 E-1010） | 停備機應用容器 → 心跳中斷、ms=null、downSeconds 持續增加、失聯節點不沿用舊服務狀態、VIP 不搬；恢復後心跳與同步回正常（同步待 E-1010） |
+| `online-password-and-recipient-sync`（E-1004, E-1010） | 啟用後改 admin 密碼、SMTP mail_from、收件人並新增 v2.test 站台 → 自動同步到備機、狀態回到 same 且 mailPending=false |
+| `offline-retry-sync`（E-1004, E-1010；心跳待 E-1018） | 備機容器離線時主機新增 v3.test 並套用成功、改收件人 → mailPending=true、sync.state=retrying 且有原因；備機恢復後自動補上 v3.test、mailPending=false、sync=same、心跳恢復（待 E-1018） |
+| `disable-both-and-verify`（E-1004；lastResult 待 E-1018；帳號／SMTP／站台同步驗證待 E-1010） | 兩台都在時 disable：partial=false、兩台 VIP 移除、12300 恢復開放、VIP 連不上、備機可重新登入且 phase=off；lastResult=disabled（待 E-1018）；備機可用主機最後密碼 P2 登入、舊密碼 P0/P1 被拒、受限帳號已同步；備機收件人／mail_from／站台 v1、pending.test、v2.test、v3.test、rp.test 都在（待 E-1010） |
+| `reenable-after-disable`（E-1004；lastResult 清空與備機管理埠待 E-1018；備機站台待 E-1010） | 停用後再 request／confirm／啟用：VIP 回到主機、VIP:80 回應 v1、lastResult 清空（待 E-1018）、備機 12300 再關閉且 VIP:12300 開到主機（待 E-1018）、兩台 :80 站台設定保留（備機待 E-1010） |
+| `disable-standby-unreachable-and-startup-release`（E-1004, E-1018；備機站台內容待 E-1010） | 停掉備機 keepalived／應用容器，主機 disable 回 partial=true／reason=unreachable、lastResult=disabledLocal／cause=unreachable／standbyWritten=true（disabledLocal 時備機可能仍留著主備設定，對齊 E-1018 Task 3）、主機放掉 VIP 且仍可服務；恢復備機容器後用 `java -jar nginxWebUI.jar $BOOT_OPTIONS --project.haRelease=true` 解除備機：exit 0、VIP 移除、12300 開放、可登入且 phase=off、:80 可服務、最後兩台 12300 開放且 VIP 不可連；備機站台仍回應 v1（待 E-1010） |
 
 ## 這個自動化沒涵蓋的（試車時另外驗）
 

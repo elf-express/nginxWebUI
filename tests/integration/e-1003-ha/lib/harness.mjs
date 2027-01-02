@@ -29,9 +29,10 @@ function scrub(value) {
 }
 
 export class Harness {
-  constructor({ evidenceDir, title }) {
+  constructor({ evidenceDir, title, upstreams = null }) {
     this.evidenceDir = evidenceDir;
     this.title = title;
+    this.upstreams = upstreams ? new Set(upstreams) : null;
     fs.mkdirSync(evidenceDir, { recursive: true });
     this.logFile = path.join(evidenceDir, 'run.log');
     this.eventsFile = path.join(evidenceDir, 'events.jsonl');
@@ -62,7 +63,31 @@ export class Harness {
     return file;
   }
 
-  async check(name, fn, { required = true } = {}) {
+  /** 這個版本缺少哪些上游單；needs 可以是字串或陣列。未設定 upstreams 時全部視為已具備 */
+  missingNeeds(needs) {
+    if (!needs) return [];
+    const list = Array.isArray(needs) ? needs : [needs];
+    if (!this.upstreams) return [];
+    return list.filter((ticket) => !this.upstreams.has(ticket));
+  }
+
+  /** 記一筆待上游而略過的項目（不算通過也不失敗） */
+  pending(name, needs, note) {
+    const list = (Array.isArray(needs) ? needs : [needs]).filter(Boolean);
+    const reason = note || `待上游 ${list.join('、')}`;
+    this.skipped += 1;
+    const result = { name, ok: true, pending: true, needs: list, note: reason, ms: 0 };
+    this.results.push(result);
+    this.event('check', result);
+    this.log(`PENDING ${name} — ${reason}`);
+    return result;
+  }
+
+  async check(name, fn, { required = true, needs } = {}) {
+    const missing = this.missingNeeds(needs);
+    if (missing.length) {
+      return this.pending(name, missing, `待上游 ${missing.join('、')}（需要該單已合併）`);
+    }
     const started = Date.now();
     this.current = name;
     try {
@@ -129,13 +154,16 @@ export class Harness {
 
   summary() {
     const failed = this.results.filter((r) => !r.ok);
+    const pending = this.results.filter((r) => r.pending);
     this.log(
-      `SUMMARY pass=${this.passed} fail=${this.failed} skip=${this.skipped} total=${this.results.length}`,
+      `SUMMARY pass=${this.passed} fail=${this.failed} pending=${pending.length} skip=${this.skipped} total=${this.results.length}`,
     );
     return {
       passed: this.passed,
       failed: this.failed,
       skipped: this.skipped,
+      pending: pending.length,
+      pendingChecks: pending,
       total: this.results.length,
       ok: this.failed === 0,
       results: this.results,

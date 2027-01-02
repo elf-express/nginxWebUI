@@ -6,6 +6,16 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SUITE_ROOT = path.resolve(HERE, '..');
 export const REPO_ROOT = path.resolve(SUITE_ROOT, '..', '..', '..');
+/** E-1003 主備組六張單；--upstream 預設全部視為已合併（整組試車） */
+export const ALL_UPSTREAMS = ['E-1004', 'E-1010', 'E-1018', 'E-1005', 'E-1019', 'E-1020'];
+
+export function parseTickets(value) {
+  if (value === undefined || value === null) return null;
+  const list = (Array.isArray(value) ? value : String(value).split(','))
+    .map((s) => String(s).trim().toUpperCase())
+    .filter(Boolean);
+  return list.length ? list : null;
+}
 
 function readSecret(file) {
   try {
@@ -49,6 +59,8 @@ export function loadConfig() {
     captchaFile,
     expectedVersion: env.HA_EXPECTED_VERSION || null,
     expectedImageId: env.HA_EXPECTED_IMAGE_ID || null,
+    // 目前受測版本已包含哪些上游單；CLI --upstream 會再覆寫。未提供的單，相關案例標成待上游並略過。
+    upstreams: parseTickets(env.HA_UPSTREAM_TICKETS) || [...ALL_UPSTREAMS],
     composeFile:
       env.HA_COMPOSE_FILE ||
       path.join(REPO_ROOT, 'docker', 'docker-compose.yml'),
