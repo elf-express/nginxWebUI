@@ -7,13 +7,18 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const read = (file, encoding = 'utf8') => fs.readFileSync(path.join(root, file), encoding);
 
-/** docker-compose.yml 裡一個服務的設定行（不含註解與空行） */
+/** docker-compose.yml 裡一個服務的設定行（不含註解與空行）；只在 services 區塊裡找，註解或其他區塊的同名文字不算 */
 function serviceLines(name) {
   const lines = read('docker/docker-compose.yml').split(/\r?\n/).filter(line => line.trim() && !/^\s*#/.test(line));
-  const start = lines.indexOf(`  ${name}:`);
+  const block = (from, isInside) => {
+    const length = lines.slice(from).findIndex(line => !isInside(line));
+    return lines.slice(from, length === -1 ? undefined : from + length);
+  };
+  const top = lines.findIndex(line => /^services:\s*(?:#.*)?$/.test(line));
+  assert.notEqual(top, -1, 'docker-compose.yml has no services');
+  const start = block(top + 1, line => line.startsWith(' ')).findIndex(line => new RegExp(`^ {2}${name}:\\s*(?:#.*)?$`).test(line));
   assert.notEqual(start, -1, `docker-compose.yml has no service ${name}`);
-  const length = lines.slice(start + 1).findIndex(line => !line.startsWith('    '));
-  return lines.slice(start + 1, length === -1 ? undefined : start + 1 + length);
+  return block(top + 1 + start + 1, line => line.startsWith('    '));
 }
 
 const profiles = name => serviceLines(name).filter(line => /^ {4}profiles\s*:/.test(line)).map(line => line.trim());
@@ -48,20 +53,43 @@ test('no product text mentions profile ha', () => {
   assert.deepEqual(found, []);
 });
 
-/** docker/test/crowdsec-*.sh 裡每一次 dc … up -d：在哪裡、有沒有開 profile security、寫了哪些服務名 */
+/** 腳本的指令行；結尾是反斜線的和下一行接成一行，index 是第一行的位置。不含註解 */
+function commandLines(file) {
+  const commands = [];
+  let open = null;
+  for (const [index, line] of read(file).split(/\r?\n/).entries()) {
+    // 註解不會續行，結尾的反斜線不算
+    if (!open && /^\s*#/.test(line)) continue;
+    const continues = /(?<!\\)(?:\\\\)*\\$/.test(line);
+    const part = continues ? line.slice(0, -1) : line;
+    if (open) open.text += ` ${part}`;
+    else commands.push(open = { index, text: part });
+    if (!continues) open = null;
+  }
+  return commands;
+}
+
+/** 只是印出來的固定文字，不是指令 */
+const MESSAGE = /^\s*(?:(?:fail|pass)\s+\S+|info|echo)\s+"[^"$`]*"/;
+/** dc 是腳本裡包住 docker compose 的函式；直接寫 docker compose 或 docker-compose 的也要抓到 */
+const COMPOSE_UP = /(?<![\w-])(?:dc|docker(?:\s+|-)compose)(?=\s)([^|;&>]*?)\sup(?=[\s)]|$)([^|;&>)]*)/g;
+
+/** docker/test/crowdsec-*.sh 裡每一次 compose up：在哪裡、有沒有開 profile security、有沒有 --no-deps、寫了哪些服務名 */
 function composeUps() {
   const dir = 'docker/test';
   return fs.readdirSync(path.join(root, dir)).filter(name => /^crowdsec-.*\.sh$/.test(name)).sort()
-    .flatMap(name => read(`${dir}/${name}`).split(/\r?\n/).flatMap((line, index) => {
-      const match = /^(?!\s*#).*\bdc\b([^|;&>]*)\sup\s([^|;&>]*)/.exec(line);
-      if (!match) return [];
-      return [{
-        at: `${name}:${index + 1}`,
-        name,
-        security: match[1].includes('--profile security'),
-        services: match[2].trim().split(/\s+/).filter(word => word && !word.startsWith('-')),
-      }];
-    }));
+    .flatMap(name => commandLines(`${dir}/${name}`).flatMap(({ index, text }) => [...text.replace(MESSAGE, '').matchAll(COMPOSE_UP)]
+      .map(([, before, after]) => {
+        // 單獨的數字是轉向的 2>
+        const words = after.trim().split(/\s+/).filter(word => word && !/^\d$/.test(word));
+        return {
+          at: `${name}:${index + 1}`,
+          name,
+          security: /--profile[\s=]+["']?security\b/.test(before),
+          noDeps: words.includes('--no-deps'),
+          services: words.filter(word => !word.startsWith('-')),
+        };
+      })));
 }
 
 test('crowdsec scripts name their services', () => {
@@ -74,15 +102,27 @@ test('crowdsec scripts name their services', () => {
   assert.deepEqual(ups.filter(up => !up.services.length || up.services.includes('keepalived')).map(up => up.at), []);
   for (const up of withSecurity) assert.deepEqual(up.services, ['nginxwebui', 'postgres', 'crowdsec'], up.at);
   // crowdsec-e2e.sh 第 6 項驗的是沒有 crowdsec 的情形
-  for (const up of ups.filter(item => !item.security)) assert.ok(!up.services.includes('crowdsec'), up.at);
+  const withoutSecurity = ups.filter(up => !up.security);
+  for (const up of withoutSecurity) assert.ok(!up.services.includes('crowdsec'), up.at);
+  assert.deepEqual(withoutSecurity.map(({ name, noDeps, services }) => ({ name, noDeps, services })), [
+    // 只重建 nginxwebui，其他的已經在跑
+    { name: 'crowdsec-admin-e2e.sh', noDeps: true, services: ['nginxwebui'] },
+    { name: 'crowdsec-e2e.sh', noDeps: false, services: ['nginxwebui', 'postgres'] },
+  ]);
 });
 
 test('env example lists keepalived by default', () => {
   const lines = read('docker/.env.example').split(/\r?\n/);
-  const setting = lines.indexOf('COMPOSE_PROFILES=');
-  assert.notEqual(setting, -1);
-  const comment = lines.slice(lines.lastIndexOf('', setting) + 1, setting);
-  const defaults = comment.find(line => line.includes('預設')) ?? '';
+  // 註解裡也有 COMPOSE_PROFILES=…，只認真正的設定行，而且只能有一行
+  const settings = lines.flatMap((line, index) => (/^\s*COMPOSE_PROFILES\s*=/.test(line) ? [index] : []));
+  assert.deepEqual(settings.map(index => lines[index]), ['COMPOSE_PROFILES=']);
+  // 從這一段的標題到設定行，中間插入空行也算同一段
+  const above = lines.slice(0, settings[0]);
+  const heading = above.findLastIndex(line => line.startsWith('# 要啟用的可選服務'));
+  assert.notEqual(heading, -1);
+  const comment = above.slice(heading).filter(line => line.startsWith('#'));
+  const [defaults] = comment;
+  assert.ok(defaults.includes('預設'), defaults);
   const empty = comment.find(line => line.startsWith('# 留空')) ?? '';
 
   for (const word of ['nginxwebui', 'postgres', 'keepalived', '待命']) assert.ok(defaults.includes(word), defaults);
