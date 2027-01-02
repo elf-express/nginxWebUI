@@ -49,6 +49,7 @@ import com.cym.service.HttpService;
 import com.cym.service.LogService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.UpgradeLock;
 import com.cym.service.UpstreamService;
 import com.cym.service.WafEventSyncService;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
@@ -123,6 +124,20 @@ public class ScheduleTask {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	UpgradeLock upgradeLock = new UpgradeLock();
+
+	/** 會改設定或重啟 nginx 的排程，升版中不執行，下次時間到再跑（E-1014） */
+	private void unlessUpgrading(Runnable task) {
+		if (!upgradeLock.beginWrite()) {
+			return;
+		}
+		try {
+			task.run();
+		} finally {
+			upgradeLock.endWrite();
+		}
+	}
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -135,7 +150,7 @@ public class ScheduleTask {
 	// 規則更新（E-982）：補寫主備錯開檔；規則目錄換新後重套已存的 WAF 調整
 	@Scheduled(cron = "0 */5 * * * ?")
 	public void crowdSecHubTasks() {
-		crowdSecHubService.tick();
+		unlessUpgrading(crowdSecHubService::tick);
 	}
 
 	// WAF 事件同步（E-394）：每分鐘第 30 秒把 CrowdSec AppSec alert 抄進資料庫；沒有 machine 憑證時直接略過
@@ -163,6 +178,10 @@ public class ScheduleTask {
 	// 每小時第 17 分檢查一次，把滿 24 小時沒換的節點 creditKey 換新
 	@Scheduled(cron = "0 17 * * * ?")
 	public void renewCreditKeys() {
+		unlessUpgrading(this::renewCreditKeysNow);
+	}
+
+	private void renewCreditKeysNow() {
 		if (Boolean.TRUE.equals(skipCreditRenew)) {
 			return;
 		}
@@ -180,6 +199,10 @@ public class ScheduleTask {
 	// DenyAllowService.refreshForSchedule() 更新 ip 與 lastFetchAt（與另一類型名單衝突時保留原 IP）。
 	@Scheduled(cron = "0 * * * * ?")
 	public void fetchDenyAllowLists() {
+		unlessUpgrading(this::fetchDenyAllowListsNow);
+	}
+
+	private void fetchDenyAllowListsNow() {
 		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
 		List<DenyAllow> list = sqlHelper.findListByQuery(
 				new ConditionAndWrapper().eq("fetchTime", nowHHmm), DenyAllow.class);
@@ -215,6 +238,10 @@ public class ScheduleTask {
 
 	@Scheduled(cron = "0 * * * * ?")
 	public void fetchGeoip() {
+		unlessUpgrading(this::fetchGeoipNow);
+	}
+
+	private void fetchGeoipNow() {
 		String fetchTime = geoipService.getFetchTime(); // 已驗證 HH:mm，無效則 03:00（code review I-1）
 		String nowHHmm = DateUtil.format(new Date(), "HH:mm");
 
@@ -225,6 +252,11 @@ public class ScheduleTask {
 
 		if (!geoipService.tryBeginDownload()) {
 			return; // 已有下載進行中（排程或手動），跳過
+		}
+		// 背景執行緒自己算一次寫入：這個方法在下載完成前就結束了
+		if (!upgradeLock.beginWrite()) {
+			geoipService.endDownload();
+			return;
 		}
 		final boolean doAll = "all".equals(mode);
 		new Thread(() -> {
@@ -250,6 +282,7 @@ public class ScheduleTask {
 				}
 			} finally {
 				geoipService.endDownload();
+				upgradeLock.endWrite();
 			}
 		}, "geoip-download").start();
 	}
@@ -273,12 +306,21 @@ public class ScheduleTask {
 	// Single-flight shared with AsnController via AsnMetaService.tryBeginSync().
 	@Scheduled(cron = "0 * * * * ?")
 	public void syncAsMeta() {
+		unlessUpgrading(this::syncAsMetaNow);
+	}
+
+	private void syncAsMetaNow() {
 		String fetchTime = settingService.get("asn.meta.syncTime");
 		String nowHHmm = DateUtil.format(now.get(), "HH:mm");
 		if (!asnMetaSyncDue(Boolean.TRUE.equals(skipAsnMetaSync), fetchTime, nowHHmm)) {
 			return;
 		}
 		if (!asnMetaService.tryBeginSync()) {
+			return;
+		}
+		// 同 fetchGeoip：背景執行緒自己算一次寫入
+		if (!upgradeLock.beginWrite()) {
+			asnMetaService.endSync();
 			return;
 		}
 		new Thread(() -> {
@@ -288,6 +330,7 @@ public class ScheduleTask {
 				logger.error("AsMeta sync failed", e);
 			} finally {
 				asnMetaService.endSync();
+				upgradeLock.endWrite();
 			}
 		}, "as-meta-sync").start();
 	}
@@ -295,6 +338,10 @@ public class ScheduleTask {
 	// 续签证书
 	@Scheduled(cron = "0 0 0/2 * * ?")
 	public void certTasks() {
+		unlessUpgrading(this::certTasksNow);
+	}
+
+	private void certTasksNow() {
 		// 備機不自動續期（E-960）：否則兩台會各簽一張，備機的憑證由主機推送過來
 		HaConfig config = haService.load();
 		if (config != null && "backup".equals(config.role())) {
@@ -316,6 +363,10 @@ public class ScheduleTask {
 	// 检查远程服务器
 	@Scheduled(cron = "0/30 * * * * ?")
 	public void nginxTasks() {
+		unlessUpgrading(this::nginxTasksNow);
+	}
+
+	private void nginxTasksNow() {
 
 		String lastNginxSend = settingService.get("lastNginxSend");
 		String mail = settingService.get("mail");

@@ -2,8 +2,10 @@ package com.cym.task;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
@@ -67,8 +69,18 @@ class ScheduleTaskCreditTest {
 				ScheduleTask.class.getMethod("renewCreditKeys").getAnnotation(Scheduled.class).cron());
 	}
 
-	/** 登記一個還沒換過 key 的節點，執行一次每小時任務，回傳節點收到的請求數 */
+	@Test
+	void renewWaitsForTheUpgrade() throws Exception {
+		assertEquals(0, requestsOfHourlyRenew(new InMemorySqlHelper(), false, true));
+		assertEquals(1, requestsOfHourlyRenew(new InMemorySqlHelper(), false, false));
+	}
+
 	private static int requestsOfHourlyRenew(InMemorySqlHelper db, Boolean skip) throws Exception {
+		return requestsOfHourlyRenew(db, skip, false);
+	}
+
+	/** 登記一個還沒換過 key 的節點，執行一次每小時任務，回傳節點收到的請求數 */
+	private static int requestsOfHourlyRenew(InMemorySqlHelper db, Boolean skip, boolean upgrading) throws Exception {
 		AtomicInteger requests = new AtomicInteger();
 		HttpServer node = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		node.createContext("/", exchange -> {
@@ -90,8 +102,11 @@ class ScheduleTaskCreditTest {
 			ScheduleTask task = new ScheduleTask();
 			task.remoteService = service;
 			task.skipCreditRenew = skip;
+			task.upgradeLock.setRunning(upgrading);
 
 			task.renewCreditKeys();
+			task.upgradeLock.setRunning(false);
+			assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 		} finally {
 			node.stop(0);
 		}

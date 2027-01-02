@@ -120,7 +120,7 @@ function rawPost(path, cookies, url) {
 }
 
 test.describe('disabled update in remote mode', () => {
-  let page, stub, id, msg;
+  let page, stub, id, msg, notInstalled;
 
   async function remote(action, form) {
     const res = await csrfPost(page, '/adminPage/remote/' + action, { form });
@@ -132,8 +132,12 @@ test.describe('disabled update in remote mode', () => {
     await login(page);
     // Stop dashboard polling before switching nodes, keeping the same session cookies.
     await page.goto('about:blank');
-    msg = (await dictionary(page)).messages['confStr.updateDisabled'];
+    const { messages } = await dictionary(page);
+    msg = messages['confStr.updateDisabled'];
     expect(msg).toBeTruthy();
+    // The shared app has no upgrader, so this answer proves that it was the local one
+    notInstalled = messages['upgradeStr.notInstalled'];
+    expect(notInstalled).toBeTruthy();
     stub = await startRemoteStub({ version: projectVersion() });
     const descr = 'e575-node-' + stub.port;
     await remote('addOver', {
@@ -164,6 +168,9 @@ test.describe('disabled update in remote mode', () => {
       expect(await res.json()).toMatchObject({ success: false, msg });
     }
     await csrfPost(page, '/adminPage/Main/AutoUpdate/');
+    const started = await csrfPost(page, '/adminPage/update/start', { form: { version: '9.9.9' } });
+    expect(await started.json()).toMatchObject({ success: false, msg: notInstalled });
+    await csrfPost(page, '/adminPage/Update/Start/');
     expect(stub.calls).toHaveLength(before);
   });
 
@@ -184,15 +191,23 @@ test.describe('disabled update in remote mode', () => {
       '/adminPage/main%5cautoUpdate', '/adminPage/main/autoUpdate%20', '/adminPage/conf/%75pdate',
       '/adminPage/conf/update/',
     ];
+    const startPaths = [
+      '/adminPage/update/start', '//adminPage/update/start', '/adminPage//update/start', '/adminPage/update/star%74',
+      '/adminPage%2fupdate%2fstart', '/adminPage/update%2Fstart', '/adminPage/Update/Start', '/adminPage/update/start/',
+      '/adminPage/update/start;x=1', '/adminPage/update/start%3b', '/adminPage/x/../update/start',
+      '/adminPage/x/%2e%2e/update/start', '/adminPage/./update/start', '/adminPage/update%5cstart',
+      '/adminPage/update/start%20',
+    ];
     const cookies = await page.context().cookies(BASE_URL);
-    for (const path of paths) {
+    for (const path of [...paths, ...startPaths]) {
+      const expected = startPaths.includes(path) ? notInstalled : msg;
       const before = stub.calls.length;
       const { status, body } = await rawPost(path, cookies, stub.base + '/x.jar');
       const description = [path, status, stub.calls.length - before, body.slice(0, 80)].join(' ');
       test.info().annotations.push({ type: 'raw path', description });
       console.log(description);
       expect(stub.calls, path).toHaveLength(before);
-      if (status === 200) expect(JSON.parse(body)).toMatchObject({ success: false, msg });
+      if (status === 200) expect(JSON.parse(body)).toMatchObject({ success: false, msg: expected });
       else expect([400, 404], path).toContain(status);
     }
   });
@@ -246,6 +261,11 @@ test.describe('release download', () => {
         json.obj.update = { version: '9.9.9', url };
         await route.fulfill({ response, json });
       });
+      // 已裝升版服務的單機；視窗本身由 159 驗
+      await page.route('**/adminPage/update/status', route => route.fulfill({ json: { success: true, obj: {
+        jobId: null, state: 'idle', from: null, to: null, steps: [], reason: null, warnings: [], backupPath: null, nodes: null,
+        syncPaused: false, installed: true, codeRequired: false,
+      } } }));
     }
     await page.goto('/adminPage/server');
     await expect(page.locator('#adminShellApp header')).toBeVisible();
@@ -256,10 +276,15 @@ test.describe('release download', () => {
     await expect(link).toHaveAttribute('href', url);
     await expect(link).toHaveAttribute('target', '_blank');
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    await expect(link).toHaveText(messages['commonStr.newVersion'] + ' 9.9.9 ' + messages['commonStr.goDownload']);
+    await expect(link).toHaveText(messages['shellStr.upgradeNotes']);
   }
 
-  async function opensOnce(activate) {
+  const noticeText = () => messages['shellStr.upgradeNotice'].replace('{0}', '9.9.9');
+  const dialog = () => page.getByRole('dialog', { name: messages['shellStr.upgradeTitle'], exact: true });
+  const dialogLink = () => dialog().locator('a[data-shell-update-link]');
+
+  /** 執行動作並回傳期間送出的後台 POST 與開出的分頁 */
+  async function watchPage(run) {
     const posts = [], popups = [];
     const onRequest = req => {
       if (req.method() === 'POST' && req.url().includes('/adminPage/')) posts.push(req.url());
@@ -268,10 +293,7 @@ test.describe('release download', () => {
     page.on('request', onRequest);
     page.on('popup', onPopup);
     try {
-      const [popup] = await Promise.all([page.waitForEvent('popup'), activate()]);
-      await popup.waitForLoadState();
-      expect(popup.url()).toBe(url);
-      expect(popups).toHaveLength(1);
+      await run(popups);
       expect(posts).toEqual([]);
     } finally {
       page.off('request', onRequest);
@@ -280,27 +302,53 @@ test.describe('release download', () => {
     }
   }
 
+  async function opensOnce(activate) {
+    await watchPage(async popups => {
+      const [popup] = await Promise.all([page.waitForEvent('popup'), activate()]);
+      await popup.waitForLoadState();
+      expect(popup.url()).toBe(url);
+      expect(popups).toHaveLength(1);
+    });
+  }
+
+  /** 點提示只開視窗，不連出去；Release 連結在視窗裡 */
+  async function opensWindow(activate) {
+    await watchPage(async popups => {
+      await activate();
+      await checkLink(dialogLink());
+      expect(popups).toEqual([]);
+    });
+  }
+
   test('vue shell shows release link', async () => {
     await render();
-    const link = page.locator('#adminShellApp header a[data-shell-update-link]');
-    await checkLink(link);
+    const notice = page.locator('#adminShellApp header button[data-shell-update]');
+    await expect(notice).toHaveText(noticeText());
+    await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
+    await opensWindow(() => notice.click());
     await capture('wide');
-    await opensOnce(() => link.click());
+    await opensOnce(() => dialogLink().click());
   });
 
   test('compact shell menu shows release link', async () => {
     await render({ compact: true });
     const more = page.getByRole('button', { name: messages['shellStr.more'], exact: true });
-    const link = page.locator('.shell-more-dropdown a[data-shell-update-link]');
+    const notice = page.locator('.shell-more-dropdown [data-shell-update]');
+    const row = page.locator('.shell-more-dropdown').getByRole('menuitem').filter({ has: page.locator('[data-shell-update]') });
     await more.click();
-    await checkLink(link);
+    await expect(notice).toHaveText(noticeText());
+    await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
+    // 點在列的邊緣也要有作用
+    await opensWindow(() => row.click({ position: { x: 3, y: 8 } }));
+    await expect(notice).toBeHidden();
     await capture('compact');
-    await opensOnce(() => page.locator('.shell-more-dropdown li').filter({ has: page.locator('a[data-shell-update-link]') }).click({ position: { x: 3, y: 8 } }));
-    await expect(link).toBeHidden();
+    await opensOnce(() => dialogLink().click());
+    await dialogLink().press('Escape');
+    await expect(dialog()).toBeHidden();
     await more.click();
-    await checkLink(link);
-    await opensOnce(() => link.press('Enter'));
-    await expect(link).toBeHidden();
+    await opensWindow(() => row.press('Enter'));
+    await expect(notice).toBeHidden();
+    await opensOnce(() => dialogLink().press('Enter'));
   });
 
   test('no auto update functions remain', async () => {
@@ -312,6 +360,11 @@ test.describe('release download', () => {
 
   test('english download text has no CJK', async () => {
     await setLang(page, 'en_US');
-    expect((await dictionary(page)).messages['commonStr.goDownload']).toBe('Download');
+    const english = (await dictionary(page)).messages;
+    expect(english['commonStr.goDownload']).toBe('Download');
+    for (const [key, text] of [['shellStr.upgradeNotice', 'New version {0}'], ['shellStr.upgradeNotes', 'View what is new']]) {
+      expect(english[key], key).toBe(text);
+      expect(english[key], key).not.toMatch(/[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/);
+    }
   });
 });

@@ -2,6 +2,7 @@ package com.cym.task;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -170,5 +171,28 @@ class ScheduleTaskGeoipLockTest {
 		assertTrue(result.isSuccess(), result.getMsg());
 		assertEquals(1, service.cloudflare.get());
 		assertTrue(service.tryBeginDownload());
+	}
+
+	/** 下載在背景執行緒做，做完才算寫入結束 */
+	@Test
+	void downloadWaitsForTheUpgradeAndTheUpgradeForIt() throws Exception {
+		service.holdKey = "all";
+		task.upgradeLock.setRunning(true);
+		task.fetchGeoip();
+		awaitDownloadThreads();
+		assertEquals(List.of(), service.keys());
+		assertTrue(service.tryBeginDownload());
+		service.endDownload();
+
+		task.upgradeLock.setRunning(false);
+		try {
+			task.fetchGeoip();
+			await(service.entered, "the scheduled download");
+			assertFalse(task.upgradeLock.awaitIdle(Duration.ZERO));
+		} finally {
+			service.release.countDown();
+			awaitDownloadThreads();
+		}
+		assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 	}
 }

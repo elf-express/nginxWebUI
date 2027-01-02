@@ -27,6 +27,7 @@ import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.LoginAttemptLimiter;
+import com.cym.service.PasswordVerifier;
 import com.cym.service.RemoteCodeStore;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -59,6 +60,7 @@ class LoginControllerLockTest {
 	private SettingService settingService;
 	private MessageUtils m;
 	private LoginController controller;
+	private LoginAttemptLimiter attempts;
 	private FakeContext ctx;
 	private Admin admin;
 
@@ -85,13 +87,19 @@ class LoginControllerLockTest {
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
-		ReflectUtil.setFieldValue(controller, "authUtils", authUtils);
 		ReflectUtil.setFieldValue(controller, "m", m);
+		PasswordVerifier passwordVerifier = new PasswordVerifier();
+		ReflectUtil.setFieldValue(passwordVerifier, "adminService", adminService);
+		ReflectUtil.setFieldValue(passwordVerifier, "authUtils", authUtils);
+		ReflectUtil.setFieldValue(passwordVerifier, "m", m);
+		ReflectUtil.setFieldValue(controller, "passwordVerifier", passwordVerifier);
 		CreditService creditService = new CreditService();
 		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "creditService", creditService);
 		LongSupplier testClock = () -> now;
 		ReflectUtil.setFieldValue(controller, "clock", testClock);
+		ReflectUtil.setFieldValue(passwordVerifier, "clock", testClock);
+		attempts = (LoginAttemptLimiter) ReflectUtil.getFieldValue(passwordVerifier, "attempts");
 
 		admin = store(NAME);
 		admin.setAuth(true);
@@ -157,7 +165,7 @@ class LoginControllerLockTest {
 	/** 把名稱表記滿 */
 	private void fillNames() {
 		for (int i = 0; i < LoginAttemptLimiter.MAX_NAMES; i++) {
-			controller.attempts.recordFailure(null, "n" + i, null);
+			attempts.recordFailure(null, "n" + i, null);
 		}
 	}
 

@@ -3,7 +3,11 @@ package com.cym.task;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.Date;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
@@ -78,5 +82,51 @@ public class ScheduleTaskAsnMetaSyncTest {
 		};
 		task.syncAsMeta();
 		return begun.get();
+	}
+
+	/** 同步在背景執行緒做，做完才算寫入結束 */
+	@Test
+	void syncWaitsForTheUpgradeAndTheUpgradeForIt() throws Exception {
+		Date fixed = new Date();
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		CompletableFuture<Thread> worker = new CompletableFuture<>();
+		ScheduleTask task = new ScheduleTask();
+		task.now = () -> fixed;
+		task.settingService = new SettingService() {
+			@Override
+			public String get(String key) {
+				return DateUtil.format(fixed, "HH:mm");
+			}
+		};
+		task.asnMetaService = new AsnMetaService() {
+			@Override
+			public int syncFromRemote() {
+				worker.complete(Thread.currentThread());
+				entered.countDown();
+				try {
+					release.await(20, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					throw new IllegalStateException(e);
+				}
+				return 0;
+			}
+		};
+		task.upgradeLock.setRunning(true);
+		task.syncAsMeta();
+		// 沒有佔住同步，之後才能再跑
+		assertTrue(task.asnMetaService.tryBeginSync());
+		task.asnMetaService.endSync();
+
+		task.upgradeLock.setRunning(false);
+		task.syncAsMeta();
+		try {
+			assertTrue(entered.await(20, TimeUnit.SECONDS));
+			assertFalse(task.upgradeLock.awaitIdle(Duration.ZERO));
+		} finally {
+			release.countDown();
+		}
+		worker.get(20, TimeUnit.SECONDS).join(20_000);
+		assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 	}
 }

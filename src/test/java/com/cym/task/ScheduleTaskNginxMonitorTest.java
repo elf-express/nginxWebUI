@@ -6,7 +6,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -73,5 +76,32 @@ class ScheduleTaskNginxMonitorTest {
 		} finally {
 			server.stop(0);
 		}
+	}
+
+	@Test
+	void monitorWaitsForTheUpgrade() {
+		AtomicInteger rounds = new AtomicInteger();
+		ScheduleTask task = new ScheduleTask();
+		task.remoteService = new RemoteService() {
+			@Override
+			public List<Remote> getMonitorRemoteList() {
+				rounds.incrementAndGet();
+				return List.of();
+			}
+		};
+		task.settingService = new SettingService() {
+			@Override
+			public String get(String key) {
+				return Map.of("nginxMonitor", "true", "mail", "a@b.c").get(key);
+			}
+		};
+		task.upgradeLock.setRunning(true);
+		task.nginxTasks();
+		assertEquals(0, rounds.get());
+
+		task.upgradeLock.setRunning(false);
+		task.nginxTasks();
+		assertEquals(1, rounds.get());
+		assertTrue(task.upgradeLock.awaitIdle(Duration.ZERO));
 	}
 }

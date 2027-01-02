@@ -12,7 +12,10 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -31,9 +34,11 @@ import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
 import com.cym.service.SettingService;
+import com.cym.service.TotpSetupStore;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
+import com.cym.utils.AuthUtils;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 
@@ -390,6 +395,30 @@ class AppFilterTest {
 		}
 	}
 
+	/** E-1014：升版端點一律由本機回應，包含 E-1015 才有的 peer；名稱相近的照舊轉發 */
+	@Test
+	void upgradeEndpointsStayLocalWhenViewingRemoteNode() throws Throwable {
+		Admin root = storedAdmin("root-upgrade", 0);
+		try (TestNode node = new TestNode()) {
+			sqlHelper.insertOrUpdate(node.remote);
+			for (String path : List.of("/adminPage/update/start", "/adminPage/update/status", "/adminPage/update/peer/prepare",
+					"/adminPage/Update/Start/", "/adminPage//update/start;x=1", "/adminPage/x/../update/start")) {
+				FakeContext ctx = remotePost(path, node.remote).session("admin", root);
+				assertEquals(1, run(ctx), path);
+				assertNull(ctx.redirectUrl(), path);
+			}
+			FakeContext status = remotePost("/adminPage/update/status", node.remote).method("GET");
+			assertEquals(1, run(status));
+			assertEquals(0, node.calls.get());
+
+			for (String path : List.of("/adminPage/updateX", "/adminPage/update/../server/detail")) {
+				int before = node.calls.get();
+				assertEquals(0, runForward(remotePost(path, node.remote).session("admin", root)), path);
+				assertEquals(before + 1, node.calls.get(), path);
+			}
+		}
+	}
+
 	@Test
 	void updatePathWithoutCsrfIsRejected() throws Throwable {
 		try (TestNode node = new TestNode()) {
@@ -542,6 +571,9 @@ class AppFilterTest {
 				.session("csrfToken", "tok-admin").header("X-CSRF-Token", "tok-admin");
 	}
 
+	private final AuthUtils authUtils = new AuthUtils();
+	private final TotpSetupStore totpSetupStore = new TotpSetupStore();
+
 	private AdminController adminController() {
 		SettingService settingService = filter.settingService;
 		ReflectUtil.setFieldValue(filter.adminService, "creditService", creditService);
@@ -551,6 +583,8 @@ class AppFilterTest {
 		ReflectUtil.setFieldValue(controller, "adminService", filter.adminService);
 		ReflectUtil.setFieldValue(controller, "m", m);
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
+		ReflectUtil.setFieldValue(controller, "authUtils", authUtils);
+		ReflectUtil.setFieldValue(controller, "totpSetupStore", totpSetupStore);
 		return controller;
 	}
 
@@ -563,10 +597,18 @@ class AppFilterTest {
 			filter.doFilter(ctx, c -> {
 				calls.incrementAndGet();
 				JsonResult result = switch (action) {
-				case "addOver" -> controller.addOver(target.getId(), target.getName(), false, 0, null);
+				case "addOver" -> controller.addOver(target.getId(), target.getName(), false, 0, null, null);
 				case "changePassOver" -> controller.changePassOver(target.getId(), "hacked", false);
 				case "del" -> controller.del(target.getId());
 				case "getMailSetting" -> controller.getMailSetting();
+				case "totpSetup" -> controller.totpSetup(target.getId());
+				case "totpEnable" -> {
+					// 批次與驗證碼都是對的，只要請求進得來就會開啟
+					String key = authUtils.makeKey();
+					yield controller.totpEnable(target.getId(), totpSetupStore.open(target.getId(), key),
+							String.format(Locale.ROOT, "%06d", authUtils.getCode(key)));
+				}
+				case "totpDisable" -> controller.totpDisable(target.getId(), null);
 				default -> throw new IllegalArgumentException(action);
 				};
 				c.output(JSONUtil.toJsonStr(result));
@@ -670,6 +712,81 @@ class AppFilterTest {
 				}
 				}
 			}
+		}
+	}
+
+	private static final String[] TOTP_ACTIONS = { "totpSetup", "totpEnable", "totpDisable" };
+
+	/** 請求進得來就會成功的對象：關閉用已開啟的帳號，另外兩個用未開啟的；都有金鑰，才驗得到回應不含金鑰 */
+	private Admin totpTarget(String action, String label) {
+		Admin target = storedAdmin("target-" + label, 0);
+		target.setAuth("totpDisable".equals(action));
+		target.setKey(authUtils.makeKey());
+		return target;
+	}
+
+	/** handler 沒被呼叫、帳號不變、回應不含金鑰；金鑰只比布林值，不印出來 */
+	private void assertTotpBlocked(String label, FakeContext ctx, String action) throws Throwable {
+		Admin target = totpTarget(action, label);
+		Boolean auth = target.getAuth();
+		String key = target.getKey();
+
+		assertEquals(0, runAdminAction(ctx, action, target), label + "：請求不應送到 AdminController");
+
+		Admin stored = sqlHelper.findById(target.getId(), Admin.class);
+		assertEquals(auth, stored.getAuth(), label);
+		assertTrue(Objects.equals(key, stored.getKey()), label + "：金鑰不應被改");
+		assertEquals(ORIGINAL_HASH, stored.getPass(), label);
+		assertFalse(ctx.outputText().contains(key), label + "：回應不應含金鑰");
+	}
+
+	@Test
+	void totpActionsOnlyAcceptPostWithTheCsrfToken() throws Throwable {
+		Admin root = storedAdmin("root-totp-csrf", 0);
+		for (String action : TOTP_ACTIONS) {
+			String path = "/adminPage/admin/" + action;
+			for (String method : new String[] { "GET", "HEAD" }) {
+				FakeContext ctx = loggedIn(path, root).method(method);
+				assertTotpBlocked(action + " " + method, ctx, action);
+				assertEquals(405, ctx.status(), action);
+			}
+			// 正確值加上隨機字尾，一定不相等；標籤只寫說明，不印出 token
+			String wrong = loggedIn(path, root).header("X-CSRF-Token") + UUID.randomUUID();
+			for (String[] token : new String[][] { { "沒帶 token", null }, { "空白 token", "" }, { "錯誤 token", wrong } }) {
+				FakeContext ctx = loggedIn(path, root).header("X-CSRF-Token", token[1]);
+				assertTotpBlocked(action + " " + token[0], ctx, action);
+				assertEquals(403, ctx.status(), action + " " + token[0]);
+			}
+		}
+	}
+
+	@Test
+	void totpActionsNeedALocalSuperAdmin() throws Throwable {
+		Admin restricted = storedAdmin("limited-totp", 1);
+		String creditKey = creditService.make(storedAdmin("root-totp-credit", 0).getId());
+		for (String action : TOTP_ACTIONS) {
+			String path = "/adminPage/admin/" + action;
+			FakeContext limited = loggedIn(path, restricted).param("showAdmin", "true");
+			assertTotpBlocked(action + " restricted", limited, action);
+			assertNotPermission(limited);
+
+			FakeContext creditOnly = new FakeContext(path).method("POST").param("creditKey", creditKey);
+			assertTotpBlocked(action + " creditKey", creditOnly, action);
+			assertNotPermission(creditOnly);
+		}
+	}
+
+	@Test
+	void superAdminCanUseTotpActions() throws Throwable {
+		Admin root = storedAdmin("root-totp", 0);
+		for (String action : TOTP_ACTIONS) {
+			Admin target = totpTarget(action, action);
+			FakeContext ctx = loggedIn("/adminPage/admin/" + action, root);
+
+			assertEquals(1, runAdminAction(ctx, action, target), action);
+
+			assertTrue(JSONUtil.parseObj(ctx.outputText()).getBool("success"), action);
+			assertEquals("totpEnable".equals(action), sqlHelper.findById(target.getId(), Admin.class).getAuth(), action);
 		}
 	}
 

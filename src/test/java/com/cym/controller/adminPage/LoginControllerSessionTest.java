@@ -20,6 +20,7 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.PasswordVerifier;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -63,6 +64,10 @@ class LoginControllerSessionTest {
 		ReflectUtil.setFieldValue(controller, "creditService", creditService);
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
 		ReflectUtil.setFieldValue(controller, "m", m);
+		PasswordVerifier passwordVerifier = new PasswordVerifier();
+		ReflectUtil.setFieldValue(passwordVerifier, "adminService", adminService);
+		ReflectUtil.setFieldValue(passwordVerifier, "m", m);
+		ReflectUtil.setFieldValue(controller, "passwordVerifier", passwordVerifier);
 
 		admin = new Admin();
 		admin.setName(NAME);

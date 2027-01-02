@@ -46,6 +46,7 @@ import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
+import com.cym.service.UpgradeLock;
 import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.BaseController;
@@ -114,6 +115,9 @@ public class AppFilter implements Filter {
 
 	@Inject
 	NodeVersionGate nodeVersionGate;
+
+	@Inject
+	UpgradeLock upgradeLock = new UpgradeLock();
 
 	/** 靜態檔的 ?v=，每次啟動換一個；匿名頁看得到，所以不能是版號 */
 	final String jsrandom = newJsRandom();
@@ -205,6 +209,9 @@ public class AppFilter implements Filter {
 			frontInterceptor(ctx);
 		}
 
+		// 沒有經過下面兩個檢查的（靜態檔的路徑）不套升版中的鎖，匿名的人才不會知道正在升版
+		boolean accessChecked = false;
+
 		// 登录过滤器
 		if ((path.toLowerCase().contains("/adminPage/".toLowerCase()) || path.toLowerCase().contains("/doc.html") || path.toLowerCase().contains("/doc/api.html"))//
 				&& !path.contains("/lib/") //
@@ -216,6 +223,7 @@ public class AppFilter implements Filter {
 				ctx.setHandled(true);
 				return;
 			}
+			accessChecked = true;
 		}
 
 		// api过滤器
@@ -230,6 +238,7 @@ public class AppFilter implements Filter {
 				ctx.setHandled(true);
 				return;
 			}
+			accessChecked = true;
 		}
 
 		// 分页保存过滤
@@ -256,8 +265,20 @@ public class AppFilter implements Filter {
 			}
 		}
 
-		chain.doFilter(ctx);
-
+		if (!accessChecked || !isBlockedDuringUpgrade(path)) {
+			chain.doFilter(ctx);
+			return;
+		}
+		if (!upgradeLock.beginWrite()) {
+			rejectUpgrading(ctx);
+			ctx.setHandled(true);
+			return;
+		}
+		try {
+			chain.doFilter(ctx);
+		} finally {
+			upgradeLock.endWrite();
+		}
 	}
 
 	/** 品牌 logo 的唯讀請求：所有登入帳號都要能載入外框，只放行這一條精確路徑的 GET／HEAD */
@@ -333,7 +354,17 @@ public class AppFilter implements Filter {
 			"/api/basic/delhttp",
 			// E-952：WAF Webhook 設定與測試傳送；網址可能帶權杖，讀取也限超管
 			"/adminpage/crowdsecguard/wafwebhook/settings", "/adminpage/crowdsecguard/wafwebhook/save",
-			"/adminpage/crowdsecguard/wafwebhook/test");
+			"/adminpage/crowdsecguard/wafwebhook/test",
+			// E-1014：線上升版；controller 還會要求登入中的 session 與密碼
+			"/adminpage/update/start");
+
+	/** 升版中不收的請求（E-1014）：唯讀白名單、登入家族與升版端點以外的都算會改設定，不論方法 */
+	static boolean isBlockedDuringUpgrade(String path) {
+		String normalized = normalizedPath(path);
+		return (normalized.startsWith("/adminpage/") || normalized.startsWith("/api/"))
+				&& !AdminCsrfGuard.SAFE_GET_PATHS.contains(normalized) && !isLoginFamilyPath(normalized)
+				&& !normalized.startsWith("/adminpage/update/");
+	}
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
@@ -350,6 +381,16 @@ public class AppFilter implements Filter {
 		result.setSuccess(false);
 		result.setStatus("401");
 		result.setMsg(m.get("loginStr.notPermission"));
+		ctx.contentType("application/json;charset=utf-8");
+		ctx.output(JSONUtil.toJsonPrettyStr(result));
+		return false;
+	}
+
+	/** 回 upgradeStr.running，並回 false 讓呼叫端結束這個請求 */
+	private boolean rejectUpgrading(Context ctx) {
+		JsonResult result = new JsonResult();
+		result.setSuccess(false);
+		result.setMsg(m.get("upgradeStr.running"));
 		ctx.contentType("application/json;charset=utf-8");
 		ctx.output(JSONUtil.toJsonPrettyStr(result));
 		return false;
@@ -426,9 +467,11 @@ public class AppFilter implements Filter {
 		return (value.startsWith("/") ? "/" : "") + String.join("/", segments);
 	}
 
+	/** 更新相關的端點一律由本機回應；轉發的話，按下升級會升到選定的節點 */
 	static boolean isLocalUpdatePath(String path) {
 		String normalized = normalizedPath(path);
-		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
+		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update")
+				|| normalized.startsWith("/adminpage/update/");
 	}
 
 	/** E-825：舊頁網址（{@link #normalizedPath} 之後完全相等）對應的 Vue 頁；不是舊頁網址回 null */
@@ -548,6 +591,11 @@ public class AppFilter implements Filter {
 					ctx.output(JSONUtil.toJsonPrettyStr(result));
 					return false;
 				}
+			}
+
+			// 轉發不改本機的設定，不必等它結束，但升版中一樣不收
+			if (upgradeLock.active() && isBlockedDuringUpgrade(ctx.path())) {
+				return rejectUpgrading(ctx);
 			}
 
 			// 转发到远程服务器

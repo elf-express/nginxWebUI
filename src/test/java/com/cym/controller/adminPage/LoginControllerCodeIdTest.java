@@ -15,6 +15,7 @@ import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
+import com.cym.service.PasswordVerifier;
 import com.cym.service.RemoteCodeStore;
 import com.cym.service.CreditService;
 import com.cym.service.SettingService;
@@ -63,8 +64,12 @@ class LoginControllerCodeIdTest {
 		ReflectUtil.setFieldValue(controller, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "settingService", settingService);
-		ReflectUtil.setFieldValue(controller, "authUtils", authUtils);
 		ReflectUtil.setFieldValue(controller, "m", m);
+		PasswordVerifier passwordVerifier = new PasswordVerifier();
+		ReflectUtil.setFieldValue(passwordVerifier, "adminService", adminService);
+		ReflectUtil.setFieldValue(passwordVerifier, "authUtils", authUtils);
+		ReflectUtil.setFieldValue(passwordVerifier, "m", m);
+		ReflectUtil.setFieldValue(controller, "passwordVerifier", passwordVerifier);
 		CreditService creditService = new CreditService();
 		ReflectUtil.setFieldValue(creditService, "sqlHelper", sqlHelper);
 		ReflectUtil.setFieldValue(controller, "creditService", creditService);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, setRedirect } from '../shared/http'
-import { loadGeoipBadges, loadNginxInfo, logout } from './api'
+import { ApiError, SessionExpiredError, setRedirect } from '../shared/http'
+import { loadGeoipBadges, loadNginxInfo, loadUpgradeStatus, logout, startUpgrade } from './api'
+import type { UpgradeStatus } from './types'
 
 describe('shell API', () => {
   afterEach(() => { vi.unstubAllGlobals(); document.cookie = 'NWUI_CSRF=; max-age=0; path=/' })
@@ -60,5 +61,64 @@ describe('shell API', () => {
     const navigate = vi.fn()
     await expect(logout(navigate)).resolves.toBeUndefined()
     expect(navigate.mock.calls).toEqual([['/adminPage/login']])
+  })
+
+  const status: UpgradeStatus = {
+    jobId: 'job-1', state: 'running', from: '1.0', to: '2.0', steps: [{ key: 'backup', node: null, state: 'running', message: null }],
+    reason: null, warnings: [], backupPath: null, nodes: null, syncPaused: false, installed: true, codeRequired: true,
+  }
+  const reply = (body: unknown, code = 200) => vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: code }))
+  const caught = (promise: Promise<unknown>) => promise.then(() => undefined, (reason: unknown) => reason)
+
+  it('reads the upgrade status with GET and passes the signal on', async () => {
+    const fetcher = reply({ success: true, obj: status })
+    vi.stubGlobal('fetch', fetcher)
+    const { signal } = new AbortController()
+    expect(await loadUpgradeStatus({ signal })).toEqual(status)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [url, init] = fetcher.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/adminPage/update/status')
+    expect(init.method).toBe('GET')
+    expect(init.body).toBeUndefined()
+    expect(init.signal).toBe(signal)
+  })
+  it.each([405, 404])('a first status of %i means the upgrade service is not installed', async (code) => {
+    vi.stubGlobal('fetch', reply({}, code))
+    expect(await loadUpgradeStatus()).toMatchObject({ installed: false, state: 'idle', jobId: null, nodes: null })
+  })
+  it.each([405, 404])('a status of %i is an error while a job is followed', async (code) => {
+    vi.stubGlobal('fetch', reply({}, code))
+    const error = await caught(loadUpgradeStatus({ missingMeansNotInstalled: false }))
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: code })
+  })
+  it('a status of 500 is never read as not installed', async () => {
+    vi.stubGlobal('fetch', reply({}, 500))
+    const error = await caught(loadUpgradeStatus())
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 500 })
+  })
+  it('the upgrade status follows the login redirect', async () => {
+    const redirect = vi.fn()
+    setRedirect(redirect)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ redirected: true, url: 'http://localhost/adminPage/login' }))
+    expect(await caught(loadUpgradeStatus())).toBeInstanceOf(SessionExpiredError)
+    expect(redirect.mock.calls).toEqual([['/adminPage/login']])
+  })
+  it('starts an upgrade with POST and returns the job id', async () => {
+    document.cookie = 'NWUI_CSRF=csrf-value; path=/'
+    const fetcher = reply({ success: true, obj: { jobId: 'job-1' } })
+    vi.stubGlobal('fetch', fetcher)
+    expect(await startUpgrade('2.0', 'p&ss wörd', '123456')).toBe('job-1')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    const [url, init] = fetcher.mock.calls[0] as [string, { method: string; body: URLSearchParams; headers: Record<string, string> }]
+    expect(url).toBe('/adminPage/update/start')
+    expect(init.method).toBe('POST')
+    expect(Object.fromEntries(init.body)).toEqual({ version: '2.0', password: 'p&ss wörd', code: '123456' })
+    expect(init.headers['X-CSRF-Token']).toBe('csrf-value')
+  })
+  it('a refused upgrade keeps the translated message', async () => {
+    vi.stubGlobal('fetch', reply({ success: false, msg: 'Wrong password' }))
+    await expect(startUpgrade('2.0', 'x', '')).rejects.toThrow('Wrong password')
   })
 })

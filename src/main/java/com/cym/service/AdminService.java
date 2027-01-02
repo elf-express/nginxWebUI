@@ -135,6 +135,10 @@ public class AdminService {
 		creditService.runWithRevocation(() -> {
 			Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
 			boolean typeChanged = adminOrg != null && admin.getType() != null && !admin.getType().equals(adminOrg.getType());
+			if (adminOrg != null) {
+				// 密碼只在真的新增這一列時寫入，編輯要走 changePassOver
+				admin.setPass(null);
+			}
 			sqlHelper.insertOrUpdate(admin);
 			if (typeChanged) {
 				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
@@ -152,30 +156,40 @@ public class AdminService {
 		});
 	}
 
-	public void changePassOver(Admin admin) {
-		// 雜湊很慢，先算好再取鎖
-		if (StrUtil.isNotEmpty(admin.getPass())) {
-			admin.setPass(EncodePassUtils.encode(admin.getPass()));
-		} else {
-			admin.setPass(null);
-		}
+	/** 改密碼並作廢 creditKey；只取 id 與 pass，兩步驗證不動。空白密碼由呼叫端先擋下 */
+	public void changePassOver(Admin form) {
+		Admin admin = new Admin();
+		admin.setId(form.getId());
+		// 雜湊很慢，先算好再取 creditService 的鎖
+		admin.setPass(EncodePassUtils.encode(form.getPass()));
 
 		creditService.runWithRevocation(() -> {
-			if (admin.getAuth()) {
-				Admin adminOrg = sqlHelper.findById(admin.getId(), Admin.class);
-				if (StrUtil.isEmpty(adminOrg.getKey())) {
-					admin.setKey(authUtils.makeKey());
-				}
-			} else {
-				admin.setKey("");
+			// updateById 查不到那一列時會新增一列，帳號已不存在就什麼都不寫
+			if (sqlHelper.findById(admin.getId(), Admin.class) == null) {
+				return;
 			}
-
 			sqlHelper.updateById(admin);
-			// 只改兩步驗證時 pass 是 null，不作廢
-			if (admin.getPass() != null) {
-				creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
-			}
+			creditService.revokeByAdmin(Collections.singletonList(admin.getId()));
 		});
+	}
+
+	/** 開啟兩步驗證；呼叫端要先確認帳號還在，否則 updateById 會新增一列。不動密碼，所以不作廢 creditKey */
+	public void enableTotp(String id, String key) {
+		updateTotp(id, true, key);
+	}
+
+	/** 關閉兩步驗證並清空金鑰；前提與 enableTotp 相同 */
+	public void disableTotp(String id) {
+		// updateById 會略過 null，要清空只能寫空字串
+		updateTotp(id, false, "");
+	}
+
+	private void updateTotp(String id, boolean auth, String key) {
+		Admin admin = new Admin();
+		admin.setId(id);
+		admin.setAuth(auth);
+		admin.setKey(key);
+		sqlHelper.updateById(admin);
 	}
 
 }
