@@ -26,12 +26,14 @@
 #     --log <路徑>         主機上的紀錄檔（與 block.sh 同一份；
 #                          預設 e1003-trial/block-<批次>.log）
 #     --tool-image <ref>   含 iptables 的工具映像（必填，與 block.sh 相同）
+#     --tool-image-id <id> 工具映像身分（選填但建議與 block.sh 同帶；提供即驗台上映像 .Id
+#                          相同才動規則，不符拒絕）
 #     --dry-run            只印不套用
 #     --help               用法說明
 #
 # 範例（解除備機 .154 上的擋規）：
 #   sh unblock.sh --host elf@192.168.25.154 --peer 192.168.25.153 \
-#       --batch e1003 --tool-image <建置端交付的工具映像 ref>
+#       --batch e1003 --tool-image <建置端交付的工具映像 ref> --tool-image-id <id>
 #   sh unblock.sh --host elf@192.168.25.154 --peer 192.168.25.153 \
 #       --batch e1003 --tool-image <工具映像 ref> --dry-run
 set -u
@@ -43,6 +45,7 @@ MINUTES=""
 BATCH="e1003"
 LOG=""
 TOOL_IMAGE=""
+TOOL_IMAGE_ID=""
 DRY_RUN=0
 
 usage() {
@@ -64,6 +67,7 @@ while [ $# -gt 0 ]; do
     --batch) need_value "$@"; BATCH=$2; shift 2 ;;
     --log) need_value "$@"; LOG=$2; shift 2 ;;
     --tool-image) need_value "$@"; TOOL_IMAGE=$2; shift 2 ;;
+    --tool-image-id) need_value "$@"; TOOL_IMAGE_ID=$2; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "unblock: 未知參數 $1（--help 看用法）" >&2; exit 2 ;;
@@ -84,7 +88,7 @@ check_safe() {
   fi
 }
 [ -n "$PEER" ] || PEER="-"
-for pair in "host:$HOST_TARGET" "peer:$PEER" "ports:$PORTS" "batch:$BATCH" "log:$LOG" "tool-image:$TOOL_IMAGE"; do
+for pair in "host:$HOST_TARGET" "peer:$PEER" "ports:$PORTS" "batch:$BATCH" "log:$LOG" "tool-image:$TOOL_IMAGE" "tool-image-id:$TOOL_IMAGE_ID"; do
   check_safe "${pair%%:*}" "${pair#*:}"
 done
 
@@ -102,6 +106,7 @@ echo "紀錄檔（主機上）：${LOG}"
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "【dry-run：不套用】將在 ${HOST_TARGET} 上依序——"
+  [ -z "$TOOL_IMAGE_ID" ] || echo "  0. 工具映像身分前核：docker image inspect ${TOOL_IMAGE} 的 .Id 必須等於 --tool-image-id（${TOOL_IMAGE_ID}），不符即拒絕動任何規則"
   echo "  1. docker rm -f ${CONT_NAME}（停掉自動復原計時器；沒有也成功）"
   echo "  2. 工具容器內：先印 iptables -S ${CHAIN}（當時的規則內容，留證據）"
   echo "  3. iptables -D INPUT -j ${CHAIN}；-D DOCKER-USER -j ${CHAIN}（重複刪到沒有，上限 20 次）；"
@@ -113,9 +118,9 @@ fi
 
 # 實作：遠端固定腳本以「單引號 heredoc」送 stdin，參數逐一加單引號（同 block.sh）
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST_TARGET" \
-  "sh -s -- '$TOOL_IMAGE' '$PEER' '$CHAIN' '$CONT_NAME' '$LOG'" <<'REMOTE' || exit 1
+  "sh -s -- '$TOOL_IMAGE' '$TOOL_IMAGE_ID' '$PEER' '$CHAIN' '$CONT_NAME' '$LOG'" <<'REMOTE' || exit 1
 set -u
-TOOL=$1; PEER=$2; CHAIN=$3; CONT=$4; LOG=$5
+TOOL=$1; TOOL_ID=$2; PEER=$3; CHAIN=$4; CONT=$5; LOG=$6
 
 case "$LOG" in
   /*) ABS_PATH=$LOG ;;
@@ -128,6 +133,17 @@ docker image inspect "$TOOL" >/dev/null 2>&1 || {
   echo "unblock FAILED：這台上沒有工具映像 ${TOOL}（交付需求：建置端隨映像 tar 提供、先 docker load；不 pull）" >&2
   exit 1
 }
+
+# 身分前核（選填；提供即驗）：台上 $TOOL 的 .Id 必須與 --tool-image-id 相同才動規則
+if [ -n "$TOOL_ID" ]; then
+  got_tid=$(docker image inspect --format '{{.Id}}' "$TOOL" 2>/dev/null || true)
+  if [ "${got_tid#sha256:}" != "${TOOL_ID#sha256:}" ]; then
+    echo "unblock FAILED：工具映像身分不符，拒絕動任何規則——--tool-image-id（${TOOL_ID}）≠ 台上 ${TOOL} 的 .Id（${got_tid:-找不到}）" >&2
+    echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') TOOL-ID-CHECK host=$(hostname) tool=$TOOL result=REFUSED expected=$TOOL_ID actual='${got_tid:-none}'" >> "$ABS_PATH"
+    exit 1
+  fi
+  echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') TOOL-ID-CHECK host=$(hostname) tool=$TOOL image_id=$got_tid result=match" >> "$ABS_PATH"
+fi
 
 # 容器內的移除腳本：先印現有規則留證據，記 before → 刪兩個 hook（重複刪到沒有）→
 # 清空並刪鏈 → 記 after → 寫 REMOVE manual → 鏈還在就讓容器以非零結束（不假裝成功）。

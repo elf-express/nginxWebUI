@@ -602,13 +602,21 @@ PG_C=nginxwebui-postgres
 KA_C=nginxwebui-keepalived
 
 # ---- [P1] 三個容器存在、running、healthy（剛部署最多等 60 秒）----
+# 狀態三欄：running 狀態、Health.Status（無 healthcheck＝none）、容器是否定義 healthcheck
+p1_state() {
+  docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{if .Config.Healthcheck}}hc{{else}}no-hc{{end}}' "$1" 2>/dev/null || true
+}
 wait_healthy() {
   name=$1
   i=0
   while [ "$i" -lt 30 ]; do
-    st=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || true)
+    st=$(p1_state "$name")
     set -- $st
-    if [ "$1" = "running" ] && { [ "$2" = "healthy" ] || [ "$2" = "none" ]; }; then
+    # 有 healthcheck 的容器必須等到 healthy；running+none+hc 定義了 healthcheck 卻沒狀態＝異常，不當通過
+    if [ "$1" = "running" ] && [ "$2" = "healthy" ]; then
+      return 0
+    fi
+    if [ "$1" = "running" ] && [ "$2" = "none" ] && [ "$3" = "no-hc" ]; then
       return 0
     fi
     i=$((i + 1))
@@ -617,17 +625,24 @@ wait_healthy() {
   return 1
 }
 for name in "$APP_C" "$PG_C" "$KA_C"; do
-  st=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || true)
+  st=$(p1_state "$name")
   hint=""
   [ "$name" = "$KA_C" ] && hint="（keepalived 不帶 ha profile 也要起來；E-1004 前的 compose 要設 COMPOSE_PROFILES=ha）"
+  set -- $st
   case "$st" in
-    "running healthy"|"running none")
-      item_ok "P1. 容器 $name" "running $(echo "$st" | cut -d' ' -f2)"
+    "running healthy hc"|"running healthy no-hc")
+      item_ok "P1. 容器 $name" "running healthy"
       ;;
-    "running starting"|"running "*)
+    "running none no-hc")
+      item_ok "P1. 容器 $name" "running（容器沒定義 healthcheck，健康未測——依 compose 定義）"
+      ;;
+    "running none hc")
+      item_fail "P1. 容器 $name" "running 但 health 一直沒有狀態（定義了 healthcheck 卻是 none）"
+      ;;
+    "running starting hc"|"running "*)
       wait_healthy "$name"
       if [ $? = 0 ]; then
-        item_ok "P1. 容器 $name" "running（等了一段時間後 healthy）"
+        item_ok "P1. 容器 $name" "running（等了最多 60 秒後 healthy）"
       else
         item_fail "P1. 容器 $name" "running 但 health 一直不是 healthy：$(docker inspect --format '{{.State.Health.Status}}' "$name" 2>/dev/null)"
       fi
@@ -640,13 +655,18 @@ done
 
 # ---- [P2] nginx 模組（nginxwebui 容器內）----
 if docker inspect "$APP_C" >/dev/null 2>&1; then
-  v_out=$(docker exec "$APP_C" nginx -V 2>&1 || true)
+  v_rc=0
+  v_out=$(docker exec "$APP_C" nginx -V 2>&1) || v_rc=$?
   v_line=$(printf '%s\n' "$v_out" | sed -n 's/^nginx version: .*$/&/p' | head -1)
   NGINX_VERSION_LINE=$v_line
-  if [ -n "$v_line" ]; then
-    item_ok "P2. nginx -V" "$v_line"
+  if [ "$v_rc" = 0 ] && [ -n "$v_line" ]; then
+    item_ok "P2. nginx -V" "${v_line}（exit 0）"
+  elif [ "$v_rc" != 0 ]; then
+    item_fail "P2. nginx -V" "exit ${v_rc}（$(printf '%s' "$v_out" | head -1)）"
+    NGINX_VERSION_LINE=""
   else
-    item_fail "P2. nginx -V" "容器內 nginx -V 沒有版本字串"
+    item_fail "P2. nginx -V" "exit 0 但沒有版本字串"
+    NGINX_VERSION_LINE=""
   fi
   mod_list=$(docker exec "$APP_C" sh -c 'ls -1 /usr/lib/nginx/modules/*.so 2>/dev/null; ls -1 /etc/nginx/modules/*.so 2>/dev/null' 2>/dev/null \
     | sed 's|.*/||' | awk 'NF' | sort -u || true)
@@ -807,11 +827,15 @@ EOF
 fi
 # keepalived 容器內 arping 探測 VIP 沒人回（作法與 nwu-keepalived.sh answer_probe 相同）
 if [ -n "$VIP" ] && is_ipv4 "$VIP" && [ -n "$IFACE" ] && docker inspect "$KA_C" >/dev/null 2>&1; then
-  arp_out=$(docker exec "$KA_C" arping -D -c 3 -w 4 -I "$IFACE" "$VIP" 2>&1 || true)
-  arp_code=$?
-  replies=$(printf '%s\n' "$arp_out" | sed -n 's/^Received \([0-9][0-9]*\) response.*/\1/p' | awk '{s+=$1} END {print s+0}')
-  if [ "$replies" = "0" ]; then
-    item_ok "P4. arping 探測 $VIP" "0 個回應（沒有人用）"
+  arp_rc=0
+  arp_out=$(docker exec "$KA_C" arping -D -c 3 -w 4 -I "$IFACE" "$VIP" 2>&1) || arp_rc=$?
+  got_line=$(printf '%s\n' "$arp_out" | sed -n 's/^Received \([0-9][0-9]*\) response.*/\1/p')
+  replies=$(printf '%s\n' "$got_line" | awk '{s+=$1} END {print s+0}')
+  if [ -z "$got_line" ]; then
+    # 輸出必須真的有「Received N response」行才算探測過——缺二進位、沒權限、介面錯都不得當「0 個回應」
+    item_fail "P4. arping 探測 $VIP" "arping 沒有輸出回應統計（exit ${arp_rc}，無法判定）：$(printf '%s' "$arp_out" | head -1)"
+  elif [ "$replies" = "0" ]; then
+    item_ok "P4. arping 探測 $VIP" "0 個回應（沒有人用；exit ${arp_rc}）"
   else
     item_fail "P4. arping 探測 $VIP" "${replies} 個回應（有人持有；啟用前的檢查會擋）"
   fi

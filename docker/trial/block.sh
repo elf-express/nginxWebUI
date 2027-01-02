@@ -41,14 +41,17 @@
 #     --log <路徑>         主機上的紀錄檔（$HOME 相對或絕對路徑；
 #                          預設 e1003-trial/block-<批次>.log）
 #     --tool-image <ref>   含 iptables 的工具映像（必填）
+#     --tool-image-id <id> 工具映像身分（必填；交付 manifest images[] tool 角色的 image_id，
+#                          同 .env 的 TRIAL_TOOL_IMAGE_ID）。阻斷前在台上驗映像 .Id 與它相同，
+#                          不符即拒絕套用任何規則（防 tag 被換掉）
 #     --dry-run            只印不套用
 #     --help               用法說明
 #
 # 範例（在備機 .154 上擋主機 .153 的 VRRP 與管理埠，5 分鐘自動復原）：
 #   sh block.sh --host elf@192.168.25.154 --peer 192.168.25.153 --ports 12300 \
-#       --tool-image <建置端交付的工具映像 ref>
+#       --tool-image <建置端交付的工具映像 ref> --tool-image-id <manifest tool 角色的 image_id>
 #   sh block.sh --host elf@192.168.25.154 --peer 192.168.25.153 --ports 12300 \
-#       --tool-image <工具映像 ref> --dry-run
+#       --tool-image <工具映像 ref> --tool-image-id <id> --dry-run
 set -u
 
 HOST_TARGET=""
@@ -58,6 +61,7 @@ MINUTES=5
 BATCH="e1003"
 LOG=""
 TOOL_IMAGE=""
+TOOL_IMAGE_ID=""
 DRY_RUN=0
 
 usage() {
@@ -83,6 +87,7 @@ while [ $# -gt 0 ]; do
     --batch) need_value "$@"; BATCH=$2; shift 2 ;;
     --log) need_value "$@"; LOG=$2; shift 2 ;;
     --tool-image) need_value "$@"; TOOL_IMAGE=$2; shift 2 ;;
+    --tool-image-id) need_value "$@"; TOOL_IMAGE_ID=$2; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "block: 未知參數 $1（--help 看用法）" >&2; exit 2 ;;
@@ -92,6 +97,7 @@ done
 [ -n "$HOST_TARGET" ] || { echo "block: --host 必填（要套用的主機）" >&2; exit 2; }
 [ -n "$PEER" ] || { echo "block: --peer 必填（對端那台）" >&2; exit 2; }
 [ -n "$TOOL_IMAGE" ] || { echo "block: --tool-image 必填（含 iptables 的工具映像，ref 依建置端交付）" >&2; exit 2; }
+[ -n "$TOOL_IMAGE_ID" ] || { echo "block: --tool-image-id 必填（交付 manifest images[] tool 角色的 image_id，同 .env 的 TRIAL_TOOL_IMAGE_ID；阻斷前會在台上驗映像 .Id 與它相同才套用）" >&2; exit 2; }
 if [ "$MINUTES" -lt 1 ] || [ "$MINUTES" -gt 15 ]; then
   echo "block: --minutes 要在 1～15 分鐘（預設 5，上限 15）" >&2
   exit 2
@@ -105,7 +111,7 @@ check_safe() {
     exit 2
   fi
 }
-for pair in "host:$HOST_TARGET" "peer:$PEER" "ports:$PORTS" "batch:$BATCH" "log:$LOG" "tool-image:$TOOL_IMAGE"; do
+for pair in "host:$HOST_TARGET" "peer:$PEER" "ports:$PORTS" "batch:$BATCH" "log:$LOG" "tool-image:$TOOL_IMAGE" "tool-image-id:$TOOL_IMAGE_ID"; do
   check_safe "${pair%%:*}" "${pair#*:}"
 done
 
@@ -133,6 +139,7 @@ echo "鏈：${CHAIN}；計時器容器：${CONT_NAME}；紀錄檔（主機上）
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "【dry-run：不套用】將在 ${HOST_TARGET} 上依序——"
+  echo "  0. 工具映像身分前核：docker image inspect ${TOOL_IMAGE} 的 .Id 必須等於 --tool-image-id（${TOOL_IMAGE_ID}），不符即拒絕套用"
   echo "  1. docker rm -f ${CONT_NAME}（停掉上一輪計時器）"
   echo "  2. 清殘留（冪等，只有真的有殘留才記一筆 REMOVE rerun）："
   echo "     iptables -D INPUT -j ${CHAIN}；-D DOCKER-USER -j ${CHAIN}（重複刪到沒有，上限 20 次）；"
@@ -153,9 +160,9 @@ fi
 # 實作：遠端固定腳本以「單引號 heredoc」送 stdin（本地不展開），參數逐一加單引號組成
 # 命令字串（值都過白名單、不含引號），空白與空值才不會被遠端 shell 重切或吞掉。
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST_TARGET" \
-  "sh -s -- '$TOOL_IMAGE' '$PEER' '$CHAIN' '$CONT_NAME' '$MINUTES' '$SECONDS_TOTAL' '$LOG' '$PORT_LIST'" <<'REMOTE' || exit 1
+  "sh -s -- '$TOOL_IMAGE' '$TOOL_IMAGE_ID' '$PEER' '$CHAIN' '$CONT_NAME' '$MINUTES' '$SECONDS_TOTAL' '$LOG' '$PORT_LIST'" <<'REMOTE' || exit 1
 set -u
-TOOL=$1; PEER=$2; CHAIN=$3; CONT=$4; MIN=$5; SECS=$6; LOG=$7; PORTS=${8:-}
+TOOL=$1; TOOL_ID=$2; PEER=$3; CHAIN=$4; CONT=$5; MIN=$6; SECS=$7; LOG=$8; PORTS=${9:-}
 
 # 紀錄檔：$HOME 相對或絕對路徑 → 絕對；掛同路徑進容器，容器內用環境變數 BLOCK_LOG 寫
 case "$LOG" in
@@ -169,6 +176,17 @@ docker image inspect "$TOOL" >/dev/null 2>&1 || {
   echo "block FAILED：這台上沒有工具映像 ${TOOL}（交付需求：建置端隨映像 tar 提供、先 docker load；不 pull）" >&2
   exit 1
 }
+
+# 阻斷前身分前核（Dispatcher e62504 裁定 6）：台上 $TOOL 的 .Id 必須與 --tool-image-id 相同
+# （來自交付 manifest images[] tool 角色／.env 的 TRIAL_TOOL_IMAGE_ID；tag 被換掉就拒絕套用）。
+# 記進紀錄檔當證據；不符不動任何規則、不起任何容器。
+got_tid=$(docker image inspect --format '{{.Id}}' "$TOOL" 2>/dev/null || true)
+if [ "${got_tid#sha256:}" != "${TOOL_ID#sha256:}" ]; then
+  echo "block FAILED：工具映像身分不符，拒絕套用任何規則——--tool-image-id（${TOOL_ID}）≠ 台上 ${TOOL} 的 .Id（${got_tid:-找不到}）" >&2
+  echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') TOOL-ID-CHECK host=$(hostname) tool=$TOOL result=REFUSED expected=$TOOL_ID actual='${got_tid:-none}'" >> "$ABS_PATH"
+  exit 1
+fi
+echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') TOOL-ID-CHECK host=$(hostname) tool=$TOOL image_id=$got_tid result=match" >> "$ABS_PATH"
 
 # 共用的「清規則」（在工具容器內跑；-D 故意失敗沒關係：重複刪到沒有為止）
 RM_DEL="i=0; while iptables -D INPUT -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
