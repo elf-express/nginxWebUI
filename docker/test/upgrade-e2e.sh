@@ -13,7 +13,7 @@
 #   prepare-only       只準備就停在 prepared；沒備妥就執行、jobId 不符都拒絕
 #   pull-fails、no-space、backup-fails、old-compose-file  準備中止（stopped），原因分別是 pull、space、backup、compose
 #   four-backups       第 4 次準備後只留最新 3 份備份
-#   leaves-others-alone 整支跑完，別人的 nginxwebui 容器與 nginxwebui_data 資料卷沒有變（每次都檢查）
+#   leaves-others-alone 整支跑完，主機上 nginxwebui 開頭的容器與資料卷（含每個檔的內容）沒有變；每次都檢查，沒有就先建
 # 覆寫檔只換容器名、資料卷名、對外的埠與映像位址，另加登入要用的測試設定；crowdsec 換成只會 sleep 的小替身。
 # 每個專案用隨機名稱，最多同時跑兩個，結束時（含 Ctrl-C、TERM）只刪自己的東西。Docker 的磁碟至少要有 5 GB 可用。
 # 用法：sh docker/test/upgrade-e2e.sh <映像> [案例...]
@@ -31,9 +31,11 @@ CAPTCHA=1234
 REPO=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
 
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
-RUN=$(random 4)
+RUN=$(random 8)
 PG_PASS=pg$(random 16)
 ADMIN_PASS=Aa1$(random 12)
+# 名稱是清理時唯一的依據，亂數拿不到就不能開始
+echo "$RUN $PG_PASS $ADMIN_PASS" | grep -Eqx '[0-9a-f]{16} pg[0-9a-f]{32} Aa1[0-9a-f]{24}' || { echo "no random names" >&2; exit 1; }
 CHECKS=0
 FAILS=0
 
@@ -116,14 +118,20 @@ EOF
 	READY=yes
 	check "services in the project" "$(containers | cut -d' ' -f1 | tr '\n' ' ')" "crowdsec github keepalived nginxwebui postgres upgrader "
 	check "published ports" "$(published)" none
+	check "networks" "$(networks)" "crowdsec=${P}_default github=${P}_default keepalived=host nginxwebui=${P}_default postgres=${P}_default upgrader=${P}_default "
+	check "keepalived has nothing to start" "$(data '[ -e ha/keepalived.conf ] || echo none')" none
 	check "fixed names in the compose files" "$(fixed_names)" none
 	check "version before the upgrade" "$(remote_version)" "$OLD nginx=1"
 }
-# 有對外的埠的容器
+# 有對外的埠的容器。keepalived 用主機網路，不適用這一項：由 networks 確認只有它這樣，而且沒有 ha/keepalived.conf 時它只會待命，不加 VIP
 published() {
 	# shellcheck disable=SC2046
 	found=$(docker inspect -f "{{index .Config.Labels \"$LABEL.service\"}} {{len .HostConfig.PortBindings}}" $(docker ps -aq --filter "label=$LABEL.project=$P")) && [ -n "$found" ] || return 1
 	printf '%s\n' "$found" | grep -v ' 0$' || echo none
+}
+networks() {
+	# shellcheck disable=SC2046
+	docker inspect -f "{{index .Config.Labels \"$LABEL.service\"}}={{.HostConfig.NetworkMode}}" $(docker ps -aq --filter "label=$LABEL.project=$P") | sort | tr '\n' ' '
 }
 # 合併後還沒換掉的容器名與資料卷名
 fixed_names() {
@@ -191,8 +199,9 @@ EOF
 }
 release() { echo "$1" > "$EXTRA/tag/v"; }
 
-# P 一定有值而且是隨機的，所以這些篩選只會找到自己的
+# 只照 P 開頭找，所以 P 不是完整的隨機名稱就什麼都不刪
 cleanup() {
+	printf '%s\n' "$P" | grep -Eqx 'nwui-upgrade-[0-9a-f]{16}' || { say "unexpected project name [$P], nothing is removed"; return 1; }
 	# 先停升版服務，才不會邊刪邊起容器
 	docker rm -fv "$UPGRADER" >/dev/null 2>&1
 	docker ps -aq --filter "name=^$P" | xargs -r docker rm -fv >/dev/null 2>&1
@@ -343,12 +352,14 @@ check_new_version() {
 	check "version after the upgrade" "$(remote_version)" "$NEW nginx=1"
 	check "keepalived and crowdsec" "$(jar_version "$P-keepalived") $(guard_version)" "$NEW $NEW"
 }
+check_env_mode() { check "env file owner and mode" "$(stat -c '%u:%g %a' "$APP/.env")" "$(stat -c '%u:%g %a' "$EXTRA/env.before")"; }
 check_upgraded() {
 	eventually "one-off containers" none one_offs
 	check_new_version
 	check "data and settings are kept" "$(sql "SELECT value FROM setting WHERE id = 'e2e-old'") $(data 'echo $(cat conf.d/e2e.conf only-old/file e2e-link; stat -c "%u:%g %a" only-old/file)')" \
 		"kept old old old 1234:4321 640"
 	check "env file" "$(env_change)" "< NGINX_WEBUI_VERSION=latest > NGINX_WEBUI_VERSION=$NEW "
+	check_env_mode
 	check "postgres is the same container" "$(id_of "$P-postgres")" "$POSTGRES_ID"
 	check "databases" "$(databases)" "nginxwebui postgres"
 }
@@ -363,7 +374,7 @@ check_rolled_back() { # <結果>
 	check "databases" "$(databases)" "nginxwebui postgres"
 	check "folders of the rollback" "$(own_folders)" none
 	check "env file" "$(env_change)" "< NGINX_WEBUI_VERSION=latest > NGINX_WEBUI_VERSION=$OLD "
-	check "env file mode" "$(stat -c '%u:%g %a' "$APP/.env")" "$(stat -c '%u:%g %a' "$EXTRA/env.before")"
+	check_env_mode
 	check "postgres and upgrader are the same containers" "$(id_of "$P-postgres") $(id_of "$UPGRADER")" "$POSTGRES_ID $UPGRADER_ID"
 	eventually "one-off containers" none one_offs
 	check "backup is kept" "$(backup_files)" "context.json database.dump restored settings.tar"
@@ -672,7 +683,10 @@ if [ "${1:-}" = --project ]; then
 		CHECKS=0
 		FAILS=0
 		JOB=$NAME-$RUN
-		"case_$(printf '%s' "$NAME" | tr - _)"
+		run=case_$(printf '%s' "$NAME" | tr - _)
+		command -v "$run" >/dev/null || die "there is no $run"
+		"$run"
+		[ "$CHECKS" -gt 0 ] || { FAILS=$((FAILS + 1)); say "FAIL $NAME checked nothing"; }
 		[ "$FAILS" -eq 0 ] || diagnose
 		summary
 		ALL_FAILS=$((ALL_FAILS + FAILS))
@@ -734,12 +748,23 @@ make() { # <名稱> [broken]
 [ -n "${BROKEN_IMAGE:-}" ] || { BROKEN_IMAGE=nwui-upgrade-e2e:$RUN-broken; make "$BROKEN_IMAGE" broken; }
 export BASE OLD NEW_IMAGE BROKEN_IMAGE
 
-# 別人的同名容器與資料卷；主機上已經有就看那一份，不刪
+# 別人的 nginxwebui* 容器與資料卷，寫到這個檔：容器的 ID 與啟動時間；每個卷唯讀掛上，列出路徑、擁有者、權限、大小、時間、連結與內容的雜湊
 others() {
-	docker ps -a --no-trunc --filter name=^nginxwebui --format '{{.Names}}' | sort | xargs -r docker inspect -f '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}' &&
-		docker volume ls -q --filter name=^nginxwebui | sort | xargs -r docker volume inspect -f '{{.Name}} {{.CreatedAt}}' || return 1
-	[ -z "$DECOY_DATA" ] || docker run --rm --network none -v nginxwebui_data:/d:ro alpine:3.25 sh -c 'cd /d && find . -exec stat -c "%n %u:%g %a %Y" {} + && cat e2e' </dev/null
+	names=$(docker ps -a --filter name=^nginxwebui --format '{{.Names}}') && volumes=$(docker volume ls -q --filter name=^nginxwebui) || return 1
+	: > "$1"
+	for name in $(printf '%s\n' "$names" | sort); do
+		docker inspect -f 'container {{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}' "$name" >> "$1" || return 1
+	done
+	for volume in $volumes; do
+		docker volume inspect -f 'volume {{.Name}} {{.CreatedAt}}' "$volume" >> "$1" || return 1
+		docker run --rm --network none -v "$volume:/d:ro" alpine:3.25 sh -ec 'set -o pipefail; cd /d
+			find . -exec stat -c "entry $1 %n %u:%g %a %s %Y" {} +
+			find . -type l -exec sh -c '\''echo "link $1 $2 -> $(readlink "$2")"'\'' sh "$1" {} \;
+			find . -type f -exec sha256sum {} + | sed "s|^|content $1 |"' sh "$volume" </dev/null > "$1.volume" || return 1
+		sort "$1.volume" >> "$1"
+	done
 }
+count() { grep -c "^$1 " "$LOGS/others.before"; }
 docker volume inspect nginxwebui_data >/dev/null 2>&1 || { docker volume create nginxwebui_data >/dev/null && DECOY_DATA=yes || exit 1; }
 if ! docker container inspect nginxwebui >/dev/null 2>&1; then
 	# 服務標籤也相同，只有專案不同
@@ -747,7 +772,7 @@ if ! docker container inspect nginxwebui >/dev/null 2>&1; then
 		--label $LABEL.oneoff=False -v nginxwebui_data:/home/nginxWebUI alpine:3.25 sleep 100000 </dev/null) || exit 1
 fi
 [ -z "$DECOY_DATA" ] || docker run --rm --network none -v nginxwebui_data:/d alpine:3.25 sh -c "echo $RUN > /d/e2e" </dev/null || exit 1
-BEFORE=$(others) || exit 1
+others "$LOGS/others.before" || { say "cannot read the containers and volumes of others" >&2; exit 1; }
 
 # 兩條線，各自拿下一個還沒人做的
 lane() {
@@ -780,7 +805,8 @@ for task in $TASKS; do
 done
 NAME=$OTHERS
 say "=== $NAME"
-check "containers and volumes of others" "$(others)" "$BEFORE"
+SEEN="$(count container) containers, $(count volume) volumes, contents of $(count content) files"
+check "containers and volumes of others" "$(others "$LOGS/others.after" && diff "$LOGS/others.before" "$LOGS/others.after" && echo "$SEEN")" "$SEEN"
 summary | tee "$LOGS/others"
 
 say "--- summary"
