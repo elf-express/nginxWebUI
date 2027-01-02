@@ -145,7 +145,7 @@ public class HaController extends BaseController {
 
 	/**
 	 * 這一台要當主機，請第二台確認；只限登入這一台的超管。協定與埠取自管理者開這一頁的網址，兩台要相同。
-	 * 要等兩台探測 VIP，最久約 1 分鐘，見 {@link HaRequestService#request}；呼叫端的逾時要比它長。
+	 * 有未套用的修改時不送出。要等兩台探測 VIP，最久約 1 分半，見 {@link HaRequestService#request}；呼叫端的逾時要比它長。
 	 */
 	@Mapping("request")
 	public JsonResult request(String primaryIp, String standbyIp, String vip) {

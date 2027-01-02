@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,6 +53,15 @@ public class HaAutoSyncService {
 		}
 	}
 
+	/** 9 類沒有確認送到：step 是停在哪一步的代碼，detail 是給人看的原因，不知道時是空字串 */
+	record Problem(String step, String detail) {
+		/** detail 可能是備機給的文字，不印 */
+		@Override
+		public String toString() {
+			return "Problem[step=" + step + "]";
+		}
+	}
+
 	/**
 	 * 一次背景工作。send 是 9 類一定要送；false 是先檢查，兩台不一致才送。all 是帳號與郵件設定也一定要送；false 是有變更才送。
 	 * 由 queue 保護；開始做之後就不會再併進新的要求。
@@ -75,6 +85,10 @@ public class HaAutoSyncService {
 	private static final String CONFIG_SAME = "ha.configSame";
 	/** 途中丟了例外時的 step */
 	private static final String ERROR = "error";
+	/** 沒有送達，或備機沒有收下 */
+	static final String SEND = "send";
+	/** 備機的憑證檔沒有換掉 */
+	static final String FILES = "files";
 	private static final SyncResult DONE = new SyncResult(true, null, null);
 	/** 沒有送，也不是失敗：不是啟用中的主機、還不能送，或途中換了配對 */
 	private static final SyncResult NOT_READY = new SyncResult(false, "notReady", null);
@@ -203,6 +217,21 @@ public class HaAutoSyncService {
 		return haSyncService.certFilesPacked(pack)
 				? new AppliedPack(PackStatus.READY, JSONUtil.toJsonPrettyStr(pack), fingerprints)
 				: new AppliedPack(PackStatus.CERT_FILES_MISSING, null, null);
+	}
+
+	/**
+	 * 有沒有存了還沒套用的修改：都套用了是 READY，否則 PENDING_APPLY；等不到 ConfWriteLock 時是 BUSY，不可以當成都套用了。
+	 * 只比對不打包，送出主備要求前用；真的要送設定時仍以 {@link #packApplied} 為準。
+	 */
+	PackStatus checkApplied() {
+		if (ConfWriteLock.tryAcquire("op=haRequest") != ConfWriteLock.Result.ACQUIRED) {
+			return PackStatus.BUSY;
+		}
+		try {
+			return haAppliedConf.isCurrent(haSyncService.fingerprints(CATEGORIES)) ? PackStatus.READY : PackStatus.PENDING_APPLY;
+		} finally {
+			ConfWriteLock.unlock();
+		}
 	}
 
 	private void start(boolean send) {
@@ -368,7 +397,7 @@ public class HaAutoSyncService {
 			case BUSY:
 				return new SyncResult(false, "busy", m.get("confStr.busyRetry"));
 			case CERT_FILES_MISSING:
-				return failed(pair, "files", m.get("remoteStr.haFiles"));
+				return failed(pair, FILES, m.get("remoteStr.haFiles"));
 			default:
 		}
 		String syncId = UUID.randomUUID().toString();
@@ -381,13 +410,11 @@ public class HaAutoSyncService {
 		if (!canSend(pair, peer)) {
 			return NOT_READY;
 		}
-		AsycPushResult reply = haSyncService.sendInTime(peer, pack.json(), Map.of("syncId", syncId, "syncCategories",
-				String.join(",", CATEGORIES), "sourceId", haSyncService.ensureNodeId(), "haApply", "true", "haToken", token));
-		SyncResult problem = problem(reply, syncId);
+		Problem problem = deliver(peer, pack, syncId, Map.of("haApply", "true", "haToken", token), haSyncService.certPushWaitMs);
 		// 途中停用或換了配對時，結果不屬於現在這一組，什麼都不記
 		if (problem != null) {
 			return haSyncService.ifStillPaired(pair, () -> haSyncService.markFailed(pair.peerId(), CATEGORIES))
-					? failed(pair, problem.step(), problem.reason())
+					? failed(pair, problem.step(), retryReason(problem))
 					: NOT_READY;
 		}
 		boolean saved = haSyncService.ifStillPaired(pair, () -> {
@@ -407,31 +434,45 @@ public class HaAutoSyncService {
 				&& Objects.equals(peer.getId(), pair.peerId());
 	}
 
-	/** 備機確認收到同一組、換掉憑證檔並套用成功時回 null，否則是停在哪一步與原因 */
-	private SyncResult problem(AsycPushResult reply, String syncId) {
+	/**
+	 * 把 9 類送給 peer 並驗回執，最多等 waitMs；確認成功回 null。背景同步與啟用主備共用，配對還在不在由呼叫端先看。
+	 * apply 是請備機寫入後接著套用的授權欄位；空的就只寫入，這時只看有沒有收下與換掉憑證檔。不記同步基準。
+	 */
+	Problem deliver(Remote peer, AppliedPack pack, String syncId, Map<String, String> apply, long waitMs) {
+		Map<String, String> extra = new HashMap<>(apply);
+		extra.put("syncId", syncId);
+		extra.put("syncCategories", String.join(",", CATEGORIES));
+		extra.put("sourceId", haSyncService.ensureNodeId());
+		return problem(haSyncService.sendInTime(peer, pack.json(), extra, waitMs), syncId, !apply.isEmpty());
+	}
+
+	/** 備機確認收到同一組、換掉憑證檔，applies 時還要套用成功，才回 null；否則是停在哪一步與原因 */
+	private Problem problem(AsycPushResult reply, String syncId, boolean applies) {
 		if (reply == null || !reply.ok()) {
-			String reason = reply == null ? null : reply.reason();
-			return new SyncResult(false, "send", StrUtil.isBlank(reason) ? unconfirmed(CATEGORIES) : reason);
+			return new Problem(SEND, reply == null ? "" : StrUtil.nullToEmpty(reply.reason()));
 		}
 		HaApplyResult apply = reply.apply();
 		boolean matches = syncId.equals(reply.syncId()) && reply.categories() != null && reply.categories().size() == CATEGORIES.size()
 				&& new HashSet<>(reply.categories()).equals(Set.copyOf(CATEGORIES));
-		if (!matches || apply == null) {
-			return written("receipt", m.get("remoteStr.haUnknown"));
+		if (!matches || applies && apply == null) {
+			return new Problem("receipt", m.get("remoteStr.haUnknown"));
 		}
-		if (!apply.ok()) {
+		if (applies && !apply.ok()) {
 			List<String> keys = STEP_KEYS.get(StrUtil.nullToEmpty(apply.step()));
 			String own = keys == null ? m.get("remoteStr.haUnknown")
 					: MessageArgs.fillArgs(m.get("remoteStr." + keys.get(apply.unknown() ? 1 : 0)), "-");
 			// 步驟名稱是備機給的文字，不認得的不往外帶
-			return written(keys == null ? "apply" : apply.step(), StrUtil.blankToDefault(apply.reason(), own));
+			return new Problem(keys == null ? "apply" : apply.step(), StrUtil.blankToDefault(apply.reason(), own));
 		}
-		return Boolean.TRUE.equals(reply.filesOk()) ? null : written("files", m.get("remoteStr.haFiles"));
+		return Boolean.TRUE.equals(reply.filesOk()) ? null : new Problem(FILES, m.get("remoteStr.haFiles"));
 	}
 
-	/** 備機寫入了，但沒有確認套用成功 */
-	private SyncResult written(String step, String detail) {
-		return new SyncResult(false, step, MessageArgs.fillArgs(m.get("remoteStr.haSyncReason"), detail));
+	/** 背景同步之後會自己重試，所以原因帶上這句；send 以外的是備機寫入了，但沒有確認套用成功 */
+	private String retryReason(Problem problem) {
+		if (SEND.equals(problem.step())) {
+			return StrUtil.isBlank(problem.detail()) ? unconfirmed(CATEGORIES) : problem.detail();
+		}
+		return MessageArgs.fillArgs(m.get("remoteStr.haSyncReason"), problem.detail());
 	}
 
 	private SyncResult pendingApply() {

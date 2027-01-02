@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -91,6 +92,10 @@ public class HaEnableService {
 	@Inject
 	HaSyncService haSyncService;
 	@Inject
+	HaAutoSyncService haAutoSyncService;
+	@Inject
+	HaAccountSync haAccountSync;
+	@Inject
 	VersionConfig versionConfig;
 	@Inject
 	MessageUtils m;
@@ -103,6 +108,8 @@ public class HaEnableService {
 	int probeReadTimeoutMs = 15_000;
 	/** 對方要檢查、替換、重新載入 nginx，可能要幾分鐘 */
 	int applyReadTimeoutMs = 300_000;
+	/** 啟用時等備機收下 9 類的上限。比平常同步的 10 分鐘短：備機的授權只有 15 分鐘，後面還要套用 */
+	long syncWaitMs = 300_000;
 	/** 請對方寫入主備設定 */
 	int pairReadTimeoutMs = 15_000;
 	/** 要比對方等釋放回執的上限（HaService.releaseWaitMs，10 秒）長 */
@@ -148,8 +155,9 @@ public class HaEnableService {
 	}
 
 	/**
-	 * 第一台在背景啟用第二台確認過的要求，成功回 null。位址固定用要求裡的，不比對兩台的設定是否一致。
-	 * 沒有成功時這一台沒有啟用，備機由呼叫端再請它解除一次。最久和 {@link #enable} 一樣，另外要等正在進行的啟用。
+	 * 第一台在背景啟用第二台確認過的要求，成功回 null。位址固定用要求裡的；不比對兩台的設定，直接把備機換成和這一台一樣。
+	 * 沒有成功時這一台沒有啟用，備機由呼叫端再請它解除一次，已經同步過去的設定不還原。
+	 * 每一步都有上限，加起來約 13 分鐘，要比第二台的授權期限（HaRequestService.CONFIRMED_LIMIT_MS，15 分鐘）短；另外要等正在進行的啟用。
 	 */
 	public Failure enablePair(HaRequest request) {
 		enabling.lock();
@@ -162,16 +170,82 @@ public class HaEnableService {
 				return new Failure(fail.key(), fail.arg());
 			}
 			Failure failure = prepareStandby(peer);
-			return failure != null ? failure : pair(peer, request.vip());
+			if (failure != null) {
+				return failure;
+			}
+			failure = pair(peer, request.vip());
+			if (failure != null) {
+				// 主備設定可能沒有寫，但同步過去的已經寫了
+				return new Failure(failure.key(), failure.arg(), true);
+			}
+			markSame(peer);
+			return null;
 		} finally {
 			enabling.unlock();
 		}
 	}
 
-	/** 寫入主備設定之前先讓備機準備好，成功回 null：請它檢查、替換並重新載入自己現有的 nginx 設定 */
+	/**
+	 * 寫入主備設定之前先讓備機和這一台一樣（E-1010），成功回 null：送 9 類 → 請它檢查、替換、重新載入 → 登入帳號 → 郵件設定，
+	 * 任何一步沒有確認成功就停。只送已經套用的那一份，要求送出之後才存的修改要先套用。
+	 * 開始送之後備機就可能已經寫入，所以從那裡起的失敗 standbyWritten 都是 true；備機不還原。
+	 */
 	Failure prepareStandby(Remote peer) {
-		HaCheckFail fail = applyOnStandby(peer, List.of());
-		return fail == null ? null : new Failure(fail.key(), fail.arg());
+		HaAutoSyncService.AppliedPack pack;
+		try {
+			pack = haAutoSyncService.packApplied();
+		} catch (RuntimeException e) {
+			logFailure("cannot pack the configuration for the standby", e);
+			return new Failure("remoteStr.haFailed", null);
+		}
+		String refused = switch (pack.status()) {
+			case READY -> null;
+			case PENDING_APPLY -> "remoteStr.haSyncPendingApply";
+			case BUSY -> "confStr.busyRetry";
+			case CERT_FILES_MISSING -> "remoteStr.haFiles";
+		};
+		if (refused != null) {
+			return new Failure(refused, null);
+		}
+
+		// 先只寫入，套用另外請：這時備機還不認得這一台是配對的主機，不接受寫入後接著套用
+		String syncId = UUID.randomUUID().toString();
+		HaAutoSyncService.Problem problem = haAutoSyncService.deliver(peer, pack, syncId, Map.of(), syncWaitMs);
+		if (problem != null) {
+			return HaAutoSyncService.FILES.equals(problem.step()) ? new Failure("remoteStr.haFiles", null, true)
+					: stepFailed("remoteStr.asycData", problem.detail());
+		}
+		HaCheckFail fail = applyOnStandby(peer, HaSyncService.CATEGORIES);
+		if (fail != null) {
+			// 沒有明確的答案時看不出停在哪一步，能說的是沒有確認重新載入
+			return "remoteStr.haFailed".equals(fail.key()) ? new Failure("remoteStr.haReloadUnknown", "-", true)
+					: new Failure(fail.key(), fail.arg(), true);
+		}
+		haSyncService.commitSource(peer.getId(), syncId, pack.fingerprints());
+
+		HaAutoSyncService.SyncResult accounts = haAccountSync.push(peer);
+		if (!accounts.ok()) {
+			return stepFailed(HaAccountSync.MAIL.equals(accounts.step()) ? "remoteStr.haStepMail" : "remoteStr.haStepAccounts", null);
+		}
+		return null;
+	}
+
+	/** 說出停在哪一步；reason 沒有時只說步驟 */
+	private Failure stepFailed(String stepKey, String reason) {
+		String step = m.get(stepKey);
+		return new Failure("remoteStr.haPreflight", StrUtil.isBlank(reason) ? step : step + ": " + reason, true);
+	}
+
+	/** 剛同步過，直接記成一致，不必等定期檢查；途中又改過的不算。這時已經啟用了，記不了也不算失敗 */
+	private void markSame(Remote peer) {
+		try {
+			HaConfig pair = haSyncService.activeMaster();
+			if (pair != null && haSyncService.changedSince(peer.getId()).isEmpty()) {
+				haSyncService.ifStillPaired(pair, () -> settingService.applyChanges(Map.of("ha.configSame", "same"), Set.of()));
+			}
+		} catch (RuntimeException e) {
+			logFailure("cannot record that both nodes have the same configuration", e);
+		}
 	}
 
 	/** 請 b 寫入，成功後寫這一台；b 是節點或 {@link HaPeerService#peer} 給的對方，檢查要先做完 */
@@ -459,7 +533,7 @@ public class HaEnableService {
 
 	/**
 	 * 第 2 項以後。selfIp 是這一台固定要用的位址，null 代表不指定；compareConfig 是 false 時不做第 9、10 項：
-	 * 不比對兩台的設定，套用由 {@link #prepareStandby} 做。
+	 * 不比對兩台的設定，同步與套用由 {@link #prepareStandby} 做。
 	 */
 	private HaCheckFail precheck(Remote b, String vip, String selfIp, boolean compareConfig) {
 		// 不用只讀的 releaseConfirmed：已確認的舊請求留到啟用之後，下次停用會沿用它，等不到新 VIP 的回執

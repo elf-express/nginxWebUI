@@ -843,9 +843,14 @@ public class HaSyncService {
 	 * 連帶憑證申請一直鎖住，所以要限時。
 	 */
 	AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra) {
+		return sendInTime(peer, json, extra, certPushWaitMs);
+	}
+
+	/** 同上，最多等 waitMs */
+	AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra, long waitMs) {
 		// adminName 是既有的表單欄位，接收端沒有用到；這裡不是哪個管理者按的，留空
 		try {
-			return callInTime("ha-cert-push", certPushWaitMs, () -> remoteController.pushAsycPackResult(peer, json, "", extra));
+			return callInTime("ha-cert-push", waitMs, () -> remoteController.pushAsycPackResult(peer, json, "", extra));
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			return null;

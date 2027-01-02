@@ -19,7 +19,9 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
@@ -42,15 +45,33 @@ import org.noear.solon.core.handle.ContextHolder;
 import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.controller.adminPage.HaController;
+import com.cym.controller.adminPage.RemoteController;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
+import com.cym.model.Admin;
+import com.cym.model.Basic;
+import com.cym.model.Cert;
+import com.cym.model.CertCode;
+import com.cym.model.DenyAllow;
+import com.cym.model.Http;
+import com.cym.model.Location;
+import com.cym.model.Param;
+import com.cym.model.Password;
 import com.cym.model.Remote;
+import com.cym.model.Server;
 import com.cym.model.Setting;
+import com.cym.model.Stream;
+import com.cym.model.Template;
+import com.cym.model.Upstream;
+import com.cym.model.UpstreamServer;
 import com.cym.service.HaRequestService.HaRequest;
 import com.cym.service.HaRequestService.Result;
+import com.cym.sqlhelper.bean.Sort;
+import com.cym.sqlhelper.utils.ConditionWrapper;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.TestMessages;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 import com.cym.utils.MessageUtils;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -62,7 +83,7 @@ import cn.hutool.core.util.ReflectUtil;
 
 /**
  * E-1004：主備要求的送出、取消、確認與背景啟用。兩台各有自己的資料庫、目錄與本機 HttpServer，端點是真的 HaController；
- * 只代替位址探測、keepalived 服務的回執與 nginx 的套用。第一台是 127.0.0.1、第二台是 127.0.0.2，同一個埠。
+ * 9 類、帳號與郵件設定也真的打包、傳送、寫入；只代替位址探測、keepalived 服務的回執與 nginx 的套用。第一台是 127.0.0.1、第二台是 127.0.0.2，同一個埠。
  */
 class HaRequestServiceTest {
 	private static final String PRIMARY = "127.0.0.1";
@@ -77,6 +98,12 @@ class HaRequestServiceTest {
 	private static final String APPLY_CONF = "/adminPage/remote/ha/applyConf";
 	private static final String APPLY = "/adminPage/remote/ha/apply";
 	private static final String RELEASE = "/adminPage/remote/ha/release";
+	private static final String SET_PACK = "/adminPage/remote/setAsycPack";
+	private static final String SYNC_ACCOUNTS = "/adminPage/remote/ha/syncAccounts";
+	private static final String SYNC_MAIL = "/adminPage/remote/ha/syncMail";
+	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
+	/** 啟用時會寫入備機的呼叫，照順序 */
+	private static final List<String> STEPS = List.of(SET_PACK, APPLY_CONF, SYNC_ACCOUNTS, SYNC_MAIL, APPLY);
 	/** 免登入的端點；其他的都要是配對的主機 */
 	private static final Set<String> PUBLIC = Set.of(INVITE, WITHDRAW, ACCEPT);
 	/** 不是配對的主機時，AppFilter 會轉到登入頁 */
@@ -98,9 +125,47 @@ class HaRequestServiceTest {
 	private Node first;
 	private Node second;
 
+	/** 背景、HTTP 與測試的執行緒會同時讀寫 */
+	private static final class Db extends InMemorySqlHelper {
+		@Override
+		public synchronized String insertOrUpdate(Object object) {
+			return super.insertOrUpdate(object);
+		}
+
+		@Override
+		public synchronized <T> void insertAll(List<T> list) {
+			list.forEach(this::insertOrUpdate);
+		}
+
+		@Override
+		public synchronized <T> T findById(String id, Class<T> type) {
+			return super.findById(id, type);
+		}
+
+		@Override
+		public synchronized <T> List<T> findAll(Sort sort, Class<T> type) {
+			return super.findAll(sort, type);
+		}
+
+		@Override
+		public synchronized <T> List<T> findListByQuery(ConditionWrapper conditions, Sort sort, Class<T> type) {
+			return super.findListByQuery(conditions, sort, type);
+		}
+
+		@Override
+		public synchronized void deleteById(String id, Class<?> type) {
+			super.deleteById(id, type);
+		}
+
+		@Override
+		public synchronized void deleteByQuery(ConditionWrapper conditions, Class<?> type) {
+			super.deleteByQuery(conditions, type);
+		}
+	}
+
 	private final class Node {
 		private final String ip;
-		private final InMemorySqlHelper sql = new InMemorySqlHelper();
+		private final Db sql = new Db();
 		/** 記憶體的替身不能同時讀寫，所以整個鎖住 */
 		private final SettingService settings = new SettingService() {
 			@Override
@@ -156,8 +221,16 @@ class HaRequestServiceTest {
 			}
 		};
 		private final HaPeerService peers = new HaPeerService();
+		private final HaAutoSyncService auto = new HaAutoSyncService();
+		private final HaAccountSync accounts = new HaAccountSync();
+		private final HaEnableService enable = new HaEnableService();
+		private final RemoteController remotes = new RemoteController();
+		/** 憑證目錄打包失敗：正式的 CertService 只記 log 並回 null */
+		private volatile boolean zipLost;
 		/** 做完事情、還沒回應時要做的事 */
 		private final Map<String, Runnable> beforeReply = new ConcurrentHashMap<>();
+		/** 做完事情後改掉回應；改成 null 就直接斷線 */
+		private final Map<String, UnaryOperator<String>> changeReply = new ConcurrentHashMap<>();
 		/** 探測的答案；null 是沒有明確的答案 */
 		private volatile Boolean inUse = false;
 		private final List<String> probes = new CopyOnWriteArrayList<>();
@@ -194,7 +267,35 @@ class HaRequestServiceTest {
 			ha.settingService = settings;
 			ha.versionConfig = new VersionConfig();
 			ha.versionConfig.currentVersion = "9.9.9";
-			HaEnableService enable = new HaEnableService();
+			for (String dir : List.of("temp", ".acme.sh", "cert")) {
+				Files.createDirectories(home.resolve(ip).resolve(dir));
+			}
+			CertService certs = new CertService() {
+				@Override
+				public String getCertZipBase64() {
+					return zipLost ? null : super.getCertZipBase64();
+				}
+			};
+			ReflectUtil.setFieldValue(certs, "sqlHelper", sql);
+			ReflectUtil.setFieldValue(certs, "homeConfig", ha.homeConfig);
+			ConfService confService = new ConfService();
+			ReflectUtil.setFieldValue(confService, "sqlHelper", sql);
+			ReflectUtil.setFieldValue(confService, "homeConfig", ha.homeConfig);
+			ReflectUtil.setFieldValue(confService, "certService", certs);
+			ReflectUtil.setFieldValue(confService, "settingService", settings);
+			HaAppliedConf appliedConf = new HaAppliedConf();
+			appliedConf.settingService = settings;
+			appliedConf.confService = confService;
+			appliedConf.haSyncService = sync;
+			auto.settingService = settings;
+			auto.confService = confService;
+			auto.haPeerService = peers;
+			auto.haSyncService = sync;
+			auto.haAppliedConf = appliedConf;
+			auto.haAccountSync = accounts;
+			auto.m = messages;
+			enable.haAutoSyncService = auto;
+			enable.haAccountSync = accounts;
 			enable.haService = ha;
 			enable.settingService = settings;
 			enable.hostWaitMs = 100;
@@ -207,6 +308,10 @@ class HaRequestServiceTest {
 			sync.settingService = settings;
 			sync.haService = ha;
 			sync.haPeerService = peers;
+			sync.homeConfig = ha.homeConfig;
+			sync.m = messages;
+			sync.confService = confService;
+			sync.remoteController = remotes;
 			peers.sqlHelper = sql;
 			peers.settingService = settings;
 			peers.haRequestService = requests;
@@ -218,20 +323,31 @@ class HaRequestServiceTest {
 			requests.settingService = settings;
 			requests.haService = ha;
 			requests.haEnableService = enable;
+			requests.haAutoSyncService = auto;
 			requests.versionConfig = ha.versionConfig;
 			requests.m = messages;
 			requests.clock = now::get;
 			requests.starter = started::add;
+			accounts.sqlHelper = sql;
+			accounts.settingService = settings;
+			accounts.creditService = credits;
+			accounts.haPeerService = peers;
+			accounts.m = messages;
+			for (Object target : List.of(controller, remotes)) {
+				ReflectUtil.setFieldValue(target, "m", messages);
+				ReflectUtil.setFieldValue(target, "sqlHelper", sql);
+				ReflectUtil.setFieldValue(target, "adminService", admins);
+				ReflectUtil.setFieldValue(target, "haService", ha);
+				ReflectUtil.setFieldValue(target, "haSyncService", sync);
+				ReflectUtil.setFieldValue(target, "haPeerService", peers);
+				ReflectUtil.setFieldValue(target, "settingService", settings);
+				ReflectUtil.setFieldValue(target, "versionConfig", ha.versionConfig);
+			}
+			ReflectUtil.setFieldValue(remotes, "homeConfig", ha.homeConfig);
+			ReflectUtil.setFieldValue(remotes, "confService", confService);
 			ReflectUtil.setFieldValue(controller, "haRequestService", requests);
-			ReflectUtil.setFieldValue(controller, "m", messages);
-			ReflectUtil.setFieldValue(controller, "sqlHelper", sql);
-			ReflectUtil.setFieldValue(controller, "adminService", admins);
-			ReflectUtil.setFieldValue(controller, "haService", ha);
-			ReflectUtil.setFieldValue(controller, "haSyncService", sync);
 			ReflectUtil.setFieldValue(controller, "haEnableService", enable);
-			ReflectUtil.setFieldValue(controller, "haPeerService", peers);
-			ReflectUtil.setFieldValue(controller, "settingService", settings);
-			ReflectUtil.setFieldValue(controller, "versionConfig", ha.versionConfig);
+			ReflectUtil.setFieldValue(controller, "haAccountSync", accounts);
 			Files.createDirectories(ha.haDir());
 			host(System.currentTimeMillis(), nic("eth0", ip, 8));
 		}
@@ -256,7 +372,11 @@ class HaRequestServiceTest {
 							: answer(path, params, source != null ? source : exchange.getRemoteAddress().getAddress().getHostAddress());
 					beforeReply.getOrDefault(path, () -> {
 					}).run();
-					if (invite && dropReply || ACCEPT.equals(path) && dropAccepts.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
+					UnaryOperator<String> change = changeReply.get(path);
+					if (change != null) {
+						reply = change.apply(reply);
+					}
+					if (reply == null || invite && dropReply || ACCEPT.equals(path) && dropAccepts.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
 						return;
 					}
 					int status = invite && canned != null ? cannedStatus : LOGIN.equals(reply) ? 302 : 200;
@@ -300,6 +420,10 @@ class HaRequestServiceTest {
 					case APPLY -> controller.apply(params.get("role"), params.get("vip"), params.get("peerIp"), params.get("selfIp"),
 							params.get("peerNodeId"), params.get("routerId"), params.get("authPass"));
 					case RELEASE -> controller.release();
+					case SET_PACK -> remotes.setAsycPack(params.get("json"), params.get("adminName"));
+					case SYNC_ACCOUNTS -> controller.syncAccounts(params.get("accounts"));
+					case SYNC_MAIL -> controller.syncMail();
+					case SYNC_STATE -> controller.syncState(params.get("sourceId"));
 					default -> throw new AssertionError(path);
 				};
 				assertNotNull(result);
@@ -334,12 +458,95 @@ class HaRequestServiceTest {
 		private List<Map<String, String>> received(String path) {
 			return calls.stream().filter(call -> path.equals(call.get("path"))).toList();
 		}
+
+		/** 收到的呼叫裡屬於 {@link #STEPS} 的；斷線時 JDK 會自己重送，重複的只算一次 */
+		private List<String> steps() {
+			return calls.stream().map(call -> call.get("path")).filter(STEPS::contains).distinct().toList();
+		}
+
+		/** 當作現在存的都套用過了 */
+		private void markApplied() {
+			HaSyncService.CATEGORIES.forEach(category -> settings.set("ha.applied." + category, sync.fingerprint(category)));
+		}
+
+		private void admin(String id, String name) {
+			Admin admin = new Admin();
+			admin.setId(id);
+			admin.setName(name);
+			admin.setPass(UUID.randomUUID().toString());
+			admin.setType(0);
+			sql.insertOrUpdate(admin);
+		}
+
+		/** 9 類各放一筆，內容帶著 name，兩台用不同的 name 就每一類都不同 */
+		private void fill(String name) throws IOException {
+			sql.insertOrUpdate(new Basic("worker_processes", name, 1L));
+			Http http = new Http("gzip", name, 1L);
+			http.setConfigMode("legacy");
+			sql.insertOrUpdate(http);
+			Server server = new Server();
+			server.setServerName(name + ".test");
+			server.setListen("80");
+			server.setProxyType(0);
+			sql.insertOrUpdate(server);
+			Location location = new Location();
+			location.setServerId(server.getId());
+			location.setPath("/" + name);
+			sql.insertOrUpdate(location);
+			Password password = new Password();
+			password.setName(name);
+			password.setPass(UUID.randomUUID().toString());
+			password.setPath(ha.homeConfig.home + "password/" + name);
+			sql.insertOrUpdate(password);
+			Upstream upstream = new Upstream();
+			upstream.setName(name);
+			upstream.setProxyType(0);
+			upstream.setConfigMode("legacy");
+			sql.insertOrUpdate(upstream);
+			UpstreamServer upstreamServer = new UpstreamServer();
+			upstreamServer.setUpstreamId(upstream.getId());
+			upstreamServer.setServer(name + ".test");
+			upstreamServer.setPort(80);
+			sql.insertOrUpdate(upstreamServer);
+			Stream stream = new Stream();
+			stream.setName("tcp_nodelay");
+			stream.setValue(name);
+			stream.setConfigMode("legacy");
+			sql.insertOrUpdate(stream);
+			Template template = new Template();
+			template.setName(name);
+			sql.insertOrUpdate(template);
+			Param param = new Param();
+			param.setTemplateId(template.getId());
+			param.setName("client_max_body_size");
+			param.setValue(name);
+			sql.insertOrUpdate(param);
+			Cert cert = new Cert();
+			cert.setDomain(name + ".test");
+			sql.insertOrUpdate(cert);
+			CertCode code = new CertCode();
+			code.setCertId(cert.getId());
+			code.setDomain(name + ".test");
+			sql.insertOrUpdate(code);
+			DenyAllow denyAllow = new DenyAllow();
+			denyAllow.setName(name);
+			denyAllow.setIp("192.0.2.1");
+			sql.insertOrUpdate(denyAllow);
+			Files.writeString(certFile(), name);
+		}
+
+		private Path certFile() {
+			return home.resolve(ip).resolve("cert/uploaded.pem");
+		}
 	}
 
 	@BeforeEach
 	void setUp() throws IOException {
 		first = new Node(PRIMARY);
 		second = new Node(STANDBY);
+		first.admin("1", "primary-admin");
+		second.admin("7", "standby-admin");
+		first.markApplied();
 		listenOnSamePort();
 	}
 
@@ -361,6 +568,7 @@ class HaRequestServiceTest {
 
 	@AfterEach
 	void tearDown() {
+		System.clearProperty(ConfWriteLock.TIMEOUT_PROPERTY);
 		// setUp 中途失敗時可能還沒有節點或伺服器，不可以再丟 NPE 蓋掉原因
 		for (Node node : Arrays.asList(first, second)) {
 			if (node != null) {
@@ -568,7 +776,8 @@ class HaRequestServiceTest {
 				+ "'candidates':[{'address':'127.0.0.2','prefix':8}],'lastResult':null}"), second.status(true));
 
 		// 兩台都還沒有啟用，第二台也不留第一台填的備 IP 與 VIP
-		assertEquals(Set.of("ha.request"), first.rows().keySet());
+		assertEquals(Set.of("ha.request"),
+				first.rows().keySet().stream().filter(key -> !key.startsWith("ha.applied.")).collect(Collectors.toSet()));
 		assertEquals(Set.of("ha.incoming"), second.rows().keySet());
 		assertFalse(second.settings.get("ha.incoming").contains(VIP));
 		assertFalse(second.settings.get("ha.incoming").contains(STANDBY));
@@ -991,8 +1200,8 @@ class HaRequestServiceTest {
 
 		assertPaired();
 		assertTrue(first.status(true).path("lastResult").isNull());
-		// 兩台從來沒有同步過，也不比對設定
-		assertEquals(List.of(INVITE, VERSION, HOST, PROBE, APPLY_CONF, APPLY),
+		// 不比對設定，直接同步過去；第二個 VERSION 是送封包之前問的
+		assertEquals(List.of(INVITE, VERSION, HOST, PROBE, VERSION, SET_PACK, APPLY_CONF, SYNC_ACCOUNTS, SYNC_MAIL, APPLY),
 				second.calls.stream().map(call -> call.get("path")).toList());
 		String nodeId = first.sync.nodeId();
 		assertNotNull(nodeId);
@@ -1027,13 +1236,13 @@ class HaRequestServiceTest {
 
 		requested();
 		second.applied = new HaApplyResult(false, "check", false, "nginx check failed");
-		assertEndsAsFailed("haPreflight", "nginx check failed", false);
+		assertEndsAsFailed("haPreflight", "nginx check failed", true);
 		second.applied = new HaApplyResult(true, null, false, null);
 
-		// 設定檔的位置被資料夾佔住就寫不進去；還原時會刪掉
+		// 設定檔的位置被資料夾佔住就寫不進去；還原時會刪掉。主備設定沒有寫，但同步過去的已經寫了
 		requested();
 		Files.createDirectories(conf(second));
-		assertEndsAsFailed("haApply", null, false);
+		assertEndsAsFailed("haApply", null, true);
 
 		requested();
 		Files.createDirectories(conf(first));
@@ -1043,6 +1252,249 @@ class HaRequestServiceTest {
 		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
 		finishBackground();
 		assertPaired();
+	}
+
+	// ---- 啟用時先同步（E-1010） ----
+
+	@Test
+	void enabling_makesTheStandbyTheSame() throws Exception {
+		useBackground(new CountDownLatch(0));
+		first.fill("primary");
+		second.fill("standby");
+		first.markApplied();
+		first.settings.set("mail", "ops@example.test");
+		first.settings.set("mail_pass", UUID.randomUUID().toString());
+		second.settings.set("mail_user", "standby-only");
+		for (String category : HaSyncService.CATEGORIES) {
+			assertNotEquals(first.sync.fingerprint(category), second.sync.fingerprint(category), category);
+		}
+
+		requested();
+		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+		finishBackground();
+		assertPaired();
+		assertEquals(STEPS, second.steps());
+		for (String category : HaSyncService.CATEGORIES) {
+			// 密碼檔的路徑由收的那一台照自己的目錄重算，兩台的目錄不同
+			if (!"password".equals(category)) {
+				assertEquals(first.sync.fingerprint(category), second.sync.fingerprint(category), category);
+			}
+		}
+		List<Password> mine = first.sql.findAll(Password.class);
+		List<Password> theirs = second.sql.findAll(Password.class);
+		assertEquals(List.of("primary"), theirs.stream().map(Password::getName).toList());
+		assertTrue(mine.get(0).getPass().equals(theirs.get(0).getPass()), "密碼相同");
+		assertEquals("primary", Files.readString(second.certFile()));
+
+		List<Admin> admins = second.sql.findAll(Admin.class);
+		assertEquals(List.of("primary-admin"), admins.stream().map(Admin::getName).toList());
+		assertTrue(first.sql.findAll(Admin.class).get(0).getPass().equals(admins.get(0).getPass()), "帳號的密碼相同");
+		for (String key : HaEnableService.MAIL_KEYS) {
+			assertTrue(Objects.equals(first.settings.get(key), second.settings.get(key)), key);
+		}
+
+		// 直接就是一致：兩台的基準對得上、沒有待套用的，帳號與郵件也記成已送達，不必再送一輪
+		Map<String, Object> state = new LinkedHashMap<>();
+		state.put("state", "same");
+		state.put("reason", null);
+		state.put("mailPending", false);
+		assertEquals(state, first.auto.state());
+		HaSyncService.PairState pair = first.sync.pairState(first.peers.peer());
+		assertEquals("same", pair.baseline());
+		assertEquals(Map.of(), pair.localPending());
+		assertEquals(Map.of(), pair.peerPending());
+	}
+
+	@Test
+	void enabling_packNotSentOrNotConfirmed_stops() throws Exception {
+		useBackground(new CountDownLatch(0));
+		first.zipLost = true;
+		assertStops(List.of(), "haFiles", null, false);
+		first.zipLost = false;
+
+		String step = first.messages.get("remoteStr.asycData");
+		second.changeReply.put(SET_PACK, reply -> "{\"success\":false,\"msg\":\"denied\"}");
+		assertStops(List.of(SET_PACK), "haPreflight", step + ": denied", true);
+		for (String unreadable : List.of("<html>", "{}")) {
+			second.changeReply.put(SET_PACK, reply -> unreadable);
+			assertStops(List.of(SET_PACK), "haPreflight", step, true);
+		}
+		second.changeReply.put(SET_PACK, reply -> null);
+		assertStops(List.of(SET_PACK), "haPreflight", step, true);
+
+		// 收下了，但不是這一次的，或少了一類
+		String unknown = step + ": " + first.messages.get("remoteStr.haUnknown");
+		second.changeReply.put(SET_PACK, reply -> reply.replaceFirst("\"syncId\":\"[^\"]+\"", "\"syncId\":\"other\""));
+		assertStops(List.of(SET_PACK), "haPreflight", unknown, true);
+		second.changeReply.put(SET_PACK, reply -> reply.replace("\"basic\",", ""));
+		assertStops(List.of(SET_PACK), "haPreflight", unknown, true);
+		second.changeReply.put(SET_PACK, reply -> reply.replace("\"filesOk\":true", "\"filesOk\":false"));
+		assertStops(List.of(SET_PACK), "haFiles", null, true);
+		assertFalse(hasBaseline(), "套用成功之前不記同步基準");
+
+		second.changeReply.clear();
+		assertEnables();
+	}
+
+	/** 備機一直不回：等到上限就停，不會一直等 */
+	@Test
+	void enabling_standbyNeverReplies_stopsInTime() throws Exception {
+		useBackground(new CountDownLatch(0));
+		CountDownLatch release = new CountDownLatch(1);
+		first.enable.syncWaitMs = 1_000;
+		second.beforeReply.put(SET_PACK, () -> await(release));
+		assertStops(List.of(SET_PACK), "haPreflight", first.messages.get("remoteStr.asycData"), true);
+		release.countDown();
+	}
+
+	@Test
+	void enabling_standbyDoesNotApply_stops() throws Exception {
+		useBackground(new CountDownLatch(0));
+		for (String step : List.of("check", "replace", "reload")) {
+			for (boolean unknown : List.of(false, true)) {
+				second.applied = new HaApplyResult(false, step, unknown, step + " failed");
+				assertStops(List.of(SET_PACK, APPLY_CONF), "haPreflight", step + " failed", true);
+			}
+		}
+		second.applied = new HaApplyResult(true, null, false, null);
+		// 沒有明確的答案，不可以當成套用了
+		second.changeReply.put(APPLY_CONF, reply -> "<html>");
+		assertStops(List.of(SET_PACK, APPLY_CONF), "haReloadUnknown", "-", true);
+		second.changeReply.put(APPLY_CONF, reply -> null);
+		assertStops(List.of(SET_PACK, APPLY_CONF), "haReloadUnknown", "-", true);
+		assertFalse(hasBaseline(), "套用成功之前不記同步基準");
+
+		second.changeReply.clear();
+		assertEnables();
+	}
+
+	@Test
+	void enabling_accountsOrMailNotSaved_stops() throws Exception {
+		useBackground(new CountDownLatch(0));
+		List<String> reached = List.of(SET_PACK, APPLY_CONF, SYNC_ACCOUNTS);
+		second.changeReply.put(SYNC_ACCOUNTS, reply -> "{\"success\":false,\"msg\":\"denied\"}");
+		assertStops(reached, "haPreflight", first.messages.get("remoteStr.haStepAccounts"), true);
+		second.changeReply.clear();
+
+		second.changeReply.put(SYNC_MAIL, reply -> null);
+		assertStops(List.of(SET_PACK, APPLY_CONF, SYNC_ACCOUNTS, SYNC_MAIL), "haPreflight", first.messages.get("remoteStr.haStepMail"),
+				true);
+		second.changeReply.clear();
+		assertEnables();
+	}
+
+	@Test
+	void request_withUnappliedChange_isNotSent() {
+		first.sql.insertOrUpdate(new Basic("worker_processes", "3", 1L));
+		assertFailed("haSyncPendingApply", null, request(PRIMARY, STANDBY, VIP));
+		assertEquals(List.of(), second.calls);
+		first.markApplied();
+		assertNull(request(PRIMARY, STANDBY, VIP).key(), "套用之後就能送出");
+	}
+
+	/** 從來沒有套用過，也看不出線上檔案是不是這一份 */
+	@Test
+	void request_withoutAppliedRecord_isNotSent() {
+		first.settings.remove("ha.applied.basic");
+		assertFailed("haSyncPendingApply", null, request(PRIMARY, STANDBY, VIP));
+		assertEquals(List.of(), second.calls);
+	}
+
+	/** 正在套用時不知道有沒有套用完，不可以當成已套用 */
+	@Test
+	void request_whileApplying_isNotSent() throws Exception {
+		CountDownLatch release = holdConfLock();
+		try {
+			assertEquals(new Result("confStr.busyRetry", null, Map.of()), request(PRIMARY, STANDBY, VIP));
+		} finally {
+			release.countDown();
+		}
+		assertNoRequest();
+		assertEquals(List.of(), second.calls);
+	}
+
+	/** 送出之後才存的修改沒有套用，不送給備機 */
+	@Test
+	void changedAfterTheRequest_isNotSynced() throws Exception {
+		CountDownLatch go = new CountDownLatch(1);
+		useBackground(go);
+		requested();
+		second.calls.clear();
+		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+		first.sql.insertOrUpdate(new Basic("worker_processes", "3", 1L));
+		go.countDown();
+		finishBackground();
+		assertBothOff();
+		assertLastResult("enable", "haSyncPendingApply", null, false);
+		assertEquals(List.of(), second.steps());
+
+		first.markApplied();
+		assertEnables();
+	}
+
+	@Test
+	void enabling_whileApplying_isNotSynced() throws Exception {
+		useBackground(new CountDownLatch(0));
+		requested();
+		second.calls.clear();
+		CountDownLatch release = holdConfLock();
+		try {
+			assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+			finishBackground();
+		} finally {
+			release.countDown();
+		}
+		assertBothOff();
+		JsonNode last = first.status(true).path("lastResult");
+		assertEquals(first.messages.get("confStr.busyRetry"), last.path("reason").textValue());
+		assertFalse(last.path("standbyWritten").booleanValue());
+		assertEquals(List.of(), second.steps());
+	}
+
+	/** 在另一個執行緒拿住 ConfWriteLock，到回傳的 latch 放開為止；等鎖的上限縮短成 1 秒，tearDown 會還原 */
+	private CountDownLatch holdConfLock() {
+		System.setProperty(ConfWriteLock.TIMEOUT_PROPERTY, "1");
+		CountDownLatch held = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		executor.submit(() -> {
+			ConfWriteLock.lock();
+			try {
+				held.countDown();
+				await(release);
+			} finally {
+				ConfWriteLock.unlock();
+			}
+		});
+		await(held);
+		return release;
+	}
+
+	/** 送出並確認，啟用停在 reached 的最後一步：之後的一次都沒有呼叫，兩台都沒有啟用 */
+	private void assertStops(List<String> reached, String key, String arg, boolean standbyWritten) throws Exception {
+		refreshHosts();
+		second.calls.clear();
+		requested();
+		assertEndsAsFailed(key, arg, standbyWritten);
+		assertEquals(reached, second.steps());
+	}
+
+	private void assertEnables() throws Exception {
+		refreshHosts();
+		requested();
+		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+		finishBackground();
+		assertPaired();
+	}
+
+	/** 網卡清單超過 30 秒就算過期，跑很多輪時要更新 */
+	private void refreshHosts() throws IOException {
+		for (Node node : List.of(first, second)) {
+			node.host(System.currentTimeMillis(), nic("eth0", node.ip, 8));
+		}
+	}
+
+	private boolean hasBaseline() {
+		return first.rows().keySet().stream().anyMatch(key -> key.startsWith("ha.sync."));
 	}
 
 	private void assertEndsAsFailed(String key, String arg, boolean standbyWritten) throws Exception {
@@ -1369,6 +1821,7 @@ class HaRequestServiceTest {
 
 	@Test
 	void bothRequestAtOnce_neitherWaitsForTheOther() throws Exception {
+		second.markApplied();
 		first.source = STANDBY;
 		Future<Result> one = executor.submit(() -> request(PRIMARY, STANDBY, VIP));
 		Future<Result> two = executor.submit(() -> second.requests.request(STANDBY, PRIMARY, VIP, "http", port()));
