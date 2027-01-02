@@ -2,57 +2,95 @@
 # nginxWebUI E-1003 雙機試車 — 單台環境檢查（Test driver 整合試車的第一步）。
 #
 # 用途：在「要部署試車堆疊的那一台」上，逐項檢查雙機主備（keepalived + VIP）會用到的條件。
-#   只讀：不會改這台任何設定（模組檢查會用 --rm 起一次性容器，用完即刪，不動主機）。
+#   只讀：不會改這台任何設定（模組檢查會在容器裡寫 /tmp 的暫存設定檔、跑一次性
+#   --network none 容器，用完即刪，不動主機也不動服務的 nginx.conf）。
 #   缺什麼逐項印出；有任何 [FAIL] 就以 1 結束，全部通過回 0。
 #
-# 檢查項（依 repo 實況推導：docker/docker-compose.yml、docker/keepalived/nwu-keepalived.sh、
-#   HaEnableService.precheck、E-956 的 docker/test/keepalived-failover.sh）：
+# 【分兩階段】Test driver 部署前先跑 host、部署後再跑 post（或 all）：
+#   --phase host  只查主機層（不需要容器、不需要映像；部署前可先跑）
+#   --phase post  部署後的檢查（三個容器、映像模組、發佈埠、網路/VIP、keepalived health）
+#   --phase all   兩段都跑
+#   預設 --phase host。
+#
+# 【host 階段檢查項】（依 repo 實況推導：docker/docker-compose.yml、
+#   docker/keepalived/nwu-keepalived.sh、HaEnableService.precheck）
 #   [1]  Linux 與架構 — keepalived 服務用主機網路，只有 Linux 能在網卡上收放 VIP
 #   [2]  參數格式 — --vip／--peer／--self 是 IPv4，且 VIP 不得等於任一台位址
 #   [3]  docker daemon — 指令存在、daemon 連得上、目前使用者有權（root 或 docker 群組）
-#   [4]  docker compose v2 — 部署與健康檢查都靠它
-#   [5]  非 rootless docker — rootless 模式下容器拿 NET_ADMIN 也改不了主機網卡，
-#        keepalived 無法持有 VIP（compose 需要 cap_add: NET_ADMIN/NET_BROADCAST/NET_RAW）
+#   [4]  docker compose v2 可用（不指定版本）
+#   [5]  非 rootless docker — rootless 下容器拿 NET_ADMIN 也改不了主機網卡，
+#        keepalived 無法持有 VIP（compose 需要 cap_add NET_ADMIN/NET_BROADCAST/NET_RAW）
 #   [6]  埠 12300、80、443 — 產品 compose 實際發佈的埠（管理 + nginx 對外）。
 #        被本堆疊自己的容器佔用視為「已部署、可重跑」，被別的程式佔用才算缺項
-#   [7]  --self 在 --vip 同網段的網卡上 — 對應啟用前檢查第 7 項（兩台都要有同網段網卡，
-#        節點登記位址要在那張網卡上）
-#   [8]  --vip 沒有人在用 — ping 得到回應、或已在任一台網卡上，就有人持有，啟用一定失敗。
-#        啟用當下 app 還會用 arping 做權威檢查（HaEnableService 第 8 項），這裡是先擋明顯衝突
-#   [9]  --peer 連得上 — 兩台間的連線與 VRRP 都走這組位址
-#   [10] 防火牆提示 — 兩台間要放行 VRRP（protocol 112）、ICMP 與 12300/80/443；
-#        有偵測到 firewalld/ufw 時提醒，不擋（規則內容無法從外面判斷）
-#   [11] 映像來源可達 — 每個 --image：本機已有、或 registry 拉得到 manifest；架構要與主機相符
-#   [12] 映像內含 nginx 模組與 keepalived 工具 — 第一個 --image 已在本機時驗證
-#        （nginx -V、stream/lua 模組、keepalived、arping、ip；映像還沒拉下來時略過，
-#        deploy.sh 部署時一定會驗）
+#   [7]  --vip 與網卡 — 有一張與 --vip 同網段的網卡、VIP 不在任何網卡上；
+#        給 --iface 時該網卡存在、帶著 --self、與 --vip 同網段
+#   [8]  --vip 目前沒人使用 — ping 有回應就代表有人持有，啟用一定失敗
+#   [9]  --peer 連得上（ICMP）— 兩台之間的連線與 VRRP 都走這組位址
+#   [10] 防火牆提示 — 兩台間要放行 VRRP（IP protocol 112）、ICMP 與 12300/80/443；
+#        偵測到 firewalld/ufw 時提醒，不擋
+#   [11] 時鐘與主機名 — 給 --ref-time（執行端的 epoch 毫秒）時核對差距 <30000ms；
+#        給 --peer-hostname 時兩台主機名不得相同；結尾固定印 HOSTNAME=/EPOCH_MS=，
+#        執行端可以自己比對兩台
+#   [12] 映像（已在這台上才檢查）— 架構與主機相符、內含 nginx／stream／lua 模組與
+#        keepalived／ip／arping。映像還沒載入時略過：tar 交付流程的身分核對
+#        （SHA-256／image ID／digest）由 deploy.sh load 段負責，這裡不連 registry
+#        （試車兩台可能離線，registry 探測會誤判）
 #   [13] 磁碟空間 — docker 資料根目錄可用空間 ≥ --min-free-mb（預設 5120 MB）
 #
+# 【post 階段檢查項】（部署後；缺的參數該項 SKIP）
+#   [P1] 容器 nginxwebui／nginxwebui-postgres／nginxwebui-keepalived 都存在、running、
+#        health=healthy（剛部署最多等 60 秒）。keepalived 不帶 ha profile 也要起來
+#        （啟用前的待命＝nwu-keepalived.sh run 在跑但不持有 VIP）
+#   [P2] nginx 模組（nginxwebui 容器內）— nginx -V exit 0；動態模組 ≥20 個且含
+#        stream/lua/headers_more/geoip2/brotli/zstd/ndk/mail/rtmp/dynamic_upstream/
+#        nchan/vts；用「include 實際模組設定」的臨時 conf 跑 nginx -t exit 0
+#        （不碰服務的 nginx.conf）；結尾印 NGINX_VERSION=/MODULES_SHA256= 供兩台比對
+#   [P3] 埠 — docker port nginxwebui 有 80/443/12300；主機有監聽 80/443/12300；
+#        postgres 5432 不發佈、主機不監聽
+#   [P4] 網路與 VIP 未佔用 — 本機 12300 /adminPage/login 有回應；--peer 的 12300 有回應
+#        （兩台互連）；--vip 不在網卡上、keepalived 容器內 arping -D 探測沒有回應、
+#        --vip 的 80/12300 連不上；keepalived 容器 nwu-keepalived.sh health exit 0
+#
+# 【VRRP 說明】兩台間 VRRP（IP protocol 112）通不通，只能靠部署後第一次 VIP 切換實證，
+#   這裡不以侵入方式硬測（與 Test driver 的檢查清單一致）。整組試車時段用 block.sh
+#   暫時擋 VRRP 做切換測試時，本腳本第 9 項（--peer 連得上）失敗屬預期。
+#
 # 不檢查 sysctl ip_nonlocal_bind：keepalived 是直接把 VIP 加在網卡上（nwu-keepalived.sh
-#   的 supervise/start 流程），repo 沒有任何地方需要 ip_nonlocal_bind，不必設。
+#   的 start/supervise 流程），repo 沒有任何地方需要 ip_nonlocal_bind，不必設。
+# 管理端初始狀態（admin 登入 /adminPage/remote/ha/status）需要帳密，由 Test driver 的
+#   env-check.mjs 檢查；本腳本不碰任何帳號密碼。
 #
 # 用法（在任一台、任何目錄都能跑；不需要 repo 或 compose 檔）：
 #   sh check-env.sh [選項]
-#     --vip <IP>         試車 VIP（省略時略過第 7、8 項）
-#     --peer <IP>        對端那台的管理 IP（省略時略過第 9 項）
-#     --self <IP>        本台的管理 IP，即 ssh 進來用的位址（省略時略過 self 相關檢查）
-#     --image <ref>      要部署的映像 ref（可重複多次；deploy.sh 會代為帶上全部映像）
-#     --min-free-mb <N>  磁碟可用空間下限，預設 5120
-#     --help             用法說明
+#     --phase host|post|all   檢查階段，預設 host
+#     --vip <IP>              試車 VIP（省略時 VIP 相關項略過）
+#     --peer <IP>             對端那台的管理 IP（省略時對端相關項略過）
+#     --self <IP>             本台的管理 IP，即 ssh 進來用的位址（省略時相關項略過）
+#     --iface <名>            試車網卡（例 ens18；給了就檢查它帶著 --self 且與 --vip 同網段）
+#     --image <ref>           要部署的映像 ref（可重複；已在這台上才檢查）
+#     --min-free-mb <N>       磁碟可用空間下限，預設 5120
+#     --ref-time <epoch_ms>   執行端的現在時間（毫秒），核對兩台時鐘差 <30 秒
+#     --peer-hostname <名>    對端主機名，兩台不得相同
+#     --help                  用法說明
 #
-#   兩台試車（由 deploy.sh 代跑，或手動各跑一次）：
-#     主機：   sh check-env.sh --vip 192.0.2.100 --peer 192.0.2.12 --self 192.0.2.11 \
-#                    --image ghcr.io/elf-express/nginxwebui:5.9.0 --image postgres:18-alpine
-#     備機：   sh check-env.sh --vip 192.0.2.100 --peer 192.0.2.11 --self 192.0.2.12 \
-#                    --image ghcr.io/elf-express/nginxwebui:5.9.0 --image postgres:18-alpine
-#   （192.0.2.x 僅為範例網段）
+# 範例（試車環境；deploy.sh 會自動代跑）：
+#   主機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.154 \
+#            --self 192.168.25.153 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
+#   備機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.153 \
+#            --self 192.168.25.154 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
+#   部署後： sh check-env.sh --phase post --vip 192.168.25.155 --peer 192.168.25.154 \
+#            --self 192.168.25.153 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
 set -u
 
 VIP=""
 PEER=""
 SELF=""
+IFACE=""
 IMAGES=""
 MIN_FREE_MB=5120
+REF_TIME=""
+PEER_HOSTNAME=""
+PHASE="host"
 
 usage() {
   sed -n '2,/^set -u$/p' "$0" | sed '1d;$d;s/^#\{1\} \{0,1\}//'
@@ -78,6 +116,10 @@ while [ $# -gt 0 ]; do
       need_value "$@"
       SELF=$2
       shift 2 ;;
+    --iface)
+      need_value "$@"
+      IFACE=$2
+      shift 2 ;;
     --image)
       need_value "$@"
       IMAGES="$IMAGES $2"
@@ -86,6 +128,22 @@ while [ $# -gt 0 ]; do
       need_value "$@"
       case "$2" in ''|*[!0-9]*) echo "check-env: --min-free-mb 要是數字" >&2; exit 2 ;; esac
       MIN_FREE_MB=$2
+      shift 2 ;;
+    --ref-time)
+      need_value "$@"
+      case "$2" in ''|*[!0-9]*) echo "check-env: --ref-time 要是 epoch 毫秒數字" >&2; exit 2 ;; esac
+      REF_TIME=$2
+      shift 2 ;;
+    --peer-hostname)
+      need_value "$@"
+      PEER_HOSTNAME=$2
+      shift 2 ;;
+    --phase)
+      need_value "$@"
+      case "$2" in
+        host|post|all) PHASE=$2 ;;
+        *) echo "check-env: --phase 只接受 host、post 或 all" >&2; exit 2 ;;
+      esac
       shift 2 ;;
     --help|-h)
       usage
@@ -141,13 +199,41 @@ ping_reachable() {
   return 1
 }
 
-echo "== nginxWebUI 雙機試車環境檢查 =="
-echo "主機：$(hostname 2>/dev/null || echo '?')  $(uname -a 2>/dev/null)"
+# http_code <url>：HTTP 狀態碼；連不上或逾時回空字串
+http_code() {
+  command -v curl >/dev/null 2>&1 || return 3
+  curl -s -o /dev/null -w '%{http_code}' --max-time 6 "$1" 2>/dev/null
+}
+
+MY_HOSTNAME=$(hostname 2>/dev/null || echo '?')
+EPOCH_MS=$(date +%s%3N 2>/dev/null)
+case "$EPOCH_MS" in
+  ''|*[!0-9]*) EPOCH_MS="$(date +%s 2>/dev/null)000" ;;
+esac
+echo "== nginxWebUI 雙機試車環境檢查（phase: ${PHASE}）=="
+echo "主機：${MY_HOSTNAME}  $(uname -a 2>/dev/null)"
 if [ -n "$VIP" ]; then
-  echo "參數：vip=$VIP peer=$PEER self=$SELF image=[$IMAGES ]"
+  echo "參數：vip=$VIP peer=$PEER self=$SELF iface=$IFACE image=[$IMAGES ]"
 else
-  echo "參數：vip=(未提供) peer=$PEER self=$SELF image=[$IMAGES ]"
+  echo "參數：vip=(未提供) peer=$PEER self=$SELF iface=$IFACE image=[$IMAGES ]"
 fi
+
+# ---- 網卡清單（host 與 post 階段共用；與 nwu-keepalived.sh 的 write_host 同一個來源指令與欄位）----
+IF_LINES=""
+if command -v ip >/dev/null 2>&1; then
+  IF_LINES=$(ip -4 -o addr 2>/dev/null | awk '
+    { name = $2; sub(/@.*/, "", name) }
+    $3 != "inet" || name == "lo" { next }
+    {
+      split($4, a, "/")
+      if (a[2] == "") { split($6, p, "/"); a[2] = p[2] }
+      if (a[2] == "") a[2] = 32
+      print name, a[1], a[2]
+    }')
+fi
+
+# ==================== host 階段 ====================
+if [ "$PHASE" = host ] || [ "$PHASE" = all ]; then
 
 # ---- [1] Linux 與架構 ----
 os_name=$(uname -s 2>/dev/null || echo '?')
@@ -220,7 +306,6 @@ else
 fi
 
 # ---- [6] 埠 12300、80、443 ----
-# 只取「本機位址」欄（ss/netstat 的第 4 欄，格式 a.b.c.d:port），才不會把對端連線誤判成佔用
 LISTEN_LOCALS=""
 if command -v ss >/dev/null 2>&1; then
   LISTEN_LOCALS=$(ss -ltn 2>/dev/null | awk '{print $4}' || true)
@@ -245,31 +330,16 @@ else
   done
 fi
 
-# ---- 網卡清單（[7][8] 共用；與 nwu-keepalived.sh 的 write_host 同一個來源指令與欄位）----
-IF_LINES=""
-if command -v ip >/dev/null 2>&1; then
-  IF_LINES=$(ip -4 -o addr 2>/dev/null | awk '
-    { name = $2; sub(/@.*/, "", name) }
-    $3 != "inet" || name == "lo" { next }
-    {
-      split($4, a, "/")
-      if (a[2] == "") { split($6, p, "/"); a[2] = p[2] }
-      if (a[2] == "") a[2] = 32
-      print name, a[1], a[2]
-    }')
-fi
-
-# ---- [7] 與 VIP 同網段 ----
+# ---- [7] 與 VIP 同網段 / --iface ----
 if [ -z "$VIP" ]; then
   item_skip "7. 有 --vip 同網段的網卡" "未提供 --vip"
-elif [ "$arg_bad" = 1 ] && ! is_ipv4 "$VIP"; then
+elif ! is_ipv4 "$VIP"; then
   item_skip "7. 有 --vip 同網段的網卡" "--vip 不是 IPv4，先修第 2 項"
 elif [ -z "$IF_LINES" ]; then
   item_fail "7. 有 --vip 同網段的網卡" "列不出網卡（沒有 ip 指令或執行失敗），請先安裝 iproute2"
 else
-  vip_on_nic=""
-  found_nic=""
   bad_list=""
+  found_nic=""
   while read -r nic n_addr n_prefix; do
     [ -n "$nic" ] || continue
     if [ "$n_addr" = "$VIP" ]; then
@@ -307,6 +377,35 @@ EOF
         "$SELF 不在任何與 $VIP 同網段的網卡上（畫面登記的位址要能掛 VIP）"
     fi
   fi
+  # --iface：指定的網卡存在、帶著 --self、與 --vip 同網段
+  if [ -n "$IFACE" ]; then
+    iface_line=""
+    while read -r nic n_addr n_prefix; do
+      [ -n "$nic" ] || continue
+      if [ -z "$iface_line" ] && [ "$nic" = "$IFACE" ]; then
+        iface_line="$n_addr/$n_prefix"
+      fi
+    done <<EOF
+$IF_LINES
+EOF
+    if [ -z "$iface_line" ]; then
+      item_fail "7. --iface $IFACE" "這台沒有這張網卡"
+    else
+      iface_ok=1
+      iface_note="$IFACE = $iface_line"
+      addr=${iface_line%/*}; prefix=${iface_line#*/}
+      prefix_contains "$addr" "$prefix" "$VIP" || { iface_ok=0; iface_note="${iface_note}，與 VIP $VIP 不同網段"; }
+      if [ -n "$SELF" ] && [ "$addr" != "$SELF" ]; then
+        iface_ok=0
+        iface_note="${iface_note}，不帶 --self $SELF"
+      fi
+      if [ "$iface_ok" = 1 ]; then
+        item_ok "7. --iface $IFACE" "$iface_note"
+      else
+        item_fail "7. --iface $IFACE" "$iface_note"
+      fi
+    fi
+  fi
 fi
 
 # ---- [8] VIP 尚未被使用 ----
@@ -338,7 +437,7 @@ else
   if [ "$probe" = 2 ]; then
     item_fail "9. --peer 連得上" "沒有 ping 可探測，請先安裝 iputils-ping"
   elif [ "$probe" = 0 ]; then
-    item_ok "9. --peer 連得上" "$PEER"
+    item_ok "9. --peer 連得上" "${PEER}（兩台間 VRRP 只能靠部署後第一次 VIP 切換實證，本項不測 VRRP）"
   else
     item_fail "9. --peer 連得上" "$PEER 沒有回應（兩台間的連線與 VRRP 都靠這組位址）"
   fi
@@ -356,7 +455,36 @@ else
   item_ok "10. 防火牆" "沒偵測到 firewalld/ufw；若有自訂 iptables/nftables 規則，請自行確認：$fw_note"
 fi
 
-# ---- [11] 映像來源可達、[12] 映像內模組 ----
+# ---- [11] 時鐘與主機名 ----
+if [ -n "$REF_TIME" ]; then
+  case "$EPOCH_MS" in
+    *[!0-9]*|'')
+      item_fail "11. 時鐘" "這台取不到現在時間（date +%s%3N 失敗）"
+      ;;
+    *)
+      skew=$((EPOCH_MS - REF_TIME))
+      [ "$skew" -lt 0 ] && skew=$((-skew))
+      if [ "$skew" -lt 30000 ]; then
+        item_ok "11. 時鐘" "與執行端差 ${skew}ms（<30000ms）"
+      else
+        item_fail "11. 時鐘" "與執行端差 ${skew}ms（需 <30000ms；兩台都要對時）"
+      fi
+      ;;
+  esac
+else
+  item_skip "11. 時鐘" "未提供 --ref-time（結尾會印 EPOCH_MS=，執行端可比對兩台）"
+fi
+if [ -n "$PEER_HOSTNAME" ]; then
+  if [ "$(printf '%s' "$MY_HOSTNAME" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$PEER_HOSTNAME" | tr 'A-Z' 'a-z')" ]; then
+    item_fail "11. 主機名" "兩台主機名相同：${MY_HOSTNAME}（整合測試會誤判節點，請改主機名）"
+  else
+    item_ok "11. 主機名" "${MY_HOSTNAME}（對端 ${PEER_HOSTNAME}）"
+  fi
+else
+  item_skip "11. 主機名" "未提供 --peer-hostname（結尾會印 HOSTNAME=，執行端可比對兩台）"
+fi
+
+# ---- [12] 映像（已在這台上才檢查；不連 registry）----
 case "$host_arch" in
   x86_64) arch_norm=amd64 ;;
   aarch64) arch_norm=arm64 ;;
@@ -366,33 +494,30 @@ first_image=""
 for img in $IMAGES; do
   [ -n "$img" ] || continue
   [ -z "$first_image" ] && first_image=$img
-  img_arch=""
   if docker image inspect "$img" >/dev/null 2>&1; then
     img_arch=$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)
-    item_ok "11. 映像 $img" "已在本機（架構 ${img_arch:-?}）"
-  elif docker manifest inspect "$img" >/dev/null 2>&1; then
-    # verbose 清單會列出每個架構：有本機架構就過；有清單但沒有本機架構才擋；讀不到清單只提醒
-    arch_list=$(docker manifest inspect --verbose "$img" 2>/dev/null || true)
-    if printf '%s' "$arch_list" | grep -Eqi "\"architecture\": *\"${arch_norm}\""; then
-      item_ok "11. 映像 $img" "registry 可達（清單含本機架構 ${arch_norm}）"
-    elif printf '%s' "$arch_list" | grep -qi '"architecture"'; then
-      item_fail "11. 映像 $img 架構" "registry 清單裡沒有 ${arch_norm}，主機是 ${host_arch}，跑不起來"
-    else
-      item_ok "11. 映像 $img" "registry 可達（讀不到架構清單，架構留給部署時驗證）"
-    fi
+    item_ok "12. 映像 $img" "已在本機（架構 ${img_arch:-?}）"
+    case "$img_arch" in
+      "$arch_norm") : ;;
+      "") : ;;
+      *) item_fail "12. 映像 $img 架構" "映像是 ${img_arch}，主機是 ${host_arch}，跑不起來" ;;
+    esac
   else
-    item_fail "11. 映像 $img" "本機沒有、registry 也拉不到 manifest（ref 打錯、離線、或沒登入）"
+    item_skip "12. 映像 $img" \
+      "尚未載入這台；tar 交付流程的身分核對（SHA-256／image ID／digest）由 deploy.sh load 段負責"
   fi
 done
 if [ -z "$IMAGES" ]; then
-  item_skip "11. 映像來源可達" "未提供 --image"
+  item_skip "12. 映像" "未提供 --image"
 fi
 
+# host 階段的模組檢查：映像已在這台上才做（--network none、--rm，不碰主機網路）
 if [ -n "$first_image" ] && docker image inspect "$first_image" >/dev/null 2>&1; then
-  mod_out=$(docker run --rm --entrypoint sh "$first_image" -c '
+  mod_out=$(docker run --rm --network none --entrypoint sh "$first_image" -c '
     nginx -V 2>&1
     echo ===MODULES===
-    ls /usr/lib/nginx/modules 2>&1
+    ls -1 /usr/lib/nginx/modules/*.so 2>/dev/null
+    ls -1 /etc/nginx/modules/*.so 2>/dev/null
     echo ===KEEPALIVED===
     keepalived --version 2>&1
     echo ===TOOLS===
@@ -408,9 +533,7 @@ if [ -n "$first_image" ] && docker image inspect "$first_image" >/dev/null 2>&1;
     fi
   done
 elif [ -n "$first_image" ]; then
-  item_skip "12. 映像內 nginx/keepalived 模組" "$first_image 尚未在本機，部署（pull）時 deploy.sh 會驗證"
-elif [ -z "$IMAGES" ]; then
-  item_skip "12. 映像內 nginx/keepalived 模組" "未提供 --image"
+  item_skip "12. 映像內模組" "映像尚未載入，部署後跑 --phase post 會在容器裡驗"
 fi
 
 # ---- [13] 磁碟空間 ----
@@ -425,13 +548,237 @@ else
   item_fail "13. 磁碟空間" "$root_dir 只剩 ${avail_mb} MB，低於下限 ${MIN_FREE_MB} MB"
 fi
 
+fi
+# ==================== end host 階段 ====================
+
+# ==================== post 階段 ====================
+NGINX_VERSION_LINE=""
+MODULES_SHA=""
+MODULES_COUNT=""
+MODULES_TEXT=""
+
+if [ "$PHASE" = post ] || [ "$PHASE" = all ]; then
+
+APP_C=nginxwebui
+PG_C=nginxwebui-postgres
+KA_C=nginxwebui-keepalived
+
+# ---- [P1] 三個容器存在、running、healthy（剛部署最多等 60 秒）----
+wait_healthy() {
+  name=$1
+  i=0
+  while [ "$i" -lt 30 ]; do
+    st=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || true)
+    set -- $st
+    if [ "$1" = "running" ] && { [ "$2" = "healthy" ] || [ "$2" = "none" ]; }; then
+      return 0
+    fi
+    i=$((i + 1))
+    [ "$i" -lt 30 ] && sleep 2
+  done
+  return 1
+}
+for name in "$APP_C" "$PG_C" "$KA_C"; do
+  st=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || true)
+  hint=""
+  [ "$name" = "$KA_C" ] && hint="（keepalived 不帶 ha profile 也要起來；E-1004 前的 compose 要設 COMPOSE_PROFILES=ha）"
+  case "$st" in
+    "running healthy"|"running none")
+      item_ok "P1. 容器 $name" "running $(echo "$st" | cut -d' ' -f2)"
+      ;;
+    "running starting"|"running "*)
+      wait_healthy "$name"
+      if [ $? = 0 ]; then
+        item_ok "P1. 容器 $name" "running（等了一段時間後 healthy）"
+      else
+        item_fail "P1. 容器 $name" "running 但 health 一直不是 healthy：$(docker inspect --format '{{.State.Health.Status}}' "$name" 2>/dev/null)"
+      fi
+      ;;
+    *)
+      item_fail "P1. 容器 $name" "不存在或沒在跑：${st}${hint:+$hint}"
+      ;;
+  esac
+done
+
+# ---- [P2] nginx 模組（nginxwebui 容器內）----
+if docker inspect "$APP_C" >/dev/null 2>&1; then
+  v_out=$(docker exec "$APP_C" nginx -V 2>&1 || true)
+  v_line=$(printf '%s\n' "$v_out" | sed -n 's/^nginx version: .*$/&/p' | head -1)
+  NGINX_VERSION_LINE=$v_line
+  if [ -n "$v_line" ]; then
+    item_ok "P2. nginx -V" "$v_line"
+  else
+    item_fail "P2. nginx -V" "容器內 nginx -V 沒有版本字串"
+  fi
+  mod_list=$(docker exec "$APP_C" sh -c 'ls -1 /usr/lib/nginx/modules/*.so 2>/dev/null; ls -1 /etc/nginx/modules/*.so 2>/dev/null' 2>/dev/null \
+    | sed 's|.*/||' | awk 'NF' | sort -u || true)
+  MODULES_COUNT=$(printf '%s\n' "$mod_list" | awk 'NF' | wc -l | tr -d ' ')
+  MODULES_TEXT=$(printf '%s\n' "$mod_list" | awk 'NF' | tr '\n' ' ')
+  MODULES_SHA=$(printf '%s\n' "$mod_list" | sha256sum | awk '{print $1}')
+  if [ "${MODULES_COUNT:-0}" -ge 20 ]; then
+    item_ok "P2. 動態模組數量" "${MODULES_COUNT} 個（≥20）"
+  else
+    item_fail "P2. 動態模組數量" "只有 ${MODULES_COUNT} 個（需 ≥20）"
+  fi
+  missing_mods=""
+  for token in stream lua headers_more geoip2 brotli zstd ndk mail rtmp dynamic_upstream nchan vts; do
+    if printf '%s' "$MODULES_TEXT" | grep -q -- "$token"; then :; else missing_mods="$missing_mods $token"; fi
+  done
+  if [ -z "$missing_mods" ]; then
+    item_ok "P2. 必要模組名稱" "stream/lua/headers_more/geoip2/brotli/zstd/ndk/mail/rtmp/dynamic_upstream/nchan/vts 都在"
+  else
+    item_fail "P2. 必要模組名稱" "缺：$missing_mods"
+  fi
+  # 所有模組一起載入的設定檢查（與 Test driver env-check.mjs 同一作法；不碰服務的 nginx.conf）
+  docker exec -i "$APP_C" sh -c 'cat > /tmp/e1003-env-check-nginx.conf' <<'CONF' 2>/dev/null || true
+include /etc/nginx/modules/*.conf;
+events {}
+http {}
+stream {}
+CONF
+  t_run=$(docker exec "$APP_C" sh -c 'nginx -t -c /tmp/e1003-env-check-nginx.conf -p /tmp/ 2>&1; echo EXIT=$?; rm -f /tmp/e1003-env-check-nginx.conf' 2>&1 || true)
+  t_exit=$(printf '%s\n' "$t_run" | sed -n 's/^EXIT=//p' | tail -1)
+  if [ "$t_exit" = "0" ]; then
+    item_ok "P2. nginx -t 載入全部模組" "exit 0（完整輸出：$(printf '%s' "$t_run" | tr '\n' ' ' | cut -c1-120)…）"
+  else
+    item_fail "P2. nginx -t 載入全部模組" "exit ${t_exit:-?}：$(printf '%s' "$t_run" | head -3 | tr '\n' ' ')"
+  fi
+else
+  item_skip "P2. nginx 模組" "容器 $APP_C 不存在（先部署）"
+fi
+
+# ---- [P3] 發佈埠 ----
+if docker inspect "$APP_C" >/dev/null 2>&1; then
+  mapped=$(docker port "$APP_C" 2>/dev/null || true)
+  for port in 12300 443 80; do
+    if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> .*:${port}\$"; then
+      item_ok "P3. 容器有發佈埠 $port"
+    else
+      item_fail "P3. 容器有發佈埠 $port" "docker port 沒有它：$(printf '%s' "$mapped" | tr '\n' ' ')"
+    fi
+  done
+else
+  item_skip "P3. 發佈埠" "容器 $APP_C 不存在（先部署）"
+fi
+if docker inspect "$PG_C" >/dev/null 2>&1; then
+  pg_mapped=$(docker port "$PG_C" 2>/dev/null || true)
+  if printf '%s' "$pg_mapped" | grep -q '5432/tcp'; then
+    item_fail "P3. postgres 5432 不發佈" "docker port $PG_C 有 5432"
+  else
+    item_ok "P3. postgres 5432 不發佈" "沒有對外發佈"
+  fi
+else
+  item_skip "P3. postgres 5432 不發佈" "容器 $PG_C 不存在（先部署）"
+fi
+POST_LISTEN=""
+if command -v ss >/dev/null 2>&1; then
+  POST_LISTEN=$(ss -ltn 2>/dev/null | awk '{print $4}' || true)
+fi
+if [ -z "$POST_LISTEN" ] && command -v netstat >/dev/null 2>&1; then
+  POST_LISTEN=$(netstat -ltn 2>/dev/null | awk '{print $4}' || true)
+fi
+if [ -z "$POST_LISTEN" ]; then
+  item_fail "P3. 主機監聽 80/443/12300" "查不到 TCP 監聽（ss/netstat 不可用）"
+else
+  for port in 12300 443 80; do
+    if printf '%s\n' "$POST_LISTEN" | grep -qE ":${port}\$"; then
+      item_ok "P3. 主機監聽 $port"
+    else
+      item_fail "P3. 主機監聽 $port" "沒有監聽"
+    fi
+  done
+  if printf '%s\n' "$POST_LISTEN" | grep -qE ':5432$'; then
+    item_fail "P3. 主機不監聽 5432" "有程式在主機監聽 5432"
+  else
+    item_ok "P3. 主機不監聽 5432" "沒有監聽"
+  fi
+fi
+
+# ---- [P4] 網路與 VIP 未佔用 ----
+# 本機管理埠
+code=$(http_code "http://127.0.0.1:12300/adminPage/login")
+case "$code" in
+  [23][0-9][0-9]) item_ok "P4. 本機 12300 /adminPage/login" "HTTP $code" ;;
+  *) item_fail "P4. 本機 12300 /adminPage/login" "沒有 2xx/3xx 回應（狀態碼「${code:-無}」；節點要有 curl）" ;;
+esac
+# 對端管理埠（兩台互連）
+if [ -n "$PEER" ] && is_ipv4 "$PEER"; then
+  code=$(http_code "http://$PEER:12300/adminPage/login")
+  case "$code" in
+    [23][0-9][0-9]) item_ok "P4. 對端 $PEER:12300 有回應" "HTTP ${code}（兩台互連）" ;;
+    *) item_fail "P4. 對端 $PEER:12300 有回應" "連不上（兩台互連是主備與同步的基礎）" ;;
+  esac
+else
+  item_skip "P4. 對端 12300" "未提供 --peer"
+fi
+# VIP 不在網卡上
+if [ -n "$VIP" ] && is_ipv4 "$VIP" && [ -n "$IF_LINES" ]; then
+  vip_on=""
+  while read -r nic n_addr n_prefix; do
+    [ -n "$nic" ] || continue
+    [ "$n_addr" = "$VIP" ] && vip_on="${n_addr}（${nic}）"
+  done <<EOF
+$IF_LINES
+EOF
+  if [ -n "$vip_on" ]; then
+    item_fail "P4. --vip 不在網卡上" "已在 ${vip_on}（主備已啟用或殘留；先在畫面停用）"
+  else
+    item_ok "P4. --vip 不在網卡上" "$VIP 不在任何網卡上"
+  fi
+fi
+# keepalived 容器內 arping 探測 VIP 沒人回（作法與 nwu-keepalived.sh answer_probe 相同）
+if [ -n "$VIP" ] && is_ipv4 "$VIP" && [ -n "$IFACE" ] && docker inspect "$KA_C" >/dev/null 2>&1; then
+  arp_out=$(docker exec "$KA_C" arping -D -c 3 -w 4 -I "$IFACE" "$VIP" 2>&1 || true)
+  arp_code=$?
+  replies=$(printf '%s\n' "$arp_out" | sed -n 's/^Received \([0-9][0-9]*\) response.*/\1/p' | awk '{s+=$1} END {print s+0}')
+  if [ "$replies" = "0" ]; then
+    item_ok "P4. arping 探測 $VIP" "0 個回應（沒有人用）"
+  else
+    item_fail "P4. arping 探測 $VIP" "${replies} 個回應（有人持有；啟用前的檢查會擋）"
+  fi
+else
+  item_skip "P4. arping 探測 --vip" "需要 --vip、--iface 與 $KA_C 容器"
+fi
+# VIP 的 80/12300 連不上（未啟用主備時不應有人服務）
+if [ -n "$VIP" ] && is_ipv4 "$VIP"; then
+  for port in 12300 80; do
+    code=$(http_code "http://$VIP:$port/" || true)
+    case "$code" in
+      ""|000) item_ok "P4. --vip:$port 連不上" "沒有人服務（未啟用主備時的預期）" ;;
+      *) item_fail "P4. --vip:$port 連不上" "有回應（HTTP ${code}）；VIP 已有人用" ;;
+    esac
+  done
+fi
+# keepalived 容器 health
+if docker inspect "$KA_C" >/dev/null 2>&1; then
+  docker exec "$KA_C" /usr/local/bin/nwu-keepalived.sh health >/dev/null 2>&1
+  if [ $? = 0 ]; then
+    item_ok "P4. keepalived health" "nwu-keepalived.sh health exit 0（待命中，不持有 VIP）"
+  else
+    item_fail "P4. keepalived health" "nwu-keepalived.sh health 非 0（launcher 沒在跑或 host.json 過期）"
+  fi
+else
+  item_skip "P4. keepalived health" "容器 $KA_C 不存在（先部署）"
+fi
+
+fi
+# ==================== end post 階段 ====================
+
 # ---- 摘要 ----
 echo "------------------------------------------------------------"
 echo "結果：OK $ok_n 項，WARN $warn_n 項，SKIP $skip_n 項，FAIL $fail_n 項"
 if [ "$fail_n" -gt 0 ]; then
   echo "缺："
   printf '%s' "$FAIL_LIST"
+fi
+# 機器可讀行：執行端（Test driver）拿這幾行比對兩台
+echo "HOSTNAME=${MY_HOSTNAME}"
+echo "EPOCH_MS=${EPOCH_MS}"
+[ -n "$NGINX_VERSION_LINE" ] && echo "NGINX_VERSION=${NGINX_VERSION_LINE}"
+[ -n "$MODULES_SHA" ] && echo "MODULES_COUNT=${MODULES_COUNT} MODULES_SHA256=${MODULES_SHA}"
+if [ "$fail_n" -gt 0 ]; then
+  echo "RESULT=FAIL"
   exit 1
 fi
-echo "這台的試車環境就緒。"
+echo "RESULT=OK"
 exit 0
