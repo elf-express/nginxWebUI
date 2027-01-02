@@ -3,17 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setShellMessages } from './i18n'
 import { setMessages } from '../shared/i18n'
 import { Dropdown, Modal, message } from 'ant-design-vue'
+import { ApiError } from '../shared/http'
 import ShellHeader from './ShellHeader.vue'
 import type { HeaderAction } from './actions'
-import type { ShellData } from './types'
+import type { ShellData, UpgradeStatus } from './types'
 
-const mocks = vi.hoisted(() => ({ loadNginxInfo: vi.fn(), loadGeoipBadges: vi.fn(), logout: vi.fn(), runHeaderAction: vi.fn() }))
-vi.mock('./api', () => ({ loadNginxInfo: mocks.loadNginxInfo, loadGeoipBadges: mocks.loadGeoipBadges, logout: mocks.logout }))
+const mocks = vi.hoisted(() => ({ loadNginxInfo: vi.fn(), loadGeoipBadges: vi.fn(), logout: vi.fn(), runHeaderAction: vi.fn(), loadUpgradeStatus: vi.fn(), startUpgrade: vi.fn() }))
+vi.mock('./api', () => ({
+  loadNginxInfo: mocks.loadNginxInfo, loadGeoipBadges: mocks.loadGeoipBadges, logout: mocks.logout,
+  loadUpgradeStatus: mocks.loadUpgradeStatus, startUpgrade: mocks.startUpgrade,
+}))
 vi.mock('./actions', () => ({ runHeaderAction: mocks.runHeaderAction }))
 
 const messages = {
   'commonStr.currentUser': 'Current user', 'commonStr.userTutorial': 'Tutorial', 'commonStr.changeLang': 'Language',
-  'commonStr.exit': 'Log out', 'commonStr.newVersion': 'New version', 'commonStr.goDownload': 'Download', 'nginxStr.moduleList': 'Module list',
+  'commonStr.exit': 'Log out', 'nginxStr.moduleList': 'Module list',
   'nginxStr.moduleCount': 'modules', 'nginxStr.modules': 'Loaded modules', 'geoipStr.headerLabel': 'GeoIP',
   'geoipStr.notDownloaded': 'Not downloaded', 'geoipStr.statusOk': 'Healthy', 'shellStr.toggleLeft': 'Toggle menu', 'shellStr.toggleRight': 'Toggle AI panel',
   'shellStr.more': 'More options', 'shellStr.retry': 'Retry', 'shellStr.loadError': 'Unable to load information',
@@ -21,8 +25,23 @@ const messages = {
   'shellStr.nodeAriaLocal': 'Current node: local', 'shellStr.nodeAriaRemote': 'Current node: remote {0}',
   'shellStr.logo': 'Brand logo', 'baseStr.exit': 'Really log out?', 'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'shellStr.langzh': 'Simplified Chinese', 'shellStr.langzh_TW': 'Traditional Chinese', 'shellStr.langen_US': 'English',
   'commonStr.errorInfo': 'Shell error',
+  'shellStr.upgradeNotice': 'New version {0}', 'shellStr.upgradeTitle': 'Online upgrade', 'shellStr.upgradeCurrent': 'Current version',
+  'shellStr.upgradeNew': 'Target version', 'shellStr.upgradeIntroHa': 'Pair introduction', 'shellStr.upgradeIntroVip': 'VIP warning',
+  'shellStr.upgradeIntroSingle': 'Single introduction', 'shellStr.upgradeNotes': 'View what is new', 'shellStr.upgradeLater': 'Later',
+  'shellStr.upgradeStart': 'Start upgrade', 'shellStr.upgradeInstall': 'Update the Compose file first', 'shellStr.upgradeInstructions': 'View upgrade instructions',
+  'shellStr.upgradeSuperOnly': 'Super administrators only', 'shellStr.upgradeClose': 'Close window', 'shellStr.upgradeConfirmTitle': 'Confirm upgrade to {0}', 'shellStr.upgradeConfirm': 'Confirm',
+  'shellStr.upgradePasswordFor': 'Enter the password of {0}.', 'shellStr.upgradePassword': 'Password', 'shellStr.upgradeCancel': 'Cancel',
+  'shellStr.upgradeRunning': 'Upgrading to {0}', 'shellStr.upgradeKeepsGoing': 'The upgrade keeps going', 'shellStr.upgradeReconnect': 'Waiting to reconnect',
+  'shellStr.upgradeDone': 'Upgraded to {0}', 'shellStr.upgradeStoppedSingle': 'Not upgraded, still on {0}', 'shellStr.upgradeNoChange': 'Nothing was changed', 'shellStr.upgradeLog': 'View log',
+  'shellStr.upgradeStateRunning': 'In progress', 'shellStr.upgradeStateDone': 'Done', 'shellStr.upgradeStateFailed': 'Failed',
+  'shellStr.upgradeStepUpgradeSelf': 'Upgrade this host', 'shellStr.upgradeReasonPull': 'download failed',
 }
 const runHandler = (action: HeaderAction, handlers: Record<HeaderAction, () => void>) => handlers[action]()
+const idle: UpgradeStatus = {
+  jobId: null, state: 'idle', from: null, to: null, steps: [], reason: null, warnings: [], backupPath: null, nodes: null,
+  syncPaused: false, installed: true, codeRequired: false,
+}
+const pair: UpgradeStatus = { ...idle, nodes: [{ ip: '192.0.2.1', role: 'primary', version: '1.0' }, { ip: '192.0.2.2', role: 'standby', version: '1.0' }] }
 const badges = [{ name: 'Country', exists: false }, { name: 'Cloudflare', exists: true, version: '2026' }]
 const data: ShellData = {
   projectName: 'Product', currentVersion: '1.0', brand: { hasLogo: false, logoUrl: null }, lang: 'en_US', messages: {},
@@ -30,8 +49,20 @@ const data: ShellData = {
   update: { version: '2.0', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v2.0' },
   menu: { home: { key: 'monitor', labelKey: 'menuStr.monitor', path: '/adminPage/monitor', icon: 'layui-icon-chart-screen', target: null, activePaths: [] }, groups: [] },
 }
-beforeEach(() => { setShellMessages(messages); vi.clearAllMocks(); mocks.runHeaderAction.mockImplementation(runHandler); mocks.logout.mockResolvedValue(undefined); mocks.loadGeoipBadges.mockResolvedValue(badges); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
+beforeEach(() => { setShellMessages(messages); vi.clearAllMocks(); mocks.runHeaderAction.mockImplementation(runHandler); mocks.logout.mockResolvedValue(undefined); mocks.loadGeoipBadges.mockResolvedValue(badges); mocks.loadUpgradeStatus.mockResolvedValue(idle); mocks.loadNginxInfo.mockResolvedValue({ version: '1.2', modules: ['http_ssl', '<script>module</script>'] }) })
 afterEach(() => { Modal.destroyAll(); document.body.innerHTML = ''; localStorage.clear(); setShellMessages({}); setMessages({}); message.destroy() })
+
+/** 讀真的語系檔並解開跳脫字元 */
+async function realMessages(filename: string): Promise<Record<string, string>> {
+  const fsModule = 'node:fs'
+  const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (file: string, encoding: string) => string }
+  const dict: Record<string, string> = {}
+  for (const line of readFileSync(`../src/main/resources/${filename}`, 'utf8').split(/\r?\n/)) {
+    const match = line.match(/^\s*([^#!\s=]+)\s*=\s*(.*)$/)
+    if (match) dict[match[1]!] = match[2]!.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+  }
+  return dict
+}
 
 /** 「更多」選單裡的動作列 */
 const moreRows = () => Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown [role="menuitem"]'))
@@ -163,14 +194,7 @@ describe('ShellHeader', () => {
     ['zh_TW', 'messages_zh_TW.properties', '\u5207\u63db\u8a9e\u8a00', '\u7e41\u9ad4\u4e2d\u6587'],
     ['en_US', 'messages_en_US.properties', 'Change language', 'English'],
   ] as const)('uses real %s properties for compact accessible names', async (lang, filename, changeLanguage, currentLanguage) => {
-    const fsModule = 'node:fs'
-    const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (file: string, encoding: string) => string }
-    const source = readFileSync(`../src/main/resources/${filename}`, 'utf8')
-    const dict: Record<string, string> = {}
-    for (const line of source.split(/\r?\n/)) {
-      const match = line.match(/^\s*([^#!\s=]+)\s*=\s*(.*)$/)
-      if (match) dict[match[1]!] = match[2]!.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    }
+    const dict = await realMessages(filename)
     setShellMessages(dict)
     const wrapper = mount(ShellHeader, { props: { data: { ...data, lang }, compact: true, leftOpen: false, rightOpen: false } })
     expect(wrapper.get('button[data-shell-language]').attributes('aria-label')).toBe(`${changeLanguage}: ${currentLanguage}`)
@@ -202,49 +226,377 @@ describe('ShellHeader', () => {
     wrapper.unmount()
   })
 
-  it('update link in normal header', async () => {
-    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true, rightOpen: false } })
-    await flushPromises()
-    const links = wrapper.findAll('a[data-shell-update-link]')
+  const limited: ShellData = { ...data, admin: { name: 'limited', type: 1 } }
+  const upgradeDialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(dialog => dialog.querySelector('.ant-modal-title')?.textContent === 'Online upgrade')
+  const upgradeDialog = () => {
+    expect(upgradeDialogs()).toHaveLength(1)
+    return upgradeDialogs()[0]!
+  }
+  const labels = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll<HTMLElement>('.shell-upgrade-foot > *')).map(element => element.textContent!.trim())
+  const upgradeButton = (dialog: HTMLElement, name: string) => Array.from(dialog.querySelectorAll('button')).find(button => button.textContent === name)
+  /** 開始、沒裝、受限與未知的畫面有兩個版號與一個 Release 連結；異版、密碼與作業的畫面不適用 */
+  const expectVersionsAndLink = (dialog: HTMLElement, linkText: string) => {
+    expect(Array.from(dialog.querySelectorAll('.shell-upgrade-versions > div')).map(cell => cell.textContent)).toEqual(['Current version1.0', 'Target version2.0'])
+    const links = dialog.querySelectorAll('a')
     expect(links).toHaveLength(1)
-    expect(links[0].attributes()).toMatchObject({ href: data.update!.url, target: '_blank', rel: 'noopener noreferrer' })
-    expect(links[0].text()).toBe('New version 2.0 Download')
-    await links[0].trigger('click')
-    expect(mocks.runHeaderAction).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
+    expect(links[0]!.textContent).toBe(linkText)
+    expect(links[0]!.hasAttribute('data-shell-update-link')).toBe(true)
+    expect([links[0]!.getAttribute('href'), links[0]!.getAttribute('target'), links[0]!.getAttribute('rel')]).toEqual([data.update!.url, '_blank', 'noopener noreferrer'])
+  }
+  const openUpgrade = async (shell: ShellData = data) => {
+    const wrapper = mount(ShellHeader, { props: { data: shell, compact: false, leftOpen: true, rightOpen: false }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
 
-  it.each(['row click', 'Enter'])('compact update %s opens link once', async method => {
+  it.each(['wide button', 'compact row click', 'compact Enter', 'compact Space'].flatMap(way => [[way, true], [way, false]] as [string, boolean][]))('opens the window from both headers: %s, installed %s', async (way, installed) => {
+    mocks.loadUpgradeStatus.mockResolvedValue({ ...idle, installed })
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    const wrapper = mount(ShellHeader, { props: { data, compact: true, leftOpen: false, rightOpen: false }, attachTo: document.body })
+    const compact = way !== 'wide button'
+    const wrapper = mount(ShellHeader, { props: { data, compact, leftOpen: true, rightOpen: false }, attachTo: document.body })
     try {
-      await wrapper.get('button[aria-label="More options"]').trigger('click')
       await flushPromises()
-      const link = document.querySelector<HTMLAnchorElement>('.ant-dropdown a[data-shell-update-link]')!
-      expect(link).toBeTruthy()
-      if (method === 'row click') link.closest('li')!.click()
-      else {
-        const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', keyCode: 13 })
-        if (link.dispatchEvent(event)) link.click()
+      expect(upgradeDialogs()).toHaveLength(0)
+      if (!compact) {
+        const notice = wrapper.get('[data-shell-update]')
+        expect(notice.element.tagName).toBe('BUTTON')
+        expect(notice.text()).toBe('New version 2.0')
+        expect(notice.element.previousElementSibling!.textContent).toBe('Log out')
+        await notice.trigger('click')
+      } else {
+        await wrapper.get('button[aria-label="More options"]').trigger('click')
+        await flushPromises()
+        const texts = moreRows().map(row => row.textContent!.trim())
+        expect(texts.indexOf('New version 2.0')).toBe(texts.indexOf('Log out') + 1)
+        const row = document.querySelector('.ant-dropdown [data-shell-update]')!.closest<HTMLElement>('[role="menuitem"]')!
+        expect(row.tabIndex).toBe(0)
+        if (way === 'compact row click') row.click()
+        else {
+          const [key, code] = way === 'compact Enter' ? ['Enter', 13] as const : [' ', 32] as const
+          const down = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, keyCode: code, which: code })
+          row.dispatchEvent(down)
+          expect(down.defaultPrevented).toBe(true)
+        }
       }
       await flushPromises()
-      expect(open).toHaveBeenCalledExactlyOnceWith(data.update!.url, '_blank', 'noopener,noreferrer')
+      const dialog = upgradeDialog()
+      expectVersionsAndLink(dialog, installed ? 'View what is new' : 'View upgrade instructions')
+      expect(dialog.textContent).toContain(installed ? 'Single introduction' : 'Update the Compose file first')
+      expect(dialog.textContent).not.toContain(installed ? 'Update the Compose file first' : 'Single introduction')
+      expect(upgradeButton(dialog, 'Start upgrade') !== undefined).toBe(installed)
+      if (compact) expect(wrapper.getComponent(Dropdown).props('open')).toBe(false)
+      expect(open).toHaveBeenCalledTimes(0)
+      expect(mocks.startUpgrade).toHaveBeenCalledTimes(0)
       expect(mocks.runHeaderAction).not.toHaveBeenCalled()
-      expect(wrapper.getComponent(Dropdown).props('open')).toBe(false)
     } finally {
       open.mockRestore()
       wrapper.unmount()
     }
   })
 
-  it('no update link without data', async () => {
+  it('no update notice without data', async () => {
     const wrapper = mount(ShellHeader, { props: { data: { ...data, update: null }, compact: false, leftOpen: false, rightOpen: false }, attachTo: document.body })
-    expect(wrapper.find('[data-shell-update-link]').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.find('[data-shell-update]').exists()).toBe(false)
     await wrapper.setProps({ compact: true })
     await wrapper.get('button[aria-label="More options"]').trigger('click')
     await flushPromises()
-    expect(document.querySelector('[data-shell-update-link]')).toBeNull()
+    expect(moreRows().length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-shell-update]')).toBeNull()
+    expect(mocks.loadUpgradeStatus).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('upgrade window introduces a single host and keeps the notes link above the buttons', async () => {
+    const wrapper = await openUpgrade()
+    const dialog = upgradeDialog()
+    expect(labels(dialog)).toEqual(['Later', 'Start upgrade'])
+    const link = dialog.querySelector('a[data-shell-update-link]')!
+    const foot = dialog.querySelector('.shell-upgrade-foot')!
+    expect(foot.contains(link)).toBe(false)
+    expect(link.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(dialog.textContent).not.toContain('Pair introduction')
+    expect(dialog.textContent).not.toContain('VIP warning')
+    // 載入外框與開窗各查一次
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('upgrade window introduces a pair with the VIP warning', async () => {
+    mocks.loadUpgradeStatus.mockResolvedValue(pair)
+    const wrapper = await openUpgrade()
+    const dialog = upgradeDialog()
+    expectVersionsAndLink(dialog, 'View what is new')
+    expect(labels(dialog)).toEqual(['View what is new', 'Later', 'Start upgrade'])
+    expect(dialog.textContent).toContain('Pair introduction')
+    expect(dialog.querySelector('.ant-alert-warning')!.textContent).toBe('VIP warning')
+    // 靜態說明，不是要立刻播報的警示
+    expect(dialog.querySelector('.ant-alert-warning')!.getAttribute('role')).toBe('note')
+    expect(dialog.textContent).not.toContain('Single introduction')
+    wrapper.unmount()
+  })
+
+  it('a limited account only gets the release link and never asks for the status', async () => {
+    const wrapper = await openUpgrade(limited)
+    const dialog = upgradeDialog()
+    expectVersionsAndLink(dialog, 'View what is new')
+    expect(dialog.textContent).toContain('Super administrators only')
+    expect(labels(dialog)).toEqual(['Close window', 'View what is new'])
+    expect(mocks.loadUpgradeStatus).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('an unknown status cannot start and is read again on every open', async () => {
+    mocks.loadUpgradeStatus.mockRejectedValue(new Error('offline'))
+    const wrapper = await openUpgrade()
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(2)
+    const dialog = upgradeDialog()
+    expectVersionsAndLink(dialog, 'View what is new')
+    expect(labels(dialog)).toEqual(['View what is new', 'Later', 'Start upgrade'])
+    expect(upgradeButton(dialog, 'Start upgrade')!.disabled).toBe(true)
+    for (const text of ['Single introduction', 'Pair introduction', 'VIP warning', 'Update the Compose file first', 'Super administrators only']) expect(dialog.textContent).not.toContain(text)
+    mocks.loadUpgradeStatus.mockResolvedValue(idle)
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(3)
+    expect(upgradeDialog().textContent).toContain('Single introduction')
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
+    // 已經知道狀態：先用已有的畫面，在背景再查一次；查不到也不變回未知
+    let fail!: (reason: unknown) => void
+    mocks.loadUpgradeStatus.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(4)
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
+    fail(new Error('offline'))
+    await flushPromises()
+    expect(upgradeDialog().textContent).toContain('Single introduction')
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opening while the first status is pending does not send a second request', async () => {
+    let answer!: (status: UpgradeStatus) => void
+    mocks.loadUpgradeStatus.mockReturnValue(new Promise<UpgradeStatus>(resolve => { answer = resolve }))
+    const wrapper = await openUpgrade()
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(true)
+    answer(pair)
+    await flushPromises()
+    expect(upgradeDialog().textContent).toContain('Pair introduction')
+    expect(upgradeButton(upgradeDialog(), 'Start upgrade')!.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([['Later', true], ['Close window', false]] as const)('%s closes the upgrade window', async (name, installed) => {
+    mocks.loadUpgradeStatus.mockResolvedValue({ ...idle, installed })
+    const wrapper = await openUpgrade()
+    const modal = () => wrapper.findAllComponents(Modal).find(item => item.props('title') === 'Online upgrade')!
+    expect(modal().props('open')).toBe(true)
+    upgradeButton(upgradeDialog(), name)!.click()
+    await flushPromises()
+    expect(modal().props('open')).toBe(false)
+    wrapper.unmount()
+  })
+
+  const sendUpgrade = async (wrapper: Awaited<ReturnType<typeof openUpgrade>>) => {
+    upgradeButton(upgradeDialog(), 'Start upgrade')!.click()
+    await flushPromises()
+    expect(mocks.startUpgrade).not.toHaveBeenCalled()
+    const dialog = wrapper.getComponent({ name: 'UpgradeDialog' }).findComponent(Modal)
+    expect(dialog.props('title')).toBe('Confirm upgrade to 2.0')
+    const password = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="password"]')!
+    password.value = 'fake-password-for-test'
+    password.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    upgradeButton(password.closest<HTMLElement>('[role="dialog"]')!, 'Confirm')!.click()
+    await flushPromises()
+    return dialog
+  }
+
+  const running: UpgradeStatus = { ...idle, jobId: 'job-1', state: 'running', from: '1.0', to: '2.0', steps: [{ key: 'upgradeSelf', node: null, state: 'running', message: null }] }
+  const success: UpgradeStatus = { ...running, state: 'success', steps: [{ key: 'upgradeSelf', node: null, state: 'done', message: null }] }
+  const currentTitle = () => document.querySelector('[role="dialog"] .ant-modal-title')?.textContent
+  const windowOpen = (wrapper: Awaited<ReturnType<typeof openUpgrade>>) => wrapper.findComponent({ name: 'UpgradeDialog' }).exists() && wrapper.getComponent({ name: 'UpgradeDialog' }).props('open')
+  const mountShell = async (shell: ShellData = data) => {
+    const wrapper = mount(ShellHeader, { props: { data: shell, compact: false, leftOpen: true, rightOpen: false }, attachTo: document.body })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('starts only after the password and then reads the status again', async () => {
+    mocks.startUpgrade.mockResolvedValue('job-1')
+    const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockClear()
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
+    await sendUpgrade(wrapper)
+    expect(mocks.startUpgrade.mock.calls).toEqual([['2.0', 'fake-password-for-test', '']])
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Upgrade this host')
+    wrapper.unmount()
+  })
+
+  it.each([['offline', new Error('offline')], ['405', new ApiError('', 405)], ['404', new ApiError('', 404)]] as const)('a started upgrade whose status cannot be read is still running, not a failed start: %s', async (_, reason) => {
+    mocks.startUpgrade.mockResolvedValue('job-1')
+    const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockClear()
+    mocks.loadUpgradeStatus.mockRejectedValue(reason)
+    await sendUpgrade(wrapper)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(dialog.textContent).toContain('Waiting to reconnect')
+    expect(dialog.textContent).not.toContain('Update the Compose file first')
+    expect(upgradeButton(dialog, 'Start upgrade')).toBeUndefined()
+    // 405、404 不得當成沒有裝升版服務
+    expect(mocks.loadUpgradeStatus.mock.calls.map(([options]) => (options as { missingMeansNotInstalled: boolean }).missingMeansNotInstalled)).toEqual([false])
+    wrapper.unmount()
+  })
+
+  it('a refused start stays on the password screen and does not read the status again', async () => {
+    mocks.startUpgrade.mockRejectedValue(new ApiError('Refused by the server'))
+    const wrapper = await openUpgrade()
+    mocks.loadUpgradeStatus.mockClear()
+    const dialog = await sendUpgrade(wrapper)
+    expect(dialog.props('title')).toBe('Confirm upgrade to 2.0')
+    expect(document.querySelector('[role="dialog"] [role="alert"]')!.textContent).toBe('Refused by the server')
+    expect(mocks.loadUpgradeStatus).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([['with an update', data], ['without an update', { ...data, update: null }]] as const)('opens the window by itself for the remembered job %s', async (_, shell) => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
+    const wrapper = await mountShell(shell)
+    expect(windowOpen(wrapper)).toBe(true)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('The upgrade keeps going')
+    wrapper.unmount()
+  })
+
+  it('stays closed when the remembered job is gone', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-0')
+    mocks.loadUpgradeStatus.mockResolvedValue(success)
+    const wrapper = await mountShell({ ...data, update: null })
+    expect(windowOpen(wrapper)).toBe(false)
+    expect(localStorage.getItem('nwu-upgrade-job')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('a closed window comes back with the notice while the upgrade runs', async () => {
+    mocks.loadUpgradeStatus.mockResolvedValue(running)
+    const wrapper = await mountShell()
+    document.querySelector<HTMLElement>('.ant-modal-wrap')!.click()
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(false)
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(true)
+    expect(currentTitle()).toBe('Upgrading to 2.0')
+    expect(mocks.loadUpgradeStatus).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('a closed result is not shown again', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue({ ...running, state: 'stopped', reason: 'pull', steps: [{ key: 'upgradeSelf', node: null, state: 'failed', message: 'pull' }] })
+    const wrapper = await mountShell()
+    expect(currentTitle()).toBe('Not upgraded, still on 1.0')
+    upgradeButton(document.querySelector<HTMLElement>('[role="dialog"]')!, 'Close window')!.click()
+    await flushPromises()
+    expect(windowOpen(wrapper)).toBe(false)
+    expect(localStorage.getItem('nwu-upgrade-job')).toBeNull()
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(upgradeDialog().textContent).toContain('Single introduction')
+    wrapper.unmount()
+  })
+
+  const shellWithUpdate = (version: string): ShellData => ({ ...data, update: { ...data.update!, version } })
+  it.each([['2.0', false], ['3.0', true]] as const)('shows the new version in the header once the upgrade finished (notice for %s stays: %s)', async (version, stays) => {
+    vi.useFakeTimers()
+    try {
+      mocks.loadUpgradeStatus.mockResolvedValue(running)
+      const wrapper = await mountShell(shellWithUpdate(version))
+      expect(wrapper.get('.shell-brand').text()).toBe('Product 1.0')
+      expect(wrapper.find('[data-shell-update]').exists()).toBe(true)
+      mocks.loadUpgradeStatus.mockResolvedValue(success)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(wrapper.get('.shell-brand').text()).toBe('Product 2.0')
+      expect(wrapper.find('[data-shell-update]').exists()).toBe(stays)
+      expect(currentTitle()).toBe('Upgraded to 2.0')
+      await wrapper.setProps({ compact: true })
+      await wrapper.get('button[aria-label="More options"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(moreRows().length).toBeGreaterThan(0)
+      expect(document.querySelector('.ant-dropdown [data-shell-update]') !== null).toBe(stays)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a result read right after loading keeps the version the page came with', async () => {
+    localStorage.setItem('nwu-upgrade-job', 'job-1')
+    mocks.loadUpgradeStatus.mockResolvedValue(success)
+    const wrapper = await mountShell()
+    expect(currentTitle()).toBe('Upgraded to 2.0')
+    expect(wrapper.get('.shell-brand').text()).toBe('Product 1.0')
+    expect(wrapper.find('[data-shell-update]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['messages.properties', '\u6709\u65b0\u7248 2.0', '\u7ebf\u4e0a\u5347\u7248'],
+    ['messages_zh_TW.properties', '\u6709\u65b0\u7248 2.0', '\u7dda\u4e0a\u5347\u7248'],
+    ['messages_en_US.properties', 'New version 2.0', 'Online upgrade'],
+  ] as const)('%s has every upgrade text', async (filename, notice, title) => {
+    const english = await realMessages('messages_en_US.properties')
+    const dict = await realMessages(filename)
+    const upgradeKeys = (source: Record<string, string>) => Object.keys(source).filter(key => key.startsWith('shellStr.upgrade'))
+    expect(upgradeKeys(english)).toHaveLength(84)
+    expect(upgradeKeys(dict)).toEqual(upgradeKeys(english))
+    const slots = (text: string) => text.match(/\{\d+\}/g) ?? []
+    for (const key of upgradeKeys(dict)) {
+      // common.html 把鍵原樣輸出成 shellStr.xxx = "..."，多一個點整段字典都會中斷
+      expect(key.split('.'), key).toHaveLength(2)
+      expect(dict[key]!.trim(), key).not.toBe('')
+      expect(slots(dict[key]!), key).toEqual(slots(english[key]!))
+      if (filename === 'messages_en_US.properties') expect(dict[key], key).toMatch(/^[\x20-\x7e]+$/)
+      else expect(dict[key], key).toMatch(/[\u3400-\u9fff]/)
+    }
+    setShellMessages(dict)
+    const wrapper = mount(ShellHeader, { props: { data, compact: false, leftOpen: true, rightOpen: false }, attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-shell-update]').text()).toBe(notice)
+    await wrapper.get('[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"] .ant-modal-title')!.textContent).toBe(title)
+    expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('shellStr.')
+    wrapper.unmount()
+  })
+
+  it('simplified upgrade texts follow the traditional ones character by character', async () => {
+    const simplified = await realMessages('messages.properties')
+    const traditional = await realMessages('messages_zh_TW.properties')
+    const keys = Object.keys(traditional).filter(key => key.startsWith('shellStr.upgrade'))
+    expect(keys).toHaveLength(84)
+    // 漢字換成同一個符號後要完全相同：字數、標點、空白、英文與 {0} 的位置都一樣
+    const shape = (text: string) => text.replace(/[\u3400-\u9fff]/g, '#')
+    const shapes = (dict: Record<string, string>) => Object.fromEntries(keys.map(key => [key, shape(dict[key] ?? '')]))
+    expect(shapes(simplified)).toEqual(shapes(traditional))
+    // 同一個繁體字每次都要轉成同一個簡體字，只漏轉一句也抓得到
+    const pairs = new Map<string, Set<string>>()
+    for (const key of keys) {
+      Array.from(traditional[key]!).forEach((char, index) => pairs.set(char, (pairs.get(char) ?? new Set()).add(Array.from(simplified[key]!)[index]!)))
+    }
+    expect([...pairs].filter(([, found]) => found.size > 1).map(([char, found]) => [char, ...found])).toEqual([])
+    // 簡繁寫法不同的常用字，整份照抄繁體時會在這裡失敗
+    const written = ['級级', '備备', '節节', '點点', '檢检', '連连', '網网', '頁页', '設设', '無无', '錄录', '證证', '還还', '動动', '換换', '檔档', '機机', '務务', '結结', '驗验']
+    expect(written.map(([char]) => char! + [...pairs.get(char!) ?? []].join(''))).toEqual(written)
   })
 
   const mountWide = () => mount(ShellHeader, { props: { data, compact: false, leftOpen: true, rightOpen: false } })
@@ -311,7 +663,11 @@ describe('ShellHeader', () => {
     const wrapper = mountWide()
     await flushPromises()
     expect(wrapper.get('img').attributes('src')).toBe('/img/gb.svg')
-    expect(wrapper.findAll('a').map(anchor => anchor.attributes('href'))).toEqual([data.update!.url])
+    // 頂欄沒有連結；往外的網址只在升版視窗裡，而且只有團隊的 Release
+    expect(wrapper.findAll('a')).toHaveLength(0)
+    await wrapper.get('button[data-shell-update]').trigger('click')
+    await flushPromises()
+    expect(Array.from(document.querySelectorAll('a')).map(anchor => anchor.getAttribute('href'))).toEqual([data.update!.url])
     wrapper.unmount()
   })
 
@@ -486,11 +842,10 @@ describe('ShellHeader', () => {
   })
 
   it('every compact menuitem triggers an action', async () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null)
     mocks.loadGeoipBadges.mockRejectedValue(new Error('offline'))
     const wrapper = await mountHeader({ compact: true })
     const count = () => mocks.runHeaderAction.mock.calls.length + mocks.loadNginxInfo.mock.calls.length
-      + mocks.loadGeoipBadges.mock.calls.length + open.mock.calls.length + document.querySelectorAll('[role="dialog"] table').length
+      + mocks.loadGeoipBadges.mock.calls.length + document.querySelectorAll('[role="dialog"] [data-shell-update-link]').length + document.querySelectorAll('[role="dialog"] table').length
     try {
       // GeoIP 重試、Nginx、教學、登出、新版
       for (let index = 0; index < 5; index++) {
@@ -504,7 +859,6 @@ describe('ShellHeader', () => {
         expect(wrapper.getComponent(Dropdown).props('open'), row.textContent!).toBe(false)
       }
     } finally {
-      open.mockRestore()
       wrapper.unmount()
     }
   })
@@ -519,7 +873,7 @@ describe('ShellHeader', () => {
       finishGeoip = () => { if (outcome === 'resolves') resolve(badges); else reject(new Error('offline')) }
     }))
     const wrapper = await mountHeader({ compact: true })
-    const tabIndexes = () => moreRows().filter(row => !row.querySelector('[data-shell-update-link]')).map(row => row.tabIndex)
+    const tabIndexes = () => moreRows().filter(row => !row.querySelector('[data-shell-update]')).map(row => row.tabIndex)
     try {
       await openMore(wrapper)
       expect(tabIndexes()).toEqual([0, 0])
