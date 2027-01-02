@@ -195,9 +195,9 @@ test.describe('monitor permissions', () => {
     await expect(limited.locator('[data-action=monitor]')).toHaveCount(0);
 
     await page.goto(remote);
-    await expect(page.locator('[data-action=monitor]')).toBeVisible();
     const toggle = localSwitch(page);
     await expect(toggle).toBeEnabled();
+    await expect(page.locator('[data-action=monitor]')).toHaveCount(0);
     const before = await readLocal();
     for (const value of [1 - before, before]) {
       const saved = page.waitForResponse('**' + localPath);
