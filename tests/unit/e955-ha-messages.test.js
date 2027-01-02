@@ -47,6 +47,7 @@ const COPY = {
     '直接寫進這個檔案的內容不會同步到備節點',
     'Content written directly to this file is not synced to the standby node',
   ],
+  'menuStr.remote': ['Nginx 主备配置', 'Nginx 主備設定', 'Nginx Failover'],
 };
 
 /** 依出現順序的 [鍵, 值]，重複的鍵都留著 */

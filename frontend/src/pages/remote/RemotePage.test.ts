@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { confirmAction, confirmDelete } from '../../shared/confirm'
@@ -52,6 +55,14 @@ async function show(superAdmin = true) {
   }
   return { w, click }
 }
+it('page title is the failover name', async () => {
+  const file = readFileSync(resolve(process.cwd(), '../src/main/resources/messages_zh_TW.properties'), 'latin1')
+  const title = /^menuStr\.remote\s*=\s*(.*)$/m.exec(file)![1].trim()
+  setMessages({ 'menuStr.remote': title.replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))) })
+  const { w } = await show()
+  expect(w.get('h1').text()).toBe('Nginx 主備設定')
+  setMessages({})
+})
 it('super admin has no monitor button either', async () => {
   const { w } = await show()
   const bar = w.get('.spa-toolbar')

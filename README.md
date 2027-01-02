@@ -179,12 +179,12 @@ Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the 
 2. Sign in as a super administrator on the first host, the one that will be the primary. Enter the IP of the primary, the IP of the backup and the VIP, and submit. Nothing is enabled yet: the request waits for the second host. It expires after 30 minutes, and you can cancel it on the first host until then.
 3. Sign in as a super administrator on the second host, the backup, and enter the same three IPs to confirm. The pair is enabled only when all three match. You do not have to register the other host or enter its account first. If a check fails or an address differs, the pair is not enabled and the page shows the reason.
 
-**Disable:** disable it in the status area of the "Remote Server" page on the primary; both hosts then release the VIP. If the primary cannot reach the backup, only the primary is released and the backup may still take over the VIP, so disable it on the same page of the backup as well. If you disable it only on the backup, the primary keeps the VIP; to enable it again, first disable it on the primary.
+**Disable:** disable it in the status area of the "Nginx Failover" page on the primary; both hosts then release the VIP. If the primary cannot reach the backup, only the primary is released and the backup may still take over the VIP, so disable it on the same page of the backup as well. If you disable it only on the backup, the primary keeps the VIP; to enable it again, first disable it on the primary.
 
 **Limits and what is not supported:**
 
 - When the two hosts cannot reach each other, both may hold the VIP. A setup with only two hosts cannot prevent this; the page only shows a warning.
-- The configuration is not synchronized automatically. After a change, synchronize it by hand on the "Remote Server" page; the backup then checks and applies it and reloads nginx by itself. Certificates are the only exception: while the pair is enabled only the primary renews them, and a renewed certificate is pushed to the backup automatically. A certificate issued for the first time still has to be synchronized by hand.
+- The configuration is not synchronized automatically. After a change, synchronize it by hand on the "Nginx Failover" page; the backup then checks and applies it and reloads nginx by itself. Certificates are the only exception: while the pair is enabled only the primary renews them, and a renewed certificate is pushed to the backup automatically. A certificate issued for the first time still has to be synchronized by hand.
 - The CrowdSec ban list, WAF tuning, logs and statistics do not move to the backup.
 - There is no button to switch by hand, and the backup's web UI has no extra "this is the backup" notice.
 - More than two hosts, a VIP across subnets and an IPv6 VIP are not supported.
