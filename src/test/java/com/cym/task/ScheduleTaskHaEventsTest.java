@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.cym.config.HomeConfig;
 import com.cym.ext.HaConfig;
+import com.cym.service.HaAccountSync;
 import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -114,6 +116,19 @@ class ScheduleTaskHaEventsTest {
 		event(2, null, "MASTER");
 		task.haEvents();
 		assertEquals(List.of(mail(GAIN, VIP, ADDRESS, "MASTER"), mail(GAIN, VIP, ADDRESS, "MASTER")), mails);
+		assertNoEvents();
+	}
+
+	/** E-1010：主機送來新的收件人之後，備機的切換通知信寄到新的地址 */
+	@Test
+	void syncedRecipient_isUsed() throws Exception {
+		HaAccountSync sync = new HaAccountSync();
+		ReflectUtil.setFieldValue(sync, "settingService", settings);
+		sync.receiveMail(Map.of("mail", "new-ops@example.com"));
+
+		event(1, "BACKUP", "MASTER");
+		task.haEvents();
+		assertEquals(List.of("new-ops@example.com"), mails.stream().map(Mail::to).toList());
 		assertNoEvents();
 	}
 

@@ -35,7 +35,8 @@ public class HaPortGuard {
 	/** 主機會呼叫的路徑（{@link AppFilter#normalizedPath} 之後）；HaPeerService.PEER_PATHS 加上換授權 */
 	static final Set<String> PEER_PATHS = Set.of("/adminpage/remote/version", "/adminpage/remote/setasycpack",
 			"/adminpage/remote/ha/host", "/adminpage/remote/ha/probe", "/adminpage/remote/ha/apply", "/adminpage/remote/ha/release",
-			"/adminpage/remote/ha/applyconf", "/adminpage/remote/ha/syncstate", "/adminpage/remote/ha/rekey");
+			"/adminpage/remote/ha/applyconf", "/adminpage/remote/ha/syncstate", "/adminpage/remote/ha/syncaccounts",
+			"/adminpage/remote/ha/syncmail", "/adminpage/remote/ha/rekey");
 	/** 舊配對沒有專用授權，換好之前主機只需要這三個 */
 	static final Set<String> LEGACY_PATHS = Set.of("/adminpage/remote/version", "/adminpage/login/renewcredit",
 			"/adminpage/remote/ha/rekey");

@@ -75,13 +75,15 @@ public class HaRekeyService {
 	@Inject
 	VersionConfig versionConfig;
 	@Inject
+	HaAutoSyncService haAutoSyncService;
+	@Inject
 	MessageUtils m;
 
 	/**
-	 * 送一次 9 類、帳號與郵件並等到結果，三種都成功才是 true；呼叫時不持有任何鎖。
-	 * 自動同步（E-1010）交付後接它的 syncNow；接上之前不送，{@link #FIRST_SYNC} 會一直留著。
+	 * 用自動同步（E-1010）送一次 9 類、帳號與郵件並等到結果，三種都成功才是 true，{@link #FIRST_SYNC} 才會清掉；
+	 * 呼叫時不持有任何鎖。測試才換掉。
 	 */
-	BooleanSupplier firstSync = () -> false;
+	BooleanSupplier firstSync = () -> haAutoSyncService.syncNow().ok();
 	/** 連線與讀取各自的上限；不是常數，測試才能縮短 */
 	int timeoutMs = 5_000;
 

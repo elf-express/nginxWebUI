@@ -32,6 +32,8 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaAccountSync;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaEnableService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
@@ -77,6 +79,10 @@ public class HaController extends BaseController {
 	@Inject
 	HaHeartbeat haHeartbeat;
 	@Inject
+	HaAutoSyncService haAutoSyncService;
+	@Inject
+	HaAccountSync haAccountSync;
+	@Inject
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
@@ -98,6 +104,7 @@ public class HaController extends BaseController {
 		status.putAll(haRequestService.status(superAdmin));
 		Map<String, Object> heartbeat = haHeartbeat.status();
 		status.putAll(heartbeat);
+		status.put("sync", autoSync(superAdmin));
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
 			status.put("peer", peer(superAdmin, heartbeat));
@@ -425,6 +432,36 @@ public class HaController extends BaseController {
 		return writeWithNulls(renderSuccess(obj));
 	}
 
+	/** 收下主機的全部登入帳號，取代這一台的。只限配對的主機，超級管理員也不行 */
+	@Mapping("syncAccounts")
+	public JsonResult syncAccounts(String accounts) {
+		return receive(() -> haAccountSync.receiveAccounts(accounts));
+	}
+
+	/** 收下主機的郵件設定。只限配對的主機，超級管理員也不行 */
+	@Mapping("syncMail")
+	public JsonResult syncMail() {
+		Map<String, String> mail = new LinkedHashMap<>();
+		for (String key : HaEnableService.MAIL_KEYS) {
+			mail.put(key, Context.current().param(key));
+		}
+		return receive(() -> haAccountSync.receiveMail(mail));
+	}
+
+	private JsonResult receive(Runnable action) {
+		if (!isPeerCall()) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		try {
+			action.run();
+		} catch (RuntimeException e) {
+			// 內容有密碼雜湊與郵件密碼，例外訊息可能帶到，只記類別名
+			logger.warn("cannot save the data from the primary ({})", e.getClass().getSimpleName());
+			return renderError(m.get("remoteStr.haApply"));
+		}
+		return writeWithNulls(renderSuccess(Map.of("applied", true)));
+	}
+
 	/**
 	 * 設定是否一致的欄位，每次都有；沒有啟用時不算指紋。只有主機會問備機，這次的結果存回 ha.configSame。
 	 * changed 是和配對的那一台同步之後改過的類別，localChanged 是別人同步進來之後這一台有沒有改過。
@@ -462,6 +499,17 @@ public class HaController extends BaseController {
 		status.put("changed", changed);
 		status.put("localChanged", localChanged);
 		status.put("firstCertPending", (master || backup) && "true".equals(settingService.get("ha.firstCertPending")));
+	}
+
+	/** 9 類自動同步的狀態，不是啟用中的主機時是 null。原因可能帶備機 nginx 的輸出，和 lastResult 一樣只給超管 */
+	private Map<String, Object> autoSync(boolean superAdmin) {
+		Map<String, Object> state = haAutoSyncService.state();
+		if (state == null || superAdmin) {
+			return state;
+		}
+		Map<String, Object> limited = new LinkedHashMap<>(state);
+		limited.put("reason", null);
+		return limited;
 	}
 
 	/**

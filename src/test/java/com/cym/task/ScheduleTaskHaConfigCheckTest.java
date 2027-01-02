@@ -3,10 +3,12 @@ package com.cym.task;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +30,7 @@ import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRekeyService;
@@ -68,6 +71,14 @@ class ScheduleTaskHaConfigCheckTest {
 	private final ScheduleTask task = new ScheduleTask();
 	private final HaRekeyService rekeyService = new HaRekeyService();
 	private HaPeerService peers;
+	/** 每次補送檢查時已經存下的判斷結果 */
+	private final List<String> retries = new CopyOnWriteArrayList<>();
+	private final HaAutoSyncService autoSync = new HaAutoSyncService() {
+		@Override
+		public void retry() {
+			retries.add(settings.get("ha.configSame"));
+		}
+	};
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -105,6 +116,7 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haRekeyService = rekeyService;
 		task.haService = haService;
 		task.haSyncService = syncService;
+		task.haAutoSyncService = autoSync;
 		task.now = () -> new Date(TIME);
 
 		remote.setProtocol("http");
@@ -134,6 +146,7 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haConfigCheck();
 		assertStored("different", TIME + 30_000);
 		assertEquals(List.of(SYNC_STATE, SYNC_STATE), calls);
+		assertEquals(List.of("same", "different"), retries);
 	}
 
 	@Test
@@ -195,6 +208,33 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haConfigCheck();
 		assertEquals(2, calls.size());
 		assertStored("unknown", TIME);
+		assertEquals(List.of(), retries, "授權換好之前不補送");
+	}
+
+	/** E-1018：換授權後的第一次同步每輪只送一次：沒有成功就留到下一輪，成功那一輪也不再補送；之後才交給一般的補送 */
+	@Test
+	void haConfigCheck_firstSync_isNotFollowedByARetry() {
+		enable("master");
+		settings.set("ha.firstSync", "true");
+		List<Boolean> replies = new ArrayList<>(List.of(false, true));
+		ReflectUtil.setFieldValue(rekeyService, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public SyncResult syncNow() {
+				boolean ok = replies.remove(0);
+				return new SyncResult(ok, ok ? null : "mail", null);
+			}
+		});
+
+		task.haConfigCheck();
+		assertEquals(1, replies.size());
+		assertEquals("true", settings.get("ha.firstSync"), "郵件沒有送到，標記要留著");
+		task.haConfigCheck();
+		assertEquals(0, replies.size());
+		assertNull(settings.get("ha.firstSync"));
+		assertEquals(List.of(), retries);
+
+		task.haConfigCheck();
+		assertEquals(List.of("same"), retries);
 	}
 
 	/** E-1004：新配對沒有節點那一列，排程與狀態照樣問得到備機 */
@@ -257,6 +297,12 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(heartbeat, "haService", haService);
 		ReflectUtil.setFieldValue(heartbeat, "nginxRunning", (BooleanSupplier) () -> true);
 		ReflectUtil.setFieldValue(controller, "haHeartbeat", heartbeat);
+		ReflectUtil.setFieldValue(controller, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public Map<String, Object> state() {
+				return null;
+			}
+		});
 		Admin admin = new Admin();
 		admin.setType(0);
 		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);
@@ -273,6 +319,7 @@ class ScheduleTaskHaConfigCheckTest {
 		task.haConfigCheck();
 		assertEquals(before, settingRows());
 		assertEquals(List.of(), calls);
+		assertEquals(List.of(), retries);
 	}
 
 	private void assertStored(String result, long time) {

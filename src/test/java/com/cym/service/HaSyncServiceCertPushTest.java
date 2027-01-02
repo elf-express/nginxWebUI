@@ -120,10 +120,13 @@ class HaSyncServiceCertPushTest {
 		volatile boolean skipWrite;
 		volatile boolean zipLost;
 		volatile int packs;
+		volatile Runnable onPack = () -> {
+		};
 
 		@Override
 		public String getAcmeZipBase64() {
 			packs++;
+			onPack.run();
 			return zipLost ? null : super.getAcmeZipBase64();
 		}
 
@@ -407,6 +410,12 @@ class HaSyncServiceCertPushTest {
 				return Round.READY;
 			}
 		});
+		// 這裡只看續期推送；9 類的補送在 HaAutoSyncServiceTest
+		ReflectUtil.setFieldValue(task, "haAutoSyncService", new HaAutoSyncService() {
+			@Override
+			public void retry() {
+			}
+		});
 	}
 
 	@AfterEach
@@ -449,6 +458,64 @@ class HaSyncServiceCertPushTest {
 		assertFalse(b.forms.get(0).containsKey("creditKey"));
 	}
 
+	/** E-1010：沒有專用授權，或授權還沒換完：續期當下與重試都不推，清單留著，也不算失敗；放行後推 */
+	@Test
+	void push_notReady_keptUntilReady() {
+		Cert x = cert("x.test");
+		for (String key : List.of("ha.pairKey", "ha.rekey")) {
+			b.forms.clear();
+			if ("ha.rekey".equals(key)) {
+				primary.settings.set(key, "unconfirmed");
+			} else {
+				primary.settings.remove(key);
+			}
+			try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
+				assertFalse(push(x), key);
+				assertFalse(retry(), key);
+				assertEquals(List.of(), log.messages(), key);
+			}
+			assertPending(x);
+			assertEquals(0, b.forms.size(), key);
+			assertEquals(Map.of(), primary.settings(APPLY_PENDING), key);
+
+			primary.settings.remove("ha.rekey");
+			b.usePairKey(primary);
+			assertTrue(retry(), key);
+			assertCleared();
+			assertEquals(1, b.forms.size(), key);
+		}
+	}
+
+	/** 還不能推時不管備機連不連得到，都不算失敗 */
+	@Test
+	void push_notReady_unreachableIsNotAFailure() throws IOException {
+		try (ServerSocket closed = new ServerSocket(0)) {
+			primary.settings.set("ha.peerPort", String.valueOf(closed.getLocalPort()));
+		}
+		primary.settings.set("ha.rekey", "unconfirmed");
+		Cert cert = cert("a.test");
+		try (LogCapture log = LogCapture.attach(HaSyncService.class)) {
+			assertFalse(push(cert));
+			assertFalse(retry());
+			assertEquals(List.of(), log.messages());
+		}
+		assertPending(cert);
+		assertEquals(Map.of(), primary.settings(APPLY_PENDING));
+	}
+
+	/** 問過備機、還沒送出之前條件變了也不送 */
+	@Test
+	void push_notReadyMeanwhile_notSent() {
+		Cert x = cert("x.test");
+		primary.certs.onPack = () -> primary.settings.set("ha.rekey", "unconfirmed");
+		assertNotSent(x);
+		primary.certs.onPack = () -> {
+		};
+		primary.settings.remove("ha.rekey");
+		assertTrue(retry());
+		assertStandbyHas(x);
+	}
+
 	/** E-1004：讀完主備設定之後換了配對，不可以送給新的對方 */
 	@Test
 	void push_peerChangedMeanwhile_notSent() {
@@ -462,6 +529,11 @@ class HaSyncServiceCertPushTest {
 			@Override
 			public Remote peer() {
 				return other;
+			}
+
+			@Override
+			public boolean syncReady() {
+				return true;
 			}
 		};
 		assertNotSent(cert("x.test"));

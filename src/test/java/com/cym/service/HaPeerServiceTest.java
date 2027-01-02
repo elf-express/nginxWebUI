@@ -32,7 +32,8 @@ class HaPeerServiceTest {
 	private static final String PEER_ID = "11111111-2222-3333-4444-555555555555";
 	private static final List<String> PEER_PATHS = List.of("/adminPage/remote/version", "/adminPage/remote/setAsycPack",
 			"/adminPage/remote/ha/host", "/adminPage/remote/ha/probe", "/adminPage/remote/ha/apply", "/adminPage/remote/ha/release",
-			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState");
+			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState", "/adminPage/remote/ha/syncAccounts",
+			"/adminPage/remote/ha/syncMail");
 
 	private final AtomicInteger remoteReads = new AtomicInteger();
 	private final InMemorySqlHelper sql = new InMemorySqlHelper() {
@@ -69,6 +70,31 @@ class HaPeerServiceTest {
 		assertNull(peer.getCreditKey());
 		assertForm(peers.form(Map.of("ip", VIP)), "haKey", KEY);
 		assertEquals(0, remoteReads.get(), "新配對不需要節點");
+	}
+
+	/** E-1010：啟用中的主機、有專用授權、沒有還沒換完的授權，才可以送設定給備機 */
+	@Test
+	void syncReady_needsAnActivePrimaryWithASettledKey() {
+		assertFalse(peers.syncReady(), "沒有配對");
+		pair("master", STANDBY);
+		assertTrue(peers.syncReady());
+
+		settings.set("ha.rekey", "unconfirmed");
+		assertFalse(peers.syncReady());
+		settings.remove("ha.rekey");
+		// E-1018：在主機取消的途中也不送；沒有取消成、再放行之後恢復
+		settings.set("ha.disabling", "true");
+		assertFalse(peers.syncReady());
+		settings.remove("ha.disabling");
+		assertTrue(peers.syncReady());
+		settings.remove("ha.pairKey");
+		assertFalse(peers.syncReady());
+
+		pair("backup", PRIMARY);
+		assertFalse(peers.syncReady());
+		pair("master", STANDBY);
+		settings.set("ha.enabled", "false");
+		assertFalse(peers.syncReady());
 	}
 
 	@Test

@@ -24,6 +24,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -257,6 +258,10 @@ class HaRekeyServiceTest {
 	private String standbyVip;
 	/** 第一次同步的結果；false 是備機沒有全部收下 */
 	private volatile boolean syncOk = true;
+	/** 接下來幾次同步各停在哪一步；沒有了就看 syncOk */
+	private final Queue<String> failedSteps = new ConcurrentLinkedQueue<>();
+	/** 一般補送被呼叫的次數 */
+	private final AtomicInteger retries = new AtomicInteger();
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -270,7 +275,7 @@ class HaRekeyServiceTest {
 		standby = new Machine(dir.resolve("standby"), new Db());
 		standby.sql.insertOrUpdate(superAdmin);
 		primary = new Machine(dir.resolve("primary"), new Db());
-		primary.rekey.firstSync = this::sendData;
+		useAutoSync();
 		node.setProtocol("http");
 		node.setIp(STANDBY_IP);
 		node.setPort(server.getAddress().getPort());
@@ -409,6 +414,31 @@ class HaRekeyServiceTest {
 		assertEquals(List.of(), takeReceived());
 	}
 
+	/** 9 類、帳號、郵件任何一種沒有送成，標記都留著，重新啟動也一樣；全部成功才清。這幾輪都不可以再落到一般的補送 */
+	@Test
+	void firstSyncIsRepeatedUntilAllThreeSucceed() throws Exception {
+		failedSteps.addAll(List.of("send", "accounts", "mail"));
+		tick();
+		assertEquals(WHOLE_ROUND, takeReceived());
+		assertEquals("true", primary.settings.get("ha.firstSync"), "9 類沒有送成");
+		tick();
+		assertEquals(List.of(DATA), takeReceived());
+		assertEquals("true", primary.settings.get("ha.firstSync"), "帳號沒有送成");
+		restartPrimary();
+		tick();
+		assertEquals(List.of(DATA), takeReceived());
+		assertEquals("true", primary.settings.get("ha.firstSync"), "郵件沒有送成");
+
+		tick();
+		assertEquals(List.of(DATA), takeReceived());
+		assertReplaced();
+		assertEquals(0, retries.get(), "成功的那一輪也不再補送");
+
+		tick();
+		assertEquals(List.of(), takeReceived(), "下一輪不重送");
+		assertEquals(1, retries.get(), "之後交給一般的補送");
+	}
+
 	/** 第一次同步可能要幾分鐘，排程不等它：這段時間的其他輪次不可以重做 */
 	@Test
 	void runWhileTheFirstSyncIsRunning_doesNotSendAgain() throws Exception {
@@ -472,6 +502,7 @@ class HaRekeyServiceTest {
 	@Test
 	void standbyWithAKey_onlyAcceptsTheSameOne() throws Exception {
 		tick();
+		assertReplaced();
 		String key = standby.settings.get("ha.pairKey");
 		assertTrue(ask(PRIMARY_IP, REKEY, rekeyForm(key, "guess")).success());
 		assertFalse(ask(PRIMARY_IP, REKEY, rekeyForm(HaRequestService.newPairKey(), node.getCreditKey())).success());
@@ -708,9 +739,27 @@ class HaRekeyServiceTest {
 	}
 
 	private void restartPrimary() {
-		Machine restarted = new Machine(primary.home, primary.sql);
-		restarted.rekey.firstSync = this::sendData;
-		primary = restarted;
+		primary = new Machine(primary.home, primary.sql);
+		useAutoSync();
+	}
+
+	/** 主機的自動同步（E-1010）換成替身：經真的 HTTP 送資料，結果由測試指定；要不要清標記仍由 HaRekeyService 決定 */
+	private void useAutoSync() {
+		HaAutoSyncService autoSync = new HaAutoSyncService() {
+			@Override
+			public SyncResult syncNow() {
+				boolean sent = sendData();
+				String step = failedSteps.poll();
+				return new SyncResult(sent && step == null, step, null);
+			}
+
+			@Override
+			public void retry() {
+				retries.incrementAndGet();
+			}
+		};
+		primary.rekey.haAutoSyncService = autoSync;
+		ReflectUtil.setFieldValue(primary.task, "haAutoSyncService", autoSync);
 	}
 
 	private void restartStandby() {

@@ -13,6 +13,7 @@ import cn.hutool.core.util.ReflectUtil;
 import com.cym.config.HomeConfig;
 import com.cym.model.Cert;
 import com.cym.service.CertService;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.HaService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.PartialUpdateSqlHelper;
@@ -61,6 +62,12 @@ class CertControllerSecretApplyTest {
 		ReflectUtil.setFieldValue(controller.haService, "homeConfig", config);
 		ReflectUtil.setFieldValue(controller.haService, "settingService", settings);
 		controller.timeExeUtils = executor;
+		controller.haAppliedConf = new HaAppliedConf() {
+			@Override
+			public String certFingerprint() {
+				return null;
+			}
+		};
 		controller.confController = new ConfController() {
 			@Override
 			public JsonResult reload(String path, String exe, String dir) {

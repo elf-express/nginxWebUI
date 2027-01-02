@@ -44,6 +44,7 @@ import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaHeartbeat;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRekeyService;
@@ -128,6 +129,8 @@ public class ScheduleTask {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaAutoSyncService haAutoSyncService;
 	@Inject
 	HaPeerService haPeerService;
 	@Inject
@@ -512,7 +515,8 @@ public class ScheduleTask {
 			return;
 		}
 		// 授權還沒換好、或還沒確認兩台同版時，不可以送任何資料（E-1018）；它不丟例外
-		if (haRekeyService.run() != HaRekeyService.Round.WAITING) {
+		HaRekeyService.Round round = haRekeyService.run();
+		if (round != HaRekeyService.Round.WAITING) {
 			// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
 			haSyncService.pushCertToPeer(null);
 		}
@@ -525,6 +529,10 @@ public class ScheduleTask {
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
+		// 還沒送到的 9 類、登入帳號與郵件設定由背景執行緒補送（E-1010），這裡不等。換授權後的第一次同步這一輪已經全部送過，不再補送
+		if (round == HaRekeyService.Round.READY) {
+			haAutoSyncService.retry();
+		}
 	}
 
 	// 啟動之後收掉上次執行到一半的啟用（E-1004）；只有第一次會檢查，之後直接返回

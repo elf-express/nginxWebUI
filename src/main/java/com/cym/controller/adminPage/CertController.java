@@ -44,6 +44,7 @@ import com.cym.ext.HaConfig;
 import com.cym.model.Cert;
 import com.cym.model.CertCode;
 import com.cym.service.CertService;
+import com.cym.service.HaAppliedConf;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -51,6 +52,7 @@ import com.cym.service.UploadTicketService;
 import com.cym.sqlhelper.bean.Update;
 import com.cym.sqlhelper.utils.ConditionAndWrapper;
 import com.cym.utils.BaseController;
+import com.cym.utils.ConfWriteLock;
 import com.cym.utils.JsonResult;
 import com.cym.utils.SystemTool;
 import com.cym.utils.TimeExeUtils;
@@ -79,6 +81,8 @@ public class CertController extends BaseController {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaAppliedConf haAppliedConf;
 
 	Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -584,7 +588,7 @@ public class CertController extends BaseController {
 			sqlHelper.updateById(cert);
 			if ("renew".equals(type)) {
 				try {
-					confController.reload(null, null, null);
+					reloadRenewedCert();
 				} finally {
 					// 重新載入出錯也要推：憑證已經換新，60 天內不會再續期，這次不推就沒有下一次
 					pushRenewedCert(cert.getId());
@@ -608,6 +612,20 @@ public class CertController extends BaseController {
 		} catch (RuntimeException e) {
 			// 例外訊息可能帶到設定內容，只記類別名
 			logger.warn("First certificate flag not saved ({})", e.getClass().getSimpleName());
+		}
+	}
+
+	/** 重新載入，成功就把這次載入的憑證記成已套用。指紋在載入之前取，載入途中才改的憑證不算；整段持鎖，推送要在放開之後 */
+	private void reloadRenewedCert() {
+		ConfWriteLock.lock();
+		try {
+			String loaded = haAppliedConf.certFingerprint();
+			JsonResult<?> result = confController.reload(null, null, null);
+			if (HaSyncService.isReloadConfirmed(result, m.get("confStr.reloadSuccess"))) {
+				haAppliedConf.recordCert(loaded);
+			}
+		} finally {
+			ConfWriteLock.unlock();
 		}
 	}
 

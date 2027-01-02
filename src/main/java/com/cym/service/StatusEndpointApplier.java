@@ -107,6 +107,10 @@ public class StatusEndpointApplier {
 	/** 程式裡沒有讀它：鎖改用 ConfWriteLock；欄位保留給會設定它的既有測試 */
 	@Inject
 	ConfController confController;
+	@Inject
+	HaAppliedConf haAppliedConf;
+	@Inject
+	HaAutoSyncService haAutoSyncService;
 
 	CommandRunner runner = CommandRunner.system();
 	BooleanSupplier nginxRunning = NginxUtils::isRun;
@@ -141,9 +145,11 @@ public class StatusEndpointApplier {
 		void sync(FileChannel channel) throws IOException;
 	}
 
-	/** 本次交易是否已改寫主檔 */
+	/** 本次交易是否已改寫主檔、是否確認成功，以及重新載入前一刻的指紋 */
 	private static final class Progress {
 		boolean written;
+		boolean confirmed;
+		Map<String, String> beforeReload;
 	}
 
 	/**
@@ -164,18 +170,21 @@ public class StatusEndpointApplier {
 
 	/** 排程每分鐘呼叫：只處理 pending，failed 不自動重試 */
 	public void checkPending() {
+		boolean reloaded = false;
 		ConfWriteLock.lock();
 		try {
 			if (QpsMonitorConf.PENDING.equals(state())) {
-				transition(true);
+				reloaded = transition(true);
 			}
 		} finally {
 			ConfWriteLock.unlock();
 		}
+		syncAfter(reloaded);
 	}
 
 	/** 使用者按重試：applied 或 applying 時不做事，其餘狀態一律重新套用 */
 	public void retry() {
+		boolean reloaded;
 		ConfWriteLock.lock();
 		try {
 			String state = state();
@@ -183,10 +192,11 @@ public class StatusEndpointApplier {
 				return;
 			}
 			setState(QpsMonitorConf.PENDING);
-			transition(true);
+			reloaded = transition(true);
 		} finally {
 			ConfWriteLock.unlock();
 		}
+		syncAfter(reloaded);
 	}
 
 	/**
@@ -194,22 +204,31 @@ public class StatusEndpointApplier {
 	 * 主檔是含監控區塊的產生結果時移除區塊並 reload，否則只改成 disabled
 	 */
 	public void disable() {
+		boolean reloaded;
 		ConfWriteLock.lock();
 		try {
 			if (QpsMonitorConf.DISABLED.equals(state())) {
 				return;
 			}
-			transition(false);
+			reloaded = transition(false);
 		} finally {
 			ConfWriteLock.unlock();
 		}
+		syncAfter(reloaded);
 	}
 
-	/** enable 為 true 時加上監控區塊，false 時移除；必須在持有 ConfWriteLock 時呼叫 */
-	void transition(boolean enable) {
+	/** 監控區塊也在備機的設定裡；放開鎖之後才叫 */
+	private void syncAfter(boolean reloaded) {
+		if (reloaded) {
+			haAutoSyncService.trigger();
+		}
+	}
+
+	/** enable 為 true 時加上監控區塊，false 時移除；必須在持有 ConfWriteLock 時呼叫。回傳是否確認重新載入成功 */
+	boolean transition(boolean enable) {
 		interruptedDuringTransaction = false;
 		try {
-			transitionLocked(enable);
+			return transitionLocked(enable);
 		} finally {
 			if (interruptedDuringTransaction) {
 				interruptedDuringTransaction = false;
@@ -218,7 +237,7 @@ public class StatusEndpointApplier {
 		}
 	}
 
-	private void transitionLocked(boolean enable) {
+	private boolean transitionLocked(boolean enable) {
 		QpsMonitorConf.Endpoint endpoint = QpsMonitorConf.read(settingService).endpoint();
 		if (endpoint == null) {
 			pendingReason = null;
@@ -226,14 +245,14 @@ public class StatusEndpointApplier {
 				logger.warn("qps monitor port or token setting is invalid; state set to failed:{}", INVALID_SETTINGS);
 			}
 			setState(enable ? QpsMonitorConf.failed(INVALID_SETTINGS) : QpsMonitorConf.DISABLED);
-			return;
+			return false;
 		}
 		Target target = target();
 		String reason = precheck(target, endpoint, enable);
 		if (ALREADY_LIVE.equals(reason)) {
 			pendingReason = null;
 			setState(QpsMonitorConf.APPLIED);
-			return;
+			return false;
 		}
 		if (reason != null) {
 			if (enable) {
@@ -242,7 +261,7 @@ public class StatusEndpointApplier {
 				pendingReason = null;
 				setState(QpsMonitorConf.DISABLED);
 			}
-			return;
+			return false;
 		}
 		pendingReason = null;
 		if (enable) {
@@ -250,13 +269,19 @@ public class StatusEndpointApplier {
 		}
 		// 不論 apply 怎麼結束都寫入最終狀態，不會停在 applying
 		String result = null;
+		Progress progress = new Progress();
 		try {
-			result = apply(target, endpoint, enable);
+			result = apply(target, endpoint, enable, progress);
 		} catch (RuntimeException e) {
 			logger.error("qps monitor transaction stopped unexpectedly: {}", e.getClass().getSimpleName());
 		} finally {
 			setState(result != null ? result : abort(enable, UNEXPECTED_ERROR));
 		}
+		if (progress.confirmed) {
+			// 產生的設定帶不帶監控區塊要看狀態，所以寫入最終狀態之後才能比對
+			haAppliedConf.recordAfterReload(progress.beforeReload);
+		}
+		return progress.confirmed;
 	}
 
 	private String precheck(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable) {
@@ -288,7 +313,7 @@ public class StatusEndpointApplier {
 	}
 
 	/** 回傳交易結束後的狀態 */
-	private String apply(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable) {
+	private String apply(Target target, QpsMonitorConf.Endpoint endpoint, boolean enable, Progress progress) {
 		ConfExt candidate = confService.buildConf(decompose(), false, enable);
 		if (candidate == null || candidate.getConf() == null || candidate.getConf().contains(QpsMonitorConf.PATH) != enable) {
 			return abort(enable, BUILD_FAILED);
@@ -324,7 +349,6 @@ public class StatusEndpointApplier {
 		}
 		byte[] written = candidate.getConf().getBytes(StandardCharsets.UTF_8);
 		String writtenSha256 = sha256(written);
-		Progress progress = new Progress();
 		String failure;
 		try {
 			failure = writeAndReload(target, main, backup, current, written, endpoint, enable, progress);
@@ -338,6 +362,7 @@ public class StatusEndpointApplier {
 			return changedOnDisk(enable);
 		}
 		if (failure == null) {
+			progress.confirmed = true;
 			record(new String(backup.bytes(), StandardCharsets.UTF_8), candidate);
 			return enable ? QpsMonitorConf.APPLIED : QpsMonitorConf.DISABLED;
 		}
@@ -474,6 +499,7 @@ public class StatusEndpointApplier {
 		if (!nginxOk(target, endpoint.token(), "-t", "-c", target.nginxPath())) {
 			return TEST_FAILED;
 		}
+		progress.beforeReload = haAppliedConf.beforeReload();
 		if (!nginxOk(target, endpoint.token(), "-s", "reload", "-c", target.nginxPath())) {
 			return RELOAD_FAILED;
 		}

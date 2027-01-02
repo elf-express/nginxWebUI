@@ -53,7 +53,8 @@ class HaPortGuardTest {
 	/** 新配對的主機會呼叫的路徑，寫法和實際送出的相同 */
 	private static final List<String> PEER_CALLS = List.of("/adminPage/remote/version", "/adminPage/remote/setAsycPack",
 			"/adminPage/remote/ha/host", "/adminPage/remote/ha/probe", "/adminPage/remote/ha/apply", "/adminPage/remote/ha/release",
-			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState", "/adminPage/remote/ha/rekey");
+			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState", "/adminPage/remote/ha/syncAccounts",
+			"/adminPage/remote/ha/syncMail", "/adminPage/remote/ha/rekey");
 	/** 舊配對換授權之前只能呼叫這三個 */
 	private static final List<String> LEGACY_CALLS = List.of("/adminPage/remote/version", "/adminPage/login/renewCredit",
 			"/adminPage/remote/ha/rekey");

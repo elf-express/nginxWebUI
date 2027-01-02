@@ -174,8 +174,11 @@ public class HaSyncService {
 	private final Logger logger = LoggerFactory.getLogger(HaSyncService.class);
 	/** 見 {@link #exclusively}；不可以和 this 共用，否則套用的幾分鐘內連讀寫待套用都會卡住 */
 	private final Object applyLock = new Object();
-	/** 同時只推送一次憑證。先拿它再拿 this，反過來不行；要等備機幾分鐘，所以拿不到的一律不等 */
-	private final ReentrantLock certPushLock = new ReentrantLock();
+	/**
+	 * 憑證推送與 {@link HaAutoSyncService} 的同步，同時只做一個。先拿它再拿 ConfWriteLock 或 this，反過來不行；
+	 * 要等備機幾分鐘，所以憑證推送拿不到就不等，只有自動同步的背景執行緒可以等
+	 */
+	final ReentrantLock certPushLock = new ReentrantLock();
 	/** 憑證 id → 最近一次續期的序號，由 this 保護；推送途中又續期時序號會變，那一張就不能算推過了 */
 	private final Map<String, Long> certRenewals = new HashMap<>();
 	private long certRenewalCount;
@@ -390,12 +393,17 @@ public class HaSyncService {
 	 * 會定時查詢，失敗不寫 log，否則對方關機時會一直重複。
 	 */
 	public static JsonNode postPeer(Remote remote, String path, Map<String, Object> params) {
+		return postPeer(remote, path, params, PEER_TIMEOUT_MILLIS);
+	}
+
+	/** 同上，對方要寫入資料、回得比較慢時用 */
+	static JsonNode postPeer(Remote remote, String path, Map<String, Object> params, int readTimeoutMillis) {
 		if (remote == null) {
 			return null;
 		}
 		Map<String, Object> form = HaPeerService.form(remote, params);
-		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form).timeout(PEER_TIMEOUT_MILLIS)
-				.setMaxRedirectCount(0).execute()) {
+		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form)
+				.setConnectionTimeout(PEER_TIMEOUT_MILLIS).setReadTimeout(readTimeoutMillis).setMaxRedirectCount(0).execute()) {
 			if (response.getStatus() != 200) {
 				return null;
 			}
@@ -554,6 +562,19 @@ public class HaSyncService {
 		return StrUtil.isNotBlank(message) && html.contains(message);
 	}
 
+	/**
+	 * ConfController.reload 的回應能不能確認 nginx 已重新載入：要有成功的訊息，後面的輸出也要看得出 nginx 收到了訊號。
+	 * 收不到訊號時 ConfController 仍回成功的訊息。successMessage 是 confStr.reloadSuccess 現在語系的文字。
+	 */
+	public static boolean isReloadConfirmed(JsonResult<?> result, String successMessage) {
+		if (result == null || !result.isSuccess() || result.getObj() == null || StrUtil.isBlank(successMessage)) {
+			return false;
+		}
+		String html = result.getObj().toString();
+		int at = html.indexOf(successMessage);
+		return at >= 0 && isReloadOutputHarmless(html.substring(at + successMessage.length()));
+	}
+
 	private static boolean isReloadOutputHarmless(String html) {
 		return Arrays.stream(html.split("<br>")).allMatch(line -> line.isBlank() || RELOAD_HARMLESS.stream().anyMatch(line::contains));
 	}
@@ -594,6 +615,10 @@ public class HaSyncService {
 				return false;
 			}
 			if (certId != null && !recordRenewed(certId)) {
+				return false;
+			}
+			// 還不能送：清單留著，也不算失敗，可以送之後由定期重試推
+			if (!haPeerService.syncReady()) {
 				return false;
 			}
 			// 不排隊：排程每 30 秒一次，等鎖會占滿執行緒。已經記在清單裡，下一輪會推
@@ -662,6 +687,9 @@ public class HaSyncService {
 		}
 		// 指紋取自送出的那個封包，之後再改的資料才會被判斷為有差異
 		Map<String, String> snapshot = fingerprints(pack, List.of(CERT));
+		if (!haPeerService.syncReady()) {
+			return false;
+		}
 		AsycPushResult result = sendInTime(peer, JSONUtil.toJsonPrettyStr(pack), Map.of("syncId", syncId, "syncCategories", CERT,
 				"sourceId", sourceId, "haApply", "true", "haToken", token));
 		String problem = certPushProblem(result, syncId);
@@ -701,7 +729,7 @@ public class HaSyncService {
 	}
 
 	/** 這一台是啟用中的主機時回它的設定，否則回 null */
-	private HaConfig activeMaster() {
+	HaConfig activeMaster() {
 		HaConfig config = haService.load();
 		return config != null && "master".equals(config.role()) && StrUtil.isNotBlank(config.peerId()) ? config : null;
 	}
@@ -710,7 +738,7 @@ public class HaSyncService {
 	 * 推送可能要幾分鐘，途中停用或換了配對時，結果不屬於現在這一組：什麼都不寫，回 false。
 	 * 停用（HaService.clear）不拿這個物件的鎖，可能剛好落在檢查與寫入之間，所以寫完再核一次，見 {@link #keptByPair}。
 	 */
-	private synchronized boolean ifStillPaired(HaConfig pair, Runnable write) {
+	synchronized boolean ifStillPaired(HaConfig pair, Runnable write) {
 		if (!samePair(pair, activeMaster())) {
 			// 這時的清單可能是新配對記的，不可以動
 			return false;
@@ -814,7 +842,7 @@ public class HaSyncService {
 	 * 送出封包，最多等 {@link #certPushWaitMs}；沒有等到回 null。推送本身沒有讀取逾時，備機途中斷電會永遠等下去，
 	 * 連帶憑證申請一直鎖住，所以要限時。
 	 */
-	private AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra) {
+	AsycPushResult sendInTime(Remote peer, String json, Map<String, String> extra) {
 		// adminName 是既有的表單欄位，接收端沒有用到；這裡不是哪個管理者按的，留空
 		try {
 			return callInTime("ha-cert-push", certPushWaitMs, () -> remoteController.pushAsycPackResult(peer, json, "", extra));
