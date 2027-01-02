@@ -9,7 +9,8 @@
 # keepalived 不帶 profile 隨堆疊起；E-1004 拿掉 ha profile 合進 dev 前的 compose 則要 .env 設
 # COMPOSE_PROFILES=ha，兩種都相容）：
 #   1. pull_policy: never — 映像走 tar 檔案匯入（docker load），絕不 pull：
-#      映像不在本機時 up 直接報錯，不會去連 registry。
+#      映像不在本機時 up 直接報錯，不會去連 registry（nginxwebui／keepalived／
+#      postgres，以及 profile security 的 crowdsec——開了 ha,security 也不 pull）。
 #   2. ports: !override — 80/443/12300 全部綁到 TRIAL_BIND_IP 指定的內網位址。
 #      產品 compose 的 ports 綁所有介面（0.0.0.0/::），試車機不得全介面開放；
 #      compose 對 ports 的多檔疊加是「附加」不是替換（同 target 會兩條並存），
@@ -33,6 +34,11 @@ services:
     pull_policy: never
 
   postgres:
+    pull_policy: never
+
+  # CrowdSec（profile security）：試車若開 COMPOSE_PROFILES=ha,security 也要絕不 pull
+  #（映像走 docker load 交付；沒載入就讓 up 直接報錯，不去連 registry）
+  crowdsec:
     pull_policy: never
 
 volumes:

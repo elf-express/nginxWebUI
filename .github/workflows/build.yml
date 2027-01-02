@@ -63,6 +63,11 @@ jobs:
       - name: Node unit tests
         run: npm run test:unit
 
+      # E-1003 試車套件（deploy/block/unblock/check-env）的參數層測試：只測參數解析
+      # 負例、防誤連守衛與 dry-run 版面（不連任何主機、不需要 docker daemon）
+      - name: Trial kit tests (E-1003)
+        run: node --test docker/trial/tests/
+
   # Playwright E2E 依檔案分片並行；每片各自打 jar、起獨立 server 與 SQLite／PG，互不共用狀態。
   e2e:
     name: E2E (${{ matrix.suite }})

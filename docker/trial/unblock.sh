@@ -11,14 +11,14 @@
 #   立即生效）；--peer 只用於紀錄行，沒帶就記 peer=-。
 #
 # 安全邊界：
-#   - 只刪本腳本體系自己的鏈與 jump 規則（重複 -D 刪到沒有為止，上限 20 次），
-#     不動任何既有規則、不碰 22 埠。
+#   - 只刪本腳本體系自己的鏈與 jump 規則（INPUT、DOCKER-USER、OUTPUT 三個掛鉤點
+#     重複 -D 刪到沒有為止，上限 20 次），不動任何既有規則、不碰 22 埠。
 #   - 移除後驗證鏈真的不在；還在就非零結束並印原因（不假裝成功）。
 #   - --dry-run 只印將要下的指令與紀錄行，不套用、不 ssh。
 #
 # 用法（從控制端執行；預設不指向任何主機）：
 #   sh unblock.sh [選項]
-#     --host <ssh目標>     要解除的主機（例 elf@192.168.25.154）
+#     --host <ssh目標>     要解除的主機（例 <ssh使用者>@<備機IP>）
 #     --peer <IP>          對端那台（只用於紀錄行）
 #     --ports <清單>      接受但用不到（與 block.sh 指令列相容）
 #     --minutes <N>        接受但用不到（移除立即生效）
@@ -31,10 +31,10 @@
 #     --dry-run            只印不套用
 #     --help               用法說明
 #
-# 範例（解除備機 .154 上的擋規）：
-#   sh unblock.sh --host elf@192.168.25.154 --peer 192.168.25.153 \
+# 範例（解除備機上的擋規；位址照試車環境的實際值帶入）：
+#   sh unblock.sh --host <ssh使用者>@<備機IP> --peer <主機IP> \
 #       --batch e1003 --tool-image <建置端交付的工具映像 ref> --tool-image-id <id>
-#   sh unblock.sh --host elf@192.168.25.154 --peer 192.168.25.153 \
+#   sh unblock.sh --host <ssh使用者>@<備機IP> --peer <主機IP> \
 #       --batch e1003 --tool-image <工具映像 ref> --dry-run
 set -u
 
@@ -101,7 +101,7 @@ if [ "${#CHAIN}" -gt 28 ]; then
   exit 2
 fi
 
-echo "== unblock：${HOST_TARGET} 移除鏈 ${CHAIN} 與兩條自有 jump（INPUT／DOCKER-USER），停計時器 ${CONT_NAME} =="
+echo "== unblock：${HOST_TARGET} 移除鏈 ${CHAIN} 與三條自有 jump（INPUT／DOCKER-USER／OUTPUT），停計時器 ${CONT_NAME} =="
 echo "紀錄檔（主機上）：${LOG}"
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -109,7 +109,7 @@ if [ "$DRY_RUN" = 1 ]; then
   [ -z "$TOOL_IMAGE_ID" ] || echo "  0. 工具映像身分前核：docker image inspect ${TOOL_IMAGE} 的 .Id 必須等於 --tool-image-id（${TOOL_IMAGE_ID}），不符即拒絕動任何規則"
   echo "  1. docker rm -f ${CONT_NAME}（停掉自動復原計時器；沒有也成功）"
   echo "  2. 工具容器內：先印 iptables -S ${CHAIN}（當時的規則內容，留證據）"
-  echo "  3. iptables -D INPUT -j ${CHAIN}；-D DOCKER-USER -j ${CHAIN}（重複刪到沒有，上限 20 次）；"
+  echo "  3. iptables -D INPUT -j ${CHAIN}；-D DOCKER-USER -j ${CHAIN}；-D OUTPUT -j ${CHAIN}（重複刪到沒有，上限 20 次）；"
   echo "     -F ${CHAIN}；-X ${CHAIN}"
   echo "  4. 再驗證鏈已不存在（還在就失敗，不假裝成功）；紀錄檔記 REMOVE manual before=yes/no after=yes/no"
   echo "  冪等：鏈本來就不在也成功（before=no after=no）"
@@ -145,10 +145,12 @@ if [ -n "$TOOL_ID" ]; then
   echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') TOOL-ID-CHECK host=$(hostname) tool=$TOOL image_id=$got_tid result=match" >> "$ABS_PATH"
 fi
 
-# 容器內的移除腳本：先印現有規則留證據，記 before → 刪兩個 hook（重複刪到沒有）→
-# 清空並刪鏈 → 記 after → 寫 REMOVE manual → 鏈還在就讓容器以非零結束（不假裝成功）。
+# 容器內的移除腳本：先印現有規則留證據，記 before → 刪三個 hook（INPUT／DOCKER-USER／
+# OUTPUT，重複刪到沒有）→ 清空並刪鏈 → 記 after → 寫 REMOVE manual →
+# 鏈還在就讓容器以非零結束（不假裝成功）。
 CLEAN_DEL="i=0; while iptables -D INPUT -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
 CLEAN_DEL="$CLEAN_DEL; i=0; while iptables -D DOCKER-USER -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
+CLEAN_DEL="$CLEAN_DEL; i=0; while iptables -D OUTPUT -j $CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done"
 CLEAN_DEL="$CLEAN_DEL; iptables -F $CHAIN 2>/dev/null; iptables -X $CHAIN 2>/dev/null"
 CLEAN_SCRIPT="command -v iptables >/dev/null 2>&1 || { echo iptables-missing-in-tool-image >&2; exit 9; }"
 CLEAN_SCRIPT="$CLEAN_SCRIPT; iptables -S $CHAIN 2>/dev/null"

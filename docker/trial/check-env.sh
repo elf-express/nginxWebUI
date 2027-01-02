@@ -41,9 +41,10 @@
 #   [P1] 容器 nginxwebui／nginxwebui-postgres／nginxwebui-keepalived 都存在、running、
 #        health=healthy（剛部署最多等 60 秒）。keepalived 不帶 ha profile 也要起來
 #        （啟用前的待命＝nwu-keepalived.sh run 在跑但不持有 VIP）
-#   [P2] nginx 模組（nginxwebui 容器內）— nginx -V exit 0；動態模組 ≥20 個且含
-#        stream/lua/headers_more/geoip2/brotli/zstd/ndk/mail/rtmp/dynamic_upstream/
-#        nchan/vts；用「include 實際模組設定」的臨時 conf 跑 nginx -t exit 0
+#   [P2] nginx 模組（nginxwebui 容器內）— nginx -V exit 0；動態模組 ≥20 個且與
+#        基準檔 nginx-baseline.json 的 modules 完整檔名清單逐檔一致（無缺、無額外
+#        ——短 token 比對會誤判，如 vts 對不上 ngx_http_vhost_traffic_status_module.so）；
+#        用「include 實際模組設定」的臨時 conf 跑 nginx -t exit 0
 #        （不碰服務的 nginx.conf）；結尾印 NGINX_VERSION=/MODULES_SHA256= 供兩台比對
 #   [P3] 埠 — docker port nginxwebui 有 80/443/12300；主機有監聽 80/443/12300；
 #        postgres 5432 不發佈、主機不監聽
@@ -70,6 +71,8 @@
 #                             host 階段：埠佔用只看這個位址與全介面（兩台各帶各的）；
 #                             post 階段：docker port／docker inspect／主機監聽三方比對，
 #                             出現 0.0.0.0、:: 或其他位址都算 FAIL
+#     --baseline <路徑>       模組基準檔（P2 用）；預設本腳本同目錄的 nginx-baseline.json
+#                             （load 段隨 nodeFiles 送到部署目錄）
 #     --iface <名>            試車網卡（例 ens18；給了就檢查它帶著 --self 且與 --vip 同網段）
 #     --image <ref>           要部署的映像 ref（可重複；已在這台上才檢查）
 #     --min-free-mb <N>       磁碟可用空間下限，預設 5120
@@ -77,15 +80,15 @@
 #     --peer-hostname <名>    對端主機名，兩台不得相同
 #     --help                  用法說明
 #
-# 範例（試車環境；deploy.sh 會自動代跑）：
-#   主機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.154 \
-#            --self 192.168.25.153 --bind-ip 192.168.25.153 --iface ens18 \
+# 範例（位址照試車環境的實際值帶入；deploy.sh 會自動代跑）：
+#   主機： sh check-env.sh --phase host --vip <VIP> --peer <備機IP> \
+#            --self <主機IP> --bind-ip <主機IP> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
-#   備機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.153 \
-#            --self 192.168.25.154 --bind-ip 192.168.25.154 --iface ens18 \
+#   備機： sh check-env.sh --phase host --vip <VIP> --peer <主機IP> \
+#            --self <備機IP> --bind-ip <備機IP> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
-#   部署後： sh check-env.sh --phase post --vip 192.168.25.155 --peer 192.168.25.154 \
-#            --self 192.168.25.153 --bind-ip 192.168.25.153 --iface ens18 \
+#   部署後： sh check-env.sh --phase post --vip <VIP> --peer <備機IP> \
+#            --self <主機IP> --bind-ip <主機IP> --iface ens18 \
 #            --image ghcr.io/elf-express/nginxwebui:<tag>
 set -u
 
@@ -93,6 +96,7 @@ VIP=""
 PEER=""
 SELF=""
 BIND_IP=""
+BASELINE=""
 IFACE=""
 IMAGES=""
 MIN_FREE_MB=5120
@@ -127,6 +131,10 @@ while [ $# -gt 0 ]; do
     --bind-ip)
       need_value "$@"
       BIND_IP=$2
+      shift 2 ;;
+    --baseline)
+      need_value "$@"
+      BASELINE=$2
       shift 2 ;;
     --iface)
       need_value "$@"
@@ -200,6 +208,10 @@ if [ -n "$BIND_IP" ]; then
   fi
   BIND_IP_RE=$(printf '%s' "$BIND_IP" | sed 's/\./\\./g')
 fi
+
+# 模組基準檔（P2 用）：預設＝本腳本同目錄的 nginx-baseline.json（load 段會把它隨
+# nodeFiles 送到部署目錄；check-env.sh 也在同一目錄），可用 --baseline 覆寫
+[ -n "$BASELINE" ] || BASELINE="$(dirname "$0")/nginx-baseline.json"
 
 # prefix_contains <address> <prefix> <ip>：ip 是否落在 address/prefix 這個網段裡
 prefix_contains() {
@@ -678,14 +690,31 @@ if docker inspect "$APP_C" >/dev/null 2>&1; then
   else
     item_fail "P2. 動態模組數量" "只有 ${MODULES_COUNT} 個（需 ≥20）"
   fi
-  missing_mods=""
-  for token in stream lua headers_more geoip2 brotli zstd ndk mail rtmp dynamic_upstream nchan vts; do
-    if printf '%s' "$MODULES_TEXT" | grep -q -- "$token"; then :; else missing_mods="$missing_mods $token"; fi
-  done
-  if [ -z "$missing_mods" ]; then
-    item_ok "P2. 必要模組名稱" "stream/lua/headers_more/geoip2/brotli/zstd/ndk/mail/rtmp/dynamic_upstream/nchan/vts 都在"
+  # 模組清單＝基準檔逐檔比對（完整檔名；不再用短 token——「vts」對不上實際檔名
+  # ngx_http_vhost_traffic_status_module.so 這類縮寫會假 FAIL／假 PASS）
+  if [ -f "$BASELINE" ]; then
+    base_mods=$(grep -oE '"[A-Za-z0-9_.-]+\.so"[[:space:]]*:' "$BASELINE" 2>/dev/null \
+      | sed 's/^[^"]*"//; s/"[[:space:]]*:$//' | sort -u)
+    base_n=$(printf '%s\n' "$base_mods" | awk 'NF' | wc -l | tr -d ' ')
+    if [ "${base_n:-0}" -ge 20 ]; then
+      missing_mods=""; extra_mods=""
+      for bm in $base_mods; do
+        printf '%s\n' "$mod_list" | grep -qxF "$bm" || missing_mods="$missing_mods $bm"
+      done
+      for am in $mod_list; do
+        printf '%s\n' "$base_mods" | grep -qxF "$am" || extra_mods="$extra_mods $am"
+      done
+      if [ -z "$missing_mods" ] && [ -z "$extra_mods" ]; then
+        item_ok "P2. 模組清單＝基準" "與基準檔完全一致（${base_n} 個 .so 完整檔名逐檔比對，無缺、無額外）"
+      else
+        [ -n "$missing_mods" ] && item_fail "P2. 模組清單＝基準" "基準有而容器缺（完整檔名）：$missing_mods"
+        [ -n "$extra_mods" ] && item_fail "P2. 模組清單＝基準" "容器有而基準沒有（完整檔名）：$extra_mods"
+      fi
+    else
+      item_fail "P2. 模組清單＝基準" "基準檔 $BASELINE 解析不到模組清單（.so 鍵 ${base_n:-0} 個，需 ≥20——檔案格式或路徑對嗎？）"
+    fi
   else
-    item_fail "P2. 必要模組名稱" "缺：$missing_mods"
+    item_fail "P2. 模組清單＝基準" "找不到基準檔 ${BASELINE}（load 段會把 nginx-baseline.json 隨 nodeFiles 送到部署目錄；或用 --baseline 指定路徑）"
   fi
   # 所有模組一起載入的設定檢查（與 Test driver env-check.mjs 同一作法；不碰服務的 nginx.conf）
   docker exec -i "$APP_C" sh -c 'cat > /tmp/e1003-env-check-nginx.conf' <<'CONF' 2>/dev/null || true

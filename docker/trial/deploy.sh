@@ -37,15 +37,20 @@
 #       主機 ss 四源一致，多一條別的位址或 [::] 都 FAIL）。
 #       任何不符非零停，不是印完繼續。不啟用主備：不動 VIP、iptables、網卡。
 #       只有在兩台 verify 通過、Dispatcher 核對後才跑這段。
-#   sh deploy.sh cleanup [env檔] [--apply]
+#   sh deploy.sh cleanup [env檔] [--apply] [--volumes]
 #       段4「清場」：預設 dry-run，只印本批專屬資源清單（容器、資料卷、映像 tar、
-#       部署檔案、映像）；加 --apply 才真的移除——本批資料卷（名稱帶 TRIAL_BATCH
-#       標記）、映像 tar、compose 複本／.env／測試覆寫檔／block 紀錄檔、部署目錄，
-#       以及「本批新增（load 前紀錄為無）且 compose down 後沒有其他容器使用」的
-#       映像（部署前已存在或無紀錄可證明的一律保守保留並記原因）；最後輸出
-#       「零殘留核對」證據（容器用 compose project label 核對、卷、映像、目錄、
-#       80/443/12300 監聽、帳號資料隨卷移除；本批新增的映像殘留＝FAIL）。
-#       不動無批次標記的既有資料。
+#       部署檔案、映像、block 演練殘留）；加 --apply 才真的移除——映像 tar、
+#       compose 複本／.env／測試覆寫檔／block 紀錄檔、部署目錄、block 演練殘留
+#       （專屬鏈與計時器容器，需 .env 的 TRIAL_TOOL_REF），以及「本批新增（load
+#       前紀錄為無）且 compose down 後沒有其他容器使用」的映像（部署前已存在或
+#       無紀錄可證明的一律保守保留並記原因）。
+#       資料卷「預設保留」（試車第 7 步保卷換映像：同一批 up 換映像不要求先 cleanup，
+#       卷由 compose 沿用）——只有明確加 --volumes 才連卷一起清，且只刪「記錄在案」
+#       的卷（up 段 step=up-volumes 寫進紀錄的清單＋compose project 標籤），不做
+#       全主機 _<批次> 後綴匹配（主機上其他應用剛好同名後綴的卷不可被列入）。
+#       最後輸出「零殘留核對」證據（容器用 compose project label 核對、卷（未加
+#       --volumes 時保留＝[KEEP]）、映像、目錄、80/443/12300 監聽、block 鏈與計時器
+#       容器；本批新增的映像殘留＝FAIL）。不動無批次標記的既有資料。
 #
 # 【部署紀錄】每個模式都把批次、主機、時間、SHA、映像身分、offline 標記、基準
 #   （TRIAL_BUILD_COMMIT）與差異、指令、exit code、結果與清理紀錄，逐行附加在
@@ -63,15 +68,17 @@
 #   - 本腳本不在任何主機上跑任何建置：不 pull、不 build、不 push
 #
 # 用法：
-#   sh deploy.sh <load|verify|up|cleanup> [env檔] [--apply]
+#   sh deploy.sh <load|verify|up|cleanup> [env檔] [--apply] [--volumes] [--new-image]
 #   預設讀同目錄 .env（見 .env.example；位址、映像、digest 全部參數化，檔內無帳密）
 #
 # 範例：
 #   cd docker/trial && cp .env.example .env && vim .env
 #   sh deploy.sh load && sh deploy.sh verify
 #   （Dispatcher 核對後）sh deploy.sh up
+#   （試車第 7 步：保卷換映像）sh deploy.sh load --new-image && sh deploy.sh verify && sh deploy.sh up
 #   （收尾）sh deploy.sh cleanup            # dry-run 看清單
-#           sh deploy.sh cleanup --apply    # 真的清＋零殘留核對
+#           sh deploy.sh cleanup --apply    # 真的清（卷保留）＋零殘留核對
+#           sh deploy.sh cleanup --apply --volumes   # 連卷一起清
 set -u
 
 MODE="${1:-}"
@@ -108,6 +115,14 @@ for arg in "$@"; do
       [ "$MODE" = cleanup ] || { echo "deploy: --apply 只能用於 cleanup 模式" >&2; exit 2; }
       APPLY=1
       ;;
+    --volumes)
+      [ "$MODE" = cleanup ] || { echo "deploy: --volumes 只能用於 cleanup 模式（保卷是預設，見 --help）" >&2; exit 2; }
+      VOLUMES=1
+      ;;
+    --new-image)
+      [ "$MODE" = load ] || { echo "deploy: --new-image 只能用於 load 模式（試車第 7 步：保卷換映像）" >&2; exit 2; }
+      NEW_IMAGE=1
+      ;;
     *)
       if [ -n "$ENV_FILE" ]; then
         echo "deploy: 多餘的參數 ${arg}（--help 看用法）" >&2
@@ -118,6 +133,7 @@ for arg in "$@"; do
   esac
 done
 [ -n "$ENV_FILE" ] || ENV_FILE="$KDIR/.env"
+[ "${VOLUMES:-0}" = 1 ] && [ "${APPLY:-0}" != 1 ] && { echo "deploy: --volumes 要與 --apply 併用（cleanup 預設保留資料卷，只有明確 --volumes 才連卷一起清）" >&2; exit 2; }
 
 # ---- 讀 .env（不 source：這份檔也會原封送給 docker compose 用）----
 env_val() {
@@ -169,6 +185,16 @@ if [ "$TRIAL_TOOL_IMAGE_ID" = "sha256:" ]; then TRIAL_TOOL_IMAGE_ID=""; fi
 if [ "$TRIAL_TOOL_CONFIG_DIGEST" = "sha256:" ]; then TRIAL_TOOL_CONFIG_DIGEST=""; fi
 TRIAL_SNAPSHOT_TAR=$(env_val TRIAL_SNAPSHOT_TAR)
 TRIAL_SNAPSHOT_MANIFEST=$(env_val TRIAL_SNAPSHOT_MANIFEST)
+# 試車第 7 步「保卷換映像」：第二組映像身分（sh deploy.sh load --new-image 用；
+# 同一 TRIAL_DIR／資料卷換映像，不要求先 cleanup）
+TRIAL_SRC_TAR_NEW=$(env_val TRIAL_SRC_TAR_NEW)
+TRIAL_TAR_SHA256_NEW=$(env_val TRIAL_TAR_SHA256_NEW)
+TRIAL_IMAGE_ID_NEW=$(env_val TRIAL_IMAGE_ID_NEW)
+if [ "$TRIAL_IMAGE_ID_NEW" = "sha256:" ]; then TRIAL_IMAGE_ID_NEW=""; fi
+TRIAL_SNAPSHOT_MANIFEST_NEW=$(env_val TRIAL_SNAPSHOT_MANIFEST_NEW)
+# verify 段的模組基準檔（v5.10.22 基準，隨交付批帶）：控制端從建置機讀，
+# 預設＝交付 manifest 同目錄的 nginx-baseline.json（亦即 nodeFiles 標準件）
+TRIAL_BASELINE=$(env_val TRIAL_BASELINE)
 NGINX_WEBUI_VERSION=$(env_val NGINX_WEBUI_VERSION)
 POSTGRES_PASSWORD=$(env_val POSTGRES_PASSWORD)
 TRIAL_EXTRA_COMPOSE=$(env_val TRIAL_EXTRA_COMPOSE)
@@ -179,6 +205,19 @@ fi
 
 [ -n "$TRIAL_DIR" ] || TRIAL_DIR=e1003-trial
 [ -n "$TRIAL_BATCH" ] || TRIAL_BATCH=trial
+
+# 批次標記限字元（G：cleanup 只清「本批建立並記錄在案」的資源，名稱全主機後綴匹配
+# 才有誤刪風險——先限縮字元集擋掉正則元字元與產品卷名關鍵字）
+if ! printf '%s' "$TRIAL_BATCH" | grep -qE '^[a-z0-9-]{1,16}$'; then
+  echo "deploy: .env 的 TRIAL_BATCH 只接受 1～16 個小寫英數與連字號（例 e1003-01）：${TRIAL_BATCH}" >&2
+  exit 2
+fi
+case "$TRIAL_BATCH" in
+  data|log|geoip|waf)
+    echo "deploy: .env 的 TRIAL_BATCH 不可用產品卷名關鍵字（data/log/geoip/waf）：${TRIAL_BATCH}" >&2
+    exit 2
+    ;;
+esac
 LOG="$KDIR/deploy-${TRIAL_BATCH}.log"
 PROJECT_NAME=$(basename "$TRIAL_DIR")
 
@@ -190,6 +229,9 @@ for pair in "TRIAL_NODES:$TRIAL_NODES" "TRIAL_VIP:$TRIAL_VIP" "TRIAL_IFACE:$TRIA
             "TRIAL_TOOL_REF:$TRIAL_TOOL_REF" "TRIAL_TOOL_IMAGE_ID:$TRIAL_TOOL_IMAGE_ID" \
             "TRIAL_TOOL_CONFIG_DIGEST:$TRIAL_TOOL_CONFIG_DIGEST" \
             "TRIAL_SNAPSHOT_TAR:$TRIAL_SNAPSHOT_TAR" "TRIAL_SNAPSHOT_MANIFEST:$TRIAL_SNAPSHOT_MANIFEST" \
+            "TRIAL_SRC_TAR_NEW:$TRIAL_SRC_TAR_NEW" "TRIAL_TAR_SHA256_NEW:$TRIAL_TAR_SHA256_NEW" \
+            "TRIAL_IMAGE_ID_NEW:$TRIAL_IMAGE_ID_NEW" "TRIAL_SNAPSHOT_MANIFEST_NEW:$TRIAL_SNAPSHOT_MANIFEST_NEW" \
+            "TRIAL_BASELINE:$TRIAL_BASELINE" \
             "NGINX_WEBUI_VERSION:$NGINX_WEBUI_VERSION" "TRIAL_EXTRA_COMPOSE:$TRIAL_EXTRA_COMPOSE"; do
   check_safe "${pair%%:*}" "${pair#*:}"
 done
@@ -210,7 +252,7 @@ for entry in $TRIAL_NODES; do
   esac
 done
 if [ -z "$N1" ]; then
-  echo "deploy: .env 的 TRIAL_NODES 是空的（例：elf@192.168.25.153 elf@192.168.25.154）" >&2
+  echo "deploy: .env 的 TRIAL_NODES 是空的（例：<ssh使用者>@<主機IP> <ssh使用者>@<備機IP>）" >&2
   exit 2
 fi
 host_of() { printf '%s' "$1" | sed 's/^.*@//'; }
@@ -241,6 +283,25 @@ guard_real_nodes
 # 逐台綁定位址：.env 的 TRIAL_BIND_IP 有值用它（兩台同值），否則用該台的管理 IP
 bind_ip_of() {
   if [ -n "$TRIAL_BIND_IP" ]; then printf '%s' "$TRIAL_BIND_IP"; else host_of "$1"; fi
+}
+
+# is_ipv4 <text>：純 IPv4 字面值（與 check-env 的 --bind-ip 同規則；up 前先驗，
+# 拒 ::／::0（IPv6 與全介面）、非 IPv4、0.0.0.0）
+is_ipv4() {
+  case "$1" in ""|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+  oldifs=$IFS
+  IFS=.
+  set -- $1
+  IFS=$oldifs
+  [ $# -eq 4 ] || return 1
+  for o in "$1" "$2" "$3" "$4"; do
+    case "$o" in ""|*[!0-9]*) return 1 ;; esac
+    [ "$o" -le 255 ] 2>/dev/null || return 1
+  done
+  return 0
+}
+is_bind_ip() {
+  is_ipv4 "$1" && [ "$1" != "0.0.0.0" ]
 }
 
 # ---- compose 檔清單 ----
@@ -307,6 +368,19 @@ echo "紀錄：$LOG"
 # load 段 1：環境檢查 → 檔案檢查 → 送檔 → 串流 tar → SHA-256 → docker load → 身分核對
 # ================================================================
 if [ "$MODE" = load ]; then
+  # 試車第 7 步「保卷換映像」：--new-image 以 .env 的第二組身分（*_NEW）取代第一組，
+  # 同一 TRIAL_DIR／資料卷直接換映像，不要求先 cleanup（compose 沿用同批卷，資料保留；
+  # pre-images 紀錄沿用第一次 load 的——cleanup 時證明本批新增過映像）
+  if [ "${NEW_IMAGE:-0}" = 1 ]; then
+    [ -n "$TRIAL_SRC_TAR_NEW" ] || { echo "deploy: --new-image 需要 .env 的 TRIAL_SRC_TAR_NEW（第二組映像 tar 在建置機上的路徑）" >&2; exit 2; }
+    [ -n "$TRIAL_TAR_SHA256_NEW" ] || { echo "deploy: --new-image 需要 .env 的 TRIAL_TAR_SHA256_NEW（第二組 tar 的 SHA-256）" >&2; exit 2; }
+    [ -n "$TRIAL_SNAPSHOT_MANIFEST_NEW" ] || TRIAL_SNAPSHOT_MANIFEST_NEW="$TRIAL_SNAPSHOT_MANIFEST"
+    TRIAL_SRC_TAR=$TRIAL_SRC_TAR_NEW
+    TRIAL_TAR_SHA256=$TRIAL_TAR_SHA256_NEW
+    TRIAL_IMAGE_ID=$TRIAL_IMAGE_ID_NEW
+    TRIAL_SNAPSHOT_MANIFEST=$TRIAL_SNAPSHOT_MANIFEST_NEW
+    echo "（--new-image：以第二組映像身分載入——保卷換映像，同一部署目錄與資料卷）"
+  fi
   [ -n "$NGINX_WEBUI_VERSION" ] || { echo "deploy: .env 的 NGINX_WEBUI_VERSION 是空的（照交付 manifest 填映像 tag；沒有 latest 後備）" >&2; exit 2; }
   [ -n "$TRIAL_SRC_HOST" ] || { echo "deploy: .env 的 TRIAL_SRC_HOST 是空的（建置機 ssh 目標）" >&2; exit 2; }
   [ -n "$TRIAL_SRC_TAR" ] || { echo "deploy: .env 的 TRIAL_SRC_TAR 是空的（映像 tar 在建置機上的路徑）" >&2; exit 2; }
@@ -811,7 +885,28 @@ EOF2
     echo "[$entry] 2/7 送檔 OK（含 nodeFiles：${NF_SENT_LIST}）"
     log_line "host=${entry} step=ship-files exit=0 files=$(remote_deploy_files),.env,nodefiles='$NF_SENT_LIST'"
 
-    # 3. tar：已在就核對後跳過；沒有就從建置機串流（不在控制端落地、不覆寫既有檔案）
+    # 3. tar：已在就核對後跳過；沒有就從建置機串流（不在控制端落地、不覆寫既有檔案）。
+    #    --new-image（保卷換映像）例外：本批舊 tar 在同路徑就重新串流、驗新 SHA-256 後
+    #    原子換掉——換映像不要求先 cleanup（J）；舊 SHA-256 記進紀錄檔
+    ship_tar() {
+      if ! $SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SRC_TAR'" | $SSH "$entry" "umask 077 && cat > '$REMOTE_TAR_REL.part'"; then
+        echo "[$entry] FAILED：第 3 步（串流 tar）失敗（建置機路徑不對、ssh 不通或磁碟滿）" >&2
+        log_line "host=${entry} step=tar-stream exit=1"
+        exit 1
+      fi
+      got_sha=$($SSH "$entry" "sha256sum '$REMOTE_TAR_REL.part' | awk '{print \$1}'" 2>/dev/null || true)
+      if [ "$got_sha" != "$TRIAL_TAR_SHA256" ]; then
+        echo "[$entry] FAILED：第 3 步（tar SHA-256）不符：期望 ${TRIAL_TAR_SHA256}，實際 ${got_sha:-?}" >&2
+        $SSH "$entry" "rm -f '$REMOTE_TAR_REL.part'" || true
+        log_line "host=${entry} step=tar-sha exit=1 expect=$TRIAL_TAR_SHA256 actual=${got_sha:-?} diff=不符"
+        exit 1
+      fi
+      if ! $SSH "$entry" "mv -f '$REMOTE_TAR_REL.part' '$REMOTE_TAR_REL'"; then
+        echo "[$entry] FAILED：第 3 步（tar 落名）失敗" >&2
+        exit 1
+      fi
+      echo "[$entry] 3/7 tar SHA-256 一致：$got_sha"
+    }
     tar_state=$($SSH "$entry" "if [ -f '$REMOTE_TAR_REL' ]; then echo EXISTS \$(sha256sum '$REMOTE_TAR_REL' | awk '{print \$1}'); else echo MISSING; fi" 2>/dev/null || true)
     case "$tar_state" in
       "EXISTS $TRIAL_TAR_SHA256")
@@ -819,30 +914,20 @@ EOF2
         log_line "host=${entry} step=tar exit=0 result=skip-sha-match"
         ;;
       EXISTS*)
-        got_sha=${tar_state#EXISTS }
-        echo "[$entry] FAILED：第 3 步（映像 tar）目標機同路徑已有檔案但 SHA-256 不符（期望 ${TRIAL_TAR_SHA256}，實際 ${got_sha:-?}），不覆寫；請先用該檔所屬批次的 .env 跑 cleanup --apply 清掉再重跑" >&2
-        log_line "host=${entry} step=tar exit=1 result=sha-mismatch expect=$TRIAL_TAR_SHA256 actual=${got_sha:-?} diff=不符"
-        exit 1
+        old_tar_sha=${tar_state#EXISTS }
+        if [ "${NEW_IMAGE:-0}" = 1 ]; then
+          echo "[$entry] 3/7 --new-image：本批舊 tar 在（SHA-256 ${old_tar_sha:-?}）——重新串流換新（先驗新 SHA-256 再原子換掉）"
+          ship_tar
+          log_line "host=${entry} step=tar exit=0 result=new-image-replaced old_sha256=$old_tar_sha sha256=$got_sha"
+        else
+          echo "[$entry] FAILED：第 3 步（映像 tar）目標機同路徑已有檔案但 SHA-256 不符（期望 ${TRIAL_TAR_SHA256}，實際 ${old_tar_sha:-?}），不覆寫；請先用該檔所屬批次的 .env 跑 cleanup --apply 清掉再重跑" >&2
+          log_line "host=${entry} step=tar exit=1 result=sha-mismatch expect=$TRIAL_TAR_SHA256 actual=${old_tar_sha:-?} diff=不符"
+          exit 1
+        fi
         ;;
       MISSING)
         echo "[$entry] 3/7 串流映像 tar（$TRIAL_SRC_HOST:$TRIAL_SRC_TAR → \$HOME/${REMOTE_TAR_REL}）"
-        if ! $SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SRC_TAR'" | $SSH "$entry" "umask 077 && cat > '$REMOTE_TAR_REL.part'"; then
-          echo "[$entry] FAILED：第 3 步（串流 tar）失敗（建置機路徑不對、ssh 不通或磁碟滿）" >&2
-          log_line "host=${entry} step=tar-stream exit=1"
-          exit 1
-        fi
-        got_sha=$($SSH "$entry" "sha256sum '$REMOTE_TAR_REL.part' | awk '{print \$1}'" 2>/dev/null || true)
-        if [ "$got_sha" != "$TRIAL_TAR_SHA256" ]; then
-          echo "[$entry] FAILED：第 3 步（tar SHA-256）不符：期望 ${TRIAL_TAR_SHA256}，實際 ${got_sha:-?}" >&2
-          $SSH "$entry" "rm -f '$REMOTE_TAR_REL.part'" || true
-          log_line "host=${entry} step=tar-sha exit=1 expect=$TRIAL_TAR_SHA256 actual=${got_sha:-?} diff=不符"
-          exit 1
-        fi
-        if ! $SSH "$entry" "mv -f '$REMOTE_TAR_REL.part' '$REMOTE_TAR_REL'"; then
-          echo "[$entry] FAILED：第 3 步（tar 落名）失敗" >&2
-          exit 1
-        fi
-        echo "[$entry] 3/7 tar SHA-256 一致：$got_sha"
+        ship_tar
         log_line "host=${entry} step=tar exit=0 sha256=$got_sha"
         ;;
       *)
@@ -986,6 +1071,17 @@ s = m.get("snapshot")
 if not isinstance(s, dict):
     die("no-snapshot-field")
 safe = re.compile(r"^[A-Za-z0-9@.,/:_+-]+$")
+# nodeFiles 內的 nginx-baseline.json（K：verify 的模組基準檔，完整性以 manifest 為準；
+# 字串形態（e62470 接收清單）或沒列＝manifest 不帶 sha，記空值由 Test driver 另核）
+_base_sha = ""
+for _e in m.get("nodeFiles") or []:
+    _n = _e if isinstance(_e, str) else (( _e.get("name") or _e.get("path")) if isinstance(_e, dict) else None)
+    if _n == "nginx-baseline.json" and isinstance(_e, dict):
+        _v = _e.get("sha256")
+        if isinstance(_v, str) and re.fullmatch(r"[0-9a-fA-F]{64}", _v):
+            _base_sha = _v.lower()
+        break
+print(f"SNAP_BASE_SHA={_base_sha}")
 # mode：未設＝portable（沿用現行 stdin 快照流程）；in-box-only＝映像內建設定，跳過快照還原
 mode = s.get("mode")
 if mode is None:
@@ -1104,6 +1200,7 @@ PYEOF
       ;;
   esac
   SNAP_MODE=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_MODE=//p')
+  SNAP_BASE_SHA=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_BASE_SHA=//p')
   if [ "$SNAP_MODE" = "in-box-only" ]; then
     SNAP_IB_PATH=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_PATH=//p')
     SNAP_IB_SHA=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_SHA=//p')
@@ -1126,6 +1223,109 @@ PYEOF
     echo "快照（manifest）：mode=portable、file=${SNAP_BN}、整包 SHA-256=${SNAP_SHA}、config=${SNAP_CONFIG}、prefix=${SNAP_PREFIX:-（空，不傳 -p）}、核准成員 $SNAP_N 個、generation.includePaths ${SNAP_INC_ARG:-（無，不比）}、snapshot.directories 核可＝/home/nginxWebUI/log"
     log_line "step=snapshot-manifest exit=0 mode=portable sha256=$SNAP_SHA config=$SNAP_CONFIG prefix='${SNAP_PREFIX:-}' members=$SNAP_N includePaths='${SNAP_INC_ARG:-none}' directories=/home/nginxWebUI/log"
   fi
+
+  # ---- 基準檔（K）：v5.10.22 基準隨交付批帶——nginx -V 完整編譯參數、模組逐檔 SHA-256、
+  #      -T load_module 順序、mmdb 三件雜湊。控制端從建置機讀（預設＝交付 manifest 同目錄
+  #      的 nginx-baseline.json，亦即 nodeFiles 標準件），先以 manifest nodeFiles 內它的
+  #      sha256 核完整性，再解析欄位；少一項在下面逐台比對時 FAIL 並列名缺項 ----
+  [ -n "$TRIAL_BASELINE" ] || TRIAL_BASELINE="$(dirname "$TRIAL_SNAPSHOT_MANIFEST")/nginx-baseline.json"
+  BASE_ERR=0; BASE_MSG=""
+  BASE_TMP=$(mktemp /tmp/e1003-baseline.XXXXXX) || { echo "deploy FAILED：控制端建暫存檔失敗" >&2; exit 1; }
+  if ! $SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_BASELINE'" > "$BASE_TMP" 2>/dev/null || [ ! -s "$BASE_TMP" ]; then
+    BASE_ERR=1; BASE_MSG="建置機 ${TRIAL_SRC_HOST} 上找不到/讀不到基準檔 $TRIAL_BASELINE"
+  else
+    base_file_sha=$(shasum -a 256 "$BASE_TMP" | awk '{print $1}')
+    if [ -n "$SNAP_BASE_SHA" ] && [ "$base_file_sha" != "$SNAP_BASE_SHA" ]; then
+      BASE_ERR=1; BASE_MSG="基準檔與 manifest nodeFiles 的 sha256 不符（檔案=${base_file_sha}、manifest=${SNAP_BASE_SHA}）"
+    fi
+  fi
+  # 基準欄位（schema 見 .env.example）：nginxV（-V 完整輸出）／modules（完整檔名→sha256）／
+  # loadModule（-T 內 load_module 行序——建議交陣列，由本腳本規範化後比對；hex64 字串＝
+  # 建置端預先算好的）／mmdb（檔名→sha256）；realipConf 選填資訊欄（產品啟動保底建立、
+  # 之後可能被 Cloudflare 更新覆寫——up 段只驗「啟動後存在」，不比內容）
+  BASE_PY=$(cat <<'PYEOF'
+import hashlib, json, re, sys
+def die(msg):
+    print(f"BASE_ERROR={msg}")
+    sys.exit(1)
+try:
+    m = json.load(sys.stdin)
+except Exception as e:
+    die(f"baseline-not-json:{e}")
+if not isinstance(m, dict):
+    die("baseline-not-object")
+def pick(*keys):
+    for k in keys:
+        if k in m and m[k] is not None:
+            return m[k]
+    return None
+hexsha = re.compile(r"^[0-9a-fA-F]{64}$")
+def sha_text(s):
+    return hashlib.sha256(s.replace("\r\n", "\n").replace("\r", "\n").strip().encode()).hexdigest()
+v = pick("nginxV", "nginxVLine", "v")
+if not isinstance(v, str) or not v.strip():
+    die("nginxV-missing")
+print(f"BASE_VSHA={sha_text(v)}")
+mods = pick("modules", "moduleSha256", "moduleFiles")
+if not isinstance(mods, dict) or not mods:
+    die("modules-missing")
+for k in sorted(mods):
+    val = mods[k]
+    if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.so", k):
+        die(f"modules.name-invalid:{k}")
+    if not isinstance(val, str) or not hexsha.match(val):
+        die(f"modules.sha256-invalid:{k}")
+    print(f"BASE_MOD={k}={val.lower()}")
+print(f"BASE_MODN={len(mods)}")
+lm = pick("loadModule", "loadModuleOrder", "loadModuleSha256", "tOrder")
+if isinstance(lm, list):
+    if not lm or not all(isinstance(x, str) and x.strip() for x in lm):
+        die("loadModule-invalid")
+    lm_sha = hashlib.sha256("\n".join(x.strip() for x in lm).encode()).hexdigest()
+elif isinstance(lm, str) and hexsha.match(lm):
+    lm_sha = lm.lower()
+else:
+    die("loadModule-missing")
+print(f"BASE_LM={lm_sha}")
+mm = pick("mmdb", "mmdbSha256")
+if not isinstance(mm, dict) or not mm:
+    die("mmdb-missing")
+for k in sorted(mm):
+    val = mm[k]
+    if not isinstance(k, str) or not k.endswith(".mmdb") or "/" in k or ".." in k:
+        die(f"mmdb.name-invalid:{k}")
+    if not isinstance(val, str) or not hexsha.match(val):
+        die(f"mmdb.sha256-invalid:{k}")
+    print(f"BASE_MMDB={k}={val.lower()}")
+print(f"BASE_MMDBN={len(mm)}")
+rp = pick("realipConf", "realip")
+if isinstance(rp, str) and hexsha.match(rp):
+    print(f"BASE_REALIP={rp.lower()}")
+else:
+    print("BASE_REALIP=")
+PYEOF
+  )
+  BASE_OUT=""
+  if [ "$BASE_ERR" != 1 ]; then
+    BASE_OUT=$(python3 -c "$BASE_PY" < "$BASE_TMP" 2>&1 || true)
+    case "$BASE_OUT" in *BASE_ERROR*)
+      BASE_ERR=1
+      BASE_MSG=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_ERROR=//p')
+      ;; esac
+  fi
+  rm -f "$BASE_TMP"
+  BASE_VSHA=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_VSHA=//p')
+  BASE_LM=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_LM=//p')
+  BASE_MOD_PAIRS=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_MOD=//p' | sort)
+  BASE_MMDB_PAIRS=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_MMDB=//p' | sort)
+  BASE_REALIP=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_REALIP=//p')
+  if [ "$BASE_ERR" != 1 ]; then
+    log_line "step=baseline-manifest exit=0 file=$TRIAL_BASELINE sha256=$base_file_sha manifest_sha256=${SNAP_BASE_SHA:-（manifest 未列 sha）} v_sha=$BASE_VSHA lm_sha=$BASE_LM modules=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_MODN=//p') mmdb=$(printf '%s\n' "$BASE_OUT" | sed -n 's/^BASE_MMDBN=//p')"
+  else
+    log_line "step=baseline-manifest exit=1 msg='$BASE_MSG'"
+  fi
+  # 多行文字的正規化雜湊（\r 與首尾空白去除後算——與 BASE_PY 同規則）
+  sha_text() { python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.read().replace("\r\n","\n").replace("\r","\n").strip().encode()).hexdigest())'; }
 
   # ---- 快照驗證容器腳本（stdin 只留給 tar；腳本與參數走 -c／argv；值都過白名單）----
   # 第 4 參數＝generation.includePaths（空格分隔的容器絕對路徑；空＝manifest 沒這欄、不比）：
@@ -1209,12 +1409,18 @@ SNAPEOF
   SNAP_RUNNER_ESC=$(sq_esc "$SNAP_RUNNER")
 
   # ---- 預檢腳本（臨時湊的最小設定；只算預檢，不能代替快照驗證）----
-  VSCRIPT='nginx -V 2>&1
+  VSCRIPT='cat > /tmp/e1003-verify.conf
+nginx -V 2>&1
 echo ===MODULES===
 ls -1 /usr/lib/nginx/modules/*.so 2>/dev/null
 ls -1 /etc/nginx/modules/*.so 2>/dev/null
+echo ===MODSHA===
+sha256sum /usr/lib/nginx/modules/*.so /etc/nginx/modules/*.so 2>/dev/null
+echo ===LOADMOD===
+nginx -T -c /tmp/e1003-verify.conf -p /tmp/ 2>/dev/null | grep load_module
+echo ===MMDB===
+sha256sum /etc/nginx/geoip/*.mmdb 2>/dev/null
 echo ===T===
-cat > /tmp/e1003-verify.conf
 nginx -t -c /tmp/e1003-verify.conf -p /tmp/ 2>&1
 echo T_EXIT=$?
 rm -f /tmp/e1003-verify.conf'
@@ -1229,7 +1435,7 @@ stream {}
   for entry in $TRIAL_NODES; do
     v_index=$((v_index + 1))
     echo
-    echo "[$entry] a) 預檢容器（--network none、無掛載、--rm）：nginx -V、模組清單、臨時設定 -t（只算預檢）"
+    echo "[$entry] a) 預檢容器（--network none、無掛載、--rm）：nginx -V、模組清單與逐檔 SHA、-T load_module 順序、mmdb 雜湊、臨時設定 -t"
     out=$($SSH "$entry" "docker run --rm -i --network none --entrypoint sh '$APP_REF' -c '$VSCRIPT'" <<EOF 2>&1 || true
 $CONF_TEXT
 EOF
@@ -1237,9 +1443,17 @@ EOF
     eval "V_OUT_${v_index}=\$out"
     v_line=$(printf '%s\n' "$out" | sed -n 's/^nginx version: .*$/&/p' | head -1)
     t_exit=$(printf '%s\n' "$out" | sed -n 's/^T_EXIT=//p' | tail -1)
-    mods=$(printf '%s\n' "$out" | sed -n '/===MODULES===/,/===T===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u)
+    mods=$(printf '%s\n' "$out" | sed -n '/===MODULES===/,/===MODSHA===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u)
     mod_count=$(printf '%s\n' "$mods" | awk 'NF' | wc -l | tr -d ' ')
-    mod_sha=$(printf '%s\n' "$mods" | sha256sum | awk '{print $1}')
+    mod_sha=$(printf '%s\n' "$mods" | shasum -a 256 | awk '{print $1}')
+    # 基準逐項比對的取證（K）：-V 全文／模組逐檔 SHA／-T load_module 順序／mmdb 雜湊
+    v_full_sha=$(printf '%s\n' "$out" | sed -n '1,/===MODULES===/p' | sed '$d' | sha_text)
+    v_conf_raw=$(printf '%s\n' "$out" | sed -n 's/^configure arguments: //p' | head -1)
+    v_conf_sha=$(printf 'configure arguments: %s\n' "$v_conf_raw" | sha_text)
+    v_args_sha=$(printf '%s' "$v_conf_raw" | sha_text)
+    lm_actual_sha=$(printf '%s\n' "$out" | sed -n '/===LOADMOD===/,/===MMDB===/p' | sed '1d;$d' | sha_text)
+    amod_pairs=$(printf '%s\n' "$out" | sed -n '/===MODSHA===/,/===LOADMOD===/p' | sed '1d;$d' | awk 'NF>=2 {n=$NF; sub(/.*\//,"",n); print n "=" $1}' | sort)
+    ammdb_pairs=$(printf '%s\n' "$out" | sed -n '/===MMDB===/,/===T===/p' | sed '1d;$d' | awk 'NF>=2 {n=$NF; sub(/.*\//,"",n); print n "=" $1}' | sort)
     echo "[$entry]   nginx 版本：${v_line:-（沒抓到）}"
     echo "[$entry]   動態模組：${mod_count} 個，清單 SHA-256=${mod_sha}"
     echo "[$entry]   臨時設定 nginx -t（預檢）exit=${t_exit:-?}"
@@ -1256,17 +1470,59 @@ EOF
       log_line "host=${entry} step=verify-pre exit=1 item=module-count count=$mod_count"
       verify_rc_total=1
     else
-      miss=""
-      for token in stream lua headers_more geoip2 brotli zstd ndk mail rtmp dynamic_upstream nchan vts; do
-        printf '%s\n' "$mods" | grep -q -- "$token" || miss="$miss $token"
-      done
-      if [ -n "$miss" ]; then
-        echo "[$entry] FAILED：缺必要模組名稱：$miss" >&2
-        log_line "host=${entry} step=verify-pre exit=1 item=module-tokens missing='$miss'"
+      # K：對照 v5.10.22 基準逐項比對——nginx -V 完整編譯參數、模組逐檔 SHA-256（完整
+      # 檔名，無缺無額外；B：短 token「vts」對不上 ngx_http_vhost_traffic_status_module.so
+      # 這類縮寫會誤判）、-T load_module 順序（檔案在但沒載入不得判過）、mmdb 三件雜湊；
+      # 少一項 FAIL 並列名缺項
+      if [ "$BASE_ERR" = 1 ]; then
+        echo "[$entry] FAILED：基準檔不可用（${BASE_MSG}）——交付批需附 nginx-baseline.json（欄位見 .env.example）" >&2
+        log_line "host=${entry} step=verify-baseline exit=1 result=baseline-unusable msg='${BASE_MSG}'"
         verify_rc_total=1
       else
-        echo "[$entry]   預檢通過（模組清單與臨時設定 -t 只算預檢；來源身分由 load 段核對、正式設定由 b) 快照驗證）"
-        log_line "host=${entry} step=verify-pre exit=0 nginx='$v_line' modules=$mod_count modules_sha256=$mod_sha t_exit=0"
+        bmiss=""
+        if [ "$BASE_VSHA" != "$v_full_sha" ] && [ "$BASE_VSHA" != "$v_conf_sha" ] && [ "$BASE_VSHA" != "$v_args_sha" ]; then
+          bmiss="$bmiss nginx-V(編譯參數)"
+        fi
+        if [ "$lm_actual_sha" != "$BASE_LM" ]; then
+          bmiss="$bmiss load_module順序(檔案在但沒載入也算)"
+        fi
+        if [ "$amod_pairs" != "$BASE_MOD_PAIRS" ]; then
+          mod_names=$(printf '%s\nBASELINE\n%s\n' "$amod_pairs" "$BASE_MOD_PAIRS" | awk -F= '
+            BEGIN{side=0}
+            $0=="BASELINE"{side=1;next}
+            NF<2{next}
+            {cnt[$1,side]=$2; seen[$1]=1}
+            END{for(k in seen){
+              a=cnt[k,0]; b=cnt[k,1]
+              if(a=="") print k"(基準有,容器缺)"
+              else if(b=="") print k"(容器有,基準沒有)"
+              else if(a!=b) print k"(sha不符)"
+            }}' | sort | tr '\n' ' ')
+          bmiss="$bmiss 模組(${mod_names})"
+        fi
+        if [ "$ammdb_pairs" != "$BASE_MMDB_PAIRS" ]; then
+          mmdb_names=$(printf '%s\nBASELINE\n%s\n' "$ammdb_pairs" "$BASE_MMDB_PAIRS" | awk -F= '
+            BEGIN{side=0}
+            $0=="BASELINE"{side=1;next}
+            NF<2{next}
+            {cnt[$1,side]=$2; seen[$1]=1}
+            END{for(k in seen){
+              a=cnt[k,0]; b=cnt[k,1]
+              if(a=="") print k"(基準有,容器缺)"
+              else if(b=="") print k"(容器有,基準沒有)"
+              else if(a!=b) print k"(sha不符)"
+            }}' | sort | tr '\n' ' ')
+          bmiss="$bmiss mmdb(${mmdb_names})"
+        fi
+        if [ -n "$bmiss" ]; then
+          echo "[$entry] FAILED：與 v5.10.22 基準不符，缺項：$bmiss" >&2
+          log_line "host=${entry} step=verify-baseline exit=1 missing='$bmiss' v_sha=$v_full_sha lm_sha=$lm_actual_sha"
+          verify_rc_total=1
+        else
+          echo "[$entry]   預檢＋基準逐項比對通過（nginx -V、模組 ${mod_count} 個逐檔 SHA、-T load_module 順序、mmdb 三件；臨時設定 -t 只算預檢；正式設定由 b) 快照驗證）"
+          log_line "host=${entry} step=verify-pre exit=0 nginx='$v_line' modules=$mod_count modules_sha256=$mod_sha t_exit=0"
+          log_line "host=${entry} step=verify-baseline exit=0 v_sha=$v_full_sha lm_sha=$lm_actual_sha mmdb_pairs=$(printf '%s' "$ammdb_pairs" | tr '\n' ',')"
+        fi
       fi
     fi
 
@@ -1316,8 +1572,8 @@ EOF
   if [ -n "$N2" ]; then
     v1_line=$(printf '%s\n' "$V_OUT_1" | sed -n 's/^nginx version: .*$/&/p' | head -1)
     v2_line=$(printf '%s\n' "$V_OUT_2" | sed -n 's/^nginx version: .*$/&/p' | head -1)
-    m1=$(printf '%s\n' "$V_OUT_1" | sed -n '/===MODULES===/,/===T===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | sha256sum | awk '{print $1}')
-    m2=$(printf '%s\n' "$V_OUT_2" | sed -n '/===MODULES===/,/===T===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | sha256sum | awk '{print $1}')
+    m1=$(printf '%s\n' "$V_OUT_1" | sed -n '/===MODULES===/,/===MODSHA===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | shasum -a 256 | awk '{print $1}')
+    m2=$(printf '%s\n' "$V_OUT_2" | sed -n '/===MODULES===/,/===MODSHA===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | shasum -a 256 | awk '{print $1}')
     if [ "$SNAP_MODE" = "in-box-only" ]; then
       # in-box 沒有 per-node 快照輸出可比（映像內建設定不還原）：兩台一致性證據＝
       # 預檢的 -t exit（兩台映像內 nginx 語法檢查結果）＋版本行＋模組清單；
@@ -1354,6 +1610,36 @@ fi
 if [ "$MODE" = up ]; then
   [ -n "$NGINX_WEBUI_VERSION" ] || { echo "deploy: .env 的 NGINX_WEBUI_VERSION 是空的" >&2; exit 2; }
   log_line "mode=up 開始 hosts='$TRIAL_NODES' app_ref=$APP_REF"
+
+  # 0. up 前先驗全部台的綁定位址（H：在發任何 ssh 之前——拒非 IPv4、0.0.0.0、::／::0，
+  #    .env 的 TRIAL_BIND_IP 與 check-env 的 --bind-ip 同規則）
+  for entry in $TRIAL_NODES; do
+    bip=$(bind_ip_of "$entry")
+    if ! is_bind_ip "$bip"; then
+      echo "deploy: ${entry} 的綁定位址 ${bip} 不可用（.env 的 TRIAL_BIND_IP 或該台管理 IP 要是 IPv4；0.0.0.0／:: 一律不允許）" >&2
+      log_line "host=${entry} step=bind-ip-validate exit=1 bind_ip='${bip}'"
+      exit 2
+    fi
+  done
+  log_line "step=bind-ip-validate exit=0 bind_ip='${TRIAL_BIND_IP:-逐台管理IP}'"
+
+  # up 任一步失敗：先把「這輪已起來的堆疊」停掉再退出（H；compose down 不動資料卷，
+  # 保卷換映像／重跑不受影響）。UP_HOSTS＝這輪 compose up 已成功的台
+  UP_HOSTS=""
+  stop_started_stacks() {
+    for h in $UP_HOSTS; do
+      echo "[$h] up 失敗收尾：停掉這輪已起的堆疊（compose down；資料卷保留）" >&2
+      if $SSH "$h" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files_tolerant) down" >/dev/null 2>&1; then
+        log_line "host=$h step=up-rollback item=compose-down exit=0"
+      else
+        log_line "host=$h step=up-rollback item=compose-down exit=1"
+      fi
+    done
+  }
+  # 失敗容器日誌的去敏（一併修：密碼／金鑰類鍵值只留鍵名，值遮成 ***；BSD/GNU sed 的 -E 同通）
+  sanitize_logs() {
+    sed -E "s/(PASSWORD|PASSWD|password|passwd|SECRET|secret|TOKEN|token|APIKEY|apiKey)[=:][^[:space:]\"']*/\1=***/g"
+  }
   # config 綁定核對的 python 碼（-c 帶入，stdin 留給 config JSON）
   CFG_PY=$(cat <<'PYEOF'
 import json, sys
@@ -1423,6 +1709,7 @@ PYEOF
       if [ "$ohas" != yes ]; then
         echo "[$entry] FAILED：設了 TRIAL_EXTRA_COMPOSE 但 \$HOME/$TRIAL_DIR/$obn 不在這台上（Test driver 要先把測試覆寫檔寫進來，或把本地檔放好由 load 段送）" >&2
         log_line "host=${entry} step=extra-compose-check exit=1 file=$obn"
+        stop_started_stacks
         exit 1
       fi
       echo "[$entry] 0/4 測試覆寫檔在台上：$obn"
@@ -1435,6 +1722,7 @@ PYEOF
     if [ "$cfg_rc" != "CFG_OK" ]; then
       echo "[$entry] FAILED：compose config 綁定核對沒過：${cfg_rc:-（config 跑不動：compose 太舊不支援 !override？或 .env 值缺）}" >&2
       log_line "host=${entry} step=config-bind exit=1 bind_ip=$bind_ip result='${cfg_rc:-no-config}'"
+      stop_started_stacks
       exit 1
     fi
     echo "[$entry] 1/4 compose config 綁定核對 OK（三埠全綁 ${bind_ip}，無 0.0.0.0/::）"
@@ -1447,17 +1735,21 @@ PYEOF
     if [ "$expect_n" != 9 ]; then
       echo "[$entry] FAILED：compose config 的 entrypoint/command／掛載預期取不到或不齊全（EXPECT 行 ${expect_n:-0}/9），無依據的比對不可靜默跳過" >&2
       log_line "host=${entry} step=config-bind exit=1 item=expect-lines expect_lines=${expect_n:-0}"
+      stop_started_stacks
       exit 1
     fi
 
     # 2. compose up -d（pull_policy never；映像不存在會直接報錯，不連 registry）
     echo "[$entry] 2/4 compose up -d"
     if ! $SSH "$entry" "cd '$TRIAL_DIR' && TRIAL_BIND_IP='$bind_ip' docker compose $(remote_compose_files) up -d"; then
-      echo "[$entry] FAILED：compose up 失敗" >&2
-      $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) logs --tail 30" || true
+      echo "[$entry] FAILED：compose up 失敗（收尾：停掉這輪已起的堆疊）" >&2
+      $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) logs --tail 30" 2>&1 | sanitize_logs || true
       log_line "host=${entry} step=up exit=1"
+      UP_HOSTS="$UP_HOSTS $entry"
+      stop_started_stacks
       exit 1
     fi
+    UP_HOSTS="$UP_HOSTS $entry"
     log_line "host=${entry} step=up exit=0 bind_ip=$bind_ip"
 
     # 3. 等容器健康：每 5 秒查一次，最多 240 秒
@@ -1472,6 +1764,7 @@ PYEOF
           echo "[$entry] FAILED：取不到容器狀態" >&2
           printf '%s\n' "$ps_out" | head -5 >&2
           log_line "host=${entry} step=wait-healthy exit=1"
+          stop_started_stacks
           exit 1
           ;;
       esac
@@ -1486,8 +1779,9 @@ PYEOF
     if [ "$healthy" != 1 ]; then
       echo "[$entry] FAILED：容器一直沒有全部健康，狀態：" >&2
       $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) ps --all" || true
-      $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) logs --tail 30" || true
+      $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files) logs --tail 30" 2>&1 | sanitize_logs || true
       log_line "host=${entry} step=wait-healthy exit=1 result=timeout"
+      stop_started_stacks
       exit 1
     fi
     printf '%s\n' "$ps_out" | sed "s/^/[$entry]   /"
@@ -1538,6 +1832,18 @@ PYEOF
           fi
           ;;
       esac
+      # realip.conf（K/L：產品啟動時 InitConfig.ensureRealipPlaceholder 保底建立——
+      # 「啟動後應存在」，離線也會有；nginxwebui 跑起來卻沒有它＝啟動流程沒走完）
+      if [ "$svc" = nginxwebui ]; then
+        if $SSH "$entry" "docker exec '$cid' sh -c 'test -f /etc/nginx/geoip/realip.conf'" 2>/dev/null; then
+          echo "[$entry]   nginxwebui：realip.conf 在（啟動保底已建立，離線也有）"
+          log_line "host=${entry} step=inspect item=$svc realip=exists"
+        else
+          echo "[$entry] FAILED：nginxwebui 的 /etc/nginx/geoip/realip.conf 不存在（產品啟動保底應建立它——應用啟動流程沒跑完？）" >&2
+          log_line "host=${entry} step=inspect exit=1 item=$svc result=realip-missing"
+          inspect_fail=1
+        fi
+      fi
       # entrypoint/command 與 compose 預期一致（config 有覆寫才比對；null＝映像預設）
       exp_ep=$(printf '%s\n' "$expect_out" | sed -n "s/^EXPECT_ep_${svc}=//p")
       exp_cmd=$(printf '%s\n' "$expect_out" | sed -n "s/^EXPECT_cmd_${svc}=//p")
@@ -1589,8 +1895,13 @@ PYEOF
           fi
           ;;
       esac
-      echo "[$entry]   ${svc}：image=${img_id:0:19}… ${meta} env_keys=$envkeys mounts=$mounts"
-      log_line "host=${entry} step=inspect item=$svc image='${img_id:-?}' entrypoint='${ep_out:-?}' cmd='${cmd_out:-?}' env_keys='$envkeys' mounts='$mounts' result=去敏記錄"
+      img_short=$(printf '%s' "${img_id:-?}" | cut -c1-19)
+      # 紀錄去敏（一併修）：entrypoint／command 原文不入紀錄檔，只記 SHA-256（值屬公開
+      # 設定，但紀錄檔會進試車證據，統一只留留雜湊；鍵值對照在 compose 檔本身）
+      ep_sha=$(printf '%s' "${ep_out:-?}" | shasum -a 256 | awk '{print $1}')
+      cmd_sha=$(printf '%s' "${cmd_out:-?}" | shasum -a 256 | awk '{print $1}')
+      echo "[$entry]   ${svc}：image=${img_short}… ${meta} env_keys=$envkeys mounts=$mounts"
+      log_line "host=${entry} step=inspect item=$svc image='${img_id:-?}' entrypoint_sha256=$ep_sha cmd_sha256=$cmd_sha env_keys='$envkeys' mounts='$mounts' result=去敏記錄"
       [ -n "$inspect_fail" ] && break
     done
     # 埠綁定「恰為」核對：compose config（1/4 已核對）＋docker port＋docker inspect PortBindings＋主機 ss 四源一致
@@ -1645,10 +1956,15 @@ PYEOF
       done
     fi
     if [ -n "$inspect_fail" ]; then
-      echo "[$entry] FAILED：啟動後核對沒過（上面逐項列出不符處；紀錄在 ${LOG}）" >&2
+      echo "[$entry] FAILED：啟動後核對沒過（上面逐項列出不符處；收尾：停掉這輪已起的堆疊；紀錄在 ${LOG}）" >&2
+      stop_started_stacks
       exit 1
     fi
-    echo "[$entry] 4/4 啟動後核對通過（映像身分、埠綁定、去敏設定紀錄）"
+    # 記錄本批建立的卷（G：cleanup 只清「記錄在案」的卷——用 compose project label
+    # 取證，不再做全主機的 _<批次> 後綴匹配）
+    up_vols=$($SSH "$entry" "docker volume ls --filter label=com.docker.compose.project='${PROJECT_NAME}' --format '{{.Name}}' | tr '\n' ' '" 2>/dev/null || true)
+    log_line "host=${entry} step=up-volumes volumes='${up_vols:-none}'"
+    echo "[$entry] 4/4 啟動後核對通過（映像身分、埠綁定、去敏設定紀錄）；本批卷已記錄在案（cleanup 依此清）"
     echo "[$entry]   keepalived 隨堆疊起來＝待命；主備要在兩台畫面各輸入主 IP／備 IP／VIP 才會啟用（部署腳本不會動 VIP／iptables／網卡）"
   done
   echo
@@ -1667,7 +1983,18 @@ if [ "$MODE" = cleanup ]; then
     echo
     echo "[$entry] 本批專屬資源（批次標記 ${TRIAL_BATCH}）："
     cont=$($SSH "$entry" "cd '$TRIAL_DIR' 2>/dev/null && docker compose $(remote_compose_files_tolerant) ps --all --format '{{.Name}}'" 2>/dev/null | tr '\n' ' ' || true)
-    vols=$($SSH "$entry" "docker volume ls --format '{{.Name}}' | grep -E '_${TRIAL_BATCH}\$' | tr '\n' ' '" 2>/dev/null || true)
+    # 本批卷只認「compose project 標籤」與「up 段記錄在案」兩種證據（G）——
+    # 不做全主機 _<批次> 後綴匹配（主機上其他應用剛好同名後綴的卷不可被列入）
+    vols_labeled=$($SSH "$entry" "docker volume ls --filter label=com.docker.compose.project='${PROJECT_NAME}' --format '{{.Name}}' | tr '\n' ' '" 2>/dev/null || true)
+    vol_rec_line=$(grep "host=${entry} step=up-volumes " "$LOG" 2>/dev/null | tail -1 || true)
+    vols_recorded=$(printf '%s' "$vol_rec_line" | sed -n "s/.*volumes='\([^']*\)'.*/\1/p")
+    vols="$vols_labeled"
+    for v in $vols_recorded; do
+      case " $vols " in *" $v "*) ;; *) vols="$vols $v" ;; esac
+    done
+    # block.sh 演練殘留（D）：專屬鏈與計時器容器（清理與零殘留核對都認得它們）
+    BLOCK_CHAIN="NWU_TRIAL_$(printf '%s' "$TRIAL_BATCH" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z')"
+    BLOCK_CONT="nwu-trial-block-$(printf '%s' "$TRIAL_BATCH" | tr -c 'A-Za-z0-9_.-' '-' | tr 'A-Z' 'a-z')"
     tar_exists=$($SSH "$entry" "[ -f '$REMOTE_TAR_REL' ] && echo yes || echo no" 2>/dev/null || true)
     dir_files=$($SSH "$entry" "ls -A '$TRIAL_DIR' 2>/dev/null | tr '\n' ' '" 2>/dev/null || true)
     img_app_used=$($SSH "$entry" "docker ps -aq --filter ancestor='$APP_REF' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
@@ -1679,7 +2006,8 @@ if [ "$MODE" = cleanup ]; then
     pre_app=$(printf '%s' "$pre_line" | sed -n "s/.* app_id='\([^']*\)'.*/\1/p")
     pre_pg=$(printf '%s' "$pre_line" | sed -n "s/.* pg_id='\([^']*\)'.*/\1/p")
     echo "[$entry]   容器：${cont:-（無）}"
-    echo "[$entry]   資料卷：${vols:-（無）}"
+    echo "[$entry]   資料卷（本批證據＝compose 標籤＋up 記錄）：${vols:-（無）}"
+    echo "[$entry]   block 演練：鏈 ${BLOCK_CHAIN}／計時器容器 ${BLOCK_CONT}（--apply 一併收走）"
     echo "[$entry]   映像 tar（\$HOME/${REMOTE_TAR_REL}）：${tar_exists:-?}"
     echo "[$entry]   部署檔案（\$HOME/${TRIAL_DIR}）：${dir_files:-（無／目錄不存在）}"
     if [ "$img_app_has" = yes ]; then
@@ -1695,30 +2023,40 @@ if [ "$MODE" = cleanup ]; then
     [ -n "$pre_line" ] && echo "[$entry]   load 前紀錄：app=${pre_app:-（本批新增）}、pg=${pre_pg:-（本批新增）}" || echo "[$entry]   load 前紀錄：無（--apply 時映像只能保守保留）"
     log_line "host=${entry} step=cleanup-list containers='${cont:-none}' volumes='${vols:-none}' tar=${tar_exists:-?} dir_files='${dir_files:-none}' pre_images='${pre_line:-none}'"
     if [ "$APPLY" != 1 ]; then
-      echo "[$entry]   （dry-run：加 --apply 才會移除以上本批項目——容器、卷、tar、部署檔案含 block 紀錄檔，與「本批新增且未共用」的映像（以 compose down 後重查＋load 前紀錄判定）——並做零殘留核對）"
+      echo "[$entry]   （dry-run：加 --apply 才會移除本批項目——容器、tar、部署檔案含 block 紀錄檔、block 演練殘留（專屬鏈與計時器），與「本批新增且未共用」的映像（以 compose down 後重查＋load 前紀錄判定）；資料卷預設保留（保卷換映像），要連卷一起清加 --volumes——並做零殘留核對）"
       continue
     fi
 
-    # --apply：只清本批
+    # --apply：只清本批（J：資料卷預設保留——保卷換映像；--volumes 才連卷一起清）
+    down_args="down"
+    [ "${VOLUMES:-0}" = 1 ] && down_args="down --volumes"
     if [ -n "$cont" ]; then
-      if $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files_tolerant) down --volumes"; then
-        echo "[$entry]   已 compose down --volumes"
-        log_line "host=${entry} step=cleanup-apply item=compose-down exit=0"
+      if $SSH "$entry" "cd '$TRIAL_DIR' && docker compose $(remote_compose_files_tolerant) $down_args"; then
+        echo "[$entry]   已 compose down$([ "${VOLUMES:-0}" = 1 ] && printf ' --volumes（連卷一起清）')"
+        log_line "host=${entry} step=cleanup-apply item=compose-down exit=0 volumes=${VOLUMES:-0}"
       else
         echo "[$entry]   compose down 失敗" >&2
         log_line "host=${entry} step=cleanup-apply item=compose-down exit=1"
         cleanup_rc=1
       fi
     fi
-    left=$($SSH "$entry" "docker volume ls --format '{{.Name}}' | grep -E '_${TRIAL_BATCH}\$' | tr '\n' ' '" 2>/dev/null || true)
-    if [ -n "$left" ]; then
-      if $SSH "$entry" "docker volume ls --format '{{.Name}}' | grep -E '_${TRIAL_BATCH}\$' | xargs -r docker volume rm"; then
-        echo "[$entry]   已移除殘留資料卷：$left"
-        log_line "host=${entry} step=cleanup-apply item=volumes exit=0 names='$left'"
-      else
-        echo "[$entry]   移除殘留資料卷失敗：$left" >&2
-        log_line "host=${entry} step=cleanup-apply item=volumes exit=1"
-        cleanup_rc=1
+    # 殘留資料卷：只刪「記錄在案」的（G），且只有 --volumes 才動（J：保卷換映像＝
+    # cleanup 不刪卷）；記錄檔沒有 up-volumes 行（up 沒跑過）就沒有可刪的
+    if [ "${VOLUMES:-0}" = 1 ]; then
+      left=""
+      for v in $vols_recorded; do
+        v_has=$($SSH "$entry" "docker volume inspect --format 'yes' '$v'" 2>/dev/null || true)
+        [ "$v_has" = yes ] && left="$left $v"
+      done
+      if [ -n "$left" ]; then
+        if $SSH "$entry" "docker volume rm$left"; then
+          echo "[$entry]   已移除殘留資料卷（記錄在案）：$left"
+          log_line "host=${entry} step=cleanup-apply item=volumes exit=0 names='$left'"
+        else
+          echo "[$entry]   移除殘留資料卷失敗：$left" >&2
+          log_line "host=${entry} step=cleanup-apply item=volumes exit=1"
+          cleanup_rc=1
+        fi
       fi
     fi
     if [ "$tar_exists" = yes ]; then
@@ -1756,13 +2094,40 @@ PYEOF
         esac ;;
       esac
     done
-    if $SSH "$entry" "cd '$TRIAL_DIR' && rm -f $rm_files && cd '$HOME' && rmdir '$TRIAL_DIR' 2>/dev/null || true"; then
-      echo "[$entry]   已移除部署檔案（${rm_files}）與空的部署目錄"
+    # 再併「本批實際送進部署目錄」的 nodeFiles（load 段逐檔紀錄在案；--new-image 送的
+    # 第二份 manifest 等也收得走——名單取自紀錄檔，不做全主機名稱匹配）
+    log_nf=$(grep "host=${entry} step=ship-files file=" "$LOG" 2>/dev/null | sed -n "s/.*step=ship-files file=\([^ ]*\) sha256=.*/\1/p" | sort -u | tr '\n' ' ')
+    for x in $log_nf; do
+      case " $rm_files " in *" $x "*) ;; *) rm_files="$rm_files $x" ;; esac
+    done
+    # rm 的成敗要真的傳回來（rmdir 只在部署目錄清空後才會成功，失敗屬預期——
+    # 用 $_rc 傳 rm 的 exit code，rmdir 的 || true 不再吞掉整段的失敗）；
+    # $HOME 由「遠端」展開（\$ 跳脫），不是控制端的。部署目錄不存在＝先前
+    # cleanup 已收走（同批重跑冪等），記成功不報錯
+    if $SSH "$entry" "if [ ! -d '$TRIAL_DIR' ]; then exit 0; fi; cd '$TRIAL_DIR' && rm -f $rm_files; _rc=\$?; cd \"\$HOME\" && rmdir '$TRIAL_DIR' 2>/dev/null || true; exit \$_rc"; then
+      echo "[$entry]   已移除部署檔案（${rm_files}）與空的部署目錄（目錄已不存在時＝冪等跳過）"
       log_line "host=${entry} step=cleanup-apply item=deploy-files exit=0 files='$rm_files'"
     else
       echo "[$entry]   移除部署檔案失敗" >&2
       log_line "host=${entry} step=cleanup-apply item=deploy-files exit=1"
       cleanup_rc=1
+    fi
+    # block/unblock 演練殘留（D）：停掉本批計時器容器、以工具容器清專屬鏈與三條自有 jump
+    #（需要 TRIAL_TOOL_REF＝block.sh 的工具映像；.env 沒設就跳過，零殘留核對會記 WARN）
+    $SSH "$entry" "docker rm -f '$BLOCK_CONT'" >/dev/null 2>&1 || true
+    if [ -n "$TRIAL_TOOL_REF" ]; then
+      BLOCK_CLEAN="i=0; while iptables -D INPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D DOCKER-USER -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; i=0; while iptables -D OUTPUT -j $BLOCK_CHAIN 2>/dev/null; do i=\$((i+1)); [ \$i -ge 20 ] && break; done; iptables -F $BLOCK_CHAIN 2>/dev/null; iptables -X $BLOCK_CHAIN 2>/dev/null; true"
+      if $SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c '$BLOCK_CLEAN'"; then
+        echo "[$entry]   已清 block 演練殘留（鏈 $BLOCK_CHAIN 與計時器 ${BLOCK_CONT}）"
+        log_line "host=${entry} step=cleanup-apply item=block-chain exit=0 chain=$BLOCK_CHAIN"
+      else
+        echo "[$entry]   清 block 演練殘留失敗（工具容器跑不動？）" >&2
+        log_line "host=${entry} step=cleanup-apply item=block-chain exit=1"
+        cleanup_rc=1
+      fi
+    else
+      echo "[$entry]   未設 TRIAL_TOOL_REF：跳過 iptables 專屬鏈清理（零殘留核對會記 WARN）"
+      log_line "host=${entry} step=cleanup-apply item=block-chain result=skip-no-tool-ref"
     fi
     # 映像：compose down 之後重查——只刪「本批新增（load 前紀錄為無）且沒有其他容器使用」的；
     # 部署前已存在、沒有 load 前紀錄可證明、或仍有其他容器使用的一律保留並記原因
@@ -1813,15 +2178,34 @@ PYEOF
       log_line "host=${entry} step=teardown-check item=containers exit=1 names='$r_cont'"
       cleanup_rc=1
     fi
-    # 2 資料卷（帳號、session、remember autoKey、token 都在卷裡；卷刪＝帳號資料移除）
-    r_vols=$($SSH "$entry" "docker volume ls --format '{{.Name}}' | grep -E '_${TRIAL_BATCH}\$' | tr '\n' ' '" 2>/dev/null || true)
-    if [ -z "$r_vols" ]; then
-      echo "[$entry]   [PASS] 無本批資料卷＝一次性帳號與登入狀態隨卷移除"
-      log_line "host=${entry} step=teardown-check item=volumes exit=0 result=帳號資料隨卷移除"
+    # 2 資料卷：只核「記錄在案／compose 標籤」的本批卷（G——不做全主機後綴匹配）；
+    #    未加 --volumes 時卷保留屬預期（J：保卷換映像），記 [KEEP] 不算失敗
+    r_vols=""
+    for v in $vols_recorded; do
+      v_has=$($SSH "$entry" "docker volume inspect --format 'yes' '$v'" 2>/dev/null || true)
+      [ "$v_has" = yes ] && r_vols="$r_vols $v"
+    done
+    r_vols_lab=$($SSH "$entry" "docker volume ls --filter label=com.docker.compose.project='${PROJECT_NAME}' --format '{{.Name}}' | tr '\n' ' '" 2>/dev/null || true)
+    for v in $r_vols_lab; do
+      case " $r_vols " in *" $v "*) ;; *) r_vols="$r_vols $v" ;; esac
+    done
+    if [ "${VOLUMES:-0}" != 1 ]; then
+      if [ -z "$r_vols" ]; then
+        echo "[$entry]   [PASS] 無本批資料卷"
+        log_line "host=${entry} step=teardown-check item=volumes exit=0 result=none"
+      else
+        echo "[$entry]   [KEEP] 資料卷保留（未加 --volumes；保卷換映像屬預期）：$r_vols"
+        log_line "host=${entry} step=teardown-check item=volumes result=kept-without-volumes names='$r_vols'"
+      fi
     else
-      echo "[$entry]   [FAIL] 還有資料卷：$r_vols" >&2
-      log_line "host=${entry} step=teardown-check item=volumes exit=1 names='$r_vols'"
-      cleanup_rc=1
+      if [ -z "$r_vols" ]; then
+        echo "[$entry]   [PASS] 本批資料卷已全部移除＝一次性帳號與登入狀態隨卷移除"
+        log_line "host=${entry} step=teardown-check item=volumes exit=0 result=帳號資料隨卷移除"
+      else
+        echo "[$entry]   [FAIL] --volumes 清過了還有本批資料卷：$r_vols" >&2
+        log_line "host=${entry} step=teardown-check item=volumes exit=1 names='$r_vols'"
+        cleanup_rc=1
+      fi
     fi
     # 3 映像（app 與 pg 都核對：本批新增且無人使用卻殘留＝FAIL；部署前已存在／仍被其他容器使用／無紀錄可證明＝WARN 並記原因）
     for img in APP PG; do
@@ -1871,6 +2255,23 @@ PYEOF
       echo "[$entry]   [FAIL] 埠仍被監聽：$r_ports" >&2
       log_line "host=${entry} step=teardown-check item=ports exit=1 listen='$r_ports'"
       cleanup_rc=1
+    fi
+    # 6 block/unblock 演練殘留（D）：專屬鏈（NWU_TRIAL_<批次>）與計時器容器
+    #（nwu-trial-block-<批次>）都要不在；沒設 TRIAL_TOOL_REF 就無法核 iptables，記 WARN
+    if [ -n "$TRIAL_TOOL_REF" ]; then
+      r_timer=$($SSH "$entry" "docker ps -a --filter name='^${BLOCK_CONT}\$' --format '{{.Names}}' | tr '\n' ' '" 2>/dev/null || true)
+      r_chain=$($SSH "$entry" "docker run --rm --network host --cap-add NET_ADMIN '$TRIAL_TOOL_REF' sh -c 'iptables -S $BLOCK_CHAIN >/dev/null 2>&1 && echo yes || echo no'" 2>/dev/null | tr -d '\r\n' || true)
+      if [ -z "$r_timer" ] && [ "$r_chain" != yes ]; then
+        echo "[$entry]   [PASS] 無 block 演練殘留（鏈 $BLOCK_CHAIN 不在、計時器 $BLOCK_CONT 不在）"
+        log_line "host=${entry} step=teardown-check item=block-chain exit=0 chain=$BLOCK_CHAIN"
+      else
+        echo "[$entry]   [FAIL] block 演練殘留：鏈=${r_chain}、計時器=${r_timer:-（無）}" >&2
+        log_line "host=${entry} step=teardown-check item=block-chain exit=1 chain_result='$r_chain' timer='$r_timer'"
+        cleanup_rc=1
+      fi
+    else
+      echo "[$entry]   [WARN] 未設 TRIAL_TOOL_REF：無法核對 iptables 專屬鏈與計時器容器殘留（block 演練後才需要）"
+      log_line "host=${entry} step=teardown-check item=block-chain result=skip-no-tool-ref"
     fi
     fi
   done
