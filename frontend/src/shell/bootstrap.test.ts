@@ -123,7 +123,7 @@ describe('admin shell bootstrap', () => {
     const d = deps()
     d.fetchBootstrap.mockResolvedValue({ ...boot(), update: { version: '9', url: 'javascript:alert(1)' } })
     await expect(startAdminShell(d)).resolves.toBe(true)
-    expect(document.querySelector('a[data-shell-update-link]')).toBeNull()
+    expect(document.querySelector('[data-shell-update]')).toBeNull()
   })
 
   it.each([

@@ -11,7 +11,6 @@ import { notifyError } from '../../shared/notify'
 import { buildTree, descendantIds, toPickerNodes, type PickerNode } from '../../shared/tree'
 import CmdModal from './CmdModal.vue'
 import AsycModal from './AsycModal.vue'
-import NginxMonitorModal from './NginxMonitorModal.vue'
 import GroupFormModal from './GroupFormModal.vue'
 import ServerFormModal from './ServerFormModal.vue'
 import HaEnableModal from './HaEnableModal.vue'
@@ -27,7 +26,6 @@ import type { GroupForm, HaStatus, RemotePageData, RemoteRow, ServerForm } from 
 const page = ref<RemotePageData>()
 const cmdOpen = ref(false)
 const asycOpen = ref(false)
-const monitorOpen = ref(false)
 const rows = ref<RemoteRow[]>([])
 const loadError = ref(false)
 const preview = ref<string>()
@@ -258,7 +256,6 @@ function remove(id: string) {
         </Button>
         <Button data-action="cmd" :disabled="!page" @click="cmdOpen = true">{{ t('remoteStr.cmdGroup') }}</Button>
         <Button data-action="asyc" :disabled="!page" @click="asycOpen = true">{{ t('remoteStr.asycSelect') }}</Button>
-        <Button v-if="page?.superAdmin" data-action="monitor" @click="monitorOpen = true">{{ t('remoteStr.nginxMonitor') }}</Button>
         <Typography.Text type="secondary">{{ t('remoteStr.tips') }}</Typography.Text>
       </div>
       <PlainTable :columns="columns" :records="records" tree expand-all :loading="!page">
@@ -323,7 +320,6 @@ function remove(id: string) {
       <CmdModal
         v-if="page" :open="cmdOpen" :start-cmds="page.startCmds" :stop-cmds="page.stopCmds" @close="cmdOpen = false"
       />
-      <NginxMonitorModal :open="monitorOpen" @close="monitorOpen = false" />
       <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
     </template>
     <!-- 送出中也可能遇到清單載入失敗，要留著才收得到結果 -->

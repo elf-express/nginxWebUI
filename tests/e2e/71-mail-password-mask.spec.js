@@ -1,6 +1,6 @@
 /**
  * E-561（D-U8）：SMTP 密碼不再回傳明文，getMailSetting 只回 mail_passSet；
- * remote 頁的 SMTP 對話框密碼欄留空送出時後端保留原密碼。
+ * 「管理員管理」頁的 SMTP 設定卡片密碼欄留空送出時後端保留原密碼。
  */
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, apiPost, loginAs, createLimitedAdmin, login } = require('./helpers');
@@ -75,17 +75,13 @@ test('restricted admin still cannot read mail setting', async () => {
   }
 });
 
-test('remote vue page smtp dialog keeps password when blank', async ({ page }) => {
+test('admin page smtp card keeps password when blank', async ({ page }) => {
   await login(page);
-  await page.goto('/adminPage/remote');
-  const monitor = page.locator('[data-action=monitor]');
-  await expect(monitor).toBeVisible();
-  await monitor.click();
-  await page.getByRole('button', { name: messages['remoteStr.setSmtp'], exact: true }).click();
-  const smtp = page.locator('.ant-modal-content:has(#mail_pass)');
+  await page.goto('/adminPage/admin');
+  const smtp = page.locator('#smtp-card');
   await expect(smtp.locator('#mail_pass')).toHaveValue('');
   await smtp.locator('#mail_port').fill('2626');
-  await smtp.locator('.ant-modal-footer .ant-btn-primary').click();
-  await expect(smtp).toBeHidden();
+  await smtp.locator('#smtp-save').click();
+  await expect(smtp.locator('#smtp-alert')).toContainText(messages['mailStr.passKept']);
   expect(await getSetting(root)).toMatchObject({ mail_passSet: true, mail_port: '2626' });
 });

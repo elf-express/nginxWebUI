@@ -35,6 +35,7 @@
   "14-http-grouping.spec.js": 13,
   "15-site-resource.spec.js": 20,
   "157-upgrade-api.spec.js": 44,
+  "159-upgrade-window.spec.js": 152,
   "16-protection-cert.spec.js": 15,
   "17-deny-allow-tags.spec.js": 22,
   "19-template-grouping.spec.js": 21,
