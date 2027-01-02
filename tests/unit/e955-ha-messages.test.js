@@ -36,20 +36,50 @@ const HA_KEYS = [
   'remoteStr.haPrimaryIpInvalid', 'remoteStr.haStandbyIpInvalid', 'remoteStr.haPrimaryIpSeen', 'remoteStr.haStandbyIpSeen',
   'remoteStr.haMismatchField', 'remoteStr.haMismatchSummary', 'remoteStr.haRequestCancelled', 'remoteStr.haRequestExpired',
   'remoteStr.haConfirmPermission', 'remoteStr.haCancelError', 'remoteStr.haStandbyIpLocal',
+  // 手動替換不會同步的提醒（E-1019）
+  'confStr.replaceNoSync',
 ];
+
+// E-1019 新增或改寫的文字，照文案表 v5.1；順序同 MESSAGE_FILES（簡、繁、英）
+const COPY = {
+  'confStr.replaceNoSync': [
+    '直接写入这个文件的内容不会同步到备节点',
+    '直接寫進這個檔案的內容不會同步到備節點',
+    'Content written directly to this file is not synced to the standby node',
+  ],
+};
+
+/** 依出現順序的 [鍵, 值]，重複的鍵都留著 */
+function parseEntries(text) {
+  return text.split(/\r?\n/)
+    .map(line => /^\s*([^#!\s=:][^\s=:]*)\s*[=:](.*)$/.exec(line))
+    .filter(Boolean)
+    .map(([, key, value]) => [key, value.trim()]);
+}
+
+const readEntries = file => parseEntries(fs.readFileSync(path.join(messagesDir, file), 'latin1'));
 
 /** 鍵 → 值；同一個鍵出現兩次時後面的有效，和 Java 的 Properties 相同 */
 function readMessages(file) {
-  const lines = fs.readFileSync(path.join(messagesDir, file), 'latin1').split(/\r?\n/);
-  const entries = lines.map(line => /^\s*([^#!\s=:][^\s=:]*)\s*[=:](.*)$/.exec(line)).filter(Boolean);
-  return new Map(entries.map(([, key, value]) => [key, value.trim()]));
+  return new Map(readEntries(file));
+}
+
+const decode = value => value.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+/** 對照文案表的問題清單；entries 是三份語系檔各自的 [鍵, 值]，順序同 MESSAGE_FILES */
+function copyProblems(entries) {
+  return Object.entries(COPY).flatMap(([key, texts]) => MESSAGE_FILES.flatMap((file, i) => {
+    const values = entries[i].filter(([name]) => name === key).map(([, value]) => decode(value));
+    if (values.length !== 1) return [`${file}: ${key} appears ${values.length} times`];
+    return values[0] === texts[i] ? [] : [`${file}: ${key} is "${values[0]}"`];
+  }));
 }
 
 const placeholders = value => (value.match(/\{\d+\}/g) || []).sort().join(' ');
 
-test('lists 98 different failover keys', () => {
-  assert.equal(HA_KEYS.length, 98);
-  assert.equal(new Set(HA_KEYS).size, 98);
+test('lists 99 different failover keys', () => {
+  assert.equal(HA_KEYS.length, 99);
+  assert.equal(new Set(HA_KEYS).size, 99);
 });
 
 test('every failover key has a value in all three message files', () => {
@@ -72,4 +102,22 @@ test('every failover key has the same placeholders in all three message files', 
   });
 
   assert.deepEqual(mismatched, []);
+});
+
+test('E-1019 texts appear once and match the copy table in every language', () => {
+  assert.deepEqual(copyProblems(MESSAGE_FILES.map(readEntries)), []);
+});
+
+test('the copy table check reports a repeated key and a single wrong character', () => {
+  const escape = text => text.replace(/[^\x20-\x7e]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  const files = MESSAGE_FILES.map((_, i) => Object.entries(COPY).map(([key, texts]) => `${key} = ${escape(texts[i])}`));
+  const problems = lines => copyProblems(lines.map(file => parseEntries(file.join('\n'))));
+  const replaced = (i, lines) => files.map((file, n) => (n === i ? lines : file));
+  assert.deepEqual(problems(files), []);
+
+  Object.entries(COPY).forEach(([key, texts], row) => MESSAGE_FILES.forEach((file, i) => {
+    assert.deepEqual(problems(replaced(i, [...files[i], files[i][row]])), [`${file}: ${key} appears 2 times`]);
+    const typo = texts[i].slice(0, -1) + 'X';
+    assert.deepEqual(problems(replaced(i, files[i].with(row, `${key} = ${escape(typo)}`))), [`${file}: ${key} is "${typo}"`]);
+  }));
 });

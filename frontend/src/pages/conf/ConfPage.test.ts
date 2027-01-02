@@ -16,6 +16,8 @@ import { confirmAction } from '../../shared/confirm'
 vi.mock('../../shared/confirm')
 import BackupDialog from './BackupDialog.vue'
 import * as api from './api'
+import { fetchHaStatus } from '../remote/haApi'
+import type { HaStatus } from '../remote/types'
 import { nodeOutdatedMessage } from '../../shared/loadFailure'
 import { fetchCanWrite } from '../../shared/role'
 import NginxStatusMark from './NginxStatusMark.vue'
@@ -23,6 +25,7 @@ import PathFields from './PathFields.vue'
 import TargetPanel from './TargetPanel.vue'
 
 vi.mock('./api')
+vi.mock('../remote/haApi')
 vi.mock('../../shared/loadFailure')
 vi.mock('../../shared/role')
 enableAutoUnmount(afterEach)
@@ -796,4 +799,140 @@ it('main editors use 12px text, 20px lines and a 42px gutter', () => {
   // CodeMirror 量到 CSS 寬度後會再加 1px 寫回 inline style，所以 41px 才會得到 42px
   expect(style).toMatch(/:deep\(\.main-editor \.CodeMirror-linenumbers\) \{ width: 41px; \}/)
   expect(style.match(/[^\s{}][^{}]*\.CodeMirror[^{}]*(?=\{)/g)?.every(selector => selector.includes('.main-editor '))).toBe(true)
+})
+
+const NO_SYNC = { titleKey: 'confStr.replaceFile', key: 'confStr.replaceNoSync' }
+const haStatus = (enabled: boolean) => ({ enabled }) as HaStatus
+type Part = 'main' | 'subs'
+const PARTS: Part[] = ['main', 'subs']
+/** 進入編輯模式時的內容：主檔來自線上檔案；線上沒有的子檔保留產生的內容 */
+const ENTERED = { main: 'first', subs: 'original' }
+async function edit(w: Page, part: Part, text: string) {
+  const panel = w.getComponent(GeneratedPanel)
+  if (part === 'main') panel.vm.$emit('update:main', text)
+  else panel.vm.$emit('update:subs', [{ name: 'left', conf: text }])
+  await flushPromises()
+}
+/** 按下會先確認的按鈕，並在確認視窗按確定 */
+async function confirmed(w: Page, action: string) {
+  await clickAction(w, action)
+  await vi.mocked(confirmAction).mock.lastCall![1]()
+  await flushPromises()
+}
+/** 進入編輯模式；確認視窗都停在開啟，不會自動按確定 */
+async function editing() {
+  vi.mocked(confirmAction).mockImplementation(() => {})
+  const w = await show()
+  await confirmed(w, 'edit-mode')
+  expect(w.getComponent(GeneratedPanel).props('editMode')).toBe(true)
+  return w
+}
+/** 按「替換文件」，回傳開出的確認視窗各帶什麼警告；沒有開視窗是空陣列 */
+async function replaceWarnings(w: Page) {
+  const before = vi.mocked(confirmAction).mock.calls.length
+  await clickAction(w, 'replace')
+  const calls = vi.mocked(confirmAction).mock.calls.slice(before)
+  expect(calls.every(([key]) => key === 'confStr.replaceConfirm')).toBe(true)
+  return calls.map(call => call[4])
+}
+
+it.each(PARTS)('reminds that %s edits are not synced while failover is enabled', async part => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  const w = await editing()
+  await edit(w, part, '# edited')
+  expect(await replaceWarnings(w)).toEqual([NO_SYNC])
+})
+it.each(PARTS)('no reminder for %s edits while failover is disabled', async part => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(false))
+  const w = await editing()
+  await edit(w, part, '# edited')
+  expect(await replaceWarnings(w)).toEqual([undefined])
+  expect(fetchHaStatus).toHaveBeenCalledOnce()
+})
+it.each(PARTS)('no reminder when the edit was undone (%s)', async part => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  const w = await editing()
+  await edit(w, part, '# edited')
+  expect(await replaceWarnings(w)).toEqual([NO_SYNC])
+  await edit(w, part, ENTERED[part])
+  expect(await replaceWarnings(w)).toEqual([undefined])
+  expect(fetchHaStatus).toHaveBeenCalledOnce()
+})
+it('no reminder and no status request without edits', async () => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  expect(await replaceWarnings(await editing())).toEqual([undefined])
+  expect(fetchHaStatus).not.toHaveBeenCalled()
+})
+it('line endings normalized by the editor are not edits', async () => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  vi.mocked(api.loadOrg).mockResolvedValue(success({ conf: 'a\r\nb', fileList: [] }))
+  const w = await editing()
+  await edit(w, 'main', 'a\nb')
+  expect(await replaceWarnings(w)).toEqual([undefined])
+  expect(fetchHaStatus).not.toHaveBeenCalled()
+})
+it('no reminder outside edit mode', async () => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  vi.mocked(confirmAction).mockImplementation(() => {})
+  const w = await show()
+  await edit(w, 'main', '# edited')
+  expect(await replaceWarnings(w)).toEqual([undefined])
+  expect(fetchHaStatus).not.toHaveBeenCalled()
+})
+it.each(['replace', 'exit-edit'])('reminder starts over after %s', async leave => {
+  vi.mocked(fetchHaStatus).mockResolvedValue(haStatus(true))
+  vi.mocked(api.replaceConf).mockResolvedValue(success('replaced'))
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  const w = await editing()
+  await edit(w, 'main', '# edited')
+  expect(await replaceWarnings(w)).toEqual([NO_SYNC])
+  await confirmed(w, leave)
+  expect(w.getComponent(GeneratedPanel).props('editMode')).toBe(false)
+  await confirmed(w, 'edit-mode')
+  vi.mocked(fetchHaStatus).mockClear()
+  expect(await replaceWarnings(w)).toEqual([undefined])
+  expect(fetchHaStatus).not.toHaveBeenCalled()
+})
+it.each([true, false])('reads the failover status again before replacing edited files (enabled %s)', async enabled => {
+  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new ApiError('status failed')).mockResolvedValueOnce(haStatus(enabled))
+  vi.mocked(api.replaceConf).mockResolvedValue(success('replaced'))
+  vi.spyOn(message, 'success').mockImplementation(vi.fn())
+  const w = await editing()
+  await edit(w, 'main', '# edited')
+  expect(await replaceWarnings(w)).toEqual([])
+  expect(message.error).toHaveBeenCalledExactlyOnceWith('status failed')
+  expect(api.replaceConf).not.toHaveBeenCalled()
+  expect(w.getComponent(GeneratedPanel).props()).toMatchObject({ editMode: true, main: '# edited' })
+
+  expect(await replaceWarnings(w)).toEqual([enabled ? NO_SYNC : undefined])
+  expect(fetchHaStatus).toHaveBeenCalledTimes(2)
+  await vi.mocked(confirmAction).mock.lastCall![1]()
+  expect(api.replaceConf).toHaveBeenCalledOnce()
+})
+/** 停在讀取主備狀態；回傳讓它讀完的函式 */
+function holdStatus() {
+  let finish!: () => void
+  vi.mocked(fetchHaStatus).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(haStatus(true)) }))
+  return async () => { finish(); await flushPromises() }
+}
+it('an edit undone while the failover status is read gets no reminder', async () => {
+  const finish = holdStatus()
+  const w = await editing()
+  await edit(w, 'main', '# edited')
+  expect(await replaceWarnings(w)).toEqual([])
+  expect(w.get('[data-action=replace]').attributes('disabled')).toBeDefined()
+  await edit(w, 'main', ENTERED.main)
+  await finish()
+  expect(vi.mocked(confirmAction).mock.lastCall![0]).toBe('confStr.replaceConfirm')
+  expect(vi.mocked(confirmAction).mock.lastCall![4]).toBeUndefined()
+})
+it('no confirmation after leaving the page while the failover status is read', async () => {
+  const finish = holdStatus()
+  const w = await editing()
+  await edit(w, 'main', '# edited')
+  expect(await replaceWarnings(w)).toEqual([])
+  const before = vi.mocked(confirmAction).mock.calls.length
+  w.unmount()
+  await finish()
+  expect(vi.mocked(confirmAction).mock.calls).toHaveLength(before)
 })

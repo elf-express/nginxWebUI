@@ -1,4 +1,5 @@
-import { Modal, message } from 'ant-design-vue'
+import { h, type VNode } from 'vue'
+import { Alert, Modal, message } from 'ant-design-vue'
 import { t } from './i18n'
 import { notifyError } from './notify'
 
@@ -9,17 +10,32 @@ function isDangerKey(contentKey: string): boolean {
   return DANGER_KEYS.includes(contentKey) || contentKey.startsWith('templateStr.confirmDelWithRefs')
 }
 
+/** 確認視窗裡的警告；有警告時視窗多了標題與右上角 X */
+export interface ConfirmWarning { titleKey: string; key: string }
+
+function warningContent(warning: string, content: string): VNode[] {
+  // 和 ant 聚焦按鈕的時機相同：掛上後再等一輪，視窗才接受焦點
+  const focus = ({ el }: VNode) => { setTimeout(() => (el as HTMLElement).focus()) }
+  return [
+    h('div', { tabindex: -1, style: { marginBottom: '8px' }, onVnodeMounted: focus }, h(Alert, { type: 'warning', showIcon: true, message: warning })),
+    h('div', content),
+  ]
+}
+
 export function confirmAction(
   contentKey: string,
   onOk: () => Promise<void>,
   args?: (string | number)[],
   translate: (key: string, ...args: (string | number)[]) => string = t,
+  warning?: ConfirmWarning,
 ): void {
+  const content = translate(contentKey, ...(args ?? []))
   Modal.confirm({
-    content: translate(contentKey, ...(args ?? [])),
+    content: warning ? () => warningContent(translate(warning.key), content) : content,
     okText: translate('commonStr.submit'),
-    cancelText: translate('commonStr.close'),
+    cancelText: translate(warning ? 'remoteStr.haCancel' : 'commonStr.close'),
     okButtonProps: { danger: isDangerKey(contentKey) },
+    ...(warning && { title: translate(warning.titleKey), closable: true, autoFocusButton: null }),
     onOk: async () => {
       try {
         await onOk()

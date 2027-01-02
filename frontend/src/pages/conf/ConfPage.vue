@@ -29,6 +29,7 @@ import TargetPanel from './TargetPanel.vue'
 import { fetchPageData, loadConf, loadOrg, saveCmd, setDecompose } from './api'
 import { createPathSaver, invalidFields } from './pathSaver'
 import type { ConfExt, ConfFile, ConfPageData, ConfPaths } from './types'
+import { fetchHaStatus } from '../remote/haApi'
 
 const { canWrite, roleSettled, loadRole } = useCanWrite()
 const data = ref<ConfPageData>()
@@ -118,6 +119,12 @@ async function toggleDecompose() {
   finally { switching.value = false }
 }
 
+/** 進入編輯模式時的內容 */
+let entered = ''
+// CodeMirror 會把換行統一成 \n，不算使用者改過
+const documentText = () => JSON.stringify([doc.main, ...doc.subs.map(file => file.conf)].map(text => text.replace(/\r\n?/g, '\n')))
+const isEdited = () => editMode.value && documentText() !== entered
+
 function enterEdit() {
   if (busy.value) return
   confirmAction('confStr.editModeConfirm', async () => {
@@ -125,6 +132,7 @@ function enterEdit() {
     doc.main = target.value.conf
     const byName = new Map(target.value.fileList.map(file => [file.name, file.conf]))
     doc.subs = doc.subs.map(file => ({ ...file, conf: byName.get(file.name) ?? file.conf }))
+    entered = documentText()
     editMode.value = true
   })
 }
@@ -201,8 +209,17 @@ function requestFix() {
   if (currentFix.value) window.dispatchEvent(new CustomEvent(FIX_EVENT, { detail: currentFix.value }))
 }
 
-function runReplace() {
+async function runReplace() {
   if (!documentReady.value || !valid('path')) return
+  if (!isEdited()) return confirmReplace()
+  // 直接寫進檔案的內容不會同步到備機，要先知道主備有沒有啟用；讀不到就不開視窗
+  const status: { enabled?: boolean } = {}
+  await perform(async () => { status.enabled = (await fetchHaStatus()).enabled })
+  if (status.enabled === undefined || disposed || !documentReady.value || !valid('path')) return
+  confirmReplace(status.enabled && isEdited())
+}
+
+function confirmReplace(noSync = false) {
   const snapshot = JSON.stringify(buildJson())
   const mode = editMode.value
   confirmAction('confStr.replaceConfirm', () => perform(async () => {
@@ -216,7 +233,7 @@ function runReplace() {
       editMode.value = false
       await Promise.all([reloadTarget(), loadGenerated()])
     } else await reloadTarget()
-  }))
+  }), undefined, undefined, noSync ? { titleKey: 'confStr.replaceFile', key: 'confStr.replaceNoSync' } : undefined)
 }
 
 function runReload() {

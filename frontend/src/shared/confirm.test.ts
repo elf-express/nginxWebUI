@@ -1,9 +1,13 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Modal, message } from 'ant-design-vue'
 import { confirmAction, confirmBatchDelete, confirmDelete } from './confirm'
 import { setMessages, t } from './i18n'
 
-vi.mock('ant-design-vue', () => ({ Modal: { confirm: vi.fn() }, message: { warning: vi.fn(), error: vi.fn() } }))
+vi.mock('ant-design-vue', async importOriginal => ({
+  Alert: (await importOriginal<typeof import('ant-design-vue')>()).Alert,
+  Modal: { confirm: vi.fn() },
+  message: { warning: vi.fn(), error: vi.fn() },
+}))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -83,4 +87,55 @@ it('confirmAction uses the given translator', () => {
   expect(vi.mocked(Modal.confirm).mock.calls[0][0]).toMatchObject({
     content: 'shell:baseStr.exit:1', okText: 'shell:commonStr.submit', cancelText: 'shell:commonStr.close', okButtonProps: { danger: false },
   })
+})
+
+const actualAntd = () => vi.importActual<typeof import('ant-design-vue')>('ant-design-vue')
+// destroyAll 只先設成關閉，動畫後才移除；直接清掉 DOM，下一個案例才不會抓到前一個視窗
+afterEach(async () => {
+  (await actualAntd()).Modal.destroyAll()
+  document.body.innerHTML = ''
+})
+/** 開真正的 ant 視窗 */
+async function openDialog(...args: Parameters<typeof confirmAction>) {
+  setMessages({
+    'confStr.replaceConfirm': 'Overwrite?', 'confStr.replaceFile': 'Replace file', 'confStr.replaceNoSync': 'Not synced',
+    'commonStr.submit': 'Submit', 'commonStr.close': 'Close', 'remoteStr.haCancel': 'Cancel',
+  })
+  vi.mocked(Modal.confirm).mockImplementationOnce((await actualAntd()).Modal.confirm)
+  confirmAction(...args)
+  await vi.waitFor(() => expect(document.querySelectorAll('[role=dialog]')).toHaveLength(1))
+  const dialog = document.querySelector<HTMLElement>('[role=dialog]')!
+  const text = (selector: string) => [...dialog.querySelectorAll(selector)].map(el => el.textContent)
+  return { dialog, text, close: dialog.querySelector<HTMLElement>('.ant-modal-close') }
+}
+
+it('confirmAction with a warning has a title, a close button, Cancel and focus on the warning', async () => {
+  const run = vi.fn()
+  const { dialog, text, close } = await openDialog('confStr.replaceConfirm', run, undefined, undefined,
+    { titleKey: 'confStr.replaceFile', key: 'confStr.replaceNoSync' })
+  expect(text('.ant-modal-confirm-title')).toEqual(['Replace file'])
+  expect(text('.ant-alert-warning')).toEqual(['Not synced'])
+  expect(text('.ant-modal-confirm-content')).toEqual(['Not syncedOverwrite?'])
+  expect(text('.ant-modal-confirm-btns button')).toEqual(['Cancel', 'Submit'])
+  expect(text('.ant-btn-dangerous')).toEqual(['Submit'])
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Not synced'))
+  expect(dialog.contains(document.activeElement)).toBe(true)
+
+  expect(close).not.toBeNull()
+  close!.click()
+  await vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull())
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('confirmAction without a warning keeps its options, buttons and focus', async () => {
+  const { text, close } = await openDialog('confStr.replaceConfirm', vi.fn())
+  expect(vi.mocked(Modal.confirm).mock.calls[0][0]).toStrictEqual({
+    content: 'Overwrite?', okText: 'Submit', cancelText: 'Close', okButtonProps: { danger: true }, onOk: expect.any(Function),
+  })
+  expect(text('.ant-modal-confirm-title')).toEqual([])
+  expect(text('.ant-alert')).toEqual([])
+  expect(text('.ant-modal-confirm-btns button')).toEqual(['Close', 'Submit'])
+  expect(text('.ant-btn-dangerous')).toEqual(['Submit'])
+  expect(close).toBeNull()
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Submit'))
 })
