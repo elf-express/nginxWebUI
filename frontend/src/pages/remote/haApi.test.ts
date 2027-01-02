@@ -33,14 +33,6 @@ it('enableHa posts the node and VIP and waits 7 minutes', async () => {
   ])
   expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[420_000]])
 })
-it('legacyDisableHa posts to disable and waits 60 seconds', async () => {
-  vi.mocked(post).mockResolvedValue({ partial: true, reason: 'unconfirmed' })
-
-  expect(await api.legacyDisableHa()).toEqual({ partial: true, reason: 'unconfirmed' })
-
-  expect(vi.mocked(post).mock.calls).toEqual([['/adminPage/remote/ha/disable', {}, { signal }]])
-  expect(vi.mocked(AbortSignal.timeout).mock.calls).toEqual([[60_000]])
-})
 
 const ips = { primaryIp: '192.0.2.10', standbyIp: '192.0.2.11', vip: '192.0.2.100' }
 

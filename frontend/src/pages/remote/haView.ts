@@ -31,7 +31,7 @@ export interface HaPairView {
   vipAt: string
   /** row 是狀態列的文字，center 是兩張卡中間的 */
   heartbeat: { connected: boolean; row: HaLine; center: HaLine } | null
-  sync: { state: HaSync['state']; key: string; reason: string | null; mailKey: string | null } | null
+  sync: { state: HaSync['state']; key: string; mailKey: string | null } | null
   nodes: HaNodeView[]
 }
 
@@ -42,6 +42,10 @@ export interface HaView {
   /** 已啟用時沒有標題與說明，改看 pair */
   title: HaLine | null
   hint: HaLine | null
+  /** 正在進行的事，旁邊有轉圈 */
+  progress: HaLine | null
+  /** 說明下面的補充 */
+  note: HaLine | null
   notices: HaNotice[]
   pair: HaPairView | null
 }
@@ -69,7 +73,7 @@ const SYNC: Record<HaSync['state'], string> = {
   unknown: 'remoteStr.haUndetermined',
 }
 
-function hintOf({ phase, request }: HaStatus): HaLine | null {
+function hintOf(phase: HaPhase, { request }: HaStatus): HaLine | null {
   switch (phase) {
     case 'off': return { key: 'remoteStr.haOffHelp' }
     case 'pending': {
@@ -81,9 +85,14 @@ function hintOf({ phase, request }: HaStatus): HaLine | null {
     }
     case 'incoming': return request?.requesterIp ? { key: 'remoteStr.haIncomingHint', args: [request.requesterIp] } : null
     case 'confirmed': return { key: 'remoteStr.haConfirmedHint' }
-    case 'enabling': return { key: 'remoteStr.haEnabling' }
+    case 'enabling':
     case 'enabled': return null
   }
+}
+
+function noteOf(phase: HaPhase, { superAdmin }: HaStatus): HaLine | null {
+  if (phase === 'enabling') return { key: 'remoteStr.haFirstCert' }
+  return phase === 'off' && !superAdmin ? { key: 'remoteStr.haPermission' } : null
 }
 
 /** 上一次的結果；只用 type 與 cause 判斷，reason 只顯示 */
@@ -146,6 +155,13 @@ function warningsOf(status: HaStatus): HaNotice[] {
   else if (hostFresh === false || peerStale) notices.push({ type: 'warning', lines: [{ key: 'remoteStr.haExpired' }] })
 
   if (detached) return notices
+  // 連不到時的同步狀態只是連不到的結果，不再說一次
+  const sync = down ? null : status.sync
+  if (sync?.state === 'pendingApply') {
+    notices.push({ type: 'info', lines: [{ key: 'remoteStr.haSyncPendingApply' }] })
+  } else if (sync?.reason && (sync.state === 'retrying' || sync.state === 'paused')) {
+    notices.push({ type: 'warning', lines: [{ text: sync.reason }] })
+  }
   if (status.certPushPending) notices.push({ type: 'warning', lines: [{ key: 'remoteStr.haCertPending' }] })
   // 問不到備節點時 applyPending 只有本機的，不能拿來判斷
   if (status.configSame === 'different') {
@@ -194,13 +210,7 @@ function pairOf(status: HaStatus): HaPairView {
     vipAt: holder === 'primary' ? 'remoteStr.haPrimary' : holder === 'standby' ? 'remoteStr.haStandby' : 'remoteStr.unknown',
     heartbeat: heartbeatView(status),
     sync: sync
-      ? {
-          state: sync.state,
-          key: SYNC[sync.state],
-          // 待套用的原因和這一格的文字是同一句
-          reason: sync.state === 'pendingApply' ? null : sync.reason,
-          mailKey: sync.mailPending ? 'remoteStr.haSmtpPending' : null,
-        }
+      ? { state: sync.state, key: SYNC[sync.state], mailKey: sync.mailPending ? 'remoteStr.haSmtpPending' : null }
       : null,
     nodes: [
       nodeView('primary', primaryIp, !isStandby, isStandby ? peer : self),
@@ -211,83 +221,18 @@ function pairOf(status: HaStatus): HaPairView {
 
 /** 把 ha/status 轉成主備區要顯示的狀態與字串鍵 */
 export function haView(status: HaStatus): HaView {
-  const { phase, lastResult } = status
+  const { superAdmin, lastResult } = status
+  // 只有超級管理員能確認，其他人看到的和沒有要求時一樣
+  const phase = status.phase === 'incoming' && !superAdmin ? 'off' : status.phase
   const title = TITLE[phase]
   return {
-    action: status.superAdmin ? ACTION[phase] : null,
+    action: superAdmin ? ACTION[phase] : null,
     title: title ? { key: title } : null,
-    hint: hintOf(status),
+    hint: hintOf(phase, status),
+    progress: phase === 'confirmed' || phase === 'enabling' ? { key: 'remoteStr.haEnabling' } : null,
+    note: noteOf(phase, status),
     // 上一次的結果會一直留著，開始下一步之後就不再顯示
     notices: phase === 'enabled' ? warningsOf(status) : phase === 'off' && lastResult ? [resultOf(lastResult)] : [],
     pair: phase === 'enabled' ? pairOf(status) : null,
   }
-}
-
-// 以下是舊面板用的，步驟 2.2 一起刪
-
-/** 狀態區要顯示的字串鍵；備機模式只有 show 與 mode，本機資訊由元件從 HaStatus 顯示 */
-export interface LegacyHaView {
-  show: boolean
-  mode: 'primary' | 'standby'
-  holderKey?: string
-  configKey?: string
-  hintKeys: string[]
-  warningKeys: string[]
-}
-
-type Holder = Required<Pick<LegacyHaView, 'holderKey' | 'warningKeys'>>
-type Config = Required<Pick<LegacyHaView, 'configKey' | 'hintKeys'>>
-
-const isDetached = ({ peer }: HaStatus) => peer?.reachable === true && peer.enabled === false
-
-/** VIP 在哪一台；任一端的回報不可信就是未知，過期那端可能還握著 VIP */
-function holderOf(status: HaStatus): Holder {
-  const { hostFresh, vipHere, peer } = status
-  const expired = hostFresh ? [] : ['remoteStr.haExpired']
-  const unknown = (...warningKeys: string[]): Holder => ({ holderKey: 'remoteStr.haUnknown', warningKeys })
-
-  if (isDetached(status)) {
-    // 備機已經不在這一組，它的 hostFresh、vipHere 不算
-    const warningKeys = ['remoteStr.haDetached', ...expired]
-    return hostFresh && vipHere ? { holderKey: 'remoteStr.haPrimary', warningKeys } : unknown(...warningKeys)
-  }
-  if (!peer?.reachable) return unknown('remoteStr.haLost', ...expired)
-  if (!hostFresh && !peer.hostFresh) return unknown('remoteStr.haEmpty')
-  if (!hostFresh || !peer.hostFresh) return unknown('remoteStr.haExpired')
-  if (vipHere && peer.vipHere) return unknown('remoteStr.haDual')
-  if (vipHere) return { holderKey: 'remoteStr.haPrimary', warningKeys: [] }
-  if (peer.vipHere) return { holderKey: 'remoteStr.haStandby', warningKeys: [] }
-  return unknown()
-}
-
-/** 設定是否一致；prev 是同一組配對上一次的狀態 */
-function configOf(status: HaStatus, prev: HaStatus | undefined, afterSync: boolean): Config {
-  if (isDetached(status)) return { configKey: 'remoteStr.haNotPaired', hintKeys: [] }
-  if (status.certPushPending) return { configKey: 'remoteStr.haDifferent', hintKeys: ['remoteStr.haCertPending'] }
-  // 備機連得到也可能問不到同步狀態（unknown），這時 applyPending 只有本機的，不能拿來判斷
-  if (!status.peer?.reachable || status.configSame === 'unknown' || status.configSame === null) {
-    return { configKey: 'remoteStr.haUndetermined', hintKeys: ['remoteStr.haPeerOffline'] }
-  }
-  if (status.applyPending.length > 0) return { configKey: 'remoteStr.haDifferent', hintKeys: ['remoteStr.haApplyPending'] }
-
-  if (status.configSame === 'same') {
-    const wasDifferent = prev && (prev.certPushPending || prev.applyPending.length > 0 || prev.configSame === 'different')
-    return { configKey: 'remoteStr.haMatch', hintKeys: wasDifferent ? ['remoteStr.haRestored'] : [] }
-  }
-
-  const hintKeys: string[] = []
-  if (status.firstCertPending) hintKeys.push('remoteStr.haFirstCert')
-  if (prev?.certPushPending) hintKeys.push('remoteStr.haRetryDiff')
-  else if (afterSync) hintKeys.push('remoteStr.haPartialSync')
-  return { configKey: 'remoteStr.haDifferent', hintKeys: hintKeys.length > 0 ? hintKeys : ['remoteStr.haSync'] }
-}
-
-/** 把 ha/status 轉成要顯示的字串鍵；prev 是上一次的狀態，afterSync 是剛同步完 */
-export function legacyHaView(status: HaStatus, prev?: HaStatus, afterSync = false): LegacyHaView {
-  const mode = status.role === 'backup' ? 'standby' : 'primary'
-  if (!status.enabled || mode === 'standby') return { show: status.enabled, mode, hintKeys: [], warningKeys: [] }
-
-  // 換了配對或角色就不是同一組，不能拿來比
-  const samePair = prev?.enabled && prev.role === 'master' && prev.peerId === status.peerId
-  return { show: true, mode, ...holderOf(status), ...configOf(status, samePair ? prev : undefined, afterSync) }
 }

@@ -19,13 +19,6 @@ export const HA_DISABLE_TIMEOUT_MS = 60_000
 /** refused 是後端明確拒絕，fields 是各欄的訊息；unknown 是不知道有沒有做到，要重讀 status 才知道 */
 export type HaResult = { kind: 'ok' } | { kind: 'refused'; msg: string; fields: Partial<HaIps> } | { kind: 'unknown' }
 
-/** 主機停用時有 partial，備機沒確認才有 reason；備機停用時只有 localOnly */
-export interface HaDisableResult {
-  partial?: boolean
-  reason?: 'unreachable' | 'unconfirmed'
-  localOnly?: boolean
-}
-
 // ha/status 不在 AdminCsrfGuard.SAFE_GET_PATHS，用 GET 會回 405
 export function fetchHaStatus() {
   return post<HaStatus>(base + 'status', {}, { signal: AbortSignal.timeout(HA_STATUS_TIMEOUT_MS) })
@@ -33,10 +26,6 @@ export function fetchHaStatus() {
 
 export function enableHa(remoteId: string, vip: string) {
   return post<{ mailMissing: boolean }>(base + 'enable', { remoteId, vip }, { signal: AbortSignal.timeout(HA_ENABLE_TIMEOUT_MS) })
-}
-
-export function legacyDisableHa() {
-  return post<HaDisableResult>(base + 'disable', {}, { signal: AbortSignal.timeout(HA_DISABLE_TIMEOUT_MS) })
 }
 
 /** post 會丟掉失敗時的 obj，拿不到 fields，所以用 postRaw */

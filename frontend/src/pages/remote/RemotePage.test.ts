@@ -14,7 +14,7 @@ import HaEnableModal from './HaEnableModal.vue'
 import HaStatusPanel from './HaStatusPanel.vue'
 import RemotePage from './RemotePage.vue'
 import * as api from './api'
-import { legacyDisableHa, enableHa, fetchHaStatus, type HaDisableResult } from './haApi'
+import { disableHa, enableHa, fetchHaStatus, type HaResult } from './haApi'
 import { fetchCmdTree } from './opsApi'
 import type { HaStatus, RemoteRow } from './types'
 
@@ -239,9 +239,11 @@ async function showHa(status: HaStatus, superAdmin = true) {
   })
   await flushPromises()
   const entry = (id: string) => w.find<HTMLButtonElement>(`[data-action="ha-enable"][data-row-id="${id}"]`)
+  const panel = w.getComponent(HaStatusPanel)
   return {
-    w, entry,
-    panel: w.getComponent(HaStatusPanel),
+    w, entry, panel,
+    /** 主備區最後一次讀到的狀態 */
+    status: () => panel.emitted('read')?.at(-1)?.[0],
     dialog: w.getComponent(HaEnableModal),
     entries: () => w.findAll('[data-action="ha-enable"]').map(b => b.attributes('data-row-id')),
     async openEntry(id: string) {
@@ -347,23 +349,24 @@ it('failed node list keeps the status panel and offers a reload', async () => {
   expect(w.get('.ant-table').text()).toContain('Local')
 })
 it('node list failing while disabling keeps the panel, its result and the reread', async () => {
-  const { w, panel } = await showHa(on)
-  let finish!: (result: HaDisableResult) => void
-  vi.mocked(legacyDisableHa).mockReturnValue(new Promise(resolve => { finish = resolve }))
+  const { w, panel, status } = await showHa(on)
+  let finish!: (result: HaResult) => void
+  vi.mocked(disableHa).mockReturnValue(new Promise(resolve => { finish = resolve }))
   await w.get('[data-action="ha-disable"]').trigger('click')
   await flushPromises()
   modalButton('.ant-btn-primary').click()
   await flushPromises()
-  expect(legacyDisableHa).toHaveBeenCalledOnce()
+  expect(disableHa).toHaveBeenCalledOnce()
   const before = panel.element
   await failRows(w)
-  vi.mocked(fetchHaStatus).mockResolvedValue(off)
-  finish({})
+  const disabled: HaStatus = { ...off, lastResult: { type: 'disabled', cause: null, reason: null, standbyWritten: false } }
+  vi.mocked(fetchHaStatus).mockResolvedValue(disabled)
+  finish({ kind: 'ok' })
   await flushPromises()
   expect(w.getComponent(HaStatusPanel).element).toBe(before)
   expect(panel.text()).toContain('remoteStr.haDisabled')
   expect(reads()).toBe(2)
-  expect(panel.props('status')).toEqual(off)
+  expect(status()).toEqual(disabled)
 })
 it('node list failing keeps running sync and enable dialogs reporting back', async () => {
   const { w } = await showHa(off)
@@ -389,7 +392,7 @@ it('enabled rereads the status without closing the dialog', async () => {
   expect(reads()).toBe(3)
 })
 it('closing after a failed enable rereads the status', async () => {
-  const { panel, openEntry, submitVip } = await showHa(off)
+  const { panel, status, openEntry, submitVip } = await showHa(off)
   await openEntry('s2')
   vi.mocked(enableHa).mockRejectedValue(new Error('timeout'))
   await submitVip()
@@ -399,7 +402,7 @@ it('closing after a failed enable rereads the status', async () => {
   modalButton('.ant-btn:not(.ant-btn-primary)').click()
   await flushPromises()
   expect(reads()).toBe(2)
-  expect(panel.props('status')).toEqual(on)
+  expect(status()).toEqual(on)
   expect(document.activeElement).toBe(panel.element)
 })
 it('successful enable rereads only once', async () => {
@@ -411,10 +414,10 @@ it('successful enable rereads only once', async () => {
   expect(reads()).toBe(2)
 })
 it.each(['before', 'after'])('closing rereads even if an earlier read is pending, which is dropped when it arrives %s the new one', async order => {
-  const { panel, openEntry } = await showHa(off)
+  const { panel, status, openEntry } = await showHa(off)
   await openEntry('s2')
   const finishOld = pendingRead()
-  panel.vm.$emit('changed')
+  void panel.vm.read()
   const finishNew = pendingRead()
   modalButton('.ant-btn:not(.ant-btn-primary)').click()
   await flushPromises()
@@ -422,137 +425,38 @@ it.each(['before', 'after'])('closing rereads even if an earlier read is pending
   if (order === 'after') await finishNew(on)
   await finishOld(off)
   if (order === 'before') await finishNew(on)
-  expect(panel.props('status')).toEqual(on)
+  expect(status()).toEqual(on)
 })
-it.each([
-  ['succeeds', () => vi.mocked(enableHa).mockResolvedValue({ mailMissing: false })],
-  ['times out', () => vi.mocked(enableHa).mockRejectedValue(new DOMException('timed out', 'TimeoutError'))],
-])('sync mark from before enabling is dropped when enabling %s', async (_, arrange) => {
-  const { w, panel, dialog, openEntry, submitVip } = await showHa(off)
-  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
-  w.getComponent(AsycModal).vm.$emit('done')
-  await flushPromises()
-  expect(panel.props('loadError')).toBe(true)
-  vi.mocked(fetchHaStatus).mockResolvedValue(different)
-  arrange()
-  await openEntry('s2')
-  await submitVip()
-  if (dialog.props('open')) modalButton('.ant-btn:not(.ant-btn-primary)').click()
-  await flushPromises()
-  expect(panel.props()).toMatchObject({ status: different, afterSync: false })
-})
-it('sync done rereads while the sync dialog stays open and marks only that read', async () => {
-  const { w, panel, wait } = await showHa(different)
+it('sync done rereads while the sync dialog stays open', async () => {
+  const { w, status } = await showHa(different)
   const sync = w.getComponent(AsycModal)
   await w.get('[data-action="asyc"]').trigger('click')
   await flushPromises()
-  const finish = pendingRead()
+  vi.mocked(fetchHaStatus).mockResolvedValue(on)
   sync.vm.$emit('done')
   await flushPromises()
   expect(reads()).toBe(2)
   expect(sync.props('open')).toBe(true)
-  expect(panel.props('afterSync')).toBe(false)
-  await finish(different)
-  expect(panel.props('afterSync')).toBe(true)
-  await wait(30)
-  expect(reads()).toBe(3)
-  expect(panel.props('afterSync')).toBe(false)
+  expect(status()).toEqual(on)
 })
-it('sync mark survives a failed read until the next successful one', async () => {
-  const { w, panel, wait } = await showHa(different)
-  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
-  w.getComponent(AsycModal).vm.$emit('done')
-  await flushPromises()
-  expect(panel.props()).toMatchObject({ loadError: true, afterSync: false })
-  await wait(30)
-  expect(panel.props()).toMatchObject({ loadError: false, afterSync: true })
-  await wait(30)
-  expect(panel.props('afterSync')).toBe(false)
-})
-it('sync mark survives a replaced read', async () => {
-  const { w, panel } = await showHa(different)
-  const finish = pendingRead()
-  w.getComponent(AsycModal).vm.$emit('done')
-  panel.vm.$emit('changed')
-  await flushPromises()
-  expect(panel.props('afterSync')).toBe(true)
-  await finish(on)
-  expect(panel.props()).toMatchObject({ status: different, afterSync: true })
-})
-it('previous status only advances on success', async () => {
-  const { panel, wait } = await showHa(different)
-  expect(panel.props()).toMatchObject({ status: different, prev: null })
-  vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
-  await wait(30)
-  expect(panel.props()).toMatchObject({ status: different, prev: null })
-  vi.mocked(fetchHaStatus).mockResolvedValue(on)
-  await wait(30)
-  expect(panel.props()).toMatchObject({ status: on, prev: different })
-})
-it('disable result rereads the status', async () => {
-  const { panel, entry } = await showHa(on)
+it('entries are available again once the pair is gone', async () => {
+  const { entry, wait } = await showHa(on)
   vi.mocked(fetchHaStatus).mockResolvedValue(off)
-  panel.vm.$emit('changed')
-  await flushPromises()
-  expect(reads()).toBe(2)
-  expect(panel.props('status')).toEqual(off)
+  await wait(5)
   expect(entry('s').attributes('disabled')).toBeUndefined()
 })
-it.each(['before', 'after'])('status requested before disabling is dropped when it arrives %s the new one', async order => {
-  const { panel, wait } = await showHa(on)
+it.each(['before', 'after'])('status requested earlier is dropped when it arrives %s the new one', async order => {
+  const { panel, status, wait } = await showHa(on)
   const finishOld = pendingRead()
-  await wait(30)
+  await wait(5)
   const finishNew = pendingRead()
-  panel.vm.$emit('changed')
-  await flushPromises()
+  void panel.vm.read()
   expect(reads()).toBe(3)
   if (order === 'after') await finishNew(off)
   await finishOld(different)
-  expect(panel.props('status')).toEqual(order === 'after' ? off : on)
+  expect(status()).toEqual(order === 'after' ? off : on)
   if (order === 'before') await finishNew(off)
-  expect(panel.props('status')).toEqual(off)
-})
-
-it('active pair is reread every 30 seconds', async () => {
-  const { wait } = await showHa(on)
-  await wait(29)
-  expect(reads()).toBe(1)
-  await wait(1)
-  expect(reads()).toBe(2)
-  await wait(30)
-  expect(reads()).toBe(3)
-})
-it('polling starts once enabled and stops once disabled', async () => {
-  const { dialog, panel, wait } = await showHa(off)
-  await wait(300)
-  expect(reads()).toBe(1)
-  vi.mocked(fetchHaStatus).mockResolvedValue(on)
-  dialog.vm.$emit('enabled')
-  await flushPromises()
-  await wait(30)
-  expect(reads()).toBe(3)
-  vi.mocked(fetchHaStatus).mockResolvedValue(off)
-  panel.vm.$emit('changed')
-  await flushPromises()
-  await wait(300)
-  expect(reads()).toBe(4)
-})
-it('polling skips a round while the last read is pending', async () => {
-  const { wait } = await showHa(on)
-  const finish = pendingRead()
-  await wait(30)
-  await wait(60)
-  expect(reads()).toBe(2)
-  await finish(on)
-  await wait(30)
-  expect(reads()).toBe(3)
-})
-it('polling stops when leaving the page', async () => {
-  const { w, wait } = await showHa(on)
-  await wait(30)
-  w.unmount()
-  await wait(300)
-  expect(reads()).toBe(2)
+  expect(status()).toEqual(off)
 })
 it('polling keeps collapsed groups collapsed', async () => {
   const { w, wait } = await showHa(on)
@@ -560,7 +464,7 @@ it('polling keeps collapsed groups collapsed', async () => {
   expect(w.text()).not.toContain(alias)
   // 每次讀到的都是新物件
   vi.mocked(fetchHaStatus).mockResolvedValue({ ...on })
-  await wait(30)
+  await wait(5)
   expect(reads()).toBe(2)
   expect(w.text()).not.toContain(alias)
 })
@@ -570,30 +474,32 @@ it('failed status read keeps the node list and shows only in the panel', async (
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   const { w } = await show()
   const panel = w.getComponent(HaStatusPanel)
-  expect(panel.props()).toMatchObject({ status: null, loadError: true })
   expect(panel.text()).toContain('remoteStr.haLoadError')
   expect(w.text()).toContain('Local')
   expect(w.text()).not.toContain('spaStr.loadFailed')
   expect(notifyError).not.toHaveBeenCalled()
 })
 it('failed poll keeps the last status, keeps polling and clears the error only on success', async () => {
-  const { panel, wait } = await showHa(on)
+  const { panel, entry, wait } = await showHa(on)
   vi.mocked(fetchHaStatus).mockRejectedValueOnce(new Error('failed'))
-  await wait(30)
-  expect(panel.props()).toMatchObject({ status: on, loadError: true })
+  await wait(5)
+  expect(panel.text()).toContain('192.0.2.100')
+  expect(panel.text()).toContain('remoteStr.haLoadError')
+  expect(entry('s').attributes('disabled')).toBeDefined()
   const finish = pendingRead()
-  await wait(30)
+  await wait(5)
   expect(reads()).toBe(3)
-  expect(panel.props('loadError')).toBe(true)
+  expect(panel.text()).toContain('remoteStr.haLoadError')
   await finish(on)
-  expect(panel.props('loadError')).toBe(false)
+  expect(panel.text()).not.toContain('remoteStr.haLoadError')
 })
 it('expired session does not show a status error', async () => {
   const { panel, wait } = await showHa(on)
   vi.mocked(fetchHaStatus).mockRejectedValueOnce(new SessionExpiredError())
-  await wait(30)
+  await wait(5)
   expect(reads()).toBe(2)
-  expect(panel.props()).toMatchObject({ status: on, loadError: false })
+  expect(panel.text()).toContain('192.0.2.100')
+  expect(panel.text()).not.toContain('remoteStr.haLoadError')
 })
 it('page reload reads the status again', async () => {
   vi.mocked(api.fetchRows).mockRejectedValueOnce('failed')
@@ -654,7 +560,7 @@ it('the failover dialog links to the SMTP card until a recipient is set', async 
   expect(blocked).toBe(false)
   vi.mocked(fetchNginxStatus).mockResolvedValue({ mail: 'a@b.c', monitor: false })
   vi.mocked(fetchHaStatus).mockResolvedValue({ ...off, mailMissing: false })
-  w.getComponent(HaStatusPanel).vm.$emit('changed')
+  await w.getComponent(HaStatusPanel).vm.read()
   await flushPromises()
   expect(dialog.props('open')).toBe(true)
   expect(document.querySelector('#ha-goto')).toBeNull()

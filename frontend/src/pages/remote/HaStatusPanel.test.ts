@@ -1,427 +1,564 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ApiError, SessionExpiredError } from '../../shared/http'
+import { SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import { legacyDisableHa, type HaDisableResult } from './haApi'
-import type { HaStatus } from './types'
+import { cancelRequest, disableHa, fetchHaStatus, type HaResult } from './haApi'
+import {
+  confirmedStatus, dualStatus, enabledStatus, enablingStatus, incomingStatus, lostNode, MEASURED_AT, offStatus, pendingStatus,
+  PRIMARY_IP, primaryNode, STANDBY_IP, standbyDownStatus, standbyNode, VIP,
+} from './haStatus.fixture'
+import type { HaNode, HaStatus, HaSync } from './types'
 import HaStatusPanel from './HaStatusPanel.vue'
 
-vi.mock('./haApi', () => ({ legacyDisableHa: vi.fn() }))
+vi.mock('./haApi', () => ({ fetchHaStatus: vi.fn(), cancelRequest: vi.fn(), disableHa: vi.fn() }))
 enableAutoUnmount(afterEach)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 beforeEach(() => {
   vi.resetAllMocks()
+  // 只換輪詢用的計時器，ant 與 flushPromises 照常
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   document.body.innerHTML = ''
   const style = window.getComputedStyle.bind(window)
   vi.stubGlobal('getComputedStyle', (e: Element) => style(e))
   // 只有帶參數的鍵需要字串，其他鍵 t() 原樣回傳
-  setMessages(Object.fromEntries(['haImpact', 'haLocalImpact', 'haDetachedImpact', 'haPrimaryOnly', 'haSync', 'haPartialSync', 'haApplyPending']
-    .map(key => ['remoteStr.' + key, `${key} <{0}>`])))
-  vi.mocked(legacyDisableHa).mockResolvedValue({})
+  setMessages(Object.fromEntries([
+    'haImpact', 'haIncomingHint', 'haHeartbeatOn', 'haHeartbeatOff', 'haHeartbeatCenterOn', 'haHeartbeatCenterOff', 'haSeconds',
+    'haLastUpdate', 'haStandbyDown', 'haPendingHint', 'haExpiredLocal',
+  ].map(key => ['remoteStr.' + key, `${key} <{0}>`])))
+  vi.mocked(cancelRequest).mockResolvedValue({ kind: 'ok' })
+  vi.mocked(disableHa).mockResolvedValue({ kind: 'ok' })
 })
 
-const VIP = '192.0.2.100'
-const SELF = '192.0.2.11'
-const PEER = '192.0.2.12'
-const primary: HaStatus = {
-  enabled: true, role: 'master', vip: VIP, peerId: 'n2', peerIp: PEER, selfIp: SELF,
-  mailMissing: false, state: 'MASTER', hostFresh: true, vipHere: true, superAdmin: true,
-  configSame: 'same', certPushPending: false, firstCertPending: false, applyPending: [], changed: [], localChanged: false,
-  peer: { reachable: true, enabled: true, state: 'BACKUP', vipHere: false, hostFresh: true },
-  phase: 'enabled', request: null, candidates: [], lastResult: null,
+const LABELS = {
+  'ha-request': 'remoteStr.haSetPrimary', 'ha-cancel-request': 'remoteStr.haCancelRequest',
+  'ha-confirm': 'remoteStr.haConfirmRequest', 'ha-disable': 'remoteStr.haDisable',
 }
-const standby: HaStatus = {
-  ...primary, role: 'backup', peerId: '', peerIp: SELF, selfIp: PEER, state: 'BACKUP', vipHere: false, configSame: null, peer: undefined,
-}
-const detached: HaStatus = { ...primary, peer: { reachable: true, enabled: false, state: null, vipHere: null, hostFresh: true } }
-const off: HaStatus = {
-  ...primary, enabled: false, role: null, vip: null, peerId: null, peerIp: null, selfIp: null,
-  state: null, hostFresh: null, vipHere: null, configSame: null, peer: undefined, phase: 'off',
-}
-const different: HaStatus = { ...primary, configSame: 'different' }
+const refused = (msg = '不能這樣做'): HaResult => ({ kind: 'refused', msg, fields: {} })
+const reads = () => vi.mocked(fetchHaStatus).mock.calls.length
 
-type Props = { status: HaStatus | null; prev: HaStatus | null; afterSync: boolean; loadError: boolean }
-function panel(props: Partial<Props> = {}) {
-  const w = mount(HaStatusPanel, {
-    props: { status: primary, prev: null, afterSync: false, loadError: false, ...props }, attachTo: document.body,
-  })
-  const field = (name: string) => w.find(`dd[data-field="${name}"]`)
+async function panel(status: HaStatus | Error) {
+  if (status instanceof Error) vi.mocked(fetchHaStatus).mockRejectedValue(status)
+  else vi.mocked(fetchHaStatus).mockResolvedValue(status)
+  const w = mount(HaStatusPanel, { attachTo: document.body })
+  await flushPromises()
+  const node = (role: 'primary' | 'standby') => w.get(`[data-node="${role}"]`)
   return {
-    w,
-    value: (name: string) => field(name).text(),
-    label: (name: string) => field(name).element.parentElement!.querySelector('dt')!.textContent,
-    fields: () => w.findAll('dd').map(dd => dd.attributes('data-field')),
-    stop: () => w.find<HTMLButtonElement>('button[data-action="ha-disable"]'),
-    /** 依 live region 的 role 取出看得到的訊息與語氣 */
-    notices: (role: 'alert' | 'status') => w.findAll(`[role="${role}"] .ant-alert`)
-      .map(a => [a.text(), ['success', 'info', 'warning', 'error'].find(type => a.classes('ant-alert-' + type))]),
+    w, node,
+    actions: () => w.findAll('button[data-action^="ha-"]').map(b => b.attributes('data-action')),
+    async click(action: keyof typeof LABELS) {
+      const button = w.get<HTMLButtonElement>(`button[data-action="${action}"]`)
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+    },
+    value: (name: string) => w.get(`dd[data-field="${name}"]`).text(),
+    async wait(seconds: number) {
+      vi.advanceTimersByTime(seconds * 1000)
+      await flushPromises()
+    },
+    next(status: HaStatus | Error) {
+      if (status instanceof Error) vi.mocked(fetchHaStatus).mockRejectedValue(status)
+      else vi.mocked(fetchHaStatus).mockResolvedValue(status)
+    },
   }
 }
-type Panel = ReturnType<typeof panel>
-
-const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>('.ant-modal ' + selector)
-const ok = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!
-const cancel = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn:not(.ant-btn-primary)')!
-const title = () => find('.ant-modal-title')!.textContent
-const body = () => find('.ant-modal-body')!.textContent
-/** 關窗後 DOM 還在（淡出），用 ant 的 open 判斷 */
-const isOpen = (p: Panel) => p.w.findComponent({ name: 'AModal' }).props('open') as boolean
-
-async function openDialog(p: Panel) {
-  await p.stop().trigger('click')
-  await flushPromises()
-}
-async function disable(p: Panel) {
-  await openDialog(p)
-  ok().click()
-  await flushPromises()
-}
-/** 送出後停在等待中，由測試決定何時有結果 */
-function pending() {
-  let resolve!: (result: HaDisableResult) => void
+type Panel = Awaited<ReturnType<typeof panel>>
+/** 下一次讀取停在等待中，由測試決定何時有結果 */
+function pendingRead() {
+  let resolve!: (status: HaStatus) => void
   let reject!: (error: unknown) => void
-  vi.mocked(legacyDisableHa).mockReturnValueOnce(new Promise((yes, no) => {
+  vi.mocked(fetchHaStatus).mockReturnValueOnce(new Promise((yes, no) => {
     resolve = yes
     reject = no
   }))
-  return { resolve: (result: HaDisableResult = {}) => resolve(result), reject: (error: unknown) => reject(error) }
+  return {
+    async resolve(status: HaStatus) {
+      resolve(status)
+      await flushPromises()
+    },
+    async reject(error: unknown) {
+      reject(error)
+      await flushPromises()
+    },
+  }
 }
 
-it.each([['no status', null], ['not enabled', off]])('%s shows nothing but empty live regions', (_, status) => {
-  const { w } = panel({ status })
-  expect(w.text()).toBe('')
-  expect(w.find('h2, dl, button, .ant-alert').exists()).toBe(false)
-  expect(w.findAll('[role="alert"], [role="status"]').length).toBeGreaterThan(0)
-})
-
-it('primary shows VIP, holder, both addresses and configuration', () => {
-  const p = panel()
-  expect(p.w.get('section').attributes('aria-labelledby')).toBe(p.w.get('h2').attributes('id'))
-  expect(p.w.get('h2').text()).toBe('remoteStr.haStatus')
-  expect(p.fields().map(name => [p.label(name!), p.value(name!)])).toEqual([
-    ['remoteStr.haVip', VIP],
-    ['remoteStr.haHolder', `remoteStr.haPrimary ${SELF}`],
-    ['remoteStr.haPrimary', SELF],
-    ['remoteStr.haStandby', PEER],
-    ['remoteStr.haConfig', 'remoteStr.haMatch'],
-  ])
-  expect(p.w.find('.ant-alert').exists()).toBe(false)
-  expect(p.w.get('.ant-tag').text()).toBe('remoteStr.haEnabled')
-  expect(p.w.get('.ant-tag').classes()).toContain('ant-tag-success')
-})
-it('holder on the standby carries the standby address', () => {
-  const p = panel({ status: { ...primary, vipHere: false, peer: { ...primary.peer!, vipHere: true } } })
-  expect(p.value('holder')).toBe(`remoteStr.haStandby ${PEER}`)
-})
-it.each<[string, HaStatus, string, string]>([
-  ['lost', { ...primary, peer: { reachable: false } }, 'remoteStr.haLost', 'error'],
-  ['dual', { ...primary, peer: { ...primary.peer!, vipHere: true } }, 'remoteStr.haDual', 'error'],
-  ['expired', { ...primary, hostFresh: false }, 'remoteStr.haExpired', 'warning'],
-])('%s warns, holder has no address and the tag is not green', (_, status, text, type) => {
-  const p = panel({ status })
-  expect(p.notices('alert')).toContainEqual([text, type])
-  expect(p.value('holder')).toBe('remoteStr.haUnknown')
-  expect(p.w.get('.ant-tag').classes()).not.toContain('ant-tag-success')
-})
-it('detached standby is labelled as former, without the enabled tag', () => {
-  const p = panel({ status: detached })
-  expect(p.label('standby')).toBe('remoteStr.haFormer')
-  expect(p.value('config')).toBe('remoteStr.haNotPaired')
-  expect(p.notices('alert')).toEqual([['remoteStr.haDetached', 'warning']])
-  expect(p.w.find('.ant-tag').exists()).toBe(false)
-})
-it.each<[string, Partial<Props>, string]>([
-  ['different', { status: different }, 'haSync <remoteStr.asycSelect>'],
-  ['after sync', { status: different, afterSync: true }, 'haPartialSync <remoteStr.asycSelect>'],
-  ['apply pending', { status: { ...different, applyPending: ['server', 'mystery', 'basic'] } },
-    'haApplyPending <remoteStr.dataServer, mystery, remoteStr.dataBasic>'],
-  ['certificate pending', { status: { ...different, certPushPending: true } }, 'remoteStr.haCertPending'],
-])('configuration hint: %s', (_, props, text) => {
-  const p = panel(props)
-  expect(p.value('config')).toBe('remoteStr.haDifferent')
-  expect(p.notices('alert')).toEqual([[text, 'warning']])
-  expect(p.notices('status')).toEqual([])
-})
-it('restored configuration is announced politely', () => {
-  const p = panel({ prev: different })
-  expect(p.notices('status')).toEqual([['remoteStr.haRestored', 'success']])
-  expect(p.notices('alert')).toEqual([])
-})
-
-it('load error without a status shows only the error', () => {
-  const p = panel({ status: null, loadError: true })
-  expect(p.w.text()).toBe('remoteStr.haLoadError')
-  expect(p.notices('alert')).toEqual([['remoteStr.haLoadError', 'error']])
-})
-it('load error hides the last holder, configuration, hints and warnings', () => {
-  const p = panel({ status: { ...different, peer: { reachable: false } }, loadError: true })
-  expect(p.value('vip')).toBe(VIP)
-  expect(p.value('holder')).toBe('remoteStr.haUnknown')
-  expect(p.value('config')).toBe('remoteStr.haUnknown')
-  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual(['remoteStr.haLoadError'])
-  expect(p.stop().exists()).toBe(true)
-})
-it('load error on a healthy pair drops the green tag', () => {
-  expect(panel({ loadError: true }).w.get('.ant-tag').classes()).not.toContain('ant-tag-success')
-})
-it('load error on the standby hides local readings', () => {
-  const p = panel({ status: { ...standby, vipHere: true, localChanged: true }, loadError: true })
-  expect(p.value('here')).toBe('remoteStr.haUnknown')
-  expect(p.value('changed')).toBe('remoteStr.haUnknown')
-})
-
-it.each<[string, Partial<HaStatus>, string, string]>([
-  ['holds, unchanged', { vipHere: true }, 'haYes', 'haNo'],
-  ['idle, changed', { localChanged: true }, 'haNo', 'haYes'],
-  ['expired report', { hostFresh: false, vipHere: true }, 'haUnknown', 'haNo'],
-])('standby shows local information only: %s', (_, change, here, changed) => {
-  const p = panel({ status: { ...standby, ...change } })
-  expect(p.fields().map(name => [p.label(name!), p.value(name!)])).toEqual([
-    ['remoteStr.haRole', 'remoteStr.haStandby'],
-    ['remoteStr.haVip', VIP],
-    ['remoteStr.haHere', 'remoteStr.' + here],
-    ['remoteStr.haChanged', 'remoteStr.' + changed],
-  ])
-  expect(p.w.text()).not.toContain('remoteStr.haConfig')
-  expect(p.w.find('.ant-tag').exists()).toBe(false)
-})
-
-it.each([['primary', primary], ['standby', standby]])('only super administrators can disable: %s', (_, status) => {
-  expect(panel({ status }).stop().text()).toBe('remoteStr.haDisable')
-  const viewer = panel({ status: { ...status, superAdmin: false } })
-  expect(viewer.stop().exists()).toBe(false)
-  expect(viewer.value('vip')).toBe(VIP)
-})
-it.each<[string, HaStatus, string, string]>([
-  ['primary', primary, 'haConfirm', 'haImpact'],
-  ['standby', standby, 'haLocalConfirm', 'haLocalImpact'],
-  ['detached', detached, 'haDetachedConfirm', 'haDetachedImpact'],
-])('confirmation text: %s', async (_, status, heading, impact) => {
-  await openDialog(panel({ status }))
-  expect(title()).toBe('remoteStr.' + heading)
-  expect(body()).toBe(`${impact} <${VIP}>`)
-  expect(ok().textContent).toBe('remoteStr.haDisable')
-  expect(ok().classList).toContain('ant-btn-dangerous')
-  expect(cancel().textContent).toBe('remoteStr.haCancel')
-  const described = document.querySelector('[role="dialog"]')!.getAttribute('aria-describedby')!
-  expect(document.getElementById(described)!.textContent).toBe(`${impact} <${VIP}>`)
-  expect(document.activeElement).toBe(cancel())
-  expect(legacyDisableHa).not.toHaveBeenCalled()
-})
-
-it.each<[string, HaStatus, HaDisableResult, [string, string][], [string, string][]]>([
-  ['both nodes', primary, {}, [['remoteStr.haDisabled', 'success']], []],
-  ['unreachable', primary, { partial: true, reason: 'unreachable' }, [[`haPrimaryOnly <${PEER}>`, 'info']], [['remoteStr.haPartial', 'error']]],
-  ['unconfirmed', primary, { partial: true, reason: 'unconfirmed' }, [], [['remoteStr.haPartial', 'error']]],
-  ['standby only', standby, { localOnly: true }, [['remoteStr.haLocalDone', 'success']], []],
-])('result survives the reload: %s', async (_, status, result, polite, urgent) => {
-  vi.mocked(legacyDisableHa).mockResolvedValue(result)
-  const p = panel({ status })
-  await disable(p)
-  expect(p.w.emitted('changed')).toHaveLength(1)
-  expect(isOpen(p)).toBe(false)
-  await p.w.setProps({ status: off })
-  expect(p.w.find('dl').exists()).toBe(false)
-  expect(p.notices('status')).toEqual(polite)
-  expect(p.notices('alert')).toEqual(urgent)
-  expect(document.activeElement!.textContent).toBe([...polite, ...urgent].map(([text]) => text).join(''))
-})
-it.each<[string, HaStatus, unknown, string]>([
-  ['backend message', primary, new ApiError('<b>失敗</b>'), '<b>失敗</b>'],
-  ['primary, empty message', primary, new ApiError('', 500), 'remoteStr.haDisableError'],
-  ['primary, timeout', primary, new DOMException('timed out', 'TimeoutError'), 'remoteStr.haDisableError'],
-  ['standby, network', standby, new TypeError('Failed to fetch'), 'remoteStr.haLocalError'],
-])('failure closes the dialog and shows the error: %s', async (_, status, error, text) => {
-  vi.mocked(legacyDisableHa).mockRejectedValue(error)
-  const p = panel({ status })
-  await disable(p)
-  expect(isOpen(p)).toBe(false)
-  expect(p.notices('alert')).toEqual([[text, 'error']])
-  expect(p.w.emitted('changed')).toHaveLength(1)
-  expect(p.stop().exists()).toBe(true)
-})
-it('expired session shows nothing', async () => {
-  vi.mocked(legacyDisableHa).mockRejectedValue(new SessionExpiredError())
-  const p = panel()
-  await disable(p)
-  expect(p.w.find('.ant-alert').exists()).toBe(false)
-  expect(isOpen(p)).toBe(false)
-  expect(p.w.emitted('changed')).toHaveLength(1)
-})
-it.each<[string, () => void, string]>([
-  ['failure', () => vi.mocked(legacyDisableHa).mockRejectedValue(new TypeError('Failed to fetch')), 'remoteStr.haDisableError'],
-  ['partial', () => vi.mocked(legacyDisableHa).mockResolvedValue({ partial: true, reason: 'unconfirmed' }), 'remoteStr.haPartial'],
-])('readings are unconfirmed after %s until the next status', async (_, arrange, text) => {
-  arrange()
-  const p = panel({ status: different })
-  await disable(p)
-  expect(p.value('vip')).toBe(VIP)
-  expect(p.value('holder')).toBe('remoteStr.haUnknown')
-  expect(p.value('config')).toBe('remoteStr.haUnknown')
-  expect(p.w.get('.ant-tag').classes()).not.toContain('ant-tag-success')
-  // 舊提示不顯示，也不是讀取失敗
-  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual([text])
-  await p.w.setProps({ status: { ...different } })
-  expect(p.value('holder')).toBe(`remoteStr.haPrimary ${SELF}`)
-  expect(p.value('config')).toBe('remoteStr.haDifferent')
-  expect(p.w.get('.ant-tag').classes()).toContain('ant-tag-success')
-  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual([text, 'haSync <remoteStr.asycSelect>'])
-})
-it('standby readings are unconfirmed after failure until the next status', async () => {
-  vi.mocked(legacyDisableHa).mockRejectedValue(new TypeError('Failed to fetch'))
-  const p = panel({ status: standby })
-  await disable(p)
-  expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haUnknown', 'remoteStr.haUnknown'])
-  await p.w.setProps({ status: { ...standby } })
-  expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haNo', 'remoteStr.haNo'])
-})
-it('results appear inside live regions that already exist, without nesting', async () => {
-  vi.mocked(legacyDisableHa).mockResolvedValue({ partial: true, reason: 'unreachable' })
-  const p = panel()
-  const regions = p.w.findAll('[role="alert"], [role="status"]').map(r => r.element)
-  await disable(p)
-  const now = p.w.findAll('[role="alert"], [role="status"]').map(r => r.element)
-  expect(now).toEqual(regions)
-  expect(now.some(r => r.querySelector('[role="alert"], [role="status"]'))).toBe(false)
-  expect(p.w.findAll('.ant-alert')).toHaveLength(2)
-})
-it('warnings appear inside a live region that existed before the panel', async () => {
-  const p = panel({ status: null })
-  const regions = p.w.findAll('[role="alert"]').map(r => r.element)
-  await p.w.setProps({ status: detached })
-  expect(regions).toContain(p.w.get('.ant-alert').element.closest('[role="alert"]'))
-})
-
-it('disabling moves focus to progress outside the busy container and blocks resend', async () => {
-  const request = pending()
-  const p = panel()
-  await disable(p)
-  expect(document.activeElement!.textContent).toBe('remoteStr.haDisabling')
-  expect(find('[aria-busy="true"]')!.contains(document.activeElement)).toBe(false)
-  expect(document.activeElement!.closest('[aria-busy]')).toBeNull()
-  expect(cancel().disabled).toBe(true)
+const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>('.ant-modal ' + selector)
+const ok = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!
+const keep = () => find<HTMLButtonElement>('.ant-modal-footer .ant-btn:not(.ant-btn-primary)')!
+/** 關窗後 DOM 還在（淡出），用 ant 的 open 判斷 */
+const isOpen = ({ w }: Panel) => w.findComponent({ name: 'AModal' }).props('open') as boolean
+async function disable(p: Panel) {
+  await p.click('ha-disable')
   ok().click()
   await flushPromises()
-  expect(legacyDisableHa).toHaveBeenCalledTimes(1)
-  request.resolve()
-  await flushPromises()
-  expect(isOpen(p)).toBe(false)
+}
+
+it.each<[string, HaStatus, (keyof typeof LABELS)[]]>([
+  ['off', offStatus, ['ha-request']],
+  ['pending', pendingStatus, ['ha-cancel-request']],
+  ['incoming', incomingStatus, ['ha-confirm']],
+  ['confirmed', confirmedStatus, []],
+  ['enabling', enablingStatus, []],
+  ['enabled', enabledStatus, ['ha-disable']],
+])('%s has at most one action', async (_, status, actions) => {
+  const { w, actions: shown } = await panel(status)
+  expect(shown()).toEqual(actions)
+  for (const action of actions) expect(w.get(`[data-action="${action}"]`).text()).toBe(LABELS[action])
 })
-it.each([
-  ['cancel button', () => cancel().click()],
-  ['corner X', () => find('.ant-modal-close')!.click()],
-  ['Esc', () => cancel().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))],
-  ['mask', () => document.querySelector<HTMLElement>('.ant-modal-wrap')!.click()],
-])('%s closes only when not disabling, and returns focus', async (_, close) => {
-  const p = panel()
-  await openDialog(p)
-  close()
-  await flushPromises()
-  expect(isOpen(p)).toBe(false)
-  expect(document.activeElement).toBe(p.stop().element)
-  expect(legacyDisableHa).not.toHaveBeenCalled()
-  pending()
-  await disable(p)
-  close()
-  await flushPromises()
-  expect(isOpen(p)).toBe(true)
+it.each([offStatus, pendingStatus, incomingStatus, enabledStatus])('only super administrators have an action: $phase', async status => {
+  expect((await panel({ ...status, superAdmin: false })).actions()).toEqual([])
 })
-it('confirmation text stays put while disabling, even if a reload sees the standby gone', async () => {
-  const request = pending()
-  const p = panel()
-  await disable(p)
-  await p.w.setProps({ status: detached })
-  expect(title()).toBe('remoteStr.haConfirm')
-  await p.w.setProps({ status: off })
-  expect(body()).toContain(`haImpact <${VIP}>`)
-  expect(isOpen(p)).toBe(true)
-  request.resolve({ partial: true, reason: 'unreachable' })
-  await flushPromises()
-  expect(p.notices('status')).toEqual([[`haPrimaryOnly <${PEER}>`, 'info']])
+const title = (w: Panel['w']) => w.get('#ha-title')
+const spinning = (w: Panel['w']) => w.find('.anticon-loading').exists()
+it.each<[string, HaStatus, string, string[], boolean]>([
+  ['off', offStatus, 'remoteStr.haOffTitle', ['remoteStr.haOffHelp'], false],
+  ['off for others', { ...offStatus, superAdmin: false }, 'remoteStr.haOffTitle', ['remoteStr.haOffHelp', 'remoteStr.haPermission'], false],
+  ['pending', pendingStatus, 'remoteStr.haPending', [`haPendingHint <${STANDBY_IP}>`], false],
+  ['incoming', incomingStatus, 'remoteStr.haIncoming', [`haIncomingHint <${PRIMARY_IP}>`], false],
+  ['incoming for others', { ...incomingStatus, superAdmin: false, request: null }, 'remoteStr.haOffTitle', ['remoteStr.haPermission'], false],
+  ['confirmed', confirmedStatus, 'remoteStr.haConfirmed', ['remoteStr.haConfirmedHint', 'remoteStr.haEnabling'], true],
+  ['enabling', enablingStatus, 'remoteStr.haEnablingTitle', ['remoteStr.haEnabling', 'remoteStr.haFirstCert'], true],
+])('%s has its title and text', async (_, status, heading, texts, busy) => {
+  const { w } = await panel(status)
+  expect(title(w).text()).toBe(heading)
+  expect(title(w).classes()).not.toContain('visually-hidden')
+  expect(w.attributes('aria-labelledby')).toBe('ha-title')
+  for (const text of texts) expect(w.text()).toContain(text)
+  expect(spinning(w)).toBe(busy)
+  expect(w.find('[data-field], [data-node]').exists()).toBe(false)
 })
-it('open confirmation follows the status until submitted', async () => {
-  const p = panel()
-  await openDialog(p)
-  await p.w.setProps({ status: detached })
-  expect(title()).toBe('remoteStr.haDetachedConfirm')
-  await p.w.setProps({ status: off })
-  await flushPromises()
-  expect(isOpen(p)).toBe(false)
-  // 停用鈕已經不在，也沒有結果
-  expect(document.activeElement).toBe(p.w.element)
+it('an enabled pair is named only for screen readers', async () => {
+  const { w } = await panel(enabledStatus)
+  expect(title(w).text()).toBe('remoteStr.haStatus')
+  expect(title(w).classes()).toContain('visually-hidden')
+})
+it.each<[string, HaStatus['lastResult'], string[]]>([
+  ['cancelled', { type: 'cancelled', cause: null, reason: null, standbyWritten: false }, ['remoteStr.haCancelled']],
+  ['expired', { type: 'expired', cause: null, reason: null, standbyWritten: false }, ['haExpiredLocal <30>']],
+  ['failed', { type: 'failed', cause: 'enable', reason: '檢查不過', standbyWritten: true },
+    ['remoteStr.haEnableFailed', '檢查不過', 'remoteStr.haNoRestore']],
+])('the last result is above the entry: %s', async (_, lastResult, texts) => {
+  const { w, actions } = await panel({ ...offStatus, lastResult })
+  expect(w.get('.ant-alert').findAll('.ant-alert-message > div').map(line => line.text())).toEqual(texts)
+  expect(title(w).text()).toBe('remoteStr.haOffTitle')
+  expect(actions()).toEqual(['ha-request'])
+})
+it('a single node can become the primary', async () => {
+  const { w, click } = await panel({ ...offStatus, candidates: [] })
+  await click('ha-request')
+  expect(w.emitted('request')).toHaveLength(1)
+})
+it('reports every status to the page', async () => {
+  const { w, next, wait } = await panel(offStatus)
+  expect(w.emitted('read')).toEqual([[offStatus]])
+  next(pendingStatus)
+  await wait(5)
+  expect(w.emitted('read')).toEqual([[offStatus], [pendingStatus]])
 })
 
-it('old result is cleared by the next click on disable', async () => {
-  vi.mocked(legacyDisableHa).mockRejectedValue(new ApiError('失敗'))
-  const p = panel()
-  await disable(p)
-  expect(p.w.text()).toContain('失敗')
-  await openDialog(p)
-  expect(p.w.text()).not.toContain('失敗')
+it.each<[string, HaStatus, number]>([
+  ['off', offStatus, 5], ['enabled', enabledStatus, 5],
+  ['pending', pendingStatus, 2], ['incoming', incomingStatus, 2], ['confirmed', confirmedStatus, 2], ['enabling', enablingStatus, 2],
+])('%s is read again at its own pace', async (_, status, seconds) => {
+  const { wait } = await panel(status)
+  expect(reads()).toBe(1)
+  await wait(seconds - 1)
+  expect(reads()).toBe(1)
+  await wait(1)
+  expect(reads()).toBe(2)
+  await wait(seconds)
+  expect(reads()).toBe(3)
 })
-it('old result is cleared only when failover is enabled again', async () => {
-  const p = panel()
-  await disable(p)
-  await p.w.setProps({ status: { ...primary } })
-  await p.w.setProps({ status: null })
-  await p.w.setProps({ status: { ...primary } })
-  expect(p.w.text()).toContain('remoteStr.haDisabled')
-  await p.w.setProps({ status: off })
-  await p.w.setProps({ status: null })
-  expect(p.w.text()).toBe('remoteStr.haDisabled')
-  await p.w.setProps({ status: primary })
-  expect(p.w.text()).not.toContain('remoteStr.haDisabled')
+it('the pace follows the phase', async () => {
+  const { wait, next } = await panel(offStatus)
+  next(pendingStatus)
+  await wait(5)
+  next(offStatus)
+  await wait(2)
+  expect(reads()).toBe(3)
+  await wait(4)
+  expect(reads()).toBe(3)
+  await wait(1)
+  expect(reads()).toBe(4)
 })
-it.each<[string, (request: ReturnType<typeof pending>) => void]>([
-  ['success', request => request.resolve()],
-  ['failure', request => request.reject(new ApiError('失敗'))],
-])('late %s does not touch another pair', async (_, settle) => {
-  const old = pending()
-  const p = panel()
-  await disable(p)
-  await p.w.setProps({ status: { ...primary, peerId: 'n3', peerIp: '192.0.2.13' } })
-  expect(isOpen(p)).toBe(false)
-  const current = pending()
-  await disable(p)
-  expect(legacyDisableHa).toHaveBeenCalledTimes(2)
-  settle(old)
+it('a round is skipped while the last read is pending', async () => {
+  const { wait } = await panel(pendingStatus)
+  const read = pendingRead()
+  await wait(2)
+  await wait(20)
+  expect(reads()).toBe(2)
+  await read.resolve(pendingStatus)
+  await wait(2)
+  expect(reads()).toBe(3)
+})
+it('reading stops when leaving the page', async () => {
+  const { w, wait } = await panel(enabledStatus)
+  w.unmount()
+  await wait(60)
+  expect(reads()).toBe(1)
+})
+
+it('nothing can be done before the first status', async () => {
+  const read = pendingRead()
+  const { w, actions } = await panel(offStatus)
+  expect(actions()).toEqual([])
+  expect(title(w).text()).toBe('menuStr.remote')
+  expect(w.get('[role="status"] .anticon-loading').element.parentElement!.textContent).toContain('remoteStr.haLoading')
+  await read.resolve(offStatus)
+  expect(actions()).toEqual(['ha-request'])
+  expect(w.text()).not.toContain('remoteStr.haLoading')
+})
+it('a first read that fails can only be tried again', async () => {
+  const p = await panel(new Error('boom'))
+  expect(title(p.w).text()).toBe('menuStr.remote')
+  expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual(['remoteStr.haLoadError'])
+  expect(p.w.text()).not.toContain('remoteStr.haLoading')
+  expect(p.w.findAll('button').map(b => b.text())).toEqual(['commonStr.retry'])
+  const read = pendingRead()
+  const retry = p.w.get<HTMLButtonElement>('[data-action="retry"]')
+  retry.element.focus()
+  await retry.trigger('click')
   await flushPromises()
-  expect(p.w.emitted('changed')).toHaveLength(1)
-  expect(p.w.find('.ant-alert').exists()).toBe(false)
+  expect(p.w.text()).toContain('remoteStr.haLoading')
+  expect(p.w.text()).not.toContain('remoteStr.haLoadError')
+  // 重試鈕不見了，焦點不能掉到 body
+  expect(document.activeElement).toBe(p.w.element)
+  await read.resolve(offStatus)
+  expect(p.actions()).toEqual(['ha-request'])
+})
+it('a failed read keeps the last picture without an action and can be retried', async () => {
+  const p = await panel(enabledStatus)
+  p.next(new Error('boom'))
+  await p.wait(5)
+  expect(p.value('vip')).toBe(VIP)
+  expect(p.w.text()).toContain('remoteStr.haLoadError')
+  expect(p.actions()).toEqual([])
+  p.next(enabledStatus)
+  await p.w.get('[data-action="retry"]').trigger('click')
+  await flushPromises()
+  expect(reads()).toBe(3)
+  expect(p.w.text()).not.toContain('remoteStr.haLoadError')
+  expect(p.actions()).toEqual(['ha-disable'])
+})
+it('an expired session is not a read error', async () => {
+  const { w } = await panel(new SessionExpiredError())
+  expect(w.text()).not.toContain('remoteStr.haLoadError')
+})
+it('losing this node after confirming is expected', async () => {
+  const p = await panel(confirmedStatus)
+  p.next(new Error('closed'))
+  await p.wait(2)
+  expect(p.w.text()).toContain('remoteStr.haConfirmed')
+  expect(p.w.text()).not.toContain('remoteStr.haLoadError')
+})
+it('a confirmation that went through waits for the primary even if this node closes at once', async () => {
+  const p = await panel(incomingStatus)
+  p.next(new Error('closed'))
+  p.w.vm.settled('confirm', { kind: 'ok' })
+  await flushPromises()
+  expect(p.w.text()).toContain('remoteStr.haConfirmed')
+  expect(p.w.text()).not.toContain('remoteStr.haLoadError')
+  expect(p.actions()).toEqual([])
+})
+it('a refused confirmation leaves no entry', async () => {
+  const p = await panel(incomingStatus)
+  await p.click('ha-confirm')
+  expect(p.w.emitted('confirm')).toHaveLength(1)
+  const read = pendingRead()
+  p.w.vm.settled('confirm', refused('沒有權限'))
+  await flushPromises()
+  expect(p.actions()).toEqual([])
+  expect(p.w.text()).toContain('沒有權限')
+  await read.resolve({ ...incomingStatus, superAdmin: false })
+  expect(p.actions()).toEqual([])
+  expect(p.w.text()).toContain('沒有權限')
+})
+it('after a refused confirmation the entry comes back only when a read still allows it', async () => {
+  const p = await panel(incomingStatus)
+  p.next(new Error('boom'))
+  p.w.vm.settled('confirm', refused())
+  await flushPromises()
+  expect(p.actions()).toEqual([])
+  p.next(incomingStatus)
+  await p.wait(2)
+  expect(p.actions()).toEqual(['ha-confirm'])
+})
+it.each<['request' | 'confirm', HaStatus]>([['request', offStatus], ['confirm', incomingStatus]])(
+  'an unknown %s result offers nothing until the status is read', async (action, status) => {
+    const p = await panel(status)
+    // 結果出來之前送出的讀取是舊狀態
+    const old = pendingRead()
+    await p.wait(5)
+    const read = pendingRead()
+    p.w.vm.settled(action, { kind: 'unknown' })
+    await flushPromises()
+    expect(p.actions()).toEqual([])
+    // 不說還沒啟用，也不說已經啟用
+    expect(title(p.w).text()).toBe('menuStr.remote')
+    expect(p.w.get('[role="alert"]').text()).toBe('remoteStr.haFailed')
+    expect(p.w.text()).toContain('remoteStr.haLoading')
+    await old.resolve(status)
+    expect(p.actions()).toEqual([])
+    await read.resolve(pendingStatus)
+    expect(p.actions()).toEqual(['ha-cancel-request'])
+    expect(p.w.text()).not.toContain('remoteStr.haFailed')
+  })
+
+it('cancelling the request needs no confirmation and is sent once', async () => {
+  let finish!: (result: HaResult) => void
+  vi.mocked(cancelRequest).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const p = await panel(pendingStatus)
+  await p.click('ha-cancel-request')
+  // 取消中沒有按鈕可以再按
+  expect(p.actions()).toEqual([])
+  expect(title(p.w).text()).toBe('remoteStr.haPending')
+  expect(document.activeElement!.textContent).toContain('remoteStr.haCancelling')
+  expect(spinning(p.w)).toBe(true)
+  expect(cancelRequest).toHaveBeenCalledTimes(1)
+  p.next(offStatus)
+  finish({ kind: 'ok' })
+  await flushPromises()
+  expect(reads()).toBe(2)
+  expect(p.actions()).toEqual(['ha-request'])
+  // 按下的那顆鈕已經不在
+  expect(document.activeElement).not.toBe(document.body)
+})
+it('the reason for not cancelling is shown', async () => {
+  vi.mocked(cancelRequest).mockResolvedValue(refused('<b>不能取消</b>'))
+  const p = await panel(pendingStatus)
+  await p.click('ha-cancel-request')
+  expect(p.w.text()).toContain('<b>不能取消</b>')
+  expect(p.actions()).toEqual(['ha-cancel-request'])
+})
+
+it('a request that may not be cancelled says so only while it is still waiting', async () => {
+  vi.mocked(cancelRequest).mockResolvedValue({ kind: 'unknown' })
+  const p = await panel(pendingStatus)
+  await p.click('ha-cancel-request')
+  expect(p.w.get('[role="alert"]').text()).toBe('remoteStr.haCancelError')
+  expect(title(p.w).text()).toBe('remoteStr.haPending')
+  expect(p.actions()).toEqual(['ha-cancel-request'])
+  p.next({ ...offStatus, lastResult: { type: 'cancelled', cause: null, reason: null, standbyWritten: false } })
+  await p.wait(2)
+  expect(p.w.text()).not.toContain('remoteStr.haCancelError')
+  expect(p.w.text()).toContain('remoteStr.haCancelled')
+})
+
+it('each node has only connection, Nginx and keepalived', async () => {
+  const { node } = await panel(enabledStatus)
+  for (const [role, ip] of [['primary', PRIMARY_IP], ['standby', STANDBY_IP]] as const) {
+    expect(node(role).text()).toContain(ip)
+    expect(node(role).findAll('dt').map(dt => dt.text())).toEqual(['remoteStr.haConn', 'remoteStr.nginxCol', 'remoteStr.haKeepalived'])
+    expect(node(role).findAll('dd').map(dd => dd.text())).toEqual(['remoteStr.online', 'remoteStr.running', 'remoteStr.running'])
+    expect(node(role).text()).not.toContain('remoteStr.haLastUpdate')
+  }
+  expect([node('primary').text().includes('remoteStr.haThisNode'), node('standby').text().includes('remoteStr.haThisNode')])
+    .toEqual([true, false])
+  expect([node('primary').text().includes('remoteStr.haHoldsVip'), node('standby').text().includes('remoteStr.haHoldsVip')])
+    .toEqual([true, false])
+})
+it('shows the VIP, where it is, the heartbeat and the sync state', async () => {
+  const p = await panel(enabledStatus)
+  expect(['vip', 'vip-at', 'heartbeat', 'sync'].map(p.value))
+    .toEqual([VIP, 'remoteStr.haPrimary', 'haHeartbeatOn <2.4>', 'remoteStr.haSyncDone'])
+  expect(p.w.get('[data-field="link"]').text()).toBe('haHeartbeatCenterOn <2.4>remoteStr.haAutoSync')
+})
+it('the card of the node that holds the VIP stands out', async () => {
+  const p = await panel(enabledStatus)
+  expect([p.node('primary').classes('hold'), p.node('standby').classes('hold')]).toEqual([true, false])
+  p.next({ ...enabledStatus, vipAt: 'standby', nodes: [{ ...primaryNode, vipHere: false }, { ...standbyNode, vipHere: true }] })
+  await p.wait(5)
+  expect(p.value('vip-at')).toBe('remoteStr.haStandby')
+  expect([p.node('primary').classes('hold'), p.node('standby').classes('hold')]).toEqual([false, true])
+})
+it.each<[string, Partial<HaSync>, string, string, string]>([
+  ['same', { state: 'same' }, 'remoteStr.haSyncDone', 'remoteStr.haAutoSync', 'ok'],
+  ['mail waiting', { state: 'same', mailPending: true }, 'remoteStr.haSmtpPending', 'remoteStr.haAutoSync', 'ok'],
+  ['changes not applied', { state: 'pendingApply' }, 'remoteStr.haSyncPendingApply', 'remoteStr.haAutoSync', 'ok'],
+  ['failed', { state: 'retrying' }, 'remoteStr.haSyncRetrying', 'remoteStr.haAutoSync', 'bad'],
+  ['failed and mail waiting', { state: 'retrying', mailPending: true }, 'remoteStr.haSyncRetrying remoteStr.haSmtpPending', 'remoteStr.haAutoSync', 'bad'],
+  ['paused', { state: 'paused' }, 'remoteStr.haSyncPausedRow', 'remoteStr.haSyncPaused', 'bad'],
+  ['syncing', { state: 'syncing' }, 'remoteStr.haSyncSyncing', 'remoteStr.haSyncSyncing', ''],
+  ['cannot tell', { state: 'unknown' }, 'remoteStr.haUndetermined', 'remoteStr.haUndetermined', 'warn'],
+])('sync in the row and between the nodes: %s', async (_, sync, row, center, tone) => {
+  const p = await panel({ ...enabledStatus, sync: { state: 'same', reason: null, mailPending: false, ...sync } })
+  expect(p.value('sync')).toBe(row)
+  expect(p.w.get('[data-field="link"]').text()).toBe('haHeartbeatCenterOn <2.4>' + center)
+  expect(p.w.get('[data-field="sync"]').classes().filter(name => ['ok', 'bad', 'warn'].includes(name)).join()).toBe(tone)
+  expect(p.w.get('[data-field="link"]').classes('syncing')).toBe(sync.state === 'syncing')
+  expect(p.w.find('[stroke-dasharray]').exists()).toBe(false)
+})
+it('the reason for not syncing is a warning above the nodes', async () => {
+  const { w } = await panel({ ...enabledStatus, sync: { state: 'retrying', reason: '重新載入失敗', mailPending: false } })
+  expect(w.get('[role="alert"]').text()).toBe('重新載入失敗')
+})
+it('a lost standby shows when it was last seen and no milliseconds', async () => {
+  const p = await panel(enabledStatus)
+  const region = p.w.get('[data-field="heartbeat"]')
+  expect(region.attributes('aria-live')).toBe('polite')
+  p.next(standbyDownStatus)
+  await p.wait(5)
+  expect(region.element.isConnected).toBe(true)
+  expect(region.text()).toBe('haHeartbeatOff <haSeconds <17>>')
+  expect(p.w.text()).not.toContain('haHeartbeatOn')
+  expect(p.w.text()).not.toContain('haHeartbeatCenterOn')
+  expect(p.node('standby').findAll('dd').map(dd => dd.text()))
+    .toEqual(['remoteStr.haUnreachableShort', 'remoteStr.unknown', 'remoteStr.unknown'])
+  expect(p.node('standby').get('time').attributes('datetime')).toBe(MEASURED_AT)
+  expect(p.node('standby').get('time').text()).toMatch(/^haLastUpdate <\d{4}-\d\d-\d\d \d\d:\d\d:\d\d>$/)
+  expect(p.node('standby').classes('down')).toBe(true)
+  expect(p.w.get('[data-field="link"]').text()).toBe('haHeartbeatCenterOff <haSeconds <17>>remoteStr.haSyncPaused')
+  expect(p.w.findAll('[data-field="link"] [stroke-dasharray]')).toHaveLength(2)
+  expect(p.w.text()).toContain(`haStandbyDown <${STANDBY_IP}>`)
+  p.next(enabledStatus)
+  await p.wait(5)
+  expect(region.text()).toBe('haHeartbeatOn <2.4>')
+})
+it('a node that was never measured has no last update', async () => {
+  const never: HaNode = { ...lostNode, updatedAt: null }
+  const { node } = await panel({ ...standbyDownStatus, nodes: [primaryNode, never] })
+  expect(node('standby').find('time').exists()).toBe(false)
+})
+it('two holders are the only warning', async () => {
+  const { w, value } = await panel(dualStatus)
+  expect(value('vip-at')).toBe('remoteStr.unknown')
+  expect(w.findAll('.ant-alert').map(a => a.text())).toEqual(['remoteStr.haDual'])
+  const stopped = { ...dualStatus, nodes: [primaryNode, { ...standbyNode, vipHere: true, nginx: false }] }
+  expect((await panel(stopped)).node('standby').text()).toContain('remoteStr.stopped')
+})
+it('syncing is announced politely and marked busy until it ends', async () => {
+  const sync = (state: HaSync['state']): HaStatus => ({ ...enabledStatus, sync: { state, reason: null, mailPending: false } })
+  const p = await panel(sync('same'))
+  const region = p.w.get('[data-field="sync"]')
+  expect(region.attributes('aria-live')).toBe('polite')
+  expect(region.attributes('aria-busy')).toBe('false')
+  expect(region.find('.anticon-loading').exists()).toBe(false)
+  p.next(sync('syncing'))
+  await p.wait(5)
+  expect(region.element.isConnected).toBe(true)
+  expect(region.text()).toBe('remoteStr.haSyncSyncing')
+  expect(region.attributes('aria-busy')).toBe('true')
+  expect(region.find('.anticon-loading').exists()).toBe(true)
+  p.next(sync('unknown'))
+  await p.wait(5)
+  expect(region.text()).toBe('remoteStr.haUndetermined')
+  expect(region.attributes('aria-busy')).toBe('false')
+  expect(region.find('.anticon-loading').exists()).toBe(false)
+})
+
+it('the second node never shows the addresses typed on the primary', async () => {
+  const { w } = await panel(incomingStatus)
+  expect(w.text()).toContain(`haIncomingHint <${PRIMARY_IP}>`)
+  expect(w.text()).not.toContain(VIP)
+  expect(w.text()).not.toContain(STANDBY_IP)
+})
+
+it('disabling asks first and names the VIP', async () => {
+  const p = await panel(enabledStatus)
+  await p.click('ha-disable')
+  expect(find('.ant-modal-title')!.textContent).toBe('remoteStr.haConfirm')
+  const described = document.querySelector('[role="dialog"]')!.getAttribute('aria-describedby')!
+  expect(document.getElementById(described)!.textContent).toBe(`haImpact <${VIP}>`)
+  expect(ok().textContent).toBe('remoteStr.haDisable')
+  expect(document.activeElement).toBe(keep())
+  expect(disableHa).not.toHaveBeenCalled()
+})
+it.each([
+  ['cancel button', () => keep().click()],
+  ['corner X', () => find('.ant-modal-close')!.click()],
+  ['Esc', () => keep().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))],
+  ['mask', () => document.querySelector<HTMLElement>('.ant-modal-wrap')!.click()],
+])('%s closes only when not disabling, sends nothing and returns focus', async (_, close) => {
+  const p = await panel(enabledStatus)
+  await p.click('ha-disable')
+  close()
+  await flushPromises()
+  expect(isOpen(p)).toBe(false)
+  expect(disableHa).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(p.w.get('[data-action="ha-disable"]').element)
+  vi.mocked(disableHa).mockReturnValueOnce(new Promise(() => {}))
+  await disable(p)
+  close()
+  ok().click()
+  await flushPromises()
   expect(isOpen(p)).toBe(true)
-  expect(document.activeElement!.textContent).toBe('remoteStr.haDisabling')
-  current.resolve({ partial: true, reason: 'unreachable' })
-  await flushPromises()
-  expect(p.notices('status')).toEqual([['haPrimaryOnly <192.0.2.13>', 'info']])
+  expect(disableHa).toHaveBeenCalledTimes(1)
+  expect(document.activeElement!.closest('[aria-busy]')).toBeNull()
 })
-it('editing the standby address while disabling keeps the late result', async () => {
-  const request = pending()
-  const p = panel()
+it.each<[string, HaStatus['lastResult'], string[]]>([
+  ['both nodes', { type: 'disabled', cause: null, reason: null, standbyWritten: false }, ['remoteStr.haDisabled']],
+  ['this node only', { type: 'disabledLocal', cause: 'unreachable', reason: '連不到備節點', standbyWritten: false },
+    ['連不到備節點', 'remoteStr.haCancelledLocal']],
+])('the result of disabling comes from the next status: %s', async (_, lastResult, texts) => {
+  const p = await panel(enabledStatus)
+  p.next({ ...offStatus, lastResult })
   await disable(p)
-  await p.w.setProps({ status: { ...primary, peerIp: '192.0.2.13' } })
-  expect(isOpen(p)).toBe(true)
-  request.resolve({ partial: true, reason: 'unconfirmed' })
-  await flushPromises()
-  expect(p.notices('alert')).toEqual([['remoteStr.haPartial', 'error']])
-})
-it('primary tells pairs apart by the VIP alone', async () => {
-  const request = pending()
-  const p = panel()
-  await disable(p)
-  await p.w.setProps({ status: { ...primary, vip: '192.0.2.101' } })
   expect(isOpen(p)).toBe(false)
-  request.resolve()
-  await flushPromises()
-  expect(p.w.find('.ant-alert').exists()).toBe(false)
-  expect(p.w.emitted('changed')).toHaveLength(1)
+  for (const text of texts) expect(p.w.text()).toContain(text)
+  expect(p.actions()).toEqual(['ha-request'])
+  expect(document.activeElement).not.toBe(document.body)
 })
-it('standby tells pairs apart by the primary address', async () => {
-  const request = pending()
-  const p = panel({ status: standby })
+it('an unknown result of disabling offers nothing until the status is read', async () => {
+  vi.mocked(disableHa).mockResolvedValue({ kind: 'unknown' })
+  const p = await panel(enabledStatus)
+  const read = pendingRead()
   await disable(p)
-  await p.w.setProps({ status: { ...standby, peerIp: '192.0.2.13' } })
   expect(isOpen(p)).toBe(false)
-  request.resolve({ localOnly: true })
+  expect(p.actions()).toEqual([])
+  expect(p.w.get('[role="alert"]').text()).toBe('remoteStr.haDisableError')
+  expect(title(p.w).text()).toBe('menuStr.remote')
+  expect(p.w.text()).toContain('remoteStr.haLoading')
+  expect(p.w.find('[data-node]').exists()).toBe(false)
+  await read.reject(new Error('boom'))
+  expect(p.actions()).toEqual([])
+  expect(p.w.text()).toContain('remoteStr.haLoadError')
+  expect(p.w.text()).not.toContain('remoteStr.haLoading')
+  await p.wait(5)
+  expect(p.actions()).toEqual(['ha-disable'])
+  expect(p.w.text()).not.toContain('remoteStr.haDisableError')
+})
+it('the reason for not disabling stays until the next action', async () => {
+  vi.mocked(disableHa).mockResolvedValue(refused())
+  const p = await panel(enabledStatus)
+  await disable(p)
+  await p.wait(5)
+  expect(p.w.text()).toContain('不能這樣做')
+  await p.click('ha-disable')
+  expect(p.w.text()).not.toContain('不能這樣做')
+})
+it('an open confirmation closes when the pair is gone or is another one', async () => {
+  for (const status of [offStatus, { ...enabledStatus, vip: '192.0.2.101' }, { ...enabledStatus, peerId: 'n3' }]) {
+    const p = await panel(enabledStatus)
+    await p.click('ha-disable')
+    p.next(status)
+    await p.wait(5)
+    expect(isOpen(p)).toBe(false)
+    expect(document.activeElement).not.toBe(document.body)
+    p.w.unmount()
+  }
+})
+it('a late refusal for the previous pair is not shown on the new one', async () => {
+  let finish!: (result: HaResult) => void
+  vi.mocked(disableHa).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const p = await panel(enabledStatus)
+  await disable(p)
+  p.next({ ...enabledStatus, vip: '192.0.2.101' })
+  await p.wait(5)
+  expect(isOpen(p)).toBe(false)
+  finish(refused())
   await flushPromises()
-  expect(p.w.find('.ant-alert').exists()).toBe(false)
+  expect(p.w.text()).not.toContain('不能這樣做')
+  expect(p.actions()).toEqual(['ha-disable'])
+})
+it('warnings appear inside a live region that already exists', async () => {
+  const p = await panel(enabledStatus)
+  const regions = p.w.findAll('[role="alert"], [role="status"]').map(r => r.element)
+  p.next(dualStatus)
+  await p.wait(5)
+  expect(regions).toContain(p.w.get('.ant-alert').element.closest('[role="alert"]'))
+  expect(regions.some(r => r.querySelector('[role="alert"], [role="status"]'))).toBe(false)
 })

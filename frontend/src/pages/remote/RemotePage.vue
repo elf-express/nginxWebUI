@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Switch, Tag, Typography } from 'ant-design-vue'
 import PageFrame from '../../shared/components/PageFrame.vue'
 import PlainTable from '../../shared/components/PlainTable.vue'
 import PreviewModal from '../../shared/components/PreviewModal.vue'
 import { confirmAction, confirmDelete } from '../../shared/confirm'
-import { SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
 import { notifyError } from '../../shared/notify'
 import { buildTree, descendantIds, toPickerNodes, type PickerNode } from '../../shared/tree'
@@ -19,7 +18,6 @@ import {
   changeTo, delGroup, delRemote, fetchDetail, fetchGroupDetail, fetchGroupTree, fetchPageData,
   fetchRows, readLocalConf, readRemoteConf, setMonitor,
 } from './api'
-import { fetchHaStatus } from './haApi'
 import { directCounts, haRowState, nginxState, rowActions, statusState } from './rows'
 import type { GroupForm, HaStatus, RemotePageData, RemoteRow, ServerForm } from './types'
 
@@ -38,7 +36,6 @@ const opening = ref(false)
 const pending = ref(new Set<string>())
 
 async function load() {
-  void readHa()
   try {
     const [data, list] = await Promise.all([fetchPageData(), fetchRows()])
     page.value = data
@@ -49,6 +46,10 @@ async function load() {
   }
 }
 onMounted(load)
+function reload() {
+  void haPanel.value?.read()
+  void load()
+}
 
 async function refreshRows() {
   dialog.value = undefined
@@ -60,12 +61,8 @@ async function refreshRows() {
   }
 }
 
-const HA_POLL_MS = 30_000
+/** 主備區最後一次讀到的狀態 */
 const haStatus = shallowRef<HaStatus | null>(null)
-/** 再上一次成功讀到的狀態 */
-const haPrev = shallowRef<HaStatus | null>(null)
-const haAfterSync = ref(false)
-const haLoadError = ref(false)
 const haOpen = ref(false)
 const haRow = shallowRef<RemoteRow | null>(null)
 const haPanel = ref<InstanceType<typeof HaStatusPanel> | null>(null)
@@ -79,65 +76,29 @@ const haState = (record: Record<string, unknown>) => haRowState(record as unknow
   superAdmin: !!page.value?.superAdmin, haEnabled: haEnabled.value, haPeerId: haPeerId.value,
 })
 
-/** 只採用最後發出的那一次；停用前發出的讀取晚回來時是舊狀態 */
-let haRequest = 0
-let haReading = false
-/** 同步完還沒有成功讀到狀態 */
-let haSynced = false
-async function readHa(afterSync = false) {
-  const request = ++haRequest
-  haReading = true
-  if (afterSync) haSynced = true
-  try {
-    const status = await fetchHaStatus()
-    if (request !== haRequest) return
-    haPrev.value = haStatus.value
-    haStatus.value = status ?? null
-    haAfterSync.value = haSynced
-    haSynced = false
-    haLoadError.value = false
-  } catch (e) {
-    // 登入過期時頁面正在轉到登入頁
-    if (request === haRequest && !(e instanceof SessionExpiredError)) haLoadError.value = true
-  } finally {
-    if (request === haRequest) haReading = false
-  }
-}
-
-let haTimer: ReturnType<typeof setInterval> | undefined
 watch(haEnabled, enabled => {
-  clearInterval(haTimer)
-  if (!enabled) return
-  haTimer = setInterval(() => {
-    if (!haReading) void readHa()
-  }, HA_POLL_MS)
   // 入口鈕即將停用，焦點留在上面會掉到 body
-  if ((document.activeElement as HTMLElement | null)?.dataset.action === 'ha-enable') void nextTick(focusHaPanel)
-})
-onBeforeUnmount(() => {
-  clearInterval(haTimer)
-  haRequest++
+  if (enabled && (document.activeElement as HTMLElement | null)?.dataset.action === 'ha-enable') void nextTick(focusHaPanel)
 })
 
-const focusHaPanel = () => haPanel.value?.$el.focus()
+const focusHaPanel = () => haPanel.value?.focus()
 let haEntry: HTMLButtonElement | undefined
-/** 啟用成功觸發的那次讀取 */
-let haEnabledRequest = 0
+/** 啟用成功觸發的那次讀取還沒回來 */
+let haRereading = false
 function openHa(id: string, event: MouseEvent) {
   haRow.value = rows.value.find(row => row.id === id) ?? null
   haEntry = event.currentTarget as HTMLButtonElement
-  // 啟用前的同步與接下來這一組配對無關
-  haSynced = false
   haOpen.value = true
 }
-function onHaEnabled() {
-  void readHa()
-  haEnabledRequest = haRequest
+async function onHaEnabled() {
+  haRereading = true
+  await haPanel.value?.read()
+  haRereading = false
 }
 function closeHa() {
   haOpen.value = false
   // 啟用逾時或斷線時後端可能已經啟用，更早發出的讀取可能是舊狀態；只有啟用成功後的那次還在讀才不必重讀
-  if (!(haReading && haRequest === haEnabledRequest)) void readHa()
+  if (!haRereading) void haPanel.value?.read()
   void nextTick(() => haEntry?.isConnected && !haEntry.disabled ? haEntry.focus() : focusHaPanel())
 }
 
@@ -237,13 +198,10 @@ function remove(id: string) {
 <template>
   <PageFrame title-key="menuStr.remote">
     <!-- 不用 PageFrame 的 loadError 與 toolbar：前者會卸載狀態區，停用結果就不見了；後者排在狀態區前面 -->
-    <HaStatusPanel
-      ref="haPanel" :status="haStatus" :prev="haPrev" :after-sync="haAfterSync" :load-error="haLoadError"
-      @changed="readHa()"
-    />
+    <HaStatusPanel ref="haPanel" @read="haStatus = $event" />
     <Alert v-if="loadError" type="error" show-icon :message="t('spaStr.loadFailed')">
       <template #action>
-        <Button size="small" @click="load">{{ t('spaStr.reload') }}</Button>
+        <Button size="small" @click="reload">{{ t('spaStr.reload') }}</Button>
       </template>
     </Alert>
     <template v-else>
@@ -323,7 +281,7 @@ function remove(id: string) {
       <PreviewModal :open="preview !== undefined" :text="preview" @close="preview = undefined" />
     </template>
     <!-- 送出中也可能遇到清單載入失敗，要留著才收得到結果 -->
-    <AsycModal :open="asycOpen" @close="asycOpen = false" @done="readHa(true)" />
+    <AsycModal :open="asycOpen" @close="asycOpen = false" @done="haPanel?.read()" />
     <HaEnableModal
       :open="haOpen" :row="haRow" :mail-missing="!!haStatus?.mailMissing" @enabled="onHaEnabled" @close="closeHa"
     />
