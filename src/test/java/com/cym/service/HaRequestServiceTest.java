@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.file.Files;
@@ -339,16 +340,38 @@ class HaRequestServiceTest {
 	void setUp() throws IOException {
 		first = new Node(PRIMARY);
 		second = new Node(STANDBY);
-		second.listen(0);
-		first.listen(port());
+		listenOnSamePort();
+	}
+
+	/** 第二台取得的隨機埠，在第一台的位址上可能已被別的行程占用：關掉第二台、換一個埠再試 */
+	private void listenOnSamePort() throws IOException {
+		for (int left = 20;; left--) {
+			second.listen(0);
+			try {
+				first.listen(port());
+				return;
+			} catch (BindException e) {
+				second.server.stop(0);
+				if (left == 1) {
+					throw e;
+				}
+			}
+		}
 	}
 
 	@AfterEach
 	void tearDown() {
-		first.answerProbe.countDown();
-		second.answerProbe.countDown();
-		first.server.stop(0);
-		second.server.stop(0);
+		// setUp 中途失敗時可能還沒有節點或伺服器，不可以再丟 NPE 蓋掉原因
+		for (Node node : Arrays.asList(first, second)) {
+			if (node != null) {
+				node.answerProbe.countDown();
+			}
+		}
+		for (Node node : Arrays.asList(first, second)) {
+			if (node != null && node.server != null) {
+				node.server.stop(0);
+			}
+		}
 		executor.shutdownNow();
 	}
 
