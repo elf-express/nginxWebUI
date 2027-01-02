@@ -488,6 +488,20 @@ class HaServiceReleaseTest {
 		assertEquals(List.of(), steps);
 	}
 
+	/** E-1018：取消途中的標記跟著清掉，留著的話下一組主備會以為備機已經放掉；結果一起寫入 */
+	@Test
+	void clear_dropsTheCancelMarks_andWritesTheResult() throws Exception {
+		enable();
+		settings.set("ha.pairKey", "k");
+		settings.set("ha.disabling", "true");
+		settings.set("ha.peerReleased", "true");
+		service.clear(Map.of("ha.lastResult", "r"));
+		assertEquals(Map.of("ha.lastResult", "r"), stored());
+
+		service.clear();
+		assertEquals(Map.of("ha.lastResult", "r"), stored(), "結果留到下次送出要求");
+	}
+
 	@Test
 	void clear_keepsReleasePending() throws Exception {
 		enable();

@@ -24,11 +24,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -74,6 +76,11 @@ class HaControllerDisableTest {
 	private static final String UNREACHABLE = "{\"partial\":true,\"reason\":\"unreachable\"}";
 	private static final String UNCONFIRMED = "{\"partial\":true,\"reason\":\"unconfirmed\"}";
 	private static final String LOCAL_ONLY = "{\"localOnly\":true}";
+	/** 記下來的結果；cause 是 {@link #UNREACHABLE}、{@link #UNCONFIRMED} 的原因，兩台都解除時是 null */
+	private static final String RESULT = "ha.lastResult";
+	/** 取消途中的標記：不再同步與換授權、備機已經確認放掉 */
+	private static final String DISABLING = "ha.disabling=true";
+	private static final String PEER_RELEASED = "ha.peerReleased=true";
 	private static final String PENDING = "ha.releasePending";
 	private static final String CONF = "keepalived.conf";
 	private static final String REQUEST = "release.req";
@@ -101,14 +108,20 @@ class HaControllerDisableTest {
 	/** 寫過或刪過的 key；測試沒有 JdbcTemplate，整批寫入也會逐筆走到 set、remove */
 	private final List<String> settingWrites = new ArrayList<>();
 	private final SettingService settings = new SettingService() {
+		/** 記憶體的替身不能同時讀寫，所以都鎖住 */
 		@Override
-		public void set(String key, String value) {
+		public synchronized String get(String key) {
+			return super.get(key);
+		}
+
+		@Override
+		public synchronized void set(String key, String value) {
 			settingWrites.add(key);
 			super.set(key, value);
 		}
 
 		@Override
-		public void remove(String key) {
+		public synchronized void remove(String key) {
 			settingWrites.add(key);
 			super.remove(key);
 		}
@@ -120,6 +133,8 @@ class HaControllerDisableTest {
 	private final Admin limitedAdmin = new Admin();
 	private final HaController controller = new HaController();
 	private final HaSyncService syncService = new HaSyncService();
+	/** 備機收到請求時，這一台的取消標記 */
+	private volatile String disablingAtCall;
 	private final ScheduleTask task = new ScheduleTask();
 
 	/** 開著時設定檔一刪掉就回執 VIP 已放掉；關著代表服務停了，或 VIP 還在網卡上 */
@@ -145,10 +160,10 @@ class HaControllerDisableTest {
 		}
 
 		@Override
-		public void clear() {
+		public void clear(Map<String, String> extra) {
 			steps.add("clear");
 			evidenceAtClear = evidence();
-			super.clear();
+			super.clear(extra);
 		}
 
 		@Override
@@ -165,6 +180,8 @@ class HaControllerDisableTest {
 			try (exchange) {
 				calls.add(new Call(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
 						new String(exchange.getRequestBody().readAllBytes(), UTF_8), haFiles()));
+				// 控制器在等這個回覆，不會同時讀寫
+				disablingAtCall = settings.get("ha.disabling");
 				if (slowReply) {
 					awaitReplyNow();
 				}
@@ -203,9 +220,7 @@ class HaControllerDisableTest {
 		ReflectUtil.setFieldValue(peers, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(peers, "settingService", settings);
 		controller.haPeerService = peers;
-		HaRequestService requests = new HaRequestService();
-		ReflectUtil.setFieldValue(requests, "settingService", settings);
-		controller.haRequestService = requests;
+		controller.haRequestService = newRequestService();
 		ReflectUtil.setFieldValue(task, "haPeerService", peers);
 		controller.haService = service;
 		controller.haSyncService = syncService;
@@ -239,14 +254,44 @@ class HaControllerDisableTest {
 	void disable_onPrimary_releasesBoth() throws Exception {
 		assertPrimaryDisabled(BOTH, "兩台都確認");
 		// 備機收到請求時主機還沒動：主機先放的話，備機會接手 VIP
-		assertEquals(List.of(new Call("POST", RELEASE, "creditKey=k1", List.of(CONF))), calls);
+		assertSameContent(List.of(new Call("POST", RELEASE, "creditKey=k1", List.of(CONF))), calls, "備機收到的請求不符");
+		assertEquals("true", disablingAtCall, "請備機放掉之前就要停止同步");
 
 		// 帶超管的 creditKey 呼叫，沒有 session
 		enableWithConf("master");
 		assertDisabled(withKey(credits.make(superAdmin.getId())), BOTH, "超管的 creditKey");
 		assertEquals(2, calls.size());
-		assertEquals(List.of(), settingRows());
+		assertOnlyResultLeft(BOTH, "超管的 creditKey");
 		assertEquals(List.of(), haFiles());
+	}
+
+	/** 兩個分頁同時按：後到的不可以再問備機，也不可以在清完之後留下標記或蓋掉結果 */
+	@Test
+	void disable_whileAnotherIsRunning_denied() throws Exception {
+		enableWithConf("master");
+		slowReply = true;
+		Future<?> running = executor.submit(() -> {
+			assertDisabled(BOTH, "先按的");
+			return null;
+		});
+		for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3); calls.isEmpty() && System.nanoTime() < end;) {
+			Thread.sleep(5);
+		}
+		assertEquals(1, calls.size());
+
+		FakeContext context = as(superAdmin);
+		ContextHolder.currentSet(context);
+		JsonResult<?> second = controller.disable();
+		assertFalse(second.isSuccess());
+		assertEquals(messages.get("remoteStr.haChecking"), second.getMsg());
+		assertEquals(1, calls.size());
+
+		replyNow.countDown();
+		running.get(20, TimeUnit.SECONDS);
+		assertOnlyResultLeft(BOTH, "先按的");
+		// 做完之後可以再按
+		assertDisabled(LOCAL_ONLY, "沒有啟用");
+		assertOnlyResultLeft(BOTH, "結果不變");
 	}
 
 	@Test
@@ -277,7 +322,7 @@ class HaControllerDisableTest {
 		remote.setPort(open);
 		sql.deleteById(remote.getId(), Remote.class);
 		assertPrimaryDisabled(UNREACHABLE, "節點已刪除");
-		assertEquals(List.of(), calls);
+		assertSameContent(List.of(), calls, "備機不該收到請求");
 
 		assertTrue(HaController.isConnectFailure(new IORuntimeException(new UnknownHostException("standby"))));
 		assertTrue(HaController.isConnectFailure(new IORuntimeException(new NoRouteToHostException("No route to host"))));
@@ -336,16 +381,38 @@ class HaControllerDisableTest {
 		Path child = file(REQUEST).resolve("child");
 		Files.createDirectories(child);
 		assertError("remoteStr.haDisableError");
-		assertEquals(before, settingRows());
+		List<String> marked = withMarks(before);
+		assertSameContent(marked, settingRows(), "設定不符");
 		assertEquals(List.of(CONF, REQUEST), haFiles());
+		assertEquals(1, calls.size());
 		Files.delete(child);
 		Files.delete(file(REQUEST));
 
+		// 備機已經確認過，它也已經不認得這一台，不可以再問
 		assertError("remoteStr.haDisableError");
-		assertEquals(withPending(before), settingRows());
+		assertSameContent(withPending(marked), settingRows(), "設定不符");
 		assertEquals(List.of(REQUEST), haFiles());
 		assertEquals(List.of(), steps);
+		assertEquals(1, calls.size());
+	}
+
+	/** 備機沒有確認、主機自己也沒放掉：再按一次要重問備機 */
+	@Test
+	void disable_standbyNotConfirmed_retryAsksAgain() throws Exception {
+		enableWithConf("master");
+		serviceDown();
+		List<String> before = settingRows();
+		replyBody = NOT_RELEASED;
+		assertError("remoteStr.haDisableError");
+		List<String> expected = new ArrayList<>(before);
+		expected.add(DISABLING);
+		assertSameContent(withPending(expected), settingRows(), "設定不符");
+
+		answer();
+		replyBody = RELEASED;
+		assertDisabled(BOTH, "重按時備機放掉了");
 		assertEquals(2, calls.size());
+		assertOnlyResultLeft(BOTH, "重按時備機放掉了");
 	}
 
 	@Test
@@ -358,8 +425,9 @@ class HaControllerDisableTest {
 
 		assertDisabled(BOTH, "回執晚到後重按");
 		assertCompletedWith(evidence);
-		// 重按時備機也要再確認一次，它可能是第一次之後才放掉
-		assertEquals(List.of(RELEASE, RELEASE), calls.stream().map(Call::uri).toList());
+		assertOnlyResultLeft(BOTH, "回執晚到後重按");
+		// 第一次就確認過的備機不再問，就算它現在連不上
+		assertSameContent(List.of(RELEASE), calls.stream().map(Call::uri).toList(), "備機收到的請求不符");
 	}
 
 	@Test
@@ -397,54 +465,57 @@ class HaControllerDisableTest {
 		List<String> before = settingRows();
 		serviceDown();
 		assertError("remoteStr.haDisableError");
-		assertEquals(withPending(before), settingRows(), "沒停用完，重試前還要用");
+		assertSameContent(withPending(withMarks(before)), settingRows(), "沒停用完，重試前還要用");
 
 		answer();
 		assertDisabled(BOTH, "完成");
-		assertEquals(kept, settingRows());
+		assertSameContent(kept, withoutResult(), "設定不符");
 	}
 
+	/** E-1018：只解除備機的話主機會繼續持有 VIP，所以一律到主機取消 */
 	@Test
-	void disable_onStandby_localOnly() throws Exception {
+	void disable_onStandby_denied() throws Exception {
 		enableWithConf("backup");
 		// 就算留著節點 id，備機也不呼叫對方
 		settings.set("ha.peerId", remote.getId());
-		assertDisabled(LOCAL_ONLY, "備機");
-		assertEquals(DONE, steps);
-		assertEquals(1, requestsWritten);
-		assertEquals(List.of(), settingRows());
-		assertEquals(List.of(), haFiles());
-
-		assertDisabled(LOCAL_ONLY, "沒有啟用");
-		assertEquals(1, requestsWritten);
-		assertEquals(List.of(), settingRows());
-		assertEquals(List.of(), calls);
+		List<String> before = settingRows();
+		settingWrites.clear();
+		assertError("remoteStr.haPrimaryDisables");
+		assertEquals(List.of(), settingWrites);
+		assertSameContent(before, settingRows(), "設定不符");
+		assertEquals(List.of(CONF), haFiles());
+		assertEquals(0, requestsWritten);
+		assertEquals(List.of(), steps);
+		assertSameContent(List.of(), calls, "備機不該收到請求");
 	}
 
 	@Test
-	void disable_onStandby_notReleased_error() throws Exception {
-		enableWithConf("backup");
-		settings.set("ha.peerId", remote.getId());
-		serviceDown();
-		List<String> before = settingRows();
-		Path child = file(REQUEST).resolve("child");
-		Files.createDirectories(child);
-		assertError("remoteStr.haLocalError");
-		assertEquals(before, settingRows());
-		assertEquals(List.of(CONF, REQUEST), haFiles());
-		Files.delete(child);
-		Files.delete(file(REQUEST));
+	void disable_notEnabled_localOnly() throws Exception {
+		assertDisabled(LOCAL_ONLY, "沒有啟用");
+		assertEquals(0, requestsWritten);
+		assertSameContent(List.of(), settingRows(), "設定不符");
+		assertSameContent(List.of(), calls, "備機不該收到請求");
+	}
 
+	/** 備機照主機的要求解除了，但還沒確認放掉 VIP：這時已經不是備機，在它的畫面按才能接著確認 */
+	@Test
+	void disable_afterStandbyReleasedWithoutReceipt_finishesLater() throws Exception {
+		enableWithConf("backup");
+		serviceDown();
+		ContextHolder.currentSet(as(superAdmin));
+		controller.release();
+		List<String> left = withPending(List.of());
+		assertSameContent(left, settingRows(), "設定不符");
 		assertError("remoteStr.haLocalError");
-		assertEquals(withPending(before), settingRows());
-		assertEquals(List.of(REQUEST), haFiles());
-		assertEquals(List.of(), steps);
+		assertSameContent(left, settingRows(), "設定不符");
 
 		answer();
 		List<String> evidence = evidence();
+		steps.clear();
 		assertDisabled(LOCAL_ONLY, "回執晚到後重按");
 		assertCompletedWith(evidence);
-		assertEquals(List.of(), calls);
+		assertSameContent(List.of(), settingRows(), "設定不符");
+		assertSameContent(List.of(), calls, "備機不該收到請求");
 	}
 
 	@Test
@@ -462,7 +533,7 @@ class HaControllerDisableTest {
 		assertNotNull(settings.get("ha.configCheckTime"));
 
 		assertDisabled(BOTH, "停用");
-		assertEquals(kept, settingRows());
+		assertSameContent(kept, withoutResult(), "設定不符");
 	}
 
 	/** E-1004：正在背景啟用時不能停用，回目前的階段 */
@@ -480,7 +551,7 @@ class HaControllerDisableTest {
 		assertEquals("enabling", output.path("obj").path("phase").textValue());
 		assertEquals(List.of(), settingWrites);
 		assertEquals(List.of(), steps);
-		assertEquals(List.of(), calls);
+		assertSameContent(List.of(), calls, "備機不該收到請求");
 	}
 
 	@Test
@@ -501,7 +572,7 @@ class HaControllerDisableTest {
 			assertEquals(List.of(), settingWrites);
 			assertEquals(List.of(CONF), haFiles());
 			assertEquals(List.of(), steps);
-			assertEquals(List.of(), calls);
+			assertSameContent(List.of(), calls, "備機不該收到請求");
 		}
 	}
 
@@ -513,8 +584,44 @@ class HaControllerDisableTest {
 		assertDisabled(expected, reason);
 		assertEquals(DONE, steps, reason);
 		assertEquals(written + 1, requestsWritten, reason);
-		assertEquals(List.of(), settingRows(), reason);
+		assertOnlyResultLeft(expected, reason);
 		assertEquals(List.of(), haFiles(), reason);
+		settings.remove(RESULT);
+	}
+
+	/** 設定只剩這次的結果；讀的是新建的服務物件，和重新啟動後一樣。只給超管看 */
+	private void assertOnlyResultLeft(String disabled, String reason) throws IOException {
+		assertEquals(List.of(RESULT), sql.findAll(Setting.class).stream().map(Setting::getKey).toList(), reason);
+		String cause = JSON.readTree(disabled).path("reason").textValue();
+		ObjectNode expected = JSON.createObjectNode();
+		expected.put("type", cause == null ? "disabled" : "disabledLocal");
+		expected.put("cause", cause);
+		expected.put("reason", cause == null ? null
+				: "unreachable".equals(cause) ? messages.get("remoteStr.haPrimaryOnly").replace("{0}", "192.0.2.13")
+						: messages.get("remoteStr.haPartial"));
+		expected.put("standbyWritten", cause != null);
+		HaRequestService restarted = newRequestService();
+		assertEquals(expected, JSON.readTree(JSON.writeValueAsString(restarted.status(true).get("lastResult"))), reason);
+		assertNull(restarted.status(false).get("lastResult"), reason);
+	}
+
+	private HaRequestService newRequestService() {
+		HaRequestService requests = new HaRequestService();
+		ReflectUtil.setFieldValue(requests, "settingService", settings);
+		ReflectUtil.setFieldValue(requests, "haService", service);
+		ReflectUtil.setFieldValue(requests, "m", messages);
+		return requests;
+	}
+
+	private List<String> withoutResult() {
+		return settingRows().stream().filter(row -> !row.startsWith(RESULT + "=")).toList();
+	}
+
+	/** 備機已經確認、這一台還沒放掉時多出來的設定 */
+	private static List<String> withMarks(List<String> rows) {
+		List<String> marked = new ArrayList<>(rows);
+		marked.addAll(List.of(DISABLING, PEER_RELEASED));
+		return marked;
 	}
 
 	/** 看實際送出的 JSON，整份相符：多出任何欄位都會失敗 */
@@ -548,7 +655,7 @@ class HaControllerDisableTest {
 		assertEquals(evidence, evidenceAtClear);
 		assertEquals(DONE, steps);
 		assertEquals(1, requestsWritten);
-		assertEquals(List.of(), settingRows());
+		assertSameContent(List.of(), withoutResult(), "設定不符");
 		assertEquals(List.of(), haFiles());
 	}
 
@@ -591,6 +698,11 @@ class HaControllerDisableTest {
 	/** 整張 setting 表；轉成字串，之後改了資料列也不會跟著變 */
 	private List<String> settingRows() {
 		return sql.findAll(Setting.class).stream().map(row -> row.getKey() + "=" + row.getValue()).toList();
+	}
+
+	/** 設定列有授權、備機收到的請求有 creditKey：整份比對，但失敗時只說哪裡不符，不印內容 */
+	private static void assertSameContent(Object expected, Object actual, String what) {
+		assertTrue(expected.equals(actual), what);
 	}
 
 	private List<String> haFiles() throws IOException {

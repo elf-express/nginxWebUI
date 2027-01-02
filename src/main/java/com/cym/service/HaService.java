@@ -80,6 +80,10 @@ public class HaService {
 	private static final String FIRST_CERT_PENDING = "ha.firstCertPending";
 	private static final String CERT_PUSH_PENDING = "ha.certPushPending";
 	private static final String CERT_PUSH_IDS = "ha.certPushIds";
+	/** 主機正在取消主備：從按下去到解除完成都是 true，這段時間不可以再同步或換授權 */
+	public static final String DISABLING = "ha.disabling";
+	/** 取消途中備機已經確認放掉。它這時已經不認得主機，主機自己沒放掉而再按一次時不可以再問它 */
+	public static final String PEER_RELEASED = "ha.peerReleased";
 	/** 還沒確認的釋放請求的 id；解除之後仍要能確認，所以 clear 不清它 */
 	private static final String RELEASE_PENDING = "ha.releasePending";
 
@@ -301,11 +305,16 @@ public class HaService {
 
 	/** 移除這一組配對的設定，包含專用授權與還沒完成的要求；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
 	public void clear() {
+		clear(Map.of());
+	}
+
+	/** 同上，extra 是跟著在同一個交易寫入的設定，例如這次解除的結果：中斷時不會已經解除卻沒有結果 */
+	public void clear(Map<String, String> extra) {
 		Set<String> keys = new HashSet<>(HaPeerService.PAIR_KEYS);
 		keys.addAll(List.of(ENABLED, ROLE, VIP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
 				CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS, HaRequestService.REQUEST_KEY,
-				HaRequestService.INCOMING_KEY));
-		settingService.applyChanges(Map.of(), keys);
+				HaRequestService.INCOMING_KEY, DISABLING, PEER_RELEASED));
+		settingService.applyChanges(extra, keys);
 		refreshPort();
 		writeHubSlot();
 	}

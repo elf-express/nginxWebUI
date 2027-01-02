@@ -179,7 +179,25 @@ Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the 
 2. Sign in as a super administrator on the first host, the one that will be the primary. Enter the IP of the primary, the IP of the backup and the VIP, and submit. Nothing is enabled yet: the request waits for the second host. It expires after 30 minutes, and you can cancel it on the first host until then.
 3. Sign in as a super administrator on the second host, the backup, and enter the same three IPs to confirm. The pair is enabled only when all three match. You do not have to register the other host or enter its account first. If a check fails or an address differs, the pair is not enabled and the page shows the reason.
 
-**Disable:** disable it in the status area of the "Remote Server" page on the primary; both hosts then release the VIP. If the primary cannot reach the backup, only the primary is released and the backup may still take over the VIP, so disable it on the same page of the backup as well. If you disable it only on the backup, the primary keeps the VIP; to enable it again, first disable it on the primary.
+**Disable:** it can only be disabled in the status area of the "Remote Server" page on the primary. The primary first asks the backup to leave the pair and then leaves it as well, so both hosts release the VIP. If the primary cannot reach the backup, or gets no confirmation from it, only the primary is released and the page shows the reason. The backup may then still have the pair settings and take over the VIP; release it as described next.
+
+**Releasing the backup when the primary is lost:** while the pair is enabled, the web UI of the backup is closed. If the primary is lost for good, or the backup did not confirm when you disabled the pair, run this on the server of the backup:
+
+```bash
+docker exec nginxwebui sh -c 'cd /home && java -jar nginxWebUI.jar $BOOT_OPTIONS --project.haRelease=true'
+echo $?
+```
+
+- `0`: this host has released the VIP, and the pair settings and credential are removed. Accounts and all other settings are unchanged. Shortly afterwards you can open the web UI at the backup's own IP. A host that is not in a pair also returns `0`.
+- `1`: `keepalived` did not confirm that it released the VIP, so the pair settings were kept. Check with `docker ps` that `nginxwebui-keepalived` is running, then run the command again.
+
+The command does not stop the running nginxWebUI and does not affect your sites. If the primary still works, disable the pair on its page as well, otherwise it keeps the VIP.
+
+**Recovering from an expired credential:** if the pair was enabled with an older version and the credential between the two hosts had already expired when you upgraded, synchronization is paused and cannot resume by itself. Follow these steps in order. The VIP is down until the pair is enabled again, so plan for it:
+
+1. Run the command above on the server of the backup. Continue only when it returns `0`.
+2. Disable the pair on the "Remote Server" page of the primary. The page says that it cannot confirm the backup, because the backup has already left the pair; nothing more is needed.
+3. Enable the pair again with steps 2 and 3 of "Deploy and enable".
 
 **Limits and what is not supported:**
 
@@ -236,6 +254,7 @@ Launch parameters:
 | `--init.admin` | (empty, set via UI) | Initial admin name |
 | `--init.pass` | (empty, set via UI) | Initial admin password |
 | `--project.findPass` | false | true prints password and exits (rescue) |
+| `--project.haRelease` | false | true takes this host out of its pair and exits (see [Two hosts with a VIP](#two-hosts-with-a-vip)) |
 
 Full parameters: [CLAUDE.md](./CLAUDE.md).
 

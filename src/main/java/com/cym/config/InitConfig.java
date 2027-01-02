@@ -2,8 +2,11 @@ package com.cym.config;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.nio.file.Path;
@@ -36,6 +39,7 @@ import com.cym.service.CreditService;
 import com.cym.service.CrowdSecNginxConf;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaService;
 import com.cym.service.NginxDocService;
 import com.cym.service.NginxService;
 import com.cym.service.QpsMonitorConf;
@@ -100,8 +104,12 @@ public class InitConfig {
 	UploadTicketService uploadTicketService;
 	@Inject
 	HaPortGuard haPortGuard;
+	@Inject
+	HaService haService;
 	@Inject("${project.findPass}")
 	Boolean findPass;
+	@Inject("${project.haRelease:false}")
+	Boolean haRelease;
 	@Inject("${spring.database.type}")
 	String databaseType;
 
@@ -141,6 +149,11 @@ public class InitConfig {
 		if (findPass) {
 			resetAllPasswords();
 			System.exit(1);
+		}
+
+		// E-1018：解除這一台的主備後結束；要在網頁與排程啟動之前
+		if (haRelease) {
+			System.exit(releaseHa() ? 0 : 1);
 		}
 
 		// E-1018：備機重新啟動後，對外開始服務之前就要知道連接埠要關閉
@@ -534,6 +547,27 @@ public class InitConfig {
 			System.out.println(m.get("adminStr.name") + ":" + admin.getName() + " " + m.get("adminStr.pass") + ":" + randomPass);
 		}
 		creditService.revokeAll();
+	}
+
+	/**
+	 * 主機損壞時在備機的主機上解除：放掉 VIP、清掉主備設定與授權，帳號與其他設定不變。沒有主備也算成功。
+	 * 沒有等到 keepalived 的回執就保留設定，再執行一次會接著確認。執行中的程式由排程重讀設定後開放連接埠。
+	 */
+	boolean releaseHa() {
+		boolean released = false;
+		try {
+			released = haService.releaseVip();
+			if (released) {
+				haService.clear();
+				haService.completeRelease();
+			}
+		} catch (IOException e) {
+			logger.error("cannot release the VIP", e);
+		}
+		// 容器裡沒有設定語系時 System.out 印不出中文，固定用 UTF-8；不關閉，它就是標準輸出
+		new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8)
+				.println(m.get(released ? "remoteStr.haReleaseDone" : "remoteStr.haReleaseFailed"));
+		return released;
 	}
 
 	void clearRemotePasswords() {

@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -44,6 +45,7 @@ import com.cym.config.VersionConfig;
 import com.cym.controller.adminPage.HaController;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
+import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
 import com.cym.service.HaRequestService.HaRequest;
@@ -1226,6 +1228,62 @@ class HaRequestServiceTest {
 		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
 		restarted.endInterrupted();
 		assertEquals("enabling", first.requests.phase(), "只在啟動之後看一次");
+	}
+
+	/** E-1018：真的啟用兩台再從主機取消；結果重新啟動後仍在，下次送出要求時才清掉 */
+	@Test
+	void disable_releasesBoth_andKeepsTheResultUntilTheNextRequest() throws Exception {
+		useBackground(new CountDownLatch(0));
+		requested();
+		assertNull(confirm(PRIMARY, STANDBY, VIP).key());
+		finishBackground();
+		assertPaired();
+
+		// 備機自己不能取消，兩台都不變
+		Map<String, String> before = withoutKeys(second);
+		assertEquals(second.text("haPrimaryDisables", null), disable(second).path("msg").textValue());
+		assertEquals(before, withoutKeys(second));
+		assertPaired();
+
+		assertEquals(json("{'partial':false}"), disable(first).path("obj"));
+		assertBothOff();
+		assertEquals(1, second.received(RELEASE).size());
+		JsonNode result = json("{'type':'disabled','cause':null,'reason':null,'standbyWritten':false}");
+		assertEquals(result, first.status(true).get("lastResult"));
+		assertTrue(second.status(true).path("lastResult").isNull());
+
+		HaRequestService restarted = new HaRequestService();
+		restarted.settingService = first.settings;
+		restarted.haService = first.ha;
+		restarted.m = first.messages;
+		restarted.clock = now::get;
+		assertEquals(result, json(JSON.valueToTree(restarted.status(true)).toString()).get("lastResult"));
+
+		requested();
+		assertTrue(first.status(true).path("lastResult").isNull());
+	}
+
+	/** 超管在 node 的畫面按「取消主備」；控制器沒有自己輸出時由框架輸出回傳值 */
+	private JsonNode disable(Node node) throws IOException {
+		Admin admin = new Admin();
+		admin.setType(0);
+		node.sql.insertOrUpdate(admin);
+		FakeContext context = new FakeContext("/adminPage/remote/ha/disable").method("POST").session("admin", admin);
+		ContextHolder.currentSet(context);
+		try {
+			JsonResult<?> result = node.controller.disable();
+			return JSON.readTree(context.getRendered() ? context.outputText() : JSON.writeValueAsString(result));
+		} finally {
+			ContextHolder.currentRemove();
+		}
+	}
+
+	/** 測試失敗時會印出來，所以不含授權 */
+	private static Map<String, String> withoutKeys(Node node) {
+		Map<String, String> rows = new TreeMap<>(node.rows());
+		rows.remove("ha.pairKey");
+		rows.remove("ha.authPass");
+		return rows;
 	}
 
 	/** 接上真的背景啟用；go 放開之前不會開始 */

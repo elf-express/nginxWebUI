@@ -58,6 +58,10 @@ public class HaRequestService {
 	static final String INCOMING_KEY = "ha.incoming";
 	static final String LAST_RESULT_KEY = "ha.lastResult";
 
+	/** 取消主備時備機沒有確認放掉 VIP 的兩種原因：連不上，或連上了但沒有收到確認。前端依它顯示不同的警告 */
+	public static final String UNREACHABLE = "unreachable";
+	public static final String UNCONFIRMED = "unconfirmed";
+
 	static final long UNCONFIRMED_LIMIT_MS = TimeUnit.MINUTES.toMillis(30);
 	static final long CONFIRMED_LIMIT_MS = TimeUnit.MINUTES.toMillis(15);
 
@@ -656,6 +660,23 @@ public class HaRequestService {
 			interruptedChecked.set(false);
 			throw e;
 		}
+	}
+
+	/**
+	 * 主機取消主備後要記下的結果，交給 {@link HaService#clear(Map)} 和解除一起寫入。
+	 * cause 是備機沒有確認的原因（{@link #UNREACHABLE} 或 {@link #UNCONFIRMED}），兩台都解除時是 null。
+	 */
+	public Map<String, String> disabledResult(String cause) {
+		LastResult result;
+		if (cause == null) {
+			result = new LastResult("disabled", null, null, false);
+		} else {
+			Reason reason = UNREACHABLE.equals(cause) ? new Reason(MSG + "haPrimaryOnly", settingService.get("ha.peerIp"))
+					: new Reason(MSG + "haPartial", null);
+			// 備機可能還留著主備設定
+			result = new LastResult("disabledLocal", cause, reason, true);
+		}
+		return Map.of(LAST_RESULT_KEY, toJson(result));
 	}
 
 	private static LastResult failed(String cause, String key, String arg, boolean standbyWritten) {

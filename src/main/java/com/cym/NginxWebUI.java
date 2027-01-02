@@ -27,23 +27,8 @@ public class NginxWebUI {
 	static Logger logger = LoggerFactory.getLogger(NginxWebUI.class);
 
 	public static void main(String[] args) {
-		boolean findPass = false;
-		// 與另一個實例並存時(E2E 另起的第二個 server)不殺同名 jar 進程
-		boolean skipKillSelf = false;
-
-		if (args != null) {
-			for (String arg : args) {
-				if (arg.equals("--project.findPass=true")) {
-					findPass = true;
-				}
-				if (arg.equals("--project.skipKillSelf=true")) {
-					skipKillSelf = true;
-				}
-			}
-		}
-
 		try {
-			if (!findPass && !skipKillSelf) {
+			if (replacesOldVersion(args)) {
 				// 尝试杀掉旧版本
 				killSelf(args);
 
@@ -55,6 +40,19 @@ public class NginxWebUI {
 		}
 
 		Solon.start(NginxWebUI.class, args, NginxWebUI::configure);
+	}
+
+	/** 要不要停掉執行中的舊版本、刪掉舊 jar：做完就結束的參數，以及與另一個實例並存時(E2E 另起的第二個 server)都不可以 */
+	static boolean replacesOldVersion(String[] args) {
+		if (args != null) {
+			for (String arg : args) {
+				if (arg.equals("--project.findPass=true") || arg.equals("--project.haRelease=true")
+						|| arg.equals("--project.skipKillSelf=true")) {
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 
 	/** 外掛啟動前的初始化；測試也呼叫這裡，確認註冊有效 */

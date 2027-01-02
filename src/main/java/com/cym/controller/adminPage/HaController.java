@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.noear.snack4.Feature;
 import org.noear.snack4.ONode;
@@ -59,9 +60,6 @@ public class HaController extends BaseController {
 	private static final List<String> HOST_FIELDS = List.of("hostExists", "hostFresh", "interfaces", "enabled", "role", "state",
 			"vipHere", "version");
 	private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-	/** 備機沒確認放掉 VIP 的兩種原因，前端依它顯示不同的警告 */
-	private static final String UNREACHABLE = "unreachable";
-	private static final String UNCONFIRMED = "unconfirmed";
 
 	@Inject
 	HaService haService;
@@ -84,6 +82,8 @@ public class HaController extends BaseController {
 	int releaseConnectTimeoutMs = 3_000;
 	/** 要比備機等回執的上限（HaService.releaseWaitMs，10 秒）長 */
 	int releaseReadTimeoutMs = 15_000;
+	/** 同時只取消一次：後到的會再問已經解除的備機，也會在清完之後又寫入取消的標記 */
+	private final ReentrantLock disabling = new ReentrantLock();
 
 	/** 這一台的主備狀態、設定是否一致、心跳與兩台的服務，登入即可讀；這一台是主機時多回 peer（備機的狀態） */
 	@Mapping("status")
@@ -303,8 +303,8 @@ public class HaController extends BaseController {
 	}
 
 	/**
-	 * 停用主備；只限超管。主機連備機一起解除，備機沒確認時回 partial 與 reason；備機只解除自己。正在背景啟用時不能停用，回目前的 phase。
-	 * 這一台沒確認放掉 VIP 就回錯誤、設定留著，再按一次會接著確認。
+	 * 停用主備；只限超管，只能在主機按。連備機一起解除，備機沒確認時只解除主機，回 partial 與 reason；結果也記下來，重新整理後看得到。
+	 * 正在背景啟用時不能停用，回目前的 phase。這一台沒確認放掉 VIP 就回錯誤、設定留著，再按一次會接著確認，已經確認的備機不重問。
 	 */
 	@Mapping("disable")
 	public JsonResult disable() {
@@ -314,9 +314,24 @@ public class HaController extends BaseController {
 		if ("enabling".equals(haRequestService.phase())) {
 			return renderResult(new HaRequestService.Result("remoteStr.haChecking", null, Map.of()));
 		}
-		boolean master = "master".equals(settingService.get("ha.role"));
+		if (!disabling.tryLock()) {
+			return renderError(m.get("remoteStr.haChecking"));
+		}
+		try {
+			return disableNow(settingService.get("ha.role"));
+		} finally {
+			disabling.unlock();
+		}
+	}
+
+	private JsonResult disableNow(String role) {
+		if ("backup".equals(role)) {
+			// 只解除備機的話主機不知道，會繼續持有 VIP
+			return renderError(m.get("remoteStr.haPrimaryDisables"));
+		}
+		boolean master = "master".equals(role);
 		// 先請備機放掉：主機先放的話，備機會接手 VIP
-		String reason = master ? releasePeer(haPeerService.peer()) : null;
+		String reason = master ? releaseStandby() : null;
 		boolean released = false;
 		try {
 			released = haService.releaseVip();
@@ -326,7 +341,7 @@ public class HaController extends BaseController {
 		if (!released) {
 			return renderError(m.get(master ? "remoteStr.haDisableError" : "remoteStr.haLocalError"));
 		}
-		haService.clear();
+		haService.clear(master ? haRequestService.disabledResult(reason) : Map.of());
 		haService.completeRelease();
 		Map<String, Object> obj = new LinkedHashMap<>();
 		if (master) {
@@ -451,10 +466,23 @@ public class HaController extends BaseController {
 		return HaSyncService.postPeer(remote, "/adminPage/remote/ha/host", Map.of());
 	}
 
+	/** 主機取消的第一步：停止同步再請備機解除，回傳沒有確認的原因。上次已經確認過就不再問，它解除後不會再接受這一台 */
+	private String releaseStandby() {
+		settingService.set(HaService.DISABLING, "true");
+		if ("true".equals(settingService.get(HaService.PEER_RELEASED))) {
+			return null;
+		}
+		String reason = releasePeer(haPeerService.peer());
+		if (reason == null) {
+			settingService.set(HaService.PEER_RELEASED, "true");
+		}
+		return reason;
+	}
+
 	/** 請備機解除；確認放掉回 null，否則回原因。不用 postPeer：它等不到備機的上限，也分不出兩種原因 */
 	private String releasePeer(Remote remote) {
 		if (remote == null) {
-			return UNREACHABLE;
+			return HaRequestService.UNREACHABLE;
 		}
 		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, "/adminPage/remote/ha/release"))
 				.form(HaPeerService.form(remote, Map.of())).setConnectionTimeout(releaseConnectTimeoutMs)
@@ -467,10 +495,10 @@ public class HaController extends BaseController {
 				}
 			}
 			logger.warn("the standby did not confirm the VIP release, HTTP {}", response.getStatus());
-			return UNCONFIRMED;
+			return HaRequestService.UNCONFIRMED;
 		} catch (Exception e) {
 			logger.warn("cannot confirm the VIP release on the standby", e);
-			return isConnectFailure(e) ? UNREACHABLE : UNCONFIRMED;
+			return isConnectFailure(e) ? HaRequestService.UNREACHABLE : HaRequestService.UNCONFIRMED;
 		}
 	}
 
