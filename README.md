@@ -184,7 +184,7 @@ Two nginxWebUI hosts can share one VIP. The primary normally holds it. When the 
 **Limits and what is not supported:**
 
 - When the two hosts cannot reach each other, both may hold the VIP. A setup with only two hosts cannot prevent this; the page only shows a warning.
-- The configuration is not synchronized automatically. After a change, synchronize it by hand on the "Nginx Failover" page; the backup then checks and applies it and reloads nginx by itself. Certificates are the only exception: while the pair is enabled only the primary renews them, and a renewed certificate is pushed to the backup automatically. A certificate issued for the first time still has to be synchronized by hand.
+- The configuration is synchronized only from the primary to the backup, so make every change on the primary. Each time the primary applies its configuration successfully, the backup receives it, checks and applies it and reloads nginx by itself; there is no manual synchronization. If it fails, the "Nginx Failover" page shows the reason and it is retried automatically. Text edited directly in the file on the "Enable config" page is not synchronized. While the pair is enabled only the primary renews certificates, and a renewed certificate is pushed to the backup automatically.
 - The CrowdSec ban list, WAF tuning, logs and statistics do not move to the backup.
 - There is no button to switch by hand, and the backup's web UI has no extra "this is the backup" notice.
 - More than two hosts, a VIP across subnets and an IPv6 VIP are not supported.

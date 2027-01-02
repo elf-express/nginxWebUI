@@ -14,30 +14,6 @@ export interface RemoteRow {
   select: boolean | null
 }
 
-export interface RemotePageData {
-  projectVersion: string
-  startCmds: string[]
-  stopCmds: string[]
-  superAdmin: boolean
-}
-
-export interface ServerForm {
-  id: string
-  descr: string
-  protocol: 'http' | 'https'
-  parentId: string | null
-  ip: string
-  port: string
-  name: string
-  pass: string
-}
-
-export interface GroupForm {
-  id: string
-  name: string
-  parentId: string | null
-}
-
 /** ha/status 的回應；沒有啟用時主備欄位都是 null */
 export interface HaStatus {
   enabled: boolean

@@ -5,7 +5,7 @@ import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
 import { disableHa, type HaDisableResult } from './haApi'
 import { haView } from './haView'
-import { ASYC_DATA_LABEL, type AsycData } from './opsApi'
+import { ASYC_DATA_LABEL, type AsycData } from './haLabels'
 import type { HaStatus } from './types'
 
 const props = defineProps<{ status: HaStatus | null; prev: HaStatus | null; afterSync: boolean; loadError: boolean }>()
