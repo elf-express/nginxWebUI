@@ -71,3 +71,40 @@ test('nginxwebui carries the install mark', () => {
   assert.deepEqual(servicesWith('project.upgraderInstalled'), ['nginxwebui']);
   assert.match(service('nginxwebui'), /^ {6}project\.upgraderInstalled: "true"$/m);
 });
+
+// 覆寫檔漏掉資料卷時，結束的 down -v 會刪到主機上真正的備份
+test('crowdsec scripts isolate the upgrader', () => {
+  const start = '--profile security up -d nginxwebui postgres crowdsec';
+  const expected = {
+    'crowdsec-admin-e2e.sh': [start, 'up -d --no-deps nginxwebui'],
+    'crowdsec-challenge-e2e.sh': [start],
+    'crowdsec-e2e.sh': [start, 'up -d nginxwebui postgres'],
+    'crowdsec-guard-e2e.sh': [start],
+    'crowdsec-normal-check.sh': [start],
+    'crowdsec-waf-events-e2e.sh': [start],
+    'crowdsec-waf-tuning-e2e.sh': [start],
+  };
+  const dir = path.join(root, 'docker/test');
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => /^crowdsec-.*(e2e|normal-check)\.sh$/.test(name)).sort(), Object.keys(expected));
+  const wrong = [];
+  for (const [name, commands] of Object.entries(expected)) {
+    const script = fs.readFileSync(path.join(dir, name), 'utf8');
+    const ups = [...script.matchAll(/^[^#\n]*\bdc (.*?\bup\b[^>\n]*?) *>/gm)].map((m) => m[1]);
+    if (ups.join('\n') !== commands.join('\n')) wrong.push(`${name}: ${ups.join(' | ')}`);
+    const volumes = block(script.match(/\/override\.yml" <<EOF\n([\s\S]*?)\nEOF\n/)[1], 'volumes', 0);
+    for (const volume of ['upgrade', 'backup']) {
+      if (!volumes.includes(`\n  nginxwebui_${volume}:\n    name: \${PROJECT}_${volume}`)) wrong.push(`${name}: nginxwebui_${volume} is not renamed`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('dev overlay uses the local build', () => {
+  const dev = block(fs.readFileSync(path.join(root, 'docker/docker-compose.dev.yml'), 'utf8'), 'services', 0);
+  const pulls = (name) => (block(dev, name, 2) || '').match(/^ {4}pull_policy: (\S+)$/m)?.[1];
+  assert.match(block(dev, 'nginxwebui', 2), /^ {4}build:$/m);
+  assert.deepEqual(['nginxwebui', 'upgrader', 'keepalived'].map(pulls), [undefined, 'never', 'never']);
+  for (const name of ['upgrader', 'keepalived']) {
+    assert.doesNotMatch(block(dev, name, 2), /^ {4}(build|image):/m);
+  }
+});
