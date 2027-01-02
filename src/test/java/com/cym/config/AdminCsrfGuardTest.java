@@ -227,6 +227,14 @@ class AdminCsrfGuardTest {
 		}
 	}
 
+	@Test
+	void upgradeStatusIsReadOnlyButStartNeedsPostWithToken() {
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("GET", "/adminPage/update/status", false, TOKEN, null));
+		assertEquals(Verdict.METHOD_NOT_ALLOWED, AdminCsrfGuard.check("GET", "/adminPage/update/start", false, TOKEN, TOKEN));
+		assertEquals(Verdict.TOKEN_REJECTED, AdminCsrfGuard.check("POST", "/adminPage/update/start", false, TOKEN, null));
+		assertEquals(Verdict.ALLOW, AdminCsrfGuard.check("POST", "/adminPage/update/start", false, TOKEN, TOKEN));
+	}
+
 	/** 以反射列出 adminPage 控制器的全部路由（小寫、無結尾斜線） */
 	static Set<String> adminRoutes() {
 		Set<String> routes = new TreeSet<>();

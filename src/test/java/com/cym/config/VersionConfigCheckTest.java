@@ -135,6 +135,40 @@ class VersionConfigCheckTest {
 		}
 	}
 
+	/** E-1014：只有換掉網址（測試與試車）時，啟動就先查一次 */
+	@Test
+	void releaseUrlReplacesTheSourceAndIsCheckedAtStartup() throws IOException {
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/latest", exchange -> {
+			try (exchange) {
+				exchange.sendResponseHeaders(200, 0);
+				exchange.getResponseBody().write(BODY.replace("9.9.9", "999.0.0").getBytes(StandardCharsets.UTF_8));
+			}
+		});
+		server.start();
+		try {
+			VersionConfig replaced = new VersionConfig();
+			replaced.releaseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/latest";
+			replaced.afterInjection();
+			assertEquals("999.0.0", replaced.getNewVersion().getVersion());
+		} finally {
+			server.stop(0);
+		}
+
+		int[] fetched = new int[1];
+		VersionConfig normal = new VersionConfig() {
+			@Override
+			String fetchLatest() {
+				fetched[0]++;
+				return BODY;
+			}
+		};
+		normal.releaseUrl = "";
+		normal.afterInjection();
+		assertEquals(0, fetched[0]);
+		assertNull(normal.getNewVersion());
+	}
+
 	@Test
 	void latestUrlConstant() {
 		assertEquals("https://api.github.com/repos/elf-express/nginxWebUI/releases/latest", VersionConfig.LATEST_URL);

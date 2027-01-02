@@ -12,6 +12,7 @@ import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
 import org.codehaus.plexus.util.xml.pull.XmlPullParserException;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Init;
+import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,11 +21,17 @@ import com.cym.utils.GithubReleaseFetcher;
 import com.cym.utils.ReleaseVersion;
 import com.cym.utils.SystemTool;
 
+import cn.hutool.core.util.StrUtil;
+
 @Component
 public class VersionConfig {
 	Logger logger = LoggerFactory.getLogger(VersionConfig.class);
 
 	public static final String LATEST_URL = "https://api.github.com/repos/elf-express/nginxWebUI/releases/latest";
+
+	/** 換掉查新版的網址，只給測試與試車用；空的就查正式的 Release */
+	@Inject("${project.releaseUrl:}")
+	String releaseUrl;
 
 	volatile Version newVersion;
 
@@ -38,6 +45,10 @@ public class VersionConfig {
 		} catch (Exception e) {
 			logger.info(e.getMessage(), e);
 		}
+		// 平常等每天 0 點的排程；測試不能等
+		if (StrUtil.isNotBlank(releaseUrl)) {
+			checkVersion();
+		}
 	}
 
 	public Version getNewVersion() {
@@ -45,7 +56,7 @@ public class VersionConfig {
 	}
 
 	String fetchLatest() {
-		return GithubReleaseFetcher.fetch(LATEST_URL);
+		return GithubReleaseFetcher.fetch(StrUtil.isBlank(releaseUrl) ? LATEST_URL : releaseUrl);
 	}
 
 	public void checkVersion() {

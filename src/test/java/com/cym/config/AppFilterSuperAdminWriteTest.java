@@ -243,7 +243,7 @@ class AppFilterSuperAdminWriteTest {
 	void writePathsAreTheFourGeoEndpoints() {
 		// 整份清單精確相等：E-554 的 geo 四條，加 E-616 的 denyAllow 四條與 asn 九條、E-617 的 cert 十二條、E-647 的四頁二十九條、E-739 的 monitor／dashboard 三條、
 		// E-746 的 server 十一條與 root 兩條、E-743 的 conf／bak／http／ai 二十條與 /api/nginx、/api/basic 六條、
-		// E-952 的 wafWebhook 三條（方法名稱沿用 E-554）；加路徑時同步擴充
+		// E-952 的 wafWebhook 三條、E-1014 的 update/start（方法名稱沿用 E-554）；加路徑時同步擴充
 		assertEquals(Set.of("/adminpage/geoip/download", "/adminpage/geoip/downloadcloudflare",
 				"/adminpage/geo/addover", "/adminpage/geo/del", "/adminpage/denyallow/addover",
 				"/adminpage/denyallow/del", "/api/denyallow/insertorupdate", "/api/denyallow/del",
@@ -280,7 +280,7 @@ class AppFilterSuperAdminWriteTest {
 				"/adminpage/ai/applyfix", "/api/nginx/replace", "/api/nginx/check", "/api/nginx/reload",
 				"/api/nginx/runnginxcmd", "/api/basic/insertorupdatehttp", "/api/basic/delhttp",
 				"/adminpage/crowdsecguard/wafwebhook/settings", "/adminpage/crowdsecguard/wafwebhook/save",
-				"/adminpage/crowdsecguard/wafwebhook/test"),
+				"/adminpage/crowdsecguard/wafwebhook/test", "/adminpage/update/start"),
 				AppFilter.SUPER_ADMIN_WRITE_PATHS);
 	}
 

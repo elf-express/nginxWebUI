@@ -333,7 +333,9 @@ public class AppFilter implements Filter {
 			"/api/basic/delhttp",
 			// E-952：WAF Webhook 設定與測試傳送；網址可能帶權杖，讀取也限超管
 			"/adminpage/crowdsecguard/wafwebhook/settings", "/adminpage/crowdsecguard/wafwebhook/save",
-			"/adminpage/crowdsecguard/wafwebhook/test");
+			"/adminpage/crowdsecguard/wafwebhook/test",
+			// E-1014：線上升版；controller 還會要求登入中的 session 與密碼
+			"/adminpage/update/start");
 
 	static boolean requiresSuperAdminWrite(String path) {
 		return SUPER_ADMIN_WRITE_PATHS.contains(normalizedPath(path));
@@ -426,9 +428,11 @@ public class AppFilter implements Filter {
 		return (value.startsWith("/") ? "/" : "") + String.join("/", segments);
 	}
 
+	/** 更新相關的端點一律由本機回應；轉發的話，按下升級會升到選定的節點 */
 	static boolean isLocalUpdatePath(String path) {
 		String normalized = normalizedPath(path);
-		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update");
+		return normalized.equals("/adminpage/main/autoupdate") || normalized.equals("/adminpage/conf/update")
+				|| normalized.startsWith("/adminpage/update/");
 	}
 
 	/** E-825：舊頁網址（{@link #normalizedPath} 之後完全相等）對應的 Vue 頁；不是舊頁網址回 null */

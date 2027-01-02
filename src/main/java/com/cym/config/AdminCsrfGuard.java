@@ -80,7 +80,9 @@ public final class AdminCsrfGuard {
 			"/adminpage/export/dataexport", "/adminpage/export/logexport", "/adminpage/export/pagedata", "/adminpage/log/down",
 			"/adminpage/remote/src",
 			// 外框資料
-			"/adminpage/shell/bootstrap");
+			"/adminpage/shell/bootstrap",
+			// 線上升版的進度
+			"/adminpage/update/status");
 
 	private static final SecureRandom RANDOM = new SecureRandom();
 

@@ -390,6 +390,30 @@ class AppFilterTest {
 		}
 	}
 
+	/** E-1014：升版端點一律由本機回應，包含 E-1015 才有的 peer；名稱相近的照舊轉發 */
+	@Test
+	void upgradeEndpointsStayLocalWhenViewingRemoteNode() throws Throwable {
+		Admin root = storedAdmin("root-upgrade", 0);
+		try (TestNode node = new TestNode()) {
+			sqlHelper.insertOrUpdate(node.remote);
+			for (String path : List.of("/adminPage/update/start", "/adminPage/update/status", "/adminPage/update/peer/prepare",
+					"/adminPage/Update/Start/", "/adminPage//update/start;x=1", "/adminPage/x/../update/start")) {
+				FakeContext ctx = remotePost(path, node.remote).session("admin", root);
+				assertEquals(1, run(ctx), path);
+				assertNull(ctx.redirectUrl(), path);
+			}
+			FakeContext status = remotePost("/adminPage/update/status", node.remote).method("GET");
+			assertEquals(1, run(status));
+			assertEquals(0, node.calls.get());
+
+			for (String path : List.of("/adminPage/updateX", "/adminPage/update/../server/detail")) {
+				int before = node.calls.get();
+				assertEquals(0, runForward(remotePost(path, node.remote).session("admin", root)), path);
+				assertEquals(before + 1, node.calls.get(), path);
+			}
+		}
+	}
+
 	@Test
 	void updatePathWithoutCsrfIsRejected() throws Throwable {
 		try (TestNode node = new TestNode()) {
