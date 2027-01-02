@@ -31,6 +31,11 @@ const V4_TITLES = {
   en_US: ['Configuration', 'Security & Files', 'Logs & Data'],
 };
 const pathOf = (key) => (key === 'doc' ? '/doc/api.html' : `/adminPage/${key}`);
+/** 已裝升版服務、沒有作業的單機 */
+const UPGRADE_IDLE = {
+  jobId: null, state: 'idle', from: null, to: null, steps: [], reason: null, warnings: [], backupPath: null, nodes: null,
+  syncPaused: false, installed: true, codeRequired: false,
+};
 const LOGO = path.join(__dirname, 'fixtures', 'e559-logo.png');
 
 let root, limitedId, messages;
@@ -851,18 +856,28 @@ test('selected item keeps the indicator in the drawer and when collapsed', async
 test('header link hover keeps no underline', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9' }; });
+  await page.route('**/adminPage/update/status', routeJson(UPGRADE_IDLE));
   await openShell(page, '/adminPage/basic');
-  const link = shellHeader(page).locator('a[data-shell-update-link]');
-  await link.hover();
-  await expect(link).toHaveCSS('color', 'rgb(156, 74, 44)');
-  await expect(link).toHaveCSS('text-decoration-line', 'none');
-  // 窄畫面的更新連結只在「更多」下拉裡
+  const notice = shellHeader(page).locator('button[data-shell-update]');
+  const expectColours = async (target, color, border) => {
+    await expect(target).toHaveCSS('color', color);
+    await expect(target).toHaveCSS('background-color', 'rgb(250, 243, 227)');
+    await expect(target).toHaveCSS('border-top-color', border);
+    await expect(target).toHaveCSS('text-decoration-line', 'none');
+  };
+  await page.mouse.move(0, 0);
+  await expectColours(notice, 'rgb(138, 101, 22)', 'rgb(232, 207, 154)');
+  await notice.hover();
+  await expectColours(notice, 'rgb(156, 74, 44)', 'rgb(198, 97, 63)');
+  // 窄畫面的新版提示只在「更多」下拉裡
   await page.setViewportSize({ width: 1024, height: 768 });
-  const narrowLink = (await openMore(page)).locator('a[data-shell-update-link]');
-  await expect(narrowLink).toBeVisible();
-  await narrowLink.hover();
-  await expect(narrowLink).toHaveCSS('color', 'rgb(156, 74, 44)');
-  await expect(narrowLink).toHaveCSS('text-decoration-line', 'none');
+  const narrowNotice = (await openMore(page)).locator('[data-shell-update]');
+  await expect(narrowNotice).toBeVisible();
+  // 開選單時滑鼠可能正好停在提示上，先移開再看平常的顏色
+  await page.mouse.move(0, 0);
+  await expectColours(narrowNotice, 'rgb(138, 101, 22)', 'rgb(232, 207, 154)');
+  await narrowNotice.hover();
+  await expectColours(narrowNotice, 'rgb(156, 74, 44)', 'rgb(198, 97, 63)');
   expect(errors).toEqual([]);
 });
 
@@ -1054,6 +1069,7 @@ test('unsafe update url shows no link', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'javascript:alert(1)' }; });
   await openShell(page, '/adminPage/basic');
+  await expect(page.locator('[data-shell-update]')).toHaveCount(0);
   await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -1388,7 +1404,7 @@ test('shell accessible names and interactive elements', async ({ page }) => {
     const menu = await openMore(page);
     await expect(menu).toContainText('Nginx 1.25.0');
     await expect(nested).toHaveCount(0);
-    const actions = ['Nginx', m['commonStr.userTutorial'], m['commonStr.exit'], m['commonStr.newVersion'], m['shellStr.retry']];
+    const actions = ['Nginx', m['commonStr.userTutorial'], m['commonStr.exit'], m['shellStr.upgradeNotice'].replace('{0}', '').trim(), m['shellStr.retry']];
     const rows = await menu.getByRole('menuitem').allInnerTexts();
     expect(rows.length).toBeGreaterThanOrEqual(3);
     for (const row of rows) expect(actions.some((action) => row.includes(action)), row).toBe(true);
