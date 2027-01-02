@@ -143,7 +143,8 @@ export class HttpSession {
     return res.json ?? { success: false, http: res.status, text: res.text.slice(0, 500), error: res.error };
   }
 
-  async login(user, pass, { authCode = '', captcha = '1234' } = {}) {
+  async login(user, pass, { authCode = '', captcha } = {}) {
+    if (!captcha) throw new Error('login 需要測試覆寫檔的固定驗證碼（不寫在程式碼）');
     this.cookies.clear();
     await this.get('/adminPage/login/getCode');
     const res = await this.post(

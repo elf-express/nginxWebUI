@@ -117,7 +117,16 @@ async function main() {
   }
   const tag = imageRef.slice(imageRef.lastIndexOf(':') + 1);
   const composeText = fs.readFileSync(composePath, 'utf8');
-  const trialCompose = fs.readFileSync(path.join(SUITE_ROOT, 'trial-compose.yml'), 'utf8');
+  const trialComposeTemplate = fs.readFileSync(path.join(SUITE_ROOT, 'trial-compose.yml'), 'utf8');
+  // 固定驗證碼只寫進測試覆寫檔與受限檔案，不進 .env、Ops 正式 compose 或輸出。
+  let captcha = cfg.captcha;
+  if (!captcha) {
+    captcha = String(crypto.randomInt(1000, 10000));
+    fs.mkdirSync(path.dirname(cfg.captchaFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(cfg.captchaFile, `${captcha}\n`, { mode: 0o600 });
+    cfg.captcha = captcha;
+  }
+  const trialCompose = trialComposeTemplate.replaceAll('__HA_CAPTCHA_FROM_OVERRIDE__', captcha);
   const pgPass = crypto.randomBytes(24).toString('hex');
 
   if (args.imageTar && !fs.existsSync(args.imageTar)) {
@@ -145,7 +154,6 @@ async function main() {
       `POSTGRES_PASSWORD=${pgPass}`,
       `NGINX_WEBUI_VERSION=${tag}`,
       `HA_NODE_NAME=${nodeNames[host]}`,
-      `HA_CAPTCHA=${cfg.captcha}`,
       '',
     ].join('\n');
     const w3 = await sshExec(

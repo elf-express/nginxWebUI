@@ -28,6 +28,8 @@ export function loadConfig() {
     path.join(os.tmpdir(), 'td-e1003', `run-${stamp}`);
   const passwordFile =
     env.HA_PASSWORD_FILE || path.join(os.tmpdir(), 'td-e1003', '.admin-pass');
+  const captchaFile =
+    env.HA_CAPTCHA_FILE || path.join(path.dirname(passwordFile), '.captcha');
 
   const cfg = {
     primary: env.HA_PRIMARY || '192.168.25.153',
@@ -39,10 +41,12 @@ export function loadConfig() {
     sitePort: Number(env.HA_SITE_PORT || 80),
     adminUser: env.HA_ADMIN_USER || 'admin',
     adminPass: env.HA_ADMIN_PASS || readSecret(passwordFile),
-    captcha: env.HA_CAPTCHA || '1234',
+    // 測試用固定驗證碼只在受限檔案或環境變數，不寫在 repo、工作單或聊天。
+    captcha: env.HA_CAPTCHA || readSecret(captchaFile),
     limitedUser: env.HA_LIMITED_USER || 'tdlim',
     evidenceDir,
     passwordFile,
+    captchaFile,
     expectedVersion: env.HA_EXPECTED_VERSION || null,
     expectedImageId: env.HA_EXPECTED_IMAGE_ID || null,
     composeFile:
@@ -68,6 +72,7 @@ export function loadConfig() {
 export function assertConfig(cfg) {
   const missing = [];
   if (!cfg.adminPass) missing.push('HA_ADMIN_PASS 或 HA_PASSWORD_FILE');
+  if (!cfg.captcha) missing.push('HA_CAPTCHA 或 HA_CAPTCHA_FILE（只在受限檔案）');
   if (!fs.existsSync(cfg.composeFile)) missing.push(`compose 檔 ${cfg.composeFile}`);
   if (missing.length) {
     throw new Error(`缺少設定：${missing.join('、')}`);

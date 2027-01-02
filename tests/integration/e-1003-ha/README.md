@@ -31,7 +31,7 @@
 | `HA_PORT` / `HA_SITE_PORT` | `12300` / `80` | 管理埠與網站埠 |
 | `HA_ADMIN_USER` | `admin` | 超管帳號 |
 | `HA_ADMIN_PASS` 或 `HA_PASSWORD_FILE` | 密碼檔 | 超管初始密碼；不寫進日誌或證據 |
-| `HA_CAPTCHA` | `1234` | 登入驗證碼（部署時要設 `project.testCaptcha` 同值） |
+| `HA_CAPTCHA` 或 `HA_CAPTCHA_FILE` | 受限檔案 | 一次性測試固定驗證碼；只在受限檔案／測試覆寫檔／受限證據，不寫進 repo、工作單或聊天 |
 | `HA_EVIDENCE_DIR` | 系統暫存目錄 | 證據輸出目錄（`run.log`、`events.jsonl`、`summary.json`、快照） |
 | `HA_EXPECTED_VERSION` | 無 | 設定時核對兩台 `status.version` 等於它 |
 | `HA_REQUEST_TIMEOUT_MS` | `200000` | 單次主備 API 等待上限（契約：request 約 1 分鐘） |
@@ -41,13 +41,19 @@
 
 > 2027-01-02 統籌決定：兩台主備的 compose、可重跑部署腳本與環境檢查腳本由 Ops
 > 在 `chore/e-1003-dual-node-trial` 提供，部署以 Ops 的為準；這裡的 `deploy.mjs`
-> 之後改成呼叫它，只保留測試專用覆寫（固定登入驗證碼）。清空兩台 volume 只能在
+> 之後改成呼叫它，只保留測試專用覆寫（固定登入驗證碼）。試車期間兩台試車機可以帶
+> `project.testCaptcha`，條件：只由測試覆寫檔在啟動時帶入，映像本身的 Config/Env/Cmd
+> 與 Ops 正式 compose 不得含它（部署前核對會核這點）；兩台只在內網、只用一次性試車
+> 帳號、不用正式帳密；固定碼值不寫進工作單與聊天，只在測試覆寫檔與受限證據；結束
+> 清場時連覆寫檔與帳號資料一起移除並留清場證據；QPS 不因此關閉。清空兩台 volume 只能在
 > Dispatcher 放行的部署或整組試車時段做；`14:10–14:30` 僅做環境檢查的時段不部署、
 > 不清 volume。切換測試的故障注入依 Eddie 在卡上的決定：限兩機間暫時用 iptables
 > 阻擋 VRRP 與測試流量、保留管理連線、自動復原，不關網卡。
 
 映像由 CI／實作者在別處建好，再把映像 tar 與 compose 檔放在兩台主機上。內附
-`trial-compose.yml` 只加固定驗證碼與容器 hostname，不改服務定義：
+`trial-compose.yml` 是模板（含 `__HA_CAPTCHA_FROM_OVERRIDE__` 佔位，不寫死固定碼），
+`deploy.mjs` 會把一次性驗證碼寫進兩台主機上的測試覆寫檔，不進 .env、Ops 正式 compose
+或映像，也不印出；只加固定驗證碼與容器 hostname，不改服務定義：
 
 ```bash
 node tests/integration/e-1003-ha/deploy.mjs \
@@ -61,8 +67,11 @@ node tests/integration/e-1003-ha/deploy.mjs \
 （不帶 `ha` profile）、等 12300 起來並建立首次啟動的 admin 超管；初始密碼寫在
 `HA_PASSWORD_FILE`（預設系統暫存目錄 `td-e1003/.admin-pass`，0600，不印出）。
 
-手動部署時，兩台都要帶 `tests/integration/e-1003-ha/trial-compose.yml` 並設
-`HA_CAPTCHA`／`project.testCaptcha`（預設 `1234`），否則腳本無法自動登入。
+手動部署時，把 `tests/integration/e-1003-ha/trial-compose.yml` 複製成受限權限的測試覆寫檔，
+只把佔位換成一次性測試碼（記在受限證據／受限檔，不寫進工作單或聊天），再用
+`docker compose -f <Ops 正式 compose> -f <測試覆寫檔> up -d`；映像與 Ops 正式 compose
+都不得含 `project.testCaptcha`。試車機只在內網、帳號是一次性試車帳號；結束清場時
+移除覆寫檔與帳號資料並留清場證據，QPS 維持正常。
 
 ## 執行
 
