@@ -1117,8 +1117,10 @@ test.describe('administrator accounts', () => {
       test('a refused setup shows the server message and a retry', async ({ page }) => {
         const { id, name } = await create('e1008-refused');
         await open(page);
-        await enableTotp(root, id); // 列表還是舊的，按鈕仍是「設定兩步驗證」
-        await totpButton(page, name, 'adminStr.totpSetup').click({ timeout: 3000 });
+        const trigger = totpButton(page, name, 'adminStr.totpSetup');
+        await expect(trigger).toBeVisible(); // 先等列表畫好，之後才開啟，按鈕就還是舊的
+        await enableTotp(root, id);
+        await trigger.click({ timeout: 3000 });
         await expectSetupFailed(page, 'commonStr.requestFailed');
         await expect(modal(page)).not.toContainText(messages['adminStr.totpLoadFailed']);
         expect(await stateOf(name)).toEqual(on);
