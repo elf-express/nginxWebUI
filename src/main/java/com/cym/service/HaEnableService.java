@@ -481,7 +481,7 @@ public class HaEnableService {
 	}
 
 	/** 本機的 host.json 有這個 VIP 時，等到下一份還有才回 true；等不到下一份也當成還在。過期的回 false，由第 6 項擋 */
-	private boolean isStillOnThisNode(String vip) {
+	boolean isStillOnThisNode(String vip) {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(hostWaitMs);
 		HaHost first = haService.readHost();
 		HaHost host = first;
@@ -513,7 +513,7 @@ public class HaEnableService {
 		return enabled.booleanValue() || releasePending.booleanValue() ? new HaCheckFail(5, "remoteStr.haPeerActive", peer) : null;
 	}
 
-	private static boolean hasAddress(HaHost host, String address) {
+	static boolean hasAddress(HaHost host, String address) {
 		return host.interfaces().stream().anyMatch(nic -> address.equals(nic.address()));
 	}
 
@@ -612,9 +612,14 @@ public class HaEnableService {
 	private JsonNode postPeer(Remote remote, String path, Map<String, Object> params, int readTimeoutMs) {
 		Map<String, Object> form = RemoteService.creditForm(remote);
 		form.putAll(params);
+		return post(RemoteService.nodeUrl(remote, ""), path, form, readTimeoutMs);
+	}
+
+	/** 同上，不帶節點的 creditKey；base 是協定、位址與埠 */
+	JsonNode post(String base, String path, Map<String, Object> form, int readTimeoutMs) {
 		int status;
 		String body;
-		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form)
+		try (HttpResponse response = HttpRequest.post(base + path).form(form)
 				.setConnectionTimeout(connectTimeoutMs).setReadTimeout(readTimeoutMs).setMaxRedirectCount(0).execute()) {
 			status = response.getStatus();
 			body = response.body();
@@ -655,7 +660,7 @@ public class HaEnableService {
 	}
 
 	/** 只收 IPv4 字面值。IpMatch 會先去掉前後空白，這裡不接受：之後都用字串比對位址 */
-	private static boolean isIpv4(String s) {
+	static boolean isIpv4(String s) {
 		return s != null && s.equals(s.trim()) && s.indexOf(':') < 0 && IpMatch.isSingleIp(s);
 	}
 }

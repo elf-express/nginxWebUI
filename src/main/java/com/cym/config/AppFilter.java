@@ -470,6 +470,12 @@ public class AppFilter implements Filter {
 				: AdminCsrfGuard.Verdict.TOKEN_REJECTED;
 	}
 
+	/**
+	 * 兩台主備之間免登入的端點（{@link #normalizedPath} 之後的小寫路徑），只收 POST（E-1004）。
+	 * 誰可以呼叫由 HaRequestService 依來源位址與要求編號判斷。
+	 */
+	static final Set<String> HA_PUBLIC_PATHS = Set.of("/adminpage/remote/ha/invite", "/adminpage/remote/ha/withdraw");
+
 	private boolean adminInterceptor(Context ctx) {
 		String ctxStr = getCtxStr(ctx);
 
@@ -479,6 +485,11 @@ public class AppFilter implements Filter {
 			AdminCsrfGuard.Verdict verdict = loginFamilyVerdict(ctx.method(), normalized, Boolean.TRUE.equals(ctx.session("isLogin")),
 					(String) ctx.session(AdminCsrfGuard.SESSION_KEY), requestCsrfToken(ctx));
 			return verdict == AdminCsrfGuard.Verdict.ALLOW || rejectByCsrfGuard(ctx, verdict);
+		}
+
+		// 對方沒有這一台的 session，所以不檢查 token；同樣不往下走，不會轉發到遠端節點
+		if (HA_PUBLIC_PATHS.contains(normalized)) {
+			return "POST".equalsIgnoreCase(ctx.method()) || rejectByCsrfGuard(ctx, AdminCsrfGuard.Verdict.METHOD_NOT_ALLOWED);
 		}
 
 		String creditKey = ctx.param("creditKey");

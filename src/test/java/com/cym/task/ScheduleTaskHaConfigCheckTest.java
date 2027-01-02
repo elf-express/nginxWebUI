@@ -26,6 +26,7 @@ import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Remote;
 import com.cym.model.Setting;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -182,6 +183,10 @@ class ScheduleTaskHaConfigCheckTest {
 		ReflectUtil.setFieldValue(controller, "haSyncService", syncService);
 		ReflectUtil.setFieldValue(controller, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "versionConfig", versionConfig);
+		HaRequestService requestService = new HaRequestService();
+		ReflectUtil.setFieldValue(requestService, "settingService", settings);
+		ReflectUtil.setFieldValue(requestService, "haService", haService);
+		ReflectUtil.setFieldValue(controller, "haRequestService", requestService);
 		Admin admin = new Admin();
 		admin.setType(0);
 		FakeContext context = new FakeContext("/adminPage/remote/ha/status").session("admin", admin);

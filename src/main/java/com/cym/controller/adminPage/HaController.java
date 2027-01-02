@@ -4,9 +4,11 @@ import static com.cym.utils.MessageArgs.fillArgs;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.MalformedURLException;
 import java.net.NoRouteToHostException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,6 +32,7 @@ import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.HaEnableService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
@@ -65,6 +68,8 @@ public class HaController extends BaseController {
 	@Inject
 	HaEnableService haEnableService;
 	@Inject
+	HaRequestService haRequestService;
+	@Inject
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
@@ -81,6 +86,7 @@ public class HaController extends BaseController {
 		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
 		status.put("superAdmin", superAdmin);
 		putConfigFields(status);
+		status.putAll(haRequestService.status(superAdmin));
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
 			status.put("peer", peer((String) status.get("peerId"), superAdmin));
@@ -125,6 +131,74 @@ public class HaController extends BaseController {
 		Map<String, Object> obj = new LinkedHashMap<>();
 		obj.put("inUse", nic == null ? null : haService.probe(ip, nic.name()));
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/**
+	 * 這一台要當主機，請第二台確認；只限登入這一台的超管。協定與埠取自管理者開這一頁的網址，兩台要相同。
+	 * 要等兩台探測 VIP，最久約 1 分鐘，見 {@link HaRequestService#request}；呼叫端的逾時要比它長。
+	 */
+	@Mapping("request")
+	public JsonResult request(String primaryIp, String standbyIp, String vip) {
+		if (!isLocalSuperAdmin()) {
+			return renderError(m.get("remoteStr.haPermission"));
+		}
+		String protocol = null;
+		int port = -1;
+		try {
+			// 不用 URI：主機名有底線時它讀不出埠
+			URL page = new URL(Context.current().url());
+			protocol = page.getProtocol();
+			port = page.getPort() < 0 ? page.getDefaultPort() : page.getPort();
+		} catch (MalformedURLException e) {
+			// 交給 request 拒絕
+			logger.warn("cannot read the page address");
+		}
+		return renderResult(haRequestService.request(primaryIp, standbyIp, vip, protocol, port));
+	}
+
+	/** 第一台取消還沒確認的要求；只限登入這一台的超管 */
+	@Mapping("cancelRequest")
+	public JsonResult cancelRequest() {
+		if (!isLocalSuperAdmin()) {
+			return renderError(m.get("remoteStr.haPermission"));
+		}
+		return renderResult(haRequestService.cancel());
+	}
+
+	/** 第一台請這一台當備機；不用登入，AppFilter 只放行 POST。只回結果、原因的訊息鍵與看到的來源位址 */
+	@Mapping("invite")
+	public JsonResult invite(String id, String version, String protocol, String port, String primaryIp, String standbyIp, String vip) {
+		HaRequestService.InviteReply reply = haRequestService.invite(id, version, protocol, port, primaryIp, standbyIp, vip,
+				Context.current().remoteIp());
+		JsonResult result = reply.reason() == null ? renderSuccess() : renderError();
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("reason", reply.reason());
+		obj.put("seenIp", reply.seenIp());
+		result.setObj(obj);
+		return writeWithNulls(result);
+	}
+
+	/** 第一台撤回要求；不用登入，AppFilter 只放行 POST。編號或來源不符時什麼都不做，也一樣回成功 */
+	@Mapping("withdraw")
+	public JsonResult withdraw(String id) {
+		haRequestService.withdraw(id, Context.current().remoteIp());
+		return writeWithNulls(renderSuccess());
+	}
+
+	/** 不用 getAdmin()：它也收 token 與 creditKey。帶了 creditKey 的一律拒絕，有效的 creditKey 會讓 AppFilter 略過 CSRF 檢查 */
+	private static boolean isLocalSuperAdmin() {
+		Context ctx = Context.current();
+		return Boolean.TRUE.equals(ctx.session("isLogin")) && ctx.session("admin") instanceof Admin admin
+				&& RemoteService.isSuperAdmin(admin) && ctx.param("creditKey") == null;
+	}
+
+	private JsonResult renderResult(HaRequestService.Result result) {
+		JsonResult json = result.key() == null ? renderSuccess() : renderError(fillArgs(m.get(result.key()), result.arg()));
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("fields", result.fields());
+		obj.put("phase", haRequestService.phase());
+		json.setObj(obj);
+		return writeWithNulls(json);
 	}
 
 	/**

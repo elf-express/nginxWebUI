@@ -35,7 +35,7 @@ const HA_KEYS = [
   // 兩台確認相同的三個 IP（E-1004）
   'remoteStr.haPrimaryIpInvalid', 'remoteStr.haStandbyIpInvalid', 'remoteStr.haPrimaryIpSeen', 'remoteStr.haStandbyIpSeen',
   'remoteStr.haMismatchField', 'remoteStr.haMismatchSummary', 'remoteStr.haRequestCancelled', 'remoteStr.haRequestExpired',
-  'remoteStr.haConfirmPermission', 'remoteStr.haCancelError',
+  'remoteStr.haConfirmPermission', 'remoteStr.haCancelError', 'remoteStr.haStandbyIpLocal',
 ];
 
 /** 鍵 → 值；同一個鍵出現兩次時後面的有效，和 Java 的 Properties 相同 */
@@ -47,9 +47,9 @@ function readMessages(file) {
 
 const placeholders = value => (value.match(/\{\d+\}/g) || []).sort().join(' ');
 
-test('lists 97 different failover keys', () => {
-  assert.equal(HA_KEYS.length, 97);
-  assert.equal(new Set(HA_KEYS).size, 97);
+test('lists 98 different failover keys', () => {
+  assert.equal(HA_KEYS.length, 98);
+  assert.equal(new Set(HA_KEYS).size, 98);
 });
 
 test('every failover key has a value in all three message files', () => {
