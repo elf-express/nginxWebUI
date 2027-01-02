@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
-import { setRedirect } from '../shared/http'
+import { ApiError, setRedirect } from '../shared/http'
 import type { UpgradeStatus } from './types'
 import { UPGRADE_JOB_KEY, useUpgradeJob } from './upgradeJob'
 
@@ -216,6 +216,28 @@ describe('useUpgradeJob', () => {
     expect([job.offline.value, job.status.value]).toEqual([false, success])
   })
 
+  it.each([
+    ['an empty object', {}], ['an array', []], ['no state', { ...running, state: undefined }], ['no step list', { ...running, steps: null }],
+  ] as const)('JSON that is not an upgrade status counts as unreachable: %s', async (_, obj) => {
+    localStorage.setItem(UPGRADE_JOB_KEY, 'job-1')
+    fetcher.mockResolvedValueOnce(ok(running)).mockResolvedValue(reply({ success: true, obj }))
+    await load()
+    await wait(2000)
+    expect([job.offline.value, job.status.value, job.jobId.value]).toEqual([true, running, 'job-1'])
+    expect(localStorage.getItem(UPGRADE_JOB_KEY)).toBe('job-1')
+    fetcher.mockResolvedValue(ok(success))
+    await wait(2000)
+    expect([job.offline.value, job.status.value]).toEqual([false, success])
+  })
+
+  it('JSON that is not an upgrade status leaves the status unknown without a job', async () => {
+    fetcher.mockResolvedValue(reply({ success: true, obj: {} }))
+    await load()
+    await wait(10000)
+    expect([job.offline.value, job.status.value]).toEqual([false, null])
+    expect(statusCalls()).toHaveLength(1)
+  })
+
   it('an expired session stops polling and keeps the remembered job', async () => {
     localStorage.setItem(UPGRADE_JOB_KEY, 'job-1')
     fetcher.mockResolvedValueOnce(ok(running)).mockResolvedValue(login())
@@ -312,6 +334,16 @@ describe('useUpgradeJob', () => {
     await load()
     fetcher.mockResolvedValueOnce(reply({ success: false, msg: 'Busy' }))
     await expect(job.start('2.0', 'x', '')).rejects.toThrow('Busy')
+    expect([job.jobId.value, localStorage.getItem(UPGRADE_JOB_KEY)]).toEqual([null, null])
+    expect(statusCalls()).toHaveLength(1)
+  })
+
+  it.each([undefined, null, '', 7])('a start answered without a usable job id is an error: %s', async jobId => {
+    await load()
+    fetcher.mockResolvedValueOnce(reply({ success: true, obj: { jobId } }))
+    const error = await job.start('2.0', 'x', '').catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).message).toBe('')
     expect([job.jobId.value, localStorage.getItem(UPGRADE_JOB_KEY)]).toEqual([null, null])
     expect(statusCalls()).toHaveLength(1)
   })

@@ -190,7 +190,7 @@ onMounted(() => { void reload(); void reloadGeoip() })
 :global(.shell-more-dropdown .ant-dropdown-menu) { border: 1px solid #E3DFD5; box-shadow: none; }
 /* antd 按鈕的預設與 :not():hover 樣式較具體，選擇器要比它多幾個 class */
 span.shell-update,
-.shell-header .shell-update.ant-btn { display: inline-block; padding: 0 8px; border: 1px solid #E8CF9A; border-radius: 4px; background: #FAF3E3; color: #755410; box-shadow: none; }
+.shell-header .shell-update.ant-btn { display: inline-block; padding: 0 8px; border: 1px solid #E8CF9A; border-radius: 4px; background: #FAF3E3; color: #8A6516; box-shadow: none; }
 .shell-header .shell-update.ant-btn:not(:disabled):hover,
 span.shell-update:hover { border-color: #C6613F; color: #9C4A2C; }
 </style>

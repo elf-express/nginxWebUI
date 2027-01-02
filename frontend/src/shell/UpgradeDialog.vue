@@ -148,9 +148,18 @@ watch(() => props.jobId, id => {
   confirming.value = false
 })
 // 原本有焦點的按鈕或輸入框隨畫面消失，焦點不接回視窗的話 Esc 會失效；剛打開時由 antd 接，關窗後才回得到提示
+let takingOver = false
+function takeOverFocus(): void {
+  if (!takingOver || !jobPanel.value) return
+  takingOver = false
+  if (!jobPanel.value.contains(document.activeElement)) jobPanel.value.focus()
+}
 watch([screen, () => props.open] as const, ([value, open], [, wasOpen]) => {
-  if (open && wasOpen && value === 'job' && !jobPanel.value?.closest('[role="dialog"]')?.contains(document.activeElement)) jobPanel.value?.focus()
+  takingOver = open && wasOpen && value === 'job'
+  takeOverFocus()
 }, { flush: 'post' })
+// 視窗內容由 antd 畫，容器可能比上面那次檢查晚掛上
+watch(jobPanel, takeOverFocus, { flush: 'post' })
 // 關窗當下清掉密碼；畫面等下次打開才換回，免得關閉動畫中閃一下
 watch(() => props.open, open => {
   clearFields()
@@ -160,7 +169,7 @@ watch(() => props.open, open => {
 
 <template>
   <Modal :open="open" :title="title" :footer="null" :closable="false" :width="500" @cancel="close">
-    <div v-if="view" ref="jobPanel" class="shell-upgrade-job" tabindex="-1">
+    <div v-if="view" ref="jobPanel" class="shell-upgrade-job" role="group" :aria-label="title" tabindex="-1">
       <p v-if="view.intro" class="shell-upgrade-text">{{ view.intro }}</p>
       <div v-if="versions.length" class="shell-upgrade-versions">
         <div v-for="item in versions" :key="item.label"><span>{{ item.label }}</span><b>{{ item.version }}</b></div>
@@ -181,7 +190,7 @@ watch(() => props.open, open => {
         <Button type="primary" @click="close">{{ t('shellStr.upgradeClose') }}</Button>
       </div>
     </div>
-    <div v-else-if="screen === 'password'" @compositionstart="composing = true" @compositionend="composing = false">
+    <div v-else-if="screen === 'password'" class="shell-upgrade-form" @compositionstart="composing = true" @compositionend="composing = false">
       <p class="shell-upgrade-text">{{ t('shellStr.upgradePasswordFor', admin.name) }}</p>
       <label class="shell-upgrade-label" for="shell-upgrade-password">{{ t('shellStr.upgradePassword') }}</label>
       <Input id="shell-upgrade-password" ref="passwordInput" v-model:value="password" type="password" autocomplete="current-password"
@@ -242,4 +251,13 @@ watch(() => props.open, open => {
 .shell-upgrade-steps .now { font-weight: 600; }
 .shell-upgrade-notice { margin-top: 12px; }
 .shell-upgrade-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+/* antd 的樣式帶兩個 :not()，選擇器要寫得一樣具體才蓋得過；停用的維持 antd */
+.shell-upgrade-foot :deep(.ant-btn-primary:not(:disabled):not(.ant-btn-disabled)) { border-color: #141413; background: #141413; color: #fff; }
+.shell-upgrade-foot :deep(.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover) { border-color: #3D3D3A; background: #3D3D3A; color: #fff; }
+.shell-upgrade-foot :deep(.ant-btn-default:not(:disabled):not(.ant-btn-disabled):hover),
+.shell-upgrade-foot :deep(.ant-btn-default:not(:disabled):not(.ant-btn-disabled):active) { border-color: #C6613F; color: #9C4A2C; }
+.shell-upgrade-foot :deep(.ant-btn:not(:disabled):focus-visible) { outline: 2px solid #C6613F; outline-offset: 2px; }
+/* 有錯誤時維持 antd 的紅框 */
+.shell-upgrade-form :deep(.ant-input:not(.ant-input-status-error):hover) { border-color: #C6613F; }
+.shell-upgrade-form :deep(.ant-input:not(.ant-input-status-error):focus) { border-color: #C6613F; outline: 2px solid #C6613F; outline-offset: 2px; box-shadow: none; }
 </style>

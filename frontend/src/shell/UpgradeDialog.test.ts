@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { Modal } from 'ant-design-vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import { ApiError, SessionExpiredError } from '../shared/http'
 import { setShellMessages } from './i18n'
 import UpgradeDialog from './UpgradeDialog.vue'
@@ -505,6 +505,15 @@ describe('UpgradeDialog while following a job', () => {
     wrapper.unmount()
   })
 
+  it('a rollback without the old version uses the current one', async () => {
+    const wrapper = await show(job({ state: 'rolledBack', from: null, steps: [step('upgradeSelf', 'failed', null, 'start'), step('rollbackSelf', 'restored')] }))
+    expect(title()).toBe('Upgrade failed. Rolled back to 1.0')
+    expect(rows().at(-1)).toEqual(['Restored', 'Roll this host back to 1.0'])
+    await wrapper.setProps({ status: haJob({ from: null, steps: [step('rollbackPrimary', 'running', PRIMARY), step('rollbackStandby', 'waiting', STANDBY)] }) })
+    expect(rows().map(row => row[1])).toEqual(['Roll the primary node back to 1.0', 'Roll the standby node back to 1.0'])
+    wrapper.unmount()
+  })
+
   it('stopped never says rolled back', async () => {
     const wrapper = await show(job({ state: 'stopped', reason: 'pull', steps: [step('backup', 'failed', null, 'pull'), step('upgradeSelf', 'waiting'), step('verifySelf', 'waiting')] }))
     expect(title()).toBe('Not upgraded. Still on 1.0')
@@ -730,10 +739,44 @@ describe('UpgradeDialog while following a job', () => {
     expect(dialog().querySelector('input')).toBeNull()
     // 輸入框不見了，焦點要留在視窗裡，Esc 才有效
     expect(dialog().contains(document.activeElement)).toBe(true)
+    // 接到焦點的容器要有角色和名稱，螢幕閱讀器才知道到了哪裡
+    expect(document.activeElement!.getAttribute('role')).toBe('group')
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Upgrading to 2.0')
     await wrapper.setProps({ jobId: null, status: single })
     expect(title()).toBe('Online upgrade')
     await press('Start upgrade')
     expect(field('Password')!.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('pressing the confirm button hands the focus to the progress', async () => {
+    const jobId = ref<string | null>(null)
+    const answer = deferred()
+    const Host = defineComponent(() => () => h(UpgradeDialog, {
+      open: true, update: { version: '2.0', url: URL }, status: jobId.value ? job({ steps: [step('backup', 'running')] }) : single, jobId: jobId.value,
+      offline: false, lang: 'en_US', admin: { name: 'root', type: 0 }, currentVersion: '1.0',
+      start: async () => { await answer.promise; jobId.value = 'job-1' },
+    }))
+    const wrapper = mount(Host, { attachTo: document.body })
+    await flushPromises()
+    await press('Start upgrade')
+    await fill('Password', FAKE_PASSWORD)
+    button('Confirm upgrade')!.focus()
+    await press('Confirm upgrade')
+    expect(title()).toBe('Confirm the upgrade to 2.0')
+    answer.resolve()
+    await flushPromises()
+    expect(title()).toBe('Upgrading to 2.0')
+    expect(document.activeElement).toBe(dialog().querySelector('.shell-upgrade-job'))
+    wrapper.unmount()
+  })
+
+  it('opening straight on a job leaves the focus to the dialog itself', async () => {
+    const wrapper = await show(job({ steps: [step('backup', 'running')] }), { open: false })
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(title()).toBe('Upgrading to 2.0')
+    expect(document.activeElement).not.toBe(dialog().querySelector('.shell-upgrade-job'))
     wrapper.unmount()
   })
 

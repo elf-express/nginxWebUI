@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { SessionExpiredError } from '../shared/http'
+import { ApiError, SessionExpiredError } from '../shared/http'
 import { loadUpgradeStatus, startUpgrade } from './api'
 import { t } from './i18n'
 import type { ShellData, UpgradeNode, UpgradeStatus, UpgradeStep, UpgradeStepState } from './types'
@@ -63,7 +63,8 @@ export function useUpgradeJob({ enabled, hasUpdate, onFound }: UpgradeJobOptions
 
   /** 記下新狀態；回傳還要不要繼續查 */
   function accept(next: UpgradeStatus): boolean {
-    // 先讀欄位：回應沒有內容時在這裡丟例外，當成連不到，不蓋掉上一次的狀態
+    // 是 JSON 但不是作業狀態（空的、缺欄位）：當成連不到，不蓋掉上一次的狀態
+    if (typeof next?.state !== 'string' || !Array.isArray(next.steps)) throw new ApiError('')
     const running = next.state === 'running' && next.jobId !== null
     status.value = next
     offline.value = false
@@ -117,7 +118,9 @@ export function useUpgradeJob({ enabled, hasUpdate, onFound }: UpgradeJobOptions
 
   /** 送出升版；被拒絕時 reject。成功後立刻查第一次，不等它回來 */
   async function start(version: string, password: string, code: string): Promise<void> {
-    const id = await startUpgrade(version, password, code)
+    const id: unknown = await startUpgrade(version, password, code)
+    // 沒有作業編號就接不回來，不能當成已經開始
+    if (typeof id !== 'string' || id === '') throw new ApiError('')
     writeJob(id)
     if (disposed) return
     jobId.value = id
@@ -222,7 +225,7 @@ export function pairOf(status: UpgradeStatus | null): Record<UpgradeNode['role']
   return primary && standby ? { primary, standby } : null
 }
 
-function stepText(step: UpgradeStep, status: UpgradeStatus): string | null {
+function stepText(step: UpgradeStep, status: UpgradeStatus, from: string): string | null {
   const key = STEP_KEYS.get(step.key)
   if (!key) return null
   if (step.key === 'backup' && status.nodes) {
@@ -230,12 +233,12 @@ function stepText(step: UpgradeStep, status: UpgradeStatus): string | null {
     if (!node) return t('shellStr.upgradeStepBackupHa')
     return t(node.role === 'primary' ? 'shellStr.upgradeStepBackupPrimary' : 'shellStr.upgradeStepBackupStandby', node.ip)
   }
-  if (isRollback(step)) return t(key, status.from ?? '')
+  if (isRollback(step)) return t(key, from)
   const pair = pairOf(status)
   return t(key, step.node ?? (step.key === 'upgradePrimary' ? pair?.primary.ip : pair?.standby.ip) ?? '')
 }
 
-function rowsOf(kind: UpgradeView['kind'], status: UpgradeStatus, lang: ShellData['lang']): UpgradeRow[] {
+function rowsOf(kind: UpgradeView['kind'], status: UpgradeStatus, lang: ShellData['lang'], from: string): UpgradeRow[] {
   const failures = status.steps.filter(step => step.state === 'failed')
   const row = (state: UpgradeStepState, text: string): UpgradeRow => ({ tone: STEP_STATES[state].tone, state: t(STEP_STATES[state].key), text })
   const unfinished = kind === 'progress' || kind === 'success'
@@ -246,7 +249,7 @@ function rowsOf(kind: UpgradeView['kind'], status: UpgradeStatus, lang: ShellDat
   const fallback = failures.some(step => step.message) ? undefined : failures[0]
   const listed = status.steps.filter(step => unfinished || (kind === 'stopped' ? step.state === 'failed' : step.state !== 'waiting'))
   return listed.flatMap(step => {
-    const text = stepText(step, status)
+    const text = stepText(step, status, from)
     if (text === null) return []
     const code = messageOf(step === fallback ? { ...step, message: status.reason } : step)
     return [row(step.state, code ? `${text}${lang === 'en_US' ? ': ' : '：'}${reasonText(code)}` : text)]
@@ -283,9 +286,10 @@ export interface UpgradeViewInput {
 export function upgradeView({ status, jobId, offline, version, currentVersion, lang }: UpgradeViewInput): UpgradeView {
   const job = status?.jobId === jobId ? status : null
   const to = job?.to ?? version
+  const from = job?.from ?? currentVersion
   const view: UpgradeView = { kind: 'progress', title: t('shellStr.upgradeRunning', to), rows: [], notices: [], showNodes: false, showLog: false }
   if (!job || offline || job.state === 'running' || job.state === 'idle') {
-    view.rows = job ? rowsOf('progress', job, lang) : []
+    view.rows = job ? rowsOf('progress', job, lang, from) : []
     view.notices = [offline ? { type: 'warning', text: t('shellStr.upgradeReconnect') } : { type: 'info', text: t('shellStr.upgradeKeepsGoing') }]
     return view
   }
@@ -297,7 +301,7 @@ export function upgradeView({ status, jobId, offline, version, currentVersion, l
   }
 
   view.kind = job.state
-  view.rows = rowsOf(job.state, job, lang)
+  view.rows = rowsOf(job.state, job, lang, from)
   view.showLog = true
   if (job.state === 'success') {
     view.title = t('shellStr.upgradeDone', to)
@@ -305,13 +309,13 @@ export function upgradeView({ status, jobId, offline, version, currentVersion, l
     view.showLog = view.notices.length > 0
     if (!view.showLog && job.nodes) view.notices = [{ type: 'info', text: t('shellStr.upgradeDoneHa', to) }]
   } else if (job.state === 'rolledBack') {
-    view.title = t('shellStr.upgradeRolledBack', job.from ?? currentVersion)
+    view.title = t('shellStr.upgradeRolledBack', from)
     const touched = job.steps.some(step => step.key === 'upgradePrimary' && step.state !== 'waiting')
     if (job.nodes && !touched) view.notices = [{ type: 'info', text: t('shellStr.upgradePrimaryUntouched') }]
   } else if (job.state === 'stopped') {
     view.notices = [noChange]
     view.showNodes = pair !== null && pair.primary.version !== pair.standby.version
-    if (!job.nodes) view.title = t('shellStr.upgradeStoppedSingle', job.from ?? currentVersion)
+    if (!job.nodes) view.title = t('shellStr.upgradeStoppedSingle', from)
     // 兩台都查到而且相同，才能說兩台都維持
     else if (pair?.primary.version && !view.showNodes) view.title = t('shellStr.upgradeStoppedHa', pair.primary.version)
     else view.title = t('shellStr.upgradeStopped')
