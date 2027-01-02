@@ -63,9 +63,10 @@ export function useUpgradeJob({ enabled, hasUpdate, onFound }: UpgradeJobOptions
 
   /** 記下新狀態；回傳還要不要繼續查 */
   function accept(next: UpgradeStatus): boolean {
-    // 是 JSON 但不是作業狀態（空的、缺欄位）：當成連不到，不蓋掉上一次的狀態
+    // 是 JSON 但不是作業狀態（空的、缺欄位、升版中卻沒有作業編號）：當成連不到，不蓋掉上一次的狀態
     if (typeof next?.state !== 'string' || !Array.isArray(next.steps)) throw new ApiError('')
-    const running = next.state === 'running' && next.jobId !== null
+    const running = next.state === 'running'
+    if (running && (typeof next.jobId !== 'string' || next.jobId === '')) throw new ApiError('')
     status.value = next
     offline.value = false
     if (running) {
@@ -196,6 +197,8 @@ const STEP_STATES: Record<UpgradeStepState, { key: string; tone: UpgradeRow['ton
 const unknownReason = 'shellStr.upgradeReasonUnknown'
 const reasonText = (code: string | null): string => t(REASON_KEYS.get(code ?? '') ?? unknownReason)
 const isRollback = (step: UpgradeStep): boolean => step.key.startsWith('rollback')
+/** 不照契約的步驟（null、沒有 key、不認識的狀態）不列出來；只比對自己的鍵，不會誤認 constructor 之類 */
+const isReadable = (step: UpgradeStep | null): boolean => typeof step?.key === 'string' && Object.keys(STEP_STATES).includes(step.state)
 
 export interface UpgradeRow {
   tone: 'ok' | 'bad' | 'mut' | 'now'
@@ -246,7 +249,9 @@ function rowsOf(kind: UpgradeView['kind'], status: UpgradeStatus, lang: ShellDat
   // 「主節點退回：退回失敗」是重複的話
   const messageOf = (step: UpgradeStep) => isRollback(step) && step.message === 'rollback' ? null : step.message
   // 沒有任何一步寫原因時，把整個作業的原因接在第一個失敗的步驟
-  const fallback = failures.some(step => step.message) ? undefined : failures[0]
+  // 退回失敗說的是退回那一步，不是先失敗的升級步驟
+  const blamed = (status.reason === 'rollback' ? failures.find(isRollback) : undefined) ?? failures[0]
+  const fallback = failures.some(step => step.message) ? undefined : blamed
   const listed = status.steps.filter(step => unfinished || (kind === 'stopped' ? step.state === 'failed' : step.state !== 'waiting'))
   return listed.flatMap(step => {
     const text = stepText(step, status, from)
@@ -256,7 +261,8 @@ function rowsOf(kind: UpgradeView['kind'], status: UpgradeStatus, lang: ShellDat
   })
 }
 
-function failedView(status: UpgradeStatus, lang: ShellData['lang']): Pick<UpgradeView, 'title' | 'notices'> {
+/** reported 是後端給的全部步驟，包含沒有列出來的 */
+function failedView(status: UpgradeStatus, reported: UpgradeStep[], lang: ShellData['lang']): Pick<UpgradeView, 'title' | 'notices'> {
   const failures = status.steps.filter(step => step.state === 'failed')
   // 退回失敗的那一台才需要人工處理；沒有退回失敗就看最後失敗的步驟
   const key = (failures.filter(isRollback).at(-1) ?? failures.at(-1))?.key ?? ''
@@ -264,8 +270,9 @@ function failedView(status: UpgradeStatus, lang: ShellData['lang']): Pick<Upgrad
   const title = t(primary ? 'shellStr.upgradeFailedPrimary' : key.endsWith('Standby') ? 'shellStr.upgradeFailedStandby' : 'shellStr.upgradeFailedSelf')
   const standby = pairOf(status)?.standby
   const verified = status.steps.some(step => step.key === 'verifyStandby' && step.state === 'done')
-  // 任何一處提到 vip 就是位置不確定，不能說網站仍可連線
-  const vipUnsure = [status.reason, ...status.steps.map(step => step.message)].includes('vip')
+  // 任何一處提到 VIP、備節點失聯或不認識的原因，就是位置不確定，不能說網站仍可連線
+  const vipUnsure = [status.reason, ...reported.map(step => step?.message)]
+    .some(code => code != null && (code === 'vip' || code === 'standbyLost' || !REASON_KEYS.has(code)))
   const parts: string[] = []
   if (primary && standby && verified && !vipUnsure) parts.push(t('shellStr.upgradeVipOnStandby', standby.ip))
   if (status.backupPath) parts.push(t('shellStr.upgradeBackupPath', status.backupPath))
@@ -284,7 +291,8 @@ export interface UpgradeViewInput {
 
 /** 有作業時視窗要顯示什麼；連不到時一律是進度，不顯示任何結果 */
 export function upgradeView({ status, jobId, offline, version, currentVersion, lang }: UpgradeViewInput): UpgradeView {
-  const job = status?.jobId === jobId ? status : null
+  const reported = status?.steps ?? []
+  const job = status?.jobId === jobId ? { ...status, steps: reported.filter(isReadable) } : null
   const to = job?.to ?? version
   const from = job?.from ?? currentVersion
   const view: UpgradeView = { kind: 'progress', title: t('shellStr.upgradeRunning', to), rows: [], notices: [], showNodes: false, showLog: false }
@@ -310,7 +318,7 @@ export function upgradeView({ status, jobId, offline, version, currentVersion, l
     if (!view.showLog && job.nodes) view.notices = [{ type: 'info', text: t('shellStr.upgradeDoneHa', to) }]
   } else if (job.state === 'rolledBack') {
     view.title = t('shellStr.upgradeRolledBack', from)
-    const touched = job.steps.some(step => step.key === 'upgradePrimary' && step.state !== 'waiting')
+    const touched = reported.some(step => step?.key === 'upgradePrimary' && step.state !== 'waiting')
     if (job.nodes && !touched) view.notices = [{ type: 'info', text: t('shellStr.upgradePrimaryUntouched') }]
   } else if (job.state === 'stopped') {
     view.notices = [noChange]
@@ -320,7 +328,7 @@ export function upgradeView({ status, jobId, offline, version, currentVersion, l
     else if (pair?.primary.version && !view.showNodes) view.title = t('shellStr.upgradeStoppedHa', pair.primary.version)
     else view.title = t('shellStr.upgradeStopped')
   } else {
-    Object.assign(view, failedView(job, lang))
+    Object.assign(view, failedView(job, reported, lang))
   }
   return view
 }

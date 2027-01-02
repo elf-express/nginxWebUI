@@ -602,6 +602,58 @@ describe('UpgradeDialog while following a job', () => {
     wrapper.unmount()
   })
 
+  // 不照契約的步驟：不列出來，也不能讓整個畫面壞掉
+  const brokenSteps = [
+    ['an unknown state', { key: 'verifyPrimary', node: PRIMARY, state: 'skipped', message: null }], ['a null state', { key: 'verifyPrimary', node: PRIMARY, state: null, message: null }],
+    ['an inherited name as its state', { key: 'verifyPrimary', node: PRIMARY, state: 'constructor', message: null }], ['no key', { node: null, state: 'failed', message: null }], ['nothing at all', null],
+  ] as const
+  it.each(brokenSteps)('a step with %s is left out and the others stay', async (_, broken) => {
+    const mix = (steps: UpgradeStep[]) => [broken as unknown as UpgradeStep, ...steps, broken as unknown as UpgradeStep]
+    const wrapper = await show(haJob({ steps: mix([step('backup', 'done'), step('upgradeStandby', 'running', STANDBY)]) }))
+    expect(rows()).toEqual([['Done', 'Back up the database and settings of both nodes'], ['In progress', `Upgrade the standby node ${STANDBY}`]])
+    expect(notices()).toEqual([KEEPS_GOING])
+    await wrapper.setProps({ status: haJob({ state: 'failed', reason: 'rollback', backupPath: '/backup/20270102-0210', steps: mix([...primaryFailed, step('rollbackPrimary', 'failed', PRIMARY, 'rollback')]) }) })
+    expect(title()).toBe('The upgrade of the primary node failed and needs manual work')
+    expect(rows()).toEqual([
+      ['Done', 'Back up the database and settings of both nodes'], ['Done', `Upgrade the standby node ${STANDBY}`], ['Done', 'Check the standby node and move the VIP to it'],
+      ['Failed', `Upgrade the primary node ${PRIMARY}: the new version could not start`], ['Failed', 'Roll the primary node back to 1.0'],
+    ])
+    expect(notices()).toEqual([['error', `${VIP} ${BACKUP}`]])
+    wrapper.unmount()
+  })
+
+  it('a step that is left out still counts against a reassuring sentence', async () => {
+    const odd = (key: string, message: string | null) => ({ key, node: PRIMARY, state: 'skipped', message }) as unknown as UpgradeStep
+    const wrapper = await show(haJob({ state: 'failed', reason: 'rollback', backupPath: '/backup/20270102-0210', steps: [...primaryFailed, odd('verifyPrimary', 'vip')] }))
+    expect(notices()).toEqual([['error', BACKUP]])
+    await wrapper.setProps({ status: haJob({ state: 'rolledBack', steps: [step('upgradeStandby', 'failed', STANDBY, 'start'), odd('upgradePrimary', null)] }) })
+    expect(title()).toBe('Upgrade failed. Rolled back to 1.0')
+    expect(notices()).toEqual([])
+    wrapper.unmount()
+  })
+
+  it.each(['vip', 'standbyLost', 'vipNotMoved', 'constructor'])('does not say where the VIP is after "%s"', async code => {
+    const failed = (reason: string | null, message: string | null) => haJob({ state: 'failed', reason, backupPath: '/backup/20270102-0210', steps: [...primaryFailed, step('rollbackPrimary', 'failed', PRIMARY, message)] })
+    const wrapper = await show(failed(code, 'rollback'))
+    expect(notices()).toEqual([['error', BACKUP]])
+    await wrapper.setProps({ status: failed('rollback', code) })
+    expect(notices()).toEqual([['error', BACKUP]])
+    // 沒有原因不算
+    await wrapper.setProps({ status: failed(null, null) })
+    expect(notices()).toEqual([['error', `${VIP} ${BACKUP}`]])
+    wrapper.unmount()
+  })
+
+  it('a failed rollback without step reasons is not blamed on the upgrade step', async () => {
+    const steps = [step('upgradePrimary', 'failed', PRIMARY), step('rollbackPrimary', 'failed', PRIMARY)]
+    const wrapper = await show(haJob({ state: 'failed', reason: 'rollback', steps }))
+    expect(rows()).toEqual([['Failed', `Upgrade the primary node ${PRIMARY}`], ['Failed', 'Roll the primary node back to 1.0']])
+    // 其他原因照舊接在第一個失敗的步驟
+    await wrapper.setProps({ status: haJob({ state: 'failed', reason: 'health', steps }) })
+    expect(rows()).toEqual([['Failed', `Upgrade the primary node ${PRIMARY}: the health check failed after the new version started`], ['Failed', 'Roll the primary node back to 1.0']])
+    wrapper.unmount()
+  })
+
   it('writes the failure in Chinese without extra spaces', async () => {
     await chinese()
     const wrapper = await show(haJob({ state: 'failed', reason: 'rollback', backupPath: '/backup/1', steps: [...primaryFailed, step('rollbackPrimary', 'failed', PRIMARY)] }), { lang: 'zh_TW' })

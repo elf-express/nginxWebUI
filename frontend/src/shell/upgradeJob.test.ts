@@ -218,6 +218,7 @@ describe('useUpgradeJob', () => {
 
   it.each([
     ['an empty object', {}], ['an array', []], ['no state', { ...running, state: undefined }], ['no step list', { ...running, steps: null }],
+    ['running without a job id', { state: 'running', steps: [] }], ['running with a null job id', { ...running, jobId: null }], ['running with an empty job id', { ...running, jobId: '' }],
   ] as const)('JSON that is not an upgrade status counts as unreachable: %s', async (_, obj) => {
     localStorage.setItem(UPGRADE_JOB_KEY, 'job-1')
     fetcher.mockResolvedValueOnce(ok(running)).mockResolvedValue(reply({ success: true, obj }))

@@ -588,6 +588,15 @@ describe('ShellHeader', () => {
     const shape = (text: string) => text.replace(/[\u3400-\u9fff]/g, '#')
     const shapes = (dict: Record<string, string>) => Object.fromEntries(keys.map(key => [key, shape(dict[key] ?? '')]))
     expect(shapes(simplified)).toEqual(shapes(traditional))
+    // 同一個繁體字每次都要轉成同一個簡體字，只漏轉一句也抓得到
+    const pairs = new Map<string, Set<string>>()
+    for (const key of keys) {
+      Array.from(traditional[key]!).forEach((char, index) => pairs.set(char, (pairs.get(char) ?? new Set()).add(Array.from(simplified[key]!)[index]!)))
+    }
+    expect([...pairs].filter(([, found]) => found.size > 1).map(([char, found]) => [char, ...found])).toEqual([])
+    // 簡繁寫法不同的常用字，整份照抄繁體時會在這裡失敗
+    const written = ['級级', '備备', '節节', '點点', '檢检', '連连', '網网', '頁页', '設设', '無无', '錄录', '證证', '還还', '動动', '換换', '檔档', '機机', '務务', '結结', '驗验']
+    expect(written.map(([char]) => char! + [...pairs.get(char!) ?? []].join(''))).toEqual(written)
   })
 
   const mountWide = () => mount(ShellHeader, { props: { data, compact: false, leftOpen: true, rightOpen: false } })
