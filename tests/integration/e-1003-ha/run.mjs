@@ -71,6 +71,8 @@ async function main() {
   const cfg = loadConfig();
   if (args.upstream) cfg.upstreams = args.upstream;
   fs.mkdirSync(cfg.evidenceDir, { recursive: true });
+  fs.mkdirSync(cfg.privateDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(cfg.privateDir, 0o700);
   const t = new Harness({ evidenceDir: cfg.evidenceDir, title: 'E-1003 主備組雙機整合測試', upstreams: cfg.upstreams });
   t.log(`受測主機 ${cfg.primary}（主） / ${cfg.standby}（備），VIP ${cfg.vip}，SSH ${cfg.sshUser}`);
   t.log(`證據目錄 ${cfg.evidenceDir}`);

@@ -42,13 +42,17 @@ function genPassword(tag) {
 }
 
 function ensurePasswordFile(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.dirname(file), 0o700);
   if (fs.existsSync(file)) {
+    fs.chmodSync(file, 0o600);
     const value = fs.readFileSync(file, 'utf8').trim();
     if (value) return value;
   }
   const pass = genPassword('Init');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, `${pass}\n`, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
   return pass;
 }
 
@@ -91,8 +95,11 @@ async function initAdmin(cfg, host) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const cfg = loadConfig();
-  cfg.adminPass = process.env.HA_ADMIN_PASS || ensurePasswordFile(cfg.passwordFile);
-  console.log(`密碼檔：${cfg.passwordFile}（0600，內容不印）`);
+  // 測試密值只在證據根 private/（700、檔 600）內；只收路徑，不經 env／命令列傳值，內容不印。
+  fs.mkdirSync(cfg.privateDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(cfg.privateDir, 0o700);
+  cfg.adminPass = ensurePasswordFile(cfg.passwordFile);
+  console.log('密碼檔：已從 private 讀取（0600，內容不印）');
   console.log(`證據目錄：${cfg.evidenceDir}`);
 
   if (args.down) {
@@ -105,6 +112,20 @@ async function main() {
       );
       console.log(`[${host}] 清理 exit=${res.code} ${res.combined.trim().slice(0, 300)}`);
     }
+    // 試車清場由 Test driver 做：只刪本次證據根 private/ 下的測試密值，不動既有封存證據。
+    const priv = path.resolve(cfg.privateDir);
+    for (const file of [cfg.passwordFile, cfg.captchaFile]) {
+      const resolved = path.resolve(file);
+      if (resolved.startsWith(`${priv}${path.sep}`) && fs.existsSync(resolved)) {
+        fs.rmSync(resolved, { force: true });
+      }
+    }
+    try {
+      if (fs.existsSync(priv) && fs.readdirSync(priv).length === 0) fs.rmdirSync(priv);
+    } catch {
+      // 目錄清理失敗不影響遠端清場結果，交由下一次檢查
+    }
+    console.log('本機 private 測試密值已移除（既有封存證據不動）。');
     console.log('已停止並刪除兩台的測試 compose、volume 與 ~/e1003-ha（映像未刪）。');
     return;
   }
@@ -122,7 +143,9 @@ async function main() {
   // 每次部署產生新的一次性測試碼，只寫受限檔案與遠端測試覆寫檔。
   const captcha = String(crypto.randomInt(1000, 10000));
   fs.mkdirSync(path.dirname(cfg.captchaFile), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.dirname(cfg.captchaFile), 0o700);
   fs.writeFileSync(cfg.captchaFile, `${captcha}\n`, { mode: 0o600 });
+  fs.chmodSync(cfg.captchaFile, 0o600);
   cfg.captcha = captcha;
   const trialCompose = trialComposeTemplate.replaceAll('__HA_CAPTCHA_FROM_OVERRIDE__', captcha);
   const pgPass = crypto.randomBytes(24).toString('hex');
@@ -144,7 +167,7 @@ async function main() {
     const w2 = await sshExec(
       cfg,
       host,
-      `cat > ${REMOTE_DIR}/docker-compose.trial.yml`,
+      `umask 077 && cat > ${REMOTE_DIR}/docker-compose.trial.yml`,
       { input: trialCompose },
     );
     if (w2.code !== 0) throw new Error(`[${host}] 寫 trial compose 失敗：${w2.combined.slice(0, 300)}`);

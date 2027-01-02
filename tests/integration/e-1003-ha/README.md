@@ -35,13 +35,24 @@
 | `HA_NIC` | `ens18` | 主機網卡 |
 | `HA_PORT` / `HA_SITE_PORT` | `12300` / `80` | 管理埠與網站埠 |
 | `HA_ADMIN_USER` | `admin` | 超管帳號 |
-| `HA_ADMIN_PASS` 或 `HA_PASSWORD_FILE` | 密碼檔 | 超管初始密碼；不寫進日誌或證據 |
-| `HA_CAPTCHA_FILE` | 同密碼檔目錄的 `.captcha`（0600） | 一次性測試固定驗證碼；只在受限檔案／測試覆寫檔／受限證據，不寫進 repo、工作單或聊天，也不從命令列或環境變數傳值 |
-| `HA_EVIDENCE_DIR` | 系統暫存目錄 | 證據輸出目錄（`run.log`、`events.jsonl`、`summary.json`、快照） |
+| `HA_PASSWORD_FILE` | `<證據根>/private/admin-pass`（700/600） | 超管初始密碼檔路徑；只收路徑，不收 `HA_ADMIN_PASS` 等 env 或命令列密值，不寫進日誌或證據 |
+| `HA_CAPTCHA_FILE` | `<證據根>/private/captcha`（700/600） | 一次性測試固定驗證碼路徑；只存此 private 檔／測試覆寫檔，不經聊天、單、提交訊息、命令列或環境變數傳值 |
+| `HA_PRIVATE_DIR` | `<證據根>/private`（700） | 本單測試密值目錄；必須在證據根下，檔案一律 600，禁止放工作樹、其他家目錄位置或 `/tmp`；既有封存證據不動 |
+| `HA_EVIDENCE_DIR` | `~/Documents/orca-evidence/test-driver-2/evidence/e1003-ha-trial/run-<時間>` | 證據輸出目錄（repo 外；`run.log`、`events.jsonl`、`summary.json`、快照）；`private/` 在它底下 |
 | `HA_EXPECTED_VERSION` | 無 | 設定時核對兩台 `status.version` 等於它 |
 | `HA_REQUEST_TIMEOUT_MS` | `200000` | 單次主備 API 等待上限（契約：request 約 1 分鐘） |
 | `HA_ENABLE_TIMEOUT_MS` | `420000` | 確認後等待啟用上限（E-1004 最久約 6 分鐘，加上 E-1010 啟用前同步） |
 | `HA_UPSTREAM_TICKETS` | 六張全部 | 受測版本已含的上游單（逗號分隔）；未列出的單，相關情境／檢查記為 `PENDING` 待上游並略過。CLI `--upstream=E-1004,E-1010` 優先 |
+
+### 測試密值統一（Docs upkeep msg_9f3eb357027b）
+
+* 測試帳密、固定驗證碼只放本單證據根下 `private/`（目錄 700、檔案 600）；禁止放
+  工作樹、其他家目錄位置或 `/tmp`。`private/` 不得進版控、映像或正式 compose。
+* 測試帳密由執行端（盒內）隨機產生直接寫檔；固定驗證碼也只存此處。程式測試只收
+  路徑，不收 env 密值、不用命令列輸入，也不把值放聊天、工作單或提交訊息。
+* 禁 `env`、`printenv`、`set`、`cat` 私檔或整段含密輸出；含密輸出不擷取不存，紀錄只寫
+  「已從 private 讀取」。試車由 Test driver 清場時一併移除本次 private 密值（`deploy.mjs --down`
+  只刪本次證據根 `private/` 下兩個密檔，不動既有封存證據）；真實外部憑證禁自行存取複製，需要即停報。
 
 ## 部署受測版本（不在 Eddie 的 Mac 上建置）
 
@@ -58,8 +69,9 @@
 
 映像由 CI／實作者在別處建好，再把映像 tar 與 compose 檔放在兩台主機上。內附
 `trial-compose.yml` 是模板（含 `__HA_CAPTCHA_FROM_OVERRIDE__` 佔位，不寫死固定碼），
-`deploy.mjs` 會把一次性驗證碼寫進兩台主機上的測試覆寫檔，不進 .env、Ops 正式 compose
-或映像，也不印出；只加固定驗證碼與容器 hostname，不改服務定義：
+`deploy.mjs` 會把一次性驗證碼寫進兩台主機上的測試覆寫檔（遠端檔案以 `umask 077`
+寫入），不進 .env、Ops 正式 compose 或映像，也不印出；密碼與驗證碼只寫本次證據根
+`private/`（700/600），只加固定驗證碼與容器 hostname，不改服務定義：
 
 ```bash
 node tests/integration/e-1003-ha/deploy.mjs \
@@ -71,7 +83,7 @@ node tests/integration/e-1003-ha/deploy.mjs \
 
 它會上傳 compose、清空兩台 `~/e1003-ha` 的 volume、載入映像、`docker compose up -d`
 （不帶 `ha` profile）、等 12300 起來並建立首次啟動的 admin 超管；初始密碼寫在
-`HA_PASSWORD_FILE`（預設系統暫存目錄 `td-e1003/.admin-pass`，0600，不印出）。
+`<證據根>/private/admin-pass`（600，不印出；不收 `HA_ADMIN_PASS` 等 env 密值）。
 
 手動部署時，把 `tests/integration/e-1003-ha/trial-compose.yml` 複製成受限權限的測試覆寫檔，
 只把佔位換成一次性測試碼（記在受限證據／受限檔，不寫進工作單或聊天），再用
@@ -144,5 +156,6 @@ Task 4），所以這些檢查都標 `needs: ['E-1010']`。`E-1004` 單獨可跑
 node tests/integration/e-1003-ha/deploy.mjs --down
 ```
 
-會停掉兩台的測試 compose、刪 volume 與 `~/e1003-ha`（不刪映像）。使用者密碼只用於本次
-執行，`HA_PASSWORD_FILE` 0600；請勿把密碼或其他機密放進證據目錄。
+會停掉兩台的測試 compose、刪 volume 與 `~/e1003-ha`（不刪映像），並移除本次證據根
+`private/` 下的測試密檔（僅限本次目錄、既有封存證據不動）。使用者密碼只用於本次執行，
+`private/` 700、密檔 600；請勿把密碼或其他機密放進 `private/` 以外的證據檔或記錄。

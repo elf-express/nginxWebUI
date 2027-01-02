@@ -19,6 +19,11 @@ export function parseTickets(value) {
 
 function readSecret(file) {
   try {
+    // 私檔只放在證據根 private/（700、檔 600）；只讀路徑，不從 env／命令列收密值。
+    const st = fs.statSync(file);
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error(`私檔權限過寬（需 600）`);
+    }
     return fs.readFileSync(file, 'utf8').trim();
   } catch {
     return '';
@@ -33,13 +38,15 @@ function readSecret(file) {
 export function loadConfig() {
   const env = process.env;
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  // 證據根在 repo 外；private/ 只放本單測試密值（700、檔 600），不放 /tmp、工作樹或他人目錄。
   const evidenceDir =
     env.HA_EVIDENCE_DIR ||
-    path.join(os.tmpdir(), 'td-e1003', `run-${stamp}`);
+    path.join(os.homedir(), 'Documents', 'orca-evidence', 'test-driver-2', 'evidence', 'e1003-ha-trial', `run-${stamp}`);
+  const privateDir = env.HA_PRIVATE_DIR || path.join(evidenceDir, 'private');
   const passwordFile =
-    env.HA_PASSWORD_FILE || path.join(os.tmpdir(), 'td-e1003', '.admin-pass');
+    env.HA_PASSWORD_FILE || path.join(privateDir, 'admin-pass');
   const captchaFile =
-    env.HA_CAPTCHA_FILE || path.join(path.dirname(passwordFile), '.captcha');
+    env.HA_CAPTCHA_FILE || path.join(privateDir, 'captcha');
 
   const cfg = {
     primary: env.HA_PRIMARY || '192.168.25.153',
@@ -50,11 +57,13 @@ export function loadConfig() {
     mgmtPort: Number(env.HA_PORT || 12300),
     sitePort: Number(env.HA_SITE_PORT || 80),
     adminUser: env.HA_ADMIN_USER || 'admin',
-    adminPass: env.HA_ADMIN_PASS || readSecret(passwordFile),
+    // 只收私檔路徑；不收環境變數或命令列傳來的密值。
+    adminPass: readSecret(passwordFile),
     // 測試用固定驗證碼只在受限檔案（不從命令列或環境變數傳值，不寫在 repo、工作單或聊天）。
     captcha: readSecret(captchaFile),
     limitedUser: env.HA_LIMITED_USER || 'tdlim',
     evidenceDir,
+    privateDir,
     passwordFile,
     captchaFile,
     expectedVersion: env.HA_EXPECTED_VERSION || null,
@@ -84,9 +93,21 @@ export function loadConfig() {
 
 export function assertConfig(cfg) {
   const missing = [];
-  if (!cfg.adminPass) missing.push('HA_ADMIN_PASS 或 HA_PASSWORD_FILE');
-  if (!cfg.captcha) missing.push('HA_CAPTCHA_FILE（只在受限檔案）');
+  if (!cfg.adminPass) missing.push('private/admin-pass（600；HA_PASSWORD_FILE 路徑）');
+  if (!cfg.captcha) missing.push('private/captcha（600；HA_CAPTCHA_FILE 路徑）');
   if (!fs.existsSync(cfg.composeFile)) missing.push(`compose 檔 ${cfg.composeFile}`);
+  const evidence = path.resolve(cfg.evidenceDir);
+  const repoRoot = path.resolve(REPO_ROOT);
+  if (evidence === repoRoot || evidence.startsWith(`${repoRoot}${path.sep}`)) {
+    missing.push('證據根需在 repo 外（private/ 不得進工作樹或版控）');
+  }
+  const priv = path.resolve(cfg.privateDir);
+  for (const [name, file] of [['HA_PASSWORD_FILE', cfg.passwordFile], ['HA_CAPTCHA_FILE', cfg.captchaFile]]) {
+    const resolved = path.resolve(file);
+    if (resolved !== priv && !resolved.startsWith(`${priv}${path.sep}`)) {
+      missing.push(`${name} 必須在證據根 private/ 下`);
+    }
+  }
   if (missing.length) {
     throw new Error(`缺少設定：${missing.join('、')}`);
   }
