@@ -126,6 +126,10 @@ class StatusEndpointApplierTest {
 		applier.sqlHelper = sql;
 		applier.operateLogService = logs;
 		applier.confController = controller;
+		applier.haAutoSyncService = new HaAutoSyncService() {
+			@Override public void trigger() {
+			}
+		};
 		applier.haAppliedConf = new HaAppliedConf() {
 			@Override public Map<String, String> beforeReload() {
 				return null;

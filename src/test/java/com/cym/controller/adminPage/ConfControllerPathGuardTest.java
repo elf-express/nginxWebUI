@@ -15,6 +15,7 @@ import cn.hutool.core.util.ReflectUtil;
 import com.cym.ext.ConfPayload;
 import com.cym.ext.NginxTestResult;
 import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.TestMessages;
@@ -41,6 +42,10 @@ class ConfControllerPathGuardTest {
         conf = Files.writeString(tmp.resolve("nginx.conf"), "events {}").toString();
         badExe = Files.createFile(Files.createDirectory(tmp.resolve("a$b")).resolve("nginx")).toString();
         controller.settingService = settings;
+        controller.haAutoSyncService = new HaAutoSyncService() {
+            @Override public void trigger() {
+            }
+        };
         controller.haAppliedConf = new HaAppliedConf() {
             @Override public Map<String, String> beforeReload() {
                 return null;

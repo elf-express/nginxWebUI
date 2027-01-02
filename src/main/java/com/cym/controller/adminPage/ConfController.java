@@ -27,6 +27,7 @@ import com.cym.model.Admin;
 import com.cym.model.Setting;
 import com.cym.service.ConfService;
 import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaSyncService;
 import com.cym.service.NginxTestService;
 import com.cym.service.SettingService;
@@ -59,6 +60,8 @@ public class ConfController extends BaseController {
 	NginxTestService nginxTestService;
 	@Inject
 	HaAppliedConf haAppliedConf;
+	@Inject
+	HaAutoSyncService haAutoSyncService;
 
 	/** 替換等鎖逾時；NginxApiController 靠這個型別把逾時和其他失敗分開 */
 	public static class LockTimeout extends JsonResult {
@@ -435,6 +438,7 @@ public class ConfController extends BaseController {
 
 	@Mapping(value = "reload")
 	public JsonResult reload(String nginxPath, String nginxExe, String nginxDir) {
+		boolean applied = false;
 		ConfWriteLock.lock();
 		try {
 			String path = checkedReloadPath(Kind.CONF, "nginxPath", nginxPath);
@@ -468,6 +472,7 @@ public class ConfController extends BaseController {
 					if (HaSyncService.isReloadConfirmed(result, m.get("confStr.reloadSuccess"))
 							&& Objects.equals(ToolUtils.handlePath(path), ToolUtils.handlePath(settingService.get("nginxPath")))) {
 						haAppliedConf.recordAfterReload(before);
+						applied = true;
 					}
 					return result;
 				} else {
@@ -488,6 +493,10 @@ public class ConfController extends BaseController {
 			}
 		} finally {
 			ConfWriteLock.unlock();
+			// 續期時外層還持有鎖，憑證由它自己推，不送 9 類
+			if (applied && !ConfWriteLock.isHeldByCurrentThread()) {
+				haAutoSyncService.trigger();
+			}
 		}
 	}
 

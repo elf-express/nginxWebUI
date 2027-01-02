@@ -69,6 +69,16 @@ class HaAppliedConfTest {
 	private final OperateLogService logs = new OperateLogService();
 	private final HaAppliedConf applied = new HaAppliedConf();
 	private final Basic basic = new Basic();
+	/** 叫過幾次自動同步，以及叫的時候有沒有還持有鎖 */
+	private int triggers;
+	private boolean triggeredWithLock;
+	private final HaAutoSyncService autoSync = new HaAutoSyncService() {
+		@Override
+		public void trigger() {
+			triggers++;
+			triggeredWithLock |= ConfWriteLock.isHeldByCurrentThread();
+		}
+	};
 	/** 取指紋或寫入記錄時沒有持鎖 */
 	private boolean usedWithoutLock;
 	private boolean fingerprintFails;
@@ -148,6 +158,7 @@ class HaAppliedConfTest {
 		ReflectUtil.setFieldValue(controller, "settingService", settings);
 		ReflectUtil.setFieldValue(controller, "confService", confService);
 		ReflectUtil.setFieldValue(controller, "haAppliedConf", applied);
+		ReflectUtil.setFieldValue(controller, "haAutoSyncService", autoSync);
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		onReload(cmd -> "");
 
@@ -174,9 +185,12 @@ class HaAppliedConfTest {
 
 		save("2");
 		assertFalse(isCurrent(), "存了還沒套用");
+		assertEquals(1, triggers, "儲存不會觸發");
 		apply();
 		assertRecorded(database());
 		assertTrue(isCurrent());
+		assertEquals(2, triggers);
+		assertFalse(triggeredWithLock, "放開鎖之後才叫");
 	}
 
 	@Test
@@ -295,6 +309,7 @@ class HaAppliedConfTest {
 		assertFalse(reload().isSuccess());
 		assertRecorded(first);
 		assertFalse(isCurrent());
+		assertEquals(1, triggers, "只有第一次套用成功");
 	}
 
 	@ParameterizedTest
@@ -310,6 +325,7 @@ class HaAppliedConfTest {
 
 		assertRecorded(first);
 		assertFalse(isCurrent());
+		assertEquals(1, triggers);
 	}
 
 	@ParameterizedTest
@@ -433,6 +449,7 @@ class HaAppliedConfTest {
 
 		assertTrue(controller.reload(other.toString(), "nginx", "").isSuccess());
 		assertRecorded(Map.of());
+		assertEquals(0, triggers, "載入的不是設定裡的那一份");
 
 		assertTrue(controller.reload(main.toString(), "nginx", "").isSuccess());
 		assertRecorded(database());
@@ -549,6 +566,7 @@ class HaAppliedConfTest {
 
 		assertFalse(first.get("cert").equals(record().get("cert")));
 		assertRecorded(database());
+		assertEquals(1, triggers, "續期自己推憑證，不送 9 類");
 	}
 
 	/** 還沒有記錄，或載入前取不到指紋時，續期不記 */
@@ -575,12 +593,24 @@ class HaAppliedConfTest {
 		applier.checkPending();
 		assertEquals(QpsMonitorConf.APPLIED, applier.state());
 		assertRecorded(database());
+		assertEquals(1, triggers);
 
 		removeRecord();
 		applier.disable();
 		assertEquals(QpsMonitorConf.DISABLED, applier.state());
 		assertRecorded(database());
 		assertFalse(usedWithoutLock);
+		assertEquals(2, triggers);
+
+		settings.set(QpsMonitorConf.STATE_KEY, QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED));
+		applier.retry();
+		assertEquals(QpsMonitorConf.APPLIED, applier.state());
+		assertEquals(3, triggers);
+		// 沒有重新載入就不叫
+		applier.checkPending();
+		applier.retry();
+		assertEquals(3, triggers);
+		assertFalse(triggeredWithLock, "放開鎖之後才叫");
 	}
 
 	/** 載入途中上傳的憑證不算進這次的記錄，再套用一次才算 */
@@ -620,6 +650,7 @@ class HaAppliedConfTest {
 		applier.retry();
 		assertEquals(QpsMonitorConf.failed(StatusEndpointApplier.VERIFY_FAILED), applier.state());
 		assertRecorded(Map.of());
+		assertEquals(0, triggers);
 	}
 
 	/** 線上檔案已是產生的結果、監控區塊等著套用；onCommand 在每個 nginx 指令執行時呼叫 */
@@ -635,6 +666,7 @@ class HaAppliedConfTest {
 		applier.sqlHelper = sql;
 		applier.operateLogService = logs;
 		applier.haAppliedConf = applied;
+		applier.haAutoSyncService = autoSync;
 		applier.nginxRunning = () -> true;
 		applier.portFree = port -> true;
 		applier.probe = (port, token) -> new DashboardStatusClient.Probe(new DashboardStatusClient.Counters(1, 1, 1), null);

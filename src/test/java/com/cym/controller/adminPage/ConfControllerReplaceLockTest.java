@@ -39,6 +39,7 @@ import com.cym.service.CommandRunner;
 import com.cym.service.ConfService;
 import com.cym.service.DashboardStatusClient;
 import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.OperateLogService;
 import com.cym.service.QpsMonitorConf;
 import com.cym.service.StatusEndpointApplier;
@@ -138,6 +139,10 @@ class ConfControllerReplaceLockTest {
         controller.settingService = settings;
         controller.confService = confService;
         controller.haAppliedConf = applied;
+        controller.haAutoSyncService = new HaAutoSyncService() {
+            @Override public void trigger() {
+            }
+        };
         controller.reloadExec = cmd -> reloaded();
         ReflectUtil.setFieldValue(controller, "adminService", new AdminService() {
             @Override public Admin getByToken(String token) {
@@ -167,6 +172,7 @@ class ConfControllerReplaceLockTest {
         ReflectUtil.setFieldValue(applier, "operateLogService", logs);
         ReflectUtil.setFieldValue(applier, "confController", controller);
         ReflectUtil.setFieldValue(applier, "haAppliedConf", applied);
+        ReflectUtil.setFieldValue(applier, "haAutoSyncService", controller.haAutoSyncService);
         ReflectUtil.setFieldValue(applier, "nginxRunning", (BooleanSupplier) () -> true);
         ReflectUtil.setFieldValue(applier, "portFree", (IntPredicate) port -> true);
         ReflectUtil.setFieldValue(applier, "probe", (BiFunction<Integer, String, DashboardStatusClient.Probe>) (port,

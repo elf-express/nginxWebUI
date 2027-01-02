@@ -32,6 +32,8 @@ public class HaPeerService {
 	private static final String PEER_IP = "ha.peerIp";
 	private static final String PEER_PROTOCOL = "ha.peerProtocol";
 	private static final String PEER_PORT = "ha.peerPort";
+	/** 換授權還沒完成，要等新的授權確認兩台同版才刪 */
+	private static final String REKEY = "ha.rekey";
 	static final Set<String> PAIR_KEYS = Set.of(PAIR_KEY, PEER_ID, PEER_IP, PEER_PROTOCOL, PEER_PORT);
 
 	private static final String KEY_PARAM = "haKey";
@@ -76,6 +78,15 @@ public class HaPeerService {
 		}
 		HaRequest request = haRequestService.enablingRequest();
 		return request == null ? null : peer(request);
+	}
+
+	/**
+	 * 可不可以送設定給備機：這一台是啟用中的主機、有專用授權，而且授權沒有在更換。套用後的自動同步、續期的憑證推送與它們的重試，
+	 * 每次送出前都要看；不成立時不送，待推的留著。
+	 */
+	public boolean syncReady() {
+		return "true".equals(settingService.get("ha.enabled")) && "master".equals(settingService.get("ha.role"))
+				&& StrUtil.isNotEmpty(settingService.get(PAIR_KEY)) && StrUtil.isEmpty(settingService.get(REKEY));
 	}
 
 	/** 第一台正在啟用的要求裡的備機 */

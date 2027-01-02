@@ -25,7 +25,7 @@ import cn.hutool.core.util.StrUtil;
 
 /**
  * nginx 正在用的設定是由哪一份資料產生的：每一類記一個指紋（E-1010）。
- * 會讀寫線上檔案的對照結果，所以每個方法都要在持有 ConfWriteLock 時呼叫。
+ * 會讀寫線上檔案的對照結果，所以除了 {@link #hasRecord} 與 {@link #matchesRecord}，每個方法都要在持有 ConfWriteLock 時呼叫。
  */
 @Component
 public class HaAppliedConf {
@@ -105,6 +105,16 @@ public class HaAppliedConf {
 			applied = applied();
 		}
 		return applied != null && applied.equals(fingerprints);
+	}
+
+	/** 有沒有記錄；只讀，可以不持鎖 */
+	public boolean hasRecord() {
+		return applied() != null;
+	}
+
+	/** 只和記錄比，沒有記錄就是 false；可以不持鎖，結果只能用來顯示或先擋掉，要送出時一律再用 {@link #isCurrent} */
+	public boolean matchesRecord(Map<String, String> fingerprints) {
+		return fingerprints.equals(applied());
 	}
 
 	/** 沒有記錄時用線上檔案建立：看不出 nginx 載入的是哪一張憑證，所以前後 9 類都要相同，cert 也不能變 */

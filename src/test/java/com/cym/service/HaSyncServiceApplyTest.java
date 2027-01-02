@@ -134,6 +134,10 @@ class HaSyncServiceApplyTest {
 		ConfController conf = new Conf();
 		ReflectUtil.setFieldValue(conf, "settingService", settings);
 		ReflectUtil.setFieldValue(conf, "confService", confService);
+		ReflectUtil.setFieldValue(conf, "haAutoSyncService", new HaAutoSyncService() {
+			@Override public void trigger() {
+			}
+		});
 		ReflectUtil.setFieldValue(conf, "haAppliedConf", new HaAppliedConf() {
 			@Override public Map<String, String> beforeReload() {
 				return null;

@@ -17,6 +17,7 @@ import com.cym.ext.ConfExt;
 import com.cym.ext.NginxTestResult;
 import com.cym.service.ConfService;
 import com.cym.service.HaAppliedConf;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.NginxTestService;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.JsonResult;
@@ -43,6 +44,10 @@ class ConfControllerOutputEscapeTest {
 		settings.set("nginxDir", "");
 		settings.set("nginxPath", conf);
 		controller.settingService = settings;
+		controller.haAutoSyncService = new HaAutoSyncService() {
+			@Override public void trigger() {
+			}
+		};
 		controller.haAppliedConf = new HaAppliedConf() {
 			@Override public Map<String, String> beforeReload() {
 				return null;

@@ -70,6 +70,26 @@ class HaPeerServiceTest {
 		assertEquals(0, remoteReads.get(), "新配對不需要節點");
 	}
 
+	/** E-1010：啟用中的主機、有專用授權、沒有還沒換完的授權，才可以送設定給備機 */
+	@Test
+	void syncReady_needsAnActivePrimaryWithASettledKey() {
+		assertFalse(peers.syncReady(), "沒有配對");
+		pair("master", STANDBY);
+		assertTrue(peers.syncReady());
+
+		settings.set("ha.rekey", "unconfirmed");
+		assertFalse(peers.syncReady());
+		settings.remove("ha.rekey");
+		settings.remove("ha.pairKey");
+		assertFalse(peers.syncReady());
+
+		pair("backup", PRIMARY);
+		assertFalse(peers.syncReady());
+		pair("master", STANDBY);
+		settings.set("ha.enabled", "false");
+		assertFalse(peers.syncReady());
+	}
+
 	@Test
 	void oldPair_usesTheNodeAndItsCreditKey() {
 		Remote node = new Remote();

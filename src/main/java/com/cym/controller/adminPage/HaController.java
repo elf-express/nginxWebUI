@@ -31,6 +31,7 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaEnableService;
 import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
@@ -73,6 +74,8 @@ public class HaController extends BaseController {
 	@Inject
 	HaPeerService haPeerService;
 	@Inject
+	HaAutoSyncService haAutoSyncService;
+	@Inject
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
@@ -90,6 +93,7 @@ public class HaController extends BaseController {
 		status.put("superAdmin", superAdmin);
 		putConfigFields(status);
 		status.putAll(haRequestService.status(superAdmin));
+		status.put("sync", autoSync(superAdmin));
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
 			status.put("peer", peer(superAdmin));
@@ -413,6 +417,17 @@ public class HaController extends BaseController {
 		status.put("changed", changed);
 		status.put("localChanged", localChanged);
 		status.put("firstCertPending", (master || backup) && "true".equals(settingService.get("ha.firstCertPending")));
+	}
+
+	/** 9 類自動同步的狀態，不是啟用中的主機時是 null。原因可能帶備機 nginx 的輸出，和 lastResult 一樣只給超管 */
+	private Map<String, Object> autoSync(boolean superAdmin) {
+		Map<String, Object> state = haAutoSyncService.state();
+		if (state == null || superAdmin) {
+			return state;
+		}
+		Map<String, Object> limited = new LinkedHashMap<>(state);
+		limited.put("reason", null);
+		return limited;
 	}
 
 	/**
