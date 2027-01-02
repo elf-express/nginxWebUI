@@ -247,6 +247,9 @@ describe.each([
     await press(ok())
     expect(send).not.toHaveBeenCalled()
     expect(errorOf(id)).toEqual({ invalid: 'true', text: 'adminStr.totpCodeIncomplete' })
+    // antd 的錯誤清單已是 alert，再包一層會讓報讀器唸兩次
+    expect(document.getElementById(`${id}-error`)!.closest('[role="alert"]')).not.toBeNull()
+    expect(field(id).closest('.ant-form-item')!.querySelectorAll('[role="alert"]')).toHaveLength(1)
     expect(field(id).value).toBe(value)
     expect(document.activeElement).toBe(field(id))
   })
@@ -312,6 +315,17 @@ describe.each([
     await enter(id, { isComposing: true })
     await enter(id, { keyCode: 229 })
     expect(send).not.toHaveBeenCalled()
+    await enter(id)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the end of the composition when the Enter event does not tell', async () => {
+    await open()
+    await type(id, '308144')
+    field(id).dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    await enter(id)
+    expect(send).not.toHaveBeenCalled()
+    field(id).dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
     await enter(id)
     expect(send).toHaveBeenCalledOnce()
   })

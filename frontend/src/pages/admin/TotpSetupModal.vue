@@ -16,6 +16,7 @@ const code = ref('')
 const error = ref('')
 const cleared = ref(false)
 const submitting = ref(false)
+const composing = ref(false)
 const box = ref<HTMLElement>()
 /** 每開一個設定批次或關窗就遞增；回應回來時不同，代表已經過期 */
 let session = 0
@@ -93,7 +94,7 @@ async function submit() {
 
 function onEnter(event: KeyboardEvent) {
   // 輸入法組字中的 Enter 是選字；Safari 的 isComposing 已是 false，只剩 keyCode 229
-  if (event.isComposing || event.keyCode === 229) return
+  if (composing.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   void submit()
 }
@@ -110,11 +111,18 @@ onBeforeUnmount(() => { session++ })
     :width="450"
     :ok-button-props="{ disabled: state !== 'ready' }"
     :cancel-button-props="{ disabled: submitting }"
+    :live-text="liveText"
     :wrap-props="{ 'aria-describedby': state === 'ready' ? 'setup-help' : undefined }"
     @submit="submit"
     @cancel="!submitting && emit('close')"
   >
-    <div ref="box" tabindex="-1" :aria-busy="submitting || state === 'loading'">
+    <div
+      ref="box"
+      tabindex="-1"
+      :aria-busy="submitting || state === 'loading'"
+      @compositionstart="composing = true"
+      @compositionend="composing = false"
+    >
       <div v-if="state === 'loading'" class="totp-loading"><Spin /> {{ t('adminStr.totpLoading') }}</div>
       <Alert v-else-if="state === 'failed'" type="error" show-icon :message="t('adminStr.totpLoadFailed')">
         <template #action><Button size="small" @click="load">{{ t('commonStr.retry') }}</Button></template>
@@ -144,8 +152,6 @@ onBeforeUnmount(() => { session++ })
         </Form>
       </template>
     </div>
-    <!-- 常駐：報讀器只唸已存在的 live region 裡的變動 -->
-    <p class="visually-hidden" role="status">{{ liveText }}</p>
   </FormModal>
 </template>
 
@@ -154,15 +160,4 @@ onBeforeUnmount(() => { session++ })
 .totp-qr { display: block; max-width: 100%; height: auto; margin: 0 auto 12px; }
 .totp-secret { overflow-wrap: anywhere; }
 .totp-pending { margin-bottom: 16px; }
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
 </style>

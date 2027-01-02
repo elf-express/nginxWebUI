@@ -13,6 +13,7 @@ const code = ref('')
 const error = ref('')
 const cleared = ref(false)
 const submitting = ref(false)
+const composing = ref(false)
 let unmounted = false
 
 const focusCode = () => nextTick(() => document.getElementById('totp-off-code')?.focus())
@@ -53,7 +54,7 @@ async function submit() {
 
 function onEnter(event: KeyboardEvent) {
   // 輸入法組字中的 Enter 是選字；Safari 的 isComposing 已是 false，只剩 keyCode 229
-  if (event.isComposing || event.keyCode === 229) return
+  if (composing.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   void submit()
 }
@@ -70,11 +71,12 @@ onBeforeUnmount(() => { unmounted = true })
     :width="450"
     :cancel-text="t('commonStr.cancel')"
     :cancel-button-props="{ disabled: submitting }"
+    :live-text="cleared ? t('commonStr.errorCleared') : ''"
     :wrap-props="{ 'aria-describedby': 'off-help' }"
     @submit="submit"
     @cancel="!submitting && emit('close')"
   >
-    <Form layout="vertical" :aria-busy="submitting">
+    <Form layout="vertical" :aria-busy="submitting" @compositionstart="composing = true" @compositionend="composing = false">
       <p id="off-help">{{ t('adminStr.totpDisableHelp') }}</p>
       <FormItem :label="t('loginStr.authCode')" html-for="totp-off-code" :validate-status="error ? 'error' : undefined">
         <Input
@@ -93,21 +95,5 @@ onBeforeUnmount(() => { unmounted = true })
         <template v-if="error" #help><span id="totp-off-code-error">{{ error }}</span></template>
       </FormItem>
     </Form>
-    <!-- 常駐：報讀器只唸已存在的 live region 裡的變動 -->
-    <p class="visually-hidden" role="status">{{ cleared ? t('commonStr.errorCleared') : '' }}</p>
   </FormModal>
 </template>
-
-<style scoped>
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-</style>

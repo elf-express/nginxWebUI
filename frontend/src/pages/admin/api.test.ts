@@ -54,15 +54,22 @@ it('uses POST for account writes and only sends selected groups for limited admi
   const form = { id: 'a', name: 'name', api: false, parentId: ['one', 'two'] }
   await saveAdmin({ ...form, type: 1 })
   await saveAdmin({ ...form, type: 0 })
-  await changePass('a', '', true)
   await removeAdmins(['a', 'b'])
   const actual = request.mock.calls.map(([url, init]) => [url, init.method, Object.fromEntries(init.body)])
   expect(actual).toEqual([
     ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '1', parentId: 'one,two' }],
     ['/adminPage/admin/addOver', 'POST', { id: 'a', name: 'name', api: 'false', type: '0', parentId: '' }],
-    ['/adminPage/admin/changePassOver', 'POST', { id: 'a', pass: '', auth: 'true' }],
     ['/adminPage/admin/del', 'POST', { id: 'a,b' }],
   ])
+})
+
+it('changes a password without sending a two-step verification state', async () => {
+  await changePass('a', 'Abcd1234')
+  const [url, init] = request.mock.calls[0]
+  expect([url, init.method]).toEqual(['/adminPage/admin/changePassOver', 'POST'])
+  expect([...init.body.keys()]).toEqual(['id', 'pass'])
+  expect(init.body.get('id')).toBe('a')
+  expect(init.body.get('pass') === 'Abcd1234').toBe(true)
 })
 
 it('fetches one TOTP secret by POSTing the account id', async () => {

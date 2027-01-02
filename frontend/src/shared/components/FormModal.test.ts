@@ -53,3 +53,21 @@ it('uses the given button texts and button props', async () => {
   expect(wrapper.props()).toMatchObject(props)
   wrapper.unmount()
 })
+
+it('keeps one hidden status region for live text, and has none without it', async () => {
+  const region = () => document.querySelector('.ant-modal-body [role="status"]')
+  const plain = mount(FormModal, { props: { open: true, submitting: false, title: 'Edit' } })
+  await flushPromises()
+  expect(region()).toBeNull()
+  plain.unmount()
+
+  const wrapper = mount(FormModal, { props: { open: true, submitting: false, title: 'Edit', liveText: '' } })
+  await flushPromises()
+  const first = region()
+  expect(first?.textContent).toBe('')
+  await wrapper.setProps({ liveText: 'Cleared' })
+  await flushPromises()
+  expect(region() === first).toBe(true)
+  expect(first?.textContent).toBe('Cleared')
+  wrapper.unmount()
+})

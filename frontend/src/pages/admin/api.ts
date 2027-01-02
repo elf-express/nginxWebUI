@@ -64,8 +64,8 @@ export function saveAdmin({ id, name, api, type, parentId }: AdminForm, pass?: s
   return post(base + '/addOver', params)
 }
 
-export function changePass(id: string, pass: string, auth: boolean): Promise<void> {
-  return post(base + '/changePassOver', { id, pass, auth: String(auth) })
+export function changePass(id: string, pass: string): Promise<void> {
+  return post(base + '/changePassOver', { id, pass })
 }
 
 export function removeAdmins(ids: string[]): Promise<void> {
@@ -85,7 +85,7 @@ export function setupTotp(id: string): Promise<{ setupId: string; key: string; q
 }
 
 // post 失敗時只留訊息，這裡要看 status 才分得出設定已失效
-async function changeTotp(action: string, params: Params): Promise<TotpResult> {
+async function changeTotp(action: 'totpEnable' | 'totpDisable', params: Params): Promise<TotpResult> {
   const { success, status, msg } = await postRaw<JsonResult<void>>(`${base}/${action}`, params)
   return success ? { ok: true } : { ok: false, expired: status === '410', msg: msg ?? '' }
 }

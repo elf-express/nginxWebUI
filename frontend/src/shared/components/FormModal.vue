@@ -11,6 +11,8 @@ withDefaults(defineProps<{
   cancelText?: string
   okButtonProps?: ButtonProps
   cancelButtonProps?: ButtonProps
+  /** 只唸給報讀器聽的狀態；要用就從一開始給空字串 */
+  liveText?: string
 }>(), { width: 520 })
 defineEmits<{ submit: []; cancel: [] }>()
 </script>
@@ -29,5 +31,21 @@ defineEmits<{ submit: []; cancel: [] }>()
     @cancel="$emit('cancel')"
   >
     <slot />
+    <!-- 常駐：報讀器只唸已存在的 live region 裡的變動 -->
+    <p v-if="liveText !== undefined" class="visually-hidden" role="status">{{ liveText }}</p>
   </Modal>
 </template>
+
+<style scoped>
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+</style>
