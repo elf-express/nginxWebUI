@@ -464,11 +464,12 @@ it('disabling asks first and names the VIP', async () => {
   const described = document.querySelector('[role="dialog"]')!.getAttribute('aria-describedby')!
   expect(document.getElementById(described)!.textContent).toBe(`haImpact <${VIP}>`)
   expect(ok().textContent).toBe('remoteStr.haDisable')
+  expect(keep().textContent).toBe('remoteStr.haKeep')
   expect(document.activeElement).toBe(keep())
   expect(disableHa).not.toHaveBeenCalled()
 })
 it.each([
-  ['cancel button', () => keep().click()],
+  ['keep button', () => keep().click()],
   ['corner X', () => find('.ant-modal-close')!.click()],
   ['Esc', () => keep().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))],
   ['mask', () => document.querySelector<HTMLElement>('.ant-modal-wrap')!.click()],
@@ -487,6 +488,7 @@ it.each([
   await flushPromises()
   expect(isOpen(p)).toBe(true)
   expect(disableHa).toHaveBeenCalledTimes(1)
+  expect(document.activeElement!.textContent).toBe('remoteStr.haCancellingPair')
   expect(document.activeElement!.closest('[aria-busy]')).toBeNull()
 })
 it.each<[string, HaStatus['lastResult'], string[]]>([

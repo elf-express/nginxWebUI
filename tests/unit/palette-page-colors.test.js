@@ -19,7 +19,7 @@ const FILES = [
   'login/LoginForm.vue', 'login/InitAdminForm.vue',
   'conf/ConnectivityModal.vue', 'conf/DiagCards.vue', 'conf/GeneratedPanel.vue', 'conf/NginxStatusMark.vue', 'conf/PathFields.vue',
   'monitor/MonitorPage.vue', 'monitor/InitGuideModal.vue',
-  'remote/HaEnableModal.vue', 'remote/HaStatusPanel.vue',
+  'remote/HaConfirmModal.vue', 'remote/HaEnableModal.vue', 'remote/HaRequestModal.vue', 'remote/HaStatusPanel.vue',
   'crowdsecGuard/BlockedIps.vue', 'crowdsecGuard/IpLookupTab.vue', 'crowdsecGuard/WafAutoBanPanel.vue', 'crowdsecGuard/WafEventsTab.vue',
   'crowdsecGuard/WafRulesTab.vue', 'crowdsecGuard/WafTargetDialog.vue', 'crowdsecGuard/WafWebhookDialog.vue',
   'protectionCert/components/AsnCatalog.vue', 'protectionCert/components/AsnLegacyRules.vue', 'protectionCert/components/BatchImportModal.vue',
@@ -229,7 +229,7 @@ test('the valid IP tag blue is only allowed as the background of its white-text 
 });
 
 test('log and protection pages only use palette colours', () => {
-  assert.strictEqual(FILES.length, 31);
+  assert.strictEqual(FILES.length, 33);
   const stray = FILES.flatMap((file) => strayColors(fs.readFileSync(path.join(PAGES, file), 'utf8'), file)
     .map(({ line, color }) => `${file}:${line} ${color}`));
   assert.deepStrictEqual(stray, [], `${stray.length} 筆不在名單的色值`);

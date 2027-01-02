@@ -203,7 +203,7 @@ async function run(send: () => Promise<HaResult>, failedKey: string) {
 
 // ButtonProps 的型別沒有 id，寫在模板裡 vue-tsc 會擋
 const cancelProps = computed(() => ({ id: 'ha-disable-cancel', disabled: busy.value }))
-// 取消鈕、右上角 X、Esc 與點遮罩都走這裡
+// 「保留主備」、右上角 X、Esc 與點遮罩都走這裡
 function close() {
   if (busy.value) return
   open.value = false
@@ -294,14 +294,16 @@ function close() {
       </template>
     </div>
     <Modal
-      :open="open" :title="t('remoteStr.haConfirm')" :width="520" :focus-trigger-after-close="false"
+      :open="open" :title="t('remoteStr.haConfirm')" :width="450" :focus-trigger-after-close="false"
       :wrap-props="{ 'aria-describedby': 'ha-disable-impact' }"
       :ok-text="t('remoteStr.haDisable')" :ok-button-props="{ danger: true }" :confirm-loading="busy"
-      :cancel-text="t('remoteStr.haCancel')" :cancel-button-props="cancelProps"
+      :cancel-text="t('remoteStr.haKeep')" :cancel-button-props="cancelProps"
       @ok="run(disableHa, 'remoteStr.haDisableError')" @cancel="close"
     >
       <div :aria-busy="busy"><p id="ha-disable-impact">{{ t('remoteStr.haImpact', targetVip) }}</p></div>
-      <div ref="dialogProgressBox" role="status" tabindex="-1">{{ busy ? t('remoteStr.haDisabling') : '' }}</div>
+      <div ref="dialogProgressBox" role="status" tabindex="-1">
+        <Alert v-if="busy" type="info" show-icon role="presentation" :message="t('remoteStr.haCancellingPair')" />
+      </div>
     </Modal>
   </section>
 </template>
