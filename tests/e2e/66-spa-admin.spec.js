@@ -1105,6 +1105,42 @@ test.describe('administrator accounts', () => {
         expect(await canLogin(name, pass, totpNow(second))).toBe(true);
       });
 
+      /** 取金鑰失敗的畫面：紅色訊息（不含「重試」鈕）是 key 的文字，沒有金鑰，也不能提交 */
+      async function expectSetupFailed(page, key) {
+        const alert = modal(page).getByRole('alert');
+        await expect(alert.locator('.ant-alert-message')).toHaveText(messages[key]);
+        await expect(button(alert, 'commonStr.retry')).toBeVisible();
+        await expect(button(modal(page), 'commonStr.submit')).toBeDisabled();
+        await expect(modal(page).locator('.totp-secret')).toHaveCount(0);
+      }
+
+      test('a refused setup shows the server message and a retry', async ({ page }) => {
+        const { id, name } = await create('e1008-refused');
+        await open(page);
+        await enableTotp(root, id); // 列表還是舊的，按鈕仍是「設定兩步驗證」
+        await totpButton(page, name, 'adminStr.totpSetup').click({ timeout: 3000 });
+        await expectSetupFailed(page, 'commonStr.requestFailed');
+        await expect(modal(page)).not.toContainText(messages['adminStr.totpLoadFailed']);
+        expect(await stateOf(name)).toEqual(on);
+      });
+
+      test('a dropped setup connection shows the fixed message and retry loads a key', async ({ page }) => {
+        const { name } = await create('e1008-dropped');
+        const endpoint = '**/adminPage/admin/totpSetup';
+        await page.route(endpoint, route => route.abort());
+        await open(page);
+        await totpButton(page, name, 'adminStr.totpSetup').click({ timeout: 3000 });
+        await expectSetupFailed(page, 'adminStr.totpLoadFailed');
+        await expect(modal(page)).not.toContainText('Failed to fetch');
+
+        await page.unroute(endpoint);
+        await button(modal(page), 'commonStr.retry').click();
+        expect(/^[A-Z2-7]{32}$/.test(await shownKey(page))).toBe(true);
+        await expect(modal(page)).not.toContainText(messages['adminStr.totpLoadFailed']);
+        await expect(button(modal(page), 'commonStr.submit')).toBeEnabled();
+        expect(await stateOf(name)).toEqual(off);
+      });
+
       test('turning off your own needs the right code', async ({ browser }) => {
         const { id, name } = await createSuper('e1008-own');
         const context = await newSessionAs(browser, name, pass);
