@@ -107,6 +107,10 @@ class PasswordVerifierTest {
 	/** 只問要不要兩步驗證時，不用掉驗證碼，也不把失敗次數歸零 */
 	@Test
 	void withoutTotpNothingIsConsumed() {
+		String code = totp();
+		assertNull(verifier.verify(NAME, PASS, code, false).error());
+		assertNull(verifier.verify(NAME, PASS, code, true).error());
+
 		wrong(4);
 		assertNull(verifier.verify(NAME, PASS, null, false).error());
 		wrong(1);

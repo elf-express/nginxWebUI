@@ -36,6 +36,8 @@ public class UpgradeCoordinator {
 	private static final Logger logger = LoggerFactory.getLogger(UpgradeCoordinator.class);
 
 	static final String FILE = "web.json";
+	/** 升版服務的 socket，和 UpgradeClient 用的是同一個 */
+	private static final String SOCKET = "upgrader.sock";
 	/** 送出準備之後，升版服務最久多久內還可能接受：要先問 docker 兩次（各最多 1 分鐘）與 GitHub */
 	private static final long ACCEPT_LIMIT_MS = Duration.ofMinutes(5).toMillis();
 
@@ -93,12 +95,16 @@ public class UpgradeCoordinator {
 		if (haService.load() != null) {
 			return "upgradeStr.haNotReady";
 		}
+		String busy = busy();
+		if (busy != null) {
+			return busy;
+		}
 		try {
-			if (running() || working(client.call("status", null, null, false))) {
+			if (working(client.call("status", null, null, false))) {
 				return "upgradeStr.running";
 			}
 		} catch (IOException e) {
-			logger.warn("the upgrader cannot be used: {}", e.toString());
+			logger.warn("the upgrader does not answer: {}", e.toString());
 			return "upgradeStr.unreachable";
 		}
 		Version latest = versionConfig.getNewVersion();
@@ -113,12 +119,18 @@ public class UpgradeCoordinator {
 	 * 明確被拒絕時還原成上一個作業；送出後沒有收到回應時不知道有沒有被接受，仍算已經開始，之後由 {@link #progress} 判斷。
 	 */
 	public synchronized String start(Admin admin, String version) throws Refused {
+		String busy = busy();
+		if (busy != null) {
+			throw new Refused(busy);
+		}
+		// 要在送出前看：socket 檔不在時丟的 SocketException 和送出後斷線是同一個型別，之後就分不開有沒有送出去
+		if (!Files.exists(Path.of(upgradeDir, SOCKET))) {
+			logger.warn("the upgrader socket is missing");
+			throw new Refused("upgradeStr.unreachable");
+		}
 		String jobId = UUID.randomUUID().toString();
 		String previous;
 		try {
-			if (running()) {
-				throw new Refused("upgradeStr.running");
-			}
 			previous = read();
 			save(new Job(jobId, admin.getName(), versionConfig.currentVersion, version, clock.getAsLong(), "prepare", false));
 		} catch (IOException e) {
@@ -147,6 +159,16 @@ public class UpgradeCoordinator {
 			case "release" -> "upgradeStr.release";
 			default -> "upgradeStr.startFailed";
 		});
+	}
+
+	/** 有作業進行中、或不知道有沒有時回訊息的鍵，確定沒有才回 null */
+	private String busy() {
+		try {
+			return running() ? "upgradeStr.running" : null;
+		} catch (IOException e) {
+			logger.warn("the upgrade progress cannot be read: {}", e.toString());
+			return "upgradeStr.unreachable";
+		}
 	}
 
 	/** 有沒有作業進行中；進度檔讀不到時丟例外，不當成沒有 */

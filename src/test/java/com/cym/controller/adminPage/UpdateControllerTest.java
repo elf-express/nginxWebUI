@@ -5,11 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -71,6 +75,7 @@ class UpdateControllerTest {
 	private static final String OLD = "6.0.0";
 	private static final String NEW = "6.1.0";
 	private static final String TOKEN = java.util.UUID.randomUUID().toString();
+	private static final String SOCKET = "upgrader.sock";
 
 	@TempDir
 	Path dir;
@@ -131,7 +136,9 @@ class UpdateControllerTest {
 	private long now = System.currentTimeMillis();
 
 	@BeforeEach
-	void setUp() {
+	void setUp() throws IOException {
+		// 替身不聽 socket，只讓檔案在
+		Files.createFile(dir.resolve(SOCKET));
 		inject(settingService, "sqlHelper", sqlHelper);
 		m.setSettingService(settingService);
 		creditService = new CreditService();
@@ -262,7 +269,7 @@ class UpdateControllerTest {
 	private void assertNothingStarted() throws IOException {
 		assertFalse(upgrader.ops.contains("prepare"));
 		try (Stream<Path> files = Files.list(dir)) {
-			assertEquals(List.of(), files.filter(file -> !file.endsWith(UpgradeProgress.FILE)).toList());
+			assertEquals(List.of(), files.filter(file -> !file.endsWith(UpgradeProgress.FILE) && !file.endsWith(SOCKET)).toList());
 		}
 	}
 
@@ -423,6 +430,8 @@ class UpdateControllerTest {
 			"done, success, -, -, success, backup:done upgradeSelf:done verifySelf:done",
 			"done, stopped, -, timeout, stopped, backup:done upgradeSelf:waiting verifySelf:waiting",
 			"done, rolledBack, health, health, rolledBack, backup:done upgradeSelf:done verifySelf:failed:health rollbackSelf:restored",
+			"done, rolledBack, replace, start, rolledBack, backup:done upgradeSelf:failed:start verifySelf:waiting rollbackSelf:restored",
+			"done, failed, replace, backup, failed, backup:done upgradeSelf:failed:backup verifySelf:waiting",
 			"done, failed, rollback, rollback, failed, backup:done upgradeSelf:failed verifySelf:waiting rollbackSelf:failed:rollback" })
 	void stepsFollowTheProgress(Phase phase, Result result, String failedStep, String reason, String state, String steps) throws IOException {
 		UpgradeProgress progress = progress("job", phase);
@@ -527,21 +536,40 @@ class UpdateControllerTest {
 		assertNotEquals(jobId, started());
 	}
 
-	/** 連線檢查過了才斷線、連都連不上：要求沒有送出去，不留作業 */
-	@Test
-	void aRefusedConnectionLeavesNoJob() throws IOException {
-		Upgrader gone = new Upgrader() {
+	/** 檢查過了、驗密碼的期間升版服務停掉：socket 檔不見了，或檔案還在但沒有人在聽。送準備的是真的 client */
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void aPrepareThatCannotConnectLeavesNoJob(boolean socketLeft) throws IOException {
+		Files.delete(dir.resolve(SOCKET));
+		if (socketLeft) {
+			try (ServerSocketChannel closed = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+				closed.bind(UnixDomainSocketAddress.of(dir.resolve(SOCKET)));
+			}
+		}
+		UpgradeClient real = new UpgradeClient(dir);
+		inject(coordinator, "client", new UpgradeClient() {
 			@Override
 			public UpgradeProgress call(String op, String jobId, String version, boolean health) throws IOException {
-				down = op.equals("prepare");
-				return super.call(op, jobId, version, health);
+				return (op.equals("prepare") ? real : upgrader).call(op, jobId, version, health);
 			}
-		};
-		inject(coordinator, "client", gone);
+		});
 
 		assertRefused("upgradeStr.unreachable", start(NEW, PASS, ""));
 		assertFalse(Files.exists(dir.resolve("web.json")));
+		assertFalse(coordinator.running());
 		assertEquals("idle", status().getStr("state"));
+	}
+
+	/** 正在升版而服務剛好重啟：說正在升版，不說連不到 */
+	@Test
+	void aRunningJobIsReportedWhileTheUpgraderIsDown() throws IOException {
+		save(progress("job", Phase.executing));
+		upgrader.down = true;
+		assertEquals("upgradeStr.running", coordinator.check(NEW));
+		assertRefused("upgradeStr.running", start(NEW, PASS, ""));
+		UpgradeCoordinator.Refused refused = assertThrows(UpgradeCoordinator.Refused.class, () -> coordinator.start(root, NEW));
+		assertEquals("upgradeStr.running", refused.messageKey);
+		assertNothingStarted();
 	}
 
 	/** 進度檔壞掉時不知道有沒有在升版：查狀態回錯誤，也不能開始 */
@@ -549,6 +577,8 @@ class UpdateControllerTest {
 	void unreadableProgressIsNotIdle() throws IOException {
 		Files.writeString(dir.resolve(UpgradeProgress.FILE), "{");
 		assertRefused("upgradeStr.unreachable", start(NEW, PASS, ""));
+		UpgradeCoordinator.Refused refused = assertThrows(UpgradeCoordinator.Refused.class, () -> coordinator.start(root, NEW));
+		assertEquals("upgradeStr.unreachable", refused.messageKey);
 		signedIn(root);
 		assertRefused("upgradeStr.statusFailed", controller.status());
 		assertNothingStarted();
