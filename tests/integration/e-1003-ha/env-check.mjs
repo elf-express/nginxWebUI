@@ -47,11 +47,19 @@ async function checkHostBasics(t, cfg, host, label) {
 }
 
 async function checkStack(t, cfg, host, label) {
-  const [app, pg, ka] = await Promise.all([
-    inspectContainer(cfg, host, cfg.containers.app),
-    inspectContainer(cfg, host, cfg.containers.postgres),
-    inspectContainer(cfg, host, cfg.containers.keepalived),
-  ]);
+  // 剛部署時 healthcheck 可能還在 starting（interval 15s），等最多 60 秒
+  const names = [cfg.containers.app, cfg.containers.postgres, cfg.containers.keepalived];
+  let last = {};
+  for (let i = 0; i < 30; i += 1) {
+    const infos = await Promise.all(names.map((name) => inspectContainer(cfg, host, name)));
+    last = Object.fromEntries(names.map((name, idx) => [name, infos[idx]]));
+    const allGood = names.every(
+      (name) => last[name].ok && last[name].status === 'running' && last[name].health === 'healthy',
+    );
+    if (allGood) break;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  const [app, pg, ka] = names.map((name) => last[name]);
   const found = await listContainers(cfg, host);
   t.assert(found.ok, `${label} 無法列出容器：${found.raw.combined.slice(0, 200)}`);
   const detail = {
