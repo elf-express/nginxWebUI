@@ -31,7 +31,7 @@
 | `HA_PORT` / `HA_SITE_PORT` | `12300` / `80` | 管理埠與網站埠 |
 | `HA_ADMIN_USER` | `admin` | 超管帳號 |
 | `HA_ADMIN_PASS` 或 `HA_PASSWORD_FILE` | 密碼檔 | 超管初始密碼；不寫進日誌或證據 |
-| `HA_CAPTCHA` 或 `HA_CAPTCHA_FILE` | 受限檔案 | 一次性測試固定驗證碼；只在受限檔案／測試覆寫檔／受限證據，不寫進 repo、工作單或聊天 |
+| `HA_CAPTCHA_FILE` | 同密碼檔目錄的 `.captcha`（0600） | 一次性測試固定驗證碼；只在受限檔案／測試覆寫檔／受限證據，不寫進 repo、工作單或聊天，也不從命令列或環境變數傳值 |
 | `HA_EVIDENCE_DIR` | 系統暫存目錄 | 證據輸出目錄（`run.log`、`events.jsonl`、`summary.json`、快照） |
 | `HA_EXPECTED_VERSION` | 無 | 設定時核對兩台 `status.version` 等於它 |
 | `HA_REQUEST_TIMEOUT_MS` | `200000` | 單次主備 API 等待上限（契約：request 約 1 分鐘） |

@@ -119,13 +119,11 @@ async function main() {
   const composeText = fs.readFileSync(composePath, 'utf8');
   const trialComposeTemplate = fs.readFileSync(path.join(SUITE_ROOT, 'trial-compose.yml'), 'utf8');
   // 固定驗證碼只寫進測試覆寫檔與受限檔案，不進 .env、Ops 正式 compose 或輸出。
-  let captcha = cfg.captcha;
-  if (!captcha) {
-    captcha = String(crypto.randomInt(1000, 10000));
-    fs.mkdirSync(path.dirname(cfg.captchaFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(cfg.captchaFile, `${captcha}\n`, { mode: 0o600 });
-    cfg.captcha = captcha;
-  }
+  // 每次部署產生新的一次性測試碼，只寫受限檔案與遠端測試覆寫檔。
+  const captcha = String(crypto.randomInt(1000, 10000));
+  fs.mkdirSync(path.dirname(cfg.captchaFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(cfg.captchaFile, `${captcha}\n`, { mode: 0o600 });
+  cfg.captcha = captcha;
   const trialCompose = trialComposeTemplate.replaceAll('__HA_CAPTCHA_FROM_OVERRIDE__', captcha);
   const pgPass = crypto.randomBytes(24).toString('hex');
 

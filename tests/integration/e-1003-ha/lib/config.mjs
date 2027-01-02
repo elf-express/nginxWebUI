@@ -41,8 +41,8 @@ export function loadConfig() {
     sitePort: Number(env.HA_SITE_PORT || 80),
     adminUser: env.HA_ADMIN_USER || 'admin',
     adminPass: env.HA_ADMIN_PASS || readSecret(passwordFile),
-    // 測試用固定驗證碼只在受限檔案或環境變數，不寫在 repo、工作單或聊天。
-    captcha: env.HA_CAPTCHA || readSecret(captchaFile),
+    // 測試用固定驗證碼只在受限檔案（不從命令列或環境變數傳值，不寫在 repo、工作單或聊天）。
+    captcha: readSecret(captchaFile),
     limitedUser: env.HA_LIMITED_USER || 'tdlim',
     evidenceDir,
     passwordFile,
@@ -72,7 +72,7 @@ export function loadConfig() {
 export function assertConfig(cfg) {
   const missing = [];
   if (!cfg.adminPass) missing.push('HA_ADMIN_PASS 或 HA_PASSWORD_FILE');
-  if (!cfg.captcha) missing.push('HA_CAPTCHA 或 HA_CAPTCHA_FILE（只在受限檔案）');
+  if (!cfg.captcha) missing.push('HA_CAPTCHA_FILE（只在受限檔案）');
   if (!fs.existsSync(cfg.composeFile)) missing.push(`compose 檔 ${cfg.composeFile}`);
   if (missing.length) {
     throw new Error(`缺少設定：${missing.join('、')}`);
