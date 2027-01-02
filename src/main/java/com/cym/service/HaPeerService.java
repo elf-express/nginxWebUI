@@ -17,6 +17,7 @@ import com.cym.service.HaRequestService.HaRequest;
 import com.cym.sqlhelper.utils.SqlHelper;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 
 /**
  * 主備的另一台在哪裡、怎麼向它證明身分（E-1004）。兩台各自輸入 IP 的配對存 ha.pairKey 與位址，不建立節點；
@@ -40,7 +41,8 @@ public class HaPeerService {
 	/** 授權只在這些路徑有用（{@link AppFilter#normalizedPath} 之後的小寫路徑） */
 	private static final Set<String> PEER_PATHS = Set.of("/adminpage/remote/version", "/adminpage/remote/setasycpack",
 			"/adminpage/remote/ha/host", "/adminpage/remote/ha/probe", "/adminpage/remote/ha/apply", "/adminpage/remote/ha/release",
-			"/adminpage/remote/ha/applyconf", "/adminpage/remote/ha/syncstate");
+			"/adminpage/remote/ha/applyconf", "/adminpage/remote/ha/syncstate", "/adminpage/remote/ha/syncaccounts",
+			"/adminpage/remote/ha/syncmail");
 
 	/** 用專用授權的對方；不是資料庫裡的節點 */
 	static final class PairedPeer extends Remote {
@@ -107,6 +109,11 @@ public class HaPeerService {
 				: RemoteService.creditForm(remote);
 		form.putAll(params);
 		return form;
+	}
+
+	/** 是哪一組配對：換了備機或授權就不同。只有雜湊，看不出授權 */
+	static String pairMark(Remote remote) {
+		return DigestUtil.sha256Hex(remote.getId() + ":" + (remote instanceof PairedPeer peer ? peer.haKey : ""));
 	}
 
 	/** 啟用時要跟著存的配對設定；節點的配對沒有，回空的 */

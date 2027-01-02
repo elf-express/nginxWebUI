@@ -475,7 +475,7 @@ public class ScheduleTask {
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
-		// 還沒送到的 9 類由背景執行緒補送（E-1010），這裡不等
+		// 還沒送到的 9 類、登入帳號與郵件設定由背景執行緒補送（E-1010），這裡不等
 		haAutoSyncService.retry();
 	}
 

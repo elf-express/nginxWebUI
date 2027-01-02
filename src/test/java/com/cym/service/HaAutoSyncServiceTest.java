@@ -48,6 +48,7 @@ import com.cym.ext.AsycPack;
 import com.cym.ext.AsycPushResult;
 import com.cym.ext.HaApplyResult;
 import com.cym.ext.HaConfig;
+import com.cym.model.Admin;
 import com.cym.model.Basic;
 import com.cym.model.Cert;
 import com.cym.model.Location;
@@ -87,9 +88,10 @@ class HaAutoSyncServiceTest {
 	private static final String PAIR_KEY = DigestUtil.sha256Hex(TestEnv.fixturePass("pair"));
 	private static final String SYNC_STATE = "/adminPage/remote/ha/syncState";
 	private static final String SET_PACK = "/adminPage/remote/setAsycPack";
+	private static final String SYNC_ACCOUNTS = "/adminPage/remote/ha/syncAccounts";
+	private static final String SYNC_MAIL = "/adminPage/remote/ha/syncMail";
 	/** 沒有放行時一次都不可以呼叫的端點 */
-	private static final Set<String> GATED = Set.of(SET_PACK, "/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncAccounts",
-			"/adminPage/remote/ha/syncMail");
+	private static final Set<String> GATED = Set.of(SET_PACK, "/adminPage/remote/ha/applyConf", SYNC_ACCOUNTS, SYNC_MAIL);
 	private static final String APPLY_OK = "{\"ok\":true,\"step\":null,\"unknown\":false,\"reason\":null}";
 	private static final String TIMEOUT_PROPERTY = ConfWriteLock.TIMEOUT_PROPERTY;
 
@@ -140,6 +142,12 @@ class HaAutoSyncServiceTest {
 		/** 不是 null 時由它決定回應；它回 null 就直接斷線 */
 		volatile Function<Map<String, String>, String> reply;
 		volatile int packStatus = 200;
+		/** 拒收的路徑（帳號或郵件設定） */
+		final Set<String> refused = ConcurrentHashMap.newKeySet();
+		/** 收到的帳號與郵件設定，照收到的順序 */
+		final List<Map<String, String>> accountForms = new CopyOnWriteArrayList<>();
+		/** 收到帳號或郵件設定、還沒回應時做；鍵是路徑 */
+		final Map<String, Runnable> onReceive = new ConcurrentHashMap<>();
 
 		Standby() throws IOException {
 			server = HttpServer.create(new InetSocketAddress(PEER_IP, 0), 0);
@@ -161,6 +169,7 @@ class HaAutoSyncServiceTest {
 					case "/adminPage/remote/version" -> "{\"version\":\"stub\"}";
 					case SYNC_STATE -> syncState();
 					case SET_PACK -> receive(form);
+					case SYNC_ACCOUNTS, SYNC_MAIL -> receiveAccounts(path, form);
 					default -> "{\"success\":false}";
 				};
 				if (body == null) {
@@ -200,8 +209,20 @@ class HaAutoSyncServiceTest {
 			return receipt(form.get("syncId"), categories, apply, "true");
 		}
 
+		private String receiveAccounts(String path, Map<String, String> form) {
+			accountForms.add(form);
+			onReceive.getOrDefault(path, () -> {
+			}).run();
+			return "{\"success\":true,\"obj\":{\"applied\":" + !refused.contains(path) + "}}";
+		}
+
 		long gatedCalls() {
-			return calls.stream().filter(GATED::contains).count();
+			return gated().size();
+		}
+
+		/** 送設定的呼叫，照收到的順序 */
+		List<String> gated() {
+			return calls.stream().filter(GATED::contains).toList();
 		}
 	}
 
@@ -223,6 +244,23 @@ class HaAutoSyncServiceTest {
 	private final ScheduleTask task = new ScheduleTask();
 	private HaAutoSyncService auto;
 	private Standby standby;
+	/** 預設當作帳號與郵件設定都已送達，只看 9 類；要一起看的測試先呼叫 {@link #useAccounts} */
+	private HaAccountSync accounts = new HaAccountSync() {
+		@Override
+		SyncResult push(Remote peer, boolean all, BooleanSupplier ready) {
+			return new SyncResult(true, null, null);
+		}
+
+		@Override
+		boolean accountsPending() {
+			return false;
+		}
+
+		@Override
+		public boolean mailPending() {
+			return false;
+		}
+	};
 
 	@BeforeEach
 	void setUp() throws IOException {
@@ -324,6 +362,7 @@ class HaAutoSyncServiceTest {
 		System.clearProperty(TIMEOUT_PROPERTY);
 		standby.onPack = () -> {
 		};
+		standby.onReceive.clear();
 		answer.countDown();
 		awaitIdle();
 		standby.server.stop(0);
@@ -1167,10 +1206,262 @@ class HaAutoSyncServiceTest {
 		assertEquals(1, standby.packs.size());
 	}
 
+	// ---- 帳號與郵件設定 ----
+
+	/** 依序是 9 類、帳號、郵件設定。立即同步沒有變更也全部送；套用只送有變更的，備機的登入授權才不會每次都作廢 */
+	@Test
+	void syncNow_sendsEverythingInOrder() throws Exception {
+		useAccounts();
+		AtomicReference<Map<String, Object>> seen = new AtomicReference<>();
+		standby.onReceive.put(SYNC_MAIL, () -> seen.set(auto.state()));
+		apply();
+		awaitIdle();
+		assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+		assertEquals("same", seen.get().get("state"), "只剩郵件設定還在送");
+		assertEquals(true, seen.get().get("mailPending"));
+		assertSame();
+
+		standby.calls.clear();
+		assertTrue(auto.syncNow().ok());
+		assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+		assertSame();
+
+		standby.calls.clear();
+		save("2");
+		apply();
+		awaitIdle();
+		assertEquals(List.of(SET_PACK), standby.gated());
+		assertSame();
+	}
+
+	/** 改帳號或收件人不必套用：下一次檢查只送那一項，9 類不重送 */
+	@ParameterizedTest
+	@ValueSource(strings = { "accounts", "mail" })
+	void changedPart_isSentByTheCheck(String part) throws Exception {
+		boolean account = "accounts".equals(part);
+		useAccounts();
+		apply();
+		awaitIdle();
+		standby.calls.clear();
+		check();
+		assertEquals(List.of(), standby.gated());
+
+		if (account) {
+			saveAccount("renamed");
+		} else {
+			settings.set("mail", "second@example.com");
+		}
+		assertState(account ? "syncing" : "same", null, !account);
+		check();
+		assertEquals(List.of(account ? SYNC_ACCOUNTS : SYNC_MAIL), standby.gated());
+		Map<String, String> form = standby.accountForms.get(standby.accountForms.size() - 1);
+		assertTrue(account ? form.get("accounts").contains("\"renamed\"") : "second@example.com".equals(form.get("mail")));
+		assertSame();
+		check();
+		assertEquals(1, standby.gatedCalls());
+	}
+
+	/** 有未套用的修改時 9 類不送；帳號與郵件設定和套用無關，照送 */
+	@Test
+	void unapplied_accountsAndMailAreStillSent() throws Exception {
+		useAccounts();
+		apply();
+		awaitIdle();
+		standby.calls.clear();
+		save("2");
+		saveAccount("renamed");
+		settings.set("mail", "second@example.com");
+		check();
+		assertEquals(List.of(SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+		assertState("pendingApply", messages.get("remoteStr.haSyncPendingApply"));
+
+		SyncResult result = auto.syncNow();
+		assertFalse(result.ok());
+		assertEquals("pendingApply", result.step());
+		assertEquals(List.of(SYNC_ACCOUNTS, SYNC_MAIL, SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+	}
+
+	/** 還不能送時，三種觸發都不送帳號與郵件設定，差異留到放行之後 */
+	@ParameterizedTest
+	@CsvSource({ "noPairKey,check", "noPairKey,syncNow", "noPairKey,apply", "unconfirmed,check", "unconfirmed,syncNow",
+			"unconfirmed,apply", "version,check", "version,syncNow", "version,apply" })
+	void notReady_accountsAndMailWait(String kind, String trigger) throws Exception {
+		useAccounts();
+		notReady(kind);
+		apply();
+		awaitIdle();
+		switch (trigger) {
+			case "check" -> check();
+			case "syncNow" -> assertFalse(auto.syncNow().ok());
+			default -> apply();
+		}
+		awaitIdle();
+		assertEquals(List.of(), standby.gated());
+		assertState("unknown", null, true);
+
+		ready();
+		assertState("syncing", null, true);
+		check();
+		assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+		assertSame();
+	}
+
+	/** 備機不收帳號：9 類已送達但還不算一致，每次檢查重試，重新啟動後也一樣 */
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void accountsRefused_isRetried(boolean restarted) throws Exception {
+		useAccounts();
+		standby.refused.add(SYNC_ACCOUNTS);
+		String reason = MessageArgs.fillArgs(messages.get("remoteStr.haApplyPending"), messages.get("remoteStr.haStepAccounts"));
+		try (LogCapture log = LogCapture.attach(HaAutoSyncService.class)) {
+			apply();
+			awaitIdle();
+			assertState("retrying", reason, true);
+			check();
+			assertState("retrying", reason, true);
+			assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS, SYNC_ACCOUNTS), standby.gated());
+			SyncResult result = auto.syncNow();
+			assertFalse(result.ok());
+			assertEquals("accounts", result.step());
+			assertEquals(reason, result.reason());
+			assertEquals(List.of("Automatic sync to the standby not confirmed (accounts)"), log.messages());
+
+			if (restarted) {
+				useNewService();
+				assertState("syncing", null, true);
+			}
+			standby.refused.clear();
+			check();
+			assertSame();
+			check();
+			assertEquals(restarted ? 1 : 2, log.messages().size(), "恢復只記一次");
+		}
+		assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS, SYNC_ACCOUNTS, SET_PACK, SYNC_ACCOUNTS, SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+	}
+
+	/** 只有郵件設定沒有送到：設定仍是一致，另外標示郵件待同步 */
+	@Test
+	void mailRefused_keepsTheStateSame() throws Exception {
+		useAccounts();
+		standby.refused.add(SYNC_MAIL);
+		apply();
+		awaitIdle();
+		assertState("same", null, true);
+		SyncResult result = auto.syncNow();
+		assertFalse(result.ok());
+		assertEquals("mail", result.step());
+		assertState("same", null, true);
+
+		// 之後才改的帳號還沒送過，不算失敗
+		saveAccount("renamed");
+		assertState("syncing", null, true);
+		standby.refused.clear();
+		standby.calls.clear();
+		check();
+		assertEquals(List.of(SYNC_ACCOUNTS, SYNC_MAIL), standby.gated());
+		assertSame();
+	}
+
+	/** 讀帳號時丟例外：9 類照常送達，背景執行緒不停；例外訊息不往外帶，也不重複記 */
+	@Test
+	void accountsError_isContained() throws Exception {
+		accounts = new HaAccountSync() {
+			@Override
+			SyncResult push(Remote peer, boolean all, BooleanSupplier ready) {
+				throw new IllegalStateException("from the database");
+			}
+
+			@Override
+			boolean accountsPending() {
+				return true;
+			}
+
+			@Override
+			public boolean mailPending() {
+				return true;
+			}
+		};
+		auto.haAccountSync = accounts;
+		try (LogCapture log = LogCapture.attach(HaAutoSyncService.class)) {
+			apply();
+			awaitIdle();
+			check();
+			SyncResult result = auto.syncNow();
+			assertFalse(result.ok());
+			assertEquals("error", result.step());
+			String reason = MessageArgs.fillArgs(messages.get("remoteStr.haApplyPending"), messages.get("serverStr.all"));
+			assertEquals(reason, result.reason());
+			assertState("retrying", reason, true);
+			assertEquals(List.of("Automatic sync of accounts and mail settings failed (IllegalStateException)",
+					"Automatic sync to the standby not confirmed (error)"), log.messages());
+		}
+		assertEquals(2, standby.packs.size());
+	}
+
+	/** 帳號送出之後才變成不能送：郵件設定不送，也不會送給新的配對 */
+	@ParameterizedTest
+	@ValueSource(strings = { "unconfirmed", "disabled", "otherPair" })
+	void stoppedAfterAccounts_mailIsNotSent(String kind) throws Exception {
+		useAccounts();
+		standby.onReceive.put(SYNC_ACCOUNTS, () -> {
+			switch (kind) {
+				case "disabled" -> haService.clear();
+				case "otherPair" -> haService.save(new HaConfig("master", "192.0.2.101", PEER_ID, PEER_IP, "192.0.2.12", "eth1", 24, 251,
+						AUTH_PASS));
+				default -> notReady(kind);
+			}
+		});
+		apply();
+		awaitIdle();
+		assertEquals(List.of(SET_PACK, SYNC_ACCOUNTS), standby.gated());
+		if (!"disabled".equals(kind)) {
+			assertEquals(true, auto.state().get("mailPending"));
+		}
+	}
+
+	/** 備機關機時改了收件人：開機之後補送 */
+	@Test
+	void mailChangedWhileDown_isSentAfterRecovery() throws Exception {
+		useAccounts();
+		apply();
+		awaitIdle();
+		standby.down = true;
+		settings.set("mail", "second@example.com");
+		check();
+		assertEquals(true, auto.state().get("mailPending"));
+
+		standby.down = false;
+		check();
+		assertEquals(false, auto.state().get("mailPending"));
+		assertEquals("second@example.com", standby.accountForms.get(standby.accountForms.size() - 1).get("mail"));
+	}
+
 	// ---- 共用 ----
+
+	/** 換成真的帳號與郵件設定同步 */
+	private void useAccounts() {
+		accounts = new HaAccountSync();
+		accounts.sqlHelper = sql;
+		accounts.settingService = settings;
+		accounts.haPeerService = peers;
+		accounts.m = messages;
+		auto.haAccountSync = accounts;
+		saveAccount("root");
+		settings.set("mail", "first@example.com");
+	}
+
+	/** 每次都存成新的一列，理由同 {@link #save} */
+	private void saveAccount(String name) {
+		Admin admin = new Admin();
+		admin.setId("1");
+		admin.setName(name);
+		admin.setType(0);
+		sql.insertOrUpdate(admin);
+	}
 
 	private void useNewService() {
 		auto = new HaAutoSyncService();
+		auto.haAccountSync = accounts;
 		auto.settingService = settings;
 		auto.confService = confService;
 		auto.haPeerService = peers;
@@ -1318,10 +1609,14 @@ class HaAutoSyncServiceTest {
 	}
 
 	private void assertState(String state, String reason) {
+		assertState(state, reason, false);
+	}
+
+	private void assertState(String state, String reason, boolean mailPending) {
 		Map<String, Object> expected = new LinkedHashMap<>();
 		expected.put("state", state);
 		expected.put("reason", reason);
-		expected.put("mailPending", false);
+		expected.put("mailPending", mailPending);
 		assertEquals(expected, auto.state());
 	}
 

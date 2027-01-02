@@ -393,12 +393,17 @@ public class HaSyncService {
 	 * 會定時查詢，失敗不寫 log，否則對方關機時會一直重複。
 	 */
 	public static JsonNode postPeer(Remote remote, String path, Map<String, Object> params) {
+		return postPeer(remote, path, params, PEER_TIMEOUT_MILLIS);
+	}
+
+	/** 同上，對方要寫入資料、回得比較慢時用 */
+	static JsonNode postPeer(Remote remote, String path, Map<String, Object> params, int readTimeoutMillis) {
 		if (remote == null) {
 			return null;
 		}
 		Map<String, Object> form = HaPeerService.form(remote, params);
-		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form).timeout(PEER_TIMEOUT_MILLIS)
-				.setMaxRedirectCount(0).execute()) {
+		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, path)).form(form)
+				.setConnectionTimeout(PEER_TIMEOUT_MILLIS).setReadTimeout(readTimeoutMillis).setMaxRedirectCount(0).execute()) {
 			if (response.getStatus() != 200) {
 				return null;
 			}

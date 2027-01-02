@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
-/** E-957、E-1004、E-1010：主備功能的 97 個字串三份語系檔都要有 */
+/** E-957、E-1004、E-1010：主備功能的 99 個字串三份語系檔都要有 */
 class HaMessagesTest {
 	private static final List<String> KEYS = List.of(
 			"remoteStr.haEnable", "remoteStr.haEnableFor", "remoteStr.haPrimary", "remoteStr.haStandby", "remoteStr.haVip",
@@ -44,7 +44,8 @@ class HaMessagesTest {
 			"remoteStr.haMismatchField", "remoteStr.haMismatchSummary", "remoteStr.haRequestCancelled", "remoteStr.haRequestExpired",
 			"remoteStr.haConfirmPermission", "remoteStr.haCancelError", "remoteStr.haStandbyIpLocal",
 			// 套用後自動同步（E-1010）
-			"remoteStr.haSyncPendingApply", "remoteStr.haStandbyDown", "remoteStr.haFiles");
+			"remoteStr.haSyncPendingApply", "remoteStr.haStandbyDown", "remoteStr.haFiles",
+			"remoteStr.haStepAccounts", "remoteStr.haStepMail");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+}");
 
 	@Test
@@ -55,7 +56,7 @@ class HaMessagesTest {
 		files.put("messages_zh_TW.properties", messages.getPropertiesTW());
 		files.put("messages_en_US.properties", messages.getPropertiesEN());
 
-		assertEquals(97, KEYS.size());
+		assertEquals(99, KEYS.size());
 		for (String key : KEYS) {
 			files.forEach((file, dict) -> {
 				String value = dict.getProperty(key);
@@ -107,6 +108,8 @@ class HaMessagesTest {
 		assertTexts("haRetryDiff", "憑證重試推送成功，其餘差異會自動同步",
 				"Certificate delivery succeeded on retry. The remaining differences will sync automatically",
 				"证书重试推送成功，其余差异会自动同步");
+		assertTexts("haStepAccounts", "登入帳號", "Login accounts", "登录账号");
+		assertTexts("haStepMail", "郵件設定", "Mail settings", "邮件设置");
 	}
 
 	private static void assertTexts(String key, String zhTw, String en, String zhCn) {

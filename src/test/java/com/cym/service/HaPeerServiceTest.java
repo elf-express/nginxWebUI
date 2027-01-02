@@ -31,7 +31,8 @@ class HaPeerServiceTest {
 	private static final String PEER_ID = "11111111-2222-3333-4444-555555555555";
 	private static final List<String> PEER_PATHS = List.of("/adminPage/remote/version", "/adminPage/remote/setAsycPack",
 			"/adminPage/remote/ha/host", "/adminPage/remote/ha/probe", "/adminPage/remote/ha/apply", "/adminPage/remote/ha/release",
-			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState");
+			"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState", "/adminPage/remote/ha/syncAccounts",
+			"/adminPage/remote/ha/syncMail");
 
 	private final AtomicInteger remoteReads = new AtomicInteger();
 	private final InMemorySqlHelper sql = new InMemorySqlHelper() {

@@ -31,7 +31,8 @@ import cn.hutool.json.JSONUtil;
 
 /**
  * 主機套用成功後，自動把 9 類同步給備機並請它套用（E-1010）。只送已經套用的那一份；沒送到的由定期檢查補送，
- * 要不要補送看存下的同步基準，重新啟動後也一樣。傳送都在同一條背景執行緒，套用與排程都不等它。
+ * 要不要補送看存下的同步基準，重新啟動後也一樣。登入帳號與郵件設定不必套用，接在 9 類後面送，見 {@link HaAccountSync}。
+ * 傳送都在同一條背景執行緒，套用與排程都不等它。
  */
 @Component
 public class HaAutoSyncService {
@@ -51,9 +52,13 @@ public class HaAutoSyncService {
 		}
 	}
 
-	/** 一次背景工作。send 是一定要送；false 是先檢查，兩台不一致才送。由 queue 保護 */
+	/**
+	 * 一次背景工作。send 是 9 類一定要送；false 是先檢查，兩台不一致才送。all 是帳號與郵件設定也一定要送；false 是有變更才送。
+	 * 由 queue 保護；開始做之後就不會再併進新的要求。
+	 */
 	private static final class Run {
 		boolean send;
+		boolean all;
 		final CompletableFuture<SyncResult> done = new CompletableFuture<>();
 	}
 
@@ -85,6 +90,8 @@ public class HaAutoSyncService {
 	private Run current;
 	private Thread worker;
 	private volatile Failure failure;
+	/** 帳號或郵件設定沒有送到；和 9 類分開記，一邊恢復不會蓋掉另一邊 */
+	private volatile Failure accountFailure;
 
 	@Inject
 	SettingService settingService;
@@ -96,6 +103,8 @@ public class HaAutoSyncService {
 	HaSyncService haSyncService;
 	@Inject
 	HaAppliedConf haAppliedConf;
+	@Inject
+	HaAccountSync haAccountSync;
 	@Inject
 	MessageUtils m;
 
@@ -109,13 +118,16 @@ public class HaAutoSyncService {
 		start(false);
 	}
 
-	/** 現在就送一次並等到結果，備機套用可能要幾分鐘。持有 ConfWriteLock 時不可以呼叫，打包會等不到鎖 */
+	/**
+	 * 現在就全部送一次（沒有變更的也送）並等到結果，備機套用可能要幾分鐘。持有 ConfWriteLock 時不可以呼叫，打包會等不到鎖。
+	 * 9 類沒有成功就回它的結果；step 是 accounts 或 mail 時，9 類已經送到並套用。
+	 */
 	public SyncResult syncNow() {
 		if (haSyncService.activeMaster() == null) {
 			return NOT_READY;
 		}
 		try {
-			return enqueue(true).done.get();
+			return enqueue(true, true).done.get();
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			return new SyncResult(false, "interrupted", null);
@@ -128,6 +140,7 @@ public class HaAutoSyncService {
 	/**
 	 * 給畫面的同步狀態：state、reason（沒有就是 null）與 mailPending；這一台不是啟用中的主機時回 null。
 	 * 會一直被讀，所以不問備機，也不等 ConfWriteLock。同時符合多種時取最前面的：未套用的修改要管理者處理，排在重試前面。
+	 * 帳號沒有送到就不算一致；郵件設定沒有送到不影響 state，只看 mailPending。
 	 */
 	public Map<String, Object> state() {
 		HaConfig pair = haSyncService.activeMaster();
@@ -144,12 +157,17 @@ public class HaAutoSyncService {
 		if (failed != null) {
 			return view(RETRYING, failed.reason());
 		}
+		boolean accountsPending = haAccountSync.accountsPending();
+		Failure accounts = ofPair(accountFailure, pair);
+		if (accountsPending && accounts != null && !HaAccountSync.MAIL.equals(accounts.step())) {
+			return view(RETRYING, accounts.reason());
+		}
 		// 重新啟動後沒有上面那一筆，存下的待套用仍看得出上次沒有成功
 		Map<String, String> unconfirmed = haSyncService.pending(pair.peerId());
 		if (!unconfirmed.isEmpty()) {
 			return view(RETRYING, unconfirmed(unconfirmed.keySet()));
 		}
-		if (isSending() || !haSyncService.changedSince(pair.peerId()).isEmpty()) {
+		if (accountsPending || isSending() || !haSyncService.changedSince(pair.peerId()).isEmpty()) {
 			return view(SYNCING, null);
 		}
 		String judged = settingService.get(CONFIG_SAME);
@@ -190,7 +208,7 @@ public class HaAutoSyncService {
 	private void start(boolean send) {
 		try {
 			if (haSyncService.activeMaster() != null) {
-				enqueue(send);
+				enqueue(send, false);
 			}
 		} catch (RuntimeException e) {
 			// 例外訊息可能帶到設定內容，只記類別名
@@ -198,12 +216,13 @@ public class HaAutoSyncService {
 		}
 	}
 
-	private Run enqueue(boolean send) {
+	private Run enqueue(boolean send, boolean all) {
 		synchronized (queue) {
 			if (next == null) {
 				next = new Run();
 			}
 			next.send |= send;
+			next.all |= all;
 			if (worker == null) {
 				Thread thread = new Thread(this::work, "ha-auto-sync");
 				thread.setDaemon(true);
@@ -247,6 +266,42 @@ public class HaAutoSyncService {
 		if (pair == null) {
 			return NOT_READY;
 		}
+		SyncResult categories = syncCategories(pair, run);
+		// 9 類到這裡就做完了，之後只剩郵件設定時不算同步中
+		setForced(run, false);
+		// 帳號與郵件設定不必等套用，9 類沒有送成也照送
+		SyncResult accounts = syncAccounts(pair, run.all);
+		return categories.ok() ? accounts : categories;
+	}
+
+	private SyncResult syncAccounts(HaConfig pair, boolean all) {
+		Failure before = ofPair(accountFailure, pair);
+		SyncResult result;
+		try {
+			Remote peer = haPeerService.peer();
+			result = haAccountSync.push(peer, all, () -> canSend(pair, peer));
+		} catch (RuntimeException e) {
+			if (before == null || !ERROR.equals(before.step())) {
+				// 例外訊息可能帶到帳號或郵件設定，只記類別名
+				logger.warn("Automatic sync of accounts and mail settings failed ({})", e.getClass().getSimpleName());
+			}
+			result = new SyncResult(false, ERROR, unconfirmed(CATEGORIES));
+		}
+		if (result.ok()) {
+			if (accountFailure != null) {
+				accountFailure = null;
+				logger.info("Automatic sync recovered");
+			}
+		} else if (!NOT_READY.step().equals(result.step())) {
+			if (before == null || !before.step().equals(result.step())) {
+				logger.warn("Automatic sync to the standby not confirmed ({})", result.step());
+			}
+			accountFailure = new Failure(pair, result.step(), result.reason());
+		}
+		return result;
+	}
+
+	private SyncResult syncCategories(HaConfig pair, Run run) {
 		try {
 			return sync(pair, run);
 		} catch (RuntimeException e) {
@@ -285,7 +340,7 @@ public class HaAutoSyncService {
 			recovered();
 			return DONE;
 		}
-		force(run);
+		setForced(run, true);
 		SyncResult result;
 		// 和續期推送輪流：交錯的話，兩台記下的憑證編號會對不上
 		haSyncService.certPushLock.lock();
@@ -323,8 +378,7 @@ public class HaAutoSyncService {
 		}
 		// 等鎖與打包都要時間，送出前再看一次
 		Remote peer = haPeerService.peer();
-		if (!haPeerService.syncReady() || !HaSyncService.samePair(pair, haSyncService.activeMaster()) || peer == null
-				|| !Objects.equals(peer.getId(), pair.peerId())) {
+		if (!canSend(pair, peer)) {
 			return NOT_READY;
 		}
 		AsycPushResult reply = haSyncService.sendInTime(peer, pack.json(), Map.of("syncId", syncId, "syncCategories",
@@ -345,6 +399,12 @@ public class HaAutoSyncService {
 		}
 		recovered();
 		return DONE;
+	}
+
+	/** 送出前才看：可以送設定，配對還是開始時的那一組，而且 peer 就是它的備機 */
+	private boolean canSend(HaConfig pair, Remote peer) {
+		return haPeerService.syncReady() && HaSyncService.samePair(pair, haSyncService.activeMaster()) && peer != null
+				&& Objects.equals(peer.getId(), pair.peerId());
 	}
 
 	/** 備機確認收到同一組、換掉憑證檔並套用成功時回 null，否則是停在哪一步與原因 */
@@ -403,7 +463,11 @@ public class HaAutoSyncService {
 	}
 
 	private Failure failureOf(HaConfig pair) {
-		Failure last = failure;
+		return ofPair(failure, pair);
+	}
+
+	/** 上一組配對留下的不算 */
+	private static Failure ofPair(Failure last, HaConfig pair) {
 		return last != null && HaSyncService.samePair(last.pair(), pair) ? last : null;
 	}
 
@@ -440,17 +504,17 @@ public class HaAutoSyncService {
 		}
 	}
 
-	private void force(Run run) {
+	private void setForced(Run run, boolean send) {
 		synchronized (queue) {
-			run.send = true;
+			run.send = send;
 		}
 	}
 
-	private static Map<String, Object> view(String state, String reason) {
+	private Map<String, Object> view(String state, String reason) {
 		Map<String, Object> view = new LinkedHashMap<>();
 		view.put("state", state);
 		view.put("reason", reason);
-		view.put("mailPending", false);
+		view.put("mailPending", haAccountSync.mailPending());
 		return view;
 	}
 }

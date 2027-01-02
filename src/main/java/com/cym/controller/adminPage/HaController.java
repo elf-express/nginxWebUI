@@ -31,6 +31,7 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaAccountSync;
 import com.cym.service.HaAutoSyncService;
 import com.cym.service.HaEnableService;
 import com.cym.service.HaPeerService;
@@ -75,6 +76,8 @@ public class HaController extends BaseController {
 	HaPeerService haPeerService;
 	@Inject
 	HaAutoSyncService haAutoSyncService;
+	@Inject
+	HaAccountSync haAccountSync;
 	@Inject
 	SettingService settingService;
 	@Inject
@@ -381,6 +384,36 @@ public class HaController extends BaseController {
 		obj.put("categories", categories);
 		obj.put("pending", HaSyncService.isValidId(sourceId) ? haSyncService.pending(sourceId) : Map.of());
 		return writeWithNulls(renderSuccess(obj));
+	}
+
+	/** 收下主機的全部登入帳號，取代這一台的。只限配對的主機，超級管理員也不行 */
+	@Mapping("syncAccounts")
+	public JsonResult syncAccounts(String accounts) {
+		return receive(() -> haAccountSync.receiveAccounts(accounts));
+	}
+
+	/** 收下主機的郵件設定。只限配對的主機，超級管理員也不行 */
+	@Mapping("syncMail")
+	public JsonResult syncMail() {
+		Map<String, String> mail = new LinkedHashMap<>();
+		for (String key : HaEnableService.MAIL_KEYS) {
+			mail.put(key, Context.current().param(key));
+		}
+		return receive(() -> haAccountSync.receiveMail(mail));
+	}
+
+	private JsonResult receive(Runnable action) {
+		if (!isPeerCall()) {
+			return renderError(m.get("remoteStr.noPermission"));
+		}
+		try {
+			action.run();
+		} catch (RuntimeException e) {
+			// 內容有密碼雜湊與郵件密碼，例外訊息可能帶到，只記類別名
+			logger.warn("cannot save the data from the primary ({})", e.getClass().getSimpleName());
+			return renderError(m.get("remoteStr.haApply"));
+		}
+		return writeWithNulls(renderSuccess(Map.of("applied", true)));
 	}
 
 	/**
