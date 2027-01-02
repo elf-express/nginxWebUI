@@ -529,6 +529,31 @@ class UpgradeCoordinatorTest {
 		assertFalse(lock.active());
 	}
 
+	/** 還原了作業但讀不到進度檔：照樣說明被拒的原因，鎖等讀得到再解 */
+	@Test
+	void aRefusedStartUnlocksOnceTheProgressIsReadable() throws Exception {
+		Path file = dir.resolve(UpgradeProgress.FILE);
+		ReflectUtil.setFieldValue(coordinator, "client", new UpgradeClient() {
+			@Override
+			public UpgradeProgress call(String op, String jobId, String version, boolean health) throws IOException {
+				Files.writeString(file, "{");
+				UpgradeProgress answer = new UpgradeProgress();
+				answer.refused = "release";
+				return answer;
+			}
+		});
+
+		assertEquals("upgradeStr.release", assertThrows(UpgradeCoordinator.Refused.class, this::start).messageKey);
+		assertFalse(Files.exists(dir.resolve("web.json")));
+		assertTrue(lock.active());
+		coordinator.tick();
+		assertTrue(lock.active());
+
+		Files.delete(file);
+		coordinator.tick();
+		assertFalse(lock.active());
+	}
+
 	/** 用命令列升版時沒有 web.json，一樣要鎖 */
 	@Test
 	void aJobFromTheCommandLineLocksToo() throws Exception {

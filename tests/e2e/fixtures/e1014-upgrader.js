@@ -30,7 +30,7 @@ async function startUpgrader(dir) {
   const connections = new Set();
 
   const upgrader = {
-    /** Every request received, in order */
+    /** Every request received, in order; a line that is not JSON is kept as { invalid: line } */
     requests: [],
     /** op → code: refuse this op even when the phase allows it */
     refusals: {},
@@ -70,7 +70,14 @@ async function startUpgrader(dir) {
     return upgrader.refusals[op] ?? null;
   }
 
-  function answer(request) {
+  function answer(line) {
+    let request;
+    try {
+      request = JSON.parse(line);
+    } catch {
+      upgrader.requests.push({ invalid: line });
+      return { ...upgrader.progress, refused: 'request' };
+    }
     upgrader.requests.push(request);
     const refused = refusal(request);
     if (!refused) {
@@ -96,7 +103,7 @@ async function startUpgrader(dir) {
     let line = '';
     connection.on('data', (chunk) => {
       line += chunk;
-      if (line.endsWith('\n')) connection.end(`${JSON.stringify(answer(JSON.parse(line)))}\n`);
+      if (line.endsWith('\n')) connection.end(`${JSON.stringify(answer(line))}\n`);
     });
   });
 

@@ -598,6 +598,16 @@ class UpdateControllerTest {
 		assertNothingStarted();
 	}
 
+	/** 寫著結束卻沒有結果：不知道怎麼結束的，和壞掉一樣處理 */
+	@Test
+	void aFinishedJobWithoutAResultIsUnreadable() throws IOException {
+		save(progress("job", Phase.done));
+		signedIn(root);
+		assertRefused("upgradeStr.statusFailed", controller.status());
+		assertRefused("upgradeStr.statusFailed", start(NEW, PASS, ""));
+		assertNothingStarted();
+	}
+
 	/** 密碼不對的請求不能讓別人的寫入停下來 */
 	@Test
 	void locksWritesOnlyAfterThePassword() throws Exception {
@@ -612,6 +622,28 @@ class UpdateControllerTest {
 
 		lock.endWrite();
 		started();
+	}
+
+	/** 第一個還在等寫入結束，第二個被擋的原因是正在開始升版，不是寫入 */
+	@Test
+	void aSecondStartIsToldThatAnUpgradeIsStarting() throws Exception {
+		assertTrue(lock.beginWrite());
+		ExecutorService pool = Executors.newSingleThreadExecutor();
+		try {
+			Future<JsonResult<?>> first = pool.submit(() -> start(NEW, PASS, ""));
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+			while (!lock.active()) {
+				assertTrue(System.nanoTime() < deadline);
+				Thread.sleep(5);
+			}
+			assertRefused("upgradeStr.running", start(NEW, PASS, ""));
+			assertNothingStarted();
+
+			lock.endWrite();
+			assertTrue(first.get(20, TimeUnit.SECONDS).isSuccess());
+		} finally {
+			pool.shutdownNow();
+		}
 	}
 
 	@Test

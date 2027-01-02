@@ -52,7 +52,8 @@ public class UpdateController extends BaseController {
 			return renderError(check.error());
 		}
 		if (!upgradeLock.awaitIdle(writeLimit)) {
-			return renderError(m.get("upgradeStr.busy"));
+			// 還鎖著就是有別人正在開始升版，不是在等寫入
+			return renderError(m.get(upgradeLock.active() ? "upgradeStr.running" : "upgradeStr.busy"));
 		}
 		try {
 			return renderSuccess(Map.of("jobId", upgradeCoordinator.start(admin, version)));

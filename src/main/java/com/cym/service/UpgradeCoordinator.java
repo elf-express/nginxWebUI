@@ -346,6 +346,10 @@ public class UpgradeCoordinator {
 	/** 升版服務還不認得 web.json 的作業時，先當成準備中；過了它可能接受的時間才算沒有開始。 */
 	private UpgradeProgress progress(Job job) throws IOException {
 		UpgradeProgress progress = UpgradeProgress.read(Path.of(upgradeDir));
+		if (progress.phase == Phase.done && progress.result == null) {
+			// 不知道是怎麼結束的，和檔案壞掉一樣處理
+			throw new IOException("the finished upgrade has no result");
+		}
 		if (job == null || job.jobId().equals(progress.jobId)) {
 			return progress;
 		}

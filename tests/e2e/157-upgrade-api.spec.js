@@ -80,6 +80,8 @@ async function restart() {
   proc.kill('SIGTERM');
   await exited;
   instance.proc = spawn(proc.spawnfile, proc.spawnargs.slice(1), { cwd: PROJECT_ROOT, stdio: 'ignore' });
+  // Without a listener a failed start is an uncaught error; the poll below reports it instead
+  instance.proc.on('error', () => {});
   await expect.poll(
     () => fetch(`${BASE}/adminPage/login`).then((response) => response.status, () => 0),
     { timeout: 60000, message: 'the restarted app answers' },
@@ -194,12 +196,13 @@ test('start needs the password of a signed-in super admin', async () => {
   const tokenOnly = { headers: { token: instance.tokens.root }, ...noRedirect };
   try {
     const creditKey = await rootCreditKey(anonymous);
+    // The whole answer: success, status and msg, no other key
     const notPermitted = { ...refusedWith('loginStr.notPermission'), status: '401' };
 
     expect(await start({ password: fixturePass('e1014-wrong') })).toMatchObject(refusedWith('loginStr.backError2'));
-    expect((await instance.post(instance.limited, START, startForm())).body).toMatchObject(notPermitted);
+    expect((await instance.post(instance.limited, START, startForm())).body).toEqual(notPermitted);
     const byCreditKey = await anonymous.post(START, { form: startForm({ creditKey }), ...noRedirect });
-    expect(await byCreditKey.json()).toMatchObject(notPermitted);
+    expect(await byCreditKey.json()).toEqual(notPermitted);
     const byToken = await anonymous.post(START, { form: startForm(), ...tokenOnly });
     expectLoginRedirect(byToken);
     expect(sent('prepare')).toEqual([]);
@@ -213,7 +216,7 @@ test('start needs the password of a signed-in super admin', async () => {
       await (await instance.limited.get(STATUS, noRedirect)).text(),
       await (await anonymous.get(`${STATUS}?creditKey=${encodeURIComponent(creditKey)}`, noRedirect)).text(),
     ];
-    for (const answer of answers) expect(JSON.parse(answer)).toMatchObject(notPermitted);
+    for (const answer of answers) expect(JSON.parse(answer)).toEqual(notPermitted);
     const statusByToken = await anonymous.get(STATUS, tokenOnly);
     expectLoginRedirect(statusByToken);
     for (const answer of [...answers, await statusByToken.text()]) {
@@ -331,7 +334,7 @@ test('returns each of the four results', async () => {
   }
 });
 
-// Last, because it replaces the instance with one that has no upgrader
+// Last, because it replaces the instance with one that has no upgrader: keep this case at the end
 test('tells missing from unreachable', async () => {
   test.setTimeout(120000);
   await upgrader.close();
@@ -351,6 +354,8 @@ test('tells missing from unreachable', async () => {
   await succeed();
 
   await instance.stop();
+  // Without the files of the finished job, an app that ignores the missing mark would be free to ask the upgrader
+  for (const file of ['web.json', 'progress.json']) fs.rmSync(path.join(dir, file));
   upgrader.requests.length = 0;
   instance = await launch({ installed: false });
   await expectNewVersion();
