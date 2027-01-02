@@ -18,9 +18,9 @@ import com.cym.config.AdminCsrfGuard;
 import com.cym.config.AppFilter;
 import com.cym.model.Admin;
 import com.cym.model.Credit;
-import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
@@ -33,7 +33,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.hutool.core.util.ReflectUtil;
 
-/** E-1004：request、cancelRequest、invite、withdraw 四個端點誰能呼叫。請求先過真的 AppFilter，服務只記下被呼叫的參數 */
+/** E-1004：request、cancelRequest、confirm、invite、withdraw、accept 六個端點誰能呼叫。請求先過真的 AppFilter，服務只記下被呼叫的參數 */
 class HaControllerRequestTest {
 	private static final ObjectMapper JSON = new ObjectMapper();
 	private static final String BASE = "/adminPage/remote/ha/";
@@ -62,6 +62,18 @@ class HaControllerRequestTest {
 		@Override
 		public Result cancel() {
 			calls.add("cancel");
+			return result;
+		}
+
+		@Override
+		public Result confirm(String primaryIp, String standbyIp, String vip) {
+			calls.add("confirm " + primaryIp + " " + standbyIp + " " + vip);
+			return result;
+		}
+
+		@Override
+		public Result accept(String id, String primaryIp, String standbyIp, String vip, String key, String sourceIp) {
+			calls.add("accept " + id + " " + sourceIp);
 			return result;
 		}
 
@@ -102,6 +114,7 @@ class HaControllerRequestTest {
 		ReflectUtil.setFieldValue(controller, "adminService", admins);
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		controller.haRequestService = requests;
+		ReflectUtil.setFieldValue(filter, "haPeerService", new HaPeerService());
 
 		superAdmin.setType(0);
 		limitedAdmin.setType(1);
@@ -148,7 +161,7 @@ class HaControllerRequestTest {
 	void failure_hasMessageFieldsAndPhase() throws Throwable {
 		result = new HaRequestService.Result("remoteStr.haUnreachable", "192.0.2.12:8080", Map.of("standbyIp", "x"));
 		String msg = messages.get("remoteStr.haUnreachable").replace("{0}", "192.0.2.12:8080");
-		for (String action : List.of("request", "cancelRequest")) {
+		for (String action : List.of("request", "cancelRequest", "confirm")) {
 			FakeContext context = form(loggedIn(action, superAdmin));
 			call(context);
 			JsonNode json = JSON.readTree(context.outputText());
@@ -160,7 +173,7 @@ class HaControllerRequestTest {
 
 	@Test
 	void onlyASuperAdminSessionMaySendOrCancel() throws Throwable {
-		for (String action : List.of("request", "cancelRequest")) {
+		for (String action : List.of("request", "cancelRequest", "confirm")) {
 			assertDenied(form(loggedIn(action, limitedAdmin)), "受限帳號");
 			assertDenied(form(anonymous(action)).param("creditKey", CREDIT_KEY), "只帶 creditKey");
 			assertDenied(form(anonymous(action)).param("creditKey", CREDIT_KEY).session("admin", superAdmin), "沒有登入的 session");
@@ -182,14 +195,36 @@ class HaControllerRequestTest {
 			FakeContext get = form(loggedIn(action, superAdmin)).method("GET");
 			call(get);
 			assertEquals(405, get.status());
+
+			FakeContext pairKey = form(anonymous(action)).param("haKey", "k");
+			call(pairKey);
+			assertEquals("/adminPage/login", pairKey.redirectUrl(), "主備授權不能代替登入");
+			assertEquals(List.of(), calls, action + " 被拒絕時不可以呼叫到服務");
 		}
-		assertEquals(List.of(), calls);
-		assertEquals(List.of(), sql.findAll(Setting.class));
+		// 對照：同一組參數換成超管登入就會呼叫到
+		call(form(loggedIn("confirm", superAdmin)));
+		assertEquals(List.of("confirm 192.0.2.11 192.0.2.12 192.0.2.100"), calls);
+	}
+
+	@Test
+	void accept_returnsTheReasonAndTheFieldNamesOnly() throws Throwable {
+		FakeContext context = anonymous("accept").param("id", "1").param("key", "secret");
+		call(context);
+		assertEquals(JSON.readTree("{\"success\":true,\"status\":\"200\",\"msg\":null,\"obj\":{\"reason\":null,\"fields\":[],"
+				+ "\"seenIp\":\"" + SOURCE + "\"}}"), JSON.readTree(context.outputText()));
+
+		// 欄位的訊息是第一台的語言，第二台要自己翻譯，所以只回欄位名稱
+		result = new HaRequestService.Result("remoteStr.haMismatchSummary", null, Map.of("vip", "x"));
+		context = anonymous("accept").param("id", "1").param("key", "secret");
+		call(context);
+		assertEquals(JSON.readTree("{\"success\":false,\"status\":\"500\",\"msg\":null,\"obj\":{\"reason\":"
+				+ "\"remoteStr.haMismatchSummary\",\"fields\":[\"vip\"],\"seenIp\":\"" + SOURCE + "\"}}"),
+				JSON.readTree(context.outputText()));
 	}
 
 	@Test
 	void peerEndpoints_needNoLoginButOnlyTakePost() throws Throwable {
-		for (String action : List.of("invite", "withdraw")) {
+		for (String action : List.of("invite", "withdraw", "accept")) {
 			calls.clear();
 			FakeContext post = anonymous(action).param("id", "1");
 			call(post);
@@ -208,7 +243,8 @@ class HaControllerRequestTest {
 
 	@Test
 	void otherHaEndpoints_stillNeedLogin() throws Throwable {
-		for (String path : List.of("status", "host", "apply", "release", "invite2", "invite/x", "request", "cancelRequest")) {
+		for (String path : List.of("status", "host", "apply", "release", "invite2", "invite/x", "accept2", "request", "cancelRequest",
+				"confirm")) {
 			FakeContext context = anonymous(path);
 			call(context);
 			assertEquals("/adminPage/login", context.redirectUrl(), path);
@@ -218,7 +254,7 @@ class HaControllerRequestTest {
 
 	@Test
 	void peerEndpoints_useTheSocketAddressOnly() throws Throwable {
-		for (String action : List.of("invite", "withdraw")) {
+		for (String action : List.of("invite", "withdraw", "accept")) {
 			calls.clear();
 			call(anonymous(action).param("id", "1").param("sourceIp", "192.0.2.11").header("X-Forwarded-For", "192.0.2.11")
 					.header("X-Real-IP", "192.0.2.11").header("Forwarded", "for=192.0.2.11"));
@@ -253,6 +289,8 @@ class HaControllerRequestTest {
 			returned = switch (c.path().substring(BASE.length())) {
 				case "request" -> controller.request(primaryIp, standbyIp, vip);
 				case "cancelRequest" -> controller.cancelRequest();
+				case "confirm" -> controller.confirm(primaryIp, standbyIp, vip);
+				case "accept" -> controller.accept(id, primaryIp, standbyIp, vip, c.param("key"));
 				case "invite" -> controller.invite(id, null, null, null, primaryIp, standbyIp, vip);
 				case "withdraw" -> controller.withdraw(id);
 				default -> throw new AssertionError(c.path());
@@ -263,7 +301,8 @@ class HaControllerRequestTest {
 	private void assertDenied(FakeContext context, String reason) throws Throwable {
 		call(context);
 		assertFalse(returned.isSuccess(), reason);
-		assertEquals(messages.get("remoteStr.haPermission"), returned.getMsg(), reason);
+		assertEquals(messages.get(context.path().endsWith("/confirm") ? "remoteStr.haConfirmPermission" : "remoteStr.haPermission"),
+				returned.getMsg(), reason);
 		assertNull(returned.getObj(), reason);
 	}
 

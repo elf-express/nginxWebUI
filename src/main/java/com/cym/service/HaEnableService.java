@@ -24,6 +24,7 @@ import com.cym.ext.HaHost;
 import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
+import com.cym.service.HaRequestService.HaRequest;
 import com.cym.service.HaSyncService.PairState;
 import com.cym.sqlhelper.utils.SqlHelper;
 import com.cym.utils.IpMatch;
@@ -139,7 +140,8 @@ public class HaEnableService {
 		}
 	}
 
-	private Failure pair(Remote b, String vip) {
+	/** 請 b 寫入，成功後寫這一台；b 是節點或 {@link HaPeerService#peer} 給的對方，檢查要先做完 */
+	Failure pair(Remote b, String vip) {
 		String local = m.get("remoteStr.local");
 		// 第 10 項可能等了好幾分鐘，keepalived 服務這時可能已經停了
 		HaHost host = haService.readHost();
@@ -149,7 +151,8 @@ public class HaEnableService {
 		if (!haService.isFresh(host, System.currentTimeMillis())) {
 			return new Failure("remoteStr.haStale", local);
 		}
-		HaNic nic = haService.nicFor(host, vip, null);
+		// 第二台確認過的是這個位址，不可以改用別張網卡
+		HaNic nic = haService.nicFor(host, vip, b instanceof HaPeerService.PairedPeer peer ? peer.selfIp : null);
 		if (nic == null) {
 			return new Failure("remoteStr.haInterface", local);
 		}
@@ -174,7 +177,8 @@ public class HaEnableService {
 
 		Commit commit = null;
 		try {
-			commit = commit(config, Map.of(), Set.of());
+			Map<String, String> pairSettings = HaPeerService.pairSettings(b);
+			commit = commit(config, pairSettings, pairSettings.isEmpty() ? Set.of() : Set.of(HaRequestService.REQUEST_KEY));
 		} catch (RuntimeException e) {
 			// 這一台的狀態不明，備機放掉了也不能說已復原
 			logFailure("cannot tell whether failover is enabled on this node", e);
@@ -217,6 +221,17 @@ public class HaEnableService {
 	 */
 	public Failure apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId, String authPass,
 			Map<String, String> mail) {
+		return apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail, false, null);
+	}
+
+	/** 同上，由帶專用授權的主機送來：只能寫入這一台確認過的三個 IP。confirmed 是 null 時只接受已經寫入過的重送 */
+	public Failure applyFromPeer(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId,
+			String authPass, Map<String, String> mail, HaRequest confirmed) {
+		return apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail, true, confirmed);
+	}
+
+	private Failure apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId, String authPass,
+			Map<String, String> mail, boolean fromPeer, HaRequest confirmed) {
 		// 整段都在鎖裡：重送的請求可能在第一次寫到一半時就到
 		synchronized (commitLock) {
 			HaConfig request = new HaConfig(role, vip, null, peerIp, selfIp, null, null, parseRouterId(routerId), authPass);
@@ -226,6 +241,9 @@ public class HaEnableService {
 			}
 			if (current != null || haService.recheckRelease()) {
 				return new Failure("remoteStr.haExists", null);
+			}
+			if (fromPeer && (confirmed == null || !confirmed.matches(peerIp, selfIp, vip))) {
+				return new Failure("remoteStr.haMismatchSummary", null);
 			}
 			if (!"backup".equals(role) || !HaSyncService.isValidId(peerNodeId)) {
 				return new Failure("remoteStr.haApply", null);
@@ -254,6 +272,10 @@ public class HaEnableService {
 			Map<String, String> extra = new HashMap<>();
 			extra.put(PEER_NODE_ID, peerNodeId);
 			Set<String> remove = new HashSet<>();
+			if (fromPeer) {
+				extra.putAll(HaPeerService.pairSettings(confirmed.key(), confirmed.protocol(), confirmed.port()));
+				remove.add(HaRequestService.INCOMING_KEY);
+			}
 			for (String key : MAIL_KEYS) {
 				String value = mail.get(key);
 				if (value == null) {
@@ -290,7 +312,8 @@ public class HaEnableService {
 				return Commit.PAIRED;
 			}
 			// 等備機回應時節點還可以刪除；刪掉後就沒有辦法請它放掉 VIP
-			if ("master".equals(config.role()) && sqlHelper.findById(config.peerId(), Remote.class) == null) {
+			if ("master".equals(config.role()) && !extra.containsKey(HaPeerService.PAIR_KEY)
+					&& sqlHelper.findById(config.peerId(), Remote.class) == null) {
 				logger.warn("the standby node was deleted while it was being paired");
 				return Commit.NODE_GONE;
 			}
@@ -610,12 +633,10 @@ public class HaEnableService {
 	 * 只有 JSON 裡明確的 success:false 才是對方拒絕。不用 HaSyncService.postPeer：它分不出這兩種，逾時也是固定的。
 	 */
 	private JsonNode postPeer(Remote remote, String path, Map<String, Object> params, int readTimeoutMs) {
-		Map<String, Object> form = RemoteService.creditForm(remote);
-		form.putAll(params);
-		return post(RemoteService.nodeUrl(remote, ""), path, form, readTimeoutMs);
+		return post(RemoteService.nodeUrl(remote, ""), path, HaPeerService.form(remote, params), readTimeoutMs);
 	}
 
-	/** 同上，不帶節點的 creditKey；base 是協定、位址與埠 */
+	/** 同上，不另外帶授權；base 是協定、位址與埠 */
 	JsonNode post(String base, String path, Map<String, Object> form, int readTimeoutMs) {
 		int status;
 		String body;

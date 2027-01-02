@@ -40,6 +40,7 @@ import com.cym.service.AsycPackWriteException;
 import com.cym.service.ConfService;
 import com.cym.service.GroupService;
 import com.cym.service.HaService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaSyncService;
 import com.cym.service.RemoteService;
 import com.cym.service.SettingService;
@@ -107,6 +108,8 @@ public class RemoteController extends BaseController {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaPeerService haPeerService;
 	@Inject
 	GroupService groupService;
 	@Inject
@@ -730,7 +733,7 @@ public class RemoteController extends BaseController {
 	public AsycPushResult pushAsycPackResult(Remote remoteTo, String json, String adminName, Map<String, String> extra) {
 		String versionUrl = RemoteService.nodeUrl(remoteTo, "/adminPage/remote/version");
 		try {
-			Map<String, Object> form = RemoteService.creditForm(remoteTo);
+			Map<String, Object> form = HaPeerService.form(remoteTo, Map.of());
 			try (HttpResponse version = HttpRequest.post(versionUrl).form(form).timeout(1000).execute()) {
 				if (!version.isOk() || StrUtil.isEmpty(version.body())) return AsycPushResult.failed();
 			}
@@ -854,9 +857,11 @@ public class RemoteController extends BaseController {
 
 	/** fromNode：由別的節點經 HTTP 送來才讀同步欄位；asyc 寫本機時，請求上的同名參數不算 */
 	private JsonResult receiveAsycPack(String json, boolean fromNode) {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		boolean superAdmin = RemoteService.isSuperAdmin(getAdmin());
+		if (!superAdmin && !(fromNode && haPeerService.isPeerCall(Context.current()))) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
+		String operator = superAdmin ? null : HaPeerService.OPERATOR;
 		if (StrUtil.isBlank(json)) return renderError(m.get("commonStr.errorInfo"));
 		AsycPack pack;
 		try {
@@ -883,7 +888,7 @@ public class RemoteController extends BaseController {
 				if (request != null) markWriteFailed(request);
 				return renderError(fillArgs(m.get("exportStr.packWriteFail"), e.getSegment()));
 			}
-			return request == null ? renderSuccess() : commitReceived(pack, request);
+			return request == null ? renderSuccess() : commitReceived(pack, request, operator);
 		});
 	}
 
@@ -925,9 +930,9 @@ public class RemoteController extends BaseController {
 
 	/**
 	 * 寫入完成後記下本機的基準並回傳編號。
-	 * 配對的主機要求套用時，套用成功才記；套用失敗仍回 success（資料已經寫入），結果放在 obj.apply。
+	 * operator 是沒有帳號的主備呼叫用的操作人。配對的主機要求套用時，套用成功才記；套用失敗仍回 success（資料已經寫入），結果放在 obj.apply。
 	 */
-	private JsonResult commitReceived(AsycPack pack, SyncRequest request) {
+	private JsonResult commitReceived(AsycPack pack, SyncRequest request, String operator) {
 		String syncId = request.syncId();
 		String sourceId = request.sourceId();
 		List<String> categories = request.categories();
@@ -939,7 +944,7 @@ public class RemoteController extends BaseController {
 				// 套用要等 nginx，途中備機的資料可能又被改，所以指紋先取好
 				Map<String, String> snapshot = writtenFingerprints(request);
 				apply = Boolean.FALSE.equals(filesOk) ? new HaApplyResult(false, "files", false, m.get("remoteStr.haFiles"))
-						: haSyncService.applyLocal();
+						: haSyncService.applyLocal(operator);
 				if (!apply.ok()) {
 					haSyncService.markFailed(sourceId, categories);
 				} else if (snapshot != null) {

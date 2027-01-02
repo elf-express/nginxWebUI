@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -30,6 +31,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaPeerService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -71,6 +73,10 @@ class AppFilterTest {
 		versionConfig.currentVersion = "0.0.0";
 
 		filter = new AppFilter();
+		HaPeerService peers = new HaPeerService();
+		ReflectUtil.setFieldValue(peers, "sqlHelper", sqlHelper);
+		ReflectUtil.setFieldValue(peers, "settingService", settingService);
+		filter.haPeerService = peers;
 		filter.adminService = adminService;
 		filter.m = m;
 		filter.creditService = creditService;
@@ -1526,6 +1532,87 @@ class AppFilterTest {
 		for (String path : List.of("/adminPage/basic", TARGETS_APPLY)) {
 			assertEquals(List.of("creditKey=k", "adminName=root other/paths", "a b/c[0]=1%2F2+3"),
 					forwardedFields(path, spaced, "a b/c[0]", "1/2 3"), path);
+		}
+	}
+
+	// ---- 主備授權（E-1004） ----
+
+	private static final String PAIR_KEY = "0123456789abcdef".repeat(4);
+	private static final String PRIMARY_IP = "192.0.2.11";
+
+	/** 這一台是備機，主機是 PRIMARY_IP */
+	private void pairAsStandby() {
+		Map.of("ha.enabled", "true", "ha.role", "backup", "ha.peerIp", PRIMARY_IP, "ha.pairKey", PAIR_KEY)
+				.forEach(filter.settingService::set);
+	}
+
+	private static FakeContext from(String source, String path) {
+		return new FakeContext(path) {
+			@Override
+			public String remoteIp() {
+				return source;
+			}
+		}.method("POST");
+	}
+
+	@Test
+	void pairKeyOnlyOpensPeerPaths() throws Throwable {
+		pairAsStandby();
+		List<String> open = List.of("/adminPage/remote/version", "/adminPage/remote/setAsycPack", "/adminPage/remote/ha/host",
+				"/adminPage/remote/ha/probe", "/adminPage/remote/ha/apply", "/adminPage/remote/ha/release",
+				"/adminPage/remote/ha/applyConf", "/adminPage/remote/ha/syncState");
+		for (String path : open) {
+			FakeContext ctx = from(PRIMARY_IP, path).param("haKey", PAIR_KEY);
+			assertEquals(1, run(ctx), path);
+			assertNull(ctx.redirectUrl(), path);
+			for (String wrong : List.of("", "x", PAIR_KEY.toUpperCase(), PAIR_KEY + "0", PAIR_KEY.substring(1))) {
+				assertRedirectedToLogin(from(PRIMARY_IP, path).param("haKey", wrong));
+			}
+			assertRedirectedToLogin(from(PRIMARY_IP, path));
+		}
+		FakeContext get = from(PRIMARY_IP, "/adminPage/remote/ha/release").method("GET").param("haKey", PAIR_KEY);
+		assertEquals(0, run(get));
+		assertEquals(405, get.status());
+
+		Admin root = storedAdmin("root-pair", 0);
+		for (String path : List.of("/adminPage/remote/ha/status", "/adminPage/remote/ha/request", "/adminPage/remote/ha/cancelRequest",
+				"/adminPage/remote/ha/confirm", "/adminPage/remote/ha/enable", "/adminPage/remote/ha/disable",
+				"/adminPage/remote/ha/host2", "/adminPage/remote/ha/host/x", "/adminPage/remote/ha", "/adminPage/remote",
+				"/adminPage/remote/getAsycPack", "/adminPage/remote/readContent", "/adminPage/conf/replace", "/adminPage/conf/reload",
+				"/adminPage/server/addOver", "/adminPage/admin/addOver", "/adminPage/remote/ha/host/../../../conf/replace")) {
+			assertRedirectedToLogin(from(PRIMARY_IP, path).param("haKey", PAIR_KEY));
+			// 已登入時也當沒帶：不可以因此略過 CSRF 檢查
+			FakeContext noToken = from(PRIMARY_IP, path).param("haKey", PAIR_KEY).session("isLogin", true).session("admin", root);
+			assertEquals(0, run(noToken), path);
+			assertEquals(403, noToken.status(), path);
+		}
+	}
+
+	@Test
+	void pairKeyNeedsThePeerSocketAddress() throws Throwable {
+		pairAsStandby();
+		String path = "/adminPage/remote/ha/host";
+		for (String source : Arrays.asList("192.0.2.12", "::ffff:192.0.2.12", "::1", "127.0.0.1", "", null)) {
+			assertRedirectedToLogin(from(source, path).param("haKey", PAIR_KEY).header("X-Forwarded-For", PRIMARY_IP)
+					.header("X-Real-IP", PRIMARY_IP).header("Forwarded", "for=" + PRIMARY_IP));
+		}
+		assertEquals(1, run(from("::ffff:" + PRIMARY_IP, path).param("haKey", PAIR_KEY).header("X-Forwarded-For", "192.0.2.12")
+				.header("X-Real-IP", "192.0.2.12")), "IPv4 對應的 IPv6 寫法是同一個位址");
+	}
+
+	@Test
+	void publicPairEndpointsOnlyTakePost() throws Throwable {
+		for (String action : List.of("invite", "withdraw", "accept")) {
+			String path = "/adminPage/remote/ha/" + action;
+			FakeContext post = from("192.0.2.12", path);
+			assertEquals(1, run(post), path);
+			assertNull(post.redirectUrl(), path);
+			for (String method : List.of("GET", "HEAD", "PUT", "DELETE")) {
+				FakeContext other = from("192.0.2.12", path).method(method);
+				assertEquals(0, run(other), path);
+				assertEquals(405, other.status(), path + " " + method);
+			}
+			assertRedirectedToLogin(from("192.0.2.12", path + "2"));
 		}
 	}
 }

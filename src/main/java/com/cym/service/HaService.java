@@ -14,6 +14,7 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -275,11 +276,13 @@ public class HaService {
 		writeHubSlot();
 	}
 
-	/** 移除這一組配對的設定；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
+	/** 移除這一組配對的設定，包含專用授權與還沒完成的要求；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
 	public void clear() {
-		settingService.applyChanges(Map.of(),
-				Set.of(ENABLED, ROLE, VIP, PEER_ID, PEER_IP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
-						CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS));
+		Set<String> keys = new HashSet<>(HaPeerService.PAIR_KEYS);
+		keys.addAll(List.of(ENABLED, ROLE, VIP, PEER_NODE_ID, SELF_IP, INTERFACE, ROUTER_ID, AUTH_PASS, CONFIG_SAME,
+				CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS, HaRequestService.REQUEST_KEY,
+				HaRequestService.INCOMING_KEY));
+		settingService.applyChanges(Map.of(), keys);
 		writeHubSlot();
 	}
 

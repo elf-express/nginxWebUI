@@ -25,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.core.handle.Context;
 import org.noear.solon.core.handle.ContextHolder;
 
 import com.cym.config.HomeConfig;
@@ -150,7 +151,9 @@ class HaSyncServiceApplyTest {
 		ReflectUtil.setFieldValue(service, "homeConfig", homeConfig);
 		ReflectUtil.setFieldValue(service, "confController", conf);
 		ReflectUtil.setFieldValue(service, "m", messages);
+		ReflectUtil.setFieldValue(controller, "adminService", adminService);
 		ReflectUtil.setFieldValue(controller, "haSyncService", service);
+		ReflectUtil.setFieldValue(controller, "haPeerService", new HaPeerService());
 		ReflectUtil.setFieldValue(controller, "m", messages);
 		request(0);
 	}
@@ -159,6 +162,21 @@ class HaSyncServiceApplyTest {
 	void tearDown() {
 		ContextHolder.currentRemove();
 		sql.close();
+	}
+
+	/** E-1004：主備呼叫沒有帳號，紀錄的操作人固定是 ha */
+	@Test
+	void applyConf_fromThePairedPeer_isRecordedAsHa() {
+		ReflectUtil.setFieldValue(controller, "haPeerService", new HaPeerService() {
+			@Override
+			public boolean isPeerCall(Context ctx) {
+				return true;
+			}
+		});
+		ContextHolder.currentSet(new FakeContext("/adminPage/remote/ha/applyConf").method("POST"));
+		assertTrue(controller.applyConf(A, "").isSuccess());
+		assertEquals(List.of("check", "replace", "reload"), calls);
+		assertTrue(replaced.endsWith("|ha"), replaced);
 	}
 
 	@Test

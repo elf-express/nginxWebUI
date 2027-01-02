@@ -32,6 +32,7 @@ import com.cym.ext.HaNic;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
 import com.cym.service.HaEnableService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
@@ -70,6 +71,8 @@ public class HaController extends BaseController {
 	@Inject
 	HaRequestService haRequestService;
 	@Inject
+	HaPeerService haPeerService;
+	@Inject
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
@@ -89,15 +92,15 @@ public class HaController extends BaseController {
 		status.putAll(haRequestService.status(superAdmin));
 		// 沒有啟用時 role 是 null
 		if ("master".equals(status.get("role"))) {
-			status.put("peer", peer((String) status.get("peerId"), superAdmin));
+			status.put("peer", peer(superAdmin));
 		}
 		return writeWithNulls(renderSuccess(status));
 	}
 
-	/** 這一台的網卡與主備狀態，啟用前檢查與主機查備機都用它；只限超管 */
+	/** 這一台的網卡與主備狀態，啟用前檢查與主機查備機都用它；只限超管與配對的主機 */
 	@Mapping("host")
 	public JsonResult host() {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		if (!RemoteService.isSuperAdmin(getAdmin()) && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		// 只讀一次，網卡與是否過期才會來自同一份內容；所以不用會再讀一次的 localStatus()
@@ -119,12 +122,12 @@ public class HaController extends BaseController {
 	}
 
 	/**
-	 * 從這一台問 ip 有沒有人在用，主機啟用前用它；只限超管。inUse 是 null 代表沒有明確的答案（也包含沒有同網段的網卡），
+	 * 從這一台問 ip 有沒有人在用，主機啟用前用它；只限超管與配對的主機。inUse 是 null 代表沒有明確的答案（也包含沒有同網段的網卡），
 	 * 不可以當成沒有人用。
 	 */
 	@Mapping("probe")
 	public JsonResult probe(String ip) {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		if (!RemoteService.isSuperAdmin(getAdmin()) && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		HaNic nic = haService.nicFor(haService.readHost(), ip, null);
@@ -165,6 +168,32 @@ public class HaController extends BaseController {
 		return renderResult(haRequestService.cancel());
 	}
 
+	/** 第二台確認要求：管理者再輸入一次三個 IP，和第一台的相同才啟用；只限登入這一台的超管 */
+	@Mapping("confirm")
+	public JsonResult confirm(String primaryIp, String standbyIp, String vip) {
+		if (!isLocalSuperAdmin()) {
+			return renderError(m.get("remoteStr.haConfirmPermission"));
+		}
+		return renderResult(haRequestService.confirm(primaryIp, standbyIp, vip));
+	}
+
+	/**
+	 * 第二台確認之後請第一台啟用；不用登入，AppFilter 只放行 POST。key 是之後兩台互相呼叫的授權。
+	 * 只回結果、原因的訊息鍵、不相同的欄位名稱與看到的來源位址，第二台用自己的語言顯示。
+	 */
+	@Mapping("accept")
+	public JsonResult accept(String id, String primaryIp, String standbyIp, String vip, String key) {
+		String sourceIp = Context.current().remoteIp();
+		HaRequestService.Result accepted = haRequestService.accept(id, primaryIp, standbyIp, vip, key, sourceIp);
+		JsonResult result = accepted.key() == null ? renderSuccess() : renderError();
+		Map<String, Object> obj = new LinkedHashMap<>();
+		obj.put("reason", accepted.key());
+		obj.put("fields", List.copyOf(accepted.fields().keySet()));
+		obj.put("seenIp", HaRequestService.ipv4Of(sourceIp));
+		result.setObj(obj);
+		return writeWithNulls(result);
+	}
+
 	/** 第一台請這一台當備機；不用登入，AppFilter 只放行 POST。只回結果、原因的訊息鍵與看到的來源位址 */
 	@Mapping("invite")
 	public JsonResult invite(String id, String version, String protocol, String port, String primaryIp, String standbyIp, String vip) {
@@ -192,6 +221,11 @@ public class HaController extends BaseController {
 				&& RemoteService.isSuperAdmin(admin) && ctx.param("creditKey") == null;
 	}
 
+	/** 配對的主機帶專用授權送來的；它沒有帳號 */
+	private boolean isPeerCall() {
+		return haPeerService.isPeerCall(Context.current());
+	}
+
 	private JsonResult renderResult(HaRequestService.Result result) {
 		JsonResult json = result.key() == null ? renderSuccess() : renderError(fillArgs(m.get(result.key()), result.arg()));
 		Map<String, Object> obj = new LinkedHashMap<>();
@@ -216,18 +250,22 @@ public class HaController extends BaseController {
 				: writeWithNulls(renderSuccess(Map.of("mailMissing", StrUtil.isBlank(settingService.get("mail")))));
 	}
 
-	/** 主機啟用時請這一台當備機；只限超管。拒絕時什麼都沒改；內容相同的重送也回 applied */
+	/** 主機啟用時請這一台當備機；只限超管與配對的主機，後者只能寫入這一台確認過的 IP。拒絕時什麼都沒改；內容相同的重送也回 applied */
 	@Mapping("apply")
 	public JsonResult apply(String role, String vip, String peerIp, String selfIp, String peerNodeId, String routerId,
 			String authPass) {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		boolean peerCall = !RemoteService.isSuperAdmin(getAdmin());
+		if (peerCall && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		Map<String, String> mail = new LinkedHashMap<>();
 		for (String key : HaEnableService.MAIL_KEYS) {
 			mail.put(key, Context.current().param(key));
 		}
-		HaEnableService.Failure failure = haEnableService.apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail);
+		HaEnableService.Failure failure = peerCall
+				? haEnableService.applyFromPeer(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail,
+						haRequestService.confirmedRequest())
+				: haEnableService.apply(role, vip, peerIp, selfIp, peerNodeId, routerId, authPass, mail);
 		return failure != null ? renderFailure(failure) : writeWithNulls(renderSuccess(Map.of("applied", true)));
 	}
 
@@ -238,11 +276,11 @@ public class HaController extends BaseController {
 
 	/**
 	 * 解除這一台的主備；released 是否已確認 VIP 不在網卡上。可重複呼叫，回執晚到時再呼叫一次就會是 true。
-	 * 只限超管。沒確認也回 success，看 obj.released。
+	 * 只限超管與配對的主機。沒確認也回 success，看 obj.released。
 	 */
 	@Mapping("release")
 	public JsonResult release() {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		if (!RemoteService.isSuperAdmin(getAdmin()) && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		boolean released = false;
@@ -270,7 +308,7 @@ public class HaController extends BaseController {
 		}
 		boolean master = "master".equals(settingService.get("ha.role"));
 		// 先請備機放掉：主機先放的話，備機會接手 VIP
-		String reason = master ? releasePeer(sqlHelper.findById(settingService.get("ha.peerId"), Remote.class)) : null;
+		String reason = master ? releasePeer(haPeerService.peer()) : null;
 		boolean released = false;
 		try {
 			released = haService.releaseVip();
@@ -296,16 +334,17 @@ public class HaController extends BaseController {
 
 	/**
 	 * 在這一台檢查、替換、重新載入；三步都確認成功才清 sourceId 這一組裡 clearPending 列出的類別（逗號分隔，all 是全部）。
-	 * 只限超管。套用失敗也回 success，看 obj.ok。
+	 * 只限超管與配對的主機。套用失敗也回 success，看 obj.ok。
 	 */
 	@Mapping("applyConf")
 	public JsonResult applyConf(String sourceId, String clearPending) {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		boolean peerCall = !RemoteService.isSuperAdmin(getAdmin());
+		if (peerCall && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		List<String> categories = HaSyncService.expand(StrUtil.nullToEmpty(clearPending).split(","));
 		HaApplyResult result = haSyncService.exclusively(() -> {
-			HaApplyResult applied = haSyncService.applyLocal();
+			HaApplyResult applied = peerCall ? haSyncService.applyLocal(HaPeerService.OPERATOR) : haSyncService.applyLocal();
 			if (applied.ok() && HaSyncService.isValidId(sourceId) && !categories.isEmpty()) {
 				haSyncService.clearPending(sourceId, categories);
 			}
@@ -316,11 +355,11 @@ public class HaController extends BaseController {
 
 	/**
 	 * 給主機判斷兩台設定是否一致：categories 是別人同步進這一台的 9 類（編號、之後有沒有改過），
-	 * pending 是 sourceId 這一組還沒確認套用的類別，別組的不回。只限超管。
+	 * pending 是 sourceId 這一組還沒確認套用的類別，別組的不回。只限超管與配對的主機。
 	 */
 	@Mapping("syncState")
 	public JsonResult syncState(String sourceId) {
-		if (!RemoteService.isSuperAdmin(getAdmin())) {
+		if (!RemoteService.isSuperAdmin(getAdmin()) && !isPeerCall()) {
 			return renderError(m.get("remoteStr.noPermission"));
 		}
 		List<Map<String, Object>> categories = new ArrayList<>();
@@ -350,7 +389,7 @@ public class HaController extends BaseController {
 		boolean localChanged = false;
 		if (master) {
 			String peerId = (String) status.get("peerId");
-			HaSyncService.Judgement judgement = haSyncService.snapshot(sqlHelper.findById(peerId, Remote.class));
+			HaSyncService.Judgement judgement = haSyncService.snapshot(haPeerService.peer());
 			configSame = judgement.result();
 			settingService.applyChanges(Map.of("ha.configSame", configSame), Set.of());
 			applyPending = judgement.applyPending();
@@ -377,9 +416,9 @@ public class HaController extends BaseController {
 	 * 向備機查狀態；任何失敗都是 reachable=false。前端定時查詢，失敗不寫 log，否則備機關機時會一直重複。
 	 * 網卡清單只給超管：host() 本身就限超管，不能經 status 讓受限帳號讀到。
 	 */
-	private Map<String, Object> peer(String peerId, boolean superAdmin) {
+	private Map<String, Object> peer(boolean superAdmin) {
 		Map<String, Object> peer = new LinkedHashMap<>();
-		JsonNode host = fetchHost(sqlHelper.findById(peerId, Remote.class));
+		JsonNode host = fetchHost(haPeerService.peer());
 		peer.put("reachable", host != null);
 		if (host != null) {
 			for (String field : HOST_FIELDS) {
@@ -402,7 +441,7 @@ public class HaController extends BaseController {
 			return UNREACHABLE;
 		}
 		try (HttpResponse response = HttpRequest.post(RemoteService.nodeUrl(remote, "/adminPage/remote/ha/release"))
-				.form(RemoteService.creditForm(remote)).setConnectionTimeout(releaseConnectTimeoutMs)
+				.form(HaPeerService.form(remote, Map.of())).setConnectionTimeout(releaseConnectTimeoutMs)
 				.setReadTimeout(releaseReadTimeoutMs).setMaxRedirectCount(0).execute()) {
 			if (response.getStatus() == 200) {
 				JsonNode json = JSON.readTree(response.body());

@@ -5,13 +5,16 @@ import static com.cym.utils.MessageArgs.fillArgs;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 import org.noear.solon.annotation.Component;
@@ -32,6 +35,7 @@ import cn.hutool.core.util.StrUtil;
 
 /**
  * 主備要求（E-1004）：第一台（要當主機的）填三個 IP 後請第二台確認，確認前兩台都沒有啟用。
+ * 第二台的管理者再輸入一次，兩邊相同才啟用；之後兩台用確認時產生的授權互相呼叫，見 {@link HaPeerService}。
  * 第一台的要求存在 ha.request，第二台收到的存在 ha.incoming；過期在讀取時判斷。
  */
 @Component
@@ -58,11 +62,13 @@ public class HaRequestService {
 	private static final String MSG = "remoteStr.";
 	private static final String INVITE_PATH = "/adminPage/remote/ha/invite";
 	private static final String WITHDRAW_PATH = "/adminPage/remote/ha/withdraw";
+	private static final String ACCEPT_PATH = "/adminPage/remote/ha/accept";
 	private static final int VERSION_LIMIT = 64;
 	/** 第二台可以回的原因；值是 true 的訊息帶有 {0}，填第二台的位址。不在這裡的一律不顯示 */
 	private static final Map<String, Boolean> REFUSALS = Map.of(MSG + "haFormat", false, MSG + "haVersion", false,
 			MSG + "haChecking", false, MSG + "haFailed", false, MSG + "haUsed", false, MSG + "haSubnet", false, MSG + "haMissing", true,
 			MSG + "haStale", true, MSG + "haInterface", true, MSG + "haPeerActive", true);
+	private static final List<String> FIELDS = List.of("primaryIp", "standbyIp", "vip");
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final ObjectMapper JSON = new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
@@ -77,11 +83,42 @@ public class HaRequestService {
 	public record InviteReply(String reason, String seenIp) {
 	}
 
-	/** 存下來的要求；since 是進入這個 state 的時間。第二台收到的沒有 standbyIp 與 vip */
+	/**
+	 * 存下來的要求；since 是進入這個 state 的時間。第二台收到的沒有 standbyIp 與 vip，確認後是它自己輸入的。
+	 * key 是兩台互相呼叫的授權，只在 confirmed 與 enabling 有；peerId 是第二台在第一台的編號，只在 enabling 有。
+	 */
 	public record HaRequest(String id, String state, long since, String primaryIp, String standbyIp, String vip, String protocol,
-			int port) {
+			int port, String key, String peerId) {
+		/** 換成其他狀態時授權跟著作廢 */
 		HaRequest withState(String newState, long time) {
-			return new HaRequest(id, newState, time, primaryIp, standbyIp, vip, protocol, port);
+			boolean keyed = CONFIRMED.equals(newState) || ENABLING.equals(newState);
+			return new HaRequest(id, newState, time, primaryIp, standbyIp, vip, protocol, port, keyed ? key : null,
+					keyed ? peerId : null);
+		}
+
+		boolean matches(String otherPrimaryIp, String otherStandbyIp, String otherVip) {
+			return mismatches(otherPrimaryIp, otherStandbyIp, otherVip).isEmpty();
+		}
+
+		/** 不相同的欄位 */
+		private List<String> mismatches(String otherPrimaryIp, String otherStandbyIp, String otherVip) {
+			List<String> fields = new ArrayList<>();
+			if (!StrUtil.equals(primaryIp, otherPrimaryIp)) {
+				fields.add("primaryIp");
+			}
+			if (!StrUtil.equals(standbyIp, otherStandbyIp)) {
+				fields.add("standbyIp");
+			}
+			if (!StrUtil.equals(vip, otherVip)) {
+				fields.add("vip");
+			}
+			return fields;
+		}
+
+		/** 不印授權 */
+		@Override
+		public String toString() {
+			return "HaRequest[id=" + id + ", state=" + state + "]";
 		}
 	}
 
@@ -107,6 +144,12 @@ public class HaRequestService {
 	/** 第二台最多等 host.json 15 秒（HaEnableService.hostWaitMs）、再等探測 10 秒（HaService.probeWaitMs） */
 	int inviteReadTimeoutMs = 30_000;
 	int withdrawReadTimeoutMs = 5_000;
+	int acceptReadTimeoutMs = 15_000;
+	/**
+	 * 第二台確認之後在第一台開始啟用；呼叫時不持有鎖，要很快返回，啟用本身放到背景。
+	 * 還沒有接上背景啟用時直接記成失敗，不可以停在啟用中。
+	 */
+	Consumer<HaRequest> starter = this::failEnabling;
 
 	/** 包住讀寫這兩筆要求與 ha.lastResult。呼叫對方與探測時不可以持有，否則兩台同時送出會互等 */
 	private final Object stateLock = new Object();
@@ -114,6 +157,8 @@ public class HaRequestService {
 	private final ReentrantLock requesting = new ReentrantLock();
 	/** 第二台同時只檢查一個：invite 免登入，探測又慢 */
 	private final ReentrantLock inviting = new ReentrantLock();
+	/** 第二台同時只確認一次 */
+	private final ReentrantLock confirming = new ReentrantLock();
 
 	/** 目前的階段。這一台自己送出的排在收到的前面：收到的不用登入就能送來，不可以擋住自己的 */
 	public String phase() {
@@ -198,9 +243,6 @@ public class HaRequestService {
 		}
 		try {
 			Result refused = checkState();
-			if (refused == null) {
-				refused = checkLocal(primaryIp, standbyIp, vip);
-			}
 			if (refused != null) {
 				return refused;
 			}
@@ -208,7 +250,11 @@ public class HaRequestService {
 				logger.warn("cannot tell the protocol and the port from the page address");
 				return fail("haFailed", null);
 			}
-			return send(new HaRequest(newId(), PENDING, clock.getAsLong(), primaryIp, standbyIp, vip, protocol, port));
+			refused = checkLocal(primaryIp, standbyIp, vip);
+			if (refused != null) {
+				return refused;
+			}
+			return send(new HaRequest(randomHex(16), PENDING, clock.getAsLong(), primaryIp, standbyIp, vip, protocol, port, null, null));
 		} finally {
 			requesting.unlock();
 		}
@@ -251,14 +297,17 @@ public class HaRequestService {
 	public Result cancel() {
 		HaRequest cancelled;
 		synchronized (stateLock) {
-			String phase = phase();
-			if (OFF.equals(phase)) {
-				return ok();
-			}
-			if (!PENDING.equals(phase)) {
+			if (isEnabled()) {
 				return fail("haCancelError", null);
 			}
+			// 只讀一次：再讀一次時可能剛好過期
 			cancelled = ownRequest();
+			if (cancelled == null) {
+				return activeIncoming() == null ? ok() : fail("haCancelError", null);
+			}
+			if (!PENDING.equals(cancelled.state())) {
+				return fail("haCancelError", null);
+			}
 			finishRequest(new LastResult(CANCELLED, null, null, false));
 		}
 		withdrawFromPeer(cancelled);
@@ -294,7 +343,8 @@ public class HaRequestService {
 					if (isTaken()) {
 						reason = "haPeerActive";
 					} else {
-						write(INCOMING_KEY, new HaRequest(id, INCOMING, clock.getAsLong(), primaryIp, null, null, protocol, parsePort(port)));
+						write(INCOMING_KEY, new HaRequest(id, INCOMING, clock.getAsLong(), primaryIp, null, null, protocol, parsePort(port),
+								null, null));
 					}
 				}
 			}
@@ -311,6 +361,236 @@ public class HaRequestService {
 			if (incoming != null && incoming.id().equals(id) && incoming.primaryIp().equals(ipv4Of(sourceIp))) {
 				write(INCOMING_KEY, incoming.withState(CANCELLED, clock.getAsLong()));
 			}
+		}
+	}
+
+	/**
+	 * 第二台確認：三個 IP 是管理者在這一台輸入的，和第一台的相同才啟用。最久約 36 秒（沒有回應時再送一次）。
+	 * 第一台沒有收下時授權作廢、要求保留，可以再試；已取消或已過期的要求說明之後就清掉。
+	 */
+	public Result confirm(String primaryIp, String standbyIp, String vip) {
+		if (!confirming.tryLock()) {
+			return fail("haChecking", null);
+		}
+		try {
+			HaRequest incoming;
+			HaRequest confirmed;
+			synchronized (stateLock) {
+				Result refused = checkIncoming();
+				if (refused != null) {
+					return refused;
+				}
+				incoming = readRequest(INCOMING_KEY);
+				refused = checkConfirmValues(incoming, primaryIp, standbyIp, vip);
+				if (refused != null) {
+					return refused;
+				}
+				confirmed = new HaRequest(incoming.id(), CONFIRMED, clock.getAsLong(), primaryIp, standbyIp, vip, incoming.protocol(),
+						incoming.port(), randomHex(32), null);
+				// 要先存：第一台一收下就會開始呼叫這一台
+				write(INCOMING_KEY, confirmed);
+			}
+			Result refused = askPrimary(confirmed);
+			return refused == null ? ok() : undoConfirm(incoming, confirmed, refused);
+		} finally {
+			confirming.unlock();
+		}
+	}
+
+	/** 有沒有可以確認的要求。只在持有 stateLock 時呼叫；回 null 之後到放開鎖之前 ha.incoming 都不會變 */
+	private Result checkIncoming() {
+		if (isEnabled() || haService.recheckRelease()) {
+			return fail("haExists", null);
+		}
+		if (ownRequest() != null) {
+			return fail("haChecking", null);
+		}
+		HaRequest incoming = readRequest(INCOMING_KEY);
+		if (incoming == null) {
+			return fail("haRequestExpired", null);
+		}
+		if (CANCELLED.equals(incoming.state()) || isExpired(incoming)) {
+			settingService.remove(INCOMING_KEY);
+			return fail(CANCELLED.equals(incoming.state()) ? "haRequestCancelled" : "haRequestExpired", null);
+		}
+		return CONFIRMED.equals(incoming.state()) ? fail("haChecking", null) : null;
+	}
+
+	/** 這一台自己就能判斷的，不必問第一台 */
+	private Result checkConfirmValues(HaRequest incoming, String primaryIp, String standbyIp, String vip) {
+		Map<String, String> keys = new LinkedHashMap<>();
+		putIfBad(keys, "primaryIp", primaryIp);
+		putIfBad(keys, "standbyIp", standbyIp);
+		putIfBad(keys, "vip", vip);
+		if (!keys.isEmpty()) {
+			return failFields(keys);
+		}
+		if (!primaryIp.equals(incoming.primaryIp())) {
+			return failMismatch(List.of("primaryIp"));
+		}
+		String local = m.get(MSG + "local");
+		HaHost host = haService.readHost();
+		if (host == null) {
+			return fail("haMissing", local);
+		}
+		if (!haService.isFresh(host, System.currentTimeMillis())) {
+			return fail("haStale", local);
+		}
+		return HaEnableService.hasAddress(host, standbyIp) ? null : failFields(Map.of("standbyIp", "haStandbyIpInvalid"));
+	}
+
+	/** 第一台沒有收下：授權作廢。已取消或已過期的連要求一起清掉，其他的還原成確認前的樣子 */
+	private Result undoConfirm(HaRequest incoming, HaRequest confirmed, Result refused) {
+		synchronized (stateLock) {
+			if (isEnabled()) {
+				// 第一台其實收下了，只是回應都沒有送到，而且已經寫好這一台
+				return ok();
+			}
+			HaRequest current = readRequest(INCOMING_KEY);
+			if (current == null || !current.id().equals(confirmed.id())) {
+				return refused;
+			}
+			if (CANCELLED.equals(current.state())) {
+				settingService.remove(INCOMING_KEY);
+				return fail("haRequestCancelled", null);
+			}
+			if ((MSG + "haRequestCancelled").equals(refused.key()) || (MSG + "haRequestExpired").equals(refused.key())) {
+				settingService.remove(INCOMING_KEY);
+			} else {
+				write(INCOMING_KEY, incoming);
+			}
+			return refused;
+		}
+	}
+
+	/** 請第一台比對並啟用，收下了回 null。文字都用這一台的語言；不認得的原因不顯示 */
+	private Result askPrimary(HaRequest confirmed) {
+		Map<String, Object> form = new HashMap<>();
+		form.put("id", confirmed.id());
+		form.put("primaryIp", confirmed.primaryIp());
+		form.put("standbyIp", confirmed.standbyIp());
+		form.put("vip", confirmed.vip());
+		form.put("key", confirmed.key());
+		String peer = confirmed.primaryIp() + ":" + confirmed.port();
+		String base = confirmed.protocol() + "://" + peer;
+		JsonNode reply = haEnableService.post(base, ACCEPT_PATH, form, acceptReadTimeoutMs);
+		if (reply == null) {
+			// 可能只是回應沒有送到；同一把授權重送，第一台會當成同一次
+			reply = haEnableService.post(base, ACCEPT_PATH, form, acceptReadTimeoutMs);
+		}
+		if (reply == null) {
+			return fail("haUnreachable", peer);
+		}
+		JsonNode success = reply.path("success");
+		if (!success.isBoolean()) {
+			return fail("haVersion", null);
+		}
+		if (success.booleanValue()) {
+			return null;
+		}
+
+		String reason = StrUtil.removePrefix(StrUtil.nullToEmpty(reply.path("obj").path("reason").textValue()), MSG);
+		switch (reason) {
+			case "haRequestCancelled", "haRequestExpired", "haChecking" -> {
+				return fail(reason, null);
+			}
+			case "haPeerActive" -> {
+				return fail(reason, peer);
+			}
+			case "haMismatchSummary" -> {
+				Set<String> named = new HashSet<>();
+				reply.path("obj").path("fields").forEach(field -> named.add(field.textValue()));
+				List<String> fields = FIELDS.stream().filter(named::contains).toList();
+				if (!fields.isEmpty()) {
+					return failMismatch(fields);
+				}
+			}
+			case "haStandbyIpSeen" -> {
+				String seenIp = reply.path("obj").path("seenIp").textValue();
+				if (HaEnableService.isIpv4(seenIp)) {
+					return failField("standbyIp", reason, seenIp);
+				}
+			}
+			default -> {
+			}
+		}
+		logger.warn("the primary refused the confirmation for an unknown reason");
+		return fail("haFailed", null);
+	}
+
+	/**
+	 * 第一台收到確認；不用登入，所以參數都不可信。編號、來源與三個 IP 都相符才開始啟用，和 {@link #cancel} 只會有一個成功。
+	 * 同一把授權重送回成功，不會再啟動一次。sourceIp 是連線的來源位址，不可以取自標頭。
+	 */
+	public Result accept(String id, String primaryIp, String standbyIp, String vip, String key, String sourceIp) {
+		if (!isId(id) || key == null || !key.matches("[0-9a-f]{64}") || !HaEnableService.isIpv4(primaryIp)
+				|| !HaEnableService.isIpv4(standbyIp) || !HaEnableService.isIpv4(vip)) {
+			return fail("haFormat", null);
+		}
+		String seenIp = ipv4Of(sourceIp);
+		HaRequest enabling;
+		synchronized (stateLock) {
+			if (isEnabled()) {
+				// 啟用完才到的重送
+				boolean same = HaPeerService.isSameKey(settingService.get(HaPeerService.PAIR_KEY), key)
+						&& StrUtil.equals(settingService.get("ha.peerIp"), seenIp);
+				return same ? ok() : fail("haPeerActive", null);
+			}
+			HaRequest request = ownRequest();
+			if (request == null || !request.id().equals(id)) {
+				LastResult last = request == null ? read(LAST_RESULT_KEY, LastResult.class) : null;
+				return fail(last != null && "expired".equals(last.type()) ? "haRequestExpired" : "haRequestCancelled", null);
+			}
+			// 先看來源再比對：不是第二台的問不出哪個值是對的
+			if (!request.standbyIp().equals(seenIp)) {
+				return failField("standbyIp", "haStandbyIpSeen", seenIp);
+			}
+			List<String> mismatches = request.mismatches(primaryIp, standbyIp, vip);
+			if (ENABLING.equals(request.state())) {
+				return HaPeerService.isSameKey(request.key(), key) && mismatches.isEmpty() ? ok() : fail("haChecking", null);
+			}
+			if (!mismatches.isEmpty()) {
+				return failMismatch(mismatches);
+			}
+			enabling = new HaRequest(id, ENABLING, clock.getAsLong(), primaryIp, standbyIp, vip, request.protocol(), request.port(), key,
+					UUID.randomUUID().toString());
+			write(REQUEST_KEY, enabling);
+		}
+		try {
+			starter.accept(enabling);
+		} catch (RuntimeException e) {
+			// 訊息可能帶到授權，只記類別
+			logger.error("cannot start enabling failover ({})", e.getClass().getSimpleName());
+			failEnabling(enabling);
+		}
+		return ok();
+	}
+
+	/** 啟用沒有成功，兩台都還沒寫入設定：記下結果、清掉要求，並讓第二台的授權作廢 */
+	private void failEnabling(HaRequest request) {
+		synchronized (stateLock) {
+			HaRequest current = ownRequest();
+			if (current == null || !current.id().equals(request.id())) {
+				return;
+			}
+			finishRequest(new LastResult("failed", "enable", new Reason(MSG + "haFailed", null), false));
+		}
+		withdrawFromPeer(request);
+	}
+
+	/** 第二台已經確認、還沒寫入設定的要求；沒有、已過期或已經啟用時是 null */
+	public HaRequest confirmedRequest() {
+		synchronized (stateLock) {
+			HaRequest incoming = isEnabled() ? null : activeIncoming();
+			return incoming != null && CONFIRMED.equals(incoming.state()) ? incoming : null;
+		}
+	}
+
+	/** 第一台正在啟用的要求，沒有時是 null */
+	HaRequest enablingRequest() {
+		synchronized (stateLock) {
+			HaRequest own = ownRequest();
+			return own != null && ENABLING.equals(own.state()) ? own : null;
 		}
 	}
 
@@ -487,10 +767,19 @@ public class HaRequestService {
 		return request;
 	}
 
-	/** 這一台收到而且還有效的要求；已取消與已過期的留在資料庫裡，不在這裡清。只在持有 stateLock 時呼叫 */
+	/** 這一台收到而且還有效的要求；已取消與已過期的留著說明原因，帶有授權的過期就清掉。只在持有 stateLock 時呼叫 */
 	private HaRequest activeIncoming() {
 		HaRequest incoming = readRequest(INCOMING_KEY);
-		return incoming == null || CANCELLED.equals(incoming.state()) || isExpired(incoming) ? null : incoming;
+		if (incoming == null || CANCELLED.equals(incoming.state())) {
+			return null;
+		}
+		if (isExpired(incoming)) {
+			if (CONFIRMED.equals(incoming.state())) {
+				settingService.remove(INCOMING_KEY);
+			}
+			return null;
+		}
+		return incoming;
 	}
 
 	private void finishRequest(LastResult result) {
@@ -531,8 +820,14 @@ public class HaRequestService {
 		}
 	}
 
-	private void write(String key, Object value) {
-		settingService.set(key, toJson(value));
+	private void write(String key, HaRequest value) {
+		try {
+			settingService.set(key, toJson(value));
+		} catch (RuntimeException e) {
+			// 資料庫的例外訊息可能帶到授權，不帶原因：它會被 AppFilter 整個記進 log
+			logger.error("cannot write the setting {} ({})", key, e.getClass().getSimpleName());
+			throw new IllegalStateException("cannot write the setting " + key);
+		}
 	}
 
 	private static String toJson(Object value) {
@@ -562,13 +857,19 @@ public class HaRequestService {
 		return new Result(MSG + keys.values().iterator().next(), null, fields);
 	}
 
+	/** 只指出哪幾欄不同，不說第一台填的是什麼 */
+	private Result failMismatch(List<String> names) {
+		Map<String, String> fields = new LinkedHashMap<>();
+		names.forEach(name -> fields.put(name, text(MSG + "haMismatchField", null)));
+		return new Result(MSG + "haMismatchSummary", null, fields);
+	}
+
 	private String text(String key, String arg) {
 		return key == null ? null : fillArgs(m.get(key), arg);
 	}
 
-	/** 128 位元隨機值 */
-	private static String newId() {
-		byte[] bytes = new byte[16];
+	private static String randomHex(int length) {
+		byte[] bytes = new byte[length];
 		RANDOM.nextBytes(bytes);
 		return HexFormat.of().formatHex(bytes);
 	}
@@ -586,12 +887,12 @@ public class HaRequestService {
 	}
 
 	/** 看不懂的回 0 */
-	private static int parsePort(String port) {
+	static int parsePort(String port) {
 		return port != null && port.matches("[0-9]{1,5}") ? Integer.parseInt(port) : 0;
 	}
 
 	/** 同時聽 IPv4 與 IPv6 時，來源可能寫成 ::ffff:192.0.2.1 */
-	static String ipv4Of(String ip) {
+	public static String ipv4Of(String ip) {
 		return StrUtil.startWithIgnoreCase(ip, "::ffff:") && ip.indexOf('.') > 0 ? ip.substring("::ffff:".length()) : ip;
 	}
 }

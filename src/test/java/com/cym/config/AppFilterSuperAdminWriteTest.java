@@ -29,6 +29,7 @@ import com.cym.model.Remote;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaPeerService;
 import com.cym.service.SettingService;
 import com.cym.testsupport.FakeContext;
 import com.cym.testsupport.InMemorySqlHelper;
@@ -72,6 +73,7 @@ class AppFilterSuperAdminWriteTest {
 		versionConfig.currentVersion = "0.0.0";
 
 		filter = new AppFilter();
+		filter.haPeerService = new HaPeerService();
 		filter.adminService = adminService;
 		filter.m = m;
 		filter.creditService = creditService;

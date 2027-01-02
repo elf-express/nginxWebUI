@@ -43,6 +43,7 @@ import com.cym.service.CrowdSecHubService;
 import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
+import com.cym.service.HaPeerService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.HttpService;
@@ -123,6 +124,8 @@ public class ScheduleTask {
 	HaService haService;
 	@Inject
 	HaSyncService haSyncService;
+	@Inject
+	HaPeerService haPeerService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -459,7 +462,7 @@ public class ScheduleTask {
 		}
 		// 還沒推給備機的憑證先重試（E-960），判斷才會看到最新的結果；它不丟例外
 		haSyncService.pushCertToPeer(null);
-		String result = haSyncService.judge(sqlHelper.findById(config.peerId(), Remote.class));
+		String result = haSyncService.judge(haPeerService.peer());
 		// 推送可能要幾分鐘，途中停用或換了配對時，這個結果不屬於現在這一組
 		if (!HaSyncService.samePair(config, haService.load())) {
 			return;
