@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.TreeSet;
+import java.util.UUID;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
@@ -19,15 +20,25 @@ import cn.hutool.json.JSONUtil;
 public class ComposeCommand {
 	static final String WEB = "nginxwebui";
 	static final String POSTGRES = "postgres";
+	/** 升版服務自己，最後才換。 */
+	static final String SELF = "upgrader";
 	/** 版本由 NGINX_WEBUI_VERSION 決定的服務。共用同一個映像名時，退回用的標籤以排前面的為準。 */
-	static final List<String> VERSIONED = List.of(WEB, "keepalived", "crowdsec", "upgrader");
+	static final List<String> VERSIONED = List.of(WEB, "keepalived", "crowdsec", SELF);
+
+	/** jar 裡寫版號的檔。 */
+	static final String VERSION_FILE = "META-INF/maven/com.cym/nginxWebUI/pom.properties";
 
 	private static final String PROJECT = "com.docker.compose.project";
 	private static final String SERVICE = "com.docker.compose.service";
 	private static final String ONE_OFF = "com.docker.compose.oneoff";
 	private static final String REVISION = "com.elf-express.nginxwebui.compose-revision";
 	private static final String CONTAINER = "{\"id\":{{json .Id}},\"imageId\":{{json .Image}},\"image\":{{json .Config.Image}},\"labels\":{{json .Config.Labels}}}";
+	private static final String STATE = "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}";
 	private static final Duration PULL_LIMIT = Duration.ofMinutes(30);
+	private static final Duration UP_LIMIT = Duration.ofMinutes(5);
+	private static final int SELF_HEALTHY_SECONDS = 180;
+	// 換不成新版就換回舊版；後面的參數是 docker compose 整串
+	private static final String REPLACE_SELF = "to=$1; from=$2; shift 2; NGINX_WEBUI_VERSION=\"$to\" \"$@\" || NGINX_WEBUI_VERSION=\"$from\" \"$@\"";
 
 	private final DockerCli docker;
 	private final String self;
@@ -69,6 +80,11 @@ public class ComposeCommand {
 			}
 			return all.stream().filter(folder -> all.stream().noneMatch(other -> !other.equals(folder) && folder.startsWith(other))).map(Path::toString)
 					.toList();
+		}
+
+		/** 手動 docker compose 時會讀的 env 檔。 */
+		List<String> envTargets() {
+			return envFiles.isEmpty() ? List.of(Path.of(workingDir, ".env").toString()) : envFiles;
 		}
 	}
 
@@ -125,8 +141,7 @@ public class ComposeCommand {
 			UpgraderMain.log("no running " + WEB + " container in the compose project of this upgrader");
 			return null;
 		}
-		DockerCli.Result result = docker.run("docker", "exec", container, "unzip", "-p", "/home/nginxWebUI.jar",
-				"META-INF/maven/com.cym/nginxWebUI/pom.properties");
+		DockerCli.Result result = docker.run("docker", "exec", container, "unzip", "-p", "/home/nginxWebUI.jar", VERSION_FILE);
 		Properties properties = new Properties();
 		try {
 			properties.load(new StringReader(result.ok() ? result.out() : ""));
@@ -140,6 +155,20 @@ public class ComposeCommand {
 	boolean nginxRunning(String container) throws IOException {
 		String processes = output("docker", "exec", container, "ps", "-o", "args");
 		return processes.contains("nginx: master process") || processes.contains("nginx: worker process");
+	}
+
+	/** 容器的狀態，有 healthcheck 時後面接它的結果，例如 running healthy。 */
+	String state(String container) throws IOException {
+		return output("docker", "inspect", "--format", STATE, container).strip();
+	}
+
+	/** 在容器裡跑 nginx -t，參數與 nginxWebUI 啟動 nginx 時相同。 */
+	boolean nginxAccepts(String container, BackupStore.Nginx nginx) {
+		List<String> command = new ArrayList<>(List.of("docker", "exec", container, nginx.exe(), "-t", "-c", nginx.conf()));
+		if (nginx.dir() != null) {
+			command.addAll(List.of("-p", nginx.dir()));
+		}
+		return docker.run(DockerCli.Command.of(command)).ok();
 	}
 
 	/** 去掉版號與 digest 的映像名稱；registry 的連接埠要留著。 */
@@ -171,9 +200,63 @@ public class ComposeCommand {
 	/** 確認換成這個版號後，該服務用的真的是這個映像，而不是 Compose 檔寫死的。點名服務才會算進未啟用的 profile。 */
 	void requireImage(ContainerLabels labels, String service, String version, String image) throws IOException {
 		DockerCli.Result result = run(labels, version, Duration.ofMinutes(2), "config", "--images", service);
-		if (!result.ok() || result.out().lines().noneMatch(image::equals)) {
+		if (!result.ok() || result.out().lines().map(String::strip).noneMatch(image::equals)) {
 			throw new IOException("the compose files do not use " + image + " for " + service);
 		}
+	}
+
+	/** 換掉這些服務（升版服務自己除外）；由不同檔案起的容器各用自己的那一組，同一組一次換完。 */
+	void replace(Map<String, ContainerLabels> services, String version) throws IOException {
+		Map<ContainerLabels, List<String>> groups = new LinkedHashMap<>();
+		services.forEach((service, labels) -> {
+			if (!service.equals(SELF)) {
+				groups.computeIfAbsent(labels, key -> new ArrayList<>()).add(service);
+			}
+		});
+		for (Map.Entry<ContainerLabels, List<String>> group : groups.entrySet()) {
+			up(group.getKey(), group.getValue(), version);
+		}
+	}
+
+	/** 只用本機已有的映像，不動沒點名的服務。 */
+	public void up(ContainerLabels labels, List<String> services, String version) throws IOException {
+		List<String> args = new ArrayList<>(List.of("up", "-d", "--no-deps", "--pull", "never"));
+		args.addAll(services);
+		if (!run(labels, version, UP_LIMIT, args.toArray(String[]::new)).ok()) {
+			throw new IOException("docker compose up failed for " + String.join(", ", services));
+		}
+	}
+
+	/**
+	 * 在一次性容器裡改主機上的 env 檔，只有這時資料夾掛成可寫。容器的根目錄唯讀：
+	 * env 檔是符號連結而且指到沒有掛進來的地方時會失敗，不會改到容器自己的檔案。
+	 */
+	void setVersion(ContainerLabels labels, String version) throws IOException {
+		String name = throwawayName(labels);
+		List<String> command = new ArrayList<>(List.of("docker", "run", "--rm", "--name", name, "--pull", "never", "--network", "none", "--read-only"));
+		labels.folders().forEach(folder -> command.addAll(List.of("--mount", mount(folder))));
+		command.addAll(List.of("--entrypoint", "java", ownImage(), "-Xmx64m", "-cp", "/home/nginxWebUI.jar", UpgraderMain.class.getName(),
+				UpgraderMain.SET_ENV));
+		command.addAll(labels.envTargets());
+		command.add(version);
+		if (!runThrowaway(name, command, Duration.ofMinutes(1)).ok()) {
+			throw new IOException("the env file was not changed");
+		}
+	}
+
+	/**
+	 * 換掉升版服務自己：由獨立的一次性容器做，換不成新版就換回舊版。正常情況下等到一半自己就被停掉；
+	 * 回得來表示自己沒有被換掉。
+	 */
+	void replaceSelf(ContainerLabels labels, String to, String from) throws IOException {
+		String name = throwawayName(labels);
+		List<String> command = new ArrayList<>(List.of("docker", "run", "--detach", "--rm", "--name", name));
+		command.addAll(composeContainer(labels));
+		command.addAll(List.of("sh", "-c", REPLACE_SELF, "sh", to, from));
+		command.addAll(composeCli(labels));
+		command.addAll(List.of("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", String.valueOf(SELF_HEALTHY_SECONDS), SELF));
+		output(DockerCli.Command.of(command));
+		docker.run(DockerCli.Command.of("docker", "wait", name).withTimeout(Duration.ofSeconds(4L * SELF_HEALTHY_SECONDS)));
 	}
 
 	/**
@@ -181,19 +264,51 @@ public class ComposeCommand {
 	 * 否則映像內建的 TZ、LANG、JVM_XMX 會蓋掉使用者 env 檔裡的同名設定。
 	 */
 	DockerCli.Result run(ContainerLabels labels, String version, Duration limit, String... args) throws IOException {
-		String image = output("docker", "inspect", "--format", "{{.Image}}", self).strip();
-		List<String> command = new ArrayList<>(List.of("docker", "run", "--rm", "--pull", "never", "--network", "none", "-v",
-				"/var/run/docker.sock:/var/run/docker.sock"));
-		for (String folder : labels.folders()) {
-			command.addAll(List.of("--mount", "type=bind," + csv("source=" + folder) + "," + csv("target=" + folder) + ",readonly"));
-		}
-		command.addAll(List.of("--workdir", labels.workingDir(), "--entrypoint", "env", image, "-i",
-				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "NGINX_WEBUI_VERSION=" + version, "docker", "compose",
-				"--project-name", labels.project(), "--project-directory", labels.workingDir()));
+		String name = throwawayName(labels);
+		List<String> command = new ArrayList<>(List.of("docker", "run", "--rm", "--name", name));
+		command.addAll(composeContainer(labels));
+		command.add("NGINX_WEBUI_VERSION=" + version);
+		command.addAll(composeCli(labels));
+		command.addAll(List.of(args));
+		return runThrowaway(name, command, limit);
+	}
+
+	/** docker run 從映像設定到清空環境變數為止，後面接要跑的指令。 */
+	private List<String> composeContainer(ContainerLabels labels) throws IOException {
+		List<String> command = new ArrayList<>(List.of("--pull", "never", "--network", "none", "-v", "/var/run/docker.sock:/var/run/docker.sock"));
+		labels.folders().forEach(folder -> command.addAll(List.of("--mount", mount(folder) + ",readonly")));
+		command.addAll(List.of("--workdir", labels.workingDir(), "--entrypoint", "env", ownImage(), "-i",
+				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"));
+		return command;
+	}
+
+	private static List<String> composeCli(ContainerLabels labels) {
+		List<String> command = new ArrayList<>(
+				List.of("docker", "compose", "--project-name", labels.project(), "--project-directory", labels.workingDir()));
 		labels.envFiles().forEach(file -> command.addAll(List.of("--env-file", file)));
 		labels.configFiles().forEach(file -> command.addAll(List.of("--file", file)));
-		command.addAll(List.of(args));
-		return docker.run(DockerCli.Command.of(command).withTimeout(limit));
+		return command;
+	}
+
+	/** 逾時只停得掉本機的 docker 指令，容器還在跑，要另外刪。 */
+	private DockerCli.Result runThrowaway(String name, List<String> command, Duration limit) {
+		DockerCli.Result result = docker.run(DockerCli.Command.of(command).withTimeout(limit));
+		if (result.exit() == DockerCli.TIMED_OUT) {
+			docker.run("docker", "rm", "--force", "--volumes", name);
+		}
+		return result;
+	}
+
+	private static String throwawayName(ContainerLabels labels) {
+		return labels.project() + "-upgrade-" + UUID.randomUUID().toString().replace("-", "");
+	}
+
+	private String ownImage() throws IOException {
+		return output("docker", "inspect", "--format", "{{.Image}}", self).strip();
+	}
+
+	private static String mount(String folder) {
+		return "type=bind," + csv("source=" + folder) + "," + csv("target=" + folder);
 	}
 
 	// --mount 的值是 CSV

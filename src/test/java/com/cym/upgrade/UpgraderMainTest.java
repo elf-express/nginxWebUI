@@ -148,9 +148,21 @@ class UpgraderMainTest {
 		assertEquals(1, UpgraderMain.run(new String[] { "health" }, dir));
 	}
 
+	@Test
+	void setEnvCommandWritesTheVersion() throws Exception {
+		Path first = Files.writeString(dir.resolve("1.env"), "NGINX_WEBUI_VERSION=latest\n");
+		Path second = Files.writeString(dir.resolve("2.env"), "A=1\n");
+		assertEquals(0, UpgraderMain.run(new String[] { "set-env", first.toString(), second.toString(), "5.10.23" }, dir));
+		assertEquals("NGINX_WEBUI_VERSION=5.10.23\n", Files.readString(first));
+		assertEquals("A=1\n", Files.readString(second));
+		assertEquals(1, UpgraderMain.run(new String[] { "set-env", first.toString(), "latest" }, dir));
+		assertEquals(2, UpgraderMain.run(new String[] { "set-env", "5.10.23" }, dir));
+		assertEquals("NGINX_WEBUI_VERSION=5.10.23\n", Files.readString(first));
+	}
+
 	private UpgraderMain.Server serve(Duration readTimeout) throws IOException {
-		UpgradeJob job = new UpgradeJob(dir, new ComposeCommand(UpgradeJobTest.NO_DOCKER, "self", 1), null, () -> "5.10.22",
-				() -> "{\"tag_name\":\"v5.10.23\",\"html_url\":\"https://github.com/elf-express/nginxWebUI/releases/tag/v5.10.23\"}", () -> true,
+		UpgradeJob job = new UpgradeJob(dir, new ComposeCommand(UpgradeJobTest.NO_DOCKER, "self", 1), null, new UpgradeJobTest.Health(),
+				() -> "5.10.22", () -> "5.10.22", () -> "{\"tag_name\":\"v5.10.23\",\"html_url\":\"https://github.com/elf-express/nginxWebUI/releases/tag/v5.10.23\"}",
 				UpgradeJobTest.CLOCK, task -> {
 				});
 		UpgraderMain.Server started = new UpgraderMain.Server(dir, job, readTimeout);

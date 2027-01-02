@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -65,14 +66,122 @@ class ComposeCommandTest {
 		ComposeCommand compose = compose(Map.of("docker inspect", "sha256:self\n", "docker run", "ok"));
 		compose.run(new ContainerLabels("nwui", "/srv/a b", List.of("/srv/a b/one.yml", "/srv/a b/sub/two.yml", "/srv/x,y/three.yml"), List.of("/etc/nwui/prod.env")),
 				"5.10.23", Duration.ofMinutes(1), "config", "--images", "crowdsec");
-		assertEquals("docker run --rm --pull never --network none -v /var/run/docker.sock:/var/run/docker.sock"
+		assertEquals("docker run --rm --name nwui-upgrade-ID --pull never --network none -v /var/run/docker.sock:/var/run/docker.sock"
 				+ " --mount type=bind,source=/etc/nwui,target=/etc/nwui,readonly"
 				+ " --mount type=bind,source=/srv/a b,target=/srv/a b,readonly"
 				+ " --mount type=bind,\"source=/srv/x,y\",\"target=/srv/x,y\",readonly"
 				+ " --workdir /srv/a b --entrypoint env sha256:self -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root"
 				+ " NGINX_WEBUI_VERSION=5.10.23 docker compose --project-name nwui --project-directory /srv/a b --env-file /etc/nwui/prod.env"
 				+ " --file /srv/a b/one.yml --file /srv/a b/sub/two.yml --file /srv/x,y/three.yml config --images crowdsec",
-				commands.get(commands.size() - 1));
+				lastCommand());
+	}
+
+	@Test
+	void keepsFilesAndRunningServices() throws Exception {
+		List<DockerCli.Command> sent = new ArrayList<>();
+		UpgradeJobTest.Host host = new UpgradeJobTest.Host(sent);
+		// keepalived 與 crowdsec 都在執行
+		host.compose(1).replace(labels(host.compose(1).running()), "5.10.23");
+		String up = last(host.lines());
+		assertTrue(up.contains(" NGINX_WEBUI_VERSION=5.10.23 docker compose --project-name nwui --project-directory /srv/my app"
+				+ " --env-file /srv/my app/prod.env --file /srv/my app/docker-compose.yml --file /srv/my app/docker-compose.secrets.yml"
+				+ " --file /etc/nwui/extra.yml up "), up);
+		assertTrue(up.endsWith(" up -d --no-deps --pull never nginxwebui keepalived crowdsec"), up);
+		assertEquals(1, host.lines().stream().filter(line -> line.startsWith("docker run ")).count());
+
+		// 已停止的服務不列入
+		host.images.remove("keepalived");
+		host.compose(1).replace(labels(host.compose(1).running()), "5.10.23");
+		assertTrue(last(host.lines()).endsWith(" up -d --no-deps --pull never nginxwebui crowdsec"), last(host.lines()));
+	}
+
+	@Test
+	void servicesStartedFromOtherFilesKeepTheirOwn() throws Exception {
+		ContainerLabels both = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml", "/srv/two.yml"), List.of());
+		ContainerLabels one = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
+		Map<String, ContainerLabels> services = new LinkedHashMap<>();
+		services.put("nginxwebui", both);
+		services.put("keepalived", one);
+		services.put("crowdsec", both);
+		services.put("upgrader", one);
+		compose(Map.of("docker inspect", "sha256:self\n", "docker run", "")).replace(services, "5.10.23");
+		List<String> ups = commands.stream().filter(line -> line.startsWith("docker run ")).toList();
+		assertEquals(2, ups.size());
+		assertTrue(ups.get(0).endsWith(" --file /srv/one.yml --file /srv/two.yml up -d --no-deps --pull never nginxwebui crowdsec"), ups.get(0));
+		assertTrue(ups.get(1).endsWith("--project-directory /srv --file /srv/one.yml up -d --no-deps --pull never keepalived"), ups.get(1));
+	}
+
+	@Test
+	void aFailedUpIsAnError() {
+		ContainerLabels labels = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
+		assertThrows(IOException.class, () -> compose(Map.of("docker inspect", "sha256:self\n")).up(labels, List.of("nginxwebui"), "5.10.23"));
+	}
+
+	@Test
+	void removesAThrowawayContainerThatTookTooLong() throws Exception {
+		ContainerLabels labels = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
+		List<DockerCli.Command> sent = new ArrayList<>();
+		ComposeCommand compose = new ComposeCommand(command -> {
+			sent.add(command);
+			return new DockerCli.Result(command.args().get(1).equals("run") ? DockerCli.TIMED_OUT : 0, "sha256:self\n", "");
+		}, "self", 1);
+		assertEquals(DockerCli.TIMED_OUT, compose.run(labels, "5.10.23", Duration.ofMinutes(1), "config").exit());
+		List<String> run = sent.get(sent.size() - 2).args();
+		String name = run.get(run.indexOf("--name") + 1);
+		assertEquals(List.of("docker", "rm", "--force", "--volumes", name), sent.get(sent.size() - 1).args());
+		compose.run(labels, "5.10.23", Duration.ofMinutes(1), "config");
+		assertNotEquals(name, last(sent).args().get(4));
+	}
+
+	@Test
+	void writesTheVersionInAThrowawayContainerWithoutTheDockerSocket() throws Exception {
+		ComposeCommand compose = compose(Map.of("docker inspect", "sha256:self\n", "docker run", ""));
+		compose.setVersion(new ContainerLabels("nwui", "/srv/a b", List.of("/srv/a b/one.yml"), List.of("/etc/nwui/1.env", "/etc/nwui/2.env")), "5.10.23");
+		// 根目錄唯讀：連結指到沒有掛進來的地方時寫不進去，不會寫到容器自己的檔案
+		assertEquals("docker run --rm --name nwui-upgrade-ID --pull never --network none --read-only"
+				+ " --mount type=bind,source=/etc/nwui,target=/etc/nwui --mount type=bind,source=/srv/a b,target=/srv/a b"
+				+ " --entrypoint java sha256:self -Xmx64m -cp /home/nginxWebUI.jar com.cym.upgrade.UpgraderMain set-env /etc/nwui/1.env /etc/nwui/2.env 5.10.23",
+				lastCommand());
+		compose.setVersion(new ContainerLabels("nwui", "/srv/a b", List.of("/srv/a b/one.yml"), List.of()), "5.10.23");
+		assertTrue(lastCommand().endsWith(" set-env /srv/a b/.env 5.10.23"), lastCommand());
+		assertThrows(IOException.class, () -> compose(Map.of("docker inspect", "sha256:self\n"))
+				.setVersion(new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of()), "5.10.23"));
+	}
+
+	@Test
+	void replacesTheUpgraderFromOutside() throws Exception {
+		ComposeCommand compose = compose(Map.of("docker inspect", "sha256:self\n", "docker run", "", "docker wait", "0\n"));
+		compose.replaceSelf(new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of()), "5.10.23", "5.10.22");
+		String run = commands.get(commands.size() - 2).replaceAll("nwui-upgrade-[0-9a-f]+", "nwui-upgrade-ID");
+		assertTrue(run.startsWith("docker run --detach --rm --name nwui-upgrade-ID --pull never --network none "), run);
+		assertTrue(run.contains(" HOME=/root sh -c "), run);
+		assertTrue(run.endsWith(" sh 5.10.23 5.10.22 docker compose --project-name nwui --project-directory /srv --file /srv/one.yml"
+				+ " up -d --no-deps --pull never --wait --wait-timeout 180 upgrader"), run);
+		assertEquals("docker wait nwui-upgrade-ID", lastCommand());
+	}
+
+	@Test
+	void theImageMayHaveSpacesAroundIt() throws Exception {
+		ContainerLabels labels = new ContainerLabels("nwui", "/srv", List.of("/srv/one.yml"), List.of());
+		compose(Map.of("docker inspect", "sha256:self\n", "docker run", "other:5.10.23\n  web:5.10.23 \r\n"))
+				.requireImage(labels, "nginxwebui", "5.10.23", "web:5.10.23");
+		assertThrows(IOException.class, () -> compose(Map.of("docker inspect", "sha256:self\n", "docker run", "my/web:5.10.23\nweb:5.10.23-x\n"))
+				.requireImage(labels, "nginxwebui", "5.10.23", "web:5.10.23"));
+	}
+
+	private static Map<String, ContainerLabels> labels(Map<String, ComposeCommand.Running> running) {
+		Map<String, ContainerLabels> labels = new LinkedHashMap<>();
+		running.forEach((service, now) -> labels.put(service, now.labels()));
+		return labels;
+	}
+
+	private static <T> T last(List<T> all) {
+		return all.get(all.size() - 1);
+	}
+
+	/** 一次性容器的名稱每次不同。 */
+	private String lastCommand() {
+		return last(commands).replaceAll("nwui-upgrade-[0-9a-f]+", "nwui-upgrade-ID");
 	}
 
 	private static JSONObject labels(String files, String env) {

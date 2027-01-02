@@ -91,6 +91,36 @@ class BackupStoreTest {
 	}
 
 	@Test
+	void aFailedCleanupDoesNotHideWhyTheBackupFailed() throws Exception {
+		DockerCli docker = command -> {
+			if (!command.args().contains("pg_restore")) {
+				return host.run(command);
+			}
+			// 暫存資料夾刪不掉
+			setMode(command.stdin().getParent(), "r-x------");
+			return new DockerCli.Result(1, "", "boom");
+		};
+		IOException failure = assertThrows(IOException.class, () -> store(docker).create("a", CONTEXT));
+		try (Stream<Path> left = Files.list(root)) {
+			left.forEach(folder -> setMode(folder, "rwx------"));
+		}
+		assertEquals("docker exec failed", failure.getMessage());
+	}
+
+	@Test
+	void leftoversDoNotStopPruning() throws Exception {
+		BackupStore store = store(host);
+		for (String jobId : List.of("a", "b", "c")) {
+			store.create(jobId, CONTEXT);
+			clock.advance(Duration.ofMinutes(1));
+		}
+		// 上次刪到一半留下的同名資料夾
+		Files.writeString(Files.createDirectory(root.resolve(BackupStore.PARTIAL + "a")).resolve("database.dump"), "half");
+		store.prune(1);
+		assertEquals(Set.of(BackupStore.PARTIAL + "a", "c"), names());
+	}
+
+	@Test
 	void excludesHaLogAndWaf() throws Exception {
 		for (String file : List.of("ha/keepalived.conf", "log/access.log", "crowdsec-waf/rule.yaml", "conf.d/a b.conf", "conf.d/log/kept", "cert/ha/kept",
 				".acme/key", "-dash")) {
@@ -155,6 +185,14 @@ class BackupStoreTest {
 	private Set<String> names() throws IOException {
 		try (Stream<Path> files = Files.list(root)) {
 			return files.map(file -> file.getFileName().toString()).collect(Collectors.toCollection(TreeSet::new));
+		}
+	}
+
+	static void setMode(Path file, String mode) {
+		try {
+			Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(mode));
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
 		}
 	}
 

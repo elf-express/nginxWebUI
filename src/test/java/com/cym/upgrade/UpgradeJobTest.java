@@ -57,7 +57,9 @@ class UpgradeJobTest {
 	private final List<Runnable> tasks = new ArrayList<>();
 	private final Host host = new Host(commands);
 	private final Watch clock = new Watch();
-	private final AtomicInteger healthChecks = new AtomicInteger();
+	private final Health health = new Health();
+	/** 升版服務自己 jar 的版號。 */
+	private String own = "5.10.22";
 
 	static List<Arguments> everyPhaseAndOp() {
 		List<Arguments> cases = new ArrayList<>();
@@ -175,9 +177,9 @@ class UpgradeJobTest {
 	void statusChecksHealthOnlyWhenAsked() throws Exception {
 		UpgradeJob job = job();
 		assertNull(job.handle(new UpgradeRequest(Op.status, null, null, false)).healthy);
-		assertEquals(0, healthChecks.get());
+		assertEquals(0, health.checks);
 		assertEquals(Boolean.TRUE, job.handle(new UpgradeRequest(Op.status, null, null, true)).healthy);
-		assertEquals(1, healthChecks.get());
+		assertEquals(1, health.checks);
 	}
 
 	@Test
@@ -354,11 +356,229 @@ class UpgradeJobTest {
 		return fail("no command with " + text);
 	}
 
+	/** 只准讀取、拉映像、標映像，和在一次性容器裡跑 compose config。 */
 	private void assertNoContainerChanged() {
-		for (DockerCli.Command command : commands) {
-			assertTrue(List.of(" up", " stop", " rm", " restart", " kill", " down", " create").stream()
-					.noneMatch(word -> (" " + String.join(" ", command.args()) + " ").contains(word + " ")), command.args().toString());
+		for (String line : host.lines()) {
+			assertTrue(List.of("docker ps ", "docker inspect ", "docker exec ", "docker pull ", "docker tag ", "docker image inspect ", "tar ").stream()
+					.anyMatch(line::startsWith) || line.matches("docker run --rm .* docker compose .* config --images [a-z]+"), line);
 		}
+	}
+
+	@Test
+	void oldBackupsAreRemovedOnlyAfterTheNewOneIsRecorded() throws Exception {
+		BackupStore backups = backups();
+		for (String jobId : List.of("a", "b", "c")) {
+			backups.create(jobId, new BackupStore.Context("5.10.21", "5.10.22", Map.of(), new BackupStore.Nginx(true, "nginx", "/x.conf", null)));
+			clock.advance(Duration.ofMinutes(1));
+		}
+		assertNull(job().handle(request(Op.prepare, "job-2")).refused);
+		Files.delete(dir.resolve(UpgradeProgress.FILE));
+		Files.createDirectories(dir.resolve(UpgradeProgress.FILE).resolve("child"));
+		tasks.remove(0).run();
+		try (var left = Files.list(backup())) {
+			assertEquals(List.of("a", "b", "c", "job-2"), left.map(folder -> folder.getFileName().toString()).sorted().toList());
+		}
+	}
+
+	@Test
+	void aBackupThatCannotBeRemovedDoesNotStopTheJob() throws Exception {
+		BackupStore backups = backups();
+		for (String jobId : List.of("a", "b", "c")) {
+			backups.create(jobId, new BackupStore.Context("5.10.21", "5.10.22", Map.of(), new BackupStore.Nginx(true, "nginx", "/x.conf", null)));
+			clock.advance(Duration.ofMinutes(1));
+		}
+		BackupStoreTest.setMode(backup().resolve("a"), "r-x------");
+		assertEquals(Phase.prepared, prepared().phase);
+		try (var left = Files.list(backup())) {
+			left.forEach(folder -> BackupStoreTest.setMode(folder, "rwx------"));
+		}
+	}
+
+	@Test
+	void executeReplacesEveryOtherServiceAndChecksHealth() throws Exception {
+		assertEquals(Phase.prepared, prepared().phase);
+		commands.clear();
+		assertEquals(Phase.executing, job().handle(request(Op.execute, "job-2")).phase);
+		assertEquals(List.of(), commands);
+		tasks.remove(0).run();
+
+		UpgradeProgress now = UpgradeProgress.read(dir);
+		assertEquals(Phase.executed, now.phase);
+		assertNull(now.result);
+		assertNull(now.failedStep);
+		assertEquals(List.of(), tasks);
+		List<String> runs = runs();
+		assertEquals(1, runs.size());
+		assertTrue(runs.get(0).contains(" NGINX_WEBUI_VERSION=5.10.23 "), runs.get(0));
+		assertTrue(runs.get(0).endsWith(" up -d --no-deps --pull never nginxwebui keepalived crowdsec"), runs.get(0));
+		assertEquals(List.of("5.10.23"), health.waits);
+	}
+
+	static List<Arguments> executeFailures() {
+		return List.of(
+				Arguments.of("replace", "start", (Consumer<UpgradeJobTest>) test -> test.host.overrides.put(" up -d ", new DockerCli.Result(1, "", "boom"))),
+				Arguments.of("health", "health", (Consumer<UpgradeJobTest>) test -> test.health.healthy = false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("executeFailures")
+	void aFailedReplacementStartsTheRollback(String step, String reason, Consumer<UpgradeJobTest> cause) throws Exception {
+		prepared();
+		cause.accept(this);
+		job().handle(request(Op.execute, "job-2"));
+		tasks.remove(0).run();
+
+		UpgradeProgress now = UpgradeProgress.read(dir);
+		assertEquals(Phase.rollingBack, now.phase);
+		assertEquals(step, now.failedStep);
+		assertEquals(reason, now.reason);
+		assertNull(now.result);
+		assertEquals(backup().resolve("job-2").toString(), now.backupPath);
+		assertEquals(1, tasks.size());
+	}
+
+	@Test
+	void confirmWritesEnvThenReplacesItselfLast() throws Exception {
+		executed();
+		assertEquals(Phase.selfReplacing, job().handle(request(Op.confirm, "job-2")).phase);
+		assertEquals(List.of(), commands);
+		// 正常情況下自己在等的時候就被換掉，所以等之前不能先寫完成
+		host.before.put("docker wait ", () -> assertEquals(Phase.selfReplacing, readPhase()));
+		own = "5.10.23";
+		tasks.remove(0).run();
+
+		List<String> runs = runs();
+		assertEquals(2, runs.size());
+		assertTrue(runs.get(0).endsWith(" set-env /srv/my app/prod.env 5.10.23"), runs.get(0));
+		assertTrue(runs.get(1).startsWith("docker run --detach "), runs.get(1));
+		assertTrue(runs.get(1).contains(" sh 5.10.23 5.10.22 docker compose "), runs.get(1));
+		assertTrue(runs.get(1).endsWith(" upgrader"), runs.get(1));
+		assertTrue(position(" set-env ") < position("docker run --detach") && position("docker run --detach") < position("docker wait "));
+		assertFinished(List.of());
+	}
+
+	@Test
+	void theNewUpgraderFinishesTheJobWhenItStarts() throws Exception {
+		save(Phase.selfReplacing, "5.10.22");
+		own = "5.10.23";
+		job().resume();
+		assertFinished(List.of());
+		assertEquals(List.of(), commands);
+	}
+
+	@Test
+	void selfReplaceFailureIsAWarning() throws Exception {
+		DockerCli.Result failed = new DockerCli.Result(1, "", "boom");
+		// 起不了一次性容器；換完發現自己還活著而且是舊版
+		for (String command : List.of("docker run --detach", "nothing fails")) {
+			executed();
+			host.overrides.put(command, failed);
+			job().handle(request(Op.confirm, "job-2"));
+			tasks.remove(0).run();
+			assertFinished(List.of("upgraderOld"));
+			reset();
+		}
+		// .env 沒寫好就不換自己，就算自己剛好已是新版也要提醒
+		executed();
+		own = "5.10.23";
+		host.overrides.put(" set-env ", failed);
+		job().handle(request(Op.confirm, "job-2"));
+		tasks.remove(0).run();
+		assertFinished(List.of("upgraderOld"));
+		assertTrue(host.lines().stream().noneMatch(line -> line.contains("--detach")));
+		// 退回舊版後由舊版自己寫；版號讀不到也不能說換好了
+		for (String version : new String[] { "5.10.22", null }) {
+			save(Phase.selfReplacing, "5.10.22");
+			own = version;
+			job().resume();
+			assertFinished(List.of("upgraderOld"));
+		}
+	}
+
+	@Test
+	void resumeLeavesTheOtherPhasesAlone() throws Exception {
+		for (Phase phase : List.of(Phase.idle, Phase.prepared, Phase.executed, Phase.done)) {
+			save(phase, "5.10.22");
+			byte[] before = Files.readAllBytes(dir.resolve(UpgradeProgress.FILE));
+			job().resume();
+			assertArrayEquals(before, Files.readAllBytes(dir.resolve(UpgradeProgress.FILE)), phase.name());
+		}
+		assertEquals(List.of(), tasks);
+	}
+
+	@Test
+	void executedExpiresAfterThirtyMinutes() throws Exception {
+		executed();
+		UpgradeJob job = job();
+		clock.advance(Duration.ofMinutes(30).minusMillis(1));
+		job.expire();
+		assertEquals(Phase.executed, readPhase());
+		assertEquals(List.of(), tasks);
+
+		clock.advance(Duration.ofMillis(1));
+		job.expire();
+		assertEquals(Phase.selfReplacing, readPhase());
+		assertEquals("phase", job.handle(request(Op.confirm, "job-2")).refused);
+		assertEquals(1, tasks.size());
+		own = "5.10.23";
+		tasks.remove(0).run();
+		assertFinished(List.of("confirmTimeout"));
+		assertEquals(2, runs().size());
+		assertEquals("phase", job.handle(request(Op.confirm, "job-2")).refused);
+		assertEquals("phase", job.handle(request(Op.rollback, "job-2")).refused);
+		assertEquals(List.of(), tasks);
+	}
+
+	@Test
+	void aLateRollbackOfAnExecutedJobIsRefused() throws Exception {
+		executed();
+		UpgradeJob job = job();
+		clock.advance(Duration.ofMinutes(30));
+		assertEquals("phase", job.handle(request(Op.rollback, "job-2")).refused);
+		assertEquals(List.of("confirmTimeout"), UpgradeProgress.read(dir).warnings);
+		assertEquals(1, tasks.size());
+	}
+
+	private void assertFinished(List<String> warnings) throws IOException {
+		UpgradeProgress now = UpgradeProgress.read(dir);
+		assertEquals(Phase.done, now.phase);
+		assertEquals(Result.success, now.result);
+		assertEquals(warnings, now.warnings);
+		assertNull(now.reason);
+		assertNull(now.failedStep);
+	}
+
+	/** 停在 executed，之前的指令清掉。 */
+	private void executed() throws IOException {
+		assertEquals(Phase.prepared, prepared().phase);
+		job().handle(request(Op.execute, "job-2"));
+		tasks.remove(0).run();
+		assertEquals(Phase.executed, readPhase());
+		commands.clear();
+	}
+
+	/** 可以用同一個編號再做一次。 */
+	private void reset() throws IOException {
+		host.overrides.clear();
+		save(Phase.idle, null);
+		try (var files = Files.walk(backup().resolve("job-2"))) {
+			for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+				Files.delete(file);
+			}
+		}
+		commands.clear();
+	}
+
+	private Phase readPhase() {
+		try {
+			return UpgradeProgress.read(dir).phase;
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private List<String> runs() {
+		return host.lines().stream().filter(line -> line.startsWith("docker run ")).toList();
 	}
 
 	@Test
@@ -367,13 +587,13 @@ class UpgradeJobTest {
 		CountDownLatch asked = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		AtomicInteger calls = new AtomicInteger();
-		UpgradeJob job = new UpgradeJob(dir, host.compose(1), null, () -> "5.10.22", () -> {
+		UpgradeJob job = new UpgradeJob(dir, host.compose(1), null, health, () -> "5.10.22", () -> own, () -> {
 			if (calls.getAndIncrement() == 0) {
 				asked.countDown();
 				await(release);
 			}
 			return LATEST;
-		}, () -> true, CLOCK, tasks::add);
+		}, CLOCK, tasks::add);
 		CompletableFuture<UpgradeProgress> slow = CompletableFuture.supplyAsync(() -> {
 			try {
 				return job.handle(request(Op.prepare, "slow"));
@@ -425,10 +645,7 @@ class UpgradeJobTest {
 	}
 
 	private UpgradeJob job() throws IOException {
-		return new UpgradeJob(dir, host.compose(1), backups(), host.compose(1)::runningVersion, () -> LATEST, () -> {
-			healthChecks.incrementAndGet();
-			return true;
-		}, clock, tasks::add);
+		return new UpgradeJob(dir, host.compose(1), backups(), health, host.compose(1)::runningVersion, () -> own, () -> LATEST, clock, tasks::add);
 	}
 
 	private Path backup() {
@@ -464,12 +681,41 @@ class UpgradeJobTest {
 		}
 	}
 
+	/** 假的健康檢查。 */
+	static final class Health extends HealthCheck {
+		boolean healthy = true;
+		int checks;
+		/** 每次等待時要求的版號。 */
+		final List<String> waits = new ArrayList<>();
+
+		Health() {
+			super(null, null, null, null);
+		}
+
+		@Override
+		boolean run(BackupStore.Context context, String version) {
+			waits.add(version);
+			return healthy;
+		}
+
+		@Override
+		boolean now(UpgradeProgress job) {
+			checks++;
+			return healthy;
+		}
+	}
+
 	/** 假的 Docker 主機：四個服務都在執行，其中 nginxwebui、keepalived、upgrader 共用一個映像。 */
 	static final class Host implements DockerCli {
 		static final String WEB_IMAGE = "registry:5000/nwui/web";
 		static final String GUARD_IMAGE = "registry:5000/nwui/guard";
 		final Map<String, String> images = new LinkedHashMap<>();
 		final Map<String, Result> overrides = new LinkedHashMap<>();
+		final Map<String, Runnable> before = new LinkedHashMap<>();
+		/** 服務 → 狀態與 healthcheck 結果，沒列的是健康。 */
+		final Map<String, String> states = new LinkedHashMap<>();
+		/** nginxwebui 容器內 jar 的版號。 */
+		String version = "5.10.22";
 		private final List<Command> commands;
 		String composeFiles = "/srv/my app/docker-compose.yml,/srv/my app/docker-compose.secrets.yml,/etc/nwui/extra.yml";
 		String revision = "1";
@@ -496,6 +742,11 @@ class UpgradeJobTest {
 		public Result run(Command command) {
 			commands.add(command);
 			String line = String.join(" ", command.args());
+			before.forEach((text, action) -> {
+				if (line.contains(text)) {
+					action.run();
+				}
+			});
 			for (Map.Entry<String, Result> override : overrides.entrySet()) {
 				if (line.contains(override.getKey())) {
 					return override.getValue();
@@ -519,6 +770,9 @@ class UpgradeJobTest {
 				return images.keySet().stream().filter(service -> line.contains("service=" + service + " ")).map(service -> service + "-id\n").findFirst()
 						.orElse("");
 			}
+			if (line.startsWith("docker inspect ") && line.contains(".State")) {
+				return states.getOrDefault(line.substring(line.lastIndexOf(' ') + 1, line.length() - 3), "running healthy") + "\n";
+			}
 			if (line.startsWith("docker inspect ") && line.endsWith("-id")) {
 				String service = line.substring(line.lastIndexOf(' ') + 1, line.length() - 3);
 				return "{\"id\":\"" + service + "-id\",\"imageId\":\"sha256:" + (service.equals("crowdsec") ? "guard" : "web") + "\",\"image\":\""
@@ -529,6 +783,13 @@ class UpgradeJobTest {
 			if (line.startsWith("docker inspect ")) {
 				return line.contains("project") ? "nwui\n" : "sha256:self\n";
 			}
+			if (line.startsWith("docker run ") && (line.contains(" up -d ") || line.contains(" set-env ")) || line.contains("-id nginx -t -c ")
+					|| line.contains("-id /usr/sbin/nginx -t -c ")) {
+				return "";
+			}
+			if (line.startsWith("docker wait ")) {
+				return "0\n";
+			}
 			if (line.startsWith("docker run ")) {
 				String version = line.replaceAll(".*NGINX_WEBUI_VERSION=(\\S+).*", "$1");
 				String image = images.get(line.substring(line.lastIndexOf(' ') + 1));
@@ -538,7 +799,7 @@ class UpgradeJobTest {
 				return revision + "\n";
 			}
 			if (line.contains("unzip")) {
-				return "version=5.10.22\n";
+				return "version=" + version + "\n";
 			}
 			if (line.contains("nginxwebui-id ps ")) {
 				return "COMMAND\nnginx: master process nginx -c /home/nginxWebUI/nginx.conf\n";

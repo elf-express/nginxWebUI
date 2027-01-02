@@ -4,13 +4,14 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -40,9 +41,10 @@ public class UpgradeJob {
 	private final Path dir;
 	private final ComposeCommand compose;
 	private final BackupStore backups;
+	private final HealthCheck health;
 	private final Supplier<String> currentVersion;
+	private final Supplier<String> ownVersion;
 	private final Supplier<String> latestRelease;
-	private final BooleanSupplier health;
 	private final Clock clock;
 	private final Executor worker;
 	private UpgradeProgress progress;
@@ -51,19 +53,21 @@ public class UpgradeJob {
 	 * @param dir            放進度檔的資料夾
 	 * @param compose        這台的 Compose 專案
 	 * @param backups        升版前備份
-	 * @param currentVersion 執行中的 nginxwebui 版號，查不到回 null
-	 * @param latestRelease  GitHub 最新正式版的回應內容，查不到回 null
 	 * @param health         這台是否正常（Spec 第 17 項）
+	 * @param currentVersion 執行中的 nginxwebui 版號，查不到回 null
+	 * @param ownVersion     升版服務自己的版號，查不到回 null
+	 * @param latestRelease  GitHub 最新正式版的回應內容，查不到回 null
 	 * @param worker         單一背景執行緒
 	 */
-	public UpgradeJob(Path dir, ComposeCommand compose, BackupStore backups, Supplier<String> currentVersion, Supplier<String> latestRelease,
-			BooleanSupplier health, Clock clock, Executor worker) throws IOException {
+	public UpgradeJob(Path dir, ComposeCommand compose, BackupStore backups, HealthCheck health, Supplier<String> currentVersion,
+			Supplier<String> ownVersion, Supplier<String> latestRelease, Clock clock, Executor worker) throws IOException {
 		this.dir = dir;
 		this.compose = compose;
 		this.backups = backups;
-		this.currentVersion = currentVersion;
-		this.latestRelease = latestRelease;
 		this.health = health;
+		this.currentVersion = currentVersion;
+		this.ownVersion = ownVersion;
+		this.latestRelease = latestRelease;
 		this.clock = clock;
 		this.worker = worker;
 		this.progress = UpgradeProgress.read(dir);
@@ -76,7 +80,7 @@ public class UpgradeJob {
 		}
 		UpgradeProgress answer = accept(request, null);
 		if (request.health() && answer.refused == null) {
-			answer.healthy = health.getAsBoolean();
+			answer.healthy = health.now(answer);
 		}
 		return answer;
 	}
@@ -88,14 +92,32 @@ public class UpgradeJob {
 		return answer;
 	}
 
-	/** 已備妥太久沒收到下一個要求就中止，沒有動過任何容器。由服務定時呼叫；時間從 updatedAt 算，重啟後照樣算。 */
+	/**
+	 * 太久沒收到下一個要求：已備妥的中止，沒有動過任何容器；已更換的保留新版，和收到確認一樣收尾。
+	 * 由服務定時呼叫；時間從 updatedAt 算，重啟後照樣算。
+	 */
 	synchronized void expire() throws IOException {
-		if (progress.phase == Phase.prepared && clock.millis() - progress.updatedAt >= WAIT_LIMIT.toMillis()) {
+		if (clock.millis() - progress.updatedAt < WAIT_LIMIT.toMillis()) {
+			return;
+		}
+		if (progress.phase == Phase.prepared) {
 			update(next -> {
 				next.phase = Phase.done;
 				next.result = Result.stopped;
 				next.reason = "timeout";
 			});
+		} else if (progress.phase == Phase.executed) {
+			start(next -> {
+				next.phase = Phase.selfReplacing;
+				next.warnings.add("confirmTimeout");
+			});
+		}
+	}
+
+	/** 服務開始聽之後呼叫一次，接續上次沒做完的。換自己時，由換上來的（或退回的）這個升版服務寫結果。 */
+	synchronized void resume() throws IOException {
+		if (progress.phase == Phase.selfReplacing) {
+			finishSelfReplacing(false);
 		}
 	}
 
@@ -191,12 +213,16 @@ public class UpgradeJob {
 		return started;
 	}
 
-	/** 在背景執行緒做該階段的步驟；E-1013 Task 3、4 接上其他階段。 */
+	/** 在背景執行緒做該階段的步驟；rollingBack 由 E-1013 Task 4 接上。 */
 	private void work(UpgradeProgress job) {
 		UpgraderMain.log("phase " + job.phase);
 		try {
-			if (job.phase == Phase.preparing) {
-				prepare(job.jobId, job.from, job.to);
+			switch (job.phase) {
+				case preparing -> prepare(job.jobId, job.from, job.to);
+				case executing -> execute(job.jobId);
+				case selfReplacing -> replaceSelf(job.jobId);
+				default -> {
+				}
 			}
 		} catch (IOException | RuntimeException e) {
 			UpgraderMain.log("phase " + job.phase + " could not be finished: " + e);
@@ -248,15 +274,83 @@ public class UpgradeJob {
 			});
 			return;
 		}
+		update(next -> {
+			next.phase = Phase.prepared;
+			next.backupPath = backup;
+		});
+		// 新的備份記進進度檔後才刪舊的
 		try {
 			backups.prune(KEPT_BACKUPS);
 		} catch (IOException | RuntimeException e) {
 			UpgraderMain.log("old backups were not removed: " + e);
 		}
+	}
+
+	/** 換掉升版前在執行的服務（自己除外），正常後等確認；任何一步失敗就退回。 */
+	private void execute(String jobId) throws IOException {
+		String step = "replace";
+		String reason = "start";
+		try {
+			BackupStore.Context context = backups.context(jobId);
+			compose.replace(labels(context), context.to());
+			step = "health";
+			reason = "health";
+			if (!health.run(context, context.to())) {
+				throw new IOException("the new version is not healthy");
+			}
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("execute failed at " + step + ": " + e.getMessage());
+			String failed = step;
+			String code = reason;
+			start(next -> {
+				next.phase = Phase.rollingBack;
+				next.failedStep = failed;
+				next.reason = code;
+			});
+			return;
+		}
+		update(next -> next.phase = Phase.executed);
+	}
+
+	/** 先寫 .env 再換自己。這時新版已在執行，失敗都只是警告（Spec 第 16 項）。 */
+	private void replaceSelf(String jobId) throws IOException {
+		boolean failed = false;
+		try {
+			BackupStore.Context context = backups.context(jobId);
+			writeEnv(context, context.to());
+			compose.replaceSelf(context.services().get(ComposeCommand.SELF).labels(), context.to(), context.from());
+		} catch (IOException | RuntimeException e) {
+			UpgraderMain.log("the upgrader was not replaced: " + e.getMessage());
+			failed = true;
+		}
+		finishSelfReplacing(failed);
+	}
+
+	private void finishSelfReplacing(boolean failed) throws IOException {
+		String own = ownVersion.get();
 		update(next -> {
-			next.phase = Phase.prepared;
-			next.backupPath = backup;
+			if (failed || own == null || !own.equals(next.to)) {
+				next.warnings.add("upgraderOld");
+			}
+			next.phase = Phase.done;
+			next.result = Result.success;
 		});
+	}
+
+	/** 之後手動 docker compose up 也用這個版號；各服務用的 env 檔不同時每一組都寫。 */
+	private void writeEnv(BackupStore.Context context, String version) throws IOException {
+		Set<List<String>> written = new HashSet<>();
+		for (ComposeCommand.ContainerLabels labels : labels(context).values()) {
+			if (written.add(labels.envTargets())) {
+				compose.setVersion(labels, version);
+			}
+		}
+	}
+
+	private static Map<String, ComposeCommand.ContainerLabels> labels(BackupStore.Context context) {
+		Map<String, ComposeCommand.ContainerLabels> labels = new LinkedHashMap<>();
+		context.services().forEach((name, service) -> labels.put(name, service.labels()));
+		return labels;
 	}
 
 	/** 退回不靠網路：把正在執行的映像標成舊版號。同名映像只標一次，不讓較舊的升版服務蓋掉 nginxwebui 的。 */

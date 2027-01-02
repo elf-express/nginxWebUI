@@ -2,6 +2,7 @@ package com.cym.upgrade;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ProtocolException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
@@ -15,6 +16,9 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -26,8 +30,10 @@ import java.util.concurrent.TimeUnit;
 import com.cym.config.VersionConfig;
 import com.cym.utils.GithubReleaseFetcher;
 
-/** upgrader 容器的入口。不帶參數是服務，只聽 Unix socket；health 給 healthcheck 用。 */
+/** upgrader 容器的入口。不帶參數是服務，只聽 Unix socket；health 給 healthcheck 用；set-env 在一次性容器裡改 .env。 */
 public final class UpgraderMain {
+	/** set-env &lt;env 檔&gt;... &lt;版號&gt; */
+	static final String SET_ENV = "set-env";
 	private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration EXPIRY_CHECK = Duration.ofSeconds(30);
 	private static final Path BACKUP = Path.of("/backup");
@@ -51,12 +57,16 @@ public final class UpgraderMain {
 					EXPIRY_CHECK.toSeconds(), TimeUnit.SECONDS);
 			try (Server server = new Server(dir, job, READ_TIMEOUT)) {
 				log("listening");
+				resume(job);
 				server.serve();
 			}
 			return 0;
 		}
 		if (args.length == 1 && args[0].equals("health")) {
 			return healthy(dir) ? 0 : 1;
+		}
+		if (args.length > 2 && args[0].equals(SET_ENV)) {
+			return setEnv(Arrays.asList(args).subList(1, args.length - 1), args[args.length - 1]) ? 0 : 1;
 		}
 		log("unknown arguments");
 		return 2;
@@ -75,15 +85,46 @@ public final class UpgraderMain {
 			log("leftovers were not removed: " + e);
 		}
 		ExecutorService worker = Executors.newSingleThreadExecutor(daemon("upgrade-job"));
-		// 第 17 項檢查由 E-1013 Task 3 接上；接上前一律回不正常
-		return new UpgradeJob(dir, compose, backups, compose::runningVersion, () -> GithubReleaseFetcher.fetch(releaseUrl), () -> false,
-				Clock.systemUTC(), worker);
+		HealthCheck health = new HealthCheck(compose, backups, Clock.systemUTC(), time -> Thread.sleep(time.toMillis()));
+		return new UpgradeJob(dir, compose, backups, health, compose::runningVersion, UpgraderMain::ownVersion,
+				() -> GithubReleaseFetcher.fetch(releaseUrl), Clock.systemUTC(), worker);
 	}
 
 	/** Compose 檔寫的版次；沒有或看不懂當成 0，任何新映像都會要求先更新 Compose 檔。 */
 	private static int installedRevision() {
 		String revision = System.getenv().getOrDefault("NWU_COMPOSE_REVISION", "");
 		return revision.matches("[0-9]{1,9}") ? Integer.parseInt(revision) : 0;
+	}
+
+	private static boolean setEnv(List<String> files, String version) {
+		try {
+			EnvFile.setVersion(files.stream().map(Path::of).toList(), version);
+			return true;
+		} catch (IOException | RuntimeException e) {
+			log("the env file was not changed: " + e);
+			return false;
+		}
+	}
+
+	/** 自己這個 jar 的版號，讀不到回 null。 */
+	private static String ownVersion() {
+		try (InputStream input = UpgraderMain.class.getResourceAsStream("/" + ComposeCommand.VERSION_FILE)) {
+			Properties properties = new Properties();
+			if (input != null) {
+				properties.load(input);
+			}
+			return properties.getProperty("version");
+		} catch (IOException | IllegalArgumentException e) {
+			return null;
+		}
+	}
+
+	private static void resume(UpgradeJob job) {
+		try {
+			job.resume();
+		} catch (IOException | RuntimeException e) {
+			log("the last job was not resumed: " + e);
+		}
 	}
 
 	private static void expire(UpgradeJob job) {

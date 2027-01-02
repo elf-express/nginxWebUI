@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.LongSupplier;
 
 import com.cym.upgrade.ComposeCommand.ContainerLabels;
@@ -120,7 +121,12 @@ public class BackupStore {
 			Files.move(partial, backup, StandardCopyOption.ATOMIC_MOVE);
 			return backup;
 		} finally {
-			delete(partial);
+			try {
+				delete(partial);
+			} catch (IOException | RuntimeException e) {
+				// 不能蓋掉備份失敗的原因；下次啟動會再清
+				UpgraderMain.log("an unfinished backup was not removed: " + e);
+			}
 		}
 	}
 
@@ -129,8 +135,8 @@ public class BackupStore {
 		List<Backup> all = complete();
 		all.sort(Comparator.comparingLong(Backup::createdAt).reversed());
 		for (Backup old : all.subList(Math.min(keep, all.size()), all.size())) {
-			// 先改名，刪到一半中斷時才不會被當成完整的備份
-			Path removed = root.resolve(PARTIAL + old.folder().getFileName());
+			// 先改名，刪到一半中斷時才不會被當成完整的備份；上次中斷可能留下同名的，所以每次不同
+			Path removed = root.resolve(PARTIAL + old.folder().getFileName() + "-" + UUID.randomUUID());
 			Files.move(old.folder(), removed, StandardCopyOption.ATOMIC_MOVE);
 			delete(removed);
 		}
