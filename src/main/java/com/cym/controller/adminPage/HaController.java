@@ -298,13 +298,16 @@ public class HaController extends BaseController {
 	}
 
 	/**
-	 * 停用主備；只限超管。主機連備機一起解除，備機沒確認時回 partial 與 reason；備機只解除自己。
+	 * 停用主備；只限超管。主機連備機一起解除，備機沒確認時回 partial 與 reason；備機只解除自己。正在背景啟用時不能停用，回目前的 phase。
 	 * 這一台沒確認放掉 VIP 就回錯誤、設定留著，再按一次會接著確認。
 	 */
 	@Mapping("disable")
 	public JsonResult disable() {
 		if (!RemoteService.isSuperAdmin(getAdmin())) {
 			return renderError(m.get("remoteStr.noPermission"));
+		}
+		if ("enabling".equals(haRequestService.phase())) {
+			return renderResult(new HaRequestService.Result("remoteStr.haChecking", null, Map.of()));
 		}
 		boolean master = "master".equals(settingService.get("ha.role"));
 		// 先請備機放掉：主機先放的話，備機會接手 VIP

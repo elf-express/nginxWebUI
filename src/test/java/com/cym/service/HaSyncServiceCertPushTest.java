@@ -254,6 +254,7 @@ class HaSyncServiceCertPushTest {
 				ReflectUtil.setFieldValue(controller, "haSyncService", sync);
 				ReflectUtil.setFieldValue(controller, "haPeerService", peers);
 			}
+			ReflectUtil.setFieldValue(ha, "haRequestService", requests);
 			ReflectUtil.setFieldValue(remotes, "homeConfig", homeConfig);
 			ReflectUtil.setFieldValue(remotes, "confService", confService);
 		}
@@ -429,6 +430,24 @@ class HaSyncServiceCertPushTest {
 		assertStandbyHas(x);
 		assertEquals("pair-key-1004", b.forms.get(0).get("haKey"));
 		assertFalse(b.forms.get(0).containsKey("creditKey"));
+	}
+
+	/** E-1004：讀完主備設定之後換了配對，不可以送給新的對方 */
+	@Test
+	void push_peerChangedMeanwhile_notSent() {
+		Remote other = new Remote();
+		other.setId(UUID.randomUUID().toString());
+		other.setProtocol(b.remote.getProtocol());
+		other.setIp(b.remote.getIp());
+		other.setPort(b.remote.getPort());
+		other.setCreditKey(b.remote.getCreditKey());
+		primary.sync.haPeerService = new HaPeerService() {
+			@Override
+			public Remote peer() {
+				return other;
+			}
+		};
+		assertNotSent(cert("x.test"));
 	}
 
 	@Test

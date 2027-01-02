@@ -75,9 +75,13 @@ public class HaPeerService {
 			return sqlHelper.findById(nodeId, Remote.class);
 		}
 		HaRequest request = haRequestService.enablingRequest();
-		return request == null ? null
-				: new PairedPeer(request.peerId(), request.protocol(), request.standbyIp(), request.port(), request.key(),
-						request.primaryIp());
+		return request == null ? null : peer(request);
+	}
+
+	/** 第一台正在啟用的要求裡的備機 */
+	static Remote peer(HaRequest request) {
+		return new PairedPeer(request.peerId(), request.protocol(), request.standbyIp(), request.port(), request.key(),
+				request.primaryIp());
 	}
 
 	/** 送給配對另一台的表單；沒有配對時不帶授權 */

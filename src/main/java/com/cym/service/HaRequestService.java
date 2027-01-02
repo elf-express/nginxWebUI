@@ -12,7 +12,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -145,11 +147,14 @@ public class HaRequestService {
 	int inviteReadTimeoutMs = 30_000;
 	int withdrawReadTimeoutMs = 5_000;
 	int acceptReadTimeoutMs = 15_000;
-	/**
-	 * 第二台確認之後在第一台開始啟用；呼叫時不持有鎖，要很快返回，啟用本身放到背景。
-	 * 還沒有接上背景啟用時直接記成失敗，不可以停在啟用中。
-	 */
-	Consumer<HaRequest> starter = this::failEnabling;
+	/** 在背景執行緒啟用與收尾。同時只會有一個要求在啟用，所以用到時才開一條，不留著等 */
+	Executor background = task -> {
+		Thread thread = new Thread(task, "ha-enable");
+		thread.setDaemon(true);
+		thread.start();
+	};
+	/** 第二台確認之後在第一台開始啟用；呼叫時不持有鎖，要很快返回 */
+	Consumer<HaRequest> starter = this::enableInBackground;
 
 	/** 包住讀寫這兩筆要求與 ha.lastResult。呼叫對方與探測時不可以持有，否則兩台同時送出會互等 */
 	private final Object stateLock = new Object();
@@ -159,6 +164,9 @@ public class HaRequestService {
 	private final ReentrantLock inviting = new ReentrantLock();
 	/** 第二台同時只確認一次 */
 	private final ReentrantLock confirming = new ReentrantLock();
+	/** 這一次執行開始啟用的要求；只在持有 stateLock 時存取 */
+	private String startedId;
+	private final AtomicBoolean interruptedChecked = new AtomicBoolean();
 
 	/** 目前的階段。這一台自己送出的排在收到的前面：收到的不用登入就能送來，不可以擋住自己的 */
 	public String phase() {
@@ -554,28 +562,98 @@ public class HaRequestService {
 			}
 			enabling = new HaRequest(id, ENABLING, clock.getAsLong(), primaryIp, standbyIp, vip, request.protocol(), request.port(), key,
 					UUID.randomUUID().toString());
+			startedId = id;
 			write(REQUEST_KEY, enabling);
 		}
 		try {
 			starter.accept(enabling);
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | Error e) {
 			// 訊息可能帶到授權，只記類別
 			logger.error("cannot start enabling failover ({})", e.getClass().getSimpleName());
-			failEnabling(enabling);
+			failStarting(enabling);
 		}
 		return ok();
 	}
 
-	/** 啟用沒有成功，兩台都還沒寫入設定：記下結果、清掉要求，並讓第二台的授權作廢 */
-	private void failEnabling(HaRequest request) {
+	/** 啟用沒有開始，兩台都還沒寫入設定。第二台在等這個回覆，所以撤回也放到背景；送不出去時它的授權會自己過期 */
+	private void failStarting(HaRequest request) {
+		finishEnabling(request, failed("enable", MSG + "haFailed", null, false));
+		try {
+			background.execute(() -> withdrawFromPeer(request));
+		} catch (RuntimeException | Error e) {
+			logger.warn("cannot withdraw the request from the standby ({})", e.getClass().getSimpleName());
+		}
+	}
+
+	private void enableInBackground(HaRequest request) {
+		background.execute(() -> {
+			HaEnableService.Failure failure;
+			try {
+				failure = haEnableService.enablePair(request);
+			} catch (RuntimeException | Error e) {
+				// 不知道停在哪一步，當成備機可能已經寫入
+				logger.error("cannot enable failover ({})", e.getClass().getSimpleName());
+				failure = new HaEnableService.Failure(MSG + "haFailed", null, true);
+			}
+			if (failure != null) {
+				undoEnabling(request, failed("enable", failure.key(), failure.arg(), failure.standbyWritten()));
+			}
+		});
+	}
+
+	/** 請備機解除、撤回要求，最後才記下結果：階段變成未啟用時備機已經處理過了。沒有送到時備機的授權會自己過期 */
+	private void undoEnabling(HaRequest request, LastResult result) {
+		try {
+			haEnableService.releaseStandby(HaPeerService.peer(request));
+			withdrawFromPeer(request);
+		} catch (RuntimeException | Error e) {
+			logger.warn("cannot undo the request on the standby ({})", e.getClass().getSimpleName());
+		}
+		try {
+			finishEnabling(request, result);
+		} catch (RuntimeException | Error e) {
+			// 資料庫寫不進去；下次啟動時再收尾
+			logger.error("cannot save the result of enabling failover ({})", e.getClass().getSimpleName());
+		}
+	}
+
+	/** 記下結果、清掉要求，授權跟著作廢；已經不是這個要求時不動 */
+	private void finishEnabling(HaRequest request, LastResult result) {
 		synchronized (stateLock) {
 			HaRequest current = ownRequest();
-			if (current == null || !current.id().equals(request.id())) {
-				return;
+			if (current != null && current.id().equals(request.id())) {
+				finishRequest(result);
 			}
-			finishRequest(new LastResult("failed", "enable", new Reason(MSG + "haFailed", null), false));
 		}
-		withdrawFromPeer(request);
+	}
+
+	/**
+	 * 啟動之後由排程呼叫，只有第一次會檢查：上次執行到一半的啟用沒有人接手，照失敗處理。
+	 * 分不出停在哪一步，所以結果寫成備機可能已經寫入。
+	 */
+	public void endInterrupted() {
+		if (!interruptedChecked.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			HaRequest request;
+			synchronized (stateLock) {
+				request = enablingRequest();
+				if (request == null || request.id().equals(startedId)) {
+					return;
+				}
+			}
+			logger.warn("failover was being enabled when the last run ended");
+			background.execute(() -> undoEnabling(request, failed("restart", MSG + "haFailed", null, true)));
+		} catch (RuntimeException | Error e) {
+			// 下一輪再試
+			interruptedChecked.set(false);
+			throw e;
+		}
+	}
+
+	private static LastResult failed(String cause, String key, String arg, boolean standbyWritten) {
+		return new LastResult("failed", cause, new Reason(key, arg), standbyWritten);
 	}
 
 	/** 第二台已經確認、還沒寫入設定的要求；沒有、已過期或已經啟用時是 null */

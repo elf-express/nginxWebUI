@@ -44,6 +44,7 @@ import com.cym.service.CrowdSecWhitelistService;
 import com.cym.service.DenyAllowService;
 import com.cym.service.GeoipService;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.HttpService;
@@ -126,6 +127,8 @@ public class ScheduleTask {
 	HaSyncService haSyncService;
 	@Inject
 	HaPeerService haPeerService;
+	@Inject
+	HaRequestService haRequestService;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -469,6 +472,12 @@ public class ScheduleTask {
 		}
 		settingService.applyChanges(
 				Map.of("ha.configSame", result, "ha.configCheckTime", String.valueOf(now.get().getTime())), Set.of());
+	}
+
+	// 啟動之後收掉上次執行到一半的啟用（E-1004）；只有第一次會檢查，之後直接返回
+	@Scheduled(cron = "0/5 * * * * ?")
+	public void haInterrupted() {
+		haRequestService.endInterrupted();
 	}
 
 	/** 不用 hutool：它對不合格的 JSON 很寬鬆 */

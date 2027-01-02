@@ -261,7 +261,12 @@ public class HaService {
 
 	/** 在同一個交易寫入，不會只啟用一半 */
 	public void save(HaConfig c) {
-		Map<String, String> settings = new LinkedHashMap<>();
+		save(c, Map.of(), Set.of());
+	}
+
+	/** 同上，extra 與 remove 是跟著一起寫入、刪除的其他設定 */
+	void save(HaConfig c, Map<String, String> extra, Set<String> remove) {
+		Map<String, String> settings = new LinkedHashMap<>(extra);
 		settings.put(ENABLED, "true");
 		settings.put(ROLE, c.role());
 		settings.put(VIP, c.vip());
@@ -272,7 +277,7 @@ public class HaService {
 		settings.put(INTERFACE, c.iface());
 		settings.put(ROUTER_ID, String.valueOf(c.routerId()));
 		settings.put(AUTH_PASS, c.authPass());
-		settingService.applyChanges(settings, Set.of());
+		settingService.applyChanges(settings, remove);
 		writeHubSlot();
 	}
 

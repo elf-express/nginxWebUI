@@ -640,6 +640,10 @@ public class HaSyncService {
 			return false;
 		}
 		Remote peer = haPeerService.peer();
+		if (peer != null && !StrUtil.equals(peer.getId(), pair.peerId())) {
+			// 讀完 pair 之後換了配對，這些憑證不是要給新的對方的
+			return false;
+		}
 		String syncId = UUID.randomUUID().toString();
 		String token = haToken(syncId);
 		if (peer == null || token == null) {

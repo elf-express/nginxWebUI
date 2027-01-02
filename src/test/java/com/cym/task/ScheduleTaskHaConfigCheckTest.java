@@ -193,6 +193,20 @@ class ScheduleTaskHaConfigCheckTest {
 		assertCheckAndStatus("different");
 	}
 
+	/** E-1004：上次執行到一半的啟用由排程收尾 */
+	@Test
+	void haInterrupted_endsTheRequestLeftByTheLastRun() {
+		int[] ended = { 0 };
+		ReflectUtil.setFieldValue(task, "haRequestService", new HaRequestService() {
+			@Override
+			public void endInterrupted() {
+				ended[0]++;
+			}
+		});
+		task.haInterrupted();
+		assertEquals(1, ended[0]);
+	}
+
 	/** 排程寫的與 status() 回的都是 expected；各自開始前先存別的值，不會拿到對方寫的 */
 	private void assertCheckAndStatus(String expected) throws IOException {
 		settings.set("ha.configSame", "same");

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +47,7 @@ import com.cym.model.Setting;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
 import com.cym.service.HaPeerService;
+import com.cym.service.HaRequestService;
 import com.cym.service.HaService;
 import com.cym.service.HaSyncService;
 import com.cym.service.SettingService;
@@ -201,6 +203,9 @@ class HaControllerDisableTest {
 		ReflectUtil.setFieldValue(peers, "sqlHelper", sql);
 		ReflectUtil.setFieldValue(peers, "settingService", settings);
 		controller.haPeerService = peers;
+		HaRequestService requests = new HaRequestService();
+		ReflectUtil.setFieldValue(requests, "settingService", settings);
+		controller.haRequestService = requests;
 		ReflectUtil.setFieldValue(task, "haPeerService", peers);
 		controller.haService = service;
 		controller.haSyncService = syncService;
@@ -458,6 +463,24 @@ class HaControllerDisableTest {
 
 		assertDisabled(BOTH, "停用");
 		assertEquals(kept, settingRows());
+	}
+
+	/** E-1004：正在背景啟用時不能停用，回目前的階段 */
+	@Test
+	void disable_whileEnabling_denied() throws Exception {
+		settings.set("ha.request", JSON.writeValueAsString(new HaRequestService.HaRequest("ab".repeat(16), "enabling",
+				System.currentTimeMillis(), "192.0.2.12", "192.0.2.13", "192.0.2.100", "http", 8080, UUID.randomUUID().toString(),
+				UUID.randomUUID().toString())));
+		settingWrites.clear();
+		FakeContext context = as(superAdmin);
+		ContextHolder.currentSet(context);
+		assertFalse(controller.disable().isSuccess());
+		ObjectNode output = (ObjectNode) JSON.readTree(context.outputText());
+		assertEquals(messages.get("remoteStr.haChecking"), output.path("msg").textValue());
+		assertEquals("enabling", output.path("obj").path("phase").textValue());
+		assertEquals(List.of(), settingWrites);
+		assertEquals(List.of(), steps);
+		assertEquals(List.of(), calls);
 	}
 
 	@Test

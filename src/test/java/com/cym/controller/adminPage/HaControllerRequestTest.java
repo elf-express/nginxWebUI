@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +52,9 @@ class HaControllerRequestTest {
 	private final List<String> calls = new ArrayList<>();
 	private HaRequestService.Result result = new HaRequestService.Result(null, null, Map.of());
 	private String refusal;
+	/** accept 收到的主 IP、備 IP、VIP，照順序 */
+	private List<String> acceptedIps;
+	private String acceptedKey;
 	/** 控制器最近一次的回傳；拒絕時由框架輸出，FakeContext 沒有這一段 */
 	private JsonResult<?> returned;
 	private final HaRequestService requests = new HaRequestService() {
@@ -74,6 +79,8 @@ class HaControllerRequestTest {
 		@Override
 		public Result accept(String id, String primaryIp, String standbyIp, String vip, String key, String sourceIp) {
 			calls.add("accept " + id + " " + sourceIp);
+			acceptedIps = Arrays.asList(primaryIp, standbyIp, vip);
+			acceptedKey = key;
 			return result;
 		}
 
@@ -208,14 +215,18 @@ class HaControllerRequestTest {
 
 	@Test
 	void accept_returnsTheReasonAndTheFieldNamesOnly() throws Throwable {
-		FakeContext context = anonymous("accept").param("id", "1").param("key", "secret");
+		String key = UUID.randomUUID().toString();
+		FakeContext context = form(anonymous("accept")).param("id", "1").param("key", key);
 		call(context);
+		assertEquals(List.of("accept 1 " + SOURCE), calls);
+		assertEquals(List.of("192.0.2.11", "192.0.2.12", "192.0.2.100"), acceptedIps);
+		assertTrue(key.equals(acceptedKey));
 		assertEquals(JSON.readTree("{\"success\":true,\"status\":\"200\",\"msg\":null,\"obj\":{\"reason\":null,\"fields\":[],"
 				+ "\"seenIp\":\"" + SOURCE + "\"}}"), JSON.readTree(context.outputText()));
 
 		// 欄位的訊息是第一台的語言，第二台要自己翻譯，所以只回欄位名稱
 		result = new HaRequestService.Result("remoteStr.haMismatchSummary", null, Map.of("vip", "x"));
-		context = anonymous("accept").param("id", "1").param("key", "secret");
+		context = form(anonymous("accept")).param("id", "1").param("key", key);
 		call(context);
 		assertEquals(JSON.readTree("{\"success\":false,\"status\":\"500\",\"msg\":null,\"obj\":{\"reason\":"
 				+ "\"remoteStr.haMismatchSummary\",\"fields\":[\"vip\"],\"seenIp\":\"" + SOURCE + "\"}}"),
