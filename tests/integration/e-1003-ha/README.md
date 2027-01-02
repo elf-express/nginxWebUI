@@ -39,6 +39,13 @@
 
 ## 部署受測版本（不在 Eddie 的 Mac 上建置）
 
+> 2027-01-02 統籌決定：兩台主備的 compose、可重跑部署腳本與環境檢查腳本由 Ops
+> 在 `chore/e-1003-dual-node-trial` 提供，部署以 Ops 的為準；這裡的 `deploy.mjs`
+> 之後改成呼叫它，只保留測試專用覆寫（固定登入驗證碼）。清空兩台 volume 只能在
+> Dispatcher 放行的部署或整組試車時段做；`14:10–14:30` 僅做環境檢查的時段不部署、
+> 不清 volume。切換測試的故障注入依 Eddie 在卡上的決定：限兩機間暫時用 iptables
+> 阻擋 VRRP 與測試流量、保留管理連線、自動復原，不關網卡。
+
 映像由 CI／實作者在別處建好，再把映像 tar 與 compose 檔放在兩台主機上。內附
 `trial-compose.yml` 只加固定驗證碼與容器 hostname，不改服務定義：
 
