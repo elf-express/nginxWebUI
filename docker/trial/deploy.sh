@@ -668,6 +668,75 @@ PYEOF
   done
   # tarConfigMember 指到的 Config 成員內容 SHA-256＝configDigest；tar 欄位與 TRIAL_SRC_TAR 檔名一致；
   # platformManifest/index 角色：對應 digest 對照 identityEvidence（值或建置機上的 evidence 檔）
+  # identityEvidence 檔（e62496 identity JSON）的層 digest 解析：schema 有多個 hex64
+  #（descriptors[].digest、formatEvidence.sha256、diff_ids…），欄位順序不保證「該
+  # imageIdType 對應層」排第一——依 schema 取對應層（index/platformManifest→linux/amd64
+  # manifest 的 digest；config→config 描述器的 digest），取不到明確停報
+  EVPY=$(cat <<'PYEOF'
+import json, re, sys
+def die(msg):
+    print(f"EV_ERROR={msg}")
+    sys.exit(1)
+try:
+    d = json.load(sys.stdin)
+except Exception as e:
+    die(f"not-json:{e}")
+if not isinstance(d, dict):
+    die("not-object")
+hexsha = re.compile(r"^[0-9a-fA-F]{64}$")
+def norm(v):
+    if not isinstance(v, str):
+        return None
+    s = v[7:] if v.startswith("sha256:") else v
+    return s.lower() if hexsha.fullmatch(s) else None
+idt = sys.argv[1] if len(sys.argv) > 1 else ""
+if idt not in ("config", "platformManifest", "index"):
+    die(f"layer-unknown:{idt}")
+def digest_of(e):
+    return norm(e.get("digest")) if isinstance(e, dict) else None
+def from_list(entries):
+    # manifests[]／descriptors[]：index／platformManifest 層＝linux/amd64 manifest 的
+    # digest；無 platform 欄的 manifest 型描述器只在「恰一個候選」時採用（多個＝歧義停報）；
+    # config 層＝mediaType/type 含 config 的描述器（同樣恰一個才採用）
+    got = []
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        dg = digest_of(e)
+        if dg is None:
+            continue
+        mt = str(e.get("mediaType") or e.get("type") or "")
+        p = e.get("platform")
+        if idt == "config":
+            if "config" in mt:
+                got.append(dg)
+        else:
+            if isinstance(p, dict) and p.get("architecture") == "amd64" and p.get("os") == "linux":
+                return dg
+            if "manifest" in mt and not isinstance(p, dict):
+                got.append(dg)
+    return got[0] if len(got) == 1 else None
+v = None
+if idt == "config":
+    c = d.get("config") if isinstance(d.get("config"), dict) else (d.get("Config") if isinstance(d.get("Config"), dict) else None)
+    v = norm(c.get("digest")) if isinstance(c, dict) else None
+    if v is None:
+        v = from_list(d.get("descriptors") or d.get("manifests"))
+    if v is None:
+        v = norm(d.get("configDigest"))
+else:
+    v = from_list(d.get("manifests"))
+    if v is None:
+        v = from_list(d.get("descriptors"))
+    if v is None and isinstance(d.get("platformManifest"), dict):
+        v = norm(d["platformManifest"].get("digest"))
+    if v is None:
+        v = norm(d.get("manifestDigest")) or norm(d.get("indexDigest"))
+if v is None:
+    die(f"{idt}-digest-unresolved")
+print(f"EV_SHA={v}")
+PYEOF
+  )
   for line in $(printf '%s\n' "$IMG_INFO" | sed -n 's/^IMG=//p'); do
     IFS='|' read -r _role _ref _idt _iid _rd _plat _idx _member _cdigest _tar _ev <<EOF2
 $line
@@ -707,10 +776,21 @@ EOF2
             else
               ev_src="檔案"
             fi
-            ev_sha=$($SSH "$TRIAL_SRC_HOST" "cat '$MANIFEST_DIR/$_ev'" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1 || true)
+            # e62496 identity JSON 有多個 hex64（descriptors[].digest、formatEvidence.sha256、
+            # diff_ids…）——依 schema 解析取「該 imageIdType 對應層」的 digest（EVPY），
+            # 不再 grep 第一個 hex64（欄位順序不保證對應層排第一，比到別的 digest 會誤判）
+            ev_out=$($SSH "$TRIAL_SRC_HOST" "cat '$MANIFEST_DIR/$_ev'" 2>/dev/null | python3 -c "$EVPY" "$_idt" 2>&1 || true)
+            case "$ev_out" in
+              EV_ERROR=*)
+                echo "deploy FAILED：${_ref} 的 identityEvidence 檔（${MANIFEST_DIR}/${_ev}）解析不出 ${_idt} 層 digest：$(printf '%s\n' "$ev_out" | sed -n 's/^EV_ERROR=//p')" >&2
+                log_line "step=identity-evidence exit=1 role=$_role file=$_ev layer=$_idt error='$(printf '%s' "$ev_out" | sed -n 's/^EV_ERROR=//p')'"
+                exit 1
+                ;;
+            esac
+            ev_sha=$(printf '%s\n' "$ev_out" | sed -n 's/^EV_SHA=//p')
             if [ "${ev_sha:-}" != "$_want" ]; then
               echo "deploy FAILED：${_ref} 的 identityEvidence 檔（${MANIFEST_DIR}/${_ev}）取不到或雜湊不符：期望 sha256:${_want}，實際 ${ev_sha:-（取不到）}" >&2
-              log_line "step=identity-evidence exit=1 role=$_role file=$_ev expect=sha256:$_want actual='${ev_sha:-none}' diff=不符"
+              log_line "step=identity-evidence exit=1 role=$_role file=$_ev layer=$_idt expect=sha256:$_want actual='${ev_sha:-none}' diff=不符"
               exit 1
             fi
             ;;
@@ -750,10 +830,13 @@ EOF2
   TAR_BN=$(basename "$TRIAL_SRC_TAR")
   nf_listed=$(printf '%s\n' "$IMG_INFO" | sed -n 's/^NODEFILES=//p')
   if [ -n "$nf_listed" ] && [ "$nf_listed" != none ]; then
-    # nodeFiles 只是接收清單（e62470）：列什麼送什麼，不強制必含哪一件
+    # nodeFiles 只是接收清單（e62470）：列什麼送什麼，不強制必含哪一件——但 e62470 另裁定
+    # manifest.json、SHA256SUMS 兩件「另必傳」：正式 manifest 的 nodeFiles 不列 SHA256SUMS，
+    # 這裡固定把兩件併進送檔清單（映像 tar 只跳過實際傳送，它在清單要求中的地位不變，
+    # 也不要求 SHA256SUMS 列在 nodeFiles）
     NF_SHIP_LIST=$(printf '%s\n' "$IMG_INFO" | sed -n 's/^NODEFILE=//p' | cut -d'|' -f1)
-    # manifest.json 一定送（即使在列表裡也去重後恰一份）
-    NF_SHIP_LIST=$( (printf '%s\n' "$NF_SHIP_LIST"; printf '%s\n' "$MF_BN") | awk '!seen[$0]++' | tr '\n' ' ')
+    # manifest.json 與 SHA256SUMS 固定必送（即使在列表裡也去重後恰一份）
+    NF_SHIP_LIST=$( (printf '%s\n' "$NF_SHIP_LIST"; printf '%s\n' "$MF_BN" "SHA256SUMS") | awk '!seen[$0]++' | tr '\n' ' ')
   else
     NF_SHIP_LIST=$NF_FIXED
     echo "   manifest 無 nodeFiles 欄：只送固定三件，僅與 .236 原件核對"
@@ -800,7 +883,7 @@ EOF2
   printf '%s' "$NF_PAIRS" | sed 's/^/   nodeFiles 已驗：/'
   log_line "step=nodefiles exit=0 files='$NF_SHIP_LIST' tar_skipped='${nf_skip_tar:-none}'"
   if [ -n "$nf_listed" ] && [ "$nf_listed" != none ]; then
-    echo "0/7 nodeFiles 核對 OK（與 .236 原件逐一核 SHA-256；物件項另與 manifest 列表核；互含對豁免已記 log；隨送檔步落到兩台）"
+    echo "0/7 nodeFiles 核對 OK（與 .236 原件逐一核 SHA-256；物件項另與 manifest 列表核；互含對豁免已記 log；manifest.json＋SHA256SUMS 固定必送，隨送檔步落到兩台）"
   else
     echo "0/7 nodeFiles 核對 OK（與 .236 原件逐一核 SHA-256；manifest 無 nodeFiles 欄；隨送檔步落到兩台）"
   fi
