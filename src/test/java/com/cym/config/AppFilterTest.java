@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -969,12 +970,14 @@ class AppFilterTest {
 		}
 	}
 
+	/** E-1010：session 維持遠端，重送的寫入才不會落到本機 */
 	private void assertForwardingStopped(FakeContext ctx, TestNode node) throws Throwable {
+		Object remote = ctx.session("remote");
 		assertEquals(0, runForward(ctx));
 		assertEquals("/adminPage/login/noServer", ctx.redirectUrl());
 		assertEquals(0, node.calls.get());
-		assertEquals("local", ctx.session("localType"));
-		assertNull(ctx.session("remote"));
+		assertEquals("remote", ctx.session("localType"));
+		assertSame(remote, ctx.session("remote"));
 	}
 
 	@Test

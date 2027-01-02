@@ -1060,7 +1060,14 @@ test('unsafe update url shows no link', async ({ page }) => {
 
 test('offline node fails geoip alone on local pages', async ({ page }) => {
   const errors = await loginWide(page);
-  const noServer = /\/adminPage\/login\/noServer$/;
+  // noServer 是過渡頁，一開就切回本機再到監控頁（E-1010）：看主框架有沒有經過它
+  const visited = [];
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) visited.push(new URL(frame.url()).pathname); });
+  const expectBackToLocal = async () => {
+    await expect.poll(() => visited.slice(-2)).toEqual(['/adminPage/login/noServer', '/adminPage/monitor']);
+    await expect(page.locator('body[data-admin-shell="active"]')).toHaveCount(1);
+    expect((await bootstrap(page.request)).node.kind).toBe('local');
+  };
   const serveBasic = await nodeBasicPage(page.request);
   const { stub, id } = await addStubNode('e555-offline');
   serveBasic(stub);
@@ -1073,7 +1080,17 @@ test('offline node fails geoip alone on local pages', async ({ page }) => {
     // 節點真的斷線：302 由 AppFilter 自己回，不攔截請求
     await stub.close();
     await retry.click();
-    await expect(page).toHaveURL(noServer);
+    await expectBackToLocal();
+
+    // 下一段要在遠端模式下驗：另起一個同版替身切過去，確認請求真的送到它，再斷線。
+    // 先離開監控頁：它每秒輪詢，斷線後會再經過渡頁切回本機
+    await page.goto('about:blank');
+    const next = await addStubNode('e555-offline-next');
+    await changeNode(page.request, next.id);
+    expect((await bootstrap(page.request)).node).toEqual({ kind: 'remote', label: 'e555-offline-next' });
+    await page.request.get('/adminPage/geoip/versions', { maxRedirects: 0 });
+    expect(next.stub.calls.map((call) => call.path)).toContain('/adminPage/geoip/versions');
+    await next.stub.close();
 
     const res = await page.request.get('/adminPage/geoip/versions', { maxRedirects: 0 });
     expect(res.status()).toBe(302);
@@ -1089,8 +1106,9 @@ test('offline node fails geoip alone on local pages', async ({ page }) => {
       await expect(page, name).toHaveURL(url);
     }
 
-    await page.goto('/adminPage/monitor');
-    await expect(page).toHaveURL(noServer);
+    // 過渡頁會自己離開，不等它載完
+    await page.goto('/adminPage/monitor', { waitUntil: 'commit' });
+    await expectBackToLocal();
     expect(errors).toEqual([]);
   } finally {
     await changeNode(page.request, 'local');

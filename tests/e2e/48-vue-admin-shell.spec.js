@@ -578,11 +578,15 @@ test.describe('Vue 後台外框', () => {
     const shellRequests = [];
     page.on('request', (r) => { if (r.url().includes('/js/spa/adminShell')) shellRequests.push(`${r.frame().url()} -> ${r.url()}`); });
     await page.goto('/adminPage/log/tail?id=e379-missing');
-    await page.goto('/adminPage/login/noServer');
-    await expect(page.locator('#adminShellApp')).toBeHidden();
+    // noServer 自己不載外框，一開就切回本機，到了監控頁才載（E-1010）；它會自己離開，不等它載完
+    await page.goto('/adminPage/login/noServer', { waitUntil: 'commit' });
+    await page.waitForURL((url) => url.pathname === '/adminPage/monitor');
+    await shellReady(page);
+    expect((await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.node.kind).toBe('local');
     await page.goto('/adminPage/login');
     await page.waitForSelector('#name');
-    expect(shellRequests).toEqual([]);
+    const monitor = new URL('/adminPage/monitor', page.url()).href;
+    expect(shellRequests.filter((entry) => !entry.startsWith(`${monitor} -> `))).toEqual([]);
   });
 
   test('每頁只取一次 Nginx 版本資訊；外框失敗時不取', async ({ page }) => {

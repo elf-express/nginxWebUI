@@ -571,8 +571,7 @@ public class AppFilter implements Filter {
 			Remote sessionRemote = (Remote) ctx.session("remote");
 			Remote remote = sessionRemote == null ? null : sqlHelper.findById(sessionRemote.getId(), Remote.class);
 			if (remote == null) {
-				ctx.sessionSet("localType", "local");
-				ctx.sessionRemove("remote");
+				// E-1010：不在這裡改回本機，否則重送的寫入會落到本機；由 noServer 頁明確切回
 				ctx.redirect("/adminPage/login/noServer");
 				return false;
 			}

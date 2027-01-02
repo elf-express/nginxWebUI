@@ -16,11 +16,10 @@ const SHELL_PAGES = [
   'protectionCert', 'remote', 'server', 'siteResource', 'sso', 'stream', 'template', 'upstream',
 ];
 
-/** 載入 common.html 的 20 頁；登入頁要在未登入時開 */
+/** 載入 common.html、會停在原頁的 19 頁（noServer 一開就離開）；登入頁要在未登入時開 */
 const COMMON_PAGES = [
   ...SHELL_PAGES.map((name) => ({ name, path: `/adminPage/${name}` })),
   { name: 'login', path: '/adminPage/login', anonymous: true },
-  { name: 'login/noServer', path: '/adminPage/login/noServer' },
   { name: 'log/tail', path: '/adminPage/log/tail?id=e970' },
 ];
 

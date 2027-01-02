@@ -2,36 +2,68 @@
 <html>
 <head>
 <#include "/adminPage/common.html"/>
-<link href="${ctx?html}/js/spa/noServer.css?v=${jsrandom?html}" rel="stylesheet" />
+<style>
+.no-server { padding: 48px 16px; text-align: center; }
+.no-server > * + * { margin-top: 16px; }
+.no-server button { padding: 6px 16px; }
+</style>
 </head>
 <body>
-	<#assign spaEntry='noServer'>
-	<#include '/adminPage/spa_mount.html'/>
-	<#-- 載入失敗時的登出：不靠 Vue、jQuery、base.js，放在 #app 之外。平常隱藏，#app 出現失敗區塊才顯示。 -->
-	<form data-noserver-logout method="post" action="${ctx?html}/adminPage/login/loginOut" hidden>
-		<input type="hidden" name="_csrf">
-		<button type="submit">${commonStr.exit?html}</button>
-	</form>
+	<#-- 過渡頁（E-1010）：一開就切回本機，成功才離開；切不回來時留在原頁，讓使用者登出。不載入任何 Vite 資源。 -->
+	<main class="no-server">
+		<h1>${commonStr.error?html}</h1>
+		<p>${loginStr.remoteError?html}</p>
+		<form data-noserver-logout method="post" action="${ctx?html}/adminPage/login/loginOut" hidden>
+			<input type="hidden" name="_csrf">
+			<button type="button">${commonStr.exit?html}</button>
+		</form>
+		<p data-noserver-error role="alert" hidden>${commonStr.errorInfo?html}</p>
+	</main>
 	<script>
-		(function () {
-			var app = document.getElementById('app');
-			var form = document.querySelector('form[data-noserver-logout]');
-			function showOnFailure() {
-				if (!app.querySelector('[data-load-failed]')) return;
-				form.hidden = false;
-				observer.disconnect();
-			}
-			// 入口失敗（spaLoadFailed）與 pageData 失敗（showLoadFailure）都是在 #app 放同一種區塊
-			var observer = new MutationObserver(showOnFailure);
-			observer.observe(app, { childList: true, subtree: true });
-			// 失敗區塊可能比觀察器早出現，先查一次
-			showOnFailure();
-			form.addEventListener('submit', function () {
-				// token 可能在頁面開啟後換過，送出當下才讀；與 frontend/src/shared/http.ts 同一個 cookie
-				var match = document.cookie.match(/(?:^|;\s*)NWUI_CSRF=([^;]*)/);
-				form.elements._csrf.value = match ? decodeURIComponent(match[1]) : '';
+	(function () {
+		var form = document.querySelector('form[data-noserver-logout]');
+		var button = form.querySelector('button');
+		var error = document.querySelector('[data-noserver-error]');
+
+		// token 可能在頁面開啟後換過，送出當下才讀；與 frontend/src/shared/http.ts 同一個 cookie
+		function csrf() {
+			var match = document.cookie.match(/(?:^|;\s*)NWUI_CSRF=([^;]*)/);
+			return match ? decodeURIComponent(match[1]) : '';
+		}
+
+		function post(url, fields) {
+			return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, body: new URLSearchParams(fields) });
+		}
+
+		// 登入失效時回的是登入頁 HTML，解析不了 JSON，和其他失敗一樣顯示登出
+		post('${ctx?js_string}/adminPage/remote/change', { id: 'local', _csrf: csrf() }).then(function (res) {
+			return res.ok ? res.json() : null;
+		}).then(function (body) {
+			if (!body || body.success !== true) throw new Error('change');
+			// 可能在 iframe 裡（即時日誌），要換掉最外層；用 replace，按上一頁才不會又回到這頁
+			window.top.location.replace('${ctx?js_string}/adminPage/monitor');
+		}).catch(function () {
+			form.hidden = false;
+		});
+
+		// 不用表單原生送出：伺服器錯誤或斷線時要留在原頁，可以再按一次
+		button.addEventListener('click', function () {
+			button.disabled = true;
+			error.hidden = true;
+			// 先清掉記住我，否則登入頁會再自動登入
+			localStorage.removeItem('autoKey');
+			localStorage.removeItem('time');
+			form.elements._csrf.value = csrf();
+			post(form.action, { _csrf: form.elements._csrf.value }).then(function (res) {
+				// 只有被帶回登入頁才算登出成功
+				if (!res.ok || !res.redirected || !/\/adminPage\/login$/.test(new URL(res.url).pathname)) throw new Error('loginOut');
+				window.location.replace('${ctx?js_string}/adminPage/login');
+			}).catch(function () {
+				button.disabled = false;
+				error.hidden = false;
 			});
-		})();
+		});
+	})();
 	</script>
 </body>
 </html>

@@ -564,9 +564,11 @@ test('login and noServer ignore legacy flag', async ({ page, request }) => {
   expect(html).not.toContain('/js/adminPage/');
 
   await login(page);
-  const dictionary = await messages(page);
-  await page.goto('/adminPage/login/noServer?legacy=1');
-  await expect(page.locator('#app .ant-result h1')).toHaveText(dictionary['commonStr.error']);
+  // noServer 一開就切回本機再到監控頁（E-1010），不等它載完
+  await page.goto('/adminPage/login/noServer?legacy=1', { waitUntil: 'commit' });
+  await page.waitForURL((url) => url.pathname === '/adminPage/monitor' && !url.searchParams.has('legacy'));
+  await expect(page.locator('#app h1').first()).toBeVisible();
+  expect((await (await page.request.get('/adminPage/shell/bootstrap')).json()).obj.node.kind).toBe('local');
   await expect(page.locator('.layui-header')).toHaveCount(0);
   await expect(page.locator('.layui-side')).toHaveCount(0);
 });

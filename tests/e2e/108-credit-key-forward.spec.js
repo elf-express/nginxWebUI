@@ -1,6 +1,6 @@
 /**
  * E-603：切到節點後，主控端轉發用的位址與 creditKey 都取自資料庫目前的那一列，不用切換當時的副本；
- * 節點已從資料庫刪除時不轉發，session 改回本機。節點用假的 HTTP 服務，key 只用假值。
+ * 節點已從資料庫刪除時不轉發，session 仍是遠端，明確切回才是本機（E-1010）。節點用假的 HTTP 服務，key 只用假值。
  */
 const { test, expect } = require('@playwright/test');
 const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, loginAs, apiPost } = require('./helpers');
@@ -69,8 +69,12 @@ async function switchToNewNode(stub, label) {
   return { id, descr };
 }
 
+async function currentNode() {
+  return (await (await root.get('/adminPage/shell/bootstrap')).json()).obj.node;
+}
+
 async function localType() {
-  return (await (await root.get('/adminPage/shell/bootstrap')).json()).obj.node.label;
+  return (await currentNode()).label;
 }
 
 /** 以同一個 session 送一個會轉發的請求，不跟隨轉址 */
@@ -92,28 +96,38 @@ test('master forwards latest key', async () => {
   expect(forwarded(stub).map((call) => call.form.creditKey)).toEqual(['k1', 'k2']);
 });
 
-test('deleted node stops forwarding', async () => {
+test('deleted node stops forwarding until switched back', async () => {
   const stub = await startNode('k1');
   const node = await switchToNewNode(stub, 'deleted');
 
+  // other 一直是本機的 session：刪節點，也用來看本機資料
   const other = await loginAs(TEST_ADMIN, TEST_PASS);
+  const localBasics = async () => (await (await other.get('/adminPage/basic/pageData')).json()).obj.basicList;
   try {
     const deleted = await (await apiPost(other, '/adminPage/remote/del', { form: { id: node.id } })).json();
     expect(deleted.success).toBe(true);
+
+    const before = stub.calls.length;
+    const basics = await localBasics();
+    expect(basics.length).toBeGreaterThan(0);
+    // 第二次是使用者重送：第一次就切回本機的話，這筆會寫進本機
+    for (const attempt of ['first', 'second']) {
+      const response = await apiPost(root, '/adminPage/basic/addOver', { form: { name: `e1010_${attempt}`, value: '1' }, maxRedirects: 0 });
+      expect(response.status(), attempt).toBe(302);
+      expect(response.headers().location, attempt).toMatch(/\/adminPage\/login\/noServer$/);
+      expect(await currentNode(), attempt).toEqual({ kind: 'remote', label: node.descr });
+    }
+    expect(await localBasics()).toEqual(basics);
+    expect(stub.calls).toHaveLength(before);
+
+    await remote('change', { id: 'local' });
+    const local = (await (await root.get('/adminPage/i18n')).json()).obj.messages['remoteStr.local'];
+    expect(local).toBeTruthy();
+    expect(await currentNode()).toEqual({ kind: 'local', label: local });
+    expect(stub.calls).toHaveLength(before);
   } finally {
     await other.dispose();
   }
-
-  const before = stub.calls.length;
-  const response = await forward();
-  expect(response.status()).toBe(302);
-  expect(response.headers().location).toMatch(/\/adminPage\/login\/noServer$/);
-  expect(stub.calls).toHaveLength(before);
-
-  const local = (await (await root.get('/adminPage/i18n')).json()).obj.messages['remoteStr.local'];
-  expect(local).toBeTruthy();
-  expect(await localType()).toBe(local);
-  expect(stub.calls).toHaveLength(before);
 });
 
 test('master forwards to changed port', async () => {

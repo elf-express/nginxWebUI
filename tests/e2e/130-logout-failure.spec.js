@@ -99,23 +99,29 @@ test('shell logout stays on the page when the request is aborted', async ({ brow
   });
 });
 
+/** 開過渡頁並讓它切不回本機：停在原頁、出現登出鈕；回傳登出鈕與錯誤訊息 */
+async function openNoServer(page) {
+  await page.route('**/adminPage/remote/change', fail500);
+  await page.goto(NO_SERVER);
+  const logout = page.locator('form[data-noserver-logout] button');
+  const error = page.locator('[data-noserver-error]');
+  await expect(logout).toBeVisible();
+  await expect(error).toBeHidden();
+  return { logout, error };
+}
+
 test('noServer logout stays on the page after HTTP 500 and succeeds on retry', async ({ browser }) => {
   await withAdminPage(browser, async (page) => {
-    await page.goto(NO_SERVER);
+    const { logout, error } = await openNoServer(page);
     const messages = await dictionary(page, '/adminPage/login/pageData');
     const seen = recordLogout(page);
-    const error = page.locator('.ant-alert-error');
-    const logout = page.locator('[data-no-server-logout]');
     await page.route(LOGOUT_PATTERN, fail500);
 
     await logout.click();
     await errorOrLeft(page, error, NO_SERVER);
     expect(pathnameOf(page)).toBe(NO_SERVER);
     await expect(error).toHaveText(messages['commonStr.errorInfo']);
-    for (const button of [page.locator('[data-no-server-local]'), logout]) {
-      await expect(button).not.toHaveAttribute('disabled');
-      await expect(button).not.toHaveClass(/ant-btn-loading/);
-    }
+    await expect(logout).toBeEnabled();
 
     await page.unroute(LOGOUT_PATTERN);
     await logout.click();
@@ -127,13 +133,13 @@ test('noServer logout stays on the page after HTTP 500 and succeeds on retry', a
 
 test('noServer logout stays on the page when the request is aborted', async ({ browser }) => {
   await withAdminPage(browser, async (page) => {
-    await page.goto(NO_SERVER);
-    const error = page.locator('.ant-alert-error');
+    const { logout, error } = await openNoServer(page);
     await page.route(LOGOUT_PATTERN, abort);
 
-    await page.locator('[data-no-server-logout]').click();
+    await logout.click();
     await errorOrLeft(page, error, NO_SERVER);
     expect(pathnameOf(page)).toBe(NO_SERVER);
     await expect(error).toBeVisible();
+    await expect(logout).toBeEnabled();
   });
 });
