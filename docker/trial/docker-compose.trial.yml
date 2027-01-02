@@ -1,21 +1,33 @@
 # E-1003 雙機試車／煙霧部署專用 override — 兩台實機各跑「同一套」堆疊（app + postgres + keepalived）。
 # 主備是執行期設定（兩台在畫面各輸入主 IP／備 IP／VIP，三值相同才啟用），compose 不分主備。
 #
-# 用法（一般由同目錄的 deploy.sh up 段代勞；要手動時在節點上的部署目錄 TRIAL_DIR 裡執行）：
-#   docker compose -f docker-compose.yml -f docker-compose.trial.yml up -d
+# 用法（一般由同目錄的 deploy.sh up 段代勞；手動時在節點上的部署目錄 TRIAL_DIR 裡執行）：
+#   TRIAL_BIND_IP=<這台的內網位址> docker compose -f docker-compose.yml -f docker-compose.trial.yml up -d
 #   （搭配 .env：NGINX_WEBUI_VERSION＝交付映像的 tag、COMPOSE_PROFILES=ha、POSTGRES_PASSWORD…見 .env.example）
 #
-# 這個 override 動兩件事，其餘全部沿用它旁邊的產品 compose（試車目標＝E-1020 分支的 compose，
+# 這個 override 動三件事，其餘全部沿用它旁邊的產品 compose（試車目標＝E-1020 分支的 compose，
 # keepalived 不帶 profile 隨堆疊起；E-1004 拿掉 ha profile 合進 dev 前的 compose 則要 .env 設
 # COMPOSE_PROFILES=ha，兩種都相容）：
 #   1. pull_policy: never — 映像走 tar 檔案匯入（docker load），絕不 pull：
 #      映像不在本機時 up 直接報錯，不會去連 registry。
-#   2. 資料卷名稱加 TRIAL_BATCH 批次標記 — 煙霧只建「全新專屬測試卷」，不碰、不清
+#   2. ports: !override — 80/443/12300 全部綁到 TRIAL_BIND_IP 指定的內網位址。
+#      產品 compose 的 ports 綁所有介面（0.0.0.0/::），試車機不得全介面開放；
+#      compose 對 ports 的多檔疊加是「附加」不是替換（同 target 會兩條並存），
+#      所以必須用官方 !override 標籤（Compose ≥ v2.24）整段替換。TRIAL_BIND_IP
+#      未設或空值時 config/up 直接報錯，不會退回全介面綁定；0.0.0.0／:: 一律不允許。
+#      兩台各綁自己的位址：deploy.sh up 以環境變數逐台帶入（.env 的 TRIAL_BIND_IP
+#      留空＝deploy.sh 用該台的管理 IP），環境變數優先於 .env。
+#   3. 資料卷名稱加 TRIAL_BATCH 批次標記 — 煙霧只建「全新專屬測試卷」，不碰、不清
 #      既有資料與卷（預設 trial；同批重跑＝冪等沿用，換批＝全新卷，cleanup 段只清本批）。
-# 另有 Test driver 的測試覆寫（固定登入驗證碼）時，用 TRIAL_EXTRA_COMPOSE 再疊一層，見 .env.example。
+# 另有 Test driver 的測試覆寫（固定登入驗證碼等）時，用 TRIAL_EXTRA_COMPOSE 再疊一層
+#  （只加 hostname 與額外的 environment key，與本檔不衝突），見 .env.example。
 services:
   nginxwebui:
     pull_policy: never
+    ports: !override
+      - "${TRIAL_BIND_IP:?TRIAL_BIND_IP 未設：由 deploy.sh up 以環境變數帶入該台內網位址，0.0.0.0/:: 不允許}:12300:8080"
+      - "${TRIAL_BIND_IP:?TRIAL_BIND_IP 未設}:80:80"
+      - "${TRIAL_BIND_IP:?TRIAL_BIND_IP 未設}:443:443"
 
   keepalived:
     pull_policy: never

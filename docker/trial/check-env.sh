@@ -66,6 +66,10 @@
 #     --vip <IP>              試車 VIP（省略時 VIP 相關項略過）
 #     --peer <IP>             對端那台的管理 IP（省略時對端相關項略過）
 #     --self <IP>             本台的管理 IP，即 ssh 進來用的位址（省略時相關項略過）
+#     --bind-ip <IP>          服務埠綁定位址（80/443/12300 只開在它上面；0.0.0.0/:: 不允許）。
+#                             host 階段：埠佔用只看這個位址與全介面（兩台各帶各的）；
+#                             post 階段：docker port／docker inspect／主機監聽三方比對，
+#                             出現 0.0.0.0、:: 或其他位址都算 FAIL
 #     --iface <名>            試車網卡（例 ens18；給了就檢查它帶著 --self 且與 --vip 同網段）
 #     --image <ref>           要部署的映像 ref（可重複；已在這台上才檢查）
 #     --min-free-mb <N>       磁碟可用空間下限，預設 5120
@@ -75,16 +79,20 @@
 #
 # 範例（試車環境；deploy.sh 會自動代跑）：
 #   主機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.154 \
-#            --self 192.168.25.153 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
+#            --self 192.168.25.153 --bind-ip 192.168.25.153 --iface ens18 \
+#            --image ghcr.io/elf-express/nginxwebui:<tag>
 #   備機： sh check-env.sh --phase host --vip 192.168.25.155 --peer 192.168.25.153 \
-#            --self 192.168.25.154 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
+#            --self 192.168.25.154 --bind-ip 192.168.25.154 --iface ens18 \
+#            --image ghcr.io/elf-express/nginxwebui:<tag>
 #   部署後： sh check-env.sh --phase post --vip 192.168.25.155 --peer 192.168.25.154 \
-#            --self 192.168.25.153 --iface ens18 --image ghcr.io/elf-express/nginxwebui:<tag>
+#            --self 192.168.25.153 --bind-ip 192.168.25.153 --iface ens18 \
+#            --image ghcr.io/elf-express/nginxwebui:<tag>
 set -u
 
 VIP=""
 PEER=""
 SELF=""
+BIND_IP=""
 IFACE=""
 IMAGES=""
 MIN_FREE_MB=5120
@@ -115,6 +123,10 @@ while [ $# -gt 0 ]; do
     --self)
       need_value "$@"
       SELF=$2
+      shift 2 ;;
+    --bind-ip)
+      need_value "$@"
+      BIND_IP=$2
       shift 2 ;;
     --iface)
       need_value "$@"
@@ -178,6 +190,16 @@ is_ipv4() {
   done
   return 0
 }
+
+# --bind-ip 先驗（要在 is_ipv4 定義之後）：綁定位址必須是 IPv4 且不可 0.0.0.0
+BIND_IP_RE=""
+if [ -n "$BIND_IP" ]; then
+  if ! is_ipv4 "$BIND_IP" || [ "$BIND_IP" = "0.0.0.0" ]; then
+    echo "check-env: --bind-ip 要是 IPv4 位址，且不可為 0.0.0.0（服務不得全介面開放）" >&2
+    exit 2
+  fi
+  BIND_IP_RE=$(printf '%s' "$BIND_IP" | sed 's/\./\\./g')
+fi
 
 # prefix_contains <address> <prefix> <ip>：ip 是否落在 address/prefix 這個網段裡
 prefix_contains() {
@@ -319,13 +341,29 @@ if [ -z "$LISTEN_LOCALS" ]; then
   item_fail "6. 埠 12300/80/443 未被佔用" "查不到 TCP 監聽（ss/netstat 不可用），請先安裝 iproute2 或 net-tools"
 else
   for port in 12300 80 443; do
-    hit=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" || true)
-    if [ -z "$hit" ]; then
-      item_ok "6. 埠 $port 未被佔用"
-    elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
-      item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
+    if [ -n "$BIND_IP" ]; then
+      # 有 --bind-ip：會擋住綁定的是「全介面」與「綁定位址本身」兩類監聽；
+      # 其他具名位址上的監聽不影響綁定位址（提示即可）。
+      wild=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$" || true)
+      own=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E "^${BIND_IP_RE}:${port}\$" || true)
+      others=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" | grep -vE "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$|^${BIND_IP_RE}:${port}\$" || true)
+      if [ -z "$wild" ] && [ -z "$own" ]; then
+        item_ok "6. 埠 $port 在 $BIND_IP 上未被佔用"
+        [ -n "$others" ] && item_warn "6. 埠 $port 其他位址有人監聽" "不影響綁定位址（$(printf '%s' "$others" | head -1)）"
+      elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
+        item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
+      else
+        item_fail "6. 埠 $port 在 $BIND_IP 上未被佔用" "會擋住綁定：$(printf '%s\n' "$wild$own" | sed '/^$/d' | head -1)"
+      fi
     else
-      item_fail "6. 埠 $port 未被佔用" "已被佔用：$(printf '%s' "$hit" | head -1)"
+      hit=$(printf '%s\n' "$LISTEN_LOCALS" | grep -E ":${port}\$" || true)
+      if [ -z "$hit" ]; then
+        item_ok "6. 埠 $port 未被佔用"
+      elif docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -qE "^nginxwebui[^ ]* .*$port->"; then
+        item_ok "6. 埠 $port 被本堆疊的容器使用" "已部署過（可重跑）"
+      else
+        item_fail "6. 埠 $port 未被佔用" "已被佔用：$(printf '%s' "$hit" | head -1)"
+      fi
     fi
   done
 fi
@@ -647,14 +685,29 @@ else
   item_skip "P2. nginx 模組" "容器 $APP_C 不存在（先部署）"
 fi
 
-# ---- [P3] 發佈埠 ----
+# ---- [P3] 發佈埠（有 --bind-ip 時：docker port、docker inspect、主機監聽三方只認綁定位址）----
 if docker inspect "$APP_C" >/dev/null 2>&1; then
   mapped=$(docker port "$APP_C" 2>/dev/null || true)
+  pb=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$APP_C" 2>/dev/null || true)
   for port in 12300 443 80; do
-    if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> .*:${port}\$"; then
-      item_ok "P3. 容器有發佈埠 $port"
+    if [ -n "$BIND_IP" ]; then
+      wild=$(printf '%s\n' "$mapped" | grep -E "(0\\.0\\.0\\.0|\\[::\\]):${port}\$" || true)
+      own=$(printf '%s\n' "$mapped" | grep -E "^[0-9]+/tcp -> ${BIND_IP_RE}:${port}\$" || true)
+      if [ -n "$own" ] && [ -z "$wild" ] && printf '%s' "$pb" | grep -q "\"HostIp\":\"${BIND_IP}\""; then
+        item_ok "P3. 容器有發佈埠 $port" "只綁 ${BIND_IP}（docker port 與 inspect 一致）"
+      elif [ -n "$wild" ]; then
+        item_fail "P3. 容器發佈埠 $port 綁定" "出現全介面綁定：$(printf '%s' "$wild" | head -1)（0.0.0.0/:: 不允許）"
+      elif [ -z "$own" ]; then
+        item_fail "P3. 容器發佈埠 $port 綁定" "docker port 沒有 ${BIND_IP}:${port}：$(printf '%s' "$mapped" | tr '\n' ' ')"
+      else
+        item_fail "P3. 容器發佈埠 $port 綁定" "docker inspect 的 PortBindings 沒有 HostIp=${BIND_IP}：$pb"
+      fi
     else
-      item_fail "P3. 容器有發佈埠 $port" "docker port 沒有它：$(printf '%s' "$mapped" | tr '\n' ' ')"
+      if printf '%s\n' "$mapped" | grep -Eq "^[0-9]+/tcp -> .*:${port}\$"; then
+        item_ok "P3. 容器有發佈埠 $port"
+      else
+        item_fail "P3. 容器有發佈埠 $port" "docker port 沒有它：$(printf '%s' "$mapped" | tr '\n' ' ')"
+      fi
     fi
   done
 else
@@ -662,7 +715,7 @@ else
 fi
 if docker inspect "$PG_C" >/dev/null 2>&1; then
   pg_mapped=$(docker port "$PG_C" 2>/dev/null || true)
-  if printf '%s' "$pg_mapped" | grep -q '5432/tcp'; then
+  if printf '%s\n' "$pg_mapped" | grep -q '5432/tcp'; then
     item_fail "P3. postgres 5432 不發佈" "docker port $PG_C 有 5432"
   else
     item_ok "P3. postgres 5432 不發佈" "沒有對外發佈"
@@ -681,10 +734,22 @@ if [ -z "$POST_LISTEN" ]; then
   item_fail "P3. 主機監聽 80/443/12300" "查不到 TCP 監聽（ss/netstat 不可用）"
 else
   for port in 12300 443 80; do
-    if printf '%s\n' "$POST_LISTEN" | grep -qE ":${port}\$"; then
-      item_ok "P3. 主機監聽 $port"
+    if [ -n "$BIND_IP" ]; then
+      wild=$(printf '%s\n' "$POST_LISTEN" | grep -E "^(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}\$" || true)
+      own=$(printf '%s\n' "$POST_LISTEN" | grep -E "^${BIND_IP_RE}:${port}\$" || true)
+      if [ -n "$own" ] && [ -z "$wild" ]; then
+        item_ok "P3. 主機監聽 $port" "只在 $BIND_IP 上（無全介面監聽）"
+      elif [ -n "$wild" ]; then
+        item_fail "P3. 主機監聽 $port 綁定" "出現全介面監聽：$(printf '%s' "$wild" | head -1)"
+      else
+        item_fail "P3. 主機監聽 $port 綁定" "沒有監聽在 $BIND_IP 上"
+      fi
     else
-      item_fail "P3. 主機監聽 $port" "沒有監聽"
+      if printf '%s\n' "$POST_LISTEN" | grep -qE ":${port}\$"; then
+        item_ok "P3. 主機監聽 $port"
+      else
+        item_fail "P3. 主機監聽 $port" "沒有監聽"
+      fi
     fi
   done
   if printf '%s\n' "$POST_LISTEN" | grep -qE ':5432$'; then
@@ -695,8 +760,10 @@ else
 fi
 
 # ---- [P4] 網路與 VIP 未佔用 ----
-# 本機管理埠
-code=$(http_code "http://127.0.0.1:12300/adminPage/login")
+# 本機管理埠（有 --bind-ip 時服務只綁該位址，探它；否則探 loopback）
+PROBE_IP=127.0.0.1
+[ -n "$BIND_IP" ] && PROBE_IP=$BIND_IP
+code=$(http_code "http://$PROBE_IP:12300/adminPage/login")
 case "$code" in
   [23][0-9][0-9]) item_ok "P4. 本機 12300 /adminPage/login" "HTTP $code" ;;
   *) item_fail "P4. 本機 12300 /adminPage/login" "沒有 2xx/3xx 回應（狀態碼「${code:-無}」；節點要有 curl）" ;;
@@ -776,6 +843,7 @@ echo "HOSTNAME=${MY_HOSTNAME}"
 echo "EPOCH_MS=${EPOCH_MS}"
 [ -n "$NGINX_VERSION_LINE" ] && echo "NGINX_VERSION=${NGINX_VERSION_LINE}"
 [ -n "$MODULES_SHA" ] && echo "MODULES_COUNT=${MODULES_COUNT} MODULES_SHA256=${MODULES_SHA}"
+[ -n "$BIND_IP" ] && echo "BIND_IP=${BIND_IP}"
 if [ "$fail_n" -gt 0 ]; then
   echo "RESULT=FAIL"
   exit 1
