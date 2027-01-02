@@ -288,6 +288,13 @@ function totpNow(base32Key, step = 0) {
   return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
 }
 
+/** 前後幾個時間窗都不會對的驗證碼 */
+function wrongCode(key) {
+  const nearby = [-3, -2, -1, 0, 1, 2, 3].map(step => totpNow(key, step));
+  return ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888']
+    .find(code => !nearby.includes(code));
+}
+
 test.describe('administrator accounts', () => {
   const panel = page => page.locator('#account-panel');
   const accountRow = (page, name) => panel(page).getByRole('row').filter({
@@ -348,6 +355,36 @@ test.describe('administrator accounts', () => {
       .getByText(messages[optionKey], { exact: true }).click({ timeout: 5000 });
   }
 
+  const field = (page, key) => modal(page).getByLabel(messages[key], { exact: true });
+  /** 欄位下方的錯誤；沒有錯誤時是隱藏的 */
+  const fieldError = (page, key) => modal(page).locator('.ant-form-item').filter({
+    has: page.getByLabel(messages[key], { exact: true }),
+  }).getByRole('alert');
+
+  /** passKey：修改密碼是 adminStr.passNew，添加管理員是 adminStr.pass */
+  async function fillPasswords(page, passKey, value, repeat = value) {
+    await field(page, passKey).fill(value, { timeout: 5000 });
+    await field(page, 'loginStr.repeatPass').fill(repeat, { timeout: 5000 });
+  }
+
+  /** 計算頁面送出某個動作的次數 */
+  function countRequests(page, action) {
+    const sent = { count: 0 };
+    page.on('request', request => { if (new URL(request.url()).pathname === `${url}/${action}`) sent.count++; });
+    return sent;
+  }
+
+  async function stateOf(name) {
+    const { auth, keySet } = (await pageRecords(root, url, 1000)).find(row => row.name === name);
+    return { auth, keySet };
+  }
+
+  async function canLogin(name, ...credentials) {
+    const session = await loginAs(name, ...credentials);
+    await session?.dispose();
+    return session !== null;
+  }
+
   async function confirm(page) {
     await expect(modal(page)).toContainText(messages['commonStr.confirmDel']);
     await button(modal(page), 'commonStr.submit').click();
@@ -362,13 +399,16 @@ test.describe('administrator accounts', () => {
     const dialog = await addDialog(page);
     await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill('  ');
     await button(dialog, 'commonStr.submit').click();
-    await expect(notice(page, 'warning')).toHaveText(messages['loginStr.error1']);
+    await expect(fieldError(page, 'adminStr.name')).toHaveText(messages['loginStr.error1']);
+    await expect(field(page, 'adminStr.name')).toBeFocused();
+    await expect(notice(page, 'warning')).toHaveCount(0);
   });
 
   test('duplicate name shows nameRepetition', async ({ page }) => {
     await open(page);
     const dialog = await addDialog(page);
     await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(TEST_ADMIN);
+    await fillPasswords(page, 'adminStr.pass', pass);
     await button(dialog, 'commonStr.submit').click();
     await expect(notice(page, 'error')).toHaveText(messages['adminStr.nameRepetition']);
     await expect(dialog).toBeVisible();
@@ -388,6 +428,7 @@ test.describe('administrator accounts', () => {
     await open(page);
     const dialog = await addDialog(page);
     await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(name);
+    await fillPasswords(page, 'adminStr.pass', pass);
     await select(page, 'adminStr.api', 'commonStr.yes');
     await select(page, 'adminStr.userType', 'adminStr.limitUser');
     await dialog.getByLabel(messages['adminStr.remotePermission'], { exact: true }).press('ArrowDown', { timeout: 5000 });
@@ -443,6 +484,7 @@ test.describe('administrator accounts', () => {
       await open(page);
       const dialog = await addDialog(page);
       await dialog.getByLabel(messages['adminStr.name'], { exact: true }).fill(name);
+      await fillPasswords(page, 'adminStr.pass', pass);
       await select(page, 'adminStr.userType', 'adminStr.limitUser');
       await openGroups(page);
     }
@@ -735,7 +777,7 @@ test.describe('administrator accounts', () => {
     const pageTwoReload = page.waitForResponse(response =>
       new URL(response.url()).pathname === url + '/pageData' && new URL(response.url()).searchParams.get('curr') === '2');
     await button(accountRow(page, renamed), 'commonStr.editPass').click();
-    await modal(page).getByLabel(messages['adminStr.pass'], { exact: true }).fill(fixturePass('e559-page-pass'));
+    await fillPasswords(page, 'adminStr.passNew', fixturePass('e559-page-pass'));
     await button(modal(page), 'commonStr.submit').click();
     await pageTwoReload;
     await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
@@ -767,6 +809,20 @@ test.describe('administrator accounts', () => {
       else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
     });
 
+    /** key：adminStr.totpSetup 或 adminStr.totpDisable */
+    const totpButton = (page, name, key) => panel(page).getByRole('button', { name: `${messages[key]} · ${name}`, exact: true });
+
+    /** 等設定視窗拿到二維碼，回傳畫面上的金鑰；不要把它放進斷言 */
+    async function shownKey(page) {
+      await expect(field(page, 'loginStr.authCode')).toBeVisible();
+      return (await modal(page).locator('.totp-secret').textContent()).trim();
+    }
+
+    async function openSetup(page, name) {
+      await totpButton(page, name, 'adminStr.totpSetup').click({ timeout: 3000 });
+      return shownKey(page);
+    }
+
     test('list shows columns and TOTP only when auth is enabled', async ({ page }) => {
       const enabled = await create('e559-auth-enabled', { auth: true });
       const disabled = await create('e559-auth-disabled');
@@ -782,32 +838,34 @@ test.describe('administrator accounts', () => {
       expect((await enabledRow.innerText()).includes(enabled.key)).toBe(false);
       await expect(button(enabledRow, 'adminStr.qr')).toBeVisible();
       await expect(button(enabledRow, 'commonStr.test')).toBeVisible();
+      await expect(totpButton(page, enabled.name, 'adminStr.totpDisable')).toHaveText(messages['adminStr.totpDisable']);
       expect((await disabledRow.innerText()).includes(enabled.key)).toBe(false);
       expect((await disabledRow.innerText()).includes(messages['adminStr.totpKeyHidden'])).toBe(false);
       await expect(button(disabledRow, 'adminStr.qr')).toHaveCount(0);
       await expect(button(disabledRow, 'commonStr.test')).toHaveCount(0);
+      await expect(totpButton(page, disabled.name, 'adminStr.totpSetup')).toHaveText(messages['adminStr.totpSetup']);
+      await expect(disabledRow.getByRole('cell', { name: messages['adminStr.totpNotSet'], exact: true })).toBeVisible();
+      expect((await page.locator('body').textContent()).includes(enabled.key)).toBe(false);
       await expect(disabledRow.getByRole('cell', { name: messages['adminStr.limitUser'], exact: true })).toBeVisible();
     });
 
     test('blank password is refused', async ({ page }) => {
       const { name } = await create('e559-blank-password');
+      const sent = countRequests(page, 'changePassOver');
       await open(page);
       await button(accountRow(page, name), 'commonStr.editPass').click({ timeout: 3000 });
       const dialog = modal(page);
       await expect(dialog.getByLabel(messages['adminStr.name'], { exact: true })).toHaveValue(name);
-      const password = dialog.getByLabel(messages['adminStr.pass'], { exact: true });
-      await expect(password).toHaveValue('');
-      await expect(password).toHaveAttribute('placeholder', messages['adminStr.passHint']);
-      await select(page, 'adminStr.twoStep', 'commonStr.yes');
+      await expect(field(page, 'adminStr.passNew')).toHaveValue('');
+      await expect(field(page, 'loginStr.repeatPass')).toHaveValue('');
+      await expect(dialog.getByText(messages['adminStr.twoStep'], { exact: true })).toHaveCount(0);
       await button(dialog, 'commonStr.submit').click();
-      await expect(notice(page, 'error')).toHaveText(messages['loginStr.error2']);
+      await expect(fieldError(page, 'adminStr.passNew')).toHaveText(messages['loginStr.error2']);
       await expect(dialog).toBeVisible();
-      const { auth, keySet } = (await pageRecords(root, url, 1000)).find((row) => row.name === name);
-      expect({ auth, keySet }).toEqual({ auth: false, keySet: false });
+      expect(await stateOf(name)).toEqual({ auth: false, keySet: false });
       // 沒帶驗證碼也能用原密碼登入
-      const session = await loginAs(name, pass);
-      expect(session !== null).toBe(true);
-      await session?.dispose();
+      expect(await canLogin(name, pass)).toBe(true);
+      expect(sent.count).toBe(0);
     });
 
     test('QR dialog shows the server-rendered image and the key', async ({ page }) => {
@@ -837,51 +895,381 @@ test.describe('administrator accounts', () => {
       await button(dialog, 'commonStr.submit').click();
       await expect(notice(page, 'success')).toHaveText(messages['adminStr.testSuccess']);
       await expect(dialog).toBeVisible();
-      const nearby = [-3, -2, -1, 0, 1, 2, 3].map(step => totpNow(key, step));
-      const wrong = ['111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888']
-        .find(code => !nearby.includes(code));
-      await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(wrong);
+      await dialog.getByLabel(messages['loginStr.authCode'], { exact: true }).fill(wrongCode(key));
       await button(dialog, 'commonStr.submit').click();
       await expect(notice(page, 'warning')).toHaveText(messages['adminStr.testFail']);
     });
 
-    test('English labels cover the page and all five dialogs', async ({ page }) => {
-      const { name } = await create('e559-english', { auth: true });
-      const changeLang = async lang => {
-        expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
-        messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+    for (const lang of ['zh', 'zh_TW', 'en_US']) {
+      test(`${lang} labels cover the page and all nine dialogs`, async ({ page }) => {
+        const { name } = await create('e559-labels', { auth: true });
+        const plain = await create('e1008-labels-plain');
+        const own = await create('e1008-labels-own');
+        // 只看文字：把這一列當成目前登入、已開啟的帳號，就會開「關閉自己的」視窗
+        await page.route('**/adminPage/admin/pageData*', async (route) => {
+          const response = await route.fetch();
+          const json = await response.json();
+          Object.assign(json.obj.records.find((record) => record.id === own.id), { auth: true, self: true });
+          await route.fulfill({ response, json });
+        });
+        const changeLang = async value => {
+          expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang: value } })).json()).success).toBe(true);
+          messages = (await (await page.request.get('/adminPage/i18n')).json()).obj.messages;
+        };
+        const keyName = /\b(?:adminStr|aiStr|commonStr|loginStr)\.\w/;
+        try {
+          await changeLang(lang);
+          await open(page);
+          for (const key of ['adminStr.add', 'commonStr.delAll', 'adminStr.downApk', 'adminStr.readme']) {
+            await expect(button(panel(page), key)).toBeVisible({ timeout: 3000 });
+          }
+          for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
+            await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible();
+          }
+          for (const key of ['adminStr.brandLogo', 'aiStr.settingTitle']) {
+            await expect(page.locator('#app').getByText(messages[key], { exact: true })).toBeVisible();
+          }
+          await expect(page.locator('#app')).not.toContainText(keyName);
+          if (lang === 'en_US') await expect(page.locator('#app')).not.toContainText(/[一-鿿]/);
+          const row = accountRow(page, name);
+          for (const [trigger, title] of [
+            [button(panel(page), 'adminStr.add'), 'adminStr.add'],
+            [button(row, 'commonStr.edit'), 'commonStr.edit'],
+            [button(row, 'commonStr.editPass'), 'commonStr.editPass'],
+            [totpButton(page, plain.name, 'adminStr.totpSetup'), 'adminStr.totpSetup'],
+            [totpButton(page, own.name, 'adminStr.totpDisable'), 'adminStr.totpDisable'],
+            [totpButton(page, name, 'adminStr.totpDisable'), 'adminStr.totpDisable'],
+            [button(row, 'adminStr.qr'), 'adminStr.qr'],
+            [button(row, 'commonStr.test'), 'loginStr.googleAuth'],
+            [button(panel(page), 'adminStr.downApk'), 'adminStr.downApk'],
+          ]) {
+            expect(Boolean(messages[title]), title).toBe(true);
+            await trigger.click();
+            await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages[title]);
+            // 載入中只有一行字，要等二維碼出來才看得到全部文字
+            if (title === 'adminStr.totpSetup') await shownKey(page);
+            const text = await modal(page).textContent();
+            expect(keyName.test(text), `${title} shows a key name`).toBe(false);
+            if (lang === 'en_US') expect(/[一-鿿]/.test(text)).toBe(false);
+            await modal(page).press('Escape');
+            await expect(modal(page)).toBeHidden();
+          }
+        } finally {
+          await changeLang('zh');
+        }
+      });
+    }
+
+    // E-1008：兩步驗證的設定與關閉、密碼輸入兩次
+    test.describe('two-step verification and password dialogs', () => {
+      /** 三種關閉方式 */
+      const closeBy = {
+        X: page => modal(page).locator('.ant-modal-close').click(),
+        Escape: page => page.keyboard.press('Escape'),
+        mask: page => page.mouse.click(8, 8),
       };
-      try {
-        await changeLang('en_US');
-        await open(page);
-        for (const key of ['adminStr.add', 'commonStr.delAll', 'adminStr.downApk', 'adminStr.readme']) {
-          await expect(button(panel(page), key)).toBeVisible({ timeout: 3000 });
-        }
-        for (const key of ['adminStr.name', 'adminStr.twoStep', 'adminStr.api', 'adminStr.userType', 'commonStr.operation']) {
-          await expect(panel(page).getByRole('columnheader', { name: messages[key], exact: true })).toBeVisible();
-        }
-        for (const key of ['adminStr.brandLogo', 'aiStr.settingTitle']) {
-          await expect(page.locator('#app').getByText(messages[key], { exact: true })).toBeVisible();
-        }
-        await expect(page.locator('#app')).not.toContainText(/[一-鿿]/);
-        const row = accountRow(page, name);
-        for (const [scope, trigger, title] of [
-          [panel(page), 'adminStr.add', 'adminStr.add'],
-          [row, 'commonStr.edit', 'commonStr.edit'],
-          [row, 'commonStr.editPass', 'commonStr.editPass'],
-          [row, 'adminStr.qr', 'adminStr.qr'],
-          [row, 'commonStr.test', 'loginStr.googleAuth'],
-          [panel(page), 'adminStr.downApk', 'adminStr.downApk'],
-        ]) {
-          await button(scope, trigger).click();
-          await expect(modal(page).locator('.ant-modal-title')).toHaveText(messages[title]);
-          expect(/[一-鿿]/.test(await modal(page).textContent())).toBe(false);
-          await modal(page).press('Escape');
-          await expect(modal(page)).toBeHidden();
-        }
-      } finally {
-        await changeLang('zh');
+      const off = { auth: false, keySet: false };
+      const on = { auth: true, keySet: true };
+
+      /** 開窗動畫播完；設定視窗要先等二維碼出來，載入中的轉圈不會停 */
+      async function settled(page) {
+        await expect(modal(page)).toBeVisible();
+        await expect(page.locator('.ant-modal:visible')).not.toHaveClass(/ant-zoom/);
+        await expect.poll(() => modal(page).evaluate(el =>
+          el.getAnimations({ subtree: true }).every(({ playState }) => playState === 'finished'))).toBe(true);
       }
+
+      async function submitCode(page, code) {
+        await field(page, 'loginStr.authCode').fill(code);
+        await button(modal(page), 'commonStr.submit').click();
+      }
+
+      async function createSuper(name) {
+        accountNames.add(name);
+        await post(url + '/addOver', { name, api: 'false', type: '0', pass });
+        return { id: await adminIdByName(root, name), name };
+      }
+
+      test('scanning and entering the right code turns two-step verification on', async ({ page }) => {
+        const { name } = await create('e1008-setup');
+        await open(page);
+        const key = await openSetup(page, name);
+        const image = modal(page).getByRole('img', { name: messages['adminStr.qr'] });
+        await expect.poll(() => image.evaluate(img => img.naturalWidth > 0)).toBe(true);
+        await submitCode(page, totpNow(key));
+        await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpEnabled']);
+        await expect(modal(page)).toHaveCount(0);
+        await expect(totpButton(page, name, 'adminStr.totpDisable')).toBeFocused();
+        const row = accountRow(page, name);
+        await expect(button(row, 'adminStr.qr')).toBeVisible();
+        await expect(button(row, 'commonStr.test')).toBeVisible();
+        expect((await page.locator('body').textContent()).includes(key)).toBe(false);
+        expect(await stateOf(name)).toEqual(on);
+        expect(await canLogin(name, pass)).toBe(false);
+        expect(await canLogin(name, pass, totpNow(key))).toBe(true);
+      });
+
+      test('a wrong setup code keeps the dialog open and can be corrected', async ({ page }) => {
+        const { name } = await create('e1008-wrong');
+        await open(page);
+        const key = await openSetup(page, name);
+        const wrong = wrongCode(key);
+        await submitCode(page, wrong);
+        await expect(fieldError(page, 'loginStr.authCode')).toHaveText(messages['loginStr.backError6']);
+        const code = field(page, 'loginStr.authCode');
+        await expect(code).toHaveValue(wrong);
+        await expect(code).toBeFocused();
+        expect(await stateOf(name)).toEqual(off);
+        expect((await shownKey(page)) === key).toBe(true);
+        await submitCode(page, totpNow(key));
+        await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpEnabled']);
+        expect(await stateOf(name)).toEqual(on);
+      });
+
+      test('closing the setup dialog by X, Escape or mask changes nothing and returns focus', async ({ page }) => {
+        const { name } = await create('e1008-close');
+        await open(page);
+        for (const [way, close] of Object.entries(closeBy)) {
+          const key = await openSetup(page, name);
+          await settled(page);
+          await close(page);
+          await expect(modal(page), way).toHaveCount(0);
+          await expect(totpButton(page, name, 'adminStr.totpSetup'), way).toBeFocused();
+          expect((await page.locator('body').textContent()).includes(key)).toBe(false);
+        }
+        expect(await stateOf(name)).toEqual(off);
+        expect(await canLogin(name, pass)).toBe(true);
+      });
+
+      test('the setup dialog cannot be closed while submitting', async ({ page }) => {
+        const { name } = await create('e1008-submitting');
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        await page.route('**/adminPage/admin/totpEnable', async route => {
+          await held;
+          await route.continue();
+        });
+        await open(page);
+        const key = await openSetup(page, name);
+        await settled(page);
+        const sent = countRequests(page, 'totpEnable');
+        await submitCode(page, totpNow(key));
+        await expect.poll(() => sent.count).toBe(1);
+        for (const [way, close] of Object.entries(closeBy)) {
+          await close(page);
+          await expect(modal(page), way).toBeVisible();
+        }
+        await expect(button(modal(page), 'commonStr.close')).toBeDisabled();
+        release();
+        // 還收得到成功提示，代表剛才三次都沒有把這次送出丟掉
+        await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpEnabled']);
+        await expect(modal(page)).toHaveCount(0);
+        expect(sent.count).toBe(1);
+      });
+
+      test('a newer setup dialog makes the older one offer a retry', async ({ page }) => {
+        const { name } = await create('e1008-two-dialogs');
+        const newer = await page.context().newPage();
+        await open(page);
+        await open(newer);
+        await openSetup(page, name);
+        const key = await openSetup(newer, name);
+
+        await submitCode(page, totpNow(key));
+        await expect(modal(page).getByRole('alert')).toContainText(messages['adminStr.totpLoadFailed']);
+        await expect(button(modal(page), 'commonStr.retry')).toBeVisible();
+        await expect(button(modal(page), 'commonStr.submit')).toBeDisabled();
+        await expect(modal(page).locator('.totp-secret')).toHaveCount(0);
+        expect(await stateOf(name)).toEqual(off);
+
+        await submitCode(newer, wrongCode(key));
+        await expect(fieldError(newer, 'loginStr.authCode')).toHaveText(messages['loginStr.backError6']);
+        await submitCode(newer, totpNow(key));
+        await expect(notice(newer, 'success')).toHaveText(messages['adminStr.totpEnabled']);
+        expect(await stateOf(name)).toEqual(on);
+      });
+
+      test('retry gets a new key that can be used', async ({ page }) => {
+        const { id, name } = await create('e1008-retry');
+        await open(page);
+        const first = await openSetup(page, name);
+        await post(url + '/totpSetup', { id }); // 另一個視窗開了新批次
+        await submitCode(page, totpNow(first));
+        await button(modal(page), 'commonStr.retry').click();
+        const second = await shownKey(page);
+        expect(second === first).toBe(false);
+        await expect(field(page, 'loginStr.authCode')).toHaveValue('');
+        await submitCode(page, totpNow(second));
+        await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpEnabled']);
+        expect(await canLogin(name, pass, totpNow(second))).toBe(true);
+      });
+
+      test('turning off your own needs the right code', async ({ browser }) => {
+        const { id, name } = await createSuper('e1008-own');
+        const context = await newSessionAs(browser, name, pass);
+        try {
+          const key = await enableTotp(root, id);
+          const page = await context.newPage();
+          await open(page);
+          const trigger = totpButton(page, name, 'adminStr.totpDisable');
+          await trigger.click({ timeout: 3000 });
+          await settled(page);
+          await expect(field(page, 'loginStr.authCode')).toBeFocused();
+          await closeBy.Escape(page);
+          await expect(modal(page)).toHaveCount(0);
+          await expect(trigger).toBeFocused();
+
+          await trigger.click();
+          await submitCode(page, wrongCode(key));
+          await expect(fieldError(page, 'loginStr.authCode')).toHaveText(messages['loginStr.backError6']);
+          const withoutCode = await (await csrfPost(page, url + '/totpDisable', { form: { id } })).json();
+          expect(withoutCode.success).toBe(false);
+          expect(await stateOf(name)).toEqual(on);
+
+          await submitCode(page, totpNow(key));
+          await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpDisabled']);
+          await expect(modal(page)).toHaveCount(0);
+          await expect(totpButton(page, name, 'adminStr.totpSetup')).toBeFocused();
+          expect(await stateOf(name)).toEqual(off);
+          expect(await canLogin(name, pass)).toBe(true);
+        } finally {
+          await context.close();
+        }
+      });
+
+      test('another super admin turns it off after confirming, without a code', async ({ page }) => {
+        const { id, name } = await createSuper('e1008-other');
+        await enableTotp(root, id);
+        await open(page);
+        const trigger = totpButton(page, name, 'adminStr.totpDisable');
+        await trigger.click({ timeout: 3000 });
+        const dialog = modal(page);
+        await settled(page);
+        await expect(button(dialog, 'commonStr.cancel')).toBeFocused();
+        await expect(dialog).toContainText(messages['adminStr.totpResetImpact'].replace('{0}', name));
+        await expect(dialog.getByRole('textbox')).toHaveCount(0);
+        await closeBy.Escape(page);
+        await expect(dialog).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(await stateOf(name)).toEqual(on);
+
+        await trigger.click();
+        await button(dialog, 'adminStr.totpDisable').click();
+        await expect(notice(page, 'success')).toHaveText(messages['adminStr.totpResetDone'].replace('{0}', name));
+        await expect(dialog).toHaveCount(0);
+        await expect(totpButton(page, name, 'adminStr.totpSetup')).toBeFocused();
+        expect(await stateOf(name)).toEqual(off);
+        expect(await canLogin(name, pass)).toBe(true);
+      });
+
+      test('a new password must match and be strong before it is sent', async ({ page }) => {
+        const { name } = await create('e1008-change-pass');
+        const changed = fixturePass('e1008-changed');
+        const weak = changed.toLowerCase();
+        const sent = countRequests(page, 'changePassOver');
+        await open(page);
+        const trigger = button(accountRow(page, name), 'commonStr.editPass');
+        await trigger.click({ timeout: 3000 });
+        await settled(page);
+        await closeBy.mask(page);
+        await expect(modal(page)).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+
+        await trigger.click();
+        const first = field(page, 'adminStr.passNew');
+        const repeat = field(page, 'loginStr.repeatPass');
+        const submit = button(modal(page), 'commonStr.submit');
+        await fillPasswords(page, 'adminStr.passNew', weak, changed);
+        await submit.click();
+        await expect(fieldError(page, 'loginStr.repeatPass')).toHaveText(messages['loginStr.error3']);
+        await expect(repeat).toBeFocused();
+
+        await repeat.fill(weak);
+        await expect(fieldError(page, 'loginStr.repeatPass')).toBeHidden();
+        expect((await first.inputValue()) === weak && (await repeat.inputValue()) === weak).toBe(true);
+        await submit.click();
+        await expect(fieldError(page, 'adminStr.passNew')).toHaveText(messages['loginStr.tips']);
+        await expect(first).toBeFocused();
+        expect(sent.count).toBe(0);
+
+        await fillPasswords(page, 'adminStr.passNew', changed);
+        await submit.click();
+        await expect(notice(page, 'success')).toHaveText(messages['commonStr.success']);
+        await expect(modal(page)).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(sent.count).toBe(1);
+        expect(await canLogin(name, pass)).toBe(false);
+        expect(await canLogin(name, changed)).toBe(true);
+      });
+
+      test('a new administrator can sign in with the password entered twice', async ({ page }) => {
+        const name = 'e1008-added';
+        accountNames.add(name);
+        const sent = countRequests(page, 'addOver');
+        await open(page);
+        await addDialog(page);
+        await settled(page);
+        await closeBy.X(page);
+        await expect(modal(page)).toHaveCount(0);
+        await expect(button(panel(page), 'adminStr.add')).toBeFocused();
+
+        await addDialog(page);
+        const submit = button(modal(page), 'commonStr.submit');
+        await fillPasswords(page, 'adminStr.pass', pass, pass + '-typo');
+        await submit.click();
+        await expect(fieldError(page, 'adminStr.name')).toHaveText(messages['loginStr.error1']);
+        await expect(fieldError(page, 'loginStr.repeatPass')).toBeHidden();
+
+        await field(page, 'adminStr.name').fill(name);
+        await submit.click();
+        await expect(fieldError(page, 'loginStr.repeatPass')).toHaveText(messages['loginStr.error3']);
+        await expect(fieldError(page, 'adminStr.name')).toBeHidden();
+
+        await fillPasswords(page, 'adminStr.pass', pass.toLowerCase());
+        await submit.click();
+        await expect(fieldError(page, 'adminStr.pass')).toHaveText(messages['loginStr.tips']);
+        expect(sent.count).toBe(0);
+
+        await fillPasswords(page, 'adminStr.pass', pass);
+        await submit.click();
+        await expect(modal(page)).toHaveCount(0);
+        await expect(accountRow(page, name)).toBeVisible();
+        expect(sent.count).toBe(1);
+        expect(await canLogin(name, pass)).toBe(true);
+      });
+
+      test('the setup dialog keeps focus inside and starts on the code field', async ({ page }) => {
+        const { name } = await create('e1008-focus');
+        await open(page);
+        await openSetup(page, name);
+        await settled(page);
+        await expect(field(page, 'loginStr.authCode')).toBeFocused();
+        for (const key of ['Tab', 'Shift+Tab']) {
+          // 視窗裡可停的位置不到 8 個，兩個方向都會繞過頭尾
+          for (let i = 0; i < 8; i++) {
+            await page.keyboard.press(key);
+            expect(await modal(page).evaluate(el => el.contains(document.activeElement)), `${key} ${i + 1}`).toBe(true);
+          }
+        }
+      });
+
+      test('the setup dialog fits a 360px wide screen', async ({ page }) => {
+        const { name } = await create('e1008-narrow');
+        await page.setViewportSize({ width: 360, height: 740 });
+        await open(page);
+        await openSetup(page, name);
+        await settled(page);
+        for (const selector of ['html', '.ant-modal-wrap', '.ant-modal', '.ant-modal-body']) {
+          const extra = await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth);
+          expect(extra, selector).toBeLessThanOrEqual(0);
+        }
+        const box = await page.locator('.ant-modal').boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(360);
+        const qr = await modal(page).getByRole('img', { name: messages['adminStr.qr'] }).boundingBox();
+        expect(qr.width).toBeGreaterThan(0);
+        expect(qr.width).toBeLessThanOrEqual(200);
+      });
     });
   });
 });

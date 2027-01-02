@@ -331,8 +331,11 @@ test.describe('admin TOTP secret', () => {
 
       await button(accountRow(page, A.name), 'commonStr.editPass').click();
       await expect(modal(page).locator('#admin-pass-name')).toHaveValue(A.name);
-      await expect(selected('admin-pass-auth')).toHaveText(messages['commonStr.yes']);
-      await expect(modal(page).locator('#admin-pass')).toHaveValue('');
+      await expect(modal(page).getByText(messages['adminStr.twoStep'], { exact: true })).toHaveCount(0);
+      await expect(modal(page).getByRole('combobox')).toHaveCount(0);
+      for (const key of ['adminStr.passNew', 'loginStr.repeatPass']) {
+        await expect(modal(page).getByLabel(messages[key], { exact: true })).toHaveValue('');
+      }
       await modal(page).press('Escape');
       await expect(modal(page)).toHaveCount(0);
     });
