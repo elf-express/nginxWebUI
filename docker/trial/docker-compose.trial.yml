@@ -1,0 +1,58 @@
+# E-1003 雙機試車／煙霧部署專用 override — 兩台實機各跑「同一套」堆疊（app + postgres + keepalived）。
+# 主備是執行期設定（兩台在畫面各輸入主 IP／備 IP／VIP，三值相同才啟用），compose 不分主備。
+#
+# 用法（一般由同目錄的 deploy.sh up 段代勞；手動時在節點上的部署目錄 TRIAL_DIR 裡執行）：
+#   docker compose -f docker-compose.yml -f docker-compose.trial.yml up -d
+#   （搭配 .env：NGINX_WEBUI_VERSION＝交付映像的 tag、COMPOSE_PROFILES=ha、POSTGRES_PASSWORD…見 .env.example）
+#
+# 這個 override 動三件事，其餘全部沿用它旁邊的產品 compose（試車目標＝E-1020 分支的 compose，
+# keepalived 不帶 profile 隨堆疊起；E-1004 拿掉 ha profile 合進 dev 前的 compose 則要 .env 設
+# COMPOSE_PROFILES=ha，兩種都相容）：
+#   1. pull_policy: never — 映像走 tar 檔案匯入（docker load），絕不 pull：
+#      映像不在本機時 up 直接報錯，不會去連 registry（nginxwebui／keepalived／
+#      postgres，以及 profile security 的 crowdsec——開了 ha,security 也不 pull）。
+#   2. ports: !override — 與產品 compose 完全同構的三埠發佈（12300:8080、80:80、
+#      443:443，全介面、不帶 host_ip）。試車與正式在「埠發佈」上的差別只有一個：
+#      deploy.sh up 會先在兩台的 DOCKER-USER 掛本批來源限制鏈（NWU_TSRC_<批次>），
+#      只放行 .env 的 TRIAL_MGMT_IPS＋TRIAL_ALLOW_NETS 來源連這三埠（22 不在清單＝
+#      不碰 SSH）。compose 對 ports 的多檔疊加是「附加」不是替換（同 target 會兩條
+#      並存），所以保留 !override 標籤（Compose ≥ v2.24）整段替換、內容照抄產品三行，
+#      讓「試車 compose config 與正式完全一致」可以被逐行核對。
+#   3. 資料卷名稱加 TRIAL_BATCH 批次標記 — 煙霧只建「全新專屬測試卷」，不碰、不清
+#      既有資料與卷（預設 trial；同批重跑＝冪等沿用，換批＝全新卷，cleanup 段只清本批）。
+# 另有 Test driver 的測試覆寫（固定登入驗證碼等）時，用 TRIAL_EXTRA_COMPOSE 再疊一層
+#  （只加 hostname 與額外的 environment key，與本檔不衝突），見 .env.example。
+services:
+  nginxwebui:
+    pull_policy: never
+    ports: !override
+      # 與產品 compose 同構：三埠全介面發佈（不帶 host_ip）；試車差別只在
+      # DOCKER-USER 來源限制鏈（見上），埠發佈本身與正式完全一致
+      - "12300:8080"
+      - "80:80"
+      - "443:443"
+
+  keepalived:
+    pull_policy: never
+
+  postgres:
+    pull_policy: never
+
+  # CrowdSec（profile security）：試車若開 COMPOSE_PROFILES=ha,security 也要絕不 pull
+  #（映像走 docker load 交付；沒載入就讓 up 直接報錯，不去連 registry）
+  crowdsec:
+    pull_policy: never
+
+volumes:
+  nginxwebui_data:
+    name: nginxwebui_data_${TRIAL_BATCH:-trial}
+  nginxwebui_log:
+    name: nginxwebui_log_${TRIAL_BATCH:-trial}
+  postgres_data:
+    name: nginxwebui_postgres_data_${TRIAL_BATCH:-trial}
+  crowdsec_data:
+    name: nginxwebui_crowdsec_data_${TRIAL_BATCH:-trial}
+  nginxwebui_geoip:
+    name: nginxwebui_geoip_${TRIAL_BATCH:-trial}
+  nginxwebui_waf:
+    name: nginxwebui_waf_${TRIAL_BATCH:-trial}
