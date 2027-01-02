@@ -939,6 +939,16 @@ if mode is None:
 if mode not in ("portable", "in-box-only"):
     die(f"snapshot.mode-invalid:{mode}")
 print(f"SNAP_MODE={mode}")
+# snapshot.directories（Dispatcher e62660）：兩模式皆解析——只准字串陣列且內容恰為
+# ["/home/nginxWebUI/log"]（隔離試車 log 邊界）；缺欄、非陣列、缺漏／額外／重複、
+# 相對路徑／尾斜線／「.」「..」等非正規絕對路徑一律拒
+dirs = s.get("directories")
+if dirs is None:
+    die("snapshot.directories-missing")
+if not isinstance(dirs, list):
+    die("snapshot.directories-not-array")
+if len(dirs) != 1 or not isinstance(dirs[0], str) or dirs[0] != "/home/nginxWebUI/log":
+    die("snapshot.directories-invalid")
 if mode == "in-box-only":
     # 映像內建設定：file/sha256/config/prefix/files 允許為 null，不還原、不輸出設定內容；
     # 就地核對 inBoxEvidence（映像內證據檔的 path+sha256），通過依據記 log 與 exit code
@@ -1040,8 +1050,8 @@ PYEOF
   if [ "$SNAP_MODE" = "in-box-only" ]; then
     SNAP_IB_PATH=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_PATH=//p')
     SNAP_IB_SHA=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_SHA=//p')
-    echo "快照（manifest）：mode=in-box-only（映像內建設定，不還原快照）——核對映像內證據檔 ${SNAP_IB_PATH} 的 SHA-256"
-    log_line "step=snapshot-manifest exit=0 mode=in-box-only ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA"
+    echo "快照（manifest）：mode=in-box-only（映像內建設定，不還原快照、不重建目錄）——核對映像內證據檔 ${SNAP_IB_PATH} 的 SHA-256；snapshot.directories 核可＝/home/nginxWebUI/log"
+    log_line "step=snapshot-manifest exit=0 mode=in-box-only ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA directories=/home/nginxWebUI/log"
   else
     [ -n "$TRIAL_SNAPSHOT_TAR" ] || { echo "deploy: .env 的 TRIAL_SNAPSHOT_TAR 是空的（portable 快照模式必填；臨時設定只算預檢，不能代替快照驗證）" >&2; exit 2; }
     SNAP_SHA=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_SHA=//p')
@@ -1056,8 +1066,8 @@ PYEOF
     for inc in $(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_INC=//p'); do
       if [ -n "$SNAP_INC_ARG" ]; then SNAP_INC_ARG="$SNAP_INC_ARG $inc"; else SNAP_INC_ARG=$inc; fi
     done
-    echo "快照（manifest）：mode=portable、file=${SNAP_BN}、整包 SHA-256=${SNAP_SHA}、config=${SNAP_CONFIG}、prefix=${SNAP_PREFIX:-（空，不傳 -p）}、核准成員 $SNAP_N 個、generation.includePaths ${SNAP_INC_ARG:-（無，不比）}"
-    log_line "step=snapshot-manifest exit=0 mode=portable sha256=$SNAP_SHA config=$SNAP_CONFIG prefix='${SNAP_PREFIX:-}' members=$SNAP_N includePaths='${SNAP_INC_ARG:-none}'"
+    echo "快照（manifest）：mode=portable、file=${SNAP_BN}、整包 SHA-256=${SNAP_SHA}、config=${SNAP_CONFIG}、prefix=${SNAP_PREFIX:-（空，不傳 -p）}、核准成員 $SNAP_N 個、generation.includePaths ${SNAP_INC_ARG:-（無，不比）}、snapshot.directories 核可＝/home/nginxWebUI/log"
+    log_line "step=snapshot-manifest exit=0 mode=portable sha256=$SNAP_SHA config=$SNAP_CONFIG prefix='${SNAP_PREFIX:-}' members=$SNAP_N includePaths='${SNAP_INC_ARG:-none}' directories=/home/nginxWebUI/log"
   fi
 
   # ---- 快照驗證容器腳本（stdin 只留給 tar；腳本與參數走 -c／argv；值都過白名單）----
@@ -1072,6 +1082,23 @@ cat > /tmp/snap.tar
 got=$(sha256sum /tmp/snap.tar | awk '{print $1}')
 [ "$got" = "$EXPECT_SHA" ] || { echo SNAP_RESULT=sha-mismatch; exit 1; }
 echo SNAP_SHA=OK
+# snapshot.directories（Dispatcher e62660；控制端 SNAP_PY 已驗恰為此值）：隔離試車 log
+# 邊界——不存在則逐層建；已存在且空＝過；已存在且有檔＝fail（不刪、不動既有內容）；
+# 從根到該目錄的每一層都不可是 symlink（逐層驗）。這關在成員審查、還原與 -t/-T 之前。
+DIRS=/home/nginxWebUI/log
+p=/
+for part in $(printf '%s' "$DIRS" | sed 's|/| |g'); do
+  p="$p$part"
+  if [ -L "$p" ]; then echo DIR_RESULT=symlink:$p; exit 1; fi
+  if [ -e "$p" ]; then
+    [ -d "$p" ] || { echo DIR_RESULT=not-dir:$p; exit 1; }
+  else
+    mkdir "$p" || { echo DIR_RESULT=mkdir-fail:$p; exit 1; }
+  fi
+  p="$p/"
+done
+if [ -n "$(ls -A "$DIRS" 2>/dev/null)" ]; then echo DIR_RESULT=non-empty; exit 1; fi
+echo DIR_OK=1
 tar -tf /tmp/snap.tar > /tmp/members.txt
 sort /tmp/members.txt | uniq -d | grep -q . && { echo SNAP_RESULT=duplicate-member; exit 1; }
 for spec in "$@"; do printf '%s\n' "${spec%%|*}"; done | sort > /tmp/approved.txt
