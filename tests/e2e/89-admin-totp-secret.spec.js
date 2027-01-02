@@ -3,10 +3,11 @@ const fs = require('fs');
 const { test, expect, request } = require('@playwright/test');
 const {
   BASE_URL, TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, login, loginAs, createLimitedAdmin,
-  apiPost, apiCsrfHeaders, csrfPost, pageRecords,
+  adminIdByName, apiPost, apiCsrfHeaders, csrfPost, pageRecords,
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { totpNow, waitForWindowAfter } = require('./fixtures/e768-totp');
+const { enableTotp } = require('./fixtures/e1007-totp');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
 const SECRET_MASKS = ['.totp-qr', '.totp-secret', '#qrImg', '#qrKey', '[data-e613-mask]'];
@@ -53,6 +54,13 @@ async function validCode(key, avoid = []) {
 
 const wrongCode = (key) => WRONG.find((code) => !nearby(key).includes(code));
 
+async function ok(res) {
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  expect(body.success).toBe(true);
+  return body.obj;
+}
+
 test.describe('admin TOTP secret', () => {
   test.describe.configure({ mode: 'serial' });
 
@@ -77,12 +85,6 @@ test.describe('admin TOTP secret', () => {
   // E-768: a code is accepted once per time window, so the next login of A needs a later window
   let lastWindowOfA;
 
-  async function ok(res) {
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    return body.obj;
-  }
-
   async function secretOf(id) {
     return (await ok(await apiPost(root, url + '/totpSecret', { form: { id } }))).key;
   }
@@ -101,12 +103,10 @@ test.describe('admin TOTP secret', () => {
 
     await createAccount(A);
     await ok(await apiPost(root, url + '/addOver', { form: { id: A.id, name: A.name, type: '1', api: 'true' } }));
-    await ok(await apiPost(root, url + '/changePassOver', { form: { id: A.id, pass: '', auth: 'true' } }));
-    K = await secretOf(A.id);
+    K = await enableTotp(root, A.id);
 
     await createAccount(C);
-    await ok(await apiPost(root, url + '/changePassOver', { form: { id: C.id, pass: '', auth: 'true' } }));
-    KC = await secretOf(C.id);
+    KC = await enableTotp(root, C.id);
 
     await ok(await apiPost(root, '/adminPage/remote/addGroupOver', { form: { name: GROUP, parentId: '' } }));
     const rows = (await (await root.get('/adminPage/remote/allTable')).json()).data;
@@ -331,8 +331,11 @@ test.describe('admin TOTP secret', () => {
 
       await button(accountRow(page, A.name), 'commonStr.editPass').click();
       await expect(modal(page).locator('#admin-pass-name')).toHaveValue(A.name);
-      await expect(selected('admin-pass-auth')).toHaveText(messages['commonStr.yes']);
-      await expect(modal(page).locator('#admin-pass')).toHaveValue('');
+      await expect(modal(page).getByText(messages['adminStr.twoStep'], { exact: true })).toHaveCount(0);
+      await expect(modal(page).getByRole('combobox')).toHaveCount(0);
+      for (const key of ['adminStr.passNew', 'loginStr.repeatPass']) {
+        await expect(modal(page).getByLabel(messages[key], { exact: true })).toHaveValue('');
+      }
       await modal(page).press('Escape');
       await expect(modal(page)).toHaveCount(0);
     });
@@ -376,9 +379,9 @@ test.describe('admin TOTP secret', () => {
     expect(first).not.toBeNull();
     await first.dispose();
 
-    await ok(await apiPost(root, url + '/changePassOver', { form: { id: A.id, pass: '', auth: 'false' } }));
-    await ok(await apiPost(root, url + '/changePassOver', { form: { id: A.id, pass: '', auth: 'true' } }));
-    const K2 = await secretOf(A.id);
+    await ok(await apiPost(root, url + '/totpDisable', { form: { id: A.id } }));
+    const K2 = await enableTotp(root, A.id);
+    expect((await secretOf(A.id)) === K2).toBe(true);
     expect(K2 === K).toBe(false);
 
     const stale = await loginAs(A.name, A.pass, await validCode(K, nearby(K2)));
@@ -388,5 +391,234 @@ test.describe('admin TOTP secret', () => {
     lastWindowOfA = Math.floor(Date.now() / 30000);
     expect(fresh).not.toBeNull();
     await fresh.dispose();
+  });
+});
+
+// E-1007：驗過碼才開啟、關閉自己的要驗碼、改密碼不動兩步驗證。每支自己準備帳號，互不影響
+test.describe('two-step verification endpoints', () => {
+  const SECRET = /[A-Z2-7]{32}/;
+  const previousNoCopyPrompt = process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+  const names = [];
+  const contexts = [];
+  let root;
+  let i18n;
+
+  test.beforeAll(async () => {
+    process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+    root = await loginAs(TEST_ADMIN, TEST_PASS);
+    expect(root).not.toBeNull();
+    i18n = (await (await root.get('/adminPage/i18n')).json()).obj.messages;
+  });
+
+  test.beforeEach(() => { test.setTimeout(150_000); });
+
+  test.afterEach(async () => {
+    for (const ctx of contexts.splice(0)) await ctx.dispose();
+    for (const name of names.splice(0)) {
+      const id = await adminIdByName(root, name);
+      if (id) await ok(await apiPost(root, url + '/del', { form: { id } }));
+    }
+  });
+
+  test.afterAll(async () => {
+    await root?.dispose();
+    if (previousNoCopyPrompt === undefined) delete process.env.PLAYWRIGHT_NO_COPY_PROMPT;
+    else process.env.PLAYWRIGHT_NO_COPY_PROMPT = previousNoCopyPrompt;
+  });
+
+  /** 業務失敗：HTTP 200、不快取、訊息與 status 照介面表 */
+  async function expectRefused(res, key, status = '500') {
+    expect(res.status()).toBe(200);
+    expect(res.headers()['cache-control']?.includes('no-store')).toBe(true);
+    const text = await res.text();
+    expect(SECRET.test(text), 'secret in response').toBe(false);
+    const body = JSON.parse(text);
+    expect(body.success).toBe(false);
+    expect(body.status).toBe(status);
+    expect(body.msg).toBe(i18n[key]);
+  }
+
+  const act = (api, action, form) => apiPost(api, `${url}/${action}`, { form });
+  const setup = async (id) => ok(await act(root, 'totpSetup', { id }));
+  const secretOf = async (id) => (await ok(await act(root, 'totpSecret', { id }))).key;
+  const authOf = async (id) => (await pageRecords(root, url, 1000)).find((row) => row.id === id).auth;
+
+  function newAccount(label) {
+    const account = { name: `e1007-${label}-${Date.now()}`, pass: fixturePass(`e1007-${label}`) };
+    names.push(account.name);
+    return account;
+  }
+
+  async function createAccount(label, { superAdmin = false } = {}) {
+    const account = newAccount(label);
+    account.id = await createLimitedAdmin(root, account);
+    if (superAdmin) await ok(await act(root, 'addOver', { id: account.id, name: account.name, api: 'false', type: '0' }));
+    return account;
+  }
+
+  async function session(name, pass, authCode) {
+    const api = await loginAs(name, pass, authCode);
+    expect(api !== null, 'signed in').toBe(true);
+    contexts.push(api);
+    return api;
+  }
+
+  async function expectLoginRefused(name, pass, authCode) {
+    const api = await loginAs(name, pass, authCode);
+    if (api) contexts.push(api);
+    expect(api === null, 'login refused').toBe(true);
+  }
+
+  async function anonymous() {
+    const api = await request.newContext({ baseURL: BASE_URL });
+    contexts.push(api);
+    return api;
+  }
+
+  test('totp endpoints separate csrf, exemption and permission', async () => {
+    const enabled = await createAccount('enabled');
+    const pending = await createAccount('pending');
+    const limited = await session(pending.name, pending.pass);
+    const anon = await anonymous();
+    await anon.get('/adminPage/login/getRemoteCode');
+    const { creditKey } = await ok(await anon.post('/adminPage/login/getCredit', {
+      form: { name: b64(TEST_ADMIN), pass: b64(TEST_PASS), code: b64(TEST_CAPTCHA), auth: '' },
+    }));
+    const key = await enableTotp(root, enabled.id);
+    expect(SECRET.test(key)).toBe(true);
+    const batch = await setup(pending.id);
+    const rows = async () => JSON.stringify(await pageRecords(root, url, 1000));
+    const before = await rows();
+
+    // 送的都是放行就會成功的內容，攔截失效時資料或批次一定會變
+    const endpoints = [
+      ['totpSetup', () => ({ id: pending.id }), 'commonStr.requestFailed'],
+      ['totpEnable', () => ({ id: pending.id, setupId: batch.setupId, code: totpNow(batch.key) }), 'commonStr.requestFailed'],
+      ['totpDisable', () => ({ id: enabled.id }), 'adminStr.totpNotEnabled'],
+    ];
+    for (const [action, form, missingKey] of endpoints) {
+      await test.step(action, async () => {
+        const target = `${url}/${action}`;
+        const read = async (res) => {
+          const text = await res.text();
+          expect(SECRET.test(text), 'secret in response').toBe(false);
+          return JSON.parse(text);
+        };
+        for (const headers of [{}, { 'X-CSRF-Token': 'e1007-wrong-token' }]) {
+          const res = await root.post(target, { headers, form: form() });
+          expect(res.status()).toBe(403);
+          await read(res);
+        }
+        await expectRefused(await root.post(target, { form: { ...form(), id: 'e1007-no-such-id', creditKey } }), missingKey);
+        const credit = await read(await anon.post(target, { form: { ...form(), creditKey }, maxRedirects: 0 }));
+        expect(credit.status).toBe('401');
+        const get = await root.get(target, { params: form() });
+        expect(get.status()).toBe(405);
+        await read(get);
+        expect((await read(await apiPost(limited, target, { form: form() }))).status).toBe('401');
+      });
+    }
+
+    expect((await rows()) === before, 'account list unchanged').toBe(true);
+    expect((await secretOf(enabled.id)) === key, 'key unchanged').toBe(true);
+    // 原本的批次還能用，代表上面沒有請求開過新批次
+    await ok(await act(root, 'totpEnable', { id: pending.id, setupId: batch.setupId, code: totpNow(batch.key) }));
+  });
+
+  test('setup enables only with the code of the same batch', async () => {
+    const account = await createAccount('setup');
+    const older = await setup(account.id);
+    const newer = await setup(account.id);
+    expect(older.key === newer.key).toBe(false);
+    const enable = (setupId, code) => act(root, 'totpEnable', { id: account.id, setupId, code });
+
+    await expectRefused(await enable(older.setupId, totpNow(older.key)), 'adminStr.totpLoadFailed', '410');
+    await expectRefused(await enable(older.setupId, totpNow(newer.key)), 'adminStr.totpLoadFailed', '410');
+    await expectRefused(await enable(newer.setupId, wrongCode(newer.key)), 'loginStr.backError6');
+    await expectRefused(await enable(newer.setupId, await validCode(older.key, nearby(newer.key))), 'loginStr.backError6');
+    expect(await authOf(account.id)).toBe(false);
+
+    const enabled = await enable(newer.setupId, totpNow(newer.key));
+    expect(SECRET.test(await enabled.text()), 'secret in response').toBe(false);
+    await ok(enabled);
+    expect(await authOf(account.id)).toBe(true);
+    expect((await secretOf(account.id)) === newer.key).toBe(true);
+    await expectLoginRefused(account.name, account.pass);
+    await session(account.name, account.pass, totpNow(newer.key));
+  });
+
+  test('own account needs a code to turn it off', async () => {
+    const account = await createAccount('self-off', { superAdmin: true });
+    const key = await enableTotp(root, account.id);
+    const own = await session(account.name, account.pass, totpNow(key));
+
+    await expectRefused(await act(own, 'totpDisable', { id: account.id }), 'loginStr.backError6');
+    await expectRefused(await act(own, 'totpDisable', { id: account.id, code: wrongCode(key) }), 'loginStr.backError6');
+    expect(await authOf(account.id)).toBe(true);
+    await ok(await act(own, 'totpDisable', { id: account.id, code: totpNow(key) }));
+    expect(await authOf(account.id)).toBe(false);
+    await session(account.name, account.pass);
+
+    await enableTotp(root, account.id);
+    expect(await authOf(account.id)).toBe(true);
+    await ok(await act(root, 'totpDisable', { id: account.id }));
+    expect(await authOf(account.id)).toBe(false);
+  });
+
+  test('self marks only the signed-in account', async () => {
+    const other = await createAccount('self', { superAdmin: true });
+    const own = await session(other.name, other.pass);
+    const list = async (api) => (await api.get(url + '/pageData', { params: { curr: 1, limit: 1000 } })).text();
+
+    for (const [api, name] of [[root, TEST_ADMIN], [own, other.name]]) {
+      const rows = JSON.parse(await list(api)).obj.records;
+      for (const row of rows) {
+        expect(Object.keys(row).sort()).toEqual(['api', 'auth', 'id', 'keySet', 'name', 'self', 'type']);
+      }
+      expect(rows.filter((row) => row.self !== false).map((row) => [row.name, row.self])).toEqual([[name, true]]);
+    }
+
+    const key = await enableTotp(root, other.id);
+    for (const api of [root, own]) expect((await list(api)).includes(key)).toBe(false);
+  });
+
+  test('new account signs in with the password set at creation', async () => {
+    const withPass = newAccount('with-pass');
+    const withoutPass = newAccount('without-pass');
+    const fields = ({ name }) => ({ name, api: 'false', type: '1' });
+    await ok(await act(root, 'addOver', { ...fields(withPass), pass: withPass.pass }));
+    await session(withPass.name, withPass.pass);
+
+    await ok(await act(root, 'addOver', fields(withoutPass)));
+    await expectLoginRefused(withoutPass.name, withoutPass.pass);
+    await expectLoginRefused(withoutPass.name, '');
+
+    const id = await adminIdByName(root, withPass.name);
+    const replaced = fixturePass('e1007-edit-pass');
+    await ok(await act(root, 'addOver', { ...fields(withPass), id, pass: replaced }));
+    await expectLoginRefused(withPass.name, replaced);
+    await session(withPass.name, withPass.pass);
+  });
+
+  test('changing the password keeps two-step verification', async () => {
+    const account = await createAccount('pass');
+    const change = async (label, auth) => {
+      const pass = fixturePass(`e1007-${label}`);
+      await ok(await act(root, 'changePassOver', { id: account.id, pass, auth }));
+      return pass;
+    };
+
+    // 帶 auth 也不會改變兩步驗證，兩個方向都要看
+    const first = await change('pass-1', 'true');
+    expect(await authOf(account.id)).toBe(false);
+    await session(account.name, first);
+
+    const key = await enableTotp(root, account.id);
+    const second = await change('pass-2', 'false');
+    expect(await authOf(account.id)).toBe(true);
+    expect((await secretOf(account.id)) === key).toBe(true);
+    await expectLoginRefused(account.name, first, totpNow(key));
+    await expectLoginRefused(account.name, second);
+    await session(account.name, second, totpNow(key));
   });
 });

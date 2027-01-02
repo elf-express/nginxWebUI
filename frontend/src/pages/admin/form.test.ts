@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cascadeGroups, toTreeData, validateAdmin } from './form'
+import { cascadeGroups, checkPasswords, toTreeData, validateAdmin } from './form'
 
 it.each(['', '  '])('rejects a blank admin name %j', name => {
   expect(validateAdmin({ id: '', name, api: false, type: 0, parentId: [] })).toBe('loginStr.error1')
@@ -7,6 +7,20 @@ it.each(['', '  '])('rejects a blank admin name %j', name => {
 
 it('accepts a name with special characters', () => {
   expect(validateAdmin({ id: '', name: '<b>&#?', api: false, type: 0, parentId: [] })).toBeNull()
+})
+
+it.each([
+  ['both are blank', '', '', { field: 'pass', key: 'loginStr.error2' }],
+  ['only the repeat is filled in', '', 'Abcd1234', { field: 'pass', key: 'loginStr.error2' }],
+  ['the repeat is blank', 'abcd', '', { field: 'repeat', key: 'loginStr.error2' }],
+  ['they differ, before checking strength', 'abcd', 'abce', { field: 'repeat', key: 'loginStr.error3' }],
+  ['they match but are weak', 'abcd', 'abcd', { field: 'pass', key: 'loginStr.tips' }],
+])('rejects the passwords when %s', (_, pass, repeat, expected) => {
+  expect(checkPasswords(pass, repeat)).toEqual(expected)
+})
+
+it('accepts two matching strong passwords', () => {
+  expect(checkPasswords('Abcd1234', 'Abcd1234')).toBeNull()
 })
 
 it('maps group names, values and nested groups to TreeSelect nodes', () => {

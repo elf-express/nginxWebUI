@@ -4,6 +4,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test, expect } = require('@playwright/test');
 const { login, apiPost, createLimitedAdmin, csrfHeaders, fixturePass, newSessionAs, TEST_DATA_DIR } = require('./helpers');
+const { enableTotp } = require('./fixtures/e1007-totp');
 
 const DB_FILE = path.join(TEST_DATA_DIR, 'sqlite.db');
 
@@ -498,9 +499,7 @@ test.describe('admin totp secret', () => {
     let id;
     try {
       id = await createLimitedAdmin(page.request, account);
-      const enabled = await (await apiPost(page.request, url + '/changePassOver', { form: { id, pass: '', auth: 'true' } })).json();
-      expect(enabled.success).toBe(true);
-      const K = (await (await apiPost(page.request, url + '/totpSecret', { form: { id } })).json()).obj?.key;
+      const K = await enableTotp(page.request, id);
       expect(Boolean(K)).toBe(true);
 
       // 一律比布林，失敗訊息才不會印出頁面內容

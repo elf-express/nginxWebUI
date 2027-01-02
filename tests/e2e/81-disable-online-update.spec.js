@@ -246,6 +246,11 @@ test.describe('release download', () => {
         json.obj.update = { version: '9.9.9', url };
         await route.fulfill({ response, json });
       });
+      // 已裝升版服務的單機；視窗本身由 159 驗
+      await page.route('**/adminPage/update/status', route => route.fulfill({ json: { success: true, obj: {
+        jobId: null, state: 'idle', from: null, to: null, steps: [], reason: null, warnings: [], backupPath: null, nodes: null,
+        syncPaused: false, installed: true, codeRequired: false,
+      } } }));
     }
     await page.goto('/adminPage/server');
     await expect(page.locator('#adminShellApp header')).toBeVisible();
@@ -256,10 +261,15 @@ test.describe('release download', () => {
     await expect(link).toHaveAttribute('href', url);
     await expect(link).toHaveAttribute('target', '_blank');
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    await expect(link).toHaveText(messages['commonStr.newVersion'] + ' 9.9.9 ' + messages['commonStr.goDownload']);
+    await expect(link).toHaveText(messages['shellStr.upgradeNotes']);
   }
 
-  async function opensOnce(activate) {
+  const noticeText = () => messages['shellStr.upgradeNotice'].replace('{0}', '9.9.9');
+  const dialog = () => page.getByRole('dialog', { name: messages['shellStr.upgradeTitle'], exact: true });
+  const dialogLink = () => dialog().locator('a[data-shell-update-link]');
+
+  /** 執行動作並回傳期間送出的後台 POST 與開出的分頁 */
+  async function watchPage(run) {
     const posts = [], popups = [];
     const onRequest = req => {
       if (req.method() === 'POST' && req.url().includes('/adminPage/')) posts.push(req.url());
@@ -268,10 +278,7 @@ test.describe('release download', () => {
     page.on('request', onRequest);
     page.on('popup', onPopup);
     try {
-      const [popup] = await Promise.all([page.waitForEvent('popup'), activate()]);
-      await popup.waitForLoadState();
-      expect(popup.url()).toBe(url);
-      expect(popups).toHaveLength(1);
+      await run(popups);
       expect(posts).toEqual([]);
     } finally {
       page.off('request', onRequest);
@@ -280,27 +287,53 @@ test.describe('release download', () => {
     }
   }
 
+  async function opensOnce(activate) {
+    await watchPage(async popups => {
+      const [popup] = await Promise.all([page.waitForEvent('popup'), activate()]);
+      await popup.waitForLoadState();
+      expect(popup.url()).toBe(url);
+      expect(popups).toHaveLength(1);
+    });
+  }
+
+  /** 點提示只開視窗，不連出去；Release 連結在視窗裡 */
+  async function opensWindow(activate) {
+    await watchPage(async popups => {
+      await activate();
+      await checkLink(dialogLink());
+      expect(popups).toEqual([]);
+    });
+  }
+
   test('vue shell shows release link', async () => {
     await render();
-    const link = page.locator('#adminShellApp header a[data-shell-update-link]');
-    await checkLink(link);
+    const notice = page.locator('#adminShellApp header button[data-shell-update]');
+    await expect(notice).toHaveText(noticeText());
+    await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
+    await opensWindow(() => notice.click());
     await capture('wide');
-    await opensOnce(() => link.click());
+    await opensOnce(() => dialogLink().click());
   });
 
   test('compact shell menu shows release link', async () => {
     await render({ compact: true });
     const more = page.getByRole('button', { name: messages['shellStr.more'], exact: true });
-    const link = page.locator('.shell-more-dropdown a[data-shell-update-link]');
+    const notice = page.locator('.shell-more-dropdown [data-shell-update]');
+    const row = page.locator('.shell-more-dropdown').getByRole('menuitem').filter({ has: page.locator('[data-shell-update]') });
     await more.click();
-    await checkLink(link);
+    await expect(notice).toHaveText(noticeText());
+    await expect(page.locator('a[data-shell-update-link]')).toHaveCount(0);
+    // 點在列的邊緣也要有作用
+    await opensWindow(() => row.click({ position: { x: 3, y: 8 } }));
+    await expect(notice).toBeHidden();
     await capture('compact');
-    await opensOnce(() => page.locator('.shell-more-dropdown li').filter({ has: page.locator('a[data-shell-update-link]') }).click({ position: { x: 3, y: 8 } }));
-    await expect(link).toBeHidden();
+    await opensOnce(() => dialogLink().click());
+    await dialogLink().press('Escape');
+    await expect(dialog()).toBeHidden();
     await more.click();
-    await checkLink(link);
-    await opensOnce(() => link.press('Enter'));
-    await expect(link).toBeHidden();
+    await opensWindow(() => row.press('Enter'));
+    await expect(notice).toBeHidden();
+    await opensOnce(() => dialogLink().press('Enter'));
   });
 
   test('no auto update functions remain', async () => {
@@ -312,6 +345,11 @@ test.describe('release download', () => {
 
   test('english download text has no CJK', async () => {
     await setLang(page, 'en_US');
-    expect((await dictionary(page)).messages['commonStr.goDownload']).toBe('Download');
+    const english = (await dictionary(page)).messages;
+    expect(english['commonStr.goDownload']).toBe('Download');
+    for (const [key, text] of [['shellStr.upgradeNotice', 'New version {0}'], ['shellStr.upgradeNotes', 'View what is new']]) {
+      expect(english[key], key).toBe(text);
+      expect(english[key], key).not.toMatch(/[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/);
+    }
   });
 });

@@ -1,0 +1,2 @@
+- [Linear Spec E-1006](https://linear.app/elf-express/issue/E-1006)
+- [Linear Plan E-1008](https://linear.app/elf-express/issue/E-1008)

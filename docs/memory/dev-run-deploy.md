@@ -77,6 +77,73 @@ Orca 的「Run on」選單只讀主要 checkout 的 `orca.yaml`。分支上的 d
 
 IDE：Main class `com.cym.NginxWebUI` · Program args `--server.port=8080 --project.home=./dev-home/` · JVM args `-Dfile.encoding=UTF-8`。
 
+### 基礎開發環境（沙盒）
+
+開發電腦：**192.168.25.236** 與 **192.168.25.237**（帳號 `elf`，SSH 金鑰登入）。每張單在開發電腦上
+從基礎映像開一個沙盒：程式碼以 bind mount 掛入容器、每單自己的 postgres；PR 合併或關單時拆除。
+
+- **基礎映像**：`nginxwebui-dev:1.58.2`（建置檔 [docker/dev.Dockerfile](../../docker/dev.Dockerfile)，
+  建置指令見檔頭註解）。內容：Playwright `v1.58.2-noble` 基底（內建 Node 與 Chromium 等 Playwright 瀏覽器）、
+  JDK 17（temurin）、Maven 3.9、jq。
+- **沙盒 compose**：[docker/dev-sandbox.compose.yml](../../docker/dev-sandbox.compose.yml)，
+  每張單以單號為 compose project 名拉起（`-p <單號>`），內含 dev 服務與 postgres 18.6（elf-stack 釘 minor）。
+- **多張單隔離**：project 名帶單號，每單自己的 postgres 資料卷與資料庫，互不共用；
+  埠一律不 publish 到主機，只在沙盒網路內連（dev 裡連 `jdbc:postgresql://postgres:5432/...`）。
+  Maven `~/.m2` 與 npm 快取跨沙盒共用（bind mount 開發機的 `nginxwebui-dev-cache/` 目錄到
+  映像內 uid 1000（ubuntu）使用者的 HOME `/home/ubuntu`，`down -v` 刪不到，不必重建依賴）。
+  沙盒 dev 以非 root（uid 1000）執行，對齊 CI runner；5 支明寫「要用一般使用者跑」的 JUnit
+  也因此照常可跑。
+
+**啟用**（在該單工作樹的 `docker/` 目錄；`SANDBOX_WORKTREE` 預設掛本工作樹，從別處執行時帶絕對路徑。
+`SANDBOX_POSTGRES_PASSWORD` 是必帶環境變數，先在 shell export 一次，後面 `up`／`exec`／`down` 都吃得到）：
+
+```bash
+export SANDBOX_POSTGRES_PASSWORD=<自訂弱值>   # 沙盒資料庫必帶；不預設在檔案裡（密碼不進版控）
+docker build -t nginxwebui-dev:1.58.2 -f dev.Dockerfile .        # 基礎映像沒建過才需要
+docker compose -f dev-sandbox.compose.yml -p <單號> up -d
+docker compose -f dev-sandbox.compose.yml -p <單號> exec dev bash # 進沙盒
+```
+
+> `SANDBOX_POSTGRES_PASSWORD` 帶什麼值都行（開發用弱值即可，沙盒資料庫不 publish 埠、只在沙盒網路內連）；
+> E2E 跑 PostgreSQL 時 `E2E_PG_PASS` 帶同一個值。
+
+> **沙盒工作樹請用一般 clone**（`.git` 是樹內目錄）：git worktree 的 `.git` 是指回主倉庫的
+> gitdir 檔，只掛工作樹時主倉庫 `.git` 不在容器內，容器內 `git status` 會壞
+> （fatal: not a git repository）。要用 Orca worktree 開發時，沙盒工作樹用一般 clone，或進沙盒後再 clone。
+
+**驗證**（沙盒容器內）：
+
+```bash
+java -version                 # JDK 17
+mvn -version                  # Maven 3.9
+node -v
+ls /ms-playwright | grep chromium   # 映像內建瀏覽器（如 chromium-1208）
+```
+
+> 映像只內建瀏覽器，**不含全域 playwright 套件**：`npx playwright --version` 要在 `npm ci`
+> 之後跑（顯示專案釘的 1.58.2）；在乾淨容器裡 bare `npx` 會上網抓最新版，不是映像的版本。
+
+**起 jar 跑 E2E**（沙盒容器內，working_dir `/worktree`；E2E 的 global-setup 自己起 jar，
+postgres 連沙盒自己的 postgres，不 publish 埠）：
+
+```bash
+mvn -B -q clean package -DskipTests          # 打包 jar（會跑前端 build）
+E2E_DB=postgresql \
+E2E_PG_URL='jdbc:postgresql://postgres:5432/nginxwebui' \
+E2E_PG_USER=nginxwebui E2E_PG_PASS=<同 SANDBOX_POSTGRES_PASSWORD> \
+npm run test:fast                            # headless 全套，同 CI 跑法；不帶 E2E_DB 就是 SQLite
+```
+
+> 沙盒冷啟動（剛拉起或快取冷的機器）起 jar 較慢，超過預設 20 秒的啟動等待會報
+> 「App failed to start within timeout」；此時帶 `E2E_START_TIMEOUT_MS=90000`
+> （上限可放寬，見 `tests/e2e/helpers.js`）。跑過一次後通常不需要。
+
+> `npm run test:pg` 不適用沙盒：它會用 docker 另起 postgres 容器，沙盒容器裡沒有 docker；
+> 要跑 PostgreSQL 就像上面用 `E2E_DB=postgresql` 指向沙盒自己的 postgres。
+
+**拆除**：PR 合併或關單時，在 `docker/` 目錄執行
+`docker compose -f dev-sandbox.compose.yml -p <單號> down -v`（`-v` 連同這張單的 postgres 資料卷一起刪）。
+
 ## Run
 
 **最小啟動（SQLite，port 8080）：**
@@ -96,7 +163,7 @@ java -jar -Dfile.encoding=UTF-8 target/nginxWebUI-<version>.jar --server.port=80
 - 關閉 GeoIP 自動下載：`--project.skipGeoipFetch=true`（預設開啟；排程不再下載 mmdb，E2E 與離線環境用，手動下載不受影響）
 - 關閉 ASN 目錄排程同步：`--project.skipAsnMetaSync=true`（預設開啟；排程不再下載 as.json，E2E 與離線環境用，手動同步不受影響）
 - 關閉每小時換新節點 creditKey：`--project.skipCreditRenew=true`（預設開啟；E2E 用，正式環境不要帶，否則節點的 key 7 天後失效）
-- 跳過引導：`--init.admin=admin --init.pass=admin123 --init.api=true`
+- 跳過引導：`--init.admin=<自訂> --init.pass=<自訂> --init.api=true`
   > 注意：`--init.*` 只在 DB 還沒有任何管理員時生效。自 5.1.0 起 compose 的 `BOOT_OPTIONS` 不再內建 `--init.admin/pass`（首次走 UI 引導）。
 - nginx 文件 MCP：`--mcp.token=<token>`（不設就完全不啟用，見 [mcp.md](mcp.md)）
 

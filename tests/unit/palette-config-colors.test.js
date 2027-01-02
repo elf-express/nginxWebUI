@@ -14,8 +14,8 @@ const FILES = [
   `${PAGES}/siteResource/WwwFormModal.vue`,
   `${PAGES}/stream/GuideModal.vue`,
   `${PAGES}/server/LocationRowsEditor.vue`,
-  ...['AiSettingCard', 'BrandLogoCard'].map(name => `${PAGES}/admin/${name}.vue`),
-  ...['BlockEditorModal', 'CodePane', 'CommandOutput', 'DiffModal', 'MailSettingModal', 'NginxResultView', 'PreviewModal', 'TemplatePicker']
+  ...['AiSettingCard', 'BrandLogoCard', 'SmtpSettingCard'].map(name => `${PAGES}/admin/${name}.vue`),
+  ...['BlockEditorModal', 'CodePane', 'CommandOutput', 'DiffModal', 'NginxResultView', 'PreviewModal', 'TemplatePicker']
     .map(name => `${SHARED}/${name}.vue`),
 ];
 

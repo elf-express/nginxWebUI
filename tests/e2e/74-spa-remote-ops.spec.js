@@ -536,33 +536,31 @@ async function mailApi(page, path, form = {}) {
   return body.obj;
 }
 
-async function monitorDialog(page) {
+const SMTP_FORM = { mail_host: 'smtp.e547.test', mail_port: '2525', mail_from: 'a@e547.test', mail_user: 'e547-user', mail_interval: '7' };
+
+/** 「管理員管理」頁的 SMTP 設定卡片：SMTP、收件人與「Nginx 停止時寄信」的開關 */
+async function smtpCard(page) {
   const dict = await page.request.get('/adminPage/i18n', { headers: { 'X-Local-Page': 'remote' } });
   const { messages } = (await dict.json()).obj;
-  await page.goto(endpoint);
-  const button = page.locator('.spa-toolbar [data-action=monitor]');
-  const modal = page.locator('.ant-modal-content:visible:has(#monitor-mail)');
-  const mail = modal.locator('#monitor-mail');
-  const select = modal.locator('.ant-select:has(#monitor-switch)');
-  const state = select.locator('.ant-select-selection-item');
-  const submit = modal.locator('.ant-modal-footer .ant-btn-primary');
-  const smtp = page.locator('.ant-modal-content:visible:has(#mail_host)');
+  const card = page.locator('#smtp-card');
+  const mail = card.locator('#mail_recipient');
+  const master = card.locator('#mail_master');
+  const save = card.locator('#smtp-save');
+  const alert = card.locator('#smtp-alert');
   async function open() {
-    await expect(button).toHaveText(messages['remoteStr.nginxMonitor']);
-    await button.click();
-    await expect(modal.locator('.ant-modal-title')).toHaveText(messages['remoteStr.nginxMonitor']);
+    await page.goto('/adminPage/admin');
+    await expect(card.locator('#smtp-title')).toHaveText(messages['mailStr.settingTitle']);
+    await expect(mail).toBeVisible();
   }
   async function toggle(on) {
-    await select.locator('.ant-select-selector').click();
-    await page.locator('.ant-select-dropdown:visible .ant-select-item-option').nth(on ? 1 : 0).click();
-    await expect(state).toHaveText(messages[on ? 'commonStr.open' : 'commonStr.close']);
+    await master.click();
+    await expect(master).toBeChecked({ checked: on });
   }
-  const action = key => modal.getByRole('button', { name: messages['remoteStr.' + key], exact: true }).click();
   await open();
-  return { button, modal, mail, state, submit, smtp, messages, open, toggle, action };
+  return { card, mail, master, save, alert, messages, open, toggle };
 }
 
-monitorTest('toolbar opens cmd and asyc for both roles and monitor for super admin', async ({ page, limited }) => {
+monitorTest('toolbar opens cmd and asyc for both roles and has no monitor button', async ({ page, limited }) => {
   for (const p of [page, limited]) {
     const ui = await operations(p, 'cmd');
     const bar = p.locator('.spa-toolbar');
@@ -571,52 +569,52 @@ monitorTest('toolbar opens cmd and asyc for both roles and monitor for super adm
     await ui.close();
     await ui.open('asyc');
     await ui.close();
-    if (p === limited) {
-      await expect(bar.locator('[data-action=monitor]')).toHaveCount(0);
-      continue;
-    }
-    await bar.locator('[data-action=monitor]').click({ timeout: 5000 });
-    await expect(p.locator('.ant-modal:visible .ant-modal-title')).toHaveText(ui.t('nginxMonitor'));
+    await expect(bar.locator('[data-action=monitor]')).toHaveCount(0);
   }
 });
 
-monitorTest('monitor dialog loads saves and errors', async ({ page, settings }) => {
+monitorTest('recipients and the switch load save and error', async ({ page, settings, smtpPassword }) => {
   expect(settings.nginxMonitor).toBe('false');
-  const ui = await monitorDialog(page);
-  await expect(ui.state).toHaveText(ui.messages['commonStr.close']);
+  await mailApi(page, 'updateMailSetting', { ...SMTP_FORM, mail_ssl: 'false', mail_pass: smtpPassword ?? '' });
+  const ui = await smtpCard(page);
+  await expect(ui.master).not.toBeChecked();
   await expect(ui.mail).toHaveAttribute('placeholder', ui.messages['remoteStr.mailMany']);
   await ui.mail.fill('a@b.c');
   await ui.toggle(true);
-  await ui.submit.click();
-  await expect(ui.modal).toBeHidden();
+  await ui.save.click();
+  await expect(ui.alert).toContainText(ui.messages['mailStr.saved']);
   await ui.open();
   await expect(ui.mail).toHaveValue('a@b.c');
-  await expect(ui.state).toHaveText(ui.messages['commonStr.open']);
-  await ui.modal.locator('.ant-modal-footer .ant-btn-default').click();
-  await expect(ui.modal).toBeHidden();
+  await expect(ui.master).toBeChecked();
   await page.route('**/remote/nginxStatus', route => route.fulfill({ status: 500 }));
-  await ui.button.click();
-  await expect(page.locator('.ant-message-error')).toHaveText(ui.messages['commonStr.errorInfo']);
-  await expect(page.locator('.ant-modal:visible')).toHaveCount(0);
+  await page.reload();
+  await expect(ui.card.locator('#smtp-error')).toContainText(ui.messages['mailStr.loadFailed']);
+  await expect(ui.mail).toHaveCount(0);
 });
 
-monitorTest('monitor mail check only when on', async ({ page, settings }) => {
+monitorTest('malformed recipients are not sent and blank ones only when off', async ({ page, settings, smtpPassword }) => {
+  await mailApi(page, 'updateMailSetting', { ...SMTP_FORM, mail_ssl: 'false', mail_pass: smtpPassword ?? '' });
   const requests = [];
   page.on('request', req => { if (req.url().endsWith('/remote/nginxOver')) requests.push(req.postData()); });
-  const ui = await monitorDialog(page);
+  const ui = await smtpCard(page);
+  const help = ui.card.locator('#mail_recipient-help');
   await ui.toggle(true);
   await ui.mail.fill('abc');
-  await ui.submit.click();
-  await expect(page.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
+  await ui.save.click();
+  await expect(help).toHaveText(ui.messages['remoteStr.emailTips']);
+  expect(requests).toEqual([]);
+  await ui.mail.clear();
+  await expect(help).toHaveCount(0);
+  await ui.save.click();
+  await expect(help).toHaveText(ui.messages['mailStr.needRecipient']);
   expect(requests).toEqual([]);
   await ui.toggle(false);
-  await ui.mail.clear();
-  await ui.submit.click();
-  await expect(ui.modal).toBeHidden();
+  await ui.save.click();
+  await expect(ui.alert).toContainText(ui.messages['mailStr.saved']);
   expect(requests).toEqual(['mail=&nginxMonitor=false']);
   await ui.open();
   await expect(ui.mail).toHaveValue('');
-  await expect(ui.state).toHaveText(ui.messages['commonStr.close']);
+  await expect(ui.master).not.toBeChecked();
 });
 
 async function expectMailDenied(limited, path, form = {}) {
@@ -630,11 +628,11 @@ async function expectMailDenied(limited, path, form = {}) {
 
 monitorTest('test mail flows', async ({ page, limited, settings }) => {
   await mailApi(page, 'updateMailSetting', { mail_host: '', mail_port: '', mail_from: '', mail_user: '', mail_pass: '', mail_ssl: 'false', mail_interval: '' });
-  const ui = await monitorDialog(page);
+  const ui = await smtpCard(page);
   const confirm = page.locator('.ant-modal-confirm:visible');
   async function send(value) {
     await ui.mail.fill(value);
-    await ui.action('testMail');
+    await ui.card.getByRole('button', { name: ui.messages['remoteStr.testMail'], exact: true }).click();
     await expect(confirm).toContainText(ui.messages['remoteStr.testSend']);
     await confirm.locator('.ant-btn-primary').click();
     await expect(confirm).toBeHidden();
@@ -642,34 +640,35 @@ monitorTest('test mail flows', async ({ page, limited, settings }) => {
   let requests = 0;
   page.on('request', req => { if (req.url().endsWith('/admin/testMail')) requests++; });
   await send('abc');
-  await expect(page.locator('.ant-message-warning')).toHaveText(ui.messages['remoteStr.emailTips']);
+  await expect(ui.card.locator('#mail_recipient-help')).toHaveText(ui.messages['remoteStr.emailTips']);
   expect(requests).toBe(0);
   const response = page.waitForResponse('**/admin/testMail');
   await send('a@b.c');
   const body = await (await response).json();
   expect(body.success).toBe(false);
   expect(body.msg).toBeTruthy();
-  await expect(page.locator('.ant-message-error')).toHaveText(body.msg);
+  // 卡片已寫明測試失敗，後端訊息開頭的「錯誤:」不重複顯示
+  const reason = body.msg.replace(ui.messages['commonStr.error'] + ':', '').trim();
+  await expect(ui.alert).toHaveText(ui.messages['mailStr.testFailed'].replace('{0}', () => reason));
   expect(requests).toBe(1);
   await expectMailDenied(limited, 'testMail', { mail: 'a@b.c' });
 });
 
 monitorTest('smtp super admin only', async ({ page, limited, settings, nodes, smtpPassword }) => {
-  const form = { mail_host: 'smtp.e547.test', mail_port: '2525', mail_from: 'a@e547.test', mail_user: 'e547-user', mail_interval: '7' };
+  const form = { ...SMTP_FORM };
   await mailApi(page, 'updateMailSetting', { ...form, mail_ssl: 'false', mail_pass: '' });
   async function edit(port, password) {
-    const ui = await monitorDialog(page);
-    await ui.action('setSmtp');
-    for (const [key, value] of Object.entries(form)) await expect(ui.smtp.locator('#' + key)).toHaveValue(value);
-    await expect(ui.smtp.locator('.ant-select:has(#mail_ssl) .ant-select-selection-item')).toHaveText(ui.messages['commonStr.close']);
-    await expect(ui.smtp.locator('#mail_pass')).toHaveValue('');
-    await expect(ui.smtp.locator('.mail-hint')).toHaveText(ui.messages[password ? 'mailStr.passUnset' : 'mailStr.passSet']);
-    if (password) await ui.smtp.locator('#mail_pass').fill(password);
-    await ui.smtp.locator('#mail_port').fill(port);
-    await ui.smtp.locator('.ant-modal-footer .ant-btn-primary').click();
-    await expect(ui.smtp).toBeHidden();
-    await ui.action('setSmtp');
-    await expect(ui.smtp.locator('#mail_port')).toHaveValue(port);
+    const ui = await smtpCard(page);
+    for (const [key, value] of Object.entries(form)) await expect(ui.card.locator('#' + key)).toHaveValue(value);
+    await expect(ui.card.locator('.ant-select:has(#mail_ssl) .ant-select-selection-item')).toHaveText(ui.messages['commonStr.close']);
+    await expect(ui.card.locator('#mail_pass')).toHaveValue('');
+    await expect(ui.card.locator('#mail_pass-hint')).toHaveText(ui.messages[password ? 'mailStr.passUnset' : 'mailStr.passSet']);
+    if (password) await ui.card.locator('#mail_pass').fill(password);
+    await ui.card.locator('#mail_port').fill(port);
+    await ui.save.click();
+    await expect(ui.alert).toContainText(ui.messages['mailStr.saved']);
+    await ui.open();
+    await expect(ui.card.locator('#mail_port')).toHaveValue(port);
     form.mail_port = port;
   }
   await edit('2626', smtpPassword);
@@ -683,25 +682,22 @@ monitorTest('smtp super admin only', async ({ page, limited, settings, nodes, sm
     expect((await post(page, 'change', { id: 'local' })).success).toBe(true);
   }
   expect((await mailApi(page, 'getMailSetting')).mail_port).toBe('2727');
-  expect(node.server.calls.filter(call => call.path.endsWith('/updateMailSetting'))).toHaveLength(0);
+  // 卡片一次存兩個端點，都只寫本機
+  expect(node.server.calls.filter(call => /\/(updateMailSetting|nginxOver)$/.test(call.path))).toHaveLength(0);
 });
 
-test('english monitor and smtp texts', async ({ page, nodes }) => {
+test('english smtp card texts', async ({ page, nodes }) => {
   const original = (await dictionary(page)).lang;
   const setLang = async lang => {
     expect((await (await csrfPost(page, '/adminPage/login/changeLang', { form: { lang } })).json()).success).toBe(true);
   };
   try {
     await setLang('en_US');
-    const ui = await monitorDialog(page);
-    await ui.action('setSmtp');
-    await expect(ui.smtp.locator('#mail_host')).toBeVisible();
-    for (const modal of [ui.modal, ui.smtp]) {
-      await expect(modal).not.toContainText(/[\u3400-\u9fff]/);
-      for (const placeholder of await modal.locator('[placeholder]').evaluateAll(els => els.map(el => el.placeholder))) {
-        expect(placeholder).not.toMatch(/[\u3400-\u9fff]/);
-      }
-    }
+    const { card } = await smtpCard(page);
+    await expect(card).not.toContainText(/[\u3400-\u9fff]/);
+    const placeholders = await card.locator('[placeholder]').evaluateAll(els => els.map(el => el.placeholder));
+    expect(placeholders.filter(Boolean)).not.toEqual([]);
+    for (const placeholder of placeholders) expect(placeholder).not.toMatch(/[\u3400-\u9fff]/);
   } finally {
     await setLang(original);
   }

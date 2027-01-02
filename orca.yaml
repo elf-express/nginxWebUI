@@ -20,6 +20,11 @@ scripts:
     mvn -B -q package -DskipTests
     if [ -f "$ORCA_ROOT_PATH/docker/.env" ]; then cp "$ORCA_ROOT_PATH/docker/.env" docker/; fi
 
+  # 開發沙盒環境（每張單以單號為 compose project 名拉起，程式碼 bind mount、每單自己的 postgres）：
+  # 啟用與拆除見 docker/dev-sandbox.compose.yml 檔頭用法，以及 docs/memory/dev-run-deploy.md
+  # 「基礎開發環境（沙盒）」小節。基礎映像（docker/dev.Dockerfile）的建置與沙盒實機驗證
+  # 在開發電腦（192.168.25.236 / .237）進行，不屬於這個 setup 腳本。
+
 environmentRecipes:
   # An existing machine on your own network, reached over SSH. Orca dials in
   # itself; no server runs on the host and nothing is created or removed, so

@@ -1,0 +1,84 @@
+# 每張單一個開發沙盒（基礎映像建置檔：dev.Dockerfile；完整說明見
+# docs/memory/dev-run-deploy.md「基礎開發環境（沙盒）」小節）。
+#
+# 用法（在 docker/ 目錄執行；project 名由 -p 帶單號，不寫死在檔案裡）：
+#   docker build -t nginxwebui-dev:1.58.2 -f dev.Dockerfile .        # 基礎映像沒建過才需要
+#   docker compose -f dev-sandbox.compose.yml -p <單號> up -d          # 以單號開沙盒
+#   docker compose -f dev-sandbox.compose.yml -p <單號> exec dev bash # 進沙盒
+#   docker compose -f dev-sandbox.compose.yml -p <單號> down -v      # 拆除（-v 連資料卷一起刪）
+#
+# SANDBOX_WORKTREE（這張單的工作樹，bind mount 進 dev 容器）：
+#   預設 ..＝本 compose 檔的上一層，也就是這張單工作樹的根（在該工作樹的 docker/ 執行即可）；
+#   從其他目錄執行時帶絕對路徑：SANDBOX_WORKTREE=/path/to/<單號>-worktree docker compose ...
+#   ⚠ 工作樹的 .git 必須是「在樹內的目錄」（一般 clone／主 checkout）：
+#   git worktree（.git 是指回主倉庫的 gitdir 檔）只掛工作樹時主倉庫 .git 不在容器內，
+#   容器內 git 會壞（fatal: not a git repository）——要用 Orca worktree 開發時，
+#   沙盒工作樹請用一般 clone，或進沙盒後 git clone。
+#
+# 隔離：每張單一個 project（單號），容器、網路、postgres 資料卷都帶 project 前綴各自獨立，
+#       每單自己的資料庫，不共用；埠一律不 publish 到主機，只在沙盒網路內連
+#       （dev 裡連 jdbc:postgresql://postgres:5432/<SANDBOX_POSTGRES_DB>）。
+# 共用：Maven ~/.m2 與 npm 快取跨沙盒共用——bind mount 開發機固定目錄
+#       SANDBOX_CACHE（預設 /home/elf/nginxwebui-dev-cache），down -v 不會刪到。
+#       dev 以 uid 1000（映像內建 ubuntu 用戶）非 root 執行；開發機 checkout 與
+#       SANDBOX_CACHE 目錄的擁有者都要是 uid 1000。
+#
+# 首次準備（每台開發機做一次）：
+#   mkdir -p /home/elf/nginxwebui-dev-cache/{m2,npm} && chown -R 1000:1000 /home/elf/nginxwebui-dev-cache
+#   並確認這張單的工作樹擁有者是 uid 1000（開發機帳號 elf 通常就是）。
+
+services:
+  dev:
+    image: nginxwebui-dev:1.58.2
+    # 非 root 執行（對齊 CI runner）：部分 JUnit 斷言明寫「要用一般使用者跑」，
+    # root 下 chmod 擋不住寫入會失敗；uid 1000＝映像內建 ubuntu 用戶，
+    # 也正好是開發機上 checkout 的擁有者（bind mount 可寫）。
+    user: "1000:1000"
+    volumes:
+      # 這張單的工作樹掛進容器；working_dir 就是掛載點。
+      - ${SANDBOX_WORKTREE:-..}:/worktree
+      # 專案層級共用快取（bind mount 開發機的固定目錄，SANDBOX_CACHE 指到它）。
+      # 不用具名 volume：down -v 會把「本 project 使用中」的 volume 一起刪，固定名稱也不例外，
+      # 共用快取會被誤刪；bind mount 到 project 外的路徑 down -v 碰不到。
+      # 目錄擁有者須為 uid 1000（開發機上一次性：mkdir -p … && chown -R 1000:1000 …）。
+      # 掛載點＝映像內 uid 1000 使用者（ubuntu）的 HOME：v1.58.2-noble 的 uid 1000 是
+      # /home/ubuntu（pwuser 是 uid 1001）；Maven/npm 都以該 HOME 讀寫快取，掛錯家目錄快取會完全失效。
+      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/m2:/home/ubuntu/.m2
+      - ${SANDBOX_CACHE:-/home/elf/nginxwebui-dev-cache}/npm:/home/ubuntu/.npm
+    working_dir: /worktree
+    # 沙盒是長駐容器，讓人 exec 進去工作；init: true 幫忙回收殭屍進程。
+    init: true
+    command: sleep infinity
+    environment:
+      # .236/.237 既有慣例：Playwright 1.58.2 沒有 Ubuntu 26.04 的瀏覽器下載項，鎖 ubuntu24.04-x64。
+      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
+      # 瀏覽器已內建在基礎映像的 /ms-playwright，直接使用、不重複下載。
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    # elf-stack 釘 minor：18.6（CI 用的 18-alpine 是既有值；沙盒照 elf-stack 表值 18.6，貼近團隊環境）。
+    image: postgres:18.6
+    environment:
+      # 沙盒不放正式環境密碼：預設值是開發用弱值，要換用環境變數帶
+      # （與 tests/e2e/helpers.js 的 E2E_PG_PASS 預設同一組，埠不 publish、只在沙盒網路內連）。
+      POSTGRES_DB: ${SANDBOX_POSTGRES_DB:-nginxwebui}
+      POSTGRES_USER: ${SANDBOX_POSTGRES_USER:-nginxwebui}
+      POSTGRES_PASSWORD: ${SANDBOX_POSTGRES_PASSWORD:?請帶 SANDBOX_POSTGRES_PASSWORD（開發用弱值即可，例如 tests/e2e/helpers.js 的 E2E_PG_PASS 預設）}
+    volumes:
+      # 不設固定名稱 → compose 自動加 project 前綴（＝單號），每張單自己的資料庫。
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      # $$ 讓容器內 shell 展開（compose 不替換），跟著上面的 POSTGRES_USER 變數走。
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    # 不 publish 埠：只在 compose 網路內給 dev 服務連。
+
+volumes:
+  # 每張單自己的 postgres 資料（project 前綴＝單號；down -v 時一起刪）。
+  postgres_data:
