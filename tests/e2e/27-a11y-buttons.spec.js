@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { login, createLimitedAdmin, apiPost, TEST_PASS } = require('./helpers');
+const { enableTotp } = require('./fixtures/e1007-totp');
 
 const ADMIN_PAGE = '/adminPage/admin';
 const UPSTREAM_PAGE = '/adminPage/upstream';
@@ -46,8 +47,7 @@ async function checkAdminDialogs(page) {
   const name = 'e559-a11y-admin';
   const id = await createLimitedAdmin(page.request, { name, pass: TEST_PASS });
   try {
-    const enabled = await apiPost(page.request, ADMIN_PAGE + '/changePassOver', { form: { id, pass: '', auth: 'true' } });
-    expect((await enabled.json()).success).toBe(true);
+    await enableTotp(page.request, id);
     await gotoSettled(page, ADMIN_PAGE);
     const panel = page.locator('#account-panel');
     const row = panel.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });

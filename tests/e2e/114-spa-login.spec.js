@@ -6,6 +6,7 @@ const { TEST_ADMIN, TEST_PASS, TEST_CAPTCHA, BASE_URL, fixturePass, loginAs, new
   adminIdByName, createLimitedAdmin } = require('./helpers');
 const { startRemoteStub } = require('./e547-remote-stub');
 const { totpNow } = require('./fixtures/e768-totp');
+const { enableTotp } = require('./fixtures/e1007-totp');
 const { BUILT_IN, expectLoadFailed, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 const LOGIN = '/adminPage/login';
@@ -73,11 +74,7 @@ async function createAccount(label) {
 /** 開啟兩步驗證並回傳金鑰 */
 async function createTotpAccount(label) {
   const account = await createAccount(label);
-  const enabled = await apiPost(root, '/adminPage/admin/changePassOver', { form: { id: account.id, pass: '', auth: 'true' } });
-  expect((await enabled.json()).success).toBe(true);
-  const secret = await (await apiPost(root, '/adminPage/admin/totpSecret', { form: { id: account.id } })).json();
-  expect(secret.success).toBe(true);
-  return { ...account, key: secret.obj.key };
+  return { ...account, key: await enableTotp(root, account.id) };
 }
 
 /** 沒登入的新瀏覽器 context */

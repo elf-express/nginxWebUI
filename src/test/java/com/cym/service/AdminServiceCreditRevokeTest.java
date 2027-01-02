@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Objects;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -119,10 +120,13 @@ class AdminServiceCreditRevokeTest {
 		assertTrue(EncodePassUtils.matches("New12345", stored(target).getPass()));
 		assertTargetKeysRevoked();
 
-		// 同時開啟兩步驗證也一樣
+		// 帶 auth=true 也一樣，而且不會順便開啟兩步驗證
 		issueTargetKeys();
+		Admin before = stored(target);
 		changePass("Newer1234", true);
 		assertTrue(EncodePassUtils.matches("Newer1234", stored(target).getPass()));
+		assertEquals(before.getAuth(), stored(target).getAuth());
+		assertTrue(Objects.equals(before.getKey(), stored(target).getKey()));
 		assertTargetKeysRevoked();
 	}
 
@@ -130,12 +134,12 @@ class AdminServiceCreditRevokeTest {
 	void toggleTwoFactorOnlyKeepsKeys() {
 		String pass = stored(target).getPass();
 
-		changePass("", true);
+		admins.enableTotp(target, admins.authUtils.makeKey());
 		assertTrue(stored(target).getAuth());
 		assertTrue(StrUtil.isNotEmpty(stored(target).getKey()));
 		assertTargetKeysKept();
 
-		changePass(null, false);
+		admins.disableTotp(target);
 		assertFalse(stored(target).getAuth());
 		assertTargetKeysKept();
 		assertEquals(pass, stored(target).getPass());

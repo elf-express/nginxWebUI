@@ -9,6 +9,7 @@ const {
 } = require('./helpers');
 const { fixturePass } = require('./test-env');
 const { startRemoteStub } = require('./e547-remote-stub');
+const { enableTotp } = require('./fixtures/e1007-totp');
 const { builtInText, dictionaryText, expectStaysOnLoadFailure } = require('./fixtures/load-failure');
 
 // E-613: keep failure screenshots, but mask the TOTP key and QR code (Eddie, 2026-12-17)
@@ -330,11 +331,9 @@ test.describe('administrator accounts', () => {
   async function create(name, { auth = false } = {}) {
     accountNames.add(name);
     const id = await createLimitedAdmin(root, { name, pass });
-    if (auth) await post(url + '/changePassOver', { id, pass: '', auth: 'true' });
+    const key = auth ? await enableTotp(root, id) : undefined;
     const { admin } = (await (await root.get(url + '/detail', { params: { id } })).json()).obj;
-    if (!auth) return admin;
-    const { key } = await post(url + '/totpSecret', { id });
-    return { ...admin, key };
+    return auth ? { ...admin, key } : admin;
   }
 
   async function addDialog(page) {
@@ -736,6 +735,7 @@ test.describe('administrator accounts', () => {
     const pageTwoReload = page.waitForResponse(response =>
       new URL(response.url()).pathname === url + '/pageData' && new URL(response.url()).searchParams.get('curr') === '2');
     await button(accountRow(page, renamed), 'commonStr.editPass').click();
+    await modal(page).getByLabel(messages['adminStr.pass'], { exact: true }).fill(fixturePass('e559-page-pass'));
     await button(modal(page), 'commonStr.submit').click();
     await pageTwoReload;
     await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
@@ -789,8 +789,8 @@ test.describe('administrator accounts', () => {
       await expect(disabledRow.getByRole('cell', { name: messages['adminStr.limitUser'], exact: true })).toBeVisible();
     });
 
-    test('blank password keeps the old password and enables 2FA', async ({ page }) => {
-      const { name, id } = await create('e559-blank-password');
+    test('blank password is refused', async ({ page }) => {
+      const { name } = await create('e559-blank-password');
       await open(page);
       await button(accountRow(page, name), 'commonStr.editPass').click({ timeout: 3000 });
       const dialog = modal(page);
@@ -800,13 +800,13 @@ test.describe('administrator accounts', () => {
       await expect(password).toHaveAttribute('placeholder', messages['adminStr.passHint']);
       await select(page, 'adminStr.twoStep', 'commonStr.yes');
       await button(dialog, 'commonStr.submit').click();
-      await expect(dialog).toBeHidden();
-      const { key } = await post(url + '/totpSecret', { id });
-      expect(Boolean(key)).toBe(true);
-      await expect(accountRow(page, name)).toContainText(messages['adminStr.totpKeyHidden']);
-      expect((await accountRow(page, name).innerText()).includes(key)).toBe(false);
-      const session = await loginAs(name, pass, totpNow(key));
-      expect(session).not.toBeNull();
+      await expect(notice(page, 'error')).toHaveText(messages['loginStr.error2']);
+      await expect(dialog).toBeVisible();
+      const { auth, keySet } = (await pageRecords(root, url, 1000)).find((row) => row.name === name);
+      expect({ auth, keySet }).toEqual({ auth: false, keySet: false });
+      // 沒帶驗證碼也能用原密碼登入
+      const session = await loginAs(name, pass);
+      expect(session !== null).toBe(true);
       await session?.dispose();
     });
 
