@@ -150,7 +150,8 @@ async function startApp() {
   serverProcess.stdout.on('data', () => {});
   serverProcess.stderr.on('data', () => {});
 
-  await waitForReady();
+  // E2E_START_TIMEOUT_MS 可放寬啟動等待（預設 20 秒；沙盒冷啟動／慢機可調高）
+  await waitForReady(Number(process.env.E2E_START_TIMEOUT_MS) || 20000);
 }
 
 /**
