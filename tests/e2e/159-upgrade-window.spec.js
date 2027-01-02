@@ -446,6 +446,7 @@ function screens(m, code) {
     }],
     warned('11-warning-old-primary', ['upgraderOldPrimary'], TO, [s('upgradeWarnUpgraderOldPrimary')]),
     warned('11-2-warning-confirm-lost', ['confirmLost'], null, [s('upgradeWarnConfirmLost')]),
+    warned('11-warning-confirm-timeout', ['confirmTimeout'], TO, [s('upgradeWarnConfirmTimeout')]),
     warned('11-3-warning-both', ['upgraderOld', 'confirmLost'], null, [s('upgradeWarnUpgraderOld'), s('upgradeWarnConfirmLost')]),
     ['12-mixed', { status: { ...pair, syncPaused: true, nodes: nodes(FROM, TO) }, title: s('upgradeMixedTitle'), versions: [s('upgradePrimaryNode', PRIMARY) + FROM, s('upgradeStandbyNode', STANDBY) + TO], text: s('upgradeMixedWhy'), notices: [s('upgradeMixedHow')], buttons: [s('upgradeLater'), s('upgradePrimaryOnly')], absent: [s('upgradeIntroHa'), s('upgradeStart')] }],
     ['12-stopped-mixed', {

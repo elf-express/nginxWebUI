@@ -345,6 +345,11 @@ test.describe('release download', () => {
 
   test('english download text has no CJK', async () => {
     await setLang(page, 'en_US');
-    expect((await dictionary(page)).messages['commonStr.goDownload']).toBe('Download');
+    const english = (await dictionary(page)).messages;
+    expect(english['commonStr.goDownload']).toBe('Download');
+    for (const [key, text] of [['shellStr.upgradeNotice', 'New version {0}'], ['shellStr.upgradeNotes', 'View what is new']]) {
+      expect(english[key], key).toBe(text);
+      expect(english[key], key).not.toMatch(/[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/);
+    }
   });
 });

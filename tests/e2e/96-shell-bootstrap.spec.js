@@ -853,7 +853,7 @@ test('selected item keeps the indicator in the drawer and when collapsed', async
   expect(errors).toEqual([]);
 });
 
-test('header link hover keeps no underline', async ({ page }) => {
+test('header update notice keeps its colours and no underline', async ({ page }) => {
   const errors = await loginWide(page);
   await rewriteBootstrap(page, (obj) => { obj.update = { version: '9.9.9', url: 'https://github.com/elf-express/nginxWebUI/releases/tag/v9.9.9' }; });
   await page.route('**/adminPage/update/status', routeJson(UPGRADE_IDLE));
