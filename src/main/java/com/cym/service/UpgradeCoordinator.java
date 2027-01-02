@@ -453,10 +453,16 @@ public class UpgradeCoordinator {
 			} else {
 				haService.writeAtomic(file(), previous);
 			}
-			updateLock();
 		} catch (IOException e) {
 			// 留下的作業過了 ACCEPT_LIMIT_MS 會變成沒有開始
 			logger.error("the refused upgrade job cannot be removed", e);
+			return;
+		}
+		try {
+			updateLock();
+		} catch (IOException e) {
+			// 作業已經還原，只是還不知道能不能解鎖，由下一次 tick 更新
+			logger.warn("the upgrade lock cannot be updated yet: {}", e.toString());
 		}
 	}
 }
