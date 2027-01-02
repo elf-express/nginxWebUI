@@ -1,6 +1,7 @@
 package com.cym.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -528,7 +529,8 @@ class HaHeartbeatTest {
 			var stuck = pool.submit(heartbeat::run);
 			assertTrue(entered.await(10, TimeUnit.SECONDS));
 			for (int i = 0; i < 5; i++) {
-				pool.submit(heartbeat::run).get(5, TimeUnit.SECONDS);
+				var skipped = pool.submit(heartbeat::run);
+				assertDoesNotThrow(() -> skipped.get(5, TimeUnit.SECONDS), "上一輪還沒做完，這一輪要馬上略過");
 			}
 			// 量測卡住時仍讀得到狀態
 			assertNull(beat(heartbeat.status()));
@@ -605,7 +607,8 @@ class HaHeartbeatTest {
 			long started = System.nanoTime();
 			assertNull(real.call(peer, "/hang"));
 			long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-			assertTrue(tookMs < 10_000, tookMs + " ms");
+			// 每 5 秒一輪，一個請求最多等 2 秒；下限確認真的等到逾時，不是一開始就連不上
+			assertTrue(tookMs >= 1_500 && tookMs < 4_000, tookMs + " ms");
 			assertNull(real.call(null, VERSION));
 		} finally {
 			done.countDown();
