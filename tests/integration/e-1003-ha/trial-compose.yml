@@ -1,0 +1,9 @@
+# E-1003 雙機整合測試專用覆寫：只加固定登入驗證碼與容器主機名稱，不改服務其他定義。
+# 用法（兩台主機各自）：
+#   docker compose -f docker-compose.yml -f docker-compose.trial.yml up -d
+# 驗證碼可用 HA_CAPTCHA 覆寫（預設 1234），HA_NODE_NAME 只是容器 hostname。
+services:
+  nginxwebui:
+    hostname: ${HA_NODE_NAME:-e1003-ha}
+    environment:
+      project.testCaptcha: "${HA_CAPTCHA:-1234}"
