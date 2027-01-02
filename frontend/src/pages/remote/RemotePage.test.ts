@@ -14,7 +14,7 @@ import HaEnableModal from './HaEnableModal.vue'
 import HaStatusPanel from './HaStatusPanel.vue'
 import RemotePage from './RemotePage.vue'
 import * as api from './api'
-import { disableHa, enableHa, fetchHaStatus, type HaDisableResult } from './haApi'
+import { legacyDisableHa, enableHa, fetchHaStatus, type HaDisableResult } from './haApi'
 import { fetchCmdTree } from './opsApi'
 import type { HaStatus, RemoteRow } from './types'
 
@@ -211,12 +211,12 @@ it.each([true, false])('toolbar has cmd and asyc for both roles (superAdmin=%s)'
 const off: HaStatus = {
   enabled: false, role: null, vip: null, peerId: null, peerIp: null, selfIp: null, mailMissing: true, state: null,
   hostFresh: null, vipHere: null, superAdmin: true, configSame: null, certPushPending: false, firstCertPending: false,
-  applyPending: [], changed: [], localChanged: false,
+  applyPending: [], changed: [], localChanged: false, phase: 'off', request: null, candidates: [], lastResult: null,
 }
 const on: HaStatus = {
   ...off, enabled: true, role: 'master', vip: '192.0.2.100', peerId: 's2', peerIp: '192.0.2.12', selfIp: '192.0.2.11',
   mailMissing: false, state: 'MASTER', hostFresh: true, vipHere: true, configSame: 'same',
-  peer: { reachable: true, enabled: true, state: 'BACKUP', vipHere: false, hostFresh: true },
+  peer: { reachable: true, enabled: true, state: 'BACKUP', vipHere: false, hostFresh: true }, phase: 'enabled',
 }
 const different: HaStatus = { ...on, configSame: 'different' }
 
@@ -349,12 +349,12 @@ it('failed node list keeps the status panel and offers a reload', async () => {
 it('node list failing while disabling keeps the panel, its result and the reread', async () => {
   const { w, panel } = await showHa(on)
   let finish!: (result: HaDisableResult) => void
-  vi.mocked(disableHa).mockReturnValue(new Promise(resolve => { finish = resolve }))
+  vi.mocked(legacyDisableHa).mockReturnValue(new Promise(resolve => { finish = resolve }))
   await w.get('[data-action="ha-disable"]').trigger('click')
   await flushPromises()
   modalButton('.ant-btn-primary').click()
   await flushPromises()
-  expect(disableHa).toHaveBeenCalledOnce()
+  expect(legacyDisableHa).toHaveBeenCalledOnce()
   const before = panel.element
   await failRows(w)
   vi.mocked(fetchHaStatus).mockResolvedValue(off)

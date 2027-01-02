@@ -64,6 +64,58 @@ export interface HaStatus {
   localChanged: boolean
   /** 只有主機有 */
   peer?: HaPeer
+  phase: HaPhase
+  /** pending 有 standbyIp，incoming 有 requesterIp；其他階段與非超級管理員是 null */
+  request: { standbyIp?: string; requesterIp?: string; remainingSeconds: number } | null
+  /** 本機網卡的 IPv4 位址，非超級管理員是空陣列 */
+  candidates: { address: string; prefix: number }[]
+  /** 上一次的結果，下次成功送出要求才清掉；非超級管理員是 null */
+  lastResult: HaLastResult | null
+  // 以下由 E-1010、E-1018 的後端提供，之前的版本沒有這些欄位
+  vipAt?: 'primary' | 'standby' | 'unknown'
+  /** null 是還沒量到備節點 */
+  heartbeat?: { connected: true; ms: number; downSeconds: number } | { connected: false; ms: null; downSeconds: number } | null
+  /** 用 ip 對 selfIp、peerIp 認節點，不看順序；還沒量到備節點時只有自己 */
+  nodes?: HaNode[]
+  sync?: HaSync | null
+}
+
+/** 第一台是 off → pending → enabling → enabled，第二台是 off → incoming → confirmed → enabled */
+export type HaPhase = 'off' | 'pending' | 'incoming' | 'confirmed' | 'enabling' | 'enabled'
+
+/** cause 是代碼，用來判斷；reason 是翻譯後的文字，只顯示 */
+export interface HaLastResult {
+  type: 'cancelled' | 'expired' | 'failed' | 'disabled' | 'disabledLocal'
+  cause: 'enable' | 'restart' | 'unreachable' | 'unconfirmed' | null
+  reason: string | null
+  /** 只用在 failed：備節點已經寫入的內容不會還原 */
+  standbyWritten: boolean
+}
+
+/** 連不到的節點只有 ip、reachable、updatedAt；null 是無法確定，不是 false */
+export interface HaNode {
+  ip: string
+  local?: boolean
+  reachable: boolean
+  nginx?: boolean | null
+  keepalived?: boolean | null
+  vipHere?: boolean | null
+  /** 最後一次量到的時間（UTC 的 ISO 8601）；從沒量到過是 null */
+  updatedAt: string | null
+}
+
+export interface HaSync {
+  state: 'same' | 'syncing' | 'retrying' | 'pendingApply' | 'paused' | 'unknown'
+  /** 翻譯後的文字 */
+  reason: string | null
+  mailPending: boolean
+}
+
+/** 兩台都要輸入的三個位址 */
+export interface HaIps {
+  primaryIp: string
+  standbyIp: string
+  vip: string
 }
 
 export type HaState = 'MASTER' | 'BACKUP' | 'FAULT'

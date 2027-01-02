@@ -3,8 +3,8 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Modal, Tag } from 'ant-design-vue'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { t } from '../../shared/i18n'
-import { disableHa, type HaDisableResult } from './haApi'
-import { haView } from './haView'
+import { legacyDisableHa, type HaDisableResult } from './haApi'
+import { legacyHaView } from './haView'
 import { ASYC_DATA_LABEL, type AsycData } from './opsApi'
 import type { HaStatus } from './types'
 
@@ -24,7 +24,7 @@ const isUrgent = ({ type }: Notice) => type === 'error' || type === 'warning'
 
 const view = computed(() => {
   if (!props.status) return
-  const shown = haView(props.status, props.prev ?? undefined, props.afterSync)
+  const shown = legacyHaView(props.status, props.prev ?? undefined, props.afterSync)
   return shown.show ? shown : undefined
 })
 const isStandby = computed(() => view.value?.mode === 'standby')
@@ -148,7 +148,7 @@ async function submit() {
   void nextTick(() => progressBox.value?.focus())
   let shown: Notice[] = []
   try {
-    shown = outcome(await disableHa(), peerIp)
+    shown = outcome(await legacyDisableHa(), peerIp)
   } catch (e) {
     // 登入過期時頁面正在轉到登入頁
     if (!(e instanceof SessionExpiredError)) {

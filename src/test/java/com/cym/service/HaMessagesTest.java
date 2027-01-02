@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import com.cym.testsupport.TestMessages;
 import com.cym.utils.MessageUtils;
 
-/** E-957、E-1004：主備功能的 94 個字串三份語系檔都要有 */
+/** E-957、E-1004、E-1005：主備功能的 154 個字串三份語系檔都要有 */
 class HaMessagesTest {
 	private static final List<String> KEYS = List.of(
 			"remoteStr.haEnable", "remoteStr.haEnableFor", "remoteStr.haPrimary", "remoteStr.haStandby", "remoteStr.haVip",
@@ -42,7 +42,23 @@ class HaMessagesTest {
 			// 兩台確認相同的三個 IP（E-1004）
 			"remoteStr.haPrimaryIpInvalid", "remoteStr.haStandbyIpInvalid", "remoteStr.haPrimaryIpSeen", "remoteStr.haStandbyIpSeen",
 			"remoteStr.haMismatchField", "remoteStr.haMismatchSummary", "remoteStr.haRequestCancelled", "remoteStr.haRequestExpired",
-			"remoteStr.haConfirmPermission", "remoteStr.haCancelError", "remoteStr.haStandbyIpLocal");
+			"remoteStr.haConfirmPermission", "remoteStr.haCancelError", "remoteStr.haStandbyIpLocal",
+			// 主備區與兩個視窗（E-1005）
+			"remoteStr.haOffTitle", "remoteStr.haOffHelp", "remoteStr.haSetPrimary", "remoteStr.haPrimaryIp",
+			"remoteStr.haStandbyIp", "remoteStr.haPrimaryIpHint", "remoteStr.haStandbyIpHint", "remoteStr.haPrimaryIpPeerHint",
+			"remoteStr.haStandbyIpSelfHint", "remoteStr.haVipSameHint", "remoteStr.haSubmitWait", "remoteStr.haPending",
+			"remoteStr.haPendingHint", "remoteStr.haPendingHintOne", "remoteStr.haCancelRequest", "remoteStr.haCancelling",
+			"remoteStr.haCancelled", "remoteStr.haExpiredLocal", "remoteStr.haEnabling", "remoteStr.haEnablingTitle",
+			"remoteStr.haEnableFailed", "remoteStr.haNoRestore", "remoteStr.haReasonReload", "remoteStr.haIncoming",
+			"remoteStr.haIncomingHint", "remoteStr.haConfirmRequest", "remoteStr.haConfirmOk", "remoteStr.haOverwriteWarn",
+			"remoteStr.haConfirming", "remoteStr.haConfirmed", "remoteStr.haConfirmedHint", "remoteStr.haVipLabel",
+			"remoteStr.haVipAt", "remoteStr.haHeartbeat", "remoteStr.haHeartbeatOn", "remoteStr.haHeartbeatOff",
+			"remoteStr.haHeartbeatCenterOn", "remoteStr.haHeartbeatCenterOff", "remoteStr.haSeconds", "remoteStr.haSecondsOne",
+			"remoteStr.haSyncState", "remoteStr.haSyncDone", "remoteStr.haSyncSyncing", "remoteStr.haSyncPausedRow",
+			"remoteStr.haSyncPaused", "remoteStr.haAutoSync", "remoteStr.haSyncRetrying", "remoteStr.haSyncPendingApply",
+			"remoteStr.haSmtpPending", "remoteStr.haThisNode", "remoteStr.haHoldsVip", "remoteStr.haConn",
+			"remoteStr.haUnreachableShort", "remoteStr.haKeepalived", "remoteStr.haLastUpdate", "remoteStr.haStandbyDown",
+			"remoteStr.haNoProtection", "remoteStr.haKeep", "remoteStr.haCancellingPair", "remoteStr.haCancelledLocal");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\d+}");
 
 	@Test
@@ -53,7 +69,7 @@ class HaMessagesTest {
 		files.put("messages_zh_TW.properties", messages.getPropertiesTW());
 		files.put("messages_en_US.properties", messages.getPropertiesEN());
 
-		assertEquals(94, KEYS.size());
+		assertEquals(154, KEYS.size());
 		for (String key : KEYS) {
 			files.forEach((file, dict) -> {
 				String value = dict.getProperty(key);

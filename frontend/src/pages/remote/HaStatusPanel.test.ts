@@ -2,11 +2,11 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError, SessionExpiredError } from '../../shared/http'
 import { setMessages } from '../../shared/i18n'
-import { disableHa, type HaDisableResult } from './haApi'
+import { legacyDisableHa, type HaDisableResult } from './haApi'
 import type { HaStatus } from './types'
 import HaStatusPanel from './HaStatusPanel.vue'
 
-vi.mock('./haApi', () => ({ disableHa: vi.fn() }))
+vi.mock('./haApi', () => ({ legacyDisableHa: vi.fn() }))
 enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
 beforeEach(() => {
@@ -17,7 +17,7 @@ beforeEach(() => {
   // 只有帶參數的鍵需要字串，其他鍵 t() 原樣回傳
   setMessages(Object.fromEntries(['haImpact', 'haLocalImpact', 'haDetachedImpact', 'haPrimaryOnly', 'haSync', 'haPartialSync', 'haApplyPending']
     .map(key => ['remoteStr.' + key, `${key} <{0}>`])))
-  vi.mocked(disableHa).mockResolvedValue({})
+  vi.mocked(legacyDisableHa).mockResolvedValue({})
 })
 
 const VIP = '192.0.2.100'
@@ -28,6 +28,7 @@ const primary: HaStatus = {
   mailMissing: false, state: 'MASTER', hostFresh: true, vipHere: true, superAdmin: true,
   configSame: 'same', certPushPending: false, firstCertPending: false, applyPending: [], changed: [], localChanged: false,
   peer: { reachable: true, enabled: true, state: 'BACKUP', vipHere: false, hostFresh: true },
+  phase: 'enabled', request: null, candidates: [], lastResult: null,
 }
 const standby: HaStatus = {
   ...primary, role: 'backup', peerId: '', peerIp: SELF, selfIp: PEER, state: 'BACKUP', vipHere: false, configSame: null, peer: undefined,
@@ -35,7 +36,7 @@ const standby: HaStatus = {
 const detached: HaStatus = { ...primary, peer: { reachable: true, enabled: false, state: null, vipHere: null, hostFresh: true } }
 const off: HaStatus = {
   ...primary, enabled: false, role: null, vip: null, peerId: null, peerIp: null, selfIp: null,
-  state: null, hostFresh: null, vipHere: null, configSame: null, peer: undefined,
+  state: null, hostFresh: null, vipHere: null, configSame: null, peer: undefined, phase: 'off',
 }
 const different: HaStatus = { ...primary, configSame: 'different' }
 
@@ -79,7 +80,7 @@ async function disable(p: Panel) {
 function pending() {
   let resolve!: (result: HaDisableResult) => void
   let reject!: (error: unknown) => void
-  vi.mocked(disableHa).mockReturnValueOnce(new Promise((yes, no) => {
+  vi.mocked(legacyDisableHa).mockReturnValueOnce(new Promise((yes, no) => {
     resolve = yes
     reject = no
   }))
@@ -205,7 +206,7 @@ it.each<[string, HaStatus, string, string]>([
   const described = document.querySelector('[role="dialog"]')!.getAttribute('aria-describedby')!
   expect(document.getElementById(described)!.textContent).toBe(`${impact} <${VIP}>`)
   expect(document.activeElement).toBe(cancel())
-  expect(disableHa).not.toHaveBeenCalled()
+  expect(legacyDisableHa).not.toHaveBeenCalled()
 })
 
 it.each<[string, HaStatus, HaDisableResult, [string, string][], [string, string][]]>([
@@ -214,7 +215,7 @@ it.each<[string, HaStatus, HaDisableResult, [string, string][], [string, string]
   ['unconfirmed', primary, { partial: true, reason: 'unconfirmed' }, [], [['remoteStr.haPartial', 'error']]],
   ['standby only', standby, { localOnly: true }, [['remoteStr.haLocalDone', 'success']], []],
 ])('result survives the reload: %s', async (_, status, result, polite, urgent) => {
-  vi.mocked(disableHa).mockResolvedValue(result)
+  vi.mocked(legacyDisableHa).mockResolvedValue(result)
   const p = panel({ status })
   await disable(p)
   expect(p.w.emitted('changed')).toHaveLength(1)
@@ -231,7 +232,7 @@ it.each<[string, HaStatus, unknown, string]>([
   ['primary, timeout', primary, new DOMException('timed out', 'TimeoutError'), 'remoteStr.haDisableError'],
   ['standby, network', standby, new TypeError('Failed to fetch'), 'remoteStr.haLocalError'],
 ])('failure closes the dialog and shows the error: %s', async (_, status, error, text) => {
-  vi.mocked(disableHa).mockRejectedValue(error)
+  vi.mocked(legacyDisableHa).mockRejectedValue(error)
   const p = panel({ status })
   await disable(p)
   expect(isOpen(p)).toBe(false)
@@ -240,7 +241,7 @@ it.each<[string, HaStatus, unknown, string]>([
   expect(p.stop().exists()).toBe(true)
 })
 it('expired session shows nothing', async () => {
-  vi.mocked(disableHa).mockRejectedValue(new SessionExpiredError())
+  vi.mocked(legacyDisableHa).mockRejectedValue(new SessionExpiredError())
   const p = panel()
   await disable(p)
   expect(p.w.find('.ant-alert').exists()).toBe(false)
@@ -248,8 +249,8 @@ it('expired session shows nothing', async () => {
   expect(p.w.emitted('changed')).toHaveLength(1)
 })
 it.each<[string, () => void, string]>([
-  ['failure', () => vi.mocked(disableHa).mockRejectedValue(new TypeError('Failed to fetch')), 'remoteStr.haDisableError'],
-  ['partial', () => vi.mocked(disableHa).mockResolvedValue({ partial: true, reason: 'unconfirmed' }), 'remoteStr.haPartial'],
+  ['failure', () => vi.mocked(legacyDisableHa).mockRejectedValue(new TypeError('Failed to fetch')), 'remoteStr.haDisableError'],
+  ['partial', () => vi.mocked(legacyDisableHa).mockResolvedValue({ partial: true, reason: 'unconfirmed' }), 'remoteStr.haPartial'],
 ])('readings are unconfirmed after %s until the next status', async (_, arrange, text) => {
   arrange()
   const p = panel({ status: different })
@@ -267,7 +268,7 @@ it.each<[string, () => void, string]>([
   expect(p.w.findAll('.ant-alert').map(a => a.text())).toEqual([text, 'haSync <remoteStr.asycSelect>'])
 })
 it('standby readings are unconfirmed after failure until the next status', async () => {
-  vi.mocked(disableHa).mockRejectedValue(new TypeError('Failed to fetch'))
+  vi.mocked(legacyDisableHa).mockRejectedValue(new TypeError('Failed to fetch'))
   const p = panel({ status: standby })
   await disable(p)
   expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haUnknown', 'remoteStr.haUnknown'])
@@ -275,7 +276,7 @@ it('standby readings are unconfirmed after failure until the next status', async
   expect([p.value('here'), p.value('changed')]).toEqual(['remoteStr.haNo', 'remoteStr.haNo'])
 })
 it('results appear inside live regions that already exist, without nesting', async () => {
-  vi.mocked(disableHa).mockResolvedValue({ partial: true, reason: 'unreachable' })
+  vi.mocked(legacyDisableHa).mockResolvedValue({ partial: true, reason: 'unreachable' })
   const p = panel()
   const regions = p.w.findAll('[role="alert"], [role="status"]').map(r => r.element)
   await disable(p)
@@ -301,7 +302,7 @@ it('disabling moves focus to progress outside the busy container and blocks rese
   expect(cancel().disabled).toBe(true)
   ok().click()
   await flushPromises()
-  expect(disableHa).toHaveBeenCalledTimes(1)
+  expect(legacyDisableHa).toHaveBeenCalledTimes(1)
   request.resolve()
   await flushPromises()
   expect(isOpen(p)).toBe(false)
@@ -318,7 +319,7 @@ it.each([
   await flushPromises()
   expect(isOpen(p)).toBe(false)
   expect(document.activeElement).toBe(p.stop().element)
-  expect(disableHa).not.toHaveBeenCalled()
+  expect(legacyDisableHa).not.toHaveBeenCalled()
   pending()
   await disable(p)
   close()
@@ -351,7 +352,7 @@ it('open confirmation follows the status until submitted', async () => {
 })
 
 it('old result is cleared by the next click on disable', async () => {
-  vi.mocked(disableHa).mockRejectedValue(new ApiError('失敗'))
+  vi.mocked(legacyDisableHa).mockRejectedValue(new ApiError('失敗'))
   const p = panel()
   await disable(p)
   expect(p.w.text()).toContain('失敗')
@@ -382,7 +383,7 @@ it.each<[string, (request: ReturnType<typeof pending>) => void]>([
   expect(isOpen(p)).toBe(false)
   const current = pending()
   await disable(p)
-  expect(disableHa).toHaveBeenCalledTimes(2)
+  expect(legacyDisableHa).toHaveBeenCalledTimes(2)
   settle(old)
   await flushPromises()
   expect(p.w.emitted('changed')).toHaveLength(1)

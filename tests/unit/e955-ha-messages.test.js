@@ -36,6 +36,21 @@ const HA_KEYS = [
   'remoteStr.haPrimaryIpInvalid', 'remoteStr.haStandbyIpInvalid', 'remoteStr.haPrimaryIpSeen', 'remoteStr.haStandbyIpSeen',
   'remoteStr.haMismatchField', 'remoteStr.haMismatchSummary', 'remoteStr.haRequestCancelled', 'remoteStr.haRequestExpired',
   'remoteStr.haConfirmPermission', 'remoteStr.haCancelError', 'remoteStr.haStandbyIpLocal',
+  // 主備區與兩個視窗（E-1005）：設計稿 E-1003 v5、v5.1 文案表的新鍵
+  'remoteStr.haOffTitle', 'remoteStr.haOffHelp', 'remoteStr.haSetPrimary', 'remoteStr.haPrimaryIp', 'remoteStr.haStandbyIp',
+  'remoteStr.haPrimaryIpHint', 'remoteStr.haStandbyIpHint', 'remoteStr.haPrimaryIpPeerHint', 'remoteStr.haStandbyIpSelfHint',
+  'remoteStr.haVipSameHint', 'remoteStr.haSubmitWait', 'remoteStr.haPending', 'remoteStr.haPendingHint',
+  'remoteStr.haPendingHintOne', 'remoteStr.haCancelRequest', 'remoteStr.haCancelling', 'remoteStr.haCancelled',
+  'remoteStr.haExpiredLocal', 'remoteStr.haEnabling', 'remoteStr.haEnablingTitle', 'remoteStr.haEnableFailed',
+  'remoteStr.haNoRestore', 'remoteStr.haReasonReload', 'remoteStr.haIncoming', 'remoteStr.haIncomingHint',
+  'remoteStr.haConfirmRequest', 'remoteStr.haConfirmOk', 'remoteStr.haOverwriteWarn', 'remoteStr.haConfirming',
+  'remoteStr.haConfirmed', 'remoteStr.haConfirmedHint', 'remoteStr.haVipLabel', 'remoteStr.haVipAt', 'remoteStr.haHeartbeat',
+  'remoteStr.haHeartbeatOn', 'remoteStr.haHeartbeatOff', 'remoteStr.haHeartbeatCenterOn', 'remoteStr.haHeartbeatCenterOff',
+  'remoteStr.haSeconds', 'remoteStr.haSecondsOne', 'remoteStr.haSyncState', 'remoteStr.haSyncDone', 'remoteStr.haSyncSyncing',
+  'remoteStr.haSyncPausedRow', 'remoteStr.haSyncPaused', 'remoteStr.haAutoSync', 'remoteStr.haSyncRetrying',
+  'remoteStr.haSyncPendingApply', 'remoteStr.haSmtpPending', 'remoteStr.haThisNode', 'remoteStr.haHoldsVip', 'remoteStr.haConn',
+  'remoteStr.haUnreachableShort', 'remoteStr.haKeepalived', 'remoteStr.haLastUpdate', 'remoteStr.haStandbyDown',
+  'remoteStr.haNoProtection', 'remoteStr.haKeep', 'remoteStr.haCancellingPair', 'remoteStr.haCancelledLocal',
 ];
 
 /** 鍵 → 值；同一個鍵出現兩次時後面的有效，和 Java 的 Properties 相同 */
@@ -47,9 +62,9 @@ function readMessages(file) {
 
 const placeholders = value => (value.match(/\{\d+\}/g) || []).sort().join(' ');
 
-test('lists 98 different failover keys', () => {
-  assert.equal(HA_KEYS.length, 98);
-  assert.equal(new Set(HA_KEYS).size, 98);
+test('lists 158 different failover keys', () => {
+  assert.equal(HA_KEYS.length, 158);
+  assert.equal(new Set(HA_KEYS).size, 158);
 });
 
 test('every failover key has a value in all three message files', () => {
