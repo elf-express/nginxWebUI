@@ -33,6 +33,9 @@
 #   - 每次套用與移除（含自動復原、套用失敗回復）都把時間與內容寫進主機上的
 #     紀錄檔（--log），Test driver 貼進試車證據。unblock 冪等：沒有規則時也成功。
 #   - --dry-run 只印將要下的規則與紀錄行，不套用、不起容器、不 ssh。
+#   - 防誤連（與 deploy.sh 同一守衛）：--host／--peer 非 TEST-NET/loopback 時，
+#     參數解析層直接 exit 2（不發任何 ssh；--dry-run 也先驗）；Dispatcher 放行的
+#     試車時段才以 TRIAL_ALLOW_REAL_NODES=1 執行。
 #
 # 工具映像（交付需求）：兩台沒有 iptables 套件，主映像（alpine 基底）的 Dockerfile
 #   也不含 iptables，所以 --tool-image 必填——建置端需隨映像 tar 一起交付一個
@@ -141,6 +144,29 @@ if [ "${#CHAIN}" -gt 28 ]; then
   echo "block: 批次 ${BATCH} 產生的鏈名 ${CHAIN} 超過 28 字（iptables 鏈名上限），換短一點的 --batch" >&2
   exit 2
 fi
+
+# ---- 防誤連（與 deploy.sh:260–281 同一守衛）：--host／--peer 不是 TEST-NET/loopback
+#      位址時，必須明確 TRIAL_ALLOW_REAL_NODES=1 才連——在參數解析層直接擋，
+#      不發起任何 ssh；--dry-run 也先驗（演練版面同樣不得對真實位址出現）。----
+is_testnet_ip() {
+  case "$1" in
+    192.0.2.*|198.51.100.*|203.0.113.*|127.0.0.1|localhost) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+guard_real_nodes() {
+  [ "${TRIAL_ALLOW_REAL_NODES:-}" = 1 ] && return 0
+  for t in "$HOST_TARGET" "$PEER"; do
+    [ -n "$t" ] || continue
+    [ "$t" = "-" ] && continue
+    th=${t#*@}
+    if ! is_testnet_ip "$th"; then
+      echo "block: 拒絕執行——目標 ${t} 不是 TEST-NET/loopback 位址而未設 TRIAL_ALLOW_REAL_NODES=1（防誤連真實主機；確認是 Dispatcher 放行的試車時段後，以環境變數 TRIAL_ALLOW_REAL_NODES=1 執行）" >&2
+      exit 2
+    fi
+  done
+}
+guard_real_nodes
 
 echo "== block：${HOST_TARGET} ↔ ${PEER} 擋 VRRP(proto 112)${PORT_LIST:+ 與埠}${PORT_LIST}，${MINUTES} 分鐘自動復原 =="
 echo "鏈：${CHAIN}；計時器容器：${CONT_NAME}；紀錄檔（主機上）：${LOG}"

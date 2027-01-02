@@ -101,6 +101,29 @@ if [ "${#CHAIN}" -gt 28 ]; then
   exit 2
 fi
 
+# ---- 防誤連（與 deploy.sh:260–281 同一守衛）：--host／--peer 不是 TEST-NET/loopback
+#      位址時，必須明確 TRIAL_ALLOW_REAL_NODES=1 才連——在參數解析層直接擋，
+#      不發起任何 ssh；--dry-run 也先驗（演練版面同樣不得對真實位址出現）。----
+is_testnet_ip() {
+  case "$1" in
+    192.0.2.*|198.51.100.*|203.0.113.*|127.0.0.1|localhost) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+guard_real_nodes() {
+  [ "${TRIAL_ALLOW_REAL_NODES:-}" = 1 ] && return 0
+  for t in "$HOST_TARGET" "$PEER"; do
+    [ -n "$t" ] || continue
+    [ "$t" = "-" ] && continue
+    th=${t#*@}
+    if ! is_testnet_ip "$th"; then
+      echo "unblock: 拒絕執行——目標 ${t} 不是 TEST-NET/loopback 位址而未設 TRIAL_ALLOW_REAL_NODES=1（防誤連真實主機；確認是 Dispatcher 放行的試車時段後，以環境變數 TRIAL_ALLOW_REAL_NODES=1 執行）" >&2
+      exit 2
+    fi
+  done
+}
+guard_real_nodes
+
 echo "== unblock：${HOST_TARGET} 移除鏈 ${CHAIN} 與三條自有 jump（INPUT／DOCKER-USER／OUTPUT），停計時器 ${CONT_NAME} =="
 echo "紀錄檔（主機上）：${LOG}"
 

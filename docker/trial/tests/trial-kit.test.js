@@ -15,12 +15,17 @@ const unblock = path.join(trialDir, 'unblock.sh');
 const checkEnv = path.join(trialDir, 'check-env.sh');
 
 function sh(script, args, opts = {}) {
-  return spawnSync('sh', [script, ...args], { encoding: 'utf8', ...opts });
+  const { env, ...rest } = opts;
+  return spawnSync('sh', [script, ...args], {
+    encoding: 'utf8',
+    ...rest,
+    ...(env ? { env: { ...process.env, ...env } } : {}),
+  });
 }
 
 function runCase(name, script, args, expect) {
   test(name, () => {
-    const r = sh(script, args);
+    const r = sh(script, args, expect.env ? { env: expect.env } : {});
     assert.notStrictEqual(r.status, null, `sh 沒跑起來：${r.error}`);
     if (expect.status !== undefined) {
       assert.strictEqual(r.status, expect.status, `exit=${r.status}（stdout=${r.stdout} stderr=${r.stderr}）`);
@@ -139,6 +144,26 @@ runCase('unblock.sh dry-run：印移除流程（不套用、不 ssh）',
 runCase('unblock.sh 缺 --host → exit 2', unblock, ['--peer', '192.0.2.11', '--batch', 'tst1'], {
   status: 2, stderr: [/--host 必填/],
 });
+
+// ── block.sh／unblock.sh：防誤連守衛（與 deploy.sh 同一規則；--dry-run 也先驗、不發 ssh）──
+runCase('block.sh --host 非 TEST-NET → exit 2（dry-run 也擋）', block,
+  ['--host', 't@172.16.9.9', ...blockCommon, '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 t@172\.16\.9\.9 不是 TEST-NET\/loopback/],
+  });
+runCase('block.sh --peer 非 TEST-NET → exit 2', block,
+  ['--host', 't@192.0.2.12', '--peer', '172.16.9.9', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--tool-image-id', TOOL_ID, '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 172\.16\.9\.9 不是 TEST-NET\/loopback/],
+  });
+runCase('unblock.sh --host 非 TEST-NET → exit 2（dry-run 也擋）', unblock,
+  ['--host', 't@172.16.9.9', '--peer', '192.0.2.11', '--batch', 'tst1', '--tool-image', 'e1003-iptables:1', '--dry-run'], {
+    status: 2, stderr: [/拒絕執行——目標 t@172\.16\.9\.9 不是 TEST-NET\/loopback/],
+  });
+runCase('block.sh 防誤連放行：TRIAL_ALLOW_REAL_NODES=1 過守衛（dry-run 正常印版面）', block,
+  ['--host', 't@172.16.9.9', ...blockCommon, '--dry-run'], {
+    status: 0,
+    stdout: [/【dry-run：不套用】/],
+    env: { TRIAL_ALLOW_REAL_NODES: '1' },
+  });
 
 // ── check-env.sh：--restrict-chain 參數層先驗（I 點定案；與 deploy.sh up 的鏈同名規則）──
 runCase('check-env.sh --restrict-chain 名稱形狀不對（小寫）→ exit 2', checkEnv,
