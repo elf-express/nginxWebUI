@@ -109,7 +109,8 @@ async function endProcessAndRemoveData(proc, dataDir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
-async function startInstance(port = PORT) {
+/** extraArgs: more start parameters, after the usual ones */
+async function startInstance(port = PORT, extraArgs = []) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dataDir = path.join(__dirname, '..', 'test-data', 'e647', stamp).replace(/\\/g, '/');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -136,6 +137,7 @@ async function startInstance(port = PORT) {
       '--project.skipKillSelf=true',
       '--project.skipGeoipFetch=true',
       '--project.skipAsnMetaSync=true',
+      ...extraArgs,
     ], { cwd: REPO_ROOT, stdio: 'pipe' });
     // Without a listener a missing java is an uncaught error; waitForReady reports the failed start instead.
     proc.on('error', () => {});

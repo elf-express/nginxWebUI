@@ -120,7 +120,7 @@ function rawPost(path, cookies, url) {
 }
 
 test.describe('disabled update in remote mode', () => {
-  let page, stub, id, msg;
+  let page, stub, id, msg, notInstalled;
 
   async function remote(action, form) {
     const res = await csrfPost(page, '/adminPage/remote/' + action, { form });
@@ -132,8 +132,12 @@ test.describe('disabled update in remote mode', () => {
     await login(page);
     // Stop dashboard polling before switching nodes, keeping the same session cookies.
     await page.goto('about:blank');
-    msg = (await dictionary(page)).messages['confStr.updateDisabled'];
+    const { messages } = await dictionary(page);
+    msg = messages['confStr.updateDisabled'];
     expect(msg).toBeTruthy();
+    // The shared app has no upgrader, so this answer proves that it was the local one
+    notInstalled = messages['upgradeStr.notInstalled'];
+    expect(notInstalled).toBeTruthy();
     stub = await startRemoteStub({ version: projectVersion() });
     const descr = 'e575-node-' + stub.port;
     await remote('addOver', {
@@ -164,6 +168,9 @@ test.describe('disabled update in remote mode', () => {
       expect(await res.json()).toMatchObject({ success: false, msg });
     }
     await csrfPost(page, '/adminPage/Main/AutoUpdate/');
+    const started = await csrfPost(page, '/adminPage/update/start', { form: { version: '9.9.9' } });
+    expect(await started.json()).toMatchObject({ success: false, msg: notInstalled });
+    await csrfPost(page, '/adminPage/Update/Start/');
     expect(stub.calls).toHaveLength(before);
   });
 
@@ -184,15 +191,23 @@ test.describe('disabled update in remote mode', () => {
       '/adminPage/main%5cautoUpdate', '/adminPage/main/autoUpdate%20', '/adminPage/conf/%75pdate',
       '/adminPage/conf/update/',
     ];
+    const startPaths = [
+      '/adminPage/update/start', '//adminPage/update/start', '/adminPage//update/start', '/adminPage/update/star%74',
+      '/adminPage%2fupdate%2fstart', '/adminPage/update%2Fstart', '/adminPage/Update/Start', '/adminPage/update/start/',
+      '/adminPage/update/start;x=1', '/adminPage/update/start%3b', '/adminPage/x/../update/start',
+      '/adminPage/x/%2e%2e/update/start', '/adminPage/./update/start', '/adminPage/update%5cstart',
+      '/adminPage/update/start%20',
+    ];
     const cookies = await page.context().cookies(BASE_URL);
-    for (const path of paths) {
+    for (const path of [...paths, ...startPaths]) {
+      const expected = startPaths.includes(path) ? notInstalled : msg;
       const before = stub.calls.length;
       const { status, body } = await rawPost(path, cookies, stub.base + '/x.jar');
       const description = [path, status, stub.calls.length - before, body.slice(0, 80)].join(' ');
       test.info().annotations.push({ type: 'raw path', description });
       console.log(description);
       expect(stub.calls, path).toHaveLength(before);
-      if (status === 200) expect(JSON.parse(body)).toMatchObject({ success: false, msg });
+      if (status === 200) expect(JSON.parse(body)).toMatchObject({ success: false, msg: expected });
       else expect([400, 404], path).toContain(status);
     }
   });
