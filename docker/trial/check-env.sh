@@ -711,6 +711,17 @@ if docker inspect "$APP_C" >/dev/null 2>&1; then
   mapped=$(docker port "$APP_C" 2>/dev/null || true)
   pb=$(docker inspect --format '{{range $k, $v := .HostConfig.PortBindings}}{{$k}}={{json $v}}
 {{end}}' "$APP_C" 2>/dev/null || true)
+  if [ -n "$BIND_IP" ]; then
+    # 全域總數（up 段同款）：docker port 全部行數與 PortBindings 非空行數必須各恰 3——
+    # 逐埠「恰為」檢查之外，偷開第 4 個 target（如 9999）時 80/443/12300 都正常，只有總數會抓到
+    m_total=$(printf '%s\n' "$mapped" | grep -c .)
+    pb_total=$(printf '%s\n' "$pb" | grep -c .)
+    if [ "$m_total" != 3 ] || [ "$pb_total" != 3 ]; then
+      item_fail "P3. 發佈埠總數" "docker port ${m_total} 行／PortBindings 非空 ${pb_total} 行（應各恰 3：8080→12300、443、80；多偷開任何 target 都算）"
+    else
+      item_ok "P3. 發佈埠總數" "docker port 與 PortBindings 各恰 3 個 target（8080→12300、443、80），無其他發佈"
+    fi
+  fi
   for port in 12300 443 80; do
     if [ -n "$BIND_IP" ]; then
       case "$port" in

@@ -162,6 +162,11 @@ TRIAL_BUILD_COMMIT=$(env_val TRIAL_BUILD_COMMIT)
 TRIAL_TOOL_REF=$(env_val TRIAL_TOOL_REF)
 TRIAL_TOOL_IMAGE_ID=$(env_val TRIAL_TOOL_IMAGE_ID)
 TRIAL_TOOL_CONFIG_DIGEST=$(env_val TRIAL_TOOL_CONFIG_DIGEST)
+# 選填身分欄位：單獨「sha256:」視同未填（.env.example 的示意前綴不可讓照抄的 .env 必 FAIL）
+if [ "$TRIAL_IMAGE_ID" = "sha256:" ]; then TRIAL_IMAGE_ID=""; fi
+if [ "$TRIAL_POSTGRES_DIGEST" = "sha256:" ]; then TRIAL_POSTGRES_DIGEST=""; fi
+if [ "$TRIAL_TOOL_IMAGE_ID" = "sha256:" ]; then TRIAL_TOOL_IMAGE_ID=""; fi
+if [ "$TRIAL_TOOL_CONFIG_DIGEST" = "sha256:" ]; then TRIAL_TOOL_CONFIG_DIGEST=""; fi
 TRIAL_SNAPSHOT_TAR=$(env_val TRIAL_SNAPSHOT_TAR)
 TRIAL_SNAPSHOT_MANIFEST=$(env_val TRIAL_SNAPSHOT_MANIFEST)
 NGINX_WEBUI_VERSION=$(env_val NGINX_WEBUI_VERSION)
@@ -408,10 +413,21 @@ for it in imgs:
         pass
     else:
         die(f"images.tar-invalid:{role}")
-    # identityEvidence：身分證據（選填）——sha256 值，或建置機 manifest 同目錄下的檔名（檔內取 hex64 對照）
+    # identityEvidence：身分證據（選填）——sha256 值、建置機 manifest 同目錄下的檔名，或
+    # e62496 正式 schema 的物件 {path, sha256}（path＝批次相對路徑、sha256＝該檔案的雜湊；
+    # 0c 端先驗檔案實際雜湊＝物件 sha256，再從檔內取 hex64 對照層 digest）
     ev = it.get("identityEvidence")
     if ev is None or ev == "":
         ev = ""
+    elif isinstance(ev, dict):
+        p = ev.get("path")
+        v = ev.get("sha256")
+        if (not isinstance(p, str) or not p or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", p)
+                or ".." in p.split("/") or not isinstance(v, str)
+                or not HEX64.fullmatch(v[7:] if v.startswith("sha256:") else v)):
+            die(f"images.identityEvidence-invalid:{role}")
+        ev = p
+        print(f"IMGEV={role}|{p}|{v[7:] if v.startswith('sha256:') else v}")
     elif isinstance(ev, str) and HEX64.fullmatch(ev[7:] if ev.startswith("sha256:") else ev):
         ev = "sha256:" + (ev[7:] if ev.startswith("sha256:") else ev)
     elif isinstance(ev, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ev):
@@ -419,7 +435,9 @@ for it in imgs:
     else:
         die(f"images.identityEvidence-invalid:{role}")
     print(f"IMG={role}|{ref}|{idt}|{image_id}|{repo_digest}|{plat}|{idx}|{member}|{config_digest}|{tar}|{ev}")
-# manifest 層的 nodeFiles[]：隨 load 送兩台的檔案清單（name＋sha256；缺此欄＝只送固定三件、僅與 .236 原件核）
+# manifest 層的 nodeFiles[]：隨 load 送兩台的接收清單（e62470：只是兩機接收清單）——
+# 每項可以是物件 {name|path, sha256} 或字串（檔名／批次相對路徑；sha256 不在 manifest 內，
+# 以 .236 原件雜湊為準）；缺此欄＝只送固定三件、僅與 .236 原件核
 nf = m.get("nodeFiles")
 if nf is None:
     print("NODEFILES=none")
@@ -428,22 +446,29 @@ else:
         die("nodeFiles-invalid")
     seen_names = set()
     for e in nf:
-        if not isinstance(e, dict):
+        sha = None
+        if isinstance(e, str):
+            # e62470/e62496 相容字串形態：批次相對檔名（sha256 由 .236 原件核，manifest 不帶）
+            name = e
+        elif isinstance(e, dict):
+            name = e.get("name")
+            if name is None:
+                name = e.get("path")
+            sha = e.get("sha256")
+            if not isinstance(sha, str):
+                die(f"nodeFiles.sha256-missing:{name}")
+        else:
             die("nodeFiles-item-invalid")
-        name = e.get("name")
-        if name is None:
-            name = e.get("path")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", name) or ".." in name.split("/"):
             die(f"nodeFiles.name-invalid:{name}")
         if name in seen_names:
             die(f"nodeFiles.name-duplicate:{name}")
         seen_names.add(name)
-        sha = e.get("sha256")
-        if not isinstance(sha, str):
-            die(f"nodeFiles.sha256-missing:{name}")
-        s = sha[7:] if sha.startswith("sha256:") else sha
-        if not HEX64.fullmatch(s):
-            die(f"nodeFiles.sha256-invalid:{name}")
+        s = ""
+        if sha is not None:
+            s = sha[7:] if sha.startswith("sha256:") else sha
+            if not HEX64.fullmatch(s):
+                die(f"nodeFiles.sha256-invalid:{name}")
         print(f"NODEFILE={name}|{s}")
     print(f"NODEFILES={len(nf)}")
 PYEOF
@@ -583,6 +608,7 @@ EOF2
       [ "$_idt" = index ] && _want=$_idx
       [ -n "$_want" ] || _want=$_rd
       if [ -n "$_ev" ]; then
+        # 物件模式（IMGEV 行）：{path, sha256}——先驗建置機上該檔實際雜湊＝物件 sha256，再取檔內 hex64 對照
         case "$_ev" in
           sha256:*)
             if [ "$_ev" != "sha256:$_want" ]; then
@@ -593,13 +619,26 @@ EOF2
             ev_src="值"
             ;;
           *)
+            # 物件模式：先驗建置機上該檔實際雜湊＝物件 sha256（cat 直接進管線算——
+            # 不經 $() 存文字，$(...) 會剝掉檔尾換行讓雜湊必錯）
+            _obj_sha=$(printf '%s\n' "$IMG_INFO" | sed -n "s/^IMGEV=${_role}|[^|]*|//p" | head -1)
+            if [ -n "$_obj_sha" ]; then
+              _ev_file_sha=$($SSH "$TRIAL_SRC_HOST" "cat '$MANIFEST_DIR/$_ev'" 2>/dev/null | shasum -a 256 | awk '{print $1}' || true)
+              if [ "${_ev_file_sha:-}" != "$_obj_sha" ]; then
+                echo "deploy FAILED：${_ref} 的 identityEvidence 物件（${_ev}）的 sha256（${_obj_sha}）與建置機檔案實際雜湊（${_ev_file_sha:-取不到}）不符" >&2
+                log_line "step=identity-evidence exit=1 role=$_role file=$_ev obj_sha256=$_obj_sha actual='${_ev_file_sha:-none}' diff=不符"
+                exit 1
+              fi
+              ev_src="物件"
+            else
+              ev_src="檔案"
+            fi
             ev_sha=$($SSH "$TRIAL_SRC_HOST" "cat '$MANIFEST_DIR/$_ev'" 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1 || true)
             if [ "${ev_sha:-}" != "$_want" ]; then
               echo "deploy FAILED：${_ref} 的 identityEvidence 檔（${MANIFEST_DIR}/${_ev}）取不到或雜湊不符：期望 sha256:${_want}，實際 ${ev_sha:-（取不到）}" >&2
               log_line "step=identity-evidence exit=1 role=$_role file=$_ev expect=sha256:$_want actual='${ev_sha:-none}' diff=不符"
               exit 1
             fi
-            ev_src="檔案"
             ;;
         esac
         echo "   ${_ref} 的 identityEvidence（${ev_src}）與 ${_idt} 層 digest 一致（sha256:${_want}）"
@@ -622,26 +661,22 @@ EOF2
   echo "0/7 images[] 核對 OK（角色齊、.env 與 manifest 一致、tar RepoTags 無缺漏無額外、Config 成員雜湊一致）"
   log_line "step=images-manifest exit=0 app_ref=$APP_REF pg_ref=$PG_REF tar_tags=$(printf '%s\n' "$TAR_INFO" | sed -n 's/^TAR_TAGS=//p')"
 
-  # 0d. nodeFiles（Dispatcher e62504 裁定）：manifest.json＋SHA256SUMS＋nginx-baseline.json 隨 load
-  #     送兩台；與 .236 原件、與 manifest nodeFiles 列表逐一核 SHA-256，缺件即停。
-  #     manifest.json 自身的列表雜湊＝自我引用（fixed-point，永遠對不上自己的內容），核對豁免
-  #     ——它的完整性由 .236 原件串流傳輸核對（送前送後同雜湊）與 SHA256SUMS 把關。
-  #     Test driver 在 .236 另核全量，部署物只核這幾件「同批已驗」檔。
+  # 0d. nodeFiles（Dispatcher e62504 裁定）：隨 load 送兩台的「接收清單」（e62470：nodeFiles
+  #     只是兩機接收清單，缺此欄＝只送固定三件）。逐件從 .236 原件落地並核 SHA-256：
+  #     物件項（帶 sha256）與 manifest 列表核、字串項（e62470 形態，manifest 不帶 sha）
+  #     以 .236 原件雜湊為準；manifest.json 自身與 SHA256SUMS 因「互含對方雜湊」
+  #     （e62496：SHA256SUMS 內容列 manifest.json 的 sha、manifest.nodeFiles 列 SHA256SUMS
+  #     的 sha）是 fixed-point，列表核對豁免（傳輸一致性與 .236 原件把關）。
+  #     映像 tar（TRIAL_SRC_TAR 同名件）不在此下載——維持 3/7 串流直進節點、不落地控制端。
+  #     Test driver 在 .236 另核全量，部署物只核「同批已驗」這幾件。
   NODE_TMP=$(mktemp -d /tmp/e1003-nodefiles.XXXXXX) || { echo "deploy FAILED：控制端建暫存目錄失敗" >&2; exit 1; }
   trap 'rm -rf "$NODE_TMP"' EXIT INT TERM
   MF_BN=$(basename "$TRIAL_SNAPSHOT_MANIFEST")
   NF_FIXED="$MF_BN SHA256SUMS nginx-baseline.json"
+  TAR_BN=$(basename "$TRIAL_SRC_TAR")
   nf_listed=$(printf '%s\n' "$IMG_INFO" | sed -n 's/^NODEFILES=//p')
   if [ -n "$nf_listed" ] && [ "$nf_listed" != none ]; then
-    for f in $NF_FIXED; do
-      # manifest.json 不強制在列表（自我雜湊不可自含，BI 可能只列其他兩件）
-      [ "$f" = "$MF_BN" ] && continue
-      printf '%s\n' "$IMG_INFO" | grep -q "^NODEFILE=${f}|" || {
-        echo "deploy FAILED：manifest nodeFiles 列表缺 ${f}（缺件即停）" >&2
-        log_line "step=nodefiles exit=1 missing=$f"
-        exit 1
-      }
-    done
+    # nodeFiles 只是接收清單（e62470）：列什麼送什麼，不強制必含哪一件
     NF_SHIP_LIST=$(printf '%s\n' "$IMG_INFO" | sed -n 's/^NODEFILE=//p' | cut -d'|' -f1)
     # manifest.json 一定送（即使在列表裡也去重後恰一份）
     NF_SHIP_LIST=$( (printf '%s\n' "$NF_SHIP_LIST"; printf '%s\n' "$MF_BN") | awk '!seen[$0]++' | tr '\n' ' ')
@@ -651,8 +686,16 @@ EOF2
     log_line "step=nodefiles note=no-nodefiles-field ship='$NF_FIXED'"
   fi
   NF_PAIRS=""
+  nf_skip_tar=""
   for f in $NF_SHIP_LIST; do
     if [ "$f" = "$MF_BN" ]; then nf_src=$TRIAL_SNAPSHOT_MANIFEST; else nf_src="$MANIFEST_DIR/$f"; fi
+    if [ "$f" = "$TAR_BN" ]; then
+      # 映像 tar 不從 nodeFiles 走：控制端不落地——由 3/7 串流直進節點＋固定雜湊核對
+      nf_skip_tar="$nf_skip_tar $f"
+      echo "   nodeFiles 列了映像 tar（${f}）：不在控制端落地，維持 3/7 串流與固定雜湊核對"
+      log_line "step=nodefiles file=$f note=tar-stream-not-nodefile"
+      continue
+    fi
     if ! $SSH "$TRIAL_SRC_HOST" "cat '$nf_src'" > "$NODE_TMP/$f" 2>/dev/null || [ ! -s "$NODE_TMP/$f" ]; then
       echo "deploy FAILED：建置機取不到 nodeFiles 的 ${f}（$TRIAL_SRC_HOST:${nf_src}；缺件即停）" >&2
       log_line "step=nodefiles exit=1 missing=$f src=$nf_src"
@@ -666,7 +709,14 @@ EOF2
       if [ "$f" = "$MF_BN" ]; then
         echo "   manifest.json 的列表雜湊＝自我引用，核對豁免（傳輸一致性：原件雜湊 ${nf_sha}＝落地雜湊；完整性另由 SHA256SUMS 把關）"
         log_line "step=nodefiles file=$f sha256=$nf_sha note=self-hash-exempt"
-      elif [ -n "$nf_expect" ] && [ "$nf_sha" != "$nf_expect" ]; then
+      elif [ "$f" = SHA256SUMS ]; then
+        echo "   SHA256SUMS 與 manifest.json 互含對方雜湊（e62496），列表核對豁免（原件雜湊 ${nf_sha}＝落地雜湊）"
+        log_line "step=nodefiles file=$f sha256=$nf_sha note=mutual-hash-exempt"
+      elif [ -z "$nf_expect" ]; then
+        # 字串形態（e62470）：manifest 不帶 sha——以 .236 原件雜湊為準（build-side）
+        echo "   ${f}（字串形態，manifest 未帶 sha256）：以 .236 原件雜湊為準（sha256=${nf_sha}）"
+        log_line "step=nodefiles file=$f sha256=$nf_sha source=build-side"
+      elif [ "$nf_sha" != "$nf_expect" ]; then
         echo "deploy FAILED：${f} 與 .236 原件的雜湊（${nf_sha}）和 manifest nodeFiles 列表的（${nf_expect}）不一致" >&2
         log_line "step=nodefiles exit=1 file=$f original=$nf_sha listed=$nf_expect diff=不符"
         exit 1
@@ -674,9 +724,9 @@ EOF2
     fi
   done
   printf '%s' "$NF_PAIRS" | sed 's/^/   nodeFiles 已驗：/'
-  log_line "step=nodefiles exit=0 files='$NF_SHIP_LIST'"
+  log_line "step=nodefiles exit=0 files='$NF_SHIP_LIST' tar_skipped='${nf_skip_tar:-none}'"
   if [ -n "$nf_listed" ] && [ "$nf_listed" != none ]; then
-    echo "0/7 nodeFiles 核對 OK（與 .236 原件、manifest 列表逐一核 SHA-256；隨送檔步落到兩台）"
+    echo "0/7 nodeFiles 核對 OK（與 .236 原件逐一核 SHA-256；物件項另與 manifest 列表核；互含對豁免已記 log；隨送檔步落到兩台）"
   else
     echo "0/7 nodeFiles 核對 OK（與 .236 原件逐一核 SHA-256；manifest 無 nodeFiles 欄；隨送檔步落到兩台）"
   fi
@@ -742,7 +792,9 @@ EOF2
       echo "[$entry] FAILED：第 2 步（送 .env）失敗" >&2
       exit 1
     fi
-    for nf_name in $NF_SHIP_LIST; do
+    # 實送清單＝已落地核對的（NF_PAIRS）；被 skip 的映像 tar 不在裡面（3/7 串流自己落地節點）
+    NF_SENT_LIST=$(printf '%s' "$NF_PAIRS" | awk 'NF {print $1}' | tr '\n' ' ')
+    for nf_name in $NF_SENT_LIST; do
       if ! $SSH "$entry" "umask 077 && cat > '$TRIAL_DIR/$nf_name'" < "$NODE_TMP/$nf_name"; then
         echo "[$entry] FAILED：第 2 步（送 nodeFiles 的 ${nf_name}）失敗" >&2
         exit 1
@@ -756,8 +808,8 @@ EOF2
       fi
       log_line "host=${entry} step=ship-files file=$nf_name sha256=$got_nsha exit=0"
     done
-    echo "[$entry] 2/7 送檔 OK（含 nodeFiles：$(printf '%s' "$NF_SHIP_LIST" | sed 's/ $//')）"
-    log_line "host=${entry} step=ship-files exit=0 files=$(remote_deploy_files),.env,nodefiles='$NF_SHIP_LIST'"
+    echo "[$entry] 2/7 送檔 OK（含 nodeFiles：${NF_SENT_LIST}）"
+    log_line "host=${entry} step=ship-files exit=0 files=$(remote_deploy_files),.env,nodefiles='$NF_SENT_LIST'"
 
     # 3. tar：已在就核對後跳過；沒有就從建置機串流（不在控制端落地、不覆寫既有檔案）
     tar_state=$($SSH "$entry" "if [ -f '$REMOTE_TAR_REL' ]; then echo EXISTS \$(sha256sum '$REMOTE_TAR_REL' | awk '{print \$1}'); else echo MISSING; fi" 2>/dev/null || true)
@@ -805,7 +857,9 @@ EOF2
     if ! grep -q "host=${entry} step=pre-images " "$LOG" 2>/dev/null; then
       pre_app=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$APP_REF' 2>/dev/null" | tr -d '\r\n' || true)
       pre_pg=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$PG_REF' 2>/dev/null" | tr -d '\r\n' || true)
-      log_line "host=${entry} step=pre-images app_ref='$APP_REF' app_id='${pre_app:-無（本批新增）}' pg_ref='$PG_REF' pg_id='${pre_pg:-無（本批新增）}'"
+      # 空值「留空」不塞中文佔位——cleanup 端要靠 app_id/pg_id 是否為空判定「本批新增」，
+      # 塞了佔位字串會讓 zero-residual 分類永遠走 pre-existing 分支（殘留不會 FAIL）
+      log_line "host=${entry} step=pre-images app_ref='$APP_REF' app_id='${pre_app:-}' pg_ref='$PG_REF' pg_id='${pre_pg:-}'"
     fi
     echo "[$entry] 4/7 docker load（絕不 pull）"
     load_out=$($SSH "$entry" "docker load -i '$REMOTE_TAR_REL'" 2>&1)
@@ -950,14 +1004,17 @@ if not isinstance(dirs, list):
 if len(dirs) != 1 or not isinstance(dirs[0], str) or dirs[0] != "/home/nginxWebUI/log":
     die("snapshot.directories-invalid")
 if mode == "in-box-only":
-    # 映像內建設定：file/sha256/config/prefix/files 允許為 null，不還原、不輸出設定內容；
-    # 就地核對 inBoxEvidence（映像內證據檔的 path+sha256），通過依據記 log 與 exit code
+    # 映像內建設定：file/sha256/config/prefix/files 允許為 null，不還原、不輸出設定內容。
+    # inBoxEvidence＝「批次相對路徑」的證據檔（e62496 schema：如 offline/in-box.json——
+    # 在建置端批次目錄，不在映像內）——verify 只驗欄位形狀（相對路徑、無 ..、safe
+    # 字元、sha256 hex64）並記 log 供 Test driver 另核；不能進映像核它（映像內沒有
+    # 批次路徑，硬核會誤判 missing）
     ib = s.get("inBoxEvidence")
     if not isinstance(ib, dict):
         die("snapshot.inBoxEvidence-missing")
     ib_path = ib.get("path")
     ib_sha = ib.get("sha256")
-    if not isinstance(ib_path, str) or not ib_path.startswith("/") or ".." in ib_path or not safe.match(ib_path):
+    if not isinstance(ib_path, str) or not ib_path or ib_path.startswith("/") or ".." in ib_path or not safe.match(ib_path):
         die("snapshot.inBoxEvidence.path-invalid")
     if not isinstance(ib_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", ib_sha):
         die("snapshot.inBoxEvidence.sha256-invalid")
@@ -1050,7 +1107,7 @@ PYEOF
   if [ "$SNAP_MODE" = "in-box-only" ]; then
     SNAP_IB_PATH=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_PATH=//p')
     SNAP_IB_SHA=$(printf '%s\n' "$SNAP_INFO" | sed -n 's/^SNAP_IB_SHA=//p')
-    echo "快照（manifest）：mode=in-box-only（映像內建設定，不還原快照、不重建目錄）——核對映像內證據檔 ${SNAP_IB_PATH} 的 SHA-256；snapshot.directories 核可＝/home/nginxWebUI/log"
+    echo "快照（manifest）：mode=in-box-only（映像內建設定，不還原快照、不重建目錄）——inBoxEvidence ${SNAP_IB_PATH} 為批次相對路徑證據檔（不在映像內），verify 驗欄位形狀並記 log，內容由 Test driver 按批次目錄另核；snapshot.directories 核可＝/home/nginxWebUI/log"
     log_line "step=snapshot-manifest exit=0 mode=in-box-only ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA directories=/home/nginxWebUI/log"
   else
     [ -n "$TRIAL_SNAPSHOT_TAR" ] || { echo "deploy: .env 的 TRIAL_SNAPSHOT_TAR 是空的（portable 快照模式必填；臨時設定只算預檢，不能代替快照驗證）" >&2; exit 2; }
@@ -1144,21 +1201,11 @@ echo INC_OK=1
 SNAPEOF
 )
 
-  # ---- in-box-only 核對容器腳本（映像內建設定：就地核 inBoxEvidence 的 path+sha256，
-  #      不複製、不輸出設定內容；通過依據 IB_SHA=OK 記 log）----
-  IB_RUNNER=$(cat <<'IBEOF'
-set -e
-P=$1; S=$2
-[ -f "$P" ] || { echo IB_RESULT=missing; exit 1; }
-got=$(sha256sum "$P" | awk '{print $1}')
-[ "$got" = "$S" ] || { echo IB_RESULT=sha-mismatch; exit 1; }
-echo IB_SHA=OK
-IBEOF
-)
   # runner 要嵌進遠端指令的單引號裡：runner 內含單引號（awk '{...}'）時，先轉義成 '\''
   # （收合→跳脫單引號→再開），否則遠端 shell 會在 runner 中途收合引號、打斷整段腳本
+  # （in-box-only 不再進映像核證據檔——inBoxEvidence 是批次相對路徑，映像內沒有，硬核會
+  #  誤判 missing；欄位形狀已在控制端 SNAP_PY 驗過，內容由 Test driver 另核）
   sq_esc() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
-  IB_RUNNER_ESC=$(sq_esc "$IB_RUNNER")
   SNAP_RUNNER_ESC=$(sq_esc "$SNAP_RUNNER")
 
   # ---- 預檢腳本（臨時湊的最小設定；只算預檢，不能代替快照驗證）----
@@ -1224,20 +1271,11 @@ EOF
     fi
 
     if [ "$SNAP_MODE" = "in-box-only" ]; then
-      echo "[$entry] b) 映像內建設定核對（in-box-only：--network none 一次性容器就地核 inBoxEvidence，不還原快照、不輸出設定內容）"
-      s_out=$($SSH "$entry" "docker run --rm --network none --entrypoint sh '$APP_REF' -c '$IB_RUNNER_ESC' ibcheck '$SNAP_IB_PATH' '$SNAP_IB_SHA'" 2>&1 || true)
-      eval "S_OUT_${v_index}=\$s_out"
-      ib_ok=$(printf '%s\n' "$s_out" | sed -n 's/^IB_SHA=OK$/OK/p')
-      ib_result=$(printf '%s\n' "$s_out" | sed -n 's/^IB_RESULT=//p' | head -1)
-      if [ "$ib_ok" != OK ]; then
-        echo "[$entry] FAILED：映像內建設定核對沒過：${ib_result:-（無輸出，容器沒起來？）}" >&2
-        printf '%s\n' "$s_out" | sed "s/^/[$entry]   /" >&2
-        log_line "host=${entry} step=verify-inbox exit=1 result=${ib_result:-no-output} ib_path=$SNAP_IB_PATH"
-        verify_rc_total=1
-      else
-        echo "[$entry]   in-box 證據檔 ${SNAP_IB_PATH} 的 SHA-256 與 manifest 一致（就地核對，內容不外傳）"
-        log_line "host=${entry} step=verify-inbox exit=0 ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA"
-      fi
+      # in-box-only：映像內建設定不還原；inBoxEvidence 是批次相對路徑的證據檔（不在映像內），
+      # 欄位形狀已於控制端 SNAP_PY 驗可（相對路徑、無 ..、sha256 hex64），內容由 Test driver
+      # 按建置端批次目錄另核——這裡只記 log 留證，不進映像核（映像內沒有批次路徑）
+      echo "[$entry] b) in-box-only：不還原快照、不重建目錄；inBoxEvidence=${SNAP_IB_PATH}（批次相對路徑）欄位形狀核可、SHA-256=${SNAP_IB_SHA} 記入 log，內容由 Test driver 另核"
+      log_line "host=${entry} step=verify-inbox exit=0 result=field-shape-ok ib_path=$SNAP_IB_PATH ib_sha256=$SNAP_IB_SHA"
     else
     echo "[$entry] b) 快照驗證容器（stdin 串流 $TRIAL_SRC_HOST:${TRIAL_SNAPSHOT_TAR}，不落地）"
     s_out=$($SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SNAPSHOT_TAR'" | $SSH "$entry" "docker run --rm -i --network none --entrypoint sh --tmpfs /home/nginxWebUI '$APP_REF' -c '$SNAP_RUNNER_ESC' snaprun '$SNAP_SHA' '$SNAP_CONFIG' '$SNAP_PREFIX' '$SNAP_INC_ARG'$SNAP_SPECS" 2>&1 || true)
@@ -1281,9 +1319,12 @@ EOF
     m1=$(printf '%s\n' "$V_OUT_1" | sed -n '/===MODULES===/,/===T===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | sha256sum | awk '{print $1}')
     m2=$(printf '%s\n' "$V_OUT_2" | sed -n '/===MODULES===/,/===T===/p' | sed '1d;$d' | sed 's|.*/||' | awk 'NF' | sort -u | sha256sum | awk '{print $1}')
     if [ "$SNAP_MODE" = "in-box-only" ]; then
-      T1=$(printf '%s\n' "$S_OUT_1" | grep -c '^IB_SHA=OK$' || true)
-      T2=$(printf '%s\n' "$S_OUT_2" | grep -c '^IB_SHA=OK$' || true)
-      cmp_desc="in-box 證據核對"
+      # in-box 沒有 per-node 快照輸出可比（映像內建設定不還原）：兩台一致性證據＝
+      # 預檢的 -t exit（兩台映像內 nginx 語法檢查結果）＋版本行＋模組清單；
+      # 兩台映像 ID 本身已在 load 段 7/7 逐角色比對過
+      T1=$(printf '%s\n' "$V_OUT_1" | sed -n 's/^T_EXIT=//p' | tail -1)
+      T2=$(printf '%s\n' "$V_OUT_2" | sed -n 's/^T_EXIT=//p' | tail -1)
+      cmp_desc="in-box 預檢 -t exit（映像 ID 兩台一致已於 load 7/7 核）"
     else
       T1=$(printf '%s\n' "$S_OUT_1" | sed -n 's/^T_SHA=//p' | tail -1)
       T2=$(printf '%s\n' "$S_OUT_2" | sed -n 's/^T_SHA=//p' | tail -1)
@@ -1362,6 +1403,11 @@ for name in ("nginxwebui", "keepalived", "postgres"):
     # json.dumps 用緊湊分隔符（與 docker inspect 的 {{json}} 同格式，字串可直接相等比對）
     print(f"EXPECT_ep_{name}={json.dumps(ep, separators=(',', ':'))}")
     print(f"EXPECT_cmd_{name}={json.dumps(cmd, separators=(',', ':'))}")
+    # 掛載預期：config 內該服務 volumes 的目的地（target）集合——實際 Mounts 的
+    # Destination 集合必須「預期全在且無額外」（漏資料卷容器仍 healthy 也抓得到）
+    vols = svc.get("volumes") or []
+    dests = sorted(v.get("target") for v in vols if isinstance(v, dict) and v.get("target"))
+    print(f"EXPECT_vols_{name}={json.dumps(dests, separators=(',', ':'))}")
 PYEOF
 )
   for entry in $TRIAL_NODES; do
@@ -1393,8 +1439,16 @@ PYEOF
     fi
     echo "[$entry] 1/4 compose config 綁定核對 OK（三埠全綁 ${bind_ip}，無 0.0.0.0/::）"
     log_line "host=${entry} step=config-bind exit=0 bind_ip=$bind_ip"
-    # 各服務 entrypoint/command 預期（同一份 config JSON；空＝映像預設不比對）
+    # 各服務 entrypoint/command／掛載預期（同一份 config JSON；空＝映像預設不比對）
     expect_out=$(printf '%s' "$cfg_json" | python3 -c "$EXPECT_PY" 2>/dev/null || true)
+    # 預期行必須齊全（三服務 × ep/cmd/vols＝9 行）：取不到或行數不符＝比對沒有依據，
+    # 不能讓後面的逐項比對「靜默跳過仍 PASS」——直接停在 up 之前
+    expect_n=$(printf '%s\n' "$expect_out" | grep -c '^EXPECT_' || true)
+    if [ "$expect_n" != 9 ]; then
+      echo "[$entry] FAILED：compose config 的 entrypoint/command／掛載預期取不到或不齊全（EXPECT 行 ${expect_n:-0}/9），無依據的比對不可靜默跳過" >&2
+      log_line "host=${entry} step=config-bind exit=1 item=expect-lines expect_lines=${expect_n:-0}"
+      exit 1
+    fi
 
     # 2. compose up -d（pull_policy never；映像不存在會直接報錯，不連 registry）
     echo "[$entry] 2/4 compose up -d"
@@ -1497,8 +1551,12 @@ PYEOF
         log_line "host=${entry} step=inspect exit=1 item=$svc cmd_expect='$exp_cmd' cmd_actual='${cmd_out:-?}' diff=不符"
         inspect_fail=1
       fi
-      # mounts：每一條都必須是本批 named volume（Type=volume、名稱帶 _${TRIAL_BATCH} 後綴）——
-      # host bind mount、匿名卷、非本批卷都算 FAIL
+      # mounts：實際掛載目的地集合必須與 config 預期「相等」（預期全在且無額外——漏資料卷
+      # 容器仍 healthy 也抓得到），且每一條都必須是本批 named volume（Type=volume、名稱帶
+      # _${TRIAL_BATCH} 後綴）——host bind mount、匿名卷、非本批卷都算 FAIL
+      exp_vols=$(printf '%s\n' "$expect_out" | sed -n "s/^EXPECT_vols_${svc}=//p")
+      exp_set=$(printf '%s' "$exp_vols" | tr -d '[]"' | tr ',' ' ' | tr ' ' '\n' | grep . | sort | tr '\n' ' ')
+      act_set=$(printf '%s' "$mounts" | tr ' ' '\n' | grep . | awk -F: '{print $3}' | sort | tr '\n' ' ')
       m_bad=""
       for m in $mounts; do
         mtype=${m%%:*}
@@ -1511,6 +1569,11 @@ PYEOF
       if [ -n "$m_bad" ]; then
         echo "[$entry] FAILED：$svc 有非本批的掛載（應全是 nginxwebui_*_${TRIAL_BATCH} named volume，不得有 host bind 或其他卷）：${m_bad}" >&2
         log_line "host=${entry} step=inspect exit=1 item=$svc mounts_bad='$m_bad'"
+        inspect_fail=1
+      fi
+      if [ "$exp_set" != "$act_set" ]; then
+        echo "[$entry] FAILED：$svc 的掛載集合與 compose 預期不符（預期全在且無額外）——預期：${exp_set:-（無）}；實際：${act_set:-（無）}" >&2
+        log_line "host=${entry} step=inspect exit=1 item=$svc mounts_expect='$exp_set' mounts_actual='$act_set' diff=不符"
         inspect_fail=1
       fi
       # env 鍵歸因：project.testCaptcha 只能來自 TRIAL_EXTRA_COMPOSE 的覆寫檔（值不記錄）
@@ -1668,8 +1731,31 @@ if [ "$MODE" = cleanup ]; then
         cleanup_rc=1
       fi
     fi
-    # 部署檔案（compose 複本、.env、測試覆寫檔、block/unblock 紀錄檔）與部署目錄
+    # 部署檔案（compose 複本、.env、測試覆寫檔、block/unblock 紀錄檔）與部署目錄。
+    # manifest nodeFiles 有列的檔案（字串或物件形態）也一併清——load 段 2/7 送進部署目錄的
+    # 都要能收走；映像 tar 除外（它不在部署目錄，由上面的 tar_exists 步處理）
+    NF_LIST_PY=$(cat <<'PYEOF'
+import json, sys
+try:
+    m = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for e in m.get("nodeFiles") or []:
+    n = e if isinstance(e, str) else ((e.get("name") or e.get("path")) if isinstance(e, dict) else None)
+    if isinstance(n, str) and n:
+        print(n)
+PYEOF
+)
+    nf_extra=$($SSH "$TRIAL_SRC_HOST" "cat '$TRIAL_SNAPSHOT_MANIFEST'" 2>/dev/null | python3 -c "$NF_LIST_PY" 2>/dev/null | tr '\n' ' ' || true)
     rm_files=".env $(remote_deploy_files) $(basename "${TRIAL_SNAPSHOT_MANIFEST:-manifest.json}") SHA256SUMS nginx-baseline.json block-${TRIAL_BATCH}.log"
+    for x in $nf_extra; do
+      case " $rm_files " in *" $x "*) ;; *)
+        case "$x" in
+          "$(basename "$TRIAL_SRC_TAR")") ;;   # 映像 tar 不在部署目錄，另有 tar 移除步
+          *) rm_files="$rm_files $x" ;;
+        esac ;;
+      esac
+    done
     if $SSH "$entry" "cd '$TRIAL_DIR' && rm -f $rm_files && cd '$HOME' && rmdir '$TRIAL_DIR' 2>/dev/null || true"; then
       echo "[$entry]   已移除部署檔案（${rm_files}）與空的部署目錄"
       log_line "host=${entry} step=cleanup-apply item=deploy-files exit=0 files='$rm_files'"
@@ -1750,16 +1836,20 @@ if [ "$MODE" = cleanup ]; then
       if [ -n "$r_used" ]; then
         echo "[$entry]   [WARN] 映像 $img_ref 還在：仍被其他容器使用（${r_used}），保留"
         log_line "host=${entry} step=teardown-check item=$img_item result=kept used='$r_used'"
-      elif [ -n "$img_pre" ]; then
-        echo "[$entry]   [WARN] 映像 $img_ref 還在：load 前已存在（非本批新增），保留"
-        log_line "host=${entry} step=teardown-check item=$img_item result=kept reason=pre-existing"
       elif [ -z "$pre_line" ]; then
+        # no-record 分支排在比對之前：沒有 load 前紀錄＝沒有證據，保守保留（不進入下述比對）
         echo "[$entry]   [WARN] 映像 $img_ref 還在：沒有 load 前紀錄可證明是本批新增，保守保留"
         log_line "host=${entry} step=teardown-check item=$img_item result=kept reason=no-record"
       else
-        echo "[$entry]   [FAIL] 映像 $img_ref 是本批新增且無人使用卻還在（移除失敗？）" >&2
-        log_line "host=${entry} step=teardown-check item=$img_item exit=1 result=本批新增未移除"
-        cleanup_rc=1
+        r_id_now=$($SSH "$entry" "docker image inspect --format '{{.Id}}' '$img_ref'" 2>/dev/null | tr -d '\r\n' || true)
+        if [ -n "$img_pre" ] && [ "$img_pre" = "$r_id_now" ]; then
+          echo "[$entry]   [WARN] 映像 $img_ref 還在：load 前已存在同一映像（非本批新增），保留"
+          log_line "host=${entry} step=teardown-check item=$img_item result=kept reason=pre-existing id='$img_pre'"
+        else
+          echo "[$entry]   [FAIL] 映像 $img_ref 是本批新增（load 前為無、或舊 tag 被本批覆寫成現在的 ID）且無人使用卻還在（移除失敗？）" >&2
+          log_line "host=${entry} step=teardown-check item=$img_item exit=1 result=本批新增未移除 pre='${img_pre:-}' now='$r_id_now'"
+          cleanup_rc=1
+        fi
       fi
     done
     # 4 部署目錄
