@@ -25,6 +25,7 @@ import org.noear.solon.scheduling.annotation.Scheduled;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.HaPortGuard;
 import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.controller.adminPage.CertController;
@@ -129,6 +130,8 @@ public class ScheduleTask {
 	HaPeerService haPeerService;
 	@Inject
 	HaRequestService haRequestService;
+	@Inject
+	HaPortGuard haPortGuard;
 
 	// 舊版「CrowdSec 白名單」建立的 type=whitelist decision 清除一次（E-385）；CrowdSec 未設定或連不上就下次再試
 	@Scheduled(cron = "0 */5 * * * ?")
@@ -453,6 +456,29 @@ public class ScheduleTask {
 			// 在釋放前清掉，不在取得後清：剛取得時別的輪次可能已經記了略過，會被蓋掉
 			haHeartbeatSkipped = false;
 			haHeartbeatRunning.set(false);
+		}
+	}
+
+	private final AtomicBoolean haPortRefreshing = new AtomicBoolean();
+	private final AtomicBoolean haPortFailed = new AtomicBoolean();
+
+	// 備機的連接埠要不要關閉（E-1018）：別的行程也會改主備設定，每 2 秒重讀。要讀資料庫，所以不放進 haHeartbeat
+	@Scheduled(cron = "1/2 * * * * ?")
+	public void refreshHaPort() {
+		// 排程器不等上一輪結束：資料庫卡住時會占滿所有排程共用的執行緒
+		if (!haPortRefreshing.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			haPortGuard.refresh();
+			haPortFailed.set(false);
+		} catch (RuntimeException e) {
+			// 維持原來的判斷，下一輪再試。資料庫的例外訊息可能帶到設定的值，只記類別
+			if (haPortFailed.compareAndSet(false, true)) {
+				logger.error("cannot read the failover settings for the port ({})", e.getClass().getSimpleName());
+			}
+		} finally {
+			haPortRefreshing.set(false);
 		}
 	}
 

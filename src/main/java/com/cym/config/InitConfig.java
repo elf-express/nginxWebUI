@@ -98,6 +98,8 @@ public class InitConfig {
 	CrowdSecNginxConf crowdSecNginxConf;
 	@Inject
 	UploadTicketService uploadTicketService;
+	@Inject
+	HaPortGuard haPortGuard;
 	@Inject("${project.findPass}")
 	Boolean findPass;
 	@Inject("${spring.database.type}")
@@ -140,6 +142,9 @@ public class InitConfig {
 			resetAllPasswords();
 			System.exit(1);
 		}
+
+		// E-1018：備機重新啟動後，對外開始服務之前就要知道連接埠要關閉
+		haPortGuard.refresh();
 
 		// 初始化管理员账号
 		if (StrUtil.isNotBlank(initAdmin) && StrUtil.isNotBlank(initPass)) {

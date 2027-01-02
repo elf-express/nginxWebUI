@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -1598,6 +1599,71 @@ class AppFilterTest {
 		}
 		assertEquals(1, run(from("::ffff:" + PRIMARY_IP, path).param("haKey", PAIR_KEY).header("X-Forwarded-For", "192.0.2.12")
 				.header("X-Real-IP", "192.0.2.12")), "IPv4 對應的 IPv6 寫法是同一個位址");
+	}
+
+	/** 接上備機的守門（E-1018），並照目前的設定決定要不要關閉 */
+	private HaPortGuard guardPort() {
+		HaPortGuard guard = new HaPortGuard();
+		guard.settingService = filter.settingService;
+		guard.refresh();
+		filter.haPortGuard = guard;
+		return guard;
+	}
+
+	/** 守門要在 MCP、靜態檔、轉址與登入檢查之前：其他來源不可以收到任何內容，已登入也一樣 */
+	@Test
+	void closedStandbyOnlyServesThePrimary() throws Throwable {
+		pairAsStandby();
+		guardPort();
+		Admin root = storedAdmin("root-standby", 0);
+
+		for (String path : List.of("/", "/mcp", "/js/spa/adminShell.js", "/adminPage/login", "/adminPage/login/login",
+				"/adminPage/monitor", "/adminPage/remote/ha/status", "/adminPage/remote/ha/invite", "/api/nginx/check")) {
+			for (String method : List.of("GET", "POST")) {
+				for (String source : List.of("192.0.2.99", "127.0.0.1", PRIMARY_IP)) {
+					FakeContext ctx = from(source, path).method(method).param("haKey", PAIR_KEY).session("isLogin", true)
+							.session("admin", root);
+					String name = method + " " + path + " " + source;
+					assertEquals(0, run(ctx), name);
+					assertTrue(ctx.getHandled(), name);
+					assertEquals("", ctx.outputText(), name);
+					assertNull(ctx.redirectUrl(), name);
+					assertNull(ctx.setCookie(AdminCsrfGuard.COOKIE), name);
+					assertEquals("127.0.0.1".equals(source) ? 200 : 403, ctx.status(), name);
+				}
+			}
+		}
+
+		// 守門只看來源與路徑，授權照舊由後面檢查
+		String host = "/adminPage/remote/ha/host";
+		assertEquals(1, run(from(PRIMARY_IP, host).param("haKey", PAIR_KEY)));
+		assertRedirectedToLogin(from(PRIMARY_IP, host));
+	}
+
+	/** 備機關閉前登入的頁面，重新開放後要重新登入；關閉期間不動 session，開放後登入的不受影響 */
+	@Test
+	void reopenedPortSignsOutOldSessions() throws Throwable {
+		HaPortGuard guard = guardPort();
+		Admin root = storedAdmin("root-reopen", 0);
+		String page = "/adminPage/monitor";
+		FakeContext before = from("192.0.2.99", page).method("GET").session("isLogin", true).session("admin", root)
+				.session("remote", "node-a").session(HaPortGuard.SESSION_EPOCH, "");
+		assertEquals(1, run(before), "從來沒關過，照常使用");
+
+		pairAsStandby();
+		guard.refresh();
+		assertEquals(0, run(before));
+		filter.settingService.applyChanges(Map.of(), Set.of("ha.enabled", "ha.role", "ha.peerIp", "ha.pairKey"));
+		guard.refresh();
+
+		assertEquals(0, run(before));
+		assertEquals("/adminPage/login", before.redirectUrl());
+		for (String key : List.of("isLogin", "admin", "remote")) {
+			assertNull(before.session(key), key);
+		}
+		FakeContext after = from("192.0.2.99", page).method("GET").session("isLogin", true).session("admin", root)
+				.session(HaPortGuard.SESSION_EPOCH, guard.sessionEpoch());
+		assertEquals(1, run(after));
 	}
 
 	@Test

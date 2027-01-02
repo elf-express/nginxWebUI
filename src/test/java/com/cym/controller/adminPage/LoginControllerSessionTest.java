@@ -11,12 +11,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.noear.solon.core.handle.ContextHolder;
 
+import com.cym.config.HaPortGuard;
 import com.cym.model.Admin;
 import com.cym.service.AdminService;
 import com.cym.service.CreditService;
@@ -134,6 +136,43 @@ class LoginControllerSessionTest {
 		assertTrue(login().isSuccess());
 
 		assertNull(ctx.session("remote"));
+	}
+
+	/** E-1018：備機關閉過一次，之前登入的就不算；開放後重新登入的照常使用 */
+	@Test
+	void sessionFromBeforeTheCloseIsSignedOut() throws Throwable {
+		HaPortGuard guard = new HaPortGuard();
+		ReflectUtil.setFieldValue(guard, "settingService", settingService);
+		guard.refresh();
+		assertTrue(guard.admit(ctx));
+		assertTrue(login().isSuccess());
+		assertTrue(guard.admit(ctx));
+		assertEquals(Boolean.TRUE, ctx.session("isLogin"));
+
+		closeAndReopen(guard);
+
+		assertTrue(guard.admit(ctx));
+		assertNull(ctx.session("isLogin"));
+		assertNull(ctx.session("admin"));
+
+		// 關閉當下還在登入的請求：進來時是舊的識別，登入完也不算
+		guard.admit(ctx);
+		closeAndReopen(guard);
+		assertTrue(login().isSuccess());
+		assertTrue(guard.admit(ctx));
+		assertNull(ctx.session("isLogin"));
+
+		assertTrue(login().isSuccess());
+		assertTrue(guard.admit(ctx));
+		assertEquals(Boolean.TRUE, ctx.session("isLogin"));
+	}
+
+	private void closeAndReopen(HaPortGuard guard) {
+		settingService.set("ha.enabled", "true");
+		settingService.set("ha.role", "backup");
+		guard.refresh();
+		settingService.applyChanges(Map.of(), Set.of("ha.enabled", "ha.role"));
+		guard.refresh();
 	}
 
 	@Test

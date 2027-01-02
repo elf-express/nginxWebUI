@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Stream;
@@ -13,9 +14,15 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.noear.solon.scheduling.annotation.Scheduled;
 
+import com.cym.config.HaPortGuard;
 import com.cym.service.HaService;
+import com.cym.service.SettingService;
+import com.cym.testsupport.InMemorySqlHelper;
 import com.cym.testsupport.LogCapture;
+
+import cn.hutool.core.util.ReflectUtil;
 
 /** E-957：給 keepalived 容器看的心跳，格式要和 nwu-keepalived.sh 的 check 相符 */
 class ScheduleTaskHaHeartbeatTest {
@@ -117,6 +124,68 @@ class ScheduleTaskHaHeartbeatTest {
 				assertEquals("{\"time\":1790000002000,\"nginx\":false}\n", Files.readString(heartbeat));
 			}
 		}
+	}
+
+	/** E-1018：別的行程改了主備設定（例如在主機上解除），兩秒內跟上；讀不到時不往外丟，連續失敗只記一次 */
+	@Test
+	void refreshHaPort_followsTheDatabase() throws Exception {
+		assertEquals("1/2 * * * * ?", ScheduleTask.class.getMethod("refreshHaPort").getAnnotation(Scheduled.class).cron());
+		boolean[] broken = { false };
+		SettingService settings = new SettingService() {
+			@Override
+			public String get(String key) {
+				if (broken[0]) {
+					throw new IllegalStateException("db-secret-in-message");
+				}
+				return super.get(key);
+			}
+		};
+		ReflectUtil.setFieldValue(settings, "sqlHelper", new InMemorySqlHelper());
+		task.haPortGuard = new HaPortGuard();
+		ReflectUtil.setFieldValue(task.haPortGuard, "settingService", settings);
+		task.refreshHaPort();
+		assertEquals(HaPortGuard.Verdict.OPEN, task.haPortGuard.check("192.0.2.99", "/"));
+
+		settings.set("ha.enabled", "true");
+		settings.set("ha.role", "backup");
+		task.refreshHaPort();
+		assertEquals(HaPortGuard.Verdict.DROP, task.haPortGuard.check("192.0.2.99", "/"));
+
+		try (LogCapture log = LogCapture.attach(ScheduleTask.class)) {
+			String failed = "cannot read the failover settings for the port (IllegalStateException)";
+			for (int round = 1; round <= 2; round++) {
+				broken[0] = true;
+				task.refreshHaPort();
+				task.refreshHaPort();
+				assertEquals(HaPortGuard.Verdict.DROP, task.haPortGuard.check("192.0.2.99", "/"));
+				broken[0] = false;
+				task.refreshHaPort();
+				assertEquals(Collections.nCopies(round, failed), log.messages());
+			}
+		}
+
+		settings.set("ha.enabled", "false");
+		task.refreshHaPort();
+		assertEquals(HaPortGuard.Verdict.OPEN, task.haPortGuard.check("192.0.2.99", "/"));
+	}
+
+	/** 資料庫卡住時後面的輪次直接略過，不可以占滿所有排程共用的執行緒 */
+	@Test
+	void refreshHaPort_skipsWhileTheLastOneIsRunning() {
+		int[] reads = { 0 };
+		task.haPortGuard = new HaPortGuard() {
+			@Override
+			public void refresh() {
+				if (++reads[0] == 1) {
+					task.refreshHaPort();
+				}
+			}
+		};
+
+		task.refreshHaPort();
+		assertEquals(1, reads[0]);
+		task.refreshHaPort();
+		assertEquals(2, reads[0]);
 	}
 
 	@Test

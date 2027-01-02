@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,11 +20,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.cym.config.HaPortGuard;
 import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.ext.HaConfig;
 import com.cym.model.Setting;
 import com.cym.testsupport.InMemorySqlHelper;
+import com.cym.testsupport.LogCapture;
+
+import cn.hutool.core.util.ReflectUtil;
 
 /** E-957：ha.* 設定的存取、keepalived.conf 的寫入與刪除、本機狀態 */
 class HaServiceSettingTest {
@@ -82,6 +87,43 @@ class HaServiceSettingTest {
 
 		settings.set("ha.enabled", "false");
 		assertNull(service.load());
+	}
+
+	/** E-1018：寫入備機設定後立刻關閉對外的連接埠，解除後立刻開放，不等排程 */
+	@Test
+	void saveAndClear_switchThePortAtOnce() {
+		HaPortGuard guard = new HaPortGuard();
+		ReflectUtil.setFieldValue(guard, "settingService", settings);
+		guard.refresh();
+		service.haPortGuard = guard;
+		HaConfig standby = new HaConfig("backup", VIP, "", PEER_IP, SELF_IP, "eth1", 24, 56, AUTH_PASS);
+
+		service.save(standby);
+		assertEquals(HaPortGuard.Verdict.DROP, guard.check("192.0.2.99", "/"));
+		service.clear();
+		assertEquals(HaPortGuard.Verdict.OPEN, guard.check("192.0.2.99", "/"));
+
+		service.save(MASTER);
+		assertEquals(HaPortGuard.Verdict.OPEN, guard.check("192.0.2.99", "/"));
+	}
+
+	/** 設定已經寫進資料庫：重讀失敗不可以讓啟用或解除看起來失敗，之後由排程補上 */
+	@Test
+	void portRefreshFailure_doesNotFailTheSave() {
+		service.haPortGuard = new HaPortGuard() {
+			@Override
+			public void refresh() {
+				throw new IllegalStateException("db-secret-in-message");
+			}
+		};
+
+		try (LogCapture log = LogCapture.attach(HaService.class)) {
+			service.save(MASTER);
+			assertEquals("true", settings.get("ha.enabled"));
+			service.clear();
+			assertNull(settings.get("ha.enabled"));
+			assertEquals(Collections.nCopies(2, "cannot refresh the standby port (IllegalStateException)"), log.messages());
+		}
 	}
 
 	@Test

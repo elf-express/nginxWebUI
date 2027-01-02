@@ -117,6 +117,8 @@ public class AppFilter implements Filter {
 	NodeVersionGate nodeVersionGate;
 	@Inject
 	HaPeerService haPeerService;
+	@Inject
+	HaPortGuard haPortGuard;
 
 	/** 靜態檔的 ?v=，每次啟動換一個；匿名頁看得到，所以不能是版號 */
 	final String jsrandom = newJsRandom();
@@ -129,6 +131,10 @@ public class AppFilter implements Filter {
 	public void doFilter(Context ctx, FilterChain chain) throws Throwable {
 		// todo: 原异常处理改为正常的上抛了
 		try {
+			// 備機的連接埠只給主機用（E-1018），要在 MCP、靜態檔與登入檢查之前。只有單元測試會沒有注入
+			if (haPortGuard != null && !haPortGuard.admit(ctx)) {
+				return;
+			}
 			doFilterDo(ctx, chain);
 		} catch (StatusException e) {
 			// 4xx 相关状态异常

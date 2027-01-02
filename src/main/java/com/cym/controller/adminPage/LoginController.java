@@ -19,6 +19,7 @@ import org.noear.solon.core.handle.ModelAndView;
 import org.noear.solon.server.handle.SessionProps;
 
 import com.cym.config.AppFilter;
+import com.cym.config.HaPortGuard;
 import com.cym.config.VersionConfig;
 import com.cym.model.Admin;
 import com.cym.model.Remote;
@@ -169,6 +170,7 @@ public class LoginController extends BaseController {
 		ctx.sessionClear();
 		ctx.sessionState().sessionChangeId();
 		AppFilter.renewCsrfToken(ctx);
+		HaPortGuard.stampSession(ctx);
 		ctx.sessionSet("localType", "local");
 		ctx.sessionSet("isLogin", true);
 		ctx.sessionSet("admin", admin);

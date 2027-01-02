@@ -28,6 +28,7 @@ import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.cym.config.HaPortGuard;
 import com.cym.config.HomeConfig;
 import com.cym.config.VersionConfig;
 import com.cym.ext.HaConfig;
@@ -93,6 +94,8 @@ public class HaService {
 	SettingService settingService;
 	@Inject
 	VersionConfig versionConfig;
+	@Inject
+	HaPortGuard haPortGuard;
 
 	/** 等釋放回執的上限；不是常數，測試才能縮短 */
 	long releaseWaitMs = 10_000;
@@ -278,7 +281,22 @@ public class HaService {
 		settings.put(ROUTER_ID, String.valueOf(c.routerId()));
 		settings.put(AUTH_PASS, c.authPass());
 		settingService.applyChanges(settings, remove);
+		refreshPort();
 		writeHubSlot();
+	}
+
+	/** 備機的連接埠立刻關閉或開放（E-1018）。設定已經寫好，這裡失敗不算啟用或解除失敗，由排程補上 */
+	private void refreshPort() {
+		// 只有單元測試會沒有注入
+		if (haPortGuard == null) {
+			return;
+		}
+		try {
+			haPortGuard.refresh();
+		} catch (RuntimeException e) {
+			// 資料庫的例外訊息可能帶到設定的值，只記類別
+			logger.warn("cannot refresh the standby port ({})", e.getClass().getSimpleName());
+		}
 	}
 
 	/** 移除這一組配對的設定，包含專用授權與還沒完成的要求；停用後還要用的同步基準（ha.sync.*）、待套用（ha.applyPending.*）、ha.nodeId 與未確認的釋放留著 */
@@ -288,6 +306,7 @@ public class HaService {
 				CONFIG_CHECK_TIME, FIRST_CERT_PENDING, CERT_PUSH_PENDING, CERT_PUSH_IDS, HaRequestService.REQUEST_KEY,
 				HaRequestService.INCOMING_KEY));
 		settingService.applyChanges(Map.of(), keys);
+		refreshPort();
 		writeHubSlot();
 	}
 
